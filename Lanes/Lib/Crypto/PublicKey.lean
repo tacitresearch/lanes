@@ -6,6 +6,7 @@ module
 
 public import Lanes.Lib.Crypto.Native
 public import Lanes.Lib.Encoding.Base64
+public import Lanes.Lib.Encoding.Pem
 
 /-!
 Public keys that check signatures: RSA, and ECDSA on P-256. A key is written as the DER
@@ -149,17 +150,8 @@ theorem ofSpki?_spki {der : ByteArray} {key : PublicKey} (h : ofSpki? der = some
   · cases hk; assumption
   · cases hk
 
-/-- `text` cut into lines of at most `width` characters. -/
-def lines (width : Nat) (text : List Char) : List (List Char) :=
-  if _ : text = [] ∨ width = 0 then [text]
-  else text.take width :: if text.length ≤ width then [] else lines width (text.drop width)
-termination_by text.length
-decreasing_by simp_all; omega
-
 /-- The key as a PEM `PUBLIC KEY`, as `openssl pkey -pubout` writes it. -/
-def pem (key : PublicKey) : String :=
-  let body := (lines 64 (Base64.encode .std key.spki).toList).map (String.ofList · ++ "\n")
-  "-----BEGIN PUBLIC KEY-----\n" ++ String.join body ++ "-----END PUBLIC KEY-----\n"
+def pem (key : PublicKey) : String := Pem.write "PUBLIC KEY" key.spki
 
 end PublicKey
 

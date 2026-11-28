@@ -25,6 +25,10 @@ import Lanes.Lib.Mail.Sound
 /-- info: 'Lanes.Zlib.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Zlib.size_le
 
+-- Lanes.Lib.Encoding.Pem
+/-- info: 'Lanes.Pem.decode_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pem.decode_write
+
 -- Lanes.Lib.Encoding.QuotedPrintableSound
 /-- info: 'Lanes.QuotedPrintable.decode_quotedPrintable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.QuotedPrintable.decode_quotedPrintable
