@@ -19,6 +19,7 @@ import Tests.Oracle.Metrics
 import Tests.Oracle.Multipart
 import Tests.Oracle.RateLimit
 import Tests.Oracle.SigV4
+import Tests.Oracle.Sniff
 import Tests.Oracle.Time
 import Tests.Oracle.Url
 import Tests.Oracle.WebSocket
@@ -35,9 +36,9 @@ def packages : List Package :=
     RateLimit.package, Url.package, Xml.package, Metrics.package, SigV4.package, Jose.package,
     Libpq.package,
     Checks.Mail.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
-    WebSocket.package, Multipart.package, Compress.package, Message.package]
+    WebSocket.package, Multipart.package, Compress.package, Message.package, Sniff.package]
 
-def unitTests : List (String × Bool) := Base64.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Time.tests ++ Url.tests
+def unitTests : List (String × Bool) := Base64.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ Time.tests ++ Url.tests
 
 def replayAll : IO (List (String × Bool)) :=
   return (← packages.mapM Package.replay).flatten

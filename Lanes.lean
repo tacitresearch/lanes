@@ -130,6 +130,7 @@ public import Lanes.Web.Http.Route
 public import Lanes.Web.Http.SharedCache
 public import Lanes.Web.Http.Shutdown
 public import Lanes.Web.Http.SigV4
+public import Lanes.Web.Http.Sniff
 public import Lanes.Web.Http.Sse
 public import Lanes.Web.Http.Stream
 public import Lanes.Web.Http.View
