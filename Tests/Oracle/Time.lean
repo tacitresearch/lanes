@@ -210,7 +210,7 @@ def padHour (s : String) : String :=
   let cs := s.toList
   let fixed := (List.range cs.length).foldr (init := []) fun i acc =>
     let c := cs.getD i ' '
-    if isDigit c && cs.getD (i + 1) ' ' == ':' && (i == 0 || !isDigit (cs.getD (i - 1) ' '))
+    if c.isDigit && cs.getD (i + 1) ' ' == ':' && (i == 0 || !Char.isDigit (cs.getD (i - 1) ' '))
       && cs.getD (i + 4) ' ' == ':' then '0' :: c :: acc else c :: acc
   String.ofList fixed
 
@@ -253,7 +253,7 @@ def collapse : List Char → List Char
 single space. -/
 def oneSpace (s : String) : String :=
   let cs := collapse s.toList
-  let asctime := cs.getD 3 'x' == ' ' && cs.getD 7 'x' == ' ' && isDigit (cs.getD 8 'x')
+  let asctime := cs.getD 3 'x' == ' ' && cs.getD 7 'x' == ' ' && Char.isDigit (cs.getD 8 'x')
     && cs.getD 9 'x' == ' '
   String.ofList (if asctime then cs.take 8 ++ ' ' :: cs.drop 8 else cs)
 
@@ -283,7 +283,7 @@ def offsetOutOfRange (c : Case) (go : Answer) : Bool :=
   let cs := c.input.data.toList.reverse.map fun b => Char.ofNat b.toNat
   let digit (i : Nat) := (cs.getD i 'x').toNat - 48
   c.op == "rfc3339" && go.isSome && (answer c).isNone && cs.getD 2 'x' == ':'
-    && [0, 1, 3, 4].all (isDigit <| cs.getD · 'x')
+    && [0, 1, 3, 4].all (Char.isDigit <| cs.getD · 'x')
     && (digit 4 * 10 + digit 3 ≥ 24 || digit 1 * 10 + digit 0 ≥ 60)
 
 def lowercaseTZ (c : Case) (go : Answer) : Bool :=

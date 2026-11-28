@@ -41,14 +41,6 @@ def deliveries (port : UInt16) (key : String) : Async Nat := do
     { host := "127.0.0.1", port, request := { method := .get, path := ["count"], query := [("key", key)] } } {}
   return ((Testing.text r).toNat?).getD 0
 
-/-- Whether `ready` holds within `patience_ms`, asked every `every_ms`. -/
-def waitFor (patience_ms : Nat) (ready : Async Bool) (every_ms : Nat := 50) : Async Bool := do
-  let stop_ms := (← IO.monoMsNow) + patience_ms
-  while (← IO.monoMsNow) < stop_ms do
-    if ← ready then return true
-    Async.sleep (.ofNat every_ms)
-  ready
-
 def origin : String := "http://reminders.test"
 
 def ada : Testing.OAuth.User := { subject := "ada" }
@@ -56,7 +48,7 @@ def eve : Testing.OAuth.User := { subject := "eve" }
 
 /-- Whether the browser's page shows `text` within eight seconds. -/
 def shown (b : Testing.Browser) (text : String) : Async Bool :=
-  waitFor 8000 do return Testing.shows (← b.get []) text
+  Testing.waitFor 8000 (every_ms := 50) do return Testing.shows (← b.get []) text
 
 def deployment (postgres : Postgres.Client.Config) (notifyPort : UInt16)
     (migrations : List (String × String)) (provider : Testing.OAuth.Fake) : Serve.Deployment :=

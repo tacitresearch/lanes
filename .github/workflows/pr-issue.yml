@@ -1,0 +1,47 @@
+name: PR issue
+
+# The first line of a pull request's description names its issues (CONTRIBUTING.md): `Fixes #n`,
+# `Closes #n` or `Resolves #n` for an issue it finishes, `Part of #n` only for a tracker (an
+# issue with sub-issues, or labelled `tracker`), so that a pull request that finishes work always
+# closes an issue. scripts/pr_issue.py decides it; its tests run in ci.yml.
+#
+# Safe on a fork's pull request: the description comes from the event's payload, the API is
+# called read-only, and the script is the base branch's, checked out without credentials; no
+# code of the pull request is checked out or run. Branch protection does not require this check;
+# the owner may make it required.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+# `contents: read` only for checking out the base branch's script.
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+concurrency:
+  group: pr-issue-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  first-line:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: scripts/pr_issue.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: The first line names the issues
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # The pull request that adds the script is checked by it only once it has merged.
+          if [ ! -f scripts/pr_issue.py ]; then
+            echo "::notice::The base branch has no scripts/pr_issue.py yet: not checked."
+            exit 0
+          fi
+          python3 -I scripts/pr_issue.py
