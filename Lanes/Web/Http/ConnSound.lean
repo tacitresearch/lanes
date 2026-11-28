@@ -31,6 +31,9 @@ sequence of events:
 - what it writes for a response, `HEAD` aside, is read back by the client's reader as that
   response (`Conn.read_encode`), with the date it was given unless the response has its own
   (`Conn.sendable_date`);
+- a refusal it makes itself is noted with its status (`Conn.take_refused`, `Conn.expire_refused`),
+  and once it has stopped reading what it noted stays, so it notes at most one
+  (`Conn.step_refused`);
 - no more connections are taken than the bound (`Conn.Count.admit_le`).
 -/
 
@@ -107,7 +110,8 @@ theorem take_of
     (hfull : ∀ c, P c (settle now c .full) [])
     (hrefuse : ∀ c why, c.closed = false → c.reading = true → c.slots.length < cfg.inflight_max →
       Request.read cfg.limits c.buffer c.pos = .refuse why →
-      P c { c with reading := false, slots := c.slots ++ [.ready (refusal why c.date)] } [])
+      P c { c with reading := false, slots := c.slots ++ [.ready (refusal why c.date)]
+                   refused := some why.status } [])
     (hdone : ∀ c incoming stop, c.closed = false → c.reading = true →
       c.slots.length < cfg.inflight_max →
       Request.read cfg.limits c.buffer c.pos = .done incoming stop →
@@ -298,7 +302,7 @@ theorem expire_eq (now : Nat) (c : Conn) :
     expire cfg now c = c ∨ expire cfg now c = { c with reading := false }
       ∨ (c.slots.length < cfg.inflight_max
         ∧ expire cfg now c
-          = { c with reading := false, slots := c.slots ++ [.ready (timeout c.date)] })
+          = { c with reading := false, slots := c.slots ++ [.ready (timeout c.date)], refused := some 408 })
         := by
   unfold expire
   split
@@ -1365,6 +1369,50 @@ theorem step_ending (now : Nat) {c : Conn} (h : c.ending = true) (e : Event) :
     try simp only [receive, answer, expire, respond, took, pulled, settle, quiet]
     repeat' split
     all_goals simp_all
+
+theorem advance_refused (now : Nat) {c : Conn} {s : Option Nat} (h : c.reading = false)
+    (hs : c.refused = s) : (advance cfg now c).1.refused = s := by
+  refine (advance_of (Keeps fun c => c.reading = false ∧ c.refused = s) Keeps.trans
+    (take_of (Keeps fun c => c.reading = false ∧ c.refused = s) Keeps.trans ?wait ?stay ?full ?refuse
+      ?done ?begin ?upgrade) ?flush ?stream ?switch ?pump ?finish c ⟨h, hs⟩).2
+  all_goals
+    intros
+    simp only [Keeps]
+    intro hk
+    try simp only [waitMore, settle, begin, beginUpgrade, flush, flushStream, flushSwitch, pump,
+      finish]
+    repeat' split
+    all_goals simp_all
+
+/-- One that has stopped reading refuses nothing more: what it noted of its refusal, if it made
+one, stays. Each refusal stops reading, so a connection makes at most one, and the loop counts
+and logs it once. -/
+theorem step_refused (now : Nat) {c : Conn} (h : c.reading = false) (e : Event) :
+    (step cfg now c e).1.refused = c.refused := by
+  refine (step_of (Keeps fun c' => c'.reading = false ∧ c'.refused = c.refused) Keeps.trans
+    (fun c' hk => ⟨advance_quiet now c' hk.1, advance_refused now hk.1 hk.2⟩)
+    ?stay ?receive ?answer ?expire ?quiet ?close ?respond ?took ?pulled ?sent c e ⟨h, rfl⟩).2
+  all_goals
+    intros
+    simp only [Keeps]
+    intro hk
+    try simp only [receive, answer, expire, deadline, respond, took, pulled, settle, quiet]
+    repeat' split
+    all_goals simp_all
+
+/-- A refusal is noted with its status as the refusal is made: by the reader, for the request at
+the front of the bytes, or at a deadline, `408`. -/
+theorem take_refused {c : Conn} {why : Refusal} (hc : c.closed = false) (hr : c.reading = true)
+    (hi : c.inflow = none) (hl : c.slots.length < cfg.inflight_max) (hn : c.need ≤ c.buffer.size - c.pos)
+    (hu : upgradeHead? cfg c = none) (hs : streamHead? cfg c = none)
+    (h : Request.read cfg.limits c.buffer c.pos = .refuse why) (fuel : Nat) :
+    (take cfg now (fuel + 1) c).1.refused = some why.status := by
+  simp [take, hc, hr, hi, Nat.not_le.mpr hl, Nat.not_lt.mpr hn, hu, hs, h]
+
+theorem expire_refused {c : Conn} {t : Nat} (h : deadline cfg c = some t) (ht : t ≤ now)
+    (hs : c.stage ≠ .idle) (hl : c.slots.length < cfg.inflight_max) :
+    (expire cfg now c).refused = some 408 := by
+  simp [expire, h, ht, hs, Nat.not_le.mpr hl]
 
 /-- The server stopping records that streams end, as the client leaving does. -/
 theorem step_stop_ending (now : Nat) {c : Conn} (hc : c.closed = false) :

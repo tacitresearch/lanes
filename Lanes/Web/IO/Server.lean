@@ -59,7 +59,8 @@ of TLS is loaded or run.
 
 One refusal is made here: `503` when the runtime's inbox is full. Before each step the loop
 tells the connection the date by the wall clock (`Conn.date`), so that what it writes carries a
-`Date` header.
+`Date` header, and when the step notes a refusal of the connection's own (`Conn.refused`), the
+loop counts and logs it (`Ops.refusal`).
 -/
 
 public section
@@ -301,6 +302,8 @@ private structure Ctx (up : Upgrade) where
   leave : BaseIO Unit
   /-- The value of the `Date` header now. -/
   date : BaseIO (Option String)
+  /-- Count and log a request the connection refused itself, with its status. -/
+  refused : Nat → BaseIO Unit
 
 /-- Whether the last write has failed. One still going on has not. -/
 private def failedWrite {up : Upgrade} (loop : Loop up) : BaseIO Bool := do
@@ -340,7 +343,10 @@ after `broken` is done in place of the rest. -/
 private partial def react {up : Upgrade} (ctx : Ctx up) (line : Line up) (loop : Loop up)
     (event : Conn.Event) : BaseIO (Loop up) := do
   let event := if ← failedWrite loop then .broken else event
+  let before := loop.conn.refused
   let (conn, actions) := { loop.conn with date := ← ctx.date }.step ctx.conn (← IO.monoMsNow) event
+  if before.isNone then
+    if let some status := conn.refused then ctx.refused status
   let mut loop := { loop with conn }
   let mut todo := actions
   repeat
@@ -768,7 +774,7 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
         unroute id := if upgrade.isSome then routes.atomically (modify (·.erase id)) else pure ()
         leave := server.connections.atomically do
           modify fun c => { c with count := c.count.leave, alive := c.alive.erase id }
-        date }
+        date, refused := ops.refusal }
       set { c with count, alive := c.alive.insert id
                      { box := line.box, ended := line.ended, tell := tell ctx line false },
                    next := c.next + 1 }

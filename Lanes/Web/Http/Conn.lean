@@ -21,7 +21,8 @@ one with the system at a time, and the system's answer may open a response whose
 connection asks for one at a time, once what it wrote before has been sent (`Lanes.Web.Http.Stream`).
 
 What it writes carries a `Date` header (RFC 9110, 6.6.1) when the loop has told it the date
-(`Conn.date`), unless the system's response has one.
+(`Conn.date`), unless the system's response has one. A request it refuses itself, as the reader
+refuses it or for taking too long, it notes (`Conn.refused`), so that the loop counts and logs it.
 
 A request that may switch protocols (`Config.upgrades`) is handed on by its head too, and
 nothing more is read. An answer of `101` is not written here: once every earlier response is,
@@ -220,6 +221,9 @@ structure Conn where
   clock before each step (`Conn.httpDate`); with `none`, as for a connection with no clock, none
   is written. -/
   date : Option String := none
+  /-- The status of the refusal the connection made itself, if it made one. It makes at most one,
+  for it reads nothing after (`Conn.step_refused`). -/
+  refused : Option Nat := none
 
 namespace Conn
 
@@ -394,7 +398,8 @@ def take (now_ms : Nat) : Nat → Conn → Conn × List Action
       match Request.read cfg.limits c.buffer c.pos with
       | .more => waitMore cfg now_ms c
       | .refuse why =>
-        ({ c with reading := false, slots := c.slots ++ [.ready (refusal why c.date)] }, [])
+        ({ c with reading := false, slots := c.slots ++ [.ready (refusal why c.date)]
+                  refused := some why.status }, [])
       | .done incoming stop =>
         let (c', actions) := take now_ms fuel
           { c with pos := stop, need := 0, slots := c.slots ++ [.asked incoming.headOnly incoming.close]
@@ -499,7 +504,7 @@ def pump (now_ms : Nat) (c : Conn) : Conn × List Action :=
         match Inflow.gather cfg c.buffer (max 1 cfg.piece_max) c.pos f.taken f.framing .empty with
         | .more => ({ c with inflow := some f }, early)
         | .refuse why =>
-          ({ c with inflow := none, reading := false
+          ({ c with inflow := none, reading := false, refused := some why.status
                     slots := c.slots.set (f.seq - c.written) (.ready (refusal why c.date)) }, early)
         | .piece data stop framing last =>
           (settle now_ms { c with pos := stop, inflow := some { f with framing, asked := some (data, last)
@@ -691,7 +696,7 @@ def expire (now_ms : Nat) (c : Conn) : Conn :=
   | some t =>
     if t ≤ now_ms then
       if c.stage = .idle || cfg.inflight_max ≤ c.slots.length then { c with reading := false }
-      else { c with reading := false, slots := c.slots ++ [.ready (timeout c.date)] }
+      else { c with reading := false, slots := c.slots ++ [.ready (timeout c.date)], refused := some 408 }
     else c
   | none => c
 
