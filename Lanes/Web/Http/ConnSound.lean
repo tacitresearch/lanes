@@ -22,7 +22,9 @@ sequence of events:
 - a closed connection does nothing more and stays closed (`Conn.step_closed`); one that has
   stopped reading takes no more bytes and does not read again (`Conn.step_notReading`,
   `Conn.step_reading`); at a deadline it stops reading (`Conn.step_tick`); the loop is asked to
-  read only an open connection that reads, for at least one byte (`Conn.wantsInput_room`);
+  read only an open connection that reads, or that watches a streamed response at the front for
+  the client to leave, for at least one byte (`Conn.wantsInput_room`, `Conn.wantsInput_watching`),
+  and a client that leaves ends a stream of events (`Conn.step_ended_events`);
 - what it writes for a response, `HEAD` aside, is read back by the client's reader as that
   response (`Conn.read_encode`);
 - no more connections are taken than the bound (`Conn.Count.admit_le`).
@@ -1017,11 +1019,19 @@ theorem step_tick (now : Nat) {c : Conn} {t : Nat} (h : deadline cfg c = some t)
   simp only [ht, ↓reduceIte]
   split <;> rfl
 
-/-- The loop reads only a connection that is open and reading, and asks for at least one byte. -/
+/-- The loop reads only a connection that is open and reads, or watches a stream for its end,
+and asks for at least one byte. -/
 theorem wantsInput_room {c : Conn} (h : wantsInput cfg c = true) :
-    c.closed = false ∧ c.reading = true ∧ 0 < room cfg c := by
-  simp only [wantsInput, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
-  exact ⟨h.1.1.1, h.1.1.2, h.2⟩
+    c.closed = false ∧ (c.reading = true ∨ watching c = true) ∧ 0 < room cfg c := by
+  simp only [wantsInput, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
+    decide_eq_true_eq] at h
+  exact ⟨h.1.1, h.2.imp (·.1) id, h.1.2⟩
+
+/-- A connection that reads no more requests, with a streamed response at the front, is still
+read, so that it hears the client leave. -/
+theorem wantsInput_watching {c : Conn} (hc : c.closed = false) (hw : watching c = true)
+    (hroom : 0 < room cfg c) : wantsInput cfg c = true := by
+  simp [wantsInput, hc, hw, hroom]
 
 /-! Answers -/
 
@@ -1257,6 +1267,24 @@ theorem flushStream_ended {c : Conn} (hc : c.closed = false) {o : Outflow} {rest
       ∧ (flushStream cfg now c).1.written = c.written + 1 ∧ (flushStream cfg now c).1.slots = rest := by
   unfold flushStream
   cases hp : o.pending.isEmpty <;> simp [hc, hs, hst, hp]
+
+/-- A client that leaves ends the stream of events at the front, which writes its last chunk. -/
+theorem step_ended_events {c : Conn} (hc : c.closed = false) {o : Outflow} {rest : List Slot}
+    (hs : c.slots = .stream o :: rest) (he : o.events = true) (hst : o.state = .going) :
+    .write c.written lastChunk ∈ (step cfg now c .ended).2 := by
+  have hq : (quiet c).slots = .stream { o with state := .ended } :: rest.map Slot.stop := by
+    simp [quiet, hs, Slot.stop, hst, he]
+  obtain ⟨hw, hsl, -, -, -, -, hcl⟩ := flush_eq now (quiet c)
+  rcases e1 : flush now (quiet c) with ⟨c1, a1⟩
+  rw [e1] at hw hsl hcl
+  simp only [hq, flushSlots] at hw hsl
+  have hc1 : c1.closed = false := by simpa [quiet] using hc ▸ hcl
+  obtain ⟨hparts, -, -⟩ := flushStream_ended (cfg := cfg) (now := now) hc1 hsl rfl
+  rcases e2 : flushStream cfg now c1 with ⟨c2, a2⟩
+  rw [e2] at hparts
+  simp only at hparts
+  simp only [step, hc, Bool.false_eq_true, ↓reduceIte, advance, drain, e1, e2]
+  simp [hparts, hw, quiet]
 
 /-- A streamed response going on, at the front, writes what has come of it; it asks for the next
 part only when nothing written is unsent and no pull is with the system. -/

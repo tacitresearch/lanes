@@ -47,6 +47,10 @@ def download : ByteArray :=
 def events : ByteArray :=
   "GET /ev HTTP/1.1\r\nHost: h\r\nLast-Event-ID: e0\r\n\r\n".toUTF8
 
+/-- A request for events that says `Connection: close`, as `Http.Client.events` sends. -/
+def closingEvents : ByteArray :=
+  "GET /ev HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n".toUTF8
+
 /-- What the system answers a request that streams. -/
 def opening (r : Request) : Response :=
   if r.path == ["dl"] then Response.stream
@@ -300,6 +304,10 @@ def eventProperties : List (Property World) :=
     .sometimes "a stream of events ends at stop with its last chunk" fun w =>
       w.stopped && (writes w).length == 1 && w.out.contains .close ]
 
+def closingProperties : List (Property World) :=
+  [ .sometimes "a stream of events to a client that sent Connection: close ends when it leaves" fun w =>
+      w.ended && !w.stopped && (writes w).length == 1 && w.out.contains .close ]
+
 @[never_extract] def report (stream : ByteArray) (sizes : List Nat) (more : List (Property World)) :=
   search (model stream sizes) (properties stream ++ more) {} id
 
@@ -308,7 +316,9 @@ def checks : IO (List (String × Bool)) := do
   let chunked := report chunkedUpload [2, 1000] uploadProperties
   let down := report download [1000] streamProperties
   let evs := report events [1000] eventProperties
-  for (name, r) in [("length", length), ("chunked", chunked), ("download", down), ("events", evs)] do
+  let closing := report closingEvents [1000] closingProperties
+  for (name, r) in [("length", length), ("chunked", chunked), ("download", down), ("events", evs),
+      ("closing", closing)] do
     match r.failure with
     | some (.violated p t) => IO.eprintln s!"http stream {name}: {p}: {t.labels}"
     | some (.unreached ps) => IO.eprintln s!"http stream {name}: unreached {ps}"
@@ -321,6 +331,8 @@ def checks : IO (List (String × Bool)) := do
     ("http stream: a streamed response is its head, the chunks of the parts given and its end",
       down.ok),
     ("http stream: a stream of events writes each event given once, keeps open and ends at stop",
-      evs.ok) ]
+      evs.ok),
+    ("http stream: a stream of events to a client that sent Connection: close ends when it leaves",
+      closing.ok) ]
 
 end Tests.HttpStream

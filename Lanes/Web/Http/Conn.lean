@@ -268,8 +268,17 @@ def next (c : Conn) : Nat := c.written + c.slots.length
 /-- How many more bytes the connection takes. -/
 def room (c : Conn) : Nat := cfg.limits.message_max - (c.buffer.size - c.pos)
 
+/-- No more requests are read, but a streamed response is at the front: the socket is still read,
+for its end only, which ends the stream (`step .ended`), and what else comes is dropped. Else a
+stream to a client that sent `Connection: close` and left would pull the system until a write
+failed, an event or a heartbeat later. -/
+def watching (c : Conn) : Bool :=
+  !c.reading && match c.slots with
+    | .stream _ :: _ => true
+    | _ => false
+
 def wantsInput (c : Conn) : Bool :=
-  !c.closed && c.reading && c.slots.length < cfg.inflight_max && 0 < room cfg c
+  !c.closed && 0 < room cfg c && (c.reading && c.slots.length < cfg.inflight_max || watching c)
 
 def deadline (c : Conn) : Option Nat :=
   if c.closed || !c.reading then none
@@ -665,8 +674,8 @@ def expire (now_ms : Nat) (c : Conn) : Conn :=
 /--
 What the connection does about one thing that happened at `now_ms`.
 
-A closed connection does nothing more. One that is no longer reading takes no more bytes; it
-writes the responses still due, in order, and then closes. More bytes than `room` is more than
+A closed connection does nothing more. One that is no longer reading takes no more bytes (what
+the loop reads while it is `watching` is dropped); it writes the responses still due, in order, and then closes. More bytes than `room` is more than
 the loop was told to read, and closes it at once.
 -/
 def step (now_ms : Nat) (c : Conn) (e : Event) : Conn × List Action :=
