@@ -4,6 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
 import Lanes.Lib.Encoding.CsvSound
+import Lanes.Lib.Encoding.Base32
+import Lanes.Lib.Encoding.Utf16
+import Lanes.Lib.Encoding.Varint
+import Lanes.Lib.Encoding.QuotedPrintableSound
 import Lanes.Lib.PathSound
 import Lanes.Lib.Encoding.Cbor
 import Lanes.Lib.Encoding.Cbor.Sound
@@ -20,6 +24,10 @@ import Lanes.Lib.Mail.Sound
 
 /-- info: 'Lanes.Zlib.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Zlib.size_le
+
+-- Lanes.Lib.Encoding.QuotedPrintableSound
+/-- info: 'Lanes.QuotedPrintable.decode_quotedPrintable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.QuotedPrintable.decode_quotedPrintable
 
 -- Lanes.Lib.Encoding.Utf16
 /-- info: 'Lanes.Utf16.decode_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/

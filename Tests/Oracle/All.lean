@@ -15,6 +15,7 @@ import Tests.Oracle.Json
 import Tests.Oracle.MediaType
 import Tests.Oracle.Message
 import Tests.Oracle.Path
+import Tests.Oracle.QuotedPrintable
 import Tests.Oracle.Metrics
 import Tests.Oracle.Multipart
 import Tests.Oracle.RateLimit
@@ -37,9 +38,9 @@ def packages : List Package :=
     RateLimit.package, Url.package, Xml.package, Metrics.package, SigV4.package, Jose.package,
     Libpq.package,
     Checks.Mail.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
-    WebSocket.package, Multipart.package, Compress.package, Message.package, Utf16.package, Varint.package]
+    WebSocket.package, Multipart.package, Compress.package, Message.package, Utf16.package, Varint.package, QuotedPrintable.package]
 
-def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ RateLimit.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests
+def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ RateLimit.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests
 
 def replayAll : IO (List (String × Bool)) :=
   return (← packages.mapM Package.replay).flatten
