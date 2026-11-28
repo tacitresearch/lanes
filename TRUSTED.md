@@ -118,8 +118,8 @@ modelled is `served sys` (`Http.Front.World.refines`).
   it may be, and the idempotency key makes the second attempt take no effect.
 - **What the gate guarantees, and under what.** These are theorems about `served sys`:
   `fronted sys`, the gate joined in front of `sys`, with requests its only inputs and responses
-  its only outputs. `serve` and `serveWith` make the gate's decisions before the runtime, which
-  runs `admitted sys`; a run of the front beside the runtime is a run of `served sys` under
+  its only outputs. `serve` and `serveFronted` make the gate's decisions before the runtime, which
+  runs `admitted sys` (or `admittedFronted sys`); a run of the front beside the runtime is a run of `served sys` under
   `Http.Front.servedEnv`, with the same requests and answers in the same order
   (`Http.Front.World.refines`), so what is proved of `served sys` holds of the server
   (`Http.Front.World.answered_le_arrived`). Trusted: that the server does what `Gate.step`
