@@ -7,12 +7,23 @@ this program does not read. `message_from_bytes` with the default policy reads t
 answer is what a mail reader would show: each mailbox of From, To and Cc as its name and
 address, the subject, the text and HTML bodies (`get_body`, `get_content`), and the name of
 every defect the parser registered, on the message or a part.
+
+The `email` package is the standard library's, so the reference is the Python that made the
+environment, and the program refuses any but Python `VERSION`. Before 3.13 the parser keeps the
+folding space between two adjacent encoded words of a display name, which RFC 2047 (section 6.2)
+says to drop; `Lanes.Mail.Message.bytes` folds a long name between encoded words.
 """
 
 import email
 import email.policy
 import json
 import sys
+
+VERSION = (3, 13)
+if sys.version_info[:2] != VERSION:
+    WANTED = ".".join(map(str, VERSION))
+    raise SystemExit(f"Python {sys.version.split()[0]} is not Python {WANTED}: make the "
+                     f"environment with it, as LANES_PYTHON=python{WANTED} lake exe lanesOracle")
 
 
 def mailboxes(msg, name):

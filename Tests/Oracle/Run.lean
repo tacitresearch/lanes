@@ -48,8 +48,9 @@ def step (cmd : String) (args : Array String) (cwd : Option System.FilePath := n
   if out.exitCode != 0 then
     throw (IO.userError s!"{cmd} {" ".intercalate args.toList} failed:\n{out.stderr}{out.stdout}")
 
-/-- Builds the Go program, or makes the Python environment again when `requirements.txt` is
-not the one it was made from. `root` is absolute. -/
+/-- Builds the Go program, or makes the Python environment again when `requirements.txt` or the
+Python (`LANES_PYTHON`, or `python3`) is not the one it was made from: the standard library is
+part of a Python reference. `root` is absolute. -/
 def setUp (root : System.FilePath) : Reference → IO Program
   | .go dir => do
     let cache ← cacheDir root
@@ -60,11 +61,15 @@ def setUp (root : System.FilePath) : Reference → IO Program
   | .python dir => do
     let venv := (← cacheDir root) / "venv" / dir
     let requirements := root / "oracles" / dir / "requirements.txt"
-    let wanted ← IO.FS.readFile requirements
+    let python := (← IO.getEnv "LANES_PYTHON").getD "python3"
+    let version ← IO.Process.output { cmd := python, args := #["--version"] }
+    if version.exitCode != 0 then
+      throw (IO.userError s!"{python} --version failed:\n{version.stderr}")
+    let wanted := (← IO.FS.readFile requirements) ++ "# " ++ version.stdout
     let stamp := venv / "lanes-requirements.txt"
     let made ← if ← stamp.pathExists then some <$> IO.FS.readFile stamp else pure none
     unless made == some wanted do
-      step ((← IO.getEnv "LANES_PYTHON").getD "python3") #["-m", "venv", "--clear", venv.toString]
+      step python #["-m", "venv", "--clear", venv.toString]
       step (venv / "bin" / "pip").toString
         #["install", "--quiet", "--disable-pip-version-check", "-r", requirements.toString]
       IO.FS.writeFile stamp wanted

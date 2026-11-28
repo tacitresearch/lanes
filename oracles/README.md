@@ -17,7 +17,9 @@ What Lanes is compared with, and what it is not compared with and why
   the folder, which `lake test` checks against the model again. Each is skipped, with a message,
   when its service is not there.
 
-Programs are built, and Python environments made, in `LANES_ORACLE_CACHE`, or `.lake/oracles`.
+Programs are built, and Python environments made, in `LANES_ORACLE_CACHE`, or `.lake/oracles`. A
+Python environment is made with `LANES_PYTHON`, or `python3`, and made again when that Python
+or the `requirements.txt` changes.
 CI runs the pure oracles on every pull request (`.github/workflows/ci.yml`, job `oracle`) and the
 service oracles nightly and by hand (`.github/workflows/services.yml`).
 
@@ -35,7 +37,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/cbor2` | cbor2 | 6.3.0 | `oracles/cbor2/requirements.txt` | CBOR: what the decoder reads, and the deterministic encoding against cbor2's canonical one |
 | `oracles/botocore` | botocore, and `cryptography` for the signatures it is given | 1.44.12, cryptography 50.0.2 | `oracles/botocore/requirements.txt` | Signature Version 4; CloudFront's signed URLs (`oracles/botocore/cloudfront.jsonl`), signed with the published test keys of `oracles/botocore/keys/` |
 | `oracles/jwcrypto` | jwcrypto | 1.6.2 | `oracles/jwcrypto/requirements.txt` | JWS in compact form and JWK Sets |
-| `oracles/aiosmtpd` | Python's `email` package, and aiosmtpd | the standard library of the `python3` that makes the environment, aiosmtpd 1.4.6 | `oracles/aiosmtpd/requirements.txt` | Messages as a mail reader reads them (`oracles/aiosmtpd/main.py`); the SMTP client's sessions with a server (`oracles/aiosmtpd/live.py`, recorded in `oracles/aiosmtpd/*.txt`) |
+| `oracles/aiosmtpd` | Python's `email` package, and aiosmtpd | Python 3.13's standard library (`main.py` refuses another; CI sets it up), aiosmtpd 1.4.6 | `oracles/aiosmtpd/requirements.txt` | Messages as a mail reader reads them (`oracles/aiosmtpd/main.py`); the SMTP client's sessions with a server (`oracles/aiosmtpd/live.py`, recorded in `oracles/aiosmtpd/*.txt`) |
 | `oracles/websockets` | websockets, its Sans-I/O protocol | 15.0.1 | `oracles/websockets/requirements.txt` | A WebSocket server's side of a connection: frames, fragments, control frames and close codes |
 | `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
 | `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
