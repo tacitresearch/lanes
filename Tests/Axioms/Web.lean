@@ -324,6 +324,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.read_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.read_encode
 
+/-- info: 'Lanes.Http.Conn.sendable_date' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.sendable_date
+
 /-- info: 'Lanes.Http.Conn.Count.admit_le' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.Count.admit_le
 

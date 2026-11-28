@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Lib.Time.Format
 public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.Sse
 
@@ -18,6 +19,9 @@ or a body has taken too long, when to stop reading and when to close.
 A request that streams (`Config.streams`) is handed on by its head; its body follows in pieces,
 one with the system at a time, and the system's answer may open a response whose parts the
 connection asks for one at a time, once what it wrote before has been sent (`Lanes.Web.Http.Stream`).
+
+What it writes carries a `Date` header (RFC 9110, 6.6.1) when the loop has told it the date
+(`Conn.date`), unless the system's response has one.
 
 A request that may switch protocols (`Config.upgrades`) is handed on by its head too, and
 nothing more is read. An answer of `101` is not written here: once every earlier response is,
@@ -212,8 +216,22 @@ structure Conn where
   /-- The server stops or the client has left (`quiet`): a stream that opens later ends at once
   (`Slot.stop`), for no `stop` is to come that would end it. -/
   ending : Bool := false
+  /-- The value of the `Date` header of what is written now, which the loop sets from the wall
+  clock before each step (`Conn.httpDate`); with `none`, as for a connection with no clock, none
+  is written. -/
+  date : Option String := none
 
 namespace Conn
+
+/-- The `Date` header's value at `wall_ms` milliseconds since the epoch: IMF-fixdate. -/
+def httpDate (wall_ms : Nat) : Option String :=
+  TimeFormat.printHttpDate? (Civil.DateTime.ofUnix (wall_ms / 1000))
+
+/-- `Date` set to `date`, unless the response has one, and only as a header the reader keeps. -/
+def dated (date : Option String) (r : Response) : List (String × String) :=
+  match date with
+  | some d => if (r.header? "date").isSome then [] else [("Date", d)].filter Response.kept
+  | none => []
 
 /-- `r` as it can be written so that a reader reads it back: headers a reader would not keep
 are left out, and a response that cannot be written so becomes a `500`. -/
@@ -227,27 +245,28 @@ def nosniff (r : Response) : List (String × String) :=
   if (r.header? "x-content-type-options").isSome then []
   else [("X-Content-Type-Options", "nosniff")]
 
-def sendable (close : Bool) (r : Response) : Response :=
-  let kept := { r with headers := r.headers.filter Response.kept ++ nosniff r ++ closing close }
-  if kept.writable then kept else { status := 500 }
+def sendable (close : Bool) (r : Response) (date : Option String := none) : Response :=
+  let kept :=
+    { r with headers := r.headers.filter Response.kept ++ nosniff r ++ dated date r ++ closing close }
+  if kept.writable then kept else { status := 500, headers := dated date {} }
 
 /-- The bytes of the response to a request; to `HEAD`, without the body. -/
-def encode (headOnly close : Bool) (r : Response) : ByteArray :=
-  let r := sendable close r
+def encode (headOnly close : Bool) (r : Response) (date : Option String := none) : ByteArray :=
+  let r := sendable close r date
   if headOnly then r.headWire ["Content-Length: " ++ toString r.body.size] else r.wire
 
-def refusal (why : Refusal) : ByteArray :=
-  encode false true (.text "the request is refused\n" why.status)
+def refusal (why : Refusal) (date : Option String := none) : ByteArray :=
+  encode false true (.text "the request is refused\n" why.status) date
 
-def timeout : ByteArray :=
-  encode false true (.text "the request took too long\n" 408)
+def timeout (date : Option String := none) : ByteArray :=
+  encode false true (.text "the request took too long\n" 408) date
 
 def continueWire : ByteArray :=
   Response.headWire { status := 100 } []
 
 /-- `r` as the head of a streamed response, its body left out. -/
-def streamed (close : Bool) (r : Response) : Response :=
-  { r with headers := r.headers.filter Response.kept ++ closing close, body := .empty }
+def streamed (close : Bool) (r : Response) (date : Option String := none) : Response :=
+  { r with headers := r.headers.filter Response.kept ++ dated date r ++ closing close, body := .empty }
 
 /-- Whether `r` can head a streamed response: the client's reader reads its head back, and its
 status allows a body. -/
@@ -255,8 +274,8 @@ def streamable (close : Bool) (r : Response) : Bool :=
   (streamed close r).writable && r.status != 204 && r.status != 304
 
 /-- The head of a streamed response, as `Response.wireChunked` begins it. -/
-def streamHead (close : Bool) (r : Response) : ByteArray :=
-  (streamed close r).headWire ["Transfer-Encoding: chunked"]
+def streamHead (close : Bool) (r : Response) (date : Option String := none) : ByteArray :=
+  (streamed close r date).headWire ["Transfer-Encoding: chunked"]
 
 /-- The last chunk, which ends a streamed response. -/
 def lastChunk : ByteArray := "0\r\n\r\n".toUTF8
@@ -374,7 +393,8 @@ def take (now_ms : Nat) : Nat → Conn → Conn × List Action
       | none =>
       match Request.read cfg.limits c.buffer c.pos with
       | .more => waitMore cfg now_ms c
-      | .refuse why => ({ c with reading := false, slots := c.slots ++ [.ready (refusal why)] }, [])
+      | .refuse why =>
+        ({ c with reading := false, slots := c.slots ++ [.ready (refusal why c.date)] }, [])
       | .done incoming stop =>
         let (c', actions) := take now_ms fuel
           { c with pos := stop, need := 0, slots := c.slots ++ [.asked incoming.headOnly incoming.close]
@@ -480,7 +500,7 @@ def pump (now_ms : Nat) (c : Conn) : Conn × List Action :=
         | .more => ({ c with inflow := some f }, early)
         | .refuse why =>
           ({ c with inflow := none, reading := false
-                    slots := c.slots.set (f.seq - c.written) (.ready (refusal why)) }, early)
+                    slots := c.slots.set (f.seq - c.written) (.ready (refusal why c.date)) }, early)
         | .piece data stop framing last =>
           (settle now_ms { c with pos := stop, inflow := some { f with framing, asked := some (data, last)
                                                                        taken := f.taken + data.size } }
@@ -511,11 +531,11 @@ def took (now_ms seq index : Nat) (r : Response) (c : Conn) : Conn :=
 /-- A stream still going when nothing more is read ends: one of events with its last chunk, one
 of bytes cut short. A request to switch protocols does not switch: its answer is written as
 any other, and a `101` is not writable, so it is a `500`. -/
-def Slot.stop : Slot → Slot
+def Slot.stop (date : Option String) : Slot → Slot
   | .stream o =>
     .stream (if o.state == .going then { o with state := if o.events then .ended else .cut } else o)
   | .upgrading head => .opened head false true
-  | .switched _ r => .ready (encode false true r)
+  | .switched _ r => .ready (encode false true r date)
   | s => s
 
 /-- The system's answer to a request that streams: a streamed response if it opens one, else a
@@ -527,13 +547,13 @@ def respond (seq : Nat) (r : Response) (c : Conn) : Conn :=
       let slot := match Stream.mode? r with
         | some mode =>
           if !headOnly && streamable close r then
-            .stream { head, events := mode == .events, close, pending := streamHead close r
+            .stream { head, events := mode == .events, close, pending := streamHead close r c.date
                       after := head.header? "last-event-id" }
-          else .ready (encode headOnly close r)
-        | none => .ready (encode headOnly close r)
-      { c with slots := c.slots.set (seq - c.written) (if c.ending then slot.stop else slot) }
+          else .ready (encode headOnly close r c.date)
+        | none => .ready (encode headOnly close r c.date)
+      { c with slots := c.slots.set (seq - c.written) (if c.ending then slot.stop c.date else slot) }
     | some (.upgrading head) =>
-      let slot := if r.status == 101 then .switched head r else .ready (encode false true r)
+      let slot := if r.status == 101 then .switched head r else .ready (encode false true r c.date)
       { c with slots := c.slots.set (seq - c.written) slot }
     | _ => c
   else c
@@ -651,13 +671,13 @@ def advance (now_ms : Nat) (c : Conn) : Conn × List Action :=
 /-- Nothing more is read, a body that streams is no longer handed on, and streams end, those
 that open later too. -/
 def quiet (c : Conn) : Conn :=
-  { c with reading := false, inflow := none, slots := c.slots.map Slot.stop, ending := true }
+  { c with reading := false, inflow := none, slots := c.slots.map (Slot.stop c.date), ending := true }
 
 def answer (seq : Nat) (r : Response) (c : Conn) : Conn :=
   if c.written ≤ seq then
     match c.slots[seq - c.written]? with
     | some (.asked headOnly close) =>
-      { c with slots := c.slots.set (seq - c.written) (.ready (encode headOnly close r)) }
+      { c with slots := c.slots.set (seq - c.written) (.ready (encode headOnly close r c.date)) }
     | _ => c
   else c
 
@@ -671,7 +691,7 @@ def expire (now_ms : Nat) (c : Conn) : Conn :=
   | some t =>
     if t ≤ now_ms then
       if c.stage = .idle || cfg.inflight_max ≤ c.slots.length then { c with reading := false }
-      else { c with reading := false, slots := c.slots ++ [.ready timeout] }
+      else { c with reading := false, slots := c.slots ++ [.ready (timeout c.date)] }
     else c
   | none => c
 

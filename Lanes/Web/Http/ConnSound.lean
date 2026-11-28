@@ -29,7 +29,8 @@ sequence of events:
   events with its last chunk, one of bytes cut short (`Conn.step_stop_ending`, `Conn.step_ending`,
   `Conn.step_responded_ending_events`, `Conn.step_responded_ending_bytes`);
 - what it writes for a response, `HEAD` aside, is read back by the client's reader as that
-  response (`Conn.read_encode`);
+  response (`Conn.read_encode`), with the date it was given unless the response has its own
+  (`Conn.sendable_date`);
 - no more connections are taken than the bound (`Conn.Count.admit_le`).
 -/
 
@@ -106,7 +107,7 @@ theorem take_of
     (hfull : ∀ c, P c (settle now c .full) [])
     (hrefuse : ∀ c why, c.closed = false → c.reading = true → c.slots.length < cfg.inflight_max →
       Request.read cfg.limits c.buffer c.pos = .refuse why →
-      P c { c with reading := false, slots := c.slots ++ [.ready (refusal why)] } [])
+      P c { c with reading := false, slots := c.slots ++ [.ready (refusal why c.date)] } [])
     (hdone : ∀ c incoming stop, c.closed = false → c.reading = true →
       c.slots.length < cfg.inflight_max →
       Request.read cfg.limits c.buffer c.pos = .done incoming stop →
@@ -296,7 +297,9 @@ theorem answer_eq (seq : Nat) (r : Response) (c : Conn) :
 theorem expire_eq (now : Nat) (c : Conn) :
     expire cfg now c = c ∨ expire cfg now c = { c with reading := false }
       ∨ (c.slots.length < cfg.inflight_max
-        ∧ expire cfg now c = { c with reading := false, slots := c.slots ++ [.ready timeout] }) := by
+        ∧ expire cfg now c
+          = { c with reading := false, slots := c.slots ++ [.ready (timeout c.date)] })
+        := by
   unfold expire
   split
   · split
@@ -543,7 +546,7 @@ and the connection closes after it. -/
 theorem respond_upgrading {seq : Nat} {c : Conn} {head : Request} (hw : c.written ≤ seq)
     (h : c.slots[seq - c.written]? = some (.upgrading head)) (r : Response) :
     (respond seq r c).slots = c.slots.set (seq - c.written)
-      (if r.status == 101 then .switched head r else .ready (encode false true r)) := by
+      (if r.status == 101 then .switched head r else .ready (encode false true r c.date)) := by
   simp [respond, hw, h]
 
 /-! Responses in order, each once -/
@@ -1055,7 +1058,7 @@ theorem answer_ignored {seq : Nat} {c : Conn}
 /-- The answer to a request that is waiting is what will be written for it, as it asked. -/
 theorem answer_waiting {seq : Nat} {c : Conn} {headOnly close : Bool} (hw : c.written ≤ seq)
     (h : c.slots[seq - c.written]? = some (.asked headOnly close)) (r : Response) :
-    (answer seq r c).slots = c.slots.set (seq - c.written) (.ready (encode headOnly close r)) := by
+    (answer seq r c).slots = c.slots.set (seq - c.written) (.ready (encode headOnly close r c.date)) := by
   simp [answer, hw, h]
 
 /-! What is handed on is what the reader reads -/
@@ -1162,26 +1165,41 @@ theorem step_submit_read (now : Nat) (c : Conn) (e : Event) {s : Nat} {request :
 
 /-! Streams -/
 
+/-- Whether a streamed head is writable does not depend on its date. -/
+theorem dated_kept (date : Option String) (r : Response) : (dated date r).all Response.kept = true := by
+  unfold dated
+  split
+  · split <;> simp [List.all_filter]
+  · rfl
+
+theorem streamed_writable (close : Bool) (r : Response) (date : Option String) :
+    (streamed close r date).writable = (streamed close r).writable := by
+  simp only [Response.writable, streamed, List.all_append, dated_kept]
+  rfl
+
 /-- The bytes of a streamed response, its head, the chunk of each part and the last chunk, are
 `Response.wireChunked`, and the client's reader reads them back as the head with the parts, in
 order, as its body, as soon as the last chunk is there, whatever follows. -/
 theorem read_streamed {close : Bool} {r : Response} (hs : streamable close r = true)
+    (date : Option String := none)
     {parts : List ByteArray} (hparts : ∀ p ∈ parts, 0 < p.size ∧ p.size < 16 ^ 16)
     (hbody : (parts.foldl (· ++ ·) ByteArray.empty).size < 10 ^ 18) {limit : Nat}
-    (hlimit : (streamHead close r ++ parts.foldl (· ++ Response.chunk ·) ByteArray.empty
+    (hlimit : (streamHead close r date ++ parts.foldl (· ++ Response.chunk ·) ByteArray.empty
       ++ lastChunk).size ≤ limit) (tail : ByteArray) (ended : Bool) :
-    Response.read limit (streamHead close r ++ parts.foldl (· ++ Response.chunk ·) ByteArray.empty
-        ++ lastChunk ++ tail) ended
-      = .done (some { streamed close r with
-          headers := ("transfer-encoding", "chunked") :: Response.lowered (streamed close r).headers
+    Response.read limit (streamHead close r date ++ parts.foldl (· ++ Response.chunk ·)
+        ByteArray.empty ++ lastChunk ++ tail) ended
+      = .done (some { streamed close r date with
+          headers := ("transfer-encoding", "chunked") :: Response.lowered (streamed close r date).headers
           body := parts.foldl (· ++ ·) ByteArray.empty }) := by
-  have hw : streamHead close r ++ parts.foldl (· ++ Response.chunk ·) ByteArray.empty ++ lastChunk
-      = Response.wireChunked { streamed close r with body := parts.foldl (· ++ ·) ByteArray.empty }
+  have hw : streamHead close r date ++ parts.foldl (· ++ Response.chunk ·) ByteArray.empty ++ lastChunk
+      = Response.wireChunked { streamed close r date with body := parts.foldl (· ++ ·) ByteArray.empty }
           parts :=
     rfl
   simp only [streamable, Bool.and_eq_true, bne_iff_ne, ne_eq] at hs
   obtain ⟨⟨hwr, h204⟩, h304⟩ := hs
-  have hr : Response.writable { streamed close r with body := parts.foldl (· ++ ·) ByteArray.empty } := by
+  rw [← streamed_writable close r date] at hwr
+  have hr : Response.writable
+      { streamed close r date with body := parts.foldl (· ++ ·) ByteArray.empty } := by
     simp only [Response.writable, streamed, Bool.and_eq_true, decide_eq_true_eq] at hwr ⊢
     obtain ⟨⟨⟨⟨h1, h2⟩, -⟩, -⟩, h5⟩ := hwr
     refine ⟨⟨⟨⟨h1, h2⟩, ?_⟩, hbody⟩, h5⟩
@@ -1196,7 +1214,7 @@ theorem respond_opens {seq : Nat} {c : Conn} {head : Request} {close : Bool}
     {r : Response} {mode : Stream.Mode} (hm : Stream.mode? r = some mode)
     (hs : streamable close r = true) (hend : c.ending = false) :
     (respond seq r c).slots = c.slots.set (seq - c.written)
-      (.stream { head, events := mode == .events, close, pending := streamHead close r
+      (.stream { head, events := mode == .events, close, pending := streamHead close r c.date
                  after := head.header? "last-event-id" }) := by
   simp [respond, hw, h, hm, hs, hend]
 
@@ -1227,7 +1245,7 @@ theorem respond_opens_ending {seq : Nat} {c : Conn} {head : Request} {close : Bo
     {r : Response} {mode : Stream.Mode} (hm : Stream.mode? r = some mode)
     (hs : streamable close r = true) (hend : c.ending = true) :
     (respond seq r c).slots = c.slots.set (seq - c.written)
-      (.stream { head, events := mode == .events, close, pending := streamHead close r
+      (.stream { head, events := mode == .events, close, pending := streamHead close r c.date
                  after := head.header? "last-event-id"
                  state := if mode == .events then .ended else .cut }) := by
   simp [respond, hw, h, hm, hs, hend, Slot.stop]
@@ -1307,7 +1325,7 @@ theorem flushStream_ended {c : Conn} (hc : c.closed = false) {o : Outflow} {rest
 theorem step_ended_events {c : Conn} (hc : c.closed = false) {o : Outflow} {rest : List Slot}
     (hs : c.slots = .stream o :: rest) (he : o.events = true) (hst : o.state = .going) :
     .write c.written lastChunk ∈ (step cfg now c .ended).2 := by
-  have hq : (quiet c).slots = .stream { o with state := .ended } :: rest.map Slot.stop := by
+  have hq : (quiet c).slots = .stream { o with state := .ended } :: rest.map (Slot.stop c.date) := by
     simp [quiet, hs, Slot.stop, hst, he]
   obtain ⟨hw, hsl, -, -, -, -, hcl⟩ := flush_eq now (quiet c)
   rcases e1 : flush now (quiet c) with ⟨c1, a1⟩
@@ -1362,7 +1380,7 @@ theorem step_responded_ending_events {c : Conn} (hc : c.closed = false) (hend : 
     (hm : Stream.mode? r = some .events) (hok : streamable close r = true) :
     .write c.written lastChunk ∈ (step cfg now c (.responded c.written r)).2 := by
   have hq : (respond c.written r c).slots
-      = .stream { head, events := true, close, pending := streamHead close r
+      = .stream { head, events := true, close, pending := streamHead close r c.date
                   after := head.header? "last-event-id", state := .ended } :: rest := by
     rw [respond_opens_ending (head := head) (close := close) (Nat.le_refl _) (by simp [hs]) hm hok
       hend]
@@ -1390,7 +1408,7 @@ theorem step_responded_ending_bytes {c : Conn} (hc : c.closed = false) (hend : c
     .close ∈ (step cfg now c (.responded c.written r)).2
       ∧ (step cfg now c (.responded c.written r)).1.closed = true := by
   have hq : (respond c.written r c).slots
-      = .stream { head, events := false, close, pending := streamHead close r
+      = .stream { head, events := false, close, pending := streamHead close r c.date
                   after := head.header? "last-event-id", state := .cut } :: rest := by
     rw [respond_opens_ending (head := head) (close := close) (Nat.le_refl _) (by simp [hs]) hm hok
       hend]
@@ -1404,7 +1422,7 @@ theorem step_responded_ending_bytes {c : Conn} (hc : c.closed = false) (hend : c
     exact hc
   have hcut : .close ∈ (flushStream cfg now c1).2 ∧ (flushStream cfg now c1).1.closed = true := by
     unfold flushStream
-    cases hp : (streamHead close r).isEmpty <;> simp [hc1, hsl, hp]
+    cases hp : (streamHead close r c.date).isEmpty <;> simp [hc1, hsl, hp]
   rcases e2 : flushStream cfg now c1 with ⟨c2, a2⟩
   rw [e2] at hcut
   obtain ⟨hclose, hc2⟩ := hcut
@@ -1534,22 +1552,34 @@ theorem pump_piece {c : Conn} {s k : Nat} {request : Request}
 
 /-! What is written -/
 
-theorem sendable_writable (close : Bool) (r : Response) : (sendable close r).writable = true := by
+theorem sendable_writable (close : Bool) (r : Response) (date : Option String := none) :
+    (sendable close r date).writable = true := by
   unfold sendable
   dsimp only
   split
   · assumption
-  · decide
+  · cases date <;> simp [Response.writable, dated, Response.header?, headerValue?, List.all_filter]
 
 /-- What a connection writes for a response to a request other than `HEAD` is read back by the
 client's reader as that response, as soon as its last byte is there, whatever follows. -/
-theorem read_encode (close : Bool) (r : Response) {limit : Nat}
-    (hlimit : (encode false close r).size ≤ limit) (tail : ByteArray) (ended : Bool) :
-    Response.read limit (encode false close r ++ tail) ended
-      = .done (some { sendable close r with
-          headers := ("content-length", toString (sendable close r).body.size)
-            :: Response.lowered (sendable close r).headers }) :=
-  Response.read_wire (sendable_writable close r) hlimit tail ended
+theorem read_encode (close : Bool) (r : Response) {limit : Nat} (date : Option String := none)
+    (hlimit : (encode false close r date).size ≤ limit) (tail : ByteArray) (ended : Bool) :
+    Response.read limit (encode false close r date ++ tail) ended
+      = .done (some { sendable close r date with
+          headers := ("content-length", toString (sendable close r date).body.size)
+            :: Response.lowered (sendable close r date).headers }) :=
+  Response.read_wire (sendable_writable close r date) hlimit tail ended
+
+/-- What is written for a response carries the date it is given, once, unless the response
+has a `Date` of its own. -/
+theorem sendable_date (close : Bool) (r : Response) {date : String} (hr : r.header? "date" = none)
+    (hd : Response.kept ("Date", date) = true) :
+    ("Date", date) ∈ (sendable close r (some date)).headers := by
+  unfold sendable
+  dsimp only
+  split
+  · simp [dated, hr, hd]
+  · simp [dated, Response.header?, headerValue?, hd]
 
 /-! Connections -/
 

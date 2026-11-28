@@ -57,7 +57,9 @@ does. The identity is loaded before the server listens, and again by `Server.rel
 SIGHUP while `stopOnSignal` waits; each connection keeps the one it began with. Without it nothing
 of TLS is loaded or run.
 
-One refusal is made here: `503` when the runtime's inbox is full.
+One refusal is made here: `503` when the runtime's inbox is full. Before each step the loop
+tells the connection the date by the wall clock (`Conn.date`), so that what it writes carries a
+`Date` header.
 -/
 
 public section
@@ -297,6 +299,8 @@ private structure Ctx (up : Upgrade) where
   unroute : ReqId → BaseIO Unit
   /-- Forget the connection, which has closed. -/
   leave : BaseIO Unit
+  /-- The value of the `Date` header now. -/
+  date : BaseIO (Option String)
 
 /-- Whether the last write has failed. One still going on has not. -/
 private def failedWrite {up : Upgrade} (loop : Loop up) : BaseIO Bool := do
@@ -336,7 +340,7 @@ after `broken` is done in place of the rest. -/
 private partial def react {up : Upgrade} (ctx : Ctx up) (line : Line up) (loop : Loop up)
     (event : Conn.Event) : BaseIO (Loop up) := do
   let event := if ← failedWrite loop then .broken else event
-  let (conn, actions) := loop.conn.step ctx.conn (← IO.monoMsNow) event
+  let (conn, actions) := { loop.conn with date := ← ctx.date }.step ctx.conn (← IO.monoMsNow) event
   let mut loop := { loop with conn }
   let mut todo := actions
   repeat
@@ -622,6 +626,15 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
   /- The connections that switched protocols, by the id their head entered with. -/
   let routes ← Mutex.new ({} : Std.HashMap ReqId (Response → BaseIO Unit))
   let ops ← Ops.new config.ops
+  /- The `Date` header's value, made again when the second changes. -/
+  let dates ← IO.mkRef ((0 : Nat), (none : Option String))
+  let date : BaseIO (Option String) := do
+    let now_s := (← Log.wallMs) / 1000
+    let (at_s, last) ← dates.get
+    if at_s == now_s && last.isSome then return last
+    let made := Conn.httpDate (now_s * 1000)
+    dates.set (now_s, made)
+    return made
   let gate := config.gate
   let desk ← Mutex.new ({ waiting := Waiting.start 0 } : Desk)
   /- Do what the gate decides on `msg`, but pass nothing on; answer whom it answers. -/
@@ -754,7 +767,8 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
         route id push := routes.atomically (modify (·.insert id push))
         unroute id := if upgrade.isSome then routes.atomically (modify (·.erase id)) else pure ()
         leave := server.connections.atomically do
-          modify fun c => { c with count := c.count.leave, alive := c.alive.erase id } }
+          modify fun c => { c with count := c.count.leave, alive := c.alive.erase id }
+        date }
       set { c with count, alive := c.alive.insert id
                      { box := line.box, ended := line.ended, tell := tell ctx line false },
                    next := c.next + 1 }
