@@ -5,11 +5,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Postgres.IO.Client
-public import Lanes.Services.Postgres.Pool
+public import Lanes.Lib.Pool
 
 /-!
 The IO of a pool of connections to PostgreSQL. Which connection a client gets, when one is opened
-or closed, and who waits or is refused, are `Pool.step`'s (`Lanes/Services/Postgres/Pool.lean`,
+or closed, and who waits or is refused, are `Pool.step`'s (`Lanes/Lib/Pool.lean`,
 proved); whether a connection handed back may be handed out again is `Conn.reusable`, pure. This
 file opens and closes the connections, keeps the clients waiting on promises, numbers
 connections and clients from one counter, so that no number is used twice (the premise of
@@ -24,28 +24,28 @@ open Std Std.Async
 
 structure Pool where
   cfg : Client.Config
-  policy : Pool.Config
-  state : IO.Ref Pool.State
+  policy : Lanes.Pool.Config
+  state : IO.Ref Lanes.Pool.State
   sessions : IO.Ref (Std.HashMap Nat Session)
-  clients : IO.Ref (Std.HashMap Nat (IO.Promise (Except Pool.Refusal Nat)))
+  clients : IO.Ref (Std.HashMap Nat (IO.Promise (Except Lanes.Pool.Refusal Nat)))
   next : IO.Ref Nat
 
 namespace Pool
 
-def new (cfg : Client.Config) (policy : Pool.Config := {}) : BaseIO Pool := do
+def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool := do
   return { cfg, policy, state := ← IO.mkRef {}, sessions := ← IO.mkRef {}, clients := ← IO.mkRef {},
            next := ← IO.mkRef 0 }
 
 def fresh (p : Pool) : BaseIO Nat := p.next.modifyGet fun n => (n, n + 1)
 
-def answer (p : Pool) (client : Nat) (a : Except Pool.Refusal Nat) : BaseIO Unit := do
+def answer (p : Pool) (client : Nat) (a : Except Lanes.Pool.Refusal Nat) : BaseIO Unit := do
   if let some promise ← p.clients.modifyGet fun m => (m[client]?, m.erase client) then
     promise.resolve a
 
 /-- Tell the policy `e` and do what it answers. -/
-partial def tell (p : Pool) (e : Pool.Event) : Async Unit := do
+partial def tell (p : Pool) (e : Lanes.Pool.Event) : Async Unit := do
   let actions ← p.state.modifyGet fun st =>
-    let (st, actions) := Pool.step p.policy st e
+    let (st, actions) := Lanes.Pool.step p.policy st e
     (actions, st)
   for a in actions do
     match a with
@@ -64,7 +64,7 @@ partial def tell (p : Pool) (e : Pool.Event) : Async Unit := do
         background (try s.close catch _ => pure ())
 
 /-- A connection, its number and its session, or why there is none by the deadline. -/
-def checkout (p : Pool) (deadline_ms : Nat) : Async (Except Pool.Refusal (Nat × Session)) := do
+def checkout (p : Pool) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refusal (Nat × Session)) := do
   let client ← p.fresh
   let promise ← IO.Promise.new
   p.clients.modify (·.insert client promise)
@@ -86,7 +86,7 @@ def checkin (p : Pool) (conn : Nat) (s : Session) : Async Unit := do
 
 /-- Run `work` on a connection of the pool, and hand it back, also when `work` throws. -/
 def withSession {α : Type} (p : Pool) (deadline_ms : Nat) (work : Session → Async α) :
-    Async (Except Pool.Refusal α) := do
+    Async (Except Lanes.Pool.Refusal α) := do
   match ← p.checkout deadline_ms with
   | .error why => return .error why
   | .ok (conn, s) =>

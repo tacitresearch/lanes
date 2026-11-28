@@ -62,6 +62,7 @@ public import Lanes.Lib.Net.Ip
 public import Lanes.Lib.Net.IO.Tls
 public import Lanes.Lib.Net.Percent
 public import Lanes.Lib.Net.Url
+public import Lanes.Lib.Pool
 public import Lanes.Lib.RateLimit
 public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Time.Format
@@ -138,6 +139,7 @@ public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Ops
 public import Lanes.Web.IO.Server
 public import Lanes.Web.IO.SignIn
+public import Lanes.Web.IO.Store
 
 /-!
 The Lanes API: everything an application's executable code needs, and the tools its proofs use.

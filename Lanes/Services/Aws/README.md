@@ -17,7 +17,7 @@ SES takes no idempotency key, so a send made again may send the message twice. A
 must be sent once is a job of an outbox (`Lanes/Db/Jobs.lean`), written in the transaction that
 causes it, and sent by the outbox's worker (`Lanes/Db/Worker.lean`) through `Ses.perform`, with
 `Ses.classify` reading the answer. Each attempt is numbered by the job's id and lease
-(`Ses.jobPort`); the id is not sent, since SES has nothing that would dedupe by it.
+(`Worker.callPort`); the id is not sent, since SES has nothing that would dedupe by it.
 
 - With `attempts_max := 1` and no period, each email is sent at most once. The claim that takes
   a job counts its one attempt, and every later claim fails the job instead of taking it again

@@ -100,6 +100,10 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Keys.once_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Keys.once_again
 
+-- Lanes.Db.Worker
+/-- info: 'Lanes.Db.Worker.attemptOf_attemptNumber' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.Worker.attemptOf_attemptNumber
+
 -- Lanes.Db.WorkerSound
 /-- info: 'Lanes.Db.Worker.committed_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.committed_only
