@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Tests.Live
 
 /-!
 The HTTPS client against `openssl s_server`, with certificates made for the test by `openssl`: a
@@ -136,8 +137,7 @@ def says (answer : Option Response) (text : String) : Bool :=
   answer.any fun r => r.status == 200 && String.fromUTF8? r.body == some text
 
 def offline : Async (List (String × Bool)) := do
-  let dir : System.FilePath :=
-    s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lanes-tls-{← IO.monoNanosNow}"
+  let dir ← Tests.Live.scratch "tls"
   IO.FS.createDirAll dir
   IO.FS.writeFile (dir / "ca.cnf") config
   IO.FS.writeFile (dir / "hello") "hello over tls\n"

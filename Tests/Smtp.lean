@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Lib.Mail.Sound
 import Lanes.Web.Http.Multipart
 import Tests.Tls
+import Tests.Live
 
 /-!
 Mail: messages as written, the SMTP client fed sessions, and the client against a server.
@@ -404,7 +405,7 @@ def session (exe : System.FilePath) (dir : System.FilePath) (mode : String) (sec
 def live : IO (List (String × Bool)) := do
   let some exe ← python | return []
   unless ← Tests.Tls.hasOpenssl do return []
-  let dir : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lanes-smtp-{← IO.monoNanosNow}"
+  let dir ← Tests.Live.scratch "smtp"
   IO.FS.createDirAll dir
   IO.FS.writeFile (dir / "ca.cnf") Tests.Tls.config
   Tests.Tls.authority dir "ca"

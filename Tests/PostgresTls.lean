@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Tests.Tls
 import Lanes.Services.Postgres
+import Tests.Live
 
 /-!
 The PostgreSQL client over TLS. Against `openssl s_server`, where there is an `openssl` command,
@@ -84,8 +85,7 @@ def contains (hay needle : ByteArray) : Bool :=
   (List.range (hay.size + 1 - needle.size)).any fun i => hay.extract i (i + needle.size) == needle
 
 def offline : Async (List (String × Bool)) := do
-  let dir : System.FilePath :=
-    s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lanes-pgtls-{← IO.monoNanosNow}"
+  let dir ← Tests.Live.scratch "pgtls"
   IO.FS.createDirAll dir
   IO.FS.writeFile (dir / "ca.cnf") Tests.Tls.config
   authority dir "ca"
@@ -217,7 +217,7 @@ def pooled (port : UInt16) (trust : Tls.Trust) : Async (List (String × Bool)) :
 with the system's authorities, which do not hold the test's, it is refused; with
 `sslrootcert` under `~/.postgresql/root.crt`, the default, it opens. -/
 def fromSettings (port : UInt16) (certs : String) : Async (List (String × Bool)) := do
-  let home : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lanes-home-{← IO.monoNanosNow}"
+  let home ← Tests.Live.scratch "home"
   IO.FS.createDirAll (home / ".postgresql")
   IO.FS.writeFile (home / ".postgresql" / "root.crt") (← IO.FS.readFile s!"{certs}/ca.pem")
   let vars := [("HOME", home.toString), ("USER", "nobody")]

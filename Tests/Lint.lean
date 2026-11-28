@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import LanesCli.Lint
+import Tests.Live
 
 /-! `lanes lint` and `lanes lint --fix` on a small project written to a temporary directory. -/
 
@@ -36,10 +37,6 @@ def expectedIndex (third : Bool) : String :=
     ++ "- [D2. Second, `code`](D2-second.md)\n"
     ++ (if third then "- [D3. Third](D3-third.md): partly superseded by D2 (a part)\n" else "")
     ++ "\n### Superseded\n\n- [D1. First](D1-first.md): superseded by D2\n"
-
-def scratch : IO System.FilePath := do
-  let dir := (← IO.getEnv "TMPDIR").getD "/tmp"
-  return s!"{dir}/lanes-lint-{← IO.monoNanosNow}"
 
 def fixTests (root : System.FilePath) : IO (List (String × Bool)) := do
   project root
@@ -210,11 +207,11 @@ def layerTests (root : System.FilePath) : IO (List (String × Bool)) := do
 
 
 def tests : IO (List (String × Bool)) := do
-  let root ← scratch
-  let other ← scratch
-  let third ← scratch
-  let fourth ← scratch
-  let sixth ← scratch
+  let root ← Tests.Live.scratch "lint"
+  let other ← Tests.Live.scratch "lint"
+  let third ← Tests.Live.scratch "lint"
+  let fourth ← Tests.Live.scratch "lint"
+  let sixth ← Tests.Live.scratch "lint"
   try
     let results := (← fixTests root) ++ (← problemTests other) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth)

@@ -6,6 +6,7 @@ import Lanes
 import Tests.Web
 import Tests.Fronted
 import Tests.Live
+import Tests.Log
 
 /-!
 Metrics, health and the access log. The rendering against text checked by hand; who may read the
@@ -19,7 +20,8 @@ with all of it on as with all of it off. Last, a process stopped by SIGTERM with
 
 namespace Tests.Ops
 
-open Lanes Lanes.Http Lanes.Metrics Std Std.Async
+open Lanes Lanes.Http Lanes.Metrics Std Std.Async Tests.Live
+open Tests.Log (field)
 
 def sample : List Family :=
   [ { name := "http_requests_total", help := "Requests.\nWith a \\ backslash."
@@ -58,9 +60,6 @@ def access : Ops.Access :=
 
 def awkward : Ops.Access :=
   { access with path := ["a\nb", "q\"x"], method := .post, status := 503, duration_us := 7 }
-
-def field (line key : String) : Option Json :=
-  (Json.parse line).toOption.bind fun j => (j.getObjVal? key).toOption
 
 def loopback : Option Ip.Addr := Ip.parse "127.0.0.1"
 
@@ -290,8 +289,9 @@ def refusedTest : Async (List (String × Bool)) := do
   let some port := server.port | return [("ops: the server reports its port", false)]
   let held ← TCP.Socket.Client.mk
   held.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
-  Async.sleep 200
-  let refused ← try Tests.Web.fetch port "/metrics" catch _ => pure ""
+  -- Until the server has counted the held connection, another is let in and answered.
+  let refused ← waitFor 10000 do
+    return (← try Tests.Web.fetch port "/metrics" catch _ => pure "").isEmpty
   held.close
   let mut page := ""
   let mut more := 0
@@ -303,7 +303,7 @@ def refusedTest : Async (List (String × Bool)) := do
   server.stop
   return [
     ("ops: a connection beyond the bound is closed and counted",
-      refused.isEmpty && valueOf page "lanes_http_connections_refused_total" == some (1 + more)) ]
+      refused && valueOf page "lanes_http_connections_refused_total" == some (1 + more)) ]
 
 /-- The same requests, with all of it off and with all of it on and probed between them: the
 same inputs enter the system, the four the gate admits (`/bad` it refuses before the runtime). -/
@@ -333,39 +333,15 @@ def inputsTest : Async (List (String × Bool)) := do
 
 /-! ## A stop -/
 
-/-- Wait for a child's exit, for at most `ms`; kill it if it has not. -/
-def exitWithin {cfg : IO.Process.StdioConfig} (child : IO.Process.Child cfg) (ms : Nat) :
-    Async (Option UInt32) := do
-  let waited ← IO.asTask (prio := .dedicated) child.wait
-  let code ← Tests.Live.within ms (await waited)
-  if code.isNone then child.kill
-  return code.bind (·.toOption)
-
-/-- The next line of `out`, waited for at most `ms`. -/
-def lineWithin (out : IO.FS.Handle) (ms : Nat) : Async String := do
-  let line ← IO.asTask (prio := .dedicated) out.getLine
-  return (((← Tests.Live.within ms (await line)).bind (·.toOption)).getD "").trimAscii.toString
-
-/-- Poll readiness until it answers `want`, at most 500 times. -/
-def readiness (port : UInt16) (want : String) : Async Bool := do
-  for _ in [0:500] do
-    if status (← Tests.Web.fetch port "/readyz") == want then return true
-    Async.sleep 10
-  return false
+/-- Whether readiness answers `want` within ten seconds. -/
+def readiness (port : UInt16) (want : String) : Async Bool :=
+  waitFor 10000 do return status (← Tests.Web.fetch port "/readyz") == want
 
 /-- A child serves, a request starts work, and the child is sent SIGTERM; the work is done during
 the drain if `finish`. What the request was answered, whether each step was seen, and the exit
 status. -/
 def stopRun (drain_ms : Nat) (finish : Bool) : Async (Option (String × Bool × Option UInt32)) := do
-  let child ← IO.Process.spawn {
-    cmd := ((← IO.appPath).parent.getD "." / "lanesStopChild").toString
-    args := #[toString drain_ms]
-    stdin := .piped, stdout := .piped }
-  let some port := ((← lineWithin child.stdout 60000).dropPrefix? "listening ").bind
-      (·.toString.toNat?) |
-    child.kill
-    return none
-  let port := port.toUInt16
+  let some (child, port) ← spawnChild #[toString drain_ms] | return none
   let ready ← readiness port "200"
   let request ← async (Tests.Web.fetch port "/work")
   let started := (← lineWithin child.stdout 10000) == "working"
@@ -375,7 +351,7 @@ def stopRun (drain_ms : Nat) (finish : Bool) : Async (Option (String × Bool × 
   if finish then
     stdin.putStrLn "done"
     stdin.flush
-  let response ← Tests.Live.within 10000 (await request)
+  let response ← within 10000 (await request)
   let code ← exitWithin child 10000
   return some ((response.getD "").take 12 |>.toString, ready && started && draining, code)
 

@@ -143,9 +143,9 @@ def case : Oracle.Gen Case := do
 
 def edges : List Case :=
   let ops := ["decode", "canonical"]
-  (Tests.Cbor.appendixA.flatMap fun (_, h) => ops.map fun op => ⟨op, Tests.Cbor.hexOf h⟩)
-    ++ (Tests.Cbor.appendixALoose.flatMap fun (h, _) => ops.map fun op => ⟨op, Tests.Cbor.hexOf h⟩)
-    ++ (Tests.Cbor.appendixF.map fun h => ⟨"decode", Tests.Cbor.hexOf h⟩)
+  (Tests.Cbor.appendixA.flatMap fun (_, h) => ops.map fun op => ⟨op, Tests.Live.hex h⟩)
+    ++ (Tests.Cbor.appendixALoose.flatMap fun (h, _) => ops.map fun op => ⟨op, Tests.Live.hex h⟩)
+    ++ (Tests.Cbor.appendixF.map fun h => ⟨"decode", Tests.Live.hex h⟩)
 
 def package : Package where
   name := "cbor"

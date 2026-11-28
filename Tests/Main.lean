@@ -149,18 +149,17 @@ def main (args : List String) : IO UInt32 := do
     ++ Checks.tests ++ Checks.Google.tests ++ Checks.GitHub.tests
     ++ Tests.Restart.tests ++ Tests.Smtp.tests
   let json := Lanes.Testing.wantsJson args
-  match args.filter (· != "--json") with
-  | [] =>
-    let pure := pure ++ (← Tests.ReadRequest.corpusTests) ++ (← Tests.Lint.tests)
+  let impure : IO (List (String × Bool)) := do
+    return (← Tests.ReadRequest.corpusTests) ++ (← Tests.Lint.tests)
       ++ (← Tests.New.tests) ++ (← Tests.Copies.tests) ++ (← Tests.Tutorial.tests) ++ (← Tests.TutorialWeb.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Service.replayAll)
       ++ (← Tests.Json.suite) ++ (← Tests.HttpConn.checks) ++ (← Tests.Postgres.psqlTests) ++ (← Tests.PostgresConn.checks) ++ (← Tests.PostgresPool.checks) ++ (← Tests.StoreModel.checks)
       ++ (← Tests.MultipartModel.checks) ++ (← Tests.Testing.runnerTests) ++ (← Tests.Smtp.recordedTests)
+  match args.filter (· != "--json") with
+  | [] =>
+    let pure := pure ++ (← impure)
     failures json pure
     report args (pure ++ (← live)) pure.length
-  | ["fast"] => report args (pure ++ (← Tests.ReadRequest.corpusTests) ++ (← Tests.Lint.tests)
-      ++ (← Tests.New.tests) ++ (← Tests.Copies.tests) ++ (← Tests.Tutorial.tests) ++ (← Tests.TutorialWeb.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Service.replayAll)
-      ++ (← Tests.Json.suite) ++ (← Tests.HttpConn.checks) ++ (← Tests.Postgres.psqlTests) ++ (← Tests.PostgresConn.checks) ++ (← Tests.PostgresPool.checks) ++ (← Tests.StoreModel.checks)
-      ++ (← Tests.MultipartModel.checks) ++ (← Tests.Smtp.recordedTests))
+  | ["fast"] => report args (pure ++ (← impure))
   | ["live"] => report args (← live)
   | _ =>
     IO.eprintln "usage: lanesTest [fast|live] [--json]"

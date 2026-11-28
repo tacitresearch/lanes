@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Tests.Fixtures.Bank
+import Tests.Live
 
 /-!
 Tests of the runtime shell: run a system on its worker threads with recording on, then replay
@@ -14,7 +15,7 @@ its transitions, and wire inputs, the clock, outputs and stopping correctly.
 
 namespace Tests.Runtime
 
-open Lanes Std Std.Async
+open Lanes Std Std.Async Tests.Live
 
 /-! A system that exercises stopping, lost mail, restarts and timers. -/
 
@@ -238,10 +239,6 @@ abbrev clockSystem : System clockSig where
   actor _ := clock
   accept x := ⟨(), x⟩
 
-def throws {α : Type} (action : Async α) : Async Bool := do
-  try discard action; return false
-  catch _ => return true
-
 def timerTest : Async (List (String × Bool)) := do
   let rt ← Runtime.start clockSystem
   let t0 ← IO.monoMsNow
@@ -383,9 +380,6 @@ def busyStopTest : Async (List (String × Bool)) := do
   return [("stop: a runtime that never runs out of work still ends",
     (← throws (rt.input ())) && !(← rt.tryInput ()))]
 
-def soon {α : Type} (ms : Nat) (action : Async α) : Async (Option α) :=
-  Async.race (some <$> action) (do Async.sleep (.ofNat ms); return none)
-
 /-- Commands handed over before `stop` are finished by it, even by a worker that lets go of the
 actor after each (a budget of one), an inbox configured with no room still takes one input at a
 time, and a handler that throws does not end the runtime. -/
@@ -407,15 +401,15 @@ def dutiesTest : Async (List (String × Bool)) := do
     stopped.resolve ()
   Async.sleep 20
   release.resolve ()
-  let ended ← soon 2000 (await stopped.result?)
+  let ended ← within 2000 (await stopped.result?)
   let narrow ← Runtime.start clockSystem { inboxCapacity := 0 }
-  let taken ← soon 2000 (narrow.input (.echo 1))
+  let taken ← within 2000 (narrow.input (.echo 1))
   narrow.stop
   let seen ← IO.mkRef #[]
   let throwing ← Runtime.start clockSystem {} fun out => do
     if out == 2 then throw (IO.userError "this handler fails on 2")
     seen.modify (·.push out)
-  let alive ← soon 2000 do
+  let alive ← within 2000 do
     try
       for n in [1:4] do throwing.input (.echo n)
       throwing.idle
@@ -451,8 +445,8 @@ def restingTest : Async (List (String × Bool)) := do
   let outputs ← IO.mkRef #[]
   let rt ← Runtime.start restingSystem {} fun out => outputs.modify (·.push out)
   rt.input (.arm 30)
-  let fired ← soon 2000 (rt.idle (timers := true))
-  let ticks ← soon 2000 (rt.state ())
+  let fired ← within 2000 (rt.idle (timers := true))
+  let ticks ← within 2000 (rt.state ())
   rt.stop
   return [("release: an actor at rest with a timer pending is kept, and the timer fires",
     fired.isSome && ticks == some 1 && (← outputs.get) == #[tickOutput])]
@@ -591,13 +585,6 @@ abbrev spread : System spreadSig where
       else (s + 1, if s = 0 then [.emit 0] else []) }
   accept n := ⟨0, n⟩
 
-/-- Poll `ready` every millisecond, for at most `ms` milliseconds. -/
-def waitFor (ms : Nat) (ready : BaseIO Bool) : IO Bool := do
-  for _ in [0:ms] do
-    if ← ready then return true
-    IO.sleep 1
-  ready
-
 def highWaterTest : Async (List (String × Bool)) := do
   let entered ← IO.Promise.new
   let release ← IO.Promise.new
@@ -617,7 +604,7 @@ def highWaterTest : Async (List (String × Bool)) := do
   IO.sleep 50
   let waited := (← IO.getTaskState waiter.result?) != .finished
   release.resolve ()
-  let woken := (← soon 10000 (await waiter)).isSome
+  let woken := (← within 10000 (await waiter)).isSome
   rt.idle
   let replayed ← replay spread rt
   rt.stop
@@ -699,7 +686,7 @@ def timerCountTest : Async (List (String × Bool)) := do
   let mut counted := true
   for round in [1:1001] do
     for i in List.finRange 8 do rt.input i
-    if (← soon 5000 (rt.idle (timers := true))).isNone then
+    if (← within 5000 (rt.idle (timers := true))).isNone then
       ended := false
       break
     unless (← (List.finRange 8).mapM fun i => rt.state i).all (· == round) do
