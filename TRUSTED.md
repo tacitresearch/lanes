@@ -235,8 +235,10 @@ conflicts, fails or loses an answer, as PostgreSQL may. No deployed system
 imports them (`import Lanes` and the services' umbrellas do not include them), so no property of an
 application rests on it, and its lines are not counted above. The tests that run against it do
 rest on it: a fake that accepts what the real service refuses makes a test pass that should
-fail. The fake S3 checks each signature with the same functions the client signs with
-(`SigV4.authorization`, `SigV4.signature`), so it does not check that those are S3's; the AWS
+fail. The fakes run on one server (`Testing.serve`), which reads a request with the server's
+reader (`Request.read`) and writes an answer as the server writes one, so a fake refuses the
+bytes the server refuses. The fake S3 checks each signature with the same functions the client
+signs with (`SigV4.authorization`, `SigV4.signature`), so it does not check that those are S3's; the AWS
 test suite does (`Tests/SigV4.lean`). It judges a form with `Post.check`, the function its
 tests exercise, so it does not check that S3 judges a form so. What the fakes refuse is tested
 (`Tests/Testing.lean`).

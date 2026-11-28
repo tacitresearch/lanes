@@ -51,13 +51,10 @@ def pack (width : Nat) : List Char → List (List Char) → List (List Char)
 
 /-! ## Header text -/
 
-def asciiAlnum (c : Char) : Bool :=
-  (48 ≤ c.toNat && c.toNat ≤ 57) || (65 ≤ c.toNat && c.toNat ≤ 90) || (97 ≤ c.toNat && c.toNat ≤ 122)
-
 /-- What `Q` writes as itself: what RFC 2047 §5 (3) allows in a phrase, so that one encoding
 serves a subject and a name. -/
 def qLiteral (c : Char) : Bool :=
-  asciiAlnum c || c == '!' || c == '*' || c == '+' || c == '-' || c == '/'
+  c.isAlphanum || c == '!' || c == '*' || c == '+' || c == '-' || c == '/'
 
 def qChar (c : Char) : List Char :=
   if qLiteral c then [c] else if c == ' ' then ['_'] else (String.utf8EncodeChar c).flatMap hexByte

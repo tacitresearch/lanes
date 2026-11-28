@@ -27,10 +27,6 @@ knowingly.
 
 namespace Lanes.Http
 
-/-- The value of the first header named `name`, in any case. -/
-def headerValue? (headers : List (String × String)) (name : String) : Option String :=
-  (headers.find? (·.1.toLower == name)).map (·.2)
-
 /-- Whether an `Accept-Encoding` value takes gzip: named, as `gzip` or `x-gzip`, or matched by
 `*`, with a weight above zero. -/
 def accepts (acceptEncoding : String) : Bool :=
@@ -69,9 +65,9 @@ def compressible (c : Compression) (contentType : String) : Bool :=
 size within the bounds, with a status that has a body, not encoded and not `no-transform`. -/
 def eligible (c : Compression) (r : Response) : Bool :=
   200 ≤ r.status && r.status != 204 && r.status != 206 && r.status != 304
-    && (headerValue? r.headers "content-type").any c.compressible
-    && (headerValue? r.headers "content-encoding").isNone
-    && !((headerValue? r.headers "cache-control").any fun v => (v.toLower.splitOn "no-transform").length > 1)
+    && (r.header? "content-type").any c.compressible
+    && (r.header? "content-encoding").isNone
+    && !((r.header? "cache-control").any fun v => (v.toLower.splitOn "no-transform").length > 1)
     && c.bytes_min ≤ r.body.size && r.body.size ≤ c.bytes_max
 
 /-- A strong entity tag made weak; a weak one as it is. -/
@@ -99,7 +95,7 @@ end Compression
 most `max` bytes; any other coding is left as it is. `Content-Encoding` and `Content-Length` are
 dropped from a response decoded. -/
 def decode (max : Nat) (r : Response) : Except String Response :=
-  match (headerValue? r.headers "content-encoding").map (·.trimAscii.toString.toLower) with
+  match (r.header? "content-encoding").map (·.trimAscii.toString.toLower) with
   | some "gzip" | some "x-gzip" => done (Gzip.decompress max r.body)
   | some "deflate" =>
     match Zlib.decompress max r.body with

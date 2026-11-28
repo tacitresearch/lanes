@@ -8,6 +8,7 @@ module
 Numbers written in a base up to 16, most significant digit first: as few digits as it takes
 (`digits`, never a leading zero) or a fixed number of them (`split`), and read back (`join`,
 `ofChars?`). The text formats in `Lanes/Data/` write and read their numbers through these.
+Bytes are written in hex, two lowercase digits each, and read back (`Bytes.unhex?_hex`).
 -/
 
 @[expose] public section
@@ -250,3 +251,44 @@ theorem ofChars?_lt {b : Nat} {cs : List Char} {n : Nat} (h : ofChars? b cs = so
   exact join_lt (lt_of_values? hds)
 
 end Lanes.Digits
+
+namespace Lanes.Bytes
+
+def hex (bytes : ByteArray) : String :=
+  String.ofList (bytes.data.toList.flatMap fun (b : UInt8) =>
+    [Digits.char (b.toNat / 16), Digits.char (b.toNat % 16)])
+
+def nibble? (c : Char) : Option UInt8 :=
+  if '0' ≤ c ∧ c ≤ '9' then some (c.toNat - 48).toUInt8
+  else if 'a' ≤ c ∧ c ≤ 'f' then some (c.toNat - 87).toUInt8
+  else none
+
+def unhexList : List Char → Option (List UInt8)
+  | [] => some []
+  | hi :: lo :: rest => do
+    let h ← nibble? hi
+    let l ← nibble? lo
+    return (h <<< 4 ||| l) :: (← unhexList rest)
+  | [_] => none
+
+/-- Lowercase hex only, so that one byte string has one spelling. -/
+def unhex? (s : String) : Option ByteArray :=
+  (unhexList s.toList).map fun bytes => ⟨bytes.toArray⟩
+
+private theorem nibbles : ∀ b : UInt8, nibble? (Digits.char (b.toNat / 16)) = some (b >>> 4)
+    ∧ nibble? (Digits.char (b.toNat % 16)) = some (b &&& 15) ∧ ((b >>> 4) <<< 4 ||| (b &&& 15)) = b := by
+  decide
+
+private theorem unhexList_hex (bytes : List UInt8) :
+    unhexList (bytes.flatMap fun (b : UInt8) =>
+      [Digits.char (b.toNat / 16), Digits.char (b.toNat % 16)]) = some bytes := by
+  induction bytes with
+  | nil => rfl
+  | cons b bytes ih =>
+    obtain ⟨hi, lo, joined⟩ := nibbles b
+    simp [unhexList, hi, lo, joined, ih]
+
+theorem unhex?_hex (bytes : ByteArray) : unhex? (hex bytes) = some bytes := by
+  simp [unhex?, hex, unhexList_hex]
+
+end Lanes.Bytes

@@ -6,6 +6,7 @@ module
 
 public import Std.Data.HashMap
 public import Lanes.Web.Html.Entities
+public import Lanes.Lib.Encoding.Digits
 
 /-!
 Character references in HTML text decoded as a browser decodes them (the WHATWG standard,
@@ -23,14 +24,12 @@ letter or digit is kept as written, as the standard says, so that `?a=1&copy=2` 
 
 namespace Lanes.Html
 
-def parseHex (s : String) : Nat :=
-  s.foldl (fun n c => n * 16 + (if c.isDigit then c.toNat - 48 else (c.toLower.toNat - 87))) 0
-
 def entities : Std.HashMap String String :=
   (entityTable.splitOn "\n").foldl (init := {}) fun m line =>
     match line.splitOn " " with
     | [name, points] =>
-      m.insert name (String.ofList ((points.splitOn ",").map fun p => Char.ofNat (parseHex p)))
+      m.insert name (String.ofList ((points.splitOn ",").map fun p =>
+        Char.ofNat ((Digits.ofChars? 16 p.toList).getD 0)))
     | _ => m
 
 /-- The longest name in the table, `CounterClockwiseContourIntegral;`. -/
@@ -51,25 +50,16 @@ def numeric (n : Nat) : Char :=
     | some m => Char.ofNat m
     | none => Char.ofNat n
 
-def isAsciiDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
-
-def isAsciiHex (c : Char) : Bool := isAsciiDigit c || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F')
-
-def isAsciiAlnum (c : Char) : Bool := isAsciiDigit c || ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z')
-
-def digitValue (c : Char) : Nat :=
-  if isAsciiDigit c then c.toNat - 48 else if 'a' ≤ c then c.toNat - 87 else c.toNat - 55
-
 /-- The value of digits in a base, stopped past U+10FFFF so that a long run costs nothing. -/
 def digitsValue (base : Nat) (ds : List Char) : Nat :=
-  ds.foldl (fun n c => if n > 0x10FFFF then n else n * base + digitValue c) 0
+  ds.foldl (fun n c => if n > 0x10FFFF then n else n * base + Digits.valueOf c) 0
 
 /-- After `&#`: the character and what follows the reference, or `none` if no digit follows. -/
 def numericRef (cs : List Char) : Option (Char × List Char) :=
   let (base, body) := match cs with
     | 'x' :: rest | 'X' :: rest => (16, rest)
     | rest => (10, rest)
-  let ds := body.takeWhile (if base == 16 then isAsciiHex else isAsciiDigit)
+  let ds := body.takeWhile (if base == 16 then Char.isHexDigit else Char.isDigit)
   if ds.isEmpty then none
   else
     let rest := body.drop ds.length
@@ -78,7 +68,7 @@ def numericRef (cs : List Char) : Option (Char × List Char) :=
 /-- After `&`: the longest name of the table the text starts with, what it stands for and what
 follows it. -/
 def namedRef (inAttribute : Bool) (cs : List Char) : Option (String × List Char) :=
-  let run := (cs.takeWhile isAsciiAlnum).take longestEntity
+  let run := (cs.takeWhile Char.isAlphanum).take longestEntity
   let after := cs.drop run.length
   let withSemi := if after.head? == some ';' then [(run ++ [';'], after.drop 1)] else []
   let candidates := withSemi ++ ((List.range run.length).reverse.map fun k =>
@@ -86,7 +76,7 @@ def namedRef (inAttribute : Bool) (cs : List Char) : Option (String × List Char
   candidates.findSome? fun (name, rest) =>
     (entities.get? (String.ofList name)).bind fun value =>
       let keep := inAttribute && name.getLast? != some ';'
-        && (rest.head?.any fun c => c == '=' || isAsciiAlnum c)
+        && (rest.head?.any fun c => c == '=' || c.isAlphanum)
       if keep then none else some (value, rest)
 
 /-- Characters are written onto `out`; each round reads at least one, so the length of the text

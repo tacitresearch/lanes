@@ -64,16 +64,13 @@ def lf : List Char → List Char
 def oneLine (s : String) : String :=
   String.ofList (s.toList.filter fun c => c != '\r' && c != '\n' && c != '\x00')
 
-def header? (r : Response) (name : String) : Option String :=
-  (r.headers.find? (·.1.toLower == name)).map (·.2)
-
 /-- The event a system gives as its answer to a pull: its body is the data, and the headers
 `event`, `event-id` and `retry` its other fields. -/
 def ofResponse (r : Response) : Event where
   data := String.ofList (lf ((String.fromUTF8? r.body).getD "").toList)
-  event := (header? r "event").map oneLine
-  id := (header? r "event-id").map oneLine
-  retry := (header? r "retry").bind fun v => (decimal? v).filter (· < 10 ^ 18)
+  event := (r.header? "event").map oneLine
+  id := (r.header? "event-id").map oneLine
+  retry := (r.header? "retry").bind fun v => (decimal? v).filter (· < 10 ^ 18)
 
 def response (e : Event) : Response where
   headers := (e.event.map ("event", ·)).toList ++ (e.id.map ("event-id", ·)).toList

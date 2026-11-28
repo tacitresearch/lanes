@@ -29,45 +29,52 @@ def bucket : S3.Bucket :=
   { name := "test", region := "us-east-1",
     endpoint := { host := "127.0.0.1", port := 9000, scheme := .http, addressing := .path } }
 
-/-- A presigned link as the fake reads it off the wire. -/
-def linkRaw (url : String) (verb : String := "GET") : S3.Raw :=
-  { verb, target := "/" ++ "/".intercalate ((url.splitOn "/").drop 3), headers := [("host", "127.0.0.1:9000")], body := .empty }
+/-- A request as the server's reader hands it on. -/
+def incoming (request : Request) : Request.Incoming := { request, headOnly := false, close := true }
 
-def answered (r : S3.Raw) (objects : S3.Objects := [("a", "body".toUTF8, "text/plain")]) : String :=
-  (((String.fromUTF8? (S3.serve creds "test" "us-east-1" objects r).1).getD "").splitOn "\r\n").headD ""
+/-- A presigned link as the fake reads it: its target read as the server's reader reads it. -/
+def link (url : String) (method : Method := .get) : Request.Incoming :=
+  let (path, query) := (Request.target? ("/" ++ "/".intercalate ((url.splitOn "/").drop 3)).toList)
+    |>.toOption.getD ([], [])
+  incoming { method, path, query, headers := [("host", "127.0.0.1:9000")] }
+
+/-- The status the fake answers. -/
+def answered (i : Request.Incoming) (objects : S3.Objects := [("a", "body".toUTF8, "text/plain")]) :
+    Nat :=
+  (S3.serve creds "test" "us-east-1" objects (S3.verb i) i.request).1.status
 
 def s3Tests : List (String × Bool) :=
   let get := S3.presign bucket creds at_ .get (key "a") ⟨600, by decide⟩
   [ ("kit s3: a presigned link the fake's secret signed is answered",
-      answered (linkRaw get) == "HTTP/1.1 200 S3"),
+      answered (link get) == 200),
     ("kit s3: a link signed with another secret, or changed, is refused as S3 refuses it",
-      answered (linkRaw (S3.presign bucket { creds with secretAccessKey := ⟨"other"⟩ } at_ .get
-          (key "a") ⟨600, by decide⟩)) == "HTTP/1.1 403 S3"
-        && answered (linkRaw (get.replace "/test/a?" "/test/b?")) == "HTTP/1.1 403 S3"
-        && answered (linkRaw get "DELETE") == "HTTP/1.1 403 S3"),
+      answered (link (S3.presign bucket { creds with secretAccessKey := ⟨"other"⟩ } at_ .get
+          (key "a") ⟨600, by decide⟩)) == 403
+        && answered (link (get.replace "/test/a?" "/test/b?")) == 403
+        && answered (link get .delete) == 403),
     ("kit s3: a request with no signature is refused",
-      answered { verb := "GET", target := "/test/a", headers := [], body := .empty } == "HTTP/1.1 403 S3"),
+      answered (incoming { method := .get, path := ["test", "a"] }) == 403),
     ("kit s3: a link for another bucket is not found",
-      answered (linkRaw (S3.presign { bucket with name := "other" } creds at_ .get (key "a")
-        ⟨600, by decide⟩)) == "HTTP/1.1 404 S3"),
+      answered (link (S3.presign { bucket with name := "other" } creds at_ .get (key "a")
+        ⟨600, by decide⟩)) == 404),
     ("kit s3: ranges as S3 reads them",
       S3.range? "bytes=2-5" 10 == some (2, 6) && S3.range? "bytes=-3" 10 == some (7, 10)
         && S3.range? "bytes=4-" 10 == some (4, 10) && S3.range? "items=1-2" 10 == none) ]
 
-/-- A form posted to the fake's bucket, as the fake reads it off the wire. -/
-def formRaw (fields : List (String × String)) (file : ByteArray) : S3.Raw :=
+/-- A form posted to the fake's bucket. -/
+def formPost (fields : List (String × String)) (file : ByteArray) : Request.Incoming :=
   let boundary := "kit-boundary"
   let body := S3.formBody boundary fields "clip.mp4" file
-  { verb := "POST", target := "/test", body
-    headers := [("host", "127.0.0.1:9000"), ("content-length", toString body.size),
-      ("content-type", s!"multipart/form-data; boundary={boundary}")] }
+  incoming { method := .post, path := ["test"], body
+             headers := [("host", "127.0.0.1:9000"), ("content-length", toString body.size),
+               ("content-type", s!"multipart/form-data; boundary={boundary}")] }
 
-/-- The status line and the error code the fake answers a form at `now_s`, and what it then holds. -/
-def posted (r : S3.Raw) (now_s : Int := at_.toUnix + 1) : String × String × S3.Objects :=
-  let (reply, st) := S3.serveAll creds "test" "us-east-1" now_s {} r
-  let text := (String.fromUTF8? reply).getD ""
+/-- The status and the error code the fake answers a form at `now_s`, and what it then holds. -/
+def posted (i : Request.Incoming) (now_s : Int := at_.toUnix + 1) : Nat × String × S3.Objects :=
+  let (reply, st) := S3.serveAll creds "test" "us-east-1" now_s {} i
+  let text := (String.fromUTF8? reply.body).getD ""
   let code := (((text.splitOn "<Code>")[1]?).map (·.splitOn "</Code>" |>.headD "")).getD ""
-  ((text.splitOn "\r\n").headD "", code, st.objects)
+  (reply.status, code, st.objects)
 
 def formTests : List (String × Bool) :=
   let policy : S3.Post.Policy := { key := .exact (key "up/a"), length := ⟨2, 10, by decide, by decide⟩
@@ -75,35 +82,36 @@ def formTests : List (String × Bool) :=
   let form := S3.Post.form bucket creds at_ policy
   let set (name value : String) := form.fields.map fun (n, v) => if n == name then (n, value) else (n, v)
   let clip := "a clip".toUTF8
-  let (stored, _, held) := posted (formRaw form.fields clip)
+  let (stored, _, held) := posted (formPost form.fields clip)
   [ ("kit s3: a form under its policy, its file in range, is stored with its type",
-      stored == "HTTP/1.1 204 S3" && held.lookup "up/a" == some (clip, "video/mp4")),
+      stored == 204 && held.lookup "up/a" == some (clip, "video/mp4")),
     ("kit s3: a file larger or smaller than the policy's range is refused as S3 refuses it",
-      (posted (formRaw form.fields (ByteArray.mk (Array.replicate 11 0)))).1 == "HTTP/1.1 400 S3"
-        && (posted (formRaw form.fields (ByteArray.mk (Array.replicate 11 0)))).2.1 == "EntityTooLarge"
-        && (posted (formRaw form.fields "a".toUTF8)).2.1 == "EntityTooSmall"),
+      (posted (formPost form.fields (ByteArray.mk (Array.replicate 11 0)))).1 == 400
+        && (posted (formPost form.fields (ByteArray.mk (Array.replicate 11 0)))).2.1 == "EntityTooLarge"
+        && (posted (formPost form.fields "a".toUTF8)).2.1 == "EntityTooSmall"),
     ("kit s3: a form signed with another secret, or its policy changed, is refused",
       let other := S3.Post.form bucket { creds with secretAccessKey := ⟨"other"⟩ } at_ policy
       let wider := S3.Post.document bucket creds at_ { policy with length := ⟨2, 100, by decide, by decide⟩ }
-      (posted (formRaw other.fields clip)).2.1 == "SignatureDoesNotMatch"
-        && (posted (formRaw (set "policy" wider.encode) clip)).2.1 == "SignatureDoesNotMatch"),
+      (posted (formPost other.fields clip)).2.1 == "SignatureDoesNotMatch"
+        && (posted (formPost (set "policy" wider.encode) clip)).2.1 == "SignatureDoesNotMatch"),
     ("kit s3: another key, another type, a field the policy does not name, and expired, refused",
-      (posted (formRaw (set "key" "up/b") clip)).2.1 == "AccessDenied"
-        && (posted (formRaw (set "Content-Type" "text/html") clip)).2.1 == "AccessDenied"
-        && (posted (formRaw (("acl", "public-read") :: form.fields) clip)).2.1 == "AccessDenied"
-        && (posted (formRaw form.fields clip) (at_.toUnix + 600)).2.1 == "AccessDenied"),
+      (posted (formPost (set "key" "up/b") clip)).2.1 == "AccessDenied"
+        && (posted (formPost (set "Content-Type" "text/html") clip)).2.1 == "AccessDenied"
+        && (posted (formPost (("acl", "public-read") :: form.fields) clip)).2.1 == "AccessDenied"
+        && (posted (formPost form.fields clip) (at_.toUnix + 600)).2.1 == "AccessDenied"),
     ("kit s3: a form's success_action_redirect and success_action_status are signed and obeyed",
       let reply (p : S3.Post.Policy) :=
-        (String.fromUTF8? (S3.serveAll creds "test" "us-east-1" (at_.toUnix + 1) {}
-          (formRaw (S3.Post.form bucket creds at_ p).fields clip)).1).getD ""
+        (S3.serveAll creds "test" "us-east-1" (at_.toUnix + 1) {}
+          (formPost (S3.Post.form bucket creds at_ p).fields clip)).1
       let sent := reply { policy with successActionRedirect := some "https://app.example/done?x=1"
                                       successActionStatus := some .created }
       let created := reply { policy with successActionStatus := some .created }
-      sent.startsWith "HTTP/1.1 303 S3\r\nLocation: https://app.example/done?x=1&bucket=test&key=up%2Fa&etag="
-        && created.startsWith "HTTP/1.1 201 S3"
-        && (created.splitOn "<Key>up/a</Key>").length == 2
-        && (reply { policy with successActionStatus := some .ok }).startsWith "HTTP/1.1 200 S3"
-        && (posted (formRaw (("success_action_status", "201") :: form.fields) clip)).2.1
+      sent.status == 303 && (sent.headers.lookup "Location").any
+          (·.startsWith "https://app.example/done?x=1&bucket=test&key=up%2Fa&etag=")
+        && created.status == 201
+        && (((String.fromUTF8? created.body).getD "").splitOn "<Key>up/a</Key>").length == 2
+        && (reply { policy with successActionStatus := some .ok }).status == 200
+        && (posted (formPost (("success_action_status", "201") :: form.fields) clip)).2.1
           == "AccessDenied") ]
 
 def browserTests : List (String × Bool) :=
@@ -147,8 +155,8 @@ def pageFormTests : List (String × Bool) :=
         && (form? formPage "search").map (·.fields) == some [("q", "x")]),
     ("kit http: no form of that id, and no page",
       form? formPage "none" == none && form? none "upload" == none),
-    ("kit http: escapes undone once, numeric ones included, and an & that starts none kept",
-      unescape "&amp;lt; &#60;&#x3E; &quot;&apos; a & b &unknown; &#x; &#;" == "&lt; <> \"' a & b &unknown; &#x; &#;") ]
+    ("kit http: a value unescaped as a browser does in an attribute, so a query's `&copy=` stays",
+      (tags "<a href=\"?a=1&copy=2&eacute;&#x41;\">").map (·.attrs) == [[("href", "?a=1&copy=2éA")]]) ]
 
 def httpTests : List (String × Bool) :=
   [ ("kit http: a page's hidden field, unescaped", field page "csrf" == some "a&b"),

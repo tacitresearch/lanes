@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Services.Postgres.Conn
 import Lanes.Services.Postgres.Table
 import Lanes.Lib.Crypto.Certificate
+import Tests.Live
 
 /-!
 PostgreSQL's client against what a real server sent. `Tests/Postgres/psql-*.txt` are sessions of
@@ -23,7 +24,7 @@ namespace Tests.Postgres
 
 open Lanes Lanes.Postgres
 
-def hex (s : String) : ByteArray := (Bytes.unhex? s).getD .empty
+open Tests.Live (hex)
 
 def recording (path : String) : IO (List (Bool × ByteArray)) := do
   let text ← IO.FS.readFile path

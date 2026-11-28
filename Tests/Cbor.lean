@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Lib.Encoding.Cbor
 import Tests.Oracle.Basic
+import Tests.Live
 
 /-! CBOR (`Lanes/Lib/Encoding/Cbor.lean`): RFC 8949's examples of Appendix A written and read, its
 inputs that are not well-formed of Appendix F refused, the strict modes and the limits, random
@@ -15,7 +16,7 @@ namespace Tests.Cbor
 
 open Lanes Lanes.Cbor
 
-def hexOf (s : String) : ByteArray := (Bytes.unhex? s).getD .empty
+open Tests.Live renaming hex → hexOf
 
 def uint (n : Nat) : Cbor := .uint n.toUInt64
 def text (s : String) : Cbor := .text s

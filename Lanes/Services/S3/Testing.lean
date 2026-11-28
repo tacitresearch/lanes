@@ -10,11 +10,11 @@ public import Lanes.Services.S3.Post
 public import Lanes.Lib.Crypto.Md5
 
 /-!
-A fake S3 for tests, over plain HTTP on a local port: one bucket, named by path, whose objects
-are kept in a reference. It reads each request off the wire and checks its signature as S3
-would, from the bytes it received, with the same secret: in the `Authorization` header, with the
-payload's hash, and the session token when the credentials have one; or in the query of a
-presigned link, with its expiry. A request not signed so is refused as S3 refuses it, `403
+A fake S3 for tests, over plain HTTP on a local port, on the test kit's server
+(`Testing.serve`): one bucket, named by path, whose objects are kept in a reference. It checks
+each request's signature as S3 would, from the request as the server's reader read it, with the
+same secret: in the `Authorization` header, with the payload's hash, and the session token when
+the credentials have one; or in the query of a presigned link, with its expiry. A request not signed so is refused as S3 refuses it, `403
 SignatureDoesNotMatch`. It answers `PUT`, `GET` (with a range), `HEAD`, `DELETE` and
 ListObjectsV2. It takes a browser's `POST` form only with its policy's signature, before its
 expiry, with every condition met and every field named, and refuses as S3 does
@@ -32,38 +32,16 @@ namespace Lanes.Testing.S3
 
 open Lanes Lanes.S3 Lanes.Http Std Std.Async
 
-/-- A request as the fake read it off the wire. -/
-structure Raw where
-  verb : String
-  target : String
-  /-- Lowercase names, values trimmed, in order. -/
-  headers : List (String × String)
-  body : ByteArray
+/-- The method of a request as it is signed: `HEAD`, which the reader reads as `GET`, apart. -/
+def verb (i : Request.Incoming) : String :=
+  if i.headOnly then "HEAD" else SigV4.verb i.request.method
 
-def raw? (received : ByteArray) : Option Raw := do
-  let bodyStart ← headEnd received
-  let head ← String.fromUTF8? (received.extract 0 (bodyStart - 4))
-  let lines := head.splitOn "\r\n"
-  let [verb, target, _] := (lines.headD "").splitOn " " | none
-  let headers := (lines.drop 1).filterMap fun line =>
-    match line.splitOn ":" with
-    | name :: rest => some (name.toLower, (":".intercalate rest).trimAscii.toString)
-    | [] => none
-  let length := ((headers.lookup "content-length").bind (·.toNat?)).getD 0
-  if bodyStart + length ≤ received.size then
-    some { verb, target, headers, body := received.extract bodyStart (bodyStart + length) }
-  else none
+def answer (status : Nat) (headers : List (String × String)) (body : ByteArray) : Response :=
+  { status, headers, body }
 
-def answer (status : Nat) (headers : List (String × String)) (body : ByteArray)
-    (head : Bool := false) : ByteArray :=
-  let lines := s!"HTTP/1.1 {status} S3" :: (headers.map fun (n, v) => n ++ ": " ++ v)
-    ++ (if headers.any (·.1 == "Content-Length") then [] else [s!"Content-Length: {body.size}"])
-    ++ ["Connection: close"]
-  ("\r\n".intercalate lines ++ "\r\n\r\n").toUTF8 ++ (if head then .empty else body)
-
-def failure (status : Nat) (code : String) (head : Bool := false) : ByteArray :=
+def failure (status : Nat) (code : String) : Response :=
   answer status [("Content-Type", "application/xml")]
-    s!"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code></Error>".toUTF8 head
+    s!"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{code}</Code></Error>".toUTF8
 
 /-- `yyyymmddThhmmssZ` as the time it names. -/
 def time? (s : String) : Option Civil.DateTime := do
@@ -96,12 +74,12 @@ def splitTarget (target : String) : Option (List String × List (String × Strin
 def authField (auth name : String) : Option String :=
   (auth.splitOn (name ++ "="))[1]? |>.map fun rest => (rest.splitOn ",").headD ""
 
-/-- Whether `r` is signed with `creds` for `scope`, in its header or in its query, as S3 would
-check it from the bytes received; and the path and query it names. S3 wants the payload's hash
-in `x-amz-content-sha256`; another service hashes the body it received. -/
-def verified (creds : SigV4.Credentials) (scope : SigV4.Scope) (r : Raw) :
+/-- Whether `r`, sent as `verb`, is signed with `creds` for `scope`, in its header or in its
+query, as S3 would check it from the request it read; and the path and query it names. S3 wants
+the payload's hash in `x-amz-content-sha256`; another service hashes the body it received. -/
+def verified (creds : SigV4.Credentials) (scope : SigV4.Scope) (verb : String) (r : Request) :
     Option (List String × List (String × String)) := do
-  let (path, query) ← splitTarget r.target
+  let (path, query) := (r.path, r.query)
   let s3 := scope.service == "s3"
   let signedPairs (names : List String) := names.flatMap fun name =>
     (r.headers.filter (·.1 == name)).map fun (_, v) => (name, v)
@@ -115,7 +93,7 @@ def verified (creds : SigV4.Credentials) (scope : SigV4.Scope) (r : Raw) :
     unless names.contains "host" && (!s3 || names.contains "x-amz-content-sha256") do none
     unless (creds.sessionToken.map (·.reveal)) == r.headers.lookup "x-amz-security-token" do none
     unless creds.sessionToken.isNone || names.contains "x-amz-security-token" do none
-    let expected := SigV4.authorization creds t scope r.verb path query (signedPairs names) payload
+    let expected := SigV4.authorization creds t scope verb path query (signedPairs names) payload
     if expected == auth then some (path, query) else none
   | none =>
     let signature ← query.lookup "X-Amz-Signature"
@@ -124,7 +102,7 @@ def verified (creds : SigV4.Credentials) (scope : SigV4.Scope) (r : Raw) :
     let expires ← (← query.lookup "X-Amz-Expires").toNat?
     unless 0 < expires && expires ≤ 604800 do none
     let names := (← query.lookup "X-Amz-SignedHeaders").splitOn ";"
-    let canonical := SigV4.canonicalRequest r.verb path rest (signedPairs names) SigV4.unsignedPayload
+    let canonical := SigV4.canonicalRequest verb path rest (signedPairs names) SigV4.unsignedPayload
     if SigV4.signature creds.secretAccessKey t scope canonical == signature then
       some (path, rest.filter fun (k, _) => !k.startsWith "X-Amz-")
     else none
@@ -169,22 +147,21 @@ def range? (header : String) (size : Nat) : Option (Nat × Nat) :=
   | _, _ => none
 
 /-- What the fake answers, and the objects after, for the bucket `bucket` of `region`. -/
-def serve (creds : SigV4.Credentials) (bucket region : String) (objects : Objects) (r : Raw) :
-    ByteArray × Objects :=
-  let head := r.verb == "HEAD"
-  match verified creds ⟨region, "s3"⟩ r with
-  | none => (failure 403 "SignatureDoesNotMatch" head, objects)
+def serve (creds : SigV4.Credentials) (bucket region : String) (objects : Objects) (verb : String)
+    (r : Request) : Response × Objects :=
+  match verified creds ⟨region, "s3"⟩ verb r with
+  | none => (failure 403 "SignatureDoesNotMatch", objects)
   | some (path, query) =>
     match path with
     | [b] =>
-      if b == bucket && r.verb == "GET" && query.lookup "list-type" == some "2" then
+      if b == bucket && verb == "GET" && query.lookup "list-type" == some "2" then
         (answer 200 [("Content-Type", "application/xml")] (listXml objects query), objects)
       else if b == bucket then (failure 400 "InvalidRequest", objects)
-      else (failure 404 "NoSuchBucket" head, objects)
+      else (failure 404 "NoSuchBucket", objects)
     | b :: segments =>
-      if b != bucket then (failure 404 "NoSuchBucket" head, objects) else
+      if b != bucket then (failure 404 "NoSuchBucket", objects) else
       let k := "/".intercalate segments
-      match r.verb, objects.lookup k with
+      match verb, objects.lookup k with
       | "PUT", some _ =>
         if r.headers.lookup "if-none-match" == some "*" then (failure 412 "PreconditionFailed", objects)
         else
@@ -203,11 +180,10 @@ def serve (creds : SigV4.Credentials) (bucket region : String) (objects : Object
         | some none => (failure 416 "InvalidRange", objects)
         | none => (answer 200 [("Content-Type", type), ("ETag", "\"e\"")] body, objects)
       | "HEAD", some (body, type) =>
-        (answer 200 [("Content-Type", type), ("Content-Length", toString body.size)] body true,
-          objects)
-      | _, none => (failure 404 "NoSuchKey" head, objects)
+        (answer 200 [("Content-Type", type)] body, objects)
+      | _, none => (failure 404 "NoSuchKey", objects)
       | _, _ => (failure 405 "MethodNotAllowed", objects)
-    | [] => (failure 404 "NoSuchBucket" head, objects)
+    | [] => (failure 404 "NoSuchBucket", objects)
 
 /-! ## Forms posted under a policy -/
 
@@ -235,7 +211,7 @@ def etag (body : ByteArray) : String := "\"" ++ Bytes.hex (Md5.hash body) ++ "\"
 with the bucket, the key and the ETag added to its query; else the status
 `success_action_status` names, `201` with a document that names the object, `200`, or `204`,
 which it answers to any other value or none. -/
-def uploaded (fields : List (String × String)) (bucket key etag : String) : ByteArray :=
+def uploaded (fields : List (String × String)) (bucket key etag : String) : Response :=
   let located := [("ETag", etag), ("Location", s!"/{bucket}/{key}")]
   match Post.lookup fields "success_action_redirect" with
   | some url =>
@@ -253,7 +229,7 @@ def uploaded (fields : List (String × String)) (bucket key etag : String) : Byt
 
 /-- What the fake answers a form posted to `bucket` at `now_s`, and the objects after. -/
 def servePost (creds : SigV4.Credentials) (bucket : String) (now_s : Int) (objects : Objects)
-    (r : Raw) : ByteArray × Objects :=
+    (r : Request) : Response × Objects :=
   let refuse (status : Nat) (code : String) := (failure status code, objects)
   match (r.headers.lookup "content-type").bind (formParts · r.body) with
   | none => refuse 400 "MalformedPOSTRequest"
@@ -315,7 +291,7 @@ def multipartEtag (parts : List ByteArray) : String :=
   "\"" ++ Bytes.hex (Md5.hash (parts.foldl (fun acc p => acc ++ Md5.hash p) .empty)) ++ "-"
     ++ toString parts.length ++ "\""
 
-def xmlAnswer (body : String) : ByteArray :=
+def xmlAnswer (body : String) : Response :=
   answer 200 [("Content-Type", "application/xml")]
     ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" ++ body).toUTF8
 
@@ -338,7 +314,7 @@ def manifest? (body : ByteArray) : Option (List (Nat × String)) := do
 /-- A Complete of `u` with `listing`: S3 refuses parts out of order, an ETag not the part's, and
 a part but the last under 5 MiB. -/
 def complete (bucket : String) (st : State) (u : Upload) (listing : List (Nat × String)) :
-    ByteArray × State :=
+    Response × State :=
   let refuse (status : Nat) (code : String) := (failure status code, st)
   if listing.isEmpty then refuse 400 "MalformedXML"
   else if !decide ((listing.map (·.1)).Pairwise (· < ·)) then refuse 400 "InvalidPartOrder"
@@ -359,11 +335,11 @@ def complete (bucket : String) (st : State) (u : Upload) (listing : List (Nat ×
                     completed := (u.id, u.key, listing, e) :: st.completed })
 
 /-- A request of a multipart upload of `k`, if it is one. -/
-def serveMultipart (bucket : String) (st : State) (r : Raw) (k : String)
-    (query : List (String × String)) : Option (ByteArray × State) :=
+def serveMultipart (bucket : String) (st : State) (verb : String) (r : Request) (k : String)
+    (query : List (String × String)) : Option (Response × State) :=
   let upload := (query.lookup "uploadId").bind fun id => st.uploads.find? (·.id == id)
   let gone := (failure 404 "NoSuchUpload", st)
-  match r.verb, query.lookup "uploads", query.lookup "uploadId" with
+  match verb, query.lookup "uploads", query.lookup "uploadId" with
   | "POST", some _, _ =>
     let id := s!"upload-{st.next}"
     let type := (r.headers.lookup "content-type").getD "binary/octet-stream"
@@ -400,27 +376,29 @@ def serveMultipart (bucket : String) (st : State) (r : Raw) (k : String)
 /-- What the fake answers at `now_s`, and its state after: a form, a multipart upload's
 request, or one `serve` answers. -/
 def serveAll (creds : SigV4.Credentials) (bucket region : String) (now_s : Int) (st : State)
-    (r : Raw) : ByteArray × State :=
+    (i : Request.Incoming) : Response × State :=
+  let r := i.request
   if 0 < st.refusing && (r.headers.lookup "authorization").isSome then
-    (failure 503 "SlowDown" (r.verb == "HEAD"), { st with refusing := st.refusing - 1 })
+    (failure 503 "SlowDown", { st with refusing := st.refusing - 1 })
   else
-  let byForm := r.verb == "POST" && (r.headers.lookup "authorization").isNone
+  let byForm := verb i == "POST" && (r.headers.lookup "authorization").isNone
     && ((r.headers.lookup "content-type").getD "").startsWith "multipart/form-data"
   if byForm then
-    match splitTarget r.target with
-    | some ([b], _) =>
+    match r.path with
+    | [b] =>
       if b == bucket then
         let (reply, objects) := servePost creds bucket now_s st.objects r
         (reply, { st with objects })
       else (failure 404 "NoSuchBucket", st)
     | _ => (failure 404 "NoSuchBucket", st)
   else
-    let plain : Unit → ByteArray × State := fun () =>
-      let (reply, objects) := serve creds bucket region st.objects r
+    let plain : Unit → Response × State := fun () =>
+      let (reply, objects) := serve creds bucket region st.objects (verb i) r
       (reply, { st with objects })
-    match verified creds ⟨region, "s3"⟩ r with
+    match verified creds ⟨region, "s3"⟩ (verb i) r with
     | some (b :: segments, query) =>
-      if b == bucket then (serveMultipart bucket st r ("/".intercalate segments) query).getD (plain ())
+      if b == bucket then
+        (serveMultipart bucket st (verb i) r ("/".intercalate segments) query).getD (plain ())
       else plain ()
     | _ => plain ()
 
@@ -431,33 +409,16 @@ structure Fake where
   bucket : Bucket
   state : IO.Ref State
 
-/-- A fake S3 on a local port that checks signatures made with `creds`. Each request is read
-whole, answered, and the connection closed. -/
+/-- The most bytes of a body the fake reads: parts of a multipart upload are 5 MiB at least. -/
+def body_max : Nat := 64 * 1024 * 1024
+
+/-- A fake S3 on a local port that checks signatures made with `creds`, on `Testing.serve`. -/
 def Fake.start (creds : SigV4.Credentials) (bucket : String := "test")
     (region : String := "us-east-1") : Async Fake := do
   let state ← IO.mkRef ({} : State)
-  let server ← TCP.Socket.Server.mk
-  server.bind (.v4 ⟨.ofParts 127 0 0 1, 0⟩)
-  server.listen 128
-  let tcpPort := (← server.getSockName).port
-  background do
-    try
-      repeat
-        let client ← server.accept
-        background do
-          try
-            let mut received := ByteArray.empty
-            repeat
-              let some arrived ← client.recv? 65536 | break
-              received := received ++ arrived
-              if let some r := raw? received then
-                let now_s := (← S3.now).toUnix
-                let reply ← state.modifyGet fun st => serveAll creds bucket region now_s st r
-                client.send reply
-                break
-          catch _ => pure ()
-          client.close
-    catch _ => pure ()
+  let (server, tcpPort) ← Lanes.Testing.serve (limits := { body_max }) fun i => do
+    let now_s := (← S3.now).toUnix
+    return some (← state.modifyGet fun st => serveAll creds bucket region now_s st i)
   return { server, state, bucket := {
     name := bucket, region,
     endpoint := { host := "127.0.0.1", port := tcpPort, scheme := .http, addressing := .path } } }

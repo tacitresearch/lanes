@@ -301,14 +301,10 @@ def tests : List (String × Bool) :=
 
 open Lanes.Testing.S3 (Fake follow)
 
-/-! The fake's parts under the names the AWS service's tests (`Tests/Aws/`) use for their fakes
-of the metadata service and of SES. -/
-
-export Lanes.Testing.S3 (Raw raw? answer)
-
-def verified (creds : SigV4.Credentials) (r : Raw) (scope : SigV4.Scope := ⟨"us-east-1", "s3"⟩) :
-    Option (List String × List (String × String)) :=
-  Lanes.Testing.S3.verified creds scope r
+/-- The fake's check of a signature, which the fake of SES (`Tests/Aws/Ses.lean`) makes too. -/
+def verified (creds : SigV4.Credentials) (r : Http.Request)
+    (scope : SigV4.Scope := ⟨"us-east-1", "s3"⟩) : Option (List String × List (String × String)) :=
+  Lanes.Testing.S3.verified creds scope (SigV4.verb r.method) r
 
 /-- The fake S3 on a local port, with its bucket `videos`: the server, its port and what it holds. -/
 def fake (creds : SigV4.Credentials) :

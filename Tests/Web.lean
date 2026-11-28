@@ -6,12 +6,13 @@ import Lanes
 import Tests.Gate
 import Tests.Fixtures.BankWeb
 import Tests.Fixtures.Upload
+import Tests.Live
 
 /-! End-to-end tests of the HTTP adapter over a real socket. -/
 
 namespace Tests.Web
 
-open Lanes Lanes.Http Std Std.Async Tests.Gate
+open Lanes Lanes.Http Std Std.Async Tests.Gate Tests.Live
 
 /-- Std has no HTTP client, so this speaks HTTP/1.1 over a TCP socket. -/
 def fetch (port : UInt16) (path : String) (method : String := "GET") (body : String := "")
@@ -92,16 +93,15 @@ def linkTest : Async (List (String × Bool)) := do
   let tooLarge ← fetch port "/upload" (method := "POST") (body := "more than sixteen bytes of body")
   let pending ← IO.Promise.new
   background do pending.resolve (← fetch port "/never")
-  Async.sleep 200
-  let unanswered ← server.inFlight
+  let unanswered ← waitFor 10000 do return (← server.inFlight) == 1
   server.stop
-  let abandoned ← await pending
+  let abandoned ← within 10000 (await pending)
   return [
     ("web: a link reaches its route with the value it was printed from, whatever the text",
       echoed.all (·)),
     ("web: a body over the limit is refused", tooLarge.startsWith "HTTP/1.1 413"),
     ("web: stopping with a request in flight answers it and ends",
-      unanswered == 1 && abandoned.startsWith "HTTP/1.1 503") ]
+      unanswered && abandoned.any (·.startsWith "HTTP/1.1 503")) ]
 
 def deadlineTest : Async (List (String × Bool)) := do
   let server ← serve (Server.system mute) slugBridge
@@ -166,8 +166,10 @@ def prepareTest : Async (List (String × Bool)) := do
 /-- `arrive` runs for at most `arriving_max` requests at once, each on a thread of its own: one
 more is answered `503` before its work begins, and once one is done the next is taken. -/
 def arriveTest : Async (List (String × Bool)) := do
+  let entered ← IO.Promise.new
   let release ← IO.Promise.new
   let work (_ : Request) : IO (Except Response Request) := do
+    entered.resolve ()
     let _ ← IO.wait release.result?
     return .error (.text "worked")
   let server ← serve (Server.system mute) slugBridge { port := 0, arriving_max := 1 }
@@ -175,15 +177,20 @@ def arriveTest : Async (List (String × Bool)) := do
   let some port := server.port | return [("web: the server reports its port", false)]
   let first ← IO.Promise.new
   background do first.resolve (← fetch port "/a")
-  Async.sleep 200
-  let second ← fetch port "/b"
+  let some () ← within 10000 (await entered) |
+    release.resolve ()
+    server.stop
+    return [("web: a request whose work is in IO begins it", false)]
+  -- Let in, it would wait for the release.
+  let second ← within 5000 (fetch port "/b")
   release.resolve ()
   let first ← await first
   let third ← fetch port "/c"
   server.stop
   return [
     ("web: beyond arriving_max, a request whose work is in IO is answered 503 at once",
-      second.startsWith "HTTP/1.1 503" && first.endsWith "worked" && third.endsWith "worked") ]
+      second.any (·.startsWith "HTTP/1.1 503") && first.endsWith "worked"
+        && third.endsWith "worked") ]
 
 /-! The connection loop over a real socket: the bytes as a client sends them, in pieces, pipelined,
 slowly or too many, and connections kept, left idle, beyond the bound and open at `stop`. -/
