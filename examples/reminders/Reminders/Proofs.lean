@@ -34,11 +34,10 @@ theorem answer_reads (notice : String) : (answer config notice).Reads :=
 theorem answer_keeps (notice : String) : queue.Keeps (answer config notice) :=
   Queue.Keeps.of_reads (answer_reads config notice)
 
-/-- Every transaction of the reminders keeps the table. -/
-theorem keeps : ∀ x, queue.Keeps (handler config x)
+theorem act_keeps : ∀ x, queue.Keeps (act config x)
   | .list => answer_keeps config _
   | .remind text due_ms => by
-    simp only [handler, remind]
+    simp only [act, remind]
     split
     · exact answer_keeps config _
     · refine Queue.Keeps.bind (Queue.Keeps.of_reads (TableOf.scan_reads _ _)) fun js => ?_
@@ -47,7 +46,7 @@ theorem keeps : ∀ x, queue.Keeps (handler config x)
       · refine Queue.Keeps.bind (Queue.Keeps.of_reads Queue.nextId_reads) fun id => ?_
         exact Queue.Keeps.bind (Queue.Keeps.map _ (Queue.enqueue_keeps _ _ _ _)) fun _ => answer_keeps config _
   | .cancel id => by
-    simp only [handler, cancel]
+    simp only [act, cancel]
     refine Queue.Keeps.bind (Queue.Keeps.of_reads (TableOf.get_reads _ _)) fun r => ?_
     cases r with
     | none => exact answer_keeps config _
@@ -55,16 +54,20 @@ theorem keeps : ∀ x, queue.Keeps (handler config x)
       refine Queue.Keeps.bind (Queue.cancel_keeps _) fun b => ?_
       cases b <;> exact answer_keeps config _
 
+/-- Every transaction of the reminders keeps the table. -/
+theorem keeps : ∀ x, queue.Keeps (handler config x)
+  | ⟨_, a⟩ => Queue.Keeps.map _ (act_keeps config a)
+
 /-- **Only what committed is delivered.** In every run of the worker under every environment
 model, beside any clients, the store's model with the reminders' transactions, and any
 notification service, every reminder delivered is, with its text, in every database the store
 may hold, also once any call still outstanding or lost takes effect. -/
-theorem delivered_committed {D S E : Type} (clients : Outside (Worker.sig Action Answer String Nat) D)
+theorem delivered_committed {D S E : Type} (clients : Outside (Worker.sig Asked Answer String Nat) D)
     (dbcfg : Db.Config) (svc : Rpc.Server S (Idempotent.Keyed Int64 String) Nat E) (attempt_ms : Nat)
-    (env : EnvModel (Worker.sig Action Answer String Nat)) {events : List (Event (Worker.sig Action Answer String Nat))}
-    {c : SysState (Worker.system (Q := Action) (A := Answer) (W := String) (config.worker attempt_ms))}
+    (env : EnvModel (Worker.sig Asked Answer String Nat)) {events : List (Event (Worker.sig Asked Answer String Nat))}
+    {c : SysState (Worker.system (Q := Asked) (A := Answer) (W := String) (config.worker attempt_ms))}
     (hrun : (SysState.init (Worker.system (config.worker attempt_ms)) env).run env events = some c)
-    {d : (D × Db.State (Action ⊕ Req) (Answer ⊕ Ans String)) × Rpc.State S}
+    {d : (D × Db.State (Asked ⊕ Req) (Answer ⊕ Ans String)) × Rpc.State S}
     (hd : (Worker.world clients dbcfg (store config) (Db.empty schema) svc).after events = some d) :
     ∀ id lease dl text, Event.output (Worker.Out.run id lease dl text) ∈ events →
       Db.Holds (store config) (Worker.Holding queue id text) d.1.2 :=
@@ -73,10 +76,10 @@ theorem delivered_committed {D S E : Type} (clients : Outside (Worker.sig Action
 
 /-- **At most once.** At a notification service that honours idempotency keys, at most one
 delivery of each reminder takes effect, in every run. -/
-theorem delivered_once {D S E : Type} (clients : Outside (Worker.sig Action Answer String Nat) D)
+theorem delivered_once {D S E : Type} (clients : Outside (Worker.sig Asked Answer String Nat) D)
     (dbcfg : Db.Config) (inner : Rpc.Server S String Nat E) (refusal : Nat → Bool)
-    {events : List (Event (Worker.sig Action Answer String Nat))}
-    {d : (D × Db.State (Action ⊕ Req) (Answer ⊕ Ans String)) × Rpc.State (Idempotent.State Int64 String Nat S)}
+    {events : List (Event (Worker.sig Asked Answer String Nat))}
+    {d : (D × Db.State (Asked ⊕ Req) (Answer ⊕ Ans String)) × Rpc.State (Idempotent.State Int64 String Nat S)}
     (hd : (Worker.world clients dbcfg (store config) (Db.empty schema) (Idempotent.server inner refusal)).after events = some d)
     (id : Int64) : (d.2.server.slots.filter fun slot => slot.key == some id).length ≤ 1 :=
   Worker.once_each clients dbcfg (store config) _ inner refusal hd id

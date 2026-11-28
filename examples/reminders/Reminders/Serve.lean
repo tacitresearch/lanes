@@ -8,8 +8,8 @@ import Lanes.Services.Postgres
 /-!
 # Serving the reminders
 
-The front behind the gate, each of its calls run on PostgreSQL by the typed store's driver, and
-the worker of the table beside it (`Postgres.Typed.Worker.start`). Each attempt is a `POST` of
+The sign-in where a request arrives, the front behind the gate, each of its calls run on
+PostgreSQL by the typed store's driver, and the worker of the table beside it (`Postgres.Typed.Worker.start`). Each attempt is a `POST` of
 the reminder's text to the notification service, with `reminder-` and the job's id in
 `Idempotency-Key`, the same for every attempt (rule 3.4), cut off at the attempt's deadline.
 This file only performs (rule 3.9).
@@ -21,6 +21,8 @@ open Lanes Lanes.Http Lanes.Db Std.Async
 
 structure Deployment where
   config : Config := {}
+  settings : Web.Settings
+  signIn : OAuth.SignIn.Config
   server : ServerConfig
   runtime : Runtime.Config := {}
   /-- The database. -/
@@ -33,7 +35,7 @@ structure Deployment where
   attempt_ms : Nat := 5000
   poll_ms : Nat := 1000
 
-abbrev Site := admittedFronted system Web.bridge
+abbrev Site (d : Deployment) := admittedFronted system (Web.bridge d.settings)
 
 /-- The call that delivers a reminder. -/
 def delivery (notify : Client.Call) (text : String) : Client.Call :=
@@ -47,8 +49,8 @@ def nowMs : IO Nat :=
 
 /-- A running deployment: the server and the worker. -/
 structure Running (d : Deployment) where
-  server : Server Site
-  worker : Postgres.Typed.Worker (Q := Action) (A := Answer) (W := String) (d.config.worker d.attempt_ms)
+  server : Server (Site d)
+  worker : Postgres.Typed.Worker (Q := Asked) (A := Answer) (W := String) (d.config.worker d.attempt_ms)
 
 def Running.stop {d : Deployment} (r : Running d) : Async Unit := do
   r.worker.stop
@@ -59,18 +61,21 @@ it. -/
 def start (d : Deployment) : Async (Running d) := do
   let problems ← Postgres.Typed.prepare d.postgres schema d.migrations
   unless problems.isEmpty do throw (IO.userError s!"reminders: not started: {problems}")
-  let store : Postgres.Typed.Store (Action ⊕ Jobs.Req) (Answer ⊕ Jobs.Ans String) :=
+  let store : Postgres.Typed.Store (Asked ⊕ Jobs.Req) (Answer ⊕ Jobs.Ans String) :=
     { pool := ← Postgres.Pool.new d.postgres, handler := Reminders.store d.config }
-  let arrive (r : Http.Request) : IO (Except Http.Response Http.Request) :=
-    return .ok (Web.stamp (← nowMs) r)
-  let running : IO.Promise (Option (Server Site)) ← IO.Promise.new
+  let signIn ← OAuth.SignIn.start d.signIn
+  let arrive (r : Http.Request) : IO (Except Http.Response Http.Request) := do
+    match ← signIn.arrive r with
+    | .ok r => return .ok (Web.stamp (← nowMs) r)
+    | .error answer => return .error answer
+  let running : IO.Promise (Option (Server (Site d))) ← IO.Promise.new
   let onOutput : Out → Async Unit
     | .call c => background do
       let result ← try store.call c.request catch _ => pure .unknown
       if let some (some server) ← await running.result? then
         discard <| server.tryInput (.store { id := c.id, result })
     | _ => pure ()
-  let server ← serveFronted system Web.bridge d.server d.runtime onOutput (arrive := some arrive)
+  let server ← serveFronted system (Web.bridge d.settings) d.server d.runtime onOutput (arrive := some arrive)
   running.resolve (some server)
   let worker ← Postgres.Typed.Worker.start (d.config.worker d.attempt_ms) store
     (fun id deadline_ms text => do
