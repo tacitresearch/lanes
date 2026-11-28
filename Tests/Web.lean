@@ -352,6 +352,57 @@ def streamTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
       resumed.map (·.data) == ["e2"]),
     ("web: stop ends a stream of events that is open", stopped) ]
 
+/-! A stream of events whose client sent `Connection: close`, as `Client.events` does, and left
+without a write failing: the server hears it leave and stops pulling the system. -/
+
+inductive Tally where
+  | pull (req : ReqId)
+  | count (req : ReqId)
+  deriving DecidableEq, Repr, Hashable
+
+abbrev tallySig : Signature := Server.sig Tally (ReqId × Response)
+
+/-- Counts the pulls that reach it, each answered with nothing, and tells the count. -/
+def tally : Service tallySig.In tallySig.Out Nat where
+  init := 0
+  step n
+    | .pull req => (n + 1, [(req, Response.nothing)])
+    | .count req => (n, [(req, .text s!"{n}")])
+
+def tallyBridge : Bridge tallySig where
+  decode id r :=
+    if r.path == ["events"] then
+      if (Stream.msg? r).isSome then .ok (.pull id) else .error Response.events
+    else if r.path == ["pulls"] then .ok (.count id)
+    else .error (.text "no" 404)
+  encode out := some out
+
+def hangUpTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
+  let poll_ms := 10
+  let server ← serve (Server.system tally) tallyBridge
+    { port := 0, ioThreads, streams := some (·.path == ["events"]), poll_ms, heartbeat_ms := 600000 }
+  let some port := server.port | return [("web: the server reports its port", false)]
+  let pulls : Async Nat := do
+    let r ← (Client.fetch port { method := .get, path := ["pulls"] } : IO Response)
+    return ((String.fromUTF8? r.body).bind String.toNat?).getD 0
+  discard <| (Client.events port { method := .get, path := ["events"] } (fun _ => false) 300 : IO _)
+  let left ← pulls
+  let start ← IO.monoMsNow
+  let mut last := left
+  let mut since := start
+  let mut still := false
+  while !still && (← IO.monoMsNow) - start < 5000 do
+    Async.sleep (.ofNat poll_ms)
+    let n ← pulls
+    let now ← IO.monoMsNow
+    if n != last then
+      last := n
+      since := now
+    else if 30 * poll_ms ≤ now - since then still := true
+  server.stop
+  return [("web: a stream of events whose client sent Connection: close and left stops pulling "
+    ++ "the system", 0 < left && still)]
+
 def tests : IO (List (String × Bool)) := do
   let onLanes := fun (results : List (String × Bool)) =>
     results.map fun (name, ok) => (s!"{name} (on 2 IO threads)", ok)
@@ -359,7 +410,8 @@ def tests : IO (List (String × Bool)) := do
     ++ (← restartTest.block)
     ++ (← prepareTest.block)
     ++ (← arriveTest.block) ++ (← (wireTest 0).block)
-    ++ (← (streamTest 0).block)
-    ++ onLanes ((← (serveTest 2).block) ++ (← (wireTest 2).block) ++ (← (streamTest 2).block))
+    ++ (← (streamTest 0).block) ++ (← (hangUpTest 0).block)
+    ++ onLanes ((← (serveTest 2).block) ++ (← (wireTest 2).block) ++ (← (streamTest 2).block)
+      ++ (← (hangUpTest 2).block))
 
 end Tests.Web
