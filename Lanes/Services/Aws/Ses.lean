@@ -20,10 +20,10 @@ proved to be JSON that reads back with exactly the recipients given (`toAddresse
 What the answer means is said in the terms of `Lanes.Email`, the model of an email API
 (`Answer.modelled`): a `MessageId` is a message accepted; a `4xx` is one rejected, which SES did
 not send; a `5xx`, an answer not understood and no answer are `unknown`, since the message may
-have been sent. SES takes no idempotency key, so a call is a request without one (`modelPort`),
-which the model gives an effect of its own each time it is sent: a resend after `unknown` may
-send the message twice. An email sent from an outbox is sent at most once when its job has one
-attempt (`jobPort`).
+have been sent. SES takes no idempotency key, so a call is a request without one
+(`Email.Port.model`), which the model gives an effect of its own each time it is sent: a resend
+after `unknown` may send the message twice. An email sent from an outbox is sent at most once
+when its job has one attempt (`Worker.callPort`).
 -/
 
 @[expose] public section
@@ -147,32 +147,21 @@ def Answer.modelled (call : Nat) : Answer → Rpc.Reply (Email.Answer Ref)
   | .rejected .. => .answer (.made (.unsent call) .rejected)
   | .uncertain .. => .unknown
 
-/-- Which outputs of a system are sends and which inputs answer them. -/
-structure Port (σ : Signature) where
-  called : σ.Out → Option (Rpc.Call Message)
-  reply : (call : Nat) → Rpc.Reply Answer → σ.In
-  replied : σ.In → Option (Nat × Rpc.Reply Answer)
+/-- Which outputs of a system are sends to SES and which inputs answer them. -/
+abbrev Port (σ : Signature) := Email.Port σ Message Answer
 
-/-- The port as `Lanes.Email`'s model sees it: every send without a key, since SES takes none,
+/-- What SES may do, as the email model says: every send without a key, since SES takes none,
 and no webhooks. -/
-def modelPort {σ : Signature} (port : Port σ) :
-    Rpc.Port σ (Idempotent.Keyed Empty Message) (Email.Answer Ref) (Email.Webhook Ref Message) where
-  called out := (port.called out).map fun c => ⟨c.id, c.deadline_ms, ⟨none, c.request⟩⟩
-  replied x := (port.replied x).map fun
-    | (call, .answer a) => (call, a.modelled call)
-    | (call, .unknown) => (call, .unknown)
-
-/-- What SES may do, as the email model says. -/
 def outside {σ : Signature} (port : Port σ) :
     Outside σ (Rpc.State (Effects.Model Empty Ref Email.Status Message)) :=
-  Email.outside (modelPort port) 0
+  port.outside Answer.modelled
 
 /-! ## Sent from an outbox
 
 An email that must be sent once is a job of an outbox (`Lanes/Db/Jobs.lean`), written in the
 transaction that causes it, and the worker (`Lanes/Db/Worker.lean`) sends it: an attempt per
-claim, numbered by the job's id and lease (`jobPort`). SES takes no idempotency key, so nothing
-at SES tells an attempt made again from a new message. What is sent once rests on the table:
+claim, numbered by the job's id and lease (`Worker.callPort`). SES takes no idempotency key, so
+nothing at SES tells an attempt made again from a new message. What is sent once rests on the table:
 with `attempts_max := 1` and no period, a job's claim counts its one attempt, and every later
 claim fails the job instead of taking it (`Config.claimed`, `Queue.claim_attempts`), so each
 email is sent at most once, and one whose answer is lost, or `uncertain`, is left failed, sent
@@ -186,19 +175,6 @@ def classify : Answer → Lanes.Db.Jobs.Verdict
   | .rejected status code =>
     if status == 429 then .retry s!"{status} {code}" else .fatal s!"{status} {code}"
   | .uncertain status code => .retry s!"{status} {code}"
-
-/-- The worker's attempts as sends: an attempt at a job sends the message `render` makes of its
-work, as call `Worker.attemptNumber id lease`. -/
-def jobPort {Q A W : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] (render : W → Message) :
-    Port (Lanes.Db.Worker.sig Q A W Answer) where
-  called
-    | .run id lease deadline_ms work =>
-      some ⟨Lanes.Db.Worker.attemptNumber id lease, deadline_ms, render work⟩
-    | _ => none
-  reply call r := .ran (Int64.ofNat (call / 2 ^ 64)) (Int64.ofNat (call % 2 ^ 64)) r
-  replied
-    | .ran id lease r => some (Lanes.Db.Worker.attemptNumber id lease, r)
-    | _ => none
 
 /-- What the document says the recipients are. -/
 def toAddresses (j : Json) : Except String (List String) := do

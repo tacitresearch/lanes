@@ -218,7 +218,7 @@ def report (name : String) (r : Check.Report W (Event wsig)) : String :=
 /-! ## Beside SES, which takes no key
 
 The worker sending email from an outbox through SES's model (`Aws.Ses.outside`, through
-`Aws.Ses.jobPort`), in which every send is an effect of its own. With one attempt per job, no
+`Worker.callPort`), in which every send is an effect of its own. With one attempt per job, no
 message is sent twice, with a crash, a restart and lost answers, and a job whose attempt had no
 answer is failed. With two, a message may be sent twice. -/
 
@@ -246,7 +246,7 @@ instance : BEq Ses := instBEqOfDecidableEq
 def sesWorld (attempts : Nat) (render : String → Aws.Ses.Message) (ticks : List Int64)
     (keys : List String) : Outside ssig SD :=
   ((driver ticks keys).both (Db.outside {} (sesHandler attempts) start Worker.storePort)
-    fun x => x matches .tick _ | .submit _).both (Aws.Ses.outside (Aws.Ses.jobPort render))
+    fun x => x matches .tick _ | .submit _).both (Aws.Ses.outside (Worker.callPort render))
     fun x => !(x matches .ran ..)
 
 def sesSamples (attempts : Nat) (losses : Bool) (d : SD) : List (Worker.In String Queue.Enqueued String Aws.Ses.Answer) :=

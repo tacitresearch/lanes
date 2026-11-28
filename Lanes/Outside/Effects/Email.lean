@@ -66,11 +66,35 @@ abbrev Answer (R : Type) : Type := Effects.Answer R Status
 
 abbrev Webhook (R P : Type) : Type := Report R Status P
 
+/-- Which outputs of a system send a message `P` with no idempotency key, the input that hands
+back an adapter's answer `A` to one, and which inputs are those answers. -/
+structure Port (σ : Signature) (P A : Type) where
+  called : σ.Out → Option (Rpc.Call P)
+  reply : (call : Nat) → Rpc.Reply A → σ.In
+  replied : σ.In → Option (Nat × Rpc.Reply A)
+
 variable {σ : Signature} {K R P : Type} [DecidableEq K] [DecidableEq R] [DecidableEq P]
 
 /-- What an email API may do, its webhooks each delivered at most `maxDeliveries` times. -/
 def outside (port : Rpc.Port σ (Idempotent.Keyed K P) (Answer R) (Webhook R P))
     (maxDeliveries : Nat) : Outside σ (Rpc.State (Model K R Status P)) :=
   Effects.outside port lifecycle maxDeliveries
+
+variable {A : Type}
+
+/-- The port as the model sees it: every send without a key, and no webhooks. `modelled` says
+what an adapter's answer to a call is in the model's terms. -/
+def Port.model (port : Port σ P A) (modelled : Nat → A → Rpc.Reply (Answer R)) :
+    Rpc.Port σ (Idempotent.Keyed Empty P) (Answer R) (Webhook R P) where
+  called out := (port.called out).map fun c => ⟨c.id, c.deadline_ms, ⟨none, c.request⟩⟩
+  replied x := (port.replied x).map fun
+    | (call, .answer a) => (call, modelled call a)
+    | (call, .unknown) => (call, .unknown)
+
+/-- What an email API that takes no key may do, as the model says: a resend after `unknown` is
+an effect of its own, which may send the message twice. -/
+def Port.outside (port : Port σ P A) (modelled : Nat → A → Rpc.Reply (Answer R)) :
+    Outside σ (Rpc.State (Model Empty R Status P)) :=
+  Email.outside (port.model modelled) 0
 
 end Lanes.Email
