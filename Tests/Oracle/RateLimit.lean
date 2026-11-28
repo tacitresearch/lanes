@@ -53,6 +53,28 @@ def answer (c : Case) : Answer :=
 def runText (rate : String) (burst : Nat) (reqs : List (String × Nat × Nat)) : String :=
   "\n".intercalate (s!"{rate} {burst}" :: reqs.map fun (k, t, n) => s!"{k} {t} {n}")
 
+/-- Two keys at most, one token a second, a burst of one, a sweep at most every 2 s. -/
+def tableConfig : Table.Config := { bucket := config 1 1 1, maxKeys := 2, sweep_ms := 2000 }
+
+/-- Requests `(key, t_ms)` of one token in turn: the answers. -/
+def tableRun (reqs : List (String × Nat)) : List Bool :=
+  (reqs.foldl (init := ((({} : Table String)), ([] : List Bool))) fun (tab, out) (k, t) =>
+    let (ok, tab) := Table.allow tableConfig tab k t 1
+    (tab, out ++ [ok])).2
+
+def tableTests : List (String × Bool) :=
+  [ ("rate table: each key has its own bucket",
+      tableRun [("a", 0), ("a", 0), ("b", 0), ("b", 500), ("a", 1000)]
+        == [true, false, true, false, true]),
+    ("rate table: full, a new key is refused while no bucket is full again",
+      tableRun [("a", 0), ("b", 0), ("c", 500), ("c", 2000)] == [true, true, false, true]),
+    ("rate table: at most one sweep every sweep_ms",
+      tableRun [("a", 0), ("b", 1500), ("c", 2000), ("d", 3000), ("e", 4000)]
+        == [true, true, true, false, true]),
+    ("rate table: a dropped bucket is no more generous than the one it replaced",
+      tableRun [("a", 0), ("b", 0), ("c", 2000), ("a", 2000), ("a", 2000)]
+        == [true, true, true, true, false]) ]
+
 def tests : List (String × Bool) :=
   [ ("rate: a burst of 2 at 1 a second, then one a second",
       run (runText "1/1" 2 [("allow", 0, 1), ("allow", 0, 1), ("allow", 0, 1), ("allow", 500, 1),
@@ -61,6 +83,7 @@ def tests : List (String × Bool) :=
     ("rate: a reservation into debt tells how long to wait",
       run (runText "2/1" 1 [("reserve", 0, 1), ("reserve", 0, 1), ("reserve", 0, 2), ("allow", 0, 1)])
         == some (.arr #[Json.num (0 : Nat), Json.num (500000000 : Nat), .null, .bool false])) ]
+    ++ tableTests
 
 def rates : List String := ["1/8", "1/4", "1/2", "1/1", "2/1", "4/1", "8/1"]
 

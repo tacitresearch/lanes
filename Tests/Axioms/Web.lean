@@ -141,6 +141,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Auth.Rows.Sessions.closed_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.closed_refused
 
+/-- info: 'Lanes.Auth.Rows.Sessions.accepts_reads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.accepts_reads
+
 -- Lanes.Web.Auth.Token
 /-- info: 'Lanes.Auth.verify_sign' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.verify_sign
@@ -324,6 +327,18 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.read_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.read_encode
 
+/-- info: 'Lanes.Http.Conn.sendable_date' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.sendable_date
+
+/-- info: 'Lanes.Http.Conn.step_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_refused
+
+/-- info: 'Lanes.Http.Conn.take_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.take_refused
+
+/-- info: 'Lanes.Http.Conn.expire_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.expire_refused
+
 /-- info: 'Lanes.Http.Conn.Count.admit_le' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.Count.admit_le
 
@@ -483,6 +498,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Ops.Access.oneLine' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Ops.Access.oneLine
+
+/-- info: 'Lanes.Http.Ops.Refused.parse_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Ops.Refused.parse_line
+
+/-- info: 'Lanes.Http.Ops.Refused.oneLine' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Ops.Refused.oneLine
 
 -- Lanes.Web.Http.ReadRequestSound
 /-- info: 'Lanes.Http.findL_lines' depends on axioms: [propext, Classical.choice, Quot.sound] -/

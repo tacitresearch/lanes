@@ -4,11 +4,13 @@ import Lanes.Testing
 
 /-!
 `lake test`: the model checks of `Reminders.Check`, then, when `LANES_POSTGRES=host:port` names
-a PostgreSQL (`scripts/postgres-test-server`), the application over HTTP on it. A local
-notification service answers `503` to the first two deliveries of a reminder and takes the
-third; the reminder is sent with the same `Idempotency-Key` each time. A reminder due in an
-hour waits, and is cancelled. Then the server is stopped and started again on the same
-database: what was sent stays sent, nothing is delivered again, and the cancelled reminder stays
+a PostgreSQL (`scripts/postgres-test-server`), the application over HTTP on it, driven by the
+test kit's browser, with the kit's identity provider. A member signs in; one who is not, and a
+form without the member's token, are refused. A local notification service answers `503` to
+the first two deliveries of a reminder and takes the third; the reminder is sent with the same
+`Idempotency-Key` each time. A reminder due in an hour waits, and is cancelled. Then the server
+is stopped and started again on the same database and key: the session still lets its member
+in, what was sent stays sent, nothing is delivered again, and the cancelled reminder stays
 cancelled.
 -/
 
@@ -39,21 +41,22 @@ def deliveries (port : UInt16) (key : String) : Async Nat := do
     { host := "127.0.0.1", port, request := { method := .get, path := ["count"], query := [("key", key)] } } {}
   return ((Testing.text r).toNat?).getD 0
 
-/-- Whether `ready` holds within `patience_ms`, asked every `every_ms`. -/
-def waitFor (patience_ms : Nat) (ready : Async Bool) (every_ms : Nat := 50) : Async Bool := do
-  let stop_ms := (← IO.monoMsNow) + patience_ms
-  while (← IO.monoMsNow) < stop_ms do
-    if ← ready then return true
-    Async.sleep (.ofNat every_ms)
-  ready
+def origin : String := "http://reminders.test"
+
+def ada : Testing.OAuth.User := { subject := "ada" }
+def eve : Testing.OAuth.User := { subject := "eve" }
 
 /-- Whether the browser's page shows `text` within eight seconds. -/
 def shown (b : Testing.Browser) (text : String) : Async Bool :=
-  waitFor 8000 do return Testing.shows (← b.get []) text
+  Testing.waitFor 8000 (every_ms := 50) do return Testing.shows (← b.get []) text
 
 def deployment (postgres : Postgres.Client.Config) (notifyPort : UInt16)
-    (migrations : List (String × String)) : Serve.Deployment :=
+    (migrations : List (String × String)) (provider : Testing.OAuth.Fake) : Serve.Deployment :=
   { config := { jobs := { attempts_max := 4, lease_ms := 3000, backoff_ms := 50, backoff_max_ms := 200 } }
+    settings := { keys := .of (.of "the key of the test".toUTF8), origin, members := ["ada@example.com"]
+                  providers := ["id"] }
+    signIn := { providers := [(provider.oidc "id", provider.client origin "id")], secure := false
+                http := { timeout_ms := 5000 } }
     server := { port := 0 }
     postgres
     notify := { host := "127.0.0.1", port := notifyPort, request := { method := .post, path := ["notify"] } }
@@ -62,6 +65,8 @@ def deployment (postgres : Postgres.Client.Config) (notifyPort : UInt16)
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
     | return [("reminders on postgres: skipped, LANES_POSTGRES is not set", true)]
+  unless ← Testing.OAuth.hasOpenssl do
+    return [("reminders on postgres: skipped, there is no openssl command for the identity provider", true)]
   let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
   let pg : Postgres.Client.Config :=
     { host, port := portText.toNat!.toUInt16, sslmode := .disable,
@@ -70,17 +75,30 @@ def live : IO (List (String × Bool)) := do
   let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1))).block
   unless errors.isEmpty do return [(s!"reminders on postgres: the table is dropped: {errors}", false)]
   Lanes.block do
+    let provider ← Testing.OAuth.Fake.start
+    try flow pg migrations provider finally provider.stop
+
+where
+  flow (pg : Postgres.Client.Config) (migrations : List (String × String))
+      (provider : Testing.OAuth.Fake) : Async (List (String × Bool)) := do
     let service ← serve (Server.system notify) notifyBridge { port := 0 }
     let some notifyPort := service.port | return [("the notification service reports its port", false)]
-    let d := deployment pg notifyPort migrations
+    let d := deployment pg notifyPort migrations provider
     let first ← Serve.start d
     let some port := first.server.port | return [("the server reports its port", false)]
-    let b ← Testing.Browser.new port
-    discard <| b.post ["remind"] [("text", "tea"), ("in", "0")]
+    let b ← Testing.Browser.new port origin
+    let signedOut ← b.get []
+    let anonymous ← b.post ["remind"] [("text", "tea"), ("in", "0")]
+    let outsider ← Testing.Browser.new port origin
+    let refused ← Testing.OAuth.signIn outsider provider "id" eve
+    let signedIn ← Testing.OAuth.signIn b provider "id" ada
+    let page ← b.get []
+    let forged ← b.post ["remind"] [("text", "forged"), ("in", "0")]
+    discard <| b.submit page ["remind"] [("text", "tea"), ("in", "0")]
     let sent ← shown b "tea (sent)"
-    discard <| b.post ["remind"] [("text", "later"), ("in", "3600")]
+    discard <| b.submit page ["remind"] [("text", "later"), ("in", "3600")]
     let waiting ← shown b "later (waiting)"
-    discard <| b.post ["cancel", "1"]
+    discard <| b.submit (← b.get []) ["cancel", "1"]
     let cancelled ← shown b "later (cancelled)"
     first.stop
     let again ← Serve.start d
@@ -92,12 +110,18 @@ def live : IO (List (String × Bool)) := do
     let tries ← deliveries notifyPort "reminder-0"
     service.stop
     return [
+      ("reminders: signed out, the site offers the sign-in and takes no reminder",
+        Testing.shows signedOut "Sign in with id" && Testing.status anonymous == 303),
+      ("reminders: a member signs in; one the site does not list is refused",
+        Testing.status signedIn == 303 && Testing.status refused == 403),
+      ("reminders: a form without the member's token is refused", Testing.status forged == 403),
       ("reminders: a reminder the service refuses twice is sent on its third attempt, under one key",
         sent && tries == 3),
       ("reminders: a reminder due later waits", waiting),
       ("reminders: a reminder that waits is cancelled", cancelled),
-      ("reminders: after a restart the reminders are as they were, and none is delivered again",
-        Testing.shows restarted "tea (sent)" && Testing.shows restarted "later (cancelled)" && tries == 3) ]
+      ("reminders: after a restart the session lets its member in, the reminders are as they were, and none is delivered again",
+        Testing.shows restarted "tea (sent)" && Testing.shows restarted "later (cancelled)"
+          && !Testing.shows restarted "forged" && tries == 3) ]
 
 def main (args : List String) : IO UInt32 := do
   let delivered := Check.delivered

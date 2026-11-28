@@ -1,5 +1,5 @@
 Fixes #n
-<!-- First line: "Fixes #n" or "Part of #n" (CONTRIBUTING.md). GitHub closes the issue when a PR that says "Fixes" merges. -->
+<!-- First line: "Fixes #n" for an issue this PR finishes (GitHub closes it on merge), or "Part of #n" for a tracker, an issue with sub-issues (CONTRIBUTING.md). -->
 
 ## What and why
 

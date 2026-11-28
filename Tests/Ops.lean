@@ -13,7 +13,8 @@ Metrics, health and the access log. The rendering against text checked by hand; 
 metrics page; then a server with all of it on: readiness once the runtime has booted, and while
 draining; a scrape of the metrics page, with its path written as itself and
 percent-encoded, and the page hidden from a peer elsewhere; request ids; access-log lines read
-back as JSON; a connection refused at the bound, counted; and the same inputs entering the system
+back as JSON; a request the connection refuses, counted and logged; a connection refused at the
+bound, counted; and the same inputs entering the system
 with all of it on as with all of it off. Last, a process stopped by SIGTERM with a request in flight
 (`Server.stopOnSignal`).
 -/
@@ -81,7 +82,7 @@ def health : OpsConfig :=
 
 def stats : Ops.Stats [1000] :=
   (({} : Ops.Stats [1000]).answered .get 200 500 |>.answered .get 204 2000
-    |>.answered .post 503 10 |>.refuse)
+    |>.answered .post 503 10 |>.refuse |>.refusal 431 |>.refusal 400 |>.refusal 431)
 
 def tests : List (String × Bool) :=
   let page := Metrics.render (Ops.families stats
@@ -99,6 +100,13 @@ def tests : List (String × Bool) :=
         && page.contains "lanes_http_request_duration_seconds_sum 0.00251\n"
         && page.contains "lanes_http_connections_refused_total 1\n"
         && page.contains "lanes_http_connections 2\n" && page.contains "lanes_ready 1\n"),
+    ("metrics: the connections' own refusals are counted by status",
+      page.contains "lanes_http_requests_refused_total{status=\"431\"} 2\n"
+        && page.contains "lanes_http_requests_refused_total{status=\"400\"} 1\n"),
+    ("ops: a refusal's line is its time, its status and nothing of the request",
+      ({ time_ms := 1700000000123, status := 408 } : Ops.Refused).line
+        == "{\"time\":\"2023-11-14T22:13:20.123Z\",\"level\":\"INFO\",\"msg\":\"refused\","
+          ++ "\"status\":408}"),
     ("ops: an access line is the record's fields, in order",
       access.line == "{\"time\":\"2023-11-14T22:13:20.123Z\",\"level\":\"INFO\","
         ++ "\"msg\":\"request\",\"method\":\"GET\","
@@ -286,6 +294,24 @@ def logTest : Async (List (String × Bool)) := do
       logged.all fun l => !l.contains "s3" && !l.contains "hunter2" && !l.contains "c00k"
         && !l.contains "secret") ]
 
+/-- A request the connection refuses itself is counted by its status and logged, and its
+response carries the date. -/
+def refusalTest : Async (List (String × Bool)) := do
+  let lines ← IO.mkRef #[]
+  let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge
+    { port := 0, ops := opsConfig lines }
+  let some port := server.port | return [("ops: the server reports its port", false)]
+  let refused ← Tests.Web.fetch port "/a b"
+  let page ← Tests.Web.fetch port "/metrics"
+  server.stop
+  let logged := (← lines.get).filter fun l => field l "msg" == some (.str "refused")
+  return [
+    ("ops: a request the connection refuses is answered 400, with the date",
+      status refused == "400" && refused.contains "\r\nDate: "),
+    ("ops: it is counted by its status and has its line in the access log",
+      valueOf page "lanes_http_requests_refused_total{status=\"400\"}" == some 1
+        && logged.size == 1 && logged.all fun l => field l "status" == some (.num 400)) ]
+
 /-- One connection beyond the bound is closed and counted. -/
 def refusedTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
@@ -372,7 +398,7 @@ def stopTest : Async (List (String × Bool)) := do
       cut == some ("HTTP/1.1 503", true, some 0)) ]
 
 def live : Async (List (String × Bool)) := do
-  return (← readyTest) ++ (← hiddenTest) ++ (← logTest) ++ (← refusedTest) ++ (← inputsTest)
+  return (← readyTest) ++ (← hiddenTest) ++ (← logTest) ++ (← refusalTest) ++ (← refusedTest) ++ (← inputsTest)
     ++ (← stopTest)
 
 end Tests.Ops

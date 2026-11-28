@@ -488,7 +488,7 @@ def live : Async (List (String × Bool)) := do
         providers := [(p.oidc "id", p.client origin "id")], http := { timeout_ms := 5000 } }
       let secureApp ← serve (Server.system Tests.Web.mute) appBridge { port := 0 }
         (arrive := some secureIn.arrive)
-      let secureB ← Browser.new (secureApp.port.getD 0) origin
+      let secureB ← Browser.new (secureApp.port.getD 0) origin (secure := true)
       let secureGood ← Testing.OAuth.signIn secureB p "id" user
       let secureTicket ← secureB.cookie "__Host-lanes-sign-in"
       let plainTicket ← secureB.cookie "lanes-sign-in"

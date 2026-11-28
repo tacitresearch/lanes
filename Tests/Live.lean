@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Testing.Wait
 
 /-!
 What the live tests share: a group of them run so that one that throws is a failure of its own;
@@ -25,14 +26,7 @@ def throws {α : Type} (action : Async α) : Async Bool := do
 def within {α : Type} (ms : Nat) (action : Async α) : Async (Option α) :=
   Async.race (some <$> action) (do Async.sleep (.ofNat ms); return none)
 
-/-- Whether `ready` holds within `patience_ms`, asked every `every_ms`: a test waits for what it
-means to wait for, and a slow machine only makes it wait longer. -/
-def waitFor (patience_ms : Nat) (ready : Async Bool) (every_ms : Nat := 10) : Async Bool := do
-  let stop_ms := (← IO.monoMsNow) + patience_ms
-  while (← IO.monoMsNow) < stop_ms do
-    if ← ready then return true
-    Async.sleep (.ofNat every_ms)
-  ready
+export Lanes.Testing (waitFor)
 
 /-- A path for a scratch file or directory no other test uses. -/
 def scratch (name : String) : IO System.FilePath := do
