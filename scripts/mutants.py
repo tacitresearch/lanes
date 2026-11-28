@@ -115,7 +115,7 @@ MUTANTS = [
     ("http: no bound on connections", "Lanes/Web/IO/Server.lean",
      "c.count.admit config.connections_max", "c.count.admit (config.connections_max + 1)"),
     ("http: a connection is closed at once, with what the client still sends unread",
-     "Lanes/Web/IO/Server.lean",
+     "Lanes/Web/IO/Transport.lean",
      "    try socket.shutdown catch _ => pure ()\n    let drain",
      "    socket.close\n    let drain"),
     ("http: stop does not tell the open connections", "Lanes/Web/IO/Server.lean",
