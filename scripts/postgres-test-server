@@ -12,6 +12,7 @@
 # (on Debian and Ubuntu, /usr/lib/postgresql/<version>/bin). It makes a database `lanes_test` and
 # one user per way of authenticating: `lanes_trust` (none), `lanes_clear` (`clear-pw`, asked in
 # cleartext), `lanes_md5` (`md5-pw`, stored as MD5) and `lanes_scram` (`scram-pw`, SCRAM-SHA-256).
+# It allows prepared transactions, so that `Tests/PostgresStore.lean` can hold one committing.
 #
 # With `tls`, the server also takes TLS, with a certificate for localhost and 127.0.0.1 signed with
 # ECDSA and SHA-384 by an authority made here (DIR/ca.pem), logs each connection, and has a user
@@ -34,6 +35,7 @@ cat >> "$dir/data/postgresql.conf" <<EOF
 port = $port
 listen_addresses = '127.0.0.1'
 unix_socket_directories = '$dir'
+max_prepared_transactions = 4
 EOF
 if [ "$tls" = tls ]; then
   (
