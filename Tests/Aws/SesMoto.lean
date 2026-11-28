@@ -15,7 +15,7 @@ against the email model (`Ses.outside`) and recorded, its sends and their answer
 
 namespace Checks.SesMoto
 
-open Lanes Lanes.Http Aws Aws.Ses Std Std.Async Tests.Oracle.Service
+open Lanes Lanes.Http Lanes.Mail Aws Aws.Ses Std Std.Async Tests.Oracle.Service
 
 /-! ## A mailer whose asks carry their deadline -/
 

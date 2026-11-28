@@ -7,6 +7,7 @@ import Lanes.Lib.Encoding.CsvSound
 import Lanes.Lib.PathSound
 import Lanes.Lib.Encoding.Cbor
 import Lanes.Lib.Encoding.Cbor.Sound
+import Lanes.Lib.Mail.Sound
 
 /-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Lib/`. -/
 
@@ -19,6 +20,44 @@ import Lanes.Lib.Encoding.Cbor.Sound
 
 /-- info: 'Lanes.Zlib.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Zlib.size_le
+
+-- Lanes.Lib.Mail.Message
+/-- info: 'Lanes.Mail.Message.wellformed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Message.wellformed
+
+/-- info: 'Lanes.Mail.Message.header_fields' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Message.header_fields
+
+/-- info: 'Lanes.Mail.Message.header_ne_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Message.header_ne_nil
+
+-- Lanes.Lib.Mail.Smtp
+/-- info: 'Lanes.Smtp.Conn.step_secret' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Smtp.Conn.step_secret
+
+/-- info: 'Lanes.Smtp.Conn.step_private' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Smtp.Conn.step_private
+
+/-- info: 'Lanes.Smtp.Conn.start_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Smtp.Conn.start_inv
+
+/-- info: 'Lanes.Smtp.Conn.step_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Smtp.Conn.step_inv
+
+/-- info: 'Lanes.Smtp.Conn.step_uncertain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Smtp.Conn.step_uncertain
+
+/-- info: 'Lanes.Smtp.Conn.step_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Smtp.Conn.step_sent
+
+/-- info: 'Lanes.Smtp.Conn.step_failed_content' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Smtp.Conn.step_failed_content
+
+/-- info: 'Lanes.Smtp.Conn.step_content' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Smtp.Conn.step_content
+
+/-- info: 'Lanes.Smtp.dataLines_stuff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Smtp.dataLines_stuff
 
 -- Lanes.Lib.Crypto.Hmac
 /-- info: 'Lanes.Bytes.unhex?_hex' depends on axioms: [propext, Classical.choice, Quot.sound] -/
