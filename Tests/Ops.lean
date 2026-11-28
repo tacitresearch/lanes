@@ -187,7 +187,17 @@ def readyTest : Async (List (String × Bool)) := do
     if status ready == "200" then break
     Async.sleep 10
   for _ in [0:3] do discard <| Tests.Web.fetch port "/"
-  let page ← Tests.Web.fetch port "/metrics"
+  /- A connection the server closed is counted until its loop leaves, just after the close is
+  sent, so the client may read the close first and its next connection see the last one still
+  open. The page is asked again until only its own connection is counted. Each page is counted
+  once it is answered, so the last counts those before it. -/
+  let mut page := ""
+  let mut scrapes := 0
+  for _ in [0:200] do
+    scrapes := scrapes + 1
+    page ← Tests.Web.fetch port "/metrics"
+    if valueOf page "lanes_http_connections" == some 1 then break
+    Async.sleep 10
   let encoded ← Tests.Web.fetch port "/%6Detrics"
   server.drain
   let draining ← Tests.Web.fetch port "/readyz"
@@ -203,15 +213,17 @@ def readyTest : Async (List (String × Bool)) := do
     ("ops: its path is matched once decoded",
       status encoded == "200" && encoded.contains "lanes_ready 1"),
     ("ops: it counts what was answered, by method and status class",
-      valueOf page "lanes_http_requests_total{method=\"GET\",status_class=\"2xx\"}" == some 5
+      valueOf page "lanes_http_requests_total{method=\"GET\",status_class=\"2xx\"}"
+          == some (4 + scrapes)
         && ((valueOf page "lanes_http_requests_total{method=\"GET\",status_class=\"5xx\"}").getD 0)
           + 1 == polls
-        && valueOf page "lanes_http_request_duration_seconds_count" == some (polls + 4)
+        && valueOf page "lanes_http_request_duration_seconds_count"
+          == some (polls + 3 + scrapes)
         && valueOf page "lanes_ready" == some 1 && valueOf page "lanes_http_connections" == some 1),
     ("ops: draining is not ready, still alive, and still serves",
       status draining == "503" && status stillAlive == "200" && status served == "200"),
     ("ops: every answer has its line in the access log, and each line is JSON",
-      logged.size == polls + 9 && logged.all fun l => (Json.parse l).toOption.isSome) ]
+      logged.size == polls + 8 + scrapes && logged.all fun l => (Json.parse l).toOption.isSome) ]
 
 /-- `Ops.front` for a connection from elsewhere: the metrics page, however its path was written,
 is answered `404` and never handed on; liveness is answered. -/

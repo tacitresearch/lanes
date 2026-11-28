@@ -1255,7 +1255,7 @@ Also:
 - JSON (parser, printers, `ToJson`/`FromJson`; the parser accepts exactly RFC 8259's grammar within its limits, `Json.parse_iff`, and reads back what the printers write, `Json.parse_compress`; JSONTestSuite passes).
 - Media types (RFC 9110 §8.3.1, `MediaType.parse_format`, case-insensitive by `MediaType.parse_format_eq`), compared with Go's standard library on generated cases.
 - Metrics in the Prometheus text format, whose histograms' buckets count the observations at or below their bounds (`Metrics.Histogram.observeAll_eq`) and whose label values and help text a reader reads back as written (`Metrics.readLabelValue_escapeLabel`, `Metrics.readHelp_escapeHelp`), tested against text checked by hand and against Prometheus's `expfmt`, which parses what it writes.
-- Paths of names separated by `/`: Go's `path.Clean`, idempotent (`Path.clean_clean`), and `path.Join`; `Path.under`, the file a request names below a root, refusing a `..` that would climb out of it, whose result is the root followed by names that are none of `.`, `..` or empty (`Path.under_names`); glob patterns as Go's `path.Match`, with `**` as a whole name matching across `/` (`Lanes/Lib/Glob.lean`, run as an automaton, no backtracking). Compared with Go's standard library on generated cases. Their own roots: `import Lanes.Lib.Path`, `import Lanes.Lib.Glob`.
+- Paths of names separated by `/`: Go's `path.Clean`, idempotent (`Path.clean_clean`), and `path.Join`; `Path.under`, the file a request names below a root, refusing a `..` that would climb out of it, whose result is the root followed by names that are none of `.`, `..` or empty (`Path.under_names`); glob patterns as Go's `path.Match`, which after a star commits to the first place the next chunk matches, with `**` as a whole name matching across `/` (`Lanes/Lib/Glob.lean`). Compared with Go's standard library on generated cases. Their own roots: `import Lanes.Lib.Path`, `import Lanes.Lib.Glob`.
 - RFC 3339 and HTTP dates (`TimeFormat.parseRfc3339_print`, `TimeFormat.parseHttpDate_print`), compared with Go's standard library on generated cases.
 - SHA-256, HMAC-SHA-256, the comparison of byte strings, and Argon2id from OpenSSL's libcrypto (`Native`, bound from `native/lanes.c`), random bytes from its `RAND_bytes` (`Lanes.randomBytes`), with SHA-256, HMAC-SHA-256 and the comparison also in pure Lean as references, both tested against the NIST and RFC 4231 vectors and compared on thousands of random inputs (`Bytes.same_iff`, `Bytes.unhex?_hex` proved).
 - The token bucket of x/time/rate with exact arithmetic (`RateLimit.allowed_le`: at most `burst + rate · w` in a window of `w`; `RateLimit.allow_after_reserve`), compared with Go's on generated cases.
@@ -1382,7 +1382,7 @@ key-value store with front ends, whose read cache breaks refinement (`examples/k
 `KV.implements`, `KV.caching_not_implements`); a watchdog
 (`examples/watchdog`); a shop that charges each order at most once through a model of a payment
 service from an outbox (`examples/payments`, `Shop.charged_at_most_once`); a to-do list kept in PostgreSQL
-(`examples/todo-db`); `examples/sign-in`, members of a video site signed in with Google or
+(`examples/todo-db`); `examples/sign-in`, members of a site signed in with Google or
 GitHub, with sessions; uploads that stream (`examples/upload`); reminders in a jobs table
 (`examples/reminders`); a chat room over WebSockets (`examples/chat`);
 groups that share costs, whose proofs use Mathlib (`examples/expenses`, `Expenses.balanced`,
@@ -1524,15 +1524,15 @@ Also:
 
 ### Sign-in
 
-The start of a video site: members sign in with Google or GitHub through Lanes' sign-in and get a session, signed out with a form token.
+A site whose members sign in with Google or GitHub through Lanes' sign-in and get a session, signed out with a form token.
 
-Where: `examples/sign-in/Videos.lean`.
+Where: `examples/sign-in/SignIn.lean`.
 
 #### Claims
 
 | Claim | Evidence | Premises | Status |
 | --- | --- | --- | --- |
-| Sign-in: the same person signing in again is the same member | `Videos.register_again`, `Videos.register_lookup`, `examples/sign-in/Videos.lean`; gate `examples/sign-in/Videos/Axioms.lean` | A member is the issuer and subject the sign-in verified | proved |
+| Sign-in: the same person signing in again is the same member | `SignIn.register_again`, `SignIn.register_lookup`, `examples/sign-in/SignIn.lean`; gate `examples/sign-in/SignIn/Axioms.lean` | A member is the issuer and subject the sign-in verified | proved |
 
 Also:
 
