@@ -59,7 +59,7 @@ def spec (svc : Service In Out S T) : Spec (Abs In Out S) (Option (Visible In Ou
   init st := st = ⟨svc.init, 0, 0⟩
   Tr st label st' :=
     match label with
-    | some (.input x) => st' = { st with pending := x ::ₘ st.pending }
+    | some (.input x) => st' = { st with pending := x ::ᵦ st.pending }
     | some (.output out) => out ∈ st.outbox ∧ st' = { st with outbox := st.outbox.erase out }
     | some (.fire t) => svc.armed st.value t = true ∧
         st' = ⟨(svc.fire st.value t).1, st.pending, st.outbox + (svc.fire st.value t).2⟩

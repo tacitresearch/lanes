@@ -80,22 +80,14 @@ abbrev sig (G M : Type) [DecidableEq G] [DecidableEq M] : Signature where
 
 variable {M : Type} [DecidableEq M] [Enum M]
 
-/-- A list without its repeats: of each element, the last. -/
-def dedup : List M → List M
-  | [] => []
-  | m :: l => if m ∈ l then dedup l else m :: dedup l
-
-/-- Every member, each once. `Enum` lists every value but may repeat one. -/
-def members (M : Type) [DecidableEq M] [Enum M] : List M := dedup (Enum.all (α := M))
-
 /-- `f` kept as a table of its values, so that a balance is looked up, not recomputed through
 every expense ever recorded. -/
 def tabulate (f : M → Rat) : M → Rat :=
-  let table := (members M).map fun m => (m, f m)
+  let table := (Enum.values M).map fun m => (m, f m)
   fun m => (table.lookup m).getD 0
 
 /-- How many members share an expense split among `among`: those it names, each once. -/
-def sharers (among : List M) : Nat := (members M).countP (· ∈ among)
+def sharers (among : List M) : Nat := (Enum.values M).countP (· ∈ among)
 
 /-- What member `m` owes of an expense of `amount` split equally among `among`. -/
 def share (amount : Rat) (among : List M) (m : M) : Rat :=
@@ -117,11 +109,11 @@ def paid (owed : M → Rat) (p : Payment M) : M → Rat :=
 
 def pay (g : Group M) (p : Payment M) : Group M := ⟨tabulate (paid g.owed p)⟩
 
-instance : BEq (Group M) := ⟨fun g h => (members M).all fun m => g.owed m == h.owed m⟩
+instance : BEq (Group M) := ⟨fun g h => (Enum.values M).all fun m => g.owed m == h.owed m⟩
 instance [Hashable M] : Hashable (Group M) :=
-  ⟨fun g => hash ((members M).map fun m => (m, g.owed m))⟩
+  ⟨fun g => hash ((Enum.values M).map fun m => (m, g.owed m))⟩
 instance [Repr M] : Repr (Group M) :=
-  ⟨fun g _ => repr ((members M).map fun m => (m, g.owed m))⟩
+  ⟨fun g _ => repr ((Enum.values M).map fun m => (m, g.owed m))⟩
 
 end Group
 
@@ -134,7 +126,7 @@ def planFor (owed : M → Rat) (hub m : M) : Option (Payment M) :=
   else none
 
 /-- The payments that settle a group up through `hub`, one for each other member not square. -/
-def plan (owed : M → Rat) (hub : M) : List (Payment M) := (members M).filterMap (planFor owed hub)
+def plan (owed : M → Rat) (hub : M) : List (Payment M) := (Enum.values M).filterMap (planFor owed hub)
 
 /-- Balances after the payments, in order. -/
 def settle (owed : M → Rat) (payments : List (Payment M)) : M → Rat :=
@@ -153,7 +145,7 @@ def group (G : Type) [DecidableEq G] (self : G) : (sig G M).Actor self (Group M)
       if p.amount ≤ 0 then (g, [.emit ⟨req, .refused "the amount must be positive"⟩])
       else if p.src = p.dst then (g, [.emit ⟨req, .refused "a member cannot pay themselves"⟩])
       else (g.pay p, [.emit ⟨req, .recorded⟩])
-    | .balances req => (g, [.emit ⟨req, .balances ((members M).map fun m => (m, g.owed m))⟩])
+    | .balances req => (g, [.emit ⟨req, .balances ((Enum.values M).map fun m => (m, g.owed m))⟩])
     | .settleUp req hub => (g, [.emit ⟨req, .plan (plan g.owed hub)⟩])
   recover g := (g, [])
 
@@ -169,13 +161,13 @@ abbrev expenses (G M : Type) [DecidableEq G] [DecidableEq M] [Enum M] : System (
 section Check
 
 /-- The balances add up to zero: computed, for the checker. -/
-def balancedB (g : Group M) : Bool := ((members M).map g.owed).sum == 0
+def balancedB (g : Group M) : Bool := ((Enum.values M).map g.owed).sum == 0
 
 /-- Paying as the plan through `hub` says leaves no one owed anything: computed, for the
 checker. -/
 def settlesB (g : Group M) (hub : M) : Bool :=
   let after := settle g.owed (plan g.owed hub)
-  (members M).all fun m => after m == 0
+  (Enum.values M).all fun m => after m == 0
 
 end Check
 

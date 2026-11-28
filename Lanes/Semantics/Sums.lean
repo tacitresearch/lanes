@@ -6,16 +6,17 @@ module
 
 public import Lanes.Core.World
 public import Lanes.Data.Enum
+public import Lanes.Proof.List.Basic
 
 /-!
 # Sums over every value of a finite type
 
-`Enum α` lists every value of `α`, maybe more than once. `Enum.values α` lists each once, and
-`Enum.sum g` adds `g a` over them: the sum over all actors that a conservation property states.
+`Enum α` lists every value of `α`, maybe more than once. `Enum.values α` (`Lanes.Data.Enum`)
+lists each once, and `Enum.sum g` adds `g a` over them: the sum over all actors that a
+conservation property states.
 
 ## Main definitions
 
-- `Enum.values α`: every value of `α`, each once.
 - `Enum.card α`: the number of values of `α`.
 - `Enum.sum g`: `g a` added over every value `a`.
 
@@ -28,29 +29,6 @@ public import Lanes.Data.Enum
 @[expose] public section
 
 namespace Lanes
-
-/-- A list without its repeated elements: each one's last occurrence is kept. -/
-def nub {α : Type} [DecidableEq α] : List α → List α
-  | [] => []
-  | a :: l => if a ∈ l then nub l else a :: nub l
-
-/-- `nub` keeps every element. -/
-@[simp] theorem mem_nub {α : Type} [DecidableEq α] {a : α} {l : List α} : a ∈ nub l ↔ a ∈ l := by
-  induction l with
-  | nil => simp [nub]
-  | cons b l ih =>
-    simp only [nub]
-    split <;> simp_all
-
-/-- `nub` repeats nothing. -/
-theorem nodup_nub {α : Type} [DecidableEq α] (l : List α) : (nub l).Nodup := by
-  induction l with
-  | nil => exact List.nodup_nil
-  | cons b l ih =>
-    simp only [nub]
-    split
-    · exact ih
-    · exact List.nodup_cons.mpr ⟨by simpa, ih⟩
 
 private theorem sum_update_list {α : Type} {h h' : α → Int} {i : α} :
     ∀ {l : List α}, l.Nodup → i ∈ l → (∀ j, j ≠ i → h j = h' j) →
@@ -75,9 +53,6 @@ namespace Enum
 
 variable {α : Type} [Enum α] [DecidableEq α]
 
-/-- Every value of `α`, each once. -/
-def values (α : Type) [Enum α] [DecidableEq α] : List α := nub (all (α := α))
-
 /-- The number of values of `α`. -/
 def card (α : Type) [Enum α] [DecidableEq α] : Nat := (values α).length
 
@@ -85,10 +60,10 @@ def card (α : Type) [Enum α] [DecidableEq α] : Nat := (values α).length
 def sum {M : Type} [Add M] [Zero M] (g : α → M) : M := ((values α).map g).sum
 
 /-- Every value is listed. -/
-@[simp] theorem mem_values (a : α) : a ∈ values α := mem_nub.mpr (complete a)
+@[simp] theorem mem_values (a : α) : a ∈ values α := List.mem_eraseDups.mpr (complete a)
 
 /-- No value is listed twice. -/
-theorem nodup_values : (values α).Nodup := nodup_nub _
+theorem nodup_values : (values α).Nodup := nodup_eraseDups _
 
 /-- A constant summed over every value. -/
 @[simp] theorem sum_const (n : Int) : sum (fun _ : α => n) = card α * n := by

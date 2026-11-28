@@ -232,7 +232,7 @@ theorem holding_of_allow (happ : ∀ x, q.Keeps (app x)) {s s' : Db.State (Q ⊕
   · simp only [Option.some.injEq] at hs
     subst hs
     intro w hw' w' hw''
-    have hw' := mem_dedup hw'
+    have hw' := List.mem_eraseDups.mp hw'
     simp only [List.mem_flatMap] at hw'
     obtain ⟨v, hv, u, hu, hans⟩ := hw'
     obtain ⟨hdone, hdb⟩ := World.answer_committed hans

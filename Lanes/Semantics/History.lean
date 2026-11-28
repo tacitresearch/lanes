@@ -176,7 +176,7 @@ theorem tr (h : svc.Follows A acts a) {μ : Option (Visible In Out T)}
     intro y hy
     cases List.mem_singleton.mp hy
     exact h.pending x hx
-  · have hb : b = { a with pending := x ::ₘ a.pending } := htr
+  · have hb : b = { a with pending := x ::ᵦ a.pending } := htr
     subst hb
     refine ⟨[], by simp, ⟨by simpa using h.value, fun y hy => ?_, by simpa using h.outbox⟩,
       by simp, by simp⟩

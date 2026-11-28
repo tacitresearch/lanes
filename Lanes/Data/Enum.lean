@@ -11,7 +11,8 @@ module
 identities, and the model checker uses it to run actors that are generic over keys, values and
 node identities on small instances (2 keys, 3 nodes).
 
-`Enum.sum` (`Lanes.Semantics.Sums`) adds a quantity over every value.
+`Enum.all` may list a value more than once; `Enum.values` lists each once. `Enum.sum`
+(`Lanes.Semantics.Sums`) adds a quantity over every value.
 -/
 
 @[expose] public section
@@ -23,6 +24,9 @@ class Enum (α : Type) where
   complete : ∀ a : α, a ∈ all
 
 namespace Enum
+
+/-- Every value of `α`, each once, where `all` first lists it. -/
+def values (α : Type) [Enum α] [DecidableEq α] : List α := (all (α := α)).eraseDups
 
 instance : Enum Empty := ⟨[], fun a => nomatch a⟩
 
