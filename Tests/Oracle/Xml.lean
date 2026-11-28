@@ -95,6 +95,8 @@ def edges : List Case :=
   ["", " ", "<a/>", "<a></a>", "<a>x</a>", "<a><b/>x<c>y</c>z</a>", "<a>&lt;&#65;&#x42;&amp;</a>",
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<a/>\n", "<a>x<!-- c -->y</a>", "<a/><b/>", "x<a/>",
     "<a></b>", "<a>", "<a>\r\n</a>", "<a>&#13;</a>", "<a><![CDATA[x]]></a>",
+    -- CI's seed 46183015465: a `<!` inside CDATA is no declaration.
+    "<a><![CDATA[<!]]></a>", "<a><![CDATA[<!x>]]>y</a>",
     "<!DOCTYPE a><a/>", "<a b>x</a>", "<s3:Key>k</s3:Key>", deep 16, deep 17,
     "<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>b</Name></ListBucketResult>"].map
     (text · "parse")
@@ -106,11 +108,16 @@ def declarationAt : List Char → Bool
   | '<' :: '!' :: rest => !("--".toList.isPrefixOf rest) && !("[CDATA[".toList.isPrefixOf rest)
   | _ => false
 
-/-- The text without its declarations, each to its `>` outside quotes and nested `<…>`. -/
+/-- The text without its declarations, each to its `>` outside quotes and nested `<…>`. A CDATA
+section is kept as it is, so a `<!` inside one is not taken for a declaration. -/
 def withoutDeclarations : (fuel : Nat) → List Char → List Char
   | 0, cs => cs
   | fuel + 1, cs@(c :: rest) =>
-    if declarationAt cs then
+    if "<![CDATA[".toList.isPrefixOf cs then
+      match Xml.after "]]>".toList (cs.drop 9) with
+      | some tail => cs.take (cs.length - tail.length) ++ withoutDeclarations fuel tail
+      | none => cs
+    else if declarationAt cs then
       -- As Go reads one: the character after `<!` is taken as it is, then nested `<…>` and
       -- quotes are skipped to a `>` at depth 0.
       let rec skip : Nat → Nat → Option Char → List Char → List Char
