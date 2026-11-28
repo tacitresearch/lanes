@@ -310,29 +310,38 @@ def tests : List (String × Bool) :=
 
 open Std.Async Lanes.Postgres
 
-/-- `Jobs.http` against a local service: the job's id under the key's prefix, in place of the
-header of that name the call had, and the attempt's deadline rather than the client's. -/
+/-- `Jobs.http` against a local service: the job's id under the key's prefix, or the key the
+call had instead, and the attempt's deadline or the client's timeout, whichever is shorter. -/
 def overHttp : Async (List (String × Bool)) := do
   let keys ← IO.mkRef ([] : List (List String))
   let (server, port) ← Checks.Fake.serve fun r => do
     keys.modify (· ++ [(r.headers.filter (·.1 == "idempotency-key")).map (·.2)])
     if r.target == "/slow" then return none
     return some (Checks.Fake.text 200 "ok")
-  let call (path : String) : Http.Client.Call :=
+  let call (path : String) (key : Option String := none) : Http.Client.Call :=
     { host := "127.0.0.1", port
-      request := { method := .post, path := [path], headers := [("idempotency-key", "stale")] } }
+      request := { method := .post, path := [path]
+                   headers := (key.map fun k => [("idempotency-key", k)]).getD [] } }
   let attempt := Jobs.http { timeout_ms := 5000 } "outbox-"
   let answered ← attempt 7 1000 (call "send")
+  let own ← attempt 9 1000 (call "send" "charge-3")
   let start ← IO.monoMsNow
   let slow ← attempt 8 200 (call "slow")
   let took := (← IO.monoMsNow) - start
+  let start ← IO.monoMsNow
+  let impatient ← Jobs.http { timeout_ms := 200 } "outbox-" (header := "Idempotency-Key") 10 5000
+    (call "slow")
+  let tookShort := (← IO.monoMsNow) - start
   server.close
   let seen ← keys.get
   return [
-    ("jobs http: an attempt carries its job's id under the prefix, in place of the call's key",
-      answered.any (·.status == 200) && seen == [["outbox-7"], ["outbox-8"]]),
-    ("jobs http: an attempt with no answer is none at its deadline, not the client's",
-      slow.isNone && took < 1000) ]
+    ("jobs http: an attempt carries its job's id under the prefix, or the key its call had",
+      answered.any (·.status == 200) && own.any (·.status == 200)
+        && seen == [["outbox-7"], ["charge-3"], ["outbox-8"], ["outbox-10"]]),
+    ("jobs http: an attempt with no answer is none at its deadline, not the client's longer timeout",
+      slow.isNone && took < 1000),
+    ("jobs http: and at the client's timeout, when it is the shorter",
+      impatient.isNone && tookShort < 1000) ]
 
 /-! ## On PostgreSQL -/
 

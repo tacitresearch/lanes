@@ -9,6 +9,7 @@ public import Lanes.Runtime.IO.Shell
 public import Lanes.Services.Postgres.Settings
 public import Lanes.Services.Postgres.Table
 public import Lanes.Lib.Crypto.Certificate
+public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Tls
 
 /-!
@@ -210,9 +211,6 @@ partial def await {α : Type} (s : Session) (found : List Conn.Action → Option
     | none => s.tell .ended
   s.await found actions
 
-def within {α : Type} (timeout_ms : Nat) (work : Async (Option α)) : Async (Option α) :=
-  Async.race work ((fun _ => none) <$> Async.sleep (.ofNat timeout_ms))
-
 /-- Send `r` and wait for its reply. A deadline that passes breaks the connection, and the reply
 is then `unknown`. -/
 def exec (s : Session) (r : Request) : Async Reply := do
@@ -221,7 +219,7 @@ def exec (s : Session) (r : Request) : Async Reply := do
     | .reply i reply => if i == id then some reply else none
     | _ => none
   let first ← s.tell (.submit id r)
-  match ← within s.timeout_ms (s.await pick first) with
+  match (← Async.within s.timeout_ms (s.await pick first)).join with
   | some reply => return reply
   | none =>
     let late ← s.tell .broken
@@ -281,7 +279,8 @@ def connectTo (cfg : Client.Config) (t : Target) : Async (Except (Option Closing
     let (c, actions) := Conn.start conn
     s.conn.set c
     s.await opened (← s.perform actions)
-  match ← (try Session.within (cfg.connectTimeout_ms.getD cfg.timeout_ms) attempt catch _ => pure none) with
+  match ← (try Option.join <$> Async.within (cfg.connectTimeout_ms.getD cfg.timeout_ms) attempt
+      catch _ => pure none) with
   | some (.ok ()) => return .ok s
   | some (.error why) => socket.close; return .error (some why)
   | none => socket.close; return .error none

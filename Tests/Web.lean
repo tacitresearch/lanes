@@ -311,7 +311,9 @@ def streamTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
   let inChunks ← exchange port [head ++ String.fromUTF8! (chunked (letters 30000) 777)]
   let counted ← (Client.fetch port { method := .get, path := ["count"] } : IO Response)
   let later ← (Client.fetch port { method := .get, path := ["later"] } : IO Response)
-  let events ← (Client.events port { method := .get, path := ["events"] } (·.length ≥ 3) : IO _)
+  let told ← IO.mkRef #[]
+  let events ← (Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
+    (onEvent := fun e => told.modify (·.push e)) : IO _)
   let resumed ← (Client.events port
     { method := .get, path := ["events"], headers := [("last-event-id", "1")] } (·.length ≥ 1) : IO _)
   server.stop
@@ -344,6 +346,8 @@ def streamTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
       cut.isEmpty && waited < 2000),
     ("web: a stream of events carries each event once, in order",
       events.map (·.data) == ["e0", "e1", "e2"] && events.map (·.id) == [some "0", some "1", some "2"]),
+    ("web: a client reading a stream of events is told each one once, in order",
+      (← told.get).toList == events),
     ("web: a stream of events resumes after the event the client last read",
       resumed.map (·.data) == ["e2"]),
     ("web: stop ends a stream of events that is open", stopped) ]
