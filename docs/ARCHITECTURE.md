@@ -83,6 +83,7 @@ semantics, the checker and the proofs below are about every system of actors.
 | Models of external services | `Lanes/Outside/{Rpc,Idempotent,Events,ObjectStore,Queue,Cache,Clock,Throttle}.lean`, `Lanes/Services/S3/MultipartModel.lean`, `Lanes/Services/Stripe/Payments.lean`, `Lanes/Outside/Effects/`, `Lanes/Web/Http/SharedCache.lean`, `Lanes/Proof/Outputs.lean` | `Idempotent.at_most_once`, `Rpc.answered_le_called`, `Events.deliveries_le`, `ObjectStore.read_sent`, `ObjectStore.held_sent`, `Multipart.read_listed`, `Queue.received_le`, `Cache.read_sent`, `Clock.wall_back_le`, `Throttle.wait_le`, `SharedCache.serve_storable`, `SharedCache.serve_of_leaks`, `System.Emits.outputs`; that a real service conforms is trusted |
 | Signature Version 4 and the S3 client | `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Services/S3/{Basic,Xml,Post,PostSound,Multipart}.lean`, `Lanes/Services/S3/IO/Client.lean` | `SigV4.target_sign`, `SigV4.sortQuery_sorted`, `SigV4.canonicalHeaders_sorted`, `SigV4.encode_chunks`, `S3.Post.form_policy`, `S3.Post.admitted_bounded`, `S3.Multipart.Plan.count_le`, `S3.Multipart.Plan.range_full`; signatures tested against AWS's vectors and botocore, the client against a fake S3, the multipart flow model-checked; its IO trusted |
 | AWS | `Lanes/Services/Aws/{Refresh,Imds,Ses,SesSound,Sqs,CloudFront,CloudFrontSound}.lean`, `Lanes/Services/Aws/IO/{Credentials,Ses}.lean` | `Aws.Refresh.current_fresh`, `Aws.Refresh.refresh_in_time`, `Aws.Ses.toAddresses_json`, `Aws.CloudFront.cannedPolicy_eq`; the IO is trusted |
+| Mail and SMTP | `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/{Basic,Message,MessageSound,Smtp,SmtpSound,Outbox}.lean`, `Lanes/Lib/Mail/IO/Smtp.lean` | `Mail.Message.wellformed`, `Mail.Message.header_fields`, `Smtp.Conn.step_secret`, `Smtp.Conn.step_private`, `Smtp.Conn.step_uncertain`, `Smtp.dataLines_stuff`; compared with Python's `email`, sessions with aiosmtpd; the IO is trusted |
 | PostgreSQL and the store model | `Lanes/Services/Postgres/{Bytes,Message,MessageSound,Scram,Conn,ConnSound,ConnInfo,Pool,Settings,Table}.lean`, `Lanes/Services/Postgres/IO/{Client,Pool}.lean`, `Lanes/Lib/Crypto/Certificate.lean`, `Lanes/Outside/Store/{Basic,Sound}.lean` | `Backend.read_encode`, `Frontend.decode_encode`, `Conn.run_fifo`, `Conn.step_committed`, `Conn.step_query`, `Conn.tls_first`, `Conn.run_bound`, `Conn.onMessage_binds`, `Pool.run_size`, `Pool.never_again`, `SslMode.defaultFor_disable`, `Store.write_skew`, `Store.lost_commit_either`; the IO is trusted, and that the server behaves like the model is a premise |
 | The typed store | `Lanes/Db/{Basic,Columns,Query,Txn,Retry,Model,Sound}.lean`, `Lanes/Services/Postgres/Sql.lean`, `Lanes/Services/Postgres/IO/Db.lean` | `Db.invariant`, `Retry.loop_committed`, `Txn.interp_apply`, `Postgres.Sql.decode_param`; the driver is trusted, and that PostgreSQL at `SERIALIZABLE` behaves like the model is a premise |
 | Jobs, the outbox and acting once | `Lanes/Db/{Jobs,JobsSound,Worker,WorkerSound,Once,OnceSound}.lean`, `Lanes/Services/Postgres/IO/Worker.lean`, `Lanes/Web/IO/Jobs.lean` | `Worker.committed_only`, `Worker.once_each`, `Queue.claim_takes`, `Queue.claim_attempts`, `Queue.one_per_key`, `Queue.finish_stale`, `Keys.once_again`; the worker's IO is trusted |
@@ -883,7 +884,53 @@ Where: `Lanes/Services/Aws/`, its tests in `Tests/Aws/`.
 Also:
 
 - A role's credentials from an instance's metadata service (IMDSv2) or a container's endpoint, refreshed by a pure policy proved never to hand out credentials within `skew_ms` of their expiry or that no answer gave, to fetch again at the margin so that an answer within the deadline replaces them while they are still handed out, and to bound its backoff (`Aws.Refresh.current_fresh`, `current_answered`, `refresh_in_time`, `backoff_le`, `retry_within`), model-checked against a model of the metadata service with timeouts and tested against a fake one.
-- SES's `SendEmail`, its document proved to carry exactly its recipients (`Aws.Ses.toAddresses_json`), tested against a fake SES that checks signatures and against moto's SES, its runs checked against the email model, and its address check against Go's `net/mail`.
+- SES's `SendEmail`, its document proved to carry exactly its recipients (`Aws.Ses.toAddresses_json`), tested against a fake SES that checks signatures and against moto's SES, its runs checked against the email model, and its address check, shared with SMTP (`Lanes/Lib/Mail/Basic.lean`), against Go's `net/mail`.
+
+## Mail and SMTP
+
+Mail for any relay (Postmark, Mailgun, SES's SMTP endpoint, a company's), in its own root,
+`Lanes.Lib.Mail`, out of `import Lanes` (`docs/decisions/D126-smtp.md`). An address is checked
+once (`Mail.Address.of?`, which SES uses too). A message (`Mail.Message`) is written as RFC 5322
+and MIME say: From, To, Cc, Reply-To, Subject, Date and Message-ID; text in a header as it is,
+or as RFC 2047's encoded words; a field of several mailboxes folded one to a line; a body of
+text, HTML or both (`multipart/alternative`), quoted-printable. Bcc is the envelope's only.
+
+The SMTP client (`Lanes/Lib/Mail/Smtp.lean`) is a pure state machine for one session that sends
+one message: the greeting, `EHLO`, `STARTTLS` and `EHLO` again (or TLS from the first byte),
+`AUTH PLAIN` or `LOGIN`, `MAIL FROM`, a `RCPT TO` a recipient, `DATA` and the message
+dot-stuffed, `QUIT`; one command at a time. A reply is read whole over its lines within
+`Smtp.Limits`, and a server that says more than the reply to the command it was sent is left.
+Every recipient must be taken, or the message is not sent. The answer says `sent`, `failed`
+with why (a `4xx` transient, a `5xx` permanent, the connection, TLS) or `uncertain`. Its IO
+(`Lanes/Lib/Mail/IO/Smtp.lean`) runs the machine over a socket and `Tls.Session`, with one
+deadline. From an outbox (`Lanes/Lib/Mail/Outbox.lean`), `Smtp.perform` is an attempt of the
+worker and `Smtp.classify` attempts again only what was not sent: SMTP has no idempotency key,
+so a job with one attempt is sent at most once, as through SES, and with more a message is sent
+twice only after an attempt whose answer was lost altogether.
+
+Where: `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`, its tests in `Tests/Smtp.lean` and
+`Tests/Oracle/Message.lean`.
+
+### Claims
+
+| Claim | Evidence | Premises | Status |
+| --- | --- | --- | --- |
+| A message as written is lines ended by CR LF, with no CR or LF in a line and none over 998 octets, whatever its text | `Mail.Message.wellformed`, `Mail.Message.lines_fit`, `Lanes/Lib/Mail/MessageSound.lean`; gate `Tests/Axioms/Lib.lean` | None | proved |
+| No text given (a subject, a name) can add a header field or end the header: the fields are exactly those the message's shape names, no header line is empty, and Bcc is in none | `Mail.Message.header_fields`, `Mail.Message.header_ne_nil`, `Mail.Message.header_bcc`; gate `Tests/Axioms/Lib.lean` | A reader that starts a field at a line that starts with neither a space nor a tab (RFC 5322 §2.2.3) | proved |
+| A mail reader reads a message as it was written: its mailboxes, subject and bodies, with no defect | `Tests/Oracle/Message.lean` against Python's `email`, on generated messages | Python's reader stands for others; two known differences, `oracles/README.md` | tested |
+| The SMTP client sends a credential only on a connection whose TLS was up, whatever the configuration; with TLS configured, nothing but `EHLO`, `STARTTLS` and `QUIT` before it | `Smtp.Conn.step_secret`, `Smtp.Conn.step_private` with `Smtp.Conn.start_inv` and `Smtp.Conn.step_inv`, `Lanes/Lib/Mail/SmtpSound.lean`; gate `Tests/Axioms/Lib.lean` | The IO tells `secured` only after a handshake that verified the server's certificate for its host, and sends through TLS once it is up (TRUSTED, "The SMTP client's IO") | proved; the IO trusted |
+| The client says a message may have been sent only once it sent the message's end; after that, it says not sent only when the server refused it; `sent` only to a `250` after the end | `Smtp.Conn.step_uncertain`, `Smtp.Conn.step_failed_content`, `Smtp.Conn.step_sent`, `Smtp.Conn.step_content`; gate `Tests/Axioms/Lib.lean` | As above | proved |
+| A server reads what `DATA` sends as the message's lines, up to the line `.` | `Smtp.dataLines_stuff`; gate `Tests/Axioms/Lib.lean` | A server that reads as RFC 5321 §4.5.2 says | proved |
+| The client holds the sessions of RFC 5321, 3207 and 4954 and those recorded from aiosmtpd, and sends through aiosmtpd with `STARTTLS`, `AUTH PLAIN`, `AUTH LOGIN` and implicit TLS | `Tests/Smtp.lean`; `oracles/aiosmtpd/*.txt`; live when the oracle's environment is there | aiosmtpd 1.4.6 answers as relays do; not run against a provider's relay | tested |
+
+### Limits
+
+- One message a session, one command at a time: no pipelining (RFC 2920), no `SIZE` checked
+  before sending, no `SMTPUTF8`; a message is ASCII, its text encoded. No `HELO` after an
+  `EHLO` refused.
+- A message is sent to all its recipients or to none: a refused `RCPT` ends the session.
+- No direct delivery to recipients' domains (MX lookup): mail goes through a relay.
+- A name's blanks are written as given, which Python's reader collapses to one space.
 
 ## PostgreSQL and the store model
 

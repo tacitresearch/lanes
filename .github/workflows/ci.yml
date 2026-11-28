@@ -131,17 +131,23 @@ jobs:
           clean: false
       - uses: ./.github/actions/lean
       # The pure oracles (oracles/README.md): our parsers and encoders against Go's standard
-      # library, expfmt, botocore, jwcrypto and cbor2 on generated inputs. Go fetches the toolchain
-      # `oracles/go/go.mod` pins; the Python references get virtual environments made from their
-      # requirements.txt. It fails only on a difference no decision covers. The service
-      # oracles run in services.yml.
-      - name: Python's venv, for the Python references
-        run: |
-          if python3 -m venv --help >/dev/null 2>&1; then exit 0; fi
-          sudo apt-get update -q && sudo apt-get install -yq python3-venv
+      # library, expfmt, botocore, jwcrypto, cbor2 and Python's `email` package on generated
+      # inputs. Go fetches the toolchain `oracles/go/go.mod` pins; the Python references get
+      # virtual environments made from their requirements.txt, with the Python set up here, not
+      # the runner's: Python's own `email` package is a reference, and `oracles/aiosmtpd/main.py`
+      # refuses any Python but 3.13. It fails only on a difference no decision covers. The
+      # service oracles run in services.yml.
+      - id: python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
       - name: The references, fixed seed
+        env:
+          LANES_PYTHON: ${{ steps.python.outputs.python-path }}
         run: lake exe lanesOracle --cases 20000
       - name: The references, a new seed each run
+        env:
+          LANES_PYTHON: ${{ steps.python.outputs.python-path }}
         run: lake exe lanesOracle --cases 20000 --seed ${{ github.run_id }}
 
   test:

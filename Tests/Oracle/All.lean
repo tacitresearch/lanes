@@ -12,6 +12,7 @@ import Tests.Oracle.Jose
 import Tests.Oracle.Libpq
 import Tests.Oracle.Json
 import Tests.Oracle.MediaType
+import Tests.Oracle.Message
 import Tests.Oracle.Path
 import Tests.Oracle.Metrics
 import Tests.Oracle.Multipart
@@ -33,7 +34,7 @@ def packages : List Package :=
     RateLimit.package, Url.package, Xml.package, Metrics.package, SigV4.package, Jose.package,
     Libpq.package,
     Checks.Mail.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
-    WebSocket.package, Multipart.package, Compress.package]
+    WebSocket.package, Multipart.package, Compress.package, Message.package]
 
 def unitTests : List (String × Bool) := Base64.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ RateLimit.tests ++ Time.tests ++ Url.tests
 
