@@ -14,7 +14,7 @@ of streams: the pieces the system takes make up the body the strict reader reads
 bytes written for a streamed response are its head, the chunks of the parts the system gave and
 its last chunk, which the client's reader reads back as the head with those parts as its body,
 and of events, the events given, each once; one piece and one pull at a time, none while what
-was written is unsent; and the bounds and the order of responses as before.
+was written is unsent, and none once the server stops or the client leaves; and the bounds and the order of responses as before.
 -/
 
 namespace Tests.HttpStream
@@ -100,14 +100,19 @@ structure World where
   stray : Bool := false
   heartbeat : Bool := false
   retried : Bool := false
+  /-- A request that streams was answered after the server stopped. -/
+  answeredStopped : Bool := false
+  /-- The system was pulled after the server stopped or the client left. -/
+  pulledStopped : Bool := false
 
 def key (w : World) :=
   ((w.conn.buffer, w.conn.pos, w.conn.need, w.conn.slots, w.conn.written, w.conn.reading,
-      w.conn.closed, w.conn.stage, w.conn.since_ms, w.conn.continued, w.conn.inflow, w.conn.unsent),
+      w.conn.closed, w.conn.stage, w.conn.since_ms, w.conn.continued, w.conn.inflow, w.conn.unsent,
+      w.conn.ending),
     (w.now, w.read, w.ended, w.stopped, w.handed.map (·.1), w.answered, w.offered, w.taken,
       w.lastTaken, w.busy, w.asked),
     (w.given, w.repeated, w.emptied, w.finished, w.out, w.twoPieces, w.twoPulls, w.pulledUnsent,
-      w.stray, w.heartbeat, w.retried))
+      w.stray, w.heartbeat, w.retried, w.answeredStopped, w.pulledStopped))
 
 instance : BEq World := ⟨fun a b => key a == key b⟩
 instance : Hashable World := ⟨fun w => hash (key w)⟩
@@ -122,7 +127,8 @@ def perform (w : World) (unsent : Bool) : Action → World
              retried := w.retried || w.busy }
   | .pull seq index _ =>
     { w with asked := w.asked ++ [(seq, index)], twoPulls := w.twoPulls || !w.asked.isEmpty
-             pulledUnsent := w.pulledUnsent || unsent }
+             pulledUnsent := w.pulledUnsent || unsent
+             pulledStopped := w.pulledStopped || w.stopped || w.ended }
   | .interim seq _ => { w with out := w.out ++ [.interim seq] }
   | .write seq bytes => { w with out := w.out ++ [.write seq bytes] }
   | .part seq bytes =>
@@ -155,7 +161,8 @@ def next (stream : ByteArray) (sizes : List Nat) (w : World) : List (String × W
     let answers := w.handed.filterMap fun (seq, request, streams) =>
       if w.answered.contains seq then none
       else
-        let w := { w with answered := w.answered ++ [seq] }
+        let w := { w with answered := w.answered ++ [seq]
+                          answeredStopped := w.answeredStopped || (w.stopped && streams) }
         some ("answered", tell w (if streams then .responded seq (opening request)
           else .answered seq (.text s!"r{seq}")))
     let pieces := w.offered.flatMap fun (seq, index, data, last) =>
@@ -276,6 +283,8 @@ def properties (stream : ByteArray) : List (Property World) :=
           | none => true
           | some body => (Sse.parse (String.fromUTF8! body).toList).isPrefixOf w.events,
     .always "a closed connection asks for nothing more" fun w => !w.stray,
+    .always "nothing is pulled once the server stops or the client leaves" fun w =>
+      !w.pulledStopped,
     .always "the connection closes once, and nothing is written after" fun w =>
       w.out.count .close ≤ 1 && (w.out.getLast?.all (· == .close) || !w.out.contains .close),
     .always "the buffer stays within its bound" fun w =>
@@ -291,7 +300,9 @@ def uploadProperties : List (Property World) :=
 def streamProperties : List (Property World) :=
   [ .sometimes "a streamed response ends and the request behind it is answered" fun w =>
       w.finished && (writes w).length == 2,
-    .sometimes "a pull is answered with nothing" (·.emptied) ]
+    .sometimes "a pull is answered with nothing" (·.emptied),
+    .sometimes "a stream of bytes that opens after stop is cut short at once" fun w =>
+      w.answeredStopped && w.out.contains .close && !(writes w).contains 0 ]
 
 def eventProperties : List (Property World) :=
   [ .sometimes "a stream of events writes a comment to stay open" (·.heartbeat),
@@ -302,7 +313,9 @@ def eventProperties : List (Property World) :=
           | none => false
         | none => false),
     .sometimes "a stream of events ends at stop with its last chunk" fun w =>
-      w.stopped && (writes w).length == 1 && w.out.contains .close ]
+      w.stopped && (writes w).length == 1 && w.out.contains .close,
+    .sometimes "a stream of events that opens after stop ends at once with its last chunk" fun w =>
+      w.answeredStopped && (writes w).length == 1 && w.out.contains .close ]
 
 def closingProperties : List (Property World) :=
   [ .sometimes "a stream of events to a client that sent Connection: close ends when it leaves" fun w =>
@@ -328,10 +341,10 @@ def checks : IO (List (String × Bool)) := do
     ("http stream: a body framed by its length is handed on in pieces that make it up, one at a "
       ++ "time, and the request behind it read", length.ok),
     ("http stream: a chunked body likewise", chunked.ok),
-    ("http stream: a streamed response is its head, the chunks of the parts given and its end",
-      down.ok),
-    ("http stream: a stream of events writes each event given once, keeps open and ends at stop",
-      evs.ok),
+    ("http stream: a streamed response is its head, the chunks of the parts given and its end, "
+      ++ "and one that opens after stop is cut short", down.ok),
+    ("http stream: a stream of events writes each event given once, keeps open and ends at stop, "
+      ++ "and one that opens after stop ends at once", evs.ok),
     ("http stream: a stream of events to a client that sent Connection: close ends when it leaves",
       closing.ok) ]
 
