@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Tests.TutorialWeb.Web
+import Lanes.Services.Postgres
 
 /-!
 `shelf [port] [secrets]`: the site. `secrets` holds the key that signs session cookies

@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Tests.TutorialWeb.Files
 import Lanes.Services.S3
-import Lanes.Services.Postgres
 
 /-!
 The edge of the shelf: the sign-in, the session cookie, the pages, the forms for the store and
@@ -265,7 +264,7 @@ abbrev Site (d : Deployment) := Http.admittedFronted system (bridge d.settings)
 /-- Serve the shelf, each call of the front to the database run by `call`. -/
 def start (d : Deployment) (call : Request → Async (Db.Result Answer)) : Async (Http.Server (Site d)) := do
   let signIn ← OAuth.SignIn.start d.signIn
-  Postgres.Typed.serveWith system (bridge d.settings) port call d.server
+  Http.serveStore system (bridge d.settings) port call d.server
     (arrive := some (arrive d.settings signIn))
 
 end Shelf

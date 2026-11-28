@@ -10,7 +10,8 @@ Status: **checked: model plus oracle**.
   performs: `IO/Client.lean`, `IO/Pool.lean` (over the core's pool policy, `Lanes/Lib/Pool.lean`), the typed store's driver `IO/Db.lean` (with
   `prepare`, which an application runs at its start: the migrations not yet run, once each, then
   its declared tables compared with the database's), the worker of a jobs table `IO/Worker.lean`,
-  and `IO/Serve.lean`, which serves a system whose calls the driver runs.
+  and `IO/Serve.lean`, which serves a system whose calls the driver runs (the core's
+  `Http.serveStore`, `Lanes/Web/IO/Store.lean`, with `Store.call`).
 - **Model**: two shapes of the core. The key-value store, `Lanes/Outside/Store/Basic.lean`, for
   `Postgres.Store.handler`; and the typed store, `Lanes/Db/Model.lean`, for
   `Postgres.Typed.handler`. An application keeps its state in the typed store, one pure
