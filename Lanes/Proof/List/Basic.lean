@@ -293,4 +293,13 @@ theorem reverse_induction {motive : List α → Prop} (l : List α) (nil : motiv
     | cons a l ih => rw [List.reverse_cons]; exact append_singleton _ a ih
   simpa using h l.reverse
 
+/-- `eraseDups` repeats nothing. -/
+theorem nodup_eraseDups [BEq α] [LawfulBEq α] : ∀ l : List α, l.eraseDups.Nodup
+  | [] => List.nodup_nil
+  | a :: l => by
+    rw [List.eraseDups_cons]
+    exact List.nodup_cons.mpr ⟨by simp, nodup_eraseDups _⟩
+termination_by l => l.length
+decreasing_by exact Nat.lt_succ_of_le (List.length_filter_le _ _)
+
 end Lanes

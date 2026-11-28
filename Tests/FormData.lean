@@ -99,6 +99,11 @@ def tests : List (String × Bool) :=
       match parse {} "B" "--B\r\n\r\n--B--\r\n".toUTF8 with
       | .ok [p] => p == {}
       | _ => false),
+    ("form-data: header lines and then the delimiter are a part with no body (RFC 2046)",
+      match parse {} "B" "--B\r\ncontent-type: text/plain\r\n\r\n--B\r\na: 1\r\n\r\nx\r\n--B--\r\n".toUTF8 with
+      | .ok [p, q] => p == { headers := [("content-type", "text/plain")] }
+          && q == { headers := [("a", "1")], body := "x".toUTF8 }
+      | _ => false),
     ("form-data: a header line with no colon, or a name that is no token, is refused",
       refused (parse {} "B" "--B\r\nno colon\r\n\r\nx\r\n--B--".toUTF8) .malformed
         && refused (parse {} "B" "--B\r\nbad name: v\r\n\r\nx\r\n--B--".toUTF8) .malformed),

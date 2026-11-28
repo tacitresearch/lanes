@@ -33,9 +33,9 @@ def group (w : W) : Group Member := w.state.state 0
 def props : List (Check.Property W) :=
   [ .always "the balances add up to zero" fun w => balancedB (group w),
     .always "the plan through any member settles the group" fun w =>
-      (members Member).all fun hub => settlesB (group w) hub,
+      (Enum.values Member).all fun hub => settlesB (group w) hub,
     .sometimes "someone is owed a part of a cent" fun w =>
-      (members Member).any fun m => ((group w).owed m * 100).den != 1,
+      (Enum.values Member).any fun m => ((group w).owed m * 100).den != 1,
     .sometimes "a member paying themselves is refused" fun w =>
       w.state.outbox.any fun r => r.req == 4 && r.outcome matches .refused _ ]
 

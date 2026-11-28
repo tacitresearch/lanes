@@ -438,7 +438,9 @@ theorem length_le_of_headers {data : ByteArray} : ∀ {fuel pos : Nat}
   | fuel, pos, hs, start, h => by
     rw [headers] at h
     split at h
-    · cases h
+    · split at h
+      · cases h; simp
+      · cases h
     · split at h
       · cases h; simp
       · cases fuel with

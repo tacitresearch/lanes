@@ -292,9 +292,6 @@ def expand (fuel : Nat) (w : World K V) : List (World K V) :=
 
 end World
 
-def dedup [DecidableEq α] (xs : List α) : List α :=
-  xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
-
 namespace World
 
 /-- The worlds this one becomes when request `r` is sent. -/
@@ -383,7 +380,7 @@ def outstanding (w : World K V) (id : Nat) : Option (Request K V) :=
 
 /-- The state after the store answered `reply`, or `none` if no world allows it. -/
 def State.allow (s : State K V) (reply : Reply K V) : Option (State K V) :=
-  let worlds := dedup (s.worlds.flatMap fun w =>
+  let worlds := List.eraseDups (s.worlds.flatMap fun w =>
     (w.expand cfg w.commits.length).flatMap fun w =>
       let ws := match outstanding w reply.id with
         | some r => w.answer cfg r reply.answer
@@ -396,7 +393,7 @@ def State.allow (s : State K V) (reply : Reply K V) : Option (State K V) :=
 /-- The state after the system sent `r`. -/
 def State.observe (s : State K V) (r : Request K V) : State K V :=
   let isCommit := match r.op with | .commit => true | _ => false
-  { worlds := dedup (s.worlds.flatMap fun w =>
+  { worlds := List.eraseDups (s.worlds.flatMap fun w =>
       if isCommit then w.send cfg r
       else if (w.waiting.any (·.request.txn == r.txn)) then
         [{ w with waiting := w.waiting ++ [{ request := r, doomed := true }] }]
@@ -425,14 +422,14 @@ def outside {σ : Signature} (port : Port σ K V) : Outside σ (State K V) where
 `failures` adds `failed` to each, `losses` adds `unknown`. -/
 def samples {σ : Signature} (port : Port σ K V) (failures losses : Bool) (s : State K V) :
     List σ.In :=
-  dedup (s.worlds.flatMap fun w => (w.expand cfg w.commits.length).flatMap fun w =>
+  List.eraseDups (s.worlds.flatMap fun w => (w.expand cfg w.commits.length).flatMap fun w =>
     let waiting := w.waiting.flatMap fun x =>
       let base := match x.request.op with
         | _ => if x.doomed then []
           else match x.request.op with
             | .begin => [Answer.ok]
             | .commit => []
-            | _ => dedup (x.seen ++ w.answersNow cfg x.request)
+            | _ => List.eraseDups (x.seen ++ w.answersNow cfg x.request)
       (base ++ (if failures then [Answer.failed] else []) ++ (if losses then [Answer.unknown] else [])).map
         fun a => port.reply { id := x.request.id, answer := a }
     let commits := w.commits.filterMap fun c => c.request.map fun id =>

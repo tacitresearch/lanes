@@ -6,7 +6,8 @@ import Lanes
 
 /-!
 The process `Tests/Ops.lean` stops by SIGTERM: `lanesStopChild drain_ms`, a binary of its own
-that imports `Lanes` alone, so that it starts at once. As part of `lanesTest`, each start ran
+that imports `Lanes` alone, so that it starts at once. `Tests/TlsServer.lean` runs it with a
+certificate and key, `lanesStopChild drain_ms cert key`, to stop it and reload them by signal. As part of `lanesTest`, each start ran
 the initialisation of every test module.
 -/
 
@@ -42,7 +43,7 @@ abbrev Slow := admittedFronted (Server.system slow) slowBridge
 /-- A server whose work is done when a line arrives on standard input, and never if it ends
 first, stopped by a signal. It says on standard output when it is listening and when work has
 started. -/
-def run (drain_ms : Nat) : IO Unit := do
+def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
   let out ← IO.getStdout
   let say (line : String) : IO Unit := do
     out.putStrLn line
@@ -58,7 +59,7 @@ def run (drain_ms : Nat) : IO Unit := do
     | .reply _ => pure ()
   Lanes.block do
     let server ← serveFronted (Server.system slow) slowBridge
-      { port := 0, ops := { readinessPath := some "/readyz" } } {} onOutput
+      { port := 0, ops := { readinessPath := some "/readyz" }, tls } {} onOutput
     held.set (some server)
     server.stopOnSignal drain_ms (listening := say s!"listening {server.port.getD 0}")
 
@@ -68,6 +69,9 @@ def main : List String → IO UInt32
   | [drain_ms] => do
     Tests.StopChild.run drain_ms.toNat!
     return 0
+  | [drain_ms, cert, key] => do
+    Tests.StopChild.run drain_ms.toNat! (some { cert, key })
+    return 0
   | _ => do
-    IO.eprintln "usage: lanesStopChild drain_ms"
+    IO.eprintln "usage: lanesStopChild drain_ms [cert key]"
     return 2

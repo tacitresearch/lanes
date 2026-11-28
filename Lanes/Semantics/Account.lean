@@ -419,7 +419,7 @@ theorem implements_timed {svc : Service σ.In σ.Out S T} (a : Account sys S W)
     (fun hmay c t hc ⟨_, h⟩ => h.moves (restart hmay c hc.1))
   · rintro c t x ⟨hc, -⟩ ⟨w, h⟩
     obtain ⟨hpend, howe⟩ := accept x
-    refine ⟨{ t with pending := x ::ₘ t.pending }, .single rfl, w, input c w _ x hc h.value, ?_, ?_⟩
+    refine ⟨{ t with pending := x ::ᵦ t.pending }, .single rfl, w, input c w _ x hc h.value, ?_, ?_⟩
     · have := Bag.cons_le_cons x h.pending
       simp only [pending, filterMap_concat, hpend, Option.toList_some, ← Bag.coe_add] at this ⊢
       rw [Bag.add_comm (↑(c.net.filterMap a.pend) : Bag σ.In), Bag.add_assoc]

@@ -2,12 +2,15 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 
-A TLS client from OpenSSL, declared in `Lanes/Lib/Net/IO/Tls.lean`. It does no IO: the caller hands
-it the bytes that arrived and sends the bytes it gives back, so it sits on any socket. The
-server's certificate is always verified, against the certificates of a file the caller names,
-and so is the name or address it is for unless the caller asks for the chain only. It gives the
-server's certificate, for channel binding, and offers and reports ALPN protocols. Arguments are
-borrowed.
+TLS sessions from OpenSSL, declared in `Lanes/Lib/Net/IO/Tls.lean`. They do no IO: the caller hands
+them the bytes that arrived and sends the bytes they give back, so they sit on any socket. A
+client verifies the server's certificate, always, against the certificates of a file the caller
+names, and the name or address it is for unless the caller asks for the chain only. It gives the
+server's certificate, for channel binding, and offers and reports ALPN protocols. A server
+presents a certificate chain and its key read from PEM files once, into an identity its
+sessions share; it speaks TLS 1.2 with forward-secret AEAD suites only, or TLS 1.3, and answers
+ALPN with `http/1.1` alone. Nothing here writes a key, or anything else, anywhere but into
+OpenSSL. Arguments are borrowed.
 
 The OpenSSL is the one Lean's toolchain ships and links into every executable, which comes
 without headers; the functions below are declared as OpenSSL 3 and 4 declare them
@@ -28,10 +31,22 @@ typedef struct X509_VERIFY_PARAM_st X509_VERIFY_PARAM;
 typedef struct x509_store_ctx_st X509_STORE_CTX;
 typedef struct x509_st X509;
 const SSL_METHOD *TLS_client_method(void);
+const SSL_METHOD *TLS_server_method(void);
 SSL_CTX *SSL_CTX_new(const SSL_METHOD *method);
 void SSL_CTX_free(SSL_CTX *ctx);
 long SSL_CTX_ctrl(SSL_CTX *ctx, int cmd, long larg, void *parg);
 int SSL_CTX_load_verify_locations(SSL_CTX *ctx, const char *file, const char *dir);
+typedef int pem_password_cb(char *buf, int size, int rwflag, void *userdata);
+void SSL_CTX_set_default_passwd_cb(SSL_CTX *ctx, pem_password_cb *cb);
+int SSL_CTX_use_certificate_chain_file(SSL_CTX *ctx, const char *file);
+int SSL_CTX_use_PrivateKey_file(SSL_CTX *ctx, const char *file, int type);
+int SSL_CTX_set_cipher_list(SSL_CTX *ctx, const char *list);
+void SSL_CTX_set_alpn_select_cb(SSL_CTX *ctx,
+    int (*cb)(SSL *ssl, const unsigned char **out, unsigned char *outlen,
+              const unsigned char *in, unsigned int inlen, void *arg), void *arg);
+int SSL_select_next_proto(unsigned char **out, unsigned char *outlen,
+    const unsigned char *server, unsigned int server_len,
+    const unsigned char *client, unsigned int client_len);
 SSL *SSL_new(SSL_CTX *ctx);
 void SSL_free(SSL *ssl);
 long SSL_ctrl(SSL *ssl, int cmd, long larg, void *parg);
@@ -50,6 +65,7 @@ void SSL_set_bio(SSL *ssl, BIO *in, BIO *out);
 BIO *SSL_get_rbio(const SSL *ssl);
 BIO *SSL_get_wbio(const SSL *ssl);
 void SSL_set_connect_state(SSL *ssl);
+void SSL_set_accept_state(SSL *ssl);
 int SSL_do_handshake(SSL *ssl);
 int SSL_write(SSL *ssl, const void *data, int size);
 int SSL_read(SSL *ssl, void *data, int size);
@@ -70,18 +86,23 @@ enum {
     SSL_VERIFY_PEER = 1, SSL_ERROR_WANT_READ = 2, SSL_ERROR_ZERO_RETURN = 6,
     SSL_RECEIVED_SHUTDOWN = 2, SSL_CTRL_SET_TLSEXT_HOSTNAME = 55, TLSEXT_NAMETYPE_host_name = 0,
     SSL_CTRL_SET_MIN_PROTO_VERSION = 123, TLS1_2_VERSION = 0x0303, X509_V_OK = 0,
-    X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS = 0x4
+    X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS = 0x4, SSL_FILETYPE_PEM = 1, SSL_TLSEXT_ERR_OK = 0,
+    SSL_TLSEXT_ERR_ALERT_FATAL = 2, OPENSSL_NPN_NEGOTIATED = 1
 };
 
 static lean_external_class *lanes_tls_class;
+static lean_external_class *lanes_tls_identity_class;
 static pthread_once_t lanes_tls_once = PTHREAD_ONCE_INIT;
 
 static void lanes_tls_free(void *ssl) { SSL_free(ssl); }
+
+static void lanes_tls_identity_free(void *ctx) { SSL_CTX_free(ctx); }
 
 static void lanes_tls_each(void *ssl, b_lean_obj_arg f) { (void)ssl; (void)f; }
 
 static void lanes_tls_register(void) {
     lanes_tls_class = lean_register_external_class(lanes_tls_free, lanes_tls_each);
+    lanes_tls_identity_class = lean_register_external_class(lanes_tls_identity_free, lanes_tls_each);
 }
 
 /* OpenSSL's reason, and why the certificate was refused if it was. */
@@ -137,7 +158,66 @@ LEAN_EXPORT lean_obj_res lanes_tls_new(b_lean_obj_arg trust, b_lean_obj_arg host
     return lean_io_result_mk_ok(lean_alloc_external(lanes_tls_class, ssl));
 }
 
-/* Bytes that arrived from the server. */
+/* An encrypted key is refused rather than asked a password for on the terminal. */
+static int lanes_tls_no_password(char *buf, int size, int rwflag, void *u) {
+    (void)buf; (void)size; (void)rwflag; (void)u;
+    return -1;
+}
+
+/* `http/1.1` if the client offers it, else the handshake ends with `no_application_protocol`
+   (RFC 7301, section 3.2). Not called when the client offers no protocol. */
+static int lanes_tls_select(SSL *ssl, const unsigned char **out, unsigned char *outlen,
+                            const unsigned char *in, unsigned int inlen, void *arg) {
+    static const unsigned char http11[] = "\x08http/1.1";
+    unsigned char *chosen = NULL;
+    (void)ssl; (void)arg;
+    if (SSL_select_next_proto(&chosen, outlen, http11, sizeof http11 - 1, in, inlen)
+            != OPENSSL_NPN_NEGOTIATED)
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    *out = chosen;
+    return SSL_TLSEXT_ERR_OK;
+}
+
+/* A server's identity: the certificate chain of the PEM file `chain`, its own first, and the
+   unencrypted private key of the PEM file `key`, which must be the certificate's. TLS 1.2 is
+   offered with ECDHE and AES-GCM or ChaCha20-Poly1305 only; TLS 1.3 with OpenSSL's suites,
+   which are all AEAD. */
+LEAN_EXPORT lean_obj_res lanes_tls_identity(b_lean_obj_arg chain, b_lean_obj_arg key) {
+    pthread_once(&lanes_tls_once, lanes_tls_register);
+    ERR_clear_error();
+    SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+    if (ctx) SSL_CTX_set_default_passwd_cb(ctx, lanes_tls_no_password);
+    if (!ctx || !SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL)
+        || SSL_CTX_set_cipher_list(ctx,
+               "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:"
+               "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
+               "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305") != 1
+        || SSL_CTX_use_certificate_chain_file(ctx, lean_string_cstr(chain)) != 1
+        || SSL_CTX_use_PrivateKey_file(ctx, lean_string_cstr(key), SSL_FILETYPE_PEM) != 1) {
+        if (ctx) SSL_CTX_free(ctx);
+        return lanes_tls_error(NULL, "certificate or key");
+    }
+    SSL_CTX_set_alpn_select_cb(ctx, lanes_tls_select, NULL);
+    return lean_io_result_mk_ok(lean_alloc_external(lanes_tls_identity_class, ctx));
+}
+
+/* A session with a client, as the server `identity`. */
+LEAN_EXPORT lean_obj_res lanes_tls_accept(b_lean_obj_arg identity) {
+    ERR_clear_error();
+    SSL *ssl = SSL_new(lean_get_external_data(identity));
+    BIO *in = ssl ? BIO_new(BIO_s_mem()) : NULL, *out = ssl ? BIO_new(BIO_s_mem()) : NULL;
+    if (!in || !out) {
+        if (in) BIO_free(in);
+        if (out) BIO_free(out);
+        if (ssl) SSL_free(ssl);
+        return lanes_tls_error(NULL, "session");
+    }
+    SSL_set_bio(ssl, in, out);
+    SSL_set_accept_state(ssl);
+    return lean_io_result_mk_ok(lean_alloc_external(lanes_tls_class, ssl));
+}
+
+/* Bytes that arrived from the peer. */
 LEAN_EXPORT lean_obj_res lanes_tls_feed(b_lean_obj_arg tls, b_lean_obj_arg bytes) {
     SSL *ssl = lean_get_external_data(tls);
     size_t size = lean_sarray_size(bytes);
@@ -147,7 +227,7 @@ LEAN_EXPORT lean_obj_res lanes_tls_feed(b_lean_obj_arg tls, b_lean_obj_arg bytes
     return lanes_tls_unit();
 }
 
-/* Every byte to send to the server, once. */
+/* Every byte to send to the peer, once. */
 LEAN_EXPORT lean_obj_res lanes_tls_take(b_lean_obj_arg tls) {
     BIO *out = SSL_get_wbio(lean_get_external_data(tls));
     size_t size = BIO_ctrl_pending(out);
@@ -158,7 +238,7 @@ LEAN_EXPORT lean_obj_res lanes_tls_take(b_lean_obj_arg tls) {
     return lean_io_result_mk_ok(bytes);
 }
 
-/* Whether the handshake is done; it is not while it waits for bytes from the server. */
+/* Whether the handshake is done; it is not while it waits for bytes from the peer. */
 LEAN_EXPORT lean_obj_res lanes_tls_handshake(b_lean_obj_arg tls) {
     SSL *ssl = lean_get_external_data(tls);
     ERR_clear_error();
@@ -179,8 +259,8 @@ LEAN_EXPORT lean_obj_res lanes_tls_write(b_lean_obj_arg tls, b_lean_obj_arg byte
     return lanes_tls_unit();
 }
 
-/* At most `max` bytes of what the server sent, decrypted: none while it waits for more bytes
-   and once the server has closed. */
+/* At most `max` bytes of what the peer sent, decrypted: none while it waits for more bytes
+   and once the peer has closed. A server's session does its handshake here. */
 LEAN_EXPORT lean_obj_res lanes_tls_read(b_lean_obj_arg tls, uint32_t max) {
     SSL *ssl = lean_get_external_data(tls);
     int room = max > INT_MAX ? INT_MAX : (int)max;
@@ -198,7 +278,7 @@ LEAN_EXPORT lean_obj_res lanes_tls_read(b_lean_obj_arg tls, uint32_t max) {
     return lean_io_result_mk_ok(bytes);
 }
 
-/* Whether the server has said it closes (`close_notify`): what it sent before is all of it. */
+/* Whether the peer has said it closes (`close_notify`): what it sent before is all of it. */
 LEAN_EXPORT lean_obj_res lanes_tls_closed(b_lean_obj_arg tls) {
     SSL *ssl = lean_get_external_data(tls);
     return lean_io_result_mk_ok(lean_box((SSL_get_shutdown(ssl) & SSL_RECEIVED_SHUTDOWN) != 0));

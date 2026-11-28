@@ -42,6 +42,39 @@ ENTRYPOINT ["myapp", "8080"]
 
 `ca-certificates` is for TLS to the database and other services (`Tls.Trust.system`).
 
+## TLS: at the load balancer, or in the application
+
+Behind a load balancer, let the balancer terminate TLS (an ALB or an NLB with a TLS listener and
+a certificate it renews, Cloudflare, a platform's router) and send HTTP to the instances on the
+private network: it renews the certificate, speaks HTTP/2 to browsers, and is where readiness is
+read. That is the case this page describes, and `ServerConfig.tls` stays `none`.
+
+Terminate TLS in the application when nothing stands in front of it: one instance on a machine
+of its own, reached from the internet on port 443, or an NLB that passes TCP through to an
+instance that must hold the certificate. Set `ServerConfig.tls` to the certificate chain and its
+key, PEM files, the key unencrypted (`docs/decisions/D127-tls-server.md`):
+
+```lean
+server ← serve sys bridge
+  { host := "0.0.0.0", port := 443,
+    tls := some { cert := "/etc/myapp/tls/fullchain.pem", key := "/etc/myapp/tls/privkey.pem" } }
+```
+
+- **The certificate**: from an ACME client (certbot, lego) or the platform's secret store. Give
+  the chain with the server's certificate first (Let's Encrypt's `fullchain.pem`). Mount the key
+  readable by the application's user only; Lanes reads it once at the start and at each reload,
+  and never writes it anywhere.
+- **Renewal**: certificates last 60 to 90 days. `Server.stopOnSignal` reads the files again on
+  SIGHUP, so the ACME client's deploy hook sends `kill -HUP` to the process
+  (`certbot renew --deploy-hook 'pkill -HUP myapp'`); a program that does not wait in
+  `stopOnSignal` calls `Server.reloadTls`. Open connections keep the certificate they began
+  with, and a reload that fails leaves the old one and says why on stderr.
+- **Port 443** needs the capability to bind a low port (`CAP_NET_BIND_SERVICE`, systemd's
+  `AmbientCapabilities=`), or a redirect from 443 to the application's port.
+- **What it does not do**: HTTP/2, several certificates chosen by SNI, OCSP stapling, client
+  certificates, and a listener on port 80 that redirects to HTTPS. A client that speaks HTTP to
+  the TLS port is closed without an answer.
+
 ## Configuration, from the environment
 
 What `lanes new` writes reads its variables once, at the start, with `setup` in `Main.lean`, a
