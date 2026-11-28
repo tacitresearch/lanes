@@ -34,20 +34,10 @@ variable {M : Type} [DecidableEq M] [Enum M] [Fintype M]
 
 /-! ### The members, and sums over them -/
 
-omit [Enum M] [Fintype M] in
-theorem dedup_eq_nub (l : List M) : dedup l = nub l := by
-  induction l with
-  | nil => rfl
-  | cons m l ih => simp only [dedup, nub, ih]
-
-omit [Fintype M] in
-/-- The members are Lanes' `Enum.values`: every value, each once. -/
-theorem members_eq : members M = Enum.values M := dedup_eq_nub _
-
 /-- A sum over the members is a sum over `Finset.univ`. -/
 theorem sum_members {β : Type} [AddCommMonoid β] (f : M → β) :
-    ((members M).map f).sum = ∑ m, f m := by
-  rw [members_eq, ← Enum.sum_eq_sum]; rfl
+    ((Enum.values M).map f).sum = ∑ m, f m := by
+  rw [← Enum.sum_eq_sum]; rfl
 
 omit [Fintype M] in
 /-- A table is the function it was made from. -/
@@ -63,11 +53,11 @@ theorem tabulate_eq (f : M → Rat) : tabulate f = f := by
       · simp only [List.mem_cons, h, false_or] at hl
         have hne : (m == a) = false := by simp [h]
         simp [List.lookup, hne, ih hl]
-  simp [tabulate, lookup (members M) (by simp [members_eq])]
+  simp [tabulate, lookup (Enum.values M) (Enum.mem_values m)]
 
 /-- The number of sharers is the card of a `Finset`. -/
 theorem sharers_eq (among : List M) : sharers among = (Finset.univ.filter (· ∈ among)).card := by
-  simp only [sharers, members_eq]
+  simp only [sharers]
   exact Enum.countP_values _
 
 /-! ### Expenses and payments keep the sum at zero -/
@@ -187,13 +177,13 @@ theorem settle_plan (owed : M → Rat) (hub : M) (h : ∑ m, owed m = 0) :
 theorem length_plan_le (owed : M → Rat) (hub : M) :
     (plan owed hub).length ≤ Fintype.card M - 1 := by
   rw [plan, List.length_filterMap_eq_countP]
-  calc (members M).countP (fun q => (planFor owed hub q).isSome)
-      ≤ (members M).countP (fun q => q ≠ hub) :=
+  calc (Enum.values M).countP (fun q => (planFor owed hub q).isSome)
+      ≤ (Enum.values M).countP (fun q => q ≠ hub) :=
         List.countP_mono_left fun q _ hq => by
           simp only [decide_eq_true_eq]
           rintro rfl
           simp [planFor] at hq
-    _ = (Finset.univ.filter (· ≠ hub)).card := by rw [members_eq]; exact Enum.countP_values _
+    _ = (Finset.univ.filter (· ≠ hub)).card := Enum.countP_values _
     _ = Fintype.card M - 1 := by
         rw [Finset.filter_ne', Finset.card_erase_of_mem (Finset.mem_univ _), Finset.card_univ]
 

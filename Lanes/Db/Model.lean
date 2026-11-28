@@ -76,9 +76,6 @@ structure State (Q A : Type) where
 
 variable {Q A : Type} [DecidableEq Q] [DecidableEq A]
 
-def dedup {α : Type} [DecidableEq α] (xs : List α) : List α :=
-  xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) []
-
 namespace World
 
 variable (h : Handler Q A)
@@ -123,7 +120,7 @@ end World
 variable (cfg : Config) (h : Handler Q A)
 
 def State.allow (s : State Q A) (r : Reply A) : Option (State Q A) :=
-  let worlds := dedup (s.worlds.flatMap fun w => (w.expand h w.fuel).flatMap (·.answer r))
+  let worlds := List.eraseDups (s.worlds.flatMap fun w => (w.expand h w.fuel).flatMap (·.answer r))
   if worlds.isEmpty then none else some { worlds }
 
 def State.observe (s : State Q A) (c : Call Q) : State Q A :=
@@ -151,7 +148,7 @@ def outside {σ : Signature} (start : Db) (port : Port σ Q A) : Outside σ (Sta
 to each call not taken effect, `losses` an unknown to each call outstanding. -/
 def samples {σ : Signature} (port : Port σ Q A) (failures losses : Bool) (s : State Q A) :
     List σ.In :=
-  dedup (s.worlds.flatMap fun w => (w.expand h w.fuel).flatMap fun w =>
+  List.eraseDups (s.worlds.flatMap fun w => (w.expand h w.fuel).flatMap fun w =>
     let done := w.done.flatMap fun (id, a) =>
       ([Result.committed a] ++ (if losses then [Result.unknown] else [])).map fun result => (id, result)
     let pending := w.pending.flatMap fun c =>

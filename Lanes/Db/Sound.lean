@@ -352,25 +352,6 @@ theorem World.answer_db (w : World Q A) (r : Reply A) : ∀ w' ∈ w.answer r, w
   simp only [World.answer] at hw'
   split at hw' <;> (try split at hw') <;> (try split at hw') <;> simp_all
 
-theorem mem_dedup {α : Type} [DecidableEq α] {xs : List α} {x : α} (h : x ∈ dedup xs) : x ∈ xs := by
-  unfold dedup at h
-  suffices ∀ (acc : List α), x ∈ xs.foldl (fun acc x => if acc.contains x then acc else acc ++ [x]) acc →
-      x ∈ acc ∨ x ∈ xs from (this [] h).resolve_left (by simp)
-  clear h
-  induction xs with
-  | nil => intro acc h; exact .inl h
-  | cons y ys ih =>
-    intro acc h
-    simp only [List.foldl_cons] at h
-    rcases ih _ h with h | h
-    · split at h
-      · exact .inl h
-      · simp only [List.mem_append, List.mem_singleton] at h
-        rcases h with h | rfl
-        · exact .inl h
-        · exact .inr List.mem_cons_self
-    · exact .inr (List.mem_cons_of_mem _ h)
-
 /-- What every world of the model satisfies, with every call that may still take effect applied. -/
 def Holds (h : Handler Q A) (I : Db → Prop) (s : State Q A) : Prop :=
   ∀ w ∈ s.worlds, ∀ w' ∈ w.expand h w.fuel, I w'.db
@@ -387,7 +368,7 @@ theorem allow_holds (hI : Preserves h I) {s s' : State Q A} {r : Reply A}
   · simp only [Option.some.injEq] at ha
     subst ha
     intro w hw w' hw'
-    have hw := mem_dedup hw
+    have hw := List.mem_eraseDups.mp hw
     simp only [List.mem_flatMap] at hw
     obtain ⟨v, hv, u, hu, hw⟩ := hw
     have hu' : I u.db := hs v hv u hu
@@ -468,7 +449,7 @@ theorem WorldInv.allow (hJ : WorldInv h J) {s s' : State Q A} {r : Reply A}
   · simp only [Option.some.injEq] at ha
     subst ha
     intro w hw w' hw'
-    have hw := mem_dedup hw
+    have hw := List.mem_eraseDups.mp hw
     simp only [List.mem_flatMap] at hw
     obtain ⟨v, hv, u, hu, hw⟩ := hw
     exact hJ.expand _ w (hJ.answer u r (hs v hv u hu) w hw) w' hw'
