@@ -112,6 +112,14 @@ def chainTests : List (String × Bool) :=
         && (match chain (env (("AWS_EC2_METADATA_DISABLED", "true") :: keys)) with
             | .keys _ => true
             | _ => false)),
+    ("credentials chain: a variable set to the empty text is unset",
+      (match chain (env [("AWS_ACCESS_KEY_ID", ""), ("AWS_SECRET_ACCESS_KEY", "s"),
+          ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", ""), ("AWS_EC2_METADATA_DISABLED", "true")]) with
+        | .none => true
+        | _ => false)
+        && (match chain (env (("AWS_SESSION_TOKEN", "") :: keys)) with
+            | .keys c => c.sessionToken.isNone
+            | _ => false)),
     ("signing: a link or a form lasts as asked, or until its credentials expire, whichever is sooner",
       S3.expiryWithin ⟨900, by decide⟩ 1000 none == some ⟨900, by decide⟩
         && S3.expiryWithin ⟨900, by decide⟩ 1000 (some 121500) == some ⟨120, by decide⟩
