@@ -90,6 +90,8 @@ jobs:
       # and `lake cache put`. There is none yet.
       - name: native/tls.c declares OpenSSL as its headers do
         run: python3 scripts/tls-declarations.py
+      - name: The tests of scripts/
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - if: steps.lean.outputs.warm != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
