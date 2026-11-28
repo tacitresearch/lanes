@@ -67,14 +67,12 @@ def tokenOf (fragment : String) : Option String :=
   | _ => none
 
 /-- The timeline as a stream of events, as the browser's `EventSource` opens it: once it sends
-`enough`, or after `timeout_ms`. With `after`, the id of the last event it saw: the stream then
-sends nothing until the timeline differs. -/
-def timeline (b : Browser) (enough : List Sse.Event → Bool) (after : Option String := none)
+`enough`, or after `timeout_ms`, with `onEvent` run on each event while the stream is open. -/
+def timeline (b : Browser) (enough : List Sse.Event → Bool) (onEvent : Sse.Event → Async Unit)
     (timeout_ms : Nat := 10000) : IO (List Sse.Event) := do
   let cookie := ((← b.cookie sessionCookie).map fun c => [("cookie", s!"{sessionCookie}={c}")]).getD []
-  let resume := (after.map fun id => [("last-event-id", id)]).getD []
-  Http.Client.events b.port
-    { method := .get, path := ["timeline", "events"], headers := cookie ++ resume } enough timeout_ms
+  Http.Client.events b.port { method := .get, path := ["timeline", "events"], headers := cookie }
+    enough timeout_ms (onEvent := onEvent)
 
 abbrev Process := IO.Process.Child { stdin := .null, stdout := .piped, stderr := .inherit }
 
@@ -131,12 +129,15 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   let bobTimeline ← get bob "/timeline"
   let issued ← send bob "/token" []
   let some token := tokenOf issued | stop server; return [("live: bob gets a token", false)]
-  -- The stream's first event is the timeline as it is; one resumed after it sends the next.
-  let shown ← timeline bob (·.length ≥ 1)
-  let next ← IO.asTask (timeline bob (·.length ≥ 1) (after := shown.head?.bind (·.id)))
-  let beep ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
-  let retried ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
-  let next ← IO.ofExcept (← await next)
+  -- One stream, open throughout: its first event is the timeline as it is, on which bob posts,
+  -- and the stream pushes the timeline again with his post.
+  let posted ← IO.mkRef (none : Option (Http.Response × Http.Response))
+  let events ← timeline bob (·.length ≥ 2) fun _ => do
+    if (← posted.get).isNone then
+      let beep ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
+      let retried ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
+      posted.set (some (beep, retried))
+  let some (beep, retried) ← posted.get | stop server; return [("live: bob posts", false)]
   discard <| send ann "/follow" [("name", "bob")]
   let annTimeline ← get ann "/timeline"
   let deleted ← send ann "/delete" [("id", "0")]
@@ -184,8 +185,8 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
       contains follows "Following" && ids bobTimeline == [1, 0]),
     ("live: a post's text is escaped", contains bobTimeline "&lt;b&gt;escaped&lt;/b&gt;"),
     ("live: bob, a bot, posts through the API with a token", beep.status == 201),
-    ("live: bob's timeline as a stream of events shows it, and resumed after that, his post",
-      (shown.map fun e => ids e.data) == [[1, 0]] && (next.map fun e => ids e.data) == [[2, 1, 0]]),
+    ("live: bob's timeline as a stream of events shows it, then his post as soon as it is made",
+      (events.map fun e => ids e.data) == [[1, 0], [2, 1, 0]]),
     ("live: a post retried with the same seq is posted once, with the same id",
       retried.status == 201 && body retried == body beep && contains (body beep) "\"id\":2"),
     ("live: ann follows bob and sees his post with hers", ids annTimeline == [2, 1, 0]),

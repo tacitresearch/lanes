@@ -327,7 +327,7 @@ MUTANTS = [
      "Http.Client.exchange (call.keyed s!\"{keyPrefix}{id}\" header)",
      "Http.Client.exchange call"),
     ("jobs http: the job's id is sent beside a key the call had", "Lanes/Web/IO/Client.lean",
-     "  if (headerValue? call.request.headers header.toLower).isSome then call",
+     "  if (headerValue? call.request.headers header).isSome then call",
      "  if false then call"),
     ("jobs http: an attempt waits the client's timeout, not its deadline", "Lanes/Web/IO/Jobs.lean",
      "{ config with timeout_ms := min config.timeout_ms deadline_ms }", "config"),

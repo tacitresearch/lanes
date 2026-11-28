@@ -230,7 +230,7 @@ def handler {sys : System σ} [Hashable σ.Id] (port : Port σ) (config : Config
 unless it has one. A key already in the call comes first: the application chose it from its own
 data, and its own retries, and its own calls made outside the adapter, carry it too. -/
 def Call.keyed (key : String) (call : Call) (header := "Idempotency-Key") : Call :=
-  if (headerValue? call.request.headers header.toLower).isSome then call
+  if (headerValue? call.request.headers header).isSome then call
   else { call with request := { call.request with
     headers := call.request.headers ++ [(header, key)] } }
 
