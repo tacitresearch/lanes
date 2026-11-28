@@ -32,7 +32,7 @@ two new decisions land at different lines. The numbers give the order in which t
 - [D48. A request named by its client takes effect once, and its answer may be handed over again](D48-a-request-named-by-its-client.md): partly superseded by D110-volatile-actors.md (a memo that survives a restart: a key that must is a row in the database)
 - [D42. A spec names its inputs and outputs, and time passes in it as deadlines the system's timers are](D42-a-spec-names-its-inputs-and.md)
 - [D77. A test kit, `Lanes.Testing`, beside `Lanes` and not in it](D77-a-test-kit.md)
-- [D67. A TLS client, from the OpenSSL Lean's toolchain ships](D67-a-tls-client-from-the-openssl-lean-ships.md)
+- [D67. A TLS client, from the OpenSSL Lean's toolchain ships](D67-a-tls-client-from-the-openssl-lean-ships.md): partly superseded by new-tls-server.md (no server)
 - [D7. `Actor` takes its effect type as a parameter](D7-actor-takes-its-effect-type-as.md)
 - [D64. Actors step in parallel within a wave, and connections run on threads of the server's own](D64-actors-run-in-parallel.md): partly superseded by D73 (`Runtime.Config.workers` turning parallel steps on, off by default), D110-volatile-actors.md (waves: steps committed in a journal's order) and D116-free-running.md (actors stepping in parallel within a wave)
 - [D26. An adapter is a model of the outside and a handler, tested against each other](D26-an-adapter-is-a-model-of.md)

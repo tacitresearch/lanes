@@ -14,8 +14,9 @@ the contract of the socket's `recv?` and `send`, so the server's loop does not k
 
 The session is used under a lock, by a read or a write, and what it gives to send is handed to
 the socket under the same lock, so its records go out in the order it made them, also when a
-connection that switched protocols reads while it writes. What it gives is sent even when a read
-fails, so a client whose handshake is refused is told why by an alert.
+connection that switched protocols reads while it writes. A read that fails leaves what the
+session gave, such as the alert that tells a refused client why, to the end of the connection,
+which sends it before `close_notify`.
 -/
 
 @[expose] public section
@@ -24,15 +25,15 @@ namespace Lanes.Http
 
 open Std Std.Async
 
-abbrev Wire.ReadEnd := IO.Promise (Except IO.Error (Option ByteArray))
-abbrev Wire.WriteEnd := IO.Promise (Except IO.Error Unit)
+abbrev Transport.ReadEnd := IO.Promise (Except IO.Error (Option ByteArray))
+abbrev Transport.WriteEnd := IO.Promise (Except IO.Error Unit)
 
 /-- A connection's socket, and its TLS session if it has one. -/
-structure Wire where
+structure Transport where
   socket : TCP.Socket.Client
   tls : Option (Mutex Tls.Session) := none
 
-namespace Wire
+namespace Transport
 
 /-- Use the session under its lock. -/
 private def locked {α : Type} (m : Mutex Tls.Session) (k : Tls.Session → IO α) : IO α :=
@@ -49,7 +50,7 @@ private def flush (socket : TCP.Socket.Client) (s : Tls.Session) : IO WriteEnd :
 
 /-- Send `bytes`. -/
 @[no_expose]
-def send (w : Wire) (bytes : ByteArray) : IO WriteEnd :=
+def send (w : Transport) (bytes : ByteArray) : IO WriteEnd :=
   match w.tls with
   | none => w.socket.native.send #[bytes]
   | some m => locked m fun s => do
@@ -58,17 +59,16 @@ def send (w : Wire) (bytes : ByteArray) : IO WriteEnd :=
 
 /-- At most `size` bytes the session can decrypt now: `none` while it needs more of the peer's,
 `some none` once the peer has said it closes. -/
-private def decrypt (w : Wire) (m : Mutex Tls.Session) (size : Nat) :
+private def decrypt (w : Transport) (m : Mutex Tls.Session) (size : Nat) :
     IO (Option (Option ByteArray)) := locked m fun s => do
-  let read ← (s.read (min size 65536).toUInt32).toBaseIO
+  let got ← s.read (min size 65536).toUInt32
   discard <| flush w.socket s
-  let got ← IO.ofExcept read
   if !got.isEmpty then return some (some got)
   if ← s.closed then return some none
   return none
 
 /-- Decrypt into `into` at most `size` bytes, reading the socket until there are some. -/
-private partial def pull (w : Wire) (m : Mutex Tls.Session) (size : Nat) (into : ReadEnd) :
+private partial def pull (w : Transport) (m : Mutex Tls.Session) (size : Nat) (into : ReadEnd) :
     BaseIO Unit := do
   match ← (decrypt w m size).toBaseIO with
   | .error e => into.resolve (.error e)
@@ -88,7 +88,7 @@ private partial def pull (w : Wire) (m : Mutex Tls.Session) (size : Nat) (into :
 
 /-- Read at most `size` bytes: some, `none` at the end of them, or an error. -/
 @[no_expose]
-def recv? (w : Wire) (size : Nat) : IO ReadEnd := do
+def recv? (w : Transport) (size : Nat) : IO ReadEnd := do
   match w.tls with
   | none => w.socket.native.recv? (min size 65536).toUInt64
   | some m =>
@@ -101,7 +101,7 @@ def recv? (w : Wire) (size : Nat) : IO ReadEnd := do
 so that its last response is not lost to a reset. The read in progress, if any, is the first of
 those. -/
 @[no_expose]
-def hangUp (w : Wire) (reading : Option ReadEnd) (linger_ms : Nat) : BaseIO Unit := do
+def hangUp (w : Transport) (reading : Option ReadEnd) (linger_ms : Nat) : BaseIO Unit := do
   if let some m := w.tls then
     discard <| (locked m fun s => do
       s.shutdown
@@ -117,6 +117,6 @@ def hangUp (w : Wire) (reading : Option ReadEnd) (linger_ms : Nat) : BaseIO Unit
     try Async.race drain (Async.sleep (.ofNat linger_ms)) catch _ => pure ()
     socket.close
 
-end Wire
+end Transport
 
 end Lanes.Http

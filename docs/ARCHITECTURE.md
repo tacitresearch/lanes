@@ -76,7 +76,7 @@ semantics, the checker and the proofs below are about every system of actors.
 | The kernel | `Lanes/Runtime/{Kernel,KernelSound,KernelTimers}.lean` | `Kernel.exec_reachable`, `Kernel.exec_outputs`, `Kernel.exec_wellFormed` |
 | The runtime | `Lanes/Runtime/IO/Shell.lean`, `Lanes/Runtime/{Sched,SchedSound,Peek}.lean` | `Sched.Run.reachable`, `Sched.Step.sound`, `Sched.Step.inv`, `Sched.Slot.take_push`, `Sched.Slot.put_push`; the threads are trusted |
 | Joins | `Lanes/Core/Join.lean`, `Lanes/Proof/{JoinSound,MapIOSound}.lean`, `Lanes/Semantics/FairJoin.lean` | `System.Reachable.left`, `SysState.run_left`, `System.Run.Fair.left`, `System.Run.Fair.right` |
-| The gate and the HTTP server | `Lanes/Web/Http/{Gate,Front,FrontSound,Admit,AdmitSound,View,Waiting,Conn,ConnSound,Stream,Sse,SseSound,Loopback}.lean`, `Lanes/Semantics/Front.lean`, `Lanes/Web/IO/Server.lean` | `Http.served_answered_le_arrived`, `Http.served_pending_answered`, `Http.Front.World.refines`, `Http.Front.pending_answered`, `Http.Waiting.exec_answered`, `Http.Conn.run_writes`, `Http.Conn.read_streamed`, `Http.Sse.parse_written` |
+| The gate and the HTTP server | `Lanes/Web/Http/{Gate,Front,FrontSound,Admit,AdmitSound,View,Waiting,Conn,ConnSound,Stream,Sse,SseSound,Loopback}.lean`, `Lanes/Semantics/Front.lean`, `Lanes/Web/IO/{Server,Transport}.lean` | `Http.served_answered_le_arrived`, `Http.served_pending_answered`, `Http.Front.World.refines`, `Http.Front.pending_answered`, `Http.Waiting.exec_answered`, `Http.Conn.run_writes`, `Http.Conn.read_streamed`, `Http.Sse.parse_written` |
 | Metrics, health and the access log | `Lanes/Lib/Metrics.lean`, `Lanes/Web/Http/{Ops,OpsSound}.lean`, `Lanes/Web/IO/Ops.lean` | `Metrics.Histogram.observeAll_eq`, `Metrics.readLabelValue_escapeLabel`, `Http.Ops.route?_default`, `Http.Ops.route?_metrics`, `Http.Ops.answer_ready`, `Http.Ops.Access.parse_line`; that none of it reaches a system is trusted and tested |
 | Other adapters | `Lanes/Outside/Basic.lean`, `Lanes/Outside/{Clock,IO/Clock}.lean`, `Lanes/Web/IO/Client.lean`, `Lanes/Web/Http/{Grammar,Wire,WireSound}.lean` | `Response.read_wire`, `Request.fields_framing`; conformance tests |
 | The platform: the file system | `Lanes/Outside/FileSystem/{Basic,Replace,Log}.lean`, `Lanes/Outside/FileSystem.lean`, `Lanes/Outside/IO/FileSystem.lean`, `Lanes/Lib/File.lean` | `Replace.crash`, `Replace.failed`, `Replace.done`, `Log.crash`, `Log.failed`, `Fs.crash_mem_crashes`; the crash rules and the binding are trusted |
@@ -95,7 +95,7 @@ semantics, the checker and the proofs below are about every system of actors.
 | Compression | `Lanes/Lib/Compress/{Checksum,Inflate,Deflate,Gzip}.lean`, `Lanes/Web/Http/Compress.lean` | `Inflate.size_le`, `Gzip.size_le`, `Zlib.size_le`; compared with Go's `compress/flate`, `gzip` and `zlib` |
 | Sign-in with OAuth 2.0 and OpenID Connect | `Lanes/Web/Auth/{Jose,IdToken,OAuth}.lean`, `Lanes/Web/IO/SignIn.lean`, the presets `Lanes/Services/Oidc/` | `OAuth.check_ok`, `OAuth.Used.accepted_once`, `OAuth.Used.length_claim`, `OAuth.IdToken.verify_accepted`, `Jose.verify_ok`, `OAuth.Keys.no_fetch_within`; the edge is trusted, tested end to end against a provider run in the test |
 | Bound C | `native/lanes.c`, `Lanes/Lib/Crypto/Native.lean`, `Lanes/Outside/IO/FileSystem.lean`; `native/verify.c`, `Lanes/Lib/Crypto/Verify.lean`; `native/sign.c`, `Lanes/Lib/Crypto/Sign.lean` | trusted; tested against the Lean references and published vectors |
-| TLS client | `native/tls.c`, `Lanes/Lib/Net/IO/Tls.lean` | trusted; tested against `openssl s_server` |
+| TLS | `native/tls.c`, `Lanes/Lib/Net/IO/Tls.lean`, `Lanes/Web/IO/Transport.lean` | trusted; the client tested against `openssl s_server`, the server against `openssl s_client` and the client |
 
 ## Actors and the semantics
 
@@ -432,7 +432,17 @@ requests the runtime has taken are answered until none is left or a deadline pas
 server stops, as `Http.Shutdown.step` decides (the platform's signals, below); performed by
 trusted IO and tested with a child process.
 
-Where: `Lanes/Web/` (`Http/`, `IO/Server.lean`), `Lanes/Semantics/Front.lean`.
+The server terminates TLS itself when `ServerConfig.tls` names a certificate chain and a key
+(`docs/decisions/new-tls-server.md`); behind a load balancer it is left to the balancer
+(`docs/DEPLOY.md`). Each connection is then a session of OpenSSL's (`Tls.Session.accept`), and
+its bytes are `Lanes/Web/IO/Transport.lean`'s, which keeps the socket's contract: `Conn`, the gate,
+the limits, a protocol switched to and the stop are the same, and the handshake, done by the
+first reads, runs under the deadlines of a connection that has sent nothing yet. TLS 1.2 or 1.3,
+forward-secret AEAD suites only, ALPN `http/1.1`, one certificate; `Server.reloadTls`, or SIGHUP
+under `stopOnSignal`, reads the files again for the connections accepted after it. A server
+without `tls` runs nothing of it.
+
+Where: `Lanes/Web/` (`Http/`, `IO/Server.lean`, `IO/Transport.lean`), `Lanes/Semantics/Front.lean`.
 
 ### Claims
 
@@ -449,6 +459,7 @@ Where: `Lanes/Web/` (`Http/`, `IO/Server.lean`), `Lanes/Semantics/Front.lean`.
 | Everything a WebSocket writes after the `101` is frames a client reads back: unmasked, none longer than `frame_max`, every control frame whole and at most 125 bytes, a close's reason cut to fit | `WebSocket.Session.step_writes`, `WebSocket.Conn.receive_sends`, `WebSocket.size_closePayload`, with `WebSocket.decode_encode`, `Lanes/Web/Http/WebSocketSessionSound.lean`; gate `Tests/Axioms/Web.lean`; live against Python's websockets client (`Tests/WebSocket.lean`) | The loop writes what the session asks, in order (trusted) | proved of each step |
 | A WebSocket holds at most one place among the gate's pending requests: it hands the system at most one request in a step, and none while one is with it but on that one's answer | `WebSocket.Session.step_submits`, `WebSocket.Session.step_withSystem`; `Http.Gate.receive_absent` for the outputs that go to a socket instead of the gate | The loop submits what the session asks and tells it each answer under its index (trusted) | proved of each step |
 | A streamed connection holds at most one piece and one part of a stream, and pulls only once what it wrote was sent | `Http.Conn.flushStream_going`, `Http.Conn.pulled_large`, `Lanes/Web/Http/ConnSound.lean`; `Tests/HttpStream.lean` | The loop tells `sent` when its last write ends (trusted) | proved of each step |
+| With `ServerConfig.tls`, the server is reached over TLS 1.3 and 1.2 only, with forward-secret AEAD suites and ALPN `http/1.1`, and serves requests, several on a connection, WebSockets, its limits and its stop as in the clear; a connection that does not finish its handshake is closed at its deadline | `Tests/TlsServer.lean` against the HTTPS client, a client over `Tls.Session` and `openssl s_client`, and a child process reloaded by SIGHUP and stopped by SIGTERM; the mutants named `tls server` | OpenSSL's TLS; that `Lanes/Web/IO/Transport.lean` and `native/tls.c` do what `TRUSTED.md` says | trusted, tested |
 | HTTP: requests a second at 1, 16 and 64 connections against Go `net/http` | `bench/run.sh` through the Bench workflow on a c7a.16xlarge, commit 70d61f52d0aa, 2026-11-27 (`bench/README.md`) | One set of runs; the report is the workflow's artifact, not in the repository | tested (measured) |
 
 Also:
@@ -776,8 +787,9 @@ Where: `Lanes/Outside/Environment.lean`, `Lanes/Outside/IO/Environment.lean`,
   under the values it was given.
 - The model of the environment allows every list of variables: it says nothing a real one could
   break, so there is nothing to record against it.
-- Signals other than SIGTERM and SIGINT keep their default actions; SIGHUP does not reload the
-  configuration, which is read once.
+- Signals other than SIGTERM and SIGINT keep their default actions, but for SIGHUP in a server
+  with TLS, which reads its certificate and key again (`Server.reloadTls`); the rest of the
+  configuration is read once.
 
 ## S3 and Signature Version 4
 
@@ -1278,13 +1290,17 @@ function with a Lean reference (`Sha256.reference`, `Hmac.reference`, `Bytes.sam
 that reference as its body, so its theorems (`Bytes.same_iff`) are about the reference, and what
 is trusted is that the C computes the same, which `Tests/Crypto.lean` tests.
 
-TLS is a client from OpenSSL, the copy Lean's toolchain ships and links into every executable
-(`native/tls.c`, declared in `Lanes/Lib/Net/IO/Tls.lean`; `docs/decisions/D67-a-tls-client-from-the-openssl-lean-ships.md`).
+TLS is a client and a server from OpenSSL, the copy Lean's toolchain ships and links into every
+executable (`native/tls.c`, declared in `Lanes/Lib/Net/IO/Tls.lean`;
+`docs/decisions/D67-a-tls-client-from-the-openssl-lean-ships.md`, `docs/decisions/new-tls-server.md`).
 It does no IO: the client hands it the bytes that arrive and sends those it gives back, so what
 is sent and what the bytes mean stay the pure writer and reader. The certificate is always
 verified, against the system's trust store or a file given, and so is the name or address it is
 for. A response is ended only by the server's `close_notify`. That TLS is done right is trusted,
-not proved: `Tests/Tls.lean` checks the refusals against `openssl s_server`.
+not proved: `Tests/Tls.lean` checks the refusals against `openssl s_server`. A server's
+sessions share an identity, a certificate chain and its key read once from PEM files, and their
+settings are fixed in the C (the HTTP server, above); `Tests/TlsServer.lean` checks them against
+`openssl s_client`.
 
 Signatures under RSA and P-256 public keys are checked by the same OpenSSL's libcrypto
 (`native/verify.c`, declared in `Lanes/Lib/Crypto/Verify.lean`), with SHA-256: the key's DER and an

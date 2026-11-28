@@ -12,7 +12,7 @@ public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.Http.View
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.IO.Ops
-public import Lanes.Web.IO.Wire
+public import Lanes.Web.IO.Transport
 public import Lanes.Web.Http.Shutdown
 public import Lanes.Runtime.IO.Signal
 
@@ -50,7 +50,7 @@ answered that id `101`, goes to the connection instead of the gate (`Gate.receiv
 is registered under that id when the gate hands the `101` to the connection, on the runtime's
 thread, so every later output finds it.
 
-With `ServerConfig.tls`, every connection is a TLS session (`Wire`), whose handshake is the
+With `ServerConfig.tls`, every connection is a TLS session (`Transport`), whose handshake is the
 first bytes it reads: the connection's deadlines run from its start, through the handshake, as
 they run for one in the clear, and a handshake that fails ends the connection as a broken socket
 does. The identity is loaded before the server listens, and again by `Server.reloadTls`, or on
@@ -172,8 +172,8 @@ private structure Box where
   /-- When to tell the loop `alarm`. -/
   alarm_ms : Option Nat := none
 
-private abbrev ReadEnd := Wire.ReadEnd
-private abbrev WriteEnd := Wire.WriteEnd
+private abbrev ReadEnd := Transport.ReadEnd
+private abbrev WriteEnd := Transport.WriteEnd
 
 /-- What only the running loop touches. -/
 private structure Loop (up : Upgrade) where
@@ -220,7 +220,7 @@ private def Lane.run (lane : Lane) : BaseIO Unit := do
       for job in jobs do job
 
 private structure Line (up : Upgrade) where
-  wire : Wire
+  transport : Transport
   box : Mutex Box
   loop : IO.Ref (Loop up)
   ended : IO.Promise Unit
@@ -313,7 +313,7 @@ private def writeBy {up : Upgrade} (write_ms : Nat) (loop : Loop up) : BaseIO (O
 private def write {up : Upgrade} (line : Line up) (loop : Loop up) (bytes : ByteArray) :
     BaseIO (Option (Loop up)) := do
   let failed ← failedWrite loop
-  let sent ← (line.wire.send bytes).toBaseIO
+  let sent ← (line.transport.send bytes).toBaseIO
   match failed, sent with
   | false, .ok w => return some { loop with writing := some (w, ← IO.monoMsNow) }
   | _, _ => return none
@@ -377,8 +377,8 @@ private partial def react {up : Upgrade} (ctx : Ctx up) (line : Line up) (loop :
       | .switch _ _ _ rest =>
         if loop.proto.isSome then
           loop ← reactProto ctx line { loop with switched := true } (.attached rest)
-        else line.wire.hangUp loop.reading ctx.config.linger_ms
-      | .close => line.wire.hangUp loop.reading ctx.config.linger_ms
+        else line.transport.hangUp loop.reading ctx.config.linger_ms
+      | .close => line.transport.hangUp loop.reading ctx.config.linger_ms
   return loop
 
 /-- Do what the protocol the connection switched to asks after `event`. When a write fails, what
@@ -409,7 +409,7 @@ private partial def reactProto {up : Upgrade} (ctx : Ctx up) (line : Line up) (l
         match loop.protoId with
         | some id => discard <| ctx.submitStream (Stream.tag request id) reply
         | none => reply 0 (.text "the request is not with the system\n" 400)
-      | .close => line.wire.hangUp loop.reading ctx.config.linger_ms
+      | .close => line.transport.hangUp loop.reading ctx.config.linger_ms
   return loop
 
 /-- What the connection is told goes to `Conn` until it is handed over, then to the protocol.
@@ -476,7 +476,7 @@ private partial def awaitSent {up : Upgrade} (ctx : Ctx up) (line : Line up) (lo
 /-- Start a read of at most `size` bytes. -/
 private partial def startRead {up : Upgrade} (ctx : Ctx up) (line : Line up) (loop : Loop up)
     (size : Nat) : BaseIO (Loop up) := do
-  match ← (line.wire.recv? size).toBaseIO with
+  match ← (line.transport.recv? size).toBaseIO with
   | .ok r =>
     discard <| BaseIO.mapTask (t := r.result?) (sync := line.lane.isSome) fun res =>
       tell ctx line true (.read res)
@@ -731,7 +731,7 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
              inflight := ← desk.atomically (return (← get).waiting.waiters.size) }
   let adopt (socket : TCP.Socket.Client) : Async Unit := do
     try socket.noDelay catch _ => pure ()
-    let some wire ← (match identity with
+    let some transport ← (match identity with
         | none => pure (some { socket })
         | some (_, current) => do
           match ← (do Tls.Session.accept (← current.get)).toBaseIO with
@@ -742,7 +742,7 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
     let front := ops.front probe (← if config.ops.active then peerOf socket else pure none) arrived
     let next ← server.connections.atomically (return (← get).next)
     let line : Line up := {
-      wire, box := ← Mutex.new {}, loop := ← IO.mkRef { conn := { since_ms := ← IO.monoMsNow } }
+      transport, box := ← Mutex.new {}, loop := ← IO.mkRef { conn := { since_ms := ← IO.monoMsNow } }
       ended := ← IO.Promise.new, lane := server.lanes[next % max 1 server.lanes.size]? }
     let admitted ← server.connections.atomically do
       let c ← get
