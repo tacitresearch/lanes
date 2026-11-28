@@ -247,8 +247,7 @@ theorem fits_listField {name : String} (hname : Fits 30 name.toList) (l : List M
 
 theorem fits_digits {w n : Nat} : Fits w (Digits.fixed 10 w n) := by
   refine ⟨fun c hc => ?_, by rw [Digits.length_fixed]; exact Nat.le_refl w⟩
-  have := TimeFormat.mem_fixed_digit hc
-  simp only [TimeFormat.isDigit, Bool.and_eq_true, decide_eq_true_eq] at this
+  have : 48 ≤ c.toNat ∧ c.toNat ≤ 57 := Char.isDigit_iff_toNat.mp (TimeFormat.mem_fixed_digit hc)
   simp only [safe, Bool.and_eq_true, decide_eq_true_eq]
   omega
 

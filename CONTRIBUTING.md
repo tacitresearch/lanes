@@ -14,10 +14,15 @@ the repository. Read it first; this file does not repeat it. A clone needs elan 
 
 - Work is trunk-based: `main` is the only long-lived branch. Make one branch per change, from
   `main`, and open a pull request from it.
+- Open work is a parent issue per area (such as "Known limits: …") with one small issue per item
+  as its sub-issue. When the last sub-issue closes, the parent closes too
+  (`.github/workflows/close-parents.yml`).
 - Every pull request belongs to an issue, and its description's first line names it: `Fixes #n`
-  when the pull request finishes the issue, `Part of #n` when it is one step of it. GitHub closes
-  the issue when a pull request that says `Fixes` merges, and lists the others on it. A change
-  with no issue gets one first.
+  (or `Closes #n`, `Resolves #n`) for an issue the pull request finishes, so that GitHub closes it
+  on merge; several as `Fixes #1, Fixes #2`, since GitHub closes only an issue with its own
+  keyword. `Part of #n` is only for a tracker, an issue with sub-issues or the label `tracker`,
+  of which the pull request does one step. The check `PR issue` (`scripts/pr_issue.py`) fails
+  otherwise. A change with no issue gets one first.
 - A pull request merges through the merge queue once the `build` check passes. `build` passes
   only when every CI job before it passed: the build with warnings as errors, lint, the tests,
   the model checks, the oracles (`oracles/README.md`), and the applications' jobs.

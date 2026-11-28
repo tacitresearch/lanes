@@ -238,7 +238,9 @@ theorem accepts_good (id at_s : Int64) :
   split
   · dsimp only
     split
-    · exact Txn.All.bind (Txn.All.map _ (Txn.All.single (good_sessions _ rfl))) fun _ => .pure _
+    · split
+      · exact Txn.All.bind (Txn.All.map _ (Txn.All.single (good_sessions _ rfl))) fun _ => .pure _
+      · exact .pure _
     · exact .pure _
   · exact .pure _
 

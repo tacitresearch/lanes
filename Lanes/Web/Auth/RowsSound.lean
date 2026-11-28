@@ -16,6 +16,8 @@ What the rows of `Lanes/Web/Auth/Rows.lean` keep, for every database:
   restarts, lost `COMMIT`s and retries.
 - **A closed session stays closed.** After `close` commits, `accepts` lets nobody in with its id
   (`Sessions.closed_refused`).
+- **A use close to the last one writes nothing.** Within `touch_s` of the use last written,
+  `accepts` leaves the database as it was (`Sessions.accepts_reads`).
 -/
 
 @[expose] public section
@@ -107,6 +109,24 @@ theorem closed_refused (id now_s : Int64) {db : Db} {u : Unit} {db' : Db}
   rw [Txn.run_bind, Txn.run_bind]
   erw [Txn.run_op_ok _ hget]
   rfl
+
+/-- **A use close to the last one writes nothing.** When the session `accepts` reads was last
+written as used at most `touch_s` before `now_s`, `accepts` leaves the database as it was, so
+that requests of one session at once do not conflict. -/
+theorem accepts_reads (id now_s : Int64) {db : Db} {a : Option String} {db' : Db}
+    (hnear : ∀ r db₁, ((table cfg).get [.int id]).run db = .ok (some r, db₁) →
+      now_s ≤ r.used_s + cfg.touch_s)
+    (h : (accepts cfg id now_s).run db = .ok (a, db')) : db' = db := by
+  simp only [accepts, Txn.bind_eq] at h
+  obtain ⟨found, db₁, hget, h⟩ := Txn.run_bind_ok_inv h
+  obtain rfl := (TableOf.get_reads _ _).run hget
+  cases found with
+  | none => simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h; exact h.2.symm
+  | some r =>
+    have hquiet : ¬ r.used_s + cfg.touch_s < now_s := Int64.not_lt.mpr (hnear r _ hget)
+    simp only [hquiet, ite_false] at h
+    split at h <;>
+      simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h <;> exact h.2.symm
 
 end Sessions
 
