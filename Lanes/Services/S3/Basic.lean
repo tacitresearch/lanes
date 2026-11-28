@@ -414,13 +414,4 @@ theorem expiryWithin_le {expiry e : Expiry} {now_ms until_ms : Nat}
 theorem expiryWithin_none (expiry : Expiry) (now_ms : Nat) :
     expiryWithin expiry now_ms none = some expiry := rfl
 
-/-- Keys from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for a role's,
-`AWS_SESSION_TOKEN`, as `get` gives the variables: `none` unless the first two are set and not
-empty. -/
-def credentialsOf? (get : String → Option String) : Option Credentials := do
-  let id ← (get "AWS_ACCESS_KEY_ID").filter (!·.isEmpty)
-  let secret ← (get "AWS_SECRET_ACCESS_KEY").filter (!·.isEmpty)
-  let token := (get "AWS_SESSION_TOKEN").filter (!·.isEmpty)
-  return { accessKeyId := id, secretAccessKey := ⟨secret⟩, sessionToken := token.map (⟨·⟩) }
-
 end Lanes.S3

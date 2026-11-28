@@ -8,6 +8,7 @@ public import Lanes.Web.Http.Wire
 public import Lanes.Lib.Crypto.Native
 public import Lanes.Lib.Time.Format
 public import Lanes.Data.Secret
+public import Lanes.Outside.Environment
 
 /-!
 Signature Version 4: how a request to an AWS API, or to a store that speaks the S3 API, says who
@@ -20,6 +21,9 @@ writes as the target is the canonical path and query (`SigV4.target_sign`), so t
 are the bytes sent. A path is signed as S3 signs it: each segment escaped once. Services that
 escape the path twice sign the same unless a segment needs escaping. HMAC-SHA-256 and SHA-256
 are OpenSSL's, with the Lean references as their bodies (`Lanes/Lib/Crypto/Native.lean`).
+
+What is signed with is read from the environment's variables (`credentialsOf?`), or at each
+call from a `Source`; reading them, and the time to sign at, are `Lanes/Web/IO/SigV4.lean`.
 -/
 
 @[expose] public section
@@ -34,6 +38,29 @@ structure Credentials where
   /-- Given with credentials of a role, sent as `X-Amz-Security-Token`. -/
   sessionToken : Option Secret := none
   deriving Repr
+
+/-- Keys from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for a role's,
+`AWS_SESSION_TOKEN`, as AWS's SDKs and stores that speak the S3 API read them: `none` unless the
+first two are set. -/
+def credentialsOf? (vars : Environment.Vars) : Option Credentials := do
+  let id ← vars.get "AWS_ACCESS_KEY_ID"
+  let secret ← vars.get "AWS_SECRET_ACCESS_KEY"
+  return { accessKeyId := id, secretAccessKey := ⟨secret⟩,
+           sessionToken := (vars.get "AWS_SESSION_TOKEN").map (⟨·⟩) }
+
+/-- Credentials as each call reads them: fixed, or kept fresh by something else, such as a
+provider that fetches a role's before they expire (`Aws.Credentials.Provider`). `none` when
+there are none now. -/
+structure Source where
+  /-- The credentials to sign with now, and when they expire, in milliseconds since the epoch,
+  if they do. -/
+  current : IO (Option (Credentials × Option Nat))
+
+def Source.read (s : Source) : IO (Option Credentials) := return (← s.current).map (·.1)
+
+def Source.fixed (creds : Credentials) : Source := ⟨pure (some (creds, none))⟩
+
+instance : Coe Credentials Source := ⟨Source.fixed⟩
 
 /-- Where a signature is good, besides its day. -/
 structure Scope where

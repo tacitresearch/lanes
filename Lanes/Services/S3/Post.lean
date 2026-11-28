@@ -102,9 +102,10 @@ inductive Refusal where
   | unnamed (field : String)
   deriving DecidableEq, Repr
 
-/-- A field's value, its name compared without regard to case, as S3 compares them. -/
+/-- A field's value, its name compared without regard to case, as S3 compares them, and as
+HTTP compares a header's. -/
 def lookup (fields : List (String × String)) (name : String) : Option String :=
-  (fields.find? (·.1.toLower == name.toLower)).map (·.2)
+  headerValue? fields name
 
 /-- Whether a file of `size` bytes, sent with `fields` (the bucket's name among them, as
 `bucket`), meets `c`. -/
