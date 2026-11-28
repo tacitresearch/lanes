@@ -75,14 +75,16 @@ structure Port (σ : Signature) where
   called : σ.Out → Option (Rpc.Call Op)
   reply : (call : Nat) → Rpc.Reply Answer → σ.In
 
-/-- Makes the call on a task of its own, with the call's deadline, and hands the answer back as
-an input, or `unknown`. An answer that finds the inbox full is dropped. -/
+/-- Makes the call on a task of its own, waiting for the call's deadline or the client's timeout,
+whichever is shorter, and hands the answer back as an input, or `unknown`. An answer that finds
+the inbox full is dropped. -/
 def handler {σ : Signature} {sys : System σ} [Hashable σ.Id] (port : Port σ) (b : Bucket)
     (creds : SigV4.Source) (config : Client.Config := {}) (rt : Runtime sys) (out : σ.Out) :
     Async Unit := do
   if let some call := port.called out then
     background do
-      let answer ← try exchange b creds call.request { config with timeout_ms := call.deadline_ms }
+      let client := { config with timeout_ms := min config.timeout_ms call.deadline_ms }
+      let answer ← try exchange b creds call.request client
         catch _ => pure none
       discard <| rt.tryInput (port.reply call.id (match answer with
         | some a => .answer a
