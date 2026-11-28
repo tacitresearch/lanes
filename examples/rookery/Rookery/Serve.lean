@@ -52,7 +52,14 @@ def start (d : Deployment) : Async (Except (List String) (Server (Site d))) := d
   let pool ← Postgres.Pool.new d.postgres
   let store : Postgres.Typed.Store Ask Response := { pool, handler := handler d.config }
   let hashes : Postgres.Typed.Store String (Option String) := { pool, handler := hashOf }
-  return .ok (← Postgres.Typed.serve system (Web.bridge d.settings) port store
+  let traced : Ask → Async (Db.Result Response) := fun q => do
+    let what := (reprStr q.request).take 60
+    IO.eprintln s!"rookery-debug call+ {← IO.monoMsNow} {what}"
+    let r ← store.call q
+    let ok := match r with | .committed _ => "committed" | .failed w => s!"FAILED {repr w}" | .unknown => "unknown"
+    IO.eprintln s!"rookery-debug call- {← IO.monoMsNow} {what} {ok}"
+    return r
+  return .ok (← Postgres.Typed.serveWith system (Web.bridge d.settings) port traced
     { d.server with streams := some Web.streams } d.runtime (arrive := some (arrive d.settings hashes)))
 
 end Rookery.Serve

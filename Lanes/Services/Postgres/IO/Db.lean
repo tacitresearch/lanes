@@ -40,7 +40,10 @@ def operations {α : Type} (s : Session) : Txn α → Async (Except (Attempt α)
   | .abort why => pure (.error (.aborted why))
   | .op o k => do
     if !o.valid then return .error (.aborted s!"an operation on {o.table.name} that the schema does not admit")
-    match Sql.classify (← s.exec (.statement (Sql.statement o))) with
+    let reply ← s.exec (.statement (Sql.statement o))
+    if let .error fields := reply then
+      IO.eprintln s!"rookery-debug stmt {← IO.monoMsNow} {(Sql.statement o).sql.take 30} {repr (Sql.statement o).params} -> {(fields.map (·.value)).take 4}"
+    match Sql.classify reply with
     | .rows rows =>
       match Sql.answer o rows with
       | some r => operations s (k r)
@@ -54,7 +57,11 @@ def attempt {α : Type} (s : Session) (t : Txn α) : Async (Attempt α) := do
   match Sql.classify (← s.exec (.begin .serializable)) with
   | .rows _ =>
     match ← operations s t with
-    | .ok a => return Sql.committed a (← s.exec .commit)
+    | .ok a =>
+      let reply ← s.exec .commit
+      if let .error fields := reply then
+        IO.eprintln s!"rookery-debug commit -> {fields.map (·.value)}"
+      return Sql.committed a reply
     | .error stop =>
       unless stop matches .dropped do discard <| s.exec .rollback
       return stop
@@ -71,6 +78,13 @@ def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) : Async (Attempt A
 def Store.call {Q A : Type} (st : Store Q A) (q : Q) : Async (Result A) := do
   for n in [0:st.attempts_max] do
     let a ← try st.attemptOnPool q catch _ => pure .dropped
+    match a with
+    | .committed _ => pure ()
+    | .aborted why => IO.eprintln s!"rookery-debug attempt {n}: aborted {why}"
+    | .conflict => IO.eprintln s!"rookery-debug attempt {n}: conflict"
+    | .dropped => IO.eprintln s!"rookery-debug attempt {n}: dropped"
+    | .unknown => IO.eprintln s!"rookery-debug attempt {n}: unknown"
+    | .error s => IO.eprintln s!"rookery-debug attempt {n}: error {s}"
     if let some r := Retry.next st.attempts_max n a then return r
   return .failed .unavailable
 

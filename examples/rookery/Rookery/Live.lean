@@ -132,13 +132,20 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   let issued ← send bob "/token" []
   let some token := tokenOf issued | stop server; return [("live: bob gets a token", false)]
   -- The stream's first event is the timeline as it is; one resumed after it sends the next.
+  IO.eprintln s!"rookery-debug mark streams {← IO.monoMsNow}"
   let shown ← timeline bob (·.length ≥ 1)
   let next ← IO.asTask (timeline bob (·.length ≥ 1) (after := shown.head?.bind (·.id)))
   let beep ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
   let retried ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
   let next ← IO.ofExcept (← await next)
-  discard <| send ann "/follow" [("name", "bob")]
+  IO.eprintln s!"rookery-debug mark follow {← IO.monoMsNow}"
+  let annFollows ← send ann "/follow" [("name", "bob")]
   let annTimeline ← get ann "/timeline"
+  unless ids annTimeline == [2, 1, 0] && beep.status == 201 && retried.status == 201 do
+    IO.eprintln s!"rookery-debug beep={beep.status} {body beep} retried={retried.status} {body retried}"
+    IO.eprintln s!"rookery-debug shown={repr (shown.map (·.data))} next={repr (next.map (·.data))}"
+    IO.eprintln s!"rookery-debug annFollows={annFollows} annTimeline={annTimeline}"
+  IO.eprintln s!"rookery-debug mark delete {← IO.monoMsNow}"
   let deleted ← send ann "/delete" [("id", "0")]
   let bobAfterDelete ← get bob "/timeline"
   let annProfile ← api port .get "/api/u/ann" token
