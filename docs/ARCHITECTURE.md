@@ -434,7 +434,7 @@ server stops, as `Http.Shutdown.step` decides (the platform's signals, below); p
 trusted IO and tested with a child process.
 
 The server terminates TLS itself when `ServerConfig.tls` names a certificate chain and a key
-(`docs/decisions/new-tls-server.md`); behind a load balancer it is left to the balancer
+(`docs/decisions/D127-tls-server.md`); behind a load balancer it is left to the balancer
 (`docs/DEPLOY.md`). Each connection is then a session of OpenSSL's (`Tls.Session.accept`), and
 its bytes are `Lanes/Web/IO/Transport.lean`'s, which keeps the socket's contract: `Conn`, the gate,
 the limits, a protocol switched to and the stop are the same, and the handshake, done by the
@@ -1349,7 +1349,7 @@ is trusted is that the C computes the same, which `Tests/Crypto.lean` tests.
 
 TLS is a client and a server from OpenSSL, the copy Lean's toolchain ships and links into every
 executable (`native/tls.c`, declared in `Lanes/Lib/Net/IO/Tls.lean`;
-`docs/decisions/D67-a-tls-client-from-the-openssl-lean-ships.md`, `docs/decisions/new-tls-server.md`).
+`docs/decisions/D67-a-tls-client-from-the-openssl-lean-ships.md`, `docs/decisions/D127-tls-server.md`).
 It does no IO: the client hands it the bytes that arrive and sends those it gives back, so what
 is sent and what the bytes mean stay the pure writer and reader. The certificate is always
 verified, against the system's trust store or a file given, and so is the name or address it is

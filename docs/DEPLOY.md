@@ -52,7 +52,7 @@ read. That is the case this page describes, and `ServerConfig.tls` stays `none`.
 Terminate TLS in the application when nothing stands in front of it: one instance on a machine
 of its own, reached from the internet on port 443, or an NLB that passes TCP through to an
 instance that must hold the certificate. Set `ServerConfig.tls` to the certificate chain and its
-key, PEM files, the key unencrypted (`docs/decisions/new-tls-server.md`):
+key, PEM files, the key unencrypted (`docs/decisions/D127-tls-server.md`):
 
 ```lean
 server ← serve sys bridge
