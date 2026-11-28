@@ -13,7 +13,8 @@ The IO of the typed store on PostgreSQL: a call runs its handler's transaction i
 `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`, on a connection of
 the pool. It decides nothing (rule 3.9): the SQL of an operation and what its reply means are
 `Lanes/Services/Postgres/Sql.lean`'s, whether an operation may be sent is `Op.valid`, and whether to
-try again is `Retry.next`'s (`Lanes/Db/Retry.lean`). An attempt that did not commit on a
+try again, and how long to wait first, are `Retry.next`'s and `Retry.backoff_ms`'s
+(`Lanes/Db/Retry.lean`). An attempt that did not commit on a
 connection still open is rolled back before the connection goes back to the pool.
 
 `Db.handler` runs calls for a system, as the adapter of `Lanes/Db/Model.lean`'s port: each call
@@ -33,6 +34,10 @@ structure Store (Q A : Type) where
   attempts_max : Nat := 5
   /-- How long a call waits for a connection of the pool. -/
   checkout_ms : Nat := 10000
+  /-- The longest wait before the second attempt, doubled for each later one up to `backoffMax_ms`
+  (`Retry.backoff_ms`). -/
+  backoff_ms : Nat := 10
+  backoffMax_ms : Nat := 200
 
 /-- Run the transaction's operations on the session, inside its open transaction. -/
 def operations {α : Type} (s : Session) : Txn α → Async (Except (Attempt α) α)
@@ -67,11 +72,14 @@ def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) : Async (Attempt A
   | .ok a => return a
   | .error _ => return .dropped
 
-/-- Run a call to its result, trying again as `Retry.next` says. -/
+/-- Run a call to its result, trying again as `Retry.next` says, after `Retry.backoff_ms`. -/
 def Store.call {Q A : Type} (st : Store Q A) (q : Q) : Async (Result A) := do
   for n in [0:st.attempts_max] do
     let a ← try st.attemptOnPool q catch _ => pure .dropped
     if let some r := Retry.next st.attempts_max n a then return r
+    -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.
+    let jitter := (← IO.getRandomBytes 4).foldl (fun j b => 256 * j + b.toNat) 0
+    Std.Async.sleep (.ofNat (Retry.backoff_ms st.backoff_ms st.backoffMax_ms n jitter))
   return .failed .unavailable
 
 /-- Create the schema's tables and indexes, each statement on its own; the errors, if any. -/

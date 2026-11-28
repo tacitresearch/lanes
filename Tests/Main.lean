@@ -64,6 +64,7 @@ import Tests.PostgresConn
 import Tests.PostgresPool
 import Tests.PostgresSettings
 import Tests.PostgresLive
+import Tests.PostgresStore
 import Tests.Db
 import Tests.PostgresTls
 import Tests.Store
@@ -120,6 +121,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres" Tests.PostgresLive.live)
     ++ (← safely "postgres tls" Tests.PostgresTls.live)
     ++ (← safely "postgres pool" Tests.PostgresPool.live)
+    ++ (← safely "postgres store" Tests.PostgresStore.live)
     ++ (← safely "s3" Tests.S3.live) ++ (← safely "s3 uploads" Tests.S3Upload.live)
     ++ (← safely "reads" Tests.Reads.live)
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)

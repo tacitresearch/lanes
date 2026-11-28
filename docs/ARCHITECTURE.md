@@ -1036,7 +1036,10 @@ transaction only. `Txn.run` is what it means; `TableOf α` puts a Lean type on a
 driver (`Lanes/Services/Postgres/IO/Db.lean`) runs it at `SERIALIZABLE`, one statement per operation
 (`Lanes/Services/Postgres/Sql.lean`, pure), and tries again after a serialization failure, a deadlock,
 a unique violation or a connection lost before `COMMIT`, up to `attempts_max` attempts, as
-`Retry.next` says (`Lanes/Db/Retry.lean`). The model (`Lanes/Db/Model.lean`) is an `Outside`: a
+`Retry.next` says (`Lanes/Db/Retry.lean`). Before each new attempt it waits `Retry.backoff_ms`,
+doubled each time and drawn in its second half: a conflict means another transaction is still
+running or committing, and an attempt made at once meets it again, so that a call made beside a
+few others could spend its attempts in milliseconds and fail. The model (`Lanes/Db/Model.lean`) is an `Outside`: a
 call takes effect at one moment between its request and its reply, as one run of its handler; a
 failed call never did; a call answered unknown may have taken effect, or may later, or never.
 
@@ -1048,6 +1051,7 @@ Where: `Lanes/Db/`, `Lanes/Services/Postgres/Sql.lean`, `Lanes/Services/Postgres
 | --- | --- | --- | --- |
 | An invariant of the database that every transaction of a handler keeps holds in every database the model allows after every run, with lost `COMMIT`s, failures and calls taking effect late | `Db.invariant`, `Lanes/Db/Sound.lean`; gate `Tests/Axioms/Db.lean` | The start satisfies it; PostgreSQL behaves like the model | proved |
 | A call that committed after retries answers what one run of its transaction answers on the state it committed against, and leaves that run's state | `Retry.loop_committed`; gate `Tests/Axioms/Db.lean` | Failed attempts were rolled back; the driver follows `Retry.next` (trusted) | proved |
+| Before each new attempt the driver waits at least half of `backoff_ms` doubled once for each attempt before, and at most `backoffMax_ms`; a call that conflicts with a transaction that is committing commits after it | `Retry.half_le_backoff`, `Retry.backoff_le`; gate `Tests/Axioms/Db.lean`; `Tests/PostgresStore.lean`, against a prepared transaction | The driver sleeps what `Retry.backoff_ms` says (trusted); the other transaction commits within the waits | proved, tested |
 | A transaction answered operation by operation with their meanings is its meaning | `Txn.interp_apply`; gate `Tests/Axioms/Db.lean` | The driver feeds each answer to the next step (trusted) | proved |
 | A derived table reads a value back from its row, and a row that reads back is the row of what it read | `TableOf.ofRow_toRow` of the table `Columns.table` builds, `Columns.toRow_of_ofRow`; gate `Tests/Axioms/Db.lean` | None | proved |
 | A value reads back from the text the driver sends it as | `Postgres.Sql.decode_param`, `Postgres.Sql.decodeRow_param`; gate `Tests/Axioms/Lib.lean` | Values of their columns' types | proved |
