@@ -123,6 +123,9 @@ def exchanges : Async (List (String × Bool)) := do
   let slow ← send e creds ["slow@b.co"]
   let forged ← send e ({ creds with secretAccessKey := ⟨"not it"⟩ } : SigV4.Credentials) ["ann@b.co"]
   let untokened ← send e Tests.S3.creds ["ann@b.co"]
+  let before := (← seen.get).length
+  let unsigned ← send e (⟨pure none⟩ : SigV4.Source) ["ann@b.co"]
+  let after := (← seen.get).length
   server.close
   return [
     ("ses fake: a message signed for ses, with the role's token, is sent to exactly its recipients",
@@ -132,7 +135,9 @@ def exchanges : Async (List (String × Bool)) := do
         && slow.isNone),
     ("ses fake: another secret, and a token missing, are refused as SES refuses them",
       forged == some (.rejected 403 "SignatureDoesNotMatch")
-        && untokened == some (.rejected 403 "SignatureDoesNotMatch")) ]
+        && untokened == some (.rejected 403 "SignatureDoesNotMatch")),
+    ("ses fake: with no credentials nothing is sent, and there is no answer",
+      unsigned.isNone && after == before) ]
 
 /-! ## A recorded run, against the email model -/
 
@@ -184,7 +189,8 @@ def conformance : Async (List (String × Bool)) := do
   let (server, port_) ← Fake.serve (handle Tests.S3.creds seen)
   let done ← IO.mkRef 0
   let rt ← Runtime.startWith mailer { record := true } fun rt out => do
-    Ses.handler port (endpointAt port_) Tests.S3.creds config rt out
+    -- The client would wait ten seconds; a send waits only its call's deadline.
+    Ses.handler port (endpointAt port_) Tests.S3.creds { timeout_ms := 10000 } rt out
     if let .done .. := out then done.modify (· + 1)
   let asks := [["ann@b.co"], ["rejected@b.co"], ["flaky@b.co"], ["slow@b.co"], ["bo@c.co", "cy@d.co"]]
   for (to, id) in asks.zipIdx do
@@ -213,12 +219,15 @@ def outbox : Async (List (String × Bool)) := do
   let render (to : String) : Message := (msg? [to]).getD fallback
   let attempt := perform render (endpointAt port_) Tests.S3.creds config
   let sent ← attempt 7 1000 "ann@b.co"
+  let start ← IO.monoMsNow
   let slow ← attempt 8 200 "slow@b.co"
+  let took := (← IO.monoMsNow) - start
   server.close
   return [
     ("ses outbox: an attempt sends the message of the job's work, once",
       sent == some (.sent "m-0") && (← seen.get) == [["ann@b.co"], ["slow@b.co"]]),
-    ("ses outbox: an attempt with no answer by its deadline is none", slow.isNone) ]
+    ("ses outbox: an attempt with no answer by its deadline is none, at the attempt's deadline",
+      slow.isNone && took < 800) ]
 
 def outboxTests : List (String × Bool) :=
   [ ("ses outbox: sent is done, throttling and a 5xx another attempt, a refusal for good",

@@ -1,6 +1,6 @@
 # D40. The runtime shell and the HTTP server only perform
 
-Status: Accepted
+Status: Partly superseded by D110-volatile-actors.md (the journal a batch appends to and saves) and by D116-free-running.md (the batch and its acts, `Batch.run`)
 
 The rule of the fourth review (`ROADMAP.md`: a pure function that decides, a model of what it
 talks to, IO that only performs) was applied to the two trusted files that still decided in IO.

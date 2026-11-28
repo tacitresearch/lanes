@@ -15,9 +15,11 @@ PGHOST=localhost PGPORT=5433 PGUSER=lanes_scram PGPASSWORD=scram-pw PGDATABASE=l
   lake exe todoLive
 ```
 
-It drops the table `todos`, runs the migrations of `migrations/`, checks that the table they
-made is the one `TodoDb.schema` declares (`Postgres.Sql.catalogDiff`), adds three to-dos, one of
-them twice, completes one and lists the user's. Without `PGHOST` it says so and exits.
+It drops the table `todos` and forgets its migrations (`Postgres.Typed.reset`), then sets the
+database up as an application does at its start (`Postgres.Typed.prepare`): the migrations of
+`migrations/` not yet run, under a lock, and a check that the tables are the ones `TodoDb.schema`
+declares. It adds three to-dos, one of them twice, completes one and lists the user's, each
+request sent once the one before is answered. Without `PGHOST` it says so and exits.
 -/
 
 open Lanes TodoDb Std.Async
@@ -26,35 +28,31 @@ def main : IO UInt32 := do
   if (← IO.getEnv "PGHOST").isNone then
     IO.println "PGHOST is not set: no server to run against"; return 0
   let cfg ← Postgres.Client.fromEnv
-  let .ok s ← (Postgres.connect cfg).block | throw (IO.userError "cannot connect")
-  discard <| (s.exec (.statement { sql := "DROP TABLE IF EXISTS todos" })).block
-  let errors ← (Postgres.Typed.migrate s [← IO.FS.readFile "migrations/0001_todos.sql"]).block
-  let ours := fun (rows : List (List (Option String))) => rows.filter (·.head? == some (some "todos"))
-  let diff ← match ← (s.exec (.statement Postgres.Sql.columnsQuery)).block,
-      ← (s.exec (.statement Postgres.Sql.keysQuery)).block with
-    | .rows cols, .rows keys => pure (Postgres.Sql.catalogDiff schema (ours cols.rows) (ours keys.rows))
-    | _, _ => pure ["the catalog could not be read"]
-  (s.close).block
-  unless (errors ++ diff).isEmpty do IO.println s!"{errors ++ diff}"; return 1
+  let migrations ← Postgres.Typed.readMigrations "migrations"
+  let problems ← (do
+    let dropped ← Postgres.Typed.reset cfg schema (migrations.map Prod.fst)
+    if dropped.isEmpty then Postgres.Typed.prepare cfg schema migrations else pure dropped).block
+  unless problems.isEmpty do IO.println s!"{problems}"; return 1
   let store : Postgres.Typed.Store Request Answer := { pool := ← Postgres.Pool.new cfg, handler := handler true }
-  let outs ← IO.mkRef ([] : List Out)
   let requests := [Request.add 7 "milk", .add 7 "eggs", .add 7 "milk", .add 8 "milk", .complete 7 1, .list 7]
-  let run : Async Unit := do
+  -- What each request was answered, `none` if it was given up.
+  let answered : Array (IO.Promise (Option Answer)) ← requests.toArray.mapM fun _ => IO.Promise.new
+  let run : Async (List (Nat × Answer)) := do
     let rt ← Runtime.startWith (system {}) {} fun rt out => do
-      outs.modify (· ++ [out])
-      Postgres.Typed.handler port store rt out
+      match out with
+      | .answered n a => if let some p := answered[n]? then p.resolve (some a)
+      | .gaveUp n => if let some p := answered[n]? then p.resolve none
+      | .call _ => Postgres.Typed.handler port store rt out
+    -- One at a time, so that the answers are in order.
+    let mut answers := []
     for (r, n) in requests.zip (List.range requests.length) do
       rt.input (.request n r)
-      -- One at a time, so that the answers are in order.
-      for _ in List.range 100 do
-        let done := (← outs.get).countP fun | .answered .. | .gaveUp _ => true | _ => false
-        if done > n then break
-        Std.Async.sleep (.ofNat 20)
+      let some p := answered[n]? | break
+      let got ← Async.race (await p) (do Std.Async.sleep 10000; return none)
+      if let some a := got then answers := answers ++ [(n, a)]
     rt.stop
-  run.block
-  let answers := (← outs.get).filterMap fun
-    | .answered n a => some (n, a)
-    | _ => none
+    return answers
+  let answers ← run.block
   for (n, a) in answers do IO.println s!"{n}: {repr a}"
   let expected : List (Nat × Answer) :=
     [(0, .added 0), (1, .added 1), (2, .existing 0), (3, .added 2), (4, .done),

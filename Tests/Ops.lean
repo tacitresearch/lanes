@@ -263,6 +263,9 @@ def logTest : Async (List (String × Bool)) := do
     (headers := "X-Request-Id: trace-42\r\nAuthorization: Bearer hunter2\r\nCookie: sid=c00k\r\n")
   let bad ← Tests.Web.fetch port "/" (headers := "X-Request-Id: not a good id\r\n")
   let missing ← Tests.Web.fetch port "/"
+  let longest := String.ofList (List.replicate 64 'a')
+  let atMax ← Tests.Web.fetch port "/" (headers := s!"X-Request-Id: {longest}\r\n")
+  let over ← Tests.Web.fetch port "/" (headers := s!"X-Request-Id: {longest}b\r\n")
   server.stop
   let logged ← lines.get
   let first := logged[0]?.getD ""
@@ -274,6 +277,8 @@ def logTest : Async (List (String × Bool)) := do
     ("ops: a malformed or missing one is replaced by a new one, echoed and logged",
       (idOf bad).length == 16 && (idOf missing).length == 16 && idOf bad != idOf missing
         && field (logged[1]?.getD "") "request_id" == some (.str (idOf bad))),
+    ("ops: an id of the longest length allowed is echoed, and one longer replaced",
+      idOf atMax == longest && (idOf over).length == 16),
     ("ops: the log has the path without its query, the status and the size of the body",
       field first "path" == some (.str "/videos/42") && field first "status" == some (.num 200)
         && field first "bytes" == some (.num 2) && field first "method" == some (.str "GET")),

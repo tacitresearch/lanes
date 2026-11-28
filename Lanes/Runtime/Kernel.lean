@@ -15,11 +15,12 @@ queue of messages and an agenda of timers, on one thread with no concurrency. It
 that `Http.Loopback` and the tests run; the runtime runs actors on worker threads through
 `Lanes.Runtime.Sched` instead (`docs/decisions/D116-free-running.md`).
 `Kernel.abs` reads a kernel state as a `SysState`, and `Lanes.Runtime.KernelSound` proves that
-each kernel operation is a run of `SysState.step`. The shell around it only moves data.
+each kernel operation is a run of `SysState.step`. Its driver (`Http.Loopback`) only moves
+data.
 
-Time is data: the shell tells the kernel what the clock says (`advance`) and the kernel says
+Time is data: the driver tells the kernel what the clock says (`advance`) and the kernel says
 which timers are due (`step`) and how long nothing will be (`wait`). The kernel never keeps
-emitted outputs. It hands them to the shell, which is the semantics' `emit` followed at once by
+emitted outputs. It hands them to the driver, which is the semantics' `emit` followed at once by
 `output`.
 -/
 
@@ -181,7 +182,7 @@ def run1 (k : Kernel sys) : Step sys :=
       { kernel := k, events := .start e.dst :: outs.map .output, outputs := outs }
 
 /-- The timer for `msg` at `due` goes off. It counts only if that timer is still pending: one
-that was cancelled or armed again is ignored, and the agenda is left as it is, because the shell
+that was cancelled or armed again is ignored, and the agenda is left as it is, because the driver
 may name a `due` that is another timer's. -/
 def fire (k : Kernel sys) (i : σ.Id) (msg : σ.Msg i) (due : Due) : Step sys :=
   let c := k.cell i
@@ -191,7 +192,7 @@ def fire (k : Kernel sys) (i : σ.Id) (msg : σ.Msg i) (due : Due) : Step sys :=
     { kernel := k, events := .timeout i msg :: outs.map .output, outputs := outs }
   else { kernel := k }
 
-/-- The clock never goes back, whatever the shell reports. -/
+/-- The clock never goes back, whatever the driver reports. -/
 def advance (k : Kernel sys) (now_ms : Nat) : Kernel sys :=
   { k with clock_ms := max k.clock_ms now_ms }
 
@@ -209,7 +210,7 @@ def step (k : Kernel sys) : Step sys :=
   | some (due, ⟨i, msg⟩) => ({ k with timerTurn := false }).fire i msg due
   | none => ({ k with timerTurn := true }).run1
 
-/-- How long the shell may sleep when no input arrives. -/
+/-- How long the driver may let time pass when no input arrives. -/
 inductive Wait where
   | none
   | for_ms (ms : Nat)
@@ -240,7 +241,7 @@ def runBatch (k : Kernel sys) : (fuel : Nat) → Step sys
 def quiet (k : Kernel sys) (timers : Bool) : Bool :=
   k.queue.isEmpty && (!timers || k.agenda.isEmpty)
 
-/-- Everything a shell can ask of a kernel. -/
+/-- Everything a driver can ask of a kernel. -/
 inductive Op (σ : Signature) where
   | input (x : σ.In)
   | advance (now_ms : Nat)

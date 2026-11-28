@@ -219,6 +219,39 @@ def outages : Async (List (String × Bool)) := do
     ("imds provider: with no service, no credentials, a reason, and a bounded wait",
       nothing.isNone && why.isSome && state.backoff_ms ≤ quick.maxBackoff_ms) ]
 
+/-- A metadata service that never answers: the fetch fails at its deadline, not the client's. -/
+def silent : Async (List (String × Bool)) := do
+  let (server, port) ← Fake.serve fun _ => pure none
+  let p ← Credentials.start (instanceAt port) quick { timeout_ms := 4000 }
+  let start ← IO.monoMsNow
+  let failed ← Fake.waitFor 3000 do return (← p.failure).isSome
+  let took := (← IO.monoMsNow) - start
+  p.stop
+  server.close
+  return [
+    ("imds provider: a service that does not answer fails the fetch at its deadline",
+      failed && took < quick.deadline_ms + 1500) ]
+
+/-- Credentials that expire within seconds, from a provider then stopped: it asks for nothing
+more, and hands out none once they are past their expiry less the skew. -/
+def stopped : Async (List (String × Bool)) := do
+  let m ← Metadata.new 3 (rotate := false)
+  let (server, port) ← Fake.serve m.handle
+  let p ← Credentials.start (instanceAt port) quick
+  let got ← Fake.waitFor 2000 do return (← keyOf p).isSome
+  p.stop
+  Async.sleep 1100
+  let asked ← m.issued.get
+  Async.sleep 3000
+  let later ← m.issued.get
+  let expired ← keyOf p
+  let signing ← p.current
+  server.close
+  return [
+    ("imds provider: once stopped, it fetches nothing more", got && later == asked),
+    ("imds provider: credentials past their expiry less the skew are not handed out",
+      got && expired.isNone && signing.isNone) ]
+
 def containerEndpoint : Async (List (String × Bool)) := do
   let handle (r : Request) : IO (Option Response) := do
     if r.target != "/v2/credentials/abc" then return some (Fake.text 404 "")
@@ -305,6 +338,7 @@ def signNow : Async (List (String × Bool)) := do
     ("s3 with no credentials: no link", none_.isNone) ]
 
 def live : Async (List (String × Bool)) := do
-  return (← refreshes) ++ (← outages) ++ (← containerEndpoint) ++ (← s3) ++ (← signNow)
+  return (← refreshes) ++ (← outages) ++ (← silent) ++ (← stopped) ++ (← containerEndpoint) ++ (← s3)
+    ++ (← signNow)
 
 end Checks.Imds

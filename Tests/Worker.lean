@@ -6,6 +6,7 @@ import Lanes
 import Lanes.Services.Postgres
 import Lanes.Services.Aws
 import Tests.PostgresLive
+import Tests.Aws.Fake
 
 /-!
 The jobs table and its worker (`Lanes/Db/Jobs.lean`, `Lanes/Db/Worker.lean`) without a server:
@@ -14,7 +15,8 @@ model (`Lanes/Db/Model.lean`), whose answers may be lost and whose lost `COMMIT`
 effect late, and beside a service that honours idempotency keys (`Idempotent.server`), which
 may answer an attempt, fail it, or not answer. The application's transactions (`submit`, an
 `enqueue`) run on the same database at any moment; the worker crashes, and the process
-restarts.
+restarts. Then an attempt over HTTP (`Jobs.http`) against a local service, and the worker on a
+PostgreSQL when `LANES_POSTGRES` names one.
 -/
 
 namespace Tests.Worker
@@ -304,9 +306,35 @@ def tests : List (String × Bool) :=
         ++ s!"({lost.states} states)",
       lost.ok && lost.witnesses.length == 2) ]
 
-/-! ## On PostgreSQL -/
+/-! ## An attempt over HTTP -/
 
 open Std.Async Lanes.Postgres
+
+/-- `Jobs.http` against a local service: the job's id under the key's prefix, in place of the
+header of that name the call had, and the attempt's deadline rather than the client's. -/
+def overHttp : Async (List (String × Bool)) := do
+  let keys ← IO.mkRef ([] : List (List String))
+  let (server, port) ← Checks.Fake.serve fun r => do
+    keys.modify (· ++ [(r.headers.filter (·.1 == "idempotency-key")).map (·.2)])
+    if r.target == "/slow" then return none
+    return some (Checks.Fake.text 200 "ok")
+  let call (path : String) : Http.Client.Call :=
+    { host := "127.0.0.1", port
+      request := { method := .post, path := [path], headers := [("idempotency-key", "stale")] } }
+  let attempt := Jobs.http { timeout_ms := 5000 } "outbox-"
+  let answered ← attempt 7 1000 (call "send")
+  let start ← IO.monoMsNow
+  let slow ← attempt 8 200 (call "slow")
+  let took := (← IO.monoMsNow) - start
+  server.close
+  let seen ← keys.get
+  return [
+    ("jobs http: an attempt carries its job's id under the prefix, in place of the call's key",
+      answered.any (·.status == 200) && seen == [["outbox-7"], ["outbox-8"]]),
+    ("jobs http: an attempt with no answer is none at its deadline, not the client's",
+      slow.isNone && took < 1000) ]
+
+/-! ## On PostgreSQL -/
 
 def liveQueue : Queue String := { name := "lanes_outbox", payload }
 
@@ -315,19 +343,74 @@ def liveConfig : Worker.Config Bool :=
     attempt_ms := 1000, claim_ms := 1000
     classify := fun ok => if ok then .ok else .retry "refused" }
 
+/-- A system that asks the store and reports each result with the id it came back under. -/
+inductive AskIn where
+  | ask (c : Db.Call Nat)
+  | answer (r : Db.Reply Nat)
+  deriving DecidableEq, Repr, Hashable
+
+inductive AskOut where
+  | call (c : Db.Call Nat)
+  | done (r : Db.Reply Nat)
+  deriving DecidableEq, Repr, Hashable
+
+abbrev askSig : Signature where
+  Id := Unit
+  Msg _ := AskIn
+  In := AskIn
+  Out := AskOut
+
+abbrev asker : System askSig where
+  State _ := Unit
+  actor _ :=
+    { init := ()
+      step := fun s msg =>
+        match msg with
+        | .ask c => (s, [.emit (.call c)])
+        | .answer r => (s, [.emit (.done r)]) }
+  accept x := ⟨(), x⟩
+
+instance : askSig.Inspect := {}
+instance : asker.Inspect := {}
+
+def askPort : Db.Port askSig Nat Nat where
+  call | .call c => some c | .done _ => none
+  reply r := .answer r
+  replied | .answer r => some r | .ask _ => none
+
+/-- Calls through `Typed.handler`, each answered `10 n` for request `n`: every result comes back
+under its own call's id. -/
+def underIds (pool : Pool) : Async (List (String × Bool)) := do
+  let store : Typed.Store Nat Nat := { pool, handler := fun n => .pure (10 * n) }
+  let done ← IO.mkRef ([] : List (Db.Reply Nat))
+  let rt ← Runtime.startWith asker {} fun rt out => do
+    Typed.handler askPort store rt out
+    if let .done r := out then done.modify (· ++ [r])
+  for n in [0:3] do rt.input (.ask ⟨n, n + 1⟩)
+  let _ ← Checks.Fake.waitFor 5000 do return (← done.get).length ≥ 3
+  rt.stop
+  let replies ← done.get
+  return [("jobs worker on postgres: the store's adapter hands each result back under its call's id",
+    replies.length == 3 && replies.all fun r => r.result == .committed (10 * (r.id + 1)))]
+
 /-- The worker on a real PostgreSQL, when `LANES_POSTGRES` names one: three effects written by
 the application, one of them twice under one key, and a service that refuses the first attempt
 at one of them. -/
-def live : IO (List (String × Bool)) := do
+def onPostgres : IO (List (String × Bool)) := do
   let some (host, port) ← Tests.PostgresLive.server
     | return [("jobs worker on postgres: skipped, LANES_POSTGRES is not set", true)]
   let cfg := Tests.PostgresLive.config host port "lanes_trust" none
   let .ok s ← (connect cfg).block | return [("jobs worker on postgres: connects", false)]
   discard <| (s.exec (.statement { sql := "DROP TABLE IF EXISTS lanes_outbox" })).block
+  discard <| (s.exec (.statement { sql := "CREATE TABLE lanes_outbox (id bigint PRIMARY KEY)" })).block
+  let differs ← (Typed.prepare cfg [liveQueue.table] []).block
+  discard <| (s.exec (.statement { sql := "DROP TABLE lanes_outbox" })).block
   let errors ← (Typed.create s [liveQueue.table]).block
   (s.close).block
   unless errors.isEmpty do return [(s!"jobs worker on postgres: the table is created: {errors}", false)]
+  let agrees ← (Typed.prepare cfg [liveQueue.table] []).block
   let pool ← Pool.new cfg
+  let ids ← (underIds pool).block
   let store : Typed.Store (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) :=
     { pool, handler := beside (fun key => liveQueue.enqueue key key 0) (liveQueue.handler liveConfig.jobs) }
   let reader : Typed.Store Unit (List (Job String)) :=
@@ -336,7 +419,9 @@ def live : IO (List (String × Bool)) := do
   for key in ["a", "b", "flaky", "a"] do
     enqueued := enqueued ++ [← (store.call (.inl key)).block]
   let performed ← IO.mkRef ([] : List (Int64 × String))
-  let perform (id : Int64) (_ : Nat) (work : String) : Async (Option Bool) := do
+  let deadlines ← IO.mkRef ([] : List Nat)
+  let perform (id : Int64) (deadline_ms : Nat) (work : String) : Async (Option Bool) := do
+    deadlines.modify (· ++ [deadline_ms])
     let seen ← performed.modifyGet fun l => ((l.countP (·.2 == work)), l ++ [(id, work)])
     return some (work != "flaky" || seen ≥ 1)
   let worker ← (Typed.Worker.start liveConfig store perform (poll_ms := 50)).block
@@ -348,14 +433,22 @@ def live : IO (List (String × Bool)) := do
     IO.sleep 50
   (worker.stop).block
   let seen ← performed.get
+  let given ← deadlines.get
   let idOf (key : String) : Option Int64 := (jobs.find? (·.key == key)).map (·.id)
   return [
+    ("jobs worker on postgres: prepare refuses a table that differs from the one declared",
+      !differs.isEmpty && agrees.isEmpty),
     ("jobs worker on postgres: a key enqueued twice is one job",
       enqueued.getLast? == some (.committed (.inl (.already 0))) && jobs.length == 3),
     ("jobs worker on postgres: every job is done", jobs.all (·.status == .done)),
     ("jobs worker on postgres: each attempt is under its job's id, with its work",
       seen.all fun (id, work) => idOf work == some id),
     ("jobs worker on postgres: a refused attempt is made again, under the same key",
-      seen.countP (·.2 == "flaky") == 2 && seen.length == 4) ]
+      seen.countP (·.2 == "flaky") == 2 && seen.length == 4),
+    ("jobs worker on postgres: each attempt is given the attempt's deadline",
+      !given.isEmpty && given.all (· == liveConfig.attempt_ms)) ] ++ ids
+
+def live : IO (List (String × Bool)) := do
+  return (← overHttp.block) ++ (← onPostgres)
 
 end Tests.Worker
