@@ -140,6 +140,7 @@ public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Ops
 public import Lanes.Web.IO.Server
 public import Lanes.Web.IO.SignIn
+public import Lanes.Web.IO.SigV4
 public import Lanes.Web.IO.Store
 
 /-!

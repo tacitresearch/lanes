@@ -119,8 +119,11 @@ def live : IO (List (String × Bool)) := do
       discard <| load (do let _ ← need (α := Nat) unset; secret unset) "test"
       pure ""
     catch e => pure (toString e)
+  let read ← vars ["PATH", unset]
   return [
     ("environment: load reads the process's environment", loaded == path),
+    ("environment: vars reads the variables named that are set, as they are",
+      read == (path.map ("PATH", ·)).toList),
     ("environment: load fails naming every problem, one a line",
       failed == s!"test: the environment is not valid:\n  {unset} is not set\n  {unset} is not set") ]
 

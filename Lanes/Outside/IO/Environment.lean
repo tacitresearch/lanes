@@ -22,6 +22,11 @@ variable {α : Type}
 def load? (r : Reader α) : IO (Except (List Problem) α) := do
   return (← r.runM fun name => return present (← IO.getEnv name)).toExcept
 
+/-- The variables of `names` the process's environment sets, read once, for a pure reader of
+`Vars` such as `SigV4.credentialsOf?`. -/
+def vars (names : List String) : IO Vars :=
+  names.filterMapM fun name => return (← IO.getEnv name).map (name, ·)
+
 /-- The configuration `r` reads from the process's environment; an error, one problem a line,
 names every variable that is unset or not valid, and shows no secret. -/
 def load (r : Reader α) (program : String := "lanes") : IO α := do

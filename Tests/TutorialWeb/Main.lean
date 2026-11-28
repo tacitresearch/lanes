@@ -60,7 +60,7 @@ def main (args : List String) : IO UInt32 := do
   let port := (args[0]? >>= String.toNat?).getD 8080
   let d ← Environment.load (setup port) "shelf"
   let key ← loadKey ((args[1]?.map System.FilePath.mk).getD "shelf.secrets")
-  let some creds ← S3.credentialsFromEnv
+  let some creds ← SigV4.credentialsFromEnv
     | throw (IO.userError "shelf: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are not set")
   let settings : Settings :=
     { keys := .of (.of key), origin := d.origin, bucket := d.bucket, creds, providers := ["oidc"] }

@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Aws.Refresh
-public import Lanes.Services.S3.Basic
 
 /-!
 # A role's credentials, from where AWS gives them to a machine
@@ -171,16 +170,16 @@ def endpoint? (url : String) : Option Client.Call := do
   if call.scheme == .http && !plainAllowed call.host then none
   return call
 
-/-- A container's source, from the values of its environment `get` gives; the token file's
-contents, if `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` named one, as `tokenFile`. `none` when
-neither URI is set, or the one set is not taken. -/
-def containerSource? (get : String → Option String) (tokenFile : Option String := none) :
+/-- A container's source, from the environment's variables; the token file's contents, if
+`AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` named one, as `tokenFile`. `none` when neither URI is
+set, or the one set is not taken. -/
+def containerSource? (vars : Environment.Vars) (tokenFile : Option String := none) :
     Option Source :=
-  let url := match (get "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI").filter (!·.isEmpty) with
+  let url := match vars.get "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI" with
     | some relative => some ("http://" ++ ecsHost ++ relative)
-    | none => (get "AWS_CONTAINER_CREDENTIALS_FULL_URI").filter (!·.isEmpty)
+    | none => vars.get "AWS_CONTAINER_CREDENTIALS_FULL_URI"
   let token := (tokenFile.map (·.trimAscii.toString)).orElse fun _ =>
-    get "AWS_CONTAINER_AUTHORIZATION_TOKEN"
+    vars.get "AWS_CONTAINER_AUTHORIZATION_TOKEN"
   (url.bind endpoint?).map fun call => .container call ((token.filter (!·.isEmpty)).map (⟨·⟩))
 
 /-! ## Where a process's credentials come from -/
@@ -195,41 +194,41 @@ inductive Origin where
   | none
 
 /-- Whether `AWS_EC2_METADATA_DISABLED` turns the metadata service off, as the SDKs read it. -/
-def metadataDisabled (get : String → Option String) : Bool :=
-  (get "AWS_EC2_METADATA_DISABLED").any (·.toLower == "true")
+def metadataDisabled (vars : Environment.Vars) : Bool :=
+  (vars.get "AWS_EC2_METADATA_DISABLED").any (·.toLower == "true")
 
-/-- The first source, in the order AWS's SDKs look, that the environment `get` gives: keys
-(`S3.credentialsOf?`), then a container's endpoint (`containerSource?`, with the token file's
+/-- The first source, in the order AWS's SDKs look, that the environment's variables give: keys
+(`SigV4.credentialsOf?`), then a container's endpoint (`containerSource?`, with the token file's
 contents), then the instance's metadata service. -/
-def chain (get : String → Option String) (tokenFile : Option String := none) : Origin :=
-  match S3.credentialsOf? get with
+def chain (vars : Environment.Vars) (tokenFile : Option String := none) : Origin :=
+  match SigV4.credentialsOf? vars with
   | some creds => .keys creds
   | none =>
-    match containerSource? get tokenFile with
+    match containerSource? vars tokenFile with
     | some source => .role source
-    | none => if metadataDisabled get then .none else .role .instance
+    | none => if metadataDisabled vars then .none else .role .instance
 
-theorem chain_keys {get : String → Option String} {tokenFile : Option String}
-    {creds : SigV4.Credentials} (h : S3.credentialsOf? get = some creds) :
-    chain get tokenFile = .keys creds := by
+theorem chain_keys {vars : Environment.Vars} {tokenFile : Option String}
+    {creds : SigV4.Credentials} (h : SigV4.credentialsOf? vars = some creds) :
+    chain vars tokenFile = .keys creds := by
   simp [chain, h]
 
-theorem chain_container {get : String → Option String} {tokenFile : Option String}
-    {source : Source} (hk : S3.credentialsOf? get = none)
-    (hc : containerSource? get tokenFile = some source) : chain get tokenFile = .role source := by
+theorem chain_container {vars : Environment.Vars} {tokenFile : Option String}
+    {source : Source} (hk : SigV4.credentialsOf? vars = none)
+    (hc : containerSource? vars tokenFile = some source) : chain vars tokenFile = .role source := by
   simp [chain, hk, hc]
 
-theorem containerSource?_container {get : String → Option String} {tokenFile : Option String}
-    {s : Source} (h : containerSource? get tokenFile = some s) :
+theorem containerSource?_container {vars : Environment.Vars} {tokenFile : Option String}
+    {s : Source} (h : containerSource? vars tokenFile = some s) :
     ∃ call auth, s = .container call auth := by
   simp only [containerSource?, Option.map_eq_some_iff] at h
   obtain ⟨_, _, rfl⟩ := h
   exact ⟨_, _, rfl⟩
 
 /-- The metadata service is asked only when nothing comes before it and it is not turned off. -/
-theorem chain_instance {get : String → Option String} {tokenFile : Option String}
-    (h : chain get tokenFile = .role .instance) :
-    S3.credentialsOf? get = none ∧ metadataDisabled get = false := by
+theorem chain_instance {vars : Environment.Vars} {tokenFile : Option String}
+    (h : chain vars tokenFile = .role .instance) :
+    SigV4.credentialsOf? vars = none ∧ metadataDisabled vars = false := by
   unfold chain at h
   split at h
   · cases h
@@ -241,6 +240,6 @@ theorem chain_instance {get : String → Option String} {tokenFile : Option Stri
       cases h
     · constructor
       · exact hk
-      · cases hm : metadataDisabled get <;> simp_all
+      · cases hm : metadataDisabled vars <;> simp_all
 
 end Aws.Imds

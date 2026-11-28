@@ -5,12 +5,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Aws.Imds
-public import Lanes.Services.S3.IO.Client
+public import Lanes.Web.IO.SigV4
 
 /-!
 The credentials' IO: a task that reads the wall clock, ticks `Refresh.step` with it, makes the
-fetch it says through the HTTP client, the calls `Imds.Flow` names in turn, and tells it the
-answer with a jitter drawn here; then sleeps until the machine's wake, or a second, whichever
+fetch it says through the HTTP client, the calls `Imds.Flow` names in turn within the fetch's
+deadline on the monotonic clock, and tells it the answer with a jitter drawn here; then sleeps until the machine's wake, or a second, whichever
 is sooner. What to fetch and when, what an answer means and what may be handed out are pure
 (`Aws/Refresh.lean`, `Aws/Imds.lean`). The state is a pure value in a reference, so a reader
 (`Provider.source`, read at each call by `S3.exchange`, and by `S3.presignNow` and
@@ -27,18 +27,22 @@ namespace Aws.Credentials
 
 open Lanes Lanes.Http Std Std.Async
 
-def nowMs : IO Nat := return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat
+/-- The wall clock, against which credentials expire. -/
+def nowMs : IO Nat := Log.wallMs
 
-/-- One fetch, the calls of the flow made in turn, all within `deadline_ms`. -/
+/-- One fetch, the calls of the flow made in turn, all within `deadline_ms`, each within the
+client's timeout too. The deadline is measured on the monotonic clock: a step of the wall clock
+would give the fetch more time, or none (`Lanes/Outside/Clock.lean`). -/
 def fetch (source : Imds.Source) (deadline_ms : Nat) (client : Client.Config) :
     Async (Except String (Refresh.Held SigV4.Credentials)) := do
-  let start ← nowMs
+  let start ← IO.monoMsNow
   let mut flow := Imds.Flow.start
   for _ in [0:3] do
     let some call := flow.call source | break
-    let left := deadline_ms - ((← nowMs) - start)
+    let left := deadline_ms - ((← IO.monoMsNow) - start)
     if left == 0 then return .error "no answer by the deadline"
-    let answer ← try Client.exchange call { client with timeout_ms := left } catch _ => pure none
+    let answer ← try Client.exchange call { client with timeout_ms := min client.timeout_ms left }
+      catch _ => pure none
     flow := flow.next source answer
   return flow.result.getD (.error "the fetch did not end")
 
@@ -92,20 +96,21 @@ def start (source : Imds.Source) (config : Refresh.Config := {}) (client : Clien
       Async.sleep (.ofNat (max 1 (min 1000 (wake - now))))
   return p
 
-/-- The variables `Imds.chain` reads. -/
+/-- The variables `Imds.chain` reads, and the one that names the token file. -/
 def chainVariables : List String :=
   ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-   "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_EC2_METADATA_DISABLED"]
+   "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_EC2_METADATA_DISABLED",
+   "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"]
 
 /-- Where this process's credentials come from (`Imds.chain`), from its environment and the
 token file `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` names, read once. -/
 def origin : IO Imds.Origin := do
-  let env ← chainVariables.mapM fun name => return (name, ← IO.getEnv name)
-  let tokenFile ← match ← IO.getEnv "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE" with
+  let vars ← Environment.vars chainVariables
+  let tokenFile ← match vars.get "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE" with
     | some path => try some <$> IO.FS.readFile path catch _ => pure none
     | none => pure none
-  return Imds.chain (fun name => (env.lookup name).join) tokenFile
+  return Imds.chain vars tokenFile
 
 /-- What a process signs with, found as `origin` says. -/
 inductive Found where
