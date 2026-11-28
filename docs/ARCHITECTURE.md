@@ -1399,7 +1399,7 @@ Where: `Lanes/Testing/`.
 ### Claims
 
 - A fake S3 on a local port that checks every signature as S3 would, presigned links' included, takes a browser's form only under its signed policy and refuses one over its size as S3 does (`EntityTooLarge`), takes multipart uploads with S3's part sizes, order and ETags, and keeps the objects.
-- A scripted browser that keeps cookies by name and path and sends forms from its origin.
+- A scripted browser (`Lanes/Testing/Browser.lean`) that keeps cookies by name, domain and path until they expire, a `Secure` one only over a secure channel, sends forms from its origin, and follows redirects within its site when asked; tested against a local server (`Tests/Testing.lean`).
 
 ### Limits
 
