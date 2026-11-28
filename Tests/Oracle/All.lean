@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Tests.Oracle.Base64
 import Tests.Oracle.Cbor
 import Tests.Oracle.Compress
+import Tests.Oracle.Cookie
 import Tests.Oracle.Csv
 import Tests.Oracle.Html
 import Tests.Oracle.Ip
@@ -34,9 +35,9 @@ def packages : List Package :=
     RateLimit.package, Url.package, Xml.package, Metrics.package, SigV4.package, Jose.package,
     Libpq.package,
     Checks.Mail.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
-    WebSocket.package, Multipart.package, Compress.package, Message.package]
+    WebSocket.package, Multipart.package, Compress.package, Message.package, Cookie.package]
 
-def unitTests : List (String × Bool) := Base64.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ RateLimit.tests ++ Time.tests ++ Url.tests
+def unitTests : List (String × Bool) := Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ RateLimit.tests ++ Time.tests ++ Url.tests
 
 def replayAll : IO (List (String × Bool)) :=
   return (← packages.mapM Package.replay).flatten
