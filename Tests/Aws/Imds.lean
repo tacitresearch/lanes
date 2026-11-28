@@ -145,17 +145,17 @@ def credentialsJson (n : Nat) (expires_s : Nat) : String :=
     \"AccessKeyId\":\"{k.accessKeyId}\",\"SecretAccessKey\":\"{k.secretAccessKey.reveal}\",\
     \"Token\":\"{(k.sessionToken.map (·.reveal)).getD ""}\",\"Expiration\":\"{Fake.rfc3339 expires_s}\"}"
 
-def Metadata.handle (m : Metadata) (r : Tests.S3.Raw) : IO (Option ByteArray) := do
+def Metadata.handle (m : Metadata) (r : Request) : IO (Option Response) := do
   let token := "AQAE-session"
-  if r.verb == "PUT" && r.target == "/latest/api/token" then
+  if r.method == .put && r.target == "/latest/api/token" then
     return some (if (r.headers.lookup "x-aws-ec2-metadata-token-ttl-seconds").isSome
       then Fake.text 200 token else Fake.text 400 "")
   unless r.headers.lookup "x-aws-ec2-metadata-token" == some token do
     m.untokened.modify (· + 1)
     return some (Fake.text 401 "")
-  match r.verb, r.target with
-  | "GET", "/latest/meta-data/iam/security-credentials/" => return some (Fake.text 200 "lanes-app")
-  | "GET", "/latest/meta-data/iam/security-credentials/lanes-app" =>
+  match r.method, r.target with
+  | .get, "/latest/meta-data/iam/security-credentials/" => return some (Fake.text 200 "lanes-app")
+  | .get, "/latest/meta-data/iam/security-credentials/lanes-app" =>
     if (← m.failures.modifyGet fun n => (n, n - 1)) > 0 then return some (Fake.text 500 "")
     let n ← m.issued.modifyGet fun n => (if m.rotate then n else 0, n + 1)
     let now_s := (← Credentials.nowMs) / 1000
@@ -220,7 +220,7 @@ def outages : Async (List (String × Bool)) := do
       nothing.isNone && why.isSome && state.backoff_ms ≤ quick.maxBackoff_ms) ]
 
 def containerEndpoint : Async (List (String × Bool)) := do
-  let handle (r : Tests.S3.Raw) : IO (Option ByteArray) := do
+  let handle (r : Request) : IO (Option Response) := do
     if r.target != "/v2/credentials/abc" then return some (Fake.text 404 "")
     unless r.headers.lookup "authorization" == some "Bearer-ish tok" do return some (Fake.text 401 "")
     let now_s := (← Credentials.nowMs) / 1000

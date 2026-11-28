@@ -83,12 +83,12 @@ def endpointAt (port : UInt16) : Endpoint :=
 
 /-- SES as a fake: signatures checked for `ses`, the document read, and an answer chosen by
 the first recipient: `rejected@` is `MessageRejected`, `flaky@` a `500`, `slow@` none. -/
-def handle (creds : SigV4.Credentials) (seen : IO.Ref (List (List String))) (r : Tests.S3.Raw) :
-    IO (Option ByteArray) := do
+def handle (creds : SigV4.Credentials) (seen : IO.Ref (List (List String))) (r : Request) :
+    IO (Option Response) := do
   let some (path, _) := Tests.S3.verified creds r scope
     | return some (Fake.json 403 "{\"message\":\"The request signature we calculated does not match\"}"
         [("x-amzn-ErrorType", "SignatureDoesNotMatch:http://internal.amazon.com/")])
-  unless r.verb == "POST" && path == ["v2", "email", "outbound-emails"] do
+  unless r.method == .post && path == ["v2", "email", "outbound-emails"] do
     return some (Fake.json 404 "{}")
   let some to := (String.fromUTF8? r.body).bind fun s => ((Json.parse s).toOption.bind
       (toAddresses · |>.toOption))
