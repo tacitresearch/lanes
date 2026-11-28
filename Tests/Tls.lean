@@ -52,29 +52,36 @@ def freePort : IO UInt16 := do
   server.close
   return port
 
-def listening (port : UInt16) : Async Bool := do
-  for _ in [0:100] do
+/-- Whether something listens on `port` within five seconds. -/
+def listening (port : UInt16) : Async Bool :=
+  Tests.Live.waitFor 5000 (every_ms := 50) do
     let socket ← TCP.Socket.Client.mk
     let up ← try socket.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩); pure true catch _ => pure false
     socket.close
-    if up then return true
-    Async.sleep 50
-  return false
+    return up
 
 /-- `openssl s_server` serving the files of `dir`, with the certificate `cert`; to a client that
-names `localhost` in SNI, with `sni` instead when it is given. -/
+names `localhost` in SNI, with `sni` instead when it is given. It listens on a port the system
+chose, which it prints (`ACCEPT 127.0.0.1:<port>`, after a line or two of its own): no other
+process can take the port between its choice and the server's start. -/
 def server (dir : System.FilePath) (cert : String) (sni : Option String := none) :
-    Async (IO.Process.Child ⟨.null, .null, .null⟩ × UInt16) := do
-  let port ← freePort
+    Async (IO.Process.Child ⟨.null, .piped, .null⟩ × UInt16) := do
   let named := match sni with
     | some other => #["-servername", "localhost", "-cert2", s!"{other}.pem", "-key2", s!"{other}.key"]
     | none => #[]
-  let args := #["s_server", "-accept", toString port, "-cert", s!"{cert}.pem", "-key",
-    s!"{cert}.key", "-WWW", "-quiet"] ++ named
+  let args := #["s_server", "-accept", "127.0.0.1:0", "-cert", s!"{cert}.pem", "-key",
+    s!"{cert}.key", "-WWW"] ++ named
   let child ← IO.Process.spawn
-    { cmd := "openssl", args, cwd := dir, stdin := .null, stdout := .null, stderr := .null }
-  unless ← listening port do throw (.userError "openssl s_server did not start")
-  return (child, port)
+    { cmd := "openssl", args, cwd := dir, stdin := .null, stdout := .piped, stderr := .null }
+  let mut accepted := none
+  for _ in [0:5] do
+    let line ← Tests.Live.lineWithin child.stdout 10000
+    accepted := (line.dropPrefix? "ACCEPT 127.0.0.1:").bind (·.toString.toNat?)
+    if accepted.isSome then break
+  let some port := accepted | child.kill; throw (.userError "openssl s_server did not start")
+  -- What it prints after is read and dropped, so that it never waits on a full pipe.
+  discard <| IO.asTask (prio := .dedicated) child.stdout.readToEnd
+  return (child, port.toUInt16)
 
 /-- Where each complete TLS record from `start` on ends: a record is a header of five bytes, the
 last two its length, and that many bytes. -/
@@ -147,7 +154,7 @@ def offline : Async (List (String × Bool)) := do
   leaf dir "elsewhere" "ca" "DNS:elsewhere.example"
   leaf dir "forged" "rogue" "DNS:localhost,IP:127.0.0.1"
   let trust := Tls.Trust.file (dir / "ca.pem")
-  let children ← IO.mkRef ([] : List (IO.Process.Child ⟨.null, .null, .null⟩))
+  let children ← IO.mkRef ([] : List (IO.Process.Child ⟨.null, .piped, .null⟩))
   let start (cert : String) (sni : Option String := none) : Async UInt16 := do
     let (child, port) ← server dir cert sni
     children.modify (child :: ·)
