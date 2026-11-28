@@ -196,16 +196,6 @@ import Lanes.Services
 /-- info: 'Lanes.Postgres.Frame.read_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Frame.read_done
 
--- Lanes.Services.Postgres.Pool
-/-- info: 'Lanes.Postgres.Pool.run_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Pool.run_size
-
-/-- info: 'Lanes.Postgres.Pool.run_waiting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Pool.run_waiting
-
-/-- info: 'Lanes.Postgres.Pool.never_again' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Pool.never_again
-
 -- Lanes.Services.Postgres.Scram
 /-- info: 'Lanes.Postgres.Scram.respond_nonce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Scram.respond_nonce

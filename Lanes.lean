@@ -62,6 +62,7 @@ public import Lanes.Lib.Net.Ip
 public import Lanes.Lib.Net.IO.Tls
 public import Lanes.Lib.Net.Percent
 public import Lanes.Lib.Net.Url
+public import Lanes.Lib.Pool
 public import Lanes.Lib.RateLimit
 public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Time.Format
