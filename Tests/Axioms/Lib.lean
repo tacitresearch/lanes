@@ -4,6 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
 import Lanes.Lib.Encoding.CsvSound
+import Lanes.Lib.Encoding.Base32
+import Lanes.Lib.Encoding.Utf16
+import Lanes.Lib.Encoding.Varint
+import Lanes.Lib.Encoding.QuotedPrintableSound
 import Lanes.Lib.PathSound
 import Lanes.Lib.Encoding.Cbor
 import Lanes.Lib.Encoding.Cbor.Sound
@@ -20,6 +24,28 @@ import Lanes.Lib.Mail.Sound
 
 /-- info: 'Lanes.Zlib.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Zlib.size_le
+
+-- Lanes.Lib.Encoding.Pem
+/-- info: 'Lanes.Pem.decode_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pem.decode_write
+
+-- Lanes.Lib.Encoding.QuotedPrintableSound
+/-- info: 'Lanes.QuotedPrintable.decode_quotedPrintable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.QuotedPrintable.decode_quotedPrintable
+
+-- Lanes.Lib.Encoding.Utf16
+/-- info: 'Lanes.Utf16.decode_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Utf16.decode_eq_some_iff
+
+/-- info: 'Lanes.Utf16.length_eq_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Utf16.length_eq_size
+
+-- Lanes.Lib.Encoding.Varint
+/-- info: 'Lanes.Varint.readU_encodeU' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Varint.readU_encodeU
+
+/-- info: 'Lanes.Varint.readS_encodeS' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Varint.readS_encodeS
 
 -- Lanes.Lib.Mail.Message
 /-- info: 'Lanes.Mail.Message.wellformed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -77,6 +103,22 @@ import Lanes.Lib.Mail.Sound
 /-- info: 'Lanes.PublicKey.ofSpki?_spki' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.PublicKey.ofSpki?_spki
 
+-- Lanes.Lib.Encoding.Base32
+/-- info: 'Lanes.Base32.decode_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base32.decode_eq_some_iff
+
+/-- info: 'Lanes.Base32.decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base32.decode_encode
+
+/-- info: 'Lanes.Base32.length_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base32.length_encode
+
+/-- info: 'Lanes.Base32.encodeList_eq_encodeListTR' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base32.encodeList_eq_encodeListTR
+
+/-- info: 'Lanes.Base32.decodeList_eq_decodeListTR' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base32.decodeList_eq_decodeListTR
+
 -- Lanes.Lib.Encoding.Base64
 /-- info: 'Lanes.Base64.decode_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Base64.decode_eq_some_iff
@@ -89,6 +131,12 @@ import Lanes.Lib.Mail.Sound
 
 /-- info: 'Lanes.Base64.length_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Base64.length_encode
+
+/-- info: 'Lanes.Base64.encodeList_eq_encodeListTR' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base64.encodeList_eq_encodeListTR
+
+/-- info: 'Lanes.Base64.decodeList_eq_decodeListTR' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base64.decodeList_eq_decodeListTR
 
 /-- info: 'Lanes.Base64.decode_eq_none_of_not_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Base64.decode_eq_none_of_not_allowed
