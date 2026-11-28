@@ -1440,6 +1440,7 @@ Also:
 - `instance_by_cases` for instances defined by cases on an identity (`Inspect` of a system whose actors differ).
 - `lanes stats`: the totals no committed file holds, since each would change with every item (trusted lines, decisions).
 - `scripts/lean-goals` for a file's errors and goals from a language server kept open.
+- Issue upkeep: `.github/workflows/close-parents.yml` closes a parent issue when its last sub-issue closes, up the chain; `.github/workflows/pr-issue.yml` checks that a pull request's first line names an issue it fixes or a tracker it is part of (`scripts/pr_issue.py`, tested by `scripts/test_pr_issue.py`).
 
 ## Applications
 
