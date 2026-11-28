@@ -14,8 +14,11 @@ A bag (a multiset) is a list up to the order of its elements: a quotient of list
 in no particular order, such as a service's pending inputs and undelivered outputs.
 
 The operations and the names of the lemmas follow `Multiset` of the Lean community's
-mathematics library, so a proof reads the same: `a ::ₘ s`, `s + t`, `s.erase a`, `s.count a`, `s.map f`, membership, and `s ≤ t`, which
-holds when `t` is `s` and something more (`le_iff_count` reads it by counts).
+mathematics library, so a proof reads the same: `s + t`, `s.erase a`, `s.count a`, `s.map f`,
+membership, and `s ≤ t`, which holds when `t` is `s` and something more (`le_iff_count` reads it
+by counts). Adding an element is `a ::ᵦ s`, not Mathlib's `a ::ₘ s`: a bag and a multiset are the
+same quotient of lists, so in a file that imports Mathlib and opens `Lanes`, Lean could not tell
+the two notations apart.
 
 ## Main definitions
 
@@ -79,7 +82,7 @@ def cons (a : α) (s : Bag α) : Bag α :=
 
 end Bag
 
-@[inherit_doc] scoped infixr:67 " ::ₘ " => Bag.cons
+@[inherit_doc] scoped infixr:67 " ::ᵦ " => Bag.cons
 
 namespace Bag
 
@@ -118,7 +121,7 @@ section Basic
 
 variable {a b : α} {s t u : Bag α} {l l₁ l₂ : List α}
 
-@[simp] theorem cons_coe (a : α) (l : List α) : a ::ₘ (l : Bag α) = (a :: l : List α) := rfl
+@[simp] theorem cons_coe (a : α) (l : List α) : a ::ᵦ (l : Bag α) = (a :: l : List α) := rfl
 
 @[simp] theorem coe_add (l₁ l₂ : List α) : (l₁ : Bag α) + l₂ = (l₁ ++ l₂ : List α) := rfl
 
@@ -151,30 +154,30 @@ instance : Std.LawfulIdentity (α := Bag α) (· + ·) 0 where
   left_id := zero_add
   right_id := add_zero
 
-theorem cons_eq_singleton_add (a : α) (s : Bag α) : a ::ₘ s = {a} + s := by
+theorem cons_eq_singleton_add (a : α) (s : Bag α) : a ::ᵦ s = {a} + s := by
   induction s using Bag.ind; rfl
 
-theorem singleton_add (a : α) (s : Bag α) : {a} + s = a ::ₘ s :=
+theorem singleton_add (a : α) (s : Bag α) : {a} + s = a ::ᵦ s :=
   (cons_eq_singleton_add a s).symm
 
-@[simp] theorem coe_singleton_add (a : α) (s : Bag α) : (([a] : List α) : Bag α) + s = a ::ₘ s :=
+@[simp] theorem coe_singleton_add (a : α) (s : Bag α) : (([a] : List α) : Bag α) + s = a ::ᵦ s :=
   singleton_add a s
 
-@[simp] theorem cons_add (a : α) (s t : Bag α) : a ::ₘ s + t = a ::ₘ (s + t) := by
+@[simp] theorem cons_add (a : α) (s t : Bag α) : a ::ᵦ s + t = a ::ᵦ (s + t) := by
   rw [cons_eq_singleton_add, cons_eq_singleton_add, add_assoc]
 
-@[simp] theorem add_cons (a : α) (s t : Bag α) : s + a ::ₘ t = a ::ₘ (s + t) := by
+@[simp] theorem add_cons (a : α) (s t : Bag α) : s + a ::ᵦ t = a ::ᵦ (s + t) := by
   rw [cons_eq_singleton_add, cons_eq_singleton_add, add_left_comm]
 
-theorem cons_swap (a b : α) (s : Bag α) : a ::ₘ b ::ₘ s = b ::ₘ a ::ₘ s := by
+theorem cons_swap (a b : α) (s : Bag α) : a ::ᵦ b ::ᵦ s = b ::ᵦ a ::ᵦ s := by
   induction s using Bag.ind; exact coe_eq_coe.mpr (.swap b a _)
 
-@[simp] theorem mem_cons : a ∈ b ::ₘ s ↔ a = b ∨ a ∈ s := by
+@[simp] theorem mem_cons : a ∈ b ::ᵦ s ↔ a = b ∨ a ∈ s := by
   induction s using Bag.ind; simp
 
-theorem mem_cons_self (a : α) (s : Bag α) : a ∈ a ::ₘ s := mem_cons.mpr (.inl rfl)
+theorem mem_cons_self (a : α) (s : Bag α) : a ∈ a ::ᵦ s := mem_cons.mpr (.inl rfl)
 
-theorem mem_cons_of_mem (h : a ∈ s) : a ∈ b ::ₘ s := mem_cons.mpr (.inr h)
+theorem mem_cons_of_mem (h : a ∈ s) : a ∈ b ::ᵦ s := mem_cons.mpr (.inr h)
 
 @[simp] theorem mem_add : a ∈ s + t ↔ a ∈ s ∨ a ∈ t := by
   induction s using Bag.ind; induction t using Bag.ind; simp
@@ -187,7 +190,7 @@ theorem mem_cons_of_mem (h : a ∈ s) : a ∈ b ::ₘ s := mem_cons.mpr (.inr h)
 
 @[simp] theorem map_zero (f : α → β) : map f (0 : Bag α) = 0 := rfl
 
-@[simp] theorem map_cons (f : α → β) (a : α) (s : Bag α) : map f (a ::ₘ s) = f a ::ₘ map f s := by
+@[simp] theorem map_cons (f : α → β) (a : α) (s : Bag α) : map f (a ::ᵦ s) = f a ::ᵦ map f s := by
   induction s using Bag.ind; rfl
 
 @[simp] theorem map_add (f : α → β) (s t : Bag α) : map f (s + t) = map f s + map f t := by
@@ -203,7 +206,7 @@ theorem mem_cons_of_mem (h : a ∈ s) : a ∈ b ::ₘ s := mem_cons.mpr (.inr h)
 @[simp] theorem card_add (s t : Bag α) : card (s + t) = card s + card t := by
   induction s using Bag.ind; induction t using Bag.ind; simp
 
-@[simp] theorem card_cons (a : α) (s : Bag α) : card (a ::ₘ s) = card s + 1 := by
+@[simp] theorem card_cons (a : α) (s : Bag α) : card (a ::ᵦ s) = card s + 1 := by
   induction s using Bag.ind; simp
 
 end Basic
@@ -261,10 +264,10 @@ theorem mem_of_le (h : s ≤ t) (ha : a ∈ s) : a ∈ t := by
   obtain ⟨u, rfl⟩ := h
   exact mem_add.mpr (.inl ha)
 
-theorem le_cons_self (s : Bag α) (a : α) : s ≤ a ::ₘ s :=
+theorem le_cons_self (s : Bag α) (a : α) : s ≤ a ::ᵦ s :=
   ⟨{a}, by rw [cons_eq_singleton_add, add_comm]⟩
 
-theorem cons_le_cons (a : α) (h : s ≤ t) : a ::ₘ s ≤ a ::ₘ t := by
+theorem cons_le_cons (a : α) (h : s ≤ t) : a ::ᵦ s ≤ a ::ᵦ t := by
   obtain ⟨u, rfl⟩ := h
   exact ⟨u, (cons_add a s u).symm⟩
 
@@ -278,7 +281,7 @@ theorem coe_le_coe_of_sublist (h : l₁.Sublist l₂) : (l₁ : Bag α) ≤ l₂
   | slnil => exact le_refl _
   | cons a _ ih =>
     obtain ⟨u, hu⟩ := ih
-    exact ⟨a ::ₘ u, by rw [← cons_coe, hu, add_cons]⟩
+    exact ⟨a ::ᵦ u, by rw [← cons_coe, hu, add_cons]⟩
   | cons_cons a _ ih => exact cons_le_cons a ih
 
 end Order
@@ -306,16 +309,16 @@ instance (a : α) (s : Bag α) : Decidable (a ∈ s) :=
 
 @[simp] theorem erase_zero (a : α) : (0 : Bag α).erase a = 0 := rfl
 
-@[simp] theorem erase_cons_head (a : α) (s : Bag α) : (a ::ₘ s).erase a = s := by
+@[simp] theorem erase_cons_head (a : α) (s : Bag α) : (a ::ᵦ s).erase a = s := by
   induction s using Bag.ind; simp
 
-theorem erase_cons_tail (s : Bag α) (h : b ≠ a) : (b ::ₘ s).erase a = b ::ₘ s.erase a := by
+theorem erase_cons_tail (s : Bag α) (h : b ≠ a) : (b ::ᵦ s).erase a = b ::ᵦ s.erase a := by
   induction s using Bag.ind; simp [beq_iff_eq, h]
 
 theorem erase_of_not_mem (h : a ∉ s) : s.erase a = s := by
   induction s using Bag.ind; exact congrArg ofList (List.erase_of_not_mem h)
 
-theorem cons_erase (h : a ∈ s) : a ::ₘ s.erase a = s := by
+theorem cons_erase (h : a ∈ s) : a ::ᵦ s.erase a = s := by
   induction s using Bag.ind with
   | h l => exact coe_eq_coe.mpr (List.perm_cons_erase h).symm
 
@@ -353,10 +356,10 @@ theorem map_erase_of_mem [DecidableEq β] (f : α → β) (s : Bag α) (h : a �
 @[simp] theorem count_add (a : α) (s t : Bag α) : count a (s + t) = count a s + count a t := by
   induction s using Bag.ind; induction t using Bag.ind; simp
 
-@[simp] theorem count_cons_self (a : α) (s : Bag α) : count a (a ::ₘ s) = count a s + 1 := by
+@[simp] theorem count_cons_self (a : α) (s : Bag α) : count a (a ::ᵦ s) = count a s + 1 := by
   induction s using Bag.ind; simp
 
-theorem count_cons_of_ne (h : a ≠ b) (s : Bag α) : count a (b ::ₘ s) = count a s := by
+theorem count_cons_of_ne (h : a ≠ b) (s : Bag α) : count a (b ::ᵦ s) = count a s := by
   induction s using Bag.ind; simp [Ne.symm h]
 
 theorem count_eq_zero : count a s = 0 ↔ a ∉ s := by

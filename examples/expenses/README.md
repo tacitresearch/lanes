@@ -32,10 +32,6 @@ own sum over every value of a type (`Lanes.Enum.sum`) into Mathlib's `Finset` su
 `Lanes.Bag` into `Multiset` (`Lanes.Bag.equivMultiset`), for an application whose specs use
 bags.
 
-One thing to know: Lanes' `::ₘ` (on bags) and Mathlib's (on multisets) are both open in a file
-that opens `Lanes` and imports Mathlib, and since a bag and a multiset are the same quotient of
-lists, Lean cannot choose between them. Write `Bag.cons` or `Multiset.cons` there.
-
 **The balances last only until the process restarts.** A group is an actor, and an actor's state
 is a cache of its process (rule 3.10). An application whose data must outlive the process keeps
 it in PostgreSQL, as `examples/todo-db` and `examples/rookery` do. This one stays in memory so

@@ -47,8 +47,8 @@ namespace Service
 omit [DecidableEq In] [DecidableEq Out] in
 /-- An arriving input is the spec's input step. -/
 theorem State.toAbs_call (st : State In Out S) (x : In) :
-    (st.call x).toAbs = { st.toAbs with pending := x ::ₘ st.toAbs.pending } := by
-  have h : ((st.pending ++ [x] : List In) : Bag In) = x ::ₘ ↑st.pending :=
+    (st.call x).toAbs = { st.toAbs with pending := x ::ᵦ st.toAbs.pending } := by
+  have h : ((st.pending ++ [x] : List In) : Bag In) = x ::ᵦ ↑st.pending :=
     Bag.coe_eq_coe.mpr (List.perm_append_singleton x st.pending)
   simp only [State.toAbs, State.call, h]
 

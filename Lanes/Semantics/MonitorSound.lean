@@ -78,7 +78,7 @@ theorem beq_iff_abs_eq {m₁ m₂ : Monitor In Out S} : (m₁ == m₂) = true �
 arriving and then any number of pending inputs taking effect. -/
 theorem abs_input (svc : Service In Out S T) (m : Monitor In Out S) (x : In) :
     (m.input svc x).abs =
-      fun a => ∃ b, m.abs b ∧ svc.spec.lts.τSTr { b with pending := x ::ₘ b.pending } a := by
+      fun a => ∃ b, m.abs b ∧ svc.spec.lts.τSTr { b with pending := x ::ᵦ b.pending } a := by
   funext a
   apply propext
   constructor

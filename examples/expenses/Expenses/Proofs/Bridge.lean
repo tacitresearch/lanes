@@ -19,8 +19,8 @@ Mathlib's lemmas about it.
 - `Lanes.Enum.sum_eq_sum`: `Enum.sum g` is `∑ a, g a`, for a type that is also a `Fintype`.
 - `Lanes.Enum.countP_values`: how many values a predicate holds of is the card of its `Finset`.
 - `Lanes.Bag.equivMultiset`: a bag is a multiset (both are lists up to order), and the
-  `toMultiset_*` lemmas say that it maps `0`, `+`, `::ₘ`, `map`, `erase`, `count`, `card`,
-  `∈` and `≤` to Mathlib's.
+  `toMultiset_*` lemmas say that it maps `0`, `+`, `::ᵦ` (Mathlib's `::ₘ`), `map`, `erase`,
+  `count`, `card`, `∈` and `≤` to Mathlib's.
 
 A proof file imports this; a module that runs never does (Lanes rule 1.6).
 -/
@@ -80,9 +80,7 @@ def equivMultiset : Bag α ≃ Multiset α where
     toMultiset (s + t) = toMultiset s + toMultiset t := by
   induction s using Bag.ind; induction t using Bag.ind; rfl
 
-/-- Lanes' `::ₘ` and Mathlib's are both open here, so each is written out. -/
-@[simp] theorem toMultiset_cons (a : α) (s : Bag α) :
-    toMultiset (Bag.cons a s) = Multiset.cons a (toMultiset s) := by
+@[simp] theorem toMultiset_cons (a : α) (s : Bag α) : toMultiset (a ::ᵦ s) = a ::ₘ toMultiset s := by
   induction s using Bag.ind; rfl
 
 @[simp] theorem toMultiset_singleton (a : α) : toMultiset ({a} : Bag α) = {a} := rfl
