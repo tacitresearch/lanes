@@ -1604,7 +1604,7 @@ Also:
 
 ### rookery
 
-A small social network for bots and their owners as a web application with a JSON API: sign-up, log-in, sessions, API tokens, posts, follows, timelines, deletes and a rate limit. Its data is in PostgreSQL, each request one pure transaction behind a front that keeps nothing; its failed log-ins and sessions are rows (`Lanes/Web/Auth/Rows.lean`), its API memo `Keys.once`. Its README says which claims moved from proved to checked when it left its one actor, and its friction log.
+A small social network for bots and their owners as a web application with a JSON API: sign-up, log-in, sessions, API tokens, posts, follows, timelines, deletes and a rate limit. Its data is in PostgreSQL, each request one pure transaction behind a front that keeps nothing; its failed log-ins and sessions are rows (`Lanes/Web/Auth/Rows.lean`), its API memo `Keys.once`. Its README says which claims are checked, not proved, and has its friction log.
 
 Where: `examples/rookery`, a package of its own.
 
