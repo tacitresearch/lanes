@@ -39,19 +39,19 @@ namespace Lanes.Http.SharedCache
 
 /-- The directives of the response's `Cache-Control` fields, lowercased, without arguments. -/
 def directives (r : Response) : List String :=
-  (r.headers.filter (·.1.toLower == "cache-control")).flatMap fun (_, value) =>
+  (headerValues r.headers "cache-control").flatMap fun value =>
     (value.splitOn ",").map fun d => ((d.splitOn "=").headD "").trimAscii.toString.toLower
 
 def says (r : Response) (directive : String) : Bool := (directives r).contains directive
 
 /-- The request headers the response varies on, lowercased. -/
 def vary (r : Response) : List String :=
-  (r.headers.filter (·.1.toLower == "vary")).flatMap fun (_, value) =>
+  (headerValues r.headers "vary").flatMap fun value =>
     (value.splitOn ",").map fun h => h.trimAscii.toString.toLower
 
 def explicitlyFresh (r : Response) : Bool :=
   says r "max-age" || says r "s-maxage" || says r "public"
-    || r.headers.any (·.1.toLower == "expires")
+    || (r.header? "expires").isSome
 
 /-- The statuses RFC 9110 lets a cache keep without being told how long. -/
 def heuristic (status : Nat) : Bool :=

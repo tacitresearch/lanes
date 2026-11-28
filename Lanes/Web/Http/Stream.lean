@@ -99,9 +99,8 @@ def part (r : Response) : Part :=
 `Transfer-Encoding: chunked` among its headers, with `Content-Type: text/event-stream` for
 events. -/
 def mode? (r : Response) : Option Mode :=
-  if r.headers.any fun (n, v) => n.toLower == "transfer-encoding" && v.toLower == "chunked" then
-    some (if r.headers.any fun (n, v) =>
-        n.toLower == "content-type" && v.toLower.startsWith "text/event-stream"
+  if (headerValues r.headers "transfer-encoding").any (·.toLower == "chunked") then
+    some (if (headerValues r.headers "content-type").any (·.toLower.startsWith "text/event-stream")
       then .events else .bytes)
   else none
 
