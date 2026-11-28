@@ -118,6 +118,7 @@ public import Lanes.Web.Http.Basic
 public import Lanes.Web.Http.Compress
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.Cookie
+public import Lanes.Web.Http.FileType
 public import Lanes.Web.Http.Front
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Loopback
