@@ -23,11 +23,11 @@ def config : Config :=
   { maxReminders := 1, maxText_bytes := 4
     jobs := { batch_max := 2, attempts_max := 2, lease_ms := 100, backoff_ms := 10 } }
 
-abbrev wsig := Worker.sig Action Answer String Nat
+abbrev wsig := Worker.sig Asked Answer String Nat
 
 instance : wsig.Inspect := {}
 
-abbrev worker : System wsig := Worker.system (Q := Action) (A := Answer) (W := String) (config.worker 50)
+abbrev worker : System wsig := Worker.system (Q := Asked) (A := Answer) (W := String) (config.worker 50)
 
 instance : worker.Inspect := {}
 
@@ -43,13 +43,13 @@ abbrev Service := Rpc.State (Idempotent.State Int64 String Nat Unit)
 deliveries the worker made, which the service may answer. -/
 structure Driver where
   ticks : List Int64
-  requests : List Action
+  requests : List Asked
   attempts : List (Int64 × Int64) := []
   deriving DecidableEq, Hashable
 
 instance : BEq Driver := instBEqOfDecidableEq
 
-def driver (ticks : List Int64) (requests : List Action) : Outside wsig Driver where
+def driver (ticks : List Int64) (requests : List Asked) : Outside wsig Driver where
   init := { ticks, requests }
   allow d
     | .tick t => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
@@ -59,14 +59,14 @@ def driver (ticks : List Int64) (requests : List Action) : Outside wsig Driver w
     | .run id lease _ _ => if (id, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(id, lease)] }
     | _ => d
 
-abbrev D := (Driver × Db.State (Action ⊕ Req) (Answer ⊕ Ans String)) × Service
+abbrev D := (Driver × Db.State (Asked ⊕ Req) (Answer ⊕ Ans String)) × Service
 
 def start : Db := Db.empty schema
 
-def world (ticks : List Int64) (requests : List Action) : Outside wsig D :=
+def world (ticks : List Int64) (requests : List Asked) : Outside wsig D :=
   Worker.world (driver ticks requests) {} (store config) start (Idempotent.server inner fun _ => false)
 
-def samples (d : D) : List (Worker.In Action Answer String Nat) :=
+def samples (d : D) : List (Worker.In Asked Answer String Nat) :=
   d.1.1.ticks.head?.toList.map .tick ++ d.1.1.requests.map .submit
     ++ Db.samples (store config) Worker.storePort false false d.1.2
     ++ d.1.1.attempts.flatMap fun (id, lease) =>
@@ -100,18 +100,18 @@ def always : List (Check.Property W) :=
     .always "a reminder sent was taken by the service" sentWasTaken,
     .always "no more reminders wait than maxReminders" bounded ]
 
-def check (ticks : List Int64) (requests : List Action) (witness : String) (p : W → Bool)
+def check (ticks : List Int64) (requests : List Asked) (witness : String) (p : W → Bool)
     (maxRestarts : Nat := 0) :=
   Check.system worker
     { env := { mayRestart := true }, driver := (world ticks requests).driver samples, maxRestarts }
     (always ++ [.sometimes witness p]) {}
 
 /-- A reminder due at once, refused, and sent on a retry. -/
-def delivered := check [0, 50] [.remind "tea" 0] "a reminder is sent after a retry" (maxRestarts := 1)
+def delivered := check [0, 50] [⟨"a", .remind "tea" 0⟩] "a reminder is sent after a retry" (maxRestarts := 1)
   fun w => (slots w).any (·.result == some 200) && w.driver.1.1.attempts.any (·.2 ≥ 3)
 
 /-- A reminder due later, and cancelled; then a second, refused while one waits. -/
-def cancelled := check [0] [.remind "tea" 1000, .cancel 0, .remind "jam" 1000]
+def cancelled := check [0] [⟨"a", .remind "tea" 1000⟩, ⟨"a", .cancel 0⟩, ⟨"a", .remind "jam" 1000⟩]
   "a reminder is cancelled, and a second takes its place" fun w => w.driver.1.2.worlds.any fun world =>
     (jobsOf world.db).any (·.status == .cancelled) && (jobsOf world.db).any (·.status == .pending)
 

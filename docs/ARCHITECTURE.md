@@ -1538,9 +1538,9 @@ Where: `examples/payments/Shop.lean`.
 
 ### Reminders
 
-Reminders over HTTP, each a job of a jobs table in PostgreSQL, posted by the worker to a notification service at its time and again until it is taken, refused, out of attempts or cancelled; a restart loses none and delivers none again that was taken.
+Reminders over HTTP, each a job of a jobs table in PostgreSQL, posted by the worker to a notification service at its time and again until it is taken, refused, out of attempts or cancelled; a restart loses none and delivers none again that was taken. Only the members it lists sign in, with a session, and each form that changes something carries the member's form token.
 
-Where: `examples/reminders/Reminders/App.lean`.
+Where: `examples/reminders/Reminders/App.lean`, `examples/reminders/Reminders/Web.lean`.
 
 #### Claims
 
@@ -1550,6 +1550,7 @@ Where: `examples/reminders/Reminders/App.lean`.
 | Reminders: a reminder is delivered only once every database the store may hold has it; at a service that honours keys, none takes effect twice | `Reminders.delivered_committed`, `Reminders.delivered_once`; same gate | Every environment model; PostgreSQL behaves like the model; the service as `Idempotent.server` | proved |
 | Reminders: no more than `maxReminders` wait; a reminder sent was taken | `examples/reminders/Reminders/Check.lean`, run by its `lake test` | A reminder refused and sent on a retry; a cancel and a second reminder | checked |
 | Reminders: a reminder refused twice is sent on its third attempt, under one key; one that waits is cancelled; after a restart on the same database the reminders are as they were and none is delivered again | `examples/reminders/Test.lean`, when `LANES_POSTGRES` names a server | A local notification service | tested against PostgreSQL 16, nightly |
+| Reminders: a request without a member's session, a form without the member's token, and a sign-in of an address not listed are refused; a session outlives a restart | `examples/reminders/Test.lean`, through the test kit's browser and identity provider, when `LANES_POSTGRES` names a server | The provider verifies the address | tested |
 
 Also:
 

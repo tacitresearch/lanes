@@ -14,10 +14,11 @@ idempotency key, and again after a backoff until the service takes it, its attem
 it is cancelled. Everything is in the table, so a restart loses no reminder and repeats none
 that was taken.
 
-Each request is one transaction (`handler`) of an `Action`: remind, cancel, list. No more than
-`maxReminders` reminders wait at once (`remind` counts them first). The front (`front`) holds
-nothing: it sends each request to the store under the request's own id, and answers it with
-what the store answered.
+Each request is one transaction (`handler`) of an `Action` a member asks for: remind, cancel,
+list. The reminders are the members' together; the member is only given back with the answer,
+for the page's form token. No more than `maxReminders` reminders wait at once (`remind` counts
+them first). The front (`front`) holds nothing: it sends each request to the store under the
+request's own id, and answers it with what the store answered.
 -/
 
 namespace Reminders
@@ -44,8 +45,15 @@ inductive Action where
   | list
   deriving DecidableEq, Repr, Hashable
 
-/-- A notice, and the reminders after the request. -/
+/-- An action, and the member who asks for it. -/
+structure Asked where
+  member : String
+  action : Action
+  deriving DecidableEq, Repr, Hashable
+
+/-- The member who asked, a notice, and the reminders after the request. -/
 structure Answer where
+  member : String := ""
   notice : String
   reminders : List (Job String)
   deriving DecidableEq, Repr, Hashable
@@ -78,24 +86,27 @@ def cancel (id : Int64) : Txn Answer := do
     if ← queue.cancel j.key then answer config "Cancelled." else answer config "That reminder does not wait."
   | none => answer config "No such reminder."
 
-def handler : Handler Action Answer
+def act : Action → Txn Answer
   | .remind text due_ms => remind config text due_ms
   | .cancel id => cancel config id
   | .list => answer config ""
 
+def handler : Handler Asked Answer
+  | ⟨member, a⟩ => (fun answer => { answer with member }) <$> act config a
+
 /-- The store's handler: the application's transactions and the worker's. -/
-def store : Handler (Action ⊕ Req) (Answer ⊕ Ans String) := beside (handler config) (queue.handler config.jobs)
+def store : Handler (Asked ⊕ Req) (Answer ⊕ Ans String) := beside (handler config) (queue.handler config.jobs)
 
 /-! ## The front -/
 
 inductive In where
   /-- A request, numbered by the server. -/
-  | request (n : Nat) (a : Action)
+  | request (n : Nat) (a : Asked)
   | store (reply : Db.Reply (Answer ⊕ Ans String))
   deriving DecidableEq, Repr, Hashable
 
 inductive Out where
-  | call (c : Db.Call (Action ⊕ Req))
+  | call (c : Db.Call (Asked ⊕ Req))
   | answered (n : Nat) (a : Answer)
   /-- The store failed the request, or its answer is not known. -/
   | failed (n : Nat)
@@ -124,7 +135,7 @@ abbrev system : System sig where
   actor _ := front
   accept x := ⟨(), x⟩
 
-def port : Db.Port sig (Action ⊕ Req) (Answer ⊕ Ans String) where
+def port : Db.Port sig (Asked ⊕ Req) (Answer ⊕ Ans String) where
   call
     | .call c => some c
     | _ => none

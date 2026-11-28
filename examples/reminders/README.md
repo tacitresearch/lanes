@@ -5,28 +5,38 @@ again with a backoff until the service takes it (`2xx`), refuses it for good (`4
 attempts run out, or it is cancelled. It is the smallest application of a jobs table
 (`Lanes/Db/Jobs.lean`): each reminder is a job of the table `reminders` in PostgreSQL, and the
 worker beside the application (`Lanes/Db/Worker.lean`) delivers it. Everything is in the
-table, so a restart loses no reminder and delivers none again that was taken.
+table, so a restart loses no reminder and delivers none again that was taken. Members sign in
+with Google or GitHub; only the addresses `REMINDERS_MEMBERS` lists are let in, and the
+reminders are theirs together.
 
 ```bash
 cd examples/reminders
 lake build            # the application, the proofs and the tests
 lake test             # the model check; with LANES_POSTGRES=host:port, the application on it too
-NOTIFY_URL=http://127.0.0.1:9090 NOTIFY_PATH=/notify lake exe reminders 8080
+GOOGLE_CLIENT_ID=… GOOGLE_CLIENT_SECRET=… REMINDERS_MEMBERS=ada@example.com \
+  NOTIFY_URL=http://127.0.0.1:9090 NOTIFY_PATH=/notify lake exe reminders 8080
 ```
 
 ## How it works
 
 - `Reminders/App.lean`: the table, and one transaction per request: `remind` (a `text` and
   `in` seconds) counts the reminders waiting and adds one, due at the time the request arrived
-  plus `in`; `cancel` stops one that waits; `list` shows the latest. The front holds nothing:
-  it sends each request to the store under the request's own number and answers with what the
-  store answered.
+  plus `in`; `cancel` stops one that waits; `list` shows the latest. The member who asks is
+  given back with the answer, for the page's form token. The front holds nothing: it sends each
+  request to the store under the request's own number and answers with what the store answered.
+- `Reminders/Web.lean`: the sign-in's callback gives a member listed in `Web.Settings.members`,
+  by an address the provider verified, a session cookie signed with the site's key
+  (`Auth.sign`); `prepare` turns the cookie into the member before the system sees the request.
+  Every form carries the member's token (`Auth.formToken`), and a `POST` without it, or from
+  another origin, is refused. The key is in a file (`REMINDERS_KEY_FILE`), made at the first
+  start, so a session outlives a restart.
 - `Reminders/Serve.lean` runs the front's calls on PostgreSQL through the typed store's driver,
   and starts the worker, whose attempts are `POST`s of the text with `reminder-` and the job's
   id in `Idempotency-Key`, the same on every attempt, cut off at the attempt's deadline. It
   decides nothing.
-- The time a request arrived is written into it by the server (`Web.stamp`); the worker takes
-  the time from the wall clock.
+- The sign-in itself is Lanes' (`Lanes/Web/IO/SignIn.lean`), done where a request arrives;
+  then the time it arrived is written into it (`Web.stamp`). The worker takes the time from
+  the wall clock.
 
 ## The claims
 
@@ -42,13 +52,17 @@ that answers `200`, `503` or `unknown`, or never: a reminder is delivered only o
 database the store may hold has it, none takes effect twice, a reminder sent was taken, no more
 than `maxReminders` wait; a retry that succeeds, and a cancel followed by a second reminder, are
 each reached. Lost answers and crashes of the worker are checked of the worker itself
-(`Tests/Worker.lean`). Over HTTP on PostgreSQL (`Test.lean`, when `LANES_POSTGRES` is set): a
+(`Tests/Worker.lean`). Over HTTP on PostgreSQL (`Test.lean`, when `LANES_POSTGRES` is set),
+through the test kit's browser and identity provider: signed out, nothing is taken; an address
+not listed is refused at the sign-in, and a form without the member's token is refused; a
 service that refuses the first two deliveries takes the third, under one key; a reminder that
-waits is cancelled; after a restart on the same database the reminders are as they were and
-none is delivered again.
+waits is cancelled; after a restart on the same database and key the session still lets its
+member in, the reminders are as they were and none is delivered again.
 
 ## Limits
 
-- A request carries no form token: anyone who can reach the server can schedule and cancel.
+- The reminders are the members' together: every member sees and cancels every reminder.
+- A session cannot be ended before it expires: there is no sign-out, and nothing records the
+  sessions.
 - That no more than `maxReminders` wait is checked, not proved.
 - Reminders that are over stay in the table; nothing sweeps them.
