@@ -402,8 +402,11 @@ def tests : List (String × Bool) :=
     ("http client: a call takes the application's idempotency key, unless it has one",
       let call : Client.Call := { host := "127.0.0.1", port := 80, request := { method := .post, path := [] } }
       let own := { call with request := { call.request with headers := [("Idempotency-Key", "mine")] } }
-      (call.keyed "j-3-0").request.headers == [("idempotency-key", "j-3-0")]
-        && (own.keyed "j-3-0").request.headers == [("Idempotency-Key", "mine")]) ]
+      let lower := { call with request := { call.request with headers := [("idempotency-key", "mine")] } }
+      (call.keyed "j-3-0").request.headers == [("Idempotency-Key", "j-3-0")]
+        && (own.keyed "j-3-0").request.headers == [("Idempotency-Key", "mine")]
+        && (lower.keyed "j-3-0").request.headers == [("idempotency-key", "mine")]
+        && (call.keyed "j-3-0" "X-Request-Id").request.headers == [("X-Request-Id", "j-3-0")]) ]
 
 /-- A server on a local port. To whoever connects it sends `reply` (nothing, when that is
 empty) and then holds the connection open until the other side leaves. -/

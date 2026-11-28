@@ -43,7 +43,9 @@ open Jobs
 structure Config (R : Type) where
   jobs : Jobs.Config := {}
   /-- How long the adapter waits for an attempt's answer before it says `unknown`; less than
-  `jobs.lease_ms`, so that a job is not due again while its attempt may still be answered. -/
+  `jobs.lease_ms`, so that a job is not due again while its attempt may still be answered. It
+  bounds the adapter's own timeout and does not replace it: an attempt waits for the shorter of
+  the two, so that a shorter timeout the application gave its client holds. -/
   attempt_ms : Nat := 30000
   /-- A claim not answered in this long is given up on, and the next tick claims again. -/
   claim_ms : Nat := 30000

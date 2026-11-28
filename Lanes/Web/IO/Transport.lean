@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Async
+public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Tls
 
 /-!
@@ -114,7 +115,7 @@ def hangUp (w : Transport) (reading : Option ReadEnd) (linger_ms : Nat) : BaseIO
         let some (.ok (some _)) ← await r.result? | return
       repeat
         let some _ ← socket.recv? 65536 | break
-    try Async.race drain (Async.sleep (.ofNat linger_ms)) catch _ => pure ()
+    try discard <| Async.within linger_ms drain catch _ => pure ()
     socket.close
 
 end Transport

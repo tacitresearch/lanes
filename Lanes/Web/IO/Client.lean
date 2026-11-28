@@ -9,6 +9,7 @@ public import Lanes.Runtime.IO.Shell
 public import Lanes.Outside.Basic
 public import Lanes.Web.Http.Compress
 public import Lanes.Web.Http.Sse
+public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Tls
 public import Lanes.Lib.Net.Url
 
@@ -152,8 +153,8 @@ private def resolve (call : Call) : Async (Option Std.Net.SocketAddress) := do
 
 /-- Make one call: its response, or why there is none by the deadline (the address not found, the
 connection or handshake refused, with OpenSSL's reason, no whole answer, or the time run out).
-`Async.race` leaves the loser running, so the socket is closed whoever wins: that fails what a
-call given up on still waits for, and ends its task. -/
+The socket is closed whoever wins (`Async.within`): that fails what a call given up on still
+waits for, and ends its task. -/
 def exchangeExplained (call : Call) (config : Config) : Async (Except String Response) := do
   let gzip := config.acceptGzip && !call.headOnly
     && (headerValue? call.request.headers "accept-encoding").isNone
@@ -175,9 +176,7 @@ def exchangeExplained (call : Call) (config : Config) : Async (Except String Res
         | none => .error "the connection ended without a whole answer"
         | some r => if gzip then decode config.maxResponseBytes r else .ok r
     catch e => pure (.error (toString e))
-  let patience := (fun _ => (.error "no answer by the deadline" : Except String Response)) <$>
-    Async.sleep (.ofNat config.timeout_ms)
-  try Async.race attempt patience
+  try return (← Async.within config.timeout_ms attempt).getD (.error "no answer by the deadline")
   finally socket.close
 
 /-- Make one call: its response, or `none` if there is none by the deadline. -/
@@ -193,9 +192,12 @@ def fetch (port : UInt16) (request : Request) (config : Config := {}) (host := "
   | .error why => throw (IO.userError s!"lanes: no response from {host}:{port} to {request.target}: {why}")
 
 /-- A stream of events from a server on this machine, for tests: the events read once `enough`
-holds of them, or when the server ends the stream, or at the deadline. -/
+holds of them, or when the server ends the stream, or at the deadline. `onEvent` is run on each
+event, in order, as it arrives and while the stream stays open, so that a test can act on what
+the stream said and read what the stream says next; the deadline counts its time too. -/
 def events (port : UInt16) (request : Request) (enough : List Sse.Event → Bool)
-    (timeout_ms : Nat := 5000) (host := "127.0.0.1") : IO (List Sse.Event) := do
+    (timeout_ms : Nat := 5000) (host := "127.0.0.1")
+    (onEvent : Sse.Event → Async Unit := fun _ => pure ()) : IO (List Sse.Event) := do
   let some addr := Std.Net.IPv4Addr.ofString host | return []
   let some bytes := request.wire host | return []
   let socket ← TCP.Socket.Client.mk
@@ -203,11 +205,15 @@ def events (port : UInt16) (request : Request) (enough : List Sse.Event → Bool
   let read : Async Unit := do
     socket.connect (.v4 ⟨addr, port⟩)
     socket.send bytes
+    let mut told := 0
     repeat
       let some more ← socket.recv? 65536 | break
       received.modify (· ++ more)
-      if enough (Sse.received (← received.get)) then break
-  try (Async.race (try read catch _ => pure ()) (Async.sleep (.ofNat timeout_ms))).block
+      let events := Sse.received (← received.get)
+      for e in events.drop told do onEvent e
+      told := events.length
+      if enough events then break
+  try discard (Async.within timeout_ms (try read catch _ => pure ())).block
   finally discard socket.close.toBaseIO
   return Sse.received (← received.get)
 
@@ -220,12 +226,13 @@ def handler {sys : System σ} [Hashable σ.Id] (port : Port σ) (config : Config
       let answer ← try exchange call config catch _ => pure none
       discard <| rt.tryInput (port.reply id answer)
 
-/-- The call with `key` in `Idempotency-Key`, the header Stripe reads, unless it has one: a key
-the application chose, which its own retries keep, comes first. -/
-def Call.keyed (key : String) (call : Call) : Call :=
-  if call.request.headers.any (·.1.toLower == "idempotency-key") then call
+/-- The call with `key` in `header`, by default `Idempotency-Key`, the header Stripe reads,
+unless it has one. A key already in the call comes first: the application chose it from its own
+data, and its own retries, and its own calls made outside the adapter, carry it too. -/
+def Call.keyed (key : String) (call : Call) (header := "Idempotency-Key") : Call :=
+  if (headerValue? call.request.headers header).isSome then call
   else { call with request := { call.request with
-    headers := call.request.headers ++ [("idempotency-key", key)] } }
+    headers := call.request.headers ++ [(header, key)] } }
 
 /-- `handler`, with the idempotency key the application gives for each output (`Call.keyed`):
 a key it chose from its own data, such as the id of the payment, so that a call made again, by

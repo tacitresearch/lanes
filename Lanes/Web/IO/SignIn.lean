@@ -50,9 +50,6 @@ def SignIn.start (config : SignIn.Config) : IO SignIn :=
 
 namespace SignIn
 
-private def wallMs : IO Nat :=
-  return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat
-
 private def call (config : Client.Config) (url : String) (method : Http.Method)
     (headers : List (String × String)) (body : ByteArray := .empty) : IO (Option Response) := do
   let some e := Endpoint.parse url | return none
@@ -105,7 +102,7 @@ known, and only then the state claimed, so that a state is used up only by a sig
 succeeded and filling the set takes a code from the provider for each state. -/
 def finish (s : SignIn) (p : Provider) (c : Client) (r : Request) :
     IO (Except Refusal Identity) := do
-  let now ← wallMs
+  let now ← Log.wallMs
   let limit := s.config.settings.maxUsed
   let answer := Answer.read r.query
   let some state := answer.state | return .error .malformed
@@ -126,7 +123,7 @@ def finish (s : SignIn) (p : Provider) (c : Client) (r : Request) :
       match ← identify s p c g tokens now with
       | .error why => return .error why
       | .ok id =>
-        let later ← wallMs
+        let later ← Log.wallMs
         let claimed ← s.used.modifyGet fun u =>
           let (u, claimed) := u.claim limit later t
           (claimed, u)
@@ -140,7 +137,7 @@ def arrive (s : SignIn) (r : Request) : IO (Except Response Request) := do
   | .other => return .ok r
   | .begin name =>
     let some (p, c) := provider name | return .ok r
-    let (url, ticket) := begin s.config.settings s.key p c (← wallMs) (← randomBytes 32)
+    let (url, ticket) := begin s.config.settings s.key p c (← Log.wallMs) (← randomBytes 32)
     return .error (beginResponse s.config.cookie s.config.secure s.config.settings url ticket)
   | .callback name =>
     let some (p, c) := provider name | return .ok r
