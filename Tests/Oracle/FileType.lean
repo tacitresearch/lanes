@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Tests.Oracle.Basic
 
-/-! `MediaType.ofExtension?` against Go's `mime.TypeByExtension`, over FreeDesktop's database. -/
+/-! `MediaType.ofExtension?` against Go's `mime.TypeByExtension`, over the pinned FreeDesktop database `oracles/go/mime/globs2`. -/
 
 namespace Tests.Oracle.FileType
 
@@ -43,7 +43,7 @@ def known (c : Case) (go : Answer) : Option String :=
     | none, some _ =>
       if ext.toList.any (fun c => c.toNat ≥ 128) then
         some "Go lowers letters that are not ASCII, so İ is an i and the Kelvin sign a k; ours only ASCII"
-      else some "Go adds the machine's MIME database; ours is a table of the types the web serves"
+      else some "Go adds FreeDesktop's database (the pinned one); ours is a table of the types the web serves"
     | _, _ => decided.lookup ext.toLower
 
 def tableExts : List String := MediaType.byExtension.map (·.1)

@@ -9,7 +9,7 @@ public import Lanes.Web.Http.MediaType
 /-!
 The media type of a file by its extension, for the file types the web serves: text, scripts,
 images, fonts, audio, video, documents and archives. The names are IANA's, and agree with
-Go's `mime.TypeByExtension` over FreeDesktop's database but where the table says
+Go's `mime.TypeByExtension` over FreeDesktop's database (shared-mime-info 2.4) but where the table says
 (`oracles/README.md`). A text type says its charset is UTF-8, as Go's do.
 
 The extension has its dot (`.html`) and is matched in any ASCII case.

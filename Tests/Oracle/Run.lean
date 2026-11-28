@@ -56,7 +56,9 @@ def setUp (root : System.FilePath) : Reference → IO Program
     let cache ← cacheDir root
     let bin := cache / "go" / dir
     IO.FS.createDirAll (cache / "go")
-    step "go" #["build", "-o", bin.toString, s!"./{dir}"] (root / "oracles" / "go")
+    -- `oracles/go/mime` sets which database Go's `mime` reads through `go:linkname`.
+    step "go" #["build", "-ldflags=-checklinkname=0", "-o", bin.toString, s!"./{dir}"]
+      (root / "oracles" / "go")
     return { cmd := bin.toString, scratch := bin.addExtension "cases.jsonl" }
   | .python dir => do
     let venv := (← cacheDir root) / "venv" / dir
