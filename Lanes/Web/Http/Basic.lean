@@ -114,6 +114,18 @@ theorem parseForm_encodeForm (fields : List (String × String)) :
       simp [splitOn_field, String.ofList_toList, percentDecode_percentEncode] at ih ⊢
       exact ih
 
+/-- The values of the headers named `name`, in order, compared in any case: header names are
+case-insensitive (RFC 9110 §5.1). A request's are lowercase already, so `Request.header?`
+compares them as they are. -/
+def headerValues (headers : List (String × String)) (name : String) : List String :=
+  let name := name.toLower
+  (headers.filter (·.1.toLower == name)).map (·.2)
+
+/-- The value of the first header named `name`, in any case. -/
+def headerValue? (headers : List (String × String)) (name : String) : Option String :=
+  let name := name.toLower
+  (headers.find? (·.1.toLower == name)).map (·.2)
+
 namespace Request
 
 def param? (r : Request) (key : String) : Option String :=
@@ -219,6 +231,10 @@ def redirect (location : String) (status : Nat := 303) : Response where
 
 def withHeader (r : Response) (name value : String) : Response :=
   { r with headers := r.headers ++ [(name, value)] }
+
+/-- The value of the first header named `name`, in any case: a response keeps the case its
+headers were written in. -/
+def header? (r : Response) (name : String) : Option String := headerValue? r.headers name
 
 end Response
 

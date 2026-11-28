@@ -78,14 +78,14 @@ def tests : List (String × Bool) :=
         && !accepts "*;q=0" && !accepts "gzip;q=0.0, *" && !accepts ""),
     ("compress: a page is compressed for a client that takes gzip, its ETag made weak",
       let r := c.respond (some "gzip, br") big
-      headerValue? r.headers "content-encoding" == some "gzip"
-        && headerValue? r.headers "vary" == some "Accept-Encoding"
-        && headerValue? r.headers "etag" == some "W/\"v1\""
+      r.header? "content-encoding" == some "gzip"
+        && r.header? "vary" == some "Accept-Encoding"
+        && r.header? "etag" == some "W/\"v1\""
         && Gzip.decompress 1000000 r.body == .ok big.body),
     ("compress: not for a client that does not take it, but it says Vary",
       let r := c.respond none big
-      r.body == big.body && headerValue? r.headers "vary" == some "Accept-Encoding"
-        && (headerValue? r.headers "content-encoding").isNone),
+      r.body == big.body && r.header? "vary" == some "Accept-Encoding"
+        && (r.header? "content-encoding").isNone),
     ("compress: not a small body, an image, an encoded body, a 304, or no-transform",
       let same (r : Response) := c.respond (some "gzip") r == r
       same { big with body := "short".toUTF8 }
@@ -122,14 +122,14 @@ def live : IO (List (String × Bool)) := do
   server.stop.block
   return [
     ("compress: over a socket, a client that takes gzip gets it",
-      headerValue? raw.headers "content-encoding" == some "gzip"
-        && headerValue? raw.headers "vary" == some "Accept-Encoding"
+      raw.header? "content-encoding" == some "gzip"
+        && raw.header? "vary" == some "Accept-Encoding"
         && raw.body.size * 3 < plain.body.size
         && Gzip.decompress 1000000 raw.body == .ok (page 200)),
     ("compress: one that does not gets the page as it is",
-      (headerValue? plain.headers "content-encoding").isNone && plain.body == page 200),
+      (plain.header? "content-encoding").isNone && plain.body == page 200),
     ("compress: the client asks for gzip and decodes it, unless told not to",
-      decoded.body == page 200 && (headerValue? decoded.headers "content-encoding").isNone
+      decoded.body == page 200 && (decoded.header? "content-encoding").isNone
         && undecoded.body == page 200) ]
 
 end Tests.Compress
