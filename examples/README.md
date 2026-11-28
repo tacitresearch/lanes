@@ -2,16 +2,16 @@
 
 Applications built on Lanes, each a Lake package of its own that depends on the framework in
 this repository by path, as an application of yours would depend on it by git. They are written
-to be read: copy one to start. The tests do not import them, but two of their systems are
+to be read: copy one to start. The tests do not import them, but some of their systems are
 copied into `Tests/Fixtures/` and must stay the same as the copies (`Tests/Copies.lean`): those
-of `examples/kv-cache` and `examples/watchdog`. `examples/counter` is what
+of `examples/bank`, `examples/kv-cache` and `examples/watchdog`. `examples/counter` is what
 `lanes new` writes (`Tests/New.lean`). The large ones are also here to find out what the
 framework is missing: anything one of them has to work around is a defect of Lanes, and is fixed
 there. Actor state lives as long as the process, as in Go, Tokio or Erlang: every start is a
 boot. State that must outlive the process, or that several instances must agree on, lives in
 PostgreSQL, one pure transaction per request, as `counter`, `todo-db`, `payments`, `reminders`
-and `rookery` keep theirs. `bank`, `bank-web`, `kv-cache` and `watchdog` keep their state in
-actors on purpose, to show what actors are for; it lasts until a restart. An example whose tests
+and `rookery` keep theirs. `bank`, `bank-web`, `kv-cache`, `watchdog` and `expenses` keep their
+state in actors on purpose, to show what actors are for; it lasts until a restart. An example whose tests
 need PostgreSQL skips them without `LANES_POSTGRES` (`scripts/with-postgres lake test` runs them
 beside a PostgreSQL made for the run).
 
@@ -54,7 +54,12 @@ beside a PostgreSQL made for the run).
     attempts or cancelled.
 11. `chat`: a chat room over WebSockets: each member a socket, each line through the gate as a
     request, each line for a member an output to its socket (`Lanes.Web.Http.WebSocketSession`).
-12. `rookery`: the serious system below.
+12. `expenses`: groups that share costs, in exact rationals, with a page per group. The one
+    example that requires Mathlib, as an application may for its proofs while Lanes does not
+    (D112): the balances add up to zero in every reachable state, and the settle-up plan leaves
+    everyone square, proved with `Finset` sums and arithmetic in `ℚ`. Its bridge moves Lanes'
+    `Enum.sum` and `Bag` into Mathlib's terms. The program that runs imports no Mathlib.
+13. `rookery`: the serious system below.
 
 | Feature | Where to see it |
 | --- | --- |
@@ -77,6 +82,7 @@ beside a PostgreSQL made for the run).
 | A JSON API and rate limits | `rookery` |
 | Request bodies in pieces, responses in parts, Server-Sent Events | `upload`, `rookery` |
 | WebSockets: a request that switches protocols, messages in, pushes out | `chat` |
+| Proofs that use Mathlib; Lanes' sums and bags in Mathlib's terms | `expenses` |
 
 ## The serious systems
 
@@ -95,7 +101,8 @@ lake test                               # the model checks and the bridge's test
 ```
 
 and in each small one, `lake build` and `lake test` (`bank-web` needs `bank` beside it, which it
-requires by path;
+requires by path; `expenses` needs `lake exe cache get` first, which fetches Mathlib's built
+files into its `.lake`, about 7 GB, and its README says how its Mathlib follows the toolchain;
 `upload`'s test drives its front end with no socket, and `lake exe upload 8080` serves it:
 `curl -T file http://127.0.0.1:8080/upload`).
 

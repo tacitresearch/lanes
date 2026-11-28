@@ -75,6 +75,7 @@ import Tests.Testing
 import Tests.Aws
 import Tests.Oidc.Google
 import Tests.Oidc.GitHub
+import Tests.Smtp
 
 /-!
 The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
@@ -120,7 +121,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres tls" Tests.PostgresTls.live)
     ++ (← safely "s3" Tests.S3.live) ++ (← safely "s3 uploads" Tests.S3Upload.live)
     ++ (← safely "reads" Tests.Reads.live)
-    ++ (← safely "websocket" Tests.WebSocket.live)
+    ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "tutorial web" Tests.TutorialWeb.live)
     ++ (← Checks.live)
@@ -146,20 +147,20 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Queue.tests ++ Tests.Reduce.tests ++ Tests.Cache.tests ++ Tests.WallClock.tests ++ Tests.Throttle.tests
     ++ Tests.SharedCache.tests
     ++ Checks.tests ++ Checks.Google.tests ++ Checks.GitHub.tests
-    ++ Tests.Restart.tests
+    ++ Tests.Restart.tests ++ Tests.Smtp.tests
   let json := Lanes.Testing.wantsJson args
   match args.filter (· != "--json") with
   | [] =>
     let pure := pure ++ (← Tests.ReadRequest.corpusTests) ++ (← Tests.Lint.tests)
       ++ (← Tests.New.tests) ++ (← Tests.Copies.tests) ++ (← Tests.Tutorial.tests) ++ (← Tests.TutorialWeb.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Service.replayAll)
       ++ (← Tests.Json.suite) ++ (← Tests.HttpConn.checks) ++ (← Tests.Postgres.psqlTests) ++ (← Tests.PostgresConn.checks) ++ (← Tests.PostgresPool.checks) ++ (← Tests.StoreModel.checks)
-      ++ (← Tests.MultipartModel.checks) ++ (← Tests.Testing.runnerTests)
+      ++ (← Tests.MultipartModel.checks) ++ (← Tests.Testing.runnerTests) ++ (← Tests.Smtp.recordedTests)
     failures json pure
     report args (pure ++ (← live)) pure.length
   | ["fast"] => report args (pure ++ (← Tests.ReadRequest.corpusTests) ++ (← Tests.Lint.tests)
       ++ (← Tests.New.tests) ++ (← Tests.Copies.tests) ++ (← Tests.Tutorial.tests) ++ (← Tests.TutorialWeb.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Service.replayAll)
       ++ (← Tests.Json.suite) ++ (← Tests.HttpConn.checks) ++ (← Tests.Postgres.psqlTests) ++ (← Tests.PostgresConn.checks) ++ (← Tests.PostgresPool.checks) ++ (← Tests.StoreModel.checks)
-      ++ (← Tests.MultipartModel.checks))
+      ++ (← Tests.MultipartModel.checks) ++ (← Tests.Smtp.recordedTests))
   | ["live"] => report args (← live)
   | _ =>
     IO.eprintln "usage: lanesTest [fast|live] [--json]"

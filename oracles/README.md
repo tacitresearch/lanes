@@ -17,7 +17,9 @@ What Lanes is compared with, and what it is not compared with and why
   the folder, which `lake test` checks against the model again. Each is skipped, with a message,
   when its service is not there.
 
-Programs are built, and Python environments made, in `LANES_ORACLE_CACHE`, or `.lake/oracles`.
+Programs are built, and Python environments made, in `LANES_ORACLE_CACHE`, or `.lake/oracles`. A
+Python environment is made with `LANES_PYTHON`, or `python3`, and made again when that Python
+or the `requirements.txt` changes.
 CI runs the pure oracles on every pull request (`.github/workflows/ci.yml`, job `oracle`) and the
 service oracles nightly and by hand (`.github/workflows/services.yml`).
 
@@ -35,6 +37,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/cbor2` | cbor2 | 6.3.0 | `oracles/cbor2/requirements.txt` | CBOR: what the decoder reads, and the deterministic encoding against cbor2's canonical one |
 | `oracles/botocore` | botocore, and `cryptography` for the signatures it is given | 1.44.12, cryptography 50.0.2 | `oracles/botocore/requirements.txt` | Signature Version 4; CloudFront's signed URLs (`oracles/botocore/cloudfront.jsonl`), signed with the published test keys of `oracles/botocore/keys/` |
 | `oracles/jwcrypto` | jwcrypto | 1.6.2 | `oracles/jwcrypto/requirements.txt` | JWS in compact form and JWK Sets |
+| `oracles/aiosmtpd` | Python's `email` package, and aiosmtpd | Python 3.13's standard library (`main.py` refuses another; CI sets it up), aiosmtpd 1.4.6 | `oracles/aiosmtpd/requirements.txt` | Messages as a mail reader reads them (`oracles/aiosmtpd/main.py`); the SMTP client's sessions with a server (`oracles/aiosmtpd/live.py`, recorded in `oracles/aiosmtpd/*.txt`) |
 | `oracles/websockets` | websockets, its Sans-I/O protocol | 15.0.1 | `oracles/websockets/requirements.txt` | A WebSocket server's side of a connection: frames, fragments, control frames and close codes |
 | `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
 | `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
@@ -81,6 +84,11 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Glob.lean` | `oracles/go/path` | Known: `**` as a whole name of a pattern matches across `/`, where Go reads it as `*` |
 | `Lanes/Lib/Log.lean` | | Proved one line of JSON text that the parser reads back as the record (`Log.render_oneLine`, `Log.parse_render`); its fields in `slog`'s order checked by hand (`Tests/Log.lean`) |
 | `Lanes/Lib/Metrics.lean` | `oracles/go/expfmt` | |
+| `Lanes/Lib/Mail.lean` | | Imports the modules below |
+| `Lanes/Lib/Mail/Basic.lean` | `oracles/go/mail` | The address check against `net/mail` (`Tests/Aws/Mail.lean`): Go takes more forms, each a known difference |
+| `Lanes/Lib/Mail/Message.lean` | `oracles/aiosmtpd` | Python's `email` reads the messages written (`Tests/Oracle/Message.lean`): each mailbox's name and address, the subject, the bodies and no defect. Known: Python makes each run of blanks in a name one space and counts a control character in a header as a defect, encoded or not. Proved to be CR LF lines within 998 octets (`Mail.Message.wellformed`) |
+| `Lanes/Lib/Mail/Outbox.lean` | | Not a format: what an answer means to the outbox and to the email model, tested (`Tests/Smtp.lean`) |
+| `Lanes/Lib/Mail/Smtp.lean` | `oracles/aiosmtpd` | A state machine: RFC 5321's, 3207's and 4954's example sessions and sessions recorded from aiosmtpd, replayed (`Tests/Smtp.lean`), and run live against aiosmtpd when its environment is there; what it decides is proved (`Lanes/Lib/Mail/SmtpSound.lean`) |
 | `Lanes/Lib/Net/Ip.lean` | `oracles/go/netip` | |
 | `Lanes/Lib/Net/Percent.lean` | `oracles/go/url` | Through the URL's cases, which decode and encode with it (`Tests/Oracle/Url.lean`) |
 | `Lanes/Lib/Net/Url.lean` | `oracles/go/url` | |
@@ -136,7 +144,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Outside/Cache.lean` | | Owed: a recorded run against Redis needs a service in the nightly job; checked against a seeded bug in `Tests/Cache.lean` |
 | `Lanes/Outside/Clock.lean` | | A clock is not a service to record: its jumps and skew are what NTP and the kernel document; checked against a seeded bug in `Tests/WallClock.lean` |
 | `Lanes/Outside/Effects/Basic.lean` | | The class of services with a lifecycle; its instances are below |
-| `Lanes/Outside/Effects/Email.lean` | `oracles/moto/ses.jsonl` | |
+| `Lanes/Outside/Effects/Email.lean` | `oracles/moto/ses.jsonl` | Through SES. SMTP's sessions with aiosmtpd are recorded (`oracles/aiosmtpd`) but not checked against the model: no system sends through SMTP in them |
 | `Lanes/Outside/Environment.lean` | `Tests/Environment.lean` | Not a service: the model is any list of variables, so there is nothing a real environment could do that it does not allow. Run live: a reader on the process's environment reads what `IO.getEnv` reads. Its parsers of values are Lean's `String.toNat?` and `String.toInt?` and a fixed list of words, with no standard to read differently |
 | `Lanes/Outside/Events.lean` | | Owed, with Payments: webhooks need a service that sends them; runs written by hand (`Tests/Outside.lean`) |
 | `Lanes/Outside/FileSystem.lean` | `Tests/FileSystem.lean` | The model below as an outside; runs written by hand, with `io` errors and a power loss |
@@ -161,7 +169,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Aws/CloudFront.lean` | `oracles/botocore` | The policy and the whole link, signature included, against botocore's `CloudFrontSigner` |
 | `Lanes/Services/Aws/Imds.lean` | | Client only (`docs/decisions/D113-service-models.md`): tested against fakes of the metadata service (IMDSv2) and of a container's endpoint, written from AWS's documentation, run in `Tests/Aws/Imds.lean`; no emulator of either runs in CI |
 | `Lanes/Services/Aws/Refresh.lean` | | A policy, not a format: proved (`Aws.Refresh.current_fresh`, `Aws.Refresh.refresh_in_time`) and model-checked against a model of the metadata service (`Tests/Aws/Refresh.lean`) |
-| `Lanes/Services/Aws/Ses.lean` | `oracles/go/mail`, `oracles/moto` | The address check against `net/mail`; the calls against moto |
+| `Lanes/Services/Aws/Ses.lean` | `oracles/moto` | The calls against moto; its address check is `Lanes/Lib/Mail/Basic.lean`'s |
 | `Lanes/Services/Aws/Sqs.lean` | `oracles/moto/sqs.jsonl` | The calls against moto (`Tests/Aws/SqsMoto.lean`) |
 | `Lanes/Services/Oidc.lean` | | Imports the modules below |
 | `Lanes/Services/Oidc/GitHub.lean` | | Client only (`docs/decisions/D113-service-models.md`): GitHub's answers in the shapes its REST documentation gives, written by hand (`Tests/Oidc/GitHub.lean`); none is recorded from GitHub |

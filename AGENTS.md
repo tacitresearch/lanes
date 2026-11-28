@@ -27,7 +27,8 @@ lake exe lanes stats       # the totals no file holds: trusted lines, decisions
 - Run `lake build --wfail`, `lake test`, `lake exe lanesCheck` and `lake exe lanes lint` before
   calling a task done. CI runs them in that order, then `lint --fix` must change nothing, then a
   generated app is built and tested, the small examples are built and checked, and
-  `examples/rookery` runs as a job of its own. A pull
+  `examples/rookery` and `examples/expenses` (whose proofs use Mathlib) run as jobs of their
+  own. A pull
   request that changes only documentation is built and linted, and the other jobs are skipped
   (the `changes` job of `.github/workflows/ci.yml` says which files count).
 - A test that needs PostgreSQL runs when `LANES_POSTGRES=host:port` names one, and says it is
@@ -147,8 +148,9 @@ argument.
 
 1.6 **Layers run one way.** Runtime modules import `Std` only; proof modules (`Lanes.Semantics`,
 `…Proofs`) are imported only by proof files (lint `layering`). No cycles. The library uses no
-Mathlib or CSLib; an application may use them for its own proofs (#130), from its proof files
-only (lint `layering`).
+Mathlib or CSLib; an application may use them for its own proofs, from its proof files only
+(lint `layering`), as `examples/expenses` does with Mathlib (`docs/ARCHITECTURE.md`, "The proof
+layer").
 Each module of `Lanes/` is in one package of `docs/decisions/D99-layered-packages.md`, and imports modules of Lanes only from its
 package and those below it: the semantics and the checker; actors, and the standard library
 beside them; the runtime; the web; the umbrella `Lanes`, which with all below it is the core; and
