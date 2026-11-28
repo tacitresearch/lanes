@@ -1,0 +1,37 @@
+name = "expenses"
+version = "0.1.0"
+defaultTargets = ["Expenses", "expenses", "check"]
+testDriver = "check"
+# Lake's artifact cache: each output is stored once per toolchain, by its content, shared by
+# every project on this machine, and hard-linked into `.lake/build`.
+enableArtifactCache = true
+restoreAllArtifacts = true
+
+[[require]]
+name = "lanes"
+path = "../.."
+
+# The one example that requires Mathlib, for its proofs only (Lanes rule 1.6, D112, #130). The
+# tag is the one Mathlib made for Lanes' toolchain (`lean-toolchain`): move the two together.
+# Fetch Mathlib's built files with `lake exe cache get` before the first `lake build`.
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "v4.37.0-rc1"
+
+# `Expenses` and `Expenses.Web` import Lanes and Lean core only, so the executables link no
+# Mathlib. The proofs, which import Mathlib, are under `Expenses/Proofs/` (lint `layering`) and
+# are roots of their own: `lake build` builds them, and nothing that runs imports them.
+[[lean_lib]]
+name = "Expenses"
+roots = ["Expenses", "Expenses.Web", "Expenses.Proofs", "Expenses.Proofs.Axioms"]
+
+# The web application: `expenses [port]`.
+[[lean_exe]]
+name = "expenses"
+root = "Main"
+
+# The model checks and the front's tests, run by `lake test`.
+[[lean_exe]]
+name = "check"
+root = "Check"

@@ -271,6 +271,54 @@ jobs:
       - name: Model checks, and the application over HTTP on PostgreSQL, through a restart
         run: ../../scripts/with-postgres lake test
 
+  # The example whose proofs use Mathlib (#130). Lanes requires no Mathlib (D112), so this is
+  # where a change of Lanes that clashes with it (a name, an instance, a notation, the
+  # toolchain) fails. Mathlib's built files come from Mathlib's own cache (`lake exe cache
+  # get`, never a build); its downloads are kept in the Actions cache, keyed on the example's
+  # manifest, so a run with the same Mathlib only fetches the sources and unpacks them.
+  expenses:
+    needs: [runner, changes, compile]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ fromJSON(needs.runner.outputs.label) }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: examples/expenses
+    env:
+      MATHLIB_CACHE_DIR: ${{ github.workspace }}/examples/expenses/.lake/mathlib-cache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+      - id: lean
+        uses: ./.github/actions/lean
+        with:
+          system: expenses
+      - id: mathlib-key
+        run: echo "key=mathlib-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('examples/expenses/lake-manifest.json') }}" >> "$GITHUB_OUTPUT"
+      - id: mathlib
+        if: steps.lean.outputs.warm != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: examples/expenses/.lake/mathlib-cache
+          key: ${{ steps.mathlib-key.outputs.key }}
+      - name: Mathlib's built files
+        run: lake exe cache get
+      - if: steps.lean.outputs.warm != 'true' && steps.mathlib.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: examples/expenses/.lake/mathlib-cache
+          key: ${{ steps.mathlib-key.outputs.key }}
+      - name: Build, with the proofs
+        run: lake build --wfail
+      - if: steps.lean.outputs.warm != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: examples/expenses/.lake/build
+          key: ${{ steps.lean.outputs.system-key }}
+      - name: Model checks and the front's tests
+        run: lake test
+
   # What a user on a Mac does: the build, the tests and a generated app, on GitHub's runner.
   macos:
     needs: changes
@@ -303,7 +351,7 @@ jobs:
   # succeeded or was skipped: skipped because only documentation changed, since a job whose
   # needs failed is skipped too, but then a job it needs has failed.
   build:
-    needs: [runner, changes, compile, check, oracle, test, examples, rookery, macos]
+    needs: [runner, changes, compile, check, oracle, test, examples, rookery, expenses, macos]
     if: always()
     runs-on: ubuntu-latest
     steps:
