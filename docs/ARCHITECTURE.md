@@ -889,7 +889,7 @@ Also:
 ## Mail and SMTP
 
 Mail for any relay (Postmark, Mailgun, SES's SMTP endpoint, a company's), in its own root,
-`Lanes.Lib.Mail`, out of `import Lanes` (`docs/decisions/new-smtp.md`). An address is checked
+`Lanes.Lib.Mail`, out of `import Lanes` (`docs/decisions/D126-smtp.md`). An address is checked
 once (`Mail.Address.of?`, which SES uses too). A message (`Mail.Message`) is written as RFC 5322
 and MIME say: From, To, Cc, Reply-To, Subject, Date and Message-ID; text in a header as it is,
 or as RFC 2047's encoded words; a field of several mailboxes folded one to a line; a body of

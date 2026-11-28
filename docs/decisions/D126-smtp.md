@@ -1,4 +1,4 @@
-# D?. Mail through SMTP, and messages written for any relay
+# D126. Mail through SMTP, and messages written for any relay
 
 Status: Accepted
 
