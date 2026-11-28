@@ -41,6 +41,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/websockets` | websockets, its Sans-I/O protocol | 15.0.1 | `oracles/websockets/requirements.txt` | A WebSocket server's side of a connection: frames, fragments, control frames and close codes |
 | `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
 | `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
+| `oracles/publicsuffix` | The Public Suffix List's own tests, `tests/test_psl.txt` | the list's commit `5138c39538e3` | `scripts/public-suffix-list.py`, which writes it with the rules | the public suffixes and registrable domains of `Lanes/Lib/Net/PublicSuffix.lean` |
 | `oracles/libpq` | libpq, the copy psycopg-binary's wheel ships, loaded with ctypes; the program refuses another major | 18, in psycopg-binary 3.3.9 | `oracles/libpq/requirements.txt` | PostgreSQL's connection strings, URIs and service file |
 | `oracles/postgres` | PostgreSQL | 16 (16.15 recorded) | the CI job's `postgresql-16` | the recorded runs of the key-value and the typed store models, and the typed store's answers against their meaning |
 
@@ -92,6 +93,8 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Net/Ip.lean` | `oracles/go/netip` | |
 | `Lanes/Lib/Net/Percent.lean` | `oracles/go/url` | Through the URL's cases, which decode and encode with it (`Tests/Oracle/Url.lean`) |
 | `Lanes/Lib/Net/Url.lean` | `oracles/go/url` | |
+| `Lanes/Lib/Net/PublicSuffix.lean` | `oracles/publicsuffix` | The list's tests at the commit the rules are from, in `lake test` (`Tests/PublicSuffix.lean`) |
+| `Lanes/Lib/Net/PublicSuffix/List.lean` | | Data, not a format: the list's rules as `scripts/public-suffix-list.py` writes them |
 | `Lanes/Lib/Path.lean` | `oracles/go/path` | `clean` and `join` against `path.Clean` and `path.Join`; `under` has no counterpart in Go's `path` and is proved (`Path.under_names`) |
 | `Lanes/Lib/Pool.lean` | | Decisions, not a format: proved (`Pool.run_size`, `Pool.never_again`) and model-checked (`Tests/PostgresPool.lean`) |
 | `Lanes/Lib/RateLimit.lean` | `oracles/go/rate` | |
