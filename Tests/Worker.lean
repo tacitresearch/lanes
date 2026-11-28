@@ -343,6 +343,56 @@ def liveConfig : Worker.Config Bool :=
     attempt_ms := 1000, claim_ms := 1000
     classify := fun ok => if ok then .ok else .retry "refused" }
 
+/-- A system that asks the store and reports each result with the id it came back under. -/
+inductive AskIn where
+  | ask (c : Db.Call Nat)
+  | answer (r : Db.Reply Nat)
+  deriving DecidableEq, Repr, Hashable
+
+inductive AskOut where
+  | call (c : Db.Call Nat)
+  | done (r : Db.Reply Nat)
+  deriving DecidableEq, Repr, Hashable
+
+abbrev askSig : Signature where
+  Id := Unit
+  Msg _ := AskIn
+  In := AskIn
+  Out := AskOut
+
+abbrev asker : System askSig where
+  State _ := Unit
+  actor _ :=
+    { init := ()
+      step := fun s msg =>
+        match msg with
+        | .ask c => (s, [.emit (.call c)])
+        | .answer r => (s, [.emit (.done r)]) }
+  accept x := ⟨(), x⟩
+
+instance : askSig.Inspect := {}
+instance : asker.Inspect := {}
+
+def askPort : Db.Port askSig Nat Nat where
+  call | .call c => some c | .done _ => none
+  reply r := .answer r
+  replied | .answer r => some r | .ask _ => none
+
+/-- Calls through `Typed.handler`, each answered `10 n` for request `n`: every result comes back
+under its own call's id. -/
+def underIds (pool : Pool) : Async (List (String × Bool)) := do
+  let store : Typed.Store Nat Nat := { pool, handler := fun n => .pure (10 * n) }
+  let done ← IO.mkRef ([] : List (Db.Reply Nat))
+  let rt ← Runtime.startWith asker {} fun rt out => do
+    Typed.handler askPort store rt out
+    if let .done r := out then done.modify (· ++ [r])
+  for n in [0:3] do rt.input (.ask ⟨n, n + 1⟩)
+  let _ ← Checks.Fake.waitFor 5000 do return (← done.get).length ≥ 3
+  rt.stop
+  let replies ← done.get
+  return [("jobs worker on postgres: the store's adapter hands each result back under its call's id",
+    replies.length == 3 && replies.all fun r => r.result == .committed (10 * (r.id + 1)))]
+
 /-- The worker on a real PostgreSQL, when `LANES_POSTGRES` names one: three effects written by
 the application, one of them twice under one key, and a service that refuses the first attempt
 at one of them. -/
@@ -360,6 +410,7 @@ def onPostgres : IO (List (String × Bool)) := do
   unless errors.isEmpty do return [(s!"jobs worker on postgres: the table is created: {errors}", false)]
   let agrees ← (Typed.prepare cfg [liveQueue.table] []).block
   let pool ← Pool.new cfg
+  let ids ← (underIds pool).block
   let store : Typed.Store (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) :=
     { pool, handler := beside (fun key => liveQueue.enqueue key key 0) (liveQueue.handler liveConfig.jobs) }
   let reader : Typed.Store Unit (List (Job String)) :=
@@ -395,7 +446,7 @@ def onPostgres : IO (List (String × Bool)) := do
     ("jobs worker on postgres: a refused attempt is made again, under the same key",
       seen.countP (·.2 == "flaky") == 2 && seen.length == 4),
     ("jobs worker on postgres: each attempt is given the attempt's deadline",
-      !given.isEmpty && given.all (· == liveConfig.attempt_ms)) ]
+      !given.isEmpty && given.all (· == liveConfig.attempt_ms)) ] ++ ids
 
 def live : IO (List (String × Bool)) := do
   return (← overHttp.block) ++ (← onPostgres)
