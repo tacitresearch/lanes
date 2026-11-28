@@ -28,10 +28,8 @@ namespace Lanes.TimeFormat
 
 open Civil Digits
 
-def isDigit (c : Char) : Bool := 48 ≤ c.toNat && c.toNat ≤ 57
-
-theorem isDigit_char {d : Nat} (h : d < 10) : isDigit (char d) = true := by
-  have : ∀ d, d < 10 → isDigit (char d) = true := by decide
+theorem isDigit_char {d : Nat} (h : d < 10) : (char d).isDigit = true := by
+  have : ∀ d, d < 10 → (char d).isDigit = true := by decide
   exact this d h
 
 /-- A fixed number of decimal digits; the callers give the length. -/
@@ -85,9 +83,9 @@ def clock? (h1 h2 m1 m2 s1 s2 : Char) : Option TimeOfDay := do
 
 def fraction? : List Char → Option (Nat × List Char)
   | '.' :: rest =>
-    if rest.takeWhile isDigit = [] then none
-    else (num? ((rest.takeWhile isDigit ++ List.replicate 9 '0').take 9)).map
-      fun n => (n, rest.dropWhile isDigit)
+    if rest.takeWhile Char.isDigit = [] then none
+    else (num? ((rest.takeWhile Char.isDigit ++ List.replicate 9 '0').take 9)).map
+      fun n => (n, rest.dropWhile Char.isDigit)
   | rest => some (0, rest)
 
 def offset? : List Char → Option Offset
@@ -213,7 +211,7 @@ theorem trimZeros_append (l : List Char) :
     = (l.reverse.takeWhile (· == '0')).length by simp only [List.length_reverse]; omega]
   exact hl
 
-theorem mem_fixed_digit {w n : Nat} {c : Char} (h : c ∈ fixed 10 w n) : isDigit c = true := by
+theorem mem_fixed_digit {w n : Nat} {c : Char} (h : c ∈ fixed 10 w n) : c.isDigit = true := by
   simp only [fixed, List.mem_map] at h
   obtain ⟨d, hd, rfl⟩ := h
   exact isDigit_char (lt_of_mem_split (by omega) hd)
@@ -251,13 +249,13 @@ theorem trimZeros_ne_nil {n : Nat} (hn : n < 1000000000) (h0 : n ≠ 0) :
   exact h0 (Option.some.inj hv).symm
 
 theorem fraction?_chars {n : Nat} (hn : n < 1000000000) {rest : List Char}
-    (hr : ∀ c ∈ rest.head?, isDigit c = false) (hdot : rest.head? ≠ some '.') :
+    (hr : ∀ c ∈ rest.head?, c.isDigit = false) (hdot : rest.head? ≠ some '.') :
     fraction? (fractionChars n ++ rest) = some (n, rest) := by
-  have hnil : rest.takeWhile isDigit = [] := by
+  have hnil : rest.takeWhile Char.isDigit = [] := by
     cases rest with
     | nil => rfl
     | cons c rest => simp [hr c rfl]
-  have hdrop : rest.dropWhile isDigit = rest := by
+  have hdrop : rest.dropWhile Char.isDigit = rest := by
     cases rest with
     | nil => rfl
     | cons c rest => simp [hr c rfl]
@@ -269,7 +267,7 @@ theorem fraction?_chars {n : Nat} (hn : n < 1000000000) {rest : List Char}
     | nil => rfl
     | cons c rest => simp only [List.nil_append]; unfold fraction?; split <;> simp_all
   · rename_i h0
-    have hall : ∀ c ∈ trimZeros (fixed 10 9 n), isDigit c = true :=
+    have hall : ∀ c ∈ trimZeros (fixed 10 9 n), c.isDigit = true :=
       fun c hc => mem_fixed_digit (mem_trimZeros hc)
     simp only [List.cons_append, fraction?, takeWhile_append_of_forall hall, hnil, List.append_nil,
       dropWhile_append_of_forall hall, hdrop, trimZeros_ne_nil hn h0, ite_false,
@@ -297,11 +295,11 @@ theorem offset?_chars (o : Offset) : offset? (offsetChars o.val) = some o := by
       apply Subtype.ext; simp only; omega
 
 theorem head_offsetChars (o : Int) :
-    (∀ c ∈ (offsetChars o).head?, isDigit c = false) ∧ (offsetChars o).head? ≠ some '.' := by
+    (∀ c ∈ (offsetChars o).head?, c.isDigit = false) ∧ (offsetChars o).head? ≠ some '.' := by
   unfold offsetChars
   split
   · decide
-  · split <;> simp [isDigit]
+  · split <;> simp [Char.isDigit]
 
 theorem parseRfc3339_print {t : Timestamp} {s : String} (h : printRfc3339? t = some s) :
     parseRfc3339 s = some t := by

@@ -192,7 +192,7 @@ def interpretTests : List (String × Bool) :=
 
 /-! ## The model of an object store -/
 
-/-- A caller of the store: asked, it calls with a deadline; told, it reports. -/
+/-- A caller of the store: asked, it calls with a deadline of `deadline_ms`; told, it reports. -/
 inductive In where
   | ask (id : Nat) (op : Op)
   | reply (id : Nat) (answer : Rpc.Reply Answer)
@@ -209,16 +209,18 @@ abbrev storeSig : Signature where
   In := In
   Out := Out
 
-abbrev caller : System storeSig where
+abbrev callerWithin (deadline_ms : Nat) : System storeSig where
   State _ := Unit
   actor _ :=
     { init := ()
       step := fun s msg =>
         match msg with
-        | .ask id op => (s, [.emit (.call ⟨id, 3000, op⟩)])
+        | .ask id op => (s, [.emit (.call ⟨id, deadline_ms, op⟩)])
         | .reply id answer => (s, [.emit (.done id answer)])
       recover := fun s => (s, []) }
   accept x := ⟨(), x⟩
+
+abbrev caller : System storeSig := callerWithin 3000
 
 instance : storeSig.Inspect := {}
 instance : caller.Inspect := {}
@@ -435,7 +437,35 @@ def conformance : Async (List (String × Bool)) := do
     ("s3 handler: the run with the fake is one the model of an object store allows",
       world.allows events) ]
 
+/-- How long a call through `S3.handler` to a store that never answers waits, with the call's
+deadline and the client's timeout given, and its answer. -/
+def waited (deadline_ms timeout_ms : Nat) : Async (Option (Rpc.Reply Answer) × Nat) := do
+  let (server, port) ← Lanes.Testing.serve (fun _ => pure none)
+  let b : Bucket := { name := "test", region := "us-east-1",
+                      endpoint := { host := "127.0.0.1", port, scheme := .http, addressing := .path } }
+  let answer ← IO.mkRef none
+  let rt ← Runtime.startWith (callerWithin deadline_ms) {} fun rt out => do
+    S3.handler s3Port b creds { timeout_ms } rt out
+    if let .done _ a := out then answer.set (some a)
+  let start ← IO.monoMsNow
+  rt.input (.ask 0 (.get (key "k")))
+  let _ ← Lanes.Testing.waitFor 6000 do return (← answer.get).isSome
+  let took := (← IO.monoMsNow) - start
+  rt.stop
+  server.close
+  return (← answer.get, took)
+
+/-- A call waits for its deadline or the client's timeout, whichever is shorter. -/
+def deadlines : Async (List (String × Bool)) := do
+  let (byDeadline, tookDeadline) ← waited 200 10000
+  let (byTimeout, tookTimeout) ← waited 3000 200
+  return [
+    ("s3 handler: a call not answered by its deadline is unknown then, not at the client's longer timeout",
+      byDeadline == some .unknown && tookDeadline < 800),
+    ("s3 handler: a client's timeout shorter than the call's deadline holds",
+      byTimeout == some .unknown && tookTimeout < 800) ]
+
 def live : Async (List (String × Bool)) := do
-  return (← endToEnd) ++ (← conformance)
+  return (← endToEnd) ++ (← conformance) ++ (← deadlines)
 
 end Tests.S3

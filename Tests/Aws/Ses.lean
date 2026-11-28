@@ -157,16 +157,18 @@ abbrev sig : Signature where
   In := In
   Out := Out
 
-/-- A mailer: asked, it sends with a deadline; told, it reports. -/
-abbrev mailer : System sig where
+/-- A mailer: asked, it sends with a deadline of `deadline_ms`; told, it reports. -/
+abbrev mailerWithin (deadline_ms : Nat) : System sig where
   State _ := Unit
   actor _ :=
     { init := ()
       step := fun s msg =>
         match msg with
-        | .ask id m => (s, [.emit (.send ⟨id, 1000, m⟩)])
+        | .ask id m => (s, [.emit (.send ⟨id, deadline_ms, m⟩)])
         | .reply id answer => (s, [.emit (.done id answer)]) }
   accept x := ⟨(), x⟩
+
+abbrev mailer : System sig := mailerWithin 1000
 
 instance : sig.Inspect := {}
 instance : mailer.Inspect := {}
@@ -210,6 +212,25 @@ def conformance : Async (List (String × Bool)) := do
       world.allows events),
     ("ses handler: and the model refuses an answer given twice", !world.allows twice) ]
 
+/-- A send through `Ses.handler` to `slow@`, which is never answered, with a call's deadline of
+three seconds and a client's timeout of 200 ms: the shorter holds, as for an attempt (`perform`). -/
+def impatient : Async (List (String × Bool)) := do
+  let seen ← IO.mkRef []
+  let (server, port_) ← Fake.serve (handle Tests.S3.creds seen)
+  let answer ← IO.mkRef none
+  let rt ← Runtime.startWith (mailerWithin 3000) {} fun rt out => do
+    Ses.handler port (endpointAt port_) Tests.S3.creds { timeout_ms := 200 } rt out
+    if let .done _ a := out then answer.set (some a)
+  let start ← IO.monoMsNow
+  let some m := msg? ["slow@b.co"] | return [("ses handler: the message", false)]
+  rt.input (.ask 0 m)
+  let _ ← Fake.waitFor 5000 do return (← answer.get).isSome
+  let took := (← IO.monoMsNow) - start
+  rt.stop
+  server.close
+  return [("ses handler: a client's timeout shorter than the call's deadline holds",
+    (← answer.get) == some .unknown && took < 800)]
+
 /-- `perform`, the worker's attempt: the message its render makes of the job's work, sent with the
 attempt's deadline, the job's id unsent. -/
 def outbox : Async (List (String × Bool)) := do
@@ -244,6 +265,6 @@ def outboxTests : List (String × Bool) :=
 def tests : List (String × Bool) := addressTests ++ requestTests ++ answerTests ++ outboxTests
 
 def live : Async (List (String × Bool)) := do
-  return (← exchanges) ++ (← conformance) ++ (← outbox)
+  return (← exchanges) ++ (← conformance) ++ (← impatient) ++ (← outbox)
 
 end Checks.Ses
