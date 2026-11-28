@@ -95,13 +95,13 @@ def linkTest : Async (List (String × Bool)) := do
   background do pending.resolve (← fetch port "/never")
   let unanswered ← waitFor 10000 do return (← server.inFlight) == 1
   server.stop
-  let abandoned ← await pending
+  let abandoned ← within 10000 (await pending)
   return [
     ("web: a link reaches its route with the value it was printed from, whatever the text",
       echoed.all (·)),
     ("web: a body over the limit is refused", tooLarge.startsWith "HTTP/1.1 413"),
     ("web: stopping with a request in flight answers it and ends",
-      unanswered && abandoned.startsWith "HTTP/1.1 503") ]
+      unanswered && abandoned.any (·.startsWith "HTTP/1.1 503")) ]
 
 def deadlineTest : Async (List (String × Bool)) := do
   let server ← serve (Server.system mute) slugBridge
@@ -181,14 +181,16 @@ def arriveTest : Async (List (String × Bool)) := do
     release.resolve ()
     server.stop
     return [("web: a request whose work is in IO begins it", false)]
-  let second ← fetch port "/b"
+  -- Let in, it would wait for the release.
+  let second ← within 5000 (fetch port "/b")
   release.resolve ()
   let first ← await first
   let third ← fetch port "/c"
   server.stop
   return [
     ("web: beyond arriving_max, a request whose work is in IO is answered 503 at once",
-      second.startsWith "HTTP/1.1 503" && first.endsWith "worked" && third.endsWith "worked") ]
+      second.any (·.startsWith "HTTP/1.1 503") && first.endsWith "worked"
+        && third.endsWith "worked") ]
 
 /-! The connection loop over a real socket: the bytes as a client sends them, in pieces, pipelined,
 slowly or too many, and connections kept, left idle, beyond the bound and open at `stop`. -/
