@@ -228,8 +228,27 @@ def hangUp : Bool :=
     && ended.contains (.write 0 lastChunk) && ended.getLast? == some .close && c''.closed
     && !c''.wantsInput cfg
 
+/-- The server stops while a request that streams waits for its answer; the answer then opens a
+stream, which ends at once: of events, its head and its last chunk, of bytes, cut short. Neither
+pulls the system, and the connection closes. -/
+def stopThenStream : Bool :=
+  let cfg : Config := { streams := some fun r => r.path == ["ev"] || r.path == ["dl"] }
+  let answer (path : String) (r : Response) :=
+    let (c, _) := ({} : Conn).step cfg 0 (.received s!"GET /{path} HTTP/1.1\r\nHost: h\r\n\r\n".toUTF8)
+    let (c, _) := c.step cfg 0 .stop
+    c.step cfg 0 (.responded 0 r)
+  let noPull (actions : List Action) := !actions.any (· matches .pull ..)
+  let (evs, evActions) := answer "ev" Response.events
+  let (dl, dlActions) := answer "dl" Response.stream
+  evActions.contains (.write 0 lastChunk) && evActions.getLast? == some .close && evs.closed
+    && noPull evActions
+    && dlActions.getLast? == some .close && dl.closed && noPull dlActions
+    && !dlActions.any (· matches .write ..)
+
 def tests : List (String × Bool) :=
-  [ ("http conn: a stream of events after a head that says Connection: close is read for its end, "
+  [ ("http conn: a stream that opens after the server stops ends at once, of events with its last "
+      ++ "chunk, of bytes cut short", stopThenStream),
+    ("http conn: a stream of events after a head that says Connection: close is read for its end, "
       ++ "what else comes is dropped, and the client leaving ends it", hangUp),
     ("http conn: the model reads three requests and refuses one",
       (readAll pipelined 8 0).1.length == 3 && (readAll smuggled 8 0).1.length == 2

@@ -360,6 +360,18 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.step_ended_events' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.step_ended_events
 
+/-- info: 'Lanes.Http.Conn.step_ending' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_ending
+
+/-- info: 'Lanes.Http.Conn.step_stop_ending' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_stop_ending
+
+/-- info: 'Lanes.Http.Conn.step_responded_ending_events' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_responded_ending_events
+
+/-- info: 'Lanes.Http.Conn.step_responded_ending_bytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_responded_ending_bytes
+
 /-- info: 'Lanes.Http.Conn.flushStream_going' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.flushStream_going
 
