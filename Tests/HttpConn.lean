@@ -287,6 +287,34 @@ def tests : List (String × Bool) :=
           == [("x-content-type-options", "nosniff")]
         && (((String.fromUTF8? (refusal .contentTooLarge)).getD "").splitOn
           "X-Content-Type-Options: nosniff").length == 2),
+    ("http conn: the date is the wall clock's second, in IMF-fixdate",
+      httpDate 784111777000 == some "Sun, 06 Nov 1994 08:49:37 GMT"
+        && httpDate 784111777999 == httpDate 784111777000),
+    ("http conn: given the date, every response carries it once, unless it has its own",
+      let date := httpDate 784111777000
+      let answered := { ({} : Conn) with date }.run cfg
+        [(0, .received "GET /a HTTP/1.1\r\nHost: h\r\n\r\n".toUTF8), (0, .answered 0 (.text "a"))]
+      (answered.2.any fun
+          | .write 0 bytes => (((String.fromUTF8? bytes).getD "").splitOn
+              "Date: Sun, 06 Nov 1994 08:49:37 GMT\r\n").length == 2
+          | _ => false)
+        && (sendable false { headers := [("date", "x")] } date).headers.filter
+            (·.1.toLower == "date") == [("date", "x")]
+        && (sendable false { status := 99 } date).headers == [("Date", "Sun, 06 Nov 1994 08:49:37 GMT")]
+        && (sendable false (.text "a")).headers.all (·.1 != "Date")),
+    ("http conn: a refusal of its own carries the date and is noted with its status, once",
+      let (c, actions) := { ({} : Conn) with date := httpDate 0 }.run cfg
+        [(0, .received ("GET / HTTP/1.1\r\nHost: h\r\nX: " ++ String.ofList (List.replicate 70 'a')).toUTF8)]
+      c.refused == some 431 && actions == [.write 0 (refusal .fieldsTooLarge (httpDate 0)), .close]
+        && (String.fromUTF8? (refusal .fieldsTooLarge (httpDate 0))).any
+          (·.contains "Date: Thu, 01 Jan 1970 00:00:00 GMT")),
+    ("http conn: a request cut short at its deadline is noted as a 408; an idle close is not",
+      let (cut, actions) := ({} : Conn).run cfg [(0, .received "GET / HT".toUTF8), (5, .tick)]
+      let (idle, _) := ({} : Conn).run cfg [(1, .tick), (2, .tick)]
+      cut.refused == some 408 && actions == [.write 0 timeout, .close] && idle.refused == none),
+    ("http conn: a request read and answered is not noted as refused",
+      let (c, _) := steps {} [.received "GET / HTTP/1.1\r\nHost: h\r\n\r\n".toUTF8, .answered 0 {}]
+      c.refused == none),
     ("http conn: no more connections are taken than the bound, and none while stopping",
       let (a, n) := ({} : Count).admit 1
       let (b, n) := n.admit 1

@@ -53,6 +53,13 @@ def drain (ops : Ops) : BaseIO Unit :=
 def refused (ops : Ops) : BaseIO Unit := do
   if ops.config.counting then ops.stats.modify (·.refuse)
 
+/-- A connection refused a request itself, with `status`: counted, and written to the access
+log. -/
+def refusal (ops : Ops) (status : Nat) : BaseIO Unit := do
+  if ops.config.counting then ops.stats.modify (·.refusal status)
+  if ops.config.accessLog.isOn then
+    ops.config.accessLog.write (Refused.line { time_ms := ← Log.wallMs, status })
+
 def health (ops : Ops) (probe : Probe) : BaseIO Health :=
   return { recovered := probe.recovered, stopping := probe.stopping || (← ops.draining.get) }
 
