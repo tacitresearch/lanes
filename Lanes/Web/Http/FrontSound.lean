@@ -7,7 +7,6 @@ module
 public import Lanes.Proof.JoinSound
 public import Lanes.Proof.Lift
 public import Lanes.Proof.MapIOSound
-public import Lanes.Runtime.KernelSound
 public import Lanes.Web.Http.Front
 
 /-!
@@ -620,20 +619,6 @@ theorem fronted_answered_nodup (henv : (env.link none (.inl ())).duplicating = f
   List.nodup_iff_count.mpr fun id =>
     Nat.le_trans (fronted_answered_le_arrived henv hrun id) (List.nodup_iff_count.mp hdistinct id)
 
-/-- The same of the events the runtime's kernel reports, whatever the shell does with it. -/
-theorem kernel_fronted_answered_le_arrived (sys : System σ) (bridge : Bridge σ)
-    (config : GateConfig) [Hashable (frontedSig σ).Id]
-    (ops : List (Kernel.Op (frontedSig σ))) (id : ReqId) :
-    let booted := Kernel.boot (fronted sys bridge config)
-    let events := booted.2.map .output ++ (booted.1.exec ops).events
-    (Fronted.answered events).count id ≤ (Fronted.arrived events).count id := by
-  dsimp only
-  obtain ⟨evs, _, hrun, hawake, -⟩ := (Kernel.exec_reachable (fronted sys bridge config) ops).1
-  have hanswered : Fronted.answered evs = Fronted.answered _ := Event.filterMap_eq_of_awake (fun _ => rfl) hawake
-  have harrived : Fronted.arrived evs = Fronted.arrived _ := Event.filterMap_eq_of_awake (fun _ => rfl) hawake
-  rw [← hanswered, ← harrived]
-  exact fronted_answered_le_arrived rfl hrun id
-
 end Fronted
 
 /-! From `fronted sys` to `served sys`, the system `Http.serve` runs. -/
@@ -683,22 +668,6 @@ theorem served_answered_nodup (henv : (env.link none (.inl ())).duplicating = fa
     (hdistinct : (Served.arrived events).Nodup) : (Served.answered events).Nodup :=
   List.nodup_iff_count.mpr fun id =>
     Nat.le_trans (served_answered_le_arrived henv hrun id) (List.nodup_iff_count.mp hdistinct id)
-
-/-- The same of the events the runtime's kernel reports, whatever the shell does with it. -/
-theorem kernel_served_answered_le_arrived (sys : System σ) (bridge : Bridge σ)
-    (config : GateConfig) [Hashable (servedSig σ).Id]
-    (ops : List (Kernel.Op (servedSig σ))) (id : ReqId) :
-    let booted := Kernel.boot (served sys bridge config)
-    let events := booted.2.map .output ++ (booted.1.exec ops).events
-    (Served.answered events).count id ≤ (Served.arrived events).count id := by
-  dsimp only
-  obtain ⟨evs, _, hrun, hawake, -⟩ := (Kernel.exec_reachable (served sys bridge config) ops).1
-  have hanswered : Served.answered evs = Served.answered _ :=
-    Event.filterMap_eq_of_awake (fun _ => rfl) hawake
-  have harrived : Served.arrived evs = Served.arrived _ :=
-    Event.filterMap_eq_of_awake (fun _ => rfl) hawake
-  rw [← hanswered, ← harrived]
-  exact served_answered_le_arrived rfl hrun id
 
 end Served
 
