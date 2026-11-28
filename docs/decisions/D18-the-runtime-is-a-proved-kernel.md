@@ -1,6 +1,6 @@
 # D18. The runtime is a proved kernel inside a thin shell
 
-Status: Partly superseded by D110-volatile-actors.md (parallelism from several shards: one process's scheduler runs actors in parallel)
+Status: Partly superseded by D110-volatile-actors.md (parallelism from several shards: one process's scheduler runs actors in parallel) and by D116-free-running.md (the shell feeding the kernel: the runtime is the free-running scheduler, and the kernel the loopback's reference)
 
 *Supersedes D13 and D16.*
 

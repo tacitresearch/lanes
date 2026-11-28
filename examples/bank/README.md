@@ -6,7 +6,6 @@ message in flight.
 
 ```bash
 cd examples/bank
-mkdir -p .lake && ln -s ../../../.lake/packages .lake/packages   # share the fetched dependencies
 lake build      # the bank and its proofs
 lake test       # the model checks, and the lost credit found
 ```

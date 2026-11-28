@@ -18,7 +18,7 @@ README that names its client, its model and its oracle, and says which of two it
 | `Lanes/Services/S3/` | S3, for any S3-compatible store: calls, multipart and browser uploads | checked: model plus oracle |
 | `Lanes/Services/Aws/` | AWS: SES; role credentials, SQS's calls, CloudFront's signed links | SES checked: model plus oracle; the rest client only |
 | `Lanes/Services/Oidc/` | Sign-in presets: Google and GitHub | client only |
-| `Lanes/Services/Stripe/` | Payments in the shape of Stripe's PaymentIntent | checked: model plus oracle, with the client and the oracle still owed |
+| `Lanes/Services/Stripe/` | Payments in the shape of Stripe's PaymentIntent | a model only, which `examples/payments` proves against; the client and the oracle are owed |
 
 The rules:
 

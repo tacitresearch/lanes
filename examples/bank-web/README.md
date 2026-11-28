@@ -5,7 +5,6 @@ to inputs and from outputs to HTML fragments, and htmx in the browser.
 
 ```bash
 cd examples/bank-web
-mkdir -p .lake && ln -s ../../../.lake/packages .lake/packages   # share the fetched dependencies
 lake build
 lake test                # what the page asks for and what the bridge makes of it
 lake exe bankWeb 8080    # serves http://127.0.0.1:8080

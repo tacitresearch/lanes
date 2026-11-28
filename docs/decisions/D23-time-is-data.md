@@ -1,6 +1,6 @@
 # D23. Time is data, and a shard is a thread
 
-Status: Partly superseded by D110-volatile-actors.md (a shard on one thread: the scheduler becomes free-running)
+Status: Partly superseded by D110-volatile-actors.md and D116-free-running.md (a shard on one thread: actors run free on worker threads)
 
 *Refines D18, after a second independent review.*
 
