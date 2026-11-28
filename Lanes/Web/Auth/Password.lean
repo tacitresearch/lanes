@@ -219,7 +219,7 @@ def read? (s : String) : Option Stored :=
   | '$' :: _ => (Phc.parse? s).map .phc
   | _ => (Digest.ofHex? s).map .raw
 
-private theorem hexDigit_ne : ∀ b : UInt8, Bytes.hexDigit b ≠ '$' := by decide
+private theorem char_ne : ∀ d, d < 16 → Digits.char d ≠ '$' := by decide
 
 theorem read?_text (s : Stored) : read? s.text = some s := by
   cases s with
@@ -234,7 +234,7 @@ theorem read?_text (s : Stored) : read? s.text = some s := by
       | nil => simp [Digest.hex, Bytes.hex] at h
       | cons b l =>
         simp [Digest.hex, Bytes.hex] at h
-        exact hexDigit_ne _ h.1
+        exact char_ne _ (by have := b.toNat_lt; omega) h.1
     unfold read? text
     split
     · rename_i rest h; exact absurd h (hn rest)

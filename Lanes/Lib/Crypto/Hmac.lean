@@ -5,10 +5,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Crypto.Sha256
+public import Lanes.Lib.Encoding.Digits
 
 /-!
-HMAC-SHA-256 (RFC 2104) in pure Lean, with what a signed token needs around it: hex, and a
-comparison that reads every byte whatever it finds.
+HMAC-SHA-256 (RFC 2104) in pure Lean, with what a signed token needs around it: a comparison
+that reads every byte whatever it finds, and hex (`Bytes.hex`, from
+`Lanes/Lib/Encoding/Digits.lean`).
 
 These are the references: programs use OpenSSL's (`hmac`, `Bytes.same`,
 `Lanes/Lib/Crypto/Native.lean`), and `Tests/Crypto.lean` checks they agree. Tested against RFC 4231.
@@ -73,44 +75,6 @@ theorem sameReference_iff (a b : ByteArray) : sameReference a b = true ↔ a = b
     exact this
   · rintro rfl
     exact ⟨rfl, fun k => by simp⟩
-
-def hexDigit (n : UInt8) : Char :=
-  if n < 10 then Char.ofNat (48 + n.toNat) else Char.ofNat (87 + n.toNat)
-
-def hex (bytes : ByteArray) : String :=
-  String.ofList (bytes.data.toList.flatMap fun (b : UInt8) => [hexDigit (b >>> 4), hexDigit (b &&& 15)])
-
-def nibble? (c : Char) : Option UInt8 :=
-  if '0' ≤ c ∧ c ≤ '9' then some (c.toNat - 48).toUInt8
-  else if 'a' ≤ c ∧ c ≤ 'f' then some (c.toNat - 87).toUInt8
-  else none
-
-def unhexList : List Char → Option (List UInt8)
-  | [] => some []
-  | hi :: lo :: rest => do
-    let h ← nibble? hi
-    let l ← nibble? lo
-    return (h <<< 4 ||| l) :: (← unhexList rest)
-  | [_] => none
-
-/-- Lowercase hex only, so that one byte string has one spelling. -/
-def unhex? (s : String) : Option ByteArray :=
-  (unhexList s.toList).map fun bytes => ⟨bytes.toArray⟩
-
-private theorem nibbles : ∀ b : UInt8, nibble? (hexDigit (b >>> 4)) = some (b >>> 4)
-    ∧ nibble? (hexDigit (b &&& 15)) = some (b &&& 15) ∧ ((b >>> 4) <<< 4 ||| (b &&& 15)) = b := by
-  decide
-
-private theorem unhexList_hex (bytes : List UInt8) :
-    unhexList (bytes.flatMap fun (b : UInt8) => [hexDigit (b >>> 4), hexDigit (b &&& 15)]) = some bytes := by
-  induction bytes with
-  | nil => rfl
-  | cons b bytes ih =>
-    obtain ⟨hi, lo, joined⟩ := nibbles b
-    simp [unhexList, hi, lo, joined, ih]
-
-theorem unhex?_hex (bytes : ByteArray) : unhex? (hex bytes) = some bytes := by
-  simp [unhex?, hex, unhexList_hex]
 
 end Bytes
 

@@ -121,11 +121,7 @@ inductive Piece where
 
 def isWs (c : Char) : Bool := c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0c'
 
-def isAlpha (c : Char) : Bool := ('a' ≤ c && c ≤ 'z') || ('A' ≤ c && c ≤ 'Z')
-
-def lowerAscii (c : Char) : Char := if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
-
-def lowerName (cs : List Char) : String := String.ofList (cs.map lowerAscii)
+def lowerName (cs : List Char) : String := String.ofList (cs.map Char.toLower)
 
 /-- What a value or a name runs to, and the rest. -/
 def span (stop : Char → Bool) (cs : List Char) : List Char × List Char :=
@@ -198,14 +194,14 @@ def pieces : Nat → List Char → List Piece → List Piece
         | _ => afterComment rest
       pieces fuel rest acc
     | '<' :: '/' :: c :: rest =>
-      if isAlpha c then
+      if c.isAlpha then
         let (name, r) := tagName (c :: rest)
         pieces fuel ((r.dropWhile (· != '>')).drop 1) (.finish name :: acc)
       else if c == '>' then pieces fuel rest acc
       else pieces fuel ((rest.dropWhile (· != '>')).drop 1) acc
     | '<' :: '!' :: rest | '<' :: '?' :: rest => pieces fuel ((rest.dropWhile (· != '>')).drop 1) acc
     | '<' :: c :: rest =>
-      if isAlpha c then
+      if c.isAlpha then
         let (name, r) := tagName (c :: rest)
         match attrs (r.length + 1) r [] with
         | none => acc
