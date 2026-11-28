@@ -43,8 +43,9 @@ structure Program where
   /-- Where the file of cases is written. -/
   scratch : System.FilePath
 
-def step (cmd : String) (args : Array String) (cwd : Option System.FilePath := none) : IO Unit := do
-  let out ← IO.Process.output { cmd, args, cwd }
+def step (cmd : String) (args : Array String) (cwd : Option System.FilePath := none)
+    (env : Array (String × Option String) := #[]) : IO Unit := do
+  let out ← IO.Process.output { cmd, args, cwd, env }
   if out.exitCode != 0 then
     throw (IO.userError s!"{cmd} {" ".intercalate args.toList} failed:\n{out.stderr}{out.stdout}")
 
@@ -56,9 +57,16 @@ def setUp (root : System.FilePath) : Reference → IO Program
     let cache ← cacheDir root
     let bin := cache / "go" / dir
     IO.FS.createDirAll (cache / "go")
+    -- `go.mod`'s `toolchain` is only the least Go that builds the module: a newer `go` on the
+    -- machine would build with itself, and its standard library is another reference (Go 1.26's
+    -- `mime` has its own type for `.webm`). So the build uses exactly that Go.
+    let goMod ← IO.FS.readFile (root / "oracles" / "go" / "go.mod")
+    let some toolchain := (goMod.splitOn "\n").findSome? fun line =>
+        (line.dropPrefix? "toolchain ").map (·.toString.trimAscii.toString)
+      | throw (IO.userError "oracles/go/go.mod names no toolchain")
     -- `oracles/go/mime` sets which database Go's `mime` reads through `go:linkname`.
     step "go" #["build", "-ldflags=-checklinkname=0", "-o", bin.toString, s!"./{dir}"]
-      (root / "oracles" / "go")
+      (root / "oracles" / "go") #[("GOTOOLCHAIN", some toolchain)]
     return { cmd := bin.toString, scratch := bin.addExtension "cases.jsonl" }
   | .python dir => do
     let venv := (← cacheDir root) / "venv" / dir

@@ -5,7 +5,8 @@
 // TypeByExtension adds a MIME database to Go's small table, and on unix reads the machine's.
 // So that the answers are the same on every machine, Go's own loader is pointed at the database
 // pinned beside this program, `globs2` (FreeDesktop's shared-mime-info 2.4, as Ubuntu 24.04's
-// package 2.4-4 installs it), and at no mime.types file: the lists of files it reads are set
+// package 2.4-4 installs it), and at no mime.types file, built with the Go that
+// `oracles/go/go.mod` names: the lists of files it reads are set
 // through go:linkname, which is why the program is built with -checklinkname=0.
 package main
 
@@ -15,6 +16,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"runtime"
 	_ "unsafe"
 
 	"lanes/oracles/internal/cases"
@@ -43,11 +45,16 @@ func pin() (cleanup func()) {
 	}
 	mimeGlobs = []string{path}
 	typeFiles = nil
-	// Read it now, while the file is there: mime loads its database once. .py is in it and
-	// not in Go's own table.
-	if mime.TypeByExtension(".py") == "" {
-		fmt.Fprintln(os.Stderr, "mime: the pinned database was not read")
-		os.Exit(2)
+	// Read it now, while the file is there: mime loads its database once. Each check is an
+	// answer only the pinned file gives with Go 1.24.7's own table: .py is in no Go's table, and
+	// .webm is audio/webm in newer FreeDesktop databases and in Go 1.26's table, which wins over
+	// any database.
+	for ext, want := range map[string]string{".py": "text/x-python; charset=utf-8", ".webm": "video/webm"} {
+		if got := mime.TypeByExtension(ext); got != want {
+			fmt.Fprintf(os.Stderr, "mime: %s is %q, not the pinned database's %q: another database or another Go (%s)\n",
+				ext, got, want, runtime.Version())
+			os.Exit(2)
+		}
 	}
 	return func() { os.RemoveAll(dir) }
 }
