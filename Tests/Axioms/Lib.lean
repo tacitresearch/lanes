@@ -21,6 +21,13 @@ import Lanes.Lib.Mail.Sound
 /-- info: 'Lanes.Zlib.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Zlib.size_le
 
+-- Lanes.Lib.Encoding.Utf16
+/-- info: 'Lanes.Utf16.decode_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Utf16.decode_eq_some_iff
+
+/-- info: 'Lanes.Utf16.length_eq_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Utf16.length_eq_size
+
 -- Lanes.Lib.Mail.Message
 /-- info: 'Lanes.Mail.Message.wellformed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Mail.Message.wellformed

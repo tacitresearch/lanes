@@ -16,7 +16,7 @@ def rfc : List (String × String) :=
   [("", ""), ("f", "MY======"), ("fo", "MZXQ===="), ("foo", "MZXW6==="), ("foob", "MZXW6YQ="),
     ("fooba", "MZXW6YTB"), ("foobar", "MZXW6YTBOI======")]
 
-/-- Twice the length of the input, so the encoder and the decoder run past any stack. -/
+/-- Longer than any stack, so the encoder and the decoder must run in constant stack. -/
 def large : ByteArray := ⟨(Array.range 3000000).map (·.toUInt8)⟩
 
 def tests : List (String × Bool) :=
