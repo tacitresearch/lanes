@@ -9,7 +9,6 @@ table, so a restart loses no reminder and delivers none again that was taken.
 
 ```bash
 cd examples/reminders
-mkdir -p .lake && ln -s ../../../.lake/packages .lake/packages   # share the fetched dependencies
 lake build            # the application, the proofs and the tests
 lake test             # the model check; with LANES_POSTGRES=host:port, the application on it too
 NOTIFY_URL=http://127.0.0.1:9090 NOTIFY_PATH=/notify lake exe reminders 8080
