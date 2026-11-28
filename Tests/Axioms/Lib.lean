@@ -417,6 +417,13 @@ import Lanes.Lib.Mail.Sound
 /-- info: 'Lanes.RateLimit.allow_after_reserve' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.RateLimit.allow_after_reserve
 
+-- Lanes.Lib.RateLimit.Table
+/-- info: 'Lanes.RateLimit.Table.size_allow_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.RateLimit.Table.size_allow_le
+
+/-- info: 'Lanes.RateLimit.Table.allowed_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.RateLimit.Table.allowed_le
+
 -- Lanes.Lib.Time.Civil
 /-- info: 'Lanes.Civil.ofDays_toDays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Civil.ofDays_toDays

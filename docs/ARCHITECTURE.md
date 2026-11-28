@@ -1327,7 +1327,7 @@ Also:
 - Paths of names separated by `/`: Go's `path.Clean`, idempotent (`Path.clean_clean`), and `path.Join`; `Path.under`, the file a request names below a root, refusing a `..` that would climb out of it, whose result is the root followed by names that are none of `.`, `..` or empty (`Path.under_names`); glob patterns as Go's `path.Match`, which after a star commits to the first place the next chunk matches, with `**` as a whole name matching across `/` (`Lanes/Lib/Glob.lean`). Compared with Go's standard library on generated cases. Their own roots: `import Lanes.Lib.Path`, `import Lanes.Lib.Glob`.
 - RFC 3339 and HTTP dates (`TimeFormat.parseRfc3339_print`, `TimeFormat.parseHttpDate_print`), compared with Go's standard library on generated cases.
 - SHA-256, HMAC-SHA-256, the comparison of byte strings, and Argon2id from OpenSSL's libcrypto (`Native`, bound from `native/lanes.c`), random bytes from its `RAND_bytes` (`Lanes.randomBytes`), with SHA-256, HMAC-SHA-256 and the comparison also in pure Lean as references, both tested against the NIST and RFC 4231 vectors and compared on thousands of random inputs (`Bytes.same_iff`, `Bytes.unhex?_hex` proved).
-- The token bucket of x/time/rate with exact arithmetic (`RateLimit.allowed_le`: at most `burst + rate · w` in a window of `w`; `RateLimit.allow_after_reserve`), compared with Go's on generated cases.
+- The token bucket of x/time/rate with exact arithmetic (`RateLimit.allowed_le`: at most `burst + rate · w` in a window of `w`; `RateLimit.allow_after_reserve`), compared with Go's on generated cases. A table of buckets per key (`Lanes/Lib/RateLimit/Table.lean`) holds at most `maxKeys` (`RateLimit.Table.size_allow_le`) and limits each key as one bucket does (`RateLimit.Table.allowed_le`); a bucket full again is dropped, and a new key that finds no room is refused.
 - URI references (RFC 3986: `Url.parse_print`, resolution as §5.2 with §5.4's examples evaluated and no dot segment left, `Url.dotFree_resolve`, idempotent normalization, `Url.normalize_normalize`), compared with Go's standard library on generated cases.
 - Structured logs (`Lanes/Lib/Log.lean`): a record of a time, a level, a message, attributes and a request id, rendered as one line of JSON in the field order of Go's `slog`, with no control character whatever it holds (`Log.render_oneLine`) and read back by the JSON parser as the record (`Log.parse_render`); a `Log.Logger` writes records at or above its level to standard error or a function (`Lanes/Runtime/IO/Log.lean`). The runtime's own faults and the server's access log are written through it. The logger and what it renders with are in the lowest package (`docs/decisions/D120-stdlib-wave-1.md`).
 - `multipart/form-data` (RFC 7578, RFC 2046 §5.1): `Multipart.parse` within limits on the body's size, the parts and each part's header lines, refusing what is over them (`Multipart.parse_tooLarge`, `Multipart.length_le_of_parse`, `Multipart.headers_le_of_parse`), and `Multipart.write`, read back by `parse` for parts that are `valid` and `clear` of the delimiter (`Multipart.parse_write`); a field's name and a file's name read back (`Multipart.name?_field`, `Multipart.filename?_file`). Compared with Go's `mime/multipart` on generated and edited bodies, where Go is laxer (`oracles/README.md`). `Request.form` reads a multipart body's text fields and `Request.file?` its files; `Loopback.postParts` posts one in a test.
@@ -1404,7 +1404,7 @@ Where: `Lanes/Testing/`.
 ### Claims
 
 - A fake S3 on a local port that checks every signature as S3 would, presigned links' included, takes a browser's form only under its signed policy and refuses one over its size as S3 does (`EntityTooLarge`), takes multipart uploads with S3's part sizes, order and ETags, and keeps the objects.
-- A scripted browser that keeps cookies by name and path and sends forms from its origin.
+- A scripted browser (`Lanes/Testing/Browser.lean`) that keeps cookies by name, domain and path until they expire, a `Secure` one only over a secure channel, sends forms from its origin, and follows redirects within its site when asked; tested against a local server (`Tests/Testing.lean`).
 
 ### Limits
 
@@ -1544,9 +1544,9 @@ Where: `examples/payments/Shop.lean`.
 
 ### Reminders
 
-Reminders over HTTP, each a job of a jobs table in PostgreSQL, posted by the worker to a notification service at its time and again until it is taken, refused, out of attempts or cancelled; a restart loses none and delivers none again that was taken.
+Reminders over HTTP, each a job of a jobs table in PostgreSQL, posted by the worker to a notification service at its time and again until it is taken, refused, out of attempts or cancelled; a restart loses none and delivers none again that was taken. Only the members it lists sign in, with a session, and each form that changes something carries the member's form token.
 
-Where: `examples/reminders/Reminders/App.lean`.
+Where: `examples/reminders/Reminders/App.lean`, `examples/reminders/Reminders/Web.lean`.
 
 #### Claims
 
@@ -1556,6 +1556,7 @@ Where: `examples/reminders/Reminders/App.lean`.
 | Reminders: a reminder is delivered only once every database the store may hold has it; at a service that honours keys, none takes effect twice | `Reminders.delivered_committed`, `Reminders.delivered_once`; same gate | Every environment model; PostgreSQL behaves like the model; the service as `Idempotent.server` | proved |
 | Reminders: no more than `maxReminders` wait; a reminder sent was taken | `examples/reminders/Reminders/Check.lean`, run by its `lake test` | A reminder refused and sent on a retry; a cancel and a second reminder | checked |
 | Reminders: a reminder refused twice is sent on its third attempt, under one key; one that waits is cancelled; after a restart on the same database the reminders are as they were and none is delivered again | `examples/reminders/Test.lean`, when `LANES_POSTGRES` names a server | A local notification service | tested against PostgreSQL 16, nightly |
+| Reminders: a request without a member's session, a form without the member's token, and a sign-in of an address not listed are refused; a session outlives a restart | `examples/reminders/Test.lean`, through the test kit's browser and identity provider, when `LANES_POSTGRES` names a server | The provider verifies the address | tested |
 
 Also:
 
