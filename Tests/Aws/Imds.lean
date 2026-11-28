@@ -32,7 +32,7 @@ def container : String :=
 
 def ok (body : String) : Response := { status := 200, body := body.toUTF8 }
 
-def env (pairs : List (String × String)) (name : String) : Option String := pairs.lookup name
+def env (pairs : List (String × String)) : Environment.Vars := pairs
 
 def unitTests : List (String × Bool) :=
   let src : Source := .instance
@@ -111,6 +111,14 @@ def chainTests : List (String × Bool) :=
       (match chain (env [("AWS_EC2_METADATA_DISABLED", "TRUE")]) with | .none => true | _ => false)
         && (match chain (env (("AWS_EC2_METADATA_DISABLED", "true") :: keys)) with
             | .keys _ => true
+            | _ => false)),
+    ("credentials chain: a variable set to the empty text is unset",
+      (match chain (env [("AWS_ACCESS_KEY_ID", ""), ("AWS_SECRET_ACCESS_KEY", "s"),
+          ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", ""), ("AWS_EC2_METADATA_DISABLED", "true")]) with
+        | .none => true
+        | _ => false)
+        && (match chain (env (("AWS_SESSION_TOKEN", "") :: keys)) with
+            | .keys c => c.sessionToken.isNone
             | _ => false)),
     ("signing: a link or a form lasts as asked, or until its credentials expire, whichever is sooner",
       S3.expiryWithin ⟨900, by decide⟩ 1000 none == some ⟨900, by decide⟩
@@ -219,7 +227,8 @@ def outages : Async (List (String × Bool)) := do
     ("imds provider: with no service, no credentials, a reason, and a bounded wait",
       nothing.isNone && why.isSome && state.backoff_ms ≤ quick.maxBackoff_ms) ]
 
-/-- A metadata service that never answers: the fetch fails at its deadline, not the client's. -/
+/-- A metadata service that never answers: the fetch fails at its deadline when the client's
+timeout is longer, and at the client's timeout when that is shorter. -/
 def silent : Async (List (String × Bool)) := do
   let (server, port) ← Fake.serve fun _ => pure none
   let p ← Credentials.start (instanceAt port) quick { timeout_ms := 4000 }
@@ -227,10 +236,31 @@ def silent : Async (List (String × Bool)) := do
   let failed ← Fake.waitFor 3000 do return (← p.failure).isSome
   let took := (← IO.monoMsNow) - start
   p.stop
+  let q ← Credentials.start (instanceAt port) quick { timeout_ms := 100 }
+  let start ← IO.monoMsNow
+  let cut ← Fake.waitFor 3000 do return (← q.failure).isSome
+  let tookCut := (← IO.monoMsNow) - start
+  q.stop
   server.close
   return [
     ("imds provider: a service that does not answer fails the fetch at its deadline",
-      failed && took < quick.deadline_ms + 1500) ]
+      failed && took < quick.deadline_ms + 1500),
+    ("imds provider: a client's timeout shorter than the fetch's deadline holds",
+      cut && tookCut < quick.deadline_ms - 400) ]
+
+/-- A metadata service that answers each call in 400 ms: the three calls of a fetch take longer
+than its deadline together, though each is within it, so the fetch fails and hands out none. -/
+def unhurried : Async (List (String × Bool)) := do
+  let m ← Metadata.new 3600
+  let (server, port) ← Fake.serve fun r => do IO.sleep 400; m.handle r
+  let p ← Credentials.start (instanceAt port) quick
+  let failed ← Fake.waitFor 3000 do return (← p.failure).isSome
+  let none_ ← keyOf p
+  p.stop
+  server.close
+  return [
+    ("imds provider: a fetch's deadline counts from its start, across its calls",
+      failed && none_.isNone) ]
 
 /-- Credentials that expire within seconds, from a provider then stopped: it asks for nothing
 more, and hands out none once they are past their expiry less the skew. -/
@@ -338,7 +368,7 @@ def signNow : Async (List (String × Bool)) := do
     ("s3 with no credentials: no link", none_.isNone) ]
 
 def live : Async (List (String × Bool)) := do
-  return (← refreshes) ++ (← outages) ++ (← silent) ++ (← stopped) ++ (← containerEndpoint) ++ (← s3)
+  return (← refreshes) ++ (← outages) ++ (← silent) ++ (← unhurried) ++ (← stopped) ++ (← containerEndpoint) ++ (← s3)
     ++ (← signNow)
 
 end Checks.Imds

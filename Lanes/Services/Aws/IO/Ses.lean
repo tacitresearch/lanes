@@ -5,7 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Aws.Ses
-public import Lanes.Services.S3.IO.Client
+public import Lanes.Web.IO.Client
+public import Lanes.Web.IO.SigV4
 
 /-!
 The SES adapter's IO: credentials read from their source at each send, the wall clock to sign
@@ -25,7 +26,7 @@ whether it was sent, or when the source has no credentials, and nothing is sent.
 def exchange (e : Endpoint) (creds : SigV4.Source) (m : Message) (config : Client.Config := {}) :
     Async (Option Answer) := do
   let some creds ← creds.read | return none
-  return (← Client.exchange (call e creds (← S3.now) m) config).map interpret
+  return (← Client.exchange (call e creds (← SigV4.now) m) config).map interpret
 
 private def sendCall {σ : Signature} {sys : System σ} [Hashable σ.Id] (port : Port σ)
     (e : Endpoint) (creds : SigV4.Source) (config : Client.Config) (rt : Runtime sys)
@@ -45,10 +46,12 @@ def handler {σ : Signature} {sys : System σ} [Hashable σ.Id] (port : Port σ)
   if let some call := port.called out then sendCall port e creds config rt call
 
 /-- An attempt of a job of an outbox (`Postgres.Typed.Worker.start`'s `perform`): the message
-`render` makes of the job's work, sent once with the attempt's deadline. SES takes no
-idempotency key, so the job's id is not sent (`Worker.callPort`). -/
+`render` makes of the job's work, sent once, waiting for the attempt's deadline or the client's
+timeout, whichever is shorter (`Worker.Config.attempt_ms`). SES takes no idempotency key, so
+the job's id is not sent (`Worker.callPort`). -/
 def perform {W : Type} (render : W → Message) (e : Endpoint) (creds : SigV4.Source)
     (config : Client.Config := {}) : Int64 → Nat → W → Async (Option Answer) :=
-  fun _ deadline_ms work => exchange e creds (render work) { config with timeout_ms := deadline_ms }
+  fun _ deadline_ms work =>
+    exchange e creds (render work) { config with timeout_ms := min config.timeout_ms deadline_ms }
 
 end Aws.Ses

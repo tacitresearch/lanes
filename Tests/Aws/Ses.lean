@@ -222,12 +222,18 @@ def outbox : Async (List (String × Bool)) := do
   let start ← IO.monoMsNow
   let slow ← attempt 8 200 "slow@b.co"
   let took := (← IO.monoMsNow) - start
+  let impatient := perform render (endpointAt port_) Tests.S3.creds { config with timeout_ms := 200 }
+  let start ← IO.monoMsNow
+  let cut ← impatient 9 3000 "slow@b.co"
+  let tookCut := (← IO.monoMsNow) - start
   server.close
   return [
     ("ses outbox: an attempt sends the message of the job's work, once",
-      sent == some (.sent "m-0") && (← seen.get) == [["ann@b.co"], ["slow@b.co"]]),
+      sent == some (.sent "m-0") && (← seen.get) == [["ann@b.co"], ["slow@b.co"], ["slow@b.co"]]),
     ("ses outbox: an attempt with no answer by its deadline is none, at the attempt's deadline",
-      slow.isNone && took < 800) ]
+      slow.isNone && took < 800),
+    ("ses outbox: a client's timeout shorter than the attempt's deadline holds",
+      cut.isNone && tookCut < 800) ]
 
 def outboxTests : List (String × Bool) :=
   [ ("ses outbox: sent is done, throttling and a 5xx another attempt, a refusal for good",

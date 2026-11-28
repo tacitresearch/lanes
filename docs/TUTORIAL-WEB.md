@@ -408,7 +408,7 @@ def setup (port : Nat) : Environment.Reader Setup := do
 ```lean
   let d ← Environment.load (setup port) "shelf"
   let key ← loadKey ((args[1]?.map System.FilePath.mk).getD "shelf.secrets")
-  let some creds ← S3.credentialsFromEnv
+  let some creds ← SigV4.credentialsFromEnv
 ```
 
 The database is named as libpq's variables name it, and at the start `main` runs the

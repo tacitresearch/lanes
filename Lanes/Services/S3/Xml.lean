@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std
+public import Lanes.Lib.Encoding.Digits
 
 /-!
 The part of XML 1.0 that S3's answers use, read into a tree: elements, whose attributes are
@@ -66,22 +67,15 @@ def skipAttributes (quote : Option Char) : List Char → Option (Bool × List Ch
       else if c == '<' || c == '&' then none
       else skipAttributes none rest
 
-def hexValue? (c : Char) : Option Nat :=
-  if c.isDigit then some (c.toNat - 48)
-  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 87)
-  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 55) else none
-
-/-- The code point a character reference names, decimal or after `x` in hex, with any number of
-leading zeros and at most the digits of the largest. -/
+/-- The code point a character reference names, decimal or after `x` in hex digits of either
+case, with any number of leading zeros and at most the digits of the largest. -/
 def codePoint? : List Char → Option Nat
   | 'x' :: hex =>
     let significant := hex.dropWhile (· == '0')
-    if hex.isEmpty || significant.length > 6 then none
-    else significant.foldlM (fun n c => (16 * n + ·) <$> hexValue? c) 0
+    if hex.isEmpty || significant.length > 6 then none else Digits.ofChars? 16 significant
   | digits =>
     let significant := digits.dropWhile (· == '0')
-    if digits.isEmpty || significant.length > 7 || !digits.all Char.isDigit then none
-    else some (significant.foldl (fun n c => 10 * n + (c.toNat - 48)) 0)
+    if digits.isEmpty || significant.length > 7 then none else Digits.ofChars? 10 digits
 
 def charRef? (digits : List Char) : Option Char :=
   (codePoint? digits).bind fun n => if xmlChar n then some (Char.ofNat n) else none

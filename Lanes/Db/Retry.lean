@@ -15,7 +15,8 @@ sent). The driver runs it in attempts, each a transaction of its own, and decide
 with `Retry.next`, pure, which `Lanes/Services/Postgres/IO/Db.lean` only follows: a conflict (a
 serialization failure, a deadlock, or what `Postgres.Sql.retryable` counts with them), or a
 connection lost before `COMMIT` was sent, rolled the attempt back, so it is tried again, up to
-`attempts_max` attempts; anything else ends the call. A lost `COMMIT` is never tried again: it may have committed.
+`attempts_max` attempts, after the wait `Retry.backoff_ms` gives; anything else ends the call. A
+lost `COMMIT` is never tried again: it may have committed.
 
 `Served` is what the server did with an attempt, for the theorem that a call that committed
 after retries is one run of its transaction against the state it committed against
@@ -69,6 +70,26 @@ def next {A : Type} (attempts_max n : Nat) : Attempt A → Option (Result A)
   | .unknown => some .unknown
   | .conflict => if n + 1 < attempts_max then none else some (.failed .conflict)
   | .dropped => if n + 1 < attempts_max then none else some (.failed .unavailable)
+
+/-- How long the driver waits before the attempt after attempt `n`: from `base_ms`, twice as long
+each time, at most `max_ms`, the second half of it drawn by `jitter`. A conflict means another
+transaction is still running or committing; an attempt made at once meets it again, and calls
+that met meet again unless they wait apart. -/
+def backoff_ms (base_ms max_ms n jitter : Nat) : Nat :=
+  let full := min max_ms (base_ms * 2 ^ n)
+  full / 2 + jitter % (full / 2 + 1)
+
+theorem backoff_le (base_ms max_ms n jitter : Nat) : backoff_ms base_ms max_ms n jitter ≤ max_ms := by
+  simp only [backoff_ms]
+  have hmin := Nat.min_le_left max_ms (base_ms * 2 ^ n)
+  generalize min max_ms (base_ms * 2 ^ n) = full at *
+  have := Nat.mod_lt jitter (Nat.add_one_pos (full / 2))
+  omega
+
+theorem half_le_backoff (base_ms max_ms n jitter : Nat) :
+    min max_ms (base_ms * 2 ^ n) / 2 ≤ backoff_ms base_ms max_ms n jitter := by
+  simp only [backoff_ms]
+  omega
 
 /-- The driver's loop, over the outcomes of its attempts from attempt `n`. -/
 def loop {A : Type} (attempts_max : Nat) (n : Nat) : List (Attempt A) → Result A

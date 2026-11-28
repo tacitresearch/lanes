@@ -81,7 +81,7 @@ semantics, the checker and the proofs below are about every system of actors.
 | Other adapters | `Lanes/Outside/Basic.lean`, `Lanes/Outside/{Clock,IO/Clock}.lean`, `Lanes/Web/IO/Client.lean`, `Lanes/Web/Http/{Grammar,Wire,WireSound}.lean` | `Response.read_wire`, `Request.fields_framing`; conformance tests |
 | The platform: the file system | `Lanes/Outside/FileSystem/{Basic,Replace,Log}.lean`, `Lanes/Outside/FileSystem.lean`, `Lanes/Outside/IO/FileSystem.lean`, `Lanes/Lib/File.lean` | `Replace.crash`, `Replace.failed`, `Replace.done`, `Log.crash`, `Log.failed`, `Fs.crash_mem_crashes`; the crash rules and the binding are trusted |
 | Models of external services | `Lanes/Outside/{Rpc,Idempotent,Events,ObjectStore,Queue,Cache,Clock,Throttle}.lean`, `Lanes/Services/S3/MultipartModel.lean`, `Lanes/Services/Stripe/Payments.lean`, `Lanes/Outside/Effects/`, `Lanes/Web/Http/SharedCache.lean`, `Lanes/Proof/Outputs.lean` | `Idempotent.at_most_once`, `Rpc.answered_le_called`, `Events.deliveries_le`, `ObjectStore.read_sent`, `ObjectStore.held_sent`, `Multipart.read_listed`, `Queue.received_le`, `Cache.read_sent`, `Clock.wall_back_le`, `Throttle.wait_le`, `SharedCache.serve_storable`, `SharedCache.serve_of_leaks`, `System.Emits.outputs`; that a real service conforms is trusted |
-| Signature Version 4 and the S3 client | `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Services/S3/{Basic,Xml,Post,PostSound,Multipart}.lean`, `Lanes/Services/S3/IO/Client.lean` | `SigV4.target_sign`, `SigV4.sortQuery_sorted`, `SigV4.canonicalHeaders_sorted`, `SigV4.encode_chunks`, `S3.Post.form_policy`, `S3.Post.admitted_bounded`, `S3.Multipart.Plan.count_le`, `S3.Multipart.Plan.range_full`; signatures tested against AWS's vectors and botocore, the client against a fake S3, the multipart flow model-checked; its IO trusted |
+| Signature Version 4 and the S3 client | `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Web/IO/SigV4.lean`, `Lanes/Services/S3/{Basic,Xml,Post,PostSound,Multipart}.lean`, `Lanes/Services/S3/IO/Client.lean` | `SigV4.target_sign`, `SigV4.sortQuery_sorted`, `SigV4.canonicalHeaders_sorted`, `SigV4.encode_chunks`, `S3.Post.form_policy`, `S3.Post.admitted_bounded`, `S3.Multipart.Plan.count_le`, `S3.Multipart.Plan.range_full`; signatures tested against AWS's vectors and botocore, the client against a fake S3, the multipart flow model-checked; its IO trusted |
 | AWS | `Lanes/Services/Aws/{Refresh,Imds,Ses,SesSound,Sqs,CloudFront,CloudFrontSound}.lean`, `Lanes/Services/Aws/IO/{Credentials,Ses}.lean` | `Aws.Refresh.current_fresh`, `Aws.Refresh.refresh_in_time`, `Aws.Ses.toAddresses_json`, `Aws.CloudFront.cannedPolicy_eq`; the IO is trusted |
 | Mail and SMTP | `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/{Basic,Message,MessageSound,Smtp,SmtpSound,Outbox}.lean`, `Lanes/Lib/Mail/IO/Smtp.lean` | `Mail.Message.wellformed`, `Mail.Message.header_fields`, `Smtp.Conn.step_secret`, `Smtp.Conn.step_private`, `Smtp.Conn.step_uncertain`, `Smtp.dataLines_stuff`; compared with Python's `email`, sessions with aiosmtpd; the IO is trusted |
 | PostgreSQL and the store model | `Lanes/Services/Postgres/{Bytes,Message,MessageSound,Scram,Conn,ConnSound,ConnInfo,Settings,Table}.lean`, `Lanes/Lib/Pool.lean`, `Lanes/Services/Postgres/IO/{Client,Pool}.lean`, `Lanes/Lib/Crypto/Certificate.lean`, `Lanes/Outside/Store/{Basic,Sound}.lean` | `Backend.read_encode`, `Frontend.decode_encode`, `Conn.run_fifo`, `Conn.step_committed`, `Conn.step_query`, `Conn.tls_first`, `Conn.run_bound`, `Conn.onMessage_binds`, `Pool.run_size`, `Pool.never_again`, `SslMode.defaultFor_disable`, `Store.write_skew`, `Store.lost_commit_either`; the IO is trusted, and that the server behaves like the model is a premise |
@@ -825,7 +825,7 @@ whose answer was lost, which `S3.upload` performs, model-checked against the mul
 below (`docs/decisions/D78-bounded-and-large-uploads.md`), and run against moto's S3, with
 calls by hand, in a run the model allows.
 
-Where: `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Services/S3/`, `Lanes/Services/S3/IO/Client.lean`,
+Where: `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Web/IO/SigV4.lean`, `Lanes/Services/S3/`, `Lanes/Services/S3/IO/Client.lean`,
 `Lanes/Outside/ObjectStore.lean`, `Lanes/Services/S3/MultipartModel.lean`.
 
 ### Claims
@@ -1036,7 +1036,10 @@ transaction only. `Txn.run` is what it means; `TableOf α` puts a Lean type on a
 driver (`Lanes/Services/Postgres/IO/Db.lean`) runs it at `SERIALIZABLE`, one statement per operation
 (`Lanes/Services/Postgres/Sql.lean`, pure), and tries again after a serialization failure, a deadlock,
 a unique violation or a connection lost before `COMMIT`, up to `attempts_max` attempts, as
-`Retry.next` says (`Lanes/Db/Retry.lean`). The model (`Lanes/Db/Model.lean`) is an `Outside`: a
+`Retry.next` says (`Lanes/Db/Retry.lean`). Before each new attempt it waits `Retry.backoff_ms`,
+doubled each time and drawn in its second half: a conflict means another transaction is still
+running or committing, and an attempt made at once meets it again, so that a call made beside a
+few others could spend its attempts in milliseconds and fail. The model (`Lanes/Db/Model.lean`) is an `Outside`: a
 call takes effect at one moment between its request and its reply, as one run of its handler; a
 failed call never did; a call answered unknown may have taken effect, or may later, or never.
 
@@ -1048,6 +1051,7 @@ Where: `Lanes/Db/`, `Lanes/Services/Postgres/Sql.lean`, `Lanes/Services/Postgres
 | --- | --- | --- | --- |
 | An invariant of the database that every transaction of a handler keeps holds in every database the model allows after every run, with lost `COMMIT`s, failures and calls taking effect late | `Db.invariant`, `Lanes/Db/Sound.lean`; gate `Tests/Axioms/Db.lean` | The start satisfies it; PostgreSQL behaves like the model | proved |
 | A call that committed after retries answers what one run of its transaction answers on the state it committed against, and leaves that run's state | `Retry.loop_committed`; gate `Tests/Axioms/Db.lean` | Failed attempts were rolled back; the driver follows `Retry.next` (trusted) | proved |
+| Before each new attempt the driver waits at least half of `backoff_ms` doubled once for each attempt before, and at most `backoffMax_ms`; a call that conflicts with a transaction that is committing commits after it | `Retry.half_le_backoff`, `Retry.backoff_le`; gate `Tests/Axioms/Db.lean`; `Tests/PostgresStore.lean`, against a prepared transaction | The driver sleeps what `Retry.backoff_ms` says (trusted); the other transaction commits within the waits | proved, tested |
 | A transaction answered operation by operation with their meanings is its meaning | `Txn.interp_apply`; gate `Tests/Axioms/Db.lean` | The driver feeds each answer to the next step (trusted) | proved |
 | A derived table reads a value back from its row, and a row that reads back is the row of what it read | `TableOf.ofRow_toRow` of the table `Columns.table` builds, `Columns.toRow_of_ofRow`; gate `Tests/Axioms/Db.lean` | None | proved |
 | A value reads back from the text the driver sends it as | `Postgres.Sql.decode_param`, `Postgres.Sql.decodeRow_param`; gate `Tests/Axioms/Lib.lean` | Values of their columns' types | proved |
