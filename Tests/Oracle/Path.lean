@@ -47,6 +47,16 @@ def matchCases : List (String × String × Option Bool) :=
     ("[^bc", "a", none), ("a[", "a", none), ("a[", "ab", none), ("a[", "x", none),
     ("a/b[", "x", none), ("*x", "xxx", some true)]
 
+/-- Where Go's code and its grammar part, found by the oracle and asked of Go 1.24: after a star,
+Go takes the first place the next chunk matches and does not try a later one, though a class can
+match `/`; and a star skips bytes, so a class can read the middle of a character. -/
+def commitCases : List (String × String × Option Bool) :=
+  [("*[\\]?/]*", "a[\\]a/]-a", some false), ("*[\\]/]*", "]a/]", some false),
+    ("*[^.]*", "a/b", some false), ("*[/]*", "a/b", some true), ("a[/]b", "a/b", some true),
+    ("[^a]", "/", some true), ("*[^a]", "b/", some true), ("*[^é]", "é", some true),
+    ("*[^é]", "a", some true), ("*??", "é", some false), ("*?", "éé", some true), ("*[^☺]", "☺", some true),
+    ("*[^𝄞]a", "𝄞a", some true), ("[^𝄞]", "𝄞", some false)]
+
 def tests : List (String × Bool) :=
   [ ("path: clean agrees with Go's tests of path.Clean",
       cleanCases.all fun (p, want) => Path.clean p == want),
@@ -65,6 +75,8 @@ def tests : List (String × Bool) :=
         && Path.under "/srv/www" "a/b/../../c" == some "/srv/www/c"),
     ("glob: matches as Go's tests of path.Match",
       matchCases.all fun (p, n, want) => Glob.check p n == want),
+    ("glob: commits to the first place, as Go's path.Match does",
+      commitCases.all fun (p, n, want) => Glob.check p n == want),
     ("glob: ** as a whole name matches across /",
       [("a/**/b", "a/b", true), ("a/**/b", "a/x/b", true), ("a/**/b", "a/x/y/b", true),
         ("a/**/b", "a/xb", false), ("a/**/b", "ab", false), ("**/b", "b", true), ("**/b", "x/y/b", true),
@@ -100,7 +112,7 @@ def pathGen : Gen String := do
   let names ← Gen.list (← Gen.below 7) (Gen.pick ["a", "bc", ".", "..", "", "é", ".a", "...", "a."])
   return (← Gen.pick ["", "", "/", "//"]) ++ "/".intercalate names ++ (← Gen.pick ["", "", "/"])
 
-def patternAlphabet : List Char := "ab*?[]^-\\/é".toList
+def patternAlphabet : List Char := "ab*?[]^-\\/é☺𝄞".toList
 
 def case : Gen Case := do
   match ← Gen.below 3 with
@@ -110,11 +122,12 @@ def case : Gen Case := do
     let p ← Gen.text patternAlphabet 8
     let n ← if ← Gen.chance 40 then
         Gen.mutate "ab/-]".toList (String.ofList (p.toList.map fun c => if c == '*' || c == '?' then 'a' else c))
-      else Gen.text "ab/-]\\*^é".toList 8
+      else Gen.text "ab/-]\\*^é☺𝄞".toList 8
     return text (p ++ "\x00" ++ n) "match"
 
 def edges : List Case :=
-  cleanCases.map (text ·.1 "clean") ++ matchCases.map fun (p, n, _) => text (p ++ "\x00" ++ n) "match"
+  cleanCases.map (text ·.1 "clean") ++
+    (matchCases ++ commitCases).map fun (p, n, _) => text (p ++ "\x00" ++ n) "match"
 
 def package : Package where
   name := "path"
