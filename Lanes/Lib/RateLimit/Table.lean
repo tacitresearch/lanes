@@ -1,0 +1,300 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Lib.RateLimit
+public import Std.Data.HashMap.Lemmas
+
+/-!
+A token bucket per key (a user, an address), at most `maxKeys` of them (rule 2.6). A key the
+table does not hold has a full bucket, so a bucket that is full again is dropped without changing
+any answer: a full bucket and a fresh one hold the same credit at every later moment.
+
+Dropping is lazy. A request for a new key when the table is full first drops every bucket full at
+its moment, at most once every `sweep_ms` so that a flood of new keys does not make each request
+scan the table; if no room is made, the request is refused. Refusing, not forgetting a bucket that
+is still in debt, keeps every key's limit: a flood of new keys can only shut out other new keys,
+until buckets fill again (at most `burst / rate` after the flood stops).
+
+Proved: the table never holds more than `maxKeys` buckets (`size_allow_le`), and each key is
+limited as one bucket is: in any window of `w` milliseconds at most `burst + rate · w` tokens go
+to a key (`allowed_le`, from `RateLimit.allowed_le`), whatever the table held before.
+-/
+
+@[expose] public section
+
+namespace Lanes.RateLimit
+
+structure Table.Config where
+  bucket : RateLimit.Config
+  maxKeys : Nat
+  /-- The least time between two sweeps for room. -/
+  sweep_ms : Nat
+  deriving DecidableEq, Repr
+
+structure Table (κ : Type) [BEq κ] [Hashable κ] where
+  buckets : Std.HashMap κ Bucket := ∅
+  swept_ms : Nat := 0
+
+namespace Table
+
+variable {κ : Type} [BEq κ] [Hashable κ]
+
+def get (c : RateLimit.Config) (tab : Table κ) (k : κ) : Bucket := tab.buckets[k]?.getD (full c)
+
+def idle (c : RateLimit.Config) (t_ms : Nat) (b : Bucket) : Bool := decide (c.cap ≤ refill c b t_ms)
+
+/-- Drops every bucket full at `t_ms`. -/
+def sweep (c : RateLimit.Config) (tab : Table κ) (t_ms : Nat) : Table κ :=
+  ⟨tab.buckets.filter (fun _ b => !idle c t_ms b), t_ms⟩
+
+def makeRoom (c : Config) (tab : Table κ) (t_ms : Nat) : Table κ :=
+  if tab.buckets.size < c.maxKeys ∨ t_ms < tab.swept_ms + c.sweep_ms then tab
+  else tab.sweep c.bucket t_ms
+
+/-- `RateLimit.allow` on `k`'s bucket. A new key when the table is full and no room is made is
+refused. -/
+def allow (c : Config) (tab : Table κ) (k : κ) (t_ms n : Nat) : Bool × Table κ :=
+  match tab.buckets[k]? with
+  | some b =>
+    let r := RateLimit.allow c.bucket b t_ms n
+    (r.1, { tab with buckets := tab.buckets.insert k r.2 })
+  | none =>
+    let tab := makeRoom c tab t_ms
+    if tab.buckets.size < c.maxKeys then
+      let r := RateLimit.allow c.bucket (full c.bucket) t_ms n
+      (r.1, if r.1 then { tab with buckets := tab.buckets.insert k r.2 } else tab)
+    else (false, tab)
+
+/-- Requests `(key, t_ms, n)` in turn: the tokens given to `k`. -/
+def allowed (c : Config) (k : κ) : Table κ → List (κ × Nat × Nat) → Nat
+  | _, [] => 0
+  | tab, (k', t, n) :: rest =>
+    (if (allow c tab k' t n).1 && k' == k then n else 0) + allowed c k (allow c tab k' t n).2 rest
+
+theorem size_makeRoom_le [LawfulBEq κ] (c : Config) (tab : Table κ) (t : Nat) :
+    (makeRoom c tab t).buckets.size ≤ tab.buckets.size := by
+  unfold makeRoom sweep
+  split
+  · exact Nat.le_refl _
+  · exact Std.HashMap.size_filter_le_size
+
+/-- The table never holds more than `maxKeys` buckets. -/
+theorem size_allow_le [LawfulBEq κ] (c : Config) {tab : Table κ} (h : tab.buckets.size ≤ c.maxKeys)
+    (k : κ) (t n : Nat) : (allow c tab k t n).2.buckets.size ≤ c.maxKeys := by
+  unfold allow
+  split
+  · rename_i b hb
+    have hm : k ∈ tab.buckets := Std.HashMap.mem_iff_isSome_getElem?.mpr (by simp [hb])
+    simp only [Std.HashMap.size_insert, hm, ite_true]
+    exact h
+  · have := size_makeRoom_le c tab t
+    dsimp only
+    split
+    · split
+      · have := @Std.HashMap.size_insert_le _ _ _ _ (makeRoom c tab t).buckets _ _ k
+          (RateLimit.allow c.bucket (full c.bucket) t n).2
+        dsimp only
+        omega
+      · dsimp only; omega
+    · dsimp only; omega
+
+/-- `b` and `b'` hold the same credit at `t_ms` and after: no request from then on tells them
+apart. -/
+def Agree (c : RateLimit.Config) (t_ms : Nat) (b b' : Bucket) : Prop :=
+  ∀ t', t_ms ≤ t' → refill c b t' = refill c b' t'
+
+theorem Agree.refl (c : RateLimit.Config) (t : Nat) (b : Bucket) : Agree c t b b := fun _ _ => rfl
+
+theorem Agree.trans {c : RateLimit.Config} {t : Nat} {a b d : Bucket} (h₁ : Agree c t a b)
+    (h₂ : Agree c t b d) : Agree c t a d := fun s hs => (h₁ s hs).trans (h₂ s hs)
+
+theorem Agree.mono {c : RateLimit.Config} {t t' : Nat} {b b' : Bucket} (h : Agree c t b b')
+    (ht : t ≤ t') : Agree c t' b b' := fun s hs => h s (Nat.le_trans ht hs)
+
+/-- A bucket full at `t` agrees from then on with a fresh one. -/
+theorem agree_full_of_idle {c : RateLimit.Config} {t : Nat} {b : Bucket} (h : idle c t b = true) :
+    Agree c t (full c) b := by
+  intro s hs
+  simp only [idle, decide_eq_true_eq] at h
+  have hb : refill c b t ≤ refill c b s := by
+    unfold refill
+    have : ((t - b.last_ms : Nat) : Int) ≤ ((s - b.last_ms : Nat) : Int) := by
+      exact_mod_cast (by omega : t - b.last_ms ≤ s - b.last_ms)
+    have : (c.count : Int) * ((t - b.last_ms : Nat) : Int) ≤ c.count * ((s - b.last_ms : Nat) : Int) :=
+      Int.mul_le_mul_of_nonneg_left this (by omega)
+    omega
+  have := refill_le c b s
+  have : refill c (full c) s = c.cap := by
+    unfold refill full
+    have : (0 : Int) ≤ c.count * ((s - 0 : Nat) : Int) := natCast_nonneg_mul _ _
+    simp only
+    omega
+  omega
+
+theorem allow_agree {c : RateLimit.Config} {t t' n : Nat} {b b' : Bucket} (h : Agree c t b b')
+    (ht : t ≤ t') : (RateLimit.allow c b t' n).1 = (RateLimit.allow c b' t' n).1
+      ∧ Agree c t' (RateLimit.allow c b t' n).2 (RateLimit.allow c b' t' n).2 := by
+  unfold RateLimit.allow
+  rw [h t' ht]
+  split
+  · exact ⟨rfl, Agree.refl _ _ _⟩
+  · exact ⟨rfl, h.mono ht⟩
+
+theorem get_sweep_agree [LawfulBEq κ] (c : RateLimit.Config) (tab : Table κ) (t : Nat) (k : κ) :
+    Agree c t ((sweep c tab t).get c k) (tab.get c k) := by
+  unfold sweep get
+  simp only [Std.HashMap.getElem?_filter']
+  cases hk : tab.buckets[k]? with
+  | none => exact Agree.refl _ _ _
+  | some b =>
+    by_cases hi : idle c t b = true
+    · simp only [Option.filter_some, hi, Bool.not_true, Bool.false_eq_true, ite_false,
+        Option.getD_none, Option.getD_some]
+      exact agree_full_of_idle hi
+    · simp only [Option.filter_some, Bool.not_eq_true] at hi ⊢
+      simp only [hi, Bool.not_false, ite_true]
+      exact Agree.refl _ _ _
+
+theorem get_makeRoom_agree [LawfulBEq κ] (c : Config) (tab : Table κ) (t : Nat) (k : κ) :
+    Agree c.bucket t ((makeRoom c tab t).get c.bucket k) (tab.get c.bucket k) := by
+  unfold makeRoom
+  split
+  · exact Agree.refl _ _ _
+  · exact get_sweep_agree _ _ _ _
+
+theorem makeRoom_none [LawfulBEq κ] (c : Config) {tab : Table κ} {k : κ} (t : Nat)
+    (h : tab.buckets[k]? = none) : (makeRoom c tab t).buckets[k]? = none := by
+  unfold makeRoom sweep
+  split
+  · exact h
+  · simp [h]
+
+theorem get_of_none (c : RateLimit.Config) {tab : Table κ} {k : κ} (h : tab.buckets[k]? = none) :
+    tab.get c k = full c := by
+  simp [get, h]
+
+theorem get_insert_self [LawfulBEq κ] (c : RateLimit.Config) (tab : Table κ) (k : κ) (b : Bucket) :
+    ({ tab with buckets := tab.buckets.insert k b } : Table κ).get c k = b := by
+  simp [get]
+
+/-- A request for `k` is `RateLimit.allow` on its bucket, or refused leaving the bucket as it was. -/
+theorem allow_self [LawfulBEq κ] (c : Config) (tab : Table κ) (k : κ) (t n : Nat) :
+    ((allow c tab k t n).1, (allow c tab k t n).2.get c.bucket k)
+        = RateLimit.allow c.bucket (tab.get c.bucket k) t n
+      ∨ ((allow c tab k t n).1 = false
+        ∧ (allow c tab k t n).2.get c.bucket k = tab.get c.bucket k) := by
+  unfold allow
+  split
+  · rename_i b hb
+    left
+    simp only [get_insert_self]
+    simp [get, hb]
+  · rename_i hk
+    have hr := makeRoom_none c t hk
+    dsimp only
+    split
+    · left
+      rw [get_of_none c.bucket hk]
+      split
+      · rename_i hok
+        simp only [get_insert_self]
+      · rename_i hok
+        simp only [Bool.not_eq_true] at hok
+        rw [get_of_none c.bucket hr]
+        have : RateLimit.allow c.bucket (full c.bucket) t n
+            = ((RateLimit.allow c.bucket (full c.bucket) t n).1, full c.bucket) := by
+          unfold RateLimit.allow at hok ⊢
+          split
+          · rename_i hle; simp [hle] at hok
+          · rfl
+        rw [this, hok]
+    · right
+      exact ⟨rfl, by rw [get_of_none c.bucket hr, get_of_none c.bucket hk]⟩
+
+/-- A request for another key leaves `k`'s bucket agreeing with what it was. -/
+theorem allow_other [LawfulBEq κ] (c : Config) (tab : Table κ) {k k' : κ} (h : (k' == k) = false)
+    (t n : Nat) : Agree c.bucket t ((allow c tab k' t n).2.get c.bucket k) (tab.get c.bucket k) := by
+  have hins : ∀ (tab : Table κ) (b : Bucket),
+      ({ tab with buckets := tab.buckets.insert k' b } : Table κ).get c.bucket k = tab.get c.bucket k := by
+    intro tab b
+    simp [get, Std.HashMap.getElem?_insert, h]
+  unfold allow
+  split
+  · rw [hins]; exact Agree.refl _ _ _
+  · dsimp only
+    split
+    · split
+      · rw [hins]; exact get_makeRoom_agree c tab t k
+      · exact get_makeRoom_agree c tab t k
+    · exact get_makeRoom_agree c tab t k
+
+theorem allowed_cons (c : Config) (k : κ) (tab : Table κ) (k' : κ) (t n : Nat)
+    (rest : List (κ × Nat × Nat)) :
+    allowed c k tab ((k', t, n) :: rest)
+      = (if (allow c tab k' t n).1 && k' == k then n else 0)
+        + allowed c k (allow c tab k' t n).2 rest := rfl
+
+/-- What a key is given is what one bucket gives on some of its requests: the others were refused
+for want of room. -/
+theorem allowed_eq [LawfulBEq κ] (c : Config) (k : κ) :
+    ∀ (reqs : List (κ × Nat × Nat)) (tab : Table κ) (b : Bucket) (t0 : Nat),
+      reqs.Pairwise (fun a b => a.2.1 ≤ b.2.1) → (∀ r ∈ reqs, t0 ≤ r.2.1) →
+      Agree c.bucket t0 (tab.get c.bucket k) b →
+      ∃ sub, sub.Sublist (reqs.map (·.2)) ∧ allowed c k tab reqs = (allowAll c.bucket b sub).1 := by
+  intro reqs
+  induction reqs with
+  | nil => intro _ _ _ _ _ _; exact ⟨[], List.Sublist.slnil, rfl⟩
+  | cons r rest ih =>
+    obtain ⟨k', t, n⟩ := r
+    intro tab b t0 hs ht ha
+    have hrest : ∀ r ∈ rest, t ≤ r.2.1 := fun r hm => List.rel_of_pairwise_cons hs hm
+    have ht0 : t0 ≤ t := ht (k', t, n) (by simp)
+    rw [allowed_cons]
+    by_cases hk : (k' == k) = true
+    · have hkk : k' = k := eq_of_beq hk
+      subst hkk
+      simp only [hk, Bool.and_true]
+      rcases allow_self c tab k' t n with he | ⟨hf, hg⟩
+      · have hag := allow_agree (n := n) ha ht0
+        have h1 : (allow c tab k' t n).1 = (RateLimit.allow c.bucket b t n).1 := by
+          rw [← hag.1]; exact (Prod.mk.inj he).1
+        have h2 : Agree c.bucket t ((allow c tab k' t n).2.get c.bucket k')
+            (RateLimit.allow c.bucket b t n).2 := by
+          rw [(Prod.mk.inj he).2]; exact hag.2
+        obtain ⟨sub, hsub, heq⟩ := ih _ _ t hs.of_cons hrest h2
+        refine ⟨(t, n) :: sub, hsub.cons_cons _, ?_⟩
+        rw [heq, h1, allowAll_cons]
+      · have h2 : Agree c.bucket t ((allow c tab k' t n).2.get c.bucket k') b := by
+          rw [hg]; exact ha.mono ht0
+        obtain ⟨sub, hsub, heq⟩ := ih _ _ t hs.of_cons hrest h2
+        refine ⟨sub, hsub.cons _, ?_⟩
+        rw [heq, hf]
+        simp
+    · simp only [Bool.not_eq_true] at hk
+      have h2 := (allow_other c tab hk t n).trans (ha.mono ht0)
+      obtain ⟨sub, hsub, heq⟩ := ih _ _ t hs.of_cons hrest h2
+      refine ⟨sub, hsub.cons _, ?_⟩
+      rw [heq, hk]
+      simp
+
+/-- In any window of `w` milliseconds, at most `burst + rate · w` tokens go to `k`, in credit
+`burst · period_ms + count · w`, whatever the table held before. -/
+theorem allowed_le [LawfulBEq κ] (c : Config) (k : κ) (tab : Table κ) (reqs : List (κ × Nat × Nat))
+    (hs : reqs.Pairwise (fun a b => a.2.1 ≤ b.2.1)) (t0 w : Nat)
+    (hw : ∀ r ∈ reqs, t0 ≤ r.2.1 ∧ r.2.1 ≤ t0 + w) :
+    (allowed c k tab reqs * c.bucket.period_ms : Int) ≤ c.bucket.cap + c.bucket.count * w := by
+  obtain ⟨sub, hsub, heq⟩ := allowed_eq c k reqs tab (tab.get c.bucket k) t0 hs
+    (fun r hm => (hw r hm).1) (Agree.refl _ _ _)
+  rw [heq]
+  have hs' : (reqs.map (·.2)).Pairwise (fun a b => a.1 ≤ b.1) := List.pairwise_map.mpr hs
+  apply RateLimit.allowed_le c.bucket _ sub (hs'.sublist hsub) t0 w
+  intro r hm
+  obtain ⟨a, ha, rfl⟩ := List.mem_map.mp (hsub.subset hm)
+  exact hw a ha
+
+end Table
+
+end Lanes.RateLimit

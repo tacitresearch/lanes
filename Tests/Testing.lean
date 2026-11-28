@@ -115,16 +115,51 @@ def formTests : List (String × Bool) :=
           == "AccessDenied") ]
 
 def browserTests : List (String × Bool) :=
-  [ ("kit browser: a set-cookie keeps its name, value and path, and Max-Age=0 clears",
-      Kept.parse "s=abc; Path=/sign-in; Max-Age=600; HttpOnly" == some ({ name := "s", value := "abc", path := "/sign-in" }, false)
-        && Kept.parse "s=; Path=/; Max-Age=0" == some ({ name := "s", value := "", path := "/" }, true)
-        && Kept.parse "no value" == none
-        && Kept.parse "__Host-lanes-sign-in=t.v; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax"
-          == some ({ name := "__Host-lanes-sign-in", value := "t.v", path := "/" }, false)),
+  let parse := Kept.parse "site.test" true 1000
+  let site : Kept := { name := "s", value := "1", domain := "site.test" }
+  [ ("kit browser: a set-cookie keeps its name, value, path and expiry, and Max-Age=0 clears",
+      parse "s=abc; Path=/sign-in; Max-Age=600; HttpOnly"
+          == some ({ site with value := "abc", path := "/sign-in", expires_ms := some 601000 }, false)
+        && parse "s=; Path=/; Max-Age=0" == some ({ site with value := "", expires_ms := some 1000 }, true)
+        && parse "no value" == none
+        && parse "__Host-lanes-sign-in=t.v; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax"
+          == some ({ site with name := "__Host-lanes-sign-in", value := "t.v",
+                               expires_ms := some 601000, secure := true }, false)),
+    ("kit browser: Expires is an HTTP date, one past clears, and Max-Age wins over it",
+      (Kept.parse "site.test" true 0 "s=1; Expires=Thu, 01 Jan 1970 00:00:10 GMT").map (·.1.expires_ms)
+          == some (some 10000)
+        && (parse "s=1; Expires=Thu, 01 Jan 1970 00:00:01 GMT").map (·.2) == some true
+        && (parse "s=1; Max-Age=5; Expires=Thu, 01 Jan 1970 00:00:01 GMT").map (·.2) == some false),
+    ("kit browser: a cookie expires at its time",
+      (parse "s=1; Max-Age=5").any fun (c, _) =>
+        c.goesTo "site.test" true 5999 [] && !c.goesTo "site.test" true 6000 []),
+    ("kit browser: a Domain the host is under goes to every host under it; another is refused",
+      (parse "s=1; Domain=.Site.test").any (fun (c, _) => !c.hostOnly && c.domain == "site.test"
+          && c.goesTo "a.site.test" true 1000 [] && c.goesTo "site.test" true 1000 []
+          && !c.goesTo "othersite.test" true 1000 [])
+        && parse "s=1; Domain=other.test" == none
+        && (Kept.parse "a.site.test" true 1000 "s=1; Domain=site.test").isSome
+        && Kept.parse "127.0.0.1" true 1000 "s=1; Domain=0.0.1" == none),
+    ("kit browser: a cookie without Domain goes to its host alone",
+      (parse "s=1").any fun (c, _) => c.goesTo "site.test" true 1000 [] && !c.goesTo "a.site.test" true 1000 []),
+    ("kit browser: Secure is kept and sent over a secure channel only, and the prefixes need it",
+      Kept.parse "site.test" false 1000 "s=1; Secure" == none
+        && (parse "s=1; Secure").any (fun (c, _) =>
+          c.goesTo "site.test" true 1000 [] && !c.goesTo "site.test" false 1000 [])
+        && parse "__Secure-s=1" == none && parse "__Host-s=1; Secure; Domain=site.test" == none
+        && parse "__Host-s=1; Secure; Path=/a" == none && (parse "__Secure-s=1; Secure; Path=/a").isSome),
     ("kit browser: a cookie goes where its path covers the request",
       let c : Kept := { name := "s", value := "v", path := "/sign-in" }
       c.covers ["sign-in", "id", "callback"] && c.covers ["sign-in"] && !c.covers ["sign-inx"]
-        && !c.covers [] && ({ c with path := "/" } : Kept).covers []) ]
+        && !c.covers [] && ({ c with path := "/" } : Kept).covers []),
+    ("kit browser: the channel is secure over HTTPS and on a loopback host",
+      secureOrigin "https://site.test" && secureOrigin "http://127.0.0.1:80"
+        && secureOrigin "http://localhost:3000" && !secureOrigin "http://site.test"
+        && siteOf "http://Site.Test:8080/x" == "site.test" && siteOf "http://[::1]:80" == "[::1]"),
+    ("kit browser: a redirect's method, as browsers follow it",
+      redirectMethod 303 .post == some .get && redirectMethod 302 .post == some .get
+        && redirectMethod 307 .post == some .post && redirectMethod 302 .put == some .put
+        && redirectMethod 200 .get == none) ]
 
 def page : Option Response :=
   some { (Response.ofText "text/html"
@@ -246,6 +281,14 @@ def live : Async (List (String × Bool)) := do
     | ["set"] => return { answer with headers := answer.headers ++ [("set-cookie", "s=1; Path=/")] }
     | ["clear"] => return { answer with headers := answer.headers ++ [("set-cookie", "s=; Path=/; Max-Age=0")] }
     | ["form"] => return json "<input name=\"csrf\" value=\"t&amp;1\">"
+    | ["go"] => return { Response.redirect "/show" 302 with
+        headers := [("location", "/show"), ("set-cookie", "r=1; Path=/")] }
+    | ["see"] => return Response.redirect "http://site.test/show"
+    | ["temp"] => return Response.redirect "show" 307
+    | ["away"] => return Response.redirect "http://elsewhere.test/show" 302
+    | ["loop"] => return Response.redirect "/loop" 302
+    | ["short"] => return { answer with headers := answer.headers ++ [("set-cookie", "e=1; Path=/; Max-Age=1")] }
+    | ["secure"] => return { answer with headers := answer.headers ++ [("set-cookie", "z=1; Path=/; Secure")] }
     | _ => return answer
   let b ← Browser.new port "http://site.test"
   let first ← b.get ["show"]
@@ -258,8 +301,36 @@ def live : Async (List (String × Bool)) := do
   let forgotten ← (b.at port).get ["show"]
   let form ← b.get ["form"]
   let submitted ← b.submit form ["show"] [("x", "y")]
+  let unfollowed ← b.get ["go"]
+  let now ← IO.mkRef 0
+  let f := { ← Browser.new port "http://site.test" (redirects := 3) with clock := now.get }
+  let followed ← f.get ["go"]
+  let seeOther ← f.post ["see"] [("a", "1")]
+  let temporary ← f.post ["temp"] [("a", "1")]
+  let away ← f.get ["away"]
+  let loop ← f.get ["loop"]
+  let _ ← f.get ["short"]
+  now.set 999
+  let before ← f.get ["show"]
+  now.set 1000
+  let after ← f.get ["show"]
+  let _ ← f.get ["secure"]
+  let plain ← f.cookie "z"
+  let tls ← Browser.new port "http://site.test" (secure := true)
+  let _ ← tls.get ["secure"]
+  let overTls ← tls.get ["show"]
   server.close
   return [
+    ("kit browser: no redirect is followed unless asked", status unfollowed == 302),
+    ("kit browser: a redirect within the site is followed, its cookie kept; 303 fetches, 307 posts again",
+      text followed == "false r=1 none " && text seeOther == "false r=1 none "
+        && text temporary == "true r=1 http://site.test a=1"),
+    ("kit browser: a redirect off the site, or past the hops allowed, is given to the test",
+      status away == 302 && location away == "http://elsewhere.test/show" && status loop == 302),
+    ("kit browser: a cookie is sent until it expires by the browser's clock",
+      text before == "false r=1; e=1 none " && text after == "false r=1 none "),
+    ("kit browser: a Secure cookie is not kept over plain HTTP, and kept and sent over TLS",
+      plain.isNone && text overTls == "false z=1 none "),
     ("kit browser: a cookie the site set is sent back, a form from its origin, then cleared",
       text first == "false none none "
         && text kept == "true s=1 http://site.test a=b%20c"

@@ -11,7 +11,11 @@ certificate authority of its own, which the client is told to trust, a certifica
 `localhost` and `127.0.0.1`, another from it for a name that is not the server's, and one from a
 second authority the client does not trust. Each refusal is a test of `native/tls.c`: verifying
 the chain, the name and the address, and sending the name (SNI). The test is skipped where there
-is no `openssl` command. Against a public server it runs only when the network reaches one.
+is no `openssl` command. A second reference, Go's `crypto/tls` (`oracles/go/tls/main.go`), serves
+certificates that are good, expired, for another name, self-signed and from an authority not
+trusted, and says which it takes; the client must take the same, and the comparison is skipped
+where there is no `go` command. Against a public server it runs only when the network reaches
+one.
 -/
 
 namespace Tests.Tls
@@ -226,11 +230,60 @@ def hasOpenssl : IO Bool := do
   try return (← IO.Process.output { cmd := "openssl", args := #["version"] }).exitCode == 0
   catch _ => return false
 
+def hasGo : IO Bool := do
+  try return (← IO.Process.output { cmd := "go", args := #["version"] }).exitCode == 0
+  catch _ => return false
+
+/-- What Go's `crypto/tls` was expected to make of each server of `oracles/go/tls`: only `good`
+is taken. -/
+def goCases : List (String × Bool) :=
+  [("good", true), ("expired", false), ("wronghost", false), ("selfsigned", false),
+    ("unknownroot", false)]
+
+abbrev GoServer : IO.Process.StdioConfig := { stdin := .piped, stdout := .piped, stderr := .null }
+
+/-- The servers of `oracles/go/tls`, each with whether Go's `crypto/tls` takes it: the client,
+trusting the same authority, takes it exactly when Go does. -/
+def againstGo (goDir dir : System.FilePath) : Async (List (String × Bool)) := do
+  let built ← IO.Process.output
+    { cmd := "go", args := #["build", "-o", (dir / "tls").toString, "./tls"], cwd := goDir }
+  unless built.exitCode == 0 do return [(s!"tls against Go: the oracle builds: {built.stderr}", false)]
+  let child : IO.Process.Child GoServer ← IO.Process.spawn
+    { cmd := (dir / "tls").toString, args := #[(dir / "ca.pem").toString], stdin := .piped,
+      stdout := .piped, stderr := .null }
+  try
+    let mut served := []
+    for _ in goCases do
+      match (← Tests.Live.lineWithin child.stdout 20000).splitOn " " with
+      | [name, port, verdict] => served := served ++ [(name, (port.toNat?.getD 0).toUInt16, verdict == "ok")]
+      | _ => pure ()
+    let trust := Tls.Trust.file (dir / "ca.pem")
+    let mut results := [("tls against Go: each case is served, and Go takes only the good one",
+      served.map (fun (name, _, ok) => (name, ok)) == goCases)]
+    for (name, port, goTakes) in served do
+      let taken := says (← fetch "localhost" port trust) "hello over tls\n"
+      results := results ++ [(s!"tls against Go: {name}: the client {if goTakes then "takes" else "refuses"} \
+        it, as crypto/tls does", taken == goTakes)]
+    return results
+  finally
+    child.kill
+    discard child.wait
+
+def compareWithGo : Async (List (String × Bool)) := do
+  let goDir := (← IO.currentDir) / "oracles" / "go"
+  unless (← hasGo) && (← goDir.pathExists) do
+    IO.eprintln "tls: skipped the comparison with Go's crypto/tls, there is no go command"
+    return []
+  let dir ← Tests.Live.scratch "tls-go"
+  IO.FS.createDirAll dir
+  try againstGo goDir dir finally IO.FS.removeDirAll dir
+
 def live : Async (List (String × Bool)) := do
+  let go ← compareWithGo
   unless ← hasOpenssl do
     IO.eprintln "tls: skipped the local servers, there is no openssl command"
-    return ← online
-  return (← offline) ++ (← online)
+    return go ++ (← online)
+  return (← offline) ++ go ++ (← online)
 
 def origin (url : String) : Option (Client.Scheme × String × UInt16) :=
   (Client.Call.at url { method := .get, path := [] }).map fun c => (c.scheme, c.host, c.port)

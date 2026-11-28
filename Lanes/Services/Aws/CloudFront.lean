@@ -23,6 +23,19 @@ SHA-256 when the link says `Hash-Algorithm=SHA256` (the cookie `CloudFront-Hash-
 AWS's Go and JavaScript SDKs sign. It is made by `Lanes.SigningKey` (`native/sign.c`). The
 policy and the signature are written in base64 with `+`, `=` and `/` as `-`, `_` and `~`, which
 reads back (`decode_encode`) and needs no escaping in a URL or a cookie (`cookies_valid`).
+
+What is refused, and why:
+
+- An RSA key of more than 2048 bits: CloudFront's key groups take only RSA keys of 2048 bits
+  and P-256 keys, so a link signed with a larger one is one CloudFront cannot check (a smaller
+  RSA key is refused by `SigningKey.ofPem`).
+- An encrypted PEM: the key is a secret of the deployment like any other, given to the process
+  in a file or the environment that only it reads; a passphrase would be a second secret kept
+  beside the first, and would protect nothing. Decrypt it once (`openssl pkey -in key.pem -out
+  plain.pem`).
+- An IPv6 range in a policy (`Cidr` is IPv4): CloudFront's `IpAddress` condition takes IPv4
+  ranges only, and AWS says to leave IPv6 off on a distribution whose policies name addresses,
+  since a request over IPv6 would not match them.
 -/
 
 @[expose] public section
@@ -44,7 +57,7 @@ abbrev Resource := {s : String // s ≠ "" ∧ s.toList.all resourceChar = true}
 def Resource.of? (s : String) : Option Resource :=
   if h : s ≠ "" ∧ s.toList.all resourceChar = true then some ⟨s, h⟩ else none
 
-/-- A range of IPv4 addresses, `a.b.c.d/bits`, as AWS's examples of a policy give them. -/
+/-- A range of IPv4 addresses, `a.b.c.d/bits`: the only ranges CloudFront's `IpAddress` takes. -/
 structure Cidr where
   addr : Fin (2 ^ 32)
   bits : Fin 33
@@ -152,17 +165,26 @@ structure Signer where
   hash : HashAlgorithm := .sha1
   deriving Repr
 
-/-- The keys CloudFront takes: RSA of 2048 bits and P-256. -/
+/-- The keys CloudFront's key groups take: RSA of 2048 bits and P-256; `SigningKey.ofPem` has
+refused RSA of fewer bits. -/
 def accepted : PublicKey → Bool
   | .rsa n _ => Bytes.toNat n < 2 ^ 2048
   | .p256 .. => true
+
+/-- Why `pem` is not a key CloudFront takes. -/
+def refusal (why : String) : String :=
+  if why.startsWith "signing key: not a private key in PEM, or encrypted" then
+    "cloudfront: not a private key in PEM, or an encrypted one: decrypt it once with \
+    `openssl pkey -in key.pem -out plain.pem`, and keep the file readable by the process only"
+  else s!"cloudfront: {why}"
 
 /-- A signer with the key in `pem`. -/
 def Signer.ofPem (keyId : String) (pem : ByteArray) (hash : HashAlgorithm := .sha1) :
     Except String Signer := do
   let some keyId := KeyId.of? keyId | throw "cloudfront: a key's ID is letters and digits"
-  let key ← SigningKey.ofPem pem
-  unless accepted key.publicKey do throw "cloudfront: the key is neither RSA of 2048 bits nor P-256"
+  let key ← (SigningKey.ofPem pem).mapError refusal
+  unless accepted key.publicKey do
+    throw "cloudfront: an RSA key of more than 2048 bits, which CloudFront does not take: its key groups take only RSA keys of 2048 bits and P-256 keys"
   return { keyId, key, hash }
 
 def Signer.fields (s : Signer) (url : Resource) (g : Grant) : Except String (List (String × String)) :=
