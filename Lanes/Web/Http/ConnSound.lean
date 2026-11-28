@@ -22,7 +22,12 @@ sequence of events:
 - a closed connection does nothing more and stays closed (`Conn.step_closed`); one that has
   stopped reading takes no more bytes and does not read again (`Conn.step_notReading`,
   `Conn.step_reading`); at a deadline it stops reading (`Conn.step_tick`); the loop is asked to
-  read only an open connection that reads, for at least one byte (`Conn.wantsInput_room`);
+  read only an open connection that reads, or that watches a streamed response at the front for
+  the client to leave, for at least one byte (`Conn.wantsInput_room`, `Conn.wantsInput_watching`),
+  and a client that leaves ends a stream of events (`Conn.step_ended_events`);
+- once the server stops or the client leaves, a stream that opens later ends at once, one of
+  events with its last chunk, one of bytes cut short (`Conn.step_stop_ending`, `Conn.step_ending`,
+  `Conn.step_responded_ending_events`, `Conn.step_responded_ending_bytes`);
 - what it writes for a response, `HEAD` aside, is read back by the client's reader as that
   response (`Conn.read_encode`);
 - no more connections are taken than the bound (`Conn.Count.admit_le`).
@@ -1017,11 +1022,19 @@ theorem step_tick (now : Nat) {c : Conn} {t : Nat} (h : deadline cfg c = some t)
   simp only [ht, ↓reduceIte]
   split <;> rfl
 
-/-- The loop reads only a connection that is open and reading, and asks for at least one byte. -/
+/-- The loop reads only a connection that is open and reads, or watches a stream for its end,
+and asks for at least one byte. -/
 theorem wantsInput_room {c : Conn} (h : wantsInput cfg c = true) :
-    c.closed = false ∧ c.reading = true ∧ 0 < room cfg c := by
-  simp only [wantsInput, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
-  exact ⟨h.1.1.1, h.1.1.2, h.2⟩
+    c.closed = false ∧ (c.reading = true ∨ watching c = true) ∧ 0 < room cfg c := by
+  simp only [wantsInput, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
+    decide_eq_true_eq] at h
+  exact ⟨h.1.1, h.2.imp (·.1) id, h.1.2⟩
+
+/-- A connection that reads no more requests, with a streamed response at the front, is still
+read, so that it hears the client leave. -/
+theorem wantsInput_watching {c : Conn} (hc : c.closed = false) (hw : watching c = true)
+    (hroom : 0 < room cfg c) : wantsInput cfg c = true := by
+  simp [wantsInput, hc, hw, hroom]
 
 /-! Answers -/
 
@@ -1181,11 +1194,43 @@ is to be written first. -/
 theorem respond_opens {seq : Nat} {c : Conn} {head : Request} {close : Bool}
     (hw : c.written ≤ seq) (h : c.slots[seq - c.written]? = some (.opened head false close))
     {r : Response} {mode : Stream.Mode} (hm : Stream.mode? r = some mode)
-    (hs : streamable close r = true) :
+    (hs : streamable close r = true) (hend : c.ending = false) :
     (respond seq r c).slots = c.slots.set (seq - c.written)
       (.stream { head, events := mode == .events, close, pending := streamHead close r
                  after := head.header? "last-event-id" }) := by
-  simp [respond, hw, h, hm, hs]
+  simp [respond, hw, h, hm, hs, hend]
+
+theorem respond_closed (seq : Nat) (r : Response) (c : Conn) :
+    (respond seq r c).closed = c.closed := by
+  unfold respond
+  repeat' split
+  all_goals rfl
+
+theorem flushStream_closed {c : Conn} (h : c.closed = true) : flushStream cfg now c = (c, []) := by
+  simp [flushStream, h]
+
+theorem flushSwitch_closed {c : Conn} (h : c.closed = true) : flushSwitch c = (c, []) := by
+  simp [flushSwitch, h]
+
+theorem take_closed {c : Conn} (h : c.closed = true) (fuel : Nat) :
+    take cfg now fuel c = (c, []) := by
+  cases fuel <;> simp [take, h]
+
+theorem pump_closed {c : Conn} (h : c.closed = true) : (pump cfg now c).1.closed = true := by
+  unfold pump
+  split <;> simp [h]
+
+/-- After `quiet`, the answer that opens a stream makes its slot a stream already over: one of
+events has ended, and its last chunk follows its head; one of bytes is cut short. -/
+theorem respond_opens_ending {seq : Nat} {c : Conn} {head : Request} {close : Bool}
+    (hw : c.written ≤ seq) (h : c.slots[seq - c.written]? = some (.opened head false close))
+    {r : Response} {mode : Stream.Mode} (hm : Stream.mode? r = some mode)
+    (hs : streamable close r = true) (hend : c.ending = true) :
+    (respond seq r c).slots = c.slots.set (seq - c.written)
+      (.stream { head, events := mode == .events, close, pending := streamHead close r
+                 after := head.header? "last-event-id"
+                 state := if mode == .events then .ended else .cut }) := by
+  simp [respond, hw, h, hm, hs, hend, Slot.stop]
 
 /-- An answer to a request that is not waiting as one that streams or switches protocols
 changes nothing. -/
@@ -1257,6 +1302,123 @@ theorem flushStream_ended {c : Conn} (hc : c.closed = false) {o : Outflow} {rest
       ∧ (flushStream cfg now c).1.written = c.written + 1 ∧ (flushStream cfg now c).1.slots = rest := by
   unfold flushStream
   cases hp : o.pending.isEmpty <;> simp [hc, hs, hst, hp]
+
+/-- A client that leaves ends the stream of events at the front, which writes its last chunk. -/
+theorem step_ended_events {c : Conn} (hc : c.closed = false) {o : Outflow} {rest : List Slot}
+    (hs : c.slots = .stream o :: rest) (he : o.events = true) (hst : o.state = .going) :
+    .write c.written lastChunk ∈ (step cfg now c .ended).2 := by
+  have hq : (quiet c).slots = .stream { o with state := .ended } :: rest.map Slot.stop := by
+    simp [quiet, hs, Slot.stop, hst, he]
+  obtain ⟨hw, hsl, -, -, -, -, hcl⟩ := flush_eq now (quiet c)
+  rcases e1 : flush now (quiet c) with ⟨c1, a1⟩
+  rw [e1] at hw hsl hcl
+  simp only [hq, flushSlots] at hw hsl
+  have hc1 : c1.closed = false := by simpa [quiet] using hc ▸ hcl
+  obtain ⟨hparts, -, -⟩ := flushStream_ended (cfg := cfg) (now := now) hc1 hsl rfl
+  rcases e2 : flushStream cfg now c1 with ⟨c2, a2⟩
+  rw [e2] at hparts
+  simp only at hparts
+  simp only [step, hc, Bool.false_eq_true, ↓reduceIte, advance, drain, e1, e2]
+  simp [hparts, hw, quiet]
+
+theorem advance_ending (now : Nat) {c : Conn} (h : c.ending = true) :
+    (advance cfg now c).1.ending = true := by
+  refine advance_of (Keeps fun c => c.ending = true) Keeps.trans
+    (take_of (Keeps fun c => c.ending = true) Keeps.trans ?wait ?stay ?full ?refuse ?done ?begin
+      ?upgrade) ?flush ?stream ?switch ?pump ?finish c h
+  all_goals
+    intros
+    simp only [Keeps]
+    intro hend
+    try simp only [waitMore, settle, begin, beginUpgrade, flush, flushStream, flushSwitch, pump,
+      finish]
+    repeat' split
+    all_goals simp_all
+
+/-- Once `quiet` has run, streams end for good: no event makes the connection forget it. -/
+theorem step_ending (now : Nat) {c : Conn} (h : c.ending = true) (e : Event) :
+    (step cfg now c e).1.ending = true := by
+  refine step_of (Keeps fun c => c.ending = true) Keeps.trans (fun c => advance_ending now)
+    ?stay ?receive ?answer ?expire ?quiet ?close ?respond ?took ?pulled ?sent c e h
+  all_goals
+    intros
+    simp only [Keeps]
+    intro hend
+    try simp only [receive, answer, expire, respond, took, pulled, settle, quiet]
+    repeat' split
+    all_goals simp_all
+
+/-- The server stopping records that streams end, as the client leaving does. -/
+theorem step_stop_ending (now : Nat) {c : Conn} (hc : c.closed = false) :
+    (step cfg now c .stop).1.ending = true ∧ (step cfg now c .ended).1.ending = true := by
+  simp only [step, hc, Bool.false_eq_true, ↓reduceIte]
+  exact ⟨advance_ending now rfl, advance_ending now rfl⟩
+
+/-- After the server stops, a stream of events that opens at the front ends at once: it writes
+its head and then its last chunk. -/
+theorem step_responded_ending_events {c : Conn} (hc : c.closed = false) (hend : c.ending = true)
+    {head : Request} {close : Bool} {rest : List Slot}
+    (hs : c.slots = .opened head false close :: rest) {r : Response}
+    (hm : Stream.mode? r = some .events) (hok : streamable close r = true) :
+    .write c.written lastChunk ∈ (step cfg now c (.responded c.written r)).2 := by
+  have hq : (respond c.written r c).slots
+      = .stream { head, events := true, close, pending := streamHead close r
+                  after := head.header? "last-event-id", state := .ended } :: rest := by
+    rw [respond_opens_ending (head := head) (close := close) (Nat.le_refl _) (by simp [hs]) hm hok
+      hend]
+    simp [hs]
+  obtain ⟨hw, hsl, -, -, -, -, hcl⟩ := flush_eq now (respond c.written r c)
+  rcases e1 : flush now (respond c.written r c) with ⟨c1, a1⟩
+  rw [e1] at hw hsl hcl
+  simp only [hq, flushSlots] at hw hsl
+  have hc1 : c1.closed = false := by
+    rw [hcl, respond_closed]
+    exact hc
+  obtain ⟨hparts, -, -⟩ := flushStream_ended (cfg := cfg) (now := now) hc1 hsl rfl
+  rcases e2 : flushStream cfg now c1 with ⟨c2, a2⟩
+  rw [e2] at hparts
+  simp only at hparts
+  simp only [step, hc, Bool.false_eq_true, ↓reduceIte, advance, drain, e1, e2]
+  simp [hparts, hw, (respond_calm c.written r c).2.2.1]
+
+/-- After the server stops, a stream of bytes that opens at the front is cut short at once: the
+connection closes. -/
+theorem step_responded_ending_bytes {c : Conn} (hc : c.closed = false) (hend : c.ending = true)
+    {head : Request} {close : Bool} {rest : List Slot}
+    (hs : c.slots = .opened head false close :: rest) {r : Response}
+    (hm : Stream.mode? r = some .bytes) (hok : streamable close r = true) :
+    .close ∈ (step cfg now c (.responded c.written r)).2
+      ∧ (step cfg now c (.responded c.written r)).1.closed = true := by
+  have hq : (respond c.written r c).slots
+      = .stream { head, events := false, close, pending := streamHead close r
+                  after := head.header? "last-event-id", state := .cut } :: rest := by
+    rw [respond_opens_ending (head := head) (close := close) (Nat.le_refl _) (by simp [hs]) hm hok
+      hend]
+    simp [hs]
+  obtain ⟨-, hsl, -, -, -, -, hcl⟩ := flush_eq now (respond c.written r c)
+  rcases e1 : flush now (respond c.written r c) with ⟨c1, a1⟩
+  rw [e1] at hsl hcl
+  simp only [hq, flushSlots] at hsl
+  have hc1 : c1.closed = false := by
+    rw [hcl, respond_closed]
+    exact hc
+  have hcut : .close ∈ (flushStream cfg now c1).2 ∧ (flushStream cfg now c1).1.closed = true := by
+    unfold flushStream
+    cases hp : (streamHead close r).isEmpty <;> simp [hc1, hsl, hp]
+  rcases e2 : flushStream cfg now c1 with ⟨c2, a2⟩
+  rw [e2] at hcut
+  obtain ⟨hclose, hc2⟩ := hcut
+  have hc3 := (flush_eq now c2).2.2.2.2.2.2.trans hc2
+  have hpump := pump_closed (cfg := cfg) (now := now) hc3
+  rcases e5 : pump cfg now (flush now c2).1 with ⟨c5, a5⟩
+  rw [e5] at hpump
+  have hc6 := (flush_eq now c5).2.2.2.2.2.2.trans hpump
+  have hc7 := (flush_eq now (flush now c5).1).2.2.2.2.2.2.trans hc6
+  have hc8 : (finish (flush now (flush now c5).1).1).1.closed = true := by
+    rcases finish_eq (flush now (flush now c5).1).1 with ⟨h, -⟩ | ⟨h, -⟩ <;> rw [h] <;> exact hc7
+  simp only [step, hc, Bool.false_eq_true, ↓reduceIte, advance, drain, e1, e2,
+    flushSwitch_closed hc3, take_closed hc3, e5, flushStream_closed hc6, flushSwitch_closed hc7]
+  exact ⟨by simp [hclose], hc8⟩
 
 /-- A streamed response going on, at the front, writes what has come of it; it asks for the next
 part only when nothing written is unsent and no pull is with the system. -/

@@ -213,8 +213,44 @@ def checks : IO (List (String × Bool)) := do
 def steps (c : Conn) (events : List Event) : Conn × List Action :=
   c.run cfg (events.map (0, ·))
 
+/-- The connection reads no more requests after a head that says `Connection: close`, but while
+the stream of events it opened is at the front it is still read: what comes is dropped, and the
+client leaving ends the stream with its last chunk and closes. -/
+def hangUp : Bool :=
+  let cfg : Config := { streams := some (·.path == ["ev"]) }
+  let (c, opened) := ({} : Conn).step cfg 0
+    (.received "GET /ev HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n".toUTF8)
+  let (c, _) := c.step cfg 0 (.responded 0 Response.events)
+  let watched := !c.reading && c.watching && c.wantsInput cfg
+  let (c', more) := c.step cfg 0 (.received "GET /a HTTP/1.1\r\n\r\n".toUTF8)
+  let (c'', ended) := c'.step cfg 0 .ended
+  opened.any (· matches .begin 0 _) && watched && more.isEmpty && c'.buffer == c.buffer
+    && ended.contains (.write 0 lastChunk) && ended.getLast? == some .close && c''.closed
+    && !c''.wantsInput cfg
+
+/-- The server stops while a request that streams waits for its answer; the answer then opens a
+stream, which ends at once: of events, its head and its last chunk, of bytes, cut short. Neither
+pulls the system, and the connection closes. -/
+def stopThenStream : Bool :=
+  let cfg : Config := { streams := some fun r => r.path == ["ev"] || r.path == ["dl"] }
+  let answer (path : String) (r : Response) :=
+    let (c, _) := ({} : Conn).step cfg 0 (.received s!"GET /{path} HTTP/1.1\r\nHost: h\r\n\r\n".toUTF8)
+    let (c, _) := c.step cfg 0 .stop
+    c.step cfg 0 (.responded 0 r)
+  let noPull (actions : List Action) := !actions.any (· matches .pull ..)
+  let (evs, evActions) := answer "ev" Response.events
+  let (dl, dlActions) := answer "dl" Response.stream
+  evActions.contains (.write 0 lastChunk) && evActions.getLast? == some .close && evs.closed
+    && noPull evActions
+    && dlActions.getLast? == some .close && dl.closed && noPull dlActions
+    && !dlActions.any (· matches .write ..)
+
 def tests : List (String × Bool) :=
-  [ ("http conn: the model reads three requests and refuses one",
+  [ ("http conn: a stream that opens after the server stops ends at once, of events with its last "
+      ++ "chunk, of bytes cut short", stopThenStream),
+    ("http conn: a stream of events after a head that says Connection: close is read for its end, "
+      ++ "what else comes is dropped, and the client leaving ends it", hangUp),
+    ("http conn: the model reads three requests and refuses one",
       (readAll pipelined 8 0).1.length == 3 && (readAll smuggled 8 0).1.length == 2
         && (readAll smuggled 8 0).2 == some .badRequest),
     ("http conn: 100 Continue is sent for a head that asks, and the body then read",

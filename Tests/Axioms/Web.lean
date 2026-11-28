@@ -282,8 +282,11 @@ import Lanes.Web.Http.WebSocketSessionSound
 #guard_msgs in #print axioms Lanes.Http.Request.form_encodeForm
 
 -- Lanes.Web.Http.ConnSound
-/-- info: 'Lanes.Http.Conn.wantsInput_room' depends on axioms: [propext] -/
+/-- info: 'Lanes.Http.Conn.wantsInput_room' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.wantsInput_room
+
+/-- info: 'Lanes.Http.Conn.wantsInput_watching' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.wantsInput_watching
 
 /-- info: 'Lanes.Http.Conn.run_writes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.run_writes
@@ -356,6 +359,21 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Conn.flushStream_ended' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.flushStream_ended
+
+/-- info: 'Lanes.Http.Conn.step_ended_events' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_ended_events
+
+/-- info: 'Lanes.Http.Conn.step_ending' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_ending
+
+/-- info: 'Lanes.Http.Conn.step_stop_ending' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_stop_ending
+
+/-- info: 'Lanes.Http.Conn.step_responded_ending_events' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_responded_ending_events
+
+/-- info: 'Lanes.Http.Conn.step_responded_ending_bytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_responded_ending_bytes
 
 /-- info: 'Lanes.Http.Conn.flushStream_going' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.flushStream_going
