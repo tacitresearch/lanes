@@ -140,6 +140,10 @@ def edges : List Case :=
     ⟨"parse-B", "--B\r\n\r\nx\r\n--B \t\r\nh: v\r\n".toUTF8⟩,
     ⟨"parse-B", "--B\t\r\n\r\n--B--\r\n".toUTF8⟩,
     ⟨"parse-B", "--B\r\n--B--\r\n".toUTF8⟩,
+    -- CI's seed 46170510779: header lines and then the delimiter, with no empty line or body.
+    ⟨"parse-B", "--B\r\ncontent-type: text/plain\r\n--B--\r\n".toUTF8⟩,
+    ⟨"parse-B", "--B\r\na: 1\r\nb: 2\r\n--B\r\n\r\nx\r\n--B--\r\n".toUTF8⟩,
+    ⟨"parse-B", "--B\r\na: 1\r\n\r\n--B--\r\n".toUTF8⟩,
     -- CI's seed 46140667000: the body ends after a delimiter and its blanks.
     ⟨"parse-(aXYZ-ba?", (Bytes.unhex? ("2d2d286158595a2d62613f0d0a636f6e74656e742d646973706f736974696f6e3a20666f726d2d646174613b20"
       ++ "6e616d653d6261636b5c736c6173680d0a636f6e74656e742d7472616e736665722d656e636f64696e673a2062"

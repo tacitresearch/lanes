@@ -97,12 +97,14 @@ def field? (line : List Char) : Option (String × String) :=
     else none
   | _ => none
 
-/-- The header lines of a part from `pos`, and where its bytes begin, after the empty line. -/
+/-- The header lines of a part from `pos`, and where its bytes begin, after the empty line.
+Header lines that run to the end of the part, with no empty line, are a part with no body
+(RFC 2046's `body-part := MIME-part-headers [CRLF *OCTET]`). -/
 def headers (data : ByteArray) : (fuel : Nat) → (pos : Nat) →
     Except Error (List (String × String) × Nat)
   | fuel, pos =>
     match find data crlf pos with
-    | none => .error .malformed
+    | none => if pos = data.size then .ok ([], pos) else .error .malformed
     | some e =>
       if e = pos then .ok ([], pos + 2)
       else
