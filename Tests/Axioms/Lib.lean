@@ -77,6 +77,16 @@ import Lanes.Lib.Mail.Sound
 /-- info: 'Lanes.PublicKey.ofSpki?_spki' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.PublicKey.ofSpki?_spki
 
+-- Lanes.Lib.Encoding.Base32
+/-- info: 'Lanes.Base32.decode_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base32.decode_eq_some_iff
+
+/-- info: 'Lanes.Base32.decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base32.decode_encode
+
+/-- info: 'Lanes.Base32.length_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base32.length_encode
+
 -- Lanes.Lib.Encoding.Base64
 /-- info: 'Lanes.Base64.decode_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Base64.decode_eq_some_iff

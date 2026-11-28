@@ -2,6 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import Tests.Oracle.Base32
 import Tests.Oracle.Base64
 import Tests.Oracle.Cbor
 import Tests.Oracle.Compress
@@ -30,13 +31,13 @@ import Tests.Aws.CloudFront
 namespace Tests.Oracle
 
 def packages : List Package :=
-  [Base64.package, Cbor.package, Ip.package, Time.package, Json.package, MediaType.package,
+  [Base32.package, Base64.package, Cbor.package, Ip.package, Time.package, Json.package, MediaType.package,
     RateLimit.package, Url.package, Xml.package, Metrics.package, SigV4.package, Jose.package,
     Libpq.package,
     Checks.Mail.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
     WebSocket.package, Multipart.package, Compress.package, Message.package]
 
-def unitTests : List (String × Bool) := Base64.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ RateLimit.tests ++ Time.tests ++ Url.tests
+def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ RateLimit.tests ++ Time.tests ++ Url.tests
 
 def replayAll : IO (List (String × Bool)) :=
   return (← packages.mapM Package.replay).flatten
