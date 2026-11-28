@@ -62,15 +62,14 @@ Every claim, with its theorem, check or test, its premises and its status, is in
   `docs/ARCHITECTURE.md`. Each has premises, which it gives.
 - **Checked**: model checks of the examples on small instances, and of what the proofs do not
   yet cover, such as that a request reaches the gate.
-- **Tested**: servers stopped with requests in flight, the parsers and encoders against
-  reference implementations (Go's standard library, `expfmt`, botocore, jwcrypto), the models of
-  S3, its multipart uploads, SES, SQS and PostgreSQL against runs recorded from moto and
-  PostgreSQL (`oracles/README.md`), the bound C against its Lean references.
-- **Trusted**: the trusted code, listed with each file's size in `TRUSTED.md`: the
-  IO shells, the HTTP wire format where its proof does not reach, the C that binds OpenSSL's
-  hashes, comparison and Argon2id, `fsync`, a timed wait, OpenSSL's TLS client, its signature check and its signing, the sign-in's IO, the AWS service's IO, and the template macro, with the assumptions the runtime makes. `lake exe lanes stats` prints the total. `lanes lint` fails if a trusted file changes without the
-  list, and `scripts/mutants.py` holds known ways of breaking that code, each of which must
-  fail a test.
+- **Tested**: servers stopped with requests in flight, the bound C against its Lean references,
+  and the parsers, encoders and models of services against reference implementations and runs
+  recorded from them; `oracles/README.md` lists each, with its oracle or why it has none.
+- **Trusted**: the code the proofs do not reach, chiefly the IO and the bound C, with the
+  assumptions the runtime makes; `TRUSTED.md` lists each file with its size, why it is trusted
+  and how it is checked. `lake exe lanes stats` prints the total. `lanes lint` fails if a
+  trusted file changes without the list, and `scripts/mutants.py` holds known ways of breaking
+  that code, each of which must fail a test.
 
 ## Examples
 
