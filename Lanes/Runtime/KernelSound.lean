@@ -535,11 +535,11 @@ theorem boot_sound (sys : System σ) :
   exact run_outputs env ((boot sys).1.abs) _
 
 /--
-Whatever a shell does with a kernel, in any order: any inputs, any clock readings, work at any
+Whatever a driver does with a kernel, in any order: any inputs, any clock readings, work at any
 time and in batches of any size, timers fired early, late, twice or never armed. The events the
 kernel reported are a run of the semantics, but for the starts that bring released actors back,
 and the kernel is that run's state with actors at rest released: a state the semantics can
-reach, with them released. Nothing is assumed about the shell, the inbox or the clock.
+reach, with them released. Nothing is assumed about the driver, the inbox or the clock.
 -/
 theorem exec_reachable (sys : System σ) (ops : List (Op σ)) :
     (SysState.init sys env).Leads env ((boot sys).2.map .output ++ ((boot sys).1.exec ops).events)
@@ -548,7 +548,7 @@ theorem exec_reachable (sys : System σ) (ops : List (Op σ)) :
   have h := (SysState.Leads.of_run (boot_sound sys)).append (exec_sound (boot sys).1 ops)
   exact ⟨h, SysState.Leads.reachable .init h⟩
 
-/-- Releasing actors changes nothing anyone can see: whatever the shell did, the inputs,
+/-- Releasing actors changes nothing anyone can see: whatever the driver did, the inputs,
 outputs and deadlines passing possible from the kernel's state are those of a state the
 semantics reaches, which keeps every actor it started. -/
 theorem exec_visible {T : Type} (sys : System σ) (ops : List (Op σ)) (deadlines : Deadlines σ T) :
@@ -559,7 +559,7 @@ theorem exec_visible {T : Type} (sys : System σ) (ops : List (Op σ)) (deadline
   let ⟨c, hc, hrel⟩ := (exec_reachable sys ops).2
   ⟨c, hc, hrel.visible (fun _ => rfl) deadlines⟩
 
-/-! What the kernel hands the shell is exactly what its events say was output. -/
+/-! What the kernel hands the driver is exactly what its events say was output. -/
 
 /-- The outputs among a list of events, in order. -/
 def _root_.Lanes.Event.outputs (events : List (Event σ)) : List σ.Out :=
@@ -619,7 +619,7 @@ theorem apply_outputs (k : Kernel sys) (op : Op σ) :
   | batch fuel => exact runBatch_outputs k fuel
   | fire i msg due => exact fire_outputs k i msg due
 
-/-- The outputs a shell is handed are the outputs of the run, no more, no fewer, in order. -/
+/-- The outputs a driver is handed are the outputs of the run, no more, no fewer, in order. -/
 theorem exec_outputs (k : Kernel sys) (ops : List (Op σ)) :
     Event.outputs (k.exec ops).events = (k.exec ops).outputs := by
   induction ops generalizing k with

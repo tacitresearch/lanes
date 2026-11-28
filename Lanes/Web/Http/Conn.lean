@@ -221,7 +221,7 @@ def closing (close : Bool) : List (String × String) :=
 as the type it is labelled, never a script or a page it guessed, the refusals' plain text
 included. -/
 def nosniff (r : Response) : List (String × String) :=
-  if r.headers.any (·.1.toLower == "x-content-type-options") then []
+  if (r.header? "x-content-type-options").isSome then []
   else [("X-Content-Type-Options", "nosniff")]
 
 def sendable (close : Bool) (r : Response) : Response :=

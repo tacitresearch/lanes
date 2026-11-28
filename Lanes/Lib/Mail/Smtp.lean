@@ -139,7 +139,7 @@ def mechanisms (exts : List (String × List String)) : List String :=
 characters of letters, digits and `-.[]:`. -/
 def Helo.valid (s : String) : Bool :=
   0 < s.length && s.length ≤ 255 && s.toList.all fun c =>
-    asciiAlnum c || c == '-' || c == '.' || c == '[' || c == ']' || c == ':'
+    c.isAlphanum || c == '-' || c == '.' || c == '[' || c == ']' || c == ':'
 
 abbrev Helo := {s : String // Helo.valid s = true}
 

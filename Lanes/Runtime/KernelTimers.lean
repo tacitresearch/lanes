@@ -10,11 +10,11 @@ import Std.Data.DTreeMap.Internal.WF.Lemmas
 
 /-!
 The kernel's agenda holds exactly the timers its actors have pending (`Kernel.WellFormed`),
-from boot and whatever a shell does (`Kernel.exec_wellFormed`). So, by the theorems of
-`Kernel.WellFormed`: a timer that is due is not slept through (`wait_of_due`), a kernel that
-says there is work does some (`step_events_ne_nil`), idle means nothing queued and nothing
-pending (`quiet_iff`), and the shell sleeps until the earliest deadline, no longer and no
-shorter (`wait_for_ms`).
+from boot and whatever its driver (`Http.Loopback`) does (`Kernel.exec_wellFormed`). So, by
+the theorems of `Kernel.WellFormed`: the driver never lets time pass over a timer that is due
+(`wait_of_due`), a kernel that says there is work does some (`step_events_ne_nil`), idle means
+nothing queued and nothing pending (`quiet_iff`), and the driver is told to wait until the
+earliest deadline, no longer and no shorter (`wait_for_ms`).
 
 Timers and messages take turns, so neither starves the other: the oldest message is served by
 the next step or the one after (`step_of_queued`), and so is a timer that is due
@@ -618,7 +618,7 @@ theorem runBatch (h : k.WellFormed) (fuel : Nat) : (k.runBatch fuel).kernel.Well
     · exact ih h.step
     · exact h
 
-/-- Every operation a shell can perform keeps the agenda and the cells in agreement. -/
+/-- Every operation a driver can perform keeps the agenda and the cells in agreement. -/
 theorem apply (h : k.WellFormed) (op : Op σ) : (k.apply op).kernel.WellFormed := by
   cases op with
   | input x => exact h.accept x
@@ -662,7 +662,7 @@ theorem boot_wellFormed (sys : System σ) [Hashable σ.Id] : (boot sys).1.WellFo
   | cons i l ih => exact ih _ _ (hempty.startActor i)
 
 omit [Hashable σ.Id] in
-/-- Whatever a shell does with a kernel, in any order, its agenda holds exactly the timers its
+/-- Whatever a driver does with a kernel, in any order, its agenda holds exactly the timers its
 actors have pending. -/
 theorem exec_wellFormed (sys : System σ) [Hashable σ.Id] (ops : List (Op σ)) :
     ((boot sys).1.exec ops).kernel.WellFormed :=
@@ -722,7 +722,7 @@ theorem step_events_of_timerNext (h : k.WellFormed) {due : Due} {i : σ.Id} {msg
   rw [step_of_timerNext hnext]
   exact (h.turn false).fire_events (h.timerNext_pending hnext)
 
-/-- No lost timer: while a pending timer is due, the shell is told not to sleep. -/
+/-- No lost timer: while a pending timer is due, the driver is told not to wait. -/
 theorem wait_of_due (h : k.WellFormed) {i : σ.Id} {msg : σ.Msg i} {due : Due}
     (hm : (msg, due) ∈ (k.cell i).timers) (hdue : due.deadline_ms ≤ k.clock_ms) :
     k.wait = .none := by
@@ -809,7 +809,7 @@ theorem wait_eq_none_iff : k.wait = .none ↔
     | none => simp
     | some first => by_cases hdue : first.deadline_ms ≤ k.clock_ms <;> simp [hdue]
 
-/-- No spin: when the shell is told not to sleep, `step` does something. -/
+/-- No spin: when the driver is told not to wait, `step` does something. -/
 theorem step_events_ne_nil (h : k.WellFormed) (hwait : k.wait = .none) : k.step.events ≠ [] := by
   cases hnext : k.timerNext with
   | some t =>
@@ -833,7 +833,7 @@ theorem quiet_iff (h : k.WellFormed) :
     k.quiet true = true ↔ (k.abs).net = [] ∧ ∀ i, (k.abs).timers i = [] := by
   simp [quiet, Fifo.isEmpty_iff, h.agenda_isEmpty]
 
-/-- Sleep is right: the shell is told to sleep until the earliest pending deadline. -/
+/-- The wait is right: the driver is told to wait until the earliest pending deadline. -/
 theorem wait_for_ms (h : k.WellFormed) {ms : Nat} (hwait : k.wait = .for_ms ms) :
     (∀ i msg due, (msg, due) ∈ (k.cell i).timers → k.clock_ms + ms ≤ due.deadline_ms)
       ∧ ∃ i msg due, (msg, due) ∈ (k.cell i).timers ∧ due.deadline_ms = k.clock_ms + ms := by
@@ -851,7 +851,7 @@ theorem wait_for_ms (h : k.WellFormed) {ms : Nat} (hwait : k.wait = .for_ms ms) 
           i, msg, first, hfirst, by omega⟩
     · cases hwait
 
-/-- The shell is told to sleep until an input arrives only when nothing is queued and no timer
+/-- The driver is told to wait until an input arrives only when nothing is queued and no timer
 is pending. -/
 theorem wait_forever (h : k.WellFormed) (hwait : k.wait = .forever) :
     (k.abs).net = [] ∧ ∀ i, (k.abs).timers i = [] := by

@@ -4,6 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Lib.Encoding.Digits
+
 /-!
 # CBOR values
 
@@ -130,18 +132,12 @@ end
 instance : DecidableEq Cbor := fun a b =>
   decidable_of_iff (beq a b = true) ⟨eq_of_beq a b, fun h => h ▸ beq_self a⟩
 
-/-- The two hexadecimal digits of each byte. -/
-def hexBytes (b : ByteArray) : String :=
-  b.foldl (init := "") fun acc x =>
-    let digit (d : Nat) : Char := if d < 10 then Char.ofNat (48 + d) else Char.ofNat (87 + d)
-    (acc.push (digit (x.toNat / 16))).push (digit (x.toNat % 16))
-
 mutual
 /-- The diagnostic notation of RFC 8949 §8, for messages and tests; a float as its bits. -/
 def diagnostic : Cbor → String
   | .uint n => toString n
   | .nint n => "-" ++ toString (n.toNat + 1)
-  | .bytes b => "h'" ++ hexBytes b ++ "'"
+  | .bytes b => "h'" ++ Bytes.hex b ++ "'"
   | .text s => s.quote
   | .array items => "[" ++ diagnosticAll items ++ "]"
   | .map entries => "{" ++ diagnosticEntries entries ++ "}"

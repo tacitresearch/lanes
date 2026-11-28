@@ -117,13 +117,18 @@ theorem fits_flatMap_hexByte (l : List UInt8) : Fits (3 * l.length) (l.flatMap h
     rw [List.flatMap_cons]
     exact this.mono (by simp only [List.length_cons]; omega)
 
+theorem safe_of_isAlphanum {c : Char} (h : c.isAlphanum = true) : safe c = true := by
+  simp only [Char.isAlphanum, Char.isAlpha, Char.isUpper, Char.isLower, Char.isDigit,
+    Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq, ge_iff_le, UInt32.le_iff_toNat_le,
+    Char.toNat_val, Char.reduceToNat] at h
+  simp only [safe, Bool.and_eq_true, decide_eq_true_eq]
+  omega
+
 theorem safe_of_qLiteral {c : Char} (h : qLiteral c = true) : safe c = true := by
-  simp only [qLiteral, asciiAlnum, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq,
-    beq_iff_eq] at h
+  simp only [qLiteral, Bool.or_eq_true, beq_iff_eq] at h
   rcases h with ((((h | h) | h) | h) | h) | h
-  all_goals first
-    | (subst h; decide)
-    | (simp only [safe, Bool.and_eq_true, decide_eq_true_eq]; omega)
+  · exact safe_of_isAlphanum h
+  all_goals (subst h; decide)
 
 theorem fits_qChar (c : Char) : Fits 12 (qChar c) := by
   unfold qChar
