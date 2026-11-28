@@ -37,28 +37,19 @@ def notifyBridge : Bridge notifySig where
 def deliveries (port : UInt16) (key : String) : Async Nat := do
   let r ← Client.exchange
     { host := "127.0.0.1", port, request := { method := .get, path := ["count"], query := [("key", key)] } } {}
-  return ((r.bind fun r => String.fromUTF8? r.body).bind String.toNat?).getD 0
+  return ((Testing.text r).toNat?).getD 0
 
-def page (port : UInt16) : Async String := do
-  let r ← Client.exchange { host := "127.0.0.1", port, request := { method := .get, path := [] } } {}
-  return ((r.bind fun r => String.fromUTF8? r.body)).getD ""
+/-- Whether `ready` holds within `patience_ms`, asked every `every_ms`. -/
+def waitFor (patience_ms : Nat) (ready : Async Bool) (every_ms : Nat := 50) : Async Bool := do
+  let stop_ms := (← IO.monoMsNow) + patience_ms
+  while (← IO.monoMsNow) < stop_ms do
+    if ← ready then return true
+    Async.sleep (.ofNat every_ms)
+  ready
 
-def post (port : UInt16) (path : List String) (form : String) : Async Unit := do
-  let request : Request :=
-    { method := .post, path, body := form.toUTF8
-      headers := [("content-type", "application/x-www-form-urlencoded")] }
-  discard <| Client.exchange { host := "127.0.0.1", port, request } {}
-
-/-- The page, once it shows `text` or after `patience_ms`. -/
-def waitFor (port : UInt16) (text : String) (patience_ms : Nat := 8000) : Async String := do
-  let deadline := (← IO.monoMsNow) + patience_ms
-  repeat
-    let shown ← page port
-    if (shown.splitOn text).length > 1 || deadline ≤ (← IO.monoMsNow) then return shown
-    Async.sleep 50
-  return ""
-
-def shows (shown text : String) : Bool := (shown.splitOn text).length > 1
+/-- Whether the browser's page shows `text` within eight seconds. -/
+def shown (b : Testing.Browser) (text : String) : Async Bool :=
+  waitFor 8000 do return Testing.shows (← b.get []) text
 
 def deployment (postgres : Postgres.Client.Config) (notifyPort : UInt16)
     (migrations : List (String × String)) : Serve.Deployment :=
@@ -84,27 +75,29 @@ def live : IO (List (String × Bool)) := do
     let d := deployment pg notifyPort migrations
     let first ← Serve.start d
     let some port := first.server.port | return [("the server reports its port", false)]
-    post port ["remind"] "text=tea&in=0"
-    let sent ← waitFor port "tea (sent)"
-    post port ["remind"] "text=later&in=3600"
-    let waiting ← waitFor port "later (waiting)"
-    post port ["cancel", "1"] ""
-    let cancelled ← waitFor port "later (cancelled)"
+    let b ← Testing.Browser.new port
+    discard <| b.post ["remind"] [("text", "tea"), ("in", "0")]
+    let sent ← shown b "tea (sent)"
+    discard <| b.post ["remind"] [("text", "later"), ("in", "3600")]
+    let waiting ← shown b "later (waiting)"
+    discard <| b.post ["cancel", "1"]
+    let cancelled ← shown b "later (cancelled)"
     first.stop
     let again ← Serve.start d
     let some port := again.server.port | return [("the server reports its port again", false)]
-    let restarted ← page port
+    let restarted ← (b.at port).get []
+    -- Time for a delivery that must not happen.
     Async.sleep 300
     again.stop
     let tries ← deliveries notifyPort "reminder-0"
     service.stop
     return [
       ("reminders: a reminder the service refuses twice is sent on its third attempt, under one key",
-        shows sent "tea (sent)" && tries == 3),
-      ("reminders: a reminder due later waits", shows waiting "later (waiting)"),
-      ("reminders: a reminder that waits is cancelled", shows cancelled "later (cancelled)"),
+        sent && tries == 3),
+      ("reminders: a reminder due later waits", waiting),
+      ("reminders: a reminder that waits is cancelled", cancelled),
       ("reminders: after a restart the reminders are as they were, and none is delivered again",
-        shows restarted "tea (sent)" && shows restarted "later (cancelled)" && tries == 3) ]
+        Testing.shows restarted "tea (sent)" && Testing.shows restarted "later (cancelled)" && tries == 3) ]
 
 def main (args : List String) : IO UInt32 := do
   let delivered := Check.delivered
