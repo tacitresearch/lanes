@@ -1176,6 +1176,16 @@ Also:
 
 Where: `Lanes/Semantics/`.
 
+**Your application may use Mathlib; Lanes does not.** Lanes requires no package (D112): its
+proofs use Lean core and their own sums, bags and transition systems. An application may require
+Mathlib or CSLib for its own proofs, from its proof files only (rule 1.6, lint `layering`), so
+that its program links none of it. `examples/expenses` does: its lakefile requires Mathlib at the
+tag made for Lanes' toolchain, its invariants are proved over `Finset` sums in `ℚ`, and
+`examples/expenses/Expenses/Proofs/Bridge.lean` moves Lanes' statements into Mathlib's terms
+(`Lanes.Enum.sum_eq_sum`, `Lanes.Bag.equivMultiset`). CI builds and checks it (the `expenses`
+job of `.github/workflows/ci.yml`), so a change of Lanes that clashes with Mathlib, a name, an
+instance, a notation or the toolchain, fails a pull request.
+
 ### Claims
 
 | Claim | Evidence | Premises | Status |
@@ -1375,7 +1385,8 @@ service from an outbox (`examples/payments`, `Shop.charged_at_most_once`); a to-
 (`examples/todo-db`); `examples/sign-in`, members of a video site signed in with Google or
 GitHub, with sessions; uploads that stream (`examples/upload`); reminders in a jobs table
 (`examples/reminders`); a chat room over WebSockets (`examples/chat`);
-and `examples/rookery`, a small social network for bots kept in PostgreSQL, whose claims are
+groups that share costs, whose proofs use Mathlib (`examples/expenses`, `Expenses.balanced`,
+`Expenses.settles`); and `examples/rookery`, a small social network for bots kept in PostgreSQL, whose claims are
 proved per transaction and so of every database the store's model allows (`Rookery.others_kept`,
 `Rookery.bounded_always`). The tests import none of them; the systems of `examples/kv-cache` and
 `examples/watchdog` are copied into `Tests/Fixtures/`, and
@@ -1543,6 +1554,21 @@ Where: `examples/rookery`, a package of its own.
 | Rookery: a response names the account its request was made as, the only one a session or token is signed for; an API change sent again with its `seq` writes nothing while its key is stored | `Rookery.handler_name`, `Rookery.api_again`; same gate | | proved |
 | Rookery: a deleted post is in no later read, a retried change is answered the same, a lock and the oldest session closed where due, the bounds on accounts, posts kept, follows and sessions | `examples/rookery/Check.lean`, beside the store's model, with lost answers and a restart | Small bounds | checked |
 | Rookery: a request is made as the account its cookie or token verifies; no password, cookie or token reaches the system; passwords are checked against the stored PHC hash and stored again at a new cost; after SIGKILL and a restart everything is as it was | `examples/rookery/Check.lean` (`Bridge`), `examples/rookery/Rookery/Live.lean` on PostgreSQL (CI, through `scripts/with-postgres`) | HMAC is a pseudorandom function | tested |
+
+### Shared expenses
+
+Groups that share costs, each an actor that keeps what every member is owed in exact rationals;
+a page per group. Its proofs use Mathlib, and its program does not.
+
+Where: `examples/expenses/Expenses.lean`, a package of its own.
+
+#### Claims
+
+| Claim | Evidence | Premises | Status |
+| --- | --- | --- | --- |
+| Expenses: each group's balances add up to zero in every reachable state | `Expenses.balanced`, from `Expenses.Group.balanced` and `Expenses.sum_share`, `examples/expenses/Expenses/Proofs.lean`; gate `examples/expenses/Expenses/Proofs/Axioms.lean` | None: every environment model, restarts included | proved |
+| Expenses: paying as the settle-up plan says leaves every member square, with at most one payment fewer than there are members | `Expenses.settles`, `Expenses.settle_plan`, `Expenses.length_plan_le`; same gate | None | proved |
+| Expenses: through the front, an expense split three ways shows exact thirds, and the plan, paid, squares the group | `examples/expenses/Check.lean`, with `Http.Loopback` | | tested |
 
 ### Every application
 
