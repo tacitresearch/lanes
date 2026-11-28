@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Postgres.IO.Client
+import Tests.Live
 
 /-!
 The client against a real PostgreSQL server, when one is there: `LANES_POSTGRES=host:port`
@@ -135,8 +136,7 @@ def byName (port : UInt16) : IO (List (String × Bool)) := do
   let named ← opens
     { host := "localhost", port,
       conn := { user := "lanes_scram", database := "lanes_test", password := some "scram-pw" } }
-  let dir : System.FilePath :=
-    s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lanes-pgpass-{← IO.monoNanosNow}"
+  let dir ← Tests.Live.scratch "pgpass"
   IO.FS.createDirAll dir
   let passfile := dir / "pgpass"
   IO.FS.writeFile passfile
@@ -176,8 +176,7 @@ def ask (cfg : Client.Config) (sql : String) : IO (Option String) := do
 /-- A service file and a connection string with libpq's options, through `Settings.read`; a host
 where nothing listens tried before the server; and the kind of server asked for. -/
 def options (port : UInt16) : IO (List (String × Bool)) := do
-  let dir : System.FilePath :=
-    s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lanes-service-{← IO.monoNanosNow}"
+  let dir ← Tests.Live.scratch "service"
   IO.FS.createDirAll dir
   let file := dir / "pg_service.conf"
   IO.FS.writeFile file

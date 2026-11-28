@@ -6,9 +6,10 @@ module
 
 public import Lanes.Web.IO.Client
 public import Lanes.Web.IO.Server
+public import Lanes.Web.Html.Unescape
 
 /-!
-What a test over HTTP keeps writing: a server of a handler on a local port, a request a
+What a test over HTTP keeps writing: a server on a local port that answers a request a
 connection, for a fake of another service; and reading what came back, a page's text, a header,
 a cookie it sets, the text between two markers with HTML's escapes undone, a page's tags and the
 form it carries.
@@ -20,10 +21,13 @@ namespace Lanes.Testing
 
 open Lanes.Http Std Std.Async
 
-/-- A server of `handler` on `127.0.0.1` and a port the system chose: each connection is read
-until one request is whole, answered, and closed. A request the reader refuses closes it. -/
-def listen (handler : Request → IO Response) (backlog : UInt32 := 64) :
-    Async (TCP.Socket.Server × UInt16) := do
+/-- A server on `127.0.0.1` and a port the system chose: each connection is read with the
+server's reader, within `limits`, until one request is whole; `handler`'s answer is written as
+the server writes it, without its body to a `HEAD`, and the connection closed. To `none` nothing
+is written and the connection is held for `hold_ms`, as by a service that does not answer. A
+request the reader refuses closes the connection. -/
+def serve (handler : Request.Incoming → IO (Option Response)) (limits : Request.Limits := {})
+    (hold_ms : Nat := 5000) (backlog : UInt32 := 128) : Async (TCP.Socket.Server × UInt16) := do
   let server ← TCP.Socket.Server.mk
   server.bind (.v4 ⟨.ofParts 127 0 0 1, 0⟩)
   server.listen backlog
@@ -38,9 +42,11 @@ def listen (handler : Request → IO Response) (backlog : UInt32 := 64) :
             repeat
               let some bytes ← client.recv? 65536 | break
               got := got ++ bytes
-              match Request.read {} got 0 with
+              match Request.read limits got 0 with
               | .done incoming _ =>
-                client.send (Response.wire (← handler incoming.request))
+                match ← handler incoming with
+                | some r => client.send (Conn.encode incoming.headOnly true r)
+                | none => Async.sleep (.ofNat hold_ms)
                 break
               | .more => pure ()
               | .refuse _ => break
@@ -48,6 +54,10 @@ def listen (handler : Request → IO Response) (backlog : UInt32 := 64) :
           client.close
     catch _ => pure ()
   return (server, port)
+
+/-- `serve` with an answer to every request. -/
+def listen (handler : Request → IO Response) : Async (TCP.Socket.Server × UInt16) :=
+  serve fun incoming => some <$> handler incoming.request
 
 def json (body : String) (status : Nat := 200) : Response :=
   Response.ofText "application/json" body status
@@ -65,44 +75,11 @@ def status (r : Option Response) : Nat := (r.map (·.status)).getD 0
 
 def location (r : Option Response) : String := (r.bind (·.headers.lookup "location")).getD ""
 
-/-- The character an entity's name between `&` and `;` stands for: the five `Lanes.Html` writes
-and numeric references. -/
-def entity? (name : String) : Option Char :=
-  match name with
-  | "amp" => some '&'
-  | "lt" => some '<'
-  | "gt" => some '>'
-  | "quot" => some '"'
-  | "apos" => some '\''
-  | _ =>
-    let hexDigit? (c : Char) : Option Nat :=
-      if c.isDigit then some (c.toNat - '0'.toNat)
-      else if 'a' ≤ c.toLower && c.toLower ≤ 'f' then some (c.toLower.toNat - 'a'.toNat + 10)
-      else none
-    let code : Option Nat := match name.toList with
-      | '#' :: 'x' :: hex@(_ :: _) | '#' :: 'X' :: hex@(_ :: _) =>
-        hex.foldlM (init := 0) fun n c => (hexDigit? c).map (n * 16 + ·)
-      | '#' :: decimal@(_ :: _) => (String.ofList decimal).toNat?
-      | _ => none
-    (code.filter Nat.isValidChar).map Char.ofNat
-
-/-- What HTML's escapes stand for, read once from the left, so `&amp;lt;` is `&lt;`. An `&` that
-starts no entity stays. -/
-def unescape (s : String) : String :=
-  match s.splitOn "&" with
-  | [] => ""
-  | first :: pieces => first ++ String.join (pieces.map fun piece =>
-    match piece.splitOn ";" with
-    | name :: rest@(_ :: _) =>
-      match entity? name with
-      | some c => c.toString ++ ";".intercalate rest
-      | none => "&" ++ piece
-    | _ => "&" ++ piece)
-
-/-- The text after the first `start` in the body, up to the next `stop`, unescaped. -/
+/-- The text after the first `start` in the body, up to the next `stop`, unescaped as an
+attribute's value is (`Html.unescape`), so that a link's `&copy=2` stays as written. -/
 def between (r : Option Response) (start stop : String) : Option String := do
   let rest ← ((text r).splitOn start)[1]?
-  return unescape ((rest.splitOn stop).headD "")
+  return Html.unescape ((rest.splitOn stop).headD "") (inAttribute := true)
 
 /-- The value of the hidden field `name` a page's form carries. -/
 def field (r : Option Response) (name : String) : Option String :=
@@ -141,6 +118,10 @@ def Tag.nameChar (c : Char) : Bool := c.isAlphanum || c == '-' || c == '_' || c 
 
 def Tag.lower (rev : List Char) : String := String.ofList (rev.reverse.map Char.toLower)
 
+/-- An attribute's value read backwards, unescaped as a browser unescapes one. -/
+def Tag.value (rev : List Char) : String :=
+  Html.unescape (String.ofList rev.reverse) (inAttribute := true)
+
 def Tag.Lexer.close (l : Tag.Lexer) (attrs : List (String × String)) : Tag.Lexer :=
   { done := ⟨l.tag, attrs.reverse⟩ :: l.done, at_ := .text }
 
@@ -172,11 +153,11 @@ def Tag.Lexer.step (l : Tag.Lexer) (c : Char) : Tag.Lexer :=
     else if c.isWhitespace then l
     else { l with at_ := .bare a [c] }
   | .quoted q a rev =>
-    if c == q then { l with attrs := (a, unescape (String.ofList rev.reverse)) :: l.attrs,
+    if c == q then { l with attrs := (a, Tag.value rev) :: l.attrs,
                             at_ := .between }
     else { l with at_ := .quoted q a (c :: rev) }
   | .bare a rev =>
-    let value := unescape (String.ofList rev.reverse)
+    let value := Tag.value rev
     if c == '>' then l.close ((a, value) :: l.attrs)
     else if c.isWhitespace then { l with attrs := (a, value) :: l.attrs, at_ := .between }
     else { l with at_ := .bare a (c :: rev) }

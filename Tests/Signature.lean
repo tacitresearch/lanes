@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Tests.Tls
+import Tests.Live
 
 /-!
 Signatures checked by OpenSSL (`native/verify.c`) and the keys and tokens around them
@@ -200,8 +201,7 @@ def live : IO (List (String × Bool)) := do
   unless ← Tests.Tls.hasOpenssl do
     IO.eprintln "signature: skipped the keys made by openssl, there is no openssl command"
     return []
-  let dir : System.FilePath :=
-    s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lanes-signature-{← IO.monoNanosNow}"
+  let dir ← Tests.Live.scratch "signature"
   IO.FS.createDirAll dir
   try
     let mut results := []

@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Tests.Signature
+import Tests.Live
 
 /-!
 Signatures made by OpenSSL with a private key (`native/sign.c`, `Lanes/Lib/Crypto/Sign.lean`).
@@ -27,7 +28,7 @@ def rsaPem : ByteArray := testing (include_str "../oracles/botocore/keys/rsa2048
 
 def p256Pem : ByteArray := testing (include_str "../oracles/botocore/keys/p256.pem")
 
-def hex (s : String) : ByteArray := (Bytes.unhex? s.toLower).getD .empty
+open Tests.Live (hex)
 
 /-- RFC 6979 A.2.5: the public point of the key, and `r ‖ s` of "sample" and "test" with SHA-256. -/
 def ux : String := "60FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB6"
@@ -89,7 +90,7 @@ def live : IO (List (String × Bool)) := do
     IO.eprintln "sign: skipped the comparison with openssl, there is no openssl command"
     return []
   let (some rsa, some p256) := (rsa, p256) | return [("sign: the test keys are read", false)]
-  let dir : System.FilePath := s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lanes-sign-{← IO.monoNanosNow}"
+  let dir ← Tests.Live.scratch "sign"
   IO.FS.createDirAll dir
   try
     IO.FS.writeBinFile (dir / "rsa.pem") rsaPem
