@@ -19,6 +19,7 @@ import Tests.Join
 import Tests.Clock
 import Tests.HttpClient
 import Tests.Tls
+import Tests.TlsServer
 import Tests.Signature
 import Tests.Sign
 import Tests.OAuth
@@ -107,6 +108,7 @@ def live : IO (List (String × Bool)) := do
   return (← group "runtime" Tests.Runtime.tests) ++ (← group "web" Tests.Web.tests)
     ++ (← safely "clock" Tests.Clock.live)
     ++ (← safely "http client" Tests.HttpClient.live) ++ (← safely "tls" Tests.Tls.live)
+    ++ (← safely "tls server" Tests.TlsServer.live)
     ++ (← safely "signature" (liftM Tests.Signature.live)) ++ (← safely "sign" (liftM Tests.Sign.live))
     ++ (← safely "oauth" Tests.OAuth.live)
     ++ (← safely "full inbox" Tests.Fronted.busyTest) ++ (← safely "memos" Tests.Fronted.memoTest)
