@@ -1312,7 +1312,7 @@ Where: `Lanes/Data/`, `Lanes/Lib/`, `Lanes/Lib/Net/Percent.lean`, `native/`, `or
 Also:
 
 - Base32 (RFC 4648 §6, with and without padding, each byte string with exactly one spelling: `Base32.decode_eq_some_iff`), compared with Go's standard library on generated cases. Its own root: `import Lanes.Lib.Encoding.Base32`.
-- Base64 (RFC 4648, each byte string with exactly one spelling: `Base64.decode_eq_some_iff`), compared with Go's standard library on generated cases (`lake exe lanesOracle`).
+- Base64 (RFC 4648, each byte string with exactly one spelling: `Base64.decode_eq_some_iff`; in constant stack, by loops proved equal to the definitions, `Base64.encodeList_eq_encodeListTR`, `Base64.decodeList_eq_decodeListTR`), compared with Go's standard library on generated cases (`lake exe lanesOracle`).
 - CBOR (RFC 8949: the preferred and the deterministic encodings, a decoder with limits and three modes of strictness, `ToCbor`/`FromCbor` with bignums), compared with Python's cbor2 on generated cases.
 - CSV (RFC 4180 with a delimiter, a quote and LF or CRLF of one's choice; a reader fed in pieces, with limits), read back as written for every table of fields within the limits (`Csv.parse_write`), compared with Go's standard library on generated cases. Its own root: `import Lanes.Lib.Encoding.Csv`.
 - Civil dates with day numbers and POSIX seconds (`Civil.ofDays_toDays`, `Civil.toDays_ofDays`).

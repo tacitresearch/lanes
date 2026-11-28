@@ -17,6 +17,9 @@ def rfc : List (String × String) :=
   [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="),
     ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")]
 
+/-- Longer than any stack, so the encoder and the decoder must run in constant stack. -/
+def large : ByteArray := ⟨(Array.range 3000000).map (·.toUInt8)⟩
+
 def tests : List (String × Bool) :=
   [ ("base64: RFC 4648 §10 encodes",
       rfc.all fun (plain, coded) => encode .std plain.toUTF8 == coded),
@@ -28,7 +31,9 @@ def tests : List (String × Bool) :=
       ["Zg", "Zg=", "Zg===", "Zh==", "Zm9=", "Zm9v\n", "Zm 9v", "Zm9v====", "=Zm9", "Zg==Zg=="].all
         fun s => (decode .std s).isNone),
     ("base64: refused without padding: a pad, one character left over",
-      ["Zg==", "Z", "Zm9vY", "Zh"].all fun s => (decode .rawStd s).isNone) ]
+      ["Zg==", "Z", "Zm9vY", "Zh"].all fun s => (decode .rawStd s).isNone),
+    ("base64: three megabytes encode and decode back",
+      (decode .std (encode .std large)).map (·.data) == some large.data) ]
 
 def alphabet : List Char :=
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_=".toList

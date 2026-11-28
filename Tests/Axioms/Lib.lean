@@ -109,6 +109,12 @@ import Lanes.Lib.Mail.Sound
 /-- info: 'Lanes.Base32.length_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Base32.length_encode
 
+/-- info: 'Lanes.Base32.encodeList_eq_encodeListTR' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base32.encodeList_eq_encodeListTR
+
+/-- info: 'Lanes.Base32.decodeList_eq_decodeListTR' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base32.decodeList_eq_decodeListTR
+
 -- Lanes.Lib.Encoding.Base64
 /-- info: 'Lanes.Base64.decode_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Base64.decode_eq_some_iff
@@ -121,6 +127,12 @@ import Lanes.Lib.Mail.Sound
 
 /-- info: 'Lanes.Base64.length_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Base64.length_encode
+
+/-- info: 'Lanes.Base64.encodeList_eq_encodeListTR' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base64.encodeList_eq_encodeListTR
+
+/-- info: 'Lanes.Base64.decodeList_eq_decodeListTR' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Base64.decodeList_eq_decodeListTR
 
 /-- info: 'Lanes.Base64.decode_eq_none_of_not_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Base64.decode_eq_none_of_not_allowed
