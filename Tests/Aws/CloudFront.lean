@@ -24,6 +24,9 @@ def rsaPem : ByteArray := testing (include_str "../../oracles/botocore/keys/rsa2
 
 def p256Pem : ByteArray := testing (include_str "../../oracles/botocore/keys/p256.pem")
 
+/-- `p256.pem`, encrypted under the passphrase `test`. -/
+def encryptedPem : ByteArray := testing (include_str "../../oracles/botocore/keys/p256-encrypted.pem")
+
 structure Spec where
   key : String
   hash : String
@@ -198,6 +201,10 @@ def tests : List (String × Bool) :=
     ("cloudfront: a P-256 key signs, an ID that is not letters and digits is refused",
       ok (Signer.ofPem "K2JCJMDEHXQW5F" p256Pem) && !ok (Signer.ofPem "" rsaPem)
         && !ok (Signer.ofPem "K2 X" rsaPem) && !ok (Signer.ofPem "K2JCJMDEHXQW5F" "x".toUTF8)),
+    ("cloudfront: an encrypted PEM is refused, and the error says how to decrypt it",
+      match Signer.ofPem "K2JCJMDEHXQW5F" encryptedPem with
+      | .error why => why.startsWith "cloudfront: not a private key in PEM, or an encrypted one"
+      | .ok _ => false),
     ("cloudfront: RSA keys of other than 2048 bits are refused",
       !accepted (.rsa (Bytes.ofNat 384 (2 ^ 3071 + 1)) ⟨#[1, 0, 1]⟩)
         && accepted (.rsa (Bytes.ofNat 256 (2 ^ 2047 + 1)) ⟨#[1, 0, 1]⟩)),
