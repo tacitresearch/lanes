@@ -76,15 +76,8 @@ def View.admitted {bridge : Bridge σ} (v : View sys) : View (admitted sys bridg
   every := frontEvery v.every
   answer get others := v.answer (fun i h => get (.inr i) (List.mem_map_of_mem h)) (unfront others)
 
-/-- A view of `sys` behind the front answers from a kernel of `admittedFronted sys` as it does from
-the states of `sys`'s actors in it. -/
-theorem View.fronted_respond [Hashable σ.Id] {bridge : Bridge σ} (v : View sys)
-    (k : Kernel (Http.admittedFronted sys bridge)) :
-    (v.fronted (bridge := bridge)).respond (Peek.of k (v.reads.map .inr) (frontEvery v.every))
-      = v.answer (fun i _ => (k.cell (.inr i)).state)
-          (unfront (Peek.of k (v.reads.map .inr) (frontEvery v.every)).others) :=
-  View.respond_of v.fronted k
-
+/-- `Http.Loopback` answers a view from a peek of its kernel of `admitted sys`
+(`Loopback.answerPeeks`): that is the view's answer from the states of `sys`'s actors in it. -/
 theorem View.admitted_respond [Hashable σ.Id] {bridge : Bridge σ} (v : View sys)
     (k : Kernel (Http.admitted sys bridge)) :
     (v.admitted (bridge := bridge)).respond (Peek.of k (v.reads.map .inr) (frontEvery v.every))
