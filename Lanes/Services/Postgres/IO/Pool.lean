@@ -69,7 +69,7 @@ def checkout (p : Pool) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refusal (
   let promise ← IO.Promise.new
   p.clients.modify (·.insert client promise)
   p.tell (.checkout client)
-  let waited ← Session.within deadline_ms (await promise.result?)
+  let waited := (← Async.within deadline_ms (await promise.result?)).join
   if waited.isNone then p.tell (.expire client)
   match ← await promise.result? with
   | some (.ok conn) =>

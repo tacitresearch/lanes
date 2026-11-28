@@ -19,17 +19,15 @@ namespace Lanes.Db.Jobs
 
 open Std Std.Async
 
-/-- The call with `name: value` among its headers, in place of any header of that name. -/
-def withHeader (name value : String) (call : Http.Client.Call) : Http.Client.Call :=
-  { call with request := { call.request with
-      headers := (name, value) :: call.request.headers.filter
-        fun (n, _) => n.toLower != name.toLower } }
-
-/-- Make the call under the job's id, cut off at the attempt's deadline: the response, or `none`
-when there is none. `keyPrefix` makes the key unique beyond the table (the table's name, say). -/
+/-- Make the call under the job's id, cut off at the attempt's deadline or the client's timeout,
+whichever is shorter: the response, or `none` when there is none. `keyPrefix` makes the key
+unique beyond the table (the table's name, say). A key the work's call already carries in
+`header` is kept (`Call.keyed`): it is made from the work, which every attempt of the job
+shares, so it is as stable as the job's id. -/
 def http (config : Http.Client.Config) (keyPrefix : String) (header : String := "Idempotency-Key") :
     Int64 → Nat → Http.Client.Call → Async (Option Http.Response) :=
   fun id deadline_ms call =>
-    Http.Client.exchange (withHeader header s!"{keyPrefix}{id}" call) { config with timeout_ms := deadline_ms }
+    Http.Client.exchange (call.keyed s!"{keyPrefix}{id}" header)
+      { config with timeout_ms := min config.timeout_ms deadline_ms }
 
 end Lanes.Db.Jobs

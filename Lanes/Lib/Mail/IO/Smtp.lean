@@ -7,6 +7,7 @@ module
 public import Std.Async
 public import Std.Time
 public import Lanes.Lib.Mail.Smtp
+public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Tls
 
 /-!
@@ -151,7 +152,7 @@ def send (client : Client) (env : Envelope) (body : Content) : Async Answer := d
       s.perform actions
       s.loop
     catch _ => s.tell .ended
-  try discard <| Async.race attempt (Async.sleep (.ofNat client.timeout_ms))
+  try discard <| Async.within client.timeout_ms attempt
   finally
     s.tell .ended
     discard <| socket.close.toBaseIO
