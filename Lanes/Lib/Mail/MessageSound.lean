@@ -156,7 +156,7 @@ theorem fits_unstructured (s : String) : ∀ w ∈ unstructured s, Fits raw_max 
     simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
     simp only [List.mem_singleton]
     rintro _ rfl
-    exact fits_of_all h.1.1 (by rw [String.length_toList]; exact h.2)
+    exact fits_of_all h.1.1.1 (by rw [String.length_toList]; exact h.2)
   · exact fun w hw => (fits_encodedWords s w hw).mono (by decide)
 
 theorem safe_of_phraseChar {c : Char} (h : phraseChar c = true) : safe c = true := by
@@ -193,7 +193,7 @@ theorem fits_mailbox (sep : List Char) (hsep : Fits 1 sep) (m : Mailbox) :
       simp only [List.mem_singleton]
       rintro _ rfl
       have hn : Fits name_max m.name.toList :=
-        ⟨fun c hc => safe_of_phraseChar (List.all_eq_true.mp h.1.1 c hc),
+        ⟨fun c hc => safe_of_phraseChar (List.all_eq_true.mp h.1.1.1 c hc),
           by rw [String.length_toList]; exact h.2⟩
       have hsp : Fits 1 [' '] := ⟨by decide, by decide⟩
       have := fits_append hn (fits_append hsp (fits_bracketed m.address sep hsep))

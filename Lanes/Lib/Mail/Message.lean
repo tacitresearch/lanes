@@ -79,9 +79,11 @@ def hasWordStart : List Char → Bool
 /-- The longest text written as it is, so that its line stays within 998 octets. -/
 def raw_max : Nat := 900
 
-/-- Unstructured text, a subject: as it is, or as encoded words. -/
+/-- Unstructured text, a subject: as it is, or as encoded words. A space at its start is written
+encoded, since readers drop the blanks after a field's colon. -/
 def unstructured (s : String) : List (List Char) :=
-  if s.toList.all safe && !hasWordStart s.toList && s.length ≤ raw_max then [s.toList]
+  if s.toList.all safe && !hasWordStart s.toList && s.toList.head? != some ' ' && s.length ≤ raw_max
+  then [s.toList]
   else encodedWords s
 
 /-- RFC 5322's `specials`, which an atom of a phrase may not hold. -/
@@ -92,9 +94,15 @@ def phraseChar (c : Char) : Bool := c == ' ' || (visible c && !specials.contains
 /-- The longest name shown written as it is, on the line of its address. -/
 def name_max : Nat := 600
 
-/-- Whether a name is written as it is: atoms and spaces, no `=?`, at most `name_max`. -/
+/-- Whether a space starts or ends the text, or follows another, which a reader of a phrase
+does not keep. -/
+def loose (l : List Char) : Bool :=
+  l.head? == some ' ' || l.getLast? == some ' ' || (l.zip l.tail).any (· == (' ', ' '))
+
+/-- Whether a name is written as it is: atoms between single spaces, no `=?`, at most
+`name_max`. -/
 def rawName (s : String) : Bool :=
-  s.toList.all phraseChar && !hasWordStart s.toList && s.length ≤ name_max
+  s.toList.all phraseChar && !hasWordStart s.toList && !loose s.toList && s.length ≤ name_max
 
 /-- A mailbox, and `sep` after it: the address in angle brackets, after its name unless that
 is blank, written as it is on the address's line or as encoded words on lines before it. -/

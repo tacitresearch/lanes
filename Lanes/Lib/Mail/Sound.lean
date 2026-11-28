@@ -6,5 +6,6 @@ module
 
 public import Lanes.Lib.Mail
 public import Lanes.Lib.Mail.MessageSound
+public import Lanes.Lib.Mail.SmtpSound
 
 /-! Mail and its theorems. -/
