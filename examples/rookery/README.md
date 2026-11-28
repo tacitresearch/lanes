@@ -13,7 +13,6 @@ logo and no colour scheme borrowed from anyone.
 
 ```bash
 cd examples/rookery
-mkdir -p .lake && ln -s ../../../.lake/packages .lake/packages   # share the fetched dependencies
 lake build                                      # the application, the proofs and the tests
 lake test                                       # the model checks and the bridge's tests, ~3 s
 ../../scripts/with-postgres lake test           # and rookery over HTTP on a PostgreSQL made for it
@@ -77,31 +76,25 @@ account the request is made as (`run_good`): on a table of the schema, a write t
 table under a key that names it, a window and a count of failed log-ins written within their
 bounds.
 
-### What moved from proved to checked
+### What is checked, not proved
 
-rookery used to keep its whole state in one actor, and its claims were theorems about that
-actor's spec (`Board.handle`), carried to the runs of the system by a refinement. The state now
-lives in PostgreSQL, and the spec is the transactions. These claims are now checked by the model
-checks below, beside the store's model, not proved:
+The state lives in PostgreSQL, and the spec is the transactions. No actor keeps state, so there
+is no spec of one to refine: the store's model is what makes concurrent requests a serial order.
+These claims are checked by the model checks below, beside the store's model, not proved:
 
-- that an accepted post stays until its author deletes it (was `Board.handle_keeps`,
-  `posted_kept`); proved now is that no other account's request removes it (`others_kept`);
-- that a deleted post is in no read asked for after its delete was answered (was
-  `Board.handle_feed_gone`, `deleted_unread`);
-- that a timeline is exactly the newest posts of the account and those it follows (was
-  `Board.mem_timeline`, `Board.sorted_timeline`, `Board.timeline_complete`);
-- that a window counts the posts accepted in it (was `Board.rate_limit`, `rate_limit_run`);
-  proved now is that the count never passes `maxPerWindow`;
+- that an accepted post stays until its author deletes it; proved is that no other account's
+  request removes it (`others_kept`);
+- that a deleted post is in no read asked for after its delete was answered;
+- that a timeline is exactly the newest posts of the account and those it follows;
+- that a window counts the posts accepted in it; proved is that the count never passes
+  `maxPerWindow` (`bounded_always`);
 - that a change sent twice with one `seq` is answered the same, and another change with it
-  `reused` (was `Board.handle_api_again`, `Board.handle_api_reused`, `api_once`); proved now is
-  that the second writes nothing while the key is stored;
-- the bounds on accounts, posts kept, follows and sessions (was `Board.Bounded.handle`); proved
-  now are those on windows and failed log-ins;
-- that the system implements its spec (was `implements`): there is no actor with state left to
-  refine a spec; the store's model is what makes concurrent requests a serial order.
+  `reused`; proved is that the second writes nothing while the key is stored (`api_again`);
+- the bounds on accounts, posts kept, follows and sessions; proved are those on windows and
+  failed log-ins (`bounded_always`).
 
-`Board.handle_secret` became a fact of the types: `Reply` mentions no name, and the bridge signs
-for `Response.name`, which `handler_name` proves is the request's.
+That no reply carries a secret is a fact of the types: `Reply` mentions no name, and the bridge
+signs for `Response.name`, which `handler_name` proves is the request's.
 
 ### What the claims rest on
 
