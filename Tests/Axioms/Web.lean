@@ -399,17 +399,11 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.fronted_deadlines_armed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.fronted_deadlines_armed
 
-/-- info: 'Lanes.Http.kernel_fronted_answered_le_arrived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.kernel_fronted_answered_le_arrived
-
 /-- info: 'Lanes.Http.served_answered_le_arrived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.served_answered_le_arrived
 
 /-- info: 'Lanes.Http.served_answered_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.served_answered_nodup
-
-/-- info: 'Lanes.Http.kernel_served_answered_le_arrived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.kernel_served_answered_le_arrived
 
 /-- info: 'Lanes.Http.served_deadlines_armed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.served_deadlines_armed
@@ -582,9 +576,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 -- Lanes.Web.Http.View
 /-- info: 'Lanes.Http.View.respond_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.View.respond_of
-
-/-- info: 'Lanes.Http.View.fronted_respond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.View.fronted_respond
 
 /-- info: 'Lanes.Http.View.admitted_respond' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.View.admitted_respond

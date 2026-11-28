@@ -118,7 +118,7 @@ modelled is `served sys` (`Http.Front.World.refines`).
   it may be, and the idempotency key makes the second attempt take no effect.
 - **What the gate guarantees, and under what.** These are theorems about `served sys`:
   `fronted sys`, the gate joined in front of `sys`, with requests its only inputs and responses
-  its only outputs. `serve` and `serveWith` make the gate's decisions before the runtime, which
+  its only outputs. `serve` and `serveFronted` make the gate's decisions before the runtime, which
   runs `admitted sys`; a run of the front beside the runtime is a run of `served sys` under
   `Http.Front.servedEnv`, with the same requests and answers in the same order
   (`Http.Front.World.refines`), so what is proved of `served sys` holds of the server
@@ -131,11 +131,11 @@ modelled is `served sys` (`Http.Front.World.refines`).
   run of `served sys`, for every system, bridge and configuration, no request id is output more
   often than it was input (`Http.served_answered_le_arrived`). The environment may crash and
   restart every actor, the gate included, and may lose, reorder and duplicate messages on every
-  link but one: the link from the outside world to the gate must not duplicate. `Kernel.env`
-  meets that, so the theorem holds of the events the kernel reports
-  (`Http.kernel_served_answered_le_arrived`). "No id is answered twice" follows when the ids that
-  arrive are distinct (`Http.served_answered_nodup`). They are taken from `Http.Waiting`, which
-  hands out each id once (`Http.Waiting.exec_handed_nodup`); that the server takes them from it
+  link but one: the link from the outside world to the gate must not duplicate.
+  `Http.Front.servedEnv` delivers each request to the gate once, so the theorem holds of the
+  server (`Http.Front.World.answered_le_arrived`). "No id is answered twice" follows when the
+  ids that arrive are distinct (`Http.served_answered_nodup`). They are taken from
+  `Http.Waiting`, which hands out each id once (`Http.Waiting.exec_handed_nodup`); that the server takes them from it
   as it should is trusted (`Lanes/Web/IO/Server.lean`).
   A waiting request keeps its deadline armed (`Http.served_deadlines_armed`). *At least once* is
   proved of fair runs, for a request the gate has admitted: in any environment that does not
@@ -148,10 +148,9 @@ modelled is `served sys` (`Http.Front.World.refines`).
   `Tests/Gate.lean` checks exactly once on two requests of `served sys` and shows each
   precondition is needed: a reused id is answered twice, a duplicating link from outside answers
   one arrival twice, and a gate that crashes leaves a request unanswered. Each theorem is that
-  of `fronted sys` (`Http.fronted_answered_le_arrived`, `Http.kernel_fronted_answered_le_arrived`,
-  `Http.fronted_deadlines_armed`, `Http.fronted_pending_leaves`, `Http.fronted_pending_answered`)
-  carried through the hidden inputs and outputs, so the same holds of `serveFronted`, with the
-  same assumptions.
+  of `fronted sys` (`Http.fronted_answered_le_arrived`, `Http.fronted_deadlines_armed`,
+  `Http.fronted_pending_leaves`, `Http.fronted_pending_answered`) carried through the hidden
+  inputs and outputs, so the same holds of `serveFronted`, with the same assumptions.
 - **Volatile state.** The runtime keeps actor state in memory, and it is lost with the process:
   every start is a boot, with every actor in its initial state. State that must outlive the
   process belongs in a service outside, reached through an adapter whose model says what the
