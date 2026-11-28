@@ -18,8 +18,6 @@ open Lanes Lanes.Http
 
 def bytes (s : String) : ByteArray := s.toUTF8
 
-def hexDigit? (c : Char) : Option Nat := hexValue? c
-
 /-- The bytes a corpus line writes: `\r`, `\n`, `\t`, `\\`, `\xHH`, and `\*N(text)` for `text`
 repeated `N` times. -/
 def unescape : (fuel : Nat) → List Char → Option (List UInt8)
@@ -30,7 +28,7 @@ def unescape : (fuel : Nat) → List Char → Option (List UInt8)
   | fuel + 1, '\\' :: 't' :: rest => (9 :: ·) <$> unescape fuel rest
   | fuel + 1, '\\' :: '\\' :: rest => (92 :: ·) <$> unescape fuel rest
   | fuel + 1, '\\' :: 'x' :: hi :: lo :: rest => do
-    let byte := (← hexDigit? hi) * 16 + (← hexDigit? lo)
+    let byte := (← hexValue? hi) * 16 + (← hexValue? lo)
     (byte.toUInt8 :: ·) <$> unescape fuel rest
   | fuel + 1, '\\' :: '*' :: rest =>
     let count := rest.takeWhile Char.isDigit

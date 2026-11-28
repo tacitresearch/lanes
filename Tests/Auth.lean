@@ -184,7 +184,7 @@ def hashTests : List (String × Bool) :=
 /-- Failed log-ins and sessions as rows, on the store's meaning (`Lanes/Web/Auth/Rows.lean`). -/
 def rowTests : List (String × Bool) :=
   let fcfg : Rows.Failures.Config := { limit := 2 }
-  let scfg : Rows.Sessions.Config := { idle_s := 10, absolute_s := 100 }
+  let scfg : Rows.Sessions.Config := { idle_s := 10, absolute_s := 100, touch_s := 3 }
   let start : Db.Db := Db.Db.empty [(Rows.Failures.table fcfg).table, (Rows.Sessions.table scfg).table]
   let failures := (do
     let a ← Rows.Failures.failed fcfg "ada"
@@ -204,6 +204,17 @@ def rowTests : List (String × Bool) :=
     Rows.Sessions.close scfg 8
     let closed ← Rows.Sessions.accepts scfg 8 31
     pure (opened, again, used, idle, closed)).run start
+  let touched : Except String (Bool × Option String × Option String × Option String × Option String
+      × Option Int64) := do
+    let (_, db0) ← (Rows.Sessions.open scfg 7 "ada" 0).run start
+    let (near, db1) ← (Rows.Sessions.accepts scfg 7 3).run db0
+    let ((far, close, used, over), _) ← (do
+      let far ← Rows.Sessions.accepts scfg 7 5
+      let close ← Rows.Sessions.accepts scfg 7 7
+      let row ← (Rows.Sessions.table scfg).get [.int 7]
+      let over ← Rows.Sessions.accepts scfg 7 15
+      pure (far, close, row.map Rows.SessionRow.used_s, over)).run db1
+    return (decide (db1 = db0), near, far, close, over, used)
   [ ("auth rows: the second failure locks the account, a success leaves it locked, unlock unlocks",
       match failures with
       | .ok ((false, true, false, true, false), _) => true
@@ -211,6 +222,10 @@ def rowTests : List (String × Bool) :=
     ("auth rows: a session id is taken once; a session lets in its user until idle; a closed one nobody",
       match sessions with
       | .ok ((true, false, some "ada", none, none), _) => true
+      | _ => false),
+    ("auth rows: a use within touch_s of the one last written writes nothing; the session ends idle_s after that one",
+      match touched with
+      | .ok (quiet, some "ada", some "ada", some "ada", none, used) => quiet && used == some 5
       | _ => false) ]
 
 def tests : List (String × Bool) :=
