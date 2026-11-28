@@ -8,7 +8,6 @@ import Tests.Live
 import Tests.Gate
 import Tests.Tls
 import Tests.WebSocket
-import Tests.Ops
 
 /-!
 The HTTP server with `ServerConfig.tls`, with certificates made for the test by `openssl`: an
@@ -154,7 +153,7 @@ def sClient (dir : System.FilePath) (port : UInt16) (args : Array String) : Asyn
   let out ← IO.asTask (prio := .dedicated) child.stdout.readToEnd
   let printed ← within 10000 (await out)
   if printed.isNone then child.kill
-  discard <| Tests.Ops.exitWithin child 10000
+  discard <| exitWithin child 10000
   return match printed with
     | some (.ok s) => s
     | _ => ""
@@ -342,29 +341,21 @@ def webSocket (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String 
     ("tls server: a WebSocket over TLS is closed when the server stops",
       closed.any (·.opcode == .close)) ]
 
-/-- Readiness over TLS, until it answers `want`, for at most ten seconds. -/
-def readiness (port : UInt16) (trust : Tls.Trust) (want : Nat) : Async Bool := do
-  let stop_ms := (← IO.monoMsNow) + 10000
-  while (← IO.monoMsNow) < stop_ms do
-    if let .ok r ← call port trust "/readyz" then
-      if r.status == want then return true
-    Async.sleep 10
-  return false
+/-- Whether readiness over TLS answers `want` within ten seconds. -/
+def readiness (port : UInt16) (trust : Tls.Trust) (want : Nat) : Async Bool :=
+  waitFor 10000 do
+    match ← call port trust "/readyz" with
+    | .ok r => return r.status == want
+    | .error _ => return false
 
 /-- A child with TLS: reloaded by SIGHUP, then stopped by SIGTERM while a request is in flight,
 which is answered during the drain. -/
 def child (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (String × Bool)) := do
   IO.FS.writeFile (dir / "child.pem") (← IO.FS.readFile (dir / "good.pem"))
   IO.FS.writeFile (dir / "child.key") (← IO.FS.readFile (dir / "good.key"))
-  let child ← IO.Process.spawn {
-    cmd := ((← IO.appPath).parent.getD "." / "lanesStopChild").toString
-    args := #["30000", (dir / "child.pem").toString, (dir / "child.key").toString]
-    stdin := .piped, stdout := .piped }
-  let some port := ((← Tests.Ops.lineWithin child.stdout 60000).dropPrefix? "listening ").bind
-      (·.toString.toNat?) |
-    child.kill
+  let some (child, port) ←
+      spawnChild #["30000", (dir / "child.pem").toString, (dir / "child.key").toString] |
     return [("tls server: the child with TLS starts", false)]
-  let port := port.toUInt16
   let ready ← readiness port trust 200
   unless ready do
     child.kill
@@ -375,7 +366,7 @@ def child (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (String
   discard <| IO.Process.output { cmd := "kill", args := #["-HUP", toString child.pid] }
   let reloaded ← readiness port next 200
   let request ← async (call port next "/work")
-  let started := (← Tests.Ops.lineWithin child.stdout 10000) == "working"
+  let started := (← lineWithin child.stdout 10000) == "working"
   discard <| IO.Process.output { cmd := "kill", args := #["-TERM", toString child.pid] }
   let draining ← readiness port next 503
   let (stdin, child) ← child.takeStdin
@@ -384,7 +375,7 @@ def child (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (String
     stdin.flush
   catch _ => pure ()
   let response ← within 10000 (await request)
-  let code ← Tests.Ops.exitWithin child 10000
+  let code ← exitWithin child 10000
   return [
     ("tls server: on SIGHUP the certificate and key are read again",
       ready && before matches .error _ && reloaded),
@@ -393,8 +384,7 @@ def child (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (String
       started && draining && response.any (says · 200 "done\n") && code == some 0) ]
 
 def offline : Async (List (String × Bool)) := do
-  let dir : System.FilePath :=
-    s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lanes-tls-server-{← IO.monoNanosNow}"
+  let dir ← scratch "tls-server"
   IO.FS.createDirAll dir
   try
     IO.FS.writeFile (dir / "ca.cnf") config
