@@ -12,6 +12,7 @@ public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.Http.View
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.IO.Ops
+public import Lanes.Web.IO.Wire
 public import Lanes.Web.Http.Shutdown
 public import Lanes.Runtime.IO.Signal
 
@@ -49,8 +50,14 @@ answered that id `101`, goes to the connection instead of the gate (`Gate.receiv
 is registered under that id when the gate hands the `101` to the connection, on the runtime's
 thread, so every later output finds it.
 
-One refusal is made here: `503` when the runtime's inbox is full. TLS is not handled: terminate it
-in a reverse proxy.
+With `ServerConfig.tls`, every connection is a TLS session (`Wire`), whose handshake is the
+first bytes it reads: the connection's deadlines run from its start, through the handshake, as
+they run for one in the clear, and a handshake that fails ends the connection as a broken socket
+does. The identity is loaded before the server listens, and again by `Server.reloadTls`, or on
+SIGHUP while `stopOnSignal` waits; each connection keeps the one it began with. Without it nothing
+of TLS is loaded or run.
+
+One refusal is made here: `503` when the runtime's inbox is full.
 -/
 
 public section
@@ -60,6 +67,13 @@ namespace Lanes.Http
 open Std Std.Async
 
 variable {σ τ : Signature}
+
+/-- The server's certificate and key, PEM files read at the start and at each reload. -/
+structure TlsConfig where
+  /-- The certificate chain: the server's certificate, then the intermediates. -/
+  cert : System.FilePath
+  /-- The private key of the certificate, unencrypted. -/
+  key : System.FilePath
 
 /-- Every limit is explicit (rule 2.6). -/
 structure ServerConfig where
@@ -114,6 +128,8 @@ structure ServerConfig where
   /-- Responses compressed with gzip for clients that take it, on the connection's thread
   (`Lanes/Web/Http/Compress.lean`). Off by default: see BREACH there. -/
   compression : Option Compression := none
+  /-- Serve TLS with this certificate and key; with none, connections are in the clear. -/
+  tls : Option TlsConfig := none
 
 private def ServerConfig.conn (config : ServerConfig) (upgrades : Option (Request → Bool)) :
     Conn.Config where
@@ -156,8 +172,8 @@ private structure Box where
   /-- When to tell the loop `alarm`. -/
   alarm_ms : Option Nat := none
 
-private abbrev ReadEnd := IO.Promise (Except IO.Error (Option ByteArray))
-private abbrev WriteEnd := IO.Promise (Except IO.Error Unit)
+private abbrev ReadEnd := Wire.ReadEnd
+private abbrev WriteEnd := Wire.WriteEnd
 
 /-- What only the running loop touches. -/
 private structure Loop (up : Upgrade) where
@@ -204,7 +220,7 @@ private def Lane.run (lane : Lane) : BaseIO Unit := do
       for job in jobs do job
 
 private structure Line (up : Upgrade) where
-  socket : TCP.Socket.Client
+  wire : Wire
   box : Mutex Box
   loop : IO.Ref (Loop up)
   ended : IO.Promise Unit
@@ -262,21 +278,8 @@ structure Server (system : System τ) [Hashable τ.Id] where
   private localPort : UInt16
   private lanes : Array Lane
   private ops : Ops
-
-/-- Everything written is sent before the end of the connection, and what the client still
-sends is read and dropped for a while, so that its last response is not lost to a reset. The
-read in progress, if any, is the first of those. -/
-private def hangUp (socket : TCP.Socket.Client) (reading : Option ReadEnd) (linger_ms : Nat) :
-    BaseIO Unit :=
-  discard <| EAsync.toBaseIO (ε := IO.Error) do
-    try socket.shutdown catch _ => pure ()
-    let drain : Async Unit := do
-      if let some r := reading then
-        let some (.ok (some _)) ← await r.result? | return
-      repeat
-        let some _ ← socket.recv? 65536 | break
-    try Async.race drain (Async.sleep (.ofNat linger_ms)) catch _ => pure ()
-    socket.close
+  /-- The identity new connections present, with the files it is read from. -/
+  private identity : Option (TlsConfig × IO.Ref Tls.Identity)
 
 /-- How a connection's loop reaches the rest of the server. -/
 private structure Ctx (up : Upgrade) where
@@ -310,7 +313,7 @@ private def writeBy {up : Upgrade} (write_ms : Nat) (loop : Loop up) : BaseIO (O
 private def write {up : Upgrade} (line : Line up) (loop : Loop up) (bytes : ByteArray) :
     BaseIO (Option (Loop up)) := do
   let failed ← failedWrite loop
-  let sent ← (line.socket.native.send #[bytes]).toBaseIO
+  let sent ← (line.wire.send bytes).toBaseIO
   match failed, sent with
   | false, .ok w => return some { loop with writing := some (w, ← IO.monoMsNow) }
   | _, _ => return none
@@ -374,8 +377,8 @@ private partial def react {up : Upgrade} (ctx : Ctx up) (line : Line up) (loop :
       | .switch _ _ _ rest =>
         if loop.proto.isSome then
           loop ← reactProto ctx line { loop with switched := true } (.attached rest)
-        else hangUp line.socket loop.reading ctx.config.linger_ms
-      | .close => hangUp line.socket loop.reading ctx.config.linger_ms
+        else line.wire.hangUp loop.reading ctx.config.linger_ms
+      | .close => line.wire.hangUp loop.reading ctx.config.linger_ms
   return loop
 
 /-- Do what the protocol the connection switched to asks after `event`. When a write fails, what
@@ -406,7 +409,7 @@ private partial def reactProto {up : Upgrade} (ctx : Ctx up) (line : Line up) (l
         match loop.protoId with
         | some id => discard <| ctx.submitStream (Stream.tag request id) reply
         | none => reply 0 (.text "the request is not with the system\n" 400)
-      | .close => hangUp line.socket loop.reading ctx.config.linger_ms
+      | .close => line.wire.hangUp loop.reading ctx.config.linger_ms
   return loop
 
 /-- What the connection is told goes to `Conn` until it is handed over, then to the protocol.
@@ -473,7 +476,7 @@ private partial def awaitSent {up : Upgrade} (ctx : Ctx up) (line : Line up) (lo
 /-- Start a read of at most `size` bytes. -/
 private partial def startRead {up : Upgrade} (ctx : Ctx up) (line : Line up) (loop : Loop up)
     (size : Nat) : BaseIO (Loop up) := do
-  match ← (line.socket.native.recv? (min size 65536).toUInt64).toBaseIO with
+  match ← (line.wire.recv? size).toBaseIO with
   | .ok r =>
     discard <| BaseIO.mapTask (t := r.result?) (sync := line.lane.isSome) fun res =>
       tell ctx line true (.read res)
@@ -612,6 +615,8 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
     Async (Server system) := do
   let some addr := Std.Net.IPv4Addr.ofString config.host
     | throw (IO.userError s!"lanes: {config.host} is not an IPv4 address")
+  let identity ← config.tls.mapM fun tls => do
+    return (tls, ← IO.mkRef (← Tls.Identity.load tls.cert tls.key))
   let up := upgrade.getD .none
   let connConfig := config.conn (upgrade.map (·.wants))
   /- The connections that switched protocols, by the id their head entered with. -/
@@ -659,7 +664,7 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
     return lane
   let server : Server system := {
     runtime, listener, desk, connections := ← Mutex.new {}, down
-    localPort := (← listener.getSockName).port, lanes, ops }
+    localPort := (← listener.getSockName).port, lanes, ops, identity }
   let read (v : View system) (answer : ReqId → Response → BaseIO Unit) : BaseIO Unit := do
     let now ← IO.monoMsNow
     let calls ← desk.atomically do
@@ -726,10 +731,18 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
              inflight := ← desk.atomically (return (← get).waiting.waiters.size) }
   let adopt (socket : TCP.Socket.Client) : Async Unit := do
     try socket.noDelay catch _ => pure ()
+    let some wire ← (match identity with
+        | none => pure (some { socket })
+        | some (_, current) => do
+          match ← (do Tls.Session.accept (← current.get)).toBaseIO with
+          | .ok session => pure (some { socket, tls := some (← Mutex.new session) })
+          | .error _ => pure none) |
+      ops.refused
+      socket.close
     let front := ops.front probe (← if config.ops.active then peerOf socket else pure none) arrived
     let next ← server.connections.atomically (return (← get).next)
     let line : Line up := {
-      socket, box := ← Mutex.new {}, loop := ← IO.mkRef { conn := { since_ms := ← IO.monoMsNow } }
+      wire, box := ← Mutex.new {}, loop := ← IO.mkRef { conn := { since_ms := ← IO.monoMsNow } }
       ended := ← IO.Promise.new, lane := server.lanes[next % max 1 server.lanes.size]? }
     let admitted ← server.connections.atomically do
       let c ← get
@@ -828,6 +841,13 @@ def stop (server : Server system) : Async Unit := do
   awaitConnections server
   server.finish
 
+/-- Read the certificate and key of `ServerConfig.tls` again, for the connections accepted from
+now on; those open keep theirs. On an error, which is OpenSSL's reason, the identity is left as
+it was. Nothing to do without TLS. -/
+def reloadTls (server : Server system) : IO Unit := do
+  if let some (tls, current) := server.identity then
+    current.set (← Tls.Identity.load tls.cert tls.key)
+
 /-- Readiness answers `503` from now on, while the server goes on serving, so that a load
 balancer stops sending it requests before `stop`. -/
 def drain (server : Server system) : BaseIO Unit :=
@@ -847,12 +867,18 @@ def wait (server : Server system) : Async Unit := do
   discard <| await server.down.result?
   if let some e ← server.runtime.ended then throw e
 
-/-- Wait as `wait` does, and on SIGTERM or SIGINT stop without dropping the requests in flight,
-as `Http.Shutdown.step` decides: readiness answers `503` (`drain`) while the runtime's answers to
-the requests it has taken go out, until none is in flight or `drain_ms` has passed, then `stop`.
-Returns then, so a `main` that ends here exits with status 0. A second signal ends the process at
-once (`awaitStopSignal`). `listening` runs once the signals are caught. -/
-def stopOnSignal (server : Server system) (drain_ms : Nat) (listening : IO Unit := pure ()) :
+/-- Wait for SIGHUP, from `next` on, and at each `reloadTls`, until `hup` is stopped. A reload
+that fails is said on stderr, with OpenSSL's reason, and changes nothing. -/
+private def reloadOnHangup (server : Server system) (hup : Signal.Waiter) (next : AsyncTask Int) :
+    Async Unit := do
+  let mut next := next
+  repeat
+    let some _ ← (try some <$> await next catch _ => pure none) | break
+    try server.reloadTls
+    catch e => IO.eprintln s!"lanes: the TLS certificate and key were not reloaded: {e}"
+    next ← hup.wait
+
+private def awaitStop (server : Server system) (drain_ms : Nat) (listening : IO Unit) :
     Async Unit := do
   if (← awaitStopSignal (discard <| await server.down.result?) listening).isSome then
     return ← server.wait
@@ -868,6 +894,21 @@ def stopOnSignal (server : Server system) (drain_ms : Nat) (listening : IO Unit 
     if phase == .stopping then break
     Async.sleep 10
     event := .tick (← IO.monoMsNow) (← server.inFlight)
+
+/-- Wait as `wait` does, and on SIGTERM or SIGINT stop without dropping the requests in flight,
+as `Http.Shutdown.step` decides: readiness answers `503` (`drain`) while the runtime's answers to
+the requests it has taken go out, until none is in flight or `drain_ms` has passed, then `stop`.
+Returns then, so a `main` that ends here exits with status 0. A second signal ends the process at
+once (`awaitStopSignal`). A server with TLS also reloads its certificate and key on each SIGHUP
+(`reloadTls`). `listening` runs once the signals are caught. -/
+def stopOnSignal (server : Server system) (drain_ms : Nat) (listening : IO Unit := pure ()) :
+    Async Unit := do
+  let hangup ← server.identity.mapM fun _ => Signal.Waiter.mk .sighup true
+  if let some hup := hangup then
+    let first ← hup.wait
+    background (reloadOnHangup server hup first)
+  try awaitStop server drain_ms listening
+  finally if let some hup := hangup then hup.stop
 
 /-- Hand the system behind the gate an input that is not a request, such as an adapter's answer.
 `false` if the runtime's inbox is full. A request cannot be handed in this way,

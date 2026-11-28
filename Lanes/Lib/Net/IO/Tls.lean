@@ -8,11 +8,12 @@ public import Std.Async
 public import Lanes.Lib.Net.Ip
 
 /-!
-A TLS client session, from OpenSSL (`native/tls.c`). It does no IO: what arrives from the server
-is handed to `feed`, and what `take` gives is sent to it, so it sits under any socket. The
-server's certificate is always verified, and so is the name it is for, except by
+TLS sessions, from OpenSSL (`native/tls.c`). They do no IO: what arrives from the peer is handed
+to `feed`, and what `take` gives is sent to it, so they sit under any socket. A client's session
+(`Session.start`) always verifies the server's certificate, and the name it is for, except by
 `Session.startChain`, which PostgreSQL's `require` asks for. It may offer ALPN protocols, and
-gives the server's certificate for channel binding. TLS 1.2 or 1.3.
+gives the server's certificate for channel binding. A server's session (`Session.accept`)
+presents an `Identity` and answers ALPN with `http/1.1` only. TLS 1.2 or 1.3.
 -/
 
 @[expose] public section
@@ -89,6 +90,28 @@ answer, so `trust` should hold only the server's own authority. A name is sent a
 def Session.startChain (trust : Trust) (host : String) (alpn : List String := []) : IO Session :=
   begin trust host false alpn
 
+opaque IdentityImpl : NonemptyType
+
+/-- A server's certificate chain and private key, read once and shared by its sessions. A
+session keeps the identity it began with, so one loaded later serves only later sessions. -/
+def Identity : Type := IdentityImpl.type
+
+instance : Nonempty Identity := IdentityImpl.property
+
+@[extern "lanes_tls_identity"]
+private opaque identity (chain key : @& String) : IO Identity
+
+/-- The identity of the PEM files `chain`, the server's certificate first and then the
+intermediates, and `key`, its private key, unencrypted. It throws, with OpenSSL's reason, when a
+file is missing or unreadable or the key is not the certificate's. -/
+@[no_expose]
+def Identity.load (chain key : System.FilePath) : IO Identity :=
+  identity chain.toString key.toString
+
+/-- A session with a client, presenting `identity`. Its handshake is done by the first reads. -/
+@[extern "lanes_tls_accept"]
+opaque Session.accept (identity : @& Identity) : IO Session
+
 /-- The server's certificate, as DER; empty before the handshake. -/
 @[extern "lanes_tls_peer"]
 opaque Session.peer (s : @& Session) : IO ByteArray
@@ -97,11 +120,11 @@ opaque Session.peer (s : @& Session) : IO ByteArray
 @[extern "lanes_tls_alpn"]
 opaque Session.alpn (s : @& Session) : IO ByteArray
 
-/-- Bytes that arrived from the server. -/
+/-- Bytes that arrived from the peer. -/
 @[extern "lanes_tls_feed"]
 opaque Session.feed (s : @& Session) (bytes : @& ByteArray) : IO Unit
 
-/-- Every byte to send to the server that has not been taken. -/
+/-- Every byte to send to the peer that has not been taken. -/
 @[extern "lanes_tls_take"]
 opaque Session.take (s : @& Session) : IO ByteArray
 
@@ -114,11 +137,12 @@ opaque Session.handshake (s : @& Session) : IO Bool
 @[extern "lanes_tls_write"]
 opaque Session.write (s : @& Session) (bytes : @& ByteArray) : IO Unit
 
-/-- At most `max` bytes the server sent, decrypted: none while more must arrive. -/
+/-- At most `max` bytes the peer sent, decrypted: none while more must arrive. A server's
+session does its handshake here, and throws if it fails. -/
 @[extern "lanes_tls_read"]
 opaque Session.read (s : @& Session) (max : UInt32) : IO ByteArray
 
-/-- Whether the server said it closes (`close_notify`), so that what it sent is all of it. The
+/-- Whether the peer said it closes (`close_notify`), so that what it sent is all of it. The
 end of the connection without it may be an attacker's. -/
 @[extern "lanes_tls_closed"]
 opaque Session.closed (s : @& Session) : IO Bool
