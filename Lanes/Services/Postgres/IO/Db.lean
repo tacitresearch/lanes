@@ -13,7 +13,8 @@ The IO of the typed store on PostgreSQL: a call runs its handler's transaction i
 `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`, on a connection of
 the pool. It decides nothing (rule 3.9): the SQL of an operation and what its reply means are
 `Lanes/Services/Postgres/Sql.lean`'s, whether an operation may be sent is `Op.valid`, and whether to
-try again is `Retry.next`'s (`Lanes/Db/Retry.lean`). An attempt that did not commit on a
+try again, and how long to wait first, are `Retry.next`'s and `Retry.backoff_ms`'s
+(`Lanes/Db/Retry.lean`). An attempt that did not commit on a
 connection still open is rolled back before the connection goes back to the pool.
 
 `Db.handler` runs calls for a system, as the adapter of `Lanes/Db/Model.lean`'s port: each call
@@ -33,6 +34,10 @@ structure Store (Q A : Type) where
   attempts_max : Nat := 5
   /-- How long a call waits for a connection of the pool. -/
   checkout_ms : Nat := 10000
+  /-- The longest wait before the second attempt, doubled for each later one up to `backoffMax_ms`
+  (`Retry.backoff_ms`). -/
+  backoff_ms : Nat := 10
+  backoffMax_ms : Nat := 200
 
 /-- Run the transaction's operations on the session, inside its open transaction. -/
 def operations {α : Type} (s : Session) : Txn α → Async (Except (Attempt α) α)
@@ -40,10 +45,7 @@ def operations {α : Type} (s : Session) : Txn α → Async (Except (Attempt α)
   | .abort why => pure (.error (.aborted why))
   | .op o k => do
     if !o.valid then return .error (.aborted s!"an operation on {o.table.name} that the schema does not admit")
-    let reply ← s.exec (.statement (Sql.statement o))
-    if let .error fields := reply then
-      IO.eprintln s!"rookery-debug stmt {← IO.monoMsNow} {(Sql.statement o).sql.take 30} {repr (Sql.statement o).params} -> {(fields.map (·.value)).take 4}"
-    match Sql.classify reply with
+    match Sql.classify (← s.exec (.statement (Sql.statement o))) with
     | .rows rows =>
       match Sql.answer o rows with
       | some r => operations s (k r)
@@ -57,11 +59,7 @@ def attempt {α : Type} (s : Session) (t : Txn α) : Async (Attempt α) := do
   match Sql.classify (← s.exec (.begin .serializable)) with
   | .rows _ =>
     match ← operations s t with
-    | .ok a =>
-      let reply ← s.exec .commit
-      if let .error fields := reply then
-        IO.eprintln s!"rookery-debug commit -> {fields.map (·.value)}"
-      return Sql.committed a reply
+    | .ok a => return Sql.committed a (← s.exec .commit)
     | .error stop =>
       unless stop matches .dropped do discard <| s.exec .rollback
       return stop
@@ -74,18 +72,14 @@ def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) : Async (Attempt A
   | .ok a => return a
   | .error _ => return .dropped
 
-/-- Run a call to its result, trying again as `Retry.next` says. -/
+/-- Run a call to its result, trying again as `Retry.next` says, after `Retry.backoff_ms`. -/
 def Store.call {Q A : Type} (st : Store Q A) (q : Q) : Async (Result A) := do
   for n in [0:st.attempts_max] do
     let a ← try st.attemptOnPool q catch _ => pure .dropped
-    match a with
-    | .committed _ => pure ()
-    | .aborted why => IO.eprintln s!"rookery-debug attempt {n}: aborted {why}"
-    | .conflict => IO.eprintln s!"rookery-debug attempt {n}: conflict"
-    | .dropped => IO.eprintln s!"rookery-debug attempt {n}: dropped"
-    | .unknown => IO.eprintln s!"rookery-debug attempt {n}: unknown"
-    | .error s => IO.eprintln s!"rookery-debug attempt {n}: error {s}"
     if let some r := Retry.next st.attempts_max n a then return r
+    -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.
+    let jitter := (← IO.getRandomBytes 4).foldl (fun j b => 256 * j + b.toNat) 0
+    Std.Async.sleep (.ofNat (Retry.backoff_ms st.backoff_ms st.backoffMax_ms n jitter))
   return .failed .unavailable
 
 /-- Create the schema's tables and indexes, each statement on its own; the errors, if any. -/
