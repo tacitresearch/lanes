@@ -10,23 +10,24 @@ public import Std
 # A pool of connections, as a pure function
 
 Which connection a client is handed, when one is opened or closed, and who waits or is refused,
-decided here; the IO (`Lanes/Services/Postgres/IO/Pool.lean`) opens and closes connections, keeps
-the clients waiting, and says when a connection opened or failed to, was handed back, and when a
-client's deadline passed. Connections and clients are named by numbers the IO chooses.
+decided here, for a client of any service that keeps connections open; its IO opens and closes
+the connections, keeps the clients waiting, and says when a connection opened or failed to, was
+handed back, and when a client's deadline passed. PostgreSQL's pool
+(`Lanes/Services/Postgres/IO/Pool.lean`) is one. Connections and clients are named by numbers
+the IO chooses.
 
 At most `max` connections are open or being opened (`Pool.run_size`), and at most
 `waiting_max` clients wait (`Pool.run_waiting`). A connection handed back as not reusable (it
-broke, or was left in a transaction) is closed and never handed out again
+broke, or is in a state the next client must not see) is closed and never handed out again
 (`Pool.never_again`), given that the IO never says a connection opened under a number it used
 before. A connection is opened only for a client waiting that no connection being opened will
 serve, so a failing server is not asked again and again: each failure refuses the oldest client
 waiting. A connection idle in the pool is not watched; one that broke there is found when it
 is used, handed back as not reusable, and closed.
 -/
-
 @[expose] public section
 
-namespace Lanes.Postgres.Pool
+namespace Lanes.Pool
 
 /-- Every limit is explicit (rule 2.6). -/
 structure Config where
@@ -381,4 +382,4 @@ theorem never_again (p : State) (c : Nat) (rest : List Event) (he : ∀ e ∈ re
     · simp at hw
   · exact run_out cfg _ rest (checkin_out cfg p c) he w hw
 
-end Lanes.Postgres.Pool
+end Lanes.Pool

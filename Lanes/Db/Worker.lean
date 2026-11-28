@@ -7,6 +7,7 @@ module
 public import Lanes.Db.Jobs
 public import Lanes.Db.Model
 public import Lanes.Outside.Idempotent
+public import Lanes.Outside.Effects.Email
 public import Lanes.Core.Join
 
 /-!
@@ -24,9 +25,9 @@ answer never comes, a `finish` that fails: the lease of the job runs out, and th
 takes it again, for another attempt under the same key. That is why a job is performed at
 least once, and why the key is what makes it take effect at most once.
 
-An attempt is named by its job and lease (`runPort`): never by a counter the worker keeps,
-which starts again at a restart, so that an answer to an attempt before a restart is never
-taken for one after it.
+An attempt is named by its job and lease (`runPort`, and `callPort` for an adapter that takes
+no idempotency key): never by a counter the worker keeps, which starts again at a restart, so
+that an answer to an attempt before a restart is never taken for one after it.
 
 `submit` stands, in the model, for the transactions of the application, which run on the same
 database at any moment; in production nothing sends it. Theorems: `Lanes/Db/WorkerSound.lean`.
@@ -172,6 +173,19 @@ def storePort : Db.Port (sig Q A W R) (Q ⊕ Req) (A ⊕ Ans W) where
 whatever the worker's own counters were when it was made. -/
 def attemptNumber (id lease : Int64) : Nat := id.toBitVec.toNat * 2 ^ 64 + lease.toBitVec.toNat
 
+/-- The job and lease of an attempt's number. -/
+def attemptOf (call : Nat) : Int64 × Int64 :=
+  (Int64.ofNat (call / 2 ^ 64), Int64.ofNat (call % 2 ^ 64))
+
+theorem attemptOf_attemptNumber (id lease : Int64) :
+    attemptOf (attemptNumber id lease) = (id, lease) := by
+  have h := lease.toBitVec.isLt
+  have hd : (id.toBitVec.toNat * 2 ^ 64 + lease.toBitVec.toNat) / 2 ^ 64 = id.toBitVec.toNat := by
+    rw [Nat.add_comm, Nat.add_mul_div_right _ _ (by decide), Nat.div_eq_of_lt h, Nat.zero_add]
+  have hm : (id.toBitVec.toNat * 2 ^ 64 + lease.toBitVec.toNat) % 2 ^ 64 = lease.toBitVec.toNat := by
+    rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt h]
+  simp [attemptOf, attemptNumber, hd, hm]
+
 /-- How the adapter sees the worker: an attempt is a call under the job's id as its key. A
 transaction of the application may carry an event the service reported (a webhook): `event`
 says which. -/
@@ -185,6 +199,18 @@ def runPort {E : Type} (event : Q → Option E := fun _ => none) :
     | _ => none
   notified
     | .submit q => event q
+    | _ => none
+
+/-- How an adapter that takes no idempotency key, such as an email API's, sees the worker: an
+attempt at a job sends the message `render` makes of its work, as call `attemptNumber id lease`,
+and its answer comes back as `ran`. -/
+def callPort {M : Type} (render : W → M) : Email.Port (sig Q A W R) M R where
+  called
+    | .run id lease deadline_ms work => some ⟨attemptNumber id lease, deadline_ms, render work⟩
+    | _ => none
+  reply call r := let (id, lease) := attemptOf call; .ran id lease r
+  replied
+    | .ran id lease reply => some (attemptNumber id lease, reply)
     | _ => none
 
 /-- The inputs the clients of the worker's model send: ticks, and the application's

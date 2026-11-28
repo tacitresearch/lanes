@@ -2,13 +2,13 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Services.Postgres.Pool
+import Lanes.Lib.Pool
 import Lanes.Services.Postgres.IO.Pool
 import Lanes.Check.Search
 import Tests.Aws.Fake
 
 /-!
-The pool's policy (`Lanes/Services/Postgres/Pool.lean`) against an IO that does what it may: clients
+The pool's policy (`Lanes/Lib/Pool.lean`) against an IO that does what it may: clients
 ask for connections whenever they like, a connection asked for opens or fails, a client hands
 its connection back reusable or broken, and a client's deadline passes, in every order. The
 search checks the bounds and that a connection handed back broken is never handed out again
@@ -19,7 +19,7 @@ connection and never answers: a client is refused at its own deadline, not the c
 
 namespace Tests.PostgresPool
 
-open Lanes Lanes.Check Lanes.Postgres
+open Lanes Lanes.Check
 
 def cfg : Pool.Config := { max := 2, waiting_max := 2 }
 
@@ -99,8 +99,8 @@ def checks : IO (List (String × Bool)) := do
 open Std.Async in
 def live : Async (List (String × Bool)) := do
   let (server, port) ← Checks.Fake.serve fun _ => pure none
-  let pool ← Pool.new { host := "127.0.0.1", port, sslmode := .disable, timeout_ms := 3000
-                        conn := { user := "lanes", database := "lanes_test" } }
+  let pool ← Postgres.Pool.new { host := "127.0.0.1", port, sslmode := .disable, timeout_ms := 3000
+                                 conn := { user := "lanes", database := "lanes_test" } }
   let start ← IO.monoMsNow
   let got ← pool.checkout 200
   let took := (← IO.monoMsNow) - start

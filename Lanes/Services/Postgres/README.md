@@ -5,12 +5,13 @@ Status: **checked: model plus oracle**.
 - **Client**: the frontend/backend protocol 3.0 in Lean (`docs/decisions/D68-postgres-protocol-in-lean.md`).
   Pure: the messages (`Message.lean`, `Bytes.lean`), the connection (`Conn.lean`), SCRAM
   (`Scram.lean`), libpq's connection strings, URIs and service file (`ConnInfo.lean`), libpq's
-  settings, which source wins and what the client refuses (`Settings.lean`), the pool's policy (`Pool.lean`), the
+  settings, which source wins and what the client refuses (`Settings.lean`), the
   key-value store's SQL (`Table.lean`) and the typed store's (`Sql.lean`). IO, which only
-  performs: `IO/Client.lean`, `IO/Pool.lean`, the typed store's driver `IO/Db.lean` (with
+  performs: `IO/Client.lean`, `IO/Pool.lean` (over the core's pool policy, `Lanes/Lib/Pool.lean`), the typed store's driver `IO/Db.lean` (with
   `prepare`, which an application runs at its start: the migrations not yet run, once each, then
   its declared tables compared with the database's), the worker of a jobs table `IO/Worker.lean`,
-  and `IO/Serve.lean`, which serves a system whose calls the driver runs.
+  and `IO/Serve.lean`, which serves a system whose calls the driver runs (the core's
+  `Http.serveStore`, `Lanes/Web/IO/Store.lean`, with `Store.call`).
 - **Model**: two shapes of the core. The key-value store, `Lanes/Outside/Store/Basic.lean`, for
   `Postgres.Store.handler`; and the typed store, `Lanes/Db/Model.lean`, for
   `Postgres.Typed.handler`. An application keeps its state in the typed store, one pure

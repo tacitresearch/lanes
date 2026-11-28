@@ -391,6 +391,16 @@ import Lanes.Lib.Mail.Sound
 /-- info: 'Lanes.Url.normalize_normalize' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Url.normalize_normalize
 
+-- Lanes.Lib.Pool
+/-- info: 'Lanes.Pool.run_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pool.run_size
+
+/-- info: 'Lanes.Pool.run_waiting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pool.run_waiting
+
+/-- info: 'Lanes.Pool.never_again' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pool.never_again
+
 -- Lanes.Lib.RateLimit
 /-- info: 'Lanes.RateLimit.credit_allow_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.RateLimit.credit_allow_le
