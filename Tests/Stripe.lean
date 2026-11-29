@@ -127,7 +127,8 @@ structure Run where
   events : List (Event sig) := []
   answers : List (Option (Payments.Answer String)) := []
 
-def Run.pay (run : Run) (a : Account) (key : String) (c : Create) : Async Run := do
+def Run.pay (run : Run) (a : Account) (key : String) (c : Create) (config : Client.Config := config) :
+    Async Run := do
   let answer ← exchange a key c config
   let id := run.answers.length
   return { events := run.events ++ [.output ⟨id, config.timeout_ms, ⟨some key, (c.amount, c.metadata)⟩⟩,
