@@ -6,7 +6,7 @@ module
 
 public import Lanes.Services.Postgres.IO.Pool
 public import Lanes.Services.Postgres.Counts
-public import Lanes.Services.Postgres.Sql
+public import Lanes.Services.Postgres.Attempt
 public import Lanes.Db.Model
 public import Lanes.Db.Ids
 public import Lanes.Db.ReadOnly
@@ -17,8 +17,9 @@ The IO of the typed store on PostgreSQL: a call runs its handler's transaction i
 the pool. `BEGIN` goes with the first operation's statement in one request
 (`Request.beginThen`), so an attempt of `n` operations is `n + 1` round trips, and an attempt of
 a transaction with no operation sends nothing and takes no connection. It decides nothing
-(rule 3.9): the SQL of an operation, how an attempt begins and what a reply means are
-`Lanes/Services/Postgres/Sql.lean`'s, whether an operation may be sent is `Op.valid`, and whether to
+(rule 3.9): the SQL of an operation and what a reply means are
+`Lanes/Services/Postgres/Sql.lean`'s, what an attempt sends after each reply is `Stage.next`'s
+(`Lanes/Services/Postgres/Attempt.lean`), whether an operation may be sent is `Op.valid`, and whether to
 try again, and how long to wait first, are `Retry.next`'s and `Retry.backoff_ms`'s
 (`Lanes/Db/Retry.lean`). An attempt that did not commit on a
 connection still open is rolled back before the connection goes back to the pool.
@@ -116,34 +117,17 @@ structure Store (Q A : Type) where
   backoff_ms : Nat := 10
   backoffMax_ms : Nat := 200
 
-/-- Run the transaction's operations on the session, inside its open transaction. -/
-def operations {α : Type} (s : Session) : Txn α → Async (Except (Attempt α) α)
-  | .pure a => pure (.ok a)
-  | .abort why => pure (.error (.aborted why))
-  | .op o k => do
-    if !o.valid then return .error (.aborted s!"an operation on {o.table.name} that the schema does not admit")
-    match Sql.reply o (← s.exec (.statement (Sql.statement o))) with
-    | .ok r => operations s (k r)
-    | .error stop => return .error stop
-
-/-- One attempt on the session, of a transaction whose first operation is `o`. -/
-def attempt {α : Type} (s : Session) (isolation : Isolation) (o : Op) (k : o.Ret → Txn α) :
-    Async (Attempt α) := do
-  let ended ← match Sql.reply o (← s.exec (.beginThen isolation (Sql.statement o))) with
-    | .ok r => operations s (k r)
-    | .error stop => pure (.error stop)
-  match ended with
-  | .ok a => return Sql.committed a (← s.exec .commit)
-  | .error stop =>
-    unless stop matches .dropped do discard <| s.exec .rollback
-    return stop
+/-- Run an attempt on the session to its end, from what it does first: each reply is told to
+its stage, which says what to send next (`Stage.next`). -/
+partial def attempt {α : Type} (s : Session) : Stage.Next α → Async (Attempt α)
+  | .done a => pure a
+  | .send request stage => do attempt s (stage.next (← s.exec request))
 
 def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Async (Attempt A) := do
-  match Sql.start t with
+  match Stage.begin (Sql.isolation (st.queries q).isSome) t with
   | .done a => return a
-  | .first o k =>
-    let isolation := Sql.isolation (st.queries q).isSome
-    match ← st.pool.withSession st.checkout_ms (fun s => attempt s isolation o k) with
+  | first =>
+    match ← st.pool.withSession st.checkout_ms (fun s => attempt s first) with
     | .ok a => return a
     | .error _ => return .dropped
 
