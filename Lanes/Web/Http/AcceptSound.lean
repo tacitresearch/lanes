@@ -146,7 +146,7 @@ theorem step_sound {connections_max : Nat} {w : World} (hw : w.Sound connections
     (e : Event) : (step connections_max w e).Sound connections_max := by
   obtain ⟨hcounted, hopen⟩ := hw
   cases e with
-  | accept pipe =>
+  | offer =>
     simp only [step]
     split
     · exact ⟨hcounted, hopen⟩
@@ -155,8 +155,8 @@ theorem step_sound {connections_max : Nat} {w : World} (hw : w.Sound connections
       · rename_i core hdecide
         have hplace := decide_hand hdecide
         refine ⟨counted_modify hcounted fun c hc => ?_, ?_⟩
-        · simp only [Core.Counted] at hc ⊢
-          cases pipe <;> simp only [Handed.kept] <;> simp <;> omega
+        · simp only [Core.Counted, offered] at hc ⊢
+          omega
         · have hroom := place_room hplace
           have hest : w.open ≤ (w.cores.map Core.estimate).sum :=
             sum_map_le fun c hc => by
@@ -165,11 +165,24 @@ theorem step_sound {connections_max : Nat} {w : World} (hw : w.Sound connections
               simp only [Core.open, Core.estimate, held]
               omega
           have := sum_map_modify_le (f := Core.open) (k := 1)
-            (h := fun c => { c with dealt := if pipe.kept then c.dealt + 1 else c.dealt
-                                    piped := if pipe = .taken then c.piped + 1 else c.piped })
-            (fun c => by simp only [Core.open]; split <;> omega) w.cores core
+            (h := fun c => { c with dealt := offered c.dealt, offered := c.offered + 1 })
+            (fun c => by simp only [Core.open]; omega) w.cores core
           simp only [World.open] at hest ⊢
           omega
+  | answer core taken =>
+    refine ⟨counted_modify hcounted fun c hc => ?_, ?_⟩
+    · simp only [Core.Counted, Core.answered, settle] at hc ⊢
+      split
+      · exact hc
+      · cases taken <;> simp <;> omega
+    · have := sum_map_modify_le (f := Core.open) (k := 0) (h := (·.answered taken))
+        (fun c => by
+          simp only [Core.open, Core.answered, settle]
+          split
+          · omega
+          · cases taken <;> simp <;> omega) w.cores core
+      simp only [World.open, step] at hopen ⊢
+      omega
   | read core =>
     refine ⟨counted_modify hcounted fun c hc => ?_, ?_⟩
     · simp only [Core.Counted] at hc ⊢
@@ -186,7 +199,7 @@ theorem step_sound {connections_max : Nat} {w : World} (hw : w.Sound connections
       · split <;> (simp only []; omega)
     · have := sum_map_modify_le (f := Core.open) (k := 0)
         (h := fun c => if c.piped = 0 then c
-          else if w.stopped then { c with piped := c.piped - 1, left := c.left + 1 }
+          else if c.stopped then { c with piped := c.piped - 1, left := c.left + 1 }
           else { c with piped := c.piped - 1, serving := c.serving + 1 })
         (fun c => by
           simp only [Core.open]
@@ -214,6 +227,12 @@ theorem step_sound {connections_max : Nat} {w : World} (hw : w.Sound connections
       simp only [World.open, step] at hopen ⊢
       omega
   | stop => exact ⟨hcounted, hopen⟩
+  | halt core =>
+    refine ⟨counted_modify hcounted fun c hc => hc, ?_⟩
+    have := sum_map_modify_le (f := Core.open) (k := 0) (h := fun c => { c with stopped := true })
+      (fun c => by simp [Core.open]) w.cores core
+    simp only [World.open, step] at hopen ⊢
+    omega
 
 theorem start_sound (connections_max cores : Nat) (started : Bool) :
     (World.start cores started).Sound connections_max := by

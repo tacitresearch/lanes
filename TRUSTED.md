@@ -101,7 +101,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Does:** `Http.serveCores` serves an application whose logic is a handler on threads, each
   on a CPU of its own with a loop over its sockets, and one more that accepts. The C binds
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
-  `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
+  `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
   `Direct.replied` and `Ops.front` return.
 - **Trusted:**
@@ -115,18 +115,18 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     its operators, and what `serveCores` was given.
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
     `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
-    writes what it gave, before the pipe has it, and takes back one the pipe did not take; a
-    core alone writes what it closed. A connection reaches its core as its socket's number
+    writes a core's count, `offered` before the pipe has the connection and what `settle`
+    returns once the pipe answered; a core alone writes what it closed. A connection reaches its core as its socket's number
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
-    acceptor accepts until no connection can be taken.
+    acceptor accepts until none waits, the system gives none or it took `accepts_max`.
   - *The path.* Each core is one `Http.Direct.World`: it has its own gate, with an equal share
     of `maxPending`, and its own ids, a stride of 2^48 apart. Each call it starts is the one
     `Direct.admitted` returned, and each reply it hands the gate is that call's, once.
   - *Deadlines.* Each tick, `tick_ms` apart, a core passes every deadline that has passed to
     its connection or to the gate, breaks a connection whose client has not taken what was
     written for `write_ms`, and closes one that lingered `linger_ms`.
-  - *Stop.* The acceptor sees the server stop within `tick_ms`, closes the listening socket
+  - *Stop.* The acceptor looks whether the server stops before each wake, and closes the listening socket
     and its ends of the pipes. A core that sees the server stop, at its next tick, answers
     every request in flight `503`, tells every connection, and closes each connection it
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
@@ -134,8 +134,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     could not start threw, after the cores that did have ended.
 - **Not tested:** a client that does not take what is written (`write_ms`), the wait of
   `linger_ms`, a socket still readable after 16 reads in a turn, an answer for an earlier use
-  of a socket's number, a pipe that is full, a process with no file left for a connection, and
-  a connection given to a core between the stop and the end of its pipe.
+  of a socket's number, a process with no file left for a connection, and
+  that a core's count is published before its pipe has the connection.
 
 ### Waiting for a stop signal
 

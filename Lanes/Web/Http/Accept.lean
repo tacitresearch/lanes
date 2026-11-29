@@ -42,21 +42,48 @@ def decide (connections_max : Nat) (held : List Nat) : Act held.length :=
   | some core => .hand core
   | none => .refuse
 
-/-- What became of a connection handed to a core's pipe. -/
-inductive Handed where
-  | taken
-  /-- The pipe holds as many connections as it can: the core has not read them. -/
-  | full
-  /-- The pipe cannot be written. -/
-  | broken
+/-- A core's count once a connection is offered to its pipe. The acceptor publishes it before
+the pipe has the connection, so that the core closes none the count lacks. -/
+def offered (dealt : Nat) : Nat := dealt + 1
+
+/-- What the acceptor does once the pipe answered: the core's count from then on, and whether
+the acceptor closes the connection and counts it refused. -/
+structure Settled where
+  dealt : Nat
+  refuse : Bool
   deriving DecidableEq, Repr
 
-/-- Whether the core has the connection. One it does not have is refused, and counted for no
-core. -/
-def Handed.kept : Handed → Bool
-  | .taken => true
-  | .full => false
-  | .broken => false
+/-- A connection the pipe did not take is taken back from the count it was offered under. -/
+def settle (dealt : Nat) (taken : Bool) : Settled :=
+  if taken then { dealt, refuse := false } else { dealt := dealt - 1, refuse := true }
+
+/-- What became of an attempt to accept. -/
+inductive Accepted where
+  | socket (socket : UInt32)
+  | none
+  /-- One may wait, and the system could not give it: no file is left, or no memory. -/
+  | failed
+  deriving DecidableEq, Repr
+
+/-- What the acceptor does after an attempt. -/
+inductive Next where
+  | place (socket : UInt32)
+  /-- Nothing waits: sleep until something does. -/
+  | sleep
+  /-- Count the failure, and try again at the next tick. -/
+  | report
+  deriving DecidableEq, Repr
+
+def next : Accepted → Next
+  | .socket s => .place s
+  | .none => .sleep
+  | .failed => .report
+
+/-- Whether a failure is logged: the first, and then one each `every_ms`. -/
+def logs (every_ms : Nat) (last_ms : Option Nat) (now_ms : Nat) : Bool :=
+  match last_ms with
+  | none => true
+  | some last => last + every_ms ≤ now_ms
 
 /-- No two cores differ by more than one connection. -/
 def Balanced (held : List Nat) : Prop :=
@@ -72,10 +99,14 @@ structure Core where
   left : Nat := 0
   /-- What the acceptor last read of `left`. -/
   seen : Nat := 0
+  /-- The connections counted as given whose pipe has not answered. -/
+  offered : Nat := 0
   /-- The connections in the core's pipe. -/
   piped : Nat := 0
   /-- The connections the core serves. -/
   serving : Nat := 0
+  /-- The core has seen the stop: it closes what it takes. -/
+  stopped : Bool := false
   deriving DecidableEq, Repr
 
 namespace Core
@@ -83,18 +114,18 @@ namespace Core
 def estimate (c : Core) : Nat := held c.dealt c.seen
 
 /-- The connections of the core that are open. -/
-def «open» (c : Core) : Nat := c.piped + c.serving
+def «open» (c : Core) : Nat := c.offered + c.piped + c.serving
 
-/-- Every connection counted as given is closed, in the pipe or served, and the acceptor has
+/-- Every connection counted as given is offered, in the pipe, served or closed, and the acceptor has
 read no more closes than there were. -/
 def Counted (c : Core) : Prop :=
-  c.dealt = c.left + c.piped + c.serving ∧ c.seen ≤ c.left
+  c.dealt = c.left + c.offered + c.piped + c.serving ∧ c.seen ≤ c.left
 
 end Core
 
 structure World where
   cores : List Core
-  /-- The server stops: the acceptor gives no more, and a core closes what it takes. -/
+  /-- The acceptor has seen the stop: it offers no more. -/
   stopped : Bool := false
   deriving DecidableEq, Repr
 
@@ -105,37 +136,53 @@ def World.start (cores : Nat) (started : Bool) : World :=
 def World.open (w : World) : Nat := (w.cores.map Core.open).sum
 
 inductive Event where
-  /-- A connection arrives, and if it is handed to a core, what its pipe answers: the pipe has
-  the connection exactly when it answers `taken`, whatever the acceptor then counts. -/
-  | accept (pipe : Handed)
+  /-- A connection arrives. If a core is to have it, it is counted and offered to its pipe. -/
+  | offer
+  /-- A core's pipe answers an offer. -/
+  | answer (core : Nat) (taken : Bool)
   /-- The acceptor reads what a core has closed. -/
   | read (core : Nat)
   /-- A core takes a connection from its pipe. -/
   | take (core : Nat)
   /-- A connection a core serves closes. -/
   | close (core : Nat)
+  /-- The acceptor sees the stop. -/
   | stop
+  /-- A core sees the stop. -/
+  | halt (core : Nat)
   deriving DecidableEq, Repr
 
+/-- The core once its pipe answered. It has the connection if the pipe took it and the acceptor
+did not close it; one the pipe did not take is open until the acceptor closes it. -/
+def Core.answered (c : Core) (taken : Bool) : Core :=
+  if c.offered = 0 then c
+  else
+    let s := settle c.dealt taken
+    { c with
+      dealt := s.dealt
+      offered := if taken || s.refuse then c.offered - 1 else c.offered
+      piped := if taken && !s.refuse then c.piped + 1 else c.piped }
+
 def step (connections_max : Nat) (w : World) : Event → World
-  | .accept pipe =>
+  | .offer =>
     if w.stopped then w
     else match decide connections_max (w.cores.map Core.estimate) with
       | .refuse => w
       | .hand core =>
         { w with cores := w.cores.modify core fun c =>
-            { c with dealt := if pipe.kept then c.dealt + 1 else c.dealt
-                     piped := if pipe = .taken then c.piped + 1 else c.piped } }
+            { c with dealt := Acceptor.offered c.dealt, offered := c.offered + 1 } }
+  | .answer core taken => { w with cores := w.cores.modify core (·.answered taken) }
   | .read core => { w with cores := w.cores.modify core fun c => { c with seen := c.left } }
   | .take core =>
     { w with cores := w.cores.modify core fun c =>
         if c.piped = 0 then c
-        else if w.stopped then { c with piped := c.piped - 1, left := c.left + 1 }
+        else if c.stopped then { c with piped := c.piped - 1, left := c.left + 1 }
         else { c with piped := c.piped - 1, serving := c.serving + 1 } }
   | .close core =>
     { w with cores := w.cores.modify core fun c =>
         if c.serving = 0 then c else { c with serving := c.serving - 1, left := c.left + 1 } }
   | .stop => { w with stopped := true }
+  | .halt core => { w with cores := w.cores.modify core fun c => { c with stopped := true } }
 
 /-- Every core's connections are counted, and the cores have at most `connections_max` open
 between them. -/

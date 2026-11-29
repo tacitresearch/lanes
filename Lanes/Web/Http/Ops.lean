@@ -304,8 +304,10 @@ structure Stats (bounds : List Nat) where
   /-- Answers, by method and status class. -/
   requests : List ((String × String) × Nat) := []
   latency : Metrics.Histogram bounds := {}
-  /-- Connections closed on accepting them, at `connections_max`. -/
+  /-- Connections closed on accepting them: the server had no room for them. -/
   refused : Nat := 0
+  /-- Times the system could not give the server a connection. -/
+  unaccepted : Nat := 0
   /-- Requests a connection refused itself, by status: `400`, `408`, `413`, `414`, `431`, `501`
   and `505`. -/
   refusals : List (Nat × Nat) := []
@@ -321,6 +323,9 @@ def answered (method : Method) (status duration_us : Nat) (s : Stats bounds) : S
 def refuse (s : Stats bounds) : Stats bounds :=
   { s with refused := s.refused + 1 }
 
+def unaccept (s : Stats bounds) : Stats bounds :=
+  { s with unaccepted := s.unaccepted + 1 }
+
 def refusal (status : Nat) (s : Stats bounds) : Stats bounds :=
   { s with refusals := bumpKey status s.refusals }
 
@@ -329,6 +334,7 @@ def add (a b : Stats bounds) : Stats bounds :=
   { requests := b.requests.foldl (fun l (k, n) => addKey k n l) a.requests
     latency := a.latency.add b.latency
     refused := a.refused + b.refused
+    unaccepted := a.unaccepted + b.unaccepted
     refusals := b.refusals.foldl (fun l (k, n) => addKey k n l) a.refusals }
 
 end Stats
@@ -350,8 +356,11 @@ def families {bounds : List Nat} (s : Stats bounds) (g : Gauges) : List Metrics.
       series := .gauge [([], g.inflight)] },
     { name := "lanes_http_connections", help := "Connections open."
       series := .gauge [([], g.connections)] },
-    { name := "lanes_http_connections_refused_total", help := "Connections closed at connections_max."
+    { name := "lanes_http_connections_refused_total", help := "Connections closed for want of room."
       series := .counter [([], s.refused)] },
+    { name := "lanes_http_accepts_failed_total"
+      help := "Times the system could not give the server a connection."
+      series := .counter [([], s.unaccepted)] },
     { name := "lanes_http_requests_refused_total"
       help := "Requests a connection refused before any system saw them, by status."
       series := .counter (s.refusals.map fun (status, n) => ([("status", toString status)], n)) },

@@ -30,7 +30,7 @@ The operators' requests are `Ops.front`'s. Each core has an equal share of the g
 `maxPending`.
 
 One thread accepts on the one listening socket. Which core a connection goes to, and when it is
-refused, are `Acceptor.decide`'s and `Acceptor.Handed.kept`'s: the core that holds the fewest, while
+refused, are `Acceptor.decide`'s and `Acceptor.settle`'s: the core that holds the fewest, while
 the cores hold fewer than `connections_max` between them. The connection reaches its core as
 its socket's number, through a pipe the core's loop waits for.
 
@@ -141,7 +141,7 @@ structure Feed where
 
 /-- The connections the core holds, as `Acceptor.held` counts them. -/
 def Feed.held (feed : Feed) : BaseIO Nat := do
-  -- Read before `dealt`, so that the core is not counted to have closed more than it was given.
+  -- Read before `dealt`: a core's closes only grow, and the acceptor counts before it gives.
   let left ← feed.left.get
   return Acceptor.held (← feed.dealt.get) left
 
@@ -612,42 +612,66 @@ structure Acceptor (cores : Nat) where
   feeds : Vector Cores.Feed cores
   phase : IO.Ref Nat
   ops : Ops
+  /-- When a failed accept was last logged. -/
+  logged_ms : IO.Ref (Option Nat)
+  log : Log.Logger := {}
+  /-- Connections accepted in one wake, at most. -/
+  accepts_max : Nat := 256
 
 namespace Acceptor
 
-def handed : Loop.Give → Handed
-  | .taken => .taken
-  | .full => .full
-  | .broken => .broken
+variable {cores : Nat}
 
-/-- Accept every connection that waits, and give each to the core `decide` names. -/
-def accepted {cores : Nat} (a : Acceptor cores) : BaseIO Unit := do
-  repeat
-    let socket ← Loop.accept a.listener
-    if socket == Loop.failed then break
-    let held ← a.feeds.mapM (·.held)
-    match decide a.connections_max held.toList with
-    | .refuse =>
+def unacceptedLog_ms : Nat := 10000
+
+def accept (a : Acceptor cores) : BaseIO Accepted := do
+  let socket ← Loop.accept a.listener
+  return if socket == Loop.failed then .none
+    else if socket == Loop.unaccepted then .failed
+    else .socket socket
+
+/-- Give a connection to the core `decide` names. -/
+def admit (a : Acceptor cores) (socket : UInt32) : BaseIO Unit := do
+  let held ← a.feeds.mapM (·.held)
+  match decide a.connections_max held.toList with
+  | .refuse =>
+    a.ops.refused
+    Loop.close socket
+  | .hand core =>
+    let feed := a.feeds[(core.cast (by simp) : Fin cores)]
+    let dealt := offered (← feed.dealt.get)
+    feed.dealt.set dealt
+    let settled := settle dealt (← Loop.give feed.pipe socket)
+    feed.dealt.set settled.dealt
+    if settled.refuse then
       a.ops.refused
       Loop.close socket
-    | .hand core =>
-      let feed := a.feeds[(core.cast (by simp) : Fin cores)]
-      -- Counted before the pipe has it, so that its core closes no connection the count lacks.
-      feed.dealt.modify (· + 1)
-      unless (handed (← Loop.give feed.pipe socket)).kept do
-        feed.dealt.modify (· - 1)
-        a.ops.refused
-        Loop.close socket
 
-/-- Accept at each wake, at most `tick_ms` apart, until the server stops: a connection that
-could not be taken is tried again. Then no connection is taken, and each core finds the end of
-its feed behind what it was given. -/
-def run {cores : Nat} (a : Acceptor cores) : BaseIO Unit := do
+/-- Accept what waits, at most `accepts_max` connections: whether more may wait. -/
+def wake (a : Acceptor cores) : BaseIO Bool := do
+  for _ in [0:a.accepts_max] do
+    match next (← a.accept) with
+    | .place socket => a.admit socket
+    | .sleep => return false
+    | .report =>
+      a.ops.unaccepted
+      let now_ms ← IO.monoMsNow
+      if logs unacceptedLog_ms (← a.logged_ms.get) now_ms then
+        a.logged_ms.set (some now_ms)
+        a.log.log .error "the system could not give the server a connection"
+      return false
+  return true
+
+/-- Accept at each wake, at most `tick_ms` apart, until the server stops, which is looked at
+before each wake's `accepts_max` connections. Then no connection is taken, and each core finds
+the end of its feed behind what it was given. -/
+def run (a : Acceptor cores) : BaseIO Unit := do
   let mut events := ByteArray.emptyWithCapacity 2048
+  let mut more := false
   repeat
-    events ← Loop.wait a.loop events a.tick_ms.toUInt32
+    events ← Loop.wait a.loop events (if more then 0 else a.tick_ms.toUInt32)
     if (← a.phase.get) != 0 then break
-    a.accepted
+    more ← a.wake
   Loop.close a.listener
   for feed in a.feeds do Loop.close feed.pipe
   Loop.close a.loop
@@ -700,7 +724,7 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
       failure := some (IO.userError "lanes: the acceptor has no loop")
   let acceptor : Acceptor cores := {
     loop, listener, feeds, phase := shared.phase, connections_max := config.connections_max
-    tick_ms := config.tick_ms, ops := ← root.part }
+    tick_ms := config.tick_ms, ops := ← root.part, logged_ms := ← IO.mkRef none }
   if let some e := failure then
     shared.phase.set 1
     acceptor.run
