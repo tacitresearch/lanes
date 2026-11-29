@@ -21,16 +21,41 @@ Status: **checked: model plus oracle**.
   `Postgres.Typed.handler`. An application keeps its state in the typed store, one pure
   transaction per request (`AGENTS.md`, rule 3.10); the key-value store's transactions span
   several outputs of an actor, and it is kept as the shape's client and oracle.
-- **Oracle**: PostgreSQL itself. `oracles/postgres/run.sh` starts a PostgreSQL 16 of its own,
-  runs the store's and the typed store's calls against it, checks the runs against the models
-  and records them (`oracles/postgres/store.jsonl`, `oracles/postgres/db.jsonl`), which
-  `lake test` checks again; CI runs it nightly. The messages and the connection are also tested
+- **Oracle**: PostgreSQL itself. `oracles/postgres/run.sh` starts a PostgreSQL of its own and
+  compares the models with it: every operation on every column type one call at a time,
+  transactions open at once in chosen interleavings, and calls whose connection is lost
+  (`oracles/README.md`, "The typed store against PostgreSQL"). The first runs are recorded in
+  `oracles/postgres/`, which
+  `lake test` checks again; CI runs it nightly on the distribution's PostgreSQL 16 and on
+  16.16, 17.12 and 18.7 built from pinned source (`oracles/postgres/build.sh`). The messages and the connection are also tested
   against sessions recorded from PostgreSQL 16 and psql 16 (`Tests/Postgres.lean`). The
   connection strings and service files are compared with libpq 18 on generated ones
   (`oracles/libpq`, `Tests/Oracle/Libpq.lean`).
   The client, its TLS, its pool and the jobs worker are tested live against a PostgreSQL 16
   with TLS that `scripts/with-postgres --tls` makes (`Tests/PostgresLive.lean`,
   `Tests/PostgresTls.lean`, `Tests/Worker.lean`), nightly in `.github/workflows/services.yml`.
+
+## What is assumed of PostgreSQL
+
+The oracles compare the model of the typed store with PostgreSQL (`oracles/README.md`, "The
+typed store against PostgreSQL"). Nothing tests these:
+
+- A committed call survives PostgreSQL crashing, stopping or failing over to a replica.
+- The server has no trigger, rule, constraint, default or generated column the schema does
+  not declare. Indexes are not compared with the catalog.
+- A backend ended inside the processing of `COMMIT` leaves the transaction committed or not,
+  and never half of it.
+- The driver's IO (`IO/Client.lean`, `IO/Db.lean`) under a lost connection: the faults run on
+  the oracle's own connection, with one attempt a call.
+- `SERIALIZABLE` holds for more than three transactions open at once.
+- `SERIALIZABLE` holds for scans by an index and for keys that are not integers beyond the
+  shapes that name them: on tables of several pages only integer keys are run.
+- PostgreSQL's predicate locks stay sound when it promotes them for want of memory
+  (`max_pred_locks_per_transaction`), and when autovacuum runs during a transaction.
+- Server settings other than the database's encoding and `bytea_output`: an application that
+  sets `default_transaction_read_only`, `transaction_deferrable` or a `search_path` runs on
+  what was not compared.
+- `synchronous_commit` is on.
 
 ## The typed store's statements are parsed once a connection
 

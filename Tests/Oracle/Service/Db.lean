@@ -398,7 +398,7 @@ def migrated (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) :
   for e in errors ++ diff do IO.println s!"  {e}"
   return [("typed store migrations: the SQL migrations run", errors.isEmpty),
     ("typed store migrations: the database has exactly the schema's tables, columns and keys", diff.isEmpty),
-    ("typed store migrations: a column the schema leaves out is found", found == ["column not declared: lanes_items, note, text, YES, C"])]
+    ("typed store migrations: a column the schema leaves out is found", found == ["column not declared: lanes_items, note, text, YES, C, UTF8"])]
 
 /-! ## Ids from a sequence -/
 

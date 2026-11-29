@@ -1,3 +1,5 @@
 .lake/
 /.claude
 __pycache__/
+
+.cache/

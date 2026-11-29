@@ -47,7 +47,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/publicsuffix` | The Public Suffix List's own tests, `tests/test_psl.txt` | the list's commit `5138c39538e3` | `scripts/public-suffix-list.py`, which writes it with the rules | the public suffixes and registrable domains of `Lanes/Lib/Net/PublicSuffix.lean` |
 | `oracles/wycheproof` | Project Wycheproof's test vectors (C2SP/wycheproof, Apache 2.0) | the commit `65ca494727a5` | `scripts/wycheproof.py`, which writes them | AES-256-GCM, ChaCha20-Poly1305, Ed25519, X25519 and HKDF-SHA-256 (`Tests/Wycheproof.lean`, in `lake test`) |
 | `oracles/libpq` | libpq, the copy psycopg-binary's wheel ships, loaded with ctypes; the program refuses another major | 18, in psycopg-binary 3.3.9 | `oracles/libpq/requirements.txt` | PostgreSQL's connection strings, URIs and service file |
-| `oracles/postgres` | PostgreSQL | 16 in CI; `store.jsonl` recorded on 16.15, `db.jsonl` on 17.11 | the CI job's `postgresql-16` | the recorded runs of the key-value and the typed store models, and the typed store's answers against their meaning |
+| `oracles/postgres` | PostgreSQL | 16.16, 17.12 and 18.7, and the distribution's 16, in CI; recorded on 18.7 | `oracles/postgres/build.sh` | the store models, and the typed store's answers ("The typed store against PostgreSQL") |
 
 ## Protocol modules
 
@@ -190,8 +190,100 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Outside/Queue.lean` | `oracles/moto/sqs.jsonl` | A standard queue with a dead-letter queue, and a FIFO queue, through `Aws.Sqs`. Known: moto 5.2.6 deletes a message with any receipt it was given, where SQS may keep it after a delete with a stale one; the model allows both |
 | `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/ses.jsonl` | The calls the object store's and the email model are made of |
 | `Lanes/Outside/Store/Basic.lean` | `oracles/postgres/store.jsonl` | |
-| `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl` | Generated transactions one at a time and three at once, through `Lanes/Services/Postgres/IO/Db.lean`. An insert that finds its key beside a delete of its row, in transactions open at once; 17.11 has no fix for `ON CONFLICT`'s missing predicate lock. Not recorded: a lost `COMMIT`, which the key-value store's runs record at the protocol |
+| `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl`, `oracles/postgres/histories.jsonl`, `oracles/postgres/faults.jsonl` | "The typed store against PostgreSQL" |
 | `Lanes/Outside/Throttle.lean` | | Owed: no service in CI answers 429 as a real one does; checked against a seeded bug in `Tests/Throttle.lean` |
+
+## The typed store against PostgreSQL
+
+Every proof about an application's data is a proof against the model of the store
+(`Lanes/Db/Query.lean`, `Lanes/Db/Model.lean`). These oracles compare the model with PostgreSQL.
+
+- Nightly CI runs them on the distribution's PostgreSQL 16 and on 16.16, 17.12 and 18.7
+  (`.github/workflows/services.yml`).
+- `oracles/postgres/run.sh --version V` runs them on the version `V` that
+  `oracles/postgres/build.sh` builds from pinned source: 16.15, 16.16, 17.11, 17.12 or 18.7.
+- `LANES_ORACLE_CASES` is the number of generated cases of each, 2,000 in `run.sh`.
+
+What they run on:
+
+- `db` (`Tests/Oracle/Service/Db.lean`) runs through the driver
+  (`Lanes/Services/Postgres/IO/Db.lean`): 500 calls one at a time, 240 three at once, migrations
+  and ids.
+- `edges`, `histories` and `faults` run on a connection of their own
+  (`Tests/Oracle/Service/Wire.lean`): a socket and the pure connection, `Postgres.Conn.step`.
+  They follow the same pure functions as the driver (`Sql.start`, `Sql.reply`, `Sql.committed`,
+  `Retry.next`) and use nothing of `Lanes/Services/Postgres/IO/`.
+- Their schema (`Tests/Oracle/Service/Pg.lean`) has each column type as a key, as an index
+  column and as a nullable column, a key of four columns, a table of key columns only, two
+  unique indexes on one table, and a jobs table.
+- Their values are the edges of each type: 19 integers with both extremes, 33 texts (empty,
+  control characters, U+0080, U+FFFF, U+10000, U+10FFFF, quotes, a backslash) and 15 byte
+  strings (empty, zero bytes, bytes that are not UTF-8, all 256 values). `lake test` checks the
+  pools hold them (`Edges.poolsWitnessed`).
+
+`edges` (`Tests/Oracle/Service/Edges.lean`), one call at a time:
+
+- 80,000 calls. Every answer is compared with `Txn.run`. After each 40 calls the rows are read
+  by SQL the store does not write, text and bytes as hex, and compared with the model's.
+- Every value of the pools is written as a key and as an index value, and each table is scanned
+  by its key and by each index, both ways.
+- A step in 40 is one the schema does not admit: a NUL in a text of a row, of a key, of a
+  scan's equality and of a bound; a `NULL` key; a short row; a long key; a limit over
+  `Scan.limit_max`; an index that is not the table's. Its call aborts and writes nothing.
+- The longest text and bytes whose insert fits one message, 1,048,479 and 524,238 bytes, are
+  written and read back.
+- Scans with the limit 10,000 over 10,050 rows.
+- Known: the model admits a value of any size. One byte past a message fails and writes
+  nothing. A key or index value of more than about 2,692 bytes that do not compress fails with
+  `54000` and writes nothing.
+- A database encoded in EUC_JP orders text by that encoding's bytes. The catalog's comparison
+  with the schema (`Sql.tablesDiff`) refuses it.
+- With `bytea_output` set to `escape` a read of bytes fails.
+
+`histories` (`Tests/Oracle/Service/Histories.lean`), transactions open at once:
+
+- Two or three connections, advanced a round trip at a time in a chosen order. A connection
+  that waits for a lock is passed over.
+- Each call is recorded when it begins and when its result is known. `State.run` then checks
+  that some order of the calls, each inside its own span, gives every answer and the rows read
+  at the end.
+- A run also fails when a call fails for anything but a conflict or an abort its steps allow,
+  and when no call commits.
+- 20 shapes carry the check (`shapes`), 20 runs each: two inserts of one key, write skew, two
+  increments, phantoms on the key and on an index of integers, of text, and of a boolean and
+  bytes, a key of four columns, a read-only query between two writers, each write that answers
+  `false` beside the write that would make it answer `true`, two claims of one job, and three
+  transactions whose only order breaks real time. 19 must meet a conflict, and each run is
+  checked to have met one.
+- Histories at random are the wider and weaker net: 2,000, three calls in four a read of one
+  of two shared rows followed by a write of the other.
+- The test of the test: the same shapes and 300 of the histories run at `REPEATABLE READ`, and
+  the check passes only if the model refuses at least half the shapes and one history. On
+  17.11 it refuses 12 of the 20 shapes and 21 of the 300 histories.
+- Each shape also runs on tables of 2,000 rows, and a quarter of the histories do, where
+  PostgreSQL's predicate locks are on rows and on different pages. `ints` and `uniques` alone
+  are filled.
+- Sequences: 2,000 blocks drawn on 8 connections at once are disjoint; a sequence that cycles,
+  counts down, or has another increment is found; an id a row already holds is given all the
+  same, and the insert under it answers `false`.
+
+`faults` (`Tests/Oracle/Service/Faults.lean`), connections lost:
+
+- 2,000 calls of one attempt. At a request chosen at random, `COMMIT` included, the client
+  closes its socket once the request is sent, or the backend is ended (`pg_terminate_backend`)
+  before or after the request is sent.
+- Once the backend is gone every row is read, and `State.run` checks the run: committed took
+  effect, failed did not, unknown did either.
+- A call is answered unknown only when the last request it sent was its `COMMIT`. A call
+  whose backend was ended before `COMMIT` was sent never took effect.
+- Not established: where inside `COMMIT` a fault landed. In the runs, of 2,000 calls a
+  version, a socket closed once `COMMIT` was sent left 137 calls that changed rows, and each
+  took effect. A backend ended once `COMMIT` was sent had answered, or left a call that did
+  not take effect (2 to 7 a version).
+- The driver's new attempt after a lost connection is not run: the oracle's connection is its
+  own.
+
+What is still assumed of PostgreSQL is listed in `Lanes/Services/Postgres/README.md`.
 
 ## Services
 
@@ -217,7 +309,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Postgres/Message.lean` | `Tests/Postgres.lean`, `oracles/postgres` | The messages, in the recorded sessions; written and read again against a live server |
 | `Lanes/Services/Postgres/Scram.lean` | `Tests/Postgres.lean`, `Tests/PostgresTls.lean` | RFC 7677's example and libpq's recorded session; with channel binding, Python's `hashlib` and PostgreSQL 16 with TLS |
 | `Lanes/Services/Postgres/Settings.lean` | `Tests/PostgresLive.lean`, `oracles/libpq` | libpq's variables and password file: `psql` connects with the same, against PostgreSQL 16; its strings and service files through `ConnInfo.lean`'s oracle; which source wins, by hand from libpq's documentation (`Tests/PostgresSettings.lean`) |
-| `Lanes/Services/Postgres/Sql.lean` | `oracles/postgres/db.jsonl` | The SQL of the typed store's operations against PostgreSQL itself: every answer of generated transactions compared with its meaning (`Tests/Oracle/Service/Db.lean`); a value reads back from its parameter (`Postgres.Sql.decode_param`) |
+| `Lanes/Services/Postgres/Sql.lean` | `oracles/postgres/edges.jsonl`, `oracles/postgres/db.jsonl` | "The typed store against PostgreSQL"; a value reads back from its parameter (`Postgres.Sql.decode_param`) |
 | `Lanes/Services/Postgres/Table.lean` | `oracles/postgres` | The SQL of the store's operations, against PostgreSQL itself |
 | `Lanes/Services/S3.lean` | | Imports the modules below |
 | `Lanes/Services/S3/Basic.lean` | `oracles/moto`, `oracles/botocore` | Its calls signed as botocore signs, and run against moto |
