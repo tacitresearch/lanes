@@ -148,7 +148,7 @@ def element? : List UInt8 → Option (Tag × Bool × List UInt8 × List UInt8)
   | b :: rest =>
     match Tag.ofByte? b, length? rest with
     | some (tag, constructed), some (n, rest) =>
-      if n ≤ rest.length then some (tag, constructed, rest.take n, rest.drop n) else none
+      if (rest.take n).length = n then some (tag, constructed, rest.take n, rest.drop n) else none
     | _, _ => none
 
 theorem length_rest_length? {bytes rest : List UInt8} {n : Nat} (h : length? bytes = some (n, rest)) :
@@ -199,7 +199,7 @@ def readList? (bytes : List UInt8) (limits : Limits := {}) : Option Der :=
   else none
 
 def read? (bytes : ByteArray) (limits : Limits := {}) : Option Der :=
-  readList? bytes.data.toList limits
+  if bytes.size ≤ limits.maxBytes then readList? bytes.data.toList limits else none
 
 def encode (t : Der) : ByteArray := ⟨(write t).toArray⟩
 

@@ -120,7 +120,7 @@ theorem element?_write (tag : Tag) (constructed : Bool) {content : List UInt8}
     element? (tag.byte constructed :: lengthBytes content.length ++ content ++ rest)
       = some (tag, constructed, content, rest) := by
   simp only [List.cons_append, List.append_assoc, element?, Tag.ofByte?_byte, length?_lengthBytes h,
-    List.length_append, Nat.le_add_right, ↓reduceIte, List.take_left, List.drop_left]
+    List.take_left, ↓reduceIte, List.drop_left]
 
 theorem element?_eq_some {bytes content rest : List UInt8} {tag : Tag} {constructed : Bool}
     (h : element? bytes = some (tag, constructed, content, rest)) :
@@ -135,7 +135,7 @@ theorem element?_eq_some {bytes content rest : List UInt8} {tag : Tag} {construc
       · rename_i hn
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl, rfl, rfl⟩ := h
-        rw [Tag.byte_of_ofByte? ht, length?_eq_some hl, List.length_take, Nat.min_eq_left hn,
+        rw [Tag.byte_of_ofByte? ht, length?_eq_some hl, hn,
           List.append_assoc, List.take_append_drop, List.cons_append]
       · cases h
     · cases h
@@ -270,18 +270,22 @@ theorem read?_encode (t : Der) (limits : Limits) (hd : t.depth ≤ limits.maxDep
     (hb : (encode t).size ≤ limits.maxBytes) (hs : (encode t).size < 2 ^ 32) :
     read? (encode t) limits = some t := by
   simp only [encode, ByteArray.size, List.size_toArray] at hb hs
-  simpa [read?, encode] using readList?_write t limits hd hb hs
+  simpa [read?, encode, ByteArray.size, hb] using readList?_write t limits hd hb hs
 
 theorem read?_eq_some_iff {bytes : ByteArray} {limits : Limits} {t : Der}
     (hmax : limits.maxBytes < 2 ^ 32) :
     read? bytes limits = some t ↔
       encode t = bytes ∧ t.depth ≤ limits.maxDepth ∧ bytes.size ≤ limits.maxBytes := by
-  rw [read?, readList?_eq_some_iff hmax]
-  constructor
-  · rintro ⟨hw, hd, hb⟩
-    exact ⟨by simp [encode, hw], hd, by rw [Array.length_toList] at hb; exact hb⟩
-  · rintro ⟨rfl, hd, hb⟩
-    exact ⟨by simp [encode], hd, by rw [Array.length_toList]; exact hb⟩
+  rw [read?]
+  split
+  · rw [readList?_eq_some_iff hmax]
+    constructor
+    · rintro ⟨hw, hd, hb⟩
+      exact ⟨by simp [encode, hw], hd, by rw [Array.length_toList] at hb; exact hb⟩
+    · rintro ⟨rfl, hd, hb⟩
+      exact ⟨by simp [encode], hd, by rw [Array.length_toList]; exact hb⟩
+  · rename_i hb
+    exact ⟨fun h => (by cases h), fun ⟨_, _, h⟩ => absurd h hb⟩
 
 /-! ## Typed values -/
 

@@ -97,6 +97,13 @@ def tests : List (String × Bool) :=
         write (utcTime t) == 0x17 :: 13 :: ascii "261129080509Z"
           && write (generalizedTime t) == 0x18 :: 15 :: ascii "20261129080509Z") ]
 
+set_option compiler.extract_closed false in
+-- Run from `main`: a module's initialisation has a smaller stack than `main` and the tasks.
+def limitTests : IO (List (String × Bool)) := do
+  let nulls := List.replicate 524285 null
+  return [("der: an input a byte under the limit of bytes, all elements beside one another, is read",
+    (encode (sequence nulls)).size == 1048575 && read? (encode (sequence nulls)) == some (sequence nulls))]
+
 /-! ## The cases -/
 
 def timeOf (t : Der) : Option DateTime :=

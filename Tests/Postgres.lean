@@ -398,6 +398,17 @@ def endPointTests : List (String × Bool) :=
         && Certificate.endPoint .empty == none
         && Certificate.endPoint ((cert (pkcs1 11)).extract 0 10) == none
         && Certificate.endPoint ((cert (pkcs1 11)).push 0) == none),
+    ("certificate: a tbsCertificate that is not a SEQUENCE has no signature algorithm",
+      let oid := Der.oid (pkcs1 11)
+      Certificate.signatureAlgorithm
+          (Der.sequence [.sequence [], .sequence [oid, .null], .bits { bytes := [1] }]).encode == some (pkcs1 11)
+        && [Der.int 0, .cons ⟨.context, 0⟩ [], .octets []].all fun tbs => Certificate.signatureAlgorithm
+          (Der.sequence [tbs, .sequence [oid, .null], .bits { bytes := [1] }]).encode == none),
+    ("certificate: an object identifier of maxOidBytes bytes is read, and one of a byte more is not",
+      let arcs (bytes : Nat) : List Nat := [1, 2] ++ List.replicate (bytes - 1) 1
+      Certificate.signatureAlgorithm (cert (arcs Certificate.maxOidBytes)) == some (arcs Certificate.maxOidBytes)
+        && Certificate.signatureAlgorithm (cert (arcs (Certificate.maxOidBytes + 1))) == none
+        && Certificate.signatureAlgorithm (cert (arcs 90000)) == none),
     ("certificate: a length in more bytes than it takes is not DER, and has no binding",
       let der := cert (pkcs1 11)
       der.get! 1 < 128 && Certificate.endPoint (⟨#[0x30, 0x81, der.get! 1]⟩ ++ der.extract 2 der.size) == none) ]

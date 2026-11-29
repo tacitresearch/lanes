@@ -32,11 +32,15 @@ def Hash.apply : Hash → ByteArray → ByteArray
   | .sha384 => Sha512.hash384
   | .sha512 => Sha512.hash
 
-/-- The object identifier of a certificate's `signatureAlgorithm`. -/
+def maxOidBytes : Nat := 32
+
+/-- The object identifier of a certificate's `signatureAlgorithm`, of at most `maxOidBytes` bytes. -/
 def signatureAlgorithm (der : ByteArray) : Option (List Nat) := do
-  let [_, algorithm, _] ← (Der.read? der).bind Der.sequence? | none
+  let [tbs, algorithm, _] ← (Der.read? der).bind Der.sequence? | none
+  let _ ← Der.sequence? tbs
   let oid :: _ ← Der.sequence? algorithm | none
-  Der.oid? oid
+  let content ← Der.prim? .oid oid
+  if content.length ≤ maxOidBytes then Der.oid? oid else none
 
 /-- `1.2.840.113549.1.1`, PKCS #1. -/
 def pkcs1 : List Nat := [1, 2, 840, 113549, 1, 1]
