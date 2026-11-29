@@ -75,7 +75,7 @@ if the cookie is signed with a key of the site's and has not expired when the re
 and no cookie, so none enters the system. -/
 def prepare (s : Settings) (r : Http.Request) : Http.Request :=
   let kept := r.headers.filter fun (name, _) => name != "cookie" && name != memberHeader
-  let member := (r.cookie? s.cookieName).bind (Auth.verify s.keys "session" (arrived r))
+  let member := (r.cookie? s.cookieName).bind (Auth.verify s.keys { name := "session" } (arrived r))
   { r with headers := kept ++ (member.map (memberHeader, ·)).toList }
 
 def member? (r : Http.Request) : Option Member := r.header? memberHeader
@@ -190,7 +190,7 @@ def request (s : Settings) (r : Http.Request) : Except Http.Response Request :=
     Routes.script.handle fun () _ => .error (Http.Response.ofText "text/javascript" script),
     Routes.callback.handle fun _ r => match OAuth.identity? r with
       | some who => .error (home.setCookie
-          (cookie s (Auth.sign s.keys "session" (arrived r + s.session_s) (memberOf who))))
+          (cookie s (Auth.sign s.keys { name := "session" } (arrived r + s.session_s) (memberOf who))))
       | none => .error notFound,
     Routes.begin.handle fun () r => signed s r fun who => .begin who (arrived r),
     Routes.uploaded.handle fun (file, ()) r =>
