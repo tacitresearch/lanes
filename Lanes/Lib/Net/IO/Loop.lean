@@ -8,8 +8,9 @@ public import Init.System.IO
 
 /-!
 The bindings of `native/loop.c`: non-blocking TCP sockets and their readiness, for a loop a
-thread runs itself, and a pipe one thread gives sockets to another through. A socket and a loop are the operating system's numbers for them. No call
-here waits but `wait`, and none allocates but `read`, `peer` and `wait`'s first.
+thread runs itself, and a pipe one thread gives sockets to another through. A socket and a loop
+are the operating system's numbers for them. No call here waits but `wait`, and none allocates
+but `read`, `peer` and `wait`'s first.
 -/
 
 @[expose] public section
@@ -18,9 +19,6 @@ namespace Lanes.Loop
 
 /-- What a call that gives a socket or a loop answers when it could not. -/
 def failed : UInt32 := 0xFFFFFFFF
-
-/-- What `accept` answers when a connection waits and no file is left for it. -/
-def noFiles : UInt32 := 0xFFFFFFFE
 
 /-- What `receive` answers when no socket waits and the pipe's writing end is closed. -/
 def ended : UInt32 := 0xFFFFFFFD
@@ -63,7 +61,7 @@ opaque port (socket : UInt32) : BaseIO UInt16
 @[extern "lanes_loop_peer"]
 opaque peer (socket : UInt32) : BaseIO ByteArray
 
-/-- The next connection waiting, `failed` when none is, or `noFiles`. -/
+/-- The next connection waiting, or `failed` when none is or it cannot be taken now. -/
 @[extern "lanes_loop_accept"]
 opaque accept (listener : UInt32) : BaseIO UInt32
 
@@ -71,9 +69,16 @@ opaque accept (listener : UInt32) : BaseIO UInt32
 @[extern "lanes_loop_pipe"]
 opaque pipe : BaseIO UInt64
 
-/-- Whether the pipe, by its writing end, took `socket`: it does not when it is full. -/
+/-- What a pipe did with a socket given to its writing end. -/
+inductive Give where
+  | taken
+  | full
+  /-- The pipe cannot be written. -/
+  | broken
+  deriving Inhabited
+
 @[extern "lanes_loop_give"]
-opaque give (pipe socket : UInt32) : BaseIO Bool
+opaque give (pipe socket : UInt32) : BaseIO Give
 
 /-- The next socket given through the pipe, by its reading end: `failed` when none waits, or
 `ended`. -/
