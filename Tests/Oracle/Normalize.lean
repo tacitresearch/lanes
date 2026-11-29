@@ -76,10 +76,26 @@ def tests : List (String × Bool) :=
       nfc "क़" == "क़" && nfc "̈́" == "̈́"
         && nfc "à̕" == "à̕" && nfc "à̀" == "à̀"
         && nfc "à֮" == "à֮" && nfc "áb́" == "áb́"),
-    ("normalize: every line of the tables is read",
+    ("normalize: every line of the tables is read, and none is left out as breaking a proof",
       t.decompositions.size == mappings.length && t.classes.ends.back? == some 0x110000
         && t.compositions.size + (compositionExclusionText.splitOn "\n").length
           == (mappings.filter (·.2.length == 2)).length),
+    ("normalize: a line that would break a proof is left out, with what composes to it",
+      let withLine (line : String) :=
+        Normalization.read combiningClassText (decompositionText ++ "\n" ++ line)
+          compositionExclusionText
+      let syllablePart := withLine "F0000 AC00 0300"
+      let ofJamo := withLine "1100 0041 0300"
+      let belowFirst := withLine "0041 0042 0300"
+      !syllablePart.decompositions.contains 0xF0000
+        && !syllablePart.compositions.contains (pairKey 0xAC00 0x300)
+        && syllablePart.decompositions.size == mappings.length
+        && !ofJamo.decompositions.contains 0x1100
+        && !ofJamo.compositions.contains (pairKey 0x41 0x300)
+        && !belowFirst.compositions.contains (pairKey 0x42 0x300)
+        && (withLine "F0000 0041 0300").decompositions.contains 0xF0000),
+    ("normalize: U+1100 to U+11C2 are leads, vowels and trails, and no other",
+      Hangul.jamo 0x1100 && Hangul.jamo 0x11C2 && !Hangul.jamo 0x10FF && !Hangul.jamo 0x11C3),
     ("normalize: no decomposition below U+00C0, and no class or composition below U+0300",
       mappings.all (fun (code, to) => Normalization.firstDecomposition ≤ code
           && (to.length != 2 || Normalization.firstMark ≤ to.getD 1 0))

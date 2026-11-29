@@ -40,7 +40,6 @@ open Http
 
 /-! ### What the system sees -/
 
-/-- A colon is not in a token, so a request read from a client never has a header of this name. -/
 def kindName : String := ":websocket"
 def codeName : String := ":code"
 
@@ -221,15 +220,16 @@ def failWith (code : Nat) (s : Session) : Session :=
     let bytes := if s.live then (s.conn.close code).2 else .empty
     { s with outbox := s.outbox ++ bytes, ended := some code }
 
+def framed : Message → ByteArray
+  | .text t => fragments cfg.cap .text t.toUTF8
+  | .binary b => fragments cfg.cap .binary b
+
 /-- A message the system sends, unless the peer is too slow to take what is waiting. -/
 def sendMessage (m : Message) (s : Session) : Session :=
   if !s.live then s
-  else
-    let bytes := match m with
-      | .text t => fragments cfg.cap .text t.toUTF8
-      | .binary b => fragments cfg.cap .binary b
-    if s.outbox.size + bytes.size ≤ cfg.outbox_max then { s with outbox := s.outbox ++ bytes }
-    else failWith policyViolation { s with outbox := .empty }
+  else if s.outbox.size + (framed cfg m).size ≤ cfg.outbox_max then
+    { s with outbox := s.outbox ++ framed cfg m }
+  else failWith policyViolation { s with outbox := .empty }
 
 /-- What `Conn.receive` asks, kept. -/
 def absorb (s : Session) : List Event → Session

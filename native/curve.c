@@ -160,6 +160,7 @@ LEAN_EXPORT lean_obj_res lanes_p256_public(b_lean_obj_arg secret) {
                                                     LANES_POINT, &size) == 1
              && size == LANES_POINT;
     EVP_PKEY_free(key);
+    ERR_clear_error();
     if (!ok) lean_internal_panic("lanes: a public key cannot be computed");
     return out;
 }
