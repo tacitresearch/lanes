@@ -17,19 +17,102 @@ What the rows of `Lanes/Web/Auth/Rows.lean` keep, for every database:
   that many is locked. With `Db.invariant`, so is every database the store may hold, across
   restarts, lost `COMMIT`s and retries.
 - **A failure is counted in the row.** `failed` leaves the count `Auth.Attempts.fail` gives
-  (`Failures.failed_run`), so an unlocked account locks at its limit of failures in a row
-  (`Failures.locked_unlock_failed`), and stays locked (`Failures.locked_stays`).
+  (`Failures.failed_run`), and transactions that write no row of the account's keep it
+  (`Failures.kept`). So an unlocked account locks at its limit of failures, whatever is done to
+  other rows and tables between them (`Failures.locked_unlock_failed`), and stays locked
+  (`Failures.locked_stays`).
 - **A session is let in exactly while its row is live.** `accepts` answers the user of the row
   that is live at the time judged, and keeps the row (`Sessions.accepts_run`).
-- **A session closed or over stays so.** In the database a `close` or a refusing `accepts`
-  leaves when it commits, `accepts` lets nobody in with its id, at any time, until a later
-  `open` (`Sessions.closed_refused`, `Sessions.over_stays`).
+- **A session closed or over stays so.** After a `close` or a refusing `accepts` commits, and
+  any transactions that open no session of its id, `accepts` lets nobody in with the id, at any
+  time (`Sessions.closed_run`, `Sessions.over_refused`).
 - **A use close to the last one writes nothing.** Within `touch_s` of the use last written,
   an `accepts` that lets the session in leaves the database as it was
   (`Sessions.accepts_reads`).
 -/
 
 @[expose] public section
+
+namespace Lanes.Db
+
+/-- `db'` is what some transactions, each asking only operations `P` admits, leave of `db` when
+each commits on the database the one before left. -/
+inductive Txn.Steps (P : Op → Prop) : Db → Db → Prop where
+  | refl (db : Db) : Txn.Steps P db db
+  | step {α : Type} {t : Txn α} {a : α} {db db₁ db₂ : Db} :
+      t.All P → t.run db = .ok (a, db₁) → Txn.Steps P db₁ db₂ → Txn.Steps P db db₂
+
+theorem Txn.Steps.keeps {P : Op → Prop} {I : Db → Prop}
+    (hI : ∀ o, P o → ∀ db r db', I db → o.apply db = .ok (r, db') → I db') {db db' : Db}
+    (h : Txn.Steps P db db') : I db → I db' := by
+  induction h with
+  | refl => exact id
+  | step ht hrun _ ih => exact fun h => ih (ht.keeps hI _ _ _ h hrun)
+
+theorem Table.find?_insertSorted (t : Table) {p : Row → Bool} {row : Row} (h : p row = false) :
+    ∀ rows, (t.insertSorted row rows).find? p = rows.find? p
+  | [] => by simp [insertSorted, h]
+  | r :: rest => by
+    unfold insertSorted
+    split
+    · simp [h]
+    · simp [List.find?_cons, find?_insertSorted t h rest]
+
+theorem Table.find?_without (t : Table) {k key : Row} (hne : k ≠ key) (rows : List Row) :
+    (t.without k rows).find? (t.hasKey key) = rows.find? (t.hasKey key) := by
+  rw [Table.without, List.find?_filter]
+  congr 1
+  funext x
+  cases hx : t.hasKey key x <;> simp [Table.hasKey] at hx ⊢
+  exact fun h => hne (h ▸ hx)
+
+theorem Op.find?_onRows (o : Op) {key : Row} (hk : ∀ k, o.writtenKey = some k → k ≠ key)
+    (rows : List Row) :
+    (o.onRows rows).2.find? (o.table.hasKey key) = rows.find? (o.table.hasKey key) := by
+  cases o with
+  | get t k => rfl
+  | scan s => rfl
+  | insert t r =>
+    simp only [Op.onRows]
+    split
+    · rfl
+    · exact t.find?_insertSorted (by simpa [Table.hasKey, Op.table] using hk _ rfl) rows
+  | update t r =>
+    have hr : t.keyOf r ≠ key := hk _ rfl
+    simp only [Op.onRows]
+    split
+    · rfl
+    · rw [List.find?_map]
+      have : (t.hasKey key ∘ fun x => if t.hasKey (t.keyOf r) x then r else x) = t.hasKey key := by
+        funext x
+        by_cases hx : t.keyOf x = t.keyOf r <;> simp [Table.hasKey, hx]
+      simp only [Op.table, this]
+      cases hf : rows.find? (t.hasKey key) with
+      | none => rfl
+      | some x =>
+        have hx : t.keyOf x = key := by simpa [Table.hasKey] using List.find?_some hf
+        simp [Table.hasKey, hx, Ne.symm hr]
+  | upsert t r =>
+    simp only [Op.onRows]
+    split
+    · rfl
+    · rw [t.find?_insertSorted (by simpa [Table.hasKey, Op.table] using hk _ rfl)]
+      exact t.find?_without (hk _ rfl) rows
+  | delete t k => exact t.find?_without (hk _ rfl) rows
+
+/-- **A row a transaction does not write.** An operation that writes the table `t` only under
+other keys leaves the row of `key` as it was. -/
+theorem Op.find?_apply (o : Op) {t : Table} {key : Row} (ho : o.WritesWithin t (· ≠ key))
+    {db : Db} {r : o.Ret} {db' : Db} (h : o.apply db = .ok (r, db')) :
+    (db'.rows t.name).find? (t.hasKey key) = (db.rows t.name).find? (t.hasKey key) := by
+  rw [Op.rows_apply o h]
+  split
+  · next hc =>
+    obtain ⟨rfl, hk⟩ := ho hc.2.symm
+    exact o.find?_onRows hk _
+  · rfl
+
+end Lanes.Db
 
 namespace Lanes.Auth.Rows
 
@@ -156,25 +239,48 @@ theorem locked_stays (hlocked : (attemptsOf cfg db user).locked) :
     exact h ▸ this.1
   · exact succeeded_run h ▸ this.2
 
-/-- `n` failures in a row, each on the database the last left, count as `n` of
+/-- An operation that writes no row of `user`'s failures. -/
+def Apart (cfg : Config) (user : String) : Op → Prop :=
+  Op.WritesWithin (table cfg).table (· ≠ [.text user])
+
+/-- **Transactions on other rows and tables keep an account's failures.** -/
+theorem kept (h : Txn.Steps (Apart cfg user) db db') : attemptsOf cfg db' user = attemptsOf cfg db user :=
+  h.keeps (I := fun d => attemptsOf cfg d user = attemptsOf cfg db user)
+    (fun o ho _ _ _ hI ha => by simp only [attemptsOf, Op.find?_apply o ho ha] at hI ⊢; exact hI) rfl
+
+theorem apart {other : String} (hne : other ≠ user) :
+    (failed cfg other).All (Apart cfg user) ∧ (succeeded cfg other).All (Apart cfg user) ∧
+    (unlock cfg other).All (Apart cfg user) ∧ (locked cfg other).All (Apart cfg user) := by
+  have hread : (read cfg other).All (Apart cfg user) :=
+    Txn.All.bind (TableOf.get_all _ _ fun _ => ⟨rfl, fun _ h => by cases h⟩) fun _ => .pure _
+  have hwrite : ∀ a, (write cfg other a).All (Apart cfg user) := fun a =>
+    Txn.All.map _ (Txn.All.single fun _ => ⟨rfl, fun k hk => by
+      cases hk
+      simpa [Table.keyOf, table, AttemptsRow.of] using hne⟩)
+  exact ⟨hread.bind fun _ => (hwrite _).bind fun _ => .pure _, hread.bind fun _ => hwrite _,
+    hwrite _, hread.bind fun _ => .pure _⟩
+
+/-- `n` failures, each after transactions that write no row of the account's, count as `n` of
 `Auth.Attempts.fail`. -/
 theorem failed_repeat (dbs : Nat → Db) (n : Nat)
-    (h : ∀ i < n, ∃ a, (failed cfg user).run (dbs i) = .ok (a, dbs (i + 1))) :
+    (h : ∀ i < n, ∃ a mid, Txn.Steps (Apart cfg user) (dbs i) mid ∧
+      (failed cfg user).run mid = .ok (a, dbs (i + 1))) :
     attemptsOf cfg (dbs n) user = Nat.repeat (·.fail cfg.limit) n (attemptsOf cfg (dbs 0) user) := by
   induction n with
   | zero => rfl
   | succ n ih =>
-    obtain ⟨a, ha⟩ := h n (Nat.lt_succ_self n)
+    obtain ⟨a, mid, hmid, ha⟩ := h n (Nat.lt_succ_self n)
     obtain ⟨rfl, ha⟩ := failed_run ha
-    rw [ha, ih fun i hi => h i (Nat.lt_succ_of_lt hi)]
+    rw [ha, kept hmid, ih fun i hi => h i (Nat.lt_succ_of_lt hi)]
     rfl
 
-/-- **An account kept as a row locks at its limit.** After `unlock`, and `n` failures in a row,
-each on the database the last left, the account is locked exactly when `n` is its limit or
-more, and at least one. -/
+/-- **An account kept as a row locks at its limit.** After `unlock`, and `n` failures with any
+transactions between them that write no row of the account's, the account is locked exactly
+when `n` is its limit or more, and at least one. -/
 theorem locked_unlock_failed {db : Db} {u : Unit} (dbs : Nat → Db) (n : Nat)
     (hunlock : (unlock cfg user).run db = .ok (u, dbs 0))
-    (h : ∀ i < n, ∃ a, (failed cfg user).run (dbs i) = .ok (a, dbs (i + 1))) :
+    (h : ∀ i < n, ∃ a mid, Txn.Steps (Apart cfg user) (dbs i) mid ∧
+      (failed cfg user).run mid = .ok (a, dbs (i + 1))) :
     (attemptsOf cfg (dbs n) user).locked = (decide (0 < n) && decide (cfg.limit ≤ n)) := by
   rw [failed_repeat dbs n h, unlock_run hunlock, Auth.Attempts.locked_unlock_repeat]
 
@@ -184,24 +290,74 @@ namespace Sessions
 
 variable (cfg : Config)
 
+/-- No row has the id. -/
+def Absent (id : Int64) (db : Db) : Prop :=
+  (db.rows (table cfg).table.name).find? ((table cfg).table.hasKey [.int id]) = none
+
+/-- An operation that opens no session of the id: on a table of the sessions' name it is on
+the sessions' table, and inserts no row of the id. -/
+def NotOpening (id : Int64) : Op → Prop
+  | .insert t r | .upsert t r =>
+    t.name = (table cfg).table.name → t = (table cfg).table ∧ t.keyOf r ≠ [.int id]
+  | o => o.table.name = (table cfg).table.name → o.table = (table cfg).table
+
+variable {cfg} {id : Int64} {db db' : Db}
+
+theorem Absent.apply {o : Op} (ho : NotOpening cfg id o) {r : o.Ret}
+    (h : o.apply db = .ok (r, db')) (hab : Absent cfg id db) : Absent cfg id db' := by
+  simp only [Absent, List.find?_eq_none] at hab ⊢
+  intro x hx
+  rw [Op.rows_apply o h] at hx
+  split at hx
+  · next hc =>
+    rw [← hc.2] at hx
+    cases o with
+    | get t k => exact hab x hx
+    | scan s => exact hab x hx
+    | insert t r | upsert t r =>
+      obtain ⟨rfl, hr⟩ := ho hc.2.symm
+      rcases Op.onRows_sub _ _ x hx with hx | hx
+      · exact hab x hx
+      · cases hx; simpa [Table.hasKey] using hr
+    | update t r =>
+      obtain rfl := ho hc.2.symm
+      simp only [Op.onRows] at hx
+      split at hx
+      · exact hab x hx
+      · obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hx
+        split
+        · next hk =>
+          have := hab y hy
+          simp only [Table.hasKey, beq_iff_eq] at hk this ⊢
+          rwa [← hk]
+        · exact hab y hy
+    | delete t k =>
+      obtain rfl := ho hc.2.symm
+      rcases Op.onRows_sub _ _ x hx with hx | hx
+      · exact hab x hx
+      · cases hx
+  · exact hab x hx
+
+variable (cfg)
+
 theorem delete_absent {id : Int64} {db db' : Db} {b : Bool}
     (h : (Op.delete (table cfg).table [.int id]).apply db = .ok (b, db')) :
-    (Op.get (table cfg).table [.int id]).valid = true ∧
-      (db'.rows (table cfg).table.name).find? ((table cfg).table.hasKey [.int id]) = none := by
+    (Op.get (table cfg).table [.int id]).valid = true ∧ Absent cfg id db' := by
   have hrows := Op.rows_apply _ h (table cfg).table.name
   simp only [Op.writes, Op.table, true_and, ↓reduceIte] at hrows
   refine ⟨by simpa [Op.valid] using (Op.apply_ok _ h).1, ?_⟩
-  rw [hrows, Op.delete_rows]
+  rw [Absent, hrows, Op.delete_rows]
   exact List.find?_eq_none.mpr fun x hx => by simpa using (List.mem_filter.mp hx).2
 
-theorem absent_refused {id : Int64} {db : Db}
-    (h : (Op.get (table cfg).table [.int id]).valid = true ∧
-      (db.rows (table cfg).table.name).find? ((table cfg).table.hasKey [.int id]) = none)
-    (now_s : Int64) : (accepts cfg id now_s).run db = .ok (none, db) := by
-  have hget : (Op.get (table cfg).table [.int id]).apply db = .ok (none, db) := by
+theorem absent_refused {id : Int64} {db db' : Db}
+    (h : (Op.get (table cfg).table [.int id]).valid = true ∧ Absent cfg id db)
+    (hsteps : Txn.Steps (NotOpening cfg id) db db') (now_s : Int64) :
+    (accepts cfg id now_s).run db' = .ok (none, db') := by
+  have hab : Absent cfg id db' := hsteps.keeps (fun _ ho _ _ _ hab ha => hab.apply ho ha) h.2
+  have hget : (Op.get (table cfg).table [.int id]).apply db' = .ok (none, db') := by
     unfold Op.apply
     simp only [h.1, ↓reduceIte, Op.writes, Op.onRows, Op.table]
-    rw [h.2]
+    rw [show (db'.rows (table cfg).table.name).find? _ = none from hab]
     rfl
   simp only [accepts, TableOf.get, Txn.bind_eq, Txn.get]
   rw [Txn.run_bind, Txn.run_bind]
@@ -209,21 +365,22 @@ theorem absent_refused {id : Int64} {db : Db}
   rfl
 
 /-- **A closed session stays closed.** Once `close id` has committed, `accepts id` lets nobody
-in, at any time, and changes nothing. -/
-theorem closed_refused (id now_s : Int64) {db : Db} {u : Unit} {db' : Db}
-    (h : (close cfg id).run db = .ok (u, db')) : (accepts cfg id now_s).run db' = .ok (none, db') := by
+in, at any time, after any transactions that open no session of the id. -/
+theorem closed_run (id now_s : Int64) {db : Db} {u : Unit} {db₁ db₂ : Db}
+    (h : (close cfg id).run db = .ok (u, db₁)) (hsteps : Txn.Steps (NotOpening cfg id) db₁ db₂) :
+    (accepts cfg id now_s).run db₂ = .ok (none, db₂) := by
   obtain ⟨b, hb, -⟩ := Lanes.Db.Jobs.Queue.run_map _ _ h
-  exact absent_refused cfg (delete_absent cfg (Txn.run_single hb)) now_s
+  exact absent_refused cfg (delete_absent cfg (Txn.run_single hb)) hsteps now_s
 
 /-- **A session that is over stays over.** Once `accepts id` has refused, it lets nobody in at
-any time, an earlier one too, and changes nothing more. -/
-theorem over_stays (id now_s : Int64) {db db' : Db}
-    (h : (accepts cfg id now_s).run db = .ok (none, db')) (later_s : Int64) :
-    (accepts cfg id later_s).run db' = .ok (none, db') := by
-  refine absent_refused cfg ?_ later_s
+any time, an earlier one too, after any transactions that open no session of the id. -/
+theorem over_refused (id now_s : Int64) {db db₁ db₂ : Db}
+    (h : (accepts cfg id now_s).run db = .ok (none, db₁))
+    (hsteps : Txn.Steps (NotOpening cfg id) db₁ db₂) (later_s : Int64) :
+    (accepts cfg id later_s).run db₂ = .ok (none, db₂) := by
+  refine absent_refused cfg ?_ hsteps later_s
   refine (Txn.wp_iff _ (fun a db' => a = none → (Op.get (table cfg).table [.int id]).valid = true ∧
-      (db'.rows (table cfg).table.name).find? ((table cfg).table.hasKey [.int id]) = none) db).mp
-    ?_ _ _ h rfl
+      Absent cfg id db') db).mp ?_ _ _ h rfl
   simp only [accepts, Txn.bind_eq, Txn.wp_bind, TableOf.wp_get]
   refine fun hv => ⟨fun hnone _ => ⟨hv, hnone⟩, fun r _ a _ => ?_⟩
   split
@@ -233,6 +390,21 @@ theorem over_stays (id now_s : Int64) {db db' : Db}
     · exact fun h => by cases h
   · simp only [close, Txn.wp_bind, Txn.wp_pure, Txn.pure_eq]
     exact fun b db' h _ => delete_absent cfg h
+
+theorem notOpening (id other now_s : Int64) (user : String) :
+    (accepts cfg other now_s).All (NotOpening cfg id) ∧ (close cfg other).All (NotOpening cfg id) ∧
+    (other ≠ id → («open» cfg other user now_s).All (NotOpening cfg id)) := by
+  have hclose : (close cfg other).All (NotOpening cfg id) := Txn.All.map _ (.single fun _ => rfl)
+  refine ⟨Txn.All.bind (TableOf.get_all _ _ fun _ => rfl) fun r => ?_, hclose, fun hne =>
+    .single fun _ => ⟨rfl, by simpa [Table.keyOf, table] using hne⟩⟩
+  split
+  · dsimp only
+    split
+    · split
+      · exact Txn.All.bind (Txn.All.map _ (.single fun _ => rfl)) fun _ => .pure _
+      · exact .pure _
+    · exact hclose.bind fun _ => .pure _
+  · exact .pure _
 
 /-- The session of an id in `db`: what `accepts` reads. -/
 def rowOf (db : Db) (id : Int64) : Option SessionRow :=
@@ -245,12 +417,12 @@ theorem accepts_run (id now_s : Int64) {db db' : Db} {a : Option String}
     (h : (accepts cfg id now_s).run db = .ok (a, db')) :
     a = (((rowOf cfg db id).filter fun r => SessionRow.live cfg r (max now_s r.used_s)).map (·.user)) ∧
     ∀ r, rowOf cfg db id = some r → SessionRow.live cfg r (max now_s r.used_s) →
-      rowOf cfg db' id = some (if r.used_s + cfg.touch_s < now_s
+      rowOf cfg db' id = some (if r.used_s.toInt + cfg.touch_s < now_s.toInt
         then { r with used_s := max now_s r.used_s } else r) := by
   refine (Txn.wp_iff _ (fun a db' =>
     a = (((rowOf cfg db id).filter fun r => SessionRow.live cfg r (max now_s r.used_s)).map (·.user)) ∧
     ∀ r, rowOf cfg db id = some r → SessionRow.live cfg r (max now_s r.used_s) →
-      rowOf cfg db' id = some (if r.used_s + cfg.touch_s < now_s
+      rowOf cfg db' id = some (if r.used_s.toInt + cfg.touch_s < now_s.toInt
         then { r with used_s := max now_s r.used_s } else r)) db).mp ?_ _ _ h
   simp only [accepts, Txn.bind_eq, Txn.wp_bind, TableOf.wp_get]
   refine fun hv => ⟨fun hnone => by simp [rowOf, hnone, Txn.wp], fun r₀ hfind r hr => ?_⟩
@@ -304,7 +476,7 @@ written as used at most `touch_s` before `now_s`, `accepts` leaves the database 
 that requests of one session at once do not conflict. -/
 theorem accepts_reads (id now_s : Int64) {db : Db} {u : String} {db' : Db}
     (hnear : ∀ r db₁, ((table cfg).get [.int id]).run db = .ok (some r, db₁) →
-      now_s ≤ r.used_s + cfg.touch_s)
+      now_s.toInt ≤ r.used_s.toInt + cfg.touch_s)
     (h : (accepts cfg id now_s).run db = .ok (some u, db')) : db' = db := by
   simp only [accepts, Txn.bind_eq] at h
   obtain ⟨found, db₁, hget, h⟩ := Txn.run_bind_ok_inv h
@@ -312,7 +484,7 @@ theorem accepts_reads (id now_s : Int64) {db : Db} {u : String} {db' : Db}
   cases found with
   | none => simp [Txn.run_pure] at h
   | some r =>
-    have hquiet : ¬ r.used_s + cfg.touch_s < now_s := Int64.not_lt.mpr (hnear r _ hget)
+    have hquiet : ¬ r.used_s.toInt + cfg.touch_s < now_s.toInt := Int.not_lt.mpr (hnear r _ hget)
     simp only [hquiet, ite_false] at h
     split at h
     · simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h; exact h.2.symm

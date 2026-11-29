@@ -69,7 +69,7 @@ def sessionOf (member session : Nat) : String := s!"{member}.{session}"
 
 /-- The token of a session's cookie, signed at `at_s`. -/
 def token (s : Settings) (member session at_s : Nat) : String :=
-  Auth.sign s.keys "session" (at_s + s.session_s) (sessionOf member session)
+  Auth.sign s.keys { name := "session" } (at_s + s.session_s) (sessionOf member session)
 
 def cookie (s : Settings) (value : String) : Cookie :=
   { name := "sign-in-session", value, secure := s.secure, sameSite := .lax }
@@ -140,7 +140,7 @@ def stamp (now_s : Nat) (r : Request) : Request :=
 
 def prepare (s : Settings) (r : Request) : Request :=
   let kept := r.headers.filter fun (name, _) => name != "cookie" && name != sessionHeader
-  let session := (r.cookie? "sign-in-session").bind (Auth.verify s.keys "session" (arrived r))
+  let session := (r.cookie? "sign-in-session").bind (Auth.verify s.keys { name := "session" } (arrived r))
   { r with headers := kept ++ (session.map ((sessionHeader, ·))).toList }
 
 def session? (r : Request) : Option (Nat × Nat) := do
