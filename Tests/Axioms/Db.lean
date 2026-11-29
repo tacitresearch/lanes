@@ -31,6 +31,9 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.Db.outside_after
 
 -- Lanes.Db.MemorySound
+/-- info: 'Lanes.Db.Memory.step_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.step_eq
+
 /-- info: 'Lanes.Db.Memory.keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Memory.keeps
 

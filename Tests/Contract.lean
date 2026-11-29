@@ -25,16 +25,16 @@ inductive Ask where
   | fail
   deriving DecidableEq, Repr, Hashable
 
-def current : Txn Int64 := do
-  return ((← counts.get [.text "main"]).map (·.value)).getD 0
+def current : Query Int64 := do
+  return ((← counts.query.get [.text "main"]).map (·.value)).getD 0
 
 def handler : Handler Ask Int64 where
   txn
     | .add => do
-      let n := (← current) + 1
+      let n := (← current.txn) + 1
       let _ ← counts.upsert ⟨"main", n⟩
       return n
-    | .read => current
+    | .read => current.txn
     | .fail => do
       let _ ← counts.upsert ⟨"main", 100⟩
       Txn.abort "no"
