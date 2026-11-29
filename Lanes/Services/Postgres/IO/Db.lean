@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Postgres.IO.Pool
+public import Lanes.Services.Postgres.Counts
 public import Lanes.Services.Postgres.Sql
 public import Lanes.Db.Model
 public import Lanes.Db.Ids
@@ -21,6 +22,11 @@ connection still open is rolled back before the connection goes back to the pool
 A call's context is made once, before its first attempt, and every attempt runs the same
 transaction: the wall clock, 8 random bytes, and the ids `Ids.Supply` gives, which
 `Lanes/Db/Ids.lean` decides. A block of ids is one `nextval`, outside any transaction.
+
+A store given `Counts` counts its calls there, by the kind its `kind` gives each request. What is
+counted is `Lanes/Services/Postgres/Counts.lean`'s: the driver applies `Tally.called`,
+`Tally.attempted` and `Tally.ended` to a reference, and `Counts.metrics` reads it for the
+server's metrics page (`OpsConfig.metrics`).
 
 `Db.handler` runs calls for a system, as the adapter of `Lanes/Db/Model.lean`'s port: each call
 on a task of its own, its result handed back as an input.
@@ -58,11 +64,34 @@ def Source.draw {n : Nat} (pool : Pool) (checkout_ms : Nat) : Source n → Async
       return some first
     | _ => return none
 
+/-- The counts of the stores it is given to, by kind of request: at most `kinds_max` kinds, and
+`other` for the calls of every kind past them (`Tallies`, rule 2.6). -/
+structure Counts where
+  private mk ::
+  kinds_max : Nat
+  private tallies : IO.Ref (Tallies kinds_max)
+
+def Counts.new (kinds_max : Nat := 32) : BaseIO Counts :=
+  return { kinds_max, tallies := ← IO.mkRef {} }
+
+def Counts.read (c : Counts) : BaseIO (Tallies c.kinds_max) :=
+  c.tallies.get
+
+/-- The counts as metrics, for `OpsConfig.metrics`. -/
+def Counts.metrics (c : Counts) : BaseIO (List Metrics.Family) :=
+  return (← c.tallies.get).families
+
 structure Store (Q A : Type) where
   pool : Pool
   handler : Handler Q A
   /-- A handler that asks for ids needs a sequence (`Source.new`). -/
   ids : Source handler.ids := by exact Lanes.Postgres.Typed.Source.nowhere
+  /-- The kind of a request, which its call is counted under: a name the application gives, one
+  of a few, never the request's data. -/
+  kind : Q → String := fun _ => "all"
+  /-- Where the calls are counted, if anywhere. Stores given the same counts are counted
+  together, each kind once. -/
+  counts : Option Counts := none
   /-- Attempts of one call, the first included (rule 2.6). -/
   attempts_max : Nat := 5
   /-- How long a call waits for a connection of the pool. -/
@@ -111,18 +140,29 @@ def Store.context {Q A : Type} (st : Store Q A) : Async (Option (Handler.Ctx st.
   let seed := (← IO.getRandomBytes 8).foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
   return some (Ids.context { now_ms := ← Log.wallMs, seed } first st.handler.ids)
 
-/-- Run a call to its result, trying again as `Retry.next` says, after `Retry.backoff_ms`. A call
-whose context could not be made fails, and did not take effect. -/
-def Store.call {Q A : Type} (st : Store Q A) (q : Q) : Async (Result A) := do
-  let some c ← (try st.context catch _ => pure none) | return .failed .unavailable
-  let t := st.handler.txnAt c q
+def Store.count {Q A : Type} (st : Store Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
+  if let some c := st.counts then c.tallies.modify (·.count (st.kind q) f)
+
+/-- The attempts of a call whose transaction is `t`, every one at the call's one context. -/
+def Store.attempts {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Async (Result A) := do
   for n in [0:st.attempts_max] do
     let a ← try st.attemptOnPool t catch _ => pure .dropped
+    st.count q (·.attempted a)
     if let some r := Retry.next st.attempts_max n a then return r
     -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.
     let jitter := (← IO.getRandomBytes 4).foldl (fun j b => 256 * j + b.toNat) 0
     Std.Async.sleep (.ofNat (Retry.backoff_ms st.backoff_ms st.backoffMax_ms n jitter))
   return .failed .unavailable
+
+/-- Run a call to its result, trying again as `Retry.next` says, after `Retry.backoff_ms`. A call
+whose context could not be made fails with no attempt, and did not take effect. -/
+def Store.call {Q A : Type} (st : Store Q A) (q : Q) : Async (Result A) := do
+  st.count q (·.called)
+  let result ← match ← (try st.context catch _ => pure none) with
+    | some c => st.attempts q (st.handler.txnAt c q)
+    | none => pure (.failed .unavailable)
+  st.count q (·.ended result)
+  return result
 
 /-- Create the schema's tables and indexes, and the sequences, each statement on its own; the
 errors, if any. -/
@@ -204,9 +244,14 @@ def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List S
   | .rows r => return Sql.sequencesDiff sequences r.rows
   | r => return [s!"the catalog: {repr r}"]
 
+/-- How the tables and the sequences declared differ from the database's. -/
+def checkDeclared (s : Session) (schema : Schema) (sequences : List Sql.Sequence) :
+    Async (List String) := do
+  return (← checkTables s schema) ++ (← checkSequences s sequences)
+
 /-- What an application does before it serves: run the migrations not yet run
 (`migrateOnce`), then compare the tables `schema` declares, and the sequences its ids come
-from, with the database's (`checkTables`, `checkSequences`). The problems, if any. An
+from, with the database's (`checkDeclared`). The problems, if any. An
 application refuses to start on any, rather than run its transactions on tables they were not
 written for, or draw ids from a sequence of another increment. -/
 def prepare (cfg : Client.Config) (schema : Schema) (files : List (String × String))
@@ -215,8 +260,7 @@ def prepare (cfg : Client.Config) (schema : Schema) (files : List (String × Str
   | .error _ => return [s!"cannot connect to PostgreSQL at {cfg.host}:{cfg.port}"]
   | .ok s =>
     let errors ← migrateOnce s files
-    let diff ← if errors.isEmpty then
-        return (← checkTables s schema) ++ (← checkSequences s sequences) else pure []
+    let diff ← if errors.isEmpty then checkDeclared s schema sequences else pure []
     s.close
     return errors ++ diff
 

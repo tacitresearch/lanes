@@ -119,10 +119,11 @@ the axiom gate that lists its theorems.
   `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Outside/Store/`. Gates:
   `Tests/Axioms/Services.lean`, `Tests/Axioms/Outside.lean`.
 - **The typed store**: durable state in PostgreSQL through typed tables and pure transactions,
-  a `Handler Q A`, run at `SERIALIZABLE` with retries. A row's id is an input: a fresh id of
-  the call's context, from a sequence (`Lanes/Db/Ids.lean`). `Lanes/Db/`,
-  `Lanes/Services/Postgres/Sql.lean`, `Lanes/Services/Postgres/IO/Db.lean`. Gate:
-  `Tests/Axioms/Db.lean`.
+  a `Handler Q A`, run at `SERIALIZABLE` with retries, its calls counted by kind of request. A
+  row's id is an input: a fresh id of the call's context, from a sequence
+  (`Lanes/Db/Ids.lean`). `Lanes/Db/`, `Lanes/Services/Postgres/Sql.lean`,
+  `Lanes/Services/Postgres/Counts.lean`, `Lanes/Services/Postgres/IO/Db.lean`. Gates:
+  `Tests/Axioms/Db.lean`, `Tests/Axioms/Services.lean`.
 - **Jobs, the outbox and acting once**: work that must outlive the process is a row of a jobs
   table, performed by a worker under the row's id. Acting once is a key stored in the
   transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Services/Postgres/IO/Worker.lean`.

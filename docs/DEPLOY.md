@@ -129,3 +129,19 @@ The server answers `ServerConfig.ops`'s paths: `/readyz` for the load balancer, 
 `503` from SIGTERM on so that the balancer stops sending requests while those in flight finish,
 `/healthz` for the platform's liveness check, and `/metrics` to this machine only. The access
 log goes to stderr.
+
+The metrics page shows which requests conflict in the database when the store counts its calls.
+Make the counts with `Postgres.Typed.Counts.new`, give them to the store as `counts`, and give
+`counts.metrics` to the server as `ServerConfig.ops`'s `metrics`. The store's `kind` names each
+request, with a name of the application's and never the request's data. The page then holds,
+for each kind:
+
+- `lanes_store_calls_total`: calls begun.
+- `lanes_store_attempts_total`: attempts, each a transaction.
+- `lanes_store_conflicts_total`: attempts rolled back by a serialization failure, a deadlock or
+  a unique violation.
+- `lanes_store_calls_ended_total`: calls ended, by `outcome`. `conflict` is a call that failed
+  at `attempts_max`.
+
+`Counts.new` takes `kinds_max`, 32 by default. Calls of a kind past it are counted under
+`other`.

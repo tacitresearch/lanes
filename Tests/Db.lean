@@ -9,7 +9,8 @@ import Lanes.Services.Postgres
 The typed store without a server: what the operations mean on small tables (`Op.apply`), the SQL
 they are sent as (`Postgres.Sql.statement`, `Postgres.Sql.create`), what a reply means
 (`Postgres.Sql.classify`, `Postgres.Sql.committed`), when the driver tries again
-(`Retry.next`), and the runs the model allows and refuses (`Db.State.run`): a lost `COMMIT`
+(`Retry.next`), what the driver counts of a call (`Postgres.Typed.Tallies`), and the runs the
+model allows and refuses (`Db.State.run`): a lost `COMMIT`
 that took effect or not, or takes effect later; a failed call that never does; an answer that
 no order of the calls gives; a call taking effect at any of the model's contexts; and the supply
 of ids (`Ids.Supply`) with its sequence's SQL. `Tests/Oracle/Service/Db.lean` compares the same
@@ -110,6 +111,50 @@ def retryTests : List (String × Bool) :=
       Retry.next (A := Unit) 3 0 .conflict == none && Retry.next (A := Unit) 3 2 .conflict == some (.failed .conflict)
         && Retry.next (A := Unit) 3 0 .unknown == some .unknown && Retry.next (A := Unit) 3 1 .dropped == none) ]
 
+/-! ## The counts -/
+
+open Lanes.Postgres.Typed (Tallies) in
+/-- What the driver tells the counts of a call of `kind` whose attempts ended so: that it began,
+each attempt, and the result `Retry.loop` gives. -/
+def counted {kinds_max : Nat} (kind : String) (attempts_max : Nat) (attempts : List (Attempt Unit))
+    (t : Tallies kinds_max) : Tallies kinds_max :=
+  (attempts.foldl (fun t a => t.count kind (·.attempted a)) (t.count kind (·.called))).count kind
+    (·.ended (Retry.loop attempts_max 0 attempts))
+
+def countTests : List (String × Bool) :=
+  let t := ({} : Lanes.Postgres.Typed.Tallies 2)
+    |> counted "add" 3 [.conflict, .conflict, .committed ()]
+    |> counted "add" 3 [.conflict, .conflict, .conflict]
+    |> counted "list" 2 [.dropped, .dropped]
+    |> counted "list" 2 [.aborted "no"]
+    |> counted "list" 2 [.error "22012"]
+    |> counted "list" 2 [.unknown]
+    |> counted "third" 2 [.committed ()]
+    |> counted "other" 2 [.committed ()]
+  let page := Lanes.Metrics.render t.families
+  [ ("typed store counts: a call, its attempts, their conflicts and its outcome are counted under its kind",
+      t.get "add" == { calls := 2, attempts := 6, conflicts := 5, committed := 1, conflicted := 1 }),
+    ("typed store counts: each way a call ends is an outcome of its own",
+      t.get "list" == { calls := 4, attempts := 5, unavailable := 1, aborted := 1, errors := 1, unknown := 1 }),
+    ("typed store counts: a call of a kind past kinds_max, or of a kind named other, is counted under other",
+      t.kinds.map (·.1) == ["add", "list"] && t.get "third" == {}
+        && t.get "other" == { calls := 2, attempts := 2, committed := 2 }),
+    ("typed store counts: with no kind to spare every call is counted under other",
+      (({} : Lanes.Postgres.Typed.Tallies 0) |> counted "add" 1 [.committed ()]).all
+        == [("other", { calls := 1, attempts := 1, committed := 1 })]),
+    ("typed store counts: the page labels each count with its kind, and a call's end with its outcome",
+      page.contains "lanes_store_calls_total{kind=\"add\"} 2\n"
+        && page.contains "lanes_store_attempts_total{kind=\"add\"} 6\n"
+        && page.contains "lanes_store_conflicts_total{kind=\"add\"} 5\n"
+        && page.contains "lanes_store_conflicts_total{kind=\"list\"} 0\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"add\",outcome=\"committed\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"add\",outcome=\"conflict\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"list\",outcome=\"unavailable\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"list\",outcome=\"aborted\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"list\",outcome=\"error\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"list\",outcome=\"unknown\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"other\",outcome=\"committed\"} 2\n") ]
+
 /-! ## The model -/
 
 /-- A counter: each call adds one to row 0, and answers the value it read. -/
@@ -203,6 +248,6 @@ def contextTests : List (String × Bool) :=
         && Lanes.Postgres.Sql.sequencesDiff [] [[some "lanes_ids", some "1", some "false"]] == []) ]
 
 def tests : List (String × Bool) :=
-  meaningTests ++ sqlTests ++ retryTests ++ modelTests ++ contextTests
+  meaningTests ++ sqlTests ++ retryTests ++ countTests ++ modelTests ++ contextTests
 
 end Tests.Db
