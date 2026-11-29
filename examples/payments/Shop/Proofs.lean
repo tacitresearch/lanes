@@ -13,7 +13,8 @@ messages, crashes, and restarts of the process), beside any clients, the store's
 shop's transactions running at any moment, and whatever the payment service does that its model
 allows (answers late, never or `unknown`, refuses a repeat, reports a payment only by webhook,
 late, twice or out of order), the service has made at most one payment for each order, counting
-those it may have made without saying so (`charged_at_most_once`).
+those it may have made without saying so (`charged_at_most_once`). What Stripe answered, the model reads as `Stripe.Answer.modelled`
+says: a rejection and an uncertain answer as `unknown`, after which the payment may exist.
 
 The proof is four facts, none about time:
 
@@ -135,7 +136,7 @@ theorem charged_at_most_once {D : Type} (clients : Outside sig D) (dbcfg : Db.Co
   unfold chargesFor
   refine count_le _ (fun s : Idempotent.Slot Int64 Charge Answer => s.key)
     (fun s : Idempotent.Slot Int64 Charge Answer => s.request.order == order)
-    (Idempotent.keys_nodup _ _ _ (Outside.after_both _ _ _ hd).2) ?_ ?_
+    (Idempotent.keys_nodup _ _ _ (Rpc.outside_read .. ▸ (Outside.after_both _ _ _ hd).2)) ?_ ?_
   · intro a ha b hb hpa hpb
     obtain ⟨ja, hja, hka, hkeya⟩ := hjob a ha (by simpa using hpa)
     obtain ⟨jb, hjb, hkb, hkeyb⟩ := hjob b hb (by simpa using hpb)
@@ -143,6 +144,27 @@ theorem charged_at_most_once {D : Type} (clients : Outside sig D) (dbcfg : Db.Co
   · intro a ha hpa
     obtain ⟨_, _, hka, _⟩ := hjob a ha (by simpa using hpa)
     simp [hka]
+
+/-! ## A charge failed at once -/
+
+/-- A charge is failed at once only when Stripe rejected it, with a status other than `429`:
+never after a repeat refused or an answer that leaves the payment uncertain. Its note is the
+status and Stripe's code. The order may be paid all the same, by an earlier attempt
+(`Check.lean`, "a charge is failed by a rejection and its order is paid"). -/
+theorem classify_fatal {a : Stripe.Answer} {why : String} (h : classify a = .fatal why) :
+    ∃ status code, a = .rejected status code ∧ status ≠ 429 ∧ why = s!"{status} {code}" := by
+  cases a with
+  | rejected status code =>
+    simp only [classify] at h
+    split at h
+    · cases h
+    · next hs => exact ⟨status, code, rfl, hs, by cases h; rfl⟩
+  | made | refused | uncertain => cases h
+
+/-- A rejection other than a `429` fails the charge at once. -/
+theorem classify_rejected (status : Nat) (code : String) (h : status ≠ 429) :
+    classify (.rejected status code) = .fatal s!"{status} {code}" := by
+  simp [classify, h]
 
 /-! ## A webhook is the shop's own -/
 

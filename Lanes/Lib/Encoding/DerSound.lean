@@ -443,8 +443,8 @@ theorem intMinimal_intBytesOnto (n : Int) (low : List UInt8)
     omega
 
 /-- An INTEGER reads exactly when it is the node of an integer whose bytes are within the limit. -/
-theorem int?_eq_some_iff {t : Der} {n : Int} {limits : Limits} :
-    int? t limits = some n ↔ t = int n ∧ (intBytes n).length ≤ limits.maxIntegerBytes := by
+theorem int?_eq_some_iff {t : Der} {n : Int} :
+    int? t = some n ↔ t = int n ∧ (intBytes n).length ≤ maxIntegerBytes := by
   simp only [int?, int, Option.bind_eq_some_iff, prim?_eq_some_iff]
   constructor
   · rintro ⟨content, rfl, h⟩
@@ -462,8 +462,7 @@ theorem int?_eq_some_iff {t : Der} {n : Int} {limits : Limits} :
     have hm : intMinimal (intBytes n) = true := intMinimal_intBytesOnto n [] (by simp)
     exact ⟨_, rfl, by simp [intOf_intBytes, hl, hm]⟩
 
-theorem nat?_int (n : Nat) (limits : Limits)
-    (h : (intBytes n).length ≤ limits.maxIntegerBytes) : nat? (int n) limits = some n := by
+theorem nat?_int (n : Nat) (h : (intBytes n).length ≤ maxIntegerBytes) : nat? (int n) = some n := by
   simp [nat?, int?_eq_some_iff.mpr ⟨rfl, h⟩]
 
 theorem bits?_eq_some_iff {t : Der} {b : BitString} :
@@ -539,14 +538,14 @@ theorem oidArcs_oidBytes {arcs : List Nat} (h : oidValid arcs = true) :
     split <;> simp <;> omega
 
 /-- An object identifier reads when it is the node of valid arcs whose bytes are within the limit. -/
-theorem oid?_oid {arcs : List Nat} (limits : Limits) (h : oidValid arcs = true)
-    (hl : (oidBytes arcs).length ≤ limits.maxOidBytes) : oid? (oid arcs) limits = some arcs := by
+theorem oid?_oid {arcs : List Nat} (h : oidValid arcs = true)
+    (hl : (oidBytes arcs).length ≤ maxOidBytes) : oid? (oid arcs) = some arcs := by
   obtain ⟨ha, hne⟩ := oidArcs_oidBytes h
   simp [oid?, oid, prim?_eq_some_iff.mpr rfl, ha, hne, hl]
 
 /-- An object identifier that reads is the node of its arcs, whose bytes are within the limit. -/
-theorem oid_of_oid? {t : Der} {arcs : List Nat} {limits : Limits} (h : oid? t limits = some arcs) :
-    t = oid arcs ∧ (oidBytes arcs).length ≤ limits.maxOidBytes := by
+theorem oid_of_oid? {t : Der} {arcs : List Nat} (h : oid? t = some arcs) :
+    t = oid arcs ∧ (oidBytes arcs).length ≤ maxOidBytes := by
   simp only [oid?, Option.bind_eq_some_iff, prim?_eq_some_iff] at h
   obtain ⟨content, rfl, h⟩ := h
   split at h
