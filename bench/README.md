@@ -145,6 +145,7 @@ CPU time and context switches from `proc_pidinfo` there. Such numbers are no res
 ratios and counts a request mean something.
 
 The settings are in the head of `run.sh`: `RUNS`, `SECONDS_EACH`, `WARMUP_SECONDS`, `CONNS`,
+`CLOSE` (a connection a request),
 `SERVER_CPUS`, `LOAD_CPUS`, `DB_CPUS`, `POOL`, `WAITING`, `IDLE_CORES`, `IDLE_WAIT_MINUTES`,
 `REQUIRE_IDLE`, `BUILD` and `LEAN_NUM_THREADS`. It builds the Go programs into `.build/` and
 the Lean ones with Lake. `bench/` is a Lake package of its own that requires Lanes at `..` and
