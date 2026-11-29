@@ -8,8 +8,6 @@ name: Large
 on:
   schedule:
     - cron: "7 6 * * *"
-  push:
-    branches: [claude/scheduled-bounds]
   workflow_dispatch:
     inputs:
       hosted:
