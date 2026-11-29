@@ -45,13 +45,18 @@ def user (requests : List (Nat × Request)) : Outside sig User where
 
 abbrev D := User × Db.State Request Answer
 
+/-- The contexts the store's model runs a call at: one of two ids, so that two adds may be
+given two ids, or the same one. -/
+def ctxs (_ : Db.Call Request) : List (Db.Handler.Ctx 1) := [{ block := #v[0] }, { block := #v[1] }]
+
 def world (cfg : TodoDb.Config) (requests : List (Nat × Request)) :=
-  (user requests).both (Db.outside {} (handler cfg.checked) (Db.Db.empty schema) port) fun x => x matches .request ..
+  (user requests).both (Db.outside {} (handler cfg.checked) (Db.Db.empty schema) port ctxs)
+    fun x => x matches .request ..
 
 abbrev W (cfg : TodoDb.Config) := World (system cfg) D
 
 def samples (cfg : TodoDb.Config) (failures : Bool) (d : D) : List In :=
-  d.1.toSend.map (fun (n, r) => .request n r) ++ Db.samples (handler cfg.checked) port failures true d.2
+  d.1.toSend.map (fun (n, r) => .request n r) ++ Db.samples (handler cfg.checked) port failures true d.2 ctxs
 
 /-- No user has two to-dos with one title, in any database the store may be in. -/
 def unique (w : W cfg) : Bool :=

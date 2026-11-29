@@ -503,20 +503,24 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 249 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 301 lines
 
 - **Does:** It runs a call of the typed store in attempts on connections of the pool:
   `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`, and `ROLLBACK`
   on an attempt that ended otherwise. An attempt of a request the store's `queries` names
-  begins `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`. `migrateOnce` runs the pending migrations in one
-  transaction under an advisory lock. `prepare` runs them and compares the declared tables
-  with the catalog, so an application refuses to start on tables its transactions were not
-  written for. A store given `Counts` applies `Tally.called` when a call begins,
+  begins `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`. Before the first attempt it makes the
+  call's context: the wall clock, 8 random bytes, and the ids the supply gives, with one
+  `nextval` outside any transaction when a block is needed. `migrateOnce` runs the pending
+  migrations in one transaction under an advisory lock. `prepare` runs them and compares the
+  declared tables and sequences with the catalog, so an application refuses to start on tables
+  its transactions were not written for. A store given `Counts` applies `Tally.called` when a call begins,
   `Tally.attempted` after each attempt and `Tally.ended` with the call's result, to one
   reference, under the kind `Store.kind` gives the request.
 - **Trusted:**
   - It feeds each operation's answer to the transaction's next step, runs each attempt from
-    the start, and hands the result back as an input.
+    the start at the call's one context, and hands the result back as an input.
+  - It takes ids only as `Ids.Supply.take` and `Ids.Supply.refill` say, and a `nextval` on a
+    sequence of increment `block` answers a value no other caller is given within `block`.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
   - It asks `Sql.isolation` with whether `queries` names the request, and begins the attempt
@@ -526,7 +530,8 @@ so trusted code cannot grow without this file changing. The counts are written b
     once it has committed, so the driver sends its `COMMIT` and tries again on a serialization
     failure, as for any attempt.
 - **Decided elsewhere:** `Lanes/Services/Postgres/Sql.lean`, `Lanes/Db/Retry.lean`,
-  `Lanes/Db/Txn.lean`, `Lanes/Db/ReadOnly.lean`, `Lanes/Services/Postgres/Counts.lean`.
+  `Lanes/Db/Txn.lean`, `Lanes/Db/Ids.lean`, `Lanes/Db/ReadOnly.lean`,
+  `Lanes/Services/Postgres/Counts.lean`.
 - **Checked by:** `Tests/Oracle/Service/Db.lean`, against PostgreSQL 16 when `LANES_POSTGRES`
   names one (nightly in `.github/workflows/services.yml`), with runs recorded in
   `oracles/postgres/db.jsonl`. `examples/todo-db`'s `todoLive`, nightly. `Tests/Worker.lean`,
