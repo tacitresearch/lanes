@@ -78,9 +78,12 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   (`Shop.charged_at_most_once`). A webhook about the payment the shop made for a charge names
   that charge, another shop's says nothing, and a webhook changes only an order of its
   payment's amount (`Shop.hook?_create`, `Shop.hook?_other`, `Shop.hook?_named`,
-  `Shop.settle_amount`).
+  `Shop.settle_amount`). A charge is failed at once when Stripe rejected it with a status
+  other than `429`, and only then, and its job's note is the status and Stripe's error code
+  (`Shop.classify_rejected`, `Shop.classify_fatal`).
 - Checked (`Check.lean`): beside the store's model and the payment model, no order is charged
-  twice, an order paid has a payment that succeeded, and an order is paid.
+  twice, an order paid has a payment that succeeded, and an order is paid. A charge is failed
+  by a rejection, and one so failed has its order paid.
 - Tested over HTTP on a database in memory (`Http.Loopback`): an order placed twice under its
   key, refused under another; webhooks forged, late, repeated, of another amount, about no
   order, and about another shop's payment for an order of the same number.

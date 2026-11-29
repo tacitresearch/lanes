@@ -439,10 +439,9 @@ private def worker (rt : Runtime sys) (w : Nat) (onOutput : σ.Out → Async Uni
 private def boot (rt : Runtime sys) (onOutput : σ.Out → Async Unit) : BaseIO Unit := do
   for i in sys.boot do
     let b ← rt.box i
+    let now ← rt.clock
     let (c, after) ← b.modifyGet fun bx =>
-      let s := bx.slot
-      match ({ s with cell := { s.cell with up := true } } : Sched.Slot sys i).put 0
-          ((sys.actor i).recoverAt {} s.cell.state) with
+      match bx.slot.boot now with
       | (s, c) => ((c, s.pending), { bx with slot := s })
     rt.record (c.outputs.map .output)
     rt.ledgerDo fun l => ((), l.pushed c.sends.length)
@@ -503,7 +502,8 @@ Each output goes to `onOutput`, and the worker that put it out waits for it: a s
 holds that worker up, and a handler must not call `input`, `idle`, `state` or `stop`, which may
 wait for the workers. `tryInput` is safe.
 
-A timer counts from the clock reading at the start of the step that armed it. Nothing may
+A timer counts from the clock reading at the start of the step that armed it, or at the
+boot of an actor that armed it as it recovered. Nothing may
 depend on a timer not firing early: the semantics lets one fire at any moment.
 
 Every start is a boot, with every actor in its initial state. State that must outlive the

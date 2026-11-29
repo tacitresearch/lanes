@@ -309,22 +309,28 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   let aborted ← r.call (.abortUpload (k small) id3) (some (.abort (← r.upload id3)))
   let afterAbort ← r.part small id3 ⟨1, by decide⟩ "x".toUTF8
   let nothing ← r.get small []
+  let head ← r.call (.head (k "big/a.bin")) none
   let lines := (← r.lines.get).toList
   return ([
-    (s!"s3 multipart on moto: the server's upload of 5 MiB and 3 bytes completes in two parts: {repr phase}",
-      match phase with | .done (some e) => e.endsWith "-2\"" | _ => false),
+    (s!"s3 multipart on moto: the server's upload of 5 MiB and 3 bytes completes, with the ETag `etagOf` gives its parts: {repr phase}",
+      phase == .done ((manifest [(1, tag (digest (filled (5 * mib) 97))), (2, tag (digest "end".toUTF8))]).bind
+        S3.Multipart.etagOf)),
     ("s3 multipart on moto: its object is the body, whole and in order", body read == whole),
     ("s3 multipart on moto: ListParts gives parts 1 and 2, with the last ETags",
       listed.map (·.number) == [1, 2] && listed.map (·.etag) == [etagOf p1, etagOf p2]),
     (s!"s3 multipart on moto: a Complete with the first part 1's ETag, and one with an ETag no part has, refused: {said stale}, {said bogus}",
       stale == some (.refused 400 "InvalidPart") && bogus == some (.refused 400 "InvalidPart")),
     (s!"s3 multipart on moto: the Complete with the parts listed completes: {said done}; made again: {said again}",
-      done matches some (.completed _)),
+      done == some (.completed ((manifest listing).bind S3.Multipart.etagOf))),
     ("s3 multipart on moto: its object is the second part 1, then part 2", body object == first ++ tail),
     (s!"s3 multipart on moto: parts under 5 MiB refused at Complete: {said tooSmall}; then aborted: {said aborted}; a part after: {said afterAbort}",
       tooSmall == some (.refused 400 "EntityTooSmall") && aborted == some .deleted
         && goneOrKnown afterAbort),
-    ("s3 multipart on moto: the aborted upload's key holds nothing", nothing == some .missing) ]
+    ("s3 multipart on moto: the aborted upload's key holds nothing", nothing == some .missing),
+    ("s3 multipart on moto: a `HEAD` of the completed object answers the ETag the Complete did",
+      match head, phase with
+      | some (.found info), .done (some e) => info.etag == some e
+      | _, _ => false) ]
       ++ checks lines,
     lines)
 

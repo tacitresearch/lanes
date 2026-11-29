@@ -23,7 +23,9 @@ database at any moment:
 - **Each effect takes effect at most once, with a receiver that honours idempotency keys**
   (`Worker.once_each`). Every attempt is under its job's id (`Worker.runPort`), however often
   it is made: after a lost answer, a lease that ran out, a restart. Behind
-  `Idempotent.server`, no two effects the service may have had are under one job.
+  `Idempotent.server`, no two effects the service may have had are under one job. An adapter's
+  answers may say more than the model's: `read` says what the model makes of each
+  (`Rpc.Server.read`), and is `.answer` for an adapter that answers as the model does.
 
 What the store must be given: an application whose transactions keep the table
 (`Jobs.Queue.Keeps`: they may add jobs, and leave those there alone), as `enqueue` does
@@ -85,15 +87,16 @@ theorem filter_key_le {S' : Type} {f : S' → Option Int64} :
 whatever the inner service does, at most one effect the service may have had is under the key
 of each job, in every run the model allows: an attempt made again, after an answer lost, a lease
 run out or a restart, has no second effect. -/
-theorem once_each {D S E : Type} (clients : Outside (sig Q A W R) D) (dbcfg : Db.Config)
-    (h : Handler (Q ⊕ Req) (A ⊕ Ans W)) (start : Db) (inner : Rpc.Server S W R E)
-    (refusal : R → Bool) {event : Q → Option E} {ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx h.ids)}
-    {events : List (Event (sig Q A W R))}
-    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Int64 W R S)}
-    (hd : (world clients dbcfg h start (Idempotent.server inner refusal) event ctxs).after events = some d)
+theorem once_each {D S E M : Type} [DecidableEq M] (clients : Outside (sig Q A W R) D) (dbcfg : Db.Config)
+    (h : Handler (Q ⊕ Req) (A ⊕ Ans W)) (start : Db) (inner : Rpc.Server S W M E)
+    (refusal : M → Bool) (read : R → Rpc.Reply M) {event : Q → Option E}
+    {ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx h.ids)} {events : List (Event (sig Q A W R))}
+    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Int64 W M S)}
+    (hd : (world clients dbcfg h start ((Idempotent.server inner refusal).read read) event ctxs).after
+      events = some d)
     (id : Int64) : (d.2.server.slots.filter fun slot => slot.key == some id).length ≤ 1 :=
-  filter_key_le _ (Idempotent.keys_nodup (runPort event) inner refusal
-    (Outside.after_both _ _ _ hd).2) id
+  filter_key_le _ (Idempotent.keys_nodup ((runPort event).read read) inner refusal
+    (Rpc.outside_read .. ▸ (Outside.after_both _ _ _ hd).2)) id
 
 /-! ## Only what committed -/
 
@@ -627,27 +630,28 @@ theorem committed_only (happ : ∀ c x, q.Keeps (app.txnAt c x)) (hstart : q.Fun
 /-- **What the service may have had, committed.** Behind a service that honours keys, every
 effect the service may have had is under the key of a job, and of that job's work, in every
 database the store may hold. -/
-theorem slots_held {S' : Type} (happ : ∀ c x, q.Keeps (app.txnAt c x)) (hstart : q.Functional start)
-    (env : EnvModel (sig Q A W R)) {inner : Rpc.Server S' W R E} {refusal : R → Bool}
+theorem slots_held {S' M : Type} [DecidableEq M] (happ : ∀ c x, q.Keeps (app.txnAt c x))
+    (hstart : q.Functional start) (env : EnvModel (sig Q A W R)) {inner : Rpc.Server S' W M E}
+    {refusal : M → Bool} {read : R → Rpc.Reply M}
     {events : List (Event (sig Q A W R))} {c : SysState (system (Q := Q) (A := A) (W := W) cfg)}
     (hrun : (SysState.init (system cfg) env).run env events = some c)
-    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Int64 W R S')}
-    (hd : (world clients dbcfg (handler cfg q app) start (Idempotent.server inner refusal) event ctxs).after
-      events = some d) :
+    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Int64 W M S')}
+    (hd : (world clients dbcfg (handler cfg q app) start ((Idempotent.server inner refusal).read read) event
+      ctxs).after events = some d) :
     ∀ slot ∈ d.2.server.slots, ∃ id, slot.key = some id ∧
       Db.Holds (handler cfg q app) ctxs (Holding q id slot.request) d.1.2 := by
   have hc := committed_only (cfg := cfg) happ hstart env hrun hd
-  have hh := Idempotent.holds (runPort event) inner refusal
+  have hh := Idempotent.holds ((runPort event).read read) inner refusal
     (fun r => ∃ id, r.1 = some id ∧ Db.Holds (handler cfg q app) ctxs (Holding q id r.2) d.1.2)
     (fun out hout call hcall => by
       have hout := (List.mem_filter.mp hout).1
       cases out with
       | run id lease dl w =>
-        simp only [runPort, Option.some.injEq] at hcall
+        simp only [Rpc.Port.read, runPort, Option.some.injEq] at hcall
         subst hcall
         exact ⟨id, rfl, hc id lease dl w hout⟩
-      | store _ => simp [runPort] at hcall)
-    (Outside.after_both _ _ _ hd).2
+      | store _ => simp [Rpc.Port.read, runPort] at hcall)
+    (Rpc.outside_read .. ▸ (Outside.after_both _ _ _ hd).2)
   intro slot hslot
   exact hh.2 (slot.key, slot.request) (List.mem_map.mpr ⟨slot, hslot, rfl⟩)
 

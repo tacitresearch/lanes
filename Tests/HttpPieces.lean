@@ -5,10 +5,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 
 /-!
-What a request costs a connection of the HTTP server when its bytes come in many pieces. A client
-chooses the pieces, so a request must cost time linear in its bytes however it is cut: a
-connection that read the request again from its start at each piece would take time quadratic in
-them. No functional test notices: it only shows as time. So these measure time, with a wide margin.
+What a request costs a connection of the HTTP server, and a response the HTTP client, when its
+bytes come in many pieces. The other side chooses the pieces, so a message must cost time linear
+in its bytes however it is cut: a reader that read it again from its start at each piece would
+take time quadratic in them. No functional test notices: it only shows as time. So these measure
+time, with a wide margin.
 -/
 
 namespace Tests.HttpPieces
@@ -43,17 +44,21 @@ def chunked (size count each : Nat) : ByteArray :=
     i := i + piece
   return count
 
-/-- Nanoseconds to receive `bytes` in pieces of `piece` bytes, the fastest of three runs; `none`
-if a run did not hand on one request. -/
-def cost (bytes : ByteArray) (piece : Nat) : IO (Option Nat) := do
+/-- Nanoseconds `run` takes, the fastest of three runs; `none` if a run did not hold. -/
+def fastest (run : Unit → Bool) : IO (Option Nat) := do
   let mut best := none
   for _ in [0:3] do
     let t0 ← IO.monoNanosNow
-    let n := submits bytes piece
+    let held := run ()
     let elapsed := (← IO.monoNanosNow) - t0
-    if n != 1 then return none
+    if !held then return none
     best := some (min (best.getD elapsed) elapsed)
   return best
+
+/-- Nanoseconds to receive `bytes` in pieces of `piece` bytes; `none` if a run did not hand on
+one request. -/
+def cost (bytes : ByteArray) (piece : Nat) : IO (Option Nat) :=
+  fastest fun _ => submits bytes piece == 1
 
 def ms : Option Nat → String
   | some ns => s!"{ns / 1000000}.{ns / 100000 % 10}{ns / 10000 % 10} ms"
@@ -66,6 +71,55 @@ def atMost (cost bound : Option Nat) : Bool :=
   | _, _ => false
 
 def margin_ns : Nat := 50000000
+
+/-- A response with a field of `pad` bytes after `fields` in its head. -/
+def response (pad : Nat) (fields : String) (body : ByteArray) : ByteArray :=
+  ("HTTP/1.1 200 OK\r\n" ++ fields ++ "X: ").toUTF8 ++ filler pad 98 ++ "\r\n\r\n".toUTF8 ++ body
+
+def chunks (count each : Nat) : ByteArray :=
+  let chunk := (String.ofList (Nat.toDigits 16 each) ++ "\r\n").toUTF8 ++ filler each 99 ++ "\r\n".toUTF8
+  (List.range count).foldl (fun acc _ => acc ++ chunk) .empty
+
+/-- Whether a client that keeps what it has seen reads a response of `bytes`, received a byte at
+a time. -/
+@[noinline] def answered (body : Bool) (bytes : ByteArray) : Bool := Id.run do
+  let mut received := ByteArray.empty
+  let mut seen := Response.Seen.start
+  let mut reading : Reading Response := .more
+  for i in [0:bytes.size] do
+    received := received.push bytes[i]!
+    (reading, seen) := Response.resume body bytes.size received false seen
+  return reading matches .done (some _)
+
+def clientCost (bytes : ByteArray) (body := true) : IO (Option Nat) := fastest fun _ => answered body bytes
+
+def clientTests : IO (List (String × Bool)) := do
+  let empty := "Content-Length: 0\r\n"
+  let coded := "Transfer-Encoding: chunked\r\n"
+  let smallHead ← clientCost (response 16384 empty .empty)
+  let largeHead ← clientCost (response 65536 empty .empty)
+  let smallOnly ← clientCost (response 16384 empty .empty) (body := false)
+  let largeOnly ← clientCost (response 65536 empty .empty) (body := false)
+  IO.eprintln s!"pieces: a response's head of 65536 bytes takes a client {ms largeHead} a byte at a time, and {ms largeOnly} after HEAD; one of 16384 bytes takes {ms smallHead}, and {ms smallOnly}"
+  let length := "Content-Length: 65536\r\n"
+  let short ← clientCost (response 64 length (filler 65536 99))
+  let long ← clientCost (response 16384 length (filler 65536 99))
+  IO.eprintln s!"pieces: a response's body of 65536 bytes takes a client {ms short} a byte at a time after a head of 64 bytes and {ms long} after one of 16384"
+  let few ← clientCost (response 64 coded (chunks 1024 1 ++ "0\r\n\r\n".toUTF8))
+  let many ← clientCost (response 64 coded (chunks 4096 1 ++ "0\r\n\r\n".toUTF8))
+  IO.eprintln s!"pieces: a response's body of 4096 chunks of a byte takes a client {ms many} a byte at a time; one of 1024 chunks takes {ms few}"
+  let smallTrailer ← clientCost (response 64 coded ("0\r\nX: ".toUTF8 ++ filler 16384 98 ++ "\r\n\r\n".toUTF8))
+  let largeTrailer ← clientCost (response 64 coded ("0\r\nX: ".toUTF8 ++ filler 65536 98 ++ "\r\n\r\n".toUTF8))
+  IO.eprintln s!"pieces: a response's trailer of 65536 bytes takes a client {ms largeTrailer} a byte at a time; one of 16384 bytes takes {ms smallTrailer}"
+  return [("pieces: a response's head received a byte at a time costs a client time linear in its bytes, after HEAD too",
+      atMost largeHead ((8 * · + margin_ns) <$> smallHead)
+        && atMost largeOnly ((8 * · + margin_ns) <$> smallOnly)),
+    ("pieces: a byte of a response's body costs a client the same after a long head as after a short one",
+      atMost long (do pure ((← smallHead) + 8 * (← short) + margin_ns))),
+    ("pieces: a response's chunked body received a byte at a time costs a client time linear in its bytes",
+      atMost many ((8 * · + margin_ns) <$> few)),
+    ("pieces: a response's trailer received a byte at a time costs a client time linear in its bytes",
+      atMost largeTrailer ((8 * · + margin_ns) <$> smallTrailer))]
 
 def tests : IO (List (String × Bool)) := do
   let small := head 4096
@@ -84,7 +138,7 @@ def tests : IO (List (String × Bool)) := do
   let longBytes ← cost long 1
   IO.eprintln s!"pieces: the body of 256 chunks after a head of 16384 bytes, {long.size} bytes in all, takes {ms longBytes} a byte at a time"
   -- Four times the bytes: linear is four times the time, quadratic sixteen.
-  return [("pieces: a head received a byte at a time costs time linear in its bytes",
+  return (← clientTests) ++ [("pieces: a head received a byte at a time costs time linear in its bytes",
       atMost largeBytes ((8 * · + margin_ns) <$> smallBytes)),
     ("pieces: a chunked body received a byte at a time costs time linear in its bytes",
       atMost manyBytes ((8 * · + margin_ns) <$> fewBytes)),
