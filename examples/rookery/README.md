@@ -173,10 +173,10 @@ written only when it changes. Bots use `/api/post`, `/api/delete`, `/api/follow`
 
 ## Limits
 
-- Ids are not in the order of time across instances, and are not dense: each instance holds a
-  block of the sequence, and a request that makes no post and no session leaves a gap. So a
-  profile and a timeline are ordered by `posted_s` and then id, and the oldest session is the
-  one that began first.
+- Ids are not in the order of time, and are not dense: each instance holds several blocks of
+  the sequence and takes from them in turn, and a request that makes no post and no session
+  leaves a gap. So a profile and a timeline are ordered by `posted_s` and then id, and the
+  oldest session is the one that began first.
 - The member count is one row of `counters`, which every sign-up reads and writes: two sign-ups
   at once conflict at `SERIALIZABLE`, and one is tried again.
 - A timeline is a scan per account followed, merged in Lean: at most `maxFollows + 1` scans.

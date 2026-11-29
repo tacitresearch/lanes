@@ -12,9 +12,9 @@ load balancer serve one site.
 
 A post's id and a session's are the call's fresh id (`Handler.Ctx.id`), which the store draws
 from a sequence a block at a time. So two members who post at once read and write no row in
-common. An instance's ids grow, and two instances' interleave, so what is newest is said by time
-first: a profile and a timeline are ordered by `posted_s` and then id, and the oldest session is
-the one that began first.
+common. An instance takes ids from several blocks in turn, and two instances' interleave, so
+what is newest is said by time first: a profile and a timeline are ordered by `posted_s` and
+then id, and the oldest session is the one that began first.
 
 Every bound is in `Config` (rule 2.6), and the transactions say what happens at it: a sign-up
 past `maxAccounts` is `full`, a post past `maxPosts` kept is `tooManyPosts`, past
