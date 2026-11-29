@@ -11,7 +11,7 @@ each bound, one past it, and the time at the bound against the time at a quarter
 namespace Tests.Bounds
 
 open Lanes Lanes.Http Lanes.Postgres
-open Tests.HttpPieces (filler chunks fastest ms atMost margin_ns)
+open Tests.HttpPieces (filler chunks fastest ms atMost)
 
 structure Case where
   name : String
@@ -21,14 +21,38 @@ structure Case where
   /-- Whether a message of this size is refused as the bound says. -/
   refuses : Nat → Bool
 
+/-- Nanoseconds for `count` messages of size `n`, the fastest of three runs; `none` if one was
+not taken. -/
+def Case.cost (c : Case) (count n : Nat) : IO (Option Nat) :=
+  fastest fun _ => Nat.all count fun _ _ => c.takes n
+
+def quarter_ns : Nat := 20000000
+
+def Case.linear (c : Case) : IO Bool := do
+  let once ← c.cost 1 (c.bound / 4)
+  let count := quarter_ns / max 1 (once.getD quarter_ns) + 1
+  let quarter ← c.cost count (c.bound / 4)
+  let full ← c.cost count c.bound
+  IO.eprintln s!"bounds: {c.name}: {count} of {c.bound}: {ms full}; of a quarter: {ms quarter}"
+  -- Four times the size: linear is four times the time, quadratic sixteen.
+  return atMost full ((8 * ·) <$> quarter)
+
 def Case.run (c : Case) : IO (List (String × Bool)) := do
-  let quarter ← fastest fun _ => c.takes (c.bound / 4)
-  let full ← fastest fun _ => c.takes c.bound
-  IO.eprintln s!"bounds: {c.name} of {c.bound}: {ms full}; of a quarter: {ms quarter}"
-  return [(s!"bounds: {c.name} of {c.bound} is taken", full.isSome),
+  return [(s!"bounds: {c.name} of {c.bound} is taken", c.takes c.bound),
     (s!"bounds: {c.name} of {c.bound + 1} is refused", c.refuses (c.bound + 1)),
-    (s!"bounds: {c.name} costs time linear in its size, up to {c.bound}",
-      atMost full ((8 * · + margin_ns) <$> quarter))]
+    (s!"bounds: {c.name} costs time linear in its size, up to {c.bound}", ← c.linear)]
+
+@[noinline] def squared (n : Nat) : Bool := Id.run do
+  let mut sum := 0
+  for i in [0:n] do
+    for j in [0:n] do sum := sum ^^^ (i + j)
+  return sum < 2 ^ 64
+
+def quadratic : Case where
+  name := "a reader that takes time quadratic in its message"
+  bound := 2000
+  takes n := squared n
+  refuses _ := true
 
 /-- The requests a connection hands on of `bytes`, received `piece` at a time, and the status it
 refused them with. -/
@@ -70,13 +94,37 @@ def requests : List Case :=
 
 def config : Postgres.Conn.Config := { user := "u", database := "d" }
 
+/-- `Tests.Postgres.replyTo`, the reply's bytes received as the driver's IO
+reads them: never more than the connection has room for. -/
+@[noinline] def replyTo (rows : List String) : List Postgres.Conn.Action × Bool := Id.run do
+  let (c, _) := Postgres.Conn.submit config 1 (.statement { sql := "SELECT v FROM t" }) { phase := .ready }
+  let reply := rows.map (fun v => Backend.dataRow [some v.toUTF8])
+    ++ [.commandComplete s!"SELECT {rows.length}", .readyForQuery .idle]
+  let bytes := reply.foldl (fun acc m => acc ++ m.encode) ByteArray.empty
+  let mut c := c
+  let mut actions := #[]
+  let mut i := 0
+  while i < bytes.size do
+    let piece := min (c.room config) 65536
+    if piece == 0 then break
+    let (c', now) := Postgres.Conn.step config c (.received (bytes.extract i (i + piece)))
+    c := c'
+    actions := actions ++ now.toArray
+    i := i + piece
+  return (actions.toList, c.reusable)
+
 def rowsTaken (values : List String) : Bool :=
-  match Tests.Postgres.replyTo config values with
+  match replyTo values with
   | ([.reply 1 (.rows r)], true) => r.rows.length == values.length
   | _ => false
 
 def rowsRefused (values : List String) : Bool :=
-  Tests.Postgres.replyTo config values == ([.reply 1 .tooLarge], true)
+  replyTo values == ([.reply 1 .tooLarge], true)
+
+/-- A reply no connection answers: it is closed, and its request's outcome is unknown. -/
+def closes (values : List String) : Bool :=
+  let (actions, reusable) := replyTo values
+  !reusable && actions.all (!· matches .reply _ (.rows _))
 
 def value (n : Nat) : String := String.ofList (List.replicate n 'a')
 
@@ -93,9 +141,10 @@ def replies : List Case :=
       takes n := (rowsOf n |>.map (·.utf8ByteSize + 4)).sum == n && rowsTaken (rowsOf n)
       refuses n := rowsRefused (rowsOf n) },
     { name := "postgres: a message", bound := config.message_max
-      takes n := rowsTaken [value (n - 10)], refuses n := !rowsTaken [value (n - 10)] } ]
+      takes n := rowsTaken [value (n - 10)], refuses n := closes [value (n - 10)] } ]
 
 def tests : IO (List (String × Bool)) := do
   return (← (requests ++ replies).mapM (·.run)).flatten
+    ++ [("bounds: a reader that takes quadratic time is found", !(← quadratic.linear))]
 
 end Tests.Bounds

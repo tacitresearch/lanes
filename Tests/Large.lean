@@ -11,9 +11,9 @@ import Tests.Election
 
 namespace Tests.Large
 
-def timed (name : String) (run : IO α) : IO α := do
+def timed {α : Type} (name : String) (run : Unit → α) : IO α := do
   let t0 ← IO.monoMsNow
-  let result ← run
+  let result ← IO.lazyPure run
   IO.eprintln s!"large: {name}: {(← IO.monoMsNow) - t0} ms"
   return result
 
@@ -30,17 +30,17 @@ def tests : IO (List (String × Bool)) := do
   let crashes ← (← IO.mkRef 2).get
   let inputs ← (← IO.mkRef 4).get
   let runs ← (← IO.mkRef 3000).get
-  let bounds ← timed "bounds" Tests.Bounds.tests
-  let fuzz ← timed "election, random runs" do
+  let bounds ← Tests.Bounds.tests
+  let fuzz ← timed "election, random runs" fun _ =>
     let r := Tests.Election.fuzz5 {} runs seed
-    return [(s!"election: {r.runs} random runs from seed {seed} on five nodes keep one leader",
+    [(s!"election: {r.runs} random runs from seed {seed} on five nodes keep one leader",
       r.ok && r.runs == runs)]
-  let cores ← timed "cores" do
+  let cores ← timed "cores" fun _ =>
     let (ok, states) := Tests.Cores.check inputs
-    return [(s!"cores: every run of {inputs} inputs and a restart on 2 cores is a run of the semantics ({states} states)", ok)]
-  let election ← timed "election" do
+    [(s!"cores: every run of {inputs} inputs and a restart on 2 cores is a run of the semantics ({states} states)", ok)]
+  let election ← timed "election" fun _ =>
     let r := Tests.Election.check {} crashes
-    return [(s!"election: at most one leader per term with {crashes} crashes, exact ({r.states} states)",
+    [(s!"election: at most one leader per term with {crashes} crashes, exact ({r.states} states)",
       r.ok && r.witnesses.length == 2)]
   return bounds ++ fuzz ++ cores ++ election
 
