@@ -106,6 +106,7 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 - A request a connection refuses itself (`400`, `408`, `413`, `414`, `431`, `501`, `505`) never reaches the gate, and its status is noted at most once. proved: `Http.Conn.step_refused`
 - The log line of a refused request is the JSON text of its record, with its status alone. proved: `Http.Ops.Refused.parse_line`
 - The server counts a connection's own refusals by status. trusted: `TRUSTED.md`, "What the server tells its operators". tested: `Tests/Ops.lean`
+- The metrics page holds, after the server's own counts, the metrics `OpsConfig.metrics` reads, such as the typed store's counts. trusted: `TRUSTED.md`, "What the server tells its operators". tested: `Tests/Ops.lean`
 - limit: `Http.Front.World` does not model reads from actors' states: that the server does what the gate of reads decides is trusted.
 - limit: The server answers `501` for a method it does not know (#314).
 - limit: Lean has one libuv loop a process, which every read and write of every connection goes through.
@@ -303,6 +304,9 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 - A call that committed after retries answers what one run of its transaction answers on the state it committed against, and leaves that run's state. proved: `Retry.loop_committed`. trusts: "The typed store's driver"
 - Before each new attempt the driver waits at least half of `backoff_ms` doubled once for each attempt before, and at most `backoffMax_ms`. proved: `Retry.half_le_backoff`, `Retry.backoff_le`. trusts: "The typed store's driver"
 - A call that conflicts with a transaction that is committing commits after it. tested: `Tests/PostgresStore.lean`
+- A store given counts counts, under the kind its `kind` gives each request, the calls begun, their attempts, the attempts a conflict rolled back, and the calls ended by outcome: committed, failed at `attempts_max` by a conflict or without a connection, aborted, refused with an error, or unknown. trusted: `TRUSTED.md`, "The typed store's driver". tested: `Tests/Db.lean`, `Tests/PostgresStore.lean`
+- What is counted of a call changes the counts of its kind, or of `other` once `kinds_max` kinds are counted, and of no other kind. proved: `Postgres.Typed.Tallies.get_count`. trusts: "The typed store's driver"
+- A store's counts hold at most `kinds_max` kinds, by their type, and one tally more, `other`, for the calls of every kind past them. proved: `Postgres.Typed.Tallies.bounded`
 - A transaction answered operation by operation with their meanings is its meaning. proved: `Txn.interp_apply`. trusts: "The typed store's driver"
 - A derived table reads a value back from its row, and a row that reads back is the row of what it read. proved: `Columns.table`, `Columns.toRow_of_ofRow`
 - A value of its column's type reads back from the text the driver sends it as. proved: `Postgres.Sql.decode_param`, `Postgres.Sql.decodeRow_param`
