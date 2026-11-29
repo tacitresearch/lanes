@@ -6,14 +6,14 @@
 #
 # It builds stripe-mock at the version below (in LANES_ORACLE_CACHE, or .lake/oracles) with the Go
 # toolchain oracles/go/go.mod names, starts it on a free local port, runs `lake exe
-# lanesServiceOracle stripe-mock`, then stops it by its process id. Without go it says it is
-# skipped.
+# lanesServiceOracle stripe-mock`, then stops it by its process id. Without go it
+# fails.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 version=0.206.0
 if ! command -v go >/dev/null; then
-  echo "stripe-mock: skipped, no go to build stripe-mock"
-  exit 0
+  echo "stripe-mock: not run, no go to build stripe-mock" >&2
+  exit 1
 fi
 cache=${LANES_ORACLE_CACHE:-$root/.lake/oracles}
 bin=$cache/stripe-mock/$version

@@ -168,15 +168,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 264 lines
+`Lanes/Web/IO/Client.lean`, 263 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
     the connection, which an attacker can cause.
   - A call given up on leaves no socket and no task behind. This rests on `close` failing the
     read still pending, which is `Std`'s.
-  - Each read of a response is given all its bytes so far and what the read before it
-    remembered of them (`Response.resume`).
 - **Not tested:** A connection that never opens.
 
 ### A deadline on network work
@@ -374,7 +372,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Ed25519, X25519 and P-256
 
-`native/curve.c`, 179 lines\
+`native/curve.c`, 180 lines\
 `Lanes/Lib/Crypto/Ed25519.lean`, 51 lines\
 `Lanes/Lib/Crypto/X25519.lean`, 47 lines\
 `Lanes/Lib/Crypto/P256.lean`, 70 lines
@@ -401,11 +399,14 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - OpenSSL takes every secret key and every point that `P256.isScalar` and `P256.isPoint`
     take, and the shared secret is the 32 bytes of the product's `x`. The process ends when
     OpenSSL refuses one.
+  - OpenSSL's decoder copies the DER of a P-256 secret key and frees its copy without
+    clearing it (`OPENSSL_free(der)` in `decode_der2key.c`, read at OpenSSL 4.0.0). The key
+    OpenSSL builds from it is cleared when freed.
   - It does no IO and chooses nothing. The process ends when OpenSSL cannot sign or compute
     a public key.
-- **Not tested:** That X25519's refused secret and the DER of a P-256 secret key are cleared
-  before their memory is given back. No test reads memory that was freed.
 - **Not tested:**
+  - That X25519's refused secret and the C's own copy of a P-256 secret key's DER are cleared
+    before their memory is given back. No test reads memory that was freed.
   - The time taken.
   - RFC 8032's vector of 1023 bytes and RFC 7748's million chained multiplications.
 
@@ -553,7 +554,7 @@ an attempt as `Stage.begin` and `Stage.next` say.
 
 ### The HTTP wire format
 
-`Lanes/Web/Http/Wire.lean`, 526 lines\
+`Lanes/Web/Http/Wire.lean`, 537 lines\
 `Lanes/Web/Http/Grammar.lean`, 72 lines
 
 - **Trusted:** This is pure code. These parts of it are tested, not proved, and the rest is

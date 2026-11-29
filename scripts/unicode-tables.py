@@ -8,6 +8,9 @@ the version pinned below:
   (field 3) as runs, the canonical decomposition mappings (field 5, those with no `<tag>`), and
   the code points with two-code-point mappings that `DerivedNormalizationProps.txt` excludes
   from composition (Full_Composition_Exclusion).
+- `Lanes/Lib/Mail/SeparatorForms.lean`: the code points past ASCII whose compatibility
+  decomposition (field 5, with and without a `<tag>`, to the end) holds a separator of a mail
+  address.
 - `oracles/unicode/NormalizationTest.txt`: Unicode's conformance test for normalization, all of
   its lines, without their comments.
 - `oracles/unicode/SHA256SUMS`: the SHA-256 of each file above, which `lake test` checks
@@ -135,7 +138,8 @@ def property_lines(text, name):
     return out
 
 
-# What `Lanes/Lib/Unicode/Normalize.lean` answers without reading a table.
+# What `Lanes/Lib/Unicode/Normalize.lean` answers without reading a table. With the checks below,
+# these make every line one that `Normalization.read` keeps.
 FIRST_DECOMPOSITION = 0xC0
 FIRST_MARK = 0x300
 DECOMPOSITION_DEPTH = 4
@@ -159,6 +163,9 @@ def normalization(data, derived):
         sys.exit(f"a decomposition is {DECOMPOSITION_DEPTH} mappings deep or more")
     if any(len(to) > 2 for to in mappings.values()):
         sys.exit("a canonical mapping has more than two code points")
+    hangul = lambda c: 0x1100 <= c < 0x11C3 or 0xAC00 <= c < 0xD7A4
+    if any(hangul(x) for c, to in mappings.items() for x in [c] + to):
+        sys.exit("a canonical mapping is of or to a Hangul lead, vowel, trail or syllable")
 
     hexes = lambda codes: " ".join(f"{c:04X}" for c in codes)
     class_lines = runs(classes)
@@ -196,6 +203,53 @@ end Lanes.Unicode
       f"mappings and {len(excluded_lines)} composition exclusions")
 
 
+# What `Mail.wordChar` refuses of ASCII, and the dot; U+3002 is a dot to UTS 46.
+SEPARATORS = {chr(c) for c in range(128) if not 0x21 <= c <= 0x7E} | set('()<>[]:;@\\,".\u3002')
+
+
+def separator_forms(data):
+    def decomposed(c):
+        mapping = [x for x in data[c][5].split() if not x.startswith("<")] if c in data else []
+        return [y for x in mapping for y in decomposed(int(x, 16))] if mapping else [c]
+
+    forms = [c for c in range(128, CODE_POINTS)
+             if c == 0x3002 or any(chr(x) in SEPARATORS for x in decomposed(c))]
+    ranges = []
+    for c in forms:
+        if ranges and ranges[-1][1] == c - 1:
+            ranges[-1][1] = c
+        else:
+            ranges.append([c, c])
+    lines, line = [], " "
+    for first, last in ranges:
+        pair = f" (0x{first:04X}, 0x{last:04X}),"
+        if len(line + pair) > 100:
+            lines.append(line)
+            line = " "
+        line += pair
+    lines.append(line.rstrip(","))
+    body = "\n".join(lines)
+    return f"""{NOTICE.format(source="UnicodeData.txt")}
+module
+
+/-!
+Unicode {VERSION}'s code points past ASCII whose compatibility decomposition (NFKD) holds a
+separator of a mail address: a character of ASCII that no atom holds, a dot, or U+3002, which
+UTS 46 makes a dot. Written by `scripts/unicode-tables.py`: do not edit.
+-/
+
+@[expose] public section
+
+namespace Lanes.Mail
+
+/-- Each pair is the first and the last code point of a run. -/
+def separatorFormRanges : List (Nat × Nat) :=
+  [{body.strip()}]
+
+end Lanes.Mail
+""", f"{len(forms)} forms of a separator of a mail address in {len(ranges)} runs"
+
+
 def normalization_test(text):
     lines = [line.split("#")[0].strip() for line in text.splitlines()]
     lines = [line for line in lines if line]
@@ -209,6 +263,7 @@ def main():
         ("Lanes/Lib/Unicode/GeneralCategoryRuns.lean", general_category(data)),
         ("Lanes/Lib/Unicode/NormalizationData.lean",
             normalization(data, fetch("DerivedNormalizationProps.txt"))),
+        ("Lanes/Lib/Mail/SeparatorForms.lean", separator_forms(data)),
         ("oracles/unicode/NormalizationTest.txt", normalization_test(fetch("NormalizationTest.txt"))),
     ]
     sums = "".join(f"{hashlib.sha256(text.encode('utf-8')).hexdigest()}  {path}\n"

@@ -89,10 +89,10 @@ def sessionOf (name : Name) (session : Int64) : String := s!"{session.toInt}.{na
 
 /-- The token of a session's cookie, signed at `at_s`. -/
 def sessionToken (s : Settings) (name : Name) (session : Int64) (at_s : Nat) : String :=
-  Auth.sign s.keys "session" (at_s + s.session_s) (sessionOf name session)
+  Auth.sign s.keys { name := "session" } (at_s + s.session_s) (sessionOf name session)
 
 def apiToken (s : Settings) (name : Name) (generation : Int64) (at_s : Nat) : String :=
-  Auth.sign s.keys "api" (at_s + s.apiToken_s) s!"{generation.toInt}.{name.val}"
+  Auth.sign s.keys { name := "api" } (at_s + s.apiToken_s) s!"{generation.toInt}.{name.val}"
 
 /-- The headers `arrive` writes: when the request arrived, a sign-up's hash, and what a
 log-in's password checked against the stored hash gave. One a client sends is dropped. -/
@@ -130,9 +130,9 @@ and generation it verifies. -/
 def prepare (s : Settings) (r : Http.Request) : Http.Request :=
   let kept := r.headers.filter fun (name, _) =>
     name != "cookie" && name != "authorization" && name != verifiedSession && name != verifiedToken
-  let session := (r.cookie? sessionCookie >>= Auth.verify s.keys "session" (arrived r)).map
+  let session := (r.cookie? sessionCookie >>= Auth.verify s.keys { name := "session" } (arrived r)).map
     (verifiedSession, ·)
-  let token := (bearer? r >>= Auth.verify s.keys "api" (arrived r)).map (verifiedToken, ·)
+  let token := (bearer? r >>= Auth.verify s.keys { name := "api" } (arrived r)).map (verifiedToken, ·)
   { r with headers := kept ++ session.toList ++ token.toList }
 
 /-- The session `prepare` verified, as its form tokens are bound to, its name and its id. -/

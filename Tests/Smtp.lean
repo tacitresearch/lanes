@@ -403,8 +403,8 @@ def session (exe : System.FilePath) (dir : System.FilePath) (mode : String) (sec
     && j.getObjValD "content" == .str wantContent
 
 def live : IO (List (String × Bool)) := do
-  let some exe ← python | return []
-  unless ← Tests.Tls.hasOpenssl do return []
+  let some exe ← python | return ← Lanes.Testing.skip "smtp: against aiosmtpd" .python
+  unless ← Tests.Tls.hasOpenssl do return ← Lanes.Testing.skip "smtp: against aiosmtpd" .openssl
   let dir ← Tests.Live.scratch "smtp"
   IO.FS.createDirAll dir
   IO.FS.writeFile (dir / "ca.cnf") Tests.Tls.config

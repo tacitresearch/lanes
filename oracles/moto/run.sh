@@ -6,13 +6,13 @@
 #
 # It makes a virtual environment from oracles/moto/requirements.txt (in LANES_ORACLE_CACHE, or
 # .lake/oracles), starts moto_server on a free port, runs `lake exe lanesServiceOracle s3 s3-post
-# s3-multipart ses sqs`, then stops moto by its process id. Without python3 it says it is skipped.
+# s3-multipart ses sqs`, then stops moto by its process id. Without python3 it fails.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 python=${LANES_PYTHON:-python3}
 if ! command -v "$python" >/dev/null; then
-  echo "s3, s3-post, s3-multipart, ses, sqs: skipped, no $python to run moto"
-  exit 0
+  echo "s3, s3-post, s3-multipart, ses, sqs: not run, no $python to run moto" >&2
+  exit 1
 fi
 cache=${LANES_ORACLE_CACHE:-$root/.lake/oracles}
 venv=$cache/venv/moto

@@ -833,7 +833,7 @@ the application, one of them twice under one key, a service that refuses the fir
 at one of them, and a job that runs again every 100 ms. -/
 def onPostgres : IO (List (String × Bool)) := do
   let some (host, port) ← Tests.PostgresLive.server
-    | return [("jobs worker on postgres: skipped, LANES_POSTGRES is not set", true)]
+    | return ← Lanes.Testing.skip "jobs worker on postgres" .postgres
   let cfg := Tests.PostgresLive.config host port "lanes_trust" none
   let .ok s ← (connect cfg).block | return [("jobs worker on postgres: connects", false)]
   discard <| (s.exec (.statement { sql := "DROP TABLE IF EXISTS lanes_outbox" })).block
