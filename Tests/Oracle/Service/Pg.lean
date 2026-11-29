@@ -139,10 +139,13 @@ def intPool : List Int64 :=
   [0, 5000, 10000, 15000, 1, -1, 2, 9, 10, 255, 256, 2147483647, 2147483648, -2147483649, 4294967296,
     9223372036854775807, 9223372036854775806, -9223372036854775808, -9223372036854775807]
 
+/-- The last sixteen are given by their code points: a tab, a line feed, U+0001, U+007F, U+0080,
+U+00E9, `e` with U+0301, U+00DF, U+00FF, U+0100, U+E000, U+FEFF, U+FFFF, U+10000, U+1F600 and
+U+10FFFF. UTF-8 puts U+FFFF before U+10000, and UTF-16 after. -/
 def textPool : List String :=
-  ["", "a", "b", "A", "ab", "a b", " a", "a ", "Z", "z", "\t", "\n", "\x01", "\x7f", "\u0080", "é",
-    "é", "ÿ", "Ā", "", "￿", "'", "\"", "\\", "\\x00",
-    "$1", "NULL", "%_", "ß", "﻿"]
+  ["", "a", "b", "A", "ab", "a b", " a", "a ", "Z", "z", "'", "\"", "\\", "\\x00", "$1", "NULL", "%_"]
+    ++ [[9], [10], [1], [0x7f], [0x80], [0xe9], [0x65, 0x301], [0xdf], [0xff], [0x100], [0xe000], [0xfeff],
+      [0xffff], [0x10000], [0x1f600], [0x10ffff]].map fun codes => String.ofList (codes.map Char.ofNat)
 
 def bytesPool : List ByteArray :=
   [.empty, ⟨#[0]⟩, ⟨#[1]⟩, ⟨#[0, 0]⟩, ⟨#[0x5c]⟩, ⟨#[0x27]⟩, ⟨#[0x78]⟩, ⟨#[0x7f]⟩, ⟨#[0x80]⟩, ⟨#[0xff]⟩,
@@ -187,17 +190,24 @@ def op (g : Gen) (t : Table) : IO Op := do
   | 6 => return .upsert t r
   | _ => return .delete t (t.keyOf r)
 
-/-- An operation the schema does not admit, which aborts its call before it is sent. -/
+def nul : Value := .text "a\x00b"
+
+/-- An operation the schema does not admit, which aborts its call before it is sent. A NUL in a
+text is one in a row, in a key, in a scan's equality and in a bound. -/
 def refused (g : Gen) (t : Table) : IO Op := do
   let r ← row g t
-  match ← g.below 7 with
-  | 6 => return .scan { table := t, index := some { name := "by_none", columns := [0] }, limit := 1 }
-  | 0 => return .insert t (r.set 0 (.text "a\x00b"))
-  | 1 => return .upsert t (r.set 0 .null)
-  | 2 => return .update t (r.dropLast)
-  | 3 => return .get t (t.keyOf r ++ [.int 0])
-  | 4 => return .scan { table := t, limit := Scan.limit_max + 1 }
-  | _ => return .scan { table := t, lower := some { value := .null }, limit := 1 }
+  match ← g.below 11 with
+  | 0 => return .insert texts [nul, .text "s", .null]
+  | 1 => return .upsert texts [.text "k", nul, .null]
+  | 2 => return .get texts [nul]
+  | 3 => return .delete texts [nul]
+  | 4 => return .scan { table := texts, eq := [nul], limit := 1 }
+  | 5 => return .scan { table := texts, index := texts.indexes.head?, upper := some { value := nul }, limit := 1 }
+  | 6 => return .upsert t (r.set 0 .null)
+  | 7 => return .update t (r.dropLast)
+  | 8 => return .get t (t.keyOf r ++ [.int 0])
+  | 9 => return .scan { table := t, limit := Scan.limit_max + 1 }
+  | _ => return .scan { table := t, index := some { name := "by_none", columns := [0] }, limit := 1 }
 
 def smallInt (g : Gen) : IO Int64 := g.pick (intPool.take 4)
 
@@ -365,10 +375,12 @@ inductive Next where
   | send (r : Request) (stage : Stage)
   | ended (a : Attempt (List Out))
 
-def Next.begin (readOnly : Bool) (t : Txn (List Out)) : Next :=
+/-- How an attempt begins: at the driver's isolation (`Sql.isolation`), or at `weaker`, for the
+runs that show the checks refuse a server that is not serializable. -/
+def Next.begin (readOnly : Bool) (t : Txn (List Out)) (weaker : Option Lanes.Postgres.Isolation := none) : Next :=
   match Sql.start t with
   | .done a => .ended a
-  | .first o k => .send (.beginThen (Sql.isolation readOnly) (Sql.statement o)) (.op o k)
+  | .first o k => .send (.beginThen (weaker.getD (Sql.isolation readOnly)) (Sql.statement o)) (.op o k)
 
 def Next.within : Txn (List Out) → Next
   | .pure outs => .send .commit (.commit outs)
@@ -409,6 +421,7 @@ structure Client where
   host : String
   port : UInt16
   database : String
+  weaker : Option Lanes.Postgres.Isolation := none
   wire : IO.Ref (Option Wire)
   running : IO.Ref (Option Running)
 
@@ -449,7 +462,7 @@ def send (c : Client) : IO Unit := do
   -- Only an attempt's first request may open a connection: a later one sent on a new
   -- connection would run outside the attempt's transaction.
   let next ← match r.doing with
-    | .idle => pure (some (Next.begin r.readOnly r.txn, ← c.connection))
+    | .idle => pure (some (Next.begin r.readOnly r.txn c.weaker, ← c.connection))
     | .ready request stage => pure ((← c.wire.get).map fun w => (.send request stage, w))
     | .sent .. => pure none
   match next with

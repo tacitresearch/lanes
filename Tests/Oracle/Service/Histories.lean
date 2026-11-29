@@ -46,6 +46,9 @@ structure Plan where
   /-- The client to advance, turn by turn; after the last, each in turn. -/
   picks : List Nat := []
   attempts_max : Nat := 2
+  /-- Whether a serializable server must roll an attempt back: no order of the calls gives what
+  their first attempts read. -/
+  conflicts : Bool := true
 
 def ids : Lanes.Postgres.Sql.Sequence := { name := "pg_ids", block := 8 }
 
@@ -58,18 +61,46 @@ def drawn (w : Wire) (steps : List Step) : IO (List Step) := do
     | .job (.enqueue _ key due_ms) => .job (.enqueue (Int64.ofNat (first + i % ids.block)) key due_ms)
     | s => s)
 
-/-- What one call met: its result and the SQLSTATE of each error on the way. -/
-def met (r : Running) : String :=
-  let result := match r.result with
-    | some (.committed _) => "committed"
-    | some (.failed why) => s!"failed ({repr why})"
-    | some .unknown => "unknown"
-    | none => "unfinished"
-  if r.met.isEmpty then result else s!"{result} after {", ".intercalate r.met}"
+/-- A call as it ended: its steps, its result, and the SQLSTATE of each error on the way. -/
+structure Seen where
+  steps : List Step
+  result : Result (List Out)
+  met : List String
+
+/-- Whether a step may abort its call: one the schema does not admit, or an enqueue, whose id
+may be taken. -/
+def aborts : Step → Bool
+  | .op o => !o.valid
+  | .tally scan _ => !scan.valid
+  | .branch first _ second => !first.valid || !second.valid
+  | .job (.enqueue ..) => true
+  | _ => false
+
+namespace Seen
+
+/-- Whether the call ended as a serializable server may end it: committed, or failed because
+every attempt was rolled back for a conflict, or aborted by a step that may abort it; and every
+error on the way was a conflict. Any other failure is the server refusing what the model
+answers. -/
+def honest (s : Seen) : Bool :=
+  s.met.all Lanes.Postgres.Sql.retryable && match s.result with
+    | .committed _ => true
+    | .failed .conflict => !s.met.isEmpty
+    | .failed (.aborted _) => s.steps.any aborts
+    | _ => false
+
+def text (s : Seen) : String :=
+  let result := match s.result with
+    | .committed _ => "committed"
+    | .failed why => s!"failed ({repr why})"
+    | .unknown => "unknown"
+  if s.met.isEmpty then result else s!"{result} after {", ".intercalate s.met}"
+
+end Seen
 
 /-- Run a plan: the events, and what each call met; an error if it does not end. -/
 def play (clients : Array Client) (plan : Plan) (draw : Bool := false) (filled : Bool := false)
-    (wait_ms : Nat := 2) : IO (List Event × List String) := do
+    (wait_ms : Nat := 2) : IO (List Event × List Seen) := do
   let some first := clients[0]? | throw (IO.userError "no client")
   empty (← first.connection)
   if filled then fill (← first.connection)
@@ -80,7 +111,7 @@ def play (clients : Array Client) (plan : Plan) (draw : Bool := false) (filled :
   let mut next := 1
   let mut picks := plan.picks
   let mut turn := 0
-  let mut traces : List String := []
+  let mut traces : List Seen := []
   for _ in [0:100000] do
     if queues.isEmpty && current.all (·.isNone) then break
     let i ← match picks with
@@ -100,7 +131,8 @@ def play (clients : Array Client) (plan : Plan) (draw : Bool := false) (filled :
     if let some result ← c.result then
       let some id := (current[i]?).join | continue
       events := events ++ [.inr { id, result }]
-      traces := traces ++ [((← c.running.get).map met).getD ""]
+      let steps := (events.findSome? fun | .inl call => if call.id == id then some call.request else none | .inr _ => none).getD []
+      traces := traces ++ [{ steps, result, met := ((← c.running.get).map (·.met)).getD [] }]
       current := current.set! i none
       c.running.set none
   unless queues.isEmpty && current.all (·.isNone) do throw (IO.userError "a history did not end")
@@ -110,17 +142,35 @@ def play (clients : Array Client) (plan : Plan) (draw : Bool := false) (filled :
 
 /-! ## Histories at random -/
 
-def on : List Table := [ints, uniques]
+/-- A call that reads one of two rows of a table and then writes the other: a row or a scan,
+by the key or an index, then an upsert, an insert or a delete. The calls of one history share
+the two rows, so each reads what another writes. -/
+def linked (g : Gen) (t : Table) (a b : Row) : IO (List Step) := do
+  let (a, b) := if ← chance g 2 then (a, b) else (b, a)
+  let other := t.keyOf b ++ (← row g t 1000).drop t.key
+  let write := match ← g.below 3 with
+    | 0 => Op.upsert t other
+    | 1 => .insert t other
+    | _ => .delete t (t.keyOf b)
+  match ← g.below 4 with
+  | 0 => return [.op (.get t (t.keyOf a)), .op write]
+  | 1 => return [.op (.scan (← scan g t)), .op write]
+  | 2 => return [.branch (.insert t a) (← chance g 2) write]
+  | _ => return [.tally (← scan g t) (← smallInt g), .op write]
 
 def random (g : Gen) : IO Plan := do
   let clients := (← g.below 2) + 2
+  let t ← g.pick tables
+  let a ← row g t 1000
+  let b ← row g t 1000
   let mut calls := []
   for client in [0:clients] do
     for _ in [0:(← g.below 2) + 1] do
-      let steps ← call g on 3
+      let steps ← if ← chance g 4 then call g tables 3 else linked g t a b
       calls := calls ++ [{ client, steps, readOnly := steps.all (·.reads) && (← chance g 2) : Planned }]
   let picks ← (List.range 60).mapM fun _ => g.below clients
-  return { setup := ← call g on 6 false, calls, picks }
+  let rows ← (List.range 6).mapM fun _ => do return Step.op (.upsert t (← row g t 1000))
+  return { setup := rows ++ (← call g tables 4 false), calls, picks, conflicts := false }
 
 /-! ## Shapes -/
 
@@ -134,6 +184,22 @@ def below (k : Int64) : Scan := { table := ints, upper := some { value := .int k
 
 def above (k : Int64) : Scan := { table := ints, lower := some { value := .int k }, limit := 100 }
 
+def byA (a : Int64) : Scan := { table := ints, index := ints.indexes.head?, eq := [.int a], limit := 100 }
+
+def textRow (k s : String) : Row := [.text k, .text s, .null]
+
+def byS : Scan :=
+  { table := texts, index := texts.indexes.head?, lower := some { value := .text "l" },
+    upper := some { value := .text "p" }, limit := 100 }
+
+def blobRow (k : UInt8) : Row := [.bytes ⟨#[k]⟩, .bytes ⟨#[0xff, k]⟩, .bool true]
+
+def byF : Scan := { table := blobs, index := blobs.indexes[1]?, eq := [.bool true], limit := 100 }
+
+def mixedRow (d : Int64) : Row := [.text "é", .bytes ⟨#[0, 0xff]⟩, .bool false, .int d]
+
+/-- The shapes run on small tables and on tables of several pages; `ints` and `uniques` alone
+are filled, so a shape on another table runs twice on a small one. -/
 def shapes : List (String × Plan) :=
   [ ("two inserts of one key",
       { setup := [], calls := [⟨0, [.op (.insert ints (intRow 1 1))], false⟩, ⟨1, [.op (.insert ints (intRow 1 2))], false⟩],
@@ -144,7 +210,7 @@ def shapes : List (String × Plan) :=
         picks := [0, 1, 0, 1, 0, 1] }),
     ("a read of a key, then a write, while another inserts the key",
       { setup := [], calls := [⟨0, [getInt 3, .tally (below 5) 9], false⟩, ⟨1, [.op (.insert ints (intRow 3 1))], false⟩],
-        picks := [0, 1, 1, 0, 0] }),
+        picks := [0, 1, 1, 0, 0], conflicts := false }),
     ("two transactions that each insert a key they read was free",
       { setup := [], calls := [⟨0, [.incr 3], false⟩, ⟨1, [.incr 3], false⟩], picks := [0, 1, 0, 1, 0, 1] }),
     ("two increments of one row",
@@ -189,7 +255,30 @@ def shapes : List (String × Plan) :=
     ("a finish beside a claim of the same job",
       { setup := [.job (.enqueue 1 "x" 0), .job (.claim 1 5)],
         calls := [⟨0, [.job (.finish 1 1 6 false)], false⟩, ⟨1, [.job (.claim 1 100000)], false⟩],
-        picks := [0, 1, 0, 1, 0, 1] }) ]
+        picks := [0, 1, 0, 1, 0, 1] }),
+    ("two scans of one value of an index, each beside an insert of a row with it",
+      { setup := [putInt 1 7],
+        calls := [⟨0, [.op (.scan (byA 7)), putInt 20 7], false⟩, ⟨1, [.op (.scan (byA 7)), putInt 30 7], false⟩],
+        picks := [0, 1, 0, 1, 0, 1] }),
+    ("two scans of a range of a text index, each beside an insert into it",
+      { setup := [.op (.upsert texts (textRow "k" "m"))],
+        calls := [⟨0, [.op (.scan byS), .op (.upsert texts (textRow "a" "n"))], false⟩,
+          ⟨1, [.op (.scan byS), .op (.upsert texts (textRow "b" "o"))], false⟩],
+        picks := [0, 1, 0, 1, 0, 1] }),
+    ("two scans of an index of a boolean and bytes, each beside an insert into it",
+      { setup := [.op (.upsert blobs (blobRow 1))],
+        calls := [⟨0, [.op (.scan byF), .op (.upsert blobs (blobRow 2))], false⟩,
+          ⟨1, [.op (.scan byF), .op (.upsert blobs (blobRow 3))], false⟩],
+        picks := [0, 1, 0, 1, 0, 1] }),
+    ("two transactions that each read the key of four columns the other inserts",
+      { setup := [],
+        calls := [⟨0, [.op (.get mixed (mixedRow 1)), .op (.insert mixed (mixedRow 2))], false⟩,
+          ⟨1, [.op (.get mixed (mixedRow 2)), .op (.insert mixed (mixedRow 1))], false⟩],
+        picks := [0, 1, 0, 1, 0, 1] }),
+    ("a transaction begun after another's commit that must come before a third, which must come before the first",
+      { setup := [putInt 1 0, putInt 2 0],
+        calls := [⟨0, [getInt 2, putInt 1 5], false⟩, ⟨1, [putInt 2 9], false⟩, ⟨1, [getInt 1, putInt 3 1], false⟩],
+        picks := [0, 1, 1, 1, 0, 1, 1, 0] }) ]
 
 /-! ## Sequences -/
 
@@ -248,6 +337,11 @@ def sequences (host : String) (port : UInt16) (w : Wire) : IO (List (String × B
 
 /-! ## The oracle -/
 
+/-- A shape's record: its run, and what each call met. -/
+def shapeJson (name : String) (seen : List Seen) (events : List Event) : Json :=
+  Json.mkObj [("run", name), ("met", .arr (seen.map fun s => Json.str s.text).toArray),
+    ("events", .arr (events.map eventJson).toArray)]
+
 def recorded : Nat := 40
 
 def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json) := do
@@ -266,49 +360,89 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
       let mut ok := true
       let mut profiles : List String := []
       for round in [0:10] do
-        let (events, traces) ← play clients plan (filled := filled)
-        unless allowsFrom (if filled then filler else Db.empty schema) events do
+        let (events, seen) ← play clients plan (filled := filled)
+        let allowed := allowsFrom (if filled then filler else Db.empty schema) events
+        let witnessed := seen.all (·.honest) && seen.any (·.result matches .committed _)
+          && (!plan.conflicts || seen.any (!·.met.isEmpty))
+        unless allowed && witnessed do
           ok := false
-          IO.println s!"  not allowed: {(runJson name events).compress.take 20000}"
-        profiles := profiles ++ ["; ".intercalate traces]
-        if round == 0 && !filled then lines := lines ++ [runJson name events]
+          IO.println s!"  {if allowed then "no conflict, or a failure that is not one" else "not allowed"}: {seen.map (·.text)} {(runJson name events).compress.take 20000}"
+        profiles := profiles ++ ["; ".intercalate (seen.map (·.text))]
+        if round == 0 && !filled then lines := lines ++ [shapeJson name seen events]
       let size := if filled then s!"tables of {fillerRows} rows" else "small tables"
       for p in profiles.eraseDups do IO.println s!"  {name}, {size}: {p} ({profiles.count p} of 10)"
-      checks := checks ++ [(s!"histories on PostgreSQL {version}, {name}, {size}: the model allows each of 10 runs", ok)]
+      checks := checks ++ [(s!"histories on PostgreSQL {version}, {name}, {size}: the model allows each of 10 runs, every failure is a conflict{if plan.conflicts then ", and each run met one" else ""}", ok)]
   let histories ← cases 300
   let start ← IO.monoMsNow
   let mut refused := 0
+  let mut dishonest := 0
   let mut calls := 0
   let mut committed := 0
+  let mut conflicted := 0
   let mut states : List (String × Nat) := []
   for seed in [0:histories] do
     let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
     let filled := seed % 4 == 3
-    let (events, traces) ← play clients (← random g) (draw := seed % 2 == 0) (filled := filled)
+    let (events, seen) ← play clients (← random g) (draw := seed % 2 == 0) (filled := filled)
     unless allowsFrom (if filled then filler else Db.empty schema) events do
       refused := refused + 1
       IO.println s!"  not allowed, seed {seed}: {(runJson "" events).compress.take 20000}"
-    calls := calls + traces.length
-    committed := committed + (traces.filter (·.startsWith "committed")).length
-    for t in traces do
-      for code in ((t.splitOn " after ").drop 1).flatMap (·.splitOn ", ") do
-        states := match states.lookup code with
-          | some n => (code, n + 1) :: states.filter (·.1 != code)
-          | none => (code, 1) :: states
+    for s in seen do
+      unless s.honest do
+        dishonest := dishonest + 1
+        IO.println s!"  seed {seed}, a failure that is no conflict: {s.text}: {repr s.steps}"
+    calls := calls + seen.length
+    committed := committed + seen.countP (·.result matches .committed _)
+    conflicted := conflicted + seen.countP (!·.met.isEmpty)
+    for code in seen.flatMap (·.met) do
+      states := match states.lookup code with
+        | some n => (code, n + 1) :: states.filter (·.1 != code)
+        | none => (code, 1) :: states
     if seed < recorded && !filled then lines := lines ++ [runJson s!"at random, seed {seed}" events]
   let took := (← IO.monoMsNow) - start
   let errors := ", ".intercalate ((states.mergeSort fun a b => decide (a.1 ≤ b.1)).map fun (code, n) => s!"{n} of {code}")
-  checks := checks ++ [(s!"histories on PostgreSQL {version}: {histories} at random, a quarter on tables of {fillerRows} rows, in {took} ms, {calls} calls open at once, {committed} committed, errors met: {errors}; the model allows every one ({refused} refused)",
-    refused == 0)]
+  checks := checks ++ [(s!"histories on PostgreSQL {version}: {histories} at random, a quarter on tables of {fillerRows} rows, in {took} ms, {calls} calls open at once, {committed} committed, {conflicted} met a conflict ({errors}); the model allows every one ({refused} refused), and every failure is a conflict or an abort ({dishonest} others)",
+    refused == 0 && dishonest == 0 && 0 < committed && (histories < 100 || 0 < conflicted))]
+  -- The same shapes and histories on a server that is not serializable: the checks must refuse.
+  let weak ← (List.range 3).toArray.mapM fun _ => do
+    return { (← Client.new host port) with weaker := some Lanes.Postgres.Isolation.repeatableRead }
+  let mut caught : List String := []
+  for (name, plan) in shapes do
+    let (events, _) ← play weak plan
+    unless allows events do caught := caught ++ [name]
+  let mut caughtRandom := 0
+  for seed in [0:min histories 300] do
+    let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
+    let (events, _) ← play weak (← random g)
+    unless allows events do caughtRandom := caughtRandom + 1
+  for c in weak do c.close
+  IO.println s!"  at REPEATABLE READ the model refuses: {caught}"
+  checks := checks ++ [(s!"histories, the test of the test: at REPEATABLE READ the model refuses {caught.length} of the {shapes.length} shapes, and {caughtRandom} of {min histories 300} histories at random",
+    shapes.length / 2 ≤ caught.length && (histories < 300 || 0 < caughtRandom))]
   checks := checks ++ (← sequences host port w)
   for c in clients do c.close
   return (checks, lines)
 
+/-- Whether a record is a run of the plan: its setup, its calls, two of them open at once, the
+read of every row, and a conflict met if the plan must meet one. -/
+def recordedAs (plan : Plan) (line : Json) (events : List Event) : Bool :=
+  let requests := events.filterMap fun | .inl call => some call.request | .inr _ => none
+  let middle := (requests.drop 1).dropLast
+  let wanted := plan.calls.map (·.steps)
+  let atOnce := (events.zip (events.drop 1)).any fun
+    | (.inl a, .inl b) => 0 < a.id && 0 < b.id
+    | _ => false
+  let met := ((line.getObjVal? "met" >>= Json.getArr?).toOption.getD #[]).toList.filterMap (·.getStr?.toOption)
+  requests.head? == some plan.setup && requests.getLast? == some everything
+    && middle.length == wanted.length && wanted.all middle.contains && atOnce
+    && (!plan.conflicts || met.any fun m => (m.splitOn " after ").length == 2)
+
 def replay (lines : List Json) : List (String × Bool) :=
-  let read := lines.filterMap readRun
+  let read := lines.filterMap fun line => (readRun line).map fun (name, events) => (name, line, events)
   [ (s!"histories, recorded: {read.length} runs read", read.length == lines.length && !lines.isEmpty),
-    ("histories, recorded: every run is one the model allows", read.all fun (_, events) => allows events),
-    ("histories, recorded: every shape is there", shapes.all fun (name, _) => read.any (·.1 == name)) ]
+    ("histories, recorded: every run is one the model allows", read.all fun (_, _, events) => allows events),
+    ("histories, recorded: every shape is there with its calls, open at once, and the conflict it must meet",
+      shapes.all fun (name, plan) => read.any fun (n, line, events) => n == name && recordedAs plan line events) ]
 
 def oracle : Oracle where
   name := "histories"

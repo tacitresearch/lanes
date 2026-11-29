@@ -91,7 +91,7 @@ jobs:
           path: |
             oracles/moto/*.jsonl
             oracles/postgres/*.jsonl
-<<<<<<< HEAD
+            oracles/stripe/stripe-mock.jsonl
 
   postgres:
     needs: runner
@@ -131,6 +131,3 @@ jobs:
         run: lake build lanesServiceOracle
       - name: The store models against PostgreSQL ${{ matrix.version }}
         run: oracles/postgres/run.sh --version ${{ matrix.version }}
-=======
-            oracles/stripe/stripe-mock.jsonl
->>>>>>> origin/redesign
