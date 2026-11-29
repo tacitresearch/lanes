@@ -28,10 +28,7 @@ the repository. Read it first; this file does not repeat it. A clone needs elan 
   the model checks, the oracles (`oracles/README.md`), and the applications' jobs.
 - Before asking for review, merge `main` into the branch and run the checks again (`AGENTS.md`,
   "Parallel branches").
-- A design that is settled or changed gets a decision file in `docs/decisions/`, written as
-  `AGENTS.md` says (a new file, numbered on `main`, with a status line under its title). A
-  decision is never rewritten: a new one supersedes it and changes the old one's status line.
-- What works and what is claimed of it is in `docs/ARCHITECTURE.md`, with the evidence; a limit
+- What works and what is claimed of it is in `docs/CLAIMS.md`, with the evidence; a limit
   that can be fixed is an issue labelled `known-limit`. A change updates either in the same pull
   request.
 - A vendor's service (a client, its model, its oracle) goes in `Lanes/Services/<Name>/`, with a
@@ -43,16 +40,9 @@ the repository. Read it first; this file does not repeat it. A clone needs elan 
 ## What is reviewed by a person
 
 A theorem says that code meets its spec, not that the spec says what was meant. So a person
-reviews what proofs cannot: specs, trusted code (`TRUSTED.md`), the C, CI and infrastructure,
-and decisions. `.github/CODEOWNERS` names who. The rest is evidenced by proofs, model checks and
+reviews what proofs cannot: specs, trusted code (`TRUSTED.md`), the C, CI and infrastructure.
+`.github/CODEOWNERS` names who. The rest is evidenced by proofs, model checks and
 tests, which CI runs; a reviewer reads those for what they claim, not line by line.
-
-## The changelog
-
-No pull request writes a changelog entry. `CHANGELOG.md` says what changed between two releases,
-for someone who uses Lanes: the net change, a short list, not the history (git and
-`docs/decisions/` hold that). It is written when a release is cut (`docs/RELEASING.md`), from the
-pull requests merged since the last tag and the decisions accepted since.
 
 ## Agents
 

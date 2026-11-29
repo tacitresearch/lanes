@@ -7,8 +7,7 @@ module
 public import Lanes.Web.Http.Front
 
 /-!
-The gate off the runtime's hot path (`docs/decisions/D96-runtime-contract.md`,
-`docs/decisions/D106-gate-before-shard.md`). The gate's decisions are `Gate.step`, and they need
+The gate off the runtime's hot path. The gate's decisions are `Gate.step`, and they need
 not be made by an actor: the server makes them where a request arrives, with the waiting list in
 its own memory, and hands the runtime only what the gate admitted. The runtime then runs
 `admitted sys bridge`: `sys` itself, with no actor that every request goes through.

@@ -80,8 +80,8 @@ structure Actor (S Msg Eff : Type) (Id : Type := Unit) where
   recoverAt : Moment → S → S × List Eff := fun _ => recover
   /--
   States that starting the actor anew gives, with nothing to do. An actor in one of them, with
-  no timers, can be released from memory, since starting it again gives it back
-  (`docs/decisions/D51-release-actors-at-rest.md`). The default declares none.
+  no timers, can be released from memory, since starting it again gives it back.
+  The default declares none.
   -/
   fresh : S → Bool := fun _ => false
   fresh_recover : ∀ t s, fresh s = true → recoverAt t init = (s, []) := by

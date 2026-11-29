@@ -14,7 +14,7 @@ machine through the workflow.
 | `go` | Go `net/http`, `GOMAXPROCS` the server's CPUs (Go's default) | `go/hello/main.go` |
 | `tcp` | `Std.Net` TCP on libuv, a task per connection, a fixed response per request head; no HTTP parsing. The floor under `Std.Http` | `TcpHello.lean` |
 | `tcp-park` | `tcp` with its main thread asleep rather than waiting on a task (below) | `TcpHello.lean` |
-| `std` | `Std.Http.Server` with its default configuration, which Lanes ran before its own server (D57); it closes a connection after 100 requests | `StdHello.lean` |
+| `std` | `Std.Http.Server` with its default configuration, which Lanes ran before its own server; it closes a connection after 100 requests | `StdHello.lean` |
 | `std-unlimited` | `std` with no limit of requests per connection | `StdHello.lean` |
 | `lanes` | `Lanes.Http.serve` with one actor (`Server.system`) that answers each request, on one worker | `LanesHello.lean` |
 | `lanes-io` | `lanes` with its connections on `IO_THREADS` threads of the server's own (`ServerConfig.ioThreads`) | `LanesHello.lean` |
@@ -96,7 +96,7 @@ jobs. On `ubuntu-latest` (4 vCPUs) the workflow runs, but its numbers are no res
 
 Measured in a 4-core container shared with other work, the server on 2 cores and the load on
 the other 2, so only CPU a request, context switches a request and runs side by side count.
-Before is the server of `docs/decisions/D57-the-server-runs-its-own-connections.md` as
+Before is the first server that ran its own connections, as
 it was merged; after is this one.
 
 | workers | conns | req/s before → after | CPU µs/req before → after | context switches/req before → after |
@@ -147,7 +147,7 @@ work is now as large as the cost of crossing threads.
 
 ## Parallel actors and IO threads
 
-`docs/decisions/D64-actors-run-in-parallel.md`: connections on threads of the server's own
+Connections on threads of the server's own
 (`lanes-io`) and actors stepping in parallel (`lanes-par`, `lanes-many-par`,
 `lanes-heavy-par`). Measured in the shared 4-core container, the server on 2 CPUs and the load on
 the other 2, `IO_THREADS=2 WORKERS=2`, three runs of 5 s, other agents building on the machine
@@ -172,8 +172,8 @@ What the warm machine has to show is whether, with cores to spare, `lanes-io` lo
 request and `lanes-heavy-par` raises the rate past `lanes-heavy`, whose runtime thread is then the
 limit (about 20 µs of step and 11 of kernel and gate a request, so about 30,000 a second).
 
-Those rows measured waves, which the free-running scheduler replaced
-(`docs/decisions/D116-free-running.md`); the `-par` servers now run their actors free on `WORKERS`
+Those rows measured waves, which the free-running scheduler replaced;
+the `-par` servers now run their actors free on `WORKERS`
 workers.
 
 ## Mixed step costs
@@ -189,8 +189,7 @@ with its spread. It writes `results/<date>-<commit>-mixed.md`.
 cd bench && RUNS=5 REQUESTS=32000 CPUS=0-3 WORKERS=4 ./mixed.sh
 ```
 
-The numbers of the decision were taken on the shared container; the warm runner is the machine
-to quote.
+The warm runner is the machine to quote.
 
 ## Results
 
@@ -212,8 +211,7 @@ Requests a second:
 
 At 64 connections Lanes answers about a quarter of what Go does (3.7×). `lanes` is one actor,
 and an actor runs on one thread at a time, so the application's logic uses one core whatever the
-number of connections. The run is from before the free-running scheduler
-(`docs/decisions/D116-free-running.md`).
+number of connections. The run is from before the free-running scheduler.
 
 ### Parallel actors and IO threads on the warm machine (2026-11-27, commit baec29b81c11)
 

@@ -9,8 +9,8 @@ Base64 (RFC 4648 §4 and §5): the standard and URL-safe alphabets, each with an
 padding, as Go names them (`StdEncoding`, `RawStdEncoding`, `URLEncoding`, `RawURLEncoding`).
 
 `decode e s = some b ↔ encode e b = s` (`decode_eq_some_iff`): every byte string has exactly one
-spelling, and `decode` accepts nothing else. Both run in constant stack. Go's strict decoders also skip `\r` and `\n`; this
-one does not (`docs/decisions/D50-differential-tests-against-go.md`).
+spelling, and `decode` accepts nothing else. Both run in constant stack. Go's strict decoders
+also skip `\r` and `\n`; this one does not.
 -/
 
 @[expose] public section

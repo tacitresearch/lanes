@@ -10,7 +10,7 @@ public import Lanes.Web.Auth.Login
 /-!
 # Failed log-ins and sessions, as rows
 
-An actor's state is lost at a restart (`docs/decisions/D110-volatile-actors.md`), and two things
+An actor's state is lost at a restart, and two things
 an application that lets users log in keeps must not be:
 
 - **Failed log-ins.** A count kept in memory starts again from zero at each restart, so an

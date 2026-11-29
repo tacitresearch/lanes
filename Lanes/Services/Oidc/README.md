@@ -1,11 +1,11 @@
 # Sign-in providers
 
 Presets of the generic sign-in, which is core because it is a protocol: OAuth 2.0 and OpenID
-Connect (`Lanes/Web/Auth/OAuth.lean`, `Lanes/Web/Auth/Jose.lean`, `Lanes/Web/IO/SignIn.lean`,
-`docs/decisions/D72-sign-in-with-oauth.md`). A preset is a `Provider`: its endpoints, its
+Connect (`Lanes/Web/Auth/OAuth.lean`, `Lanes/Web/Auth/Jose.lean`, `Lanes/Web/IO/SignIn.lean`).
+A preset is a `Provider`: its endpoints, its
 issuers and where the identity comes from: configuration, tested against responses recorded
-from the vendor or written from its documentation. Status: **client only**
-(`docs/decisions/D113-service-models.md`); the protocol's proofs stay in `Lanes/Web/Auth/`. Its
+from the vendor or written from its documentation. Status: **client only**;
+the protocol's proofs stay in `Lanes/Web/Auth/`. Its
 tests are in `Tests/Oidc/`.
 
 | Preset | Client | The protocol's model, in the core | Tested against | Status |

@@ -15,8 +15,7 @@ PaymentIntent. The caller makes one with a request under an idempotency key (a P
 moves on its own as the customer and the banks act, and each move is reported by a webhook.
 
 That a payment service behaves as this model says is a premise of every theorem about a system
-that uses it, not a fact: what is assumed, and must be checked against the service's test mode,
-is listed in the decision on models of external systems.
+that uses it, not a fact: it is assumed, and must be checked against the service's test mode.
 -/
 
 @[expose] public section

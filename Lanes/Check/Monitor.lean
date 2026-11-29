@@ -31,7 +31,8 @@ comparing two monitors by length and one-way inclusion an equivalence, and their
 with it (`Lanes.Check.MonitorEquiv`).
 
 The cost is in the candidates. With `n` inputs in flight a monitor can hold a state for every
-order in which some of them have taken effect: 92 for the five of the tutorial's shelf. Closing
+order in which some of them have taken effect: 92 for the five of the shelf
+(`Tests/Shelf/Check.lean`). Closing
 them compares each new state with those known, in time quadratic in the candidates, so the shelf
 takes 15 to 30 times as long to check with the monitor as without it (`Tests/MonitorSpeed.lean`,
 which `lake exe lanesCheck` runs). Comparing two monitors reached by the same observations is linear,

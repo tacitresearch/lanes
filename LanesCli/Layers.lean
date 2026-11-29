@@ -6,17 +6,17 @@ Released under Apache 2.0 license as described in the file LICENSE.
 /-!
 # The layers of Lanes
 
-Lanes is built in layers, each of which works without the ones above it
-(`docs/decisions/D99-layered-packages.md`): the semantics and the checker (`model`); actors
+Lanes is built in layers, each of which works without the ones above it:
+the semantics and the checker (`model`); actors
 (`actors`), with the standard library beside them (`std`); a runtime; the web; the umbrella
-`Lanes`, which imports them all and is the core; and the services (`Lanes/Services/`, D110),
+`Lanes`, which imports them all and is the core; and the services (`Lanes/Services/`),
 which may import the core, which never imports them. Each module of `Lanes/` belongs to
 one of these packages, read from `homes` by the longest prefix of its path, and may import only
 the modules of its own package and of the packages it requires, directly or below
 (`Package.requires`). `lanes lint` reports any other import of a module of Lanes (rule
 `layering`, rule 1.6 of `AGENTS.md`): it would make the lower package fail to build alone.
 
-A file sits under the directory of its concern (D62), and `homes` names, by its path, each file
+A file sits under the directory of its concern, and `homes` names, by its path, each file
 whose package is not its directory's. `scripts/layers.py` reads this file to count each package's
 files, lines and imports.
 

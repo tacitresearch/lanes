@@ -107,7 +107,7 @@ inductive Event (σ : Signature) : Type where
   | crash (i : σ.Id)
   | start (i : σ.Id)
   /-- The process restarts: every actor is back at its initial state, as at `SysState.init`,
-  and messages in flight, timers and outputs not yet handed over are lost (D110). -/
+  and messages in flight, timers and outputs not yet handed over are lost. -/
   | restart
   /-- The environment gives the moment the steps after it are told: the time and a seed. It
   may give any, earlier times included: actors stepped on different threads read the clock in

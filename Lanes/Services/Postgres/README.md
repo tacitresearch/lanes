@@ -2,7 +2,7 @@
 
 Status: **checked: model plus oracle**.
 
-- **Client**: the frontend/backend protocol 3.0 in Lean (`docs/decisions/D68-postgres-protocol-in-lean.md`).
+- **Client**: the frontend/backend protocol 3.0 in Lean.
   Pure: the messages (`Message.lean`, `Bytes.lean`), the connection (`Conn.lean`), SCRAM
   (`Scram.lean`), libpq's connection strings, URIs and service file (`ConnInfo.lean`), libpq's
   settings, which source wins and what the client refuses (`Settings.lean`), the

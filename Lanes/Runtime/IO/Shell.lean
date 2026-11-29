@@ -37,9 +37,8 @@ here perform the model's transitions (`TRUSTED.md`, which says how each is atomi
   is due. One that was cancelled or armed again is dropped when its actor takes it.
 - The inbox is bounded: at most `inboxCapacity` inputs wait for their actor (`Sched.Ledger`),
   and `input` waits for room while `tryInput` refuses (rule 3.8). Neither takes an input while
-  `mailHighWater` messages between actors wait; past `mailCapacity`, `onOverflow` ends the process
-  (`docs/decisions/D123-runtime-limits.md`).
-- Each step is told the moment (D101): the time, the wall clock read at the start plus the
+  `mailHighWater` messages between actors wait; past `mailCapacity`, `onOverflow` ends the process.
+- Each step is told the moment: the time, the wall clock read at the start plus the
   monotonic time since, and a seed from its worker's generator, seeded from the operating
   system. The record has the moment as a tick before the step, so a replay gives each step what
   it was told (`Sched.Step.step`).
@@ -63,7 +62,7 @@ structure Runtime.Stuck where
 
 /-- What the watchdog does by default with a step that does not end: report it on standard error
 and end the process with status 75, for its supervisor to start it again. The actors are
-volatile (D110), so this is the semantics' restart (`Sched.Step.restart`), and the message the
+volatile, so this is the semantics' restart (`Sched.Step.restart`), and the message the
 step was on is dropped with everything else in memory. -/
 def Runtime.Stuck.restart (stuck : Runtime.Stuck) : IO Unit := do
   IO.eprintln s!"lanes: a step ({stuck.kind}) of the actor with hash {stuck.actor} has run \

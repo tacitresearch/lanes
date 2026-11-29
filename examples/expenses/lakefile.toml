@@ -11,7 +11,7 @@ restoreAllArtifacts = true
 name = "lanes"
 path = "../.."
 
-# The one example that requires Mathlib, for its proofs only (Lanes rule 1.6, D112, #130). The
+# The one example that requires Mathlib, for its proofs only (Lanes rule 1.6, #130). The
 # tag is the one Mathlib made for Lanes' toolchain (`lean-toolchain`): move the two together.
 # Fetch Mathlib's built files with `lake exe cache get` before the first `lake build`.
 [[require]]

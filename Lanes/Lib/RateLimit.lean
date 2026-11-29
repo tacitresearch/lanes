@@ -5,8 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 /-!
-The token bucket of Go's `golang.org/x/time/rate`, as a pure state machine over time as data
-(D23): `count` tokens every `period_ms` milliseconds, at most `burst` held, starting full.
+The token bucket of Go's `golang.org/x/time/rate`, as a pure state machine over time as data:
+`count` tokens every `period_ms` milliseconds, at most `burst` held, starting full.
 Arithmetic is exact: a bucket holds credit in units of `1 / period_ms` of a token, and each
 millisecond adds `count` of them.
 

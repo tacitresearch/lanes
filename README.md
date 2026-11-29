@@ -47,8 +47,8 @@ FAIL: "money is conserved" is violated after 4 steps
 
 ## What is proved, checked, tested and trusted
 
-Every claim, with its theorem, check or test, its premises and its status, is in
-`docs/ARCHITECTURE.md`, area by area, with the limits of each. In short:
+Every claim, with its theorem, check or test and its status, is one line of `docs/CLAIMS.md`,
+area by area, with the limits of each. In short:
 
 - **Proved** (Lean theorems, each with an axiom gate in `Tests/Axioms/`): every run of the
   runtime's scheduler, its actors free on worker threads, is a run of the semantics (the threads
@@ -58,8 +58,8 @@ Every claim, with its theorem, check or test, its premises and its status, is in
   answers no request more often than it arrived and, in a fair run in which it does not crash,
   answers every request it admits; a sign-in accepts no state more often than it was issued, and
   an ID token only when signed for an allowed algorithm with every claim passing; and the
-  parsers, routes, HTML rendering and tokens of
-  `docs/ARCHITECTURE.md`. Each has premises, which it gives.
+  parsers, routes, HTML rendering and tokens of `docs/CLAIMS.md`. Each theorem states its
+  premises.
 - **Checked**: model checks of the examples on small instances, and of what the proofs do not
   yet cover, such as that a request reaches the gate.
 - **Tested**: servers stopped with requests in flight, the bound C against its Lean references,
@@ -100,9 +100,8 @@ Hello world over HTTP/1.1 with keep-alive, requests a second, on a c7a.16xlarge,
 | Lanes | 11,395 | 34,516 | 37,098 | 3.2 cores, 85–101 µs a request |
 
 Lanes is about 4× behind Go at 64 connections at that commit. The benchmark's application is one
-actor, and the runtime then ran its steps on one thread, so its logic used one core; actors have
-since run free on worker threads (`docs/decisions/D116-free-running.md`), and this table was
-measured before that. The method and settings are in `bench/README.md`.
+actor, and the runtime then ran its steps on one thread, so its logic used one core; actors run
+free on worker threads, and this table was measured before that. The method and settings are in `bench/README.md`.
 
 ## Quick start
 
@@ -125,12 +124,6 @@ lake test            # builds Lanes and the app (minutes, once), runs the model 
 PGHOST=localhost PGUSER=postgres lake exe my-app   # serves http://127.0.0.1:8080
 ```
 
-`docs/TUTORIAL.md` then takes the app through a change, a model check and a proof, in fifteen
-minutes.
-`docs/TUTORIAL-WEB.md` then builds a web app on it: sign-in with an OpenID Connect provider,
-uploads to S3 under a size limit, a test of the whole site against the test kit's fakes, a
-property checked and proved, and what running it needs.
-
 The app gets Lanes from GitHub, not from the clone, which it does not need once the app is
 made. Its `lakefile.toml` requires the release tag the clone is at, or else the clone's commit
 (Lanes has no release yet), so a later `lake update` does not move it; `--rev` names another.
@@ -152,13 +145,13 @@ than the declared ones.
 ## Status
 
 Early beta: the API will change. What is missing and can be fixed is in the issues labelled
-`known-limit`; the limits the design accepts are in `docs/ARCHITECTURE.md`, with each area.
+`known-limit`; the limits the design accepts are in `docs/CLAIMS.md`, with each area.
 
 `CONTRIBUTING.md` says how a change is made, `AGENTS.md` has the rules, `SECURITY.md` how to
-report a vulnerability (a theorem that states less than the docs claim is one), and
-`CHANGELOG.md` what each release changed. `docs/ARCHITECTURE.md` says how the pieces fit, what
-is claimed of each and on what evidence, `docs/ROADMAP.md` where the direction and the work
-are, and `docs/decisions/` why each piece is the way it is. The API reference, every module and declaration of `import Lanes` and
+report a vulnerability (a theorem that states less than the docs claim is one).
+`docs/ARCHITECTURE.md` says how the pieces fit, and `docs/CLAIMS.md` what is claimed of each and
+on what evidence.
+The API reference, every module and declaration of `import Lanes` and
 `import Lanes.Proofs` with its docstring, is built with doc-gen4 by `docs/api/`
 (`docs/api/README.md`).
 

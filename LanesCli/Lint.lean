@@ -16,8 +16,6 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   which is trusted.
 - `trusted-size` (rule 5.5): a file that `TRUSTED.md` lists as `` `path`, N lines `` has `N`
   lines, so trusted code cannot grow without the list changing; `--fix` rewrites the counts.
-- `decisions`: the index of `docs/decisions/` agrees with the decisions, and each decision has
-  its number and its status line (`LanesCli/Generated.lean`).
 - `layering` (rule 1.6): files that import Mathlib or CSLib (which an application may use for
   its own proofs, and Lanes does not) or a proof module (`Lanes.Semantics`,
   `App.Proofs`) live in a proof directory, one named `…Proofs` included, or are named
@@ -28,11 +26,13 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
 - `links`: every repository path written in backquotes exists (`a/{b,c}.lean` names two), in a
   Markdown file at the root or under `docs/`, in every `README.md`, and in the comments of every
   Lean file. A file in a package of its own (an example) may also name paths from that package's
-  directory. `docs/decisions/` and `CHANGELOG.md` record the past and are not checked.
+  directory.
+- `claims`, where there is a `docs/CLAIMS.md`: every name a line gives after `proved:` is in an
+  axiom gate, a line `#print axioms` of a file named `Axioms.lean` or in a directory `Axioms`.
 - `oracles`, where there is an `oracles/README.md`: its tables name a reference for each folder
   of `oracles/`, and an oracle, or why there is none, for each module of `Lanes/Lib/` and
   `Lanes/Web/`, each model of `Lanes/Outside/` and each module of `Lanes/Services/` that is not a
-  proof or IO; every module and path they name exists (`docs/decisions/D80-oracles.md`).
+  proof or IO; every module and path they name exists.
 
 Comments and string literals are ignored. The checks that need the elaborator (`no-io-in-step`,
 `bounded`, `field-leak`) are not implemented yet.
@@ -290,13 +290,11 @@ def relativeTo (root file : System.FilePath) : String :=
   (file.toString.dropPrefix (root.toString ++ "/")).toString
 
 /-- The Markdown files whose citations are checked: those at the root and under `docs/`, and
-every `README.md`; but not the record of the past, `docs/decisions/` and `CHANGELOG.md`, nor
-what a build keeps under a `.lake/`. -/
+every `README.md`; but not what a build keeps under a `.lake/`. -/
 def citingDocs (root : System.FilePath) : IO (List String) := do
-  let top := (← Generated.markdownIn root).filter (· != "CHANGELOG.md")
+  let top ← Generated.markdownIn root
   let nested ← root.walkDir fun dir =>
-    let name := dir.fileName.getD ""
-    return !(name.startsWith "." || relativeTo root dir == "docs/decisions")
+    return !(dir.fileName.getD "").startsWith "."
   let below := nested.toList.filterMap fun file =>
     let relative := relativeTo root file
     if file.extension == some "md" && relative.contains '/'
@@ -332,6 +330,46 @@ def checkLinks (root : System.FilePath) (files : Array System.FilePath) : IO (Li
       for path in ← citedPaths bases span do
         unless ← bases.anyM fun base => (base / path).pathExists do
           findings := ⟨file, line, "links", s!"`{path}` does not exist"⟩ :: findings
+  return findings.reverse
+
+/-! ## The claims -/
+
+/-- The names after `#print axioms` in the text of a gate. -/
+def gatedNames (text : String) : List String :=
+  ((text.splitOn "#print axioms ").drop 1).filterMap fun rest =>
+    let name := String.ofList (rest.toList.takeWhile fun c => !c.isWhitespace)
+    if name.isEmpty then none else some name
+
+/-- The backquoted names a line gives as proved: those after `proved:`, up to the next status
+word. -/
+def provedNames (line : String) : List String :=
+  match line.splitOn "proved:" with
+  | _ :: after :: _ =>
+    let cut := [" tested:", " checked:", " trusted:", " trusts:", " measured:"].foldl
+      (fun s marker => (s.splitOn marker).headD s) after
+    ((cut.splitOn "`").zipIdx.filter fun (_, k) => k % 2 == 1).map (·.1)
+  | _ => []
+
+def claimsDoc : String := "docs/CLAIMS.md"
+
+/-- `claims`: every theorem `docs/CLAIMS.md` gives as proved is in an axiom gate, by its full name
+or the end of it. -/
+def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (List Finding) := do
+  let some claims ← Generated.readIfExists (root / claimsDoc) | return []
+  let mut gated : Array String := #[]
+  for file in files do
+    let relative := relativeTo root file
+    if relative.endsWith "Axioms.lean" || (relative.splitOn "/").contains "Axioms" then
+      gated := gated ++ (gatedNames (← IO.FS.readFile file)).toArray
+  let mut findings : List Finding := []
+  for (text, k) in (claims.splitOn "\n").zipIdx do
+    if (text.splitOn "proved:").length > 1 then
+      let names := provedNames text
+      if names.isEmpty then
+        findings := ⟨claimsDoc, k + 1, "claims", "`proved:` names no theorem"⟩ :: findings
+      for name in names do
+        unless gated.any fun g => g == name || g.endsWith ("." ++ name) do
+          findings := ⟨claimsDoc, k + 1, "claims", s!"`{name}` is in no axiom gate"⟩ :: findings
   return findings.reverse
 
 /-! ## The oracles' manifest -/
@@ -406,8 +444,6 @@ def checkOracles (root : System.FilePath) : IO (List Finding) := do
 structure Options where
   /-- Rewrite the generated files instead of reporting them. -/
   fix : Bool := false
-  /-- This is the main branch: decisions without a number are numbered, or reported. -/
-  main : Bool := false
   /-- Print the report as JSON (`Report.json`). -/
   json : Bool := false
 
@@ -417,8 +453,8 @@ structure Report where
   files : Nat
 
 def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
-  let fixed ← if options.fix then Generated.fix root options.main else pure []
-  let plan ← Generated.plan root options.main
+  let fixed ← if options.fix then Generated.fix root else pure []
+  let plan ← Generated.plan root
   let mut findings : List Finding :=
     plan.problems.map
       (fun (file, line, rule, message) => ⟨file, line, rule, message⟩)
@@ -431,6 +467,7 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
     findings := findings ++ (← checkFile root file trusted)
   findings := findings ++ (← checkLayers root files)
   findings := findings ++ (← checkLinks root files)
+  findings := findings ++ (← checkClaims root files)
   findings := findings ++ (← checkOracles root)
   return ⟨findings, fixed, files.size⟩
 

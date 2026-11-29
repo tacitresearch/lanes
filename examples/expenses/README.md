@@ -4,7 +4,7 @@ Groups of people who share costs, each group an actor that keeps what every memb
 exact rationals. A member records an expense they paid, split equally among some members, or a
 payment to another; anyone asks for the balances, and for the payments that settle the group up.
 
-It is the example whose proofs use Mathlib. Lanes requires no Mathlib (D112); an application may,
+It is the example whose proofs use Mathlib. Lanes requires no Mathlib; an application may,
 for its own proofs. Here the lakefile requires `mathlib` at the tag made for Lanes' toolchain
 (`lean-toolchain`), the proofs in `Expenses/Proofs/` import it, and the program that runs does
 not: `Expenses.lean`, `Expenses/Web.lean`, `Main.lean` and `Check.lean` import Lanes and Lean

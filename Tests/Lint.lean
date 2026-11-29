@@ -25,18 +25,6 @@ def project (root : System.FilePath) : IO Unit := do
   write root "Shell.lean" (String.join (List.replicate 60 "-- a line\n"))
   write root "TRUSTED.md" "| The shell | `Shell.lean`, 7 lines | |\n"
   write root "README.md" "Trusted code.\n"
-  write root "docs/decisions/README.md" "# Decisions\n\nPreamble.\n"
-  write root "docs/decisions/D1-first.md" "# D1. First\n\nStatus: Superseded by D2\n\nText.\n"
-  write root "docs/decisions/D2-second.md" "# D2. Second, `code`\n\nStatus: Accepted\n\nMore.\n"
-  write root "docs/decisions/new-third.md"
-    "# D?. Third\n\nStatus: Partly superseded by D2 (a part)\n\nNewest, after `new-third.md`.\n"
-  write root "docs/GUIDE.md" "The third: `docs/decisions/new-third.md`.\n"
-
-def expectedIndex (third : Bool) : String :=
-  "# Decisions\n\nPreamble.\n\n## Index\n\n### Current\n\n"
-    ++ "- [D2. Second, `code`](D2-second.md)\n"
-    ++ (if third then "- [D3. Third](D3-third.md): partly superseded by D2 (a part)\n" else "")
-    ++ "\n### Superseded\n\n- [D1. First](D1-first.md): superseded by D2\n"
 
 def fixTests (root : System.FilePath) : IO (List (String × Bool)) := do
   project root
@@ -45,51 +33,12 @@ def fixTests (root : System.FilePath) : IO (List (String × Bool)) := do
   let again ← lint root { fix := true }
   let trusted ← read root "TRUSTED.md"
   let readme ← read root "README.md"
-  let index ← read root "docs/decisions/README.md"
-  let unnumbered ← lint root { main := true }
-  let numbered ← lint root { fix := true, main := true }
-  let numberedAgain ← lint root { fix := true, main := true }
-  let third ← read root "docs/decisions/D3-third.md"
-  let gone := !(← (root / "docs/decisions/new-third.md").pathExists)
-  let guide ← read root "docs/GUIDE.md"
-  let indexAfter ← read root "docs/decisions/README.md"
   return [
-    ("lint: a wrong count and a stale index are each reported",
-      rules before == ["trusted-size", "decisions"]),
-    ("lint --fix: no findings after it", fixed.findings.isEmpty && fixed.fixed.length == 2),
+    ("lint: a wrong count is reported", rules before == ["trusted-size"]),
+    ("lint --fix: no findings after it", fixed.findings.isEmpty && fixed.fixed.length == 1),
     ("lint --fix: a second run changes nothing", again.fixed.isEmpty && again.findings.isEmpty),
     ("lint --fix: the count is the file's", trusted == "| The shell | `Shell.lean`, 60 lines | |\n"),
-    ("lint --fix: the README holds no total", readme == "Trusted code.\n"),
-    ("lint --fix: the index lists the numbered decisions, current ones first, not a new one",
-      index == expectedIndex false),
-    ("lint --main: a decision without a number is reported",
-      unnumbered.findings.any fun f => f.rule == "decisions"
-        && f.file.toString == "docs/decisions/new-third.md"),
-    ("lint --fix --main: the new decision is numbered, and its references and index follow",
-      numbered.findings.isEmpty && gone
-        && third == "# D3. Third\n\nStatus: Partly superseded by D2 (a part)\n\nNewest, after `D3-third.md`.\n"
-        && guide == "The third: `docs/decisions/D3-third.md`.\n" && indexAfter == expectedIndex true),
-    ("lint --fix --main: a second run changes nothing",
-      numberedAgain.fixed.isEmpty && numberedAgain.findings.isEmpty)]
-
-def problemTests (root : System.FilePath) : IO (List (String × Bool)) := do
-  project root
-  discard <| lint root { fix := true }
-  write root "docs/decisions/D2-again.md" "# D2. Again\n\nStatus: Accepted\n"
-  write root "docs/decisions/D4-wrong.md" "# D5. Wrong\n\nStatus: Accepted\n"
-  write root "docs/decisions/notes.md" "# Notes\n"
-  write root "docs/decisions/D6-unsaid.md" "# D6. Unsaid\n\nText.\n"
-  write root "docs/decisions/D7-other.md" "# D7. Other\n\nStatus: Rejected\n"
-  let report ← lint root { fix := true }
-  let decisions := report.findings.filter (·.rule == "decisions")
-  let unsaid := decisions.filter fun f => f.line == 3
-  return [
-    ("lint: two decisions with one number, a heading that is not its file's and a stray file "
-        ++ "are reported, and --fix leaves them",
-      decisions.length == 6
-        && (← (root / "docs/decisions/D2-again.md").pathExists)),
-    ("lint: a decision without a status line, or with another status, is reported",
-      unsaid.map (·.file.toString) == ["docs/decisions/D6-unsaid.md", "docs/decisions/D7-other.md"])]
+    ("lint --fix: the README holds no total", readme == "Trusted code.\n")]
 
 def citing : String :=
   "See `Lanes/A.lean`, `Lanes/{A,B}.lean` and `Lanes/`.\n"
@@ -107,7 +56,6 @@ def linkTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "README.md" ("Trusted code.\n" ++ citing)
   write root "docs/GUIDE.md" "Cites `Lanes/Nowhere.lean`.\n"
   write root "docs/area/notes.md" "- `Lanes/Away.lean`.\n"
-  write root "docs/decisions/D3-past.md" "# D3. Past\n\nStatus: Accepted\n\nWas `Lanes/Past.lean`.\n"
   write root "Lanes/C.lean" ("/-! Beside `Lanes/A.lean`. -/\n/-- Not `Lanes/Ghost.lean`. -/\n"
     ++ "def c := \"`Lanes/InAString.lean`\"\n-- `Lanes/Line.lean`\n")
   write root "infra/README.md" "`Lanes/Gone.lean`\n"
@@ -136,8 +84,6 @@ def linkTests (root : System.FilePath) : IO (List (String × Bool)) := do
         ("README.md", 9, "`Lanes/Missing/` does not exist"),
         ("docs/GUIDE.md", 1, "`Lanes/Nowhere.lean` does not exist"),
         ("docs/area/notes.md", 1, "`Lanes/Away.lean` does not exist")]),
-    ("lint links: the decisions are not checked",
-      !links.any fun f => f.file.toString.startsWith "docs/decisions"),
     ("codeSpans: double backquotes, and spans outside fences only",
       codeSpans "a ``x ` y`` b `z`\n```\n`no`\n```\n`w`" == [(1, "x ` y"), (1, "z"), (5, "w")]),
     ("expandBraces", expandBraces "a/{b,c}/{d,e}.lean"
@@ -206,27 +152,32 @@ def layerTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && Layers.imported? "def x := 1" == none)]
 
 
+def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  write root "Tests/Axioms/Area.lean" ("#guard_msgs in #print axioms Lanes.Area.kept\n"
+    ++ "#guard_msgs in #print axioms Lanes.Area.Inner.held\n")
+  write root "app/Proofs/Axioms.lean" "#guard_msgs in #print axioms App.safe\n"
+  write root "docs/CLAIMS.md" ("# Claims\n\n- It is kept. proved: `Area.kept`, `Inner.held`. trusts: the shell\n"
+    ++ "- The app is safe. proved: `App.safe`. tested: `Lost.name`\n"
+    ++ "- It is lost. proved: `Area.lost`, `kept`\n- It is bare. proved: none\n- It is open. not proved\n")
+  let report ← lint root
+  let claims := (report.findings.filter (·.rule == "claims")).map fun f => (f.line, f.message)
+  return [
+    ("lint claims: a name after `proved:` is gated by its full name or the end of it, in any gate; "
+        ++ "one in no gate, and a line that names none, are reported",
+      claims == [(5, "`Area.lost` is in no axiom gate"), (6, "`proved:` names no theorem")])]
+
 def tests : IO (List (String × Bool)) := do
   let root ← Tests.Live.scratch "lint"
-  let other ← Tests.Live.scratch "lint"
   let third ← Tests.Live.scratch "lint"
   let fourth ← Tests.Live.scratch "lint"
   let sixth ← Tests.Live.scratch "lint"
+  let seventh ← Tests.Live.scratch "lint"
   try
-    let results := (← fixTests root) ++ (← problemTests other) ++ (← linkTests third)
-      ++ (← oracleTests fourth) ++ (← layerTests sixth)
+    let results := (← fixTests root) ++ (← linkTests third)
+      ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
         && Generated.withCommas 1000000 == "1,000,000"),
-      ("replaceName: a reference is rewritten, the end of another name is not",
-        Generated.replaceName "D4-new-one.md, `new-one.md` (new-one.md)" "new-one.md" "D5-one.md"
-          == "D4-new-one.md, `D5-one.md` (D5-one.md)"),
-      ("indexText: the index is sorted by slug, each line with its number",
-        Generated.indexText none [⟨"D1-zeta.md", some 1, "zeta", "Zeta", "\nStatus: Accepted"⟩,
-            ⟨"D2-alpha.md", some 2, "alpha", "Alpha", "\nStatus: Accepted"⟩,
-            ⟨"new-beta.md", none, "beta", "Beta", "\nStatus: Accepted"⟩]
-          == "# Decisions\n\n## Index\n\n### Current\n\n- [D2. Alpha](D2-alpha.md)\n"
-            ++ "- [D1. Zeta](D1-zeta.md)\n"),
       ("countless: an entry whose count a merge dropped is found, prose after a comma is not",
         Generated.countless "| a | `A/B.lean`,  lines  It | `C.c`, 12 lines | `T.lean`, against x |"
           == ["A/B.lean"]),
@@ -239,7 +190,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, other, third, fourth, sixth] do
+    for dir in [root, third, fourth, sixth, seventh] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end Tests.Lint

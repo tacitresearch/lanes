@@ -9,7 +9,7 @@ public import Std.Data.String
 /-!
 # Typed tables, as values
 
-The data of the typed store (`docs/decisions/D111-typed-store.md`): a table has typed columns,
+The data of the typed store: a table has typed columns,
 of 64-bit integers, bytes, text and booleans, each nullable or not; its primary key is its first
 `key` columns; it declares secondary indexes, unique or not. A row is a list of values, and a
 database (`Db`) the rows of each table, sorted by primary key.

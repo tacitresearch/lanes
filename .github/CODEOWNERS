@@ -1,5 +1,5 @@
-# What a person reviews because proofs cannot: specs, trusted code, the C, CI and infrastructure,
-# and decisions (CONTRIBUTING.md). Everything else is evidenced by proofs, checks and tests, and
+# What a person reviews because proofs cannot: specs, trusted code, the C, CI and infrastructure
+# (CONTRIBUTING.md). Everything else is evidenced by proofs, checks and tests, and
 # has no owner here on purpose. Globs rather than paths where the tree may move.
 
 # Trusted code and what it is built and run with.
@@ -19,12 +19,9 @@
 /Lanes/Lib/Crypto/Sign.lean         @nathanrs
 /Lanes/Lib/Crypto/Verify.lean       @nathanrs
 
-# Decisions.
-/docs/decisions/  @nathanrs
-
 # Specs: the applications' (`Spec.lean`), the wire format's
 # (`WireSpec.lean`), the models of what the outside may do (`Lanes/Outside/`, the typed store's,
-# the services' and a shared cache's), which proofs about data rest on (D110), and the
+# the services' and a shared cache's), which proofs about data rest on, and the
 # behaviours, whose specs sit with them.
 **/*Spec.lean     @nathanrs
 /Lanes/Outside/   @nathanrs

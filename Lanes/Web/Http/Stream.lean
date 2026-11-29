@@ -11,7 +11,7 @@ public import Lanes.Web.Http.WireSpec
 What a streamed request or response is to the system behind the gate. A system sees each piece
 of a request body, and is asked for each part of a response, as a request of its own through the
 gate, so that pieces and parts take the path the request took, in its order, each with an id, a
-deadline and the gate's bound (`docs/decisions/` "Streams go through the gate").
+deadline and the gate's bound.
 
 - A **piece** repeats the head of the request it belongs to, with the piece's bytes as its body.
   The system answers it to say it has taken it: `503` asks for it again later, any other status

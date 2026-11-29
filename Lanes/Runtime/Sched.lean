@@ -146,7 +146,7 @@ def release (s : Slot sys i) : Bool × Slot sys i :=
   else (true, { s with status := .queued })
 
 /-- The next item and the state, taken out of the slot so that the step updates the state in
-place (D84). A message to an actor that is down starts it and stays queued, as in the kernel
+place. A message to an actor that is down starts it and stays queued, as in the kernel
 (`Kernel.run1`); a timer counts only if it is still pending (`Kernel.fire`). -/
 def take (s : Slot sys i) : Taken sys i × Slot sys i :=
   match s.mail.pop? with

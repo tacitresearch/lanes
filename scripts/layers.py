@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""The layered packages of `docs/decisions/D99-layered-packages.md`: the files, lines and imports
-between them.
+"""The layered packages: the files, lines and imports between them.
 
 Which package each module belongs to, and which packages each requires, is `LanesCli/Layers.lean`,
 which this script reads; `lake exe lanes lint` checks every import of `Lanes/` against it (rule
-`layering`), so this script does not. A file stays in the directory of its concern (D62), so a
+`layering`), so this script does not. A file stays in the directory of its concern, so a
 package is read from `homes`, not from a directory.
 
     python3 scripts/layers.py            # files, lines and imports between packages

@@ -13,7 +13,7 @@ public import Lanes.Data.Fifo
 The kernel is a runtime's whole decision logic as pure functions over a hash map of actors, a
 queue of messages and an agenda of timers, on one thread with no concurrency. It is the reference
 that `Http.Loopback` and the tests run; the runtime runs actors on worker threads through
-`Lanes.Runtime.Sched` instead (`docs/decisions/D116-free-running.md`).
+`Lanes.Runtime.Sched` instead.
 `Kernel.abs` reads a kernel state as a `SysState`, and `Lanes.Runtime.KernelSound` proves that
 each kernel operation is a run of `SysState.step`. Its driver (`Http.Loopback`) only moves
 data.
@@ -130,8 +130,8 @@ def settle (k : Kernel sys) (i : σ.Id) (r : sys.State i × List (Effect σ i)) 
   (if r.2.any Effect.isStop then k.down i else k, outs)
 
 /-- Actor `i` leaves memory when it is at rest: up, with no timers, in a state that starting it
-gives (`Actor.fresh`). Its next message starts it again as it was, so nothing can tell
-(`docs/decisions/D51-release-actors-at-rest.md`). Mail still queued for it is no reason to keep
+gives (`Actor.fresh`). Its next message starts it again as it was, so nothing can tell.
+Mail still queued for it is no reason to keep
 it: finding out would take a look through the queue, and its next message starts it as any
 other would. -/
 def rest (k : Kernel sys) (i : σ.Id) : Kernel sys :=
@@ -143,7 +143,7 @@ def rest (k : Kernel sys) (i : σ.Id) : Kernel sys :=
 /-- The state of `i`, taken out of its cell, which keeps its place in the table with `init` in
 its stead until `settle` writes the next state. The step is then given the only reference to the
 state, and updates it in place: read where it is, it would be shared with the table, and copied
-on every step (`docs/decisions/D84-the-kernel-takes-the-state-out-before-the-step.md`). -/
+on every step. -/
 def takeState (k : Kernel sys) (i : σ.Id) : Kernel sys × sys.State i :=
   match k.cells.get? i with
   | some c => (k.setCell i { c with state := (sys.actor i).init }, c.state)

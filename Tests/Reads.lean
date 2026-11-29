@@ -27,8 +27,8 @@ def balanceView (a : Acct) : View bankSys where
   answer get _ := Response.html (OutcomeView (.balance (get a List.mem_cons_self).balance)).render
 
 /-- The total of every account. On the runtime each account is read between its own steps, at its
-own moment, so beside transfers in flight the total is no consistent cut
-(`docs/decisions/D116-free-running.md`): a transfer whose source was read after its debit and whose
+own moment, so beside transfers in flight the total is no consistent cut:
+a transfer whose source was read after its debit and whose
 destination before its credit is missed, and one whose source was read before its debit and whose
 destination after its credit is counted twice. -/
 def totalView : View bankSys where

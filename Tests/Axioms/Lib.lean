@@ -491,3 +491,10 @@ import Lanes.Lib.Mail.Sound
 
 /-- info: 'Lanes.TimeFormat.parseHttpDate_print' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.TimeFormat.parseHttpDate_print
+
+-- Lanes.Lib.Mail.MessageSound
+/-- info: 'Lanes.Mail.Message.lines_fit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Message.lines_fit
+
+/-- info: 'Lanes.Mail.Message.header_bcc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.Message.header_bcc

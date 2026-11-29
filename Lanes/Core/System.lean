@@ -167,7 +167,7 @@ structure EnvModel (σ : Signature) where
   /-- Which stopped actors start again on their own, without waiting for a message. -/
   restarts : σ.Id → Bool := fun _ => false
   /-- Whether the process may restart: every actor goes back to its initial state, and what
-  was in flight, timers and outputs not yet handed over are lost (`Event.restart`, D110). -/
+  was in flight, timers and outputs not yet handed over are lost (`Event.restart`). -/
   mayRestart : Bool := false
 
 namespace EnvModel
