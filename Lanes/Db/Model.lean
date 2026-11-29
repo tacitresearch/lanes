@@ -74,6 +74,13 @@ structure State (Q A : Type) where
   worlds : List (World Q A)
   deriving DecidableEq, Hashable
 
+/-- A call on a database in memory: committed with what its transaction answers, or failed if
+it aborts, which changes nothing. -/
+def Handler.call {Q A : Type} (h : Handler Q A) (q : Q) (db : Db) : Result A × Db :=
+  match (h q).run db with
+  | .ok (a, db') => (.committed a, db')
+  | .error why => (.failed (.aborted why), db)
+
 variable {Q A : Type} [DecidableEq Q] [DecidableEq A]
 
 namespace World

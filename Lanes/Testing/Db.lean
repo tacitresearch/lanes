@@ -32,13 +32,8 @@ variable {Q A : Type}
 def empty (schema : Schema) (handler : Handler Q A) : BaseIO (Store Q A) :=
   return { db := ← IO.mkRef (Db.empty schema), handler }
 
-/-- Run a call: committed with what its transaction answers, or failed if it aborts, which
-changes nothing. -/
 def call (s : Store Q A) (q : Q) : BaseIO (Result A) :=
-  s.db.modifyGet fun db =>
-    match (s.handler q).run db with
-    | .ok (a, db') => (.committed a, db')
-    | .error why => (.failed (.aborted why), db)
+  s.db.modifyGet (s.handler.call q)
 
 end Store
 

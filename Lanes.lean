@@ -116,6 +116,7 @@ public import Lanes.Web.Html.Basic
 public import Lanes.Web.Html.Htmx
 public import Lanes.Web.Html.Syntax
 public import Lanes.Web.Http.Admit
+public import Lanes.Web.Http.Direct
 public import Lanes.Web.Http.Basic
 public import Lanes.Web.Http.Compress
 public import Lanes.Web.Http.Conn
