@@ -48,6 +48,8 @@ Invariants are proved per transaction.
 
 - What is claimed of an application's data is proved of each transaction (`Db.invariant`,
   `Txn.All.others`).
+- A transaction's proof is a weakest precondition, which `txn_wp` rewrites to a goal about rows
+  (`Lanes/Db/Wp.lean`).
 - That PostgreSQL behaves like the model is a premise, checked against runs recorded from
   PostgreSQL (`oracles/postgres/`).
 

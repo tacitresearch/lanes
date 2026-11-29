@@ -70,9 +70,9 @@ def sqlTests : List (String × Bool) :=
   let ins := Lanes.Postgres.Sql.statement (.insert kv (row 1 "a" (some (-5))))
   let upd := Lanes.Postgres.Sql.statement (.update kv (row 1 "a"))
   let scan := Lanes.Postgres.Sql.statement (.scan { table := kv, eq := [.int 1], order := .desc, limit := 3 })
-  [ ("typed store sql: an insert", ins.sql ==
-      "INSERT INTO \"kv\" (\"k\", \"v\", \"n\") VALUES ($1::bigint, $2::text, $3::bigint) ON CONFLICT DO NOTHING RETURNING 1"
-      && ins.params == [some "1", some "a", some "-5"]),
+  [ ("typed store sql: an insert reads that its key and its unique values are free", ins.sql ==
+      "INSERT INTO \"kv\" (\"k\", \"v\", \"n\") SELECT $1::bigint, $2::text, $3::bigint WHERE NOT EXISTS (SELECT 1 FROM \"kv\" WHERE \"k\" = $4::bigint) AND NOT EXISTS (SELECT 1 FROM \"kv\" AS o WHERE NOT (o.\"k\" = $5::bigint) AND ((o.\"v\" = $6::text))) RETURNING 1"
+      && ins.params == [some "1", some "a", some "-5", some "1", some "1", some "a"]),
     ("typed store sql: an update checks the unique index", upd.sql ==
       "UPDATE \"kv\" SET \"v\" = $1::text, \"n\" = $2::bigint WHERE \"k\" = $3::bigint AND NOT EXISTS (SELECT 1 FROM \"kv\" AS o WHERE NOT (o.\"k\" = $4::bigint) AND ((o.\"v\" = $5::text))) RETURNING 1"
       && upd.params == [some "a", none, some "1", some "1", some "a"]),
@@ -96,9 +96,10 @@ def sqlTests : List (String × Bool) :=
 
 def retryTests : List (String × Bool) :=
   let fields (code : String) : List Lanes.Postgres.Field := [{ code := 'C'.toNat.toUInt8, value := code }]
-  [ ("typed store retry: serialization failures and deadlocks are conflicts, other errors are not",
+  [ ("typed store retry: serialization failures, deadlocks and unique violations are conflicts, other errors are not",
       Lanes.Postgres.Sql.classify (.error (fields "40001")) == .conflict
         && Lanes.Postgres.Sql.classify (.error (fields "40P01")) == .conflict
+        && Lanes.Postgres.Sql.classify (.error (fields "23505")) == .conflict
         && Lanes.Postgres.Sql.classify (.error (fields "22012")) == .error "22012"),
     ("typed store retry: a COMMIT whose reply is lost is unknown",
       Lanes.Postgres.Sql.committed () .unknown == .unknown

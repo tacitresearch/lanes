@@ -397,6 +397,11 @@ Conventions:
   as goals. It lifts to every system under every fault model (`System.invariant_of_actor`). The
   goals quantify over the step's context (`ctx`, the moment `t` of a recovery): an actor that
   ignores it reduces `stepAt ctx` to its `step` by unfolding.
+- Prove that a handler keeps an invariant of the database (`Preserves`) with `Preserves.of_wp`.
+  Split on the request, then `txn_wp [handler]` rewrites each transaction's postcondition to a
+  goal about rows, which `grind` closes given the invariant's definitions. A `match` on what a
+  read answered is split by hand, and `txn_wp` run again. The lemmas are in
+  `Lanes/Db/Wp.lean`, and `Tests/Wp.lean` proves a counter with them.
 - A lemma that does not mention the system a proof is about moves out of that proof's file.
   Look in these, and in core `List`, before proving a helper:
   - lists: `Lanes/Proof/List/`, at the end of the file of its topic (`Erase`, `Prefix`, `Fold`,
