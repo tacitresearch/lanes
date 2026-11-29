@@ -37,16 +37,17 @@ acted on is refused (`409`).
 
 ## How it works
 
-- `Rookery/App.lean`: the tables (`lanes_data … table …`), one transaction per request
-  (`handler`), and the front, an actor that keeps nothing: it sends each request to the store
-  under its own id and answers with what the store answered. The tables are `members`, `posts`
+- `Rookery/App.lean`: the tables (`lanes_data … table …`) and one transaction per request
+  (`handler`). The system is the library's relay (`Db.Relay`, `Lanes/Db/Relay.lean`), an actor
+  that keeps nothing: it sends each request to the store under its own id and answers with what
+  the store answered. The tables are `members`, `posts`
   (keyed by author and id), `follows`, `windows` (each member's rate-limit window), `counters`
   (the next post's id, the next session's, the members so far), `api_keys` (the API changes acted
   on, `Lanes.Db.Keys`), and the failed log-ins and open sessions of `Lanes/Web/Auth/Rows.lean`.
 - `Rookery/Web.lean`: the pages, the API and the bridge, and what is done where a request
   arrives, before it enters: the time it arrived, a sign-up's password hashed with a random salt
   (`Auth.Password.hash`), a log-in's checked against the stored hash (`Auth.Password.verify`).
-- `Rookery/Serve.lean`: the front behind the gate, its calls run on PostgreSQL
+- `Rookery/Serve.lean`: the relay behind the gate, its calls run on PostgreSQL
   (`Postgres.Typed.serve`), and `arrive`, which reads a log-in's stored hash in a transaction of
   its own. It decides nothing.
 - `migrations/`: the tables, in SQL.
@@ -112,7 +113,7 @@ signs for `Response.name`, which `handler_name` proves is the request's.
 
 ## What is checked
 
-`Check.lean`, run by `lake test`: the front beside the store's model, with rookery's own
+`Check.lean`, run by `lake test`: the relay beside the store's model, with rookery's own
 transactions, two accounts and bounds small enough to reach (one session, two failures, three
 posts kept, one follow, two posts a window, timelines of two). Every order of a script's
 requests, each sent once those it waits for are answered; in the last, answers lost, a lost

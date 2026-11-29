@@ -482,12 +482,14 @@ theorem bounded_empty : Bounded config (Db.empty (schema config)) := by
   constructor <;> intro x hx <;> simp [rows_empty] at hx
 
 /-- **Every bound of a member's window and failed log-ins holds** in every database the store
-may hold after any run of the front beside the store's model: with lost `COMMIT`s, failures,
+may hold after any run of the relay beside the store's model: with lost `COMMIT`s, failures,
 calls taking effect late, restarts, and every call still outstanding taking effect. -/
-theorem bounded_always (cfg : Db.Config) {events : List (Event sig)} {s : Db.State Ask Response}
-    (hrun : (Db.outside cfg (handler config) (Db.empty (schema config)) port).after events = some s) :
+theorem bounded_always (cfg : Db.Config) {events : List (Event (Relay.sig Ask Response))}
+    {s : Db.State Ask Response}
+    (hrun : (Db.outside cfg (handler config) (Db.empty (schema config))
+      (Relay.port Ask Response)).after events = some s) :
     ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler config) w.fuel, Bounded config w'.db :=
-  Db.invariant cfg port (bounded_empty config) (preserves config hlimit hmax) hrun
+  Db.invariant cfg _ (bounded_empty config) (preserves config hlimit hmax) hrun
 
 end
 

@@ -5,7 +5,7 @@ import Lanes.Testing
 /-!
 # Model checks, the bridge, and rookery on PostgreSQL
 
-The front beside the store's model (`Lanes/Db/Model.lean`), with rookery's own transactions:
+The relay beside the store's model (`Lanes/Db/Model.lean`), with rookery's own transactions:
 every order of a script's requests, each sent once those it waits for are answered, and in the
 last scenario answers lost, a lost `COMMIT` taking effect late or never, and the process
 restarting. Each claim is judged in every database the store may hold. Bounds are small enough
@@ -19,9 +19,6 @@ PostgreSQL, killed and started again (`Rookery.Live`).
 namespace Rookery.Check
 
 open Lanes Lanes.Db
-
-instance : sig.Inspect := {}
-instance : system.Inspect := {}
 
 def config : Config :=
   { maxAccounts := 2, maxSessions := 1, maxFailures := 2, maxPosts := 3, maxFollows := 1,
@@ -49,7 +46,7 @@ instance : BEq Client := instBEqOfDecidableEq
 def Client.ready (d : Client) (waits : List Nat) : Bool :=
   waits.all fun w => d.answered.any (·.1 == w) || d.failed.contains w
 
-def client (script : Script) : Outside sig Client where
+def client (script : Script) : Outside (Relay.sig Ask Response) Client where
   init := { toSend := script }
   allow d
     | .request n a =>
@@ -66,13 +63,15 @@ def client (script : Script) : Outside sig Client where
 abbrev D := Client × Db.State Ask Response
 
 def world (script : Script) :=
-  (client script).both (Db.outside {} (handler config) (Db.Db.empty (schema config)) port)
+  (client script).both
+    (Db.outside {} (handler config) (Db.Db.empty (schema config)) (Relay.port Ask Response))
     fun x => x matches .request ..
 
-def samples (losses : Bool) (d : D) : List In :=
-  d.1.toSend.map (fun (n, a, _) => .request n a) ++ Db.samples (handler config) port losses losses d.2
+def samples (losses : Bool) (d : D) : List (Relay.In Ask Response) :=
+  d.1.toSend.map (fun (n, a, _) => .request n a)
+    ++ Db.samples (handler config) (Relay.port Ask Response) losses losses d.2
 
-abbrev W := World system D
+abbrev W := World (Relay.system Ask Response) D
 
 /-! ## The claims, in every database the store may hold -/
 
@@ -120,7 +119,7 @@ def always : List (Check.Property W) :=
     .always "a member has at most one API change remembered" (everyDb · oneKey) ]
 
 def check (script : Script) (claims : List (Check.Property W)) (losses := false) (restarts := 0) :=
-  Check.system system
+  Check.system (Relay.system Ask Response)
     { env := { mayRestart := restarts > 0 }, driver := (world script).driver (samples losses),
       maxRestarts := restarts }
     (always ++ claims) {}
@@ -236,7 +235,8 @@ def apiPost (path : String) (body : String) (token : String) : Http.Request :=
 def salt : ByteArray := ByteArray.mk (Array.replicate 16 7)
 
 /-- As the server takes a request: `arrive`, then `prepare`, then `decode`. -/
-def decoded (r : Http.Request) (stored : Option String := none) : Except Http.Response Rookery.In :=
+def decoded (r : Http.Request) (stored : Option String := none) :
+    Except Http.Response (Relay.In Ask Response) :=
   decode settings 9 (prepare settings (arrive settings 0 salt stored r))
 
 def asked (r : Http.Request) (stored : Option String := none) : Except Http.Response Request :=
@@ -329,7 +329,7 @@ def live : IO (List (String × Bool)) := do
 
 def main (args : List String) : IO UInt32 := do
   let json := Testing.wantsJson args
-  let results : List (String × Check.Report W (Event sig)) :=
+  let results : List (String × Check.Report W (Event (Relay.sig Ask Response))) :=
     [ ("posts, a follow, a timeline after a delete, a delete by another", check social socialClaims),
       ("a bot's token, a post retried with its seq, an older seq, the window full, a seq reused",
         check bots botClaims),

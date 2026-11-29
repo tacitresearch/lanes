@@ -9,7 +9,7 @@ import Lanes.Services.S3
 /-!
 The edge of the shelf: the sign-in, the session cookie, the pages, the forms for the store and
 the server. `arrive` is the only IO of its own: the sign-in, the time, and asking the store for
-an upload. The calls of the front to the database are run by whatever `start` is given:
+an upload. The calls of the relay to the database are run by whatever `start` is given:
 PostgreSQL in `main`, the test kit's store in memory in the test.
 -/
 
@@ -198,7 +198,8 @@ def request (s : Settings) (r : Http.Request) : Except Http.Response Request :=
     Routes.delete.handle fun (file, ()) r => signed s r fun who => .delete who (Int64.ofNat file)
   ] r).getD (.error notFound)
 
-def decode (s : Settings) (id : ReqId) (r : Http.Request) : Except Http.Response In :=
+def decode (s : Settings) (id : ReqId) (r : Http.Request) :
+    Except Http.Response (Db.Relay.In Request Answer) :=
   (request s r).map (.request id)
 
 def encode (s : Settings) : Answer → Http.Response
@@ -209,7 +210,7 @@ def encode (s : Settings) : Answer → Http.Response
   | .refused _ => page (Message "Not yours" "Only its uploader can delete a file.") 403
   | .full => page (Message "Full" "The shelf holds as many files as it may.") 503
 
-def bridge (s : Settings) : Bridge sig where
+def bridge (s : Settings) : Bridge (Db.Relay.sig Request Answer) where
   decode := decode s
   encode
     | .answered id a => some (id, encode s a)
@@ -259,12 +260,14 @@ structure Deployment where
   server : Http.ServerConfig
   signIn : OAuth.SignIn.Config
 
-abbrev Site (d : Deployment) := Http.admittedFronted system (bridge d.settings)
+abbrev Site (d : Deployment) :=
+  Http.admittedFronted (Db.Relay.system Request Answer) (bridge d.settings)
 
-/-- Serve the shelf, each call of the front to the database run by `call`. -/
+/-- Serve the shelf, each call of the relay to the database run by `call`. -/
 def start (d : Deployment) (call : Request → Async (Db.Result Answer)) : Async (Http.Server (Site d)) := do
   let signIn ← OAuth.SignIn.start d.signIn
-  Http.serveStore system (bridge d.settings) port call d.server
+  Http.serveStore (Db.Relay.system Request Answer) (bridge d.settings)
+    (Db.Relay.port Request Answer) call d.server
     (arrive := some (arrive d.settings signIn))
 
 end Shelf

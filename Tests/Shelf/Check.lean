@@ -14,11 +14,8 @@ namespace Tests.Shelf
 
 open Lanes _root_.Shelf
 
-instance : sig.Inspect := {}
-instance : system.Inspect := {}
-
 /-- The members' browsers: the requests still to send, each with the requests whose answers it
-waits for, and what the front answered. -/
+waits for, and what the relay answered. -/
 structure Browsers where
   toSend : List (Nat × Request × List Nat)
   answered : List (Nat × Answer) := []
@@ -26,7 +23,8 @@ structure Browsers where
 
 instance : BEq Browsers := instBEqOfDecidableEq
 
-def browsers (requests : List (Nat × Request × List Nat)) : Outside sig Browsers where
+def browsers (requests : List (Nat × Request × List Nat)) :
+    Outside (Db.Relay.sig Request Answer) Browsers where
   init := { toSend := requests }
   allow d
     | .request n r => match d.toSend.find? (·.1 == n) with
@@ -65,11 +63,12 @@ def buggy (config : Config) : Db.Handler Request Answer
 
 def report (handler : Config → Db.Handler Request Answer) :=
   let world := (browsers requests).both
-    (Db.outside {} (handler { maxFiles := 1 }) (Db.Db.empty schema) port) fun x => x matches .request ..
+    (Db.outside {} (handler { maxFiles := 1 }) (Db.Db.empty schema) (Db.Relay.port Request Answer))
+    fun x => x matches .request ..
   let samples := fun (d : D) =>
-    d.1.toSend.map (fun (n, r, _) => In.request n r)
-      ++ Db.samples (handler { maxFiles := 1 }) port false false d.2
-  Check.system system { driver := world.driver samples }
+    d.1.toSend.map (fun (n, r, _) => Db.Relay.In.request n r)
+      ++ Db.samples (handler { maxFiles := 1 }) (Db.Relay.port Request Answer) false false d.2
+  Check.system (Db.Relay.system Request Answer) { driver := world.driver samples }
     [ .always "the shelf holds at most one upload" fun w =>
         w.driver.2.worlds.all fun world => (uploadsOf world.db).length ≤ 1,
       .sometimes "the shelf is full" fun w => w.driver.1.answered.any (·.2 == .full),

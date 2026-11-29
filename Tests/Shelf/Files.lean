@@ -7,8 +7,9 @@ import Lanes
 /-!
 # A shelf of files
 
-The tables, the transactions and the front. Members put files on a shared shelf and take their
-own off. This file is logic only: no IO (Lanes rule 2.4), and no theorems.
+The tables and the transactions. Members put files on a shared shelf and take their own off.
+This file is logic only: no IO (Lanes rule 2.4), and no theorems. The system is the library's
+relay (`Db.Relay.system Request Answer`).
 -/
 
 namespace Shelf
@@ -93,45 +94,5 @@ def handler (config : Config) : Handler Request Answer
     | none => return .notSeen file
   | .delete who file => do
     if ← uploads.delete [.text who, .int file] then return .deleted file else return .refused file
-
-/-! ## The front: it sends each request to the store and answers with what the store answered -/
-
-abbrev ReqId := Nat
-
-inductive In where
-  | request (id : ReqId) (r : Request)
-  | store (reply : Db.Reply Answer)
-  deriving DecidableEq, Repr, Hashable
-
-inductive Out where
-  | call (c : Db.Call Request)
-  | answered (id : ReqId) (a : Answer)
-  | failed (id : ReqId)
-  deriving DecidableEq, Repr, Hashable
-
-abbrev sig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Out
-
-def step : In → List (Effect sig ())
-  | .request id r => [.emit (.call ⟨id, r⟩)]
-  | .store ⟨id, .committed a⟩ => [.emit (.answered id a)]
-  | .store ⟨id, _⟩ => [.emit (.failed id)]
-
-abbrev system : System sig where
-  State _ := Unit
-  actor _ := { init := (), step := fun _ x => ((), step x) }
-  accept x := ⟨(), x⟩
-
-def port : Db.Port sig Request Answer where
-  call
-    | .call c => some c
-    | _ => none
-  reply r := .store r
-  replied
-    | .store r => some r
-    | _ => none
 
 end Shelf
