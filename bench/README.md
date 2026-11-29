@@ -604,8 +604,8 @@ shares count:
   the reply is read, or if the driver's sockets leave libuv.
 - The caller's `←` after each reply is a task run twice. A driver that hands the next step to
   `Session.exec` as a function would run it on the task the read woke.
-- `COMMIT` with the last statement, and statements prepared once a connection, are as "The
-  four answers" says.
+- `COMMIT` with the last statement is as "The four answers" says. Statements are prepared once
+  a connection: "Statements prepared once a connection", below.
 
 ## Results
 
@@ -796,3 +796,43 @@ The runs with a pool of 96 and with 24 CPUs for PostgreSQL are at 256 connection
 with the load generator on 8 CPUs (commit 87e598ed894b). `Pool.Config.waiting_max` is 100 by
 default: at 1,024 connections one process with that default answered 46% of its reads `503`, so
 these runs set it to 1,024.
+
+### Statements prepared once a connection (2026-11-29, commits 4d6c9542e0ea and 99fd4596f4b8)
+
+c7a.16xlarge, idle. The server has 32 CPUs, PostgreSQL 16.15 has 16 and the load generator 16.
+256 connections, `POOL` 64, three runs of 10 s, medians. No run was disturbed and no request
+failed. Every server sent 3.00 statements a read and 4.00 a write, at `SERIALIZABLE`, with
+1.000 attempts a request. "Before" is the driver that sent `Parse` with each statement; "after"
+is the driver that keeps each statement parsed (`Statement.prepare`).
+
+| server | round trips | req/s | PostgreSQL CPU µs/req | PostgreSQL cores | server CPU µs/req |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `go-db-read` | 3 | 128,386 | 73.6 | 9.4 | 196 |
+| `go-db-read-exec` | 3 | 102,830 | 104.2 | 10.7 | 228 |
+| `go-db-read-pipe` | 1 | 136,038 | 70.2 | 9.6 | 162 |
+| `lanes-db-read-x16`, before | 2 | 112,122 | 92.7 | 10.4 | 195 |
+| `lanes-db-read-x16`, after | 2 | 138,856 | 55.6 | 7.7 | 170 |
+| `go-db-write` | 4 | 32,215 | 144.5 | 4.6 | 250 |
+| `go-db-write-exec` | 4 | 31,562 | 212.5 | 6.7 | 245 |
+| `go-db-write-pipe` | 2 | 31,816 | 185.2 | 5.9 | 186 |
+| `lanes-db-write-x16`, before | 3 | 32,174 | 205.0 | 6.6 | 290 |
+| `lanes-db-write-x16`, after | 3 | 32,722 | 126.4 | 4.1 | 261 |
+
+The Go rows and the "before" rows are one run (commit 4d6c9542e0ea). In the run of the "after"
+rows (commit 99fd4596f4b8) `go-db-read` cost PostgreSQL 72.3 µs and `go-db-write` 139.8 µs.
+
+- A statement parsed at each use costs PostgreSQL 31 µs a read and 68 µs a write: `-exec`
+  against pgx's default, which differ in nothing else.
+- That was the whole of the difference between Lanes and Go. With `Parse` at each use Lanes
+  cost PostgreSQL less than Go doing the same (92.7 against 104.2 µs a read, 205.0 against
+  212.5 µs a write), because it sends `BEGIN` with the first statement.
+- With its statements prepared, a Lanes read costs PostgreSQL 40% less (92.7 to 55.6 µs) and a
+  write 38% less (205.0 to 126.4 µs). Both are below Go's default.
+- Sixteen processes serve 24% more reads (112,122 to 138,856 a second), 5% more than Go.
+  Writes stay near 32,000 a second, where the pool of 64 is the limit.
+- A read costs the Lanes server 13% less CPU, and a write 10% less: a `Bind` is shorter to
+  write than a `Parse` with the statement's text.
+- The isolation level and the statement's text are not a cost. Replayed by hand on PostgreSQL
+  17.11 on an M1 Pro, 8 connections, a Lanes read costs PostgreSQL 74.6 µs at `SERIALIZABLE`,
+  76.3 µs read only, 73.2 µs at `READ COMMITTED` and 75.1 µs with Go's text. Those four are
+  within the noise of that machine.
