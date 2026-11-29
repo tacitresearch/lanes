@@ -16,13 +16,13 @@ object of the parts a CompleteMultipartUpload lists, in order.
 5 MiB, no more than 10,000, and together the whole body in order (`Plan.count_le`,
 `Plan.range_full`, `Plan.range_next`, `Plan.range_last`). `Flow` is an upload from the server, a
 pure machine: what to send next (`Flow.next`) and what an answer, or none, does (`Flow.answer`).
-It retries each call up to `maxAttempts` and aborts an upload it gives up on, a Complete not
-answered included. When S3 says the upload is gone after a Complete was sent, it asks the
-object's `HEAD` and takes the upload for done only on the ETag a Complete of its parts gives
-(`Flow.done_completed`). It ends `failed` only when no Complete of the upload can make the
-object (`Flow.failed_settled`), and `unknown` when a Complete was sent and neither the abort
-nor the `HEAD` was answered. `S3.upload` (`Lanes/Services/S3/IO/Client.lean`) only performs it. It is model-checked
-against `Lanes.Multipart`'s model of the store (`Tests/Multipart.lean`).
+It retries each call up to `maxAttempts` and aborts an upload it gives up on. It ends `failed`
+only when no Complete was sent (`Flow.failed_unsent`). After one was sent, an abort answered or
+refused as gone does not say that no Complete took effect, so it asks the object's `HEAD`: the
+ETag a Complete of its parts gives is `done` (`Flow.done_completed`), and anything else is
+`unknown`. `S3.upload` (`Lanes/Services/S3/IO/Client.lean`) only performs it. It is proved
+(`Lanes/Services/S3/MultipartSound.lean`) and model-checked (`Tests/Multipart.lean`) against
+`Lanes.Multipart`'s model of the store.
 -/
 
 @[expose] public section
@@ -139,7 +139,7 @@ inductive Step where
   | part (uploadId : String) (number : PartNumber) (first stop : Nat)
   | complete (uploadId : String) (manifest : Manifest)
   | abort (uploadId : String)
-  /-- After a Complete, the upload gone: is its object there? -/
+  /-- After a Complete, the upload aborted or gone: is its object there? -/
   | check
   deriving DecidableEq, Repr, Hashable
 
@@ -148,14 +148,14 @@ inductive Phase where
   /-- The parts answered so far, from the first, with their ETags. -/
   | uploading (uploadId : String) (done : List (PartNumber × String))
   | completing (uploadId : String) (manifest : Manifest)
-  /-- The upload is gone after a Complete of `manifest` was sent. -/
+  /-- A Complete of `manifest` was sent, and the upload aborted or gone. -/
   | checking (manifest : Manifest)
   /-- `sent`: the manifest of a Complete sent, which may have taken effect. -/
   | aborting (uploadId : String) (why : String) (sent : Option Manifest)
   | done (etag : Option String)
-  /-- No Complete of the upload can make the object from now on. -/
+  /-- No Complete of the upload was sent. -/
   | failed (why : String)
-  /-- A Complete was sent, and neither the abort nor the check after it was answered. -/
+  /-- A Complete was sent, and nothing showed its object: it may be made yet. -/
   | unknown (why : String)
   deriving DecidableEq, Repr, Hashable
 
@@ -241,15 +241,14 @@ def onComplete (f : Flow) (id : String) (m : Manifest) : Option Answer → Flow
 def onCheck (f : Flow) (m : Manifest) : Option Answer → Flow
   | some (.found info) =>
     f.moveTo (if info.etag.isSome && info.etag == etagOf m then .done info.etag
-      else .failed "the object there has another ETag")
-  | some .missing => f.moveTo (.failed "the upload did not complete")
+      else .unknown "a Complete was sent, and the object there has another ETag")
+  | some .missing => f.moveTo (.unknown "a Complete was sent, and no object is there")
   | some (.stored _) | some (.object ..) | some .deleted | some (.listed _) | some (.started _)
   | some (.completed _) | some (.parts _) | some (.refused ..) | some .unreadable | none =>
     f.retry (.unknown "the object could not be checked")
 
 def onAbort (f : Flow) (why : String) (sent : Option Manifest) : Option Answer → Flow
-  | some .deleted => f.moveTo (.failed why)
-  | some (.refused _ "NoSuchUpload") =>
+  | some .deleted | some (.refused _ "NoSuchUpload") =>
     match sent with
     | some m => f.moveTo (.checking m)
     | none => f.moveTo (.failed why)
@@ -284,11 +283,10 @@ def Completed (f : Flow) (a : Option Answer) (etag : Option String) : Prop :=
     ∨ ∃ m info tag, f.phase = .checking m ∧ a = some (.found info) ∧ etagOf m = some tag
       ∧ info.etag = some tag ∧ etag = some tag
 
-def Settled (f : Flow) (a : Option Answer) : Prop :=
-  f.phase = .creating
-    ∨ (∃ id why, f.phase = .aborting id why none)
-    ∨ (∃ id why sent, f.phase = .aborting id why sent ∧ a = some .deleted)
-    ∨ ∃ m, f.phase = .checking m ∧ (a = some .missing ∨ ∃ info, a = some (.found info))
+/-- A Complete has been sent, or is the call now due. -/
+def _root_.Lanes.S3.Multipart.Phase.sent : Phase → Bool
+  | .completing .. | .checking _ | .aborting _ _ (some _) | .done _ | .unknown _ => true
+  | .creating | .uploading .. | .aborting _ _ none | .failed _ => false
 
 local macro "phases " h:ident : tactic => `(tactic| (
   unfold answer at $h:ident
@@ -300,7 +298,7 @@ local macro "phases " h:ident : tactic => `(tactic| (
   all_goals try unfold onAbort at $h:ident
   all_goals repeat' split at $h:ident
   all_goals try (unfold retry at $h:ident; split at $h:ident)
-  all_goals try (simp_all [moveTo, Settled, Completed]; done)))
+  all_goals try (simp_all [moveTo, Phase.sent, Completed]; done)))
 
 theorem answer_done {f : Flow} {a : Option Answer} {etag : Option String}
     (h : (f.answer a).phase = .done etag) : f.phase = .done etag ∨ Completed f a etag := by
@@ -311,16 +309,11 @@ theorem answer_done {f : Flow} {a : Option Answer} {etag : Option String}
   simp only [moveTo, Phase.done.injEq] at h
   exact .inr (.inr ⟨m, info, tag, hp, rfl, by rw [← he, ht], ht, by rw [← h, ht]⟩)
 
-theorem answer_failed {f : Flow} {a : Option Answer} {why : String}
-    (h : (f.answer a).phase = .failed why) : f.phase = .failed why ∨ Settled f a := by
-  phases h
-
-/-- The flow asks `HEAD` only when S3 said the upload is gone, after a Complete of the manifest
-was sent. -/
-theorem checking_gone {f : Flow} {a : Option Answer} {m : Manifest}
+/-- The flow asks `HEAD` only after a Complete of that manifest, or an abort that carries it. -/
+theorem checking_sent {f : Flow} {a : Option Answer} {m : Manifest}
     (h : (f.answer a).phase = .checking m) :
-    f.phase = .checking m ∨ ∃ id status, a = some (.refused status "NoSuchUpload")
-      ∧ (f.phase = .completing id m ∨ ∃ why, f.phase = .aborting id why (some m)) := by
+    f.phase = .checking m ∨ (∃ id, f.phase = .completing id m)
+      ∨ ∃ id why, f.phase = .aborting id why (some m) := by
   phases h
 
 /-- An abort carries a manifest only after a Complete of it was sent. -/
@@ -329,11 +322,23 @@ theorem aborting_sent {f : Flow} {a : Option Answer} {id why : String} {m : Mani
     f.phase = .aborting id why (some m) ∨ f.phase = .completing id m := by
   phases h
 
-/-- An abort carries no manifest only while parts are uploaded, before any Complete. -/
-theorem aborting_unsent {f : Flow} {a : Option Answer} {id why : String}
-    (h : (f.answer a).phase = .aborting id why none) :
-    f.phase = .aborting id why none ∨ ∃ done, f.phase = .uploading id done := by
-  phases h
+theorem answer_sent {f : Flow} {a : Option Answer} (h : f.phase.sent = true) :
+    (f.answer a).phase.sent = true := by
+  by_cases hs : (f.answer a).phase.sent = true
+  · exact hs
+  · phases hs
+
+/-- A flow is `sent` from a Complete on and not before, so one that ends `unknown` sent one. -/
+theorem answer_unsent {f : Flow} {a : Option Answer} (h : f.phase.sent = false)
+    (hs : (f.answer a).phase.sent = true) :
+    ∃ id m, (f.answer a).phase = .completing id m := by
+  generalize hg : f.answer a = g at hs ⊢
+  phases hg
+  all_goals
+    subst hg
+    first
+      | exact ⟨_, _, rfl⟩
+      | simp_all [moveTo, Phase.sent]
 
 /-- A run that ends `done` had a Complete answered `completed`, or a `HEAD` that answered the
 ETag a Complete of its manifest gives. -/
@@ -349,18 +354,35 @@ theorem done_completed {f : Flow} {answers : List (Option Answer)} {etag : Optio
     · obtain ⟨before, b, after, rfl, hc⟩ := ih hd h
       exact ⟨a :: before, b, after, rfl, hc⟩
 
-/-- A run that ends `failed` had no Complete sent, or an abort answered, or a `HEAD` that did
-not find the object after S3 said the upload is gone. -/
-theorem failed_settled {f : Flow} {answers : List (Option Answer)} {why : String}
-    (hf : f.phase ≠ .failed why) (h : (answers.foldl answer f).phase = .failed why) :
-    ∃ before a after, answers = before ++ a :: after ∧ Settled (before.foldl answer f) a := by
+theorem foldl_sent {answers : List (Option Answer)} {f : Flow} (h : f.phase.sent = true) :
+    (answers.foldl answer f).phase.sent = true := by
   induction answers generalizing f with
-  | nil => exact absurd h hf
-  | cons a rest ih =>
-    by_cases hd : (f.answer a).phase = .failed why
-    · exact ⟨[], a, rest, rfl, (answer_failed hd).resolve_left hf⟩
-    · obtain ⟨before, b, after, rfl, hc⟩ := ih hd h
-      exact ⟨a :: before, b, after, rfl, hc⟩
+  | nil => exact h
+  | cons a rest ih => exact ih (answer_sent h)
+
+/-- A run that ends `failed` sent no Complete, at any point of it. -/
+theorem failed_unsent {f : Flow} {before later : List (Option Answer)} {why : String}
+    (h : ((before ++ later).foldl answer f).phase = .failed why) :
+    ∀ id m, (before.foldl answer f).next ≠ some (.complete id m) := by
+  intro id m hnext
+  rw [List.foldl_append] at h
+  have hs : (before.foldl answer f).phase.sent = true := by
+    unfold next at hnext
+    split at hnext <;> simp_all [Phase.sent]
+  have := foldl_sent (answers := later) hs
+  simp [h, Phase.sent] at this
+
+/-- A run that sent a Complete ends `done`, `unknown`, or still due a call. -/
+theorem sent_ends {f : Flow} {before later : List (Option Answer)} {id : String} {m : Manifest}
+    (h : (before.foldl answer f).phase = .completing id m)
+    (hend : ((before ++ later).foldl answer f).next = none) :
+    (∃ etag, ((before ++ later).foldl answer f).phase = .done etag)
+      ∨ ∃ why, ((before ++ later).foldl answer f).phase = .unknown why := by
+  have hs := foldl_sent (answers := later) (f := before.foldl answer f) (by simp [h, Phase.sent])
+  rw [← List.foldl_append] at hs
+  generalize (before ++ later).foldl answer f = g at hs hend
+  unfold next at hend
+  split at hend <;> simp_all [Phase.sent]
 
 end Flow
 

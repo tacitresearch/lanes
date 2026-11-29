@@ -10,12 +10,11 @@ The multipart upload's model (`Lanes/Services/S3/MultipartModel.lean`) on runs w
 model checks against it (rule 5.1).
 
 - The server's flow (`S3.Multipart.Flow`), the code `S3.upload` runs, as an actor: the store
-  answers each call once, late, never, `unknown`, refused for a moment, refused because the
-  upload is gone or because a part is wrong, and a late answer may come after the call was made
-  again. A part's content is its range of the body and its tag the range, so a part sent twice
+  answers each call once, or never, `unknown`, refused for a moment, refused because the upload is
+  gone or because a part is wrong. A call with no answer may take effect at any time after. A part's content is its range of the body and its tag the range, so a part sent twice
   is the same part, as a retry is. Whatever happens, every Complete sent lists exactly the parts
   of the plan, in order, each with the tag its upload was answered; the flow is done only when
-  the store may hold that object, and failed only when no Complete was answered `completed`.
+  the store may hold that object, and failed only when no Complete was sent.
 - A browser that puts every part at once, so answers come in any order, puts again a part whose
   answer was lost, and completes, again when that answer is lost: what a read sees is the parts in
   order, and no Complete is answered for another listing.
@@ -97,23 +96,30 @@ def modelTests : List (String × Bool) :=
           call 4 (.complete () 7 listing), ans 4 .completed])
         && !run (parts ++ [call 3 (.complete () 7 listing), ans 3 .completed,
           call 4 (.complete () 7 [(1, tag p1)]), ans 4 .completed])),
-    ("multipart model: once completed a read finds the object, and once aborted nothing completes",
+    ("multipart model: once completed a read finds the object, and once an abort is answered no Complete sent after takes effect",
       !run (parts ++ [call 3 (.complete () 7 listing), ans 3 .completed, call 4 (.get ()),
           ans 4 .missing])
         && !run (parts ++ [call 3 (.abort 7), ans 3 .aborted, call 4 (.complete () 7 listing),
           ans 4 .completed])
         && !run (parts ++ [call 3 (.abort 7), ans 3 .aborted, call 4 (.complete () 7 listing),
           lost 4, call 5 (.get ()), ans 5 (.found [p1, p2])])),
+    ("multipart model: an abort answered leaves a Complete sent before it, which may take effect before or after",
+      run (parts ++ [call 3 (.complete () 7 listing), ans 3 .completed, call 4 (.abort 7),
+          ans 4 .aborted, call 5 (.get ()), ans 5 (.found [p1, p2])])
+        && run (parts ++ [call 3 (.complete () 7 listing), lost 3, call 4 (.abort 7), ans 4 .aborted,
+          call 5 (.get ()), ans 5 .missing, call 6 (.get ()), ans 6 (.found [p1, p2])])),
     ("multipart model: an object there before the run is read, and no other that no Complete lists",
       (Rpc.outside runPort (Multipart.server tag [((), [p2])])).allows
           [call 0 (.get ()), ans 0 (.found [p2])]
         && !run [call 0 (.get ()), ans 0 (.found [p2])]),
-    ("multipart model: gone only after another call's Complete or abort, and nothing read then settles it",
+    ("multipart model: gone only after another call's Complete or abort, and a read of nothing then settles nothing",
       !run (begun ++ [call 1 (.abort 7), ans 1 .gone])
         && run (begun ++ [call 1 (.abort 7), lost 1, call 2 (.abort 7), ans 2 .gone])
         && run (parts ++ [call 3 (.complete () 7 listing), lost 3, call 4 (.abort 7), ans 4 .gone,
           call 5 (.get ()), ans 5 (.found [p1, p2])])
-        && !run (parts ++ [call 3 (.complete () 7 listing), lost 3, call 4 (.abort 7), ans 4 .gone,
+        && run (parts ++ [call 3 (.abort 7), ans 3 .aborted, call 4 (.complete () 7 listing),
+          ans 4 .gone])
+        && run (parts ++ [call 3 (.complete () 7 listing), lost 3, call 4 (.abort 7), ans 4 .gone,
           call 5 (.get ()), ans 5 .missing, call 6 (.get ()), ans 6 (.found [p1, p2])])),
     ("multipart model: an upload id is issued once",
       !run (begun ++ [call 1 (.create ()), ans 1 (.created 7)])) ]
@@ -235,21 +241,31 @@ def phase (w : FW) : Phase := (w.state.state ()).flow.phase
           (w.driver.server.completions.any fun (u, _, l) => l == planned
             && (w.driver.server.completed.any (·.1 == u)
               || w.driver.server.read.any (·.2 == plannedObject))),
-      .always "failed only when no Complete was answered completed" fun w =>
-        !(phase w matches .failed _) || w.driver.server.completed.isEmpty,
-      .always "failed only when no Complete sent can still make the object" fun w =>
-        !(phase w matches .failed _) || w.driver.server.completions.all fun (u, _, _) =>
-          u ∈ w.driver.server.aborted || u ∈ w.driver.server.gone,
+      .always "failed only when no Complete was sent" fun w =>
+        !(phase w matches .failed _) || (w.driver.server.completions.isEmpty
+          && w.driver.server.read.all (· ∈ [((), foreign)])),
+      .always "unknown only when a Complete was sent" fun w =>
+        !(phase w matches .unknown _) || !w.driver.server.completions.isEmpty,
       .sometimes "done" fun w => phase w matches .done _,
-      .sometimes "done after a lost Complete, by its HEAD" fun w =>
-        phase w matches .done _ && w.driver.server.completed.isEmpty,
-      .sometimes "failed on an object of the plan's size that was there before" fun w =>
-        phase w matches .failed _ && w.driver.server.read.any (·.2 == foreign),
-      .sometimes "failed with a Complete sent, by an abort answered" fun w =>
-        phase w matches .failed _ && !w.driver.server.completions.isEmpty
-          && w.driver.server.gone.isEmpty,
-      .sometimes "unknown, a Complete sent and the abort not answered" fun w =>
-        phase w matches .unknown _ && w.driver.server.gone.isEmpty,
+      .sometimes "done by its HEAD, after a lost Complete and an abort answered" fun w =>
+        phase w matches .done _ && w.driver.server.completed.isEmpty
+          && !w.driver.server.aborted.isEmpty,
+      .sometimes "done by its HEAD, after a lost Complete and the upload gone" fun w =>
+        phase w matches .done _ && w.driver.server.completed.isEmpty
+          && !w.driver.server.gone.isEmpty,
+      .sometimes "failed, an abort answered" fun w =>
+        phase w matches .failed _ && !w.driver.server.aborted.isEmpty,
+      .sometimes "unknown, by a HEAD of nothing after the abort was answered" fun w =>
+        phase w == .unknown "a Complete was sent, and no object is there"
+          && !w.driver.server.aborted.isEmpty,
+      .sometimes "unknown, by a HEAD of nothing after the upload was gone" fun w =>
+        phase w == .unknown "a Complete was sent, and no object is there"
+          && !w.driver.server.gone.isEmpty,
+      .sometimes "unknown, on an object of the plan's size that was there before" fun w =>
+        phase w matches .unknown _ && w.driver.server.read.any (·.2 == foreign),
+      .sometimes "unknown, the abort not answered" fun w =>
+        phase w matches .unknown _ && w.driver.server.gone.isEmpty
+          && w.driver.server.aborted.isEmpty,
       .sometimes "a part sent twice" fun w =>
         w.driver.server.sent.length > (w.driver.server.sent.eraseDups).length,
       .sometimes "complete sent twice" fun w => w.driver.server.completions.length ≥ 2,
@@ -286,11 +302,11 @@ def flowTests : List (String × Bool) :=
       ("multipart flow: completing, a refusal aborts and a gone upload is checked",
         outcomes (.completing "7" m) == "-aaaaaaaaadaaka--"),
       ("multipart flow: checking, done only on the manifest's ETag: not on the size, nor with no ETag",
-        outcomes (.checking m) == "----ffd-----f----"),
+        outcomes (.checking m) == "----xxd-----x----"),
       ("multipart flow: aborting before any Complete, an abort answered or a gone upload fails it",
         outcomes (.aborting "7" "why" none) == "-------f-----f---"),
-      ("multipart flow: aborting after a Complete, a gone upload is checked",
-        outcomes (.aborting "7" "why" (some m)) == "-------f-----k---"),
+      ("multipart flow: aborting after a Complete, an abort answered or a gone upload is checked",
+        outcomes (.aborting "7" "why" (some m)) == "-------k-----k---"),
       ("multipart flow: at the last attempt with no answer, a Complete is aborted, and an abort or a check after it ends unknown",
         [outcomes (.completing "7" m) 1, outcomes (.aborting "7" "why" none) 1,
             outcomes (.aborting "7" "why" (some m)) 1, outcomes (.checking m) 1].map (·.toList.head?)
@@ -390,7 +406,7 @@ def checks : IO (List (String × Bool)) := do
   let b := browserCheck
   return [
     ("multipart flow: against the model, every Complete lists the plan's parts in order, done and failed only when true",
-      f.ok && f.witnesses.length == 8),
+      f.ok && f.witnesses.length == 11),
     ("multipart browser: parts put at once, lost and put again, completed twice: the object is the parts in order",
       b.ok && b.witnesses.length == 3) ]
 
