@@ -17,8 +17,9 @@ every executable.
 Trusted of every C file (`native/`):
 
 - It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: thirteen
-  functions in `native/sign.c`, eight in `native/verify.c`, sixteen in `native/lanes.c`, and
-  those of `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
+  functions in `native/sign.c`, eight in `native/verify.c`, seventeen in `native/lanes.c`, nine
+  and two constants in `native/aead.c`, sixteen in `native/curve.c`, and those of
+  `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
   headers only (3.0 on Ubuntu 24.04, which lacks `OSSL_PARAM_clear_free`). So a declaration
   that 4.1 changed and 3.0 did not would pass.
 - It reads its arguments without taking them over, and frees what it makes.
@@ -61,7 +62,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 968 lines
+`Lanes/Web/IO/Server.lean`, 969 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -299,6 +300,54 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     compared with. ECDSA has none.
 - **Not tested:** The keys made by `openssl` are skipped where there is no `openssl` command.
 
+### Authenticated encryption
+
+`native/aead.c`, 112 lines\
+`Lanes/Lib/Crypto/Aead.lean`, 85 lines
+
+- **Does:** The C encrypts and decrypts with OpenSSL's AES-256-GCM and ChaCha20-Poly1305: the
+  ciphertext, then a 16-byte tag.
+- **Trusted:**
+  - OpenSSL's code for both, and that its time depends on the lengths of its inputs only.
+  - The C reads 32 bytes of a key and 12 of a nonce, which the types of `Aead.Key` and
+    `Aead.Nonce` give it.
+  - For ChaCha20-Poly1305 the C computes what its Lean reference does
+    (`Lanes/Lib/Crypto/ChaCha20Poly1305.lean`). Theorems are about the reference.
+  - AES-256-GCM has no reference: that it is AES-256-GCM, that it decrypts what it encrypted
+    and that the result is 16 bytes longer are OpenSSL's.
+  - Decryption gives a message only when OpenSSL's check of the tag passes. A message
+    shorter than a tag is refused before OpenSSL sees it.
+  - It does no IO and chooses nothing. The process ends when OpenSSL cannot encrypt.
+- **Not tested:**
+  - A message over 2^30 bytes, which goes to OpenSSL in pieces.
+  - The time taken.
+
+### Ed25519 and X25519
+
+`native/curve.c`, 125 lines\
+`Lanes/Lib/Crypto/Ed25519.lean`, 51 lines\
+`Lanes/Lib/Crypto/X25519.lean`, 47 lines
+
+- **Does:** The C computes a public key from a secret one, signs and checks with OpenSSL's
+  Ed25519, and computes X25519's shared secret.
+- **Trusted:**
+  - OpenSSL's code for both curves, and that its time does not depend on a secret key. Neither
+    has a Lean reference.
+  - The C reads 32 bytes of each key and gives 32 bytes for a public key. A key's structure,
+    bytes and a proof of their length, is the bytes to C, as Lean's compiler represents a
+    structure of one field that is not a proof.
+  - A signature is 64 bytes and a function of the key and the message (RFC 8032), which makes
+    signing pure in Lean.
+  - A signature is checked as OpenSSL checks it: `S` below the group's order, the equation
+    without the cofactor, and a public key of small order taken.
+  - A shared secret is 32 bytes. It is `none` when OpenSSL refuses it, which it does for the
+    secret of all zeros, and when OpenSSL cannot allocate.
+  - It does no IO and chooses nothing. The process ends when OpenSSL cannot sign or compute
+    a public key.
+- **Not tested:**
+  - The time taken.
+  - RFC 8032's vector of 1023 bytes and RFC 7748's million chained multiplications.
+
 ### The sign-in's IO
 
 `Lanes/Web/IO/SignIn.lean`, 150 lines
@@ -472,20 +521,24 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The C
 
-`native/lanes.c`, 228 lines\
+`native/lanes.c`, 253 lines\
 `Lanes/Lib/Crypto/Native.lean`, 76 lines\
+`Lanes/Lib/Crypto/Hkdf.lean`, 70 lines\
 `Lanes/Runtime/IO/Park.lean`, 59 lines\
 `Lanes/Outside/IO/FileSystem.lean`, 102 lines
 
 - **Does:** The C binds what Lean cannot express or check: `fsync`, a write at an offset and a
-  truncation; OpenSSL's SHA-256, HMAC-SHA-256, `CRYPTO_memcmp`, Argon2id and `RAND_bytes`; and
-  a thread's wait with a timeout (`Lanes.Parker`).
+  truncation; OpenSSL's SHA-256, HMAC-SHA-256, HKDF's expansion, `CRYPTO_memcmp`, Argon2id and
+  `RAND_bytes`; and a thread's wait with a timeout (`Lanes.Parker`).
 - **Trusted:**
-  - OpenSSL's code for those five. Its generator seeds itself from the operating system and is
+  - OpenSSL's code for those six. Its generator seeds itself from the operating system and is
     a CSPRNG by its documentation.
   - The C computes what its Lean reference does (`Sha256.reference`, `Hmac.reference`,
-    `Bytes.sameReference`). Theorems are about the reference, and hold of the binary only as
-    far as the C computes the same.
+    `Hkdf.expandReference`, `Bytes.sameReference`). Theorems are about the reference, and hold
+    of the binary only as far as the C computes the same.
+  - HKDF's expansion is asked for at most 8160 bytes, from a key of at least 32, which the
+    type of `Hkdf.expand` gives.
+    The process ends when OpenSSL cannot run it.
   - Argon2id has no reference: that it is Argon2id is OpenSSL's. The process ends when OpenSSL
     cannot run it.
   - `CRYPTO_memcmp`, SHA-256 and HMAC-SHA-256 take a time that depends on the lengths of their
@@ -548,12 +601,20 @@ against their RFCs' vectors and libpq's answers, not proved.
   input is taken while `mailHighWater` messages wait, and past `mailCapacity` the process
   restarts by default.
 - **Cryptography.**
-  - Tested, not proved: that the references in `Lanes/Lib/Crypto/Sha256.lean` and
-    `Lanes/Lib/Crypto/Hmac.lean` compute SHA-256 and HMAC-SHA-256, and that a Signature
-    Version 4 signature is the one AWS computes.
+  - Tested, not proved: that the references in `Lanes/Lib/Crypto/Sha256.lean`,
+    `Lanes/Lib/Crypto/Hmac.lean`, `Lanes/Lib/Crypto/Hkdf.lean` and
+    `Lanes/Lib/Crypto/ChaCha20Poly1305.lean` compute SHA-256, HMAC-SHA-256, HKDF and
+    ChaCha20-Poly1305, and that a Signature Version 4 signature is the one AWS computes.
   - Assumed: HMAC-SHA-256 is a pseudorandom function, so nobody without the key can make a
     tag. Session cookies, form tokens and Signature Version 4 rest on this.
   - Assumed: Argon2id makes a password hash slow to guess from, at the cost it was made at.
+  - Assumed: under a key nobody else has, AES-256-GCM and ChaCha20-Poly1305 keep a message
+    secret and let nobody make one that decrypts, while no nonce is used twice under the key.
+  - Assumed: nobody without an Ed25519 secret key makes a signature that checks under its
+    public key, and nobody with two X25519 public keys and neither secret key tells their
+    shared secret from random bytes.
+  - Assumed: HKDF's output is a key as good as random when its keying material has the
+    entropy of one.
 - **Identity providers.** Assumed:
   - The provider's JWK Set, fetched over TLS from the URL its preset names, holds only its
     keys.

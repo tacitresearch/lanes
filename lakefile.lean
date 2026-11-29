@@ -45,12 +45,25 @@ target sign pkg : FilePath := do
   buildO (pkg.buildDir / "native" / "sign.o") src
     #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
 
+/-- `native/aead.c`, AES-256-GCM and ChaCha20-Poly1305 from the same OpenSSL, declared in the same way. -/
+target aead pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "native" / "aead.c")
+  buildO (pkg.buildDir / "native" / "aead.o") src
+    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+
+/-- `native/curve.c`, Ed25519 and X25519 from the same OpenSSL, declared in the same way. -/
+target curve pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "native" / "curve.c")
+  buildO (pkg.buildDir / "native" / "curve.o") src
+    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+
 @[default_target]
 lean_lib Lanes where
   -- The services and the optional parts of the standard library (CBOR, CSV, Base32, UTF-16,
   -- varints, quoted-printable, floats as decimals, paths and globs, the HTML sanitizer,
-  -- WebSockets, mail) are roots of their own, not imported by `Lanes`: a program that does not
-  -- import one does not build it or link it.
+  -- WebSockets, mail, authenticated encryption, Ed25519, X25519 and HKDF) are roots
+  -- of their own, not imported by `Lanes`: a program that does not import one does not build it
+  -- or link it.
   roots := #[`Lanes, `Lanes.Proofs, `Lanes.Semantics, `Lanes.Testing, `Lanes.Services,
     `Lanes.Services.S3.Testing, `Lanes.Lib.Encoding.Cbor, `Lanes.Lib.Encoding.Cbor.Sound,
     `Lanes.Lib.Encoding.Csv, `Lanes.Lib.Encoding.CsvSound, `Lanes.Lib.Path, `Lanes.Lib.PathSound,
@@ -59,9 +72,10 @@ lean_lib Lanes where
     `Lanes.Web.Http.WebSocketSession, `Lanes.Web.Http.WebSocketSessionSound,
     `Lanes.Lib.Mail, `Lanes.Lib.Mail.Sound, `Lanes.Lib.Encoding.Base32, `Lanes.Lib.Encoding.Utf16,
     `Lanes.Lib.Encoding.Varint, `Lanes.Lib.Encoding.QuotedPrintable,
-    `Lanes.Lib.Encoding.QuotedPrintableSound, `Lanes.Lib.Encoding.Float,
+    `Lanes.Lib.Encoding.QuotedPrintableSound, `Lanes.Lib.Crypto.Aead, `Lanes.Lib.Crypto.Ed25519,
+    `Lanes.Lib.Crypto.X25519, `Lanes.Lib.Crypto.Hkdf, `Lanes.Lib.Encoding.Float,
     `Lanes.Lib.Encoding.FloatSound]
-  moreLinkObjs := #[native, tls, verify, sign]
+  moreLinkObjs := #[native, tls, verify, sign, aead, curve]
 
 /-! Files that modules embed with `include_str`, which Lake does not track. A library that `needs`
 them mixes their hashes into each of its modules' traces, so that neither `.lake/build` nor the
@@ -86,10 +100,15 @@ input_dir googleRecorded where
   path := "oracles/google"
   text := true
 
+/-- Project Wycheproof's vectors, which `Tests.Wycheproof` embeds. -/
+input_dir wycheproof where
+  path := "oracles/wycheproof"
+  text := true
+
 @[default_target]
 lean_lib Tests where
   globs := #[.submodules `Tests]
-  needs := #[`@/templates, `@/botocoreKeys, `@/googleRecorded]
+  needs := #[`@/templates, `@/botocoreKeys, `@/googleRecorded, `@/wycheproof]
 
 @[default_target]
 lean_exe lanesTest where
