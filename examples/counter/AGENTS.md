@@ -61,7 +61,8 @@ and Proofs. The ones every change here meets:
 - Run `lake build && lake test && lake exe lanes lint` before claiming a task is done.
   `lake test` exits 0 only when every check explored its whole instance and the proofs build
   with no warning (a `sorry` is one); it exits 2 when a check passed but hit a bound, which is
-  not a pass of the instance.
+  not a pass of the instance. A test that needs PostgreSQL prints `SKIPPED` without one and
+  leaves the exit code 0; `LANES_REQUIRE=postgres` makes that a failure.
 
 ## Layout
 
