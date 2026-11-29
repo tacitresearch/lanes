@@ -1379,7 +1379,8 @@ theorem parseChars_iff {cs : List Char} {x : UInt64} (hlen : cs.length ≤ maxBy
 `Inf` or a decimal, as the bits nearest the number written, and no other text. -/
 theorem parse_iff {s : String} {x : UInt64} :
     parse s = some x ↔ s.utf8ByteSize ≤ maxBytes ∧ Text s.toList x := by
-  have hlen := length_toList_le_utf8ByteSize s
+  have hlen : s.toList.length ≤ s.utf8ByteSize := by
+    simpa using length_le_utf8ByteSize_ofList s.toList
   unfold parse
   split
   · rename_i hover

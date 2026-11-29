@@ -111,8 +111,11 @@ def verified (creds : SigV4.Credentials) (scope : SigV4.Scope) (verb : String) (
 def escapeKey (k : String) : String :=
   String.join (k.toList.map fun c => if c == ' ' then "+" else SigV4.encode c.toString)
 
-/-- What the fake keeps: of each key, the body and the content type. -/
-abbrev Objects := List (String × ByteArray × String)
+/-- An object's ETag, as S3 makes one put whole: the MD5 of its body. -/
+def etag (body : ByteArray) : String := "\"" ++ Bytes.hex (Md5.hash body) ++ "\""
+
+/-- What the fake keeps: of each key, the body, the content type and the ETag. -/
+abbrev Objects := List (String × ByteArray × String × String)
 
 def listXml (objects : Objects) (query : List (String × String)) : ByteArray :=
   let keyPrefix := (query.lookup "prefix").getD ""
@@ -129,8 +132,8 @@ def listXml (objects : Objects) (query : List (String × String)) : ByteArray :=
   let truncated := sorted.length > max
   let contents := page.filterMap fun k =>
     if (rolled k).isSome then none
-    else (objects.lookup k).map fun (body, _) =>
-      s!"<Contents><Key>{escapeKey k}</Key><Size>{body.size}</Size><ETag>&quot;e&quot;</ETag></Contents>"
+    else (objects.lookup k).map fun (body, _, e) =>
+      s!"<Contents><Key>{escapeKey k}</Key><Size>{body.size}</Size><ETag>{Xml.escape e}</ETag></Contents>"
   let prefixes := (page.filterMap rolled).eraseDups.map fun p =>
     s!"<CommonPrefixes><Prefix>{escapeKey p}</Prefix></CommonPrefixes>"
   ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult><IsTruncated>"
@@ -166,21 +169,21 @@ def serve (creds : SigV4.Credentials) (bucket region : String) (objects : Object
         if r.headers.lookup "if-none-match" == some "*" then (failure 412 "PreconditionFailed", objects)
         else
           let type := (r.headers.lookup "content-type").getD "binary/octet-stream"
-          (answer 200 [("ETag", "\"" ++ (SigV4.payloadHash r.body).take 32 ++ "\"")] .empty,
-            (k, r.body, type) :: objects.filter (·.1 != k))
+          (answer 200 [("ETag", etag r.body)] .empty,
+            (k, r.body, type, etag r.body) :: objects.filter (·.1 != k))
       | "PUT", none =>
         let type := (r.headers.lookup "content-type").getD "binary/octet-stream"
-        (answer 200 [("ETag", "\"" ++ (SigV4.payloadHash r.body).take 32 ++ "\"")] .empty,
-          (k, r.body, type) :: objects.filter (·.1 != k))
+        (answer 200 [("ETag", etag r.body)] .empty,
+          (k, r.body, type, etag r.body) :: objects.filter (·.1 != k))
       | "DELETE", _ => (answer 204 [] .empty, objects.filter (·.1 != k))
-      | "GET", some (body, type) =>
+      | "GET", some (body, type, e) =>
         match (r.headers.lookup "range").map (range? · body.size) with
         | some (some (first, stop)) =>
           (answer 206 [("Content-Type", type)] (body.extract first stop), objects)
         | some none => (failure 416 "InvalidRange", objects)
-        | none => (answer 200 [("Content-Type", type), ("ETag", "\"e\"")] body, objects)
-      | "HEAD", some (body, type) =>
-        (answer 200 [("Content-Type", type)] body, objects)
+        | none => (answer 200 [("Content-Type", type), ("ETag", e)] body, objects)
+      | "HEAD", some (body, type, e) =>
+        (answer 200 [("Content-Type", type), ("ETag", e)] body, objects)
       | _, none => (failure 404 "NoSuchKey", objects)
       | _, _ => (failure 405 "MethodNotAllowed", objects)
     | [] => (failure 404 "NoSuchBucket", objects)
@@ -203,9 +206,6 @@ def formBody (boundary : String) (fields : List (String × String)) (filename : 
     (file : ByteArray) : ByteArray :=
   Multipart.write boundary ((fields.map fun (n, v) => Multipart.Part.field n v)
     ++ [Multipart.Part.file "file" filename "application/octet-stream" file])
-
-/-- An object's ETag, as S3 makes one put whole: the MD5 of its body. -/
-def etag (body : ByteArray) : String := "\"" ++ Bytes.hex (Md5.hash body) ++ "\""
 
 /-- What S3 answers an upload it took, as the form asks: a `303` to `success_action_redirect`
 with the bucket, the key and the ETag added to its query; else the status
@@ -257,7 +257,7 @@ def servePost (creds : SigV4.Credentials) (bucket : String) (now_s : Int) (objec
             | .ok (), some k =>
               let type := (Post.lookup fields "content-type").getD "binary/octet-stream"
               (uploaded fields bucket k (etag file.value),
-                (k, file.value, type) :: objects.filter (·.1 != k))
+                (k, file.value, type, etag file.value) :: objects.filter (·.1 != k))
             | .error (.unmet (.length _ max)), _ =>
               if file.value.size > max then refuse 400 "EntityTooLarge" else refuse 400 "EntityTooSmall"
             | .error .unreadable, _ => refuse 400 "InvalidPolicyDocument"
@@ -330,7 +330,8 @@ def complete (bucket : String) (st : State) (u : Upload) (listing : List (Nat ×
         let e := multipartEtag bodies
         let listing := listing.map fun (n, e) => (n, unquote e)
         (xmlAnswer (completedXml bucket u.key e),
-          { st with objects := (u.key, bodies.foldl (· ++ ·) .empty, u.contentType) :: st.objects.filter (·.1 != u.key)
+          { st with objects := (u.key, bodies.foldl (· ++ ·) .empty, u.contentType, e)
+                      :: st.objects.filter (·.1 != u.key)
                     uploads := st.uploads.filter (·.id != u.id)
                     completed := (u.id, u.key, listing, e) :: st.completed })
 
@@ -425,7 +426,7 @@ def Fake.start (creds : SigV4.Credentials) (bucket : String := "test")
 
 /-- The body and the content type the fake holds under `key`. -/
 def Fake.object? (f : Fake) (key : String) : IO (Option (ByteArray × String)) :=
-  return (← f.state.get).objects.lookup key
+  return ((← f.state.get).objects.lookup key).map fun (body, type, _) => (body, type)
 
 def Fake.holds (f : Fake) (key : String) : IO Bool :=
   return (← f.object? key).isSome

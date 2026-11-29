@@ -8,7 +8,7 @@ public import Init.System.IO
 
 /-!
 The bindings of `native/loop.c`: non-blocking TCP sockets and their readiness, for a loop a
-thread runs itself. A socket and a loop are the operating system's numbers for them. No call
+thread runs itself, and a pipe one thread gives sockets to another through. A socket and a loop are the operating system's numbers for them. No call
 here waits but `wait`, and none allocates but `read`, `peer` and `wait`'s first.
 -/
 
@@ -22,7 +22,10 @@ def failed : UInt32 := 0xFFFFFFFF
 /-- What `accept` answers when a connection waits and no file is left for it. -/
 def noFiles : UInt32 := 0xFFFFFFFE
 
-/-- What `write` answers for a broken socket. -/
+/-- What `receive` answers when no socket waits and the pipe's writing end is closed. -/
+def ended : UInt32 := 0xFFFFFFFD
+
+/-- What `write` and `pipe` answer for a broken socket and for no pipe. -/
 def broken : UInt64 := 0xFFFFFFFFFFFFFFFF
 
 inductive Read where
@@ -49,7 +52,7 @@ opaque files : BaseIO Unit
 @[extern "lanes_loop_pin"]
 opaque pin (index : UInt32) : BaseIO Bool
 
-/-- A listening socket on a port others may listen on too. -/
+/-- A listening socket. -/
 @[extern "lanes_loop_listen"]
 opaque listen (ipv4 : UInt32) (port : UInt16) (backlog : UInt32) : BaseIO UInt32
 
@@ -63,6 +66,19 @@ opaque peer (socket : UInt32) : BaseIO ByteArray
 /-- The next connection waiting, `failed` when none is, or `noFiles`. -/
 @[extern "lanes_loop_accept"]
 opaque accept (listener : UInt32) : BaseIO UInt32
+
+/-- A pipe: its reading end in the low 32 bits and its writing end above, or `broken`. -/
+@[extern "lanes_loop_pipe"]
+opaque pipe : BaseIO UInt64
+
+/-- Whether the pipe, by its writing end, took `socket`: it does not when it is full. -/
+@[extern "lanes_loop_give"]
+opaque give (pipe socket : UInt32) : BaseIO Bool
+
+/-- The next socket given through the pipe, by its reading end: `failed` when none waits, or
+`ended`. -/
+@[extern "lanes_loop_receive"]
+opaque receive (pipe : UInt32) : BaseIO UInt32
 
 /-- Start connecting to an address of 4 bytes, or 16 for IPv6. The socket is writable once it is
 connected; a write before that may say it is broken. -/

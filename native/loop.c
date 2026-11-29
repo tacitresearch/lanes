@@ -3,7 +3,8 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 
 What a readiness loop of a thread's own needs of the operating system: non-blocking TCP sockets,
-and which of them may be read or written (epoll on Linux, kqueue elsewhere, both edge-triggered).
+which of them may be read or written (epoll on Linux, kqueue elsewhere, both edge-triggered),
+and a pipe one thread gives sockets to another through.
 It moves bytes and reports readiness, and decides nothing. Declared in
 `Lanes/Lib/Net/IO/Loop.lean`; arguments are borrowed unless said.
 */
@@ -32,6 +33,7 @@ It moves bytes and reports readiness, and decides nothing. Declared in
 #define LOOP_WRITABLE 2
 #define LOOP_HUNG_UP 4
 #define LOOP_NO_FILES 0xFFFFFFFEu
+#define LOOP_ENDED 0xFFFFFFFDu
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
@@ -110,14 +112,13 @@ LEAN_EXPORT uint8_t lanes_loop_pin(uint32_t index) {
 #endif
 }
 
-/* A listening socket of the caller's own on a port others listen on too (SO_REUSEPORT). */
+/* A listening socket. */
 LEAN_EXPORT uint32_t lanes_loop_listen(uint32_t ipv4, uint16_t port, uint32_t backlog) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return LOOP_FAILED;
     int one = 1;
     struct sockaddr_in a = loop_address(ipv4, port);
     if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) != 0
-        || setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0
         || bind(fd, (struct sockaddr *)&a, sizeof a) != 0
         || listen(fd, (int)backlog) != 0
         || loop_prepare(fd) != 0) {
@@ -163,6 +164,40 @@ LEAN_EXPORT uint32_t lanes_loop_accept(uint32_t listener) {
         if (errno == EINTR || errno == ECONNABORTED) continue;
         return errno == EMFILE || errno == ENFILE ? LOOP_NO_FILES : LOOP_FAILED;
     }
+}
+
+/* A pipe: its reading end in the low 32 bits and its writing end above, or UINT64_MAX. */
+LEAN_EXPORT uint64_t lanes_loop_pipe(void) {
+    int ends[2];
+    if (pipe(ends) != 0) return UINT64_MAX;
+    for (int i = 0; i < 2; i++) {
+        int flags = fcntl(ends[i], F_GETFL, 0);
+        if (flags < 0 || fcntl(ends[i], F_SETFL, flags | O_NONBLOCK) < 0) {
+            close(ends[0]);
+            close(ends[1]);
+            return UINT64_MAX;
+        }
+        fcntl(ends[i], F_SETFD, FD_CLOEXEC);
+    }
+    return (uint64_t)(uint32_t)ends[1] << 32 | (uint32_t)ends[0];
+}
+
+/* Whether the pipe took `socket`. A write of 4 bytes to a pipe is whole or not at all
+   (PIPE_BUF), so a reader finds whole numbers. */
+LEAN_EXPORT uint8_t lanes_loop_give(uint32_t pipe, uint32_t socket) {
+    ssize_t n;
+    do { n = write((int)pipe, &socket, sizeof socket); } while (n < 0 && errno == EINTR);
+    return n == sizeof socket;
+}
+
+/* The next socket given through the pipe, LOOP_FAILED when none waits, or LOOP_ENDED when none
+   waits and the writing end is closed. */
+LEAN_EXPORT uint32_t lanes_loop_receive(uint32_t pipe) {
+    uint32_t socket;
+    ssize_t n;
+    do { n = read((int)pipe, &socket, sizeof socket); } while (n < 0 && errno == EINTR);
+    if (n == sizeof socket) return socket;
+    return n == 0 ? LOOP_ENDED : LOOP_FAILED;
 }
 
 /* Starts connecting to an address of 4 bytes, or 16 for IPv6. The socket is writable once it is
