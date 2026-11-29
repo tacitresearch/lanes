@@ -33,6 +33,7 @@ structure Seen where
   calls : List (Call Q) := []
   answered : List (Nat × A) := []
   failed : List Nat := []
+  unknown : List Nat := []
   deriving DecidableEq, Hashable
 
 instance : BEq Seen := instBEqOfDecidableEq
@@ -54,7 +55,8 @@ def world : Outside (Relay.sig Q A) D where
     (match out with
       | .call c => { d.1 with calls := d.1.calls ++ [c] }
       | .answered id a => { d.1 with answered := d.1.answered ++ [(id, a)] }
-      | .failed id => { d.1 with failed := d.1.failed ++ [id] },
+      | .failed id => { d.1 with failed := d.1.failed ++ [id] }
+      | .unknown id => { d.1 with unknown := d.1.unknown ++ [id] },
      store.observe d.2 out)
 
 def samples (d : D) : List (Relay.In Q A) :=
@@ -72,16 +74,18 @@ def report :=
         w.driver.1.calls.all fun c => requests.contains (c.id, c.request),
       .always "an answer is a committed reply's, under its id" fun w =>
         w.driver.1.answered.all fun (id, a) => w.driver.1.replies.contains ⟨id, .committed a⟩,
-      .always "a failure is of a reply that did not commit" fun w =>
+      .always "a failure is of a reply that failed" fun w =>
         w.driver.1.failed.all fun id =>
-          w.driver.1.replies.any fun r => r.id == id && !(r.result matches .committed _),
+          w.driver.1.replies.any fun r => r.id == id && r.result matches .failed _,
+      .always "an unknown is of a reply whose result is not known" fun w =>
+        w.driver.1.unknown.all fun id => w.driver.1.replies.contains ⟨id, .unknown⟩,
       .always "a request that aborts is never answered" fun w =>
         w.driver.1.answered.all (·.1 != 2),
       .sometimes "the request that commits is answered" fun w =>
         w.driver.1.answered.contains (1, 7),
       .sometimes "a request fails" fun w => w.driver.1.failed.contains 2,
-      .sometimes "an answer the store lost is a failure" fun w =>
-        w.driver.1.replies.contains ⟨1, .unknown⟩ && w.driver.1.failed.contains 1 ]
+      .sometimes "an answer the store lost is handed over as unknown" fun w =>
+        w.driver.1.unknown.contains 1 ]
     {}
 
 def tests : List (String × Bool) :=

@@ -42,12 +42,13 @@ structure Client where
   toSend : Script
   answered : List (Nat × Response) := []
   failed : List Nat := []
+  unknown : List Nat := []
   deriving DecidableEq, Hashable
 
 instance : BEq Client := instBEqOfDecidableEq
 
 def Client.ready (d : Client) (waits : List Nat) : Bool :=
-  waits.all fun w => d.answered.any (·.1 == w) || d.failed.contains w
+  waits.all fun w => d.answered.any (·.1 == w) || d.failed.contains w || d.unknown.contains w
 
 def client (script : Script) : Outside (Relay.sig Ask Response) Client where
   init := { toSend := script }
@@ -61,6 +62,7 @@ def client (script : Script) : Outside (Relay.sig Ask Response) Client where
   observe d
     | .answered n r => { d with answered := d.answered ++ [(n, r)] }
     | .failed n => { d with failed := d.failed ++ [n] }
+    | .unknown n => { d with unknown := d.unknown ++ [n] }
     | .call _ => d
 
 abbrev D := Client × Db.State Ask Response
@@ -131,8 +133,9 @@ def check (script : Script) (claims : List (Check.Property W)) (losses := false)
 /-! ## Scripts -/
 
 def signUp (n : Name) (bot := false) : Ask := at0 (.signUp n "hash" bot)
-def logIn (n : Name) (checked : Checked := .right none) (at_s : Int64 := 0) : Ask :=
+def logIn (n : Name) (checked : Checked := .right "hash" none) (at_s : Int64 := 0) : Ask :=
   { at_s, request := .logIn n checked }
+def wrong : Checked := .wrong (some "hash")
 def web (n : Name) (session : Int64) (op : Action) (at_s : Int64 := 0) : Ask :=
   { at_s, request := .web n session op }
 def api (n : Name) (seq : Int64) (op : Action) (token : Int64 := 1) : Ask :=
@@ -185,7 +188,7 @@ def botClaims : List (Check.Property W) :=
 lock's time has passed; a second log-in of `bob` closes his first session; a session is no key
 to another account; a log-out ends a session. -/
 def abuse : Script :=
-  [ (1, signUp ann, []), (2, signUp bob, [1]), (3, logIn ann .wrong, [2]), (4, logIn ann .wrong, [3]),
+  [ (1, signUp ann, []), (2, signUp bob, [1]), (3, logIn ann wrong, [2]), (4, logIn ann wrong, [3]),
     (5, logIn ann, [4]), (6, logIn ann (at_s := 20), [5]), (7, logIn bob, [6]), (8, logIn bob, [7]),
     (9, web bob 7 .timeline, [8]), (10, web ann 8 (.post hi), [8]), (11, web bob 8 .timeline, [9, 10]),
     (12, at0 (.logOut bob 8), [11]), (13, web bob 8 .timeline, [12]) ]
@@ -210,6 +213,21 @@ def lostClaims : List (Check.Property W) :=
       everyDb w fun db => ((rowsOf posts db).filter (·.body == "hi")).length ≤ 1,
     .sometimes "an answer is lost" fun w => w.driver.2.worlds.any fun world => !world.lost.isEmpty,
     .sometimes "the retry is answered as a post" fun w => (replyOf w 5).any fun | .posted _ => true | _ => false ]
+
+/-- `ann` logs in, and her hash is stored again as `new`. Then a log-in checked against the first
+hash, whose transaction aborts, and one checked against the new one. -/
+def stale : Script :=
+  [ (1, signUp ann, []), (2, logIn ann (.right "hash" (some "new")), [1]), (3, logIn ann, [2]),
+    (4, logIn ann (.right "new" none), [2]) ]
+
+def staleClaims : List (Check.Property W) :=
+  [ .always "a log-in checked against a hash no longer stored opens no session" fun w =>
+      replyOf w 3 == none
+        && everyDb w fun db => !(rowsOf (Auth.Rows.Sessions.table config.sessions) db).any (·.id == 3),
+    .sometimes "such a log-in is sent" fun w =>
+      !w.driver.1.toSend.any (·.1 == 3) && everyDb w fun db => (rowsOf members db).all (·.hash == "new"),
+    .sometimes "a log-in checked against the hash stored is let in" fun w =>
+      replyOf w 4 == some (.loggedIn 4 0) ]
 
 /-! ## The bridge, without a socket -/
 
@@ -292,14 +310,14 @@ def tests : List (String × Bool) :=
         (.ok (.signUp ann stored false))),
     ("bridge: a log-in's password is checked against the stored hash",
       same (asked (webPost "login" [("name", "ann"), ("password", "longenough")] none) (some stored))
-          (.ok (.logIn ann (.right none)))
+          (.ok (.logIn ann (.right stored none)))
         && same (asked (webPost "login" [("name", "ann"), ("password", "wrong one")] none) (some stored))
-          (.ok (.logIn ann .wrong))
+          (.ok (.logIn ann (.wrong (some stored))))
         && same (asked (webPost "login" [("name", "ann"), ("password", "longenough")] none) none)
-          (.ok (.logIn ann .wrong))),
+          (.ok (.logIn ann (.wrong none)))),
     ("bridge: a hash stored at another cost verifies, and is made again at the deployment's",
       same (asked (webPost "login" [("name", "ann"), ("password", "longenough")] none) (some storedOther))
-        (.ok (.logIn ann (.right (some stored))))),
+        (.ok (.logIn ann (.right storedOther (some stored))))),
     ("bridge: what enters the system holds no password, no cookie and no token",
       let prepared := prepare settings (arrive settings 0 salt (some stored) (webPost "login"
         [("name", "ann"), ("password", "longenough")] (some (cookieOf ann 7))))
@@ -309,7 +327,7 @@ def tests : List (String × Bool) :=
     ("bridge: a header the server writes that a client sends itself is dropped",
       let claimed := request .post ["api", "post"] [(verifiedToken, "2.bob")]
         "{\"text\": \"hello\", \"seq\": 4}"
-      let checked := request .post ["login"] [(passwordChecked, "right")] "name=ann"
+      let checked := request .post ["login"] [(passwordChecked, "right hash")] "name=ann"
       status (asked claimed) == 401 && status (asked checked) == 500),
     ("bridge: a post too long is refused before it reaches the system",
       status (asked (webPost "post" [("body", String.ofList (List.replicate 281 'a')),
@@ -339,6 +357,7 @@ def main (args : List String) : IO UInt32 := do
         check bots botClaims),
       ("a lock and its lifting, a session closed by another log-in, a session of another account",
         check abuse abuseClaims),
+      ("a log-in checked against a hash stored again since", check stale staleClaims),
       ("a post retried with its seq, answers lost and the process restarting",
         check lost lostClaims (losses := true) (restarts := 1)) ]
   let checks := results.map fun (name, r) =>

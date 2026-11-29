@@ -7,7 +7,8 @@ import Lanes
 /-!
 # A shelf of files
 
-The tables and the transactions. Members put files on a shared shelf and take their own off.
+The tables, the transactions, and which requests only read. Members put files on a shared shelf
+and take their own off.
 This file is logic only: no IO (Lanes rule 2.4), and no theorems. The system is the library's
 relay (`Db.Relay.system Request Answer`).
 -/
@@ -59,8 +60,11 @@ def Request.who : Request → Member
   | .list who _ | .begin who _ | .seen who .. | .delete who _ => who
 
 /-- The uploads on the shelf, at most `maxFiles`. -/
-def onShelf (config : Config) : Txn (List Upload) :=
-  uploads.scan { table := uploads.table, limit := config.maxFiles }
+def onShelf (config : Config) : Query (List Upload) :=
+  uploads.query.scan { table := uploads.table, limit := config.maxFiles }
+
+def list (config : Config) (who : String) (at_s : Nat) : Query Answer := do
+  return .shelf who ((← onShelf config).filter (·.size.isSome)) at_s
 
 /-- What each request does. A `begin` past `maxFiles` is refused with `full`; its upload's id is
 the call's fresh id, and a `begin` given an id the member's uploads hold aborts. A file is
@@ -69,10 +73,9 @@ it off: both name the upload by its key, which starts with the member. -/
 def handler (config : Config) : Handler Request Answer where
   ids := 1
   txnAt c
-    | .list who at_s => do
-      return .shelf who ((← onShelf config).filter (·.size.isSome)) at_s
+    | .list who at_s => (list config who at_s).txn
     | .begin who at_s => do
-      if config.maxFiles ≤ (← onShelf config).length then return .full
+      if config.maxFiles ≤ (← (onShelf config).txn).length then return .full
       if ← uploads.insert { owner := who, id := c.id 0, size := none } then return .form who (c.id 0) at_s
       else .abort "the upload's id is taken"
     | .seen who file size =>
@@ -84,5 +87,16 @@ def handler (config : Config) : Handler Request Answer where
       | none => return .notSeen file
     | .delete who file => do
       if ← uploads.delete [.text who, .int file] then return .deleted file else return .refused file
+
+def queries (config : Config) : Queries (handler config)
+  | .list who at_s => some ⟨list config who at_s, fun _ => rfl⟩
+  | _ => none
+
+/-- The name a request's calls are counted under on the metrics page. -/
+def Request.kind : Request → String
+  | .list .. => "list"
+  | .begin .. => "begin"
+  | .seen .. => "seen"
+  | .delete .. => "delete"
 
 end Shelf

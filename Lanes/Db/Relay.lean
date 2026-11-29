@@ -12,8 +12,8 @@ public import Lanes.Db.Model
 
 An application whose requests are each one transaction of a `Handler Q A` needs no actor of its
 own. `Relay.system Q A` is one actor that keeps nothing. It sends each request to the store as a
-call under the request's own id, and answers with what the store answered: `relay` is all it
-does. `Relay.port Q A` tells the store which outputs are calls and which inputs answer them.
+call under the request's own id, and answers with what the store answered: the answer of a call
+that committed, that a call failed, or that its result is not known. `relay` is all it does. `Relay.port Q A` tells the store which outputs are calls and which inputs answer them.
 
 The actor keeps nothing, so a restart forgets nothing. Theorems: `Lanes/Db/RelaySound.lean`.
 -/
@@ -31,8 +31,10 @@ inductive In (Q A : Type) where
 inductive Out (Q A : Type) where
   | call (c : Call Q)
   | answered (id : Nat) (a : A)
-  /-- The store failed the request, or its answer is not known. -/
+  /-- The store failed the request, which did not take effect. -/
   | failed (id : Nat)
+  /-- The store's answer is not known: the request may or may not have taken effect. -/
+  | unknown (id : Nat)
   deriving DecidableEq, Repr, Hashable
 
 variable (Q A : Type) [DecidableEq Q] [DecidableEq A]
@@ -49,7 +51,8 @@ variable {Q A}
 def relay : In Q A → Out Q A
   | .request id q => .call ⟨id, q⟩
   | .store ⟨id, .committed a⟩ => .answered id a
-  | .store ⟨id, _⟩ => .failed id
+  | .store ⟨id, .failed _⟩ => .failed id
+  | .store ⟨id, .unknown⟩ => .unknown id
 
 variable (Q A)
 

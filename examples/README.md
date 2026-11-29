@@ -18,9 +18,10 @@ beside a PostgreSQL made for the run).
 ## In what order to read them
 
 1. `counter`: exactly what `lake exe lanes new counter` writes. A stateless app with a store: a
-   typed table, a migration, one pure transaction per request, the library's relay as its
-   system, an invariant proved per transaction and model-checked beside the store's model, and a
-   web page with htmx. At the start it runs its migrations and refuses to start on tables other than the
+   typed table, a migration, one pure transaction per request, its read a query, the library's
+   relay as its system, an invariant proved per transaction with `txn_wp` and model-checked
+   beside the store's model, the store's calls counted by kind on the metrics page, and a web
+   page with htmx. At the start it runs its migrations and refuses to start on tables other than the
    declared ones. `lake test` fails if it and the template differ.
 2. `bank`: accounts as actors that send each other credits. An invariant of every actor
    (`balance_nonneg`), one of the whole system (`money_conserved`), and the checker finding the
@@ -67,6 +68,9 @@ beside a PostgreSQL made for the run).
 | Per-actor invariants (`actor_invariant`, `System.invariant_of_actor`) | `bank`, `upload` |
 | Refinement to a spec (`System.Implements`, `System.Refines`) | `kv-cache`, `upload` |
 | Invariants per transaction, in every database the store allows (`Db.invariant`, `Txn.All.others`) | `counter`, `todo-db`, `rookery` |
+| A request that only reads, as a query the store runs read only (`Query`, `Queries`) | `counter`, `todo-db`, `rookery`, `reminders`, `payments` |
+| A transaction's weakest precondition (`txn_wp`, `Preserves.of_queries`) | `counter`, `todo-db` |
+| The store's calls counted by kind of request on the metrics page (`Postgres.Typed.Counts`) | `counter` |
 | A request takes effect once on an actor's own state (`Once.actor`, `Service.once`) | `kv-cache` |
 | Fairness and liveness | `watchdog` |
 | Work due later, an outbox, retried with a backoff, under an idempotency key (`Lanes.Db.Jobs`, `Lanes.Db.Worker`) | `reminders`, `payments` |

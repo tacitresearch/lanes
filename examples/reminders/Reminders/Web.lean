@@ -179,7 +179,9 @@ def bridge (s : Settings) : Bridge sig where
   decode := decode s
   encode
     | .answered n a => some (n, page (Page s a))
-    | .failed n => some (n, page (Message "Not now" "The reminders are not available; try again.") 503)
+    | .failed n => some (n, page (Message "Not now" "Nothing was changed. Try again.") 503)
+    | .unknown n =>
+      some (n, page (Message "Not known" "The reminders may or may not have changed. Look at them before trying again.") 500)
     | .call _ => none
   prepare := prepare s
 

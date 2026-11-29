@@ -66,7 +66,7 @@ def start (d : Deployment) : Async (Running d) := do
   unless problems.isEmpty do throw (IO.userError s!"reminders: not started: {problems}")
   let store : Postgres.Typed.Store (Asked ⊕ Jobs.Req) (Answer ⊕ Jobs.Ans String) :=
     { pool := ← Postgres.Pool.new d.postgres, handler := Reminders.store d.config
-      ids := ← Postgres.Typed.Source.new ids }
+      ids := ← Postgres.Typed.Source.new ids, queries := storeQueries d.config }
   let signIn ← OAuth.SignIn.start d.signIn
   let arrive (r : Http.Request) : IO (Except Http.Response Http.Request) := do
     match ← signIn.arrive r with

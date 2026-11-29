@@ -308,7 +308,7 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 ## The typed store
 
 - An invariant of the database that every transaction of a handler keeps, at every context, holds in every database the model allows after every run, with lost `COMMIT`s, failures, calls taking effect late, and whatever moment and ids each call is given. proved: `Db.invariant`. trusts: PostgreSQL behaves like the model ("Models of external services")
-- The relay, the system of an application whose logic is a handler, hands over nothing of its own in any run under every environment model: a call is of a request that came in before, under its id; an answer is a reply's that committed under that id; a failure is of a reply that did not commit. proved: `Relay.output_relayed`, `Relay.call_requested`, `Relay.answered_committed`, `Relay.failed_replied`. checked: `Tests/Relay.lean`
+- The relay, the system of an application whose logic is a handler, hands over nothing of its own in any run under every environment model: a call is of a request that came in before, under its id; an answer is a reply's that committed under that id; a failure is of a reply that failed, whose call did not take effect; an unknown is of a reply whose result is not known. proved: `Relay.output_relayed`, `Relay.call_requested`, `Relay.answered_committed`, `Relay.failed_replied`, `Relay.unknown_replied`. checked: `Tests/Relay.lean`
 - A call that committed after retries answers what one run of its transaction answers on the state it committed against, and leaves that run's state. proved: `Retry.loop_committed`. trusts: "The typed store's driver"
 - Before each new attempt the driver waits at least half of `backoff_ms` doubled once for each attempt before, and at most `backoffMax_ms`. proved: `Retry.half_le_backoff`, `Retry.backoff_le`. trusts: "The typed store's driver"
 - A call that conflicts with a transaction that is committing commits after it. tested: `Tests/PostgresStore.lean`
@@ -490,8 +490,10 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 
 ## Counter
 
-- The count never passes its limit, in every database the store may hold. proved (no axiom gate): `Counter.within_always`, `Counter.preserves`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
+- The count never passes its limit, in every database the store may hold. proved: `Counter.within_always`, `Counter.preserves`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
 - Two instances started at once run the migrations once and both start; it refuses to start when the database's tables differ from the declared ones; a restart keeps the count. tested: `examples/counter/Check.lean`
+- The metrics page counts the store's calls by kind of request, an increment or a read. tested: `examples/counter/Check.lean`
+- limit: An increment whose result is unknown is answered `500` and is not sent again by the application: the count may or may not have changed, and the client looks before it tries again. No idempotency key makes a second try safe.
 
 ## Bank
 
@@ -565,6 +567,8 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 - A lock and the oldest session are closed where due, and accounts, posts kept, follows and sessions stay within their bounds, at small bounds. checked: `examples/rookery/Check.lean`
 - A request is made as the account its cookie or token verifies, and no password, cookie or token reaches the system. tested: `examples/rookery/Check.lean`
 - Passwords are checked against the stored PHC hash and stored again at a new cost. tested: `examples/rookery/Check.lean`
+- A log-in's password is checked where the request arrives, against a hash read in a transaction of its own, and the log-in's transaction commits only where the hash it reads is that one; where another is stored by then it aborts, writes nothing, and the log-in is answered `503`. proved: `Rookery.logIn_against`. checked: `examples/rookery/Check.lean`
+- limit: A log-in that arrives while another log-in stores the member's hash again at a new cost, or while the name's sign-up commits, is answered `503` and succeeds when sent again. No request changes a password.
 - After SIGKILL and a restart on PostgreSQL everything is as it was. tested: `examples/rookery/Rookery/Live.lean`
 
 ## Shared expenses

@@ -37,6 +37,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Relay.failed_replied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Relay.failed_replied
 
+/-- info: 'Lanes.Db.Relay.unknown_replied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Relay.unknown_replied
+
 -- Lanes.Db.Sound
 /-- info: 'Lanes.Db.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.invariant

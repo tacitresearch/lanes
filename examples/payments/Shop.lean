@@ -23,6 +23,7 @@ through a payment service (`Lanes.Payments`) from an outbox (`Lanes/Db/Jobs.lean
 - **An order is paid** only by a webhook's transaction that says its payment succeeded; a
   webhook that says it was declined declines an order not yet paid. The answer to a charge says
   only that the payment exists.
+- **An order's status** is read by a query (`status`, named in `queries`).
 
 `Shop/Proofs.lean` proves that the service makes at most one payment for each order, in every
 run, with restarts (`Shop.charged_at_most_once`).
@@ -136,6 +137,9 @@ def webhook (w : Webhook) : Txn Reply := do
     pure .noted
   | none => pure .noted
 
+def status (order : Int64) : Query Reply := do
+  return .status ((← orders.query.get [.int order]).map (·.status))
+
 /-- A call is given one fresh id (`Handler.ids`), which the charge of an order placed takes as
 its job's id. -/
 def handler : Handler Action Reply where
@@ -143,7 +147,11 @@ def handler : Handler Action Reply where
   txnAt c
     | .place key order amount => place (c.id 0) key order amount
     | .webhook w => webhook w
-    | .status order => do return .status ((← orders.get [.int order]).map (·.status))
+    | .status order => (status order).txn
+
+def queries : Queries handler
+  | .status order => some ⟨status order, fun _ => rfl⟩
+  | _ => none
 
 /-! ## The worker -/
 
