@@ -9,7 +9,8 @@ import Tests.Aws.Mail
 
 /-!
 `Mail.NameAddr.read?` and `readList?` against Go's `net/mail.ParseAddress` and
-`ParseAddressList` (`oracles/go/mail`), and against what `Lanes/Lib/Mail/Message.lean` writes.
+`ParseAddressList` (`oracles/go/mail`), and against what `Lanes/Lib/Mail/Message.lean` writes;
+`Mail.separatorFormRanges` against the NFKD of Python's `unicodedata` (`oracles/unicode`).
 -/
 
 namespace Tests.Oracle.NameAddr
@@ -151,6 +152,13 @@ def tests : List (String × Bool) :=
       ["a＠b@c.co", "\"a＠b\"@c.co", "a@b＠c.co", "a﹫b@c.co", "a@b﹫c.co", "Ann <a＠evil.co@good.co>"].all
           (fun s => (NameAddr.read? s).isNone)
         && nameOf "a＠b.co <c@d.co>" == some "a＠b.co" && nameOf "\"a﹫b\" <c@d.co>" == some "a﹫b"),
+    ("nameaddr: a form of a separator is refused in a local part and a domain, and read in a name",
+      (["․", "﹒", "⒈", "…", "㏇", "＜", "＂", "，", "（", "；", "＼", "≮", "¨", "\u1680"].all fun form =>
+        ["a" ++ form ++ "b@c.co", "\"a" ++ form ++ "b\"@c.co", "a@c" ++ form ++ "co"].all
+            (fun s => (NameAddr.read? s).isNone)
+          && nameOf ("a" ++ form ++ "b <a@b.co>") == some ("a" ++ form ++ "b"))
+        && ["‣", "‧", "＝", "！", "ａ", "≠", "·"].all fun beside =>
+          (NameAddr.read? ("a" ++ beside ++ "b@c" ++ beside ++ "d.co")).isSome),
     ("nameaddr: a joiner, a space past ASCII and a dot of IDNA are refused in a local part and a domain",
       ["ad\u200dmin@good.co", "a@go\u200cod.co", "\"ad\u200cmin\"@good.co", "عل\u200cی@例え.jp",
         "a\u00a0@b.co", "\"a\u3000\"@b.co", "a@b.co\u3000", "a@b\u2000.co", "a\u202f@b.co", "a@c。co",
@@ -238,12 +246,12 @@ def locals : List String :=
     String.ofList (List.replicate 64 'l'), String.ofList (List.replicate 65 'l'),
     String.ofList (List.replicate 33 'é'), "\"" ++ String.ofList (List.replicate 65 'l') ++ "\"",
     "a＠b", "\"a＠b\"", "a﹫b", "a\u200db", "a\u202eb", "\"a\u0085\"", "ad\u200cmin", "a\u00a0",
-    "\"a\u3000b\"", "a。b",
+    "\"a\u3000b\"", "a。b", "a․b", "\"a＜b\"", "a⒈",
     String.ofList (List.replicate 64 '\u00ad')]
 
 def domains : List String :=
   ["b.co", "mail.example.com", "b", "[1.2.3.4]", "[IPv6:::1]", "-b.co", "b_c.co", "é.example",
-    "例え.jp", "a..co", ".co", "co.", "B.CO", "xn--bcher-kva.example", "!.#", "b＠c.co", "b\u200b.co", "go\u200cod.co", "c。co", "b.co\u3000",
+    "例え.jp", "a..co", ".co", "co.", "B.CO", "xn--bcher-kva.example", "!.#", "b＠c.co", "b\u200b.co", "go\u200cod.co", "c。co", "b.co\u3000", "c․co", "c﹒co", "㏇.co",
     String.ofList (List.replicate 250 'd') ++ ".co", String.ofList (List.replicate 251 'd') ++ ".co"]
 
 def addrSpec : Gen String := do
@@ -388,7 +396,7 @@ def package : Package where
         some "Go reads a control, format or separator character past ASCII (Cc, Cf but U+200C and U+200D, Zl, Zp); ours refuses it"
       else if let some reason := undecoded cs then some reason
       else if (addresses go).any (·.toList.any disguise) && (answer ⟨c.op, (String.ofList plain).toUTF8⟩).isSome then
-        some "Go reads U+200C, U+200D, a space past ASCII, or what normalization makes `@` or `.` (U+FE6B, U+FF20, U+3002, U+FF0E, U+FF61) in a local part or a domain; ours refuses it"
+        some "Go reads U+200C, U+200D, a space past ASCII, or a character whose NFKD holds a separator of an address (U+FF20, U+2024), or U+3002, in a local part or a domain; ours refuses it"
       else if overBounds cs go then
         some "ours bounds a local part at 64 bytes, a domain at 253 and a mailbox at 1024 characters"
       else if c.op == "list" && emptyEntry cs then
@@ -408,5 +416,45 @@ def knownTests : List (String × Bool) :=
         && (package.known (Oracle.text "ad\u200dmin@c.co" "parse") (goRead "ad\u200dmin@c.co")).isSome
         && (package.known (Oracle.text "a＠b@c..co" "parse") (goRead "a＠b@c..co")).isNone
         && (package.known (Oracle.text "a\u200db@c@d.co" "parse") (goRead "a\u200db@c@d.co")).isNone) ]
+
+/-! ## The forms of a separator -/
+
+namespace Forms
+
+def codePoints : Nat := 0x110000
+
+def blockSize : Nat := 0x1000
+
+/-- A case is `start count` in decimal. -/
+def answer (c : Case) : Answer :=
+  match c.op, (String.fromUTF8? c.input).map (·.splitOn " " |>.map String.toNat?) with
+  | "separators", some [some start, some count] =>
+    if start + count ≤ codePoints then
+      let forms := ((List.range count).map (start + ·)).filter fun n =>
+        separatorFormRanges.any fun (first, last) => first ≤ n && n ≤ last
+      some (.str (" ".intercalate (forms.map toString)))
+    else none
+  | _, _ => none
+
+def range (start count : Nat) : Case := Oracle.text s!"{start} {count}" "separators"
+
+def case : Gen Case := do
+  let start ← Gen.below codePoints
+  return range start (min (← Gen.below 256) (codePoints - start))
+
+/-- Every code point, a block to a case. -/
+def package : Package where
+  name := "separators"
+  reference := .python "unicode"
+  edges := ((List.range (codePoints / blockSize)).map fun i => range (blockSize * i) blockSize)
+    ++ [range 0 0, range 0 128, range 0x2024 1, range 0x10FFFF 1, range codePoints 0,
+      Oracle.text "0 1114113" "separators", Oracle.text "A" "separators"]
+  case := case
+  answer := answer
+  shrinks := false
+  recorded := 400
+  answers := "separators.jsonl"
+
+end Forms
 
 end Tests.Oracle.NameAddr

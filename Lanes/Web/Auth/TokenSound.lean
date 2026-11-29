@@ -32,7 +32,7 @@ private theorem eq_of_toByteArray {s t : String} (h : s.toByteArray = t.toByteAr
 
 /-- `verify` accepts a token exactly when it is what `signWith` makes of its payload, for that
 purpose, with a key the keys name by its id, and it has not expired. -/
-theorem verify_eq_some {keys : Keys} {purpose : String} {now_s : Nat} {token payload : String} :
+theorem verify_eq_some {keys : Keys} {purpose : Purpose} {now_s : Nat} {token payload : String} :
     verify keys purpose now_s token = some payload
       ↔ ∃ id key expires_s, keys.find? id = some key ∧ now_s < expires_s
         ∧ token = signWith ⟨id, key⟩ purpose expires_s payload := by
@@ -55,7 +55,7 @@ theorem verify_eq_some {keys : Keys} {purpose : String} {now_s : Nat} {token pay
     exact verify_signWith (s := ⟨id, key⟩) hk purpose hlt payload
 
 /-- Two tokens are one only with one key id, expiry and payload. -/
-theorem signWith_inj {s s' : Signer} {purpose purpose' : String} {e e' : Nat} {p p' : String}
+theorem signWith_inj {s s' : Signer} {purpose purpose' : Purpose} {e e' : Nat} {p p' : String}
     (h : signWith s purpose e p = signWith s' purpose' e' p') : s.id = s'.id ∧ e = e' ∧ p = p' := by
   have := congrArg fields h
   rw [fields_signWith, fields_signWith] at this
@@ -91,9 +91,10 @@ theorem message_inj {purpose purpose' payload payload' : String} (hp : '\x00' �
   · exact ByteArray.ext (Array.ext' (by simpa [String.toUTF8_eq_toByteArray] using htake))
   · exact ByteArray.ext (Array.ext' (by simpa [String.toUTF8_eq_toByteArray] using hdrop))
 
-private theorem tag_of_signWith {s s' : Signer} {purpose purpose' : String} {e : Nat} {p : String}
+private theorem tag_of_signWith {s s' : Signer} {purpose purpose' : Purpose} {e : Nat} {p : String}
     (hid : s.id = s'.id) (h : signWith s purpose e p = signWith s' purpose' e p) :
-    tag s.key purpose (head s.id e ++ "." ++ p) = tag s'.key purpose' (head s'.id e ++ "." ++ p) := by
+    tag s.key purpose.name (head s.id e ++ "." ++ p)
+      = tag s'.key purpose'.name (head s'.id e ++ "." ++ p) := by
   have hl := congrArg String.toList h
   rw [toList_signWith, toList_signWith, hid] at hl
   simp only [List.cons.injEq, List.append_cancel_left_eq, true_and] at hl
@@ -109,14 +110,14 @@ private theorem hex_inj {a b : ByteArray} (h : Bytes.hex a = Bytes.hex b) : a = 
 /-- A token signed for one purpose passes for another only if HMAC gives two different messages
 one tag, which `TRUSTED.md` assumes nobody without the key can bring about. -/
 theorem verify_sign_other {keys : Keys} {s : Signer} (hk : keys.find? s.id = some s.key)
-    {purpose purpose' payload payload' : String} {now_s expires_s : Nat}
-    (hp : '\x00' ∉ purpose.toList) (hp' : '\x00' ∉ purpose'.toList) (hne : purpose ≠ purpose')
+    {purpose purpose' : Purpose} {payload payload' : String} {now_s expires_s : Nat}
+    (hne : purpose.name ≠ purpose'.name)
     (h : verify keys purpose' now_s (signWith s purpose expires_s payload) = some payload') :
     payload' = payload
-      ∧ message purpose (head s.id expires_s ++ "." ++ payload)
-        ≠ message purpose' (head s.id expires_s ++ "." ++ payload)
-      ∧ s.key.mac (message purpose (head s.id expires_s ++ "." ++ payload))
-        = s.key.mac (message purpose' (head s.id expires_s ++ "." ++ payload)) := by
+      ∧ message purpose.name (head s.id expires_s ++ "." ++ payload)
+        ≠ message purpose'.name (head s.id expires_s ++ "." ++ payload)
+      ∧ s.key.mac (message purpose.name (head s.id expires_s ++ "." ++ payload))
+        = s.key.mac (message purpose'.name (head s.id expires_s ++ "." ++ payload)) := by
   obtain ⟨id, key, e, hk', _, heq⟩ := verify_eq_some.mp h
   obtain ⟨hid, rfl, rfl⟩ := signWith_inj heq
   have hkey : key = s.key := by
@@ -127,7 +128,7 @@ theorem verify_sign_other {keys : Keys} {s : Signer} (hk : keys.find? s.id = som
   have htag := tag_of_signWith (s' := ⟨id, s.key⟩) hid heq
   simp only [tag] at htag hid
   rw [← hid] at htag
-  exact ⟨rfl, fun e => hne (message_inj hp hp' e).1, hex_inj htag⟩
+  exact ⟨rfl, fun e => hne (message_inj purpose.noZero purpose'.noZero e).1, hex_inj htag⟩
 
 /-- A key id and the rest of a form token read apart. -/
 private theorem formTokenWith_inj {s s' : Signer} {session session' : String}

@@ -73,8 +73,12 @@ theorem find?_rotate {keys : Keys} {next : Signer} {id : Nat} (h : next.id ≠ i
 
 end Keys
 
-/-- What a tag authenticates. `purpose` is a name the application fixes, without a zero byte, so
-the zero byte after it keeps two purposes apart whatever the payloads (`message_inj`). -/
+/-- What a token is for: a name the application fixes, without a zero byte, so the zero byte
+after it in `message` keeps two purposes apart whatever the payloads (`message_inj`). -/
+structure Purpose where
+  name : String
+  noZero : '\x00' ∉ name.toList := by decide
+
 def message (purpose payload : String) : ByteArray :=
   purpose.toUTF8 ++ ⟨#[0]⟩ ++ payload.toUTF8
 
@@ -89,12 +93,12 @@ def decimal (n : Nat) : String := String.ofList (Digits.toChars 10 n)
 the token expires at. -/
 def head (id expires_s : Nat) : String := "v1." ++ decimal id ++ "." ++ decimal expires_s
 
-def signWith (s : Signer) (purpose : String) (expires_s : Nat) (payload : String) : String :=
-  head s.id expires_s ++ "." ++ tag s.key purpose (head s.id expires_s ++ "." ++ payload) ++ "."
+def signWith (s : Signer) (purpose : Purpose) (expires_s : Nat) (payload : String) : String :=
+  head s.id expires_s ++ "." ++ tag s.key purpose.name (head s.id expires_s ++ "." ++ payload) ++ "."
     ++ payload
 
 /-- A token of `payload` for `purpose`, under the current key, refused from `expires_s`. -/
-def sign (keys : Keys) (purpose : String) (expires_s : Nat) (payload : String) : String :=
+def sign (keys : Keys) (purpose : Purpose) (expires_s : Nat) (payload : String) : String :=
   signWith keys.current purpose expires_s payload
 
 /-- The text before the first `.`, and the text after it. -/
@@ -118,7 +122,7 @@ def fields (token : String) : Option (Nat × Nat × String) :=
 
 /-- The payload of a token, if it is what its key makes of it for `purpose` and has not expired
 at `now_s`. The token is compared whole, in time that depends on its length only. -/
-def verify (keys : Keys) (purpose : String) (now_s : Nat) (token : String) : Option String :=
+def verify (keys : Keys) (purpose : Purpose) (now_s : Nat) (token : String) : Option String :=
   match fields token with
   | some (id, expires_s, payload) =>
     match keys.find? id with
@@ -153,16 +157,16 @@ theorem dot_not_mem_toChars (n : Nat) : '.' ∉ Digits.toChars 10 n := by
   have := Digits.mem_toChars (by omega) (by omega) h
   simp [Digits.lower] at this
 
-theorem toList_signWith (s : Signer) (purpose : String) (expires_s : Nat) (payload : String) :
+theorem toList_signWith (s : Signer) (purpose : Purpose) (expires_s : Nat) (payload : String) :
     (signWith s purpose expires_s payload).toList
       = 'v' :: '1' :: '.' :: ((decimal s.id).toList ++ '.' :: ((decimal expires_s).toList
-        ++ '.' :: ((tag s.key purpose (head s.id expires_s ++ "." ++ payload)).toList
+        ++ '.' :: ((tag s.key purpose.name (head s.id expires_s ++ "." ++ payload)).toList
           ++ '.' :: payload.toList))) := by
   simp [signWith, head]
 
-theorem fields_signWith (s : Signer) (purpose : String) (expires_s : Nat) (payload : String) :
+theorem fields_signWith (s : Signer) (purpose : Purpose) (expires_s : Nat) (payload : String) :
     fields (signWith s purpose expires_s payload) = some (s.id, expires_s, payload) := by
-  have hlen : (tag s.key purpose (head s.id expires_s ++ "." ++ payload)).toList.length = 64 := by
+  have hlen : (tag s.key purpose.name (head s.id expires_s ++ "." ++ payload)).toList.length = 64 := by
     rw [String.length_toList]; exact length_tag ..
   simp only [fields, toList_signWith, decimal, String.toList_ofList,
     splitDot_append (dot_not_mem_toChars _), Digits.ofChars?_toChars (b := 10) (by omega) (by omega),
@@ -172,22 +176,22 @@ theorem fields_signWith (s : Signer) (purpose : String) (expires_s : Nat) (paylo
 
 /-- A token verifies, until it expires, under keys in which its key's id names its key. -/
 theorem verify_signWith {keys : Keys} {s : Signer} (hk : keys.find? s.id = some s.key)
-    (purpose : String) {now_s expires_s : Nat} (h : now_s < expires_s) (payload : String) :
+    (purpose : Purpose) {now_s expires_s : Nat} (h : now_s < expires_s) (payload : String) :
     verify keys purpose now_s (signWith s purpose expires_s payload) = some payload := by
   simp [verify, fields_signWith, hk, h, (Bytes.same_iff _ _).mpr]
 
-theorem verify_sign (keys : Keys) (purpose : String) {now_s expires_s : Nat} (h : now_s < expires_s)
+theorem verify_sign (keys : Keys) (purpose : Purpose) {now_s expires_s : Nat} (h : now_s < expires_s)
     (payload : String) : verify keys purpose now_s (sign keys purpose expires_s payload) = some payload :=
   verify_signWith keys.find?_current purpose h payload
 
 /-- A token signed before a rotation to a new id still verifies after it. -/
 theorem verify_rotate (keys : Keys) {next : Signer} (hid : next.id ≠ keys.current.id)
-    (purpose : String) {now_s expires_s : Nat} (h : now_s < expires_s) (payload : String) :
+    (purpose : Purpose) {now_s expires_s : Nat} (h : now_s < expires_s) (payload : String) :
     verify (keys.rotate next) purpose now_s (sign keys purpose expires_s payload) = some payload :=
   verify_signWith (by rw [Keys.find?_rotate hid]; exact keys.find?_current) purpose h payload
 
 /-- From its expiry on, a token is refused under any keys. -/
-theorem verify_expired (keys : Keys) (s : Signer) (purpose : String) {now_s expires_s : Nat}
+theorem verify_expired (keys : Keys) (s : Signer) (purpose : Purpose) {now_s expires_s : Nat}
     (h : expires_s ≤ now_s) (payload : String) :
     verify keys purpose now_s (signWith s purpose expires_s payload) = none := by
   have : ¬ now_s < expires_s := by omega

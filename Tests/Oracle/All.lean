@@ -50,7 +50,7 @@ def packages : List Package :=
     MediaType.package, FileType.package,
     RateLimit.package, Url.package, Xml.package, Metrics.package, SigV4.package, Jose.package,
     Libpq.package,
-    Checks.Mail.package, NameAddr.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
+    Checks.Mail.package, NameAddr.package, NameAddr.Forms.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
     WebSocket.package, Multipart.package, Compress.package, Message.package, Cookie.package,
     Sniff.package, CaseFold.package, GeneralCategory.package, Normalize.package, Utf16.package, Varint.package, QuotedPrintable.package,
     Pem.package, Stripe.package, Float.package, Der.package, Precis.points, Precis.rules, Precis.profile]
