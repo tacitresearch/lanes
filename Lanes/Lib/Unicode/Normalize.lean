@@ -27,6 +27,10 @@ when a program starts.
 - Any other text is decomposed and composed whole, in lists, even if it is already normal.
 - `nfc` and `nfd` take a text of any size. `nfcWithin` and `nfdWithin` take the most bytes of
   UTF-8 a text may have and refuse a longer one with `none`, for text from outside.
+- A `Normalization` carries three facts about its tables as proofs (`whole`, `jamo`,
+  `composite`), and `Normalization.read` leaves out a line that would break one. From them
+  `Lanes/Lib/Unicode/NormalizeSound.lean` proves a normal form is its own normal form.
+  `Tests/Oracle/Normalize.lean` checks that no line of the data is left out.
 
 Its own root: `import Lanes.Lib.Unicode.Normalize`.
 -/
