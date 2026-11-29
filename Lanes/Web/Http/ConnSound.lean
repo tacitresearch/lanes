@@ -17,6 +17,9 @@ sequence of events:
 - every request handed on is one the strict reader reads in the connection's bytes
   (`Conn.step_submit_read`), and an answer to a request not waiting is ignored
   (`Conn.answer_ignored`);
+- every request handed on, whole or the head of one that streams or switches protocols, has only
+  headers whose names are tokens (`Conn.run_handed`), so none is read as a piece or a pull
+  (`Stream.msg?_of_tokens`), which the server's own are (`Stream.msg?_piece`, `Stream.msg?_pull`);
 - what it remembers of the request it is reading stays true of its bytes (`Conn.Remembers`,
   `Conn.run_remembers`); at the head it looks no further at them exactly when the head is not
   whole, and at a chunked body exactly when the request is not (`Conn.look_more_iff`); where it
@@ -1213,6 +1216,96 @@ theorem step_submit_read (now : Nat) (c : Conn) (e : Event) {s : Nat} {request :
     | tick => exact key _ h
     | stop => exact key _ h
 
+/-! What a client cannot send -/
+
+def Action.handed : Action → Option Request
+  | .submit _ request | .begin _ request => some request
+  | _ => none
+
+theorem Action.handed_of_submitted {a : Action} (h : a.submitted = none) : a.handed = none := by
+  cases a <;> first | rfl | cases h
+
+/-- Every request in `actions` that is handed on, whole or begun, has only headers whose names
+are tokens. -/
+def Hands (_ _ : Conn) (actions : List Action) : Prop :=
+  ∀ a ∈ actions, ∀ request, a.handed = some request → request.Tokens
+
+theorem Hands.none {c c' : Conn} {actions : List Action}
+    (ha : ∀ a ∈ actions, a.submitted = none) : Hands c c' actions :=
+  fun a h request hr => by rw [Action.handed_of_submitted (ha a h)] at hr; cases hr
+
+theorem Hands.trans {a b c : Conn} {xs ys : List Action} (h₁ : Hands a b xs) (h₂ : Hands b c ys) :
+    Hands a c (xs ++ ys) :=
+  fun x hx => (List.mem_append.1 hx).elim (h₁ x) (h₂ x)
+
+theorem advance_hands (now : Nat) (c : Conn) :
+    Hands c (advance cfg now c).1 (advance cfg now c).2 := by
+  refine advance_of Hands Hands.trans
+    (take_of Hands Hands.trans ?seen ?body ?stay ?settle ?refuse ?done ?begin ?upgrade)
+    ?flush ?stream ?switch ?pump ?finish c
+  case seen => exact fun c _ => Hands.none (by simp)
+  case body =>
+    intro c expects need
+    refine Hands.none fun a ha => ?_
+    obtain ⟨s, b, rfl⟩ := waitBody_actions c expects need a ha
+    rfl
+  case stay => exact fun c => Hands.none (by simp)
+  case settle => exact fun c stage => Hands.none (by simp)
+  case refuse => exact fun c _ _ _ _ _ => Hands.none (by simp)
+  case done =>
+    intro c incoming stop _ _ _ h a ha request hr
+    simp only [List.mem_singleton] at ha
+    subst ha
+    cases hr
+    exact Request.read_tokens h
+  case begin =>
+    intro c head start _ _ _ h a ha request hr
+    simp only [List.mem_singleton] at ha
+    subst ha
+    cases hr
+    unfold streamHead? at h
+    repeat' split at h
+    all_goals try cases h
+    all_goals exact Request.readHead_tokens (by assumption) _
+  case upgrade =>
+    intro c head start _ _ _ h a ha request hr
+    simp only [List.mem_singleton] at ha
+    subst ha
+    cases hr
+    unfold upgradeHead? at h
+    repeat' split at h
+    all_goals try cases h
+    all_goals exact Request.readHead_tokens (by assumption) _
+  case flush =>
+    intro c
+    obtain ⟨-, -, ha, -, -⟩ := flush_eq now c
+    refine Hands.none fun a h => ?_
+    rw [ha] at h
+    obtain ⟨s, b, rfl⟩ := (flushSlots_spec c.written c.slots).2.2.2.2 a h
+    rfl
+  case stream =>
+    exact fun c => Hands.none fun a h => ((flushStream_frame (cfg := cfg) now c).2.2.2.1 a h).1
+  case switch => exact fun c => Hands.none fun a h => ((flushSwitch_frame c).2.2.2.2.2 a h).2.1
+  case pump =>
+    exact fun c => Hands.none fun a h => ((pump_frame (cfg := cfg) now c).2.2.2.2.2 a h).2.1
+  case finish =>
+    intro c
+    rcases finish_eq c with ⟨-, h₂⟩ | ⟨-, h₂⟩ <;> rw [h₂] <;>
+      exact Hands.none (by simp [Action.submitted])
+
+/-- Every request a connection hands on, whole or the head of one that streams or switches
+protocols, has only headers whose names are tokens, whatever the client sent. -/
+theorem run_handed (c : Conn) (events : List (Nat × Event)) {a : Action} {request : Request}
+    (h : a ∈ (run cfg c events).2) (hr : a.handed = some request) : request.Tokens :=
+  run_of Hands Hands.trans (fun _ => Hands.none (by simp))
+    (fun now c e => step_of Hands Hands.trans (advance_hands now) (fun _ => Hands.none (by simp))
+      (fun _ _ _ _ _ => Hands.none (by simp)) (fun _ _ _ => Hands.none (by simp))
+      (fun _ => Hands.none (by simp)) (fun _ => Hands.none (by simp))
+      (fun _ => Hands.none (by simp [Action.submitted])) (fun _ _ _ => Hands.none (by simp))
+      (fun _ _ _ _ => Hands.none (by simp)) (fun _ _ _ _ => Hands.none (by simp))
+      (fun _ => Hands.none (by simp)) c e)
+    c events a h request hr
+
 /-! What is remembered of the request being read -/
 
 /-- What a connection remembers of the request at `pos` is true of its bytes, whatever follows
@@ -2063,3 +2156,31 @@ theorem Count.admit_stopping {n : Count} (h : n.stopping = true) (connections_ma
   simp [Count.admit, h]
 
 end Lanes.Http.Conn
+
+namespace Lanes.Http.Stream
+
+/-- A request whose headers' names are tokens, as every one a connection hands on from a client
+(`Conn.run_handed`), is no piece and no pull. -/
+theorem msg?_of_tokens {r : Request} (h : r.Tokens) : msg? r = none := by
+  simp [msg?, h.lookup_colon (name := headName) (by decide)]
+
+theorem msg?_piece (head : Request) {id index : Nat} (hid : id < 10 ^ 18)
+    (hindex : index < 10 ^ 18) (data : ByteArray) (last : Bool) :
+    msg? (tag (piece head index data last) id) = some (.piece id index data last) := by
+  have hid : decimal? id.repr = some id := decimal?_toString hid
+  have hindex : decimal? index.repr = some index := decimal?_toString hindex
+  cases last <;> simp [msg?, tag, piece, List.lookup, headName, indexName, kindName, hid, hindex]
+
+/-- A pull the server makes for a head read from a client is read as that pull: the client's
+head names no event to resume after. -/
+theorem msg?_pull {head : Request} (h : head.Tokens) {id index : Nat} (hid : id < 10 ^ 18)
+    (hindex : index < 10 ^ 18) (after : Option String) :
+    msg? (tag (pull head index after) id) = some (.pull id index after) := by
+  have hid : decimal? id.repr = some id := decimal?_toString hid
+  have hindex : decimal? index.repr = some index := decimal?_toString hindex
+  have hafter : head.headers.lookup ":after" = none := h.lookup_colon (by decide)
+  cases after <;>
+    simp [msg?, tag, pull, List.lookup, headName, indexName, kindName, afterName, hid, hindex,
+      hafter]
+
+end Lanes.Http.Stream
