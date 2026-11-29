@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Where a server's time goes, without perf: ./profile.sh <what> <server> [conns] [seconds]
 #
-#   threads    CPU seconds of each thread of the server during a run
+#   threads    CPU seconds of each thread of the server during a run, user and system
 #   syscalls   system calls per request, from strace -c -f
 #   callgrind  instructions per request by function, from valgrind --tool=callgrind
 #   perf       context switches per request and where the CPU goes, from perf ($PERF, or perf)
@@ -39,7 +39,7 @@ cpu_seconds() {
 
 thread_ticks() {
   for t in /proc/"$pid"/task/*; do
-    echo "$(basename "$t") $(cat "$t/comm" | tr ' ' '_') $(awk '{print $14 + $15}' "$t/stat")"
+    echo "$(basename "$t") $(cat "$t/comm" | tr ' ' '_') $(sed 's/.*) //' "$t/stat" | awk '{print $12, $13}')"
   done | sort
 }
 
@@ -56,9 +56,12 @@ case $WHAT in
     wait "$lpid"
     thread_ticks > "$SCRATCH/after"
     cat "$SCRATCH/load.txt"
-    echo "CPU seconds per thread over the measured window (tid name seconds):"
+    echo "CPU seconds per thread over the measured window (tid name seconds user system):"
     join "$SCRATCH/before" "$SCRATCH/after" | awk -v t="$(getconf CLK_TCK)" \
-      '{d = ($5 - $3) / t; if (d > 0) printf "%s %s %.2f\n", $1, $2, d}' | sort -k3 -nr
+      '{u = ($6 - $3) / t; s = ($7 - $4) / t; if (u + s > 0) printf "%s %s %.2f %.2f %.2f\n", $1, $2, u + s, u, s}' \
+      | sort -k3 -nr | tee "$SCRATCH/threads.txt"
+    awk '{n += 1; all += $3; u += $4; s += $5} END {printf "%d threads, %.2f s: %.2f user, %.2f system\n", n, all, u, s}' \
+      "$SCRATCH/threads.txt"
     ;;
   syscalls)
     "${SERVER[@]}" > /dev/null 2>&1 &
