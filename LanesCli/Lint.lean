@@ -268,6 +268,16 @@ def expandBraces (path : String) : List String := Id.run do
     todo := next
   return done ++ todo
 
+def existsExactly (base : System.FilePath) (path : String) : IO Bool := do
+  -- `pathExists` answers for a name in any case on a file system that ignores case.
+  unless ← (base / path).pathExists do return false
+  let mut dir := base
+  for part in path.splitOn "/" do
+    if part.isEmpty || part == "." then continue
+    unless part == ".." || (← dir.readDir).any (·.fileName == part) do return false
+    dir := dir / part
+  return true
+
 /-- A code span that is written as a path: it has a `/`, no blanks and no placeholder (`<area>`,
 `*`, `…`), and its first part is in one of `bases`, the directories it may be read from. Module
 names (`Lanes.Http`), Go packages (`net/http`) and URLs are not, nor what a build writes under a
@@ -281,7 +291,7 @@ def citedPaths (bases : List System.FilePath) (span : String) : IO (List String)
   let first := (span.splitOn "/").headD ""
   if first.isEmpty || first == "." || first == ".." || first == ".git"
       || (span.splitOn "/").contains ".lake" || first.contains '{'
-      || !(← bases.anyM fun base => (base / first).pathExists) then
+      || !(← bases.anyM (existsExactly · first)) then
     return []
   return paths
 
@@ -328,7 +338,7 @@ def checkLinks (root : System.FilePath) (files : Array System.FilePath) : IO (Li
     let bases ← citationBases root file
     for (line, span) in codeSpans text do
       for path in ← citedPaths bases span do
-        unless ← bases.anyM fun base => (base / path).pathExists do
+        unless ← bases.anyM (existsExactly · path) do
           findings := ⟨file, line, "links", s!"`{path}` does not exist"⟩ :: findings
   return findings.reverse
 
@@ -428,7 +438,7 @@ def checkOracles (root : System.FilePath) : IO (List Finding) := do
         let oracles ← (spans oracle).flatMapM (citedPaths [root])
         let cited ← (rest.flatMap spans).flatMapM (citedPaths [root])
         for path in spans first ++ oracles ++ cited do
-          unless ← (root / path).pathExists do
+          unless ← existsExactly root path do
             findings := findings ++ [⟨doc, line, "oracles", s!"`{path}` does not exist"⟩]
         if oracles.isEmpty && (rest.headD "").isEmpty then
           findings := findings ++ [⟨doc, line, "oracles",

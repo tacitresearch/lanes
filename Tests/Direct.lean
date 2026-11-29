@@ -181,4 +181,35 @@ def tests : List (String × Bool) :=
     ("direct: the check is not vacuous: an answer, a failure, an unknown, 503, 504 and a restart are reached",
       report.witnesses.length == 7) ] ++ loopbackTests
 
+/-- `Http.serveHandler` over a socket, behind a gate that holds one request: a call that ends on
+another task, a request the gate refuses meanwhile, and a call that ends at once. -/
+def live : IO (List (String × Bool)) := do
+  let calls ← IO.mkRef ([] : List Q)
+  let held : IO.Promise Unit ← IO.Promise.new
+  let call (q : Q) : Std.Async.Async (Db.Result A) := do
+    calls.modify (· ++ [q])
+    if q then
+      discard <| Std.Async.await held.result?
+      return .committed 7
+    else return .unknown
+  let server ← (serveHandler bridge call
+    { port := 0, gate := { maxPending := 1, requestTimeout_ms := 2000 } }).block
+  let some port := server.port | return [("direct live: the server reports its port", false)]
+  let waiting ← IO.asTask (prio := .dedicated)
+    (Client.fetch port { method := .get, path := ["commit"] })
+  for _ in [0:200] do
+    if (← calls.get).isEmpty then IO.sleep 10
+  let refused ← Client.fetch port { method := .get, path := ["commit"] }
+  held.resolve ()
+  let first ← IO.ofExcept (← IO.wait waiting)
+  let atOnce ← Client.fetch port { method := .get, path := ["abort"] }
+  server.stop.block
+  return [
+    ("direct live: a call that ends on another task is answered with its result",
+      answer (.ok first) == some (200, "7\n")),
+    ("direct live: a call that ends at once is answered with its result",
+      answer (.ok atOnce) == some (500, "unknown\n")),
+    ("direct live: a request the gate refuses is answered 503, and no call is made for it",
+      refused.status == 503 && (← calls.get) == [true, false]) ]
+
 end Tests.Direct
