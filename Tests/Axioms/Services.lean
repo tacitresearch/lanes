@@ -350,6 +350,12 @@ import Lanes.Services
 /-- info: 'Lanes.Multipart.completed_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Multipart.completed_sent
 
+/-- info: 'Lanes.Multipart.abort_answered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Multipart.abort_answered
+
+/-- info: 'Lanes.Multipart.aborted_makes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Multipart.aborted_makes_nothing
+
 -- Lanes.Services.S3.PostSound
 /-- info: 'Lanes.S3.Post.form_policy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Post.form_policy

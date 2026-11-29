@@ -153,7 +153,7 @@ inductive Phase where
   /-- `sent`: the manifest of a Complete sent, which may have taken effect. -/
   | aborting (uploadId : String) (why : String) (sent : Option Manifest)
   | done (etag : Option String)
-  /-- The upload made no object, and no Complete of it can. -/
+  /-- No Complete of the upload can make the object from now on. -/
   | failed (why : String)
   /-- A Complete was sent, and neither the abort nor the check after it was answered. -/
   | unknown (why : String)
