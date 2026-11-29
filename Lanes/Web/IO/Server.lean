@@ -617,6 +617,9 @@ lock too, since taking it out would cost an arrival a second lock. An answer is 
 worker whose step put it out, and read by the gate under the lock (`Gate.receive`); deadlines are
 looked at by the ticker.
 
+With `direct`, no runtime runs: what the gate admitted goes to `direct` once the lock is
+released, on the same thread, with how to give the gate an answer.
+
 A read takes the lock as an arrival does, and its gate admits it (`Gate.admit` over `readSig`);
 the peek is asked under the lock, so that a refusal by the inbox leaves that gate as it was. The
 view's response is made on the task the peek's answer runs on, and read by the gate under the lock
