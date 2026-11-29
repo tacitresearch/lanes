@@ -381,6 +381,17 @@ def recorded (b : Bucket) (flow : Multipart.Flow) (body : ByteArray) :
     f := f.answer answer
   return (f.phase, events.toList)
 
+def completeLost (b : Bucket) (flow : Multipart.Flow) (body : ByteArray) (sent : Bool) :
+    Async Multipart.Phase := do
+  let mut f := flow
+  for _ in [0:flow.bound] do
+    let some step := f.next | break
+    let complete := step matches .complete ..
+    let answer ← if complete && !sent then pure none
+      else try exchange b creds (f.op body step) config catch _ => pure none
+    f := f.answer (if complete then none else answer)
+  return f.phase
+
 def multipartTests : Async (List (String × Bool)) := do
   let store ← Fake.start creds "videos"
   let b := store.bucket
@@ -390,6 +401,11 @@ def multipartTests : Async (List (String × Bool)) := do
   let flow := Multipart.Flow.start k (Multipart.Plan.auto (5 * mib + 3) (by decide)) (some "video/mp4")
   let (phase, events) ← recorded b flow body
   let whole ← ex (.get k)
+  let plan := Multipart.Plan.auto (5 * mib + 3) (by decide)
+  let lostDone ← completeLost b (Multipart.Flow.start (key "big/lost.mp4") plan) body true
+  let other := key "big/other.mp4"
+  let _ ← ex (.put other (filled (5 * mib + 3) 98))
+  let lostNotDone ← completeLost b (Multipart.Flow.start other plan) body false
   -- Parts by hand: out of order, one sent again with other bytes.
   let k2 := key "big/b.mp4"
   let started ← ex (.createUpload k2)
@@ -436,6 +452,10 @@ def multipartTests : Async (List (String × Bool)) := do
         [(⟨1, by decide⟩, etag (filled (5 * mib) 97)), (⟨2, by decide⟩, etag (bytes "end"))]))),
     ("s3 fake, multipart: the object is the body, whole and in order",
       match whole with | some (.object _ got) => got == body | _ => false),
+    ("s3 fake, multipart: a Complete that took effect, every answer lost, is done by the object's ETag",
+      lostDone == phase && (phase matches .done (some _))),
+    ("s3 fake, multipart: a Complete never made, at a key that holds an object of the same size, fails",
+      lostNotDone == .failed "the object there has another ETag"),
     ("s3 fake, multipart: the run is one the multipart model allows",
       (Rpc.outside runPort (Lanes.Multipart.server etag)).allows events),
     ("s3 fake, multipart: parts sent out of order and one sent again are listed with the last ETags",

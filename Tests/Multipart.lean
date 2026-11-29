@@ -32,7 +32,6 @@ def digest (r : Range) : ByteArray := Md5.hash s!"{r.1}-{r.2}".toUTF8
 
 def tag (r : Range) : String := "\"" ++ Bytes.hex (digest r) ++ "\""
 
-/-- The ETag S3 gives an object of these parts. -/
 def objectTag (o : List Range) : String :=
   "\"" ++ Bytes.hex (Md5.hash (o.foldl (· ++ digest ·) .empty)) ++ s!"-{o.length}\""
 
@@ -139,7 +138,6 @@ def key : S3.Key := ⟨"big", by decide⟩
 
 def flow : Flow := Flow.start key plan (maxAttempts := 2)
 
-/-- An object of the plan's size, at the key before the upload. -/
 def foreign : List Range := [(0, plan.size)]
 
 /-- What S3's client reads for what the model answers. -/

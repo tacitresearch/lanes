@@ -369,12 +369,12 @@ def endToEnd : Async (List (String × Bool)) := do
   return [
     ("s3 fake: a put is signed as S3 checks it, and stored", put.any (· matches .stored (some _))),
     ("s3 fake: a get brings it back, with its type",
-      got == some (.object { size := clip.size, etag := some "\"e\"", contentType := some "video/mp4" } clip)),
+      got == some (.object { size := clip.size, etag := some (Lanes.Testing.S3.etag clip), contentType := some "video/mp4" } clip)),
     ("s3 fake: a range, and the last bytes",
       part == some (.object { size := 4, contentType := some "video/mp4" } (bytes "2345"))
         && tail == some (.object { size := 5, contentType := some "video/mp4" } (bytes "video"))),
     ("s3 fake: a head, sent as HEAD and read without a body",
-      head == some (.found { size := clip.size, contentType := some "video/mp4" })),
+      head == some (.found { size := clip.size, etag := some (Lanes.Testing.S3.etag clip), contentType := some "video/mp4" })),
     ("s3 fake: a listing rolled up by a delimiter, and one page at a time",
       (match rolled with
         | some (.listed p) => p.entries.map (·.key) == ["clips/b.mp4", "clips/c.mp4"]

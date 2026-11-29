@@ -309,6 +309,7 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   let aborted ← r.call (.abortUpload (k small) id3) (some (.abort (← r.upload id3)))
   let afterAbort ← r.part small id3 ⟨1, by decide⟩ "x".toUTF8
   let nothing ← r.get small []
+  let head ← r.call (.head (k "big/a.bin")) none
   let lines := (← r.lines.get).toList
   return ([
     (s!"s3 multipart on moto: the server's upload of 5 MiB and 3 bytes completes, with the ETag `etagOf` gives its parts: {repr phase}",
@@ -325,7 +326,11 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
     (s!"s3 multipart on moto: parts under 5 MiB refused at Complete: {said tooSmall}; then aborted: {said aborted}; a part after: {said afterAbort}",
       tooSmall == some (.refused 400 "EntityTooSmall") && aborted == some .deleted
         && goneOrKnown afterAbort),
-    ("s3 multipart on moto: the aborted upload's key holds nothing", nothing == some .missing) ]
+    ("s3 multipart on moto: the aborted upload's key holds nothing", nothing == some .missing),
+    ("s3 multipart on moto: a `HEAD` of the completed object answers the ETag the Complete did",
+      match head, phase with
+      | some (.found info), .done (some e) => info.etag == some e
+      | _, _ => false) ]
       ++ checks lines,
     lines)
 

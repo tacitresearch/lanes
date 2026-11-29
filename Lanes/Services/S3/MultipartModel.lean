@@ -25,8 +25,8 @@ lists: the model does not say which of two objects written to a key a read sees.
 
 Proved, in every run the model allows (`Multipart.read_listed`): an object a read is answered
 with was there before the run, or consists exactly of the parts some Complete of its key listed,
-in order, each one sent as that part of that upload, with the tag listed; and a Complete is answered `completed` only for
-such a listing (`Multipart.completed_sent`). Not modelled: ListParts, the order between two
+in order, each one sent as that part of that upload, with the tag listed; and a Complete is
+answered `completed` only for such a listing (`Multipart.completed_sent`). Not modelled: ListParts, the order between two
 uploads of one key (a read may see either), part sizes, and the time a call takes.
 -/
 

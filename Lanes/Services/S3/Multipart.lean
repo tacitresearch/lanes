@@ -124,8 +124,7 @@ theorem range_last (p : Plan) : (p.range 0).1 = 0 ∧ (p.range (p.count - 1)).2 
 
 end Plan
 
-/-- The ETag S3 gives the object a Complete of `m` makes: the MD5 of its parts' MD5s, and their
-number. -/
+-- S3's ETag of a multipart object is the MD5 of its parts' MD5s, then `-` and their number.
 def etagOf (m : Manifest) : Option String := do
   let digests ← m.val.mapM fun (_, etag) => Bytes.unhex? (etag.replace "\"" "")
   return "\"" ++ Bytes.hex (Md5.hash (digests.foldl (· ++ ·) .empty)) ++ "-"
@@ -148,7 +147,6 @@ inductive Phase where
   | uploading (uploadId : String) (done : List (PartNumber × String))
   /-- `lost`: a Complete was sent and its answer lost, so it may have taken effect. -/
   | completing (uploadId : String) (manifest : Manifest) (lost : Bool)
-  /-- The Complete sent listed `manifest`. -/
   | checking (manifest : Manifest)
   | aborting (uploadId : String) (why : String)
   | done (etag : Option String)
@@ -243,7 +241,7 @@ where
 def onCheck (f : Flow) (m : Manifest) : Option Answer → Flow
   | some (.found info) =>
     f.moveTo (if info.etag.isSome && info.etag == etagOf m then .done info.etag
-      else .failed "another object is there")
+      else .failed "the object there has another ETag")
   | some .missing => f.moveTo (.failed "the upload did not complete")
   | some (.stored _) | some (.object ..) | some .deleted | some (.listed _) | some (.started _)
   | some (.completed _) | some (.parts _) | some (.refused ..) | some .unreadable | none =>
@@ -289,8 +287,6 @@ theorem phase_again {f : Flow} {id : String} {m : Manifest} {lost : Bool} {q : P
   · exact .inl h.symm
   · cases lost <;> simp_all [moveTo]
 
-/-- `a` ends the flow `done` with `etag`: a Complete answered `completed`, or a `HEAD` that found
-the ETag a Complete of the manifest gives. -/
 def Completed (f : Flow) (a : Option Answer) (etag : Option String) : Prop :=
   (∃ id m lost, f.phase = .completing id m lost ∧ a = some (.completed etag))
     ∨ ∃ m info tag, f.phase = .checking m ∧ a = some (.found info) ∧ etagOf m = some tag
