@@ -703,6 +703,45 @@ theorem World.decide_pending (w : World Q A) (msg : GateMsg (Relay.sig Q A)) :
       = (Gate.step bridge config Gate.acts w.front.pending msg).1 :=
   World.act_pending _ _
 
+/-- An event keeps the waiting list within `maxPending` and free of repeats. -/
+theorem World.step_bounded {w w' : World Q A} {ev : World.Event Q A}
+    (h : w.front.pending.length ≤ config.maxPending ∧ w.front.pending.Nodup)
+    (hstep : w.step bridge config ev = some w') :
+    w'.front.pending.length ≤ config.maxPending ∧ w'.front.pending.Nodup := by
+  cases ev with
+  | arrive id request =>
+    simp only [World.step, Option.some.injEq] at hstep
+    rw [← hstep, World.decide_pending]
+    exact Gate.step_bounded bridge config Gate.acts _ h
+  | expire id =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      rw [← hstep, World.decide_pending]
+      exact Gate.step_bounded bridge config Gate.acts _ h
+    · simp at hstep
+  | input x =>
+    simp only [World.step, Option.some.injEq] at hstep
+    rw [← hstep]
+    simp only [World.relayed]
+    split <;> exact h
+  | take out =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      rw [← hstep, World.decide_pending]
+      exact Gate.step_bounded bridge config Gate.acts _ h
+    · simp at hstep
+  | output out =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      exact hstep ▸ h
+    · simp at hstep
+  | restart =>
+    simp only [World.step, Option.some.injEq] at hstep
+    exact hstep ▸ ⟨Nat.zero_le _, List.nodup_nil⟩
+
 /-- **At most `maxPending` requests wait, and none waits twice**, after every run of the path.
 A request that arrives while `maxPending` wait is answered `503` (`Gate.step`). -/
 theorem World.run_bounded {events : List (World.Event Q A)} {w : World Q A}
@@ -726,40 +765,7 @@ theorem World.run_bounded {events : List (World.Event Q A)} {w : World Q A}
     | none => simp [hstep] at hrun
     | some w₁ =>
       rw [hstep, Option.bind_some] at hrun
-      refine ih w₁ w ?_ hrun
-      cases ev with
-      | arrive id request =>
-        simp only [World.step, Option.some.injEq] at hstep
-        rw [← hstep, World.decide_pending]
-        exact Gate.step_bounded bridge config Gate.acts _ h
-      | expire id =>
-        simp only [World.step] at hstep
-        split at hstep
-        · simp only [Option.some.injEq] at hstep
-          rw [← hstep, World.decide_pending]
-          exact Gate.step_bounded bridge config Gate.acts _ h
-        · simp at hstep
-      | input x =>
-        simp only [World.step, Option.some.injEq] at hstep
-        rw [← hstep]
-        simp only [World.relayed]
-        split <;> exact h
-      | take out =>
-        simp only [World.step] at hstep
-        split at hstep
-        · simp only [Option.some.injEq] at hstep
-          rw [← hstep, World.decide_pending]
-          exact Gate.step_bounded bridge config Gate.acts _ h
-        · simp at hstep
-      | output out =>
-        simp only [World.step] at hstep
-        split at hstep
-        · simp only [Option.some.injEq] at hstep
-          exact hstep ▸ h
-        · simp at hstep
-      | restart =>
-        simp only [World.step, Option.some.injEq] at hstep
-        exact hstep ▸ ⟨Nat.zero_le _, List.nodup_nil⟩
+      exact ih w₁ w (World.step_bounded h hstep) hrun
 
 /-- **A deadline that passes while a request's transaction runs**: the request is answered
 `504` and waits no longer. -/

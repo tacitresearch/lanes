@@ -70,7 +70,7 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 979 lines
+`Lanes/Web/IO/Server.lean`, 982 lines
 
 - **Does:** It accepts connections on `Std.Net`. For each, it tells the connection's
   `Http.Conn` what happened, one event at a time, and does the actions it answers, in order. It
