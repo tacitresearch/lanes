@@ -165,6 +165,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Auth.Rows.Failures.locked_stays' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Failures.locked_stays
 
+/-- info: 'Lanes.Auth.Rows.Sessions.accepts_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.accepts_run
+
 /-- info: 'Lanes.Auth.Rows.Sessions.closed_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.closed_refused
 

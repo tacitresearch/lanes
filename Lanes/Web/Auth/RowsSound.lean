@@ -19,8 +19,11 @@ What the rows of `Lanes/Web/Auth/Rows.lean` keep, for every database:
 - **A failure is counted in the row.** `failed` leaves the count `Auth.Attempts.fail` gives
   (`Failures.failed_run`), so an unlocked account locks at its limit of failures in a row
   (`Failures.locked_unlock_failed`), and stays locked (`Failures.locked_stays`).
-- **A session closed or over stays so.** After `close` commits, or `accepts` refuses, `accepts`
-  lets nobody in with its id, at any time (`Sessions.closed_refused`, `Sessions.over_stays`).
+- **A session is let in exactly while its row is live.** `accepts` answers the user of the row
+  that is live at the time judged, and keeps the row (`Sessions.accepts_run`).
+- **A session closed or over stays so.** In the database a `close` or a refusing `accepts`
+  leaves when it commits, `accepts` lets nobody in with its id, at any time, until a later
+  `open` (`Sessions.closed_refused`, `Sessions.over_stays`).
 - **A use close to the last one writes nothing.** Within `touch_s` of the use last written,
   an `accepts` that lets the session in leaves the database as it was
   (`Sessions.accepts_reads`).
@@ -230,6 +233,71 @@ theorem over_stays (id now_s : Int64) {db db' : Db}
     · exact fun h => by cases h
   · simp only [close, Txn.wp_bind, Txn.wp_pure, Txn.pure_eq]
     exact fun b db' h _ => delete_absent cfg h
+
+/-- The session of an id in `db`: what `accepts` reads. -/
+def rowOf (db : Db) (id : Int64) : Option SessionRow :=
+  ((db.rows (table cfg).table.name).find? ((table cfg).table.hasKey [.int id])).bind (table cfg).ofRow
+
+/-- **A session is let in exactly while its row is live.** `accepts` answers the user of the
+row that is live at the later of `now_s` and its last use, and leaves that row, marked used
+when `now_s` is more than `touch_s` past the use last written. -/
+theorem accepts_run (id now_s : Int64) {db db' : Db} {a : Option String}
+    (h : (accepts cfg id now_s).run db = .ok (a, db')) :
+    a = (((rowOf cfg db id).filter fun r => SessionRow.live cfg r (max now_s r.used_s)).map (·.user)) ∧
+    ∀ r, rowOf cfg db id = some r → SessionRow.live cfg r (max now_s r.used_s) →
+      rowOf cfg db' id = some (if r.used_s + cfg.touch_s < now_s
+        then { r with used_s := max now_s r.used_s } else r) := by
+  refine (Txn.wp_iff _ (fun a db' =>
+    a = (((rowOf cfg db id).filter fun r => SessionRow.live cfg r (max now_s r.used_s)).map (·.user)) ∧
+    ∀ r, rowOf cfg db id = some r → SessionRow.live cfg r (max now_s r.used_s) →
+      rowOf cfg db' id = some (if r.used_s + cfg.touch_s < now_s
+        then { r with used_s := max now_s r.used_s } else r)) db).mp ?_ _ _ h
+  simp only [accepts, Txn.bind_eq, Txn.wp_bind, TableOf.wp_get]
+  refine fun hv => ⟨fun hnone => by simp [rowOf, hnone, Txn.wp], fun r₀ hfind r hr => ?_⟩
+  have hrow : rowOf cfg db id = some r := by simp [rowOf, hfind, hr]
+  split
+  · next hlive =>
+    split
+    · next htouch =>
+      refine fun b db₁ hap => ?_
+      change _ ∧ _
+      have hid : r₀ = (table cfg).toRow r := by
+        simp only [table] at hr ⊢
+        split at hr <;> cases hr
+        rfl
+      have hk : r.id = id := by
+        simpa [hid, Table.hasKey, Table.keyOf, table] using List.find?_some hfind
+      subst hk
+      have hkey : (table cfg).table.keyOf ((table cfg).toRow { r with used_s := max now_s r.used_s }) = [.int r.id] := rfl
+      have hany : (db.rows (table cfg).table.name).any ((table cfg).table.hasKey [.int r.id]) = true :=
+        List.any_eq_true.mpr ⟨r₀, List.mem_of_find?_eq_some hfind, List.find?_some hfind⟩
+      have hclash : (table cfg).table.clashes (db.rows (table cfg).table.name)
+          ((table cfg).toRow { r with used_s := max now_s r.used_s }) = false := by
+        simp [Table.clashes, table, byUser]
+      have hrows := Op.rows_apply _ hap (table cfg).table.name
+      simp only [Op.writes, Op.table, true_and, ↓reduceIte, Op.onRows, hkey, hany, hclash,
+        Bool.not_true, Bool.or_self, Bool.false_eq_true] at hrows
+      have hsame : (((table cfg).table.hasKey [.int r.id]) ∘ fun x => if (table cfg).table.hasKey [.int r.id] x then
+          ((table cfg).toRow { r with used_s := max now_s r.used_s }) else x) = ((table cfg).table.hasKey [.int r.id]) := by
+        funext x
+        cases hx : (table cfg).table.hasKey [.int r.id] x
+        · simp [hx]
+        · simp only [Function.comp, hx, ↓reduceIte]
+          simpa [Table.hasKey] using hkey
+      have hfind' : (db₁.rows (table cfg).table.name).find? ((table cfg).table.hasKey [.int r.id])
+          = some ((table cfg).toRow { r with used_s := max now_s r.used_s }) := by
+        rw [hrows, List.find?_map, hsame, hfind]
+        simp [List.find?_some hfind]
+      have hrow' : rowOf cfg db₁ r.id = some { r with used_s := max now_s r.used_s } := by
+        simp [rowOf, hfind', (table cfg).ofRow_toRow]
+      simp [hrow, hrow', hlive, htouch, Option.filter]
+    · next htouch =>
+      change _ ∧ _
+      simp [hrow, hlive, htouch, Option.filter]
+  · next hlive =>
+    refine fun b db₁ hap => ?_
+    change _ ∧ _
+    simp [hrow, hlive, Option.filter]
 
 /-- **A use close to the last one writes nothing.** When the session `accepts` lets in was last
 written as used at most `touch_s` before `now_s`, `accepts` leaves the database as it was, so

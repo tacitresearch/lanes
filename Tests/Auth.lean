@@ -227,6 +227,14 @@ def rowTests : List (String × Bool) :=
       let noTime ← Rows.Sessions.accepts scfg 7 0
       pure (again, lagging, noTime)).run db1
     return (before, at15, again, lagging, noTime)
+  let absolute : Except String (Option String × Option String × Option String) := do
+    let (_, db0) ← (Rows.Sessions.open scfg 7 "ada" 0).run start
+    let used90 ← (List.range 10).foldlM (init := db0) fun db i =>
+      (·.2) <$> (Rows.Sessions.accepts scfg 7 (Int64.ofNat ((i + 1) * 9))).run db
+    let (before, _) ← (Rows.Sessions.accepts scfg 7 99).run used90
+    let (at100, db1) ← (Rows.Sessions.accepts scfg 7 100).run used90
+    let (again, _) ← (Rows.Sessions.accepts scfg 7 99).run db1
+    return (before, at100, again)
   [ ("auth rows: the second failure locks the account, a success leaves it locked, unlock unlocks",
       match failures with
       | .ok ((false, true, false, true, false), _) => true
@@ -242,6 +250,10 @@ def rowTests : List (String × Bool) :=
     ("auth rows: a session is let in a second before idle_s after its last use, refused at it, and at no earlier time after",
       match over with
       | .ok (some "ada", none, none, none, none) => true
+      | _ => false),
+    ("auth rows: a session in use is let in a second before absolute_s after it began, refused at it, and not again",
+      match absolute with
+      | .ok (some "ada", none, none) => true
       | _ => false) ]
 
 def tests : List (String × Bool) :=
