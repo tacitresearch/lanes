@@ -268,6 +268,28 @@ theorem ofChars?_lt {b : Nat} {cs : List Char} {n : Nat} (h : ofChars? b cs = so
   rw [← length_values? hds]
   exact join_lt (lt_of_values? hds)
 
+theorem values?_append (b : Nat) (xs ys : List Char) :
+    values? b (xs ++ ys) = (values? b xs).bind fun ds => (values? b ys).map (ds ++ ·) := by
+  induction xs with
+  | nil => simp [values?]
+  | cons c cs ih =>
+    simp only [List.cons_append, values?, ih, Option.bind_eq_bind, pure]
+    cases value? b c <;> cases values? b cs <;> cases values? b ys <;> rfl
+
+/-- A zero in front changes nothing. -/
+theorem ofChars?_cons_zero {b : Nat} (hb : 0 < b) (cs : List Char) :
+    ofChars? b ('0' :: cs) = ofChars? b cs := by
+  have h0 : value? b '0' = some 0 := by simp [value?, valueOf, hb]
+  simp only [ofChars?, values?, h0, Option.bind_eq_bind, pure, Option.bind_some]
+  cases values? b cs <;> simp [join_cons]
+
+/-- A zero at the end multiplies by the base. -/
+theorem ofChars?_append_zero {b : Nat} (hb : 0 < b) (cs : List Char) :
+    ofChars? b (cs ++ ['0']) = (ofChars? b cs).map (· * b) := by
+  have h0 : values? b ['0'] = some [0] := by simp [values?, value?, valueOf, hb]
+  simp only [ofChars?, values?_append, h0]
+  cases values? b cs <;> simp [join_append]
+
 end Lanes.Digits
 
 namespace Lanes.Bytes

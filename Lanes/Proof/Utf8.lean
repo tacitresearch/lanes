@@ -48,4 +48,13 @@ theorem length_flatMap_utf8EncodeChar (s : String) :
   rw [← data_toList_toByteArray, Array.length_toList]
   rfl
 
+theorem utf8ByteSize_ofList_le (cs : List Char) : (String.ofList cs).utf8ByteSize ≤ 4 * cs.length := by
+  rw [← length_flatMap_utf8EncodeChar, String.toList_ofList]
+  induction cs with
+  | nil => simp
+  | cons c cs ih =>
+    have := Char.utf8Size_le_four c
+    simp only [List.flatMap_cons, List.length_append, List.length_cons, String.length_utf8EncodeChar]
+    omega
+
 end Lanes

@@ -9,6 +9,7 @@ import Lanes.Lib.Encoding.Base32
 import Lanes.Lib.Encoding.Utf16
 import Lanes.Lib.Encoding.Varint
 import Lanes.Lib.Encoding.QuotedPrintableSound
+import Lanes.Lib.Encoding.FloatSound
 import Lanes.Lib.PathSound
 import Lanes.Lib.Encoding.Cbor
 import Lanes.Lib.Encoding.Cbor.Sound
@@ -29,6 +30,22 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Zlib.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Zlib.size_le
+
+-- Lanes.Lib.Encoding.FloatSound
+/-- info: 'Lanes.Binary64.nearest_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.nearest_iff
+
+/-- info: 'Lanes.Binary64.ofDecimal_shortest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.ofDecimal_shortest
+
+/-- info: 'Lanes.Binary64.shortest_minimal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.shortest_minimal
+
+/-- info: 'Lanes.Binary64.parse_format' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.parse_format
+
+/-- info: 'Lanes.Binary64.parse_format_nan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.parse_format_nan
 
 -- Lanes.Lib.Encoding.DerSound
 /-- info: 'Lanes.Der.read?_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
