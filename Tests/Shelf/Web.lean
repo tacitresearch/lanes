@@ -266,8 +266,6 @@ abbrev Site (d : Deployment) :=
 /-- Serve the shelf, each call of the relay to the database run by `call`. -/
 def start (d : Deployment) (call : Request → Async (Db.Result Answer)) : Async (Http.Server (Site d)) := do
   let signIn ← OAuth.SignIn.start d.signIn
-  Http.serveStore (Db.Relay.system Request Answer) (bridge d.settings)
-    (Db.Relay.port Request Answer) call d.server
-    (arrive := some (arrive d.settings signIn))
+  Http.serveHandler (bridge d.settings) call d.server (arrive := some (arrive d.settings signIn))
 
 end Shelf

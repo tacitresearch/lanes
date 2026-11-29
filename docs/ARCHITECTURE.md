@@ -24,18 +24,24 @@ and in `examples/rookery`:
    (`arrive`).
 2. The bridge takes out what must not enter the system and parses the rest into an input
    (`Bridge.prepare`, `Bridge.decode`).
-3. The gate admits it, or answers `503` (`Http.served`).
-4. The relay, the library's actor that keeps nothing (`Db.Relay`), sends it to the store as a
-   call under the request's id.
+3. The gate admits it, or answers `503` (`Gate.admit`).
+4. The task that put the request before the gate starts the store's call for it, under the
+   request's id (`Direct.admitted`). No actor is stepped: such an application runs no runtime.
 5. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`
    (`Postgres.Typed.Store.call`). The handler is a pure function from the request to one
    transaction (`Handler`, `Txn`). A request that only reads is a query (`Query`), whose type
    has no write, and the store runs the requests its `queries` names read only.
-6. The answer comes back to the relay as an input and goes out as an output, and the bridge
-   renders it.
+6. The task the call ends on gives the gate the answer, which the bridge renders
+   (`Direct.replied`). If the request's deadline passed first, the gate has answered `504`, and
+   it drops the store's answer.
 
 The store tries a transaction again on a conflict. The transaction is all the request does, so
 trying it again repeats nothing.
+
+The specification of steps 3 to 6 is the gate joined to the relay (`Http.fronted`, `Db.Relay`),
+an actor that keeps nothing and sends each request to the store. Every run of the path is a run
+of it (`Http.Direct.World.refines`). An application whose system is more than the relay runs on
+the runtime, behind the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`).
 
 An effect is a row.
 

@@ -7,6 +7,7 @@ module
 public import Lanes.Runtime.Kernel
 public import Lanes.Web.Http.Admit
 public import Lanes.Web.Http.Conn
+public import Lanes.Web.Http.Direct
 public import Lanes.Web.Http.View
 
 /-!
@@ -21,6 +22,10 @@ deadline of the gate is due, so a request the system never answers gets the gate
 A request the `view` names is a read, as the server answers it: its gate admits it, and it is
 answered from the kernel's states at the end of the next batch of work, without entering the
 kernel.
+
+An application whose logic is a handler is run as `Http.serveHandler` serves it
+(`Loopback.handler`): what the gate admits does not enter the kernel, and is answered by the
+relay's steps (`Direct.memory`) on a database in memory, each transaction at once.
 
 Each exchange is a connection of its own; the system's state carries over from one to the next.
 -/
@@ -47,6 +52,12 @@ structure Loopback (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (gate
   reads : List ReqId := []
   /-- The reads admitted, to be answered at the end of the next batch. -/
   peeks : List (ReqId × View sys) := []
+  /-- For an application whose logic is a handler: what an input the gate admitted is answered
+  with on the database, and the database after (`Direct.memory`). -/
+  direct : Option (σ.In → Db.Db → Db.Db × Option (ReqId × Response)) := none
+  db : Db.Db := {}
+  /-- The answers of `direct` the gate has not yet been given, oldest first. -/
+  taken : List (ReqId × Response) := []
   conn : Conn.Config := {}
   nextId : ReqId := 0
   now_ms : Nat := 0
@@ -66,6 +77,13 @@ def start (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (gate : GateCo
     (readGate : GateConfig := {}) : Loopback sys bridge gate :=
   { kernel := (Kernel.boot (admitted sys bridge)).1, conn, view, readGate }
 
+/-- The front end of an application whose logic is `handler`, on the database `db`. -/
+def handler {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db.Relay.sig Q A))
+    (handler : Db.Handler Q A) (db : Db.Db) (gate : GateConfig := {}) (conn : Conn.Config := {}) :
+    Loopback (Db.Relay.system Q A) bridge gate :=
+  { start (Db.Relay.system Q A) bridge gate conn with
+    direct := some (Direct.memory bridge handler), db }
+
 /-- Do what the gate decided; what it passes on is `entry`, the arrival it decided on. -/
 def act (lb : Loopback sys bridge gate) (entry : Option (ReqId × Request)) :
     List (Gate.Act σ) → Loopback sys bridge gate
@@ -73,7 +91,12 @@ def act (lb : Loopback sys bridge gate) (entry : Option (ReqId × Request)) :
   | a :: acts =>
     let lb := match a, entry with
       | .respond id response, _ => { lb with answers := lb.answers ++ [(id, response)] }
-      | .forward _, some entry => { lb with kernel := (lb.kernel.accept entry).kernel }
+      | .forward x, some entry =>
+        match lb.direct with
+        | some run =>
+          let (db, answer) := run x lb.db
+          { lb with db, taken := lb.taken ++ answer.toList }
+        | none => { lb with kernel := (lb.kernel.accept entry).kernel }
       | .forward _, none => lb
       | .arm id, _ =>
         { lb with deadlines := lb.deadlines ++ [(id, lb.now_ms + gate.requestTimeout_ms)] }
@@ -87,6 +110,11 @@ def decide (lb : Loopback sys bridge gate) (msg : GateMsg σ) : Loopback sys bri
     | .arrive id request => some (id, request)
     | _ => none
   { lb with pending }.act entry acts
+
+/-- Give the gate an answer already read as a response, as the server does. -/
+def receive (lb : Loopback sys bridge gate) (answer : ReqId × Response) : Loopback sys bridge gate :=
+  let (pending, acts) := Gate.receive Gate.acts lb.pending answer
+  { lb with pending }.act none acts
 
 /-- Let the gate of reads decide on `msg`, as the server does; what it admits is read by `v`. -/
 def decideRead (lb : Loopback sys bridge gate) (msg : GateMsg readSig) (v : Option (View sys)) :
@@ -194,6 +222,8 @@ def settle (lb : Loopback sys bridge gate) (x : Exchange) (timers : Bool) :
     else if !lb.answers.isEmpty then
       let (lb, x) := lb.tellAnswers x
       settle lb x timers fuel
+    else if !lb.taken.isEmpty then
+      settle (lb.taken.foldl receive { lb with taken := [] }) x timers fuel
     else
       let step := lb.kernel.runBatch 64
       let peeked := !lb.peeks.isEmpty

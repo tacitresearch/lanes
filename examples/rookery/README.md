@@ -47,7 +47,7 @@ acted on is refused (`409`).
 - `Rookery/Web.lean`: the pages, the API and the bridge, and what is done where a request
   arrives, before it enters: the time it arrived, a sign-up's password hashed with a random salt
   (`Auth.Password.hash`), a log-in's checked against the stored hash (`Auth.Password.verify`).
-- `Rookery/Serve.lean`: the relay behind the gate, its calls run on PostgreSQL
+- `Rookery/Serve.lean`: the gate, and behind it each request's transaction run on PostgreSQL
   (`Postgres.Typed.serve`), and `arrive`, which reads a log-in's stored hash in a transaction of
   its own. It decides nothing.
 - `migrations/`: the tables, in SQL.

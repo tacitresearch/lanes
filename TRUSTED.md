@@ -70,12 +70,13 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 942 lines
+`Lanes/Web/IO/Server.lean`, 982 lines
 
 - **Does:** It accepts connections on `Std.Net`. For each, it tells the connection's
   `Http.Conn` what happened, one event at a time, and does the actions it answers, in order. It
-  puts each request before the gate and hands what the gate admits to the runtime. One loop
-  (`serveOn`) serves both `serve` and `serveFronted`.
+  puts each request before the gate and hands what the gate admits to the runtime, or, where no
+  runtime runs (`serveDirect`), to the function it was given, on the same task. One loop
+  (`serveOn`) serves `serve`, `serveFronted` and `serveDirect`.
 - **Trusted:**
   - *Connections.* Each event is reported when it happened and only then. The actions are done
     as asked and in order. `Std.Net` and libuv do what they say.
@@ -543,14 +544,25 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### Serving with the typed store
 
-`Lanes/Web/IO/Store.lean`, 44 lines
+`Lanes/Web/IO/Store.lean`, 71 lines
 
-- **Does:** It joins the server to a way to run the typed store's calls (`Http.serveStore`).
-  An output the port reads as a call runs on a task of its own through the function given,
-  and its result is handed back with `Server.tryInput`. It decides nothing.
+- **Does:** It joins the server to a way to run the typed store's calls. It decides nothing.
+  - `Http.serveHandler` serves an application whose logic is a handler, with no runtime. On the
+    task that put a request before the gate it does what `Direct.admitted` returns: it gives
+    the gate an answer, or starts the call through the function given. On the task the call
+    ends on it gives the gate what `Direct.replied` returns. A call that throws is answered
+    unknown.
+  - `Http.serveStore` serves a system that is more than the relay, on the runtime. An output
+    the port reads as a call runs on a task of its own, and its result is handed back with
+    `Server.tryInput`. No application whose logic is a handler takes this path.
+- **Trusted:** `serveHandler` does what `Http.Direct.World` models. Each call it starts is the
+  one `Direct.admitted` returned, and each result it hands over is that call's, once. Then what
+  is proved of the model holds of it (`Http.Direct.World.refines`).
+- **Decided elsewhere:** `Lanes/Web/Http/Direct.lean`, proved in
+  `Lanes/Web/Http/DirectSound.lean`.
 - **Checked by:** `Tests/Shelf/EndToEnd.lean`, on the test kit's store in memory.
   `examples/counter`'s and `examples/rookery`'s tests, on PostgreSQL when `LANES_POSTGRES`
-  names one.
+  names one. `Tests/Direct.lean` checks the model.
 
 ### The worker of a jobs table
 
