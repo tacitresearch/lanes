@@ -201,6 +201,12 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Jobs.Queue.finish_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finish_stale
 
+/-- info: 'Lanes.Db.Jobs.Queue.finishAll_skips' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishAll_skips
+
+/-- info: 'Lanes.Db.Jobs.Queue.finishAll_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishAll_stale
+
 /-- info: 'Lanes.Db.Jobs.Queue.one_per_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.one_per_key
 
@@ -228,7 +234,7 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.Db.Worker.attemptOf_attemptNumber
 
 -- Lanes.Db.WorkerSound
-/-- info: 'Lanes.Db.Worker.stored_runs' depends on axioms: [propext, Classical.choice] -/
+/-- info: 'Lanes.Db.Worker.stored_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.stored_runs
 
 /-- info: 'Lanes.Db.Worker.committed_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/

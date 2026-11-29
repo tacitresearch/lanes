@@ -106,7 +106,7 @@ def modelTests : List (String × Bool) :=
       let outbox : Jobs.Queue String := { name := "outbox", payload := Jobs.Payload.text }
       let beside := Jobs.besideQueries queries (outbox.queries {})
       (beside (.inl .read)).isSome && (beside (.inl .add)).isNone && (beside (.inr (.due 0 1))).isSome
-        && (beside (.inr (.claim 0 0))).isNone && (beside (.inr (.finish 0 0 0 .ok))).isNone),
+        && (beside (.inr (.claim 0 0))).isNone && (beside (.inr (.finish 0 []))).isNone),
     ("query model: a query sent after a write was answered reads it",
       allows [call 0 .add, reply 0 (.committed 1), call 1 .read, reply 1 (.committed 1)]
         && !allows [call 0 .add, reply 0 (.committed 1), call 1 .read, reply 1 (.committed 0)]),

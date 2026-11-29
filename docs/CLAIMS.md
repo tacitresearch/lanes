@@ -221,12 +221,14 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A claim of a pending job due, with attempts left, leases it for one more attempt and answers it. proved: `Queue.claim_takes`, `Queue.claim_attempts`
 - A listing short of its limit lists every pending job due, and a worker claims the earliest jobs of a listing whenever its salt plus its count of listings is a multiple of `spread`. proved: `Queue.listDue_all`, `Worker.chosen_earliest`
 - Two workers on one table make no attempt at one job under one lease, also when both claim the same job of a listing. checked: `Tests/Worker.lean`
+- The answers of several attempts are recorded in one transaction: an answer whose lease is not its job's changes nothing, and the rest of the batch is recorded as without it. proved: `Queue.finishAll_skips`, `Queue.finishAll_stale`
+- A worker keeps an answer until a transaction that records it commits or is refused for good: a batch that conflicted, found no connection, has an unknown result or no reply in time is written again, and the second record changes nothing. checked: `Tests/Worker.lean`
 - Acting once: a run under a key that committed makes every later run under it, of any body, a no-op that answers the same. proved: `Keys.once_again`
-- limit: A lease (`lease_ms`) must outlast an attempt (`attempt_ms`) on the worker's clock, or a job may be attempted twice at once. The key makes the second take no effect.
+- limit: A lease (`lease_ms`) must outlast an attempt (`attempt_ms`) and the wait of its answer for its batch, on the worker's clock, or a job may be attempted twice at once. The key makes the second take no effect.
 - limit: An attempt counts at its claim: a worker that dies between a claim and the attempt spends one.
-- limit: A claim, an attempt or a finish lost, or a restart, leaves the job leased. It is due again when the lease runs out.
+- limit: A claim or an attempt lost, or a restart of the worker, which loses the answers it holds, leaves the job leased. It is due again when the lease runs out.
 - limit: That a job is attempted until it is done or given up, in every fair run, is not one theorem: the store's model may fail every call.
-- limit: Workers on one table still roll back some of each other's claims and finishes. Jobs whose ids, keys or due times are neighbours share a page of an index, and PostgreSQL locks what a `SERIALIZABLE` transaction read by page. A call rolled back is tried again.
+- limit: Workers on one table still roll back some of each other's claims and batches of answers. Jobs whose ids, keys or due times are neighbours share a page of an index, and PostgreSQL locks what a `SERIALIZABLE` transaction read by page. A call rolled back is tried again, and a batch is open for two round trips an answer, so several workers that never rest roll back more batches than single answers (`Worker.Config.finish_max`).
 - limit: Enqueues at once whose keys are neighbours in order may roll each other back: each reads that its key is free on the page of the key's index where its neighbour inserts. Keys far apart in order do not.
 - limit: On a table PostgreSQL has no statistics for, a listing may read every job due, not only its limit. It is read only and a claim reads one job by its id, so it rolls back no claim.
 

@@ -28,7 +28,9 @@ What the transactions of a jobs table (`Lanes/Db/Jobs.lean`) do to it, for every
   changes nothing and answers no job (`Queue.claim_stale`): a listing may be stale, and a job
   another worker leased is not due until its lease runs out.
 - **Only the current attempt counts.** A finish with a lease that is not the job's changes
-  nothing (`Queue.finish_stale`).
+  nothing (`Queue.finish_stale`). In a batch, such an answer changes nothing and the rest of the
+  batch is recorded as it is without it (`Queue.finishAll_skips`); a batch of such answers
+  changes nothing (`Queue.finishAll_stale`).
 -/
 
 @[expose] public section
@@ -394,6 +396,11 @@ theorem finish_keeps (cfg : Config) (id lease now : Int64) (v : Verdict) :
       rw [finished_id, finished_work]; exact has_of_mem hj
     · exact keeps_pure_run hF h₂
 
+theorem finishAll_keeps (cfg : Config) (now : Int64) : ∀ os, q.Keeps (q.finishAll cfg now os)
+  | [] => Keeps.pure _
+  | o :: os => Keeps.bind (finish_keeps cfg o.id o.lease now o.verdict) fun _ =>
+      Keeps.bind (finishAll_keeps cfg now os) fun _ => Keeps.pure _
+
 theorem cancel_keeps (key : String) : q.Keeps (q.cancel key) := by
   intro db b db' hF h
   simp only [cancel, Txn.bind_eq] at h
@@ -426,7 +433,7 @@ theorem handler_keeps (cfg : Config) (r : Req) : q.Keeps (q.handler cfg r) := by
     refine Keeps.map _ fun db a db' hF h => ?_
     obtain ⟨hF', hk, -⟩ := claim_keeps cfg id now hF h
     exact ⟨hF', hk⟩
-  | finish id lease now v => exact Keeps.map _ (finish_keeps cfg id lease now v)
+  | finish now os => exact Keeps.map _ (finishAll_keeps cfg now _)
 
 /-- An application whose transactions keep the table, and the worker's, keep it. -/
 theorem keeps_beside {Q A : Type} {app : Handler Q A} (happ : ∀ c x, q.Keeps (app.txnAt c x))
@@ -458,7 +465,7 @@ theorem claimed_has {Q A : Type} (app : Handler Q A) (cfg : Config) (c : Handler
       obtain ⟨out, h, hout⟩ := run_map _ _ h
       cases hout
       exact ((claim_keeps cfg id now hF h).2.2 j rfl).1
-    | finish id lease now v =>
+    | finish now os =>
       simp only [Queue.handler] at h
       obtain ⟨out, -, hout⟩ := run_map _ _ h
       cases hout
@@ -651,6 +658,39 @@ theorem finish_stale (cfg : Config) {id lease now : Int64} {v : Verdict} {db : D
     · simp at h₂; exact ⟨h₂.2.symm, h₂.1⟩
 
 
+theorem finishAll_cons {cfg : Config} {now : Int64} {o : Outcome} {os : List Outcome} {db : Db}
+    {out : List Bool} {db' : Db} (h : (q.finishAll cfg now (o :: os)).run db = .ok (out, db')) :
+    ∃ b db₁ rest, (q.finish cfg o.id o.lease now o.verdict).run db = .ok (b, db₁) ∧
+      (q.finishAll cfg now os).run db₁ = .ok (rest, db') ∧ out = b :: rest := by
+  simp only [finishAll, Txn.bind_eq] at h
+  obtain ⟨b, db₁, h₁, h⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rest, db₂, h₂, h⟩ := Txn.run_bind_ok_inv h
+  simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl⟩ := h
+  exact ⟨b, db₁, rest, h₁, h₂, rfl⟩
+
+/-- **A stale answer does not stop a batch.** An answer whose lease is not its job's changes
+nothing and is not counted, and the rest of the batch is recorded as it is without it. -/
+theorem finishAll_skips (cfg : Config) {now : Int64} {o : Outcome} {os : List Outcome} {db : Db}
+    {out : List Bool} {db' : Db} (hstale : ∀ j ∈ q.jobs db, j.id = o.id → j.lease ≠ o.lease)
+    (h : (q.finishAll cfg now (o :: os)).run db = .ok (out, db')) :
+    ∃ rest, out = false :: rest ∧ (q.finishAll cfg now os).run db = .ok (rest, db') := by
+  obtain ⟨b, db₁, rest, h₁, h₂, rfl⟩ := finishAll_cons h
+  obtain ⟨rfl, rfl⟩ := finish_stale cfg hstale h₁
+  exact ⟨rest, rfl, h₂⟩
+
+/-- A batch of answers whose leases are not their jobs' changes nothing, and none counts. -/
+theorem finishAll_stale (cfg : Config) {now : Int64} : ∀ {os : List Outcome} {db : Db}
+    {out : List Bool} {db' : Db}, (∀ o ∈ os, ∀ j ∈ q.jobs db, j.id = o.id → j.lease ≠ o.lease) →
+      (q.finishAll cfg now os).run db = .ok (out, db') → db' = db ∧ out = os.map fun _ => false
+  | [], db, out, db', _, h => by
+    simp only [finishAll, Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+    exact ⟨h.2.symm, h.1.symm⟩
+  | o :: os, db, out, db', hstale, h => by
+    obtain ⟨rest, rfl, h₂⟩ := finishAll_skips cfg (hstale o List.mem_cons_self) h
+    obtain ⟨rfl, rfl⟩ := finishAll_stale cfg (fun o' ho' => hstale o' (List.mem_cons_of_mem _ ho')) h₂
+    exact ⟨rfl, rfl⟩
+
 /-! ## One job per key -/
 
 /-- No two jobs of distinct ids hold one key. -/
@@ -734,13 +774,18 @@ theorem finish_all (cfg : Config) (id lease now : Int64) (v : Verdict) :
     · exact update_all q _
     · exact .pure _
 
+theorem finishAll_all (cfg : Config) (now : Int64) : ∀ os, (q.finishAll cfg now os).All q.OnTable
+  | [] => .pure _
+  | o :: os => Txn.All.bind (finish_all q cfg o.id o.lease now o.verdict) fun _ =>
+      Txn.All.bind (finishAll_all cfg now os) fun _ => .pure _
+
 theorem handler_all (cfg : Config) (r : Req) : (q.handler cfg r).All q.OnTable := by
   cases r with
   | due now limit =>
     simp only [Queue.handler, Query.txn_map, listDue_txn]
     exact Txn.All.map _ (Txn.All.map _ (scan_all q _))
   | claim id now => exact Txn.All.map _ (claim_all q cfg id now)
-  | finish id lease now v => exact Txn.All.map _ (finish_all q cfg id lease now v)
+  | finish now os => exact Txn.All.map _ (finishAll_all q cfg now _)
 
 variable {q}
 
@@ -873,6 +918,33 @@ theorem stable_claimed {P : Job W → Prop} (hs : Stable P) (cfg : Config) (now 
     (hj : P j) : P (cfg.claimed now j) :=
   hs j _ (claimed_id cfg now j).symm (by unfold Config.claimed; split <;> rfl) (claimed_work cfg now j).symm hj
 
+theorem finish_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) {id lease now : Int64}
+    {v : Verdict} {db : Db} {b : Bool} {db' : Db} (hP : q.Fixed P db)
+    (h : (q.finish cfg id lease now v).run db = .ok (b, db')) : q.Fixed P db' := by
+  simp only [finish, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  cases r with
+  | none => simp at h₂; exact h₂.2 ▸ hP
+  | some j =>
+    obtain ⟨hj, -⟩ := hr j rfl
+    simp only at h₂
+    split at h₂
+    · refine fixed_update _ hP ?_ h₂
+      exact hs j _ (finished_id cfg now j v).symm (by unfold Config.finished; split <;> (try split) <;> rfl)
+        (finished_work cfg now j v).symm (hP j hj)
+    · simp at h₂; exact h₂.2 ▸ hP
+
+theorem finishAll_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) {now : Int64} :
+    ∀ {os : List Outcome} {db : Db} {out : List Bool} {db' : Db}, q.Fixed P db →
+      (q.finishAll cfg now os).run db = .ok (out, db') → q.Fixed P db'
+  | [], db, out, db', hP, h => by
+    simp only [finishAll, Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+    exact h.2 ▸ hP
+  | o :: os, db, out, db', hP, h => by
+    obtain ⟨b, db₁, rest, h₁, h₂, -⟩ := finishAll_cons h
+    exact finishAll_fixed hs cfg (finish_fixed hs cfg hP h₁) h₂
+
 /-- Every transaction of the worker keeps every stable property of each job. -/
 theorem handler_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) (r : Req) :
     ∀ db a db', q.Fixed P db → (q.handler cfg r).run db = .ok (a, db') → q.Fixed P db' := by
@@ -894,21 +966,9 @@ theorem handler_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) (r : R
         simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₄
         exact h₄.2 ▸ fixed_update _ hP (stable_claimed hs cfg now (hP j hj)) h₃
       · simp at h₂; exact h₂.2 ▸ hP
-  | finish id lease now v =>
+  | finish now os =>
     obtain ⟨out, h, -⟩ := run_map _ _ h
-    simp only [finish, Txn.bind_eq] at h
-    obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
-    obtain ⟨rfl, hr⟩ := get_mem h₁
-    cases r with
-    | none => simp at h₂; exact h₂.2 ▸ hP
-    | some j =>
-      obtain ⟨hj, -⟩ := hr j rfl
-      simp only at h₂
-      split at h₂
-      · refine fixed_update _ hP ?_ h₂
-        exact hs j _ (finished_id cfg now j v).symm (by unfold Config.finished; split <;> (try split) <;> rfl)
-          (finished_work cfg now j v).symm (hP j hj)
-      · simp at h₂; exact h₂.2 ▸ hP
+    exact finishAll_fixed hs cfg hP h
 
 theorem decode_any {α : Type} (t : TableOf α) (P : Op → Prop) (r : Row) : (t.decode r).All P := by
   unfold TableOf.decode; split

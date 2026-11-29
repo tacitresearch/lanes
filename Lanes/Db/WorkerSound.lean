@@ -35,8 +35,10 @@ the step that reads the answer (`Worker.stored_runs`). With the facts of
 `Queue.listDue_all`; a claim of a job due takes it, `Queue.claim_takes`; a lease that runs out
 makes a job due again; attempts are bounded) and the worker's choice of the earliest jobs once
 in every `spread` listings (`Worker.chosen_earliest`), that is why a committed job is attempted
-until it is done or given up. That this happens in every fair run is not proved as one theorem:
-the store's model may fail every call forever.
+until it is done or given up. An attempt's answer is kept until a transaction that records it
+commits (`Worker.finished`), and a second record of it changes nothing (`Queue.finish_stale`).
+That all this happens in every fair run is not proved as one theorem: the store's model may fail
+every call forever.
 -/
 
 @[expose] public section
@@ -155,7 +157,10 @@ structure Inv {D S : Type} (c : SysState (system (Q := Q) (A := A) (W := W) cfg)
     Db.Holds (handler cfg q app) ctxs (Holding q id w) d.1.2
   timers : c.timers () = []
 
-theorem claimNext_effects (s : State) : ∀ e ∈ (claimNext (Q := Q) (A := A) (W := W) cfg s).2, ∃ c, e = .emit (.store c) := by
+/-- An effect that is a call to the store. -/
+def IsCall (e : Eff Q A W R) : Prop := ∃ c, e = .emit (.store c)
+
+theorem claimNext_effects (s : State) : ∀ e ∈ (claimNext (Q := Q) (A := A) (W := W) cfg s).2, IsCall e := by
   intro e he
   unfold claimNext at he
   split at he
@@ -164,6 +169,48 @@ theorem claimNext_effects (s : State) : ∀ e ∈ (claimNext (Q := Q) (A := A) (
     · simp only [List.mem_singleton] at he
       exact ⟨_, he⟩
   · cases he
+
+theorem claimed_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) :
+    ∀ e ∈ (claimed (Q := Q) cfg s r).2, IsCall e := by
+  intro e he
+  unfold claimed at he
+  split at he
+  · exact claimNext_effects _ e he
+  · cases he
+
+theorem flush_effects (s : State) : ∀ e ∈ (flush (Q := Q) (A := A) (W := W) cfg s).2, IsCall e := by
+  intro e he
+  unfold flush at he
+  split at he
+  · cases he
+  · simp only [List.mem_singleton] at he
+    exact ⟨_, he⟩
+
+theorem flushReady_effects (s : State) :
+    ∀ e ∈ (flushReady (Q := Q) (A := A) (W := W) cfg s).2, IsCall e := by
+  intro e he
+  unfold flushReady at he
+  split at he
+  · exact flush_effects s e he
+  · cases he
+
+theorem finished_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) :
+    ∀ e ∈ (finished (Q := Q) cfg s r).2, IsCall e := by
+  intro e he
+  unfold finished at he
+  split at he
+  · split at he
+    · cases he
+    · exact flushReady_effects _ e he
+  · exact flushReady_effects _ e he
+
+theorem list_effects (s : State) : ∀ e ∈ (list (Q := Q) (A := A) (W := W) cfg s).2, IsCall e := by
+  intro e he
+  unfold list at he
+  split at he
+  · cases he
+  · simp only [List.mem_singleton] at he
+    exact ⟨_, he⟩
 
 /-- An attempt the worker starts on a result is of the job of a committed claim. -/
 theorem started_runs (s : State) (res : Db.Result (A ⊕ Ans W)) :
@@ -179,55 +226,54 @@ theorem started_runs (s : State) (res : Db.Result (A ⊕ Ans W)) :
   · cases he
 
 theorem stored_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) : ∀ e ∈ (stored (Q := Q) cfg s r).2,
-    (∃ j, r.result = .committed (.inr (.claimed (some j))) ∧ e = attempt cfg j) ∨ ∃ c, e = .emit (.store c) := by
+    (∃ j, r.result = .committed (.inr (.claimed (some j))) ∧ e = attempt cfg j) ∨ IsCall e := by
   intro e he
-  unfold stored at he
-  simp only at he
-  split at he
-  · rcases List.mem_append.mp he with he | he
-    · exact .inl (started_runs s r.result e he)
-    · exact .inr (claimNext_effects _ e he)
+  simp only [stored, List.mem_append] at he
+  rcases he with (he | he) | he
   · exact .inl (started_runs s r.result e he)
+  · exact .inr (claimed_effects _ r e he)
+  · exact .inr (finished_effects _ r e he)
+
+/-- Every effect of a step that is not the answer to a call to the store is a call to it. -/
+theorem step_calls (s : State) (msg : In Q A W R) (hmsg : ∀ r, msg ≠ .store r) :
+    ∀ e ∈ (step cfg s msg).2, IsCall e := by
+  intro e he
+  cases msg with
+  | tick now salt =>
+    simp only [step, tick, List.mem_append] at he
+    rcases he with he | he
+    · exact flush_effects _ e he
+    · exact list_effects _ e he
+  | store r => exact absurd rfl (hmsg r)
+  | ran id lease reply =>
+    simp only [step, ran] at he
+    split at he <;> exact flushReady_effects _ e he
+  | submit x =>
+    simp only [step, call, List.mem_singleton] at he
+    exact ⟨_, he⟩
 
 /-- Every attempt the worker emits on a message is of the job of a committed claim it reads. -/
 theorem stored_runs (s : State) (msg : In Q A W R) {id lease : Int64} {w : W} {dl : Nat}
     (h : Effect.emit (Out.run id lease dl w) ∈ (step cfg s msg).2) :
     ∃ r j, msg = .store r ∧ r.result = .committed (.inr (.claimed (some j))) ∧ j.id = id ∧ j.work = w := by
-  cases msg with
-  | tick now salt =>
-    simp only [step, tick, call] at h
-    split at h <;> simp at h
-  | store r =>
+  by_cases hmsg : ∃ r, msg = .store r
+  · obtain ⟨r, rfl⟩ := hmsg
     rcases stored_effects s r _ h with ⟨j, hres, he⟩ | ⟨c, he⟩
     · simp only [attempt, Effect.emit.injEq, Out.run.injEq] at he
       obtain ⟨rfl, -, -, rfl⟩ := he
       exact ⟨r, j, rfl, hres, rfl, rfl⟩
     · cases he
-  | ran id' lease' reply =>
-    simp only [step, ran, call] at h
-    simp at h
-  | submit x =>
-    simp only [step, call] at h
-    simp at h
-
+  · obtain ⟨c, he⟩ := step_calls s msg (fun r hr => hmsg ⟨r, hr⟩) _ h
+    cases he
 
 theorem step_effects (s : State) (msg : In Q A W R) : ∀ e ∈ (step cfg s msg).2, ∃ out, e = .emit out := by
   intro e he
-  cases msg with
-  | tick now salt =>
-    simp only [step, tick, call] at he
-    split at he <;> simp at he <;> exact ⟨_, he⟩
-  | store r =>
+  by_cases hmsg : ∃ r, msg = .store r
+  · obtain ⟨r, rfl⟩ := hmsg
     rcases stored_effects s r e he with ⟨j, -, he⟩ | ⟨c, he⟩
     · exact ⟨_, he⟩
     · exact ⟨_, he⟩
-  | ran id lease reply =>
-    simp only [step, ran, call] at he
-    simp at he
-    exact ⟨_, he⟩
-  | submit x =>
-    simp only [step, call] at he
-    simp at he
+  · obtain ⟨c, he⟩ := step_calls s msg (fun r hr => hmsg ⟨r, hr⟩) e he
     exact ⟨_, he⟩
 
 theorem sends_nil {effs : List (Eff Q A W R)} (h : ∀ e ∈ effs, ∃ out, e = .emit out) :

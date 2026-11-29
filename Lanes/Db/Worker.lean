@@ -21,6 +21,15 @@ attempt: an output `run`, which the job's adapter performs (the HTTP client, SES
 service) with the job's id as the idempotency key, and whose answer, or `unknown`, comes back
 as `ran`. The worker then records it (`Jobs.Req.finish`), with what `classify` makes of it.
 
+Answers are recorded in batches, one transaction for several attempts. An answer waits in the
+worker (`answers`) until the batch is written (`flush`): when it holds `finish_max` answers,
+when no attempt and no claim is out, so that no more can come before the next tick, or at the
+next tick. One batch is out at a time (`sent`). A batch that conflicted, found no connection,
+has an unknown result or no reply by `claim_ms` waits again and is written at the next tick: a
+second record of an answer changes nothing (`Queue.finish_stale`). A worker that crashes loses
+the answers it holds: their jobs stay leased, and are attempted again under the same key when
+the lease runs out, as after any answer lost.
+
 Workers on one table list the same jobs. A listing asks for `spread` times the jobs the worker
 has room for, and the worker claims one part of it (`chosen`): the part moves with each listing
 and starts at the worker's `salt`, a number its process drew, so two workers seldom claim the
@@ -54,9 +63,11 @@ structure Config (R : Type) where
   bounds the adapter's own timeout and does not replace it: an attempt waits for the shorter of
   the two, so that a shorter timeout the application gave its client holds. -/
   attempt_ms : Nat := 30000
-  /-- A listing or a claim not answered in this long is given up on, and the next tick lists
-  again. -/
+  /-- A listing, a claim or a batch of answers not answered in this long is given up on. -/
   claim_ms : Nat := 30000
+  /-- The most answers one transaction records, at most `jobs.batch_max`. With 1 each answer
+  is recorded in a transaction of its own. -/
+  finish_max : Nat := 16
   /-- A listing asks for this many times the jobs the worker has room for, at least one. -/
   spread : Nat := 4
   /-- What an answer of the adapter means. -/
@@ -79,6 +90,12 @@ structure State where
   /-- The jobs chosen from the last listing and not yet claimed. -/
   listed : List Int64 := []
   running : List Attempt := []
+  /-- The answers not yet sent to the store. -/
+  answers : List Outcome := []
+  /-- The batch of answers out, if any: its call and when it was sent. -/
+  finish : Option (Nat × Int64) := none
+  /-- The answers of the batch out. -/
+  sent : List Outcome := []
   nextCall : Nat := 0
   /-- The listings answered. -/
   turn : Nat := 0
@@ -122,20 +139,60 @@ def call (s : State) (r : Q ⊕ Req) : State × Eff Q A W R :=
 def expire (s : State) (now_ms : Int64) : List Attempt :=
   s.running.filter fun a => now_ms < a.since_ms + Int64.ofNat cfg.jobs.lease_ms
 
-def free (s : State) : Nat := cfg.jobs.batch_max - s.running.length
+/-- The room for more jobs: an attempt out and an answer not yet recorded each hold a place. -/
+def free (s : State) : Nat :=
+  cfg.jobs.batch_max - s.running.length - s.answers.length - s.sent.length
 
-/-- Whether a listing or a claim is out, sent less than `claim_ms` ago. -/
-def waiting (s : State) (now_ms : Int64) : Bool :=
-  match s.claim with
+/-- Whether a call is out, sent less than `claim_ms` ago. -/
+def waiting (out : Option (Nat × Int64)) (now_ms : Int64) : Bool :=
+  match out with
   | some (_, sent) => now_ms < sent + Int64.ofNat cfg.claim_ms
   | none => false
 
+/-- Send the answers that wait, at most `finish_max`, unless a batch is out. -/
+def flush (s : State) : State × List (Eff Q A W R) :=
+  if s.finish.isSome || s.answers.isEmpty then (s, [])
+  else
+    let (s', e) := call s (.inr (.finish s.now_ms (s.answers.take cfg.finish_max)))
+    ({ s' with finish := some (s.nextCall, s.now_ms), sent := s.answers.take cfg.finish_max
+               answers := s.answers.drop cfg.finish_max }, [e])
+
+/-- Whether the answers that wait are a batch to write now: a full one, or all that can come
+before the next tick. -/
+def ready (s : State) : Bool :=
+  cfg.finish_max ≤ s.answers.length || (s.running.isEmpty && s.claim.isNone)
+
+def flushReady (s : State) : State × List (Eff Q A W R) :=
+  if ready cfg s then flush cfg s else (s, [])
+
+/-- The batch out is over, and its answers wait again. -/
+def unsent (s : State) : State :=
+  { s with finish := none, sent := [], answers := s.sent ++ s.answers }
+
+/-- Whether a batch with this result may be recorded by another try. -/
+def again : Db.Result (A ⊕ Ans W) → Bool
+  | .failed .conflict | .failed .unavailable | .unknown => true
+  | _ => false
+
+/-- The answer to the batch out. Recorded, or refused for good: the next batch goes. Else its
+answers wait for the next tick. -/
+def finished (s : State) (r : Db.Reply (A ⊕ Ans W)) : State × List (Eff Q A W R) :=
+  if s.finish.map (·.1) = some r.id then
+    if again r.result then (unsent s, []) else flushReady cfg { s with finish := none, sent := [] }
+  else flushReady cfg s
+
+/-- List the jobs due, unless a listing or a claim is out or there is no room. -/
+def list (s : State) : State × List (Eff Q A W R) :=
+  if waiting cfg s.claim s.now_ms || free cfg s = 0 then (s, [])
+  else
+    let (s', e) := call s (.inr (.due s.now_ms (cfg.spread * free cfg s)))
+    ({ s' with claim := some (s.nextCall, s.now_ms), listed := [] }, [e])
+
 def tick (s : State) (now_ms : Int64) (salt : Nat) : State × List (Eff Q A W R) :=
   let s := { s with now_ms, salt, running := expire cfg s now_ms }
-  if waiting cfg s now_ms || free cfg s = 0 then (s, [])
-  else
-    let (s', e) := call s (.inr (.due now_ms (cfg.spread * free cfg s)))
-    ({ s' with claim := some (s.nextCall, now_ms), listed := [] }, [e])
+  let (s, finishes) := flush cfg (if waiting cfg s.finish now_ms then s else unsent s)
+  let (s, listings) := list cfg s
+  (s, finishes ++ listings)
 
 def attempt (j : Job W) : Eff Q A W R := .emit (.run j.id j.lease cfg.attempt_ms j.work)
 
@@ -172,24 +229,29 @@ def claimNext (s : State) : State × List (Eff Q A W R) :=
       ({ s' with claim := some (s.nextCall, s.now_ms), listed := rest }, [e])
   | [] => ({ s with claim := none }, [])
 
-/-- The answer to a call to the store. A committed claim starts an attempt. The answer to the
-listing or the claim that is out goes on to the next job chosen. -/
+/-- The answer to the listing or the claim that is out goes on to the next job chosen. -/
+def claimed (s : State) (r : Db.Reply (A ⊕ Ans W)) : State × List (Eff Q A W R) :=
+  if s.claim.map (·.1) = some r.id then claimNext cfg (listing cfg s r.result) else (s, [])
+
+/-- The answer to a call to the store. A committed claim starts an attempt, the answer to the
+listing or the claim that is out goes on to the next job, and the answer to the batch that is
+out lets the next batch go. -/
 def stored (s : State) (r : Db.Reply (A ⊕ Ans W)) : State × List (Eff Q A W R) :=
   let (s, runs) := started cfg s r.result
-  if s.claim.map (·.1) = some r.id then
-    let (s, claims) := claimNext cfg (listing cfg s r.result)
-    (s, runs ++ claims)
-  else (s, runs)
+  let (s, claims) := claimed cfg s r
+  let (s, finishes) := finished cfg s r
+  (s, runs ++ claims ++ finishes)
 
-/-- An attempt's answer, recorded. An answer to an attempt the worker does not hold (one from
-before a restart) is recorded too: the lease says whether it still counts. -/
+/-- An attempt's answer, kept to be recorded. An answer to an attempt the worker does not hold
+(one from before a restart) is kept too, while there is room: the lease says whether it still
+counts. -/
 def ran (s : State) (id lease : Int64) (reply : Rpc.Reply R) : State × List (Eff Q A W R) :=
   let verdict := match reply with
     | .answer r => cfg.classify r
     | .unknown => .retry "no answer by the deadline"
   let s := { s with running := s.running.filter fun a => !(a.id = id ∧ a.lease = lease) }
-  let (s, e) := call s (.inr (.finish id lease s.now_ms verdict))
-  (s, [e])
+  if free cfg s = 0 then flushReady cfg s
+  else flushReady cfg { s with answers := s.answers ++ [⟨id, lease, verdict⟩] }
 
 def step (s : State) : In Q A W R → State × List (Eff Q A W R)
   | .tick now_ms salt => tick cfg s now_ms salt

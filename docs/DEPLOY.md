@@ -18,7 +18,8 @@ and to differ between instances: a cache, a connection, a request in progress.
 
 Each instance may run a worker of the same jobs table (`Lanes/Db/Worker.lean`). A job is leased
 to one worker at a time (`Queue.claim_stale`), and each worker claims a part of the jobs due
-that its own salt names, so the workers seldom claim the same job.
+that its own salt names, so the workers seldom claim the same job. A worker records the answers
+of a round in one transaction, and keeps them until it commits.
 
 ## The image
 
