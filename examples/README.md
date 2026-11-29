@@ -131,7 +131,8 @@ let (_, balance) := lb.get ["accounts", "1"]
 
 `bank-web`'s `Check.lean` does this. An application whose logic is a handler is driven the same
 way from `Http.Loopback.handler bridge handler (Db.empty schema)`: each request's transaction
-runs at once on a database in memory, by the decisions `Postgres.Typed.serve` performs
-(`Tests/Direct.lean`). A live test of a process uses `Http.Client.fetch port
+runs at once on a database in memory, at the loopback's time, by the decisions
+`Postgres.Typed.serve` performs (`Tests/Direct.lean`). `lb.advance now_ms` lets time pass
+between two requests. A live test of a process uses `Http.Client.fetch port
 request`, one request on a connection of its own, as `rookery/Rookery/Live.lean` does.
 

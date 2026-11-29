@@ -21,8 +21,7 @@ lanes_data structure Tally where
   count : Int64
   deriving DecidableEq, Repr, Hashable
   table tallies key name
-
-def byCount : Index := { name := "by_count", columns := [1] }
+    index byCount on count
 
 def stored : Db :=
   (Db.empty [tallies.table]).setRows "tallies"
@@ -43,7 +42,7 @@ def typeTests : List (String × Bool) :=
       agrees (tallies.query.scan { table := tallies.table, limit := 2 }) stored
         == (some [⟨"a", 1⟩, ⟨"b", 2⟩], true)),
     ("query: a lookup answers the rows of an index's values",
-      agrees (tallies.query.lookup byCount [.int 2] 10) stored == (some [⟨"b", 2⟩, ⟨"c", 2⟩], true)),
+      agrees (tallies.query.lookup tallies.byCount [.int 2] 10) stored == (some [⟨"b", 2⟩, ⟨"c", 2⟩], true)),
     ("query: a row that does not decode, an abort, and an operation the schema does not admit have no answer",
       agrees (tallies.query.get [.text "d"]) stored == (none, true)
         && agrees (Query.abort "no" : Query Nat) stored == (none, true)
@@ -51,12 +50,12 @@ def typeTests : List (String × Bool) :=
     ("query: a later read may depend on an earlier answer",
       agrees (do
         let some t ← tallies.query.get [.text "a"] | return 0
-        return (← tallies.query.lookup byCount [.int (t.count + 1)] 10).length) stored == (some 2, true)),
+        return (← tallies.query.lookup tallies.byCount [.int (t.count + 1)] 10).length) stored == (some 2, true)),
     ("query: the typed reads embed as the typed reads of a transaction",
       (agrees (tallies.query.get [.text "b"]) stored).1
           == (((tallies.get [.text "b"]).run stored).toOption.map (·.1))
-        && (agrees (tallies.query.lookup byCount [.int 2] 10) stored).1
-          == (((tallies.lookup byCount [.int 2] 10).run stored).toOption.map (·.1))),
+        && (agrees (tallies.query.lookup tallies.byCount [.int 2] 10) stored).1
+          == (((tallies.lookup tallies.byCount [.int 2] 10).run stored).toOption.map (·.1))),
     ("query: its attempt begins a transaction that is serializable and read only, a transaction's one that is not",
       Postgres.Conn.Request.messages (.begin (Postgres.Sql.isolation true))
           == [Postgres.Frontend.query "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY"]

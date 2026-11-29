@@ -22,7 +22,8 @@ to the gate and let every answer leave. The check fails if such a run leaves a r
 unanswered. `behind` checks the same of `fronted` over the relay as a system, for
 `Relay.fronted_pending_answered` and `Relay.fronted_admitted_replied`.
 
-Then the same application on `Http.Loopback`, against a database in memory.
+Then the same application on `Http.Loopback`, against a database in memory, and a handler that
+reads the time of its call there.
 -/
 
 namespace Tests.Direct
@@ -260,6 +261,30 @@ def loopback (gate : GateConfig := {}) : Loopback (Relay.system Q A) bridge gate
 def answer (r : Except String Response) : Option (Nat × String) :=
   r.toOption.map fun r => (r.status, (String.fromUTF8? r.body).getD "")
 
+/-- `true` takes a lease of 1000 ms unless one is held at the moment of the call, and answers
+whether it did. -/
+def leasing : Handler Q A where
+  txnAt c q :=
+    match q with
+    | true => do
+      let held := (← counts.get [.text "lease"]).any fun l => c.now_ms < l.value.toInt.toNat
+      if held then return 0
+      let _ ← counts.upsert { name := "lease", value := Int64.ofNat (c.now_ms + 1000) }
+      return 1
+    | false => .abort "refused"
+
+def clockTests : List (String × Bool) :=
+  let lb : Loopback (Relay.system Q A) bridge {} :=
+    Loopback.handler bridge leasing (Db.Db.empty [counts.table])
+  let (lb, taken) := lb.get ["commit"]
+  let (lb, held) := (lb.advance 999).get ["commit"]
+  let (lb, expired) := (lb.advance 1000).get ["commit"]
+  let (_, back) := (lb.advance 0).get ["commit"]
+  [ ("direct: on the loopback a transaction runs at the loopback's time, which a test advances",
+      answer taken == some (200, "1\n") && answer held == some (200, "0\n")
+        && answer expired == some (200, "1\n")),
+    ("direct: the loopback's time never goes back", answer back == some (200, "0\n")) ]
+
 def loopbackTests : List (String × Bool) :=
   let (lb, first) := (loopback).get ["commit"]
   let (lb, refused) := lb.get ["abort"]
@@ -285,7 +310,7 @@ def tests : List (String × Bool) :=
       toTheEnd.ok && toTheEnd.witnesses.length == 2),
     ("direct: behind the gate as a system, a run that can go no further has answered every "
         ++ "request, with the store's reply or 504",
-      behind.ok && behind.witnesses.length == 2) ] ++ loopbackTests
+      behind.ok && behind.witnesses.length == 2) ] ++ loopbackTests ++ clockTests
 
 /-- `Http.serveHandler` over a socket, behind a gate that holds one request: a call that ends on
 another task, a request the gate refuses meanwhile, and a call that ends at once. -/
