@@ -84,6 +84,12 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.Check.systemReduced_sound
 
 -- Lanes.Check.Search
+/-- info: 'Lanes.Check.Report.passed_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Check.Report.passed_iff
+
+/-- info: 'Lanes.Check.Report.exitCode_eq_zero_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Check.Report.exitCode_eq_zero_iff
+
 /-- info: 'Lanes.Check.Report.ok_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Check.Report.ok_iff
 
@@ -125,6 +131,9 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.Check.Search.runBatches_eq
 
 -- Lanes.Check.SystemSound
+/-- info: 'Lanes.Scenario.reachable_iff_exists_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Scenario.reachable_iff_exists_run
+
 /-- info: 'Lanes.Check.Node.trafficHash_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Node.trafficHash_eq
 

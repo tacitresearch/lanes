@@ -468,6 +468,9 @@ import Lanes.Lib.Mail.Sound
 #guard_msgs in #print axioms Lanes.Url.normalize_normalize
 
 -- Lanes.Lib.Pool
+/-- info: 'Lanes.Pool.run_out' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pool.run_out
+
 /-- info: 'Lanes.Pool.run_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Pool.run_size
 
