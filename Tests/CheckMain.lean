@@ -6,16 +6,18 @@ import Tests.Election
 import Tests.Scale
 import Tests.GatePending
 import Tests.HttpStream
+import Tests.HttpPieces
 import Tests.Cache
 import Tests.MonitorSpeed
 import Lanes.Testing
 
 /-! The larger model checks (elections, connections that stream, a cache in front of a store), the
-checker's speed and the scale benchmark. Run once per commit,
-never in a repeat loop. `--json` prints the results as JSON. -/
+checker's speed, the scale benchmark and the cost of a request received in pieces. Run once per
+commit, never in a repeat loop. `--json` prints the results as JSON. -/
 
 def main (args : List String) : IO UInt32 := do
   let results := Tests.Election.tests ++ Tests.Election.fuzzTests ++ (← Tests.Election.speed)
-    ++ (← Tests.Election.tasksTests) ++ (← Tests.Election.fingerprintTests) ++ (← Tests.Scale.tests) ++ (← Tests.GatePending.timeTests) ++ (← Tests.HttpStream.checks)
+    ++ (← Tests.Election.tasksTests) ++ (← Tests.Election.fingerprintTests) ++ (← Tests.Scale.tests) ++ (← Tests.GatePending.timeTests) ++ (← Tests.HttpPieces.tests)
+    ++ (← Tests.HttpStream.checks)
     ++ (← Tests.Cache.checks) ++ (← Tests.MonitorSpeed.checks)
   Lanes.Testing.report args (Lanes.Testing.Result.tests results .check) (passes := false)

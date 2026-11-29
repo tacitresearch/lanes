@@ -83,6 +83,7 @@ import Tests.Aws
 import Tests.Oidc.Google
 import Tests.Oidc.GitHub
 import Tests.Smtp
+import Tests.Stripe
 
 /-!
 The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
@@ -133,6 +134,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
+    ++ (← safely "stripe" Tests.Stripe.live)
     ++ (← Checks.live)
 
 def main (args : List String) : IO UInt32 := do
@@ -149,6 +151,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
     ++ Tests.Worker.tests ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests
+    ++ Tests.Postgres.replyTests
     ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
     ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
     ++ Tests.Ops.tests
@@ -157,14 +160,14 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Queue.tests ++ Tests.Reduce.tests ++ Tests.Cache.tests ++ Tests.WallClock.tests ++ Tests.Throttle.tests
     ++ Tests.SharedCache.tests ++ Tests.PublicSuffix.tests
     ++ Checks.tests ++ Checks.Google.tests ++ Checks.GitHub.tests
-    ++ Tests.Restart.tests ++ Tests.Smtp.tests
+    ++ Tests.Restart.tests ++ Tests.Smtp.tests ++ Tests.Stripe.tests
   let json := Lanes.Testing.wantsJson args
   let impure : IO (List (String × Bool)) := do
     return (← Tests.ReadRequest.corpusTests) ++ (← Tests.Lint.tests)
       ++ (← Tests.New.tests) ++ (← Tests.Copies.tests) ++ (← Tests.Shelf.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Service.replayAll)
       ++ (← Tests.Json.suite) ++ (← Tests.HttpConn.checks) ++ (← Tests.Postgres.psqlTests) ++ (← Tests.PostgresConn.checks) ++ (← Tests.PostgresPool.checks) ++ (← Tests.Deadline.checks) ++ (← Tests.StoreModel.checks)
       ++ (← Tests.MultipartModel.checks) ++ (← Tests.Testing.runnerTests) ++ (← Tests.Smtp.recordedTests)
-      ++ (← Tests.PublicSuffix.fileTests)
+      ++ (← Tests.PublicSuffix.fileTests) ++ (← Tests.Oracle.Normalize.fileTests)
   match args.filter (· != "--json") with
   | [] =>
     let pure := pure ++ (← impure)

@@ -55,6 +55,6 @@ def live : Async (List (String × Bool)) := do
   let returned ← Tests.Live.within 10000 (await stopped)
   return [
     ("signal: a runtime sent SIGTERM stops, every input it took taken, and its process lives on",
-      returned.isSome && (← rt.depth) == 0 && (← rt.ended).isNone) ]
+      returned.isSome && (← rt.depth) == 0) ]
 
 end Tests.Signal

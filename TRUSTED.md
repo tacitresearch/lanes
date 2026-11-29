@@ -36,7 +36,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The runtime shell
 
-`Lanes/Runtime/IO/Shell.lean`, 700 lines
+`Lanes/Runtime/IO/Shell.lean`, 695 lines
 
 - **Does:** It runs the actors on worker threads, with a thread for the timers and a watchdog.
 - **Trusted:**
@@ -61,7 +61,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 983 lines
+`Lanes/Web/IO/Server.lean`, 969 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -92,7 +92,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Waiting for a stop signal
 
-`Lanes/Runtime/IO/Signal.lean`, 55 lines
+`Lanes/Runtime/IO/Signal.lean`, 51 lines
 
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
@@ -121,7 +121,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 251 lines
+`Lanes/Web/IO/Client.lean`, 257 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -185,6 +185,20 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - SES takes no key, so the job's id is not sent. An email is sent at most once only when its
     job has one attempt (`Worker.callPort`).
 - **Not tested:** SES itself.
+
+### The Stripe adapter's IO
+
+`Lanes/Services/Stripe/IO/Client.lean`, 45 lines
+
+- **Trusted:**
+  - It prints and logs no request and no secret key.
+  - It makes one call for each attempt, under the key `Stripe.jobKey` gives the job, and none
+    when `Stripe.sendable` says no of the wall clock's time. A clock that cannot be read sends
+    nothing.
+  - It hands back what `Stripe.interpret` reads, or `none` when there is no response by the
+    attempt's deadline.
+- **Not tested:** Stripe itself. The handler runs against a fake (`Tests/Stripe.lean`) and
+  stripe-mock (`oracles/stripe/run.sh`).
 
 ### The SMTP client's IO
 
@@ -369,6 +383,12 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.
   - `migrateOnce` runs the pending migrations in one transaction under an advisory lock.
+  - Nothing in an attempt throws once its `COMMIT` has been sent: `Session.exec` answers a
+    reply that is lost as `unknown`, and handing the connection back (`Pool.withSession`)
+    does not throw. `Store.attempts` catches whatever an attempt throws and takes the attempt
+    as one that did not commit (`Attempt.dropped`), which `Retry.next` tries again. So an
+    exception thrown after `COMMIT` was sent would run again a transaction that may have
+    committed.
 - **Not tested:** No mutant covers these three.
   - That an attempt is `SERIALIZABLE`. Read committed differs only when two calls interleave so
     that each writes what the other read. A test cannot arrange that through handlers whose
@@ -387,11 +407,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 - **Trusted:** `Http.serveHandler` does what `Http.Direct.World` models. Each call it starts
   is the one `Direct.admitted` returned, and each result it hands over is that call's, once. A
-  call that throws is answered unknown.
+  call that throws is answered unknown. `Postgres.Typed.Store.call` throws only between
+  attempts: what an attempt throws, and what making the call's context throws, it catches
+  itself ("The typed store's driver").
 
 ### The worker of a jobs table
 
-`Lanes/Services/Postgres/IO/Worker.lean`, 64 lines\
+`Lanes/Services/Postgres/IO/Worker.lean`, 67 lines\
 `Lanes/Web/IO/Jobs.lean`, 33 lines
 
 - **Trusted:**
@@ -548,8 +570,10 @@ against their RFCs' vectors and libpq's answers, not proved.
   assumed, and checked against recorded runs (`oracles/README.md`), with these limits:
   - Moto, which the S3, multipart, SES and SQS models are checked against, is a reference, not
     AWS.
-  - The payment model, keys and webhooks are tested only against runs written by hand. A
-    payment service's idempotency keys expire after 24 hours, and the model's do not.
+  - The payment model is tested only against a fake Stripe and runs written by hand.
+    stripe-mock reads no idempotency key, runs no payment and sends no webhook, so no run of
+    the model is recorded from it. A payment service's idempotency keys expire after 24 hours, and the
+    model's do not.
   - SES takes no idempotency key, so the model gives every send an effect of its own.
   - The object store's model assumes read-after-write, as S3 has promised since December 2020
     and MinIO gives.
@@ -572,6 +596,9 @@ them:
   PostgreSQL may.
 - The fake S3 (`Lanes/Services/S3/Testing.lean`) checks a signature and judges a form with
   Lanes' own functions. So it does not check that those are S3's.
+- The fake Stripe (`Lanes/Services/Stripe/Testing.lean`) takes only the form the client writes,
+  and signs a webhook with the client's own function. Its idempotency keys and its events are
+  written from Stripe's documentation, not recorded from Stripe.
 
 ## Not trusted
 
