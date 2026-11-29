@@ -6,7 +6,7 @@ module
 
 public import Lanes.Services.Postgres.IO.Pool
 public import Lanes.Services.Postgres.Counts
-public import Lanes.Services.Postgres.Sql
+public import Lanes.Services.Postgres.Attempt
 public import Lanes.Db.Model
 public import Lanes.Db.Ids
 public import Lanes.Db.ReadOnly
@@ -17,8 +17,9 @@ The IO of the typed store on PostgreSQL: a call runs its handler's transaction i
 the pool. `BEGIN` goes with the first operation's statement in one request
 (`Request.beginThen`), so an attempt of `n` operations is `n + 1` round trips, and an attempt of
 a transaction with no operation sends nothing and takes no connection. It decides nothing
-(rule 3.9): the SQL of an operation, how an attempt begins and what a reply means are
-`Lanes/Services/Postgres/Sql.lean`'s, whether an operation may be sent is `Op.valid`, and whether to
+(rule 3.9): the SQL of an operation and what a reply means are
+`Lanes/Services/Postgres/Sql.lean`'s, what an attempt sends after each reply is `Stage.next`'s
+(`Lanes/Services/Postgres/Attempt.lean`), whether an operation may be sent is `Op.valid`, and whether to
 try again, and how long to wait first, are `Retry.next`'s and `Retry.backoff_ms`'s
 (`Lanes/Db/Retry.lean`). An attempt that did not commit on a
 connection still open is rolled back before the connection goes back to the pool.
@@ -65,6 +66,11 @@ def Source.new {n : Nat} (sequence : Sql.Sequence := {})
     (fits : n ≤ sequence.block := by exact Nat.le_of_ble_eq_true rfl) : BaseIO (Source n) :=
   return .sequence sequence (← IO.mkRef {}) fits
 
+/-- The sequence the ids come from, if they come from one. -/
+def Source.sequence? {n : Nat} : Source n → Option Sql.Sequence
+  | .nowhere => none
+  | .sequence q _ _ => some q
+
 /-- The first of `n` ids no other call is given; `none` if no block could be fetched. -/
 def Source.draw {n : Nat} (pool : Pool) (checkout_ms : Nat) : Source n → Async (Option Nat)
   | .nowhere => pure (some 0)
@@ -83,16 +89,28 @@ structure Counts where
   private mk ::
   kinds_max : Nat
   private tallies : IO.Ref (Tallies kinds_max)
+  /-- The tallies of each core of a server on loops (`part`). -/
+  private parts : IO.Ref (Array (IO.Ref (Tallies kinds_max)))
 
 def Counts.new (kinds_max : Nat := 32) : BaseIO Counts :=
-  return { kinds_max, tallies := ← IO.mkRef {} }
+  return { kinds_max, tallies := ← IO.mkRef {}, parts := ← IO.mkRef #[] }
 
-def Counts.read (c : Counts) : BaseIO (Tallies c.kinds_max) :=
-  c.tallies.get
+/-- What one core counts in: tallies of its own, which only its thread writes. `read` adds the
+tallies of every core. -/
+def Counts.part (c : Counts) : BaseIO Counts := do
+  let tallies ← IO.mkRef {}
+  c.parts.modify (·.push tallies)
+  return { c with tallies }
+
+def Counts.count (c : Counts) (kind : String) (f : Tally → Tally) : BaseIO Unit :=
+  c.tallies.modify (·.count kind f)
+
+def Counts.read (c : Counts) : BaseIO (Tallies c.kinds_max) := do
+  (← c.parts.get).foldlM (fun sum part => return sum.merge (← part.get)) (← c.tallies.get)
 
 /-- The counts as metrics, for `OpsConfig.metrics`. -/
 def Counts.metrics (c : Counts) : BaseIO (List Metrics.Family) :=
-  return (← c.tallies.get).families
+  return (← c.read).families
 
 structure Store (Q A : Type) where
   pool : Pool
@@ -116,34 +134,17 @@ structure Store (Q A : Type) where
   backoff_ms : Nat := 10
   backoffMax_ms : Nat := 200
 
-/-- Run the transaction's operations on the session, inside its open transaction. -/
-def operations {α : Type} (s : Session) : Txn α → Async (Except (Attempt α) α)
-  | .pure a => pure (.ok a)
-  | .abort why => pure (.error (.aborted why))
-  | .op o k => do
-    if !o.valid then return .error (.aborted s!"an operation on {o.table.name} that the schema does not admit")
-    match Sql.reply o (← s.exec (.statement (Sql.statement o))) with
-    | .ok r => operations s (k r)
-    | .error stop => return .error stop
-
-/-- One attempt on the session, of a transaction whose first operation is `o`. -/
-def attempt {α : Type} (s : Session) (isolation : Isolation) (o : Op) (k : o.Ret → Txn α) :
-    Async (Attempt α) := do
-  let ended ← match Sql.reply o (← s.exec (.beginThen isolation (Sql.statement o))) with
-    | .ok r => operations s (k r)
-    | .error stop => pure (.error stop)
-  match ended with
-  | .ok a => return Sql.committed a (← s.exec .commit)
-  | .error stop =>
-    unless stop matches .dropped do discard <| s.exec .rollback
-    return stop
+/-- Run an attempt on the session to its end, from what it does first: each reply is told to
+its stage, which says what to send next (`Stage.next`). -/
+partial def attempt {α : Type} (s : Session) : Stage.Next α → Async (Attempt α)
+  | .done a => pure a
+  | .send request stage => do attempt s (stage.next (← s.exec request))
 
 def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Async (Attempt A) := do
-  match Sql.start t with
+  match Stage.begin (Sql.isolation (st.queries q).isSome) t with
   | .done a => return a
-  | .first o k =>
-    let isolation := Sql.isolation (st.queries q).isSome
-    match ← st.pool.withSession st.checkout_ms (fun s => attempt s isolation o k) with
+  | first =>
+    match ← st.pool.withSession st.checkout_ms (fun s => attempt s first) with
     | .ok a => return a
     | .error _ => return .dropped
 
@@ -153,7 +154,7 @@ def Store.context {Q A : Type} (st : Store Q A) : Async (Option (Handler.Ctx st.
   return some (Ids.context { now_ms := ← Log.wallMs, seed } first st.handler.ids)
 
 def Store.count {Q A : Type} (st : Store Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
-  if let some c := st.counts then c.tallies.modify (·.count (st.kind q) f)
+  if let some c := st.counts then c.count (st.kind q) f
 
 /-- The attempts of a call whose transaction is `t`, every one at the call's one context. -/
 def Store.attempts {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Async (Result A) := do

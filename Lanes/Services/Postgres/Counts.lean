@@ -70,6 +70,18 @@ def ended {A : Type} (r : Result A) (t : Tally) : Tally :=
   | .failed (.error _) => { t with errors := t.errors + 1 }
   | .unknown => { t with unknown := t.unknown + 1 }
 
+/-- The counts of both. -/
+def add (a b : Tally) : Tally where
+  calls := a.calls + b.calls
+  attempts := a.attempts + b.attempts
+  conflicts := a.conflicts + b.conflicts
+  committed := a.committed + b.committed
+  conflicted := a.conflicted + b.conflicted
+  unavailable := a.unavailable + b.unavailable
+  aborted := a.aborted + b.aborted
+  errors := a.errors + b.errors
+  unknown := a.unknown + b.unknown
+
 /-- The calls ended, by the name of their outcome on the metrics page. -/
 def outcomes (t : Tally) : List (String × Nat) :=
   [("committed", t.committed), ("conflict", t.conflicted), ("unavailable", t.unavailable),
@@ -165,6 +177,11 @@ theorem get_count (t : Tallies kinds_max) (kind j : String) (f : Tally → Tally
 /-- Every tally with the kind it is counted under, `other` last. -/
 def all (t : Tallies kinds_max) : List (String × Tally) :=
   t.kinds ++ [(overflow, t.other)]
+
+/-- The tallies of two cores of one process, as one: each tally of `b` is added where `a`
+counts its kind. -/
+def merge (a b : Tallies kinds_max) : Tallies kinds_max :=
+  b.all.foldl (fun t (kind, c) => t.count kind (·.add c)) a
 
 /-- The counts as metrics, each sample labelled with its kind. -/
 def families (t : Tallies kinds_max) : List Metrics.Family :=

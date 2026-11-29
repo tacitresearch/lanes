@@ -325,18 +325,25 @@ def concurrent (st : Lanes.Postgres.Typed.Store (List Step) (List Out)) (seed ro
     for t in tasks do discard <| IO.wait t
   events.get
 
-/-- One attempt of each of two calls, in transactions open at once: the operations of the first,
-those of the second, then each `COMMIT`. -/
+/-- One attempt of each of two calls, in transactions open at once: the statements of the
+first, those of the second, then each `COMMIT`. A call makes one operation a step. -/
 def overlapping (cfg : Lanes.Postgres.Client.Config) (first second : List Step) :
     IO (Result (List Out) × Result (List Out)) := do
   let begun := fun (steps : List Step) => do
     let .ok s ← (Lanes.Postgres.connect cfg).block | throw (IO.userError "no connection")
-    discard <| (s.exec (.begin .serializable)).block
-    return (s, ← (Lanes.Postgres.Typed.operations s (handler.txn steps)).block)
-  let ended := fun ((s, ran) : Lanes.Postgres.Session × Except (Attempt (List Out)) (List Out)) => do
-    let attempt ← match ran with
-      | .ok outs => pure (Lanes.Postgres.Sql.committed outs (← (s.exec .commit).block))
-      | .error stop => pure stop
+    let mut next := Lanes.Postgres.Stage.begin .serializable (handler.txn steps)
+    for _ in [0:steps.length + 1] do
+      match next with
+      | .send _ (.commit _) | .done _ => break
+      | .send request stage => next := stage.next (← (s.exec request).block)
+    return (s, next)
+  let ended := fun ((s, next) : Lanes.Postgres.Session × Lanes.Postgres.Stage.Next (List Out)) => do
+    let attempt ← match next with
+      | .send request stage =>
+        match stage.next (← (s.exec request).block) with
+        | .done attempt => pure attempt
+        | .send .. => pure .dropped
+      | .done attempt => pure attempt
     (s.close).block
     return Retry.loop 1 0 [attempt]
   let a ← begun first
