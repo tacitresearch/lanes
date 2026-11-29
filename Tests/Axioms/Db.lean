@@ -54,6 +54,12 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.Db.Relay.unknown_replied
 
 -- Lanes.Db.Sound
+/-- info: 'Lanes.Db.Op.written_fits' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.Op.written_fits
+
+/-- info: 'Lanes.Db.Table.fits_apply' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.Table.fits_apply
+
 /-- info: 'Lanes.Db.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.invariant
 

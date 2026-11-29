@@ -12,9 +12,10 @@ Every operation on every column type against a real PostgreSQL, one call at a ti
 - **Calls at random.** Every answer is compared with the Lean meaning (`Txn.run`) on the
   database the earlier calls left. After the last call the rows are read by SQL the store does
   not write, text and bytes as the hex of their bytes, and compared with the model's rows.
-- **The largest values.** The longest text and the longest bytes whose insert fits one message
-  (`Conn.Config.message_max`) are written and read back. One byte more fails and writes nothing:
-  the model admits a value of any size, and the driver does not.
+- **The bounds of size.** A row of `rowBytes_max` bytes, in bytes and in text, is inserted,
+  updated, upserted and read back. A key and the values of an index of `entryBytes_max` bytes,
+  in every shape of the schema, are written and read by that index. One byte more is not
+  admitted: the call aborts before anything is sent, and nothing is written.
 - **The largest scan.** Scans with the limit `Scan.limit_max` over a table that holds more rows.
 
 The first runs are kept in `oracles/postgres/edges.jsonl`, and `lake test` compares them with
@@ -121,49 +122,7 @@ def allValues (c : Client) : IO (List (String × Bool)) := do
   return [(s!"edges: every value of the pools is a key and an index value, {textPool.length} texts through U+10FFFF, {bytesPool.length} byte strings and {intPool.length} integers, and scans by key and by index, both ways, answer {rows} rows in the model's order",
     poolsWitnessed && 0 < rows && (compare (Db.empty schema) everyValue result).isOk)]
 
-/-! ## The largest values -/
-
-/-- The largest `n` up to `most` for which `fits n`, when `fits` holds up to some size and not
-past it. -/
-def largest (fits : Nat → Bool) (most : Nat) : Nat := Id.run do
-  let mut lo := 0
-  let mut hi := most
-  for _ in [0:64] do
-    if lo == hi then break
-    let mid := (lo + hi + 1) / 2
-    if fits mid then lo := mid else hi := mid - 1
-  return lo
-
-/-- Whether the connection sends the operation as a transaction's first statement: a statement
-it keeps parsed is bound by its name, which is part of the message. -/
-def sendable (conn : Lanes.Postgres.Conn) (o : Op) : Bool :=
-  let cfg : Lanes.Postgres.Conn.Config := { user := "", database := "" }
-  let request := Lanes.Postgres.Request.beginThen (Lanes.Postgres.Sql.isolation false) (Lanes.Postgres.Sql.statement o)
-  Lanes.Postgres.Conn.valid cfg request (Lanes.Postgres.Conn.use cfg conn request)
-
-def longText (unit : String) (n : Nat) : Row :=
-  [.int 1, .int 0, .null, .text (String.join (List.replicate n unit)), .null, .null]
-
-def longBytes (n : Nat) : Row := [.int 1, .int 0, .null, .null, .bytes ⟨Array.replicate n 0xa5⟩, .null]
-
-/-- The longest row of the shape `shape` that fits one message is written and read back, and
-PostgreSQL holds the value `stored` builds; one unit longer fails and leaves the table as it
-was. -/
-def atBound (c : Client) (what : String) (shape : Nat → Row) (stored : Nat → String) :
-    IO (List (String × Bool)) := do
-  empty (← c.connection)
-  let conn ← (← c.connection).conn.get
-  let n := largest (fun n => sendable conn (.insert ints (shape n))) 2000000
-  let row := shape n
-  let written ← c.call [.op (.insert ints row), .op (.get ints (ints.keyOf row))]
-  let over ← c.call [.op (.insert ints (shape (n + 1)))]
-  let held ← (← c.connection).rows s!"SELECT count(*)::text, count(*) FILTER (WHERE {stored n})::text FROM pg_ints"
-  return [(s!"edges: {what} of {n} units, the longest whose insert fits a message, is written and read back",
-      written == .committed [.flag true, .row (some row)]),
-    (s!"edges, known: {what} one unit longer, which the model admits, fails, and nothing is written",
-      (over matches .failed _) && held == [[some "1", some "1"]])]
-
-/-! ## The largest key -/
+/-! ## The bounds of size -/
 
 /-- `n` letters that do not compress. -/
 def noise (n : Nat) : String :=
@@ -171,24 +130,96 @@ def noise (n : Nat) : String :=
     let x := (acc.2 * 1103515245 + 12345) % 2147483648
     (Char.ofNat (97 + x / 65536 % 26) :: acc.1, x)) ([], 1)).1)
 
-def keyed (n : Nat) : Row := [.text (noise n), .text "s", .null]
+def noiseBytes (n : Nat) : ByteArray := (noise n).toUTF8
 
-/-- PostgreSQL refuses an index row over a third of a page (`54000`), and the model admits a key
-of any size. The longest key it takes is found, and one longer fails and writes nothing. -/
-def atIndexBound (c : Client) : IO (List (String × Bool)) := do
+/-- A row of `ints` whose values hold `n` bytes, the integers' 16 and the rest in `big`. -/
+def bigRow (a : Int64) (big : Nat → Row) (n : Nat) : Row := [.int 1, .int a, .null] ++ big (n - 16) ++ [.null]
+
+def bigBytes (n : Nat) : Row := [.null, .bytes ⟨Array.replicate n 0xa5⟩]
+
+def bigText (n : Nat) : Row := [.text (String.ofList (List.replicate (n / 2) 'é')), .null]
+
+/-- A row of `rowBytes_max` bytes is inserted, updated, upserted and read back, and PostgreSQL
+holds a value of the size `stored` reads; a row one unit longer is not admitted, so its call
+aborts before anything is sent. -/
+def atRowBound (c : Client) (what : String) (big : Nat → Row) (stored : String) (unit : Nat) :
+    IO (List (String × Bool)) := do
   empty (← c.connection)
-  let mut lo := 0
-  let mut hi := 8000
-  for _ in [0:16] do
-    if lo == hi then break
-    let mid := (lo + hi + 1) / 2
-    if (← c.call [.op (.upsert texts (keyed mid))]) matches .committed _ then lo := mid else hi := mid - 1
-  let over ← c.call [.op (.insert texts (keyed (lo + 1)))]
-  let read ← c.call [.op (.get texts [.text (noise lo)]), .op (.get texts [.text (noise (lo + 1))])]
-  return [(s!"edges: a key of {lo} bytes that do not compress is the longest PostgreSQL's index takes, and it reads back",
-      2000 ≤ lo && lo ≤ 2704 && read == .committed [.row (some (keyed lo)), .row none]),
-    ("edges, known: a key one byte longer, which the model admits, fails with 54000 and writes nothing",
-      over == .failed (.error "54000"))]
+  let row (a : Int64) := bigRow a big rowBytes_max
+  let steps := [Step.op (.insert ints (row 0)), .op (.update ints (row 1)), .op (.upsert ints (row 2)),
+    .op (.get ints [.int 1])]
+  let written ← c.call steps
+  let over ← c.call [.op (.insert ints (bigRow 0 big (rowBytes_max + unit)))]
+  let held ← (← c.connection).rows s!"SELECT count(*)::text, max({stored})::text FROM pg_ints"
+  return [(s!"edges: a row of {rowBytes_max} bytes, {what}, is inserted, updated, upserted and read back",
+      rowBytes (row 0) == rowBytes_max && written == .committed [.flag true, .flag true, .flag true, .row (some (row 2))]
+        && held == [[some "1", some (toString (rowBytes_max - 16))]]),
+    (s!"edges: a row {unit} more, which the schema does not admit, aborts its call and nothing is written",
+      (over matches .failed (.aborted _)) && (compare (Db.empty schema) [.op (.insert ints (bigRow 0 big (rowBytes_max + unit)))] over).isOk)]
+
+/-- Rows whose key, or whose values of one index, are `entryBytes_max` bytes as `entryBytes`
+counts them when `more` is 0, each with the scan that reads it by that key or index. The values
+do not compress. Integers come first in `mixed`'s index and last in its key, so both paddings
+are met. -/
+def atEntry (more : Nat) : List (Table × Row × Scan) :=
+  let one := entryBytes_max - 7 + more
+  let afterBool := entryBytes_max - 8 - 7 + more
+  let four := entryBytes_max - 8 - 15 - 14 + more
+  [ (texts, [.text (noise one), .text "s", .null], { table := texts, limit := 10 }),
+    (texts, [.text "k", .text (noise one), .null], { table := texts, index := texts.indexes[0]?, limit := 10 }),
+    (blobs, [.bytes (noiseBytes one), .bytes ⟨#[1]⟩, .bool true], { table := blobs, limit := 10 }),
+    (blobs, [.bytes ⟨#[1]⟩, .bytes (noiseBytes afterBool), .bool true],
+      { table := blobs, index := blobs.indexes[1]?, limit := 10 }),
+    (mixed, [.text (noise (four / 2)), .bytes (noiseBytes (four - four / 2)), .bool true, .int 5],
+      { table := mixed, index := mixed.indexes[0]?, limit := 10 }),
+    (uniques, [.int 1, .text (noise one), .bytes ⟨#[1]⟩, .bool true, .int 0],
+      { table := uniques, index := uniques.indexes[0]?, limit := 10 }),
+    (uniques, [.int 2, .text "u", .bytes (noiseBytes afterBool), .bool true, .int 0],
+      { table := uniques, index := uniques.indexes[1]?, limit := 10 }) ]
+
+/-- Whether a new connection of the default configuration sends the operation as a
+transaction's first statement, each message within `message_max`. -/
+def sendable (o : Op) : Bool :=
+  let cfg : Lanes.Postgres.Conn.Config := { user := "", database := "" }
+  let request := Lanes.Postgres.Request.beginThen (Lanes.Postgres.Sql.isolation false) (Lanes.Postgres.Sql.statement o)
+  Lanes.Postgres.Conn.valid cfg request (Lanes.Postgres.Conn.use cfg {} request)
+
+/-- Every write of a row at a bound, and every read by a key or a condition at one. -/
+def atBounds : List Op :=
+  ([bigBytes, bigText].flatMap fun big =>
+    [Op.insert ints (bigRow 0 big rowBytes_max), .update ints (bigRow 0 big rowBytes_max),
+      .upsert ints (bigRow 0 big rowBytes_max)])
+    ++ (atEntry 0).flatMap fun (t, row, scan) =>
+      [.insert t row, .update t row, .upsert t row, .get t (t.keyOf row), .delete t (t.keyOf row), .scan scan,
+        .scan { scan with eq := (scan.columns.map (row.getD · .null)) }]
+
+/-- PostgreSQL refuses a B-tree entry over a third of a page. A key, and the values of an
+index, at `entryBytes_max` are written, updated and read by that index; one byte more is not
+admitted, in a row, in a key read and in a scan's condition. -/
+def atEntryBound (c : Client) : IO (List (String × Bool)) := do
+  empty (← c.connection)
+  let steps := (atEntry 0).flatMap fun (t, row, scan) =>
+    [Step.op (.insert t row), .op (.update t row), .op (.get t (t.keyOf row)), .op (.scan scan)]
+  let written ← c.call steps
+  let atBound := (atEntry 0).all fun (t, row, _) => t.admits row
+    && (entryBytes (t.keyOf row) == entryBytes_max
+      || t.indexes.any fun i => entryBytes (i.project row) == entryBytes_max)
+  let wrote := match written with
+    | .committed outs => (outs.filter (· == .flag true)).length == 2 * (atEntry 0).length
+    | _ => false
+  let mut refused := true
+  for (t, row, _) in atEntry 1 do
+    let over ← c.call [.op (.upsert t row)]
+    refused := refused && (over matches .failed (.aborted _))
+  let long := Value.text (noise (entryBytes_max - 6))
+  let reads ← [Op.get texts [long], .delete texts [long], .scan { table := texts, eq := [long], limit := 1 },
+    .scan { table := texts, index := texts.indexes[0]?, upper := some { value := long }, limit := 1 }].mapM
+      fun o => c.call [.op o]
+  let held ← (← c.connection).rows "SELECT (SELECT count(*) FROM pg_texts)::text, (SELECT count(*) FROM pg_blobs)::text, (SELECT count(*) FROM pg_mixed)::text, (SELECT count(*) FROM pg_uniques)::text"
+  return [(s!"edges: a key and the values of an index of {entryBytes_max} bytes as a B-tree entry, in {(atEntry 0).length} shapes of text, bytes, booleans and integers that do not compress, are written, updated and read by that index",
+      atBound && wrote && (compare (Db.empty schema) steps written).isOk),
+    ("edges: one byte more in a row's key or index values, in a key read or deleted and in a scan's condition, is not admitted: the call aborts and nothing is written",
+      refused && reads.all (· matches .failed (.aborted _)) && held == [[some "2", some "2", some "1", some "2"]])]
 
 /-! ## Settings of the server the model assumes -/
 
@@ -275,10 +306,9 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
   let took := (← IO.monoMsNow) - start
   let checks := [(s!"edges on PostgreSQL {← serverVersion w}: {seeds * 40} calls of {steps} steps in {took} ms, every answer and every row is the meaning's ({wrong} runs differ)", wrong == 0)]
     ++ (← allValues c)
-    ++ (← atBound c "an ASCII text" (longText "x") (s!"t = repeat('x', {·})"))
-    ++ (← atBound c "a text of two-byte characters" (longText "é") (s!"t = repeat('é', {·})"))
-    ++ (← atBound c "a byte string" longBytes (s!"y = decode(repeat('a5', {·}), 'hex')"))
-    ++ (← atIndexBound c)
+    ++ (← atRowBound c "all but 16 in a byte string" bigBytes "octet_length(y)" 1)
+    ++ (← atRowBound c "all but 16 in a text of two-byte characters" bigText "octet_length(t)" 2)
+    ++ (← atEntryBound c)
     ++ (← atLimit c)
     ++ (← escapedBytes c)
     ++ (← otherEncoding host port c)
@@ -290,7 +320,9 @@ def replay (lines : List Json) : List (String × Bool) :=
   [ (s!"edges, recorded: {read.length} runs read", read.length == lines.length && !lines.isEmpty),
     ("edges, recorded: every answer is the meaning's", read.all fun (_, events) => exact events),
     ("edges, recorded: every run is one the model allows", read.all fun (_, events) => allows events),
-    ("edges: the pools hold the edges the README names", poolsWitnessed) ]
+    ("edges: the pools hold the edges the README names", poolsWitnessed),
+    (s!"edges: each of {atBounds.length} operations at a bound of size is admitted, and the driver sends it",
+      atBounds.all fun o => o.valid && sendable o) ]
 
 def oracle : Oracle where
   name := "edges"

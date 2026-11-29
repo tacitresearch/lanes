@@ -19,9 +19,9 @@ database (`Op.apply`), which `Lanes/Services/Postgres/Sql.lean` compiles to SQL 
 A write that would give two rows the same values of a unique index does nothing and answers
 `false`, as an insert that finds the key taken does: no write fails, so that a transaction never
 fails for a reason it could have read first. An operation whose values do not have its columns'
-types, on a table that is not valid, or a scan whose limit passes `Scan.limit_max` or whose
-index is not one its table declares, is an error, which ends the transaction before anything is
-sent. So a scan's columns are never `NULL` (`Table.valid`), in the model and in PostgreSQL.
+types or pass a bound of size (`Table.fits`), on a table that is not valid, or a scan whose
+limit passes `Scan.limit_max` or whose index is not one its table declares, is an error, which
+ends the transaction before anything is sent. So a scan's columns are never `NULL` (`Table.valid`), in the model and in PostgreSQL.
 -/
 
 @[expose] public section
@@ -111,7 +111,8 @@ def run (rows : List Row) : List Row :=
 
 def valid : Bool :=
   s.table.valid && s.limit ≤ limit_max && s.index.all (s.table.indexes.contains ·)
-    && s.conds.all fun (n, c) => c.value != .null && s.table.columns[n]?.any (·.admits c.value)
+    && (s.conds.all fun (n, c) => c.value != .null && s.table.columns[n]?.any (·.admits c.value))
+    && entryBytes (s.conds.map (·.2.value)) ≤ entryBytes_max
 
 end Scan
 

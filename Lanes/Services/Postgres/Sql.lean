@@ -520,6 +520,6 @@ theorem mapM_decode (cs : List Db.Column) (r : Row) (hlen : r.length = cs.length
 theorem decodeRow_param (t : Table) (r : Row) (h : t.admits r = true) :
     decodeRow t (r.map param) = some r := by
   simp only [Table.admits, Bool.and_eq_true, beq_iff_eq] at h
-  simp [decodeRow, h.1, mapM_decode t.columns r h.1 h.2]
+  simp [decodeRow, h.1.1, mapM_decode t.columns r h.1.1 h.1.2]
 
 end Lanes.Postgres.Sql

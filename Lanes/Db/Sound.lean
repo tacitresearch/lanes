@@ -889,6 +889,33 @@ theorem Op.onRows_sub (o : Op) (rows : List Row) :
       · exact .inl (List.mem_filter.mp hx).1
   | delete t k => exact .inl (List.mem_filter.mp hx).1
 
+/-- Every row of the table is within the bounds of size. -/
+def Table.Fits (t : Table) (db : Db) : Prop := ∀ x ∈ db.rows t.name, t.fits x = true
+
+/-- **A write past a bound of size writes nothing.** A write that is not an error is of a row
+within the bounds: its values in `rowBytes_max`, and its key and its values of each index in
+`entryBytes_max`. -/
+theorem Op.written_fits (o : Op) {db : Db} {r : o.Ret} {db' : Db} (h : o.apply db = .ok (r, db'))
+    {x : Row} (hx : o.written = some x) : o.table.fits x = true := by
+  have hv := (Op.apply_ok o h).1
+  cases o <;> simp only [Op.written, reduceCtorEq, Option.some.injEq] at hx <;> subst hx <;>
+    simp only [Op.valid, Table.admits, Bool.and_eq_true] at hv <;> exact hv.2.2
+
+/-- **Every row is within the bounds.** An operation on the table, or on another one, leaves
+every row of the table within the bounds of size. -/
+theorem Table.fits_apply (t : Table) (o : Op) (ht : o.table.name = t.name → o.table = t)
+    {db : Db} {r : o.Ret} {db' : Db} (h : o.apply db = .ok (r, db')) (hF : t.Fits db) : t.Fits db' := by
+  intro x hx
+  rw [Op.rows_apply o h] at hx
+  split at hx
+  · next hc =>
+    have := ht hc.2.symm
+    rw [← hc.2] at hx
+    rcases o.onRows_sub _ x hx with hx | hx
+    · exact hF x (hc.2 ▸ hx)
+    · exact this ▸ Op.written_fits o h hx
+  · exact hF x hx
+
 /-- Every row of the table that reads back is a value `P` admits. -/
 def TableOf.Every {α : Type} (t : TableOf α) (P : α → Prop) (db : Db) : Prop :=
   ∀ x ∈ db.rows t.table.name, ∀ a, t.ofRow x = some a → P a

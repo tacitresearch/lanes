@@ -48,6 +48,9 @@ typed store against PostgreSQL"). Nothing tests these:
 - The driver's IO (`IO/Client.lean`, `IO/Db.lean`) under a lost connection: the faults run on
   the oracle's own connection, with one attempt a call.
 - `SERIALIZABLE` holds for more than three transactions open at once.
+- The server's pages are 8 KiB, PostgreSQL's default, on which `entryBytes_max`
+  (`Lanes/Db/Basic.lean`) rests. A server built with smaller pages refuses a key the model
+  admits, with `54000`.
 - `SERIALIZABLE` holds for scans by an index and for keys that are not integers beyond the
   shapes that name them: on tables of several pages only integer keys are run.
 - PostgreSQL's predicate locks stay sound when it promotes them for want of memory

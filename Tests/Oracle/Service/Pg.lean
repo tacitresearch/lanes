@@ -201,11 +201,19 @@ def op (g : Gen) (t : Table) : IO Op := do
 
 def nul : Value := .text "a\x00b"
 
+/-- A text one byte past what a key or an index takes (`entryBytes_max`). -/
+def long : Value := .text (String.ofList (List.replicate (entryBytes_max - 6) 'x'))
+
 /-- An operation the schema does not admit, which aborts its call before it is sent. A NUL in a
-text is one in a row, in a key, in a scan's equality and in a bound. -/
+text, and a text too long for a key, is one in a row, in a key, in a scan's equality and in a
+bound. -/
 def refused (g : Gen) (t : Table) : IO Op := do
   let r ← row g t
-  match ← g.below 11 with
+  match ← g.below 15 with
+  | 11 => return .insert texts [long, .text "s", .null]
+  | 12 => return .upsert texts [.text "k", long, .null]
+  | 13 => return .get texts [long]
+  | 14 => return .scan { table := texts, index := texts.indexes.head?, upper := some { value := long }, limit := 1 }
   | 0 => return .insert texts [nul, .text "s", .null]
   | 1 => return .upsert texts [.text "k", nul, .null]
   | 2 => return .get texts [nul]

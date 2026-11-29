@@ -19,6 +19,12 @@ The order of values is the one PostgreSQL gives the column types the driver crea
 `COLLATE "C"`), `false` before `true`. Key and index columns are never `NULL` (`Table.valid`),
 so that `NULL`'s place in an order and its equality never matter. PostgreSQL's text cannot hold
 the character `NUL`, so a text value that does is not admitted.
+
+Sizes are bounded where a value enters (rule 2.6). A row's values hold at most `rowBytes_max`
+bytes, so that the statement that writes it fits one message of the driver. The values of a
+key, of an index and of a scan's conditions hold at most `entryBytes_max` bytes as PostgreSQL
+lays them out in a B-tree entry (`entryBytes`), which it refuses over a third of a page. A row,
+a key or a scan past a bound is not admitted.
 -/
 
 @[expose] public section
@@ -83,6 +89,14 @@ def hasTy : Value → Ty → Bool
   | .text s, .text => !s.toList.contains '\x00'
   | _, _ => false
 
+/-- The bytes PostgreSQL stores of the value, without header or padding. -/
+def byteSize : Value → Nat
+  | .null => 0
+  | .int _ => 8
+  | .bytes b => b.size
+  | .text s => s.utf8ByteSize
+  | .bool _ => 1
+
 /-- The order of kinds, for values of different types, which no valid query compares. -/
 def rank : Value → Nat
   | .null => 0
@@ -123,6 +137,19 @@ def compareRows : Row → Row → Ordering
   | _ :: _, [] => .gt
   | a :: as, b :: bs => (Value.compare a b).then (compareRows as bs)
 
+def rowBytes (r : Row) : Nat := (r.map Value.byteSize).sum
+
+/-- The most bytes the values of one row hold. Twice as many, bytes being sent as hex, are a
+quarter of the driver's default `message_max`. -/
+def rowBytes_max : Nat := 262144
+
+-- PostgreSQL pads an integer to a multiple of 8, and a text's 4-byte header to a multiple of 4.
+/-- At least the bytes the values take in a B-tree entry of PostgreSQL: 7 more than each holds. -/
+def entryBytes (vals : Row) : Nat := (vals.map (·.byteSize + 7)).sum
+
+-- PostgreSQL refuses a B-tree entry over 2,704 bytes on pages of 8 KiB, 8 of them its header.
+def entryBytes_max : Nat := 2696
+
 def Column.admits (c : Column) : Value → Bool
   | .null => c.nullable
   | v => v.hasTy c.ty
@@ -139,8 +166,13 @@ variable (t : Table)
 
 def keyOf (r : Row) : Row := r.take t.key
 
+/-- Whether the row, its key and its values of each index are within the bounds. -/
+def fits (r : Row) : Bool :=
+  rowBytes r ≤ rowBytes_max && entryBytes (t.keyOf r) ≤ entryBytes_max
+    && t.indexes.all fun i => entryBytes (i.columns.map fun n => r.getD n .null) ≤ entryBytes_max
+
 def admits (r : Row) : Bool :=
-  r.length == t.columns.length && (t.columns.zip r).all fun (c, v) => c.admits v
+  r.length == t.columns.length && ((t.columns.zip r).all fun (c, v) => c.admits v) && t.fits r
 
 /-- Whether the column at position `n` is there and never `NULL`. -/
 def required (n : Nat) : Bool := t.columns[n]?.any (!·.nullable)
@@ -152,9 +184,10 @@ def valid : Bool :=
     && t.indexes.all (fun i => identifier i.name && !i.columns.isEmpty && i.columns.all t.required)
     && (t.indexes.map (·.name)).eraseDups.length == t.indexes.length
 
-/-- Whether key values have the key columns' types. -/
+/-- Whether key values have the key columns' types, within the bound of a key. -/
 def admitsKey (key : Row) : Bool :=
-  key.length == t.key && ((t.columns.take t.key).zip key).all fun (c, v) => c.admits v
+  key.length == t.key && ((t.columns.take t.key).zip key).all (fun (c, v) => c.admits v)
+    && entryBytes key ≤ entryBytes_max
 
 end Table
 
