@@ -635,8 +635,8 @@ theorem tokens_address {cs ds : List Char} (hne : cs ≠ []) (hq : ∀ c ∈ cs,
   · exact ⟨.quoted cs, .quoted hne, by simpa using Tokens.quoted (quoted_quote hq) tail⟩
 
 theorem read?_address_of_addrSpec {ts : List Token} {cs ds : List Char} (h : AddrSpec ts cs ds)
-    (ht : ∀ t ∈ ts, t.Formed) (name : String) :
-    NameAddr.read? (NameAddr.address ⟨name, .ofList cs, .ofList ds⟩)
+    (ht : ∀ t ∈ ts, t.Formed) :
+    NameAddr.read? (String.ofList (NameAddr.localText cs ++ '@' :: ds))
       = some ⟨"", .ofList cs, .ofList ds⟩ := by
   cases h with
   | @mk l _ _ hl hd h1 h2 h3 =>
@@ -647,31 +647,42 @@ theorem read?_address_of_addrSpec {ts : List Token} {cs ds : List Char} (h : Add
           fun c hc => quotable_of_wordChar ((ht (.atom cs) (by simp)).2 c hc)⟩
       | quoted hne => exact ⟨hne, ht (.quoted cs) (by simp)⟩
     obtain ⟨l', hl', htok⟩ := tokens_address hq.1 hq.2 (ht (.atom ds) (by simp))
-    refine NameAddr.read?_iff.mpr ⟨?_, _, by simpa [NameAddr.address] using htok,
+    refine NameAddr.read?_iff.mpr ⟨?_, _, by simpa using htok,
       .addrSpec (.mk hl' hd h1 h2 h3)⟩
     have := length_quote_le cs
     have := length_le_utf8ByteSize_ofList cs
     have := length_le_utf8ByteSize_ofList ds
     simp only [utf8Size, local_max_bytes, domain_max_bytes] at h1 h2
-    simp only [NameAddr.address, NameAddr.localText, String.toList_ofList, mailbox_max_chars]
+    simp only [NameAddr.localText, String.toList_ofList, mailbox_max_chars]
     split <;> simp only [List.length_append, List.length_cons, List.length_nil] <;> omega
 
 theorem read?_address_of_mailbox {ts : List Token} {a : NameAddr} (h : Grammar.Mailbox ts a)
-    (ht : ∀ t ∈ ts, t.Formed) : NameAddr.read? a.address = some ⟨"", a.localPart, a.domain⟩ := by
+    (ht : ∀ t ∈ ts, t.Formed) : a.address?.isSome = true := by
   cases h with
-  | addrSpec hs => exact read?_address_of_addrSpec hs ht _
-  | nameAddr _ hs => exact read?_address_of_addrSpec hs (fun t h => ht t (by simp [h])) _
+  | addrSpec hs =>
+    simp only [NameAddr.address?, String.toList_ofList, read?_address_of_addrSpec hs ht, ite_true,
+      Option.isSome_some]
+  | nameAddr _ hs =>
+    simp only [NameAddr.address?, String.toList_ofList,
+      read?_address_of_addrSpec hs (fun t h => ht t (by simp [h])), ite_true, Option.isSome_some]
 
-/-- The address of what `NameAddr.read?` reads is read as the same local part and domain: a
-quoted local part is quoted again, so its `@` and spaces stay inside it. -/
-theorem NameAddr.read?_address {s : String} {a : NameAddr} (h : NameAddr.read? s = some a) :
-    NameAddr.read? a.address = some ⟨"", a.localPart, a.domain⟩ := by
+/-- An address given, of any `NameAddr`, is read as its local part and domain. -/
+theorem NameAddr.address?_reads {a : NameAddr} {s : String} (h : a.address? = some s) :
+    NameAddr.read? s = some ⟨"", a.localPart, a.domain⟩ := by
+  simp only [NameAddr.address?] at h
+  split at h
+  · cases h; assumption
+  · cases h
+
+/-- What `NameAddr.read?` reads has an address: a quoted local part is quoted again, so its `@`
+and spaces stay inside it. -/
+theorem NameAddr.read?_address? {s : String} {a : NameAddr} (h : NameAddr.read? s = some a) :
+    a.address?.isSome = true := by
   obtain ⟨-, ts, ht, hm⟩ := NameAddr.read?_iff.mp h
   exact read?_address_of_mailbox hm (formed_of_tokens ht)
 
-theorem NameAddr.readList?_address {s : String} {as : List NameAddr}
-    (h : NameAddr.readList? s = some as) :
-    ∀ a ∈ as, NameAddr.read? a.address = some ⟨"", a.localPart, a.domain⟩ := by
+theorem NameAddr.readList?_address? {s : String} {as : List NameAddr}
+    (h : NameAddr.readList? s = some as) : ∀ a ∈ as, a.address?.isSome = true := by
   obtain ⟨-, groups, -, ht, hm⟩ := NameAddr.readList?_iff.mp h
   have hf := formed_of_tokens ht
   have : ∀ g ∈ groups, ∀ t ∈ g, t.Formed := fun g hg t h => hf t (mem_intercalate hg h)

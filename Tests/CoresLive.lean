@@ -71,6 +71,12 @@ def halfClose (port : UInt16) : Async Bool := do
   socket.close
   return got.any fun bytes => ((String.fromUTF8? bytes).getD "").endsWith "unknown\n"
 
+def untilHeld (server : Running) (want : Array Nat) : IO Bool := do
+  for _ in [0:300] do
+    if (← server.connections) == want then return true
+    IO.sleep 10
+  return false
+
 def gated : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
@@ -89,6 +95,7 @@ def gated : IO (List (String × Bool)) := do
   let missing ← get port "nowhere"
   let alive ← (Tests.Web.fetch port "/healthz").block
   let ready ← (Tests.Web.fetch port "/readyz").block
+  let left ← untilHeld server #[0]
   let page ← (Tests.Web.fetch port "/metrics").block
   let mut closed := 0
   for _ in [0:40] do
@@ -110,7 +117,7 @@ def gated : IO (List (String × Bool)) := do
       Tests.Ops.status alive == "200" && Tests.Ops.status ready == "200"),
     ("cores: the metrics page has the server's counts and the application's",
       total page "lanes_http_requests_total" == 6 && total page "app_orders_total" == 7
-        && Tests.Ops.valueOf page "lanes_http_connections" == some 1),
+        && left && Tests.Ops.valueOf page "lanes_http_connections" == some 1),
     ("cores: every request is in the access log", (← lines.get).size == 89),
     ("cores: a request sent with the client's end behind it is answered, and the connection closes, 40 times of 40",
       closed == 40),
@@ -154,12 +161,6 @@ open Std Std.Async in
 def refusedAt (port : UInt16) : Async Bool := do
   let socket ← connect port
   Async.race (do return (← socket.recv? 16).isNone) (do Async.sleep 2000; return false)
-
-def untilHeld (server : Running) (want : Array Nat) : IO Bool := do
-  for _ in [0:300] do
-    if (← server.connections) == want then return true
-    IO.sleep 10
-  return false
 
 /-- Four cores with room for six connections between them. -/
 def placed : IO (List (String × Bool)) := do

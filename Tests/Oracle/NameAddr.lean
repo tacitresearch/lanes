@@ -45,7 +45,7 @@ def unfolded (lines : List (List Char)) : String := String.ofList ([' '].interca
 def readsBack (m : Mailbox) : Bool :=
   let name := if m.name.toList.all (· == ' ') then "" else m.name
   match NameAddr.read? (unfolded (Mail.mailbox [] m)) with
-  | some a => a.name == name && a.address == m.address.val && a.mailbox? == some { m with name }
+  | some a => a.name == name && a.address? == some m.address.val && a.mailbox? == some { m with name }
   | none => false
 
 def written : List Mailbox :=
@@ -62,11 +62,11 @@ def u (codePoint : Nat) : String := String.singleton (Char.ofNat codePoint)
 
 def nameOf (s : String) : Option String := (NameAddr.read? s).map (·.name)
 
-def addressOf (s : String) : Option String := (NameAddr.read? s).map (·.address)
+def addressOf (s : String) : Option String := (NameAddr.read? s).bind (·.address?)
 
 def addressReadsBack (s : String) : Bool :=
   match NameAddr.read? s with
-  | some a => NameAddr.read? a.address == some ⟨"", a.localPart, a.domain⟩
+  | some a => a.address?.bind NameAddr.read? == some ⟨"", a.localPart, a.domain⟩
   | none => false
 
 /-- U+0080, U+0085 and U+009F (Cc), U+2028 (Zl), U+2029 (Zp), and of Cf: a soft hyphen, the
@@ -116,7 +116,10 @@ def tests : List (String × Bool) :=
         && addressOf "\"a..b\"@c.co" == some "\"a..b\"@c.co"
         && addressOf "Ann <\"a\"@b.co>" == some "a@b.co"
         && addressOf "zoë@例え.jp" == some "zoë@例え.jp"
-        && (⟨"", "", "b.co"⟩ : NameAddr).address == "\"\"@b.co"
+        && (⟨"", "", "b.co"⟩ : NameAddr).address?.isNone
+        && (⟨"", "a", "b.co>\r\nBcc: e@x.co"⟩ : NameAddr).address?.isNone
+        && (⟨"", "a\nb", "c.co"⟩ : NameAddr).address?.isNone
+        && (⟨"x", "a b", "c.co"⟩ : NameAddr).address? == some "\"a b\"@c.co"
         && (NameAddr.read? "\"\"@b.co").isNone),
     ("nameaddr: an address reads back as its local part and domain, and a quoted one is no strict mailbox",
       ["\"a@evil.co\"@good.co", "\"a b\"@c.co", "\"\\\"\"@c.co", "\"\\\\\"@c.co", "\" \"@c.co",
@@ -143,11 +146,17 @@ def tests : List (String × Bool) :=
         && nameOf "=?UTF-8?B?8J+RqOKAjfCfkanigI3wn5Gn?= <a@b.co>" == some "👨\u200d👩\u200d👧"
         && nameOf "=?UTF-8?Q?=D8=B9=D9=84=E2=80=8C=DB=8C?= <a@b.co>" == some "عل\u200cی"
         && nameOf "=?ISO-8859-1?Q?J=F6rg=A0M?= <a@b.co>" == some "Jörg\u00a0M"
-        && (NameAddr.read? "عل\u200cی@例え.jp").isSome),
+        && (NameAddr.read? "علی@例え.jp").isSome),
     ("nameaddr: U+FE6B and U+FF20 are refused in a local part and a domain, and read in a name",
       ["a＠b@c.co", "\"a＠b\"@c.co", "a@b＠c.co", "a﹫b@c.co", "a@b﹫c.co", "Ann <a＠evil.co@good.co>"].all
           (fun s => (NameAddr.read? s).isNone)
         && nameOf "a＠b.co <c@d.co>" == some "a＠b.co" && nameOf "\"a﹫b\" <c@d.co>" == some "a﹫b"),
+    ("nameaddr: a joiner, a space past ASCII and a dot of IDNA are refused in a local part and a domain",
+      ["ad\u200dmin@good.co", "a@go\u200cod.co", "\"ad\u200cmin\"@good.co", "عل\u200cی@例え.jp",
+        "a\u00a0@b.co", "\"a\u3000\"@b.co", "a@b.co\u3000", "a@b\u2000.co", "a\u202f@b.co", "a@c。co",
+        "a@c．co", "a@c｡co", "a。b@c.co"].all (fun s => (NameAddr.read? s).isNone)
+        && ["a\u200db", "a\u00a0b", "a\u3000", "山田。", "a．b"].all fun name =>
+          nameOf (name ++ " <a@b.co>") == some name),
     ("nameaddr: an atom that holds an encoded word and more is its own text",
       nameOf "=?utf-8?q?a?=b <a@b.co>" == some "=?utf-8?q?a?=b"
         && nameOf "x=?UTF-8?Q?a?= <a@b.co>" == some "x=?UTF-8?Q?a?="
@@ -159,7 +168,7 @@ def tests : List (String × Bool) :=
       && written.all readsBack),
     (s!"nameaddr: {strictCases.length} addresses the strict check takes are read as themselves",
       300 ≤ strictCases.length && strictCases.all fun s =>
-        (NameAddr.read? s).map (fun a => (a.name, a.address)) == some ("", s)) ]
+        (NameAddr.read? s).map (fun a => (a.name, a.address?)) == some ("", some s)) ]
 
 /-! ## Time at the bounds -/
 
@@ -228,12 +237,13 @@ def locals : List String :=
     "", "\"q\"", "\"a b\"", "\"a@b\"", "\"\"", "\"a\\\"b\"", "\"é\"", "\"a\tb\"", "a b", "A",
     String.ofList (List.replicate 64 'l'), String.ofList (List.replicate 65 'l'),
     String.ofList (List.replicate 33 'é'), "\"" ++ String.ofList (List.replicate 65 'l') ++ "\"",
-    "a＠b", "\"a＠b\"", "a﹫b", "a\u200db", "a\u202eb", "\"a\u0085\"",
+    "a＠b", "\"a＠b\"", "a﹫b", "a\u200db", "a\u202eb", "\"a\u0085\"", "ad\u200cmin", "a\u00a0",
+    "\"a\u3000b\"", "a。b",
     String.ofList (List.replicate 64 '\u00ad')]
 
 def domains : List String :=
   ["b.co", "mail.example.com", "b", "[1.2.3.4]", "[IPv6:::1]", "-b.co", "b_c.co", "é.example",
-    "例え.jp", "a..co", ".co", "co.", "B.CO", "xn--bcher-kva.example", "!.#", "b＠c.co", "b\u200b.co",
+    "例え.jp", "a..co", ".co", "co.", "B.CO", "xn--bcher-kva.example", "!.#", "b＠c.co", "b\u200b.co", "go\u200cod.co", "c。co", "b.co\u3000",
     String.ofList (List.replicate 250 'd') ++ ".co", String.ofList (List.replicate 251 'd') ++ ".co"]
 
 def addrSpec : Gen String := do
@@ -257,7 +267,7 @@ def mailbox : Gen String := do
   | 12 => return "group: " ++ name ++ " <" ++ addr ++ ">;"
   | _ => return name ++ " <" ++ addr ++ ">"
 
-def alphabet : List Char := "ab.@<>\"() ,;:\\[]é-_+'=?QB\t\r\n\u0085\u200d\u202e＠".toList
+def alphabet : List Char := "ab.@<>\"() ,;:\\[]é-_+'=?QB\t\r\n\u0085\u200d\u202e＠。\u00a0".toList
 
 def text : Gen String := do
   match ← Gen.below 12 with
@@ -366,6 +376,7 @@ def package : Package where
     | some s, none, some go =>
       let spaced := spaceTabs false s.toList
       let cs := spaced.map fun c => if hidden c then 'x' else c
+      let plain := cs.map fun c => if disguise c then 'x' else c
       let out := unquoted cs
       if out.any (fun c => c == '(' || c == ')') then
         some "Go reads comments, and a name from the one after an address; ours refuses them"
@@ -376,8 +387,8 @@ def package : Package where
       else if cs != spaced && (answer ⟨c.op, (String.ofList cs).toUTF8⟩).isSome then
         some "Go reads a control, format or separator character past ASCII (Cc, Cf but U+200C and U+200D, Zl, Zp); ours refuses it"
       else if let some reason := undecoded cs then some reason
-      else if (addresses go).any (·.toList.any wideAt) then
-        some "Go reads U+FE6B or U+FF20 in a local part or a domain; ours refuses it"
+      else if (addresses go).any (·.toList.any disguise) && (answer ⟨c.op, (String.ofList plain).toUTF8⟩).isSome then
+        some "Go reads U+200C, U+200D, a space past ASCII, or what normalization makes `@` or `.` (U+FE6B, U+FF20, U+3002, U+FF0E, U+FF61) in a local part or a domain; ours refuses it"
       else if overBounds cs go then
         some "ours bounds a local part at 64 bytes, a domain at 253 and a mailbox at 1024 characters"
       else if c.op == "list" && emptyEntry cs then
@@ -388,5 +399,14 @@ def package : Package where
         some "ours takes blanks before `@` and `>` (RFC 5322's CFWS); Go refuses them"
       else none
     | _, _, _ => none
+
+def goRead (address : String) : Answer := some (Json.mkObj [("address", address), ("name", "")])
+
+def knownTests : List (String × Bool) :=
+  [ ("nameaddr: a disguise is a known difference only when ours reads the text without it",
+      (package.known (Oracle.text "a＠b@c.co" "parse") (goRead "a＠b@c.co")).isSome
+        && (package.known (Oracle.text "ad\u200dmin@c.co" "parse") (goRead "ad\u200dmin@c.co")).isSome
+        && (package.known (Oracle.text "a＠b@c..co" "parse") (goRead "a＠b@c..co")).isNone
+        && (package.known (Oracle.text "a\u200db@c@d.co" "parse") (goRead "a\u200db@c@d.co")).isNone) ]
 
 end Tests.Oracle.NameAddr

@@ -30,7 +30,7 @@ The operators' requests are `Ops.front`'s. Each core has an equal share of the g
 `maxPending`.
 
 One thread accepts on the one listening socket. Which core a connection goes to, and when it is
-refused, are `Acceptor.decide`'s and `Acceptor.handed`'s: the core that holds the fewest, while
+refused, are `Acceptor.decide`'s and `Acceptor.Handed.kept`'s: the core that holds the fewest, while
 the cores hold fewer than `connections_max` between them. The connection reaches its core as
 its socket's number, through a pipe the core's loop waits for.
 
@@ -130,25 +130,33 @@ structure Store (Q : Type) where
 /-- How each core gets its store: called on the core's thread. -/
 abbrev Backend (Q A : Type) := Seat A → IO (Store Q)
 
+/-- How the acceptor gives one core its connections, and what the two count. -/
+structure Feed where
+  /-- The writing end of the core's pipe. -/
+  pipe : UInt32
+  /-- The connections given to the core, which the acceptor alone writes. -/
+  dealt : IO.Ref Nat
+  /-- The connections the core has closed, which the core alone writes. -/
+  left : IO.Ref Nat
+
+/-- The connections the core holds, as `Acceptor.held` counts them. -/
+def Feed.held (feed : Feed) : BaseIO Nat := do
+  -- Read before `dealt`, so that the core is not counted to have closed more than it was given.
+  let left ← feed.left.get
+  return Acceptor.held (← feed.dealt.get) left
+
 /-- What the cores of one server share. -/
 structure Shared where
   /-- 0 while serving, 1 once the server stops. -/
   phase : IO.Ref Nat
-  /-- The connections given to each core, which the acceptor alone writes. -/
-  dealt : IO.Ref (Array Nat)
-  /-- The connections each core has closed, which the core alone writes. -/
-  left : Array (IO.Ref Nat)
+  feeds : Array Feed
   inflight : Array (IO.Ref Nat)
 
 def Shared.sum (refs : Array (IO.Ref Nat)) : BaseIO Nat :=
   refs.foldlM (fun n r => return n + (← r.get)) 0
 
-/-- The connections each core holds, as `Acceptor.held` counts them. -/
-def Shared.held (shared : Shared) : BaseIO (Array Nat) := do
-  -- Read before `dealt`, so that no core is counted to have closed what it was not yet given.
-  let left ← shared.left.mapM (·.get)
-  let dealt ← shared.dealt.get
-  return (dealt.zip left).map fun (dealt, left) => Acceptor.held dealt left
+def Shared.held (shared : Shared) : BaseIO (Array Nat) :=
+  shared.feeds.mapM (·.held)
 
 /-- A request of a connection: the connection's socket, which use of that socket it is, the
 request's number on it, and what its client accepts. -/
@@ -542,9 +550,8 @@ def count (config : ServerConfig) : BaseIO Nat := do
 /-- A core, made on its thread: its loop, which waits for its feed, and its store. -/
 def start {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
     (config : ServerConfig) (bridge : Bridge (Relay.sig Q A)) (backend : Backend Q A)
-    (shared : Shared) (root : Ops) (feed : UInt32) : IO (Core Q A) := do
+    (shared : Shared) (root : Ops) (feed : UInt32) (left : IO.Ref Nat) : IO (Core Q A) := do
   discard <| Loop.pin index.toUInt32
-  let some left := shared.left[index]? | throw (IO.userError s!"lanes: no core {index}")
   let loop ← Loop.new
   if loop == Loop.failed then throw (IO.userError s!"lanes: core {index} has no loop")
   try
@@ -584,9 +591,9 @@ def start {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
 not. -/
 def thread {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
     (config : ServerConfig) (bridge : Bridge (Relay.sig Q A)) (backend : Backend Q A)
-    (shared : Shared) (root : Ops) (feed : UInt32) (started : IO.Promise (Option IO.Error)) :
-    BaseIO Unit := do
-  match ← (start index cores config bridge backend shared root feed).toBaseIO with
+    (shared : Shared) (root : Ops) (feed : UInt32) (left : IO.Ref Nat)
+    (started : IO.Promise (Option IO.Error)) : BaseIO Unit := do
+  match ← (start index cores config bridge backend shared root feed left).toBaseIO with
   | .ok core =>
     started.resolve none
     core.run
@@ -596,47 +603,53 @@ def thread {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
 
 end Cores
 
-/-- The thread that accepts for every core. -/
-structure Acceptor where
+/-- The thread that accepts for `cores` cores. -/
+structure Acceptor (cores : Nat) where
   loop : UInt32
   listener : UInt32
   connections_max : Nat
   tick_ms : Nat
-  /-- By core, the writing end of its feed. -/
-  pipes : Array UInt32
-  shared : Cores.Shared
+  feeds : Vector Cores.Feed cores
+  phase : IO.Ref Nat
   ops : Ops
 
 namespace Acceptor
 
+def handed : Loop.Give → Handed
+  | .taken => .taken
+  | .full => .full
+  | .broken => .broken
+
 /-- Accept every connection that waits, and give each to the core `decide` names. -/
-def accepted (a : Acceptor) : BaseIO Unit := do
+def accepted {cores : Nat} (a : Acceptor cores) : BaseIO Unit := do
   repeat
     let socket ← Loop.accept a.listener
-    if socket == Loop.noFiles then a.ops.refused
-    if socket == Loop.failed || socket == Loop.noFiles then break
-    match decide a.connections_max (← a.shared.held).toList with
+    if socket == Loop.failed then break
+    let held ← a.feeds.mapM (·.held)
+    match decide a.connections_max held.toList with
     | .refuse =>
       a.ops.refused
       Loop.close socket
     | .hand core =>
-      let took ← Loop.give (a.pipes.getD core Loop.failed) socket
-      let (dealt, refuse) := handed (← a.shared.dealt.get) core (if took then .taken else .full)
-      a.shared.dealt.set dealt
-      if refuse then
+      let feed := a.feeds[(core.cast (by simp) : Fin cores)]
+      -- Counted before the pipe has it, so that its core closes no connection the count lacks.
+      feed.dealt.modify (· + 1)
+      unless (handed (← Loop.give feed.pipe socket)).kept do
+        feed.dealt.modify (· - 1)
         a.ops.refused
         Loop.close socket
 
-/-- Accept until the server stops, seen within `tick_ms`. Then no connection is taken, and each
-core finds the end of its feed behind what it was given. -/
-def run (a : Acceptor) : BaseIO Unit := do
+/-- Accept at each wake, at most `tick_ms` apart, until the server stops: a connection that
+could not be taken is tried again. Then no connection is taken, and each core finds the end of
+its feed behind what it was given. -/
+def run {cores : Nat} (a : Acceptor cores) : BaseIO Unit := do
   let mut events := ByteArray.emptyWithCapacity 2048
   repeat
     events ← Loop.wait a.loop events a.tick_ms.toUInt32
-    if (← a.shared.phase.get) != 0 then break
-    unless events.isEmpty do a.accepted
+    if (← a.phase.get) != 0 then break
+    a.accepted
   Loop.close a.listener
-  for pipe in a.pipes do Loop.close pipe
+  for feed in a.feeds do Loop.close feed.pipe
   Loop.close a.loop
 
 end Acceptor
@@ -651,29 +664,31 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
     | throw (IO.userError s!"lanes: {config.host} is not an IPv4 address")
   Loop.files
   let cores ← Cores.count config
-  let mut feeds := #[]
-  let mut pipes := #[]
-  for _ in [0:cores] do
-    let pipe ← Loop.pipe
-    if pipe == Loop.broken then
-      for end_ in feeds ++ pipes do Loop.close end_
-      throw (IO.userError "lanes: no pipe for a core")
-    feeds := feeds.push pipe.toUInt32
-    pipes := pipes.push (pipe >>> 32).toUInt32
+  let pipes ← (Vector.range cores).mapM fun _ => Loop.pipe
+  if pipes.any (· == Loop.broken) then
+    for pipe in pipes do
+      unless pipe == Loop.broken do
+        Loop.close pipe.toUInt32
+        Loop.close (pipe >>> 32).toUInt32
+    throw (IO.userError "lanes: no pipe for a core")
+  let ends : Vector (Cores.Feed × UInt32) cores ← pipes.mapM fun (pipe : UInt64) =>
+    return ({ pipe := (pipe >>> 32).toUInt32, dealt := ← IO.mkRef 0, left := ← IO.mkRef 0 },
+      pipe.toUInt32)
+  let feeds := ends.map (·.1)
   let shared : Cores.Shared := {
     phase := ← IO.mkRef 0
-    dealt := ← IO.mkRef (Array.replicate cores 0)
-    left := ← (Array.range cores).mapM fun _ => IO.mkRef 0
+    feeds := feeds.toArray
     inflight := ← (Array.range cores).mapM fun _ => IO.mkRef 0 }
   let root ← Ops.new config.ops
   let mut threads := #[]
   let mut failure := none
   let mut starts := #[]
-  for feed in feeds, index in [0:cores] do
+  for (counts, feed) in ends, index in [0:cores] do
     let started ← IO.Promise.new
     starts := starts.push started
     threads := threads.push
-      (← BaseIO.asTask (prio := .dedicated) (Cores.thread index cores config bridge backend shared root feed started))
+      (← BaseIO.asTask (prio := .dedicated)
+        (Cores.thread index cores config bridge backend shared root feed counts.left started))
   for started in starts do
     if let some (some e) ← IO.wait started.result? then failure := failure <|> some e
   let loop ← Loop.new
@@ -683,8 +698,8 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
       failure := some (IO.userError s!"lanes: cannot listen on {config.host}:{config.port}")
     else if loop == Loop.failed || !(← Loop.add loop listener) then
       failure := some (IO.userError "lanes: the acceptor has no loop")
-  let acceptor : Acceptor := {
-    loop, listener, pipes, shared, connections_max := config.connections_max
+  let acceptor : Acceptor cores := {
+    loop, listener, feeds, phase := shared.phase, connections_max := config.connections_max
     tick_ms := config.tick_ms, ops := ← root.part }
   if let some e := failure then
     shared.phase.set 1
