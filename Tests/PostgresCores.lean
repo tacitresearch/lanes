@@ -54,6 +54,39 @@ def adds (port : UInt16) (n : Nat) : IO Nat := do
     if (← get port "add").1 == 200 then committed := committed + 1
   return committed
 
+def clear : Postgres.Client.Config :=
+  { host := "10.0.0.5", sslmode := .disable, conn := { user := "u", database := "d" } }
+
+def why (postgres : Postgres.Client.Config) (config : ServerConfig := {}) (arrives : Bool := false) :
+    Option String :=
+  match Typed.path postgres config arrives with
+  | .ok _ => none
+  | .error why => some why
+
+/-- Which applications loops serve (`Typed.path`), a condition at a time. -/
+def paths : List (String × Bool) :=
+  [ ("path: PostgreSQL in the clear at an IPv4 address, a server that asks nothing more: loops",
+      (Typed.path clear {} false).toOption.map (·.data.toList) == some [10, 0, 0, 5]),
+    ("path: localhost is this machine's address, and an IPv6 address is 16 bytes",
+      (Typed.path { clear with host := "localhost" } {} false).toOption.map (·.data.toList)
+          == some [127, 0, 0, 1]
+        && (Typed.path { clear with host := "::1" } {} false).toOption.map (·.size) == some 16),
+    ("path: a remote PostgreSQL is reached with TLS unless told otherwise, so it is on tasks",
+      why { host := "10.0.0.5", conn := clear.conn } == some "PostgreSQL is reached with TLS"),
+    ("path: a host that is a name is on tasks",
+      why { clear with host := "db.internal" } == some "PostgreSQL's host is a name"),
+    ("path: more hosts are on tasks",
+      why { clear with moreHosts := [{ host := "10.0.0.6", port := 5432, password := none }] }
+        == some "PostgreSQL has more than one host"),
+    ("path: a kind of server asked for is on tasks",
+      why { clear with targetSessionAttrs := .readWrite } == some "a kind of PostgreSQL server is asked for"),
+    ("path: a server with TLS is on tasks",
+      why clear { tls := some { cert := "c", key := "k" } } == some "the server has TLS"),
+    ("path: streams are on tasks",
+      why clear { streams := some fun _ => true } == some "requests may stream"),
+    ("path: arrive is on tasks",
+      why clear {} true == some "requests have work in IO before they enter (arrive)") ]
+
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← Tests.PostgresLive.server
     | return [("postgres on a loop: skipped, LANES_POSTGRES is not set", true)]
@@ -64,9 +97,9 @@ def live : IO (List (String × Bool)) := do
   let store : Typed.Store Ask String :=
     { pool := ← Pool.new cfg { max := 2 }, handler := asked, queries, counts := some counts
       kind := fun q => if q matches .add then "add" else "asked" }
-  let onLoop := (store.loopAddress?.isSome && Typed.onLoops {} false)
   let server ← (Typed.serve asks store { port := 0, cores := 1 }).block
   let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
+  let served := server.served
   let added ← get at_ "add"
   let counted ← get at_ "count"
   let mode ← get at_ "mode"
@@ -85,7 +118,8 @@ def live : IO (List (String × Bool)) := do
   for _ in [0:8] do given := given ++ [(← get at_ "ids").2]
   server.stop.block
   return [
-    ("postgres on a loop: a store in the clear at an address is served on loops", onLoop),
+    ("postgres on a loop: a store in the clear at an address is served on a loop",
+      served == .loops 1),
     ("postgres on a loop: a transaction commits, and a query reads what it wrote",
       added == (200, "1") && counted == (200, "1")),
     ("postgres on a loop: a query's call runs in a read-only transaction, and a transaction's does not",

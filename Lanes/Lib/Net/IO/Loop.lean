@@ -19,6 +19,9 @@ namespace Lanes.Loop
 /-- What a call that gives a socket or a loop answers when it could not. -/
 def failed : UInt32 := 0xFFFFFFFF
 
+/-- What `accept` answers when a connection waits and no file is left for it. -/
+def noFiles : UInt32 := 0xFFFFFFFE
+
 /-- What `write` answers for a broken socket. -/
 def broken : UInt64 := 0xFFFFFFFFFFFFFFFF
 
@@ -57,7 +60,7 @@ opaque port (socket : UInt32) : BaseIO UInt16
 @[extern "lanes_loop_peer"]
 opaque peer (socket : UInt32) : BaseIO ByteArray
 
-/-- The next connection waiting, or `failed` when none is. -/
+/-- The next connection waiting, `failed` when none is, or `noFiles`. -/
 @[extern "lanes_loop_accept"]
 opaque accept (listener : UInt32) : BaseIO UInt32
 
@@ -82,7 +85,8 @@ opaque close (socket : UInt32) : BaseIO Unit
 opaque wait (loop : UInt32) (events : ByteArray) (timeout_ms : UInt32) : BaseIO ByteArray
 
 /-- Event `index` of what `wait` gave: the socket's number shifted left by 8, over 1 if it is
-readable and 2 if it is writable. A socket that failed or hung up is readable. -/
+readable, 2 if it is writable, and 4 if it failed or its peer sends no more. One that hung up
+is readable too: a read finds its end after what is left. -/
 @[extern "lanes_loop_event"]
 opaque event (events : @& ByteArray) (index : USize) : UInt64
 

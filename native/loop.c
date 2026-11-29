@@ -30,6 +30,8 @@ It moves bytes and reports readiness, and decides nothing. Declared in
 #define LOOP_EVENTS 256
 #define LOOP_READABLE 1
 #define LOOP_WRITABLE 2
+#define LOOP_HUNG_UP 4
+#define LOOP_NO_FILES 0xFFFFFFFEu
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
@@ -38,6 +40,7 @@ static int loop_prepare(int fd) {
     int one = 1;
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return -1;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
 #ifdef SO_NOSIGPIPE
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
@@ -147,7 +150,8 @@ LEAN_EXPORT lean_obj_res lanes_loop_peer(uint32_t fd) {
     return out;
 }
 
-/* The next connection waiting on a listening socket, or LOOP_FAILED when none is. */
+/* The next connection waiting on a listening socket, LOOP_FAILED when none is, or LOOP_NO_FILES
+   when one is and the process or the system has no file left for it. */
 LEAN_EXPORT uint32_t lanes_loop_accept(uint32_t listener) {
     for (;;) {
         int fd = accept((int)listener, NULL, NULL);
@@ -157,7 +161,7 @@ LEAN_EXPORT uint32_t lanes_loop_accept(uint32_t listener) {
             continue;
         }
         if (errno == EINTR || errno == ECONNABORTED) continue;
-        return LOOP_FAILED;
+        return errno == EMFILE || errno == ENFILE ? LOOP_NO_FILES : LOOP_FAILED;
     }
 }
 
@@ -218,8 +222,9 @@ LEAN_EXPORT lean_obj_res lanes_loop_close(uint32_t fd) {
 }
 
 /* Waits at most `timeout_ms` and writes what is ready into `events`, which it owns: 8 bytes
-   each, the socket's number shifted left by 8 over LOOP_READABLE and LOOP_WRITABLE. A socket
-   that failed or hung up is reported readable, and reading it tells which. */
+   each, the socket's number shifted left by 8 over LOOP_READABLE, LOOP_WRITABLE and
+   LOOP_HUNG_UP. A socket that failed or whose peer sends no more is reported readable and hung
+   up: its end comes after what is left to read. */
 LEAN_EXPORT lean_obj_res lanes_loop_wait(uint32_t loop, lean_obj_arg events, uint32_t timeout_ms) {
     if (!lean_is_exclusive(events) || lean_sarray_capacity(events) < 8 * LOOP_EVENTS) {
         lean_dec(events);
@@ -233,7 +238,8 @@ LEAN_EXPORT lean_obj_res lanes_loop_wait(uint32_t loop, lean_obj_arg events, uin
     for (int i = 0; i < n; i++) {
         uint32_t got = ready[i].events;
         uint64_t flags = 0;
-        if (got & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)) flags |= LOOP_READABLE;
+        if (got & EPOLLIN) flags |= LOOP_READABLE;
+        if (got & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) flags |= LOOP_READABLE | LOOP_HUNG_UP;
         if (got & EPOLLOUT) flags |= LOOP_WRITABLE;
         out[i] = ready[i].data.u64 << 8 | flags;
     }
@@ -243,7 +249,8 @@ LEAN_EXPORT lean_obj_res lanes_loop_wait(uint32_t loop, lean_obj_arg events, uin
     n = kevent((int)loop, NULL, 0, ready, LOOP_EVENTS, &t);
     for (int i = 0; i < n; i++)
         out[i] = (uint64_t)ready[i].ident << 8
-            | (ready[i].filter == EVFILT_WRITE ? LOOP_WRITABLE : LOOP_READABLE);
+            | (ready[i].filter == EVFILT_WRITE ? LOOP_WRITABLE : LOOP_READABLE)
+            | (ready[i].flags & (EV_EOF | EV_ERROR) ? LOOP_READABLE | LOOP_HUNG_UP : 0);
 #endif
     lean_sarray_set_size(events, n > 0 ? 8 * (size_t)n : 0);
     return events;

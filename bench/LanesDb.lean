@@ -109,8 +109,9 @@ def main (args : List String) : IO UInt32 := do
     { max := (option args "pool").getD 64, waiting_max := (option args "waiting").getD 100 }
   let store : Postgres.Typed.Store Request (Option Int64) := { pool, handler }
   let server ← (if args.contains "path=runtime" then
-      Http.Running.ofServer <$> Http.serveStore (Relay.system Request (Option Int64)) bridge
-        (Relay.port Request (Option Int64)) store.call config runtimeConfig
+      (Http.Running.ofServer · "path=runtime") <$> Http.serveStore
+        (Relay.system Request (Option Int64)) bridge (Relay.port Request (Option Int64)) store.call
+        config runtimeConfig
     else Postgres.Typed.serve bridge store config).block
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush

@@ -42,10 +42,17 @@ namespace Lanes.Http
 
 open Lanes.Db
 
+/-- How a server is served: on loops, a core each, or on tasks, with why. -/
+inductive Served where
+  | loops (cores : Nat)
+  | tasks (why : String)
+  deriving DecidableEq, Repr
+
 /-- A server that is running, on loops or on tasks. -/
 structure Running where
   private mk ::
   private listening : UInt16
+  served : Served
   /-- Readiness answers `503` from now on, while the server goes on serving. -/
   drain : BaseIO Unit
   /-- The requests taken and not yet answered. -/
@@ -68,10 +75,11 @@ def stopOnSignal (r : Running) (drain_ms : Nat) (listening : IO Unit := pure ())
     Std.Async.Async Unit :=
   r.awaitStop drain_ms listening
 
-/-- A server on tasks, as running. -/
-def ofServer {τ : Signature} {system : System τ} [Hashable τ.Id] (server : Server system) :
-    Running where
+/-- A server on tasks, as running, with why it is on tasks. -/
+def ofServer {τ : Signature} {system : System τ} [Hashable τ.Id] (server : Server system)
+    (why : String) : Running where
   listening := server.port.getD 0
+  served := .tasks why
   drain := server.drain
   inFlight := server.inFlight
   stop := server.stop
@@ -142,7 +150,9 @@ structure Line where
   waiting_ms : Nat := 0
   /-- The socket may have bytes: no read has yet found it empty. -/
   readable : Bool := true
-  /-- The peer sends no more. -/
+  /-- The loop said the peer sends no more: the socket is read until a read finds the end. -/
+  hungUp : Bool := false
+  /-- A read found the end. -/
   ended : Bool := false
   /-- The connection is over: it closes once what it wrote is sent. -/
   closing : Bool := false
@@ -234,14 +244,14 @@ def todo (core : Core Q A) (work : Work A) : BaseIO Unit :=
 /-! ## A connection of a client -/
 
 def broke (core : Core Q A) (line : Line) : BaseIO Line := do
-  let ⟨conn, use, front, _, _, _, _, ended, _, _⟩ := line
+  let ⟨conn, use, front, _, _, _, _, hungUp, ended, _, _⟩ := line
   let (conn, _) := Conn.step core.conn (← core.now_ms.get) conn .broken
-  return { conn, use, front, readable := false, ended, closing := true }
+  return { conn, use, front, readable := hungUp && !ended, hungUp, ended, closing := true }
 
 /-- Tell the connection `event` and do what it answers: its requests go to its front, and its
 bytes are written. -/
 def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
-  let ⟨conn, use, front, out, sent, waiting_ms, readable, ended, closing, lingerUntil_ms⟩ := line
+  let ⟨conn, use, front, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms⟩ := line
   let (_, date) ← core.date.get
   let before := conn.refused
   let now ← core.now_ms.get
@@ -259,12 +269,12 @@ def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event)
     | .interim _ b | .write _ b | .part _ b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close | .begin .. | .piece .. | .pull .. | .switch .. => closing := true
   if bytes.isEmpty then
-    return { conn, use, front, out, sent, waiting_ms, readable, ended, closing, lingerUntil_ms }
+    return { conn, use, front, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms }
   match ← push socket out sent bytes with
   | some (out, sent) =>
     let waiting_ms := if out.size ≤ sent then 0 else if waiting_ms == 0 then now else waiting_ms
-    return { conn, use, front, out, sent, waiting_ms, readable, ended, closing, lingerUntil_ms }
-  | none => core.broke { conn, use, front, ended }
+    return { conn, use, front, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms }
+  | none => core.broke { conn, use, front, hungUp, ended }
 
 /-- Read while the connection wants bytes, the socket has some and takes what is written. A
 connection that lingers reads and drops. -/
@@ -280,7 +290,7 @@ def pump (core : Core Q A) (socket : UInt32) (line : Line) : BaseIO Line := do
     let want := if line.lingerUntil_ms.isSome then 65536 else min (line.conn.room core.conn) 65536
     match ← Loop.read socket want.toUSize with
     | .bytes b =>
-      if b.size < want then line := { line with readable := false }
+      if b.size < want && !line.hungUp then line := { line with readable := false }
       unless line.lingerUntil_ms.isSome do line ← core.react socket line (.received b)
     | .again => line := { line with readable := false }
     | .ended =>
@@ -316,6 +326,7 @@ def httpReady (core : Core Q A) (socket : UInt32) (line : Line) (flags : UInt64)
       line := { line with out, sent, waiting_ms := if out.size ≤ sent then 0 else line.waiting_ms }
     | none => line ← core.broke line
   if flags &&& 1 != 0 then line := { line with readable := true }
+  if flags &&& 4 != 0 then line := { line with hungUp := true }
   core.settle socket (← core.pump socket line)
 
 def answer (core : Core Q A) (who : Who) (response : Response) : BaseIO Unit := do
@@ -340,7 +351,8 @@ def accepted (core : Core Q A) : BaseIO Unit := do
     fun request answer => core.todo (.arrive request answer)
   repeat
     let socket ← Loop.accept core.listener
-    if socket == Loop.failed then break
+    if socket == Loop.noFiles then core.ops.refused
+    if socket == Loop.failed || socket == Loop.noFiles then break
     let admitted ← core.count.modifyGet (·.admit core.connections_max)
     if !admitted then
       core.ops.refused
@@ -466,7 +478,7 @@ def tick (core : Core Q A) : BaseIO Unit := do
   let due := (← core.deadlines.get).fold (init := [])
     fun due id at_ms => if at_ms ≤ now then id :: due else due
   for id in due do core.expire id
-  core.store.tick
+  unless ← core.stopped.get do core.store.tick
   if h : core.index < core.shared.connections.size then
     core.shared.connections[core.index].set (← core.count.get).count
 
@@ -494,7 +506,7 @@ def run (core : Core Q A) : BaseIO Unit := do
       core.drain
     for i in [0:events.size / 8] do
       let event := Loop.event events i.toUSize
-      core.ready (event >>> 8).toUInt32 (event &&& 3)
+      core.ready (event >>> 8).toUInt32 (event &&& 7)
       core.drain
     let now ← core.now_ms.get
     if tickAt ≤ now || (← core.store.wakeAt).any (· ≤ now) then
@@ -505,8 +517,16 @@ def run (core : Core Q A) : BaseIO Unit := do
 
 end Core
 
-/-- One core's whole life: its loop, its store and its connections. -/
-def thread {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
+/-- The cores of a server on loops: `ServerConfig.cores`, or when that is `0` as many as the
+process has CPUs where the kernel spreads connections over the listening sockets of a port, as
+Linux does, and one elsewhere, where every connection would come to one core. -/
+def count (config : ServerConfig) : BaseIO Nat := do
+  if config.cores != 0 then return config.cores
+  if (System.Platform.target.splitOn "linux").length > 1 then return (← Loop.cpus).toNat
+  return 1
+
+/-- One core's life, from its start. -/
+def serveOn {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
     (config : ServerConfig) (bridge : Bridge (Relay.sig Q A)) (backend : Backend Q A)
     (shared : Shared) (root : Ops) (listener : UInt32) : IO Unit := do
   discard <| Loop.pin index.toUInt32
@@ -542,6 +562,18 @@ def thread {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
   core.run
   Loop.close loop
 
+/-- One core's whole life: its loop, its store and its connections. A core that cannot start
+closes its listening socket, so that no connection waits where nobody accepts, and stops the
+server. -/
+def thread {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
+    (config : ServerConfig) (bridge : Bridge (Relay.sig Q A)) (backend : Backend Q A)
+    (shared : Shared) (root : Ops) (listener : UInt32) : IO Unit := do
+  try serveOn index cores config bridge backend shared root listener
+  catch e =>
+    shared.phase.set 1
+    Loop.close listener
+    throw e
+
 end Cores
 
 /-- Serve an application whose logic is a handler on loops, a core each: `bridge` reads and
@@ -552,8 +584,7 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
   let some (.v4 address) := Ip.parse config.host
     | throw (IO.userError s!"lanes: {config.host} is not an IPv4 address")
   Loop.files
-  let cpus ← Loop.cpus
-  let cores := if config.cores == 0 then cpus.toNat else config.cores
+  let cores ← Cores.count config
   let first ← Loop.listen address.val.toUInt32 config.port 1024
   if first == Loop.failed then
     throw (IO.userError s!"lanes: cannot listen on {config.host}:{config.port}")
@@ -579,7 +610,7 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
     wait
   let inFlight := Cores.Shared.sum shared.inflight
   return {
-    listening := port, drain := root.drain, inFlight, stop, wait
+    listening := port, served := .loops cores, drain := root.drain, inFlight, stop, wait
     awaitStop := fun drain_ms listening => do
       if (← awaitStopSignal wait listening).isSome then return
       let mut phase := Shutdown.Phase.serving

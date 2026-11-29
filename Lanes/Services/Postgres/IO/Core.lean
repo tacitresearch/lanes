@@ -280,7 +280,7 @@ def ready (core : Core Q A) (socket : UInt32) (flags : UInt64) : BaseIO Unit := 
       | .bytes b =>
         let short := b.size < want
         line ← core.tell id line (.received b)
-        if short then break
+        if short && flags &&& 4 == 0 then break
       | .again => break
       | .ended => line ← core.tell id line .ended
       | .broken => line ← core.tell id line .broken
@@ -402,6 +402,10 @@ def tick (core : Core Q A) : BaseIO Unit := do
 def stop (core : Core Q A) : BaseIO Unit := do
   for id in (← core.lines.get).fold (init := []) fun ids id _ => id :: ids do core.drop id
   core.todo.set #[]
+  core.retries.set #[]
+  core.clients.set {}
+  core.opening.set []
+  core.pool.set {}
 
 end Core
 
