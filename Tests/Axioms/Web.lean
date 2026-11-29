@@ -359,6 +359,18 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.expire_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.expire_refused
 
+/-- info: 'Lanes.Http.Conn.look_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.look_more
+
+/-- info: 'Lanes.Http.Conn.look_rest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.look_rest
+
+/-- info: 'Lanes.Http.Conn.step_remembers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.step_remembers
+
+/-- info: 'Lanes.Http.Conn.run_remembers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.run_remembers
+
 /-- info: 'Lanes.Http.Conn.Count.admit_le' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.Count.admit_le
 
@@ -534,6 +546,18 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Request.read_append' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Request.read_append
+
+/-- info: 'Lanes.Http.Request.scanHead_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Request.scanHead_more
+
+/-- info: 'Lanes.Http.Request.scanHead_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Request.scanHead_holds
+
+/-- info: 'Lanes.Http.Request.Chunked.Holds.more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Request.Chunked.Holds.more
+
+/-- info: 'Lanes.Http.Request.Chunked.Holds.next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Request.Chunked.Holds.next
 
 /-- info: 'Lanes.Http.Request.read_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Request.read_more

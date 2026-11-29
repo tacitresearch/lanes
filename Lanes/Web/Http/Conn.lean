@@ -16,6 +16,12 @@ read the socket (`Conn.wantsInput`), how many bytes (`Conn.room`) and until when
 (by `Request.read`), the order responses go out in, when to answer `100 Continue`, when a head
 or a body has taken too long, when to stop reading and when to close.
 
+A request comes in pieces of the client's choosing. While it is not whole the connection
+remembers how far it looked for the end of its head and where reading its chunked body stopped
+(`Conn.seen`), looks on from there at the bytes that have come (`Conn.look`), and asks
+`Request.read`, which reads the request from its start, only once an answer may be due. So a
+request costs time linear in its bytes however it is cut.
+
 A request that streams (`Config.streams`) is handed on by its head; its body follows in pieces,
 one with the system at a time, and the system's answer may open a response whose parts the
 connection asks for one at a time, once what it wrote before has been sent (`Lanes.Web.Http.Stream`).
@@ -151,6 +157,14 @@ structure Inflow where
   continued : Bool := true
   deriving DecidableEq, Repr, Hashable
 
+/-- What is remembered of the request at `pos` from one step to the next, so that the bytes that
+have come are looked at once: how far the end of its head has been looked for, or where reading
+its chunked body has got to and whether its head asks for `100 Continue`. -/
+inductive Seen where
+  | head (scan : Request.Scan)
+  | chunks (expects : Bool) (reached : Request.Chunked)
+  deriving DecidableEq, Repr, Hashable
+
 inductive Event where
   | received (bytes : ByteArray)
   /-- The peer sends no more. -/
@@ -199,6 +213,7 @@ structure Conn where
   pos : Nat := 0
   /-- Bytes from `pos` that must be there before reading again can give anything but more. -/
   need : Nat := 0
+  seen : Conn.Seen := .head {}
   /-- Requests read whose responses are not written, oldest first, numbered from `written`. -/
   slots : List Conn.Slot := []
   written : Nat := 0
@@ -318,19 +333,47 @@ def deadline (c : Conn) : Option Nat :=
 def settle (now_ms : Nat) (c : Conn) (stage : Stage) : Conn :=
   if c.stage = stage then c else { c with stage, since_ms := now_ms }
 
-/-- What to do while the request at `pos` is not whole: wait for its head or its body, and
-answer `100 Continue` to a head that asks for it once every earlier response is written. -/
+def waitHead (now_ms : Nat) (c : Conn) : Conn × List Action :=
+  (settle now_ms c (if c.buffer.size ≤ c.pos then .idle else .head), [])
+
+/-- Wait for the body of the request at `pos`, and answer `100 Continue` to a head that asks for
+it once every earlier response is written. -/
+def waitBody (now_ms : Nat) (c : Conn) (expects : Bool) (need : Nat) : Conn × List Action :=
+  let c := { settle now_ms c .body with need }
+  if !c.continued && c.slots.isEmpty && expects then
+    ({ c with continued := true }, [.interim (next c) continueWire])
+  else (c, [])
+
+/-- What to do while the request at `pos` is not whole: wait for its head or its body. A chunked
+body is read on from its first chunk. -/
 def waitMore (now_ms : Nat) (c : Conn) : Conn × List Action :=
   match Request.readHead cfg.limits c.buffer c.pos with
   | .done head start =>
-    let need := match head.framing with
-      | .length n => start + n - c.pos
-      | .chunked => 0
-    let c := { settle now_ms c .body with need }
-    if !c.continued && c.slots.isEmpty && head.version == .http11 && head.expectsContinue then
-      ({ c with continued := true }, [.interim (next c) continueWire])
-    else (c, [])
-  | _ => (settle now_ms c (if c.buffer.size ≤ c.pos then .idle else .head), [])
+    let expects := head.version == .http11 && head.expectsContinue
+    match head.framing with
+    | .length n => waitBody now_ms c expects (start + n - c.pos)
+    | .chunked =>
+      let reached := ⟨cfg.limits.chunks_max + 1, start, 0⟩
+      waitBody now_ms { c with seen := .chunks expects reached } expects 0
+  | _ => waitHead now_ms c
+
+/-- Look at the bytes that have come since the request at `pos` was last looked at: whether the
+reader still needs more of it, and what is remembered now. -/
+def look (c : Conn) : Conn × Bool :=
+  match c.seen with
+  | .head scan =>
+    let (more, scan) := Request.scanHead cfg.limits c.buffer c.pos scan
+    ({ c with seen := .head scan }, more)
+  | .chunks expects reached =>
+    match Request.chunksMore cfg.limits c.buffer reached.left reached.pos reached.size with
+    | some reached => ({ c with seen := .chunks expects reached }, true)
+    | none => (c, false)
+
+/-- What to do while the reader needs more of the request at `pos`, as `waitMore` does it. -/
+def rest (now_ms : Nat) (c : Conn) : Conn × List Action :=
+  match c.seen with
+  | .head _ => waitHead now_ms c
+  | .chunks expects _ => waitBody now_ms c expects 0
 
 /-- The head at `pos`, whole, of a request that streams, and where its body starts. Its body may
 be as long as `streamBody_max`. -/
@@ -367,7 +410,7 @@ def Inflow.start (seq : Nat) (head : Request.Head) : Inflow where
 one, is to follow in pieces. -/
 def begin (now_ms : Nat) (c : Conn) (head : Request.Head) (start : Nat) : Conn :=
   let body := head.framing != .length 0
-  { c with pos := start, need := 0
+  { c with pos := start, need := 0, seen := .head {}
            slots := c.slots ++ [.opened (head.incoming .empty).request head.headOnly head.close]
            reading := body || !head.close, continued := false
            stage := if body then .body else .idle, since_ms := now_ms
@@ -376,10 +419,12 @@ def begin (now_ms : Nat) (c : Conn) (head : Request.Head) (start : Nat) : Conn :
 /-- The request that may switch protocols whose head ends at `start` is handed on, and nothing
 more is read. -/
 def beginUpgrade (now_ms : Nat) (c : Conn) (head : Request.Head) (start : Nat) : Conn :=
-  { c with pos := start, need := 0, slots := c.slots ++ [.upgrading (head.incoming .empty).request]
+  { c with pos := start, need := 0, seen := .head {}
+           slots := c.slots ++ [.upgrading (head.incoming .empty).request]
            reading := false, continued := false, stage := .idle, since_ms := now_ms }
 
-/-- Read the requests that are whole, while there is room for them in flight. -/
+/-- Read the requests that are whole, while there is room for them in flight. The reader is asked
+only once what is remembered of the request does not say that it needs more. -/
 def take (now_ms : Nat) : Nat → Conn → Conn × List Action
   | 0, c => (c, [])
   | fuel + 1, c =>
@@ -387,6 +432,9 @@ def take (now_ms : Nat) : Nat → Conn → Conn × List Action
     else if cfg.inflight_max ≤ c.slots.length then (settle now_ms c .full, [])
     else if c.buffer.size - c.pos < c.need then (c, [])
     else
+      let (c, more) := look cfg c
+      if more then rest now_ms c
+      else
       match upgradeHead? cfg c with
       | some (head, start) => (beginUpgrade now_ms c head start, [.begin (next c) (head.incoming .empty).request])
       | none =>
@@ -402,7 +450,8 @@ def take (now_ms : Nat) : Nat → Conn → Conn × List Action
                   refused := some why.status }, [])
       | .done incoming stop =>
         let (c', actions) := take now_ms fuel
-          { c with pos := stop, need := 0, slots := c.slots ++ [.asked incoming.headOnly incoming.close]
+          { c with pos := stop, need := 0, seen := .head {}
+                   slots := c.slots ++ [.asked incoming.headOnly incoming.close]
                    reading := !incoming.close, continued := false, stage := .idle, since_ms := now_ms }
         (c', .submit (next c) incoming.request :: actions)
 
@@ -686,10 +735,11 @@ def answer (seq : Nat) (r : Response) (c : Conn) : Conn :=
     | _ => c
   else c
 
-/-- Consumed bytes are dropped here, when more arrive, so that each byte is copied once. -/
+/-- Consumed bytes are dropped here, when more arrive, so that each byte is copied once. What is
+remembered of the request at `pos` is of positions in the buffer, so it is forgotten with them. -/
 def receive (bytes : ByteArray) (c : Conn) : Conn :=
   { c with buffer := (if c.pos = 0 then c.buffer else c.buffer.extract c.pos c.buffer.size) ++ bytes
-           pos := 0 }
+           pos := 0, seen := if c.pos = 0 then c.seen else .head {} }
 
 def expire (now_ms : Nat) (c : Conn) : Conn :=
   match deadline cfg c with
