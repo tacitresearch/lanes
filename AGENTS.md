@@ -79,15 +79,21 @@ build output, by hard links from `.lake/build`.
 
 Lint reads only text.
 
-- `no-sorry`: no `sorry` or `admit`.
-- `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `implemented_by`, `extern` and C
-  appear only in files `TRUSTED.md` names.
+- `no-sorry`: no `sorry`, `admit` or `sorryAx`.
+- `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`, `implemented_by`,
+  `extern`, `native_decide`, `bv_decide`, `+native`, `ofReduceBool` and C appear only in files
+  `TRUSTED.md` lists with a line count.
 - `trusted-size`: each trusted file has the line count `TRUSTED.md` gives.
 - `layering`: rule 1.6.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
   `README.md` and the comments of every Lean file.
 - `claims`: every name `docs/CLAIMS.md` gives after `proved:` is, in full, a name of an axiom gate
-  (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`).
+  (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`). A gate is a `#guard_msgs in #print
+  axioms` before any `#exit`. It expects only the three standard axioms. Its file is a root or
+  under a glob of its lakefile.
+- `seams`: rule 5.12. A seam is a file in a directory `IO`, or one `LanesCli/Seams.lean` names.
+  It has no `| _ =>` and no `catch _ =>` beyond the number `Seams.baseline` gives its file
+  (issue #468). Add a file that classes another component's outcome to `Seams.files`.
 - `oracles`: `oracles/README.md` names an oracle, or why there is none, for every protocol
   module and model, and every path it names exists.
 

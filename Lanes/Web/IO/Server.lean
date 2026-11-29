@@ -126,9 +126,8 @@ structure ServerConfig where
   serve 21–30% more requests a second than `0` for a quarter less CPU (`bench/README.md`). -/
   ioThreads : Nat := 4
   /-- For a server on loops (`Lanes/Web/IO/Cores.lean`): its threads, each on a CPU of its own
-  with the connections it accepted. `0`: as many as the CPUs the process may use on Linux, and
-  one elsewhere (`Cores.count`). Each core has
-  an equal share of `connections_max` and of the gate's `maxPending`, at least one of each. -/
+  with the connections the acceptor gave it. `0`: as many as the CPUs the process may use
+  (`Cores.count`). Each core has an equal share of the gate's `maxPending`, at least one. -/
   cores : Nat := 0
   /-- The gate's bounds. -/
   gate : GateConfig := {}

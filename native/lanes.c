@@ -6,8 +6,7 @@ What Lean cannot express or check, bound from C: OpenSSL's libcrypto for cryptog
 must not depend on secrets and for random bytes, the file calls Lean's `IO.FS` lacks (fsync, a
 write at an offset or at the end of a file that is there, a truncation), and a timed wait for a
 thread. Each function is declared in `Lanes/Lib/Crypto/Native.lean`,
-`Lanes/Lib/Crypto/Hkdf.lean`, `Lanes/Outside/IO/FileSystem.lean` or
-`Lanes/Runtime/IO/Park.lean`; arguments are borrowed.
+`Lanes/Outside/IO/FileSystem.lean` or `Lanes/Runtime/IO/Park.lean`; arguments are borrowed.
 
 The OpenSSL is the one Lean's toolchain ships, as for `native/tls.c`: the functions below are
 declared as OpenSSL 3 and 4 declare them (`scripts/tls-declarations.py` checks it). Argon2id
@@ -41,8 +40,6 @@ void OSSL_PARAM_BLD_free(OSSL_PARAM_BLD *bld);
 int OSSL_PARAM_BLD_push_uint32(OSSL_PARAM_BLD *bld, const char *key, uint32_t val);
 int OSSL_PARAM_BLD_push_octet_string(OSSL_PARAM_BLD *bld, const char *key, const void *buf,
                                      size_t bsize);
-int OSSL_PARAM_BLD_push_utf8_string(OSSL_PARAM_BLD *bld, const char *key, const char *buf,
-                                    size_t bsize);
 OSSL_PARAM *OSSL_PARAM_BLD_to_param(OSSL_PARAM_BLD *bld);
 void OSSL_PARAM_clear_free(OSSL_PARAM *params);
 EVP_KDF *EVP_KDF_fetch(OSSL_LIB_CTX *libctx, const char *algorithm, const char *properties);
@@ -118,28 +115,6 @@ LEAN_EXPORT lean_obj_res lanes_argon2id(b_lean_obj_arg password, b_lean_obj_arg 
     EVP_KDF_CTX_free(ctx);
     OSSL_PARAM_clear_free(params);
     if (!ok) lean_internal_panic("lanes: Argon2id cannot run");
-    return out;
-}
-
-/* HKDF-Expand of RFC 5869 with SHA-256: `size` bytes, at most 255 hashes' worth, which Lean
-   checks. */
-LEAN_EXPORT lean_obj_res lanes_hkdf_expand(b_lean_obj_arg prk, b_lean_obj_arg info, size_t size) {
-    lean_object *out = lanes_bytes(size);
-    OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
-    OSSL_PARAM *params = NULL;
-    if (bld && OSSL_PARAM_BLD_push_utf8_string(bld, "mode", "EXPAND_ONLY", 0)
-        && OSSL_PARAM_BLD_push_utf8_string(bld, "digest", "SHA256", 0)
-        && lanes_push(bld, "key", prk) && lanes_push(bld, "info", info))
-        params = OSSL_PARAM_BLD_to_param(bld);
-    OSSL_PARAM_BLD_free(bld);
-    EVP_KDF *kdf = EVP_KDF_fetch(NULL, "HKDF", NULL);
-    EVP_KDF_CTX *ctx = kdf ? EVP_KDF_CTX_new(kdf) : NULL;
-    EVP_KDF_free(kdf);
-    int ok = params && ctx
-             && (size == 0 || EVP_KDF_derive(ctx, lean_sarray_cptr(out), size, params) == 1);
-    EVP_KDF_CTX_free(ctx);
-    OSSL_PARAM_clear_free(params);
-    if (!ok) lean_internal_panic("lanes: HKDF cannot run");
     return out;
 }
 

@@ -27,6 +27,7 @@ int EVP_CipherUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
                      const unsigned char *in, int inl);
 int EVP_CipherFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *outm, int *outl);
 int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr);
+void OPENSSL_cleanse(void *ptr, size_t len);
 void ERR_clear_error(void);
 
 #define LANES_TAG 16
@@ -83,6 +84,7 @@ static lean_obj_res lanes_open(const EVP_CIPHER *cipher, b_lean_obj_arg key, b_l
     EVP_CIPHER_CTX_free(ctx);
     ERR_clear_error();
     if (!ok) {
+        OPENSSL_cleanse(lean_sarray_cptr(out), size);
         lean_dec(out);
         return lean_box(0);
     }

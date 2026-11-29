@@ -16,6 +16,8 @@ the version pinned below:
   properties its categories and RFC 5892's contextual rules test; the wide and narrow
   decomposition mappings (`UnicodeData.txt`, field 5); and the lowercase mappings (field 13, and
   `SpecialCasing.txt`'s unconditional ones).
+- `oracles/unicode/SHA256SUMS`: the SHA-256 of each file above, which `lake test` checks
+  (`Tests/Oracle/Normalize.lean`), so that an edit of one by hand fails without the network.
 
     python3 scripts/unicode-tables.py                # fetch the pinned files and write
     python3 scripts/unicode-tables.py --check        # fail if a written file differs
@@ -324,7 +326,7 @@ def main():
     data = unicode_data(fetch("UnicodeData.txt"))
     derived = fetch("DerivedNormalizationProps.txt")
     check = "--check" in sys.argv[1:]
-    for path, (text, summary) in [
+    files = [
         ("Lanes/Lib/Unicode/GeneralCategoryRuns.lean", general_category(data)),
         ("Lanes/Lib/Unicode/NormalizationData.lean", normalization(data, derived)),
         ("Lanes/Lib/Unicode/BidiClassRuns.lean", bidi_class(data)),
@@ -333,16 +335,20 @@ def main():
                    fetch("HangulSyllableType.txt"), fetch("extracted/DerivedJoiningType.txt"),
                    fetch("Scripts.txt"), fetch("SpecialCasing.txt"))),
         ("oracles/unicode/NormalizationTest.txt", normalization_test(fetch("NormalizationTest.txt"))),
-    ]:
+    ]
+    sums = "".join(f"{hashlib.sha256(text.encode('utf-8')).hexdigest()}  {path}\n"
+                   for path, (text, _) in files)
+    files.append(("oracles/unicode/SHA256SUMS", (sums, f"{len(files)} digests")))
+    for path, (text, summary) in files:
         if check:
             try:
-                current = open(path, encoding="utf-8").read()
+                current = open(path, encoding="utf-8", newline="").read()
             except FileNotFoundError:
                 current = None
             if current != text:
                 sys.exit(f"{path} is not what Unicode {VERSION} gives")
         else:
-            with open(path, "w", encoding="utf-8") as f:
+            with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
         print(f"{summary} of Unicode {VERSION}" + ("" if check else f": {path}"))
 

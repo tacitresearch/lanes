@@ -96,6 +96,14 @@ def tests : List (String × Bool) :=
     ("normalize: text below U+00C0 is unchanged",
       let s := String.ofList ((List.range Normalization.firstDecomposition).map Char.ofNat)
       nfc s == s && nfd s == s),
+    ("normalize: U+00BF is the last character returned as it came, and U+00C0 decomposes",
+      belowDecompositions "a\u00BF" && !belowDecompositions "a\u00C0" && belowDecompositions ""
+        && nfd "a\u00BF" == "a\u00BF" && nfd "a\u00C0" == "aA\u0300"
+        && nfc "aA\u0300" == "a\u00C0"),
+    ("normalize: a text of the most bytes allowed is normalized, and one of a byte more refused",
+      nfcWithin 3 "e\u0301" == some "\u00E9" && nfcWithin 2 "e\u0301" == none
+        && nfdWithin 3 "\u00E9" == some "e\u0301" && nfdWithin 2 "e\u0301a" == none
+        && nfcWithin 0 "" == some "" && nfdWithin 0 "a" == none),
     ("normalize: a hundred thousand marks in falling order of class",
       let marks := String.ofList ((List.replicate 50000 ['\u0301', '\u0323']).flatten)
       nfc ("a" ++ marks) == String.ofList
@@ -114,6 +122,51 @@ def conforms (columns : List String) : Bool :=
       && [c1, c2, c3].all (nfd · == c3) && [c4, c5].all (nfd · == c5)
   | _ => false
 
+/-- Each line of `oracles/unicode/SHA256SUMS`: whether the file it names has its digest. -/
+def digestTests : IO (List (String × Bool)) := do
+  let sums ← IO.FS.readFile "oracles/unicode/SHA256SUMS"
+  let lines := (sums.splitOn "\n").filter (· != "")
+  let checked ← lines.mapM fun line => do
+    match line.splitOn "  " with
+    | [digest, path] =>
+      let found := Bytes.hex (Sha256.hash (← IO.FS.readBinFile path))
+      return (s!"normalize: {path} is the file scripts/unicode-tables.py wrote", found == digest)
+    | _ => return (s!"normalize: a line of SHA256SUMS is a digest and a path: {line}", false)
+  return ("normalize: SHA256SUMS names the five files", lines.length == 5) :: checked
+
+def megabyte : Nat := 1 <<< 20
+
+/-- A megabyte of text below U+00C0, the fastest of three readings, and a megabyte that composes
+at every third byte. The size is read from a reference so that the texts are normalized here and
+not when the program starts. -/
+def timingTests : IO (List (String × Bool)) := do
+  let size ← (← IO.mkRef megabyte).get
+  let plain := "".pushn 'a' size
+  let accented := String.join (List.replicate (size / 3) "e\u0301") ++ "a"
+  let mut plain_ns := 0
+  let mut plainDone := true
+  for i in [0:3] do
+    let t0 ← IO.monoNanosNow
+    plainDone := plainDone && nfcWithin (size + i) plain == some plain
+    let t1 ← IO.monoNanosNow
+    plain_ns := if i = 0 then t1 - t0 else min plain_ns (t1 - t0)
+  let t1 ← IO.monoNanosNow
+  let composed := (nfcWithin size accented).map (·.length)
+  let t2 ← IO.monoNanosNow
+  let decomposed := (nfdWithin size accented).map (·.length)
+  let t3 ← IO.monoNanosNow
+  IO.eprintln s!"normalize: a megabyte below U+00C0 in {plain_ns / 1000} µs, a megabyte of \
+    marks composed in {(t2 - t1) / 1000000} ms and decomposed in {(t3 - t2) / 1000000} ms"
+  return [
+    ("normalize: a megabyte below U+00C0 takes under a quarter of the time of one that composes",
+      plainDone && plain_ns * 4 ≤ t2 - t1),
+    ("normalize: a megabyte of marks is composed and decomposed, each within five seconds",
+      plain.utf8ByteSize == megabyte && accented.utf8ByteSize == megabyte
+        && composed == some (megabyte / 3 + 1) && decomposed == some (megabyte / 3 * 2 + 1)
+        && t2 - t1 ≤ 5000000000 && t3 - t2 ≤ 5000000000),
+    ("normalize: a megabyte and a byte is refused",
+      nfcWithin size (accented ++ "a") == none && nfdWithin size (plain ++ "a") == none) ]
+
 def fileTests : IO (List (String × Bool)) := do
   let text ← IO.FS.readFile "oracles/unicode/NormalizationTest.txt"
   let lines := (text.splitOn "\n").filter (· != "")
@@ -129,7 +182,7 @@ def fileTests : IO (List (String × Bool)) := do
   let changed := others.filter fun code =>
     let s := String.singleton (Char.ofNat code)
     nfc s != s || nfd s != s
-  return [
+  return (← digestTests) ++ (← timingTests) ++ [
     (s!"normalize: the {rows.length} lines of NormalizationTest.txt {normalizationVersion}",
       failed.isEmpty && rows.length > 19000 && parts.length == 4),
     (s!"normalize: the {others.length} characters outside its part 1 are their own normal forms",
