@@ -18,7 +18,7 @@ where, and how the actors' states read as the service's value. `Account.Sim` is 
 relation every such proof uses: the spec's value is one the account allows, and the spec still
 has pending at least the inputs the system holds and owes at least the outputs it has waiting
 or holds. Bounds, not equalities, so a message lost leaves its input pending in the spec for
-ever, which the spec allows (D34).
+ever, which the spec allows.
 
 What is left to an application is, for each message an actor handles, `Account.Moves`: which
 inputs take effect, and that what the state after holds and owes is no more than what the state

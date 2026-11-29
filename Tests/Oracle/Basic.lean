@@ -5,8 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 
 /-!
-Pure-function oracles (`docs/decisions/D50-differential-tests-against-go.md`,
-`oracles/README.md`). A package generates cases, a reference implementation's program under
+Pure-function oracles (`oracles/README.md`).
+A package generates cases, a reference implementation's program under
 `oracles/` answers them, and ours must give the same answer or one its `known` predicate names a
 reason for. `lake test` replays the answers recorded in `oracles/<reference>/answers.jsonl`;
 `lake exe lanesOracle` asks the reference itself.

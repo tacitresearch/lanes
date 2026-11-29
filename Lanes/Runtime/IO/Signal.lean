@@ -11,7 +11,7 @@ SIGTERM and SIGINT, through `Std.Async`'s signal waiters: what a supervisor (sys
 Kubernetes, a shell's Ctrl-C) sends a process it wants to stop. Caught, they start a stop that
 loses nothing taken; once the first has come, the waiters are let go, so a second ends the
 process at once, as the first would have without them. SIGKILL and a loss of power cannot be
-caught: they are the semantics' restart (D110), which every proof under `EnvModel.mayRestart`
+caught: they are the semantics' restart, which every proof under `EnvModel.mayRestart`
 already covers.
 -/
 

@@ -15,10 +15,9 @@ def usage : String :=
 Usage:
   lanes new <name> [--dir <path>] [--lanes-path <path>] [--rev <rev>]
       Create a new application.
-  lanes lint [--fix] [--main] [--json] [<path>]
+  lanes lint [--fix] [--json] [<path>]
       Check a project against the rules of Lanes (AGENTS.md), and the files derived from others.
-      --fix rewrites the derived files: the line counts of TRUSTED.md and the decisions' index.
-      --main numbers new decisions (with --fix) or reports them: use it on the main branch.
+      --fix rewrites the derived files: the line counts of TRUSTED.md.
       --json prints the findings as JSON, each with its kind: proof for a `sorry`, build for
       a build that failed, else check.
   lanes check [--json]
@@ -28,7 +27,7 @@ Usage:
       kind (build, proof, check or test): the test driver's (`lake test -- --json`), or the
       build's failure when the driver did not build.
   lanes stats
-      Print the totals no committed file holds: trusted lines and decisions.
+      Print the total no committed file holds: trusted lines.
 "
 
 def flag? (args : List String) (name : String) : Option String :=
@@ -36,12 +35,10 @@ def flag? (args : List String) (name : String) : Option String :=
   | _ :: value :: _ => some value
   | _ => none
 
-/-- The totals no committed file holds, since each would change with every item. -/
+/-- The total no committed file holds, since it would change with every item. -/
 def stats (root : System.FilePath) : IO UInt32 := do
   let (files, lines) ← Generated.trustedTotal root
   IO.println s!"- Trusted code (TRUSTED.md): {Generated.withCommas lines} lines in {files} files"
-  let (decisions, _) ← Generated.readDecisions root
-  IO.println s!"- Decisions: {decisions.length}"
   return 0
 
 /-- `lake test -- --json`, whose driver prints the results as JSON, on its last line that starts
@@ -78,12 +75,12 @@ def main (args : List String) : IO UInt32 := do
   | "lint" :: rest =>
     let paths := rest.filter (!·.startsWith "--")
     let unknown := rest.filter fun a =>
-      a.startsWith "--" && a != "--fix" && a != "--main" && a != "--json"
+      a.startsWith "--" && a != "--fix" && a != "--json"
     if paths.length > 1 || !unknown.isEmpty then
       IO.print usage
       return 1
     let options :=
-      { fix := rest.contains "--fix", main := rest.contains "--main", json := rest.contains "--json" }
+      { fix := rest.contains "--fix", json := rest.contains "--json" }
     return if (← Lint.run (paths.headD ".") options) == 0 then 0 else 1
   | ["stats"] => stats "."
   | ["check"] =>

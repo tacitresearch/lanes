@@ -14,8 +14,7 @@ idempotency key, the API accepts or rejects it at once, and later reports by web
 sent on, delivered or bounced. Accepted is not delivered: a message accepted may still bounce, and
 a caller that resends one whose answer it never got sends it twice unless the key is the same.
 
-What is assumed of a real API, and must be checked against it, is listed in the decision on
-models of external systems.
+What the model assumes of a real API must be checked against it.
 -/
 
 @[expose] public section

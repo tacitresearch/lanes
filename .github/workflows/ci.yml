@@ -35,10 +35,9 @@ jobs:
           runner: ${{ vars.LANES_RUNNER }}
 
   # Whether the change touches anything but prose: when a pull request or a merge queue's group
-  # changes only documentation, `compile` still builds and lints (the lint checks the docs' links,
-  # the generated files and the decisions), and the other jobs are skipped. A push to main and a
-  # run by hand check everything. `docs/TUTORIAL.md` and `docs/TUTORIAL-WEB.md` are run by
-  # `lake test`, and `examples/counter`'s Markdown must match `templates/app`, so they are code.
+  # changes only documentation, `compile` still builds and lints (the lint checks the docs' links
+  # and the generated files), and the other jobs are skipped. A push to main and a run by hand
+  # check everything. `examples/counter`'s Markdown must match `templates/app`, so it is code.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -62,7 +61,7 @@ jobs:
             *) echo "code=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
           esac
           prose='^(docs/.*|.*\.md|\.github/ISSUE_TEMPLATE/.*|LICENSE|.*\.(png|svg|jpg))$'
-          code='^(docs/TUTORIAL(-WEB)?\.md|examples/counter/.*|templates/.*)$'
+          code='^(examples/counter/.*|templates/.*)$'
           if [ -n "$changed" ] && ! grep -vE "$prose" <<<"$changed" | grep -q . \
               && ! grep -qE "$code" <<<"$changed"; then
             echo "Only documentation changed: the jobs after compile are skipped."
@@ -86,7 +85,7 @@ jobs:
         run: lake build --wfail
       # The Actions caches of `.lake/build` stay what jobs start from. Lake's artifact cache is
       # the job's own and starts empty (.github/actions/lean), so that `--wfail` sees every
-      # warning. A remote cache (D99, section 6; #98) would be filled here, with `lake build -o`
+      # warning. A remote cache (#98) would be filled here, with `lake build -o`
       # and `lake cache put`. There is none yet.
       - name: native/tls.c declares OpenSSL as its headers do
         run: python3 scripts/tls-declarations.py
@@ -97,10 +96,9 @@ jobs:
         with:
           path: .lake/build
           key: ${{ steps.lean.outputs.build-key }}
-      # Also fails on a stale generated file (line counts, the decisions' index),
-      # and on main on a decision without a number: run `lake exe lanes lint --fix --main`.
+      # Also fails on a stale generated file (the line counts of TRUSTED.md).
       - name: Lint
-        run: lake exe lanes lint ${{ github.event_name == 'push' && '--main' || '' }}
+        run: lake exe lanes lint
       - name: lanes lint --fix changes nothing
         run: |
           lake exe lanes lint --fix
@@ -137,7 +135,7 @@ jobs:
       # inputs. Go fetches the toolchain `oracles/go/go.mod` pins; the Python references get
       # virtual environments made from their requirements.txt, with the Python set up here, not
       # the runner's: Python's own `email` package is a reference, and `oracles/aiosmtpd/main.py`
-      # refuses any Python but 3.13. It fails only on a difference no decision covers. The
+      # refuses any Python but 3.13. It fails only on a difference no `known` predicate covers. The
       # service oracles run in services.yml.
       - id: python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -273,7 +271,7 @@ jobs:
       - name: Model checks, and the application over HTTP on PostgreSQL, through a restart
         run: ../../scripts/with-postgres lake test
 
-  # The example whose proofs use Mathlib (#130). Lanes requires no Mathlib (D112), so this is
+  # The example whose proofs use Mathlib (#130). Lanes requires no Mathlib, so this is
   # where a change of Lanes that clashes with it (a name, an instance, a notation, the
   # toolchain) fails. Mathlib's built files come from Mathlib's own cache (`lake exe cache
   # get`, never a build); its downloads are kept in the Actions cache, keyed on the example's

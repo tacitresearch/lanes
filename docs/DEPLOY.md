@@ -8,11 +8,11 @@ What `lanes new` writes (`examples/counter`) follows it; so does `examples/rooke
 ## The rule for several instances
 
 An actor's state is a cache of its process. A restart puts every actor back at its initial
-state, and another instance has actors of its own (`docs/decisions/D110-volatile-actors.md`).
+state, and another instance has actors of its own.
 So anything that must outlive the process, or that the instances must agree on, lives in the
 database: a count, a session, a failed log-in, an idempotency key, a job, an effect still to
 perform. Each request does what it does to it in one pure transaction, which the store runs at
-`SERIALIZABLE` (`docs/decisions/D111-typed-store.md`), so requests served by different instances
+`SERIALIZABLE`, so requests served by different instances
 at once still take effect in some serial order. What an actor may keep is what is safe to lose
 and to differ between instances: a cache, a connection, a request in progress.
 
@@ -52,7 +52,7 @@ read. That is the case this page describes, and `ServerConfig.tls` stays `none`.
 Terminate TLS in the application when nothing stands in front of it: one instance on a machine
 of its own, reached from the internet on port 443, or an NLB that passes TCP through to an
 instance that must hold the certificate. Set `ServerConfig.tls` to the certificate chain and its
-key, PEM files, the key unencrypted (`docs/decisions/D127-tls-server.md`):
+key, PEM files, the key unencrypted:
 
 ```lean
 server ← serve sys bridge

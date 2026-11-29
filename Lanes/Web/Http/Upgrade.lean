@@ -17,8 +17,7 @@ from the head and the answer, and once every earlier response is written it is g
 with the bytes read after the head (`Event.attached`). From then on it hands the system
 requests of its own, through the gate, each tagged with the id the head entered with
 (`Http.Stream.tag`), and the system reaches it with outputs that answer that id
-(`Event.pushed`): the gate takes no answer to an id it has answered, so these come here instead
-(`docs/decisions/` "WebSockets behind the gate").
+(`Event.pushed`): the gate takes no answer to an id it has answered, so these come here instead.
 
 `Upgrade.none` is the default: no request switches, and the server is as it was without it.
 WebSockets are one such protocol (`Lanes.Web.Http.WebSocketSession`).

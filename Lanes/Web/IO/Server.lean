@@ -28,7 +28,7 @@ when a client has taken too long and when to close are `Conn.step`'s decisions; 
 are waiting, when one times out and when the system is too busy are the gate's (`Gate.step`).
 Neither is this file's.
 
-The gate is not an actor of the system (`docs/decisions/D96-runtime-contract.md`): its decisions
+The gate is not an actor of the system: its decisions
 are made here, under the lock of the table of waiting requests, on the thread of the request,
 the runtime's answer or the ticker. The runtime runs `admitted sys` (`serve`) or
 `admittedFronted sys`, which also takes inputs that are no request and puts out what is no

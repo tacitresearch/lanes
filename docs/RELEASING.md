@@ -1,7 +1,7 @@
 # Releasing
 
-How Lanes is versioned and released. `CHANGELOG.md` holds what each release changed, for users:
-the net change since the last release, written when the release is cut, not entry by entry.
+How Lanes is versioned and released. A release's notes say what changed for users: the net
+change since the last release, written when the release is cut, not entry by entry.
 
 ## Versions
 
@@ -20,7 +20,7 @@ changes not committed, which the app does not get.
 
 ## Toolchain
 
-Each release names, in its `CHANGELOG.md` section, the Lean toolchain it targets (the contents
+Each release names, in its notes, the Lean toolchain it targets (the contents
 of `lean-toolchain`); Lanes requires no other package. A toolchain bump is a pull request of its
 own (`AGENTS.md`, "Build and checks"), with nothing else in it but what the bump needs.
 
@@ -42,18 +42,16 @@ module without that line is stable. `lanes lint` does not check this yet.
 
 ## Checklist
 
-1. Write the release's section of `CHANGELOG.md`, `## [X.Y.Z] - YYYY-MM-DD`: the net change since
-   the last tag, from the pull requests merged since (`git log --merges vPREV..HEAD`, each with its
-   description), the decisions accepted since and, before the first release, the Unreleased
-   section. Something added and taken out again between releases is not in it. Keep it
-   short: one line per change a user notices, breaking changes first, and the toolchain line.
-   Then update the compare links at the bottom.
+1. Write the release's notes: the net change since the last tag, from the pull requests merged
+   since (`git log --merges vPREV..HEAD`, each with its description). Something added and taken
+   out again between releases is not in them. Keep them short: one line per change a user
+   notices, breaking changes first, and the toolchain line.
 2. Set `version` in `lakefile.lean` to `X.Y.Z`, in the same pull request.
 3. Run the benchmark on the runner machine (`.github/workflows/bench.yml`, `bench/README.md`) and
-   compare it with the last release; say a regression in the CHANGELOG section.
+   compare it with the last release; say a regression in the notes.
 4. Merge the pull request through the merge queue. Tag the merge commit on `main`, signed
    (`git tag -s vX.Y.Z -m "Lanes X.Y.Z"`) or annotated (`git tag -a`), and push the tag.
-5. Make a GitHub Release from the tag whose notes are the CHANGELOG section:
-   `gh release create vX.Y.Z --verify-tag --title "Lanes X.Y.Z" --notes-file <section>`.
+5. Make a GitHub Release from the tag with those notes:
+   `gh release create vX.Y.Z --verify-tag --title "Lanes X.Y.Z" --notes-file <notes>`.
 6. Within a day, check that Reservoir lists `X.Y.Z` and that its build of it passed; if not,
    find out why before announcing the release.

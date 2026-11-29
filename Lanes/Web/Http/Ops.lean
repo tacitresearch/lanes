@@ -17,8 +17,8 @@ What the HTTP server tells its operators, as pure functions: which requests are 
 metrics page, liveness, readiness), what each answers, the server's counts and how they render
 as metrics, a request id taken from the client or made, and a line of the access log.
 
-Nothing here reaches a system: an operator's request is answered by the server
-(`docs/decisions/D69-observability.md`). With the default configuration no request is the
+Nothing here reaches a system: an operator's request is answered by the server.
+With the default configuration no request is the
 operators' (`route?_default`), and a request is one only at a path configured for it
 (`route?_some`). The metrics page is answered only to a peer `OpsConfig.metricsAccess` allows, by
 default one on a loopback address, however the client wrote its path (`route?_metrics`), and to

@@ -11,7 +11,7 @@ public import Lanes.Semantics.Sums
 /-!
 # From Lanes' sums and bags to Mathlib's
 
-Lanes uses no Mathlib (D112), so it states what it proves over its own replacements: a sum over
+Lanes uses no Mathlib, so it states what it proves over its own replacements: a sum over
 every value of a type is `Lanes.Enum.sum`, and a bag is `Lanes.Bag`. An application whose proofs
 use Mathlib moves a Lanes statement into Mathlib's terms with these lemmas, and then has all of
 Mathlib's lemmas about it.

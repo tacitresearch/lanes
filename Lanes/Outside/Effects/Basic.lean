@@ -23,8 +23,7 @@ have been `unknown`.
 an answer or an event that names it shows it does, in a state its lifecycle allows. An event
 about a state the thing may have passed through on the way to the one it is in may still come.
 `service` puts it behind keys (`Idempotent.server`) with its events late, repeated and out of
-order (`Events.bounded`), and `outside` is that as an `Outside`. What the model leaves out is
-said in the decision on models of external systems.
+order (`Events.bounded`), and `outside` is that as an `Outside`.
 
 Of a state that no move leaves (`Lifecycle.Terminal`), such as a payment that succeeded, the
 model keeps what it was told (`Sound`, in every run: `sound_after`): an answer or an event that

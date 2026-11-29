@@ -1,7 +1,7 @@
 # Oracles
 
-What Lanes is compared with, and what it is not compared with and why
-(`docs/decisions/D80-oracles.md`). There are two kinds, kept apart:
+What Lanes is compared with, and what it is not compared with and why.
+There are two kinds, kept apart:
 
 - **Pure oracles** give one input to ours and to a reference implementation and compare the
   outputs, on generated inputs: `lake exe lanesOracle [--cases N] [--seed S] [package…]`. Each
@@ -169,12 +169,12 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | --- | --- | --- |
 | `Lanes/Services/Aws.lean` | | Imports the modules below |
 | `Lanes/Services/Aws/CloudFront.lean` | `oracles/botocore` | The policy and the whole link, signature included, against botocore's `CloudFrontSigner` |
-| `Lanes/Services/Aws/Imds.lean` | | Client only (`docs/decisions/D113-service-models.md`): tested against fakes of the metadata service (IMDSv2) and of a container's endpoint, written from AWS's documentation, run in `Tests/Aws/Imds.lean`; no emulator of either runs in CI |
+| `Lanes/Services/Aws/Imds.lean` | | Client only: tested against fakes of the metadata service (IMDSv2) and of a container's endpoint, written from AWS's documentation, run in `Tests/Aws/Imds.lean`; no emulator of either runs in CI |
 | `Lanes/Services/Aws/Refresh.lean` | | A policy, not a format: proved (`Aws.Refresh.current_fresh`, `Aws.Refresh.refresh_in_time`) and model-checked against a model of the metadata service (`Tests/Aws/Refresh.lean`) |
 | `Lanes/Services/Aws/Ses.lean` | `oracles/moto` | The calls against moto; its address check is `Lanes/Lib/Mail/Basic.lean`'s |
 | `Lanes/Services/Aws/Sqs.lean` | `oracles/moto/sqs.jsonl` | The calls against moto (`Tests/Aws/SqsMoto.lean`) |
 | `Lanes/Services/Oidc.lean` | | Imports the modules below |
-| `Lanes/Services/Oidc/GitHub.lean` | | Client only (`docs/decisions/D113-service-models.md`): GitHub's answers in the shapes its REST documentation gives, written by hand (`Tests/Oidc/GitHub.lean`); none is recorded from GitHub |
+| `Lanes/Services/Oidc/GitHub.lean` | | Client only: GitHub's answers in the shapes its REST documentation gives, written by hand (`Tests/Oidc/GitHub.lean`); none is recorded from GitHub |
 | `Lanes/Services/Oidc/Google.lean` | `oracles/google` | The preset's endpoints, issuers and algorithms against Google's discovery document and JWK Set as recorded (`Tests/Oidc/Google.lean`) |
 | `Lanes/Services/Postgres.lean` | | Imports the modules below |
 | `Lanes/Services/Postgres/Bytes.lean` | `Tests/Postgres.lean`, `oracles/postgres` | The fields of the messages, in the sessions recorded from PostgreSQL 16 and psql 16 (`Tests/Postgres/`) |

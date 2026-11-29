@@ -423,7 +423,7 @@ def dutiesTest : Async (List (String × Bool)) := do
     ("outputs: a handler that throws does not end the runtime, and is not called again for that "
       ++ "output", alive == some true && (← seen.get) == #[1, 3]) ]
 
-/-! An actor at rest leaves the table (D51), but not while a timer of its is pending: started
+/-! An actor at rest leaves the table, but not while a timer of its is pending: started
 again from `init`, it would drop the timer as one it never armed. -/
 
 def resting : clockSig.Actor () Nat where
@@ -564,7 +564,7 @@ def watchdogStopTest : Async (List (String × Bool)) := do
   let elapsed := (← IO.monoMsNow) - t0
   return [("watchdog: stop returns within 200 ms, the watchdog ended", elapsed < 200)]
 
-/-! The mail between actors (`docs/decisions/D123-runtime-limits.md`). A hub fans each input out
+/-! The mail between actors. A hub fans each input out
 to a sink, whose first output the handler holds until released: while it is held, the sink's
 mail cannot drain, so what the runtime does at the high-water mark is not a matter of timing. -/
 

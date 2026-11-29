@@ -17,8 +17,6 @@ beside a PostgreSQL made for the run).
 
 ## In what order to read them
 
-`docs/TUTORIAL.md` comes first: it changes the counter, checks it and proves it.
-
 1. `counter`: exactly what `lake exe lanes new counter` writes. A stateless app with a store: a
    typed table, a migration, one pure transaction per request, a front that keeps nothing, an
    invariant proved per transaction and model-checked beside the store's model, and a web page
@@ -55,8 +53,8 @@ beside a PostgreSQL made for the run).
 11. `chat`: a chat room over WebSockets: each member a socket, each line through the gate as a
     request, each line for a member an output to its socket (`Lanes.Web.Http.WebSocketSession`).
 12. `expenses`: groups that share costs, in exact rationals, with a page per group. The one
-    example that requires Mathlib, as an application may for its proofs while Lanes does not
-    (D112): the balances add up to zero in every reachable state, and the settle-up plan leaves
+    example that requires Mathlib, as an application may for its proofs while Lanes does not:
+    the balances add up to zero in every reachable state, and the settle-up plan leaves
     everyone square, proved with `Finset` sums and arithmetic in `ℚ`. Its bridge moves Lanes'
     `Enum.sum` and `Bag` into Mathlib's terms. The program that runs imports no Mathlib.
 13. `rookery`: the serious system below.

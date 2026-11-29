@@ -16,8 +16,6 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   which is trusted.
 - `trusted-size` (rule 5.5): a file that `TRUSTED.md` lists as `` `path`, N lines `` has `N`
   lines, so trusted code cannot grow without the list changing; `--fix` rewrites the counts.
-- `decisions`: the index of `docs/decisions/` agrees with the decisions, and each decision has
-  its number and its status line (`LanesCli/Generated.lean`).
 - `layering` (rule 1.6): files that import Mathlib or CSLib (which an application may use for
   its own proofs, and Lanes does not) or a proof module (`Lanes.Semantics`,
   `App.Proofs`) live in a proof directory, one named `…Proofs` included, or are named
@@ -28,11 +26,11 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
 - `links`: every repository path written in backquotes exists (`a/{b,c}.lean` names two), in a
   Markdown file at the root or under `docs/`, in every `README.md`, and in the comments of every
   Lean file. A file in a package of its own (an example) may also name paths from that package's
-  directory. `docs/decisions/` and `CHANGELOG.md` record the past and are not checked.
+  directory.
 - `oracles`, where there is an `oracles/README.md`: its tables name a reference for each folder
   of `oracles/`, and an oracle, or why there is none, for each module of `Lanes/Lib/` and
   `Lanes/Web/`, each model of `Lanes/Outside/` and each module of `Lanes/Services/` that is not a
-  proof or IO; every module and path they name exists (`docs/decisions/D80-oracles.md`).
+  proof or IO; every module and path they name exists.
 
 Comments and string literals are ignored. The checks that need the elaborator (`no-io-in-step`,
 `bounded`, `field-leak`) are not implemented yet.
@@ -290,13 +288,11 @@ def relativeTo (root file : System.FilePath) : String :=
   (file.toString.dropPrefix (root.toString ++ "/")).toString
 
 /-- The Markdown files whose citations are checked: those at the root and under `docs/`, and
-every `README.md`; but not the record of the past, `docs/decisions/` and `CHANGELOG.md`, nor
-what a build keeps under a `.lake/`. -/
+every `README.md`; but not what a build keeps under a `.lake/`. -/
 def citingDocs (root : System.FilePath) : IO (List String) := do
-  let top := (← Generated.markdownIn root).filter (· != "CHANGELOG.md")
+  let top ← Generated.markdownIn root
   let nested ← root.walkDir fun dir =>
-    let name := dir.fileName.getD ""
-    return !(name.startsWith "." || relativeTo root dir == "docs/decisions")
+    return !(dir.fileName.getD "").startsWith "."
   let below := nested.toList.filterMap fun file =>
     let relative := relativeTo root file
     if file.extension == some "md" && relative.contains '/'
@@ -406,8 +402,6 @@ def checkOracles (root : System.FilePath) : IO (List Finding) := do
 structure Options where
   /-- Rewrite the generated files instead of reporting them. -/
   fix : Bool := false
-  /-- This is the main branch: decisions without a number are numbered, or reported. -/
-  main : Bool := false
   /-- Print the report as JSON (`Report.json`). -/
   json : Bool := false
 
@@ -417,8 +411,8 @@ structure Report where
   files : Nat
 
 def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
-  let fixed ← if options.fix then Generated.fix root options.main else pure []
-  let plan ← Generated.plan root options.main
+  let fixed ← if options.fix then Generated.fix root else pure []
+  let plan ← Generated.plan root
   let mut findings : List Finding :=
     plan.problems.map
       (fun (file, line, rule, message) => ⟨file, line, rule, message⟩)

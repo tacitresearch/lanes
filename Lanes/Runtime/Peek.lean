@@ -7,7 +7,7 @@ module
 public import Lanes.Runtime.Kernel
 
 /-!
-A read of some actors' states, which writes nothing (`docs/decisions/D108-reads-from-state.md`).
+A read of some actors' states, which writes nothing.
 The runtime reads each actor between two of its steps (`Runtime.tryPeek`); `Peek.of` reads a
 kernel's, as `Http.Loopback` does.
 -/

@@ -41,8 +41,7 @@ import Tests.Lease
 import Tests.Lint
 import Tests.New
 import Tests.Copies
-import Tests.Tutorial
-import Tests.TutorialWeb
+import Tests.Shelf
 import Tests.Release
 import Tests.Oracle.All
 import Tests.Oracle.Service.All
@@ -126,7 +125,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "reads" Tests.Reads.live)
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
-    ++ (← safely "tutorial web" Tests.TutorialWeb.live)
+    ++ (← safely "shelf" Tests.Shelf.live)
     ++ (← Checks.live)
 
 def main (args : List String) : IO UInt32 := do
@@ -154,7 +153,7 @@ def main (args : List String) : IO UInt32 := do
   let json := Lanes.Testing.wantsJson args
   let impure : IO (List (String × Bool)) := do
     return (← Tests.ReadRequest.corpusTests) ++ (← Tests.Lint.tests)
-      ++ (← Tests.New.tests) ++ (← Tests.Copies.tests) ++ (← Tests.Tutorial.tests) ++ (← Tests.TutorialWeb.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Service.replayAll)
+      ++ (← Tests.New.tests) ++ (← Tests.Copies.tests) ++ (← Tests.Shelf.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Service.replayAll)
       ++ (← Tests.Json.suite) ++ (← Tests.HttpConn.checks) ++ (← Tests.Postgres.psqlTests) ++ (← Tests.PostgresConn.checks) ++ (← Tests.PostgresPool.checks) ++ (← Tests.StoreModel.checks)
       ++ (← Tests.MultipartModel.checks) ++ (← Tests.Testing.runnerTests) ++ (← Tests.Smtp.recordedTests)
   match args.filter (· != "--json") with

@@ -9,7 +9,7 @@ public import Lanes.Outside.Basic
 /-!
 # A transactional store
 
-What a transactional key-value store may do (`docs/decisions/D61-models-of-external-systems.md`),
+What a transactional key-value store may do,
 with the isolation level a parameter: read committed or serializable. A system sends requests
 (`Store.Request`): each names its transaction and carries one operation; the store answers each
 (`Store.Reply`), or the answer is lost (`unknown`).

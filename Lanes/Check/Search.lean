@@ -84,8 +84,7 @@ structure Options (S : Type) where
   checkDeadlock : Bool := false
   terminal : S → Bool := fun _ => false
   /-- Compute successors in tasks, on as many cores as there are. The report is the same
-  either way. Off by default: where it was measured the tasks cost more than they gain
-  (`docs/decisions/` D33). -/
+  either way. Off by default: where it was measured the tasks cost more than they gain. -/
   tasks : Bool := false
 
 /-- A run of the model: the state it starts in, then each transition's label and the state

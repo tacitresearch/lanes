@@ -23,7 +23,7 @@ join delivers it, and is never given one the join drops or a crash removes. With
 step of the join is a run of `a` alone with nothing left to choose (`SysState.exists_block`).
 The view that keeps the messages from outside is not one: two equal messages from different
 senders are one kind of message to `a`, and the join may deliver the newer, while `a` alone
-removes the older, so the two orders of what remains in flight differ (D25).
+removes the older, so the two orders of what remains in flight differ.
 
 Fairness carries over because every obligation of `a` that is due in the view is an obligation
 of the join that is due (`Obligation.inl`): a message between actors of `a` is deliverable in
