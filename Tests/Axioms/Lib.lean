@@ -12,6 +12,8 @@ import Lanes.Lib.PathSound
 import Lanes.Lib.Encoding.Cbor
 import Lanes.Lib.Encoding.Cbor.Sound
 import Lanes.Lib.Mail.Sound
+import Lanes.Lib.Crypto.Aead
+import Lanes.Lib.Crypto.Hkdf
 
 /-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Lib/`. -/
 
@@ -84,6 +86,17 @@ import Lanes.Lib.Mail.Sound
 
 /-- info: 'Lanes.Smtp.dataLines_stuff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Smtp.dataLines_stuff
+
+-- Lanes.Lib.Crypto.Aead
+/-- info: 'Lanes.Aead.decrypt_encrypt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Aead.decrypt_encrypt
+
+/-- info: 'Lanes.Aead.size_encrypt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Aead.size_encrypt
+
+-- Lanes.Lib.Crypto.Hkdf
+/-- info: 'Lanes.Hkdf.size_expand' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Hkdf.size_expand
 
 -- Lanes.Lib.Crypto.Hmac
 /-- info: 'Lanes.Bytes.unhex?_hex' depends on axioms: [propext, Classical.choice, Quot.sound] -/

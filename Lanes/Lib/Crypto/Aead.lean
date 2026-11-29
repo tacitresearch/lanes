@@ -1,0 +1,85 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Lib.Crypto.ChaCha20Poly1305
+
+/-!
+Authenticated encryption with associated data (RFC 5116) by OpenSSL's libcrypto
+(`native/aead.c`): AES-256-GCM and ChaCha20-Poly1305, each with a 32-byte key, a 12-byte nonce
+and a 16-byte tag after the ciphertext. ChaCha20-Poly1305 has its Lean reference as its body
+(`Lanes/Lib/Crypto/ChaCha20Poly1305.lean`); AES-256-GCM has none.
+
+A nonce used twice under one key gives away the two messages' difference and lets tags be
+forged: the types do not prevent it.
+-/
+
+@[expose] public section
+
+namespace Lanes.Aead
+
+inductive Cipher where
+  | aes256Gcm
+  | chaCha20Poly1305
+  deriving DecidableEq, Repr
+
+/-- A key of one cipher, so that no key is used under two. -/
+structure Key (cipher : Cipher) where
+  bytes : ByteArray
+  size_eq : bytes.size = 32
+
+structure Nonce where
+  bytes : ByteArray
+  size_eq : bytes.size = 12
+
+def Key.ofBytes? {cipher : Cipher} (bytes : ByteArray) : Option (Key cipher) :=
+  if h : bytes.size = 32 then some ⟨bytes, h⟩ else none
+
+def Nonce.ofBytes? (bytes : ByteArray) : Option Nonce :=
+  if h : bytes.size = 12 then some ⟨bytes, h⟩ else none
+
+@[extern "lanes_aes_256_gcm_seal"]
+private opaque aesEncrypt (key nonce ad msg : @& ByteArray) : ByteArray
+
+@[extern "lanes_aes_256_gcm_open"]
+private opaque aesDecrypt (key nonce ad sealed : @& ByteArray) : Option ByteArray
+
+@[extern "lanes_chacha20_poly1305_seal"]
+private def chaChaEncrypt (key nonce ad msg : @& ByteArray) : ByteArray :=
+  ChaCha20Poly1305.encryptReference key nonce ad msg
+
+@[extern "lanes_chacha20_poly1305_open"]
+private def chaChaDecrypt (key nonce ad sealed : @& ByteArray) : Option ByteArray :=
+  ChaCha20Poly1305.decryptReference key nonce ad sealed
+
+/-- The ciphertext of `msg`, as long as it, then the tag over it and `ad`. -/
+@[no_expose]
+def encrypt {cipher : Cipher} (key : Key cipher) (nonce : Nonce) (ad msg : ByteArray) : ByteArray :=
+  match cipher with
+  | .aes256Gcm => aesEncrypt key.bytes nonce.bytes ad msg
+  | .chaCha20Poly1305 => chaChaEncrypt key.bytes nonce.bytes ad msg
+
+/-- The message `sealed` holds, if its tag is the one of its ciphertext and `ad` under the key
+and the nonce. -/
+@[no_expose]
+def decrypt {cipher : Cipher} (key : Key cipher) (nonce : Nonce) (ad sealed : ByteArray) :
+    Option ByteArray :=
+  match cipher with
+  | .aes256Gcm => aesDecrypt key.bytes nonce.bytes ad sealed
+  | .chaCha20Poly1305 => chaChaDecrypt key.bytes nonce.bytes ad sealed
+
+/-- ChaCha20-Poly1305 decrypts what it encrypted, under the same key, nonce and associated
+data. -/
+theorem decrypt_encrypt (key : Key .chaCha20Poly1305) (nonce : Nonce) (ad msg : ByteArray) :
+    decrypt key nonce ad (encrypt key nonce ad msg) = some msg := by
+  simp only [decrypt, encrypt, chaChaDecrypt, chaChaEncrypt]
+  exact ChaCha20Poly1305.decryptReference_encryptReference ..
+
+theorem size_encrypt (key : Key .chaCha20Poly1305) (nonce : Nonce) (ad msg : ByteArray) :
+    (encrypt key nonce ad msg).size = msg.size + 16 := by
+  simp only [encrypt, chaChaEncrypt]
+  exact ChaCha20Poly1305.size_encryptReference ..
+
+end Lanes.Aead
