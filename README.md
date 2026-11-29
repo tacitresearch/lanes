@@ -1,13 +1,15 @@
 # Lean on Lanes
 
-Lanes is a runtime and library for building software in Lean 4. Programs are actors whose
-logic is a pure step function. The runtime runs them, and the same step functions are
-model-checked and proved against a spec. The library has what applications need: encodings,
-cryptography, time, HTTP, PostgreSQL, storage, and models of outside services.
+Build real programs in Lean, and prove them correct.
 
-Lean on Lanes is for software that agents write and people must be able to trust. An agent can
-write code faster than anyone can review it, so a program is built from pieces small enough to
-check: pure steps over explicit state. The same code is run, tested, model-checked and proved.
+Lanes is a standard library and runtime for Lean 4. You write your logic as pure, deterministic
+steps, and the runtime performs every effect: files, networking, storage, time and concurrency.
+So the logic of a program can be tested, simulated, model-checked and proved, in the language it
+is written in and on the code that runs. What is outside it, such as PostgreSQL or a payment
+service, is a model the proofs assume and tests check against the real one.
+
+It is for software that agents write and people must be able to trust. An agent can write code
+faster than anyone can review it, so a program is built from pieces small enough to check.
 
 > Status: early beta. What is missing is under [Status](#status).
 
