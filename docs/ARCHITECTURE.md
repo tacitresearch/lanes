@@ -140,8 +140,8 @@ the axiom gate that lists its theorems.
   webhooks, with the payment model it is read by and a fake for tests.
   `Lanes/Services/Stripe/`, `Lanes/Outside/Effects/Basic.lean`, `Lanes/Outside/Idempotent.lean`.
   Gate: `Tests/Axioms/Services.lean`.
-- **Mail and SMTP**: messages written as RFC 5322 and MIME say, and an SMTP client that is a pure
-  state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
+- **Mail and SMTP**: messages written as RFC 5322 and MIME say, mailboxes read with their names,
+  and an SMTP client that is a pure state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
   `Tests/Axioms/Lib.lean`.
 - **PostgreSQL and the store model**: the frontend/backend protocol 3.0 in Lean, a connection as
   a pure step, a pool, the deadline of a connection's request, and a model of a transactional
@@ -174,7 +174,7 @@ the axiom gate that lists its theorems.
   addresses, URLs, time, metrics, rate limits, logs and compression, all total and `Std`-only.
   `Lanes/Data/`, `Lanes/Lib/`, `oracles/`. Gate: `Tests/Axioms/Lib.lean`.
 - **Bound C**: what Lean cannot express is bound from OpenSSL and the operating system: hashes,
-  signatures, TLS, and the file calls `IO.FS` lacks. `native/`, `Lanes/Lib/Crypto/`,
+  signatures, authenticated encryption, key agreement, TLS, and the file calls `IO.FS` lacks. `native/`, `Lanes/Lib/Crypto/`,
   `Lanes/Lib/Net/IO/Tls.lean`. Gate: `Tests/Axioms/Lib.lean`.
 - **The test kit**: what an application's tests run against: a fake S3, a fake Stripe, a fake
   identity provider and a scripted browser. No binary that serves links it. `Lanes/Testing/`,

@@ -10,7 +10,8 @@ module
 What every way of sending mail shares: an address checked once (`Address.of?`), a mailbox (an
 address and the name shown with it) and a body. An address is a bare `local@domain` of ASCII, a
 subset of RFC 5322 §3.4.1 that every relay and SES takes and that cannot carry a header, a
-command or a line break; `Tests/Aws/Mail.lean` compares it with Go's `net/mail`.
+command or a line break; `Tests/Aws/Mail.lean` compares it with Go's `net/mail`. Names, quoted
+local parts and UTF-8 are read by `Lanes/Lib/Mail/Address.lean`.
 -/
 
 @[expose] public section
