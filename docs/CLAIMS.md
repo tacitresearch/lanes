@@ -158,6 +158,9 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 - No text given, such as a subject or a name, can add a header field or end the header, and Bcc is in no header field; Python's `email` reads a generated message as it was written, but for two known differences. proved: `Mail.Message.header_fields`, `Mail.Message.header_bcc`. tested: `Tests/Oracle/Message.lean`
 - The SMTP client sends a credential only on a connection whose TLS was up, whatever the configuration, and says `sent` only to a `250` after the message's end. proved: `Smtp.Conn.step_secret`, `Smtp.Conn.step_sent`. trusts: "The SMTP client's IO"
+- A mailbox or a list of them is read with its name exactly when the grammar of RFC 5322's `mailbox` says it is one, with RFC 2047's encoded words and RFC 6532's UTF-8, and what is read holds no control character; Go's `net/mail` reads the same but for eleven known differences. proved: `Mail.NameAddr.read?_iff`, `Mail.NameAddr.readList?_iff`, `Mail.NameAddr.read?_clean`, `Mail.NameAddr.readList?_clean`. tested: `Tests/Oracle/NameAddr.lean`
+- What the message writer writes for a mailbox reads back as its name and address, and every address the strict check takes is read as itself. tested: `Tests/Oracle/NameAddr.lean`
+- limit: The reader of mailboxes refuses comments, groups, domain literals, folded lines and encoded words in a character set other than UTF-8, US-ASCII and ISO-8859-1.
 - limit: SMTP has no idempotency key. A job with one attempt is sent at most once; with more, a message is sent twice only after an attempt whose answer was lost.
 - limit: The SMTP client is not run against a provider's relay.
 - limit: A reply is read within `Smtp.Limits`, and a server that says more than the reply to the command it was sent is left.

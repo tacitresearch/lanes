@@ -124,12 +124,11 @@ def decodeWord? (charset : List Char) (encoding : Char) (text : List Char) : Opt
 /-- The parts of `=?charset?encoding?text?=`, for an atom of that shape. -/
 def wordParts? : List Char → Option (List Char × Char × List Char)
   | '=' :: '?' :: rest =>
-    match rest.span (· != '?') with
-    | (charset, '?' :: encoding :: '?' :: rest) =>
-      match rest.span (· != '?') with
-      | (text, ['?', '=']) =>
-        if charset ≠ [] ∧ encoding ≠ '?' then some (charset, encoding, text) else none
-      | _ => none
+    match rest.dropWhile (· != '?') with
+    | '?' :: encoding :: '?' :: rest' =>
+      if rest'.dropWhile (· != '?') = ['?', '='] ∧ rest.takeWhile (· != '?') ≠ [] ∧ encoding ≠ '?' then
+        some (rest.takeWhile (· != '?'), encoding, rest'.takeWhile (· != '?'))
+      else none
     | _ => none
   | _ => none
 
@@ -225,13 +224,13 @@ def addrSpec? (l d : Token) : Option (String × String) :=
   | _, _ => none
 
 def mailbox? (ts : List Token) : Option NameAddr :=
-  match ts.span Token.isWord with
-  | ([l], [.at, d]) => (addrSpec? l d).map fun (l, d) => ⟨"", l, d⟩
-  | (ws, [.lt, l, .at, d, .gt]) => do
+  match ts.takeWhile Token.isWord, ts.dropWhile Token.isWord with
+  | [l], [.at, d] => (addrSpec? l d).map fun (l, d) => ⟨"", l, d⟩
+  | ws, [.lt, l, .at, d, .gt] => do
     let words ← ws.mapM word?
     let (l, d) ← addrSpec? l d
     some ⟨String.ofList (joinWords words), l, d⟩
-  | _ => none
+  | _, _ => none
 
 def splitCommas : List Token → List (List Token)
   | [] => [[]]

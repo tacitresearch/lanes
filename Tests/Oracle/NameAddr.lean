@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Lib.Mail.Address
 import Lanes.Lib.Mail.Message
 import Tests.Oracle.Basic
+import Tests.Aws.Mail
 
 /-!
 `Mail.NameAddr.read?` and `readList?` against Go's `net/mail.ParseAddress` and
@@ -23,6 +24,58 @@ def answer (c : Case) : Answer := do
   | "parse" => json <$> NameAddr.read? s
   | "list" => (fun as => Json.arr (as.map json).toArray) <$> NameAddr.readList? s
   | _ => none
+
+/-! ## What the message writer writes, and what the strict check takes -/
+
+def shown : List String :=
+  ["", " ", "Ann", "Ann Lee", "Lee, Ann", "Jörg Müller", "日本語", "a  b", " a", "a ", "=?x", "a.b",
+    "\"quoted\"", "a\\b", "<x@y.co>", "x@y.co", "a (b)", "_?=!*+-/", "😀 smile",
+    String.ofList (List.replicate 70 'n'), String.ofList (List.replicate 40 'é'),
+    "long " ++ String.ofList (List.replicate 30 '😀')]
+
+def strict : List String :=
+  ["a@b.co", "first.last+tag@mail.example.com", "!#$%&'*+/=?^_`{|}~-@xn--bcher-kva.example",
+    String.ofList (List.replicate 64 'l') ++ "@sub-1.example.org"]
+
+/-- A header field's value unfolded: its lines, each after the first begun with a space. -/
+def unfolded (lines : List (List Char)) : String := String.ofList ([' '].intercalate lines)
+
+def readsBack (m : Mailbox) : Bool :=
+  let name := if m.name.toList.all (· == ' ') then "" else m.name
+  match NameAddr.read? (unfolded (Mail.mailbox [] m)) with
+  | some a => a.name == name && a.address == m.address.val && a.mailbox? == some { m with name }
+  | none => false
+
+def written : List Mailbox :=
+  shown.flatMap fun name => strict.filterMap fun address => Mailbox.of? address name
+
+/-- The addresses the strict check took of the cases its own oracle generates. -/
+def strictCases : List String :=
+  ((Checks.Mail.package.cases 5000 0).toList.filterMap fun c => String.fromUTF8? c.input).filter
+    fun s => (Address.of? s).isSome
+
+def tests : List (String × Bool) :=
+  [ ("nameaddr: a name, an encoded name, a quoted local part and UTF-8",
+      NameAddr.read? "Ann Lee <a@b.co>" == some ⟨"Ann Lee", "a", "b.co"⟩
+        && NameAddr.read? "=?UTF-8?Q?J=C3=B6rg?= =?utf-8?b?IE0=?= <j@b.co>" == some ⟨"Jörg M", "j", "b.co"⟩
+        && NameAddr.read? "\"Lee, Ann\" <\"a b\"@b.co>" == some ⟨"Lee, Ann", "a b", "b.co"⟩
+        && NameAddr.read? "Zoë <zoë@例え.jp>" == some ⟨"Zoë", "zoë", "例え.jp"⟩
+        && NameAddr.read? " a@b.co " == some ⟨"", "a", "b.co"⟩),
+    ("nameaddr: a line break, an encoded one, a comment, a group and a literal are refused",
+      ["a@b.co\r\nBcc: x@y.co", "=?UTF-8?Q?a=0D=0ABcc:_x?= <a@b.co>", "a@b.co (Ann)",
+        "g: a@b.co;", "a@[1.2.3.4]", "=?KOI8-R?Q?a?= <a@b.co>", "=?UTF-8?B?!?= <a@b.co>",
+        "Ann <a@b.co", "Ann a@b.co", "", "<>", "\"\"@b.co"].all fun s => (NameAddr.read? s).isNone),
+    ("nameaddr: a list, and no empty entry",
+      NameAddr.readList? "\"a, b\" <c@d.co>, e@f.co" == some [⟨"a, b", "c", "d.co"⟩, ⟨"", "e", "f.co"⟩]
+        && (NameAddr.readList? "a@b.co,").isNone && (NameAddr.readList? "").isNone),
+    ("nameaddr: the strict mailbox of an address that is one, none of another",
+      ((NameAddr.read? "Ann <a@b.co>").bind (·.mailbox?)) == Mailbox.of? "a@b.co" "Ann"
+        && ((NameAddr.read? "Zoë <zoë@b.co>").bind (·.mailbox?)).isNone),
+    (s!"nameaddr: {written.length} mailboxes the message writer writes read back", 80 ≤ written.length
+      && written.all readsBack),
+    (s!"nameaddr: {strictCases.length} addresses the strict check takes are read as themselves",
+      300 ≤ strictCases.length && strictCases.all fun s =>
+        (NameAddr.read? s).map (fun a => (a.name, a.address)) == some ("", s)) ]
 
 /-! ## Cases -/
 
@@ -96,41 +149,50 @@ def edges : List Case :=
 
 /-! ## Where ours departs from Go -/
 
-/-- The text with its quoted strings taken out, and whether one held a tab. -/
-def unquoted : List Char → List Char × Bool
-  | [] => ([], false)
+/-- The text with its quoted strings taken out, all after one that does not close. -/
+def unquoted : List Char → List Char
+  | [] => []
   | '"' :: rest =>
     match _h : quoted? rest with
-    | some (_, after) =>
-      let (out, tab) := unquoted after
-      (out, tab)
-    | none =>
-      let body := rest.takeWhile (· != '"')
-      ([], body.contains '\t')
-  | c :: rest =>
-    let (out, tab) := unquoted rest
-    (c :: out, tab)
+    | some (_, after) => unquoted after
+    | none => []
+  | c :: rest => c :: unquoted rest
 termination_by cs => cs.length
 decreasing_by
   · have := quoted?_length (cs := rest) (by assumption); simp only [List.length_cons]; omega
   · simp
 
 def atoms (s : List Char) : List (List Char) :=
-  ((unquoted s).1.splitBy fun a b => wordChar a && wordChar b).filter fun w => w.all wordChar
+  ((unquoted s).splitBy fun a b => wordChar a && wordChar b).filter fun w => w.all wordChar
 
 def Departure := List Char → Bool
 
-/-- A quoted string that reads once its tabs are spaces. -/
-def tabQuoted (s : List Char) : Bool :=
-  let quotes := s.splitBy fun a b => a != '"' && b != '"'
-  s.contains '\t' && quotes.any fun q => q.contains '\t' &&
-    (lex ('"' :: q.map (fun c => if c == '\t' then ' ' else c) ++ ['"'])).isSome
+/-- The text with each tab inside a quoted string made a space. -/
+def spaceTabs : Bool → List Char → List Char
+  | _, [] => []
+  | true, '\\' :: c :: rest => '\\' :: (if c == '\t' then ' ' else c) :: spaceTabs true rest
+  | true, '"' :: rest => '"' :: spaceTabs false rest
+  | true, c :: rest => (if c == '\t' then ' ' else c) :: spaceTabs true rest
+  | false, '"' :: rest => '"' :: spaceTabs true rest
+  | false, c :: rest => c :: spaceTabs false rest
 
-def undecoded (s : List Char) : Bool :=
-  (atoms s).any fun w =>
+/-- Why an atom shaped as an encoded word is refused, when Go reads it. -/
+def undecoded (s : List Char) : Option String :=
+  (atoms s).findSome? fun w =>
     match wordParts? w with
-    | some (charset, encoding, text) => (decodeWord? charset encoding text).isNone
-    | none => false
+    | some (charset, encoding, text) =>
+      match payload? encoding text with
+      | none => some "Go reads an atom shaped as an encoded word whose text is not Q or strict Base64 as itself, or as Base64 with unused bits set; ours refuses it"
+      | some bytes =>
+        match charsetText? charset bytes with
+        | none =>
+          if ["utf-8", "us-ascii", "iso-8859-1"].contains (String.ofList (charset.map Char.toLower)) then
+            some "Go reads a byte of an encoded word that is not its charset's as U+FFFD; ours refuses it"
+          else some "Go drops an encoded word of a charset it does not know when a word came before it; ours refuses it"
+        | some chars =>
+          if chars.all clean then none
+          else some "Go keeps a control character an encoded word decodes to; ours refuses it"
+    | none => none
 
 def overBounds (s : List Char) (go : Json) : Bool :=
   let addresses := match go with
@@ -152,7 +214,7 @@ def emptyEntry (s : List Char) : Bool :=
 
 /-- A blank before `@` or before `>`, outside a quoted string. -/
 def blankInside (s : List Char) : Bool :=
-  let out := (unquoted s).1
+  let out := unquoted s
   (out.zip out.tail).any fun (a, b) => isBlank a && (b == '@' || b == '>')
 
 def package : Package where
@@ -165,15 +227,15 @@ def package : Package where
   known c go :=
     match String.fromUTF8? c.input, answer c, go with
     | some s, none, some go =>
-      let cs := s.toList
-      let out := (unquoted cs).1
+      let cs := spaceTabs false s.toList
+      let out := unquoted cs
       if out.any (fun c => c == '(' || c == ')') then
         some "Go reads comments, and a name from the one after an address; ours refuses them"
       else if out.any (fun c => c == ':' || c == ';') then some "Go reads a group; ours refuses it"
       else if out.contains '[' then some "Go reads a domain literal; ours a dot-atom"
-      else if tabQuoted cs then some "Go keeps a tab of a quoted string; ours refuses a control character"
-      else if undecoded cs then
-        some "Go reads an encoded word that does not decode as an atom, an invalid byte as U+FFFD, and keeps a control character one decodes to; ours refuses each"
+      else if cs != s.toList && (answer ⟨c.op, (String.ofList cs).toUTF8⟩).isSome then
+        some "Go keeps a tab of a quoted string; ours refuses a control character"
+      else if let some reason := undecoded cs then some reason
       else if overBounds cs go then
         some "ours bounds a local part at 64 bytes, a domain at 253 and a mailbox at 1024 characters"
       else if c.op == "list" && emptyEntry cs then

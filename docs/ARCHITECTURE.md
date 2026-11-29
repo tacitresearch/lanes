@@ -136,8 +136,8 @@ the axiom gate that lists its theorems.
 - **AWS**: role credentials kept fresh by a pure machine, email through SES, SQS's calls, and
   CloudFront's signed URLs and cookies. `Lanes/Services/Aws/`, tests in `Tests/Aws/`. Gate:
   `Tests/Axioms/Services.lean`.
-- **Mail and SMTP**: messages written as RFC 5322 and MIME say, and an SMTP client that is a pure
-  state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
+- **Mail and SMTP**: messages written as RFC 5322 and MIME say, mailboxes read with their names,
+  and an SMTP client that is a pure state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
   `Tests/Axioms/Lib.lean`.
 - **PostgreSQL and the store model**: the frontend/backend protocol 3.0 in Lean, a connection as
   a pure step, a pool, the deadline of a connection's request, and a model of a transactional
