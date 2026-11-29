@@ -16,6 +16,7 @@ public import Lanes.Db.ReadOnlySound
 public import Lanes.Db.RelaySound
 public import Lanes.Db.WorkerSound
 public import Lanes.Db.Wp
+public import Lanes.Lib.Encoding.DerSound
 public import Lanes.Lib.Encoding.Json.BasicSound
 public import Lanes.Lib.Encoding.Json.ParserSound
 public import Lanes.Lib.Encoding.Json.PrinterSound
@@ -27,6 +28,7 @@ public import Lanes.Proof.MapIOSound
 public import Lanes.Runtime.KernelSound
 public import Lanes.Runtime.KernelTimers
 public import Lanes.Runtime.SchedSound
+public import Lanes.Runtime.Cores
 public import Lanes.Web.Auth.RowsSound
 public import Lanes.Web.Auth.TokenSound
 public import Lanes.Web.Html.BasicSound

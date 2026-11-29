@@ -10,10 +10,10 @@ public import Lanes.Web.Http.Direct
 /-!
 # The relay off the runtime is the relay in the system
 
-`Http.serveHandler` runs no runtime: the task that put a request before the gate makes the
+`Http.serveCores` runs no runtime: the core that put a request before its gate makes the
 relay's step (`Lanes.Web.Http.Direct`). This file proves that nothing is lost by it.
 
-`Direct.World` is what the server runs, as a transition system: the front's state, the relay's
+`Direct.World` is what one core runs, as a transition system: the front's state, the relay's
 outputs the gate has not yet taken, and what has not yet left. Its events are a request
 arriving, a deadline passing, an input that is no request coming in (a reply of the store), the
 gate taking an output of the relay, something leaving (an answer of the gate, or an output of

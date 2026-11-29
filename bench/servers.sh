@@ -2,7 +2,7 @@
 # shellcheck shell=bash
 
 # Every server, in the order run.sh runs them.
-ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes
+ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes lanes-handler
   lanes-io lanes-par lanes-io-par lanes-many lanes-many-par lanes-heavy lanes-heavy-par)
 
 # The servers whose routes run one transaction on PostgreSQL each. run.sh runs them when they are
@@ -25,6 +25,8 @@ WAITING=${WAITING:-1024}
 # server's CPUs, and the N share POOL.
 server_processes() { case $1 in *-x[0-9]*) echo "${1##*-x}" ;; *) echo 1 ;; esac; }
 
+# CORES is the loops of a server on loops (lanes-handler, lanes-db-*): 0, the default, is as many
+# as the process has CPUs, and for a database server at most as many as its pool has connections.
 # The threads of the servers that run in parallel: IO_THREADS run connections
 # (ServerConfig.ioThreads) and WORKERS run the actors (Runtime.Config.workers); by default
 # a quarter of LEAN_NUM_THREADS each, which run.sh sets to the server's CPUs. K actors in
@@ -39,7 +41,7 @@ quarter_cpus() { local n=$(( ${LEAN_NUM_THREADS:-4} / 4 )); echo $(( n > 0 ? n :
 server_argv() {
   local name=${1%-x[0-9]*} port=$2 dir=$3 bin=.lake/build/bin
   local pool=$(( POOL / $(server_processes "$1") ))
-  local io=${IO_THREADS:-$(quarter_cpus)} workers=${WORKERS:-$(quarter_cpus)}
+  local io=${IO_THREADS:-$(quarter_cpus)} workers=${WORKERS:-$(quarter_cpus)} cores=${CORES:-0}
   case $name in
     go1) SERVER=(env GOMAXPROCS=1 .build/hello -port "$port") ;;
     go) SERVER=(.build/hello -port "$port") ;;
@@ -55,7 +57,9 @@ server_argv() {
     lanes-many-par) SERVER=("$bin/benchMany" "$port" "$K" 0 "workers=$workers") ;;
     lanes-heavy) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN") ;;
     lanes-heavy-par) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN" "workers=$workers") ;;
-    lanes-db-read|lanes-db-write|lanes-db-contend) SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING") ;;
+    lanes-handler) SERVER=("$bin/benchDb" "$port" "cores=$cores") ;;
+    lanes-db-read|lanes-db-write|lanes-db-contend)
+      SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" "cores=$cores") ;;
     lanes-db-read-runtime|lanes-db-write-runtime)
       SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" path=runtime) ;;
     go-db-read|go-db-write|go-db-contend) SERVER=(.build/db -port "$port" -pool "$pool") ;;

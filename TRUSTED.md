@@ -62,7 +62,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 969 lines
+`Lanes/Web/IO/Server.lean`, 943 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -91,6 +91,40 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     SIGHUP, keeps the old one when the load throws. A failure's reason is OpenSSL's and holds
     no key. Without `tls` nothing of TLS is loaded or called.
 
+### The server on loops
+
+`Lanes/Web/IO/Cores.lean`, 629 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 101 lines\
+`native/loop.c`, 295 lines
+
+- **Does:** `Http.serveCores` serves an application whose logic is a handler on threads, each
+  on a CPU of its own with a loop over its sockets. The C binds non-blocking TCP sockets and
+  their readiness (epoll, or kqueue). The Lean does what `Conn.step`,
+  `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
+  `Direct.replied` and `Ops.front` return.
+- **Trusted:**
+  - *The C.* It reads and writes the bytes it is given, and reports a socket each time it
+    becomes readable or writable. A socket that failed or hung up is reported readable.
+  - *Readiness.* A socket is read until a read gives fewer bytes than asked or none, and one
+    the C reported as hung up until a read finds its end, so no
+    byte waits for a report that will not come.
+  - *One thread.* Every reference a core makes is used by its thread alone. The cores share
+    `Cores.Shared` and the parts of `Ops`, which a core reads and writes at its ticks and for
+    its operators, and what `serveCores` was given.
+  - *The path.* Each core is one `Http.Direct.World`: it has its own gate, with an equal share
+    of `maxPending`, and its own ids, a stride of 2^48 apart. Each call it starts is the one
+    `Direct.admitted` returned, and each reply it hands the gate is that call's, once.
+  - *Deadlines.* Each tick, `tick_ms` apart, a core passes every deadline that has passed to
+    its connection or to the gate, breaks a connection whose client has not taken what was
+    written for `write_ms`, and closes one that lingered `linger_ms`.
+  - *Stop.* A core that sees the server stop, at its next tick, takes no more connections,
+    answers every request in flight `503` and tells every connection.
+- **Not tested:** a client that does not take what is written (`write_ms`), the wait of
+  `linger_ms`, a core that refuses at its share of `connections_max`, a socket still readable
+  after 16 reads in a turn, an answer for an earlier use of a socket's number, a core that
+  cannot start, and more than one core on macOS, whose kernel gives every connection to one
+  listening socket.
+
 ### Waiting for a stop signal
 
 `Lanes/Runtime/IO/Signal.lean`, 51 lines
@@ -107,7 +141,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 114 lines
+`Lanes/Web/IO/Ops.lean`, 126 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
@@ -366,7 +400,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 430 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 429 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -411,12 +445,20 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 306 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 305 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 436 lines
+
+`IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
+an attempt as `Stage.begin` and `Stage.next` say.
 
 - **Trusted:**
   - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`,
     and `ROLLBACK` when it ended otherwise. Each attempt runs from the start, at the call's one
     context: the wall clock, 8 random bytes and the ids the supply gives.
+  - On a core's loop, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
+    checkin and expiry, and does what it answers. A connection's number is never used again. A
+    connection that closed is handed back as not reusable. Each tick it looks at the deadlines
+    of connections that open, of requests without their reply and of calls without a connection.
   - `BEGIN` goes with the first operation's statement as one request (`Request.beginThen`).
     After an error in a batch PostgreSQL skips every message up to the `Sync`, so a statement
     sent with a `BEGIN` that failed is not run. An attempt whose first reply is an error sends
@@ -438,7 +480,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     as one that did not commit (`Attempt.dropped`), which `Retry.next` tries again. So an
     exception thrown after `COMMIT` was sent would run again a transaction that may have
     committed.
-- **Not tested:** No mutant covers these three.
+- **Not tested:** On a core's loop: a connection lost after `COMMIT` is sent, the deadlines of
+  a request and of a connection that opens, the pool's refusal and a checkout that expires, a
+  fetch of ids that fails, and SCRAM. `Tests/PostgresCores.lean` runs only beside a PostgreSQL.
+  On tasks, no mutant covers these three.
   - That an attempt is `SERIALIZABLE`. Read committed differs only when two calls interleave so
     that each writes what the other read. A test cannot arrange that through handlers whose
     transactions run whole, and the oracle's three calls at once find it only by chance.
@@ -452,11 +497,12 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Serving with the typed store
 
-`Lanes/Web/IO/Store.lean`, 71 lines
+`Lanes/Web/IO/Store.lean`, 58 lines
 
-- **Trusted:** `Http.serveHandler` does what `Http.Direct.World` models. Each call it starts
-  is the one `Direct.admitted` returned, and each result it hands over is that call's, once. A
-  call that throws is answered unknown. `Postgres.Typed.Store.call` throws only between
+- **Trusted:** `Http.serveStore` runs each call the port reads on a task of its own and hands
+  its result back as an input, once. A call that throws is answered unknown.
+  `Postgres.Typed.serve` (`Lanes/Services/Postgres/IO/Serve.lean`) serves on loops exactly
+  when `Store.loopAddress?` and `onLoops` say a loop does all that is asked. `Postgres.Typed.Store.call` throws only between
   attempts: what an attempt throws, and what making the call's context throws, it catches
   itself ("The typed store's driver").
 
@@ -572,11 +618,11 @@ against their RFCs' vectors and libpq's answers, not proved.
 - **Progress.** No statement about time is proved. Assumed: the workers run, wake and steal,
   and the agenda's thread pushes each timer when the clock reaches it. A worker steps an actor
   on at most `budget` items before it requeues it, and no bound is proved. Liveness theorems
-  are of fair runs (`System.Run.Fair`). That the runtime's runs are fair is assumed. With no
-  runtime (`Http.serveHandler`), they are of runs of `Http.Direct.World` in which the ticker
-  passes each deadline that stays armed, the gate is given each result of a call, and each
-  call is started and each answer written (`Run.Expires`, `Run.Takes`, `Run.Leaves`). That
-  the server's runs are such is assumed. So is that the store answers every call
+  are of fair runs (`System.Run.Fair`). That the runtime's runs are fair is assumed. On loops
+  (`Http.serveCores`), they are of runs of `Http.Direct.World` in which a core's ticks pass
+  each deadline that stays armed, the gate is given each result of a call, and each call is
+  started and each answer written (`Run.Expires`, `Run.Takes`, `Run.Leaves`). That a core's
+  runs are such is assumed. So is that the store answers every call
   (`Db.Answers`).
 - **A jobs table's time.** Assumed: a lease (`lease_ms`) outlasts an attempt (`attempt_ms`) on
   the worker's clock, so a job is not attempted twice at once. With instances' clocks apart by

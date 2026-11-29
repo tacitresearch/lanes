@@ -22,6 +22,9 @@ through the workflow.
 - `std-unlimited`: `std` with no limit of requests per connection.
 - `lanes`: `Lanes.Http.serve` with one actor (`Server.system`) that answers each request, on
   one worker (`LanesHello.lean`).
+- `lanes-handler`: `Postgres.Typed.serve` with a handler whose transaction has no operation
+  (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
+  loops (`Http.serveCores`), `CORES` of them.
 - `lanes-io`: `lanes` with its connections on `IO_THREADS` threads of the server's own
   (`ServerConfig.ioThreads`).
 - `lanes-par`: `lanes` on `WORKERS` workers (`Runtime.Config.workers`). It has one actor, so it
@@ -35,7 +38,7 @@ through the workflow.
 The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
 `run.sh` runs them when they are named, and starts a PostgreSQL for them.
 
-- `lanes-db-read`: `Postgres.Typed.serve`, with no runtime behind the gate, and one `get` of
+- `lanes-db-read`: `Postgres.Typed.serve`, on loops (`CORES` of them), and one `get` of
   the connection's own row (`LanesDb.lean`).
 - `lanes-db-write`: a `get` and an `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
@@ -469,6 +472,40 @@ with `BEGIN` still sent alone:
   and conditions, 3.8% on the event loop's lock, 10.8% not split.
 - A task worker waits for the event loop's lock in the send for 31% of its time, and 1.6
   threads wait for that lock on average.
+
+### On loops one process serves what Go serves, on fewer cores
+
+c7a.16xlarge, idle, 2026-11-29, commit 65114ebf1134. The server is pinned to CPUs 0 to 31.
+For hello-world the load generator has 32 to 63. For the database routes it has 32 to 47 and
+PostgreSQL 16.15 has 48 to 63. Three runs of 10 s, medians, `POOL` 64, `WAITING` 8,192.
+`lanes-handler` and `lanes-db-*` are `Postgres.Typed.serve` on 32 loops, each with 2
+connections to PostgreSQL. No run was disturbed and no request failed.
+
+Requests a second at 64 / 256 / 1,024 connections. The other columns are at 256.
+
+| server | req/s | server CPU µs/req | server cores | PostgreSQL cores |
+| --- | --- | ---: | ---: | ---: |
+| `go` | 137,469 / 418,808 / 653,281 | 50.8 | 21.3 | |
+| `lanes` | 29,916 / 11,661 / 2,851 | 190.4 | 2.2 | |
+| `lanes-handler` | 662,435 / 1,330,566 / 1,350,905 | 23.8 | 31.7 | |
+| `go-db-read` | 122,583 / 130,396 / 130,950 | 192.3 | 25.1 | 9.5 |
+| `lanes-db-read` | 127,164 / 122,933 / 121,175 | 89.3 | 11.0 | 11.3 |
+| `go-db-write` | 32,273 / 32,552 / 32,546 | 249.9 | 8.1 | 4.5 |
+| `lanes-db-write` | 25,576 / 32,024 / 31,996 | 132.5 | 4.2 | 6.8 |
+
+- Hello-world: at 256 and 1,024 connections the load generator uses 31.8 and 32.0 of its 32
+  CPUs, so 1,350,905 is its limit as much as the server's.
+- Reads stop where Go's stop, with the server on 11 of its 32 cores. In the prototype's runs
+  (pull request #408) 34 to 37 of PostgreSQL's 64 backends waited there for
+  `LWLock:SerializableFinishedList`.
+- Writes stop at PostgreSQL's commits, 32,000 a second with 64 connections, for both. At 64
+  connections the loops serve 25,576: 64 connections do not give each of 32 cores work for its
+  2 connections to PostgreSQL.
+- A read costs PostgreSQL 92 µs under Lanes and 73 µs under Go, and a write 213 µs and 139 µs.
+  Lanes' driver has each statement parsed at each use. Go doing the same (`go-db-read-exec`,
+  `go-db-write-exec`, commit 4d6c9542) costs PostgreSQL 105 µs a read and 213 µs a write, where
+  Go with prepared statements costs it 74 µs and 144 µs.
+- `lanes` is one actor on a runtime behind the server on tasks.
 
 ### What has no result
 

@@ -118,6 +118,7 @@ inductive Ask where
   | count
   | mode
   | modeOfTransaction
+  deriving DecidableEq
 
 def count : Query String := do
   return s!"{((← tallies.query.get [.text "a"]).map (·.count)).getD 0}"
