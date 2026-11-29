@@ -23,6 +23,7 @@ import Tests.Oracle.Pem
 import Tests.Oracle.QuotedPrintable
 import Tests.Oracle.Metrics
 import Tests.Oracle.Multipart
+import Tests.Oracle.Normalize
 import Tests.Oracle.RateLimit
 import Tests.Oracle.SigV4
 import Tests.Oracle.Sniff

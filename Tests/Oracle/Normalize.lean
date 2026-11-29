@@ -43,6 +43,12 @@ def every : List Case :=
     let s := String.ofList ((tabled.drop (40 * i)).take 40)
     [text s "nfc", text s "nfd"]
 
+/-- A pair at each end of each range of `Hangul.compose?`, inside it and one past it. -/
+def hangulBounds : List String :=
+  ["\u1100\u1161", "\u1112\u1175\u11C2", "\uAC00\u11A8", "\uD788\u11C2",
+    "\u10FF\u1161", "\u1113\u1161", "\u1100\u1160", "\u1100\u1176",
+    "\uAC00\u11A7", "\uAC00\u11C3", "\uAC01\u11A8", "\uD7A4\u11A8", "a\u11A8"]
+
 def examples : List String :=
   ["", "Hello", "é", "é", "Å", "Å", "q̣̇", "ǟ", "ǟ", "각",
     "각", "̈́", "क़", "ো", "ḍ̇", "à֮̀̕b"]
@@ -51,6 +57,7 @@ def package : Package where
   name := "normalize"
   reference := .python "unicode"
   edges := examples.flatMap (fun s => [text s "nfc", text s "nfd"]) ++ every
+    ++ hangulBounds.map (text · "nfc")
   case := case
   answer := answer
   recorded := 600
@@ -90,8 +97,9 @@ def tests : List (String × Bool) :=
       let s := String.ofList ((List.range Normalization.firstDecomposition).map Char.ofNat)
       nfc s == s && nfd s == s),
     ("normalize: a hundred thousand marks in falling order of class",
-      let marks := String.ofList ((List.replicate 50000 ['́', '̣']).flatten)
-      (nfc ("a" ++ marks)).length == 100000) ]
+      let marks := String.ofList ((List.replicate 50000 ['\u0301', '\u0323']).flatten)
+      nfc ("a" ++ marks) == String.ofList
+        ('\u1EA1' :: List.replicate 49999 '\u0323' ++ List.replicate 50000 '\u0301')) ]
 
 def codes (field : String) : String :=
   String.ofList ((field.splitOn " ").map fun h => Char.ofNat (hexNat h))
