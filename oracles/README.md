@@ -194,9 +194,14 @@ every module a row names exists, and so does every path it cites.
 
 Every proof about an application's data is a proof against the model of the store
 (`Lanes/Db/Query.lean`, `Lanes/Db/Model.lean`). These oracles compare the model with PostgreSQL.
-`oracles/postgres/run.sh --version V` runs them on the version `V` that
-`oracles/postgres/build.sh` builds from pinned source. `LANES_ORACLE_CASES` is the number of
-generated cases of each, 2,000 in `run.sh`.
+
+- Nightly CI runs them on the distribution's PostgreSQL 16 and on 16.16, 17.12 and 18.7
+  (`.github/workflows/services.yml`).
+- `oracles/postgres/run.sh --version V` runs them on the version `V` that
+  `oracles/postgres/build.sh` builds from pinned source: 16.15, 16.16, 17.11, 17.12 or 18.7.
+- `LANES_ORACLE_CASES` is the number of generated cases of each, 2,000 in `run.sh`.
+
+What they run on:
 
 - `db` (`Tests/Oracle/Service/Db.lean`) runs through the driver
   (`Lanes/Services/Postgres/IO/Db.lean`): 500 calls one at a time, 240 three at once, migrations
@@ -208,17 +213,20 @@ generated cases of each, 2,000 in `run.sh`.
 - Their schema (`Tests/Oracle/Service/Pg.lean`) has each column type as a key, as an index
   column and as a nullable column, a key of four columns, a table of key columns only, two
   unique indexes on one table, and a jobs table.
-- Their values are the edges of each type: 16 integers with both extremes, 35 texts (empty,
+- Their values are the edges of each type: 19 integers with both extremes, 33 texts (empty,
   control characters, U+0080, U+FFFF, U+10000, U+10FFFF, quotes, a backslash) and 15 byte
-  strings (empty, zero bytes, bytes that are not UTF-8, all 256 values).
+  strings (empty, zero bytes, bytes that are not UTF-8, all 256 values). `lake test` checks the
+  pools hold them (`Edges.poolsWitnessed`).
 
 `edges` (`Tests/Oracle/Service/Edges.lean`), one call at a time:
 
-- 80,000 calls of 201,266 steps. Every answer is compared with `Txn.run`. After each 40 calls
-  the rows are read by SQL the store does not write, text and bytes as hex, and compared with
-  the model's.
-- A step in 40 is one the schema does not admit: a NUL in a text, a `NULL` key, a short row, a
-  long key, a limit over `Scan.limit_max`, a `NULL` bound, an index that is not the table's. Its call aborts and writes nothing.
+- 80,000 calls. Every answer is compared with `Txn.run`. After each 40 calls the rows are read
+  by SQL the store does not write, text and bytes as hex, and compared with the model's.
+- Every value of the pools is written as a key and as an index value, and each table is scanned
+  by its key and by each index, both ways.
+- A step in 40 is one the schema does not admit: a NUL in a text of a row, of a key, of a
+  scan's equality and of a bound; a `NULL` key; a short row; a long key; a limit over
+  `Scan.limit_max`; an index that is not the table's. Its call aborts and writes nothing.
 - The longest text and bytes whose insert fits one message, 1,048,533 and 524,265 bytes, are
   written and read back.
 - Scans with the limit 10,000 over 10,050 rows.
@@ -226,7 +234,7 @@ generated cases of each, 2,000 in `run.sh`.
   nothing. A key or index value of more than about 2,692 bytes that do not compress fails with
   `54000` and writes nothing.
 - A database encoded in EUC_JP orders text by that encoding's bytes. The catalog's comparison
-  with the schema (`Sql.catalogDiff`) refuses it.
+  with the schema (`Sql.tablesDiff`) refuses it.
 - With `bytea_output` set to `escape` a read of bytes fails.
 
 `histories` (`Tests/Oracle/Service/Histories.lean`), transactions open at once:
@@ -236,34 +244,42 @@ generated cases of each, 2,000 in `run.sh`.
 - Each call is recorded when it begins and when its result is known. `State.run` then checks
   that some order of the calls, each inside its own span, gives every answer and the rows read
   at the end.
-- 2,000 histories at random, 9,025 calls: operations, read-then-write steps, the outbox's
-  `enqueue`, `claim`, `finish` and `cancel`, calls that only read, half of them `READ ONLY`, and
-  ids drawn from a sequence.
-- 15 shapes, 20 runs each (`shapes`): two inserts of one key, write skew, two increments,
-  phantoms, a read-only query between two writers, each write that answers `false` beside the
-  write that would make it answer `true`, two claims of one job.
-- Each shape and a quarter of the histories also run on tables of 2,000 rows, where
-  PostgreSQL's predicate locks are on rows and on different pages.
+- A run also fails when a call fails for anything but a conflict or an abort its steps allow,
+  and when no call commits.
+- 20 shapes carry the check (`shapes`), 20 runs each: two inserts of one key, write skew, two
+  increments, phantoms on the key and on an index of integers, of text, and of a boolean and
+  bytes, a key of four columns, a read-only query between two writers, each write that answers
+  `false` beside the write that would make it answer `true`, two claims of one job, and three
+  transactions whose only order breaks real time. 19 must meet a conflict, and each run is
+  checked to have met one.
+- Histories at random are the wider and weaker net: 2,000, three calls in four a read of one
+  of two shared rows followed by a write of the other.
+- The test of the test: the same shapes and 300 of the histories run at `REPEATABLE READ`, and
+  the check passes only if the model refuses at least half the shapes and one history. On
+  17.11 it refuses 12 of the 20 shapes and 21 of the 300 histories.
+- Each shape also runs on tables of 2,000 rows, and a quarter of the histories do, where
+  PostgreSQL's predicate locks are on rows and on different pages. `ints` and `uniques` alone
+  are filled.
 - Sequences: 2,000 blocks drawn on 8 connections at once are disjoint; a sequence that cycles,
   counts down, or has another increment is found; an id a row already holds is given all the
   same, and the insert under it answers `false`.
-- With the insert rewritten as `ON CONFLICT DO NOTHING`, the shape "an insert that finds its
-  key" is refused on 16.15 and 17.11 and allowed on 16.16, 17.12 and 18.7; 2 of 4,000 random
-  histories are refused on 17.11.
 
 `faults` (`Tests/Oracle/Service/Faults.lean`), connections lost:
 
-- 2,000 calls. At a request chosen at random, `COMMIT` included, the client closes its socket
-  once the request is sent, or the backend is ended (`pg_terminate_backend`) before or after
-  the request is sent.
+- 2,000 calls of one attempt. At a request chosen at random, `COMMIT` included, the client
+  closes its socket once the request is sent, or the backend is ended (`pg_terminate_backend`)
+  before or after the request is sent.
 - Once the backend is gone every row is read, and `State.run` checks the run: committed took
   effect, failed did not, unknown did either.
-- A call is answered unknown only when the last request it sent was its `COMMIT`. Unknown
-  results are seen both to have taken effect and not.
+- A call is answered unknown only when the last request it sent was its `COMMIT`. A call
+  whose backend was ended before `COMMIT` was sent never took effect.
+- Not established: where inside `COMMIT` a fault landed. In the runs, a socket closed once
+  `COMMIT` was sent left a call that took effect every time, and a backend ended once it was
+  sent had already answered.
+- The driver's new attempt after a lost connection is not run: the oracle's connection is its
+  own.
 
-Not compared: PostgreSQL stopped or failed over (a committed call is assumed durable), a server
-with triggers, rules, constraints or defaults the schema does not declare, and
-`synchronous_commit` off.
+What is still assumed of PostgreSQL is listed in `Lanes/Services/Postgres/README.md`.
 
 ## Services
 

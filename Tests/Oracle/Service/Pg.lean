@@ -131,6 +131,15 @@ def Step.reads : Step → Bool
   | .job (.due ..) => true
   | _ => false
 
+/-- Whether a step may abort its call: one the schema does not admit, or an enqueue, whose id
+may be taken. -/
+def aborts : Step → Bool
+  | .op o => !o.valid
+  | .tally scan _ => !scan.valid
+  | .branch first _ second => !first.valid || !second.valid
+  | .job (.enqueue ..) => true
+  | _ => false
+
 /-! ## Values at the edges -/
 
 /-- The first four are far apart, so that with `filler` between them they are on different pages

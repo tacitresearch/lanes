@@ -102,10 +102,17 @@ def compare : Value → Value → Ordering
 theorem compare_text (a b : String) :
     Value.compare (.text a) (.text b) = Ord.compare a.toUTF8 b.toUTF8 := rfl
 
-/-- Bytes, and so text, are compared byte by byte, and a prefix is before what it begins. -/
+/-- Bytes, and so text, are compared as the lists of their bytes are. -/
 theorem compare_bytes (a b : ByteArray) :
     Value.compare (.bytes a) (.bytes b) = Ord.compare a.data.toList b.data.toList := by
   simp [Value.compare, ← ByteArray.compare_data_data, Array.compare_eq_compare_toList]
+
+/-- Bytes are never after bytes they begin. -/
+theorem compare_bytes_prefix (a b : ByteArray) : Value.compare (.bytes a) (.bytes (a ++ b)) ≠ .gt := by
+  rw [compare_bytes, ByteArray.data_append, Array.toList_append]
+  induction a.data.toList with
+  | nil => cases b.data.toList <;> simp [List.compare_nil_cons]
+  | cons x xs ih => simpa [List.compare_cons_cons, Ordering.then_eq_gt] using ih
 
 end Value
 

@@ -14,7 +14,13 @@ sent, or it is ended once the request is sent. `COMMIT` is one of the requests.
 Once the backend is gone, every row is read, and the run is checked against the model
 (`State.run`): a call answered committed took effect, one answered failed did not, and one
 answered unknown did either. A call is answered unknown only when the last request it sent was
-its `COMMIT`.
+its `COMMIT`, and one whose backend was ended before that `COMMIT` was sent never took effect.
+
+Not established: where inside `COMMIT` a fault landed. A closed socket or an ended backend
+after `COMMIT` is sent leaves a result that took effect or did not, and the oracle cannot tell a
+`COMMIT` that never reached the backend from one ended while it ran. A call is one attempt on
+the oracle's own connection, so the driver's new attempt after a lost connection
+(`Retry.next`, `Lanes/Services/Postgres/IO/Db.lean`) is not run here.
 
 The first runs are kept in `oracles/postgres/faults.jsonl`, and `lake test` checks them against
 the model again.
@@ -47,6 +53,8 @@ structure Outcome where
   tookEffect : Option Bool
   /-- The fault, the request it was at, and the replies the call had. -/
   how : String
+  fault : Fault
+  steps : List Step
 
 def atCommit (c : Client) : IO Bool := do
   let some r ← c.running.get | return false
@@ -111,7 +119,7 @@ def faulted (host : String) (port : UInt16) (keeper : Client) (seed : Nat) : IO 
         | .committed rows => some (some rows == ((handler.txn everything).run ended).toOption.map (·.1))
         | _ => none
     | _ => none
-  return { events, result, happened, atCommit := lostCommit, tookEffect, how }
+  return { events, result, happened, atCommit := lostCommit, tookEffect, how, fault, steps }
 
 def recorded : Nat := 40
 
@@ -128,34 +136,54 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
   let mut faults := 0
   let mut committed := 0
   let mut failed := 0
-  let mut unknownYes := 0
-  let mut unknownNo := 0
-  let mut unknownSame := 0
+  let mut odd := 0
+  -- Unknown results by fault: the cut, the backend ended before `COMMIT` was sent, and after;
+  -- each as took effect, did not, changed nothing.
+  let mut cut := (0, 0, 0)
+  let mut before := (0, 0, 0)
+  let mut after := (0, 0, 0)
   for seed in [0:runs] do
     let o ← faulted host port keeper seed
     unless allows o.events do
       refused := refused + 1
       IO.println s!"  not allowed, seed {seed}, {o.how}: {(runJson "" o.events).compress.take 20000}"
     if o.happened then faults := faults + 1
+    let count := fun (n : Nat × Nat × Nat) => match o.tookEffect with
+      | some true => (n.1 + 1, n.2.1, n.2.2)
+      | some false => (n.1, n.2.1 + 1, n.2.2)
+      | none => (n.1, n.2.1, n.2.2 + 1)
     match o.result with
     | .committed _ => committed := committed + 1
-    | .failed _ => failed := failed + 1
+    | .failed why =>
+      failed := failed + 1
+      let expected := match why with
+        | .unavailable => o.happened
+        | .aborted _ => o.steps.any aborts
+        | _ => false
+      unless expected do
+        odd := odd + 1
+        IO.println s!"  failed, and neither a connection lost nor an abort: seed {seed}, {repr why}, {o.how}"
     | .unknown =>
       unless o.atCommit do
         early := early + 1
         IO.println s!"  unknown, and the last request sent was not COMMIT: seed {seed}, {o.how}"
-      match o.tookEffect with
-      | some true => unknownYes := unknownYes + 1
-      | some false => unknownNo := unknownNo + 1
-      | none => unknownSame := unknownSame + 1
+      match o.fault with
+      | .cut _ => cut := count cut
+      | .endedBefore => before := count before
+      | .endedAfter => after := count after
     if seed < recorded then lines := lines ++ [runJson s!"a connection lost, seed {seed}" o.events]
   let took := (← IO.monoMsNow) - start
   let version ← serverVersion w
   keeper.close
-  return ([(s!"faults on PostgreSQL {version}: {runs} calls in {took} ms, {faults} lost their connection: {committed} committed, {failed} failed, {unknownYes} unknown that took effect, {unknownNo} unknown that did not, {unknownSame} unknown that changed nothing; the model allows every one ({refused} refused)",
+  let show_ := fun (n : Nat × Nat × Nat) => s!"{n.1} took effect, {n.2.1} did not, {n.2.2} changed nothing"
+  return ([(s!"faults on PostgreSQL {version}: {runs} calls of one attempt in {took} ms, {faults} lost their connection: {committed} committed, {failed} failed; the model allows every one ({refused} refused)",
       refused == 0),
+    (s!"faults: a call fails only when its connection was lost before COMMIT was sent, or a step aborts it ({odd} others)", odd == 0),
     (s!"faults: a call is answered unknown only when the last request it sent was its COMMIT ({early} others)", early == 0),
-    ("faults: an unknown result was seen both to take effect and not to", 0 < unknownYes && 0 < unknownNo)],
+    (s!"faults: unknown after the backend was ended before COMMIT was sent never took effect ({show_ before})",
+      before.1 == 0 && (runs < 300 || 0 < before.2.1)),
+    (s!"faults: unknown after the socket was closed once COMMIT was sent ({show_ cut}), and after the backend was ended once it was sent ({show_ after}); where in COMMIT each landed is not observed",
+      runs < 300 || (0 < cut.1 + after.1 && 0 < cut.2.1 + after.2.1 + before.2.1))],
     lines)
 
 def replay (lines : List Json) : List (String × Bool) :=

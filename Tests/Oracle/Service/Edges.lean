@@ -90,6 +90,37 @@ def sequential (c : Client) (seed calls : Nat) : IO (List Event × List String) 
   let differ ← differing (← c.connection) db
   return (events, wrong ++ differ.map (s!"the rows of {·} are not the model's"))
 
+/-! ## Every value of the pools -/
+
+def everyValue : List Step :=
+  let scans := [texts, blobs, ints].flatMap fun t => (none :: t.indexes.map some).flatMap fun index =>
+    [Order.asc, .desc].map fun order => Step.op (.scan { table := t, index, order, limit := 100 })
+  textPool.map (fun s => Step.op (.insert texts [.text s, .text s, .null]))
+    ++ bytesPool.map (fun b => .op (.insert blobs [.bytes b, .bytes b, .bool true]))
+    ++ intPool.map (fun i => .op (.insert ints (intRow i i)))
+    ++ scans
+
+/-- The pools hold what the README says: a character of four UTF-8 bytes on each side of the
+place where UTF-8's order and UTF-16's part, and both ends of the integers. -/
+def poolsWitnessed : Bool :=
+  let at_ := fun (n : Nat) => String.singleton (Char.ofNat n)
+  textPool.length == 33 && intPool.length == 19 && bytesPool.length == 15
+    && [0xffff, 0x10000, 0x10ffff].all (fun n => textPool.contains (at_ n))
+    && Value.compare (.text (at_ 0xffff)) (.text (at_ 0x10000)) == .lt
+    && Value.compare (.text (at_ 0xe000)) (.text (at_ 0x10000)) == .lt
+    && intPool.contains 9223372036854775807 && intPool.contains (-9223372036854775808)
+
+/-- Every value of the pools as a key and as an index value, each table then scanned by its key
+and by each index, both ways. -/
+def allValues (c : Client) : IO (List (String × Bool)) := do
+  empty (← c.connection)
+  let result ← c.call everyValue
+  let rows := match result with
+    | .committed outs => (outs.map fun | .rows rs => rs.length | _ => 0).sum
+    | _ => 0
+  return [(s!"edges: every value of the pools is a key and an index value, {textPool.length} texts through U+10FFFF, {bytesPool.length} byte strings and {intPool.length} integers, and scans by key and by index, both ways, answer {rows} rows in the model's order",
+    poolsWitnessed && 0 < rows && (compare (Db.empty schema) everyValue result).isOk)]
+
 /-! ## The largest values -/
 
 /-- The largest `n` up to `most` for which `fits n`, when `fits` holds up to some size and not
@@ -238,6 +269,7 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
     if seed < recorded then lines := lines ++ [runJson s!"one at a time, seed {seed}" events]
   let took := (← IO.monoMsNow) - start
   let checks := [(s!"edges on PostgreSQL {← serverVersion w}: {seeds * 40} calls of {steps} steps in {took} ms, every answer and every row is the meaning's ({wrong} runs differ)", wrong == 0)]
+    ++ (← allValues c)
     ++ (← atBound c "an ASCII text" (longText "x") (s!"t = repeat('x', {·})"))
     ++ (← atBound c "a text of two-byte characters" (longText "é") (s!"t = repeat('é', {·})"))
     ++ (← atBound c "a byte string" longBytes (s!"y = decode(repeat('a5', {·}), 'hex')"))
@@ -252,7 +284,8 @@ def replay (lines : List Json) : List (String × Bool) :=
   let read := lines.filterMap readRun
   [ (s!"edges, recorded: {read.length} runs read", read.length == lines.length && !lines.isEmpty),
     ("edges, recorded: every answer is the meaning's", read.all fun (_, events) => exact events),
-    ("edges, recorded: every run is one the model allows", read.all fun (_, events) => allows events) ]
+    ("edges, recorded: every run is one the model allows", read.all fun (_, events) => allows events),
+    ("edges: the pools hold the edges the README names", poolsWitnessed) ]
 
 def oracle : Oracle where
   name := "edges"

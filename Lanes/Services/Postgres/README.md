@@ -33,6 +33,28 @@ Status: **checked: model plus oracle**.
   with TLS that `scripts/with-postgres --tls` makes (`Tests/PostgresLive.lean`,
   `Tests/PostgresTls.lean`, `Tests/Worker.lean`), nightly in `.github/workflows/services.yml`.
 
+## What is assumed of PostgreSQL
+
+The oracles compare the model of the typed store with PostgreSQL (`oracles/README.md`, "The
+typed store against PostgreSQL"). Nothing tests these:
+
+- A committed call survives PostgreSQL crashing, stopping or failing over to a replica.
+- The server has no trigger, rule, constraint, default or generated column the schema does
+  not declare. Indexes are not compared with the catalog.
+- A backend ended inside the processing of `COMMIT` leaves the transaction committed or not,
+  and never half of it.
+- The driver's IO (`IO/Client.lean`, `IO/Db.lean`) under a lost connection: the faults run on
+  the oracle's own connection, with one attempt a call.
+- `SERIALIZABLE` holds for more than three transactions open at once.
+- `SERIALIZABLE` holds for scans by an index and for keys that are not integers beyond the
+  shapes that name them: on tables of several pages only integer keys are run.
+- PostgreSQL's predicate locks stay sound when it promotes them for want of memory
+  (`max_pred_locks_per_transaction`), and when autovacuum runs during a transaction.
+- Server settings other than the database's encoding and `bytea_output`: an application that
+  sets `default_transaction_read_only`, `transaction_deferrable` or a `search_path` runs on
+  what was not compared.
+- `synchronous_commit` is on.
+
 ## Connecting
 
 `Client.fromEnv conninfo` takes each option from the connection string (`keyword=value` pairs or

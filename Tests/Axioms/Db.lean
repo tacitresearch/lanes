@@ -13,6 +13,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Value.compare_bytes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Value.compare_bytes
 
+/-- info: 'Lanes.Db.Value.compare_bytes_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Value.compare_bytes_prefix
+
 -- Lanes.Db.Columns
 /-- info: 'Lanes.Db.Columns.toRow_of_ofRow' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Columns.toRow_of_ofRow

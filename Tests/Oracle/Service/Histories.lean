@@ -13,11 +13,16 @@ when its result is known, with every answer, and the run is checked against the 
 (`State.run`): some order of the calls, each inside its own span, one at a time, gives every
 answer and the rows read at the end.
 
-- **Histories at random.** A first call fills the tables, then each client runs one or two calls
-  on the same few keys: operations, read-then-write steps, the outbox's transactions, and calls
-  that only read, half of them `READ ONLY`. A call that enqueues may first draw its job's id
-  from a sequence.
-- **Shapes.** The interleavings known to be delicate, each run several times (`shapes`).
+- **Shapes.** The interleavings known to be delicate (`shapes`), which carry the check. All
+  but one must meet a conflict, and a run that meets none fails.
+- **Histories at random.** A first call fills the tables, then each client runs one or two
+  calls: mostly a read of one of two shared rows and a write of the other, else operations,
+  read-then-write steps and the outbox's transactions. Calls that only read are `READ ONLY`
+  half the time. A call that enqueues may first draw its job's id from a sequence.
+- **What fails a run.** The model refusing it; a call that fails for anything but a conflict or
+  an abort its steps allow (`Seen.honest`); no call committing.
+- **The test of the test.** The shapes and the histories run again at `REPEATABLE READ`, and
+  the model must refuse at least half the shapes and one history.
 - **Tables of several pages.** Each shape, and a quarter of the histories, run again on tables
   that hold `fillerRows` rows between the keys used, so that PostgreSQL's predicate locks are on
   rows and on different pages, where on a small table one page holds everything.
@@ -66,15 +71,6 @@ structure Seen where
   steps : List Step
   result : Result (List Out)
   met : List String
-
-/-- Whether a step may abort its call: one the schema does not admit, or an enqueue, whose id
-may be taken. -/
-def aborts : Step → Bool
-  | .op o => !o.valid
-  | .tally scan _ => !scan.valid
-  | .branch first _ second => !first.valid || !second.valid
-  | .job (.enqueue ..) => true
-  | _ => false
 
 namespace Seen
 
