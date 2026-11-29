@@ -168,7 +168,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 264 lines
+`Lanes/Web/IO/Client.lean`, 263 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -550,7 +550,7 @@ an attempt as `Stage.begin` and `Stage.next` say.
 
 ### The HTTP wire format
 
-`Lanes/Web/Http/Wire.lean`, 526 lines\
+`Lanes/Web/Http/Wire.lean`, 537 lines\
 `Lanes/Web/Http/Grammar.lean`, 72 lines
 
 - **Trusted:** This is pure code. These parts of it are tested, not proved, and the rest is
