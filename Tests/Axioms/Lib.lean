@@ -618,6 +618,12 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Unicode.nfd_of_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Unicode.nfd_of_lt
 
+/-- info: 'Lanes.Unicode.nfc_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfc_eq
+
+/-- info: 'Lanes.Unicode.nfd_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfd_eq
+
 -- Lanes.Lib.Mail.AddressSound
 /-- info: 'Lanes.Mail.NameAddr.read?_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Mail.NameAddr.read?_iff
@@ -630,3 +636,9 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Mail.NameAddr.readList?_clean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Mail.NameAddr.readList?_clean
+
+/-- info: 'Lanes.Mail.NameAddr.read?_address' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.NameAddr.read?_address
+
+/-- info: 'Lanes.Mail.NameAddr.readList?_address' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.NameAddr.readList?_address
