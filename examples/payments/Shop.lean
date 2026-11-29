@@ -133,8 +133,7 @@ def add (job now_ms order amount : Int64) : Txn Bool := do
     else pure false
 
 def place (job now_ms : Int64) (key : String) (order amount : Int64) : Txn Reply := do
-  discard <| charges.enqueue job s!"charge-{job.toInt}-{key}" { order, amount, placed_ms := now_ms } 0
-  pure .placed
+  if ← placed.once key (add job now_ms order amount) then pure .placed else pure .refused
 
 /-- What a webhook about a payment of `amount` says of its order: nothing unless the order is
 of that amount; paid once the payment succeeded, which nothing undoes; declined if not paid
