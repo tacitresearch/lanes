@@ -118,11 +118,11 @@ thread a core, each with its own connections from clients and to PostgreSQL
   has TLS, streams or `arrive`. The next section applies to it.
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, or
   `lanes: serving on tasks, the relay on a runtime:` and why.
-- On macOS a process has one loop unless `cores` says more: its kernel gives every connection
-  of a port to one listening socket.
 - The loops are as many as the CPUs the process may use, and at most as many as the pool has
   connections (`Pool.Config.max`, 10 by default). Each loop has an equal share of the pool, of
-  `waiting_max`, of `connections_max` and of the gate's `maxPending`.
+  `waiting_max` and of the gate's `maxPending`.
+- One more thread accepts. It gives a connection to the loop that holds the fewest, and closes
+  it when the loops hold `connections_max` between them.
 - Each thread pins itself to one of the process's CPUs, the first loop to the first. Give two
   processes on one machine different CPUs (`taskset`, or a container's CPU set).
 - Measured on 32 cores (`bench/README.md`, "On loops one process serves what Go serves, on

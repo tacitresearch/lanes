@@ -82,7 +82,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Encoding/Cbor/Derive.lean` | | Typed values to and from `Cbor`, not bytes; each reads back (`Cbor.Fields.readObject_object`, `Cbor.Codec.ofAlts`), and `Tests/Cbor.lean` pins the shapes against the JSON's |
 | `Lanes/Lib/Encoding/Cbor/Encode.lean` | `oracles/cbor2` | Also Appendix A (`Tests/Cbor.lean`). Known: cbor2's canonical order puts shorter keys first (RFC 7049), where RFC 8949 §4.2.1 sorts them bytewise; cbor2 writes every NaN as `f97e00` |
 | `Lanes/Lib/Encoding/Csv.lean` | `oracles/go/csv` | Known: Go reads CRLF inside a quoted field as LF, where we keep the field as written |
-| `Lanes/Lib/Encoding/Der.lean` | `oracles/go/der` | Also X.690's examples (`Tests/Oracle/Der.lean`); proved to read exactly what it writes (`Der.read?_eq_some_iff`). Known: Go reads a tag number past 30, any depth where ours stops at `Der.Limits.maxDepth`, a UTCTime without seconds, a time with an offset from UTC and a GeneralizedTime with a fraction of a second, and refuses a subidentifier of 2^31 or more |
+| `Lanes/Lib/Encoding/Der.lean` | `oracles/go/der` | Also X.690's examples (`Tests/Oracle/Der.lean`); proved to read exactly what it writes (`Der.read?_eq_some_iff`). Known: Go reads a tag number past 30, any depth where ours stops at `Der.Limits.maxDepth`, a UTCTime without seconds, a time with an offset from UTC and a GeneralizedTime with a fraction of a second, an INTEGER past `Der.Limits.maxIntegerBytes` and an OBJECT IDENTIFIER past `Der.Limits.maxOidBytes`, and refuses a subidentifier of 2^31 or more |
 | `Lanes/Lib/Encoding/Digits.lean` | | Numbers in a base, read back as written (`Lanes/Lib/Encoding/Digits.lean`'s theorems); compared through every format that uses them |
 | `Lanes/Lib/Encoding/Float.lean` | `oracles/go/float` | Known: Go reads `inf`, `infinity` and `nan` in any case, hexadecimal floats and an underscore between digits, has no bound on a text's length, and takes the first 800 of more digits before the point for the whole number; proved to read back what it writes (`Binary64.parse_format`) |
 | `Lanes/Lib/Encoding/Pem.lean` | `oracles/go/pem` | Known: Go reads RFC 1421's headers, Base64 whose unused bits are set, and goes on to the next BEGIN line when a block does not read; proved to read back what it writes (`Pem.decode_write`) |
@@ -147,6 +147,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Front.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Gate.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Grammar.lean` | | RFC 9110's tokens and field values, used by the reader and the writer |
+| `Lanes/Web/Http/Accept.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Admit.lean` | | Decisions and a system, not a format |
 | `Lanes/Web/Http/Direct.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Loopback.lean` | | A front end with no socket for tests, not a format: its bytes are `Conn`'s and `Wire`'s |

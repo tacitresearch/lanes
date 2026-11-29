@@ -242,7 +242,7 @@ theorem accepts_good (id at_s : Int64) :
     · split
       · exact Txn.All.bind (Txn.All.map _ (Txn.All.single (good_sessions _ rfl))) fun _ => .pure _
       · exact .pure _
-    · exact .pure _
+    · exact Txn.All.bind (close_good _) fun _ => .pure _
   · exact .pure _
 
 syntax "txn_good" : tactic
