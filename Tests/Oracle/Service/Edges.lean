@@ -51,19 +51,22 @@ def differing (w : Wire) (db : Db) : IO (List String) :=
     let stored ← w.rows s!"SELECT {", ".intercalate (t.columns.map sqlText)} FROM {Lanes.Postgres.Sql.quote t.name}"
     return if sorted stored == sorted ((db.rows t.name).map (·.map modelText)) then none else some t.name
 
-/-- One call compared with its meaning on `db`: the database after it, or how it differs. -/
-def compare (db : Db) (steps : List Step) (result : Result (List Out)) : Except String Db :=
+/-- One call compared with its meaning on `db`: the database after it, or how it differs. A
+record keeps of a failure only that it is one, so a record is compared with `recorded`. -/
+def compare (db : Db) (steps : List Step) (result : Result (List Out)) (recorded : Bool := false) :
+    Except String Db :=
   match (handler.txn steps).run db, result with
   | .ok (outs, db'), .committed outs' =>
     if outs == outs' then .ok db' else .error s!"{repr steps}: {repr outs'}, not {repr outs}"
   | .error _, .failed (.aborted _) => .ok db
+  | .error _, .failed _ => if recorded then .ok db else .error s!"{repr steps}: {repr result}, not aborted"
   | expected, _ => .error s!"{repr steps}: {repr result}, not {repr (expected.map (·.1))}"
 
 /-- Whether each call of a run answered as its meaning says, from the empty tables. -/
 def exact (events : List Event) : Bool :=
   let rec go (db : Db) : List Event → Bool
     | .inl c :: .inr r :: rest =>
-      match compare db c.request r.result with
+      match compare db c.request r.result (recorded := true) with
       | .ok db' => c.id == r.id && go db' rest
       | .error _ => false
     | [] => true

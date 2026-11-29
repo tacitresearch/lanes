@@ -190,7 +190,8 @@ def op (g : Gen) (t : Table) : IO Op := do
 /-- An operation the schema does not admit, which aborts its call before it is sent. -/
 def refused (g : Gen) (t : Table) : IO Op := do
   let r ← row g t
-  match ← g.below 6 with
+  match ← g.below 7 with
+  | 6 => return .scan { table := t, index := some { name := "by_none", columns := [0] }, limit := 1 }
   | 0 => return .insert t (r.set 0 (.text "a\x00b"))
   | 1 => return .upsert t (r.set 0 .null)
   | 2 => return .update t (r.dropLast)
@@ -234,10 +235,19 @@ def obj (j : Json) (name : String) : Option Json := (j.getObjVal? name).toOption
 
 def bool? (j : Json) (name : String) : Option Bool := (j.getObjVal? name >>= Json.getBool?).toOption
 
+/-- An index by its name, with its columns too, so that one its table does not declare reads
+back. -/
+def indexJson (i : Index) : Json :=
+  Json.mkObj [("name", i.name), ("columns", .arr (i.columns.map fun (n : Nat) => (n : Json)).toArray), ("unique", i.unique)]
+
+def readIndex (j : Json) : Option Index := do
+  let columns ← (← (j.getObjVal? "columns" >>= Json.getArr?).toOption).toList.mapM (·.getNat?.toOption)
+  return { name := ← str? j "name", columns, unique := ← bool? j "unique" }
+
 def opJson : Op → Json
   | .get t k => Json.mkObj [("op", "get"), ("table", t.name), ("key", rowJson k)]
   | .scan s => Json.mkObj [("op", "scan"), ("table", s.table.name),
-      ("index", (s.index.map fun i => Json.str i.name).getD .null), ("eq", rowJson s.eq),
+      ("index", (s.index.map indexJson).getD .null), ("eq", rowJson s.eq),
       ("lower", boundJson s.lower), ("upper", boundJson s.upper), ("desc", s.order == .desc), ("limit", s.limit)]
   | .insert t r => Json.mkObj [("op", "insert"), ("table", t.name), ("row", rowJson r)]
   | .update t r => Json.mkObj [("op", "update"), ("table", t.name), ("row", rowJson r)]
@@ -252,8 +262,7 @@ def readOp (j : Json) : Option Op := do
   | "scan" =>
     let index ← match ← obj j "index" with
       | .null => some none
-      | .str name => (t.indexes.find? (·.name == name)).map some
-      | _ => none
+      | i => (readIndex i).map some
     return .scan { table := t, index, eq := ← cells "eq", lower := ← obj j "lower" >>= readBound,
                    upper := ← obj j "upper" >>= readBound,
                    order := if ← bool? j "desc" then .desc else .asc, limit := ← nat? j "limit" }
@@ -461,7 +470,7 @@ def receive (c : Client) (wait_ms : Nat) : IO Unit := do
     | .error fields => Lanes.Postgres.Sql.sqlstate fields
     | .committed => "committed"
     | .rolledBack => "rolled back"
-    | .tooManyRows => "too many rows"
+    | .tooLarge => "too large"
     | .refused _ => "refused"
     | .unknown => "unknown"
   let r := { r with replies := r.replies ++ [kind] }

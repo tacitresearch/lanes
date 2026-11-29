@@ -218,7 +218,7 @@ generated cases of each, 2,000 in `run.sh`.
   the rows are read by SQL the store does not write, text and bytes as hex, and compared with
   the model's.
 - A step in 40 is one the schema does not admit: a NUL in a text, a `NULL` key, a short row, a
-  long key, a limit over `Scan.limit_max`, a `NULL` bound. Its call aborts and writes nothing.
+  long key, a limit over `Scan.limit_max`, a `NULL` bound, an index that is not the table's. Its call aborts and writes nothing.
 - The longest text and bytes whose insert fits one message, 1,048,533 and 524,265 bytes, are
   written and read back.
 - Scans with the limit 10,000 over 10,050 rows.

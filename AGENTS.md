@@ -104,6 +104,9 @@ says how each is run and recorded.
 - `oracles/moto/run.sh`, `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the
   service, run our clients against it, and check the runs against the models. `--record`
   rewrites the records.
+- `oracles/postgres/run.sh --version 18.7` runs on a PostgreSQL that
+  `oracles/postgres/build.sh` builds from pinned source into `.cache/postgres`. It takes about
+  four minutes a version. `LANES_ORACLE_CASES=40` makes it a few seconds.
 
 ### Tests of a front end, and proof work
 
