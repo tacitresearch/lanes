@@ -107,11 +107,11 @@ def close (w : Wire) : IO Unit := w.tell .stop
 
 end Wire
 
-/-- A connection as `lanes_trust` to `lanes_test` of the server `scripts/postgres-test-server`
+/-- A connection as `lanes_trust` to a database of the server `scripts/postgres-test-server`
 makes, open for requests. -/
-def Wire.connect (host : String) (port : UInt16) : IO Wire := do
+def Wire.connect (host : String) (port : UInt16) (database : String := "lanes_test") : IO Wire := do
   let some ip := Std.Net.IPv4Addr.ofString host | throw (IO.userError s!"{host} is not an IPv4 address")
-  let cfg : Conn.Config := { user := "lanes_trust", database := "lanes_test" }
+  let cfg : Conn.Config := { user := "lanes_trust", database }
   let socket ← TCP.Socket.Client.mk
   (socket.connect (.v4 ⟨ip, port⟩)).block
   socket.noDelay

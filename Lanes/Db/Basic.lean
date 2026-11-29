@@ -98,6 +98,15 @@ def compare : Value → Value → Ordering
   | .bool a, .bool b => Ord.compare a b
   | a, b => Ord.compare a.rank b.rank
 
+/-- Text is compared as its UTF-8 bytes are, which are the bytes the driver sends. -/
+theorem compare_text (a b : String) :
+    Value.compare (.text a) (.text b) = Ord.compare a.toUTF8 b.toUTF8 := rfl
+
+/-- Bytes, and so text, are compared byte by byte, and a prefix is before what it begins. -/
+theorem compare_bytes (a b : ByteArray) :
+    Value.compare (.bytes a) (.bytes b) = Ord.compare a.data.toList b.data.toList := by
+  simp [Value.compare, ← ByteArray.compare_data_data, Array.compare_eq_compare_toList]
+
 end Value
 
 /-- Rows, or keys, compared column by column. -/

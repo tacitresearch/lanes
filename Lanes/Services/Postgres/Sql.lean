@@ -16,7 +16,8 @@ their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lea
 (rule 3.9).
 
 - **Tables.** `create` gives a table's `CREATE TABLE` and `CREATE INDEX` statements: `bigint`,
-  `bytea`, `text COLLATE "C"` (so that text compares byte by byte, as `Value.compare` does) and
+  `bytea`, `text COLLATE "C"` (so that text compares byte by byte, as `Value.compare` does, in
+  a database encoded in UTF-8, which the catalog's comparison with the schema requires) and
   `boolean`, `NOT NULL` unless the column is nullable, the primary key, and each index.
 - **Values.** Parameters and results are in text: integers in decimal, bytes as `\x` and
   lowercase hex, booleans as `t` and `f`. A value reads back from its parameter
@@ -197,9 +198,10 @@ def statements (file : String) : List String :=
     else (done, cur ++ [line])) ([], [])
   if cur.isEmpty then done else done ++ ["\n".intercalate cur]
 
-/-- The columns of the tables of the current schema, from the catalog, in order. -/
+/-- The columns of the tables of the current schema, from the catalog, in order; for a text
+column, its collation and the database's encoding, which together give its order. -/
 def columnsQuery : Statement :=
-  { sql := "SELECT table_name::text, column_name::text, data_type::text, is_nullable::text, collation_name::text FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY table_name, ordinal_position" }
+  { sql := "SELECT table_name::text, column_name::text, data_type::text, is_nullable::text, collation_name::text, CASE WHEN data_type = 'text' THEN current_setting('server_encoding') END FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY table_name, ordinal_position" }
 
 /-- The primary keys' columns, in order. -/
 def keysQuery : Statement :=
@@ -216,7 +218,7 @@ def expectedColumns (schema : Schema) : List (List (Option String)) :=
   ((schema.map (·.name)).mergeSort (fun a b => decide (a ≤ b))).flatMap fun name =>
     ((schema.find? (·.name == name)).map (·.columns)).getD [] |>.map fun c =>
       [some name, some c.name, some (catalogType c.ty), some (if c.nullable then "YES" else "NO"),
-       if c.ty == .text then some "C" else none]
+       if c.ty == .text then some "C" else none, if c.ty == .text then some "UTF8" else none]
 
 /-- What `keysQuery` answers for the schema. -/
 def expectedKeys (schema : Schema) : List (List (Option String)) :=

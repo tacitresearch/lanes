@@ -399,19 +399,20 @@ structure Running where
 structure Client where
   host : String
   port : UInt16
+  database : String
   wire : IO.Ref (Option Wire)
   running : IO.Ref (Option Running)
 
 namespace Client
 
-def new (host : String) (port : UInt16) : IO Client :=
-  return { host, port, wire := ← IO.mkRef none, running := ← IO.mkRef none }
+def new (host : String) (port : UInt16) (database : String := "lanes_test") : IO Client :=
+  return { host, port, database, wire := ← IO.mkRef none, running := ← IO.mkRef none }
 
 /-- The client's connection, a new one if it has none open. -/
 def connection (c : Client) : IO Wire := do
   if let some w ← c.wire.get then
     unless ← w.closed do return w
-  let w ← Wire.connect c.host c.port
+  let w ← Wire.connect c.host c.port c.database
   c.wire.set (some w)
   return w
 

@@ -3,7 +3,8 @@ name: Services
 # The service oracles (oracles/README.md): the S3 client, its POST forms and multipart uploads,
 # the SES adapter and SQS's calls against moto, and
 # the store's adapter against PostgreSQL (the distribution's version), each run checked against
-# our model of the service. Then the live tests that skip without a PostgreSQL, against one with
+# our model of the service. The job `postgres` runs the PostgreSQL oracles again on each version
+# of its list, built from pinned source (oracles/postgres/build.sh). Then the live tests that skip without a PostgreSQL, against one with
 # TLS: `lake test` (the client, its TLS and pool, the jobs worker), the to-do list's typed store
 # (todoLive) and the reminders' outbox. They start services and take longer than a pull request
 # should wait, so they run nightly on the default branch and by hand; the pure oracles run in
@@ -85,3 +86,42 @@ jobs:
           path: |
             oracles/moto/*.jsonl
             oracles/postgres/*.jsonl
+
+  postgres:
+    needs: runner
+    runs-on: ${{ fromJSON(needs.runner.outputs.label) }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["16.16", "17.12", "18.7"]
+    env:
+      LANES_PG_CACHE: ${{ github.workspace }}/../lanes-postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+      - uses: ./.github/actions/lean
+      - name: PostgreSQL ${{ matrix.version }}, built before
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: built
+        with:
+          path: ${{ env.LANES_PG_CACHE }}/${{ matrix.version }}
+          key: postgres-${{ runner.os }}-${{ runner.arch }}-${{ matrix.version }}
+      - name: Bison and flex, to build PostgreSQL
+        if: steps.built.outputs.cache-hit != 'true'
+        run: |
+          if ! command -v bison >/dev/null || ! command -v flex >/dev/null; then
+            sudo apt-get update -q && sudo apt-get install -yq bison flex
+          fi
+      - name: Build PostgreSQL ${{ matrix.version }}
+        run: oracles/postgres/build.sh ${{ matrix.version }}
+      - if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.LANES_PG_CACHE }}/${{ matrix.version }}
+          key: postgres-${{ runner.os }}-${{ runner.arch }}-${{ matrix.version }}
+      - name: Build
+        run: lake build lanesServiceOracle
+      - name: The store models against PostgreSQL ${{ matrix.version }}
+        run: oracles/postgres/run.sh --version ${{ matrix.version }}

@@ -151,6 +151,44 @@ def atIndexBound (c : Client) : IO (List (String × Bool)) := do
     ("edges, known: a key one byte longer, which the model admits, fails with 54000 and writes nothing",
       over == .failed (.error "54000"))]
 
+/-! ## Settings of the server the model assumes -/
+
+def catalogDiff (w : Wire) : IO (List String) := do
+  return Lanes.Postgres.Sql.catalogDiff schema (← w.rows Lanes.Postgres.Sql.columnsQuery.sql)
+    (← w.rows Lanes.Postgres.Sql.keysQuery.sql)
+
+/-- In a database whose encoding is not UTF-8, `COLLATE "C"` sorts text by the bytes of that
+encoding: U+3042 is before U+FF71 in UTF-8 and after it in EUC_JP. The catalog's comparison
+with the schema names each text column there, so an application refuses to start. -/
+def otherEncoding (host : String) (port : UInt16) (ours : Client) : IO (List (String × Bool)) := do
+  let c ← Client.new host port "lanes_eucjp"
+  let w ← c.connection
+  let errors ← create w
+  let first : Row := [.text "\u3042", .text "s", .null]
+  let second : Row := [.text "\uFF71", .text "s", .null]
+  let steps := [Step.op (.insert texts first), .op (.insert texts second), .op (.scan { table := texts, limit := 10 })]
+  let result ← c.call steps
+  let diff ← catalogDiff w
+  c.close
+  return [("edges: in a database encoded in EUC_JP a scan orders text by that encoding's bytes, and not as the model does",
+      errors.isEmpty && result == .committed [.flag true, .flag true, .rows [second, first]]
+        && ((handler.txn steps).run (Db.empty schema)).toOption.map (·.1) == some [.flag true, .flag true, .rows [first, second]]),
+    ("edges: the catalog's comparison with the schema refuses that database, and takes the one encoded in UTF-8",
+      diff.any (· == "column not declared: pg_texts, k, text, NO, C, EUC_JP") && (← catalogDiff (← ours.connection)).isEmpty)]
+
+/-- With `bytea_output` set to `escape`, bytes are not read as other bytes: the read fails. -/
+def escapedBytes (c : Client) : IO (List (String × Bool)) := do
+  let w ← c.connection
+  empty w
+  let row : Row := [.bytes ⟨#[0x5c, 0x78, 0x41]⟩, .bytes ⟨#[0, 0xff]⟩, .bool true]
+  let written ← c.call [.op (.insert blobs row)]
+  discard <| w.rows "SET bytea_output = 'escape'"
+  let read ← c.call [.op (.get blobs (blobs.keyOf row))]
+  discard <| w.rows "RESET bytea_output"
+  let again ← c.call [.op (.get blobs (blobs.keyOf row))]
+  return [("edges: with bytea_output set to escape a read of bytes fails, and answers no other bytes",
+    written == .committed [.flag true] && (read matches .failed _) && again == .committed [.row (some row)])]
+
 /-! ## The largest scan -/
 
 def manyRows : Nat := Scan.limit_max + 50
@@ -202,6 +240,8 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
     ++ (← atBound c "a byte string" longBytes (s!"y = decode(repeat('a5', {·}), 'hex')"))
     ++ (← atIndexBound c)
     ++ (← atLimit c)
+    ++ (← escapedBytes c)
+    ++ (← otherEncoding host port c)
   c.close
   return (checks, lines)
 

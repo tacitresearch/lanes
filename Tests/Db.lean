@@ -95,7 +95,7 @@ def sqlTests : List (String × Bool) :=
     ("typed store migrations: the catalog the schema expects agrees with it, and a column missing is named",
       Lanes.Postgres.Sql.catalogDiff [kv] (Lanes.Postgres.Sql.expectedColumns [kv]) (Lanes.Postgres.Sql.expectedKeys [kv]) == []
         && Lanes.Postgres.Sql.catalogDiff [kv] ((Lanes.Postgres.Sql.expectedColumns [kv]).take 2) (Lanes.Postgres.Sql.expectedKeys [kv])
-          == ["column missing: kv, n, bigint, YES, NULL"]) ]
+          == ["column missing: kv, n, bigint, YES, NULL, NULL"]) ]
 
 def retryTests : List (String × Bool) :=
   let fields (code : String) : List Lanes.Postgres.Field := [{ code := 'C'.toNat.toUInt8, value := code }]
