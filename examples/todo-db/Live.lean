@@ -40,7 +40,8 @@ def main : IO UInt32 := do
     if dropped.isEmpty then Postgres.Typed.prepare cfg schema migrations [ids] else pure dropped).block
   unless problems.isEmpty do IO.println s!"{problems}"; return 1
   let store : Postgres.Typed.Store Request Answer :=
-    { pool := ← Postgres.Pool.new cfg, handler := handler true, ids := ← Postgres.Typed.Source.new ids }
+    { pool := ← Postgres.Pool.new cfg, handler := handler true, ids := ← Postgres.Typed.Source.new ids
+      queries := queries true }
   let requests := [Request.add 7 "milk", .add 7 "eggs", .add 7 "milk", .add 8 "milk", .complete 7 2, .list 7]
   -- What each request was answered, `none` if it was given up.
   let answered : Array (IO.Promise (Option Answer)) ← requests.toArray.mapM fun _ => IO.Promise.new

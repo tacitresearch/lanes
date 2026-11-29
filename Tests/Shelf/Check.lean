@@ -57,7 +57,7 @@ def buggy (config : Config) : Db.Handler Request Answer where
   ids := 1
   txnAt c
     | .delete _ file => do
-      match (← onShelf config).find? (·.id == file) with
+      match (← (onShelf config).txn).find? (·.id == file) with
       | some u =>
         let _ ← uploads.delete [.text u.owner, .int file]
         return .deleted file

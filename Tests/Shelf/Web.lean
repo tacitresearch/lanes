@@ -214,7 +214,9 @@ def bridge (s : Settings) : Bridge (Db.Relay.sig Request Answer) where
   decode := decode s
   encode
     | .answered id a => some (id, encode s a)
-    | .failed id => some (id, page (Message "Not now" "The shelf is not available; try again.") 503)
+    | .failed id => some (id, page (Message "Not now" "Nothing was changed. Try again.") 503)
+    | .unknown id =>
+      some (id, page (Message "Not known" "The shelf may or may not have changed. Look at it before trying again.") 500)
     | .call _ => none
   prepare := prepare s
 
