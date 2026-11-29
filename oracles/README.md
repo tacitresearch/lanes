@@ -102,7 +102,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Log.lean` | | Proved one line of JSON text that the parser reads back as the record (`Log.render_oneLine`, `Log.parse_render`); its fields in `slog`'s order checked by hand (`Tests/Log.lean`) |
 | `Lanes/Lib/Metrics.lean` | `oracles/go/expfmt` | |
 | `Lanes/Lib/Mail.lean` | | Imports the modules below |
-| `Lanes/Lib/Mail/Address.lean` | `oracles/go/mail` | Mailboxes and lists against `net/mail` (`Tests/Oracle/NameAddr.lean`, `oracles/go/mail/nameaddr.jsonl`). Known: Go reads comments, groups, domain literals, a tab of a quoted string and an empty entry of a list, reads an encoded word that does not decode as an atom or with U+FFFD, keeps a control character one decodes to, drops one of an unknown charset after another word, and has no bounds; ours takes blanks before `@` and `>`. Proved to accept exactly its grammar (`Lanes.Mail.NameAddr.read?_iff`) |
+| `Lanes/Lib/Mail/Address.lean` | `oracles/go/mail` | Mailboxes and lists against `net/mail` (`Tests/Oracle/NameAddr.lean`, `oracles/go/mail/nameaddr.jsonl`). Known: Go reads comments, groups, domain literals, a tab of a quoted string and an empty entry of a list, reads an encoded word that does not decode as an atom or with U+FFFD, keeps a control character one decodes to, drops one of an unknown charset after another word, reads a character past ASCII of general category Cc, Cf (but U+200C and U+200D), Zl or Zp, written or encoded, reads U+FE6B and U+FF20 in a local part or a domain, and has no bounds; ours takes blanks before `@` and `>`. Proved to accept exactly its grammar (`Lanes.Mail.NameAddr.read?_iff`) |
 | `Lanes/Lib/Mail/Basic.lean` | `oracles/go/mail` | The address check against `net/mail` (`Tests/Aws/Mail.lean`): Go takes more forms, each a known difference |
 | `Lanes/Lib/Mail/Message.lean` | `oracles/aiosmtpd` | Python's `email` reads the messages written (`Tests/Oracle/Message.lean`): each mailbox's name and address, the subject, the bodies and no defect. Known: Python makes each run of blanks in a name one space and counts a control character in a header as a defect, encoded or not. Proved to be CR LF lines within 998 octets (`Mail.Message.wellformed`) |
 | `Lanes/Lib/Mail/Outbox.lean` | | Not a format: what an answer means to the outbox and to the email model, tested (`Tests/Smtp.lean`) |
@@ -147,6 +147,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Front.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Gate.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Grammar.lean` | | RFC 9110's tokens and field values, used by the reader and the writer |
+| `Lanes/Web/Http/Accept.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Admit.lean` | | Decisions and a system, not a format |
 | `Lanes/Web/Http/Direct.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Loopback.lean` | | A front end with no socket for tests, not a format: its bytes are `Conn`'s and `Wire`'s |
