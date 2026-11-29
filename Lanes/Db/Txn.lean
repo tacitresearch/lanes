@@ -17,11 +17,9 @@ leaves no room for a second transaction, or for IO between two. The driver runs 
 at `SERIALIZABLE` and runs it again from the start after a serialization failure
 (`Lanes/Db/Retry.lean`), which is safe because nothing outside saw the failed attempt.
 
-A handler is also given a context (`Handler.Ctx`): the moment its call began, and as many fresh
-ids as it declares (`Handler.ids`). They are inputs, as an actor's step has its `Ctx`: the driver
-reads the moment and draws the ids from a sequence (`Lanes/Db/Ids.lean`), the store's model runs
-a call at any context it is given, and a proof holds for every context. A handler that reads
-none of it gives `txn`; one that does gives `txnAt`.
+A handler is given a context (`Handler.Ctx`), as an actor's step is: the moment its call began,
+and as many fresh ids as it declares, which the driver draws from a sequence
+(`Lanes/Db/Ids.lean`).
 
 What a transaction means is `Txn.run`: its operations applied one after another to one
 database, which is what serializable promises it saw. A transaction may also `abort`, which
@@ -106,29 +104,21 @@ end Txn
 
 namespace Handler
 
-/-- What a call's transaction is given besides its request: the moment the call began, and
-`ids` fresh ids. Every attempt of one call is given the same context. -/
+/-- Every attempt of one call is given the same context. -/
 structure Ctx (ids : Nat) extends Moment where
-  /-- Ids the supply gave no other call. The model may give any, two equal ones included, so
-  they are for progress, never for a proof: an insert under a taken key answers `false`. -/
+  /-- The model may give any ids, two equal ones included: an insert under a taken key answers
+  `false`. -/
   block : Vector Int64 ids := .replicate ids 0
   deriving DecidableEq, Repr
 
-/-- The `i`th id of the block. An `i` past the block does not compile (rule 2.6). -/
 def Ctx.id {ids : Nat} (c : Ctx ids) (i : Nat) (h : i < ids := by decide) : Int64 := c.block[i]
 
 end Handler
 
-/--
-A request handler: one transaction per request, and nothing else.
-
-The store runs `txnAt`, which is given the call's context (`Handler.Ctx`). A handler that does
-not read it gives `txn`, and the context is ignored: that is the default of `txnAt`. A handler
-that reads it gives `txnAt`, and `ids`, how many ids its block holds; its `txn` is then `txnAt`
-at the default context, which no store runs.
--/
+/-- A request handler: one transaction per request, and nothing else. Every store runs `txnAt`.
+The `txn` of a handler that gives `txnAt` is at the default context, which no store runs. -/
 structure Handler (Q A : Type) where
-  /-- How many fresh ids each call is given (rule 2.6). -/
+  /-- How many fresh ids each call is given. -/
   ids : Nat := 0
   txn : Q → Txn A := fun q => txnAt {} q
   txnAt : Handler.Ctx ids → Q → Txn A := fun _ => txn

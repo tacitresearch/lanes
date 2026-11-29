@@ -305,8 +305,7 @@ inductive Ans (W : Type) where
   | finished (counted : Bool)
   deriving DecidableEq, Repr, Hashable
 
-/-- The worker's requests, as transactions on the queue. They read no context: a claim and a
-finish carry the worker's time. -/
+/-- The worker's requests, as transactions on the queue. -/
 def Queue.handler {W : Type} (q : Queue W) (cfg : Config) : Req → Txn (Ans W)
   | .claim now_ms limit => .claimed <$> q.claim cfg now_ms limit
   | .finish id lease now_ms v => .finished <$> q.finish cfg id lease now_ms v

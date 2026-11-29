@@ -9,29 +9,16 @@ public import Lanes.Db.Txn
 /-!
 # The supply of ids
 
-A handler's context holds fresh ids (`Handler.Ctx.block`). A process draws them from a sequence
-of the database whose increment is `block`: one round trip gives it the `block` ids from the
-value the sequence answers, and no other caller of the sequence is given any of them. `Supply`
-is what the process holds of the latest block, and this file is every decision about it (rule
-3.9); the driver (`Lanes/Services/Postgres/IO/Db.lean`) only performs.
-
-- A call that needs `n` ids takes the next `n` held (`Supply.take`).
-- When fewer are held, the driver fetches a block, and the call takes its first `n`
-  (`Supply.refill`). What was held before is dropped: tasks that fetch at once each bring a
-  block, and the supply keeps the latest.
-- A call needs at most `block` ids, which the type of the driver's source says.
-
-`Supply.given_nodup`: whatever the moves of one process, no id is given twice, when the blocks
-fetched are disjoint, which is what the sequence promises. The ids are natural numbers here; a
-context holds them as `Int64` (`context`), which is the same number below `2 ^ 63`, the
-sequence's largest value.
+What a process holds of the latest block of ids a sequence gave it, and every decision about it
+(rule 3.9): the driver (`Lanes/Services/Postgres/IO/Db.lean`) only performs. No id is given
+twice (`Supply.given_nodup`).
 -/
 
 @[expose] public section
 
 namespace Lanes.Db.Ids
 
-/-- The ids a process holds and has not given: from `next` up to `limit`, not included. -/
+/-- The ids held: from `next` up to `limit`, not included. -/
 structure Supply where
   next : Nat := 0
   limit : Nat := 0
@@ -39,30 +26,26 @@ structure Supply where
 
 namespace Supply
 
-/-- The first of the next `n` ids held, which are taken; `none`, and nothing taken, when fewer
-are held. -/
+/-- The first of the `n` ids taken. -/
 def take (s : Supply) (n : Nat) : Option Nat × Supply :=
   if s.next + n ≤ s.limit then (some s.next, { s with next := s.next + n }) else (none, s)
 
-/-- The supply after a call took the first `n` ids of a block fetched at `first`. -/
+/-- After a call took the first `n` ids of a block fetched at `first`. What was held is dropped. -/
 def refill (first block n : Nat) : Supply := { next := first + n, limit := first + block }
 
 end Supply
 
-/-- The context of a call that began at `moment` and was given the `n` ids from `first`. -/
 def context (moment : Moment) (first n : Nat) : Handler.Ctx n :=
   { moment with block := .ofFn fun i => Int64.ofNat (first + i.val) }
 
 /-! ## No id twice -/
 
-/-- What the driver does for one call that needs `n` ids. -/
+/-- What the driver does for one call that needs `n` ids: it takes them of those held, or of a
+block it fetched at `first`. -/
 inductive Move where
-  /-- Take from what is held, if that many are. -/
   | held (n : Nat)
-  /-- Take from a block fetched at `first`. -/
   | fetched (first n : Nat)
 
-/-- The ids a move gives its call, and the supply after it. -/
 def Supply.move (block : Nat) (s : Supply) : Move → List Nat × Supply
   | .held n =>
     match s.take n with
@@ -70,12 +53,10 @@ def Supply.move (block : Nat) (s : Supply) : Move → List Nat × Supply
     | (none, s') => ([], s')
   | .fetched first n => (List.range' first n, Supply.refill first block n)
 
-/-- Every id the moves give, from the supply `s`. -/
 def Supply.given (block : Nat) (s : Supply) : List Move → List Nat
   | [] => []
   | m :: ms => (s.move block m).1 ++ (s.move block m).2.given block ms
 
-/-- Where the moves fetched a block. -/
 def fetches : List Move → List Nat
   | [] => []
   | .held _ :: ms => fetches ms
@@ -99,7 +80,6 @@ def Supply.Within (block : Nat) (s : Supply) (ms : List Move) : Prop :=
 def Supply.Gives (block : Nat) (s : Supply) (ms : List Move) (out : List Nat) : Prop :=
   out.Nodup ∧ ∀ x ∈ out, (s.next ≤ x ∧ x < s.limit) ∨ ∃ f ∈ fetches ms, f ≤ x ∧ x < f + block
 
-/-- A run of ids before ids that are all outside it has no id twice. -/
 theorem nodup_range'_append {a n : Nat} {rest : List Nat} (hnd : rest.Nodup)
     (hout : ∀ x ∈ rest, x < a ∨ a + n ≤ x) : (List.range' a n ++ rest).Nodup :=
   List.nodup_append.mpr ⟨List.nodup_range', hnd, fun x hx y hy hxy => by
@@ -107,7 +87,6 @@ theorem nodup_range'_append {a n : Nat} {rest : List Nat} (hnd : rest.Nodup)
     have := hout y hy
     omega⟩
 
-/-- A call that takes `n` of the ids held, before moves that give what is left once each. -/
 theorem Supply.gives_held {block n : Nat} {s : Supply} {ms : List Move} {rest : List Nat}
     (hn : s.next + n ≤ s.limit) (hwithin : s.Within block ms)
     (hrest : Supply.Gives block { s with next := s.next + n } ms rest) :
@@ -126,8 +105,6 @@ theorem Supply.gives_held {block n : Nat} {s : Supply} {ms : List Move} {rest : 
       · exact .inl ⟨by have := h.1; simp only at this; omega, h.2⟩
       · exact .inr h
 
-/-- A call that takes `n` ids of a block fetched at `first`, apart from the blocks fetched
-after, before moves that give what is left of it once each. -/
 theorem Supply.gives_fetched {block first n : Nat} {s : Supply} {ms : List Move} {rest : List Nat}
     (hn : n ≤ block) (hapart : ∀ f ∈ fetches ms, Apart block first f)
     (hrest : Supply.Gives block (Supply.refill first block n) ms rest) :
@@ -145,7 +122,6 @@ theorem Supply.gives_fetched {block first n : Nat} {s : Supply} {ms : List Move}
       · exact .inr ⟨first, List.mem_cons_self, by omega⟩
       · exact .inr ⟨f, List.mem_cons_of_mem _ hf, h⟩
 
-/-- Every id the moves give was held or is of a block they fetch, and none is given twice. -/
 theorem Supply.given_spec (block : Nat) : ∀ (ms : List Move) (s : Supply), Fits block ms →
     (fetches ms).Pairwise (Apart block) → s.Within block ms →
     Supply.Gives block s ms (s.given block ms) := by

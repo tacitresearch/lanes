@@ -49,21 +49,17 @@ namespace Lanes.Postgres.Typed
 
 open Std Std.Async Lanes.Db
 
-/-- Where the ids of a store's contexts come from, for a handler given `n` a call: nowhere, for
-one given none; or a sequence, with what the process holds of its latest block. -/
+/-- Where a store's ids come from, for a handler given `n` a call. -/
 inductive Source : Nat → Type where
   | nowhere : Source 0
   | sequence {n : Nat} (sequence : Sql.Sequence) (held : IO.Ref Ids.Supply)
       (fits : n ≤ sequence.block) : Source n
 
-/-- A source on `sequence`, with nothing held yet. It does not compile for a handler given more
-ids a call than the sequence's block. -/
 def Source.new {n : Nat} (sequence : Sql.Sequence := {})
     (fits : n ≤ sequence.block := by exact Nat.le_of_ble_eq_true rfl) : BaseIO (Source n) :=
   return .sequence sequence (← IO.mkRef {}) fits
 
-/-- The first of `n` ids no other call is given: of those held, or of a block fetched now.
-`none` if no block could be fetched. -/
+/-- The first of `n` ids no other call is given; `none` if no block could be fetched. -/
 def Source.draw {n : Nat} (pool : Pool) (checkout_ms : Nat) : Source n → Async (Option Nat)
   | .nowhere => pure (some 0)
   | .sequence q held _ => do
@@ -148,7 +144,6 @@ def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Asyn
   | .ok a => return a
   | .error _ => return .dropped
 
-/-- The context of a call that begins now; `none` if its ids could not be drawn. -/
 def Store.context {Q A : Type} (st : Store Q A) : Async (Option (Handler.Ctx st.handler.ids)) := do
   let some first ← st.ids.draw st.pool st.checkout_ms | return none
   let seed := (← IO.getRandomBytes 8).foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
@@ -251,14 +246,12 @@ def checkTables (s : Session) (schema : Schema) : Async (List String) := do
   | .rows columns, .rows keys => return Sql.tablesDiff schema columns.rows keys.rows
   | a, b => return [s!"the catalog: {repr a}, {repr b}"]
 
-/-- How the sequences declared differ from the database's (`Postgres.Sql.sequencesDiff`). -/
 def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List String) := do
   if sequences.isEmpty then return []
   match ← s.exec (.statement Sql.sequencesQuery) with
   | .rows r => return Sql.sequencesDiff sequences r.rows
   | r => return [s!"the catalog: {repr r}"]
 
-/-- How the tables and the sequences declared differ from the database's. -/
 def checkDeclared (s : Session) (schema : Schema) (sequences : List Sql.Sequence) :
     Async (List String) := do
   return (← checkTables s schema) ++ (← checkSequences s sequences)

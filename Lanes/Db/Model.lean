@@ -164,12 +164,10 @@ def outside {σ : Signature} (start : Db) (port : Port σ Q A)
     | none => s
 
 omit ctxs in
-/-- A context of a call's own, at the default moment: its ids are those no call of another
-number is given. -/
+/-- A context whose ids no call of another number is given. -/
 def ownCtx (c : Call Q) : Handler.Ctx h.ids := Ids.context {} (c.id * h.ids) h.ids
 
 omit ctxs in
-/-- One context for each call, its own (`ownCtx`): for a check whose script names rows by id. -/
 def ownIds (c : Call Q) : List (Handler.Ctx h.ids) := [ownCtx h c]
 
 omit ctxs in
