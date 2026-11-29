@@ -51,6 +51,13 @@ The database servers answer each request with one transaction on PostgreSQL at `
 - Both retry a serialization failure as `Lanes/Db/Retry.lean` says: 5 attempts, a backoff from
   10 ms doubled up to 200 ms.
 
+The servers of the per-core loop experiment (issue #403, below) run when they are named.
+
+| Name | What | Source |
+| --- | --- | --- |
+| `core-N` | hello-world on `N` threads, each on a CPU of its own with a loop of its own | `CoreMain.lean` |
+| `core-db-read-N`, `core-db-write-N` | the database routes on the same, each thread with `POOL / N` connections to PostgreSQL | `CoreMain.lean` |
+
 `IO_THREADS` and `WORKERS` are a quarter of the server's CPUs each by default (8 and 8 on the warm machine), `K` and `SPIN` as above; all four are read from the environment by `servers.sh`. `benchMixed` (`Mixed.lean`) is the runtime without IO on mixed step costs, below.
 
 `lanes*` run whatever `Lanes.Http.serve` is on the commit measured: a new HTTP server under
@@ -112,7 +119,8 @@ of its own that requires Lanes at `..` and uses the repository's `.lake/packages
 `lake-manifest.json` must pin what the repository's pins (`run.sh` checks; after a dependency
 bump, copy the pins).
 
-`profile.sh` looks inside one server under load: `threads` (CPU seconds of each thread),
+`profile.sh` looks inside one server under load: `threads` (CPU seconds of each thread, user
+and system), `waits` (what PostgreSQL's backends for the server are doing and waiting for),
 `syscalls` (system calls a request, from `strace`), `callgrind` (instructions a request by
 function), `perf` (context switches a request and the hottest functions; `PERF` names the
 binary) and, on macOS, `sample` (shares of the CPU by owner, from `sample`'s call stacks and
@@ -120,7 +128,11 @@ binary) and, on macOS, `sample` (shares of the CPU by owner, from `sample`'s cal
 
 Through GitHub: **Actions → Bench → Run workflow** (`.github/workflows/bench.yml`), or
 `gh workflow run bench.yml -f seconds=10 -f runs=3`. Inputs: `seconds`, `runs`, `servers` (all
-when empty), `require-idle` (on), `idle-wait-minutes` (30), `lean-threads` (the server's CPUs when empty) and `hosted`. It runs where the
+when empty), `conns`, `cpus` (`SERVER_CPUS`, `LOAD_CPUS` and `DB_CPUS`, separated by spaces),
+`pool`, `profile` (arguments of `profile.sh`, run after the servers, several separated by `;`),
+`require-idle` (on), `idle-wait-minutes` (30), `lean-threads` (the server's CPUs when empty) and `hosted`.
+GitHub keeps one waiting run of the workflow: starting another while one waits cancels the one
+that waits. It runs where the
 mutation gate runs (`infra/README.md`): with the AWS variables set, on the warm machine, which
 it starts and, when no other run needs it, stops. The report is in the run's summary and in the
 artifact `bench-<run>-<attempt>`.
@@ -674,4 +686,149 @@ The same servers with fewer Lean threads, at 64 connections:
   task manager, and 32 threads contend on it. Eight threads serve 56% more reads than 32.
 - Reads stop near 10,300 a second at 4 threads and at 8, on under 4.2 cores. Every socket is on
   Lean's one event-loop thread, which more workers do not relieve.
+
+### An event loop a core, an experiment (2026-11-29, commits be1926b5d1c5 to 89107f50ef56)
+
+An experiment for issue #403. `core-N` is `benchCore` (`bench/CoreMain.lean`) on `N` threads.
+
+- Each thread is pinned to a CPU and runs one readiness loop (`bench/PerCore/Loop.lean` over
+  `native/loop.c`: epoll, edge-triggered).
+- Each thread listens on a socket of its own on the shared port (`SO_REUSEPORT`) and opens its
+  own connections to PostgreSQL, 64 over all threads.
+- The loop calls `Http.Conn.step`, `Gate.admit`, `Gate.receive`, `Direct.admitted`,
+  `Direct.replied`, `Postgres.Conn.step`, `Sql.start`, `Sql.reply`, `Sql.committed` and
+  `Retry.next`. It uses no task, promise, lock or `Std.Async`.
+- A transaction's continuation between two round trips is a value kept with the connection
+  (`PerCore.Stage`, `bench/PerCore/Attempt.lean`).
+- `GET /` is a transaction with no operation. It takes the path of the database routes and
+  sends PostgreSQL nothing. `lanes` answers `GET /` from an actor on a runtime.
+
+c7a.16xlarge, idle. The server is pinned to CPUs 0 to 31. For hello-world the load generator
+has CPUs 32 to 63. For the database routes it has 32 to 47 and PostgreSQL 16.15 has 48 to 63.
+Three runs of 10 s, medians, `POOL` 64.
+
+#### Hello-world grows with the cores, to 1,315,804 requests a second on 32
+
+Requests a second at 64 / 256 / 1,024 connections. CPU and cores are the server's at 1,024.
+
+| server | req/s | CPU µs/req | cores |
+| --- | --- | ---: | ---: |
+| `go` | 137,315 / 419,506 / 650,853 | 40.7 | 26.5 |
+| `lanes` | 29,889 / 11,961 / 2,921 | 482.4 | 1.4 |
+| `core-1` | 48,514 / 48,176 / 46,535 | 21.6 | 1.0 |
+| `core-2` | 96,679 / 95,643 / 96,053 | 20.9 | 2.0 |
+| `core-4` | 193,271 / 193,693 / 193,344 | 20.7 | 4.0 |
+| `core-8` | 374,820 / 389,397 / 388,650 | 20.6 | 8.0 |
+| `core-16` | 553,421 / 730,598 / 731,865 | 21.9 | 16.0 |
+| `core-32` | 668,673 / 1,278,362 / 1,315,804 | 24.3 | 32.0 |
+
+- At 256 connections 2, 4, 8, 16 and 32 cores serve 2.0, 4.0, 8.1, 15.2 and 26.5 times what one
+  core serves.
+- At 32 cores the load generator uses 31.9 of its 32 CPUs. The server and the load generator
+  are both at their limit there.
+- At 64 connections `core-16` and `core-32` use 12.8 and 16.7 cores: 64 connections, each with
+  one request at a time, do not keep 32 threads busy.
+- A request costs one core 20.6 µs: 12.1 µs in user code and 8.5 µs in the kernel
+  (`profile.sh threads core-1 64 5`). At 32 cores it costs 24.3 µs.
+- Go's request costs 93.7 µs at 64 connections and 40.7 µs at 1,024, of which 25.2 µs is user
+  code (`profile.sh threads go 1024 5`).
+- `lanes` serves fewer requests as connections grow: 2,921 a second at 1,024.
+
+#### Reads grow with the cores up to 8, then stop at a lock inside PostgreSQL
+
+Requests a second at 64 / 256 / 1,024 connections. The other columns are at 256.
+
+| server | req/s | server CPU µs/req | server cores | PostgreSQL cores |
+| --- | --- | ---: | ---: | ---: |
+| `go-db-read` | 123,521 / 133,342 / 134,116 | 189.1 | 25.2 | 9.5 |
+| `lanes-db-read` | 6,542 / 7,543 / 3,899 | 1,280.2 | 9.7 | 0.7 |
+| `core-db-read-1` | 14,960 / 14,348 / 10,862 | 70.0 | 1.0 | 1.3 |
+| `core-db-read-2` | 30,061 / 30,235 / 26,554 | 66.4 | 2.0 | 2.6 |
+| `core-db-read-4` | 60,607 / 62,016 / 58,568 | 64.8 | 4.0 | 5.1 |
+| `core-db-read-8` | 117,203 / 120,979 / 118,260 | 65.8 | 8.0 | 10.5 |
+| `core-db-read-16` | 127,693 / 126,128 / 121,957 | 79.6 | 10.1 | 11.2 |
+| `core-db-read-32` | 128,624 / 125,117 / 122,108 | 86.2 | 10.8 | 11.3 |
+
+- At 64 connections 2, 4 and 8 cores serve 2.0, 4.1 and 7.8 times what one core serves, each
+  thread busy all the time.
+- At 16 and 32 cores reads stop between 122,000 and 129,000 a second, and the server uses 10 to
+  11 of its cores. Go stops at 134,116.
+- What limits them there is PostgreSQL's lock on its list of finished serializable
+  transactions. Of the 64 backends, 34 on average wait for `LWLock:SerializableFinishedList`
+  under `core-db-read-16`, and 37 under `core-db-read-32` at 1,024 connections
+  (`profile.sh waits`). Under Go 12 do, and 33 wait for Go.
+- More connections do not help: with `POOL` 96, `core-db-read-16` serves 116,108 and Go 125,939.
+- More CPUs for PostgreSQL help a little: with 24 in place of 16, `core-db-read-16` serves
+  139,048 and Go 143,172, and PostgreSQL uses 12.6 of them.
+- A read costs the server 65 to 70 µs on up to 8 cores, and Go 189 µs. In the profile run it is
+  63.9 µs, 37.5 µs of it user code, against Go's 151.5 µs and 66.1 µs.
+- At 16 and 32 cores a read costs the server 80 and 86 µs. A thread with spare time sleeps and
+  wakes for each event, where a busy thread takes many events from one wait.
+- A read costs PostgreSQL 89 µs under the loop and 72 µs under Go. Lanes' driver has each
+  statement parsed at each use, and pgx prepares it once a connection.
+- `core-db-read-1` costs 92.6 µs a request at 1,024 connections. The gate's waiting requests
+  are a `List`, searched at each arrival and each answer, and 1,024 wait there.
+- At 256 and 1,024 connections `lanes-db-read` answered 3,592 and 79,055 requests of its three
+  runs with an error status.
+
+#### Writes stop at PostgreSQL's commits, for Go and the loop alike
+
+Requests a second at 64 / 256 / 1,024 connections. The other columns are at 256.
+
+| server | req/s | server CPU µs/req | server cores | PostgreSQL cores |
+| --- | --- | ---: | ---: | ---: |
+| `go-db-write` | 31,989 / 32,395 / 32,606 | 253.0 | 8.2 | 4.5 |
+| `lanes-db-write` | 5,177 / 5,643 / 3,790 | 1,482.2 | 8.4 | 1.2 |
+| `core-db-write-1` | 10,827 / 10,001 / 7,975 | 100.6 | 1.0 | 2.2 |
+| `core-db-write-2` | 20,670 / 19,112 / 17,620 | 96.8 | 1.9 | 4.0 |
+| `core-db-write-4` | 22,243 / 22,356 / 21,188 | 97.5 | 2.2 | 4.5 |
+| `core-db-write-8` | 26,819 / 31,980 / 31,955 | 107.5 | 3.4 | 6.5 |
+| `core-db-write-16` | 27,250 / 31,999 / 32,011 | 122.0 | 3.9 | 6.6 |
+| `core-db-write-32` | 24,774 / 31,997 / 31,981 | 131.7 | 4.2 | 6.7 |
+
+- Writes stop at 32,000 a second for both. Of the 64 backends, 46 wait for `LWLock:WALWrite`
+  under `core-db-write-16` and 47 under Go: a commit waits for the log to reach the disk.
+- More connections raise it: with `POOL` 96, Go serves 44,118 and `core-db-write-16` 41,466.
+- The loop reaches 32,000 on 8 threads with 3.4 cores. Go uses 8.2.
+- On 4 threads the loop serves 22,356 with 2.2 of its 4 cores. Why it is short of 32,000 there
+  was not looked into.
+
+#### A request costs the loop less server CPU than it costs Go
+
+| route, 256 connections | loop µs/req | Go µs/req |
+| --- | ---: | ---: |
+| hello-world, 8 threads | 20.6 | 50.9 |
+| read, 8 threads | 65.8 | 189.1 |
+| write, 8 threads | 107.5 | 253.0 |
+
+- User code alone is 12.1 µs against Go's 25.2 µs for hello-world, and 37.5 µs against 66.1 µs
+  for a read.
+- Allocating, freeing and counting references are about a third of the loop's user code: 33%
+  for hello-world and 37% for a read, by `profile.sh sample` on macOS. The warm machine does
+  not let a job use `perf` (`perf_event_paranoid` is 4).
+- With `PERCORE_CHECK` set, a thread says who counts the references to what it holds. The
+  application's bridge and handler are constants nobody counts. The configuration, the table of
+  sockets, a connection and its buffer are counted by one thread. None is shared.
+
+#### What the prototype is, and what it leaves out
+
+- 230 lines of C, 19 of them for kqueue, and 688 lines of Lean: 71 of bindings, 58 for the
+  attempt and 559 for the loop.
+- It serves plain TCP, with requests and responses that do not stream, to an application whose
+  logic is a handler that asks for no ids, and connects to PostgreSQL with trust
+  authentication.
+- It leaves out TLS on both sides, WebSockets and other protocol switches, streamed bodies and
+  responses, views, `arrive`, compression, the operators' endpoints, the access log and the
+  counts.
+- Its pool is a fixed number of connections a thread. A thread's requests wait for that
+  thread's connections while another thread's are free. There is no checkout deadline, no
+  second host, no name lookup, and a connection that closed is opened again at the next tick.
+- Its deadlines are a look at every socket of the thread each 25 ms. A response the client does
+  not take has no deadline, and a connection closes without the wait that lets the client read
+  the last response.
+- It has no stop: no drain, no signal, no `stop` told to a connection.
+- The gate's bound (`maxPending`) and the bound on connections hold for each thread, so the
+  process admits `N` times as many. Request ids are a thread's own, apart by a stride of 2^48.
+- An application with actors is not served: a request would have to cross from a loop to the
+  runtime's workers and back.
 
