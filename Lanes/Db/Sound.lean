@@ -889,17 +889,24 @@ theorem Op.onRows_sub (o : Op) (rows : List Row) :
       · exact .inl (List.mem_filter.mp hx).1
   | delete t k => exact .inl (List.mem_filter.mp hx).1
 
+/-- The row, its key and its values of each index are within the bounds of size. -/
+def Table.Bounded (t : Table) (x : Row) : Prop :=
+  rowBytes x ≤ rowBytes_max ∧ entryBytes (t.keyOf x) ≤ entryBytes_max
+    ∧ ∀ i ∈ t.indexes, entryBytes (i.project x) ≤ entryBytes_max
+
 /-- Every row of the table is within the bounds of size. -/
-def Table.Fits (t : Table) (db : Db) : Prop := ∀ x ∈ db.rows t.name, t.fits x = true
+def Table.Fits (t : Table) (db : Db) : Prop := ∀ x ∈ db.rows t.name, t.Bounded x
 
 /-- **A write past a bound of size writes nothing.** A write that is not an error is of a row
 within the bounds: its values in `rowBytes_max`, and its key and its values of each index in
 `entryBytes_max`. -/
 theorem Op.written_fits (o : Op) {db : Db} {r : o.Ret} {db' : Db} (h : o.apply db = .ok (r, db'))
-    {x : Row} (hx : o.written = some x) : o.table.fits x = true := by
+    {x : Row} (hx : o.written = some x) : o.table.Bounded x := by
   have hv := (Op.apply_ok o h).1
   cases o <;> simp only [Op.written, reduceCtorEq, Option.some.injEq] at hx <;> subst hx <;>
-    simp only [Op.valid, Table.admits, Bool.and_eq_true] at hv <;> exact hv.2.2
+    simp only [Op.valid, Table.admits, Table.fits, Bool.and_eq_true, decide_eq_true_eq,
+      List.all_eq_true] at hv <;>
+    exact ⟨hv.2.2.1.1, hv.2.2.1.2, hv.2.2.2⟩
 
 /-- **Every row is within the bounds.** An operation on the table, or on another one, leaves
 every row of the table within the bounds of size. -/
