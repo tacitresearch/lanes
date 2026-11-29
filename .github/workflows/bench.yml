@@ -34,6 +34,18 @@ on:
         description: Servers to run, separated by spaces (all when empty; see bench/servers.sh)
         required: false
         default: ""
+      conns:
+        description: Connection counts, separated by spaces (1 16 64 when empty)
+        required: false
+        default: ""
+      cpus:
+        description: SERVER_CPUS LOAD_CPUS DB_CPUS as three taskset lists separated by spaces (run.sh's halves when empty)
+        required: false
+        default: ""
+      pool:
+        description: A database server's connections to PostgreSQL (64 when empty)
+        required: false
+        default: ""
       require-idle:
         description: Fail unless the machine is idle at the start and throughout
         type: boolean
@@ -167,6 +179,9 @@ jobs:
           REQUIRE_IDLE: ${{ inputs.require-idle && '1' || '0' }}
           IDLE_WAIT_MINUTES: ${{ inputs.idle-wait-minutes }}
           LEAN_THREADS: ${{ inputs.lean-threads }}
+          CONNS_INPUT: ${{ inputs.conns }}
+          CPUS_INPUT: ${{ inputs.cpus }}
+          POOL_INPUT: ${{ inputs.pool }}
         run: |
           for n in "$SECONDS_EACH" "$RUNS" "$IDLE_WAIT_MINUTES"; do
             [[ $n =~ ^[0-9]+$ ]] || { echo "::error::$n is not a number"; exit 2; }
@@ -174,6 +189,19 @@ jobs:
           if [ -n "$LEAN_THREADS" ]; then
             [[ $LEAN_THREADS =~ ^[0-9]+$ ]] || { echo "::error::$LEAN_THREADS is not a number"; exit 2; }
             export LEAN_NUM_THREADS=$LEAN_THREADS
+          fi
+          if [ -n "$CONNS_INPUT" ]; then
+            [[ $CONNS_INPUT =~ ^[0-9\ ]+$ ]] || { echo "::error::conns: $CONNS_INPUT"; exit 2; }
+            export CONNS=$CONNS_INPUT
+          fi
+          if [ -n "$POOL_INPUT" ]; then
+            [[ $POOL_INPUT =~ ^[0-9]+$ ]] || { echo "::error::pool: $POOL_INPUT"; exit 2; }
+            export POOL=$POOL_INPUT
+          fi
+          if [ -n "$CPUS_INPUT" ]; then
+            [[ $CPUS_INPUT =~ ^[0-9,-]+\ [0-9,-]+\ [0-9,-]+$ ]] || { echo "::error::cpus: $CPUS_INPUT"; exit 2; }
+            read -r SERVER_CPUS LOAD_CPUS DB_CPUS <<<"$CPUS_INPUT"
+            export SERVER_CPUS LOAD_CPUS DB_CPUS
           fi
           read -ra servers <<<"$SERVERS"
           status=0

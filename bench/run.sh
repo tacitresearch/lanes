@@ -24,6 +24,8 @@ cd "$(dirname "$0")"
 export PATH="$HOME/.elan/bin:/usr/local/go/bin:$PATH"
 . ./servers.sh
 OS=$(uname)
+# A server or a load generator with 1,024 connections needs more files than the usual 1,024.
+ulimit -n 65536 2>/dev/null || ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
 
 RUNS=${RUNS:-3}
 SECONDS_EACH=${SECONDS_EACH:-10}

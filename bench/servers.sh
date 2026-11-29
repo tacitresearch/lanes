@@ -17,6 +17,12 @@ DB_SERVERS=(go-db-read go-db-write go-db-contend go-db-read-exec go-db-write-exe
   lanes-db-read-runtime lanes-db-write-runtime)
 POOL=${POOL:-64}
 
+# The per-core loop experiment (issue #403, PerCore.serve): core-N is hello-world on N threads,
+# each on a CPU of its own with a loop and a listening socket of its own, and core-db-read-N and
+# core-db-write-N are the database routes on the same, each thread with POOL / N connections to
+# PostgreSQL, rounded up. They run when named.
+CORE_SERVERS=(core-1 core-2 core-4 core-8 core-16 core-32)
+
 # The threads of the servers that run in parallel: IO_THREADS run connections
 # (ServerConfig.ioThreads) and WORKERS run the actors (Runtime.Config.workers); by default
 # a quarter of LEAN_NUM_THREADS each, which run.sh sets to the server's CPUs. K actors in
@@ -48,11 +54,15 @@ server_argv() {
     lanes-db-read|lanes-db-write|lanes-db-contend) SERVER=("$bin/benchDb" "$port" "pool=$POOL") ;;
     lanes-db-read-runtime|lanes-db-write-runtime)
       SERVER=("$bin/benchDb" "$port" "pool=$POOL" path=runtime) ;;
+    core-db-read-*|core-db-write-*)
+      local n=${name##*-}
+      SERVER=("$bin/benchCore" "$port" "threads=$n" "pg=$(( (POOL + n - 1) / n ))") ;;
+    core-*) SERVER=("$bin/benchCore" "$port" "threads=${name#core-}") ;;
     go-db-read|go-db-write|go-db-contend) SERVER=(.build/db -port "$port" -pool "$POOL") ;;
     go-db-read-exec|go-db-write-exec) SERVER=(.build/db -port "$port" -pool "$POOL" -mode exec) ;;
     go-db-read-pipe|go-db-write-pipe)
       SERVER=(.build/db -port "$port" -pool "$POOL" -mode exec -pipeline) ;;
-    *) echo "unknown server $name; the servers are ${ALL_SERVERS[*]} ${DB_SERVERS[*]}" >&2; return 2 ;;
+    *) echo "unknown server $name; the servers are ${ALL_SERVERS[*]} ${DB_SERVERS[*]} ${CORE_SERVERS[*]}, and core-db-read-N and core-db-write-N" >&2; return 2 ;;
   esac
 }
 

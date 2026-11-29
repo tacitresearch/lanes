@@ -45,6 +45,12 @@ target sign pkg : FilePath := do
   buildO (pkg.buildDir / "native" / "sign.o") src
     #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
 
+/-- `native/loop.c`, the sockets and readiness of the per-core loop experiment (issue #403). -/
+target loop pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "native" / "loop.c")
+  buildO (pkg.buildDir / "native" / "loop.o") src
+    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+
 @[default_target]
 lean_lib Lanes where
   -- The services and the optional parts of the standard library (CBOR, CSV, Base32, UTF-16,
@@ -60,7 +66,7 @@ lean_lib Lanes where
     `Lanes.Lib.Mail, `Lanes.Lib.Mail.Sound, `Lanes.Lib.Encoding.Base32, `Lanes.Lib.Encoding.Utf16,
     `Lanes.Lib.Encoding.Varint, `Lanes.Lib.Encoding.QuotedPrintable,
     `Lanes.Lib.Encoding.QuotedPrintableSound]
-  moreLinkObjs := #[native, tls, verify, sign]
+  moreLinkObjs := #[native, tls, verify, sign, loop]
 
 /-! Files that modules embed with `include_str`, which Lake does not track. A library that `needs`
 them mixes their hashes into each of its modules' traces, so that neither `.lake/build` nor the

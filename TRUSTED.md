@@ -444,6 +444,21 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Trusted:** `IO.getEnv` gives the value the process was started with. Nothing sets a
   variable while it reads.
 
+### The per-core loop, an experiment
+
+`native/loop.c`, 223 lines\
+`bench/PerCore/Sys.lean`, 66 lines\
+`bench/PerCore/Loop.lean`, 543 lines
+
+- **Does:** An experiment of the benchmark (issue #403), linked into no application. The C
+  binds non-blocking TCP sockets and their readiness (epoll, or kqueue). The loop runs on a
+  thread a core and does what `Http.Conn.step`, the gate, `Http.Direct`, `Postgres.Conn.step`
+  and `PerCore.Stage.next` (`bench/PerCore/Attempt.lean`) return.
+- **Trusted:** The C reads and writes the bytes it is given and reports a socket ready when it
+  is. The loop performs what the pure modules decide, in order. `Stage.next` is the driver's
+  attempt (`Postgres.Typed.attempt`) and is proved equal to nothing.
+- **Not tested:** All of it, but by `bench/run.sh`.
+
 ### The C
 
 `native/lanes.c`, 228 lines\

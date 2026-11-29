@@ -1,6 +1,6 @@
 name = "lanesBench"
 version = "0.1.0"
-defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchMany", "benchMixed", "benchDb"]
+defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchMany", "benchMixed", "benchDb", "benchCore"]
 
 [[require]]
 name = "lanes"
@@ -35,3 +35,13 @@ root = "Mixed"
 [[lean_exe]]
 name = "benchDb"
 root = "LanesDb"
+
+# The per-core loop experiment (issue #403): the loop, its bindings and the attempt as a value.
+[[lean_lib]]
+name = "PerCore"
+globs = ["PerCore.+"]
+
+# `PerCore.serve`: the application of `benchDb` and a hello-world on a loop a core.
+[[lean_exe]]
+name = "benchCore"
+root = "CoreMain"
