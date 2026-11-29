@@ -503,11 +503,12 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 235 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 249 lines
 
 - **Does:** It runs a call of the typed store in attempts on connections of the pool:
   `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`, and `ROLLBACK`
-  on an attempt that ended otherwise. `migrateOnce` runs the pending migrations in one
+  on an attempt that ended otherwise. An attempt of a request the store's `queries` names
+  begins `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`. `migrateOnce` runs the pending migrations in one
   transaction under an advisory lock. `prepare` runs them and compares the declared tables
   with the catalog, so an application refuses to start on tables its transactions were not
   written for. A store given `Counts` applies `Tally.called` when a call begins,
@@ -518,16 +519,24 @@ so trusted code cannot grow without this file changing. The counts are written b
     the start, and hands the result back as an input.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
+  - It asks `Sql.isolation` with whether `queries` names the request, and begins the attempt
+    with what it answers.
+  - PostgreSQL gives a `SERIALIZABLE READ ONLY` transaction the reads the model gives a
+    transaction that only reads. Its documentation says what such a transaction read is valid
+    once it has committed, so the driver sends its `COMMIT` and tries again on a serialization
+    failure, as for any attempt.
 - **Decided elsewhere:** `Lanes/Services/Postgres/Sql.lean`, `Lanes/Db/Retry.lean`,
-  `Lanes/Db/Txn.lean`, `Lanes/Services/Postgres/Counts.lean`.
+  `Lanes/Db/Txn.lean`, `Lanes/Db/ReadOnly.lean`, `Lanes/Services/Postgres/Counts.lean`.
 - **Checked by:** `Tests/Oracle/Service/Db.lean`, against PostgreSQL 16 when `LANES_POSTGRES`
   names one (nightly in `.github/workflows/services.yml`), with runs recorded in
   `oracles/postgres/db.jsonl`. `examples/todo-db`'s `todoLive`, nightly. `Tests/Worker.lean`,
   on PostgreSQL. `Tests/PostgresStore.lean`, on PostgreSQL: the counts of two calls that
-  conflict on one row. Mutants: `postgres store`, under the check `postgres`.
+  conflict on one row; a query's call reads `transaction_read_only` as `on` and a
+  transaction's as `off`; the server refuses a write in a transaction begun as a query's.
+  Mutants: `postgres store`, under the check `postgres`.
 - **Not tested:** No mutant covers these three.
-  - The isolation level. Read committed differs only when two calls interleave so that each
-    writes what the other read. A test cannot arrange that through handlers whose transactions
+  - That an attempt is `SERIALIZABLE`. Read committed differs only when two calls interleave so
+    that each writes what the other read. A test cannot arrange that through handlers whose transactions
     run whole, and the oracle's three calls at once find it only by chance.
   - `migrateOnce`'s advisory lock, which matters only when instances start at once.
   - The `ROLLBACK`. Without it the connection goes back in a failed transaction, which

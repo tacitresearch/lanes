@@ -29,7 +29,8 @@ and in `examples/rookery`:
    request's id (`Direct.admitted`). No actor is stepped: such an application runs no runtime.
 5. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`
    (`Postgres.Typed.Store.call`). The handler is a pure function from the request to one
-   transaction (`Handler`, `Txn`).
+   transaction (`Handler`, `Txn`). A request that only reads is a query (`Query`), whose type
+   has no write, and the store runs the requests its `queries` names read only.
 6. The task the call ends on gives the gate the answer, which the bridge renders
    (`Direct.replied`). If the request's deadline passed first, the gate has answered `504`, and
    it drops the store's answer.
@@ -123,7 +124,8 @@ the axiom gate that lists its theorems.
   `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Outside/Store/`. Gates:
   `Tests/Axioms/Services.lean`, `Tests/Axioms/Outside.lean`.
 - **The typed store**: durable state in PostgreSQL through typed tables and pure transactions,
-  `Q → Txn A`, run at `SERIALIZABLE` with retries, its calls counted by kind of request.
+  `Q → Txn A`, run at `SERIALIZABLE` with retries, its calls counted by kind of request. A
+  transaction that can only read is a `Query` (`Lanes/Db/ReadOnly.lean`), run read only.
   `Lanes/Db/`, `Lanes/Services/Postgres/Sql.lean`, `Lanes/Services/Postgres/Counts.lean`,
   `Lanes/Services/Postgres/IO/Db.lean`. Gates: `Tests/Axioms/Db.lean`,
   `Tests/Axioms/Services.lean`.

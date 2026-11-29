@@ -315,6 +315,10 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 - A store given counts counts, under the kind its `kind` gives each request, the calls begun, their attempts, the attempts a conflict rolled back, and the calls ended by outcome: committed, failed at `attempts_max` by a conflict or without a connection, aborted, refused with an error, or unknown. trusted: `TRUSTED.md`, "The typed store's driver". tested: `Tests/Db.lean`, `Tests/PostgresStore.lean`
 - What is counted of a call changes the counts of its kind, or of `other` once `kinds_max` kinds are counted, and of no other kind. proved: `Postgres.Typed.Tallies.get_count`. trusts: "The typed store's driver"
 - A store's counts hold at most `kinds_max` kinds, by their type, and one tally more, `other`, for the calls of every kind past them. proved: `Postgres.Typed.Tallies.bounded`
+- A query is a program over the operations that read: its type has no write, so a write in a query does not compile. Its transaction runs to the query's answer, leaves the database as it was, and only reads. proved: `Query.run_txn`, `Query.txn_reads`. tested: `Tests/ReadOnly.lean`
+- A query keeps every invariant of the database, and a handler keeps an invariant when its requests that are not queries have it as a postcondition. proved: `Query.keeps`, `Preserves.of_queries`
+- In the store's model a call takes effect as one run of its request's transaction on the database of that moment, so a query's call is one read of that database, and a call that changes a world's database is of a request that is not a query. proved: `World.mem_effects`, `World.effects_queries`. checked: `Tests/ReadOnly.lean`
+- A store runs each attempt of a request its `queries` names as `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`, and the server refuses a write in such a transaction. The request's transaction is the query's, by the type of `queries`. trusted: `TRUSTED.md`, "The typed store's driver". tested: `Tests/PostgresStore.lean`, `Tests/ReadOnly.lean`
 - A transaction answered operation by operation with their meanings is its meaning. proved: `Txn.interp_apply`. trusts: "The typed store's driver"
 - A derived table reads a value back from its row, and a row that reads back is the row of what it read. proved: `Columns.table`, `Columns.toRow_of_ofRow`
 - A value of its column's type reads back from the text the driver sends it as. proved: `Postgres.Sql.decode_param`, `Postgres.Sql.decodeRow_param`
@@ -327,11 +331,15 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 - The weakest precondition of a `bind` is that of its parts, and that of a read is a statement about the table's rows at a database left as it was. proved: `Txn.wp_bind`, `Txn.wp_get`, `Txn.wp_scan`, `TableOf.wp_get`, `TableOf.wp_scan`, `TableOf.wp_lookup`
 - A property of every row of a typed table holds of what a read of the table answers, and is kept by a write of a value that has it, by a delete, and by an operation on a table of another name. proved: `TableOf.Every.get`, `TableOf.Every.scan`, `TableOf.Every.insert`, `TableOf.Every.update`, `TableOf.Every.upsert`, `TableOf.Every.delete`, `TableOf.Every.other`
 - `txn_wp` rewrites the weakest precondition of every operation, typed and untyped, to a goal about rows that `grind` closes for a property of every row. tested: `Tests/Wp.lean`
+- A query's transaction is the transaction built the same way, so `txn_wp` rewrites its weakest precondition too; taken whole, its postcondition is about the query's answer at the database left as it was. proved: `Query.txn_bind`, `QueryOf.txn_get`, `QueryOf.txn_scan`, `QueryOf.txn_lookup`, `Query.wp_txn`. tested: `Tests/ReadOnlyProofs.lean`
 - At its start an application runs the migrations not yet run, each once even with instances started at once, and refuses to start when the tables it declares differ from the database's. trusted: `TRUSTED.md`, "The typed store's driver". tested: `examples/counter/Check.lean`, `examples/rookery/Rookery/Live.lean`
 - SQL migrations leave exactly the tables, columns, types, nullability and primary keys the schema declares. Indexes are not compared. tested: `Tests/Oracle/Service/Db.lean`
 - limit: The model has a call take effect in an order that follows real time. That PostgreSQL's `SERIALIZABLE` does so for transactions that do not overlap is tested on recorded runs, not documented.
 - limit: No SQL arithmetic, `LIKE`, floats, JSON, joins or engine-assigned ids: that logic is in Lean. Key and index columns are never `NULL`.
 - limit: A write that would take a key or a unique value already taken does nothing and answers `false`.
+- limit: A query's transaction is not `DEFERRABLE`. A serialization failure may still roll it back, and the driver tries it again as it does a transaction. It may still be one of the transactions whose conflict rolls another back.
+- limit: A query's call whose `COMMIT` is lost is answered unknown, as a transaction's is, though it changed nothing.
+- limit: The in-memory store of the test kit runs a query's request as its transaction, which is the query's. That an attempt begins read only is tested on PostgreSQL only.
 - limit: A lost `COMMIT` is not in the recorded runs of the typed store. The key-value store's runs record one at the protocol.
 
 ## Jobs, the outbox and acting once
