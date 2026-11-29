@@ -126,6 +126,11 @@ jobs:
         with:
           go-version-file: bench/go/go.mod
           cache: false
+      - name: PostgreSQL, for the database routes
+        run: |
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+            sudo apt-get update -q && sudo apt-get install -yq postgresql
+          fi
       - name: No results of an earlier run
         run: rm -rf bench/results
       - name: The machine
