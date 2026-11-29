@@ -186,6 +186,18 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     job has one attempt (`Worker.callPort`).
 - **Not tested:** SES itself.
 
+### The Stripe adapter's IO
+
+`Lanes/Services/Stripe/IO/Client.lean`, 38 lines
+
+- **Trusted:**
+  - It prints and logs no request and no secret key.
+  - It makes one call for each attempt, under the key `Stripe.jobKey` gives the job.
+  - It hands back what `Stripe.interpret` reads, or `none` when there is no response by the
+    attempt's deadline.
+- **Not tested:** Stripe itself. The handler runs against a fake (`Tests/Stripe.lean`) and
+  stripe-mock (`oracles/stripe/run.sh`).
+
 ### The SMTP client's IO
 
 `Lanes/Lib/Mail/IO/Smtp.lean`, 180 lines
@@ -548,8 +560,10 @@ against their RFCs' vectors and libpq's answers, not proved.
   assumed, and checked against recorded runs (`oracles/README.md`), with these limits:
   - Moto, which the S3, multipart, SES and SQS models are checked against, is a reference, not
     AWS.
-  - The payment model, keys and webhooks are tested only against runs written by hand. A
-    payment service's idempotency keys expire after 24 hours, and the model's do not.
+  - The payment model's keys and webhooks are tested only against a fake Stripe and runs
+    written by hand: stripe-mock, which the model is checked against, reads no idempotency key
+    and sends no webhook. A payment service's idempotency keys expire after 24 hours, and the
+    model's do not.
   - SES takes no idempotency key, so the model gives every send an effect of its own.
   - The object store's model assumes read-after-write, as S3 has promised since December 2020
     and MinIO gives.
@@ -572,6 +586,9 @@ them:
   PostgreSQL may.
 - The fake S3 (`Lanes/Services/S3/Testing.lean`) checks a signature and judges a form with
   Lanes' own functions. So it does not check that those are S3's.
+- The fake Stripe (`Lanes/Services/Stripe/Testing.lean`) takes only the form the client writes,
+  and signs a webhook with the client's own function. Its idempotency keys and its events are
+  written from Stripe's documentation, not recorded from Stripe.
 
 ## Not trusted
 

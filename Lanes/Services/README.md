@@ -17,7 +17,7 @@ README that names its client, its model and its oracle, and says which of two it
 | `Lanes/Services/S3/` | S3, for any S3-compatible store: calls, multipart and browser uploads | checked: model plus oracle |
 | `Lanes/Services/Aws/` | AWS: SES; role credentials, SQS's calls, CloudFront's signed links | SES checked: model plus oracle; the rest client only |
 | `Lanes/Services/Oidc/` | Sign-in presets: Google and GitHub | client only |
-| `Lanes/Services/Stripe/` | Payments in the shape of Stripe's PaymentIntent | a model only, which `examples/payments` proves against; the client and the oracle are owed |
+| `Lanes/Services/Stripe/` | Stripe: a PaymentIntent made under an idempotency key, and its webhooks | checked: model plus oracle; the model's keys are owed to Stripe's test mode |
 
 The rules:
 
@@ -30,7 +30,8 @@ The rules:
 - A protocol (HTTP, Signature Version 4, OAuth and OpenID Connect) and a shape (a store, a queue,
   a lifecycle) are core. What only one vendor does (S3's multipart uploads, Stripe's statuses) is
   the vendor's service.
-- A service's fake for tests is in its folder (`Lanes/Services/S3/Testing.lean`), and its tests
-  are in `Tests/` (`Tests/Aws/`, `Tests/Oidc/`, `Tests/S3.lean`).
+- A service's fake for tests is in its folder (`Lanes/Services/S3/Testing.lean`,
+  `Lanes/Services/Stripe/Testing.lean`), and its tests are in `Tests/` (`Tests/Aws/`,
+  `Tests/Oidc/`, `Tests/S3.lean`, `Tests/Stripe.lean`).
 - A service becomes a Lake package of its own only when it brings a heavy dependency (a new C
   library, a large package) or needs its own release cadence.

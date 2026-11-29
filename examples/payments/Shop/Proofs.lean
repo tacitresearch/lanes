@@ -143,4 +143,13 @@ theorem charged_at_most_once {D : Type} (clients : Outside sig D) (dbcfg : Db.Co
     obtain ⟨_, _, hka, _⟩ := hjob a ha (by simpa using hpa)
     simp [hka]
 
+/-- A webhook about the payment Stripe made for a charge names that charge: the order by the
+payment's metadata, the amount by the payment's. -/
+theorem hook?_create (config : Config) (c : Charge) (h : 0 ≤ c.amount) (intent : String)
+    (status : Payments.Status) :
+    hook? ⟨intent, status, (config.create c).amount, (config.create c).metadata⟩
+      = some ⟨intent, status, c⟩ := by
+  simp [hook?, charge?, Config.create, Payload.int64.decode_encode,
+    Int64.ofNat_toNatClampNeg _ h]
+
 end Shop
