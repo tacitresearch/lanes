@@ -131,8 +131,8 @@ jobs:
           clean: false
       - uses: ./.github/actions/lean
       # The pure oracles (oracles/README.md): our parsers and encoders against Go's standard
-      # library, expfmt, botocore, jwcrypto, cbor2 and Python's `email` package on generated
-      # inputs. Go fetches the toolchain `oracles/go/go.mod` pins; the Python references get
+      # library, expfmt, botocore, jwcrypto, cbor2, Stripe's library and Python's `email` package
+      # on generated inputs. Go fetches the toolchain `oracles/go/go.mod` pins; the Python references get
       # virtual environments made from their requirements.txt, with the Python set up here, not
       # the runner's: Python's own `email` package is a reference, and `oracles/aiosmtpd/main.py`
       # refuses any Python but 3.13. It fails only on a difference no `known` predicate covers. The

@@ -5,8 +5,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Stripe.Payments
+public import Lanes.Services.Stripe.Client
+public import Lanes.Services.Stripe.IO.Client
 
 /-!
-Payments in the shape of Stripe's PaymentIntent, a lifecycle of `Lanes.Effects`
-(`Lanes/Services/Stripe/README.md`).
+Payments at Stripe: the model of a PaymentIntent, a lifecycle of `Lanes.Effects`, and the
+client that makes one and reads its webhooks (`Lanes/Services/Stripe/README.md`).
 -/

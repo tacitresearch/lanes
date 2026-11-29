@@ -43,13 +43,9 @@ def awaitStopSignal {α : Type} (ended : Async α) (caught : IO Unit := pure ())
 
 /-- Run until the runtime ends, or until SIGTERM or SIGINT, then `stop` it: it takes no more
 inputs, and every input it took is taken by its actor before it returns. Returns then, so a
-`main` that ends here exits with status 0; throws if an error ended the runtime, so that a
-supervisor starts it again. -/
+`main` that ends here exits with status 0. -/
 def Runtime.stopOnSignal {σ : Signature} {sys : System σ} [Hashable σ.Id] (rt : Runtime sys)
     (caught : IO Unit := pure ()) : Async Unit := do
-  match ← awaitStopSignal rt.ended caught with
-  | none => rt.stop
-  | some none => pure ()
-  | some (some e) => throw e
+  if (← awaitStopSignal rt.ended caught).isNone then rt.stop
 
 end Lanes
