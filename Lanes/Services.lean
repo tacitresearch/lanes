@@ -15,6 +15,7 @@ public import Lanes.Services.Postgres.MessageSound
 public import Lanes.Services.S3
 public import Lanes.Services.S3.PostSound
 public import Lanes.Services.Stripe
+public import Lanes.Services.Stripe.ClientSound
 
 /-!
 Every service, with its soundness theorems (`Lanes/Services/README.md`). `import Lanes` leaves

@@ -136,6 +136,10 @@ the axiom gate that lists its theorems.
 - **AWS**: role credentials kept fresh by a pure machine, email through SES, SQS's calls, and
   CloudFront's signed URLs and cookies. `Lanes/Services/Aws/`, tests in `Tests/Aws/`. Gate:
   `Tests/Axioms/Services.lean`.
+- **Stripe**: a client that makes a PaymentIntent under an idempotency key and reads its
+  webhooks, with the payment model it is read by and a fake for tests.
+  `Lanes/Services/Stripe/`, `Lanes/Outside/Effects/Basic.lean`, `Lanes/Outside/Idempotent.lean`.
+  Gate: `Tests/Axioms/Services.lean`.
 - **Mail and SMTP**: messages written as RFC 5322 and MIME say, and an SMTP client that is a pure
   state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
   `Tests/Axioms/Lib.lean`.
@@ -172,9 +176,9 @@ the axiom gate that lists its theorems.
 - **Bound C**: what Lean cannot express is bound from OpenSSL and the operating system: hashes,
   signatures, TLS, and the file calls `IO.FS` lacks. `native/`, `Lanes/Lib/Crypto/`,
   `Lanes/Lib/Net/IO/Tls.lean`. Gate: `Tests/Axioms/Lib.lean`.
-- **The test kit**: what an application's tests run against: a fake S3, a fake identity
-  provider and a scripted browser. No binary that serves links it. `Lanes/Testing/`,
-  `Lanes/Services/S3/Testing.lean`.
+- **The test kit**: what an application's tests run against: a fake S3, a fake Stripe, a fake
+  identity provider and a scripted browser. No binary that serves links it. `Lanes/Testing/`,
+  `Lanes/Services/S3/Testing.lean`, `Lanes/Services/Stripe/Testing.lean`.
 - **Tooling**: the `lanes` command (`new`, `lint`, `check`, `stats`), CI, and the axiom gates.
   `LanesCli/`, `.github/`, `scripts/`, `Tests/Axioms.lean`.
 
@@ -189,8 +193,9 @@ would. `examples/README.md` gives the order to read them in.
   `examples/kv-cache`. Gate: `examples/kv-cache/KV/Proofs/Axioms.lean`.
 - **Watchdog**: a dog that barks unless its keeper pings. `examples/watchdog`. Gate:
   `examples/watchdog/Watchdog/Proofs/Axioms.lean`.
-- **Payments**: a shop that charges each order at most once, from an outbox, through a model of
-  a payment service. `examples/payments`. Gate: `examples/payments/Shop/Proofs/Axioms.lean`.
+- **Payments**: a shop that charges each order at most once at Stripe, from an outbox, and is
+  proved against the payment model. `examples/payments`. Gate:
+  `examples/payments/Shop/Proofs/Axioms.lean`.
 - **Reminders**: reminders over HTTP, each a job of a jobs table, for members who sign in.
   `examples/reminders`. Gate: `examples/reminders/Reminders/Proofs/Axioms.lean`.
 - **To-do list**: to-dos in PostgreSQL through the typed store. `examples/todo-db`. Gate:
