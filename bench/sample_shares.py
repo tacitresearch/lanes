@@ -39,15 +39,15 @@ LEAN_OWNERS = [
 
 
 def stacks(path):
-    """(frames from the thread's root to the leaf, ticks in that leaf itself), and the ticks a thread."""
+    """(thread, frames from its root to the leaf, ticks in that leaf itself), and the ticks a thread."""
     lines = open(path).read().split("\n")
-    out, stack, ticks = [], [], 0
+    out, stack, ticks, thread = [], [], 0, None
 
     def close(depth):
         while stack and stack[-1][0] >= depth:
             _, name, count, below = stack.pop()
             if count > below:
-                out.append(([frame[1] for frame in stack] + [name], count - below))
+                out.append((thread, [frame[1] for frame in stack] + [name], count - below))
 
     for line in lines[lines.index("Call graph:") + 1:]:
         match = re.match(r"^([ +!:|]*?)(\d+) (.*)$", line)
@@ -59,6 +59,7 @@ def stacks(path):
         close(depth)
         if rest.startswith("Thread_"):
             ticks = max(ticks, count)
+            thread = rest.split()[0]
             stack.append([depth, "", count, 0])
             continue
         stack[-1][3] += count
@@ -85,6 +86,18 @@ def subsystem(frames):
     return "other"
 
 
+def thread_kind(frames):
+    text = " ".join(frames)
+    for name, pattern in [
+        ("the thread in IO.wait, woken when any task ends", r"task_manager::wait_for"),
+        ("task worker", r"task_manager::spawn_worker"),
+        ("the event loop", r"lean::event_loop::start"),
+    ]:
+        if re.search(pattern, text):
+            return name
+    return None
+
+
 def owner(frames):
     leaf = frames[-1]
     if leaf in WAKES:
@@ -109,10 +122,17 @@ def main():
     tick_s = seconds / ticks
     cpu = collections.Counter()
     queued = collections.Counter()
-    for frames, count in found:
+    kind = {}
+    state = collections.defaultdict(collections.Counter)
+    for thread, frames, count in found:
+        kind[thread] = thread_kind(frames) or kind.get(thread)
         if frames[-1] == "__psynch_mutexwait":
             queued[subsystem(frames)] += count
-        if frames[-1] not in SLEEPS:
+            state[thread]["queued"] += count
+        elif frames[-1] in SLEEPS:
+            state[thread]["asleep"] += count
+        else:
+            state[thread]["running"] += count
             cpu[owner(frames)] += count * tick_s
     measured = user_s + system_s
     cpu["kernel: putting threads to sleep and switching to them"] = measured - sum(cpu.values())
@@ -123,6 +143,14 @@ def main():
     print("\nThreads queued for a lock, on average:")
     for name, count in queued.most_common():
         print(f"  {count / ticks:5.2f}  {name}")
+    print("\nA thread's ticks, % running or in a system call that never sleeps, queued for a lock, asleep:")
+    kinds = collections.defaultdict(collections.Counter)
+    for thread, counts in state.items():
+        kinds[kind[thread] or "other"].update(counts, threads=1)
+    for name, counts in kinds.items():
+        total = counts["running"] + counts["queued"] + counts["asleep"]
+        print(f"  {100 * counts['running'] / total:5.1f} {100 * counts['queued'] / total:5.1f} "
+              f"{100 * counts['asleep'] / total:5.1f}  {counts['threads']} x {name}")
 
 
 if __name__ == "__main__":

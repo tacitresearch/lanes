@@ -90,8 +90,7 @@ func childPids(parent int) []int {
 	return out
 }
 
-// statusField sums a "Name: value" field over the status files at the paths.
-func statusField(paths []string, name string) int64 {
+func sumStatusField(paths []string, name string) int64 {
 	var total int64
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
@@ -125,9 +124,9 @@ func processStat(pid int) procStat {
 	}
 	return procStat{
 		cpu: float64(ticks(f)) / userHz,
-		ctxSwitches: statusField(threads, "voluntary_ctxt_switches") +
-			statusField(threads, "nonvoluntary_ctxt_switches"),
-		rssPeakKB: statusField(process, "VmHWM"),
-		threads:   statusField(process, "Threads"),
+		ctxSwitches: sumStatusField(threads, "voluntary_ctxt_switches") +
+			sumStatusField(threads, "nonvoluntary_ctxt_switches"),
+		rssPeakKB: sumStatusField(process, "VmHWM"),
+		threads:   sumStatusField(process, "Threads"),
 	}
 }

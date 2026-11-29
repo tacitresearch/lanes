@@ -194,7 +194,7 @@ jstr() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
   echo "\"cpu\": $(jstr "$(cpu_model)"),"
   echo "\"cpus\": ${#allowed[@]},"
   echo "\"kernel\": $(jstr "$(uname -r)"),"
-  echo "\"go\": $(jstr "$(go version | cut -d' ' -f3)"),"
+  echo "\"go\": $(jstr "$(cd go && go version | cut -d' ' -f3)"),"
   echo "\"lean\": $(jstr "$(cat lean-toolchain)"),"
   echo "\"server_cpus\": $(jstr "$SERVER_CPUS"),"
   echo "\"load_cpus\": $(jstr "$LOAD_CPUS"),"
