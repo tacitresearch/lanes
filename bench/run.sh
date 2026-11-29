@@ -15,6 +15,7 @@
 #   DB_CPUS                  PostgreSQL's CPUs; by default the second half of LOAD_CPUS, and the
 #                            load generator of a database server keeps the first half
 #   POOL (64)                a database server's connections to PostgreSQL, at most
+#   WAITING (1024)           the requests a Lanes process keeps waiting for one of them
 #   IDLE_CORES (1.0)         CPU, in cores, that other processes may use before a run counts as disturbed
 #   IDLE_WAIT_MINUTES (0)    how long to wait at the start for the machine to be idle
 #   REQUIRE_IDLE (0)         1: exit 3 if the machine is not idle at the start, 4 if a run was disturbed

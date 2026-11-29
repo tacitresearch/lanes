@@ -38,6 +38,10 @@ on:
         description: Connection counts, separated by spaces (1 16 64 when empty)
         required: false
         default: ""
+      pool:
+        description: A database server's connections to PostgreSQL, at most (64 when empty)
+        required: false
+        default: ""
       require-idle:
         description: Fail unless the machine is idle at the start and throughout
         type: boolean
@@ -172,6 +176,7 @@ jobs:
           IDLE_WAIT_MINUTES: ${{ inputs.idle-wait-minutes }}
           LEAN_THREADS: ${{ inputs.lean-threads }}
           CONNS_GIVEN: ${{ inputs.conns }}
+          POOL_GIVEN: ${{ inputs.pool }}
         run: |
           for n in "$SECONDS_EACH" "$RUNS" "$IDLE_WAIT_MINUTES"; do
             [[ $n =~ ^[0-9]+$ ]] || { echo "::error::$n is not a number"; exit 2; }
@@ -183,6 +188,10 @@ jobs:
           if [ -n "$CONNS_GIVEN" ]; then
             [[ $CONNS_GIVEN =~ ^[0-9\ ]+$ ]] || { echo "::error::$CONNS_GIVEN is not a list of numbers"; exit 2; }
             export CONNS=$CONNS_GIVEN
+          fi
+          if [ -n "$POOL_GIVEN" ]; then
+            [[ $POOL_GIVEN =~ ^[0-9]+$ ]] || { echo "::error::$POOL_GIVEN is not a number"; exit 2; }
+            export POOL=$POOL_GIVEN
           fi
           read -ra servers <<<"$SERVERS"
           status=0

@@ -41,7 +41,9 @@ The database servers answer each request with one transaction on PostgreSQL at `
 - The table has 1,100,000 rows of two `bigint` columns, and connection `k`'s row is row
   `1000 * k`. `SERIALIZABLE` locks what a transaction read by page, so rows of one page conflict
   as one row does.
-- Both pools hold at most `POOL` (64) connections.
+- Both pools hold at most `POOL` (64) connections. A Lanes process keeps up to `WAITING` (1,024)
+  requests waiting for one, where `Pool.Config.waiting_max` is 100 by default and a request
+  past it is answered `503`. pgx's pool has no such bound.
 - pgx prepares a statement once per connection by default. Lanes' driver sends `Parse` with each
   use, and `-exec` makes pgx do the same.
 - `-pipe` sends `BEGIN` with the first statement and `COMMIT` with the last statement whose
@@ -118,7 +120,7 @@ CPU time and context switches from `proc_pidinfo` there. Such numbers are no res
 ratios and counts a request mean something.
 
 The settings are in the head of `run.sh`: `RUNS`, `SECONDS_EACH`, `WARMUP_SECONDS`, `CONNS`,
-`SERVER_CPUS`, `LOAD_CPUS`, `DB_CPUS`, `POOL`, `IDLE_CORES`, `IDLE_WAIT_MINUTES`, `REQUIRE_IDLE` and `BUILD`. It
+`SERVER_CPUS`, `LOAD_CPUS`, `DB_CPUS`, `POOL`, `WAITING`, `IDLE_CORES`, `IDLE_WAIT_MINUTES`, `REQUIRE_IDLE` and `BUILD`. It
 builds the Go programs into `.build/` and the Lean ones with Lake; `bench/` is a Lake package
 of its own that requires Lanes at `..` and uses the repository's `.lake/packages`, so its
 `lake-manifest.json` must pin what the repository's pins (`run.sh` checks; after a dependency
@@ -132,7 +134,7 @@ binary) and, on macOS, `sample` (shares of the CPU by owner, from `sample`'s cal
 
 Through GitHub: **Actions → Bench → Run workflow** (`.github/workflows/bench.yml`), or
 `gh workflow run bench.yml -f seconds=10 -f runs=3`. Inputs: `seconds`, `runs`, `servers` (all
-when empty), `conns` (1, 16 and 64 when empty), `require-idle` (on), `idle-wait-minutes` (30),
+when empty), `conns` (1, 16 and 64 when empty), `pool` (64 when empty), `require-idle` (on), `idle-wait-minutes` (30),
 `lean-threads` (a process's CPUs when empty) and `hosted`. It runs where the
 mutation gate runs (`infra/README.md`): with the AWS variables set, on the warm machine, which
 it starts and, when no other run needs it, stops. The report is in the run's summary and in the

@@ -16,6 +16,9 @@ DB_SERVERS=(go-db-read go-db-write go-db-contend go-db-read-exec go-db-write-exe
   go-db-read-pipe go-db-write-pipe lanes-db-read lanes-db-write lanes-db-contend
   lanes-db-read-runtime lanes-db-write-runtime)
 POOL=${POOL:-64}
+# The requests a Lanes process keeps waiting for a connection of its pool before it answers 503
+# (Pool.Config.waiting_max, 100 by default). pgx's pool has no such bound.
+WAITING=${WAITING:-1024}
 
 # <server>-x<N> is N processes of <server>: run.sh gives each a port and an equal share of the
 # server's CPUs, and the N share POOL.
@@ -51,9 +54,9 @@ server_argv() {
     lanes-many-par) SERVER=("$bin/benchMany" "$port" "$K" 0 "workers=$workers") ;;
     lanes-heavy) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN") ;;
     lanes-heavy-par) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN" "workers=$workers") ;;
-    lanes-db-read|lanes-db-write|lanes-db-contend) SERVER=("$bin/benchDb" "$port" "pool=$pool") ;;
+    lanes-db-read|lanes-db-write|lanes-db-contend) SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING") ;;
     lanes-db-read-runtime|lanes-db-write-runtime)
-      SERVER=("$bin/benchDb" "$port" "pool=$pool" path=runtime) ;;
+      SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" path=runtime) ;;
     go-db-read|go-db-write|go-db-contend) SERVER=(.build/db -port "$port" -pool "$pool") ;;
     go-db-read-exec|go-db-write-exec) SERVER=(.build/db -port "$port" -pool "$pool" -mode exec) ;;
     go-db-read-pipe|go-db-write-pipe)
