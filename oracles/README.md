@@ -11,8 +11,9 @@ There are two kinds, kept apart:
   folder's `answers.jsonl` (or another file, when two packages share a reference), which `lake test` replays
   and `--record` rewrites. Every difference is a `known` predicate with its reason, or a failure.
 - **Service oracles** run our client against a real or reference implementation of a service and
-  check the run against our model of it with `Outside.allows`: `oracles/moto/run.sh` and
-  `oracles/postgres/run.sh` start the service, run `lake exe lanesServiceOracle` and stop it;
+  check the run against our model of it with `Outside.allows`: `oracles/moto/run.sh`,
+  `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the service, run `lake exe
+  lanesServiceOracle` and stop it;
   `--record` rewrites the record in
   the folder, which `lake test` checks against the model again. Each is skipped, with a message,
   when its service is not there.
@@ -40,6 +41,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/aiosmtpd` | Python's `email` package, and aiosmtpd | Python 3.13's standard library (`main.py` refuses another; CI sets it up), aiosmtpd 1.4.6 | `oracles/aiosmtpd/requirements.txt` | Messages as a mail reader reads them (`oracles/aiosmtpd/main.py`); the SMTP client's sessions with a server (`oracles/aiosmtpd/live.py`, recorded in `oracles/aiosmtpd/*.txt`) |
 | `oracles/websockets` | websockets, its Sans-I/O protocol | 15.0.1 | `oracles/websockets/requirements.txt` | A WebSocket server's side of a connection: frames, fragments, control frames and close codes |
 | `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
+| `oracles/stripe` | Stripe's Python library, and stripe-mock | stripe 17.1.0; stripe-mock 0.206.0 | `oracles/stripe/requirements.txt`, `oracles/stripe/run.sh` | the Stripe client's request and its check of a webhook's signature (`oracles/stripe/main.py`); the requests stripe-mock took and refused |
 | `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
 | `oracles/unicode` | Python's `str.casefold` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py` | Unicode's full case folding |
 | `oracles/publicsuffix` | The Public Suffix List's own tests, `tests/test_psl.txt` | the list's commit `5138c39538e3` | `scripts/public-suffix-list.py`, which writes it with the rules | the public suffixes and registrable domains of `Lanes/Lib/Net/PublicSuffix.lean` |
@@ -163,12 +165,12 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Outside/Effects/Basic.lean` | | The class of services with a lifecycle; its instances are below |
 | `Lanes/Outside/Effects/Email.lean` | `oracles/moto/ses.jsonl` | Through SES. SMTP's sessions with aiosmtpd are recorded (`oracles/aiosmtpd`) but not checked against the model: no system sends through SMTP in them |
 | `Lanes/Outside/Environment.lean` | `Tests/Environment.lean` | Not a service: the model is any list of variables, so there is nothing a real environment could do that it does not allow. Run live: a reader on the process's environment reads what `IO.getEnv` reads. Its parsers of values are Lean's `String.toNat?` and `String.toInt?` and a fixed list of words, with no standard to read differently |
-| `Lanes/Outside/Events.lean` | | Owed, with Payments: webhooks need a service that sends them; runs written by hand (`Tests/Outside.lean`) |
+| `Lanes/Outside/Events.lean` | | Owed, with Payments: stripe-mock sends no webhook; runs written by hand (`Tests/Outside.lean`) and with the fake Stripe (`Tests/Stripe.lean`) |
 | `Lanes/Outside/FileSystem.lean` | `Tests/FileSystem.lean` | The model below as an outside; runs written by hand, with `io` errors and a power loss |
 | `Lanes/Outside/FileSystem/Basic.lean` | `Tests/FileSystem.lean` | Run live, not recorded: every `lake test` makes a script of calls in a temporary directory and checks each answer, errors included, against the model's. A loss of power cannot be run: what it leaves is the model's assumption, trusted (`TRUSTED.md`) |
 | `Lanes/Outside/FileSystem/Log.lean` | | A pattern proved on the model, not a service; checked at every crash point in `Tests/FileSystem.lean` |
 | `Lanes/Outside/FileSystem/Replace.lean` | | A pattern proved on the model, not a service; checked at every crash point in `Tests/FileSystem.lean`, and run by `File.replace` |
-| `Lanes/Outside/Idempotent.lean` | | Owed, with Payments: SES and S3 take no idempotency key; runs written by hand (`Tests/Outside.lean`) |
+| `Lanes/Outside/Idempotent.lean` | | Owed, with Payments: SES and S3 take no idempotency key, and stripe-mock reads none; runs written by hand (`Tests/Outside.lean`) and with the fake Stripe (`Tests/Stripe.lean`) |
 | `Lanes/Outside/ObjectStore.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/s3-post.jsonl` | `POST` uploads as writes granted to a browser |
 | `Lanes/Outside/Queue.lean` | `oracles/moto/sqs.jsonl` | A standard queue with a dead-letter queue, and a FIFO queue, through `Aws.Sqs`. Known: moto 5.2.6 deletes a message with any receipt it was given, where SQS may keep it after a delete with a stale one; the model allows both |
 | `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/ses.jsonl` | The calls the object store's and the email model are made of |
@@ -210,4 +212,33 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/S3/Testing.lean` | | A fake for tests, not a client: it checks signatures with the client's own `SigV4`, so the client is compared with moto and botocore, not with it |
 | `Lanes/Services/S3/Xml.lean` | `oracles/go/xml` | |
 | `Lanes/Services/Stripe.lean` | | Imports the modules below |
-| `Lanes/Services/Stripe/Payments.lean` | | Owed: Stripe's test mode needs a key, and stripe-mock keeps no state; runs written by hand (`Tests/Outside.lean`) |
+| `Lanes/Services/Stripe/Client.lean` | `oracles/stripe` | See "Stripe" below |
+| `Lanes/Services/Stripe/Payments.lean` | | Owed: no recorded run until a run in test mode (issue #411); see "Stripe" below |
+| `Lanes/Services/Stripe/Testing.lean` | | A fake for tests, not a client |
+
+### Stripe
+
+Two references, and what neither checks.
+
+- **Stripe's Python library** (`Tests/Oracle/Stripe.lean`, a pure oracle). The request
+  `Stripe.call` writes is compared with the one the library sends for the same payment: the
+  method, the path, the bearer token, the idempotency key, the content type and the form's
+  fields in order; Python's `parse_qsl` reads our body as the same fields. `Stripe.verified` is
+  compared with `WebhookSignature.verify_header` on headers signed, signed with another secret,
+  with several signatures, and edited.
+- Known: the library reads a header's time with Python's `int`, which takes a sign, blanks,
+  underscores and any number of digits. Ours takes 1 to 18 digits.
+- **stripe-mock** (`Tests/Oracle/Service/Stripe.lean`, `oracles/stripe/run.sh`). It validates a
+  request against Stripe's OpenAPI description of `POST /v1/payment_intents`. It takes each
+  request the client writes: a payment, one with metadata, one of a customer's saved method.
+  It refuses the same request with a field Stripe does not have, and without its currency.
+  `Stripe.interpret` reads the PaymentIntent it answers with. The record is each request's
+  fields and status, and `lake test` checks that the client still writes the fields taken.
+- **The payment model has no recorded run.** stripe-mock answers from fixtures. It reads no
+  idempotency key, so a repeat under a key gets another payment, and a card that succeeds is
+  answered in `requires_payment_method`. The oracle checks both as known differences, and
+  checks no run against the model.
+- Owed, to Stripe's test mode, which needs the owner's key: a repeat under a key, a repeat that
+  asks for something else, a `402`, the statuses after a confirmation, and a webhook's event as
+  Stripe sends it. `Stripe.event?` reads an event by Stripe's documentation, and the fake
+  (`Lanes/Services/Stripe/Testing.lean`) writes one the same way.

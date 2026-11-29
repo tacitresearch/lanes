@@ -70,7 +70,7 @@ def scanRows : List (List (Option String)) → Option (List (Nat × String))
 shape the operation's SQL gives is a failure: it did not do what was asked. -/
 def Table.answer : Store.Op Nat String → Reply → Store.Answer Nat String
   | _, .unknown => .unknown
-  | _, .error _ | _, .refused _ | _, .tooManyRows => .failed
+  | _, .error _ | _, .refused _ | _, .tooLarge => .failed
   | .commit, .committed => .committed
   | .commit, _ => .failed
   | .rollback, _ => .ok

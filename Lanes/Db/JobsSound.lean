@@ -25,12 +25,16 @@ What the transactions of a jobs table (`Lanes/Db/Jobs.lean`) do to it, for every
   (`Queue.listDue_length`). A claim of a pending job due whose attempts are not spent leases it
   and answers it (`Queue.claim_takes`).
 - **A job is leased to one claim.** A claim of a job that is not pending, or not yet due,
-  changes nothing and answers no job (`Queue.claim_stale`): a listing may be stale, and a job
-  another worker leased is not due until its lease runs out.
+  changes nothing and answers no job (`Queue.claim_stale`): a listing may be stale. In a table
+  with one job per key (`Queue.one_per_key`), a claim that answers a job writes its lease: the
+  job is due `lease_ms` later and its lease is counted once more (`Queue.claim_leases`), so a
+  claim of it before that time answers no job (`Queue.claim_held`).
 - **Only the current attempt counts.** A finish with a lease that is not the job's changes
-  nothing (`Queue.finish_stale`). In a batch, such an answer changes nothing and the rest of the
-  batch is recorded as it is without it (`Queue.finishAll_skips`); a batch of such answers
-  changes nothing (`Queue.finishAll_stale`).
+  nothing (`Queue.finish_stale`). A finish that counted leaves the job the next lease
+  (`Queue.finish_counted`), so a second answer to the attempt changes nothing
+  (`Queue.finish_once`). In a batch, an answer that does not count changes nothing and the rest
+  of the batch is recorded as it is without it (`Queue.finishAll_skips`); a batch of such
+  answers changes nothing (`Queue.finishAll_stale`).
 -/
 
 @[expose] public section
@@ -813,6 +817,135 @@ theorem one_per_key [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A]
 theorem keyUnique_empty (schema : Schema) : q.KeyUnique (Db.empty schema) := by
   intro x hx
   simp [rows_empty] at hx
+
+/-! ## The lease a claim writes, and the one a counted finish ends -/
+
+theorem claimed_key (cfg : Config) (now : Int64) (j : Job W) : (cfg.claimed now j).key = j.key := by
+  unfold Config.claimed; split <;> rfl
+
+theorem finished_lease (cfg : Config) (now : Int64) (j : Job W) (v : Verdict) :
+    (cfg.finished now j v).lease = j.lease + 1 := by
+  unfold Config.finished; split <;> (try split) <;> rfl
+
+theorem lease_succ_ne (lease : Int64) : lease + 1 ≠ lease := by simp
+
+/-- After an update that wrote, the jobs of its id are the job written. -/
+theorem update_wrote {j : Job W} {db db' : Db} (h : (q.rows.update j).run db = .ok (true, db')) :
+    ∀ j₁ ∈ q.jobs db', j₁.id = j.id → j₁ = j := by
+  have ha := Txn.run_single h
+  have hrows := rows_other ha rfl
+  simp only [Op.writes, ↓reduceIte] at hrows
+  change db'.rows q.name = ((Op.update q.table (q.toRow j)).onRows (db.rows q.name)).2 at hrows
+  obtain ⟨-, hr⟩ := Op.apply_ok _ ha
+  change true = ((Op.update q.table (q.toRow j)).onRows (db.rows q.name)).1 at hr
+  simp only [Op.onRows] at hr hrows
+  split at hr
+  · cases hr
+  · next hc =>
+    simp only [hc, Bool.false_eq_true, ↓reduceIte] at hrows
+    intro j₁ hj₁ hid
+    obtain ⟨y, hy, hyj⟩ := mem_jobs.mp hj₁
+    rw [hrows] at hy
+    obtain ⟨x, -, rfl⟩ := List.mem_map.mp hy
+    split at hyj
+    · exact (Option.some.inj ((q.ofRow_toRow j).symm.trans hyj)).symm
+    · next hk => exact absurd ((hasKey_iff hyj).mpr hid) (by rw [keyOf_toRow] at hk; exact hk)
+
+/-- In a table with one job per key, an update of a job it holds, under that job's key, writes. -/
+theorem update_writes {j j₀ : Job W} {db : Db} (hU : q.KeyUnique db) (hj₀ : j₀ ∈ q.jobs db)
+    (hid : j.id = j₀.id) (hkey : j.key = j₀.key) {b : Bool} {db' : Db}
+    (h : (q.rows.update j).run db = .ok (b, db')) : b = true := by
+  obtain ⟨-, hr⟩ := Op.apply_ok _ (Txn.run_single h)
+  change b = ((Op.update q.table (q.toRow j)).onRows (db.rows q.name)).1 at hr
+  obtain ⟨x, hx, hxj⟩ := mem_jobs.mp hj₀
+  simp only [Op.onRows] at hr
+  split at hr
+  · next hc =>
+    exfalso
+    simp only [Bool.or_eq_true, Bool.not_eq_true'] at hc
+    rcases hc with hc | hc
+    · have := List.any_eq_false.mp hc x hx
+      rw [keyOf_toRow, (hasKey_iff hxj).mpr hid.symm] at this
+      exact this rfl
+    · simp only [Table.clashes, table, List.any_cons, List.any_nil, byKey, byDue, Bool.true_and,
+        Bool.false_and, Bool.or_false, List.any_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq,
+        beq_iff_eq] at hc
+      obtain ⟨r, hr', hne, hp⟩ := hc
+      apply hne
+      have hpx : byKey.project x = byKey.project (q.toRow j) := by
+        simp only [Index.project, byKey, List.map_cons, List.map_nil, ofRow_key hxj,
+          ofRow_key (q.ofRow_toRow j), hkey]
+      have := hU r hr' x hx (hp.trans hpx.symm)
+      exact this.trans ((keyOf_of_ofRow hxj).trans (hid ▸ (keyOf_toRow j).symm))
+  · exact hr
+
+/-- **A claim writes the lease.** In a table with one job per key, after a claim at `now` that
+answers a job, that job is due `lease_ms` after `now` (in `Int64`, as the row holds it), its
+lease is counted once more, and every job of its id in the table after is that job. -/
+theorem claim_leases (cfg : Config) {id now : Int64} {db : Db} {j' : Job W} {db' : Db}
+    (hU : q.KeyUnique db) (h : (q.claim cfg id now).run db = .ok (some j', db')) :
+    j'.due_ms = now + Int64.ofNat cfg.lease_ms ∧ (∃ j ∈ q.jobs db, j.id = id ∧ j'.lease = j.lease + 1) ∧
+      ∀ j₁ ∈ q.jobs db', j₁.id = id → j₁ = j' := by
+  simp only [claim, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  cases r with
+  | none => simp at h₂
+  | some j =>
+    obtain ⟨hj, hid⟩ := hr j rfl
+    simp only at h₂
+    split at h₂
+    · obtain ⟨b, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv h₂
+      simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₄
+      obtain ⟨h₄, rfl⟩ := h₄
+      split at h₄
+      · next hp =>
+        obtain rfl := Option.some.inj h₄
+        obtain rfl := update_writes hU hj (claimed_id cfg now j) (claimed_key cfg now j) h₃
+        refine ⟨(claimed_pending hp).2.2, ⟨j, hj, hid, ?_⟩, fun j₁ hj₁ hid₁ =>
+          update_wrote h₃ j₁ hj₁ (by rw [claimed_id, hid₁, hid])⟩
+        unfold Config.claimed; split <;> rfl
+      · cases h₄
+    · simp at h₂
+
+/-- **A leased job is not given to another.** In a table with one job per key, after a claim at
+`now` that answers a job, a claim of that job at a time before `now + lease_ms`, the time the
+row holds, changes nothing and answers no job. -/
+theorem claim_held (cfg cfg' : Config) {id now later : Int64} {db : Db} {j' : Job W} {db' : Db}
+    {out : Option (Job W)} {db'' : Db} (hU : q.KeyUnique db)
+    (h : (q.claim cfg id now).run db = .ok (some j', db'))
+    (hlater : later < now + Int64.ofNat cfg.lease_ms)
+    (h' : (q.claim cfg' id later).run db' = .ok (out, db'')) : db'' = db' ∧ out = none := by
+  obtain ⟨hdue, -, hall⟩ := claim_leases cfg hU h
+  refine claim_stale cfg' (fun j₁ hj₁ hid => .inr ?_) h'
+  rw [hall j₁ hj₁ hid, hdue]
+  exact hlater
+
+/-- **A counted finish ends the lease.** After a finish that counted, every job of its id has
+the next lease. -/
+theorem finish_counted (cfg : Config) {id lease now : Int64} {v : Verdict} {db db' : Db}
+    (h : (q.finish cfg id lease now v).run db = .ok (true, db')) :
+    ∀ j ∈ q.jobs db', j.id = id → j.lease = lease + 1 := by
+  simp only [finish, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  cases r with
+  | none => simp at h₂
+  | some j =>
+    obtain ⟨-, hid⟩ := hr j rfl
+    simp only at h₂
+    split at h₂
+    · next hc =>
+      intro j₁ hj₁ hid₁
+      rw [update_wrote h₂ j₁ hj₁ (by rw [finished_id, hid₁, hid]), finished_lease, hc.2]
+    · simp at h₂
+
+/-- **An answer counts once.** After a finish that counted, a finish of the same attempt
+changes nothing and is not counted. -/
+theorem finish_once (cfg cfg' : Config) {id lease now now' : Int64} {v v' : Verdict} {db db' : Db}
+    {b : Bool} {db'' : Db} (h : (q.finish cfg id lease now v).run db = .ok (true, db'))
+    (h' : (q.finish cfg' id lease now' v').run db' = .ok (b, db'')) : db'' = db' ∧ b = false :=
+  finish_stale cfg' (fun j hj hid => by rw [finish_counted cfg h j hj hid]; exact lease_succ_ne lease) h'
 
 
 /-! ## Transactions that only add jobs

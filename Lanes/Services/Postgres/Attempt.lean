@@ -139,7 +139,7 @@ theorem next_committed {stage : Stage A} {reply : Reply} {a : A} (hopen : stage.
   | commit b =>
     simp only [next, Next.done.injEq] at h
     cases reply <;> simp_all [Sql.committed]
-    all_goals (split at h <;> simp_all)
+    all_goals (repeat' split at h) <;> simp_all
   | rollback ended =>
     simp only [next, Next.done.injEq] at h
     subst h

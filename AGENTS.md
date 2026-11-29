@@ -86,7 +86,7 @@ Lint reads only text.
 - `layering`: rule 1.6.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
   `README.md` and the comments of every Lean file.
-- `claims`: every name `docs/CLAIMS.md` gives after `proved:` is in an axiom gate
+- `claims`: every name `docs/CLAIMS.md` gives after `proved:` is, in full, a name of an axiom gate
   (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`).
 - `oracles`: `oracles/README.md` names an oracle, or why there is none, for every protocol
   module and model, and every path it names exists.
@@ -101,8 +101,9 @@ says how each is run and recorded.
 
 - `lake exe lanesOracle --cases 100000 [package…]` asks the reference implementations. It needs
   `go` and `python3`. `--record` rewrites the recorded answers that `lake test` replays.
-- `oracles/moto/run.sh` and `oracles/postgres/run.sh` start the service, run our clients
-  against it, and check the runs against the models. `--record` rewrites the records.
+- `oracles/moto/run.sh`, `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the
+  service, run our clients against it, and check the runs against the models. `--record`
+  rewrites the records.
 
 ### Tests of a front end, and proof work
 

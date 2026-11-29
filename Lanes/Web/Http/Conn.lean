@@ -224,7 +224,8 @@ structure Conn where
   stage : Conn.Stage := .idle
   /-- When the connection began to wait for what `stage` says. -/
   since_ms : Nat := 0
-  /-- `100 Continue` was sent for the request being read. -/
+  /-- `100 Continue` was written for the request whose body is awaited, or its head does not ask
+  for it. -/
   continued : Bool := false
   /-- The body of a request that streams, while it is being handed on. -/
   inflow : Option Conn.Inflow := none
@@ -340,8 +341,8 @@ def waitHead (now_ms : Nat) (c : Conn) : Conn × List Action :=
 /-- Wait for the body of the request at `pos`, and answer `100 Continue` to a head that asks for
 it once every earlier response is written. -/
 def waitBody (now_ms : Nat) (c : Conn) (expects : Bool) (need : Nat) : Conn × List Action :=
-  let c := { settle now_ms c .body with need }
-  if !c.continued && c.slots.isEmpty && expects then
+  let c := { settle now_ms c .body with need, continued := c.continued || !expects }
+  if !c.continued && c.slots.isEmpty then
     ({ c with continued := true }, [.interim (next c) continueWire])
   else (c, [])
 
@@ -431,7 +432,7 @@ def take (now_ms : Nat) : Nat → Conn → Conn × List Action
   | fuel + 1, c =>
     if c.closed || !c.reading || c.inflow.isSome then (c, [])
     else if cfg.inflight_max ≤ c.slots.length then (settle now_ms c .full, [])
-    else if c.buffer.size - c.pos < c.need then (c, [])
+    else if c.buffer.size - c.pos < c.need then waitBody now_ms c (!c.continued) c.need
     else
       let (c, more) := look cfg c
       if more then rest now_ms c
