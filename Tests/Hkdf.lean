@@ -7,7 +7,8 @@ import Lanes.Lib.Crypto.Hkdf
 import Tests.Crypto
 
 /-!
-HKDF-SHA-256 against RFC 5869's test cases, and its lengths around a hash and at the limit.
+HKDF-SHA-256 against RFC 5869's test cases, and its lengths around a hash and at the limit, where
+the digests are of what RFC 5869 §2.3 written over Python's `hmac` and `hashlib` gives.
 `Tests/Wycheproof.lean` has the vectors at the limit and past it.
 -/
 
@@ -52,6 +53,12 @@ def tests : List (String × Bool) :=
   [ ("hkdf: each length to 100, and 8159 and the limit of 8160 bytes, gives that many, the first of the limit's",
       ((List.range 101) ++ [Hkdf.bytes_max - 1, Hkdf.bytes_max]).all fun n =>
         (expand? (repeated 7 32) (repeated 9 5) n) == whole.map (·.extract 0 n)
-          && (whole.map (·.size)) == some Hkdf.bytes_max) ]
+          && (whole.map (·.size)) == some Hkdf.bytes_max),
+    ("hkdf: 8160 bytes, and 8159 from RFC 5869 A.1's inputs, have the SHA-256 that Python's hmac gives theirs",
+      (whole.map fun out => Bytes.hex (Sha256.hash out))
+          == some "b75f21e8a97e1a951ed0d5d395c1c55ec641d4ee8055216e47a14305eba7a38a"
+        && Bytes.hex (Sha256.hash (Hkdf.derive (counting 0 13) (repeated 0x0b 22) (counting 0xf0 10)
+            (Hkdf.bytes_max - 1) (by decide)))
+          == "5e11b236dadf5e72c4369876f689119ef10b07d82a27e224d6201a8ebec862f8") ]
 
 end Tests.Hkdf

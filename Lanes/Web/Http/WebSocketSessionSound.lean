@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Web.Http.ReadRequestSound
 public import Lanes.Web.Http.WebSocketSession
 public import Lanes.Web.Http.WebSocketSound
 
@@ -16,6 +17,11 @@ every configuration and every event:
   bytes (`Session.step_writes`), so that `decode` reads each back (`WebSocket.decode_encode`); a
   close's reason is cut to fit (`WebSocket.size_closePayload`);
 - what `Conn.receive` sends back is such frames (`Conn.receive_sends`);
+- a message the system sends, with room for it, is written whole and in order after what was
+  sent before it (`Session.step_pushed`, `Session.fragments_carries`), and one with no room ends
+  the socket (`Session.step_pushed_full`);
+- no request a connection hands on from a client is a socket's message (`WebSocket.msg?_of_tokens`),
+  which the session's own are (`WebSocket.msg?_message`, `WebSocket.msg?_closed`);
 - a socket hands the system at most one request in a step, and none while one is with it, but
   for the answer to that one (`Session.step_submits`, `Session.step_withSystem`), so it holds
   at most one place among the gate's pending requests.
@@ -63,6 +69,33 @@ theorem size_closePayload (code : Nat) (reason : String) : (closePayload code re
   simp only [closePayload, ByteArray.size_append]
   have : (⟨#[(code / 256).toUInt8, (code % 256).toUInt8]⟩ : ByteArray).size = 2 := rfl
   omega
+
+/-! ### What a client cannot send -/
+
+/-- A request whose headers' names are tokens, as every one a connection hands on from a client
+(`Http.Conn.run_handed`), is no message of a socket and no word that one closed. -/
+theorem msg?_of_tokens {r : Http.Request} (h : r.Tokens) : msg? r = none := by
+  simp [msg?, h.lookup_colon (name := Http.Stream.headName) (by decide)]
+
+theorem msg?_message (head : Http.Request) {socket index : Nat} (hsocket : socket < 10 ^ 18)
+    (hindex : index < 10 ^ 18) (m : Message) :
+    msg? (Http.Stream.tag ((Ask.message m).request head index) socket)
+      = some (.message socket index m) := by
+  have hsocket : Http.decimal? socket.repr = some socket := Http.decimal?_toString hsocket
+  have hindex : Http.decimal? index.repr = some index := Http.decimal?_toString hindex
+  cases m <;>
+    simp [msg?, Http.Stream.tag, Ask.request, List.lookup, Http.Stream.headName,
+      Http.Stream.indexName, kindName, hsocket, hindex, fromUTF8?_toByteArray]
+
+theorem msg?_closed (head : Http.Request) {socket index code : Nat} (hsocket : socket < 10 ^ 18)
+    (hindex : index < 10 ^ 18) (hcode : code < 10 ^ 18) :
+    msg? (Http.Stream.tag ((Ask.closed code).request head index) socket)
+      = some (.closed socket code) := by
+  have hsocket : Http.decimal? socket.repr = some socket := Http.decimal?_toString hsocket
+  have hindex : Http.decimal? index.repr = some index := Http.decimal?_toString hindex
+  have hcode : Http.decimal? code.repr = some code := Http.decimal?_toString hcode
+  simp [msg?, Http.Stream.tag, Ask.request, List.lookup, Http.Stream.headName,
+    Http.Stream.indexName, kindName, codeName, hsocket, hindex, hcode]
 
 /-! ### What a connection sends back -/
 
@@ -198,20 +231,45 @@ theorem cap_ge (cfg : Config) : 125 ≤ cfg.cap := by
 theorem cap_lt (cfg : Config) : cfg.cap < 2 ^ 63 := by
   simp only [Config.cap]; omega
 
-/-- A message as `fragments` writes it is frames, each at most `cap` bytes. -/
-theorem fragments_frames {cap : Nat} (h125 : 125 ≤ cap) (hlt : cap < 2 ^ 63) (op : Opcode)
-    (hop : op.control = false) (payload : ByteArray) : Frames cap (fragments cap op payload) := by
+/-- Bytes that are the message `payload` in frames: its bytes in order, at most `cap` to a frame,
+the first with the opcode `op`, the others continuations, only the last final. -/
+inductive Carries (cap : Nat) : Opcode → ByteArray → ByteArray → Prop
+  | last {op : Opcode} {payload : ByteArray} : payload.size ≤ cap →
+    Carries cap op payload (encode { opcode := op, payload })
+  | more {op : Opcode} {first rest bytes : ByteArray} : first.size ≤ cap →
+    Carries cap .continuation rest bytes →
+    Carries cap op (first ++ rest) (encode { fin := false, opcode := op, payload := first } ++ bytes)
+
+theorem Carries.frames {cap : Nat} (hlt : cap < 2 ^ 63) {op : Opcode} {payload bytes : ByteArray}
+    (h : Carries cap op payload bytes) (hop : op.control = false) : Frames cap bytes := by
+  induction h with
+  | @last op payload hs =>
+    exact Frames.single rfl ⟨by show payload.size ≤ min cap cap; omega,
+      by show payload.size < 2 ^ 63; omega, fun h => by simp_all⟩
+  | @more op first _ _ hs _ ih =>
+    exact (Frames.single rfl ⟨by show first.size ≤ min cap cap; omega,
+      by show first.size < 2 ^ 63; omega, fun h => by simp_all⟩).append (ih rfl)
+
+/-- `fragments` writes the whole message, in order. -/
+theorem fragments_carries {cap : Nat} (hcap : 0 < cap) (op : Opcode) (payload : ByteArray) :
+    Carries cap op payload (fragments cap op payload) := by
   rw [fragments]
   split
-  · exact Frames.single rfl ⟨by show payload.size ≤ min cap cap; omega,
-      by show payload.size < 2 ^ 63; omega, fun h => by simp_all⟩
-  · have hs : (payload.extract 0 (max 1 cap)).size ≤ cap := by
-      simp only [ByteArray.size_extract]; omega
-    exact (Frames.single rfl ⟨by show (payload.extract 0 (max 1 cap)).size ≤ min cap cap; omega,
-      by show (payload.extract 0 (max 1 cap)).size < 2 ^ 63; omega,
-      fun h => by simp_all⟩).append (fragments_frames h125 hlt .continuation rfl _)
+  · exact .last (by omega)
+  · have hm : max 1 cap = cap := by omega
+    have := Carries.more (op := op) (first := payload.extract 0 cap)
+      (by simp only [ByteArray.size_extract]; omega)
+      (fragments_carries hcap .continuation (payload.extract cap payload.size))
+    rw [hm]
+    rwa [ByteArray.extract_append_extract, Nat.min_eq_left (Nat.zero_le _),
+      Nat.max_eq_right (by omega), ByteArray.extract_zero_size] at this
 termination_by payload.size
 decreasing_by simp only [ByteArray.size_extract]; omega
+
+/-- A message as `fragments` writes it is frames, each at most `cap` bytes. -/
+theorem fragments_frames {cap : Nat} (h125 : 125 ≤ cap) (hlt : cap < 2 ^ 63) (op : Opcode)
+    (hop : op.control = false) (payload : ByteArray) : Frames cap (fragments cap op payload) :=
+  (fragments_carries (by omega) op payload).frames hlt hop
 
 variable {cfg : Config} {now : Nat}
 
@@ -245,14 +303,12 @@ theorem failWith_inv {s : Session} (h : Inv cfg s) (code : Nat) : Inv cfg (failW
 
 theorem sendMessage_inv {s : Session} (h : Inv cfg s) (m : Message) :
     Inv cfg (sendMessage cfg m s) := by
-  cases m <;>
-  · unfold sendMessage
-    split
-    · exact h
-    · dsimp only
-      split
-      · exact h.append (fragments_frames (cap_ge cfg) (cap_lt cfg) _ rfl _)
-      · exact failWith_inv Frames.empty _
+  unfold sendMessage
+  split
+  · exact h
+  · split
+    · cases m <;> exact h.append (fragments_frames (cap_ge cfg) (cap_lt cfg) _ rfl _)
+    · exact failWith_inv Frames.empty _
 
 theorem absorb_inv : ∀ {s : Session} {events : List Event}, Inv cfg s → Sends cfg.cap events →
     Inv cfg (absorb s events)
@@ -369,6 +425,77 @@ theorem step_writes {s : Session} (h : Inv cfg s) (e : Http.Upgrade.Event) :
   | answered index r => exact lift (answered_inv h index r)
   | pushed r => exact lift (pushed_inv h r)
 
+/-! ### What the system sends is written -/
+
+def wrote : Http.Upgrade.Action → Option ByteArray
+  | .write b => some b
+  | _ => none
+
+theorem ofResponse?_text (t : String) : Send.ofResponse? (text t) = some (.message (.text t)) := by
+  simp [Send.ofResponse?, text, fromUTF8?_toByteArray]
+
+theorem ofResponse?_binary (b : ByteArray) :
+    Send.ofResponse? (binary b) = some (.message (.binary b)) := by
+  simp [Send.ofResponse?, binary]
+
+theorem offer_wrote (s : Session) :
+    (offer now s).2.filterMap wrote = [] ∧ (offer now s).1.ended = s.ended := by
+  unfold offer
+  repeat' split
+  all_goals exact ⟨rfl, rfl⟩
+
+theorem flush_wrote {s : Session} (h : s.ended = none) :
+    ((flush s).2.filterMap wrote = [] ∧ (flush s).1.outbox = s.outbox)
+      ∨ ((flush s).2.filterMap wrote = [s.outbox] ∧ (flush s).1.outbox = .empty) := by
+  unfold flush
+  split
+  · exact .inl ⟨rfl, rfl⟩
+  · split
+    · simp_all
+    · split
+      · exact .inr ⟨rfl, rfl⟩
+      · exact .inl ⟨rfl, rfl⟩
+
+/-- A message the system sends on a socket that may still send, with room for it among what
+waits, is written after everything sent before it, at once or by a later step: whole and in
+order (`fragments_carries`). -/
+theorem step_pushed {s : Session} {r : Http.Response} {m : Message}
+    (hr : Send.ofResponse? r = some (.message m)) (hl : s.live = true)
+    (hroom : s.outbox.size + (framed cfg m).size ≤ cfg.outbox_max) :
+    ((step cfg now s (.pushed r)).2.filterMap wrote = []
+        ∧ (step cfg now s (.pushed r)).1.outbox = s.outbox ++ framed cfg m)
+      ∨ ((step cfg now s (.pushed r)).2.filterMap wrote = [s.outbox ++ framed cfg m]
+        ∧ (step cfg now s (.pushed r)).1.outbox = .empty) := by
+  have hp : pushed cfg now r s = { s with outbox := s.outbox ++ framed cfg m } := by
+    simp [pushed, hr, sendMessage, hl, hroom]
+  have he : s.ended = none := by
+    simp only [live, Bool.and_eq_true, Option.isNone_iff_eq_none] at hl
+    exact hl.1
+  simp only [step, advance, hp, List.filterMap_append]
+  obtain ⟨hw, hended⟩ := offer_wrote (now := now) { s with outbox := s.outbox ++ framed cfg m }
+  rw [hw, List.nil_append]
+  have := flush_wrote (s := (offer now { s with outbox := s.outbox ++ framed cfg m }).1)
+    (by rw [hended]; exact he)
+  rwa [offer_outbox] at this
+
+/-- A message with no room for it among what waits ends the socket, `1008`. -/
+theorem step_pushed_full {s : Session} {r : Http.Response} {m : Message}
+    (hr : Send.ofResponse? r = some (.message m)) (hl : s.live = true)
+    (hfull : cfg.outbox_max < s.outbox.size + (framed cfg m).size) :
+    (step cfg now s (.pushed r)).1.ended = some policyViolation := by
+  have he : s.ended = none := by
+    simp only [live, Bool.and_eq_true, Option.isNone_iff_eq_none] at hl
+    exact hl.1
+  have hp : (pushed cfg now r s).ended = some policyViolation := by
+    simp [pushed, hr, sendMessage, hl, Nat.not_le.mpr hfull, failWith, he]
+  simp only [step, advance]
+  have ho := (offer_wrote (now := now) (pushed cfg now r s)).2
+  generalize (offer now (pushed cfg now r s)).1 = s' at ho
+  rw [hp] at ho
+  unfold flush
+  repeat' split
+  all_goals simp_all
+
 /-! ### One request with the system at a time -/
 
 /-- A request of the session's is with the system: handed to it and not answered. -/
@@ -389,14 +516,12 @@ theorem failWith_keeps (s : Session) (code : Nat) : Keeps s (failWith code s) :=
   unfold failWith; split <;> exact ⟨rfl, rfl⟩
 
 theorem sendMessage_keeps (s : Session) (m : Message) : Keeps s (sendMessage cfg m s) := by
-  cases m <;>
-  · unfold sendMessage
-    split
+  unfold sendMessage
+  split
+  · exact ⟨rfl, rfl⟩
+  · split
     · exact ⟨rfl, rfl⟩
-    · dsimp only
-      split
-      · exact ⟨rfl, rfl⟩
-      · exact failWith_keeps { s with outbox := .empty } _
+    · exact failWith_keeps { s with outbox := .empty } _
 
 theorem absorb_keeps : ∀ (s : Session) (events : List Event), Keeps s (absorb s events)
   | _, [] => ⟨rfl, rfl⟩

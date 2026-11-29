@@ -21,7 +21,9 @@ What the reader of `Lanes.Web.Http.Wire` does, for every response and every limi
 - an answer it gives while the connection is open is final (`Response.read_append`);
 - a client that keeps what it has seen of the bytes (`Response.Seen.Holds`) is answered as one
   that reads them from their start (`Response.resume_read`, `Response.resume_holds`), and reads
-  them from their start only once an answer is due (`Response.look_more_iff`).
+  them from their start only once an answer is due (`Response.look_more_iff`);
+- at each piece of the bytes, in whatever pieces they arrive, the client's reader answers what
+  reading all of them so far from their start answers (`Response.Reader.receive_read`).
 
 The head is found through a model of `headEnd` on lists (`blankAt`), whose first blank line in
 the bytes of a head is its end because UTF-8 writes a CR only for a CR. What is read from fewer
@@ -2054,6 +2056,35 @@ theorem resume_holds {body : Bool} {seen : Seen} {bytes : ByteArray} (limit : Na
       rw [hnow] at hs
       exact Seen.Holds.append hs.2 more
   · exact h.append more
+
+private theorem Reader.receive_holds {body : Bool} {limit : Nat} {reader : Reader}
+    (h : reader.seen.Holds body reader.received) (piece : ByteArray) (ended : Bool) :
+    (reader.receive body limit piece ended).2.received = reader.received ++ piece
+      ∧ (reader.receive body limit piece ended).2.seen.Holds body (reader.received ++ piece) := by
+  have hs := resume_holds limit ended (h.append piece) .empty
+  rw [ByteArray.append_empty] at hs
+  exact ⟨rfl, hs⟩
+
+theorem Reader.receive_read (body : Bool) (limit : Nat) (pieces : List (ByteArray × Bool))
+    (piece : ByteArray) (ended : Bool) :
+    ((pieces.foldl (fun (reader : Reader) arrival =>
+        (reader.receive body limit arrival.1 arrival.2).2) {}).receive
+        body limit piece ended).1
+      = let bytes := pieces.foldl (fun bytes arrival => bytes ++ arrival.1) .empty ++ piece
+        if body then read limit bytes ended else readHead limit bytes ended := by
+  suffices ∀ reader : Reader, reader.seen.Holds body reader.received →
+      ((pieces.foldl (fun (reader : Reader) arrival =>
+          (reader.receive body limit arrival.1 arrival.2).2) reader).receive body limit piece ended).1
+        = let bytes := pieces.foldl (fun bytes arrival => bytes ++ arrival.1) reader.received ++ piece
+          if body then read limit bytes ended else readHead limit bytes ended from
+    this {} (Seen.holds_start body .empty)
+  induction pieces with
+  | nil => exact fun reader h => resume_read limit ended (h.append piece)
+  | cons arrival rest ih =>
+    intro reader h
+    have hs := Reader.receive_holds (limit := limit) h arrival.1 arrival.2
+    rw [List.foldl_cons, List.foldl_cons, ← hs.1]
+    exact ih _ (hs.1 ▸ hs.2)
 
 end Response
 

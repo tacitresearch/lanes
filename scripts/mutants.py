@@ -16,13 +16,13 @@ run by hand and nightly, not on every push.
 
 CI runs the list in pieces on several machines and then puts the verdicts together:
 
-    python3 scripts/mutants.py --all --shard 2/8 --baseline --json v2.json
+    python3 scripts/mutants.py --all --shard 2/8 --json v2.json
     python3 scripts/mutants.py --collect v*.json
 
 `--shard i/n` takes every n-th mutant from the i-th on, so the n shards hold each mutant
-exactly once (`--list --shard i/n` shows a shard). `--baseline` first runs each check the
-shard needs on the code as it is, and stops if one does not pass: a broken baseline would kill
-every mutant. `--json` writes the verdicts to a file; `--collect` reads such files, checks that
+exactly once (`--list --shard i/n` shows a shard). Every run first
+runs each check it needs on the code as it is, and stops if one does not pass: a broken baseline
+would kill every mutant. `--json` writes the verdicts to a file; `--collect` reads such files, checks that
 together they hold every mutant once, prints them, and fails as the gate does.
 
 A mutant is killed when a test fails on it, or when it no longer builds, which is how a
@@ -442,6 +442,10 @@ MUTANTS = [
     ("crypto: argon2id in one lane whatever is asked", "native/lanes.c",
      'OSSL_PARAM_BLD_push_uint32(bld, "lanes", lanes)',
      'OSSL_PARAM_BLD_push_uint32(bld, "lanes", 1)'),
+    ("hkdf: a block is made without the info", "Lanes/Lib/Crypto/Hkdf.lean",
+     "hmac prk (last ++ info ++ ", "hmac prk (last ++ "),
+    ("hkdf: blocks are numbered from zero", "Lanes/Lib/Crypto/Hkdf.lean",
+     "⟨#[(k + 1).toUInt8]⟩", "⟨#[k.toUInt8]⟩"),
     ("aead: the associated data is left out of what is encrypted", "native/aead.c",
      "lean_sarray_size(ad))\n        && lanes_update(ctx, at,",
      "0)\n        && lanes_update(ctx, at,"),
@@ -472,7 +476,7 @@ CHECKS = {
     "lanesTest": dict(cwd=".", build="lake build lanesTest",
                       run="./.lake/build/bin/lanesTest", limit_s=360),
     # The same tests beside a PostgreSQL with TLS made for the run, as the nightly services
-    # workflow runs them; without PostgreSQL its tests are skipped, and its mutants survive.
+    # workflow runs them; without PostgreSQL it fails, and the baseline stops the run.
     "postgres": dict(cwd=".", build="lake build lanesTest",
                      run="scripts/with-postgres --tls ./.lake/build/bin/lanesTest", limit_s=420),
 }
@@ -592,7 +596,7 @@ def main():
             if k + 1 == len(args):
                 sys.exit(f"{flag} needs a value")
             value[flag] = args.pop(k + 1)
-    known = ("--all", "--list", "--baseline", "--shard", "--json")
+    known = ("--all", "--list", "--shard", "--json")
     unknown = [a for a in args if a.startswith("-") and a not in known]
     if unknown:
         sys.exit(f"unknown option {unknown[0]}: see --help")
@@ -615,14 +619,13 @@ def main():
         if "--json" in value:
             pathlib.Path(value["--json"]).write_text(json.dumps(report, indent=1) + "\n")
 
-    if "--baseline" in args:
-        for check in dict.fromkeys(m[4] for m in chosen):
-            how, word = verdict(CHECKS[check])
-            print(f"baseline {check}: {word}", flush=True)
-            if how != "passed":
-                report["baseline"].append(f"{check} on the code as it is: {word}")
-                save()
-                sys.exit(1)
+    for check in dict.fromkeys(m[4] for m in chosen):
+        how, word = verdict(CHECKS[check])
+        print(f"baseline {check}: {word}", flush=True)
+        if how != "passed":
+            report["baseline"].append(f"{check} on the code as it is: {word}")
+            save()
+            sys.exit(1)
     counts = {}
     for name, path, old, new, check in chosen:
         file = pathlib.Path(path)
