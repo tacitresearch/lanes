@@ -30,13 +30,8 @@ namespace Lanes.Db.Relay
 
 variable {Q A : Type} [DecidableEq Q] [DecidableEq A]
 
-/-- The outside that allows every input and remembers each. -/
-private def heard : Outside (sig Q A) (List (In Q A)) where
-  init := []
-  allow d x := some (x :: d)
-
 private theorem heard_fold (events : List (Event (sig Q A))) (d₀ : List (In Q A)) :
-    ∃ d, events.foldlM (heard (Q := Q) (A := A)).see d₀ = some d
+    ∃ d, events.foldlM (Outside.heard (σ := sig Q A)).see d₀ = some d
       ∧ ∀ x, x ∈ d ↔ x ∈ d₀ ∨ Event.input x ∈ events := by
   induction events generalizing d₀ with
   | nil => exact ⟨d₀, rfl, by simp⟩
@@ -44,7 +39,7 @@ private theorem heard_fold (events : List (Event (sig Q A))) (d₀ : List (In Q 
     cases event with
     | input y =>
       obtain ⟨d, hd, hmem⟩ := ih (y :: d₀)
-      refine ⟨d, by simpa [Outside.see, heard] using hd, fun x => ?_⟩
+      refine ⟨d, by simpa [Outside.see, Outside.heard] using hd, fun x => ?_⟩
       rw [hmem]
       simp only [List.mem_cons, Event.input.injEq]
       constructor
@@ -58,7 +53,7 @@ private theorem heard_fold (events : List (Event (sig Q A))) (d₀ : List (In Q 
         · exact .inr h
     | _ =>
       obtain ⟨d, hd, hmem⟩ := ih d₀
-      exact ⟨d, by simpa [Outside.see, heard] using hd, fun x => by simp [hmem]⟩
+      exact ⟨d, by simpa [Outside.see, Outside.heard] using hd, fun x => by simp [hmem]⟩
 
 /-- Every message in flight is an input heard, and every output waiting is the relay of one. -/
 private def Told (c : SysState (system Q A)) (d : List (In Q A)) : Prop :=
@@ -84,7 +79,7 @@ private theorem Told.grow {c : SysState (system Q A)} {d : List (In Q A)} (h : T
     exact hout.elim (h.2.2 out) fun hout => houts out (by simpa using Effect.mem_emits.mp hout)
 
 private theorem told (env : EnvModel (sig Q A)) :
-    (heard (Q := Q) (A := A)).Beside (system Q A) env Told where
+    (Outside.heard (σ := sig Q A)).Beside (system Q A) env Told where
   blank := by simp [Told, SysState.blank]
   below _ _ _ h hbelow := h.below hbelow
   input c d x d' h hallow := by

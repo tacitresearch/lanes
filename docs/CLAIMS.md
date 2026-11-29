@@ -65,7 +65,6 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A read answered from actors' states by a `view` answers what the request would if it entered the system. not proved
 - limit: `Http.Front.World` does not model reads from actors' states: that the server does what the gate of reads decides is trusted.
 - limit: With no runtime the gate does not bound the transactions running at once: a request answered `504` leaves the gate while its transaction runs on. The pool does: at most `max` connections and `waiting_max` calls waiting, and a call beyond them fails, which the bridge renders.
-- limit: With no runtime, that an admitted request is answered is not proved: it rests on the ticker passing each armed deadline to the gate, as `Http.Front.pending_answered` states of the front alone.
 - limit: The server answers `501` for a method it does not know (#314).
 - limit: Lean has one libuv loop a process, which every read and write of every connection goes through.
 - limit: A server has one certificate. `Server.reloadTls`, or SIGHUP under `stopOnSignal`, reads its files again for the connections accepted after it.
@@ -200,6 +199,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A store runs each attempt of a request its `queries` names as `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`, and the server refuses a write in such a transaction. trusted: "The typed store's driver". tested: `Tests/PostgresStore.lean`, `Tests/ReadOnly.lean`
 - PostgreSQL answers every operation of the subset as its meaning says, and behaves like the model at `SERIALIZABLE`. trusted: "Models of external services". tested: `Tests/Oracle/Service/Db.lean`, `oracles/postgres/db.jsonl`
 - At its start an application runs the migrations not yet run, each once even with instances started at once, and refuses to start when the tables it declares, or the sequence its ids come from, differ from the database's. trusted: "The typed store's driver". tested: `examples/counter/Check.lean`, `examples/rookery/Rookery/Live.lean`, `Tests/Oracle/Service/Db.lean`
+- limit: The store's model requires no reply: a call may stay outstanding for ever. A theorem that needs a reply assumes `Db.Answers` of its run.
 - limit: The model has a call take effect in an order that follows real time. That PostgreSQL's `SERIALIZABLE` does so for transactions that do not overlap is tested on recorded runs, not documented.
 - limit: No SQL arithmetic, `LIKE`, floats, JSON, joins or ids assigned inside a statement: that logic is in Lean, and an id is an input of the handler. Key and index columns are never `NULL`.
 - limit: Ids are not in the order of time, and are not dense: each instance holds as many blocks of a sequence as its pool has connections and takes from them in turn, and a call that uses none of its ids leaves a gap. What is newest is said by a time column.
@@ -351,6 +351,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A request changes only the rows of the account it is made as, so only a post's author deletes it. proved: `Rookery.others_kept`, `Txn.All.others`
 - No window holds more than `maxPerWindow` posts and no account more than `maxFailures` failed log-ins, in every database the store may hold. proved: `Rookery.bounded_always`. trusts: "Models of external services"
 - A log-in's password is checked against a hash read in a transaction of its own, and the log-in's transaction commits only where the hash it reads is that one; otherwise it writes nothing and the log-in is answered `503`. proved: `Rookery.logIn_against`. checked: `examples/rookery/Check.lean`
+- Its bridge reads the relay (`Http.Direct.Reads`), so what "Every application" claims of a handler's application holds of it. proved: `Rookery.bridge_reads`
 - limit: A log-in that arrives while another log-in stores the member's hash again at a new cost, or while the name's sign-up commits, is answered `503` and succeeds when sent again. No request changes a password.
 
 ## Shared expenses
@@ -359,4 +360,11 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Every application
 
-- Every request to an application is answered by the application's own logic. Only the gate's part holds: an admitted request is answered, at the latest with `504`. not proved
+- A request that waits at the gate of an application whose logic is a handler is answered with the bridge's reading of a reply of the store under its id, or with `504` after its deadline passed, in a fair run in which the gate does not crash and the process does not restart, for a bridge that reads the relay (`Http.Direct.Reads`). proved: `Db.Relay.fronted_pending_answered`. trusts: the runtime's runs are fair ("Progress"). checked: `Tests/Direct.lean`
+- With no runtime, as such an application is served, the same holds of a run in which the process does not restart, the ticker passes each deadline that stays armed and what waits to leave leaves. proved: `Http.Direct.World.Run.pending_answered`. trusts: the server's ticker and tasks do so ("Progress"). checked: `Tests/Direct.lean`
+- The store's reply to a request the gate admits is handed to the gate, which answers with it a request that still waits, so only a deadline that passes first makes the answer `504`: in a fair run in which the store answers every call (`Db.Answers`), neither the gate nor the relay crashes, the process does not restart, and nothing is lost from the gate to the relay, from the store to the relay and from the relay to the gate. proved: `Db.Relay.fronted_admitted_replied`. trusts: the runtime's runs are fair and the store answers every call ("Progress")
+- With no runtime the same holds of a run in which the store answers every call, the process does not restart, the gate is given each output of the relay that waits for it and what waits to leave leaves. proved: `Http.Direct.World.Run.admitted_replied`. trusts: the server's tasks do so and the store answers every call ("Progress")
+- The bridge of the counter, and so of what `lanes new` writes, reads the relay (`Http.Direct.Reads`). not proved
+- A request to an application whose system is more than the relay is answered by that system. Only the gate's part holds: an admitted request is answered, at the latest with `504`. not proved
+- limit: A reply answers the request that waits under its id. That it is the reply to that request's own call rests on the server giving each request an id of its own.
+- limit: None of this holds across a restart of the process, which forgets every waiting request.

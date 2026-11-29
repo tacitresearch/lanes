@@ -187,6 +187,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.System.LeadsTo.exists_left' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.System.LeadsTo.exists_left
 
+/-- info: 'Lanes.System.Run.beside_heard' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.System.Run.beside_heard
+
 -- Lanes.Semantics.Monitor
 /-- info: 'Lanes.Check.Monitor.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Monitor.sound
@@ -233,6 +236,13 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Refines.traces' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Refines.traces
+
+-- Lanes.Semantics.Relay
+/-- info: 'Lanes.Db.Relay.fronted_pending_answered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Relay.fronted_pending_answered
+
+/-- info: 'Lanes.Db.Relay.fronted_admitted_replied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Relay.fronted_admitted_replied
 
 -- Lanes.Semantics.Restart
 /-- info: 'Lanes.System.LeadsTo.unlessRestart' depends on axioms: [propext, Classical.choice, Quot.sound] -/

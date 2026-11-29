@@ -101,6 +101,14 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   instance: from the secret store, as a file. A key made by one instance at its start would be
   another instance's stranger.
 
+## Lean's threads
+
+Set `LEAN_NUM_THREADS` to 8, or to the machine's cores if it has fewer. Lean starts one worker
+thread for each core by default, and every task goes through one lock, so on a large machine the
+threads contend: on 32 cores a database route served 6,590 reads a second with 32 threads and
+10,285 with 8 (`bench/README.md`). More than one instance on a machine uses its cores better
+than more threads in one.
+
 ## Migrations, at the start
 
 Migrations are plain SQL files in `migrations/`, applied in the order of their names. At its
