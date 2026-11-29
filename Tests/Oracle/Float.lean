@@ -34,6 +34,9 @@ def largest : Nat := infinity - 1
 def midpoint (b : Nat) : String :=
   String.ofList (render (highMid b * 5 ^ 1075) (-1075))
 
+def aboveMidpoint (b : Nat) : String :=
+  String.ofList (render (highMid b * 5 ^ 1075 * 10 + 1) (-1076))
+
 def tests : List (String × Bool) :=
   [ ("float: zero, one, a tenth and their signs",
       writes 0 "0" && writes 0x8000000000000000 "-0" && writes 0x3ff0000000000000 "1"
@@ -41,7 +44,7 @@ def tests : List (String × Bool) :=
     ("float: an exponent under -4 or from 6 is written, with two digits at least",
       writes 0x3f1a36e2eb1c432d "0.0001" && writes 0x3ee4f8b588e368f1 "1e-05"
         && writes 0x40f86a0000000000 "100000" && writes 0x412e848000000000 "1e+06"
-        && writes 0x4132d687e6666666 "1.2345678e+06" && writes 0x7e37e43c8800759c "1e+300"),
+        && writes 0x4132d687cccccccd "1.2345678e+06" && writes 0x7e37e43c8800759c "1e+300"),
     ("float: the smallest, the largest, and the smallest normal number",
       writes 1 "5e-324" && writes largest.toUInt64 "1.7976931348623157e+308"
         && writes 0x0010000000000000 "2.2250738585072014e-308"
@@ -57,7 +60,7 @@ def tests : List (String × Bool) :=
         && reads "1.00000000000000011102230246251565404236316680908203125" 0x3ff0000000000000
         && reads "1.00000000000000011102230246251565404236316680908203126" 0x3ff0000000000001
         && reads "1.00000000000000033306690738754696212708950042724609375" 0x3ff0000000000002
-        && reads (midpoint 0) 0 && reads (midpoint 0 ++ "1") 1 && reads (midpoint 1) 2),
+        && reads (midpoint 0) 0 && reads (aboveMidpoint 0) 1 && reads (midpoint 1) 2),
     ("float: past the midpoint above the largest number is an infinity",
       reads "1.7976931348623158e308" largest.toUInt64 && reads "1.7976931348623159e308" infinity.toUInt64
         && reads (midpoint largest) infinity.toUInt64 && reads "-1e400" 0xfff0000000000000
@@ -158,7 +161,7 @@ def package : Package where
   name := "float"
   edges := [1, largest.toUInt64, 0x0010000000000000, 0x000fffffffffffff, 0x8000000000000000, nan,
       0xfff0000000000000, 0x44b52d02c7e14af6, 0x4340000000000000, 0x412e848000000000].map (⟨"format", bigEndian ·⟩)
-    ++ [midpoint 0, midpoint 0 ++ "1", midpoint largest, midpoint (2 ^ 52 - 1), "1.7976931348623158e308",
+    ++ [midpoint 0, aboveMidpoint 0, midpoint largest, aboveMidpoint largest, midpoint (2 ^ 52 - 1), "1.7976931348623158e308",
       "9007199254740993", String.ofList (zeros (maxBytes + 1))].map (text · "parse")
     ++ spellings.map (text · "parse")
   case := case
