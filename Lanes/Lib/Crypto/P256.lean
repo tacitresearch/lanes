@@ -32,7 +32,7 @@ def onCurve (x y : Nat) : Bool :=
 
 /-- A point as SEC 1 §2.3.3 writes it in full: `04`, then `x` and `y`. -/
 def isPoint (bytes : ByteArray) : Bool :=
-  bytes.size == 65 && bytes[0]! == 4
+  bytes.size == 65 && bytes.data[0]? == some 4
     && onCurve (Bytes.toNat (bytes.extract 1 33)) (Bytes.toNat (bytes.extract 33 65))
 
 def isScalar (bytes : ByteArray) : Bool :=
