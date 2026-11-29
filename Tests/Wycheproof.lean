@@ -6,6 +6,7 @@ import Lanes
 import Lanes.Lib.Crypto.Aead
 import Lanes.Lib.Crypto.Ed25519
 import Lanes.Lib.Crypto.Hkdf
+import Lanes.Lib.Crypto.P256
 import Lanes.Lib.Crypto.X25519
 
 /-!
@@ -81,6 +82,14 @@ def x25519 (c : Case) : Option Bool := do
   let shared ← c.bytes? "shared"
   key.shared peer == if c.flagged "ZeroSharedSecret" then none else some shared
 
+/-- A valid vector's keys give its secret. A key of another vector that the types take is a
+difference. Wycheproof writes a secret key as a number, in as many bytes as it likes. -/
+def p256 (c : Case) : Option Bool := do
+  let secret ← (c.bytes? "private").map Bytes.toNat
+  let key ← if secret < 2 ^ 256 then P256.SecretKey.ofBytes? (Bytes.ofNat 32 secret) else none
+  let peer ← (c.bytes? "public").bind P256.PublicKey.ofBytes?
+  if c.is "valid" then key.shared peer == (← c.bytes? "shared") else some false
+
 def hkdf (c : Case) : Option Bool := do
   let size ← (c.test.getObjValD "size").getNat?.toOption
   let okm ← c.bytes? "okm"
@@ -93,6 +102,7 @@ def aesGcm : List Case := cases (include_str "../oracles/wycheproof/aes_gcm_test
 def chaCha : List Case := cases (include_str "../oracles/wycheproof/chacha20_poly1305_test.json")
 def eddsa : List Case := cases (include_str "../oracles/wycheproof/ed25519_test.json")
 def xdh : List Case := cases (include_str "../oracles/wycheproof/x25519_test.json")
+def ecdhP256 : List Case := cases (include_str "../oracles/wycheproof/ecdh_secp256r1_ecpoint_test.json")
 def hkdfSha256 : List Case := cases (include_str "../oracles/wycheproof/hkdf_sha256_test.json")
 
 def tests : List (String × Bool) :=
@@ -108,6 +118,11 @@ def tests : List (String × Bool) :=
     ("wycheproof: X25519, 264 valid and 254 acceptable, of which the 31 of an all-zero secret are refused",
       tally xdh x25519 == { agreed := 518 }
         && (xdh.filter (·.flagged "ZeroSharedSecret")).length == 31),
+    ("wycheproof: ECDH on P-256, 330 valid; the type refuses the 16 points off the curve, the 8 compressed and the empty one",
+      tally ecdhP256 p256 == { agreed := 330, refused := 25 }
+        && (ecdhP256.filter fun c => c.flagged "InvalidCurveAttack"
+              && (c.bytes? "public").map (·.size) == some 65).length == 16
+        && (ecdhP256.filter (·.flagged "CompressedPoint")).length == 8),
     ("wycheproof: HKDF-SHA-256, 83 valid; the type refuses the 3 longer than 255 hashes",
       tally hkdfSha256 hkdf == { agreed := 83, refused := 3 }) ]
 

@@ -16,11 +16,13 @@ an application that lets users log in keeps must not be:
 - **Failed log-ins.** A count kept in memory starts again from zero at each restart, so an
   attacker who can make the process restart guesses without a lock. `Failures` keeps them in a
   row per user, each transaction applying the pure `Auth.Attempts.fail` and `succeed`;
-  `Lanes/Web/Auth/RowsSound.lean` proves every row within its limit (`Failures.bounded`).
+  `Lanes/Web/Auth/RowsSound.lean` proves every row within its limit (`Failures.bounded`) and
+  the row after a failure (`Failures.failed_run`).
 - **Sessions.** A signed token (`Lanes/Web/Auth/Token.lean`) needs no state to be checked. What
   the server must remember of a session is whether it was closed before its token expired:
-  `Sessions` keeps a row per open session, which a log-out deletes, so that a closed session
-  stays closed across a restart (`Sessions.closed_refused`).
+  `Sessions` keeps a row per open session, which a log-out deletes, and so does a refusal for
+  its age, so that a session closed or over stays so across a restart
+  (`Sessions.closed_refused`, `Sessions.over_stays`).
 -/
 
 @[expose] public section
@@ -46,8 +48,9 @@ namespace Failures
 
 /-- Every limit is explicit (rule 2.6). -/
 structure Config where
-  /-- Failures that lock an account; below `2 ^ 63`. -/
+  /-- Failures that lock an account. -/
   limit : Nat := 5
+  limit_lt : limit < 2 ^ 63 := by decide
   name : String := "login_attempts"
 
 variable (cfg : Config)
@@ -128,11 +131,14 @@ def SessionRow.live (r : SessionRow) (now_s : Int64) : Bool :=
 def «open» (id : Int64) (user : String) (now_s : Int64) : Txn Bool :=
   (table cfg).insert { id, user, started_s := now_s, used_s := now_s }
 
+/-- Close a session: its token lets nobody in again. -/
+def close (id : Int64) : Txn Unit := discard <| (table cfg).delete [.int id]
+
 /-- The user of a session that is open and not over at `now_s`, which it marks used when that is
-more than `touch_s` past the use last written (`Config.touch_s`). A time before the session was
-last used is judged as that time, and leaves it: a clock that steps back, another instance's
-that lags, or a request that carries no time (`0`) neither ends a session nor lets one in that
-is over. -/
+more than `touch_s` past the use last written (`Config.touch_s`). A session that is over is
+closed, when the transaction that refuses it commits. A time before the session was last used
+is judged as that time, and leaves it: a clock that steps back, another instance's that lags,
+or a request that carries no time (`0`) does not end a session. -/
 def accepts (id : Int64) (now_s : Int64) : Txn (Option String) := do
   match ← (table cfg).get [.int id] with
   | some r =>
@@ -141,11 +147,10 @@ def accepts (id : Int64) (now_s : Int64) : Txn (Option String) := do
       if r.used_s + cfg.touch_s < now_s then
         discard <| (table cfg).update { r with used_s := t }
       return some r.user
-    else return none
+    else
+      close cfg id
+      return none
   | none => return none
-
-/-- Close a session: its token lets nobody in again. -/
-def close (id : Int64) : Txn Unit := discard <| (table cfg).delete [.int id]
 
 /-- A user's open sessions, at most `limit`, by id. -/
 def ofUser (user : String) (limit : Nat) : Txn (List SessionRow) :=
