@@ -208,7 +208,7 @@ def timingTests : IO (List (String × Bool)) := do
   for text in [french, japanese, korean] do
     let (quickDone, quick_ns) ← best (nfcWithin · text) text
     let (wholeDone, whole_ns) ← best (whole text) text
-    ratios := (quickDone && wholeDone && quick_ns < whole_ns, quick_ns / 1000, whole_ns / 1000) :: ratios
+    ratios := (quickDone && wholeDone && quick_ns * 3 ≤ whole_ns * 2, quick_ns / 1000, whole_ns / 1000) :: ratios
   let (markedDone, marked_ns) ← best (nfdWithin · accented) accented
   let (lateDone, late_ns) ← best (nfcWithin · late) ((french.dropEnd 1).toString ++ "\u00E1")
   IO.eprintln s!"normalize: a normal megabyte of Korean, Japanese and French in NFC, and whole: \
@@ -228,7 +228,7 @@ def timingTests : IO (List (String × Bool)) := do
       plain.utf8ByteSize == megabyte && accented.utf8ByteSize == megabyte
         && composed == some (megabyte / 3 + 1) && decomposed == some (megabyte / 3 * 2 + 1)
         && t2 - t1 ≤ 5000000000 && t3 - t2 ≤ 5000000000),
-    ("normalize: a normal megabyte is given back in less time than it is composed whole",
+    ("normalize: a normal megabyte is given back in under two thirds of the time of composing it whole",
       ratios.all (·.1)),
     ("normalize: a megabyte normal in NFD, and one normal but for its end, within five seconds",
       markedDone && lateDone && marked_ns ≤ 5000000000 && late_ns ≤ 5000000000),
