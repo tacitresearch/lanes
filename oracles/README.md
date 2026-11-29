@@ -44,7 +44,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/unicode` | Python's `str.casefold` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py` | Unicode's full case folding |
 | `oracles/publicsuffix` | The Public Suffix List's own tests, `tests/test_psl.txt` | the list's commit `5138c39538e3` | `scripts/public-suffix-list.py`, which writes it with the rules | the public suffixes and registrable domains of `Lanes/Lib/Net/PublicSuffix.lean` |
 | `oracles/libpq` | libpq, the copy psycopg-binary's wheel ships, loaded with ctypes; the program refuses another major | 18, in psycopg-binary 3.3.9 | `oracles/libpq/requirements.txt` | PostgreSQL's connection strings, URIs and service file |
-| `oracles/postgres` | PostgreSQL | 16 (16.15 recorded) | the CI job's `postgresql-16` | the recorded runs of the key-value and the typed store models, and the typed store's answers against their meaning |
+| `oracles/postgres` | PostgreSQL | 16 in CI; `store.jsonl` recorded on 16.15, `db.jsonl` on 17.11 | the CI job's `postgresql-16` | the recorded runs of the key-value and the typed store models, and the typed store's answers against their meaning |
 
 ## Protocol modules
 
@@ -171,7 +171,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Outside/Queue.lean` | `oracles/moto/sqs.jsonl` | A standard queue with a dead-letter queue, and a FIFO queue, through `Aws.Sqs`. Known: moto 5.2.6 deletes a message with any receipt it was given, where SQS may keep it after a delete with a stale one; the model allows both |
 | `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/ses.jsonl` | The calls the object store's and the email model are made of |
 | `Lanes/Outside/Store/Basic.lean` | `oracles/postgres/store.jsonl` | |
-| `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl` | Generated transactions one at a time and three at once, through `Lanes/Services/Postgres/IO/Db.lean`. Not recorded: a lost `COMMIT`, which the key-value store's runs record at the protocol |
+| `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl` | Generated transactions one at a time and three at once, through `Lanes/Services/Postgres/IO/Db.lean`. An insert that finds its key beside a delete of its row, in transactions open at once; 17.11 has no fix for `ON CONFLICT`'s missing predicate lock. Not recorded: a lost `COMMIT`, which the key-value store's runs record at the protocol |
 | `Lanes/Outside/Throttle.lean` | | Owed: no service in CI answers 429 as a real one does; checked against a seeded bug in `Tests/Throttle.lean` |
 
 ## Services

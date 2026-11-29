@@ -17,6 +17,10 @@ unique and a non-unique index, run through the driver (`Lanes/Services/Postgres/
 - **Three calls at once**, on the same few keys, so that PostgreSQL meets serialization failures
   and the driver retries; the run is checked against the model (`State.run`, what
   `Db.outside` allows).
+- **An insert that finds its key, beside a delete of its row** (`claimBesideDelete`). One call
+  inserts an item that is there and records that it is. Another reads no such record and
+  deletes the item. Their transactions are open at once, so no order of the two gives both
+  answers: one must not commit, and the run is checked against the model.
 
 - **Migrations.** `Tests/Fixtures/migrations/` run in a schema of their own leave exactly the
   tables, columns and keys of the schema (`Postgres.Sql.catalogDiff`).
@@ -59,12 +63,17 @@ inductive Step where
   | delete (tbl : Nat) (key : Row)
   /-- Read the item `id`: flip its flag if it is there, insert it if not. -/
   | bump (id : Int64)
+  /-- Insert the item `id`, whether it was free; if it was not, record that in `pairs`. -/
+  | claim (id : Int64)
   deriving DecidableEq, Repr
 
 def Step.scanOf (tbl : Nat) (index : Option Nat) (eq : Row) (lower upper : Option Bound) (desc : Bool)
     (limit : Nat) : Scan :=
   { table := table tbl, index := index.bind fun n => (table tbl).indexes[n]?, eq, lower, upper,
     order := if desc then .desc else .asc, limit }
+
+/-- The record that the item `id` was there. -/
+def taken (id : Int64) : Row := [.int id, .text "taken", .null]
 
 inductive Out where
   | row (r : Option Row)
@@ -87,6 +96,10 @@ def Step.run : Step → Txn Out
         | _ => true
       .flag <$> Txn.update items (r.set 4 (.bool flag))
     | none => .flag <$> Txn.insert items [.int id, .text s!"b{id}", .int 0, .null, .null, .null]
+  | .claim id => do
+    if ← Txn.insert items [.int id, .text s!"c{id}", .int 0, .null, .null, .null] then return .flag true
+    discard <| Txn.upsert pairs (taken id)
+    return .flag false
 
 def handler : Handler (List Step) (List Out) := fun steps => steps.mapM Step.run
 
@@ -196,6 +209,7 @@ def stepJson : Step → Json
   | .upsert t r => Json.mkObj [("op", "upsert"), ("table", t), ("row", rowJson r)]
   | .delete t k => Json.mkObj [("op", "delete"), ("table", t), ("key", rowJson k)]
   | .bump id => Json.mkObj [("op", "bump"), ("id", toString id.toInt)]
+  | .claim id => Json.mkObj [("op", "claim"), ("id", toString id.toInt)]
 
 def readStep (j : Json) : Option Step := do
   let row (name : String) : Option Row := (j.getObjVal? name).toOption >>= readRow
@@ -215,6 +229,7 @@ def readStep (j : Json) : Option Step := do
   | "upsert" => return .upsert t (← row "row")
   | "delete" => return .delete t (← row "key")
   | "bump" => return .bump (← Lanes.Postgres.Sql.decodeInt (← str? j "id"))
+  | "claim" => return .claim (← Lanes.Postgres.Sql.decodeInt (← str? j "id"))
   | _ => none
 
 def outJson : Out → Json
@@ -273,6 +288,8 @@ def reset (cfg : Lanes.Postgres.Client.Config) : IO (List String) := do
   (s.close).block
   return errors
 
+def everything : List Step := [.scan 0 none [] none none false 100, .scan 1 none [] none none false 100]
+
 /-- One call at a time, each answer compared with the meaning; the run, and the calls whose
 answers differ. -/
 def sequential (st : Lanes.Postgres.Typed.Store (List Step) (List Out)) (seed calls : Nat) :
@@ -281,7 +298,6 @@ def sequential (st : Lanes.Postgres.Typed.Store (List Step) (List Out)) (seed ca
   let mut db := Db.empty schema
   let mut events : List Event := []
   let mut wrong : List String := []
-  let everything := [Step.scan 0 none [] none none false 100, .scan 1 none [] none none false 100]
   for id in [0:calls + 1] do
     let steps ← if id == calls then pure everything else g.call
     let result ← (st.call steps).block
@@ -307,6 +323,52 @@ def concurrent (st : Lanes.Postgres.Typed.Store (List Step) (List Out)) (seed ro
         events.modify (· ++ [.inr { id, result }])
     for t in tasks do discard <| IO.wait t
   events.get
+
+/-- One attempt of each of two calls, in transactions open at once: the operations of the first,
+those of the second, then each `COMMIT`. -/
+def overlapping (cfg : Lanes.Postgres.Client.Config) (first second : List Step) :
+    IO (Result (List Out) × Result (List Out)) := do
+  let begun := fun (steps : List Step) => do
+    let .ok s ← (Lanes.Postgres.connect cfg).block | throw (IO.userError "no connection")
+    discard <| (s.exec (.begin .serializable)).block
+    return (s, ← (Lanes.Postgres.Typed.operations s (handler steps)).block)
+  let ended := fun ((s, ran) : Lanes.Postgres.Session × Except (Attempt (List Out)) (List Out)) => do
+    let attempt ← match ran with
+      | .ok outs => pure (Lanes.Postgres.Sql.committed outs (← (s.exec .commit).block))
+      | .error stop => pure stop
+    (s.close).block
+    return Retry.loop 1 0 [attempt]
+  let a ← begun first
+  let b ← begun second
+  return (← ended a, ← ended b)
+
+def claimBesideDeleteName : String := "an insert that finds its key, beside a delete of its row"
+
+def unclaim (id : Int64) : List Step := [.get 1 ((taken id).take 2), .delete 0 [.int id]]
+
+/-- The item 1 made, then a call that claims it and one that reads whether it was claimed and
+deletes it, both asked before either is answered. -/
+def claimRun (made claimed deleted : Result (List Out)) : List Event :=
+  [.inl { id := 0, request := [.claim 1] }, .inr { id := 0, result := made },
+   .inl { id := 1, request := [.claim 1] }, .inl { id := 2, request := unclaim 1 },
+   .inr { id := 1, result := claimed }, .inr { id := 2, result := deleted }]
+
+/-- How many of the two calls of `claimRun` that were open at once committed. -/
+def claimRunCommitted (events : List Event) : Nat :=
+  events.countP fun
+    | .inr { id, result := .committed _ } => id == 1 || id == 2
+    | _ => false
+
+/-- What a PostgreSQL commits that takes no predicate lock on the row an insert finds. -/
+def claimSkew : List Event :=
+  claimRun (.committed [.flag true]) (.committed [.flag false]) (.committed [.row none, .flag true])
+
+def claimBesideDelete (cfg : Lanes.Postgres.Client.Config)
+    (st : Lanes.Postgres.Typed.Store (List Step) (List Out)) : IO (List Event) := do
+  let made ← (st.call [.claim 1]).block
+  let (claimed, deleted) ← overlapping cfg [.claim 1] (unclaim 1)
+  let after ← (st.call everything).block
+  return claimRun made claimed deleted ++ [.inl { id := 3, request := everything }, .inr { id := 3, result := after }]
 
 def migrations : List System.FilePath :=
   ["Tests/Fixtures/migrations/0001_items.sql", "Tests/Fixtures/migrations/0002_pairs.sql"]
@@ -354,6 +416,11 @@ def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List J
     let committed := events.countP fun | .inr { result := .committed _, .. } => true | _ => false
     checks := checks ++ [(s!"typed store on postgres, three at once, seed {seed}: {committed} committed, and the model allows the run", ok)]
     lines := lines ++ [runJson s!"three at once, seed {seed}" events]
+  discard <| reset cfg
+  let events ← claimBesideDelete cfg st
+  checks := checks ++ [(s!"typed store on postgres, {claimBesideDeleteName}: one of the two commits, and the model allows the run",
+    claimRunCommitted events == 1 && allows events)]
+  lines := lines ++ [runJson claimBesideDeleteName events]
   return (checks, lines)
 
 def readRun (j : Json) : Option (String × List Event) := do
@@ -363,7 +430,10 @@ def readRun (j : Json) : Option (String × List Event) := do
 def replay (lines : List Json) : List (String × Bool) :=
   let read := lines.filterMap readRun
   [ (s!"typed store on postgres, recorded: {read.length} runs read", read.length == lines.length && !lines.isEmpty),
-    ("typed store on postgres, recorded: every run is one the model allows", read.all fun (_, events) => allows events) ]
+    ("typed store on postgres, recorded: every run is one the model allows", read.all fun (_, events) => allows events),
+    (s!"typed store on postgres, recorded: {claimBesideDeleteName}, and one of the two committed",
+      read.any fun (name, events) => name == claimBesideDeleteName && claimRunCommitted events == 1),
+    ("typed store on postgres: the model refuses both committing", !allows claimSkew) ]
 
 def oracle : Oracle where
   name := "db"
