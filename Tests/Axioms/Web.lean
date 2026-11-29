@@ -807,6 +807,18 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Response.read_append' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Response.read_append
 
+/-- info: 'Lanes.Http.Response.Seen.holds_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.Seen.holds_start
+
+/-- info: 'Lanes.Http.Response.resume_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.resume_holds
+
+/-- info: 'Lanes.Http.Response.resume_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.resume_read
+
+/-- info: 'Lanes.Http.Response.look_more_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.look_more_iff
+
 /-- info: 'Lanes.Http.Response.read_wire' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Response.read_wire
 

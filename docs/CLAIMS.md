@@ -27,6 +27,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The ledger's counts are what waits in the mailboxes, and an input is taken when there is room. not proved
 - The spec of actors on cores (`Cores.Step`: an actor on one core for its life, a bounded inbox between cores) keeps every run inside the semantics on reliable links, on 3 actors and 2 cores with 3 inputs and a restart. checked: `Tests/Cores.lean`
 - Every run of the cores is a run of the semantics: `Cores.Refines` is stated, and no code runs actors on cores yet. not proved
+- A timer pending after a step or a boot was pending before it, or has the deadline its `after` asks: its delay past the clock reading the step or the boot is written back with. That the agenda pushes it then is trusted. proved: `Lanes.Sched.Slot.put_timers`, `Lanes.Sched.Slot.boot_timers`. tested: `Tests/Runtime.lean`. trusts: "The runtime shell"
+- The last timer a step that does not stop arms is pending with that deadline. proved: `Lanes.Sched.Slot.put_arms_last`
 - limit: Actor state, timers included, is lost with the process: a restart is a boot.
 - limit: A turn's first step copies the state it updates and the write-back walks it: about two copies of a million-number state when each message is a turn (`Tests/Scale.lean`).
 - limit: A peek of several actors is not a consistent cut: their states are not read at one moment.
@@ -36,7 +38,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: That a queued actor is eventually stepped and a due timer pushed rests on the workers and the agenda's thread running (`TRUSTED.md`, "Progress"). No bound is proved.
 - limit: A step that runs past `stepLimitMs` (30 s) ends the process with status 75, and the same request sent again ends it again.
 - limit: A stack overflow or exhausted memory in a step aborts the process, unreported by the runtime. A panic returns `default` and the step goes on.
-- limit: The boot's recoveries are told the moment `{}`: no tick comes before `SysState.init`.
+- limit: The boot's recoveries are told the moment `{}`: no tick comes before `SysState.init`. Issue #488.
 
 ## Composition: joins
 
@@ -119,6 +121,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Adapters and models of external services
 
 - The HTTP client reads a response a server writes at its last byte and not before, and writes its own framing headers and no caller's. proved: `Lanes.Http.Response.read_wire`, `Lanes.Http.Request.fields_framing`
+- What the HTTP client remembers of a response that is not whole stays true of its bytes as more arrive: how far it looked for the end of a head or a trailer, where a body with a length ends, and where the next chunk starts. With it the client is answered what reading the bytes from their start answers. Within `maxResponseBytes` it reads them from their start exactly when that needs no more. proved: `Lanes.Http.Response.Seen.holds_start`, `Lanes.Http.Response.resume_holds`, `Lanes.Http.Response.resume_read`, `Lanes.Http.Response.look_more_iff`. trusts: each read is given what the read before it remembered ("The HTTP client adapter's handler")
+- The client does not read a response again from its start as its bytes arrive: a head, a body with a length, a chunked body or a trailer received a byte at a time costs it time linear in its bytes. tested: `Tests/HttpPieces.lean`, `Tests/HttpClient.lean`
 - A request always sent under one idempotency key has at most one effect in every run a model of a service behind keys allows. proved: `Lanes.Idempotent.at_most_once`
 - In the models of services a call is answered at most once, an event delivered at most `maxDeliveries` times, and a get of an object or a cached value answered only with one sent under its key. proved: `Lanes.Rpc.answered_le_called`, `Lanes.Events.deliveries_le`, `Lanes.ObjectStore.read_sent`, `Lanes.Cache.read_sent`
 - The clock adapter gives a time never earlier than one given before, nor than the floor it was started with. trusted: "The clock adapter's handler". tested: `Tests/Clock.lean`
@@ -161,6 +165,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The signature is over that target and is the one AWS computes, on AWS's test suite and against botocore 1.44.12 on generated requests. tested: `Tests/SigV4.lean`, `Tests/Oracle/SigV4.lean`
 - A file `Post.check` admits under a form's policy is within the policy's size range and posted before its expiry, at most seven days after signing. proved: `Lanes.S3.Post.admitted_bounded`, `Lanes.S3.Post.check_holds`
 - A multipart plan has at most 10,000 parts, each but the last of the part size and at least 5 MiB, together the body in order. proved: `Lanes.S3.Multipart.Plan.count_le`, `Lanes.S3.Multipart.Plan.range_full`, `Lanes.S3.Multipart.Plan.range_next`, `Lanes.S3.Multipart.Plan.range_last`
+- A multipart upload is reported done only on a Complete answered `completed`, or, after a Complete whose answer was lost, on a `HEAD` that answers the ETag a Complete of that manifest gives; checked against the model with another object of the plan's size at the key. proved: `Lanes.S3.Multipart.Flow.done_completed`, `Lanes.S3.Multipart.Flow.checking_completing`. tested: `Tests/Multipart.lean`
 - The reader of the XML S3 writes refuses a document type and every entity it does not know, as Go's `encoding/xml` reads. tested: `Tests/Oracle/Xml.lean`
 - A real object store does only what its model allows: a read sees the last write answered, unless a write that timed out, was refused or overlapped it came after. trusted: "Models of external services". tested: `Tests/S3.lean`, `oracles/moto/s3.jsonl`
 - A real store's multipart uploads do only what the model allows. trusted: "Models of external services". tested: `Tests/Multipart.lean`, `Tests/S3Upload.lean`, `oracles/moto/s3-multipart.jsonl`
@@ -181,6 +186,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 - The request that makes a payment is a form that reads back as exactly the payment's fields, under the idempotency key given; it is the request Stripe's Python library sends, and one stripe-mock's validator takes. proved: `Lanes.Stripe.call_form`, `Lanes.Stripe.call_key`. tested: `Tests/Oracle/Stripe.lean`, `oracles/stripe/stripe-mock.jsonl`
 - Two jobs never share an idempotency key at Stripe, of one application or of two, and every attempt of a job carries the job's. proved: `Lanes.Stripe.jobKey_injective`. trusts: "The Stripe adapter's IO"
+- A `4xx` other than a `402` that carries Stripe's error object is read as a repeat refused or as rejected under its status, never as uncertain; and only such an answer is read as rejected. A `401`, a `400` and a `429` of Stripe's are rejected with its error code, and a `4xx` that is not Stripe's is uncertain. proved: `Lanes.Stripe.interpret_4xx`, `Lanes.Stripe.interpret_rejected`. tested: `Tests/Stripe.lean`
+- limit: A rejection says its own request made no payment. An earlier attempt under the same key may have made one, as when the secret key is rolled after an answer was lost.
 - An attempt is sent only before Stripe forgets a key first sent when the job's work was made. proved: `Lanes.Stripe.sendable_live`. trusts: the wall clocks of the instances that wrote and attempt the job ("The Stripe adapter's IO")
 - A webhook is taken only when its header carries the HMAC, under the endpoint's secret, of its body and a time no more than the tolerance ago; the check agrees with Stripe's Python library on generated headers. proved: `Lanes.Stripe.verified_signed`. trusts: HMAC-SHA-256 is a pseudorandom function ("Cryptography"). tested: `Tests/Oracle/Stripe.lean`
 - An event read from a webhook is one the payment model reports, and a status reads back from Stripe's name for it. proved: `Lanes.Stripe.event?_reported`, `Lanes.Payments.Status.ofWire?_wire`
@@ -268,7 +275,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Jobs, the outbox and acting once
 
 - Where every transaction of the application keeps every job of the table, with its id and work (`Queue.Keeps`), and the table starts with no id under two works, no effect is sent for a transaction that did not commit, for every environment, restarts included. proved: `Lanes.Db.Worker.committed_only`
-- With a receiver that honours idempotency keys, each job takes effect at most once, however often it is attempted. proved: `Lanes.Db.Worker.once_each`. trusts: the adapter sends one key for every attempt of a job ("The worker of a jobs table")
+- With a receiver that honours idempotency keys, each job takes effect at most once, however often it is attempted, whatever more than the model's answers the adapter's say. proved: `Lanes.Db.Worker.once_each`, `Lanes.Rpc.outside_read`. trusts: the adapter sends one key for every attempt of a job ("The worker of a jobs table")
 - With one attempt per job (`attempts_max := 1`, no period), a service that takes no key has each effect at most once. checked: `Tests/Worker.lean`
 - A job is leased to one claim: a claim of a job that is not pending, or not yet due, changes nothing and answers no job. proved: `Lanes.Db.Jobs.Queue.claim_stale`
 - In a table with one job per key, a claim that answers a job leaves every job of its id due `lease_ms` after the claim's time (in `Int64`, as the row holds it) with its lease counted once more, and a claim of that job before that time changes nothing and answers no job. proved: `Lanes.Db.Jobs.Queue.claim_leases`, `Lanes.Db.Jobs.Queue.claim_held`, `Lanes.Db.Jobs.Queue.one_per_key`
@@ -339,7 +346,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - File types by extension and by content, public suffixes and Unicode case folding agree with Go's `mime` and `http.DetectContentType`, the Public Suffix List's tests and Python's `str.casefold`, at pinned versions. tested: `Tests/Oracle/FileType.lean`, `Tests/Oracle/Sniff.lean`, `Tests/PublicSuffix.lean`, `Tests/Oracle/CaseFold.lean`
 - A token bucket whose `period_ms` is above zero allows at most `burst + rate · w` in a window of `w`, of requests in the order of their times, and a table of buckets holds at most `maxKeys`. proved: `Lanes.RateLimit.allowed_le`, `Lanes.RateLimit.Table.size_allow_le`
 - A log record renders as one line of JSON with no control character, whatever it holds. proved: `Lanes.Log.render_oneLine`. trusts: "Writing log lines"
-- The `multipart/form-data` parser refuses a body over its limits, and `Inflate`, gzip and zlib decoding never give more output than their `max`; they agree with Go's `mime/multipart` and `compress/flate` on generated and edited inputs, but where Go is laxer. proved: `Lanes.Multipart.parse_tooLarge`, `Lanes.Inflate.size_le`, `Lanes.Gzip.size_le`, `Lanes.Zlib.size_le`. tested: `Tests/Oracle/Multipart.lean`, `Tests/Oracle/Compress.lean`
+- The `multipart/form-data` parser refuses a body over its limits, and `Inflate`, gzip and zlib decoding never give more output than their `max`, gzip over all the members of a body, by the bounds inside their loops, and a literal at the bound is refused; they agree with Go's `mime/multipart` and `compress/flate` on generated and edited inputs, but where Go is laxer. proved: `Lanes.Multipart.parse_tooLarge`, `Lanes.Inflate.size_le`, `Lanes.Inflate.symbols_refuses_literal`, `Lanes.Gzip.size_le`, `Lanes.Zlib.size_le`. tested: `Tests/Oracle/Multipart.lean`, `Tests/Oracle/Compress.lean`
 - limit: Case folding does not normalize: fold the `Unicode.nfc` of a text, and normalize what folding gives.
 - A code point's Unicode general category is the one its run of the generated table gives, whatever the table holds, and is the one Python's `unicodedata.category` gives for every code point of Unicode 15.1.0. proved: `Lanes.Unicode.RunTable.get_ofRuns`, `Lanes.Unicode.generalCategoryOf_eq_runs`. tested: `Tests/Oracle/GeneralCategory.lean`
 - `Unicode.nfc` and `Unicode.nfd` leave text below U+00C0 unchanged, whatever their tables hold, and return it without building it again, which is what the tables would give; they give the normal forms of Unicode 15.1.0 on every line of `NormalizationTest.txt`, and Python's `unicodedata.normalize` gives the same on generated text. proved: `Lanes.Unicode.nfc_of_lt`, `Lanes.Unicode.nfd_of_lt`, `Lanes.Unicode.nfc_eq`, `Lanes.Unicode.nfd_eq`. tested: `Tests/Oracle/Normalize.lean`
@@ -351,7 +358,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A table's columns are 64-bit: `Int` and `Nat` have no column, since a value that does not fit would not read back.
 - limit: `Path.under` reads text, not the file system: a symbolic link below the root can lead outside it.
 - limit: IPv6 zones (`fe80::1%eth0`) are refused, also in URLs, and a leap second (`23:59:60`) is not a time.
-- limit: `Deflate` has no code of its own per block, so it compresses text less than zlib does. That `Inflate` reads back what `Deflate` writes is tested, not proved.
+- A stored stream, which `Deflate` writes for data the fixed code would make larger, is read back by `Inflate` as the data and ends where the stream ends, whatever follows it; gzip and zlib read back such data of 65534, 65535, 65536 and 131070 bytes. proved: `Lanes.Inflate.inflateFrom_stored`. tested: `Tests/Compress.lean`
+- limit: `Deflate` has no code of its own per block, so it compresses text less than zlib does. That `Inflate` reads back what `Deflate` writes with the fixed code is tested, not proved.
 - limit: A multipart body is read whole, bounded by `ServerConfig.maxBodyBytes`. A streamed upload is not parsed as a form.
 - limit: A part's header lines are read as RFC 5322 has them now: no folding, names that are tokens, values in UTF-8.
 - limit: The server compresses only whole responses, not streamed ones, on the connection's thread.
@@ -407,6 +415,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Payments
 
 - The service makes at most one payment for each order, in every run, under every fault the payment model allows, with retries, lost commits and process restarts. proved: `Shop.charged_at_most_once`. trusts: "Models of external services"
+- A charge is failed at once when Stripe rejected it with a status other than `429`, and only then, and its job's note is the status and Stripe's error code; a `429`, a repeat refused and an uncertain answer are tried again. proved: `Shop.classify_rejected`, `Shop.classify_fatal`. tested: `examples/payments/Check.lean`
+- A charge failed by a rejection may have its order paid, and the shop's model reaches both. checked: `examples/payments/Check.lean`
 - A webhook about the payment the shop made for a charge names that charge; one about another shop's payment, or without the shop's name, says nothing; and a webhook changes only an order of its payment's amount. proved: `Shop.hook?_create`, `Shop.hook?_other`, `Shop.hook?_named`, `Shop.settle_amount`
 - Served on PostgreSQL with a fake Stripe, an order is charged once, under one key, when the first attempt is refused and when its answer is lost, is paid by the webhook alone, and is not charged once its key's time is past. tested: `examples/payments/Check.lean`
 - limit: `Shop.charged_at_most_once` is of the model, whose keys do not expire. At Stripe it holds while wall clocks are right to within the 12 hours between `Config.key_ms` and Stripe's 24.
