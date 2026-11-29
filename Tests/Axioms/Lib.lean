@@ -13,6 +13,8 @@ import Lanes.Lib.PathSound
 import Lanes.Lib.Encoding.Cbor
 import Lanes.Lib.Encoding.Cbor.Sound
 import Lanes.Lib.Mail.Sound
+import Lanes.Lib.Unicode.GeneralCategory
+import Lanes.Lib.Unicode.Normalize
 
 /-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Lib/`. -/
 
@@ -485,6 +487,9 @@ import Lanes.Lib.Mail.Sound
 #guard_msgs in #print axioms Lanes.Url.normalize_normalize
 
 -- Lanes.Lib.Pool
+/-- info: 'Lanes.Pool.run_out' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pool.run_out
+
 /-- info: 'Lanes.Pool.run_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Pool.run_size
 
@@ -543,3 +548,18 @@ import Lanes.Lib.Mail.Sound
 
 /-- info: 'Lanes.Mail.Message.header_bcc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Mail.Message.header_bcc
+
+-- Lanes.Lib.Unicode.Runs
+/-- info: 'Lanes.Unicode.RunTable.get_ofRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.RunTable.get_ofRuns
+
+-- Lanes.Lib.Unicode.GeneralCategory
+/-- info: 'Lanes.Unicode.generalCategoryOf_eq_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.generalCategoryOf_eq_runs
+
+-- Lanes.Lib.Unicode.Normalize
+/-- info: 'Lanes.Unicode.nfc_of_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfc_of_lt
+
+/-- info: 'Lanes.Unicode.nfd_of_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfd_of_lt

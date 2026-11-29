@@ -44,7 +44,13 @@ structure Call where
   scheme : Scheme := .http
   /-- Sent as `HEAD`, whatever the request's method, and the answer read without a body. -/
   headOnly : Bool := false
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Hashable
+
+/-- A call prints as where it goes. Its headers, query and body may hold a secret: a bearer
+token, a session token, a signature. -/
+instance : Repr Call where
+  reprPrec call _ :=
+    s!"<call {repr call.request.method} {call.host}:{call.port}/{"/".intercalate call.request.path}>"
 
 /-- What the `Host` header names: the host, and the port when it is not the scheme's. -/
 def Call.authority (call : Call) : String :=

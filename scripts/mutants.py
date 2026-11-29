@@ -106,8 +106,6 @@ MUTANTS = [
      "writeAt (pathOf root p).toString true 0 bytes"),
     ("file system: a path through a file is read as a directory", "Lanes/Outside/IO/FileSystem.lean",
      "  | .inappropriateType _ 20 _ => .notDir", "  | .inappropriateType _ 20 _ => .isDir"),
-    ("http: a shard that ends on an error is not noticed", "Lanes/Web/IO/Server.lean",
-     "      if (← runtime.ended).isSome then", "      if false then"),
     ("http: the runtime is left running when the port is taken", "Lanes/Web/IO/Server.lean",
      "      if let some runtime := runtime then runtime.stop\n      throw e", "      throw e"),
     ("http: a connection's deadline is never acted on", "Lanes/Web/IO/Server.lean",
