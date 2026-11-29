@@ -56,7 +56,7 @@ def bridge : Http.Bridge (Db.Relay.sig Request Response) where
     | .answered id r => some (id, .html (CounterView r).render)
     | .failed id => some (id, .text "Nothing was changed. Try again.\n" 503)
     | .unknown id =>
-      some (id, .text "The count may or may not have changed. Look at it before trying again.\n" 500)
+      some (id, .text "The count may or may not have changed. Look at it before trying again.\n" 504)
     | .call _ => none
 
 /-- Serve, or the problems that stop it: a migration that fails, or tables other than the ones

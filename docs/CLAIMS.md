@@ -45,7 +45,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## The gate and the HTTP server
 
-- No request is answered more often than it arrived, where the link from outside to the gate does not duplicate, with crashes, loss, reordering and duplication elsewhere. proved: `Http.served_answered_le_arrived`, `Http.fronted_answered_le_arrived`
+- The server answers no request more often than it arrived: it hands each request to the gate itself, once. proved: `Http.Front.World.answered_le_arrived`, `Http.Direct.World.answered_le_arrived`
+- Of a system placed behind another link, no request is answered more often than it arrived where that link does not duplicate, with crashes, loss, reordering and duplication elsewhere. proved: `Http.served_answered_le_arrived`, `Http.fronted_answered_le_arrived`
 - In a fair run in which the gate does not crash, every request the gate admits is answered, by the system or with `504`. proved: `Http.served_pending_answered`, `Http.fronted_pending_answered`. trusts: the runtime's runs are fair ("Progress")
 - Every run of the server's models, `Http.Front.World` and, with no runtime, `Http.Direct.World`, is a run of `Http.served sys`, or of `Http.fronted` over the relay, with the same requests and answers in the same order. proved: `Http.Front.World.refines`, `Http.Direct.World.refines`. trusts: the server does what `Gate.step`, `Direct.admitted` and `Direct.replied` decide ("The gate", "Serving with the typed store")
 - At most `maxPending` requests wait; with no runtime, one beyond them is answered `503`, and a deadline that passes while a transaction runs answers `504`. proved: `Http.Front.run_bounded`, `Http.Direct.World.run_bounded`, `Http.Direct.World.expire_answers`
@@ -191,7 +192,9 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - An attempt of a transaction with no operation sends nothing: it ends as the transaction's run on any database ends, and that run leaves the database as it was. Any other attempt begins with `BEGIN` and the statement of the transaction's first operation, which the schema admits. proved: `Postgres.Sql.start_done`, `Postgres.Sql.start_committed`, `Postgres.Sql.start_aborted`, `Postgres.Sql.start_first`. trusts: "The typed store's driver". tested: `Tests/PostgresStore.lean`
 - A query's type has no write: its transaction leaves the database as it was and keeps every invariant of the database. proved: `Query.txn_reads`, `Query.keeps`
 - A handler keeps an invariant when each request's transaction, at each context and from every database that satisfies it, has it as a postcondition. proved: `Preserves.of_wp`
-- A process gives no id to two calls, whatever its calls and its fetches of a block, when no call takes more than a block and the blocks fetched are disjoint. proved: `Ids.Supply.given_nodup`. trusts: a PostgreSQL sequence gives each block once, and the driver follows the supply ("The typed store's driver"). tested: `Tests/Oracle/Service/Db.lean`
+- A process gives no id to two calls, whatever its calls, its fetches of a block and the number of blocks it may hold, when no call takes more than a block and the blocks fetched are disjoint. proved: `Ids.Supply.given_nodup`. trusts: a PostgreSQL sequence gives each block once, and the driver follows the supply ("The typed store's driver"). tested: `Tests/Oracle/Service/Db.lean`
+- A process holds what is left of at most as many blocks of ids as its pool has connections. proved: `Ids.Supply.move_bounded`. trusts: the driver follows the supply ("The typed store's driver")
+- A process takes ids from the blocks it holds in turn, so as many calls in a row as its pool has connections take ids of different blocks. tested: `Tests/Db.lean`, `Tests/PostgresStore.lean`
 - SQL migrations leave exactly the tables, columns, types, nullability and primary keys the schema declares. Indexes are not compared. tested: `Tests/Oracle/Service/Db.lean`
 - A store given counts counts, by the kind of each request, the calls begun, their attempts, the attempts a conflict rolled back, and the calls ended by outcome. trusted: "The typed store's driver". tested: `Tests/Db.lean`, `Tests/PostgresStore.lean`
 - A store runs each attempt of a request its `queries` names as `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`, and the server refuses a write in such a transaction. trusted: "The typed store's driver". tested: `Tests/PostgresStore.lean`, `Tests/ReadOnly.lean`
@@ -199,8 +202,11 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - At its start an application runs the migrations not yet run, each once even with instances started at once, and refuses to start when the tables it declares, or the sequence its ids come from, differ from the database's. trusted: "The typed store's driver". tested: `examples/counter/Check.lean`, `examples/rookery/Rookery/Live.lean`, `Tests/Oracle/Service/Db.lean`
 - limit: The model has a call take effect in an order that follows real time. That PostgreSQL's `SERIALIZABLE` does so for transactions that do not overlap is tested on recorded runs, not documented.
 - limit: No SQL arithmetic, `LIKE`, floats, JSON, joins or ids assigned inside a statement: that logic is in Lean, and an id is an input of the handler. Key and index columns are never `NULL`.
-- limit: Ids are not in the order of time across instances, and are not dense: each instance holds a block of a sequence, and a call that uses none of its ids leaves a gap. What is newest is said by a time column.
+- limit: Ids are not in the order of time, and are not dense: each instance holds as many blocks of a sequence as its pool has connections and takes from them in turn, and a call that uses none of its ids leaves a gap. What is newest is said by a time column.
+- limit: Inserts at once under ids that belong on one page of the key's index may conflict. Two calls at once are given ids of one block when as many calls as the pool has connections began between them. The first ids of a block belong on the index's last page, with those of the blocks fetched beside it, until the rows under them fill that page, a few hundred keys. A larger block (`Sql.Sequence.block`) makes that share of its ids smaller.
+- limit: A key's index filled with these ids is about 1.6 times as large as one filled in the order of the ids, 865 pages against 538 for 196,608 rows on PostgreSQL 17: PostgreSQL splits a full page in half unless it is the index's last.
 - limit: A write that would take a key or a unique value already taken does nothing and answers `false`.
+- limit: Two transactions that update one row conflict at `SERIALIZABLE`, also when each is a single statement such as an increment: the second fails with a serialization failure once the first commits, and is tried again. Rows inserted, or one writer, relieve a row every request writes.
 - limit: A query's transaction is not `DEFERRABLE`: a serialization failure may still roll it back, the driver then tries it again, and it may be one of the transactions whose conflict rolls another back.
 - limit: A query's call whose `COMMIT` is lost is answered unknown, as a transaction's is, though it changed nothing.
 - limit: The test kit's in-memory store runs a query's request as its transaction. That an attempt begins read only is tested on PostgreSQL only.
@@ -299,7 +305,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Counter
 
 - The count never passes its limit, in every database the store may hold. proved: `Counter.within_always`, `Counter.preserves`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
-- limit: An increment whose result is unknown is answered `500` and is not sent again by the application: the count may or may not have changed, and the client looks before it tries again. No idempotency key makes a second try safe.
+- limit: An increment whose result is unknown is answered `504` and is not sent again by the application: the count may or may not have changed, and the client looks before it tries again. No idempotency key makes a second try safe.
 
 ## Bank
 

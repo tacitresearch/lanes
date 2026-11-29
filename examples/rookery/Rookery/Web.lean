@@ -528,7 +528,7 @@ def bridge (s : Settings) : Bridge (Db.Relay.sig Ask Response) where
     | .answered id r => some (id, if r.json then encodeJson r.reply else encodeHtml s r.name r.reply)
     | .failed id => some (id, Http.Response.text "Nothing was changed. Try again.\n" 503)
     | .unknown id =>
-      some (id, Http.Response.text "The request may or may not have taken effect. Look before trying again.\n" 500)
+      some (id, Http.Response.text "The request may or may not have taken effect. Look before trying again.\n" 504)
     | .call _ => none
   prepare := prepare s
 

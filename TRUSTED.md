@@ -348,7 +348,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 303 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 304 lines
 
 - **Trusted:**
   - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`,
@@ -360,8 +360,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `ROLLBACK` whichever of the two failed.
   - An attempt of a transaction with no operation sends nothing and takes no connection
     (`Sql.start`). The call's ids are drawn before it, as for any call.
-  - It takes ids only as `Ids.Supply.take` and `Ids.Supply.refill` say. A `nextval` on a
-    sequence of increment `block` answers a value no other caller is given within `block`.
+  - It takes ids only as `Ids.Supply.take` and `Ids.Supply.refill` say, with as many lanes as
+    the pool has connections at most. A `nextval` on a sequence of increment `block` answers a
+    value no other caller is given within `block`.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a

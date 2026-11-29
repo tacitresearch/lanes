@@ -17,6 +17,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Ids.Supply.given_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Ids.Supply.given_nodup
 
+/-- info: 'Lanes.Db.Ids.Supply.move_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Ids.Supply.move_bounded
+
 -- Lanes.Db.Retry
 /-- info: 'Lanes.Db.Retry.backoff_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Retry.backoff_le

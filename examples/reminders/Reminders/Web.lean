@@ -181,7 +181,7 @@ def bridge (s : Settings) : Bridge sig where
     | .answered n a => some (n, page (Page s a))
     | .failed n => some (n, page (Message "Not now" "Nothing was changed. Try again.") 503)
     | .unknown n =>
-      some (n, page (Message "Not known" "The reminders may or may not have changed. Look at them before trying again.") 500)
+      some (n, page (Message "Not known" "The reminders may or may not have changed. Look at them before trying again.") 504)
     | .call _ => none
   prepare := prepare s
 

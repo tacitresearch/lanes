@@ -11,6 +11,15 @@ All logic is pure step functions. The semantics is one executable function over 
 function. IO happens only in a few small shells, each of which performs what a pure function
 decides.
 
+State has one owner, and a step is atomic for its owner.
+
+- The database owns what is durable, shared between instances or bound by an invariant. Its
+  step is a transaction. `SERIALIZABLE` makes transactions that run at once equivalent to some
+  order of them one at a time, so the database is one owner with a large step, without running
+  one step at a time.
+- An actor owns state that lives with the process. Its step is a message.
+- A connection owns one socket's protocol state. Its step is an I/O event.
+
 An application is a process that keeps nothing it cannot lose.
 
 - Its actors are volatile: a restart puts every one back at its initial state.

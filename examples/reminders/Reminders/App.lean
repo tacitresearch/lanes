@@ -67,7 +67,7 @@ def waiting : Txn (List (Job String)) :=
   queue.rows.scan (queue.due Int64.maxValue config.maxReminders)
 
 /-- The reminders shown: the `shown_max` of the largest ids, due last first, and by id among
-those due at one time. Ids are not in the order of time across instances, so time orders them. -/
+those due at one time. Ids are not in the order of time, so time orders them. -/
 def shown : Query (List (Job String)) := do
   let page ← queue.rows.query.scan { table := queue.table, order := .desc, limit := min config.shown_max Scan.limit_max }
   return page.mergeSort fun a b =>

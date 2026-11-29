@@ -33,6 +33,9 @@ one row that holds the server's `transaction_read_only`, so a `get` of it answer
 of the transaction that asks: `on` for a request that is a query, `off` for the same read as a
 request that is not. A write sent in a transaction begun as a query's is refused by the server
 (`25006`); it is sent on a session, since no query holds one.
+
+A store on a pool of two connections holds what is left of two blocks of ids. Its calls, one
+after another, take from the two in turn, each id once (`Ids.Supply`).
 -/
 
 namespace Tests.PostgresStore
@@ -168,6 +171,19 @@ def refusedFirst (pool : Pool) : Async (Result Bool × Result Int64) := do
   let added ← ({ pool, handler := add } : Typed.Store Unit Int64).call ()
   return (refused, added)
 
+def ids : Sql.Sequence := { name := "lanes_store_test_ids", block := 4 }
+
+/-- The call's two ids. Its transaction has no operation, so the call takes no connection. -/
+def given : Handler Unit (List Int64) where
+  ids := 2
+  txnAt c _ := .pure [c.id 0, c.id 1]
+
+/-- What eight calls, one after another, are given on a pool of two connections. -/
+def inTurn (cfg : Client.Config) : Async (List (Result (List Int64))) := do
+  let store : Typed.Store Unit (List Int64) :=
+    { pool := ← Pool.new cfg { max := 2 }, handler := given, ids := ← Typed.Source.new ids }
+  (List.range 8).mapM fun _ => store.call ()
+
 def reset (cfg : Client.Config) : Async (List String) := do
   match ← connect cfg with
   | .error _ => return ["cannot connect"]
@@ -175,8 +191,9 @@ def reset (cfg : Client.Config) : Async (List String) := do
     discard <| exec s "ROLLBACK PREPARED 'lanes_store_test'"
     discard <| exec s "DROP TABLE IF EXISTS tallies"
     discard <| exec s "DROP VIEW IF EXISTS modes"
+    discard <| exec s s!"DROP SEQUENCE IF EXISTS {Sql.quote ids.name}"
     discard <| exec s "CREATE VIEW modes AS SELECT 'now'::text AS name, current_setting('transaction_read_only') AS read_only"
-    let errors ← Typed.create s [tallies.table]
+    let errors ← Typed.create s [tallies.table] [ids]
     discard <| exec s "INSERT INTO tallies (name, count) VALUES ('a', 0), ('b', 0)"
     s.close
     return errors
@@ -200,6 +217,7 @@ def live : IO (List (String × Bool)) := do
   let answers ← ([Ask.add, .count, .mode, .modeOfTransaction].mapM store.call).block
   let refused ← (writeInQuery cfg).block
   let (refusedFirst, addedAfter) ← (refusedFirst pool).block
+  let inTurn ← (inTurn cfg).block
   let counted ← counts.read
   let page := Metrics.render (← counts.metrics)
   return unsent ++ [
@@ -223,6 +241,8 @@ def live : IO (List (String × Bool)) := do
       counted.get "count" == { calls := 1, attempts := 1, committed := 1 }),
     ("postgres store: the server refuses a write in a transaction begun as a query's",
       refused == some "25006"),
+    ("postgres store: calls one after another take ids of two blocks in turn, a block fetched when one is used up",
+      inTurn == [[1, 2], [5, 6], [3, 4], [7, 8], [9, 10], [13, 14], [11, 12], [15, 16]].map .committed),
     ("postgres store: the counts are metrics for the server's page",
       page.contains "lanes_store_conflicts_total{kind=\"add\"} 1\n"
         && page.contains "lanes_store_calls_ended_total{kind=\"once\",outcome=\"conflict\"} 1\n") ]

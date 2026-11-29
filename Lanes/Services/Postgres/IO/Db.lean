@@ -25,9 +25,10 @@ connection still open is rolled back before the connection goes back to the pool
 
 A call's context is made once, before its first attempt, and every attempt runs the same
 transaction: the wall clock, 8 random bytes, and the ids `Ids.Supply` gives, which
-`Lanes/Db/Ids.lean` decides. A block of ids is one `nextval`, outside any transaction. The ids
-are drawn before the transaction is known, so a call whose transaction has no operation draws
-them too.
+`Lanes/Db/Ids.lean` decides. A block of ids is one `nextval`, outside any transaction. The
+supply holds what is left of at most as many blocks as the pool has connections
+(`Pool.Config.max`). The ids are drawn before the transaction is known, so a call whose
+transaction has no operation draws them too.
 
 An attempt of a request the store's `queries` names is read only:
 
@@ -68,11 +69,11 @@ def Source.new {n : Nat} (sequence : Sql.Sequence := {})
 def Source.draw {n : Nat} (pool : Pool) (checkout_ms : Nat) : Source n → Async (Option Nat)
   | .nowhere => pure (some 0)
   | .sequence q held _ => do
-    if let some first ← held.modifyGet (·.take n) then return some first
+    if let some first ← held.modifyGet (·.take pool.policy.max n) then return some first
     match ← pool.withSession checkout_ms fun s => s.exec (.statement q.next) with
     | .ok (.rows r) =>
       let some first := Sql.Sequence.fetched r | return none
-      held.set (Ids.Supply.refill first q.block n)
+      held.modify (·.refill pool.policy.max first q.block n)
       return some first
     | _ => return none
 

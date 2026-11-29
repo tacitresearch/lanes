@@ -121,6 +121,8 @@ its transactions were not written for. Give each application a database of its o
 An application whose handler asks for ids (`Handler.ids`) creates the sequence in a migration:
 `CREATE SEQUENCE lanes_ids AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;`. Each instance
 takes 1024 ids in one round trip and gives them to its calls, so instances share no row for ids.
+It holds what is left of as many blocks as its pool has connections, and its calls take from
+them in turn (`Lanes/Db/Ids.lean`).
 
 A change to a table is a new migration and the same change to its declaration, deployed
 together. A change the running instances cannot work with (a column renamed, dropped, made `NOT

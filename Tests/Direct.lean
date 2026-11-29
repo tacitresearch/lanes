@@ -40,7 +40,7 @@ def bridge : Bridge (Relay.sig Q A) where
   encode
     | .answered id a => some (id, .text s!"{a}\n")
     | .failed id => some (id, .text "failed\n" 503)
-    | .unknown id => some (id, .text "unknown\n" 500)
+    | .unknown id => some (id, .text "unknown\n" 504)
     | .call _ => none
 
 def gate : GateConfig := { maxPending := 1 }
@@ -121,7 +121,7 @@ def report :=
       .sometimes "a request whose transaction aborts is answered as failed" fun s =>
         s.handed.contains (2, .text "failed\n" 503),
       .sometimes "a request whose answer the store lost is answered as unknown" fun s =>
-        s.handed.contains (1, .text "unknown\n" 500),
+        s.handed.contains (1, .text "unknown\n" 504),
       .sometimes "a request that arrives while one waits is answered 503" fun s =>
         s.handed.any fun (_, response) => response == busy,
       .sometimes "a deadline passes while the transaction runs: 504, and it commits after" fun s =>
@@ -208,7 +208,7 @@ def live : IO (List (String × Bool)) := do
     ("direct live: a call that ends on another task is answered with its result",
       answer (.ok first) == some (200, "7\n")),
     ("direct live: a call that ends at once is answered with its result",
-      answer (.ok atOnce) == some (500, "unknown\n")),
+      answer (.ok atOnce) == some (504, "unknown\n")),
     ("direct live: a request the gate refuses is answered 503, and no call is made for it",
       refused.status == 503 && (← calls.get) == [true, false]) ]
 
