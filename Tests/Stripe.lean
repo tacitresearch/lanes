@@ -70,25 +70,24 @@ def answerTests : List (String × Bool) :=
       interpret (r 402 ("{\"error\":{\"type\":\"card_error\",\"code\":\"card_declined\",\"payment_intent\":"
         ++ intent "requires_payment_method" ++ "}}")) == .made "pi_3" .requiresPaymentMethod),
     ("stripe answer: a 409 and an idempotency_error are a repeat refused",
-      interpret (r 409 (error "idempotency_key_in_use")) == .refused
-        && interpret (r 400 "{\"error\":{\"type\":\"idempotency_error\"}}") == .refused),
+      interpret (r 409 (error "idempotency_key_in_use")) == .refused 409 "idempotency_key_in_use"
+        && interpret (r 400 "{\"error\":{\"type\":\"idempotency_error\"}}") == .refused 400 "idempotency_error"),
     ("stripe answer: a 401, a 400 and a 429 are rejected, each with its status and Stripe's code, or its type",
       interpret (r 401 "{\"error\":{\"type\":\"invalid_request_error\"}}") == .rejected 401 "invalid_request_error"
         && interpret (r 400 (error "parameter_unknown")) == .rejected 400 "parameter_unknown"
         && interpret (r 429 (error "rate_limit")) == .rejected 429 "rate_limit"),
-    ("stripe answer: from 400 to 499 an error is rejected, but a 402 without its payment; a 399 and a 500 are uncertain",
+    ("stripe answer: from 400 to 499 an error of Stripe's is rejected, but a 402 without its payment; a 399, a 500 and whatever is not Stripe's error are uncertain",
       bounds.map (fun status => interpret (r status (error "x")))
           == [.uncertain 399 "x", .rejected 400 "x", .rejected 401 "x", .uncertain 402 "x", .rejected 429 "x",
             .rejected 499 "x", .uncertain 500 "x"]
-        && bounds.map (fun status => interpret (r status "<html>"))
-          == [.uncertain 399 "", .rejected 400 "", .rejected 401 "", .uncertain 402 "", .rejected 429 "",
-            .rejected 499 "", .uncertain 500 ""]),
+        && ["<html>", "{\"error\":\"Forbidden\"}", "{\"error\":{\"code\":\"x\"}}", "{}"].all (fun body =>
+          (bounds ++ [403, 408, 409, 421, 425]).all fun status => interpret (r status body) == .uncertain status "")),
     ("stripe answer: a 200 that is not a PaymentIntent in a status the model has is uncertain",
       [r 200 (intent "requires_capture"), r 200 "{\"id\":\"cus_1\",\"object\":\"customer\",\"status\":\"succeeded\"}",
         r 200 "<html>"].all (interpret · == .uncertain 200 "")),
     ("stripe answer: the model reads a payment and a repeat refused, and a rejection and an uncertain answer as unknown",
       Answer.modelled (.made "pi_3" .succeeded) == .answer (.made "pi_3" .succeeded)
-        && Answer.modelled .refused == .answer .refused
+        && Answer.modelled (.refused 409 "x") == .answer .refused
         && Answer.modelled (.rejected 401 "x") == .unknown && Answer.modelled (.uncertain 500 "x") == .unknown) ]
 
 def secret : Secret := ⟨"whsec_test"⟩
@@ -221,7 +220,7 @@ def exchanges : Async (List (String × Bool)) := do
       run.answers.take 2 == [some (.made "pi_1" .succeeded), some (.made "pi_1" .succeeded)]
         && (intents.head?.map (·.create)) == some (order 1)),
     ("stripe fake: a repeat that asks for something else is refused, with no effect",
-      run.answers[2]? == some (some .refused)),
+      run.answers[2]? == some (some (.refused 400 "idempotency_error"))),
     ("stripe fake: a payment is declined with a 402, is processing, or waits for the customer",
       (run.answers.drop 3).take 3 == [some (.made "pi_2" .requiresPaymentMethod),
         some (.made "pi_3" .processing), some (.made "pi_4" .requiresAction)]),

@@ -10,7 +10,9 @@ its charge answered with a payment being processed, a `401`, a `429`, a `500`, `
 never; webhooks that it
 succeeded or was declined for every payment the service may have made, in any order, each
 delivered at most once, and that it succeeded for payments the shop never heard of; a restart.
-No order is charged twice, an order paid has a payment that succeeded, and an order is paid.
+No order is charged twice, an order paid has a payment that succeeded, and an order is paid. A
+charge is failed by a rejection, and one so failed has its order paid: the model reads a
+rejection as `unknown`, after which the payment may exist.
 Retries are checked of the worker itself (`Tests/Worker.lean`); at most once is proved, with
 retries and restarts (`Shop.charged_at_most_once`).
 
@@ -93,6 +95,12 @@ def paidSucceeded (w : W) : Bool :=
     o.status != Status.paid || w.driver.2.server.inner.inner.things.any fun t =>
       t.params.order == o.id && t.state == .succeeded
 
+/-- Whether, in some database the store may hold, the charge of order 0 is failed with the note
+of a `401`, and `also` holds of that database. -/
+def rejected (w : W) (also : Db → Bool := fun _ => true) : Bool :=
+  w.driver.1.2.worlds.any fun world =>
+    ((world.db.rows charges.name).filterMap charges.ofRow).any (fun j => j.status == .failed && j.note == "401 ") && also world.db
+
 def check :=
   Check.system (worker config)
     { env := { mayRestart := true }
@@ -101,7 +109,10 @@ def check :=
     [ .always "no order is charged twice" chargedOnce,
       .always "an order paid has a payment that succeeded" paidSucceeded,
       .sometimes "an order is paid" fun w => w.driver.1.2.worlds.any fun world =>
-        (ordersOf world.db).any (·.status == Status.paid) ]
+        (ordersOf world.db).any (·.status == Status.paid),
+      .sometimes "a charge is failed by a rejection" (rejected ·),
+      .sometimes "a charge is failed by a rejection and its order is paid" (rejected · fun db =>
+        (ordersOf db).any (·.status == Status.paid)) ]
     {}
 
 /-! ## Over HTTP, on a database in memory -/
@@ -181,7 +192,8 @@ def webTests : List (String × Bool) :=
         && verdict 429 "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"rate_limit\"}}"
           == .retry "429 rate_limit"),
     ("payments: a payment made is the charge done; a repeat refused and an uncertain answer are tried again",
-      classify (.made "pi_1" .requiresPaymentMethod) == .ok && classify .refused == .retry "refused for now"
+      classify (.made "pi_1" .requiresPaymentMethod) == .ok
+        && classify (.refused 400 "idempotency_error") == .retry "400 idempotency_error"
         && classify (.uncertain 500 "api_error") == .retry "500 api_error"
         && classify (.uncertain 402 "card_error") == .retry "402 card_error"),
     ("payments: of the rejections only a 429 is tried again: 400, 428, 430 and 499 fail the charge",

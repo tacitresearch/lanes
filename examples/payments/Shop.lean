@@ -19,7 +19,9 @@ through a payment service (`Lanes.Payments`) from an outbox (`Lanes/Db/Jobs.lean
 - **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's id as the payment's
   idempotency key, again after a backoff while the service refuses for now or does not answer,
   and again under the same key after a restart. A charge Stripe rejects (a `401`, a `400`) is
-  failed at once, and its job's note is the status and Stripe's error code (`classify`). Its
+  failed at once, and its job's note is the status and Stripe's error code (`classify`). A
+  charge failed so is not an order unpaid: an earlier attempt may have made the payment, and
+  only a webhook says what became of it. Its
   attempt is named by the job and its lease, not by a counter that a restart sets back. The payment is a PaymentIntent at Stripe
   (`Config.create`), with the shop's name, the order and when it was placed in its metadata.
   A charge is sent only within `Config.key_ms` of its order's placing (`Stripe.sendable`):
@@ -173,10 +175,11 @@ def queries : Queries handler
 
 /-- A payment made, in whatever status, is the charge done: what it comes to, a webhook tells.
 A refusal is a repeat while the first is being handled: try again, as after a `429` and an
-answer that leaves the payment uncertain. Any other rejection no attempt will mend. -/
+answer that leaves the payment uncertain. Any other rejection no attempt will mend. The note of
+all but a payment made is the status and Stripe's code. -/
 def classify : Stripe.Answer → Verdict
   | .made _ _ => .ok
-  | .refused => .retry "refused for now"
+  | .refused status code => .retry s!"{status} {code}"
   | .rejected status code =>
     if status = 429 then .retry s!"{status} {code}" else .fatal s!"{status} {code}"
   | .uncertain status code => .retry s!"{status} {code}"

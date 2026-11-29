@@ -82,7 +82,7 @@ def exercise (a : Account) : Async (List (String × Bool) × List Json) := do
   let answers := taken.map fun (r, _) => r.map interpret
   let id : Option Answer → Option String
     | some (.made id _) => some id
-    | _ => none
+    | some (.refused ..) | some (.rejected ..) | some (.uncertain ..) | none => none
   return ([
     ("stripe on stripe-mock: a payment, one with metadata and one of a customer's method are taken, and each answer read",
       taken.all (fun (_, s) => s.status == 200 && s.ours) && answers.all (id · |>.isSome)),

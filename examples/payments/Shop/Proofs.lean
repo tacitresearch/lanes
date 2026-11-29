@@ -149,7 +149,8 @@ theorem charged_at_most_once {D : Type} (clients : Outside sig D) (dbcfg : Db.Co
 
 /-- A charge is failed at once only when Stripe rejected it, with a status other than `429`:
 never after a repeat refused or an answer that leaves the payment uncertain. Its note is the
-status and Stripe's code. -/
+status and Stripe's code. The order may be paid all the same, by an earlier attempt
+(`Check.lean`, "a charge is failed by a rejection and its order is paid"). -/
 theorem classify_fatal {a : Stripe.Answer} {why : String} (h : classify a = .fatal why) :
     ∃ status code, a = .rejected status code ∧ status ≠ 429 ∧ why = s!"{status} {code}" := by
   cases a with
@@ -159,6 +160,11 @@ theorem classify_fatal {a : Stripe.Answer} {why : String} (h : classify a = .fat
     · cases h
     · next hs => exact ⟨status, code, rfl, hs, by cases h; rfl⟩
   | made | refused | uncertain => cases h
+
+/-- A rejection other than a `429` fails the charge at once. -/
+theorem classify_rejected (status : Nat) (code : String) (h : status ≠ 429) :
+    classify (.rejected status code) = .fatal s!"{status} {code}" := by
+  simp [classify, h]
 
 /-! ## A webhook is the shop's own -/
 

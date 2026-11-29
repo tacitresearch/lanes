@@ -17,10 +17,13 @@ exactly the fields given (`call_form`), under the key given (`call_key`).
 
 What Stripe answered is an `Answer` (`interpret`): a PaymentIntent, in a `200` or in the error
 of a `402`, is a payment made, in its status; a `409` and an `idempotency_error` are a repeat
-refused, with no effect; any other `4xx` is `rejected`, with its status and Stripe's error code,
-and Stripe made no payment; every other answer is `uncertain`. The payment model
-(`Lanes.Payments`) has no answer that says a first request made no payment, so it reads both of
-the last two as `unknown` (`Answer.modelled`).
+refused, with no effect; any other `4xx` with Stripe's error object is `rejected`, with its
+status and Stripe's error code; every other answer is `uncertain`. A `rejected` says this
+request made no payment. An earlier attempt under the same key may have: a repeat is
+authenticated before its first answer is replayed, so after a payment made and a key rolled it
+gets a `401`. So an application does not take a job failed by a rejection for a payment not
+made. The payment model (`Lanes.Payments`) reads `rejected` and `uncertain` as `unknown`
+(`Answer.modelled`).
 
 The client makes a payment it can finish: confirmed at once, by a method Stripe charges with
 the customer absent. It does not read a PaymentIntent's `client_secret`, so it makes none for a
@@ -131,13 +134,15 @@ def sendable (key_ms : Fin keyLifetime_ms) (made_ms now_ms : Nat) : Bool :=
 
 def str? (j : Json) (name : String) : Option String := (j.getObjVal? name >>= Json.getStr?).toOption
 
+/-- `refused`, `rejected` and `uncertain` carry the status and the error's `code`, or its `type`
+when it has no code, or `""` when the answer is not an error of Stripe's. -/
 inductive Answer where
   | made (id : String) (status : Status)
   /-- A repeat under a key refused, with no effect. -/
-  | refused
-  /-- A `4xx`: Stripe made no payment. The code is the error's `code`, else its `type`, or `""`. -/
+  | refused (status : Nat) (code : String)
+  /-- A `4xx` of Stripe's: this request made no payment. An earlier one under its key may have. -/
   | rejected (status : Nat) (code : String)
-  /-- Any other answer: the payment may have been made. -/
+  /-- Any other answer: this request may have made the payment. -/
   | uncertain (status : Nat) (code : String)
   deriving DecidableEq, Repr, Hashable
 
@@ -147,29 +152,33 @@ def intent? (j : Json) : Option Answer :=
     (str? j "id").bind fun id => ((str? j "status").bind Status.ofWire?).map (.made id)
   else none
 
-def errorCode (error : Json) : String := ((str? error "code").orElse fun _ => str? error "type").getD ""
+def json? (r : Response) : Option Json := (String.fromUTF8? r.body).bind fun s => (Json.parse s).toOption
 
-def refusal (status : Nat) (code : String) : Answer :=
-  if 400 ≤ status ∧ status < 500 ∧ status ≠ 402 then .rejected status code else .uncertain status code
+/-- Stripe's error object, which has a `type`, with that type. -/
+def error? (r : Response) : Option (Json × String) :=
+  ((json? r).bind fun j => (j.getObjVal? "error").toOption).bind fun error =>
+    (str? error "type").map (error, ·)
 
-/-- What an error says: a repeat under a key refused, or, in a `402`, a payment made and
-declined. -/
-def failure (status : Nat) (error : Json) : Answer :=
-  if status = 409 ∨ str? error "type" = some "idempotency_error" then .refused
-  else (if status = 402 then (error.getObjVal? "payment_intent").toOption.bind intent? else none).getD
-    (refusal status (errorCode error))
+/-- What an error of Stripe's says: a repeat under a key refused, in a `402` a payment made and
+declined, in any other `4xx` a rejection. -/
+def failure (status : Nat) (error : Json) (type : String) : Answer :=
+  let code := (str? error "code").getD type
+  if status = 409 ∨ type = "idempotency_error" then .refused status code
+  else if status = 402 then
+    ((error.getObjVal? "payment_intent").toOption.bind intent?).getD (.uncertain status code)
+  else if 400 ≤ status ∧ status < 500 then .rejected status code
+  else .uncertain status code
 
 def interpret (r : Response) : Answer :=
-  let j := ((String.fromUTF8? r.body).bind fun s => (Json.parse s).toOption).getD .null
-  if r.status = 200 then (intent? j).getD (.uncertain 200 "")
+  if r.status = 200 then ((json? r).bind intent?).getD (.uncertain 200 "")
   else
-    match (j.getObjVal? "error").toOption with
-    | some error => failure r.status error
-    | none => refusal r.status ""
+    match error? r with
+    | some (error, type) => failure r.status error type
+    | none => .uncertain r.status ""
 
 def Answer.modelled : Answer → Rpc.Reply (Payments.Answer String)
   | .made id status => .answer (.made id status)
-  | .refused => .answer .refused
+  | .refused .. => .answer .refused
   | .rejected .. => .unknown
   | .uncertain .. => .unknown
 
