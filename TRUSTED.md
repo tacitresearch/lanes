@@ -166,13 +166,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 257 lines
+`Lanes/Web/IO/Client.lean`, 264 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
     the connection, which an attacker can cause.
   - A call given up on leaves no socket and no task behind. This rests on `close` failing the
     read still pending, which is `Std`'s.
+  - Each read of a response is given all its bytes so far and what the read before it
+    remembered of them (`Response.resume`).
 - **Not tested:** A connection that never opens.
 
 ### A deadline on network work
@@ -548,7 +550,7 @@ an attempt as `Stage.begin` and `Stage.next` say.
 
 ### The HTTP wire format
 
-`Lanes/Web/Http/Wire.lean`, 465 lines\
+`Lanes/Web/Http/Wire.lean`, 526 lines\
 `Lanes/Web/Http/Grammar.lean`, 72 lines
 
 - **Trusted:** This is pure code. These parts of it are tested, not proved, and the rest is

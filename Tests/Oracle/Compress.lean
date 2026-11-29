@@ -145,10 +145,18 @@ def case : Gen Case := do
   let body ← if ← Gen.chance 40 then byteMutate body else pure body
   return ⟨op, body⟩
 
-/-- Python's `zlib.compress` and `gzip.compress`, at levels that write dynamic blocks. -/
+/-- Bytes the fixed code makes larger, so that they are stored: a linear congruential sequence. -/
+def noise (n : Nat) : ByteArray :=
+  ⟨((List.range n).foldl (fun (acc, x) _ =>
+    (acc.push (x >>> 16).toUInt8, (x * 1103515245 + 12345) % 2147483648))
+    ((#[] : Array UInt8), 7)).1⟩
+
+/-- Python's `zlib.compress` and `gzip.compress`, at levels that write dynamic blocks; and what
+ours writes for one full stored block, 65535 bytes. -/
 def edges : List Case :=
   let h (op s : String) : Case := ⟨op, (Bytes.unhex? s).getD .empty⟩
-  [ h "zlib" "78dacb48cdc9c957c8402701680308b1",
+  [ ⟨"gunzip", Gzip.compress (noise 65535)⟩,
+    h "zlib" "78dacb48cdc9c957c8402701680308b1",
     h "inflate" "0300",
     h "inflate" "010000ffff",
     h "inflate" "",
