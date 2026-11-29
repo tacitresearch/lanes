@@ -268,10 +268,11 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - `Path.under` gives the root followed by names that are none of `.`, `..` or empty. proved: `Path.under_names`
 - File types by extension and by content, public suffixes and Unicode case folding agree with Go's `mime` and `http.DetectContentType`, the Public Suffix List's tests and Python's `str.casefold`, at pinned versions. tested: `Tests/Oracle/FileType.lean`, `Tests/Oracle/Sniff.lean`, `Tests/PublicSuffix.lean`, `Tests/Oracle/CaseFold.lean`
 - A code point's Unicode general category is the one its run of the generated table gives, whatever the table holds, and is the one Python's `unicodedata.category` gives for every code point of Unicode 15.1.0. proved: `Unicode.RunTable.get_ofRuns`, `Unicode.generalCategoryOf_eq_runs`. tested: `Tests/Oracle/GeneralCategory.lean`
+- `Unicode.nfc` and `Unicode.nfd` leave text below U+00C0 unchanged, whatever their tables hold; they give the normal forms of Unicode 15.1.0 on every line of `NormalizationTest.txt`, and Python's `unicodedata.normalize` gives the same on generated text. proved: `Unicode.nfc_of_lt`, `Unicode.nfd_of_lt`. tested: `Tests/Oracle/Normalize.lean`
 - A token bucket allows at most `burst + rate · w` in a window of `w`, and a table of buckets holds at most `maxKeys`. proved: `RateLimit.allowed_le`, `RateLimit.Table.size_allow_le`
 - A log record renders as one line of JSON with no control character, whatever it holds. proved: `Log.render_oneLine`. trusts: "Writing log lines"
 - The `multipart/form-data` parser refuses a body over its limits, and `Inflate`, gzip and zlib decoding never give more output than their `max`; they agree with Go's `mime/multipart` and `compress/flate` on generated and edited inputs, but where Go is laxer. proved: `Multipart.parse_tooLarge`, `Inflate.size_le`, `Gzip.size_le`, `Zlib.size_le`. tested: `Tests/Oracle/Multipart.lean`, `Tests/Oracle/Compress.lean`
-- limit: Case folding does not normalize.
+- limit: Case folding does not normalize: fold the `Unicode.nfc` of a text, and normalize what folding gives.
 - limit: A recursive type has no derived JSON or CBOR: a codec is a value, and `lanes_data` cannot define one that refers to itself.
 - limit: A CBOR value holds no float width: the encoder writes the shortest that holds the value.
 - limit: The CBOR decoder does not refuse a map with a key twice, does not check what a tag holds, and reads one item, not a sequence.
