@@ -1,5 +1,5 @@
-"""Unicode as Python's standard library has it, for `Tests/Oracle/CaseFold.lean` and
-`Tests/Oracle/GeneralCategory.lean`.
+"""Unicode as Python's standard library has it, for `Tests/Oracle/CaseFold.lean`,
+`Tests/Oracle/GeneralCategory.lean` and `Tests/Oracle/Normalize.lean`.
 
 Reads the cases `lanesOracle` writes, one JSON object per line ({"id", "op", "in": hex}), and
 answers one per line ({"id", "ok", "out"}). The input is read as UTF-8, and refused when it is
@@ -9,8 +9,9 @@ not. Ops:
 - category: the input is `start count` in decimal; `unicodedata.category` of each of `count`
   code points from `start`, as `Lu26 Ps1`: each run and its length. A range that passes
   U+10FFFF is refused.
+- nfc, nfd: the text as `unicodedata.normalize` gives it in that form.
 
-Both are from the `unicodedata` of the Python that made the environment, so the program refuses
+All are from the `unicodedata` of the Python that made the environment, so the program refuses
 any but Unicode `VERSION`, the version `scripts/unicode-case-folding.py` and
 `scripts/unicode-tables.py` pin (Python 3.13 has it).
 """
@@ -52,6 +53,8 @@ def answer(op, data):
         return data.decode("utf-8").casefold()
     if op == "category":
         return category_runs(data.decode("utf-8"))
+    if op in ("nfc", "nfd"):
+        return unicodedata.normalize(op.upper(), data.decode("utf-8"))
     raise SystemExit(f"unknown op {op}")
 
 
