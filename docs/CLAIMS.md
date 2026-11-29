@@ -92,11 +92,13 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A form's origin check passes exactly when `Origin`, if any, is the form's origin and `Sec-Fetch-Site`, if any, is `same-origin` or `none`. proved: `Lanes.Http.Request.sameOrigin_iff`
 - A token is accepted exactly when it was signed for its purpose and session and is before its expiry, and another's only through an HMAC collision. proved: `Lanes.Auth.verify_eq_some`, `Lanes.Auth.verify_sign_other`, of the Lean references. trusts: HMAC-SHA-256 is a pseudorandom function ("Cryptography"), and the C computes the references and compares in constant time ("The C")
 - From unlocked, an account whose failures are kept in an actor's state is locked exactly once it has failed its limit of times in a row. proved: `Lanes.Auth.Attempts.locked_unlock_repeat`
-- Failures kept as rows stay within their limit, for a limit below 2^63, which the caller shows. proved: `Lanes.Auth.Rows.Failures.bounded`
-- An account whose failures are kept as rows is locked once it has failed its limit of times. not proved
+- Failures kept as rows stay within their limit, which the configuration's type keeps below 2^63. proved: `Lanes.Auth.Rows.Failures.bounded`
+- A failure leaves in the account's row the count before it, failed once more. proved: `Lanes.Auth.Rows.Failures.failed_run`
+- From unlocked, an account whose failures are kept as rows is locked exactly once it has failed its limit of times, each on the database the last left; no theorem follows the row across other transactions (issue #475). proved: `Lanes.Auth.Rows.Failures.locked_unlock_failed`
+- A locked account whose failures are kept as rows stays locked across a failure and a success. proved: `Lanes.Auth.Rows.Failures.locked_stays`
 - A session kept in an actor's state ends after an idle or absolute lifetime, and one that is over or closed is never let in again. proved: `Lanes.Auth.Sessions.Ended.run`, `Lanes.Auth.Sessions.accepts_iff`
-- A session kept as a row is refused in the database its close leaves. proved: `Lanes.Auth.Rows.Sessions.closed_refused`
-- A session kept as a row ends after its idle or absolute lifetime. tested: `Tests/Auth.lean`
+- A session kept as a row is let in exactly when its row is live at the later of the request's time and its last use, and its row is kept then. proved: `Lanes.Auth.Rows.Sessions.accepts_run`. tested: `Tests/Auth.lean`, at each lifetime and a second before
+- A session kept as a row is refused, at every time, in the database its close leaves when it commits, and in the one a refusal leaves, until a later `open`; no theorem follows the row across other transactions (issue #475). proved: `Lanes.Auth.Rows.Sessions.closed_refused`, `Lanes.Auth.Rows.Sessions.over_stays`
 - A sign-in's callback is accepted only with its browser's ticket, for its state and its provider and not expired, and no state twice. proved: `Lanes.OAuth.check_ok`, `Lanes.OAuth.Used.accepted_once`. trusts: "The sign-in's IO"
 - An ID token is accepted only when a key of the provider's set checks its RS256 or ES256 signature and every claim passes; `Jose.verify` agrees with jwcrypto 1.6.2 on generated tokens. proved: `Lanes.OAuth.IdToken.verify_accepted`. trusts: "The signature check", and that the provider's set holds only its keys ("Identity providers"). tested: `Tests/Oracle/Jose.lean`
 - A client cannot send the identity headers, in a server whose `arrive` is the sign-in's. proved: `Lanes.OAuth.identity?_strip`. trusts: "The sign-in's IO"
@@ -108,7 +110,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: `Html.sanitize` nests elements as the input does and does not repair a table or a paragraph as a browser's tree builder does. It keeps no `style` attribute and no CSS.
 - limit: Templates take text children as string literals (`<p>"text"</p>`), not bare text.
 - limit: A session kept as a row may end up to `touch_s` before `idle_s` after its last use.
-- limit: A row session's refusal writes nothing, so a session refused as over is let in again by a request judged at an earlier time: another instance's clock that lags, or a request that carries no time (`0`).
+- limit: A row session's refusal deletes its row, so one instance whose clock runs ahead by a session's remaining lifetime ends it for every instance.
+- limit: A row session past its lifetime is let in by a request judged at an earlier time until a request past it has refused it: another instance's clock that lags, or a request that carries no time (`0`), as a stream's. A session only such requests use never ends (issue #474).
 - limit: The browser model of `Html.lex_render` is the tokenizer's data and double-quoted-attribute states. It has no lowercasing of names, no duplicate attributes and no raw text elements (`title`, `textarea`, `noscript`).
 
 ## Adapters and models of external services
