@@ -39,6 +39,7 @@ public import Lanes.Db.Jobs
 public import Lanes.Db.Model
 public import Lanes.Db.Once
 public import Lanes.Db.Query
+public import Lanes.Db.ReadOnly
 public import Lanes.Db.Relay
 public import Lanes.Db.Retry
 public import Lanes.Db.Txn
