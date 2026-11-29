@@ -504,6 +504,8 @@ independent changes disjoint files; keep it that way.
 - Each agent works in a git worktree of its own. Lake's artifact cache makes a new one cheap.
 - A step of the redesign (issue #371) is cut from the branch `redesign` and merged there once
   the four checks pass, without the merge queue. `main` takes `redesign` at a milestone.
+- A pull request drops no `#print axioms` line the base has, unless its description names the
+  theorem under a heading `Gates replaced` (`scripts/gates_kept.py`, on every pull request).
 - Commit after every step that builds. Before reporting, merge the main branch and run the checks
   again.
 - A new claim is one line of its area in `docs/CLAIMS.md`, with its status and evidence. A
