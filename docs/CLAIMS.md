@@ -395,7 +395,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Tooling
 
 - `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`, `implemented_by`, `extern`, `native_decide`, `bv_decide`, `+native`, `ofReduceBool` and C are only in files `TRUSTED.md` lists with a line count, and no file has `sorry`, `admit` or `sorryAx`. checked: lint `trusted-listed`, `trusted-size`, `no-sorry`
-- A seam, which is a file in a directory `IO` or one `LanesCli/Seams.lean` names, gains no `| _ =>` and no `catch _ =>`. The catch-alls it had are counted in `Seams.baseline` (#468). An arm that binds a name is not seen. checked: lint `seams`
+- A seam, which is a file in a directory `IO` or a declaration named `classify`, `answer`, `interpret` or `again`, gains no arm and no `catch` that takes every case. The ones it had are counted by file in `LanesCli/seams-baseline.txt` (#468), which `lanes lint --fix` only lowers. A pure classifier of another name, `let some x := y | …` and `if let` are not seen. checked: lint `seams`
 - The core imports no service, nothing executable imports the proof layer, and the library uses no Mathlib. checked: lint `layering`, `LanesCli/Layers.lean`
 
 ## Counter
