@@ -33,10 +33,20 @@ their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lea
   serialization failure or a unique violation, and the driver retries both.
 - **Queries.** `isolation` says how an attempt begins: read only for a request that is a query
   (`Lanes/Db/ReadOnly.lean`).
-- **Replies.** `classify` says what a reply means for an attempt: rows, a serialization failure
-  or deadlock (`40001`, `40P01`), a unique violation (`23505`), a connection lost, or another error, by its SQLSTATE.
+- **Replies.** `classify` says what a reply means for an attempt, an error by its SQLSTATE:
+  - rows;
+  - a conflict (`retryable`), which is rolled back and tried again;
+  - dropped, which is tried again on another connection: the connection was lost or not open,
+    or the server could not serve the statement now (`unavailable`);
+  - another error, which is rolled back and ends the call. A statement the connection does not
+    send because it passes `message_max`, and a reply past `rows_max` or `replyBytes_max`, are
+    the error `54000`, PostgreSQL's `program_limit_exceeded`.
+
   `reply` says how the attempt goes on after an operation's statement: with the operation's
   answer, or to its end.
+- **`COMMIT`.** `committed` says how an attempt ended by the reply to its `COMMIT`. Once
+  `COMMIT` is sent the attempt is tried again only for a conflict (`committed_retried`): a
+  server that answers it could not serve now may have committed, so the attempt is unknown.
 - **How an attempt begins.** `start` says what is sent first: nothing for a transaction with no
   operation, which ends as it runs on any database (`start_committed`, `start_aborted`), else
   `BEGIN` with the first operation's statement (`Request.beginThen`), whose reply `reply` reads
@@ -317,7 +327,8 @@ inductive Verdict where
   | rows (rows : Rows)
   /-- A serialization failure or a deadlock: the attempt is rolled back, and may be tried again. -/
   | conflict
-  /-- Not sent, or the connection was lost: the attempt did not commit. -/
+  /-- Not sent, the connection was lost, or the server could not serve it now: the attempt did
+  not commit, and may be tried again on another connection. -/
   | dropped
   | error (sqlstate : String)
   deriving DecidableEq, Repr
@@ -328,16 +339,26 @@ the values first, which PostgreSQL does not always report as a serialization fai
 pure transaction again is safe in every case; these are the ones a new attempt can change. -/
 def retryable (code : String) : Bool := code == "40001" || code == "40P01" || code == "23505"
 
+/-- The server could not serve the statement now: a connection exception (class `08`),
+insufficient resources (class `53`), or a server shutting down, crashing or starting (`57P01`,
+`57P02`, `57P03`). -/
+def unavailable (code : String) : Bool :=
+  code.startsWith "08" || code.startsWith "53" || code == "57P01" || code == "57P02" || code == "57P03"
+
 /-- The isolation an attempt begins at: a query's is read only. -/
 def isolation (query : Bool) : Isolation :=
   if query then .serializableReadOnly else .serializable
 
-/-- A reply to `BEGIN` or to a statement. -/
+/-- A reply to `BEGIN` or to a statement. A request refused as not ready or busy was not sent
+and may be sent on another connection; one refused as invalid would be refused again. -/
 def classify : Reply → Verdict
   | .rows r => .rows r
-  | .error fields => if retryable (sqlstate fields) then .conflict else .error (sqlstate fields)
-  | .unknown | .refused _ => .dropped
-  | .tooManyRows => .error "54000"
+  | .error fields =>
+    if retryable (sqlstate fields) then .conflict
+    else if unavailable (sqlstate fields) then .dropped
+    else .error (sqlstate fields)
+  | .unknown | .refused .notReady | .refused .busy => .dropped
+  | .tooLarge | .refused .invalid => .error "54000"
   | .committed | .rolledBack => .error ""
 
 /-- How an attempt goes on after the reply to an operation's statement, sent alone or with
@@ -366,13 +387,32 @@ def start {A : Type} : Txn A → Start A
     if o.valid then .first o k
     else .done (.aborted s!"an operation on {o.table.name} that the schema does not admit")
 
-/-- How an attempt whose transaction answered `a` ended, by the reply to its `COMMIT`. -/
+/-- How an attempt whose transaction answered `a` ended, by the reply to its `COMMIT`. A
+`COMMIT` refused was not sent. -/
 def committed {A : Type} (a : A) : Reply → Attempt A
   | .committed => .committed a
-  | .error fields => if retryable (sqlstate fields) then .conflict else .error (sqlstate fields)
+  | .error fields =>
+    if retryable (sqlstate fields) then .conflict
+    else if unavailable (sqlstate fields) then .unknown
+    else .error (sqlstate fields)
   | .refused _ => .dropped
   | .unknown => .unknown
-  | .rows _ | .rolledBack | .tooManyRows => .error ""
+  | .rows _ | .rolledBack | .tooLarge => .error ""
+
+/-- An attempt whose `COMMIT` was sent is tried again only when the server answered it with a
+conflict. -/
+theorem committed_retried {A : Type} {a : A} {r : Reply} {attempts_max n : Nat}
+    (h : Retry.next attempts_max n (committed a r) = none) :
+    (∃ why, r = .refused why) ∨ ∃ fields, r = .error fields ∧ retryable (sqlstate fields) = true := by
+  cases r with
+  | refused why => exact .inl ⟨why, rfl⟩
+  | error fields =>
+    refine .inr ⟨fields, rfl, ?_⟩
+    simp only [committed] at h
+    split at h
+    · assumption
+    · split at h <;> simp [Retry.next] at h
+  | _ => simp [committed, Retry.next] at h
 
 /-! ## An attempt that sends nothing -/
 

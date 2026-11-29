@@ -175,7 +175,8 @@ def outside {σ : Signature} (start : Db) (port : Port σ Q A)
 
 omit ctxs in
 /-- A context whose ids no call of another number is given. -/
-def ownCtx (c : Call Q) : Handler.Ctx h.ids := Ids.context {} (c.id * h.ids) h.ids
+def ownCtx (c : Call Q) (moment : Moment := {}) : Handler.Ctx h.ids :=
+  Ids.context moment (c.id * h.ids) h.ids
 
 omit ctxs in
 def ownIds (c : Call Q) : List (Handler.Ctx h.ids) := [ownCtx h c]

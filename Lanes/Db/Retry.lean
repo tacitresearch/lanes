@@ -13,10 +13,11 @@ A call runs a handler's transaction to its result (`Result`): committed with the
 answer, failed (it did not take effect), or unknown (the connection was lost after `COMMIT` was
 sent). The driver runs it in attempts, each a transaction of its own, and decides after each
 with `Retry.next`, pure, which `Lanes/Services/Postgres/IO/Db.lean` only follows: a conflict (a
-serialization failure, a deadlock, or what `Postgres.Sql.retryable` counts with them), or a
-connection lost before `COMMIT` was sent, rolled the attempt back, so it is tried again, up to
-`attempts_max` attempts, after the wait `Retry.backoff_ms` gives; anything else ends the call. A
-lost `COMMIT` is never tried again: it may have committed.
+serialization failure, a deadlock, or what `Postgres.Sql.retryable` counts with them), or an
+attempt dropped before `COMMIT` was sent (a connection lost, or a server that could not serve
+now, `Postgres.Sql.unavailable`), did not commit, so it is tried again, up to `attempts_max`
+attempts, after the wait `Retry.backoff_ms` gives; anything else ends the call. A lost `COMMIT`
+is never tried again: it may have committed.
 
 `Served` is what the server did with an attempt, for the theorem that a call that committed
 after retries is one run of its transaction against the state it committed against
@@ -31,18 +32,21 @@ namespace Lanes.Db
 inductive Failure where
   /-- Every attempt met a serialization failure or a deadlock. -/
   | conflict
-  /-- No connection, or each was lost before `COMMIT` was sent. -/
+  /-- In every attempt, before `COMMIT` was sent, there was no connection, it was lost, or the
+  server could not serve now. -/
   | unavailable
   /-- The transaction aborted, or asked what its schema does not admit. -/
   | aborted (why : String)
-  /-- The server refused a statement, with this SQLSTATE. -/
+  /-- The server refused a statement, with this SQLSTATE, or a statement or its reply passed the
+  connection's bounds, `54000`. -/
   | error (sqlstate : String)
   deriving DecidableEq, Repr, Hashable
 
 inductive Result (A : Type) where
   | committed (a : A)
   | failed (why : Failure)
-  /-- The connection was lost after `COMMIT` was sent: it may or may not have committed. -/
+  /-- After `COMMIT` was sent the connection was lost, or the server could not serve now: it may
+  or may not have committed. -/
   | unknown
   deriving DecidableEq, Repr, Hashable
 
@@ -52,9 +56,10 @@ inductive Attempt (A : Type) where
   | aborted (why : String)
   /-- A serialization failure or a deadlock: rolled back. -/
   | conflict
-  /-- No connection, or it was lost before `COMMIT` was sent: not committed. -/
+  /-- Before `COMMIT` was sent there was no connection, it was lost, or the server could not
+  serve now: not committed. -/
   | dropped
-  /-- The connection was lost after `COMMIT` was sent. -/
+  /-- After `COMMIT` was sent the connection was lost, or the server could not serve now. -/
   | unknown
   /-- Another error: rolled back. -/
   | error (sqlstate : String)
