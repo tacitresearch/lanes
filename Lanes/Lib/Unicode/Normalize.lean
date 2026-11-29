@@ -18,8 +18,15 @@ by merging, so a text of `n` characters takes `n log n` steps whatever it holds.
 
 The data is `Lanes/Lib/Unicode/NormalizationData.lean`, written by `scripts/unicode-tables.py`
 from a pinned version of Unicode; Hangul syllables are computed (The Unicode Standard §3.12).
-The tables are built the first time a text is normalized, not when a program starts. A text of
-characters below U+00C0 is unchanged whatever the tables hold (`nfc_of_lt`, `nfd_of_lt`).
+The tables are built the first time a text with a character from U+00C0 up is normalized, not
+when a program starts.
+
+- A text of characters below U+00C0 is returned as it came, read once and with nothing
+  allocated. It is what the tables would give (`nfc_eq`, `nfd_eq`), whatever they hold
+  (`nfc_of_lt`, `nfd_of_lt`).
+- Any other text is decomposed and composed whole, in lists, even if it is already normal.
+- `nfc` and `nfd` take a text of any size. `nfcWithin` and `nfdWithin` take the most bytes of
+  UTF-8 a text may have and refuse a longer one with `none`, for text from outside.
 
 Its own root: `import Lanes.Lib.Unicode.Normalize`.
 -/
@@ -235,18 +242,56 @@ theorem composed_of_lt (t : Normalization) {chars : List Char}
 
 end Normalization
 
+/-- Whether every character is below U+00C0: read in place, nothing allocated. -/
+def belowDecompositions (s : String) : Bool :=
+  s.all fun (c : Char) => decide (c.toNat < Normalization.firstDecomposition)
+
 def nfd (s : String) : String :=
-  String.ofList ((normalization.get.decomposed s.toList).map (·.2))
+  if belowDecompositions s then s
+  else String.ofList ((normalization.get.decomposed s.toList).map (·.2))
 
 def nfc (s : String) : String :=
-  String.ofList (normalization.get.composed (normalization.get.decomposed s.toList))
+  if belowDecompositions s then s
+  else String.ofList (normalization.get.composed (normalization.get.decomposed s.toList))
+
+/-- NFD of a text of at most `maxBytes` bytes of UTF-8; a longer one is refused. -/
+def nfdWithin (maxBytes : Nat) (s : String) : Option String :=
+  if s.utf8ByteSize ≤ maxBytes then some (nfd s) else none
+
+/-- NFC of a text of at most `maxBytes` bytes of UTF-8; a longer one is refused. -/
+def nfcWithin (maxBytes : Nat) (s : String) : Option String :=
+  if s.utf8ByteSize ≤ maxBytes then some (nfc s) else none
+
+theorem belowDecompositions_iff {s : String} :
+    belowDecompositions s ↔ ∀ c ∈ s.toList, c.toNat < 0xC0 := by
+  rw [belowDecompositions, String.all_bool_eq, List.all_eq_true]
+  exact ⟨fun h c hc => of_decide_eq_true (h c hc), fun h c hc => decide_eq_true (h c hc)⟩
+
+/-- The text that is returned as it came is the text the tables would give. -/
+theorem nfd_eq (s : String) :
+    nfd s = String.ofList ((normalization.get.decomposed s.toList).map (·.2)) := by
+  rw [nfd]
+  split
+  · next h =>
+    simp [Normalization.decomposed_of_lt _ (belowDecompositions_iff.mp h), Function.comp_def]
+  · rfl
+
+/-- The text that is returned as it came is the text the tables would give. -/
+theorem nfc_eq (s : String) :
+    nfc s = String.ofList (normalization.get.composed (normalization.get.decomposed s.toList)) := by
+  rw [nfc]
+  split
+  · next h =>
+    have h := belowDecompositions_iff.mp h
+    simp [Normalization.decomposed_of_lt _ h, Normalization.composed_of_lt _ h]
+  · rfl
 
 /-- Text below U+00C0, ASCII with it, is its own NFD. -/
 theorem nfd_of_lt {s : String} (h : ∀ c ∈ s.toList, c.toNat < 0xC0) : nfd s = s := by
-  simp [nfd, Normalization.decomposed_of_lt _ h, Function.comp_def]
+  simp [nfd_eq, Normalization.decomposed_of_lt _ h, Function.comp_def]
 
 /-- Text below U+00C0, ASCII with it, is its own NFC. -/
 theorem nfc_of_lt {s : String} (h : ∀ c ∈ s.toList, c.toNat < 0xC0) : nfc s = s := by
-  simp [nfc, Normalization.decomposed_of_lt _ h, Normalization.composed_of_lt _ h]
+  simp [nfc_eq, Normalization.decomposed_of_lt _ h, Normalization.composed_of_lt _ h]
 
 end Lanes.Unicode

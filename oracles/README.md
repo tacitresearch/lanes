@@ -23,6 +23,9 @@ Python environment is made with `LANES_PYTHON`, or `python3`, and made again whe
 or the `requirements.txt` changes.
 CI runs the pure oracles on every pull request (`.github/workflows/ci.yml`, job `oracle`) and the
 service oracles nightly and by hand (`.github/workflows/services.yml`).
+The data a script writes from a pinned source is written again and compared nightly
+(`.github/workflows/data.yml`); `lake test` checks the Unicode files against
+`oracles/unicode/SHA256SUMS`, which `scripts/unicode-tables.py` writes with them.
 
 `lanes lint` checks this file (rule `oracles`): every folder here has a row in the first table;
 every module of `Lanes/Lib/` and `Lanes/Web/`, but proofs and IO, has a row in the second,
