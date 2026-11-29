@@ -66,6 +66,11 @@ def Source.new {n : Nat} (sequence : Sql.Sequence := {})
     (fits : n ≤ sequence.block := by exact Nat.le_of_ble_eq_true rfl) : BaseIO (Source n) :=
   return .sequence sequence (← IO.mkRef {}) fits
 
+/-- The sequence the ids come from, if they come from one. -/
+def Source.sequence? {n : Nat} : Source n → Option Sql.Sequence
+  | .nowhere => none
+  | .sequence q _ _ => some q
+
 /-- The first of `n` ids no other call is given; `none` if no block could be fetched. -/
 def Source.draw {n : Nat} (pool : Pool) (checkout_ms : Nat) : Source n → Async (Option Nat)
   | .nowhere => pure (some 0)
@@ -84,16 +89,28 @@ structure Counts where
   private mk ::
   kinds_max : Nat
   private tallies : IO.Ref (Tallies kinds_max)
+  /-- The tallies of each core of a server on loops (`part`). -/
+  private parts : IO.Ref (Array (IO.Ref (Tallies kinds_max)))
 
 def Counts.new (kinds_max : Nat := 32) : BaseIO Counts :=
-  return { kinds_max, tallies := ← IO.mkRef {} }
+  return { kinds_max, tallies := ← IO.mkRef {}, parts := ← IO.mkRef #[] }
 
-def Counts.read (c : Counts) : BaseIO (Tallies c.kinds_max) :=
-  c.tallies.get
+/-- What one core counts in: tallies of its own, which only its thread writes. `read` adds the
+tallies of every core. -/
+def Counts.part (c : Counts) : BaseIO Counts := do
+  let tallies ← IO.mkRef {}
+  c.parts.modify (·.push tallies)
+  return { c with tallies }
+
+def Counts.count (c : Counts) (kind : String) (f : Tally → Tally) : BaseIO Unit :=
+  c.tallies.modify (·.count kind f)
+
+def Counts.read (c : Counts) : BaseIO (Tallies c.kinds_max) := do
+  (← c.parts.get).foldlM (fun sum part => return sum.merge (← part.get)) (← c.tallies.get)
 
 /-- The counts as metrics, for `OpsConfig.metrics`. -/
 def Counts.metrics (c : Counts) : BaseIO (List Metrics.Family) :=
-  return (← c.tallies.get).families
+  return (← c.read).families
 
 structure Store (Q A : Type) where
   pool : Pool
@@ -137,7 +154,7 @@ def Store.context {Q A : Type} (st : Store Q A) : Async (Option (Handler.Ctx st.
   return some (Ids.context { now_ms := ← Log.wallMs, seed } first st.handler.ids)
 
 def Store.count {Q A : Type} (st : Store Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
-  if let some c := st.counts then c.tallies.modify (·.count (st.kind q) f)
+  if let some c := st.counts then c.count (st.kind q) f
 
 /-- The attempts of a call whose transaction is `t`, every one at the call's one context. -/
 def Store.attempts {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Async (Result A) := do

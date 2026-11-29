@@ -277,6 +277,28 @@ theorem lookup_bumpKey {κ : Type} [DecidableEq κ] (k j : κ) : ∀ l : List (�
       · subst h; simp [bumpKey, List.lookup, hk]
       · simp [bumpKey, List.lookup, hk, ih, beq_eq_false_iff_ne.mpr h]
 
+/-- Add `n` to the count under `k`, or start it at `n`. -/
+def addKey {κ : Type} [BEq κ] (k : κ) (n : Nat) : List (κ × Nat) → List (κ × Nat)
+  | [] => [(k, n)]
+  | (k', m) :: rest => if k' == k then (k', m + n) :: rest else (k', m) :: addKey k n rest
+
+theorem lookup_addKey {κ : Type} [DecidableEq κ] (k j : κ) (n : Nat) : ∀ l : List (κ × Nat),
+    (addKey k n l).lookup j = if j = k then some ((l.lookup j).getD 0 + n) else l.lookup j
+  | [] => by
+    by_cases h : j = k
+    · simp [addKey, List.lookup, h]
+    · simp [addKey, List.lookup, h, beq_eq_false_iff_ne.mpr h]
+  | (k', m) :: rest => by
+    have ih := lookup_addKey k j n rest
+    by_cases hk : k' = k
+    · subst hk
+      by_cases h : j = k'
+      · simp [addKey, List.lookup, h]
+      · simp [addKey, List.lookup, h, beq_eq_false_iff_ne.mpr h]
+    · by_cases h : j = k'
+      · subst h; simp [addKey, List.lookup, hk]
+      · simp [addKey, List.lookup, hk, ih, beq_eq_false_iff_ne.mpr h]
+
 /-- What the server counts. -/
 structure Stats (bounds : List Nat) where
   /-- Answers, by method and status class. -/
@@ -301,6 +323,13 @@ def refuse (s : Stats bounds) : Stats bounds :=
 
 def refusal (status : Nat) (s : Stats bounds) : Stats bounds :=
   { s with refusals := bumpKey status s.refusals }
+
+/-- The counts of two cores of one server, as one. -/
+def add (a b : Stats bounds) : Stats bounds :=
+  { requests := b.requests.foldl (fun l (k, n) => addKey k n l) a.requests
+    latency := a.latency.add b.latency
+    refused := a.refused + b.refused
+    refusals := b.refusals.foldl (fun l (k, n) => addKey k n l) a.refusals }
 
 end Stats
 

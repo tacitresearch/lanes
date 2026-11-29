@@ -4,10 +4,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Services.Postgres.Attempt
 public import Lanes.Services.Postgres.Bytes
 public import Lanes.Services.Postgres.Conn
 public import Lanes.Services.Postgres.Counts
 public import Lanes.Services.Postgres.IO.Client
+public import Lanes.Services.Postgres.IO.Core
 public import Lanes.Services.Postgres.IO.Db
 public import Lanes.Services.Postgres.IO.Pool
 public import Lanes.Services.Postgres.IO.Serve
