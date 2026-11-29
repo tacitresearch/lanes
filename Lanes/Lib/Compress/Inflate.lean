@@ -15,7 +15,8 @@ code as Mark Adler's `puff` does. A code must be complete, or be one code of one
 `tooLarge` before it would pass it, so a small input cannot make a large output (a "zip bomb").
 Every loop is bounded by the bits of the input, so `inflate` is total.
 
-Proved (`Inflate.size_le`): what `inflate` returns is at most `max` bytes. Compared with Go's
+Proved (`Inflate.size_le`): what `inflate` returns is at most `max` bytes, and no block read
+leaves more (`Inflate.blocks_size_le`, `Lanes/Lib/Compress/Sound.lean`). Compared with Go's
 `compress/flate` on streams our encoder, Go's and a generator of dynamic blocks write, and on
 streams edited a byte at a time (`Tests/Oracle/Compress.lean`).
 -/

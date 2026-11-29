@@ -32,7 +32,12 @@ def answer (c : Case) : Answer :=
 def words : List String :=
   ["the ", "lane ", "<div class=\"a\">", "</div>\n", "{\"id\":", "42", ",", "é", "zzzzzzzz", " "]
 
+/-- Sizes at and beside a multiple of 65535, the most a stored block holds. -/
+def blockSizes : List Nat := [65534, 65535, 65536, 131070, 131071]
+
 def dataGen : Gen ByteArray := do
+  if (← Gen.below 500) == 0 then
+    return ⟨(← Gen.list (← Gen.pick blockSizes) (return (← Gen.below 256).toUInt8)).toArray⟩
   match ← Gen.below 4 with
   | 0 => Gen.bytes 200
   | 1 => return (String.join (← Gen.list (← Gen.below 300) (Gen.pick words))).toUTF8

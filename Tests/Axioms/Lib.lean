@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
+import Lanes.Lib.Compress.Sound
 import Lanes.Lib.Encoding.CsvSound
 import Lanes.Lib.Encoding.DerSound
 import Lanes.Lib.Encoding.Base32
@@ -30,6 +31,13 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Zlib.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Zlib.size_le
+
+-- Lanes.Lib.Compress.Sound
+/-- info: 'Lanes.Inflate.inflateFrom_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Inflate.inflateFrom_stored
+
+/-- info: 'Lanes.Inflate.blocks_size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Inflate.blocks_size_le
 
 -- Lanes.Lib.Encoding.FloatSound
 /-- info: 'Lanes.Binary64.nearest_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/

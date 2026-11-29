@@ -33,7 +33,8 @@ def noise (n : Nat) : ByteArray :=
 
 def samples : List ByteArray :=
   [.empty, "a".toUTF8, "abcabcabcabcabcabcabc".toUTF8, page 1, page 500, page 3000, noise 1000,
-    noise 70000, ⟨Array.replicate 100000 0⟩, ⟨Array.replicate 300 7⟩ ++ noise 40000 ++ page 50]
+    noise 65534, noise 65535, noise 65536, noise 70000, noise 131070, noise 131071,
+    ⟨Array.replicate 100000 0⟩, ⟨Array.replicate 300 7⟩ ++ noise 40000 ++ page 50]
 
 def roundTrips (data : ByteArray) : Bool :=
   Inflate.inflate data.size (Deflate.compress data) == .ok data
@@ -62,6 +63,16 @@ def tests : List (String × Bool) :=
     ("compress: a stream that decodes past its bound is refused, a byte too few",
       Gzip.decompress 1999999 bomb == .error .tooLarge
         && Gzip.decompress 2000000 bomb == .ok ⟨Array.replicate 2000000 0⟩),
+    ("compress: stored blocks and literals are refused a byte past the bound, and read at it",
+      [1, 65535, 65536, 131070].all (fun n =>
+          Inflate.inflate (n - 1) (Deflate.stored (noise n)) == .error .tooLarge
+            && Gzip.decompress (n - 1) (Gzip.compress (noise n)) == .error .tooLarge
+            && Gzip.decompress n (Gzip.compress (noise n)) == .ok (noise n))
+        && Inflate.inflate 299 (Deflate.fixed (noise 300)) == .error .tooLarge
+        && Inflate.inflate 300 (Deflate.fixed (noise 300)) == .ok (noise 300)),
+    ("compress: a stored stream ends at its last block, 5 bytes for each 65535 or part",
+      [(0, 1), (1, 1), (65534, 1), (65535, 1), (65536, 2), (131070, 2), (131071, 3)].all
+        fun (n, blocks) => (Deflate.stored (noise n)).size == n + 5 * blocks),
     ("compress: a gzip body with two members reads as both",
       Gzip.decompress 100 (Gzip.compress "ab".toUTF8 ++ Gzip.compress "cd".toUTF8)
         == .ok "abcd".toUTF8),
