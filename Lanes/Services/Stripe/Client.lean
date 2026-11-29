@@ -116,9 +116,6 @@ def item (s : String) : String × Option String :=
   | name :: [] => (name, none)
   | [] => ("", none)
 
-def decimal? (s : String) : Option Nat :=
-  if !s.isEmpty ∧ s.all Char.isDigit then s.toNat? else none
-
 /-- The time and the `v1` signatures of a `Stripe-Signature` header, `t=<seconds>,v1=<hex>`. -/
 def signatures? (header : String) : Option (Nat × List String) :=
   let valuesOf (name : String) : Option (List String) :=

@@ -25,6 +25,7 @@ import Tests.Oracle.Multipart
 import Tests.Oracle.RateLimit
 import Tests.Oracle.SigV4
 import Tests.Oracle.Sniff
+import Tests.Oracle.Stripe
 import Tests.Oracle.Time
 import Tests.Oracle.Url
 import Tests.Oracle.Utf16
@@ -46,7 +47,7 @@ def packages : List Package :=
     Checks.Mail.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
     WebSocket.package, Multipart.package, Compress.package, Message.package, Cookie.package,
     Sniff.package, CaseFold.package, Utf16.package, Varint.package, QuotedPrintable.package,
-    Pem.package]
+    Pem.package, Stripe.package]
 
 def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests
 
