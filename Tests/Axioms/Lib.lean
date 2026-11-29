@@ -376,6 +376,34 @@ import Lanes.Lib.Mail.Sound
 /-- info: 'Lanes.Path.under_names' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Path.under_names
 
+-- Lanes.Lib.Net.Deadline
+/-- info: 'Lanes.Deadline.Watch.start_due' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Deadline.Watch.start_due
+
+/-- info: 'Lanes.Deadline.Watch.start_watcher' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Deadline.Watch.start_watcher
+
+/-- info: 'Lanes.Deadline.Watch.start_late' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Deadline.Watch.start_late
+
+/-- info: 'Lanes.Deadline.Watch.start_watched' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Deadline.Watch.start_watched
+
+/-- info: 'Lanes.Deadline.Watch.finish_watched' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Deadline.Watch.finish_watched
+
+/-- info: 'Lanes.Deadline.Watch.wake_watched' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Deadline.Watch.wake_watched
+
+/-- info: 'Lanes.Deadline.Watch.wake_sleep' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Deadline.Watch.wake_sleep
+
+/-- info: 'Lanes.Deadline.Watch.wake_close' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Deadline.Watch.wake_close
+
+/-- info: 'Lanes.Deadline.Watch.wake_leave' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Deadline.Watch.wake_leave
+
 -- Lanes.Lib.Net.Ip
 /-- info: 'Lanes.Ip.parse_print' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Ip.parse_print

@@ -46,6 +46,8 @@ The database servers answer each request with one transaction on PostgreSQL at `
   use, and `-exec` makes pgx do the same.
 - `-pipe` sends `BEGIN` with the first statement and `COMMIT` with the last statement whose
   answer nothing later needs: 1 round trip for the read and 2 for the write.
+- Lanes' driver sends `BEGIN` with the first statement (`Request.beginThen`): 2 round trips for
+  the read and 3 for the write. `go-db-*` and `-exec` send each statement alone: 3 and 4.
 - Both retry a serialization failure as `Lanes/Db/Retry.lean` says: 5 attempts, a backoff from
   10 ms doubled up to 200 ms.
 
@@ -153,8 +155,8 @@ reasons, two of them in Lean's runtime.
    with `notify_all` on one condition (`task_manager::resolve_core`), on which every thread in
    `IO.wait`, `Task.get` or `Async.block` sleeps. A `main` in `server.wait.block`, the runtime
    waiting for input, and the runtime handing outputs over (`.block`, which also starts a task)
-   were such threads. They now park on a condition of their own (`Lanes/Runtime/IO/Park.lean`,
-   `Lanes.block` for a `main`). Alone it is `tcp` against `tcp-park`: 97 → 75 µs a request at
+   were such threads, and so was the runtime waiting for its workers to end. They now park on a
+   condition of their own (`Lanes/Runtime/IO/Park.lean`, `Lanes.block` for a `main`). Alone it is `tcp` against `tcp-park`: 97 → 75 µs a request at
    one connection, 2.9 → 1.7 context switches at 16; for `lanes` at 64 connections it took 321
    → 140 µs.
 2. **A libuv call from a worker is a handshake with the loop thread** (`event_loop::lock`): the
@@ -235,6 +237,11 @@ One Mac measured this, with nothing pinned and other work on the machine. Its re
 second and its microseconds are no results. Ratios between rows and counts a request are what
 it shows.
 
+The tables and the four answers below are of the driver of commit b6f06fa07688. That driver
+sent `BEGIN` alone and ran each round trip under a timer and a race, and the runtime's main
+thread waited in `IO.wait`. "The driver now", after them, has the same routes on the driver as
+it is, and says which of the answers it acted on.
+
 - Date: 2026-11-29 (UTC). Commit: b6f06fa07688.
 - Machine: Apple M1 Pro, 10 cores (8 performance, 2 efficiency), 16 GB, macOS 26.6.2. The
   server, the load generator and PostgreSQL share the cores.
@@ -255,8 +262,8 @@ it shows.
 | `lanes-db-write` | 978 / 1,773 / 1,905 | 2,480 / 2,514 / 2,470 | 168 / 239 / 223 | 316.9 / 142.6 / 140.7 | 4.00 |
 
 - A read is `BEGIN`, a `SELECT` and `COMMIT`. A write is `BEGIN`, a `SELECT`, an `INSERT … ON
-  CONFLICT` and `COMMIT`. Lanes' driver waits for the answer to each before it sends the next
-  (`Session.exec`), so a read is 3 round trips and a write 4. `pg_stat_statements` counted 3.00
+  CONFLICT` and `COMMIT`. The driver of that commit waited for the answer to each before it
+  sent the next, so a read was 3 round trips and a write 4. `pg_stat_statements` counted 3.00
   and 4.00 statements a request for both servers.
 - At 64 connections Go answers 3.8 times the hello-world requests Lanes does, 10.3 times the
   reads and 10.5 times the writes.
@@ -313,15 +320,15 @@ Where the threads are, as a share of their time, in percent:
   and 0.7 for the event loop's. On hello-world 1.0 and 1.7 do.
 - At 16 and 64 connections the task workers never sleep and are queued for a lock 63% of the
   time: the task manager's lock is what limits the write route at about 1,900 requests a second.
-- The thread in `IO.wait` is `Runtime.run` waiting for its workers
-  (`Lanes/Runtime/IO/Shell.lean`). It is cause 1 of "Where the time goes": it wakes whenever
-  any task ends and queues for the lock.
+- The thread in `IO.wait` was `Runtime.run` waiting for its workers
+  (`Lanes/Runtime/IO/Shell.lean`). It is cause 1 of "Where the time goes": it woke whenever
+  any task ended and queued for the lock.
 - The Lean code of the driver, the pool, HTTP and the runtime together is 4 to 7% of the CPU.
-- What makes a round trip many tasks: `Session.exec` runs under `Async.within`
+- What made a round trip many tasks: `Session.exec` ran under `Async.within`
   (`Lanes/Lib/Net/IO/Deadline.lean`), which starts two tasks and a libuv timer of `timeout_ms`
-  and leaves the timer running to its end; the send and the receive are each a libuv call from a
-  worker; and each `await` ends one task and starts the next under the lock. The profile does
-  not split the round trip's cost among these.
+  and leaves the timer running to its end; the send and the receive were each a libuv call from
+  a worker; and each `await` ended one task and started the next under the lock. The profile
+  does not split the round trip's cost among these.
 
 ### One row for every connection
 
@@ -478,6 +485,112 @@ it shows.
 - A read still costs the server 881 to 987 µs of CPU, where the Go server's costs 162 to 209 µs
   in the table above. The cost of a round trip in the driver is the larger part of what is
   left.
+
+### The driver now
+
+The driver acts on items 1 and 2 of "Which first" above: a round trip is one task and one call
+into libuv, and `BEGIN` goes with the first statement.
+
+The same Mac, the same settings and the same commands, on 2026-11-29 (UTC): commit a7cd5215940c
+for the driver before, and that commit with the two changes below. 101 of the 108 runs had more
+than 1 core of other CPU, 9.3 cores at most, and the requests a second of one build differ by
+a factor of two between runs in the worst row. Counts a request and ratios are what the table
+shows.
+
+Both builds are from before `Postgres.Typed.serve` ran with no runtime, so every Lanes row
+below is of the application on a runtime, as `lanes-db-read-runtime` and
+`lanes-db-write-runtime` are now. The section above measured the path with no runtime on the
+driver before. The two changes have not been measured together.
+
+```bash
+bench/run.sh go lanes go-db-read lanes-db-read go-db-write lanes-db-write
+```
+
+At 1 / 16 / 64 connections:
+
+| route | server | req/s | server CPU µs/req | server switches/req | round trips/req |
+| --- | --- | --- | --- | --- | ---: |
+| read | Lanes, the driver before | 642 / 2,054 / 1,884 | 3,659 / 1,554 / 2,173 | 223.6 / 65.8 / 95.9 | 3 |
+| read | Lanes, one task a round trip | 2,632 / 7,534 / 7,426 | 354 / 464 / 473 | 47.7 / 19.4 / 17.8 | 3 |
+| read | Lanes, and `BEGIN` with the first statement | 3,583 / 9,067 / 9,233 | 241 / 410 / 409 | 34.8 / 17.4 / 15.2 | 2 |
+| read | Go, in the first run | 3,552 / 22,123 / 27,570 | 317 / 99 / 91 | 28.1 / 2.1 / 1.3 | 3 |
+| read | Go, in the last run | 6,318 / 19,314 / 22,455 | 153 / 246 / 191 | 27.0 / 12.8 / 8.0 | 3 |
+| write | Lanes, the driver before | 922 / 1,649 / 1,729 | 2,653 / 1,888 / 1,784 | 313.5 / 79.9 / 73.0 | 4 |
+| write | Lanes, one task a round trip | 2,108 / 5,864 / 6,318 | 398 / 531 / 571 | 58.3 / 24.2 / 20.5 | 4 |
+| write | Lanes, and `BEGIN` with the first statement | 2,716 / 4,481 / 6,725 | 322 / 345 / 516 | 50.1 / 20.5 / 18.5 | 3 |
+| write | Go, in the first run | 2,382 / 15,415 / 19,583 | 421 / 157 / 174 | 37.5 / 4.3 / 5.1 | 4 |
+| write | Go, in the last run | 3,881 / 17,319 / 20,672 | 198 / 165 / 125 | 36.1 / 4.9 / 1.5 | 4 |
+| hello-world | `lanes`, in the last run | 13,121 / 32,702 / 27,041 | 71 / 107 / 118 | 9.9 / 4.3 / 5.0 | |
+| hello-world | `go`, in the last run | 11,463 / 85,703 / 109,020 | 39 / 32 / 36 | 5.4 / 1.0 / 0.9 | |
+
+- The first run is the driver before, beside `go-db-read` and `go-db-write`. The last run is
+  the last driver, beside the four Go and hello-world rows. Go's own rows differ between the
+  two by up to a factor of two.
+- Round trips a request are the driver's. `pg_stat_statements` counted 3.00 and 4.00
+  statements a request in every row, `BEGIN` among them.
+- The write at 16 connections of the last run had 8.1 cores of other CPU. An earlier run of the
+  same build gave 6,427 requests a second, 467 µs and 20.1 switches there.
+- A round trip now costs the Lanes server 79 to 152 µs of CPU and 4.5 to 13.4 context
+  switches: a database request's cost less `lanes`', over its round trips, in the last run. It
+  costs the Go server 22 to 71 µs and 0.2 to 7.7 switches.
+- At 64 connections Go answers 2.4 times the reads Lanes does and 3.1 times the writes, in the
+  last run. In the first run it answered 14.6 and 11.3 times as many.
+- The server's CPU a request is 3.5 to 15 times lower: 3,659 to 241 µs for a read at one
+  connection, 1,784 to 516 µs for a write at 64.
+
+**One task a round trip.** What a round trip of `Session.exec` did before, read from the code
+and from `Std.Async`, where a `←` on a pending task is one task run twice:
+
+- Four calls into libuv from tasks, each a handshake with the loop's thread: the send, a
+  timer made, the timer started, the read.
+- About 19 task runs: 7 for the send and its `try`, `for` and `←`; 12 for the race of
+  `Async.within`, the read inside it and their `←`s. Three more ran when the timer ended,
+  `timeout_ms` (10 s) later.
+- A pool's checkout raced a second timer the same way, once an attempt.
+- Each task that ended woke the thread that runs the runtime, which waited for its workers in
+  `IO.wait`.
+
+What it does now (`Lanes/Services/Postgres/IO/Client.lean`):
+
+- One call into libuv from a task, the send. The read is started where the send ends, on the
+  loop's thread, which holds the loop's lock already.
+- One task run, woken by the read: it tells the connection the bytes and resolves the reply.
+  The caller's `←` on the reply is one task more, run twice.
+- No timer. A session has one watcher for all its requests, which sleeps to the deadline of
+  the request in flight and closes the socket if it is late (`Lanes/Lib/Net/Deadline.lean`):
+  one timer for each `timeout_ms` a session is in use.
+- A checkout the pool answers at once starts no timer and waits on no task.
+- The runtime waits for its workers on a parker (`Lanes/Runtime/IO/Shell.lean`), and no thread
+  sits in `IO.wait`. Measured alone on the write route at 16 connections, in one run of 6 s
+  each way, this took the switches a request from 51.7 to 23.3 and the CPU from 913 to 554 µs.
+- Starting the read on the loop's thread, measured alone on the write route in two runs of 6 s
+  each way: 26.4 to 23.1 switches a request at 16 connections, and no change at one.
+
+**One round trip fewer.** `BEGIN` goes with the transaction's first statement in one request
+(`Request.beginThen`, `Lanes/Services/Postgres/Conn.lean`): `BEGIN`'s `Parse`, `Bind` and
+`Execute`, the statement's messages, one `Sync`. A transaction with no operation sends nothing.
+The predicted 24 to 31% of the server's CPU was for a round trip of 600 µs. With a round trip
+of 79 to 152 µs the change took 12 to 32% off the CPU of a read and 10 to 35% off a write's
+(35% is the row with other CPU; the earlier run gave 12%).
+
+**What is left of a round trip**, from `bench/profile.sh sample lanes-db-write 16 10` with one
+task a round trip, before `BEGIN` moved. That run had other work on the machine, so only the
+shares count:
+
+- 28.5% of the server's CPU is allocating and freeing. The connection writes a request's
+  messages as lists of bytes, twice: once to check that they fit (`Conn.valid`, 8% of the time
+  tasks run) and once to send them (`Request.encode`, 5%). Reading the reply (`Conn.drain`) is
+  7%.
+- 26% is the kernel putting threads to sleep and waking them, where it was 73 to 85%: 11.2%
+  on the task manager's lock and conditions, 3.8% on the event loop's lock, 10.8% not split.
+- A task worker waits for the event loop's lock in the send for 31% of its time, and 1.6
+  threads wait for that lock on average. This is cause 2 of "Where the time goes", once a
+  round trip. It goes only if the transaction's next step runs on the loop's thread, where
+  the reply is read, or if the driver's sockets leave libuv.
+- The caller's `←` after each reply is a task run twice. A driver that hands the next step to
+  `Session.exec` as a function would run it on the task the read woke.
+- `COMMIT` with the last statement, and statements prepared once a connection, are as "The
+  four answers" says.
 
 ## Results
 

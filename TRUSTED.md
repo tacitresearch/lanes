@@ -132,10 +132,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### A deadline on network work
 
-`Lanes/Lib/Net/IO/Deadline.lean`, 26 lines
+`Lanes/Lib/Net/IO/Deadline.lean`, 51 lines
 
-- **Trusted:** `Async.within` rests on `Std`'s race and sleep. The loser is left running, so
-  each caller closes what the work holds, whoever wins.
+- **Trusted:**
+  - `Async.within` rests on `Std`'s race and sleep. The loser is left running, so each caller
+    closes what the work holds, whoever wins.
+  - `Deadline.watch`, the one watcher of a connection's requests, sleeps no shorter than asked.
+    A timer that cannot be had closes the connection.
 
 ### Signature Version 4's IO
 
@@ -300,9 +303,19 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 349 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 429 lines
 
 - **Trusted:**
+  - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
+    start, is told as a broken socket. A send started after another on one socket fails if the
+    earlier one failed, so only the last send started is waited for.
+  - The read is started on the event loop's thread, in the continuation of the send's promise.
+    That thread may take the loop's lock while it holds it, as Lean's runtime does when a
+    callback frees a socket.
+  - A request has `timeout_ms` from its start. The session's watcher (`Deadline.watch`) closes
+    the socket of a request past its deadline. The read or send in progress then fails, the
+    connection is told `broken`, and the request is answered `unknown`. Connecting and
+    authenticating have one deadline, through `Async.within`.
   - `verifyFull` uses `Tls.Session.start`, and `verifyCa` uses `startChain`. The connection is
     told `secured` only once the handshake is done, with `Certificate.endPoint` of the
     session's certificate. From then on every byte goes through the session.
@@ -313,28 +326,40 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A file's mode is read from the output of `stat -L -c %f` (GNU) or `stat -L -f %p` (BSD),
     trusted to report what `stat(2)` gives. A file whose mode `stat` cannot give is taken as
     readable by all.
+- **Not tested:**
+  - A send that fails while its read stays open.
+  - A run in which the event loop's thread could not take its lock again would hang in the
+    first request, and fail no test but the one that names it (`Tests/PostgresPool.lean`).
 
 ### The PostgreSQL pool's IO
 
-`Lanes/Services/Postgres/IO/Pool.lean`, 98 lines
+`Lanes/Services/Postgres/IO/Pool.lean`, 100 lines
 
 - **Trusted:**
   - It numbers connections and clients from one counter, so no number is used twice. This is
     the premise of `Pool.never_again`.
   - A connection is reported opened only once it is.
   - A client given a connection after its deadline passed gets it.
+  - A client answered at once, with a connection or a refusal, has no deadline started. One
+    that waits has its deadline through `Async.within`.
 - **Not tested:** No mutant covers the numbering from one counter. A number given twice
   replaces one client's promise with another's, and the client whose promise was dropped
   waits forever. So a run with such a mutant hangs and fails no test.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 301 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 303 lines
 
 - **Trusted:**
   - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`,
     and `ROLLBACK` when it ended otherwise. Each attempt runs from the start, at the call's one
     context: the wall clock, 8 random bytes and the ids the supply gives.
+  - `BEGIN` goes with the first operation's statement as one request (`Request.beginThen`).
+    After an error in a batch PostgreSQL skips every message up to the `Sync`, so a statement
+    sent with a `BEGIN` that failed is not run. An attempt whose first reply is an error sends
+    `ROLLBACK` whichever of the two failed.
+  - An attempt of a transaction with no operation sends nothing and takes no connection
+    (`Sql.start`). The call's ids are drawn before it, as for any call.
   - It takes ids only as `Ids.Supply.take` and `Ids.Supply.refill` say. A `nextval` on a
     sequence of increment `block` answers a value no other caller is given within `block`.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
@@ -350,6 +375,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - `migrateOnce`'s advisory lock, which matters only when instances start at once.
   - The `ROLLBACK`. Without it the connection goes back in a failed transaction, which
     `Conn.reusable` refuses, so the pool closes it and no test can tell.
+
+  A `BEGIN` that fails with its statement is not tested against PostgreSQL: a primary refuses
+  none the driver sends. `Tests/PostgresConn.lean` checks the connection against a model of
+  the server that refuses one.
 
 ### Serving with the typed store
 

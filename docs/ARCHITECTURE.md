@@ -124,9 +124,11 @@ the axiom gate that lists its theorems.
   state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
   `Tests/Axioms/Lib.lean`.
 - **PostgreSQL and the store model**: the frontend/backend protocol 3.0 in Lean, a connection as
-  a pure step, a pool, and a model of a transactional store at read committed and serializable.
-  `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Outside/Store/`. Gates:
-  `Tests/Axioms/Services.lean`, `Tests/Axioms/Outside.lean`.
+  a pure step, a pool, the deadline of a connection's request, and a model of a transactional
+  store at read committed and serializable.
+  `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Lib/Net/Deadline.lean`,
+  `Lanes/Outside/Store/`. Gates: `Tests/Axioms/Services.lean`, `Tests/Axioms/Lib.lean`,
+  `Tests/Axioms/Outside.lean`.
 - **The typed store**: durable state in PostgreSQL through typed tables and pure transactions,
   a `Handler Q A`, run at `SERIALIZABLE` with retries, its calls counted by kind of request. A
   row's id is an input: a fresh id of the call's context, from a sequence

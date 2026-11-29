@@ -22,6 +22,12 @@ The driver's counts (`Typed.Counts`) are read after two calls at once that both 
 before either writes it, so that one commits and a serialization failure rolls the other back:
 once with attempts to spare, and once with one attempt each.
 
+A transaction with no operation is answered without a connection: the store's pool here names
+a port where nothing listens, and stays empty.
+
+A call whose first statement the server refuses, sent with `BEGIN`, fails with the server's
+SQLSTATE, and the next call on the pool commits.
+
 A store whose `queries` names a request runs it in a read-only transaction. `modes` is a view of
 one row that holds the server's `transaction_read_only`, so a `get` of it answers the access mode
 of the transaction that asks: `on` for a request that is a query, `off` for the same read as a
@@ -135,6 +141,33 @@ def writeInQuery (cfg : Client.Config) : Async (Option String) := do
   | .error fields => return some (Sql.sqlstate fields)
   | _ => return none
 
+/-- Calls of transactions that have no operation, on a pool that can open no connection: the
+results, and whether the pool stayed empty. -/
+def unsent : Async (List (String × Bool)) := do
+  let pool ← Pool.new { host := "127.0.0.1", port := 1, sslmode := .disable, timeout_ms := 500
+                        conn := { user := "lanes", database := "lanes_test" } }
+  let handler : Handler Bool Int64 := { txn := fun commits => if commits then pure 5 else .abort "no" }
+  let counts ← Typed.Counts.new
+  let store : Typed.Store Bool Int64 := { pool, handler, counts := some counts, checkout_ms := 500 }
+  let results ← [true, false].mapM store.call
+  let empty := (← pool.state.get).size == 0
+  return [("postgres store: a transaction with no operation is answered without a connection, and counted",
+    results == [.committed 5, .failed (.aborted "no")] && empty
+      && (← counts.read).get "all" == { calls := 2, attempts := 2, committed := 1, aborted := 1 })]
+
+lanes_data structure Missing where
+  name : String
+  deriving DecidableEq, Repr
+  table missingTallies key name
+
+/-- A `get` of a table the database does not have, then `add`, on one pool. -/
+def refusedFirst (pool : Pool) : Async (Result Bool × Result Int64) := do
+  let missing : Typed.Store Unit Bool :=
+    { pool, handler := { txn := fun () => do return (← missingTallies.get [.text "a"]).isSome } }
+  let refused ← missing.call ()
+  let added ← ({ pool, handler := add } : Typed.Store Unit Int64).call ()
+  return (refused, added)
+
 def reset (cfg : Client.Config) : Async (List String) := do
   match ← connect cfg with
   | .error _ => return ["cannot connect"]
@@ -149,8 +182,9 @@ def reset (cfg : Client.Config) : Async (List String) := do
     return errors
 
 def live : IO (List (String × Bool)) := do
+  let unsent ← unsent.block
   let some (host, port) ← Tests.PostgresLive.server
-    | return [("postgres store: skipped, LANES_POSTGRES is not set", true)]
+    | return unsent ++ [("postgres store: skipped, LANES_POSTGRES is not set", true)]
   let cfg := Tests.PostgresLive.config host port "lanes_trust" none
   let errors ← (reset cfg).block
   unless errors.isEmpty do return [(s!"postgres store: the table is created: {errors}", false)]
@@ -165,9 +199,12 @@ def live : IO (List (String × Bool)) := do
     { pool, handler := asked, queries, kind := fun q => if q matches .count then "count" else "asked", counts := some counts }
   let answers ← ([Ask.add, .count, .mode, .modeOfTransaction].mapM store.call).block
   let refused ← (writeInQuery cfg).block
+  let (refusedFirst, addedAfter) ← (refusedFirst pool).block
   let counted ← counts.read
   let page := Metrics.render (← counts.metrics)
-  return [
+  return unsent ++ [
+    ("postgres store: a first statement the server refuses, sent with BEGIN, fails the call with its SQLSTATE, and the next call commits",
+      refusedFirst == .failed (.error "42P01") && addedAfter == .committed 13),
     ("postgres store: a call that conflicts with a transaction that is committing waits, \
       and commits after it, reading what it wrote", otherCommitted && followed == .committed 8),
     ("postgres store: of two calls that conflict on a row, one is rolled back once and both commit",

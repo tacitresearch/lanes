@@ -14,7 +14,10 @@ public import Lanes.Db.ReadOnly
 /-!
 The IO of the typed store on PostgreSQL: a call runs its handler's transaction in attempts, each
 `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`, on a connection of
-the pool. It decides nothing (rule 3.9): the SQL of an operation and what its reply means are
+the pool. `BEGIN` goes with the first operation's statement in one request
+(`Request.beginThen`), so an attempt of `n` operations is `n + 1` round trips, and an attempt of
+a transaction with no operation sends nothing and takes no connection. It decides nothing
+(rule 3.9): the SQL of an operation, how an attempt begins and what a reply means are
 `Lanes/Services/Postgres/Sql.lean`'s, whether an operation may be sent is `Op.valid`, and whether to
 try again, and how long to wait first, are `Retry.next`'s and `Retry.backoff_ms`'s
 (`Lanes/Db/Retry.lean`). An attempt that did not commit on a
@@ -22,7 +25,9 @@ connection still open is rolled back before the connection goes back to the pool
 
 A call's context is made once, before its first attempt, and every attempt runs the same
 transaction: the wall clock, 8 random bytes, and the ids `Ids.Supply` gives, which
-`Lanes/Db/Ids.lean` decides. A block of ids is one `nextval`, outside any transaction.
+`Lanes/Db/Ids.lean` decides. A block of ids is one `nextval`, outside any transaction. The ids
+are drawn before the transaction is known, so a call whose transaction has no operation draws
+them too.
 
 An attempt of a request the store's `queries` names is read only:
 
@@ -116,33 +121,30 @@ def operations {α : Type} (s : Session) : Txn α → Async (Except (Attempt α)
   | .abort why => pure (.error (.aborted why))
   | .op o k => do
     if !o.valid then return .error (.aborted s!"an operation on {o.table.name} that the schema does not admit")
-    match Sql.classify (← s.exec (.statement (Sql.statement o))) with
-    | .rows rows =>
-      match Sql.answer o rows with
-      | some r => operations s (k r)
-      | none => return .error (.error "")
-    | .conflict => return .error .conflict
-    | .dropped => return .error .dropped
-    | .error code => return .error (.error code)
+    match Sql.reply o (← s.exec (.statement (Sql.statement o))) with
+    | .ok r => operations s (k r)
+    | .error stop => return .error stop
 
-/-- One attempt on the session. -/
-def attempt {α : Type} (s : Session) (isolation : Isolation) (t : Txn α) : Async (Attempt α) := do
-  match Sql.classify (← s.exec (.begin isolation)) with
-  | .rows _ =>
-    match ← operations s t with
-    | .ok a => return Sql.committed a (← s.exec .commit)
-    | .error stop =>
-      unless stop matches .dropped do discard <| s.exec .rollback
-      return stop
-  | .conflict => return .conflict
-  | .dropped => return .dropped
-  | .error code => return .error code
+/-- One attempt on the session, of a transaction whose first operation is `o`. -/
+def attempt {α : Type} (s : Session) (isolation : Isolation) (o : Op) (k : o.Ret → Txn α) :
+    Async (Attempt α) := do
+  let ended ← match Sql.reply o (← s.exec (.beginThen isolation (Sql.statement o))) with
+    | .ok r => operations s (k r)
+    | .error stop => pure (.error stop)
+  match ended with
+  | .ok a => return Sql.committed a (← s.exec .commit)
+  | .error stop =>
+    unless stop matches .dropped do discard <| s.exec .rollback
+    return stop
 
 def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Async (Attempt A) := do
-  let isolation := Sql.isolation (st.queries q).isSome
-  match ← st.pool.withSession st.checkout_ms (fun s => attempt s isolation t) with
-  | .ok a => return a
-  | .error _ => return .dropped
+  match Sql.start t with
+  | .done a => return a
+  | .first o k =>
+    let isolation := Sql.isolation (st.queries q).isSome
+    match ← st.pool.withSession st.checkout_ms (fun s => attempt s isolation o k) with
+    | .ok a => return a
+    | .error _ => return .dropped
 
 def Store.context {Q A : Type} (st : Store Q A) : Async (Option (Handler.Ctx st.handler.ids)) := do
   let some first ← st.ids.draw st.pool st.checkout_ms | return none

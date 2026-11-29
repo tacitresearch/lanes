@@ -485,12 +485,12 @@ private def run (rt : Runtime sys) (onOutput : σ.Out → Async Unit) : IO Unit 
     IO.asTask (prio := .dedicated) (rt.worker w onOutput)
   let mut error : Option IO.Error := none
   for t in threads do
-    if let .error e ← IO.wait t then error := some e
+    if let .error e ← Parker.wait t then error := some e
   rt.timer.unpark
-  discard <| IO.wait timer
+  discard <| Parker.wait timer
   done.set true
   rt.watchdog.unpark
-  if let some w := watcher then discard <| IO.wait w
+  if let some w := watcher then discard <| Parker.wait w
   if let some e := error then
     rt.config.log.error "a worker stopped on an error" [("error", .str (toString e))]
   let (room, idle) ← rt.ledgerDo Sched.Ledger.close

@@ -61,6 +61,7 @@ public import Lanes.Lib.Encoding.Json
 public import Lanes.Lib.File
 public import Lanes.Lib.Log
 public import Lanes.Lib.Metrics
+public import Lanes.Lib.Net.Deadline
 public import Lanes.Lib.Net.Ip
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Tls

@@ -20,13 +20,26 @@ to send, with which channel binding, what the server's bytes mean, which reply a
 request and what a reply to `COMMIT` means are `Conn.step`'s, proved in
 `Lanes/Services/Postgres/ConnSound.lean`. It draws the SCRAM nonce from `randomBytes`, reads no more than
 `Conn.room` bytes at a time, and tells the connection the socket broke when a send or a read
-fails or a request's deadline passes.
+fails.
 
 TLS is `Tls.Session` over the same socket: when the connection asks for it, the handshake runs
 there, and from then on every byte goes through the session. The hash of the server's
 certificate for channel binding is `Certificate.endPoint`, pure.
 
-`Session` is a connection used by one task at a time. `Store.handler` runs the transactional
+`Session` is a connection used by one task at a time. A request's round trip (`Session.exec`)
+is one call into libuv from the task that asks, for the send, and one task after it, on which
+the reply is told to the connection:
+
+- The send is started and not waited for. The read is started where the send ends, on the
+  event loop's thread (`readAfter`).
+- What the read gives is told to the connection on the task the read woke (`Session.pump`),
+  which reads again until the reply is whole.
+- A request has `timeout_ms` from its start. `Deadline.Watch` (`Lanes/Lib/Net/Deadline.lean`)
+  decides when it is late, and one watcher a session (`Deadline.watch`) then closes the
+  socket: the read fails, the connection is told `broken`, and the reply is `unknown`. No
+  timer is started for a request.
+
+`Store.handler` runs the transactional
 store of `Lanes/Outside/Store/Basic.lean` on a table (`Lanes/Services/Postgres/Table.lean`) as an
 adapter: each transaction on a connection of its own, each request on a task of its own, its
 answer handed back as an input.
@@ -121,6 +134,9 @@ def Client.fromEnv (conninfo : String := "") : IO Client.Config := do
   | .ok s => return .ofSettings s
   | .error why => throw (IO.userError s!"lanes: PostgreSQL: {why}")
 
+abbrev ReadEnd := IO.Promise (Except IO.Error (Option ByteArray))
+abbrev WriteEnd := IO.Promise (Except IO.Error Unit)
+
 structure Session where
   socket : TCP.Socket.Client
   cfg : Conn.Config
@@ -131,31 +147,45 @@ structure Session where
   startTls : IO Tls.Session
   /-- Once the handshake is done. -/
   tls : IO.Ref (Option Tls.Session)
+  /-- The deadline of the request in flight. -/
+  watch : IO.Ref Deadline.Watch
+
+/-- Start reading at most `size` bytes once the send in progress has ended, and give what is
+read, or the send's error. The read starts where the send ends: on the event loop's thread,
+which takes the loop's lock again at no cost, where a start from a task would have to stop the
+loop first. -/
+def readAfter (socket : TCP.Socket.Client) (sending : Option WriteEnd) (size : UInt64) :
+    BaseIO (Task (Except IO.Error (Option ByteArray))) := do
+  let dropped := .error (.userError "lanes: PostgreSQL: the socket dropped a read or a send")
+  let read : BaseIO (Task (Except IO.Error (Option ByteArray))) := do
+    match ← (socket.native.recv? size).toBaseIO with
+    | .ok r => return r.result?.map (sync := true) fun got => got.getD dropped
+    | .error e => return .pure (.error e)
+  match sending with
+  | none => read
+  | some w => BaseIO.bindTask w.result? (sync := true) fun
+    | some (.ok ()) => read
+    | some (.error e) => return .pure (.error e)
+    | none => return .pure dropped
+
+/-- The value of a promise, with no task when it is there already. -/
+def resolved {α : Type} (p : IO.Promise α) : Async (Option α) := do
+  if ← p.isResolved then return p.result?.get
+  Async.ofAsyncTask (p.result?.map (sync := true) .ok)
 
 namespace Session
 
-def flush (s : Session) (t : Tls.Session) : Async Unit := do
+/-- Start sending what the TLS session has to send, if anything. -/
+def flush (s : Session) (t : Tls.Session) : IO (Option WriteEnd) := do
   let out ← t.take
-  unless out.isEmpty do s.socket.send out
+  if out.isEmpty then return none
+  some <$> s.socket.native.send #[out]
 
-/-- Bytes to the server: through TLS once it is up. -/
-def transmit (s : Session) (bytes : ByteArray) : Async Unit := do
+/-- Start sending bytes to the server: through TLS once it is up. -/
+def transmit (s : Session) (bytes : ByteArray) : IO (Option WriteEnd) := do
   match ← s.tls.get with
   | some t => t.write bytes; s.flush t
-  | none => s.socket.send bytes
-
-/-- At most `max` bytes from the server, decrypted once TLS is up; `none` at its end. -/
-partial def receive (s : Session) (max : Nat) : Async (Option ByteArray) := do
-  match ← s.tls.get with
-  | none => s.socket.recv? max.toUInt64
-  | some t =>
-    let got ← t.read max.toUInt32
-    unless got.isEmpty do return some got
-    let some bytes ← s.socket.recv? 65536 | return none
-    if bytes.isEmpty then return some .empty
-    t.feed bytes
-    s.flush t
-    s.receive max
+  | none => some <$> s.socket.native.send #[bytes]
 
 /-- The TLS handshake on the socket, and what it gave: the hash of the server's certificate for
 channel binding and the ALPN protocol chosen, or why it failed. -/
@@ -164,7 +194,7 @@ def handshake (s : Session) : Async Conn.Event := do
     let t ← s.startTls
     repeat
       let done ← t.handshake
-      s.flush t
+      if let some w ← s.flush t then Async.ofPromise (pure w)
       if done then break
       let some bytes ← s.socket.recv? 65536 | return .insecure "the server closed the connection"
       if bytes.isEmpty then return .insecure "the server closed the connection"
@@ -173,65 +203,113 @@ def handshake (s : Session) : Async Conn.Event := do
     return .secured (Certificate.endPoint (← t.peer)) (← t.alpn)
   catch e => return .insecure (toString e)
 
+/-- Close the socket once the send in progress has ended. -/
+def closeAfter (s : Session) (sending : Option WriteEnd) : BaseIO Unit :=
+  match sending with
+  | some w => BaseIO.chainTask w.result? fun _ => discard s.socket.close.toBaseIO
+  | none => discard s.socket.close.toBaseIO
+
 mutual
-/-- Do what the connection answered, in order; what it answers then is returned too. A send that
-fails is told as a broken socket, and the end of a handshake as `secured` or `insecure`. -/
-partial def perform (s : Session) (actions : List Conn.Action) : Async (List Conn.Action) := do
+/-- Start what the connection answered, in order: its sends, and the socket's close after the
+last of them. A send that cannot start is told as a broken socket. What it answered, with what
+it answers then, and the last send started. -/
+partial def perform (s : Session) (actions : List Conn.Action) (sending : Option WriteEnd := none) :
+    BaseIO (List Conn.Action × Option WriteEnd) := do
+  let mut sending := sending
   let mut failed := false
-  let mut tls := false
   for a in actions do
     match a with
     | .send bytes | .query _ bytes =>
-      if !failed then
-        try s.transmit bytes catch _ => failed := true
-    | .startTls => tls := true
-    | .close _ => s.socket.close
+      unless failed do
+        match ← (s.transmit bytes).toBaseIO with
+        | .ok w => sending := w <|> sending
+        | .error _ => failed := true
+    | .close _ => s.closeAfter sending
     | _ => pure ()
-  if failed then return actions ++ (← s.tell .broken)
-  if tls then return actions ++ (← s.tell (← s.handshake))
-  return actions
+  if failed then
+    let (more, last) ← s.tell .broken sending
+    return (actions ++ more, last)
+  return (actions, sending)
 
-/-- Tell the connection `e` and do what it answers; what it answers is returned. -/
-partial def tell (s : Session) (e : Conn.Event) : Async (List Conn.Action) := do
-  let (c, actions) := (← s.conn.get).step s.cfg e
-  s.conn.set c
-  s.perform actions
+/-- Tell the connection `e` and start what it answers. -/
+partial def tell (s : Session) (e : Conn.Event) (sending : Option WriteEnd := none) :
+    BaseIO (List Conn.Action × Option WriteEnd) := do
+  let actions ← s.conn.modifyGet fun c => let (c, actions) := c.step s.cfg e; (actions, c)
+  s.perform actions sending
 end
 
-/-- Read and tell until `found` picks something out of what the connection answers, or it
-closes. -/
-partial def await {α : Type} (s : Session) (found : List Conn.Action → Option α)
-    (seen : List Conn.Action) : Async (Option α) := do
-  if let some a := found seen then return some a
-  if seen.any (fun | .close _ => true | _ => false) then return none
-  let room := (← s.conn.get).room s.cfg
-  let bytes ← try s.receive (min room 65536) catch _ => pure (some .empty)
-  let actions ← match bytes with
-    | some b => if b.isEmpty then s.tell .broken else s.tell (.received b)
-    | none => s.tell .ended
-  s.await found actions
+/-- What the socket read, told to the connection: through TLS once it is up, which is fed and
+tells nothing yet. -/
+def arrived (s : Session) (tls : Option Tls.Session) (sending : Option WriteEnd) :
+    Except IO.Error (Option ByteArray) → BaseIO (List Conn.Action × Option WriteEnd)
+  | .ok none => s.tell .ended sending
+  | .error _ => s.tell .broken sending
+  | .ok (some bytes) => do
+    if bytes.isEmpty then return ← s.tell .broken sending
+    let some t := tls | return ← s.tell (.received bytes) sending
+    match ← (do t.feed bytes; s.flush t).toBaseIO with
+    | .ok w => return ([], w <|> sending)
+    | .error _ => s.tell .broken sending
 
-/-- Send `r` and wait for its reply. A deadline that passes breaks the connection, and the reply
-is then `unknown`. -/
+/-- Read and tell until `found` picks something out of what the connection answers, from
+`actions` on, and hand it to `done`; `none` once the connection has closed. The connection's
+answers to one read are found on one task, the one the read woke. -/
+partial def pump {α : Type} (s : Session) (found : List Conn.Action → Option α)
+    (done : Option α → BaseIO Unit) (actions : List Conn.Action) (sending : Option WriteEnd) :
+    BaseIO Unit := do
+  if let some a := found actions then return ← done (some a)
+  if actions.any (· matches .close _) then return ← done none
+  if actions.any (· matches .startTls) then
+    return ← BaseIO.chainTask (← s.handshake.toBaseIO) fun secured => do
+      let (actions, sending) ← s.tell (secured.toOption.getD (.insecure "the handshake was dropped"))
+      s.pump found done actions sending
+  let room := min ((← s.conn.get).room s.cfg) 65536
+  let tls ← s.tls.get
+  if let some t := tls then
+    match ← (t.read room.toUInt32).toBaseIO with
+    | .ok got =>
+      unless got.isEmpty do
+        let (actions, sending) ← s.tell (.received got) sending
+        return ← s.pump found done actions sending
+    | .error _ => return ← done (found (← s.tell .broken sending).1)
+  let read ← readAfter s.socket sending (if tls.isSome then 65536 else room.toUInt64)
+  BaseIO.chainTask read fun got => do
+    let (actions, sending) ← s.arrived tls none got
+    if got matches .ok (some _) then s.pump found done actions sending
+    else done (found actions)
+
+/-- `pump`, awaited. -/
+def await {α : Type} (s : Session) (found : List Conn.Action → Option α)
+    (actions : List Conn.Action) (sending : Option WriteEnd) : Async (Option α) := do
+  let into ← IO.Promise.new
+  s.pump found into.resolve actions sending
+  return (← resolved into).join
+
+/-- Send `r` and wait for its reply. A deadline that passes closes the socket, which breaks the
+connection, and the reply is then `unknown`. -/
 def exec (s : Session) (r : Request) : Async Reply := do
   let id ← s.next.modifyGet fun n => (n, n + 1)
+  let now ← IO.monoMsNow
+  match ← s.watch.modifyGet fun w => let (w, start) := w.start now s.timeout_ms; (start, w) with
+  | .go watcher => if watcher then Deadline.watch s.watch (discard s.socket.close.toBaseIO)
+  | .late => discard <| s.tell .broken
+  let (first, sending) ← s.tell (.submit id r)
+  let into ← IO.Promise.new
   let pick := fun (actions : List Conn.Action) => actions.findSome? fun
     | .reply i reply => if i == id then some reply else none
     | _ => none
-  let first ← s.tell (.submit id r)
-  match (← Async.within s.timeout_ms (s.await pick first)).join with
-  | some reply => return reply
-  | none =>
-    let late ← s.tell .broken
-    return (pick late).getD .unknown
+  s.pump pick (actions := first) (sending := sending) fun reply => do
+    if (← s.watch.modifyGet fun w => let (w, late) := w.finish; (late, w)) then
+      discard <| s.tell .broken
+    into.resolve reply
+  return (← resolved into).join.getD .unknown
 
-/-- Tell the server the session is over, and close. Over TLS, `Terminate` goes through the
-session and the socket closes without `close_notify`, which PostgreSQL does not need: a task
-given up on may still be reading through the session, and a session is used by one task at a
-time. -/
+/-- Tell the server the session is over, and close once that is sent. Over TLS, `Terminate`
+goes through the session and the socket closes without `close_notify`, which PostgreSQL does
+not need. -/
 def close (s : Session) : Async Unit := do
-  discard <| s.tell .stop
-  s.socket.close
+  let (_, sending) ← s.tell .stop
+  s.closeAfter sending
 
 end Session
 
@@ -268,7 +346,8 @@ def connectTo (cfg : Client.Config) (t : Target) : Async (Except (Option Closing
     | _ => Tls.Session.startChain cfg.trust name ["postgresql"]
   let socket ← TCP.Socket.Client.mk
   let s : Session := { socket, cfg := conn, conn := ← IO.mkRef {}, next := ← IO.mkRef 0,
-                       timeout_ms := cfg.timeout_ms, startTls, tls := ← IO.mkRef none }
+                       timeout_ms := cfg.timeout_ms, startTls, tls := ← IO.mkRef none,
+                       watch := ← IO.mkRef (.idle false) }
   let opened := fun (actions : List Conn.Action) => actions.findSome? fun
     | .opened => some (Except.ok ())
     | .close why => some (.error why)
@@ -278,7 +357,8 @@ def connectTo (cfg : Client.Config) (t : Target) : Async (Except (Option Closing
     socket.connect addr
     let (c, actions) := Conn.start conn
     s.conn.set c
-    s.await opened (← s.perform actions)
+    let (actions, sending) ← s.perform actions
+    s.await opened actions sending
   match ← (try Option.join <$> Async.within (cfg.connectTimeout_ms.getD cfg.timeout_ms) attempt
       catch _ => pure none) with
   | some (.ok ()) => return .ok s
