@@ -13,6 +13,9 @@ What a connection to PostgreSQL promises, for every configuration and every sequ
 - replies answer the requests sent, in the order they were sent, each once (`Conn.run_fifo`);
 - a request is sent only when the connection is open, as the request it was submitted as, and
   only one the server reads back (`Conn.step_query`);
+- the server answers a request's messages with one `ReadyForQuery`, after the last of them
+  (`Conn.messages_ends`), and a `BEGIN` sent with a statement is that statement as it is sent
+  alone, after `BEGIN`'s `Parse`, `Bind` and `Execute` (`Conn.messages_beginThen`);
 - `committed` is answered only to a `COMMIT` the server answered `COMMIT` without an error, from a
   transaction in progress that had not failed, with a `ReadyForQuery` that then says idle
   (`Conn.step_committed`, from `Conn.outcome_committed`);
@@ -474,6 +477,36 @@ theorem valid_decode {r : Request} (h : valid cfg r = true) :
   have := h m hm
   simp only [fits, Bool.and_eq_true, decide_eq_true_eq] at this
   exact Frontend.decode_encode m this.1.1 this.2
+
+/-- The last of a request's messages is the only one the server answers with `ReadyForQuery`,
+so it answers the request once, and skips to that message after an error in a batch. -/
+theorem messages_ends (r : Request) :
+    ∃ batch last, Request.messages r = batch ++ [last] ∧ Frontend.ends last = true
+      ∧ ∀ m ∈ batch, Frontend.ends m = false := by
+  cases r with
+  | begin isolation => exact ⟨[], _, rfl, rfl, by simp⟩
+  | commit => exact ⟨[], _, rfl, rfl, by simp⟩
+  | rollback => exact ⟨[], _, rfl, rfl, by simp⟩
+  | statement s =>
+    refine ⟨Statement.messages s, .sync, rfl, rfl, ?_⟩
+    intro m hm
+    simp only [Statement.messages, List.mem_cons, List.not_mem_nil, or_false] at hm
+    rcases hm with h | h | h | h <;> subst h <;> rfl
+  | beginThen isolation first =>
+    refine ⟨[.parse "" (beginSql isolation) [], .bind "" "" [] [] [], .execute "" 0]
+      ++ Statement.messages first, .sync, by simp [Request.messages], rfl, ?_⟩
+    intro m hm
+    simp only [Statement.messages, List.cons_append, List.nil_append, List.mem_cons,
+      List.not_mem_nil, or_false] at hm
+    rcases hm with h | h | h | h | h | h | h <;> subst h <;> rfl
+
+/-- A `BEGIN` sent with a statement is `BEGIN`'s `Parse`, `Bind` and `Execute`, then the
+statement as it is sent alone, with its one `Sync`. -/
+theorem messages_beginThen (isolation : Isolation) (first : Statement) :
+    Request.messages (.beginThen isolation first) =
+      [.parse "" (beginSql isolation) [], .bind "" "" [] [] [], .execute "" 0]
+        ++ Request.messages (.statement first) := by
+  simp [Request.messages]
 
 /-! ## Closing -/
 

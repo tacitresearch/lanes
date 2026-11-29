@@ -27,6 +27,18 @@ the transaction is the one the last `ReadyForQuery` reported. A connection that 
 receives what the protocol does not allow answers every request in flight with `unknown`, and
 closes (rule 3.1).
 
+`beginThen` is `BEGIN` and a transaction's first statement as one request, so that a transaction
+takes one round trip fewer:
+
+- It is sent in the extended-query form, as `BEGIN`'s `Parse`, `Bind` and `Execute`, then the
+  statement's messages as `statement` sends them, then one `Sync`. The simple-query form takes
+  no parameters, and two requests would let the statement run alone if `BEGIN` failed.
+- After an error the server skips every message up to the `Sync`. So if `BEGIN` fails the
+  statement is not run, and the `ReadyForQuery` says idle. If the statement fails, the
+  transaction `BEGIN` opened is left failed, and the `ReadyForQuery` says so.
+- Its reply is the statement's rows, or the error of the one that failed. `BEGIN` gives no rows
+  and its tag is replaced by the statement's.
+
 What it promises is proved in `Lanes/Services/Postgres/ConnSound.lean`, and model-checked against a
 server that answers in any pieces and may fail any statement or leave at any moment
 (`Tests/PostgresConn.lean`).
@@ -59,6 +71,8 @@ structure Statement where
 inductive Request where
   | begin (isolation : Isolation)
   | statement (s : Statement)
+  /-- `BEGIN` and the transaction's first statement, in one batch. -/
+  | beginThen (isolation : Isolation) (first : Statement)
   | commit
   | rollback
   deriving DecidableEq, Repr, Hashable
@@ -183,7 +197,7 @@ inductive Kind where
 
 def Request.kind : Request → Kind
   | .begin _ => .begin
-  | .statement _ => .statement
+  | .statement _ | .beginThen .. => .statement
   | .commit => .commit
   | .rollback => .rollback
 
@@ -289,13 +303,26 @@ instance : DecidablePred Frontend.Ok
 def fits (cfg : Config) (m : Frontend) : Bool :=
   decide m.Ok && m.body.length + 4 ≤ cfg.message_max && m.body.length + 4 < 4294967296
 
+def beginSql (isolation : Isolation) : String := "BEGIN ISOLATION LEVEL " ++ isolation.sql
+
+/-- A statement in the extended-query form, without the `Sync` that ends its batch. -/
+def Statement.messages (s : Statement) : List Frontend :=
+  [.parse "" s.sql [], .bind "" "" [] (s.params.map (·.map String.toUTF8)) [], .describe true "",
+    .execute "" 0]
+
 def Request.messages : Request → List Frontend
-  | .begin isolation => [.query ("BEGIN ISOLATION LEVEL " ++ isolation.sql)]
+  | .begin isolation => [.query (beginSql isolation)]
   | .commit => [.query "COMMIT"]
   | .rollback => [.query "ROLLBACK"]
-  | .statement s =>
-    [.parse "" s.sql [], .bind "" "" [] (s.params.map (·.map String.toUTF8)) [], .describe true "",
-      .execute "" 0, .sync]
+  | .statement s => Statement.messages s ++ [.sync]
+  | .beginThen isolation first =>
+    [.parse "" (beginSql isolation) [], .bind "" "" [] [] [], .execute "" 0]
+      ++ Statement.messages first ++ [.sync]
+
+/-- Whether the server answers the message with a `ReadyForQuery`: a simple query, or `Sync`. -/
+def Frontend.ends : Frontend → Bool
+  | .query _ | .sync => true
+  | _ => false
 
 def Request.encode (r : Request) : ByteArray :=
   (Request.messages r).foldl (fun acc m => acc ++ m.encode) .empty

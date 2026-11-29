@@ -101,6 +101,12 @@ import Lanes.Services
 #guard_msgs in #print axioms Lanes.Postgres.whole_append
 
 -- Lanes.Services.Postgres.ConnSound
+/-- info: 'Lanes.Postgres.Conn.messages_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.messages_ends
+
+/-- info: 'Lanes.Postgres.Conn.messages_beginThen' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.messages_beginThen
+
 /-- info: 'Lanes.Postgres.Conn.run_fifo' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.run_fifo
 
@@ -254,6 +260,18 @@ import Lanes.Services
 #guard_msgs in #print axioms Lanes.Postgres.PassFile.ownerOnly_bits
 
 -- Lanes.Services.Postgres.Sql
+/-- info: 'Lanes.Postgres.Sql.start_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Sql.start_done
+
+/-- info: 'Lanes.Postgres.Sql.start_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Sql.start_committed
+
+/-- info: 'Lanes.Postgres.Sql.start_aborted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Sql.start_aborted
+
+/-- info: 'Lanes.Postgres.Sql.start_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Sql.start_first
+
 /-- info: 'Lanes.Postgres.Sql.decode_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.decode_param
 

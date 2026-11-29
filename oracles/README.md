@@ -96,6 +96,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Mail/Message.lean` | `oracles/aiosmtpd` | Python's `email` reads the messages written (`Tests/Oracle/Message.lean`): each mailbox's name and address, the subject, the bodies and no defect. Known: Python makes each run of blanks in a name one space and counts a control character in a header as a defect, encoded or not. Proved to be CR LF lines within 998 octets (`Mail.Message.wellformed`) |
 | `Lanes/Lib/Mail/Outbox.lean` | | Not a format: what an answer means to the outbox and to the email model, tested (`Tests/Smtp.lean`) |
 | `Lanes/Lib/Mail/Smtp.lean` | `oracles/aiosmtpd` | A state machine: RFC 5321's, 3207's and 4954's example sessions and sessions recorded from aiosmtpd, replayed (`Tests/Smtp.lean`), and run live against aiosmtpd when its environment is there; what it decides is proved (`Lanes/Lib/Mail/SmtpSound.lean`) |
+| `Lanes/Lib/Net/Deadline.lean` | | Decisions, not a format: proved (`Deadline.Watch.wake_close`, `Deadline.Watch.wake_sleep`), model-checked (`Tests/Deadline.lean`) and tested on PostgreSQL (`Tests/PostgresLive.lean`) |
 | `Lanes/Lib/Net/Ip.lean` | `oracles/go/netip` | |
 | `Lanes/Lib/Net/Percent.lean` | `oracles/go/url` | Through the URL's cases, which decode and encode with it (`Tests/Oracle/Url.lean`) |
 | `Lanes/Lib/Net/PublicSuffix.lean` | `oracles/publicsuffix` | The list's tests at the commit the rules are from, in `lake test` (`Tests/PublicSuffix.lean`) |

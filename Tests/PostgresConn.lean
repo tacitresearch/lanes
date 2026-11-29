@@ -10,7 +10,9 @@ A connection to PostgreSQL against a server that does what it may. The server is
 here: it reads what the client sends with `Frontend.decode`, authenticates it by trust, MD5 or
 SCRAM (or answers SCRAM with a signature that is not the password's, or skips it to a client that
 requires it), runs a transaction's statements (one returns rows, one fails, one succeeds) and
-keeps which `COMMIT`s it committed. Over TLS it answers `SSLRequest`, or refuses it, and the
+keeps which `COMMIT`s it committed. It runs the statements of a batch as their `Execute`s come,
+refuses a `BEGIN` at one isolation level, and after an error skips every message up to the
+`Sync`, as PostgreSQL does; it keeps which requests ran a statement inside a transaction. Over TLS it answers `SSLRequest`, or refuses it, and the
 handshake is done or fails at any moment after the client starts it; it offers
 `SCRAM-SHA-256-PLUS` and checks the client's proof with the hash of its own certificate, so a
 client that reached it through a relay with another certificate, or to which a relay hid the
@@ -87,8 +89,13 @@ structure Server where
   method : Method
   phase : ServerPhase := .startup
   status : TxStatus := .idle
-  /-- The SQL of the statement whose `Sync` has not come yet. -/
+  /-- The SQL of the statement parsed last, until the `Sync`. -/
   statement : Option String := none
+  /-- A message of the batch failed: the rest is skipped up to the `Sync`. -/
+  skipping : Bool := false
+  /-- The numbers, in the order answered, of the requests whose statement ran inside a
+  transaction. -/
+  inTx : List Nat := []
   /-- How many requests it has answered. -/
   answered : Nat := 0
   /-- The numbers, in the order answered, of the requests that committed. -/
@@ -117,6 +124,33 @@ def bindingOf (offers : Bool) (data : ByteArray) : Option Scram.Binding :=
   else if text.startsWith "y,," then if offers then none else some .unoffered
   else if text.startsWith "n,," then some .none
   else none
+
+/-- The `BEGIN` the server refuses, as a standby refuses `SERIALIZABLE`. -/
+def refusedBegin : String := beginSql .repeatableRead
+
+/-- `BEGIN` from `status`, unless it is the one refused. -/
+def begun (sql : String) (status : TxStatus) : Option TxStatus :=
+  if sql == refusedBegin then none else some (if status == .idle then .inTx else status)
+
+/-- The server runs the statement parsed last: `BEGIN`, or one that returns rows, fails or
+succeeds. An error leaves a transaction failed, and the rest of the batch is skipped. -/
+def execute (s : Server) : Server × ByteArray :=
+  let sql := s.statement.getD ""
+  if sql.startsWith "BEGIN" then
+    match begun sql s.status with
+    | some status => ({ s with status }, frame (.commandComplete "BEGIN"))
+    | none => ({ s with skipping := true }, errorWith "25006")
+  else if s.status == .failed then ({ s with skipping := true }, errorWith "25P02")
+  else if sql == "boom" then
+    ({ s with status := if s.status == .inTx then .failed else .idle, skipping := true },
+      frame .noData ++ errorWith "22012")
+  else
+    let s := if s.status == .inTx then { s with inTx := s.inTx ++ [s.answered] } else s
+    if sql == "rows" then
+      (s, frame (.rowDescription [{ name := "v", type := 25, size := 65535, modifier := 4294967295 }])
+        ++ frame (.dataRow [some "a".toUTF8]) ++ frame (.dataRow [none])
+        ++ frame (.commandComplete "SELECT 2") ++ frame (.parameterStatus "TimeZone" "UTC"))
+    else (s, frame .noData ++ frame (.commandComplete "OK"))
 
 /-- What the server does with one message from the client: its new state and the bytes it
 writes. -/
@@ -150,8 +184,9 @@ def serve (s : Server) (m : Frontend) : Server × ByteArray :=
   | .ready, .query sql =>
     let s' := { s with answered := s.answered + 1 }
     if sql.startsWith "BEGIN" then
-      ({ s' with status := if s.status == .idle then .inTx else s.status },
-        frame (.commandComplete "BEGIN") ++ ready (if s.status == .idle then .inTx else s.status))
+      match begun sql s.status with
+      | some status => ({ s' with status }, frame (.commandComplete "BEGIN") ++ ready status)
+      | none => (s', errorWith "25006" ++ ready s.status)
     else if sql == "COMMIT" then
       match s.status with
       | .inTx => ({ s' with status := .idle, commits := s.commits ++ [s.answered] },
@@ -160,23 +195,13 @@ def serve (s : Server) (m : Frontend) : Server × ByteArray :=
       | .idle => (s', frame (.noticeResponse [{ code := 77, value := "no transaction" }])
           ++ frame (.commandComplete "COMMIT") ++ ready .idle)
     else ({ s' with status := .idle }, frame (.commandComplete "ROLLBACK") ++ ready .idle)
-  | .ready, .parse _ sql _ => ({ s with statement := some sql }, frame .parseComplete)
-  | .ready, .bind .. => (s, frame .bindComplete)
-  | .ready, .describe .. | .ready, .execute .. => (s, .empty)
   | .ready, .sync =>
-    let s' := { s with answered := s.answered + 1, statement := none }
-    if s.status == .failed then (s', errorWith "25P02" ++ ready .failed)
-    else
-      match s.statement with
-      | some "rows" =>
-        (s', frame (.rowDescription [{ name := "v", type := 25, size := 65535, modifier := 4294967295 }])
-          ++ frame (.dataRow [some "a".toUTF8]) ++ frame (.dataRow [none])
-          ++ frame (.commandComplete "SELECT 2") ++ frame (.parameterStatus "TimeZone" "UTC")
-          ++ ready s.status)
-      | some "boom" =>
-        let status := if s.status == .inTx then .failed else .idle
-        ({ s' with status }, frame .noData ++ errorWith "22012" ++ ready status)
-      | _ => (s', frame .noData ++ frame (.commandComplete "OK") ++ ready s.status)
+    ({ s with answered := s.answered + 1, statement := none, skipping := false }, ready s.status)
+  | .ready, .parse _ sql _ =>
+    if s.skipping then (s, .empty) else ({ s with statement := some sql }, frame .parseComplete)
+  | .ready, .bind .. => if s.skipping then (s, .empty) else (s, frame .bindComplete)
+  | .ready, .describe .. => (s, .empty)
+  | .ready, .execute .. => if s.skipping then (s, .empty) else execute s
   | _, .terminate => (s, .empty)
   | _, _ => (s, errorWith "08P01")
 
@@ -322,6 +347,13 @@ def served (w : World) (id : Nat) : Option Nat := w.queried.idxOf? id
 def committedByServer (w : World) (id : Nat) : Bool :=
   (served w id).any (w.server.commits.contains ·)
 
+/-- The request numbered `id` was a `BEGIN` sent with a statement. -/
+def batched (w : World) (id : Nat) : Bool :=
+  w.submitted.any fun | (i, .beginThen ..) => i == id | _ => false
+
+def ranInTx (w : World) (id : Nat) : Bool :=
+  (served w id).any (w.server.inTx.contains ·)
+
 def properties (method : Method) : List (Property World) :=
   [ .always "replies answer the requests sent, in the order they were sent" fun w =>
       answers w == w.queried.take (answers w).length,
@@ -333,6 +365,10 @@ def properties (method : Method) : List (Property World) :=
       w.replies.all fun (id, r) => r != .committed || committedByServer w id,
     .always "a commit the server made and whose reply arrived is reported committed" fun w =>
       w.replies.all fun (id, r) => !committedByServer w id || r == .committed || r == .unknown,
+    .always "rows answer a BEGIN sent with a statement only when the server ran the statement in a transaction" fun w =>
+      w.replies.all fun
+        | (id, .rows _) => !batched w id || ranInTx w id
+        | _ => true,
     .always "a closed connection has answered every request submitted" fun w =>
       w.conn.phase != .closed || w.submitted.all fun (id, _) => w.replies.any (·.1 == id),
     .always "the connection closes once and does nothing after" fun w =>
@@ -370,6 +406,24 @@ def sometimes (method : Method) (failing : Bool) : List (Property World) :=
           w.replies.any fun (id, r) => r == .unknown && committedByServer w id,
         .sometimes "the requests in flight reach the bound" (·.wasFull) ]
 
+/-- What a script whose transactions begin with their first statement must reach. -/
+def sometimesBatched : List (Property World) :=
+  [ .sometimes "a BEGIN sent with a statement is answered the statement's rows, in a transaction" fun w =>
+      w.replies.any fun
+        | (id, .rows r) => batched w id && r.rows.length == 2 && r.tag == "SELECT 2" && ranInTx w id
+        | _ => false,
+    .sometimes "a transaction begun with its first statement commits" fun w =>
+      w.replies.any (·.2 == .committed),
+    .sometimes "a statement that fails after its BEGIN leaves the transaction failed, and its COMMIT is answered rolled back" fun w =>
+      w.replies.any (fun (id, r) => batched w id && r matches .error _)
+        && w.replies.any (·.2 == .rolledBack),
+    .sometimes "a BEGIN that fails is answered its error, its statement is not run, and no transaction is open" fun w =>
+      w.server.answered == 1 && w.server.status == .idle && w.server.inTx.isEmpty
+        && w.replies.any fun (id, r) => id == 0 && r matches .error _,
+    .sometimes "a reply to a BEGIN sent with a statement is read from more than one piece" (·.pieced),
+    .sometimes "the server leaves with a BEGIN and its statement in flight" fun w =>
+      w.replies.any fun (id, r) => batched w id && r == .unknown ]
+
 def committing : List Request := [.begin .serializable, .statement { sql := "ok" }, .commit]
 
 /-- A transaction that fails and its `COMMIT`, rows, and a `COMMIT` with no transaction, which the
@@ -377,8 +431,17 @@ server answers with the tag `COMMIT` and which commits nothing. -/
 def failing : List Request := [.begin .readCommitted, .statement { sql := "boom" }, .commit,
   .statement { sql := "rows" }, .commit]
 
+/-- Transactions that begin with their first statement: one's `BEGIN` is refused, so that its
+statement must not run, one commits, and one's statement fails. -/
+def batching : List Request := [.beginThen .repeatableRead { sql := "rows" },
+  .beginThen .serializable { sql := "rows" }, .commit,
+  .beginThen .serializableReadOnly { sql := "boom" }, .commit]
+
 @[never_extract] def report (method : Method) (script : List Request) (fails : Bool) :=
   search (model method script) (properties method ++ sometimes method fails) {} id
+
+@[never_extract] def reportBatched (method : Method) :=
+  search (model method batching) (properties method ++ sometimesBatched) {} id
 
 def checks : IO (List (String × Bool)) := do
   let cases : List (String × Method × List Request × Bool) :=
@@ -392,7 +455,10 @@ def checks : IO (List (String × Bool)) := do
       ("TLS refused with N", .refusing, committing, false),
       ("TLS through a relay with another certificate", .relayed, committing, false),
       ("TLS through a relay that hides SCRAM-SHA-256-PLUS", .stripped, committing, false) ]
-  return cases.map fun (name, method, script, fails) =>
+  let batched :=
+    ("postgres conn: trust, transactions begun with their first statement: every promise holds against a server that may do anything",
+      (reportBatched .trust).ok)
+  return batched :: cases.map fun (name, method, script, fails) =>
     let r := report method script fails
     (s!"postgres conn: {name}: every promise holds against a server that may do anything", r.ok)
 

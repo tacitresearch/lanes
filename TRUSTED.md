@@ -188,14 +188,24 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### A deadline on network work
 
-`Lanes/Lib/Net/IO/Deadline.lean`, 26 lines
+`Lanes/Lib/Net/IO/Deadline.lean`, 51 lines
 
-- **Does:** `Async.within` races the work against `Async.sleep`. It gives what the work gives,
-  or `none` when the time passes first. The HTTP client, the server connection's linger, the
-  SMTP client and the PostgreSQL client and pool wait through it.
-- **Trusted:** `Std`'s race and sleep. The loser is left running, as `Async.race` leaves it, so
-  each caller closes what the work holds, whoever wins.
-- **Checked by:** `Tests/HttpClient.lean`, `Tests/Worker.lean`. Mutants: `deadline`.
+- **Does:**
+  - `Async.within` races the work against `Async.sleep`. It gives what the work gives, or
+    `none` when the time passes first. The HTTP client, the server connection's linger, the
+    SMTP client, the PostgreSQL client's connect and a wait for a connection of the PostgreSQL
+    pool go through it.
+  - `Deadline.watch` is the watcher of a connection's requests. It reads the clock, tells
+    `Deadline.Watch.wake`, and does what it answers: it sleeps, runs the connection's `close`,
+    or leaves. A PostgreSQL session's requests have their deadline through it.
+- **Trusted:**
+  - `Std`'s race and sleep. The loser of a race is left running, as `Async.race` leaves it, so
+    each caller of `within` closes what the work holds, whoever wins.
+  - The watcher's sleep ends no earlier than asked, and a timer that cannot be had closes the
+    connection.
+- **Decided elsewhere:** `Lanes/Lib/Net/Deadline.lean`.
+- **Checked by:** `Tests/HttpClient.lean`, `Tests/Worker.lean`. `Tests/PostgresLive.lean`, on
+  PostgreSQL, for the watcher. Mutants: `deadline`.
 
 ### Signature Version 4's IO
 
@@ -443,7 +453,7 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 349 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 429 lines
 
 - **Does:** It resolves the host at each connect, opens a TCP socket, and draws the SCRAM
   nonce from the operating system. It tells the connection (`Conn.step`) what the server wrote
@@ -451,6 +461,17 @@ so trusted code cannot grow without this file changing. The counts are written b
   the connection asks. `Store.handler` performs each request of the store on its transaction's
   session. `Client.fromEnv` reads the variables and files `Settings.read` asks for.
 - **Trusted:**
+  - *A round trip.* `Session.exec` starts the send, starts the read where the send ends, and
+    tells the connection what was read on the one task the read woke. A send that fails, or
+    cannot start, is told as a broken socket. A send started after another on one socket fails
+    if the earlier one failed, so only the last send started is waited for.
+  - *The event loop's lock.* The read is started on the event loop's thread, in the
+    continuation of the send's promise. Trusted: that thread may take the loop's lock while it
+    holds it, as Lean's runtime does when a callback frees a socket.
+  - *Deadlines.* A request has `timeout_ms` from its start (`Deadline.Watch.start`). When the
+    watcher (`Deadline.watch`) finds it late, it closes the socket. The read or send in
+    progress then fails, the connection is told `broken`, and the request is answered
+    `unknown`. Connecting and authenticating have one deadline, through `Async.within`.
   - *Addresses.* A name is resolved by DNS to its first IPv4 address, or to its first IPv6
     address when it has none. `localhost` is `127.0.0.1`.
   - *TLS.* It uses `Tls.Session.start` for `verifyFull` and `startChain` for `verifyCa`. It
@@ -471,17 +492,22 @@ so trusted code cannot grow without this file changing. The counts are written b
     readable by all.
 - **Decided elsewhere:** `Lanes/Services/Postgres/Conn.lean`,
   `Lanes/Services/Postgres/Table.lean`, `Lanes/Services/Postgres/ConnInfo.lean`,
-  `Lanes/Services/Postgres/Settings.lean`.
+  `Lanes/Services/Postgres/Settings.lean`, `Lanes/Lib/Net/Deadline.lean`.
 - **Checked by:** `Tests/PostgresLive.lean`, against a local PostgreSQL 16 when
   `LANES_POSTGRES` names one (`scripts/postgres-test-server`; nightly in
-  `.github/workflows/services.yml`). `Tests/Postgres.lean`. `Tests/PostgresTls.lean`, against
-  `openssl s_server`, and against PostgreSQL 16 with TLS when `LANES_POSTGRES_TLS` names one.
-  `Tests/PostgresSettings.lean`, and `oracles/libpq` for connection strings and service files.
-  Mutants: `postgres client`.
+  `.github/workflows/services.yml`): among the rest, a request past its deadline, one started
+  while the watcher sleeps, and one after the connection sat idle. `Tests/Postgres.lean`.
+  `Tests/PostgresTls.lean`, against `openssl s_server`, and against PostgreSQL 16 with TLS when
+  `LANES_POSTGRES_TLS` names one. `Tests/PostgresPool.lean`: the event loop's thread takes the
+  loop's lock again. `Tests/PostgresSettings.lean`, and `oracles/libpq` for connection strings
+  and service files. Mutants: `postgres client`, one of them under the check `postgres`.
+- **Not tested:** A send that fails while its read stays open. A run in which the event loop's
+  thread could not take its lock again would hang in the first request and fail no test but
+  the one that names it.
 
 ### The PostgreSQL pool's IO
 
-`Lanes/Services/Postgres/IO/Pool.lean`, 98 lines
+`Lanes/Services/Postgres/IO/Pool.lean`, 100 lines
 
 - **Does:** It tells the pool's policy (`Pool.step`) each checkout, each connection opened,
   failed or handed back, and each client whose deadline passed. It does what the policy
@@ -491,6 +517,8 @@ so trusted code cannot grow without this file changing. The counts are written b
     the premise of `Pool.never_again`.
   - A connection is reported opened only once it is.
   - A client given a connection after its deadline passed gets it.
+  - A client answered at once, with a connection or a refusal, has no deadline started. One
+    that waits has its deadline through `Async.within`.
 - **Decided elsewhere:** `Lanes/Lib/Pool.lean`, model-checked in `Tests/PostgresPool.lean`.
 - **Checked by:** `Tests/PostgresTls.lean`, against PostgreSQL 16 when `LANES_POSTGRES_TLS`
   names one (nightly in `.github/workflows/services.yml`). `Tests/PostgresPool.lean`, with no
@@ -506,7 +534,10 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 - **Does:** It runs a call of the typed store in attempts on connections of the pool:
   `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`, and `ROLLBACK`
-  on an attempt that ended otherwise. An attempt of a request the store's `queries` names
+  on an attempt that ended otherwise. `BEGIN` goes with the first operation's statement as one
+  request (`Request.beginThen`), so an attempt of `n` operations is `n + 1` round trips. An
+  attempt of a transaction with no operation sends nothing and takes no connection
+  (`Sql.start`). An attempt of a request the store's `queries` names
   begins `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`. `migrateOnce` runs the pending migrations in one
   transaction under an advisory lock. `prepare` runs them and compares the declared tables
   with the catalog, so an application refuses to start on tables its transactions were not
@@ -516,6 +547,9 @@ so trusted code cannot grow without this file changing. The counts are written b
 - **Trusted:**
   - It feeds each operation's answer to the transaction's next step, runs each attempt from
     the start, and hands the result back as an input.
+  - After an error in a batch PostgreSQL skips every message up to the `Sync`. So a statement
+    sent with a `BEGIN` that failed is not run. An attempt whose first reply is an error sends
+    `ROLLBACK` whichever of the two failed.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
   - It asks `Sql.isolation` with whether `queries` names the request, and begins the attempt
@@ -531,7 +565,11 @@ so trusted code cannot grow without this file changing. The counts are written b
   `oracles/postgres/db.jsonl`. `examples/todo-db`'s `todoLive`, nightly. `Tests/Worker.lean`,
   on PostgreSQL. `Tests/PostgresStore.lean`, on PostgreSQL: the counts of two calls that
   conflict on one row; a query's call reads `transaction_read_only` as `on` and a
-  transaction's as `off`; the server refuses a write in a transaction begun as a query's.
+  transaction's as `off`, each in the first statement, sent with `BEGIN`; a first statement
+  the server refuses fails the call, and the next call commits; the server refuses a write in
+  a transaction begun as a query's. The same file, with no PostgreSQL: a transaction with no
+  operation is answered on a pool that can open no connection. `Tests/PostgresLive.lean`: what
+  PostgreSQL answers to `BEGIN` sent with a statement, and with one that fails.
   Mutants: `postgres store`, under the check `postgres`.
 - **Not tested:** No mutant covers these three.
   - That an attempt is `SERIALIZABLE`. Read committed differs only when two calls interleave so
@@ -540,6 +578,10 @@ so trusted code cannot grow without this file changing. The counts are written b
   - `migrateOnce`'s advisory lock, which matters only when instances start at once.
   - The `ROLLBACK`. Without it the connection goes back in a failed transaction, which
     `Conn.reusable` refuses, so the pool closes it and no test can tell.
+
+  A `BEGIN` that fails with its statement is not tested against PostgreSQL: a primary refuses
+  none the driver sends. `Tests/PostgresConn.lean` checks the connection against a model of
+  the server that refuses one.
 
 ### Serving with the typed store
 
@@ -705,6 +747,9 @@ These decisions are pure Lean, proved or tested, so no entry above holds them.
   and tested against recorded sessions of `psql` in `Tests/Postgres.lean`.
 - **A pool:** `Pool.step` in `Lanes/Lib/Pool.lean`, proved (`Pool.run_size`,
   `Pool.never_again`).
+- **The deadline of a connection's request:** `Deadline.Watch` in
+  `Lanes/Lib/Net/Deadline.lean`, proved (`Deadline.Watch.wake_close`,
+  `Deadline.Watch.wake_sleep`), model-checked in `Tests/Deadline.lean`.
 - **MD5 and PBKDF2:** `Lanes/Lib/Crypto/Md5.lean` and `Lanes/Lib/Crypto/Pbkdf2.lean`, tested
   against their RFCs' vectors and libpq's answers, not proved.
 - **The HTTP reader, on the responses the four writers write:** proved in

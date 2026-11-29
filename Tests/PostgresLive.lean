@@ -15,7 +15,7 @@ against it; CI runs them so nightly (`.github/workflows/services.yml`).
 
 Authentication by each method, and a wrong password refused; `localhost` by name, and the
 settings of libpq's variables and password file, which `psql` reads too; rows, `NULL`, UTF-8 and errors; a
-failed transaction's `COMMIT` rolled back; and runs of the store (`Lanes/Outside/Store/Basic.lean`)
+failed transaction's `COMMIT` rolled back; `BEGIN` sent with a statement; a request's deadline; and runs of the store (`Lanes/Outside/Store/Basic.lean`)
 on a table at read committed and at serializable, with two transactions interleaved and a
 `COMMIT` whose reply is lost, each recorded and checked against the model with
 `Store.State.run`: that the server behaves like the model is the premise of every theorem proved
@@ -112,8 +112,8 @@ def lostCommitRun (cfg : Client.Config) (isolation : Store.Isolation) : IO (Bool
   discard <| r.ask 1 (.insert 7 "seven")
   let some s := (← r.sessions.get).lookup 1 | return (false, r)
   r.events.modify (· ++ [.inl { id := 100, txn := 1, op := .commit }])
-  discard <| (s.tell (.submit 9 .commit)).block
-  let late ← (s.tell .broken).block
+  let (_, sending) ← s.tell (.submit 9 .commit)
+  let (late, _) ← s.tell .broken sending
   let lost := late.any (· == .reply 9 .unknown)
   r.events.modify (· ++ [.inr { id := 100, answer := .unknown }])
   IO.sleep 200
@@ -125,6 +125,61 @@ def lostCommitRun (cfg : Client.Config) (isolation : Store.Isolation) : IO (Bool
 def lostCommit (cfg : Client.Config) (isolation : Store.Isolation) : IO (Bool × Bool) := do
   let (lost, r) ← lostCommitRun cfg isolation
   return (lost, ← r.allowed [])
+
+/-- A request's deadline, 300 ms here. A statement that sleeps past it is answered `unknown` at
+the deadline, and its connection is then closed to requests. One started 200 ms after another,
+while the watcher sleeps towards the first one's deadline, still has 300 ms of its own. A
+connection idle for longer than the deadline answers its next request. -/
+def deadlines (cfg : Client.Config) : IO (List (String × Bool)) := do
+  let cfg := { cfg with timeout_ms := 300 }
+  let sleeps := Request.statement { sql := "SELECT pg_sleep(3)::text" }
+  let quick := Request.statement { sql := "SELECT 1" }
+  let .ok s ← (connect cfg).block | return [("postgres live: connects with a deadline", false)]
+  let first ← (s.exec quick).block
+  IO.sleep 200
+  let began ← IO.monoMsNow
+  let late ← (s.exec sleeps).block
+  let took := (← IO.monoMsNow) - began
+  let after ← (s.exec quick).block
+  let reusable := (← s.conn.get).reusable
+  (s.close).block
+  let .ok idle ← (connect cfg).block | return [("postgres live: connects with a deadline", false)]
+  discard <| (idle.exec quick).block
+  IO.sleep 700
+  let rested ← (idle.exec quick).block
+  (idle.close).block
+  return [
+    ("postgres live: a request past its deadline is answered unknown, at its own deadline",
+      first matches .rows _ && late == .unknown && 280 ≤ took && took < 1500),
+    ("postgres live: a connection whose request passed its deadline takes no other",
+      after == .refused .notReady && !reusable),
+    ("postgres live: a connection idle for longer than the deadline answers its next request",
+      rested matches .rows _) ]
+
+/-- `BEGIN` sent with a statement, as the server answers it: the statement's rows from inside
+the transaction at the isolation asked for, which then commits; and a statement that fails,
+which leaves the transaction `BEGIN` opened failed, so that its `COMMIT` rolls back. -/
+def batches (cfg : Client.Config) : IO (List (String × Bool)) := do
+  let .ok s ← (connect cfg).block | return [("postgres live: connects for a batch", false)]
+  let level := Request.beginThen .serializableReadOnly
+    { sql := "SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only'), $1::text",
+      params := [some "p"] }
+  let rows ← (s.exec level).block
+  let open? := (← s.conn.get).status == .inTx
+  let ended ← (s.exec .commit).block
+  let boom ← (s.exec (.beginThen .serializable { sql := "SELECT 1 / 0" })).block
+  let failed := (← s.conn.get).status == .failed
+  let undone ← (s.exec .commit).block
+  let idle := (← s.conn.get).reusable
+  (s.close).block
+  return [
+    ("postgres live: BEGIN sent with a statement: the statement's rows, read in the transaction it opened",
+      (match rows with
+        | .rows r => r.rows == [[some "serializable", some "on", some "p"]] && r.tag == "SELECT 1"
+        | _ => false) && open? && ended == .committed),
+    ("postgres live: a statement that fails after its BEGIN leaves the transaction failed, and its COMMIT rolls back",
+      (match boom with | .error fields => fields.any (·.value == "22012") | _ => false)
+        && failed && undone == .rolledBack && idle) ]
 
 def hasPsql : IO Bool := do
   try return (← IO.Process.output { cmd := "psql", args := #["--version"] }).exitCode == 0
@@ -246,6 +301,8 @@ def live : IO (List (String × Bool)) := do
   let (lostSer, lostSerAllowed) ← lostCommit trust .serializable
   let named ← byName port
   let withOptions ← options port
+  let timed ← deadlines trust
+  let batched ← batches trust
   let zero := match boom with
     | .error fields => fields.any (·.value == "22012")
     | _ => false
@@ -264,6 +321,6 @@ def live : IO (List (String × Bool)) := do
       skewSerAllowed && skewRcAllowed),
     ("postgres live: a COMMIT whose reply is lost is answered unknown", lostRc && lostSer),
     ("postgres live: what is read after a lost COMMIT is what the store model allows",
-      lostRcAllowed && lostSerAllowed) ] ++ named ++ withOptions
+      lostRcAllowed && lostSerAllowed) ] ++ named ++ withOptions ++ timed ++ batched
 
 end Tests.PostgresLive

@@ -35,6 +35,12 @@ their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lea
   (`Lanes/Db/ReadOnly.lean`).
 - **Replies.** `classify` says what a reply means for an attempt: rows, a serialization failure
   or deadlock (`40001`, `40P01`), a unique violation (`23505`), a connection lost, or another error, by its SQLSTATE.
+  `reply` says how the attempt goes on after an operation's statement: with the operation's
+  answer, or to its end.
+- **How an attempt begins.** `start` says what is sent first: nothing for a transaction with no
+  operation, which ends as it runs on any database (`start_committed`, `start_aborted`), else
+  `BEGIN` with the first operation's statement (`Request.beginThen`), whose reply `reply` reads
+  as that statement's.
 -/
 
 @[expose] public section
@@ -296,6 +302,32 @@ def classify : Reply → Verdict
   | .tooManyRows => .error "54000"
   | .committed | .rolledBack => .error ""
 
+/-- How an attempt goes on after the reply to an operation's statement, sent alone or with
+`BEGIN`: the operation's answer, or how the attempt ends. -/
+def reply {A : Type} (o : Op) (r : Reply) : Except (Attempt A) o.Ret :=
+  match classify r with
+  | .rows rows =>
+    match answer o rows with
+    | some ret => .ok ret
+    | none => .error (.error "")
+  | .conflict => .error .conflict
+  | .dropped => .error .dropped
+  | .error code => .error (.error code)
+
+/-- How an attempt begins. -/
+inductive Start (A : Type) where
+  /-- The transaction has no operation: nothing is sent, and the attempt ends so. -/
+  | done (attempt : Attempt A)
+  /-- `BEGIN` is sent with the statement of `o`, and `k` takes its answer. -/
+  | first (o : Op) (k : o.Ret → Txn A)
+
+def start {A : Type} : Txn A → Start A
+  | .pure a => .done (.committed a)
+  | .abort why => .done (.aborted why)
+  | .op o k =>
+    if o.valid then .first o k
+    else .done (.aborted s!"an operation on {o.table.name} that the schema does not admit")
+
 /-- How an attempt whose transaction answered `a` ended, by the reply to its `COMMIT`. -/
 def committed {A : Type} (a : A) : Reply → Attempt A
   | .committed => .committed a
@@ -304,6 +336,57 @@ def committed {A : Type} (a : A) : Reply → Attempt A
   | .unknown => .unknown
   | .rows _ | .rolledBack | .tooManyRows => .error ""
 
+/-! ## An attempt that sends nothing -/
+
+/-- An attempt that sends nothing ends committed or aborted. -/
+theorem start_done {A : Type} {t : Txn A} {a : Attempt A} (h : start t = .done a) :
+    (∃ x, a = .committed x) ∨ ∃ why, a = .aborted why := by
+  cases t with
+  | pure x => exact .inl ⟨x, by simpa [start] using h.symm⟩
+  | abort why => exact .inr ⟨why, by simpa [start] using h.symm⟩
+  | op o k =>
+    simp only [start] at h
+    split at h
+    · cases h
+    · exact .inr ⟨_, by simpa using h.symm⟩
+
+/-- An attempt that sends nothing and commits is the transaction's run on any database, which
+it leaves as it was. -/
+theorem start_committed {A : Type} {t : Txn A} {a : A} (h : start t = .done (.committed a))
+    (db : Db) : t.run db = .ok (a, db) := by
+  cases t with
+  | pure x => simp only [start, Start.done.injEq, Attempt.committed.injEq] at h; simp [Txn.run, h]
+  | abort why => simp [start] at h
+  | op o k => simp only [start] at h; split at h <;> simp at h
+
+/-- An attempt that sends nothing and aborts is the transaction's run on any database. -/
+theorem start_aborted {A : Type} {t : Txn A} {why : String} (h : start t = .done (.aborted why))
+    (db : Db) : t.run db = .error why := by
+  cases t with
+  | pure x => simp [start] at h
+  | abort w => simp only [start, Start.done.injEq, Attempt.aborted.injEq] at h; simp [Txn.run, h]
+  | op o k =>
+    simp only [start] at h
+    split at h
+    · cases h
+    · rename_i hv
+      simp only [Start.done.injEq, Attempt.aborted.injEq] at h
+      simp [Txn.run, Op.apply, hv, h]
+
+/-- An attempt sends `BEGIN` with a statement only for the transaction's first operation, and
+only if the schema admits it. -/
+theorem start_first {A : Type} {t : Txn A} {o : Op} {k : o.Ret → Txn A}
+    (h : start t = .first o k) : t = .op o k ∧ o.valid = true := by
+  cases t with
+  | pure x => simp [start] at h
+  | abort why => simp [start] at h
+  | op o' k' =>
+    simp only [start] at h
+    split at h
+    · rename_i hv
+      cases h
+      exact ⟨rfl, hv⟩
+    · cases h
 
 /-! ## A value reads back from its parameter -/
 
