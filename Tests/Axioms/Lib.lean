@@ -567,6 +567,12 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Pool.run_waiting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Pool.run_waiting
 
+/-- info: 'Lanes.Pool.step_connect' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pool.step_connect
+
+/-- info: 'Lanes.Pool.checkout_connect' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pool.checkout_connect
+
 /-- info: 'Lanes.Pool.never_again' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Pool.never_again
 

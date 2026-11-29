@@ -35,6 +35,8 @@ structure World where
   answered : List Nat := []
   /-- A broken connection handed out, or a client answered twice. -/
   violation : Bool := false
+  /-- A connection asked for that no client waits for. -/
+  needless : Bool := false
   full : Bool := false
   timedOut : Bool := false
   replaced : Bool := false
@@ -53,7 +55,8 @@ def perform (w : World) : Pool.Action → World
 
 def tell (w : World) (e : Pool.Event) : World :=
   let (pool, actions) := Pool.step cfg w.pool e
-  actions.foldl perform { w with pool }
+  let needless := actions.contains .connect && pool.waiting.length < pool.opening
+  actions.foldl perform { w with pool, needless := w.needless || needless }
 
 def next (w : World) : List (String × World) :=
   let asks := if w.clients < 4 then
@@ -80,6 +83,9 @@ def properties : List (Property World) :=
     .always "at most waiting_max clients wait" fun w => w.pool.waiting.length ≤ cfg.waiting_max,
     .always "a broken connection is never handed out again, and no client is answered twice"
       fun w => !w.violation,
+    .always "a connection is asked for only for a client waiting that none being opened will serve"
+      fun w => !w.needless,
+    .sometimes "a connection is asked for" fun w => 0 < w.pending,
     .always "the connections being opened are those asked for" fun w => w.pool.opening == w.pending,
     .always "a client waits only while there is no idle connection" fun w =>
       w.pool.waiting.isEmpty || w.pool.idle.isEmpty,

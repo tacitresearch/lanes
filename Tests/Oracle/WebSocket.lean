@@ -112,6 +112,16 @@ def tests : List (String × Bool) :=
       let evs := run (masked .text "Hel".toUTF8 (fin := false) ++ masked .ping "p".toUTF8
         ++ masked .continuation "lo".toUTF8)
       messagesOf evs == ["text:Hello"] && sentOf evs == encode { opcode := .pong, payload := "p".toUTF8 }),
+    ("websocket: a message after a fragmented one is read, whole or in fragments itself",
+      let parts := masked .text "Hel".toUTF8 (fin := false) ++ masked .continuation "lo".toUTF8
+      let evs := run (parts ++ masked .text "x".toUTF8 ++ parts ++ masked .binary ⟨#[1]⟩)
+      messagesOf evs == ["text:Hello", "text:x", "text:Hello", "binary:01"] && closedOf evs == none),
+    ("websocket: a connection that sent its close answers no ping, reads on, and ends at the peer's close, unanswered",
+      let (c, _) := ({} : Conn).close
+      let (c, evs) := c.receive (masked .ping "p".toUTF8 ++ masked .text "x".toUTF8)
+      let (_, last) := c.receive (masked .close (closePayload 1000))
+      messagesOf evs == ["text:x"] && sentOf evs == .empty && closedOf evs == none
+        && sentOf last == .empty && closedOf last == some 1000),
     ("websocket: a connection answers a close with the same close and ends",
       let evs := run (masked .close (closePayload 1000 "bye") ++ masked .text "late".toUTF8)
       messagesOf evs == [] && sentOf evs == encode { opcode := .close, payload := closePayload 1000 "bye" }

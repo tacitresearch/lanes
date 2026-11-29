@@ -241,6 +241,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - Unless asked otherwise, the client uses no TLS to this machine and full verification to any other host. proved: `Lanes.Postgres.SslMode.defaultFor_disable`, `Lanes.Postgres.SslMode.defaultFor_remote`
 - The client reads connection strings, URIs and service files as libpq 18 does, but for bytes that are not UTF-8. tested: `Tests/Oracle/Libpq.lean`, `Tests/PostgresSettings.lean`
 - The pool never has more than `max` connections open or being opened, nor more than `waiting_max` clients waiting. proved: `Lanes.Pool.run_size`, `Lanes.Pool.run_waiting`. trusts: "The PostgreSQL pool's IO"
+- The pool opens a connection only for a client waiting that no connection being opened will serve, and for a client that comes to wait so if there is room. proved: `Lanes.Pool.step_connect`, `Lanes.Pool.checkout_connect`. checked: `Tests/PostgresPool.lean`. trusts: "The PostgreSQL pool's IO"
 - The store model allows write skew and lost updates at read committed and refuses them at serializable; a lost `COMMIT` may or may not have taken effect. proved: `Lanes.Store.write_skew`, `Lanes.Store.lost_update`, `Lanes.Store.lost_commit_either`
 - PostgreSQL behaves like the store model at the isolation level chosen. trusted: "Models of external services". tested: `Tests/Oracle/Service/Postgres.lean`, `oracles/postgres/store.jsonl`
 - limit: Without channel binding, SCRAM shows that the server knows the password, not that it is the server meant.

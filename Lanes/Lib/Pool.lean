@@ -287,6 +287,65 @@ theorem run_waiting (p : State) (events : List Event) (h : p.waiting.length ≤ 
   | nil => exact h
   | cons e rest ih => exact ih _ (step_waiting cfg p e h)
 
+/-! ## A connection is opened only for a client waiting -/
+
+theorem refill_connect {p : State} (h : .connect ∈ (refill cfg p).2) :
+    (refill cfg p).1.opening ≤ (refill cfg p).1.waiting.length := by
+  unfold refill at h ⊢
+  split at h
+  · rename_i hr
+    rw [ite_eq_left hr]
+    exact hr.1
+  · simp at h
+
+theorem hand_connect (p : State) (c : Nat) : .connect ∉ (hand p c).2 := by
+  unfold hand
+  split <;> simp
+
+/-- A step that opens a connection leaves no more being opened than clients waiting. -/
+theorem step_connect {p : State} {e : Event} (h : .connect ∈ (step cfg p e).2) :
+    (step cfg p e).1.opening ≤ (step cfg p e).1.waiting.length := by
+  cases e with
+  | checkout w =>
+    simp only [step, onCheckout] at h ⊢
+    split at h
+    · simp at h
+    · split at h
+      · simp at h
+      · rename_i hf
+        simp only [ite_eq_right hf]
+        exact refill_connect cfg h
+  | opened c =>
+    simp only [step, onOpened] at h
+    split at h
+    · simp at h
+    · exact absurd h (hand_connect _ _)
+  | failed =>
+    simp only [step, onFailed] at h ⊢
+    repeat' split at h
+    all_goals try simp at h
+    simp only [*]
+    exact refill_connect cfg h
+  | checkin c reusable =>
+    simp only [step, onCheckin] at h ⊢
+    repeat' split at h
+    all_goals try simp at h
+    · exact absurd h (hand_connect _ _)
+    · simp only [*]
+      exact refill_connect cfg h
+  | expire w =>
+    simp only [step, onExpire] at h
+    split at h <;> simp at h
+
+/-- A client left waiting has one opened, if none being opened will serve it and there is room. -/
+theorem checkout_connect {p : State} {w : Nat} (hi : p.idle = [])
+    (hw : p.waiting.length < cfg.waiting_max) (ho : p.opening ≤ p.waiting.length)
+    (hs : p.size < cfg.max) : step cfg p (.checkout w)
+      = ({ p with waiting := p.waiting ++ [w], opening := p.opening + 1 }, [.connect]) := by
+  simp only [State.size] at hs
+  simp [step, onCheckout, refill, State.size, hi, Nat.not_le.mpr hw, Nat.lt_succ_of_le ho,
+    show p.busy.length + p.opening < cfg.max by simpa [hi] using hs]
+
 /-! ## A broken connection is never handed out again -/
 
 /-- The connection `c` is not in the pool. -/
