@@ -27,6 +27,11 @@ the transaction is the one the last `ReadyForQuery` reported. A connection that 
 receives what the protocol does not allow answers every request in flight with `unknown`, and
 closes (rule 3.1).
 
+A reply's rows are kept up to `rows_max` rows and `replyBytes_max` bytes (`rowBytes`). The rows
+past either are read and dropped, to the reply's `ReadyForQuery`, and the request is answered
+`tooLarge`. The connection stays open, and the state of the transaction is the one the server
+reports.
+
 `beginThen` is `BEGIN` and a transaction's first statement as one request, so that a transaction
 takes one round trip fewer:
 
@@ -117,8 +122,9 @@ inductive Reply where
   /-- No transaction was committed: a `ROLLBACK`, or a `COMMIT` in a transaction that had failed
   or outside one. -/
   | rolledBack
-  /-- More than `rows_max` rows; the rest were read and dropped. -/
-  | tooManyRows
+  /-- More than `rows_max` rows, or than `replyBytes_max` bytes of them; the rest were read and
+  dropped. -/
+  | tooLarge
   | refused (why : Refusal)
   /-- The connection ended before the reply: whether the request took effect is unknown. -/
   | unknown
@@ -192,6 +198,8 @@ structure Config where
   /-- A message's length, counting its four bytes of length. -/
   message_max : Nat := 1048576
   rows_max : Nat := 100000
+  /-- The bytes of one reply's rows (`rowBytes`). -/
+  replyBytes_max : Nat := 67108864
   inflight_max : Nat := 16
   /-- The server holds each prepared statement, with its plan, until the connection ends. -/
   prepared_max : Nat := 128
@@ -230,6 +238,8 @@ structure Pending where
   /-- Newest first. -/
   rows : List (List (Option String)) := []
   count : Nat := 0
+  /-- The bytes of `rows`, and of the row that passed `replyBytes_max` if one did. -/
+  bytes : Nat := 0
   tag : Option String := none
   error : Option (List Field) := none
   preparing : Option Preparing := none
@@ -415,7 +425,7 @@ def outcome (p : Pending) (before after : TxStatus) : Reply :=
       if p.tag = some "COMMIT" ∧ before = .inTx ∧ after = .idle then .committed else .rolledBack
     | .rollback => .rolledBack
     | _ =>
-      if cfg.rows_max < p.count then .tooManyRows
+      if cfg.rows_max < p.count ∨ cfg.replyBytes_max < p.bytes then .tooLarge
       else .rows { columns := p.columns, rows := p.rows.reverse, tag := p.tag.getD "" }
 
 def texts : List (Option ByteArray) → Option (List (Option String))
@@ -425,6 +435,11 @@ def texts : List (Option ByteArray) → Option (List (Option String))
     let s ← String.fromUTF8? v
     let rest ← texts rest
     pure (some s :: rest)
+
+/-- The bytes of a row as the server sends it: each value's four bytes of length, and its
+bytes. -/
+def rowBytes (row : List (Option String)) : Nat :=
+  (row.map fun v => 4 + (v.map (·.utf8ByteSize)).getD 0).sum
 
 /-- A message that is a part of the reply at the head of the queue. -/
 def onReply (c : Conn) (p : Pending) (rest : List Pending) : Backend → Conn × List Action
@@ -439,10 +454,14 @@ def onReply (c : Conn) (p : Pending) (rest : List Pending) : Backend → Conn ×
   | .noticeResponse _ | .parameterStatus .. => (c, [])
   | .rowDescription columns => ({ c with queue := { p with columns := columns.map (·.name) } :: rest }, [])
   | .dataRow values =>
-    if cfg.rows_max ≤ p.count then ({ c with queue := { p with count := p.count + 1 } :: rest }, [])
+    if cfg.rows_max ≤ p.count ∨ cfg.replyBytes_max < p.bytes then
+      ({ c with queue := { p with count := p.count + 1 } :: rest }, [])
     else
       match texts values with
-      | some row => ({ c with queue := { p with rows := row :: p.rows, count := p.count + 1 } :: rest }, [])
+      | some row =>
+        let bytes := p.bytes + rowBytes row
+        let rows := if bytes ≤ cfg.replyBytes_max then row :: p.rows else p.rows
+        ({ c with queue := { p with rows, count := p.count + 1, bytes } :: rest }, [])
       | none => fail c .protocol
   | .commandComplete tag => ({ c with queue := { p with tag := some tag } :: rest }, [])
   | .errorResponse fields => ({ c with queue := { p with error := some fields } :: rest }, [])

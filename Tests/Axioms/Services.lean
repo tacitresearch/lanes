@@ -149,6 +149,9 @@ import Lanes.Services
 /-- info: 'Lanes.Postgres.Conn.step_buffer' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.step_buffer
 
+/-- info: 'Lanes.Postgres.Conn.run_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.run_kept
+
 /-- info: 'Lanes.Postgres.Conn.onMessage_saslFinal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.onMessage_saslFinal
 
@@ -281,6 +284,9 @@ import Lanes.Services
 /-- info: 'Lanes.Postgres.Sql.start_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.start_first
 
+/-- info: 'Lanes.Postgres.Sql.committed_retried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Sql.committed_retried
+
 /-- info: 'Lanes.Postgres.Sql.decode_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.decode_param
 
@@ -336,3 +342,25 @@ import Lanes.Services
 
 /-- info: 'Lanes.Payments.succeeded_terminal' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Payments.succeeded_terminal
+
+/-- info: 'Lanes.Payments.Status.ofWire?_wire' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Payments.Status.ofWire?_wire
+
+-- Lanes.Services.Stripe.ClientSound
+/-- info: 'Lanes.Stripe.call_form' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.call_form
+
+/-- info: 'Lanes.Stripe.call_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.call_key
+
+/-- info: 'Lanes.Stripe.jobKey_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.jobKey_injective
+
+/-- info: 'Lanes.Stripe.sendable_live' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.sendable_live
+
+/-- info: 'Lanes.Stripe.verified_signed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.verified_signed
+
+/-- info: 'Lanes.Stripe.event?_reported' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.event?_reported
