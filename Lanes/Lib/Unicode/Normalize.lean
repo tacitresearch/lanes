@@ -37,14 +37,14 @@ namespace Lanes.Unicode
 
 namespace Hangul
 
-def syllableBase : Nat := 0xAC00
-def leadBase : Nat := 0x1100
-def vowelBase : Nat := 0x1161
-def trailBase : Nat := 0x11A7
-def leadCount : Nat := 19
-def vowelCount : Nat := 21
-def trailCount : Nat := 28
-def syllableCount : Nat := leadCount * vowelCount * trailCount
+abbrev syllableBase : Nat := 0xAC00
+abbrev leadBase : Nat := 0x1100
+abbrev vowelBase : Nat := 0x1161
+abbrev trailBase : Nat := 0x11A7
+abbrev leadCount : Nat := 19
+abbrev vowelCount : Nat := 21
+abbrev trailCount : Nat := 28
+abbrev syllableCount : Nat := leadCount * vowelCount * trailCount
 
 /-- A syllable as its lead, its vowel and its trail if it has one. -/
 def decompose? (c : Char) : Option (List Char) :=
@@ -67,7 +67,22 @@ def compose? (first second : Char) : Option Char :=
     some (Char.ofNat (a + (b - trailBase)))
   else none
 
+/-- A lead, a vowel or a trail: U+1100 to U+11C2. -/
+def jamo (code : Nat) : Bool := leadBase ≤ code && code < trailBase + trailCount
+
 end Hangul
+
+def pairKey (first second : Nat) : Nat := first * 0x110000 + second
+
+/-- No code point below this has a decomposition. -/
+def Normalization.firstDecomposition : Nat := 0xC0
+
+/-- A character's decomposition, given each code point's that the table has. -/
+def decomposeWith (decompositions : Std.HashMap Nat (List Char)) (c : Char) : List Char :=
+  if c.toNat < Normalization.firstDecomposition then [c]
+  else match Hangul.decompose? c with
+    | some jamo => jamo
+    | none => decompositions.getD c.toNat [c]
 
 structure Normalization where
   /-- Canonical_Combining_Class, by code point. -/
@@ -76,8 +91,77 @@ structure Normalization where
   decompositions : Std.HashMap Nat (List Char)
   /-- Each primary composite, under the `pairKey` of the two it composes from. -/
   compositions : Std.HashMap Nat Char
+  /-- No character of a decomposition decomposes. -/
+  whole : ∀ (code : Nat) (parts : List Char), decompositions[code]? = some parts →
+    ∀ d ∈ parts, decomposeWith decompositions d = [d]
+  /-- No lead, vowel or trail has a decomposition. -/
+  jamo : ∀ code : Nat, Hangul.jamo code → decompositions[code]? = none
+  /-- A composite decomposes to what the two it composes from decompose to. -/
+  composite : ∀ first second composite : Char,
+    compositions[pairKey first.toNat second.toNat]? = some composite →
+      decomposeWith decompositions composite
+        = decomposeWith decompositions first ++ decomposeWith decompositions second
 
-def pairKey (first second : Nat) : Nat := first * 0x110000 + second
+/-- The decompositions with no character that decomposes, and of no lead, vowel or trail. -/
+def wholeDecompositions (all : Std.HashMap Nat (List Char)) : Std.HashMap Nat (List Char) :=
+  all.filter fun code parts =>
+    !Hangul.jamo code && parts.all fun d => decomposeWith all d == [d]
+
+/-- The composites that decompose to what the two they compose from decompose to. -/
+def wholeCompositions (decompositions : Std.HashMap Nat (List Char))
+    (all : Std.HashMap Nat Char) : Std.HashMap Nat Char :=
+  all.filter fun key composite =>
+    decomposeWith decompositions composite
+      == decomposeWith decompositions (Char.ofNat (key / 0x110000))
+        ++ decomposeWith decompositions (Char.ofNat (key % 0x110000))
+
+theorem decomposeWith_filter {all : Std.HashMap Nat (List Char)} {d : Char}
+    (keep : Nat → List Char → Bool) (h : decomposeWith all d = [d]) :
+    decomposeWith (all.filter keep) d = [d] := by
+  simp only [decomposeWith] at h ⊢
+  split
+  · rfl
+  · next above =>
+    simp only [above, ↓reduceIte] at h
+    split
+    · next found => simpa [found] using h
+    · next found =>
+      simp only [found, Std.HashMap.getD_eq_getD_getElem?] at h
+      rw [Std.HashMap.getD_eq_getD_getElem?, Std.HashMap.getElem?_filter']
+      cases lookup : all[d.toNat]? with
+      | none => rfl
+      | some parts =>
+        obtain rfl : parts = [d] := by simpa [lookup] using h
+        cases kept : keep d.toNat [d] <;> simp [Option.filter, kept]
+
+theorem wholeDecompositions_whole (all : Std.HashMap Nat (List Char)) (code : Nat)
+    (parts : List Char) (h : (wholeDecompositions all)[code]? = some parts) (d : Char)
+    (hd : d ∈ parts) : decomposeWith (wholeDecompositions all) d = [d] := by
+  rw [wholeDecompositions, Std.HashMap.getElem?_filter', Option.filter_eq_some_iff] at h
+  have kept := (Bool.and_eq_true _ _ ▸ h.2).2
+  exact decomposeWith_filter _ (by simpa using List.all_eq_true.mp kept d hd)
+
+theorem wholeDecompositions_jamo (all : Std.HashMap Nat (List Char)) (code : Nat)
+    (h : Hangul.jamo code) : (wholeDecompositions all)[code]? = none := by
+  rw [wholeDecompositions, Std.HashMap.getElem?_filter']
+  cases all[code]? <;> simp [Option.filter, h]
+
+theorem wholeCompositions_composite (decompositions : Std.HashMap Nat (List Char))
+    (all : Std.HashMap Nat Char) (first second composite : Char)
+    (h : (wholeCompositions decompositions all)[pairKey first.toNat second.toNat]?
+      = some composite) :
+    decomposeWith decompositions composite
+      = decomposeWith decompositions first ++ decomposeWith decompositions second := by
+  rw [wholeCompositions, Std.HashMap.getElem?_filter', Option.filter_eq_some_iff] at h
+  have valid : second.toNat < 0x110000 := by
+    have := second.valid
+    simp only [Char.toNat, UInt32.isValidChar, Nat.isValidChar] at this ⊢
+    omega
+  have first_eq : pairKey first.toNat second.toNat / 0x110000 = first.toNat := by
+    simp only [pairKey]; omega
+  have second_eq : pairKey first.toNat second.toNat % 0x110000 = second.toNat := by
+    simp only [pairKey]; omega
+  simpa [first_eq, second_eq] using h.2
 
 /-- A line per code point: the code point and what it maps to, in hex. -/
 def readMappings (text : String) : List (Nat × List Nat) :=
@@ -96,26 +180,32 @@ def expand (mappings : Std.HashMap Nat (List Nat)) : (depth : Nat) → Nat → L
 /-- `scripts/unicode-tables.py` refuses data with a decomposition this many mappings deep. -/
 def decompositionDepth : Nat := 4
 
-@[never_extract] def buildNormalization (_ : Unit) : Normalization :=
-  let mappings := readMappings decompositionText
+/-- The tables of three texts in the form of `NormalizationData`'s. A line that would break
+`Normalization.whole`, `jamo` or `composite` is left out. -/
+def Normalization.read (classes decompositions exclusions : String) : Normalization :=
+  let mappings := readMappings decompositions
   let byCode : Std.HashMap Nat (List Nat) := Std.HashMap.ofList mappings
-  let excluded : Std.HashSet Nat :=
-    Std.HashSet.ofList ((compositionExclusionText.splitOn "\n").map hexNat)
-  { classes := .ofRuns (readRuns (·.toNat?.getD 0) combiningClassText)
-    decompositions := mappings.foldl (init := {}) fun m (code, _) =>
-      m.insert code ((expand byCode decompositionDepth code).map Char.ofNat)
-    compositions := mappings.foldl (init := {}) fun m (code, to) =>
-      match to with
-      | [first, second] =>
-        if excluded.contains code then m else m.insert (pairKey first second) (Char.ofNat code)
-      | _ => m }
+  let excluded : Std.HashSet Nat := Std.HashSet.ofList ((exclusions.splitOn "\n").map hexNat)
+  let whole := wholeDecompositions <| mappings.foldl (init := {}) fun m (code, _) =>
+    m.insert code ((expand byCode decompositionDepth code).map Char.ofNat)
+  let pairs : Std.HashMap Nat Char := mappings.foldl (init := {}) fun m (code, to) =>
+    match to with
+    | [first, second] =>
+      if excluded.contains code then m else m.insert (pairKey first second) (Char.ofNat code)
+    | _ => m
+  { classes := .ofRuns (readRuns (·.toNat?.getD 0) classes)
+    decompositions := whole
+    compositions := wholeCompositions whole pairs
+    whole := wholeDecompositions_whole _
+    jamo := wholeDecompositions_jamo _
+    composite := wholeCompositions_composite _ _ }
+
+@[never_extract] def buildNormalization (_ : Unit) : Normalization :=
+  .read combiningClassText decompositionText compositionExclusionText
 
 def normalization : Thunk Normalization := Thunk.mk buildNormalization
 
 namespace Normalization
-
-/-- No code point below this has a decomposition. -/
-def firstDecomposition : Nat := 0xC0
 
 /-- No code point below this has a combining class, or composes with the one before it. -/
 def firstMark : Nat := 0x300
@@ -124,10 +214,7 @@ def combiningClass (t : Normalization) (c : Char) : Nat :=
   if c.toNat < firstMark then 0 else t.classes.get 0 c.toNat
 
 def decompose (t : Normalization) (c : Char) : List Char :=
-  if c.toNat < firstDecomposition then [c]
-  else match Hangul.decompose? c with
-    | some jamo => jamo
-    | none => t.decompositions.getD c.toNat [c]
+  decomposeWith t.decompositions c
 
 def composePair (t : Normalization) (first second : Char) : Option Char :=
   if second.toNat < firstMark then none
@@ -192,7 +279,7 @@ theorem flushMarks_nil (out : List Classed) : flushMarks [] out = out := by
 
 theorem decompose_of_lt (t : Normalization) {c : Char} (h : c.toNat < firstDecomposition) :
     t.decompose c = [c] := by
-  simp [decompose, h]
+  simp [decompose, decomposeWith, h]
 
 theorem addOrdered_of_lt (t : Normalization) {c : Char} (h : c.toNat < firstDecomposition)
     (out : List Classed) : t.addOrdered (out, []) c = ((0, c) :: out, []) := by
