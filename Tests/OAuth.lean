@@ -315,6 +315,7 @@ def keysTests : List (String × Bool) :=
         && isFetch claimed && after.length == 2 && kids after "a" == [some "k1"]
         && fetchedAt after "a" == some 0 && fetchedAt after "b" == some 500
         && got.map (·.kid) == [some "k2"] && put.length == 2
+        && (Keys.put both "b" 500 none).1.map (·.kid) == [some "k2"]
         && kids put "a" == [some "k1"] && kids put "b" == [some "k2"]),
     ("oauth keys: a fetch that was not answered keeps a provider's keys",
       let all := [("id", held)]
