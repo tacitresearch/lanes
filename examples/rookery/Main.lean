@@ -61,8 +61,11 @@ def main (args : List String) : IO UInt32 := do
       password := { cost, pepper := secrets.extract 32 64 }
       origin := e.origin
       secure := false }
+  let some config := if h : maxPerWindow < 2 ^ 63
+      then some ({ maxPerWindow, lockout_s, maxPerWindow_lt := h } : Config) else none
+    | IO.eprintln "rookery: maxPerWindow is below 2 ^ 63"; return 2
   let d : Serve.Deployment :=
-    { config := { maxPerWindow, lockout_s }, settings
+    { config, settings
       server := { host := e.host, port := port.toUInt16, poll_ms := 500 }
       postgres := ← Postgres.Client.fromEnv ((e.database.map (·.reveal)).getD "")
       migrations := ← Postgres.Typed.readMigrations e.migrations }

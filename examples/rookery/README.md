@@ -52,8 +52,10 @@ acted on is refused (`409`).
   (`Auth.Password.hash`), a log-in's checked against the stored hash (`Auth.Password.verify`).
 - `Rookery/Serve.lean`: the gate, and behind it each request's transaction run on PostgreSQL
   (`Postgres.Typed.serve`), and `arrive`, which reads a log-in's stored hash in a transaction of
-  its own. It decides nothing. The log-in's transaction aborts when the hash stored by then is
-  another than the one its password was checked against, and the log-in is answered `503`.
+  its own. It decides nothing: whose hash is read is `Web.hashToRead`, and what a request whose
+  hash was not read is answered is `Web.entered`. The log-in's transaction aborts when the hash
+  stored by then is another than the one its password was checked against, and the log-in is
+  answered `503`.
 - `migrations/`: the tables, in SQL.
 
 Time is the request's, in seconds. A window lasts `window_s` from its first post; a lock lifts at
@@ -63,8 +65,8 @@ that meets it.
 
 ## The claims
 
-Each is a theorem in `Rookery/Proofs.lean`, for every configuration whose bounds fit 63 bits,
-gated in `Rookery/Proofs/Axioms.lean`. They are proved per transaction, and the store runs
+Each is a theorem in `Rookery/Proofs.lean`, for every configuration, gated in
+`Rookery/Proofs/Axioms.lean`. They are proved per transaction, and the store runs
 transactions at `SERIALIZABLE`, so they hold in every database the store's model allows after
 every run: with lost `COMMIT`s, failures, retries, calls taking effect late, and restarts
 (`Db.invariant`, `Txn.All.others`).
@@ -140,7 +142,8 @@ Also tested, without a socket (`Check.lean`, `Bridge`): a session cookie makes a
 account whatever the form says; a cookie or a token whose payload is changed does not verify; a
 form token of another session is refused; a session cookie is no API token; an API change
 without `seq` is refused; a sign-up's password enters only as its hash; a log-in's is checked
-against the stored hash, and one stored at another cost is made again at the deployment's; what
+against the stored hash, and one stored at another cost is made again at the deployment's; a
+hash is read for a log-in only, and a log-in whose hash was not read is answered `503`; what
 enters holds no password, no cookie and no token; a header the server writes that a client sends
 is dropped.
 

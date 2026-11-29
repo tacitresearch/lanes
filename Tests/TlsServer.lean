@@ -332,14 +332,19 @@ def webSocket (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String 
     return none
   p.send (Tests.WebSocket.masked .text "over tls".toUTF8)
   let echoed ← frame
-  server.stop
+  let stopping ← async server.stop
   let closed ← frame
+  let ended ← within 5000 do
+    await stopping
+    p.recv
   p.socket.close
   return [
     ("tls server: a WebSocket over TLS opens with 101, and a text is echoed to its sender",
       head.startsWith "HTTP/1.1 101" && echoed.any (Tests.WebSocket.isText "over tls")),
     ("tls server: a WebSocket over TLS is closed when the server stops",
-      closed.any (·.opcode == .close)) ]
+      closed.any (·.opcode == .close)),
+    ("tls server: a WebSocket over TLS whose peer does not answer its close is ended at \
+      close_ms, and stop returns", ended matches some none) ]
 
 /-- Whether readiness over TLS answers `want` within ten seconds. -/
 def readiness (port : UInt16) (trust : Tls.Trust) (want : Nat) : Async Bool :=
