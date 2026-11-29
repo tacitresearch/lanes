@@ -129,17 +129,16 @@ variable {Q A : Type} {h : Handler Q A}
 
 /-- **A query in the model.** A call that takes effect leaves the world's database as it was,
 or is of a request that is not a query. -/
-theorem World.effects_queries [DecidableEq Q] (queries : Queries h) {w w' : World Q A}
-    (hw : w' ∈ w.effects h) :
-    w'.db = w.db ∨ ∃ q a, queries q = none ∧ (h q).run w.db = .ok (a, w'.db) := by
-  have step : ∀ q a, (h q).run w.db = .ok (a, w'.db) →
-      w'.db = w.db ∨ ∃ q a, queries q = none ∧ (h q).run w.db = .ok (a, w'.db) := by
-    intro q a hrun
+theorem World.effects_queries [DecidableEq Q] (queries : Queries h)
+    {ctxs : Call Q → List (Handler.Ctx h.ids)} {w w' : World Q A} (hw : w' ∈ w.effects h ctxs) :
+    w'.db = w.db ∨ ∃ c q a, queries q = none ∧ (h.txnAt c q).run w.db = .ok (a, w'.db) := by
+  have step : ∀ c q a, (h.txnAt c q).run w.db = .ok (a, w'.db) →
+      w'.db = w.db ∨ ∃ c q a, queries q = none ∧ (h.txnAt c q).run w.db = .ok (a, w'.db) := by
+    intro c q a hrun
     cases hq : queries q with
-    | none => exact .inr ⟨q, a, hq, hrun⟩
-    | some r => exact .inl (r.val.run_txn_ok.mp (r.property ▸ hrun)).2
-  rcases World.mem_effects hw with ⟨c, -, a, hrun, -⟩ | ⟨q, -, a, hrun, -⟩
-  · exact step c.request a hrun
-  · exact step q a hrun
+    | none => exact .inr ⟨c, q, a, hq, hrun⟩
+    | some r => exact .inl (r.val.run_txn_ok.mp (r.property c ▸ hrun)).2
+  rcases World.mem_effects hw with ⟨c, -, x, -, a, hrun, -⟩ | ⟨c, -, x, -, a, hrun, -⟩ <;>
+    exact step x c.request a hrun
 
 end Lanes.Db

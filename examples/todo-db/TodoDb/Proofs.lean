@@ -9,8 +9,9 @@ import Lanes.Proofs
 The invariant of the to-do list, proved per transaction: a user's to-dos are unique by title, and
 to-dos by id (`Unique`). Each transaction of the checked handler keeps it (`preserves`): `add`
 inserts only after a lookup by `by_title` found nothing, `complete` replaces a to-do by one with
-its owner and title, `remove` deletes, `list` only reads. So every database the store model allows
-after every run satisfies it (`unique_always`, through `Db.invariant`): with lost `COMMIT`s, calls
+its owner and title, `remove` deletes, `list` only reads. The proof reads nothing of the id an
+`add` is given, so it holds for every context. So every database the store model allows after
+every run satisfies it (`unique_always`, through `Db.invariant`): with lost `COMMIT`s, calls
 taking effect late, and the actor's retries.
 -/
 
@@ -49,15 +50,12 @@ theorem rows_after {o : Op} {db : Db} {r : o.Ret} {db' : Db} (h : o.apply db = .
   rw [Op.rows_apply o h, ht]
   simp [hw]
 
-theorem insert_preserves (owner : Int64) (title : String) {db : Db}
+theorem insert_preserves (id owner : Int64) (title : String) {db : Db}
     (hfree : ∀ r ∈ db.rows todos.table.name, todos.byTitle.project r ≠ [.int owner, .text title])
-    (hu : Unique db) {a : Answer} {db' : Db} (h : (insertNew owner title).run db = .ok (a, db')) :
+    (hu : Unique db) {a : Answer} {db' : Db} (h : (insertNew id owner title).run db = .ok (a, db')) :
     Unique db' := by
   unfold insertNew at h
   simp only [Txn.bind_eq] at h
-  obtain ⟨id, db₁, hid, h⟩ := Txn.run_bind_ok_inv h
-  have hdb₁ : db₁ = db := (TableOf.scan_reads _ _ |>.bind fun _ => by split <;> exact .pure _).run hid
-  rw [hdb₁] at h
   obtain ⟨b, db₂, hins, h⟩ := Txn.run_bind_ok_inv h
   have hdb' : db' = db₂ := by
     split at h
@@ -80,8 +78,8 @@ theorem insert_preserves (owner : Int64) (title : String) {db : Db}
       obtain ⟨x, hx, hkx⟩ := List.mem_map.mp hm
       exact hkeys x hx hkx
 
-theorem add_preserves (owner : Int64) (title : String) {db : Db} (hu : Unique db) {a : Answer}
-    {db' : Db} (h : (add true owner title).run db = .ok (a, db')) : Unique db' := by
+theorem add_preserves (id owner : Int64) (title : String) {db : Db} (hu : Unique db) {a : Answer}
+    {db' : Db} (h : (add true id owner title).run db = .ok (a, db')) : Unique db' := by
   simp only [add, ↓reduceIte, Txn.bind_eq] at h
   obtain ⟨ts, db₁, hl, h⟩ := Txn.run_bind_ok_inv h
   have hdb₁ : db₁ = db := (TableOf.lookup_reads _ _ _ _).run hl
@@ -89,7 +87,7 @@ theorem add_preserves (owner : Int64) (title : String) {db : Db} (hu : Unique db
   cases ts with
   | cons t _ => simp at h; rw [← h.2]; exact hu
   | nil =>
-    refine insert_preserves owner title (fun r hr hp => ?_) hu h
+    refine insert_preserves id owner title (fun r hr hp => ?_) hu h
     simp only [TableOf.lookup, Txn.bind_eq] at hl
     obtain ⟨found, db₂, hscan, hmap⟩ := Txn.run_bind_ok_inv hl
     have hlen := Txn.run_mapM_length _ found hmap
@@ -194,11 +192,11 @@ theorem remove_preserves (owner id : Int64) {db : Db} (hu : Unique db) {a : Answ
       exact ⟨hu.1.sublist (List.filter_sublist.map _), hu.2.sublist (List.filter_sublist.map _)⟩
     · simp at h; rw [← h.2]; exact hu
 
-/-- Every transaction of the checked handler keeps the invariant. -/
+/-- Every transaction of the checked handler keeps the invariant, whatever id it is given. -/
 theorem preserves : Preserves (handler true) Unique := by
-  intro q db a db' hu h
+  intro c q db a db' hu h
   cases q with
-  | add owner title => exact add_preserves owner title hu h
+  | add owner title => exact add_preserves _ owner title hu h
   | complete owner id => exact complete_preserves owner id hu h
   | remove owner id => exact remove_preserves owner id hu h
   | list owner =>
@@ -213,11 +211,13 @@ theorem unique_empty : Unique (Db.empty schema) := by
 
 /-- **A user's to-dos are unique by title in every database the store may hold**, after every
 run the store model allows at `SERIALIZABLE` with the checked handler: lost `COMMIT`s, failures,
-calls taking effect late, and every call still outstanding taking effect. -/
+calls taking effect late, every call still outstanding taking effect, and whatever ids the calls
+are given. -/
 theorem unique_always {σ : Lanes.Signature} (cfg : Lanes.Db.Config) (port : Port σ Request Answer)
-    {events : List (Lanes.Event σ)} {s : Lanes.Db.State Request Answer}
-    (hrun : (outside cfg (handler true) (Db.empty schema) port).after events = some s) :
-    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler true) w.fuel, Unique w'.db :=
+    (ctxs : Call Request → List (Handler.Ctx (handler true).ids)) {events : List (Lanes.Event σ)}
+    {s : Lanes.Db.State Request Answer}
+    (hrun : (outside cfg (handler true) (Db.empty schema) port ctxs).after events = some s) :
+    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler true) ctxs w.fuel, Unique w'.db :=
   invariant cfg port unique_empty preserves hrun
 
 end TodoDb

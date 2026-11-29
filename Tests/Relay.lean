@@ -20,9 +20,10 @@ abbrev Q := Bool
 abbrev A := Nat
 
 /-- `true` commits, `false` aborts. -/
-def handler : Handler Q A
-  | true => pure 7
-  | false => .abort "refused"
+def handler : Handler Q A where
+  txn
+    | true => pure 7
+    | false => .abort "refused"
 
 def requests : List (Nat × Q) := [(1, true), (2, false)]
 

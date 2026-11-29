@@ -35,6 +35,7 @@ public import Lanes.Lib.Compress.Gzip
 public import Lanes.Lib.Compress.Inflate
 public import Lanes.Db.Basic
 public import Lanes.Db.Columns
+public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
 public import Lanes.Db.Model
 public import Lanes.Db.Once

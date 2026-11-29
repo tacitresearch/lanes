@@ -26,9 +26,10 @@ abbrev Q := Bool
 abbrev A := Nat
 
 /-- `true` commits, `false` aborts. -/
-def handler : Handler Q A
-  | true => pure 7
-  | false => .abort "refused"
+def handler : Handler Q A where
+  txn
+    | true => pure 7
+    | false => .abort "refused"
 
 def bridge : Bridge (Relay.sig Q A) where
   decode id request :=
@@ -142,12 +143,13 @@ lanes_data structure Count where
   table counts key name
 
 /-- `true` adds one and answers the count; `false` aborts. -/
-def counting : Handler Q A
-  | true => do
-    let c := (← counts.get [.text "main"]).getD { name := "main", value := 0 }
-    let _ ← counts.upsert { c with value := c.value + 1 }
-    return (c.value + 1).toInt.toNat
-  | false => .abort "refused"
+def counting : Handler Q A where
+  txn
+    | true => do
+      let c := (← counts.get [.text "main"]).getD { name := "main", value := 0 }
+      let _ ← counts.upsert { c with value := c.value + 1 }
+      return (c.value + 1).toInt.toNat
+    | false => .abort "refused"
 
 def loopback (gate : GateConfig := {}) : Loopback (Relay.system Q A) bridge gate :=
   Loopback.handler bridge counting (Db.Db.empty [counts.table]) gate

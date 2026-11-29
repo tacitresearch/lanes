@@ -40,10 +40,11 @@ lanes_data structure Tally where
   table tallies key name
 
 /-- `a` set to one more than `b`. -/
-def follow : Handler Unit Int64 := fun () => do
-  let b := ((← tallies.get [.text "b"]).map (·.count)).getD 0
-  let _ ← tallies.upsert { name := "a", count := b + 1 }
-  return b + 1
+def follow : Handler Unit Int64 where
+  txn _ := do
+    let b := ((← tallies.get [.text "b"]).map (·.count)).getD 0
+    let _ ← tallies.upsert { name := "a", count := b + 1 }
+    return b + 1
 
 def exec (s : Session) (sql : String) : Async Reply :=
   s.exec (.statement { sql })
@@ -70,10 +71,11 @@ def againstCommitting (cfg : Client.Config) (store : Typed.Store Unit Int64) :
   return some (← await call, committed)
 
 /-- One more in `a`, which `follow` left at 8: it reads the row, then writes it. -/
-def add : Handler Unit Int64 := fun () => do
-  let a := ((← tallies.get [.text "a"]).map (·.count)).getD 0
-  let _ ← tallies.upsert { name := "a", count := a + 1 }
-  return a + 1
+def add : Handler Unit Int64 where
+  txn _ := do
+    let a := ((← tallies.get [.text "a"]).map (·.count)).getD 0
+    let _ ← tallies.upsert { name := "a", count := a + 1 }
+    return a + 1
 
 /-- Two calls of `store` at once, each of which has read `a` before either writes it: another
 session holds the row until both wait for it, then lets go. The first to write commits, and the
@@ -110,15 +112,16 @@ def count : Query String := do
 def mode : Query String := do
   return ((← modes.query.get [.text "now"]).map (·.readOnly)).getD ""
 
-def asked : Handler Ask String
-  | .add => do return s!"{← add ()}"
-  | .count => count.txn
-  | .mode => mode.txn
-  | .modeOfTransaction => mode.txn
+def asked : Handler Ask String where
+  txn
+    | .add => do return s!"{← add.txn ()}"
+    | .count => count.txn
+    | .mode => mode.txn
+    | .modeOfTransaction => mode.txn
 
 def queries : Queries asked
-  | .count => some ⟨count, rfl⟩
-  | .mode => some ⟨mode, rfl⟩
+  | .count => some ⟨count, fun _ => rfl⟩
+  | .mode => some ⟨mode, fun _ => rfl⟩
   | .add | .modeOfTransaction => none
 
 /-- The SQLSTATE the server answers a write with, in a transaction begun as a query's. -/
