@@ -1,0 +1,221 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+import Tests.Oracle.Service.Pg
+
+/-!
+Every operation on every column type against a real PostgreSQL, one call at a time
+(`oracles/postgres`, the oracle `edges`). The schema and the values are
+`Tests/Oracle/Service/Pg.lean`'s.
+
+- **Calls at random.** Every answer is compared with the Lean meaning (`Txn.run`) on the
+  database the earlier calls left. After the last call the rows are read by SQL the store does
+  not write, text and bytes as the hex of their bytes, and compared with the model's rows.
+- **The largest values.** The longest text and the longest bytes whose insert fits one message
+  (`Conn.Config.message_max`) are written and read back. One byte more fails and writes nothing:
+  the model admits a value of any size, and the driver does not.
+- **The largest scan.** Scans with the limit `Scan.limit_max` over a table that holds more rows.
+
+The first runs are kept in `oracles/postgres/edges.jsonl`, and `lake test` compares them with
+the meaning again.
+-/
+
+namespace Tests.Oracle.Service.Edges
+
+open Lanes.Db Tests.Oracle.Service.Pg
+open Lanes (Json)
+open Tests.Oracle.Service.Typed (Out Gen)
+
+def sqlText (c : Column) : String :=
+  let name := Lanes.Postgres.Sql.quote c.name
+  match c.ty with
+  | .int | .bool => s!"{name}::text"
+  | .text => s!"encode(convert_to({name}, 'UTF8'), 'hex')"
+  | .bytes => s!"encode({name}, 'hex')"
+
+def modelText : Value → Option String
+  | .null => none
+  | .int i => some (toString i.toInt)
+  | .text s => some (Lanes.Bytes.hex s.toUTF8)
+  | .bytes b => some (Lanes.Bytes.hex b)
+  | .bool b => some (if b then "true" else "false")
+
+def sorted (rows : List (List (Option String))) : List String :=
+  (rows.map fun r => "|".intercalate (r.map (·.getD "~"))).mergeSort (fun a b => decide (a ≤ b))
+
+/-- The tables whose rows in PostgreSQL, read by SQL the store does not write, are not the
+model's. -/
+def differing (w : Wire) (db : Db) : IO (List String) :=
+  schema.filterMapM fun t => do
+    let stored ← w.rows s!"SELECT {", ".intercalate (t.columns.map sqlText)} FROM {Lanes.Postgres.Sql.quote t.name}"
+    return if sorted stored == sorted ((db.rows t.name).map (·.map modelText)) then none else some t.name
+
+/-- One call compared with its meaning on `db`: the database after it, or how it differs. -/
+def compare (db : Db) (steps : List Step) (result : Result (List Out)) : Except String Db :=
+  match (handler.txn steps).run db, result with
+  | .ok (outs, db'), .committed outs' =>
+    if outs == outs' then .ok db' else .error s!"{repr steps}: {repr outs'}, not {repr outs}"
+  | .error _, .failed (.aborted _) => .ok db
+  | expected, _ => .error s!"{repr steps}: {repr result}, not {repr (expected.map (·.1))}"
+
+/-- Whether each call of a run answered as its meaning says, from the empty tables. -/
+def exact (events : List Event) : Bool :=
+  let rec go (db : Db) : List Event → Bool
+    | .inl c :: .inr r :: rest =>
+      match compare db c.request r.result with
+      | .ok db' => c.id == r.id && go db' rest
+      | .error _ => false
+    | [] => true
+    | _ => false
+  go (Db.empty schema) events
+
+/-- `calls` calls at random, one at a time: the run, and what differed. -/
+def sequential (c : Client) (seed calls : Nat) : IO (List Event × List String) := do
+  let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
+  empty (← c.connection)
+  let mut db := Db.empty schema
+  let mut events : List Event := []
+  let mut wrong : List String := []
+  for id in [0:calls] do
+    let steps ← call g tables
+    let result ← c.call steps
+    events := events ++ [.inl { id, request := steps }, .inr { id, result }]
+    match compare db steps result with
+    | .ok db' => db := db'
+    | .error e => wrong := wrong ++ [e]
+  let differ ← differing (← c.connection) db
+  return (events, wrong ++ differ.map (s!"the rows of {·} are not the model's"))
+
+/-! ## The largest values -/
+
+/-- The largest `n` up to `most` for which `fits n`, when `fits` holds up to some size and not
+past it. -/
+def largest (fits : Nat → Bool) (most : Nat) : Nat := Id.run do
+  let mut lo := 0
+  let mut hi := most
+  for _ in [0:64] do
+    if lo == hi then break
+    let mid := (lo + hi + 1) / 2
+    if fits mid then lo := mid else hi := mid - 1
+  return lo
+
+def sendable (o : Op) : Bool :=
+  Lanes.Postgres.Conn.valid { user := "", database := "" } (.statement (Lanes.Postgres.Sql.statement o))
+
+def longText (unit : String) (n : Nat) : Row :=
+  [.int 1, .int 0, .null, .text (String.join (List.replicate n unit)), .null, .null]
+
+def longBytes (n : Nat) : Row := [.int 1, .int 0, .null, .null, .bytes ⟨Array.replicate n 0xa5⟩, .null]
+
+/-- The longest row of the shape `shape` that fits one message is written and read back, and
+PostgreSQL holds the value `stored` builds; one unit longer fails and leaves the table as it
+was. -/
+def atBound (c : Client) (what : String) (shape : Nat → Row) (stored : Nat → String) :
+    IO (List (String × Bool)) := do
+  empty (← c.connection)
+  let n := largest (fun n => sendable (.insert ints (shape n))) 2000000
+  let row := shape n
+  let written ← c.call [.op (.insert ints row), .op (.get ints (ints.keyOf row))]
+  let over ← c.call [.op (.insert ints (shape (n + 1)))]
+  let held ← (← c.connection).rows s!"SELECT count(*)::text, count(*) FILTER (WHERE {stored n})::text FROM pg_ints"
+  return [(s!"edges: {what} of {n} units, the longest whose insert fits a message, is written and read back",
+      written == .committed [.flag true, .row (some row)]),
+    (s!"edges, known: {what} one unit longer, which the model admits, fails, and nothing is written",
+      (over matches .failed _) && held == [[some "1", some "1"]])]
+
+/-! ## The largest key -/
+
+/-- `n` letters that do not compress. -/
+def noise (n : Nat) : String :=
+  String.ofList (((List.range n).foldl (fun (acc : List Char × Nat) _ =>
+    let x := (acc.2 * 1103515245 + 12345) % 2147483648
+    (Char.ofNat (97 + x / 65536 % 26) :: acc.1, x)) ([], 1)).1)
+
+def keyed (n : Nat) : Row := [.text (noise n), .text "s", .null]
+
+/-- PostgreSQL refuses an index row over a third of a page (`54000`), and the model admits a key
+of any size. The longest key it takes is found, and one longer fails and writes nothing. -/
+def atIndexBound (c : Client) : IO (List (String × Bool)) := do
+  empty (← c.connection)
+  let mut lo := 0
+  let mut hi := 8000
+  for _ in [0:16] do
+    if lo == hi then break
+    let mid := (lo + hi + 1) / 2
+    if (← c.call [.op (.upsert texts (keyed mid))]) matches .committed _ then lo := mid else hi := mid - 1
+  let over ← c.call [.op (.insert texts (keyed (lo + 1)))]
+  let read ← c.call [.op (.get texts [.text (noise lo)]), .op (.get texts [.text (noise (lo + 1))])]
+  return [(s!"edges: a key of {lo} bytes that do not compress is the longest PostgreSQL's index takes, and it reads back",
+      2000 ≤ lo && lo ≤ 2704 && read == .committed [.row (some (keyed lo)), .row none]),
+    ("edges, known: a key one byte longer, which the model admits, fails with 54000 and writes nothing",
+      over == .failed (.error "54000"))]
+
+/-! ## The largest scan -/
+
+def manyRows : Nat := Scan.limit_max + 50
+
+def many : List Row := (List.range manyRows).map fun i => intRow (Int64.ofNat (i + 1)) (Int64.ofNat ((i + 1) % 7))
+
+def manyScans : List Scan :=
+  [{ table := ints, limit := Scan.limit_max }, { table := ints, order := .desc, limit := Scan.limit_max },
+   { table := ints, index := ints.indexes.head?, limit := Scan.limit_max },
+   { table := ints, index := ints.indexes.head?, order := .desc, limit := Scan.limit_max },
+   { table := ints, index := ints.indexes.head?, eq := [.int 3], limit := Scan.limit_max },
+   { table := ints, lower := some { value := .int 40, inclusive := false }, limit := Scan.limit_max },
+   { table := ints, upper := some { value := .int 10000 }, order := .desc, limit := 1 }]
+
+def atLimit (c : Client) : IO (List (String × Bool)) := do
+  let w ← c.connection
+  empty w
+  discard <| w.rows s!"INSERT INTO pg_ints (k, a) SELECT g, g % 7 FROM generate_series(1, {manyRows}) AS g"
+  let db := (Db.empty schema).setRows ints.name many
+  let steps := manyScans.map fun s => Step.op (.scan s)
+  let result ← c.call steps
+  return [(s!"edges: scans with the limit {Scan.limit_max} over {manyRows} rows answer as the meaning says",
+    (compare db steps result).isOk)]
+
+/-! ## The oracle -/
+
+def recorded : Nat := 12
+
+def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json) := do
+  let c ← Client.new host port
+  let w ← c.connection
+  let errors ← create w
+  unless errors.isEmpty do return ([(s!"edges: the schema is created: {errors}", false)], [])
+  let seeds ← cases 40
+  let start ← IO.monoMsNow
+  let mut lines := []
+  let mut wrong := 0
+  let mut steps := 0
+  for seed in [0:seeds] do
+    let (events, differ) ← sequential c seed 40
+    for d in differ.take 3 do IO.println s!"  seed {seed} differs: {d}"
+    unless differ.isEmpty do wrong := wrong + 1
+    steps := steps + (events.map fun | .inl call => call.request.length | .inr _ => 0).sum
+    if seed < recorded then lines := lines ++ [runJson s!"one at a time, seed {seed}" events]
+  let took := (← IO.monoMsNow) - start
+  let checks := [(s!"edges on PostgreSQL {← serverVersion w}: {seeds * 40} calls of {steps} steps in {took} ms, every answer and every row is the meaning's ({wrong} runs differ)", wrong == 0)]
+    ++ (← atBound c "an ASCII text" (longText "x") (s!"t = repeat('x', {·})"))
+    ++ (← atBound c "a text of two-byte characters" (longText "é") (s!"t = repeat('é', {·})"))
+    ++ (← atBound c "a byte string" longBytes (s!"y = decode(repeat('a5', {·}), 'hex')"))
+    ++ (← atIndexBound c)
+    ++ (← atLimit c)
+  c.close
+  return (checks, lines)
+
+def replay (lines : List Json) : List (String × Bool) :=
+  let read := lines.filterMap readRun
+  [ (s!"edges, recorded: {read.length} runs read", read.length == lines.length && !lines.isEmpty),
+    ("edges, recorded: every answer is the meaning's", read.all fun (_, events) => exact events),
+    ("edges, recorded: every run is one the model allows", read.all fun (_, events) => allows events) ]
+
+def oracle : Oracle where
+  name := "edges"
+  reference := "postgres"
+  envVar := "LANES_POSTGRES"
+  live := run
+  replay := replay
+
+end Tests.Oracle.Service.Edges
