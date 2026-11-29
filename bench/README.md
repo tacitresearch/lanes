@@ -38,9 +38,9 @@ The database servers answer each request with one transaction on PostgreSQL at `
 | `go-db-read-exec`, `go-db-write-exec` | Go parsing each statement at each use, as Lanes' driver does | `go/db/main.go` |
 | `go-db-read-pipe`, `go-db-write-pipe` | `-exec` with fewer round trips | `go/db/main.go` |
 
-- The table has 100,000 rows of two `bigint` columns, and connection `k`'s row is row `1000 * k`.
-  `SERIALIZABLE` locks what a transaction read by page, so rows of one page conflict as one row
-  does.
+- The table has 1,100,000 rows of two `bigint` columns, and connection `k`'s row is row
+  `1000 * k`. `SERIALIZABLE` locks what a transaction read by page, so rows of one page conflict
+  as one row does.
 - Both pools hold at most `POOL` (64) connections.
 - pgx prepares a statement once per connection by default. Lanes' driver sends `Parse` with each
   use, and `-exec` makes pgx do the same.
@@ -52,6 +52,16 @@ The database servers answer each request with one transaction on PostgreSQL at `
   10 ms doubled up to 200 ms.
 
 `IO_THREADS` and `WORKERS` are a quarter of the server's CPUs each by default (8 and 8 on the warm machine), `K` and `SPIN` as above; all four are read from the environment by `servers.sh`. `benchMixed` (`Mixed.lean`) is the runtime without IO on mixed step costs, below.
+
+`<server>-x<N>` is N processes of a server, for any server: `lanes-x4`, `lanes-db-read-x16`.
+
+- Each process listens on its own port. The load generator sends connection `n` to process
+  `n mod N`, so no balancer is in the path.
+- Each process is pinned to its own CPUs, an Nth of the server's, and has as many Lean threads.
+- The N pools share `POOL`: each holds at most `POOL / N` connections.
+- The report sums CPU, context switches, peak RSS and threads over the processes. A second table
+  gives the connections and the requests a second of the process that had the fewest and of the
+  one that had the most.
 
 `lanes*` run whatever `Lanes.Http.serve` is on the commit measured: a new HTTP server under
 that name is measured by the same rows. `servers.sh` holds the commands.
@@ -66,6 +76,7 @@ runs and the spread of the rate (lowest, highest, and (highest − lowest) / med
   request; reconnects (a server that closes a kept-alive connection) and errors;
 - the server's CPU time over the measured window, as cores and as µs a request
   (`/proc/<pid>/stat`), its context switches a request, its peak RSS (`VmHWM`) and its threads;
+- the load generator's own CPU time, as cores: near the number of its CPUs, it is the limit;
 - for a database server, the CPU time and the context switches of PostgreSQL's processes over
   the same window, and what PostgreSQL's `pg_stat_statements` counted over the whole run: the
   statements, the attempts (`BEGIN`) and the conflicts (attempts that did not commit), each a
@@ -79,8 +90,9 @@ The server and the load generator are pinned with `taskset` to disjoint CPUs: by
 first and the second half of the CPUs the script may use (32 and 32 on a c7a.16xlarge).
 For a database server PostgreSQL takes the second half of the load generator's CPUs (`DB_CPUS`)
 and the load generator keeps the first half. Go sizes `GOMAXPROCS` from its affinity mask, but Lean's runtime sizes its thread pool from the
-machine's CPU count, so `run.sh` sets `LEAN_NUM_THREADS` to the number of the server's CPUs
-unless it is set.
+machine's CPU count, so `run.sh` sets `LEAN_NUM_THREADS` to the number of a server process's
+CPUs unless it is set. It raises its limit of open files to the hard limit, which the servers
+inherit.
 
 `run.sh` writes `results/<date>-<commit>.md` (the table, under the machine and the settings),
 `results/<date>-<commit>.json` (the same, and every run) and `.jsonl` (one line a run, as the
@@ -120,7 +132,8 @@ binary) and, on macOS, `sample` (shares of the CPU by owner, from `sample`'s cal
 
 Through GitHub: **Actions → Bench → Run workflow** (`.github/workflows/bench.yml`), or
 `gh workflow run bench.yml -f seconds=10 -f runs=3`. Inputs: `seconds`, `runs`, `servers` (all
-when empty), `require-idle` (on), `idle-wait-minutes` (30), `lean-threads` (the server's CPUs when empty) and `hosted`. It runs where the
+when empty), `conns` (1, 16 and 64 when empty), `require-idle` (on), `idle-wait-minutes` (30),
+`lean-threads` (a process's CPUs when empty) and `hosted`. It runs where the
 mutation gate runs (`infra/README.md`): with the AWS variables set, on the warm machine, which
 it starts and, when no other run needs it, stops. The report is in the run's summary and in the
 artifact `bench-<run>-<attempt>`.

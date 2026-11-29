@@ -26,7 +26,7 @@ lanes_data structure Count where
   deriving DecidableEq, Repr, Hashable
   table benchCounts key id
 
-def rows : Nat := 100000
+def rows : Nat := 1100000
 def rowSpacing : Nat := 1000
 
 def migrations : List (String × String) :=
