@@ -15,7 +15,9 @@ code that tells a complete pass from a bounded one.
 Each result has a kind, so that a program reading the output knows what failed without parsing
 text: the code did not build, a proof does not hold, a model check failed, or a test did. A
 check whose search hit a bound is `bounded`: it passed only in the part of its instance it
-explored, and the run exits 2, not 0.
+explored, and the run exits 2, not 0. A test that did not run, for want of a server or a
+command, is `skipped` (`skip`): it is printed and counted, it is no pass, and it is a failure
+when `LANES_REQUIRE` names what it needs.
 -/
 
 @[expose] public section
@@ -33,16 +35,42 @@ inductive Status where
   | passed
   /-- A model check passed, but only in the part of its instance it explored. -/
   | bounded
+  /-- A test did not run: what it needs is not here. -/
+  | skipped
   | failed
   deriving DecidableEq, Repr
 
 def Status.label : Status → String
-  | .passed => "passed" | .bounded => "bounded" | .failed => "failed"
+  | .passed => "passed" | .bounded => "bounded" | .skipped => "skipped" | .failed => "failed"
 
 def Status.ofVerdict : Check.Verdict → Status
   | .complete => .passed
   | .bounded => .bounded
   | .failed => .failed
+
+/-- What a test may need that is not here. -/
+inductive Need where
+  | postgres | postgresTls | postgresPrepared | openssl | go | python | network
+  deriving DecidableEq, Repr
+
+namespace Need
+
+def all : List Need :=
+  [.postgres, .postgresTls, .postgresPrepared, .openssl, .go, .python, .network]
+
+def label : Need → String
+  | .postgres => "postgres" | .postgresTls => "postgres-tls"
+  | .postgresPrepared => "postgres-prepared" | .openssl => "openssl" | .go => "go"
+  | .python => "python" | .network => "network"
+
+/-- `LANES_REQUIRE`, names separated by commas, as the needs a run must not skip a test for and
+the names that are none. `all` is every need. -/
+def parse (value : Option String) : List Need × List String :=
+  let names := ((value.getD "").splitOn ",").map (·.trimAscii.toString) |>.filter (· != "")
+  let unknown := names.filter fun name => name != "all" && !all.any (·.label == name)
+  (if names.contains "all" then all else all.filter fun need => names.contains need.label, unknown)
+
+end Need
 
 structure Result where
   name : String
@@ -66,6 +94,20 @@ is what to print, usually the report rendered. -/
 def check {S L : Type} (name : String) (r : Check.Report S L) (detail : String := "") : Result :=
   { name, kind := .check, status := Status.ofVerdict r.verdict, detail }
 
+/-- A test that did not run for want of `need`: skipped, or failed when it is required. -/
+def skipped (required : List Need) (name : String) (need : Need) : Result :=
+  let must := required.contains need
+  { name := s!"{name}: needs {need.label}", kind := .test
+    status := if must then .failed else .skipped
+    detail := if must then s!"LANES_REQUIRE names {need.label}, and it is not here" else "" }
+
+/-- What the recorded skips are under `LANES_REQUIRE`; a name in it that is no need is a failure. -/
+def ofSkips (value : Option String) (skips : List (String × Need)) : List Result :=
+  let (required, unknown) := Need.parse value
+  skips.map (fun (name, need) => skipped required name need) ++ unknown.map fun name =>
+    ofBool .test s!"LANES_REQUIRE: `{name}` is a need" false
+      s!"the needs are {", ".intercalate (Need.all.map (·.label))}, and `all`"
+
 def toJson (r : Result) : Json :=
   .obj #[("name", .str r.name), ("kind", .str r.kind.label), ("status", .str r.status.label),
     ("detail", .str r.detail)]
@@ -83,13 +125,16 @@ def exitCode (results : List Result) : UInt32 :=
 
 def toJson (results : List Result) : Json :=
   .obj #[("passed", .num (count results .passed)), ("bounded", .num (count results .bounded)),
-    ("failed", .num (count results .failed)), ("results", .arr (results.map (·.toJson)).toArray)]
+    ("skipped", .num (count results .skipped)), ("failed", .num (count results .failed)),
+    ("results", .arr (results.map (·.toJson)).toArray)]
 
-/-- The line naming a result; for one that passed, only if `passes`. -/
+/-- The line naming a result; for one that passed, only if `passes`. A skipped one always has
+its line. -/
 def line (r : Result) (passes : Bool := false) : Option String :=
   match r.status with
   | .passed => if passes then some s!"ok ({r.kind.label}) {r.name}" else none
   | .bounded => some s!"BOUNDED ({r.kind.label}) {r.name}"
+  | .skipped => some s!"SKIPPED ({r.kind.label}) {r.name}"
   | .failed => some s!"FAIL ({r.kind.label}) {r.name}"
 
 /-- What the runner prints as text: each result's detail and a line naming it, then the counts.
@@ -99,19 +144,34 @@ def render (results : List Result) (shown : Nat := 0) (passes : Bool := true) : 
   let each := (results.drop shown).flatMap fun r =>
     (if r.detail.isEmpty then [] else [r.detail]) ++ (line r passes).toList
   let counts := s!"{count results .passed} passed, {count results .bounded} bounded, \
-    {count results .failed} failed"
+    {count results .skipped} skipped, {count results .failed} failed"
   "\n".intercalate (each ++ [counts])
 
 def wantsJson (args : List String) : Bool :=
   args.contains "--json"
 
+initialize skips : IO.Ref (Array (String × Need)) ← IO.mkRef #[]
+
+/-- Say that the test `name` did not run for want of `need`. `report` adds it to the results:
+it is the test's whole answer, so that a run cannot count it as passed. -/
+def skip (name : String) (need : Need) : IO (List (String × Bool)) := do
+  skips.modify (·.push (name, need))
+  return []
+
 /-- Print the results with `print`, as JSON if `args` holds `--json` and as text otherwise
 (`render`), and return the exit code. -/
-def report (args : List String) (results : List Result) (shown : Nat := 0)
+def print (args : List String) (results : List Result) (shown : Nat := 0)
     (passes : Bool := true) (print : String → IO Unit := IO.println) : IO UInt32 := do
   print (if wantsJson args then (toJson results).compress else render results shown passes)
   (← IO.getStdout).flush
   return exitCode results
+
+/-- `print` the results and the tests `skip` recorded, each a failure if `LANES_REQUIRE` names
+what it needs. -/
+def report (args : List String) (results : List Result) (shown : Nat := 0)
+    (passes : Bool := true) : IO UInt32 := do
+  let skipped := Result.ofSkips (← IO.getEnv "LANES_REQUIRE") (← skips.get).toList
+  print args (results ++ skipped) shown passes
 
 /-- What Lake printed, without its `trace:` lines, which give each command it ran. -/
 def messages (output : String) : String :=

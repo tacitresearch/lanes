@@ -280,24 +280,45 @@ def resumed : List String :=
     "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n" ++ chunkedHead ++ "1 \t;a=b\r\nx\r\n0\r\n\r\n",
     "HTTP/1.1 200 OK\r\n\r\nall of it", "HTTP/1.1 304 X\r\nContent-Length: 9\r\n\r\n",
     "HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n", chunkedHead ++ "2\r\nokX", chunkedHead ++ "z\r\n",
-    chunkedHead ++ "0\r\nX: 1\r\r\n\r\n\r\n", "\r\n\r\n\r\n"]
+    chunkedHead ++ "0\r\nX: 1\r\r\n\r\n\r\n", "\r\n\r\n\r\n",
+    "HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n5\r\nhello\r\n0\r\n\r\n"]
 
-/-- The most bytes, after any byte of `wire` received one at a time, behind those received that
-a client still waiting for more is to look at again. -/
-def lag (body : Bool) (wire : ByteArray) : Nat := Id.run do
+def looks (received : ByteArray) : Response.Seen → List (Nat × Nat)
+  | .head pos scanned =>
+    [(if (headEnd received scanned).isSome then pos else scanned, received.size)]
+  | .trailer _ scanned => [(scanned, received.size)]
+  | .chunks pos =>
+    match chunkHead received pos with
+    | .done (some (size, start)) => [(pos, start), (start + size, received.size)]
+    | .done none | .more => [(pos, received.size)]
+  | .length _ | .toEnd => []
+
+def masked (received : ByteArray) (kept : List (Nat × Nat)) : ByteArray :=
+  (List.range received.size).foldl (init := .empty) fun out i =>
+    out.push (if kept.any fun (from_, to) => from_ ≤ i && i < to then received[i]!
+      else if i % 2 == 0 then 13 else 10)
+
+/-- The bytes a client looks at before it reads `wire` from its start, received a byte at a
+time: at each arrival those of `looks`, outside which `look` answers the same whatever is there.
+`none` if it does not, or if it stops waiting anywhere but at the last byte. -/
+def looked (body : Bool) (wire : ByteArray) : Option Nat := Id.run do
   let mut received := ByteArray.empty
   let mut seen := Response.Seen.start
-  let mut most := 0
+  let mut count := 0
   for i in [0:wire.size] do
     received := received.push wire[i]!
-    let (reading, now) := Response.resume body wire.size received false seen
-    seen := now
-    if reading == .more then
-      most := max most <| match seen with
-        | .head _ scanned | .trailer _ scanned => received.size - scanned
-        | .chunks pos => received.size - pos
-        | .length _ | .toEnd => 0
-  return most
+    let kept := looks received seen
+    let now := Response.look body received seen
+    if Response.look body (masked received kept) seen != now then return none
+    count := count + (kept.map fun (from_, to) => to - from_).sum
+    match now with
+    | some next => seen := next
+    | none => return if received.size == wire.size then some count else none
+  return none
+
+def looksAtMost (perByte : Nat) (wire : ByteArray) (body := true) : Bool :=
+  (looked body wire).any (· ≤ perByte * wire.size)
 
 def resumeTests : List (String × Bool) :=
   [ ("http wire: the answer to HEAD is whole at the end of its head, whatever its headers say, within the limit",
@@ -325,11 +346,19 @@ def resumeTests : List (String × Bool) :=
         (match last wire.size with
           | .done (some r) => r.body == bytes "hello"
           | _ => false) && last (wire.size - 1) == .done none),
-    ("http wire: a client waiting for a head, a chunked body or a trailer looks again at no more than the last bytes received",
-      let head := bytes ("HTTP/1.1 200 OK\r\nX: " ++ String.ofList (List.replicate 2000 'a') ++ "\r\n\r\n")
-      let trailer := bytes (chunkedHead ++ "0\r\nX: " ++ String.ofList (List.replicate 2000 'a') ++ "\r\n\r\n")
-      lag true head ≤ 3 && lag false head ≤ 3 && lag true (manyChunks 300) ≤ 6
-        && lag true trailer ≤ 5) ]
+    ("http wire: received a byte at a time, a head, a trailer and small chunks are looked at 5 times a byte at most, and a chunk's size line once for each byte of the chunk",
+      let pad := String.ofList (List.replicate 2000 'a')
+      let head := bytes ("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX: " ++ pad ++ "\r\n\r\n")
+      let trailer := bytes (chunkedHead ++ "0\r\nX: " ++ pad ++ "\r\n\r\n")
+      let large := "1000\r\n"
+      let longest := String.ofList (List.replicate (chunkSizeDigits_max - 3) '0') ++ "7d0"
+        ++ String.ofList (List.replicate chunkExtensionBytes_max ' ') ++ ";"
+        ++ String.ofList (List.replicate (chunkExtensionBytes_max - 1) 'a') ++ "\r\n"
+      looksAtMost 5 head && looksAtMost 5 head (body := false) && looksAtMost 5 trailer
+        && looksAtMost 5 (manyChunks 300)
+        && looksAtMost large.length
+          (bytes (chunkedHead ++ large ++ String.ofList (List.replicate 4096 'a') ++ "\r\n0\r\n\r\n"))
+        && looksAtMost longest.length (bytes (chunkedHead ++ longest ++ pad ++ "\r\n0\r\n\r\n"))) ]
 
 def split (body : ByteArray) (size : Nat) : List ByteArray :=
   (List.range ((body.size + size - 1) / size)).map fun i =>
