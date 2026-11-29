@@ -33,6 +33,25 @@ one whose text is no longer in the file.
 
 This is a list of known ways to break trusted code, each caught. It is not a measure of what
 the tests cover: each row of TRUSTED.md says what its tests check and what they do not.
+
+Mutants against theorems (rule 5.10 of AGENTS.md) are not listed: they are made from the text.
+
+    python3 scripts/mutants.py --generated --list
+    python3 scripts/mutants.py --generated --shard 1/8 --start 40 --minutes 150 --json g1.json
+    python3 scripts/mutants.py --collect-generated g*.json
+
+A file is mutated when a theorem that docs/CLAIMS.md gives as proved is gated under its module
+in Tests/Axioms/ (`Wire.lean` for the theorems of `WireSound.lean`), and it is not trusted code.
+In each `def` of it, a line that does the work is changed: a record update is dropped
+(`{ s with a := b }` becomes `s`), a `.push`, `.erase` or `.insert` is dropped, or a bound moves
+by one (`≤` becomes `<`, and back). The check is `lake build`, which builds every proof and
+gate, and then `lanesTest`. A mutant is killed when another declaration stops building or a
+test fails. One whose own declaration stops building is no mutant: it is counted as invalid.
+A mutant that survives is a line no theorem and no test notices; it is printed with the claims
+that rest on its file. There are more mutants than a night runs: `--minutes` stops a shard
+when its time is spent, and `--start`, which the workflow takes from the day, says where in
+its list the shard begins, so that the nights between them reach every mutant.
+`--collect-generated` reports and fails only on a baseline that did not pass.
 """
 import json
 import os
@@ -42,6 +61,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 MUTANTS = [
     # The runtime shell. The sites are its duties that TRUSTED.md names and that a change to how a
@@ -477,11 +497,182 @@ CHECKS = {
                      run="scripts/with-postgres --tls ./.lake/build/bin/lanesTest", limit_s=420),
 }
 
+# Every proof and gate, then the tests: what a mutant against a theorem must fail.
+PROOFS = dict(cwd=".", build="lake build && lake build lanesTest",
+              run="./.lake/build/bin/lanesTest", limit_s=360)
+
+DECLARATION = re.compile(
+    r"^(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|public|partial|unsafe)\s+)*"
+    r"(def|abbrev|theorem|lemma|instance|structure|inductive|class|example|opaque|macro|syntax"
+    r"|elab|initialize|deriving|attribute)\b")
+ATOM = r"(?:[\w.!?']+|\([^()]*\))"
+OPERATORS = [
+    ("the update is dropped", re.compile(r"\{ ([A-Za-z_][\w.]*) with [^{}]+ \}"), r"\1"),
+    ("the push or erase is dropped", re.compile(rf"\.(?:push|erase) {ATOM}"), ""),
+    ("the insert is dropped", re.compile(rf"\.insert {ATOM} {ATOM}"), ""),
+    ("≤ becomes <", re.compile(r" ≤ "), " < "),
+    ("< becomes ≤", re.compile(r" < "), " ≤ "),
+]
+
+
+def claimed_files():
+    """The files to mutate, each with the claims that rest on it: those of the modules under
+    which Tests/Axioms/ gates a theorem docs/CLAIMS.md gives as proved, with `XSound.lean` and
+    `XProofs.lean` read as `X.lean`, and without trusted code."""
+    module_of = {}
+    for gate in sorted(pathlib.Path("Tests/Axioms").glob("*.lean")):
+        module = None
+        for text in gate.read_text().splitlines():
+            if m := re.match(r"-- ([A-Z][\w.]*)$", text):
+                module = m.group(1)
+            elif m := re.match(r"#guard_msgs in #print axioms (\S+)", text):
+                module_of[m.group(1)] = module
+    trusted = pathlib.Path("TRUSTED.md").read_text()
+    files = {}
+    for text in pathlib.Path("docs/CLAIMS.md").read_text().splitlines():
+        for after in text.split("proved:")[1:]:
+            after = re.split(r" (?:tested|checked|trusted|trusts|measured):", after)[0]
+            for name in re.findall(r"`([^`]+)`", after):
+                module = module_of.get(name)
+                if not module or not module.startswith("Lanes."):
+                    continue
+                path = module.replace(".", "/") + ".lean"
+                for suffix in ("Sound.lean", "Proofs.lean"):
+                    base = path[:-len(suffix)] + ".lean"
+                    if path.endswith(suffix) and pathlib.Path(base).exists():
+                        path = base
+                if "/IO/" in path or f"`{path}`" in trusted or not pathlib.Path(path).exists():
+                    continue
+                claim = text.lstrip("- ").split(" proved:")[0]
+                files.setdefault(path, [])
+                if claim not in files[path]:
+                    files[path].append(claim)
+    return files
+
+
+def generated():
+    """The mutants against theorems: (name, path, line index, new line, the first and last
+    line of its declaration from 1, the claims of its file)."""
+    out = []
+    for path, claims in sorted(claimed_files().items()):
+        lines = pathlib.Path(path).read_text().splitlines()
+        kind, depth, spans, start, found = None, 0, {}, 0, []
+        for i, text in enumerate(lines + ["end"]):
+            top = text[:1].strip() and depth == 0 and not text.startswith(("|", "termination_by",
+                                                                          "decreasing_by", "where"))
+            if top:
+                for k in range(start, i):
+                    spans[k] = (start + 1, i)
+                m = DECLARATION.match(text)
+                kind, start = (m.group(1) if m else None), i
+            code = text.split("--")[0]
+            inside = depth > 0 or "/-" in code
+            depth += text.count("/-") - text.count("-/")
+            if i == len(lines) or inside or kind not in ("def", "abbrev"):
+                continue
+            for what, pattern, new in OPERATORS:
+                m = pattern.search(code)
+                bound = "becomes" in what
+                if not m or (bound and (i == start or re.search(r" : |∀|∃|→|↔", code[:m.start()]))):
+                    continue
+                changed = code[:m.start()] + m.expand(new) + code[m.end():] + text[len(code):]
+                found.append((f"{path}:{i + 1}: {what}", i, changed))
+        out += [(name, path, i, changed, spans[i], claims) for name, i, changed in found]
+    return out
+
+
+def verdict_generated(path, span):
+    """`verdict(PROOFS)`, but a mutant whose own declaration no longer builds is invalid."""
+    code, out = sh(PROOFS["build"])
+    if code != 0:
+        places = re.findall(r"error: (\S+?):(\d+):\d+", out)
+        if not places:
+            return "nobuild", "does not build (no error reported)"
+        if any(p == path and span[0] <= int(n) <= span[1] for p, n in places):
+            return "invalid", "its own declaration does not build"
+        return "nobuild", f"{places[0][0]}:{places[0][1]} does not build"
+    return verdict(dict(PROOFS, build="true"))
+
+
+def run_generated(args, value):
+    """The mutants against theorems of a shard, from `--start` on, until `--minutes` are spent."""
+    mutants = generated()
+    if "--shard" in value:
+        i, n = shard(value["--shard"])
+        mutants = mutants[i - 1::n]
+    first = int(value.get("--start", 0)) % max(1, len(mutants))
+    mutants = mutants[first:] + mutants[:first]
+    if "--list" in args:
+        for name, *_ in mutants:
+            print(name)
+        print(f"{len(mutants)} mutants against theorems in {len(claimed_files())} files")
+        return
+    report = {"shard": value.get("--shard"), "baseline": [], "verdicts": [], "of": len(mutants)}
+
+    def save():
+        if "--json" in value:
+            pathlib.Path(value["--json"]).write_text(json.dumps(report, indent=1) + "\n")
+
+    if "--baseline" in args:
+        how, word = verdict(PROOFS)
+        print(f"baseline proofs: {word}", flush=True)
+        if how != "passed":
+            report["baseline"].append(f"proofs on the code as it is: {word}")
+            save()
+            sys.exit(1)
+    end = time.monotonic() + 60 * float(value.get("--minutes", 1e9))
+    for name, path, i, changed, span, claims in mutants:
+        if time.monotonic() > end:
+            break
+        file = pathlib.Path(path)
+        source = file.read_text()
+        lines = source.split("\n")
+        try:
+            file.write_text("\n".join(lines[:i] + [changed] + lines[i + 1:]))
+            how, word = verdict_generated(path, span)
+        finally:
+            file.write_text(source)
+        report["verdicts"].append(dict(name=name, how=how, word=word, claims=claims))
+        save()
+        print(f"{GENERATED_WORDS[how]} {name}: {word}", flush=True)
+    save()
+    sh(PROOFS["build"])
+    print(f"{len(report['verdicts'])} of {len(mutants)} run")
+
+
+def collect_generated(files):
+    """Prints what the shards found, the mutants nothing noticed with the claims of their
+    files, and fails only on a baseline that did not pass."""
+    counts, problems, unnoticed, total = {}, [], [], 0
+    for f in files:
+        data = json.loads(pathlib.Path(f).read_text())
+        problems += [f"BASELINE {b}" for b in data["baseline"]]
+        total += data["of"]
+        for v in data["verdicts"]:
+            counts[v["how"]] = counts.get(v["how"], 0) + 1
+            if v["how"] in ("passed", "hung", "crashed"):
+                unnoticed.append(v)
+    for v in unnoticed:
+        print(f"{GENERATED_WORDS[v['how']]} {v['name']}: {v['word']}")
+        for claim in v["claims"]:
+            print(f"    rests on it: {claim[:160]}")
+    for problem in problems:
+        print(problem)
+
+    def n(how):
+        return counts.get(how, 0)
+    print(f"mutants against theorems: {sum(counts.values())} of {total} run; "
+          f"{n('nobuild')} killed by a proof, {n('failed')} by a test, {n('passed')} survived, "
+          f"{n('hung')} only hang, {n('crashed')} only crash, {n('invalid')} invalid")
+    sys.exit(1 if problems else 0)
+
+
 WORDS = {
     "failed": "killed  ", "nobuild": "killed  ", "crashed": "CRASHED ", "hung": "HUNG    ",
     "passed": "SURVIVED", "stale": "STALE   ", "missing": "MISSING ",
 }
 FAILING = ("passed", "hung", "stale", "missing")
+GENERATED_WORDS = dict(WORDS, nobuild="proved  ", invalid="invalid ")
 
 
 def sh(cmd, cwd=".", limit_s=1800):
@@ -585,17 +776,22 @@ def main():
     entries = [(m[0], m[1], m[2], m[3], m[4] if len(m) > 4 else "lanesTest") for m in MUTANTS]
     if "--collect" in args:
         collect(args[args.index("--collect") + 1:], entries)
+    if "--collect-generated" in args:
+        collect_generated(args[args.index("--collect-generated") + 1:])
     value = {}
-    for flag in ("--shard", "--json"):
+    for flag in ("--shard", "--json", "--start", "--minutes"):
         if flag in args:
             k = args.index(flag)
             if k + 1 == len(args):
                 sys.exit(f"{flag} needs a value")
             value[flag] = args.pop(k + 1)
-    known = ("--all", "--list", "--baseline", "--shard", "--json")
+    known = ("--all", "--list", "--baseline", "--shard", "--json", "--generated", "--start",
+             "--minutes")
     unknown = [a for a in args if a.startswith("-") and a not in known]
     if unknown:
         sys.exit(f"unknown option {unknown[0]}: see --help")
+    if "--generated" in args:
+        return run_generated(args, value)
     wanted = [a for a in args if not a.startswith("--")]
     if wanted:
         chosen = [m for m in entries if any(w in m[0] for w in wanted)]

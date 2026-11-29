@@ -395,6 +395,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`, `implemented_by`, `extern`, `native_decide`, `bv_decide`, `+native`, `ofReduceBool` and C are only in files `TRUSTED.md` lists with a line count, and no file has `sorry`, `admit` or `sorryAx`. checked: lint `trusted-listed`, `trusted-size`, `no-sorry`
 - A seam, which is a file in a directory `IO` or a declaration named `classify`, `answer`, `interpret` or `again`, gains no arm and no `catch` that takes every case. The ones it had are counted by file in `LanesCli/seams-baseline.txt` (#468), which `lanes lint --fix` only lowers. A pure classifier of another name, `let some x := y | …` and `if let` are not seen. checked: lint `seams`
 - The core imports no service, nothing executable imports the proof layer, and the library uses no Mathlib. checked: lint `layering`, `LanesCli/Layers.lean`
+- A line of a `def` that drops a record update, a `push`, an `erase` or an `insert`, or moves a bound by one, in a file whose theorems a claim names, is reported when no proof and no test fails on it. The report fails no run. checked nightly: `scripts/mutants.py --generated`, `.github/workflows/mutants.yml`
 
 ## Counter
 

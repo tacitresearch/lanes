@@ -4,6 +4,12 @@ name: Mutants
 # nightly on the default branch, by hand, and on a pull request that carries the label
 # `mutants` (again on each push to it).
 #
+# Nightly and by hand, never on a pull request, the same shards also run the mutants against
+# theorems (rule 5.10 of AGENTS.md; `scripts/mutants.py --generated`), each for
+# `generated-minutes`, from a place in its list that moves with the day. `theorems-report`
+# prints the mutants no proof and no test noticed, with the claims that rest on their files; it
+# fails only when the code as it is does not pass.
+#
 # Where it runs (infra/README.md): with LANES_AWS_ROLE_ARN, LANES_AWS_REGION and
 # LANES_AWS_INSTANCE_ID set, on the warm runner machine of infra/lanes-ci.yaml, which `start`
 # starts and `stop` stops; with LANES_AWS_INSTANCE_TYPE instead of the instance id, on a machine
@@ -19,6 +25,15 @@ on:
         description: How many jobs to split the mutants among
         required: false
         default: "16"
+      listed:
+        description: Run the listed mutants of trusted code
+        type: choice
+        options: ["yes", "no"]
+        default: "yes"
+      generated-minutes:
+        description: Minutes each shard spends on the mutants against theorems (0 runs none)
+        required: false
+        default: "150"
       hosted:
         description: Run on GitHub's runners, whatever the variables say
         type: boolean
@@ -132,6 +147,9 @@ jobs:
         uses: ./.github/actions/lean
       - name: Build what the checks run
         run: lake build lanesTest
+      - name: Build the proofs and gates, which the mutants against theorems must fail
+        if: github.event_name != 'pull_request' && inputs.generated-minutes != '0'
+        run: lake build
       - if: steps.lean.outputs.warm != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -140,7 +158,7 @@ jobs:
 
   shard:
     needs: [plan, mutants-build]
-    if: ${{ !cancelled() && needs.mutants-build.result == 'success' }}
+    if: ${{ !cancelled() && needs.mutants-build.result == 'success' && inputs.listed != 'no' }}
     runs-on: ${{ fromJSON(needs.plan.outputs.label) }}
     timeout-minutes: 240
     strategy:
@@ -174,7 +192,7 @@ jobs:
   # before it).
   verdict:
     needs: [plan, shard]
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.listed != 'no' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -195,8 +213,63 @@ jobs:
           { echo '```'; cat verdicts.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
+  theorems:
+    needs: [plan, mutants-build]
+    if: >-
+      !cancelled() && needs.mutants-build.result == 'success' &&
+      github.event_name != 'pull_request' && inputs.generated-minutes != '0'
+    runs-on: ${{ fromJSON(needs.plan.outputs.label) }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+      - uses: ./.github/actions/lean
+      # A night runs about a dozen mutants a shard, so the start moves by twelve a day.
+      - name: Mutants against theorems of shard ${{ matrix.shard }}
+        env:
+          MINUTES: ${{ inputs.generated-minutes || '150' }}
+        run: >-
+          python3 scripts/mutants.py --generated --baseline
+          --shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }}
+          --start "$(( $(date -u +%s) / 86400 * 12 ))" --minutes "$MINUTES"
+          --json "$RUNNER_TEMP/theorems-${{ matrix.shard }}.json"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: theorems-${{ matrix.shard }}
+          path: ${{ runner.temp }}/theorems-${{ matrix.shard }}.json
+          if-no-files-found: ignore
+
+  theorems-report:
+    needs: [plan, theorems]
+    if: ${{ !cancelled() && needs.theorems.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: theorems-*
+          path: theorems
+          merge-multiple: true
+      - name: The mutants no proof and no test noticed
+        run: |
+          shopt -s nullglob
+          python3 scripts/mutants.py --collect-generated theorems/*.json | tee theorems.txt
+          status=${PIPESTATUS[0]}
+          { echo '```'; cat theorems.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
   stop:
-    needs: [plan, start, mutants-build, shard]
+    needs: [plan, start, mutants-build, shard, theorems]
     if: always() && (needs.plan.outputs.route == 'box' || needs.plan.outputs.route == 'fresh')
     runs-on: ubuntu-latest
     timeout-minutes: 30
