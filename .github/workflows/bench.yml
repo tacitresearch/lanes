@@ -127,14 +127,15 @@ jobs:
           go-version-file: bench/go/go.mod
           cache: false
       # The runner machine gives its jobs no sudo, so where the distribution's PostgreSQL is not
-      # installed one is built once from the pinned source release and kept in the runner's home.
+      # installed one is built once from the pinned source release, with pg_stat_statements, which
+      # run.sh counts round trips with, and kept in the runner's home.
       - name: PostgreSQL, for the database routes
         env:
           PG_VERSION: "16.15"
           PG_SHA256: c1575341fa7bd40f5274ea465b34390f4dc64cdd0770af327005caaeb9f6b7ed
         run: |
           if ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then exit 0; fi
-          prefix="$HOME/.cache/lanes/postgresql-$PG_VERSION"
+          prefix="$HOME/.cache/lanes/postgresql-$PG_VERSION-statements"
           if [ ! -x "$prefix/bin/initdb" ]; then
             work=$(mktemp -d)
             cd "$work"
@@ -145,6 +146,7 @@ jobs:
             ./configure --prefix="$prefix" --without-readline --without-zlib --without-icu > configure.log
             make -j"$(nproc)" > make.log
             make install > install.log
+            make -C contrib/pg_stat_statements install > contrib.log
             rm -rf "$work"
           fi
           echo "$prefix/bin" >> "$GITHUB_PATH"
