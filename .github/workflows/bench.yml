@@ -34,6 +34,14 @@ on:
         description: Servers to run, separated by spaces (all when empty; see bench/servers.sh)
         required: false
         default: ""
+      conns:
+        description: Connection counts, separated by spaces (1 16 64 when empty)
+        required: false
+        default: ""
+      settings:
+        description: Other settings of bench/run.sh, as NAME=value separated by spaces (POOL=96 DB_CPUS=40-63)
+        required: false
+        default: ""
       require-idle:
         description: Fail unless the machine is idle at the start and throughout
         type: boolean
@@ -167,6 +175,8 @@ jobs:
           REQUIRE_IDLE: ${{ inputs.require-idle && '1' || '0' }}
           IDLE_WAIT_MINUTES: ${{ inputs.idle-wait-minutes }}
           LEAN_THREADS: ${{ inputs.lean-threads }}
+          CONNS_GIVEN: ${{ inputs.conns }}
+          SETTINGS: ${{ inputs.settings }}
         run: |
           for n in "$SECONDS_EACH" "$RUNS" "$IDLE_WAIT_MINUTES"; do
             [[ $n =~ ^[0-9]+$ ]] || { echo "::error::$n is not a number"; exit 2; }
@@ -175,6 +185,15 @@ jobs:
             [[ $LEAN_THREADS =~ ^[0-9]+$ ]] || { echo "::error::$LEAN_THREADS is not a number"; exit 2; }
             export LEAN_NUM_THREADS=$LEAN_THREADS
           fi
+          if [ -n "$CONNS_GIVEN" ]; then
+            [[ $CONNS_GIVEN =~ ^[0-9\ ]+$ ]] || { echo "::error::$CONNS_GIVEN is not a list of numbers"; exit 2; }
+            export CONNS=$CONNS_GIVEN
+          fi
+          read -ra settings <<<"$SETTINGS"
+          for setting in "${settings[@]}"; do
+            [[ $setting =~ ^[A-Z_]+=[0-9,.-]+$ ]] || { echo "::error::$setting is not NAME=value"; exit 2; }
+            export "$setting"
+          done
           read -ra servers <<<"$SERVERS"
           status=0
           bench/run.sh "${servers[@]}" || status=$?

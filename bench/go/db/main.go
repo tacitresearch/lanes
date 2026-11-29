@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	rows          = 100000
+	rows          = 1100000
 	rowSpacing    = 1000
 	attemptsMax   = 5
 	backoffMs     = 10
