@@ -382,4 +382,169 @@ theorem never_again (p : State) (c : Nat) (rest : List Event) (he : ∀ e ∈ re
     · simp at hw
   · exact run_out cfg _ rest (checkin_out cfg p c) he w hw
 
+/-! ## A connection is with one client at a time -/
+
+/-- The numbers connections open under. -/
+def opens (events : List Event) : List Nat :=
+  events.filterMap fun
+    | .opened c => some c
+    | .checkout _ | .failed | .checkin .. | .expire _ => none
+
+/-- No connection is in the pool twice, and those still to open are new and distinct. -/
+def Distinct (p : State) (events : List Event) : Prop :=
+  (p.idle ++ p.busy).Nodup ∧ (opens events).Nodup ∧ ∀ c ∈ opens events, Out p c
+
+theorem refill_lists (p : State) :
+    (refill cfg p).1.idle = p.idle ∧ (refill cfg p).1.busy = p.busy ∧
+      ∀ w c, .give w c ∉ (refill cfg p).2 := by
+  unfold refill
+  split <;> simp
+
+theorem step_distinct (p : State) (e : Event) (rest : List Event) (h : Distinct p (e :: rest)) :
+    Distinct (step cfg p e).1 rest := by
+  obtain ⟨hp, ho, hn⟩ := h
+  have hrest : (opens rest).Nodup := by
+    cases e <;> simp only [opens, List.filterMap_cons] at ho <;>
+      first | exact ho | exact (List.nodup_cons.mp ho).2
+  have hold : ∀ c ∈ opens rest, Out p c := fun c hc => hn c (by
+    cases e <;> simp only [opens, List.filterMap_cons] at hc ⊢ <;>
+      first | exact hc | exact List.mem_cons_of_mem _ hc)
+  have hne : ∀ c ∈ opens rest, e ≠ .opened c := by
+    rintro c hc rfl
+    simp only [opens, List.filterMap_cons] at ho
+    exact (List.nodup_cons.mp ho).1 hc
+  refine ⟨?_, hrest, fun c hc => (step_out cfg p e (hold c hc) (hne c hc)).1⟩
+  rw [List.nodup_append] at hp
+  obtain ⟨hi, hb, hd⟩ := hp
+  cases e with
+  | checkout w =>
+    simp only [step, onCheckout]
+    split
+    · rename_i d r hidle
+      rw [hidle, List.nodup_cons] at hi
+      simp only [List.nodup_append, List.nodup_cons]
+      refine ⟨hi.2, ⟨fun hm => hd d (by simp [hidle]) d hm rfl, hb⟩, fun a ha b hbm => ?_⟩
+      rcases List.mem_cons.mp hbm with rfl | hbm
+      · exact fun hab => hi.1 (hab ▸ ha)
+      · exact hd a (by simp [hidle, ha]) b hbm
+    · split
+      · exact List.nodup_append.mpr ⟨hi, hb, hd⟩
+      · rw [(refill_lists cfg _).1, (refill_lists cfg _).2.1]
+        exact List.nodup_append.mpr ⟨hi, hb, hd⟩
+  | opened c =>
+    have hout : Out p c := hn c (by simp [opens])
+    simp only [step, onOpened]
+    split
+    · exact List.nodup_append.mpr ⟨hi, hb, hd⟩
+    · unfold hand
+      split <;> simp only [List.nodup_append, List.nodup_cons, List.mem_cons]
+      · refine ⟨hi, ⟨hout.2, hb⟩, fun a ha b hbm => ?_⟩
+        rcases hbm with rfl | hbm
+        · exact fun hab => hout.1 (hab ▸ ha)
+        · exact hd a ha b hbm
+      · refine ⟨⟨hout.1, hi⟩, hb, fun a ha b hbm => ?_⟩
+        rcases ha with rfl | ha
+        · exact fun hab => hout.2 (hab ▸ hbm)
+        · exact hd a ha b hbm
+  | failed =>
+    simp only [step, onFailed]
+    split
+    · exact List.nodup_append.mpr ⟨hi, hb, hd⟩
+    · split
+      · simp only [(refill_lists cfg _).1, (refill_lists cfg _).2.1]
+        exact List.nodup_append.mpr ⟨hi, hb, hd⟩
+      · exact List.nodup_append.mpr ⟨hi, hb, hd⟩
+  | checkin c reusable =>
+    simp only [step, onCheckin]
+    split
+    · split
+      · rename_i hc
+        have hidle : c ∉ p.idle := fun hm => hd c hm c hc rfl
+        unfold hand
+        split <;> simp only [List.nodup_append, List.nodup_cons, List.mem_cons]
+        · refine ⟨hi, ⟨by simp, hb.filter _⟩, fun a ha b hbm => ?_⟩
+          rcases hbm with rfl | hbm
+          · exact fun hab => hidle (hab ▸ ha)
+          · exact hd a ha b (List.mem_filter.mp hbm).1
+        · refine ⟨⟨hidle, hi⟩, hb.filter _, fun a ha b hbm => ?_⟩
+          rcases ha with rfl | ha
+          · exact fun hab => by simp [hab] at hbm
+          · exact hd a ha b (List.mem_filter.mp hbm).1
+      · exact List.nodup_append.mpr ⟨hi, hb, hd⟩
+    · split
+      · simp only [(refill_lists cfg _).1, (refill_lists cfg _).2.1]
+        exact List.nodup_append.mpr ⟨hi.filter _, hb.filter _, fun a ha b hbm =>
+          hd a (List.mem_filter.mp ha).1 b (List.mem_filter.mp hbm).1⟩
+      · exact List.nodup_append.mpr ⟨hi, hb, hd⟩
+  | expire w =>
+    simp only [step, onExpire]
+    split <;> exact List.nodup_append.mpr ⟨hi, hb, hd⟩
+
+/-- A connection handed out is busy after. -/
+theorem give_busy (p : State) (e : Event) {w c : Nat} (h : .give w c ∈ (step cfg p e).2) :
+    c ∈ (step cfg p e).1.busy := by
+  have hr := fun q => (refill_lists cfg q).2.2 w c
+  cases e <;> simp only [step, onCheckout, onOpened, onFailed, onCheckin, onExpire, hand] at h ⊢ <;>
+    grind
+
+/-- A step hands out one connection at most, to one client. -/
+theorem give_one (p : State) (e : Event) {w c w' c' : Nat} (h : .give w c ∈ (step cfg p e).2)
+    (h' : .give w' c' ∈ (step cfg p e).2) : w = w' ∧ c = c' := by
+  have hr := fun q => (refill_lists cfg q).2.2
+  cases e <;> simp only [step, onCheckout, onOpened, onFailed, onCheckin, onExpire, hand] at h h' <;>
+    grind
+
+/-- A busy connection stays with its client, and goes to no other, until it is handed back. -/
+theorem step_busy (p : State) (e : Event) (rest : List Event) (hp : Distinct p (e :: rest)) {c : Nat}
+    (hc : c ∈ p.busy) (he : ∀ r, e ≠ .checkin c r) :
+    c ∈ (step cfg p e).1.busy ∧ ∀ w, .give w c ∉ (step cfg p e).2 := by
+  have hidle : c ∉ p.idle := fun hm => (List.nodup_append.mp hp.1).2.2 c hm c hc rfl
+  have hopen : ∀ d, e = .opened d → d ≠ c := by
+    rintro d rfl rfl
+    exact (hp.2.2 d (by simp [opens])).2 hc
+  have hr := fun q => refill_lists cfg q
+  cases e <;> simp only [step, onCheckout, onOpened, onFailed, onCheckin, onExpire, hand] <;>
+    grind
+
+theorem run_busy (p : State) (events : List Event) (hp : Distinct p events) {c : Nat}
+    (hc : c ∈ p.busy) (he : ∀ r, .checkin c r ∉ events) :
+    ∀ w, .give w c ∉ (run cfg p events).2 := by
+  induction events generalizing p with
+  | nil => simp [run]
+  | cons e rest ih =>
+    obtain ⟨hb, hg⟩ := step_busy cfg p e rest hp hc fun r h => he r (by simp [h])
+    intro w hw
+    simp only [run, List.mem_append] at hw
+    rcases hw with hw | hw
+    · exact hg w hw
+    · exact ih _ (step_distinct cfg p e rest hp) hb (fun r h => he r (List.mem_cons_of_mem _ h)) w hw
+
+theorem run_distinct (p : State) (pre post : List Event) (hp : Distinct p (pre ++ post)) :
+    Distinct (run cfg p pre).1 post := by
+  induction pre generalizing p with
+  | nil => exact hp
+  | cons e rest ih => exact ih _ (step_distinct cfg p e (rest ++ post) hp)
+
+/-- **A connection is with one client at a time.** Where every connection opens under a number
+of its own, a connection handed to a client is handed to no one again, in the same step or a
+later one, until an event hands it back. -/
+theorem run_exclusive (pre : List Event) (e : Event) (post : List Event)
+    (hfresh : (opens (pre ++ e :: post)).Nodup) {a c : Nat}
+    (hgive : .give a c ∈ (step cfg (run cfg {} pre).1 e).2) (hback : ∀ r, .checkin c r ∉ post) :
+    (∀ b, .give b c ∈ (step cfg (run cfg {} pre).1 e).2 → b = a) ∧
+      ∀ b, .give b c ∉ (run cfg (step cfg (run cfg {} pre).1 e).1 post).2 := by
+  have hp := run_distinct cfg {} pre (e :: post) ⟨by simp, hfresh, fun _ _ => by simp [Out]⟩
+  exact ⟨fun b hb => (give_one cfg _ e hb hgive).1,
+    run_busy cfg _ post (step_distinct cfg _ e post hp) (give_busy cfg _ e hgive) hback⟩
+
+/-- A connection no client has, handed back as reusable, changes nothing. -/
+theorem checkin_idle (p : State) {c : Nat} (hc : c ∉ p.busy) :
+    step cfg p (.checkin c true) = (p, []) := by
+  simp [step, onCheckin, hc]
+
+/-- A connection handed back as reusable goes to the oldest client waiting. -/
+theorem checkin_gives (p : State) {c w : Nat} {rest : List Nat} (hc : c ∈ p.busy)
+    (hw : p.waiting = w :: rest) : (step cfg p (.checkin c true)).2 = [.give w c] := by
+  simp [step, onCheckin, hand, hc, hw]
+
 end Lanes.Pool
