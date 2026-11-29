@@ -43,19 +43,29 @@ def chunked (size count each : Nat) : ByteArray :=
     i := i + piece
   return count
 
-/-- Nanoseconds to receive `bytes` in pieces of `piece` bytes, the fastest of three runs, or a
-day if a run did not hand on one request. -/
-def cost (bytes : ByteArray) (piece : Nat) : IO Nat := do
-  let mut best := 86400000000000
+/-- Nanoseconds to receive `bytes` in pieces of `piece` bytes, the fastest of three runs; `none`
+if a run did not hand on one request. -/
+def cost (bytes : ByteArray) (piece : Nat) : IO (Option Nat) := do
+  let mut best := none
   for _ in [0:3] do
     let t0 ← IO.monoNanosNow
     let n := submits bytes piece
     let elapsed := (← IO.monoNanosNow) - t0
-    if n == 1 then best := min best elapsed
+    if n != 1 then return none
+    best := some (min (best.getD elapsed) elapsed)
   return best
 
-def ms (ns : Nat) : String :=
-  s!"{ns / 1000000}.{ns / 100000 % 10}{ns / 10000 % 10} ms"
+def ms : Option Nat → String
+  | some ns => s!"{ns / 1000000}.{ns / 100000 % 10}{ns / 10000 % 10} ms"
+  | none => "no request"
+
+/-- `cost` is at most `bound`, of runs that each handed on their request. -/
+def atMost (cost bound : Option Nat) : Bool :=
+  match cost, bound with
+  | some cost, some bound => cost ≤ bound
+  | _, _ => false
+
+def margin_ns : Nat := 50000000
 
 def tests : IO (List (String × Bool)) := do
   let small := head 4096
@@ -75,10 +85,10 @@ def tests : IO (List (String × Bool)) := do
   IO.eprintln s!"pieces: the body of 256 chunks after a head of 16384 bytes, {long.size} bytes in all, takes {ms longBytes} a byte at a time"
   -- Four times the bytes: linear is four times the time, quadratic sixteen.
   return [("pieces: a head received a byte at a time costs time linear in its bytes",
-      largeBytes ≤ 8 * smallBytes + 50000000),
+      atMost largeBytes ((8 * · + margin_ns) <$> smallBytes)),
     ("pieces: a chunked body received a byte at a time costs time linear in its bytes",
-      manyBytes ≤ 8 * fewBytes + 50000000),
+      atMost manyBytes ((8 * · + margin_ns) <$> fewBytes)),
     ("pieces: a byte of a chunked body costs the same after a long head as after a short one",
-      longBytes ≤ largeBytes + 8 * fewBytes + 50000000)]
+      atMost longBytes (do pure ((← largeBytes) + 8 * (← fewBytes) + margin_ns)))]
 
 end Tests.HttpPieces

@@ -16,10 +16,14 @@ request and again where the store answered.
 `Direct.admitted` and `Direct.replied` are those two steps, with the bridge's reading of what
 the relay puts out. The server (`Http.serveHandler`) and `Http.Loopback` perform what they
 return. `Direct.memory` is the path against a database in memory, where a call's transaction
-runs at once.
+runs at once, at the moment it is given.
+
+`Direct.port` is how the store sees the relay behind the gate, and `Direct.Reads` what the
+theorems about answers ask of a bridge.
 
 `Lanes/Web/Http/DirectSound.lean` proves that a run of the path is a run of `fronted` over the
-relay, with the same requests, answers, calls and replies.
+relay, with the same requests, answers, calls and replies, and that a request the gate admits is
+answered with the store's reply or with `504`.
 -/
 
 @[expose] public section
@@ -29,6 +33,24 @@ namespace Lanes.Http.Direct
 open Lanes.Db
 
 variable {Q A : Type} [DecidableEq Q] [DecidableEq A]
+
+/-- How the store sees the relay behind the gate: its calls, and the inputs that answer them. -/
+def port : Port (frontedSig (Relay.sig Q A)) Q A where
+  call
+    | .inr (.call c) => some c
+    | _ => none
+  reply r := .inr (.store r)
+  replied
+    | .inr (.store r) => some r
+    | _ => none
+
+/-- A bridge whose requests reach the store and whose replies reach the gate: a request it
+decodes is a request under its own id, a call is no response, and the relay of a reply is a
+response to the request of the reply's id. -/
+structure Reads (bridge : Bridge (Relay.sig Q A)) : Prop where
+  request : ∀ id request x, bridge.decode id request = .ok x → ∃ q, x = .request id q
+  call : ∀ c, bridge.encode (.call c) = none
+  reply : ∀ r : Reply A, ∃ response, bridge.encode (Relay.relay (.store r)) = some (r.id, response)
 
 /-- What the path does with an input the gate admitted. -/
 inductive Deed (Q : Type) where
@@ -50,15 +72,15 @@ the relay's output as one. -/
 def replied (bridge : Bridge (Relay.sig Q A)) (reply : Reply A) : Option (ReqId × Response) :=
   bridge.encode (Relay.relay (.store reply))
 
-/-- The path against a database in memory: a call's transaction runs on `db` at once, at a
-context of the call's own (`Handler.call`, `Db.ownCtx`). The database after, and the answer the
-gate is given. -/
-def memory (bridge : Bridge (Relay.sig Q A)) (handler : Handler Q A) (x : Relay.In Q A)
-    (db : Db) : Db × Option (ReqId × Response) :=
+/-- The path against a database in memory: a call's transaction runs on `db` at once, at
+`moment`, with ids of the call's own (`Handler.call`, `Db.ownCtx`). The database after, and the
+answer the gate is given. -/
+def memory (bridge : Bridge (Relay.sig Q A)) (handler : Handler Q A) (moment : Moment)
+    (x : Relay.In Q A) (db : Db) : Db × Option (ReqId × Response) :=
   match admitted bridge x with
   | .answer answer => (db, some answer)
   | .call c =>
-    let (result, db) := handler.call (Db.ownCtx handler c) c.request db
+    let (result, db) := handler.call (Db.ownCtx handler c moment) c.request db
     (db, replied bridge { id := c.id, result })
   | .nothing => (db, none)
 

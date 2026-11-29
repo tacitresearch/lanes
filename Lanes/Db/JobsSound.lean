@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Sound
+public import Lanes.Db.ReadOnlySound
 public import Lanes.Db.Jobs
 
 /-!
@@ -14,15 +15,26 @@ What the transactions of a jobs table (`Lanes/Db/Jobs.lean`) do to it, for every
   `enqueue` and `cancel`, keeps each job of the table, with its id and work (`Queue.Keeps`):
   a claim and a finish change how far a job has got, never what it is. With an application whose
   transactions keep it too (`Queue.keeps_beside`), the jobs a database holds only grow.
-- **A claim answers jobs of the table.** Every job a claim answers is a job of the table after
+- **A claim answers a job of the table.** The job a claim answers is a job of the table after
   it, with its id and work (`Queue.claimed_has`): what the worker performs, it read from a
   transaction that committed.
-- **Bounds.** A claim answers at most `batch_max` jobs (`Queue.claim_length`); each job it
-  answers is leased for one more attempt, never one past `attempts_max` (`Queue.claim_attempts`).
-- **Every job due is taken.** A claim whose answer is short of its limit took every pending job
-  due by its time (`Queue.claim_takes`).
+- **Attempts are bounded.** The job a claim answers was pending and due, and is leased for one
+  more attempt, never one past `attempts_max` (`Queue.claim_attempts`).
+- **Every job due is listed, and a job due is taken.** A listing short of its limit lists every
+  pending job due by its time (`Queue.listDue_all`), and at most its limit
+  (`Queue.listDue_length`). A claim of a pending job due whose attempts are not spent leases it
+  and answers it (`Queue.claim_takes`).
+- **A job is leased to one claim.** A claim of a job that is not pending, or not yet due,
+  changes nothing and answers no job (`Queue.claim_stale`): a listing may be stale. In a table
+  with one job per key (`Queue.one_per_key`), a claim that answers a job writes its lease: the
+  job is due `lease_ms` later and its lease is counted once more (`Queue.claim_leases`), so a
+  claim of it before that time answers no job (`Queue.claim_held`).
 - **Only the current attempt counts.** A finish with a lease that is not the job's changes
-  nothing (`Queue.finish_stale`).
+  nothing (`Queue.finish_stale`). A finish that counted leaves the job the next lease
+  (`Queue.finish_counted`), so a second answer to the attempt changes nothing
+  (`Queue.finish_once`). In a batch, an answer that does not count changes nothing and the rest
+  of the batch is recorded as it is without it (`Queue.finishAll_skips`); a batch of such
+  answers changes nothing (`Queue.finishAll_stale`).
 -/
 
 @[expose] public section
@@ -315,55 +327,62 @@ theorem finished_work (cfg : Config) (now : Int64) (j : Job W) (v : Verdict) :
 
 theorem has_of_mem {db : Db} {j : Job W} (h : j ∈ q.jobs db) : q.Has db j.id j.work := ⟨j, h, rfl, rfl⟩
 
-/-- Claiming jobs the table has keeps it, and answers jobs it has after, each a job claimed. -/
-theorem claimAll_keeps (cfg : Config) (now : Int64) :
-    ∀ (js : List (Job W)) {db : Db} {out : List (Job W)} {db' : Db}, q.Functional db →
-      (∀ j ∈ js, q.Has db j.id j.work) → (q.claimAll cfg now js).run db = .ok (out, db') →
-      q.Functional db' ∧ (∀ id w, q.Has db id w → q.Has db' id w) ∧
-        ∀ j' ∈ out, q.Has db' j'.id j'.work ∧ ∃ j ∈ js, j' = cfg.claimed now j ∧ j'.status = .pending := by
-  intro js
-  induction js with
-  | nil =>
-    intro db out db' hF _ h
-    simp only [claimAll, Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    exact ⟨hF, fun _ _ h => h, by simp⟩
-  | cons j js ih =>
-    intro db out db' hF hhas h
-    simp only [claimAll, Txn.bind_eq] at h
-    obtain ⟨b, db₁, h₁, h⟩ := Txn.run_bind_ok_inv h
-    obtain ⟨rest, db₂, h₂, h⟩ := Txn.run_bind_ok_inv h
-    simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    have hj : q.Has db (cfg.claimed now j).id (cfg.claimed now j).work := by
-      rw [claimed_id, claimed_work]; exact hhas j List.mem_cons_self
-    obtain ⟨hF₁, hk₁⟩ := update_keeps _ hF hj h₁
-    obtain ⟨hF₂, hk₂, hout⟩ := ih hF₁ (fun j' hj' => hk₁ _ _ (hhas j' (List.mem_cons_of_mem _ hj'))) h₂
-    refine ⟨hF₂, fun id w hh => hk₂ id w (hk₁ id w hh), fun j' hj' => ?_⟩
-    split at hj'
-    · next hp =>
-      rcases List.mem_cons.mp hj' with rfl | hj'
-      · exact ⟨hk₂ _ _ (hk₁ _ _ hj), j, List.mem_cons_self, rfl, hp⟩
-      · obtain ⟨hh, j₀, hj₀, heq, hst⟩ := hout j' hj'
-        exact ⟨hh, j₀, List.mem_cons_of_mem _ hj₀, heq, hst⟩
-    · obtain ⟨hh, j₀, hj₀, heq, hst⟩ := hout j' hj'
-      exact ⟨hh, j₀, List.mem_cons_of_mem _ hj₀, heq, hst⟩
-
-theorem claim_keeps (cfg : Config) (now : Int64) (limit : Nat) {db : Db} {out : List (Job W)} {db' : Db}
-    (hF : q.Functional db) (h : (q.claim cfg now limit).run db = .ok (out, db')) :
-    q.Functional db' ∧ (∀ id w, q.Has db id w → q.Has db' id w) ∧
-      ∀ j' ∈ out, q.Has db' j'.id j'.work ∧ ∃ j ∈ q.jobs db, j' = cfg.claimed now j ∧ j'.status = .pending := by
-  simp only [claim, Txn.bind_eq] at h
-  obtain ⟨js, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
-  obtain ⟨rfl, hjs⟩ := scan_mem h₁
-  obtain ⟨hF', hk, hout⟩ := claimAll_keeps cfg now js hF (fun j hj => has_of_mem (hjs j hj).1) h₂
-  refine ⟨hF', hk, fun j' hj' => ?_⟩
-  obtain ⟨hh, j, hj, heq, hst⟩ := hout j' hj'
-  exact ⟨hh, j, (hjs j hj).1, heq, hst⟩
+theorem run_map {α β : Type} (f : α → β) (t : Txn α) {db : Db} {b : β} {db' : Db}
+    (h : (f <$> t).run db = .ok (b, db')) : ∃ a, t.run db = .ok (a, db') ∧ b = f a := by
+  obtain ⟨a, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv (t := t) (f := fun a => Txn.pure (f a)) h
+  simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₂
+  obtain ⟨rfl, rfl⟩ := h₂
+  exact ⟨a, h₁, rfl⟩
 
 theorem keeps_pure_run {α : Type} {a b : α} {db db' : Db} (hF : q.Functional db)
     (h : (Txn.pure a).run db = .ok (b, db')) : q.Functional db' ∧ ∀ id w, q.Has db id w → q.Has db' id w :=
   Keeps.pure a db b db' hF h
+
+/-- The listing as a transaction: the scan of the jobs due, then their ids. -/
+theorem listDue_txn (now : Int64) (limit : Nat) :
+    (q.listDue now limit).txn =
+      (fun js : List (Job W) => js.map (·.id)) <$> q.rows.scan (q.due now (min limit Scan.limit_max)) := by
+  simp only [listDue, Query.bind_eq, Query.txn_bind, QueryOf.txn_scan]
+  rfl
+
+/-- A claim keeps the table, and the job it answers is a job the table has after, claimed from
+one that was pending and due. -/
+theorem claim_keeps (cfg : Config) (id now : Int64) {db : Db} {out : Option (Job W)} {db' : Db}
+    (hF : q.Functional db) (h : (q.claim cfg id now).run db = .ok (out, db')) :
+    q.Functional db' ∧ (∀ id w, q.Has db id w → q.Has db' id w) ∧
+      ∀ j', out = some j' → q.Has db' j'.id j'.work ∧
+        ∃ j ∈ q.jobs db, j.id = id ∧ j.status = .pending ∧ j.due_ms ≤ now ∧
+          j' = cfg.claimed now j ∧ j'.status = .pending := by
+  simp only [claim, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  have hnone : (Txn.pure (none : Option (Job W))).run db₁ = .ok (out, db') →
+      q.Functional db' ∧ (∀ id w, q.Has db₁ id w → q.Has db' id w) ∧ ∀ j', out = some j' →
+        q.Has db' j'.id j'.work ∧ ∃ j ∈ q.jobs db₁, j.id = id ∧ j.status = .pending ∧ j.due_ms ≤ now ∧
+          j' = cfg.claimed now j ∧ j'.status = .pending := fun h₂ => by
+    obtain ⟨hF', hk⟩ := keeps_pure_run hF h₂
+    simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₂
+    exact ⟨hF', hk, fun j' hj' => by rw [← h₂.1] at hj'; cases hj'⟩
+  cases r with
+  | none => exact hnone h₂
+  | some j =>
+    obtain ⟨hj, hid⟩ := hr j rfl
+    simp only at h₂
+    split at h₂
+    · next hc =>
+      obtain ⟨b, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv h₂
+      simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₄
+      obtain ⟨rfl, rfl⟩ := h₄
+      have hhas : q.Has db₁ (cfg.claimed now j).id (cfg.claimed now j).work := by
+        rw [claimed_id, claimed_work]; exact has_of_mem hj
+      obtain ⟨hF', hk⟩ := update_keeps _ hF hhas h₃
+      refine ⟨hF', hk, fun j' hj' => ?_⟩
+      split at hj'
+      · next hp =>
+        obtain rfl := Option.some.inj hj'
+        exact ⟨hk _ _ hhas, j, hj, hid, hc.1, hc.2, rfl, hp⟩
+      · cases hj'
+    · exact hnone h₂
 
 theorem finish_keeps (cfg : Config) (id lease now : Int64) (v : Verdict) :
     q.Keeps (q.finish cfg id lease now v) := by
@@ -381,6 +400,11 @@ theorem finish_keeps (cfg : Config) (id lease now : Int64) (v : Verdict) :
       rw [finished_id, finished_work]; exact has_of_mem hj
     · exact keeps_pure_run hF h₂
 
+theorem finishAll_keeps (cfg : Config) (now : Int64) : ∀ os, q.Keeps (q.finishAll cfg now os)
+  | [] => Keeps.pure _
+  | o :: os => Keeps.bind (finish_keeps cfg o.id o.lease now o.verdict) fun _ =>
+      Keeps.bind (finishAll_keeps cfg now os) fun _ => Keeps.pure _
+
 theorem cancel_keeps (key : String) : q.Keeps (q.cancel key) := by
   intro db b db' hF h
   simp only [cancel, Txn.bind_eq] at h
@@ -397,23 +421,23 @@ theorem cancel_keeps (key : String) : q.Keeps (q.cancel key) := by
 
 theorem enqueue_keeps (id : Int64) (key : String) (work : W) (due every : Int64) :
     q.Keeps (q.enqueue id key work due every) := by
-  refine Keeps.bind (Keeps.of_reads (TableOf.lookup_reads _ _ _ _)) fun js => ?_
-  cases js with
-  | cons j _ => exact Keeps.pure _
-  | nil =>
-    refine Keeps.bind (insert_keeps _) fun b => ?_
-    cases b
-    · exact Keeps.abort _
-    · exact Keeps.pure _
+  refine Keeps.bind (insert_keeps _) fun b => ?_
+  cases b
+  · refine Keeps.bind (Keeps.of_reads (TableOf.lookup_reads _ _ _ _)) fun js => ?_
+    cases js with
+    | cons j _ => exact Keeps.pure _
+    | nil => exact Keeps.abort _
+  · exact Keeps.pure _
 
 /-- Every transaction of the worker keeps the table. -/
 theorem handler_keeps (cfg : Config) (r : Req) : q.Keeps (q.handler cfg r) := by
   cases r with
-  | claim now limit =>
+  | due now limit => exact Keeps.of_reads (Query.txn_reads _)
+  | claim id now =>
     refine Keeps.map _ fun db a db' hF h => ?_
-    obtain ⟨hF', hk, -⟩ := claim_keeps cfg now limit hF h
+    obtain ⟨hF', hk, -⟩ := claim_keeps cfg id now hF h
     exact ⟨hF', hk⟩
-  | finish id lease now v => exact Keeps.map _ (finish_keeps cfg id lease now v)
+  | finish now os => exact Keeps.map _ (finishAll_keeps cfg now _)
 
 /-- An application whose transactions keep the table, and the worker's, keep it. -/
 theorem keeps_beside {Q A : Type} {app : Handler Q A} (happ : ∀ c x, q.Keeps (app.txnAt c x))
@@ -421,20 +445,12 @@ theorem keeps_beside {Q A : Type} {app : Handler Q A} (happ : ∀ c x, q.Keeps (
   | .inl x => Keeps.map _ (happ c x)
   | .inr r => Keeps.map _ (handler_keeps cfg r)
 
-theorem run_map {α β : Type} (f : α → β) (t : Txn α) {db : Db} {b : β} {db' : Db}
-    (h : (f <$> t).run db = .ok (b, db')) : ∃ a, t.run db = .ok (a, db') ∧ b = f a := by
-  obtain ⟨a, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv (t := t) (f := fun a => Txn.pure (f a)) h
-  simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₂
-  obtain ⟨rfl, rfl⟩ := h₂
-  exact ⟨a, h₁, rfl⟩
-
-/-- **A claim answers jobs of the table.** A transaction beside the worker's that answers jobs
-claimed is a claim, and every job it answers is a job of the table after it, with its id and
-work. -/
+/-- **A claim answers a job of the table.** A transaction beside the worker's that answers a
+job claimed is a claim, and that job is a job of the table after it, with its id and work. -/
 theorem claimed_has {Q A : Type} (app : Handler Q A) (cfg : Config) (c : Handler.Ctx app.ids)
-    (x : Q ⊕ Req) {db : Db} {js : List (Job W)} {db' : Db} (hF : q.Functional db)
-    (h : ((beside app (q.handler cfg)).txnAt c x).run db = .ok (.inr (.claimed js), db')) :
-    ∀ j ∈ js, q.Has db' j.id j.work := by
+    (x : Q ⊕ Req) {db : Db} {j : Job W} {db' : Db} (hF : q.Functional db)
+    (h : ((beside app (q.handler cfg)).txnAt c x).run db = .ok (.inr (.claimed (some j)), db')) :
+    q.Has db' j.id j.work := by
   cases x with
   | inl x =>
     obtain ⟨a, -, ha⟩ := run_map _ _ h
@@ -443,60 +459,23 @@ theorem claimed_has {Q A : Type} (app : Handler Q A) (cfg : Config) (c : Handler
     obtain ⟨a, h, ha⟩ := run_map _ _ h
     cases ha
     cases r with
-    | claim now limit =>
+    | due now limit =>
+      obtain ⟨ids, -, hout⟩ := (Query.run_txn_ok _).mp h
+      simp only [Queue.handler, Query.txn_map] at h
+      obtain ⟨out, -, hout⟩ := run_map _ _ h
+      cases hout
+    | claim id now =>
       simp only [Queue.handler] at h
       obtain ⟨out, h, hout⟩ := run_map _ _ h
       cases hout
-      exact fun j hj => ((claim_keeps cfg now limit hF h).2.2 j hj).1
-    | finish id lease now v =>
+      exact ((claim_keeps cfg id now hF h).2.2 j rfl).1
+    | finish now os =>
       simp only [Queue.handler] at h
       obtain ⟨out, -, hout⟩ := run_map _ _ h
       cases hout
 
 
 /-! ## Bounds, and every job due taken -/
-
-theorem claimAll_length (cfg : Config) (now : Int64) :
-    ∀ (js : List (Job W)) {db : Db} {out : List (Job W)} {db' : Db},
-      (q.claimAll cfg now js).run db = .ok (out, db') → out.length ≤ js.length := by
-  intro js
-  induction js with
-  | nil =>
-    intro db out db' h
-    simp only [claimAll, Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, -⟩ := h
-    simp
-  | cons j js ih =>
-    intro db out db' h
-    simp only [claimAll, Txn.bind_eq] at h
-    obtain ⟨b, db₁, -, h⟩ := Txn.run_bind_ok_inv h
-    obtain ⟨rest, db₂, h₂, h⟩ := Txn.run_bind_ok_inv h
-    simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, -⟩ := h
-    have := ih h₂
-    split <;> simp <;> omega
-
-/-- Every job claimed for an attempt is answered. -/
-theorem claimAll_answers (cfg : Config) (now : Int64) :
-    ∀ (js : List (Job W)) {db : Db} {out : List (Job W)} {db' : Db},
-      (q.claimAll cfg now js).run db = .ok (out, db') →
-        ∀ j ∈ js, (cfg.claimed now j).status = .pending → cfg.claimed now j ∈ out := by
-  intro js
-  induction js with
-  | nil => intro _ _ _ _ j hj; cases hj
-  | cons j js ih =>
-    intro db out db' h j' hj' hp
-    simp only [claimAll, Txn.bind_eq] at h
-    obtain ⟨b, db₁, -, h⟩ := Txn.run_bind_ok_inv h
-    obtain ⟨rest, db₂, h₂, h⟩ := Txn.run_bind_ok_inv h
-    simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, -⟩ := h
-    rcases List.mem_cons.mp hj' with rfl | hj'
-    · simp [hp]
-    · have := ih h₂ j' hj' hp
-      split
-      · exact List.mem_cons_of_mem _ this
-      · exact this
 
 theorem scan_length {s : Scan} {db : Db} {js : List (Job W)} {db' : Db}
     (h : (q.rows.scan s).run db = .ok (js, db')) : js.length ≤ s.limit := by
@@ -506,15 +485,15 @@ theorem scan_length {s : Scan} {db : Db} {js : List (Job W)} {db' : Db}
   rw [Txn.run_mapM_length _ _ h₂, hr']
   exact List.length_take_le _ _
 
-/-- **A claim is bounded.** It answers at most `batch_max` jobs, and at most its limit. -/
-theorem claim_length (cfg : Config) (now : Int64) (limit : Nat) {db : Db} {out : List (Job W)}
-    {db' : Db} (h : (q.claim cfg now limit).run db = .ok (out, db')) :
-    out.length ≤ cfg.batch_max ∧ out.length ≤ limit := by
-  simp only [claim, Txn.bind_eq] at h
-  obtain ⟨js, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
-  have h1 := scan_length h₁
-  have h2 := claimAll_length cfg now js h₂
-  simp only [due] at h1
+/-- **A listing is bounded.** It answers at most its limit, and at most `Scan.limit_max`. -/
+theorem listDue_length (now : Int64) (limit : Nat) {db : Db} {ids : List Int64} {db' : Db}
+    (h : (q.listDue now limit).txn.run db = .ok (ids, db')) :
+    ids.length ≤ limit ∧ ids.length ≤ Scan.limit_max := by
+  rw [listDue_txn] at h
+  obtain ⟨js, hjs, rfl⟩ := run_map _ _ h
+  have := scan_length hjs
+  simp only [due] at this
+  simp only [List.length_map]
   omega
 
 theorem claimed_pending {cfg : Config} {now : Int64} {j : Job W}
@@ -526,17 +505,18 @@ theorem claimed_pending {cfg : Config} {now : Int64} {j : Job W}
   · simp at h
   · next hs => simp [hs]
 
-/-- **Attempts are bounded.** Each job a claim answers is leased for one more attempt of a job
-whose attempts were not spent: the attempts of a run never pass `attempts_max`. -/
-theorem claim_attempts (cfg : Config) (now : Int64) (limit : Nat) {db : Db} {out : List (Job W)}
-    {db' : Db} (hF : q.Functional db) (h : (q.claim cfg now limit).run db = .ok (out, db')) :
-    ∀ j' ∈ out, ∃ j ∈ q.jobs db, j.attempts.toInt.toNat < cfg.attempts_max ∧
-      j'.attempts = j.attempts + 1 ∧ j'.id = j.id ∧ j'.lease = j.lease + 1 := by
-  intro j' hj'
-  obtain ⟨j, hj, heq, hst⟩ := ((claim_keeps cfg now limit hF h).2.2 j' hj').2
+/-- **Attempts are bounded.** The job a claim answers was pending and due, and is leased for
+one more attempt of a job whose attempts were not spent: the attempts of a run never pass
+`attempts_max`. -/
+theorem claim_attempts (cfg : Config) (id now : Int64) {db : Db} {j' : Job W} {db' : Db}
+    (hF : q.Functional db) (h : (q.claim cfg id now).run db = .ok (some j', db')) :
+    ∃ j ∈ q.jobs db, j.id = id ∧ j.status = .pending ∧ j.due_ms ≤ now ∧
+      j.attempts.toInt.toNat < cfg.attempts_max ∧ j'.attempts = j.attempts + 1 ∧ j'.id = j.id ∧
+      j'.lease = j.lease + 1 := by
+  obtain ⟨j, hj, hid, hp, hdue, heq, hst⟩ := ((claim_keeps cfg id now hF h).2.2 j' rfl).2
   subst heq
   obtain ⟨hs, ha, -⟩ := claimed_pending hst
-  refine ⟨j, hj, ?_, ha, claimed_id cfg now j, ?_⟩
+  refine ⟨j, hj, hid, hp, hdue, ?_, ha, claimed_id cfg now j, ?_⟩
   · simpa [Config.spent] using hs
   · unfold Config.claimed; split <;> rfl
 
@@ -587,29 +567,82 @@ theorem due_matches {now : Int64} {limit : Nat} {x : Row} {j : Job W} (hx : q.of
     omega
   · cases hx
 
-/-- **Every job due is taken.** A claim whose scan finds no more pending jobs due by its time
-than its limit leases every one whose attempts are not spent, and answers it, for an attempt. -/
-theorem claim_takes (cfg : Config) (now : Int64) (limit : Nat) {db : Db} {out : List (Job W)}
-    {db' : Db} (h : (q.claim cfg now limit).run db = .ok (out, db'))
+/-- **Every job due is listed.** A listing whose scan finds no more pending jobs due by its
+time than its limit lists every one. -/
+theorem listDue_all (now : Int64) (limit : Nat) {db : Db} {ids : List Int64} {db' : Db}
+    (h : (q.listDue now limit).txn.run db = .ok (ids, db'))
     (hroom : ((db.rows q.name).filter
-      ({ q.due now (min limit (min cfg.batch_max Scan.limit_max)) with table := q.table } : Scan).matches).length
-        ≤ min limit (min cfg.batch_max Scan.limit_max)) :
-    ∀ j ∈ q.jobs db, j.status = .pending → j.due_ms.toInt ≤ now.toInt → cfg.spent j = false →
-      cfg.claimed now j ∈ out := by
-  intro j hj hp hdue hs
-  simp only [claim, Txn.bind_eq] at h
-  obtain ⟨js, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
-  obtain ⟨rows, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv h₁
+      ({ q.due now (min limit Scan.limit_max) with table := q.table } : Scan).matches).length
+        ≤ min limit Scan.limit_max) :
+    ∀ j ∈ q.jobs db, j.status = .pending → j.due_ms.toInt ≤ now.toInt → j.id ∈ ids := by
+  intro j hj hp hdue
+  rw [listDue_txn] at h
+  obtain ⟨js, hjs, rfl⟩ := run_map _ _ h
+  obtain ⟨rows, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv hjs
   have ha := Txn.run_single h₃
   obtain ⟨-, hr⟩ := Op.apply_ok _ ha
   obtain rfl := Op.apply_read _ rfl ha
   obtain ⟨x, hx, hx'⟩ := mem_jobs.mp hj
-  have hm := due_matches (limit := min limit (min cfg.batch_max Scan.limit_max)) hx' hp hdue
+  have hm := due_matches (limit := min limit Scan.limit_max) hx' hp hdue
   have hin : x ∈ rows := by
     rw [hr]; exact Scan.run_all _ _ hroom x hx hm
-  have hjs := mapM_decode_all h₄ x hin j hx'
-  refine claimAll_answers cfg now js h₂ j hjs ?_
-  unfold Config.claimed; simp [hs, hp]
+  exact List.mem_map.mpr ⟨j, mapM_decode_all h₄ x hin j hx', rfl⟩
+
+/-- A row of the key `get` asks for is found, and what it finds is a job of that id. -/
+theorem get_some {id : Int64} {db : Db} {r : Option (Job W)} {db' : Db}
+    (h : (q.rows.get [.int id]).run db = .ok (r, db')) (hex : ∃ j ∈ q.jobs db, j.id = id) :
+    ∃ j, r = some j := by
+  obtain ⟨row, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨-, hr⟩ := Op.apply_ok _ (Txn.run_single h₁)
+  cases row with
+  | some x =>
+    obtain ⟨j', db₂, -, h₄⟩ := Txn.run_bind_ok_inv h₂
+    simp at h₄
+    exact ⟨j', h₄.1.symm⟩
+  | none =>
+    obtain ⟨j, hj, hid⟩ := hex
+    obtain ⟨x, hx, hxj⟩ := mem_jobs.mp hj
+    simp only [Op.onRows] at hr
+    exact absurd ((hasKey_iff hxj).mpr hid) (List.find?_eq_none.mp hr.symm x hx)
+
+/-- **A job due is taken.** A claim of an id whose jobs in the table are pending, due by its
+time and with attempts left leases one and answers it, for an attempt. -/
+theorem claim_takes (cfg : Config) (id now : Int64) {db : Db} {out : Option (Job W)} {db' : Db}
+    (h : (q.claim cfg id now).run db = .ok (out, db')) (hex : ∃ j ∈ q.jobs db, j.id = id)
+    (hdue : ∀ j ∈ q.jobs db, j.id = id → j.status = .pending ∧ j.due_ms ≤ now ∧ cfg.spent j = false) :
+    ∃ j ∈ q.jobs db, j.id = id ∧ out = some (cfg.claimed now j) := by
+  simp only [claim, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨j, rfl⟩ := get_some h₁ hex
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  obtain ⟨hj, hid⟩ := hr j rfl
+  obtain ⟨hp, hd, hs⟩ := hdue j hj hid
+  simp only [hp, hd, and_self, ↓reduceIte] at h₂
+  obtain ⟨b, db₂, -, h₄⟩ := Txn.run_bind_ok_inv h₂
+  simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₄
+  have hst : (cfg.claimed now j).status = .pending := by unfold Config.claimed; simp [hs, hp]
+  simp only [hst, ↓reduceIte] at h₄
+  exact ⟨j, hj, hid, h₄.1.symm⟩
+
+/-- **A job is leased to one claim.** A claim of a job that is not pending, or not yet due,
+changes nothing and answers no job. -/
+theorem claim_stale (cfg : Config) {id now : Int64} {db : Db} {out : Option (Job W)} {db' : Db}
+    (hstale : ∀ j ∈ q.jobs db, j.id = id → j.status ≠ .pending ∨ now < j.due_ms)
+    (h : (q.claim cfg id now).run db = .ok (out, db')) : db' = db ∧ out = none := by
+  simp only [claim, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  cases r with
+  | none => simp at h₂; exact ⟨h₂.2.symm, h₂.1.symm⟩
+  | some j =>
+    obtain ⟨hj, hid⟩ := hr j rfl
+    simp only at h₂
+    split at h₂
+    · next hc =>
+      rcases hstale j hj hid with hn | hn
+      · exact absurd hc.1 hn
+      · exact absurd hc.2 (Int64.not_le.mpr hn)
+    · simp at h₂; exact ⟨h₂.2.symm, h₂.1.symm⟩
 
 /-- **Only the current attempt counts.** A finish whose lease is not the job's changes nothing
 and answers that it was not counted. -/
@@ -628,6 +661,39 @@ theorem finish_stale (cfg : Config) {id lease now : Int64} {v : Verdict} {db : D
     · next hc => exact absurd hc.2 (hstale j hj hid)
     · simp at h₂; exact ⟨h₂.2.symm, h₂.1⟩
 
+
+theorem finishAll_cons {cfg : Config} {now : Int64} {o : Outcome} {os : List Outcome} {db : Db}
+    {out : List Bool} {db' : Db} (h : (q.finishAll cfg now (o :: os)).run db = .ok (out, db')) :
+    ∃ b db₁ rest, (q.finish cfg o.id o.lease now o.verdict).run db = .ok (b, db₁) ∧
+      (q.finishAll cfg now os).run db₁ = .ok (rest, db') ∧ out = b :: rest := by
+  simp only [finishAll, Txn.bind_eq] at h
+  obtain ⟨b, db₁, h₁, h⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rest, db₂, h₂, h⟩ := Txn.run_bind_ok_inv h
+  simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨rfl, rfl⟩ := h
+  exact ⟨b, db₁, rest, h₁, h₂, rfl⟩
+
+/-- **A stale answer does not stop a batch.** An answer whose lease is not its job's changes
+nothing and is not counted, and the rest of the batch is recorded as it is without it. -/
+theorem finishAll_skips (cfg : Config) {now : Int64} {o : Outcome} {os : List Outcome} {db : Db}
+    {out : List Bool} {db' : Db} (hstale : ∀ j ∈ q.jobs db, j.id = o.id → j.lease ≠ o.lease)
+    (h : (q.finishAll cfg now (o :: os)).run db = .ok (out, db')) :
+    ∃ rest, out = false :: rest ∧ (q.finishAll cfg now os).run db = .ok (rest, db') := by
+  obtain ⟨b, db₁, rest, h₁, h₂, rfl⟩ := finishAll_cons h
+  obtain ⟨rfl, rfl⟩ := finish_stale cfg hstale h₁
+  exact ⟨rest, rfl, h₂⟩
+
+/-- A batch of answers whose leases are not their jobs' changes nothing, and none counts. -/
+theorem finishAll_stale (cfg : Config) {now : Int64} : ∀ {os : List Outcome} {db : Db}
+    {out : List Bool} {db' : Db}, (∀ o ∈ os, ∀ j ∈ q.jobs db, j.id = o.id → j.lease ≠ o.lease) →
+      (q.finishAll cfg now os).run db = .ok (out, db') → db' = db ∧ out = os.map fun _ => false
+  | [], db, out, db', _, h => by
+    simp only [finishAll, Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+    exact ⟨h.2.symm, h.1.symm⟩
+  | o :: os, db, out, db', hstale, h => by
+    obtain ⟨rest, rfl, h₂⟩ := finishAll_skips cfg (hstale o List.mem_cons_self) h
+    obtain ⟨rfl, rfl⟩ := finishAll_stale cfg (fun o' ho' => hstale o' (List.mem_cons_of_mem _ ho')) h₂
+    exact ⟨rfl, rfl⟩
 
 /-! ## One job per key -/
 
@@ -673,14 +739,13 @@ theorem update_all (j : Job W) : (q.rows.update j).All q.OnTable := Txn.All.sing
 
 theorem enqueue_all (id : Int64) (key : String) (work : W) (due every : Int64) :
     (q.enqueue id key work due every).All q.OnTable := by
-  refine Txn.All.bind (lookup_all q _ _ _) fun js => ?_
-  cases js with
-  | cons j _ => exact .pure _
-  | nil =>
-    refine Txn.All.bind (insert_all q _) fun b => ?_
-    cases b
-    · exact .abort _
-    · exact .pure _
+  refine Txn.All.bind (insert_all q _) fun b => ?_
+  cases b
+  · refine Txn.All.bind (lookup_all q _ _ _) fun js => ?_
+    cases js with
+    | cons j _ => exact .pure _
+    | nil => exact .abort _
+  · exact .pure _
 
 theorem cancel_all (key : String) : (q.cancel key).All q.OnTable := by
   refine Txn.All.bind (lookup_all q _ _ _) fun js => ?_
@@ -692,10 +757,15 @@ theorem cancel_all (key : String) : (q.cancel key).All q.OnTable := by
     · exact update_all q _
     · exact .pure _
 
-theorem claimAll_all (cfg : Config) (now : Int64) : ∀ js, (q.claimAll cfg now js).All q.OnTable
-  | [] => .pure _
-  | _ :: js => Txn.All.bind (update_all q _) fun _ =>
-      Txn.All.bind (claimAll_all cfg now js) fun _ => .pure _
+theorem claim_all (cfg : Config) (id now : Int64) : (q.claim cfg id now).All q.OnTable := by
+  refine Txn.All.bind (get_all q _) fun r => ?_
+  cases r with
+  | none => exact .pure _
+  | some j =>
+    simp only
+    split
+    · exact Txn.All.bind (update_all q _) fun _ => .pure _
+    · exact .pure _
 
 theorem finish_all (cfg : Config) (id lease now : Int64) (v : Verdict) :
     (q.finish cfg id lease now v).All q.OnTable := by
@@ -708,10 +778,18 @@ theorem finish_all (cfg : Config) (id lease now : Int64) (v : Verdict) :
     · exact update_all q _
     · exact .pure _
 
+theorem finishAll_all (cfg : Config) (now : Int64) : ∀ os, (q.finishAll cfg now os).All q.OnTable
+  | [] => .pure _
+  | o :: os => Txn.All.bind (finish_all q cfg o.id o.lease now o.verdict) fun _ =>
+      Txn.All.bind (finishAll_all cfg now os) fun _ => .pure _
+
 theorem handler_all (cfg : Config) (r : Req) : (q.handler cfg r).All q.OnTable := by
   cases r with
-  | claim now limit => exact Txn.All.map _ (Txn.All.bind (scan_all q _) fun js => claimAll_all q cfg now js)
-  | finish id lease now v => exact Txn.All.map _ (finish_all q cfg id lease now v)
+  | due now limit =>
+    simp only [Queue.handler, Query.txn_map, listDue_txn]
+    exact Txn.All.map _ (Txn.All.map _ (scan_all q _))
+  | claim id now => exact Txn.All.map _ (claim_all q cfg id now)
+  | finish now os => exact Txn.All.map _ (finishAll_all q cfg now _)
 
 variable {q}
 
@@ -739,6 +817,135 @@ theorem one_per_key [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A]
 theorem keyUnique_empty (schema : Schema) : q.KeyUnique (Db.empty schema) := by
   intro x hx
   simp [rows_empty] at hx
+
+/-! ## The lease a claim writes, and the one a counted finish ends -/
+
+theorem claimed_key (cfg : Config) (now : Int64) (j : Job W) : (cfg.claimed now j).key = j.key := by
+  unfold Config.claimed; split <;> rfl
+
+theorem finished_lease (cfg : Config) (now : Int64) (j : Job W) (v : Verdict) :
+    (cfg.finished now j v).lease = j.lease + 1 := by
+  unfold Config.finished; split <;> (try split) <;> rfl
+
+theorem lease_succ_ne (lease : Int64) : lease + 1 ≠ lease := by simp
+
+/-- After an update that wrote, the jobs of its id are the job written. -/
+theorem update_wrote {j : Job W} {db db' : Db} (h : (q.rows.update j).run db = .ok (true, db')) :
+    ∀ j₁ ∈ q.jobs db', j₁.id = j.id → j₁ = j := by
+  have ha := Txn.run_single h
+  have hrows := rows_other ha rfl
+  simp only [Op.writes, ↓reduceIte] at hrows
+  change db'.rows q.name = ((Op.update q.table (q.toRow j)).onRows (db.rows q.name)).2 at hrows
+  obtain ⟨-, hr⟩ := Op.apply_ok _ ha
+  change true = ((Op.update q.table (q.toRow j)).onRows (db.rows q.name)).1 at hr
+  simp only [Op.onRows] at hr hrows
+  split at hr
+  · cases hr
+  · next hc =>
+    simp only [hc, Bool.false_eq_true, ↓reduceIte] at hrows
+    intro j₁ hj₁ hid
+    obtain ⟨y, hy, hyj⟩ := mem_jobs.mp hj₁
+    rw [hrows] at hy
+    obtain ⟨x, -, rfl⟩ := List.mem_map.mp hy
+    split at hyj
+    · exact (Option.some.inj ((q.ofRow_toRow j).symm.trans hyj)).symm
+    · next hk => exact absurd ((hasKey_iff hyj).mpr hid) (by rw [keyOf_toRow] at hk; exact hk)
+
+/-- In a table with one job per key, an update of a job it holds, under that job's key, writes. -/
+theorem update_writes {j j₀ : Job W} {db : Db} (hU : q.KeyUnique db) (hj₀ : j₀ ∈ q.jobs db)
+    (hid : j.id = j₀.id) (hkey : j.key = j₀.key) {b : Bool} {db' : Db}
+    (h : (q.rows.update j).run db = .ok (b, db')) : b = true := by
+  obtain ⟨-, hr⟩ := Op.apply_ok _ (Txn.run_single h)
+  change b = ((Op.update q.table (q.toRow j)).onRows (db.rows q.name)).1 at hr
+  obtain ⟨x, hx, hxj⟩ := mem_jobs.mp hj₀
+  simp only [Op.onRows] at hr
+  split at hr
+  · next hc =>
+    exfalso
+    simp only [Bool.or_eq_true, Bool.not_eq_true'] at hc
+    rcases hc with hc | hc
+    · have := List.any_eq_false.mp hc x hx
+      rw [keyOf_toRow, (hasKey_iff hxj).mpr hid.symm] at this
+      exact this rfl
+    · simp only [Table.clashes, table, List.any_cons, List.any_nil, byKey, byDue, Bool.true_and,
+        Bool.false_and, Bool.or_false, List.any_eq_true, Bool.and_eq_true, bne_iff_ne, ne_eq,
+        beq_iff_eq] at hc
+      obtain ⟨r, hr', hne, hp⟩ := hc
+      apply hne
+      have hpx : byKey.project x = byKey.project (q.toRow j) := by
+        simp only [Index.project, byKey, List.map_cons, List.map_nil, ofRow_key hxj,
+          ofRow_key (q.ofRow_toRow j), hkey]
+      have := hU r hr' x hx (hp.trans hpx.symm)
+      exact this.trans ((keyOf_of_ofRow hxj).trans (hid ▸ (keyOf_toRow j).symm))
+  · exact hr
+
+/-- **A claim writes the lease.** In a table with one job per key, after a claim at `now` that
+answers a job, that job is due `lease_ms` after `now` (in `Int64`, as the row holds it), its
+lease is counted once more, and every job of its id in the table after is that job. -/
+theorem claim_leases (cfg : Config) {id now : Int64} {db : Db} {j' : Job W} {db' : Db}
+    (hU : q.KeyUnique db) (h : (q.claim cfg id now).run db = .ok (some j', db')) :
+    j'.due_ms = now + Int64.ofNat cfg.lease_ms ∧ (∃ j ∈ q.jobs db, j.id = id ∧ j'.lease = j.lease + 1) ∧
+      ∀ j₁ ∈ q.jobs db', j₁.id = id → j₁ = j' := by
+  simp only [claim, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  cases r with
+  | none => simp at h₂
+  | some j =>
+    obtain ⟨hj, hid⟩ := hr j rfl
+    simp only at h₂
+    split at h₂
+    · obtain ⟨b, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv h₂
+      simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₄
+      obtain ⟨h₄, rfl⟩ := h₄
+      split at h₄
+      · next hp =>
+        obtain rfl := Option.some.inj h₄
+        obtain rfl := update_writes hU hj (claimed_id cfg now j) (claimed_key cfg now j) h₃
+        refine ⟨(claimed_pending hp).2.2, ⟨j, hj, hid, ?_⟩, fun j₁ hj₁ hid₁ =>
+          update_wrote h₃ j₁ hj₁ (by rw [claimed_id, hid₁, hid])⟩
+        unfold Config.claimed; split <;> rfl
+      · cases h₄
+    · simp at h₂
+
+/-- **A leased job is not given to another.** In a table with one job per key, after a claim at
+`now` that answers a job, a claim of that job at a time before `now + lease_ms`, the time the
+row holds, changes nothing and answers no job. -/
+theorem claim_held (cfg cfg' : Config) {id now later : Int64} {db : Db} {j' : Job W} {db' : Db}
+    {out : Option (Job W)} {db'' : Db} (hU : q.KeyUnique db)
+    (h : (q.claim cfg id now).run db = .ok (some j', db'))
+    (hlater : later < now + Int64.ofNat cfg.lease_ms)
+    (h' : (q.claim cfg' id later).run db' = .ok (out, db'')) : db'' = db' ∧ out = none := by
+  obtain ⟨hdue, -, hall⟩ := claim_leases cfg hU h
+  refine claim_stale cfg' (fun j₁ hj₁ hid => .inr ?_) h'
+  rw [hall j₁ hj₁ hid, hdue]
+  exact hlater
+
+/-- **A counted finish ends the lease.** After a finish that counted, every job of its id has
+the next lease. -/
+theorem finish_counted (cfg : Config) {id lease now : Int64} {v : Verdict} {db db' : Db}
+    (h : (q.finish cfg id lease now v).run db = .ok (true, db')) :
+    ∀ j ∈ q.jobs db', j.id = id → j.lease = lease + 1 := by
+  simp only [finish, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  cases r with
+  | none => simp at h₂
+  | some j =>
+    obtain ⟨-, hid⟩ := hr j rfl
+    simp only at h₂
+    split at h₂
+    · next hc =>
+      intro j₁ hj₁ hid₁
+      rw [update_wrote h₂ j₁ hj₁ (by rw [finished_id, hid₁, hid]), finished_lease, hc.2]
+    · simp at h₂
+
+/-- **An answer counts once.** After a finish that counted, a finish of the same attempt
+changes nothing and is not counted. -/
+theorem finish_once (cfg cfg' : Config) {id lease now now' : Int64} {v v' : Verdict} {db db' : Db}
+    {b : Bool} {db'' : Db} (h : (q.finish cfg id lease now v).run db = .ok (true, db'))
+    (h' : (q.finish cfg' id lease now' v').run db' = .ok (b, db'')) : db'' = db' ∧ b = false :=
+  finish_stale cfg' (fun j hj hid => by rw [finish_counted cfg h j hj hid]; exact lease_succ_ne lease) h'
 
 
 /-! ## Transactions that only add jobs
@@ -844,39 +1051,42 @@ theorem stable_claimed {P : Job W → Prop} (hs : Stable P) (cfg : Config) (now 
     (hj : P j) : P (cfg.claimed now j) :=
   hs j _ (claimed_id cfg now j).symm (by unfold Config.claimed; split <;> rfl) (claimed_work cfg now j).symm hj
 
-theorem claimAll_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) (now : Int64) :
-    ∀ (js : List (Job W)) {db : Db} {out : List (Job W)} {db' : Db}, q.Fixed P db → (∀ j ∈ js, P j) →
-      (q.claimAll cfg now js).run db = .ok (out, db') → q.Fixed P db' := by
-  intro js
-  induction js with
-  | nil =>
-    intro db out db' hP _ h
-    simp only [claimAll, Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+theorem finish_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) {id lease now : Int64}
+    {v : Verdict} {db : Db} {b : Bool} {db' : Db} (hP : q.Fixed P db)
+    (h : (q.finish cfg id lease now v).run db = .ok (b, db')) : q.Fixed P db' := by
+  simp only [finish, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  cases r with
+  | none => simp at h₂; exact h₂.2 ▸ hP
+  | some j =>
+    obtain ⟨hj, -⟩ := hr j rfl
+    simp only at h₂
+    split at h₂
+    · refine fixed_update _ hP ?_ h₂
+      exact hs j _ (finished_id cfg now j v).symm (by unfold Config.finished; split <;> (try split) <;> rfl)
+        (finished_work cfg now j v).symm (hP j hj)
+    · simp at h₂; exact h₂.2 ▸ hP
+
+theorem finishAll_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) {now : Int64} :
+    ∀ {os : List Outcome} {db : Db} {out : List Bool} {db' : Db}, q.Fixed P db →
+      (q.finishAll cfg now os).run db = .ok (out, db') → q.Fixed P db'
+  | [], db, out, db', hP, h => by
+    simp only [finishAll, Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
     exact h.2 ▸ hP
-  | cons j js ih =>
-    intro db out db' hP hin h
-    simp only [claimAll, Txn.bind_eq] at h
-    obtain ⟨b, db₁, h₁, h⟩ := Txn.run_bind_ok_inv h
-    obtain ⟨rest, db₂, h₂, h⟩ := Txn.run_bind_ok_inv h
-    simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨-, rfl⟩ := h
-    exact ih (fixed_update _ hP (stable_claimed hs cfg now (hin j List.mem_cons_self)) h₁)
-      (fun j' hj' => hin j' (List.mem_cons_of_mem _ hj')) h₂
+  | o :: os, db, out, db', hP, h => by
+    obtain ⟨b, db₁, rest, h₁, h₂, -⟩ := finishAll_cons h
+    exact finishAll_fixed hs cfg (finish_fixed hs cfg hP h₁) h₂
 
 /-- Every transaction of the worker keeps every stable property of each job. -/
 theorem handler_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) (r : Req) :
     ∀ db a db', q.Fixed P db → (q.handler cfg r).run db = .ok (a, db') → q.Fixed P db' := by
   intro db a db' hP h
   cases r with
-  | claim now limit =>
+  | due now limit => exact (Query.run_txn_ok _).mp h |>.2 ▸ hP
+  | claim id now =>
     obtain ⟨out, h, -⟩ := run_map _ _ h
     simp only [claim, Txn.bind_eq] at h
-    obtain ⟨js, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
-    obtain ⟨rfl, hjs⟩ := scan_mem h₁
-    exact claimAll_fixed hs cfg now js hP (fun j hj => hP j (hjs j hj).1) h₂
-  | finish id lease now v =>
-    obtain ⟨out, h, -⟩ := run_map _ _ h
-    simp only [finish, Txn.bind_eq] at h
     obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
     obtain ⟨rfl, hr⟩ := get_mem h₁
     cases r with
@@ -885,10 +1095,13 @@ theorem handler_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) (r : R
       obtain ⟨hj, -⟩ := hr j rfl
       simp only at h₂
       split at h₂
-      · refine fixed_update _ hP ?_ h₂
-        exact hs j _ (finished_id cfg now j v).symm (by unfold Config.finished; split <;> (try split) <;> rfl)
-          (finished_work cfg now j v).symm (hP j hj)
+      · obtain ⟨b, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv h₂
+        simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₄
+        exact h₄.2 ▸ fixed_update _ hP (stable_claimed hs cfg now (hP j hj)) h₃
       · simp at h₂; exact h₂.2 ▸ hP
+  | finish now os =>
+    obtain ⟨out, h, -⟩ := run_map _ _ h
+    exact finishAll_fixed hs cfg hP h
 
 theorem decode_any {α : Type} (t : TableOf α) (P : Op → Prop) (r : Row) : (t.decode r).All P := by
   unfold TableOf.decode; split
@@ -917,15 +1130,14 @@ theorem enqueue_adds {enq : Job W → Prop} (id : Int64) (key : String) (work : 
     unfold TableOf.decode; split
     · exact .pure _
     · exact .abort _
-  refine Txn.All.bind (Txn.All.bind (Txn.All.single (.inr (.inl ⟨rfl, rfl⟩))) fun rows =>
-    Txn.All.mapM _ hdecode rows) fun js => ?_
-  cases js with
-  | cons j _ => exact .pure _
-  | nil =>
-    refine Txn.All.bind (Txn.All.single (.inr (.inr ⟨_, henq id, rfl⟩))) fun b => ?_
-    cases b
-    · exact .abort _
-    · exact .pure _
+  refine Txn.All.bind (Txn.All.single (.inr (.inr ⟨_, henq id, rfl⟩))) fun b => ?_
+  cases b
+  · refine Txn.All.bind (Txn.All.bind (Txn.All.single (.inr (.inl ⟨rfl, rfl⟩))) fun rows =>
+      Txn.All.mapM _ hdecode rows) fun js => ?_
+    cases js with
+    | cons j _ => exact .pure _
+    | nil => exact .abort _
+  · exact .pure _
 
 end Queue
 

@@ -53,8 +53,12 @@ the request does, so trying it again repeats nothing.
 
 The specification of steps 3 to 7 is the gate joined to the relay (`Http.fronted`, `Db.Relay`),
 an actor that keeps nothing and sends each request to the store. Every run of the path is a run
-of it (`Http.Direct.World.refines`). An application whose system is more than the relay runs on
-the runtime, behind the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`).
+of it (`Http.Direct.World.refines`). A request the gate admits is answered with the store's
+reply, or with `504` when its deadline passes first (`Http.Direct.World.Run.pending_answered`,
+`Http.Direct.World.Run.admitted_replied`, and `Lanes/Semantics/Relay.lean` of the
+specification). `docs/CLAIMS.md` gives the premises. An application whose system is more than
+the relay runs on the runtime, behind the same gate (`Http.serve`, `Http.serveFronted`,
+`Http.serveStore`).
 
 An effect is a row.
 
@@ -62,7 +66,9 @@ An effect is a row.
   outbox.
 - A worker performs the job under the row's id as the idempotency key.
 - A key a client sends to act once is a row too (`Keys.once`).
-- So an effect is performed only for a transaction that committed.
+- So an effect is performed only for a transaction that committed, where the application's
+  transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
+  once", has the claim and its premise).
 
 Invariants are proved per transaction.
 
@@ -102,7 +108,8 @@ the axiom gate that lists its theorems.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the system's response or `504`. Connections, streams, WebSockets,
   TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`,
-  `Lanes/Semantics/Front.lean`. Gate: `Tests/Axioms/Web.lean`.
+  `Lanes/Semantics/{Front,Relay}.lean`. Gates: `Tests/Axioms/Web.lean`,
+  `Tests/Axioms/Semantics.lean`.
 - **Pages, sessions and sign-in**: typed routes, forms, HTML with a template macro, cookies,
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,
@@ -129,6 +136,10 @@ the axiom gate that lists its theorems.
 - **AWS**: role credentials kept fresh by a pure machine, email through SES, SQS's calls, and
   CloudFront's signed URLs and cookies. `Lanes/Services/Aws/`, tests in `Tests/Aws/`. Gate:
   `Tests/Axioms/Services.lean`.
+- **Stripe**: a client that makes a PaymentIntent under an idempotency key and reads its
+  webhooks, with the payment model it is read by and a fake for tests.
+  `Lanes/Services/Stripe/`, `Lanes/Outside/Effects/Basic.lean`, `Lanes/Outside/Idempotent.lean`.
+  Gate: `Tests/Axioms/Services.lean`.
 - **Mail and SMTP**: messages written as RFC 5322 and MIME say, and an SMTP client that is a pure
   state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
   `Tests/Axioms/Lib.lean`.
@@ -146,8 +157,9 @@ the axiom gate that lists its theorems.
   `Lanes/Services/Postgres/Counts.lean`, `Lanes/Services/Postgres/IO/Db.lean`. Gates:
   `Tests/Axioms/Db.lean`, `Tests/Axioms/Services.lean`.
 - **Jobs, the outbox and acting once**: work that must outlive the process is a row of a jobs
-  table, performed by a worker under the row's id. Acting once is a key stored in the
-  transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Services/Postgres/IO/Worker.lean`.
+  table, performed by a worker under the row's id. A worker lists the jobs due in a read-only
+  transaction and claims each job by its id in a transaction of its own, so workers of several
+  instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Services/Postgres/IO/Worker.lean`.
   Gate: `Tests/Axioms/Db.lean`.
 - **Behaviours: servers and acting once**: `Server.system` runs a service's spec as one actor,
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,
@@ -164,9 +176,9 @@ the axiom gate that lists its theorems.
 - **Bound C**: what Lean cannot express is bound from OpenSSL and the operating system: hashes,
   signatures, TLS, and the file calls `IO.FS` lacks. `native/`, `Lanes/Lib/Crypto/`,
   `Lanes/Lib/Net/IO/Tls.lean`. Gate: `Tests/Axioms/Lib.lean`.
-- **The test kit**: what an application's tests run against: a fake S3, a fake identity
-  provider and a scripted browser. No binary that serves links it. `Lanes/Testing/`,
-  `Lanes/Services/S3/Testing.lean`.
+- **The test kit**: what an application's tests run against: a fake S3, a fake Stripe, a fake
+  identity provider and a scripted browser. No binary that serves links it. `Lanes/Testing/`,
+  `Lanes/Services/S3/Testing.lean`, `Lanes/Services/Stripe/Testing.lean`.
 - **Tooling**: the `lanes` command (`new`, `lint`, `check`, `stats`), CI, and the axiom gates.
   `LanesCli/`, `.github/`, `scripts/`, `Tests/Axioms.lean`.
 
@@ -181,8 +193,9 @@ would. `examples/README.md` gives the order to read them in.
   `examples/kv-cache`. Gate: `examples/kv-cache/KV/Proofs/Axioms.lean`.
 - **Watchdog**: a dog that barks unless its keeper pings. `examples/watchdog`. Gate:
   `examples/watchdog/Watchdog/Proofs/Axioms.lean`.
-- **Payments**: a shop that charges each order at most once, from an outbox, through a model of
-  a payment service. `examples/payments`. Gate: `examples/payments/Shop/Proofs/Axioms.lean`.
+- **Payments**: a shop that charges each order at most once at Stripe, from an outbox, and is
+  proved against the payment model. `examples/payments`. Gate:
+  `examples/payments/Shop/Proofs/Axioms.lean`.
 - **Reminders**: reminders over HTTP, each a job of a jobs table, for members who sign in.
   `examples/reminders`. Gate: `examples/reminders/Reminders/Proofs/Axioms.lean`.
 - **To-do list**: to-dos in PostgreSQL through the typed store. `examples/todo-db`. Gate:

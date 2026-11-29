@@ -22,16 +22,17 @@ GOOGLE_CLIENT_ID=… GOOGLE_CLIENT_SECRET=… REMINDERS_MEMBERS=ada@example.com 
 - `Reminders/App.lean`: the table, and one transaction per request: `remind` (a `text` and
   `in` seconds) counts the reminders waiting and adds one, due at the time the request arrived
   plus `in`; `cancel` stops one that waits; `list` shows the latest. The member who asks is
-  given back with the answer, for the page's form token. The front holds nothing: it sends each
-  request to the store under the request's own number and answers with what the store answered.
+  given back with the answer, for the page's form token. The system is the library's relay
+  (`Db.Relay`, `Lanes/Db/Relay.lean`), which keeps nothing: it sends each request to the store
+  under the request's own id and answers with what the store answered.
 - `Reminders/Web.lean`: the sign-in's callback gives a member listed in `Web.Settings.members`,
   by an address the provider verified, a session cookie signed with the site's key
   (`Auth.sign`); `prepare` turns the cookie into the member before the system sees the request.
   Every form carries the member's token (`Auth.formToken`), and a `POST` without it, or from
   another origin, is refused. The key is in a file (`REMINDERS_KEY_FILE`), made at the first
   start, so a session outlives a restart.
-- `Reminders/Serve.lean` runs the front's calls on PostgreSQL through the typed store's driver,
-  and starts the worker, whose attempts are `POST`s of the text with `reminder-` and the job's
+- `Reminders/Serve.lean` serves the relay with each request's transaction run on PostgreSQL by
+  the typed store's driver (`Postgres.Typed.serve`), and starts the worker, whose attempts are `POST`s of the text with `reminder-` and the job's
   id in `Idempotency-Key`, the same on every attempt, cut off at the attempt's deadline. It
   decides nothing.
 - The sign-in itself is Lanes' (`Lanes/Web/IO/SignIn.lean`), done where a request arrives;
@@ -45,7 +46,7 @@ GOOGLE_CLIENT_ID=… GOOGLE_CLIENT_SECRET=… REMINDERS_MEMBERS=ada@example.com 
 | Every transaction of the reminders keeps the table: it adds or cancels reminders, and never changes what one says | `Reminders.keeps` |
 | A reminder is delivered only once every database the store may hold has it, with its text: a request whose transaction did not commit delivers nothing | `Reminders.delivered_committed` |
 | At a service that honours idempotency keys, no reminder takes effect twice | `Reminders.delivered_once` |
-| A claim takes every reminder due, no more than its limit; the attempts of a reminder are bounded; only the current attempt's answer counts | the jobs table's: `Queue.claim_takes`, `Queue.claim_length`, `Queue.claim_attempts`, `Queue.finish_stale` |
+| A listing lists every reminder due, no more than its limit; a claim takes a reminder due and leaves one that is leased; the attempts of a reminder are bounded; only the current attempt's answer counts | the jobs table's: `Queue.listDue_all`, `Queue.listDue_length`, `Queue.claim_takes`, `Queue.claim_stale`, `Queue.claim_attempts`, `Queue.finish_stale` |
 
 Checked (`Reminders/Check.lean`, run by `lake test`), beside the store's model and a service
 that answers `200`, `503` or `unknown`, or never: a reminder is delivered only once every

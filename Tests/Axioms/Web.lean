@@ -256,6 +256,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Front.World.answered_le_arrived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Front.World.answered_le_arrived
 
+/-- info: 'Lanes.Http.Gate.step_leaves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Gate.step_leaves
+
+/-- info: 'Lanes.Http.Gate.step_enters' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Gate.step_enters
+
 -- Lanes.Web.Http.DirectSound
 
 /-- info: 'Lanes.Http.Direct.sim_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -275,6 +281,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Direct.World.late_answer_dropped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Direct.World.late_answer_dropped
+
+/-- info: 'Lanes.Http.Direct.World.Run.pending_answered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Direct.World.Run.pending_answered
+
+/-- info: 'Lanes.Http.Direct.World.Run.admitted_replied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Direct.World.Run.admitted_replied
 
 /-- info: 'Lanes.Http.Front.run_answered_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Front.run_answered_le
@@ -358,6 +370,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Conn.expire_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.expire_refused
+
+/-- info: 'Lanes.Http.Conn.look_more_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.look_more_iff
 
 /-- info: 'Lanes.Http.Conn.look_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.look_more

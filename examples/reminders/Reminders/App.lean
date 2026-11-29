@@ -18,9 +18,9 @@ Each request is one transaction (`handler`) of an `Action` a member asks for: re
 list. Listing is a query (`answer`, named in `queries`), which the store runs read only. The
 reminders are the members' together; the member is only given back with the answer,
 for the page's form token. No more than `maxReminders` reminders wait at once (`remind` counts
-them first). The front (`front`) holds nothing: it sends each request to the store under the
-request's own id, and answers it with what the store answered: its answer, that it failed, or
-that its result is not known.
+them first). The system is the library's relay (`Db.Relay.system Asked Answer`), which keeps
+nothing: it sends each request to the store under the request's own id, and answers it with what
+the store answered: its answer, that it failed, or that its result is not known.
 -/
 
 namespace Reminders
@@ -109,60 +109,10 @@ def queries : Queries (handler config)
     some ⟨(fun answer => { answer with member }) <$> answer config "", fun _ => (Query.txn_map _ _).symm⟩
   | _ => none
 
-/-- The store's handler: the application's transactions and the worker's. -/
+/-- The handler of the worker's store: the application's transactions and the worker's. -/
 def store : Handler (Asked ⊕ Req) (Answer ⊕ Ans String) := beside (handler config) (queue.handler config.jobs)
 
-def storeQueries : Queries (store config) := besideQueries (queries config) (queue.handler config.jobs)
-
-/-! ## The front -/
-
-inductive In where
-  /-- A request, numbered by the server. -/
-  | request (n : Nat) (a : Asked)
-  | store (reply : Db.Reply (Answer ⊕ Ans String))
-  deriving DecidableEq, Repr, Hashable
-
-inductive Out where
-  | call (c : Db.Call (Asked ⊕ Req))
-  | answered (n : Nat) (a : Answer)
-  /-- The store failed the request, which did not take effect. -/
-  | failed (n : Nat)
-  /-- The store's answer is not known: the request may or may not have taken effect. -/
-  | unknown (n : Nat)
-  deriving DecidableEq, Repr, Hashable
-
-abbrev sig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Out
-
-/-- A request goes to the store under its own number, and its answer comes back under it: the
-front keeps nothing, so a restart forgets nothing. -/
-def step : In → List (Effect sig ())
-  | .request n r => [.emit (.call ⟨n, .inl r⟩)]
-  | .store ⟨n, .committed (.inl a)⟩ => [.emit (.answered n a)]
-  | .store ⟨_, .committed (.inr _)⟩ => []
-  | .store ⟨n, .failed _⟩ => [.emit (.failed n)]
-  | .store ⟨n, .unknown⟩ => [.emit (.unknown n)]
-
-def front : sig.Actor () Unit where
-  init := ()
-  step _ x := ((), step x)
-
-abbrev system : System sig where
-  State _ := Unit
-  actor _ := front
-  accept x := ⟨(), x⟩
-
-def port : Db.Port sig (Asked ⊕ Req) (Answer ⊕ Ans String) where
-  call
-    | .call c => some c
-    | _ => none
-  reply r := .store r
-  replied
-    | .store r => some r
-    | _ => none
+def storeQueries : Queries (store config) := besideQueries (queries config) (queue.queries config.jobs)
 
 /-! ## The worker -/
 

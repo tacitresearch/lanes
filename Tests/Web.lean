@@ -411,12 +411,13 @@ def hangUpTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
 def tests : IO (List (String × Bool)) := do
   let onLanes := fun (results : List (String × Bool)) =>
     results.map fun (name, ok) => (s!"{name} (on 2 IO threads)", ok)
-  return (← (serveTest 0).block) ++ (← linkTest.block) ++ (← deadlineTest.block)
-    ++ (← restartTest.block)
-    ++ (← prepareTest.block)
-    ++ (← arriveTest.block) ++ (← (wireTest 0).block)
-    ++ (← (streamTest 0).block) ++ (← (hangUpTest 0).block)
-    ++ onLanes ((← (serveTest 2).block) ++ (← (wireTest 2).block) ++ (← (streamTest 2).block)
-      ++ (← (hangUpTest 2).block))
+  let run := safely "web"
+  return (← run (serveTest 0)) ++ (← run linkTest) ++ (← run deadlineTest)
+    ++ (← run restartTest)
+    ++ (← run prepareTest)
+    ++ (← run arriveTest) ++ (← run (wireTest 0))
+    ++ (← run (streamTest 0)) ++ (← run (hangUpTest 0))
+    ++ onLanes ((← run (serveTest 2)) ++ (← run (wireTest 2)) ++ (← run (streamTest 2))
+      ++ (← run (hangUpTest 2)))
 
 end Tests.Web

@@ -18,9 +18,11 @@ sequence of events:
   (`Conn.step_submit_read`), and an answer to a request not waiting is ignored
   (`Conn.answer_ignored`);
 - what it remembers of the request it is reading stays true of its bytes (`Conn.Remembers`,
-  `Conn.run_remembers`), and where it looks no further at them the strict reader needs more of
-  the request, which neither streams nor switches protocols, and the connection waits as
-  `waitMore` has it wait (`Conn.look_more`, `Conn.look_rest`);
+  `Conn.run_remembers`); at the head it looks no further at them exactly when the head is not
+  whole, and at a chunked body exactly when the request is not (`Conn.look_more_iff`); where it
+  looks no further the strict reader needs more of the request, which neither streams nor
+  switches protocols, and the connection waits as `waitMore` has it wait (`Conn.look_more`,
+  `Conn.look_rest`);
 - the buffer never holds more than `message_max` bytes (`Conn.run_buffer`), and no more than
   `inflight_max` requests are in flight (`Conn.run_slots`);
 - a closed connection does nothing more and stays closed (`Conn.step_closed`); one that has
@@ -1334,6 +1336,37 @@ theorem look_more {c : Conn} (h : Remembers cfg c) (hm : (look cfg c).2 = true) 
         simp only [hf]
         rw [hk.more hnext]
     · cases hm
+
+/-- At the head, a connection looks no further exactly when the head is not whole; at a chunked
+body, exactly when the request is not. -/
+theorem look_more_iff {c : Conn} (h : Remembers cfg c) :
+    (look cfg c).2 = true ↔
+      match c.seen with
+      | .head _ => Request.readHead cfg.limits c.buffer c.pos = .more
+      | .chunks _ _ => Request.read cfg.limits c.buffer c.pos = .more := by
+  obtain ⟨-, h₂⟩ := h
+  unfold look
+  split
+  · rename_i scan e
+    rw [e] at h₂
+    simp only [e]
+    exact Request.scanHead_more h₂
+  · rename_i expects reached e
+    rw [e] at h₂
+    simp only [e]
+    obtain ⟨head, start, hr, hf, -, hk⟩ := h₂
+    have h0 := (hr .empty).1
+    have hk0 := hk .empty
+    have hc := Request.chunksMore_isSome (limits := cfg.limits) (bytes := c.buffer)
+      (cfg.limits.chunks_max + 1) start .empty
+    rw [ByteArray.append_empty] at h0 hk0
+    rw [ByteArray.size_empty, hk0] at hc
+    unfold Request.read
+    rw [h0]
+    simp only [hf]
+    cases hm : Request.chunksMore cfg.limits c.buffer reached.left reached.pos reached.size <;>
+      cases hch : Request.chunks cfg.limits c.buffer (cfg.limits.chunks_max + 1) start .empty <;>
+      simp_all
 
 theorem settle_seen (now : Nat) (c : Conn) (stage : Stage) (s t : Seen) :
     { settle now { c with seen := s } stage with seen := t } = { settle now c stage with seen := t } := by
