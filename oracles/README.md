@@ -233,14 +233,15 @@ What they run on:
 - Every value of the pools is written as a key and as an index value, and each table is scanned
   by its key and by each index, both ways.
 - A step in 40 is one the schema does not admit: a NUL in a text of a row, of a key, of a
-  scan's equality and of a bound; a text one byte too long for a key in each of those places; a `NULL` key; a short row; a long key; a limit over
+  scan's equality and of a bound; a text too long for
+  where it is; a `NULL` key; a short row; a long key; a limit over
   `Scan.limit_max`; an index that is not the table's. Its call aborts and writes nothing.
 - A row of `rowBytes_max` bytes (262,144), in bytes and in text, is inserted, updated, upserted
   and read back. A key and the values of an index of `entryBytes_max` bytes (2,696) as a B-tree
   entry are written, updated and read by that index, in 7 shapes: text, bytes, a boolean before
   bytes, and a key of four columns with its integer first and last. The values do not compress.
-- One byte more is not admitted, in a row, in a key read or deleted and in a scan's condition:
-  the call aborts before anything is sent, and nothing is written.
+- One byte more is not admitted in a row: the call aborts before anything is sent, and nothing
+  is written. A key one byte longer is read, deleted and scanned for, and no row has it.
 - Scans with the limit 10,000 over 10,050 rows.
 - Measured before the model had the bounds: the longest text and bytes whose insert fits one
   message are 1,048,479 and 524,238 bytes, and the longest key of bytes that do not compress is

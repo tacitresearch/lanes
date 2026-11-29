@@ -193,9 +193,16 @@ def atBounds : List Op :=
       [.insert t row, .update t row, .upsert t row, .get t (t.keyOf row), .delete t (t.keyOf row), .scan scan,
         .scan { scan with eq := (scan.columns.map (row.getD · .null)) }]
 
+/-- Operations one past a bound of size. -/
+def pastBounds : List Op :=
+  [.insert ints (bigRow 0 bigBytes (rowBytes_max + 1)), .update ints (bigRow 0 bigText (rowBytes_max + 2)),
+    .get texts [tooLong], .delete texts [tooLong], .scan { table := texts, eq := [tooLong], limit := 1 },
+    .scan { table := texts, upper := some { value := tooLong }, limit := 1 }]
+    ++ (atEntry 1).flatMap fun (t, row, _) => [.insert t row, .update t row, .upsert t row]
+
 /-- PostgreSQL refuses a B-tree entry over a third of a page. A key, and the values of an
 index, at `entryBytes_max` are written, updated and read by that index; one byte more is not
-admitted, in a row, in a key read and in a scan's condition. -/
+admitted in a row, and read finds no row. -/
 def atEntryBound (c : Client) : IO (List (String × Bool)) := do
   empty (← c.connection)
   let steps := (atEntry 0).flatMap fun (t, row, scan) =>
@@ -212,14 +219,17 @@ def atEntryBound (c : Client) : IO (List (String × Bool)) := do
     let over ← c.call [.op (.upsert t row)]
     refused := refused && (over matches .failed (.aborted _))
   let long := Value.text (noise (entryBytes_max - 6))
-  let reads ← [Op.get texts [long], .delete texts [long], .scan { table := texts, eq := [long], limit := 1 },
-    .scan { table := texts, index := texts.indexes[0]?, upper := some { value := long }, limit := 1 }].mapM
-      fun o => c.call [.op o]
+  let reads := [Op.get texts [long], .delete texts [long], .scan { table := texts, eq := [long], limit := 1 },
+    .scan { table := texts, index := texts.indexes[0]?, lower := some { value := long },
+            upper := some { value := long }, limit := 1 }].map Step.op
+  let read ← c.call reads
   let held ← (← c.connection).rows "SELECT (SELECT count(*) FROM pg_texts)::text, (SELECT count(*) FROM pg_blobs)::text, (SELECT count(*) FROM pg_mixed)::text, (SELECT count(*) FROM pg_uniques)::text"
   return [(s!"edges: a key and the values of an index of {entryBytes_max} bytes as a B-tree entry, in {(atEntry 0).length} shapes of text, bytes, booleans and integers that do not compress, are written, updated and read by that index",
       atBound && wrote && (compare (Db.empty schema) steps written).isOk),
-    ("edges: one byte more in a row's key or index values, in a key read or deleted and in a scan's condition, is not admitted: the call aborts and nothing is written",
-      refused && reads.all (· matches .failed (.aborted _)) && held == [[some "2", some "2", some "1", some "2"]])]
+    ("edges: one byte more in a row's key or index values is not admitted: the call aborts and nothing is written",
+      refused && held == [[some "2", some "2", some "1", some "2"]]),
+    ("edges: a key one byte longer than an index takes is read, deleted and scanned for, and no row has it",
+      (read matches .committed _) && (compare (((handler.txn steps).run (Db.empty schema)).toOption.elim (Db.empty schema) (·.2)) reads read).isOk)]
 
 /-! ## Settings of the server the model assumes -/
 
@@ -322,7 +332,9 @@ def replay (lines : List Json) : List (String × Bool) :=
     ("edges, recorded: every run is one the model allows", read.all fun (_, events) => allows events),
     ("edges: the pools hold the edges the README names", poolsWitnessed),
     (s!"edges: each of {atBounds.length} operations at a bound of size is admitted, and the driver sends it",
-      atBounds.all fun o => o.valid && sendable o) ]
+      atBounds.all fun o => o.valid && sendable o),
+    (s!"edges: none of {pastBounds.length} operations one past a bound of size is admitted",
+      pastBounds.all fun o => !o.valid) ]
 
 def oracle : Oracle where
   name := "edges"

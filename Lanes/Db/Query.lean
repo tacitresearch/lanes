@@ -112,7 +112,7 @@ def run (rows : List Row) : List Row :=
 def valid : Bool :=
   s.table.valid && s.limit ≤ limit_max && s.index.all (s.table.indexes.contains ·)
     && (s.conds.all fun (n, c) => c.value != .null && s.table.columns[n]?.any (·.admits c.value))
-    && entryBytes (s.conds.map (·.2.value)) ≤ entryBytes_max
+    && rowBytes (s.conds.map (·.2.value)) ≤ rowBytes_max
 
 end Scan
 

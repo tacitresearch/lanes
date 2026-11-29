@@ -20,11 +20,11 @@ The order of values is the one PostgreSQL gives the column types the driver crea
 so that `NULL`'s place in an order and its equality never matter. PostgreSQL's text cannot hold
 the character `NUL`, so a text value that does is not admitted.
 
-Sizes are bounded where a value enters (rule 2.6). A row's values hold at most `rowBytes_max`
-bytes, so that the statement that writes it fits one message of the driver. The values of a
-key, of an index and of a scan's conditions hold at most `entryBytes_max` bytes as PostgreSQL
-lays them out in a B-tree entry (`entryBytes`), which it refuses over a third of a page. A row,
-a key or a scan past a bound is not admitted.
+Sizes are bounded where a value enters (rule 2.6). The values of a row written, of a key read
+and of a scan's conditions hold at most `rowBytes_max` bytes, so that the statement fits one
+message of the driver. The key and each index's values of a row written hold at most
+`entryBytes_max` bytes as PostgreSQL lays them out in a B-tree entry (`entryBytes`), which it
+refuses over a third of a page. A longer key may be read: no row has it.
 -/
 
 @[expose] public section
@@ -184,10 +184,10 @@ def valid : Bool :=
     && t.indexes.all (fun i => identifier i.name && !i.columns.isEmpty && i.columns.all t.required)
     && (t.indexes.map (·.name)).eraseDups.length == t.indexes.length
 
-/-- Whether key values have the key columns' types, within the bound of a key. -/
+/-- Whether key values have the key columns' types and fit a message. -/
 def admitsKey (key : Row) : Bool :=
   key.length == t.key && ((t.columns.take t.key).zip key).all (fun (c, v) => c.admits v)
-    && entryBytes key ≤ entryBytes_max
+    && rowBytes key ≤ rowBytes_max
 
 end Table
 
