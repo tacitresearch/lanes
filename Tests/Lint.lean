@@ -320,9 +320,9 @@ def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
       claims.filter (·.1 == 10) == [(10, "`Lanes.Area.second` is in no axiom gate")]),
     ("lint claims: a gate that expects another axiom than the standard three is a finding, and "
         ++ "so is a gate file its lakefile does not build",
-      gateFindings == [("Tests/Axioms/Area.lean", "a gate is the one line `#guard_msgs in #print axioms X`"),
-        ("Tests/Axioms/Area.lean", "the gate of `Lanes.Area.missing` expects no "
+      gateFindings == [("Tests/Axioms/Area.lean", "the gate of `Lanes.Area.missing` expects no "
           ++ "answer about its axioms, so it gates nothing"),
+        ("Tests/Axioms/Area.lean", "a gate is the one line `#guard_msgs in #print axioms X`"),
         ("Tests/Axioms/Bad.lean", "the gate of `Lanes.Bad.sorried` expects sorryAx (rule 5.5)"),
         ("loose/Loose/Axioms.lean", "`Loose.Axioms` is neither a root nor under a glob of its "
           ++ "lakefile, so no build checks its gates")]),
