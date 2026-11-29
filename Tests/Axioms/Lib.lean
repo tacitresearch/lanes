@@ -61,6 +61,12 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Der.generalizedTime_of_generalizedTime?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Der.generalizedTime_of_generalizedTime?
 
+/-- info: 'Lanes.Der.octets?_eq_some_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Der.octets?_eq_some_iff
+
+/-- info: 'Lanes.Der.sequence?_eq_some_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Der.sequence?_eq_some_iff
+
 /-- info: 'Lanes.Der.bool?_eq_some_iff' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Der.bool?_eq_some_iff
 
