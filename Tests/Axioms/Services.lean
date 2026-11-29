@@ -333,3 +333,25 @@ import Lanes.Services
 
 /-- info: 'Lanes.Payments.succeeded_terminal' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Payments.succeeded_terminal
+
+/-- info: 'Lanes.Payments.Status.ofWire?_wire' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Payments.Status.ofWire?_wire
+
+-- Lanes.Services.Stripe.ClientSound
+/-- info: 'Lanes.Stripe.call_form' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.call_form
+
+/-- info: 'Lanes.Stripe.call_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.call_key
+
+/-- info: 'Lanes.Stripe.jobKey_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.jobKey_injective
+
+/-- info: 'Lanes.Stripe.sendable_live' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.sendable_live
+
+/-- info: 'Lanes.Stripe.verified_signed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.verified_signed
+
+/-- info: 'Lanes.Stripe.event?_reported' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.event?_reported

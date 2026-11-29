@@ -33,10 +33,11 @@ beside a PostgreSQL made for the run).
    read; behind the `Once` memo it takes each request once under every fault.
 5. `watchdog`: what fairness says about a keep-alive: a fair run in which the dog never barks.
 6. `payments`: a shop whose orders are rows, each placed under the customer's idempotency key
-   with its charge in an outbox, charged by the worker through a model of a payment service
+   with its charge in an outbox, charged by the worker at Stripe (`Lanes/Services/Stripe/`),
    whose answers may be late, lost or `unknown` and whose webhooks come late and out of order.
-   An order is charged at most once in every run, restarts included (proved), and an order
-   paid has a payment that succeeded (checked).
+   An order is charged at most once in every run the payment model allows, restarts included
+   (proved), and an order paid has a payment that succeeded (checked). It runs as a program,
+   and its tests serve it on PostgreSQL with a fake Stripe.
 7. `todo-db`: a to-do list kept in PostgreSQL through the typed store: one pure transaction per
    request, at `SERIALIZABLE`. A user's to-dos are unique by title, proved per transaction and so
    in every database the store model allows; adding without looking first, and retrying a lost
@@ -77,6 +78,7 @@ beside a PostgreSQL made for the run).
 | Acting once across restarts: a key stored in the transaction (`Lanes.Db.Keys`) | `payments`, `rookery` |
 | A row's id from the call's context, drawn from a sequence (`Handler.Ctx.id`, `Postgres.Sql.Sequence`) | `rookery`, `todo-db`, `reminders` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |
+| A vendor's client behind an outbox, and its fake in the tests (`Lanes/Services/Stripe/`) | `payments` |
 | A database: typed tables, pure transactions, an invariant per transaction, PostgreSQL | `todo-db` |
 | Model checks, a bug found, random runs | `bank`, `kv-cache`, `todo-db` |
 | HTTP, routes, htmx, templates | `counter`, `bank-web`, `rookery` |

@@ -103,7 +103,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - In the models of services a call is answered at most once, an event delivered at most `maxDeliveries` times, and a get of an object or a cached value answered only with one sent under its key. proved: `Rpc.answered_le_called`, `Events.deliveries_le`, `ObjectStore.read_sent`, `Cache.read_sent`
 - The clock adapter gives a time never earlier than one given before, nor than the floor it was started with. trusted: "The clock adapter's handler". tested: `Tests/Clock.lean`
 - A real email service does only what its model allows. trusted: "Models of external services". tested: `oracles/moto/ses.jsonl`
-- A real payment service does only what its model allows. Payments are tested only against runs written by hand, not against a service. trusted: "Models of external services". tested: `Tests/Outside.lean`
+- A real payment service does only what its model allows. No run is recorded from one: the model is tested against a fake Stripe and runs written by hand (issue #411). trusted: "Models of external services". tested: `Tests/Outside.lean`, `Tests/Stripe.lean`
 - limit: The HTTP client makes one request per connection.
 - limit: The payment model's idempotency keys do not expire, and its webhooks stay within `maxDeliveries`.
 - limit: The cache, the throttling service, webhooks, idempotency keys, the shared cache and the wall clock have no run recorded from a real system (`oracles/README.md`).
@@ -155,6 +155,15 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: SES takes no idempotency key, so each send is a request without one. An email that must be sent once goes through an outbox with one attempt.
 - limit: SQS's calls (`Aws.Sqs`) are data, with no handler.
 - limit: Nothing of AWS is run against AWS: SES and SQS run against moto, CloudFront is compared with botocore, and the metadata service is a fake.
+
+## Stripe
+
+- The request that makes a payment is a form that reads back as exactly the payment's fields, under the idempotency key given; it is the request Stripe's Python library sends, and one stripe-mock's validator takes. proved: `Stripe.call_form`, `Stripe.call_key`. tested: `Tests/Oracle/Stripe.lean`, `oracles/stripe/stripe-mock.jsonl`
+- Two jobs never share an idempotency key at Stripe, of one application or of two, and every attempt of a job carries the job's. proved: `Stripe.jobKey_injective`. trusts: "The Stripe adapter's IO"
+- An attempt is sent only before Stripe forgets a key first sent when the job's work was made. proved: `Stripe.sendable_live`. trusts: the wall clocks of the instances that wrote and attempt the job ("The Stripe adapter's IO")
+- A webhook is taken only when its header carries the HMAC, under the endpoint's secret, of its body and a time no more than the tolerance ago; the check agrees with Stripe's Python library on generated headers. proved: `Stripe.verified_signed`. trusts: HMAC-SHA-256 is a pseudorandom function ("Cryptography"). tested: `Tests/Oracle/Stripe.lean`
+- An event read from a webhook is one the payment model reports, and a status reads back from Stripe's name for it. proved: `Stripe.event?_reported`, `Payments.Status.ofWire?_wire`
+- limit: Nothing of Stripe is run against Stripe. A repeat under a key, a `402`, a payment's moves and a webhook's event are tested against the fake only (issue #411).
 
 ## Mail and SMTP
 
@@ -333,6 +342,9 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Payments
 
 - The service makes at most one payment for each order, in every run, under every fault the payment model allows, with retries, lost commits and process restarts. proved: `Shop.charged_at_most_once`. trusts: "Models of external services"
+- A webhook about the payment the shop made for a charge names that charge; one about another shop's payment, or without the shop's name, says nothing; and a webhook changes only an order of its payment's amount. proved: `Shop.hook?_create`, `Shop.hook?_other`, `Shop.hook?_named`, `Shop.settle_amount`
+- Served on PostgreSQL with a fake Stripe, an order is charged once, under one key, when the first attempt is refused and when its answer is lost, is paid by the webhook alone, and is not charged once its key's time is past. tested: `examples/payments/Check.lean`
+- limit: `Shop.charged_at_most_once` is of the model, whose keys do not expire. At Stripe it holds while wall clocks are right to within the 12 hours between `Config.key_ms` and Stripe's 24.
 
 ## Reminders
 

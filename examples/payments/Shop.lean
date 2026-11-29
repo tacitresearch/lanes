@@ -19,11 +19,19 @@ through a payment service (`Lanes.Payments`) from an outbox (`Lanes/Db/Jobs.lean
 - **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's id as the payment's
   idempotency key, again after a backoff while the service refuses or does not answer, and
   again under the same key after a restart. Its attempt is named by the job and its lease, not
-  by a counter that a restart sets back.
+  by a counter that a restart sets back. The payment is a PaymentIntent at Stripe
+  (`Config.create`), with the shop's name, the order and when it was placed in its metadata.
+  A charge is sent only within `Config.key_ms` of its order's placing (`Stripe.sendable`):
+  Stripe forgets a key after 24 hours, and a charge that old is left failed, for a person to
+  resolve, since a repeat would be a second payment.
 - **An order is paid** only by a webhook's transaction that says its payment succeeded; a
   webhook that says it was declined declines an order not yet paid. The answer to a charge says
-  only that the payment exists.
+  only that the payment exists. A webhook counts only when its payment carries this shop's name
+  (`Config.hook?`), and only for an order of the payment's amount (`settle`): Stripe sends an
+  endpoint the events of every payment of the account.
 - **An order's status** is read by a query (`status`, named in `queries`).
+
+`Shop/Web.lean` is the shop over HTTP and `Shop/Serve.lean` runs it on PostgreSQL and Stripe.
 
 `Shop/Proofs.lean` proves that the service makes at most one payment for each order, in every
 run, with restarts (`Shop.charged_at_most_once`).
@@ -33,16 +41,19 @@ namespace Shop
 
 open Lanes Lanes.Db Lanes.Db.Jobs
 
-abbrev IntentId := Nat
+abbrev IntentId := String
 
 structure Charge where
   order : Int64
   amount : Int64
+  /-- When the order was placed, in milliseconds since the epoch. -/
+  placed_ms : Int64
   deriving DecidableEq, Repr, Hashable
 
 def chargePayload : Payload Charge :=
-  (Payload.pair Payload.int64 Payload.int64 Payload.int64_colon).iso (fun c => (c.order, c.amount))
-    (fun p => ⟨p.1, p.2⟩) (fun _ => rfl)
+  (Payload.pair Payload.int64 (Payload.pair Payload.int64 Payload.int64 Payload.int64_colon)
+    Payload.int64_colon).iso (fun c => (c.order, c.amount, c.placed_ms)) (fun p => ⟨p.1, p.2.1, p.2.2⟩)
+    (fun _ => rfl)
 
 /-- The outbox of charges. -/
 def charges : Queue Charge := { name := "charges", payload := chargePayload }
@@ -109,29 +120,33 @@ inductive Reply where
   deriving DecidableEq, Repr, Hashable
 
 /-- Add the order and its charge, the job `job`, unless the order is there. -/
-def add (job order amount : Int64) : Txn Bool := do
+def add (job now_ms order amount : Int64) : Txn Bool := do
   match ← orders.get [.int order] with
   | some _ => pure false
   | none =>
     if ← orders.insert { id := order, amount, status := .placed } then
-      discard <| charges.enqueue job (chargeKey order) { order, amount } 0
+      discard <| charges.enqueue job (chargeKey order) { order, amount, placed_ms := now_ms } 0
       pure true
     else pure false
 
-def place (job : Int64) (key : String) (order amount : Int64) : Txn Reply := do
-  if ← placed.once key (add job order amount) then pure .placed else pure .refused
+def place (job now_ms : Int64) (key : String) (order amount : Int64) : Txn Reply := do
+  if ← placed.once key (add job now_ms order amount) then pure .placed else pure .refused
 
-/-- What a webhook says of its order: paid once it succeeded, which nothing undoes; declined if
-not paid yet. -/
-def settle (o : Order) : Payments.Status → Option Order
-  | .succeeded => if o.status = .paid then none else some { o with status := .paid }
-  | .requiresPaymentMethod => if o.status = .placed then some { o with status := .declined } else none
-  | _ => none
+/-- What a webhook about a payment of `amount` says of its order: nothing unless the order is
+of that amount; paid once the payment succeeded, which nothing undoes; declined if not paid
+yet. -/
+def settle (o : Order) (amount : Int64) (status : Payments.Status) : Option Order :=
+  if o.amount = amount then
+    match status with
+    | .succeeded => if o.status = .paid then none else some { o with status := .paid }
+    | .requiresPaymentMethod => if o.status = .placed then some { o with status := .declined } else none
+    | _ => none
+  else none
 
 def webhook (w : Webhook) : Txn Reply := do
   match ← orders.get [.int w.params.order] with
   | some o =>
-    match settle o w.state with
+    match settle o w.params.amount w.state with
     | some o' => discard <| orders.update o'
     | none => pure ()
     pure .noted
@@ -145,7 +160,7 @@ its job's id. -/
 def handler : Handler Action Reply where
   ids := 1
   txnAt c
-    | .place key order amount => place (c.id 0) key order amount
+    | .place key order amount => place (c.id 0) (Int64.ofNat c.now_ms) key order amount
     | .webhook w => webhook w
     | .status order => (status order).txn
 
@@ -164,13 +179,50 @@ def classify : Answer → Verdict
 structure Config where
   jobs : Jobs.Config := { attempts_max := 5, lease_ms := 30000, backoff_ms := 1000 }
   attempt_ms : Nat := 10000
+  /-- What the shop is called at its Stripe account: before a charge's id in its idempotency
+  key, and in the metadata of its payments. Two databases that charge one account take two
+  names. -/
+  name : Stripe.Name := ⟨"shop", by decide⟩
+  /-- How long after an order was placed its charge is still sent: under the 24 hours Stripe
+  keeps an idempotency key. -/
+  key_ms : Fin Stripe.keyLifetime_ms := ⟨12 * 3600 * 1000, by decide⟩
+  currency : String := "usd"
+  /-- The payment method every order is charged to, where a shop that keeps its customers'
+  methods would name each order's. -/
+  method : String := "pm_card_visa"
+  /-- The customer the method is saved to. -/
+  customer : Option String := none
 
 def Config.worker (config : Config) : Worker.Config Answer :=
   { jobs := config.jobs, attempt_ms := config.attempt_ms, claim_ms := config.attempt_ms, classify }
 
+/-- The payment Stripe is asked to make for a charge. Its metadata names the shop, the order
+and when it was placed. -/
+def Config.create (config : Config) (c : Charge) : Stripe.Create :=
+  { amount := c.amount.toNatClampNeg, currency := config.currency, method := config.method
+    customer := config.customer
+    metadata := [("shop", config.name.val), ("order", Payload.int64.encode c.order),
+      ("placed_ms", Payload.int64.encode c.placed_ms)] }
+
+/-- The charge a payment was made for, if this shop made it: by its metadata and its amount. -/
+def Config.charge? (config : Config) (e : Stripe.Event) : Option Charge :=
+  if e.metadata.lookup "shop" = some config.name.val then
+    ((e.metadata.lookup "order").bind Payload.int64.decode).bind fun order =>
+      ((e.metadata.lookup "placed_ms").bind Payload.int64.decode).map
+        (⟨order, Int64.ofNat e.amount, ·⟩)
+  else none
+
+/-- What an event of Stripe's says to the shop, if its payment is one the shop made. The
+account's endpoint is sent every payment's events, another shop's among them. -/
+def Config.hook? (config : Config) (e : Stripe.Event) : Option Webhook :=
+  (config.charge? e).map (⟨e.intent, e.status, ·⟩)
+
 /-- The store's handler: the shop's transactions and the worker's. -/
 def store (config : Config) : Handler (Action ⊕ Req) (Reply ⊕ Ans Charge) :=
   beside handler (charges.handler config.jobs)
+
+def storeQueries (config : Config) : Queries (store config) :=
+  besideQueries queries (charges.queries config.jobs)
 
 /-- The transactions that carry an event of the payment service: webhooks. -/
 def event : Action → Option Webhook
