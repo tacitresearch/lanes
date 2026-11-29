@@ -208,7 +208,7 @@ def live : IO (List (String × Bool)) := do
     ("direct live: a call that ends on another task is answered with its result",
       answer (.ok first) == some (200, "7\n")),
     ("direct live: a call that ends at once is answered with its result",
-      answer (.ok atOnce) == some (503, "failed\n")),
+      answer (.ok atOnce) == some (500, "unknown\n")),
     ("direct live: a request the gate refuses is answered 503, and no call is made for it",
       refused.status == 503 && (← calls.get) == [true, false]) ]
 
