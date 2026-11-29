@@ -52,6 +52,7 @@ import Tests.Relay
 import Tests.Direct
 import Tests.CoresLive
 import Tests.PostgresCores
+import Tests.Find
 import Tests.ReadOnly
 import Tests.Stale
 import Tests.Shelf
@@ -165,7 +166,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Postgres.replyTests
     ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
     ++ Tests.PostgresCores.paths
-    ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
+    ++ Tests.Find.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
     ++ Tests.Ops.tests
     ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests ++ Tests.S3Upload.tests
     ++ Tests.Testing.tests
