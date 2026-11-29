@@ -39,7 +39,8 @@ def webhook (s : Settings) (r : Request) : Except Response Action :=
   match (r.header? arrivedHeader).bind Http.decimal? with
   | none => .error (.text "the time the request arrived is not known\n" 500)
   | some now_s =>
-    if Stripe.verified s.webhookSecret s.tolerance_s now_s ((r.header? "stripe-signature").getD "") r.body then
+    let signature := (r.header? "stripe-signature").getD ""
+    if Stripe.verified s.webhookSecret s.tolerance_s now_s signature r.body then
       match (Stripe.event? r.body).bind hook? with
       | some w => .ok (.webhook w)
       | none => .error (.text "ignored\n")
@@ -75,7 +76,8 @@ def bridge (s : Settings) : Bridge (Relay.sig (Action ⊕ Req) (Reply ⊕ Ans Ch
     | .answered id (.inl reply) => some (id, answer reply)
     | .answered id (.inr _) => some (id, .text "not a request of the shop\n" 500)
     | .failed id => some (id, .text "Nothing was changed. Try again.\n" 503)
-    | .unknown id => some (id, .text "It may or may not have been done. Send it again under the same key.\n" 504)
+    | .unknown id =>
+      some (id, .text "It may or may not have been done. Send it again under the same key.\n" 504)
     | .call _ => none
 
 end Shop.Web

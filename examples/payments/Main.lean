@@ -24,19 +24,23 @@ structure Setup where
 open Environment in
 def setup : Environment.Reader Setup := do
   let host ← get "LANES_HOST" "127.0.0.1" (doc := "The address to listen on.")
-  let key ← secret "STRIPE_SECRET_KEY" (doc := "The Stripe account's secret key, sk_test_… or sk_live_….")
+  let key ← secret "STRIPE_SECRET_KEY"
+    (doc := "The Stripe account's secret key, sk_test_… or sk_live_….")
   let webhookSecret ← secret "STRIPE_WEBHOOK_SECRET"
     (doc := "The secret of the webhook's endpoint at Stripe, whsec_…, for POST /stripe/webhook.")
   let url : Environment.Var :=
     { name := "STRIPE_URL", doc := "Stripe's origin: another only for a test, as stripe-mock's."
       default := some "https://api.stripe.com" }
   let at_ ← field url fun url =>
-    (Http.Client.Call.at url { method := .post, path := Stripe.path }).elim (.error "not an origin, https://host[:port]") .ok
+    (Http.Client.Call.at url { method := .post, path := Stripe.path }).elim
+      (.error "not an origin, https://host[:port]") .ok
   let keyPrefix ← get "STRIPE_KEY_PREFIX" "shop-"
-    (doc := "What comes before a charge's id in its idempotency key: one for each database that charges the account.")
+    (doc := "What comes before a charge's id in its idempotency key: one for each database \
+      that charges the account.")
   let currency ← get "SHOP_CURRENCY" "usd" (doc := "The currency of every order, as Stripe names it.")
   let method ← opt "SHOP_PAYMENT_METHOD"
-    (doc := "The payment method every charge is confirmed with at once, as pm_card_visa in test mode. Unset, the customer's browser confirms.")
+    (doc := "The payment method every charge is confirmed with at once, as pm_card_visa in \
+      test mode. Unset, the customer's browser confirms.")
   let migrations ← get "LANES_MIGRATIONS" "migrations"
     (doc := "The directory of the .sql files each run once, in the order of their names, at the start.")
   let stripe : Stripe.Account := match at_ with
