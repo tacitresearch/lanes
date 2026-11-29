@@ -9,3 +9,7 @@ import Lanes.Semantics
 -- Lanes.Data.Fifo
 /-- info: 'Lanes.Fifo.length_toList' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Fifo.length_toList
+
+-- Lanes.Data.Secret
+/-- info: 'Lanes.Secret.toString_eq' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Secret.toString_eq

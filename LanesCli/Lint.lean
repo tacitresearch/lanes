@@ -27,6 +27,8 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   Markdown file at the root or under `docs/`, in every `README.md`, and in the comments of every
   Lean file. A file in a package of its own (an example) may also name paths from that package's
   directory.
+- `claims`, where there is a `docs/CLAIMS.md`: every name a line gives after `proved:` is in an
+  axiom gate, a line `#print axioms` of a file named `Axioms.lean` or in a directory `Axioms`.
 - `oracles`, where there is an `oracles/README.md`: its tables name a reference for each folder
   of `oracles/`, and an oracle, or why there is none, for each module of `Lanes/Lib/` and
   `Lanes/Web/`, each model of `Lanes/Outside/` and each module of `Lanes/Services/` that is not a
@@ -330,6 +332,46 @@ def checkLinks (root : System.FilePath) (files : Array System.FilePath) : IO (Li
           findings := ⟨file, line, "links", s!"`{path}` does not exist"⟩ :: findings
   return findings.reverse
 
+/-! ## The claims -/
+
+/-- The names after `#print axioms` in the text of a gate. -/
+def gatedNames (text : String) : List String :=
+  ((text.splitOn "#print axioms ").drop 1).filterMap fun rest =>
+    let name := String.ofList (rest.toList.takeWhile fun c => !c.isWhitespace)
+    if name.isEmpty then none else some name
+
+/-- The backquoted names a line gives as proved: those after `proved:`, up to the next status
+word. -/
+def provedNames (line : String) : List String :=
+  match line.splitOn "proved:" with
+  | _ :: after :: _ =>
+    let cut := [" tested:", " checked:", " trusted:", " trusts:", " measured:"].foldl
+      (fun s marker => (s.splitOn marker).headD s) after
+    ((cut.splitOn "`").zipIdx.filter fun (_, k) => k % 2 == 1).map (·.1)
+  | _ => []
+
+def claimsDoc : String := "docs/CLAIMS.md"
+
+/-- `claims`: every theorem `docs/CLAIMS.md` gives as proved is in an axiom gate, by its full name
+or the end of it. -/
+def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (List Finding) := do
+  let some claims ← Generated.readIfExists (root / claimsDoc) | return []
+  let mut gated : Array String := #[]
+  for file in files do
+    let relative := relativeTo root file
+    if relative.endsWith "Axioms.lean" || (relative.splitOn "/").contains "Axioms" then
+      gated := gated ++ (gatedNames (← IO.FS.readFile file)).toArray
+  let mut findings : List Finding := []
+  for (text, k) in (claims.splitOn "\n").zipIdx do
+    if (text.splitOn "proved:").length > 1 then
+      let names := provedNames text
+      if names.isEmpty then
+        findings := ⟨claimsDoc, k + 1, "claims", "`proved:` names no theorem"⟩ :: findings
+      for name in names do
+        unless gated.any fun g => g == name || g.endsWith ("." ++ name) do
+          findings := ⟨claimsDoc, k + 1, "claims", s!"`{name}` is in no axiom gate"⟩ :: findings
+  return findings.reverse
+
 /-! ## The oracles' manifest -/
 
 /-- The cells of a Markdown table's row: `| a | b |` is `["a", "b"]`. -/
@@ -425,6 +467,7 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
     findings := findings ++ (← checkFile root file trusted)
   findings := findings ++ (← checkLayers root files)
   findings := findings ++ (← checkLinks root files)
+  findings := findings ++ (← checkClaims root files)
   findings := findings ++ (← checkOracles root)
   return ⟨findings, fixed, files.size⟩
 

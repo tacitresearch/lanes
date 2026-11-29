@@ -152,14 +152,29 @@ def layerTests (root : System.FilePath) : IO (List (String × Bool)) := do
         && Layers.imported? "def x := 1" == none)]
 
 
+def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  write root "Tests/Axioms/Area.lean" ("#guard_msgs in #print axioms Lanes.Area.kept\n"
+    ++ "#guard_msgs in #print axioms Lanes.Area.Inner.held\n")
+  write root "app/Proofs/Axioms.lean" "#guard_msgs in #print axioms App.safe\n"
+  write root "docs/CLAIMS.md" ("# Claims\n\n- It is kept. proved: `Area.kept`, `Inner.held`. trusts: the shell\n"
+    ++ "- The app is safe. proved: `App.safe`. tested: `Lost.name`\n"
+    ++ "- It is lost. proved: `Area.lost`, `kept`\n- It is bare. proved: none\n- It is open. not proved\n")
+  let report ← lint root
+  let claims := (report.findings.filter (·.rule == "claims")).map fun f => (f.line, f.message)
+  return [
+    ("lint claims: a name after `proved:` is gated by its full name or the end of it, in any gate; "
+        ++ "one in no gate, and a line that names none, are reported",
+      claims == [(5, "`Area.lost` is in no axiom gate"), (6, "`proved:` names no theorem")])]
+
 def tests : IO (List (String × Bool)) := do
   let root ← Tests.Live.scratch "lint"
   let third ← Tests.Live.scratch "lint"
   let fourth ← Tests.Live.scratch "lint"
   let sixth ← Tests.Live.scratch "lint"
+  let seventh ← Tests.Live.scratch "lint"
   try
     let results := (← fixTests root) ++ (← linkTests third)
-      ++ (← oracleTests fourth) ++ (← layerTests sixth)
+      ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
         && Generated.withCommas 1000000 == "1,000,000"),
@@ -175,7 +190,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth] do
+    for dir in [root, third, fourth, sixth, seventh] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end Tests.Lint

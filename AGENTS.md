@@ -6,8 +6,9 @@ program talks to, and the library applications need. This file is the rules, for
 for people.
 
 - `README.md` is the front door.
-- `docs/ARCHITECTURE.md` says how the pieces fit and, area by area, what is claimed with its
-  evidence and the limits the design accepts.
+- `docs/ARCHITECTURE.md` says how the pieces fit: the model, and a map of the areas.
+- `docs/CLAIMS.md` says, one line each, what is claimed with its evidence and the limits the
+  design accepts.
 - `TRUSTED.md` lists what is trusted.
 - Work, and what is known to be missing, are GitHub issues. A fixable limit is labelled
   `known-limit`.
@@ -85,6 +86,8 @@ Lint reads only text.
 - `layering`: rule 1.6.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
   `README.md` and the comments of every Lean file.
+- `claims`: every name `docs/CLAIMS.md` gives after `proved:` is in an axiom gate
+  (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`).
 - `oracles`: `oracles/README.md` names an oracle, or why there is none, for every protocol
   module and model, and every path it names exists.
 
@@ -430,9 +433,9 @@ independent changes disjoint files; keep it that way.
 
 - Commit after every step that builds. Before reporting, merge the main branch and run the checks
   again.
-- A new claim goes in its area of `docs/ARCHITECTURE.md`, with its evidence, premises and
-  status. A limit that can be fixed is an issue labelled `known-limit`; one the design accepts
-  goes in its area's Limits there.
+- A new claim is one line of its area in `docs/CLAIMS.md`, with its status and evidence. A
+  theorem it names after `proved:` gets an axiom gate in the same change. A limit that can be
+  fixed is an issue labelled `known-limit`; one the design accepts is a `limit:` line there.
 - Decide what is small or reversible yourself, and say what you chose in the pull request.
   Escalate to the owner only what changes direction, costs money, needs the owner's accounts, or
   cannot be undone, each with the choice you would make. A question already answered stays
@@ -448,16 +451,18 @@ Agents do what the docs say, so a stale doc is worse than none.
 
 - Each fact lives in one place. Elsewhere, point to it.
 - A doc describes the current state. History is in git. A reason lives with its rule in this
-  file, and a claim with its evidence in `docs/ARCHITECTURE.md`.
+  file, and a claim with its evidence in `docs/CLAIMS.md`.
 - Change a doc in the same commit as the code it describes.
 - Name files and theorems, and leave out counts, dates and "currently" unless the number is the
   point.
 - Cite files by their repository path in backquotes; `lanes lint` fails on one that does not
   exist. Name a module that is not written yet by its module name
   (`Lanes.Lib.Encoding.Base32`).
-- `docs/ARCHITECTURE.md` has a section per area and per application: what it is, its claims
-  with the theorem behind each (a claim without one says it is checked, tested or trusted), and
-  the limits the design accepts.
+- A claim is one line: the sentence, its status word, and the theorem, check or test behind it.
+  A premise that changes what the claim means is in the sentence.
 - A table cell holds a name, a number or a few words. Sentences go in lists.
 - Work and status live in GitHub issues.
-- Write plainly: short sentences, one name per concept.
+- Plain words, one claim per sentence, one name per concept.
+- A paragraph stacking more than three claims becomes bullets.
+- Headings state the point.
+- Quantities keep their numbers.

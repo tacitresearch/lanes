@@ -21,7 +21,7 @@ Each entry names its files with their line counts, then says:
 - **Trusted:** what a reader takes on trust. An entry without this line is trusted to do what
   **Does** says.
 - **Decided elsewhere:** the pure modules that make the decisions the code performs. Their
-  theorems are in `docs/ARCHITECTURE.md`.
+  theorems are in `docs/CLAIMS.md`.
 - **Checked by:** the test files, and the groups of mutants in `scripts/mutants.py` that those
   tests kill.
 - **Not tested:** the gaps.

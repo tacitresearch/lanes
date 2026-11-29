@@ -47,8 +47,8 @@ FAIL: "money is conserved" is violated after 4 steps
 
 ## What is proved, checked, tested and trusted
 
-Every claim, with its theorem, check or test, its premises and its status, is in
-`docs/ARCHITECTURE.md`, area by area, with the limits of each. In short:
+Every claim, with its theorem, check or test and its status, is one line of `docs/CLAIMS.md`,
+area by area, with the limits of each. In short:
 
 - **Proved** (Lean theorems, each with an axiom gate in `Tests/Axioms/`): every run of the
   runtime's scheduler, its actors free on worker threads, is a run of the semantics (the threads
@@ -58,8 +58,8 @@ Every claim, with its theorem, check or test, its premises and its status, is in
   answers no request more often than it arrived and, in a fair run in which it does not crash,
   answers every request it admits; a sign-in accepts no state more often than it was issued, and
   an ID token only when signed for an allowed algorithm with every claim passing; and the
-  parsers, routes, HTML rendering and tokens of
-  `docs/ARCHITECTURE.md`. Each has premises, which it gives.
+  parsers, routes, HTML rendering and tokens of `docs/CLAIMS.md`. Each theorem states its
+  premises.
 - **Checked**: model checks of the examples on small instances, and of what the proofs do not
   yet cover, such as that a request reaches the gate.
 - **Tested**: servers stopped with requests in flight, the bound C against its Lean references,
@@ -145,11 +145,12 @@ than the declared ones.
 ## Status
 
 Early beta: the API will change. What is missing and can be fixed is in the issues labelled
-`known-limit`; the limits the design accepts are in `docs/ARCHITECTURE.md`, with each area.
+`known-limit`; the limits the design accepts are in `docs/CLAIMS.md`, with each area.
 
 `CONTRIBUTING.md` says how a change is made, `AGENTS.md` has the rules, `SECURITY.md` how to
 report a vulnerability (a theorem that states less than the docs claim is one).
-`docs/ARCHITECTURE.md` says how the pieces fit, what is claimed of each and on what evidence.
+`docs/ARCHITECTURE.md` says how the pieces fit, and `docs/CLAIMS.md` what is claimed of each and
+on what evidence.
 The API reference, every module and declaration of `import Lanes` and
 `import Lanes.Proofs` with its docstring, is built with doc-gen4 by `docs/api/`
 (`docs/api/README.md`).

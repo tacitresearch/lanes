@@ -28,7 +28,7 @@ the repository. Read it first; this file does not repeat it. A clone needs elan 
   the model checks, the oracles (`oracles/README.md`), and the applications' jobs.
 - Before asking for review, merge `main` into the branch and run the checks again (`AGENTS.md`,
   "Parallel branches").
-- What works and what is claimed of it is in `docs/ARCHITECTURE.md`, with the evidence; a limit
+- What works and what is claimed of it is in `docs/CLAIMS.md`, with the evidence; a limit
   that can be fixed is an issue labelled `known-limit`. A change updates either in the same pull
   request.
 - A vendor's service (a client, its model, its oracle) goes in `Lanes/Services/<Name>/`, with a

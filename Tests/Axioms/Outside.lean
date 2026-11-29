@@ -156,6 +156,9 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.FileSystem.Replace.done
 
 -- Lanes.Outside.FileSystem.Log
+/-- info: 'Lanes.FileSystem.Log.read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.FileSystem.Log.read
+
 /-- info: 'Lanes.FileSystem.Log.crash' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.FileSystem.Log.crash
 
