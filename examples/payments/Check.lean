@@ -73,7 +73,7 @@ instance : DecidableEq (Driver × Db.State (Action ⊕ Req) (Reply ⊕ Ans Charg
 instance : BEq D := instBEqOfDecidableEq
 
 def theWorld (ticks : List Int64) (toPlace : List Action) : Outside sig D :=
-  world (driver ticks toPlace) {} config (Db.empty schema) 1
+  world (driver ticks toPlace) {} config (Db.empty schema) 1 (ownIds (store config))
 
 /-- The faults of one check, and how much the outside may say. -/
 structure Faults where
@@ -98,7 +98,7 @@ def samples (f : Faults) (d : D) : List (Worker.In Action Reply Charge Stripe.An
   let things := model.inner.inner.things
   let fresh := s!"pi_{things.length + 7}"
   d.1.1.ticks.head?.toList.map (.tick · 0) ++ d.1.1.toPlace.map .submit
-    ++ Db.samples (store config) Worker.storePort f.storeFails f.storeFails d.1.2
+    ++ Db.samples (store config) Worker.storePort f.storeFails f.storeFails d.1.2 (ownIds (store config))
     ++ d.1.1.attempts.flatMap (fun (id, lease) =>
       ((.made fresh .processing :: f.refusals).map fun a => Worker.In.ran id lease (.answer a))
         ++ [.ran id lease .unknown])
@@ -154,21 +154,21 @@ def check (f : Faults) :=
 def everyRefusal : List Stripe.Answer := [.rejected 401 "", .rejected 429 "", .uncertain 500 ""]
 
 def restartOnly : Faults :=
-  { name := "with a restart only: no crash, no message lost, reordered or handed over twice, no call to the store failed"
+  { name := "with a restart only, and no crash, loss, repeat or failed call"
     env := { mayRestart := true }, maxRestarts := 1
     refusals := everyRefusal, statuses := [.succeeded, .requiresPaymentMethod], fires := ["restart"] }
 
 def crashing : Faults :=
-  { name := "with a crash, a restart, and messages lost and reordered"
+  { name := "with a crash, a restart, and messages lost and reordered, and no repeat or failed call"
     env := { mayCrash := fun _ => true, mayRestart := true, link := fun _ _ => { ordered := false, lossy := true } }
     maxCrashes := 1, maxRestarts := 1, refusals := everyRefusal, fires := ["crash", "restart", "drop"] }
 
 def repeating : Faults :=
-  { name := "with a message handed over twice"
+  { name := "with one message handed over twice, and no crash, restart, loss or failed call"
     env := { link := fun _ _ => { duplicating := true } }, maxDuplicates := some 1, fires := ["duplicate"] }
 
 def storeFailing : Faults :=
-  { name := "with a restart, and calls to the store failed and not answered"
+  { name := "with a restart, and calls to the store failed and not answered, and no crash, loss or repeat"
     env := { mayRestart := true }, maxRestarts := 1, storeFails := true, fires := ["restart"] }
 
 def small : List Faults := [restartOnly, crashing, repeating, storeFailing]

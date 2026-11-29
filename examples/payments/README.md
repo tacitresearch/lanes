@@ -85,7 +85,7 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   twice, an order paid has a payment that succeeded, and an order is paid. A charge is failed
   by a rejection, and one so failed has its order paid. `lake test` checks it four times: with
   a restart only; with a crash, a restart and messages lost and reordered; with a message
-  handed over twice; and with calls to the store failed and not answered. Each fails unless
+  handed over twice; and with a restart and calls to the store failed and not answered. Each fails unless
   its faults fired. `lake exe check --large` runs the last three at wider bounds, nightly.
 - Tested over HTTP on a database in memory (`Http.Loopback`): an order placed twice under its
   key, refused under another; webhooks forged, late, repeated, of another amount, about no
