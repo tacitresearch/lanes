@@ -20,8 +20,9 @@ It drops the table `todos` and the sequence `lanes_ids`, and forgets its migrati
 (`Postgres.Typed.prepare`): the migrations of `migrations/` not yet run, under a lock, and a
 check that the tables are the ones `TodoDb.schema` declares and the sequence the one `ids`
 declares. It adds three to-dos, one of them twice, completes one and lists the user's, each
-request sent once the one before is answered. A to-do's id is the next of the sequence, from 1.
-Without `PGHOST` it says so and exits.
+request sent once the one before is answered. Ids are the sequence's, from 1, and every call
+takes one whether it adds a to-do or not: the add that finds its title takes 3, so the next
+to-do is 4. Without `PGHOST` it says so and exits.
 -/
 
 open Lanes TodoDb Std.Async
@@ -61,6 +62,6 @@ def main : IO UInt32 := do
   let answers ← run.block
   for (n, a) in answers do IO.println s!"{n}: {repr a}"
   let expected : List (Nat × Answer) :=
-    [(0, .added 1), (1, .added 2), (2, .existing 1), (3, .added 3), (4, .done),
+    [(0, .added 1), (1, .added 2), (2, .existing 1), (3, .added 4), (4, .done),
      (5, .list [{ id := 2, owner := 7, title := "eggs", done := true }, { id := 1, owner := 7, title := "milk" }])]
   return if answers == expected then 0 else 1
