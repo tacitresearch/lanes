@@ -110,6 +110,10 @@ def ids (page : String) : List Nat :=
 def numberAfter (mark text : String) : Nat :=
   (((text.splitOn mark)[1]?.map fun rest => rest.takeWhile Char.isDigit).bind (·.toNat?)).getD 0
 
+/-- A timeline orders the posts of one second by id, and ids are not in the order of time. So a
+post that must show as the newer one is made in a later second. -/
+def nextSecond : Async Unit := Async.sleep 1100
+
 /-- The hash stored for a name. -/
 def storedHash (pg : Postgres.Client.Config) (name : String) : Async (Option String) := do
   let store : Postgres.Typed.Store String (Option String) :=
@@ -128,6 +132,7 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   unless ← signUp bob "bob" "bob password" (bot := true) do
     stop server; return [("live: bob signs up", false)]
   let first ← send ann "/post" [("body", "hello, rookery")]
+  nextSecond
   let second ← send ann "/post" [("body", "a second post <b>escaped</b>")]
   let (a, b) := (numberAfter "Posted #" first, numberAfter "Posted #" second)
   let follows ← send bob "/follow" [("name", "ann")]
@@ -137,6 +142,7 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   -- One stream, open throughout: its first event is the timeline as it is, on which bob posts,
   -- and the stream pushes the timeline again with his post.
   let posted ← IO.mkRef (none : Option (Http.Response × Http.Response))
+  nextSecond
   let events ← timeline bob (·.length ≥ 2) fun _ => do
     if (← posted.get).isNone then
       let beep ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
@@ -151,6 +157,7 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   let annProfile ← api port .get "/api/u/ann" token
   let notHers ← api port .post "/api/delete" token s!"\{\"id\": {b}, \"seq\": 2}"
   let annStill ← get bob "/timeline"
+  nextSecond
   let more ← api port .post "/api/post" token "{\"text\": \"boop\", \"seq\": 3}"
   let d := numberAfter "\"id\":" (body more)
   let limited ← api port .post "/api/post" token "{\"text\": \"one too many\", \"seq\": 4}"
@@ -187,7 +194,7 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   let afterLock ← logIn guess "ann" "ann password"
   stop locking
   return [
-    ("live: ann posts twice, each under an id of its own", 0 < a && a < b),
+    ("live: ann posts twice, each under an id of its own", 0 < a && 0 < b && a != b),
     ("live: bob follows ann and sees her posts, newest first",
       contains follows "Following" && ids bobTimeline == [b, a]),
     ("live: a post's text is escaped", contains bobTimeline "&lt;b&gt;escaped&lt;/b&gt;"),
@@ -195,7 +202,7 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
     ("live: bob's timeline as a stream of events shows it, then his post as soon as it is made",
       (events.map fun e => ids e.data) == [[b, a], [c, b, a]]),
     ("live: a post retried with the same seq is posted once, with the same id",
-      retried.status == 201 && body retried == body beep && b < c),
+      retried.status == 201 && body retried == body beep && 0 < c && ![a, b].contains c),
     ("live: ann follows bob and sees his post with hers", ids annTimeline == [c, b, a]),
     ("live: ann deletes her first post", contains deleted "Deleted"),
     ("live: the deleted post is in no timeline and no read",

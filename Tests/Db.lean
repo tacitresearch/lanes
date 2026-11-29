@@ -219,14 +219,24 @@ def contextTests : List (String × Bool) :=
           [call 0, reply 0 true, call 1, reply 1 true]).isSome
         && !(({ worlds := [{ db := Db.empty [taken] }] } : State Unit Bool).run {} claim (ownIds claim)
           [call 0, reply 0 true, call 1, reply 1 false]).isSome),
-    ("ids: a call takes what is held, and a block is fetched when too few are",
-      let s := Ids.Supply.refill 1 4 2
-      s == { next := 3, limit := 5 } && s.take 2 == (some 3, { next := 5, limit := 5 })
-        && (s.take 3).1 == none && (({} : Ids.Supply).take 1).1 == none
-        && (({} : Ids.Supply).take 0).1 == some 0),
-    ("ids: the moves of a process give no id twice",
-      ({} : Ids.Supply).given 4 [.fetched 1 2, .held 2, .held 1, .fetched 9 1, .fetched 5 4, .held 1]
-        == [1, 2, 3, 4, 9, 5, 6, 7, 8]),
+    ("ids: a call takes of the lane held, which is dropped once it holds too few",
+      let s := ({} : Ids.Supply).refill 1 1 4 2
+      s == { lanes := [{ next := 3, limit := 5 }] }
+        && s.take 1 2 == (some 3, { lanes := [{ next := 5, limit := 5 }] })
+        && s.take 1 3 == (none, {}) && ({} : Ids.Supply).take 1 0 == (none, {})),
+    ("ids: nothing is taken while fewer than `lanes_max` lanes are held",
+      let s := ({} : Ids.Supply).refill 2 1 4 2
+      s.take 2 1 == (none, s) && (s.take 1 1).1 == some 3),
+    ("ids: a block fetched while `lanes_max` lanes are held is not kept",
+      let s := (({} : Ids.Supply).refill 2 1 4 2).refill 2 5 4 2
+      s.lanes.length == 2 && s.refill 2 9 4 2 == s),
+    ("ids: calls in turn take of different blocks",
+      ({} : Ids.Supply).given 2 4 [.fetched 1 1, .fetched 5 1, .held 1, .held 1, .held 1, .held 1]
+        == [1, 5, 2, 6, 3, 7]),
+    ("ids: a lane that holds too few is dropped, and the rest of a block fetched takes its place",
+      ({} : Ids.Supply).given 2 4 [.fetched 1 2, .fetched 5 2, .held 2, .held 2, .held 2, .fetched 9 2,
+          .held 2, .fetched 13 2, .held 2, .held 2]
+        == [1, 2, 5, 6, 3, 4, 7, 8, 9, 10, 13, 14, 11, 12, 15, 16]),
     ("ids: a context holds the ids from the first, in order",
       (Ids.context { now_ms := 7 } 40 3).block == #v[40, 41, 42]
         && (Ids.context { now_ms := 7 } 40 3).id 2 == 42 && (Ids.context { now_ms := 7 } 40 3).now_ms == 7),

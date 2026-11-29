@@ -20,9 +20,10 @@ It drops the table `todos` and the sequence `lanes_ids`, and forgets its migrati
 (`Postgres.Typed.prepare`): the migrations of `migrations/` not yet run, under a lock, and a
 check that the tables are the ones `TodoDb.schema` declares and the sequence the one `ids`
 declares. It adds three to-dos, one of them twice, completes one and lists the user's, each
-request sent once the one before is answered. Ids are the sequence's, from 1, and every call
-takes one whether it adds a to-do or not: the add that finds its title takes 3, so the next
-to-do is 4. Without `PGHOST` it says so and exits.
+request sent once the one before is answered. Its pool has one connection, so its ids are of
+one block, in order: the sequence's, from 1. Every call takes one whether it adds a to-do or
+not: the add that finds its title takes 3, so the next to-do is 4. Without `PGHOST` it says so
+and exits.
 -/
 
 open Lanes TodoDb Std.Async
@@ -40,7 +41,8 @@ def main : IO UInt32 := do
     if dropped.isEmpty then Postgres.Typed.prepare cfg schema migrations [ids] else pure dropped).block
   unless problems.isEmpty do IO.println s!"{problems}"; return 1
   let store : Postgres.Typed.Store Request Answer :=
-    { pool := ← Postgres.Pool.new cfg, handler := handler true, ids := ← Postgres.Typed.Source.new ids
+    { pool := ← Postgres.Pool.new cfg { max := 1 }, handler := handler true
+      ids := ← Postgres.Typed.Source.new ids
       queries := queries true }
   let requests := [Request.add 7 "milk", .add 7 "eggs", .add 7 "milk", .add 8 "milk", .complete 7 2, .list 7]
   -- What each request was answered, `none` if it was given up.
