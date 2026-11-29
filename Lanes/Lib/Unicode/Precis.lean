@@ -7,6 +7,7 @@ module
 public import Std.Data.HashMap
 public import Lanes.Lib.Unicode.Hex
 public import Lanes.Lib.Unicode.Normalize
+public import Lanes.Lib.Unicode.PrecisData
 public import Lanes.Lib.Unicode.Precis.Context
 
 /-!
@@ -27,7 +28,7 @@ spelling a name or a password is stored and compared under, or refuses it, so th
 - `maxBytes` bounds the UTF-8 of the input and of the result. Longer is refused before any
   mapping.
 
-The tables are `Lanes/Lib/Unicode/PrecisData.lean`, written by `scripts/unicode-tables.py` from a
+The mappings are `Lanes/Lib/Unicode/PrecisData.lean`, written by `scripts/unicode-tables.py` from a
 pinned version of Unicode, and are built the first time a string is enforced.
 
 Its own root: `import Lanes.Lib.Unicode.Precis`.

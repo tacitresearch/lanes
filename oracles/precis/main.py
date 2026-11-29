@@ -8,7 +8,7 @@ not. Ops over code points take `start count` in decimal and answer each run and 
 
 - derived: `precis_i18n.derived.derived_property`.
 - bidi: `unicodedata.bidirectional`, `-` for a code point it gives none.
-- marks: the marks of `Lanes/Lib/Unicode/PrecisData.lean`, each from `precis_i18n`'s own table
+- marks: the marks of `Lanes/Lib/Unicode/MarkRuns.lean`, each from `precis_i18n`'s own table
   or `unicodedata`: `i` default ignorable, `c` changed by NFKC, `j` old Hangul jamo, `v`
   combining class 9, the joining type `L`, `D`, `R` or `T`, and `g`, `h`, `k` for the scripts
   Greek, Hebrew, and Hiragana, Katakana or Han; `-` for none.

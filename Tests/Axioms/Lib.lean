@@ -636,9 +636,9 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Unicode.bidiClassOf_eq_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Unicode.bidiClassOf_eq_runs
 
--- Lanes.Lib.Unicode.Precis.Property
-/-- info: 'Lanes.Unicode.Precis.marks_eq_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.Precis.marks_eq_runs
+-- Lanes.Lib.Unicode.Marks
+/-- info: 'Lanes.Unicode.marks_eq_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.marks_eq_runs
 
 -- Lanes.Lib.Unicode.Precis
 /-- info: 'Lanes.Unicode.Precis.Profile.enforce_conforms' depends on axioms: [propext, Classical.choice, Quot.sound] -/

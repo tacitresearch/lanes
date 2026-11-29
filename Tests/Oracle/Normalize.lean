@@ -132,7 +132,7 @@ def digestTests : IO (List (String × Bool)) := do
       let found := Bytes.hex (Sha256.hash (← IO.FS.readBinFile path))
       return (s!"normalize: {path} is the file scripts/unicode-tables.py wrote", found == digest)
     | _ => return (s!"normalize: a line of SHA256SUMS is a digest and a path: {line}", false)
-  return ("normalize: SHA256SUMS names the five files", lines.length == 5) :: checked
+  return ("normalize: SHA256SUMS names the six files", lines.length == 6) :: checked
 
 def megabyte : Nat := 1 <<< 20
 

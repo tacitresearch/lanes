@@ -5,32 +5,18 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Unicode.GeneralCategory
-public import Lanes.Lib.Unicode.PrecisData
+public import Lanes.Lib.Unicode.Marks
 
 /-!
 The PRECIS derived property of a code point (RFC 8264 §8): whether every string class allows it,
 only the FreeformClass, only in a context, or none. `derivedProperty` is the RFC's cascade over
 its categories (§9, and RFC 5892 §2 for those it takes from IDNA). The properties the categories
-test are the general category and the marks of `Lanes/Lib/Unicode/PrecisData.lean`, written by
-`scripts/unicode-tables.py` from a pinned version of Unicode.
+test are the general category and the marks of `Lanes/Lib/Unicode/Marks.lean`.
 -/
 
 @[expose] public section
 
 namespace Lanes.Unicode.Precis
-
-@[never_extract] def markRuns (_ : Unit) : List (Nat × String) := readRuns id marksText
-
-@[never_extract] def buildMarks (_ : Unit) : RunTable String := .ofRuns (markRuns ())
-
-def marks : Thunk (RunTable String) := Thunk.mk buildMarks
-
-/-- Whether the table gives the code point the mark, one of those `marksText` lists. -/
-def hasMark (mark : Char) (codePoint : Nat) : Bool := (marks.get.get "" codePoint).contains mark
-
-theorem marks_eq_runs (codePoint : Nat) :
-    marks.get.get "" codePoint = runsGet "" (markRuns ()) codePoint :=
-  RunTable.get_ofRuns _ _ _
 
 /-- The values under the RFC's own names; it also writes FREE_PVAL as ID_DIS. -/
 inductive Property where

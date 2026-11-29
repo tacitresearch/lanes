@@ -325,6 +325,9 @@ def tests : List (String × Bool) :=
     ("precis: every mark of the table is one the library reads",
       (markRuns ()).all fun (_, marks) =>
         marks == "-" || marks.toList.all "icjvLDRTghk".toList.contains),
+    ("precis: a soft hyphen and a variation selector are default ignorable, and a letter is not",
+      defaultIgnorable (Char.ofNat 0x00AD) && defaultIgnorable (Char.ofNat 0xFE0F)
+        && !defaultIgnorable 'a'),
     ("precis: each contextual rule of RFC 5892 appendix A, where it holds and where it fails",
       contextExamples.all fun (s, holds) => contextHolds (str s) == holds),
     ("precis: a code point with no contextual rule fails one",

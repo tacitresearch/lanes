@@ -131,12 +131,14 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Unicode/GeneralCategory.lean` | `oracles/unicode` | Every code point, surrogates included, against `unicodedata.category` of the same Unicode version (`Tests/Oracle/GeneralCategory.lean`) |
 | `Lanes/Lib/Unicode/GeneralCategoryRuns.lean` | | Data, not a format: `UnicodeData.txt`'s categories as `scripts/unicode-tables.py` writes them |
 | `Lanes/Lib/Unicode/Hex.lean` | `oracles/unicode` | Through the tables it reads |
+| `Lanes/Lib/Unicode/MarkRuns.lean` | | Data, not a format: eleven properties, a letter each, as `scripts/unicode-tables.py` writes them |
+| `Lanes/Lib/Unicode/Marks.lean` | `oracles/precis` | Each mark of every code point against precis_i18n's tables and Python's NFKC and combining class (`Tests/Oracle/Precis.lean`) |
 | `Lanes/Lib/Unicode/NormalizationData.lean` | | Data, not a format: combining classes, canonical mappings and composition exclusions as `scripts/unicode-tables.py` writes them |
 | `Lanes/Lib/Unicode/Normalize.lean` | `oracles/unicode` | Every line of `NormalizationTest.txt` and every character outside its part 1, in `lake test`; generated text against `unicodedata.normalize` of the same Unicode version (`Tests/Oracle/Normalize.lean`) |
 | `Lanes/Lib/Unicode/Precis.lean` | `oracles/precis` | RFC 8265's tables of examples; the three profiles on generated strings and the mappings of every code point against precis_i18n and `str.lower` (`Tests/Oracle/Precis.lean`). Known: Python's Final_Sigma, and precis_i18n's NFKC of a halfwidth Hangul letter |
 | `Lanes/Lib/Unicode/Precis/Context.lean` | `oracles/precis` | Each contextual rule and the Bidi Rule, where it holds and where it fails, and generated strings against precis_i18n (`Tests/Oracle/Precis.lean`) |
-| `Lanes/Lib/Unicode/Precis/Property.lean` | `oracles/precis` | The derived property and the marks of every code point against precis_i18n (`Tests/Oracle/Precis.lean`) |
-| `Lanes/Lib/Unicode/PrecisData.lean` | | Data, not a format: the properties and mappings PRECIS reads as `scripts/unicode-tables.py` writes them |
+| `Lanes/Lib/Unicode/Precis/Property.lean` | `oracles/precis` | The derived property of every code point against precis_i18n (`Tests/Oracle/Precis.lean`) |
+| `Lanes/Lib/Unicode/PrecisData.lean` | | Data, not a format: the width and lowercase mappings as `scripts/unicode-tables.py` writes them |
 | `Lanes/Lib/Unicode/Runs.lean` | `oracles/unicode` | Through the general categories; the index is proved to answer as its runs (`Unicode.RunTable.get_ofRuns`) |
 | `Lanes/Web/Auth/IdToken.lean` | | The claims of an ID token, decided and proved (`OAuth.IdToken.verify_accepted`); its JWS is `Jose`'s |
 | `Lanes/Web/Auth/Jose.lean` | `oracles/jwcrypto` | |

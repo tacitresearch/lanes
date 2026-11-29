@@ -12,10 +12,12 @@ the version pinned below:
   its lines, without their comments.
 - `Lanes/Lib/Unicode/BidiClassRuns.lean`: every code point's Bidi_Class (`UnicodeData.txt`,
   field 4), as runs.
-- `Lanes/Lib/Unicode/PrecisData.lean`: what PRECIS (RFC 8264) reads beyond those: as runs, the
-  properties its categories and RFC 5892's contextual rules test; the wide and narrow
-  decomposition mappings (`UnicodeData.txt`, field 5); and the lowercase mappings (field 13, and
-  `SpecialCasing.txt`'s unconditional ones).
+- `Lanes/Lib/Unicode/MarkRuns.lean`: as runs, eleven properties a letter each:
+  Default_Ignorable_Code_Point, NFKC_Quick_Check=No, the conjoining Hangul_Syllable_Types, the
+  virama class, four values of Joining_Type and three groups of scripts.
+- `Lanes/Lib/Unicode/PrecisData.lean`: the wide and narrow decomposition mappings
+  (`UnicodeData.txt`, field 5) and the lowercase mappings (field 13, and `SpecialCasing.txt`'s
+  unconditional ones), for the PRECIS profiles.
 - `oracles/unicode/SHA256SUMS`: the SHA-256 of each file above, which `lake test` checks
   (`Tests/Oracle/Normalize.lean`), so that an edit of one by hand fails without the network.
 
@@ -249,7 +251,7 @@ VIRAMA = 9
 SCRIPT_MARKS = {"Greek": "g", "Hebrew": "h", "Hiragana": "k", "Katakana": "k", "Han": "k"}
 
 
-def precis(data, derived, core, hangul, joining, scripts, special):
+def marks(data, derived, core, hangul, joining, scripts):
     ignorable = property_lines(core, "Default_Ignorable_Code_Point")
     quick_check_no = "\n".join(line for line in derived.splitlines() if "; NFKC_QC; N " in line)
     compat = property_lines(quick_check_no, "NFKC_QC")
@@ -257,12 +259,42 @@ def precis(data, derived, core, hangul, joining, scripts, special):
     joins = property_values(joining, {"L", "D", "R", "T"})
     script = property_values(scripts, set(SCRIPT_MARKS))
 
-    def marks(c):
+    def of(c):
         return ("i" * (c in ignorable) + "c" * (c in compat) + "j" * (c in jamo)
                 + "v" * (c in data and int(data[c][3]) == VIRAMA) + joins.get(c, "")
                 + SCRIPT_MARKS.get(script.get(c), "")) or "-"
 
-    width = {c: f[5].split()[1:] for c, f in sorted(data.items())
+    lines = runs([of(c) for c in range(CODE_POINTS)])
+    sources = ("UnicodeData.txt`, `DerivedNormalizationProps.txt`, `DerivedCoreProperties.txt`,\n"
+               "`HangulSyllableType.txt`, `DerivedJoiningType.txt` and `Scripts.txt")
+    return f"""{NOTICE.format(source=sources)}
+module
+
+/-!
+Unicode {VERSION}'s properties that `Lanes/Lib/Unicode/Marks.lean` reads, a letter each, written
+by `scripts/unicode-tables.py`: do not edit.
+-/
+
+@[expose] public section
+
+namespace Lanes.Unicode
+
+/-- The version of Unicode the marks are from. -/
+def marksVersion : String := "{VERSION}"
+
+/-- A line per run of code points with the same marks, from U+0000 up: how many, and the marks,
+`-` for none. `i` is Default_Ignorable_Code_Point, `c` NFKC_Quick_Check=No, `j` a
+Hangul_Syllable_Type of L, V or T, and `v` a Canonical_Combining_Class of {VIRAMA}. `L`, `D`, `R`
+and `T` are those values of Joining_Type. `g` is the script Greek, `h` Hebrew, and `k` Hiragana,
+Katakana or Han. -/
+@[noinline] def marksText : String := "{chr(10).join(lines)}"
+
+end Lanes.Unicode
+""", f"{len(lines)} runs of marks"
+
+
+def precis(data, special):
+    width ={c: f[5].split()[1:] for c, f in sorted(data.items())
              if f[5].startswith(("<wide>", "<narrow>"))}
     if any(len(to) != 1 for to in width.values()):
         sys.exit("a wide or narrow mapping has more than one code point")
@@ -274,33 +306,22 @@ def precis(data, derived, core, hangul, joining, scripts, special):
     if any(int(x, 16) in lower for to in lower.values() for x in to):
         sys.exit("a lowercase mapping gives a code point that has one")
 
-    mark_lines = runs([marks(c) for c in range(CODE_POINTS)])
     width_lines = [f"{c:04X} {to[0]}" for c, to in width.items()]
     lower_lines = [f"{c:04X} {' '.join(to)}" for c, to in sorted(lower.items())]
-    sources = ("UnicodeData.txt`, `DerivedNormalizationProps.txt`, `DerivedCoreProperties.txt`,\n"
-               "`HangulSyllableType.txt`, `DerivedJoiningType.txt`, `Scripts.txt` and "
-               "`SpecialCasing.txt")
-    return f"""{NOTICE.format(source=sources)}
+    return f"""{NOTICE.format(source="UnicodeData.txt` and `SpecialCasing.txt")}
 module
 
 /-!
-Unicode {VERSION}'s data for PRECIS (RFC 8264), written by `scripts/unicode-tables.py`: do not
-edit.
+Unicode {VERSION}'s mappings for the PRECIS profiles (RFC 8265), written by
+`scripts/unicode-tables.py`: do not edit.
 -/
 
 @[expose] public section
 
 namespace Lanes.Unicode.Precis
 
-/-- The version of Unicode the data is from. -/
+/-- The version of Unicode the mappings are from. -/
 def dataVersion : String := "{VERSION}"
-
-/-- A line per run of code points with the same marks, from U+0000 up: how many, and the marks,
-`-` for none. `i` is Default_Ignorable_Code_Point, `c` NFKC_Quick_Check=No, `j` a
-Hangul_Syllable_Type of L, V or T, and `v` a Canonical_Combining_Class of {VIRAMA}. `L`, `D`, `R`
-and `T` are those values of Joining_Type. `g` is the script Greek, `h` Hebrew, and `k` Hiragana,
-Katakana or Han. -/
-@[noinline] def marksText : String := "{chr(10).join(mark_lines)}"
 
 /-- The decomposition mappings tagged `<wide>` or `<narrow>` (`UnicodeData.txt`, field 5). A line
 per code point: the code point and the one it maps to, in hex. -/
@@ -312,8 +333,7 @@ and what it maps to, in hex. -/
 @[noinline] def lowercaseText : String := "{chr(10).join(lower_lines)}"
 
 end Lanes.Unicode.Precis
-""", (f"{len(mark_lines)} runs of PRECIS marks, {len(width_lines)} width mappings and "
-      f"{len(lower_lines)} lowercase mappings")
+""", f"{len(width_lines)} width mappings and {len(lower_lines)} lowercase mappings"
 
 
 def normalization_test(text):
@@ -330,10 +350,11 @@ def main():
         ("Lanes/Lib/Unicode/GeneralCategoryRuns.lean", general_category(data)),
         ("Lanes/Lib/Unicode/NormalizationData.lean", normalization(data, derived)),
         ("Lanes/Lib/Unicode/BidiClassRuns.lean", bidi_class(data)),
-        ("Lanes/Lib/Unicode/PrecisData.lean",
-            precis(data, derived, fetch("DerivedCoreProperties.txt"),
-                   fetch("HangulSyllableType.txt"), fetch("extracted/DerivedJoiningType.txt"),
-                   fetch("Scripts.txt"), fetch("SpecialCasing.txt"))),
+        ("Lanes/Lib/Unicode/MarkRuns.lean",
+            marks(data, derived, fetch("DerivedCoreProperties.txt"),
+                  fetch("HangulSyllableType.txt"), fetch("extracted/DerivedJoiningType.txt"),
+                  fetch("Scripts.txt"))),
+        ("Lanes/Lib/Unicode/PrecisData.lean", precis(data, fetch("SpecialCasing.txt"))),
         ("oracles/unicode/NormalizationTest.txt", normalization_test(fetch("NormalizationTest.txt"))),
     ]
     sums = "".join(f"{hashlib.sha256(text.encode('utf-8')).hexdigest()}  {path}\n"
