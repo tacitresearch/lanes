@@ -440,6 +440,12 @@ def gates (text : String) : List (String × Option (List String)) :=
       [(name, answer)]
     | _ => []
 
+/-- The lines, from 1, whose code prints axioms or guards a message in another form than a gate. -/
+def otherForms (text : String) : List Nat :=
+  ((splitComments text).1.splitOn "\n").zipIdx.filterMap fun (code, k) =>
+    if (occurs code "#print" || occurs code "#guard_msgs")
+        && !code.startsWith "#guard_msgs in #print axioms " then some (k + 1) else none
+
 /-- Whether the lakefile `lakefile` builds `module`: it is a root, or under a glob. -/
 def builds (lakefile module : String) : Bool :=
   let parts := module.splitOn "."
@@ -490,7 +496,8 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
   for file in files do
     let relative := relativeTo root file
     if relative.endsWith "Axioms.lean" || (relative.splitOn "/").contains "Axioms" then
-      let found := gates (← IO.FS.readFile file)
+      let text ← IO.FS.readFile file
+      let found := gates text
       let mut answered := #[]
       for (name, answer) in found do
         match answer with
@@ -503,6 +510,9 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
           unless others.isEmpty do
             findings := ⟨relative, 1, "claims",
               s!"the gate of `{name}` expects {", ".intercalate others} (rule 5.5)"⟩ :: findings
+      for line in otherForms text do
+        findings := ⟨relative, line, "claims",
+          "a gate is the one line `#guard_msgs in #print axioms X`"⟩ :: findings
       if answered.isEmpty then continue
       match ← packageOf root relative with
       | some (lakefile, module) =>

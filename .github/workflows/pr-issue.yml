@@ -63,8 +63,10 @@ jobs:
       - name: No axiom gate is dropped
         run: |
           # The pull request that adds the script is checked by it only once it has merged.
-          if ! git show HEAD^1:scripts/gates_kept.py > "$RUNNER_TEMP/gates_kept.py"; then
+          git rev-parse --verify --quiet HEAD^2 > /dev/null
+          if [ -z "$(git ls-tree --name-only HEAD^1 scripts/gates_kept.py)" ]; then
             echo "::notice::The base branch has no scripts/gates_kept.py yet: not checked."
             exit 0
           fi
+          git show HEAD^1:scripts/gates_kept.py > "$RUNNER_TEMP/gates_kept.py"
           time python3 -I "$RUNNER_TEMP/gates_kept.py" HEAD^1 HEAD

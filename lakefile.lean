@@ -137,7 +137,7 @@ lean_exe lanesOracle where
   root := `Tests.OracleMain
 
 /-- The service oracles (`oracles/README.md`): our clients against real or reference services,
-checked against our models of them; each skipped unless its service is named. -/
+checked against our models of them; each fails unless its service is named. -/
 @[default_target]
 lean_exe lanesServiceOracle where
   root := `Tests.ServiceMain

@@ -256,6 +256,12 @@ def runTests : List (String × Bool) :=
       exitCode (Result.ofSkips (some "postgress") []) == 1
         && exitCode (Result.ofSkips (some "postgres,python3") [("live", .go)]) == 1
         && exitCode (Result.ofSkips (some "postgres,,all") []) == 0),
+    ("kit runner: an application's own need is one where its report names it, or a test was skipped for it",
+      exitCode (Result.ofSkips (some "redis") [] ["redis"]) == 0
+        && exitCode (Result.ofSkips (some "redis") [] []) == 1
+        && (Result.ofSkips (some "redis") [("live", .own "redis")]).map (·.status) == [.failed]
+        && (Result.ofSkips (some "all") [("live", .own "redis")]).map (·.status) == [.failed]
+        && (Result.ofSkips (some "go") [("live", .own "redis")]).map (·.status) == [.skipped]),
     ("kit runner: every need is read back from its name",
       Need.all.all fun need => Need.parse (some need.label) == ([need], [])),
     ("kit runner: the JSON gives the counts and each result with its kind and status",

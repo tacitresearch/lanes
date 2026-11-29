@@ -254,6 +254,10 @@ def gateTests : List (String × Bool) :=
         && gate "/-- info: 'A.x'' depends on axioms: [propext,\n sorryAx] -/" "A.x'"
           == [("A.x'", some ["sorryAx"])]
         && gate none_ "A.y" == [("A.y", none)] && gate "" "A.x" == [("A.x", none)]),
+    ("lint claims: a gate in another form is found, and one in a comment or a string is not",
+      otherForms ("#guard_msgs (info) in #print axioms A.x\n#guard_msgs in\n#print axioms A.x\n"
+          ++ "  #guard_msgs in #print axioms A.x\n#guard_msgs in #print axioms A.x\n"
+          ++ "-- #print axioms A.x\ndef s := \"#print axioms A.x\"\n") == [1, 2, 3, 4]),
     ("lint claims: a comment is not the docstring a gate expects",
       let wrong := "/-- error: Unknown constant `A.x` -/"
       [s!"{wrong}\n-- 'A.x' does not depend on any axioms", s!"{wrong}\n-- {none_}",
@@ -316,7 +320,8 @@ def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
       claims.filter (·.1 == 10) == [(10, "`Lanes.Area.second` is in no axiom gate")]),
     ("lint claims: a gate that expects another axiom than the standard three is a finding, and "
         ++ "so is a gate file its lakefile does not build",
-      gateFindings == [("Tests/Axioms/Area.lean", "the gate of `Lanes.Area.missing` expects no "
+      gateFindings == [("Tests/Axioms/Area.lean", "a gate is the one line `#guard_msgs in #print axioms X`"),
+        ("Tests/Axioms/Area.lean", "the gate of `Lanes.Area.missing` expects no "
           ++ "answer about its axioms, so it gates nothing"),
         ("Tests/Axioms/Bad.lean", "the gate of `Lanes.Bad.sorried` expects sorryAx (rule 5.5)"),
         ("loose/Loose/Axioms.lean", "`Loose.Axioms` is neither a root nor under a glob of its "
