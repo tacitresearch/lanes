@@ -12,7 +12,6 @@ namespace {{Name}}.Web
 open Lanes Std.Async
 open scoped Lanes.Html
 
-/-! Links, htmx attributes and request matching all come from these routes. -/
 namespace Routes
 
 def home : Http.Route Unit := .get .root
@@ -44,9 +43,8 @@ def Page : Html :=
     </body>
   </html>
 
-/-- Requests are parsed here, once (rule 2.2). What a request holds that must not enter the
-system, a password or a session cookie, is taken out by a `prepare` field, which the server runs
-before the request enters it. -/
+/-- A call that failed did nothing. One whose result is unknown may have committed, and an
+increment sent again would then count twice. -/
 def bridge : Http.Bridge (Db.Relay.sig Request Response) where
   decode id request :=
     (Http.dispatch [
@@ -56,21 +54,24 @@ def bridge : Http.Bridge (Db.Relay.sig Request Response) where
     ] request).getD (.error (.text "not found\n" 404))
   encode
     | .answered id r => some (id, .html (CounterView r).render)
-    | .failed id => some (id, .text "The count is not available; try again.\n" 503)
+    | .failed id => some (id, .text "Nothing was changed. Try again.\n" 503)
+    | .unknown id =>
+      some (id, .text "The count may or may not have changed. Look at it before trying again.\n" 500)
     | .call _ => none
 
-/-- Run the migrations not yet run, check that the tables are the ones `schema` declares, and
-serve. With a difference it serves nothing and gives the problems: the transactions were written
-for the declared tables, and must not run on others. -/
+/-- Serve, or the problems that stop it: a migration that fails, or tables other than the ones
+`schema` declares. The store counts its calls for the server's metrics page. -/
 def start (postgres : Postgres.Client.Config) (migrations : List (String × String))
     (server : Http.ServerConfig) (config : Config := {}) :
     Async (Except (List String)
       (Http.Server (Http.admittedFronted (Db.Relay.system Request Response) bridge))) := do
   let problems ← Postgres.Typed.prepare postgres schema migrations
   unless problems.isEmpty do return .error problems
+  let calls ← Postgres.Typed.Counts.new
   let store : Postgres.Typed.Store Request Response :=
-    { pool := ← Postgres.Pool.new postgres, handler := handler config }
-  return .ok (← Postgres.Typed.serve (Db.Relay.system Request Response) bridge
-    (Db.Relay.port Request Response) store server)
+    { pool := ← Postgres.Pool.new postgres, handler := handler config, queries := queries config,
+      kind := Request.kind, counts := some calls }
+  return .ok (← Postgres.Typed.serve bridge store
+    { server with ops := { server.ops with metrics := calls.metrics } })
 
 end {{Name}}.Web

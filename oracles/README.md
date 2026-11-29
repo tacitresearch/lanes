@@ -131,6 +131,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Gate.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Grammar.lean` | | RFC 9110's tokens and field values, used by the reader and the writer |
 | `Lanes/Web/Http/Admit.lean` | | Decisions and a system, not a format |
+| `Lanes/Web/Http/Direct.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Loopback.lean` | | A front end with no socket for tests, not a format: its bytes are `Conn`'s and `Wire`'s |
 | `Lanes/Web/Http/FileType.lean` | `oracles/go/mime` | `mime.TypeByExtension`, recorded in `oracles/go/mime/extensions.jsonl`. Go adds a MIME database to its own table, on unix the machine's; the program points Go's loader at the database pinned beside it, `oracles/go/mime/globs2` (FreeDesktop's shared-mime-info 2.4, GPL 2.0 or later, as Ubuntu 24.04 installs it), and at no other file, so the answers are the same on every machine. Known: that database has more extensions than ours, gives `.otf` to OpenDocument and `.wav` IANA's `audio/vnd.wave` where ours has `font/otf` and `audio/wav`, and has no `.webmanifest`; Go lowers letters that are not ASCII |
 | `Lanes/Web/Http/MediaType.lean` | `oracles/go/mime` | |

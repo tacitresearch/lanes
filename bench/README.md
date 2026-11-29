@@ -33,6 +33,7 @@ The database servers answer each request with one transaction on PostgreSQL at `
 | `lanes-db-read` | `Postgres.Typed.serve`, one `get` of the connection's own row | `LanesDb.lean` |
 | `lanes-db-write` | a `get` and an `upsert` of the connection's own row | `LanesDb.lean` |
 | `lanes-db-contend` | `lanes-db-write` with one row for every connection | `LanesDb.lean` |
+| `lanes-db-read-runtime`, `lanes-db-write-runtime` | the same application on a runtime, the relay an actor (`Http.serveStore`) | `LanesDb.lean` |
 | `go-db-read`, `go-db-write`, `go-db-contend` | the same routes on `net/http` and a pgx pool | `go/db/main.go` |
 | `go-db-read-exec`, `go-db-write-exec` | Go parsing each statement at each use, as Lanes' driver does | `go/db/main.go` |
 | `go-db-read-pipe`, `go-db-write-pipe` | `-exec` with fewer round trips | `go/db/main.go` |
@@ -441,6 +442,50 @@ Not measured here:
 - What a timer of 10 s left behind by every round trip costs when it ends: runs with a 12 s
   warm-up were within the spread of runs with 1 s.
 
+### With no runtime behind the gate, a database request costs the server 39 to 46% less CPU
+
+`Postgres.Typed.serve` runs no runtime for an application whose logic is a handler: the task
+that put a request before the gate starts its transaction (`Lanes/Web/Http/Direct.lean`).
+`lanes-db-read` and `lanes-db-write` are that path. The `-runtime` servers are the same binary
+and the same application on a runtime of one worker, with the relay as an actor: the request
+enters the scheduler, the call runs on a task of its own, and its result enters the scheduler
+again. That was the path of `lanes-db-read` and `lanes-db-write` in the table above.
+
+One Mac measured this, with nothing pinned and other work on the machine. Its requests a
+second and its microseconds are no results. Ratios between rows and counts a request are what
+it shows.
+
+- Date: 2026-11-29 (UTC). Commit: eb1f98c18dc4. The machine, PostgreSQL and the settings are
+  those of the table above: three runs of 10 s after a 1 s warm-up, medians, at 1 / 16 / 64
+  connections.
+- All 48 runs had more than 1 core of other CPU. The 64-connection column is from a second run
+  of the four servers, made at once after the first. In the first, other work took 8 cores
+  during 4 of the 12 runs at 64 connections and left the server 1.2.
+
+| server | req/s | server CPU µs/req | server switches/req | p50 µs | threads |
+| --- | --- | --- | --- | --- | --- |
+| `lanes-db-read-runtime` | 1,225 / 2,444 / 2,345 | 1,604 / 1,670 / 1,434 | 181.4 / 95.2 / 79.4 | 775 / 6,433 / 26,231 | 13 |
+| `lanes-db-read` | 1,532 / 3,762 / 3,580 | 987 / 921 / 881 | 113.3 / 48.9 / 44.8 | 582 / 4,109 / 17,320 | 9 |
+| `lanes-db-write-runtime` | 889 / 1,927 / 1,903 | 2,592 / 2,194 / 1,988 | 306.6 / 126.6 / 112.2 | 1,067 / 8,295 / 33,110 | 13 |
+| `lanes-db-write` | 1,306 / 3,006 / 2,709 | 1,511 / 1,192 / 1,214 | 188.2 / 61.8 / 56.8 | 713 / 5,184 / 22,166 | 9 |
+
+- Requests a second: 1.25 / 1.54 / 1.53 times the runtime's for reads and 1.47 / 1.56 / 1.42
+  times for writes.
+- Server CPU a request: 38 / 45 / 39% less for reads and 42 / 46 / 39% less for writes.
+- Context switches a request: 38 / 49 / 44% fewer for reads and 39 / 51 / 49% fewer for writes.
+- PostgreSQL's CPU a request is the same on both paths: 100 to 284 µs on the runtime and 105 to
+  276 µs without it. Both send 3.00 statements a read and 4.00 a write.
+- The saving grows with a request's round trips. At 16 connections a read, 3 round trips, saves
+  749 µs and 46 switches, and a write, 4 round trips, saves 1,002 µs and 65 switches. Two
+  crossings of the scheduler and one task would cost a read and a write the same. So most of
+  the saving is what the runtime's threads cost while the driver's tasks end, which the profile
+  above put on the thread that waits in `IO.wait`. This run did not profile it.
+- A system that is more than a relay still pays that cost for each call to the store
+  (`Http.serveStore`).
+- A read still costs the server 881 to 987 µs of CPU, where the Go server's costs 162 to 209 µs
+  in the table above. The cost of a round trip in the driver is the larger part of what is
+  left.
+
 ### The driver now
 
 The driver acts on items 1 and 2 of "Which first" above: a round trip is one task and one call
@@ -451,6 +496,11 @@ for the driver before, and that commit with the two changes below. 101 of the 10
 than 1 core of other CPU, 9.3 cores at most, and the requests a second of one build differ by
 a factor of two between runs in the worst row. Counts a request and ratios are what the table
 shows.
+
+Both builds are from before `Postgres.Typed.serve` ran with no runtime, so every Lanes row
+below is of the application on a runtime, as `lanes-db-read-runtime` and
+`lanes-db-write-runtime` are now. The section above measured the path with no runtime on the
+driver before. The two changes have not been measured together.
 
 ```bash
 bench/run.sh go lanes go-db-read lanes-db-read go-db-write lanes-db-write

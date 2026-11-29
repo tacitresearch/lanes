@@ -5,11 +5,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Semantics
 
 /-!
-The weakest precondition of `Lanes/Db/Wp.lean`, measured on the counter. The table, the
-configuration and the handler are those of `examples/counter/Counter/Counter.lean`, and the three
-results are those of `examples/counter/Counter/Proofs.lean`, which proves them by inversion on
-`Txn.run`: `current_within`, `upsert_within` and `preserves`. Here each is a `wp` statement
-that `txn_wp` rewrites to a goal about rows and `grind` closes.
+The weakest precondition of `Lanes/Db/Wp.lean`, on the counter of
+`examples/counter/Counter/Counter.lean` with its read as a transaction, so that no request is a
+query and `preserves` is by `Preserves.of_wp` with a case for the read.
+`examples/counter/Counter/Proofs.lean` proves the same invariant with the read as a query. Each
+result is a `wp` statement that `txn_wp` rewrites to a goal about rows and `grind` closes.
 
 `sweep` and `rewrite` pin the rest of the lemma set: every operation, typed and untyped, an
 abort, and a `match` on what a scan answered, which is split by hand.
@@ -45,15 +45,16 @@ def counterName : String := "main"
 def current : Txn Count := do
   return (← counts.get [.text counterName]).getD { name := counterName, value := 0 }
 
-def handler (config : Config) : Handler Request Response
-  | .increment => do
-    let c ← current
-    if c.value.toInt.toNat < config.limit then
-      let c := { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
-      let _ ← counts.upsert c
-      return ⟨c.value, true⟩
-    else return ⟨c.value, false⟩
-  | .read => do return ⟨(← current).value, true⟩
+def handler (config : Config) : Handler Request Response where
+  txn
+    | .increment => do
+      let c ← current
+      if c.value.toInt.toNat < config.limit then
+        let c := { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
+        let _ ← counts.upsert c
+        return ⟨c.value, true⟩
+      else return ⟨c.value, false⟩
+    | .read => do return ⟨(← current).value, true⟩
 
 /-- A count is between zero and the limit. -/
 def Count.Within (config : Config) (c : Count) : Prop :=
@@ -84,7 +85,7 @@ theorem upsert_within (hw : Within config db) {c : Count} (hc : c.Within config)
 
 theorem preserves (hlimit : config.limit < 2 ^ 63) :
     Preserves (handler config) (Within config) :=
-  Preserves.of_wp fun q db hw => by
+  Preserves.of_wp fun _ q db hw => by
     cases q <;> txn_wp [handler, current] <;> grind [Within, Count.Within, ofNat_within]
 
 /-! ## Every operation -/

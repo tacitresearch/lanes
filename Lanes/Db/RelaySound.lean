@@ -16,7 +16,9 @@ repeated and reordered messages, crashes of the actor, restarts of the process.
 - So a call is of a request that came in, under the request's id (`Relay.call_requested`).
 - An answer is the store's, for a reply that committed under that id
   (`Relay.answered_committed`).
-- A failure is of a reply under that id that did not commit (`Relay.failed_replied`).
+- A failure is of a reply under that id that failed, so its call did not take effect
+  (`Relay.failed_replied`).
+- An unknown is of a reply under that id whose result is not known (`Relay.unknown_replied`).
 
 An invariant of the database is proved for the relay as for any system, with its port:
 `Db.invariant cfg (Relay.port Q A)`.
@@ -141,17 +143,24 @@ theorem answered_committed {id : Nat} {a : A}
   cases h
   exact hx
 
-/-- A failure is of a reply under its id that came in before and did not commit. -/
+/-- A failure is of a reply under its id that came in before and failed. -/
 theorem failed_replied {id : Nat}
     (hrun : (SysState.init (system Q A) env).run env (before ++ .output (.failed id) :: rest)
       = some c) :
-    ∃ result : Result A,
-      (∀ a, result ≠ .committed a) ∧ Event.input (In.store ⟨id, result⟩) ∈ before := by
+    ∃ why, Event.input (In.store (A := A) ⟨id, .failed why⟩) ∈ before := by
   obtain ⟨x, hx, h⟩ := output_relayed hrun
   rcases x with ⟨id, q⟩ | ⟨⟨id, a | why | _⟩⟩ <;> simp only [relay, reduceCtorEq] at h
-  · cases h
-    exact ⟨.failed why, by simp, hx⟩
-  · cases h
-    exact ⟨.unknown, by simp, hx⟩
+  cases h
+  exact ⟨why, hx⟩
+
+/-- An unknown is of a reply under its id that came in before, its result not known. -/
+theorem unknown_replied {id : Nat}
+    (hrun : (SysState.init (system Q A) env).run env (before ++ .output (.unknown id) :: rest)
+      = some c) :
+    Event.input (In.store (A := A) ⟨id, .unknown⟩) ∈ before := by
+  obtain ⟨x, hx, h⟩ := output_relayed hrun
+  rcases x with ⟨id, q⟩ | ⟨⟨id, a | why | _⟩⟩ <;> simp only [relay, reduceCtorEq] at h
+  cases h
+  exact hx
 
 end Lanes.Db.Relay

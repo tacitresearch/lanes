@@ -42,7 +42,7 @@ theorem keyed_stable : Queue.Stable Keyed := fun _ _ _ hk hw h => by
 
 theorem orders_name : orders.table.name ≠ charges.name := by decide
 
-theorem add_adds (order amount : Int64) : (add order amount).All (charges.Adds Keyed) := by
+theorem add_adds (job order amount : Int64) : (add job order amount).All (charges.Adds Keyed) := by
   refine Txn.All.bind (Queue.get_other orders orders_name _ _) fun r => ?_
   cases r with
   | some _ => exact .pure _
@@ -50,7 +50,7 @@ theorem add_adds (order amount : Int64) : (add order amount).All (charges.Adds K
     refine Txn.All.bind (Queue.insert_other orders orders_name _ _) fun b => ?_
     cases b
     · exact .pure _
-    · exact Txn.All.bind (Txn.All.map _ (Queue.enqueue_adds _ _ _ _ fun _ => rfl)) fun _ => .pure _
+    · exact Txn.All.bind (Txn.All.map _ (Queue.enqueue_adds _ _ _ _ _ fun _ => rfl)) fun _ => .pure _
 
 theorem webhook_adds (w : Webhook) : (webhook w).All (charges.Adds Keyed) := by
   refine Txn.All.bind (Queue.get_other orders orders_name _ _) fun r => ?_
@@ -62,20 +62,23 @@ theorem webhook_adds (w : Webhook) : (webhook w).All (charges.Adds Keyed) := by
     · exact Txn.All.bind (Txn.All.map _ (Queue.update_other orders orders_name _ _)) fun _ => .pure _
     · exact Txn.All.bind (.pure _) fun _ => .pure _
 
-/-- The shop's transactions only add charges, each under its order's key. -/
-theorem shop_adds : ∀ x, (handler x).All (charges.Adds Keyed)
+/-- The shop's transactions only add charges, each under its order's key, whatever id the job is
+given. -/
+theorem shop_adds (c : Handler.Ctx 1) : ∀ x, (handler.txnAt c x).All (charges.Adds Keyed)
   | .place key order amount =>
-    Txn.All.bind (Keys.once_all placed (fun o ho => .inl (by rw [ho]; decide)) key (add_adds order amount))
+    Txn.All.bind (Keys.once_all placed (fun o ho => .inl (by rw [ho]; decide)) key (add_adds _ order amount))
       fun b => by cases b <;> exact .pure _
   | .webhook w => webhook_adds w
-  | .status order => Txn.All.bind (Queue.get_other orders orders_name _ _) fun _ => .pure _
+  | .status order => by
+    rw [show handler.txnAt c (.status order) = _ from Query.txn_bind _ _, QueryOf.txn_get]
+    exact Txn.All.bind (Queue.get_other orders orders_name _ _) fun _ => .pure _
 
 /-- Every job of the outbox is under its order's key, in every database the store may hold. -/
 theorem keyed_preserves (config : Config) : Preserves (store config) (charges.Fixed Keyed) := by
-  intro x db a db' hP hrun
+  intro c x db a db' hP hrun
   cases x with
   | inl x =>
-    exact Queue.fixed_of_adds (fun _ h => h) (Txn.All.map _ (shop_adds x)) db a db' hP hrun
+    exact Queue.fixed_of_adds (fun _ h => h) (Txn.All.map _ (shop_adds c x)) db a db' hP hrun
   | inr r =>
     obtain ⟨b, hb, -⟩ := Queue.run_map _ _ hrun
     exact Queue.handler_fixed keyed_stable config.jobs r db b db' hP hb
@@ -103,22 +106,23 @@ model, process restarts included, beside any clients, the store's model with the
 transactions, and the payment service's model, the service has made at most one payment for
 each order, seen or not. -/
 theorem charged_at_most_once {D : Type} (clients : Outside sig D) (dbcfg : Db.Config) (config : Config)
-    (maxDeliveries : Nat) (env : EnvModel sig) {events : List (Event sig)}
+    (maxDeliveries : Nat) (ctxs : Db.Call (Action ⊕ Req) → List (Handler.Ctx (store config).ids))
+    (env : EnvModel sig) {events : List (Event sig)}
     {c : SysState (worker config)} (hrun : (SysState.init (worker config) env).run env events = some c)
     {d : (D × Db.State (Action ⊕ Req) (Reply ⊕ Ans Charge)) ×
       Rpc.State (Effects.Model Int64 IntentId Payments.Status Charge)}
-    (hd : (world clients dbcfg config (Db.empty schema) maxDeliveries).after events = some d)
+    (hd : (world clients dbcfg config (Db.empty schema) maxDeliveries ctxs).after events = some d)
     (order : Int64) : chargesFor d.2 order ≤ 1 := by
-  have happ : ∀ x, charges.Keeps (handler x) := fun x => Queue.keeps_of_adds (shop_adds x)
+  have happ : ∀ c x, charges.Keeps (handler.txnAt c x) := fun c x => Queue.keeps_of_adds (shop_adds c x)
   have hslots := Worker.slots_held (cfg := config.worker) (q := charges) (app := handler) happ
     (Queue.functional_empty _) env hrun hd
   have hstore := (Outside.after_both _ _ _ (Outside.after_both _ _ _ hd).1).2
   have hkeyed := Db.invariant dbcfg Worker.storePort (fun j hj => by simp [Queue.jobs, Queue.rows_empty] at hj)
     (keyed_preserves config) hstore
-  have hone := Queue.one_per_key (fun x => Queue.onTable_of_adds (shop_adds x)) config.jobs dbcfg
+  have hone := Queue.one_per_key (fun c x => Queue.onTable_of_adds (shop_adds c x)) config.jobs dbcfg
     Worker.storePort (Queue.keyUnique_empty _) hstore
   obtain ⟨w, hw⟩ := List.exists_mem_of_ne_nil _ (Db.worlds_ne_nil dbcfg Worker.storePort hstore)
-  have hself := expand_self (h := store config) w w.fuel
+  have hself := expand_self (h := store config) (ctxs := ctxs) w w.fuel
   -- The job of a payment for `order` is under the key of `order`.
   have hjob : ∀ slot ∈ d.2.server.slots, slot.request.order = order →
       ∃ j ∈ charges.jobs w.db, slot.key = some j.id ∧ j.key = chargeKey order := by

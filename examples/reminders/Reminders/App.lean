@@ -15,10 +15,12 @@ it is cancelled. Everything is in the table, so a restart loses no reminder and 
 that was taken.
 
 Each request is one transaction (`handler`) of an `Action` a member asks for: remind, cancel,
-list. The reminders are the members' together; the member is only given back with the answer,
+list. Listing is a query (`answer`, named in `queries`), which the store runs read only. The
+reminders are the members' together; the member is only given back with the answer,
 for the page's form token. No more than `maxReminders` reminders wait at once (`remind` counts
 them first). The front (`front`) holds nothing: it sends each request to the store under the
-request's own id, and answers it with what the store answered.
+request's own id, and answers it with what the store answered: its answer, that it failed, or
+that its result is not known.
 -/
 
 namespace Reminders
@@ -64,38 +66,53 @@ variable (config : Config)
 def waiting : Txn (List (Job String)) :=
   queue.rows.scan (queue.due Int64.maxValue config.maxReminders)
 
-def shown : Txn (List (Job String)) :=
-  queue.rows.scan { table := queue.table, order := .desc, limit := min config.shown_max Scan.limit_max }
+/-- The reminders shown: the `shown_max` of the largest ids, due last first, and by id among
+those due at one time. Ids are not in the order of time across instances, so time orders them. -/
+def shown : Query (List (Job String)) := do
+  let page ← queue.rows.query.scan { table := queue.table, order := .desc, limit := min config.shown_max Scan.limit_max }
+  return page.mergeSort fun a b =>
+    b.due_ms.toInt < a.due_ms.toInt || (b.due_ms == a.due_ms && b.id.toInt ≤ a.id.toInt)
 
-def answer (notice : String) : Txn Answer := do
+def answer (notice : String) : Query Answer := do
   return { notice, reminders := ← shown config }
 
-def remind (text : String) (due_ms : Int64) : Txn Answer := do
+/-- Schedule a reminder under `id`, the call's fresh id, which also names it as its key. -/
+def remind (id : Int64) (text : String) (due_ms : Int64) : Txn Answer := do
   if text.isEmpty || config.maxText_bytes < text.utf8ByteSize then
-    answer config s!"A reminder is between 1 and {config.maxText_bytes} bytes."
+    (answer config s!"A reminder is between 1 and {config.maxText_bytes} bytes.").txn
   else if config.maxReminders ≤ (← waiting config).length then
-    answer config "Too many reminders wait."
+    (answer config "Too many reminders wait.").txn
   else
-    let id ← queue.nextId
-    discard <| queue.enqueue s!"#{id}" text due_ms
-    answer config "Scheduled."
+    discard <| queue.enqueue id s!"#{id}" text due_ms
+    (answer config "Scheduled.").txn
 
 def cancel (id : Int64) : Txn Answer := do
   match ← queue.rows.get [.int id] with
   | some j =>
-    if ← queue.cancel j.key then answer config "Cancelled." else answer config "That reminder does not wait."
-  | none => answer config "No such reminder."
+    if ← queue.cancel j.key then (answer config "Cancelled.").txn
+    else (answer config "That reminder does not wait.").txn
+  | none => (answer config "No such reminder.").txn
 
-def act : Action → Txn Answer
-  | .remind text due_ms => remind config text due_ms
+def act (id : Int64) : Action → Txn Answer
+  | .remind text due_ms => remind config id text due_ms
   | .cancel id => cancel config id
-  | .list => answer config ""
+  | .list => (answer config "").txn
 
-def handler : Handler Asked Answer
-  | ⟨member, a⟩ => (fun answer => { answer with member }) <$> act config a
+/-- A call is given one fresh id (`Handler.ids`), which a reminder scheduled takes. -/
+def handler : Handler Asked Answer where
+  ids := 1
+  txnAt c
+    | ⟨member, a⟩ => (fun answer => { answer with member }) <$> act config (c.id 0) a
+
+def queries : Queries (handler config)
+  | ⟨member, .list⟩ =>
+    some ⟨(fun answer => { answer with member }) <$> answer config "", fun _ => (Query.txn_map _ _).symm⟩
+  | _ => none
 
 /-- The store's handler: the application's transactions and the worker's. -/
 def store : Handler (Asked ⊕ Req) (Answer ⊕ Ans String) := beside (handler config) (queue.handler config.jobs)
+
+def storeQueries : Queries (store config) := besideQueries (queries config) (queue.handler config.jobs)
 
 /-! ## The front -/
 
@@ -108,8 +125,10 @@ inductive In where
 inductive Out where
   | call (c : Db.Call (Asked ⊕ Req))
   | answered (n : Nat) (a : Answer)
-  /-- The store failed the request, or its answer is not known. -/
+  /-- The store failed the request, which did not take effect. -/
   | failed (n : Nat)
+  /-- The store's answer is not known: the request may or may not have taken effect. -/
+  | unknown (n : Nat)
   deriving DecidableEq, Repr, Hashable
 
 abbrev sig : Signature where
@@ -124,7 +143,8 @@ def step : In → List (Effect sig ())
   | .request n r => [.emit (.call ⟨n, .inl r⟩)]
   | .store ⟨n, .committed (.inl a)⟩ => [.emit (.answered n a)]
   | .store ⟨_, .committed (.inr _)⟩ => []
-  | .store ⟨n, _⟩ => [.emit (.failed n)]
+  | .store ⟨n, .failed _⟩ => [.emit (.failed n)]
+  | .store ⟨n, .unknown⟩ => [.emit (.unknown n)]
 
 def front : sig.Actor () Unit where
   init := ()

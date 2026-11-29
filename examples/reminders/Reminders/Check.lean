@@ -63,12 +63,20 @@ abbrev D := (Driver × Db.State (Asked ⊕ Req) (Answer ⊕ Ans String)) × Serv
 
 def start : Db := Db.empty schema
 
+/-- The reminder "tea" is given the id 0, which the script's cancel names, and any other call
+the id 1. -/
+def ctxs (c : Db.Call (Asked ⊕ Req)) : List (Handler.Ctx 1) :=
+  match c.request with
+  | .inl ⟨_, .remind "tea" _⟩ => [{ block := #v[0] }]
+  | _ => [{ block := #v[1] }]
+
 def world (ticks : List Int64) (requests : List Asked) : Outside wsig D :=
   Worker.world (driver ticks requests) {} (store config) start (Idempotent.server inner fun _ => false)
+    (ctxs := ctxs)
 
 def samples (d : D) : List (Worker.In Asked Answer String Nat) :=
   d.1.1.ticks.head?.toList.map .tick ++ d.1.1.requests.map .submit
-    ++ Db.samples (store config) Worker.storePort false false d.1.2
+    ++ Db.samples (store config) Worker.storePort false false d.1.2 ctxs
     ++ d.1.1.attempts.flatMap fun (id, lease) =>
       [.ran id lease (.answer 200), .ran id lease (.answer 503), .ran id lease .unknown]
 

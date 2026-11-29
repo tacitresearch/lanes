@@ -180,6 +180,14 @@ that pulls its design into everything else goes even if it works. Say how you we
 the PR. *Why:* a library is used for things its authors did not build, and a feature can be
 finished, proved and still not worth its cost.
 
+1.9 **Every line earns its place.** Before a change, state what it buys and what it costs:
+lines, a new state, a knob. The zero-line option is always on the shortlist: delete the code
+path, accept the behaviour, or move the rule to where a type or a schema already enforces it. A
+guard earns its place only when some current writer can produce the state it catches; fail at
+the boundary where a value enters, loudly. Argue a design on its forward merits, and rewrite old
+code to fit the right design. *Why:* code nobody needed is still read, proved and kept true by
+everyone after.
+
 2.1 **Make illegal states unrepresentable.** A role is a sum type that carries its own data in
 place of flags in a record; bounds are subtypes and `Fin`. *Why:* a state the type rules out is
 an invariant never proved.
@@ -269,10 +277,7 @@ balancer share nothing else; `docs/DEPLOY.md`.
 Conventions:
 
 - Library files use the module system: `module`, `public import`, then `@[expose] public section`. A definition whose body uses private helpers is `@[no_expose]`.
-- Code reads bare. A comment or docstring is for a *why* that a name, a type or a theorem
-  cannot carry. Each file keeps a short `/-! -/` header. A public declaration gets a docstring
-  only when its name and type do not say what it is. Older files are denser than this: write to
-  the rule.
+- Comments: see "Comments" below.
 - Define a concrete system with `abbrev`, so instance resolution can see its `State`.
 - Template syntax is scoped: a view file starts with `open scoped Lanes.Html`; a tag follows `<`
   with no space (`<div>`), and `a < b` with a space is a comparison. Keep views and `main` on
@@ -289,6 +294,28 @@ Conventions:
   definition and give it in one line: `instance : (joinSig a b).Inspect := .join`.
 - A family of instances by cases on an identity (`∀ i, DecidableEq (Msg i)`, the `Inspect` of a
   system whose actors differ) is `by instance_by_cases`.
+
+### Comments
+
+Code reads bare. Agents copy what they see, so every comment is a template for the next
+hundred. A comment earns its line only when a competent reader, without it, would make a wrong
+change, and no name, type, theorem or test can carry the fact. Three kinds pass, each one line:
+
+- **A library or upstream behaviour the code cannot show.** `-- PostgreSQL takes no predicate
+  lock on the row ON CONFLICT finds.`
+- **An ordering or timing constraint a reorder would silently break.** `-- Pushed before the
+  actor is let go of, so a link's messages arrive in order.`
+- **A measurement rule a type cannot express.** `-- Rollbacks are read after the pool closes,
+  when every backend has reported.`
+
+Before writing one, reach for a name with its unit in it (`timeout_ms`), then a type, then a
+test that pins the behaviour, then a design that removes the surprise. A comment that says
+"careful, this breaks when" marks a bug: fix it or file it.
+
+Two things stay: a file's `/-! -/` header, one line saying what the file is, and an invariant's
+one-sentence docstring (rule 5.2). Everything else goes: a summary of a function, a field
+described by its own name, a restatement of the code, a design argument (it belongs in the
+commit message), history. Older files are denser than this: write to the rule.
 
 ### Where code goes
 
@@ -436,6 +463,9 @@ Each of these was weighed and decided. Reopen one only with new evidence.
 Several agents work at once, each on a branch merged into the main branch. The layout gives
 independent changes disjoint files; keep it that way.
 
+- Each agent works in a git worktree of its own. Lake's artifact cache makes a new one cheap.
+- A step of the redesign (issue #371) is cut from the branch `redesign` and merged there once
+  the four checks pass, without the merge queue. `main` takes `redesign` at a milestone.
 - Commit after every step that builds. Before reporting, merge the main branch and run the checks
   again.
 - A new claim is one line of its area in `docs/CLAIMS.md`, with its status and evidence. A

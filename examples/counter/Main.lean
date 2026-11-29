@@ -8,7 +8,8 @@ Everything else comes from the environment, so that a deployment sets it without
 `setup` reads it once, at the start, and the app refuses to start with a list of every
 variable that is not valid. It refuses to start when the database's tables differ from the ones
 `Counter.schema` declares. The server answers `/readyz` and `/healthz`, which a load balancer
-asks, `/metrics` to this machine only, and writes an access log to stderr (`ServerConfig.ops`).
+asks, `/metrics` to this machine only, with the store's calls by kind of request, and writes an
+access log to stderr (`ServerConfig.ops`).
 -/
 
 open Lanes Counter

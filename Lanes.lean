@@ -35,6 +35,7 @@ public import Lanes.Lib.Compress.Gzip
 public import Lanes.Lib.Compress.Inflate
 public import Lanes.Db.Basic
 public import Lanes.Db.Columns
+public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
 public import Lanes.Db.Model
 public import Lanes.Db.Once
@@ -118,6 +119,7 @@ public import Lanes.Web.Html.Basic
 public import Lanes.Web.Html.Htmx
 public import Lanes.Web.Html.Syntax
 public import Lanes.Web.Http.Admit
+public import Lanes.Web.Http.Direct
 public import Lanes.Web.Http.Basic
 public import Lanes.Web.Http.Compress
 public import Lanes.Web.Http.Conn

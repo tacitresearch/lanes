@@ -56,13 +56,17 @@ def Running.stop {d : Deployment} (r : Running d) : Async Unit := do
   r.worker.stop
   r.server.stop
 
-/-- Run the migrations not yet run, check the table, and serve; or throw the problems that stop
-it. -/
+/-- The sequence the reminders' ids are drawn from, which a migration creates. -/
+def ids : Postgres.Sql.Sequence := {}
+
+/-- Run the migrations not yet run, check the table and the sequence, and serve; or throw the
+problems that stop it. -/
 def start (d : Deployment) : Async (Running d) := do
-  let problems ← Postgres.Typed.prepare d.postgres schema d.migrations
+  let problems ← Postgres.Typed.prepare d.postgres schema d.migrations [ids]
   unless problems.isEmpty do throw (IO.userError s!"reminders: not started: {problems}")
   let store : Postgres.Typed.Store (Asked ⊕ Jobs.Req) (Answer ⊕ Jobs.Ans String) :=
-    { pool := ← Postgres.Pool.new d.postgres, handler := Reminders.store d.config }
+    { pool := ← Postgres.Pool.new d.postgres, handler := Reminders.store d.config
+      ids := ← Postgres.Typed.Source.new ids, queries := storeQueries d.config }
   let signIn ← OAuth.SignIn.start d.signIn
   let arrive (r : Http.Request) : IO (Except Http.Response Http.Request) := do
     match ← signIn.arrive r with

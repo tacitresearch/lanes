@@ -24,18 +24,28 @@ and in `examples/rookery`:
    (`arrive`).
 2. The bridge takes out what must not enter the system and parses the rest into an input
    (`Bridge.prepare`, `Bridge.decode`).
-3. The gate admits it, or answers `503` (`Http.served`).
-4. The relay, the library's actor that keeps nothing (`Db.Relay`), sends it to the store as a
-   call under the request's id.
-5. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`
-   (`Postgres.Typed.Store.call`). The handler is a pure function from the request to one
-   transaction (`Handler`, `Txn`). A request that only reads is a query (`Query`), whose type
-   has no write, and the store runs the requests its `queries` names read only.
-6. The answer comes back to the relay as an input and goes out as an output, and the bridge
-   renders it.
+3. The gate admits it, or answers `503` (`Gate.admit`).
+4. The task that put the request before the gate starts the store's call for it, under the
+   request's id (`Direct.admitted`). No actor is stepped: such an application runs no runtime.
+5. The store makes the call's context: the time, a seed, and as many fresh ids as the handler
+   declares, taken from a block of a sequence (`Handler.Ctx`, `Ids.Supply`).
+6. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`
+   (`Postgres.Typed.Store.call`). The handler is a pure function from the context and the
+   request to one transaction (`Handler`, `Txn`). A request that only reads is a query
+   (`Query`), whose type has no write, and the store runs the requests its `queries` names
+   read only.
+7. The task the call ends on gives the gate the answer, which the bridge renders
+   (`Direct.replied`). A call that failed did nothing, and one whose result is unknown may have
+   committed: the bridge answers the two apart. If the request's deadline passed first, the gate
+   has answered `504`, and it drops the store's answer.
 
-The store tries a transaction again on a conflict. The transaction is all the request does, so
-trying it again repeats nothing.
+The store tries a transaction again on a conflict, at the same context. The transaction is all
+the request does, so trying it again repeats nothing.
+
+The specification of steps 3 to 7 is the gate joined to the relay (`Http.fronted`, `Db.Relay`),
+an actor that keeps nothing and sends each request to the store. Every run of the path is a run
+of it (`Http.Direct.World.refines`). An application whose system is more than the relay runs on
+the runtime, behind the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`).
 
 An effect is a row.
 
@@ -120,11 +130,12 @@ the axiom gate that lists its theorems.
   `Lanes/Outside/Store/`. Gates: `Tests/Axioms/Services.lean`, `Tests/Axioms/Lib.lean`,
   `Tests/Axioms/Outside.lean`.
 - **The typed store**: durable state in PostgreSQL through typed tables and pure transactions,
-  `Q → Txn A`, run at `SERIALIZABLE` with retries, its calls counted by kind of request. A
-  transaction that can only read is a `Query` (`Lanes/Db/ReadOnly.lean`), run read only.
-  `Lanes/Db/`, `Lanes/Services/Postgres/Sql.lean`, `Lanes/Services/Postgres/Counts.lean`,
-  `Lanes/Services/Postgres/IO/Db.lean`. Gates: `Tests/Axioms/Db.lean`,
-  `Tests/Axioms/Services.lean`.
+  a `Handler Q A`, run at `SERIALIZABLE` with retries, its calls counted by kind of request. A
+  row's id is an input: a fresh id of the call's context, from a sequence
+  (`Lanes/Db/Ids.lean`). A transaction that can only read is a `Query`
+  (`Lanes/Db/ReadOnly.lean`), run read only. `Lanes/Db/`, `Lanes/Services/Postgres/Sql.lean`,
+  `Lanes/Services/Postgres/Counts.lean`, `Lanes/Services/Postgres/IO/Db.lean`. Gates:
+  `Tests/Axioms/Db.lean`, `Tests/Axioms/Services.lean`.
 - **Jobs, the outbox and acting once**: work that must outlive the process is a row of a jobs
   table, performed by a worker under the row's id. Acting once is a key stored in the
   transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Services/Postgres/IO/Worker.lean`.
@@ -153,7 +164,8 @@ the axiom gate that lists its theorems.
 The applications are in `examples/`, each its own Lake package that requires Lanes as a user
 would. `examples/README.md` gives the order to read them in.
 
-- **Counter**: what `lanes new` writes, a count kept in PostgreSQL. `examples/counter`.
+- **Counter**: what `lanes new` writes, a count kept in PostgreSQL. `examples/counter`. Gate:
+  `examples/counter/Counter/Proofs/Axioms.lean`.
 - **Bank**: accounts as actors that move money, also served over HTTP. `examples/bank`,
   `examples/bank-web`. Gate: `examples/bank/Bank/Proofs/Axioms.lean`.
 - **Key-value store**: a store with front ends, whose read cache breaks refinement.
