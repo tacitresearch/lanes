@@ -35,3 +35,7 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.SysState.step_handed' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.SysState.step_handed
+
+-- Lanes.Core.Actor
+/-- info: 'Lanes.Actor.fresh_recover' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Actor.fresh_recover

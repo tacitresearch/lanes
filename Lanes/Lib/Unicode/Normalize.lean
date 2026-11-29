@@ -1,0 +1,252 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Std.Data.HashMap
+public import Std.Data.HashSet
+public import Lanes.Lib.Unicode.Hex
+public import Lanes.Lib.Unicode.Runs
+public import Lanes.Lib.Unicode.NormalizationData
+
+/-!
+Unicode's canonical normalization forms (UAX #15): `nfd` decomposes every character and puts
+combining marks in canonical order, and `nfc` composes the result again, so that two spellings
+of one text, as `é` and `e` with a combining acute, become one string. A run of marks is sorted
+by merging, so a text of `n` characters takes `n log n` steps whatever it holds.
+
+The data is `Lanes/Lib/Unicode/NormalizationData.lean`, written by `scripts/unicode-tables.py`
+from a pinned version of Unicode; Hangul syllables are computed (The Unicode Standard §3.12).
+The tables are built the first time a text is normalized, not when a program starts. A text of
+characters below U+00C0 is unchanged whatever the tables hold (`nfc_of_lt`, `nfd_of_lt`).
+
+Its own root: `import Lanes.Lib.Unicode.Normalize`.
+-/
+
+@[expose] public section
+
+namespace Lanes.Unicode
+
+namespace Hangul
+
+def syllableBase : Nat := 0xAC00
+def leadBase : Nat := 0x1100
+def vowelBase : Nat := 0x1161
+def trailBase : Nat := 0x11A7
+def leadCount : Nat := 19
+def vowelCount : Nat := 21
+def trailCount : Nat := 28
+def syllableCount : Nat := leadCount * vowelCount * trailCount
+
+/-- A syllable as its lead, its vowel and its trail if it has one. -/
+def decompose? (c : Char) : Option (List Char) :=
+  let s := c.toNat - syllableBase
+  if syllableBase ≤ c.toNat ∧ s < syllableCount then
+    let lead := Char.ofNat (leadBase + s / (vowelCount * trailCount))
+    let vowel := Char.ofNat (vowelBase + s % (vowelCount * trailCount) / trailCount)
+    if s % trailCount = 0 then some [lead, vowel]
+    else some [lead, vowel, Char.ofNat (trailBase + s % trailCount)]
+  else none
+
+/-- A lead and a vowel as their syllable, or a syllable with no trail and a trail as theirs. -/
+def compose? (first second : Char) : Option Char :=
+  let a := first.toNat
+  let b := second.toNat
+  if leadBase ≤ a ∧ a < leadBase + leadCount ∧ vowelBase ≤ b ∧ b < vowelBase + vowelCount then
+    some (Char.ofNat (syllableBase + ((a - leadBase) * vowelCount + (b - vowelBase)) * trailCount))
+  else if syllableBase ≤ a ∧ a < syllableBase + syllableCount
+      ∧ (a - syllableBase) % trailCount = 0 ∧ trailBase < b ∧ b < trailBase + trailCount then
+    some (Char.ofNat (a + (b - trailBase)))
+  else none
+
+end Hangul
+
+structure Normalization where
+  /-- Canonical_Combining_Class, by code point. -/
+  classes : RunTable Nat
+  /-- Each code point with a canonical decomposition, and the whole of it. -/
+  decompositions : Std.HashMap Nat (List Char)
+  /-- Each primary composite, under the `pairKey` of the two it composes from. -/
+  compositions : Std.HashMap Nat Char
+
+def pairKey (first second : Nat) : Nat := first * 0x110000 + second
+
+/-- A line per code point: the code point and what it maps to, in hex. -/
+def readMappings (text : String) : List (Nat × List Nat) :=
+  (text.splitOn "\n").map fun line =>
+    let codes := (line.splitOn " ").map hexNat
+    (codes.headD 0, codes.tail)
+
+/-- The whole decomposition of a code point, through at most `depth` mappings. -/
+def expand (mappings : Std.HashMap Nat (List Nat)) : (depth : Nat) → Nat → List Nat
+  | 0, code => [code]
+  | depth + 1, code =>
+    match mappings[code]? with
+    | some to => to.flatMap (expand mappings depth)
+    | none => [code]
+
+/-- `scripts/unicode-tables.py` refuses data with a decomposition this many mappings deep. -/
+def decompositionDepth : Nat := 4
+
+@[never_extract] def buildNormalization (_ : Unit) : Normalization :=
+  let mappings := readMappings decompositionText
+  let byCode : Std.HashMap Nat (List Nat) := Std.HashMap.ofList mappings
+  let excluded : Std.HashSet Nat :=
+    Std.HashSet.ofList ((compositionExclusionText.splitOn "\n").map hexNat)
+  { classes := .ofRuns (readRuns (·.toNat?.getD 0) combiningClassText)
+    decompositions := mappings.foldl (init := {}) fun m (code, _) =>
+      m.insert code ((expand byCode decompositionDepth code).map Char.ofNat)
+    compositions := mappings.foldl (init := {}) fun m (code, to) =>
+      match to with
+      | [first, second] =>
+        if excluded.contains code then m else m.insert (pairKey first second) (Char.ofNat code)
+      | _ => m }
+
+def normalization : Thunk Normalization := Thunk.mk buildNormalization
+
+namespace Normalization
+
+/-- No code point below this has a decomposition. -/
+def firstDecomposition : Nat := 0xC0
+
+/-- No code point below this has a combining class, or composes with the one before it. -/
+def firstMark : Nat := 0x300
+
+def combiningClass (t : Normalization) (c : Char) : Nat :=
+  if c.toNat < firstMark then 0 else t.classes.get 0 c.toNat
+
+def decompose (t : Normalization) (c : Char) : List Char :=
+  if c.toNat < firstDecomposition then [c]
+  else match Hangul.decompose? c with
+    | some jamo => jamo
+    | none => t.decompositions.getD c.toNat [c]
+
+def composePair (t : Normalization) (first second : Char) : Option Char :=
+  if second.toNat < firstMark then none
+  else match Hangul.compose? first second with
+    | some syllable => some syllable
+    | none => t.compositions[pairKey first.toNat second.toNat]?
+
+/-- A character with its combining class. -/
+abbrev Classed := Nat × Char
+
+/-- The marks after a starter, given last first, in canonical order before `out`, which is last
+first: sorted by class, those of one class in the order they came. -/
+def flushMarks (marks out : List Classed) : List Classed :=
+  (marks.reverse.mergeSort fun a b => a.1 ≤ b.1).reverseAux out
+
+/-- `state` is what is ordered, and the marks since its last starter, both last first. -/
+def addOrdered (t : Normalization) (state : List Classed × List Classed) (c : Char) :
+    List Classed × List Classed :=
+  let (out, marks) := state
+  let k := t.combiningClass c
+  if k = 0 then ((0, c) :: flushMarks marks out, []) else (out, (k, c) :: marks)
+
+/-- NFD, each character with its class. -/
+def decomposed (t : Normalization) (chars : List Char) : List Classed :=
+  let (out, marks) :=
+    chars.foldl (fun state c => (t.decompose c).foldl t.addOrdered state) ([], [])
+  (flushMarks marks out).reverse
+
+structure Composing where
+  /-- What no later character changes, last first. -/
+  out : List Char
+  /-- The last starter, which a later character may still compose with. -/
+  starter : Option Char
+  /-- What followed the starter and did not compose with it, last first. -/
+  marks : List Classed
+
+def Composing.settled (s : Composing) : List Char :=
+  match s.starter with
+  | some starter => s.marks.map (·.2) ++ starter :: s.out
+  | none => s.out
+
+/-- A character composes with the last starter unless one between them, of its class or a
+higher one or a starter, blocks it (UAX #15, D115 and D117). -/
+def composeStep (t : Normalization) (s : Composing) (next : Classed) : Composing :=
+  match s.starter with
+  | none => if next.1 = 0 then { s with starter := some next.2 } else { s with out := next.2 :: s.out }
+  | some starter =>
+    let blocked : Bool := match s.marks with
+      | (k, _) :: _ => next.1 ≤ k
+      | [] => false
+    match if blocked then none else t.composePair starter next.2 with
+    | some composite => { s with starter := some composite }
+    | none =>
+      if next.1 = 0 then { out := s.settled, starter := some next.2, marks := [] }
+      else { s with marks := next :: s.marks }
+
+def composed (t : Normalization) (chars : List Classed) : List Char :=
+  (chars.foldl t.composeStep { out := [], starter := none, marks := [] }).settled.reverse
+
+theorem flushMarks_nil (out : List Classed) : flushMarks [] out = out := by
+  simp [flushMarks]
+
+theorem decompose_of_lt (t : Normalization) {c : Char} (h : c.toNat < firstDecomposition) :
+    t.decompose c = [c] := by
+  simp [decompose, h]
+
+theorem addOrdered_of_lt (t : Normalization) {c : Char} (h : c.toNat < firstDecomposition)
+    (out : List Classed) : t.addOrdered (out, []) c = ((0, c) :: out, []) := by
+  have : c.toNat < firstMark := Nat.lt_trans h (by decide)
+  simp [addOrdered, combiningClass, this, flushMarks_nil]
+
+theorem foldl_decompose_of_lt (t : Normalization) {chars : List Char}
+    (h : ∀ c ∈ chars, c.toNat < firstDecomposition) (out : List Classed) :
+    chars.foldl (fun state c => (t.decompose c).foldl t.addOrdered state) (out, [])
+      = ((chars.map ((0, ·))).reverse ++ out, []) := by
+  induction chars generalizing out with
+  | nil => rfl
+  | cons c rest ih =>
+    have hc := h c List.mem_cons_self
+    rw [List.foldl_cons, decompose_of_lt t hc, List.foldl_cons, List.foldl_nil,
+      addOrdered_of_lt t hc, ih fun c hc => h c (List.mem_cons_of_mem _ hc)]
+    simp
+
+/-- Text below U+00C0 is its own NFD, whatever the tables hold. -/
+theorem decomposed_of_lt (t : Normalization) {chars : List Char}
+    (h : ∀ c ∈ chars, c.toNat < firstDecomposition) :
+    t.decomposed chars = chars.map ((0, ·)) := by
+  simp [decomposed, foldl_decompose_of_lt t h, flushMarks_nil]
+
+theorem foldl_composeStep_of_lt (t : Normalization) {chars : List Char}
+    (h : ∀ c ∈ chars, c.toNat < firstDecomposition) (s : Composing) (hs : s.marks = []) :
+    ((chars.map ((0, ·))).foldl t.composeStep s).settled = chars.reverse ++ s.settled := by
+  induction chars generalizing s with
+  | nil => rfl
+  | cons c rest ih =>
+    have hmark : c.toNat < firstMark := Nat.lt_trans (h c List.mem_cons_self) (by decide)
+    have step : (t.composeStep s (0, c)).marks = []
+        ∧ (t.composeStep s (0, c)).settled = c :: s.settled := by
+      obtain ⟨out, starter, marks⟩ := s
+      subst hs
+      cases starter <;> simp [composeStep, composePair, hmark, Composing.settled]
+    simp only [List.map_cons, List.foldl_cons]
+    rw [ih (fun c hc => h c (List.mem_cons_of_mem _ hc)) _ step.1, step.2]
+    simp
+
+/-- Text below U+00C0 composes to itself, whatever the tables hold. -/
+theorem composed_of_lt (t : Normalization) {chars : List Char}
+    (h : ∀ c ∈ chars, c.toNat < firstDecomposition) :
+    t.composed (chars.map ((0, ·))) = chars := by
+  rw [composed, foldl_composeStep_of_lt t h _ rfl]
+  simp [Composing.settled]
+
+end Normalization
+
+def nfd (s : String) : String :=
+  String.ofList ((normalization.get.decomposed s.toList).map (·.2))
+
+def nfc (s : String) : String :=
+  String.ofList (normalization.get.composed (normalization.get.decomposed s.toList))
+
+/-- Text below U+00C0, ASCII with it, is its own NFD. -/
+theorem nfd_of_lt {s : String} (h : ∀ c ∈ s.toList, c.toNat < 0xC0) : nfd s = s := by
+  simp [nfd, Normalization.decomposed_of_lt _ h, Function.comp_def]
+
+/-- Text below U+00C0, ASCII with it, is its own NFC. -/
+theorem nfc_of_lt {s : String} (h : ∀ c ∈ s.toList, c.toNat < 0xC0) : nfc s = s := by
+  simp [nfc, Normalization.decomposed_of_lt _ h, Normalization.composed_of_lt _ h]
+
+end Lanes.Unicode

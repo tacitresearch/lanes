@@ -158,17 +158,37 @@ def layerTests (root : System.FilePath) : IO (List (String × Bool)) := do
 
 def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "Tests/Axioms/Area.lean" ("#guard_msgs in #print axioms Lanes.Area.kept\n"
-    ++ "#guard_msgs in #print axioms Lanes.Area.Inner.held\n")
+    ++ "#guard_msgs in #print axioms Lanes.Area.Inner.held\n"
+    ++ "-- #guard_msgs in #print axioms Lanes.Area.noted\n"
+    ++ "/- #guard_msgs in #print axioms Lanes.Area.blocked\n-/\n"
+    ++ "#print axioms Lanes.Area.unguarded\n"
+    ++ "#guard_msgs in #print axioms Tests.Fixtures.App.safe\n")
   write root "app/Proofs/Axioms.lean" "#guard_msgs in #print axioms App.safe\n"
-  write root "docs/CLAIMS.md" ("# Claims\n\n- It is kept. proved: `Area.kept`, `Inner.held`. trusts: the shell\n"
+  write root "docs/CLAIMS.md" ("# Claims\n\n- It is kept. proved: `Lanes.Area.kept`, `Lanes.Area.Inner.held`. trusts: the shell\n"
     ++ "- The app is safe. proved: `App.safe`. tested: `Lost.name`\n"
-    ++ "- It is lost. proved: `Area.lost`, `kept`\n- It is bare. proved: none\n- It is open. not proved\n")
-  let report ← lint root
-  let claims := (report.findings.filter (·.rule == "claims")).map fun f => (f.line, f.message)
+    ++ "- It is lost. proved: `Lanes.Area.lost`, `Area.kept`\n- It is bare. proved: none\n- It is open. not proved\n"
+    ++ "- A comment is no gate. proved: `Lanes.Area.noted`, `Lanes.Area.blocked`\n"
+    ++ "- Nor is a line without `#guard_msgs`. proved: `Lanes.Area.unguarded`\n"
+    ++ "- Twice. proved: `Lanes.Area.kept`. tested: `Lost.name`. proved: `Lanes.Area.second`\n")
+  let claimsOf (root : System.FilePath) : IO (List (Nat × String)) := do
+    return ((← lint root).findings.filter (·.rule == "claims")).map fun f => (f.line, f.message)
+  let claims ← claimsOf root
+  IO.FS.removeFile (root / "app/Proofs/Axioms.lean")
+  let ungated ← claimsOf root
   return [
-    ("lint claims: a name after `proved:` is gated by its full name or the end of it, in any gate; "
-        ++ "one in no gate, and a line that names none, are reported",
-      claims == [(5, "`Area.lost` is in no axiom gate"), (6, "`proved:` names no theorem")])]
+    ("lint claims: a name after `proved:` is gated by its full name, in any gate; one in no gate, "
+        ++ "one written short, and a line that names none, are reported",
+      claims.filter (·.1 ≤ 6) == [(5, "`Lanes.Area.lost` is in no axiom gate"),
+        (5, "`Area.kept` is in no axiom gate (`Lanes.Area.kept` is)"),
+        (6, "`proved:` names no theorem")]),
+    ("lint claims: `#print axioms` in a comment, or without `#guard_msgs`, gates nothing",
+      claims.filter (fun c => c.1 == 8 || c.1 == 9) == [(8, "`Lanes.Area.noted` is in no axiom gate"),
+        (8, "`Lanes.Area.blocked` is in no axiom gate"), (9, "`Lanes.Area.unguarded` is in no axiom gate")]),
+    ("lint claims: the names after every `proved:` of a line are read",
+      claims.filter (·.1 == 10) == [(10, "`Lanes.Area.second` is in no axiom gate")]),
+    ("lint claims: a name loses its gate though another gate has a name that ends with it",
+      ungated.filter (·.1 == 4)
+        == [(4, "`App.safe` is in no axiom gate (`Tests.Fixtures.App.safe` is)")])]
 
 def tests : IO (List (String × Bool)) := do
   let root ← Tests.Live.scratch "lint"

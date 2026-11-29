@@ -71,7 +71,7 @@ def tests : List (String × Bool) :=
       [[0x80, 0x01], [0x2a, 0x80, 0x01], [0x2a, 0x86], []].all (fun c => oid? (.prim .oid c) == none)
         && oid? (.prim .oid [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b])
           == some [1, 2, 840, 113549, 1, 1, 11]
-        && oid? (.prim .oid [0x7f]) == some [1, 39] && oid? (.prim .oid [0x50]) == some [2, 0]
+        && oid? (.prim .oid [0x4f]) == some [1, 39] && oid? (.prim .oid [0x7f]) == some [2, 47] && oid? (.prim .oid [0x50]) == some [2, 0]
         && !oidValid [1, 40] && !oidValid [3, 1] && !oidValid [1] && oidValid [2, 999]),
     ("der: a bit string's unused bits are zero, at most seven, and none in no bytes",
       [[], [0x08, 0x00], [0x01], [0x01, 0x01], [0x04, 0x08]].all (fun c => bits? (.prim .bitString c) == none)
