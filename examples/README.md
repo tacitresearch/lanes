@@ -12,8 +12,8 @@ boot. State that must outlive the process, or that several instances must agree 
 PostgreSQL, one pure transaction per request, as `counter`, `todo-db`, `payments`, `reminders`
 and `rookery` keep theirs. `bank`, `bank-web`, `kv-cache`, `watchdog` and `expenses` keep their
 state in actors on purpose, to show what actors are for; it lasts until a restart. An example whose tests
-need PostgreSQL skips them without `LANES_POSTGRES` (`scripts/with-postgres lake test` runs them
-beside a PostgreSQL made for the run).
+need PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for each
+(`scripts/with-postgres lake test` runs them beside a PostgreSQL made for the run).
 
 ## In what order to read them
 

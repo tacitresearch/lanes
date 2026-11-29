@@ -34,9 +34,16 @@ lake exe lanes stats       # the total no file holds: trusted lines
   `examples/rookery` and `examples/expenses` run as jobs of their own. A pull request that
   changes only documentation is built and linted, and the other jobs are skipped (the `changes`
   job of `.github/workflows/ci.yml` says which files count).
-- A test that needs PostgreSQL runs when `LANES_POSTGRES=host:port` names one, and says it is
-  skipped otherwise. `scripts/with-postgres lake test` makes one for the run and removes it;
+- A test that needs PostgreSQL runs when `LANES_POSTGRES=host:port` names one.
+  `scripts/with-postgres lake test` makes one for the run and removes it;
   `scripts/postgres-test-server` makes one that stays.
+- A test that cannot run for want of a server or a command answers `Testing.skip name need`.
+  The run prints `SKIPPED` for it and counts it apart from the passes. `LANES_REQUIRE` names,
+  separated by commas, what a run must not skip for (`Testing.Need`: `postgres`,
+  `postgres-tls`, `postgres-prepared`, `openssl`, `go`, `python`, `network`, or `all`): a skip
+  for one of them is a failure, and so is a name that is none of them. CI's `test` job
+  requires `openssl`, the `rookery` job `postgres`, and the nightly `services.yml` the three
+  of PostgreSQL and `openssl`.
 - **Small bounds on every pull request, large bounds on a schedule.** Each example's `lake
   test` takes under a minute, and a pull request's CI under ten minutes. A model-checking
   scenario has a small version in `lake test` and a large one run on a schedule. A small
@@ -504,6 +511,8 @@ independent changes disjoint files; keep it that way.
 - Each agent works in a git worktree of its own. Lake's artifact cache makes a new one cheap.
 - A step of the redesign (issue #371) is cut from the branch `redesign` and merged there once
   the four checks pass, without the merge queue. `main` takes `redesign` at a milestone.
+- A pull request drops no `#print axioms` line the base has, unless its description names the
+  theorem under a heading `Gates replaced` (`scripts/gates_kept.py`, on every pull request).
 - Commit after every step that builds. Before reporting, merge the main branch and run the checks
   again.
 - A new claim is one line of its area in `docs/CLAIMS.md`, with its status and evidence. A

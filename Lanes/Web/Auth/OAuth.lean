@@ -148,12 +148,12 @@ def read (payload : String) : Option Ticket :=
 /-- The binding cookie's value: a token that outlives its ticket by an hour, so that a callback
 in that hour is told the ticket expired (`check`), and a later one that it is unknown. -/
 def toCookie (key : Hmac.Key) (t : Ticket) : String :=
-  Auth.sign (.of key) "sign-in" (t.expires_ms / 1000 + 3600) t.payload
+  Auth.sign (.of key) { name := "sign-in" } (t.expires_ms / 1000 + 3600) t.payload
 
 /-- The ticket of a binding cookie, if the server's key tagged it and it has not expired at
 `now_ms`. -/
 def ofCookie (key : Hmac.Key) (now_ms : Nat) (cookie : String) : Option Ticket :=
-  (Auth.verify (.of key) "sign-in" (now_ms / 1000) cookie).bind read
+  (Auth.verify (.of key) { name := "sign-in" } (now_ms / 1000) cookie).bind read
 
 def derive (key : Hmac.Key) (purpose state : String) : String :=
   b64 (key.mac (Auth.message purpose state))

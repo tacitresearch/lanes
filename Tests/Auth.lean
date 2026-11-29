@@ -62,36 +62,39 @@ def keys : Keys := { current := ⟨1, key⟩ }
 def otherKeys : Keys := { current := ⟨1, other⟩ }
 
 def tokenTests : List (String × Bool) :=
-  let token := sign keys "session" 2000 "7.alice"
+  let token := sign keys { name := "session" } 2000 "7.alice"
   let flip (t : String) (i : Nat) :=
     String.ofList (t.toList.set i (if t.toList[i]? == some '0' then '1' else '0'))
   let rotated := keys.rotate ⟨2, other⟩
-  [ ("token: a signed payload verifies before its expiry", verify keys "session" 1999 token == some "7.alice"),
+  [ ("token: a signed payload verifies before its expiry", verify keys { name := "session" } 1999 token == some "7.alice"),
     ("token: it reads v1, the key's id, the expiry, the tag and the payload",
       (token.splitOn ".").take 3 == ["v1", "1", "2000"] && (token.splitOn ".")[3]!.length == 64
         && token.endsWith ".7.alice"),
     ("token: an expired token does not, at its expiry or after",
-      verify keys "session" 2000 token == none && verify keys "session" 3000 token == none),
-    ("token: a changed expiry does not", verify keys "session" 0 (token.replace ".2000." ".9000.") == none),
-    ("token: a changed payload does not", verify keys "session" 0 (token ++ "x") == none),
-    ("token: a changed tag does not", verify keys "session" 0 (flip token 15) == none),
-    ("token: another key's token does not", verify otherKeys "session" 0 token == none),
+      verify keys { name := "session" } 2000 token == none && verify keys { name := "session" } 3000 token == none),
+    ("token: a changed expiry does not", verify keys { name := "session" } 0 (token.replace ".2000." ".9000.") == none),
+    ("token: a changed payload does not", verify keys { name := "session" } 0 (token ++ "x") == none),
+    ("token: a changed tag does not", verify keys { name := "session" } 0 (flip token 15) == none),
+    ("token: another key's token does not", verify otherKeys { name := "session" } 0 token == none),
     ("token: a token naming a key id the keys do not have does not",
-      verify keys "session" 0 (token.replace "v1.1." "v1.2.") == none),
-    ("token: another version does not", verify keys "session" 0 (token.replace "v1." "v2.") == none),
-    ("token: a token for another purpose does not", verify keys "form" 0 token == none),
-    ("token: a payload without a tag does not", verify keys "session" 0 "7.alice" == none),
+      verify keys { name := "session" } 0 (token.replace "v1.1." "v1.2.") == none),
+    ("token: another version does not", verify keys { name := "session" } 0 (token.replace "v1." "v2.") == none),
+    ("token: a token for another purpose does not", verify keys { name := "form" } 0 token == none),
+    ("token: with a zero byte in a purpose, which `Purpose` refuses, two purposes would share a message",
+      (message "a\x00b" "c").data == (message "a" "b\x00c").data
+        && decide ('\x00' ∈ "a\x00b".toList)),
+    ("token: a payload without a tag does not", verify keys { name := "session" } 0 "7.alice" == none),
     ("token: after a rotation, a token of the old key verifies and new ones are of the new key",
-      verify rotated "session" 0 token == some "7.alice"
-        && (sign rotated "session" 2000 "7.alice").startsWith "v1.2.2000."
-        && verify rotated "session" 0 (sign rotated "session" 2000 "7.alice") == some "7.alice"
-        && verify keys "session" 0 (sign rotated "session" 2000 "7.alice") == none),
+      verify rotated { name := "session" } 0 token == some "7.alice"
+        && (sign rotated { name := "session" } 2000 "7.alice").startsWith "v1.2.2000."
+        && verify rotated { name := "session" } 0 (sign rotated { name := "session" } 2000 "7.alice") == some "7.alice"
+        && verify keys { name := "session" } 0 (sign rotated { name := "session" } 2000 "7.alice") == none),
     ("token: once the old key is dropped, its tokens do not verify",
-      verify { current := ⟨2, other⟩ } "session" 0 token == none),
+      verify { current := ⟨2, other⟩ } { name := "session" } 0 token == none),
     ("token: a form token is checked, and another session's is refused",
       checkForm keys token (formToken keys token)
         && (formToken keys token).startsWith "v1.1."
-        && !checkForm keys token (formToken keys (sign keys "session" 2000 "8.alice"))
+        && !checkForm keys token (formToken keys (sign keys { name := "session" } 2000 "8.alice"))
         && !checkForm keys token ""),
     ("token: a form token of the old key passes after a rotation, and none after the key is dropped",
       checkForm rotated token (formToken keys token)
@@ -235,7 +238,59 @@ def rowTests : List (String × Bool) :=
     let (at100, db1) ← (Rows.Sessions.accepts scfg 7 100).run used90
     let (again, _) ← (Rows.Sessions.accepts scfg 7 99).run db1
     return (before, at100, again)
-  [ ("auth rows: the second failure locks the account, a success leaves it locked, unlock unlocks",
+  let times : List Int64 := [0, 6, 31, 1000]
+  let framed : Except String (List (Option String) × List (Option String) × Option String) := do
+    let (_, refused) ← (do
+      let _ ← Rows.Sessions.open scfg 7 "ada" 0
+      let _ ← Rows.Sessions.open scfg 8 "ada" 0
+      let _ ← Rows.Sessions.accepts scfg 7 30
+      Rows.Sessions.close scfg 8).run start
+    let (_, later) ← (do
+      let _ ← Rows.Failures.failed fcfg "ada"
+      let _ ← Rows.Sessions.open scfg 9 "ada" 31
+      let _ ← Rows.Sessions.accepts scfg 9 35
+      let _ ← Rows.Sessions.accepts scfg 7 31
+      Rows.Sessions.close scfg 9).run refused
+    let over ← times.mapM fun t => (·.1) <$> (Rows.Sessions.accepts scfg 7 t).run later
+    let closed ← times.mapM fun t => (·.1) <$> (Rows.Sessions.accepts scfg 8 t).run later
+    let (opened, _) ← (do
+      let _ ← Rows.Sessions.open scfg 7 "eve" 40
+      Rows.Sessions.accepts scfg 7 41).run later
+    return (over, closed, opened)
+  let lockFramed := (do
+    Rows.Failures.unlock fcfg "ada"
+    let a ← Rows.Failures.failed fcfg "ada"
+    let _ ← Rows.Failures.failed fcfg "bob"
+    let _ ← Rows.Sessions.open scfg 7 "ada" 0
+    Rows.Failures.succeeded fcfg "bob"
+    Rows.Failures.unlock fcfg "bob"
+    let b ← Rows.Failures.failed fcfg "ada"
+    let _ ← Rows.Failures.failed fcfg "bob"
+    Rows.Sessions.close scfg 7
+    let still ← Rows.Failures.locked fcfg "ada"
+    let bob ← Rows.Failures.locked fcfg "bob"
+    pure (a.locked, b.locked, still, bob)).run start
+  let lifetime (cfg : Rows.Sessions.Config) (opened_s now_s : Int64) : Except String (Option String × Bool) := do
+    let start : Db.Db := Db.Db.empty [(Rows.Sessions.table cfg).table]
+    let (_, db0) ← (Rows.Sessions.open cfg 7 "ada" opened_s).run start
+    let (a, db1) ← (Rows.Sessions.accepts cfg 7 now_s).run db0
+    return (a, decide (db1 = db0))
+  let last : Int64 := Int64.ofNat (2 ^ 63 - 1)
+  [ ("auth rows: a session refused as over, and one closed, are refused at every time after transactions on other rows; opened again, the id is let in",
+      framed matches .ok ([none, none, none, none], [none, none, none, none], some "eve")),
+    ("auth rows: failures of other accounts and writes of sessions between an account's two failures do not keep it from locking, or unlock it",
+      lockFramed matches .ok ((false, true, true, false), _)),
+    ("auth rows: a lifetime of 0 lets nobody in; one of Int64's greatest value, and one more, last to the greatest time and do not wrap",
+      lifetime { idle_s := 0 } 5 5 matches .ok (none, _)
+        && lifetime { absolute_s := 0 } 5 5 matches .ok (none, _)
+        && lifetime { idle_s := 2 ^ 63 - 1, absolute_s := 2 ^ 63 - 1 } 1 last matches .ok (some "ada", _)
+        && lifetime { idle_s := 2 ^ 63, absolute_s := 2 ^ 63 } 1 last matches .ok (some "ada", _)
+        && lifetime { idle_s := 2 ^ 63 - 2, absolute_s := 2 ^ 63 } 1 last matches .ok (none, _)),
+    ("auth rows: with touch_s 0 every later use is written; at Int64's greatest value, and one more, none is",
+      lifetime { touch_s := 0 } 0 1 matches .ok (some "ada", false)
+        && lifetime { touch_s := 2 ^ 63 - 1 } 0 5 matches .ok (some "ada", true)
+        && lifetime { touch_s := 2 ^ 63 } 0 5 matches .ok (some "ada", true)),
+    ("auth rows: the second failure locks the account, a success leaves it locked, unlock unlocks",
       match failures with
       | .ok ((false, true, false, true, false), _) => true
       | _ => false),
