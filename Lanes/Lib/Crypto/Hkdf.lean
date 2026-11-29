@@ -22,7 +22,7 @@ def bytes_max : Nat := 255 * 32
 zeros. -/
 def extract (salt ikm : ByteArray) : ByteArray := hmac salt ikm
 
-/-- The block `T(k + 1)` after `acc.1`, which is `T(k)`, appended to `acc.2`. -/
+/-- The block `T(k + 1)` after `last`, which is `T(k)`, appended to `out`. -/
 def block (prk info : ByteArray) : ByteArray × ByteArray → Nat → ByteArray × ByteArray
   | (last, out), k =>
     let t := hmac prk (last ++ info ++ ⟨#[(k + 1).toUInt8]⟩)
