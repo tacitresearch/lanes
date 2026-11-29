@@ -1,8 +1,5 @@
-{"amount":500,"call":0,"deadline_ms":5000,"key":"order-1","metadata":[["order","1"]]}
-{"answer":{"answer":"made","id":"pi_RmroNDB9oykWFNm","status":"requires_payment_method"},"reply":0}
-{"amount":99999999,"call":1,"deadline_ms":5000,"key":"order-2","metadata":[["order","2"],["a b","x&y=z"],["é","100%"]]}
-{"answer":{"answer":"made","id":"pi_RmroNmMMnvB7Dav","status":"requires_payment_method"},"reply":1}
-{"amount":700,"call":2,"deadline_ms":5000,"key":"order-3","metadata":[["order","3"]]}
-{"answer":{"answer":"made","id":"pi_RmroNxJr8fQP08e","status":"requires_payment_method"},"reply":2}
-{"amount":500,"call":3,"deadline_ms":5000,"key":"order-4","metadata":[["order","4"]]}
-{"answer":{"answer":"unknown"},"reply":3}
+{"amount":500,"currency":"usd","customer":null,"fields":[["amount","500"],["currency","usd"],["metadata[order]","1"],["payment_method","pm_card_visa"],["confirm","true"],["automatic_payment_methods[enabled]","true"],["automatic_payment_methods[allow_redirects]","never"]],"metadata":[["order","1"]],"method":"pm_card_visa","status":200}
+{"amount":99999999,"currency":"eur","customer":null,"fields":[["amount","99999999"],["currency","eur"],["metadata[order]","2"],["metadata[a b]","x&y=z"],["metadata[é]","100%"],["payment_method","pm_card_visa"],["confirm","true"],["automatic_payment_methods[enabled]","true"],["automatic_payment_methods[allow_redirects]","never"]],"metadata":[["order","2"],["a b","x&y=z"],["é","100%"]],"method":"pm_card_visa","status":200}
+{"amount":700,"currency":"usd","customer":"cus_123","fields":[["amount","700"],["currency","usd"],["metadata[order]","3"],["payment_method","pm_card_visa"],["confirm","true"],["automatic_payment_methods[enabled]","true"],["automatic_payment_methods[allow_redirects]","never"],["customer","cus_123"],["off_session","true"]],"metadata":[["order","3"]],"method":"pm_card_visa","status":200}
+{"amount":500,"currency":"usd","customer":null,"fields":[["amount","500"],["currency","usd"],["metadata[order]","1"],["payment_method","pm_card_visa"],["confirm","true"],["automatic_payment_methods[enabled]","true"],["automatic_payment_methods[allow_redirects]","never"],["no_such_field","1"]],"metadata":[["order","1"]],"method":"pm_card_visa","status":400}
+{"amount":500,"currency":"usd","customer":null,"fields":[["amount","500"],["metadata[order]","1"],["payment_method","pm_card_visa"],["confirm","true"],["automatic_payment_methods[enabled]","true"],["automatic_payment_methods[allow_redirects]","never"]],"metadata":[["order","1"]],"method":"pm_card_visa","status":400}

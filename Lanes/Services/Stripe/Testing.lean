@@ -15,8 +15,8 @@ Stripe documents them: a repeat under a key is answered as the first was, a repe
 something else is refused (`400 idempotency_error`), and an answer is kept only for a request
 that made a payment.
 
-The payment method says what becomes of a payment confirmed at once, by Stripe's own test
-methods: `pm_card_visa` succeeds, `pm_card_chargeDeclined` is declined with a `402`,
+The payment method says what becomes of a payment, by Stripe's own test methods:
+`pm_card_visa` succeeds, `pm_card_chargeDeclined` is declined with a `402`,
 `pm_card_authenticationRequired` waits for the customer, `pm_usBankAccount_processing` is
 processing. `Fake.refuse n` has it answer the next `n` requests `429`, with no effect, and
 `Fake.silence n` has it make the next `n` payments and not answer, so that a test can see a
@@ -73,8 +73,9 @@ def create? (fields : List (String × String)) : Option Create := do
   let c : Create :=
     { amount := ← (fields.lookup "amount").bind String.toNat?
       currency := ← fields.lookup "currency"
-      metadata := fields.filterMap fun (name, value) => (metadataKey? name).map (·, value)
-      confirm := fields.lookup "payment_method" }
+      method := ← fields.lookup "payment_method"
+      customer := fields.lookup "customer"
+      metadata := fields.filterMap fun (name, value) => (metadataKey? name).map (·, value) }
   if c.fields == fields then some c else none
 
 /-- What becomes of a payment confirmed with a test method of Stripe's, and whether Stripe
@@ -90,7 +91,7 @@ def confirmed : String → Option (Status × Bool)
 def make (s : State) (c : Create) : Except Response (Intent × Response) :=
   if c.amount = 0 then .error (failure 400 "invalid_request_error" "parameter_invalid_integer")
   else
-    match (c.confirm.map confirmed).getD (some (.requiresPaymentMethod, false)) with
+    match confirmed c.method with
     | none => .error (failure 400 "invalid_request_error" "resource_missing")
     | some (status, declined) =>
       let i : Intent := ⟨s!"pi_{s.intents.length + 1}", status, c⟩

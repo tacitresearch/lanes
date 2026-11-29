@@ -34,7 +34,7 @@ def pairsJson (pairs : List (String × String)) : Json :=
 def Ask.json (a : Ask) : Json :=
   Json.mkObj [("secret", a.secret), ("key", a.key), ("amount", a.create.amount),
     ("currency", a.create.currency), ("metadata", pairsJson a.create.metadata),
-    ("confirm", (a.create.confirm.map Json.str).getD .null),
+    ("method", a.create.method), ("customer", (a.create.customer.map Json.str).getD .null),
     ("body", (String.fromUTF8? a.call.request.body).getD "")]
 
 def str (j : Json) (name : String) : Except String String := do (← j.getObjVal? name).getStr?
@@ -46,12 +46,12 @@ def readAsk (j : Json) : Except String Ask := do
     | _ => throw "a pair"
   return { secret := ← str j "secret", key := ← str j "key"
            create := { amount := ← (← j.getObjVal? "amount").getNat?, currency := ← str j "currency",
-                       metadata, confirm := (str j "confirm").toOption } }
+                       method := ← str j "method", customer := (str j "customer").toOption, metadata } }
 
 def requestAnswer (j : Json) : Answer := do
   let a ← (readAsk j).toOption
   let r := a.call.request
-  return Json.mkObj [("method", "post"), ("path", r.target),
+  return Json.mkObj [("method", (SigV4.verb r.method).toLower), ("path", r.target),
     ("authorization", (r.header? "authorization").getD ""), ("key", (r.header? keyHeader).getD ""),
     ("content-type", (r.header? "content-type").getD ""),
     ("fields", pairsJson a.create.fields), ("read", pairsJson a.create.fields)]
@@ -68,9 +68,10 @@ def genAsk : Gen Ask := do
   let amount ← match ← Gen.below 4 with
     | 0 => Gen.pick [1, 50, 99999999, 2 ^ 63]
     | _ => Gen.below 1000000
-  return { secret := ← Gen.pick ["sk_test_abc", "sk_test_51Mz"], key := ← Gen.pick ["shop-7", "k", "a b", "é-1"]
+  return { secret := ← Gen.pick ["sk_test_abc", "sk_test_51Mz"], key := ← Gen.pick ["shop:7", "k", "a b", "é:1"]
            create := { amount, currency := ← Gen.pick ["usd", "eur", "gbp", "jpy"], metadata
-                       confirm := ← Gen.pick [none, some "pm_card_visa", some "pm x&y"] } }
+                       method := ← Gen.pick ["pm_card_visa", "pm x&y", "pm_1Qé"]
+                       customer := ← Gen.pick [none, some "cus_Nffrf", some "cus a&b"] } }
 
 /-! ## A webhook's signature -/
 
@@ -130,11 +131,12 @@ def case : Gen Case := do
 def edges : List Case :=
   let body := "{\"id\":\"evt_1\"}"
   let sig := signature ⟨"whsec_test"⟩ 1000 body.toUTF8
-  [ ⟨"request", ({ secret := "sk_test_abc", key := "shop-7"
+  [ ⟨"request", ({ secret := "sk_test_abc", key := "shop:7"
                    create := { amount := 500, currency := "usd", metadata := [("order", "7")]
-                               confirm := some "pm_card_visa" } } : Ask).json.compress.toUTF8⟩,
+                               method := "pm_card_visa" } } : Ask).json.compress.toUTF8⟩,
     ⟨"request", ({ secret := "sk_test_abc", key := "k"
-                   create := { amount := 1, currency := "eur" } } : Ask).json.compress.toUTF8⟩ ]
+                   create := { amount := 1, currency := "eur", method := "pm_1", customer := some "cus_1" } } :
+      Ask).json.compress.toUTF8⟩ ]
   ++ [s!"t=1000,v1={sig}", s!"t=1000,v1={sig},v1=00", "t=1000", s!"v1={sig}", "", s!"t=1000,v1={sig}=x",
       s!"t=1000=7,v1={sig}", s!"t,t=1000,v1={sig}", s!"t=1000,v1,v1={sig}", s!"t= 1000,v1={sig}",
       s!"t=1_000,v1={sig}", s!"t=+1000,v1={sig}", s!"t=1000, v1={sig}", s!"t=1000,v1={sig.toUpper}"].flatMap

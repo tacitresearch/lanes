@@ -5,7 +5,7 @@ Reads the cases `lanesOracle` writes, one JSON object per line ({"id", "op", "in
 answers one per line ({"id", "ok", "out"}). Ops: request, verify.
 
 For request, the input is JSON: the secret key, the idempotency key, the amount, the currency,
-the metadata's pairs, the payment method to confirm with or null, and the body our client wrote.
+the metadata's pairs, the payment method, the customer or null, and the body our client wrote.
 The library is given the same payment through `StripeClient`, with an HTTP client that sends
 nothing and keeps the request. The answer is the method, the path, the three headers our client
 writes, the pairs `urllib.parse.parse_qsl` reads from the library's body, and the pairs it reads
@@ -45,10 +45,12 @@ def request(case):
     params = {"amount": case["amount"], "currency": case["currency"]}
     if case["metadata"]:
         params["metadata"] = dict(case["metadata"])
-    if case["confirm"] is not None:
-        params["payment_method"] = case["confirm"]
-        params["confirm"] = True
-        params["automatic_payment_methods"] = {"enabled": True, "allow_redirects": "never"}
+    params["payment_method"] = case["method"]
+    params["confirm"] = True
+    params["automatic_payment_methods"] = {"enabled": True, "allow_redirects": "never"}
+    if case["customer"] is not None:
+        params["customer"] = case["customer"]
+        params["off_session"] = True
     client.v1.payment_intents.create(params, {"idempotency_key": case["key"]})
     method, url, headers, body = capture.seen
     return {"method": method, "path": urllib.parse.urlsplit(url).path,

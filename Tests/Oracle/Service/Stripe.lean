@@ -6,36 +6,26 @@ import Tests.Stripe
 import Tests.Oracle.Service.Basic
 
 /-!
-The Stripe client against stripe-mock (`oracles/stripe`), Stripe's server generated from its
-OpenAPI description: payments made through `Stripe.exchange`, each under its own key, plain,
-with metadata, and confirmed at once, then one with a secret key stripe-mock refuses. Recorded
-in `oracles/stripe/stripe-mock.jsonl`.
+The Stripe client's request against stripe-mock (`oracles/stripe`), Stripe's server generated
+from its OpenAPI description. It validates a request against Stripe's description of
+`POST /v1/payment_intents`, and answers one it takes with a PaymentIntent from a fixture.
 
-Two things are checked. stripe-mock validates each request against Stripe's description of
-`POST /v1/payment_intents` and takes ours, and `Stripe.interpret` reads the PaymentIntent it
-answers with. And the run is one the payment model allows.
+What is checked: stripe-mock takes each request `Stripe.call` writes (a payment, one with
+metadata, one of a customer's saved method), `Stripe.interpret` reads the PaymentIntent it
+answers with, and it refuses the same request with a field Stripe does not have or without
+its currency, so its taking ours says something. Each request and its status is recorded in
+`oracles/stripe/stripe-mock.jsonl`, and `lake test` checks that the client still writes the
+fields recorded as taken.
 
-stripe-mock keeps no state and reads no idempotency key: it answers a repeat under a key with
-another payment, which the model refuses. That is checked as a known difference, so the model's
-keys are not checked here.
+What is not: the payment model. stripe-mock keeps no state. It reads no idempotency key, so a
+repeat under a key is answered with another payment, and a payment confirmed with a card that
+succeeds is answered in `requires_payment_method`. Both are checked as known differences.
 -/
 
 namespace Tests.Oracle.Service.Stripe
 
 open Lanes Lanes.Http Lanes.Stripe Lanes.Payments Std Std.Async
-open Tests.Stripe (sig port model Run order)
-
-def replyJson : Rpc.Reply (Payments.Answer String) → Json
-  | .unknown => Json.mkObj [("answer", "unknown")]
-  | .answer .refused => Json.mkObj [("answer", "refused")]
-  | .answer (.made id status) => Json.mkObj [("answer", "made"), ("id", id), ("status", status.wire)]
-
-def readReply (j : Json) : Option (Rpc.Reply (Payments.Answer String)) := do
-  match ← str? j "answer" with
-  | "unknown" => return .unknown
-  | "refused" => return .answer .refused
-  | "made" => return .answer (.made (← str? j "id") (← Status.ofWire? (← str? j "status")))
-  | _ => none
+open Tests.Stripe (order)
 
 def pairsJson (pairs : List (String × String)) : Json :=
   .arr (pairs.map fun (k, v) => Json.arr #[.str k, .str v]).toArray
@@ -46,53 +36,75 @@ def readPairs (j : Json) : Option (List (String × String)) := do
     | .arr #[.str k, .str v] => some (k, v)
     | _ => none
 
-def eventJson : Event sig → Option Json
-  | .output c => some (Json.mkObj [("call", c.id), ("deadline_ms", c.deadline_ms),
-      ("key", (c.request.key.map Json.str).getD .null), ("amount", c.request.request.1),
-      ("metadata", pairsJson c.request.request.2)])
-  | .input (.reply id r) => some (Json.mkObj [("reply", id), ("answer", replyJson r)])
-  | _ => none
+/-- A request sent: the payment, the form's fields as they were sent, and the status answered. -/
+structure Sent where
+  create : Create
+  fields : List (String × String)
+  status : Nat
 
-def readEvent (j : Json) : Option (Event sig) :=
-  match nat? j "call", nat? j "reply" with
-  | some id, _ => do
-    let metadata ← readPairs (← (j.getObjVal? "metadata").toOption)
-    return .output ⟨id, ← nat? j "deadline_ms", ⟨str? j "key", (← nat? j "amount", metadata)⟩⟩
-  | none, some id => do return .input (.reply id (← readReply (← (j.getObjVal? "answer").toOption)))
-  | none, none => none
+def Sent.json (s : Sent) : Json :=
+  Json.mkObj [("amount", s.create.amount), ("currency", s.create.currency), ("method", s.create.method),
+    ("customer", (s.create.customer.map Json.str).getD .null), ("metadata", pairsJson s.create.metadata),
+    ("fields", pairsJson s.fields), ("status", s.status)]
+
+def readSent (j : Json) : Option Sent := do
+  return { create := { amount := ← nat? j "amount", currency := ← str? j "currency", method := ← str? j "method",
+                       customer := str? j "customer"
+                       metadata := ← readPairs (← (j.getObjVal? "metadata").toOption) }
+           fields := ← readPairs (← (j.getObjVal? "fields").toOption), status := ← nat? j "status" }
+
+/-- Whether the client writes these fields for the payment today. -/
+def Sent.ours (s : Sent) : Bool := s.create.fields == s.fields
 
 def config : Client.Config := { timeout_ms := 5000 }
 
-def made (answer : Option (Payments.Answer String)) : Bool := answer matches some (.made _ _)
+/-- The request for `c` with its form replaced by `fields`. -/
+def send (a : Account) (key : String) (c : Create) (fields : List (String × String)) :
+    Async (Option Response × Sent) := do
+  let call := Stripe.call a key c
+  let answer ← Client.exchange
+    { call with request := { call.request with body := (encodeForm fields).toUTF8 } } config
+  return (answer, { create := c, fields, status := (answer.map (·.status)).getD 0 })
+
+def payments : List Create :=
+  [ order 1,
+    { amount := 99999999, currency := "eur", method := "pm_card_visa"
+      metadata := [("order", "2"), ("a b", "x&y=z"), ("é", "100%")] },
+    { order 3 700 with customer := some "cus_123" } ]
 
 def exercise (a : Account) : Async (List (String × Bool) × List Json) := do
-  let mut run : Run := {}
-  run ← run.pay a "order-1" (order 1) config
-  run ← run.pay a "order-2"
-    { amount := 99999999, currency := "eur", metadata := [("order", "2"), ("a b", "x&y=z"), ("é", "100%")] } config
-  run ← run.pay a "order-3" (order 3 700 (some "pm_card_visa")) config
-  run ← run.pay { a with secret := ⟨"not a key"⟩ } "order-4" (order 4) config
-  let again ← run.pay a "order-1" (order 1) config
-  let seen := run.events.filterMap eventJson
-  let ids := run.answers.filterMap fun | some (.made id _) => some id | _ => none
+  let mut taken : List (Option Response × Sent) := []
+  for (c, n) in payments.zipIdx do
+    taken := taken ++ [← send a s!"order:{n}" c c.fields]
+  let (_, extra) ← send a "control:1" (order 1) ((order 1).fields ++ [("no_such_field", "1")])
+  let (_, less) ← send a "control:2" (order 1) ((order 1).fields.filter (·.1 != "currency"))
+  let (repeated, _) ← send a "order:0" (order 1) (order 1).fields
+  let answers := taken.map fun (r, _) => r.bind interpret
+  let id : Option (Payments.Answer String) → Option String
+    | some (.made id _) => some id
+    | _ => none
   return ([
-    ("stripe on stripe-mock: a payment, one with metadata and one confirmed at once are taken, and each answer read",
-      (run.answers.take 3).all made && ids.eraseDups.length == 3),
-    ("stripe on stripe-mock: a secret key it refuses makes no payment the client reads",
-      run.answers[3]? == some none),
-    ("stripe on stripe-mock: the run is one the payment model allows",
-      model.allows run.events && (seen.filterMap readEvent).length == run.events.length),
+    ("stripe on stripe-mock: a payment, one with metadata and one of a customer's method are taken, and each answer read",
+      taken.all (fun (_, s) => s.status == 200 && s.ours) && answers.all (id · |>.isSome)),
+    ("stripe on stripe-mock: a field Stripe does not have, and a payment without its currency, are refused",
+      extra.status == 400 && less.status == 400),
     ("stripe on stripe-mock, known: it reads no idempotency key, and answers a repeat with another payment",
-      made (again.answers.getLast?.getD none) && !model.allows again.events) ],
-    seen)
+      (id (repeated.bind interpret)).isSome && id (repeated.bind interpret) != (answers.head?.bind id)),
+    ("stripe on stripe-mock, known: it runs no payment, and answers a card that succeeds in requires_payment_method",
+      answers.head? == some (some (.made ((answers.head?.bind id).getD "") .requiresPaymentMethod))) ],
+    (taken.map (·.2) ++ [extra, less]).map Sent.json)
 
 def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List Json) :=
   (exercise { secret := ⟨"sk_test_123"⟩, host, port := tcpPort, scheme := .http }).block
 
 def replay (lines : List Json) : List (String × Bool) :=
-  let events := lines.filterMap readEvent
-  [ ("stripe on stripe-mock, recorded: every line reads", events.length == lines.length && !lines.isEmpty),
-    ("stripe on stripe-mock, recorded: the run is one the payment model allows", model.allows events) ]
+  let sent := lines.filterMap readSent
+  let (ours, controls) := sent.partition (·.ours)
+  [ ("stripe on stripe-mock, recorded: every line reads", sent.length == lines.length && !lines.isEmpty),
+    ("stripe on stripe-mock, recorded: the fields the client writes today for each payment were taken",
+      ours.map (·.create) == payments && ours.all (·.status == 200)),
+    ("stripe on stripe-mock, recorded: the forms the client does not write were refused",
+      controls.length == 2 && controls.all (·.status == 400)) ]
 
 def oracle : Oracle where
   name := "stripe-mock"

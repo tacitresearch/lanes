@@ -9,7 +9,8 @@ public import Lanes.Web.Http.MediaTypeSound
 
 /-!
 What the Stripe client's pure part keeps: the request is a form that reads back as exactly the
-fields given, under the key given; two jobs never share an idempotency key; a webhook is taken
+fields given, under the key given; two jobs never share an idempotency key, and none is sent
+after Stripe may have forgotten it; a webhook is taken
 only with the HMAC of its time and body, within the tolerance; and an event read is one the
 payment model reports.
 -/
@@ -39,15 +40,18 @@ theorem call_key (a : Account) (key : String) (c : Create) :
     (call a key c).request.header? keyHeader = some key := by
   simp [call, Request.header?, keyHeader]
 
-/-- Two jobs never share an idempotency key. -/
-theorem jobKey_injective (keyPrefix : String) {a b : Int64}
-    (h : jobKey keyPrefix a = jobKey keyPrefix b) : a = b := by
-  have hencode : Db.Jobs.Payload.int64.encode a = Db.Jobs.Payload.int64.encode b := by
-    have := congrArg String.toList h
-    simp only [jobKey, String.toList_append, List.append_cancel_left_eq] at this
-    exact String.toList_inj.mp this
-  have := congrArg Db.Jobs.Payload.int64.decode hencode
-  simpa [Db.Jobs.Payload.int64.decode_encode] using this
+/-- Two jobs never share an idempotency key, of one application or of two. -/
+theorem jobKey_injective {a b : Name} {i j : Int64} (h : jobKey a i = jobKey b j) :
+    a = b ∧ i = j := by
+  have := congrArg keyPayload.decode h
+  simpa [jobKey, keyPayload.decode_encode] using this
+
+/-- An attempt sent is sent before Stripe forgets a key first sent when its work was made. -/
+theorem sendable_live {key_ms : Fin keyLifetime_ms} {made_ms now_ms : Nat}
+    (h : sendable key_ms made_ms now_ms = true) : now_ms < made_ms + keyLifetime_ms := by
+  have := key_ms.isLt
+  simp only [sendable, decide_eq_true_eq] at h
+  omega
 
 /-- A webhook is taken only when its header carries the HMAC, under the endpoint's secret, of
 its body and a time no more than the tolerance ago. -/

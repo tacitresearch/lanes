@@ -10,8 +10,8 @@ public import Lanes.Services.Stripe.Payments
 /-!
 # Making a payment at Stripe, and reading its webhooks
 
-`POST /v1/payment_intents` on `api.stripe.com`: a form of the amount, the currency and the
-metadata, with the account's secret key as a bearer token and an idempotency key in
+`POST /v1/payment_intents` on `api.stripe.com`: a form of the amount, the currency, the payment
+method and the metadata, with the account's secret key as a bearer token and an idempotency key in
 `Idempotency-Key`, answered with a PaymentIntent or an error. The form is proved to read back as
 exactly the fields given (`call_form`), under the key given (`call_key`).
 
@@ -20,9 +20,15 @@ PaymentIntent, in a `200` or in the error of a `402`, is a payment made, in its 
 and an `idempotency_error` are a repeat refused, with no effect; every other answer is
 `unknown`, since nothing in the model says a first request made no payment.
 
-A payment made from an outbox is a job, and its idempotency key is the job's id after a prefix
-(`jobKey`): one key for every attempt of a job, and no two jobs' the same
-(`jobKey_injective`).
+The client makes a payment it can finish: confirmed at once, by a method Stripe charges with
+the customer absent. It does not read a PaymentIntent's `client_secret`, so it makes none for a
+browser to confirm.
+
+A payment made from an outbox is a job, and its idempotency key is the application's name, a
+colon and the job's id (`jobKey`): one key for every attempt of a job, and no two jobs' the
+same, of one application or of two (`jobKey_injective`). Stripe keeps a key for 24 hours, so an
+attempt is sent only within `key_ms` of the making of its job's work (`sendable`): a job whose
+answer was lost and whose worker was down for a day is failed, not paid twice.
 
 A webhook is taken only with a `Stripe-Signature` that signs its body with the endpoint's secret,
 at a time no more than a tolerance ago (`verified`), and read only when it is one of the events
@@ -38,26 +44,39 @@ open Lanes.Http Lanes.Payments
 
 /-! ## The request -/
 
-/-- A PaymentIntent to make. Stripe refuses more than 50 metadata keys, a key over 40
-characters or with a square bracket, and a value over 500. -/
+/-- What an application is called at its Stripe account: at most 200 characters, none a colon.
+It comes before a job's id in an idempotency key, which Stripe keeps by the account, so two
+databases that charge one account take two names. -/
+abbrev Name := {s : String // s.length ≤ 200 ∧ ∀ c ∈ s.toList, c ≠ ':'}
+
+def Name.of? (s : String) : Option Name :=
+  if h : s.length ≤ 200 ∧ ∀ c ∈ s.toList, c ≠ ':' then some ⟨s, h⟩ else none
+
+/-- A PaymentIntent to make and confirm at once, with the customer absent. Stripe refuses more
+than 50 metadata keys, a key over 40 characters or with a square bracket, and a value over
+500. -/
 structure Create where
   /-- In the currency's smallest unit. -/
   amount : Nat
   currency : String
+  /-- The payment method to charge: one saved to `customer`, or, in test mode, one of Stripe's
+  test methods, as `pm_card_visa`. -/
+  method : String
+  /-- The customer the method is saved to. Stripe charges a saved method only with its
+  customer named. -/
+  customer : Option String := none
   metadata : List (String × String) := []
-  /-- The payment method to confirm with at once. With none, the customer's browser confirms. -/
-  confirm : Option String := none
   deriving DecidableEq, Repr, Hashable
 
-/-- A payment confirmed by the server names no return URL, so it takes no method that redirects. -/
-def confirmFields (method : String) : List (String × String) :=
-  [("payment_method", method), ("confirm", "true"), ("automatic_payment_methods[enabled]", "true"),
-    ("automatic_payment_methods[allow_redirects]", "never")]
-
+/-- A payment confirmed by the server names no return URL, so it takes no method that
+redirects. With a customer it is off session: a card that asks for the customer is declined. -/
 def Create.fields (c : Create) : List (String × String) :=
   [("amount", toString c.amount), ("currency", c.currency)]
     ++ c.metadata.map (fun (key, value) => ("metadata[" ++ key ++ "]", value))
-    ++ (c.confirm.map confirmFields).getD []
+    ++ [("payment_method", c.method), ("confirm", "true"),
+      ("automatic_payment_methods[enabled]", "true"),
+      ("automatic_payment_methods[allow_redirects]", "never")]
+    ++ (c.customer.map fun customer => [("customer", customer), ("off_session", "true")]).getD []
 
 structure Account where
   /-- The account's secret key, `sk_test_…` or `sk_live_…`. -/
@@ -80,8 +99,31 @@ def call (a : Account) (key : String) (c : Create) : Client.Call :=
           ("content-type", "application/x-www-form-urlencoded")]
         body := (encodeForm c.fields).toUTF8 } }
 
-/-- The idempotency key of the job `id` of an outbox. -/
-def jobKey (keyPrefix : String) (id : Int64) : String := keyPrefix ++ Db.Jobs.Payload.int64.encode id
+/-! ## The key of a job -/
+
+def namePayload : Db.Jobs.Payload Name where
+  encode name := name.val
+  decode := Name.of?
+  decode_encode name := by
+    unfold Name.of?
+    split
+    · rfl
+    · next h => exact absurd name.property h
+
+/-- A name, a colon and a job's id. -/
+def keyPayload : Db.Jobs.Payload (Name × Int64) :=
+  .pair namePayload .int64 fun name => name.property.2
+
+/-- The idempotency key of the job `id` of an outbox of the application `name`. -/
+def jobKey (name : Name) (id : Int64) : String := keyPayload.encode (name, id)
+
+/-- How long Stripe keeps an idempotency key. A repeat after it is a payment of its own. -/
+def keyLifetime_ms : Nat := 24 * 3600 * 1000
+
+/-- Whether a job whose work was made at `made_ms` is sent at `now_ms`: within `key_ms` of its
+making, so that its key, first sent no earlier, is one Stripe still keeps. -/
+def sendable (key_ms : Fin keyLifetime_ms) (made_ms now_ms : Nat) : Bool :=
+  decide (now_ms < made_ms + key_ms)
 
 /-! ## The answer -/
 
