@@ -15,7 +15,8 @@ model (`Lanes/Db/Model.lean`), whose answers may be lost and whose lost `COMMIT`
 effect late, and beside a service that honours idempotency keys (`Idempotent.server`), which
 may answer an attempt, fail it, or not answer. The application's transactions (`submit`, an
 `enqueue`) run on the same database at any moment; the worker crashes, and the process
-restarts. Then two workers beside one store, an attempt over HTTP (`Jobs.http`) against a local
+restarts. Then a claim that keeps its place and a batch the store failed, two workers beside one
+store, an attempt over HTTP (`Jobs.http`) against a local
 service, and the worker on a PostgreSQL when `LANES_POSTGRES` names one.
 -/
 
@@ -209,6 +210,8 @@ def samples (losses : Bool) (d : D) : List (Worker.In String Queue.Enqueued Stri
 
 abbrev W (claim_ms : Nat := 1000) := Lanes.World (worker claim_ms) D
 
+abbrev WIn := Worker.In String Queue.Enqueued String Bool
+
 def slots {c : Nat} (w : W c) : List (Idempotent.Slot Int64 String Bool) := w.driver.2.server.slots
 
 /-- Every attempt the service may have had is of a job, its work that job's, in every database
@@ -276,7 +279,8 @@ def late := check [0, 200] ["a"] false 0 0 50
         (world.pending.filter fun c => c.request matches .inr (.finish ..)).length == 2,
     notCounted ]
 
-def report {c : Nat} (name : String) (r : Check.Report (W c) (Event wsig)) : String :=
+def report {sys : System wsig} {D : Type} (name : String)
+    (r : Check.Report (Lanes.World sys D) (Event wsig)) : String :=
   match r.failure with
   | none => s!"{name}: PASS ({if r.ok then "complete" else "bounded"}, {r.states} states)"
   | some (.violated p t) =>
@@ -284,6 +288,130 @@ def report {c : Nat} (name : String) (r : Check.Report (W c) (Event wsig)) : Str
       "\n".intercalate (t.steps.map fun (e, _) => "  " ++ Event.render e)
   | some (.unreached ps) => s!"{name}: FAIL never reached {ps}"
   | some (.deadlock _) => s!"{name}: FAIL deadlock"
+
+/-! ## A claim keeps its place, and a failed batch is written again -/
+
+/-- An outside, and what `note` makes of each input it allows, from what it remembered before. -/
+def noting {σ : Signature} {D T : Type} [BEq T] (o : Outside σ D) (note : D → σ.In → List T) :
+    Outside σ (D × List T) where
+  init := (o.init, [])
+  allow d x := (o.allow d.1 x).map fun d' => (d', d.2 ++ (note d.1 x).filter (!d.2.contains ·))
+  observe d out := (o.observe d.1 out, d.2)
+
+/-- The table with `jobs` jobs due, enqueued before either worker starts. -/
+def start2 (jobs : Nat) : Db :=
+  match ((List.range jobs).mapM fun n => queue.enqueue (Int64.ofNat n) s!"{n}" s!"{n}" 0).run start with
+  | .ok (_, db) => db
+  | .error _ => start
+
+/-- One place, and a claim given up on at 50, before its lease runs out at 100. -/
+def config1 : Worker.Config Bool :=
+  { jobs := { batch_max := 1, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
+    attempt_ms := 50, claim_ms := 50
+    classify := fun ok => if ok then .ok else .retry "refused" }
+
+abbrev worker1 : System wsig := Worker.system (Q := String) (A := Queue.Enqueued) (W := String) config1
+
+instance : worker1.Inspect := {}
+
+def handler1 : Handled := beside app (queue.handler config1.jobs)
+
+/-- A job the store answered as claimed, under which lease, and the ticks still to come then. -/
+abbrev Claimed := Int64 × Int64 × Nat
+
+abbrev D1 := (Driver × Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)) × List Claimed
+
+def world1 (jobs : Nat) (ticks : List Int64) : Outside wsig D1 :=
+  noting ((driver ticks []).both (Db.outside {} handler1 (start2 jobs) Worker.storePort)
+      fun x => x matches .tick .. | .submit _)
+    fun d x => match x with
+      | .store ⟨_, .committed (.inr (.claimed (some j)))⟩ => [(j.id, j.lease, d.1.ticks.length)]
+      | _ => []
+
+def samples1 (d : D1) : List WIn :=
+  d.1.1.ticks.head?.toList.map (.tick · 0) ++ Db.samples handler1 Worker.storePort false false d.1.2
+
+abbrev W1 := Lanes.World worker1 D1
+
+/-- A job the store answered as claimed is attempted, or the answer is on its way to the
+worker: no committed claim is thrown away. -/
+def claimsHeld (w : W1) : Bool :=
+  w.driver.2.all fun (id, lease, _) =>
+    w.driver.1.1.attempts.contains (id, lease)
+      || w.state.outbox.any (fun
+        | .run id' lease' _ _ => id' == id && lease' == lease
+        | _ => false)
+      || w.state.net.any fun e => match e.msg with
+        | .store ⟨_, .committed (.inr (.claimed (some j)))⟩ => j.id == id && j.lease == lease
+        | _ => false
+
+def within1 (w : W1) : Bool := Worker.held (w.state.state ()) ≤ config1.jobs.batch_max
+
+/-- Two jobs and one place. The claim of the first is given up on at the tick at 60: before the
+fix of `Worker.claimed` the worker listed again, claimed the second, and dropped whichever
+answer came last. -/
+def held := Check.system worker1 { driver := (world1 2 [0, 60]).driver samples1 }
+  [ .always "a job the store answered as claimed is attempted" claimsHeld,
+    .always "the places taken are within batch_max" within1,
+    .sometimes "a claim given up on keeps its place: the tick lists nothing" fun w =>
+      let s := w.state.state ()
+      s.now_ms == 60 && s.claims.length == 1 && s.listing.isNone,
+    .sometimes "a claim answered after it was given up on is attempted" fun w =>
+      w.driver.2.any fun (id, lease, ticks) => ticks == 0 && w.driver.1.1.attempts.contains (id, lease) ]
+  {}
+
+abbrev DF := D × List Outcome
+
+/-- The worker beside the store, with `jobs` jobs due at the start, and the service, noting the
+answers of each batch the store failed. -/
+def worldF (jobs : Nat) (ticks : List Int64) : Outside wsig DF :=
+  noting (((driver ticks []).both (Db.outside {} handler (start2 jobs) Worker.storePort)
+    fun x => x matches .tick .. | .submit _).both service fun x => !(x matches .ran ..)) fun d x => match x with
+    | .store ⟨id, .failed _⟩ => d.1.2.worlds.flatMap fun world => world.pending.flatMap fun c =>
+      match c.request with
+      | .inr (.finish _ outcomes) => if c.id == id then outcomes else []
+      | _ => []
+    | _ => []
+
+/-- The store may fail any call not taken effect; an attempt is answered `true`. -/
+def samplesF (d : DF) : List WIn :=
+  d.1.1.1.ticks.head?.toList.map (.tick · 0) ++ Db.samples handler Worker.storePort true false d.1.1.2
+    ++ d.1.1.1.attempts.map fun (id, lease) => .ran id lease (.answer true)
+
+abbrev WF := Lanes.World (worker 1000) DF
+
+/-- An answer of a batch the store failed is still the worker's to write, or the failure is on
+its way to the worker, or the job's lease has moved on in every database the store may hold. -/
+def failedKept (w : WF) : Bool :=
+  let s := w.state.state ()
+  w.driver.2.all fun o =>
+    s.answers.contains o || s.sent.contains o
+      || w.state.net.any (fun e => e.msg matches .store ⟨_, .failed _⟩)
+      || w.driver.1.1.2.worlds.all fun world =>
+        (jobsOf world.db).any fun j => j.id == o.id && j.lease != o.lease
+
+/-- A batch the store failed is on its way again. -/
+def writtenAgain (w : WF) : Bool :=
+  w.driver.2.any fun o => w.driver.1.1.2.worlds.any fun world => world.pending.any fun c =>
+    match c.request with
+    | .inr (.finish _ outcomes) => outcomes.contains o
+    | _ => false
+
+def failed := Check.system (worker 1000) { driver := (worldF 1 [0, 50]).driver samplesF }
+  [ .always "an answer of a batch the store failed is not lost" failedKept,
+    .sometimes "a batch the store failed is written again" writtenAgain,
+    .sometimes "a job whose batch failed is done" fun w =>
+      !w.driver.2.isEmpty && w.driver.1.1.2.worlds.any fun world =>
+        (jobsOf world.db).any (·.status == .done) ]
+  {}
+
+def placeTests : List (String × Bool) :=
+  [ (s!"worker: a claim holds its place until it is answered, and every job the store answered "
+        ++ s!"as claimed is attempted ({held.states} states)",
+      held.ok && held.witnesses.length == 2),
+    (s!"worker: a batch of answers the store failed is kept and written again "
+        ++ s!"({failed.states} states)",
+      failed.ok && failed.witnesses.length == 2) ]
 
 /-! ## Two workers on one table
 
@@ -357,17 +485,9 @@ def driver2 (left right : List Int64) (salts : Nat × Nat) : Outside wsig2 Drive
 
 abbrev D2 := Driver2 × Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)
 
-/-- The table with `jobs` jobs due, enqueued before either worker starts. -/
-def start2 (jobs : Nat) : Db :=
-  match ((List.range jobs).mapM fun n => queue.enqueue (Int64.ofNat n) s!"{n}" s!"{n}" 0).run start with
-  | .ok (_, db) => db
-  | .error _ => start
-
 def world2 (jobs : Nat) (left right : List Int64) (salts : Nat × Nat) : Outside wsig2 D2 :=
   (driver2 left right salts).both (Db.outside {} handler2 (start2 jobs) port2)
     fun x => !(x matches .inl (.store _) | .inr (.store _))
-
-abbrev WIn := Worker.In String Queue.Enqueued String Bool
 
 def samples2 (d : D2) : List (WIn ⊕ WIn) :=
   d.1.left.head?.toList.map (fun t => .inl (.tick t d.1.salts.1))
@@ -514,7 +634,7 @@ def sesTests : List (String × Bool) :=
 def tests : List (String × Bool) :=
   let plain := check [0, 200] ["a"] false 1 1
   let lost := check [0, 200] ["a"] true 0 0 1000 [retried, notCounted]
-  transactionTests ++ sesTests ++ twoWorkerTests ++
+  transactionTests ++ sesTests ++ twoWorkerTests ++ placeTests ++
   [ (s!"worker: only jobs that committed are attempted, each under its key once at the service, "
         ++ s!"a job done was taken; with a crash and a restart ({plain.states} states)",
       plain.ok && plain.witnesses.length == 2),
@@ -665,7 +785,7 @@ def onPostgres : IO (List (String × Bool)) := do
     deadlines.modify (· ++ [deadline_ms])
     let seen ← performed.modifyGet fun l => ((l.countP (·.2 == work)), l ++ [(id, work)])
     return some (work != "flaky" || seen ≥ 1)
-  let worker ← (Typed.Worker.start liveConfig store perform (poll_ms := 50)).block
+  let worker ← (Typed.Worker.start liveConfig liveQueue store rfl perform (poll_ms := 50)).block
   let mut jobs := []
   for _ in [0:100] do
     if let .committed js ← (reader.call ()).block then

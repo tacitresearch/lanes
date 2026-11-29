@@ -391,7 +391,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The worker of a jobs table
 
-`Lanes/Services/Postgres/IO/Worker.lean`, 64 lines\
+`Lanes/Services/Postgres/IO/Worker.lean`, 67 lines\
 `Lanes/Web/IO/Jobs.lean`, 33 lines
 
 - **Trusted:**

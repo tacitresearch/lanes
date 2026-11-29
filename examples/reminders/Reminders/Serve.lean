@@ -81,7 +81,7 @@ def start (d : Deployment) : Async (Running d) := do
     | _ => pure ()
   let server ← serveFronted system (Web.bridge d.settings) d.server d.runtime onOutput (arrive := some arrive)
   running.resolve (some server)
-  let worker ← Postgres.Typed.Worker.start (d.config.worker d.attempt_ms) store
+  let worker ← Postgres.Typed.Worker.start (d.config.worker d.attempt_ms) queue store rfl
     (fun id deadline_ms text => do
       let r ← Jobs.http d.http "reminder-" "Idempotency-Key" id deadline_ms (delivery d.notify text)
       return r.map (·.status))
