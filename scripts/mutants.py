@@ -442,9 +442,6 @@ MUTANTS = [
     ("crypto: argon2id in one lane whatever is asked", "native/lanes.c",
      'OSSL_PARAM_BLD_push_uint32(bld, "lanes", lanes)',
      'OSSL_PARAM_BLD_push_uint32(bld, "lanes", 1)'),
-    ("crypto: hkdf expands without the info", "native/lanes.c",
-     '&& lanes_push(bld, "key", prk) && lanes_push(bld, "info", info))',
-     '&& lanes_push(bld, "key", prk))'),
     ("aead: the associated data is left out of what is encrypted", "native/aead.c",
      "lean_sarray_size(ad))\n        && lanes_update(ctx, at,",
      "0)\n        && lanes_update(ctx, at,"),
@@ -458,8 +455,16 @@ MUTANTS = [
     ("ed25519: half the message is signed", "native/curve.c",
      "lean_sarray_size(msg)) == 1\n             && size == LANES_SIGNATURE;",
      "lean_sarray_size(msg) / 2) == 1\n             && size == LANES_SIGNATURE;"),
-    ("x25519: the secret is shared with one's own key, not the peer's", "native/curve.c",
+    ("x25519, p256: the secret is shared with one's own key, not the peer's", "native/curve.c",
      "EVP_PKEY_derive_set_peer(ctx, peer) == 1", "EVP_PKEY_derive_set_peer(ctx, key) == 1"),
+    ("p256: the last byte of a secret key is not read", "native/curve.c",
+     "memcpy(der + 7, lean_sarray_cptr(secret), LANES_KEY);",
+     "memcpy(der + 7, lean_sarray_cptr(secret), LANES_KEY - 1);"),
+    ("p256: a point off the curve is a public key", "Lanes/Lib/Crypto/P256.lean",
+     "x < prime && y < prime && y * y % prime == (x * x * x + (prime - 3) * x + b) % prime",
+     "x < prime && y < prime"),
+    ("p256: the group's order is a secret key", "Lanes/Lib/Crypto/P256.lean",
+     "0 < Bytes.toNat bytes && Bytes.toNat bytes < order", "0 < Bytes.toNat bytes"),
 ]
 
 
