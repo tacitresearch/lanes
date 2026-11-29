@@ -315,8 +315,23 @@ def live : IO (List (String × Bool)) := do
     let stripe ← Fake.start (hold_ms := 400)
     try flow pg migrations stripe finally stripe.stop
 
+/-- The invariant of the store's transactions, the shop's and the worker's, tried from every
+small database that satisfies it, reachable or not: two orders, and a job for each. -/
+def found (rows_max work_max : Nat) : Find.Report :=
+  let pools : Pools := { ints := [0, 1], texts := ["a"] }
+  let works := [0, 1].map fun order => Value.text (chargePayload.encode { order, amount := 1, placed_ms := 0 })
+  Find.Problem.run { Find.Problem.of (store config)
+      [{ name := "every job is under its order's key", holds := charges.rows.Every Keyed }]
+      schema (pools := pools) (now_ms := [0])
+      (only := [("charges", [("key", []), ("work", works), ("status", [.int 0, .int 2]), ("lease", [.int 0]),
+        ("attempts", [.int 0]), ("every_ms", [.int 0]),
+        ("due_ms", [.int 0]), ("note", [.text ""])]), ("placed", [("answer", [.text "1"])])])
+      (isQuery := fun q => (storeQueries config q).isSome) with rows_max, work_max }
+
 def main (args : List String) : IO UInt32 := do
+  let keeps := "every transaction keeps every job under its order's key"
+  if let some byHand := Find.byHand args keeps found then return ← byHand
   let checked := check
   Lanes.Testing.report args ([Lanes.Testing.Result.check
     "payments: no order charged twice, and an order paid has a payment that succeeded"
-    checked checked.renderSystem] ++ Lanes.Testing.Result.tests (webTests ++ (← live)))
+    checked checked.renderSystem, (found 2 200000).result keeps] ++ Lanes.Testing.Result.tests (webTests ++ (← live)))

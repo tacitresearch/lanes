@@ -46,12 +46,12 @@ open Lanes Lanes.Db Lanes.Db.Jobs
 
 abbrev IntentId := String
 
-structure Charge where
+lanes_data structure Charge where
   order : Int64
   amount : Int64
   /-- When the order was placed, in milliseconds since the epoch. -/
   placed_ms : Int64
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 def chargePayload : Payload Charge :=
   (Payload.pair Payload.int64 (Payload.pair Payload.int64 Payload.int64 Payload.int64_colon)
@@ -107,12 +107,12 @@ abbrev Answer := Payments.Answer IntentId
 
 abbrev Webhook := Payments.Webhook IntentId Charge
 
-inductive Action where
+lanes_data inductive Action where
   /-- Place an order, under the customer's idempotency key. -/
   | place (key : String) (order amount : Int64)
   | webhook (w : Webhook)
   | status (order : Int64)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 inductive Reply where
   | placed
@@ -170,6 +170,11 @@ def handler : Handler Action Reply where
 def queries : Queries handler
   | .status order => some ⟨status order, fun _ => rfl⟩
   | _ => none
+
+/-- The job is under its order's key. -/
+def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order
+
+instance : DecidablePred Keyed := fun _ => inferInstanceAs (Decidable (_ = _))
 
 /-! ## The worker -/
 

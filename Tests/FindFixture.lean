@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes
-public import Lanes.Testing.Find
+public import Lanes.Testing.FindDb
 
 /-! Stories and the votes on them, whose rows an invariant links: what `Tests/Find.lean` searches. -/
 
@@ -27,12 +27,12 @@ lanes_data structure Vote where
   deriving DecidableEq, Repr
   table votes key story, voter
 
-inductive Request where
+lanes_data inductive Request where
   | submit
   | vote (story : Int64) (voter : String)
   | remove (story : Int64)
   | front
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Sample
 
 inductive Answer where
   | done

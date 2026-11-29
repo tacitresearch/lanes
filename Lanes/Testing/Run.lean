@@ -50,7 +50,9 @@ structure Result where
   status : Status
   /-- What to show with it: a check's report, or a build's messages when it failed. -/
   detail : String := ""
-  deriving DecidableEq, Repr
+  /-- The detail's fields, for `--json`. -/
+  data : Json := .null
+  deriving DecidableEq
 
 namespace Result
 
@@ -67,8 +69,8 @@ def check {S L : Type} (name : String) (r : Check.Report S L) (detail : String :
   { name, kind := .check, status := Status.ofVerdict r.verdict, detail }
 
 def toJson (r : Result) : Json :=
-  .obj #[("name", .str r.name), ("kind", .str r.kind.label), ("status", .str r.status.label),
-    ("detail", .str r.detail)]
+  .obj (#[("name", .str r.name), ("kind", .str r.kind.label), ("status", .str r.status.label),
+    ("detail", .str r.detail)] ++ if r.data = .null then #[] else #[("data", r.data)])
 
 end Result
 

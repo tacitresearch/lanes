@@ -359,7 +359,28 @@ def live : IO (List (String × Bool)) := do
   IO.FS.createDirAll dir
   Rookery.Live.run dir pg
 
+/-- The invariant, tried from every small database that satisfies it, reachable or not. Columns
+that no transaction decides by take one value. -/
+def found (rows_max work_max : Nat) : Find.Report :=
+  let config : Config := { config with
+    maxPerWindow := 1, maxPerWindow_lt := by decide, maxFailures := 1, maxFailures_lt := by decide }
+  let zero : List Value := [.int 0]
+  let problem := Find.Problem.of (handler config)
+    [{ name := "no window holds more than maxPerWindow posts", holds := WindowsWithin config },
+      { name := "no account has more than maxFailures failed log-ins, and one with that many is locked",
+        holds := FailuresBounded config }]
+    (schema config) (pools := { ints := [0, 1] }) (now_ms := [0])
+    (only := [("members", [("hash", [.text "a"]), ("bot", [.bool true]), ("last_seq", zero), ("locked_at_s", zero)]),
+      ("posts", [("body", [.text "a"]), ("posted_s", zero)]), ("windows", [("start_s", zero)]),
+      ("counters", [("name", [.text "members"])]), ("api_keys", []),
+      ("sessions", [("started_s", zero), ("used_s", zero)])])
+    (isQuery := fun q => (queries config q).isSome)
+  Find.Problem.run { problem with
+    kinds := Sample.kinds Request, kind := fun q => Sample.kind q.request, rows_max, work_max }
+
 def main (args : List String) : IO UInt32 := do
+  let keeps := "every transaction keeps the bounds"
+  if let some byHand := Find.byHand args keeps found then return ← byHand
   let json := Testing.wantsJson args
   let results : List (String × Check.Report W (Event (Relay.sig Ask Response))) :=
     [ ("posts, a follow, a timeline after a delete, a delete by another", check social socialClaims),
@@ -374,7 +395,8 @@ def main (args : List String) : IO UInt32 := do
     Testing.Result.check s!"rookery beside the store's model: {name}" r r.renderSystem
   unless json do
     for (name, r) in results do IO.println s!"== {name}\n{r.renderSystem}"
-  Testing.report args (checks ++ Testing.Result.tests Bridge.tests ++ Testing.Result.tests (← live))
+  Testing.report args (checks ++ [(found 2 200000).result keeps] ++
+    Testing.Result.tests Bridge.tests ++ Testing.Result.tests (← live))
 
 end Rookery.Check
 

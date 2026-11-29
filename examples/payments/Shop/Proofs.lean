@@ -35,9 +35,6 @@ namespace Shop
 
 open Lanes Lanes.Db Lanes.Db.Jobs
 
-/-- The job is under its order's key. -/
-def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order
-
 theorem keyed_stable : Queue.Stable Keyed := fun _ _ _ hk hw h => by
   unfold Keyed at *; rw [← hk, ← hw]; exact h
 
