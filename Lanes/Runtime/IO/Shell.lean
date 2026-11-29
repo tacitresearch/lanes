@@ -111,8 +111,8 @@ structure Runtime.Config where
   stepLimitMs : Nat := 30000
   /-- What the watchdog does with a step that has run longer than `stepLimitMs`. -/
   onStuck : Runtime.Stuck → IO Unit := Runtime.Stuck.restart
-  /-- Where the runtime reports what goes wrong outside the system: an output handler that failed,
-  a worker stopped on an error. -/
+  /-- Where the runtime reports what goes wrong outside the system: an output handler that
+  failed. -/
   log : Log.Logger := {}
   /-- What to do when a step leaves more than `mailCapacity` messages between actors waiting. A
   handler that returns lets the runtime go on, its messages pushed: the bound is then only
@@ -163,7 +163,7 @@ structure Runtime (sys : System σ) [Hashable σ.Id] where
   private recording : Std.BaseMutex
   private log : IO.Ref (Array (Event σ))
   private stopping : IO.Ref Bool
-  private finished : IO.Promise (Option IO.Error)
+  private finished : IO.Promise Unit
   private recovered : IO.Ref Bool
   /-- The monotonic clock at the start. -/
   private epoch : Nat
@@ -416,7 +416,7 @@ private def next (rt : Runtime sys) (w : Nat) : BaseIO (Option σ.Id) := do
       return some i
   return none
 
-private def worker (rt : Runtime sys) (w : Nat) (onOutput : σ.Out → Async Unit) : IO Unit := do
+private def worker (rt : Runtime sys) (w : Nat) (onOutput : σ.Out → Async Unit) : BaseIO Unit := do
   repeat
     if ← rt.ending then break
     match ← rt.next w with
@@ -482,22 +482,18 @@ private def run (rt : Runtime sys) (onOutput : σ.Out → Async Unit) : IO Unit 
       some <$> IO.asTask (prio := .dedicated) (rt.watch done)
     else pure none
   let threads ← (List.range rt.workers).mapM fun w =>
-    IO.asTask (prio := .dedicated) (rt.worker w onOutput)
-  let mut error : Option IO.Error := none
-  for t in threads do
-    if let .error e ← Parker.wait t then error := some e
+    BaseIO.asTask (prio := .dedicated) (rt.worker w onOutput)
+  for t in threads do Parker.wait t
   rt.timer.unpark
   discard <| Parker.wait timer
   done.set true
   rt.watchdog.unpark
   if let some w := watcher then discard <| Parker.wait w
-  if let some e := error then
-    rt.config.log.error "a worker stopped on an error" [("error", .str (toString e))]
   let (room, idle) ← rt.ledgerDo Sched.Ledger.close
   for p in room do p.resolve ()
   for p in idle do p.resolve false
   live.modify (· - 1)
-  rt.finished.resolve error
+  rt.finished.resolve ()
 
 /-- Start a system, which runs on worker threads of its own until `stop`. The handler is given
 the runtime, so that an adapter can answer an output with an input (`tryInput`). A program
@@ -690,10 +686,9 @@ def depth (rt : Runtime sys) : BaseIO Nat :=
 def mail (rt : Runtime sys) : BaseIO Nat :=
   return (← rt.ledger.get).mail
 
-/-- Wait until the runtime has ended, and say whether an error ended it. Whoever owns the
-runtime should then end the process, so that it is started again. -/
-def ended (rt : Runtime sys) : Async (Option IO.Error) := do
-  return (← await rt.finished.result?).join
+/-- Wait until the runtime has ended. -/
+def ended (rt : Runtime sys) : Async Unit := do
+  discard <| await rt.finished.result?
 
 end Runtime
 

@@ -15,7 +15,8 @@ does, on the request's own task:
   the hash it was made against, and the log-in's transaction aborts when another is stored by
   then (`Rookery.logIn`). The password is then dropped,
   so no request that enters holds one. Argon2id is slow on purpose, and this work is done on the
-  request's own task, never on a worker of the system.
+  request's own task, never on a worker of the system. Whose hash the server reads is
+  `Web.hashToRead`, and what it answers when the read fails is `Web.entered`.
 - `prepare` puts in place of a session cookie, a signed token of the session's id and the
   account's name, and of an API token, a signed token of its generation and the account's name
   (`Auth.sign`), what one that verifies carried, so nothing in a request's body names an account.
@@ -328,6 +329,16 @@ def arrive (s : Settings) (now_s : Nat) (salt : ByteArray) (stored : Option Stri
       headers := r.headers ++ header
       body := (encodeForm (r.form.filter (·.1 != "password"))).toUTF8 }
   | _, _, _ => r
+
+def hashToRead (r : Http.Request) : Option String :=
+  if (Routes.logIn.match? r).isSome then r.field? "name" else none
+
+def entered (s : Settings) (now_s : Nat) (salt : ByteArray) (read : Option (Db.Result (Option String)))
+    (r : Http.Request) : Except Http.Response Http.Request :=
+  match read with
+  | none => .ok (arrive s now_s salt none r)
+  | some (.committed stored) => .ok (arrive s now_s salt stored r)
+  | some _ => .error (Http.Response.text "rookery is not available; try again.\n" 503)
 
 /-- The name of a log-in or sign-up form, and what `arrive` wrote of its password. -/
 def credentials (s : Settings) (header : String) (r : Http.Request) :

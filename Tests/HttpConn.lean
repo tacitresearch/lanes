@@ -14,8 +14,9 @@ and checks what the connection promises.
 
 The stream pipelines three requests: a `GET`, a `POST` that asks for `100 Continue`, and a
 `HEAD` that closes the connection; a second stream has a request the reader refuses between two
-it reads, after two. The limits are small, so that the room of the buffer and the bound on requests in
-flight both come into play.
+it reads, after two; a third has a request with a chunked body between two without one. The
+limits are small, so that the room of the buffer and the bound on requests in flight both come
+into play.
 -/
 
 namespace Tests.HttpConn
@@ -35,6 +36,11 @@ def smuggled : ByteArray :=
   ("GET /a HTTP/1.1\r\nHost: h\r\n\r\n" ++ "GET /z HTTP/1.1\r\nHost: h\r\n\r\n"
     ++ "GET /b HTTP/1.1\r\nHost: h\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx"
     ++ "GET /c HTTP/1.1\r\nHost: h\r\n\r\n").toUTF8
+
+def chunked : ByteArray :=
+  ("GET /a HTTP/1.1\r\nHost: h\r\n\r\n"
+    ++ "POST /b HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nxy\r\n1\r\nz\r\n0\r\n\r\n"
+    ++ "GET /c HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").toUTF8
 
 /-- The requests the reader reads in turn from the whole stream, up to one that closes, and the
 refusal that ends them, if one does. -/
@@ -78,7 +84,7 @@ structure World where
   wasFull : Bool := false
 
 def key (w : World) :=
-  ((w.conn.buffer, w.conn.pos, w.conn.need, w.conn.slots, w.conn.written, w.conn.reading,
+  ((w.conn.buffer, w.conn.pos, w.conn.need, w.conn.seen, w.conn.slots, w.conn.written, w.conn.reading,
       w.conn.closed, w.conn.stage, w.conn.since_ms, w.conn.continued, w.conn.inflow, w.conn.unsent),
     (w.now, w.read, w.ended, w.stopped, w.submitted.map (·.1), w.answered, w.twice, w.stranger),
     (w.out, w.stray, w.pieced, w.overdue, w.wasFull))
@@ -197,18 +203,28 @@ def properties (stream : ByteArray) : List (Property World) :=
     .sometimes "a request is refused or times out" fun w =>
       (writes w).any fun (seq, _) => !(w.submitted.any (·.1 == seq)) ]
 
+/-- The connection remembers that it has read a chunk of a chunked body, and reads on after it. -/
+def readOn (w : World) : Bool :=
+  match w.conn.seen with
+  | .chunks _ reached => 0 < reached.size
+  | .head _ => false
+
 /-- Not a constant, so that the search runs when the tests do, not whenever the test binary
 starts, as it does for each child process. -/
-@[never_extract] def report (stream : ByteArray) := search (model stream) (properties stream) {} id
+@[never_extract] def report (stream : ByteArray) (more : List (Property World) := []) :=
+  search (model stream) (properties stream ++ more) {} id
 
 def checks : IO (List (String × Bool)) := do
   let pipelined := report pipelined
   let smuggled := report smuggled
+  let chunked := report chunked [.sometimes "a chunked body is read on from a chunk after its first" readOn]
   return [
     ("http conn: against a client that sends in any pieces, pipelines and leaves, every promise "
       ++ "holds", pipelined.ok),
     ("http conn: and with a request the reader refuses between two it reads",
-      smuggled.ok)]
+      smuggled.ok),
+    ("http conn: and with a chunked body, which is read on from where reading it stopped",
+      chunked.ok)]
 
 def steps (c : Conn) (events : List Event) : Conn × List Action :=
   c.run cfg (events.map (0, ·))
@@ -252,7 +268,7 @@ def tests : List (String × Bool) :=
       ++ "what else comes is dropped, and the client leaving ends it", hangUp),
     ("http conn: the model reads three requests and refuses one",
       (readAll pipelined 8 0).1.length == 3 && (readAll smuggled 8 0).1.length == 2
-        && (readAll smuggled 8 0).2 == some .badRequest),
+        && (readAll smuggled 8 0).2 == some .badRequest && (readAll chunked 8 0).1.length == 3),
     ("http conn: 100 Continue is sent for a head that asks, and the body then read",
       let (_, actions) := steps {} [.received
         "POST /b HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n".toUTF8,

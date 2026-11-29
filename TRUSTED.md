@@ -36,7 +36,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The runtime shell
 
-`Lanes/Runtime/IO/Shell.lean`, 700 lines
+`Lanes/Runtime/IO/Shell.lean`, 695 lines
 
 - **Does:** It runs the actors on worker threads, with a thread for the timers and a watchdog.
 - **Trusted:**
@@ -61,7 +61,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 953 lines
+`Lanes/Web/IO/Server.lean`, 941 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -121,7 +121,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Waiting for a stop signal
 
-`Lanes/Runtime/IO/Signal.lean`, 55 lines
+`Lanes/Runtime/IO/Signal.lean`, 51 lines
 
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
@@ -378,7 +378,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 305 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 410 lines
+`Lanes/Services/Postgres/IO/Core.lean`, 432 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
 an attempt as `Stage.begin` and `Stage.next` say.
@@ -406,6 +406,12 @@ an attempt as `Stage.begin` and `Stage.next` say.
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.
   - `migrateOnce` runs the pending migrations in one transaction under an advisory lock.
+  - Nothing in an attempt throws once its `COMMIT` has been sent: `Session.exec` answers a
+    reply that is lost as `unknown`, and handing the connection back (`Pool.withSession`)
+    does not throw. `Store.attempts` catches whatever an attempt throws and takes the attempt
+    as one that did not commit (`Attempt.dropped`), which `Retry.next` tries again. So an
+    exception thrown after `COMMIT` was sent would run again a transaction that may have
+    committed.
 - **Not tested:** No mutant covers these three.
   - That an attempt is `SERIALIZABLE`. Read committed differs only when two calls interleave so
     that each writes what the other read. A test cannot arrange that through handlers whose
@@ -425,7 +431,9 @@ an attempt as `Stage.begin` and `Stage.next` say.
 - **Trusted:** `Http.serveStore` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown.
   `Postgres.Typed.serve` (`Lanes/Services/Postgres/IO/Serve.lean`) serves on loops exactly
-  when `Store.loopAddress?` and `onLoops` say a loop does all that is asked.
+  when `Store.loopAddress?` and `onLoops` say a loop does all that is asked. `Postgres.Typed.Store.call` throws only between
+  attempts: what an attempt throws, and what making the call's context throws, it catches
+  itself ("The typed store's driver").
 
 ### The worker of a jobs table
 

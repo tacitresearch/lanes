@@ -7,10 +7,10 @@ import Lanes.Services.Postgres
 The gate, and behind it each request's transaction run on PostgreSQL by the typed store's
 driver (`Postgres.Typed.serve`), after the migrations not yet run and a check that the tables
 and the sequence of ids are the declared ones (`Postgres.Typed.prepare`). The requests that only
-read (`Rookery.queries`) run read only. `arrive` gives `Web.arrive` the time, 16 random bytes
-and, for a log-in, the hash stored for its name, read in a transaction of its own; it decides
-nothing (rule 3.9). The log-in's own transaction aborts when the hash stored by then is another
-(`Rookery.logIn_against`), and the log-in is answered `503`.
+read (`Rookery.queries`) run read only. `arrive` gives `Web.entered` the time, 16 random bytes
+and what reading the hash `Web.hashToRead` names gave, read in a transaction of its own; it
+decides nothing (rule 3.9). The log-in's own transaction aborts when the hash stored by then is
+another (`Rookery.logIn_against`), and the log-in is answered `503`.
 -/
 
 namespace Rookery.Serve
@@ -36,19 +36,12 @@ def hashOf : Handler String (Option String) where
 
 abbrev Site (d : Deployment) := admittedFronted (Relay.system Ask Response) (Web.bridge d.settings)
 
-/-- What a request needs before it enters: the time, a salt, and a log-in's stored hash. A log-in
-whose hash cannot be read is answered `503`. -/
 def arrive (s : Web.Settings) (hashes : Postgres.Typed.Store String (Option String))
     (r : Http.Request) : IO (Except Http.Response Http.Request) := do
   let now_s := (← Log.wallMs) / 1000
   let salt ← Lanes.randomBytes 16
-  let name := if (Web.Routes.logIn.match? r).isSome then r.field? "name" else none
-  match name with
-  | none => return .ok (Web.arrive s now_s salt none r)
-  | some n =>
-    match ← (hashes.call n).block with
-    | .committed stored => return .ok (Web.arrive s now_s salt stored r)
-    | _ => return .error (Http.Response.text "rookery is not available; try again.\n" 503)
+  let read ← (Web.hashToRead r).mapM fun n => (hashes.call n).block
+  return Web.entered s now_s salt read r
 
 /-- Serve, or the problems that stop it: a database that cannot be reached, a migration that
 fails, tables other than the declared ones, or a sequence other than `ids`. -/

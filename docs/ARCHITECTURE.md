@@ -70,7 +70,9 @@ An effect is a row.
   outbox.
 - A worker performs the job under the row's id as the idempotency key.
 - A key a client sends to act once is a row too (`Keys.once`).
-- So an effect is performed only for a transaction that committed.
+- So an effect is performed only for a transaction that committed, where the application's
+  transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
+  once", has the claim and its premise).
 
 Invariants are proved per transaction.
 
