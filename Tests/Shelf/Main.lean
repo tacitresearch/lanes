@@ -73,13 +73,15 @@ def main (args : List String) : IO UInt32 := do
   unless problems.isEmpty do
     IO.eprintln s!"shelf: not started: {problems}"
     return 1
+  let calls ← Postgres.Typed.Counts.new
   let store : Postgres.Typed.Store Request Answer :=
-    { pool := ← Postgres.Pool.new postgres, handler := handler {}, ids := ← Postgres.Typed.Source.new ids }
+    { pool := ← Postgres.Pool.new postgres, handler := handler {}, ids := ← Postgres.Typed.Source.new ids
+      queries := queries {}, kind := Request.kind, counts := some calls }
   let server ← (start {
     settings
     server := { host := d.host, port := port.toUInt16, idle_ms := d.idle_ms
                 ops := { readinessPath := some "/readyz", livenessPath := some "/healthz"
-                         metricsPath := some "/metrics", accessLog := .stderr } }
+                         metricsPath := some "/metrics", metrics := calls.metrics, accessLog := .stderr } }
     signIn := { providers := [(← provider d.discovery, d.client)], secure := settings.secure } }
       store.call).block
   IO.println s!"shelf listening on http://{d.host}:{server.port.getD 0}"

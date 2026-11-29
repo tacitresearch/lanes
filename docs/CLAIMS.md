@@ -286,7 +286,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Counter
 
-- The count never passes its limit, in every database the store may hold. proved (no axiom gate): `Counter.within_always`, `Counter.preserves`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
+- The count never passes its limit, in every database the store may hold. proved: `Counter.within_always`, `Counter.preserves`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
+- limit: An increment whose result is unknown is answered `500` and is not sent again by the application: the count may or may not have changed, and the client looks before it tries again. No idempotency key makes a second try safe.
 
 ## Bank
 
@@ -329,6 +330,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 - A request changes only the rows of the account it is made as, so only a post's author deletes it. proved: `Rookery.others_kept`, `Txn.All.others`
 - No window holds more than `maxPerWindow` posts and no account more than `maxFailures` failed log-ins, in every database the store may hold. proved: `Rookery.bounded_always`. trusts: "Models of external services"
+- A log-in's password is checked against a hash read in a transaction of its own, and the log-in's transaction commits only where the hash it reads is that one; otherwise it writes nothing and the log-in is answered `503`. proved: `Rookery.logIn_against`. checked: `examples/rookery/Check.lean`
+- limit: A log-in that arrives while another log-in stores the member's hash again at a new cost, or while the name's sign-up commits, is answered `503` and succeeds when sent again. No request changes a password.
 
 ## Shared expenses
 

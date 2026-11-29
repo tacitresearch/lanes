@@ -9,8 +9,9 @@ import Lanes.Services.Postgres
 # todo-db
 
 A to-do list kept in PostgreSQL through the typed store (`Lanes/Db/`). Each request is handled by
-one pure transaction (`handler`): add a to-do, complete one, remove one, list a user's. A to-do's
-id is chosen in Lean, one more than the largest; the database assigns nothing.
+one pure transaction (`handler`): add a to-do, complete one, remove one, list a user's. Listing
+is a query (`list`, named in `queries`), which the store runs read only. A to-do's id is the
+call's fresh id (`Handler.Ctx.id`).
 
 A user's to-dos are unique by title. No constraint says so: `add` first looks the title up by the
 index `by_title`, and inserts only if it is not there. `TodoDb/Proofs.lean` proves that every
@@ -96,6 +97,9 @@ def remove (owner id : Int64) : Txn Answer := do
     else pure .missing
   | none => pure .missing
 
+def list (owner : Int64) : Query Answer :=
+  .list <$> todos.query.scan { table := todos.table, index := some todos.byTitle, eq := [.int owner], limit := list_max }
+
 /-- Each call is given one fresh id (`Handler.ids`), which an `add` gives its to-do. -/
 def handler (checked : Bool) : Handler Request Answer where
   ids := 1
@@ -103,7 +107,11 @@ def handler (checked : Bool) : Handler Request Answer where
     | .add owner title => add checked (c.id 0) owner title
     | .complete owner id => complete owner id
     | .remove owner id => remove owner id
-    | .list owner => .list <$> todos.scan { table := todos.table, index := some todos.byTitle, eq := [.int owner], limit := list_max }
+    | .list owner => (list owner).txn
+
+def queries (checked : Bool) : Queries (handler checked)
+  | .list owner => some ⟨list owner, fun _ => rfl⟩
+  | _ => none
 
 /-! ## The actor -/
 

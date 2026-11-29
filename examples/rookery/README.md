@@ -45,13 +45,15 @@ acted on is refused (`409`).
   (the members so far), `api_keys` (the API changes acted on, `Lanes.Db.Keys`), and the failed
   log-ins and open sessions of `Lanes/Web/Auth/Rows.lean`. A post's id and a session's are the
   call's fresh id (`Handler.Ctx.id`), which the store draws from the sequence `lanes_ids`, 1024
-  at a time.
+  at a time. A profile and a bot's timeline only read: each is a query (`Query`), named in
+  `queries`, which the store runs read only.
 - `Rookery/Web.lean`: the pages, the API and the bridge, and what is done where a request
   arrives, before it enters: the time it arrived, a sign-up's password hashed with a random salt
   (`Auth.Password.hash`), a log-in's checked against the stored hash (`Auth.Password.verify`).
 - `Rookery/Serve.lean`: the gate, and behind it each request's transaction run on PostgreSQL
   (`Postgres.Typed.serve`), and `arrive`, which reads a log-in's stored hash in a transaction of
-  its own. It decides nothing.
+  its own. It decides nothing. The log-in's transaction aborts when the hash stored by then is
+  another than the one its password was checked against, and the log-in is answered `503`.
 - `migrations/`: the tables, in SQL.
 
 Time is the request's, in seconds. A window lasts `window_s` from its first post; a lock lifts at
@@ -73,6 +75,7 @@ every run: with lost `COMMIT`s, failures, retries, calls taking effect late, and
 | No window holds more than `maxPerWindow` posts, and no account more than `maxFailures` failed log-ins, an account with that many being locked, in every database the store may hold | `bounded_always` |
 | A response names the account the request was made as, the only one the bridge signs a session or a token for; no reply carries a password, a hash or another account's name (`Reply` holds none) | `handler_name` |
 | An API change sent again with its `seq`, while its key is stored, writes nothing | `api_again` |
+| A log-in's transaction commits only where the hash it reads for the member is the one the password was checked against | `logIn_against` |
 
 Each rests on one fact proved once: every operation every transaction may ask is `Good` for the
 account the request is made as (`run_good`): on a table of the schema, a write to a member's

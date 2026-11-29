@@ -35,8 +35,9 @@ and in `examples/rookery`:
    (`Query`), whose type has no write, and the store runs the requests its `queries` names
    read only.
 7. The task the call ends on gives the gate the answer, which the bridge renders
-   (`Direct.replied`). If the request's deadline passed first, the gate has answered `504`, and
-   it drops the store's answer.
+   (`Direct.replied`). A call that failed did nothing, and one whose result is unknown may have
+   committed: the bridge answers the two apart. If the request's deadline passed first, the gate
+   has answered `504`, and it drops the store's answer.
 
 The store tries a transaction again on a conflict, at the same context. The transaction is all
 the request does, so trying it again repeats nothing.
@@ -161,7 +162,8 @@ the axiom gate that lists its theorems.
 The applications are in `examples/`, each its own Lake package that requires Lanes as a user
 would. `examples/README.md` gives the order to read them in.
 
-- **Counter**: what `lanes new` writes, a count kept in PostgreSQL. `examples/counter`.
+- **Counter**: what `lanes new` writes, a count kept in PostgreSQL. `examples/counter`. Gate:
+  `examples/counter/Counter/Proofs/Axioms.lean`.
 - **Bank**: accounts as actors that move money, also served over HTTP. `examples/bank`,
   `examples/bank-web`. Gate: `examples/bank/Bank/Proofs/Axioms.lean`.
 - **Key-value store**: a store with front ends, whose read cache breaks refinement.

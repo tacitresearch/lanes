@@ -5,11 +5,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Semantics
 
 /-!
-The weakest precondition of `Lanes/Db/Wp.lean`, measured on the counter. The table, the
-configuration and the handler are those of `examples/counter/Counter/Counter.lean`, and the three
-results are those of `examples/counter/Counter/Proofs.lean`, which proves them by inversion on
-`Txn.run`: `current_within`, `upsert_within` and `preserves`. Here each is a `wp` statement
-that `txn_wp` rewrites to a goal about rows and `grind` closes.
+The weakest precondition of `Lanes/Db/Wp.lean`, on the counter of
+`examples/counter/Counter/Counter.lean` with its read as a transaction, so that no request is a
+query and `preserves` is by `Preserves.of_wp` with a case for the read.
+`examples/counter/Counter/Proofs.lean` proves the same invariant with the read as a query. Each
+result is a `wp` statement that `txn_wp` rewrites to a goal about rows and `grind` closes.
 
 `sweep` and `rewrite` pin the rest of the lemma set: every operation, typed and untyped, an
 abort, and a `match` on what a scan answered, which is split by hand.

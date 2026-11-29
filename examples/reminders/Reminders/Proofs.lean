@@ -28,11 +28,8 @@ open Lanes Lanes.Db Lanes.Db.Jobs
 
 variable (config : Config)
 
-theorem answer_reads (notice : String) : (answer config notice).Reads :=
-  Txn.Reads.bind (Txn.Reads.bind (TableOf.scan_reads _ _) fun _ => .pure _) fun _ => .pure _
-
-theorem answer_keeps (notice : String) : queue.Keeps (answer config notice) :=
-  Queue.Keeps.of_reads (answer_reads config notice)
+theorem answer_keeps (notice : String) : queue.Keeps (answer config notice).txn :=
+  Queue.Keeps.of_reads (answer config notice).txn_reads
 
 theorem act_keeps (id : Int64) : ∀ x, queue.Keeps (act config id x)
   | .list => answer_keeps config _
