@@ -102,9 +102,11 @@ def allows (events : List Event) : Bool :=
   (({ worlds := [{ db := start }] } : State Ask Int64).run {} handler (fun _ => [{}]) events).isSome
 
 def modelTests : List (String × Bool) :=
-  [ ("query: an application's queries are queries beside a worker's handler, whose requests are none",
-      let beside := Jobs.besideQueries queries (fun (_ : Unit) => (Txn.pure () : Txn Unit))
-      (beside (.inl .read)).isSome && (beside (.inl .add)).isNone && (beside (.inr ())).isNone),
+  [ ("query: an application's queries and a worker's listing are queries beside each other, and a claim is none",
+      let outbox : Jobs.Queue String := { name := "outbox", payload := Jobs.Payload.text }
+      let beside := Jobs.besideQueries queries (outbox.queries {})
+      (beside (.inl .read)).isSome && (beside (.inl .add)).isNone && (beside (.inr (.due 0 1))).isSome
+        && (beside (.inr (.claim 0 0))).isNone && (beside (.inr (.finish 0 0 0 .ok))).isNone),
     ("query model: a query sent after a write was answered reads it",
       allows [call 0 .add, reply 0 (.committed 1), call 1 .read, reply 1 (.committed 1)]
         && !allows [call 0 .add, reply 0 (.committed 1), call 1 .read, reply 1 (.committed 0)]),

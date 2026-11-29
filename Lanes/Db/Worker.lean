@@ -14,11 +14,18 @@ public import Lanes.Core.Join
 # The worker: jobs out of the table, through an adapter, and their answers back in
 
 The worker is an actor whose step is pure: it decides, and the runtime and the adapters only
-carry out what it emits (rule 3.9). At each `tick` it claims the jobs due (`Jobs.Req.claim`),
-one claim at a time, with as many as it has room for. Each job a committed claim gives it is an
+carry out what it emits (rule 3.9). At each `tick` with room for a job it lists the jobs due
+(`Jobs.Req.due`), then claims jobs of the listing one at a time, each by its id in a transaction
+of its own (`Jobs.Req.claim`), while it has room. Each job a committed claim gives it is an
 attempt: an output `run`, which the job's adapter performs (the HTTP client, SES, S3, a payment
 service) with the job's id as the idempotency key, and whose answer, or `unknown`, comes back
 as `ran`. The worker then records it (`Jobs.Req.finish`), with what `classify` makes of it.
+
+Workers on one table list the same jobs. A listing asks for `spread` times the jobs the worker
+has room for, and the worker claims one part of it (`chosen`): the part moves with each listing
+and starts at the worker's `salt`, a number its process drew, so two workers seldom claim the
+same jobs. Of every `spread` listings in a row, one claims the earliest jobs
+(`chosen_earliest`).
 
 It keeps nothing that a restart may not lose. A claim whose answer is lost, an attempt whose
 answer never comes, a `finish` that fails: the lease of the job runs out, and the next claim
@@ -47,8 +54,11 @@ structure Config (R : Type) where
   bounds the adapter's own timeout and does not replace it: an attempt waits for the shorter of
   the two, so that a shorter timeout the application gave its client holds. -/
   attempt_ms : Nat := 30000
-  /-- A claim not answered in this long is given up on, and the next tick claims again. -/
+  /-- A listing or a claim not answered in this long is given up on, and the next tick lists
+  again. -/
   claim_ms : Nat := 30000
+  /-- A listing asks for this many times the jobs the worker has room for, at least one. -/
+  spread : Nat := 4
   /-- What an answer of the adapter means. -/
   classify : R → Verdict
 
@@ -62,14 +72,21 @@ structure Attempt where
 structure State where
   /-- The latest time a tick gave. -/
   now_ms : Int64 := 0
-  /-- The claim out, if any: its call and when it was sent. -/
+  /-- The latest salt a tick gave. -/
+  salt : Nat := 0
+  /-- The listing or the claim out, if any: its call and when it was sent. -/
   claim : Option (Nat × Int64) := none
+  /-- The jobs chosen from the last listing and not yet claimed. -/
+  listed : List Int64 := []
   running : List Attempt := []
   nextCall : Nat := 0
+  /-- The listings answered. -/
+  turn : Nat := 0
   deriving DecidableEq, Repr, Hashable
 
 inductive In (Q A W R : Type) where
-  | tick (now_ms : Int64)
+  /-- The wall clock's time, and a number the process drew at its start. -/
+  | tick (now_ms : Int64) (salt : Nat)
   | store (reply : Db.Reply (A ⊕ Ans W))
   | ran (id lease : Int64) (reply : Rpc.Reply R)
   /-- A transaction of the application, in the model only. -/
@@ -107,31 +124,62 @@ def expire (s : State) (now_ms : Int64) : List Attempt :=
 
 def free (s : State) : Nat := cfg.jobs.batch_max - s.running.length
 
-/-- Whether a claim is out, sent less than `claim_ms` ago. -/
+/-- Whether a listing or a claim is out, sent less than `claim_ms` ago. -/
 def waiting (s : State) (now_ms : Int64) : Bool :=
   match s.claim with
   | some (_, sent) => now_ms < sent + Int64.ofNat cfg.claim_ms
   | none => false
 
-def tick (s : State) (now_ms : Int64) : State × List (Eff Q A W R) :=
-  let s := { s with now_ms, running := expire cfg s now_ms }
+def tick (s : State) (now_ms : Int64) (salt : Nat) : State × List (Eff Q A W R) :=
+  let s := { s with now_ms, salt, running := expire cfg s now_ms }
   if waiting cfg s now_ms || free cfg s = 0 then (s, [])
   else
-    let (s', e) := call s (.inr (.claim now_ms (free cfg s)))
-    ({ s' with claim := some (s.nextCall, now_ms) }, [e])
+    let (s', e) := call s (.inr (.due now_ms (cfg.spread * free cfg s)))
+    ({ s' with claim := some (s.nextCall, now_ms), listed := [] }, [e])
 
 def attempt (j : Job W) : Eff Q A W R := .emit (.run j.id j.lease cfg.attempt_ms j.work)
 
-/-- The answer to a call to the store: a committed claim starts an attempt at each job it
-gives, as many as there is room for; any other answer needs nothing. -/
-def stored (s : State) (r : Db.Reply (A ⊕ Ans W)) : State × List (Eff Q A W R) :=
-  let s := if s.claim.map (·.1) = some r.id then { s with claim := none } else s
-  match r.result with
-  | .committed (.inr (.claimed jobs)) =>
-    let taken := jobs.take (free cfg s)
-    ({ s with running := s.running ++ taken.map fun j => ⟨j.id, j.lease, s.now_ms⟩ },
-      taken.map (attempt cfg))
+/-- The jobs of a listing the worker claims: as many as it has room for, from the part its
+salt and its turn name, or from the start when that part is empty. -/
+def chosen (s : State) (ids : List Int64) : List Int64 :=
+  let part := ids.drop ((s.salt + s.turn) % cfg.spread * free cfg s)
+  (if part.isEmpty then ids else part).take (free cfg s)
+
+omit [DecidableEq R] in
+theorem chosen_earliest (s : State) (ids : List Int64) (h : (s.salt + s.turn) % cfg.spread = 0) :
+    chosen cfg s ids = ids.take (free cfg s) := by
+  simp [chosen, h]
+
+/-- A committed claim that gives a job starts an attempt at it, if there is room. -/
+def started (s : State) : Db.Result (A ⊕ Ans W) → State × List (Eff Q A W R)
+  | .committed (.inr (.claimed (some j))) =>
+    if free cfg s = 0 then (s, [])
+    else ({ s with running := s.running ++ [⟨j.id, j.lease, s.now_ms⟩] }, [attempt cfg j])
   | _ => (s, [])
+
+/-- A listing answered: its jobs chosen, and the turn counted. -/
+def listing (s : State) : Db.Result (A ⊕ Ans W) → State
+  | .committed (.inr (.due ids)) => { s with listed := chosen cfg s ids, turn := s.turn + 1 }
+  | _ => s
+
+/-- Claim the next job chosen, while there is room. -/
+def claimNext (s : State) : State × List (Eff Q A W R) :=
+  match s.listed with
+  | id :: rest =>
+    if free cfg s = 0 then ({ s with claim := none, listed := [] }, [])
+    else
+      let (s', e) := call s (.inr (.claim id s.now_ms))
+      ({ s' with claim := some (s.nextCall, s.now_ms), listed := rest }, [e])
+  | [] => ({ s with claim := none }, [])
+
+/-- The answer to a call to the store. A committed claim starts an attempt. The answer to the
+listing or the claim that is out goes on to the next job chosen. -/
+def stored (s : State) (r : Db.Reply (A ⊕ Ans W)) : State × List (Eff Q A W R) :=
+  let (s, runs) := started cfg s r.result
+  if s.claim.map (·.1) = some r.id then
+    let (s, claims) := claimNext cfg (listing cfg s r.result)
+    (s, runs ++ claims)
+  else (s, runs)
 
 /-- An attempt's answer, recorded. An answer to an attempt the worker does not hold (one from
 before a restart) is recorded too: the lease says whether it still counts. -/
@@ -144,7 +192,7 @@ def ran (s : State) (id lease : Int64) (reply : Rpc.Reply R) : State × List (Ef
   (s, [e])
 
 def step (s : State) : In Q A W R → State × List (Eff Q A W R)
-  | .tick now_ms => tick cfg s now_ms
+  | .tick now_ms salt => tick cfg s now_ms salt
   | .store r => stored cfg s r
   | .ran id lease reply => ran cfg s id lease reply
   | .submit q => let (s, e) := call s (.inl q); (s, [e])
@@ -218,7 +266,7 @@ def callPort {M : Type} (render : W → M) : Email.Port (sig Q A W R) M R where
 /-- The inputs the clients of the worker's model send: ticks, and the application's
 transactions. -/
 def isClient : In Q A W R → Bool
-  | .tick _ | .submit _ => true
+  | .tick .. | .submit _ => true
   | _ => false
 
 /-- The inputs the service does not send: all but answers to attempts and the events it

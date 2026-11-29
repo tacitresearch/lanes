@@ -180,8 +180,14 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Jobs.Queue.enqueue_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.enqueue_keeps
 
-/-- info: 'Lanes.Db.Jobs.Queue.claim_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claim_length
+/-- info: 'Lanes.Db.Jobs.Queue.listDue_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.listDue_length
+
+/-- info: 'Lanes.Db.Jobs.Queue.listDue_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.listDue_all
+
+/-- info: 'Lanes.Db.Jobs.Queue.claim_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claim_stale
 
 /-- info: 'Lanes.Db.Jobs.Queue.claim_attempts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claim_attempts
@@ -212,11 +218,14 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.Db.Keys.once_again
 
 -- Lanes.Db.Worker
+/-- info: 'Lanes.Db.Worker.chosen_earliest' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.Worker.chosen_earliest
+
 /-- info: 'Lanes.Db.Worker.attemptOf_attemptNumber' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.attemptOf_attemptNumber
 
 -- Lanes.Db.WorkerSound
-/-- info: 'Lanes.Db.Worker.stored_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Lanes.Db.Worker.stored_runs' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.stored_runs
 
 /-- info: 'Lanes.Db.Worker.committed_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/

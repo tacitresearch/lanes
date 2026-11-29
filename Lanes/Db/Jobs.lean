@@ -21,9 +21,12 @@ The transactions:
 - `enqueue` adds a job in the requester's transaction, under an id the requester gives: a fresh
   one of its handler's context (`Handler.Ctx.id`). A key already in the table makes it a no-op,
   which answers the job that holds it: a request that enqueues twice enqueues once.
-- `claim` takes the jobs due by `now_ms`, earliest first, at most `limit`: each is leased, so
+- `listDue` reads the ids of the jobs due by `now_ms`, earliest first, at most `limit`. It is a
+  query, so it writes nothing and a driver may run it read only.
+- `claim` takes one job by its id, if it is still pending and due by `now_ms`: it is leased, so
   that it is due again `lease_ms` later if no answer comes, and its attempts are counted. A job
-  whose attempts are all used is failed instead of being taken again.
+  whose attempts are all used is failed instead of being taken again. A listing may be stale by
+  the time of the claim, so the claim reads the job again.
 - `finish` records the answer to one attempt: done, failed, or due again after a backoff. The
   attempt is named by the job's `lease`, which every claim and every finish changes, so an answer
   to an older attempt, or a second answer to this one, changes nothing.
@@ -202,8 +205,8 @@ structure Queue (W : Type) where
 /-- The key is unique: a second job under one key is refused by the index itself. -/
 def byKey : Index := { name := "by_key", columns := [1], unique := true }
 
-/-- Pending jobs by the time they are due. -/
-def byDue : Index := { name := "by_due", columns := [4, 3] }
+/-- Pending jobs by the time they are due, then by id: the order `due` reads them in. -/
+def byDue : Index := { name := "by_due", columns := [4, 3, 0] }
 
 def columns : List Column :=
   [{ name := "id", ty := .int }, { name := "key", ty := .text }, { name := "work", ty := .text },
@@ -257,17 +260,21 @@ def enqueue (id : Int64) (key : String) (work : W) (due_ms : Int64) (every_ms : 
     let job : Job W := { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0, every_ms }
     if ← q.rows.insert job then pure (.added id) else .abort "the job's id is taken"
 
-/-- Lease each job, and answer those leased for an attempt. -/
-def claimAll (cfg : Config) (now_ms : Int64) : List (Job W) → Txn (List (Job W))
-  | [] => pure []
-  | j :: js => do
-    let j' := cfg.claimed now_ms j
-    let _ ← q.rows.update j'
-    let rest ← claimAll cfg now_ms js
-    pure (if j'.status = .pending then j' :: rest else rest)
+/-- The ids of the pending jobs due by `now_ms`, earliest first, at most `limit`. -/
+def listDue (now_ms : Int64) (limit : Nat) : Query (List Int64) := do
+  return (← q.rows.query.scan (q.due now_ms (min limit Scan.limit_max))).map (·.id)
 
-def claim (cfg : Config) (now_ms : Int64) (limit : Nat) : Txn (List (Job W)) := do
-  q.claimAll cfg now_ms (← q.rows.scan (q.due now_ms (min limit (min cfg.batch_max Scan.limit_max))))
+/-- Lease the job `id` if it is pending and due by `now_ms`, and answer it if it is leased for
+an attempt. -/
+def claim (cfg : Config) (id now_ms : Int64) : Txn (Option (Job W)) := do
+  match ← q.rows.get [.int id] with
+  | some j =>
+    if j.status = .pending ∧ j.due_ms ≤ now_ms then
+      let j' := cfg.claimed now_ms j
+      let _ ← q.rows.update j'
+      pure (if j'.status = .pending then some j' else none)
+    else pure none
+  | none => pure none
 
 /-- Record the answer to the attempt `lease` of job `id`: whether it was that job's current
 attempt, and so counted. -/
@@ -296,19 +303,31 @@ end Queue
 /-! ## The worker's transactions -/
 
 inductive Req where
-  | claim (now_ms : Int64) (limit : Nat)
+  | due (now_ms : Int64) (limit : Nat)
+  | claim (id now_ms : Int64)
   | finish (id lease now_ms : Int64) (verdict : Verdict)
   deriving DecidableEq, Repr, Hashable
 
 inductive Ans (W : Type) where
-  | claimed (jobs : List (Job W))
+  | due (ids : List Int64)
+  | claimed (job : Option (Job W))
   | finished (counted : Bool)
   deriving DecidableEq, Repr, Hashable
 
 /-- The worker's requests, as transactions on the queue. -/
 def Queue.handler {W : Type} (q : Queue W) (cfg : Config) : Req → Txn (Ans W)
-  | .claim now_ms limit => .claimed <$> q.claim cfg now_ms limit
+  | .due now_ms limit => (Ans.due <$> q.listDue now_ms limit).txn
+  | .claim id now_ms => .claimed <$> q.claim cfg id now_ms
   | .finish id lease now_ms v => .finished <$> q.finish cfg id lease now_ms v
+
+/-- The requests of a worker that are queries, each with the query its transaction embeds. -/
+abbrev WorkerQueries {R B : Type} (worker : R → Txn B) : Type :=
+  (r : R) → Option { x : Query B // worker r = x.txn }
+
+/-- The worker's listing is a query. -/
+def Queue.queries {W : Type} (q : Queue W) (cfg : Config) : WorkerQueries (q.handler cfg)
+  | .due now_ms limit => some ⟨Ans.due <$> q.listDue now_ms limit, rfl⟩
+  | _ => none
 
 /-- An application's handler and the worker's transactions, on one database. The context is the
 application's. -/
@@ -318,11 +337,13 @@ def beside {Q A R B : Type} (app : Handler Q A) (worker : R → Txn B) : Handler
     | .inl q => .inl <$> app.txnAt c q
     | .inr r => .inr <$> worker r
 
-/-- The application's queries, as queries of its handler beside a worker's. -/
+/-- The application's queries and the worker's, as queries of the two handlers on one
+database. -/
 def besideQueries {Q A R B : Type} {app : Handler Q A} (queries : Queries app)
-    (worker : R → Txn B) : Queries (beside app worker)
+    {worker : R → Txn B} (workerQueries : WorkerQueries worker) : Queries (beside app worker)
   | .inl q => (queries q).map fun r =>
     ⟨.inl <$> r.val, fun c => by rw [Query.txn_map, ← r.property c]; rfl⟩
-  | .inr _ => none
+  | .inr r => (workerQueries r).map fun x =>
+    ⟨.inr <$> x.val, fun _ => by rw [Query.txn_map, ← x.property]; rfl⟩
 
 end Lanes.Db.Jobs
