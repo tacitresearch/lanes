@@ -48,18 +48,20 @@ namespace Queue
 /-- The jobs of the table. -/
 def jobs (db : Db) : List (Job W) := (db.rows q.name).filterMap q.ofRow
 
-/-- No two jobs of the table have one id and different work. -/
+/-- No two jobs of the table have one id. -/
 def Functional (db : Db) : Prop :=
-  ∀ j ∈ q.jobs db, ∀ j' ∈ q.jobs db, j.id = j'.id → j.work = j'.work
+  ∀ j ∈ q.jobs db, ∀ j' ∈ q.jobs db, j.id = j'.id → j = j'
 
-/-- The table has a job with this id and this work. -/
-def Has (db : Db) (id : Int64) (w : W) : Prop := ∃ j ∈ q.jobs db, j.id = id ∧ j.work = w
+/-- The table has the job of this run with this work, and a job that runs once is at this
+run. -/
+def Has (db : Db) (run : Run) (w : W) : Prop :=
+  ∃ j ∈ q.jobs db, j.id = run.job ∧ j.work = w ∧ (¬ 0 < j.every_ms → j.runs = run.number)
 
-/-- A transaction keeps every job of the table, with its id and work, and no id comes to have
-two works. -/
+/-- A transaction keeps every job of the table, with its id and work and, if it runs once, its
+run, and no id comes to have two jobs. -/
 def Keeps {α : Type} (t : Txn α) : Prop :=
   ∀ db a db', q.Functional db → t.run db = .ok (a, db') →
-    q.Functional db' ∧ ∀ id w, q.Has db id w → q.Has db' id w
+    q.Functional db' ∧ ∀ run w, q.Has db run w → q.Has db' run w
 
 variable {q}
 
@@ -69,7 +71,7 @@ theorem mem_jobs {db : Db} {j : Job W} : j ∈ q.jobs db ↔ ∃ x ∈ db.rows q
 theorem ofRow_some {x : Row} {j : Job W} (h : q.ofRow x = some j) : ∃ rest, x = .int j.id :: rest := by
   unfold ofRow at h
   split at h
-  · next id key work due status attempts lease every note =>
+  · next id key work due status attempts lease every note runs =>
     simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
     obtain ⟨_, _, _, _, rfl⟩ := h
     exact ⟨_, rfl⟩
@@ -96,7 +98,7 @@ theorem hasKey_iff {x : Row} {id : Int64} {j₀ : Job W} (h : q.ofRow x = some j
   simp [Table.hasKey, keyOf_of_ofRow h]
 
 theorem keeps_of_eq {db db' : Db} (h : q.jobs db' = q.jobs db) (hF : q.Functional db) :
-    q.Functional db' ∧ ∀ id w, q.Has db id w → q.Has db' id w := by
+    q.Functional db' ∧ ∀ run w, q.Has db run w → q.Has db' run w := by
   unfold Functional Has at *
   rw [h]
   exact ⟨hF, fun _ _ hh => hh⟩
@@ -174,17 +176,17 @@ theorem insert_keeps (j : Job W) : q.Keeps (q.rows.insert j) := by
       obtain ⟨x, hx, hj⟩ := mem_jobs.mp hj₀
       apply hfresh x hx
       rw [keyOf_of_ofRow hj, keyOf_toRow, heq]
-    refine ⟨fun a ha b hb hab => ?_, fun id w ⟨j₀, hj₀, hid, hw⟩ => ⟨j₀, (hmem j₀).mpr (.inr hj₀), hid, hw⟩⟩
+    refine ⟨fun a ha b hb hab => ?_, fun _ _ ⟨j₀, hj₀, hid, hw, hr⟩ => ⟨j₀, (hmem j₀).mpr (.inr hj₀), hid, hw, hr⟩⟩
     rcases (hmem a).mp ha with rfl | ha' <;> rcases (hmem b).mp hb with rfl | hb'
     · rfl
     · exact absurd hab.symm (hnew b hb')
     · exact absurd hab (hnew a ha')
     · exact hF a ha' b hb' hab
 
-/-- An update of a job to one with the id and work of a job the table has keeps it. -/
+/-- An update of a job the table has to the same job keeps it. -/
 theorem update_keeps (j : Job W) {db : Db} {b : Bool} {db' : Db} (hF : q.Functional db)
-    (hhas : q.Has db j.id j.work) (h : (q.rows.update j).run db = .ok (b, db')) :
-    q.Functional db' ∧ ∀ id w, q.Has db id w → q.Has db' id w := by
+    (hhas : ∃ j₁ ∈ q.jobs db, j₁.Same j) (h : (q.rows.update j).run db = .ok (b, db')) :
+    q.Functional db' ∧ ∀ run w, q.Has db run w → q.Has db' run w := by
   have ha := Txn.run_single h
   have hrows := rows_other ha rfl
   simp only [Op.writes, ↓reduceIte] at hrows
@@ -195,10 +197,7 @@ theorem update_keeps (j : Job W) {db : Db} {b : Bool} {db' : Db} (hF : q.Functio
       unfold jobs; rw [hrows]; exact congrArg _ hsame
     exact keeps_of_eq this hF
   · rw [hkey] at hmap
-    obtain ⟨j₁, hj₁, hid₁, hw₁⟩ := hhas
-    -- Every job the table holds with `j`'s id has its work.
-    have hwork : ∀ j₀ ∈ q.jobs db, j₀.id = j.id → j₀.work = j.work := fun j₀ hj₀ hid =>
-      (hF j₀ hj₀ j₁ hj₁ (hid.trans hid₁.symm)).trans hw₁
+    obtain ⟨j₁, hj₁, hid₁, -, hw₁, hevery₁, hruns₁⟩ := hhas
     have hmem : ∀ j', j' ∈ q.jobs db' ↔ (j' = j ∧ ∃ j₀ ∈ q.jobs db, j₀.id = j.id) ∨
         (j' ∈ q.jobs db ∧ j'.id ≠ j.id) := by
       intro j'
@@ -215,7 +214,7 @@ theorem update_keeps (j : Job W) {db : Db} {b : Bool} {db' : Db} (hF : q.Functio
               simp [Table.hasKey, Table.keyOf, table] at hk
               match x, hk with
               | v :: rest, hk => exact ⟨rest, by simp_all⟩
-            exact .inl ⟨rfl, j₁, hj₁, hid₁⟩
+            exact .inl ⟨rfl, j₁, hj₁, hid₁.symm⟩
           | some j₀ => exact .inl ⟨rfl, j₀, mem_jobs.mpr ⟨x, hx, hx'⟩, (hasKey_iff hx').mp hk⟩
         · simp only [hk, Bool.false_eq_true, ↓reduceIte] at hj
           exact .inr ⟨mem_jobs.mpr ⟨x, hx, hj⟩, fun heq => hk ((hasKey_iff hj).mpr heq)⟩
@@ -226,15 +225,17 @@ theorem update_keeps (j : Job W) {db : Db} {b : Bool} {db' : Db} (hF : q.Functio
           refine ⟨x, List.mem_map.mpr ⟨x, hx, ?_⟩, hx'⟩
           have : ¬ q.table.hasKey [.int j.id] x = true := fun hk => hne ((hasKey_iff hx').mp hk)
           simp [this]
-    refine ⟨fun a ha c hc hac => ?_, fun id w ⟨j₀, hj₀, hid, hw⟩ => ?_⟩
+    refine ⟨fun a ha c hc hac => ?_, fun run w ⟨j₀, hj₀, hid, hw, hr⟩ => ?_⟩
     · rcases (hmem a).mp ha with ⟨rfl, -⟩ | ⟨ha, hna⟩ <;> rcases (hmem c).mp hc with ⟨rfl, -⟩ | ⟨hc, hnc⟩
       · rfl
       · exact absurd hac.symm hnc
       · exact absurd hac hna
       · exact hF a ha c hc hac
     · by_cases hj : j₀.id = j.id
-      · exact ⟨j, (hmem j).mpr (.inl ⟨rfl, j₀, hj₀, hj⟩), hj ▸ hid, (hwork j₀ hj₀ hj).symm.trans hw⟩
-      · exact ⟨j₀, (hmem j₀).mpr (.inr ⟨hj₀, hj⟩), hid, hw⟩
+      · obtain rfl := hF j₀ hj₀ j₁ hj₁ (hj.trans hid₁)
+        exact ⟨j, (hmem j).mpr (.inl ⟨rfl, j₀, hj₀, hj⟩), hj ▸ hid, hw₁.trans hw,
+          fun h => (hruns₁ (hevery₁ ▸ h)).trans (hr (hevery₁ ▸ h))⟩
+      · exact ⟨j₀, (hmem j₀).mpr (.inr ⟨hj₀, hj⟩), hid, hw, hr⟩
 
 /-! ## What a read gives -/
 
@@ -325,7 +326,30 @@ theorem finished_work (cfg : Config) (now : Int64) (j : Job W) (v : Verdict) :
     (cfg.finished now j v).work = j.work := by
   unfold Config.finished; split <;> (try split) <;> rfl
 
-theorem has_of_mem {db : Db} {j : Job W} (h : j ∈ q.jobs db) : q.Has db j.id j.work := ⟨j, h, rfl, rfl⟩
+theorem has_of_mem {db : Db} {j : Job W} (h : j ∈ q.jobs db) : q.Has db j.run j.work :=
+  ⟨j, h, rfl, rfl, fun _ => rfl⟩
+
+theorem claimed_same (cfg : Config) (now : Int64) (j : Job W) : j.Same (cfg.claimed now j) := by
+  unfold Config.claimed; split <;> exact ⟨rfl, rfl, rfl, rfl, fun _ => rfl⟩
+
+theorem finished_same (cfg : Config) (now : Int64) (j : Job W) (v : Verdict) :
+    j.Same (cfg.finished now j v) := by
+  unfold Config.finished
+  split <;> (try split) <;> first
+    | exact ⟨rfl, rfl, rfl, rfl, fun _ => rfl⟩
+    | exact ⟨rfl, rfl, rfl, rfl, fun h => absurd ‹_› h⟩
+
+/-- **A claim keeps the run.** The job a claim leases is at the run it was at. -/
+theorem claimed_run (cfg : Config) (now : Int64) (j : Job W) : (cfg.claimed now j).run = j.run := by
+  unfold Config.claimed; split <;> rfl
+
+/-- **A success of a schedule ends the run, and nothing else does.** The job an answer leaves is
+at its next run when the answer is `ok` and the job runs again, and at the same run otherwise:
+after a failure, the next attempt is of the run that failed. -/
+theorem finished_run (cfg : Config) (now : Int64) (j : Job W) (v : Verdict) :
+    (cfg.finished now j v).run = if v = .ok ∧ 0 < j.every_ms then j.run.next else j.run := by
+  unfold Config.finished
+  cases v <;> simp only [reduceCtorEq, false_and, true_and, ↓reduceIte] <;> (try split) <;> rfl
 
 theorem run_map {α β : Type} (f : α → β) (t : Txn α) {db : Db} {b : β} {db' : Db}
     (h : (f <$> t).run db = .ok (b, db')) : ∃ a, t.run db = .ok (a, db') ∧ b = f a := by
@@ -335,7 +359,7 @@ theorem run_map {α β : Type} (f : α → β) (t : Txn α) {db : Db} {b : β} {
   exact ⟨a, h₁, rfl⟩
 
 theorem keeps_pure_run {α : Type} {a b : α} {db db' : Db} (hF : q.Functional db)
-    (h : (Txn.pure a).run db = .ok (b, db')) : q.Functional db' ∧ ∀ id w, q.Has db id w → q.Has db' id w :=
+    (h : (Txn.pure a).run db = .ok (b, db')) : q.Functional db' ∧ ∀ run w, q.Has db run w → q.Has db' run w :=
   Keeps.pure a db b db' hF h
 
 /-- The listing as a transaction: the scan of the jobs due, then their ids. -/
@@ -349,16 +373,16 @@ theorem listDue_txn (now : Int64) (limit : Nat) :
 one that was pending and due. -/
 theorem claim_keeps (cfg : Config) (id now : Int64) {db : Db} {out : Option (Job W)} {db' : Db}
     (hF : q.Functional db) (h : (q.claim cfg id now).run db = .ok (out, db')) :
-    q.Functional db' ∧ (∀ id w, q.Has db id w → q.Has db' id w) ∧
-      ∀ j', out = some j' → q.Has db' j'.id j'.work ∧
+    q.Functional db' ∧ (∀ run w, q.Has db run w → q.Has db' run w) ∧
+      ∀ j', out = some j' → q.Has db' j'.run j'.work ∧
         ∃ j ∈ q.jobs db, j.id = id ∧ j.status = .pending ∧ j.due_ms ≤ now ∧
           j' = cfg.claimed now j ∧ j'.status = .pending := by
   simp only [claim, Txn.bind_eq] at h
   obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
   obtain ⟨rfl, hr⟩ := get_mem h₁
   have hnone : (Txn.pure (none : Option (Job W))).run db₁ = .ok (out, db') →
-      q.Functional db' ∧ (∀ id w, q.Has db₁ id w → q.Has db' id w) ∧ ∀ j', out = some j' →
-        q.Has db' j'.id j'.work ∧ ∃ j ∈ q.jobs db₁, j.id = id ∧ j.status = .pending ∧ j.due_ms ≤ now ∧
+      q.Functional db' ∧ (∀ run w, q.Has db₁ run w → q.Has db' run w) ∧ ∀ j', out = some j' →
+        q.Has db' j'.run j'.work ∧ ∃ j ∈ q.jobs db₁, j.id = id ∧ j.status = .pending ∧ j.due_ms ≤ now ∧
           j' = cfg.claimed now j ∧ j'.status = .pending := fun h₂ => by
     obtain ⟨hF', hk⟩ := keeps_pure_run hF h₂
     simp only [Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₂
@@ -373,9 +397,9 @@ theorem claim_keeps (cfg : Config) (id now : Int64) {db : Db} {out : Option (Job
       obtain ⟨b, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv h₂
       simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₄
       obtain ⟨rfl, rfl⟩ := h₄
-      have hhas : q.Has db₁ (cfg.claimed now j).id (cfg.claimed now j).work := by
-        rw [claimed_id, claimed_work]; exact has_of_mem hj
-      obtain ⟨hF', hk⟩ := update_keeps _ hF hhas h₃
+      have hhas : q.Has db₁ (cfg.claimed now j).run (cfg.claimed now j).work := by
+        rw [claimed_run, claimed_work]; exact has_of_mem hj
+      obtain ⟨hF', hk⟩ := update_keeps _ hF ⟨j, hj, claimed_same cfg now j⟩ h₃
       refine ⟨hF', hk, fun j' hj' => ?_⟩
       split at hj'
       · next hp =>
@@ -396,8 +420,7 @@ theorem finish_keeps (cfg : Config) (id lease now : Int64) (v : Verdict) :
     obtain ⟨hj, -⟩ := hr j rfl
     simp only at h₂
     split at h₂
-    · refine update_keeps _ hF ?_ h₂
-      rw [finished_id, finished_work]; exact has_of_mem hj
+    · exact update_keeps _ hF ⟨j, hj, finished_same cfg now j v⟩ h₂
     · exact keeps_pure_run hF h₂
 
 theorem finishAll_keeps (cfg : Config) (now : Int64) : ∀ os, q.Keeps (q.finishAll cfg now os)
@@ -416,7 +439,7 @@ theorem cancel_keeps (key : String) : q.Keeps (q.cancel key) := by
     simp only at h₂
     split at h₂
     · exact update_keeps { j with status := .cancelled, lease := j.lease + 1 } hF
-        (⟨j, hjs j List.mem_cons_self, rfl, rfl⟩) h₂
+        ⟨j, hjs j List.mem_cons_self, rfl, rfl, rfl, rfl, fun _ => rfl⟩ h₂
     · exact keeps_pure_run hF h₂
 
 theorem enqueue_keeps (id : Int64) (key : String) (work : W) (due every : Int64) :
@@ -446,11 +469,11 @@ theorem keeps_beside {Q A : Type} {app : Handler Q A} (happ : ∀ c x, q.Keeps (
   | .inr r => Keeps.map _ (handler_keeps cfg r)
 
 /-- **A claim answers a job of the table.** A transaction beside the worker's that answers a
-job claimed is a claim, and that job is a job of the table after it, with its id and work. -/
+job claimed is a claim, and that job is a job of the table after it, with its run and work. -/
 theorem claimed_has {Q A : Type} (app : Handler Q A) (cfg : Config) (c : Handler.Ctx app.ids)
     (x : Q ⊕ Req) {db : Db} {j : Job W} {db' : Db} (hF : q.Functional db)
     (h : ((beside app (q.handler cfg)).txnAt c x).run db = .ok (.inr (.claimed (some j)), db')) :
-    q.Has db' j.id j.work := by
+    q.Has db' j.run j.work := by
   cases x with
   | inl x =>
     obtain ⟨a, -, ha⟩ := run_map _ _ h
@@ -551,7 +574,7 @@ theorem due_matches {now : Int64} {limit : Nat} {x : Row} {j : Job W} (hx : q.of
     ({ q.due now limit with table := q.table } : Scan).matches x = true := by
   unfold ofRow at hx
   split at hx
-  · next id key work dueV status attempts lease every note =>
+  · next id key work dueV status attempts lease every note runs =>
     simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at hx
     obtain ⟨w, -, st, hst, rfl⟩ := hx
     simp only at hp hdue
@@ -940,6 +963,27 @@ theorem finish_counted (cfg : Config) {id lease now : Int64} {v : Verdict} {db d
       rw [update_wrote h₂ j₁ hj₁ (by rw [finished_id, hid₁, hid]), finished_lease, hc.2]
     · simp at h₂
 
+/-- **A counted success of a schedule moves the job to its next run.** After a finish that
+counted, the job is at the next run of the one it was at when the answer is `ok` and the job
+runs again, and at the same run otherwise. -/
+theorem finish_run (cfg : Config) {id lease now : Int64} {v : Verdict} {db db' : Db}
+    (h : (q.finish cfg id lease now v).run db = .ok (true, db')) :
+    ∀ j' ∈ q.jobs db', j'.id = id → ∃ j ∈ q.jobs db, j.id = id ∧
+      j'.run = if v = .ok ∧ 0 < j.every_ms then j.run.next else j.run := by
+  simp only [finish, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  cases r with
+  | none => simp at h₂
+  | some j =>
+    obtain ⟨hj, hid⟩ := hr j rfl
+    simp only at h₂
+    split at h₂
+    · intro j₁ hj₁ hid₁
+      rw [update_wrote h₂ j₁ hj₁ (by rw [finished_id, hid₁, hid])]
+      exact ⟨j, hj, hid, finished_run cfg now j v⟩
+    · simp at h₂
+
 /-- **An answer counts once.** After a finish that counted, a finish of the same attempt
 changes nothing and is not counted. -/
 theorem finish_once (cfg cfg' : Config) {id lease now now' : Int64} {v v' : Verdict} {db db' : Db}
@@ -987,7 +1031,7 @@ theorem insert_run {j : Job W} {db : Db} {r : (Op.insert q.table (q.toRow j)).Re
 
 theorem keeps_of_adds {enq : Job W → Prop} {α : Type} {t : Txn α} (ht : t.All (q.Adds enq)) : q.Keeps t := by
   intro db₀ a db' hF h
-  refine ht.keeps (I := fun db => q.Functional db ∧ ∀ id w, q.Has db₀ id w → q.Has db id w)
+  refine ht.keeps (I := fun db => q.Functional db ∧ ∀ run w, q.Has db₀ run w → q.Has db run w)
     (fun o ho db r db' ⟨hF, hk⟩ ha => ?_) db₀ a db' ⟨hF, fun _ _ h => h⟩ h
   rcases adds_rows ho ha with hsame | ⟨j, -, rfl⟩
   · have : q.jobs db' = q.jobs db := by unfold jobs; rw [hsame]
@@ -1026,9 +1070,8 @@ theorem fixed_of_adds {enq P : Job W → Prop} (henq : ∀ j, enq j → P j) {α
     · intro j' hj'; unfold jobs at hj'; rw [hsame] at hj'; exact hP j' hj'
     · exact fixed_insert (henq j hj) hP (insert_run ha)
 
-/-- A property of a job's id, key and work, which no claim, finish or cancel changes. -/
-def Stable (P : Job W → Prop) : Prop :=
-  ∀ j j' : Job W, j.id = j'.id → j.key = j'.key → j.work = j'.work → P j → P j'
+/-- A property that no claim, finish or cancel changes. -/
+def Stable (P : Job W → Prop) : Prop := ∀ j j' : Job W, j.Same j' → P j → P j'
 
 theorem fixed_update {P : Job W → Prop} (j : Job W) {db : Db} {b : Bool} {db' : Db}
     (hP : q.Fixed P db) (hj : P j) (h : (q.rows.update j).run db = .ok (b, db')) : q.Fixed P db' := by
@@ -1049,7 +1092,7 @@ theorem fixed_update {P : Job W → Prop} (j : Job W) {db : Db} {b : Bool} {db' 
 
 theorem stable_claimed {P : Job W → Prop} (hs : Stable P) (cfg : Config) (now : Int64) {j : Job W}
     (hj : P j) : P (cfg.claimed now j) :=
-  hs j _ (claimed_id cfg now j).symm (by unfold Config.claimed; split <;> rfl) (claimed_work cfg now j).symm hj
+  hs j _ (claimed_same cfg now j) hj
 
 theorem finish_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) {id lease now : Int64}
     {v : Verdict} {db : Db} {b : Bool} {db' : Db} (hP : q.Fixed P db)
@@ -1064,8 +1107,7 @@ theorem finish_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) {id lea
     simp only at h₂
     split at h₂
     · refine fixed_update _ hP ?_ h₂
-      exact hs j _ (finished_id cfg now j v).symm (by unfold Config.finished; split <;> (try split) <;> rfl)
-        (finished_work cfg now j v).symm (hP j hj)
+      exact hs j _ (finished_same cfg now j v) (hP j hj)
     · simp at h₂; exact h₂.2 ▸ hP
 
 theorem finishAll_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) {now : Int64} :

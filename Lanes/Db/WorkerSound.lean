@@ -21,15 +21,17 @@ database at any moment:
   the worker performs its effect only once a claim, a transaction that committed after it, has
   read it.
 - **Each effect takes effect at most once, with a receiver that honours idempotency keys**
-  (`Worker.once_each`). Every attempt is under its job's id (`Worker.runPort`), however often
+  (`Worker.once_each`). Every attempt is under its job's run (`Worker.runPort`), however often
   it is made: after a lost answer, a lease that ran out, a restart. Behind
-  `Idempotent.server`, no two effects the service may have had are under one job. An adapter's
+  `Idempotent.server`, no two effects the service may have had are under one run of a job. A
+  claim keeps a job's run and only a counted success of a schedule moves it to the next
+  (`Queue.claimed_run`, `Queue.finish_run`), and two runs never share a key (`Run.key_inj`). An adapter's
   answers may say more than the model's: `read` says what the model makes of each
   (`Rpc.Server.read`), and is `.answer` for an adapter that answers as the model does.
 
 What the store must be given: an application whose transactions keep the table
 (`Jobs.Queue.Keeps`: they may add jobs, and leave those there alone), as `enqueue` does
-(`Jobs.Queue.enqueue_keeps`), and a start whose table has no id twice with two works.
+(`Jobs.Queue.enqueue_keeps`), and a start whose table has no id twice.
 
 The worker attempts every job it is given: the answer to a claim it holds, committed with a job,
 starts the attempt in the step that reads it (`Worker.claimed_runs`), and every attempt is of
@@ -57,7 +59,7 @@ variable {Q A W R : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] [Decid
 
 /-! ## At most once -/
 
-theorem filter_key_le {S' : Type} {f : S' → Option Int64} :
+theorem filter_key_le {S' K : Type} [DecidableEq K] {f : S' → Option K} :
     ∀ (l : List S'), (l.filterMap f).Nodup → ∀ id, (l.filter fun x => f x == some id).length ≤ 1 := by
   intro l
   induction l with
@@ -85,18 +87,18 @@ theorem filter_key_le {S' : Type} {f : S' → Option Int64} :
 
 /-- **At most once.** Beside a service that honours idempotency keys (`Idempotent.server`),
 whatever the inner service does, at most one effect the service may have had is under the key
-of each job, in every run the model allows: an attempt made again, after an answer lost, a lease
-run out or a restart, has no second effect. -/
+of each run of a job, in every run the model allows: an attempt made again, after an answer
+lost, a lease run out or a restart, has no second effect. -/
 theorem once_each {D S E M : Type} [DecidableEq M] (clients : Outside (sig Q A W R) D) (dbcfg : Db.Config)
     (h : Handler (Q ⊕ Req) (A ⊕ Ans W)) (start : Db) (inner : Rpc.Server S W M E)
     (refusal : M → Bool) (read : R → Rpc.Reply M) {event : Q → Option E}
     {ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx h.ids)} {events : List (Event (sig Q A W R))}
-    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Int64 W M S)}
+    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Jobs.Run W M S)}
     (hd : (world clients dbcfg h start ((Idempotent.server inner refusal).read read) event ctxs).after
       events = some d)
-    (id : Int64) : (d.2.server.slots.filter fun slot => slot.key == some id).length ≤ 1 :=
+    (run : Jobs.Run) : (d.2.server.slots.filter fun slot => slot.key == some run).length ≤ 1 :=
   filter_key_le _ (Idempotent.keys_nodup ((runPort event).read read) inner refusal
-    (Rpc.outside_read .. ▸ (Outside.after_both _ _ _ hd).2)) id
+    (Rpc.outside_read .. ▸ (Outside.after_both _ _ _ hd).2)) run
 
 /-! ## Only what committed -/
 
@@ -105,18 +107,18 @@ variable (cfg : Config R) (q : Queue W) (app : Handler Q A)
 /-- The store's handler: the application's transactions beside the worker's. -/
 abbrev handler : Handler (Q ⊕ Req) (A ⊕ Ans W) := beside app (q.handler cfg.jobs)
 
-/-- The table holds a job with this id and work, and no id twice with two works. -/
-def Holding (id : Int64) (w : W) (db : Db) : Prop := q.Functional db ∧ q.Has db id w
+/-- The table holds the job of this run with this work, and no id twice. -/
+def Holding (run : Jobs.Run) (w : W) (db : Db) : Prop := q.Functional db ∧ q.Has db run w
 
-/-- Of a world: no id twice with two works, and each claim that took effect answers a job the
+/-- Of a world: no id twice, and each claim that took effect answers a job the
 table holds. -/
 def Claims (wd : Db.World (Q ⊕ Req) (A ⊕ Ans W)) : Prop :=
-  q.Functional wd.db ∧ ∀ p ∈ wd.done, ∀ j, p.2 = .inr (.claimed (some j)) → q.Has wd.db j.id j.work
+  q.Functional wd.db ∧ ∀ p ∈ wd.done, ∀ j, p.2 = .inr (.claimed (some j)) → q.Has wd.db j.run j.work
 
 variable {cfg q app} {ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx app.ids)}
 
 omit [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R] in
-theorem holding_preserves (happ : ∀ c x, q.Keeps (app.txnAt c x)) (id : Int64) (w : W) :
+theorem holding_preserves (happ : ∀ c x, q.Keeps (app.txnAt c x)) (id : Jobs.Run) (w : W) :
     Preserves (handler cfg q app) (Holding q id w) := by
   intro c x db a db' ⟨hF, hh⟩ hrun
   obtain ⟨hF', hk⟩ := Queue.keeps_beside happ cfg.jobs c x db a db' hF hrun
@@ -159,9 +161,9 @@ structure Inv {D S : Type} (c : SysState (system (Q := Q) (A := A) (W := W) cfg)
     (d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S) : Prop where
   worlds : WorldHolds (handler cfg q app) ctxs (Claims q) d.1.2
   replies : ∀ e ∈ c.net, ∀ r j, e.msg = .store r → r.result = .committed (.inr (.claimed (some j))) →
-    Db.Holds (handler cfg q app) ctxs (Holding q j.id j.work) d.1.2
-  outbox : ∀ id lease dl w, Out.run id lease dl w ∈ c.outbox →
-    Db.Holds (handler cfg q app) ctxs (Holding q id w) d.1.2
+    Db.Holds (handler cfg q app) ctxs (Holding q j.run j.work) d.1.2
+  outbox : ∀ run lease dl w, Out.run run lease dl w ∈ c.outbox →
+    Db.Holds (handler cfg q app) ctxs (Holding q run w) d.1.2
   timers : c.timers () = []
 
 /-- An effect that is a call to the store. -/
@@ -398,9 +400,9 @@ theorem step_calls (s : State) (msg : In Q A W R) (hmsg : ∀ r, msg ≠ .store 
     exact ⟨_, he⟩
 
 /-- Every attempt the worker emits on a message is of the job of a committed claim it reads. -/
-theorem stored_runs (s : State) (msg : In Q A W R) {id lease : Int64} {w : W} {dl : Nat}
-    (h : Effect.emit (Out.run id lease dl w) ∈ (step cfg s msg).2) :
-    ∃ r j, msg = .store r ∧ r.result = .committed (.inr (.claimed (some j))) ∧ j.id = id ∧ j.work = w := by
+theorem stored_runs (s : State) (msg : In Q A W R) {run : Jobs.Run} {lease : Int64} {w : W} {dl : Nat}
+    (h : Effect.emit (Out.run run lease dl w) ∈ (step cfg s msg).2) :
+    ∃ r j, msg = .store r ∧ r.result = .committed (.inr (.claimed (some j))) ∧ j.run = run ∧ j.work = w := by
   by_cases hmsg : ∃ r, msg = .store r
   · obtain ⟨r, rfl⟩ := hmsg
     rcases stored_effects s r _ h with ⟨j, hres, he⟩ | ⟨c, he⟩
@@ -436,14 +438,14 @@ theorem armed_nil {effs : List (Eff Q A W R)} (h : ∀ e ∈ effs, ∃ out, e = 
   cases ho
 
 variable {D S E : Type} {clients : Outside (sig Q A W R) D} {dbcfg : Db.Config} {start : Db}
-  {svc : Rpc.Server S (Idempotent.Keyed Int64 W) R E} {event : Q → Option E}
+  {svc : Rpc.Server S (Idempotent.Keyed Jobs.Run W) R E} {event : Q → Option E}
 
 omit [DecidableEq R] in
 /-- A committed claim the store's model allows answers a job every world's table holds. -/
 theorem holding_of_allow (happ : ∀ c x, q.Keeps (app.txnAt c x)) {s s' : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
     {r : Db.Reply (A ⊕ Ans W)} {j : Job W} (hw : WorldHolds (handler cfg q app) ctxs (Claims q) s)
     (hs : s.allow (handler cfg q app) ctxs r = some s') (hr : r.result = .committed (.inr (.claimed (some j)))) :
-    Db.Holds (handler cfg q app) ctxs (Holding q j.id j.work) s' := by
+    Db.Holds (handler cfg q app) ctxs (Holding q j.run j.work) s' := by
   obtain ⟨rid, res⟩ := r
   simp only at hr
   subst hr
@@ -458,8 +460,8 @@ theorem holding_of_allow (happ : ∀ c x, q.Keeps (app.txnAt c x)) {s s' : Db.St
     obtain ⟨v, hv, u, hu, hans⟩ := hw'
     obtain ⟨hdone, hdb⟩ := World.answer_committed hans
     obtain ⟨hF, hc⟩ := hw v hv u hu
-    have : Holding q j.id j.work w.db := hdb ▸ ⟨hF, hc _ hdone j rfl⟩
-    exact World.expand_inv (holding_preserves happ j.id j.work) _ w this w' hw''
+    have : Holding q j.run j.work w.db := hdb ▸ ⟨hF, hc _ hdone j rfl⟩
+    exact World.expand_inv (holding_preserves happ j.run j.work) _ w this w' hw''
 
 /-- What the worker's outsides allow keeps what the store holds in every world. -/
 theorem holds_allow {I : Db → Prop} (hI : Preserves (handler cfg q app) I)
@@ -600,8 +602,8 @@ theorem committed_only (happ : ∀ c x, q.Keeps (app.txnAt c x)) (hstart : q.Fun
     (hrun : (SysState.init (system cfg) env).run env events = some c)
     {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S}
     (hd : (world clients dbcfg (handler cfg q app) start svc event ctxs).after events = some d) :
-    ∀ id lease dl w, Event.output (Out.run id lease dl w) ∈ events →
-      Db.Holds (handler cfg q app) ctxs (Holding q id w) d.1.2 := by
+    ∀ run lease dl w, Event.output (Out.run run lease dl w) ∈ events →
+      Db.Holds (handler cfg q app) ctxs (Holding q run w) d.1.2 := by
   have hb := inv_beside (clients := clients) (dbcfg := dbcfg) (svc := svc) (event := event) (cfg := cfg)
     (ctxs := ctxs) happ hstart env
   refine ((world clients dbcfg (handler cfg q app) start svc event ctxs).run_induction
@@ -628,18 +630,18 @@ theorem committed_only (happ : ∀ c x, q.Keeps (app.txnAt c x)) (hstart : q.Fun
     exact hkeep id w (hinv.outbox id lease dl w (SysState.step_output.mp hstep).1)
 
 /-- **What the service may have had, committed.** Behind a service that honours keys, every
-effect the service may have had is under the key of a job, and of that job's work, in every
-database the store may hold. -/
+effect the service may have had is under the key of a run of a job, and of that job's work, in
+every database the store may hold, and a job that runs once is still at that run. -/
 theorem slots_held {S' M : Type} [DecidableEq M] (happ : ∀ c x, q.Keeps (app.txnAt c x))
     (hstart : q.Functional start) (env : EnvModel (sig Q A W R)) {inner : Rpc.Server S' W M E}
     {refusal : M → Bool} {read : R → Rpc.Reply M}
     {events : List (Event (sig Q A W R))} {c : SysState (system (Q := Q) (A := A) (W := W) cfg)}
     (hrun : (SysState.init (system cfg) env).run env events = some c)
-    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Int64 W M S')}
+    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Jobs.Run W M S')}
     (hd : (world clients dbcfg (handler cfg q app) start ((Idempotent.server inner refusal).read read) event
       ctxs).after events = some d) :
-    ∀ slot ∈ d.2.server.slots, ∃ id, slot.key = some id ∧
-      Db.Holds (handler cfg q app) ctxs (Holding q id slot.request) d.1.2 := by
+    ∀ slot ∈ d.2.server.slots, ∃ run, slot.key = some run ∧
+      Db.Holds (handler cfg q app) ctxs (Holding q run slot.request) d.1.2 := by
   have hc := committed_only (cfg := cfg) happ hstart env hrun hd
   have hh := Idempotent.holds ((runPort event).read read) inner refusal
     (fun r => ∃ id, r.1 = some id ∧ Db.Holds (handler cfg q app) ctxs (Holding q id r.2) d.1.2)

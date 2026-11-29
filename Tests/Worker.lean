@@ -44,6 +44,8 @@ def claimDue (cfg : Jobs.Config) (now_ms : Int64) (limit : Nat) : Txn (List (Job
   let ids ← (queue.listDue now_ms limit).txn
   return (← ids.mapM (queue.claim cfg · now_ms)).filterMap id
 
+def outbox : KeyName := ⟨"outbox", by decide⟩
+
 def transactionTests : List (String × Bool) :=
   let cfg : Jobs.Config := { batch_max := 2, attempts_max := 2, lease_ms := 100 }
   let enqueued := (do
@@ -72,6 +74,14 @@ def transactionTests : List (String × Bool) :=
     let _ ← claimDue cfg 0 10
     let _ ← queue.finish cfg 0 1 7 .ok
     queue.find "tick").run start
+  let runs := (do
+    let _ ← queue.enqueue 0 "tick" "sweep" 0 (every_ms := 500)
+    let first ← queue.claim cfg 0 0
+    let _ ← queue.finish cfg 0 1 7 (.retry "busy")
+    let retry ← queue.claim cfg 0 2000
+    let _ ← queue.finish cfg 0 3 2001 .ok
+    let next ← queue.claim cfg 0 3000
+    pure ([first, retry, next].map fun (j : Option (Job String)) => j.map Job.run)).run start
   let cancelled := (do
     let _ ← queue.enqueue 0 "a" "mail a" 0
     let first ← claimDue cfg 0 10
@@ -133,6 +143,16 @@ def transactionTests : List (String × Bool) :=
       match recurring with
       | .ok (some j, _) => j.status == .pending && j.due_ms == 507 && j.attempts == 0
       | _ => false),
+    ("jobs: a claim and a failure keep a job's run, and a success of a recurring job ends it",
+      match runs with
+      | .ok (r, _) => r == [some ⟨0, 0⟩, some ⟨0, 0⟩, some ⟨0, 1⟩]
+      | .error _ => false),
+    ("jobs: two runs of a job have two keys, and a run's key is its job's id and its number",
+      (⟨7, 0⟩ : Run).key outbox == "outbox:7:0" && (⟨7, 1⟩ : Run).key outbox == "outbox:7:1"
+        && (⟨-3, 12⟩ : Run).key ⟨"", by decide⟩ == ":-3:12"),
+    ("jobs: a name with a colon is no name of a key, so no name and job read as another name's",
+      (KeyName.of? "jobs:2").isNone && (KeyName.of? "jobs2").isSome
+        && (⟨7, 0⟩ : Run).key ⟨"jobs2", by decide⟩ != (⟨27, 0⟩ : Run).key ⟨"jobs", by decide⟩),
     ("jobs: a cancelled job is not claimed, and its attempt's answer is not counted",
       match cancelled with
       | .ok ((1, true, false, 0), _) => true
@@ -170,7 +190,7 @@ def inner : Rpc.Server Unit String Bool Unit where
   receive _ _ := ()
   answer _ _ _ := some ()
 
-abbrev Service := Rpc.State (Idempotent.State Int64 String Bool Unit)
+abbrev Service := Rpc.State (Idempotent.State Run String Bool Unit)
 
 def service : Outside wsig Service :=
   Rpc.outside Worker.runPort (Idempotent.server inner fun _ => false)
@@ -193,7 +213,8 @@ def driver {R : Type} [DecidableEq R] (ticks : List Int64) (keys : List String) 
     | .submit k => if k ∈ d.keys then some { d with keys := d.keys.erase k } else none
     | _ => none
   observe d
-    | .run id lease _ _ => if (id, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(id, lease)] }
+    | .run run lease _ _ =>
+      if (run.job, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(run.job, lease)] }
     | _ => d
 
 abbrev D := (Driver × Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)) × Service
@@ -212,15 +233,17 @@ abbrev W (claim_ms : Nat := 1000) := Lanes.World (worker claim_ms) D
 
 abbrev WIn := Worker.In String Queue.Enqueued String Bool
 
-def slots {c : Nat} (w : W c) : List (Idempotent.Slot Int64 String Bool) := w.driver.2.server.slots
+def slots {c : Nat} (w : W c) : List (Idempotent.Slot Run String Bool) := w.driver.2.server.slots
 
-/-- Every attempt the service may have had is of a job, its work that job's, in every database
-the store may hold: no effect is sent for a transaction that did not commit. -/
+/-- Every attempt the service may have had is of a run of a job, its work that job's, in every
+database the store may hold, and a job that runs once is at that run: no effect is sent for a
+transaction that did not commit. -/
 def committedOnly {c : Nat} (w : W c) : Bool :=
   (slots w).all fun slot => w.driver.1.2.worlds.all fun world =>
-    (jobsOf world.db).any fun j => some j.id == slot.key && j.work == slot.request
+    (jobsOf world.db).any fun j => slot.key.any fun run =>
+      j.id == run.job && j.work == slot.request && (0 < j.every_ms || j.runs == run.number)
 
-/-- No two effects the service may have had are under one job's key. -/
+/-- No two effects the service may have had are under the key of one run of a job. -/
 def onceEach {c : Nat} (w : W c) : Bool :=
   let keys := (slots w).filterMap (·.key)
   keys.eraseDups.length == keys.length
@@ -228,7 +251,7 @@ def onceEach {c : Nat} (w : W c) : Bool :=
 /-- A job done in some database the store may hold had an attempt the service took. -/
 def doneTaken {c : Nat} (w : W c) : Bool :=
   w.driver.1.2.worlds.all fun world => (jobsOf world.db).all fun j =>
-    j.status != .done || (slots w).any fun slot => slot.key == some j.id && slot.result == some true
+    j.status != .done || (slots w).any fun slot => slot.key == some j.run && slot.result == some true
 
 def bounded {c : Nat} (w : W c) : Bool := (w.state.state ()).running.length ≤ (config).jobs.batch_max
 
@@ -257,7 +280,7 @@ def check (ticks : List Int64) (keys : List String) (losses : Bool) (maxCrashes 
       driver := (world ticks keys).driver (samples losses)
       maxCrashes, maxRestarts }
     ([ .always "every attempt is of a job of every database the store may hold" committedOnly,
-      .always "no two effects under one job's key" onceEach,
+      .always "no two effects under the key of one run of a job" onceEach,
       .always "a job done had an attempt the service took" doneTaken,
       .always "no more attempts out than batch_max" bounded,
       .sometimes "a job is done" fun w => w.driver.1.2.worlds.any fun world =>
@@ -339,7 +362,7 @@ def claimsHeld (w : W1) : Bool :=
   w.driver.2.all fun (id, lease, _) =>
     w.driver.1.1.attempts.contains (id, lease)
       || w.state.outbox.any (fun
-        | .run id' lease' _ _ => id' == id && lease' == lease
+        | .run run lease' _ _ => run.job == id && lease' == lease
         | _ => false)
       || w.state.net.any fun e => match e.msg with
         | .store ⟨_, .committed (.inr (.claimed (some j)))⟩ => j.id == id && j.lease == lease
@@ -405,13 +428,66 @@ def failed := Check.system (worker 1000) { driver := (worldF 1 [0, 50]).driver s
         (jobsOf world.db).any (·.status == .done) ]
   {}
 
+/-! ## A schedule runs again, under another key -/
+
+/-- The table with one job that runs again 5 after each success. -/
+def startSchedule : Db :=
+  match (queue.enqueue 0 "sweep" "sweep" 0 (every_ms := 5)).run start with
+  | .ok (_, db) => db
+  | .error _ => start
+
+def worldSchedule (ticks : List Int64) : Outside wsig D :=
+  ((driver ticks []).both (Db.outside {} handler startSchedule Worker.storePort)
+    fun x => x matches .tick .. | .submit _).both service fun x => !(x matches .ran ..)
+
+/-- Whether the service took an attempt of the schedule's run `number`. -/
+def tookRun (w : W) (number : Int64) : Bool :=
+  (slots w).any fun slot => slot.key == some ⟨0, number⟩ && slot.result == some true
+
+def scheduleProps : List (Check.Property W) :=
+  [ .always "every attempt is of a job of every database the store may hold" committedOnly,
+    .always "no two effects under the key of one run of a job" onceEach,
+    .always "a run is attempted only once the run before it took effect" fun w =>
+      (slots w).all fun slot => slot.key.all fun run => run.number == 0 || tookRun w (run.number - 1),
+    .sometimes "the schedule takes effect at its first run and again at its second" fun w =>
+      tookRun w 0 && tookRun w 1,
+    .sometimes "a run refused is attempted again under its key" fun w =>
+      (slots w).any fun slot => slot.key == some ⟨0, 0⟩ && slot.result == some false ]
+
+/-- A schedule beside a service that honours keys, answers lost and attempts refused or not
+answered, with no crash: each run takes effect at most once, and the second run takes effect
+after the first. -/
+def scheduledNoCrash :=
+  Check.system (worker 1000) { driver := (worldSchedule [0, 10, 20]).driver (samples true) } scheduleProps {}
+
+/-- The same with a crash of the worker and a restart of the process, and no answer of the store
+lost. A crash loses the answer the worker holds, and the run is attempted again, under its key,
+once its lease has run out. -/
+def scheduledCrashNoLoss :=
+  Check.system (worker 1000)
+    { env := { mayCrash := fun _ => true, mayRestart := true }
+      driver := (worldSchedule [0, 200]).driver (samples false)
+      maxCrashes := 1, maxRestarts := 1 }
+    (scheduleProps ++
+      [ .sometimes "after a crash a run is attempted again under its key, which the service took once" fun w =>
+          w.crashes == 1 && w.driver.1.1.attempts.contains (0, 2)
+            && (slots w).all (fun slot => slot.key == some ⟨0, 0⟩) && tookRun w 0,
+        .sometimes "the second run takes effect after a crash" fun w => w.crashes == 1 && tookRun w 1 ])
+    {}
+
 def placeTests : List (String × Bool) :=
   [ (s!"worker: a claim holds its place until it is answered, and every job the store answered "
         ++ s!"as claimed is attempted ({held.states} states)",
       held.ok && held.witnesses.length == 2),
     (s!"worker: a batch of answers the store failed is kept and written again "
         ++ s!"({failed.states} states)",
-      failed.ok && failed.witnesses.length == 2) ]
+      failed.ok && failed.witnesses.length == 2),
+    (s!"worker: a schedule takes effect once at each run, its second run under another key, "
+        ++ s!"with answers lost and no crash ({scheduledNoCrash.states} states)",
+      scheduledNoCrash.ok && scheduledNoCrash.witnesses.length == 2),
+    (s!"worker: the same with a crash and a restart and no answer lost: a run attempted again "
+        ++ s!"after a crash is under its key ({scheduledCrashNoLoss.states} states)",
+      scheduledCrashNoLoss.ok && scheduledCrashNoLoss.witnesses.length == 4) ]
 
 /-! ## Two workers on one table
 
@@ -479,8 +555,8 @@ def driver2 (left right : List Int64) (salts : Nat × Nat) : Outside wsig2 Drive
     | .inr (.ran id lease _) => d.answered true id lease
     | _ => none
   observe d
-    | .inl (.run id lease _ _) => d.ran false id lease
-    | .inr (.run id lease _ _) => d.ran true id lease
+    | .inl (.run run lease _ _) => d.ran false run.job lease
+    | .inr (.run run lease _ _) => d.ran true run.job lease
     | _ => d
 
 abbrev D2 := Driver2 × Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)
@@ -651,7 +727,7 @@ def tests : List (String × Bool) :=
 
 open Std.Async Lanes.Postgres
 
-/-- `Jobs.http` against a local service: the job's id under the key's prefix, or the key the
+/-- `Jobs.http` against a local service: the run's key under the prefix, or the key the
 call had instead, and the attempt's deadline or the client's timeout, whichever is shorter. -/
 def overHttp : Async (List (String × Bool)) := do
   let keys ← IO.mkRef ([] : List (List String))
@@ -663,22 +739,23 @@ def overHttp : Async (List (String × Bool)) := do
     { host := "127.0.0.1", port
       request := { method := .post, path := [path]
                    headers := (key.map fun k => [("idempotency-key", k)]).getD [] } }
-  let attempt := Jobs.http { timeout_ms := 5000 } "outbox-"
-  let answered ← attempt 7 1000 (call "send")
-  let own ← attempt 9 1000 (call "send" "charge-3")
+  let attempt := Jobs.http { timeout_ms := 5000 } outbox
+  let answered ← attempt ⟨7, 0⟩ 1000 (call "send")
+  let own ← attempt ⟨9, 0⟩ 1000 (call "send" "charge-3")
   let start ← IO.monoMsNow
-  let slow ← attempt 8 200 (call "slow")
+  let slow ← attempt ⟨8, 2⟩ 200 (call "slow")
   let took := (← IO.monoMsNow) - start
   let start ← IO.monoMsNow
-  let impatient ← Jobs.http { timeout_ms := 200 } "outbox-" (header := "Idempotency-Key") 10 5000
+  let later ← attempt ⟨9, 2⟩ 1000 (call "send" "charge-3")
+  let impatient ← Jobs.http { timeout_ms := 200 } outbox (header := "Idempotency-Key") ⟨10, 0⟩ 5000
     (call "slow")
   let tookShort := (← IO.monoMsNow) - start
   server.close
   let seen ← keys.get
   return [
-    ("jobs http: an attempt carries its job's id under the prefix, or the key its call had",
-      answered.any (·.status == 200) && own.any (·.status == 200)
-        && seen == [["outbox-7"], ["charge-3"], ["outbox-8"], ["outbox-10"]]),
+    ("jobs http: an attempt carries its run's key; a key its call had is kept at the first run, and a later run adds its number",
+      answered.any (·.status == 200) && own.any (·.status == 200) && later.any (·.status == 200)
+        && seen == [["outbox:7:0"], ["charge-3"], ["outbox:8:2"], ["charge-3:2"], ["outbox:10:0"]]),
     ("jobs http: an attempt with no answer is none at its deadline, not the client's longer timeout",
       slow.isNone && took < 1000),
     ("jobs http: and at the client's timeout, when it is the shorter",
@@ -747,12 +824,13 @@ def liveIds : Sql.Sequence := { name := "lanes_outbox_ids" }
 
 /-- The application's enqueue, under an id of the sequence, beside the worker's transactions. -/
 def liveHandler : Handler (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) :=
-  beside { ids := 1, txnAt := fun c key => liveQueue.enqueue (c.id 0) key key 0 }
+  beside { ids := 1, txnAt := fun c key =>
+      liveQueue.enqueue (c.id 0) key key 0 (every_ms := if key == "sweep" then 100 else 0) }
     (liveQueue.handler liveConfig.jobs)
 
 /-- The worker on a real PostgreSQL, when `LANES_POSTGRES` names one: three effects written by
-the application, one of them twice under one key, and a service that refuses the first attempt
-at one of them. -/
+the application, one of them twice under one key, a service that refuses the first attempt
+at one of them, and a job that runs again every 100 ms. -/
 def onPostgres : IO (List (String × Bool)) := do
   let some (host, port) ← Tests.PostgresLive.server
     | return [("jobs worker on postgres: skipped, LANES_POSTGRES is not set", true)]
@@ -779,21 +857,24 @@ def onPostgres : IO (List (String × Bool)) := do
   let mut enqueued := []
   for key in ["a", "b", "flaky", "a"] do
     enqueued := enqueued ++ [← (store.call (.inl key)).block]
-  let performed ← IO.mkRef ([] : List (Int64 × String))
+  discard <| (store.call (.inl "sweep")).block
+  let performed ← IO.mkRef ([] : List (Run × String))
   let deadlines ← IO.mkRef ([] : List Nat)
-  let perform (id : Int64) (deadline_ms : Nat) (work : String) : Async (Option Bool) := do
+  let perform (run : Run) (deadline_ms : Nat) (work : String) : Async (Option Bool) := do
     deadlines.modify (· ++ [deadline_ms])
-    let seen ← performed.modifyGet fun l => ((l.countP (·.2 == work)), l ++ [(id, work)])
+    let seen ← performed.modifyGet fun l => ((l.countP (·.2 == work)), l ++ [(run, work)])
     return some (work != "flaky" || seen ≥ 1)
   let worker ← (Typed.Worker.start liveConfig liveQueue store rfl perform (poll_ms := 50)).block
   let mut jobs := []
   for _ in [0:100] do
     if let .committed js ← (reader.call ()).block then
-      jobs := js
-      if js.length == 3 && js.all (·.status == .done) then break
+      jobs := js.filter (·.every_ms == 0)
+      let swept := (← performed.get).any fun (run, work) => work == "sweep" && run.number == 1
+      if jobs.length == 3 && jobs.all (·.status == .done) && swept then break
     IO.sleep 50
   (worker.stop).block
-  let seen ← performed.get
+  let sweeps := (← performed.get).filter (·.2 == "sweep")
+  let seen := (← performed.get).filter (·.2 != "sweep")
   let given ← deadlines.get
   let idOf (key : String) : Option Int64 := (jobs.find? (·.key == key)).map (·.id)
   return [
@@ -804,10 +885,13 @@ def onPostgres : IO (List (String × Bool)) := do
     ("jobs worker on postgres: a key enqueued twice is one job",
       enqueued.getLast? == some (.committed (.inl (.already 1))) && jobs.length == 3),
     ("jobs worker on postgres: every job is done", jobs.all (·.status == .done)),
-    ("jobs worker on postgres: each attempt is under its job's id, with its work",
-      seen.all fun (id, work) => idOf work == some id),
+    ("jobs worker on postgres: each attempt is under its job's first run, with its work",
+      seen.all fun (run, work) => idOf work == some run.job && run.number == 0),
     ("jobs worker on postgres: a refused attempt is made again, under the same key",
       seen.countP (·.2 == "flaky") == 2 && seen.length == 4),
+    ("jobs worker on postgres: a schedule's second run is another run of its job, and no run is attempted twice",
+      (sweeps.map (·.1.number)).take 2 == [0, 1] && (sweeps.map (·.1)).eraseDups.length == sweeps.length
+        && (sweeps.map (·.1.job)).eraseDups.length == 1),
     ("jobs worker on postgres: each attempt is given the attempt's deadline",
       !given.isEmpty && given.all (· == liveConfig.attempt_ms)) ] ++ ids
 

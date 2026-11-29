@@ -21,6 +21,11 @@ to one worker at a time (`Queue.claim_stale`), and each worker claims a part of 
 that its own salt names, so the workers seldom claim the same job. A worker records the answers
 of a round in one transaction, and keeps them until it commits.
 
+An attempt's idempotency key is the name the worker's adapter is given, the job's id and the
+run's number, with colons: `outbox:7:0` (`Jobs.Run.key`). A release that changes the name, or
+the key's form, sends a new key for a job whose attempt was not yet answered, and a receiver
+may then take it twice.
+
 ## The image
 
 The binary links only the C library: build it with Lake in one stage, and copy it, with the

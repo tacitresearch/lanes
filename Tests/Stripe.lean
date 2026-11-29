@@ -47,9 +47,9 @@ def requestTests : List (String × Bool) :=
     ("stripe request: it reads back as the fields, and the fake reads the payment",
       c.request.form == (order 7).fields && create? c.request.form == some (order 7)
         && create? saved.request.form == some { order 7 with customer := some "cus_1" }),
-    ("stripe request: a job's key is the application's name, a colon and the job's id",
-      jobKey shop 7 == "shop:7" && jobKey shop (-3) == "shop:-3"
-        && (Name.of? "shop1").map (jobKey · 1) == some "shop1:1"),
+    ("stripe request: a run's key is the application's name, the job's id and the run's number, with colons",
+      jobKey shop ⟨7, 0⟩ == "shop:7:0" && jobKey shop ⟨-3, 2⟩ == "shop:-3:2"
+        && (Name.of? "shop1").map (jobKey · ⟨1, 0⟩) == some "shop1:1:0"),
     ("stripe request: a name with a colon, or of more than 200 characters, is refused",
       (Name.of? "a:b").isNone && (Name.of? (String.ofList (List.replicate 201 'a'))).isNone
         && (Name.of? (String.ofList (List.replicate 200 'a'))).isSome && (Name.of? "").isSome),
@@ -204,9 +204,9 @@ def exchanges : Async (List (String × Bool)) := do
   run ← run.move fake "pi_2" .canceled
   let refused ← fake.move "pi_1" .canceled
   let now := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat
-  let performed ← perform (fun n => order n) (fun _ => now) a shop halfDay config 9 5000 9
+  let performed ← perform (fun n => order n) (fun _ => now) a shop halfDay config ⟨9, 0⟩ 5000 9
   let sent := (← fake.keys).length
-  let stale ← perform (fun n => order n) (fun _ => now - 43200000) a shop halfDay config 10 5000 10
+  let stale ← perform (fun n => order n) (fun _ => now - 43200000) a shop halfDay config ⟨10, 0⟩ 5000 10
   let intents ← fake.intents
   let keys ← fake.keys
   fake.stop
@@ -240,7 +240,7 @@ def exchanges : Async (List (String × Bool)) := do
       run.problems.isEmpty && run.hooks == [hook "pi_3" .succeeded 3, hook "pi_3" .succeeded 3,
         hook "pi_4" .processing 4, hook "pi_4" .succeeded 4, hook "pi_2" .canceled 2]),
     ("stripe outbox: an attempt makes the payment of the job's work under the job's key",
-      performed == some (.made "pi_7" .succeeded) && keys.getLast? == some "shop:9"),
+      performed == some (.made "pi_7" .succeeded) && keys.getLast? == some "shop:9:0"),
     ("stripe outbox: an attempt at a job made half a day ago is not sent",
       stale.isNone && keys.length == sent),
     ("stripe fake: the run, with its webhooks, is one the payment model allows", model.allows run.events),

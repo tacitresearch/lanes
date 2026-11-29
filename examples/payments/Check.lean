@@ -54,10 +54,11 @@ def driver (ticks : List Int64) (toPlace : List Action) : Outside sig Driver whe
     | .submit a => if a ∈ d.toPlace then some { d with toPlace := d.toPlace.erase a } else none
     | _ => none
   observe d
-    | .run id lease _ _ => if (id, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(id, lease)] }
+    | .run run lease _ _ =>
+      if (run.job, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(run.job, lease)] }
     | _ => d
 
-abbrev Held := Rpc.State (Effects.Model Int64 IntentId Payments.Status Charge)
+abbrev Held := Rpc.State (Effects.Model Jobs.Run IntentId Payments.Status Charge)
 
 abbrev D := (Driver × Db.State (Action ⊕ Req) (Reply ⊕ Ans Charge)) × Held
 

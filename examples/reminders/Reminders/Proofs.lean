@@ -60,28 +60,29 @@ model, beside any clients, the store's model with the reminders' transactions, a
 notification service, every reminder delivered is, with its text, in every database the store
 may hold, also once any call still outstanding or lost takes effect. -/
 theorem delivered_committed {D S E : Type} (clients : Outside (Worker.sig Asked Answer String Nat) D)
-    (dbcfg : Db.Config) (svc : Rpc.Server S (Idempotent.Keyed Int64 String) Nat E) (attempt_ms : Nat)
+    (dbcfg : Db.Config) (svc : Rpc.Server S (Idempotent.Keyed Jobs.Run String) Nat E) (attempt_ms : Nat)
     (ctxs : Db.Call (Asked ⊕ Req) → List (Handler.Ctx (handler config).ids))
     (env : EnvModel (Worker.sig Asked Answer String Nat)) {events : List (Event (Worker.sig Asked Answer String Nat))}
     {c : SysState (Worker.system (Q := Asked) (A := Answer) (W := String) (config.worker attempt_ms))}
     (hrun : (SysState.init (Worker.system (config.worker attempt_ms)) env).run env events = some c)
     {d : (D × Db.State (Asked ⊕ Req) (Answer ⊕ Ans String)) × Rpc.State S}
     (hd : (Worker.world clients dbcfg (store config) (Db.empty schema) svc (ctxs := ctxs)).after events = some d) :
-    ∀ id lease dl text, Event.output (Worker.Out.run id lease dl text) ∈ events →
-      Db.Holds (store config) ctxs (Worker.Holding queue id text) d.1.2 :=
+    ∀ run lease dl text, Event.output (Worker.Out.run run lease dl text) ∈ events →
+      Db.Holds (store config) ctxs (Worker.Holding queue run text) d.1.2 :=
   Worker.committed_only (cfg := config.worker attempt_ms) (app := handler config) (keeps config)
     (Queue.functional_empty _) env hrun hd
 
 /-- **At most once.** At a notification service that honours idempotency keys, at most one
-delivery of each reminder takes effect, in every run. -/
+delivery of each reminder takes effect, in every run: a reminder runs once, so it has one run
+(`Jobs.Job.run`). -/
 theorem delivered_once {D S E : Type} (clients : Outside (Worker.sig Asked Answer String Nat) D)
     (dbcfg : Db.Config) (inner : Rpc.Server S String Nat E) (refusal : Nat → Bool)
     (ctxs : Db.Call (Asked ⊕ Req) → List (Handler.Ctx (handler config).ids))
     {events : List (Event (Worker.sig Asked Answer String Nat))}
-    {d : (D × Db.State (Asked ⊕ Req) (Answer ⊕ Ans String)) × Rpc.State (Idempotent.State Int64 String Nat S)}
+    {d : (D × Db.State (Asked ⊕ Req) (Answer ⊕ Ans String)) × Rpc.State (Idempotent.State Jobs.Run String Nat S)}
     (hd : (Worker.world clients dbcfg (store config) (Db.empty schema) (Idempotent.server inner refusal)
       (ctxs := ctxs)).after events = some d)
-    (id : Int64) : (d.2.server.slots.filter fun slot => slot.key == some id).length ≤ 1 :=
-  Worker.once_each clients dbcfg (store config) _ inner refusal .answer hd id
+    (run : Jobs.Run) : (d.2.server.slots.filter fun slot => slot.key == some run).length ≤ 1 :=
+  Worker.once_each clients dbcfg (store config) _ inner refusal .answer hd run
 
 end Reminders
