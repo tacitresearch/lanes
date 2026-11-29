@@ -129,7 +129,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "reads" Tests.Reads.live)
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
-    ++ (← safely "shelf" Tests.Shelf.live)
+    ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
     ++ (← Checks.live)
 
 def main (args : List String) : IO UInt32 := do

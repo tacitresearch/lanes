@@ -62,6 +62,7 @@ def linkTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "infra/notes.md" "`Lanes/Unread.lean`\n"
   write root "examples/app/lakefile.toml" ""
   write root "examples/app/App/Main.lean" "-- `App/Main.lean`, `App/Lost.lean`, `Lanes/A.lean`\n"
+  write root "notes/README.md" "`lanes/A.lean`, `Lanes/a.lean`, `Lanes/A.lean`\n"
   write root "examples/app/README.md" "`App/Main.lean`, `examples/app/App/Main.lean`, `App/Gone.lean`\n"
   let report ← lint root { fix := true }
   let links := report.findings.filter (·.rule == "links")
@@ -84,6 +85,9 @@ def linkTests (root : System.FilePath) : IO (List (String × Bool)) := do
         ("README.md", 9, "`Lanes/Missing/` does not exist"),
         ("docs/GUIDE.md", 1, "`Lanes/Nowhere.lean` does not exist"),
         ("docs/area/notes.md", 1, "`Lanes/Away.lean` does not exist")]),
+    ("lint links: a name in another case is not the entry's, in a first part or a last",
+      found.filter (·.1 == "notes/README.md")
+        == [("notes/README.md", 1, "`Lanes/a.lean` does not exist")]),
     ("codeSpans: double backquotes, and spans outside fences only",
       codeSpans "a ``x ` y`` b `z`\n```\n`no`\n```\n`w`" == [(1, "x ` y"), (1, "z"), (5, "w")]),
     ("expandBraces", expandBraces "a/{b,c}/{d,e}.lean"

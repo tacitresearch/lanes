@@ -120,8 +120,8 @@ so trusted code cannot grow without this file changing. The counts are written b
   `Lanes/Web/Http/Shutdown.lean`, `Lanes/Web/Http/WebSocketSession.lean`.
 - **Checked by:** `Tests/Web.lean`, `Tests/TlsServer.lean`, `Tests/WebSocket.lean` (with
   `oracles/websockets/live.py` when its environment is there), `Tests/Ops.lean`,
-  `Tests/Reads.lean`, `Tests/Fronted.lean`, `Tests/OAuth.lean`. Mutants: `tls server`, and
-  two single mutants (a request admitted as it came, past `arrive`; a connection read only
+  `Tests/Reads.lean`, `Tests/Fronted.lean`, `Tests/OAuth.lean`. Mutants: `tls server`,
+  `direct`, and two single mutants (a request admitted as it came, past `arrive`; a connection read only
   while it reads requests).
 
 ### Waiting for a stop signal
@@ -561,8 +561,10 @@ so trusted code cannot grow without this file changing. The counts are written b
 - **Decided elsewhere:** `Lanes/Web/Http/Direct.lean`, proved in
   `Lanes/Web/Http/DirectSound.lean`.
 - **Checked by:** `Tests/Shelf/EndToEnd.lean`, on the test kit's store in memory.
+  `Tests/Direct.lean`, over a socket: a call that ends on another task, a call that ends at
+  once, and a request the gate refuses, for which no call is made. It also checks the model.
   `examples/counter`'s and `examples/rookery`'s tests, on PostgreSQL when `LANES_POSTGRES`
-  names one. `Tests/Direct.lean` checks the model.
+  names one. Mutants: `direct`.
 
 ### The worker of a jobs table
 
