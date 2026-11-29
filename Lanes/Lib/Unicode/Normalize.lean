@@ -356,12 +356,10 @@ def nfdWithin (maxBytes : Nat) (s : String) : Option String :=
 def nfcWithin (maxBytes : Nat) (s : String) : Option String :=
   if s.utf8ByteSize ≤ maxBytes then some (nfc s) else none
 
-/-- `nfdWithin` refuses exactly the texts of more bytes than it was given. -/
 theorem nfdWithin_eq_none_iff {maxBytes : Nat} {s : String} :
     nfdWithin maxBytes s = none ↔ maxBytes < s.utf8ByteSize := by
   simp [nfdWithin]
 
-/-- `nfcWithin` refuses exactly the texts of more bytes than it was given. -/
 theorem nfcWithin_eq_none_iff {maxBytes : Nat} {s : String} :
     nfcWithin maxBytes s = none ↔ maxBytes < s.utf8ByteSize := by
   simp [nfcWithin]
@@ -371,7 +369,6 @@ theorem belowDecompositions_iff {s : String} :
   rw [belowDecompositions, String.all_bool_eq, List.all_eq_true]
   exact ⟨fun h c hc => of_decide_eq_true (h c hc), fun h c hc => decide_eq_true (h c hc)⟩
 
-/-- The text that is returned as it came is the text the tables would give. -/
 theorem nfd_eq (s : String) :
     nfd s = String.ofList ((normalization.get.decomposed s.toList).map (·.2)) := by
   rw [nfd]
@@ -380,7 +377,6 @@ theorem nfd_eq (s : String) :
     simp [Normalization.decomposed_of_lt _ (belowDecompositions_iff.mp h), Function.comp_def]
   · rfl
 
-/-- The text that is returned as it came is the text the tables would give. -/
 theorem nfc_eq (s : String) :
     nfc s = String.ofList (normalization.get.composed (normalization.get.decomposed s.toList)) := by
   rw [nfc]
