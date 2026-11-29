@@ -1292,6 +1292,43 @@ private theorem ofDecimal_clip {d n f : Nat} {e : Int} (hd : d < 10 ^ n) (hf : f
       · rw [ofDecimal_zero, ofDecimal_zero]
       · rw [ofDecimal_large hpos (by omega), ofDecimal_large hpos (by omega)]
 
+/-- `ofDecimal` gives the nearest magnitude, and infinity from the midpoint above the largest
+finite one on. -/
+theorem ofDecimal_iff {d b : Nat} {k : Int} :
+    ofDecimal d k = b ↔
+      (b < infinity ∧ Nearest (d * 10 ^ k.toNat * one) (10 ^ (-k).toNat) b)
+        ∨ (b = infinity ∧ lowMid infinity * 10 ^ (-k).toNat ≤ 2 * (d * 10 ^ k.toNat * one)) := by
+  have hq : 0 < 10 ^ (-k).toNat := Nat.pow_pos (by decide)
+  have hspec := nearest_spec (p := d * 10 ^ k.toNat * one) hq
+  have hunique := fun b => nearest_unique (p := d * 10 ^ k.toNat * one) (b := b) hq
+  unfold ofDecimal
+  generalize d * 10 ^ k.toNat * one = p at *
+  generalize 10 ^ (-k).toNat = q at *
+  generalize nearest p q = r at *
+  have hpos : 0 < infinity := by decide
+  have hodd : (infinity - 1) % 2 = 1 := by decide
+  have hmid : lowMid infinity = highMid (infinity - 1) := lowMid_succ (infinity - 1)
+  constructor
+  · intro h
+    rcases Nat.lt_or_ge r infinity with hlt | hge
+    · obtain rfl : r = b := by omega
+      exact .inl ⟨hlt, hspec⟩
+    · exact .inr ⟨by omega, Nat.le_trans (Nat.mul_le_mul_right q
+        (Nat.add_le_add (scaled_le (by omega)) (scaled_le hge))) hspec.low⟩
+  · rintro (⟨hlt, hn⟩ | ⟨rfl, hpast⟩)
+    · have := hunique b hn
+      omega
+    · refine Nat.min_eq_left (Nat.le_of_not_lt fun hlt => ?_)
+      have hhigh := hspec.high
+      rcases Nat.lt_or_ge r (infinity - 1) with hless | hge
+      · have := Nat.mul_lt_mul_of_pos_right (Nat.add_lt_add (scaled_lt hless)
+          (scaled_lt (show r + 1 < infinity - 1 + 1 by omega))) hq
+        rw [hmid] at hpast
+        unfold highMid at *
+        omega
+      · obtain rfl : r = infinity - 1 := by omega
+        exact (hspec.tie hodd).2 (Nat.le_antisymm hhigh (hmid ▸ hpast))
+
 /-! ### `parse` reads the grammar and nothing else -/
 
 theorem head_of_magnitude {cs : List Char} {b : Nat} (h : Magnitude cs b) :

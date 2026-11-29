@@ -71,15 +71,20 @@ def costly (bytes : Nat) : List (String × String) :=
 
 @[noinline] def parses (text : String) : Bool := (parse text).isSome
 
-/-- Nanoseconds to parse `text`, the fastest of five runs; `none` if a run refused it. -/
-def cost (text : String) : IO (Option Nat) := do
-  let mut best := none
-  for _ in [0:5] do
+/-- Nanoseconds to parse `half` and `full`, each the fastest of fifteen runs taken in turn, so
+that a busy machine slows both; `none` if a run refused its text. -/
+def costs (half full : String) : IO (Option (Nat × Nat)) := do
+  let mut best : Option (Nat × Nat) := none
+  for _ in [0:15] do
     let t0 ← IO.monoNanosNow
-    let read := parses text
-    let elapsed := (← IO.monoNanosNow) - t0
-    if !read then return none
-    best := some (min (best.getD elapsed) elapsed)
+    let readHalf := parses half
+    let t1 ← IO.monoNanosNow
+    let readFull := parses full
+    let t2 ← IO.monoNanosNow
+    if !(readHalf && readFull) then return none
+    best := some (match best with
+      | some (h, f) => (min h (t1 - t0), min f (t2 - t1))
+      | none => (t1 - t0, t2 - t1))
   return best
 
 def parseLimit_ms : Nat := 50
@@ -87,14 +92,16 @@ def parseLimit_ms : Nat := 50
 /-- Rule 5.13: the time `parse` takes at `maxBytes`, and at half of it for the growth. -/
 def timeTests : IO (List (String × Bool)) := do
   let mut within := true
+  let mut linear := true
   for ((name, half), (_, full)) in (costly (maxBytes / 2)).zip (costly maxBytes) do
-    let halfCost ← cost half
-    let fullCost ← cost full
-    let us := fun (ns : Option Nat) => ns.elim "refused" fun ns => s!"{ns / 1000} µs"
-    IO.eprintln s!"float: {name}: {full.utf8ByteSize} bytes parse in {us fullCost}, {half.utf8ByteSize} bytes in {us halfCost}"
+    let cost ← costs half full
+    let shown := cost.elim "refused" fun (h, f) => s!"{f / 1000} µs, {half.utf8ByteSize} bytes in {h / 1000} µs"
+    IO.eprintln s!"float: {name}: {full.utf8ByteSize} bytes parse in {shown}"
     within := within && full.utf8ByteSize == maxBytes && (parse (full.push '9')).isNone
-      && fullCost.any (· ≤ parseLimit_ms * 1000000)
-  return [(s!"float: each costly text of maxBytes bytes is read within {parseLimit_ms} ms, and refused a byte longer", within)]
+      && cost.any fun (_, f) => f ≤ parseLimit_ms * 1000000
+    linear := linear && cost.any fun (h, f) => f < 3 * h
+  return [(s!"float: each costly text of maxBytes bytes is read within {parseLimit_ms} ms, and refused a byte longer", within),
+    ("float: a costly text of maxBytes bytes takes under three times the time of one half as long", linear)]
 
 def tests : List (String × Bool) :=
   [ ("float: zero, one, a tenth and their signs",
