@@ -29,14 +29,18 @@ What the store must be given: an application whose transactions keep the table
 (`Jobs.Queue.Keeps`: they may add jobs, and leave those there alone), as `enqueue` does
 (`Jobs.Queue.enqueue_keeps`), and a start whose table has no id twice with two works.
 
-The worker attempts every job it is given: the job a committed claim answers is handed over in
-the step that reads the answer (`Worker.stored_runs`). With the facts of
+The worker attempts every job it is given: the answer to a claim it holds, committed with a job,
+starts the attempt in the step that reads it (`Worker.claimed_runs`), and every attempt is of
+such a job (`Worker.stored_runs`). A claim out holds one of the worker's `batch_max` places,
+which the attempt takes over, and the places taken never pass `batch_max` (`Worker.within`).
+With the facts of
 `Lanes/Db/JobsSound.lean` (a listing short of its limit lists every job due,
 `Queue.listDue_all`; a claim of a job due takes it, `Queue.claim_takes`; a lease that runs out
 makes a job due again; attempts are bounded) and the worker's choice of the earliest jobs once
 in every `spread` listings (`Worker.chosen_earliest`), that is why a committed job is attempted
 until it is done or given up. An attempt's answer is kept until a transaction that records it
-commits (`Worker.finished`), and a second record of it changes nothing (`Queue.finish_stale`).
+commits or the store refuses it for good (`Worker.finished`), and a second record of it changes
+nothing (`Queue.finish_once`).
 That all this happens in every fair run is not proved as one theorem: the store's model may fail
 every call forever.
 -/
@@ -170,10 +174,10 @@ theorem claimNext_effects (s : State) : ∀ e ∈ (claimNext (Q := Q) (A := A) (
       exact ⟨_, he⟩
   · cases he
 
-theorem claimed_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) :
-    ∀ e ∈ (claimed (Q := Q) cfg s r).2, IsCall e := by
+theorem enlisted_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) :
+    ∀ e ∈ (enlisted (Q := Q) cfg s r).2, IsCall e := by
   intro e he
-  unfold claimed at he
+  unfold enlisted at he
   split at he
   · exact claimNext_effects _ e he
   · cases he
@@ -213,16 +217,25 @@ theorem list_effects (s : State) : ∀ e ∈ (list (Q := Q) (A := A) (W := W) cf
     exact ⟨_, he⟩
 
 /-- An attempt the worker starts on a result is of the job of a committed claim. -/
-theorem started_runs (s : State) (res : Db.Result (A ⊕ Ans W)) :
-    ∀ e ∈ (started (Q := Q) cfg s res).2, ∃ j, res = .committed (.inr (.claimed (some j))) ∧ e = attempt cfg j := by
+theorem started_runs (s : State) (since_ms : Int64) (res : Db.Result (A ⊕ Ans W)) :
+    ∀ e ∈ (started (Q := Q) cfg s since_ms res).2,
+      ∃ j, res = .committed (.inr (.claimed (some j))) ∧ e = attempt cfg j := by
   intro e he
   unfold started at he
   split at he
   · next j =>
-    split at he
-    · cases he
-    · simp only [List.mem_singleton] at he
-      exact ⟨j, rfl, he⟩
+    simp only [List.mem_singleton] at he
+    exact ⟨j, rfl, he⟩
+  · cases he
+
+theorem claimed_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) : ∀ e ∈ (claimed (Q := Q) cfg s r).2,
+    (∃ j, r.result = .committed (.inr (.claimed (some j))) ∧ e = attempt cfg j) ∨ IsCall e := by
+  intro e he
+  unfold claimed at he
+  split at he
+  · rcases List.mem_append.mp he with he | he
+    · exact .inl (started_runs _ _ r.result e he)
+    · exact .inr (claimNext_effects _ e he)
   · cases he
 
 theorem stored_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) : ∀ e ∈ (stored (Q := Q) cfg s r).2,
@@ -230,9 +243,138 @@ theorem stored_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) : ∀ e ∈ (sto
   intro e he
   simp only [stored, List.mem_append] at he
   rcases he with (he | he) | he
-  · exact .inl (started_runs s r.result e he)
-  · exact .inr (claimed_effects _ r e he)
+  · exact claimed_effects s r e he
+  · exact .inr (enlisted_effects _ r e he)
   · exact .inr (finished_effects _ r e he)
+
+/-- **A committed claim is attempted.** The answer to a claim the worker holds, committed with
+a job, starts the attempt at that job in the step that reads it, whatever else the worker
+holds. -/
+theorem claimed_runs (s : State) (r : Db.Reply (A ⊕ Ans W)) {j : Job W} {c : Nat × Int64}
+    (hheld : c ∈ s.claims) (hcall : c.1 = r.id)
+    (hres : r.result = .committed (.inr (.claimed (some j)))) :
+    attempt cfg j ∈ (step (Q := Q) cfg s (.store r)).2 := by
+  obtain ⟨c', hfind⟩ : ∃ c', s.claims.find? (·.1 == r.id) = some c' := by
+    cases h : s.claims.find? (·.1 == r.id) with
+    | some c' => exact ⟨c', rfl⟩
+    | none => exact absurd (by simpa using hcall) (List.find?_eq_none.mp h c hheld)
+  simp [step, stored, claimed, hfind, started, hres]
+
+/-! ## The places are within `batch_max` -/
+
+section Within
+
+theorem flush_held (s : State) : held (flush (Q := Q) (A := A) (W := W) cfg s).1 ≤ held s := by
+  unfold flush
+  split
+  · exact Nat.le_refl _
+  · simp only [held, call, List.length_take, List.length_drop]
+    omega
+
+theorem flushReady_held (s : State) :
+    held (flushReady (Q := Q) (A := A) (W := W) cfg s).1 ≤ held s := by
+  unfold flushReady
+  split
+  · exact flush_held s
+  · exact Nat.le_refl _
+
+theorem unsent_held (s : State) : held (unsent s) = held s := by
+  simp only [unsent, held, List.length_append, List.length_nil]
+  omega
+
+theorem finished_held (s : State) (r : Db.Reply (A ⊕ Ans W)) :
+    held (finished (Q := Q) cfg s r).1 ≤ held s := by
+  unfold finished
+  split
+  · split
+    · exact Nat.le_of_eq (unsent_held s)
+    · refine Nat.le_trans (flushReady_held _) ?_
+      simp only [held, List.length_nil]
+      omega
+  · exact flushReady_held s
+
+theorem list_held (s : State) : held (list (Q := Q) (A := A) (W := W) cfg s).1 = held s := by
+  unfold list
+  split <;> rfl
+
+theorem claimNext_within (s : State) (h : Within cfg s) :
+    Within cfg (claimNext (Q := Q) (A := A) (W := W) cfg s).1 := by
+  unfold claimNext
+  split
+  · split
+    · exact h
+    · next hfree =>
+      simp only [Within, held, free, call, List.length_append, List.length_singleton] at h hfree ⊢
+      omega
+  · exact h
+
+theorem enlisted_within (s : State) (r : Db.Reply (A ⊕ Ans W)) (h : Within cfg s) :
+    Within cfg (enlisted (Q := Q) cfg s r).1 := by
+  unfold enlisted
+  split
+  · refine claimNext_within _ ?_
+    split <;> exact h
+  · exact h
+
+theorem claimed_within (s : State) (r : Db.Reply (A ⊕ Ans W)) (h : Within cfg s) :
+    Within cfg (claimed (Q := Q) cfg s r).1 := by
+  unfold claimed
+  split
+  · next c hfind =>
+    have hc := List.mem_of_find?_eq_some hfind
+    have hlen := List.length_erase_of_mem hc
+    have hpos := List.length_pos_of_mem hc
+    refine claimNext_within _ ?_
+    unfold started
+    split <;>
+      simp only [Within, held, List.length_append, List.length_singleton, hlen] at h ⊢ <;> omega
+  · exact h
+
+theorem stored_within (s : State) (r : Db.Reply (A ⊕ Ans W)) (h : Within cfg s) :
+    Within cfg (stored (Q := Q) cfg s r).1 :=
+  Nat.le_trans (finished_held _ r) (enlisted_within _ r (claimed_within s r h))
+
+theorem ran_within (s : State) (id lease : Int64) (reply : Rpc.Reply R) (h : Within cfg s) :
+    Within cfg (ran (Q := Q) (A := A) (W := W) cfg s id lease reply).1 := by
+  have hfilter := List.length_filter_le (fun a : Attempt => !(a.id = id ∧ a.lease = lease)) s.running
+  simp only [ran]
+  split
+  · refine Nat.le_trans (flushReady_held _) ?_
+    simp only [Within, held] at h ⊢
+    omega
+  · next hfree =>
+    refine Nat.le_trans (flushReady_held _) ?_
+    simp only [Within, held, free, List.length_append, List.length_singleton] at h hfree ⊢
+    omega
+
+theorem tick_within (s : State) (now_ms : Int64) (salt : Nat) (h : Within cfg s) :
+    Within cfg (tick (Q := Q) (A := A) (W := W) cfg s now_ms salt).1 := by
+  have hr := List.length_filter_le (fun a : Attempt => leased cfg now_ms a.since_ms) s.running
+  have hc := List.length_filter_le (fun c : Nat × Int64 => leased cfg now_ms c.2) s.claims
+  have hexp : held { expire cfg s now_ms with now_ms, salt } ≤ cfg.jobs.batch_max := by
+    simp only [Within, held, expire] at h ⊢
+    omega
+  simp only [tick, Within]
+  rw [list_held]
+  refine Nat.le_trans (flush_held _) ?_
+  split
+  · exact hexp
+  · rw [unsent_held]; exact hexp
+
+end Within
+
+/-- **The worker's places are within `batch_max`**, in every state it reaches: attempts out,
+claims out and answers not yet recorded together. -/
+theorem within : (actor (Q := Q) (A := A) (W := W) cfg).Invariant (Within cfg) :=
+  Actor.Inductive.invariant
+    { init := Nat.zero_le _
+      step := fun _ s m h => by
+        cases m with
+        | tick now_ms salt => exact tick_within s now_ms salt h
+        | store r => exact stored_within s r h
+        | ran id lease reply => exact ran_within s id lease reply h
+        | submit x => exact h
+      recover := fun _ _ _ => Nat.zero_le _ }
 
 /-- Every effect of a step that is not the answer to a call to the store is a call to it. -/
 theorem step_calls (s : State) (msg : In Q A W R) (hmsg : ∀ r, msg ≠ .store r) :

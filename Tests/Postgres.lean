@@ -214,6 +214,29 @@ def vectorTests : List (String × Bool) :=
       Table.over .commit .committed && Table.over .rollback .ok && Table.over (.read 1) .failed
         && Table.over (.read 1) .unknown && !Table.over (.read 1) (.value none) && !Table.over .begin .ok) ]
 
+/-- What a ready connection answers a statement whose reply is `rows`, each a row of one value,
+and whether it is then ready for the next request. -/
+def replyTo (cfg : Conn.Config) (rows : List String) : List Conn.Action × Bool :=
+  let (c, _) := Conn.submit cfg 1 (.statement { sql := "SELECT v FROM t" }) { phase := .ready }
+  let reply := rows.map (fun v => Backend.dataRow [some v.toUTF8])
+    ++ [.commandComplete s!"SELECT {rows.length}", .readyForQuery .idle]
+  let (c, actions) := Conn.step cfg c (.received (reply.foldl (fun acc m => acc ++ m.encode) .empty))
+  (actions, c.reusable)
+
+def replyTests : List (String × Bool) :=
+  let cfg : Conn.Config := { user := "u", database := "d", rows_max := 3, replyBytes_max := 24 }
+  let rows (vs : List String) : Reply := .rows { rows := vs.map fun v => [some v], tag := s!"SELECT {vs.length}" }
+  [ ("postgres: a row's bytes are each value's four bytes of length and its bytes",
+      Conn.rowBytes [some "abcd", none, some ""] == 16),
+    ("postgres: a reply of replyBytes_max bytes of rows is answered, and of one more is too large",
+      replyTo cfg ["abcd", "efgh", "ijkl"] == ([.reply 1 (rows ["abcd", "efgh", "ijkl"])], true)
+        && replyTo cfg ["abcd", "efgh", "ijklm"] == ([.reply 1 .tooLarge], true)),
+    ("postgres: after the row that passes replyBytes_max the rest are read and dropped, and the connection is ready",
+      replyTo { cfg with rows_max := 9 } ["abcdefghijklmnopqrstuvwxyz", "a", "b", "c"] == ([.reply 1 .tooLarge], true)),
+    ("postgres: a reply of more rows than rows_max is too large",
+      replyTo cfg ["a", "b", "c"] == ([.reply 1 (rows ["a", "b", "c"])], true)
+        && replyTo cfg ["a", "b", "c", "d"] == ([.reply 1 .tooLarge], true)) ]
+
 /-- This client's session replayed: the server's writes received as they came, and each request
 submitted where the recording has the client send it. What the connection sends, all of it,
 must be the bytes the recording has the client send. -/

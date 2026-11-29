@@ -42,7 +42,8 @@ theorem keyed_stable : Queue.Stable Keyed := fun _ _ _ hk hw h => by
 
 theorem orders_name : orders.table.name ≠ charges.name := by decide
 
-theorem add_adds (job order amount : Int64) : (add job order amount).All (charges.Adds Keyed) := by
+theorem add_adds (job now_ms order amount : Int64) :
+    (add job now_ms order amount).All (charges.Adds Keyed) := by
   refine Txn.All.bind (Queue.get_other orders orders_name _ _) fun r => ?_
   cases r with
   | some _ => exact .pure _
@@ -66,7 +67,7 @@ theorem webhook_adds (w : Webhook) : (webhook w).All (charges.Adds Keyed) := by
 given. -/
 theorem shop_adds (c : Handler.Ctx 1) : ∀ x, (handler.txnAt c x).All (charges.Adds Keyed)
   | .place key order amount =>
-    Txn.All.bind (Keys.once_all placed (fun o ho => .inl (by rw [ho]; decide)) key (add_adds _ order amount))
+    Txn.All.bind (Keys.once_all placed (fun o ho => .inl (by rw [ho]; decide)) key (add_adds _ _ order amount))
       fun b => by cases b <;> exact .pure _
   | .webhook w => webhook_adds w
   | .status order => by
@@ -142,5 +143,46 @@ theorem charged_at_most_once {D : Type} (clients : Outside sig D) (dbcfg : Db.Co
   · intro a ha hpa
     obtain ⟨_, _, hka, _⟩ := hjob a ha (by simpa using hpa)
     simp [hka]
+
+/-! ## A webhook is the shop's own -/
+
+/-- A webhook about the payment this shop made for a charge names that charge: the order and
+when it was placed by the payment's metadata, the amount by the payment's. -/
+theorem hook?_create (config : Config) (c : Charge) (h : 0 ≤ c.amount) (intent : String)
+    (status : Payments.Status) :
+    config.hook? ⟨intent, status, (config.create c).amount, (config.create c).metadata⟩
+      = some ⟨intent, status, c⟩ := by
+  simp [Config.hook?, Config.charge?, Config.create, List.lookup, Payload.int64.decode_encode,
+    Int64.ofNat_toNatClampNeg _ h]
+
+/-- A webhook about a payment another shop of the account made says nothing to this one. -/
+theorem hook?_other (config other : Config) (hne : other.name ≠ config.name) (c : Charge)
+    (intent : String) (status : Payments.Status) :
+    config.hook? ⟨intent, status, (other.create c).amount, (other.create c).metadata⟩ = none := by
+  have : other.name.val ≠ config.name.val := fun h => hne (Subtype.ext h)
+  simp [Config.hook?, Config.charge?, Config.create, this]
+
+/-- A webhook the shop takes is about a payment that carries the shop's name. -/
+theorem hook?_named {config : Config} {e : Stripe.Event} {w : Webhook} (h : config.hook? e = some w) :
+    e.metadata.lookup "shop" = some config.name.val ∧ w.id = e.intent ∧ w.state = e.status ∧
+      w.params.amount = Int64.ofNat e.amount := by
+  simp only [Config.hook?, Config.charge?, Option.map_eq_some_iff] at h
+  obtain ⟨c, hc, rfl⟩ := h
+  split at hc
+  · next hname =>
+    simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at hc
+    obtain ⟨_, _, _, _, rfl⟩ := hc
+    exact ⟨hname, rfl, rfl, rfl⟩
+  · simp at hc
+
+/-- A webhook changes an order only of its payment's amount, and changes only its status. -/
+theorem settle_amount {o o' : Order} {amount : Int64} {status : Payments.Status}
+    (h : settle o amount status = some o') : o.amount = amount ∧ o'.id = o.id ∧ o'.amount = o.amount := by
+  unfold settle at h
+  split at h
+  · next ha =>
+    refine ⟨ha, ?_⟩
+    split at h <;> (try split at h) <;> simp_all <;> (subst h; exact ⟨rfl, rfl⟩)
+  · simp at h
 
 end Shop
