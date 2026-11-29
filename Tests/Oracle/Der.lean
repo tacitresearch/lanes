@@ -80,20 +80,17 @@ def tests : List (String × Bool) :=
       [[0x00, 0x7f], [0xff, 0x80], [], [0x00, 0x00]].all (fun c => int? (.prim .integer c) == none)
         && int? (.prim .integer [0x00, 0x80]) == some 128 && int? (.prim .integer [0xff, 0x7f]) == some (-129)
         && int? (.prim .octetString [0x01]) == none && nat? (int (-1)) == none && nat? (int 7) == some 7),
-    ("der: an INTEGER of the limit of bytes is read, and one of a byte more only under a higher limit",
-      let limit := ({} : Limits).maxIntegerBytes
+    ("der: an INTEGER of the limit of bytes is read, and one of a byte more is not",
+      let limit := maxIntegerBytes
       let most := mostInteger limit
       (intBytes most).length == limit && (intBytes (most + 1)).length == limit + 1
         && int? (int most) == some most && int? (int (-most - 1)) == some (-most - 1)
-        && int? (int (most + 1)) == none && int? (int (-most - 2)) == none && nat? (int (most + 1)) == none
-        && int? (int (most + 1)) { maxIntegerBytes := limit + 1 } == some (most + 1)
-        && int? (int 128) { maxIntegerBytes := 1 } == none && int? (int 127) { maxIntegerBytes := 1 } == some 127),
-    ("der: an OBJECT IDENTIFIER of the limit of bytes is read, and one of a byte more only under a higher limit",
-      let limit := ({} : Limits).maxOidBytes
+        && int? (int (most + 1)) == none && int? (int (-most - 2)) == none && nat? (int (most + 1)) == none),
+    ("der: an OBJECT IDENTIFIER of the limit of bytes is read, and one of a byte more is not",
+      let limit := maxOidBytes
       [manyArcs, oneArc].all fun arcs =>
         (oidBytes (arcs limit)).length == limit && (oidBytes (arcs (limit + 1))).length == limit + 1
-          && oid? (oid (arcs limit)) == some (arcs limit) && oid? (oid (arcs (limit + 1))) == none
-          && oid? (oid (arcs (limit + 1))) { maxOidBytes := limit + 1 } == some (arcs (limit + 1))),
+          && oid? (oid (arcs limit)) == some (arcs limit) && oid? (oid (arcs (limit + 1))) == none),
     ("der: 500,000 elements beside one another are read on the stack of a module's initialisation",
       nullsReadAtInitialisation == some 500000),
     ("der: an object identifier with a leading 0x80, cut short or empty is refused",
@@ -134,11 +131,10 @@ def within (limit_ms : Nat) (work : Unit → Bool) : IO Bool := do
 def limitTests : IO (List (String × Bool)) := do
   let limits : Limits := {}
   let beside := List.replicate 524285 null
-  let integer := mostInteger limits.maxIntegerBytes
+  let integer := mostInteger maxIntegerBytes
   let integers := encode (sequence (List.replicate 510 (int integer)))
-  let arcs := oneArc limits.maxOidBytes
+  let arcs := oneArc maxOidBytes
   let oids := encode (sequence (List.replicate 15887 (oid arcs)))
-  let long := mostInteger 50000
   let far := List.replicate limits.maxBytes 0x7f
   return [
     ("der: an input a byte under the limit of bytes, all elements beside one another, is read within 10 s",
@@ -150,16 +146,11 @@ def limitTests : IO (List (String × Bool)) := do
       most.size == limits.maxBytes && (read? most).isSome && more.size == limits.maxBytes + 1
         && (read? more).isNone && (read? more { maxBytes := limits.maxBytes + 1 }).isSome),
     ("der: 1 MiB of INTEGERs, each of the limit of bytes, is read within 10 s",
-      ← within 10000 fun _ => limits.maxBytes - limits.maxIntegerBytes ≤ integers.size && integers.size ≤ limits.maxBytes
+      ← within 10000 fun _ => limits.maxBytes - maxIntegerBytes ≤ integers.size && integers.size ≤ limits.maxBytes
         && ((read? integers).bind sequence?).any (·.all fun t => int? t == some integer)),
     ("der: 1 MiB of OBJECT IDENTIFIERs, each one subidentifier of the limit of bytes, is read within 10 s",
-      ← within 10000 fun _ => limits.maxBytes - limits.maxOidBytes ≤ oids.size && oids.size ≤ limits.maxBytes
+      ← within 10000 fun _ => limits.maxBytes - maxOidBytes ≤ oids.size && oids.size ≤ limits.maxBytes
         && ((read? oids).bind sequence?).any (·.all fun t => oid? t == some arcs)),
-    ("der: under higher limits an INTEGER of 50,000 bytes and an OBJECT IDENTIFIER of 99,000 arcs are read within 3 s each",
-      (← within 3000 fun _ =>
-          int? (.prim .integer (0x7f :: List.replicate 49999 0xff)) { maxIntegerBytes := 50000 } == some long)
-        && (← within 3000 fun _ =>
-          oid? (oid (manyArcs 99000)) { maxOidBytes := 99000 } == some (manyArcs 99000))),
     ("der: an INTEGER and an OBJECT IDENTIFIER of 1 MiB are refused within 1 s",
       ← within 1000 fun _ => int? (.prim .integer far) == none && oid? (.prim .oid far) == none)]
 
@@ -275,7 +266,7 @@ def typed (op : String) (tag : Tag) (body : List UInt8) : Gen Case := do
 
 /-- An INTEGER of about the limit of bytes: at it, a byte under and a byte over. -/
 def longInteger : Gen Int := do
-  let bytes := ({} : Limits).maxIntegerBytes - 1 + (← Gen.below 3)
+  let bytes := maxIntegerBytes - 1 + (← Gen.below 3)
   let n := mostInteger bytes - (← Gen.pick [0, 1, 2 ^ 64])
   return if ← Gen.chance 50 then n else -n - 1
 
@@ -294,7 +285,7 @@ def arcs : Gen (List Nat) := do
 
 /-- An OBJECT IDENTIFIER of about the limit of bytes, in subidentifiers of one byte, or of five. -/
 def longArcs : Gen (List Nat) := do
-  let bytes := ({} : Limits).maxOidBytes - 1 + (← Gen.below 3)
+  let bytes := maxOidBytes - 1 + (← Gen.below 3)
   if ← Gen.chance 50 then return manyArcs bytes
   else return [1, 2] ++ List.replicate ((bytes - 1) / 5) (2 ^ 28) ++ List.replicate ((bytes - 1) % 5) 1
 
@@ -409,11 +400,11 @@ def known (c : Case) (go : Answer) : Option String :=
       some "Go refuses a subidentifier of 2^31 or more"
     else none
   | "int", none, some _ =>
-    if ((read? c.input).bind (prim? .integer)).any (·.length > ({} : Limits).maxIntegerBytes) then
+    if ((read? c.input).bind (prim? .integer)).any (·.length > maxIntegerBytes) then
       some "ours reads an INTEGER of 2,049 bytes; Go of any length"
     else none
   | "oid", none, some _ =>
-    if ((read? c.input).bind (prim? .oid)).any (·.length > ({} : Limits).maxOidBytes) then
+    if ((read? c.input).bind (prim? .oid)).any (·.length > maxOidBytes) then
       some "ours reads an OBJECT IDENTIFIER of 64 bytes; Go of any length"
     else none
   | "time", none, some _ =>
