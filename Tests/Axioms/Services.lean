@@ -104,8 +104,23 @@ import Lanes.Services
 /-- info: 'Lanes.Postgres.Conn.messages_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.messages_ends
 
-/-- info: 'Lanes.Postgres.Conn.messages_beginThen' depends on axioms: [propext] -/
+/-- info: 'Lanes.Postgres.Conn.messages_beginThen' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.messages_beginThen
+
+/-- info: 'Lanes.Postgres.Conn.use_prepared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.use_prepared
+
+/-- info: 'Lanes.Postgres.Conn.use_prepare' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.use_prepare
+
+/-- info: 'Lanes.Postgres.Conn.run_prepared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.run_prepared
+
+/-- info: 'Lanes.Postgres.Conn.step_grows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.step_grows
+
+/-- info: 'Lanes.Postgres.Conn.run_named' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.run_named
 
 /-- info: 'Lanes.Postgres.Conn.run_fifo' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.run_fifo

@@ -493,6 +493,7 @@ def receive (c : Client) (wait_ms : Nat) : IO Unit := do
     | .committed => "committed"
     | .rolledBack => "rolled back"
     | .tooLarge => "too large"
+    | .stale _ => "stale"
     | .refused _ => "refused"
     | .unknown => "unknown"
   let r := { r with replies := r.replies ++ [kind] }

@@ -100,7 +100,8 @@ def Client.Config.ofSettings (s : Settings) : Client.Config :=
     moreHosts := s.moreHosts, connectTimeout_ms := s.connectTimeout_ms,
     targetSessionAttrs := s.targetSessionAttrs,
     conn := { user := s.user, database := s.database, password := s.password,
-              channelBinding := s.channelBinding, parameters := s.parameters } }
+              channelBinding := s.channelBinding, parameters := s.parameters,
+              prepared_max := s.preparedMax.getD ({ user := "", database := "" } : Conn.Config).prepared_max } }
 
 /-- `st_mode` as `stat` prints it: GNU's `%f` in hex, else BSD's `%p` in octal. -/
 def statMode (path : String) : IO (Option UInt32) := do

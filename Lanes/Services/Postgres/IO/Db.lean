@@ -16,7 +16,9 @@ The IO of the typed store on PostgreSQL: a call runs its handler's transaction i
 `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`, on a connection of
 the pool. `BEGIN` goes with the first operation's statement in one request
 (`Request.beginThen`), so an attempt of `n` operations is `n + 1` round trips, and an attempt of
-a transaction with no operation sends nothing and takes no connection. It decides nothing
+a transaction with no operation sends nothing and takes no connection. An operation's statement
+is one its connection keeps parsed (`Statement.prepare`), so the server parses and plans each
+text once a connection. It decides nothing
 (rule 3.9): the SQL of an operation and what a reply means are
 `Lanes/Services/Postgres/Sql.lean`'s, what an attempt sends after each reply is `Stage.next`'s
 (`Lanes/Services/Postgres/Attempt.lean`), whether an operation may be sent is `Op.valid`, and whether to

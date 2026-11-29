@@ -95,7 +95,7 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   which what `lanes new` writes passes to `Postgres.Client.fromEnv`; for what it leaves out,
   libpq's variables (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE`, …),
   then a deploy's (`LANES_DB_HOST`, `LANES_DB_PORT`, `LANES_DB_USER`, `LANES_DB_NAME`,
-  `LANES_DB_PASSWORD_FILE`, `LANES_DB_CA`), as `Lanes/Services/Postgres/README.md` says. Give the
+  `LANES_DB_PASSWORD_FILE`, `LANES_DB_CA`, `LANES_DB_PREPARED_MAX`), as `Lanes/Services/Postgres/README.md` says. Give the
   password as a file the platform mounts from its secret store (`LANES_DB_PASSWORD_FILE`), not in
   the URL or a variable a process listing shows. TLS is verified to the host's name unless the
   host is this machine.
@@ -194,6 +194,26 @@ of a deployment open at most their number times `max`. PostgreSQL refuses a conn
   second at 64 connections and 2,986 at 1,024.
 - Allow 100 MB a process. A process of 2 threads peaked at 18 to 22 MB with 4 connections and at
   85 MB with 64.
+
+## A pooler in transaction mode needs `LANES_DB_PREPARED_MAX=0`
+
+A connection keeps each of the typed store's statements parsed on its PostgreSQL session, under
+a name (`Lanes/Services/Postgres/README.md`). A pooler in transaction mode gives each
+transaction whichever backend is free, so the session a name was parsed on is not the one the
+next transaction runs on.
+
+- **PgBouncer in transaction mode without `max_prepared_statements`, and RDS Proxy without
+  pinning**: set `LANES_DB_PREPARED_MAX=0`. Every statement is then parsed at its use.
+- **PgBouncer 1.21 or later with `max_prepared_statements` above 0, session mode, or no
+  pooler**: leave it unset. PgBouncer then follows the names itself.
+- **Left unset behind a pooler that does not follow names**: no wrong answer. A name is a
+  digest of its text, so a backend that holds the name holds that text. A backend that lacks
+  it answers `26000`; the attempt is tried again on a new connection, and each such miss costs
+  one attempt and one connection.
+- **`ALTER TABLE … ALTER COLUMN … TYPE` under running instances**: a connection that held a
+  statement over the column is answered `0A000` once, closes, and the attempt is tried again.
+
+Not measured: Lanes behind a pooler.
 
 ## Migrations, at the start
 

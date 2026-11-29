@@ -12,7 +12,13 @@ SCRAM (or answers SCRAM with a signature that is not the password's, or skips it
 requires it), runs a transaction's statements (one returns rows, one fails, one succeeds) and
 keeps which `COMMIT`s it committed. It runs the statements of a batch as their `Execute`s come,
 refuses a `BEGIN` at one isolation level, and after an error skips every message up to the
-`Sync`, as PostgreSQL does; it keeps which requests ran a statement inside a transaction. Over TLS it answers `SSLRequest`, or refuses it, and the
+`Sync`, as PostgreSQL does; it keeps which requests ran a statement inside a transaction. It
+keeps a statement parsed under a name until the connection ends, refuses to parse under a name
+it holds or to bind a name it does not, refuses a `Parse` in a failed transaction and the
+`Parse` of one text, and refuses a `Bind` with parameters; each of these, in a transaction,
+leaves it failed. Where the script says so, the session may lose its named statements, as
+after `DISCARD ALL`, a column's type may change under their plans, and the session may hold a
+name before the connection asks for it. Over TLS it answers `SSLRequest`, or refuses it, and the
 handshake is done or fails at any moment after the client starts it; it offers
 `SCRAM-SHA-256-PLUS` and checks the client's proof with the hash of its own certificate, so a
 client that reached it through a relay with another certificate, or to which a relay hid the
@@ -68,7 +74,7 @@ def serverFirst : String := "r=" ++ nonce ++ "sv,s=" ++ Base64.encode .std salt 
 
 def cfg : Config :=
   { user := "u", database := "d", password := some password, nonce, message_max := 96,
-    inflight_max := 2, iterations_max := 4 }
+    inflight_max := 2, iterations_max := 4, prepared_max := 2 }
 
 /-- A server of trust or MD5 is reached only by a client that lets it skip SCRAM. -/
 def cfgOf : Method → Config
@@ -102,6 +108,23 @@ structure Server where
   commits : List Nat := []
   /-- The binding the client's first SCRAM message asked for, as the server checks it. -/
   binding : Scram.Binding := .none
+  /-- The statements parsed under a name: the name and the SQL. -/
+  named : List (String × String) := []
+  /-- A `Parse` under a name the server held, or a `Bind` of a name it did not. -/
+  misnamed : Bool := false
+  /-- A `Parse` under a name failed. -/
+  unparsed : Bool := false
+  /-- A `Parse` under a name was refused in a failed transaction. -/
+  unparsedFailed : Bool := false
+  /-- The named statements are not what the connection was answered: they were discarded, or
+  one was there before. -/
+  meddled : Bool := false
+  /-- A column's type changed: a `Bind` of a name is answered `0A000`. -/
+  retyped : Bool := false
+  /-- The numbers of the requests that ran a statement bound to a name with no `Parse`. -/
+  bound : List Nat := []
+  /-- The request being read parsed a statement under a name. -/
+  namedNow : Bool := false
   deriving DecidableEq, Hashable
 
 def frame (m : Backend) : ByteArray := m.encode
@@ -196,10 +219,34 @@ def serve (s : Server) (m : Frontend) : Server × ByteArray :=
           ++ frame (.commandComplete "COMMIT") ++ ready .idle)
     else ({ s' with status := .idle }, frame (.commandComplete "ROLLBACK") ++ ready .idle)
   | .ready, .sync =>
-    ({ s with answered := s.answered + 1, statement := none, skipping := false }, ready s.status)
-  | .ready, .parse _ sql _ =>
-    if s.skipping then (s, .empty) else ({ s with statement := some sql }, frame .parseComplete)
-  | .ready, .bind .. => if s.skipping then (s, .empty) else (s, frame .bindComplete)
+    ({ s with answered := s.answered + 1, statement := none, skipping := false, namedNow := false },
+      ready s.status)
+  | .ready, .parse name sql _ =>
+    let afterError := if s.status == .inTx then .failed else s.status
+    if s.skipping then (s, .empty)
+    else if s.status == .failed then
+      ({ s with skipping := true, unparsed := s.unparsed || name != "",
+                unparsedFailed := s.unparsedFailed || name != "" }, errorWith "25P02")
+    else if sql == "bad" then
+      ({ s with skipping := true, status := afterError, unparsed := s.unparsed || name != "" },
+        errorWith "42601")
+    else if name == "" then ({ s with statement := some sql }, frame .parseComplete)
+    else if s.named.any (·.1 == name) then
+      ({ s with skipping := true, status := afterError, misnamed := true }, errorWith "42P05")
+    else ({ s with named := s.named ++ [(name, sql)], namedNow := true }, frame .parseComplete)
+  | .ready, .bind _ name _ params _ =>
+    let afterError := if s.status == .inTx then .failed else s.status
+    if s.skipping then (s, .empty)
+    else
+      match if name == "" then s.statement else s.named.lookup name with
+      | none => ({ s with skipping := true, status := afterError, misnamed := true }, errorWith "26000")
+      | some sql =>
+        if name != "" && s.retyped then ({ s with skipping := true, status := afterError }, errorWith "0A000")
+        else if !params.isEmpty then ({ s with skipping := true, status := afterError }, errorWith "22P02")
+        else
+          ({ s with statement := some sql,
+                    bound := if name != "" && !s.namedNow then s.bound ++ [s.answered] else s.bound },
+            frame .bindComplete)
   | .ready, .describe .. => (s, .empty)
   | .ready, .execute .. => if s.skipping then (s, .empty) else execute s
   | _, .terminate => (s, .empty)
@@ -259,6 +306,11 @@ structure World where
   plain : List ByteArray := []
   pieced : Bool := false
   wasFull : Bool := false
+  /-- A statement to keep was submitted with a request in flight and room left, and is parsed at
+  its use. -/
+  keptOnce : Bool := false
+  /-- The session's named statements may be discarded, and a column's type may change. -/
+  meddles : Bool := false
 
 def phaseCode : Phase → Nat × ByteArray
   | .sslRequest => (8, .empty)
@@ -273,9 +325,9 @@ def phaseCode : Phase → Nat × ByteArray
   | .closed => (7, .empty)
 
 def key (w : World) :=
-  ((phaseCode w.conn.phase, w.conn.status, w.conn.buffer, w.conn.pos, w.conn.queue),
+  ((phaseCode w.conn.phase, w.conn.status, w.conn.buffer, w.conn.pos, w.conn.queue, w.conn.prepared),
     (w.server, w.wire.size, w.delivered, w.script.length, w.queried, w.replies),
-    (w.opened, w.closes, w.gone, w.stopped, w.stray, w.pieced, w.wasFull, w.secured, w.plain))
+    (w.opened, w.closes, w.gone, w.stopped, w.stray, w.pieced, w.wasFull, w.secured, w.plain, w.keptOnce, w.meddles))
 
 instance : BEq World := ⟨fun a b => key a == key b⟩
 instance : Hashable World := ⟨fun w => hash (key w)⟩
@@ -321,7 +373,10 @@ def next (w : World) : List (String × World) :=
       | r :: rest =>
         if w.opened then
           let id := w.submitted.length
-          [("submit", tell { w with script := rest, submitted := w.submitted ++ [(id, r)] } (.submit id r))]
+          let keptOnce := w.keptOnce || ((Request.statement? r).any (·.prepare) && !w.conn.queue.isEmpty
+            && w.conn.prepared.length < cfg.prepared_max && w.conn.use (cfgOf w.server.method) r == .once)
+          [("submit", tell { w with script := rest, submitted := w.submitted ++ [(id, r)], keptOnce }
+            (.submit id r))]
         else []
       | [] => []
     let handshake :=
@@ -330,7 +385,15 @@ def next (w : World) : List (String × World) :=
             tell { w with secured := true } (.secured (some w.server.method.endPoint) .empty)),
           ("the handshake fails", tell w (.insecure "refused"))]
       else []
-    deliveries ++ submits ++ handshake
+    let meddling :=
+      if !w.meddles || w.gone then []
+      else
+        (if w.server.named.isEmpty then [] else
+          [("the session's named statements are discarded",
+            { w with server := { w.server with named := [], meddled := true } })])
+        ++ (if w.server.retyped || w.server.named.isEmpty then [] else
+          [("a column's type changes", { w with server := { w.server with retyped := true } })])
+    deliveries ++ submits ++ handshake ++ meddling
       ++ (if w.gone then [] else [("the server leaves", tell { w with gone := true } .ended)])
       ++ (if w.stopped then [] else [("the client stops", tell { w with stopped := true } .stop)])
 
@@ -377,6 +440,18 @@ def properties (method : Method) : List (Property World) :=
       w.conn.pos ≤ w.conn.buffer.size && w.conn.buffer.size - w.conn.pos ≤ cfg.message_max + 1,
     .always "no more requests are in flight than the bound" fun w =>
       w.conn.queue.length ≤ cfg.inflight_max,
+    .always "the server has parsed every text the connection holds, under the digest of the text" fun w =>
+      w.server.meddled || w.conn.prepared.all fun (sql, name) =>
+        name == statementName sql && w.server.named.lookup name == some sql,
+    .always "the server holds every name bound and no name parsed, unless its statements were changed under the connection" fun w =>
+      !w.server.misnamed || w.server.meddled,
+    .always "a connection that answered stale is closed, and no error of a stale name is answered as another error" fun w =>
+      w.replies.all fun
+        | (_, .stale _) => w.conn.phase == .closed
+        | (_, .error fields) => !staleName fields
+        | _ => true,
+    .always "no more statements are held than the bound" fun w =>
+      w.conn.prepared.length ≤ cfg.prepared_max,
     .always "a server that does not prove the password is never trusted" fun w =>
       (method != .forged && method != .impostor) || !w.opened,
     .always "with TLS, nothing but SSLRequest is sent before the handshake is done" fun w =>
@@ -424,6 +499,40 @@ def sometimesBatched : List (Property World) :=
     .sometimes "the server leaves with a BEGIN and its statement in flight" fun w =>
       w.replies.any fun (id, r) => batched w id && r == .unknown ]
 
+/-- What a script of statements the connection is to keep must reach. -/
+def sometimesPrepared : List (Property World) :=
+  [ .sometimes "a statement bound to a name, with no Parse, is answered its rows" fun w =>
+      w.replies.any fun
+        | (id, .rows r) => r.rows.length == 2 && (served w id).any (w.server.bound.contains ·)
+        | _ => false,
+    .sometimes "a Parse under a name that fails leaves the name free, and it is given to the next text" fun w =>
+      w.server.unparsed && w.conn.prepared.map (·.1) == ["rows", "ok"],
+    .sometimes "a statement whose Bind fails after its Parse is held" fun w =>
+      w.conn.prepared.map (·.1) == ["rows", "ok"]
+        && w.replies.any fun (_, r) => r matches .error [_, { code := 67, value := "22P02" }],
+    .sometimes "with the bound held, another text is parsed at its use and answered" fun w =>
+      w.conn.prepared.length == cfg.prepared_max
+        && w.replies.any fun | (id, .rows r) => id == 6 && r.tag == "OK" | _ => false,
+    .sometimes "a statement submitted with a request in flight and room left is parsed at its use"
+      (·.keptOnce) ]
+
+def answered (w : World) (code : String) : Bool :=
+  w.replies.any fun | (_, .error fields) | (_, .stale fields) => fields.any (·.value == code) | _ => false
+
+/-- What a script must reach when the session's statements change under the connection. -/
+def sometimesStale : List (Property World) :=
+  [ .sometimes "a Parse under a name in a failed transaction is answered 25P02, and the text is not held" fun w =>
+      w.server.unparsedFailed && answered w "25P02" && w.conn.prepared.isEmpty,
+    .sometimes "a name the session discarded is answered 26000, and the connection closes" fun w =>
+      answered w "26000" && w.conn.phase == .closed && w.closes == 1,
+    .sometimes "a plan whose result type changed is answered 0A000, and the connection closes" fun w =>
+      answered w "0A000" && w.conn.phase == .closed && w.closes == 1,
+    .sometimes "a name the session held before is answered 42P05, and the connection closes" fun w =>
+      answered w "42P05" && w.conn.phase == .closed && w.closes == 1,
+    .sometimes "a request in flight behind one answered a stale name is answered unknown" fun w =>
+      (answered w "26000" || answered w "0A000") && w.replies.any (·.2 == .unknown) && !w.gone
+        && !w.stopped ]
+
 def committing : List Request := [.begin .serializable, .statement { sql := "ok" }, .commit]
 
 /-- A transaction that fails and its `COMMIT`, rows, and a `COMMIT` with no transaction, which the
@@ -436,6 +545,36 @@ statement must not run, one commits, and one's statement fails. -/
 def batching : List Request := [.beginThen .repeatableRead { sql := "rows" },
   .beginThen .serializable { sql := "rows" }, .commit,
   .beginThen .serializableReadOnly { sql := "boom" }, .commit]
+
+def kept (sql : String) (params : List (Option String) := []) : Statement :=
+  { sql, params, prepare := true }
+
+/-- Statements the connection is to keep: one parsed under a name and bound to it later, one
+whose `BEGIN` is refused, one whose `Parse` fails, one whose `Bind` fails, and one past the
+bound. -/
+def preparing : List Request := [.beginThen .serializable (kept "rows"), .commit,
+  .beginThen .repeatableRead (kept "ok"), .statement (kept "bad"), .statement (kept "ok" [some "x"]),
+  .beginThen .serializable (kept "rows"), .statement (kept "more"), .commit]
+
+@[never_extract] def reportPrepared (method : Method) :=
+  search (model method preparing) (properties method ++ sometimesPrepared) {} id
+
+/-- A statement to keep sent in a failed transaction, then one held and bound again after the
+session's statements may have changed. -/
+def staling : List Request := [.beginThen .serializable { sql := "boom" }, .statement (kept "ok"),
+  .commit, .beginThen .serializable (kept "rows"), .commit, .beginThen .serializable (kept "rows"),
+  .commit]
+
+/-- The session's statements may be discarded and a column's type may change; in a second
+start, the session holds the name of `rows` before the connection asks for it. -/
+def staleModel : Model World String where
+  init :=
+    let w := { initial .trust staling with meddles := true }
+    [w, { w with server := { w.server with named := [(statementName "rows", "other")], meddled := true } }]
+  next := next
+
+@[never_extract] def reportStale :=
+  search staleModel (properties .trust ++ sometimesStale) {} id
 
 @[never_extract] def report (method : Method) (script : List Request) (fails : Bool) :=
   search (model method script) (properties method ++ sometimes method fails) {} id
@@ -458,7 +597,20 @@ def checks : IO (List (String × Bool)) := do
   let batched :=
     ("postgres conn: trust, transactions begun with their first statement: every promise holds against a server that may do anything",
       (reportBatched .trust).ok)
-  return batched :: cases.map fun (name, method, script, fails) =>
+  let prepared :=
+    ("postgres conn: trust, statements kept parsed: every promise holds against a server that may do anything",
+      (reportPrepared .trust).ok)
+  let stale :=
+    ("postgres conn: trust, the session's statements change under the connection: every promise holds against a server that may do anything",
+      reportStale.ok)
+  let unprepared :=
+    ("postgres conn: with prepared_max 0 a statement to keep is parsed at its use, and with room under the digest of its text",
+      Conn.use { cfg with prepared_max := 0 } { phase := .ready } (.statement (kept "rows")) == .once
+        && Conn.use cfg { phase := .ready } (.statement (kept "rows")) == .prepare (statementName "rows")
+        && Conn.use cfg { phase := .ready, prepared := [("rows", "n")] } (.beginThen .serializable (kept "rows"))
+          == .prepared "n"
+        && (statementName "rows").length == 54 && statementName "rows" != statementName "rowt")
+  return batched :: prepared :: stale :: unprepared :: cases.map fun (name, method, script, fails) =>
     let r := report method script fails
     (s!"postgres conn: {name}: every promise holds against a server that may do anything", r.ok)
 

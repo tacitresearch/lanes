@@ -400,7 +400,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 429 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 430 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -445,7 +445,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 305 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 307 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 436 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run

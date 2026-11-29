@@ -189,6 +189,10 @@ def serviceTests : List (String × Bool) :=
 
 def optionTests : List (String × Bool) :=
   let me := [("USER", "me")]
+  [ ("postgres options: LANES_DB_PREPARED_MAX sets the statements a connection keeps parsed, 0 for none",
+      ((read (("LANES_DB_PREPARED_MAX", "0") :: me)).map (·.preparedMax)) == some (some 0)
+        && ((read me).map (·.preparedMax)) == some none
+        && failed (read (("LANES_DB_PREPARED_MAX", "many") :: me))) ] ++
   [ ("postgres options: application_name, its fallback, options and connect_timeout reach the configuration",
       match read me [] "application_name=web options='-c search_path=app' connect_timeout=1" with
       | some s =>
