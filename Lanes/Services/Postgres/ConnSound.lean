@@ -26,7 +26,9 @@ What a connection to PostgreSQL promises, for every configuration and every sequ
   (`Conn.onMessage_requireScram`);
 - a connection that ends or breaks answers every request in flight `unknown` (`Conn.step_lost`);
   a closed connection does nothing but refuse (`Conn.step_closed`);
-- no more requests are in flight than `inflight_max` (`Conn.run_queue`).
+- no more requests are in flight than `inflight_max` (`Conn.run_queue`);
+- a request in flight keeps at most `rows_max` rows, of at most `replyBytes_max` bytes
+  (`Conn.run_kept`).
 -/
 
 @[expose] public section
@@ -678,6 +680,105 @@ theorem step_buffer (c : Conn) (e : Event) (h : c.buffer.size - c.pos ≤ cfg.me
     split
     · exact h
     · exact h
+
+/-- A request in flight keeps at most `rows_max` rows, of at most `replyBytes_max` bytes. -/
+def Kept (p : Pending) : Prop :=
+  p.rows.length ≤ min p.count cfg.rows_max
+    ∧ (p.rows.map rowBytes).sum ≤ min p.bytes cfg.replyBytes_max
+
+theorem onReply_kept (c : Conn) (p : Pending) (rest : List Pending) (m : Backend)
+    (hq : c.queue = p :: rest) (h : ∀ q ∈ c.queue, Kept cfg q) :
+    ∀ q ∈ (onReply cfg c p rest m).1.queue, Kept cfg q := by
+  obtain ⟨hp, hrest⟩ := List.forall_mem_cons.mp (hq ▸ h)
+  have same : ∀ p' : Pending, p'.rows = p.rows → p'.count = p.count → p'.bytes = p.bytes →
+      ∀ q ∈ p' :: rest, Kept cfg q := fun p' hr hc hb =>
+    List.forall_mem_cons.mpr ⟨by simpa [Kept, hr, hc, hb] using hp, hrest⟩
+  unfold onReply
+  cases m <;> (try simp only) <;> (repeat' split) <;>
+    first
+    | exact same _ rfl rfl rfl
+    | exact hrest
+    | exact h
+    | (simp [fail]; done)
+    | skip
+  all_goals
+    refine List.forall_mem_cons.mpr ⟨?_, hrest⟩
+    simp only [Kept] at hp ⊢
+    (try split) <;> (try simp only [List.length_cons, List.map_cons, List.sum_cons]) <;> omega
+
+theorem onMessage_kept (c : Conn) (m : Backend) (h : ∀ q ∈ c.queue, Kept cfg q) :
+    ∀ q ∈ (onMessage cfg c m).1.queue, Kept cfg q := by
+  unfold onMessage
+  split
+  case h_7 =>
+    split
+    · rename_i p rest hq
+      exact onReply_kept cfg c p rest m hq h
+    · cases m <;> (try simp only) <;> first | exact h | (simp [fail]; done)
+  all_goals
+    (try unfold onAuth) <;> (try unfold onSasl) <;> (try unfold onSaslFinal) <;>
+      cases m <;> (try simp only) <;> (repeat' split) <;> first | exact h | (simp [fail]; done)
+
+theorem drain_kept (fuel : Nat) (c : Conn) (h : ∀ q ∈ c.queue, Kept cfg q) :
+    ∀ q ∈ (drain cfg fuel c).1.queue, Kept cfg q := by
+  induction fuel generalizing c with
+  | zero => simpa [drain] using h
+  | succ fuel ih =>
+    unfold drain
+    split
+    · exact h
+    · split
+      · exact h
+      · simp [fail]
+      · split
+        · simp [fail]
+        · rename_i next _ _ m _
+          exact ih _ (onMessage_kept cfg { c with pos := next } m h)
+
+theorem step_kept (c : Conn) (e : Event) (h : ∀ q ∈ c.queue, Kept cfg q) :
+    ∀ q ∈ (step cfg c e).1.queue, Kept cfg q := by
+  cases e with
+  | submit i r =>
+    simp only [step, submit]
+    repeat' split
+    all_goals first | exact h | skip
+    intro q hq
+    rcases List.mem_append.mp hq with hq | hq
+    · exact h q hq
+    · simp only [List.mem_singleton] at hq
+      simp [hq, Kept]
+  | received bytes =>
+    simp only [step]
+    split
+    · exact h
+    · split
+      · rcases beforeTls_cases c bytes with e | ⟨w, e⟩ | e <;> rw [e] <;> first | exact h | simp [fail]
+      · split
+        · simp [fail]
+        · exact drain_kept cfg _ _ h
+  | secured p a =>
+    simp only [step]
+    split
+    · exact h
+    · rcases secure_cases cfg c p a with ⟨w, e⟩ | ⟨_, _, e⟩ <;> rw [e] <;> first | exact h | simp [fail]
+  | stop =>
+    simp only [step]
+    split
+    · exact h
+    · split <;> simp [fail]
+  | _ =>
+    simp only [step]
+    split
+    · exact h
+    · simp [fail]
+
+/-- Whatever the server sends, a request in flight keeps at most `rows_max` rows, of at most
+`replyBytes_max` bytes. -/
+theorem run_kept (c : Conn) (events : List Event) (h : ∀ q ∈ c.queue, Kept cfg q) :
+    ∀ q ∈ (run cfg c events).1.queue, Kept cfg q := by
+  induction events generalizing c with
+  | nil => simpa [run] using h
+  | cons e rest ih => exact ih _ (step_kept cfg c e h)
 
 /-! ## Authentication -/
 

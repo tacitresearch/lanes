@@ -66,6 +66,19 @@ def event : Status → Option String
   | .succeeded => some "payment_intent.succeeded"
   | .canceled => some "payment_intent.canceled"
 
+/-- Stripe's name for the status, in a PaymentIntent's `status`. -/
+def wire : Status → String
+  | .requiresPaymentMethod => "requires_payment_method"
+  | .requiresConfirmation => "requires_confirmation"
+  | .requiresAction => "requires_action"
+  | .processing => "processing"
+  | .succeeded => "succeeded"
+  | .canceled => "canceled"
+
+def ofWire? (s : String) : Option Status := (Enum.all (α := Status)).find? (wire · == s)
+
+theorem ofWire?_wire (st : Status) : ofWire? (wire st) = some st := by cases st <;> decide
+
 end Status
 
 /-- A payment just made may be in any status but `canceled`: declined (`requiresPaymentMethod`),
