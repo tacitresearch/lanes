@@ -135,7 +135,8 @@ def property_lines(text, name):
     return out
 
 
-# What `Lanes/Lib/Unicode/Normalize.lean` answers without reading a table.
+# What `Lanes/Lib/Unicode/Normalize.lean` answers without reading a table. With the checks below,
+# these make every line one that `Normalization.read` keeps.
 FIRST_DECOMPOSITION = 0xC0
 FIRST_MARK = 0x300
 DECOMPOSITION_DEPTH = 4
@@ -159,6 +160,9 @@ def normalization(data, derived):
         sys.exit(f"a decomposition is {DECOMPOSITION_DEPTH} mappings deep or more")
     if any(len(to) > 2 for to in mappings.values()):
         sys.exit("a canonical mapping has more than two code points")
+    hangul = lambda c: 0x1100 <= c < 0x11C3 or 0xAC00 <= c < 0xD7A4
+    if any(hangul(x) for c, to in mappings.items() for x in [c] + to):
+        sys.exit("a canonical mapping is of or to a Hangul lead, vowel, trail or syllable")
 
     hexes = lambda codes: " ".join(f"{c:04X}" for c in codes)
     class_lines = runs(classes)
