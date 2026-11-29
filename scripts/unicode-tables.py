@@ -25,9 +25,10 @@ Each file is fetched from unicode.org, or else from Unicode's own mirror in
 `unicode-org/unicodetools` at a pinned commit; its SHA-256 must be the one below either way.
 
 To move to a newer version, set VERSION, the digests and the mirror's commit, run it, and move
-`scripts/unicode-case-folding.py` and `oracles/unicode/main.py` to the same version, which is
-the version of Python's `unicodedata` (Python 3.13 has 15.1.0): `lake exe lanesOracle category
-normalize` compares the two.
+`scripts/unicode-case-folding.py`, `oracles/unicode/main.py` and `oracles/precis/main.py` to
+the same version, which is the version of Python's `unicodedata` (Python 3.13 has 15.1.0), and
+`oracles/precis/requirements.txt` to the `precis_i18n` whose tables are of that version: `lake
+exe lanesOracle category normalize precis-points` compares them.
 
 Run from the repository root.
 """

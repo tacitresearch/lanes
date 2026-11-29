@@ -4,9 +4,9 @@
 {"id":3,"in":"6675737362616c6c","ok":true,"op":"UsernameCaseMapped","out":"fussball"}
 {"id":4,"in":"6675737362616c6c","ok":true,"op":"UsernameCasePreserved","out":"fussball"}
 {"id":5,"in":"6675737362616c6c","ok":true,"op":"OpaqueString","out":"fussball"}
-{"id":6,"in":"6865c39f","ok":true,"op":"UsernameCaseMapped","out":"heß"}
-{"id":7,"in":"6865c39f","ok":true,"op":"UsernameCasePreserved","out":"heß"}
-{"id":8,"in":"6865c39f","ok":true,"op":"OpaqueString","out":"heß"}
+{"id":6,"in":"6675c39f62616c6c","ok":true,"op":"UsernameCaseMapped","out":"fußball"}
+{"id":7,"in":"6675c39f62616c6c","ok":true,"op":"UsernameCasePreserved","out":"fußball"}
+{"id":8,"in":"6675c39f62616c6c","ok":true,"op":"OpaqueString","out":"fußball"}
 {"id":9,"in":"cf80","ok":true,"op":"UsernameCaseMapped","out":"π"}
 {"id":10,"in":"cf80","ok":true,"op":"UsernameCasePreserved","out":"π"}
 {"id":11,"in":"cf80","ok":true,"op":"OpaqueString","out":"π"}

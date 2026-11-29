@@ -6,8 +6,9 @@ import Tests.Oracle.Basic
 import Lanes.Lib.Unicode.Precis
 
 /-! PRECIS against `precis_i18n`, and `Unicode.bidiClassOf` against Python's
-`unicodedata.bidirectional`: the properties over every code point, and the contextual rules and
-the Bidi Rule on generated strings. Strings are written as code points. -/
+`unicodedata.bidirectional`: the properties and mappings over every code point, and the
+contextual rules, the Bidi Rule and the profiles of RFC 8265 on generated strings. Strings are
+written as code points. -/
 
 namespace Tests.Oracle.Precis
 
@@ -262,16 +263,13 @@ def profileCase : Gen Case := return text (← profileText) (← Gen.pick (profi
 /-- RFC 8265's tables 1 and 2, userparts: each with what `usernameCaseMapped` and
 `usernameCasePreserved` give, none when they refuse. -/
 def userparts : List (List Nat × Option (List Nat) × Option (List Nat)) :=
-  let same (s : String) := (s.toList.map Char.toNat, some (s.toList.map Char.toNat),
-    some (s.toList.map Char.toNat))
-  let henry := "henry".toList.map Char.toNat
-  [same "juliet@example.com", same "fussball", (henry.take 2 ++ [0x00DF], some (henry.take 2 ++ [0x00DF]),
-      some (henry.take 2 ++ [0x00DF])),
-    ([0x03C0], some [0x03C0], some [0x03C0]), ([capitalSigma], some [smallSigma], some [capitalSigma]),
-    ([smallSigma], some [smallSigma], some [smallSigma]),
-    ([finalSigma], some [finalSigma], some [finalSigma]),
-    ("foo bar".toList.map Char.toNat, none, none), ([], none, none),
-    (henry ++ [0x2163], none, none), ([0x221E], none, none)]
+  let codes (s : String) := s.toList.map Char.toNat
+  let same (s : List Nat) := (s, some s, some s)
+  [same (codes "juliet@example.com"), same (codes "fussball"),
+    same (codes "fu" ++ [0x00DF] ++ codes "ball"), same [0x03C0],
+    ([capitalSigma], some [smallSigma], some [capitalSigma]), same [smallSigma], same [finalSigma],
+    (codes "foo bar", none, none), ([], none, none), (codes "henry" ++ [0x2163], none, none),
+    ([0x221E], none, none)]
 
 /-- RFC 8265's tables 3 and 4, passwords: each with what `opaqueString` gives. -/
 def passwords : List (List Nat × Option (List Nat)) :=
@@ -301,7 +299,8 @@ def tests : List (String × Bool) :=
       [(0x00DF, "PVALID"), (middleDot, "CONTEXTO"), (0x0640, "DISALLOWED"),
         (0x0378, "UNASSIGNED"), (0xFFFF, "DISALLOWED"), (0x21, "PVALID"), (0x7E, "PVALID"),
         (0x20, "FREE_PVAL"), (0x7F, "DISALLOWED"), (zwnj, "CONTEXTJ"), (zwj, "CONTEXTJ"),
-        (0x1100, "DISALLOWED"), (0x00AD, "DISALLOWED"), (0xFDD0, "DISALLOWED"),
+        (0x1100, "DISALLOWED"), (0x00AD, "DISALLOWED"), (0x034F, "DISALLOWED"),
+        (0xFDD0, "DISALLOWED"),
         (0x0A, "DISALLOWED"), (0x2163, "FREE_PVAL"), (0xFF41, "FREE_PVAL"), (0x00E9, "PVALID"),
         (0x45, "PVALID"), (han, "PVALID"), (acute, "PVALID"), (arabicThree, "CONTEXTO"),
         (0x01C5, "FREE_PVAL"), (0x1F88, "FREE_PVAL"), (0x16EE, "FREE_PVAL"), (0x20DD, "FREE_PVAL"),
@@ -328,6 +327,8 @@ def tests : List (String × Bool) :=
         marks == "-" || marks.toList.all "icjvLDRTghk".toList.contains),
     ("precis: each contextual rule of RFC 5892 appendix A, where it holds and where it fails",
       contextExamples.all fun (s, holds) => contextHolds (str s) == holds),
+    ("precis: a code point with no contextual rule fails one",
+      !contextRule (.of []) [] 'a' [] && !contextRule (.of []) ['l'] 'l' ['l']),
     ("precis: each condition of the Bidi Rule, where it holds and where it fails",
       bidiExamples.all fun (s, holds) => bidiRule (str s).toList == holds),
     ("precis: a string is right to left when it has a character of class R, AL or AN",

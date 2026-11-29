@@ -54,7 +54,9 @@ Unicode's stability policy fixes. -/
 def noncharacter (codePoint : Nat) : Bool :=
   (0xFDD0 ≤ codePoint && codePoint ≤ 0xFDEF) || 0xFFFE ≤ codePoint % 0x10000
 
-/-- RFC 8264 §8's algorithm, a line per category in its order. BackwardCompatible (G) is empty. -/
+/-- RFC 8264 §8's algorithm, a line per category in its order. BackwardCompatible (G) is empty.
+Controls (L) and the noncharacters of PrecisIgnorableProperties (M) need no line: each is in no
+category after its own, so the last line disallows it. -/
 def derivedProperty (codePoint : Nat) : Property :=
   let category := generalCategoryOf codePoint
   match exceptions.lookup codePoint with
@@ -64,8 +66,7 @@ def derivedProperty (codePoint : Nat) : Property :=
     else if 0x21 ≤ codePoint && codePoint ≤ 0x7E then .pvalid
     else if codePoint = 0x200C || codePoint = 0x200D then .contextJ
     else if hasMark 'j' codePoint then .disallowed
-    else if hasMark 'i' codePoint || noncharacter codePoint then .disallowed
-    else if category = .Cc then .disallowed
+    else if hasMark 'i' codePoint then .disallowed
     else if hasMark 'c' codePoint then .freePval
     else if category ∈ [.Ll, .Lu, .Lo, .Nd, .Lm, .Mn, .Mc] then .pvalid
     else if category ∈ [.Lt, .Nl, .No, .Me] then .freePval

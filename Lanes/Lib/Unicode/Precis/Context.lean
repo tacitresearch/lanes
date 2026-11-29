@@ -38,7 +38,8 @@ def joins (first second : Char) (chars : List Char) : Bool :=
     hasMark first c.toNat || hasMark second c.toNat
 
 /-- RFC 5892 appendix A's rule for `c`, with `before` it nearest first and `after` it. A code
-point with no rule fails, as RFC 8264 §8 has it. -/
+point with no rule fails, as RFC 8264 §8 has it. A.8 and A.9 are one line: a digit of either
+kind fails in a string that has both. -/
 def contextRule (whole : Whole) (before : List Char) (c : Char) (after : List Char) : Bool :=
   let afterVirama := before.head?.any (hasMark 'v' ·.toNat)
   match c.toNat with
@@ -49,9 +50,8 @@ def contextRule (whole : Whole) (before : List Char) (c : Char) (after : List Ch
   | 0x05F3 | 0x05F4 => before.head?.any (hasMark 'h' ·.toNat)
   | 0x30FB => whole.kanaOrHan
   | _ =>
-    if arabicIndicDigit c then !whole.extendedArabicIndic
-    else if extendedArabicIndicDigit c then !whole.arabicIndic
-    else false
+    (arabicIndicDigit c || extendedArabicIndicDigit c)
+      && !(whole.arabicIndic && whole.extendedArabicIndic)
 
 inductive StringClass where
   | identifier | freeform
