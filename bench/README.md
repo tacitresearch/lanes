@@ -17,6 +17,7 @@ machine through the workflow.
 | `std` | `Std.Http.Server` with its default configuration, which Lanes ran before its own server; it closes a connection after 100 requests | `StdHello.lean` |
 | `std-unlimited` | `std` with no limit of requests per connection | `StdHello.lean` |
 | `lanes` | `Lanes.Http.serve` with one actor (`Server.system`) that answers each request, on one worker | `LanesHello.lean` |
+| `lanes-handler` | `Postgres.Typed.serve` with a handler whose transaction has no operation: the path of the database servers with nothing sent to PostgreSQL, on loops (`Http.serveCores`), `CORES` of them | `LanesDb.lean` |
 | `lanes-io` | `lanes` with its connections on `IO_THREADS` threads of the server's own (`ServerConfig.ioThreads`) | `LanesHello.lean` |
 | `lanes-par` | `lanes` on `WORKERS` workers (`Runtime.Config.workers`): one actor, so this measures what running on several threads costs | `LanesHello.lean` |
 | `lanes-io-par` | both | `LanesHello.lean` |
@@ -30,7 +31,7 @@ The database servers answer each request with one transaction on PostgreSQL at `
 
 | Name | What | Source |
 | --- | --- | --- |
-| `lanes-db-read` | `Postgres.Typed.serve`, one `get` of the connection's own row | `LanesDb.lean` |
+| `lanes-db-read` | `Postgres.Typed.serve`, on loops, one `get` of the connection's own row | `LanesDb.lean` |
 | `lanes-db-write` | a `get` and an `upsert` of the connection's own row | `LanesDb.lean` |
 | `lanes-db-contend` | `lanes-db-write` with one row for every connection | `LanesDb.lean` |
 | `lanes-db-read-runtime`, `lanes-db-write-runtime` | the same application on a runtime, the relay an actor (`Http.serveStore`) | `LanesDb.lean` |
