@@ -54,6 +54,24 @@ structure Server (S Q A E : Type) where
   answer : S → (call : Nat) → A → Option S
   event : S → E → Option S := fun _ _ => none
 
+/-- `server` for an adapter whose answers are an `R`, each read as the model's by `read`. -/
+def Server.read {S Q A E R : Type} (server : Server S Q A E) (read : R → Reply A) : Server S Q R E where
+  init := server.init
+  receive := server.receive
+  answer s call r :=
+    match read r with
+    | .answer a => server.answer s call a
+    | .unknown => some s
+  event := server.event
+
+def Port.read {σ : Signature} {Q A E R : Type} (port : Port σ Q R E) (read : R → Reply A) :
+    Port σ Q A E where
+  called := port.called
+  replied x := (port.replied x).map fun
+    | (call, .answer r) => (call, read r)
+    | (call, .unknown) => (call, .unknown)
+  notified := port.notified
+
 /-- The calls not yet answered, and the server's state. -/
 structure State (S : Type) where
   pending : List Nat
@@ -82,6 +100,19 @@ def outside (port : Port σ Q A E) (server : Server S Q A E) : Outside σ (State
     match port.called out with
     | some call => ⟨call.id :: d.pending, server.receive d.server call⟩
     | none => d
+
+/-- Reading an adapter's answers at the server is reading them at the port. -/
+theorem outside_read {R : Type} (port : Port σ Q R E) (server : Server S Q A E) (read : R → Reply A) :
+    outside port (server.read read) = outside (port.read read) server := by
+  simp only [outside, Server.read, Port.read, Outside.mk.injEq, true_and, and_true]
+  funext d x
+  cases h : port.replied x with
+  | none => rfl
+  | some p =>
+    obtain ⟨call, reply⟩ := p
+    cases reply with
+    | unknown => rfl
+    | answer r => cases hr : read r <;> simp [hr]
 
 /-- The event an input reports, as `outside` reads it: an answer to a call is not one. -/
 def Port.reported (port : Port σ Q A E) (x : σ.In) : Option E :=

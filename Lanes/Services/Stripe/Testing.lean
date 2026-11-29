@@ -55,7 +55,8 @@ structure State where
 
 def failure (status : Nat) (type code : String) : Response :=
   Lanes.Testing.json (status := status)
-    (Json.compress (Json.mkObj [("error", Json.mkObj [("type", type), ("code", code)])]))
+    (Json.compress (Json.mkObj [("error",
+      Json.mkObj (("type", type) :: if code.isEmpty then [] else [("code", code)]))]))
 
 def intentJson (i : Intent) : Json :=
   Json.mkObj [("id", i.id), ("object", "payment_intent"), ("amount", i.create.amount),

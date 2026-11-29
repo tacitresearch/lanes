@@ -19,10 +19,10 @@ node its writer gives. So a length is definite and in as few bytes as it takes, 
 few bytes as it takes, a subidentifier of an OBJECT IDENTIFIER without a leading `0x80`, the
 unused bits of a BIT STRING zero, and nothing follows the outermost element.
 
-Bounds, each refused past: an input of `Limits.maxBytes`, `Limits.maxDepth` constructed elements
-inside one another, an INTEGER of `Limits.maxIntegerBytes`, an OBJECT IDENTIFIER of
-`Limits.maxOidBytes`, a length written in four bytes, and a tag number of 30 (one tag byte; the
-high tag numbers of X.690 §8.1.2.4 are not read). A time is in whole seconds and UTC, as RFC
+Bounds, each refused past. `read?`: an input of `Limits.maxBytes`, `Limits.maxDepth` constructed
+elements inside one another, a length written in four bytes, and a tag number of 30 (one tag
+byte; the high tag numbers of X.690 §8.1.2.4 are not read). `int?`: an INTEGER of
+`maxIntegerBytes`. `oid?`: an OBJECT IDENTIFIER of `maxOidBytes`. A time is in whole seconds and UTC, as RFC
 5280 §4.1.2.5 writes it: UTCTime from 1950 to 2049, GeneralizedTime without a fraction.
 -/
 
@@ -193,8 +193,6 @@ termination_by (depth, bytes.length)
 structure Limits where
   maxBytes : Nat := 1048576
   maxDepth : Nat := 32
-  maxIntegerBytes : Nat := 2049
-  maxOidBytes : Nat := 64
 
 def readList? (bytes : List UInt8) (limits : Limits := {}) : Option Der :=
   if bytes.length ≤ limits.maxBytes then
@@ -258,14 +256,17 @@ def intMinimal : List UInt8 → Bool
   | [_] => true
   | a :: b :: _ => decide (¬(a.toNat = 0 ∧ b.toNat < 128) ∧ ¬(a.toNat = 255 ∧ 128 ≤ b.toNat))
 
-def int? (t : Der) (limits : Limits := {}) : Option Int :=
+/-- The modulus of an RSA key of 16,384 bits. -/
+def maxIntegerBytes : Nat := 2049
+
+def int? (t : Der) : Option Int :=
   (prim? .integer t).bind fun content =>
-    if content.length ≤ limits.maxIntegerBytes then
+    if content.length ≤ maxIntegerBytes then
       if intMinimal content then some (intOf content) else none
     else none
 
-def nat? (t : Der) (limits : Limits := {}) : Option Nat :=
-  (int? t limits).bind fun n => if 0 ≤ n then some n.toNat else none
+def nat? (t : Der) : Option Nat :=
+  (int? t).bind fun n => if 0 ≤ n then some n.toNat else none
 
 /-- A string of bits as whole bytes, the last `unused` bits of the last byte not part of it. -/
 structure BitString where
@@ -319,9 +320,11 @@ def oidArcs (content : List UInt8) : List Nat :=
 
 def oid (arcs : List Nat) : Der := .prim .oid (oidBytes arcs)
 
-def oid? (t : Der) (limits : Limits := {}) : Option (List Nat) :=
+def maxOidBytes : Nat := 64
+
+def oid? (t : Der) : Option (List Nat) :=
   (prim? .oid t).bind fun content =>
-    if content.length ≤ limits.maxOidBytes then
+    if content.length ≤ maxOidBytes then
       if content ≠ [] ∧ oidBytes (oidArcs content) = content then some (oidArcs content) else none
     else none
 

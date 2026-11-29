@@ -52,18 +52,33 @@ Assumed, and owed to a run in Stripe's test mode (issue #411):
 
 ## What an answer means
 
-`Stripe.interpret` reads an answer in the model's terms.
+`Stripe.interpret` reads an answer as a `Stripe.Answer`, and `Answer.modelled` says what the
+payment model makes of it.
 
-| Answer | Read as |
-| --- | --- |
-| `200` with a PaymentIntent | made, in its status |
-| `402` with a PaymentIntent | made, and declined |
-| `409`, `idempotency_error` | a repeat refused |
-| anything else | unknown |
+| Answer | `Stripe.Answer` | The model reads |
+| --- | --- | --- |
+| `200` with a PaymentIntent | `made`, in its status | made |
+| `402` with a PaymentIntent | `made`, declined | made |
+| `409`, `idempotency_error` | `refused` | a repeat refused |
+| any other `4xx` but `402`, with Stripe's error | `rejected` | unknown |
+| anything else | `uncertain` | unknown |
 
-- A `401`, a `400` and a `429` are read as unknown, though Stripe made no payment. The model has
-  no answer that says a first request did nothing. A job answered so is attempted again under its
-  key, until its attempts run out (issue #412).
+- `refused`, `rejected` and `uncertain` carry the status and Stripe's error `code`, or its
+  `type` when the error has no code.
+- Stripe's error is the body's `error` object with a `type`. A `4xx` without one, as a proxy's
+  `408` or `403` page, is `uncertain`.
+- A `rejected` says this request made no payment. An earlier attempt under the same key may
+  have: Stripe authenticates a repeat before it replays the first answer, so after a payment
+  whose answer was lost and a key rolled, the repeat gets a `401`.
+- So a job failed by a rejection is not a payment not made. An application does not cancel an
+  order on it; `examples/payments` settles an order by webhook only, and its check reaches a
+  charge failed by a rejection with its order paid.
+- The model reads `rejected` as unknown, after which the payment may exist.
+- An application's `classify` decides what a job does with each. `examples/payments` fails a
+  charge at once on a `rejected` other than a `429`, and tries again after a `429`, a
+  `refused` and an `uncertain`.
+- A world whose adapter answers with `Stripe.Answer` reads it at the model with
+  `Rpc.Server.read Answer.modelled`.
 
 ## Keys
 

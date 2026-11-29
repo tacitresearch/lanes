@@ -54,7 +54,7 @@ def packages : List Package :=
     Sniff.package, CaseFold.package, GeneralCategory.package, Normalize.package, Utf16.package, Varint.package, QuotedPrintable.package,
     Pem.package, Stripe.package, Float.package, Der.package]
 
-def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ GeneralCategory.tests ++ Normalize.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests ++ Float.tests ++ NameAddr.tests ++ Der.tests
+def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ GeneralCategory.tests ++ Normalize.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests ++ Float.tests ++ NameAddr.tests ++ NameAddr.knownTests ++ Der.tests
 
 def replayAll : IO (List (String × Bool)) :=
   return (← packages.mapM Package.replay).flatten

@@ -12,7 +12,7 @@ webhook's signature and its event; then the client against the fake Stripe
 (`Lanes/Services/Stripe/Testing.lean`) over HTTP: a payment under a key, a repeat, a repeat
 that asks for something else, a payment declined, one processing and one that waits for the
 customer, a wrong secret key, a `429`, and an answer that never comes followed by a repeat. The
-run, with the webhooks of the payments the fake moved, each one named, is one the payment model
+run, each answer read as the model reads it (`Answer.modelled`), with the webhooks of the payments the fake moved, each one named, is one the payment model
 allows (`Outside.allows`).
 -/
 
@@ -61,23 +61,34 @@ def answerTests : List (String × Bool) :=
   let r (status : Nat) (body : String) : Response := { status, body := body.toUTF8 }
   let intent (status : String) :=
     "{\"id\":\"pi_3\",\"object\":\"payment_intent\",\"amount\":500,\"status\":\"" ++ status ++ "\"}"
+  let error (code : String) := "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"" ++ code ++ "\"}}"
+  let bounds : List Nat := [399, 400, 401, 402, 429, 499, 500]
   [ ("stripe answer: a PaymentIntent is a payment made, in its status",
-      interpret (r 200 (intent "requires_payment_method")) == some (.made "pi_3" .requiresPaymentMethod)
-        && interpret (r 200 (intent "succeeded")) == some (.made "pi_3" .succeeded)),
+      interpret (r 200 (intent "requires_payment_method")) == .made "pi_3" .requiresPaymentMethod
+        && interpret (r 200 (intent "succeeded")) == .made "pi_3" .succeeded),
     ("stripe answer: a 402 carries the payment that was declined",
       interpret (r 402 ("{\"error\":{\"type\":\"card_error\",\"code\":\"card_declined\",\"payment_intent\":"
-        ++ intent "requires_payment_method" ++ "}}")) == some (.made "pi_3" .requiresPaymentMethod)),
+        ++ intent "requires_payment_method" ++ "}}")) == .made "pi_3" .requiresPaymentMethod),
     ("stripe answer: a 409 and an idempotency_error are a repeat refused",
-      interpret (r 409 "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"idempotency_key_in_use\"}}")
-          == some .refused
-        && interpret (r 400 "{\"error\":{\"type\":\"idempotency_error\"}}") == some .refused),
-    ("stripe answer: a 401, a 400, a 429, a 500, a status the model lacks and what is not JSON say nothing",
-      [r 401 "{\"error\":{\"type\":\"invalid_request_error\"}}",
-        r 400 "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"parameter_unknown\"}}",
-        r 429 "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"rate_limit\"}}",
-        r 500 "{\"error\":{\"type\":\"api_error\"}}", r 200 (intent "requires_capture"),
-        r 200 "{\"id\":\"cus_1\",\"object\":\"customer\",\"status\":\"succeeded\"}", r 200 "<html>",
-        r 402 "{\"error\":{\"type\":\"card_error\"}}"].all (interpret · == none)) ]
+      interpret (r 409 (error "idempotency_key_in_use")) == .refused 409 "idempotency_key_in_use"
+        && interpret (r 400 "{\"error\":{\"type\":\"idempotency_error\"}}") == .refused 400 "idempotency_error"),
+    ("stripe answer: a 401, a 400 and a 429 are rejected, each with its status and Stripe's code, or its type",
+      interpret (r 401 "{\"error\":{\"type\":\"invalid_request_error\"}}") == .rejected 401 "invalid_request_error"
+        && interpret (r 400 (error "parameter_unknown")) == .rejected 400 "parameter_unknown"
+        && interpret (r 429 (error "rate_limit")) == .rejected 429 "rate_limit"),
+    ("stripe answer: from 400 to 499 an error of Stripe's is rejected, but a 402 without its payment; a 399, a 500 and whatever is not Stripe's error are uncertain",
+      bounds.map (fun status => interpret (r status (error "x")))
+          == [.uncertain 399 "x", .rejected 400 "x", .rejected 401 "x", .uncertain 402 "x", .rejected 429 "x",
+            .rejected 499 "x", .uncertain 500 "x"]
+        && ["<html>", "{\"error\":\"Forbidden\"}", "{\"error\":{\"code\":\"x\"}}", "{}"].all (fun body =>
+          (bounds ++ [403, 408, 409, 421, 425]).all fun status => interpret (r status body) == Answer.uncertain status "")),
+    ("stripe answer: a 200 that is not a PaymentIntent in a status the model has is uncertain",
+      [r 200 (intent "requires_capture"), r 200 "{\"id\":\"cus_1\",\"object\":\"customer\",\"status\":\"succeeded\"}",
+        r 200 "<html>"].all (interpret · == .uncertain 200 "")),
+    ("stripe answer: the model reads a payment and a repeat refused, and a rejection and an uncertain answer as unknown",
+      Answer.modelled (.made "pi_3" .succeeded) == .answer (.made "pi_3" .succeeded)
+        && Answer.modelled (.refused 409 "x") == .answer .refused
+        && Answer.modelled (.rejected 401 "x") == .unknown && Answer.modelled (.uncertain 500 "x") == .unknown) ]
 
 def secret : Secret := ⟨"whsec_test"⟩
 
@@ -140,7 +151,7 @@ def config : Client.Config := { timeout_ms := 300 }
 /-- The calls made, with the events of each and its answer, and what went wrong on the way. -/
 structure Run where
   events : List (Event sig) := []
-  answers : List (Option (Payments.Answer String)) := []
+  answers : List (Option Answer) := []
   problems : List String := []
 
 def Run.pay (run : Run) (a : Account) (key : String) (c : Create) (config : Client.Config := config) :
@@ -149,7 +160,7 @@ def Run.pay (run : Run) (a : Account) (key : String) (c : Create) (config : Clie
   let id := run.answers.length
   return { run with
     events := run.events ++ [.output ⟨id, config.timeout_ms, ⟨some key, (c.amount, c.metadata)⟩⟩,
-      .input (.reply id (match answer with | some a => .answer a | none => .unknown))]
+      .input (.reply id (match answer with | some a => a.modelled | none => .unknown))]
     answers := run.answers ++ [answer] }
 
 /-- The fake moves a payment, and the webhook it sends is read as an application reads it. -/
@@ -209,19 +220,20 @@ def exchanges : Async (List (String × Bool)) := do
       run.answers.take 2 == [some (.made "pi_1" .succeeded), some (.made "pi_1" .succeeded)]
         && (intents.head?.map (·.create)) == some (order 1)),
     ("stripe fake: a repeat that asks for something else is refused, with no effect",
-      run.answers[2]? == some (some .refused)),
+      run.answers[2]? == some (some (.refused 400 "idempotency_error"))),
     ("stripe fake: a payment is declined with a 402, is processing, or waits for the customer",
       (run.answers.drop 3).take 3 == [some (.made "pi_2" .requiresPaymentMethod),
         some (.made "pi_3" .processing), some (.made "pi_4" .requiresAction)]),
-    ("stripe fake: with another secret key nothing is made, and the answer says nothing",
-      run.answers[6]? == some none && unpaid),
-    ("stripe fake: a 429 says nothing, and the repeat makes the payment",
-      (run.answers.drop 7).take 2 == [none, some (.made "pi_5" .succeeded)]),
+    ("stripe fake: with another secret key nothing is made, and the answer is a 401 rejected",
+      run.answers[6]? == some (some (.rejected 401 "invalid_request_error")) && unpaid),
+    ("stripe fake: a 429 is rejected, and the repeat makes the payment",
+      (run.answers.drop 7).take 2 == [some (.rejected 429 "rate_limit"), some (.made "pi_5" .succeeded)]),
     ("stripe fake: a payment made and not answered is made once, and the repeat is told of it",
       (run.answers.drop 9).take 2 == [none, some (.made "pi_6" .succeeded)]
         && (intents.filter (·.create == order 6)).length == 1),
     ("stripe fake: an amount of nothing and a method Stripe does not have are refused, and nothing is made",
-      (run.answers.drop 11).take 2 == [none, none]
+      (run.answers.drop 11).take 2 == [some (.rejected 400 "parameter_invalid_integer"),
+          some (.rejected 400 "resource_missing")]
         && !intents.any fun i => i.create == order 7 0 || i.create.method == "pm_no_such_method"),
     ("stripe fake: a payment moves only as its lifecycle allows", refused.isNone),
     (s!"stripe fake: each payment moved sent its webhook, signed and read: {run.problems}",

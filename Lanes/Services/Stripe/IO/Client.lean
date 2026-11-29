@@ -10,7 +10,7 @@ public import Lanes.Web.IO.Client
 /-!
 The Stripe adapter's IO: the call `Stripe.call` builds made through the HTTP client, unless
 `Stripe.sendable` says the wall clock is past the job's key, and `Stripe.interpret`'s reading of
-the answer handed back, or `none`. Nothing here prints or logs
+the answer handed back, or `none` when there is none. Nothing here prints or logs
 a request or the secret key.
 -/
 
@@ -20,12 +20,11 @@ namespace Lanes.Stripe
 
 open Lanes.Http Std.Async
 
-/-- Makes the payment `c` under `key`: the answer as the payment model has it, or `none` when
-there is none by the deadline or it says nothing the model has, and the payment may have been
-made. -/
+/-- Makes the payment `c` under `key`: what Stripe answered, or `none` when there is no answer
+by the deadline, and the payment may have been made. -/
 def exchange (a : Account) (key : String) (c : Create) (config : Client.Config := {}) :
-    Async (Option (Payments.Answer String)) := do
-  return (← Client.exchange (call a key c) config).bind interpret
+    Async (Option Answer) := do
+  return (← Client.exchange (call a key c) config).map interpret
 
 /-- An attempt of a job of an outbox (`Postgres.Typed.Worker.start`'s `perform`): the payment
 `render` makes of the job's work, under the job's key (`jobKey`), the same at every attempt,
@@ -34,7 +33,7 @@ sent, and the answer is `none`, once the wall clock is `key_ms` past `made_ms` o
 (`sendable`). -/
 def perform {W : Type} (render : W → Create) (made_ms : W → Nat) (a : Account) (name : Name)
     (key_ms : Fin keyLifetime_ms) (config : Client.Config := {}) :
-    Int64 → Nat → W → Async (Option (Payments.Answer String)) :=
+    Int64 → Nat → W → Async (Option Answer) :=
   fun id deadline_ms work => do
     let now ← Std.Time.Timestamp.now
     if sendable key_ms (made_ms work) now.toMillisecondsSinceUnixEpoch.toInt.toNat then
