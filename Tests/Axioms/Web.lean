@@ -10,6 +10,24 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Web/`. -/
 
 -- Lanes.Web.Auth.IdToken
+/-- info: 'Lanes.OAuth.IdToken.Accepted.issuer' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.OAuth.IdToken.Accepted.issuer
+
+/-- info: 'Lanes.OAuth.IdToken.Accepted.audience' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.OAuth.IdToken.Accepted.audience
+
+/-- info: 'Lanes.OAuth.IdToken.Accepted.authorizedParty' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.OAuth.IdToken.Accepted.authorizedParty
+
+/-- info: 'Lanes.OAuth.IdToken.Accepted.nonce' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.OAuth.IdToken.Accepted.nonce
+
+/-- info: 'Lanes.OAuth.IdToken.Accepted.started' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.OAuth.IdToken.Accepted.started
+
+/-- info: 'Lanes.OAuth.IdToken.Accepted.unexpired' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.OAuth.IdToken.Accepted.unexpired
+
 /-- info: 'Lanes.OAuth.DisplayName.length_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.DisplayName.length_le
 
