@@ -416,8 +416,7 @@ def offline : Async (List (String × Bool)) := do
 
 def live : Async (List (String × Bool)) := do
   unless ← Tests.Tls.hasOpenssl do
-    IO.eprintln "tls server: skipped, there is no openssl command"
-    return []
+    return ← Lanes.Testing.skip "tls server" "openssl"
   offline
 
 end Tests.TlsServer

@@ -65,10 +65,12 @@ jobs:
           (cd examples/todo-db && lake build todoLive)
           (cd examples/reminders && lake build)
           (cd examples/payments && lake build)
+          (cd examples/counter && lake build)
       # scripts/with-postgres sets LANES_POSTGRES, LANES_POSTGRES_TLS and LANES_POSTGRES_CERTS;
       # todoLive reads libpq's variables, and goes over TLS with the certificate verified.
       - name: The live tests against PostgreSQL
         env:
+          LANES_REQUIRE: postgres,postgres-tls,openssl
           LIVE: |
             lake test
             cd examples/todo-db
@@ -78,6 +80,8 @@ jobs:
             cd ../reminders
             lake test
             cd ../payments
+            lake test
+            cd ../counter
             lake test
         run: scripts/with-postgres --tls bash -euo pipefail -c "$LIVE"
       - name: The object store, multipart, email and queue models against moto

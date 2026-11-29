@@ -349,7 +349,7 @@ end Bridge
 
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
-    | return [("rookery on PostgreSQL: skipped, LANES_POSTGRES is not set", true)]
+    | return ← Lanes.Testing.skip "rookery on PostgreSQL" "postgres"
   let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
   let pg : Postgres.Client.Config :=
     { host, port := (portText.toNat?.getD 5432).toUInt16, sslmode := .disable,

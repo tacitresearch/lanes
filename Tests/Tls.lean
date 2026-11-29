@@ -217,8 +217,7 @@ def online (host : String := "example.com") : Async (List (String × Bool)) := d
     return up
   let patience := (fun _ => false) <$> Async.sleep 3000
   unless ← (try Async.race reached patience catch _ => pure false) do
-    IO.eprintln s!"tls: skipped the call to {host}, which the network does not reach"
-    return []
+    return ← Lanes.Testing.skip s!"tls: the call to {host}" "network"
   let some call := Client.Call.at s!"https://{host}" { method := .get, path := [] }
     | return [("tls: an https origin is a call", false)]
   let answer ← Client.exchangeExplained call { timeout_ms := 10000 }
@@ -272,8 +271,7 @@ def againstGo (goDir dir : System.FilePath) : Async (List (String × Bool)) := d
 def compareWithGo : Async (List (String × Bool)) := do
   let goDir := (← IO.currentDir) / "oracles" / "go"
   unless (← hasGo) && (← goDir.pathExists) do
-    IO.eprintln "tls: skipped the comparison with Go's crypto/tls, there is no go command"
-    return []
+    return ← Lanes.Testing.skip "tls: the comparison with Go's crypto/tls" "go"
   let dir ← Tests.Live.scratch "tls-go"
   IO.FS.createDirAll dir
   try againstGo goDir dir finally IO.FS.removeDirAll dir
@@ -281,8 +279,7 @@ def compareWithGo : Async (List (String × Bool)) := do
 def live : Async (List (String × Bool)) := do
   let go ← compareWithGo
   unless ← hasOpenssl do
-    IO.eprintln "tls: skipped the local servers, there is no openssl command"
-    return go ++ (← online)
+    return (← Lanes.Testing.skip "tls: the local servers" "openssl") ++ go ++ (← online)
   return (← offline) ++ go ++ (← online)
 
 def origin (url : String) : Option (Client.Scheme × String × UInt16) :=

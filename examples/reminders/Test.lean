@@ -70,9 +70,9 @@ def deployment (postgres : Postgres.Client.Config) (notifyPort : UInt16)
 
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
-    | return [("reminders on postgres: skipped, LANES_POSTGRES is not set", true)]
+    | return ← Lanes.Testing.skip "reminders on postgres" "postgres"
   unless ← Testing.OAuth.hasOpenssl do
-    return [("reminders on postgres: skipped, there is no openssl command for the identity provider", true)]
+    return ← Lanes.Testing.skip "reminders on postgres" "openssl"
   let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
   let pg : Postgres.Client.Config :=
     { host, port := portText.toNat!.toUInt16, sslmode := .disable,

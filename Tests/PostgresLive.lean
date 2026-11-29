@@ -11,7 +11,7 @@ The client against a real PostgreSQL server, when one is there: `LANES_POSTGRES=
 names it, set up as `scripts/postgres-test-server` sets one up (a database `lanes_test`, and
 users `lanes_trust`, `lanes_md5` with password `md5-pw` stored as MD5, `lanes_scram` with
 `scram-pw` stored as SCRAM, `lanes_clear` with `clear-pw` asked in cleartext). Without it the
-tests say they are skipped and pass. `scripts/with-postgres` makes such a server and runs a command
+tests are skipped (`Testing.skip`). `scripts/with-postgres` makes such a server and runs a command
 against it; CI runs them so nightly (`.github/workflows/services.yml`).
 
 Authentication by each method, and a wrong password refused; `localhost` by name, and the
@@ -348,11 +348,11 @@ def options (port : UInt16) : IO (List (String × Bool)) := do
         && preferStandby == some "here") ]
 
 def live : IO (List (String × Bool)) := do
-  let some (host, port) ← server | return [("postgres live: skipped, LANES_POSTGRES is not set", true)]
+  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live" "postgres"
   let trust := config host port "lanes_trust" none
   let probe ← (connect trust).block
   match probe with
-  | .error none => return [(s!"postgres live: skipped, no server at {host}:{port}", true)]
+  | .error none => return [(s!"postgres live: a server answers at {host}:{port}", false)]
   | .error (some _) => return [(s!"postgres live: the server at {host}:{port} refused lanes_trust", false)]
   | .ok s => (s.close).block
   let scram ← opens (config host port "lanes_scram" (some "scram-pw"))
