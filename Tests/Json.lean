@@ -130,6 +130,8 @@ def rejectionTests : List (String × Bool) :=
       rejects "01" && rejects "-01" && rejects "00" && rejects "[1, 007]" && rejects "+1" &&
       rejects "-" && rejects "1." && rejects ".5" && rejects "1e" && rejects "1e+" &&
       rejects "1.e3" && rejects "0x10" && rejects "1_000" && rejects "--1"),
+    ("json: rejects what the float parser reads and RFC 8259 does not",
+      rejects "+5" && rejects ".5" && rejects "5." && rejects "0005" && rejects "NaN" && rejects "Inf"),
     ("json: rejects trailing garbage",
       rejects "1 2" && rejects "true false" && rejects "{} x" && rejects "[1]]" &&
       rejects "nulll" && rejects "\"a\" \"b\"" && rejects "[1] // comment"),

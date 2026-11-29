@@ -50,8 +50,17 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Binary64.shortest_minimal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Binary64.shortest_minimal
 
+/-- info: 'Lanes.Binary64.shortest_nearest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.shortest_nearest
+
 /-- info: 'Lanes.Binary64.parse_format' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Binary64.parse_format
+
+/-- info: 'Lanes.Binary64.ofDecimal_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.ofDecimal_iff
+
+/-- info: 'Lanes.Binary64.parse_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.parse_iff
 
 /-- info: 'Lanes.Binary64.parse_format_nan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Binary64.parse_format_nan
