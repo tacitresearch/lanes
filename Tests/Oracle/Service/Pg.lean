@@ -133,8 +133,10 @@ def Step.reads : Step → Bool
 
 /-! ## Values at the edges -/
 
+/-- The first four are far apart, so that with `filler` between them they are on different pages
+of a table and of its indexes. -/
 def intPool : List Int64 :=
-  [0, 1, -1, 2, 9, 10, 255, 256, 2147483647, 2147483648, -2147483649, 4294967296,
+  [0, 5000, 10000, 15000, 1, -1, 2, 9, 10, 255, 256, 2147483647, 2147483648, -2147483649, 4294967296,
     9223372036854775807, 9223372036854775806, -9223372036854775808, -9223372036854775807]
 
 def textPool : List String :=
@@ -309,10 +311,32 @@ def runJson (name : String) (events : List Event) : Json :=
 def readRun (j : Json) : Option (String × List Event) := do
   return (← str? j "run", ← (← (j.getObjVal? "events" >>= Json.getArr?).toOption).toList.mapM readEvent)
 
-/-- Whether the model allows the run, from the empty tables. -/
-def allows (events : List Event) : Bool :=
-  (({ worlds := [{ db := Db.empty schema }] } : State (List Step) (List Out)).run { calls_max := 4 } handler
+/-- Whether the model allows the run, from the database `start`. -/
+def allowsFrom (start : Db) (events : List Event) : Bool :=
+  (({ worlds := [{ db := start }] } : State (List Step) (List Out)).run { calls_max := 4 } handler
     (fun _ => [{}]) events).isSome
+
+/-- Whether the model allows the run, from the empty tables. -/
+def allows (events : List Event) : Bool := allowsFrom (Db.empty schema) events
+
+/-! ## Tables of several pages -/
+
+def fillerRows : Nat := 2000
+
+def fillerKey (g : Nat) : Int64 := Int64.ofNat (10 * g + 5)
+
+/-- `fillerRows` rows in `ints` and in `uniques`, under keys no generated step uses. -/
+def filler : Db :=
+  let gs := List.range fillerRows
+  ((Db.empty schema).setRows ints.name (gs.map fun g => intRow (fillerKey g) (Int64.ofNat (g % 7)))).setRows
+    uniques.name (gs.map fun g => [.int (fillerKey g), .text s!"f{g}",
+      .bytes ⟨#[(g / 16777216).toUInt8, (g / 65536).toUInt8, (g / 256).toUInt8, g.toUInt8]⟩, .bool true,
+      .int (Int64.ofNat (g % 7))])
+
+def fill (w : Wire) : IO Unit := do
+  let series := s!"generate_series(0, {fillerRows - 1}) AS g"
+  discard <| w.rows s!"INSERT INTO pg_ints (k, a) SELECT 10 * g + 5, g % 7 FROM {series}"
+  discard <| w.rows s!"INSERT INTO pg_uniques (k, u, v, w, x) SELECT 10 * g + 5, 'f' || g, int4send(g), true, g % 7 FROM {series}"
 
 /-- Every row of every table, by its key. -/
 def everything : List Step := schema.map fun t => .op (.scan { table := t, limit := Scan.limit_max })
