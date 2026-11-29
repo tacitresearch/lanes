@@ -158,9 +158,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - Two jobs of an outbox never share an idempotency key at Stripe, and every attempt of a job carries the job's. proved: `Stripe.jobKey_injective`. trusts: "The Stripe adapter's IO"
 - A webhook is taken only when its header carries the HMAC, under the endpoint's secret, of its body and a time no more than the tolerance ago; the check agrees with Stripe's Python library on generated headers. proved: `Stripe.verified_signed`. trusts: HMAC-SHA-256 is a pseudorandom function ("Cryptography"). tested: `Tests/Oracle/Stripe.lean`
 - An event read from a webhook is one the payment model reports, and a status reads back from Stripe's name for it. proved: `Stripe.event?_reported`, `Payments.Status.ofWire?_wire`
-- limit: A `401`, a `400` and a `429` are read as `unknown`: the payment model has no answer that says a first request did nothing, so a job answered so is attempted again until its attempts run out.
-- limit: Nothing of Stripe is run against Stripe. A repeat under a key, a `402`, a payment's moves and a webhook's event are tested against the fake only.
-- limit: The client makes a PaymentIntent and reads webhooks. It has no retrieve, list, capture, cancel or refund.
+- limit: Nothing of Stripe is run against Stripe. A repeat under a key, a `402`, a payment's moves and a webhook's event are tested against the fake only (issue #411).
 
 ## Mail and SMTP
 

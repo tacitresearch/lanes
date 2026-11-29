@@ -27,7 +27,7 @@ Proved (`ClientSound.lean`):
   body and a time no more than the tolerance ago (`verified_signed`).
 - An event read is one the payment model reports (`event?_reported`).
 
-Assumed, and owed to a run in Stripe's test mode:
+Assumed, and owed to a run in Stripe's test mode (issue #411):
 
 - Stripe behaves as `Payments.lean` says. stripe-mock reads no idempotency key, so nothing here
   checks the model's keys against Stripe.
@@ -47,7 +47,8 @@ Assumed, and owed to a run in Stripe's test mode:
 
 - A `401`, a `400` and a `429` are read as unknown, though Stripe made no payment. The model has
   no answer that says a first request did nothing. A job answered so is attempted again under its
-  key, until its attempts run out.
+  key, until its attempts run out (issue #412).
+- The client has no retrieve, list, capture, cancel or refund (issue #325).
 - Stripe forgets an idempotency key after 24 hours, and the model's keys do not expire (issue
   #325). A job's lease and backoff are far shorter.
 - Stripe remembers a key by the account. Two databases that charge one account take two prefixes
