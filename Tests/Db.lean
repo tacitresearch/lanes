@@ -121,9 +121,9 @@ def retryTests : List (String × Bool) :=
       Lanes.Postgres.Sql.committed () .unknown == .unknown
         && Lanes.Postgres.Sql.committed () (.error (fields "40001")) == .conflict),
     ("typed store retry: a statement past message_max is refused unsent, and is the error 54000: rolled back, not tried again",
-      let big : Op := .insert blobs [.int 1, .bytes ⟨Array.replicate 600000 0⟩]
+      let big : Op := .insert blobs [.int 1, .bytes ⟨Array.replicate 200000 0⟩]
       let request := Lanes.Postgres.Request.statement (Lanes.Postgres.Sql.statement big)
-      let refused := (Lanes.Postgres.Conn.submit { user := "u", database := "d" } 1 request { phase := .ready }).2
+      let refused := (Lanes.Postgres.Conn.submit { user := "u", database := "d", message_max := 262144 } 1 request { phase := .ready }).2
       big.valid && refused == [.reply 1 (.refused .invalid)]
         && (match Lanes.Postgres.Sql.reply (A := Unit) big (.refused .invalid) with
           | .error stop => stop == .error "54000"
