@@ -22,6 +22,7 @@ import Tests.Oracle.Pem
 import Tests.Oracle.QuotedPrintable
 import Tests.Oracle.Metrics
 import Tests.Oracle.Multipart
+import Tests.Oracle.NameAddr
 import Tests.Oracle.RateLimit
 import Tests.Oracle.SigV4
 import Tests.Oracle.Sniff
@@ -43,7 +44,7 @@ def packages : List Package :=
     MediaType.package, FileType.package,
     RateLimit.package, Url.package, Xml.package, Metrics.package, SigV4.package, Jose.package,
     Libpq.package,
-    Checks.Mail.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
+    Checks.Mail.package, NameAddr.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
     WebSocket.package, Multipart.package, Compress.package, Message.package, Cookie.package,
     Sniff.package, CaseFold.package, Utf16.package, Varint.package, QuotedPrintable.package,
     Pem.package]
