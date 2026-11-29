@@ -17,6 +17,10 @@ nothing was wrong.
 The other transaction here read one row and wrote another, and is prepared (`PREPARE
 TRANSACTION`, which `scripts/postgres-test-server` allows), so PostgreSQL can no longer cancel
 it: the call, which reads the row it wrote and writes the row it read, is the one rolled back.
+
+The driver's counts (`Typed.Counts`) are read after two calls at once that both read one row
+before either writes it, so that one commits and a serialization failure rolls the other back:
+once with attempts to spare, and once with one attempt each.
 -/
 
 namespace Tests.PostgresStore
@@ -59,6 +63,29 @@ def againstCommitting (cfg : Client.Config) (store : Typed.Store Unit Int64) :
   other.close
   return some (← await call, committed)
 
+/-- One more in `a`, which `follow` left at 8: it reads the row, then writes it. -/
+def add : Handler Unit Int64 := fun () => do
+  let a := ((← tallies.get [.text "a"]).map (·.count)).getD 0
+  let _ ← tallies.upsert { name := "a", count := a + 1 }
+  return a + 1
+
+/-- Two calls of `store` at once, each of which has read `a` before either writes it: another
+session holds the row until both wait for it, then lets go. The first to write commits, and the
+other's write is a serialization failure. -/
+def together (cfg : Client.Config) (store : Typed.Store Unit Int64) :
+    Async (List (Result Int64)) := do
+  let .ok other ← connect cfg | return []
+  discard <| other.exec (.begin .readCommitted)
+  discard <| exec other "SELECT count FROM tallies WHERE name = 'a' FOR UPDATE"
+  let calls ← [(), ()].mapM fun () => async (store.call ())
+  for _ in [0:500] do
+    if let .rows waiting ← exec other "SELECT count(*) >= 2 FROM pg_locks WHERE NOT granted" then
+      if waiting.rows == [[some "t"]] then break
+    Std.Async.sleep 10
+  discard <| other.exec .rollback
+  other.close
+  calls.mapM (await ·)
+
 def reset (cfg : Client.Config) : Async (List String) := do
   match ← connect cfg with
   | .error _ => return ["cannot connect"]
@@ -79,7 +106,25 @@ def live : IO (List (String × Bool)) := do
   let pool ← Pool.new cfg
   let some (followed, otherCommitted) ← (againstCommitting cfg { pool, handler := follow }).block
     | return [("postgres store: skipped, the server allows no prepared transactions", true)]
-  return [("postgres store: a call that conflicts with a transaction that is committing waits, \
-      and commits after it, reading what it wrote", otherCommitted && followed == .committed 8)]
+  let counts ← Typed.Counts.new
+  let retried ← (together cfg { pool, handler := add, kind := fun _ => "add", counts := some counts }).block
+  let once ← (together cfg
+    { pool, handler := add, kind := fun _ => "once", counts := some counts, attempts_max := 1 }).block
+  let counted ← counts.read
+  let page := Metrics.render (← counts.metrics)
+  return [
+    ("postgres store: a call that conflicts with a transaction that is committing waits, \
+      and commits after it, reading what it wrote", otherCommitted && followed == .committed 8),
+    ("postgres store: of two calls that conflict on a row, one is rolled back once and both commit",
+      retried.contains (.committed 9) && retried.contains (.committed 10)),
+    ("postgres store: the counts show both calls, their three attempts, the conflict and both commits",
+      counted.get "add" == { calls := 2, attempts := 3, conflicts := 1, committed := 2 }),
+    ("postgres store: with one attempt each, one commits and the other fails at the bound",
+      once.contains (.committed 11) && once.contains (.failed .conflict)),
+    ("postgres store: the counts show its conflict and both outcomes, under its own kind",
+      counted.get "once" == { calls := 2, attempts := 2, conflicts := 1, committed := 1, conflicted := 1 }),
+    ("postgres store: the counts are metrics for the server's page",
+      page.contains "lanes_store_conflicts_total{kind=\"add\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"once\",outcome=\"conflict\"} 1\n") ]
 
 end Tests.PostgresStore

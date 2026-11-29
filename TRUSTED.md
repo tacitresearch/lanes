@@ -152,7 +152,8 @@ so trusted code cannot grow without this file changing. The counts are written b
 - **Does:** It keeps the server's counts in one reference, and reads the monotonic clock around
   each request. It reads the wall clock and eight random bytes for a log line and a new
   request id. It answers an operator's request with what `Ops.answer` gives. It counts a
-  request the connection refuses by its status, and logs it.
+  request the connection refuses by its status, and logs it. For the metrics page it runs
+  `OpsConfig.metrics` and renders what it reads after the server's own counts.
 - **Trusted:** `front` answers an operator's request without handing it on. It hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
   system is the same with observability on as off.
@@ -502,25 +503,28 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 196 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 235 lines
 
 - **Does:** It runs a call of the typed store in attempts on connections of the pool:
   `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`, and `ROLLBACK`
   on an attempt that ended otherwise. `migrateOnce` runs the pending migrations in one
   transaction under an advisory lock. `prepare` runs them and compares the declared tables
   with the catalog, so an application refuses to start on tables its transactions were not
-  written for.
+  written for. A store given `Counts` applies `Tally.called` when a call begins,
+  `Tally.attempted` after each attempt and `Tally.ended` with the call's result, to one
+  reference, under the kind `Store.kind` gives the request.
 - **Trusted:**
   - It feeds each operation's answer to the transaction's next step, runs each attempt from
     the start, and hands the result back as an input.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
 - **Decided elsewhere:** `Lanes/Services/Postgres/Sql.lean`, `Lanes/Db/Retry.lean`,
-  `Lanes/Db/Txn.lean`.
+  `Lanes/Db/Txn.lean`, `Lanes/Services/Postgres/Counts.lean`.
 - **Checked by:** `Tests/Oracle/Service/Db.lean`, against PostgreSQL 16 when `LANES_POSTGRES`
   names one (nightly in `.github/workflows/services.yml`), with runs recorded in
   `oracles/postgres/db.jsonl`. `examples/todo-db`'s `todoLive`, nightly. `Tests/Worker.lean`,
-  on PostgreSQL. Mutants: `postgres store`, under the check `postgres`.
+  on PostgreSQL. `Tests/PostgresStore.lean`, on PostgreSQL: the counts of two calls that
+  conflict on one row. Mutants: `postgres store`, under the check `postgres`.
 - **Not tested:** No mutant covers these three.
   - The isolation level. Read committed differs only when two calls interleave so that each
     writes what the other read. A test cannot arrange that through handlers whose transactions
