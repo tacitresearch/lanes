@@ -46,25 +46,25 @@ theorem size_expandReference (prk info : ByteArray) (bytes : Nat) :
 private def expandNative (prk info : @& ByteArray) (bytes : USize) : ByteArray :=
   expandReference prk info bytes.toNat
 
-/-- The first `bytes` bytes of the key that `prk`, a pseudorandom key of at least 32 bytes,
-gives for `info`. -/
+/-- RFC 5869 §2.3, from a pseudorandom key of at least a hash, as `extract` gives. -/
 @[no_expose]
-def expand (prk info : ByteArray) (bytes : Nat) (_ : bytes ≤ bytes_max) : ByteArray :=
+def expand (prk info : ByteArray) (bytes : Nat) (_ : 32 ≤ prk.size) (_ : bytes ≤ bytes_max) :
+    ByteArray :=
   expandNative prk info bytes.toUSize
 
-theorem expand_eq (prk info : ByteArray) (bytes : Nat) (h : bytes ≤ bytes_max) :
-    expand prk info bytes h = expandReference prk info bytes := by
+theorem expand_eq (prk info : ByteArray) (bytes : Nat) (hp : 32 ≤ prk.size)
+    (h : bytes ≤ bytes_max) : expand prk info bytes hp h = expandReference prk info bytes := by
   have : bytes < 2 ^ 32 := by simp [bytes_max] at h; omega
   have : bytes % 2 ^ System.Platform.numBits = bytes :=
     Nat.mod_eq_of_lt (by cases System.Platform.numBits_eq with | _ h => rw [h]; omega)
   simp [expand, expandNative, this]
 
-theorem size_expand (prk info : ByteArray) (bytes : Nat) (h : bytes ≤ bytes_max) :
-    (expand prk info bytes h).size = bytes := by
+theorem size_expand (prk info : ByteArray) (bytes : Nat) (hp : 32 ≤ prk.size)
+    (h : bytes ≤ bytes_max) : (expand prk info bytes hp h).size = bytes := by
   rw [expand_eq, size_expandReference]
 
 /-- RFC 5869's HKDF: `expand` of `extract`. -/
 def derive (salt ikm info : ByteArray) (bytes : Nat) (h : bytes ≤ bytes_max) : ByteArray :=
-  expand (extract salt ikm) info bytes h
+  expand (extract salt ikm) info bytes (Nat.le_of_eq (Hmac.size_hmac salt ikm).symm) h
 
 end Lanes.Hkdf

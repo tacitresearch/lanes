@@ -321,7 +321,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Not tested:**
   - A message over 2^30 bytes, which goes to OpenSSL in pieces.
   - The time taken.
-  - No mutant of the C was run.
 
 ### Ed25519 and X25519
 
@@ -348,7 +347,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Not tested:**
   - The time taken.
   - RFC 8032's vector of 1023 bytes and RFC 7748's million chained multiplications.
-  - No mutant of the C was run.
 
 ### The sign-in's IO
 
@@ -538,7 +536,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - The C computes what its Lean reference does (`Sha256.reference`, `Hmac.reference`,
     `Hkdf.expandReference`, `Bytes.sameReference`). Theorems are about the reference, and hold
     of the binary only as far as the C computes the same.
-  - HKDF's expansion is asked for at most 8160 bytes, which the type of `Hkdf.expand` gives.
+  - HKDF's expansion is asked for at most 8160 bytes, from a key of at least 32, which the
+    type of `Hkdf.expand` gives.
     The process ends when OpenSSL cannot run it.
   - Argon2id has no reference: that it is Argon2id is OpenSSL's. The process ends when OpenSSL
     cannot run it.
