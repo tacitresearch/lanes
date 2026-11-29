@@ -19,11 +19,15 @@ through a payment service (`Lanes.Payments`) from an outbox (`Lanes/Db/Jobs.lean
 - **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's id as the payment's
   idempotency key, again after a backoff while the service refuses or does not answer, and
   again under the same key after a restart. Its attempt is named by the job and its lease, not
-  by a counter that a restart sets back.
+  by a counter that a restart sets back. The payment is a PaymentIntent at Stripe
+  (`Config.create`), with the order in its metadata.
 - **An order is paid** only by a webhook's transaction that says its payment succeeded; a
   webhook that says it was declined declines an order not yet paid. The answer to a charge says
-  only that the payment exists.
+  only that the payment exists. A webhook names its order by the metadata of its payment
+  (`hook?`).
 - **An order's status** is read by a query (`status`, named in `queries`).
+
+`Shop/Web.lean` is the shop over HTTP and `Shop/Serve.lean` runs it on PostgreSQL and Stripe.
 
 `Shop/Proofs.lean` proves that the service makes at most one payment for each order, in every
 run, with restarts (`Shop.charged_at_most_once`).
@@ -33,7 +37,7 @@ namespace Shop
 
 open Lanes Lanes.Db Lanes.Db.Jobs
 
-abbrev IntentId := Nat
+abbrev IntentId := String
 
 structure Charge where
   order : Int64
@@ -164,13 +168,32 @@ def classify : Answer → Verdict
 structure Config where
   jobs : Jobs.Config := { attempts_max := 5, lease_ms := 30000, backoff_ms := 1000 }
   attempt_ms : Nat := 10000
+  currency : String := "usd"
+  /-- The payment method every charge is confirmed with at once, as a shop that keeps its
+  customers' methods would name each one's. With none, the customer's browser confirms. -/
+  method : Option String := none
 
 def Config.worker (config : Config) : Worker.Config Answer :=
   { jobs := config.jobs, attempt_ms := config.attempt_ms, claim_ms := config.attempt_ms, classify }
 
+/-- The payment Stripe is asked to make for a charge, the order in its metadata. -/
+def Config.create (config : Config) (c : Charge) : Stripe.Create :=
+  { amount := c.amount.toNatClampNeg, currency := config.currency
+    metadata := [("order", Payload.int64.encode c.order)], confirm := config.method }
+
+/-- The charge a payment was made for, by its metadata and its amount. -/
+def charge? (e : Stripe.Event) : Option Charge :=
+  ((e.metadata.lookup "order").bind Payload.int64.decode).map (⟨·, Int64.ofNat e.amount⟩)
+
+/-- What an event of Stripe's says to the shop, if its payment is an order's. -/
+def hook? (e : Stripe.Event) : Option Webhook := (charge? e).map (⟨e.intent, e.status, ·⟩)
+
 /-- The store's handler: the shop's transactions and the worker's. -/
 def store (config : Config) : Handler (Action ⊕ Req) (Reply ⊕ Ans Charge) :=
   beside handler (charges.handler config.jobs)
+
+def storeQueries (config : Config) : Queries (store config) :=
+  besideQueries queries (charges.queries config.jobs)
 
 /-- The transactions that carry an event of the payment service: webhooks. -/
 def event : Action → Option Webhook
