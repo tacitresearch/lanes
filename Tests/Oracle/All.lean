@@ -25,6 +25,7 @@ import Tests.Oracle.Pem
 import Tests.Oracle.QuotedPrintable
 import Tests.Oracle.Metrics
 import Tests.Oracle.Multipart
+import Tests.Oracle.NameAddr
 import Tests.Oracle.Normalize
 import Tests.Oracle.RateLimit
 import Tests.Oracle.SigV4
@@ -48,12 +49,12 @@ def packages : List Package :=
     MediaType.package, FileType.package,
     RateLimit.package, Url.package, Xml.package, Metrics.package, SigV4.package, Jose.package,
     Libpq.package,
-    Checks.Mail.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
+    Checks.Mail.package, NameAddr.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
     WebSocket.package, Multipart.package, Compress.package, Message.package, Cookie.package,
     Sniff.package, CaseFold.package, GeneralCategory.package, Normalize.package, Utf16.package, Varint.package, QuotedPrintable.package,
     Pem.package, Stripe.package, Float.package, Der.package]
 
-def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ GeneralCategory.tests ++ Normalize.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests ++ Float.tests ++ Der.tests
+def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ GeneralCategory.tests ++ Normalize.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests ++ Float.tests ++ NameAddr.tests ++ Der.tests
 
 def replayAll : IO (List (String × Bool)) :=
   return (← packages.mapM Package.replay).flatten
