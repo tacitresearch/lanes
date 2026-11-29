@@ -26,6 +26,7 @@ lanes_data structure Count where
   value : Int64
   deriving DecidableEq, Repr, Hashable
   table counts key name
+    index byValue on value
 
 inductive Request where
   | increment
@@ -90,18 +91,16 @@ theorem preserves (hlimit : config.limit < 2 ^ 63) :
 
 /-! ## Every operation -/
 
-def byValue : Index := { name := "by_value", columns := [1] }
-
 def sweep (c : Count) : Txn Nat := do
   let found ← counts.scan { table := counts.table, limit := 10 }
-  let same ← counts.lookup byValue [.int c.value] 1
+  let same ← counts.lookup counts.byValue [.int c.value] 1
   if found.length < same.length then Txn.abort "more counts of one value than counts"
   let _ ← counts.insert c
   let _ ← counts.update c
   let _ ← counts.delete [.text c.name]
   let row ← Txn.get counts.table [.text c.name]
   let rows ← Txn.scan { table := counts.table, limit := 10 }
-  let alike ← Txn.lookup counts.table byValue [.int c.value] 1
+  let alike ← Txn.lookup counts.table counts.byValue [.int c.value] 1
   let _ ← Txn.insert counts.table (counts.toRow c)
   let _ ← Txn.update counts.table (counts.toRow c)
   let _ ← Txn.upsert counts.table (counts.toRow c)

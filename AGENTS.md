@@ -101,8 +101,9 @@ says how each is run and recorded.
 
 - `lake exe lanesOracle --cases 100000 [package…]` asks the reference implementations. It needs
   `go` and `python3`. `--record` rewrites the recorded answers that `lake test` replays.
-- `oracles/moto/run.sh` and `oracles/postgres/run.sh` start the service, run our clients
-  against it, and check the runs against the models. `--record` rewrites the records.
+- `oracles/moto/run.sh`, `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the
+  service, run our clients against it, and check the runs against the models. `--record`
+  rewrites the records.
 
 ### Tests of a front end, and proof work
 
@@ -417,6 +418,31 @@ reference implementation on generated inputs, and every model of an outside serv
 against a run recorded from a real or reference implementation; or `oracles/README.md` says why
 not. *Why:* a proof says the code meets its spec. It does not say the spec reads the standard,
 or the service, as others do.
+
+Rules 5.10 to 5.13 are where bugs were found beside proofs that held. Check a change against
+each before calling it proved.
+
+5.10 **A theorem says what its claim says.** A claim that something never happens is paired
+with one that the wanted thing does happen, or with a `not proved` line. A theorem about what a
+function writes concludes about the state after, not only about the answer. A premise is
+discharged by a type or at the place the value enters. Test each: delete the line that does the
+work, and a gated theorem or a test must fail. *Why:* a theorem that still holds without the
+code it describes proves nothing about that code.
+
+5.11 **The modelled world is no kinder than the real one.** A check runs with failures and
+crashes on, and one that turns them off says so in its name. A model of an outside service
+allows everything the service can send, asked for or not. A generator aims at each bound: a
+case at the limit and one past it. *Why:* a proof and a check are as wide as their environment,
+and no wider.
+
+5.12 **A seam names every case.** Where one component's outcome becomes another's input, the
+`match` names each constructor, with no `_` and no `catch _`, and it is pure code with a
+theorem or a test for each case. A value two components must agree on is passed once. *Why:* a
+catch-all classes a case nobody thought about, and each side's proof stops at the seam.
+
+5.13 **Quantities are measured.** Bytes, time, conflicts and retries are bounded in the unit
+that hurts and measured at the bound, on a schedule. *Why:* no theorem here speaks of cost, so
+only a measurement finds it.
 
 Conventions:
 

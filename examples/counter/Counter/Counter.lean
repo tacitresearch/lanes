@@ -36,8 +36,8 @@ structure Response where
   deriving DecidableEq, Repr, Hashable
 
 structure Config where
-  /-- Below `2 ^ 63`. -/
   limit : Nat := 1000
+  limit_lt : limit < 2 ^ 63 := by decide
 
 def counterName : String := "main"
 

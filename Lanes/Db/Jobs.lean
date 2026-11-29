@@ -33,7 +33,8 @@ The transactions:
   attempt is named by the job's `lease`, which every claim and every finish changes, so an answer
   to an older attempt, or a second answer to this one, changes nothing.
 - `finishAll` records the answers to several attempts in one transaction, each as `finish`
-  does: an answer that no longer counts changes nothing and the others are recorded.
+  does: an answer that no longer counts changes nothing and the others are recorded. It records
+  every answer it is given: the worker bounds the batch.
 - `cancel` stops a job that has not ended.
 
 Each decision is a pure function of the job (`Config.claimed`, `Config.finished`); the
@@ -143,7 +144,7 @@ structure Job (W : Type) where
 
 /-- Every limit is explicit (rule 2.6). -/
 structure Config where
-  /-- The most jobs a worker has out at once, and the most outcomes one transaction records. -/
+  /-- The most jobs a worker has out at once. -/
   batch_max : Nat := 16
   /-- Attempts of one run, at least one. -/
   attempts_max : Nat := 5
@@ -324,7 +325,7 @@ end Queue
 inductive Req where
   | due (now_ms : Int64) (limit : Nat)
   | claim (id now_ms : Int64)
-  /-- At most `batch_max` outcomes are recorded. -/
+  /-- Every outcome is recorded: its sender bounds the batch (`Worker.Config.finish_max`). -/
   | finish (now_ms : Int64) (outcomes : List Outcome)
   deriving DecidableEq, Repr, Hashable
 
@@ -338,7 +339,7 @@ inductive Ans (W : Type) where
 def Queue.handler {W : Type} (q : Queue W) (cfg : Config) : Req → Txn (Ans W)
   | .due now_ms limit => (Ans.due <$> q.listDue now_ms limit).txn
   | .claim id now_ms => .claimed <$> q.claim cfg id now_ms
-  | .finish now_ms outcomes => .finished <$> q.finishAll cfg now_ms (outcomes.take cfg.batch_max)
+  | .finish now_ms outcomes => .finished <$> q.finishAll cfg now_ms outcomes
 
 /-- The requests of a worker that are queries, each with the query its transaction embeds. -/
 abbrev WorkerQueries {R B : Type} (worker : R → Txn B) : Type :=
