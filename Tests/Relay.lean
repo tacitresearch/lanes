@@ -45,8 +45,10 @@ def world : Outside (Relay.sig Q A) D where
   init := ({}, store.init)
   allow d
     | .request id q =>
-      if (id, q) ∈ d.1.toSend then some ({ d.1 with toSend := d.1.toSend.erase (id, q) }, d.2) else none
-    | .store r => (store.allow d.2 (.store r)).map fun s => ({ d.1 with replies := d.1.replies ++ [r] }, s)
+      if (id, q) ∈ d.1.toSend then some ({ d.1 with toSend := d.1.toSend.erase (id, q) }, d.2)
+      else none
+    | .store r =>
+      (store.allow d.2 (.store r)).map fun s => ({ d.1 with replies := d.1.replies ++ [r] }, s)
   observe d out :=
     (match out with
       | .call c => { d.1 with calls := d.1.calls ++ [c] }
@@ -74,7 +76,8 @@ def report :=
           w.driver.1.replies.any fun r => r.id == id && !(r.result matches .committed _),
       .always "a request that aborts is never answered" fun w =>
         w.driver.1.answered.all (·.1 != 2),
-      .sometimes "the request that commits is answered" fun w => w.driver.1.answered.contains (1, 7),
+      .sometimes "the request that commits is answered" fun w =>
+        w.driver.1.answered.contains (1, 7),
       .sometimes "a request fails" fun w => w.driver.1.failed.contains 2,
       .sometimes "an answer the store lost is a failure" fun w =>
         w.driver.1.replies.contains ⟨1, .unknown⟩ && w.driver.1.failed.contains 1 ]

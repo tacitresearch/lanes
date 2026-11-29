@@ -29,7 +29,8 @@ structure Browser where
 
 instance : BEq Browser := instBEqOfDecidableEq
 
-def browser (requests : List (Nat × Request)) : Outside (Db.Relay.sig Request Response) Browser where
+def browser (requests : List (Nat × Request)) :
+    Outside (Db.Relay.sig Request Response) Browser where
   init := { toSend := requests }
   allow d
     | .request n r => if (n, r) ∈ d.toSend then some { d with toSend := d.toSend.erase (n, r) } else none

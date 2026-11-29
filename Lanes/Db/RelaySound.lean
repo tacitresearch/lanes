@@ -87,7 +87,8 @@ private theorem told (env : EnvModel (sig Q A)) :
   below _ _ _ h hbelow := h.below hbelow
   input c d x d' h hallow := by
     obtain rfl : x :: d = d' := Option.some.inj hallow
-    refine ⟨fun e he => ?_, fun msg hmsg => List.mem_cons_of_mem _ (h.2.1 msg hmsg), fun out hout => ?_⟩
+    refine ⟨fun e he => ?_, fun msg hmsg => List.mem_cons_of_mem _ (h.2.1 msg hmsg),
+      fun out hout => ?_⟩
     · rcases List.mem_append.mp he with he | he
       · exact List.mem_cons_of_mem _ (h.1 e he)
       · obtain rfl := List.mem_singleton.mp he
@@ -104,10 +105,12 @@ private theorem told (env : EnvModel (sig Q A)) :
     SysState.init_induction (P := (Told · d)) (by simp [Told, SysState.blank]) fun c i hc =>
       (hc.grow (outs := []) (by simp)).below (SysState.Below.startActor c env i)
 
+variable {env : EnvModel (sig Q A)} {before rest : List (Event (sig Q A))}
+  {c : SysState (system Q A)}
+
 /-- **Every output is the relay of an input before it**, in every run, under every environment
 model. -/
-theorem output_relayed {env : EnvModel (sig Q A)} {before rest : List (Event (sig Q A))}
-    {out : Out Q A} {c : SysState (system Q A)}
+theorem output_relayed {out : Out Q A}
     (hrun : (SysState.init (system Q A) env).run env (before ++ .output out :: rest) = some c) :
     ∃ x, Event.input x ∈ before ∧ out = relay x := by
   rw [SysState.run_append] at hrun
@@ -119,9 +122,9 @@ theorem output_relayed {env : EnvModel (sig Q A)} {before rest : List (Event (si
   exact ⟨x, by simpa using (hmem x).mp hx, rfl⟩
 
 /-- A call is of a request that came in before it, under the request's id. -/
-theorem call_requested {env : EnvModel (sig Q A)} {before rest : List (Event (sig Q A))}
-    {call : Call Q} {c : SysState (system Q A)}
-    (hrun : (SysState.init (system Q A) env).run env (before ++ .output (.call call) :: rest) = some c) :
+theorem call_requested {call : Call Q}
+    (hrun : (SysState.init (system Q A) env).run env (before ++ .output (.call call) :: rest)
+      = some c) :
     Event.input (In.request call.id call.request) ∈ before := by
   obtain ⟨x, hx, h⟩ := output_relayed hrun
   rcases x with ⟨id, q⟩ | ⟨⟨id, a | why | _⟩⟩ <;> simp only [relay, reduceCtorEq] at h
@@ -129,9 +132,9 @@ theorem call_requested {env : EnvModel (sig Q A)} {before rest : List (Event (si
   exact hx
 
 /-- An answer is the store's: a reply that committed with it, under its id, came in before. -/
-theorem answered_committed {env : EnvModel (sig Q A)} {before rest : List (Event (sig Q A))}
-    {id : Nat} {a : A} {c : SysState (system Q A)}
-    (hrun : (SysState.init (system Q A) env).run env (before ++ .output (.answered id a) :: rest) = some c) :
+theorem answered_committed {id : Nat} {a : A}
+    (hrun : (SysState.init (system Q A) env).run env (before ++ .output (.answered id a) :: rest)
+      = some c) :
     Event.input (In.store ⟨id, .committed a⟩) ∈ before := by
   obtain ⟨x, hx, h⟩ := output_relayed hrun
   rcases x with ⟨id, q⟩ | ⟨⟨id, a | why | _⟩⟩ <;> simp only [relay, reduceCtorEq] at h
@@ -139,10 +142,11 @@ theorem answered_committed {env : EnvModel (sig Q A)} {before rest : List (Event
   exact hx
 
 /-- A failure is of a reply under its id that came in before and did not commit. -/
-theorem failed_replied {env : EnvModel (sig Q A)} {before rest : List (Event (sig Q A))}
-    {id : Nat} {c : SysState (system Q A)}
-    (hrun : (SysState.init (system Q A) env).run env (before ++ .output (.failed id) :: rest) = some c) :
-    ∃ result : Result A, (∀ a, result ≠ .committed a) ∧ Event.input (In.store ⟨id, result⟩) ∈ before := by
+theorem failed_replied {id : Nat}
+    (hrun : (SysState.init (system Q A) env).run env (before ++ .output (.failed id) :: rest)
+      = some c) :
+    ∃ result : Result A,
+      (∀ a, result ≠ .committed a) ∧ Event.input (In.store ⟨id, result⟩) ∈ before := by
   obtain ⟨x, hx, h⟩ := output_relayed hrun
   rcases x with ⟨id, q⟩ | ⟨⟨id, a | why | _⟩⟩ <;> simp only [relay, reduceCtorEq] at h
   · cases h
