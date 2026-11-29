@@ -443,7 +443,8 @@ def answer (c : Case) : Answer :=
   | "separators", some [some start, some count] =>
     if start + count ≤ codePoints then
       let forms := ((List.range count).map (start + ·)).filter fun n =>
-        separatorFormRanges.any fun (first, last) => first ≤ n && n ≤ last
+        if n < 128 then !wordChar (Char.ofNat n) || n == '.'.toNat
+        else separatorFormRanges.any fun (first, last) => first ≤ n && n ≤ last
       some (.str (" ".intercalate (forms.map toString)))
     else none
   | _, _ => none
