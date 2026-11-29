@@ -493,7 +493,12 @@ against their RFCs' vectors and libpq's answers, not proved.
 - **Progress.** No statement about time is proved. Assumed: the workers run, wake and steal,
   and the agenda's thread pushes each timer when the clock reaches it. A worker steps an actor
   on at most `budget` items before it requeues it, and no bound is proved. Liveness theorems
-  are of fair runs (`System.Run.Fair`). That the runtime's runs are fair is assumed.
+  are of fair runs (`System.Run.Fair`). That the runtime's runs are fair is assumed. With no
+  runtime (`Http.serveHandler`), they are of runs of `Http.Direct.World` in which the ticker
+  passes each deadline that stays armed, the gate is given each result of a call, and each
+  call is started and each answer written (`Run.Expires`, `Run.Takes`, `Run.Leaves`). That
+  the server's runs are such is assumed. So is that the store answers every call
+  (`Db.Answers`).
 - **A jobs table's time.** Assumed: a lease (`lease_ms`) outlasts an attempt (`attempt_ms`) on
   the worker's clock, so a job is not attempted twice at once. With instances' clocks apart by
   more than the difference it may be, and the idempotency key makes the second attempt take no

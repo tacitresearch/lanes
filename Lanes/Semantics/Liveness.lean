@@ -7,6 +7,7 @@ module
 public import Lanes.Core.FairScheduler
 public import Lanes.Core.Run
 public import Lanes.Core.Step
+public import Lanes.Proof.Outputs
 public import Lanes.Semantics.System
 public import Lanes.Semantics.Seq
 
@@ -57,6 +58,7 @@ system with stuttering and the fairness of events are defined here.
   obligation.
 - `System.Run.Impatient`: the runs that also fire a timer whose actor keeps arming it.
 - `System.LeadsTo`: in every fair run, a state satisfying `P` is followed by one satisfying `Q`.
+- `System.Run.heard`: the inputs before a position of a run.
 
 ## Main statements
 
@@ -73,6 +75,8 @@ system with stuttering and the fairness of events are defined here.
 - `System.Run.Fair.handled`: the same when the receiver is not crashed and never stops, though
   it may be down: it has mail, so it is started.
 - `System.Run.Impatient.fair`: a run that fires every timer that stays pending is fair.
+- `System.Run.beside_heard`: what holds of a system beside the outside that remembers every
+  input (`Outside.Beside`) holds at every position of every run, of the inputs before it.
 -/
 
 @[expose] public section
@@ -231,6 +235,55 @@ theorem reachable (r : sys.Run env) (n : Nat) : sys.Reachable env (r.state n) :=
     cases h : r.event n with
     | none => exact step_none h ▸ ih
     | some ev => exact .step ev ih (step_some h)
+
+/-- A position that hands a message to its receiver, delivered or duplicated: the receiver
+handles it in the state before, with or without the message still in flight. -/
+theorem step_handed {e : Envelope σ}
+    (hev : r.event n = some (.deliver e) ∨ r.event n = some (.duplicate e)) :
+    e ∈ (r.state n).net ∧ ∃ c₀ : SysState sys, c₀.state = (r.state n).state
+      ∧ c₀.outbox = (r.state n).outbox
+      ∧ r.state (n + 1) = c₀.handle env e.dst e.msg (.ofSrc e.src) :=
+  hev.elim (fun h => SysState.step_handed (.inl rfl) (step_some h))
+    fun h => SysState.step_handed (.inr rfl) (step_some h)
+
+/-- The inputs before position `n`, the latest first. -/
+def heard (r : sys.Run env) : Nat → List σ.In
+  | 0 => []
+  | n + 1 =>
+    match r.event n with
+    | some (.input x) => x :: heard r n
+    | _ => heard r n
+
+theorem mem_heard {x : σ.In} (h : x ∈ r.heard n) : ∃ k, k < n ∧ r.event k = some (.input x) := by
+  induction n with
+  | zero => exact nomatch h
+  | succ n ih =>
+    have hold (h : x ∈ r.heard n) : ∃ k, k < n + 1 ∧ r.event k = some (.input x) := by
+      obtain ⟨k, hk, hev⟩ := ih h
+      exact ⟨k, by omega, hev⟩
+    simp only [heard] at h
+    split at h
+    · next y hev =>
+      rcases List.mem_cons.mp h with rfl | h
+      · exact ⟨n, by omega, hev⟩
+      · exact hold h
+    · exact hold h
+
+/-- What holds of a system beside the outside that remembers every input holds at every position
+of every run, of the inputs before it. -/
+theorem beside_heard {P : SysState sys → List σ.In → Prop}
+    (h : (Outside.heard (σ := σ)).Beside sys env P) (r : sys.Run env) (n : Nat) :
+    P (r.state n) (r.heard n) := by
+  induction n with
+  | zero => exact r.init ▸ h.init
+  | succ n ih =>
+    cases hev : r.event n with
+    | none =>
+      rw [step_none hev]
+      simpa only [heard, hev] using ih
+    | some ev =>
+      refine h.keeps (r.reachable n) ih (step_some hev) ?_
+      cases ev <;> simp [heard, hev, Outside.see, Outside.heard]
 
 /-- The step taken at position `n` starts the wait for `ob` again. -/
 def Restarts (r : sys.Run env) (n : Nat) (ob : Obligation σ) : Prop :=

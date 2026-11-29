@@ -28,6 +28,11 @@ of the relay.
 
 `Direct.env` is the kernel's environment but for two things: the gate takes the relay's outputs
 in any order, and the process may restart.
+
+`World.Run` is an endless run of the path. A request that waits in one is answered, with the
+bridge's reading of a reply of the store or with `504` (`World.Run.pending_answered`), and the
+store's reply to an admitted request reaches the gate (`World.Run.admitted_replied`). What the
+server's ticker and tasks are trusted to do, and that the store answers, are premises of each.
 -/
 
 @[expose] public section
@@ -306,11 +311,20 @@ theorem handle_gate_forward (up : Bool) (w : World Q A) (id : ReqId) (request : 
       · exact fun y hy e => hid (GateMsg.expire.inj e ▸ hy)
     · simp [SysState.perform, abs, absMail, update]
 
+theorem gate_recover (t : Moment) (pending : List ReqId) :
+    ((fronted (Relay.system Q A) bridge config).actor (.inl ())).recoverAt t pending
+      = (pending, pending.map fun id => .after config.requestTimeout_ms (GateMsg.expire id)) := by
+  simp only [Actor.mapEff, Actor.mapSrc, gateActor, List.flatMap_map, Prod.mk.injEq, true_and]
+  induction pending with
+  | nil => rfl
+  | cons id pending ih => simpa [Wiring.left, Effect.filterMapOut] using ih
+
 theorem relay_recover (t : Moment) (s : Unit) :
     ((fronted (Relay.system Q A) bridge config).actor (.inr ())).recoverAt t s = ((), []) := rfl
 
-/-- What the relay does with `x`, in any state of the specification. -/
-theorem handle_relay (c : SysState (fronted (Relay.system Q A) bridge config)) (x : Relay.In Q A)
+/-- What the relay does with `x`, in any state of the specification, under any environment. -/
+theorem handle_relay (env : EnvModel (frontedSig (Relay.sig Q A)))
+    (c : SysState (fronted (Relay.system Q A) bridge config)) (x : Relay.In Q A)
     (src : Sender (Unit ⊕ Unit)) :
     c.handle env (.inr ()) x src
       = if Front.responds bridge (Relay.relay x) then
@@ -787,5 +801,538 @@ theorem World.late_answer_dropped {w : World Q A} {out : Relay.Out Q A} {id : Re
     (hgone : id ∉ w.front.pending) :
     w.step bridge config (.take out) = some { w with replies := w.replies.erase out } := by
   simp [World.step, hout, World.decide, Gate.step, hencode, hgone]
+
+/-! ## An admitted request is answered, with the store's reply or with `504`
+
+An endless run of the path is `World.Run`. The path has no scheduler of its own, so what it is
+trusted to do is a premise of each theorem, by name: the process does not restart
+(`Run.Stays`), the ticker passes each deadline that stays armed (`Run.Expires`), the gate is
+given each output of the relay that waits for it (`Run.Takes`), and what waits to leave leaves
+(`Run.Leaves`). That the store answers is `Db.Answers`.
+
+The measure of both theorems is the request's place on its way: its call waits to leave, is at
+the store, its reply waits for the gate, its answer waits to leave. Each premise moves it one
+place on, and the deadline cuts the way short. -/
+
+namespace World
+
+/-- An endless run of the path from its start: at each position an event enabled there, or
+none. -/
+structure Run (bridge : Bridge (Relay.sig Q A)) (config : GateConfig) where
+  state : Nat → World Q A
+  event : Nat → Option (World.Event Q A)
+  init : state 0 = {}
+  exec : ∀ n, match event n with
+    | some ev => (state n).step bridge config ev = some (state (n + 1))
+    | none => state (n + 1) = state n
+
+namespace Run
+
+variable (r : Run bridge config)
+
+/-- The process does not restart. -/
+def Stays : Prop := ∀ n, r.event n ≠ some .restart
+
+/-- The ticker passes each deadline that stays armed. -/
+def Expires : Prop :=
+  ∀ n id, (∀ m, n ≤ m → id ∈ (r.state m).front.armed) →
+    ∃ m, n ≤ m ∧ r.event m = some (.expire id)
+
+/-- The gate is given each output of the relay that waits for it. -/
+def Takes : Prop :=
+  ∀ n out, (∀ m, n ≤ m → out ∈ (r.state m).replies) →
+    ∃ m, n ≤ m ∧ r.event m = some (.take out)
+
+/-- What waits to leave leaves: an answer is written, a call is made. -/
+def Leaves : Prop :=
+  ∀ n out, (∀ m, n ≤ m → out ∈ (r.state m).outbox) →
+    ∃ m, n ≤ m ∧ r.event m = some (.output out)
+
+end Run
+
+-- `World.step` erases by the signature's decidable equality.
+local instance : BEq ((ReqId × Response) ⊕ Relay.Out Q A) := instBEqOfDecidableEq
+
+/-- What an act of the gate leaves for the gate to take: the relay's output on an input passed
+on, where the bridge reads it as a response. -/
+def waits (bridge : Bridge (Relay.sig Q A)) : Gate.Act (Relay.sig Q A) → Option (Relay.Out Q A)
+  | .forward x => if Front.responds bridge (Relay.relay x) then some (Relay.relay x) else none
+  | _ => none
+
+/-- What an act of the gate leaves to go out: an answer, or the relay's output on an input
+passed on, where the bridge reads it as no response. -/
+def leaves (bridge : Bridge (Relay.sig Q A)) :
+    Gate.Act (Relay.sig Q A) → Option ((ReqId × Response) ⊕ Relay.Out Q A)
+  | .respond id response => some (.inl (id, response))
+  | .forward x => if Front.responds bridge (Relay.relay x) then none else some (.inr (Relay.relay x))
+  | _ => none
+
+theorem foldl_act (acts : List (Gate.Act (Relay.sig Q A))) (w : World Q A) :
+    acts.foldl (World.act bridge) w
+      = { front := { pending := w.front.pending, armed := acts.foldl Front.arm w.front.armed }
+          replies := w.replies ++ acts.filterMap (waits bridge)
+          outbox := w.outbox ++ acts.filterMap (leaves bridge) } := by
+  induction acts generalizing w with
+  | nil => simp
+  | cons a acts ih =>
+    rw [List.foldl_cons, ih, List.foldl_cons, List.filterMap_cons, List.filterMap_cons]
+    cases a with
+    | forward x => simp only [World.act, World.relayed, waits, leaves]; split <;> simp [Front.arm]
+    | _ => simp [World.act, waits, leaves, Front.arm]
+
+/-- The path after the gate decides on `msg`, in closed form. -/
+theorem decide_eq (w : World Q A) (msg : GateMsg (Relay.sig Q A)) :
+    w.decide bridge config msg
+      = { front :=
+            { pending := (Gate.step bridge config Gate.acts w.front.pending msg).1
+              armed := (Gate.step bridge config Gate.acts w.front.pending msg).2.foldl Front.arm
+                w.front.armed }
+          replies := w.replies
+            ++ (Gate.step bridge config Gate.acts w.front.pending msg).2.filterMap (waits bridge)
+          outbox := w.outbox
+            ++ (Gate.step bridge config Gate.acts w.front.pending msg).2.filterMap
+              (leaves bridge) } := by
+  rw [World.decide, foldl_act]
+
+theorem mem_decide_outbox {w : World Q A} {out : (ReqId × Response) ⊕ Relay.Out Q A}
+    (h : out ∈ w.outbox) (msg : GateMsg (Relay.sig Q A)) :
+    out ∈ (w.decide bridge config msg).outbox := by
+  rw [decide_eq]
+  exact List.mem_append_left _ h
+
+theorem mem_decide_replies {w : World Q A} {out : Relay.Out Q A} (h : out ∈ w.replies)
+    (msg : GateMsg (Relay.sig Q A)) : out ∈ (w.decide bridge config msg).replies := by
+  rw [decide_eq]
+  exact List.mem_append_left _ h
+
+/-- What waits to leave waits until it leaves. -/
+theorem outbox_stays {w w' : World Q A} {ev : World.Event Q A}
+    {out : (ReqId × Response) ⊕ Relay.Out Q A} (hstep : w.step bridge config ev = some w')
+    (hout : out ∈ w.outbox) (hev : ev ≠ .output out) (hrestart : ev ≠ .restart) :
+    out ∈ w'.outbox := by
+  cases ev with
+  | arrive id request =>
+    simp only [World.step, Option.some.injEq] at hstep
+    exact hstep ▸ mem_decide_outbox hout _
+  | expire id =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      exact mem_decide_outbox (by exact hout) _
+    · simp at hstep
+  | input x =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    simp only [World.relayed]
+    split <;> simp [hout]
+  | take out' =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      exact mem_decide_outbox (by exact hout) _
+    · simp at hstep
+  | output out' =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      exact (List.mem_erase_of_ne fun h => hev (by rw [h])).mpr hout
+    · simp at hstep
+  | restart => exact absurd rfl hrestart
+
+/-- An output of the relay waits for the gate until the gate takes it. -/
+theorem replies_stay {w w' : World Q A} {ev : World.Event Q A} {out : Relay.Out Q A}
+    (hstep : w.step bridge config ev = some w') (hout : out ∈ w.replies) (hev : ev ≠ .take out)
+    (hrestart : ev ≠ .restart) : out ∈ w'.replies := by
+  cases ev with
+  | arrive id request =>
+    simp only [World.step, Option.some.injEq] at hstep
+    exact hstep ▸ mem_decide_replies hout _
+  | expire id =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      exact mem_decide_replies (by exact hout) _
+    · simp at hstep
+  | input x =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    simp only [World.relayed]
+    split <;> simp [hout]
+  | take out' =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      exact mem_decide_replies ((List.mem_erase_of_ne fun h => hev (by rw [h])).mpr hout) _
+    · simp at hstep
+  | output out' =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      exact hstep ▸ hout
+    · simp at hstep
+  | restart => exact absurd rfl hrestart
+
+/-- An event keeps what the front keeps: every waiting request has its deadline armed, and none
+waits twice. -/
+theorem step_inv {w w' : World Q A} {ev : World.Event Q A}
+    (hstep : w.step bridge config ev = some w') (h : w.front.Inv) : w'.front.Inv := by
+  cases ev with
+  | arrive id request =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    rw [decide_eq]
+    exact Front.inv_step (bridge := bridge) (config := config) (.arrive id request) h
+  | expire id =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      rw [decide_eq]
+      exact Front.inv_step (bridge := bridge) (config := config) (.expire id) h
+    · simp at hstep
+  | input x =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    simp only [World.relayed]
+    split <;> exact h
+  | take out =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      rw [decide_eq]
+      exact Front.inv_step (bridge := bridge) (config := config) (.answer out) h
+    · simp at hstep
+  | output out =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      exact hstep ▸ h
+    · simp at hstep
+  | restart =>
+    simp only [World.step, Option.some.injEq] at hstep
+    exact hstep ▸ ⟨List.nodup_nil, fun _ h => nomatch h⟩
+
+/-- A request stops waiting only as its deadline passes, answered `504`, or as the gate takes an
+output of the relay that the bridge reads as a response to it, answered with that response. -/
+theorem step_leaves {w w' : World Q A} {ev : World.Event Q A} {id : ReqId}
+    (hstep : w.step bridge config ev = some w') (hrestart : ev ≠ .restart)
+    (hin : id ∈ w.front.pending) (hout : id ∉ w'.front.pending) :
+    (ev = .expire id ∧ .inl (id, timedOut) ∈ w'.outbox)
+      ∨ ∃ out response, ev = .take out ∧ out ∈ w.replies ∧ bridge.encode out = some (id, response)
+        ∧ .inl (id, response) ∈ w'.outbox := by
+  cases ev with
+  | arrive i request =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    rw [decide_pending] at hout
+    rcases Gate.step_leaves hin hout with ⟨h, -⟩ | ⟨_, _, h, -⟩ <;> cases h
+  | expire i =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      rw [decide_pending] at hout
+      rcases Gate.step_leaves hin hout with ⟨h, hacts⟩ | ⟨_, _, h, -⟩ <;> cases h
+      exact .inl ⟨rfl, by rw [decide_eq, hacts]; simp [leaves]⟩
+    · simp at hstep
+  | input x =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    simp only [World.relayed] at hout
+    split at hout <;> exact absurd hin hout
+  | take out =>
+    simp only [World.step] at hstep
+    split at hstep
+    · next hmem =>
+      simp only [Option.some.injEq] at hstep
+      subst hstep
+      rw [decide_pending] at hout
+      rcases Gate.step_leaves hin hout with ⟨h, -⟩ | ⟨_, response, h, hencode, hacts⟩ <;> cases h
+      exact .inr ⟨out, response, rfl, hmem, hencode, by rw [decide_eq, hacts]; simp [leaves]⟩
+    · simp at hstep
+  | output out =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      exact absurd hin hout
+    · simp at hstep
+  | restart => exact absurd rfl hrestart
+
+/-- A request starts to wait only as the gate admits it, and then its call waits to leave. -/
+theorem step_enters (hreads : Reads bridge) {w w' : World Q A} {ev : World.Event Q A} {id : ReqId}
+    (hstep : w.step bridge config ev = some w') (hnew : id ∉ w.front.pending)
+    (hin : id ∈ w'.front.pending) : ∃ q, .inr (.call ⟨id, q⟩) ∈ w'.outbox := by
+  cases ev with
+  | arrive i request =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    rw [decide_pending] at hin
+    obtain ⟨_, x, h, hdecode, hacts⟩ := Gate.step_enters hnew hin
+    cases h
+    obtain ⟨q, rfl⟩ := hreads.request _ _ _ hdecode
+    exact ⟨q, by rw [decide_eq, hacts]; simp [leaves, Front.responds, Relay.relay, hreads.call]⟩
+  | expire i =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      rw [decide_pending] at hin
+      obtain ⟨_, _, h, -⟩ := Gate.step_enters hnew hin
+      cases h
+    · simp at hstep
+  | input x =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    simp only [World.relayed] at hin
+    split at hin <;> exact absurd hin hnew
+  | take out =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      rw [decide_pending] at hin
+      obtain ⟨_, _, h, -⟩ := Gate.step_enters hnew hin
+      cases h
+    · simp at hstep
+  | output out =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      exact absurd hin hnew
+    · simp at hstep
+  | restart =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    exact nomatch hin
+
+/-- With a bridge that reads the relay, the gate's own decisions leave nothing for it to take:
+what it passes on is a request, whose relay is a call. -/
+theorem decide_replies (hreads : Reads bridge) (w : World Q A) (msg : GateMsg (Relay.sig Q A)) :
+    (w.decide bridge config msg).replies = w.replies := by
+  rw [decide_eq]
+  suffices h : (Gate.step bridge config Gate.acts w.front.pending msg).2.filterMap (waits bridge)
+      = [] by simp [h]
+  refine List.filterMap_eq_nil_iff.mpr fun a ha => ?_
+  cases a with
+  | forward x =>
+    obtain ⟨id, request, -, hdecode⟩ := Gate.step_forwards ha
+    obtain ⟨q, rfl⟩ := hreads.request _ _ _ hdecode
+    simp [waits, Front.responds, Relay.relay, hreads.call]
+  | _ => rfl
+
+/-- An output of the relay that waits for the gate is the relay of a reply of the store that
+came in. -/
+theorem step_replies (hreads : Reads bridge) {w w' : World Q A} {ev : World.Event Q A}
+    {out : Relay.Out Q A} (hstep : w.step bridge config ev = some w') (hout : out ∈ w'.replies) :
+    out ∈ w.replies ∨ ∃ reply, ev = .input (.store reply) ∧ out = Relay.relay (.store reply) := by
+  cases ev with
+  | arrive i request =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    exact .inl (decide_replies hreads w _ ▸ hout)
+  | expire i =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      rw [decide_replies hreads] at hout
+      exact .inl hout
+    · simp at hstep
+  | input x =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    simp only [World.relayed] at hout
+    split at hout
+    · next hresponds =>
+      rcases List.mem_append.mp hout with h | h
+      · exact .inl h
+      · cases x with
+        | request id q => simp [Front.responds, Relay.relay, hreads.call] at hresponds
+        | store reply => exact .inr ⟨reply, rfl, List.mem_singleton.mp h⟩
+    · exact .inl hout
+  | take out' =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      rw [decide_replies hreads] at hout
+      exact .inl (List.mem_of_mem_erase hout)
+    · simp at hstep
+  | output out' =>
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      subst hstep
+      exact .inl hout
+    · simp at hstep
+  | restart =>
+    simp only [World.step, Option.some.injEq] at hstep
+    subst hstep
+    exact nomatch hout
+
+namespace Run
+
+variable {r : Run bridge config} {n : Nat}
+
+theorem step_some {ev : World.Event Q A} (h : r.event n = some ev) :
+    (r.state n).step bridge config ev = some (r.state (n + 1)) := by
+  simpa [h] using r.exec n
+
+theorem step_none (h : r.event n = none) : r.state (n + 1) = r.state n := by
+  simpa [h] using r.exec n
+
+/-- What holds at `n` and every event from `n` on keeps, holds from `n` on. -/
+theorem kept {P : World Q A → Prop} (h : P (r.state n))
+    (keep : ∀ m ev, n ≤ m → r.event m = some ev → P (r.state m) → P (r.state (m + 1)))
+    (m : Nat) (hm : n ≤ m) : P (r.state m) := by
+  obtain ⟨j, rfl⟩ := Nat.exists_eq_add_of_le hm
+  clear hm
+  induction j with
+  | zero => exact h
+  | succ j ih =>
+    cases hev : r.event (n + j) with
+    | none => exact step_none hev ▸ ih
+    | some ev => exact keep _ ev (Nat.le_add_right n j) hev ih
+
+/-- What waits to leave leaves. -/
+theorem outbox_leaves (hstays : r.Stays) (hleaves : r.Leaves)
+    {out : (ReqId × Response) ⊕ Relay.Out Q A} (hout : out ∈ (r.state n).outbox) :
+    ∃ m, n ≤ m ∧ r.event m = some (.output out) := by
+  refine Classical.byContradiction fun hnever => hnever (hleaves n out ?_)
+  exact kept (P := fun w => out ∈ w.outbox) hout fun m ev hm hev h =>
+    outbox_stays (step_some hev) h (fun e => hnever ⟨m, hm, e ▸ hev⟩) fun e => hstays m (e ▸ hev)
+
+/-- An output of the relay that waits for the gate is given to it. -/
+theorem replies_taken (hstays : r.Stays) (htakes : r.Takes) {out : Relay.Out Q A}
+    (hout : out ∈ (r.state n).replies) : ∃ m, n ≤ m ∧ r.event m = some (.take out) := by
+  refine Classical.byContradiction fun hnever => hnever (htakes n out ?_)
+  exact kept (P := fun w => out ∈ w.replies) hout fun m ev hm hev h =>
+    replies_stay (step_some hev) h (fun e => hnever ⟨m, hm, e ▸ hev⟩) fun e => hstays m (e ▸ hev)
+
+theorem inv (r : Run bridge config) (n : Nat) : (r.state n).front.Inv := by
+  induction n with
+  | zero => exact r.init ▸ ⟨List.nodup_nil, fun _ h => nomatch h⟩
+  | succ n ih =>
+    cases hev : r.event n with
+    | none => exact step_none hev ▸ ih
+    | some ev => exact step_inv (step_some hev) ih
+
+/-- Every output of the relay that waits for the gate is the relay of a reply of the store that
+came in before. -/
+theorem replies_replied (hreads : Reads bridge) (r : Run bridge config) (n : Nat) :
+    ∀ out ∈ (r.state n).replies, ∃ reply k, k < n ∧ r.event k = some (.input (.store reply))
+      ∧ out = Relay.relay (.store reply) := by
+  induction n with
+  | zero => exact fun out hout => nomatch (r.init ▸ hout : out ∈ ({} : World Q A).replies)
+  | succ n ih =>
+    intro out hout
+    cases hev : r.event n with
+    | none =>
+      obtain ⟨reply, k, hk, h⟩ := ih out (step_none hev ▸ hout)
+      exact ⟨reply, k, by omega, h⟩
+    | some ev =>
+      rcases step_replies hreads (step_some hev) hout with h | ⟨reply, rfl, rfl⟩
+      · obtain ⟨reply, k, hk, h⟩ := ih out h
+        exact ⟨reply, k, by omega, h⟩
+      · exact ⟨reply, n, by omega, hev, rfl⟩
+
+/-- A request that waits stops waiting, where the ticker passes each deadline: at some later
+position an event takes it off the waiting list. -/
+theorem pending_leaves (hticker : r.Expires) {id : ReqId} (hid : id ∈ (r.state n).front.pending) :
+    ∃ k, n ≤ k ∧ id ∈ (r.state k).front.pending ∧ id ∉ (r.state (k + 1)).front.pending := by
+  refine Classical.byContradiction fun hnever => ?_
+  have hwaits : ∀ m, n ≤ m → id ∈ (r.state m).front.pending :=
+    kept (P := fun w => id ∈ w.front.pending) hid fun m _ hm _ h =>
+      Classical.byContradiction fun hgone => hnever ⟨m, hm, h, hgone⟩
+  obtain ⟨m, hm, hev⟩ := hticker n id fun m hm => (r.inv m).2 id (hwaits m hm)
+  obtain ⟨w', hstep, -, hgone⟩ := World.expire_answers (bridge := bridge) (config := config)
+    ((r.inv m).2 id (hwaits m hm)) (hwaits m hm) (r.inv m).1
+  rw [step_some hev, Option.some.injEq] at hstep
+  exact hgone (hstep ▸ hwaits (m + 1) (by omega))
+
+/-- **A request that waits is answered, with the store's reply or with `504`.** In an endless
+run of the path in which the process does not restart, the ticker passes each deadline that
+stays armed and what waits to leave leaves, a request that waits has an answer handed over at a
+later position. The answer is the bridge's reading of a reply of the store under the request's
+id that came in before, or it is `504` and the request's deadline passed before. -/
+theorem pending_answered (hreads : Reads bridge) (hstays : r.Stays) (hticker : r.Expires)
+    (hleaves : r.Leaves) {id : ReqId} (hid : id ∈ (r.state n).front.pending) :
+    ∃ m response, n ≤ m ∧ r.event m = some (.output (.inl (id, response))) ∧
+      ((∃ reply k, k < m ∧ r.event k = some (.input (.store reply)) ∧ reply.id = id
+          ∧ bridge.encode (Relay.relay (.store reply)) = some (id, response))
+        ∨ (response = timedOut ∧ ∃ k, n ≤ k ∧ k < m ∧ r.event k = some (.expire id))) := by
+  obtain ⟨k, hk, hin, hgone⟩ := pending_leaves hticker hid
+  cases hev : r.event k with
+  | none => exact absurd (step_none hev ▸ hin) hgone
+  | some ev =>
+    rcases step_leaves (step_some hev) (fun h => hstays k (h ▸ hev)) hin hgone with
+      ⟨rfl, hout⟩ | ⟨out, response, rfl, hmem, hencode, hout⟩
+    · obtain ⟨m, hm, htaken⟩ := outbox_leaves hstays hleaves hout
+      exact ⟨m, timedOut, by omega, htaken, .inr ⟨rfl, k, hk, by omega, hev⟩⟩
+    · obtain ⟨m, hm, htaken⟩ := outbox_leaves hstays hleaves hout
+      obtain ⟨reply, j, hj, hcame, rfl⟩ := replies_replied hreads r k out hmem
+      obtain ⟨response', hreply⟩ := hreads.reply reply
+      have hsame : reply.id = id := by
+        rw [hreply] at hencode
+        exact (Prod.mk.inj (Option.some.inj hencode)).1
+      exact ⟨m, response, by omega, htaken, .inl ⟨reply, j, by omega, hcame, hsame, hencode⟩⟩
+
+/-- **The store's reply to an admitted request reaches the gate.** In an endless run of the path
+in which the process does not restart, the store answers every call, the gate is given each
+output of the relay that waits for it and what waits to leave leaves, a request that starts to
+wait at position `n` has a reply of the store under its id come in later, and the gate takes the
+relay of that reply later still. If the request still waits then, the answer handed over after
+is the bridge's reading of that reply. -/
+theorem admitted_replied (hreads : Reads bridge) (hstays : r.Stays) (htakes : r.Takes)
+    (hleaves : r.Leaves)
+    (hstore : Db.Answers (port (Q := Q) (A := A)) fun n => (r.event n).bind World.Event.visible)
+    {id : ReqId} (hnew : id ∉ (r.state n).front.pending)
+    (hin : id ∈ (r.state (n + 1)).front.pending) :
+    ∃ reply k m, n < k ∧ k < m ∧ reply.id = id ∧ r.event k = some (.input (.store reply))
+      ∧ r.event m = some (.take (Relay.relay (.store reply)))
+      ∧ (id ∈ (r.state m).front.pending → ∃ response m', m < m'
+        ∧ bridge.encode (Relay.relay (.store reply)) = some (id, response)
+        ∧ r.event m' = some (.output (.inl (id, response)))) := by
+  cases hev : r.event n with
+  | none => exact absurd (step_none hev ▸ hin) hnew
+  | some ev =>
+    obtain ⟨q, hcall⟩ := step_enters hreads (step_some hev) hnew hin
+    obtain ⟨m₁, hm₁, hleft⟩ := outbox_leaves hstays hleaves hcall
+    obtain ⟨k, result, hk, hseen⟩ := hstore m₁ (.inr (.call ⟨id, q⟩)) ⟨id, q⟩
+      (by simp [hleft, World.Event.visible]) rfl
+    have hcame : r.event k = some (.input (.store ⟨id, result⟩)) := by
+      cases hevk : r.event k with
+      | none => simp [hevk] at hseen
+      | some ev' => cases ev' <;> simp_all [World.Event.visible, port]
+    obtain ⟨response, hread⟩ := hreads.reply ⟨id, result⟩
+    have hwaits : Relay.relay (.store ⟨id, result⟩) ∈ (r.state (k + 1)).replies := by
+      have hstep := step_some hcame
+      simp only [World.step, Option.some.injEq] at hstep
+      rw [← hstep]
+      simp [World.relayed, Front.responds, hread]
+    obtain ⟨m, hm, htaken⟩ := replies_taken hstays htakes hwaits
+    refine ⟨⟨id, result⟩, k, m, by omega, by omega, rfl, hcame, htaken, fun hwaiting => ?_⟩
+    have hstep := step_some htaken
+    simp only [World.step] at hstep
+    split at hstep
+    · simp only [Option.some.injEq] at hstep
+      have hout : .inl (id, response) ∈ (r.state (m + 1)).outbox := by
+        rw [← hstep, decide_eq, Gate.step_answers hwaiting hread]
+        simp [leaves]
+      obtain ⟨m', hm', hleft'⟩ := outbox_leaves hstays hleaves hout
+      exact ⟨response, m', by omega, hread, hleft'⟩
+    · simp at hstep
+
+end Run
+
+end World
 
 end Lanes.Http.Direct
