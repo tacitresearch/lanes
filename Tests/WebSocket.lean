@@ -265,7 +265,8 @@ closes. -/
 def python (port : UInt16) (name : String → String) : IO (List (String × Bool)) := do
   let cache := (← IO.getEnv "LANES_ORACLE_CACHE").getD ".lake/oracles"
   let exe : System.FilePath := s!"{cache}/venv/websockets/bin/python"
-  unless ← exe.pathExists do return []
+  unless ← exe.pathExists do
+    return ← Lanes.Testing.skip (name "websocket live: Python's websockets client") .python
   let out ← IO.Process.output
     { cmd := exe.toString, args := #["-I", "oracles/websockets/live.py", toString port] }
   return [(name "websocket live: Python's websockets client talks to the server",
