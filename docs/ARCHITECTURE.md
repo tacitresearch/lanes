@@ -174,7 +174,7 @@ the axiom gate that lists its theorems.
   addresses, URLs, time, metrics, rate limits, logs and compression, all total and `Std`-only.
   `Lanes/Data/`, `Lanes/Lib/`, `oracles/`. Gate: `Tests/Axioms/Lib.lean`.
 - **Bound C**: what Lean cannot express is bound from OpenSSL and the operating system: hashes,
-  signatures, TLS, and the file calls `IO.FS` lacks. `native/`, `Lanes/Lib/Crypto/`,
+  signatures, authenticated encryption, key agreement, TLS, and the file calls `IO.FS` lacks. `native/`, `Lanes/Lib/Crypto/`,
   `Lanes/Lib/Net/IO/Tls.lean`. Gate: `Tests/Axioms/Lib.lean`.
 - **The test kit**: what an application's tests run against: a fake S3, a fake Stripe, a fake
   identity provider and a scripted browser. No binary that serves links it. `Lanes/Testing/`,

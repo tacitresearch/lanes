@@ -8,10 +8,15 @@ import Lanes.Lib.Encoding.Base32
 import Lanes.Lib.Encoding.Utf16
 import Lanes.Lib.Encoding.Varint
 import Lanes.Lib.Encoding.QuotedPrintableSound
+import Lanes.Lib.Encoding.FloatSound
 import Lanes.Lib.PathSound
 import Lanes.Lib.Encoding.Cbor
 import Lanes.Lib.Encoding.Cbor.Sound
 import Lanes.Lib.Mail.Sound
+import Lanes.Lib.Unicode.GeneralCategory
+import Lanes.Lib.Unicode.Normalize
+import Lanes.Lib.Crypto.Aead
+import Lanes.Lib.Crypto.Hkdf
 
 /-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Lib/`. -/
 
@@ -24,6 +29,22 @@ import Lanes.Lib.Mail.Sound
 
 /-- info: 'Lanes.Zlib.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Zlib.size_le
+
+-- Lanes.Lib.Encoding.FloatSound
+/-- info: 'Lanes.Binary64.nearest_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.nearest_iff
+
+/-- info: 'Lanes.Binary64.ofDecimal_shortest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.ofDecimal_shortest
+
+/-- info: 'Lanes.Binary64.shortest_minimal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.shortest_minimal
+
+/-- info: 'Lanes.Binary64.parse_format' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.parse_format
+
+/-- info: 'Lanes.Binary64.parse_format_nan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.parse_format_nan
 
 -- Lanes.Lib.Encoding.Pem
 /-- info: 'Lanes.Pem.decode_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -84,6 +105,17 @@ import Lanes.Lib.Mail.Sound
 
 /-- info: 'Lanes.Smtp.dataLines_stuff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Smtp.dataLines_stuff
+
+-- Lanes.Lib.Crypto.Aead
+/-- info: 'Lanes.Aead.decrypt_encrypt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Aead.decrypt_encrypt
+
+/-- info: 'Lanes.Aead.size_encrypt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Aead.size_encrypt
+
+-- Lanes.Lib.Crypto.Hkdf
+/-- info: 'Lanes.Hkdf.size_expand' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Hkdf.size_expand
 
 -- Lanes.Lib.Crypto.Hmac
 /-- info: 'Lanes.Bytes.unhex?_hex' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -468,6 +500,9 @@ import Lanes.Lib.Mail.Sound
 #guard_msgs in #print axioms Lanes.Url.normalize_normalize
 
 -- Lanes.Lib.Pool
+/-- info: 'Lanes.Pool.run_out' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Pool.run_out
+
 /-- info: 'Lanes.Pool.run_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Pool.run_size
 
@@ -526,3 +561,18 @@ import Lanes.Lib.Mail.Sound
 
 /-- info: 'Lanes.Mail.Message.header_bcc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Mail.Message.header_bcc
+
+-- Lanes.Lib.Unicode.Runs
+/-- info: 'Lanes.Unicode.RunTable.get_ofRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.RunTable.get_ofRuns
+
+-- Lanes.Lib.Unicode.GeneralCategory
+/-- info: 'Lanes.Unicode.generalCategoryOf_eq_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.generalCategoryOf_eq_runs
+
+-- Lanes.Lib.Unicode.Normalize
+/-- info: 'Lanes.Unicode.nfc_of_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfc_of_lt
+
+/-- info: 'Lanes.Unicode.nfd_of_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfd_of_lt
