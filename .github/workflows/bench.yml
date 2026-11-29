@@ -225,10 +225,12 @@ jobs:
           POOL_INPUT: ${{ inputs.pool }}
         run: |
           [[ $PROFILE =~ ^[a-z0-9\ \;-]+$ ]] || { echo "::error::profile: $PROFILE"; exit 2; }
-          half=$(( $(nproc) / 2 ))
-          server_cpus=0-$(( half - 1 )) load_cpus=$half-$(( 2 * half - 1 ))
-          if [ -n "$CPUS_INPUT" ]; then read -r server_cpus load_cpus _ <<<"$CPUS_INPUT"; fi
+          half=$(( $(nproc) / 2 )) quarter=$(( $(nproc) / 4 ))
+          server_cpus=0-$(( half - 1 )) load_cpus=$half-$(( half + quarter - 1 ))
+          db_cpus=$(( half + quarter ))-$(( 2 * half - 1 ))
+          if [ -n "$CPUS_INPUT" ]; then read -r server_cpus load_cpus db_cpus <<<"$CPUS_INPUT"; fi
           export SERVER_PIN="taskset -c $server_cpus" LOAD_PIN="taskset -c $load_cpus"
+          export DB_PIN="taskset -c $db_cpus"
           export LEAN_NUM_THREADS=$half
           if [ -n "$POOL_INPUT" ]; then export POOL=$POOL_INPUT; fi
           ulimit -n 65536 2>/dev/null || true

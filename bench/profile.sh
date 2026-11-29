@@ -5,12 +5,14 @@
 #   syscalls   system calls per request, from strace -c -f
 #   callgrind  instructions per request by function, from valgrind --tool=callgrind
 #   perf       context switches per request and where the CPU goes, from perf ($PERF, or perf)
+#   waits      what PostgreSQL's backends for the server are doing, looked at 100 times during a
+#              run: in which state, and waiting for what (pg_stat_activity)
 #   sample     where the CPU goes on macOS, from sample's call stacks (sample_shares.py); the
 #              report is left in results/
 #
 # <server> is a name of run.sh (go, tcp, std, lanes, lanes-io, ...). Build with run.sh first.
 # SERVER_PIN and LOAD_PIN are commands the server and the load generator run under, such as
-# "taskset -c 0-31"; threads and perf use them.
+# "taskset -c 0-31"; threads, waits and perf use them. DB_PIN is the same for PostgreSQL.
 set -euo pipefail
 cd "$(dirname "$0")"
 . ./servers.sh
@@ -24,7 +26,8 @@ pid=
 trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; stop_postgres; rm -rf "$SCRATCH"' EXIT
 server_argv "$NAME" "$PORT" "$SCRATCH"
 db_pid=0
-if uses_db "$NAME"; then start_postgres "$SCRATCH/pg" env; fi
+# shellcheck disable=SC2086
+if uses_db "$NAME"; then start_postgres "$SCRATCH/pg" ${DB_PIN:-env}; fi
 
 load() {
   # shellcheck disable=SC2086
@@ -62,6 +65,24 @@ case $WHAT in
       | sort -k3 -nr | tee "$SCRATCH/threads.txt"
     awk '{n += 1; all += $3; u += $4; s += $5} END {printf "%d threads, %.2f s: %.2f user, %.2f system\n", n, all, u, s}' \
       "$SCRATCH/threads.txt"
+    ;;
+  waits)
+    # shellcheck disable=SC2086
+    ${SERVER_PIN:-} "${SERVER[@]}" > /dev/null 2>&1 &
+    pid=$!
+    wait_port "$PORT" || { echo "the server did not start" >&2; exit 1; }
+    load > "$SCRATCH/load.txt" &
+    lpid=$!
+    sleep 2
+    for _ in $(seq 1 100); do
+      db_sql "SELECT state || ', ' || coalesce(wait_event_type || ':' || wait_event, 'running')
+              FROM pg_stat_activity WHERE usename = 'lanes_trust'" || true
+      sleep 0.03
+    done > "$SCRATCH/waits.txt"
+    wait "$lpid"
+    cat "$SCRATCH/load.txt"
+    echo "PostgreSQL's backends for the server over 100 looks (backends on average, state, waiting for):"
+    sort "$SCRATCH/waits.txt" | uniq -c | sort -nr | head -12 | awk '{n = $1; $1 = ""; printf "%6.1f %s\n", n / 100, $0}'
     ;;
   syscalls)
     "${SERVER[@]}" > /dev/null 2>&1 &
@@ -138,7 +159,7 @@ case $WHAT in
       "$(echo "$user_after - $user_before" | bc)" "$(echo "$system_after - $system_before" | bc)"
     ;;
   *)
-    echo "usage: ./profile.sh threads|syscalls|callgrind|perf|sample <server> [conns] [seconds]" >&2
+    echo "usage: ./profile.sh threads|waits|syscalls|callgrind|perf|sample <server> [conns] [seconds]" >&2
     exit 2
     ;;
 esac
