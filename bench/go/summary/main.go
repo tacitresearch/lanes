@@ -14,33 +14,46 @@ import (
 )
 
 type load struct {
-	Conns       int     `json:"conns"`
-	Seconds     float64 `json:"seconds"`
-	Requests    int     `json:"requests"`
-	RPS         float64 `json:"rps"`
-	P50us       float64 `json:"p50_us"`
-	P90us       float64 `json:"p90_us"`
-	P99us       float64 `json:"p99_us"`
-	MaxUs       float64 `json:"max_us"`
-	Errors      int64   `json:"errors"`
-	Reconnects  int64   `json:"reconnects"`
-	Non2xx      int64   `json:"non2xx"`
-	ServerCPUs  float64 `json:"server_cpu_s"`
-	ServerRSSkB int64   `json:"server_rss_peak_kb"`
-	Threads     int64   `json:"server_threads"`
-	LoadCPUs    float64 `json:"load_cpu_s"`
-	OtherCPUs   float64 `json:"other_cpu_s"`
-	KernelCPUs  float64 `json:"kernel_threads_cpu_s"`
-	SoftirqCPUs float64 `json:"softirq_s"`
+	Conns             int     `json:"conns"`
+	Seconds           float64 `json:"seconds"`
+	Requests          int     `json:"requests"`
+	RPS               float64 `json:"rps"`
+	P50us             float64 `json:"p50_us"`
+	P90us             float64 `json:"p90_us"`
+	P99us             float64 `json:"p99_us"`
+	MaxUs             float64 `json:"max_us"`
+	Errors            int64   `json:"errors"`
+	Reconnects        int64   `json:"reconnects"`
+	Non2xx            int64   `json:"non2xx"`
+	ServerCPUs        float64 `json:"server_cpu_s"`
+	ServerCtxSwitches int64   `json:"server_ctx_switches"`
+	ServerRSSkB       int64   `json:"server_rss_peak_kb"`
+	Threads           int64   `json:"server_threads"`
+	LoadCPUs          float64 `json:"load_cpu_s"`
+	DbCPUs            float64 `json:"db_cpu_s"`
+	DbCtxSwitches     int64   `json:"db_ctx_switches"`
+	Responses         int64   `json:"responses"`
+	OtherCPUs         float64 `json:"other_cpu_s"`
+	KernelCPUs        float64 `json:"kernel_threads_cpu_s"`
+	SoftirqCPUs       float64 `json:"softirq_s"`
+}
+
+// The statements PostgreSQL ran over a whole run of a database server, the warm-up included.
+type dbCounts struct {
+	Statements float64 `json:"statements"`
+	Begin      float64 `json:"begin"`
+	Commit     float64 `json:"commit"`
+	Rollback   float64 `json:"rollback"`
 }
 
 type run struct {
-	Server    string  `json:"server"`
-	Run       int     `json:"run"`
-	Load1     float64 `json:"load1"`
-	OtherJobs int     `json:"other_jobs"`
-	Alive     bool    `json:"alive"`
-	Load      load    `json:"load"`
+	Server    string    `json:"server"`
+	Run       int       `json:"run"`
+	Load1     float64   `json:"load1"`
+	OtherJobs int       `json:"other_jobs"`
+	Alive     bool      `json:"alive"`
+	DB        *dbCounts `json:"db"`
+	Load      load      `json:"load"`
 }
 
 type row struct {
@@ -56,6 +69,7 @@ type row struct {
 	MaxUs       float64 `json:"max_us_median"`
 	ServerCores float64 `json:"server_cpu_cores_median"`
 	CPUPerReqUs float64 `json:"server_cpu_us_per_request_median"`
+	CtxPerReq   float64 `json:"server_ctx_switches_per_request_median"`
 	RSSMB       float64 `json:"server_rss_peak_mb_max"`
 	Threads     int64   `json:"server_threads_max"`
 	Reconnects  float64 `json:"reconnects_median"`
@@ -63,6 +77,13 @@ type row struct {
 	OtherCores  float64 `json:"other_cpu_cores_max"`
 	Disturbed   int     `json:"disturbed_runs"`
 	Crashed     int     `json:"crashed_runs"`
+	// Of a database server: PostgreSQL's CPU and context switches a request, and a request's
+	// statements, attempts (BEGIN) and attempts that did not commit.
+	DbCPUPerReqUs    float64 `json:"db_cpu_us_per_request_median"`
+	DbCtxPerReq      float64 `json:"db_ctx_switches_per_request_median"`
+	StatementsPerReq float64 `json:"statements_per_request_median"`
+	AttemptsPerReq   float64 `json:"attempts_per_request_median"`
+	ConflictsPerReq  float64 `json:"conflicts_per_request_median"`
 }
 
 func median(xs []float64) float64 {
@@ -145,6 +166,7 @@ func main() {
 	for _, k := range order {
 		rs := groups[k]
 		var rps, p50, p99, mx, cores, perReq, rss, rec, other []float64
+		var ctx, dbCPU, dbCtx, statements, attempts, conflicts []float64
 		out := row{Server: k.server, Conns: k.conns, Runs: len(rs)}
 		for _, r := range rs {
 			l := r.Load
@@ -158,6 +180,14 @@ func main() {
 			}
 			if l.Requests > 0 {
 				perReq = append(perReq, 1e6*l.ServerCPUs/float64(l.Requests))
+				ctx = append(ctx, float64(l.ServerCtxSwitches)/float64(l.Requests))
+				dbCPU = append(dbCPU, 1e6*l.DbCPUs/float64(l.Requests))
+				dbCtx = append(dbCtx, float64(l.DbCtxSwitches)/float64(l.Requests))
+			}
+			if r.DB != nil && l.Responses > 0 {
+				statements = append(statements, r.DB.Statements/float64(l.Responses))
+				attempts = append(attempts, r.DB.Begin/float64(l.Responses))
+				conflicts = append(conflicts, (r.DB.Begin-r.DB.Commit)/float64(l.Responses))
 			}
 			rss = append(rss, float64(l.ServerRSSkB)/1024)
 			rec = append(rec, float64(l.Reconnects))
@@ -177,7 +207,10 @@ func main() {
 			out.SpreadPct = 100 * (out.RPSMax - out.RPSMin) / out.RPS
 		}
 		out.P50us, out.P99us, out.MaxUs = median(p50), median(p99), median(mx)
-		out.ServerCores, out.CPUPerReqUs = median(cores), median(perReq)
+		out.ServerCores, out.CPUPerReqUs, out.CtxPerReq = median(cores), median(perReq), median(ctx)
+		out.DbCPUPerReqUs, out.DbCtxPerReq = median(dbCPU), median(dbCtx)
+		out.StatementsPerReq, out.AttemptsPerReq = median(statements), median(attempts)
+		out.ConflictsPerReq = median(conflicts)
 		_, out.RSSMB = minMax(rss)
 		out.Reconnects = median(rec)
 		_, out.OtherCores = minMax(other)
@@ -199,13 +232,27 @@ func main() {
 		fmt.Fprintf(&md, "**%d of %d runs were disturbed** (another job on the machine, or more than %.1f cores of other CPU): their numbers are not results.\n\n",
 			totalDisturbed, len(runs), *idleCores)
 	}
-	fmt.Fprintln(&md, "| server | conns | runs | req/s (median) | req/s (min–max) | spread % | p50 µs | p99 µs | max µs | server CPU (cores) | CPU µs/req | peak RSS MB | threads | reconnects | errors | other CPU (cores, max) | disturbed | crashed |")
-	fmt.Fprintln(&md, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+	fmt.Fprintln(&md, "| server | conns | runs | req/s (median) | req/s (min–max) | spread % | p50 µs | p99 µs | max µs | server CPU (cores) | CPU µs/req | ctx switches/req | peak RSS MB | threads | reconnects | errors | other CPU (cores, max) | disturbed | crashed |")
+	fmt.Fprintln(&md, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+	databases := false
 	for _, r := range rows {
-		fmt.Fprintf(&md, "| %s | %d | %d | %.0f | %.0f–%.0f | %.1f | %.0f | %.0f | %.0f | %.2f | %.1f | %.1f | %d | %.0f | %d | %.2f | %d | %d |\n",
+		fmt.Fprintf(&md, "| %s | %d | %d | %.0f | %.0f–%.0f | %.1f | %.0f | %.0f | %.0f | %.2f | %.1f | %.1f | %.1f | %d | %.0f | %d | %.2f | %d | %d |\n",
 			r.Server, r.Conns, r.Runs, r.RPS, r.RPSMin, r.RPSMax, r.SpreadPct, r.P50us, r.P99us, r.MaxUs,
-			r.ServerCores, r.CPUPerReqUs, r.RSSMB, r.Threads, r.Reconnects, r.Errors, r.OtherCores,
+			r.ServerCores, r.CPUPerReqUs, r.CtxPerReq, r.RSSMB, r.Threads, r.Reconnects, r.Errors, r.OtherCores,
 			r.Disturbed, r.Crashed)
+		databases = databases || r.StatementsPerReq > 0
+	}
+	if databases {
+		fmt.Fprintf(&md, "\nThe database servers. Statements, attempts (`BEGIN`) and conflicts (attempts that did not commit) are PostgreSQL's counts over a whole run, a request.\n\n")
+		fmt.Fprintln(&md, "| server | conns | req/s | server CPU µs/req | PostgreSQL CPU µs/req | server ctx switches/req | PostgreSQL ctx switches/req | statements/req | attempts/req | conflicts/req |")
+		fmt.Fprintln(&md, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+		for _, r := range rows {
+			if r.StatementsPerReq > 0 {
+				fmt.Fprintf(&md, "| %s | %d | %.0f | %.1f | %.1f | %.1f | %.1f | %.2f | %.3f | %.3f |\n",
+					r.Server, r.Conns, r.RPS, r.CPUPerReqUs, r.DbCPUPerReqUs, r.CtxPerReq, r.DbCtxPerReq,
+					r.StatementsPerReq, r.AttemptsPerReq, r.ConflictsPerReq)
+			}
+		}
 	}
 	if *mdPath == "" {
 		fmt.Print(md.String())

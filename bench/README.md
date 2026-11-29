@@ -1,9 +1,9 @@
 # HTTP benchmark
 
 How fast Lean's IO stack and Lanes serve HTTP next to Go's `net/http`, and where the time goes.
-Every server answers `GET /` with `hello\n`. A keep-alive load generator holds N connections,
-each sending one request at a time, for a fixed time, and measures requests a second and
-latency. Numbers from a shared or small machine are no results: run it on the warm runner
+A hello-world server answers `GET /` with `hello\n`, and a database server answers each request
+with one transaction on PostgreSQL. A keep-alive load generator holds N connections, each
+sending one request at a time, for a fixed time, and measures requests a second and latency. Numbers from a shared or small machine are no results: run it on the warm runner
 machine through the workflow.
 
 ## The servers
@@ -25,6 +25,29 @@ machine through the workflow.
 | `lanes-heavy` | `lanes-many` with `SPIN` (20,000) rounds of hashing in each step, about 20 µs | `LanesMany.lean` |
 | `lanes-heavy-par` | `lanes-heavy` on `WORKERS` workers | `LanesMany.lean` |
 
+The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
+`run.sh` runs them when they are named, and starts a PostgreSQL for them.
+
+| Name | What | Source |
+| --- | --- | --- |
+| `lanes-db-read` | `Postgres.Typed.serve`, one `get` of the connection's own row | `LanesDb.lean` |
+| `lanes-db-write` | a `get` and an `upsert` of the connection's own row | `LanesDb.lean` |
+| `lanes-db-contend` | `lanes-db-write` with one row for every connection | `LanesDb.lean` |
+| `go-db-read`, `go-db-write`, `go-db-contend` | the same routes on `net/http` and a pgx pool | `go/db/main.go` |
+| `go-db-read-exec`, `go-db-write-exec` | Go parsing each statement at each use, as Lanes' driver does | `go/db/main.go` |
+| `go-db-read-pipe`, `go-db-write-pipe` | `-exec` with fewer round trips | `go/db/main.go` |
+
+- The table has 100,000 rows of two `bigint` columns, and connection `k`'s row is row `1000 * k`.
+  `SERIALIZABLE` locks what a transaction read by page, so rows of one page conflict as one row
+  does.
+- Both pools hold at most `POOL` (64) connections.
+- pgx prepares a statement once per connection by default. Lanes' driver sends `Parse` with each
+  use, and `-exec` makes pgx do the same.
+- `-pipe` sends `BEGIN` with the first statement and `COMMIT` with the last statement whose
+  answer nothing later needs: 1 round trip for the read and 2 for the write.
+- Both retry a serialization failure as `Lanes/Db/Retry.lean` says: 5 attempts, a backoff from
+  10 ms doubled up to 200 ms.
+
 `IO_THREADS` and `WORKERS` are a quarter of the server's CPUs each by default (8 and 8 on the warm machine), `K` and `SPIN` as above; all four are read from the environment by `servers.sh`. `benchMixed` (`Mixed.lean`) is the runtime without IO on mixed step costs, below.
 
 `lanes*` run whatever `Lanes.Http.serve` is on the commit measured: a new HTTP server under
@@ -39,7 +62,11 @@ runs and the spread of the rate (lowest, highest, and (highest − lowest) / med
 - requests a second; latency p50, p99 and max, from the load generator's clock around each
   request; reconnects (a server that closes a kept-alive connection) and errors;
 - the server's CPU time over the measured window, as cores and as µs a request
-  (`/proc/<pid>/stat`), its peak RSS (`VmHWM`) and its threads;
+  (`/proc/<pid>/stat`), its context switches a request, its peak RSS (`VmHWM`) and its threads;
+- for a database server, the CPU time and the context switches of PostgreSQL's processes over
+  the same window, and what PostgreSQL's `pg_stat_statements` counted over the whole run: the
+  statements, the attempts (`BEGIN`) and the conflicts (attempts that did not commit), each a
+  request;
 - other CPU: the CPU time spent on the server's and the load generator's CPUs by anything but
   the two and the kernel's threads, and how many other GitHub Actions jobs were on the machine.
   A run with another job, or with more than `IDLE_CORES` (1) cores of other CPU, is marked
@@ -47,7 +74,8 @@ runs and the spread of the rate (lowest, highest, and (highest − lowest) / med
 
 The server and the load generator are pinned with `taskset` to disjoint CPUs: by default the
 first and the second half of the CPUs the script may use (32 and 32 on a c7a.16xlarge).
-Go sizes `GOMAXPROCS` from its affinity mask, but Lean's runtime sizes its thread pool from the
+For a database server PostgreSQL takes the second half of the load generator's CPUs (`DB_CPUS`)
+and the load generator keeps the first half. Go sizes `GOMAXPROCS` from its affinity mask, but Lean's runtime sizes its thread pool from the
 machine's CPU count, so `run.sh` sets `LEAN_NUM_THREADS` to the number of the server's CPUs
 unless it is set.
 
@@ -57,17 +85,25 @@ load generator gave it). `results/` is not committed.
 
 ## Running it
 
-Locally (Lean's toolchain, Go 1.24 or later, `taskset`):
+Locally (Lean's toolchain, Go 1.24 or later, `taskset`; for the database servers PostgreSQL's
+binaries on `PATH` or in `/usr/lib/postgresql/<version>/bin`, with `pg_stat_statements`, and a
+user other than root):
 
 ```bash
 mkdir -p bench/.lake && ln -sfn ../../.lake/packages bench/.lake/packages   # once: the repository's packages
 bench/run.sh                                          # everything, about 20 minutes
 RUNS=1 SECONDS_EACH=2 bench/run.sh go std lanes       # a quick look at some servers
 SERVER_CPUS=0-7 LOAD_CPUS=8-15 CONNS="16" bench/run.sh lanes-io
+bench/run.sh go lanes go-db-write lanes-db-write      # database servers run when named
 ```
 
+On macOS `run.sh` runs without `taskset`: nothing is pinned, the CPU lists only size
+`LEAN_NUM_THREADS`, and other CPU is everything else on the machine. The load generator reads
+CPU time and context switches from `proc_pidinfo` there. Such numbers are no results: only
+ratios and counts a request mean something.
+
 The settings are in the head of `run.sh`: `RUNS`, `SECONDS_EACH`, `WARMUP_SECONDS`, `CONNS`,
-`SERVER_CPUS`, `LOAD_CPUS`, `IDLE_CORES`, `IDLE_WAIT_MINUTES`, `REQUIRE_IDLE` and `BUILD`. It
+`SERVER_CPUS`, `LOAD_CPUS`, `DB_CPUS`, `POOL`, `IDLE_CORES`, `IDLE_WAIT_MINUTES`, `REQUIRE_IDLE` and `BUILD`. It
 builds the Go programs into `.build/` and the Lean ones with Lake; `bench/` is a Lake package
 of its own that requires Lanes at `..` and uses the repository's `.lake/packages`, so its
 `lake-manifest.json` must pin what the repository's pins (`run.sh` checks; after a dependency
@@ -75,8 +111,9 @@ bump, copy the pins).
 
 `profile.sh` looks inside one server under load: `threads` (CPU seconds of each thread),
 `syscalls` (system calls a request, from `strace`), `callgrind` (instructions a request by
-function) and `perf` (context switches a request and the hottest functions; `PERF` names the
-binary). For example `bench/profile.sh syscalls lanes 16 5`.
+function), `perf` (context switches a request and the hottest functions; `PERF` names the
+binary) and, on macOS, `sample` (shares of the CPU by owner, from `sample`'s call stacks and
+`sample_shares.py`). For example `bench/profile.sh syscalls lanes 16 5`.
 
 Through GitHub: **Actions → Bench → Run workflow** (`.github/workflows/bench.yml`), or
 `gh workflow run bench.yml -f seconds=10 -f runs=3`. Inputs: `seconds`, `runs`, `servers` (all
@@ -190,6 +227,212 @@ cd bench && RUNS=5 REQUESTS=32000 CPUS=0-3 WORKERS=4 ./mixed.sh
 ```
 
 The warm runner is the machine to quote.
+
+## A database request spends its CPU switching threads in the Lanes process
+
+One Mac measured this, with nothing pinned and other work on the machine. Its requests a
+second and its microseconds are no results. Ratios between rows and counts a request are what
+it shows.
+
+- Date: 2026-11-29 (UTC). Commit: b6f06fa07688.
+- Machine: Apple M1 Pro, 10 cores (8 performance, 2 efficiency), 16 GB, macOS 26.6.2. The
+  server, the load generator and PostgreSQL share the cores.
+- PostgreSQL 17.11 (Homebrew) over TCP on loopback, as `scripts/postgres-test-server` makes it,
+  with `pg_stat_statements`. `fsync` and `synchronous_commit` are on, and macOS's `fsync` does
+  not wait for the disk.
+- Lean `v4.37.0-rc1`, `LEAN_NUM_THREADS=5`. Go 1.24.0, pgx 5.8.0. `POOL` 64.
+- Three runs of 10 s after a 1 s warm-up, medians, at 1 / 16 / 64 connections.
+- 89 of the 108 runs had more than 1 core of other CPU, 9.2 cores at most.
+
+| server | req/s | server CPU µs/req | PostgreSQL CPU µs/req | server switches/req | statements/req |
+| --- | --- | --- | --- | --- | --- |
+| `go` | 28,412 / 85,271 / 101,686 | 34 / 49 / 42 | | 5.6 / 2.3 / 1.3 | |
+| `lanes` | 12,368 / 30,718 / 26,892 | 83 / 112 / 123 | | 12.0 / 5.0 / 5.8 | |
+| `go-db-read` | 5,870 / 20,042 / 23,485 | 162 / 209 / 164 | 54 / 86 / 96 | 27.8 / 11.1 / 6.5 | 3.00 |
+| `lanes-db-read` | 1,326 / 2,312 / 2,280 | 1,548 / 1,879 / 1,963 | 95 / 119 / 122 | 185.1 / 109.1 / 113.6 | 3.00 |
+| `go-db-write` | 4,518 / 15,562 / 20,051 | 192 / 244 / 161 | 87 / 177 / 194 | 36.6 / 11.6 / 4.3 | 4.00 |
+| `lanes-db-write` | 978 / 1,773 / 1,905 | 2,480 / 2,514 / 2,470 | 168 / 239 / 223 | 316.9 / 142.6 / 140.7 | 4.00 |
+
+- A read is `BEGIN`, a `SELECT` and `COMMIT`. A write is `BEGIN`, a `SELECT`, an `INSERT … ON
+  CONFLICT` and `COMMIT`. Lanes' driver waits for the answer to each before it sends the next
+  (`Session.exec`), so a read is 3 round trips and a write 4. `pg_stat_statements` counted 3.00
+  and 4.00 statements a request for both servers.
+- At 64 connections Go answers 3.8 times the hello-world requests Lanes does, 10.3 times the
+  reads and 10.5 times the writes.
+- A round trip costs the Lanes server 490 to 610 µs of CPU and 34 to 76 context switches: a
+  database request's cost less hello-world's, over its round trips. It costs the Go server 30 to
+  53 µs and 1 to 8 switches.
+- At one connection the Lanes server keeps 2.1 cores busy on reads and 2.4 on writes, for one
+  request at a time.
+- The p50 of a request at one connection is 78 µs for `lanes`, 705 µs for `lanes-db-read` and
+  969 µs for `lanes-db-write`. Go's are 32, 158 and 204 µs.
+
+### Where the server's CPU goes on the write route
+
+`bench/profile.sh sample lanes-db-write <connections> 12`, and `lanes` for hello-world. Shares
+of the server's CPU, in percent. These runs had 15 to 31 s of other CPU on the machine in 12 s,
+so only the shares count.
+
+| owner | write, 1 | write, 16 | write, 64 | hello-world, 16 |
+| --- | ---: | ---: | ---: | ---: |
+| kernel: putting threads to sleep and switching to them | 59.0 | 44.8 | 44.5 | 15.3 |
+| kernel: waking a thread on the task manager's lock and conditions | 21.8 | 23.8 | 22.3 | 7.9 |
+| kernel: waking a thread on the event loop's lock | 1.9 | 2.4 | 2.5 | 5.5 |
+| kernel: waking a thread on the runtime's parks | 0.2 | 0.2 | 0.2 | 0.5 |
+| kernel: sockets | 2.0 | 3.4 | 3.1 | 11.0 |
+| allocating and freeing | 5.5 | 10.8 | 12.2 | 25.0 |
+| locks, in user code | 2.4 | 3.7 | 3.9 | 2.4 |
+| Lean's task manager, in user code | 1.4 | 3.5 | 3.3 | 1.5 |
+| the PostgreSQL client, driver and pool | 1.8 | 3.6 | 3.7 | 0.0 |
+| HTTP: reading, writing, the connection | 1.9 | 1.5 | 2.2 | 20.4 |
+| libuv and Lean's event loop, in user code | 0.8 | 0.8 | 0.7 | 1.5 |
+| `Std.Async` | 0.6 | 0.8 | 0.9 | 4.4 |
+| the runtime: scheduler, gate, actors | 0.6 | 0.7 | 0.6 | 4.6 |
+
+Where the threads are, as a share of their time, in percent:
+
+| threads | running | queued for a lock | asleep |
+| --- | ---: | ---: | ---: |
+| 5 task workers, write, 1 connection | 14.2 | 18.9 | 66.9 |
+| 5 task workers, write, 16 connections | 35.8 | 62.9 | 1.3 |
+| 5 task workers, write, 64 connections | 36.4 | 62.8 | 0.8 |
+| 5 task workers, hello-world, 16 connections | 35.8 | 45.8 | 18.4 |
+| the thread in `IO.wait`, write, 16 connections | 2.4 | 20.0 | 77.6 |
+| the event loop, write, 16 connections | 19.9 | 15.4 | 64.6 |
+
+- `sample` records every thread's stack at each tick, running or not. A stack that ends in
+  user code, or in a system call that never sleeps, is CPU of its owner. A stack that ends in a
+  system call that sleeps is a thread asleep or a thread in the kernel on its way there or back,
+  and `sample` cannot tell which. The first row is the server's measured CPU less every tick
+  counted: it is what is left, and its causes are not split.
+- 73 to 85% of the server's CPU on the write route is the kernel's, and 2 to 3% is the
+  kernel's for sockets. The rest of the kernel's share is threads going to sleep and being
+  woken, nearly all of it on the task manager's one lock and its conditions.
+- On the write route 2.9 threads wait for the task manager's lock on average at 16 connections,
+  and 0.7 for the event loop's. On hello-world 1.0 and 1.7 do.
+- At 16 and 64 connections the task workers never sleep and are queued for a lock 63% of the
+  time: the task manager's lock is what limits the write route at about 1,900 requests a second.
+- The thread in `IO.wait` is `Runtime.run` waiting for its workers
+  (`Lanes/Runtime/IO/Shell.lean`). It is cause 1 of "Where the time goes": it wakes whenever
+  any task ends and queues for the lock.
+- The Lean code of the driver, the pool, HTTP and the runtime together is 4 to 7% of the CPU.
+- What makes a round trip many tasks: `Session.exec` runs under `Async.within`
+  (`Lanes/Lib/Net/IO/Deadline.lean`), which starts two tasks and a libuv timer of `timeout_ms`
+  and leaves the timer running to its end; the send and the receive are each a libuv call from a
+  worker; and each `await` ends one task and starts the next under the lock. The profile does
+  not split the round trip's cost among these.
+
+### One row for every connection
+
+`go-db-contend` and `lanes-db-contend`: every connection writes row 0. Conflicts are attempts
+that did not commit. A request fails when its fifth attempt conflicts.
+
+| server | connections | req/s | attempts/req | conflicts/req | failed % |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `go-db-contend` | 16 | 4,526 | 1.13 | 0.14 | 0.75 |
+| `go-db-contend` | 64 | 3,368 | 1.66 | 0.71 | 4.58 |
+| `lanes-db-contend` | 16 | 709 | 1.95 | 1.01 | 6.19 |
+| `lanes-db-contend` | 64 | 445 | 4.13 | 3.74 | 62.26 |
+
+- Every conflict was a statement that failed and a `ROLLBACK`; none was a `COMMIT` that failed.
+- A Lanes request at 64 connections is 12.8 statements, 9,692 µs of server CPU and 1,092 µs of
+  PostgreSQL's.
+- Both servers retry by the same rule. A Lanes transaction is open about five times as long as
+  Go's (969 against 204 µs for the whole request at one connection), so more transactions on
+  the row overlap.
+
+### Fewer round trips, measured in Go
+
+At 16 connections, where the three runs of every row agree within 10%:
+
+| server | round trips | req/s | server CPU µs/req | PostgreSQL CPU µs/req |
+| --- | ---: | ---: | ---: | ---: |
+| `go-db-read` | 3 | 20,042 | 209 | 86 |
+| `go-db-read-exec` | 3 | 20,855 | 121 | 107 |
+| `go-db-read-pipe` | 1 | 42,294 | 78 | 65 |
+| `go-db-write` | 4 | 15,562 | 244 | 177 |
+| `go-db-write-exec` | 4 | 15,970 | 170 | 215 |
+| `go-db-write-pipe` | 2 | 19,445 | 127 | 176 |
+
+- Two round trips fewer double the reads a second and add 22% to the writes.
+- A statement prepared once per connection takes 18 to 20% off PostgreSQL's CPU (86 against
+  107, 177 against 215) and changes nothing in requests a second.
+
+### The four answers
+
+**What share of a database request is outside the Lanes process?**
+
+- CPU: PostgreSQL's processes use 6% of the CPU of a read and 6 to 9% of the CPU of a write.
+  The Lanes server uses the rest. With the Go server PostgreSQL's share is 25 to 55%.
+- Time, at one connection: between 13 and 27% of a read's 705 µs and between 17 and 23% of a
+  write's 969 µs. The lower end is PostgreSQL's CPU a request (95 and 168 µs). The upper end is
+  the whole request of the Go server that sends the same statements (p50 188 µs for
+  `go-db-read-exec` and 227 µs for `go-db-write-exec`), which holds PostgreSQL's work and the
+  wait for it.
+
+**What would a per-core HTTP loop remove, at most?**
+
+- At most what hello-world costs: 83 to 123 µs of the server's 1,548 to 2,514 µs of CPU, 3 to
+  6%, and 78 µs of the 705 and 969 µs at one connection, 8 to 11%.
+- "Where the time goes" puts its saving at about half of hello-world's CPU, so 2 to 3% of a
+  database request's.
+- The PostgreSQL client's sockets are on the same libuv loop. A loop that carried them too
+  would replace the path that costs 490 to 610 µs a round trip. That is the driver's IO in C,
+  beside HTTP's.
+
+**What would driver work remove?**
+
+- `BEGIN` sent with the first statement takes one round trip from every attempt: a read goes
+  from 3 to 2 and a write from 4 to 3. At about 600 µs a round trip that is 31% of the server's
+  CPU on a read and 24% on a write, and as much of the time at one connection.
+- `COMMIT` sent with the last statement needs the driver to know the statement is the last. A
+  transaction is a program that answers each reply with the next operation (`Txn`), so the
+  driver knows only after the reply. A handler that is one `get` could say so: its read would go
+  from 3 round trips to 1, 63% of the server's CPU.
+- Go measured the same change with a cheap client: 3 to 1 round trips doubled the reads a
+  second, and 4 to 2 added 22% to the writes.
+- Prepared statements would take about a fifth off PostgreSQL's CPU, which is 6 to 9% of the
+  request's.
+- The larger part is what one round trip costs the server: 490 to 610 µs against Go's 30 to
+  53 µs. Fewer tasks a round trip (one deadline for a transaction in place of a timer a
+  request, a receive that does not hop tasks) and no thread in `IO.wait` would lower it. This
+  run does not say by how much.
+
+**Which first, and what would confirm it?**
+
+1. The cost of a round trip in the Lanes process: the task manager's lock under the driver's
+   IO, and the runtime's thread in `IO.wait`. It is 94 to 97% of a database request's server
+   CPU, and it is what limits requests a second.
+2. One round trip fewer a transaction (`BEGIN` with the first statement): 24 to 31%.
+3. The per-core HTTP loop: 6% at most, unless it also carries the PostgreSQL client's sockets,
+   which makes it the first item done in C.
+
+On the warm runner, with the owner's go-ahead:
+
+```bash
+bench/run.sh go lanes go-db-read lanes-db-read go-db-write lanes-db-write go-db-contend lanes-db-contend
+bench/profile.sh perf lanes-db-write 16 10
+bench/profile.sh syscalls lanes-db-write 16 10
+```
+
+- The order holds if `lanes-db-write` costs the server several times hello-world's CPU a
+  request and PostgreSQL's CPU is a small share of the request's, with the server, the load
+  generator and PostgreSQL pinned to CPUs of their own.
+- `perf` gives the kernel's CPU by call stack, which `sample` cannot: how much of the switching
+  is the task manager's lock, how much the event loop's and how much the thread in `IO.wait`.
+  `syscalls` gives the `futex` calls a request.
+- Round trips come first instead if PostgreSQL's processes and the wait for them are more than
+  half of the request there. A disk that `fsync` waits for moves the write route that way.
+
+Not measured here:
+
+- The kernel's CPU by cause. macOS gives call stacks of running and sleeping threads alike, and
+  no system call counts without lifting its protections.
+- Pinned CPUs and an idle machine.
+- The new code of the load generator on Linux (`go/load/proc_linux.go`): it is built for Linux
+  and has not run there.
+- What a timer of 10 s left behind by every round trip costs when it ends: runs with a 12 s
+  warm-up were within the spread of runs with 1 s.
 
 ## Results
 

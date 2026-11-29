@@ -1,6 +1,6 @@
 name = "lanesBench"
 version = "0.1.0"
-defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchMany", "benchMixed"]
+defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchMany", "benchMixed", "benchDb"]
 
 [[require]]
 name = "lanes"
@@ -30,3 +30,8 @@ root = "LanesMany"
 [[lean_exe]]
 name = "benchMixed"
 root = "Mixed"
+
+# `Postgres.Typed.serve`: each request is one transaction of the typed store on PostgreSQL.
+[[lean_exe]]
+name = "benchDb"
+root = "LanesDb"
