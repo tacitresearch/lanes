@@ -27,7 +27,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The ledger's counts are what waits in the mailboxes, and an input is taken when there is room. not proved
 - The spec of actors on cores (`Cores.Step`: an actor on one core for its life, a bounded inbox between cores) keeps every run inside the semantics on reliable links, on 3 actors and 2 cores with 3 inputs and a restart. checked: `Tests/Cores.lean`
 - Every run of the cores is a run of the semantics: `Cores.Refines` is stated, and no code runs actors on cores yet. not proved
-- A timer armed by a step, or as an actor boots, is due its delay after the clock reading the step or the boot is written back with; that the agenda pushes it then is trusted. proved: `Lanes.Sched.Slot.put_deadlines`, `Lanes.Sched.Slot.boot_deadlines`. tested: `Tests/Runtime.lean`. trusts: "The runtime shell"
+- A timer pending after a step or a boot was pending before it, or has the deadline its `after` asks: its delay past the clock reading the step or the boot is written back with. That the agenda pushes it then is trusted. proved: `Lanes.Sched.Slot.put_timers`, `Lanes.Sched.Slot.boot_timers`. tested: `Tests/Runtime.lean`. trusts: "The runtime shell"
+- The last timer a step that does not stop arms is pending with that deadline. proved: `Lanes.Sched.Slot.put_arms_last`
 - limit: Actor state, timers included, is lost with the process: a restart is a boot.
 - limit: A turn's first step copies the state it updates and the write-back walks it: about two copies of a million-number state when each message is a turn (`Tests/Scale.lean`).
 - limit: A peek of several actors is not a consistent cut: their states are not read at one moment.
@@ -37,7 +38,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: That a queued actor is eventually stepped and a due timer pushed rests on the workers and the agenda's thread running (`TRUSTED.md`, "Progress"). No bound is proved.
 - limit: A step that runs past `stepLimitMs` (30 s) ends the process with status 75, and the same request sent again ends it again.
 - limit: A stack overflow or exhausted memory in a step aborts the process, unreported by the runtime. A panic returns `default` and the step goes on.
-- limit: The boot's recoveries are told the moment `{}`: no tick comes before `SysState.init`.
+- limit: The boot's recoveries are told the moment `{}`: no tick comes before `SysState.init`. Issue #488.
 
 ## Composition: joins
 

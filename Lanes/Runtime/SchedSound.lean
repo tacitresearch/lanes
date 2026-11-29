@@ -152,13 +152,14 @@ def drain (m : Model sys) (i : σ.Id) : Nat → Model sys
     | e :: rest => (m.sendOne i e rest 0).drain i n
 
 /-- Start `i`, as `SysState.init` does, and push what it sent. -/
-def bootOne (m : Model sys) (i : σ.Id) : Model sys :=
+def bootOne (now_ms : Nat) (m : Model sys) (i : σ.Id) : Model sys :=
   let m' := m.commit i { (m.slot i) with cell := { (m.slot i).cell with up := true } }
-    ⟨.start, (m.slot i).cell.state⟩ 0
+    ⟨.start, (m.slot i).cell.state⟩ now_ms
   m'.drain i (m'.out i).length
 
-def init (sys : System σ) : Model sys :=
-  sys.boot.foldl bootOne (blank sys)
+/-- The scheduler as a process that starts at `now_ms` leaves it. -/
+def init (sys : System σ) (now_ms : Nat) : Model sys :=
+  sys.boot.foldl (bootOne now_ms) (blank sys)
 
 end Model
 
@@ -208,7 +209,7 @@ inductive Step : Model sys → List (Event σ) → Model sys → Prop
     Step m [.output out] { m with outbox := m.outbox.erase out }
   /-- The process restarts: the next process's scheduler starts afresh, every actor booted again
   and everything else lost. -/
-  | restart (m : Model sys) : Step m [.restart] (Model.init sys)
+  | restart (m : Model sys) (now_ms : Nat) : Step m [.restart] (Model.init sys now_ms)
 
 /-- Transitions one after another, and the events they are. -/
 inductive Run : Model sys → List (Event σ) → Model sys → Prop
@@ -251,39 +252,85 @@ theorem put_eq (now_ms : Nat) (r : sys.State i × List (Effect σ i)) (s : Slot 
   rcases f with ⟨s', c'⟩
   simp
 
-/-- The deadline of the timer an effect arms at `now_ms`. -/
-def deadline? (now_ms : Nat) : Effect σ i → Option Nat
-  | .after delay_ms _ => some (now_ms + delay_ms)
-  | _ => none
+theorem mem_arm {α β : Type} [DecidableEq α] {timers : List (α × β)} {msg : α} {due : β}
+    {t : α × β} (h : t ∈ arm timers msg due) : t ∈ timers ∨ t = (msg, due) := by
+  unfold arm at h
+  split at h
+  · obtain ⟨u, hu, rfl⟩ := List.mem_map.mp h
+    split
+    · exact .inr rfl
+    · exact .inl hu
+  · simpa using h
 
-theorem perform_fold_deadlines (now_ms : Nat) (effs : List (Effect σ i)) :
-    ∀ (s : Slot sys i) (c : Commit σ i),
-      (effs.foldl (perform now_ms) (s, c)).2.armed.map (·.2.deadline_ms)
-        = c.armed.map (·.2.deadline_ms) ++ effs.filterMap (deadline? now_ms) := by
-  induction effs with
-  | nil => intro s c; simp
-  | cons eff effs ih =>
-    intro s c
-    rw [List.foldl_cons]
-    cases eff <;> simp [perform, ih, List.filterMap_cons, deadline?]
-
-/-- Each timer a step arms is due its delay after `now_ms`, the clock reading the step is
-written back with. -/
-theorem put_deadlines (now_ms : Nat) (r : sys.State i × List (Effect σ i)) (s : Slot sys i) :
-    (s.put now_ms r).2.armed.map (·.2.deadline_ms) = r.2.filterMap (deadline? now_ms) := by
-  rw [put_eq]
-  have := perform_fold_deadlines now_ms r.2 { s with cell := { s.cell with state := r.1 } } {}
+theorem arm_mem {α β : Type} [DecidableEq α] (timers : List (α × β)) (msg : α) (due : β) :
+    (msg, due) ∈ arm timers msg due := by
+  unfold arm
   split
+  · rename_i h
+    obtain ⟨u, hu, hmsg⟩ := List.any_eq_true.mp h
+    have hmsg : u.1 = msg := by simpa using hmsg
+    exact List.mem_map.mpr ⟨u, hu, by simp [hmsg]⟩
+  · simp
+
+/-- A timer `(msg, due)` is one the slot had, or one an effect arms at `now_ms`. -/
+def Timed (now_ms : Nat) (s : Slot sys i) (effs : List (Effect σ i))
+    (t : σ.Msg i × Kernel.Due) : Prop :=
+  t ∈ s.cell.timers ∨ ∃ delay_ms, Effect.after delay_ms t.1 ∈ effs ∧ t.2.deadline_ms = now_ms + delay_ms
+
+theorem perform_fold_timed (now_ms : Nat) (effs : List (Effect σ i)) :
+    ∀ (s : Slot sys i) (c : Commit σ i), ∀ t ∈ (effs.foldl (perform now_ms) (s, c)).1.cell.timers,
+      Timed now_ms s effs t := by
+  induction effs with
+  | nil => intro s c t ht; exact .inl ht
+  | cons eff effs ih =>
+    intro s c t ht
+    rw [List.foldl_cons] at ht
+    have later : ∀ {s' : Slot sys i}, Timed now_ms s' effs t →
+        (t ∈ s'.cell.timers → Timed now_ms s (eff :: effs) t) → Timed now_ms s (eff :: effs) t :=
+      fun h hs => h.elim hs fun ⟨d, hd, e⟩ => .inr ⟨d, List.mem_cons_of_mem _ hd, e⟩
+    cases eff with
+    | send to msg => exact later (ih _ _ t ht) .inl
+    | emit out => exact later (ih _ _ t ht) .inl
+    | stop => exact later (ih _ _ t ht) .inl
+    | cancel msg => exact later (ih _ _ t ht) fun h => .inl (List.mem_of_mem_eraseP h)
+    | after delay_ms msg =>
+      refine later (ih _ _ t ht) fun h => ?_
+      rcases mem_arm h with h | rfl
+      · exact .inl h
+      · exact .inr ⟨delay_ms, List.mem_cons_self, rfl⟩
+
+theorem put_timers (now_ms : Nat) (r : sys.State i × List (Effect σ i)) (s : Slot sys i) :
+    ∀ t ∈ (s.put now_ms r).1.cell.timers, Timed now_ms s r.2 t := by
+  intro t ht
+  rw [put_eq] at ht
+  have := perform_fold_timed now_ms r.2 { s with cell := { s.cell with state := r.1 } } {} t
+  split at ht
   rename_i s' c heq
   rw [heq] at this
-  split <;> simpa [down] using this
+  split at ht
+  · simp [down] at ht
+  · exact this ht
 
-/-- Each timer an actor arms as it boots is due its delay after `now_ms`: none is due at once
-but one armed for now. -/
-theorem boot_deadlines (now_ms : Nat) (s : Slot sys i) :
-    (s.boot now_ms).2.armed.map (·.2.deadline_ms)
-      = ((sys.actor i).recoverAt {} s.cell.state).2.filterMap (deadline? now_ms) :=
-  put_deadlines now_ms _ _
+theorem put_arms_last (now_ms delay_ms : Nat) (msg : σ.Msg i) (state : sys.State i)
+    (effs : List (Effect σ i))
+    (hstop : (effs ++ [Effect.after delay_ms msg]).any Effect.isStop = false) (s : Slot sys i) :
+    ∃ token, (msg, ⟨now_ms + delay_ms, token⟩) ∈
+      (s.put now_ms (state, effs ++ [Effect.after delay_ms msg])).1.cell.timers := by
+  rw [put_eq]
+  dsimp only
+  rw [hstop, List.foldl_append]
+  generalize effs.foldl (perform now_ms) _ = f
+  obtain ⟨s', c⟩ := f
+  exact ⟨s'.nextToken, by simpa [perform] using arm_mem _ _ _⟩
+
+theorem boot_timers (now_ms : Nat) (s : Slot sys i) :
+    ∀ t ∈ (s.boot now_ms).1.cell.timers,
+      Timed now_ms s ((sys.actor i).recoverAt {} s.cell.state).2 t :=
+  put_timers now_ms _ _
+
+theorem boot_eq (now_ms : Nat) (s : Slot sys i) :
+    s.boot now_ms = ({ s with cell := { s.cell with up := true } } : Slot sys i).put now_ms
+      ((⟨.start, s.cell.state⟩ : Job sys i).run {}) := rfl
 
 theorem perform_fold (now_ms : Nat) (effs : List (Effect σ i)) :
     ∀ (s : Slot sys i) (cm : Commit σ i) (c : SysState sys),
@@ -1232,12 +1279,12 @@ theorem drain_inv (m : Model sys) (i : σ.Id) (n : Nat) (hc : m.Coherent) (hs : 
         rw [hout] at hlen
         simpa using hlen
 
-theorem abs_bootOne (henv : Reliable env) (m : Model sys) (i : σ.Id) :
-    (m.bootOne i).abs = m.abs.startActor env i := by
+theorem abs_bootOne (henv : Reliable env) (now_ms : Nat) (m : Model sys) (i : σ.Id) :
+    (m.bootOne now_ms i).abs = m.abs.startActor env i := by
   unfold bootOne
   simp only [abs_drain]
   rw [abs_commit, SysState.startActor]
-  obtain ⟨hset, -⟩ := Slot.put_settle 0 ((⟨.start, (m.slot i).cell.state⟩ : Job sys i).run m.clock)
+  obtain ⟨hset, -⟩ := Slot.put_settle now_ms ((⟨.start, (m.slot i).cell.state⟩ : Job sys i).run m.clock)
     { (m.slot i) with cell := { (m.slot i).cell with up := true } }
     { m.abs with up := update m.abs.up i true } (by simp [abs]) (by simp [abs]) henv
   have hrun : (sys.actor i).recoverAt m.abs.clock (m.abs.state i)
@@ -1245,24 +1292,24 @@ theorem abs_bootOne (henv : Reliable env) (m : Model sys) (i : σ.Id) :
   rw [hrun, hset]
   apply SysState.ext' <;> simp [base, abs, update_update]
 
-theorem bootOne_inv (m : Model sys) (i : σ.Id) (hc : m.Coherent)
+theorem bootOne_inv (now_ms : Nat) (m : Model sys) (i : σ.Id) (hc : m.Coherent)
     (hp : m.Placed) (hout : ∀ k, m.out k = []) :
-    (m.bootOne i).Coherent ∧ (m.bootOne i).OutSrc ∧ (m.bootOne i).Placed
-      ∧ ∀ k, (m.bootOne i).out k = [] := by
+    (m.bootOne now_ms i).Coherent ∧ (m.bootOne now_ms i).OutSrc ∧ (m.bootOne now_ms i).Placed
+      ∧ ∀ k, (m.bootOne now_ms i).out k = [] := by
   let s : Slot sys i := { (m.slot i) with cell := { (m.slot i).cell with up := true } }
   let j : Job sys i := ⟨.start, (m.slot i).cell.state⟩
   obtain ⟨-, -, hst, hmail, hsends⟩ :=
-    Slot.put_settle 0 (j.run m.clock) s (m.setSlot i s).abs (by simp [abs, s]) (by simp [abs, s])
+    Slot.put_settle now_ms (j.run m.clock) s (m.setSlot i s).abs (by simp [abs, s]) (by simp [abs, s])
       kernel_reliable
-  have hc1 : (m.commit i s j 0).Coherent := by
-    refine coherent_commit ?_ 0 (hout i) (fun _ k e he => by simp [hout k] at he)
+  have hc1 : (m.commit i s j now_ms).Coherent := by
+    refine coherent_commit ?_ now_ms (hout i) (fun _ k e he => by simp [hout k] at he)
     exact (hc.setSlot (s := s) rfl).of_mail (by simp [base, j]) rfl fun _ _ => rfl
-  have hs1 : (m.commit i s j 0).OutSrc := by
+  have hs1 : (m.commit i s j now_ms).OutSrc := by
     intro k e he
     by_cases hk : k = i
     · subst hk; exact (hsends e (by simpa [commit] using he)).1
     · simp [commit, hk, hout k] at he
-  have hp1 : (m.commit i s j 0).Placed := by
+  have hp1 : (m.commit i s j now_ms).Placed := by
     refine hp.of_status rfl rfl (fun k => ?_) (fun k hk => ?_)
     · by_cases hk : k = i
       · subst hk; simp [commit, hst, s]
@@ -1273,19 +1320,19 @@ theorem bootOne_inv (m : Model sys) (i : σ.Id) (hc : m.Coherent)
         simp only [commit, update_self, hmail]
         split <;> simp [hempty, s]
       · simp [commit, hki]
-  obtain ⟨h1, h2, h3, h4, h5⟩ := drain_inv _ i ((m.commit i s j 0).out i).length hc1 hs1 hp1
+  obtain ⟨h1, h2, h3, h4, h5⟩ := drain_inv _ i ((m.commit i s j now_ms).out i).length hc1 hs1 hp1
   refine ⟨h1, h2, h3, fun k => ?_⟩
-  change ((m.commit i s j 0).drain i ((m.commit i s j 0).out i).length).out k = []
+  change ((m.commit i s j now_ms).drain i ((m.commit i s j now_ms).out i).length).out k = []
   by_cases hk : k = i
   · subst hk; exact h5 (Nat.le_refl _)
   · rw [h4 k hk]; simp [commit, hk, hout k]
 
-theorem init_spec (sys : System σ) (henv : Reliable env) :
-    (init sys).abs = SysState.init sys env ∧ (init sys).Inv := by
+theorem init_spec (sys : System σ) (now_ms : Nat) (henv : Reliable env) :
+    (init sys now_ms).abs = SysState.init sys env ∧ (init sys now_ms).Inv := by
   suffices h : ∀ (l : List σ.Id) (m : Model sys), m.Coherent → m.OutSrc → m.Placed →
       (∀ k, m.out k = []) →
-      (l.foldl bootOne m).abs = l.foldl (fun c i => c.startActor env i) m.abs
-        ∧ (l.foldl bootOne m).Inv by
+      (l.foldl (bootOne now_ms) m).abs = l.foldl (fun c i => c.startActor env i) m.abs
+        ∧ (l.foldl (bootOne now_ms) m).Inv by
     obtain ⟨h1, h2⟩ := h sys.boot (blank sys)
       (fun src dst => by cases src <;> simp [blank, pend, Slot.fresh])
       (fun _ _ he => by simp [blank] at he)
@@ -1298,11 +1345,11 @@ theorem init_spec (sys : System σ) (henv : Reliable env) :
   | nil => intro m hc hs hp _; exact ⟨rfl, hc, hs, hp⟩
   | cons i l ih =>
     intro m hc hs hp hout
-    obtain ⟨hc', hs', hp', hout'⟩ := bootOne_inv m i hc hp hout
-    obtain ⟨h1, h2⟩ := ih (m.bootOne i) hc' hs' hp' hout'
+    obtain ⟨hc', hs', hp', hout'⟩ := bootOne_inv now_ms m i hc hp hout
+    obtain ⟨h1, h2⟩ := ih (m.bootOne now_ms i) hc' hs' hp' hout'
     refine ⟨?_, h2⟩
     simp only [List.foldl_cons]
-    rw [h1, abs_bootOne henv]
+    rw [h1, abs_bootOne henv now_ms]
 
 end Model
 
@@ -1344,7 +1391,7 @@ theorem Step.sound (henv : Reliable env) {m m' : Model sys} {ev : List (Event σ
   | handOver out hmem =>
     simp [SysState.run, SysState.step, Model.abs, hmem]
   | restart =>
-    simp [SysState.run, SysState.step, hr (by simp), (Model.init_spec sys henv).1]
+    simp [SysState.run, SysState.step, hr (by simp), (Model.init_spec sys _ henv).1]
 
 
 /-- Every transition keeps the invariant. -/
@@ -1417,7 +1464,7 @@ theorem Step.inv {m m' : Model sys} {ev : List (Event σ)} (hinv : m.Inv)
       exact fun j e he => hsrc j e (by simpa using he)
   | handOver out hmem =>
     exact ⟨hcoh.of_mail rfl rfl fun _ _ => rfl, hsrc, hpl.congr rfl rfl rfl⟩
-  | restart => exact (Model.init_spec sys (env := Kernel.env) kernel_reliable).2
+  | restart => exact (Model.init_spec sys _ (env := Kernel.env) kernel_reliable).2
 
 
 theorem Run.sound (henv : Reliable env) {m m' : Model sys} {evs : List (Event σ)}
@@ -1438,11 +1485,11 @@ has one: the events its transitions are, in order, lead from `SysState.init` to 
 scheduler stands for, which the semantics therefore reaches. The outputs it handed over are that
 run's outputs (`Event.outputs`), and the invariant holds all along.
 -/
-theorem Run.reachable (henv : Reliable env) {m : Model sys} {evs : List (Event σ)}
-    (hr : .restart ∈ evs → env.mayRestart = true) (h : Run (Model.init sys) evs m) :
+theorem Run.reachable (henv : Reliable env) {m : Model sys} {evs : List (Event σ)} {now_ms : Nat}
+    (hr : .restart ∈ evs → env.mayRestart = true) (h : Run (Model.init sys now_ms) evs m) :
     (SysState.init sys env).run env evs = some m.abs
       ∧ sys.Reachable env m.abs ∧ m.Inv := by
-  obtain ⟨habs, hinv⟩ := Model.init_spec sys henv
+  obtain ⟨habs, hinv⟩ := Model.init_spec sys now_ms henv
   obtain ⟨hrun, hinv'⟩ := Run.sound henv hr hinv h
   rw [habs] at hrun
   exact ⟨hrun, System.Reachable.init.run hrun, hinv'⟩
