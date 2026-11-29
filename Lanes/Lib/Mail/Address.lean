@@ -8,6 +8,7 @@ public import Lanes.Lib.Mail.Basic
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Net.Percent
 public import Lanes.Lib.Unicode.GeneralCategory
+public import Lanes.Lib.Unicode.Marks
 public import Lanes.Lib.Mail.SeparatorForms
 
 /-!
@@ -32,8 +33,9 @@ Refused:
 
 - comments, groups, domain literals, routes and a line break;
 - a control character of ASCII or a `hidden` character, written or encoded;
-- a `disguise` in a local part or a domain: U+200C, U+200D, a space past ASCII, and a
-  `separatorForm`, such as U+FF20, which NFKD makes `@`, and U+3002, which UTS 46 makes `.`;
+- a `disguise` in a local part or a domain: a `blankForm`, such as U+200D and U+3164, a space
+  past ASCII, and a `separatorForm`, such as U+FF20, which NFKD makes `@`, and U+3002, which
+  UTS 46 makes `.`;
 - an atom shaped as an encoded word that does not decode;
 - an empty list entry;
 - a local part over `local_max_bytes`, a domain over `domain_max_bytes`, and a text over
@@ -90,8 +92,13 @@ def separatorForm (c : Char) : Bool :=
 /-- A space past ASCII: of general category Zs. -/
 def wideSpace (c : Char) : Bool := 128 ≤ c.toNat && Unicode.generalCategory c == .Zs
 
+/-- A character shown as nothing: Default_Ignorable_Code_Point, each `joiner` among them, or
+U+2800, a Braille pattern of no dots. -/
+def blankForm (c : Char) : Bool :=
+  128 ≤ c.toNat && (Unicode.defaultIgnorable c || c == '\u2800')
+
 /-- A character with which an address is shown as another address. -/
-def disguise (c : Char) : Bool := joiner c || wideSpace c || separatorForm c
+def disguise (c : Char) : Bool := blankForm c || wideSpace c || separatorForm c
 
 /-- A character that prints, or one past ASCII that is not `hidden`. -/
 def printing (c : Char) : Bool := visible c || (128 ≤ c.toNat && !hidden c)
