@@ -12,6 +12,10 @@ by a strict profile:
 it needs more, or it has a request and where it ends, or it refuses with a status, and an
 answer once given stays as more bytes arrive. Every limit is a field of `Request.Limits`. What it
 is proved to do is in `Lanes.Web.Http.ReadRequestSound`.
+
+While it needs more, a caller that keeps how far it looked (`Request.Scan` for the end of the
+head, `Request.Chunked` for a chunked body) learns from the bytes that are new alone that it
+still does (`Request.scanHead`, `Request.chunksMore`), and reads only once an answer is due.
 -/
 
 @[expose] public section
@@ -240,6 +244,26 @@ def readHead (limits : Limits) (bytes : ByteArray) (pos : Nat) : Parsed Head :=
         | .error why => .refuse why
         | .ok head => .done head (blank + 4)
 
+/-- How far the end of the head that starts at `pos` has been looked for: positions in the bytes. -/
+structure Scan where
+  /-- No CRLF starts from `pos` up to here. -/
+  line : Nat := 0
+  /-- No blank line starts from `line` up to here. -/
+  blank : Nat := 0
+  deriving DecidableEq, Repr, Hashable
+
+/-- Whether `readHead` needs more, looking from where `scan` stopped, and where it stops now. -/
+def scanHead (limits : Limits) (bytes : ByteArray) (pos : Nat) (scan : Scan) : Bool × Scan :=
+  let lineStop := pos + limits.line_max + 2
+  match find bytes [13, 10] (max pos scan.line) lineStop with
+  | none => (bytes.size < lineStop, { scan with line := max scan.line (min lineStop bytes.size - 1) })
+  | some lineEnd =>
+    let headStop := pos + limits.head_max
+    match find bytes [13, 10, 13, 10] (max lineEnd scan.blank) headStop with
+    | none =>
+      (bytes.size < headStop, { line := lineEnd, blank := max scan.blank (min headStop bytes.size - 3) })
+    | some blank => (false, { line := lineEnd, blank })
+
 /-- The size of the chunk whose size line starts at `pos`, and where its data starts: one to
 sixteen hex digits and a CRLF, nothing else. -/
 def chunkSize (bytes : ByteArray) (pos : Nat) : Parsed Nat :=
@@ -274,6 +298,36 @@ def chunks (limits : Limits) (bytes : ByteArray) : (fuel pos : Nat) → (body : 
         | .done none => .refuse .badRequest
         | .done (some next) =>
           chunks limits bytes fuel next (body ++ bytes.extract start (start + size))
+
+/-- Where reading a chunked body has got to. -/
+structure Chunked where
+  /-- Chunks that may still come, the last one included. -/
+  left : Nat
+  /-- Where the size line of the next chunk starts. -/
+  pos : Nat
+  /-- Bytes of the chunks before it. -/
+  size : Nat
+  deriving DecidableEq, Repr, Hashable
+
+/-- Where `chunks` stops for want of bytes, with `size` bytes of body before `pos`; `none` when
+it answers. -/
+def chunksMore (limits : Limits) (bytes : ByteArray) : (fuel pos size : Nat) → Option Chunked
+  | 0, _, _ => none
+  | fuel + 1, pos, size =>
+    match chunkSize bytes pos with
+    | .more => some ⟨fuel + 1, pos, size⟩
+    | .refuse _ => none
+    | .done n start =>
+      if n = 0 then
+        match crlf bytes start with
+        | .more => some ⟨fuel + 1, pos, size⟩
+        | .done _ => none
+      else if limits.body_max < size + n then none
+      else
+        match crlf bytes (start + n) with
+        | .more => some ⟨fuel + 1, pos, size⟩
+        | .done none => none
+        | .done (some next) => chunksMore limits bytes fuel next (size + n)
 
 def Head.close (head : Head) : Bool :=
   head.version == .http10

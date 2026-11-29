@@ -34,6 +34,10 @@ of the transaction that asks: `on` for a request that is a query, `off` for the 
 request that is not. A write sent in a transaction begun as a query's is refused by the server
 (`25006`); it is sent on a session, since no query holds one.
 
+A call whose second statement passes `message_max` is not sent it: the call fails with `54000`
+after one attempt, which is rolled back, and the next call on the pool's one connection commits.
+A call whose reply passes `replyBytes_max` fails the same way.
+
 A store on a pool of two connections holds what is left of two blocks of ids. Its calls, one
 after another, take from the two in turn, each id once (`Ids.Supply`).
 -/
@@ -171,6 +175,28 @@ def refusedFirst (pool : Pool) : Async (Result Bool × Result Int64) := do
   let added ← ({ pool, handler := add } : Typed.Store Unit Int64).call ()
   return (refused, added)
 
+lanes_data structure Blob where
+  name : String
+  body : ByteArray
+  deriving DecidableEq
+  table blobs key name
+
+/-- Read `a`, then insert a body of `size` bytes under its size: whether the name was free. -/
+def keep : Handler Nat Bool where
+  txn size := do
+    let _ ← tallies.get [.text "a"]
+    blobs.insert { name := s!"{size}", body := ⟨Array.replicate size 0⟩ }
+
+/-- Calls of `keep` one after another on a pool of one connection whose replies hold at most
+`replyBytes_max` bytes, and their counts. -/
+def kept (cfg : Client.Config) (replyBytes_max : Nat) (sizes : List Nat) :
+    Async (List (Result Bool) × Typed.Tally) := do
+  let counts ← Typed.Counts.new
+  let pool ← Pool.new { cfg with conn := { cfg.conn with replyBytes_max } } { max := 1 }
+  let store : Typed.Store Nat Bool := { pool, handler := keep, counts := some counts }
+  let results ← sizes.mapM store.call
+  return (results, (← counts.read).get "all")
+
 def ids : Sql.Sequence := { name := "lanes_store_test_ids", block := 4 }
 
 /-- The call's two ids. Its transaction has no operation, so the call takes no connection. -/
@@ -190,10 +216,11 @@ def reset (cfg : Client.Config) : Async (List String) := do
   | .ok s =>
     discard <| exec s "ROLLBACK PREPARED 'lanes_store_test'"
     discard <| exec s "DROP TABLE IF EXISTS tallies"
+    discard <| exec s "DROP TABLE IF EXISTS blobs"
     discard <| exec s "DROP VIEW IF EXISTS modes"
     discard <| exec s s!"DROP SEQUENCE IF EXISTS {Sql.quote ids.name}"
     discard <| exec s "CREATE VIEW modes AS SELECT 'now'::text AS name, current_setting('transaction_read_only') AS read_only"
-    let errors ← Typed.create s [tallies.table] [ids]
+    let errors ← Typed.create s [tallies.table, blobs.table] [ids]
     discard <| exec s "INSERT INTO tallies (name, count) VALUES ('a', 0), ('b', 0)"
     s.close
     return errors
@@ -218,6 +245,8 @@ def live : IO (List (String × Bool)) := do
   let refused ← (writeInQuery cfg).block
   let (refusedFirst, addedAfter) ← (refusedFirst pool).block
   let inTurn ← (inTurn cfg).block
+  let (large, largeCounted) ← (kept cfg cfg.conn.replyBytes_max [600000, 16, 16]).block
+  let (long, longCounted) ← (kept cfg 8 [32, 32]).block
   let counted ← counts.read
   let page := Metrics.render (← counts.metrics)
   return unsent ++ [
@@ -243,6 +272,12 @@ def live : IO (List (String × Bool)) := do
       refused == some "25006"),
     ("postgres store: calls one after another take ids of two blocks in turn, a block fetched when one is used up",
       inTurn == [[1, 2], [5, 6], [3, 4], [7, 8], [9, 10], [13, 14], [11, 12], [15, 16]].map .committed),
+    ("postgres store: a statement past message_max fails its call with 54000 after one attempt, and the next call on the connection commits",
+      large == [.failed (.error "54000"), .committed true, .committed false]
+        && largeCounted == { calls := 3, attempts := 3, committed := 2, errors := 1 }),
+    ("postgres store: a reply past replyBytes_max fails its call with 54000 after one attempt, and the connection answers the next",
+      long == [.failed (.error "54000"), .failed (.error "54000")]
+        && longCounted == { calls := 2, attempts := 2, errors := 2 }),
     ("postgres store: the counts are metrics for the server's page",
       page.contains "lanes_store_conflicts_total{kind=\"add\"} 1\n"
         && page.contains "lanes_store_calls_ended_total{kind=\"once\",outcome=\"conflict\"} 1\n") ]

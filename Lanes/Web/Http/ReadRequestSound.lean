@@ -21,7 +21,10 @@ What the request reader of `Lanes.Web.Http.ReadRequest` does, for every input an
   `Content-Length` and a `Transfer-Encoding`, two `Content-Length`s, a blank before a colon or
   at the start of a field line, a bare CR or a bare LF (`Request.read_lengthAndCoding`,
   `read_twoLengths`, `read_blankInName`, `read_fold`, `read_bareCR`, `read_bareLF`); and a
-  chunk size line that is not one to sixteen hex digits is refused (`read_badChunkSize`).
+  chunk size line that is not one to sixteen hex digits is refused (`read_badChunkSize`);
+- looking from where the last look stopped tells whether it needs more, as reading from the
+  start does: of the head (`Request.scanHead_more`, `Request.scanHead_holds`) and of a chunked
+  body (`Request.Chunked.Holds.more`, `Request.Chunked.Holds.next`).
 
 A head written as lines is found through a model of `find` on lists (`findL`): the first blank
 line after lines that are not empty, and of which none has an LF or none has a CR, is the one
@@ -1967,6 +1970,262 @@ theorem read_badChunkSize {limits : Limits} {bytes : ByteArray} {pos : Nat} {hea
   unfold read
   rw [hhead]
   simp only [hchunked, chunks_badSize hline hcr hno hbad]
+
+end Request
+
+/-! Looking only at the bytes that are new -/
+
+theorem matchAt_append {bytes : ByteArray} {pattern : List UInt8} {j : Nat}
+    (h : j + pattern.length ≤ bytes.size) (tail : ByteArray) :
+    matchAt (bytes ++ tail) pattern j = matchAt bytes pattern j := by
+  have := matchAt_extract (bytes := bytes ++ tail) h
+  rw [ByteArray.extract_append_eq_left rfl] at this
+  exact this.symm
+
+theorem find_none_matchAt {bytes : ByteArray} {pattern : List UInt8} {pos stop i : Nat}
+    (h : find bytes pattern pos stop = none) (hp : pos ≤ i)
+    (hi : i + pattern.length ≤ min stop bytes.size) : matchAt bytes pattern i = false := by
+  have := find_none_from pos h i hp
+  rw [find.eq_1] at this
+  simp only [hi, ↓reduceIte] at this
+  split at this
+  · cases this
+  · exact (Bool.not_eq_true _).mp ‹¬ _›
+
+theorem find_some_matchAt {bytes : ByteArray} {pattern : List UInt8} {pos stop found i : Nat}
+    (h : find bytes pattern pos stop = some found) (hp : pos ≤ i) (hi : i < found) :
+    matchAt bytes pattern i = false := by
+  have := find_from pos h i hp (by omega)
+  rw [find.eq_1] at this
+  split at this
+  · split at this
+    · cases this
+      omega
+    · exact (Bool.not_eq_true _).mp ‹¬ _›
+  · cases this
+
+/-- Looking from further on finds the same, where nothing is passed over. -/
+theorem find_skip {bytes : ByteArray} {pattern : List UInt8} {stop : Nat} :
+    ∀ (d a b : Nat), b = a + d → (∀ i, a ≤ i → i < b → matchAt bytes pattern i = false) →
+      find bytes pattern a stop = find bytes pattern b stop
+  | 0, a, b, hb, _ => by rw [hb, Nat.add_zero]
+  | d + 1, a, b, hb, h => by
+    rw [find.eq_1]
+    split
+    · rw [h a (Nat.le_refl a) (by omega)]
+      simpa using find_skip d (a + 1) b (by omega) fun i h₁ h₂ => h i (by omega) h₂
+    · rw [find.eq_1]
+      simp only [show ¬ b + pattern.length ≤ min stop bytes.size by omega, ↓reduceIte]
+
+namespace Request
+
+/-- What `scan` says of the head at `pos` is true of `bytes`, whatever follows them. -/
+def Scan.Holds (bytes : ByteArray) (pos : Nat) (scan : Scan) : Prop :=
+  ∀ tail : ByteArray,
+    (∀ i, pos ≤ i → i < scan.line → matchAt (bytes ++ tail) [13, 10] i = false)
+      ∧ ∀ i, scan.line ≤ i → i < scan.blank → matchAt (bytes ++ tail) [13, 10, 13, 10] i = false
+
+theorem Scan.holds_start (bytes : ByteArray) (pos : Nat) : Scan.Holds bytes pos {} :=
+  fun _ => ⟨fun _ _ h => absurd h (Nat.not_lt_zero _), fun _ _ h => absurd h (Nat.not_lt_zero _)⟩
+
+theorem Scan.Holds.append {bytes : ByteArray} {pos : Nat} {scan : Scan} (h : scan.Holds bytes pos)
+    (tail : ByteArray) : scan.Holds (bytes ++ tail) pos := fun more => by
+  rw [ByteArray.append_assoc]
+  exact h (tail ++ more)
+
+theorem Scan.Holds.from {bytes : ByteArray} {pos pos' : Nat} {scan : Scan} (h : scan.Holds bytes pos)
+    (hp : pos ≤ pos') : scan.Holds bytes pos' :=
+  fun tail => ⟨fun i hi => (h tail).1 i (Nat.le_trans hp hi), (h tail).2⟩
+
+/-- What `scanHead` gives is true of the bytes it looked at. -/
+theorem scanHead_holds {limits : Limits} {bytes : ByteArray} {pos : Nat} {scan : Scan}
+    (h : scan.Holds bytes pos) : (scanHead limits bytes pos scan).2.Holds bytes pos := by
+  have h0 := h .empty
+  rw [ByteArray.append_empty] at h0
+  intro tail
+  obtain ⟨hl, hb⟩ := h tail
+  unfold scanHead
+  dsimp only
+  split
+  · rename_i hf
+    refine ⟨fun i h₁ h₂ => ?_, fun i h₁ h₂ => hb i (by simp only at h₁; omega) h₂⟩
+    by_cases hi : i < scan.line
+    · exact hl i h₁ hi
+    · simp only at h₂
+      rw [matchAt_append (by simp only [List.length_cons, List.length_nil]; omega)]
+      exact find_none_matchAt hf (by omega) (by simp only [List.length_cons, List.length_nil]; omega)
+  · rename_i lineEnd hf
+    have bf := find_bound hf
+    simp only [List.length_cons, List.length_nil] at bf
+    have line : ∀ i, pos ≤ i → i < lineEnd → matchAt (bytes ++ tail) [13, 10] i = false := by
+      intro i h₁ h₂
+      by_cases hi : i < scan.line
+      · exact hl i h₁ hi
+      · rw [matchAt_append (by simp only [List.length_cons, List.length_nil]; omega)]
+        exact find_some_matchAt hf (by omega) h₂
+    split
+    · rename_i hg
+      refine ⟨line, fun i h₁ h₂ => ?_⟩
+      by_cases hi : i < scan.blank
+      · exact hb i (by simp only at h₁; omega) hi
+      · simp only at h₁ h₂
+        rw [matchAt_append (by simp only [List.length_cons, List.length_nil]; omega)]
+        exact find_none_matchAt hg (by omega) (by simp only [List.length_cons, List.length_nil]; omega)
+    · rename_i blank hg
+      have bg := find_bound hg
+      simp only [List.length_cons, List.length_nil] at bg
+      refine ⟨line, fun i h₁ h₂ => ?_⟩
+      by_cases hi : i < scan.blank
+      · exact hb i (by simp only at h₁; omega) hi
+      · simp only at h₁ h₂
+        rw [matchAt_append (by simp only [List.length_cons, List.length_nil]; omega)]
+        exact find_some_matchAt hg (by omega) h₂
+
+/-- Looking from where the last look stopped tells what reading the head from its start does:
+whether it needs more. -/
+theorem scanHead_more {limits : Limits} {bytes : ByteArray} {pos : Nat} {scan : Scan}
+    (h : scan.Holds bytes pos) :
+    (scanHead limits bytes pos scan).1 = true ↔ readHead limits bytes pos = .more := by
+  have h0 := h .empty
+  rw [ByteArray.append_empty] at h0
+  obtain ⟨hl, hb⟩ := h0
+  unfold scanHead readHead
+  dsimp only
+  rw [find_skip (max pos scan.line - pos) pos (max pos scan.line) (by omega)
+    fun i h₁ h₂ => hl i h₁ (by omega)]
+  split
+  · split <;> simp <;> omega
+  · rename_i lineEnd hf
+    have bf := find_bound hf
+    rw [find_skip (max lineEnd scan.blank - lineEnd) lineEnd (max lineEnd scan.blank) (by omega)
+      fun i h₁ h₂ => hb i (by omega) (by omega)]
+    split
+    · split <;> simp <;> omega
+    · simp only [Bool.false_eq_true, false_iff]
+      repeat' split
+      all_goals simp
+
+/-- Whether the head needs more does not depend on the limit of the body. -/
+theorem readHead_more_bodyMax {limits : Limits} {bytes : ByteArray} {pos : Nat} (body_max : Nat) :
+    readHead { limits with body_max } bytes pos = .more ↔ readHead limits bytes pos = .more :=
+  (scanHead_more (limits := { limits with body_max }) (Scan.holds_start bytes pos)).symm.trans
+    (scanHead_more (limits := limits) (Scan.holds_start bytes pos))
+
+theorem readHead_append {limits : Limits} {bytes : ByteArray} {pos : Nat}
+    (h : readHead limits bytes pos ≠ .more) (tail : ByteArray) :
+    readHead limits (bytes ++ tail) pos = readHead limits bytes pos := by
+  rcases readHead_extract limits (bytes ++ tail) bytes.size pos with e | e
+  · rw [ByteArray.extract_append_eq_left rfl] at e
+    exact absurd e h
+  · rw [ByteArray.extract_append_eq_left rfl] at e
+    exact e.symm
+
+theorem crlf_append {bytes : ByteArray} {pos : Nat} (h : crlf bytes pos ≠ .more) (tail : ByteArray) :
+    crlf (bytes ++ tail) pos = crlf bytes pos := by
+  rcases crlf_extract (bytes ++ tail) bytes.size pos with e | e
+  · rw [ByteArray.extract_append_eq_left rfl] at e
+    exact absurd e h
+  · rw [ByteArray.extract_append_eq_left rfl] at e
+    exact e.symm
+
+theorem chunkSize_append {bytes : ByteArray} {pos : Nat} (h : chunkSize bytes pos ≠ .more)
+    (tail : ByteArray) : chunkSize (bytes ++ tail) pos = chunkSize bytes pos := by
+  rcases chunkSize_extract (bytes ++ tail) bytes.size pos with e | e
+  · rw [ByteArray.extract_append_eq_left rfl] at e
+    exact absurd e h
+  · rw [ByteArray.extract_append_eq_left rfl] at e
+    exact e.symm
+
+/-- `chunksMore` says where `chunks` needs more. -/
+theorem chunksMore_isSome {limits : Limits} {bytes : ByteArray} :
+    ∀ (fuel pos : Nat) (body : ByteArray),
+      (chunksMore limits bytes fuel pos body.size).isSome = true
+        ↔ chunks limits bytes fuel pos body = .more
+  | 0, _, _ => by simp [chunksMore, chunks]
+  | fuel + 1, pos, body => by
+    simp only [chunksMore, chunks]
+    split
+    · simp
+    · simp
+    · rename_i n start _
+      split
+      · rcases crlf bytes start with _ | _ | _ <;> simp
+      · split
+        · simp
+        · split
+          · simp_all
+          · simp_all
+          · rename_i next hnext
+            have hn := crlf_bound hnext
+            have := chunksMore_isSome (limits := limits) (bytes := bytes) fuel next
+              (body ++ bytes.extract start (start + n))
+            rwa [ByteArray.size_append, ByteArray.size_extract,
+              show min (start + n) bytes.size - start = n by omega] at this
+
+/-- Reading on from where `chunksMore` stopped reads what reading from the start does, whatever
+has come since. -/
+theorem chunksMore_append {limits : Limits} {bytes : ByteArray} (tail : ByteArray) :
+    ∀ (fuel pos size : Nat) {reached : Chunked},
+      chunksMore limits bytes fuel pos size = some reached →
+      chunksMore limits (bytes ++ tail) fuel pos size
+        = chunksMore limits (bytes ++ tail) reached.left reached.pos reached.size
+  | 0, _, _, _, h => by simp [chunksMore] at h
+  | fuel + 1, pos, size, reached, h => by
+    unfold chunksMore at h
+    split at h
+    · cases h; rfl
+    · cases h
+    · rename_i n start hs
+      have hs' := chunkSize_append (by rw [hs]; simp) tail
+      rw [hs] at hs'
+      split at h
+      · split at h
+        · cases h; rfl
+        · cases h
+      · rename_i hn
+        split at h
+        · cases h
+        · rename_i hlimit
+          split at h
+          · cases h; rfl
+          · cases h
+          · rename_i next hnext
+            have hnext' := crlf_append (by rw [hnext]; simp) tail
+            rw [hnext] at hnext'
+            rw [chunksMore, hs']
+            simp only [hn, ↓reduceIte, hlimit, hnext']
+            exact chunksMore_append tail fuel next (size + n) h
+
+/-- Reading the chunked body that starts at `start` goes on from `reached` as from its start,
+whatever follows `bytes`. -/
+def Chunked.Holds (limits : Limits) (bytes : ByteArray) (start : Nat) (reached : Chunked) : Prop :=
+  ∀ tail : ByteArray,
+    chunksMore limits (bytes ++ tail) (limits.chunks_max + 1) start 0
+      = chunksMore limits (bytes ++ tail) reached.left reached.pos reached.size
+
+theorem Chunked.holds_start (limits : Limits) (bytes : ByteArray) (start : Nat) :
+    Chunked.Holds limits bytes start ⟨limits.chunks_max + 1, start, 0⟩ := fun _ => rfl
+
+theorem Chunked.Holds.append {limits : Limits} {bytes : ByteArray} {start : Nat} {reached : Chunked}
+    (h : reached.Holds limits bytes start) (tail : ByteArray) :
+    reached.Holds limits (bytes ++ tail) start := fun more => by
+  rw [ByteArray.append_assoc]
+  exact h (tail ++ more)
+
+theorem Chunked.Holds.next {limits : Limits} {bytes : ByteArray} {start : Nat}
+    {reached next : Chunked} (h : reached.Holds limits bytes start)
+    (hn : chunksMore limits bytes reached.left reached.pos reached.size = some next) :
+    next.Holds limits bytes start := fun tail =>
+  (h tail).trans (chunksMore_append tail _ _ _ hn)
+
+/-- Where reading on from `reached` needs more, so does reading the body from its start. -/
+theorem Chunked.Holds.more {limits : Limits} {bytes : ByteArray} {start : Nat}
+    {reached next : Chunked} (h : reached.Holds limits bytes start)
+    (hn : chunksMore limits bytes reached.left reached.pos reached.size = some next) :
+    chunks limits bytes (limits.chunks_max + 1) start .empty = .more := by
+  have h0 := h .empty
+  rw [ByteArray.append_empty, hn] at h0
+  exact (chunksMore_isSome _ _ .empty).1 (by rw [ByteArray.size_empty, h0]; rfl)
 
 end Request
 

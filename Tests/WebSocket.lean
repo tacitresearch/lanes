@@ -52,7 +52,7 @@ def roomDecode (id : ReqId) (r : Http.Request) : Except Http.Response In :=
   | some (.closed socket code) => .ok (.left id socket code)
   | none => if r.path == ["chat"] then .ok (.join id) else .error (.text "not found\n" 404)
 
-def ws : WebSocket.Server := { wants := (·.path == ["chat"]) }
+def ws : WebSocket.Server := { wants := (·.path == ["chat"]), config := { close_ms := 500 } }
 
 def bridge : Bridge sig := ws.bridge { decode := roomDecode, encode := some }
 
@@ -292,8 +292,12 @@ def liveTest (ioThreads : Nat) : Async (List (String × Bool)) := do
   let (d, _) ← openPeer port (handshake)
   d.send .text "still here".toUTF8
   let dHere ← d.until (isText "still here")
-  server.stop
+  let stopping ← async server.stop
   let away ← d.until (·.opcode == .close)
+  let ended ← within 5000 do
+    let ended ← d.ends
+    await stopping
+    return ended
   return [
     (name "websocket live: the server answers the handshake 101 with RFC 6455's key",
       headA.startsWith "HTTP/1.1 101" && (headA.splitOn "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=").length == 2),
@@ -314,7 +318,9 @@ def liveTest (ioThreads : Nat) : Async (List (String × Bool)) := do
     (name "websocket live: requests that do not switch are served as before",
       plain.startsWith "HTTP/1.1 404"),
     (name "websocket live: stopping the server closes an open socket 1001",
-      dHere.isSome && away.any (closeCode · == goingAway))] ++ py
+      dHere.isSome && away.any (closeCode · == goingAway)),
+    (name "websocket live: a socket whose peer does not answer its close is ended at close_ms, \
+      and stop returns", ended == some true)] ++ py
 
 def tests : List (String × Bool) := sessionTests ++ connTests
 

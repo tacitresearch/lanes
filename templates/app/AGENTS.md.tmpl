@@ -51,6 +51,9 @@ and Proofs. The ones every change here meets:
 - Encode invariants in types first, theorems second, runtime checks only at the bridge
   (rule 2.1).
 - Bound every table's growth, list and retry in its type or `Config` (rule 2.6).
+- Check a proof against the four places bugs hide beside one (rules 5.10 to 5.13): a theorem
+  weaker than its claim, a modelled world kinder than the real one, a seam with a catch-all,
+  and a cost nothing measures.
 - A transaction in a state its spec does not cover aborts (`Txn.abort`); it has no defensive
   fallback (rule 3.1).
 - List every `sorry`, `partial`, `unsafe` and axiom in `TRUSTED.md` (rule 5.5).
