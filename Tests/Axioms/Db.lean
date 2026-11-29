@@ -208,6 +208,18 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Jobs.Queue.finish_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finish_stale
 
+/-- info: 'Lanes.Db.Jobs.Queue.claim_leases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claim_leases
+
+/-- info: 'Lanes.Db.Jobs.Queue.claim_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claim_held
+
+/-- info: 'Lanes.Db.Jobs.Queue.finish_counted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finish_counted
+
+/-- info: 'Lanes.Db.Jobs.Queue.finish_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finish_once
+
 /-- info: 'Lanes.Db.Jobs.Queue.finishAll_skips' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishAll_skips
 
@@ -243,6 +255,12 @@ import Lanes.Semantics
 -- Lanes.Db.WorkerSound
 /-- info: 'Lanes.Db.Worker.stored_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.stored_runs
+
+/-- info: 'Lanes.Db.Worker.claimed_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Worker.claimed_runs
+
+/-- info: 'Lanes.Db.Worker.within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Worker.within
 
 /-- info: 'Lanes.Db.Worker.committed_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.committed_only

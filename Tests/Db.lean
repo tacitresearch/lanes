@@ -67,7 +67,17 @@ def meaningTests : List (String × Bool) :=
     ("typed store: a scan by an index, with equality and a range",
       (answers [.insert kv (row 1 "b"), .insert kv (row 2 "a"), .insert kv (row 3 "c"),
         .scan { table := kv, index := kv.indexes[0]?, lower := some { value := .text "a", inclusive := false }, limit := 5 }]).getLast?
-        == some s!"{repr [row 1 "b", row 3 "c"]}") ]
+        == some s!"{repr [row 1 "b", row 3 "c"]}"),
+    ("typed store: a scan by an index its table does not declare is an error",
+      let byN : Index := { name := "by_n", columns := [2] }
+      let nowhere : Index := { name := "by_w", columns := [7] }
+      let other : Table := { kv with name := "other", indexes := [byN] }
+      answers [.insert kv (row 1 "a"),
+        .scan { table := kv, index := some byN, upper := some { value := .int 5 }, limit := 5 },
+        .scan { table := kv, index := some nowhere, limit := 5 },
+        .scan { table := kv, index := other.indexes[0]?, limit := 5 },
+        .scan { table := kv, index := kv.indexes[0]?, limit := 5 }]
+        == ["true", "error", "error", "error", s!"{repr [row 1 "a"]}"]) ]
 
 def sqlTests : List (String × Bool) :=
   let ins := Lanes.Postgres.Sql.statement (.insert kv (row 1 "a" (some (-5))))
@@ -97,6 +107,9 @@ def sqlTests : List (String × Bool) :=
         && Lanes.Postgres.Sql.catalogDiff [kv] ((Lanes.Postgres.Sql.expectedColumns [kv]).take 2) (Lanes.Postgres.Sql.expectedKeys [kv])
           == ["column missing: kv, n, bigint, YES, NULL, NULL"]) ]
 
+def blobs : Table :=
+  { name := "blobs", key := 1, columns := [{ name := "k", ty := .int }, { name := "body", ty := .bytes }] }
+
 def retryTests : List (String × Bool) :=
   let fields (code : String) : List Lanes.Postgres.Field := [{ code := 'C'.toNat.toUInt8, value := code }]
   [ ("typed store retry: serialization failures, deadlocks and unique violations are conflicts, other errors are not",
@@ -107,6 +120,31 @@ def retryTests : List (String × Bool) :=
     ("typed store retry: a COMMIT whose reply is lost is unknown",
       Lanes.Postgres.Sql.committed () .unknown == .unknown
         && Lanes.Postgres.Sql.committed () (.error (fields "40001")) == .conflict),
+    ("typed store retry: a statement past message_max is refused unsent, and is the error 54000: rolled back, not tried again",
+      let big : Op := .insert blobs [.int 1, .bytes ⟨Array.replicate 600000 0⟩]
+      let request := Lanes.Postgres.Request.statement (Lanes.Postgres.Sql.statement big)
+      let refused := (Lanes.Postgres.Conn.submit { user := "u", database := "d" } 1 request { phase := .ready }).2
+      big.valid && refused == [.reply 1 (.refused .invalid)]
+        && (match Lanes.Postgres.Sql.reply (A := Unit) big (.refused .invalid) with
+          | .error stop => stop == .error "54000"
+          | .ok _ => false)
+        && Retry.next (A := Unit) 5 0 (.error "54000") == some (.failed (.error "54000"))),
+    ("typed store retry: a reply past the connection's bounds is the error 54000; a request not sent for another reason is dropped",
+      Lanes.Postgres.Sql.classify .tooLarge == .error "54000"
+        && Lanes.Postgres.Sql.classify (.refused .notReady) == .dropped
+        && Lanes.Postgres.Sql.classify (.refused .busy) == .dropped
+        && Lanes.Postgres.Sql.classify .unknown == .dropped),
+    ("typed store retry: a server that cannot serve now (classes 08 and 53, 57P01 to 57P03) drops the attempt; a query canceled is an error",
+      ["08000", "08006", "08P01", "53000", "53100", "53200", "53300", "57P01", "57P02", "57P03"].all
+          (fun code => Lanes.Postgres.Sql.classify (.error (fields code)) == .dropped)
+        && ["57014", "57000", "57P04", "58000", "54000", "0A000", "42P01", ""].all
+          (fun code => Lanes.Postgres.Sql.classify (.error (fields code)) == .error code)),
+    ("typed store retry: after COMMIT was sent, a server that cannot serve now is unknown, never tried again",
+      ["08006", "53100", "57P01", "57P02", "57P03"].all (fun code =>
+          Lanes.Postgres.Sql.committed () (.error (fields code)) == .unknown)
+        && Retry.next (A := Unit) 5 0 .unknown == some .unknown
+        && Lanes.Postgres.Sql.committed () (.error (fields "22012")) == .error "22012"
+        && Lanes.Postgres.Sql.committed () (.refused .notReady) == .dropped),
     ("typed store retry: a conflict is tried again until the last attempt, a lost COMMIT never",
       Retry.next (A := Unit) 3 0 .conflict == none && Retry.next (A := Unit) 3 2 .conflict == some (.failed .conflict)
         && Retry.next (A := Unit) 3 0 .unknown == some .unknown && Retry.next (A := Unit) 3 1 .dropped == none) ]

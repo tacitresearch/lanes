@@ -318,6 +318,16 @@ def tests : List (String × Bool) :=
     ("bridge: a hash stored at another cost verifies, and is made again at the deployment's",
       same (asked (webPost "login" [("name", "ann"), ("password", "longenough")] none) (some storedOther))
         (.ok (.logIn ann (.right storedOther (some stored))))),
+    ("bridge: a hash is read for a log-in only, and a log-in whose hash was not read is answered 503",
+      let logIn := webPost "login" [("name", "ann"), ("password", "longenough")] none
+      let unread (read : Db.Result (Option String)) : Nat :=
+        match entered settings 0 salt (some read) logIn with
+        | .ok _ => 0
+        | .error answer => answer.status
+      hashToRead logIn == some "ann"
+        && hashToRead (webPost "signup" [("name", "ann"), ("password", "longenough")] none) == none
+        && unread (.failed .unavailable) == 503 && unread .unknown == 503
+        && unread (.committed (some stored)) == 0),
     ("bridge: what enters the system holds no password, no cookie and no token",
       let prepared := prepare settings (arrive settings 0 salt (some stored) (webPost "login"
         [("name", "ann"), ("password", "longenough")] (some (cookieOf ann 7))))

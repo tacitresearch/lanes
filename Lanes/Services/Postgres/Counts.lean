@@ -42,11 +42,11 @@ structure Tally where
   committed : Nat := 0
   /-- Calls failed at `attempts_max`, the last attempt rolled back by a conflict. -/
   conflicted : Nat := 0
-  /-- Calls failed at `attempts_max`, the last attempt without a connection. -/
+  /-- Calls failed at `attempts_max`, the last attempt dropped. -/
   unavailable : Nat := 0
   /-- Calls whose transaction aborted. -/
   aborted : Nat := 0
-  /-- Calls a statement of which the server refused. -/
+  /-- Calls a statement of which the server refused, or passed the connection's bounds. -/
   errors : Nat := 0
   /-- Calls whose `COMMIT` was lost. -/
   unknown : Nat := 0

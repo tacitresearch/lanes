@@ -14,3 +14,15 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shop.shop_adds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.shop_adds
+
+/-- info: 'Shop.hook?_create' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.hook?_create
+
+/-- info: 'Shop.hook?_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.hook?_other
+
+/-- info: 'Shop.hook?_named' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.hook?_named
+
+/-- info: 'Shop.settle_amount' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Shop.settle_amount
