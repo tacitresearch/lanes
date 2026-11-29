@@ -49,13 +49,16 @@ def sortStrings (xs : List String) : List String :=
 /-- Whether `part` occurs in `whole`. `String.splitOn` takes seconds over every file. -/
 def occursIn (part whole : ByteArray) : Bool := Id.run do
   if part.size > whole.size then return false
+  if part.size == 0 then return true
+  let first := part[0]!
   for i in [0:whole.size - part.size + 1] do
-    let mut same := true
-    for j in [0:part.size] do
-      if whole[i + j]! != part[j]! then
-        same := false
-        break
-    if same then return true
+    if whole[i]! == first then
+      let mut same := true
+      for j in [1:part.size] do
+        if whole[i + j]! != part[j]! then
+          same := false
+          break
+      if same then return true
   return false
 
 /-- A write that changes nothing is no edit. -/
