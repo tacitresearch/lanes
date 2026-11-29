@@ -371,6 +371,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Conn.expire_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.expire_refused
 
+/-- info: 'Lanes.Http.Conn.look_more_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Conn.look_more_iff
+
 /-- info: 'Lanes.Http.Conn.look_more' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Conn.look_more
 

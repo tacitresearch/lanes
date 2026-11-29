@@ -20,7 +20,8 @@ A request comes in pieces of the client's choosing. While it is not whole the co
 remembers how far it looked for the end of its head and where reading its chunked body stopped
 (`Conn.seen`), looks on from there at the bytes that have come (`Conn.look`), and asks
 `Request.read`, which reads the request from its start, only once an answer may be due. So a
-request costs time linear in its bytes however it is cut.
+request costs the connection's steps time linear in its bytes however it is cut; what the socket
+loop does at each read is not counted.
 
 A request that streams (`Config.streams`) is handed on by its head; its body follows in pieces,
 one with the system at a time, and the system's answer may open a response whose parts the
