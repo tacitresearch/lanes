@@ -8,6 +8,7 @@ import Lanes.Lib.Encoding.Base32
 import Lanes.Lib.Encoding.Utf16
 import Lanes.Lib.Encoding.Varint
 import Lanes.Lib.Encoding.QuotedPrintableSound
+import Lanes.Lib.Encoding.FloatSound
 import Lanes.Lib.PathSound
 import Lanes.Lib.Encoding.Cbor
 import Lanes.Lib.Encoding.Cbor.Sound
@@ -28,6 +29,22 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Zlib.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Zlib.size_le
+
+-- Lanes.Lib.Encoding.FloatSound
+/-- info: 'Lanes.Binary64.nearest_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.nearest_iff
+
+/-- info: 'Lanes.Binary64.ofDecimal_shortest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.ofDecimal_shortest
+
+/-- info: 'Lanes.Binary64.shortest_minimal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.shortest_minimal
+
+/-- info: 'Lanes.Binary64.parse_format' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.parse_format
+
+/-- info: 'Lanes.Binary64.parse_format_nan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.parse_format_nan
 
 -- Lanes.Lib.Encoding.Pem
 /-- info: 'Lanes.Pem.decode_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -559,3 +576,16 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Unicode.nfd_of_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Unicode.nfd_of_lt
+
+-- Lanes.Lib.Mail.AddressSound
+/-- info: 'Lanes.Mail.NameAddr.read?_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.NameAddr.read?_iff
+
+/-- info: 'Lanes.Mail.NameAddr.readList?_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.NameAddr.readList?_iff
+
+/-- info: 'Lanes.Mail.NameAddr.read?_clean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.NameAddr.read?_clean
+
+/-- info: 'Lanes.Mail.NameAddr.readList?_clean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.NameAddr.readList?_clean

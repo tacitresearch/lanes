@@ -60,8 +60,8 @@ target curve pkg : FilePath := do
 @[default_target]
 lean_lib Lanes where
   -- The services and the optional parts of the standard library (CBOR, CSV, Base32, UTF-16,
-  -- varints, quoted-printable, paths and globs, the HTML sanitizer, WebSockets, mail,
-  -- authenticated encryption, Ed25519, X25519 and HKDF) are roots
+  -- varints, quoted-printable, floats as decimals, paths and globs, the HTML sanitizer,
+  -- WebSockets, mail, authenticated encryption, Ed25519, X25519 and HKDF) are roots
   -- of their own, not imported by `Lanes`: a program that does not import one does not build it
   -- or link it.
   roots := #[`Lanes, `Lanes.Proofs, `Lanes.Semantics, `Lanes.Testing, `Lanes.Services,
@@ -73,7 +73,8 @@ lean_lib Lanes where
     `Lanes.Lib.Mail, `Lanes.Lib.Mail.Sound, `Lanes.Lib.Encoding.Base32, `Lanes.Lib.Encoding.Utf16,
     `Lanes.Lib.Encoding.Varint, `Lanes.Lib.Encoding.QuotedPrintable,
     `Lanes.Lib.Encoding.QuotedPrintableSound, `Lanes.Lib.Crypto.Aead, `Lanes.Lib.Crypto.Ed25519,
-    `Lanes.Lib.Crypto.X25519, `Lanes.Lib.Crypto.Hkdf]
+    `Lanes.Lib.Crypto.X25519, `Lanes.Lib.Crypto.Hkdf, `Lanes.Lib.Encoding.Float,
+    `Lanes.Lib.Encoding.FloatSound]
   moreLinkObjs := #[native, tls, verify, sign, aead, curve]
 
 /-! Files that modules embed with `include_str`, which Lake does not track. A library that `needs`
