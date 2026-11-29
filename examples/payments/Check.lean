@@ -36,7 +36,7 @@ instance : BEq Driver := instBEqOfDecidableEq
 def driver (ticks : List Int64) (toPlace : List Action) : Outside sig Driver where
   init := { ticks, toPlace }
   allow d
-    | .tick t => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
+    | .tick t _ => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
     | .submit a => if a ∈ d.toPlace then some { d with toPlace := d.toPlace.erase a } else none
     | _ => none
   observe d
@@ -62,7 +62,7 @@ def samples (d : D) : List (Worker.In Action Reply Charge Answer) :=
   let model := d.2.server
   let things := model.inner.inner.things
   let fresh := things.length + 7
-  d.1.1.ticks.head?.toList.map .tick ++ d.1.1.toPlace.map .submit
+  d.1.1.ticks.head?.toList.map (.tick · 0) ++ d.1.1.toPlace.map .submit
     ++ Db.samples (store config) Worker.storePort false false d.1.2
     ++ d.1.1.attempts.flatMap (fun (id, lease) =>
       [.ran id lease .unknown, .ran id lease (.answer (.made fresh .processing))])

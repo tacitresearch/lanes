@@ -36,6 +36,9 @@ of the model: two calls may be given the same context, ids included. A theorem h
 
 Bounds (rule 2.6): at most `calls_max` calls outstanding or lost; a call beyond them is answered
 only failed.
+
+Progress: the model says which replies may come, and requires none. A call may stay outstanding
+for ever. A theorem that needs a reply assumes `Answers` of the run it is about.
 -/
 
 @[expose] public section
@@ -58,6 +61,13 @@ structure Port (σ : Signature) (Q A : Type) where
   call : σ.Out → Option (Call Q)
   reply : Reply A → σ.In
   replied : σ.In → Option (Reply A)
+
+/-- Every call that leaves through `port` is followed by a reply under its id: committed, failed
+or unknown. `seen n` is what crosses the system's boundary at position `n` of an endless run. -/
+def Answers {σ : Signature} {Q A : Type} (port : Port σ Q A)
+    (seen : Nat → Option (Visible σ.In σ.Out)) : Prop :=
+  ∀ n out c, seen n = some (.output out) → port.call out = some c →
+    ∃ m result, n < m ∧ seen m = some (.input (port.reply { id := c.id, result }))
 
 /-- Every limit is explicit (rule 2.6). -/
 structure Config where

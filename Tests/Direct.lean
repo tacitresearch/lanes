@@ -15,6 +15,13 @@ Every transition is also judged as the refinement theorem states it: from the st
 `fronted` over the relay that the path is in (`Direct.abs`), the events `World.Event.spec` gives
 lead to the state the path is in afterwards.
 
+`toTheEnd` is the same model with no restart, for `Direct.World.Run.pending_answered` and
+`Direct.World.Run.admitted_replied`: each event uses something up, so a run ends, and a run that
+can go no further has passed every deadline, taken every reply the store could give, handed each
+to the gate and let every answer leave. The check fails if such a run leaves a request
+unanswered. `behind` checks the same of `fronted` over the relay as a system, for
+`Relay.fronted_pending_answered` and `Relay.fronted_admitted_replied`.
+
 Then the same application on `Http.Loopback`, against a database in memory.
 -/
 
@@ -43,6 +50,15 @@ def bridge : Bridge (Relay.sig Q A) where
     | .unknown id => some (id, .text "unknown\n" 504)
     | .call _ => none
 
+/-- The premise of the theorems about answers holds of this bridge. -/
+example : Direct.Reads bridge where
+  request id request x h := by
+    simp only [bridge] at h
+    split at h <;> simp at h <;> exact ⟨_, h.symm⟩
+  call _ := rfl
+  reply r := by
+    obtain ⟨id, _ | _ | _⟩ := r <;> exact ⟨_, rfl⟩
+
 def gate : GateConfig := { maxPending := 1 }
 
 def requests : List (ReqId × Request) := [(1, { method := .get, path := ["commit"] }), (2, { method := .get, path := ["abort"] })]
@@ -57,6 +73,7 @@ structure State where
   up : Bool := false
   toSend : List (ReqId × Request) := requests
   handed : List (ReqId × Response) := []
+  expired : List ReqId := []
   replies : List (Reply A) := []
   store : Db.State Q A := store.init
   restarts : Nat := 0
@@ -68,7 +85,7 @@ instance : BEq State := instBEqOfDecidableEq
 def enabled (s : State) : List (Direct.World.Event Q A × State) :=
   s.toSend.map (fun (id, request) =>
       (.arrive id request, { s with toSend := s.toSend.erase (id, request) }))
-    ++ s.world.front.armed.map (fun id => (.expire id, s))
+    ++ s.world.front.armed.map (fun id => (.expire id, { s with expired := s.expired ++ [id] }))
     ++ (Db.samples handler (Relay.port Q A) true true s.store).filterMap (fun x =>
       match x, store.allow s.store x with
       | .store r, some d => some (.input x, { s with store := d, replies := s.replies ++ [r] })
@@ -107,9 +124,38 @@ def simulated (s : State) : Bool :=
 
 def timedOutAt (s : State) (id : ReqId) : Bool := s.handed.contains (id, timedOut)
 
+def storeCanReply (s : State) (id : ReqId) : Bool :=
+  (Db.samples handler (Relay.port Q A) true true s.store).any fun
+    | .store r => r.id == id && (store.allow s.store (.store r)).isSome
+    | _ => false
+
+/-- The call of the request `id` waits to leave, is at the store, or its reply waits for the
+gate. -/
+def onItsWay (s : State) (id : ReqId) : Bool :=
+  (s.world.outbox.any fun
+    | .inr (.call c) => c.id == id
+    | _ => false)
+  || storeCanReply s id
+  || s.world.replies.any fun out => (bridge.encode out).any (·.1 == id)
+
+def answers : List (Check.Property State) :=
+  [ .always "an answer is 503, the bridge's reading of a reply the store gave under its id, or 504 after its deadline passed"
+      fun s => s.handed.all fun (id, response) =>
+        response == busy
+          || (s.replies.any fun r => bridge.encode (Relay.relay (.store r)) == some (id, response))
+          || (response == timedOut && s.expired.contains id),
+    .always "a waiting request has its deadline armed and its call on its way" fun s =>
+      s.world.front.pending.all fun id => s.world.front.armed.contains id && onItsWay s id,
+    .sometimes "a request waits while its call is at the store" fun s =>
+      s.world.front.pending.any (storeCanReply s) ]
+
+def eventName : Direct.World.Event Q A → String
+  | .arrive .. => "arrive" | .expire _ => "expire" | .input _ => "input" | .take _ => "take"
+  | .output _ => "output" | .restart => "restart"
+
 def report :=
   Check.search model
-    [ .always "each event is a run of the relay behind the gate, to the state the path is in"
+    ([ .always "each event is a run of the relay behind the gate, to the state the path is in"
         simulated,
       .always "no request is answered twice" fun s => (s.handed.map (·.1)).Nodup,
       .always "at most one request waits" fun s => s.world.front.pending.length ≤ 1,
@@ -128,10 +174,64 @@ def report :=
         timedOutAt s 1 && s.replies.contains ⟨1, .committed 7⟩ && s.world.replies.isEmpty,
       .sometimes "the relay's answer waits for the gate" fun s => !s.world.replies.isEmpty,
       .sometimes "the process restarts with a call outstanding" fun s =>
-        s.restarts == 1 && s.store.worlds.any (!·.pending.isEmpty) ]
-    {} (fun
-      | .arrive .. => "arrive" | .expire _ => "expire" | .input _ => "input" | .take _ => "take"
-      | .output _ => "output" | .restart => "restart")
+        s.restarts == 1 && s.store.worlds.any (!·.pending.isEmpty) ] ++ answers)
+    {} eventName
+
+def answered (s : State) : Bool := requests.all fun (id, _) => s.handed.any (·.1 == id)
+
+def toTheEnd :=
+  Check.search { model with init := [{ restarts := 1 }] }
+    (answers ++
+      [ .sometimes "a run ends with both requests answered by the store's replies" fun s =>
+          answered s && s.handed.all fun (_, response) => response != busy && response != timedOut ])
+    { checkDeadlock := true, terminal := answered } eventName
+
+/-! The relay behind the gate as a system (`Lanes/Semantics/Relay.lean`), beside the store's
+model, on links that reorder and lose nothing. The checker fires a deadline at any moment, and a
+run that can go no further has answered every request. -/
+
+instance : (frontedSig (Relay.sig Q A)).Inspect := .fronted
+instance : (fronted (Relay.system Q A) bridge gate).Inspect := .fronted
+
+def storeBehind := Db.outside {} handler (Db.Db.empty []) (Direct.port (Q := Q) (A := A))
+
+/-- The client and the store: the requests not yet sent, the answers handed over, the replies
+the store gave and what its model remembers. -/
+structure Outer where
+  toSend : List (ReqId × Request) := requests
+  handed : List (ReqId × Response) := []
+  replies : List (Reply A) := []
+  store : Db.State Q A := storeBehind.init
+  deriving DecidableEq, Hashable
+
+def outer : Driver (frontedSig (Relay.sig Q A)) Outer where
+  init := {}
+  inputs d :=
+    d.toSend.map (fun (id, request) =>
+        (.inl (id, request), { d with toSend := d.toSend.erase (id, request) }))
+      ++ (Db.samples handler (Direct.port (Q := Q) (A := A)) true true d.store).filterMap fun x =>
+        match x, storeBehind.allow d.store x with
+        | .inr (.store r), some s => some (x, { d with store := s, replies := d.replies ++ [r] })
+        | _, _ => none
+  observe d
+    | .inl answer => { d with handed := d.handed ++ [answer] }
+    | .inr out => { d with store := storeBehind.observe d.store (.inr out) }
+
+def behind :=
+  Check.system (fronted (Relay.system Q A) bridge gate)
+    { env := { link := fun _ _ => Link.unordered }, driver := outer }
+    [ .always "an answer is 503, the bridge's reading of a reply the store gave under its id, or 504"
+        fun w => w.driver.handed.all fun (id, response) =>
+          response == busy || response == timedOut
+            || w.driver.replies.any fun r =>
+              bridge.encode (Relay.relay (.store r)) == some (id, response),
+      .sometimes "a request is answered by its transaction" fun w =>
+        w.driver.handed.contains (1, .text "7\n"),
+      .sometimes "a request is answered 504 and its transaction commits" fun w =>
+        w.driver.handed.contains (1, timedOut) && w.driver.replies.contains ⟨1, .committed 7⟩ ]
+    { checkDeadlock := true
+      terminal := fun w => w.driver.toSend.isEmpty
+        && requests.all fun (id, _) => w.driver.handed.any (·.1 == id) }
 
 def startSame : Bool :=
   same (SysState.init (fronted (Relay.system Q A) bridge gate) Direct.env)
@@ -179,7 +279,13 @@ def tests : List (String × Bool) :=
     ("direct: beside the store's model, every event is a run of the relay behind the gate",
       report.ok),
     ("direct: the check is not vacuous: an answer, a failure, an unknown, 503, 504 and a restart are reached",
-      report.witnesses.length == 7) ] ++ loopbackTests
+      report.witnesses.length == 8),
+    ("direct: with no restart, a run that can go no further has answered every request, with the "
+        ++ "store's reply or 504 after its deadline",
+      toTheEnd.ok && toTheEnd.witnesses.length == 2),
+    ("direct: behind the gate as a system, a run that can go no further has answered every "
+        ++ "request, with the store's reply or 504",
+      behind.ok && behind.witnesses.length == 2) ] ++ loopbackTests
 
 /-- `Http.serveHandler` over a socket, behind a gate that holds one request: a call that ends on
 another task, a request the gate refuses meanwhile, and a call that ends at once. -/

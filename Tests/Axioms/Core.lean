@@ -32,3 +32,6 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.System.Invariant.restarts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.System.Invariant.restarts
+
+/-- info: 'Lanes.SysState.step_handed' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.SysState.step_handed
