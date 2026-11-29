@@ -38,6 +38,10 @@ A call whose second statement passes `message_max` is not sent it: the call fail
 after one attempt, which is rolled back, and the next call on the pool's one connection commits.
 A call whose reply passes `replyBytes_max` fails the same way.
 
+An update is run in a `SERIALIZABLE` transaction and `pg_locks` read before it ends: `marks` has
+two unique indexes, and the update holds a predicate lock on one only when it changes that
+index's value.
+
 A store on a pool of two connections holds what is left of two blocks of ids. Its calls, one
 after another, take from the two in turn, each id once (`Ids.Supply`).
 -/
@@ -211,6 +215,44 @@ def inTurn (cfg : Client.Config) : Async (List (Result (List Int64))) := do
     { pool := ← Pool.new cfg { max := 2 }, handler := given, ids := ← Typed.Source.new ids }
   (List.range 8).mapM fun _ => store.call ()
 
+lanes_data structure Mark where
+  id : Int64
+  name : String
+  code : String
+  note : String
+  deriving DecidableEq, Repr
+  table marks key id
+    unique index byName on name
+    unique index byCode on code
+
+/-- An update of mark 1 to `name`, `code` and a new note, in a transaction of its own that is
+rolled back: whether it wrote, and the predicate locks it then held on each unique index. -/
+def updateLocks (s : Session) (name code : String) : Async (Option (Bool × String × String)) := do
+  let locks (index : Nat) :=
+    let name := Sql.quote (marks.table.name ++ "_" ++ ((marks.table.indexes[index]?.map (·.name)).getD ""))
+    s!"SELECT count(*) FROM pg_locks WHERE pid = pg_backend_pid() AND mode = 'SIReadLock' AND relation = '{name}'::regclass"
+  discard <| s.exec (.begin .serializable)
+  let update ← s.exec (.statement (Sql.statement
+    (.update marks.table [.int 1, .text name, .text code, .text "noted"])))
+  let byName ← exec s (locks 0)
+  let byCode ← exec s (locks 1)
+  discard <| s.exec .rollback
+  match update, byName, byCode with
+  | .rows u, .rows n, .rows c =>
+    match n.rows, c.rows with
+    | [[some n]], [[some c]] => return some (u.rows.length == 1, n, c)
+    | _, _ => return none
+  | _, _, _ => return none
+
+/-- Mark 1 is `("a", "x")` and mark 2 `("b", "y")`: an update of mark 1 that keeps both unique
+values, one that changes its name, and one that takes mark 2's code. -/
+def uniqueLocks (cfg : Client.Config) : Async (List (Option (Bool × String × String))) := do
+  let .ok s ← connect cfg | return []
+  discard <| exec s "INSERT INTO marks (id, name, code, note) VALUES (1, 'a', 'x', ''), (2, 'b', 'y', '')"
+  let answers ← [("a", "x"), ("c", "x"), ("a", "y")].mapM fun (name, code) => updateLocks s name code
+  s.close
+  return answers
+
 def reset (cfg : Client.Config) : Async (List String) := do
   match ← connect cfg with
   | .error _ => return ["cannot connect"]
@@ -218,10 +260,11 @@ def reset (cfg : Client.Config) : Async (List String) := do
     discard <| exec s "ROLLBACK PREPARED 'lanes_store_test'"
     discard <| exec s "DROP TABLE IF EXISTS tallies"
     discard <| exec s "DROP TABLE IF EXISTS blobs"
+    discard <| exec s "DROP TABLE IF EXISTS marks"
     discard <| exec s "DROP VIEW IF EXISTS modes"
     discard <| exec s s!"DROP SEQUENCE IF EXISTS {Sql.quote ids.name}"
     discard <| exec s "CREATE VIEW modes AS SELECT 'now'::text AS name, current_setting('transaction_read_only') AS read_only"
-    let errors ← Typed.create s [tallies.table, blobs.table] [ids]
+    let errors ← Typed.create s [tallies.table, blobs.table, marks.table] [ids]
     discard <| exec s "INSERT INTO tallies (name, count) VALUES ('a', 0), ('b', 0)"
     s.close
     return errors
@@ -248,6 +291,7 @@ def live : IO (List (String × Bool)) := do
   let inTurn ← (inTurn cfg).block
   let (large, largeCounted) ← (kept cfg cfg.conn.replyBytes_max [600000, 16, 16]).block
   let (long, longCounted) ← (kept cfg 8 [32, 32]).block
+  let uniqueLocks ← (uniqueLocks cfg).block
   let counted ← counts.read
   let page := Metrics.render (← counts.metrics)
   return unsent ++ [
@@ -279,6 +323,11 @@ def live : IO (List (String × Bool)) := do
     ("postgres store: a reply past replyBytes_max fails its call with 54000 after one attempt, and the connection answers the next",
       long == [.failed (.error "54000"), .failed (.error "54000")]
         && longCounted == { calls := 2, attempts := 2, errors := 2 }),
+    ("postgres store: an update that keeps its row's unique values writes and holds no predicate "
+        ++ "lock on a unique index; one that changes a value holds one on that index alone",
+      uniqueLocks.take 2 == [some (true, "0", "0"), some (true, "1", "0")]),
+    ("postgres store: an update to a unique value another row has does not write",
+      (uniqueLocks.drop 2).map (·.map (·.1)) == [some false]),
     ("postgres store: the counts are metrics for the server's page",
       page.contains "lanes_store_conflicts_total{kind=\"add\"} 1\n"
         && page.contains "lanes_store_calls_ended_total{kind=\"once\",outcome=\"conflict\"} 1\n") ]
