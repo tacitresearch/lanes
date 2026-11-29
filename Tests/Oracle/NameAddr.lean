@@ -54,6 +54,8 @@ def strictCases : List String :=
   ((Checks.Mail.package.cases 5000 0).toList.filterMap fun c => String.fromUTF8? c.input).filter
     fun s => (Address.of? s).isSome
 
+def run (n : Nat) (c : Char) : String := String.ofList (List.replicate n c)
+
 def tests : List (String × Bool) :=
   [ ("nameaddr: a name, an encoded name, a quoted local part and UTF-8",
       NameAddr.read? "Ann Lee <a@b.co>" == some ⟨"Ann Lee", "a", "b.co"⟩
@@ -64,7 +66,20 @@ def tests : List (String × Bool) :=
     ("nameaddr: a line break, an encoded one, a comment, a group and a literal are refused",
       ["a@b.co\r\nBcc: x@y.co", "=?UTF-8?Q?a=0D=0ABcc:_x?= <a@b.co>", "a@b.co (Ann)",
         "g: a@b.co;", "a@[1.2.3.4]", "=?KOI8-R?Q?a?= <a@b.co>", "=?UTF-8?B?!?= <a@b.co>",
-        "Ann <a@b.co", "Ann a@b.co", "", "<>", "\"\"@b.co"].all fun s => (NameAddr.read? s).isNone),
+        "Ann <a@b.co", "Ann a@b.co", "", "<>", "\"\"@b.co", "=?US-ASCII?Q?=E9?= <a@b.co>",
+        "=?UTF-8?Q?=7F?= <a@b.co>", "a@b.co;", "a..b@c.co"].all fun s => (NameAddr.read? s).isNone),
+    ("nameaddr: each charset is read, and only encoded words next to each other join",
+      NameAddr.read? "=?ISO-8859-1?Q?Andr=E9?= <a@b.co>" == some ⟨"André", "a", "b.co"⟩
+        && NameAddr.read? "=?us-ascii?q?Keith_Moore?= <a@b.co>" == some ⟨"Keith Moore", "a", "b.co"⟩
+        && NameAddr.read? "=?UTF-8?Q?a?= b =?UTF-8?Q?c?= =?UTF-8?Q?d?= <a@b.co>" == some ⟨"a b cd", "a", "b.co"⟩),
+    ("nameaddr: each bound is taken at the limit and refused one past it",
+      (NameAddr.read? (run 1015 'n' ++ " <a@b.co>")).isSome
+        && (NameAddr.read? (run 1016 'n' ++ " <a@b.co>")).isNone
+        && (NameAddr.read? (run 64 'l' ++ "@b.co")).isSome && (NameAddr.read? (run 65 'l' ++ "@b.co")).isNone
+        && (NameAddr.read? ("a@" ++ run 250 'd' ++ ".co")).isSome
+        && (NameAddr.read? ("a@" ++ run 251 'd' ++ ".co")).isNone
+        && (NameAddr.readList? (run 65530 ' ' ++ "a@b.co")).isSome
+        && (NameAddr.readList? (run 65531 ' ' ++ "a@b.co")).isNone),
     ("nameaddr: a list, and no empty entry",
       NameAddr.readList? "\"a, b\" <c@d.co>, e@f.co" == some [⟨"a, b", "c", "d.co"⟩, ⟨"", "e", "f.co"⟩]
         && (NameAddr.readList? "a@b.co,").isNone && (NameAddr.readList? "").isNone),
