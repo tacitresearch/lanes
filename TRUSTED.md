@@ -337,7 +337,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Authenticated encryption
 
-`native/aead.c`, 112 lines\
+`native/aead.c`, 114 lines\
 `Lanes/Lib/Crypto/Aead.lean`, 85 lines
 
 - **Does:** The C encrypts and decrypts with OpenSSL's AES-256-GCM and ChaCha20-Poly1305: the
@@ -361,7 +361,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Ed25519, X25519 and P-256
 
-`native/curve.c`, 125 lines\
+`native/curve.c`, 179 lines\
 `Lanes/Lib/Crypto/Ed25519.lean`, 51 lines\
 `Lanes/Lib/Crypto/X25519.lean`, 47 lines\
 `Lanes/Lib/Crypto/P256.lean`, 70 lines
@@ -581,7 +581,7 @@ an attempt as `Stage.begin` and `Stage.next` say.
 
 ### The C
 
-`native/lanes.c`, 253 lines\
+`native/lanes.c`, 228 lines\
 `Lanes/Lib/Crypto/Native.lean`, 76 lines\
 `Lanes/Runtime/IO/Park.lean`, 59 lines\
 `Lanes/Outside/IO/FileSystem.lean`, 102 lines
