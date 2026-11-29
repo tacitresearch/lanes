@@ -1,5 +1,6 @@
-// Op: parse (an address in, as RFC 5322 §3.4 writes one). net/mail's ParseAddress reads it; the
-// answer is its addr-spec and its display name.
+// Ops: parse (an address in, as RFC 5322 §3.4 writes one; net/mail's ParseAddress reads it, and
+// the answer is its addr-spec and its display name) and list (addresses between commas;
+// ParseAddressList reads them).
 package main
 
 import (
@@ -15,13 +16,24 @@ type address struct {
 
 func main() {
 	cases.Run(func(op string, in []byte) (any, bool) {
-		if op != "parse" {
-			panic("unknown op " + op)
+		switch op {
+		case "parse":
+			a, err := mail.ParseAddress(string(in))
+			if err != nil {
+				return nil, false
+			}
+			return address{Address: a.Address, Name: a.Name}, true
+		case "list":
+			list, err := mail.ParseAddressList(string(in))
+			if err != nil {
+				return nil, false
+			}
+			out := make([]address, len(list))
+			for i, a := range list {
+				out[i] = address{Address: a.Address, Name: a.Name}
+			}
+			return out, true
 		}
-		a, err := mail.ParseAddress(string(in))
-		if err != nil {
-			return nil, false
-		}
-		return address{Address: a.Address, Name: a.Name}, true
+		panic("unknown op " + op)
 	})
 }

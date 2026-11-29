@@ -576,3 +576,16 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Unicode.nfd_of_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Unicode.nfd_of_lt
+
+-- Lanes.Lib.Mail.AddressSound
+/-- info: 'Lanes.Mail.NameAddr.read?_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.NameAddr.read?_iff
+
+/-- info: 'Lanes.Mail.NameAddr.readList?_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.NameAddr.readList?_iff
+
+/-- info: 'Lanes.Mail.NameAddr.read?_clean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.NameAddr.read?_clean
+
+/-- info: 'Lanes.Mail.NameAddr.readList?_clean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mail.NameAddr.readList?_clean
