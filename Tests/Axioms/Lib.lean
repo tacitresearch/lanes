@@ -660,6 +660,12 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Unicode.Precis.Profile.enforce_enforce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Unicode.Precis.Profile.enforce_enforce
 
+/-- info: 'Lanes.Unicode.Precis.Profile.settle_of_enforce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.Precis.Profile.settle_of_enforce
+
+/-- info: 'Lanes.Unicode.Precis.Profile.equivalent_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.Precis.Profile.equivalent_iff
+
 -- Lanes.Lib.Unicode.NormalizeSound
 /-- info: 'Lanes.Unicode.nfd_nfd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Unicode.nfd_nfd
