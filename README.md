@@ -91,17 +91,13 @@ outlive it, or that several instances must agree on, lives in PostgreSQL
 
 ## Performance
 
-Hello world over HTTP/1.1 with keep-alive, requests a second, on a c7a.16xlarge, at commit
-70d61f52d0aa, 2026-11-27:
+`bench/README.md` has the benchmark beside Go's `net/http`: the method, the settings and every
+figure with its date, commit and machine.
 
-| Server | 1 connection | 16 | 64 | CPU |
-| --- | ---: | ---: | ---: | --- |
-| Go `net/http` | 29,870 | 125,809 | 137,938 | up to 12.8 cores |
-| Lanes | 11,395 | 34,516 | 37,098 | 3.2 cores, 85–101 µs a request |
-
-Lanes is about 4× behind Go at 64 connections at that commit. The benchmark's application is one
-actor, and the runtime then ran its steps on one thread, so its logic used one core; actors run
-free on worker threads, and this table was measured before that. The method and settings are in `bench/README.md`.
+- On a c7a.16xlarge on 2026-11-29, at 64 to 1,024 connections, 16 Lanes processes of 2 threads
+  served 113,378 to 120,047 database reads a second. Go served 124,685 to 134,283.
+- One Lanes process served 3,172 to 7,690 in the same run. It does not use a large machine, so
+  a deployment runs one process for every 2 cores (`docs/DEPLOY.md`).
 
 ## Quick start
 
