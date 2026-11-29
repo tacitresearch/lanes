@@ -133,11 +133,47 @@ def startSame : Bool :=
   same (SysState.init (fronted (Relay.system Q A) bridge gate) Direct.env)
     (Direct.abs bridge gate false {})
 
+/-! On `Http.Loopback`: a counter in a table, so that what one request wrote the next reads. -/
+
+lanes_data structure Count where
+  name : String
+  value : Int64
+  deriving DecidableEq, Repr, Hashable
+  table counts key name
+
+/-- `true` adds one and answers the count; `false` aborts. -/
+def counting : Handler Q A
+  | true => do
+    let c := (← counts.get [.text "main"]).getD { name := "main", value := 0 }
+    let _ ← counts.upsert { c with value := c.value + 1 }
+    return (c.value + 1).toInt.toNat
+  | false => .abort "refused"
+
+def loopback (gate : GateConfig := {}) : Loopback (Relay.system Q A) bridge gate :=
+  Loopback.handler bridge counting (Db.Db.empty [counts.table]) gate
+
+def answer (r : Except String Response) : Option (Nat × String) :=
+  r.toOption.map fun r => (r.status, (String.fromUTF8? r.body).getD "")
+
+def loopbackTests : List (String × Bool) :=
+  let (lb, first) := (loopback).get ["commit"]
+  let (lb, refused) := lb.get ["abort"]
+  let (lb, second) := lb.get ["commit"]
+  let (_, missing) := lb.get ["nowhere"]
+  let (_, full) := (loopback { maxPending := 0 }).get ["commit"]
+  [ ("direct: on the loopback a request is answered by its transaction", answer first == some (200, "1\n")),
+    ("direct: on the loopback a transaction that aborts is answered as failed, and writes nothing",
+      answer refused == some (503, "failed\n") && answer second == some (200, "2\n")),
+    ("direct: on the loopback a request the bridge does not decode never reaches the store",
+      (answer missing).map (·.1) == some 404),
+    ("direct: on the loopback a request beyond maxPending is answered 503",
+      answer full == some (503, "the system is busy\n")) ]
+
 def tests : List (String × Bool) :=
   [ ("direct: the path's start is the specification's", startSame),
     ("direct: beside the store's model, every event is a run of the relay behind the gate",
       report.ok),
     ("direct: the check is not vacuous: an answer, a failure, 503, 504 and a restart are reached",
-      report.witnesses.length == 6) ]
+      report.witnesses.length == 6) ] ++ loopbackTests
 
 end Tests.Direct

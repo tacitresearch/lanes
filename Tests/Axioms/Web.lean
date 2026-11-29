@@ -256,6 +256,26 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Front.World.answered_le_arrived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Front.World.answered_le_arrived
 
+-- Lanes.Web.Http.DirectSound
+
+/-- info: 'Lanes.Http.Direct.sim_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Direct.sim_step
+
+/-- info: 'Lanes.Http.Direct.World.refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Direct.World.refines
+
+/-- info: 'Lanes.Http.Direct.World.answered_le_arrived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Direct.World.answered_le_arrived
+
+/-- info: 'Lanes.Http.Direct.World.run_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Direct.World.run_bounded
+
+/-- info: 'Lanes.Http.Direct.World.expire_answers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Direct.World.expire_answers
+
+/-- info: 'Lanes.Http.Direct.World.late_answer_dropped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Direct.World.late_answer_dropped
+
 /-- info: 'Lanes.Http.Front.run_answered_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Front.run_answered_le
 

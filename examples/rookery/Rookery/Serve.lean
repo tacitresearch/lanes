@@ -4,9 +4,9 @@ import Lanes.Services.Postgres
 /-!
 # Serving rookery
 
-The relay behind the gate, its calls run on PostgreSQL by the typed store's driver
-(`Postgres.Typed.serve`), after the migrations not yet run and a check that the tables are the
-declared ones (`Postgres.Typed.prepare`). `arrive` gives `Web.arrive` the time, 16 random bytes
+The gate, and behind it each request's transaction run on PostgreSQL by the typed store's
+driver (`Postgres.Typed.serve`), after the migrations not yet run and a check that the tables
+are the declared ones (`Postgres.Typed.prepare`). `arrive` gives `Web.arrive` the time, 16 random bytes
 and, for a log-in, the hash stored for its name, read in a transaction of its own; it decides
 nothing (rule 3.9).
 -/
@@ -19,7 +19,6 @@ structure Deployment where
   config : Config := {}
   settings : Web.Settings
   server : ServerConfig
-  runtime : Runtime.Config := {}
   postgres : Postgres.Client.Config
   /-- Each a file's name and its text. -/
   migrations : List (String × String)
@@ -52,8 +51,7 @@ def start (d : Deployment) : Async (Except (List String) (Server (Site d))) := d
   let pool ← Postgres.Pool.new d.postgres
   let store : Postgres.Typed.Store Ask Response := { pool, handler := handler d.config }
   let hashes : Postgres.Typed.Store String (Option String) := { pool, handler := hashOf }
-  return .ok (← Postgres.Typed.serve (Relay.system Ask Response) (Web.bridge d.settings)
-    (Relay.port Ask Response) store
-    { d.server with streams := some Web.streams } d.runtime (arrive := some (arrive d.settings hashes)))
+  return .ok (← Postgres.Typed.serve (Web.bridge d.settings) store
+    { d.server with streams := some Web.streams } (arrive := some (arrive d.settings hashes)))
 
 end Rookery.Serve
