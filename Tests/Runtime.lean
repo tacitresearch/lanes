@@ -309,6 +309,44 @@ def budgetTest : Async (List (String × Bool)) := do
   rt.stop
   return results
 
+/-! A timer armed as a boot actor recovers counts from the start, as one armed by a step does. -/
+
+inductive BootTick where
+  | now
+  | soon
+  | late
+  deriving DecidableEq, Repr, Hashable
+
+abbrev bootTimerSig : Signature where
+  Id := Unit
+  Msg _ := BootTick
+  In := Unit
+  Out := BootTick
+
+def bootSoon_ms : Nat := 80
+
+abbrev bootTimer : System bootTimerSig where
+  State _ := Unit
+  actor _ := { init := (), step := fun _ m => ((), [.emit m]),
+               recover := fun _ => ((), [.after 0 .now, .after bootSoon_ms .soon,
+                 .after 60000 .late]) }
+  accept _ := ⟨(), .now⟩
+  boot := [()]
+
+def bootTimerTest : Async (List (String × Bool)) := do
+  let outputs ← IO.mkRef #[]
+  let t0 ← IO.monoMsNow
+  let rt ← Runtime.start bootTimer {} fun out => do
+    outputs.modify (·.push (out, (← IO.monoMsNow) - t0))
+  Async.sleep 400
+  let seen ← outputs.get
+  rt.stop
+  return [
+    ("boot timer: one armed for now fires, one for later no earlier than asked",
+      seen.map (·.1) == #[.now, .soon] && seen.all fun (m, at_ms) => m != .soon || at_ms ≥ bootSoon_ms),
+    ("boot timer: one armed for a minute has not fired after 400 ms",
+      !seen.any (·.1 == .late)) ]
+
 /-! The one thing the shell is trusted for: handing outputs on, all of them, in order. -/
 
 abbrev burstSig : Signature where
@@ -742,6 +780,6 @@ def tests : IO (List (String × Bool)) := do
     ++ (← restingTest.block) ++ (← fanTest.block) ++ (← contextTest.block)
     ++ (← watchdogTest.block) ++ (← watchdogStopTest.block) ++ (← parkerTest)
     ++ (← highWaterTest.block) ++ (← overflowTest.block) ++ (← runawayTest.block)
-    ++ (← timerCountTest.block)
+    ++ (← timerCountTest.block) ++ (← bootTimerTest.block)
 
 end Tests.Runtime

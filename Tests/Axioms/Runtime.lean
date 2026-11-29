@@ -110,6 +110,12 @@ import Lanes.Semantics
 /-- info: 'Lanes.Sched.Step.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Sched.Step.sound
 
+/-- info: 'Lanes.Sched.Slot.put_deadlines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sched.Slot.put_deadlines
+
+/-- info: 'Lanes.Sched.Slot.boot_deadlines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sched.Slot.boot_deadlines
+
 /-- info: 'Lanes.Sched.Step.inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Sched.Step.inv
 

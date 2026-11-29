@@ -203,6 +203,12 @@ def put (now_ms : Nat) (r : sys.State i × List (Effect σ i)) (s : Slot sys i) 
   let c := c.reverse
   if r.2.any Effect.isStop then down s c else (s, c)
 
+/-- Start the actor at `now_ms`, as `SysState.init` does: it recovers, told the default moment,
+and its timers count from `now_ms`. -/
+def boot (now_ms : Nat) (s : Slot sys i) : Slot sys i × Commit σ i :=
+  ({ s with cell := { s.cell with up := true } } : Slot sys i).put now_ms
+    ((sys.actor i).recoverAt {} s.cell.state)
+
 /-- The state of an actor that no worker holds: its state between two steps. -/
 def peek? (s : Slot sys i) : Option (sys.State i) :=
   if s.status = .running then none else some s.cell.state

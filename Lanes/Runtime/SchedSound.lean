@@ -251,6 +251,40 @@ theorem put_eq (now_ms : Nat) (r : sys.State i × List (Effect σ i)) (s : Slot 
   rcases f with ⟨s', c'⟩
   simp
 
+/-- The deadline of the timer an effect arms at `now_ms`. -/
+def deadline? (now_ms : Nat) : Effect σ i → Option Nat
+  | .after delay_ms _ => some (now_ms + delay_ms)
+  | _ => none
+
+theorem perform_fold_deadlines (now_ms : Nat) (effs : List (Effect σ i)) :
+    ∀ (s : Slot sys i) (c : Commit σ i),
+      (effs.foldl (perform now_ms) (s, c)).2.armed.map (·.2.deadline_ms)
+        = c.armed.map (·.2.deadline_ms) ++ effs.filterMap (deadline? now_ms) := by
+  induction effs with
+  | nil => intro s c; simp
+  | cons eff effs ih =>
+    intro s c
+    rw [List.foldl_cons]
+    cases eff <;> simp [perform, ih, List.filterMap_cons, deadline?]
+
+/-- Each timer a step arms is due its delay after `now_ms`, the clock reading the step is
+written back with. -/
+theorem put_deadlines (now_ms : Nat) (r : sys.State i × List (Effect σ i)) (s : Slot sys i) :
+    (s.put now_ms r).2.armed.map (·.2.deadline_ms) = r.2.filterMap (deadline? now_ms) := by
+  rw [put_eq]
+  have := perform_fold_deadlines now_ms r.2 { s with cell := { s.cell with state := r.1 } } {}
+  split
+  rename_i s' c heq
+  rw [heq] at this
+  split <;> simpa [down] using this
+
+/-- Each timer an actor arms as it boots is due its delay after `now_ms`: none is due at once
+but one armed for now. -/
+theorem boot_deadlines (now_ms : Nat) (s : Slot sys i) :
+    (s.boot now_ms).2.armed.map (·.2.deadline_ms)
+      = ((sys.actor i).recoverAt {} s.cell.state).2.filterMap (deadline? now_ms) :=
+  put_deadlines now_ms _ _
+
 theorem perform_fold (now_ms : Nat) (effs : List (Effect σ i)) :
     ∀ (s : Slot sys i) (cm : Commit σ i) (c : SysState sys),
       c.timers i = s.cell.timers.map (·.1) →
