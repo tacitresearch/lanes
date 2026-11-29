@@ -108,6 +108,13 @@ def modelTests : List (String × Bool) :=
       (Rpc.outside runPort (Multipart.server tag [((), [p2])])).allows
           [call 0 (.get ()), ans 0 (.found [p2])]
         && !run [call 0 (.get ()), ans 0 (.found [p2])]),
+    ("multipart model: gone only after another call's Complete or abort, and nothing read then settles it",
+      !run (begun ++ [call 1 (.abort 7), ans 1 .gone])
+        && run (begun ++ [call 1 (.abort 7), lost 1, call 2 (.abort 7), ans 2 .gone])
+        && run (parts ++ [call 3 (.complete () 7 listing), lost 3, call 4 (.abort 7), ans 4 .gone,
+          call 5 (.get ()), ans 5 (.found [p1, p2])])
+        && !run (parts ++ [call 3 (.complete () 7 listing), lost 3, call 4 (.abort 7), ans 4 .gone,
+          call 5 (.get ()), ans 5 .missing, call 6 (.get ()), ans 6 (.found [p1, p2])])),
     ("multipart model: an upload id is issued once",
       !run (begun ++ [call 1 (.create ()), ans 1 (.created 7)])) ]
 

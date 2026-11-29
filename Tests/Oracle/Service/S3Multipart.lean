@@ -14,7 +14,8 @@ a bucket made for the run:
   with the first part 1's ETag and one with an ETag no part has, both refused, the Complete with
   the parts listed, made twice, and the object read;
 - an upload of two parts under 5 MiB, whose Complete is refused, aborted, a part sent after the
-  abort, the key read, and a Complete after the abort, refused as gone.
+  abort, the key read, a Complete after the abort, and an abort of it and of the completed
+  upload, both refused as gone.
 
 A part is recorded as its size and its MD5 and SHA-256, not its bytes, and the model's tag of a
 part is the ETag S3 gives it, the MD5 in quotes; an object read is recorded as its pieces, cut at
@@ -274,9 +275,9 @@ def body (a : Option Answer) : ByteArray :=
   | some (.object _ got) => got
   | _ => .empty
 
-/-- A part sent after its upload was aborted: S3 answers `404 NoSuchUpload`. A known difference:
-moto 5.2.6 looks the upload up without checking that it is there, and answers `500`. Either is a
-refusal to the model. -/
+/-- A part or a Complete sent after its upload was aborted: S3 answers `404 NoSuchUpload`. A
+known difference: moto 5.2.6 looks the upload up without checking that it is there, and answers
+`500`. Either is a refusal to the model. -/
 def goneOrKnown : Option Answer → Bool
   | some (.refused 404 "NoSuchUpload") | some (.refused 500 _) => true
   | _ => false
@@ -313,6 +314,8 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   let afterAbort ← r.part small id3 ⟨1, by decide⟩ "x".toUTF8
   let nothing ← r.get small []
   let late ← r.complete small id3 [(1, etagOf s1), (2, etagOf s2)]
+  let abortedAgain ← r.call (.abortUpload (k small) id3) (some (.abort (← r.upload id3)))
+  let abortCompleted ← r.call (.abortUpload (k key) id) (some (.abort (← r.upload id)))
   let head ← r.call (.head (k "big/a.bin")) none
   let lines := (← r.lines.get).toList
   return ([
@@ -331,8 +334,11 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
       tooSmall == some (.refused 400 "EntityTooSmall") && aborted == some .deleted
         && goneOrKnown afterAbort),
     ("s3 multipart on moto: the aborted upload's key holds nothing", nothing == some .missing),
-    (s!"s3 multipart on moto: a Complete of the aborted upload is refused as gone: {said late}",
-      late == some (.refused 404 "NoSuchUpload")),
+    (s!"s3 multipart on moto: a Complete of the aborted upload is refused: {said late}",
+      goneOrKnown late),
+    (s!"s3 multipart on moto: an abort of an upload aborted, and of one completed, is refused as gone: {said abortedAgain}, {said abortCompleted}",
+      abortedAgain == some (.refused 404 "NoSuchUpload")
+        && abortCompleted == some (.refused 404 "NoSuchUpload")),
     ("s3 multipart on moto: a `HEAD` of the completed object answers the ETag the Complete did",
       match head, phase with
       | some (.found info), .done (some e) => info.etag == some e
