@@ -24,11 +24,23 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.Db.Columns.table
 
 -- Lanes.Db.ContractSound
-/-- info: 'Lanes.Db.Keeps.serial' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Keeps.serial
+/-- info: 'Lanes.Db.Record.numbered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Record.numbered
 
-/-- info: 'Lanes.Db.outside_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.outside_after
+/-- info: 'Lanes.Db.Keeps.orders' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Keeps.orders
+
+/-- info: 'Lanes.Db.Keeps.answered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Keeps.answered
+
+/-- info: 'Lanes.Db.Runs.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Runs.invariant
+
+/-- info: 'Lanes.Db.Runs.allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Runs.allowed
+
+/-- info: 'Lanes.Db.Runs.of_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Runs.of_allowed
 
 -- Lanes.Db.Ids
 /-- info: 'Lanes.Db.Ids.Supply.given_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/

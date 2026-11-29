@@ -341,6 +341,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Direct.World.refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Direct.World.refines
 
+/-- info: 'Lanes.Http.Direct.World.record_refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Direct.World.record_refines
+
 /-- info: 'Lanes.Http.Direct.World.answered_le_arrived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Direct.World.answered_le_arrived
 

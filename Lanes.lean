@@ -45,6 +45,7 @@ public import Lanes.Db.Query
 public import Lanes.Db.ReadOnly
 public import Lanes.Db.Relay
 public import Lanes.Db.Retry
+public import Lanes.Db.Store
 public import Lanes.Db.Txn
 public import Lanes.Db.Worker
 public import Lanes.Lib.Crypto.Certificate

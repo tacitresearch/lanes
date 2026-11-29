@@ -7,7 +7,7 @@ module
 public import Lanes.Db.Contract
 public import Lanes.Db.Sound
 
-/-! What the contract of a store gives an application. -/
+/-! What the contract of a store gives an application, and that it is the model's. -/
 
 @[expose] public section
 
@@ -15,19 +15,31 @@ namespace Lanes.Db
 
 variable {Q A : Type}
 
-/-- One transaction after another, each a call's at one of its contexts: from `db`, with these
-answers, to the last database. -/
-inductive Serial (h : Handler Q A) (ctxs : Call Q → List (Handler.Ctx h.ids)) (db : Db) :
-    List (Call Q × A) → Db → Prop where
-  | nil : Serial h ctxs db [] db
-  | snoc {order : List (Call Q × A)} {db₁ db₂ : Db} (c : Call Q) (x : Handler.Ctx h.ids) (a : A) :
-      Serial h ctxs db order db₁ → x ∈ ctxs c → (h.txnAt x c.request).run db₁ = .ok (a, db₂) →
-      Serial h ctxs db (order ++ [(c, a)]) db₂
+/-! ## Numbers -/
 
-namespace Record
+theorem pair_inj {a b c d : Nat} (h : pair a b = pair c d) : a = c ∧ b = d := by
+  simp only [pair] at h
+  have key : ∀ {s t x y : Nat}, x ≤ s → s < t → s * s + x ≠ t * t + y := by
+    intro s t x y hx hst he
+    have := Nat.mul_le_mul (Nat.succ_le_of_lt hst) (Nat.succ_le_of_lt hst)
+    simp only [Nat.succ_eq_add_one, Nat.add_mul, Nat.mul_add, Nat.one_mul, Nat.mul_one] at this
+    omega
+  have hsum : a + b = c + d := by
+    rcases Nat.lt_trichotomy (a + b) (c + d) with hlt | heq | hlt
+    · exact absurd h (key (Nat.le_add_right a b) hlt)
+    · exact heq
+    · exact absurd h.symm (key (Nat.le_add_right c d) hlt)
+  rw [hsum] at h
+  omega
 
-theorem mem_calls {r : Record Q A} {c : Call Q} : c ∈ r.calls ↔ .inl c ∈ r := by
-  simp only [calls, List.mem_filterMap]
+theorem Caller.number_inj {w v : Caller} {a b : Nat} (h : w.number a = v.number b) : w = v ∧ a = b := by
+  obtain ⟨hw, hid⟩ := pair_inj h
+  obtain ⟨hp, hi⟩ := pair_inj hw
+  cases w; cases v
+  simp_all
+
+theorem Flat.mem_calls {r : Flat Q A} {c : Call Q} : c ∈ r.calls ↔ .inl c ∈ r := by
+  simp only [Flat.calls, List.mem_filterMap]
   constructor
   · rintro ⟨e, he, hc⟩
     cases e with
@@ -35,58 +47,487 @@ theorem mem_calls {r : Record Q A} {c : Call Q} : c ∈ r.calls ↔ .inl c ∈ r
     | inr _ => cases hc
   · exact fun h => ⟨_, h, rfl⟩
 
-theorem calls_append (r r' : Record Q A) : Record.calls (r ++ r') = r.calls ++ r'.calls :=
+theorem Flat.calls_append (r r' : Flat Q A) : Flat.calls (r ++ r') = r.calls ++ r'.calls :=
   List.filterMap_append
 
-end Record
+/-- **Callers are put together**: however the parts of a record interleave, its calls are numbered
+apart once each caller numbers its own apart. -/
+theorem Record.numbered (r : Record Q A) (h : ∀ who, ((r.ofCaller who).calls.map (·.id)).Nodup) :
+    r.Numbered := by
+  induction r with
+  | nil => simp [Record.Numbered, Record.flat, Flat.calls]
+  | cons e r ih =>
+    obtain ⟨who, e⟩ := e
+    have hr : Record.Numbered r := ih fun v => by
+      refine List.Nodup.sublist (List.Sublist.map _ ?_) (h v)
+      simp only [Record.ofCaller, Flat.calls]
+      exact (((List.sublist_cons_self ..).filter _).map _).filterMap _
+    cases e with
+    | inr p => simpa [Record.Numbered, Record.flat, Flat.calls, Record.number] using hr
+    | inl c =>
+      simp only [Record.Numbered, Record.flat, Flat.calls, List.map_cons, Record.number,
+        List.filterMap_cons, List.nodup_cons] at hr ⊢
+      refine ⟨fun hm => ?_, hr⟩
+      obtain ⟨d, hd, hid⟩ := List.mem_map.mp hm
+      obtain ⟨⟨v, e⟩, he, hed⟩ := List.mem_map.mp (Flat.mem_calls.mp hd)
+      cases e with
+      | inr p => cases hed
+      | inl f =>
+        simp only [Sum.inl.injEq] at hed
+        subst hed
+        obtain ⟨rfl, hfc⟩ := Caller.number_inj hid
+        have := h v
+        simp only [Record.ofCaller, List.filter_cons, decide_true, ↓reduceIte, List.map_cons, Flat.calls,
+          List.filterMap_cons, List.nodup_cons] at this
+        refine this.1 (List.mem_map.mpr ⟨f, ?_, hfc⟩)
+        exact Flat.mem_calls.mpr (List.mem_map.mpr ⟨(v, .inl f), List.mem_filter.mpr ⟨he, by simp⟩, rfl⟩)
 
-variable [DecidableEq Q] [DecidableEq A] {h : Handler Q A} {ctxs : Call Q → List (Handler.Ctx h.ids)}
+/-! ## One at a time -/
 
-/-! ## The record of a system's run -/
+/-- One transaction after another, each a call's at its context: from `db`, with these answers,
+to the last database. -/
+inductive Serial (h : Handler Q A) (ctx : Call Q → Handler.Ctx h.ids) (db : Db) :
+    List (Call Q × A) → Db → Prop where
+  | nil : Serial h ctx db [] db
+  | snoc {order : List (Call Q × A)} {db₁ db₂ : Db} (c : Call Q) (a : A) :
+      Serial h ctx db order db₁ → (h.txnAt (ctx c) c.request).run db₁ = .ok (a, db₂) →
+      Serial h ctx db (order ++ [(c, a)]) db₂
 
-/-- The events of a run a store sees: all but the inputs that are no reply. -/
-def Port.mine {σ : Signature} (port : Port σ Q A) : Event σ → Bool :=
-  Outside.mine (fun x => (port.replied x).isSome) true
+theorem Serial.invariant {h : Handler Q A} {ctx : Call Q → Handler.Ctx h.ids} {start db : Db}
+    {order : List (Call Q × A)} {I : Db → Prop} (hs : Serial h ctx start order db) (hstart : I start)
+    (hI : Preserves h I) : I db := by
+  induction hs with
+  | nil => exact hstart
+  | snoc c a _ hrun ih => exact hI _ _ _ _ _ ih hrun
 
-/-- **The contract speaks of every system that calls the store.** On the events of a run the
-model of the store (`outside`) is the model on the run's record. So whatever is proved of a
-system beside that model holds beside a store that keeps the contract, be it the relay on
-tasks or on a loop, whose runs show the same calls and replies (`Http.Direct.World.refines`). -/
-theorem outside_after {σ : Signature} (cfg : Config) (port : Port σ Q A) (start : Db)
-    (events : List (Event σ)) :
-    (outside cfg h start port ctxs).after (events.filter port.mine)
-      = ({ worlds := [{ db := start }] } : State Q A).run cfg h ctxs
-          (port.record (events.filterMap Event.visible)) := by
-  suffices ∀ s : State Q A, (events.filter port.mine).foldlM (outside cfg h start port ctxs).see s
-      = s.run cfg h ctxs (port.record (events.filterMap Event.visible)) from this _
-  induction events with
-  | nil => intro s; rfl
-  | cons ev events ih =>
-    intro s
-    cases ev with
-    | input x =>
-      cases hx : port.replied x with
-      | none => simpa [Port.mine, Outside.mine, hx, Event.visible, Event.timed, Port.record,
-          Port.seen] using ih s
-      | some r =>
-        simp only [List.filter_cons, Port.mine, Outside.mine, hx, Option.isSome_some, beq_self_eq_true,
-          ↓reduceIte, List.foldlM_cons, Outside.see, outside, Option.bind_some, List.filterMap_cons,
-          Event.visible, Event.timed, Port.record, Port.seen, Option.map_some, State.run]
-        cases s.allow h ctxs r with
-        | none => rfl
-        | some s' => exact ih s'
-    | output out =>
-      simp only [List.filter_cons, Port.mine, Outside.mine, ↓reduceIte, List.foldlM_cons, Outside.see,
-        outside, List.filterMap_cons, Event.visible, Event.timed, Port.record, Port.seen]
-      cases hc : port.call out with
-      | none => exact ih s
-      | some c => exact ih (s.observe cfg c)
-    | _ => exact ih s
+theorem Serial.ran {h : Handler Q A} {ctx : Call Q → Handler.Ctx h.ids} {start db : Db}
+    {order : List (Call Q × A)} {I : Db → Prop} (hs : Serial h ctx start order db) (hstart : I start)
+    (hI : Preserves h I) {c : Call Q} {a : A} (hc : (c, a) ∈ order) :
+    ∃ db₁ db₂, I db₁ ∧ (h.txnAt (ctx c) c.request).run db₁ = .ok (a, db₂) ∧ I db₂ := by
+  induction hs with
+  | nil => cases hc
+  | snoc d b hs hrun ih =>
+    rcases List.mem_append.mp hc with hc | hc
+    · exact ih hc
+    · cases List.mem_singleton.mp hc
+      exact ⟨_, _, hs.invariant hstart hI, hrun, hI _ _ _ _ _ (hs.invariant hstart hI) hrun⟩
 
-/-! ## What the contract gives -/
+/-- What an order of some of a record's calls, from `start` to `db`, is to the record. -/
+structure Orders (h : Handler Q A) (ctx : Call Q → Handler.Ctx h.ids) (start : Db) (r : Flat Q A)
+    (order : List (Call Q × A)) (db : Db) : Prop where
+  serial : Serial h ctx start order db
+  once : (order.map (·.1.id)).Nodup
+  /-- In real time: whatever had been sent and answered at some point, some first part of the
+  order has only calls sent by then, and every call answered committed by then. -/
+  time : ∀ r₁, r₁ <+: r → ∃ part, part <+: order ∧ (∀ c ∈ part.map (·.1), .inl c ∈ r₁) ∧
+    ∀ id a, .inr ⟨id, .committed a⟩ ∈ r₁ → ∃ c, (c, a) ∈ part ∧ c.id = id
+  failed : ∀ id why, .inr ⟨id, .failed why⟩ ∈ r → id ∉ order.map (·.1.id)
+  /-- A call answered aborted aborts so on the database some first part of the order leaves. -/
+  aborted : ∀ id why, .inr ⟨id, .failed (.aborted why)⟩ ∈ r → ∃ c part db₁, .inl c ∈ r ∧ c.id = id ∧
+    part <+: order ∧ Serial h ctx start part db₁ ∧ (h.txnAt (ctx c) c.request).run db₁ = .error why
 
-theorem State.run_ne_nil (cfg : Config) : ∀ {r : Record Q A} {s s' : State Q A}, s.worlds ≠ [] →
-    s.run cfg h ctxs r = some s' → s'.worlds ≠ [] := by
+variable [DecidableEq Q] [DecidableEq A] {h : Handler Q A} {ctx : Call Q → Handler.Ctx h.ids} {start : Db}
+
+/-- What the run knows: each call is in one place, and those that took effect are in `order`. -/
+structure Explains (h : Handler Q A) (ctx : Call Q → Handler.Ctx h.ids) (start : Db)
+    (r : Flat Q A) (w : World Q A) (aborts : List (Nat × String)) (order : List (Call Q × A)) : Prop where
+  serial : Serial h ctx start order w.db
+  refused : w.refused = []
+  sent : ∀ c, c ∈ order.map (·.1) ++ (w.pending ++ w.lost) → .inl c ∈ r
+  once : ((order.map (·.1) ++ (w.pending ++ w.lost)).map (·.id)).Nodup
+  done : ∀ id a, (id, a) ∈ w.done → ∃ c, (c, a) ∈ order ∧ c.id = id
+  time : ∀ r₁, r₁ <+: r → ∃ part, part <+: order ∧ (∀ c ∈ part.map (·.1), .inl c ∈ r₁) ∧
+    ∀ id a, .inr ⟨id, .committed a⟩ ∈ r₁ → ∃ c, (c, a) ∈ part ∧ c.id = id
+  failed : ∀ id why, .inr ⟨id, .failed why⟩ ∈ r →
+    id ∉ (order.map (·.1) ++ (w.pending ++ w.lost)).map (·.id) ∧ ∃ c, .inl c ∈ r ∧ c.id = id
+  seen : ∀ id why, (id, why) ∈ aborts → ∃ c part db₁, .inl c ∈ r ∧ c.id = id ∧
+    part <+: order ∧ Serial h ctx start part db₁ ∧ (h.txnAt (ctx c) c.request).run db₁ = .error why
+  aborted : ∀ id why, .inr ⟨id, .failed (.aborted why)⟩ ∈ r → (id, why) ∈ aborts
+
+namespace Explains
+
+variable {r : Flat Q A} {w : World Q A} {seen : List (Nat × String)} {order : List (Call Q × A)}
+
+omit [DecidableEq Q] [DecidableEq A] in
+/-- After one more event, what is said of every first part of the record. -/
+theorem time_snoc (e : Explains h ctx start r w seen order) {x : Call Q ⊕ Reply A}
+    (hx : ∀ id a, x = .inr ⟨id, .committed a⟩ → ∃ c, (c, a) ∈ order ∧ c.id = id) :
+    ∀ r₁, r₁ <+: r ++ [x] → ∃ part, part <+: order ∧ (∀ c ∈ part.map (·.1), .inl c ∈ r₁) ∧
+      ∀ id a, .inr ⟨id, .committed a⟩ ∈ r₁ → ∃ c, (c, a) ∈ part ∧ c.id = id := by
+  intro r₁ hr
+  rcases List.prefix_concat_iff.mp hr with rfl | hr
+  · obtain ⟨part, hpart, -, hcom⟩ := e.time r (List.prefix_refl r)
+    refine ⟨order, List.prefix_refl _, fun c hc =>
+      List.mem_append_left _ (e.sent c (List.mem_append_left _ hc)), fun id a hm => ?_⟩
+    rcases List.mem_append.mp hm with hm | hm
+    · obtain ⟨c, hc, hid⟩ := hcom id a hm
+      exact ⟨c, hpart.subset hc, hid⟩
+    · exact hx id a (List.mem_singleton.mp hm).symm
+  · exact e.time r₁ hr
+
+omit [DecidableEq Q] [DecidableEq A] in
+theorem call (e : Explains h ctx start r w seen order) {c : Call Q} (hc : c.id ∉ r.calls.map (·.id)) :
+    Explains h ctx start (r ++ [.inl c]) { w with pending := w.pending ++ [c] } seen order := by
+  have hnew : ∀ d, .inl d ∈ r → d.id ≠ c.id := fun d hd heq =>
+    hc (List.mem_map.mpr ⟨d, Flat.mem_calls.mpr hd, heq⟩)
+  have hperm : (order.map (·.1) ++ ((w.pending ++ [c]) ++ w.lost)).Perm
+      (c :: (order.map (·.1) ++ (w.pending ++ w.lost))) := by
+    rw [List.append_assoc]
+    exact (List.perm_middle.append_left _).trans List.perm_middle
+  have hmem : ∀ id, id ∈ (order.map (·.1) ++ ((w.pending ++ [c]) ++ w.lost)).map (·.id) →
+      id = c.id ∨ id ∈ (order.map (·.1) ++ (w.pending ++ w.lost)).map (·.id) := fun id hm =>
+    List.mem_cons.mp ((hperm.map _).mem_iff.mp hm)
+  refine ⟨e.serial, e.refused, ?_, ?_, e.done, e.time_snoc (by simp), ?_, ?_, ?_⟩
+  · intro d hd
+    rcases List.mem_cons.mp (hperm.mem_iff.mp hd) with rfl | hd
+    · simp
+    · exact List.mem_append_left _ (e.sent d hd)
+  · refine (hperm.map _).nodup_iff.mpr (List.nodup_cons.mpr ⟨fun hm => ?_, e.once⟩)
+    obtain ⟨d, hd, hid⟩ := List.mem_map.mp hm
+    exact hnew d (e.sent d hd) hid
+  · intro id why hf
+    obtain ⟨hn, d, hd, hid⟩ := e.failed id why (by simpa using hf)
+    refine ⟨fun hm => ?_, d, List.mem_append_left _ hd, hid⟩
+    rcases hmem id hm with heq | hm
+    · exact hnew d hd (hid.trans heq)
+    · exact hn hm
+  · intro id why hm
+    obtain ⟨d, part, db, hd, hrest⟩ := e.seen id why hm
+    exact ⟨d, part, db, List.mem_append_left _ hd, hrest⟩
+  · exact fun id why hm => e.aborted id why (by simpa using hm)
+
+omit [DecidableEq Q] [DecidableEq A] in
+theorem took (e : Explains h ctx start r w seen order) {w' : World Q A} {c : Call Q} {a : A}
+    (hrun : (h.txnAt (ctx c) c.request).run w.db = .ok (a, w'.db))
+    (hcalls : (c :: (w'.pending ++ w'.lost)).Perm (w.pending ++ w.lost))
+    (hdone : w'.done = w.done ++ [(c.id, a)] ∨ w'.done = w.done) (hrefused : w'.refused = w.refused) :
+    Explains h ctx start r w' seen (order ++ [(c, a)]) := by
+  have hperm : ((order ++ [(c, a)]).map (·.1) ++ (w'.pending ++ w'.lost)).Perm
+      (order.map (·.1) ++ (w.pending ++ w.lost)) := by
+    rw [List.map_append, List.append_assoc]
+    exact hcalls.append_left _
+  have hmore : order <+: order ++ [(c, a)] := List.prefix_append ..
+  refine ⟨.snoc c a e.serial hrun, hrefused ▸ e.refused, fun d hd => e.sent d (hperm.mem_iff.mp hd),
+    (hperm.map _).nodup_iff.mpr e.once, ?_, ?_, ?_, ?_, e.aborted⟩
+  · intro id b hm
+    have : (id, b) ∈ w.done ∨ (id, b) = (c.id, a) := by
+      rcases hdone with hd | hd <;> rw [hd] at hm
+      · simpa using hm
+      · exact .inl hm
+    rcases this with hm | heq
+    · obtain ⟨d, hd, hid⟩ := e.done id b hm
+      exact ⟨d, List.mem_append_left _ hd, hid⟩
+    · cases heq
+      exact ⟨c, by simp, rfl⟩
+  · intro r₁ hr
+    obtain ⟨part, hpart, hrest⟩ := e.time r₁ hr
+    exact ⟨part, hpart.trans hmore, hrest⟩
+  · exact fun id why hf => ⟨fun hm => (e.failed id why hf).1 ((hperm.map _).mem_iff.mp hm),
+      (e.failed id why hf).2⟩
+  · intro id why hm
+    obtain ⟨d, part, db, hd, hid, hpart, hrest⟩ := e.seen id why hm
+    exact ⟨d, part, db, hd, hid, hpart.trans hmore, hrest⟩
+
+omit [DecidableEq A] in
+theorem effect (e : Explains h ctx start r w seen order) {w' : World Q A}
+    (hw : w' ∈ w.effects h (fun c => [ctx c])) : ∃ order', Explains h ctx start r w' seen order' := by
+  simp only [World.effects, List.mem_append, List.mem_flatMap, List.mem_filterMap, List.mem_singleton,
+    Option.map_eq_some_iff] at hw
+  rcases hw with ⟨c, hc, x, rfl, ⟨a, db⟩, hrun, rfl⟩ | ⟨c, hc, x, rfl, ⟨a, db⟩, hrun, rfl⟩
+  · refine ⟨_, e.took (c := c) (a := a) ?_ ?_ (.inl rfl) rfl⟩
+    · cases hr : (h.txnAt (ctx c) c.request).run w.db <;> simp_all [Except.toOption]
+    · exact (List.perm_cons_erase hc).symm.append_right w.lost
+  · refine ⟨_, e.took (c := c) (a := a) ?_ ?_ (.inr rfl) rfl⟩
+    · cases hr : (h.txnAt (ctx c) c.request).run w.db <;> simp_all [Except.toOption]
+    · exact List.perm_middle.symm.trans ((List.perm_cons_erase hc).symm.append_left w.pending)
+
+omit [DecidableEq Q] [DecidableEq A] in
+theorem abort (e : Explains h ctx start r w seen order) {c : Call Q} {why : String}
+    (hc : c ∈ w.pending) (hrun : (h.txnAt (ctx c) c.request).run w.db = .error why) :
+    Explains h ctx start r w (seen ++ [(c.id, why)]) order := by
+  refine ⟨e.serial, e.refused, e.sent, e.once, e.done, e.time, e.failed, ?_,
+    fun id b hm => List.mem_append_left _ (e.aborted id b hm)⟩
+  intro id b hm
+  rcases List.mem_append.mp hm with hm | hm
+  · exact e.seen id b hm
+  · cases List.mem_singleton.mp hm
+    exact ⟨c, order, w.db, e.sent c (by simp [hc]), rfl, List.prefix_refl _, e.serial, hrun⟩
+
+omit [DecidableEq Q] [DecidableEq A] in
+/-- A reply that leaves the calls outstanding, but for `gone`. -/
+theorem replied (e : Explains h ctx start r w seen order) {w' : World Q A} {p : Reply A}
+    (hdb : w'.db = w.db) (gone : List (Call Q))
+    (hcalls : (w'.pending ++ w'.lost ++ gone).Perm (w.pending ++ w.lost))
+    (hdone : ∀ d ∈ w'.done, d ∈ w.done) (hrefused : w'.refused = w.refused)
+    (hcommitted : ∀ a, p.result = .committed a → (p.id, a) ∈ w.done)
+    (hfailed : ∀ why, p.result = .failed why → ∃ c ∈ gone, c.id = p.id)
+    (haborted : ∀ why, p.result = .failed (.aborted why) → (p.id, why) ∈ seen) :
+    Explains h ctx start (r ++ [.inr p]) w' seen order := by
+  have hall := (hcalls.append_left (order.map (·.1)))
+  rw [← List.append_assoc] at hall
+  have hids : ∀ id, id ∈ (order.map (·.1) ++ (w'.pending ++ w'.lost)).map (·.id) →
+      id ∈ (order.map (·.1) ++ (w.pending ++ w.lost)).map (·.id) := fun id hm =>
+    (hall.map _).mem_iff.mp (by rw [List.map_append]; exact List.mem_append_left _ hm)
+  refine ⟨hdb ▸ e.serial, hrefused ▸ e.refused, ?_, ?_, fun id a hm => e.done id a (hdone _ hm),
+    e.time_snoc ?_, ?_, ?_, ?_⟩
+  · exact fun d hd => List.mem_append_left _ (e.sent d (hall.mem_iff.mp (List.mem_append_left _ hd)))
+  · exact ((List.sublist_append_left _ gone).map _).nodup ((hall.map _).nodup_iff.mpr e.once)
+  · intro id a hx
+    cases hx
+    exact e.done _ a (hcommitted a rfl)
+  · intro id why hm
+    rcases List.mem_append.mp hm with hm | hm
+    · obtain ⟨hn, c, hc, hid⟩ := e.failed id why hm
+      exact ⟨fun hin => hn (hids id hin), c, List.mem_append_left _ hc, hid⟩
+    · simp only [List.mem_singleton, Sum.inr.injEq] at hm
+      subst hm
+      obtain ⟨c, hc, hid⟩ := hfailed why rfl
+      refine ⟨fun hin => ?_, c, List.mem_append_left _
+        (e.sent c (hall.mem_iff.mp (List.mem_append_right _ hc))), hid⟩
+      have hnd := (hall.map (·.id)).nodup_iff.mpr e.once
+      rw [List.map_append] at hnd
+      exact (List.nodup_append.mp hnd).2.2 _ hin _ (List.mem_map.mpr ⟨c, hc, rfl⟩) hid.symm
+  · intro id why hm
+    obtain ⟨d, part, db, hd, hrest⟩ := e.seen id why hm
+    exact ⟨d, part, db, List.mem_append_left _ hd, hrest⟩
+  · intro id why hm
+    rcases List.mem_append.mp hm with hm | hm
+    · exact e.aborted id why hm
+    · simp only [List.mem_singleton, Sum.inr.injEq] at hm
+      subst hm
+      exact haborted why rfl
+
+theorem reply (e : Explains h ctx start r w seen order) {w' : World Q A} {p : Reply A}
+    (hw : w' ∈ w.answer p) (haborted : ∀ why, p.result = .failed (.aborted why) → (p.id, why) ∈ seen) :
+    Explains h ctx start (r ++ [.inr p]) w' seen order := by
+  obtain ⟨id, result⟩ := p
+  have hsame : (w.pending ++ w.lost ++ []).Perm (w.pending ++ w.lost) := by simp
+  have hgone : ∀ c ∈ w.pending, (w.pending.erase c ++ w.lost ++ [c]).Perm (w.pending ++ w.lost) :=
+    fun c hc => List.perm_append_comm.trans ((List.perm_cons_erase hc).symm.append_right w.lost)
+  cases result with
+  | committed a =>
+    obtain ⟨hdone, -⟩ := World.answer_committed hw
+    simp only [World.answer, List.contains_iff_mem.mpr hdone, ↓reduceIte, List.mem_singleton] at hw
+    subst hw
+    refine e.replied rfl [] hsame (fun _ => List.mem_of_mem_erase) rfl ?_ (by simp) (by simp)
+    intro b hb
+    cases hb
+    exact hdone
+  | failed why =>
+    simp only [World.answer, e.refused, List.contains_nil, Bool.false_eq_true, ↓reduceIte] at hw
+    split at hw
+    · next c hf =>
+      have hcid : c.id = id := by simpa using List.find?_some hf
+      simp only [List.mem_singleton] at hw
+      subst hw
+      exact e.replied rfl [c] (hgone c (List.mem_of_find?_eq_some hf)) (fun _ hm => hm) e.refused.symm (by simp)
+        (fun _ _ => ⟨c, List.mem_singleton.mpr rfl, hcid⟩) haborted
+    · cases hw
+  | unknown =>
+    simp only [World.answer, e.refused] at hw
+    split at hw
+    · next c hf =>
+      simp only [List.mem_singleton] at hw
+      subst hw
+      refine e.replied rfl [] ?_ (fun _ hm => hm) e.refused.symm (by simp) (by simp) (by simp)
+      rw [List.append_nil, ← List.append_assoc]
+      exact hgone c (List.mem_of_find?_eq_some hf)
+    · simp only [List.mem_singleton] at hw
+      subst hw
+      exact e.replied rfl [] hsame (fun _ => List.mem_of_mem_erase) e.refused.symm (by simp) (by simp)
+        (by simp)
+    · simp at hw
+
+end Explains
+
+theorem Runs.explains {r : Flat Q A} {w : World Q A} {seen : List (Nat × String)}
+    (hr : Runs h ctx start r w seen) (hnum : (r.calls.map (·.id)).Nodup) :
+    ∃ order, Explains h ctx start r w seen order := by
+  induction hr with
+  | start =>
+    refine ⟨[], .nil, rfl, by simp, by simp, by simp, ?_, by simp, by simp, by simp⟩
+    intro r₁ hr₁
+    obtain rfl := List.prefix_nil.mp hr₁
+    exact ⟨[], List.prefix_refl _, by simp, by simp⟩
+  | call c _ ih =>
+    rw [Flat.calls_append, List.map_append] at hnum
+    obtain ⟨hn, -, hdis⟩ := List.nodup_append.mp hnum
+    obtain ⟨order, e⟩ := ih hn
+    exact ⟨order, e.call fun hc => hdis _ hc c.id (by simp [Flat.calls]) rfl⟩
+  | effect _ hw ih =>
+    obtain ⟨_, e⟩ := ih hnum
+    exact e.effect hw
+  | abort _ hc hrun ih =>
+    obtain ⟨order, e⟩ := ih hnum
+    exact ⟨order, e.abort hc hrun⟩
+  | reply p _ hw ha ih =>
+    rw [Flat.calls_append, List.map_append] at hnum
+    obtain ⟨order, e⟩ := ih (List.nodup_append.mp hnum).1
+    exact ⟨order, e.reply hw ha⟩
+
+/-- **Serializable, in real time, and all or nothing.** -/
+theorem Runs.orders {r : Flat Q A} {w : World Q A} {seen : List (Nat × String)}
+    (hr : Runs h ctx start r w seen) (hnum : (r.calls.map (·.id)).Nodup) :
+    ∃ order, Orders h ctx start r order w.db := by
+  obtain ⟨order, e⟩ := hr.explains hnum
+  have hids : ∀ id, id ∈ order.map (·.1.id) →
+      id ∈ (order.map (·.1) ++ (w.pending ++ w.lost)).map (·.id) := by
+    intro id hid
+    rw [List.map_append, List.map_map]
+    exact List.mem_append_left _ hid
+  refine ⟨order, e.serial, ?_, e.time, fun id why hf hid => (e.failed id why hf).1 (hids id hid),
+    fun id why hm => e.seen id why (e.aborted id why hm)⟩
+  have := e.once
+  rw [List.map_append, List.map_map] at this
+  exact (List.nodup_append.mp this).1
+
+/-- **An invariant every transaction keeps holds in every database the store may come to**, of any
+record of any callers: a call that takes effect later is a run too. -/
+theorem Runs.invariant {r : Flat Q A} {w : World Q A} {seen : List (Nat × String)} {I : Db → Prop}
+    (hr : Runs h ctx start r w seen) (hstart : I start) (hI : Preserves h I) : I w.db := by
+  induction hr with
+  | start => exact hstart
+  | call _ _ ih | abort _ _ _ ih => exact ih
+  | effect _ hw ih => exact World.effects_inv hI _ ih _ hw
+  | reply p _ hw _ ih => exact World.answer_db _ p _ hw ▸ ih
+
+/-! ## A whole record -/
+
+omit [DecidableEq Q] [DecidableEq A] in
+theorem Record.mem_flat {r : Record Q A} {x : Call Q ⊕ Reply A} :
+    x ∈ r.flat ↔ ∃ who e, (who, e) ∈ r ∧ Record.number who e = x := by
+  simp [Record.flat]
+
+/-- The one run of a durable store, or of the process of a caller. -/
+theorem Keeps.runs {lifetime : Lifetime} {r : Record Q A} (hk : Keeps lifetime h start r)
+    (process : Nat) : ∃ part : Record Q A, part.Sublist r ∧ (∀ e ∈ r, e.1.process = process → e ∈ part) ∧
+      ∃ ctx w seen, FreshIds h ctx r ∧ Runs h ctx start part.flat w seen ∧
+        (part.flat.calls.map (·.id)).Nodup := by
+  obtain ⟨hnum, ctx, hfresh, hruns⟩ := hk
+  cases lifetime with
+  | durable =>
+    obtain ⟨w, seen, hr⟩ := hruns
+    exact ⟨r, List.Sublist.refl _, fun _ he _ => he, ctx, w, seen, hfresh, hr, hnum⟩
+  | process =>
+    obtain ⟨w, seen, hr⟩ := hruns process
+    have hsub : (r.ofProcess process).Sublist r := List.filter_sublist
+    refine ⟨_, hsub, fun e he hp => List.mem_filter.mpr ⟨he, by simpa using hp⟩, ctx, w, seen, hfresh, hr, ?_⟩
+    exact (((hsub.map _).filterMap _).map _).nodup hnum
+
+/-- **The contract serializes a record**: of a durable store every caller's calls, in one order
+from the start, and of a store that ends with its process those of each process. -/
+theorem Keeps.orders {lifetime : Lifetime} {r : Record Q A} (hk : Keeps lifetime h start r)
+    (process : Nat) : ∃ part : Record Q A, part.Sublist r ∧ (∀ e ∈ r, e.1.process = process → e ∈ part) ∧
+      ∃ ctx order db, FreshIds h ctx r ∧ Orders h ctx start part.flat order db := by
+  obtain ⟨part, hsub, hall, ctx, w, seen, hfresh, hr, hnum⟩ := hk.runs process
+  obtain ⟨order, ho⟩ := hr.orders hnum
+  exact ⟨part, hsub, hall, ctx, order, w.db, hfresh, ho⟩
+
+/-- **What an application's caller is told is of databases that keep its invariant**, whoever
+else calls the store: a call answered committed has the answer its transaction gave on a
+database that satisfies `I`, and left one that does. -/
+theorem Keeps.answered {lifetime : Lifetime} {r : Record Q A} (hk : Keeps lifetime h start r)
+    {I : Db → Prop} (hstart : I start) (hI : Preserves h I) {who : Caller} {id : Nat} {a : A}
+    (ha : (who, .inr ⟨id, .committed a⟩) ∈ r) :
+    ∃ q x db db', (who, .inl ⟨id, q⟩) ∈ r ∧ I db ∧ (h.txnAt x q).run db = .ok (a, db') ∧ I db' := by
+  obtain ⟨part, hsub, hall, ctx, order, db, -, ho⟩ := hk.orders who.process
+  have hflat : Sum.inr ⟨who.number id, .committed a⟩ ∈ part.flat :=
+    Record.mem_flat.mpr ⟨who, _, hall _ ha rfl, rfl⟩
+  obtain ⟨ord, hord, hsent, hcom⟩ := ho.time _ (List.prefix_refl _)
+  obtain ⟨c, hc, hid⟩ := hcom _ _ hflat
+  obtain ⟨db₁, db₂, h₁, hrun, h₂⟩ := ho.serial.ran hstart hI (hord.subset hc)
+  obtain ⟨v, e, he, hnum⟩ := Record.mem_flat.mp (hsent c (List.mem_map.mpr ⟨_, hc, rfl⟩))
+  cases e with
+  | inr p => cases hnum
+  | inl d =>
+    simp only [Record.number, Sum.inl.injEq] at hnum
+    subst hnum
+    obtain ⟨rfl, rfl⟩ := Caller.number_inj hid
+    exact ⟨_, _, db₁, db₂, hsub.subset he, h₁, hrun, h₂⟩
+
+/-! ## The model -/
+
+/-- `m` is `v` after some of its calls took effect. -/
+inductive Later (h : Handler Q A) (ctx : Call Q → Handler.Ctx h.ids) : World Q A → World Q A → Prop where
+  | refl (v : World Q A) : Later h ctx v v
+  | head {v u m : World Q A} : u ∈ v.effects h (fun c => [ctx c]) → Later h ctx u m → Later h ctx v m
+
+omit [DecidableEq A] in
+theorem Later.tail {v m m' : World Q A} (hl : Later h ctx v m)
+    (hm : m' ∈ m.effects h (fun c => [ctx c])) : Later h ctx v m' := by
+  induction hl with
+  | refl v => exact .head hm (.refl _)
+  | head hu _ ih => exact .head hu (ih hm)
+
+omit [DecidableEq A] in
+theorem World.effects_fuel {v u : World Q A} (hu : u ∈ v.effects h (fun c => [ctx c])) :
+    u.fuel + 1 = v.fuel := by
+  simp only [World.effects, List.mem_append, List.mem_flatMap, List.mem_filterMap,
+    Option.map_eq_some_iff] at hu
+  rcases hu with ⟨c, hc, x, hx, ⟨a, db⟩, hrun, rfl⟩ | ⟨c, hc, x, hx, ⟨a, db⟩, hrun, rfl⟩ <;>
+  · have := List.length_pos_of_mem hc
+    simp only [World.fuel, List.length_erase_of_mem hc]
+    omega
+
+omit [DecidableEq A] in
+theorem Later.fuel {v m : World Q A} (hl : Later h ctx v m) : m.fuel ≤ v.fuel := by
+  induction hl with
+  | refl v => exact Nat.le_refl _
+  | head hu _ ih => have := World.effects_fuel hu; omega
+
+omit [DecidableEq A] in
+theorem Later.expand {v m : World Q A} (hl : Later h ctx v m) :
+    m ∈ v.expand h (fun c => [ctx c]) v.fuel := by
+  induction hl with
+  | refl v => exact expand_self v _
+  | head hu _ ih =>
+    rw [← World.effects_fuel hu]
+    simp only [World.expand, List.mem_cons, List.mem_flatMap]
+    exact .inr ⟨_, hu, ih⟩
+
+omit [DecidableEq A] in
+theorem Later.more (c : Call Q) {v m : World Q A} (hl : Later h ctx v m) :
+    Later h ctx { v with pending := v.pending ++ [c] } { m with pending := m.pending ++ [c] } := by
+  induction hl with
+  | refl v => exact .refl _
+  | head hu _ ih =>
+    refine .head ?_ ih
+    simp only [World.effects, List.mem_append, List.mem_flatMap, List.mem_filterMap,
+      Option.map_eq_some_iff] at hu ⊢
+    rcases hu with ⟨d, hd, x, hx, ⟨a, db⟩, hrun, rfl⟩ | ⟨d, hd, x, hx, ⟨a, db⟩, hrun, rfl⟩
+    · exact .inl ⟨d, by simp [hd], x, hx, (a, db), hrun,
+        by simp [List.erase_append_left _ hd]⟩
+    · exact .inr ⟨d, hd, x, hx, (a, db), hrun, rfl⟩
+
+theorem State.run_append (cfg : Config) (ctxs : Call Q → List (Handler.Ctx h.ids)) :
+    ∀ (r r' : Flat Q A) (s : State Q A), s.run cfg h ctxs (r ++ r') = (s.run cfg h ctxs r).bind
+      (·.run cfg h ctxs r') := by
+  intro r
+  induction r with
+  | nil => intro r' s; rfl
+  | cons x r ih =>
+    intro r' s
+    cases x with
+    | inl c => exact ih r' _
+    | inr p =>
+      simp only [List.cons_append, State.run]
+      cases s.allow h ctxs p with
+      | none => rfl
+      | some s' => exact ih r' s'
+
+theorem World.answer_fuel {w w' : World Q A} {p : Reply A} (hw : w' ∈ w.answer p) : w'.fuel ≤ w.fuel := by
+  simp only [World.answer] at hw
+  split at hw <;> (try split at hw) <;> (try split at hw) <;> simp at hw <;> subst hw <;>
+    simp only [World.fuel, Nat.le_refl]
+  · rw [List.length_erase_of_mem (List.mem_of_find?_eq_some ‹_›)]
+    omega
+  · have hc := List.mem_of_find?_eq_some ‹_›
+    have := List.length_pos_of_mem hc
+    rw [List.length_erase_of_mem hc, List.length_append, List.length_singleton]
+    omega
+
+theorem State.run_ne_nil (cfg : Config) {ctxs : Call Q → List (Handler.Ctx h.ids)} : ∀ {r : Flat Q A}
+    {s s' : State Q A}, s.worlds ≠ [] → s.run cfg h ctxs r = some s' → s'.worlds ≠ [] := by
   intro r
   induction r with
   | nil => intro s s' hs hrun; simp only [State.run, Option.some.injEq] at hrun; exact hrun ▸ hs
@@ -105,283 +546,109 @@ theorem State.run_ne_nil (cfg : Config) : ∀ {r : Record Q A} {s s' : State Q A
         · next hne => simp only [Option.some.injEq] at ha; subst ha; simpa using hne
       · cases hrun
 
-/-- What one world knows of the record so far: the calls that took effect in `order` led to its
-database, and each call is in one place. -/
-structure World.Explains (h : Handler Q A) (ctxs : Call Q → List (Handler.Ctx h.ids)) (start : Db)
-    (r : Record Q A) (w : World Q A) (order : List (Call Q × A)) : Prop where
-  serial : Serial h ctxs start order w.db
-  sent : ∀ c, c ∈ order.map (·.1) ++ (w.pending ++ w.lost) → .inl c ∈ r
-  once : ((order.map (·.1) ++ (w.pending ++ w.lost)).map (·.id)).Nodup
-  done : ∀ id a, (id, a) ∈ w.done → ∃ c, (c, a) ∈ order ∧ c.id = id
-  committed : ∀ id a, .inr ⟨id, .committed a⟩ ∈ r → ∃ c, (c, a) ∈ order ∧ c.id = id
-  refused : ∀ id ∈ w.refused, id ∉ (order.map (·.1) ++ (w.pending ++ w.lost)).map (·.id)
-  failed : ∀ id why, .inr ⟨id, .failed why⟩ ∈ r →
-    id ∉ (order.map (·.1) ++ (w.pending ++ w.lost)).map (·.id)
-  known : ∀ id, id ∈ w.refused ∨ (∃ why, .inr ⟨id, .failed why⟩ ∈ r) → ∃ c, .inl c ∈ r ∧ c.id = id
-
-namespace World.Explains
-
-variable {start : Db} {r : Record Q A} {w : World Q A} {order : List (Call Q × A)}
-
-omit [DecidableEq Q] [DecidableEq A] in
-/-- A call that is in none of the three places may be put in one. -/
-theorem fresh (e : w.Explains h ctxs start r order) {c : Call Q} (hc : c.id ∉ r.calls.map (·.id)) :
-    c.id ∉ (order.map (·.1) ++ (w.pending ++ w.lost)).map (·.id) := by
-  intro hm
-  obtain ⟨d, hd, hid⟩ := List.mem_map.mp hm
-  exact hc (List.mem_map.mpr ⟨d, Record.mem_calls.mpr (e.sent d hd), hid⟩)
-
-omit [DecidableEq A] in
-theorem send (e : w.Explains h ctxs start r order) (cfg : Config) {c : Call Q}
-    (hc : c.id ∉ r.calls.map (·.id)) :
-    (w.send cfg c).Explains h ctxs start (r ++ [.inl c]) order := by
-  have hnew := e.fresh hc
-  have hknown : ∀ id, id ∈ w.refused ∨ (∃ why, .inr ⟨id, .failed why⟩ ∈ r) → id ≠ c.id := by
-    intro id hid heq
-    obtain ⟨d, hd, hdid⟩ := e.known id hid
-    exact hc (List.mem_map.mpr ⟨d, Record.mem_calls.mpr hd, hdid.trans heq⟩)
-  unfold World.send
-  split
-  · have hperm : (order.map (·.1) ++ ((w.pending ++ [c]) ++ w.lost)).Perm
-        (c :: (order.map (·.1) ++ (w.pending ++ w.lost))) := by
-      grind
-    refine ⟨e.serial, ?_, ?_, e.done, ?_, ?_, ?_, ?_⟩
-    · intro d hd
-      rcases List.mem_cons.mp (hperm.mem_iff.mp hd) with rfl | hd
-      · simp
-      · exact List.mem_append_left _ (e.sent d hd)
-    · exact (hperm.map _).nodup_iff.mpr (List.nodup_cons.mpr ⟨hnew, e.once⟩)
-    · intro id a hm
-      exact e.committed id a (by simpa using hm)
-    · intro id hid hm
-      rcases List.mem_cons.mp ((hperm.map _).mem_iff.mp hm) with heq | hm
-      · exact hknown id (.inl hid) heq
-      · exact e.refused id hid hm
-    · intro id why hf hm
-      have hf : .inr ⟨id, .failed why⟩ ∈ r := by simpa using hf
-      rcases List.mem_cons.mp ((hperm.map _).mem_iff.mp hm) with heq | hm
-      · exact hknown id (.inr ⟨why, hf⟩) heq
-      · exact e.failed id why hf hm
-    · intro id hid
-      obtain ⟨d, hd, hdid⟩ := e.known id (hid.imp (fun hm => hm) fun ⟨why, hf⟩ => ⟨why, by simpa using hf⟩)
-      exact ⟨d, List.mem_append_left _ hd, hdid⟩
-  · refine ⟨e.serial, fun d hd => List.mem_append_left _ (e.sent d hd), e.once, e.done,
-      fun id a hm => e.committed id a (by simpa using hm), ?_, ?_, ?_⟩
-    · intro id hid
-      rcases List.mem_append.mp hid with hid | hid
-      · exact e.refused id hid
-      · exact List.mem_singleton.mp hid ▸ hnew
-    · exact fun id why hf => e.failed id why (by simpa using hf)
-    · intro id hid
-      rcases hid with hid | ⟨why, hf⟩
-      · rcases List.mem_append.mp hid with hid | hid
-        · obtain ⟨d, hd, hdid⟩ := e.known id (.inl hid)
-          exact ⟨d, List.mem_append_left _ hd, hdid⟩
-        · exact ⟨c, by simp, (List.mem_singleton.mp hid).symm⟩
-      · obtain ⟨d, hd, hdid⟩ := e.known id (.inr ⟨why, by simpa using hf⟩)
-        exact ⟨d, List.mem_append_left _ hd, hdid⟩
+/-- **The contract is the model's**: what a run leaves, the model the checker explores allows. So
+whatever the checker finds of every record the model allows holds of every record kept. -/
+theorem Runs.allowed {r : Flat Q A} {w : World Q A} {seen : List (Nat × String)}
+    (hr : Runs h ctx start r w seen) {cfg : Config} (hcfg : r.calls.length ≤ cfg.calls_max) :
+    ∃ s, ({ worlds := [{ db := start }] } : State Q A).run cfg h (fun c => [ctx c]) r = some s ∧
+      ∃ v ∈ s.worlds, Later h ctx v w ∧ v.fuel ≤ r.calls.length := by
+  induction hr with
+  | start => exact ⟨_, rfl, _, List.mem_singleton.mpr rfl, .refl _, by simp [World.fuel]⟩
+  | @call r w seen c _ ih =>
+    simp only [Flat.calls_append, List.length_append] at hcfg ⊢
+    have hone : (Flat.calls ([.inl c] : Flat Q A)).length = 1 := rfl
+    obtain ⟨s, hs, v, hv, hl, hf⟩ := ih (by omega)
+    refine ⟨s.observe cfg c, by simp [State.run_append, hs, State.run], v.send cfg c,
+      List.mem_map.mpr ⟨v, hv, rfl⟩, ?_, ?_⟩ <;>
+    · have hsend : v.send cfg c = { v with pending := v.pending ++ [c] } := by
+        simp only [World.fuel] at hf
+        simp only [World.send, show v.pending.length + v.lost.length < cfg.calls_max by omega, ↓reduceIte]
+      rw [hsend]
+      first
+        | exact hl.more c
+        | (simp only [World.fuel, List.length_append, List.length_singleton] at hf ⊢; omega)
+  | effect _ hw ih =>
+    obtain ⟨s, hs, v, hv, hl, hf⟩ := ih hcfg
+    exact ⟨s, hs, v, hv, hl.tail hw, hf⟩
+  | abort _ _ _ ih => exact ih hcfg
+  | @reply r w w' seen p _ hw _ ih =>
+    simp only [Flat.calls_append, List.length_append] at hcfg ⊢
+    obtain ⟨s, hs, v, hv, hl, hf⟩ := ih (by omega)
+    have hin : w' ∈ List.eraseDups (s.worlds.flatMap fun w =>
+        (w.expand h (fun c => [ctx c]) w.fuel).flatMap (·.answer p)) :=
+      List.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨v, hv, List.mem_flatMap.mpr ⟨w, hl.expand, hw⟩⟩)
+    refine ⟨{ worlds := List.eraseDups (s.worlds.flatMap fun w =>
+        (w.expand h (fun c => [ctx c]) w.fuel).flatMap (·.answer p)) }, ?_, w', hin, .refl _,
+      Nat.le_trans (World.answer_fuel hw) (Nat.le_trans hl.fuel (Nat.le_trans hf (Nat.le_add_right ..)))⟩
+    simp only [State.run_append, hs, Option.bind_some, State.run, State.allow]
+    rw [ite_eq_right (by simpa using List.ne_nil_of_mem hin)]
 
 omit [DecidableEq Q] [DecidableEq A] in
-/-- A world whose calls are those of `w`, one of them having taken effect. -/
-theorem effect (e : w.Explains h ctxs start r order) {w' : World Q A} {c : Call Q}
-    {x : Handler.Ctx h.ids} {a : A} (hx : x ∈ ctxs c)
-    (hrun : (h.txnAt x c.request).run w.db = .ok (a, w'.db))
-    (hcalls : (c :: (w'.pending ++ w'.lost)).Perm (w.pending ++ w.lost))
-    (hdone : w'.done = w.done ++ [(c.id, a)] ∨ w'.done = w.done) (hrefused : w'.refused = w.refused) :
-    w'.Explains h ctxs start r (order ++ [(c, a)]) := by
-  have hperm : ((order ++ [(c, a)]).map (·.1) ++ (w'.pending ++ w'.lost)).Perm
-      (order.map (·.1) ++ (w.pending ++ w.lost)) := by
-    rw [List.map_append, List.append_assoc]
-    exact hcalls.append_left _
-  refine ⟨.snoc c x a e.serial hx hrun, fun d hd => e.sent d (hperm.mem_iff.mp hd),
-    (hperm.map _).nodup_iff.mpr e.once, ?_, ?_, ?_, ?_, hrefused ▸ e.known⟩
-  · intro id b hm
-    have : (id, b) ∈ w.done ∨ (id, b) = (c.id, a) := by
-      rcases hdone with hd | hd <;> rw [hd] at hm
-      · simpa using hm
-      · exact .inl hm
-    rcases this with hm | heq
-    · obtain ⟨d, hd, hid⟩ := e.done id b hm
-      exact ⟨d, List.mem_append_left _ hd, hid⟩
-    · cases heq
-      exact ⟨c, by simp, rfl⟩
-  · intro id b hm
-    obtain ⟨d, hd, hid⟩ := e.committed id b hm
-    exact ⟨d, List.mem_append_left _ hd, hid⟩
-  · exact fun id hid hm => e.refused id (hrefused ▸ hid) ((hperm.map _).mem_iff.mp hm)
-  · exact fun id why hf hm => e.failed id why hf ((hperm.map _).mem_iff.mp hm)
+theorem Flat.calls_snoc (r : Flat Q A) (c : Call Q) :
+    (Flat.calls (r ++ [.inl c])).length = r.calls.length + 1 := by
+  simp [Flat.calls]
 
-omit [DecidableEq A] in
-theorem effects (e : w.Explains h ctxs start r order) {w' : World Q A} (hw : w' ∈ w.effects h ctxs) :
-    ∃ order', w'.Explains h ctxs start r order' := by
-  simp only [World.effects, List.mem_append, List.mem_flatMap, List.mem_filterMap,
-    Option.map_eq_some_iff] at hw
-  rcases hw with ⟨c, hc, x, hx, ⟨a, db⟩, hrun, rfl⟩ | ⟨c, hc, x, hx, ⟨a, db⟩, hrun, rfl⟩
-  · refine ⟨_, e.effect (c := c) (x := x) (a := a) hx ?_ ?_ (.inl rfl) rfl⟩
-    · cases hr : (h.txnAt x c.request).run w.db <;> simp_all [Except.toOption]
-    · exact (List.perm_cons_erase hc).symm.append_right w.lost
-  · refine ⟨_, e.effect (c := c) (x := x) (a := a) hx ?_ ?_ (.inr rfl) rfl⟩
-    · cases hr : (h.txnAt x c.request).run w.db <;> simp_all [Except.toOption]
-    · exact (List.perm_middle.symm.trans ((List.perm_cons_erase hc).symm.append_left w.pending))
+theorem Runs.fuel {r : Flat Q A} {w : World Q A} {seen : List (Nat × String)}
+    (hr : Runs h ctx start r w seen) : w.fuel ≤ r.calls.length := by
+  induction hr with
+  | start => simp [World.fuel]
+  | call c _ ih =>
+    rw [Flat.calls_snoc]
+    simp only [World.fuel, List.length_append, List.length_singleton] at ih ⊢
+    omega
+  | effect _ hw ih => have := World.effects_fuel hw; omega
+  | abort _ _ _ ih => exact ih
+  | reply p _ hw _ ih =>
+    have := World.answer_fuel hw
+    rw [Flat.calls_append, List.length_append]
+    omega
 
-omit [DecidableEq A] in
-theorem expand : ∀ (fuel : Nat) {w : World Q A} {order : List (Call Q × A)},
-    w.Explains h ctxs start r order → ∀ w' ∈ w.expand h ctxs fuel,
-      ∃ order', w'.Explains h ctxs start r order' := by
+theorem Runs.expand : ∀ (fuel : Nat) {r : Flat Q A} {w : World Q A} {seen : List (Nat × String)},
+    Runs h ctx start r w seen → ∀ w' ∈ w.expand h (fun c => [ctx c]) fuel, Runs h ctx start r w' seen := by
   intro fuel
   induction fuel with
-  | zero => intro w order e w' hw'; simp only [World.expand, List.mem_singleton] at hw'; exact ⟨_, hw' ▸ e⟩
+  | zero => intro r w seen hr w' hw'; simp only [World.expand, List.mem_singleton] at hw'; exact hw' ▸ hr
   | succ fuel ih =>
-    intro w order e w' hw'
+    intro r w seen hr w' hw'
     simp only [World.expand, List.mem_cons, List.mem_flatMap] at hw'
     rcases hw' with rfl | ⟨v, hv, hw'⟩
-    · exact ⟨_, e⟩
-    · obtain ⟨_, e'⟩ := e.effects hv
-      exact ih e' w' hw'
+    · exact hr
+    · exact ih (hr.effect hv) w' hw'
 
-omit [DecidableEq Q] [DecidableEq A] in
-/-- A reply that is neither a commit nor a failure, or whose effect `order` has, keeps what a
-world knows while the calls outstanding stay among those there were. -/
-theorem replied (e : w.Explains h ctxs start r order) {w' : World Q A} {p : Reply A}
-    (hdb : w'.db = w.db) (gone : List (Call Q))
-    (hcalls : (w'.pending ++ w'.lost ++ gone).Perm (w.pending ++ w.lost))
-    (hdone : ∀ d ∈ w'.done, d ∈ w.done) (hrefused : ∀ id ∈ w'.refused, id ∈ w.refused)
-    (hcommitted : ∀ a, p.result = .committed a → (p.id, a) ∈ w.done)
-    (hfailed : ∀ why, p.result = .failed why →
-      p.id ∉ (order.map (·.1) ++ (w'.pending ++ w'.lost)).map (·.id)
-        ∧ ∃ c, .inl c ∈ r ∧ c.id = p.id) :
-    w'.Explains h ctxs start (r ++ [.inr p]) order := by
-  have hsub : ∀ d ∈ w'.pending ++ w'.lost, d ∈ w.pending ++ w.lost :=
-    fun d hd => hcalls.subset (List.mem_append_left _ hd)
-  have hids : ∀ id, id ∈ (order.map (·.1) ++ (w'.pending ++ w'.lost)).map (·.id) →
-      id ∈ (order.map (·.1) ++ (w.pending ++ w.lost)).map (·.id) := by
-    intro id hm
-    obtain ⟨d, hd, rfl⟩ := List.mem_map.mp hm
-    refine List.mem_map.mpr ⟨d, ?_, rfl⟩
-    rcases List.mem_append.mp hd with hd | hd
-    · exact List.mem_append_left _ hd
-    · exact List.mem_append_right _ (hsub d hd)
-  refine ⟨hdb ▸ e.serial, ?_, ?_, fun id a hm => e.done id a (hdone _ hm), ?_,
-    fun id hid hm => e.refused id (hrefused id hid) (hids id hm), ?_, ?_⟩
-  · intro d hd
-    rcases List.mem_append.mp hd with hd | hd
-    · exact List.mem_append_left _ (e.sent d (List.mem_append_left _ hd))
-    · exact List.mem_append_left _ (e.sent d (List.mem_append_right _ (hsub d hd)))
-  · refine (((List.sublist_append_left _ gone).append_left _).map _).nodup
-      (((hcalls.append_left _).map _).nodup_iff.mpr e.once)
-  · intro id a hm
-    rcases List.mem_append.mp hm with hm | hm
-    · exact e.committed id a hm
-    · simp only [List.mem_singleton, Sum.inr.injEq] at hm
-      exact e.done id a (by simpa [← hm] using hcommitted a (by simp [← hm]))
-  · intro id why hm
-    rcases List.mem_append.mp hm with hm | hm
-    · exact fun hin => e.failed id why hm (hids id hin)
-    · simp only [List.mem_singleton, Sum.inr.injEq] at hm
-      simpa [← hm] using (hfailed why (by simp [← hm])).1
-  · intro id hid
-    rcases hid with hid | ⟨why, hm⟩
-    · obtain ⟨c, hc, hcid⟩ := e.known id (.inl (hrefused id hid))
-      exact ⟨c, List.mem_append_left _ hc, hcid⟩
-    · rcases List.mem_append.mp hm with hm | hm
-      · obtain ⟨c, hc, hcid⟩ := e.known id (.inr ⟨why, hm⟩)
-        exact ⟨c, List.mem_append_left _ hc, hcid⟩
-      · simp only [List.mem_singleton, Sum.inr.injEq] at hm
-        obtain ⟨c, hc, hcid⟩ := (hfailed why (by simp [← hm])).2
-        exact ⟨c, List.mem_append_left _ hc, by simpa [← hm] using hcid⟩
-
-omit [DecidableEq A] in
-/-- A call outstanding that is no longer, in no other place. -/
-theorem gone (e : w.Explains h ctxs start r order) {c : Call Q} (hc : c ∈ w.pending) :
-    c.id ∉ (order.map (·.1) ++ (w.pending.erase c ++ w.lost)).map (·.id) := by
-  have hperm : (order.map (·.1) ++ (w.pending ++ w.lost)).Perm
-      (c :: (order.map (·.1) ++ (w.pending.erase c ++ w.lost))) :=
-    (((List.perm_cons_erase hc).append_right w.lost).append_left _).trans List.perm_middle
-  exact (List.nodup_cons.mp ((hperm.map _).nodup_iff.mp e.once)).1
-
-theorem answer (e : w.Explains h ctxs start r order) {w' : World Q A} {p : Reply A}
-    (hw : w' ∈ w.answer p) : w'.Explains h ctxs start (r ++ [.inr p]) order := by
-  obtain ⟨id, result⟩ := p
-  have hsame : (w.pending ++ w.lost ++ []).Perm (w.pending ++ w.lost) := by simp
-  have hgone : ∀ c ∈ w.pending, (w.pending.erase c ++ w.lost ++ [c]).Perm (w.pending ++ w.lost) :=
-    fun c hc => List.perm_append_comm.trans ((List.perm_cons_erase hc).symm.append_right w.lost)
-  cases result with
-  | committed a =>
-    obtain ⟨hdone, -⟩ := World.answer_committed hw
-    simp only [World.answer, List.contains_iff_mem.mpr hdone, ↓reduceIte, List.mem_singleton] at hw
-    subst hw
-    refine e.replied rfl [] hsame (fun _ => List.mem_of_mem_erase) (fun _ hm => hm) ?_ (by simp)
-    intro b hb
-    cases hb
-    exact hdone
-  | failed why =>
-    simp only [World.answer] at hw
-    split at hw
-    · next hc =>
-      have hid := List.contains_iff_mem.mp hc
-      simp only [List.mem_singleton] at hw
-      subst hw
-      exact e.replied rfl [] hsame (fun _ hm => hm) (fun _ => List.mem_of_mem_erase) (by simp)
-        fun _ _ => ⟨e.refused id hid, e.known id (.inl hid)⟩
-    · split at hw
-      · next c hf =>
-        have hc := List.mem_of_find?_eq_some hf
-        have hcid : c.id = id := by simpa using List.find?_some hf
-        simp only [List.mem_singleton] at hw
-        subst hw
-        exact e.replied rfl [c] (hgone c hc) (fun _ hm => hm) (fun _ hm => hm)
-          (by simp) fun _ _ => ⟨hcid ▸ e.gone hc, c, e.sent c (by simp [hc]), hcid⟩
-      · cases hw
-  | unknown =>
-    simp only [World.answer] at hw
-    split at hw
-    · next c hf =>
-      have hc := List.mem_of_find?_eq_some hf
-      simp only [List.mem_singleton] at hw
-      subst hw
-      refine e.replied rfl [] ?_ (fun _ hm => hm) (fun _ hm => hm) (by simp) (by simp)
-      rw [List.append_nil, ← List.append_assoc]
-      exact hgone c hc
-    · simp only [List.mem_singleton] at hw
-      subst hw
-      exact e.replied rfl [] hsame (fun _ => List.mem_of_mem_erase) (fun _ hm => hm) (by simp) (by simp)
-    · split at hw
-      · simp only [List.mem_singleton] at hw
-        subst hw
-        exact e.replied rfl [] hsame (fun _ hm => hm) (fun _ => List.mem_of_mem_erase) (by simp) (by simp)
-      · cases hw
-
-end World.Explains
-
-theorem State.run_explains (cfg : Config) {start : Db} : ∀ (rest pre : Record Q A) {s s' : State Q A},
-    Record.Numbered (pre ++ rest) →
-    (∀ w ∈ s.worlds, ∃ order, w.Explains h ctxs start pre order) → s.run cfg h ctxs rest = some s' →
-    ∀ w ∈ s'.worlds, ∃ order, w.Explains h ctxs start (pre ++ rest) order := by
-  intro rest
-  induction rest with
+/-- The contract asks no more than the model, but that an abort be the transaction's: what the
+model allows of a record no reply of which is an abort, some run leaves. -/
+theorem Runs.of_allowed {cfg : Config} : ∀ (r pre : Flat Q A) {s s' : State Q A},
+    (∀ id why, .inr ⟨id, .failed (.aborted why)⟩ ∉ r) → (pre ++ r).calls.length ≤ cfg.calls_max →
+    (∀ w ∈ s.worlds, Runs h ctx start pre w []) → s.run cfg h (fun c => [ctx c]) r = some s' →
+    ∀ w ∈ s'.worlds, Runs h ctx start (pre ++ r) w [] := by
+  intro r
+  induction r with
   | nil =>
-    intro pre s s' _ hs hrun
+    intro pre s s' _ _ hs hrun
     simp only [State.run, Option.some.injEq] at hrun
     simpa [← hrun] using hs
-  | cons x rest ih =>
-    intro pre s s' hnum hs hrun
-    have hsplit : pre ++ x :: rest = (pre ++ [x]) ++ rest := by simp
-    rw [hsplit] at hnum ⊢
+  | cons x r ih =>
+    intro pre s s' hno hmax hs hrun
+    have hsplit : pre ++ x :: r = (pre ++ [x]) ++ r := by simp
+    rw [hsplit] at hmax ⊢
+    have hno' := fun id why hm => hno id why (List.mem_cons_of_mem x hm)
     cases x with
     | inl c =>
-      refine ih _ hnum ?_ hrun
+      refine ih _ hno' hmax ?_ hrun
       intro w hw
       obtain ⟨v, hv, rfl⟩ := List.mem_map.mp hw
-      obtain ⟨order, e⟩ := hs v hv
-      refine ⟨order, e.send cfg fun hc => ?_⟩
-      simp only [Record.Numbered, Record.calls_append, List.map_append] at hnum
-      have := (List.nodup_append.mp (List.nodup_append.mp hnum).1).2.2 _ hc c.id (by simp [Record.calls])
-      exact this rfl
+      have hr := hs v hv
+      have hf := hr.fuel
+      rw [Flat.calls_append, List.length_append, Flat.calls_snoc] at hmax
+      simp only [World.fuel] at hf
+      have hsend : v.send cfg c = { v with pending := v.pending ++ [c] } := by
+        simp only [World.send, show v.pending.length + v.lost.length < cfg.calls_max by omega, ↓reduceIte]
+      exact hsend ▸ hr.call c
     | inr p =>
       simp only [State.run] at hrun
       split at hrun
       · next s₁ ha =>
-        refine ih _ hnum ?_ hrun
+        refine ih _ hno' hmax ?_ hrun
         intro w hw
         simp only [State.allow] at ha
         split at ha
@@ -391,43 +658,8 @@ theorem State.run_explains (cfg : Config) {start : Db} : ∀ (rest pre : Record 
           have hw := List.mem_eraseDups.mp hw
           simp only [List.mem_flatMap] at hw
           obtain ⟨v, hv, u, hu, hw⟩ := hw
-          obtain ⟨order, e⟩ := hs v hv
-          obtain ⟨order', e'⟩ := e.expand _ u hu
-          exact ⟨order', e'.answer hw⟩
+          refine ((hs v hv).expand _ u hu).reply p hw fun why hp => ?_
+          exact absurd (by simp [← hp]) (hno p.id why)
       · cases hrun
-
-/-- **Serializable, and all or nothing.** Of a record that keeps the contract, whose calls are
-numbered apart, there are contexts with fresh ids and an order of some of the calls, each once,
-such that running their transactions one after another from `start` gives each the answer the
-order has. Every call answered committed is in it with its answer, and none answered failed. -/
-theorem Keeps.serial {start : Db} {r : Record Q A} (hk : Keeps h start r) (hnum : r.Numbered) :
-    ∃ (ctx : Call Q → Handler.Ctx h.ids) (order : List (Call Q × A)) (db : Db), FreshIds h ctx r ∧
-      Serial h (fun c => [ctx c]) start order db ∧
-      (order.map (·.1.id)).Nodup ∧
-      (∀ c ∈ order.map (·.1), .inl c ∈ r) ∧
-      (∀ id a, .inr ⟨id, .committed a⟩ ∈ r → ∃ c, (c, a) ∈ order ∧ c.id = id) ∧
-      (∀ id why, .inr ⟨id, .failed why⟩ ∈ r → id ∉ order.map (·.1.id)) := by
-  obtain ⟨ctx, cfg, hfresh, hrun⟩ := hk
-  obtain ⟨s, hs⟩ := Option.isSome_iff_exists.mp hrun
-  have hinit : ∀ w ∈ ({ worlds := [{ db := start }] } : State Q A).worlds,
-      ∃ order, w.Explains h (fun c => [ctx c]) start [] order := by
-    intro w hw
-    simp only [List.mem_singleton] at hw
-    subst hw
-    exact ⟨[], .nil, by simp, by simp, by simp, by simp, by simp, by simp, by simp⟩
-  have hexp := State.run_explains cfg r [] (by simpa using hnum) hinit hs
-  have hne : s.worlds ≠ [] := State.run_ne_nil cfg (by simp) hs
-  obtain ⟨w, hw⟩ := List.exists_mem_of_ne_nil _ hne
-  obtain ⟨order, e⟩ := hexp w hw
-  have hsub : ∀ id, id ∈ order.map (·.1.id) →
-      id ∈ (order.map (·.1) ++ (w.pending ++ w.lost)).map (·.id) := by
-    intro id hid
-    obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hid
-    exact List.mem_map.mpr ⟨p.1, List.mem_append_left _ (List.mem_map.mpr ⟨p, hp, rfl⟩), rfl⟩
-  refine ⟨ctx, order, w.db, hfresh, e.serial, ?_, fun c hc => e.sent c (List.mem_append_left _ hc),
-    by simpa using e.committed, fun id why hf hid => e.failed id why (by simpa using hf) (hsub id hid)⟩
-  have := e.once
-  rw [List.map_append, List.map_map] at this
-  exact (List.nodup_append.mp this).1
 
 end Lanes.Db
