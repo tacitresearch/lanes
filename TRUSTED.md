@@ -409,7 +409,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 150 lines
+`Lanes/Web/IO/SignIn.lean`, 121 lines
 
 - **Trusted:**
   - It prints nothing.
@@ -417,8 +417,11 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - Its key and the state of each sign-in begun are 32 random bytes.
   - It calls the URLs of the provider it was configured with.
   - A callback's request enters only through `withIdentity`, without its query.
-  - Each decision on the states used and a provider's keys is atomic (`modifyGet`). A fetch of
-    keys is recorded before it is made, so concurrent callbacks do not fetch twice.
+  - It gives each stage of `Lanes/Web/Auth/Callback.lean` the ticket of the first and the
+    answer of the call the stage before asked for, and decides nothing between them.
+  - The claim of a state and each decision on a provider's keys is one `modifyGet`.
+  - A call that fails for a reason other than no answer from the provider is the server's
+    `500`.
   - That nobody without the key makes a ticket is HMAC-SHA-256's (`Auth.sign`).
   - The key and the states used are in memory. A restart refuses the callbacks of sign-ins
     begun before it.

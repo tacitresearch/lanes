@@ -131,6 +131,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Unicode/NormalizationData.lean` | | Data, not a format: combining classes, canonical mappings and composition exclusions as `scripts/unicode-tables.py` writes them |
 | `Lanes/Lib/Unicode/Normalize.lean` | `oracles/unicode` | Every line of `NormalizationTest.txt` and every character outside its part 1, in `lake test`; generated text against `unicodedata.normalize` of the same Unicode version (`Tests/Oracle/Normalize.lean`) |
 | `Lanes/Lib/Unicode/Runs.lean` | `oracles/unicode` | Through the general categories; the index is proved to answer as its runs (`Unicode.RunTable.get_ofRuns`) |
+| `Lanes/Web/Auth/Callback.lean` | | Not a format: the order of a callback's decisions, proved (`OAuth.Callback.accepted`) and model-checked (`Tests/OAuth.lean`) |
 | `Lanes/Web/Auth/IdToken.lean` | | The claims of an ID token, decided and proved (`OAuth.IdToken.verify_accepted`); its JWS is `Jose`'s |
 | `Lanes/Web/Auth/Jose.lean` | `oracles/jwcrypto` | |
 | `Lanes/Web/Auth/Login.lean` | | Not a format: failed attempts and sessions, and their bounds |

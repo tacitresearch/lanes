@@ -9,6 +9,22 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Web/`. -/
 
+-- Lanes.Web.Auth.Callback
+/-- info: 'Lanes.OAuth.Callback.arrived_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.arrived_ok_iff
+
+/-- info: 'Lanes.OAuth.Callback.arrived_denied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.arrived_denied
+
+/-- info: 'Lanes.OAuth.Callback.known_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.known_ok_iff
+
+/-- info: 'Lanes.OAuth.Callback.done_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.done_ok_iff
+
+/-- info: 'Lanes.OAuth.Callback.accepted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.accepted
+
 -- Lanes.Web.Auth.IdToken
 /-- info: 'Lanes.OAuth.IdToken.Accepted.issuer' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.OAuth.IdToken.Accepted.issuer
@@ -37,6 +53,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.OAuth.IdToken.verify_accepted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.IdToken.verify_accepted
 
+/-- info: 'Lanes.OAuth.IdToken.accept_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.IdToken.accept_ok_iff
+
 -- Lanes.Web.Auth.Jose
 /-- info: 'Lanes.Jose.Alg.parse?_eq_some' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Jose.Alg.parse?_eq_some
@@ -49,6 +68,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Jose.verify_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Jose.verify_ok
+
+/-- info: 'Lanes.Jose.Compact.verify_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Jose.Compact.verify_ok
 
 -- Lanes.Web.Auth.Login
 /-- info: 'Lanes.Auth.Attempts.bounded_fail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -129,6 +151,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.OAuth.Keys.no_fetch_within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Keys.no_fetch_within
+
+/-- info: 'Lanes.OAuth.Keys.claim_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Keys.claim_once
 
 /-- info: 'Lanes.OAuth.identity?_strip' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.identity?_strip
