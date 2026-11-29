@@ -134,8 +134,12 @@ def largest (fits : Nat → Bool) (most : Nat) : Nat := Id.run do
     if fits mid then lo := mid else hi := mid - 1
   return lo
 
-def sendable (o : Op) : Bool :=
-  Lanes.Postgres.Conn.valid { user := "", database := "" } (.statement (Lanes.Postgres.Sql.statement o))
+/-- Whether the connection sends the operation as a transaction's first statement: a statement
+it keeps parsed is bound by its name, which is part of the message. -/
+def sendable (conn : Lanes.Postgres.Conn) (o : Op) : Bool :=
+  let cfg : Lanes.Postgres.Conn.Config := { user := "", database := "" }
+  let request := Lanes.Postgres.Request.beginThen (Lanes.Postgres.Sql.isolation false) (Lanes.Postgres.Sql.statement o)
+  Lanes.Postgres.Conn.valid cfg request (Lanes.Postgres.Conn.use cfg conn request)
 
 def longText (unit : String) (n : Nat) : Row :=
   [.int 1, .int 0, .null, .text (String.join (List.replicate n unit)), .null, .null]
@@ -148,7 +152,8 @@ was. -/
 def atBound (c : Client) (what : String) (shape : Nat → Row) (stored : Nat → String) :
     IO (List (String × Bool)) := do
   empty (← c.connection)
-  let n := largest (fun n => sendable (.insert ints (shape n))) 2000000
+  let conn ← (← c.connection).conn.get
+  let n := largest (fun n => sendable conn (.insert ints (shape n))) 2000000
   let row := shape n
   let written ← c.call [.op (.insert ints row), .op (.get ints (ints.keyOf row))]
   let over ← c.call [.op (.insert ints (shape (n + 1)))]
