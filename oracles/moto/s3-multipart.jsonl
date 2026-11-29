@@ -41,3 +41,9 @@
 {"answer":{"answer":"refused","code":"","status":500},"reply":19}
 {"call":20,"deadline_ms":10000,"request":{"key":"big/c.bin","op":"get"}}
 {"answer":{"answer":"missing"},"reply":20}
+{"call":21,"deadline_ms":10000,"request":{"key":"big/c.bin","op":"complete","parts":[[1,"\"eb5c1399a871211c7e7ed732d15e3a8b\""],[2,"\"78f0805fa8ffadabda721fdaf85b3ca9\""]],"upload":2}}
+{"answer":{"answer":"refused","code":"","status":500},"reply":21}
+{"call":22,"deadline_ms":10000,"request":{"op":"abort","upload":2}}
+{"answer":{"answer":"gone"},"reply":22}
+{"call":23,"deadline_ms":10000,"request":{"op":"abort","upload":1}}
+{"answer":{"answer":"gone"},"reply":23}
