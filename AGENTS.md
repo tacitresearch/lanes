@@ -37,12 +37,13 @@ lake exe lanes stats       # the total no file holds: trusted lines
 - A test that needs PostgreSQL runs when `LANES_POSTGRES=host:port` names one.
   `scripts/with-postgres lake test` makes one for the run and removes it;
   `scripts/postgres-test-server` makes one that stays.
-- A test that cannot run for want of a server or a command answers `Testing.skip name needs`.
+- A test that cannot run for want of a server or a command answers `Testing.skip name need`.
   The run prints `SKIPPED` for it and counts it apart from the passes. `LANES_REQUIRE` names,
-  separated by commas, what a run must not skip for (`postgres`, `postgres-tls`, `openssl`,
-  `go`, `python`, `network`, or `all`): a skip for one of them is a failure. CI's `test` job
-  requires `openssl`, the `rookery` job `postgres`, and the nightly `services.yml` `postgres`,
-  `postgres-tls` and `openssl`.
+  separated by commas, what a run must not skip for (`Testing.Need`: `postgres`,
+  `postgres-tls`, `postgres-prepared`, `openssl`, `go`, `python`, `network`, or `all`): a skip
+  for one of them is a failure, and so is a name that is none of them. CI's `test` job
+  requires `openssl`, the `rookery` job `postgres`, and the nightly `services.yml` the three
+  of PostgreSQL and `openssl`.
 - **Small bounds on every pull request, large bounds on a schedule.** Each example's `lake
   test` takes under a minute, and a pull request's CI under ten minutes. A model-checking
   scenario has a small version in `lake test` and a large one run on a schedule. A small

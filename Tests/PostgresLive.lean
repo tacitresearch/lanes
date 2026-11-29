@@ -348,7 +348,7 @@ def options (port : UInt16) : IO (List (String × Bool)) := do
         && preferStandby == some "here") ]
 
 def live : IO (List (String × Bool)) := do
-  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live" "postgres"
+  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live" .postgres
   let trust := config host port "lanes_trust" none
   let probe ← (connect trust).block
   match probe with

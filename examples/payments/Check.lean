@@ -303,7 +303,7 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
 
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
-    | return ← Lanes.Testing.skip "payments on postgres" "postgres"
+    | return ← Lanes.Testing.skip "payments on postgres" .postgres
   let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
   let pg : Postgres.Client.Config :=
     { host, port := portText.toNat!.toUInt16, sslmode := .disable,

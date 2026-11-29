@@ -15,8 +15,8 @@ There are two kinds, kept apart:
   `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the service, run `lake exe
   lanesServiceOracle` and stop it;
   `--record` rewrites the record in
-  the folder, which `lake test` checks against the model again. Each is skipped, with a message,
-  when its service is not there.
+  the folder, which `lake test` checks against the model again. An
+  oracle whose service is not named fails.
 
 Programs are built, and Python environments made, in `LANES_ORACLE_CACHE`, or `.lake/oracles`. A
 Python environment is made with `LANES_PYTHON`, or `python3`, and made again when that Python

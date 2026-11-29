@@ -89,7 +89,7 @@ def paths : List (String × Bool) :=
 
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← Tests.PostgresLive.server
-    | return ← Lanes.Testing.skip "postgres on a loop" "postgres"
+    | return ← Lanes.Testing.skip "postgres on a loop" .postgres
   let cfg := Tests.PostgresLive.config host port "lanes_trust" none
   let errors ← (Tests.PostgresStore.reset cfg).block
   unless errors.isEmpty do return [(s!"postgres on a loop: the table is created: {errors}", false)]

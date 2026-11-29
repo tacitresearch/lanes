@@ -98,7 +98,7 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
 
 def live : Async (List (String × Bool)) := do
   unless ← Testing.OAuth.hasOpenssl do
-    return ← Lanes.Testing.skip "shelf: the flow end to end" "openssl"
+    return ← Lanes.Testing.skip "shelf: the flow end to end" .openssl
   let creds : SigV4.Credentials := { accessKeyId := "AKIDTUTORIAL", secretAccessKey := ⟨"secret"⟩ }
   let store ← Testing.S3.Fake.start creds
   let provider ← Testing.OAuth.Fake.start

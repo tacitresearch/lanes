@@ -84,7 +84,7 @@ def refused (dir : System.FilePath) (args : Array String) : IO Bool := do
 
 def live : IO (List (String × Bool)) := do
   unless ← Tests.Tls.hasOpenssl do
-    return ← Lanes.Testing.skip "sign: the comparison with openssl" "openssl"
+    return ← Lanes.Testing.skip "sign: the comparison with openssl" .openssl
   let (some rsa, some p256) := (rsa, p256) | return [("sign: the test keys are read", false)]
   let dir ← Tests.Live.scratch "sign"
   IO.FS.createDirAll dir

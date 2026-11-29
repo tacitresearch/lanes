@@ -244,14 +244,20 @@ def runTests : List (String × Bool) :=
       && render results (passes := false) == "the report\nBOUNDED (check) cut\n1 passed, 1 bounded, 0 skipped, 0 failed"),
     ("kit runner: a skipped test is no pass, has its line though passes have none, and leaves "
         ++ "the exit code 0; it fails when what it needs is required, by name or by `all`",
-      let skipped := Result.skipped [] "live" "postgres"
+      let skipped := Result.skipped [] "live" .postgres
       skipped.status == .skipped && exitCode [skipped] == 0
         && render [skipped, .ofBool .test "t" true] (passes := false)
           == "SKIPPED (test) live: needs postgres\n1 passed, 0 bounded, 1 skipped, 0 failed"
-        && (Result.skipped ["openssl"] "live" "postgres").status == .skipped
-        && (Result.skipped (required (some "openssl, postgres")) "live" "postgres").status == .failed
-        && (Result.skipped (required (some "all")) "live" "go").status == .failed
-        && required none == [] && exitCode [Result.skipped ["go"] "live" "go"] == 1),
+        && (Result.ofSkips (some "openssl") [("live", .postgres)]).map (·.status) == [.skipped]
+        && (Result.ofSkips (some "openssl, postgres") [("live", .postgres)]).map (·.status) == [.failed]
+        && (Result.ofSkips (some "all") [("live", .go)]).map (·.status) == [.failed]
+        && (Result.ofSkips none [("live", .go)]).map (·.status) == [.skipped]),
+    ("kit runner: a name in `LANES_REQUIRE` that is no need fails the run, with or without a skip",
+      exitCode (Result.ofSkips (some "postgress") []) == 1
+        && exitCode (Result.ofSkips (some "postgres,python3") [("live", .go)]) == 1
+        && exitCode (Result.ofSkips (some "postgres,,all") []) == 0),
+    ("kit runner: every need is read back from its name",
+      Need.all.all fun need => Need.parse (some need.label) == ([need], [])),
     ("kit runner: the JSON gives the counts and each result with its kind and status",
       (toJson [Result.check "cut" bounded "the report", .ofBool .proof "proofs" false]).compress
         == "{\"passed\":0,\"bounded\":1,\"skipped\":0,\"failed\":1,\"results\":[{\"name\":\"cut\",\"kind\":\"check\",\"status\":\"bounded\",\"detail\":\"the report\"},{\"name\":\"proofs\",\"kind\":\"proof\",\"status\":\"failed\",\"detail\":\"\"}]}"),
@@ -269,7 +275,7 @@ def runnerTests : IO (List (String × Bool)) := do
   let bounded ← Testing.print [] [Result.check "cut" (Check.search counting [] { maxDepth := some 1 })]
     (print := print)
   let before ← skips.get
-  let none ← skip "kit runner: a test that cannot run" "nothing"
+  let none ← skip "kit runner: a test that cannot run" .network
   let recorded ← skips.get
   skips.set before
   let text ← printed.get
@@ -279,7 +285,7 @@ def runnerTests : IO (List (String × Bool)) := do
       code == 0 && json.startsWith "{\"passed\":1," && bounded == 2
         && text == "BOUNDED (check) cut\n0 passed, 1 bounded, 0 skipped, 0 failed"),
     ("kit runner: `skip` answers no result and records the test for `report`",
-      none == [] && recorded.toList == before.toList ++ [("kit runner: a test that cannot run", "nothing")]),
+      none == [] && recorded.toList == before.toList ++ [("kit runner: a test that cannot run", .network)]),
     ("kit runner: a proof module that does not build is a failure of kind proof, with Lake's message",
       missing.kind == .proof && missing.status == .failed && !missing.detail.isEmpty) ]
 

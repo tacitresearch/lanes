@@ -242,9 +242,9 @@ def fromSettings (port : UInt16) (certs : String) : Async (List (String × Bool)
 def live : Async (List (String × Bool)) := do
   let openssl ← hasOpenssl
   let fromOpenssl ← if openssl then offline else
-    Lanes.Testing.skip "postgres tls: against openssl s_server" "openssl"
+    Lanes.Testing.skip "postgres tls: against openssl s_server" .openssl
   let some (port, certs) ← server
-    | return fromOpenssl ++ (← Lanes.Testing.skip "postgres tls live" "postgres-tls")
+    | return fromOpenssl ++ (← Lanes.Testing.skip "postgres tls live" .postgresTls)
   let trust := Tls.Trust.file s!"{certs}/ca.pem"
   let scram := connection port trust (user := "lanes_scram") (password := "scram-pw")
   let byAddress ← opensWith { scram with conn.channelBinding := .require }

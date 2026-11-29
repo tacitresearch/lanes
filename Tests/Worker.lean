@@ -755,7 +755,7 @@ the application, one of them twice under one key, and a service that refuses the
 at one of them. -/
 def onPostgres : IO (List (String × Bool)) := do
   let some (host, port) ← Tests.PostgresLive.server
-    | return ← Lanes.Testing.skip "jobs worker on postgres" "postgres"
+    | return ← Lanes.Testing.skip "jobs worker on postgres" .postgres
   let cfg := Tests.PostgresLive.config host port "lanes_trust" none
   let .ok s ← (connect cfg).block | return [("jobs worker on postgres: connects", false)]
   discard <| (s.exec (.statement { sql := "DROP TABLE IF EXISTS lanes_outbox" })).block
