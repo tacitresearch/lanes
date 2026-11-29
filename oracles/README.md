@@ -275,9 +275,10 @@ What they run on:
   effect, failed did not, unknown did either.
 - A call is answered unknown only when the last request it sent was its `COMMIT`. A call
   whose backend was ended before `COMMIT` was sent never took effect.
-- Not established: where inside `COMMIT` a fault landed. In the runs, a socket closed once
-  `COMMIT` was sent left a call that took effect every time, and a backend ended once it was
-  sent had already answered.
+- Not established: where inside `COMMIT` a fault landed. In the runs, of 2,000 calls a
+  version, a socket closed once `COMMIT` was sent left 137 calls that changed rows, and each
+  took effect. A backend ended once `COMMIT` was sent had answered, or left a call that did
+  not take effect (2 to 7 a version).
 - The driver's new attempt after a lost connection is not run: the oracle's connection is its
   own.
 
