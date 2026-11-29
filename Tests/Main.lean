@@ -42,6 +42,7 @@ import Tests.Lint
 import Tests.New
 import Tests.Copies
 import Tests.Relay
+import Tests.ReadOnly
 import Tests.Shelf
 import Tests.Release
 import Tests.Oracle.All
@@ -145,6 +146,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Worker.tests ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests
     ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.Relay.tests
+    ++ Tests.ReadOnly.tests
     ++ Tests.Ops.tests
     ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests ++ Tests.S3Upload.tests
     ++ Tests.Testing.tests
