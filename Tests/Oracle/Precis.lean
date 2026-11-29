@@ -360,6 +360,19 @@ def tests : List (String × Bool) :=
         && !same .opaqueString ("ALICE".toList.map Char.toNat) alice
         && !same .opaqueString (0xFF41 :: alice.drop 1) alice
         && !same .usernameCaseMapped [0x20] [0x20] && !same .opaqueString [] []),
+    ("precis: no name is the account of a refused one, on either side",
+      [(Profile.usernameCaseMapped, "admin", "a b"), (.usernameCasePreserved, "admin", "a b"),
+        (.opaqueString, "admin", "a\tb")].all fun (p, kept, refused) =>
+          p.equivalent 255 kept kept && !p.equivalent 255 kept refused
+            && !p.equivalent 255 refused kept && !p.equivalent 255 refused refused),
+    ("precis: a confusable letter is accepted and is another name",
+      [Profile.usernameCaseMapped, .usernameCasePreserved, .opaqueString].all fun p =>
+        p.equivalent 255 "аdmin" "аdmin" && !p.equivalent 255 "аdmin" "admin"),
+    ("precis: characters RFC 8265 refuses before the mappings, which the mappings make allowed",
+      [Profile.usernameCaseMapped, .usernameCasePreserved, .opaqueString].all (fun p =>
+          enforced p 64 [0x1100, 0x1161] == .ok [0xAC00] && enforced p 64 [0x037E] == .ok [0x3B]
+            && enforced p 64 [0x1FEF] == .ok [0x60]
+            && enforced p 64 ['l'.toNat, 0x0387, 'l'.toNat] == .ok ['l'.toNat, 0x00B7, 'l'.toNat])),
     ("precis: the class is checked on the mapped string, in RFC 8264 §7's order",
       enforced .usernameCasePreserved 64 [0x212B] == .ok [0x00C5]
         && enforced .usernameCaseMapped 64 [0x1F88] == .ok [0x1F80]

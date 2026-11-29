@@ -178,6 +178,24 @@ theorem enforce_of_conforms {p : Profile} {maxBytes : Nat} {t : String}
   obtain ⟨fits, fixed, nonempty, allowed, direction⟩ := h
   simp [enforce, applications, settle, fixed, Nat.not_lt.mpr fits, nonempty, allowed, direction]
 
+theorem settle_of_enforce {p : Profile} {maxBytes : Nat} {s t : String}
+    (h : p.enforce maxBytes s = .ok t) : settle p.map applications s = some t := by
+  unfold enforce at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · next settled =>
+      repeat' split at h
+      all_goals cases h
+      exact settled
+
+theorem equivalent_iff {p : Profile} {maxBytes : Nat} {a b : String} :
+    p.equivalent maxBytes a b = true
+      ↔ ∃ t, p.enforce maxBytes a = .ok t ∧ p.enforce maxBytes b = .ok t := by
+  cases left : p.enforce maxBytes a <;> cases right : p.enforce maxBytes b <;>
+    simp [equivalent, left, right, eq_comm]
+
 /-- What `enforce` gives, it gives again. -/
 theorem enforce_enforce {p : Profile} {maxBytes : Nat} {s t : String}
     (h : p.enforce maxBytes s = .ok t) : p.enforce maxBytes t = .ok t :=

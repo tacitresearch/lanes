@@ -301,7 +301,7 @@ end Lanes.Unicode
 
 
 def precis(data, special):
-    width ={c: f[5].split()[1:] for c, f in sorted(data.items())
+    width = {c: f[5].split()[1:] for c, f in sorted(data.items())
              if f[5].startswith(("<wide>", "<narrow>"))}
     if any(len(to) != 1 for to in width.values()):
         sys.exit("a wide or narrow mapping has more than one code point")
