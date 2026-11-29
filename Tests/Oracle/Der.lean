@@ -35,6 +35,19 @@ def dateTime (year : Int) (month day hour minute second : Nat) : Option DateTime
 
 def ascii (s : String) : List UInt8 := s.toUTF8.data.toList
 
+def mostInteger (bytes : Nat) : Int := 2 ^ (8 * bytes - 1) - 1
+
+def manyArcs (bytes : Nat) : List Nat := [1, 2] ++ List.replicate (bytes - 1) 1
+
+def oneArc (bytes : Nat) : List Nat := [2, 2 ^ (7 * bytes) - 81]
+
+def nulls (count : Nat) : ByteArray :=
+  ⟨#[0x30, 0x83, (count / 32768).toUInt8, (count / 128 % 256).toUInt8, (count * 2 % 256).toUInt8]
+    ++ (Array.range (2 * count)).map fun i => if i % 2 = 0 then 0x05 else 0x00⟩
+
+-- A constant is computed on the stack of the module's initialisation, which is the smallest.
+def nullsReadAtInitialisation : Option Nat := ((read? (nulls 500000)).bind sequence?).map List.length
+
 def tests : List (String × Bool) :=
   [ ("der: X.690's examples of a boolean, integers, a bit string and an object identifier",
       write (bool true) == [0x01, 0x01, 0xff] && write (int 0) == [0x02, 0x01, 0x00]
@@ -67,6 +80,19 @@ def tests : List (String × Bool) :=
       [[0x00, 0x7f], [0xff, 0x80], [], [0x00, 0x00]].all (fun c => int? (.prim .integer c) == none)
         && int? (.prim .integer [0x00, 0x80]) == some 128 && int? (.prim .integer [0xff, 0x7f]) == some (-129)
         && int? (.prim .octetString [0x01]) == none && nat? (int (-1)) == none && nat? (int 7) == some 7),
+    ("der: an INTEGER of the limit of bytes is read, and one of a byte more is not",
+      let limit := maxIntegerBytes
+      let most := mostInteger limit
+      (intBytes most).length == limit && (intBytes (most + 1)).length == limit + 1
+        && int? (int most) == some most && int? (int (-most - 1)) == some (-most - 1)
+        && int? (int (most + 1)) == none && int? (int (-most - 2)) == none && nat? (int (most + 1)) == none),
+    ("der: an OBJECT IDENTIFIER of the limit of bytes is read, and one of a byte more is not",
+      let limit := maxOidBytes
+      [manyArcs, oneArc].all fun arcs =>
+        (oidBytes (arcs limit)).length == limit && (oidBytes (arcs (limit + 1))).length == limit + 1
+          && oid? (oid (arcs limit)) == some (arcs limit) && oid? (oid (arcs (limit + 1))) == none),
+    ("der: 500,000 elements beside one another are read on the stack of a module's initialisation",
+      nullsReadAtInitialisation == some 500000),
     ("der: an object identifier with a leading 0x80, cut short or empty is refused",
       [[0x80, 0x01], [0x2a, 0x80, 0x01], [0x2a, 0x86], []].all (fun c => oid? (.prim .oid c) == none)
         && oid? (.prim .oid [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b])
@@ -97,12 +123,36 @@ def tests : List (String × Bool) :=
         write (utcTime t) == 0x17 :: 13 :: ascii "261129080509Z"
           && write (generalizedTime t) == 0x18 :: 15 :: ascii "20261129080509Z") ]
 
-set_option compiler.extract_closed false in
--- Run from `main`: a module's initialisation has a smaller stack than `main` and the tasks.
+def within (limit_ms : Nat) (work : Unit → Bool) : IO Bool := do
+  let start ← IO.monoMsNow
+  let done ← IO.lazyPure work
+  return done && (← IO.monoMsNow) - start ≤ limit_ms
+
 def limitTests : IO (List (String × Bool)) := do
-  let nulls := List.replicate 524285 null
-  return [("der: an input a byte under the limit of bytes, all elements beside one another, is read",
-    (encode (sequence nulls)).size == 1048575 && read? (encode (sequence nulls)) == some (sequence nulls))]
+  let limits : Limits := {}
+  let beside := List.replicate 524285 null
+  let integer := mostInteger maxIntegerBytes
+  let integers := encode (sequence (List.replicate 510 (int integer)))
+  let arcs := oneArc maxOidBytes
+  let oids := encode (sequence (List.replicate 15887 (oid arcs)))
+  let far := List.replicate limits.maxBytes 0x7f
+  return [
+    ("der: an input a byte under the limit of bytes, all elements beside one another, is read within 10 s",
+      ← within 10000 fun _ => (encode (sequence beside)).size == 1048575
+        && read? (encode (sequence beside)) == some (sequence beside)),
+    ("der: an input of the limit of bytes is read, and one of a byte more only under a higher limit",
+      let most := encode (sequence (bool true :: beside.drop 1))
+      let more := encode (sequence (int 128 :: beside.drop 1))
+      most.size == limits.maxBytes && (read? most).isSome && more.size == limits.maxBytes + 1
+        && (read? more).isNone && (read? more { maxBytes := limits.maxBytes + 1 }).isSome),
+    ("der: 1 MiB of INTEGERs, each of the limit of bytes, is read within 10 s",
+      ← within 10000 fun _ => limits.maxBytes - maxIntegerBytes ≤ integers.size && integers.size ≤ limits.maxBytes
+        && ((read? integers).bind sequence?).any (·.all fun t => int? t == some integer)),
+    ("der: 1 MiB of OBJECT IDENTIFIERs, each one subidentifier of the limit of bytes, is read within 10 s",
+      ← within 10000 fun _ => limits.maxBytes - maxOidBytes ≤ oids.size && oids.size ≤ limits.maxBytes
+        && ((read? oids).bind sequence?).any (·.all fun t => oid? t == some arcs)),
+    ("der: an INTEGER and an OBJECT IDENTIFIER of 1 MiB are refused within 1 s",
+      ← within 1000 fun _ => int? (.prim .integer far) == none && oid? (.prim .oid far) == none)]
 
 /-! ## The cases -/
 
@@ -180,8 +230,13 @@ def badLength : Gen (List UInt8) := do
   | 2 => return 0x04 :: 0x83 :: 0x00 :: 0x00 :: n.toUInt8 :: body
   | _ => return [0x30, 0x80] ++ write (octets body) ++ [0x00, 0x00]
 
+/-- Many elements beside one another, and a content of many bytes. -/
+def wide : Gen Der := do
+  let beside ← Gen.list (← Gen.pick [200, 1000, 5000]) (return .prim (← tag) (← Gen.list (← Gen.below 2) byte))
+  return .cons (← tag) (.prim (← tag) (← Gen.list (← Gen.pick [300, 1000, 4000]) byte) :: beside)
+
 def treeCase : Gen Case := do
-  let bytes := write (← tree 4)
+  let bytes := write (← if ← Gen.chance 1 then wide else tree 4)
   let bytes ← match ← Gen.below 10 with
     | 0 | 1 | 2 => mutate bytes
     | 3 => pure (bytes ++ (← Gen.list (1 + (← Gen.below 2)) edgeByte))
@@ -209,8 +264,15 @@ def typed (op : String) (tag : Tag) (body : List UInt8) : Gen Case := do
     | _ => pure bytes
   return ⟨op, ⟨bytes.toArray⟩⟩
 
+/-- An INTEGER of about the limit of bytes: at it, a byte under and a byte over. -/
+def longInteger : Gen Int := do
+  let bytes := maxIntegerBytes - 1 + (← Gen.below 3)
+  let n := mostInteger bytes - (← Gen.pick [0, 1, 2 ^ 64])
+  return if ← Gen.chance 50 then n else -n - 1
+
 def intCase : Gen Case := do
-  let body ← if ← Gen.chance 50 then pure (intBytes (← integer))
+  let body ← if ← Gen.chance 2 then pure (intBytes (← longInteger))
+    else if ← Gen.chance 50 then pure (intBytes (← integer))
     else pure ((← Gen.list (← Gen.below 3) (Gen.pick [0x00, 0xff, 0x7f, 0x80])) ++ (← Gen.list (← Gen.below 4) byte))
   typed "int" .integer body
 
@@ -221,8 +283,15 @@ def arcs : Gen (List Nat) := do
     return (← Gen.below (2 ^ 40)) % 2 ^ (← Gen.pick [1, 7, 8, 14, 15, 31, 32, 40])
   return first :: second :: rest
 
+/-- An OBJECT IDENTIFIER of about the limit of bytes, in subidentifiers of one byte, or of five. -/
+def longArcs : Gen (List Nat) := do
+  let bytes := maxOidBytes - 1 + (← Gen.below 3)
+  if ← Gen.chance 50 then return manyArcs bytes
+  else return [1, 2] ++ List.replicate ((bytes - 1) / 5) (2 ^ 28) ++ List.replicate ((bytes - 1) % 5) 1
+
 def oidCase : Gen Case := do
-  let body ← if ← Gen.chance 50 then pure (oidBytes (← arcs))
+  let body ← if ← Gen.chance 3 then pure (oidBytes (← longArcs))
+    else if ← Gen.chance 50 then pure (oidBytes (← arcs))
     else Gen.list (← Gen.below 7) (Gen.pick [0x00, 0x01, 0x27, 0x28, 0x4f, 0x50, 0x7f, 0x80, 0x81, 0x86, 0xff])
   typed "oid" .oid body
 
@@ -286,6 +355,10 @@ def edges : List Case :=
     ⟨"tree", ⟨#[0x1f, 0x1f, 0x00]⟩⟩, ⟨"tree", ⟨#[0x1f, 0x1e, 0x00]⟩⟩, ⟨"tree", ⟨#[0x30, 0x80, 0x00, 0x00]⟩⟩,
     ⟨"tree", ⟨#[0x04, 0x81, 0x01, 0x00]⟩⟩, ⟨"tree", ⟨#[0x05, 0x00, 0x00]⟩⟩, ⟨"tree", ⟨#[]⟩⟩,
     ⟨"tree", ⟨#[0x00, 0x00]⟩⟩, ⟨"tree", ⟨#[0x04, 0x84, 0x00, 0x00, 0x00, 0x01, 0x00]⟩⟩,
+    ⟨"tree", ⟨(write (sequence (List.replicate 1000 null))).toArray⟩⟩,
+    ⟨"int", ⟨(write (int (mostInteger 2049))).toArray⟩⟩, ⟨"int", ⟨(write (int (mostInteger 2049 + 1))).toArray⟩⟩,
+    ⟨"int", ⟨(write (int (-mostInteger 2049 - 1))).toArray⟩⟩, ⟨"int", ⟨(write (int (-mostInteger 2049 - 2))).toArray⟩⟩,
+    ⟨"oid", ⟨(write (oid (manyArcs 64))).toArray⟩⟩, ⟨"oid", ⟨(write (oid (manyArcs 65))).toArray⟩⟩,
     ⟨"int", ⟨#[0x02, 0x00]⟩⟩, ⟨"int", ⟨#[0x02, 0x02, 0x00, 0x7f]⟩⟩, ⟨"int", ⟨#[0x02, 0x02, 0xff, 0x80]⟩⟩,
     ⟨"oid", ⟨#[0x06, 0x00]⟩⟩, ⟨"oid", ⟨#[0x06, 0x02, 0x80, 0x01]⟩⟩, ⟨"oid", ⟨#[0x06, 0x03, 0x81, 0x34, 0x03]⟩⟩,
     ⟨"oid", ⟨(write (oid [2, 2 ^ 31, 2 ^ 40])).toArray⟩⟩,
@@ -325,6 +398,14 @@ def known (c : Case) (go : Answer) : Option String :=
   | "oid", some _, none =>
     if (((read? c.input).bind (prim? .oid)).map subids).any (·.any (· ≥ 2 ^ 31)) then
       some "Go refuses a subidentifier of 2^31 or more"
+    else none
+  | "int", none, some _ =>
+    if ((read? c.input).bind (prim? .integer)).any (·.length > maxIntegerBytes) then
+      some "ours reads an INTEGER of 2,049 bytes; Go of any length"
+    else none
+  | "oid", none, some _ =>
+    if ((read? c.input).bind (prim? .oid)).any (·.length > maxOidBytes) then
+      some "ours reads an OBJECT IDENTIFIER of 64 bytes; Go of any length"
     else none
   | "time", none, some _ =>
     match content .utcTime, content .generalizedTime with

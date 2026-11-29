@@ -398,16 +398,21 @@ def endPointTests : List (String × Bool) :=
         && Certificate.endPoint .empty == none
         && Certificate.endPoint ((cert (pkcs1 11)).extract 0 10) == none
         && Certificate.endPoint ((cert (pkcs1 11)).push 0) == none),
+    ("certificate: the signature algorithm is read from bytes written by hand",
+      let der : ByteArray := ⟨#[0x30, 0x18, 0x30, 0x03, 0x02, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48,
+        0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05, 0x00, 0x03, 0x02, 0x00, 0x01]⟩
+      Certificate.signatureAlgorithm der == some (pkcs1 11) && cert (pkcs1 11) == der),
     ("certificate: a tbsCertificate that is not a SEQUENCE has no signature algorithm",
       let oid := Der.oid (pkcs1 11)
       Certificate.signatureAlgorithm
           (Der.sequence [.sequence [], .sequence [oid, .null], .bits { bytes := [1] }]).encode == some (pkcs1 11)
         && [Der.int 0, .cons ⟨.context, 0⟩ [], .octets []].all fun tbs => Certificate.signatureAlgorithm
           (Der.sequence [tbs, .sequence [oid, .null], .bits { bytes := [1] }]).encode == none),
-    ("certificate: an object identifier of maxOidBytes bytes is read, and one of a byte more is not",
+    ("certificate: an object identifier of Der's limit of bytes is read, and one of a byte more is not",
       let arcs (bytes : Nat) : List Nat := [1, 2] ++ List.replicate (bytes - 1) 1
-      Certificate.signatureAlgorithm (cert (arcs Certificate.maxOidBytes)) == some (arcs Certificate.maxOidBytes)
-        && Certificate.signatureAlgorithm (cert (arcs (Certificate.maxOidBytes + 1))) == none
+      let limit := Der.maxOidBytes
+      Certificate.signatureAlgorithm (cert (arcs limit)) == some (arcs limit)
+        && Certificate.signatureAlgorithm (cert (arcs (limit + 1))) == none
         && Certificate.signatureAlgorithm (cert (arcs 90000)) == none),
     ("certificate: a length in more bytes than it takes is not DER, and has no binding",
       let der := cert (pkcs1 11)

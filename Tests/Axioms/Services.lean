@@ -383,6 +383,12 @@ import Lanes.Services
 /-- info: 'Lanes.Stripe.call_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Stripe.call_key
 
+/-- info: 'Lanes.Stripe.interpret_4xx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.interpret_4xx
+
+/-- info: 'Lanes.Stripe.interpret_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Stripe.interpret_rejected
+
 /-- info: 'Lanes.Stripe.jobKey_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Stripe.jobKey_injective
 

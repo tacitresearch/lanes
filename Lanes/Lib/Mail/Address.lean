@@ -7,6 +7,7 @@ module
 public import Lanes.Lib.Mail.Basic
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Net.Percent
+public import Lanes.Lib.Unicode.GeneralCategory
 
 /-!
 # Addresses of mail, read with their names
@@ -21,12 +22,21 @@ Accepted:
 - a local part that is a dot-atom or a quoted string, and a domain that is a dot-atom;
 - a phrase of atoms, which may hold dots, quoted strings and encoded words of RFC 2047 (`B` or
   `Q`; UTF-8, US-ASCII or ISO-8859-1), encoded words next to each other joined without a space;
-- any character past ASCII in an atom or a quoted string (RFC 6532).
+- a character past ASCII that is not `hidden` in an atom or a quoted string (RFC 6532), and in
+  a name U+200C and U+200D among them;
+- an atom that holds an encoded word and more (`=?utf-8?q?a?=b`), as its own text: RFC 2047 §5
+  makes it no encoded word, and Go's `net/mail` reads it so.
 
-Refused: comments, groups, domain literals, routes, a line break, a control character written or
-encoded, an atom shaped as an encoded word that does not decode, an empty list entry, a local
-part over `local_max_bytes`, a domain over `domain_max_bytes`, and a text over `mailbox_max_chars`
-(`list_max_chars` for a list).
+Refused:
+
+- comments, groups, domain literals, routes and a line break;
+- a control character of ASCII or a `hidden` character, written or encoded;
+- a `disguise` in a local part or a domain: U+200C, U+200D, a space past ASCII, and what
+  normalization makes `@` or `.`;
+- an atom shaped as an encoded word that does not decode;
+- an empty list entry;
+- a local part over `local_max_bytes`, a domain over `domain_max_bytes`, and a text over
+  `mailbox_max_chars` (`list_max_chars` for a list).
 -/
 
 @[expose] public section
@@ -63,8 +73,28 @@ def domain_max_bytes : Nat := 253
 
 def isBlank (c : Char) : Bool := c == ' ' || c == '\t'
 
-/-- A character that prints, or one past ASCII. -/
-def printing (c : Char) : Bool := visible c || 128 ≤ c.toNat
+/-- U+200C and U+200D, which Persian and Indic words and emoji of several parts are spelled with. -/
+def joiner (c : Char) : Bool := c == '\u200c' || c == '\u200d'
+
+/-- A character past ASCII that hides or reorders text: of general category Cc (U+0080 to
+U+009F), Cf but a `joiner`, Zl (U+2028) or Zp (U+2029). -/
+def hidden (c : Char) : Bool :=
+  128 ≤ c.toNat && !joiner c && [.Cc, .Cf, .Zl, .Zp].contains (Unicode.generalCategory c)
+
+/-- U+FE6B and U+FF20, which compatibility normalization makes `@`. -/
+def wideAt (c : Char) : Bool := c == '\ufe6b' || c == '\uff20'
+
+/-- U+3002, U+FF0E and U+FF61, which IDNA makes `.` (UTS 46). -/
+def wideDot (c : Char) : Bool := c == '\u3002' || c == '\uff0e' || c == '\uff61'
+
+/-- A space past ASCII: of general category Zs. -/
+def wideSpace (c : Char) : Bool := 128 ≤ c.toNat && Unicode.generalCategory c == .Zs
+
+/-- A character with which an address is shown as another address. -/
+def disguise (c : Char) : Bool := joiner c || wideAt c || wideDot c || wideSpace c
+
+/-- A character that prints, or one past ASCII that is not `hidden`. -/
+def printing (c : Char) : Bool := visible c || (128 ≤ c.toNat && !hidden c)
 
 /-- RFC 5322's `specials` but the dot. -/
 def delimiters : List Char := ['(', ')', '<', '>', '[', ']', ':', ';', '@', '\\', ',', '"']
@@ -77,8 +107,8 @@ def qtext (c : Char) : Bool := (printing c && c != '"' && c != '\\') || c == ' '
 /-- What may follow a backslash in a quoted string. -/
 def quotable (c : Char) : Bool := printing c || c == ' '
 
-/-- Neither a control character of ASCII nor a line break. -/
-def clean (c : Char) : Bool := 32 ≤ c.toNat && c.toNat != 127
+/-- Neither a control character of ASCII, so no line break, nor `hidden`. -/
+def clean (c : Char) : Bool := 32 ≤ c.toNat && c.toNat != 127 && !hidden c
 
 def doubledDot : List Char → Bool
   | '.' :: '.' :: _ => true
@@ -218,7 +248,8 @@ def utf8Size (cs : List Char) : Nat := (String.ofList cs).utf8ByteSize
 def addrSpec? (l d : Token) : Option (String × String) :=
   match localPart? l, d with
   | some cs, .atom ds =>
-    if dotAtom ds ∧ utf8Size cs ≤ local_max_bytes ∧ utf8Size ds ≤ domain_max_bytes then
+    if dotAtom ds ∧ utf8Size cs ≤ local_max_bytes ∧ utf8Size ds ≤ domain_max_bytes ∧
+        (cs ++ ds).all (!disguise ·) then
       some (String.ofList cs, String.ofList ds)
     else none
   | _, _ => none
@@ -289,11 +320,11 @@ inductive LocalPart : Token → List Char → Prop
   | dotAtom {cs : List Char} : dotAtom cs = true → LocalPart (.atom cs) cs
   | quoted {cs : List Char} : cs ≠ [] → LocalPart (.quoted cs) cs
 
-/-- `addr-spec = local-part "@" dot-atom`, within the two bounds. -/
+/-- `addr-spec = local-part "@" dot-atom`, within the two bounds and with no `disguise`. -/
 inductive AddrSpec : List Token → List Char → List Char → Prop
   | mk {l : Token} {cs ds : List Char} : LocalPart l cs → Mail.dotAtom ds = true →
       utf8Size cs ≤ local_max_bytes → utf8Size ds ≤ domain_max_bytes →
-      AddrSpec [l, .at, .atom ds] cs ds
+      (∀ c ∈ cs ++ ds, disguise c = false) → AddrSpec [l, .at, .atom ds] cs ds
 
 /-- `mailbox = addr-spec / [phrase] "<" addr-spec ">"`. -/
 inductive Mailbox : List Token → NameAddr → Prop
@@ -330,11 +361,22 @@ def readList? (s : String) : Option (List NameAddr) :=
   if s.length ≤ list_max_chars then (lex s.toList).bind fun ts => (splitCommas ts).mapM mailbox?
   else none
 
-/-- `local@domain`, the local part unquoted. -/
-def address (a : NameAddr) : String := a.localPart ++ "@" ++ a.domain
+/-- The inside of a quoted string for this content: a backslash before each `"` and `\`. -/
+def quote : List Char → List Char
+  | [] => []
+  | c :: cs => if c = '"' ∨ c = '\\' then '\\' :: c :: quote cs else c :: quote cs
+
+def localText (cs : List Char) : List Char :=
+  if dotAtom cs && cs.all wordChar then cs else '"' :: quote cs ++ ['"']
+
+/-- The `addr-spec`, `local@domain` with the local part quoted when it is no dot-atom, when it is
+read as this local part and domain. -/
+def address? (a : NameAddr) : Option String :=
+  let text := String.ofList (localText a.localPart.toList ++ '@' :: a.domain.toList)
+  if read? text = some ⟨"", a.localPart, a.domain⟩ then some text else none
 
 /-- The strict mailbox, when the address is one `Address.valid` takes. -/
-def mailbox? (a : NameAddr) : Option Mailbox := Mailbox.of? a.address a.name
+def mailbox? (a : NameAddr) : Option Mailbox := a.address?.bind (Mailbox.of? · a.name)
 
 end NameAddr
 

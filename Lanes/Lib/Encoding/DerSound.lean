@@ -5,11 +5,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Encoding.Der
+import Lanes.Proof.List.Basic
 
 /-!
 The DER reader takes exactly what the writer writes: `Der.read?_eq_some_iff` for the tree, and
-for each typed value a pair, that its node reads back (`Der.int?_int`) and that a node that
-reads is the one its writer gives (`Der.int_of_int?`).
+for each typed value a pair, that its node reads back (`Der.oid?_oid`) and that a node that
+reads is the one its writer gives (`Der.oid_of_oid?`).
 -/
 
 public section
@@ -140,105 +141,109 @@ theorem element?_eq_some {bytes content rest : List UInt8} {tag : Tag} {construc
       · cases h
     · cases h
 
-theorem trees?_nil (depth : Nat) : trees? depth [] = some [] := by
+theorem trees?_nil (depth : Nat) (done : List Der) : trees? depth [] done = some done.reverse := by
   rw [trees?]; split
   · rfl
   · rename_i h; simp [element?] at h
 
 theorem trees?_of_element? {bytes content rest : List UInt8} {tag : Tag} {constructed : Bool}
-    (depth : Nat) (h : element? bytes = some (tag, constructed, content, rest)) :
-    trees? depth bytes =
+    (depth : Nat) (done : List Der) (h : element? bytes = some (tag, constructed, content, rest)) :
+    trees? depth bytes done =
       if constructed then
         if depth = 0 then none
-        else (trees? (depth - 1) content).bind fun children =>
-          (trees? depth rest).map (.cons tag children :: ·)
-      else (trees? depth rest).map (.prim tag content :: ·) := by
+        else (trees? (depth - 1) content []).bind fun children =>
+          trees? depth rest (.cons tag children :: done)
+      else trees? depth rest (.prim tag content :: done) := by
   rw [trees?]; split
   · rename_i h'; rw [h] at h'; cases h'
-  · rename_i h'; rw [h] at h'; cases h'; rfl
+  · rename_i h'; rw [h] at h'; cases h'
+    repeat' split
+    all_goals simp_all
 
-theorem trees?_of_none {bytes : List UInt8} (depth : Nat) (h : element? bytes = none)
-    (hne : bytes ≠ []) : trees? depth bytes = none := by
+theorem trees?_of_none {bytes : List UInt8} (depth : Nat) (done : List Der) (h : element? bytes = none)
+    (hne : bytes ≠ []) : trees? depth bytes done = none := by
   rw [trees?]; split
   · simp [hne]
   · rename_i h'; rw [h] at h'; cases h'
 
 mutual
-theorem trees?_write_append (t : Der) (d : Nat) (rest : List UInt8) (ts : List Der)
-    (hd : t.depth ≤ d) (hs : (write t).length < 2 ^ 32) (hr : trees? d rest = some ts) :
-    trees? d (write t ++ rest) = some (t :: ts) := by
+theorem trees?_write_append (t : Der) (d : Nat) (rest : List UInt8) (done : List Der)
+    (hd : t.depth ≤ d) (hs : (write t).length < 2 ^ 32) :
+    trees? d (write t ++ rest) done = trees? d rest (t :: done) := by
   cases t with
   | prim tag content =>
     have hc : content.length < 2 ^ 32 := by
       simp only [write, List.length_cons, List.length_append] at hs; omega
-    rw [write,
-      trees?_of_element? d (element?_write tag false hc rest), hr]
+    rw [write, trees?_of_element? d done (element?_write tag false hc rest)]
     rfl
   | cons tag children =>
     have hc : (writeAll children).length < 2 ^ 32 := by
       simp only [write, List.length_cons, List.length_append] at hs; omega
     have hd' : depthAll children ≤ d - 1 ∧ d ≠ 0 := by simp only [depth] at hd; omega
-    rw [write,
-      trees?_of_element? d (element?_write tag true hc rest), hr,
-      trees?_writeAll children (d - 1) hd'.1 hc]
+    rw [write, trees?_of_element? d done (element?_write tag true hc rest),
+      trees?_writeAll children (d - 1) [] hd'.1 hc]
     simp [hd'.2]
-theorem trees?_writeAll (ts : List Der) (d : Nat) (hd : depthAll ts ≤ d)
-    (hs : (writeAll ts).length < 2 ^ 32) : trees? d (writeAll ts) = some ts := by
+theorem trees?_writeAll (ts : List Der) (d : Nat) (done : List Der) (hd : depthAll ts ≤ d)
+    (hs : (writeAll ts).length < 2 ^ 32) : trees? d (writeAll ts) done = some (done.reverse ++ ts) := by
   cases ts with
-  | nil => exact trees?_nil d
+  | nil => simp [writeAll, trees?_nil]
   | cons t ts =>
     simp only [writeAll, List.length_append] at hs
     simp only [depthAll] at hd
-    exact trees?_write_append t d (writeAll ts) ts (by omega) (by omega)
-      (trees?_writeAll ts d (by omega) (by omega))
+    rw [writeAll, trees?_write_append t d (writeAll ts) done (by omega) (by omega),
+      trees?_writeAll ts d (t :: done) (by omega) (by omega)]
+    simp
 end
 
-theorem writeAll_of_trees? (d : Nat) : ∀ (n : Nat) (bytes : List UInt8) (ts : List Der),
-    bytes.length ≤ n → trees? d bytes = some ts → writeAll ts = bytes ∧ depthAll ts ≤ d := by
+theorem writeAll_of_trees? (d : Nat) : ∀ (n : Nat) (bytes : List UInt8) (done ts : List Der),
+    bytes.length ≤ n → trees? d bytes done = some ts →
+      ∃ more, ts = done.reverse ++ more ∧ writeAll more = bytes ∧ depthAll more ≤ d := by
   induction d using Nat.strongRecOn with
   | ind d ihd =>
     intro n
     induction n with
     | zero =>
-      intro bytes ts hlen h
+      intro bytes done ts hlen h
       have : bytes = [] := List.length_eq_zero_iff.mp (by omega)
       subst this
       rw [trees?_nil] at h; cases h
-      simp [writeAll, depthAll]
+      exact ⟨[], by simp [writeAll, depthAll]⟩
     | succ n ihn =>
-      intro bytes ts hlen h
+      intro bytes done ts hlen h
       cases he : element? bytes with
       | none =>
         by_cases hb : bytes = []
-        · subst hb; rw [trees?_nil] at h; cases h; simp [writeAll, depthAll]
-        · rw [trees?_of_none d he hb] at h; cases h
+        · subst hb; rw [trees?_nil] at h; cases h; exact ⟨[], by simp [writeAll, depthAll]⟩
+        · rw [trees?_of_none d done he hb] at h; cases h
       | some x =>
         obtain ⟨tag, constructed, content, rest⟩ := x
-        rw [trees?_of_element? d he] at h
+        rw [trees?_of_element? d done he] at h
         have hb := element?_eq_some he
         have hl := length_rest_element? he
         cases constructed with
         | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte, Option.map_eq_some_iff] at h
-          obtain ⟨more, hm, rfl⟩ := h
-          obtain ⟨hw, hdm⟩ := ihn rest more (by omega) hm
-          refine ⟨?_, by simp only [depthAll, depth]; omega⟩
+          simp only [Bool.false_eq_true, ↓reduceIte] at h
+          obtain ⟨more, rfl, hw, hdm⟩ := ihn rest _ ts (by omega) h
+          refine ⟨.prim tag content :: more, by simp, ?_, by simp only [depthAll, depth]; omega⟩
           rw [hb, writeAll, write, hw]
         | true =>
           by_cases h0 : d = 0
           · simp [h0] at h
-          · simp only [↓reduceIte, h0, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
-            obtain ⟨children, hc, more, hm, rfl⟩ := h
-            obtain ⟨hw, hdm⟩ := ihn rest more (by omega) hm
-            obtain ⟨hwc, hdc⟩ := ihd (d - 1) (by omega) content.length content children (Nat.le_refl _) hc
-            refine ⟨?_, by simp only [depthAll, depth]; omega⟩
+          · simp only [↓reduceIte, h0, Option.bind_eq_some_iff] at h
+            obtain ⟨children, hc, hm⟩ := h
+            obtain ⟨more, rfl, hw, hdm⟩ := ihn rest _ ts (by omega) hm
+            obtain ⟨kids, hk, hwc, hdc⟩ :=
+              ihd (d - 1) (by omega) content.length content [] children (Nat.le_refl _) hc
+            simp only [List.reverse_nil, List.nil_append] at hk
+            subst hk
+            refine ⟨.cons tag children :: more, by simp, ?_, by simp only [depthAll, depth]; omega⟩
             rw [hb, writeAll, write, hw, hwc]
 
 theorem readList?_write (t : Der) (limits : Limits) (hd : t.depth ≤ limits.maxDepth)
     (hb : (write t).length ≤ limits.maxBytes) (hs : (write t).length < 2 ^ 32) :
     readList? (write t) limits = some t := by
-  have := trees?_write_append t limits.maxDepth [] [] hd hs (trees?_nil _)
-  rw [List.append_nil] at this
+  have := trees?_write_append t limits.maxDepth [] [] hd hs
+  rw [List.append_nil, trees?_nil] at this
   simp [readList?, hb, this]
 
 theorem write_of_readList? {bytes : List UInt8} {limits : Limits} {t : Der}
@@ -250,9 +255,12 @@ theorem write_of_readList? {bytes : List UInt8} {limits : Limits} {t : Der}
     split at h
     · rename_i ht
       cases h
-      have := writeAll_of_trees? limits.maxDepth bytes.length bytes [t] (Nat.le_refl _) ht
-      simp only [writeAll, List.append_nil, depthAll] at this
-      exact ⟨this.1, by omega, hb⟩
+      obtain ⟨more, hm, hw, hdm⟩ :=
+        writeAll_of_trees? limits.maxDepth bytes.length bytes [] [t] (Nat.le_refl _) ht
+      simp only [List.reverse_nil, List.nil_append] at hm
+      subst hm
+      simp only [writeAll, List.append_nil, depthAll] at hw hdm
+      exact ⟨hw, by omega, hb⟩
     · cases h
   · cases h
 
@@ -323,8 +331,25 @@ theorem bool?_eq_some_iff {t : Der} {b : Bool} : bool? t = some b ↔ t = bool b
   · rintro rfl
     cases b <;> simp [prim?_eq_some_iff.mpr rfl]
 
-theorem intBytes_ne_nil (n : Int) : intBytes n ≠ [] := by
-  rw [intBytes]; split <;> simp
+theorem toNat_toUInt8_emod (n : Int) : ((n % 256).toNat.toUInt8).toNat = (n % 256).toNat := by
+  simp only [Nat.toUInt8_eq, UInt8.toNat_ofNat']; omega
+
+theorem intOf_intBytesOnto (n : Int) (low : List UInt8) :
+    intOf (intBytesOnto n low) = low.foldl (fun (n : Int) (b : UInt8) => n * 256 + (b.toNat : Int)) n := by
+  induction n, low using intBytesOnto.induct with
+  | case1 n low h =>
+    rw [intBytesOnto, ite_eq_left h]
+    have hv := toNat_toUInt8_emod n
+    simp only [intOf, UInt8.lt_iff_toNat_lt, hv]
+    congr 1
+    show (if (n % 256).toNat < 128 then _ else _) = n
+    split <;> omega
+  | case2 n low h ih =>
+    rw [intBytesOnto, ite_eq_right h, ih, List.foldl_cons, toNat_toUInt8_emod,
+      Int.toNat_of_nonneg (Int.emod_nonneg _ (by decide))]
+    congr 1; omega
+
+theorem intOf_intBytes (n : Int) : intOf (intBytes n) = n := intOf_intBytesOnto n []
 
 theorem intOf_append {bytes : List UInt8} (h : bytes ≠ []) (b : UInt8) :
     intOf (bytes ++ [b]) = intOf bytes * 256 + b.toNat := by
@@ -332,33 +357,113 @@ theorem intOf_append {bytes : List UInt8} (h : bytes ≠ []) (b : UInt8) :
   | nil => exact absurd rfl h
   | cons x rest => simp [intOf, List.foldl_append]
 
-theorem toNat_toUInt8_emod (n : Int) : ((n % 256).toNat.toUInt8).toNat = (n % 256).toNat := by
-  simp only [Nat.toUInt8_eq, UInt8.toNat_ofNat']; omega
+theorem intOf_cons (b : UInt8) (rest : List UInt8) :
+    intOf (b :: rest) = rest.foldl (fun (n : Int) (b : UInt8) => n * 256 + (b.toNat : Int))
+      (if b.toNat < 128 then (b.toNat : Int) else b.toNat - 256) := by
+  simp only [intOf, UInt8.lt_iff_toNat_lt]; rfl
 
-theorem intOf_intBytes (n : Int) : intOf (intBytes n) = n := by
-  induction n using intBytes.induct with
-  | case1 n h =>
-    rw [intBytes, ite_eq_left h]
-    have hv := toNat_toUInt8_emod n
-    simp only [intOf, List.foldl_nil, UInt8.lt_iff_toNat_lt, hv]
-    show (if (n % 256).toNat < 128 then _ else _) = n
-    split <;> omega
-  | case2 n h ih =>
-    rw [intBytes, ite_eq_right h, intOf_append (intBytes_ne_nil _), ih, toNat_toUInt8_emod]
+theorem intBytesOnto_step (m : Int) (b : UInt8) (low : List UInt8)
+    (h : ¬(-128 ≤ m * 256 + b.toNat ∧ m * 256 + b.toNat < 128)) :
+    intBytesOnto (m * 256 + b.toNat) low = intBytesOnto m (b :: low) := by
+  have hb := b.toNat_lt
+  have h1 : (m * 256 + b.toNat) / 256 = m := by omega
+  have h2 : ((m * 256 + (b.toNat : Int)) % 256).toNat.toUInt8 = b := by
+    apply UInt8.toNat_inj.mp; rw [toNat_toUInt8_emod]; omega
+  rw [intBytesOnto, ite_eq_right h, h1, h2]
+
+theorem intMinimal_append {init : List UInt8} (h : 2 ≤ init.length) (more : List UInt8) :
+    intMinimal (init ++ more) = intMinimal init := by
+  match init, h with
+  | a :: b :: rest, _ => rfl
+
+theorem intOf_not_small {content : List UInt8} (hm : intMinimal content = true)
+    (hl : 2 ≤ content.length) : ¬(-128 ≤ intOf content ∧ intOf content < 128) := by
+  induction content using Lanes.reverse_induction with
+  | nil => simp at hl
+  | append_singleton init b ih =>
+    have hb := b.toNat_lt
+    match init with
+    | [] => simp at hl
+    | [a] =>
+      have ha := a.toNat_lt
+      simp only [List.cons_append, List.nil_append, intMinimal, decide_eq_true_eq] at hm
+      simp only [List.cons_append, List.nil_append, intOf_cons, List.foldl_cons, List.foldl_nil]
+      split <;> omega
+    | a :: c :: rest =>
+      rw [intMinimal_append (by simp)] at hm
+      have := ih hm (by simp)
+      rw [intOf_append (by simp)]
+      omega
+
+theorem intBytesOnto_intOf {content : List UInt8} (hm : intMinimal content = true)
+    (low : List UInt8) : intBytesOnto (intOf content) low = content ++ low := by
+  induction content using Lanes.reverse_induction generalizing low with
+  | nil => simp [intMinimal] at hm
+  | append_singleton init b ih =>
+    have hb := b.toNat_lt
+    match init with
+    | [] =>
+      have hs : -128 ≤ intOf [b] ∧ intOf [b] < 128 := by
+        simp only [intOf_cons, List.foldl_nil]
+        split <;> omega
+      have hx : ((intOf [b]) % 256).toNat.toUInt8 = b := by
+        apply UInt8.toNat_inj.mp
+        rw [toNat_toUInt8_emod]
+        simp only [intOf_cons, List.foldl_nil]
+        split <;> omega
+      rw [List.nil_append, intBytesOnto, ite_eq_left hs, hx]; rfl
+    | a :: rest =>
+      have hi : intMinimal (a :: rest) = true := by
+        match rest with
+        | [] => rfl
+        | c :: rest => rwa [intMinimal_append (by simp)] at hm
+      rw [intOf_append (by simp), intBytesOnto_step _ _ _ (by
+        rw [← intOf_append (by simp)]; exact intOf_not_small hm (by simp)), ih hi]
+      simp
+
+theorem intMinimal_intBytesOnto (n : Int) (low : List UInt8)
+    (h : ∀ b rest, low = b :: rest → ¬(-128 ≤ n * 256 + b.toNat ∧ n * 256 + b.toNat < 128)) :
+    intMinimal (intBytesOnto n low) = true := by
+  induction n, low using intBytesOnto.induct with
+  | case1 n low hs =>
+    rw [intBytesOnto, ite_eq_left hs]
+    match low, h with
+    | [], _ => rfl
+    | b :: rest, h =>
+      have := h b rest rfl
+      have hb := b.toNat_lt
+      simp only [intMinimal, decide_eq_true_eq, toNat_toUInt8_emod]
+      omega
+  | case2 n low hs ih =>
+    rw [intBytesOnto, ite_eq_right hs]
+    apply ih
+    intro b rest hb
+    cases hb
+    rw [toNat_toUInt8_emod, Int.toNat_of_nonneg (Int.emod_nonneg _ (by decide))]
     omega
 
-theorem int?_eq_some_iff {t : Der} {n : Int} : int? t = some n ↔ t = int n := by
+/-- An INTEGER reads exactly when it is the node of an integer whose bytes are within the limit. -/
+theorem int?_eq_some_iff {t : Der} {n : Int} :
+    int? t = some n ↔ t = int n ∧ (intBytes n).length ≤ maxIntegerBytes := by
   simp only [int?, int, Option.bind_eq_some_iff, prim?_eq_some_iff]
   constructor
   · rintro ⟨content, rfl, h⟩
     split at h
-    · rename_i hc; cases h; rw [hc]
+    · rename_i hl
+      split at h
+      · rename_i hm
+        cases h
+        have := intBytesOnto_intOf hm []
+        rw [List.append_nil] at this
+        rw [intBytes, this]; exact ⟨rfl, hl⟩
+      · cases h
     · cases h
-  · rintro rfl
-    exact ⟨_, rfl, by simp [intOf_intBytes]⟩
+  · rintro ⟨rfl, hl⟩
+    have hm : intMinimal (intBytes n) = true := intMinimal_intBytesOnto n [] (by simp)
+    exact ⟨_, rfl, by simp [intOf_intBytes, hl, hm]⟩
 
-theorem nat?_int (n : Nat) : nat? (int n) = some n := by
-  simp [nat?, int?_eq_some_iff.mpr rfl]
+theorem nat?_int (n : Nat) (h : (intBytes n).length ≤ maxIntegerBytes) : nat? (int n) = some n := by
+  simp [nat?, int?_eq_some_iff.mpr ⟨rfl, h⟩]
 
 theorem bits?_eq_some_iff {t : Der} {b : BitString} :
     bits? t = some b ↔ t = bits b ∧ b.valid = true := by
@@ -384,34 +489,31 @@ theorem bits?_eq_some_iff {t : Der} {b : BitString} :
     simp only at hu
     simp [hu, hv]
 
-theorem foldl_subidStep_high (m : Nat) (out : List Nat) (rest : List UInt8) :
-    (base128High m ++ rest).foldl subidStep (out, 0) = rest.foldl subidStep (out, m) := by
-  induction m using base128High.induct generalizing rest with
-  | case1 => rw [base128High]; simp
-  | case2 m h ih =>
+theorem foldl_subidStep_base128Onto (m : Nat) (low : List UInt8) (out : List Nat) :
+    (base128Onto m low).foldl subidStep (out, 0) = low.foldl subidStep (out, m) := by
+  induction m, low using base128Onto.induct with
+  | case1 low => rw [base128Onto, ite_eq_left rfl]
+  | case2 m low h ih =>
     have hb : ((m % 128 + 128).toUInt8).toNat = m % 128 + 128 := by
       simp only [Nat.toUInt8_eq, UInt8.toNat_ofNat']; omega
     have hge : ¬ (m % 128 + 128).toUInt8 < 128 := by
       rw [UInt8.lt_iff_toNat_lt, hb]; show ¬ _ < 128; omega
     have step : subidStep (out, m / 128) (m % 128 + 128).toUInt8 = (out, m) := by
       simp only [subidStep, ite_eq_right hge, hb, Prod.mk.injEq, true_and]; omega
-    rw [base128High, ite_eq_right h, List.append_assoc, ih, List.singleton_append, List.foldl_cons,
-      step]
+    rw [base128Onto, ite_eq_right h, ih, List.foldl_cons, step]
 
 theorem foldl_subidStep_base128 (n : Nat) (out : List Nat) (rest : List UInt8) :
-    (base128 n ++ rest).foldl subidStep (out, 0) = rest.foldl subidStep (out ++ [n], 0) := by
+    (base128 n ++ rest).foldl subidStep (out, 0) = rest.foldl subidStep (n :: out, 0) := by
   have hb : ((n % 128).toUInt8).toNat = n % 128 := by
     simp only [Nat.toUInt8_eq, UInt8.toNat_ofNat']; omega
   have hlt : (n % 128).toUInt8 < 128 := by
     rw [UInt8.lt_iff_toNat_lt, hb]; show _ < 128; omega
-  have step : subidStep (out, n / 128) (n % 128).toUInt8 = (out ++ [n], 0) := by
-    simp only [subidStep, ite_eq_left hlt, hb, Prod.mk.injEq, and_true,
-      List.append_cancel_left_eq, List.cons.injEq]; omega
-  rw [base128, List.append_assoc, foldl_subidStep_high, List.singleton_append, List.foldl_cons,
-    step]
+  have step : subidStep (out, n / 128) (n % 128).toUInt8 = (n :: out, 0) := by
+    simp only [subidStep, ite_eq_left hlt, hb, Prod.mk.injEq, and_true, List.cons.injEq]; omega
+  rw [base128, List.foldl_append, foldl_subidStep_base128Onto, List.foldl_cons, List.foldl_nil, step]
 
 theorem foldl_subidStep_flatMap (ns out : List Nat) :
-    (ns.flatMap base128).foldl subidStep (out, 0) = (out ++ ns, 0) := by
+    (ns.flatMap base128).foldl subidStep (out, 0) = (ns.reverse ++ out, 0) := by
   induction ns generalizing out with
   | nil => simp
   | cons n ns ih => rw [List.flatMap_cons, foldl_subidStep_base128, ih]; simp
@@ -419,7 +521,12 @@ theorem foldl_subidStep_flatMap (ns out : List Nat) :
 theorem subids_flatMap (ns : List Nat) : subids (ns.flatMap base128) = ns := by
   simp [subids, foldl_subidStep_flatMap]
 
-theorem base128_ne_nil (n : Nat) : base128 n ≠ [] := by simp [base128]
+theorem base128Onto_ne_nil (m : Nat) {low : List UInt8} (h : low ≠ []) : base128Onto m low ≠ [] := by
+  induction m, low using base128Onto.induct with
+  | case1 low => rwa [base128Onto, ite_eq_left rfl]
+  | case2 m low hm ih => rw [base128Onto, ite_eq_right hm]; exact ih (by simp)
+
+theorem base128_ne_nil (n : Nat) : base128 n ≠ [] := base128Onto_ne_nil _ (by simp)
 
 theorem oidArcs_oidBytes {arcs : List Nat} (h : oidValid arcs = true) :
     oidArcs (oidBytes arcs) = arcs ∧ oidBytes arcs ≠ [] := by
@@ -430,16 +537,22 @@ theorem oidArcs_oidBytes {arcs : List Nat} (h : oidValid arcs = true) :
     simp only [oidArcs, oidBytes, subids_flatMap]
     split <;> simp <;> omega
 
-/-- An object identifier reads exactly when it is the node of valid arcs. -/
-theorem oid?_oid {arcs : List Nat} (h : oidValid arcs = true) : oid? (oid arcs) = some arcs := by
+/-- An object identifier reads when it is the node of valid arcs whose bytes are within the limit. -/
+theorem oid?_oid {arcs : List Nat} (h : oidValid arcs = true)
+    (hl : (oidBytes arcs).length ≤ maxOidBytes) : oid? (oid arcs) = some arcs := by
   obtain ⟨ha, hne⟩ := oidArcs_oidBytes h
-  simp [oid?, oid, prim?_eq_some_iff.mpr rfl, ha, hne]
+  simp [oid?, oid, prim?_eq_some_iff.mpr rfl, ha, hne, hl]
 
-theorem oid_of_oid? {t : Der} {arcs : List Nat} (h : oid? t = some arcs) : t = oid arcs := by
+/-- An object identifier that reads is the node of its arcs, whose bytes are within the limit. -/
+theorem oid_of_oid? {t : Der} {arcs : List Nat} (h : oid? t = some arcs) :
+    t = oid arcs ∧ (oidBytes arcs).length ≤ maxOidBytes := by
   simp only [oid?, Option.bind_eq_some_iff, prim?_eq_some_iff] at h
   obtain ⟨content, rfl, h⟩ := h
   split at h
-  · rename_i hc; cases h; rw [oid, hc.2]
+  · rename_i hl
+    split at h
+    · rename_i hc; cases h; rw [oid, hc.2]; exact ⟨rfl, hl⟩
+    · cases h
   · cases h
 
 open Civil

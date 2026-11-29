@@ -19,9 +19,10 @@ node its writer gives. So a length is definite and in as few bytes as it takes, 
 few bytes as it takes, a subidentifier of an OBJECT IDENTIFIER without a leading `0x80`, the
 unused bits of a BIT STRING zero, and nothing follows the outermost element.
 
-Bounds, each refused past: an input of `Limits.maxBytes`, `Limits.maxDepth` constructed elements
-inside one another, a length written in four bytes, and a tag number of 30 (one tag byte; the
-high tag numbers of X.690 §8.1.2.4 are not read). A time is in whole seconds and UTC, as RFC
+Bounds, each refused past. `read?`: an input of `Limits.maxBytes`, `Limits.maxDepth` constructed
+elements inside one another, a length written in four bytes, and a tag number of 30 (one tag
+byte; the high tag numbers of X.690 §8.1.2.4 are not read). `int?`: an INTEGER of
+`maxIntegerBytes`. `oid?`: an OBJECT IDENTIFIER of `maxOidBytes`. A time is in whole seconds and UTC, as RFC
 5280 §4.1.2.5 writes it: UTCTime from 1950 to 2049, GeneralizedTime without a fraction.
 -/
 
@@ -174,17 +175,19 @@ theorem length_rest_element? {bytes content rest : List UInt8} {tag : Tag} {cons
       · cases h
     · cases h
 
-/-- The elements `bytes` is made of, with at most `depth` constructed ones inside one another. -/
-def trees? (depth : Nat) (bytes : List UInt8) : Option (List Der) :=
+/-- The elements `bytes` is made of, after those of `done`, last first, with at most `depth`
+constructed ones inside one another. -/
+def trees? (depth : Nat) (bytes : List UInt8) (done : List Der) : Option (List Der) :=
   match h : element? bytes with
-  | none => if bytes = [] then some [] else none
+  | none => if bytes = [] then some done.reverse else none
   | some (tag, constructed, content, rest) =>
     have : rest.length < bytes.length := length_rest_element? h
     if constructed then
       if depth = 0 then none
-      else (trees? (depth - 1) content).bind fun children =>
-        (trees? depth rest).map (.cons tag children :: ·)
-    else (trees? depth rest).map (.prim tag content :: ·)
+      else match trees? (depth - 1) content [] with
+        | none => none
+        | some children => trees? depth rest (.cons tag children :: done)
+    else trees? depth rest (.prim tag content :: done)
 termination_by (depth, bytes.length)
 
 structure Limits where
@@ -193,7 +196,7 @@ structure Limits where
 
 def readList? (bytes : List UInt8) (limits : Limits := {}) : Option Der :=
   if bytes.length ≤ limits.maxBytes then
-    match trees? limits.maxDepth bytes with
+    match trees? limits.maxDepth bytes [] with
     | some [t] => some t
     | _ => none
   else none
@@ -231,11 +234,13 @@ def bool? (t : Der) : Option Bool :=
   | _ => none
 
 /-- Two's complement, most significant byte first, in as few bytes as it takes (X.690 §8.3). -/
-def intBytes (n : Int) : List UInt8 :=
-  if -128 ≤ n ∧ n < 128 then [(n % 256).toNat.toUInt8]
-  else intBytes (n / 256) ++ [(n % 256).toNat.toUInt8]
+def intBytesOnto (n : Int) (low : List UInt8) : List UInt8 :=
+  if -128 ≤ n ∧ n < 128 then (n % 256).toNat.toUInt8 :: low
+  else intBytesOnto (n / 256) ((n % 256).toNat.toUInt8 :: low)
 termination_by n.natAbs
 decreasing_by omega
+
+def intBytes (n : Int) : List UInt8 := intBytesOnto n []
 
 def intOf : List UInt8 → Int
   | [] => 0
@@ -244,9 +249,21 @@ def intOf : List UInt8 → Int
 
 def int (n : Int) : Der := .prim .integer (intBytes n)
 
+/-- In as few bytes as it takes: one at least, and the first not the sign of the second alone
+(X.690 §8.3.2). -/
+def intMinimal : List UInt8 → Bool
+  | [] => false
+  | [_] => true
+  | a :: b :: _ => decide (¬(a.toNat = 0 ∧ b.toNat < 128) ∧ ¬(a.toNat = 255 ∧ 128 ≤ b.toNat))
+
+/-- The modulus of an RSA key of 16,384 bits. -/
+def maxIntegerBytes : Nat := 2049
+
 def int? (t : Der) : Option Int :=
   (prim? .integer t).bind fun content =>
-    if intBytes (intOf content) = content then some (intOf content) else none
+    if content.length ≤ maxIntegerBytes then
+      if intMinimal content then some (intOf content) else none
+    else none
 
 def nat? (t : Der) : Option Nat :=
   (int? t).bind fun n => if 0 ≤ n then some n.toNat else none
@@ -273,18 +290,18 @@ def bits? (t : Der) : Option BitString :=
     else none
   | _ => none
 
-/-- The bytes of `m` in base 128 that are not the last, each with its high bit set. -/
-def base128High (m : Nat) : List UInt8 :=
-  if m = 0 then [] else base128High (m / 128) ++ [(m % 128 + 128).toUInt8]
+/-- The bytes of `m` in base 128, each with its high bit set, before `low`. -/
+def base128Onto (m : Nat) (low : List UInt8) : List UInt8 :=
+  if m = 0 then low else base128Onto (m / 128) ((m % 128 + 128).toUInt8 :: low)
 termination_by m
 decreasing_by omega
 
-def base128 (n : Nat) : List UInt8 := base128High (n / 128) ++ [(n % 128).toUInt8]
+def base128 (n : Nat) : List UInt8 := base128Onto (n / 128) [(n % 128).toUInt8]
 
 def subidStep (state : List Nat × Nat) (b : UInt8) : List Nat × Nat :=
-  if b < 128 then (state.1 ++ [state.2 * 128 + b.toNat], 0) else (state.1, state.2 * 128 + (b.toNat - 128))
+  if b < 128 then ((state.2 * 128 + b.toNat) :: state.1, 0) else (state.1, state.2 * 128 + (b.toNat - 128))
 
-def subids (bytes : List UInt8) : List Nat := (bytes.foldl subidStep ([], 0)).1
+def subids (bytes : List UInt8) : List Nat := (bytes.foldl subidStep ([], 0)).1.reverse
 
 /-- Two arcs or more, the first 0, 1 or 2, and the second below 40 under 0 and 1 (X.690
 §8.19.4). -/
@@ -303,9 +320,13 @@ def oidArcs (content : List UInt8) : List Nat :=
 
 def oid (arcs : List Nat) : Der := .prim .oid (oidBytes arcs)
 
+def maxOidBytes : Nat := 64
+
 def oid? (t : Der) : Option (List Nat) :=
   (prim? .oid t).bind fun content =>
-    if content ≠ [] ∧ oidBytes (oidArcs content) = content then some (oidArcs content) else none
+    if content.length ≤ maxOidBytes then
+      if content ≠ [] ∧ oidBytes (oidArcs content) = content then some (oidArcs content) else none
+    else none
 
 open Civil
 

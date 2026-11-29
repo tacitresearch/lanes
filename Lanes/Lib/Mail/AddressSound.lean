@@ -5,8 +5,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Mail.Address
+public import Lanes.Proof.Utf8
 
-/-! The readers of `Lanes/Lib/Mail/Address.lean` accept exactly their grammar, and what they read holds no control character. -/
+/-! The readers of `Lanes/Lib/Mail/Address.lean` accept exactly their grammar, what they read holds no control or hidden character, and the address of what they read reads back. -/
 
 @[expose] public section
 
@@ -249,12 +250,14 @@ theorem addrSpec?_iff {l d : Token} {a b : String} :
       split at h
       · rename_i hb
         cases h
-        exact ⟨cs, ds, .mk (localPart?_iff.mp hl) hb.1 hb.2.1 hb.2.2, rfl, rfl⟩
+        exact ⟨cs, ds, .mk (localPart?_iff.mp hl) hb.1 hb.2.1 hb.2.2.1 (by simpa [or_imp, forall_and] using hb.2.2.2), rfl, rfl⟩
       · cases h
     · cases h
   · rintro ⟨cs, ds, h, rfl, rfl⟩
     cases h with
-    | mk hl hd h1 h2 => simp [addrSpec?, localPart?_iff.mpr hl, hd, h1, h2]
+    | mk hl hd h1 h2 h3 =>
+      simp only [List.mem_append, or_imp, forall_and] at h3
+      simpa [addrSpec?, localPart?_iff.mpr hl, hd, h1, h2] using h3
 
 theorem mailbox?_sound {ts : List Token} {a : NameAddr} (h : mailbox? ts = some a) :
     Grammar.Mailbox ts a := by
@@ -420,43 +423,41 @@ theorem NameAddr.readList?_iff {s : String} {as : List NameAddr} :
       exact ⟨_, ht, by rwa [splitCommas_intercalate hne (comma_not_mem_of_mailboxes hm)]⟩
   · simp [*]
 
-/-! ## No control character -/
+/-! ## No control or hidden character -/
 
 /-- Every character of the name and of both sides of the address is `clean`: none is a control
-character of ASCII, so none ends a line. -/
+character of ASCII, so none ends a line, and none is `hidden`. -/
 def NameAddr.Clean (a : NameAddr) : Prop :=
   (∀ c ∈ a.name.toList, clean c = true) ∧ (∀ c ∈ a.localPart.toList, clean c = true) ∧
     ∀ c ∈ a.domain.toList, clean c = true
+
+def Token.Formed : Token → Prop
+  | .atom cs => cs ≠ [] ∧ ∀ c ∈ cs, wordChar c = true
+  | .quoted cs => ∀ c ∈ cs, quotable c = true
+  | _ => True
 
 def Token.Clean : Token → Prop
   | .atom cs | .quoted cs => ∀ c ∈ cs, clean c = true
   | _ => True
 
-theorem clean_of_printing {c : Char} (h : printing c = true ∨ c = ' ') : clean c = true := by
-  rcases h with h | rfl
-  · simp only [printing, visible, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at h
-    simp only [clean, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, ne_eq]
-    omega
-  · decide
-
-theorem clean_of_quoted {body ds : List Char} (h : Quoted body ds) : ∀ c ∈ ds, clean c = true := by
+theorem quotable_of_quoted {body ds : List Char} (h : Quoted body ds) :
+    ∀ c ∈ ds, quotable c = true := by
   induction h with
   | nil => simp
   | plain hc _ ih =>
     intro c hm
     rcases List.mem_cons.mp hm with rfl | hm
     · simp only [qtext, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hc
-      exact clean_of_printing (hc.imp (·.1.1) id)
+      simpa [quotable] using hc.imp (·.1.1) id
     · exact ih c hm
   | pair hc _ ih =>
     intro c hm
     rcases List.mem_cons.mp hm with rfl | hm
-    · simp only [quotable, Bool.or_eq_true, beq_iff_eq] at hc
-      exact clean_of_printing hc
+    · exact hc
     · exact ih c hm
 
-theorem clean_of_tokens {cs : List Char} {ts : List Token} (h : Tokens cs ts) :
-    ∀ t ∈ ts, t.Clean := by
+theorem formed_of_tokens {cs : List Char} {ts : List Token} (h : Tokens cs ts) :
+    ∀ t ∈ ts, t.Formed := by
   induction h with
   | nil => simp
   | blank _ _ ih => exact ih
@@ -470,16 +471,37 @@ theorem clean_of_tokens {cs : List Char} {ts : List Token} (h : Tokens cs ts) :
   | quoted hq _ ih =>
     intro t hm
     rcases List.mem_cons.mp hm with rfl | hm
-    · exact clean_of_quoted hq
+    · exact quotable_of_quoted hq
     · exact ih t hm
-  | atom _ hall _ _ ih =>
+  | atom hne hall _ _ ih =>
     intro t hm
     rcases List.mem_cons.mp hm with rfl | hm
-    · intro c hc
-      have := hall c hc
-      simp only [wordChar, Bool.and_eq_true] at this
-      exact clean_of_printing (.inl this.1)
+    · exact ⟨hne, hall⟩
     · exact ih t hm
+
+theorem quotable_of_wordChar {c : Char} (h : wordChar c = true) : quotable c = true := by
+  simp only [wordChar, Bool.and_eq_true] at h
+  simp [quotable, h.1]
+
+theorem clean_of_quotable {c : Char} (h : quotable c = true) : clean c = true := by
+  simp only [quotable, Bool.or_eq_true, beq_iff_eq] at h
+  rcases h with h | rfl
+  · simp only [printing, visible, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq,
+      Bool.not_eq_true'] at h
+    simp only [clean, Bool.and_eq_true, decide_eq_true_eq, bne_iff_ne, ne_eq, Bool.not_eq_true']
+    rcases h with h | h
+    · exact ⟨by omega, by simp [hidden]; omega⟩
+    · exact ⟨by omega, h.2⟩
+  · simp [clean, hidden]
+
+theorem clean_of_formed {t : Token} (h : t.Formed) : t.Clean := by
+  cases t with
+  | atom cs => exact fun c hc => clean_of_quotable (quotable_of_wordChar (h.2 c hc))
+  | quoted cs => exact fun c hc => clean_of_quotable (h c hc)
+  | _ => trivial
+
+theorem clean_of_tokens {cs : List Char} {ts : List Token} (h : Tokens cs ts) :
+    ∀ t ∈ ts, t.Clean := fun t ht => clean_of_formed (formed_of_tokens h t ht)
 
 theorem clean_of_decodeWord? {charset text ds : List Char} {encoding : Char}
     (h : decodeWord? charset encoding text = some ds) : ∀ c ∈ ds, clean c = true := by
@@ -511,7 +533,7 @@ theorem clean_of_joinWords {words : List (Bool × List Char)}
     rcases List.mem_append.mp hc with hc | hc
     · exact h (e, w) (by simp) c hc
     · rcases List.mem_cons.mp hc with rfl | hc
-      · decide
+      · simp [clean, hidden]
       · exact ih (fun x hx => h x (by simp [hx])) c hc
 
 theorem clean_of_words {ts : List Token} {words : List (Bool × List Char)} (h : Words ts words)
@@ -544,8 +566,8 @@ theorem clean_of_mailbox {ts : List Token} {a : NameAddr} (h : Grammar.Mailbox t
     have hn := clean_of_joinWords (clean_of_words hw (fun t h => ht t (by simp [h])))
     exact ⟨by simpa using hn, by simpa using hl, by simpa using hd⟩
 
-/-- What `NameAddr.read?` reads holds no control character, whatever the text and its encoded
-words held. -/
+/-- What `NameAddr.read?` reads holds no control or hidden character, whatever the text and its
+encoded words held. -/
 theorem NameAddr.read?_clean {s : String} {a : NameAddr} (h : NameAddr.read? s = some a) :
     a.Clean := by
   obtain ⟨-, ts, ht, hm⟩ := NameAddr.read?_iff.mp h
@@ -579,6 +601,98 @@ theorem NameAddr.readList?_clean {s : String} {as : List NameAddr}
     intro a hm
     rcases List.mem_cons.mp hm with rfl | hm
     · exact clean_of_mailbox ha (this _ (by simp))
+    · exact ih (fun g hg => this g (by simp [hg])) a hm
+
+/-! ## The address reads back -/
+
+theorem quoted_quote {cs : List Char} (h : ∀ c ∈ cs, quotable c = true) :
+    Quoted (NameAddr.quote cs) cs := by
+  induction cs with
+  | nil => exact .nil
+  | cons c cs ih =>
+    have hc := h c (by simp)
+    have ih := ih fun d hd => h d (by simp [hd])
+    unfold NameAddr.quote
+    split
+    · exact .pair hc ih
+    · exact .plain (by simp_all [qtext, quotable]) ih
+
+theorem length_quote_le (cs : List Char) : (NameAddr.quote cs).length ≤ 2 * cs.length := by
+  induction cs with
+  | nil => simp [NameAddr.quote]
+  | cons c cs ih => unfold NameAddr.quote; split <;> simp only [List.length_cons] <;> omega
+
+theorem tokens_address {cs ds : List Char} (hne : cs ≠ []) (hq : ∀ c ∈ cs, quotable c = true)
+    (hd : (Token.atom ds).Formed) :
+    ∃ l, LocalPart l cs ∧ Tokens (NameAddr.localText cs ++ '@' :: ds) [l, .at, .atom ds] := by
+  have tail : Tokens ('@' :: ds) [.at, .atom ds] :=
+    .delimiter (by decide) (by simpa using Tokens.atom (cs := []) hd.1 hd.2 (by simp) .nil)
+  unfold NameAddr.localText
+  split
+  · rename_i h
+    simp only [Bool.and_eq_true, List.all_eq_true] at h
+    exact ⟨.atom cs, .dotAtom h.1, .atom hne h.2 (by simp [wordChar, delimiters]) tail⟩
+  · exact ⟨.quoted cs, .quoted hne, by simpa using Tokens.quoted (quoted_quote hq) tail⟩
+
+theorem read?_address_of_addrSpec {ts : List Token} {cs ds : List Char} (h : AddrSpec ts cs ds)
+    (ht : ∀ t ∈ ts, t.Formed) :
+    NameAddr.read? (String.ofList (NameAddr.localText cs ++ '@' :: ds))
+      = some ⟨"", .ofList cs, .ofList ds⟩ := by
+  cases h with
+  | @mk l _ _ hl hd h1 h2 h3 =>
+    have hq : cs ≠ [] ∧ ∀ c ∈ cs, quotable c = true := by
+      cases hl with
+      | dotAtom hda =>
+        exact ⟨by rintro rfl; simp [dotAtom] at hda,
+          fun c hc => quotable_of_wordChar ((ht (.atom cs) (by simp)).2 c hc)⟩
+      | quoted hne => exact ⟨hne, ht (.quoted cs) (by simp)⟩
+    obtain ⟨l', hl', htok⟩ := tokens_address hq.1 hq.2 (ht (.atom ds) (by simp))
+    refine NameAddr.read?_iff.mpr ⟨?_, _, by simpa using htok,
+      .addrSpec (.mk hl' hd h1 h2 h3)⟩
+    have := length_quote_le cs
+    have := length_le_utf8ByteSize_ofList cs
+    have := length_le_utf8ByteSize_ofList ds
+    simp only [utf8Size, local_max_bytes, domain_max_bytes] at h1 h2
+    simp only [NameAddr.localText, String.toList_ofList, mailbox_max_chars]
+    split <;> simp only [List.length_append, List.length_cons, List.length_nil] <;> omega
+
+theorem read?_address_of_mailbox {ts : List Token} {a : NameAddr} (h : Grammar.Mailbox ts a)
+    (ht : ∀ t ∈ ts, t.Formed) : a.address?.isSome = true := by
+  cases h with
+  | addrSpec hs =>
+    simp only [NameAddr.address?, String.toList_ofList, read?_address_of_addrSpec hs ht, ite_true,
+      Option.isSome_some]
+  | nameAddr _ hs =>
+    simp only [NameAddr.address?, String.toList_ofList,
+      read?_address_of_addrSpec hs (fun t h => ht t (by simp [h])), ite_true, Option.isSome_some]
+
+/-- An address given, of any `NameAddr`, is read as its local part and domain. -/
+theorem NameAddr.address?_reads {a : NameAddr} {s : String} (h : a.address? = some s) :
+    NameAddr.read? s = some ⟨"", a.localPart, a.domain⟩ := by
+  simp only [NameAddr.address?] at h
+  split at h
+  · cases h; assumption
+  · cases h
+
+/-- What `NameAddr.read?` reads has an address: a quoted local part is quoted again, so its `@`
+and spaces stay inside it. -/
+theorem NameAddr.read?_address? {s : String} {a : NameAddr} (h : NameAddr.read? s = some a) :
+    a.address?.isSome = true := by
+  obtain ⟨-, ts, ht, hm⟩ := NameAddr.read?_iff.mp h
+  exact read?_address_of_mailbox hm (formed_of_tokens ht)
+
+theorem NameAddr.readList?_address? {s : String} {as : List NameAddr}
+    (h : NameAddr.readList? s = some as) : ∀ a ∈ as, a.address?.isSome = true := by
+  obtain ⟨-, groups, -, ht, hm⟩ := NameAddr.readList?_iff.mp h
+  have hf := formed_of_tokens ht
+  have : ∀ g ∈ groups, ∀ t ∈ g, t.Formed := fun g hg t h => hf t (mem_intercalate hg h)
+  clear ht hf h
+  induction hm with
+  | nil => simp
+  | cons ha _ ih =>
+    intro a hm
+    rcases List.mem_cons.mp hm with rfl | hm
+    · exact read?_address_of_mailbox ha (this _ (by simp))
     · exact ih (fun g hg => this g (by simp [hg])) a hm
 
 end Lanes.Mail

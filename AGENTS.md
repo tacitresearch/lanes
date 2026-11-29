@@ -24,7 +24,7 @@ lake build --wfail         # the library, warnings as errors (as CI builds it)
 lake test                  # pure tests and live runtime tests, about two minutes
 lake exe lanesCheck        # larger model checks, random runs and the scale benchmark, about 20 s: run once, never in a loop
 lake exe lanes lint        # the checks below, and that generated files are up to date
-lake exe lanes lint --fix  # rewrite the generated files: TRUSTED.md's line counts
+lake exe lanes lint --fix  # rewrite the generated files: TRUSTED.md's line counts, the seams' baseline
 lake exe lanes stats       # the total no file holds: trusted lines
 ```
 
@@ -79,15 +79,24 @@ build output, by hard links from `.lake/build`.
 
 Lint reads only text.
 
-- `no-sorry`: no `sorry` or `admit`.
-- `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `implemented_by`, `extern` and C
-  appear only in files `TRUSTED.md` names.
+- `no-sorry`: no `sorry`, `admit` or `sorryAx`.
+- `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`, `implemented_by`,
+  `extern`, `native_decide`, `bv_decide`, `+native`, `ofReduceBool` and C appear only in files
+  `TRUSTED.md` lists with a line count.
 - `trusted-size`: each trusted file has the line count `TRUSTED.md` gives.
 - `layering`: rule 1.6.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
   `README.md` and the comments of every Lean file.
 - `claims`: every name `docs/CLAIMS.md` gives after `proved:` is, in full, a name of an axiom gate
-  (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`).
+  (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`). A gate is a `#guard_msgs in #print
+  axioms` before any `#exit`. It expects Lean's answer about that name, with only the three
+  standard axioms. Its file is a root or
+  under a glob of its lakefile.
+- `seams`: rule 5.12. A seam is a file in a directory `IO`, or, in executable code, a
+  declaration named `classify`, `answer`, `interpret` or `again`. It has no arm and no `catch`
+  that takes every case (`| _ =>`, `| x =>`, `catch e =>`) beyond the number
+  `LanesCli/seams-baseline.txt` gives its file (issue #468). Name a function that classes
+  another component's outcome one of the four.
 - `oracles`: `oracles/README.md` names an oracle, or why there is none, for every protocol
   module and model, and every path it names exists.
 
