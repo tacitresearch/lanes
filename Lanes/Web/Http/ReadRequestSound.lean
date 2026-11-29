@@ -1783,6 +1783,66 @@ private theorem names_of_ok {limits : Limits} {lines : List String} {head : Head
     simp only [Function.comp_apply, fieldName]
     rw [trimOws_of_forall fun c hc => ows_of_visible (visible_of_tokenChar (htok.2 c hc))]
 
+/-- Every header's name is a token in lowercase, so it holds no colon. -/
+def Tokens (r : Request) : Prop :=
+  ∀ f ∈ r.headers, ∃ name, token name = true ∧ f.1 = name.toLower
+
+private theorem toLower_ne_colon {c : Char} (h : tokenChar c = true) : c.toLower ≠ ':' := by
+  have small : ∀ n : Fin 127, tokenChar (Char.ofNat n) = true → (Char.ofNat n).toLower ≠ ':' := by
+    decide
+  have hv := visible_of_tokenChar h
+  simp only [visible, Bool.and_eq_true, decide_eq_true_eq, UInt32.le_iff_toNat_le] at hv
+  have := small ⟨c.toNat, by have : c.val.toNat ≤ 126 := hv.2; show c.val.toNat < 127; omega⟩
+  simp only [Char.ofNat_toNat] at this
+  exact this h
+
+/-- A header whose name holds a colon is not among those of a request the reader read. -/
+theorem Tokens.lookup_colon {r : Request} (h : r.Tokens) {name : String}
+    (hc : ':' ∈ name.toList) : r.headers.lookup name = none := by
+  rw [List.lookup_eq_none_iff]
+  intro f hf
+  obtain ⟨n, hn, e⟩ := h f hf
+  simp only [token, Bool.and_eq_true, List.all_eq_true] at hn
+  simp only [bne_iff_ne, ne_eq]
+  rintro rfl
+  rw [e, String.toLower, String.toList_map] at hc
+  obtain ⟨c, hcn, hcl⟩ := List.mem_map.mp hc
+  exact toLower_ne_colon (hn.2 c hcn) hcl
+
+theorem readHead_tokens {limits : Limits} {bytes : ByteArray} {pos : Nat} {head : Head}
+    {start : Nat} (h : readHead limits bytes pos = .done head start) (body : ByteArray) :
+    (head.incoming body).request.Tokens := by
+  obtain ⟨-, -, -, text, hne, hp⟩ := readHead_done h
+  generalize splitLines text [] [] = lines at hne hp
+  cases lines with
+  | nil => exact absurd rfl hne
+  | cons line fieldLines =>
+    obtain ⟨_, _, _, -, -, -, -, hfields, -⟩ := parseHead_ok hp
+    obtain ⟨hnames, htokens⟩ := fieldLines_names hfields
+    intro f hf
+    have hmem : f.1 ∈ head.fields.map (·.1) := List.mem_map.mpr ⟨f, hf, rfl⟩
+    rw [hnames] at hmem
+    obtain ⟨l, hl, e⟩ := List.mem_map.mp hmem
+    exact ⟨_, htokens l hl, e.symm⟩
+
+/-- A request the reader gives has only headers whose names are tokens: none named as the
+server names a piece, a pull or a socket's message. -/
+theorem read_tokens {limits : Limits} {bytes : ByteArray} {pos : Nat} {incoming : Incoming}
+    {stop : Nat} (h : read limits bytes pos = .done incoming stop) : incoming.request.Tokens := by
+  unfold read at h
+  split at h
+  · cases h
+  · cases h
+  · rename_i head start hh
+    split at h
+    · split at h
+      · cases h; exact readHead_tokens hh _
+      · cases h
+    · split at h
+      · cases h
+      · cases h
+      · cases h; exact readHead_tokens hh _
+
 /-- A head with a `Content-Length` and a `Transfer-Encoding`, in either order, with any values
 and any blanks around the names, is refused, whatever follows it (CL.TE and TE.CL). -/
 theorem read_lengthAndCoding {limits : Limits} (pre rest : ByteArray) {lines : List String}
