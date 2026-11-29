@@ -86,7 +86,7 @@ Lint reads only text.
 - `layering`: rule 1.6.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
   `README.md` and the comments of every Lean file.
-- `claims`: every name `docs/CLAIMS.md` gives after `proved:` is in an axiom gate
+- `claims`: every name `docs/CLAIMS.md` gives after `proved:` is, in full, a name of an axiom gate
   (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`).
 - `oracles`: `oracles/README.md` names an oracle, or why there is none, for every protocol
   module and model, and every path it names exists.
