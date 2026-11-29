@@ -160,7 +160,7 @@ jobs:
           fi
       - name: Mutants of shard ${{ matrix.shard }}
         run: >-
-          python3 scripts/mutants.py --all --baseline
+          python3 scripts/mutants.py --all
           --shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }}
           --json "$RUNNER_TEMP/verdicts-${{ matrix.shard }}.json"
       - if: ${{ !cancelled() }}

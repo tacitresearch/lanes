@@ -9,8 +9,7 @@
 # --tls the command also gets LANES_POSTGRES_TLS (the same address) and LANES_POSTGRES_CERTS (the
 # directory with the authority, `ca.pem`), which `Tests/PostgresTls.lean` reads.
 # PostgreSQL's binaries must be on PATH or in /usr/lib/postgresql/<version>/bin; run as root, the
-# cluster is made and run by the user postgres. Without PostgreSQL it runs the command without
-# LANES_POSTGRES, so the tests that need one say they are skipped.
+# cluster is made and run by the user postgres. Without PostgreSQL it fails.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 tls=
@@ -22,8 +21,8 @@ if ! command -v initdb >/dev/null; then
   done
 fi
 if ! command -v initdb >/dev/null; then
-  echo "no PostgreSQL: initdb is not on PATH or in /usr/lib/postgresql"
-  exec "$@"
+  echo "no PostgreSQL: initdb is not on PATH or in /usr/lib/postgresql" >&2
+  exit 1
 fi
 dir=$(mktemp -d "${TMPDIR:-/tmp}/lanes-postgres.XXXXXX")
 as=()

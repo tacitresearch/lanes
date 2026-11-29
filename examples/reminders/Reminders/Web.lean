@@ -78,7 +78,7 @@ if the cookie is signed with a key of the site's and has not expired when the re
 and no cookie, so none enters the system. -/
 def prepare (s : Settings) (r : Request) : Request :=
   let kept := r.headers.filter fun (name, _) => name != "cookie" && name != memberHeader
-  let member := (r.cookie? s.cookieName).bind (Auth.verify s.keys "session" (arrived_s r))
+  let member := (r.cookie? s.cookieName).bind (Auth.verify s.keys { name := "session" } (arrived_s r))
   { r with headers := kept ++ (member.map (memberHeader, ·)).toList }
 
 def member? (r : Request) : Option String := r.header? memberHeader
@@ -162,7 +162,7 @@ def signIn (s : Settings) (r : Request) : Response :=
   | none => page (Message "Not found" "There is no such page.") 404
   | some who => match admitted s who with
     | some member =>
-      home.setCookie (cookie s (Auth.sign s.keys "session" (arrived_s r + s.session_s) member))
+      home.setCookie (cookie s (Auth.sign s.keys { name := "session" } (arrived_s r + s.session_s) member))
     | none => page (Message "Not a member" "This site is for its members only.") 403
 
 def decode (s : Settings) (id : ReqId) (r : Request) : Except Response (Db.Relay.In Asked Answer) :=
