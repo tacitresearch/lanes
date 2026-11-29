@@ -156,7 +156,7 @@ theorem take_of
       · simp only [hf, ↓reduceIte]
         by_cases hn : c.buffer.size - c.pos < c.need
         · simp only [hn, ↓reduceIte]
-          exact hstay c
+          exact hbody c _ _
         · simp only [hn, ↓reduceIte]
           have hl : c.slots.length < cfg.inflight_max := by omega
           obtain ⟨seen, e⟩ := look_eq (cfg := cfg) c
@@ -1415,7 +1415,7 @@ theorem take_remembers :
       · simp only [hf, ↓reduceIte]
         by_cases hn : c.buffer.size - c.pos < c.need
         · simp only [hn, ↓reduceIte]
-          exact h
+          exact h.same (waitBody_same c _ _)
         · simp only [hn, ↓reduceIte]
           have hl := look_remembers h hi
           obtain ⟨seen, e⟩ := look_eq (cfg := cfg) c
