@@ -21,7 +21,8 @@ thread, so no count of a reference to it is atomic and its state is updated in p
 
 The loop decides nothing (rule 3.9). What a connection's bytes mean, the order of its responses,
 its deadlines and when it closes are `Conn.step`'s. Which request waits, which is refused and
-which times out are `Gate.admit`'s, `Gate.receive`'s and `Gate.step`'s. What an admitted request
+which times out are the gate's, on a set of the requests waiting (`Gate.Pending.admit`,
+`Gate.Pending.receive`, `Gate.Pending.expire`). What an admitted request
 does and what a reply of the store becomes are `Direct.admitted`'s and `Direct.replied`'s, as
 `Lanes/Web/Http/DirectSound.lean` models them: a core is one such path, with a gate of its own.
 The operators' requests are `Ops.front`'s. Each core has an equal share of `connections_max` and
@@ -179,7 +180,7 @@ structure Core (Q A : Type) [DecidableEq Q] [DecidableEq A] where
   /-- By socket. -/
   slots : IO.Ref (Array Slot)
   waiting : IO.Ref (Waiting (Response → BaseIO Unit))
-  pending : IO.Ref (List ReqId)
+  pending : IO.Ref Gate.Pending
   deadlines : IO.Ref (Std.HashMap ReqId Nat)
   count : IO.Ref Conn.Count
   uses : IO.Ref Nat
@@ -380,19 +381,20 @@ def arrive (core : Core Q A) (request : Request) (answer : Response → BaseIO U
   let request := core.bridge.prepare request
   let id ← core.waiting.modifyGet (·.wait answer)
   let acts ← core.pending.modifyGet fun pending =>
-    let (pending, acts) := Gate.admit core.gate Gate.acts pending id (core.bridge.decode id request)
+    let (pending, acts) :=
+      Gate.Pending.admit core.gate Gate.acts pending id (core.bridge.decode id request)
     (acts, pending)
   core.perform acts
 
 def received (core : Core Q A) (answer : ReqId × Response) : BaseIO Unit := do
   let acts ← core.pending.modifyGet fun pending =>
-    let (pending, acts) := Gate.receive Gate.acts pending answer
+    let (pending, acts) := Gate.Pending.receive Gate.acts pending answer
     (acts, pending)
   core.perform acts
 
 def expire (core : Core Q A) (id : ReqId) : BaseIO Unit := do
   let acts ← core.pending.modifyGet fun pending =>
-    let (pending, acts) := Gate.step core.bridge core.gate Gate.acts pending (.expire id)
+    let (pending, acts) := Gate.Pending.expire Gate.acts pending id
     (acts, pending)
   core.perform (.disarm id :: acts)
 
@@ -428,7 +430,7 @@ def halt (core : Core Q A) : BaseIO Unit := do
   Loop.close core.listener
   core.count.modify fun n => { n with stopping := true }
   let waiters ← core.waiting.modifyGet (·.drain)
-  core.pending.set []
+  core.pending.set {}
   core.deadlines.set {}
   for (_, waiter) in waiters do waiter busy
   core.publish
@@ -533,7 +535,7 @@ def thread {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
     gate := { config.gate with maxPending := max 1 (config.gate.maxPending / cores) }
     connections_max := max 1 (config.connections_max / cores)
     ops := ← root.part, store := ← backend seat
-    waiting := ← IO.mkRef (Waiting.start (index * 2 ^ 48)), pending := ← IO.mkRef []
+    waiting := ← IO.mkRef (Waiting.start (index * 2 ^ 48)), pending := ← IO.mkRef {}
     deadlines := ← IO.mkRef {}, count := ← IO.mkRef {}, uses := ← IO.mkRef 0
     again := ← IO.mkRef #[], date := ← IO.mkRef (0, none), stopped := ← IO.mkRef false }
   core.clock

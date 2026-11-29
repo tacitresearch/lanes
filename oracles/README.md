@@ -43,8 +43,9 @@ every module a row names exists, and so does every path it cites.
 | `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
 | `oracles/stripe` | Stripe's Python library, and stripe-mock | stripe 17.1.0; stripe-mock 0.206.0 | `oracles/stripe/requirements.txt`, `oracles/stripe/run.sh` | the Stripe client's request and its check of a webhook's signature (`oracles/stripe/main.py`); the requests stripe-mock took and refused |
 | `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
-| `oracles/unicode` | Python's `str.casefold` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py` | Unicode's full case folding |
+| `oracles/unicode` | Python's `str.casefold` and `unicodedata`; Unicode's `NormalizationTest.txt` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py`, `scripts/unicode-tables.py`, which writes the test file with the tables | Unicode's full case folding; the general category of every code point (`oracles/unicode/category.jsonl`); NFC and NFD (`oracles/unicode/normalize.jsonl`, `oracles/unicode/NormalizationTest.txt`) |
 | `oracles/publicsuffix` | The Public Suffix List's own tests, `tests/test_psl.txt` | the list's commit `5138c39538e3` | `scripts/public-suffix-list.py`, which writes it with the rules | the public suffixes and registrable domains of `Lanes/Lib/Net/PublicSuffix.lean` |
+| `oracles/wycheproof` | Project Wycheproof's test vectors (C2SP/wycheproof, Apache 2.0) | the commit `65ca494727a5` | `scripts/wycheproof.py`, which writes them | AES-256-GCM, ChaCha20-Poly1305, Ed25519, X25519 and HKDF-SHA-256 (`Tests/Wycheproof.lean`, in `lake test`) |
 | `oracles/libpq` | libpq, the copy psycopg-binary's wheel ships, loaded with ctypes; the program refuses another major | 18, in psycopg-binary 3.3.9 | `oracles/libpq/requirements.txt` | PostgreSQL's connection strings, URIs and service file |
 | `oracles/postgres` | PostgreSQL | 16 in CI; `store.jsonl` recorded on 16.15, `db.jsonl` on 17.11 | the CI job's `postgresql-16` | the recorded runs of the key-value and the typed store models, and the typed store's answers against their meaning |
 
@@ -56,7 +57,11 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Compress/Deflate.lean` | `oracles/go/flate` | What it writes, read by Go in the oracle's cases |
 | `Lanes/Lib/Compress/Gzip.lean` | `oracles/go/flate` | Known: a header with a reserved flag, which RFC 1952 has a decoder refuse and Go reads |
 | `Lanes/Lib/Compress/Inflate.lean` | `oracles/go/flate` | |
+| `Lanes/Lib/Crypto/Aead.lean` | `oracles/wycheproof` | A binding. ChaCha20-Poly1305: RFC 8439's vectors, and OpenSSL against the Lean reference on 801 generated inputs (`Tests/Aead.lean`). AES-256-GCM has no Lean reference, which would be AES's tables and a multiplication in GF(2^128): the GCM specification's test cases 13, 14 and 16 and its properties on 801 generated inputs stand in. Wycheproof: every vector with a 256-bit key and a 96-bit nonce, 66 of AES-GCM's 316 and 316 of ChaCha20-Poly1305's 325, of the classes Ktv, Pseudorandom, SpecialCase, ModifiedTag, EdgeCaseCiphertext, EdgeCasePolyKey, EdgeCaseTag and EdgeCasePoly1305; the types refuse the other sizes |
 | `Lanes/Lib/Crypto/Certificate.lean` | `Tests/PostgresTls.lean` | The hash for channel binding of certificates `openssl` made, against `openssl dgst`, and accepted by PostgreSQL 16 |
+| `Lanes/Lib/Crypto/ChaCha20Poly1305.lean` | `oracles/wycheproof` | Not a format: RFC 8439's vectors for the block, Poly1305 and the whole, Wycheproof's 316 vectors with a 96-bit nonce, and OpenSSL on 801 generated inputs (`Tests/Aead.lean`) |
+| `Lanes/Lib/Crypto/Ed25519.lean` | `oracles/wycheproof` | A binding with no Lean reference, which would be the curve's arithmetic: RFC 8032's test vectors 1, 2, 3 and SHA(abc), and its properties on 301 generated keys (`Tests/Curve.lean`), stand in. Wycheproof: all 210 vectors. The 29 acceptable ones, of the classes SmallOrderPublicKey and MixedOrderPublicKey, check, as OpenSSL takes such keys; the invalid classes InvalidSignature, TruncatedSignature, SignatureWithGarbage, CompressedSignature, InvalidEncoding, SignatureMalleability and InvalidKtv are refused |
+| `Lanes/Lib/Crypto/Hkdf.lean` | `oracles/wycheproof` | Not a format: RFC 5869's test cases 1 to 3, OpenSSL against the Lean reference on 331 generated inputs and at every length to 100 and at the limit (`Tests/Hkdf.lean`). Wycheproof: 83 of 86 vectors; the type refuses the 3 of class SizeTooLarge |
 | `Lanes/Lib/Crypto/Hmac.lean` | | Not a format: RFC 4231's vectors, and OpenSSL on thousands of inputs (`Tests/Crypto.lean`) |
 | `Lanes/Lib/Crypto/Md5.lean` | | Not a format: RFC 1321's examples, and the digests psql sent in the recorded sessions (`Tests/Postgres.lean`) |
 | `Lanes/Lib/Crypto/Native.lean` | | A binding: OpenSSL against the Lean references, and Argon2id against RFC 9106 and the hashes and strings libsodium made (`Tests/Crypto.lean`) |
@@ -67,6 +72,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Crypto/Sha256.lean` | | Not a format: FIPS 180-4's examples, and OpenSSL on thousands of inputs (`Tests/Crypto.lean`) |
 | `Lanes/Lib/Crypto/Sha512.lean` | | Not a format: FIPS 180-4's examples, as `openssl dgst` computes them (`Tests/Crypto.lean`) |
 | `Lanes/Lib/Crypto/Verify.lean` | `Tests/Signature.lean` | A binding: OpenSSL's check against `Rsa.verifyReference` and keys `openssl` made |
+| `Lanes/Lib/Crypto/X25519.lean` | `oracles/wycheproof` | A binding with no Lean reference, which would be the curve's arithmetic: RFC 7748's vectors, its thousand chained multiplications and its key agreement, and agreement from both sides on 200 generated pairs (`Tests/Curve.lean`), stand in. Wycheproof: all 518 vectors, of the classes Normal, Ktv, Twist, SpecialPublicKey, SmallPublicKey, LowOrderPublic, NonCanonicalPublic, EdgeCaseShared, EdgeCaseMultiplication and EdgeCasePrivateKey; the 31 of class ZeroSharedSecret give no secret |
 | `Lanes/Lib/Encoding/Base32.lean` | `oracles/go/base32` | Known: Go skips `\r` and `\n`, does not check the unused bits of the last character, reads nothing after a last group's padding, and reads a last group of one, three or six characters without padding as no bytes; proved to read back as written (`Base32.decode_eq_some_iff`) |
 | `Lanes/Lib/Encoding/Base64.lean` | `oracles/go/base64` | |
 | `Lanes/Lib/Encoding/Cbor.lean` | | Imports the modules below |
@@ -112,6 +118,12 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Time/Format.lean` | `oracles/go/time` | |
 | `Lanes/Lib/Unicode/CaseFold.lean` | `oracles/unicode` | Every code point that folds, and generated text, against `str.casefold` of the same Unicode version (`Tests/Oracle/CaseFold.lean`) |
 | `Lanes/Lib/Unicode/CaseFolding.lean` | | Data, not a format: `CaseFolding.txt`'s mappings as `scripts/unicode-case-folding.py` writes them |
+| `Lanes/Lib/Unicode/GeneralCategory.lean` | `oracles/unicode` | Every code point, surrogates included, against `unicodedata.category` of the same Unicode version (`Tests/Oracle/GeneralCategory.lean`) |
+| `Lanes/Lib/Unicode/GeneralCategoryRuns.lean` | | Data, not a format: `UnicodeData.txt`'s categories as `scripts/unicode-tables.py` writes them |
+| `Lanes/Lib/Unicode/Hex.lean` | `oracles/unicode` | Through the tables it reads |
+| `Lanes/Lib/Unicode/NormalizationData.lean` | | Data, not a format: combining classes, canonical mappings and composition exclusions as `scripts/unicode-tables.py` writes them |
+| `Lanes/Lib/Unicode/Normalize.lean` | `oracles/unicode` | Every line of `NormalizationTest.txt` and every character outside its part 1, in `lake test`; generated text against `unicodedata.normalize` of the same Unicode version (`Tests/Oracle/Normalize.lean`) |
+| `Lanes/Lib/Unicode/Runs.lean` | `oracles/unicode` | Through the general categories; the index is proved to answer as its runs (`Unicode.RunTable.get_ofRuns`) |
 | `Lanes/Web/Auth/IdToken.lean` | | The claims of an ID token, decided and proved (`OAuth.IdToken.verify_accepted`); its JWS is `Jose`'s |
 | `Lanes/Web/Auth/Jose.lean` | `oracles/jwcrypto` | |
 | `Lanes/Web/Auth/Login.lean` | | Not a format: failed attempts and sessions, and their bounds |
@@ -139,7 +151,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/MediaType.lean` | `oracles/go/mime` | |
 | `Lanes/Web/Http/Multipart.lean` | `oracles/go/multipart` | Go's `Reader` is laxer, each a `known` difference in `Tests/Oracle/Multipart.lean`: it reads a body with no delimiter as no parts, takes a bare line feed for CR LF, a delimiter not on a line of its own as text, header names that are no tokens, folded header lines, headers that are not UTF-8, and a body that ends after a delimiter with no last delimiter; ours refuses them. Proved to read back what it writes (`Multipart.parse_write`) |
 | `Lanes/Web/Http/Ops.lean` | | Routes and access for the operators' endpoints; their page is `Metrics`' |
-| `Lanes/Web/Http/ReadRequest.lean` | `oracles/go/requests` | Go's, Node's and h11's servers on `Tests/ReadRequest.corpus`, by hand |
+| `Lanes/Web/Http/ReadRequest.lean` | `oracles/go/requests` | Go's, Node's and h11's servers on `Tests/ReadRequest.corpus`, by hand and not in CI; `lake test` replays the corpus against the reader's own verdicts |
 | `Lanes/Web/Http/Route.lean` | | Routes as values, proved (`Lanes/Web/Http/RouteSound.lean`) |
 | `Lanes/Web/Http/Shutdown.lean` | | When a draining server stops, not a format or a service: proved (`Shutdown.step_stop`), and run with a real SIGTERM in `Tests/Ops.lean` |
 | `Lanes/Web/Http/SigV4.lean` | `oracles/botocore` | |
@@ -152,7 +164,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |
 | `Lanes/Web/Http/WebSocket.lean` | `oracles/websockets` | Its frames proved to read back (`WebSocket.decode_encode`); RFC 6455's examples (`Tests/Oracle/WebSocket.lean`). Known: websockets' Sans-I/O layer leaves a text's UTF-8 to the layer above, fails a close inside a fragmented message, and counts a control frame against a fragmented message's limit |
 | `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions behind the gate; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.step_writes`). Live against websockets' client (`oracles/websockets/live.py`, run by `Tests/WebSocket.lean` when the oracle's environment is there) |
-| `Lanes/Web/Http/Wire.lean` | `oracles/go/requests` | The writer proved against the reader (`Lanes/Web/Http/WireSound.lean`); the responses it reads against `openssl s_server` (`Tests/Tls.lean`) and moto (`oracles/moto`) |
+| `Lanes/Web/Http/Wire.lean` | | Owed for `Response.read`: no reference reads generated responses beside it, and `oracles/go/requests` runs the request reader only. The writer is proved against the reader (`Lanes/Web/Http/WireSound.lean`); the responses it reads are those of `openssl s_server` (`Tests/Tls.lean`) and moto (`oracles/moto`) |
 | `Lanes/Web/Http/WireSpec.lean` | | The spec the wire format is proved against |
 
 ## Outside models

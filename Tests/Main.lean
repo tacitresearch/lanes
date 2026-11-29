@@ -11,6 +11,7 @@ import Tests.Runtime
 import Tests.Html
 import Tests.KV
 import Tests.Gate
+import Tests.GatePending
 import Tests.Fronted
 import Tests.Kernel
 import Tests.Web
@@ -33,6 +34,10 @@ import Tests.Sched
 import Tests.Cores
 import Tests.Reads
 import Tests.Crypto
+import Tests.Aead
+import Tests.Curve
+import Tests.Hkdf
+import Tests.Wycheproof
 import Tests.FileSystem
 import Tests.Environment
 import Tests.Signal
@@ -143,13 +148,14 @@ def live : IO (List (String × Bool)) := do
 
 def main (args : List String) : IO UInt32 := do
   let pure := Tests.Engine.tests ++ Tests.Bank.tests ++ Tests.Json.tests ++ Tests.Html.tests
-    ++ Tests.KV.tests ++ Tests.Gate.tests ++ Tests.Fronted.tests ++ Tests.Join.tests
+    ++ Tests.KV.tests ++ Tests.Gate.tests ++ Tests.GatePending.tests ++ Tests.Fronted.tests ++ Tests.Join.tests
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests
     ++ Tests.Fair.tests ++ Tests.Derive.tests ++ Tests.Cbor.tests
     ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Batch.tests
     ++ Tests.Reads.tests
-    ++ Tests.Crypto.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
+    ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
+    ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
     ++ Tests.Log.tests ++ Tests.FormData.tests ++ Tests.Compress.tests
     ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests
     ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
@@ -171,7 +177,7 @@ def main (args : List String) : IO UInt32 := do
       ++ (← Tests.New.tests) ++ (← Tests.Copies.tests) ++ (← Tests.Shelf.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Service.replayAll)
       ++ (← Tests.Json.suite) ++ (← Tests.HttpConn.checks) ++ (← Tests.Postgres.psqlTests) ++ (← Tests.PostgresConn.checks) ++ (← Tests.PostgresPool.checks) ++ (← Tests.Deadline.checks) ++ (← Tests.StoreModel.checks)
       ++ (← Tests.MultipartModel.checks) ++ (← Tests.Testing.runnerTests) ++ (← Tests.Smtp.recordedTests)
-      ++ (← Tests.PublicSuffix.fileTests)
+      ++ (← Tests.PublicSuffix.fileTests) ++ (← Tests.Oracle.Normalize.fileTests)
   match args.filter (· != "--json") with
   | [] =>
     let pure := pure ++ (← impure)

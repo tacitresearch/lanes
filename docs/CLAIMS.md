@@ -23,7 +23,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## The kernel and the runtime
 
 - Every run of the free-running scheduler is a run of the semantics the checker explores, on reliable links, and the one-threaded kernel stays in a state the semantics reaches, whatever its driver does. proved: `Lanes.Sched.Run.reachable`, `Lanes.Kernel.exec_reachable`. trusts: "The runtime shell"
-- An input is taken only while the inbox has room and the mail between actors is below its high-water mark. proved: `Lanes.Sched.Ledger.offer_taken`. trusts: "The runtime shell"
+- An input is taken only while the ledger's counts are below the inbox's capacity and the mail's high-water mark. proved: `Lanes.Sched.Ledger.offer_taken`. trusts: the shell keeps the counts equal to what waits in the mailboxes ("The runtime shell")
+- The ledger's counts are what waits in the mailboxes, and an input is taken when there is room. not proved
 - The spec of actors on cores (`Cores.Step`: an actor on one core for its life, a bounded inbox between cores) keeps every run inside the semantics on reliable links, on 3 actors and 2 cores with 3 inputs and a restart. checked: `Tests/Cores.lean`
 - Every run of the cores is a run of the semantics: `Cores.Refines` is stated, and no code runs actors on cores yet. not proved
 - limit: Actor state, timers included, is lost with the process: a restart is a boot.
@@ -39,26 +40,30 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Composition: joins
 
-- What is proved of either side of a join holds of it in the join: of its states, its runs and its fair runs, so leads-to carries over, the right side's states up to `SysState.Equiv`. proved: `Lanes.System.Reachable.left`, `Lanes.System.Reachable.right`, `Lanes.System.LeadsTo.join_left`, `Lanes.System.LeadsTo.join_right`
-- In a fair run, what one side of a join sends the other is handled, on a link that loses nothing, by an actor that is not crashed and never stops. proved: `Lanes.System.Run.Fair.handled`
+- What is proved of either side of a join, with a link from outside that may lose, repeat and reorder, holds of it in the join: of its states, its runs and its fair runs, the right side's states up to `SysState.Equiv`. A leads-to carries over from a state read without the messages from outside in flight, to a property of the actors' states. proved: `Lanes.System.Reachable.left`, `Lanes.System.Reachable.right`, `Lanes.System.LeadsTo.join_left`, `Lanes.System.LeadsTo.join_right`
+- In a fair run in which the process does not restart, what one side of a join emits in every context is handled by the other, on a link that loses nothing, by an actor that is not crashed and whose step and recovery never stop. proved: `Lanes.System.Run.Fair.routed_right`, `Lanes.System.Run.Fair.routed_left`, `Lanes.System.Run.Fair.handled`
 - limit: The routing theorems cover outputs a sender emits as it handles a message, not as it starts.
 - limit: `System.join` leaves the inputs it wires open to the outside, and keeps the outputs it wires in its signature, until `mapIO` or `filterMapIO` hides them. `Http.fronted` hides both.
 - limit: A system runs in one process. There is no clustering across processes.
 
 ## The gate and the HTTP server
 
-- The server answers no request more often than it arrived: it hands each request to the gate itself, once. proved: `Lanes.Http.Front.World.answered_le_arrived`, `Lanes.Http.Direct.World.answered_le_arrived`
+- The server answers no request more often than it arrived: it hands each request to the gate itself, once. proved: `Lanes.Http.Front.World.answered_le_arrived`, `Lanes.Http.Direct.World.answered_le_arrived`, `Lanes.Http.Waiting.exec_handed_nodup`. trusts: the server does what the models say ("The HTTP adapter's IO", "Serving with the typed store")
 - Of a system placed behind another link, no request is answered more often than it arrived where that link does not duplicate, with crashes, loss, reordering and duplication elsewhere. proved: `Lanes.Http.served_answered_le_arrived`, `Lanes.Http.fronted_answered_le_arrived`
 - In a fair run in which the gate does not crash, every request the gate admits is answered, by the system or with `504`. proved: `Lanes.Http.served_pending_answered`, `Lanes.Http.fronted_pending_answered`. trusts: the runtime's runs are fair ("Progress")
 - Every run of the server's models, `Http.Front.World` and, with no runtime, `Http.Direct.World`, is a run of `Http.served sys`, or of `Http.fronted` over the relay, with the same requests and answers in the same order. proved: `Lanes.Http.Front.World.refines`, `Lanes.Http.Direct.World.refines`. trusts: the server does what `Gate.step`, `Direct.admitted` and `Direct.replied` decide ("The HTTP adapter's IO", "The server on loops")
-- At most `maxPending` requests wait at the gate, with a runtime behind it and with none. On loops each core has a gate with an equal share of them. proved: `Lanes.Http.Front.run_bounded`, `Lanes.Http.Direct.World.run_bounded`
+- At most `maxPending` requests wait at the gate, with a runtime behind it and with none. On loops each core has a gate with an equal share of them. proved: `Lanes.Http.Front.run_bounded`, `Lanes.Http.Direct.World.run_bounded`. trusts: the server does what the models say ("The HTTP adapter's IO", "Serving with the typed store")
 - With no runtime, a deadline that passes while a request's transaction runs answers the request `504`, and the request waits no longer. proved: `Lanes.Http.Direct.World.expire_answers`
 - A request that arrives while `maxPending` wait is answered `503`, which is `Gate.step`'s definition (`Lanes/Web/Http/Gate.lean`) and no theorem. checked: `Tests/Gate.lean`, `Tests/Fronted.lean`. tested: `Tests/Direct.lean`
+- The server keeps the requests waiting as an ordered set, which decides what the gate decides on a list of the same ids, and holds no more than `maxPending`. proved: `Lanes.Http.Gate.Pending.admit_holds`, `Lanes.Http.Gate.Pending.receive_holds`, `Lanes.Http.Gate.Pending.expire_holds`, `Lanes.Http.Gate.Pending.Holds.size_le`. trusts: "The HTTP adapter's IO"
+- An arrival and its answer cost the gate time logarithmic in the requests waiting, also under the server's lock, where Lean updates nothing in place. tested: `Tests/GatePending.lean`
 - A connection writes responses in the order requests were read, each once, within `message_max` buffered and `inflight_max` in flight. proved: `Lanes.Http.Conn.run_writes`, `Lanes.Http.Conn.run_buffer`, `Lanes.Http.Conn.run_slots`. trusts: "The HTTP adapter's IO"
 - A request whose head asks for `100 Continue` is sent it once every earlier response is written, also when its head was read behind a request not yet answered. checked: `Tests/HttpConn.lean`
 - What a connection remembers of a request that is not whole stays true of its bytes: how far it looked for the end of the head, and where reading a chunked body stopped. At the head it looks no further exactly when the head is not whole, and at a chunked body exactly when the request is not. Where it looks no further, the strict reader needs more of the request, and the connection waits as it does when it reads the request from its start. Every request it hands on is read by the strict reader from the bytes it holds. proved: `Lanes.Http.Conn.run_remembers`, `Lanes.Http.Conn.look_more_iff`, `Lanes.Http.Conn.look_more`, `Lanes.Http.Conn.look_rest`, `Lanes.Http.Conn.step_submit_read`. checked: `Tests/HttpConn.lean`
 - A connection's steps do not read a request again from its start as its bytes arrive: a head or a chunked body received a byte at a time costs them time linear in its bytes. tested: `Tests/HttpPieces.lean`
-- The strict reader of requests reads back what `Request.wire` writes, and refuses a length beside a coding, two lengths and obs-fold; on a corpus it is stricter than or alike Go's, Node's and h11's parsers. proved: `Lanes.Http.Request.read_wire`, `Lanes.Http.Request.read_lengthAndCoding`, `Lanes.Http.Request.read_twoLengths`, `Lanes.Http.Request.read_fold`. tested: `oracles/go/requests/requests.py`
+- The strict reader of requests reads back what `Request.wire` writes, and refuses a length beside a coding, two lengths, obs-fold, a blank in a field's name, a bare CR, a bare LF and a chunk size that is no number. proved: `Lanes.Http.Request.read_wire`, `Lanes.Http.Request.read_lengthAndCoding`, `Lanes.Http.Request.read_twoLengths`, `Lanes.Http.Request.read_fold`, `Lanes.Http.Request.read_blankInName`, `Lanes.Http.Request.read_bareCR`, `Lanes.Http.Request.read_bareLF`, `Lanes.Http.Request.read_badChunkSize`
+- On a corpus of 130 requests the reader is stricter than or alike Go's, Node's and h11's parsers. tested: `oracles/go/requests/requests.py`, run by hand and not in CI; `lake test` replays the corpus against the reader's own recorded verdicts (`Tests/ReadRequest.lean`)
+- The reader accepts exactly the requests RFC 9112 allows. not proved
 - Each step of a streamed response gives the client its head and the system's parts in order, for a body under 10^18 bytes. proved: `Lanes.Http.Conn.read_streamed`. trusts: "The HTTP adapter's IO"
 - Everything a WebSocket writes after the `101` is frames a client reads back, none longer than `frame_max`; its codec agrees with Python's websockets on generated byte streams. proved: `Lanes.WebSocket.Session.step_writes`, `Lanes.WebSocket.decode_encode`. trusts: "The HTTP adapter's IO". tested: `Tests/Oracle/WebSocket.lean`
 - HTTP requests a second at 1, 16 and 64 connections, beside Go `net/http`. measured: `bench/README.md`
@@ -83,12 +88,16 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - Rendered HTML is read by a model of the browser's tokenizer as the tree it was rendered from, and sanitized HTML holds only the policy's elements, attributes and URL schemes. proved: `Lanes.Html.lex_render`, `Lanes.Html.sanitize_safe`
 - Cookies and forms read back as written. proved: `Lanes.Http.setCookie_read`, `Lanes.Http.parseCookies_cookieHeader`, `Lanes.Http.parseForm_encodeForm`
 - A form's origin check passes exactly when `Origin`, if any, is the form's origin and `Sec-Fetch-Site`, if any, is `same-origin` or `none`. proved: `Lanes.Http.Request.sameOrigin_iff`
-- A token is accepted exactly when it was signed for its purpose and session and is before its expiry, and another's only through an HMAC collision. proved: `Lanes.Auth.verify_eq_some`, `Lanes.Auth.verify_sign_other`. trusts: HMAC-SHA-256 is a pseudorandom function ("Cryptography")
-- From unlocked, an account is locked exactly once it has failed its limit of times in a row. proved: `Lanes.Auth.Attempts.locked_unlock_repeat`
-- A session ends after an idle or absolute lifetime, and one that is over or closed is never let in again. proved: `Lanes.Auth.Sessions.accepts_iff`, `Lanes.Auth.Sessions.Ended.run`, `Lanes.Auth.Rows.Sessions.closed_refused`
+- A token is accepted exactly when it was signed for its purpose and session and is before its expiry, and another's only through an HMAC collision. proved: `Lanes.Auth.verify_eq_some`, `Lanes.Auth.verify_sign_other`, of the Lean references. trusts: HMAC-SHA-256 is a pseudorandom function ("Cryptography"), and the C computes the references and compares in constant time ("The C")
+- From unlocked, an account whose failures are kept in an actor's state is locked exactly once it has failed its limit of times in a row. proved: `Lanes.Auth.Attempts.locked_unlock_repeat`
+- Failures kept as rows stay within their limit, for a limit below 2^63, which the caller shows. proved: `Lanes.Auth.Rows.Failures.bounded`
+- An account whose failures are kept as rows is locked once it has failed its limit of times. not proved
+- A session kept in an actor's state ends after an idle or absolute lifetime, and one that is over or closed is never let in again. proved: `Lanes.Auth.Sessions.Ended.run`, `Lanes.Auth.Sessions.accepts_iff`
+- A session kept as a row is refused in the database its close leaves. proved: `Lanes.Auth.Rows.Sessions.closed_refused`
+- A session kept as a row ends after its idle or absolute lifetime. tested: `Tests/Auth.lean`
 - A sign-in's callback is accepted only with its browser's ticket, for its state and its provider and not expired, and no state twice. proved: `Lanes.OAuth.check_ok`, `Lanes.OAuth.Used.accepted_once`. trusts: "The sign-in's IO"
 - An ID token is accepted only when a key of the provider's set checks its RS256 or ES256 signature and every claim passes; `Jose.verify` agrees with jwcrypto 1.6.2 on generated tokens. proved: `Lanes.OAuth.IdToken.verify_accepted`. trusts: "The signature check", and that the provider's set holds only its keys ("Identity providers"). tested: `Tests/Oracle/Jose.lean`
-- A client cannot send the identity headers. proved: `Lanes.OAuth.identity?_strip`
+- A client cannot send the identity headers, in a server whose `arrive` is the sign-in's. proved: `Lanes.OAuth.identity?_strip`. trusts: "The sign-in's IO"
 - The template macro produces the element the template shows. trusted: "The template macro". tested: `Tests/Html.lean`
 - No code, token or client secret of a sign-in reaches the system. trusted: "The sign-in's IO". tested: `Tests/OAuth.lean`
 - limit: Failed attempts and sessions kept in an actor's state are lost at a restart. What must survive one is kept as rows (`Lanes/Web/Auth/Rows.lean`).
@@ -96,7 +105,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: Templates take no inline `<script>` or `<style>` text. URL attributes take only relative, `http`, `https`, `mailto` and `tel` URLs. `onclick`, `srcdoc` and `style` take their value as given, escaped.
 - limit: `Html.sanitize` nests elements as the input does and does not repair a table or a paragraph as a browser's tree builder does. It keeps no `style` attribute and no CSS.
 - limit: Templates take text children as string literals (`<p>"text"</p>`), not bare text.
-- limit: A session kept as a row may end up to `touch_s` before `idle_s` after its last use, never after.
+- limit: A session kept as a row may end up to `touch_s` before `idle_s` after its last use.
+- limit: A row session's refusal writes nothing, so a session refused as over is let in again by a request judged at an earlier time: another instance's clock that lags, or a request that carries no time (`0`).
 - limit: The browser model of `Html.lex_render` is the tokenizer's data and double-quoted-attribute states. It has no lowercasing of names, no duplicate attributes and no raw text elements (`title`, `textarea`, `noscript`).
 
 ## Adapters and models of external services
@@ -105,7 +115,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A request always sent under one idempotency key has at most one effect in every run a model of a service behind keys allows. proved: `Lanes.Idempotent.at_most_once`
 - In the models of services a call is answered at most once, an event delivered at most `maxDeliveries` times, and a get of an object or a cached value answered only with one sent under its key. proved: `Lanes.Rpc.answered_le_called`, `Lanes.Events.deliveries_le`, `Lanes.ObjectStore.read_sent`, `Lanes.Cache.read_sent`
 - The clock adapter gives a time never earlier than one given before, nor than the floor it was started with. trusted: "The clock adapter's handler". tested: `Tests/Clock.lean`
-- A real email service does only what its model allows. trusted: "Models of external services". tested: `oracles/moto/ses.jsonl`
+- A real email service does only what its model allows. Its sends are tested against moto; its bounces, complaints and webhooks only against runs written by hand. trusted: "Models of external services". tested: `oracles/moto/ses.jsonl`, `Tests/Outside.lean`
 - A real payment service does only what its model allows. No run is recorded from one: the model is tested against a fake Stripe and runs written by hand (issue #411). trusted: "Models of external services". tested: `Tests/Outside.lean`, `Tests/Stripe.lean`
 - limit: The HTTP client makes one request per connection.
 - limit: The payment model's idempotency keys do not expire, and its webhooks stay within `maxDeliveries`.
@@ -113,7 +123,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## The core and the services
 
-- limit: The sign-in presets, AWS's role credentials, CloudFront and SQS are clients only, with tests and no model or oracle of their own (`Lanes/Services/README.md`).
+- limit: The sign-in presets and AWS's role credentials are clients only, with tests and no model or oracle of their own (`Lanes/Services/README.md`). CloudFront's links are compared with botocore and SQS's calls run against moto (`oracles/README.md`).
 - limit: The network and DNS, and standard input and output, have no model.
 
 ## The platform: the file system
@@ -129,7 +139,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## The platform: the environment and signals
 
-- A reader lists every problem it finds, reads only the variables it asks for, and puts no secret's value in a problem; a `Secret` prints as `<secret>`. proved: `Lanes.Environment.Reader.run_bind`, `Lanes.Environment.Reader.run_congr`, `Lanes.Environment.secret_problems`, `Lanes.Secret.toString_eq`
+- A reader lists every problem it finds and reads only the variables it asks for. A variable read with `secret`, or a `field` marked secret, puts no value in a problem; a `Secret` prints as `<secret>`. proved: `Lanes.Environment.Reader.run_bind`, `Lanes.Environment.Reader.run_congr`, `Lanes.Environment.secret_problems`, `Lanes.Environment.field_secret_problems`, `Lanes.Secret.toString_eq`
 - A draining server stops only when nothing is in flight or its deadline has passed, and once. proved: `Lanes.Http.Shutdown.step_stop`, `Lanes.Http.Shutdown.step_deadline`, `Lanes.Http.Shutdown.step_stopping`. trusts: `Server.stopOnSignal` performs what the step says and looks every ten milliseconds ("Waiting for a stop signal")
 - `Environment.load` reads the process's environment as the model reads `Vars`. trusted: "Reading the environment". tested: `Tests/Environment.lean`
 - limit: Lean cannot list the environment, so a reader names its variables. One built from another's value (`{NAME}_CLIENT_ID`) is listed by `describe` only under the values it was given.
@@ -140,12 +150,13 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## S3 and Signature Version 4
 
-- A request signed by `SigV4.sign` sends the target that was signed, and the signature is the one AWS computes, on AWS's test suite and against botocore 1.44.12 on generated requests. proved: `Lanes.SigV4.target_sign`. tested: `Tests/SigV4.lean`, `Tests/Oracle/SigV4.lean`
+- A request signed by `SigV4.sign` sends the canonical path and query as its target. proved: `Lanes.SigV4.target_sign`
+- The signature is over that target and is the one AWS computes, on AWS's test suite and against botocore 1.44.12 on generated requests. tested: `Tests/SigV4.lean`, `Tests/Oracle/SigV4.lean`
 - A file `Post.check` admits under a form's policy is within the policy's size range and posted before its expiry, at most seven days after signing. proved: `Lanes.S3.Post.admitted_bounded`, `Lanes.S3.Post.check_holds`
 - A multipart plan has at most 10,000 parts, each but the last of the part size and at least 5 MiB, together the body in order. proved: `Lanes.S3.Multipart.Plan.count_le`, `Lanes.S3.Multipart.Plan.range_full`, `Lanes.S3.Multipart.Plan.range_next`, `Lanes.S3.Multipart.Plan.range_last`
 - The reader of the XML S3 writes refuses a document type and every entity it does not know, as Go's `encoding/xml` reads. tested: `Tests/Oracle/Xml.lean`
 - A real object store does only what its model allows: a read sees the last write answered, unless a write that timed out, was refused or overlapped it came after. trusted: "Models of external services". tested: `Tests/S3.lean`, `oracles/moto/s3.jsonl`
-- A real store's multipart uploads do only what the model allows. trusted: "Models of external services". tested: `Tests/S3Upload.lean`, `oracles/moto/s3-multipart.jsonl`
+- A real store's multipart uploads do only what the model allows. trusted: "Models of external services". tested: `Tests/Multipart.lean`, `Tests/S3Upload.lean`, `oracles/moto/s3-multipart.jsonl`
 - limit: Bodies are whole, in memory. A presigned put cannot bound an upload's size; a form under a policy does.
 - limit: Nothing of S3 is run against AWS. The fake checks signatures with the client's own functions, and moto checks no signature and no policy.
 
@@ -171,7 +182,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Mail and SMTP
 
 - No text given, such as a subject or a name, can add a header field or end the header, and Bcc is in no header field; Python's `email` reads a generated message as it was written, but for two known differences. proved: `Lanes.Mail.Message.header_fields`, `Lanes.Mail.Message.header_bcc`. tested: `Tests/Oracle/Message.lean`
-- The SMTP client sends a credential only on a connection whose TLS was up, whatever the configuration, and says `sent` only to a `250` after the message's end. proved: `Lanes.Smtp.Conn.step_secret`, `Lanes.Smtp.Conn.step_sent`. trusts: "The SMTP client's IO"
+- The SMTP client sends a credential only on a connection whose TLS was up, whatever the configuration, and says `sent` only to a `250` after the message's end; with TLS configured it sends only `EHLO`, `STARTTLS` and `QUIT` before TLS is up, and a server reads what `DATA` sends, up to the line `.`, as the message's lines. proved: `Lanes.Smtp.Conn.step_secret`, `Lanes.Smtp.Conn.step_sent`, `Lanes.Smtp.Conn.step_private`, `Lanes.Smtp.dataLines_stuff`. trusts: "The SMTP client's IO"
 - limit: SMTP has no idempotency key. A job with one attempt is sent at most once; with more, a message is sent twice only after an attempt whose answer was lost.
 - limit: The SMTP client is not run against a provider's relay.
 - limit: A reply is read within `Smtp.Limits`, and a server that says more than the reply to the command it was sent is left.
@@ -263,13 +274,16 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Behaviours: servers and acting once
 
 - `Server.system spec` implements its spec, in an environment that loses, duplicates, crashes and restarts nothing. proved: `Lanes.Server.implements`
+- A request to `Server.system spec` is answered. not proved
 - A server behind `Once.actor` implements `once` of its service in every environment without process restarts, links duplicating included. proved: `Lanes.Once.server_implements`
 - limit: `Once.actor`'s memo is lost at a restart, as every actor's state is. A request whose effect is in the database is acted on once under a stored key (`Keys.once`).
 
 ## The checker
 
 - A complete PASS means each `always` property holds in every reachable state of the instance, within its bounds, process restarts included. proved: `Lanes.Check.system_sound`, `Lanes.Check.system_sound_of_respects`
-- A report is a complete pass exactly when nothing failed, every reachable state was explored and the search was not fingerprinted. proved: `Lanes.Check.Report.ok_iff`
+- A report is `ok` exactly when it records no failure, a complete search and no fingerprinting; that the search records them rightly is the theorems above. proved: `Lanes.Check.Report.ok_iff`, `Lanes.Check.Report.passed_iff`, `Lanes.Check.Report.exitCode_eq_zero_iff`
+- A failure that `Check.fuzz` reports is a real run of the semantics. not proved
+- A test program exits 0 only when every result passed (`Testing.exitCode`). not proved
 - A reported violation is a real run of the semantics, also from the fingerprinted checker, whose pass is not exhaustive. proved: `Lanes.Check.system_violated`, `Lanes.Check.fingerprint_violated`
 - A complete PASS of a refinement check means every run's inputs and outputs are a trace of the spec, of the instance only. proved: `Lanes.Check.refines_sound`, `Lanes.Check.refines_traces`
 - A complete PASS of a refinement check against `once` of a service (`Service.onceMonitored`) means every run is a trace of that spec. not proved
@@ -295,10 +309,12 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - RFC 3339 and HTTP dates, IP addresses and CIDR prefixes, URI references and media types read back as printed, as in Go's standard library on generated cases. proved: `Lanes.TimeFormat.parseRfc3339_print`, `Lanes.TimeFormat.parseHttpDate_print`, `Lanes.Ip.parse_print`, `Lanes.Ip.Prefix.parse_print`, `Lanes.Url.parse_print`, `Lanes.MediaType.parse_format`
 - `Path.under` gives the root followed by names that are none of `.`, `..` or empty. proved: `Lanes.Path.under_names`
 - File types by extension and by content, public suffixes and Unicode case folding agree with Go's `mime` and `http.DetectContentType`, the Public Suffix List's tests and Python's `str.casefold`, at pinned versions. tested: `Tests/Oracle/FileType.lean`, `Tests/Oracle/Sniff.lean`, `Tests/PublicSuffix.lean`, `Tests/Oracle/CaseFold.lean`
-- A token bucket allows at most `burst + rate · w` in a window of `w`, and a table of buckets holds at most `maxKeys`. proved: `Lanes.RateLimit.allowed_le`, `Lanes.RateLimit.Table.size_allow_le`
+- A token bucket whose `period_ms` is above zero allows at most `burst + rate · w` in a window of `w`, of requests in the order of their times, and a table of buckets holds at most `maxKeys`. proved: `Lanes.RateLimit.allowed_le`, `Lanes.RateLimit.Table.size_allow_le`
 - A log record renders as one line of JSON with no control character, whatever it holds. proved: `Lanes.Log.render_oneLine`. trusts: "Writing log lines"
 - The `multipart/form-data` parser refuses a body over its limits, and `Inflate`, gzip and zlib decoding never give more output than their `max`; they agree with Go's `mime/multipart` and `compress/flate` on generated and edited inputs, but where Go is laxer. proved: `Lanes.Multipart.parse_tooLarge`, `Lanes.Inflate.size_le`, `Lanes.Gzip.size_le`, `Lanes.Zlib.size_le`. tested: `Tests/Oracle/Multipart.lean`, `Tests/Oracle/Compress.lean`
-- limit: Case folding does not normalize.
+- limit: Case folding does not normalize: fold the `Unicode.nfc` of a text, and normalize what folding gives.
+- A code point's Unicode general category is the one its run of the generated table gives, whatever the table holds, and is the one Python's `unicodedata.category` gives for every code point of Unicode 15.1.0. proved: `Lanes.Unicode.RunTable.get_ofRuns`, `Lanes.Unicode.generalCategoryOf_eq_runs`. tested: `Tests/Oracle/GeneralCategory.lean`
+- `Unicode.nfc` and `Unicode.nfd` leave text below U+00C0 unchanged, whatever their tables hold; they give the normal forms of Unicode 15.1.0 on every line of `NormalizationTest.txt`, and Python's `unicodedata.normalize` gives the same on generated text. proved: `Lanes.Unicode.nfc_of_lt`, `Lanes.Unicode.nfd_of_lt`. tested: `Tests/Oracle/Normalize.lean`
 - limit: A recursive type has no derived JSON or CBOR: a codec is a value, and `lanes_data` cannot define one that refers to itself.
 - limit: A CBOR value holds no float width: the encoder writes the shortest that holds the value.
 - limit: The CBOR decoder does not refuse a map with a key twice, does not check what a tag holds, and reads one item, not a sequence.
@@ -316,11 +332,18 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A key is signed with only if its public half, read back from OpenSSL's DER, is a valid RSA or P-256 key. proved: `Lanes.PublicKey.ofSpki?_spki`. trusts: "The signing key". tested: `Tests/Sign.lean`
 - `Bytes.same a b` holds exactly when `a = b`, of the Lean reference. proved: `Lanes.Bytes.same_iff`. trusts: "The C"
 - Bound C computes what its Lean reference computes, on the references and published vectors. trusted: "The C". tested: `Tests/Crypto.lean`
+- ChaCha20-Poly1305 decrypts what it encrypted under the same key, nonce and associated data, and what it encrypts is 16 bytes longer, of the Lean reference. proved: `Lanes.Aead.decrypt_encrypt`, `Lanes.Aead.size_encrypt`. trusts: "Authenticated encryption"
+- AES-256-GCM and ChaCha20-Poly1305 encrypt and decrypt as the GCM specification's and RFC 8439's vectors and Project Wycheproof's say, and decrypt nothing whose key, nonce, associated data, ciphertext or tag was changed, on generated inputs. trusted: "Authenticated encryption". tested: `Tests/Aead.lean`, `Tests/Wycheproof.lean`
+- HKDF gives as many bytes as asked, up to 8160, from a pseudorandom key of at least 32, of the Lean reference, which computes RFC 5869's test cases and Wycheproof's. proved: `Lanes.Hkdf.size_expand`. trusts: "The C". tested: `Tests/Hkdf.lean`, `Tests/Wycheproof.lean`
+- Ed25519 signs and checks as RFC 8032's vectors and Wycheproof's say, and X25519 computes RFC 7748's vectors and Wycheproof's. trusted: "Ed25519 and X25519". tested: `Tests/Curve.lean`, `Tests/Wycheproof.lean`
 - A signature made with a private key is the one OpenSSL's command and Python's `cryptography` make, ECDSA's as RFC 6979 makes it. trusted: "The signing key". tested: `Tests/Sign.lean`
 - A signature checks under an RSA or P-256 key as the published vectors say, and RSA's check agrees with its Lean reference. trusted: "The signature check". tested: `Tests/Signature.lean`
 - An HTTPS call reaches only a server whose certificate chains to the trust store and is for the name or address called. trusted: "TLS". tested: `Tests/Tls.lean`
 - A response framed by the end of the connection is taken only after the server's `close_notify`. trusted: "TLS". tested: `Tests/Tls.lean`
-- limit: That `native/tls.c`, `native/sign.c` and `native/verify.c` declare OpenSSL's functions as the linked OpenSSL 4.1.0 does is checked only against the system's headers, 3.0 on Ubuntu 24.04 (`scripts/tls-declarations.py`).
+- limit: A nonce used twice under one key of `Aead` gives away the difference of the two messages and lets tags be forged. No type prevents it: the caller counts nonces, or draws each from `randomBytes` for fewer than 2^32 messages a key.
+- limit: An Ed25519 public key of small order is taken, and a signature is checked without the cofactor, as OpenSSL does. A protocol that needs one signature to check for one key and message only checks the key itself.
+- limit: A key held as bytes in Lean (`Aead.Key`, a secret key of `Ed25519` or `X25519`, HKDF's output) is not cleared when it is dropped.
+- limit: That the C files of `native/` declare OpenSSL's functions as the linked OpenSSL 4.1.0 does is checked only against the system's headers, 3.0 on Ubuntu 24.04 (`scripts/tls-declarations.py`).
 
 ## The test kit
 
@@ -369,15 +392,18 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Uploads
 
-- No more uploads are under way than the bound, and the system implements its spec in an environment that loses, duplicates, crashes and restarts nothing. proved: `Upload.system_uploads_le`, `Upload.implements`
+- No more uploads are under way than the bound. proved: `Upload.system_uploads_le`
+- The system is `Server.system` of its service, the function the proof also takes as the spec, so it implements it in an environment that loses, duplicates, crashes and restarts nothing. proved: `Upload.implements`
 
 ## Sign-in
 
 - The same person signing in again is the same member, a member being the issuer and subject the sign-in verified. proved: `SignIn.register_again`
+- Two people are two members. not proved
 
 ## Chat
 
-- The chat room implements its spec, in an environment that loses, duplicates and crashes nothing, and stays within its bound in every reachable state. proved: `Chat.implements`, `Chat.system_bounded`
+- The chat room stays within its bound in every reachable state. proved: `Chat.system_bounded`
+- The system is `Server.system` of its service, the function the proof also takes as the spec, so it implements it in an environment that loses, duplicates and crashes nothing. proved: `Chat.implements`
 
 ## rookery
 
