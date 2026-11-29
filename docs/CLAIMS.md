@@ -227,7 +227,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A claim, an attempt or a finish lost, or a restart, leaves the job leased. It is due again when the lease runs out.
 - limit: That a job is attempted until it is done or given up, in every fair run, is not one theorem: the store's model may fail every call.
 - limit: Workers on one table still roll back some of each other's claims and finishes. Jobs whose ids, keys or due times are neighbours share a page of an index, and PostgreSQL locks what a `SERIALIZABLE` transaction read by page. A call rolled back is tried again.
-- limit: Enqueues at once whose ids or keys are neighbours in order roll each other back: each reads that its id and its key are free, on the page of the index where its neighbour inserts. Keys far apart in order do not.
+- limit: Enqueues at once whose keys are neighbours in order may roll each other back: each reads that its key is free on the page of the key's index where its neighbour inserts. Keys far apart in order do not.
 - limit: On a table PostgreSQL has no statistics for, a listing may read every job due, not only its limit. It is read only and a claim reads one job by its id, so it rolls back no claim.
 
 ## Behaviours: servers and acting once
