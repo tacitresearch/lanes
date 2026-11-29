@@ -17,8 +17,9 @@ every executable.
 Trusted of every C file (`native/`):
 
 - It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: thirteen
-  functions in `native/sign.c`, eight in `native/verify.c`, seventeen in `native/lanes.c`, nine
-  and two constants in `native/aead.c`, sixteen in `native/curve.c`, and those of
+  functions in `native/sign.c`, eight in `native/verify.c`, sixteen in `native/lanes.c`, ten
+  and two constants in `native/aead.c`, twenty and one constant in `native/curve.c`, and
+  those of
   `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
   headers only (3.0 on Ubuntu 24.04, which lacks `OSSL_PARAM_clear_free`). So a declaration
   that 4.1 changed and 3.0 did not would pass.
@@ -165,13 +166,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 257 lines
+`Lanes/Web/IO/Client.lean`, 264 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
     the connection, which an attacker can cause.
   - A call given up on leaves no socket and no task behind. This rests on `close` failing the
     read still pending, which is `Std`'s.
+  - Each read of a response is given all its bytes so far and what the read before it
+    remembered of them (`Response.resume`).
 - **Not tested:** A connection that never opens.
 
 ### A deadline on network work
@@ -232,15 +235,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Stripe adapter's IO
 
-`Lanes/Services/Stripe/IO/Client.lean`, 45 lines
+`Lanes/Services/Stripe/IO/Client.lean`, 44 lines
 
 - **Trusted:**
   - It prints and logs no request and no secret key.
   - It makes one call for each attempt, under the key `Stripe.jobKey` gives the job, and none
     when `Stripe.sendable` says no of the wall clock's time. A clock that cannot be read sends
     nothing.
-  - It hands back what `Stripe.interpret` reads, or `none` when there is no response by the
-    attempt's deadline.
+  - It hands back what `Stripe.interpret` reads of the response, or `none` when there is none
+    by the attempt's deadline.
 - **Not tested:** Stripe itself. The handler runs against a fake (`Tests/Stripe.lean`) and
   stripe-mock (`oracles/stripe/run.sh`).
 
@@ -345,7 +348,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Authenticated encryption
 
-`native/aead.c`, 112 lines\
+`native/aead.c`, 114 lines\
 `Lanes/Lib/Crypto/Aead.lean`, 85 lines
 
 - **Does:** The C encrypts and decrypts with OpenSSL's AES-256-GCM and ChaCha20-Poly1305: the
@@ -363,18 +366,21 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - It does no IO and chooses nothing. The process ends when OpenSSL cannot encrypt.
 - **Not tested:**
   - A message over 2^30 bytes, which goes to OpenSSL in pieces.
+  - That the plaintext of a message whose tag fails is cleared before its memory is given
+    back. No test reads memory that was freed.
   - The time taken.
 
-### Ed25519 and X25519
+### Ed25519, X25519 and P-256
 
-`native/curve.c`, 125 lines\
+`native/curve.c`, 179 lines\
 `Lanes/Lib/Crypto/Ed25519.lean`, 51 lines\
-`Lanes/Lib/Crypto/X25519.lean`, 47 lines
+`Lanes/Lib/Crypto/X25519.lean`, 47 lines\
+`Lanes/Lib/Crypto/P256.lean`, 70 lines
 
 - **Does:** The C computes a public key from a secret one, signs and checks with OpenSSL's
-  Ed25519, and computes X25519's shared secret.
+  Ed25519, and computes the shared secret of X25519 and of ECDH on P-256.
 - **Trusted:**
-  - OpenSSL's code for both curves, and that its time does not depend on a secret key. Neither
+  - OpenSSL's code for the three, and that its time does not depend on a secret key. None
     has a Lean reference.
   - The C reads 32 bytes of each key and gives 32 bytes for a public key. A key's structure,
     bytes and a proof of their length, is the bytes to C, as Lean's compiler represents a
@@ -383,10 +389,20 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     signing pure in Lean.
   - A signature is checked as OpenSSL checks it: `S` below the group's order, the equation
     without the cofactor, and a public key of small order taken.
-  - A shared secret is 32 bytes. It is `none` when OpenSSL refuses it, which it does for the
-    secret of all zeros, and when OpenSSL cannot allocate.
+  - X25519's shared secret is 32 bytes. It is `none` when OpenSSL refuses it, which it does
+    for the secret of all zeros, and when OpenSSL cannot allocate.
+  - For P-256 the C reads 32 bytes of a secret key and 65 of a point, and writes them as the
+    DER OpenSSL reads: RFC 5915's `ECPrivateKey` and RFC 5480's `SubjectPublicKeyInfo`, each
+    on `prime256v1`.
+  - The public key OpenSSL gives for a P-256 secret key is a point of the curve in full, as the
+    type of `P256.PublicKey` says.
+  - OpenSSL takes every secret key and every point that `P256.isScalar` and `P256.isPoint`
+    take, and the shared secret is the 32 bytes of the product's `x`. The process ends when
+    OpenSSL refuses one.
   - It does no IO and chooses nothing. The process ends when OpenSSL cannot sign or compute
     a public key.
+- **Not tested:** That X25519's refused secret and the DER of a P-256 secret key are cleared
+  before their memory is given back. No test reads memory that was freed.
 - **Not tested:**
   - The time taken.
   - RFC 8032's vector of 1023 bytes and RFC 7748's million chained multiplications.
@@ -534,7 +550,7 @@ an attempt as `Stage.begin` and `Stage.next` say.
 
 ### The HTTP wire format
 
-`Lanes/Web/Http/Wire.lean`, 465 lines\
+`Lanes/Web/Http/Wire.lean`, 526 lines\
 `Lanes/Web/Http/Grammar.lean`, 72 lines
 
 - **Trusted:** This is pure code. These parts of it are tested, not proved, and the rest is
@@ -576,24 +592,20 @@ an attempt as `Stage.begin` and `Stage.next` say.
 
 ### The C
 
-`native/lanes.c`, 253 lines\
+`native/lanes.c`, 228 lines\
 `Lanes/Lib/Crypto/Native.lean`, 76 lines\
-`Lanes/Lib/Crypto/Hkdf.lean`, 70 lines\
 `Lanes/Runtime/IO/Park.lean`, 59 lines\
 `Lanes/Outside/IO/FileSystem.lean`, 102 lines
 
 - **Does:** The C binds what Lean cannot express or check: `fsync`, a write at an offset and a
-  truncation; OpenSSL's SHA-256, HMAC-SHA-256, HKDF's expansion, `CRYPTO_memcmp`, Argon2id and
+  truncation; OpenSSL's SHA-256, HMAC-SHA-256, `CRYPTO_memcmp`, Argon2id and
   `RAND_bytes`; and a thread's wait with a timeout (`Lanes.Parker`).
 - **Trusted:**
-  - OpenSSL's code for those six. Its generator seeds itself from the operating system and is
+  - OpenSSL's code for those five. Its generator seeds itself from the operating system and is
     a CSPRNG by its documentation.
   - The C computes what its Lean reference does (`Sha256.reference`, `Hmac.reference`,
-    `Hkdf.expandReference`, `Bytes.sameReference`). Theorems are about the reference, and hold
+    `Bytes.sameReference`). Theorems are about the reference, and hold
     of the binary only as far as the C computes the same.
-  - HKDF's expansion is asked for at most 8160 bytes, from a key of at least 32, which the
-    type of `Hkdf.expand` gives.
-    The process ends when OpenSSL cannot run it.
   - Argon2id has no reference: that it is Argon2id is OpenSSL's. The process ends when OpenSSL
     cannot run it.
   - `CRYPTO_memcmp`, SHA-256 and HMAC-SHA-256 take a time that depends on the lengths of their
@@ -657,8 +669,8 @@ against their RFCs' vectors and libpq's answers, not proved.
   restarts by default.
 - **Cryptography.**
   - Tested, not proved: that the references in `Lanes/Lib/Crypto/Sha256.lean`,
-    `Lanes/Lib/Crypto/Hmac.lean`, `Lanes/Lib/Crypto/Hkdf.lean` and
-    `Lanes/Lib/Crypto/ChaCha20Poly1305.lean` compute SHA-256, HMAC-SHA-256, HKDF and
+    `Lanes/Lib/Crypto/Hmac.lean` and `Lanes/Lib/Crypto/ChaCha20Poly1305.lean`, and
+    `Lanes/Lib/Crypto/Hkdf.lean` over the bound HMAC, compute SHA-256, HMAC-SHA-256, HKDF and
     ChaCha20-Poly1305, and that a Signature Version 4 signature is the one AWS computes.
   - Assumed: HMAC-SHA-256 is a pseudorandom function, so nobody without the key can make a
     tag. Session cookies, form tokens and Signature Version 4 rest on this.
@@ -666,8 +678,8 @@ against their RFCs' vectors and libpq's answers, not proved.
   - Assumed: under a key nobody else has, AES-256-GCM and ChaCha20-Poly1305 keep a message
     secret and let nobody make one that decrypts, while no nonce is used twice under the key.
   - Assumed: nobody without an Ed25519 secret key makes a signature that checks under its
-    public key, and nobody with two X25519 public keys and neither secret key tells their
-    shared secret from random bytes.
+    public key, and nobody with two public keys of X25519, or two of P-256, and neither secret key
+    tells their shared secret from random bytes.
   - Assumed: HKDF's output is a key as good as random when its keying material has the
     entropy of one.
 - **Identity providers.** Assumed:

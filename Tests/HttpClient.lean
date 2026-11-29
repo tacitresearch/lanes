@@ -252,6 +252,85 @@ def readingTests : List (String × Bool) :=
         && Response.read 10 (wire.extract 0 10) false == .more
         && Response.read wire.size wire false != .done none) ]
 
+def whole (body : Bool) (limit : Nat) (received : ByteArray) (ended : Bool) : Reading Response :=
+  if body then Response.read limit received ended else Response.readHead limit received ended
+
+/-- A client that keeps what it has seen is answered, at each of `pieces` and whether or not
+the connection ends there, what one that reads all the bytes from their start is. -/
+def resumesAs (body : Bool) (limit : Nat) (pieces : List ByteArray) : Bool := Id.run do
+  let mut received := ByteArray.empty
+  let mut seen := Response.Seen.start
+  for piece in pieces do
+    received := received ++ piece
+    if (Response.resume body limit received true seen).1 != whole body limit received true then
+      return false
+    let (reading, now) := Response.resume body limit received false seen
+    if reading != whole body limit received false then return false
+    seen := now
+  return true
+
+/-- `wire` a byte at a time, and cut in three at every pair of places. -/
+def cuts (wire : ByteArray) : List (List ByteArray) :=
+  (List.range wire.size).map (fun i => wire.extract i (i + 1))
+    :: (List.range (wire.size + 1)).flatMap fun i => (List.range (wire.size + 1 - i)).map fun k =>
+      [wire.extract 0 i, wire.extract i (i + k), wire.extract (i + k) wire.size]
+
+def resumed : List String :=
+  [lengthResponse, chunkedResponse, trailerResponse, "HTTP/1.1 100 Continue\r\n\r\n" ++ lengthResponse,
+    "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n" ++ chunkedHead ++ "1 \t;a=b\r\nx\r\n0\r\n\r\n",
+    "HTTP/1.1 200 OK\r\n\r\nall of it", "HTTP/1.1 304 X\r\nContent-Length: 9\r\n\r\n",
+    "HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n", chunkedHead ++ "2\r\nokX", chunkedHead ++ "z\r\n",
+    chunkedHead ++ "0\r\nX: 1\r\r\n\r\n\r\n", "\r\n\r\n\r\n"]
+
+/-- The most bytes, after any byte of `wire` received one at a time, behind those received that
+a client still waiting for more is to look at again. -/
+def lag (body : Bool) (wire : ByteArray) : Nat := Id.run do
+  let mut received := ByteArray.empty
+  let mut seen := Response.Seen.start
+  let mut most := 0
+  for i in [0:wire.size] do
+    received := received.push wire[i]!
+    let (reading, now) := Response.resume body wire.size received false seen
+    seen := now
+    if reading == .more then
+      most := max most <| match seen with
+        | .head _ scanned | .trailer _ scanned => received.size - scanned
+        | .chunks pos => received.size - pos
+        | .length _ | .toEnd => 0
+  return most
+
+def resumeTests : List (String × Bool) :=
+  [ ("http wire: the answer to HEAD is whole at the end of its head, whatever its headers say, within the limit",
+      let wire := bytes "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"
+      let short := wire.extract 0 (wire.size - 1)
+      Response.readHead wire.size wire false
+          == .done (some { status := 200, headers := [("content-length", "5")] })
+        && Response.readHead (wire.size - 1) wire false == .done none
+        && Response.readHead wire.size short false == .more
+        && Response.readHead wire.size short true == .done none),
+    (s!"http wire: {resumed.length} responses, cut at every pair of places, are read with what was seen as from their start, at the limit and a byte under it",
+      resumed.all fun text =>
+        let wire := bytes text
+        [true, false].all fun body => [wire.size + 1, wire.size, wire.size - 1].all fun limit =>
+          (cuts wire).all (resumesAs body limit)),
+    ("http wire: a response of exactly the limit is read with what was seen, and one a byte longer is refused",
+      [lengthResponse, chunkedResponse, trailerResponse].all fun text =>
+        let wire := bytes text
+        let last := fun limit => Id.run do
+          let mut seen := Response.Seen.start
+          let mut reading := Reading.more
+          for n in [1:wire.size + 1] do
+            (reading, seen) := Response.resume true limit (wire.extract 0 n) false seen
+          return reading
+        (match last wire.size with
+          | .done (some r) => r.body == bytes "hello"
+          | _ => false) && last (wire.size - 1) == .done none),
+    ("http wire: a client waiting for a head, a chunked body or a trailer looks again at no more than the last bytes received",
+      let head := bytes ("HTTP/1.1 200 OK\r\nX: " ++ String.ofList (List.replicate 2000 'a') ++ "\r\n\r\n")
+      let trailer := bytes (chunkedHead ++ "0\r\nX: " ++ String.ofList (List.replicate 2000 'a') ++ "\r\n\r\n")
+      lag true head ≤ 3 && lag false head ≤ 3 && lag true (manyChunks 300) ≤ 6
+        && lag true trailer ≤ 5) ]
+
 def split (body : ByteArray) (size : Nat) : List ByteArray :=
   (List.range ((body.size + size - 1) / size)).map fun i =>
     body.extract (i * size) (i * size + size)
@@ -396,7 +475,7 @@ def check :=
         w.driver.1.2.any (·.2 == some 200) && w.driver.1.2.any (·.2 == none) ]
 
 def tests : List (String × Bool) :=
-  requestTests ++ responseTests ++ readingTests ++ roundTripTests ++
+  requestTests ++ responseTests ++ readingTests ++ resumeTests ++ roundTripTests ++
   [ ("http client: a caller is right against everything a service may do, answers or not",
       check.ok),
     ("http client: a call takes the application's idempotency key, unless it has one",
