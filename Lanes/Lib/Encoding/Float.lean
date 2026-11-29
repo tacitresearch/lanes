@@ -67,9 +67,12 @@ def nearest (p q : Nat) : Nat :=
   let b := floor (p / q)
   if highMid b * q < 2 * p ∨ (highMid b * q = 2 * p ∧ b % 2 = 1) then b + 1 else b
 
+/-- One, in `scaled`'s units. -/
+def one : Nat := 2 ^ 1074
+
 /-- The magnitude nearest `digits * 10 ^ exponent`: infinity past the largest finite one. -/
 def ofDecimal (digits : Nat) (exponent : Int) : Nat :=
-  min infinity (nearest (digits * 10 ^ exponent.toNat * 2 ^ 1074) (10 ^ (-exponent).toNat))
+  min infinity (nearest (digits * 10 ^ exponent.toNat * one) (10 ^ (-exponent).toNat))
 
 /-! ## To a decimal -/
 
@@ -120,40 +123,44 @@ def exponentFrom : Int := 6
 
 def zeros (n : Nat) : List Char := List.replicate n '0'
 
+/-- `e-07`, `e+21`, `e+300`: two digits at least. -/
 def renderExponent (e : Int) : List Char :=
-  let ds := Digits.toChars 10 e.natAbs
-  'e' :: (if e < 0 then '-' else '+') :: (if e.natAbs < 10 then '0' :: ds else ds)
+  'e' :: (if e < 0 then '-' else '+') :: zeros (2 - (Digits.toChars 10 e.natAbs).length)
+    ++ Digits.toChars 10 e.natAbs
+
+/-- Digits, a point before the fraction if there is one, and what follows. -/
+def layout (whole fraction tail : List Char) : List Char :=
+  whole ++ (if fraction = [] then [] else '.' :: fraction) ++ tail
 
 /-- `digits * 10 ^ exponent` as Go's `%g` writes it: `1.5e+25` when the first digit's exponent
 is under -4 or from `exponentFrom`, and `0.00015`, `1.5` or `1500` otherwise. -/
 def render (digits : Nat) (exponent : Int) : List Char :=
   let ds := Digits.toChars 10 digits
   let point : Int := ds.length + exponent
-  if point < -3 ∨ exponentFrom < point then
-    ds.take 1 ++ (if 1 < ds.length then '.' :: ds.drop 1 else []) ++ renderExponent (point - 1)
-  else if point ≤ 0 then '0' :: '.' :: zeros (-point).toNat ++ ds
-  else if (ds.length : Int) ≤ point then ds ++ zeros exponent.toNat
-  else ds.take point.toNat ++ '.' :: ds.drop point.toNat
+  if point < -3 ∨ exponentFrom < point then layout (ds.take 1) (ds.drop 1) (renderExponent (point - 1))
+  else if point ≤ 0 then layout ['0'] (zeros (-point).toNat ++ ds) []
+  else layout (ds.take point.toNat ++ zeros (point.toNat - ds.length)) (ds.drop point.toNat) []
 
 def formatMagnitude (b : Nat) : List Char :=
   if b = 0 then ['0']
   else if b = infinity then "Inf".toList
-  else let (digits, exponent) := shortest b; render digits exponent
+  else render (shortest b).1 (shortest b).2
 
 /-- `NaN`, `+Inf`, `-Inf`, `-0`, and otherwise the shortest decimal that `parse` reads as `x`. -/
 def format (x : UInt64) : String :=
   let b := x.toNat % 2 ^ 63
   if infinity < b then "NaN"
-  else if b = infinity then String.ofList ((if x.toNat < 2 ^ 63 then '+' else '-') :: formatMagnitude b)
-  else String.ofList ((if x.toNat < 2 ^ 63 then [] else ['-']) ++ formatMagnitude b)
+  else if 2 ^ 63 ≤ x.toNat then String.ofList ('-' :: formatMagnitude b)
+  else if b = infinity then String.ofList ('+' :: formatMagnitude b)
+  else String.ofList (formatMagnitude b)
 
 /-- The longest text `parse` reads, in bytes. A binary64 in full is under 770 digits. -/
 def maxLength : Nat := 4096
 
 def digit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
 
-/-- An exponent's digits as a number: one past `2 * maxLength` already makes every text of
-`maxLength` digits zero or infinite. -/
+/-- The largest exponent read as it is written: every text of `maxLength` digits is zero or
+infinite from here on, in either direction. -/
 def exponentBound : Nat := 2 * maxLength
 
 /-- What follows the digits: nothing, or `e` or `E`, a sign if any, and digits. -/
@@ -161,10 +168,8 @@ def parseExponent : List Char → Option Int
   | [] => some 0
   | c :: rest =>
     if c = 'e' ∨ c = 'E' then
-      let (negative, ds) := match rest with
-        | '-' :: ds => (true, ds)
-        | '+' :: ds => (false, ds)
-        | ds => (false, ds)
+      let negative := rest.head? = some '-'
+      let ds := if negative ∨ rest.head? = some '+' then rest.tail else rest
       if ds = [] then none
       else (Digits.ofChars? 10 ds).map fun n =>
         if negative then -(min n exponentBound : Nat) else (min n exponentBound : Nat)
@@ -172,25 +177,25 @@ def parseExponent : List Char → Option Int
 
 /-- Digits with a point among them or none, at least one digit, and an exponent or none: the
 digits as a number and the power of ten it is multiplied by. -/
-def parseDecimal (cs : List Char) : Option (Nat × Int) := do
+def parseDecimal (cs : List Char) : Option (Nat × Int) :=
   let whole := cs.takeWhile digit
-  let (fraction, rest) := match cs.dropWhile digit with
-    | '.' :: rest => (rest.takeWhile digit, rest.dropWhile digit)
-    | rest => ([], rest)
+  let afterWhole := cs.dropWhile digit
+  let pointed := afterWhole.head? = some '.'
+  let fraction := if pointed then afterWhole.tail.takeWhile digit else []
+  let rest := if pointed then afterWhole.tail.dropWhile digit else afterWhole
   if whole ++ fraction = [] then none
-  let exponent ← parseExponent rest
-  let digits ← Digits.ofChars? 10 (whole ++ fraction)
-  some (digits, exponent - fraction.length)
+  else (parseExponent rest).bind fun exponent =>
+    (Digits.ofChars? 10 (whole ++ fraction)).map fun digits => (digits, exponent - fraction.length)
 
 def parseMagnitude (cs : List Char) : Option Nat :=
   if cs = "Inf".toList then some infinity
   else (parseDecimal cs).map fun (digits, exponent) => ofDecimal digits exponent
 
-def parseChars : List Char → Option UInt64
-  | ['N', 'a', 'N'] => some nan
-  | '-' :: cs => (parseMagnitude cs).map fun b => (2 ^ 63 + b).toUInt64
-  | '+' :: cs => (parseMagnitude cs).map Nat.toUInt64
-  | cs => (parseMagnitude cs).map Nat.toUInt64
+def parseChars (cs : List Char) : Option UInt64 :=
+  if cs = "NaN".toList then some nan
+  else if cs.head? = some '-' then (parseMagnitude cs.tail).map fun b => (2 ^ 63 + b).toUInt64
+  else if cs.head? = some '+' then (parseMagnitude cs.tail).map Nat.toUInt64
+  else (parseMagnitude cs).map Nat.toUInt64
 
 /-- The bits of the binary64 nearest a decimal, ties to even: a sign or none, then `Inf`, or
 digits with a point or none and an exponent or none (`1`, `1.5`, `.5`, `5.`, `1e-7`, `1.5E+300`);
