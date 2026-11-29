@@ -111,9 +111,15 @@ An application whose logic is a handler, served by `Postgres.Typed.serve`, runs 
 thread a core, each with its own connections from clients and to PostgreSQL
 (`ServerConfig.cores`).
 
-- It runs on loops only in the clear on both sides, with PostgreSQL given as an address, and
-  without `arrive` and streams. With TLS in the process, a name for PostgreSQL or either of
-  those two, it runs on tasks, and the next section applies.
+- Today that is a deployment whose TLS ends at a load balancer and whose PostgreSQL is on the
+  same machine, or is reached at an IP address with `sslmode=disable` on a private network.
+- A PostgreSQL on another machine is reached with TLS by default, and such a deployment runs on
+  tasks. So does one whose PostgreSQL is given by name, or with several hosts, or whose server
+  has TLS, streams or `arrive`. The next section applies to it.
+- The process says which on standard error at its start: `lanes: serving on 8 loops`, or
+  `lanes: serving on tasks, the relay on a runtime:` and why.
+- On macOS a process has one loop unless `cores` says more: its kernel gives every connection
+  of a port to one listening socket.
 - The loops are as many as the CPUs the process may use, and at most as many as the pool has
   connections (`Pool.Config.max`, 10 by default). Each loop has an equal share of the pool, of
   `waiting_max`, of `connections_max` and of the gate's `maxPending`.

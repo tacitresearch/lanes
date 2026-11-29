@@ -62,7 +62,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 942 lines
+`Lanes/Web/IO/Server.lean`, 943 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -93,9 +93,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 598 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 97 lines\
-`native/loop.c`, 288 lines
+`Lanes/Web/IO/Cores.lean`, 629 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 101 lines\
+`native/loop.c`, 295 lines
 
 - **Does:** `Http.serveCores` serves an application whose logic is a handler on threads, each
   on a CPU of its own with a loop over its sockets. The C binds non-blocking TCP sockets and
@@ -105,7 +105,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Trusted:**
   - *The C.* It reads and writes the bytes it is given, and reports a socket each time it
     becomes readable or writable. A socket that failed or hung up is reported readable.
-  - *Readiness.* A socket is read until a read gives fewer bytes than asked or none, so no
+  - *Readiness.* A socket is read until a read gives fewer bytes than asked or none, and one
+    the C reported as hung up until a read finds its end, so no
     byte waits for a report that will not come.
   - *One thread.* Every reference a core makes is used by its thread alone. The cores share
     `Cores.Shared` and the parts of `Ops`, which a core reads and writes at its ticks and for
@@ -118,8 +119,11 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     written for `write_ms`, and closes one that lingered `linger_ms`.
   - *Stop.* A core that sees the server stop, at its next tick, takes no more connections,
     answers every request in flight `503` and tells every connection.
-- **Not tested:** a client that does not take what is written, the wait of `linger_ms`, and
-  more than one core on macOS, whose kernel gives every connection to one listening socket.
+- **Not tested:** a client that does not take what is written (`write_ms`), the wait of
+  `linger_ms`, a core that refuses at its share of `connections_max`, a socket still readable
+  after 16 reads in a turn, an answer for an earlier use of a socket's number, a core that
+  cannot start, and more than one core on macOS, whose kernel gives every connection to one
+  listening socket.
 
 ### Waiting for a stop signal
 
@@ -442,7 +446,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 305 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 432 lines
+`Lanes/Services/Postgres/IO/Core.lean`, 436 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
 an attempt as `Stage.begin` and `Stage.next` say.
@@ -476,7 +480,10 @@ an attempt as `Stage.begin` and `Stage.next` say.
     as one that did not commit (`Attempt.dropped`), which `Retry.next` tries again. So an
     exception thrown after `COMMIT` was sent would run again a transaction that may have
     committed.
-- **Not tested:** No mutant covers these three.
+- **Not tested:** On a core's loop: a connection lost after `COMMIT` is sent, the deadlines of
+  a request and of a connection that opens, the pool's refusal and a checkout that expires, a
+  fetch of ids that fails, and SCRAM. `Tests/PostgresCores.lean` runs only beside a PostgreSQL.
+  On tasks, no mutant covers these three.
   - That an attempt is `SERIALIZABLE`. Read committed differs only when two calls interleave so
     that each writes what the other read. A test cannot arrange that through handlers whose
     transactions run whole, and the oracle's three calls at once find it only by chance.

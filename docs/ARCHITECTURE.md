@@ -26,8 +26,10 @@ An application is a process that keeps nothing it cannot lose.
 - What must outlive the process lives in services outside, each with a model in Lanes: PostgreSQL
   through the typed store, S3 for objects, email and payments.
 
-A request to a web application takes this path, in what `lanes new` writes (`examples/counter`)
-and in `examples/rookery`:
+A request to a web application whose logic is a handler takes this path where loops serve it,
+as in what `lanes new` writes (`examples/counter`) with PostgreSQL in the clear at an address.
+`examples/rookery`, which has `arrive` and streams, is served on tasks, as the last paragraph
+here says:
 
 1. The server reads it (`Http.Conn`), on the loop of the core that accepted its connection
    (`Http.serveCores`).
