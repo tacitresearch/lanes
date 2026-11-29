@@ -42,6 +42,67 @@ def atLimit (last : Char) : String :=
   let mid := (midpoint 0x3ff0000000000000).toList
   String.ofList (mid ++ zeros (maxBytes - mid.length - 1) ++ [last])
 
+/-- The machine's own floats at each boundary, made by its arithmetic, with their bits and their
+text. -/
+def machine : List (Float × UInt64 × String) :=
+  let tiny := Float.scaleB 1 (-1074)
+  let normal := Float.scaleB 1 (-1022)
+  let huge := Float.scaleB (2 - Float.scaleB 1 (-52)) 1023
+  [(0, 0, "0"), (-0.0, 0x8000000000000000, "-0"), (tiny, 1, "5e-324"),
+    (normal - tiny, 0x000fffffffffffff, "2.225073858507201e-308"),
+    (normal, 0x0010000000000000, "2.2250738585072014e-308"),
+    (huge, 0x7fefffffffffffff, "1.7976931348623157e+308"),
+    (huge * 2, 0x7ff0000000000000, "+Inf"), (-huge * 2, 0xfff0000000000000, "-Inf")]
+
+/-- A one, as a fraction of `maxBytes` bytes: zeros, a one, and the exponent that undoes them. -/
+def longFraction : String :=
+  let n := maxBytes - 8
+  String.ofList ("0.".toList ++ zeros n ++ '1' :: 'e' :: Digits.toChars 10 (n + 1))
+
+def nines (n : Nat) : List Char := List.replicate n '9'
+
+/-- Texts of `bytes` bytes that are digits to the end: of a whole number, of a fraction, of an
+exponent, and of a number divided by a power of ten as long. -/
+def costly (bytes : Nat) : List (String × String) :=
+  [("nines", String.ofList (nines bytes)),
+    ("a fraction of nines", String.ofList ("0.".toList ++ nines (bytes - 2))),
+    ("1e and nines", String.ofList ("1e".toList ++ nines (bytes - 2))),
+    ("nines and e-4096", String.ofList (nines (bytes - 6) ++ "e-4096".toList))]
+
+@[noinline] def parses (text : String) : Bool := (parse text).isSome
+
+/-- Nanoseconds to parse `half` and `full`, each the fastest of fifteen runs taken in turn, so
+that a busy machine slows both; `none` if a run refused its text. -/
+def costs (half full : String) : IO (Option (Nat × Nat)) := do
+  let mut best : Option (Nat × Nat) := none
+  for _ in [0:15] do
+    let t0 ← IO.monoNanosNow
+    let readHalf := parses half
+    let t1 ← IO.monoNanosNow
+    let readFull := parses full
+    let t2 ← IO.monoNanosNow
+    if !(readHalf && readFull) then return none
+    best := some (match best with
+      | some (h, f) => (min h (t1 - t0), min f (t2 - t1))
+      | none => (t1 - t0, t2 - t1))
+  return best
+
+def parseLimit_ms : Nat := 50
+
+/-- Rule 5.13: the time `parse` takes at `maxBytes`, and at half of it for the growth. -/
+def timeTests : IO (List (String × Bool)) := do
+  let mut within := true
+  let mut linear := true
+  for ((name, half), (_, full)) in (costly (maxBytes / 2)).zip (costly maxBytes) do
+    let cost ← costs half full
+    let shown := cost.elim "refused" fun (h, f) => s!"{f / 1000} µs, {half.utf8ByteSize} bytes in {h / 1000} µs"
+    IO.eprintln s!"float: {name}: {full.utf8ByteSize} bytes parse in {shown}"
+    within := within && full.utf8ByteSize == maxBytes && (parse (full.push '9')).isNone
+      && cost.any fun (_, f) => f ≤ parseLimit_ms * 1000000
+    linear := linear && cost.any fun (h, f) => f < 3 * h
+  return [(s!"float: each costly text of maxBytes bytes is read within {parseLimit_ms} ms, and refused a byte longer", within),
+    ("float: a costly text of maxBytes bytes takes under three times the time of one half as long", linear)]
+
 def tests : List (String × Bool) :=
   [ ("float: zero, one, a tenth and their signs",
       writes 0 "0" && writes 0x8000000000000000 "-0" && writes 0x3ff0000000000000 "1"
@@ -60,6 +121,8 @@ def tests : List (String × Bool) :=
     ("float: the shortest of several, and the nearest of the shortest",
       writes 0x44b52d02c7e14af6 "1e+23" && writes 0x3fd3333333333334 "0.30000000000000004"
         && writes 0x4340000000000000 "9.007199254740992e+15" && writes 0x0000000000000002 "1e-323"),
+    ("float: of two shortest decimals as near, the one with an even last digit",
+      writes 0x4310000000000001 "1.1258999068426242e+15" && writes 0x4310000000000003 "1.1258999068426248e+15"),
     ("float: a midpoint goes to the even neighbour, and a digit beside it to the nearer",
       reads "9007199254740993" 0x4340000000000000 && reads "9007199254740995" 0x4340000000000002
         && reads "1.00000000000000011102230246251565404236316680908203125" 0x3ff0000000000000
@@ -71,6 +134,10 @@ def tests : List (String × Bool) :=
         && reads (midpoint largest) infinity.toUInt64 && reads "-1e400" 0xfff0000000000000
         && reads "1e99999999999999999999" infinity.toUInt64 && reads "0e99999999999999999999" 0
         && reads "1e-99999999999999999999" 0),
+    ("float: an exponent at exponentBound and past it, and one as long as the text allows that counts",
+      reads "1e8192" infinity.toUInt64 && reads "1e8193" infinity.toUInt64 && reads "1e-8192" 0
+        && reads "1e-8193" 0 && reads "0e8193" 0 && longFraction.utf8ByteSize == maxBytes
+        && reads longFraction 0x3ff0000000000000),
     ("float: a point at either end, a sign, an exponent in either case",
       reads ".5" 0x3fe0000000000000 && reads "5." 0x4014000000000000 && reads "+5" 0x4014000000000000
         && reads "5E-1" 0x3fe0000000000000 && reads "0005e+0" 0x4014000000000000),
@@ -83,7 +150,11 @@ def tests : List (String × Bool) :=
       reads (atLimit '0') 0x3ff0000000000000 && reads (atLimit '1') 0x3ff0000000000001),
     ("float: a Float as text and back",
       Float.shortest 0.1 == "0.1" && Float.shortest (0.1 + 0.2) == "0.30000000000000004"
-        && ((Float.parse? "2.5e-3").map (·.toBits)) == some (0.0025 : Float).toBits) ]
+        && ((Float.parse? "2.5e-3").map (·.toBits)) == some (0.0025 : Float).toBits),
+    ("float: the machine's own floats at each boundary have the model's bits, as text and back",
+      (machine.all fun (x, bits, text) => x.toBits == bits && Float.shortest x == text
+          && (Float.parse? text).map (·.toBits) == some bits)
+        && Float.shortest (0 / 0) == "NaN" && (Float.parse? "NaN").map Float.isNaN == some true) ]
 
 def answer (c : Case) : Answer :=
   match c.op with
@@ -127,6 +198,17 @@ def decimal : Gen String := do
   | 2 => return "0." ++ toString digits ++ "E" ++ toString (exponent + (toString digits).length)
   | _ => return s
 
+/-- A decimal at a bound: an exponent at `exponentBound` or one to either side, or a fraction of
+many zeros with the exponent that undoes them. -/
+def atBound : Gen String := do
+  let digits ← Gen.below (10 ^ (1 + (← Gen.below 20)))
+  match ← Gen.below 3 with
+  | 0 => return s!"{digits}e{exponentBound + (← Gen.below 3) - 1}"
+  | 1 => return s!"{digits}e-{exponentBound + (← Gen.below 3) - 1}"
+  | _ =>
+    let n ← Gen.below (maxBytes - 40)
+    return String.ofList ("0.".toList ++ zeros n) ++ s!"{digits}e{n + (← Gen.below 40)}"
+
 def alphabet : List Char := "0123456789.eE+-_xpinfINFaNty ".toList
 
 def spellings : List String :=
@@ -140,6 +222,7 @@ def case : Gen Case := do
   | 4 => return text (← Gen.pick spellings) "parse"
   | 5 => return text (← Gen.mutate alphabet (← decimal)) "parse"
   | 6 => return text (← Gen.text alphabet 10) "parse"
+  | 7 => return text (← if ← Gen.chance 20 then atBound else decimal) "parse"
   | _ => return text (← decimal) "parse"
 
 def lowercase (s : String) : String := String.ofList (s.toList.map Char.toLower)
@@ -169,7 +252,10 @@ def package : Package where
   edges := [1, largest.toUInt64, 0x0010000000000000, 0x000fffffffffffff, 0x8000000000000000, nan,
       0xfff0000000000000, 0x44b52d02c7e14af6, 0x4340000000000000, 0x412e848000000000].map (⟨"format", bigEndian ·⟩)
     ++ [midpoint 0, aboveMidpoint 0, midpoint largest, aboveMidpoint largest, midpoint (2 ^ 52 - 1), "1.7976931348623158e308",
-      "9007199254740993", String.ofList (zeros (maxBytes + 1))].map (text · "parse")
+      "9007199254740993", String.ofList (zeros (maxBytes + 1)), atLimit '1', longFraction,
+      String.ofList (nines maxBytes), String.ofList ("1e".toList ++ nines (maxBytes - 2)),
+      String.ofList ("1e-".toList ++ nines (maxBytes - 3)), "1e8192", "1e8193", "1e-8192", "1e-8193",
+      "0e8193"].map (text · "parse")
     ++ spellings.map (text · "parse")
   case := case
   answer := answer

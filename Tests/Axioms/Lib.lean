@@ -17,6 +17,7 @@ import Lanes.Lib.Encoding.Cbor.Sound
 import Lanes.Lib.Mail.Sound
 import Lanes.Lib.Unicode.GeneralCategory
 import Lanes.Lib.Unicode.Normalize
+import Lanes.Lib.Unicode.NormalizeSound
 import Lanes.Lib.Crypto.Aead
 import Lanes.Lib.Crypto.Hkdf
 
@@ -48,8 +49,17 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Binary64.shortest_minimal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Binary64.shortest_minimal
 
+/-- info: 'Lanes.Binary64.shortest_nearest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.shortest_nearest
+
 /-- info: 'Lanes.Binary64.parse_format' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Binary64.parse_format
+
+/-- info: 'Lanes.Binary64.ofDecimal_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.ofDecimal_iff
+
+/-- info: 'Lanes.Binary64.parse_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Binary64.parse_iff
 
 /-- info: 'Lanes.Binary64.parse_format_nan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Binary64.parse_format_nan
@@ -630,6 +640,19 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Unicode.nfd_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Unicode.nfd_eq
+
+-- Lanes.Lib.Unicode.NormalizeSound
+/-- info: 'Lanes.Unicode.nfd_nfd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfd_nfd
+
+/-- info: 'Lanes.Unicode.nfc_nfc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfc_nfc
+
+/-- info: 'Lanes.Unicode.nfd_nfc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfd_nfc
+
+/-- info: 'Lanes.Unicode.nfc_nfd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfc_nfd
 
 -- Lanes.Lib.Mail.AddressSound
 /-- info: 'Lanes.Mail.NameAddr.read?_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
