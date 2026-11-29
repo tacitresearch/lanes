@@ -44,8 +44,9 @@ and Proofs. The ones every change here meets:
 
 ## Layout
 
-- `Counter/Counter.lean`: logic. The table (`lanes_data … table …`), the transactions, and the
-  front, an actor that keeps nothing. Pure: no IO, and no theorems.
+- `Counter/Counter.lean`: logic. The table (`lanes_data … table …`) and the transactions.
+  Pure: no IO, and no theorems. The system is the library's relay (`Db.Relay`), which sends
+  each request to the store and answers with what the store answered.
 - `Counter/Proofs.lean`: the theorems: each transaction keeps the count within its limit, so
   every database the store's model allows does.
 - `Counter/Web.lean`: the edge. HTTP, HTML views, and the store on PostgreSQL.

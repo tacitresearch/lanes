@@ -47,7 +47,7 @@ def Page : Html :=
 /-- Requests are parsed here, once (rule 2.2). What a request holds that must not enter the
 system, a password or a session cookie, is taken out by a `prepare` field, which the server runs
 before the request enters it. -/
-def bridge : Http.Bridge sig where
+def bridge : Http.Bridge (Db.Relay.sig Request Response) where
   decode id request :=
     (Http.dispatch [
       Routes.home.handle fun () _ => .error (.html Page.document),
@@ -64,11 +64,13 @@ serve. With a difference it serves nothing and gives the problems: the transacti
 for the declared tables, and must not run on others. -/
 def start (postgres : Postgres.Client.Config) (migrations : List (String × String))
     (server : Http.ServerConfig) (config : Config := {}) :
-    Async (Except (List String) (Http.Server (Http.admittedFronted system bridge))) := do
+    Async (Except (List String)
+      (Http.Server (Http.admittedFronted (Db.Relay.system Request Response) bridge))) := do
   let problems ← Postgres.Typed.prepare postgres schema migrations
   unless problems.isEmpty do return .error problems
   let store : Postgres.Typed.Store Request Response :=
     { pool := ← Postgres.Pool.new postgres, handler := handler config }
-  return .ok (← Postgres.Typed.serve system bridge port store server)
+  return .ok (← Postgres.Typed.serve (Db.Relay.system Request Response) bridge
+    (Db.Relay.port Request Response) store server)
 
 end {{Name}}.Web
