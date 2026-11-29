@@ -154,7 +154,7 @@ def atIndexBound (c : Client) : IO (List (String × Bool)) := do
 /-! ## Settings of the server the model assumes -/
 
 def catalogDiff (w : Wire) : IO (List String) := do
-  return Lanes.Postgres.Sql.catalogDiff schema (← w.rows Lanes.Postgres.Sql.columnsQuery.sql)
+  return Lanes.Postgres.Sql.tablesDiff schema (← w.rows Lanes.Postgres.Sql.columnsQuery.sql)
     (← w.rows Lanes.Postgres.Sql.keysQuery.sql)
 
 /-- In a database whose encoding is not UTF-8, `COLLATE "C"` sorts text by the bytes of that

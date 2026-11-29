@@ -44,7 +44,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/unicode` | Python's `str.casefold` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py` | Unicode's full case folding |
 | `oracles/publicsuffix` | The Public Suffix List's own tests, `tests/test_psl.txt` | the list's commit `5138c39538e3` | `scripts/public-suffix-list.py`, which writes it with the rules | the public suffixes and registrable domains of `Lanes/Lib/Net/PublicSuffix.lean` |
 | `oracles/libpq` | libpq, the copy psycopg-binary's wheel ships, loaded with ctypes; the program refuses another major | 18, in psycopg-binary 3.3.9 | `oracles/libpq/requirements.txt` | PostgreSQL's connection strings, URIs and service file |
-| `oracles/postgres` | PostgreSQL | 16 in CI; `store.jsonl` recorded on 16.15, `db.jsonl` on 17.11 | the CI job's `postgresql-16` | the recorded runs of the key-value and the typed store models, and the typed store's answers against their meaning |
+| `oracles/postgres` | PostgreSQL | 16.16, 17.12 and 18.7, and the distribution's 16, in CI; recorded on 18.7 | `oracles/postgres/build.sh` | the store models, and the typed store's answers ("The typed store against PostgreSQL") |
 
 ## Protocol modules
 
@@ -173,8 +173,83 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Outside/Queue.lean` | `oracles/moto/sqs.jsonl` | A standard queue with a dead-letter queue, and a FIFO queue, through `Aws.Sqs`. Known: moto 5.2.6 deletes a message with any receipt it was given, where SQS may keep it after a delete with a stale one; the model allows both |
 | `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/ses.jsonl` | The calls the object store's and the email model are made of |
 | `Lanes/Outside/Store/Basic.lean` | `oracles/postgres/store.jsonl` | |
-| `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl` | Generated transactions one at a time and three at once, through `Lanes/Services/Postgres/IO/Db.lean`. An insert that finds its key beside a delete of its row, in transactions open at once; 17.11 has no fix for `ON CONFLICT`'s missing predicate lock. Not recorded: a lost `COMMIT`, which the key-value store's runs record at the protocol |
+| `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl`, `oracles/postgres/histories.jsonl`, `oracles/postgres/faults.jsonl` | "The typed store against PostgreSQL" |
 | `Lanes/Outside/Throttle.lean` | | Owed: no service in CI answers 429 as a real one does; checked against a seeded bug in `Tests/Throttle.lean` |
+
+## The typed store against PostgreSQL
+
+Every proof about an application's data is a proof against the model of the store
+(`Lanes/Db/Query.lean`, `Lanes/Db/Model.lean`). These oracles compare the model with PostgreSQL.
+`oracles/postgres/run.sh --version V` runs them on the version `V` that
+`oracles/postgres/build.sh` builds from pinned source. `LANES_ORACLE_CASES` is the number of
+generated cases of each, 2,000 in `run.sh`.
+
+- `db` (`Tests/Oracle/Service/Db.lean`) runs through the driver
+  (`Lanes/Services/Postgres/IO/Db.lean`): 500 calls one at a time, 240 three at once, migrations
+  and ids.
+- `edges`, `histories` and `faults` run on a connection of their own
+  (`Tests/Oracle/Service/Wire.lean`): a socket and the pure connection, `Postgres.Conn.step`.
+  They follow the same pure functions as the driver (`Sql.start`, `Sql.reply`, `Sql.committed`,
+  `Retry.next`) and use nothing of `Lanes/Services/Postgres/IO/`.
+- Their schema (`Tests/Oracle/Service/Pg.lean`) has each column type as a key, as an index
+  column and as a nullable column, a key of four columns, a table of key columns only, two
+  unique indexes on one table, and a jobs table.
+- Their values are the edges of each type: 16 integers with both extremes, 35 texts (empty,
+  control characters, U+0080, U+FFFF, U+10000, U+10FFFF, quotes, a backslash) and 15 byte
+  strings (empty, zero bytes, bytes that are not UTF-8, all 256 values).
+
+`edges` (`Tests/Oracle/Service/Edges.lean`), one call at a time:
+
+- 80,000 calls of 201,266 steps. Every answer is compared with `Txn.run`. After each 40 calls
+  the rows are read by SQL the store does not write, text and bytes as hex, and compared with
+  the model's.
+- A step in 40 is one the schema does not admit: a NUL in a text, a `NULL` key, a short row, a
+  long key, a limit over `Scan.limit_max`, a `NULL` bound. Its call aborts and writes nothing.
+- The longest text and bytes whose insert fits one message, 1,048,533 and 524,265 bytes, are
+  written and read back.
+- Scans with the limit 10,000 over 10,050 rows.
+- Known: the model admits a value of any size. One byte past a message fails and writes
+  nothing. A key or index value of more than about 2,692 bytes that do not compress fails with
+  `54000` and writes nothing.
+- A database encoded in EUC_JP orders text by that encoding's bytes. The catalog's comparison
+  with the schema (`Sql.catalogDiff`) refuses it.
+- With `bytea_output` set to `escape` a read of bytes fails.
+
+`histories` (`Tests/Oracle/Service/Histories.lean`), transactions open at once:
+
+- Two or three connections, advanced a round trip at a time in a chosen order. A connection
+  that waits for a lock is passed over.
+- Each call is recorded when it begins and when its result is known. `State.run` then checks
+  that some order of the calls, each inside its own span, gives every answer and the rows read
+  at the end.
+- 2,000 histories at random, 9,025 calls: operations, read-then-write steps, the outbox's
+  `enqueue`, `claim`, `finish` and `cancel`, calls that only read, half of them `READ ONLY`, and
+  ids drawn from a sequence.
+- 15 shapes, 20 runs each (`shapes`): two inserts of one key, write skew, two increments,
+  phantoms, a read-only query between two writers, each write that answers `false` beside the
+  write that would make it answer `true`, two claims of one job.
+- Each shape and a quarter of the histories also run on tables of 2,000 rows, where
+  PostgreSQL's predicate locks are on rows and on different pages.
+- Sequences: 2,000 blocks drawn on 8 connections at once are disjoint; a sequence that cycles,
+  counts down, or has another increment is found; an id a row already holds is given all the
+  same, and the insert under it answers `false`.
+- With the insert rewritten as `ON CONFLICT DO NOTHING`, the shape "an insert that finds its
+  key" is refused on 16.15 and 17.11 and allowed on 16.16, 17.12 and 18.7; 2 of 4,000 random
+  histories are refused on 17.11.
+
+`faults` (`Tests/Oracle/Service/Faults.lean`), connections lost:
+
+- 2,000 calls. At a request chosen at random, `COMMIT` included, the client closes its socket
+  once the request is sent, or the backend is ended (`pg_terminate_backend`) before or after
+  the request is sent.
+- Once the backend is gone every row is read, and `State.run` checks the run: committed took
+  effect, failed did not, unknown did either.
+- A call is answered unknown only when the last request it sent was its `COMMIT`. Unknown
+  results are seen both to have taken effect and not.
+
+Not compared: PostgreSQL stopped or failed over (a committed call is assumed durable), a server
+with triggers, rules, constraints or defaults the schema does not declare, and
+`synchronous_commit` off.
 
 ## Services
 
@@ -199,7 +274,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Postgres/Message.lean` | `Tests/Postgres.lean`, `oracles/postgres` | The messages, in the recorded sessions; written and read again against a live server |
 | `Lanes/Services/Postgres/Scram.lean` | `Tests/Postgres.lean`, `Tests/PostgresTls.lean` | RFC 7677's example and libpq's recorded session; with channel binding, Python's `hashlib` and PostgreSQL 16 with TLS |
 | `Lanes/Services/Postgres/Settings.lean` | `Tests/PostgresLive.lean`, `oracles/libpq` | libpq's variables and password file: `psql` connects with the same, against PostgreSQL 16; its strings and service files through `ConnInfo.lean`'s oracle; which source wins, by hand from libpq's documentation (`Tests/PostgresSettings.lean`) |
-| `Lanes/Services/Postgres/Sql.lean` | `oracles/postgres/db.jsonl` | The SQL of the typed store's operations against PostgreSQL itself: every answer of generated transactions compared with its meaning (`Tests/Oracle/Service/Db.lean`); a value reads back from its parameter (`Postgres.Sql.decode_param`) |
+| `Lanes/Services/Postgres/Sql.lean` | `oracles/postgres/edges.jsonl`, `oracles/postgres/db.jsonl` | "The typed store against PostgreSQL"; a value reads back from its parameter (`Postgres.Sql.decode_param`) |
 | `Lanes/Services/Postgres/Table.lean` | `oracles/postgres` | The SQL of the store's operations, against PostgreSQL itself |
 | `Lanes/Services/S3.lean` | | Imports the modules below |
 | `Lanes/Services/S3/Basic.lean` | `oracles/moto`, `oracles/botocore` | Its calls signed as botocore signs, and run against moto |

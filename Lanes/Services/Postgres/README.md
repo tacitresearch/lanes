@@ -19,10 +19,13 @@ Status: **checked: model plus oracle**.
   `Postgres.Typed.handler`. An application keeps its state in the typed store, one pure
   transaction per request (`AGENTS.md`, rule 3.10); the key-value store's transactions span
   several outputs of an actor, and it is kept as the shape's client and oracle.
-- **Oracle**: PostgreSQL itself. `oracles/postgres/run.sh` starts a PostgreSQL 16 of its own,
-  runs the store's and the typed store's calls against it, checks the runs against the models
-  and records them (`oracles/postgres/store.jsonl`, `oracles/postgres/db.jsonl`), which
-  `lake test` checks again; CI runs it nightly. The messages and the connection are also tested
+- **Oracle**: PostgreSQL itself. `oracles/postgres/run.sh` starts a PostgreSQL of its own and
+  compares the models with it: every operation on every column type one call at a time,
+  transactions open at once in chosen interleavings, and calls whose connection is lost
+  (`oracles/README.md`, "The typed store against PostgreSQL"). The first runs are recorded in
+  `oracles/postgres/`, which
+  `lake test` checks again; CI runs it nightly on the distribution's PostgreSQL 16 and on
+  16.16, 17.12 and 18.7 built from pinned source (`oracles/postgres/build.sh`). The messages and the connection are also tested
   against sessions recorded from PostgreSQL 16 and psql 16 (`Tests/Postgres.lean`). The
   connection strings and service files are compared with libpq 18 on generated ones
   (`oracles/libpq`, `Tests/Oracle/Libpq.lean`).
