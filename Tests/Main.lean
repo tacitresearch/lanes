@@ -33,6 +33,10 @@ import Tests.Batch
 import Tests.Sched
 import Tests.Reads
 import Tests.Crypto
+import Tests.Aead
+import Tests.Curve
+import Tests.Hkdf
+import Tests.Wycheproof
 import Tests.FileSystem
 import Tests.Environment
 import Tests.Signal
@@ -145,7 +149,8 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Fair.tests ++ Tests.Derive.tests ++ Tests.Cbor.tests
     ++ Tests.Sched.tests ++ Tests.Batch.tests
     ++ Tests.Reads.tests
-    ++ Tests.Crypto.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
+    ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
+    ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
     ++ Tests.Log.tests ++ Tests.FormData.tests ++ Tests.Compress.tests
     ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests
     ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
