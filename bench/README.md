@@ -134,7 +134,7 @@ binary) and, on macOS, `sample` (shares of the CPU by owner, from `sample`'s cal
 
 Through GitHub: **Actions → Bench → Run workflow** (`.github/workflows/bench.yml`), or
 `gh workflow run bench.yml -f seconds=10 -f runs=3`. Inputs: `seconds`, `runs`, `servers` (all
-when empty), `conns` (1, 16 and 64 when empty), `pool` (64 when empty), `require-idle` (on), `idle-wait-minutes` (30),
+when empty), `conns` (1, 16 and 64 when empty), `settings` (others of `run.sh`, as `POOL=96 DB_CPUS=40-63`), `require-idle` (on), `idle-wait-minutes` (30),
 `lean-threads` (a process's CPUs when empty) and `hosted`. It runs where the
 mutation gate runs (`infra/README.md`): with the AWS variables set, on the warm machine, which
 it starts and, when no other run needs it, stops. The report is in the run's summary and in the
