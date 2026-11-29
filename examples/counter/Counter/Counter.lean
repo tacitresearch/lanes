@@ -56,15 +56,17 @@ def current : Txn Count := do
   return (← counts.get [.text counterName]).getD { name := counterName, value := 0 }
 
 /-- The transactions. This is the part to review: each is pure, and what it reads and writes is
-all a request does. -/
-def handler (config : Config) : Handler Request Response
-  | .increment => do
-    let c ← current
-    if c.value.toInt.toNat < config.limit then
-      let c := { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
-      let _ ← counts.upsert c
-      return ⟨c.value, true⟩
-    else return ⟨c.value, false⟩
-  | .read => do return ⟨(← current).value, true⟩
+all a request does. A handler that needs the time or fresh ids gives `txnAt`, which is told the
+call's context, and `ids`, how many ids a call is given (`Handler.Ctx`). -/
+def handler (config : Config) : Handler Request Response where
+  txn
+    | .increment => do
+      let c ← current
+      if c.value.toInt.toNat < config.limit then
+        let c := { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
+        let _ ← counts.upsert c
+        return ⟨c.value, true⟩
+      else return ⟨c.value, false⟩
+    | .read => do return ⟨(← current).value, true⟩
 
 end Counter

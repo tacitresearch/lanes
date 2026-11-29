@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Core.Actor
 public import Lanes.Db.Query
 
 /-!
@@ -15,6 +16,10 @@ IO. A request handler (`Handler`) is a pure function from a request to one trans
 leaves no room for a second transaction, or for IO between two. The driver runs the transaction
 at `SERIALIZABLE` and runs it again from the start after a serialization failure
 (`Lanes/Db/Retry.lean`), which is safe because nothing outside saw the failed attempt.
+
+A handler is given a context (`Handler.Ctx`), as an actor's step is: the moment its call began,
+and as many fresh ids as it declares, which the driver draws from a sequence
+(`Lanes/Db/Ids.lean`).
 
 What a transaction means is `Txn.run`: its operations applied one after another to one
 database, which is what serializable promises it saw. A transaction may also `abort`, which
@@ -97,8 +102,26 @@ def lookup (t : Table) (i : Index) (vals : Row) (limit : Nat) : Txn (List Row) :
 
 end Txn
 
-/-- A request handler: one transaction per request, and nothing else. -/
-abbrev Handler (Q A : Type) := Q → Txn A
+namespace Handler
+
+/-- Every attempt of one call is given the same context. -/
+structure Ctx (ids : Nat) extends Moment where
+  /-- The model may give any ids, two equal ones included: an insert under a taken key answers
+  `false`. -/
+  block : Vector Int64 ids := .replicate ids 0
+  deriving DecidableEq, Repr
+
+def Ctx.id {ids : Nat} (c : Ctx ids) (i : Nat) (h : i < ids := by decide) : Int64 := c.block[i]
+
+end Handler
+
+/-- A request handler: one transaction per request, and nothing else. Every store runs `txnAt`.
+The `txn` of a handler that gives `txnAt` is at the default context, which no store runs. -/
+structure Handler (Q A : Type) where
+  /-- How many fresh ids each call is given. -/
+  ids : Nat := 0
+  txn : Q → Txn A := fun q => txnAt {} q
+  txnAt : Handler.Ctx ids → Q → Txn A := fun _ => txn
 
 /-- A Lean type stored in a table. -/
 structure TableOf (α : Type) where

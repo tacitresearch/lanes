@@ -105,12 +105,18 @@ start every instance runs `Postgres.Typed.prepare`, which:
    under an advisory lock, and records them: instances started at once run each migration once,
    and a migration that fails leaves nothing of the run;
 2. compares the tables the application declares (`lanes_data … table …`) with the database's
-   catalog: columns, types, nullability, text's collation and primary keys.
+   catalog: columns, types, nullability, text's collation and primary keys;
+3. compares the sequence its ids come from, if it declares one (`Postgres.Sql.Sequence`), with
+   the catalog: it is there, its increment is its block, and it does not cycle.
 
 On any difference the instance refuses to start and says what differs. So a deploy whose
 migrations and code disagree fails at its first instance, before it serves a request on tables
 its transactions were not written for. Give each application a database of its own:
 `lanes_migrations` names migrations by file, for every application that shares it.
+
+An application whose handler asks for ids (`Handler.ids`) creates the sequence in a migration:
+`CREATE SEQUENCE lanes_ids AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;`. Each instance
+takes 1024 ids in one round trip and gives them to its calls, so instances share no row for ids.
 
 A change to a table is a new migration and the same change to its declaration, deployed
 together. A change the running instances cannot work with (a column renamed, dropped, made `NOT

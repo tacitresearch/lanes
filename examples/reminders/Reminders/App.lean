@@ -64,20 +64,24 @@ variable (config : Config)
 def waiting : Txn (List (Job String)) :=
   queue.rows.scan (queue.due Int64.maxValue config.maxReminders)
 
-def shown : Txn (List (Job String)) :=
-  queue.rows.scan { table := queue.table, order := .desc, limit := min config.shown_max Scan.limit_max }
+/-- The reminders shown: the `shown_max` of the largest ids, due last first, and by id among
+those due at one time. Ids are not in the order of time across instances, so time orders them. -/
+def shown : Txn (List (Job String)) := do
+  let page ← queue.rows.scan { table := queue.table, order := .desc, limit := min config.shown_max Scan.limit_max }
+  return page.mergeSort fun a b =>
+    b.due_ms.toInt < a.due_ms.toInt || (b.due_ms == a.due_ms && b.id.toInt ≤ a.id.toInt)
 
 def answer (notice : String) : Txn Answer := do
   return { notice, reminders := ← shown config }
 
-def remind (text : String) (due_ms : Int64) : Txn Answer := do
+/-- Schedule a reminder under `id`, the call's fresh id, which also names it as its key. -/
+def remind (id : Int64) (text : String) (due_ms : Int64) : Txn Answer := do
   if text.isEmpty || config.maxText_bytes < text.utf8ByteSize then
     answer config s!"A reminder is between 1 and {config.maxText_bytes} bytes."
   else if config.maxReminders ≤ (← waiting config).length then
     answer config "Too many reminders wait."
   else
-    let id ← queue.nextId
-    discard <| queue.enqueue s!"#{id}" text due_ms
+    discard <| queue.enqueue id s!"#{id}" text due_ms
     answer config "Scheduled."
 
 def cancel (id : Int64) : Txn Answer := do
@@ -86,13 +90,16 @@ def cancel (id : Int64) : Txn Answer := do
     if ← queue.cancel j.key then answer config "Cancelled." else answer config "That reminder does not wait."
   | none => answer config "No such reminder."
 
-def act : Action → Txn Answer
-  | .remind text due_ms => remind config text due_ms
+def act (id : Int64) : Action → Txn Answer
+  | .remind text due_ms => remind config id text due_ms
   | .cancel id => cancel config id
   | .list => answer config ""
 
-def handler : Handler Asked Answer
-  | ⟨member, a⟩ => (fun answer => { answer with member }) <$> act config a
+/-- A call is given one fresh id (`Handler.ids`), which a reminder scheduled takes. -/
+def handler : Handler Asked Answer where
+  ids := 1
+  txnAt c
+    | ⟨member, a⟩ => (fun answer => { answer with member }) <$> act config (c.id 0) a
 
 /-- The store's handler: the application's transactions and the worker's. -/
 def store : Handler (Asked ⊕ Req) (Answer ⊕ Ans String) := beside (handler config) (queue.handler config.jobs)

@@ -40,18 +40,19 @@ def current : Query Count := do
 def read : Query Int64 := do
   return (← current).value
 
-def handler (config : Config) : Handler Request Int64
-  | .increment => do
-    let c ← current.txn
-    if c.value.toInt.toNat < config.limit then
-      let c := { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
-      let _ ← counts.upsert c
-      return c.value
-    else return c.value
-  | .read => read.txn
+def handler (config : Config) : Handler Request Int64 where
+  txn
+    | .increment => do
+      let c ← current.txn
+      if c.value.toInt.toNat < config.limit then
+        let c := { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
+        let _ ← counts.upsert c
+        return c.value
+      else return c.value
+    | .read => read.txn
 
 def queries (config : Config) : Queries (handler config)
-  | .read => some ⟨read, rfl⟩
+  | .read => some ⟨read, fun _ => rfl⟩
   | .increment => none
 
 def Count.Within (config : Config) (c : Count) : Prop :=
@@ -69,7 +70,7 @@ theorem ofNat_within (hlimit : config.limit < 2 ^ 63) (name : String) {n : Nat}
 
 theorem preserves (hlimit : config.limit < 2 ^ 63) :
     Preserves (handler config) (Within config) :=
-  Preserves.of_queries (queries config) fun q hq db hw => by
+  Preserves.of_queries (queries config) fun _ q hq db hw => by
     cases q with
     | read => cases hq
     | increment =>
@@ -77,12 +78,12 @@ theorem preserves (hlimit : config.limit < 2 ^ 63) :
       grind [Within, Count.Within, ofNat_within]
 
 theorem read_within (hw : Within config db) :
-    (handler config .read).wp (fun n db' => db' = db ∧ 0 ≤ n.toInt ∧ n.toInt ≤ config.limit) db := by
+    ((handler config).txn .read).wp (fun n db' => db' = db ∧ 0 ≤ n.toInt ∧ n.toInt ≤ config.limit) db := by
   txn_wp [handler, read, current]
   grind [Within, Count.Within]
 
 theorem read_leaves (post : Db → Prop) (hpost : post db) :
-    (handler config .read).wp (fun _ db' => post db') db :=
+    ((handler config).txn .read).wp (fun _ db' => post db') db :=
   (Query.wp_txn read _ db).mpr fun _ _ => hpost
 
 end Tests.ReadOnlyProofs

@@ -12,6 +12,9 @@ restarting. Each claim is judged in every database the store may hold. Bounds ar
 to reach: two accounts, one session, two failures, three posts kept, one follow, two posts a
 window, timelines of two. Every `always` has `sometimes` witnesses beside it (rule 5.3).
 
+The model gives each call one fresh id of its own, its request's number (`Db.ownIds`): the
+session a log-in numbered 3 opens is session 3, and the post of request 6 is post 6.
+
 Then the bridge, without a socket. Then, with `LANES_POSTGRES` set, rookery over HTTP on a real
 PostgreSQL, killed and started again (`Rookery.Live`).
 -/
@@ -64,12 +67,13 @@ abbrev D := Client × Db.State Ask Response
 
 def world (script : Script) :=
   (client script).both
-    (Db.outside {} (handler config) (Db.Db.empty (schema config)) (Relay.port Ask Response))
+    (Db.outside {} (handler config) (Db.Db.empty (schema config)) (Relay.port Ask Response)
+      (Db.ownIds (handler config)))
     fun x => x matches .request ..
 
 def samples (losses : Bool) (d : D) : List (Relay.In Ask Response) :=
   d.1.toSend.map (fun (n, a, _) => .request n a)
-    ++ Db.samples (handler config) (Relay.port Ask Response) losses losses d.2
+    ++ Db.samples (handler config) (Relay.port Ask Response) losses losses d.2 (Db.ownIds (handler config))
 
 abbrev W := World (Relay.system Ask Response) D
 
@@ -93,11 +97,11 @@ def bounded (db : Db.Db) : Bool :=
       && (sessions.filter (·.user == m.name)).length ≤ config.maxSessions
       && attempts.all (·.failures.toInt ≤ config.maxFailures)
 
-/-- No two posts have one id, and every id is below the next one: an id is never given twice. -/
+/-- No two posts have one id, and no two sessions: a call's id is given to one row. -/
 def freshIds (db : Db.Db) : Bool :=
   let ids := (rowsOf posts db).map (·.id)
-  let next := ((rowsOf counters db).find? (·.name == "post")).map (·.next) |>.getD 0
-  ids.eraseDups.length == ids.length && ids.all (· < next)
+  let sessions := (rowsOf (Auth.Rows.Sessions.table config.sessions) db).map (·.id)
+  ids.eraseDups.length == ids.length && sessions.eraseDups.length == sessions.length
 
 /-- A member's posts are only ever its own: each post's author is a member. -/
 def authored (db : Db.Db) : Bool :=
@@ -114,7 +118,7 @@ def replyOf (w : W) (n : Nat) : Option Reply := ((answers w).find? (·.1 == n)).
 
 def always : List (Check.Property W) :=
   [ .always "every bound of Config holds, in every database the store may hold" (everyDb · bounded),
-    .always "no two posts have one id, and every id is below the next" (everyDb · freshIds),
+    .always "no two posts have one id, and no two sessions" (everyDb · freshIds),
     .always "every post's author is a member" (everyDb · authored),
     .always "a member has at most one API change remembered" (everyDb · oneKey) ]
 
@@ -134,14 +138,14 @@ def web (n : Name) (session : Int64) (op : Action) (at_s : Int64 := 0) : Ask :=
 def api (n : Name) (seq : Int64) (op : Action) (token : Int64 := 1) : Ask :=
   at0 (.api n token seq op)
 
-/-- Both sign up and log in (sessions 0 and 1); `bob` follows `ann`; `ann` posts twice, deletes
-her first post; `bob` reads his timeline after the delete, and `ann`'s posts are read; `bob`
-tries to delete `ann`'s second post. -/
+/-- Both sign up and log in (sessions 3 and 4); `bob` follows `ann`; `ann` posts twice (posts 6
+and 7), deletes her first post; `bob` reads his timeline after the delete, and `ann`'s posts are
+read; `bob` tries to delete `ann`'s second post. -/
 def social : Script :=
   [ (1, signUp ann, []), (2, signUp bob, [1]), (3, logIn ann, [2]), (4, logIn bob, [3]),
-    (5, web bob 1 (.follow ann), [4]), (6, web ann 0 (.post hi), [5]), (7, web ann 0 (.post yo), [6]),
-    (8, web ann 0 (.delete 0), [7]), (9, web bob 1 .timeline, [8]), (10, at0 (.profile ann false), [8]),
-    (11, web bob 1 (.delete 1), [8]) ]
+    (5, web bob 4 (.follow ann), [4]), (6, web ann 3 (.post hi), [5]), (7, web ann 3 (.post yo), [6]),
+    (8, web ann 3 (.delete 6), [7]), (9, web bob 4 .timeline, [8]), (10, at0 (.profile ann false), [8]),
+    (11, web bob 4 (.delete 7), [8]) ]
 
 def feedIds (r : Option Reply) : List Int64 :=
   match r with
@@ -150,15 +154,15 @@ def feedIds (r : Option Reply) : List Int64 :=
 
 def socialClaims : List (Check.Property W) :=
   [ .always "a post deleted is in no read asked for after its delete was answered" fun w =>
-      replyOf w 8 != some .deleted || (!(feedIds (replyOf w 9)).contains 0 && !(feedIds (replyOf w 10)).contains 0),
+      replyOf w 8 != some .deleted || (!(feedIds (replyOf w 9)).contains 6 && !(feedIds (replyOf w 10)).contains 6),
     .always "a member cannot delete another's post" fun w => replyOf w 11 != some .deleted,
-    .sometimes "a timeline shows a post of another account" fun w => feedIds (replyOf w 9) == [1],
+    .sometimes "a timeline shows a post of another account" fun w => feedIds (replyOf w 9) == [7],
     .sometimes "a post is deleted" fun w => replyOf w 8 == some .deleted ]
 
 /-- `bob`, a bot, gets a token and posts: once with `seq` 1, again with it, as a bot that retries;
 an older `seq`; two more, the window full; another change with a used `seq`. -/
 def bots : Script :=
-  [ (1, signUp bob true, []), (2, logIn bob, [1]), (3, at0 (.newToken bob 0), [2]),
+  [ (1, signUp bob true, []), (2, logIn bob, [1]), (3, at0 (.newToken bob 2), [2]),
     (4, api bob 1 (.post hi), [3]), (5, api bob 1 (.post hi), [3]), (6, api bob 0 (.post yo), [4, 5]),
     (7, api bob 2 (.post yo), [4, 5]), (8, api bob 3 (.post yo), [7]), (9, api bob 3 (.follow ann), [8]),
     (10, api bob 4 .timeline (token := 2), [8]) ]
@@ -183,8 +187,8 @@ to another account; a log-out ends a session. -/
 def abuse : Script :=
   [ (1, signUp ann, []), (2, signUp bob, [1]), (3, logIn ann .wrong, [2]), (4, logIn ann .wrong, [3]),
     (5, logIn ann, [4]), (6, logIn ann (at_s := 20), [5]), (7, logIn bob, [6]), (8, logIn bob, [7]),
-    (9, web bob 1 .timeline, [8]), (10, web ann 2 (.post hi), [8]), (11, web bob 2 .timeline, [9, 10]),
-    (12, at0 (.logOut bob 2), [11]), (13, web bob 2 .timeline, [12]) ]
+    (9, web bob 7 .timeline, [8]), (10, web ann 8 (.post hi), [8]), (11, web bob 8 .timeline, [9, 10]),
+    (12, at0 (.logOut bob 8), [11]), (13, web bob 8 .timeline, [12]) ]
 
 def abuseClaims : List (Check.Property W) :=
   [ .always "a locked account is refused, even the right password" fun w =>
@@ -193,12 +197,12 @@ def abuseClaims : List (Check.Property W) :=
       replyOf w 8 == none || (replyOf w 9).all (· == .noSession),
     .always "a session is no key to another account" fun w => (replyOf w 10).all (· == .noSession),
     .always "a session closed is closed" fun w => (replyOf w 13).all (· == .noSession),
-    .sometimes "a lock lifts after its time" fun w => replyOf w 6 == some (.loggedIn 0 20),
+    .sometimes "a lock lifts after its time" fun w => replyOf w 6 == some (.loggedIn 6 20),
     .sometimes "a session is let in" fun w => (replyOf w 11).any fun | .feed _ => true | _ => false ]
 
 /-- A post, its answer lost, sent again with its `seq`, while the process restarts. -/
 def lost : Script :=
-  [ (1, signUp bob true, []), (2, logIn bob, [1]), (3, at0 (.newToken bob 0), [2]),
+  [ (1, signUp bob true, []), (2, logIn bob, [1]), (3, at0 (.newToken bob 2), [2]),
     (4, api bob 1 (.post hi), [3]), (5, api bob 1 (.post hi), [4]) ]
 
 def lostClaims : List (Check.Property W) :=

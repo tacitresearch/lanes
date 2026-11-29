@@ -101,7 +101,8 @@ def Step.run : Step → Txn Out
     discard <| Txn.upsert pairs (taken id)
     return .flag false
 
-def handler : Handler (List Step) (List Out) := fun steps => steps.mapM Step.run
+def handler : Handler (List Step) (List Out) where
+  txn steps := steps.mapM Step.run
 
 /-! ## Calls at random -/
 
@@ -276,7 +277,7 @@ def model : Config := { calls_max := 4 }
 
 /-- Whether the model allows the run, from the empty tables. -/
 def allows (events : List Event) : Bool :=
-  (({ worlds := [{ db := Db.empty schema }] } : State (List Step) (List Out)).run model handler events).isSome
+  (({ worlds := [{ db := Db.empty schema }] } : State (List Step) (List Out)).run model handler (fun _ => [{}]) events).isSome
 
 /-! ## Against PostgreSQL -/
 
@@ -302,7 +303,7 @@ def sequential (st : Lanes.Postgres.Typed.Store (List Step) (List Out)) (seed ca
     let steps ← if id == calls then pure everything else g.call
     let result ← (st.call steps).block
     events := events ++ [.inl { id, request := steps }, .inr { id, result }]
-    match (handler steps).run db, result with
+    match (handler.txn steps).run db, result with
     | .ok (outs, db'), .committed outs' =>
       if outs == outs' then db := db' else wrong := wrong ++ [s!"{repr steps}: {repr outs'}, not {repr outs}"]
     | .error _, .failed (.aborted _) => pure ()
@@ -331,7 +332,7 @@ def overlapping (cfg : Lanes.Postgres.Client.Config) (first second : List Step) 
   let begun := fun (steps : List Step) => do
     let .ok s ← (Lanes.Postgres.connect cfg).block | throw (IO.userError "no connection")
     discard <| (s.exec (.begin .serializable)).block
-    return (s, ← (Lanes.Postgres.Typed.operations s (handler steps)).block)
+    return (s, ← (Lanes.Postgres.Typed.operations s (handler.txn steps)).block)
   let ended := fun ((s, ran) : Lanes.Postgres.Session × Except (Attempt (List Out)) (List Out)) => do
     let attempt ← match ran with
       | .ok outs => pure (Lanes.Postgres.Sql.committed outs (← (s.exec .commit).block))
@@ -392,9 +393,52 @@ def migrated (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) :
     ("typed store migrations: the database has exactly the schema's tables, columns and keys", diff.isEmpty),
     ("typed store migrations: a column the schema leaves out is found", found == ["column not declared: lanes_items, note, text, YES, C"])]
 
+/-! ## Ids from a sequence -/
+
+def idsSequence : Lanes.Postgres.Sql.Sequence := { name := "lanes_test_ids", block := 8 }
+
+def marks : Table := { name := "lanes_marks", key := 1, columns := [{ name := "id", ty := .int }] }
+
+/-- Insert a row under each of the call's two ids: the ids, and whether both were free. -/
+def mark : Handler Unit (List Int64 × Bool) where
+  ids := 2
+  txnAt c _ := do
+    let first ← Txn.insert marks [.int (c.id 0)]
+    let second ← Txn.insert marks [.int (c.id 1)]
+    return ([c.id 0, c.id 1], first && second)
+
+/-- The sequence checked against the catalog, then two stores on it, as two processes are, each
+with 24 calls at once, 4 to a block: every call's ids were free. -/
+def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
+  let .ok s ← (Lanes.Postgres.connect cfg).block | return [("typed store ids: connects", false)]
+  for sql in [s!"DROP TABLE IF EXISTS {Lanes.Postgres.Sql.quote marks.name}",
+      s!"DROP SEQUENCE IF EXISTS {Lanes.Postgres.Sql.quote idsSequence.name}"] do
+    discard <| (s.exec (.statement { sql })).block
+  let missing ← (Lanes.Postgres.Typed.checkSequences s [idsSequence]).block
+  let errors ← (Lanes.Postgres.Typed.create s [marks] [idsSequence]).block
+  let declared ← (Lanes.Postgres.Typed.checkSequences s [idsSequence]).block
+  let other ← (Lanes.Postgres.Typed.checkSequences s [{ idsSequence with block := 4 }]).block
+  (s.close).block
+  let pool ← Lanes.Postgres.Pool.new cfg
+  let stores ← (List.range 2).mapM fun _ => do
+    return ({ pool, handler := mark, attempts_max := 20, ids := ← Lanes.Postgres.Typed.Source.new idsSequence }
+      : Lanes.Postgres.Typed.Store Unit (List Int64 × Bool))
+  let tasks ← (stores.flatMap fun st => List.replicate 24 st).mapM fun st =>
+    IO.asTask (st.call ()).block
+  let results ← tasks.mapM fun t => IO.ofExcept t.get
+  let given := results.flatMap fun | .committed (given, true) => given | _ => []
+  for e in errors ++ declared do IO.println s!"  {e}"
+  return [("typed store ids: a sequence that is not there is found", missing.length == 1),
+    ("typed store ids: the sequence created is the one declared", errors.isEmpty && declared.isEmpty),
+    ("typed store ids: a sequence of another increment is found", other.length == 1),
+    (s!"typed store ids: 48 calls of two stores commit, each under two ids that were free ({given.length} ids)",
+      given.length == 96),
+    ("typed store ids: no id was given twice", given.eraseDups.length == given.length),
+    ("typed store ids: every id is positive", given.all (0 < ·))]
+
 def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List Json) := do
   let cfg := Tests.PostgresLive.config host tcpPort "lanes_trust" none
-  let checks ← migrated cfg
+  let checks := (← migrated cfg) ++ (← ids cfg)
   let errors ← reset cfg
   unless errors.isEmpty do
     return ([(s!"typed store on postgres: the schema is created: {errors}", false)], [])
