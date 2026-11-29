@@ -348,7 +348,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 304 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 306 lines
 
 - **Trusted:**
   - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`,
