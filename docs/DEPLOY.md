@@ -105,7 +105,31 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   instance: from the secret store, as a file. A key made by one instance at its start would be
   another instance's stranger.
 
-## One process for every 2 cores
+## A handler's application in the clear uses its cores in one process
+
+An application whose logic is a handler, served by `Postgres.Typed.serve`, runs on loops: one
+thread a core, each with its own connections from clients and to PostgreSQL
+(`ServerConfig.cores`).
+
+- Today that is a deployment whose TLS ends at a load balancer and whose PostgreSQL is on the
+  same machine, or is reached at an IP address with `sslmode=disable` on a private network.
+- A PostgreSQL on another machine is reached with TLS by default, and such a deployment runs on
+  tasks. So does one whose PostgreSQL is given by name, or with several hosts, or whose server
+  has TLS, streams or `arrive`. The next section applies to it.
+- The process says which on standard error at its start: `lanes: serving on 8 loops`, or
+  `lanes: serving on tasks, the relay on a runtime:` and why.
+- On macOS a process has one loop unless `cores` says more: its kernel gives every connection
+  of a port to one listening socket.
+- The loops are as many as the CPUs the process may use, and at most as many as the pool has
+  connections (`Pool.Config.max`, 10 by default). Each loop has an equal share of the pool, of
+  `waiting_max`, of `connections_max` and of the gate's `maxPending`.
+- Each thread pins itself to one of the process's CPUs, the first loop to the first. Give two
+  processes on one machine different CPUs (`taskset`, or a container's CPU set).
+- Measured on 32 cores (`bench/README.md`, "On loops one process serves what Go serves, on
+  fewer cores"): 122,933 database reads a second on 11 cores at 256 connections, where Go
+  serves 130,396 on 25, and 32,024 writes, where Go serves 32,552.
+
+## One process for every 2 cores, for an application on tasks
 
 Run one process for every 2 cores of the machine. Pin each to its 2 cores (`taskset`, or a
 container's CPU set), give it `LEAN_NUM_THREADS=2`, and spread connections evenly over the

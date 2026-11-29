@@ -49,7 +49,7 @@ def nowMs : IO Nat :=
 
 /-- A running deployment: the server and the worker. -/
 structure Running (d : Deployment) where
-  server : Server (Site d)
+  server : Http.Running
   worker : Postgres.Typed.Worker (Q := Asked) (A := Answer) (W := String) (d.config.worker d.attempt_ms)
 
 def Running.stop {d : Deployment} (r : Running d) : Async Unit := do

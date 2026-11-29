@@ -51,6 +51,24 @@ def observe (v : Nat) (h : Histogram bounds) : Histogram bounds :=
 def observeAll (bounds : List Nat) (vs : List Nat) : Histogram bounds :=
   vs.foldl (fun h v => h.observe v) {}
 
+/-- The observations of both. -/
+def add (a b : Histogram bounds) : Histogram bounds :=
+  { below := List.zipWith (· + ·) a.below b.below, count := a.count + b.count, sum := a.sum + b.sum }
+
+theorem bump_zipWith (v : Nat) : ∀ bs as cs : List Nat,
+    bump v bs (List.zipWith (· + ·) as cs) = List.zipWith (· + ·) (bump v bs as) cs
+  | [], _, _ => by simp [bump]
+  | _ :: _, [], _ => by simp [bump]
+  | _ :: _, _ :: _, [] => by simp [bump]
+  | b :: bs, a :: as, c :: cs => by
+    simp only [List.zipWith_cons_cons, bump, bump_zipWith v bs as cs, List.cons.injEq, and_true]
+    split <;> omega
+
+/-- An observation counted in one of two histograms is counted once in their sum. -/
+theorem observe_add (v : Nat) (a b : Histogram bounds) : (a.observe v).add b = (a.add b).observe v := by
+  simp only [add, observe, bump_zipWith, mk.injEq, true_and]
+  omega
+
 /-- The cumulative counts the format writes, one per bound and then `+Inf`. -/
 def buckets (h : Histogram bounds) : List Nat :=
   h.below ++ [h.count]

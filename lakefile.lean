@@ -45,6 +45,12 @@ target sign pkg : FilePath := do
   buildO (pkg.buildDir / "native" / "sign.o") src
     #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
 
+/-- `native/loop.c`: non-blocking sockets and their readiness, for the loop a core runs. -/
+target loop pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "native" / "loop.c")
+  buildO (pkg.buildDir / "native" / "loop.o") src
+    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+
 /-- `native/aead.c`, AES-256-GCM and ChaCha20-Poly1305 from the same OpenSSL, declared in the same way. -/
 target aead pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "aead.c")
@@ -75,7 +81,7 @@ lean_lib Lanes where
     `Lanes.Lib.Encoding.QuotedPrintableSound, `Lanes.Lib.Crypto.Aead, `Lanes.Lib.Crypto.Ed25519,
     `Lanes.Lib.Crypto.X25519, `Lanes.Lib.Crypto.Hkdf, `Lanes.Lib.Encoding.Float,
     `Lanes.Lib.Encoding.FloatSound]
-  moreLinkObjs := #[native, tls, verify, sign, aead, curve]
+  moreLinkObjs := #[native, tls, verify, sign, aead, curve, loop]
 
 /-! Files that modules embed with `include_str`, which Lake does not track. A library that `needs`
 them mixes their hashes into each of its modules' traces, so that neither `.lake/build` nor the

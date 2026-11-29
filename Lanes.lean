@@ -64,6 +64,7 @@ public import Lanes.Lib.Metrics
 public import Lanes.Lib.Net.Deadline
 public import Lanes.Lib.Net.Ip
 public import Lanes.Lib.Net.IO.Deadline
+public import Lanes.Lib.Net.IO.Loop
 public import Lanes.Lib.Net.IO.Tls
 public import Lanes.Lib.Net.Percent
 public import Lanes.Lib.Net.Url
@@ -144,6 +145,7 @@ public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Wire
 public import Lanes.Web.Http.WireSpec
 public import Lanes.Web.IO.Client
+public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Ops
 public import Lanes.Web.IO.Server

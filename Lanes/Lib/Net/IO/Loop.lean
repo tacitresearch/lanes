@@ -1,0 +1,101 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Init.System.IO
+
+/-!
+The bindings of `native/loop.c`: non-blocking TCP sockets and their readiness, for a loop a
+thread runs itself. A socket and a loop are the operating system's numbers for them. No call
+here waits but `wait`, and none allocates but `read`, `peer` and `wait`'s first.
+-/
+
+@[expose] public section
+
+namespace Lanes.Loop
+
+/-- What a call that gives a socket or a loop answers when it could not. -/
+def failed : UInt32 := 0xFFFFFFFF
+
+/-- What `accept` answers when a connection waits and no file is left for it. -/
+def noFiles : UInt32 := 0xFFFFFFFE
+
+/-- What `write` answers for a broken socket. -/
+def broken : UInt64 := 0xFFFFFFFFFFFFFFFF
+
+inductive Read where
+  | bytes (bytes : ByteArray)
+  /-- Nothing is there to read yet. -/
+  | again
+  /-- The peer sends no more. -/
+  | ended
+  | broken
+  deriving Inhabited
+
+@[extern "lanes_loop_new"]
+opaque new : BaseIO UInt32
+
+/-- The CPUs the process may run on. -/
+@[extern "lanes_loop_cpus"]
+opaque cpus : BaseIO UInt32
+
+/-- Raise the process's limit of open files to the most it may have. -/
+@[extern "lanes_loop_files"]
+opaque files : BaseIO Unit
+
+/-- Run the calling thread on the `index`th CPU the process is allowed, counted round. -/
+@[extern "lanes_loop_pin"]
+opaque pin (index : UInt32) : BaseIO Bool
+
+/-- A listening socket on a port others may listen on too. -/
+@[extern "lanes_loop_listen"]
+opaque listen (ipv4 : UInt32) (port : UInt16) (backlog : UInt32) : BaseIO UInt32
+
+@[extern "lanes_loop_port"]
+opaque port (socket : UInt32) : BaseIO UInt16
+
+/-- The peer's address: 4 bytes, 16 for IPv6, none if it cannot be told. -/
+@[extern "lanes_loop_peer"]
+opaque peer (socket : UInt32) : BaseIO ByteArray
+
+/-- The next connection waiting, `failed` when none is, or `noFiles`. -/
+@[extern "lanes_loop_accept"]
+opaque accept (listener : UInt32) : BaseIO UInt32
+
+/-- Start connecting to an address of 4 bytes, or 16 for IPv6. The socket is writable once it is
+connected; a write before that may say it is broken. -/
+@[extern "lanes_loop_connect"]
+opaque connect (address : @& ByteArray) (port : UInt16) : BaseIO UInt32
+
+/-- From now on `wait` reports each time the socket becomes readable or writable. -/
+@[extern "lanes_loop_add"]
+opaque add (loop socket : UInt32) : BaseIO Bool
+
+/-- Write no more: the peer reads the end after what was written. -/
+@[extern "lanes_loop_shutdown"]
+opaque shutdown (socket : UInt32) : BaseIO Unit
+
+@[extern "lanes_loop_close"]
+opaque close (socket : UInt32) : BaseIO Unit
+
+/-- Wait at most `timeout_ms` for sockets to become ready; `events` is written over. -/
+@[extern "lanes_loop_wait"]
+opaque wait (loop : UInt32) (events : ByteArray) (timeout_ms : UInt32) : BaseIO ByteArray
+
+/-- Event `index` of what `wait` gave: the socket's number shifted left by 8, over 1 if it is
+readable, 2 if it is writable, and 4 if it failed or its peer sends no more. One that hung up
+is readable too: a read finds its end after what is left. -/
+@[extern "lanes_loop_event"]
+opaque event (events : @& ByteArray) (index : USize) : UInt64
+
+@[extern "lanes_loop_read"]
+opaque read (socket : UInt32) (max : USize) : BaseIO Read
+
+/-- How many bytes of `bytes` from `start` the socket took, `0` when it takes none now, or
+`broken`. -/
+@[extern "lanes_loop_write"]
+opaque write (socket : UInt32) (bytes : @& ByteArray) (start : USize) : BaseIO UInt64
+
+end Lanes.Loop
