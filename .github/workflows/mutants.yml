@@ -6,8 +6,7 @@ name: Mutants
 #
 # Nightly and by hand, never on a pull request, the same shards also run the mutants against
 # theorems (rule 5.10 of AGENTS.md; `scripts/mutants.py --generated`), each for
-# `generated-minutes`, from a place in its list that moves with the day. `theorems-report`
-# prints the mutants no proof and no test noticed, with the claims that rest on their files; it
+# at most `generated-minutes`. `theorems-report` prints the mutants no proof and no test noticed, with the claims that rest on their files; it
 # fails only when the code as it is does not pass.
 #
 # Where it runs (infra/README.md): with LANES_AWS_ROLE_ARN, LANES_AWS_REGION and
@@ -229,14 +228,13 @@ jobs:
         with:
           clean: false
       - uses: ./.github/actions/lean
-      # A night runs about a dozen mutants a shard, so the start moves by twelve a day.
       - name: Mutants against theorems of shard ${{ matrix.shard }}
         env:
           MINUTES: ${{ inputs.generated-minutes || '150' }}
         run: >-
           python3 scripts/mutants.py --generated
           --shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }}
-          --start "$(( $(date -u +%s) / 86400 * 12 ))" --minutes "$MINUTES"
+          --minutes "$MINUTES"
           --json "$RUNNER_TEMP/theorems-${{ matrix.shard }}.json"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

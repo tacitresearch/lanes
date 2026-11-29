@@ -37,7 +37,7 @@ the tests cover: each row of TRUSTED.md says what its tests check and what they 
 Mutants against theorems (rule 5.10 of AGENTS.md) are not listed: they are made from the text.
 
     python3 scripts/mutants.py --generated --list
-    python3 scripts/mutants.py --generated --shard 1/8 --start 40 --minutes 150 --json g1.json
+    python3 scripts/mutants.py --generated --shard 1/8 --minutes 150 --json g1.json
     python3 scripts/mutants.py --collect-generated g*.json
 
 A file is mutated when a theorem that docs/CLAIMS.md gives as proved is gated under its module
@@ -48,9 +48,8 @@ by one (`≤` becomes `<`, and back). The check is `lake build`, which builds ev
 gate, and then `lanesTest`. A mutant is killed when another declaration stops building or a
 test fails. One whose own declaration stops building is no mutant: it is counted as invalid.
 A mutant that survives is a line no theorem and no test notices; it is printed with the claims
-that rest on its file. There are more mutants than a night runs: `--minutes` stops a shard
-when its time is spent, and `--start`, which the workflow takes from the day, says where in
-its list the shard begins, so that the nights between them reach every mutant.
+that rest on its file. `--minutes` stops a shard when its time is spent, and the report says how
+many of the mutants were run. Only the first place on a line that an operator fits is changed.
 `--collect-generated` reports and fails only on a baseline that did not pass.
 """
 import json
@@ -599,13 +598,11 @@ def verdict_generated(path, span):
 
 
 def run_generated(args, value):
-    """The mutants against theorems of a shard, from `--start` on, until `--minutes` are spent."""
+    """The mutants against theorems of a shard, until `--minutes` are spent."""
     mutants = generated()
     if "--shard" in value:
         i, n = shard(value["--shard"])
         mutants = mutants[i - 1::n]
-    first = int(value.get("--start", 0)) % max(1, len(mutants))
-    mutants = mutants[first:] + mutants[:first]
     if "--list" in args:
         for name, *_ in mutants:
             print(name)
@@ -782,14 +779,13 @@ def main():
     if "--collect-generated" in args:
         collect_generated(args[args.index("--collect-generated") + 1:])
     value = {}
-    for flag in ("--shard", "--json", "--start", "--minutes"):
+    for flag in ("--shard", "--json", "--minutes"):
         if flag in args:
             k = args.index(flag)
             if k + 1 == len(args):
                 sys.exit(f"{flag} needs a value")
             value[flag] = args.pop(k + 1)
-    known = ("--all", "--list", "--baseline", "--shard", "--json", "--generated", "--start",
-             "--minutes")
+    known = ("--all", "--list", "--baseline", "--shard", "--json", "--generated", "--minutes")
     unknown = [a for a in args if a.startswith("-") and a not in known]
     if unknown:
         sys.exit(f"unknown option {unknown[0]}: see --help")
