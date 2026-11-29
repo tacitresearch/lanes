@@ -76,17 +76,23 @@ def ofDecimal (digits : Nat) (exponent : Int) : Nat :=
 
 /-! ## To a decimal -/
 
-/-- The numbers that round to the magnitude `b`, as the least and the greatest of them and `b`'s
-own between, in units of `10 ^ -(1076 - shift b)`: a quarter of the gap to the next magnitude is
-`2 ^ (shift b - 1076)`. The gap below a power of two is half the gap above. -/
-def interval (b : Nat) : Nat × Nat × Nat :=
-  let m := significand b
-  let unit := 2 ^ (shift b - 1076) * 5 ^ (1076 - shift b)
-  let low := if m = 2 ^ 52 ∧ 0 < shift b then 4 * m - 1 else 4 * m - 2
-  (low * unit + b % 2, 4 * m * unit, (4 * m + 2) * unit - b % 2)
+/-- A quarter of the gap from `b` to the next magnitude, `2 ^ (shift b - 1076)`, in units of
+`10 ^ -(1076 - shift b)`, the coarsest power of ten that divides it. -/
+def quarter (b : Nat) : Nat := 2 ^ (shift b - 1076) * 5 ^ (1076 - shift b)
 
-/-- A power of ten no larger than `interval`'s unit, so that `trim` starts near its answer. -/
-def start (shift : Nat) : Nat := 3 * ((shift - 1076) / 10) + 9 * ((1076 - shift) / 13)
+/-- The midpoint below `b`, in quarters of the gap above: the gap below a power of two is half
+the gap above. -/
+def lowQuarters (b : Nat) : Nat :=
+  if significand b = 2 ^ 52 ∧ 0 < shift b then 4 * significand b - 1 else 4 * significand b - 2
+
+/-- The numbers that round to the magnitude `b`, in `quarter`'s units: the least and the greatest
+that are whole, and `b`'s own between. A midpoint rounds to `b` when `b` is even. -/
+def interval (b : Nat) : Nat × Nat × Nat :=
+  (lowQuarters b * quarter b + b % 2, 4 * significand b * quarter b,
+    (4 * significand b + 2) * quarter b - b % 2)
+
+/-- A power of ten no larger than `quarter b`, so that `trim` starts near its answer. -/
+def start (b : Nat) : Nat := 3 * ((shift b - 1076) / 10) + 9 * ((1076 - shift b) / 13)
 
 /-- The largest `k` from `j` up with a positive multiple of `10 ^ k` in `[low, high]`, given
 one of `10 ^ j`. -/
@@ -112,7 +118,7 @@ def pick (low centre high j : Nat) : Nat :=
 nearest to `b` of those, for a `b` that is finite and not zero. -/
 def shortest (b : Nat) : Nat × Int :=
   let (low, centre, high) := interval b
-  let j := trim low high (start (shift b))
+  let j := trim low high (start b)
   (pick low centre high j, (j : Int) - (1076 - shift b : Nat))
 
 /-! ## Text -/
