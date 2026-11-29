@@ -6,7 +6,7 @@ Lanes is a standard library and runtime for Lean 4. You write your logic as pure
 steps, and the runtime performs every effect: files, networking, storage, time and concurrency.
 So the logic of a program can be tested, simulated, model-checked and proved, in the language it
 is written in and on the code that runs. What is outside it, such as PostgreSQL or a payment
-service, is a model the proofs assume and tests check against the real one.
+service, is a model the proofs assume, checked against the service, a stand-in or recorded runs.
 
 It is for software that agents write and people must be able to trust. An agent can write code
 faster than anyone can review it, so a program is built from pieces small enough to check.
