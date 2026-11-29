@@ -8,8 +8,8 @@ public import Lanes.Lib.Unicode.Runs
 public import Lanes.Lib.Unicode.BidiClassRuns
 
 /-!
-Unicode's Bidi_Class (UAX #9, table 4) of a code point: `bidiClass 'a'` is `L`, and `bidiClass
-'א'` is `R`. The classes are the runs of `Lanes/Lib/Unicode/BidiClassRuns.lean`, written by
+Unicode's Bidi_Class (UAX #9, table 4) of a code point: `bidiClass 'a'` is `L`, and a Hebrew
+letter's is `R`. The classes are the runs of `Lanes/Lib/Unicode/BidiClassRuns.lean`, written by
 `scripts/unicode-tables.py` from a pinned version of Unicode, and `bidiClassOf_eq_runs` says the
 lookup answers as they do. A code point `UnicodeData.txt` does not list has none. The index is
 built the first time a class is asked for, not when a program starts.
