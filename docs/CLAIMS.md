@@ -361,7 +361,10 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A response framed by the end of the connection is taken only after the server's `close_notify`. trusted: "TLS". tested: `Tests/Tls.lean`
 - limit: A nonce used twice under one key of `Aead` gives away the difference of the two messages and lets tags be forged. No type prevents it: the caller counts nonces, or draws each from `randomBytes` for fewer than 2^32 messages a key.
 - limit: An Ed25519 public key of small order is taken, and a signature is checked without the cofactor, as OpenSSL does. A protocol that needs one signature to check for one key and message only checks the key itself.
-- limit: A key held as bytes in Lean (`Aead.Key`, a secret key of `Ed25519`, `X25519` or `P256`, HKDF's output) is not cleared when it is dropped.
+- limit: A key held as bytes in Lean (`Aead.Key`, a secret key of `Ed25519`, `X25519` or `P256`, HKDF's output) is not cleared when it is dropped. Nor is the copy OpenSSL's decoder makes of a P-256 secret key on each `publicKey` and `shared`.
+- limit: `P256.SecretKey.ofBytes?` compares the key with the group's order as a Lean `Nat`, in a time that may depend on the key. It runs once a key.
+- limit: HKDF calls the bound HMAC once for each 32 bytes: 1 µs for 32 bytes and 219 µs for the 8160 of its limit, where OpenSSL's HKDF took 30 µs. measured: once by hand, on an Apple M-series machine under load.
+- limit: P-256 reads the secret key and computes its public key again on every call: `publicKey` takes 24 µs and `shared` 78 µs, against 32 µs and 64 µs for X25519; `P256.PublicKey.ofBytes?` takes 23 µs and `P256.SecretKey.ofBytes?` 14 µs, in Lean's `Nat`. measured: once by hand, on the same machine.
 - limit: That the C files of `native/` declare OpenSSL's functions as the linked OpenSSL 4.1.0 does is checked only against the system's headers, 3.0 on Ubuntu 24.04 (`scripts/tls-declarations.py`).
 
 ## The test kit

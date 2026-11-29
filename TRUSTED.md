@@ -361,7 +361,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Ed25519, X25519 and P-256
 
-`native/curve.c`, 179 lines\
+`native/curve.c`, 180 lines\
 `Lanes/Lib/Crypto/Ed25519.lean`, 51 lines\
 `Lanes/Lib/Crypto/X25519.lean`, 47 lines\
 `Lanes/Lib/Crypto/P256.lean`, 70 lines
@@ -388,11 +388,14 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - OpenSSL takes every secret key and every point that `P256.isScalar` and `P256.isPoint`
     take, and the shared secret is the 32 bytes of the product's `x`. The process ends when
     OpenSSL refuses one.
+  - OpenSSL's decoder copies the DER of a P-256 secret key and frees its copy without
+    clearing it (`OPENSSL_free(der)` in `decode_der2key.c`, read at OpenSSL 4.0.0). The key
+    OpenSSL builds from it is cleared when freed.
   - It does no IO and chooses nothing. The process ends when OpenSSL cannot sign or compute
     a public key.
-- **Not tested:** That X25519's refused secret and the DER of a P-256 secret key are cleared
-  before their memory is given back. No test reads memory that was freed.
 - **Not tested:**
+  - That X25519's refused secret and the C's own copy of a P-256 secret key's DER are cleared
+    before their memory is given back. No test reads memory that was freed.
   - The time taken.
   - RFC 8032's vector of 1023 bytes and RFC 7748's million chained multiplications.
 
