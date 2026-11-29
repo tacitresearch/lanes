@@ -339,25 +339,45 @@ theorem composed_of_lt (t : Normalization) {chars : List Char}
   rw [composed, foldl_composeStep_of_lt t h _ rfl]
   simp [Composing.settled]
 
+/-- Whether a character's decomposition is `parts`, begins with a starter and composes back to
+the character. -/
+def recomposes (t : Normalization) (c : Char) (parts : List Char) : Bool :=
+  t.decompose c == parts && t.combiningClass (parts.headD c) == 0
+    && t.composed (t.decomposed [c]) == [c]
+
+/-- The decompositions that begin with a starter and compose back: computed once, as
+recomposing each character of a text costs as much as normalizing it. -/
+structure QuickCheck (t : Normalization) where
+  decompositions : Std.HashMap Nat (List Char)
+  recomposes : ∀ (code : Nat) (parts : List Char), decompositions[code]? = some parts →
+    t.recomposes (Char.ofNat code) parts
+
+def quickCheck (t : Normalization) : QuickCheck t where
+  decompositions := t.decompositions.filter fun code parts => t.recomposes (Char.ofNat code) parts
+  recomposes code parts h := by
+    rw [Std.HashMap.getElem?_filter', Option.filter_eq_some_iff] at h
+    exact h.2
+
 /-- Whether `c` after `prev` is a starter that composes with nothing before it and that
 normalization gives back. -/
-def keeps (t : Normalization) (prev : Option Char) (c : Char) : Bool :=
+def keeps (t : Normalization) (q : t.QuickCheck) (prev : Option Char) (c : Char) : Bool :=
+  let apart (first : Char) := prev.all fun p => (t.composePair p first).isNone
   if c.toNat < firstDecomposition then true
-  else match t.decompose c with
-    | [] => false
-    | first :: rest =>
-      t.combiningClass first = 0 && (prev.all fun p => (t.composePair p first).isNone)
-        && ((rest.isEmpty && first == c) || t.composed (t.decomposed [c]) == [c])
+  else match q.decompositions[c.toNat]? with
+    | some parts => apart (parts.headD c)
+    | none => match Hangul.decompose? c with
+      | some parts => parts.all (t.combiningClass · == 0) && apart (parts.headD c)
+      | none => !t.decompositions.contains c.toNat && t.combiningClass c == 0 && apart c
 
 /-- The character before, or `none` once a character is not kept. -/
-def composedStep (t : Normalization) (state : Option (Option Char)) (c : Char) :
+def composedStep (t : Normalization) (q : t.QuickCheck) (state : Option (Option Char)) (c : Char) :
     Option (Option Char) :=
-  state.bind fun prev => if t.keeps prev c then some (some c) else none
+  state.bind fun prev => if t.keeps q prev c then some (some c) else none
 
 /-- A quick check for NFC: every character is kept after the one before it. A text with a
 combining mark does not pass. -/
-def isComposed (t : Normalization) (s : String) : Bool :=
-  (s.foldl t.composedStep (some none)).isSome
+def isComposed (t : Normalization) (q : t.QuickCheck) (s : String) : Bool :=
+  (s.foldl (t.composedStep q) (some none)).isSome
 
 /-- The class of the character before, or `none` once a character decomposes or a mark is of a
 lower class than the mark before it. -/
@@ -373,6 +393,11 @@ def isDecomposed (t : Normalization) (s : String) : Bool :=
 
 end Normalization
 
+@[never_extract] def buildQuickCheck (_ : Unit) : normalization.get.QuickCheck :=
+  normalization.get.quickCheck
+
+def quickCheck : Thunk normalization.get.QuickCheck := Thunk.mk buildQuickCheck
+
 /-- Whether every character is below U+00C0: read in place, nothing allocated. -/
 def belowDecompositions (s : String) : Bool :=
   s.all fun (c : Char) => decide (c.toNat < Normalization.firstDecomposition)
@@ -384,7 +409,7 @@ def nfd (s : String) : String :=
 
 def nfc (s : String) : String :=
   if belowDecompositions s then s
-  else if normalization.get.isComposed s then s
+  else if normalization.get.isComposed quickCheck.get s then s
   else String.ofList (normalization.get.composed (normalization.get.decomposed s.toList))
 
 /-- NFD of a text of at most `maxBytes` bytes of UTF-8; a longer one is refused. -/
