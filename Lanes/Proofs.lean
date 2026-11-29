@@ -12,6 +12,7 @@ public import Lanes.Check.SystemSound
 public import Lanes.Db.Sound
 public import Lanes.Db.JobsSound
 public import Lanes.Db.OnceSound
+public import Lanes.Db.ReadOnlySound
 public import Lanes.Db.RelaySound
 public import Lanes.Db.WorkerSound
 public import Lanes.Db.Wp
@@ -31,6 +32,7 @@ public import Lanes.Web.Auth.TokenSound
 public import Lanes.Web.Html.BasicSound
 public import Lanes.Web.Html.HtmxSound
 public import Lanes.Web.Http.AdmitSound
+public import Lanes.Web.Http.DirectSound
 public import Lanes.Web.Http.ConnSound
 public import Lanes.Web.Http.CookieSound
 public import Lanes.Web.Http.FrontSound

@@ -9,6 +9,7 @@ public import Lanes.Services.Postgres.Counts
 public import Lanes.Services.Postgres.Sql
 public import Lanes.Db.Model
 public import Lanes.Db.Ids
+public import Lanes.Db.ReadOnly
 
 /-!
 The IO of the typed store on PostgreSQL: a call runs its handler's transaction in attempts, each
@@ -22,6 +23,16 @@ connection still open is rolled back before the connection goes back to the pool
 A call's context is made once, before its first attempt, and every attempt runs the same
 transaction: the wall clock, 8 random bytes, and the ids `Ids.Supply` gives, which
 `Lanes/Db/Ids.lean` decides. A block of ids is one `nextval`, outside any transaction.
+
+An attempt of a request the store's `queries` names is read only:
+
+- It begins `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY` (`Sql.isolation`).
+- The request's transaction is a query's (`Lanes/Db/ReadOnly.lean`), by the type of `queries`,
+  so it sends no write.
+- Its `COMMIT` is sent, and a conflict is tried again. PostgreSQL may roll a read-only
+  serializable transaction back, and what it read is valid only once it has committed.
+- It is not `DEFERRABLE`. Such a transaction may block when it takes its snapshot, which suits a
+  report and not a request.
 
 A store given `Counts` counts its calls there, by the kind its `kind` gives each request. What is
 counted is `Lanes/Services/Postgres/Counts.lean`'s: the driver applies `Tally.called`,
@@ -86,6 +97,8 @@ structure Store (Q A : Type) where
   handler : Handler Q A
   /-- A handler that asks for ids needs a sequence (`Source.new`). -/
   ids : Source handler.ids := by exact Lanes.Postgres.Typed.Source.nowhere
+  /-- The requests that are queries: an attempt of one begins read only (`Sql.isolation`). -/
+  queries : Queries handler := fun _ => none
   /-- The kind of a request, which its call is counted under: a name the application gives, one
   of a few, never the request's data. -/
   kind : Q → String := fun _ => "all"
@@ -117,8 +130,8 @@ def operations {α : Type} (s : Session) : Txn α → Async (Except (Attempt α)
     | .error code => return .error (.error code)
 
 /-- One attempt on the session. -/
-def attempt {α : Type} (s : Session) (t : Txn α) : Async (Attempt α) := do
-  match Sql.classify (← s.exec (.begin .serializable)) with
+def attempt {α : Type} (s : Session) (isolation : Isolation) (t : Txn α) : Async (Attempt α) := do
+  match Sql.classify (← s.exec (.begin isolation)) with
   | .rows _ =>
     match ← operations s t with
     | .ok a => return Sql.committed a (← s.exec .commit)
@@ -129,8 +142,9 @@ def attempt {α : Type} (s : Session) (t : Txn α) : Async (Attempt α) := do
   | .dropped => return .dropped
   | .error code => return .error code
 
-def Store.attemptOnPool {Q A : Type} (st : Store Q A) (t : Txn A) : Async (Attempt A) := do
-  match ← st.pool.withSession st.checkout_ms (fun s => attempt s t) with
+def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Async (Attempt A) := do
+  let isolation := Sql.isolation (st.queries q).isSome
+  match ← st.pool.withSession st.checkout_ms (fun s => attempt s isolation t) with
   | .ok a => return a
   | .error _ => return .dropped
 
@@ -146,7 +160,7 @@ def Store.count {Q A : Type} (st : Store Q A) (q : Q) (f : Tally → Tally) : Ba
 /-- The attempts of a call whose transaction is `t`, every one at the call's one context. -/
 def Store.attempts {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Async (Result A) := do
   for n in [0:st.attempts_max] do
-    let a ← try st.attemptOnPool t catch _ => pure .dropped
+    let a ← try st.attemptOnPool q t catch _ => pure .dropped
     st.count q (·.attempted a)
     if let some r := Retry.next st.attempts_max n a then return r
     -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.

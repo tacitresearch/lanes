@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.Txn
+public import Lanes.Db.ReadOnly
 
 /-!
 # Jobs: work in a table, due at a time
@@ -318,5 +318,12 @@ def beside {Q A R B : Type} (app : Handler Q A) (worker : R → Txn B) : Handler
   txnAt c
     | .inl q => .inl <$> app.txnAt c q
     | .inr r => .inr <$> worker r
+
+/-- The application's queries, as queries of its handler beside a worker's. -/
+def besideQueries {Q A R B : Type} {app : Handler Q A} (queries : Queries app)
+    (worker : R → Txn B) : Queries (beside app worker)
+  | .inl q => (queries q).map fun r =>
+    ⟨.inl <$> r.val, fun c => by rw [Query.txn_map, ← r.property c]; rfl⟩
+  | .inr _ => none
 
 end Lanes.Db.Jobs

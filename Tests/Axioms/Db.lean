@@ -77,11 +77,40 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.worlds_ne_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.worlds_ne_nil
 
+/-- info: 'Lanes.Db.World.mem_effects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.World.mem_effects
+
 /-- info: 'Lanes.Db.TableOf.every_apply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableOf.every_apply
 
 /-- info: 'Lanes.Db.Op.unique_apply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Op.unique_apply
+
+-- Lanes.Db.ReadOnly
+/-- info: 'Lanes.Db.Query.txn_bind' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Query.txn_bind
+
+-- Lanes.Db.ReadOnlySound
+/-- info: 'Lanes.Db.Query.run_txn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Query.run_txn
+
+/-- info: 'Lanes.Db.Query.txn_reads' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Db.Query.txn_reads
+
+/-- info: 'Lanes.Db.Query.keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Query.keeps
+
+/-- info: 'Lanes.Db.QueryOf.txn_get' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.QueryOf.txn_get
+
+/-- info: 'Lanes.Db.QueryOf.txn_scan' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.QueryOf.txn_scan
+
+/-- info: 'Lanes.Db.QueryOf.txn_lookup' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.QueryOf.txn_lookup
+
+/-- info: 'Lanes.Db.World.effects_queries' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.World.effects_queries
 
 -- Lanes.Db.Wp
 /-- info: 'Lanes.Db.Txn.wp_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -89,6 +118,12 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Db.Preserves.of_wp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Preserves.of_wp
+
+/-- info: 'Lanes.Db.Query.wp_txn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Query.wp_txn
+
+/-- info: 'Lanes.Db.Preserves.of_queries' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Preserves.of_queries
 
 /-- info: 'Lanes.Db.Txn.wp_bind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Txn.wp_bind

@@ -64,6 +64,7 @@ def GateMsg.arrives (id : ReqId) : GateMsg σ → Bool
 structure Front where
   pending : List ReqId := []
   armed : List ReqId := []
+  deriving DecidableEq, Hashable
 
 namespace Front
 

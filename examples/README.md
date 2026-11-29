@@ -123,6 +123,9 @@ let (lb, moved) := lb.post ["transfer"] [("src", "0"), ("dst", "1"), ("amount", 
 let (_, balance) := lb.get ["accounts", "1"]
 ```
 
-`bank-web`'s `Check.lean` does this. A live test of a process uses `Http.Client.fetch port
+`bank-web`'s `Check.lean` does this. An application whose logic is a handler is driven the same
+way from `Http.Loopback.handler bridge handler (Db.empty schema)`: each request's transaction
+runs at once on a database in memory, by the decisions `Postgres.Typed.serve` performs
+(`Tests/Direct.lean`). A live test of a process uses `Http.Client.fetch port
 request`, one request on a connection of its own, as `rookery/Rookery/Live.lean` does.
 

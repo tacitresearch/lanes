@@ -40,12 +40,15 @@ inductive Isolation where
   | readCommitted
   | repeatableRead
   | serializable
+  /-- Serializable, and the server refuses a write. -/
+  | serializableReadOnly
   deriving DecidableEq, Repr, Hashable
 
 def Isolation.sql : Isolation → String
   | .readCommitted => "READ COMMITTED"
   | .repeatableRead => "REPEATABLE READ"
   | .serializable => "SERIALIZABLE"
+  | .serializableReadOnly => "SERIALIZABLE READ ONLY"
 
 /-- SQL with `$1`, `$2`, … and their values in text, `none` for `NULL`. -/
 structure Statement where

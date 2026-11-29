@@ -31,6 +31,8 @@ their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lea
   An upsert's `DO UPDATE` has no `WHERE`, so it writes every row it finds.
 - **Conflicts.** A row that a transaction the statement could not see wrote first is a
   serialization failure or a unique violation, and the driver retries both.
+- **Queries.** `isolation` says how an attempt begins: read only for a request that is a query
+  (`Lanes/Db/ReadOnly.lean`).
 - **Replies.** `classify` says what a reply means for an attempt: rows, a serialization failure
   or deadlock (`40001`, `40P01`), a unique violation (`23505`), a connection lost, or another error, by its SQLSTATE.
 -/
@@ -326,6 +328,10 @@ in the statement's snapshot, so a unique violation means a transaction it could 
 the values first, which PostgreSQL does not always report as a serialization failure. Trying a
 pure transaction again is safe in every case; these are the ones a new attempt can change. -/
 def retryable (code : String) : Bool := code == "40001" || code == "40P01" || code == "23505"
+
+/-- The isolation an attempt begins at: a query's is read only. -/
+def isolation (query : Bool) : Isolation :=
+  if query then .serializableReadOnly else .serializable
 
 /-- A reply to `BEGIN` or to a statement. -/
 def classify : Reply → Verdict

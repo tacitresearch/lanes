@@ -80,6 +80,14 @@ structure State (Q A : Type) where
   worlds : List (World Q A)
   deriving DecidableEq, Hashable
 
+/-- A call on a database in memory, at the context `c`: committed with what its transaction
+answers, or failed if it aborts, which changes nothing. -/
+def Handler.call {Q A : Type} (h : Handler Q A) (c : Handler.Ctx h.ids) (q : Q) (db : Db) :
+    Result A × Db :=
+  match (h.txnAt c q).run db with
+  | .ok (a, db') => (.committed a, db')
+  | .error why => (.failed (.aborted why), db)
+
 variable {Q A : Type} [DecidableEq Q] [DecidableEq A]
 
 namespace World
@@ -156,9 +164,13 @@ def outside {σ : Signature} (start : Db) (port : Port σ Q A)
     | none => s
 
 omit ctxs in
-/-- One context for each call, at the default moment, its ids those no call of another number is
-given: for a check whose script names rows by id. -/
-def ownIds (c : Call Q) : List (Handler.Ctx h.ids) := [Ids.context {} (c.id * h.ids) h.ids]
+/-- A context of a call's own, at the default moment: its ids are those no call of another
+number is given. -/
+def ownCtx (c : Call Q) : Handler.Ctx h.ids := Ids.context {} (c.id * h.ids) h.ids
+
+omit ctxs in
+/-- One context for each call, its own (`ownCtx`): for a check whose script names rows by id. -/
+def ownIds (c : Call Q) : List (Handler.Ctx h.ids) := [ownCtx h c]
 
 omit ctxs in
 /-- The replies the store may give now, as the checker samples them; `failures` adds a failure

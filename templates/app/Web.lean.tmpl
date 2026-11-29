@@ -70,7 +70,6 @@ def start (postgres : Postgres.Client.Config) (migrations : List (String × Stri
   unless problems.isEmpty do return .error problems
   let store : Postgres.Typed.Store Request Response :=
     { pool := ← Postgres.Pool.new postgres, handler := handler config }
-  return .ok (← Postgres.Typed.serve (Db.Relay.system Request Response) bridge
-    (Db.Relay.port Request Response) store server)
+  return .ok (← Postgres.Typed.serve bridge store server)
 
 end {{Name}}.Web

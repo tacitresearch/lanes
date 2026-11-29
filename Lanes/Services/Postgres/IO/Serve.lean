@@ -7,8 +7,9 @@ module
 public import Lanes.Services.Postgres.IO.Db
 public import Lanes.Web.IO.Store
 
-/-! A system served over HTTP whose calls to the typed store run on PostgreSQL: the core's
-`Http.serveStore` with the driver's `Store.call`. -/
+/-! An application whose logic is a handler, served over HTTP with its transactions on
+PostgreSQL: the core's `Http.serveHandler` with the driver's `Store.call`. A system that is more
+than the relay is served by `Http.serveStore` with the same `Store.call`. -/
 
 public section
 
@@ -16,12 +17,12 @@ namespace Lanes.Postgres.Typed
 
 open Std.Async Lanes.Http
 
-/-- Serve `sys` behind the gate, its calls to the store run on PostgreSQL by `store`. -/
-def serve {σ : Signature} (sys : System σ) [Hashable σ.Id] {Q A : Type} (bridge : Bridge σ)
-    (port : Db.Port σ Q A) (store : Store Q A) (config : ServerConfig := {})
-    (runtimeConfig : Runtime.Config := {}) (onOutput : σ.Out → Async Unit := fun _ => pure ())
+/-- Serve the application whose handler is `store`'s behind the gate, each request's transaction
+run on PostgreSQL. -/
+def serve {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db.Relay.sig Q A))
+    (store : Store Q A) (config : ServerConfig := {})
     (arrive : Option (Http.Request → IO (Except Http.Response Http.Request)) := none) :
-    Async (Server (admittedFronted sys bridge)) :=
-  serveStore sys bridge port store.call config runtimeConfig onOutput arrive
+    Async (Server (admittedFronted (Db.Relay.system Q A) bridge)) :=
+  serveHandler bridge store.call config arrive
 
 end Lanes.Postgres.Typed

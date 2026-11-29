@@ -21,6 +21,12 @@ it: the call, which reads the row it wrote and writes the row it read, is the on
 The driver's counts (`Typed.Counts`) are read after two calls at once that both read one row
 before either writes it, so that one commits and a serialization failure rolls the other back:
 once with attempts to spare, and once with one attempt each.
+
+A store whose `queries` names a request runs it in a read-only transaction. `modes` is a view of
+one row that holds the server's `transaction_read_only`, so a `get` of it answers the access mode
+of the transaction that asks: `on` for a request that is a query, `off` for the same read as a
+request that is not. A write sent in a transaction begun as a query's is refused by the server
+(`25006`); it is sent on a session, since no query holds one.
 -/
 
 namespace Tests.PostgresStore
@@ -88,12 +94,55 @@ def together (cfg : Client.Config) (store : Typed.Store Unit Int64) :
   other.close
   calls.mapM (await ·)
 
+lanes_data structure Mode where
+  name : String
+  readOnly : String
+  deriving DecidableEq, Repr
+  table modes key name
+
+inductive Ask where
+  | add
+  | count
+  | mode
+  | modeOfTransaction
+
+def count : Query String := do
+  return s!"{((← tallies.query.get [.text "a"]).map (·.count)).getD 0}"
+
+def mode : Query String := do
+  return ((← modes.query.get [.text "now"]).map (·.readOnly)).getD ""
+
+def asked : Handler Ask String where
+  txn
+    | .add => do return s!"{← add.txn ()}"
+    | .count => count.txn
+    | .mode => mode.txn
+    | .modeOfTransaction => mode.txn
+
+def queries : Queries asked
+  | .count => some ⟨count, fun _ => rfl⟩
+  | .mode => some ⟨mode, fun _ => rfl⟩
+  | .add | .modeOfTransaction => none
+
+/-- The SQLSTATE the server answers a write with, in a transaction begun as a query's. -/
+def writeInQuery (cfg : Client.Config) : Async (Option String) := do
+  let .ok s ← connect cfg | return none
+  discard <| s.exec (.begin (Sql.isolation true))
+  let reply ← s.exec (.statement (Sql.statement (.upsert tallies.table (tallies.toRow ⟨"a", 0⟩))))
+  discard <| s.exec .rollback
+  s.close
+  match reply with
+  | .error fields => return some (Sql.sqlstate fields)
+  | _ => return none
+
 def reset (cfg : Client.Config) : Async (List String) := do
   match ← connect cfg with
   | .error _ => return ["cannot connect"]
   | .ok s =>
     discard <| exec s "ROLLBACK PREPARED 'lanes_store_test'"
     discard <| exec s "DROP TABLE IF EXISTS tallies"
+    discard <| exec s "DROP VIEW IF EXISTS modes"
+    discard <| exec s "CREATE VIEW modes AS SELECT 'now'::text AS name, current_setting('transaction_read_only') AS read_only"
     let errors ← Typed.create s [tallies.table]
     discard <| exec s "INSERT INTO tallies (name, count) VALUES ('a', 0), ('b', 0)"
     s.close
@@ -112,6 +161,10 @@ def live : IO (List (String × Bool)) := do
   let retried ← (together cfg { pool, handler := add, kind := fun _ => "add", counts := some counts }).block
   let once ← (together cfg
     { pool, handler := add, kind := fun _ => "once", counts := some counts, attempts_max := 1 }).block
+  let store : Typed.Store Ask String :=
+    { pool, handler := asked, queries, kind := fun q => if q matches .count then "count" else "asked", counts := some counts }
+  let answers ← ([Ask.add, .count, .mode, .modeOfTransaction].mapM store.call).block
+  let refused ← (writeInQuery cfg).block
   let counted ← counts.read
   let page := Metrics.render (← counts.metrics)
   return [
@@ -125,6 +178,14 @@ def live : IO (List (String × Bool)) := do
       once.contains (.committed 11) && once.contains (.failed .conflict)),
     ("postgres store: the counts show its conflict and both outcomes, under its own kind",
       counted.get "once" == { calls := 2, attempts := 2, conflicts := 1, committed := 1, conflicted := 1 }),
+    ("postgres store: a query reads what a transaction wrote",
+      answers.take 2 == [.committed "12", .committed "12"]),
+    ("postgres store: a query's call runs in a read-only transaction, and a transaction's does not",
+      answers.drop 2 == [.committed "on", .committed "off"]),
+    ("postgres store: a query's call and its attempt are counted under its kind",
+      counted.get "count" == { calls := 1, attempts := 1, committed := 1 }),
+    ("postgres store: the server refuses a write in a transaction begun as a query's",
+      refused == some "25006"),
     ("postgres store: the counts are metrics for the server's page",
       page.contains "lanes_store_conflicts_total{kind=\"add\"} 1\n"
         && page.contains "lanes_store_calls_ended_total{kind=\"once\",outcome=\"conflict\"} 1\n") ]

@@ -70,12 +70,13 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 942 lines
+`Lanes/Web/IO/Server.lean`, 982 lines
 
 - **Does:** It accepts connections on `Std.Net`. For each, it tells the connection's
   `Http.Conn` what happened, one event at a time, and does the actions it answers, in order. It
-  puts each request before the gate and hands what the gate admits to the runtime. One loop
-  (`serveOn`) serves both `serve` and `serveFronted`.
+  puts each request before the gate and hands what the gate admits to the runtime, or, where no
+  runtime runs (`serveDirect`), to the function it was given, on the same task. One loop
+  (`serveOn`) serves `serve`, `serveFronted` and `serveDirect`.
 - **Trusted:**
   - *Connections.* Each event is reported when it happened and only then. The actions are done
     as asked and in order. `Std.Net` and libuv do what they say.
@@ -506,12 +507,13 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 - **Does:** It runs a call of the typed store in attempts on connections of the pool:
   `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`, and `ROLLBACK`
-  on an attempt that ended otherwise. Before the first attempt it makes the call's context: the
-  wall clock, 8 random bytes, and the ids the supply gives, with one `nextval` outside any
-  transaction when a block is needed. `migrateOnce` runs the pending migrations in one
-  transaction under an advisory lock. `prepare` runs them and compares the declared tables and
-  sequences with the catalog, so an application refuses to start on tables its transactions
-  were not written for. A store given `Counts` applies `Tally.called` when a call begins,
+  on an attempt that ended otherwise. An attempt of a request the store's `queries` names
+  begins `BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY`. Before the first attempt it makes the
+  call's context: the wall clock, 8 random bytes, and the ids the supply gives, with one
+  `nextval` outside any transaction when a block is needed. `migrateOnce` runs the pending
+  migrations in one transaction under an advisory lock. `prepare` runs them and compares the
+  declared tables and sequences with the catalog, so an application refuses to start on tables
+  its transactions were not written for. A store given `Counts` applies `Tally.called` when a call begins,
   `Tally.attempted` after each attempt and `Tally.ended` with the call's result, to one
   reference, under the kind `Store.kind` gives the request.
 - **Trusted:**
@@ -521,16 +523,25 @@ so trusted code cannot grow without this file changing. The counts are written b
     sequence of increment `block` answers a value no other caller is given within `block`.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
+  - It asks `Sql.isolation` with whether `queries` names the request, and begins the attempt
+    with what it answers.
+  - PostgreSQL gives a `SERIALIZABLE READ ONLY` transaction the reads the model gives a
+    transaction that only reads. Its documentation says what such a transaction read is valid
+    once it has committed, so the driver sends its `COMMIT` and tries again on a serialization
+    failure, as for any attempt.
 - **Decided elsewhere:** `Lanes/Services/Postgres/Sql.lean`, `Lanes/Db/Retry.lean`,
-  `Lanes/Db/Txn.lean`, `Lanes/Db/Ids.lean`, `Lanes/Services/Postgres/Counts.lean`.
+  `Lanes/Db/Txn.lean`, `Lanes/Db/Ids.lean`, `Lanes/Db/ReadOnly.lean`,
+  `Lanes/Services/Postgres/Counts.lean`.
 - **Checked by:** `Tests/Oracle/Service/Db.lean`, against PostgreSQL 16 when `LANES_POSTGRES`
   names one (nightly in `.github/workflows/services.yml`), with runs recorded in
   `oracles/postgres/db.jsonl`. `examples/todo-db`'s `todoLive`, nightly. `Tests/Worker.lean`,
   on PostgreSQL. `Tests/PostgresStore.lean`, on PostgreSQL: the counts of two calls that
-  conflict on one row. Mutants: `postgres store`, under the check `postgres`.
+  conflict on one row; a query's call reads `transaction_read_only` as `on` and a
+  transaction's as `off`; the server refuses a write in a transaction begun as a query's.
+  Mutants: `postgres store`, under the check `postgres`.
 - **Not tested:** No mutant covers these three.
-  - The isolation level. Read committed differs only when two calls interleave so that each
-    writes what the other read. A test cannot arrange that through handlers whose transactions
+  - That an attempt is `SERIALIZABLE`. Read committed differs only when two calls interleave so
+    that each writes what the other read. A test cannot arrange that through handlers whose transactions
     run whole, and the oracle's three calls at once find it only by chance.
   - `migrateOnce`'s advisory lock, which matters only when instances start at once.
   - The `ROLLBACK`. Without it the connection goes back in a failed transaction, which
@@ -538,14 +549,25 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### Serving with the typed store
 
-`Lanes/Web/IO/Store.lean`, 44 lines
+`Lanes/Web/IO/Store.lean`, 71 lines
 
-- **Does:** It joins the server to a way to run the typed store's calls (`Http.serveStore`).
-  An output the port reads as a call runs on a task of its own through the function given,
-  and its result is handed back with `Server.tryInput`. It decides nothing.
+- **Does:** It joins the server to a way to run the typed store's calls. It decides nothing.
+  - `Http.serveHandler` serves an application whose logic is a handler, with no runtime. On the
+    task that put a request before the gate it does what `Direct.admitted` returns: it gives
+    the gate an answer, or starts the call through the function given. On the task the call
+    ends on it gives the gate what `Direct.replied` returns. A call that throws is answered
+    unknown.
+  - `Http.serveStore` serves a system that is more than the relay, on the runtime. An output
+    the port reads as a call runs on a task of its own, and its result is handed back with
+    `Server.tryInput`. No application whose logic is a handler takes this path.
+- **Trusted:** `serveHandler` does what `Http.Direct.World` models. Each call it starts is the
+  one `Direct.admitted` returned, and each result it hands over is that call's, once. Then what
+  is proved of the model holds of it (`Http.Direct.World.refines`).
+- **Decided elsewhere:** `Lanes/Web/Http/Direct.lean`, proved in
+  `Lanes/Web/Http/DirectSound.lean`.
 - **Checked by:** `Tests/Shelf/EndToEnd.lean`, on the test kit's store in memory.
   `examples/counter`'s and `examples/rookery`'s tests, on PostgreSQL when `LANES_POSTGRES`
-  names one.
+  names one. `Tests/Direct.lean` checks the model.
 
 ### The worker of a jobs table
 

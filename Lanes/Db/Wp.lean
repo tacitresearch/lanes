@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.Sound
+public import Lanes.Db.ReadOnlySound
 
 /-!
 # A weakest precondition for a transaction
@@ -21,7 +21,9 @@ postcondition from every database that satisfies it (`Preserves.of_wp`).
 `txn_wp [defs]` takes the `wp` of a `do` block apart: it unfolds the definitions named and
 rewrites with the lemmas of this file, one for each way a transaction is built: `pure`, `abort`,
 `bind`, `<$>`, `if`, each operation, and each operation of a typed table. What is left speaks of
-rows and tables only.
+rows and tables only. A query's transaction (`Query.txn`) is first rewritten to the transaction
+built the same way (`Lanes/Db/ReadOnlySound.lean`), or taken whole: its postcondition is about
+its answer, at the database left as it was (`Query.wp_txn`).
 
 - A read leaves the database as it was, and its lemma gives the answer as a function of the
   table's rows.
@@ -269,11 +271,33 @@ end Every
 
 end TableOf
 
+/-- The postcondition of a query's transaction is about the query's answer, at the database
+left as it was. -/
+theorem Query.wp_txn {α : Type} (q : Query α) (post : α → Db → Prop) (db : Db) :
+    q.txn.wp post db ↔ ∀ a, q.run db = .ok a → post a db := by
+  rw [Txn.wp_iff]
+  constructor
+  · intro h a ha
+    exact h a db (q.run_txn_ok.mpr ⟨ha, rfl⟩)
+  · intro h a db' hrun
+    obtain ⟨ha, rfl⟩ := q.run_txn_ok.mp hrun
+    exact h a ha
+
 /-- A handler keeps an invariant when each request's transaction, at each context and from a
 database that satisfies it, has it as a postcondition. -/
 theorem Preserves.of_wp {Q A : Type} {h : Handler Q A} {I : Db → Prop}
     (hwp : ∀ c q db, I db → (h.txnAt c q).wp (fun _ db' => I db') db) : Preserves h I :=
   fun c q db a db' hI hrun => (Txn.wp_iff _ _ db).mp (hwp c q db hI) a db' hrun
+
+/-- A handler keeps an invariant when each request that is not a query has it as a
+postcondition at each context: a query keeps every invariant. -/
+theorem Preserves.of_queries {Q A : Type} {h : Handler Q A} (queries : Queries h) {I : Db → Prop}
+    (hwp : ∀ c q, queries q = none → ∀ db, I db → (h.txnAt c q).wp (fun _ db' => I db') db) :
+    Preserves h I :=
+  Preserves.of_wp fun c q db hI =>
+    match hq : queries q with
+    | none => hwp c q hq db hI
+    | some r => r.property c ▸ (r.val.wp_txn _ db).mpr fun _ _ => hI
 
 /--
 `txn_wp [defs]` rewrites a goal about `Txn.wp` until it speaks of rows and tables only. It
@@ -288,7 +312,10 @@ macro_rules
         Txn.wp_map, Txn.wp_ite, Txn.wp_get, Txn.wp_scan, Txn.wp_lookup, Txn.wp_insert,
         Txn.wp_update, Txn.wp_upsert, Txn.wp_delete, TableOf.wp_decode, TableOf.wp_get,
         TableOf.wp_scan, TableOf.wp_lookup, TableOf.wp_insert, TableOf.wp_update,
-        TableOf.wp_upsert, TableOf.wp_delete, implies_true, and_true, true_and])
+        TableOf.wp_upsert, TableOf.wp_delete, Query.bind_eq, Query.pure_eq, Query.txn_pure,
+        Query.txn_abort, Query.txn_bind, Query.txn_map, Query.txn_ite, Query.txn_get,
+        Query.txn_scan, Query.txn_lookup, QueryOf.txn_decode, QueryOf.txn_get, QueryOf.txn_scan,
+        QueryOf.txn_lookup, implies_true, and_true, true_and])
   | `(tactic| txn_wp) => `(tactic| txn_wp [Txn.bind_eq])
 
 end Lanes.Db

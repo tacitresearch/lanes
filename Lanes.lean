@@ -40,6 +40,7 @@ public import Lanes.Db.Jobs
 public import Lanes.Db.Model
 public import Lanes.Db.Once
 public import Lanes.Db.Query
+public import Lanes.Db.ReadOnly
 public import Lanes.Db.Relay
 public import Lanes.Db.Retry
 public import Lanes.Db.Txn
@@ -117,6 +118,7 @@ public import Lanes.Web.Html.Basic
 public import Lanes.Web.Html.Htmx
 public import Lanes.Web.Html.Syntax
 public import Lanes.Web.Http.Admit
+public import Lanes.Web.Http.Direct
 public import Lanes.Web.Http.Basic
 public import Lanes.Web.Http.Compress
 public import Lanes.Web.Http.Conn
