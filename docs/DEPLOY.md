@@ -41,11 +41,15 @@ COPY --from=build /app/.lake/build/bin/myapp /usr/local/bin/myapp
 COPY --from=build /app/migrations /app/migrations
 WORKDIR /app
 ENV LANES_HOST=0.0.0.0
+ENV LEAN_NUM_THREADS=2
 EXPOSE 8080
 ENTRYPOINT ["myapp", "8080"]
 ```
 
-`ca-certificates` is for TLS to the database and other services (`Tls.Trust.system`).
+- `ca-certificates` is for TLS to the database and other services (`Tls.Trust.system`).
+- `LEAN_NUM_THREADS` is the number of Lean's worker threads. Lean starts one for each core of
+  the machine unless it is set, whatever CPUs the container is given. Set it to the container's
+  CPUs: 2 here, for a container of 2 CPUs ("One process for every 2 cores" below).
 
 ## TLS: at the load balancer, or in the application
 
@@ -101,30 +105,71 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   instance: from the secret store, as a file. A key made by one instance at its start would be
   another instance's stranger.
 
-## Lean's threads
+## One process for every 2 cores
 
-Run one process for every 2 cores of the machine, each pinned to its 2 cores (`taskset`, or a
-container's CPU set) with `LEAN_NUM_THREADS=2`, and spread connections evenly over them. A
-process holds no state, so the processes of one machine are instances like any others.
+Run one process for every 2 cores of the machine. Pin each to its 2 cores (`taskset`, or a
+container's CPU set), give it `LEAN_NUM_THREADS=2`, and spread connections evenly over the
+processes. A process holds no state, so the processes of one machine are instances like any
+others.
 
-- Lean starts one worker thread for each core of the machine by default, whatever CPUs the
-  process is given. Every task goes through one lock, and every socket is on one event-loop
-  thread, so one process does not use a large machine.
-- Measured on 32 cores (`bench/README.md`, "Several processes on the warm machine"): 16
-  processes of 2 threads serve 113,378 to 120,047 database reads a second. One process serves
-  3,172 to 7,690 with 32 threads and 3,303 to 10,392 with 8. Go serves 124,685 to 134,283.
-- Eight processes of 4 threads serve 94,628 to 102,177 reads. A process serves at most about
-  13,800 reads a second however many cores it has.
+Lean starts one worker thread for each core of the machine unless `LEAN_NUM_THREADS` is set,
+whatever CPUs the process is given. Every task goes through one lock, and every socket is on
+one event-loop thread, so one process does not use a large machine.
+
+### What the figures were measured on
+
+`bench/README.md`, "Sixteen processes of 2 threads serve the most on 32 cores", has the run: a
+c7a.16xlarge, the server on 32 cores, 2026-11-29. The application is `bench/LanesDb.lean`. It
+differs from what `lanes new` writes:
+
+| Setting | Measured | What `lanes new` writes |
+| --- | --- | --- |
+| `ServerConfig.ioThreads` | 0 | 4, the default |
+| `Pool.Config.max` | 4 a process, 64 over 16 | 10 a process, the default |
+| `Pool.Config.waiting_max` | 1,024 | 100, the default |
+| The store's `queries` and `counts` | none | both |
+| Access log, request ids, `/metrics` | off | on |
+
+- Each process was reached on its own port. A balancer in front of them is not measured.
+- PostgreSQL was on the same machine, on 16 cores of its own, over loopback without TLS.
+- A generated app as `lanes new` writes it is not measured.
+
+### What a generated app sets to run as measured
+
+- In `Main.lean`, add `ioThreads := 0` to `server : Http.ServerConfig`. With the default, each
+  process runs 4 threads for its connections beside its 2 worker threads.
+- In `<Name>/Web.lean`, give `Postgres.Pool.new` its bounds:
+  `Postgres.Pool.new postgres { max := 4, waiting_max := 1024 }`. `max` is the measurement's 64
+  connections over 16 processes.
+- In the environment, `LEAN_NUM_THREADS=2`, as the image above sets it.
+
+### Connections to PostgreSQL
+
+A process opens at most `Pool.Config.max` connections (`Lanes/Lib/Pool.lean`), so the processes
+of a deployment open at most their number times `max`. PostgreSQL refuses a connection past its
+`max_connections`, 100 by default.
+
+- With the default `max` of 10, 16 processes open up to 160 connections, 60 more than
+  PostgreSQL's default allows.
+- With `max := 4`, 16 processes open up to 64.
+- Keep processes × `max` under `max_connections`, with room for whatever else connects: every
+  instance of every machine counts.
+- 16 pools of 4 served as many writes as Go with one pool of 64.
+
+### The figures
+
+- 16 processes of 2 threads serve 113,378 to 120,047 database reads a second. Go serves 124,685
+  to 134,283.
+- One process serves 3,172 to 7,690 reads a second with 32 threads and 3,303 to 10,392 with 8.
+- Eight processes of 4 threads serve 94,628 to 102,177 reads. A process of 4 or 8 cores serves
+  at most 13,849 reads a second.
 - One process alone on a machine: set `LEAN_NUM_THREADS` to 8, or to the machine's cores if it
-  has fewer.
-- Divide the database's connections among the processes: 16 pools of 4 served as many writes as
-  Go with one pool of 64.
+  has fewer. At 64 connections it serves 10,392 reads a second with 8 threads and 6,696 with
+  32. At 256 connections it serves 5,814 with 8 and 7,690 with 32.
 - Keep a process under about 64 connections. One process serves 30,132 hello-world requests a
   second at 64 connections and 2,986 at 1,024.
 - Allow 100 MB a process. A process of 2 threads peaked at 18 to 22 MB with 4 connections and at
   85 MB with 64.
-- The measurement reached each process on its own port. A balancer in front of them is not
-  measured.
 
 ## Migrations, at the start
 
