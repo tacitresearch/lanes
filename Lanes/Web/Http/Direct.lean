@@ -50,14 +50,15 @@ the relay's output as one. -/
 def replied (bridge : Bridge (Relay.sig Q A)) (reply : Reply A) : Option (ReqId × Response) :=
   bridge.encode (Relay.relay (.store reply))
 
-/-- The path against a database in memory: a call's transaction runs on `db` at once
-(`Handler.call`). The database after, and the answer the gate is given. -/
+/-- The path against a database in memory: a call's transaction runs on `db` at once, at a
+context of the call's own (`Handler.call`, `Db.ownCtx`). The database after, and the answer the
+gate is given. -/
 def memory (bridge : Bridge (Relay.sig Q A)) (handler : Handler Q A) (x : Relay.In Q A)
     (db : Db) : Db × Option (ReqId × Response) :=
   match admitted bridge x with
   | .answer answer => (db, some answer)
   | .call c =>
-    let (result, db) := handler.call c.request db
+    let (result, db) := handler.call (Db.ownCtx handler c) c.request db
     (db, replied bridge { id := c.id, result })
   | .nothing => (db, none)
 

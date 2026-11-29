@@ -30,7 +30,7 @@ transaction embeds. A driver given it may run those requests in a read-only tran
 
 ```lean
 def queries : Queries handler
-  | .read => some ⟨read, rfl⟩
+  | .read => some ⟨read, fun _ => rfl⟩
   | _ => none
 ```
 -/
@@ -147,8 +147,9 @@ def lookup (i : Index) (vals : Row) (limit : Nat) : Query (List α) := do
 
 end QueryOf
 
-/-- The requests of a handler that are queries: for each, the query its transaction embeds. -/
+/-- The requests of a handler that are queries: for each, the query its transaction embeds, at
+every context. -/
 abbrev Queries {Q A : Type} (h : Handler Q A) : Type :=
-  (q : Q) → Option { r : Query A // h q = r.txn }
+  (q : Q) → Option { r : Query A // ∀ c, h.txnAt c q = r.txn }
 
 end Lanes.Db

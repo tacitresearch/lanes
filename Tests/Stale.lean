@@ -55,7 +55,7 @@ def atomic (h : Handler Q A) (start : Db) (ask : σ.In → Option (Txn σ.Out)) 
         | .ok (out, db') => (db', [.inl out])
         | .error _ => (db, [])
       | none => (db, [])
-    | .inr q => ((h.call q db).2, [.inr q])
+    | .inr q => ((h.call {} q db).2, [.inr q])
 
 variable (cfg : Db.Config) (port : Port σ Q A) (h : Handler Q A) (start : Db)
   (spec : Service (σ.In ⊕ Q) (σ.Out ⊕ Q) S)
@@ -66,8 +66,8 @@ def elsewhere (id : Nat) (d : Seen σ Q A S) (q : Q) : List (Seen σ Q A S) :=
   let (toSend, others, store, monitor) := d
   let sent := store.observe cfg ⟨id, q⟩
   let answers := List.eraseDups <| sent.worlds.flatMap fun w =>
-    (w.expand h w.fuel).flatMap fun w => (w.done.filter (·.1 == id)).map (·.2)
-  answers.filterMap fun a => (sent.allow h ⟨id, .committed a⟩).map fun store =>
+    (w.expand h (fun _ => [{}]) w.fuel).flatMap fun w => (w.done.filter (·.1 == id)).map (·.2)
+  answers.filterMap fun a => (sent.allow h (fun _ => [{}]) ⟨id, .committed a⟩).map fun store =>
     (toSend, others.erase q, store, (monitor.input spec (.inr q)).output (.inr q))
 
 /-- A request arrives, or the store answers a call of the system. -/
@@ -128,15 +128,16 @@ def count : Txn Int64 := do
   | _ => pure 0
 
 /-- `add` and `set` answer the count they left, `read` the count. -/
-def handler : Handler Ask Int64
-  | .add => do
-    let n ← count
-    discard <| Txn.upsert counter [.int 0, .int (n + 1)]
-    pure (n + 1)
-  | .read => count
-  | .set n => do
-    discard <| Txn.upsert counter [.int 0, .int n]
-    pure n
+def handler : Handler Ask Int64 where
+  txn
+    | .add => do
+      let n ← count
+      discard <| Txn.upsert counter [.int 0, .int (n + 1)]
+      pure (n + 1)
+    | .read => count
+    | .set n => do
+      discard <| Txn.upsert counter [.int 0, .int n]
+      pure n
 
 inductive In where
   | request (id : Nat) (q : Ask)
@@ -200,7 +201,7 @@ instance (kind : Kind) : (system kind).Inspect := {}
 /-- Each request is one transaction of the handler. -/
 def spec : Service (In ⊕ Ask) (Out ⊕ Ask) Db :=
   atomic (σ := sig) handler (Db.empty [counter]) fun
-    | .request id q => some ((Out.answered id ·) <$> handler q)
+    | .request id q => some ((Out.answered id ·) <$> handler.txn q)
     | .store _ => none
 
 /-- The check of `kind` on `requests`, with the transactions `others` of another instance.

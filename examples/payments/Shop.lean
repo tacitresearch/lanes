@@ -107,18 +107,18 @@ inductive Reply where
   | noted
   deriving DecidableEq, Repr, Hashable
 
-/-- Add the order and its charge, unless the order is there. -/
-def add (order amount : Int64) : Txn Bool := do
+/-- Add the order and its charge, the job `job`, unless the order is there. -/
+def add (job order amount : Int64) : Txn Bool := do
   match ← orders.get [.int order] with
   | some _ => pure false
   | none =>
     if ← orders.insert { id := order, amount, status := .placed } then
-      discard <| charges.enqueue (chargeKey order) { order, amount } 0
+      discard <| charges.enqueue job (chargeKey order) { order, amount } 0
       pure true
     else pure false
 
-def place (key : String) (order amount : Int64) : Txn Reply := do
-  if ← placed.once key (add order amount) then pure .placed else pure .refused
+def place (job : Int64) (key : String) (order amount : Int64) : Txn Reply := do
+  if ← placed.once key (add job order amount) then pure .placed else pure .refused
 
 /-- What a webhook says of its order: paid once it succeeded, which nothing undoes; declined if
 not paid yet. -/
@@ -136,10 +136,14 @@ def webhook (w : Webhook) : Txn Reply := do
     pure .noted
   | none => pure .noted
 
-def handler : Handler Action Reply
-  | .place key order amount => place key order amount
-  | .webhook w => webhook w
-  | .status order => do return .status ((← orders.get [.int order]).map (·.status))
+/-- A call is given one fresh id (`Handler.ids`), which the charge of an order placed takes as
+its job's id. -/
+def handler : Handler Action Reply where
+  ids := 1
+  txnAt c
+    | .place key order amount => place (c.id 0) key order amount
+    | .webhook w => webhook w
+    | .status order => do return .status ((← orders.get [.int order]).map (·.status))
 
 /-! ## The worker -/
 
@@ -176,11 +180,12 @@ def service (maxDeliveries : Nat) :
       Answer Webhook :=
   Effects.service Payments.lifecycle maxDeliveries
 
-/-- The worker's outsides: any clients, the store with the shop's transactions, and the payment
-service, which sends the webhooks. -/
+/-- The worker's outsides: any clients, the store with the shop's transactions, each call at one
+of the contexts `ctxs` gives it, and the payment service, which sends the webhooks. -/
 def world {D : Type} (clients : Outside sig D) (dbcfg : Db.Config) (config : Config) (start : Db)
-    (maxDeliveries : Nat) :=
-  Worker.world clients dbcfg (store config) start (service maxDeliveries) event
+    (maxDeliveries : Nat)
+    (ctxs : Db.Call (Action ⊕ Req) → List (Handler.Ctx (store config).ids) := fun _ => [{}]) :=
+  Worker.world clients dbcfg (store config) start (service maxDeliveries) event ctxs
 
 /-- The payments the service may have made for `order`, seen by the shop or not. -/
 def chargesFor {S : Type} (held : Rpc.State (Idempotent.State Int64 Charge Answer S)) (order : Int64) : Nat :=

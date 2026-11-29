@@ -13,6 +13,10 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Columns.table' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Columns.table
 
+-- Lanes.Db.Ids
+/-- info: 'Lanes.Db.Ids.Supply.given_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Ids.Supply.given_nodup
+
 -- Lanes.Db.Retry
 /-- info: 'Lanes.Db.Retry.backoff_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Retry.backoff_le

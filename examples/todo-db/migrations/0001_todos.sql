@@ -7,3 +7,5 @@ CREATE TABLE todos (
   done boolean NOT NULL
 );
 CREATE INDEX todos_by_title ON todos (owner, title);
+-- The to-dos' ids. Each instance takes 1024 at a time, so an add reads and writes no shared row.
+CREATE SEQUENCE lanes_ids AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;

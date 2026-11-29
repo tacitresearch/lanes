@@ -12,7 +12,9 @@ they are sent as (`Postgres.Sql.statement`, `Postgres.Sql.create`), what a reply
 (`Retry.next`), what the driver counts of a call (`Postgres.Typed.Tallies`), and the runs the
 model allows and refuses (`Db.State.run`): a lost `COMMIT`
 that took effect or not, or takes effect later; a failed call that never does; an answer that
-no order of the calls gives. `Tests/Oracle/Service/Db.lean` compares the same with PostgreSQL.
+no order of the calls gives; a call taking effect at any of the model's contexts; and the supply
+of ids (`Ids.Supply`) with its sequence's SQL. `Tests/Oracle/Service/Db.lean` compares the same
+with PostgreSQL.
 -/
 
 namespace Tests.Db
@@ -158,12 +160,13 @@ def countTests : List (String × Bool) :=
 /-- A counter: each call adds one to row 0, and answers the value it read. -/
 def counter : Table := { name := "counter", key := 1, columns := [{ name := "k", ty := .int }, { name := "n", ty := .int }] }
 
-def bump : Handler Unit Int64 := fun _ => do
-  let n ← match ← Txn.get counter [.int 0] with
-    | some [_, .int n] => pure n
-    | _ => pure 0
-  discard <| Txn.upsert counter [.int 0, .int (n + 1)]
-  pure n
+def bump : Handler Unit Int64 where
+  txn _ := do
+    let n ← match ← Txn.get counter [.int 0] with
+      | some [_, .int n] => pure n
+      | _ => pure 0
+    discard <| Txn.upsert counter [.int 0, .int (n + 1)]
+    pure n
 
 abbrev Event := Call Unit ⊕ Reply Int64
 
@@ -171,7 +174,7 @@ def call (id : Nat) : Event := .inl { id, request := () }
 def reply (id : Nat) (r : Result Int64) : Event := .inr { id, result := r }
 
 def allows (events : List Event) : Bool :=
-  (({ worlds := [{ db := Db.empty [counter] }] } : State Unit Int64).run {} bump events).isSome
+  (({ worlds := [{ db := Db.empty [counter] }] } : State Unit Int64).run {} bump (fun _ => [{}]) events).isSome
 
 def modelTests : List (String × Bool) :=
   [ ("typed store model: calls one after another read what the earlier wrote",
@@ -188,7 +191,63 @@ def modelTests : List (String × Bool) :=
       allows [call 0, call 1, reply 1 (.committed 0), reply 0 (.committed 1)]
         && !allows [call 0, call 1, reply 0 (.committed 0), reply 1 (.committed 0)]) ]
 
+/-! ## Contexts and ids -/
+
+def taken : Table := { name := "taken", key := 1, columns := [{ name := "id", ty := .int }] }
+
+/-- Insert a row under the call's id: whether the id was free. -/
+def claim : Handler Unit Bool where
+  ids := 1
+  txnAt c _ := Txn.insert taken [.int (c.id 0)]
+
+def at_ (id : Int64) : Handler.Ctx 1 := { block := #v[id] }
+
+def claims (ctxs : List (Handler.Ctx 1)) (events : List (Call Unit ⊕ Reply Bool)) : Bool :=
+  (({ worlds := [{ db := Db.empty [taken] }] } : State Unit Bool).run {} claim (fun _ => ctxs) events).isSome
+
+def contextTests : List (String × Bool) :=
+  let call := fun (id : Nat) => (.inl { id, request := () } : Call Unit ⊕ Reply Bool)
+  let reply := fun (id : Nat) (b : Bool) => (.inr { id, result := .committed b } : Call Unit ⊕ Reply Bool)
+  [ ("typed store model: two calls may be given two ids, or the same one",
+      claims [at_ 1, at_ 2] [call 0, reply 0 true, call 1, reply 1 true]
+        && claims [at_ 1, at_ 2] [call 0, reply 0 true, call 1, reply 1 false]),
+    ("typed store model: with one context, the second call finds its id taken",
+      claims [at_ 1] [call 0, reply 0 true, call 1, reply 1 false]
+        && !claims [at_ 1] [call 0, reply 0 true, call 1, reply 1 true]),
+    ("typed store model: each call given its own ids, both find theirs free",
+      (({ worlds := [{ db := Db.empty [taken] }] } : State Unit Bool).run {} claim (ownIds claim)
+          [call 0, reply 0 true, call 1, reply 1 true]).isSome
+        && !(({ worlds := [{ db := Db.empty [taken] }] } : State Unit Bool).run {} claim (ownIds claim)
+          [call 0, reply 0 true, call 1, reply 1 false]).isSome),
+    ("ids: a call takes what is held, and a block is fetched when too few are",
+      let s := Ids.Supply.refill 1 4 2
+      s == { next := 3, limit := 5 } && s.take 2 == (some 3, { next := 5, limit := 5 })
+        && (s.take 3).1 == none && (({} : Ids.Supply).take 1).1 == none
+        && (({} : Ids.Supply).take 0).1 == some 0),
+    ("ids: the moves of a process give no id twice",
+      ({} : Ids.Supply).given 4 [.fetched 1 2, .held 2, .held 1, .fetched 9 1, .fetched 5 4, .held 1]
+        == [1, 2, 3, 4, 9, 5, 6, 7, 8]),
+    ("ids: a context holds the ids from the first, in order",
+      (Ids.context { now_ms := 7 } 40 3).block == #v[40, 41, 42]
+        && (Ids.context { now_ms := 7 } 40 3).id 2 == 42 && (Ids.context { now_ms := 7 } 40 3).now_ms == 7),
+    ("ids: the sequence's statements, and where a block starts",
+      (Lanes.Postgres.Sql.Sequence.create {}).sql
+          == "CREATE SEQUENCE \"lanes_ids\" AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE"
+        && (Lanes.Postgres.Sql.Sequence.next {}).sql == "SELECT nextval('\"lanes_ids\"')::text"
+        && Lanes.Postgres.Sql.Sequence.fetched { rows := [[some "2049"]] } == some 2049
+        && Lanes.Postgres.Sql.Sequence.fetched { rows := [[some "0"]] } == none
+        && Lanes.Postgres.Sql.Sequence.fetched { rows := [[none]] } == none
+        && Lanes.Postgres.Sql.Sequence.fetched { rows := [] } == none),
+    ("ids: a sequence that is missing, of another increment, or that cycles is a difference",
+      let diff := Lanes.Postgres.Sql.sequencesDiff [{}]
+      diff [[some "lanes_ids", some "1024", some "false"]] == []
+        && diff [[some "other", some "1", some "false"], [some "lanes_ids", some "1024", some "false"]] == []
+        && diff [] == ["sequence missing: lanes_ids, increment 1024"]
+        && (diff [[some "lanes_ids", some "1", some "false"]]).length == 1
+        && (diff [[some "lanes_ids", some "1024", some "true"]]).length == 1
+        && Lanes.Postgres.Sql.sequencesDiff [] [[some "lanes_ids", some "1", some "false"]] == []) ]
+
 def tests : List (String × Bool) :=
-  meaningTests ++ sqlTests ++ retryTests ++ countTests ++ modelTests
+  meaningTests ++ sqlTests ++ retryTests ++ countTests ++ modelTests ++ contextTests
 
 end Tests.Db

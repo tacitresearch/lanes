@@ -15,6 +15,8 @@ CREATE TABLE posts (
   posted_s bigint NOT NULL,
   PRIMARY KEY (author, id)
 );
+-- A member's posts by when they were posted (`posts.byTime`).
+CREATE INDEX posts_by_time ON posts (author, posted_s);
 CREATE TABLE follows (
   follower text COLLATE "C" NOT NULL,
   followee text COLLATE "C" NOT NULL,
@@ -25,10 +27,14 @@ CREATE TABLE windows (
   start_s bigint NOT NULL,
   count bigint NOT NULL
 );
+-- The members so far, which only a sign-up reads and writes.
 CREATE TABLE counters (
   name text COLLATE "C" NOT NULL PRIMARY KEY,
   next bigint NOT NULL
 );
+-- The ids of posts and sessions (`Rookery.Serve.ids`). Each instance takes 1024 at a time, so a
+-- post or a log-in reads and writes no row that another one does.
+CREATE SEQUENCE lanes_ids AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;
 -- The API changes acted on (`Lanes.Db.Keys`): at most one a member.
 CREATE TABLE api_keys (
   key text COLLATE "C" NOT NULL PRIMARY KEY,

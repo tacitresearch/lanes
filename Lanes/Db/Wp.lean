@@ -283,21 +283,21 @@ theorem Query.wp_txn {α : Type} (q : Query α) (post : α → Db → Prop) (db 
     obtain ⟨ha, rfl⟩ := q.run_txn_ok.mp hrun
     exact h a ha
 
-/-- A handler keeps an invariant when each request's transaction, from a database that
-satisfies it, has it as a postcondition. -/
+/-- A handler keeps an invariant when each request's transaction, at each context and from a
+database that satisfies it, has it as a postcondition. -/
 theorem Preserves.of_wp {Q A : Type} {h : Handler Q A} {I : Db → Prop}
-    (hwp : ∀ q db, I db → (h q).wp (fun _ db' => I db') db) : Preserves h I :=
-  fun q db a db' hI hrun => (Txn.wp_iff _ _ db).mp (hwp q db hI) a db' hrun
+    (hwp : ∀ c q db, I db → (h.txnAt c q).wp (fun _ db' => I db') db) : Preserves h I :=
+  fun c q db a db' hI hrun => (Txn.wp_iff _ _ db).mp (hwp c q db hI) a db' hrun
 
 /-- A handler keeps an invariant when each request that is not a query has it as a
-postcondition: a query keeps every invariant. -/
+postcondition at each context: a query keeps every invariant. -/
 theorem Preserves.of_queries {Q A : Type} {h : Handler Q A} (queries : Queries h) {I : Db → Prop}
-    (hwp : ∀ q, queries q = none → ∀ db, I db → (h q).wp (fun _ db' => I db') db) :
+    (hwp : ∀ c q, queries q = none → ∀ db, I db → (h.txnAt c q).wp (fun _ db' => I db') db) :
     Preserves h I :=
-  Preserves.of_wp fun q db hI =>
+  Preserves.of_wp fun c q db hI =>
     match hq : queries q with
-    | none => hwp q hq db hI
-    | some r => r.property ▸ (r.val.wp_txn _ db).mpr fun _ _ => hI
+    | none => hwp c q hq db hI
+    | some r => r.property c ▸ (r.val.wp_txn _ db).mpr fun _ _ => hI
 
 /--
 `txn_wp [defs]` rewrites a goal about `Txn.wp` until it speaks of rows and tables only. It

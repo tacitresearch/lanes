@@ -79,15 +79,16 @@ def count : Query Int64 := do
   | _ => pure 0
 
 /-- `add` answers the count it left, `read` the count. -/
-def handler : Handler Ask Int64
-  | .add => do
-    let n ← count.txn
-    discard <| Txn.upsert counter [.int 0, .int (n + 1)]
-    pure (n + 1)
-  | .read => count.txn
+def handler : Handler Ask Int64 where
+  txn
+    | .add => do
+      let n ← count.txn
+      discard <| Txn.upsert counter [.int 0, .int (n + 1)]
+      pure (n + 1)
+    | .read => count.txn
 
 def queries : Queries handler
-  | .read => some ⟨count, rfl⟩
+  | .read => some ⟨count, fun _ => rfl⟩
   | .add => none
 
 abbrev Event := Call Ask ⊕ Reply Int64
@@ -98,7 +99,7 @@ def reply (id : Nat) (r : Result Int64) : Event := .inr { id, result := r }
 def start : Db := Db.empty [counter]
 
 def allows (events : List Event) : Bool :=
-  (({ worlds := [{ db := start }] } : State Ask Int64).run {} handler events).isSome
+  (({ worlds := [{ db := start }] } : State Ask Int64).run {} handler (fun _ => [{}]) events).isSome
 
 def modelTests : List (String × Bool) :=
   [ ("query: an application's queries are queries beside a worker's handler, whose requests are none",
@@ -171,7 +172,7 @@ def report :=
       .sometimes "the query reads the database after the write" fun w =>
         w.driver.1.answered.contains (2, 1),
       .sometimes "the query was sent, and lost, and the write still commits" fun w =>
-        w.driver.2.worlds.any (fun v => v.lost.contains .read) && w.driver.1.answered.contains (1, 1) ]
+        w.driver.2.worlds.any (fun v => v.lost.any (·.request == .read)) && w.driver.1.answered.contains (1, 1) ]
     {}
 
 def checkTests : List (String × Bool) :=
