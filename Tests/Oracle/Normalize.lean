@@ -120,6 +120,16 @@ def tests : List (String × Bool) :=
       nfcWithin 3 "e\u0301" == some "\u00E9" && nfcWithin 2 "e\u0301" == none
         && nfdWithin 3 "\u00E9" == some "e\u0301" && nfdWithin 2 "e\u0301a" == none
         && nfcWithin 0 "" == some "" && nfdWithin 0 "a" == none),
+    ("normalize: no character's NFD or NFC is over three times its bytes, U+0DDD's NFD and \
+        U+1D1C0's NFC are three times, and no composite is longer than the two it composes from",
+      let scalars := (List.range 0x110000).filter fun code => !(0xD800 ≤ code && code ≤ 0xDFFF)
+      scalars.all (fun code =>
+          let s := String.singleton (Char.ofNat code)
+          (nfd s).utf8ByteSize ≤ 3 * s.utf8ByteSize && (nfc s).utf8ByteSize ≤ 3 * s.utf8ByteSize)
+        && (nfd "\u0DDD").utf8ByteSize == 9 && (nfc (String.singleton (Char.ofNat 0x1D1C0))).utf8ByteSize == 12
+        && t.compositions.toList.all fun (key, composite) =>
+          composite.utf8Size ≤ (Char.ofNat (key / 0x110000)).utf8Size
+            + (Char.ofNat (key % 0x110000)).utf8Size),
     ("normalize: a hundred thousand marks in falling order of class",
       let marks := String.ofList ((List.replicate 50000 ['\u0301', '\u0323']).flatten)
       nfc ("a" ++ marks) == String.ofList
@@ -152,10 +162,8 @@ def digestTests : IO (List (String × Bool)) := do
 
 def megabyte : Nat := 1 <<< 20
 
-/-- A megabyte of text below U+00C0, the fastest of three readings, and a megabyte that composes
-at every third byte. The size is read from a reference so that the texts are normalized here and
-not when the program starts. -/
 def timingTests : IO (List (String × Bool)) := do
+  -- Read from a reference, so that the texts are normalized here and not when the program starts.
   let size ← (← IO.mkRef megabyte).get
   let plain := "".pushn 'a' size
   let accented := String.join (List.replicate (size / 3) "e\u0301") ++ "a"
