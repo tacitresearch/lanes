@@ -27,14 +27,16 @@ and in `examples/rookery`:
 3. The gate admits it, or answers `503` (`Http.served`).
 4. The relay, the library's actor that keeps nothing (`Db.Relay`), sends it to the store as a
    call under the request's id.
-5. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`
-   (`Postgres.Typed.Store.call`). The handler is a pure function from the request to one
-   transaction (`Handler`, `Txn`).
-6. The answer comes back to the relay as an input and goes out as an output, and the bridge
+5. The store makes the call's context: the time, a seed, and as many fresh ids as the handler
+   declares, taken from a block of a sequence (`Handler.Ctx`, `Ids.Supply`).
+6. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`
+   (`Postgres.Typed.Store.call`). The handler is a pure function from the context and the
+   request to one transaction (`Handler`, `Txn`).
+7. The answer comes back to the relay as an input and goes out as an output, and the bridge
    renders it.
 
-The store tries a transaction again on a conflict. The transaction is all the request does, so
-trying it again repeats nothing.
+The store tries a transaction again on a conflict, at the same context. The transaction is all
+the request does, so trying it again repeats nothing.
 
 An effect is a row.
 
@@ -117,7 +119,8 @@ the axiom gate that lists its theorems.
   `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Outside/Store/`. Gates:
   `Tests/Axioms/Services.lean`, `Tests/Axioms/Outside.lean`.
 - **The typed store**: durable state in PostgreSQL through typed tables and pure transactions,
-  `Q → Txn A`, run at `SERIALIZABLE` with retries. `Lanes/Db/`,
+  a `Handler Q A`, run at `SERIALIZABLE` with retries. A row's id is an input: a fresh id of
+  the call's context, from a sequence (`Lanes/Db/Ids.lean`). `Lanes/Db/`,
   `Lanes/Services/Postgres/Sql.lean`, `Lanes/Services/Postgres/IO/Db.lean`. Gate:
   `Tests/Axioms/Db.lean`.
 - **Jobs, the outbox and acting once**: work that must outlive the process is a row of a jobs

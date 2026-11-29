@@ -94,65 +94,83 @@ def Fits (block : Nat) : List Move → Prop
 def Supply.Within (block : Nat) (s : Supply) (ms : List Move) : Prop :=
   s.limit ≤ s.next ∨ ∃ c, c ≤ s.next ∧ s.limit ≤ c + block ∧ ∀ f ∈ fetches ms, Apart block c f
 
-/-- Every id given is one that was held, or of a block fetched since; and none is given
-twice. -/
+/-- The ids `out` are given once each, and each was held by `s` or is of a block the moves
+`ms` fetch. -/
+def Supply.Gives (block : Nat) (s : Supply) (ms : List Move) (out : List Nat) : Prop :=
+  out.Nodup ∧ ∀ x ∈ out, (s.next ≤ x ∧ x < s.limit) ∨ ∃ f ∈ fetches ms, f ≤ x ∧ x < f + block
+
+/-- A run of ids before ids that are all outside it has no id twice. -/
+theorem nodup_range'_append {a n : Nat} {rest : List Nat} (hnd : rest.Nodup)
+    (hout : ∀ x ∈ rest, x < a ∨ a + n ≤ x) : (List.range' a n ++ rest).Nodup :=
+  List.nodup_append.mpr ⟨List.nodup_range', hnd, fun x hx y hy hxy => by
+    have := List.mem_range'_1.mp hx
+    have := hout y hy
+    omega⟩
+
+/-- A call that takes `n` of the ids held, before moves that give what is left once each. -/
+theorem Supply.gives_held {block n : Nat} {s : Supply} {ms : List Move} {rest : List Nat}
+    (hn : s.next + n ≤ s.limit) (hwithin : s.Within block ms)
+    (hrest : Supply.Gives block { s with next := s.next + n } ms rest) :
+    Supply.Gives block s ms (List.range' s.next n ++ rest) := by
+  obtain ⟨hnd, hmem⟩ := hrest
+  refine ⟨nodup_range'_append hnd fun x hx => ?_, fun x hx => ?_⟩
+  · rcases hmem x hx with h | ⟨f, hf, h⟩
+    · exact .inr h.1
+    · rcases hwithin with he | ⟨c, hc, hl, ha⟩
+      · omega
+      · rcases ha f hf with h' | h' <;> omega
+  · rcases List.mem_append.mp hx with hx | hx
+    · have := List.mem_range'_1.mp hx
+      exact .inl (by omega)
+    · rcases hmem x hx with h | h
+      · exact .inl ⟨by have := h.1; simp only at this; omega, h.2⟩
+      · exact .inr h
+
+/-- A call that takes `n` ids of a block fetched at `first`, apart from the blocks fetched
+after, before moves that give what is left of it once each. -/
+theorem Supply.gives_fetched {block first n : Nat} {s : Supply} {ms : List Move} {rest : List Nat}
+    (hn : n ≤ block) (hapart : ∀ f ∈ fetches ms, Apart block first f)
+    (hrest : Supply.Gives block (Supply.refill first block n) ms rest) :
+    Supply.Gives block s (.fetched first n :: ms) (List.range' first n ++ rest) := by
+  obtain ⟨hnd, hmem⟩ := hrest
+  simp only [Supply.refill] at hmem
+  refine ⟨nodup_range'_append hnd fun x hx => ?_, fun x hx => ?_⟩
+  · rcases hmem x hx with h | ⟨f, hf, h⟩
+    · exact .inr h.1
+    · rcases hapart f hf with h' | h' <;> omega
+  · rcases List.mem_append.mp hx with hx | hx
+    · have := List.mem_range'_1.mp hx
+      exact .inr ⟨first, List.mem_cons_self, by omega⟩
+    · rcases hmem x hx with h | ⟨f, hf, h⟩
+      · exact .inr ⟨first, List.mem_cons_self, by omega⟩
+      · exact .inr ⟨f, List.mem_cons_of_mem _ hf, h⟩
+
+/-- Every id the moves give was held or is of a block they fetch, and none is given twice. -/
 theorem Supply.given_spec (block : Nat) : ∀ (ms : List Move) (s : Supply), Fits block ms →
     (fetches ms).Pairwise (Apart block) → s.Within block ms →
-    (s.given block ms).Nodup ∧ ∀ x ∈ s.given block ms,
-      (s.next ≤ x ∧ x < s.limit) ∨ ∃ f ∈ fetches ms, f ≤ x ∧ x < f + block := by
+    Supply.Gives block s ms (s.given block ms) := by
   intro ms
   induction ms with
-  | nil => intro s _ _ _; simp [Supply.given]
+  | nil => intro s _ _ _; simp [Supply.given, Supply.Gives]
   | cons m ms ih =>
     intro s hfit hpair hwithin
     cases m with
     | held n =>
-      simp only [fetches] at hpair hwithin ⊢
+      simp only [fetches] at hpair hwithin
       simp only [Supply.given, Supply.move, Supply.take]
       by_cases hn : s.next + n ≤ s.limit
       · simp only [hn, ↓reduceIte]
-        have hwithin' : Supply.Within block { s with next := s.next + n } ms := by
-          rcases hwithin with he | ⟨c, hc, hl, ha⟩
-          · exact .inl (by simp only; omega)
-          · exact .inr ⟨c, by simp only; omega, hl, ha⟩
-        obtain ⟨hnd, hmem⟩ := ih { s with next := s.next + n } hfit hpair hwithin'
-        refine ⟨List.nodup_append.mpr ⟨List.nodup_range', hnd, fun x hx y hy hxy => ?_⟩,
-          fun x hx => ?_⟩
-        · subst hxy
-          have hx := List.mem_range'_1.mp hx
-          rcases hmem x hy with h | ⟨f, hf, h⟩
-          · simp only at h; omega
-          · rcases hwithin with he | ⟨c, hc, hl, ha⟩
-            · omega
-            · rcases ha f hf with h' | h' <;> omega
-        · rcases List.mem_append.mp hx with hx | hx
-          · have hx := List.mem_range'_1.mp hx
-            exact .inl (by omega)
-          · rcases hmem x hx with h | h
-            · exact .inl (by simp only at h; omega)
-            · exact .inr h
+        refine Supply.gives_held hn hwithin (ih _ hfit hpair ?_)
+        rcases hwithin with he | ⟨c, hc, hl, ha⟩
+        · exact .inl (by simp only; omega)
+        · exact .inr ⟨c, by simp only; omega, hl, ha⟩
       · simp only [hn, ↓reduceIte, List.nil_append]
         exact ih s hfit hpair hwithin
     | fetched first n =>
       simp only [fetches, List.pairwise_cons] at hpair
-      simp only [Fits] at hfit
-      simp only [Supply.given, Supply.move, Supply.refill, fetches]
-      have hwithin' : Supply.Within block { next := first + n, limit := first + block } ms :=
-        .inr ⟨first, by simp only; omega, Nat.le_refl _, hpair.1⟩
-      obtain ⟨hnd, hmem⟩ := ih _ hfit.2 hpair.2 hwithin'
-      refine ⟨List.nodup_append.mpr ⟨List.nodup_range', hnd, fun x hx y hy hxy => ?_⟩,
-        fun x hx => ?_⟩
-      · subst hxy
-        have hx := List.mem_range'_1.mp hx
-        rcases hmem x hy with h | ⟨f, hf, h⟩
-        · simp only at h; omega
-        · rcases hpair.1 f hf with h' | h' <;> omega
-      · rcases List.mem_append.mp hx with hx | hx
-        · have hx := List.mem_range'_1.mp hx
-          exact .inr ⟨first, List.mem_cons_self, by omega⟩
-        · rcases hmem x hx with h | ⟨f, hf, h⟩
-          · exact .inr ⟨first, List.mem_cons_self, by simp only at h; omega⟩
-          · exact .inr ⟨f, List.mem_cons_of_mem _ hf, h⟩
+      simp only [Supply.given, Supply.move]
+      exact Supply.gives_fetched hfit.1 hpair.1 (ih _ hfit.2 hpair.2
+        (.inr ⟨first, by simp only [Supply.refill]; omega, Nat.le_refl _, hpair.1⟩))
 
 /-- **No id twice.** A process that starts with nothing held gives no id to two calls, whatever
 its moves, when no call takes more than a block and the blocks it fetches are disjoint. -/

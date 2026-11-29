@@ -299,7 +299,7 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 
 ## The typed store
 
-- An invariant of the database that every transaction of a handler keeps holds in every database the model allows after every run, with lost `COMMIT`s, failures and calls taking effect late. proved: `Db.invariant`. trusts: PostgreSQL behaves like the model ("Models of external services")
+- An invariant of the database that every transaction of a handler keeps, at every context, holds in every database the model allows after every run, with lost `COMMIT`s, failures, calls taking effect late, and whatever moment and ids each call is given. proved: `Db.invariant`. trusts: PostgreSQL behaves like the model ("Models of external services")
 - The relay, the system of an application whose logic is a handler, hands over nothing of its own in any run under every environment model: a call is of a request that came in before, under its id; an answer is a reply's that committed under that id; a failure is of a reply that did not commit. proved: `Relay.output_relayed`, `Relay.call_requested`, `Relay.answered_committed`, `Relay.failed_replied`. checked: `Tests/Relay.lean`
 - A call that committed after retries answers what one run of its transaction answers on the state it committed against, and leaves that run's state. proved: `Retry.loop_committed`. trusts: "The typed store's driver"
 - Before each new attempt the driver waits at least half of `backoff_ms` doubled once for each attempt before, and at most `backoffMax_ms`. proved: `Retry.half_le_backoff`, `Retry.backoff_le`. trusts: "The typed store's driver"
@@ -312,14 +312,18 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 - The operations' meaning, their SQL, the reading of replies, the retry decision and the model's litmus runs pass their tests. tested: `Tests/Db.lean`
 - A transaction each of whose operations writes a table only under keys of a set leaves every row of that table whose key is outside it as it was. proved: `Txn.All.others`
 - A transaction's weakest precondition, defined by recursion on the transaction, holds of a database exactly when every run from it that commits ends in the postcondition. proved: `Txn.wp_iff`
-- A handler keeps an invariant when each request's transaction, from every database that satisfies it, has it as a postcondition. proved: `Preserves.of_wp`
+- A handler keeps an invariant when each request's transaction, at each context and from every database that satisfies it, has it as a postcondition. proved: `Preserves.of_wp`
+- A process gives no id to two calls, whatever its calls and its fetches of a block, when no call takes more than a block and the blocks fetched are disjoint. proved: `Ids.Supply.given_nodup`. trusts: a PostgreSQL sequence gives each block once, and the driver follows the supply ("The typed store's driver")
+- Two stores on one sequence, 48 calls at once and 4 calls to a block, give every call ids that were free on PostgreSQL 17; a sequence that is missing or of another increment is found. tested: `Tests/Oracle/Service/Db.lean`
+- The model runs a call at any context it is given, two calls at one context included, and the supply's moves and the sequence's SQL pass their tests. tested: `Tests/Db.lean`
 - The weakest precondition of a `bind` is that of its parts, and that of a read is a statement about the table's rows at a database left as it was. proved: `Txn.wp_bind`, `Txn.wp_get`, `Txn.wp_scan`, `TableOf.wp_get`, `TableOf.wp_scan`, `TableOf.wp_lookup`
 - A property of every row of a typed table holds of what a read of the table answers, and is kept by a write of a value that has it, by a delete, and by an operation on a table of another name. proved: `TableOf.Every.get`, `TableOf.Every.scan`, `TableOf.Every.insert`, `TableOf.Every.update`, `TableOf.Every.upsert`, `TableOf.Every.delete`, `TableOf.Every.other`
 - `txn_wp` rewrites the weakest precondition of every operation, typed and untyped, to a goal about rows that `grind` closes for a property of every row. tested: `Tests/Wp.lean`
-- At its start an application runs the migrations not yet run, each once even with instances started at once, and refuses to start when the tables it declares differ from the database's. trusted: `TRUSTED.md`, "The typed store's driver". tested: `examples/counter/Check.lean`, `examples/rookery/Rookery/Live.lean`
+- At its start an application runs the migrations not yet run, each once even with instances started at once, and refuses to start when the tables it declares, or the sequence its ids come from, differ from the database's. trusted: `TRUSTED.md`, "The typed store's driver". tested: `examples/counter/Check.lean`, `examples/rookery/Rookery/Live.lean`, `Tests/Oracle/Service/Db.lean`
 - SQL migrations leave exactly the tables, columns, types, nullability and primary keys the schema declares. Indexes are not compared. tested: `Tests/Oracle/Service/Db.lean`
 - limit: The model has a call take effect in an order that follows real time. That PostgreSQL's `SERIALIZABLE` does so for transactions that do not overlap is tested on recorded runs, not documented.
-- limit: No SQL arithmetic, `LIKE`, floats, JSON, joins or engine-assigned ids: that logic is in Lean. Key and index columns are never `NULL`.
+- limit: No SQL arithmetic, `LIKE`, floats, JSON, joins or ids assigned inside a statement: that logic is in Lean, and an id is an input of the handler. Key and index columns are never `NULL`.
+- limit: Ids are not in the order of time across instances, and are not dense: each instance holds a block of a sequence, and a call that uses none of its ids leaves a gap. What is newest is said by a time column.
 - limit: A write that would take a key or a unique value already taken does nothing and answers `false`.
 - limit: A lost `COMMIT` is not in the recorded runs of the typed store. The key-value store's runs record one at the protocol.
 
@@ -340,7 +344,6 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 - limit: A lease (`lease_ms`) must outlast an attempt (`attempt_ms`) on the worker's clock, or a job may be attempted twice at once. The key makes the second take no effect.
 - limit: An attempt counts at its claim: a worker that dies between a claim and the attempt spends one.
 - limit: A claim, an attempt or a finish lost, or a restart, leaves the job leased. It is due again when the lease runs out.
-- limit: Ids are one more than the largest: a table whose newest rows are deleted gives their ids again, and with them their idempotency keys. Jobs that are over are kept.
 - limit: That a job is attempted until it is done or given up, in every fair run, is not one theorem: the store's model may fail every call.
 
 ## Behaviours: servers and acting once
