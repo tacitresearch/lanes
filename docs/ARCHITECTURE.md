@@ -31,8 +31,9 @@ as in what `lanes new` writes (`examples/counter`) with PostgreSQL in the clear 
 `examples/rookery`, which has `arrive` and streams, is served on tasks, as the last paragraph
 here says:
 
-1. The server reads it (`Http.Conn`), on the loop of the core that accepted its connection
-   (`Http.serveCores`).
+1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
+   (`Http.serveCores`). One thread accepts, and gives each connection to the core that holds
+   the fewest (`Http.Acceptor`).
 2. The bridge takes out what must not enter the system and parses the rest into an input
    (`Bridge.prepare`, `Bridge.decode`).
 3. The gate admits it, or answers `503` (`Gate.admit`).

@@ -9,8 +9,9 @@ import Tests.Ops
 /-!
 `Http.serveCores` over sockets, with a store made on each core's thread that holds no socket:
 a call that ends at a later tick, a request the gate refuses meanwhile, a call that ends at
-once, the operators' endpoints with the counts of every core, readiness while draining, and a
-stop with a request in flight.
+once, the operators' endpoints with the counts of every core, readiness while draining, a
+stop with a request in flight, where the acceptor puts connections that stay, close and come
+and go at once, and a core that cannot start.
 -/
 
 namespace Tests.CoresLive
@@ -142,7 +143,74 @@ def spread : IO (List (String × Bool)) := do
     ("cores: a request in flight when the server stops is answered 503",
       (stopped.toOption.map (·.status)) == some 503) ]
 
+open Std Std.Async in
+def connect (port : UInt16) : Async TCP.Socket.Client := do
+  let socket ← TCP.Socket.Client.mk
+  socket.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
+  return socket
+
+open Std Std.Async in
+/-- Whether a new connection is closed with nothing sent, within two seconds. -/
+def refusedAt (port : UInt16) : Async Bool := do
+  let socket ← connect port
+  Async.race (do return (← socket.recv? 16).isNone) (do Async.sleep 2000; return false)
+
+def untilHeld (server : Running) (want : Array Nat) : IO Bool := do
+  for _ in [0:300] do
+    if (← server.connections) == want then return true
+    IO.sleep 10
+  return false
+
+/-- Four cores with room for six connections between them. -/
+def placed : IO (List (String × Bool)) := do
+  let calls ← IO.mkRef ([] : List Q)
+  let held : IO.Promise Unit ← IO.Promise.new
+  let lines ← IO.mkRef #[]
+  let server ← serveCores bridge (backend calls held)
+    { port := 0, cores := 4, connections_max := 6, ops := Tests.Ops.opsConfig lines }
+  let some port := server.port | return [("cores: the server reports its port", false)]
+  let mut sockets := #[]
+  for _ in [0:6] do sockets := sockets.push (← (connect port).block)
+  let even ← untilHeld server #[2, 2, 1, 1]
+  let refused ← (refusedAt port).block
+  for socket in [sockets[0]?, sockets[4]?].filterMap id do socket.close
+  let emptied ← untilHeld server #[0, 2, 1, 1]
+  for _ in [0:2] do sockets := sockets.push (← (connect port).block)
+  let refilled ← untilHeld server #[2, 2, 1, 1]
+  for socket in sockets do (try socket.close catch _ => pure ())
+  let closed ← untilHeld server #[0, 0, 0, 0]
+  let page ← (Tests.Web.fetch port "/metrics").block
+  for _ in [0:300] do (← (connect port).block).close
+  let churned ← untilHeld server #[0, 0, 0, 0]
+  let mut statuses := []
+  for _ in [0:8] do statuses := (← get port "abort").status :: statuses
+  let idle ← (connect port).block
+  server.stop.block
+  let ended ← (do return (← idle.recv? 16).isNone : Std.Async.Async Bool).block
+  return [
+    ("cores: six connections over four cores are held two, two, one and one", even),
+    ("cores: a connection past connections_max is closed, and counted",
+      refused && Tests.Ops.valueOf page "lanes_http_connections_refused_total" == some 1),
+    ("cores: connections that close leave room on their core, which the next two fill",
+      emptied && refilled && closed),
+    ("cores: after 300 connections that close at once no core holds one, and requests are answered",
+      churned && statuses.all (· == 504) && statuses.length == 8),
+    ("cores: a stop closes a connection that sent nothing", ended) ]
+
+/-- A server one of whose cores cannot start does not start, and says why. -/
+def unstarted : IO (List (String × Bool)) := do
+  let failing : Cores.Backend Q A := fun seat => do
+    if seat.index == 1 then throw (IO.userError "no store on core 1")
+    return { call := fun _ => pure (), ready := fun _ _ => pure (), tick := pure ()
+             wakeAt := pure none, stop := pure () }
+  let started ← (serveCores bridge failing { port := 0, cores := 3 }).toBaseIO
+  return [
+    ("cores: a server with a core that cannot start throws what the core threw",
+      match started with
+      | .error e => toString e == "no store on core 1"
+      | .ok _ => false) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← gated) ++ (← spread)
+  return (← gated) ++ (← spread) ++ (← placed) ++ (← unstarted)
 
 end Tests.CoresLive
