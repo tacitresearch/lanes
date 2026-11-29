@@ -331,8 +331,17 @@ import Lanes.Services
 /-- info: 'Lanes.S3.Multipart.Flow.done_completed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Multipart.Flow.done_completed
 
-/-- info: 'Lanes.S3.Multipart.Flow.checking_completing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.checking_completing
+/-- info: 'Lanes.S3.Multipart.Flow.checking_gone' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.checking_gone
+
+/-- info: 'Lanes.S3.Multipart.Flow.aborting_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.aborting_sent
+
+/-- info: 'Lanes.S3.Multipart.Flow.aborting_unsent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.aborting_unsent
+
+/-- info: 'Lanes.S3.Multipart.Flow.failed_settled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.failed_settled
 
 -- Lanes.Services.S3.MultipartModel
 /-- info: 'Lanes.Multipart.read_listed' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -14,7 +14,7 @@ a bucket made for the run:
   with the first part 1's ETag and one with an ETag no part has, both refused, the Complete with
   the parts listed, made twice, and the object read;
 - an upload of two parts under 5 MiB, whose Complete is refused, aborted, a part sent after the
-  abort, and the key read.
+  abort, the key read, and a Complete after the abort, refused as gone.
 
 A part is recorded as its size and its MD5 and SHA-256, not its bytes, and the model's tag of a
 part is the ETag S3 gives it, the MD5 in quotes; an object read is recorded as its pieces, cut at
@@ -110,6 +110,7 @@ def answerJson (status : Nat) (code : String) : Rpc.Reply Ans → Json
   | .answer .aborted => Json.mkObj [("answer", "aborted")]
   | .answer (.found vs) => Json.mkObj [("answer", "found"), ("parts", .arr (vs.map (·.json)).toArray)]
   | .answer .missing => Json.mkObj [("answer", "missing")]
+  | .answer .gone => Json.mkObj [("answer", "gone")]
   | .answer .refused => Json.mkObj [("answer", "refused"), ("status", status), ("code", code)]
 
 def readAnswer (j : Json) : Option (Rpc.Reply Ans) := do
@@ -123,6 +124,7 @@ def readAnswer (j : Json) : Option (Rpc.Reply Ans) := do
     let parts ← (j.getObjVal? "parts" >>= Json.getArr?).toOption
     return .answer (.found (← parts.toList.mapM readDigest))
   | "missing" => return .answer .missing
+  | "gone" => return .answer .gone
   | "refused" => return .answer .refused
   | _ => none
 
@@ -188,6 +190,7 @@ def Run.modelled (r : Run) (sizes : List Nat) : Option Answer → IO (Rpc.Reply 
   | none => return .unknown
   | some (.started id) => return .answer (.created (← r.upload id))
   | some (.stored (some t)) => return .answer (.stored t)
+  | some (.refused _ "NoSuchUpload") => return .answer .gone
   | some (.completed _) => return .answer .completed
   | some .deleted => return .answer .aborted
   | some (.object _ body) => return .answer (.found ((pieces body sizes).map digest))
@@ -309,6 +312,7 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   let aborted ← r.call (.abortUpload (k small) id3) (some (.abort (← r.upload id3)))
   let afterAbort ← r.part small id3 ⟨1, by decide⟩ "x".toUTF8
   let nothing ← r.get small []
+  let late ← r.complete small id3 [(1, etagOf s1), (2, etagOf s2)]
   let head ← r.call (.head (k "big/a.bin")) none
   let lines := (← r.lines.get).toList
   return ([
@@ -327,6 +331,8 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
       tooSmall == some (.refused 400 "EntityTooSmall") && aborted == some .deleted
         && goneOrKnown afterAbort),
     ("s3 multipart on moto: the aborted upload's key holds nothing", nothing == some .missing),
+    (s!"s3 multipart on moto: a Complete of the aborted upload is refused as gone: {said late}",
+      late == some (.refused 404 "NoSuchUpload")),
     ("s3 multipart on moto: a `HEAD` of the completed object answers the ETag the Complete did",
       match head, phase with
       | some (.found info), .done (some e) => info.etag == some e

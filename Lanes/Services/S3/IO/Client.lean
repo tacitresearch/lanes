@@ -60,7 +60,8 @@ def exchange (b : Bucket) (creds : SigV4.Source) (op : Op) (config : Client.Conf
   return (← Client.exchange call config).map (interpret op)
 
 /-- Uploads `body` to `key` in parts, as `flow` decides, and returns where the flow ended:
-`done` with the object's ETag, or `failed` with why. -/
+`done` with the object's ETag, `failed` with why, or `unknown` when a Complete was sent and
+neither its abort nor the check after it was answered. -/
 def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : ByteArray)
     (config : Client.Config := {}) : Async Multipart.Phase := do
   let mut f := flow

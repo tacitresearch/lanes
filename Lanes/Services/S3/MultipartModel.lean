@@ -20,14 +20,19 @@ sent may take effect whatever its answer, so a read may see the object it lists.
 answered `completed` only for a listing whose every part was sent, with that tag, and only with
 one listing an upload: a Complete sent again with the same listing is answered as the first, and
 one with another listing is refused. After an abort answered, nothing of the upload completes.
+A call is answered `gone`, S3's `NoSuchUpload`, only for an upload never begun or one a
+Complete or an abort was sent for by another call: the upload was completed or aborted. A read
+that finds nothing at the key of an upload that is gone settles it: it did not complete, and
+no Complete of it takes effect after.
 An object at a key before the run (`present`) may be read at any time, as may one a Complete
 lists: the model does not say which of two objects written to a key a read sees.
 
 Proved, in every run the model allows (`Multipart.read_listed`): an object a read is answered
 with was there before the run, or consists exactly of the parts some Complete of its key listed,
 in order, each one sent as that part of that upload, with the tag listed; and a Complete is
-answered `completed` only for such a listing (`Multipart.completed_sent`). Not modelled: ListParts, the order between two
-uploads of one key (a read may see either), part sizes, and the time a call takes.
+answered `completed` only for such a listing (`Multipart.completed_sent`). Not modelled:
+ListParts, the order between two uploads of one key (a read may see either), part sizes, and
+the time a call takes.
 -/
 
 @[expose] public section
@@ -49,6 +54,8 @@ inductive Answer (V T : Type) where
   | aborted
   | found (object : List V)
   | missing
+  /-- No such upload: it was completed or aborted, or never begun. -/
+  | gone
   /-- An error, which may have come after the request took effect. -/
   | refused
   deriving DecidableEq, Repr, Hashable
@@ -64,8 +71,13 @@ structure State (K V T : Type) where
   completions : List (Nat × K × List (Nat × T))
   /-- The listing each upload's Complete was answered `completed` with. -/
   completed : List (Nat × List (Nat × T))
-  /-- The uploads whose abort was answered. -/
+  /-- Every abort sent, which may take effect. -/
+  aborts : List Nat
+  /-- The uploads that cannot complete: an abort was answered, or the upload was gone and its
+  key held nothing. -/
   aborted : List Nat
+  /-- The uploads a call was answered `gone` for. -/
+  gone : List Nat
   /-- Every object a read was answered with, under its key. -/
   read : List (K × List V)
   deriving DecidableEq, Repr, Hashable
@@ -103,15 +115,25 @@ def State.readable (d : State K V T) (tag : V → T) (key : K) (vs : List V) : B
 def State.done (d : State K V T) (key : K) : Bool :=
   d.completed.any fun (u, _) => (u, key) ∈ d.uploads
 
+/-- Whether `upload` may be gone when `request` arrives: never begun, or a Complete or an abort
+of it was sent by another call. -/
+def State.mayBeGone (d : State K V T) (upload : Nat) (request : Request K V T) : Bool :=
+  let own := match request with
+    | .complete .. | .abort _ => 1
+    | .create _ | .part .. | .get _ => 0
+  !d.uploads.any (·.1 == upload)
+    || own < (d.completions.filter (·.1 == upload)).length + (d.aborts.filter (· == upload)).length
+
 def server (tag : V → T) (present : List (K × List V) := []) :
     Rpc.Server (State K V T) (Request K V T) (Answer V T) Empty where
-  init := ⟨[], [], [], [], [], [], []⟩
+  init := ⟨[], [], [], [], [], [], [], [], []⟩
   receive d call :=
     let d := { d with open_ := (call.id, call.request) :: d.open_ }
     match call.request with
     | .part u n v => { d with sent := (u, n, v) :: d.sent }
     | .complete k u listing => { d with completions := (u, k, listing) :: d.completions }
-    | _ => d
+    | .abort u => { d with aborts := u :: d.aborts }
+    | .create _ | .get _ => d
   answer d call a := do
     let (_, request) ← d.open_.find? (·.1 == call)
     let d' := { d with open_ := d.open_.filter (·.1 != call) }
@@ -130,8 +152,14 @@ def server (tag : V → T) (present : List (K × List V) := []) :
         some { d' with aborted := u :: d.aborted }
       else none
     | .get key, .found vs =>
-      if (key, vs) ∈ present || d.readable tag key vs then some { d' with read := (key, vs) :: d.read } else none
-    | .get key, .missing => if d.done key then none else some d'
+      if (key, vs) ∈ present || d.readable tag key vs then
+        some { d' with read := (key, vs) :: d.read }
+      else none
+    | .get key, .missing =>
+      if d.done key then none
+      else some { d' with aborted := (d.gone.filter fun u => (u, key) ∈ d.uploads) ++ d.aborted }
+    | .part u _ _, .gone | .complete _ u _, .gone | .abort u, .gone =>
+      if d.mayBeGone u request then some { d' with gone := u :: d.gone } else none
     | _, .refused => some d'
     | _, _ => none
 
@@ -249,11 +277,11 @@ theorem sound_answer (tag : V → T) (present : List (K × List V)) (d : State K
         exact .inr ⟨u, listing, hc, matches_parts (d := d) hm⟩
       · exact hread k ws hmem
     · cases h
-  · split at h
-    · cases h
-    · cases h; exact hdrop
-  · cases h; exact hdrop
-  · cases h
+  all_goals
+    try split at h
+    all_goals first
+      | (cases h; done)
+      | (cases h; exact ⟨hread, hcomp⟩)
 
 theorem sound_after {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
     (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}

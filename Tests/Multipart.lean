@@ -149,8 +149,8 @@ def toS3 (code : String) : Reply → Option S3.Answer
   | .answer .aborted => some .deleted
   | .answer (.found vs) => some (.found { size := vs.foldl (fun n r => n + (r.2 - r.1)) 0, etag := some (objectTag vs) })
   | .answer .missing => some .missing
-  | .answer .refused => some (.refused (if code == "NoSuchUpload" then 404
-      else if code == "InvalidPart" then 400 else 500) code)
+  | .answer .gone => some (.refused 404 "NoSuchUpload")
+  | .answer .refused => some (.refused (if code == "InvalidPart" then 400 else 500) code)
 
 structure FState where
   flow : Flow := flow
@@ -207,12 +207,10 @@ def samples (d : Rpc.State Store) : List FIn :=
     let lost := [FIn.reply call .unknown, .reply call (.answer .refused) "InternalError"]
     match ((d.server.open_.find? (·.1 == call)).map (·.2) : Option Request) with
     | some (.create _) => .reply call (.answer (.created (d.server.uploads.length + 7))) :: lost
-    | some (.part _ _ r) => .reply call (.answer (.stored (tag r))) :: lost
-    | some (.complete ..) => .reply call (.answer .completed)
-        :: .reply call (.answer .refused) "NoSuchUpload" :: .reply call (.answer .refused) "InvalidPart"
-        :: lost
-    | some (.abort _) => .reply call (.answer .aborted) :: .reply call (.answer .refused) "NoSuchUpload"
-        :: lost
+    | some (.part _ _ r) => .reply call (.answer (.stored (tag r))) :: .reply call (.answer .gone) :: lost
+    | some (.complete ..) => .reply call (.answer .completed) :: .reply call (.answer .gone)
+        :: .reply call (.answer .refused) "InvalidPart" :: lost
+    | some (.abort _) => .reply call (.answer .aborted) :: .reply call (.answer .gone) :: lost
     | some (.get _) => .reply call (.answer .missing)
         :: (foreign :: objects d.server).map (fun o => .reply call (.answer (.found o))) ++ lost
     | none => []
@@ -232,11 +230,19 @@ def phase (w : FW) : Phase := (w.state.state ()).flow.phase
               || w.driver.server.read.any (·.2 == plannedObject))),
       .always "failed only when no Complete was answered completed" fun w =>
         !(phase w matches .failed _) || w.driver.server.completed.isEmpty,
+      .always "failed only when no Complete sent can still make the object" fun w =>
+        !(phase w matches .failed _) || w.driver.server.completions.all fun (u, _, _) =>
+          u ∈ w.driver.server.aborted || u ∈ w.driver.server.gone,
       .sometimes "done" fun w => phase w matches .done _,
       .sometimes "done after a lost Complete, by its HEAD" fun w =>
         phase w matches .done _ && w.driver.server.completed.isEmpty,
       .sometimes "failed on an object of the plan's size that was there before" fun w =>
         phase w matches .failed _ && w.driver.server.read.any (·.2 == foreign),
+      .sometimes "failed with a Complete sent, by an abort answered" fun w =>
+        phase w matches .failed _ && !w.driver.server.completions.isEmpty
+          && w.driver.server.gone.isEmpty,
+      .sometimes "unknown, a Complete sent and the abort not answered" fun w =>
+        phase w matches .unknown _ && w.driver.server.gone.isEmpty,
       .sometimes "a part sent twice" fun w =>
         w.driver.server.sent.length > (w.driver.server.sent.eraseDups).length,
       .sometimes "complete sent twice" fun w => w.driver.server.completions.length ≥ 2,
@@ -253,13 +259,12 @@ def answers : List (Option S3.Answer) :=
     some (.parts { parts := [] }), some .missing, some (.refused 404 "NoSuchUpload"),
     some (.refused 403 "AccessDenied"), some (.refused 503 "SlowDown"), some .unreadable ]
 
-/-- Where each of `answers` takes the flow from `p`, a letter each: `-` when it stays. -/
-def outcomes (p : Phase) : String :=
+def outcomes (p : Phase) (attempts : Nat := 0) : String :=
   String.ofList <| answers.map fun a =>
-    let q := ({ flow with phase := p }.answer a).phase
+    let q := ({ flow with phase := p, attempts }.answer a).phase
     if q == p then '-' else match q with
       | .creating => 'n' | .uploading .. => 'u' | .completing .. => 'c' | .checking _ => 'k'
-      | .aborting .. => 'a' | .done _ => 'd' | .failed _ => 'f'
+      | .aborting .. => 'a' | .done _ => 'd' | .failed _ => 'f' | .unknown _ => 'x'
 
 def flowTests : List (String × Bool) :=
   match S3.Manifest.of? ((List.range plan.count).filterMap fun i =>
@@ -271,14 +276,18 @@ def flowTests : List (String × Bool) :=
       ("multipart flow: creating, only an upload begun moves on", outcomes .creating == "---------u-------"),
       ("multipart flow: uploading, only a part stored with its ETag moves on",
         outcomes (.uploading "7" []) == "--u--------------"),
-      ("multipart flow: completing, a lost answer is marked, a refusal aborts, a gone upload fails",
-        outcomes (.completing "7" m false) == "caaaaaaaaadaafa--"),
-      ("multipart flow: completing after a lost answer, a gone upload is checked",
-        outcomes (.completing "7" m true) == "-aaaaaaaaadaaka--"),
+      ("multipart flow: completing, a refusal aborts and a gone upload is checked",
+        outcomes (.completing "7" m) == "-aaaaaaaaadaaka--"),
       ("multipart flow: checking, done only on the manifest's ETag: not on the size, nor with no ETag",
         outcomes (.checking m) == "----ffd-----f----"),
-      ("multipart flow: aborting, an abort answered or a gone upload ends it",
-        outcomes (.aborting "7" "why") == "-------f-----f---") ]
+      ("multipart flow: aborting before any Complete, an abort answered or a gone upload fails it",
+        outcomes (.aborting "7" "why" none) == "-------f-----f---"),
+      ("multipart flow: aborting after a Complete, a gone upload is checked",
+        outcomes (.aborting "7" "why" (some m)) == "-------f-----k---"),
+      ("multipart flow: at the last attempt with no answer, a Complete is aborted, and an abort or a check after it ends unknown",
+        [outcomes (.completing "7" m) 1, outcomes (.aborting "7" "why" none) 1,
+            outcomes (.aborting "7" "why" (some m)) 1, outcomes (.checking m) 1].map (·.toList.head?)
+          == [some 'a', some 'f', some 'x', some 'x']) ]
 
 /-! ## A browser that puts every part at once -/
 
@@ -374,7 +383,7 @@ def checks : IO (List (String × Bool)) := do
   let b := browserCheck
   return [
     ("multipart flow: against the model, every Complete lists the plan's parts in order, done and failed only when true",
-      f.ok && f.witnesses.length == 6),
+      f.ok && f.witnesses.length == 8),
     ("multipart browser: parts put at once, lost and put again, completed twice: the object is the parts in order",
       b.ok && b.witnesses.length == 3) ]
 
