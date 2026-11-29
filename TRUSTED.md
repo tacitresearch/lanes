@@ -537,7 +537,7 @@ an attempt as `Stage.begin` and `Stage.next` say.
 ### The worker of a jobs table
 
 `Lanes/Services/Postgres/IO/Worker.lean`, 68 lines\
-`Lanes/Web/IO/Jobs.lean`, 44 lines
+`Lanes/Web/IO/Jobs.lean`, 39 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -545,9 +545,8 @@ an attempt as `Stage.begin` and `Stage.next` say.
   - An input that finds the inbox full is dropped, which the model allows. A job whose answer
     is lost is due again when its lease runs out.
   - Every tick carries the worker's salt, 8 random bytes drawn once at its start.
-  - An attempt over HTTP (the second file) carries in a header what `Jobs.keyed` says: the
-    run's key, or the key the call carries there already, with the run's number after the
-    first run.
+  - An attempt over HTTP (the second file) carries `Run.sentKey` in a header, in place of any
+    value the call has there.
 - **Not tested:** That two workers draw different salts. With one salt they claim the same
   jobs of a listing first, which costs claims that find their job taken and breaks no claim
   (`Tests/Worker.lean`, two workers with one salt).

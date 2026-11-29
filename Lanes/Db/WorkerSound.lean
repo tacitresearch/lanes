@@ -657,4 +657,50 @@ theorem slots_held {S' M : Type} [DecidableEq M] (happ : ∀ c x, q.Keeps (app.t
   intro slot hslot
   exact hh.2 (slot.key, slot.request) (List.mem_map.mpr ⟨slot, hslot, rfl⟩)
 
+/-- **At most once for each job.** Where no job of the table runs again (`Queue.Once`), at most
+one effect a service that honours keys may have had is of each job. -/
+theorem once_per_job {S' M : Type} [DecidableEq M] (happ : ∀ c x, q.Keeps (app.txnAt c x))
+    (honce : ∀ c x, q.KeepsFixed Queue.Once (app.txnAt c x)) (hstart : q.Functional start)
+    (hstart' : q.Fixed Queue.Once start) (env : EnvModel (sig Q A W R)) {inner : Rpc.Server S' W M E}
+    {refusal : M → Bool} {read : R → Rpc.Reply M}
+    {events : List (Event (sig Q A W R))} {c : SysState (system (Q := Q) (A := A) (W := W) cfg)}
+    (hrun : (SysState.init (system cfg) env).run env events = some c)
+    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Jobs.Run W M S')}
+    (hd : (world clients dbcfg (handler cfg q app) start ((Idempotent.server inner refusal).read read) event
+      ctxs).after events = some d) (id : Int64) :
+    (d.2.server.slots.filter fun slot => slot.key.any (·.job == id)).length ≤ 1 := by
+  have hslots := slots_held (cfg := cfg) happ hstart env hrun hd
+  have hstore := (Outside.after_both _ _ _ (Outside.after_both _ _ _ hd).1).2
+  have hpre : Preserves (handler cfg q app) (q.Fixed Queue.Once) := by
+    intro c x db a db' hP hrun
+    cases x with
+    | inl x => exact Queue.KeepsFixed.map _ (honce c x) db a db' hP hrun
+    | inr r =>
+      obtain ⟨b, hb, -⟩ := Queue.run_map _ _ hrun
+      exact Queue.handler_fixed Queue.once_stable cfg.jobs r db b db' hP hb
+  have hfixed := Db.invariant dbcfg storePort hstart' hpre hstore
+  obtain ⟨w, hw⟩ := List.exists_mem_of_ne_nil _ (Db.worlds_ne_nil dbcfg storePort hstore)
+  have hself := expand_self (h := handler cfg q app) (ctxs := ctxs) w w.fuel
+  have hof : ∀ slot ∈ d.2.server.slots, slot.key.any (·.job == id) →
+      q.Functional w.db ∧ ∃ j ∈ q.jobs w.db, j.id = id ∧ slot.key = some j.run := by
+    intro slot hslot hid
+    obtain ⟨run, hkey, hh⟩ := hslots slot hslot
+    obtain ⟨hF, j, hj, hjob, -, hruns⟩ := hh w hw w hself
+    simp only [hkey, Option.any_some, beq_iff_eq] at hid
+    have hzero : j.every_ms = 0 := hfixed w hw w hself j hj
+    refine ⟨hF, j, hj, hjob.trans hid, ?_⟩
+    rw [hkey, Job.run, hjob, hruns (by simp [hzero])]
+  cases hfilter : d.2.server.slots.filter (fun slot => slot.key.any (·.job == id)) with
+  | nil => simp
+  | cons s _ =>
+    have hs : s ∈ d.2.server.slots.filter (fun slot => slot.key.any (·.job == id)) := by simp [hfilter]
+    obtain ⟨hs, hsid⟩ := List.mem_filter.mp hs
+    obtain ⟨hF, j, hj, hid, hkey⟩ := hof s hs hsid
+    rw [← hfilter]
+    refine Nat.le_trans ?_ (once_each clients dbcfg (handler cfg q app) start inner refusal read hd j.run)
+    rw [← List.countP_eq_length_filter, ← List.countP_eq_length_filter]
+    refine List.countP_mono_left fun x hx hxid => ?_
+    obtain ⟨-, j', hj', hid', hkey'⟩ := hof x hx hxid
+    simp [hkey', hF j' hj' j hj (hid'.trans hid.symm)]
+
 end Lanes.Db.Worker

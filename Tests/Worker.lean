@@ -449,6 +449,9 @@ def scheduleProps : List (Check.Property W) :=
     .always "no two effects under the key of one run of a job" onceEach,
     .always "a run is attempted only once the run before it took effect" fun w =>
       (slots w).all fun slot => slot.key.all fun run => run.number == 0 || tookRun w (run.number - 1),
+    .always "a job's run number is counted by its database: the run before it took effect" fun w =>
+      w.driver.1.2.worlds.all fun world => (jobsOf world.db).all fun j =>
+        j.runs == 0 || tookRun w (j.runs - 1),
     .sometimes "the schedule takes effect at its first run and again at its second" fun w =>
       tookRun w 0 && tookRun w 1,
     .sometimes "a run refused is attempted again under its key" fun w =>
@@ -741,21 +744,26 @@ def overHttp : Async (List (String × Bool)) := do
                    headers := (key.map fun k => [("idempotency-key", k)]).getD [] } }
   let attempt := Jobs.http { timeout_ms := 5000 } outbox
   let answered ← attempt ⟨7, 0⟩ 1000 (call "send")
-  let own ← attempt ⟨9, 0⟩ 1000 (call "send" "charge-3")
+  let named (c : Http.Client.Call) : Option KeyName :=
+    (Http.headerValue? c.request.headers "idempotency-key").bind KeyName.of?
+  let naming := Jobs.http { timeout_ms := 5000 } outbox (named := named)
+  let own ← naming ⟨9, 0⟩ 1000 (call "send" "charge-3")
   let start ← IO.monoMsNow
   let slow ← attempt ⟨8, 2⟩ 200 (call "slow")
   let took := (← IO.monoMsNow) - start
+  let replaced ← attempt ⟨9, 0⟩ 1000 (call "send" "charge-3")
+  let later ← naming ⟨9, 2⟩ 1000 (call "send" "charge-3")
   let start ← IO.monoMsNow
-  let later ← attempt ⟨9, 2⟩ 1000 (call "send" "charge-3")
-  let impatient ← Jobs.http { timeout_ms := 200 } outbox (header := "Idempotency-Key") ⟨10, 0⟩ 5000
+  let impatient ← (Jobs.http { timeout_ms := 200 } outbox (header := "Idempotency-Key")) ⟨10, 0⟩ 5000
     (call "slow")
   let tookShort := (← IO.monoMsNow) - start
   server.close
   let seen ← keys.get
   return [
-    ("jobs http: an attempt carries its run's key; a key its call had is kept at the first run, and a later run adds its number",
+    ("jobs http: an attempt carries its run's key; a key the application names is sent at the first run, and with the run's number later; one in the call's header that it does not name is replaced",
       answered.any (·.status == 200) && own.any (·.status == 200) && later.any (·.status == 200)
-        && seen == [["outbox:7:0"], ["charge-3"], ["outbox:8:2"], ["charge-3:2"], ["outbox:10:0"]]),
+        && replaced.any (·.status == 200)
+        && seen == [["outbox:7:0"], ["charge-3"], ["outbox:8:2"], ["outbox:9:0"], ["charge-3:2"], ["outbox:10:0"]]),
     ("jobs http: an attempt with no answer is none at its deadline, not the client's longer timeout",
       slow.isNone && took < 1000),
     ("jobs http: and at the client's timeout, when it is the shorter",

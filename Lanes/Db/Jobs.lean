@@ -186,6 +186,46 @@ def Run.next (r : Run) : Run := { r with number := r.number + 1 }
 
 theorem Run.next_ne (r : Run) : r.next ≠ r := by simp [Run.next, Run.ext_iff]
 
+/-- The key an attempt carries: the run's, or one the job's work names. A named key is sent as
+it is at the first run, as the application's own calls send it, and with `:` and the run's
+number at a later one. -/
+def Run.sentKey (name : KeyName) (named : Option KeyName) (r : Run) : String :=
+  match named with
+  | none => r.key name
+  | some k => if r.number = 0 then k.val else k.val ++ ":" ++ Payload.int64.encode r.number
+
+/-- Two attempts under one key are of one run, or of runs of one number whose works name one
+key. -/
+theorem Run.sentKey_inj {m n : KeyName} {j k : Option KeyName} {a b : Run}
+    (h : a.sentKey m j = b.sentKey n k) :
+    (j = none ∧ k = none ∧ m = n ∧ a = b) ∨ (j.isSome ∧ j = k ∧ a.number = b.number) := by
+  have zero : ∀ x : KeyName, x.val.toList.count ':' = 0 := fun x =>
+    List.count_eq_zero.mpr fun hc => x.property _ hc rfl
+  have int : ∀ i : Int64, (Payload.int64.encode i).toList.count ':' = 0 := fun i =>
+    List.count_eq_zero.mpr fun hc => Payload.int64_colon i _ hc rfl
+  have two : ∀ (x : KeyName) (r : Run), (r.key x).toList.count ':' = 2 := fun x r => by
+    simp [Run.key, Run.keyPayload, Run.payload, KeyName.payload, Payload.pair, Payload.iso, zero, int]
+  have hc := congrArg (fun s : String => s.toList.count ':') h
+  cases j with
+  | none =>
+    cases k with
+    | none => exact .inl ⟨rfl, rfl, Run.key_inj h⟩
+    | some k => simp only [sentKey, two] at hc; split at hc <;> simp [zero, int] at hc
+  | some j =>
+    cases k with
+    | none => simp only [sentKey, two] at hc; split at hc <;> simp [zero, int] at hc
+    | some k =>
+      refine .inr ⟨rfl, ?_⟩
+      simp only [sentKey] at h hc
+      split at h <;> split at h
+      · next h1 h2 => exact ⟨congrArg some (Subtype.ext h), h1.trans h2.symm⟩
+      · next h1 h2 => rw [ite_eq_left h1, ite_eq_right h2] at hc; simp [zero, int] at hc
+      · next h1 h2 => rw [ite_eq_right h1, ite_eq_left h2] at hc; simp [zero, int] at hc
+      · have := (Payload.pair KeyName.payload .int64 fun name => name.property).encode_inj
+          (a := (j, a.number)) (b := (k, b.number)) h
+        simp only [Prod.mk.injEq] at this
+        exact ⟨congrArg some this.1, this.2⟩
+
 /-- Two runs of a job in a row never share a key. -/
 theorem Run.key_next_ne (r : Run) (name : KeyName) : r.next.key name ≠ r.key name :=
   fun h => r.next_ne (Run.key_inj h).2

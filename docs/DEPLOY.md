@@ -24,7 +24,9 @@ of a round in one transaction, and keeps them until it commits.
 An attempt's idempotency key is the name the worker's adapter is given, the job's id and the
 run's number, with colons: `outbox:7:0` (`Jobs.Run.key`). A release that changes the name, or
 the key's form, sends a new key for a job whose attempt was not yet answered, and a receiver
-may then take it twice.
+may then take it twice. So does the move from keys of the job's id alone (`outbox-7` is now
+`outbox:7:0`, and Stripe's `shop:7` is `shop:7:0`): let the outbox empty before it. A jobs table
+needs the column `runs bigint NOT NULL`, and an application refuses to start without it.
 
 ## The image
 

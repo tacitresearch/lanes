@@ -1145,6 +1145,59 @@ theorem handler_fixed {P : Job W → Prop} (hs : Stable P) (cfg : Config) (r : R
     obtain ⟨out, h, -⟩ := run_map _ _ h
     exact finishAll_fixed hs cfg hP h
 
+/-- A transaction keeps a property every job of the table has. -/
+def KeepsFixed (q : Queue W) (P : Job W → Prop) {α : Type} (t : Txn α) : Prop :=
+  ∀ db a db', q.Fixed P db → t.run db = .ok (a, db') → q.Fixed P db'
+
+theorem KeepsFixed.of_reads {P : Job W → Prop} {α : Type} {t : Txn α} (ht : t.Reads) :
+    q.KeepsFixed P t :=
+  fun _ _ _ hP h => (ht.run h) ▸ hP
+
+theorem KeepsFixed.bind {P : Job W → Prop} {α β : Type} {t : Txn α} {f : α → Txn β}
+    (ht : q.KeepsFixed P t) (hf : ∀ a, q.KeepsFixed P (f a)) : q.KeepsFixed P (t >>= f) := by
+  intro db b db' hP h
+  obtain ⟨a, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  exact hf a db₁ b db' (ht db a db₁ hP h₁) h₂
+
+theorem KeepsFixed.map {P : Job W → Prop} {α β : Type} (f : α → β) {t : Txn α}
+    (ht : q.KeepsFixed P t) : q.KeepsFixed P (f <$> t) := by
+  intro db b db' hP h
+  obtain ⟨a, h, -⟩ := run_map f t h
+  exact ht db a db' hP h
+
+theorem cancel_fixed {P : Job W → Prop} (hs : Stable P) (key : String) :
+    q.KeepsFixed P (q.cancel key) := by
+  intro db b db' hP h
+  simp only [cancel, Txn.bind_eq] at h
+  obtain ⟨js, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hjs⟩ := lookup_mem h₁
+  cases js with
+  | nil => simp at h₂; exact h₂.2 ▸ hP
+  | cons j _ =>
+    simp only at h₂
+    split at h₂
+    · exact fixed_update _ hP
+        (hs j { j with status := .cancelled, lease := j.lease + 1 } ⟨rfl, rfl, rfl, rfl, fun _ => rfl⟩
+          (hP j (hjs j List.mem_cons_self))) h₂
+    · simp at h₂; exact h₂.2 ▸ hP
+
+/-- Enqueuing keeps a property the job enqueued has. -/
+theorem enqueue_fixed {P : Job W → Prop} (id : Int64) (key : String) (work : W) (due every : Int64)
+    (hj : P { id, key, work, due_ms := due, status := .pending, attempts := 0, lease := 0, every_ms := every }) :
+    q.KeepsFixed P (q.enqueue id key work due every) := by
+  refine KeepsFixed.bind (fun _ _ _ hP h => fixed_insert hj hP h) fun b => ?_
+  cases b
+  · refine KeepsFixed.bind (KeepsFixed.of_reads (TableOf.lookup_reads _ _ _ _)) fun js => ?_
+    cases js with
+    | nil => exact fun _ _ _ _ h => by simp at h
+    | cons j _ => exact fun _ _ _ hP h => by simp at h; exact h.2 ▸ hP
+  · exact fun _ _ _ hP h => by simp at h; exact h.2 ▸ hP
+
+/-- The job runs once. -/
+def Once (j : Job W) : Prop := j.every_ms = 0
+
+theorem once_stable : Stable (Once (W := W)) := fun _ _ ⟨_, _, _, he, _⟩ h => he.trans h
+
 theorem decode_any {α : Type} (t : TableOf α) (P : Op → Prop) (r : Row) : (t.decode r).All P := by
   unfold TableOf.decode; split
   · exact .pure _
