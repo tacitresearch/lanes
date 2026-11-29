@@ -641,6 +641,12 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Unicode.nfdWithin_eq_none_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Unicode.nfdWithin_eq_none_iff
 
+/-- info: 'Lanes.Unicode.nfcWithin_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfcWithin_eq_some_iff
+
+/-- info: 'Lanes.Unicode.nfdWithin_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.nfdWithin_eq_some_iff
+
 -- Lanes.Lib.Unicode.NormalizeSound
 /-- info: 'Lanes.Unicode.nfc_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Unicode.nfc_eq
