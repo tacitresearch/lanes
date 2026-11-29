@@ -173,8 +173,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     the connection, which an attacker can cause.
   - A call given up on leaves no socket and no task behind. This rests on `close` failing the
     read still pending, which is `Std`'s.
-  - Each read of a response is given all its bytes so far and what the read before it
-    remembered of them (`Response.resume`).
 - **Not tested:** A connection that never opens.
 
 ### A deadline on network work
