@@ -36,6 +36,8 @@ type load struct {
 	OtherCPUs         float64 `json:"other_cpu_s"`
 	KernelCPUs        float64 `json:"kernel_threads_cpu_s"`
 	SoftirqCPUs       float64 `json:"softirq_s"`
+	ConnsPerAddr      []int   `json:"conns_per_addr"`
+	RequestsPerAddr   []int   `json:"requests_per_addr"`
 }
 
 // The statements PostgreSQL ran over a whole run of a database server, the warm-up included.
@@ -84,6 +86,15 @@ type row struct {
 	StatementsPerReq float64 `json:"statements_per_request_median"`
 	AttemptsPerReq   float64 `json:"attempts_per_request_median"`
 	ConflictsPerReq  float64 `json:"conflicts_per_request_median"`
+	DbCores          float64 `json:"db_cpu_cores_median"`
+	LoadCores        float64 `json:"load_cpu_cores_median"`
+	// The server's processes, and the fewest and the most connections and requests a second that
+	// one of them had, over every run.
+	Processes  int     `json:"processes"`
+	ConnsMin   int     `json:"conns_per_process_min"`
+	ConnsMax   int     `json:"conns_per_process_max"`
+	ProcRPSMin float64 `json:"rps_per_process_min"`
+	ProcRPSMax float64 `json:"rps_per_process_max"`
 }
 
 func median(xs []float64) float64 {
@@ -166,7 +177,8 @@ func main() {
 	for _, k := range order {
 		rs := groups[k]
 		var rps, p50, p99, mx, cores, perReq, rss, rec, other []float64
-		var ctx, dbCPU, dbCtx, statements, attempts, conflicts []float64
+		var ctx, dbCPU, dbCtx, statements, attempts, conflicts, dbCores, loadCores []float64
+		var procConns, procRPS []float64
 		out := row{Server: k.server, Conns: k.conns, Runs: len(rs)}
 		for _, r := range rs {
 			l := r.Load
@@ -177,6 +189,12 @@ func main() {
 			if l.Seconds > 0 {
 				cores = append(cores, l.ServerCPUs/l.Seconds)
 				other = append(other, l.OtherCPUs/l.Seconds)
+				dbCores = append(dbCores, l.DbCPUs/l.Seconds)
+				loadCores = append(loadCores, l.LoadCPUs/l.Seconds)
+				for i, n := range l.RequestsPerAddr {
+					procConns = append(procConns, float64(l.ConnsPerAddr[i]))
+					procRPS = append(procRPS, float64(n)/l.Seconds)
+				}
 			}
 			if l.Requests > 0 {
 				perReq = append(perReq, 1e6*l.ServerCPUs/float64(l.Requests))
@@ -192,6 +210,7 @@ func main() {
 			rss = append(rss, float64(l.ServerRSSkB)/1024)
 			rec = append(rec, float64(l.Reconnects))
 			out.Threads = max(out.Threads, l.Threads)
+			out.Processes = max(out.Processes, len(l.RequestsPerAddr))
 			out.Errors += l.Errors + l.Non2xx
 			if disturbed(r) {
 				out.Disturbed++
@@ -211,6 +230,10 @@ func main() {
 		out.DbCPUPerReqUs, out.DbCtxPerReq = median(dbCPU), median(dbCtx)
 		out.StatementsPerReq, out.AttemptsPerReq = median(statements), median(attempts)
 		out.ConflictsPerReq = median(conflicts)
+		out.DbCores, out.LoadCores = median(dbCores), median(loadCores)
+		connsMin, connsMax := minMax(procConns)
+		out.ConnsMin, out.ConnsMax = int(connsMin), int(connsMax)
+		out.ProcRPSMin, out.ProcRPSMax = minMax(procRPS)
 		_, out.RSSMB = minMax(rss)
 		out.Reconnects = median(rec)
 		_, out.OtherCores = minMax(other)
@@ -232,24 +255,37 @@ func main() {
 		fmt.Fprintf(&md, "**%d of %d runs were disturbed** (another job on the machine, or more than %.1f cores of other CPU): their numbers are not results.\n\n",
 			totalDisturbed, len(runs), *idleCores)
 	}
-	fmt.Fprintln(&md, "| server | conns | runs | req/s (median) | req/s (min–max) | spread % | p50 µs | p99 µs | max µs | server CPU (cores) | CPU µs/req | ctx switches/req | peak RSS MB | threads | reconnects | errors | other CPU (cores, max) | disturbed | crashed |")
-	fmt.Fprintln(&md, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
-	databases := false
+	fmt.Fprintln(&md, "| server | conns | runs | req/s (median) | req/s (min–max) | spread % | p50 µs | p99 µs | max µs | server CPU (cores) | CPU µs/req | ctx switches/req | peak RSS MB | threads | reconnects | errors | load generator CPU (cores) | other CPU (cores, max) | disturbed | crashed |")
+	fmt.Fprintln(&md, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+	databases, several := false, false
 	for _, r := range rows {
-		fmt.Fprintf(&md, "| %s | %d | %d | %.0f | %.0f–%.0f | %.1f | %.0f | %.0f | %.0f | %.2f | %.1f | %.1f | %.1f | %d | %.0f | %d | %.2f | %d | %d |\n",
+		fmt.Fprintf(&md, "| %s | %d | %d | %.0f | %.0f–%.0f | %.1f | %.0f | %.0f | %.0f | %.2f | %.1f | %.1f | %.1f | %d | %.0f | %d | %.2f | %.2f | %d | %d |\n",
 			r.Server, r.Conns, r.Runs, r.RPS, r.RPSMin, r.RPSMax, r.SpreadPct, r.P50us, r.P99us, r.MaxUs,
-			r.ServerCores, r.CPUPerReqUs, r.CtxPerReq, r.RSSMB, r.Threads, r.Reconnects, r.Errors, r.OtherCores,
+			r.ServerCores, r.CPUPerReqUs, r.CtxPerReq, r.RSSMB, r.Threads, r.Reconnects, r.Errors, r.LoadCores, r.OtherCores,
 			r.Disturbed, r.Crashed)
 		databases = databases || r.StatementsPerReq > 0
+		several = several || r.Processes > 1
+	}
+	if several {
+		fmt.Fprintf(&md, "\nThe servers of several processes. Peak RSS and threads above are summed over the processes. The fewest and the most connections and requests a second that one process had are over every run.\n\n")
+		fmt.Fprintln(&md, "| server | conns | processes | conns a process (min–max) | req/s a process (min–max) | peak RSS MB a process |")
+		fmt.Fprintln(&md, "| --- | ---: | ---: | ---: | ---: | ---: |")
+		for _, r := range rows {
+			if r.Processes > 1 {
+				fmt.Fprintf(&md, "| %s | %d | %d | %d–%d | %.0f–%.0f | %.1f |\n",
+					r.Server, r.Conns, r.Processes, r.ConnsMin, r.ConnsMax, r.ProcRPSMin, r.ProcRPSMax,
+					r.RSSMB/float64(r.Processes))
+			}
+		}
 	}
 	if databases {
 		fmt.Fprintf(&md, "\nThe database servers. Statements, attempts (`BEGIN`) and conflicts (attempts that did not commit) are PostgreSQL's counts over a whole run, a request.\n\n")
-		fmt.Fprintln(&md, "| server | conns | req/s | server CPU µs/req | PostgreSQL CPU µs/req | server ctx switches/req | PostgreSQL ctx switches/req | statements/req | attempts/req | conflicts/req |")
-		fmt.Fprintln(&md, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+		fmt.Fprintln(&md, "| server | conns | req/s | server CPU µs/req | PostgreSQL CPU µs/req | PostgreSQL CPU (cores) | server ctx switches/req | PostgreSQL ctx switches/req | statements/req | attempts/req | conflicts/req |")
+		fmt.Fprintln(&md, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
 		for _, r := range rows {
 			if r.StatementsPerReq > 0 {
-				fmt.Fprintf(&md, "| %s | %d | %.0f | %.1f | %.1f | %.1f | %.1f | %.2f | %.3f | %.3f |\n",
-					r.Server, r.Conns, r.RPS, r.CPUPerReqUs, r.DbCPUPerReqUs, r.CtxPerReq, r.DbCtxPerReq,
+				fmt.Fprintf(&md, "| %s | %d | %.0f | %.1f | %.1f | %.2f | %.1f | %.1f | %.2f | %.3f | %.3f |\n",
+					r.Server, r.Conns, r.RPS, r.CPUPerReqUs, r.DbCPUPerReqUs, r.DbCores, r.CtxPerReq, r.DbCtxPerReq,
 					r.StatementsPerReq, r.AttemptsPerReq, r.ConflictsPerReq)
 			}
 		}

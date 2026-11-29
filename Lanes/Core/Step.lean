@@ -155,6 +155,18 @@ theorem step_duplicate {e : Envelope σ} :
     simp only [reduceCtorEq, false_iff, not_and]
     exact fun h₁ h₂ h₃ => absurd ⟨⟨h₁, h₂⟩, h₃⟩ h
 
+/-- A message handed to its receiver, delivered or duplicated, is handled in the state before,
+with or without the message still in flight. -/
+theorem step_handed {e : Envelope σ} {ev : Event σ} (hev : ev = .deliver e ∨ ev = .duplicate e)
+    (hstep : c.step env ev = some c') :
+    e ∈ c.net ∧ ∃ c₀ : SysState sys, c₀.state = c.state ∧ c₀.outbox = c.outbox
+      ∧ c' = c₀.handle env e.dst e.msg (.ofSrc e.src) := by
+  rcases hev with rfl | rfl
+  · obtain ⟨-, hdeliverable, rfl⟩ := step_deliver.mp hstep
+    exact ⟨mem_of_deliverable hdeliverable, { c with net := c.net.erase e }, rfl, rfl, rfl⟩
+  · obtain ⟨-, -, hdeliverable, rfl⟩ := step_duplicate.mp hstep
+    exact ⟨mem_of_deliverable hdeliverable, c, rfl, rfl, rfl⟩
+
 theorem step_drop {e : Envelope σ} :
     c.step env (.drop e) = some c' ↔
       (env.link e.src e.dst).lossy = true ∧ e ∈ c.net ∧ c' = { c with net := c.net.erase e } := by

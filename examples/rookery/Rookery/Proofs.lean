@@ -21,6 +21,9 @@ with lost `COMMIT`s, failures, retries, calls taking effect late and restarts:
 - **A change sent again with its `seq` is not acted on again** (`api_again`): while its key is
   stored, the transaction writes nothing.
 - **A log-in commits only against the hash its password was checked against** (`logIn_against`).
+- **The bridge reads the relay** (`bridge_reads`), which is what Lanes' theorems about answers
+  ask of an application: a request the gate admits is answered with the bridge's reading of the
+  store's reply, or with `504` (`Http.Direct.World.Run.pending_answered`).
 
 Each works the same way: every operation a transaction may ask satisfies `Good` (`run_good`),
 and what every operation keeps, the transaction keeps (`Txn.All.keeps`, `Txn.All.others`).
@@ -591,5 +594,19 @@ theorem api_again (c : Handler.Ctx 1) (at_s token seq : Int64) (n : Name) (op : 
   cases op with
   | timeline => exact ((apiTimeline config n.val token).run_txn_ok.mp h₁).2
   | _ => exact changed h₁
+
+/-- **The bridge reads the relay**: a request it decodes is a request under its own id, a call
+is no response, and each reply of the store is a response under the reply's id. -/
+theorem bridge_reads (s : Web.Settings) : Http.Direct.Reads (Web.bridge s) where
+  request id r x h := by
+    simp only [Web.bridge, Web.decode] at h
+    cases hq : Web.request s r with
+    | error e => simp [hq, Except.map] at h
+    | ok q =>
+      simp only [hq, Except.map, Except.ok.injEq] at h
+      exact ⟨_, h.symm⟩
+  call _ := rfl
+  reply r := by
+    obtain ⟨id, _ | _ | _⟩ := r <;> exact ⟨_, rfl⟩
 
 end Rookery

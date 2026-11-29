@@ -1,5 +1,5 @@
 // A minimal keep-alive HTTP/1.1 load generator: N connections, each sending one GET at a
-// time for a fixed duration. A server that closes a connection (Connection: close, or EOF
+// time for a fixed duration. Connection n goes to address n modulo the number of addresses. A server that closes a connection (Connection: close, or EOF
 // between responses) is dialed again, and the reconnect is counted.
 package main
 
@@ -33,7 +33,11 @@ type result struct {
 	Errors     int64   `json:"errors"`
 	Reconnects int64   `json:"reconnects"`
 	Non2xx     int64   `json:"non2xx"`
-	// Measured over the same window as the requests, when -pid is given.
+	// One entry an address: the connections that were answered in the window, and their requests.
+	ConnsPerAddr    []int `json:"conns_per_addr"`
+	RequestsPerAddr []int `json:"requests_per_addr"`
+	// Measured over the same window as the requests, when -pid is given, and summed over its
+	// processes.
 	ServerCPUs        float64 `json:"server_cpu_s"`
 	ServerCtxSwitches int64   `json:"server_ctx_switches"`
 	ServerRSSkB       int64   `json:"server_rss_peak_kb"`
@@ -61,15 +65,30 @@ type procStat struct {
 	threads     int64
 }
 
-// treeStats is the counters of a process and of its children, by pid; empty for pid 0.
-func treeStats(pid int) map[int]procStat {
+// treeStats is the counters of the processes and of their children, by pid.
+func treeStats(pids []int) map[int]procStat {
 	out := map[int]procStat{}
-	if pid != 0 {
+	for _, pid := range pids {
 		for _, p := range append(childPids(pid), pid) {
 			out[p] = processStat(p)
 		}
 	}
 	return out
+}
+
+// pidList parses "12,34"; a pid of 0 names no process.
+func pidList(s string) ([]int, error) {
+	var out []int
+	for _, part := range strings.Split(s, ",") {
+		pid, err := strconv.Atoi(part)
+		if err != nil {
+			return nil, err
+		}
+		if pid != 0 {
+			out = append(out, pid)
+		}
+	}
+	return out, nil
 }
 
 // since sums what the processes of after did since before. One that began in between counts
@@ -195,14 +214,14 @@ func readResponse(r *bufio.Reader) (status int, keep bool, err error) {
 }
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8090", "server address")
+	addr := flag.String("addr", "127.0.0.1:8090", "server addresses, separated by commas")
 	conns := flag.Int("c", 16, "connections")
 	duration := flag.Duration("d", 10*time.Second, "measured duration")
 	warmup := flag.Duration("warmup", time.Second, "unmeasured time before the measurement")
 	path := flag.String("path", "/", "request path; {conn} is the connection's number, from 0")
 	asJSON := flag.Bool("json", false, "print one JSON line")
-	pid := flag.Int("pid", 0, "the server's process, whose CPU time, context switches and peak RSS to measure")
-	dbPid := flag.Int("db-pid", 0, "a database's first process, whose CPU time and context switches, with its children's, to measure")
+	pid := flag.String("pid", "0", "the server's processes, separated by commas, whose CPU time, context switches and peak RSS to measure")
+	dbPid := flag.String("db-pid", "0", "a database's first process, whose CPU time and context switches, with its children's, to measure")
 	cpus := flag.String("cpus", "", "the CPUs to measure other work on, as 0-3,8 (default all)")
 	flag.Parse()
 	cpuSet, err := cpuList(*cpus)
@@ -210,6 +229,17 @@ func main() {
 		fmt.Fprintln(os.Stderr, "bad -cpus:", err)
 		os.Exit(2)
 	}
+	serverPids, err := pidList(*pid)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bad -pid:", err)
+		os.Exit(2)
+	}
+	dbPids, err := pidList(*dbPid)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bad -db-pid:", err)
+		os.Exit(2)
+	}
+	addrs := strings.Split(*addr, ",")
 
 	var errorCount, reconnects, non2xx, responses atomic.Int64
 	var measuring atomic.Bool
@@ -229,7 +259,7 @@ func main() {
 				if conn != nil {
 					conn.Close()
 				}
-				c, err := net.Dial("tcp", *addr)
+				c, err := net.Dial("tcp", addrs[w%len(addrs)])
 				if err != nil {
 					errorCount.Add(1)
 					time.Sleep(10 * time.Millisecond)
@@ -289,7 +319,7 @@ func main() {
 		}(w)
 	}
 	time.Sleep(*warmup)
-	serverBefore, dbBefore, selfBefore := treeStats(*pid), treeStats(*dbPid), selfCPU()
+	serverBefore, dbBefore, selfBefore := treeStats(serverPids), treeStats(dbPids), selfCPU()
 	kernelBefore := kernelThreadsCPU()
 	busyBefore, softBefore := machineCPU(cpuSet)
 	measuring.Store(true)
@@ -299,13 +329,18 @@ func main() {
 	seconds := time.Since(began).Seconds()
 	busyAfter, softAfter := machineCPU(cpuSet)
 	kernelAfter := kernelThreadsCPU()
-	serverAfter, dbAfter, selfAfter := treeStats(*pid), treeStats(*dbPid), selfCPU()
+	serverAfter, dbAfter, selfAfter := treeStats(serverPids), treeStats(dbPids), selfCPU()
 	wg.Wait()
 	loadCPU := (selfAfter - selfBefore).Seconds()
 
 	var all []time.Duration
-	for _, l := range latencies {
+	connsPerAddr, requestsPerAddr := make([]int, len(addrs)), make([]int, len(addrs))
+	for w, l := range latencies {
 		all = append(all, l...)
+		requestsPerAddr[w%len(addrs)] += len(l)
+		if len(l) > 0 {
+			connsPerAddr[w%len(addrs)]++
+		}
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i] < all[j] })
 	pct := func(p float64) float64 {
@@ -323,10 +358,15 @@ func main() {
 		KernelThreadsCPUs: kernelAfter - kernelBefore,
 		SoftirqCPUs:       softAfter - softBefore,
 		Responses:         responses.Load(),
+		ConnsPerAddr:      connsPerAddr,
+		RequestsPerAddr:   requestsPerAddr,
 	}
 	res.ServerCPUs, res.ServerCtxSwitches = since(serverBefore, serverAfter)
 	res.DbCPUs, res.DbCtxSwitches = since(dbBefore, dbAfter)
-	res.ServerRSSkB, res.Threads = serverAfter[*pid].rssPeakKB, serverAfter[*pid].threads
+	for _, p := range serverPids {
+		res.ServerRSSkB += serverAfter[p].rssPeakKB
+		res.Threads += serverAfter[p].threads
+	}
 	res.OtherCPUs = busyAfter - busyBefore - loadCPU - res.KernelThreadsCPUs - res.ServerCPUs - res.DbCPUs
 	if *asJSON {
 		json.NewEncoder(os.Stdout).Encode(res)

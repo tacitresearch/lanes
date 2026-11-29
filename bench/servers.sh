@@ -16,6 +16,13 @@ DB_SERVERS=(go-db-read go-db-write go-db-contend go-db-read-exec go-db-write-exe
   go-db-read-pipe go-db-write-pipe lanes-db-read lanes-db-write lanes-db-contend
   lanes-db-read-runtime lanes-db-write-runtime)
 POOL=${POOL:-64}
+# The requests a Lanes process keeps waiting for a connection of its pool before it answers 503
+# (Pool.Config.waiting_max, 100 by default). pgx's pool has no such bound.
+WAITING=${WAITING:-1024}
+
+# <server>-x<N> is N processes of <server>: run.sh gives each a port and an equal share of the
+# server's CPUs, and the N share POOL.
+server_processes() { case $1 in *-x[0-9]*) echo "${1##*-x}" ;; *) echo 1 ;; esac; }
 
 # The per-core loop experiment (issue #403, PerCore.serve): core-N is hello-world on N threads,
 # each on a CPU of its own with a loop and a listening socket of its own, and core-db-read-N and
@@ -31,10 +38,12 @@ K=${K:-64}
 SPIN=${SPIN:-20000}
 quarter_cpus() { local n=$(( ${LEAN_NUM_THREADS:-4} / 4 )); echo $(( n > 0 ? n : 1 )); }
 
-# Sets SERVER to the command that runs server <name> on <port>, with <dir> for its scratch files.
+# Sets SERVER to the command that runs one process of server <name> on <port>, with <dir> for its
+# scratch files.
 # shellcheck disable=SC2034
 server_argv() {
-  local name=$1 port=$2 dir=$3 bin=.lake/build/bin
+  local name=${1%-x[0-9]*} port=$2 dir=$3 bin=.lake/build/bin
+  local pool=$(( POOL / $(server_processes "$1") ))
   local io=${IO_THREADS:-$(quarter_cpus)} workers=${WORKERS:-$(quarter_cpus)}
   case $name in
     go1) SERVER=(env GOMAXPROCS=1 .build/hello -port "$port") ;;
@@ -51,17 +60,17 @@ server_argv() {
     lanes-many-par) SERVER=("$bin/benchMany" "$port" "$K" 0 "workers=$workers") ;;
     lanes-heavy) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN") ;;
     lanes-heavy-par) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN" "workers=$workers") ;;
-    lanes-db-read|lanes-db-write|lanes-db-contend) SERVER=("$bin/benchDb" "$port" "pool=$POOL") ;;
+    lanes-db-read|lanes-db-write|lanes-db-contend) SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING") ;;
     lanes-db-read-runtime|lanes-db-write-runtime)
-      SERVER=("$bin/benchDb" "$port" "pool=$POOL" path=runtime) ;;
+      SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" path=runtime) ;;
     core-db-read-*|core-db-write-*)
       local n=${name##*-}
       SERVER=("$bin/benchCore" "$port" "threads=$n" "pg=$(( (POOL + n - 1) / n ))") ;;
     core-*) SERVER=("$bin/benchCore" "$port" "threads=${name#core-}") ;;
-    go-db-read|go-db-write|go-db-contend) SERVER=(.build/db -port "$port" -pool "$POOL") ;;
-    go-db-read-exec|go-db-write-exec) SERVER=(.build/db -port "$port" -pool "$POOL" -mode exec) ;;
+    go-db-read|go-db-write|go-db-contend) SERVER=(.build/db -port "$port" -pool "$pool") ;;
+    go-db-read-exec|go-db-write-exec) SERVER=(.build/db -port "$port" -pool "$pool" -mode exec) ;;
     go-db-read-pipe|go-db-write-pipe)
-      SERVER=(.build/db -port "$port" -pool "$POOL" -mode exec -pipeline) ;;
+      SERVER=(.build/db -port "$port" -pool "$pool" -mode exec -pipeline) ;;
     *) echo "unknown server $name; the servers are ${ALL_SERVERS[*]} ${DB_SERVERS[*]} ${CORE_SERVERS[*]}, and core-db-read-N and core-db-write-N" >&2; return 2 ;;
   esac
 }
@@ -73,7 +82,7 @@ server_path() {
   case $1 in
     *-db-read*) echo "/read/{conn}" ;;
     *-db-write*) echo "/write/{conn}" ;;
-    *-db-contend) echo /write/0 ;;
+    *-db-contend*) echo /write/0 ;;
     *) echo / ;;
   esac
 }

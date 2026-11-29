@@ -6,7 +6,7 @@ import Lanes
 import Lanes.Services.Postgres
 
 /-! An application whose logic is a handler, as `examples/counter` is:
-`benchDb [port] [pool=N] [io=N] [path=runtime] [workers=N]`, PostgreSQL at
+`benchDb [port] [pool=N] [waiting=N] [io=N] [path=runtime] [workers=N]`, PostgreSQL at
 `LANES_POSTGRES=host:port` as `scripts/postgres-test-server` makes it.
 
 It is served by `Postgres.Typed.serve`, each request's transaction started on the task that put
@@ -26,7 +26,7 @@ lanes_data structure Count where
   deriving DecidableEq, Repr, Hashable
   table benchCounts key id
 
-def rows : Nat := 100000
+def rows : Nat := 1100000
 def rowSpacing : Nat := 1000
 
 def migrations : List (String × String) :=
@@ -91,7 +91,8 @@ def main (args : List String) : IO UInt32 := do
   unless problems.isEmpty do
     IO.eprintln s!"benchDb: the database is not ready: {problems}"
     return 1
-  let pool ← Postgres.Pool.new cfg { max := (option args "pool").getD 64 }
+  let pool ← Postgres.Pool.new cfg
+    { max := (option args "pool").getD 64, waiting_max := (option args "waiting").getD 100 }
   let store : Postgres.Typed.Store Request Int64 := { pool, handler }
   let server ← (if args.contains "path=runtime" then
       Http.serveStore (Relay.system Request Int64) bridge (Relay.port Request Int64) store.call

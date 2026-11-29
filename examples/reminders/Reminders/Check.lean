@@ -52,7 +52,7 @@ instance : BEq Driver := instBEqOfDecidableEq
 def driver (ticks : List Int64) (requests : List Asked) : Outside wsig Driver where
   init := { ticks, requests }
   allow d
-    | .tick t => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
+    | .tick t _ => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
     | .submit r => if r ∈ d.requests then some { d with requests := d.requests.erase r } else none
     | _ => none
   observe d
@@ -75,7 +75,7 @@ def world (ticks : List Int64) (requests : List Asked) : Outside wsig D :=
     (ctxs := ctxs)
 
 def samples (d : D) : List (Worker.In Asked Answer String Nat) :=
-  d.1.1.ticks.head?.toList.map .tick ++ d.1.1.requests.map .submit
+  d.1.1.ticks.head?.toList.map (.tick · 0) ++ d.1.1.requests.map .submit
     ++ Db.samples (store config) Worker.storePort false false d.1.2 ctxs
     ++ d.1.1.attempts.flatMap fun (id, lease) =>
       [.ran id lease (.answer 200), .ran id lease (.answer 503), .ran id lease .unknown]
