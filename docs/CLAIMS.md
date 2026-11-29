@@ -45,7 +45,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## The gate and the HTTP server
 
-- No request is answered more often than it arrived, where the link from outside to the gate does not duplicate, with crashes, loss, reordering and duplication elsewhere. proved: `Http.served_answered_le_arrived`, `Http.fronted_answered_le_arrived`
+- The server answers no request more often than it arrived: it hands each request to the gate itself, once. proved: `Http.Front.World.answered_le_arrived`, `Http.Direct.World.answered_le_arrived`
+- Of a system placed behind another link, no request is answered more often than it arrived where that link does not duplicate, with crashes, loss, reordering and duplication elsewhere. proved: `Http.served_answered_le_arrived`, `Http.fronted_answered_le_arrived`
 - In a fair run in which the gate does not crash, every request the gate admits is answered, by the system or with `504`. proved: `Http.served_pending_answered`, `Http.fronted_pending_answered`. trusts: the runtime's runs are fair ("Progress")
 - Every run of the server's models, `Http.Front.World` and, with no runtime, `Http.Direct.World`, is a run of `Http.served sys`, or of `Http.fronted` over the relay, with the same requests and answers in the same order. proved: `Http.Front.World.refines`, `Http.Direct.World.refines`. trusts: the server does what `Gate.step`, `Direct.admitted` and `Direct.replied` decide ("The gate", "Serving with the typed store")
 - At most `maxPending` requests wait; with no runtime, one beyond them is answered `503`, and a deadline that passes while a transaction runs answers `504`. proved: `Http.Front.run_bounded`, `Http.Direct.World.run_bounded`, `Http.Direct.World.expire_answers`
