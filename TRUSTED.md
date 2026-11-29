@@ -94,9 +94,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 735 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
-`native/loop.c`, 331 lines
+`Lanes/Web/IO/Cores.lean`, 759 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
+`native/loop.c`, 330 lines
 
 - **Does:** `Http.serveCores` serves an application whose logic is a handler on threads, each
   on a CPU of its own with a loop over its sockets, and one more that accepts. The C binds
@@ -153,7 +153,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 126 lines
+`Lanes/Web/IO/Ops.lean`, 130 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a

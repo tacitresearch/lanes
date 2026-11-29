@@ -631,7 +631,7 @@ def accept (a : Acceptor cores) : BaseIO Accepted := do
     else .socket socket
 
 /-- Give a connection to the core `decide` names. -/
-def admit (a : Acceptor cores) (socket : UInt32) : BaseIO Unit := do
+def enter (a : Acceptor cores) (socket : UInt32) : BaseIO Unit := do
   let held ← a.feeds.mapM (·.held)
   match decide a.connections_max held.toList with
   | .refuse =>
@@ -651,7 +651,7 @@ def admit (a : Acceptor cores) (socket : UInt32) : BaseIO Unit := do
 def wake (a : Acceptor cores) : BaseIO Bool := do
   for _ in [0:a.accepts_max] do
     match next (← a.accept) with
-    | .place socket => a.admit socket
+    | .place socket => a.enter socket
     | .sleep => return false
     | .report =>
       a.ops.unaccepted
