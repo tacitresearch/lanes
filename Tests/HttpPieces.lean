@@ -83,12 +83,10 @@ def chunks (count each : Nat) : ByteArray :=
 /-- Whether a client that keeps what it has seen reads a response of `bytes`, received a byte at
 a time. -/
 @[noinline] def answered (body : Bool) (bytes : ByteArray) : Bool := Id.run do
-  let mut received := ByteArray.empty
-  let mut seen := Response.Seen.start
+  let mut reader : Response.Reader := {}
   let mut reading : Reading Response := .more
   for i in [0:bytes.size] do
-    received := received.push bytes[i]!
-    (reading, seen) := Response.resume body bytes.size received false seen
+    (reading, reader) := reader.receive body bytes.size (ByteArray.empty.push bytes[i]!) false
   return reading matches .done (some _)
 
 def clientCost (bytes : ByteArray) (body := true) : IO (Option Nat) := fastest fun _ => answered body bytes
