@@ -53,7 +53,7 @@ def checkJson : IO UInt32 := do
     return out.exitCode
   let messages := "\n".intercalate (((out.stderr ++ out.stdout).trimAscii.toString.splitOn "\n").filter
     (!·.startsWith "trace:"))
-  IO.println ("{\"passed\":0,\"bounded\":0,\"failed\":1,\"results\":[{\"name\":\"lake test\","
+  IO.println ("{\"passed\":0,\"bounded\":0,\"skipped\":0,\"failed\":1,\"results\":[{\"name\":\"lake test\","
     ++ "\"kind\":\"build\",\"status\":\"failed\",\"detail\":" ++ Lint.jsonString messages ++ "}]}")
   return if out.exitCode == 0 then 1 else out.exitCode
 

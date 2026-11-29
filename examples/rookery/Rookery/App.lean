@@ -134,8 +134,8 @@ structure Config where
   window_s : Nat := 60
   lockout_s : Nat := 300
   /-- A session ends this long after it was last used, and after it began. -/
-  idle_s : Int64 := 86400
-  absolute_s : Int64 := 2592000
+  idle_s : Nat := 86400
+  absolute_s : Nat := 2592000
 
 def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
   { limit := config.maxFailures, limit_lt := config.maxFailures_lt }

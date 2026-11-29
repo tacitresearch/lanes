@@ -202,6 +202,12 @@ theorem route?_hidden {c : OpsConfig} {peer : Option Ip.Addr} {r : Request}
     (ha : allows c.metricsAccess peer r = false) : route? c peer r = some .hidden := by
   simp [route?, hm, hp, ha]
 
+/-- A `GET` at the metrics page's path, from a peer it is for, is answered the page. -/
+theorem route?_allowed {c : OpsConfig} {peer : Option Ip.Addr} {r : Request}
+    (hm : r.method = .get) (hp : c.metricsPath = some (pathText r.path))
+    (ha : allows c.metricsAccess peer r = true) : route? c peer r = some .metrics := by
+  simp [route?, hm, hp, ha]
+
 /-- Liveness and readiness are the same to every peer: a load balancer, wherever it is, reaches
 them. -/
 theorem route?_peer {c : OpsConfig} {peer : Option Ip.Addr} {r : Request} {e : Endpoint}

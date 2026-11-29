@@ -9,10 +9,10 @@ public import Lanes.Proof.Utf8
 
 /-!
 What `Lanes.Binary64` is proved to do: `nearest` gives the one magnitude that is `Nearest`
-(`nearest_iff`), `parse` reads the bits `format` wrote for every binary64 but a NaN
-(`parse_format`), and no decimal that rounds to a magnitude has fewer digits than `shortest`'s
-(`shortest_minimal`). Which of the shortest `shortest` gives, which texts `parse` refuses, and
-an exponent past `exponentBound` are compared with Go, not proved (`Tests/Oracle/Float.lean`).
+(`nearest_iff`); `parse` reads exactly the texts of the grammar `Text`, each as the bits nearest
+the number it writes (`parse_iff`), and so the bits `format` wrote for every binary64 but a NaN
+(`parse_format`); no decimal that rounds to a magnitude has fewer digits than `shortest`'s
+(`shortest_minimal`), and none with as few is nearer (`shortest_nearest`).
 -/
 
 @[expose] public section
@@ -319,13 +319,9 @@ theorem trim_reaches {low high j : Nat} (h : (low + 10 ^ j - 1) / 10 ^ j ≤ hig
 theorem pick_bounds {low centre high j : Nat} (h : (low + 10 ^ j - 1) / 10 ^ j ≤ high / 10 ^ j) :
     low ≤ pick low centre high j * 10 ^ j ∧ pick low centre high j * 10 ^ j ≤ high := by
   have hp : 0 < 10 ^ j := Nat.pow_pos (by decide)
-  unfold pick
-  dsimp only
-  generalize (if 10 ^ j < 2 * (centre % 10 ^ j) ∨ 10 ^ j = 2 * (centre % 10 ^ j) ∧ centre / 10 ^ j % 2 = 1
-    then centre / 10 ^ j + 1 else centre / 10 ^ j) = d
-  generalize hD : max ((low + 10 ^ j - 1) / 10 ^ j) (min (high / 10 ^ j) d) = D
-  have hge : (low + 10 ^ j - 1) / 10 ^ j ≤ D := hD ▸ Nat.le_max_left _ _
-  have hle : D ≤ high / 10 ^ j := hD ▸ Nat.max_le.mpr ⟨h, Nat.min_le_left _ _⟩
+  have hge : (low + 10 ^ j - 1) / 10 ^ j ≤ pick low centre high j := Nat.le_max_left _ _
+  have hle : pick low centre high j ≤ high / 10 ^ j := Nat.max_le.mpr ⟨h, Nat.min_le_left _ _⟩
+  generalize pick low centre high j = D at *
   constructor
   · have := (Nat.div_lt_iff_lt_mul hp).mp (Nat.lt_succ_of_le hge)
     rw [Nat.succ_mul] at this
@@ -478,6 +474,250 @@ theorem shortest_minimal {b d n : Nat} {k : Int} (hb : 0 < b) (hfinite : b < inf
   · exact finer_digits hmax hhigh (by omega) hd hn hje
       (Nat.le_trans (Nat.le_add_right ..) hlo)
 
+/-! ### No decimal as short is nearer -/
+
+def gap (x y : Nat) : Nat := (x - y) + (y - x)
+
+theorem gap_mul (x y m : Nat) : gap (x * m) (y * m) = gap x y * m := by
+  simp [gap, Nat.sub_mul, Nat.add_mul]
+
+/-- How far `digits * 10 ^ exponent` is from the magnitude `b`, in units of `2 ^ -1074` cut in
+`10 ^ -exponent`. -/
+def distance (b digits : Nat) (exponent : Int) : Nat :=
+  gap (digits * 10 ^ exponent.toNat * one) (scaled b * 10 ^ (-exponent).toNat)
+
+theorem pick_nearest {low centre high j m : Nat} (hlow : low ≤ m * 10 ^ j)
+    (hhigh : m * 10 ^ j ≤ high) :
+    gap (pick low centre high j * 10 ^ j) centre ≤ gap (m * 10 ^ j) centre := by
+  have hp : 0 < 10 ^ j := Nat.pow_pos (by decide)
+  unfold pick gap
+  dsimp only
+  generalize 10 ^ j = p at *
+  have hdm := Nat.div_add_mod centre p
+  have hr := Nat.mod_lt centre hp
+  have hlo : (low + p - 1) / p ≤ m :=
+    Nat.le_of_lt_succ ((Nat.div_lt_iff_lt_mul hp).mpr (by rw [Nat.succ_mul]; omega))
+  have hhi : m ≤ high / p := (Nat.le_div_iff_mul_le hp).mpr hhigh
+  generalize centre / p = d at *
+  generalize centre % p = r at *
+  generalize (low + p - 1) / p = lo at *
+  generalize high / p = hi at *
+  rw [Nat.mul_comm] at hdm
+  have order : ∀ a : Nat, a ≤ d ∧ a * p ≤ d * p ∨ d + 1 ≤ a ∧ d * p + p ≤ a * p := fun a => by
+    rcases Nat.lt_or_ge d a with h | h
+    · exact .inr ⟨h, by rw [← Nat.succ_mul]; exact Nat.mul_le_mul_right p h⟩
+    · exact .inl ⟨h, Nat.mul_le_mul_right p h⟩
+  have hm := order m
+  have hl := order lo
+  have hh := order hi
+  have hlom := Nat.mul_le_mul_right p hlo
+  have hhim := Nat.mul_le_mul_right p hhi
+  rw [Nat.min_comm]
+  simp only [Nat.max_def, Nat.min_def]
+  repeat' split
+  all_goals (try simp only [Nat.add_mul, Nat.one_mul]); omega
+
+private theorem coarser_farther {low c high j D d e : Nat}
+    (hpick : ∀ m, low ≤ m * 10 ^ j → m * 10 ^ j ≤ high → gap (D * 10 ^ j) c ≤ gap (m * 10 ^ j) c)
+    (hje : j ≤ e) (hlo : low ≤ d * 10 ^ e) (hhi : d * 10 ^ e ≤ high) :
+    gap (D * 10 ^ j) c ≤ gap (d * 10 ^ e) c := by
+  have hsplit : d * 10 ^ e = d * 10 ^ (e - j) * 10 ^ j := by
+    rw [Nat.mul_assoc, ← Nat.pow_add]
+    congr 2
+    omega
+  rw [hsplit] at hlo hhi ⊢
+  exact hpick _ hlo hhi
+
+/-- A decimal `d * 10 ^ e` on a finer grid, cut in `10 ^ g`, with no more digits than `D`, is
+under a power of ten that is one of `pick`'s candidates, `10 ^ j` itself when the centre is
+under it. -/
+private theorem finer_farther {L H par c j D d e g n : Nat}
+    (hmax : ∀ m, 0 < m → L + par ≤ m * 10 ^ (j + 1) → H - par < m * 10 ^ (j + 1))
+    (hpick : ∀ m, L + par ≤ m * 10 ^ j → m * 10 ^ j ≤ H - par →
+      gap (D * 10 ^ j) c ≤ gap (m * 10 ^ j) c)
+    (hhigh : D * 10 ^ j ≤ H - par) (hL : 0 < L) (hpar : par ≤ 1)
+    (hlo : L * 10 ^ g + par ≤ d * 10 ^ e) (hd : d < 10 ^ n) (hn : 10 ^ n ≤ 10 * D)
+    (hej : e < j + g)
+    (hsmall : c < 10 ^ j → 10 ^ j ≤ H → 10 * L ≤ 9 * 10 ^ j → 19 * 10 ^ j ≤ 20 * c) :
+    gap (D * 10 ^ j) c * 10 ^ g ≤ gap (d * 10 ^ e) (c * 10 ^ g) := by
+  have hg : 0 < 10 ^ g := Nat.pow_pos (by decide)
+  have he : 0 < 10 ^ e := Nat.pow_pos (by decide)
+  have hLg := Nat.mul_pos hL hg
+  obtain ⟨n, rfl⟩ : ∃ n', n = n' + 1 := ⟨n - 1, by
+    rcases Nat.eq_zero_or_pos n with rfl | h
+    · simp at hd; subst hd; omega
+    · omega⟩
+  have hD : 10 ^ n ≤ D := by rw [Nat.pow_succ] at hn; omega
+  have hT : 10 ^ n * 10 ^ j ≤ D * 10 ^ j := Nat.mul_le_mul_right _ hD
+  have hV : d * 10 ^ e < 10 ^ n * 10 ^ j * 10 ^ g := by
+    calc d * 10 ^ e < 10 ^ (n + 1) * 10 ^ e := Nat.mul_lt_mul_of_pos_right hd he
+      _ = 10 ^ (n + 1 + e) := (Nat.pow_add ..).symm
+      _ ≤ 10 ^ (n + j + g) := Nat.pow_le_pow_right (by decide) (by omega)
+      _ = 10 ^ n * 10 ^ j * 10 ^ g := by rw [Nat.pow_add, Nat.pow_add]
+  have hlow : L < 10 ^ n * 10 ^ j := Nat.lt_of_mul_lt_mul_right (a := 10 ^ g) (by omega)
+  have hnear := hpick (10 ^ n) (by omega) (by omega)
+  have hscale : gap (D * 10 ^ j * 10 ^ g) (c * 10 ^ g)
+      ≤ gap (10 ^ n * 10 ^ j * 10 ^ g) (c * 10 ^ g) := by
+    rw [gap_mul, gap_mul]; exact Nat.mul_le_mul_right _ hnear
+  rw [← gap_mul]
+  rcases Nat.lt_or_ge c (10 ^ n * 10 ^ j) with hc | hc
+  · obtain rfl : n = 0 := by
+      apply Classical.byContradiction
+      intro hne
+      have := hmax (10 ^ (n - 1)) (Nat.pow_pos (by decide)) (by
+        rw [← Nat.pow_add, show n - 1 + (j + 1) = n + j by omega, Nat.pow_add]; omega)
+      rw [← Nat.pow_add, show n - 1 + (j + 1) = n + j by omega, Nat.pow_add] at this
+      omega
+    simp only [Nat.pow_zero, Nat.one_mul, Nat.zero_add, Nat.pow_one] at *
+    have hten : 10 * (d * 10 ^ e) ≤ 9 * (10 ^ j * 10 ^ g) := by
+      calc 10 * (d * 10 ^ e) ≤ 10 * (9 * 10 ^ e) :=
+          Nat.mul_le_mul_left 10 (Nat.mul_le_mul_right _ (by omega))
+        _ = 9 * 10 ^ (e + 1) := by rw [Nat.pow_succ]; omega
+        _ ≤ 9 * 10 ^ (j + g) := Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (by decide) (by omega))
+        _ = 9 * (10 ^ j * 10 ^ g) := by rw [Nat.pow_add]
+    have hL9 : 10 * L ≤ 9 * 10 ^ j := by
+      refine Nat.le_of_mul_le_mul_right (c := 10 ^ g) ?_ hg
+      rw [Nat.mul_assoc, Nat.mul_assoc]
+      omega
+    have := Nat.mul_le_mul_right (10 ^ g) (hsmall hc (by omega) hL9)
+    have hcg := Nat.mul_lt_mul_of_pos_right hc hg
+    rw [Nat.mul_assoc, Nat.mul_assoc] at this
+    unfold gap at *
+    omega
+  · have hcg := Nat.mul_le_mul_right (10 ^ g) hc
+    unfold gap at *
+    omega
+
+set_option exponentiation.threshold 1076 in
+/-- `4 * 5 ^ 1076` is the smallest magnitude, `4.94e-324`, in units of `10 ^ -1076`. -/
+private theorem smallest_bounds : 10 ^ 752 < 4 * 5 ^ 1076 ∧ 38 * 5 ^ 1076 < 10 ^ 754
+    ∧ 8 * 5 ^ 1076 < 10 ^ 753 ∧ 10 ^ 753 ≤ 9 * 5 ^ 1076 ∧ 19 * 10 ^ 753 ≤ 160 * 5 ^ 1076 := by
+  decide
+
+set_option exponentiation.threshold 1076 in
+private theorem quarter_subnormal {b : Nat} (h : shift b = 0) : quarter b = 5 ^ 1076 := by
+  simp [quarter, h]
+
+set_option exponentiation.threshold 1076 in
+/-- A power of ten above the centre, with a decimal of one digit under it in the interval: the
+magnitude is 2, `1e-323`, and the power of ten is the nearer. -/
+private theorem small_centre {b j : Nat} (hb : 0 < b)
+    (hc : 4 * significand b * quarter b < 10 ^ j)
+    (hhigh : 10 ^ j ≤ (4 * significand b + 2) * quarter b)
+    (hlow : 10 * (lowQuarters b * quarter b) ≤ 9 * 10 ^ j) :
+    19 * 10 ^ j ≤ 20 * (4 * significand b * quarter b) := by
+  have hq := quarter_pos b
+  have hlq : 4 * significand b ≤ lowQuarters b + 2 := by unfold lowQuarters; split <;> omega
+  have hsig : significand b ≤ 9 := by
+    have : 10 * lowQuarters b * quarter b ≤ 9 * (4 * significand b + 2) * quarter b := by
+      rw [Nat.mul_assoc, Nat.mul_assoc]; omega
+    have := Nat.le_of_mul_le_mul_right this hq
+    omega
+  have hshift : shift b = 0 := by unfold significand shift at *; omega
+  have hpos := significand_pos hb
+  have a1 : 4 ≤ 4 * significand b := by omega
+  have a2 : 4 * significand b + 2 ≤ 38 := by omega
+  have hquarter := quarter_subnormal hshift
+  rw [hquarter] at hc hhigh hlow ⊢
+  obtain ⟨f0, f1, f2, f3, f4⟩ := smallest_bounds
+  generalize 5 ^ 1076 = q at *
+  have h1 := Nat.mul_le_mul_right q a1
+  have h2 := Nat.mul_le_mul_right q a2
+  have hj : j = 753 := Nat.le_antisymm
+    (Nat.le_of_lt_succ ((Nat.pow_lt_pow_iff_right (a := 10) (by decide)).mp
+      (Nat.lt_of_le_of_lt (Nat.le_trans hhigh h2) f1)))
+    ((Nat.pow_lt_pow_iff_right (a := 10) (by decide)).mp
+      (Nat.lt_trans (Nat.lt_of_lt_of_le f0 h1) hc))
+  subst hj
+  clear f0 f1 h1 h2
+  generalize 10 ^ 753 = t at *
+  have h3 : 4 * significand b < 9 := Nat.lt_of_mul_lt_mul_right (a := q) (by omega)
+  have h4 : 8 < 4 * significand b + 2 := Nat.lt_of_mul_lt_mul_right (a := q) (by omega)
+  obtain h5 : significand b = 2 := by omega
+  rw [h5]
+  omega
+
+private theorem distance_eq {b d e g : Nat} {k : Int} (he : (e : Int) = k + (1076 - shift b : Nat) + g) :
+    distance b d k * (10 ^ g * 10 ^ (1076 - shift b))
+      = gap (d * 10 ^ e) (4 * significand b * quarter b * 10 ^ g) * (one * 10 ^ (-k).toNat) := by
+  have hpow : 10 ^ k.toNat * (10 ^ g * 10 ^ (1076 - shift b)) = 10 ^ e * 10 ^ (-k).toNat := by
+    rw [← Nat.pow_add, ← Nat.pow_add, ← Nat.pow_add]
+    congr 1
+    omega
+  have hq := quarter_eq b
+  rw [distance, scaled]
+  generalize one = o at *
+  have hd : d * 10 ^ k.toNat * o * (10 ^ g * 10 ^ (1076 - shift b))
+      = d * 10 ^ e * (o * 10 ^ (-k).toNat) := by
+    calc d * 10 ^ k.toNat * o * (10 ^ g * 10 ^ (1076 - shift b))
+        = d * (10 ^ k.toNat * (10 ^ g * 10 ^ (1076 - shift b))) * o := by ac_rfl
+      _ = d * 10 ^ e * (o * 10 ^ (-k).toNat) := by rw [hpow]; ac_rfl
+  have hb : significand b * 2 ^ shift b * 10 ^ (-k).toNat * (10 ^ g * 10 ^ (1076 - shift b))
+      = 4 * significand b * quarter b * 10 ^ g * (o * 10 ^ (-k).toNat) := by
+    calc significand b * 2 ^ shift b * 10 ^ (-k).toNat * (10 ^ g * 10 ^ (1076 - shift b))
+        = significand b * (2 ^ shift b * 10 ^ (1076 - shift b)) * 10 ^ (-k).toNat * 10 ^ g := by
+          ac_rfl
+      _ = 4 * significand b * quarter b * 10 ^ g * (o * 10 ^ (-k).toNat) := by
+          rw [hq, show (4 : Nat) = 2 * 2 from rfl]; ac_rfl
+  rw [← gap_mul, ← gap_mul, hd, hb]
+
+/-- No decimal that reads as `b` with no more digits than `shortest b`'s is nearer `b`. -/
+theorem shortest_nearest {b d n : Nat} {k : Int} (hb : 0 < b) (hfinite : b < infinity)
+    (h : ofDecimal d k = b) (hd : d < 10 ^ n) (hn : 10 ^ n ≤ 10 * (shortest b).1) :
+    distance b (shortest b).1 (shortest b).2 * 10 ^ (-k).toNat
+      ≤ distance b d k * 10 ^ (-(shortest b).2).toNat := by
+  obtain ⟨-, hhigh⟩ := pick_bounds (centre := (interval b).2.1) (trim_reaches (start_reaches hb))
+  have hmax := fun m hm => trim_maximal (low := (interval b).1) (high := (interval b).2.2)
+    (j := start b) (m := m) hm
+  have hpick := fun m => pick_nearest (low := (interval b).1) (centre := (interval b).2.1)
+    (high := (interval b).2.2) (j := trim (interval b).1 (interval b).2.2 (start b)) (m := m)
+  obtain ⟨hlo, hhi⟩ := interval_of_nearest (g := (-(k + (1076 - shift b : Nat))).toNat)
+    (e := (k + (1076 - shift b : Nat)).toNat) hb (by omega) (nearest_of_ofDecimal hfinite h)
+  have htheirs := distance_eq (b := b) (d := d) (k := k)
+    (g := (-(k + (1076 - shift b : Nat))).toNat) (e := (k + (1076 - shift b : Nat)).toNat) (by omega)
+  have hours := distance_eq (b := b) (d := (shortest b).1) (k := (shortest b).2) (g := 0)
+    (e := trim (interval b).1 (interval b).2.2 (start b)) (by unfold shortest; simp)
+  have hL : 0 < lowQuarters b * quarter b :=
+    Nat.mul_pos (by have := lowQuarters_bounds hb; omega) (quarter_pos b)
+  have hsmall := fun j => small_centre (b := b) (j := j) hb
+  generalize one = o at *
+  generalize distance b d k = theirs at *
+  generalize distance b (shortest b).1 (shortest b).2 = ours at *
+  generalize (shortest b).2 = K at *
+  revert hn hours
+  unfold shortest
+  dsimp only
+  simp only [interval] at hhigh hmax hpick ⊢
+  generalize trim (lowQuarters b * quarter b + b % 2) ((4 * significand b + 2) * quarter b - b % 2)
+    (start b) = j at *
+  generalize pick (lowQuarters b * quarter b + b % 2) (4 * significand b * quarter b)
+    ((4 * significand b + 2) * quarter b - b % 2) j = D at *
+  intro hn hours
+  generalize hg : (-(k + (1076 - shift b : Nat))).toNat = g at *
+  generalize he : (k + (1076 - shift b : Nat)).toNat = e at *
+  have hcore : gap (D * 10 ^ j) (4 * significand b * quarter b) * 10 ^ g
+      ≤ gap (d * 10 ^ e) (4 * significand b * quarter b * 10 ^ g) := by
+    rcases Nat.lt_or_ge e (j + g) with hej | hej
+    · exact finer_farther (L := lowQuarters b * quarter b) (H := (4 * significand b + 2) * quarter b)
+        (par := b % 2) (c := 4 * significand b * quarter b) hmax hpick hhigh hL
+        (Nat.le_of_lt_succ (Nat.mod_lt _ (by decide))) hlo hd hn hej (hsmall j)
+    · obtain rfl : g = 0 := by omega
+      simp only [Nat.pow_zero, Nat.mul_one] at hlo hhi ⊢
+      exact coarser_farther (low := lowQuarters b * quarter b + b % 2)
+        (high := (4 * significand b + 2) * quarter b - b % 2) hpick (Nat.le_of_add_right_le hej) hlo
+        (Nat.le_sub_of_add_le hhi)
+  simp only [Nat.pow_zero, Nat.mul_one, Nat.one_mul] at hours
+  refine Nat.le_of_mul_le_mul_right (c := 10 ^ g * 10 ^ (1076 - shift b)) ?_
+    (Nat.mul_pos (Nat.pow_pos (by decide)) (Nat.pow_pos (by decide)))
+  calc ours * 10 ^ (-k).toNat * (10 ^ g * 10 ^ (1076 - shift b))
+      = ours * 10 ^ (1076 - shift b) * (10 ^ (-k).toNat * 10 ^ g) := by ac_rfl
+    _ = gap (D * 10 ^ j) (4 * significand b * quarter b) * 10 ^ g
+        * (o * 10 ^ (-k).toNat * 10 ^ (-K).toNat) := by rw [hours]; ac_rfl
+    _ ≤ gap (d * 10 ^ e) (4 * significand b * quarter b * 10 ^ g)
+        * (o * 10 ^ (-k).toNat * 10 ^ (-K).toNat) := Nat.mul_le_mul_right _ hcore
+    _ = theirs * (10 ^ g * 10 ^ (1076 - shift b)) * 10 ^ (-K).toNat := by rw [htheirs]; ac_rfl
+    _ = theirs * 10 ^ (-K).toNat * (10 ^ g * 10 ^ (1076 - shift b)) := by ac_rfl
+
 /-! ### Digits as text -/
 
 theorem digit_of_mem_toChars {n : Nat} {c : Char} (h : c ∈ Digits.toChars 10 n) : digit c = true := by
@@ -519,33 +759,70 @@ theorem parseExponent_renderExponent {e : Int} (h : e.natAbs ≤ exponentBound) 
   · simp [parseExponent, renderExponent, hneg, hds, Digits.toChars_ne_nil]; omega
   · simp [parseExponent, renderExponent, hneg, hds, Digits.toChars_ne_nil]; omega
 
-private theorem while_exponent {tail : List Char} (h : tail = [] ∨ tail.head? = some 'e') :
-    tail.takeWhile digit = [] ∧ tail.dropWhile digit = tail ∧ tail.head? ≠ some '.' := by
-  rcases h with rfl | h
-  · simp
-  · match tail, h with
-    | c :: rest, h =>
-      obtain rfl : c = 'e' := by simpa using h
-      refine ⟨by simp [show digit (Char.ofNat 101) = false by decide],
-        by simp [show digit (Char.ofNat 101) = false by decide], by simp⟩
+theorem digit_of_ofChars? {cs : List Char} {n : Nat} (h : Digits.ofChars? 10 cs = some n) :
+    ∀ c ∈ cs, digit c = true := by
+  induction cs generalizing n with
+  | nil => simp
+  | cons c cs ih =>
+    simp only [Digits.ofChars?, Digits.values?, Option.bind_eq_bind, pure, Option.map_eq_some_iff,
+      Option.bind_eq_some_iff, Option.some.injEq] at h
+    obtain ⟨_, ⟨v, hv, vs, hvs, rfl⟩, -⟩ := h
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hx
+    · unfold Digits.value? at hv
+      split at hv
+      · rename_i hlt
+        have : x.toNat = x.val.toNat := rfl
+        simp only [digit, Bool.and_eq_true, decide_eq_true_eq, Char.le_def, UInt32.le_iff_toNat_le]
+        unfold Digits.valueOf at hlt
+        constructor <;> (repeat' split at hlt) <;> simp <;> omega
+      · cases hv
+    · exact ih (n := Digits.join 10 vs) (by simp [Digits.ofChars?, hvs]) x hx
+
+theorem span_digits {ds tail : List Char} (hds : ∀ c ∈ ds, digit c = true)
+    (ht : ∀ c, tail.head? = some c → digit c = false) :
+    (ds ++ tail).takeWhile digit = ds ∧ (ds ++ tail).dropWhile digit = tail := by
+  rw [List.takeWhile_append_of_pos hds, List.dropWhile_append_of_pos hds]
+  match tail, ht with
+  | [], _ => simp
+  | c :: rest, ht => simp [ht c rfl]
+
+theorem parseDecimal_whole {whole tail : List Char} (hw : ∀ c ∈ whole, digit c = true)
+    (ht : ∀ c, tail.head? = some c → digit c = false ∧ c ≠ '.') :
+    parseDecimal (whole ++ tail) = if whole = [] then none
+      else (parseExponent tail).bind fun e => (Digits.ofChars? 10 whole).map fun d => (d, e) := by
+  obtain ⟨htake, hdrop⟩ := span_digits hw fun c hc => (ht c hc).1
+  have hpoint : tail.head? ≠ some '.' := fun h => (ht _ h).2 rfl
+  simp [parseDecimal, htake, hdrop, hpoint]
+
+theorem parseDecimal_pointed {whole fraction tail : List Char} (hw : ∀ c ∈ whole, digit c = true)
+    (hf : ∀ c ∈ fraction, digit c = true) (ht : ∀ c, tail.head? = some c → digit c = false) :
+    parseDecimal (whole ++ '.' :: (fraction ++ tail)) = if whole ++ fraction = [] then none
+      else (parseExponent tail).bind fun e =>
+        (Digits.ofChars? 10 (whole ++ fraction)).map fun d => (d, e - fraction.length) := by
+  obtain ⟨htake, hdrop⟩ := span_digits (tail := '.' :: (fraction ++ tail)) hw
+    (by simp; decide)
+  obtain ⟨htake', hdrop'⟩ := span_digits hf ht
+  simp [parseDecimal, htake, hdrop, htake', hdrop']
 
 theorem parseDecimal_layout {whole fraction tail : List Char} (hw : ∀ c ∈ whole, digit c = true)
     (hf : ∀ c ∈ fraction, digit c = true) (hne : whole ≠ [])
     (ht : tail = [] ∨ tail.head? = some 'e') :
     parseDecimal (layout whole fraction tail) = (parseExponent tail).bind fun e =>
       (Digits.ofChars? 10 (whole ++ fraction)).map fun d => (d, e - fraction.length) := by
-  obtain ⟨htake, hdrop, hpoint⟩ := while_exponent ht
-  unfold parseDecimal layout
+  have hstop : ∀ c, tail.head? = some c → digit c = false ∧ c ≠ '.' := by
+    rcases ht with rfl | ht
+    · simp
+    · intro c hc
+      obtain rfl : 'e' = c := by simpa [ht] using hc
+      decide
+  unfold layout
   by_cases hfrac : fraction = []
   · subst hfrac
-    simp only [ite_true, List.append_nil, List.takeWhile_append_of_pos hw,
-      List.dropWhile_append_of_pos hw, htake, hdrop, hpoint, ite_false, hne, List.length_nil]
-  · have hnotDigit : digit '.' = false := by decide
-    simp only [hfrac, ite_false, List.append_assoc, List.takeWhile_append_of_pos hw,
-      List.dropWhile_append_of_pos hw, List.cons_append, List.takeWhile_cons, List.dropWhile_cons,
-      hnotDigit, Bool.false_eq_true, List.append_nil, List.head?_cons, ite_true,
-      List.tail_cons, List.takeWhile_append_of_pos hf, List.dropWhile_append_of_pos hf, htake,
-      hdrop, List.append_eq_nil_iff, hne, false_and]
+    simp [parseDecimal_whole hw hstop, hne]
+  · simp only [hfrac, ite_false, List.append_assoc, List.cons_append]
+    rw [parseDecimal_pointed hw hf fun c hc => (hstop c hc).1]
+    simp [hne]
 
 theorem ofDecimal_mul_pow (d n : Nat) : ofDecimal (d * 10 ^ n) 0 = ofDecimal d n := by
   simp [ofDecimal]
@@ -688,11 +965,13 @@ theorem length_render_le {d : Nat} {k : Int}
 
 /-! ### `parse` reads what `format` writes -/
 
-theorem ofDecimal_zero : ofDecimal 0 0 = 0 := by
-  have hn : Nearest 0 1 0 := by
+theorem ofDecimal_zero (k : Int) : ofDecimal 0 k = 0 := by
+  have hq : 0 < 10 ^ (-k).toNat := Nat.pow_pos (by decide)
+  have hn : Nearest 0 (10 ^ (-k).toNat) 0 := by
     refine ⟨?_, Nat.zero_le _, fun h => by omega⟩
     simp [lowMid, scaled_of_lt (show 0 < 2 ^ 53 by decide)]
-  simp [ofDecimal, nearest_unique (by decide) hn]
+  rw [ofDecimal, Nat.zero_mul, Nat.zero_mul, nearest_unique hq hn]
+  exact Nat.min_eq_right (Nat.zero_le _)
 
 /-- A text `parseDecimal` reads starts with a digit or a point. -/
 theorem head_of_parseDecimal {cs : List Char} {r : Nat × Int} (h : parseDecimal cs = some r) :
@@ -713,7 +992,7 @@ theorem parseDecimal_formatMagnitude {b : Nat} (hfinite : b < infinity) :
   split
   · rename_i hb
     subst hb
-    refine ⟨0, 0, ?_, ofDecimal_zero⟩
+    refine ⟨0, 0, ?_, ofDecimal_zero 0⟩
     have := parseDecimal_layout (whole := ['0']) (fraction := []) (tail := []) (by simp [digit])
       (by simp) (by simp) (.inl rfl)
     simpa [layout, parseExponent, Digits.ofChars?, Digits.values?, Digits.value?, Digits.valueOf,
@@ -807,5 +1086,345 @@ theorem parse_format_nan {x : UInt64} (h : infinity < x.toNat % 2 ^ 63) :
   split
   · decide
   · contradiction
+
+/-! ### The texts `parse` reads -/
+
+/-- A sign or none, and whether it is a minus. -/
+inductive Sign : List Char → Bool → Prop
+  | none : Sign [] false
+  | plus : Sign ['+'] false
+  | minus : Sign ['-'] true
+
+/-- An exponent's text and the power of ten it names: none, or `e` or `E`, a sign or none, and
+digits. -/
+inductive Exponent : List Char → Int → Prop
+  | none : Exponent [] 0
+  | written {mark : Char} {sign ds : List Char} {negative : Bool} {n : Nat} :
+    mark = 'e' ∨ mark = 'E' → Sign sign negative → ds ≠ [] → Digits.ofChars? 10 ds = some n →
+    Exponent (mark :: (sign ++ ds)) (if negative then -n else n)
+
+/-- A decimal's text, its digits as one number, and the power of ten that number is multiplied
+by: digits, with a point before, among or after them or none, and an exponent. -/
+inductive Decimal : List Char → Nat → Int → Prop
+  | whole {ds tail : List Char} {n : Nat} {e : Int} :
+    ds ≠ [] → Digits.ofChars? 10 ds = some n → Exponent tail e → Decimal (ds ++ tail) n e
+  | pointed {whole fraction tail : List Char} {n : Nat} {e : Int} :
+    whole ++ fraction ≠ [] → Digits.ofChars? 10 (whole ++ fraction) = some n → Exponent tail e →
+    Decimal (whole ++ '.' :: (fraction ++ tail)) n (e - fraction.length)
+
+/-- A text without its sign, and the magnitude nearest the number it writes. -/
+inductive Magnitude : List Char → Nat → Prop
+  | infinity : Magnitude "Inf".toList infinity
+  | decimal {cs : List Char} {d : Nat} {k : Int} : Decimal cs d k → Magnitude cs (ofDecimal d k)
+
+/-- A text and the bits it is read as. -/
+inductive Text : List Char → UInt64 → Prop
+  | nan : Text "NaN".toList nan
+  | signed {sign cs : List Char} {negative : Bool} {b : Nat} : Sign sign negative → Magnitude cs b →
+    Text (sign ++ cs) (if negative then 2 ^ 63 + b else b).toUInt64
+
+theorem head_of_exponent {tail : List Char} {e : Int} (h : Exponent tail e) :
+    ∀ c, tail.head? = some c → digit c = false ∧ c ≠ '.' := by
+  cases h with
+  | none => simp
+  | written hmark =>
+    intro c hc
+    obtain rfl : _ = c := by simpa using hc
+    rcases hmark with rfl | rfl <;> decide
+
+/-- An exponent as `parseExponent` reads it, no farther from zero than `exponentBound`. -/
+private def clip (e : Int) : Int := max (-(exponentBound : Int)) (min e exponentBound)
+
+private theorem parseExponent_of_exponent {tail : List Char} {e : Int} (h : Exponent tail e) :
+    parseExponent tail = some (clip e) := by
+  cases h with
+  | none => simp [parseExponent, clip, exponentBound, maxBytes]; omega
+  | written hmark hsign hne hds =>
+    rename_i mark sign ds negative n
+    obtain ⟨c, rest, rfl⟩ := List.exists_cons_of_ne_nil hne
+    have hc := digit_of_ofChars? hds c (by simp)
+    have hminus : c ≠ '-' := by rintro rfl; revert hc; decide
+    have hplus : c ≠ '+' := by rintro rfl; revert hc; decide
+    cases hsign <;> simp [parseExponent, hmark, hds, hminus, hplus, clip] <;> omega
+
+private theorem exponent_of_parseExponent {tail : List Char} {c : Int} (h : parseExponent tail = some c) :
+    ∃ e, Exponent tail e ∧ c = clip e := by
+  match tail, h with
+  | [], h =>
+    obtain rfl : 0 = c := by simpa [parseExponent] using h
+    exact ⟨0, .none, by simp [clip, exponentBound, maxBytes]; omega⟩
+  | [mark], h => simp [parseExponent] at h
+  | mark :: s :: ds, h =>
+    by_cases hminus : s = '-'
+    · subst hminus
+      simp [parseExponent] at h
+      obtain ⟨hmark, hne, n, hn, rfl⟩ := h
+      exact ⟨-n, by simpa using Exponent.written hmark .minus hne hn, by unfold clip; omega⟩
+    · by_cases hplus : s = '+'
+      · subst hplus
+        simp [parseExponent] at h
+        obtain ⟨hmark, hne, n, hn, rfl⟩ := h
+        exact ⟨n, by simpa using Exponent.written hmark .plus hne hn, by unfold clip; omega⟩
+      · simp [parseExponent, hminus, hplus] at h
+        obtain ⟨hmark, n, hn, rfl⟩ := h
+        exact ⟨n, by simpa using Exponent.written hmark .none (by simp) hn, by unfold clip; omega⟩
+
+theorem split_decimal (cs : List Char) :
+    (∃ whole tail, cs = whole ++ tail ∧ (∀ c ∈ whole, digit c = true)
+        ∧ ∀ c, tail.head? = some c → digit c = false ∧ c ≠ '.')
+      ∨ ∃ whole fraction tail, cs = whole ++ '.' :: (fraction ++ tail)
+        ∧ (∀ c ∈ whole, digit c = true) ∧ (∀ c ∈ fraction, digit c = true)
+        ∧ ∀ c, tail.head? = some c → digit c = false := by
+  have hstop : ∀ (l : List Char) c, (l.dropWhile digit).head? = some c → digit c = false :=
+    fun l c hc => by simpa [hc] using List.head?_dropWhile_not digit l
+  have htake : ∀ (l : List Char), ∀ c ∈ l.takeWhile digit, digit c = true :=
+    fun l => List.all_eq_true.mp List.all_takeWhile
+  by_cases hpoint : (cs.dropWhile digit).head? = some '.'
+  · obtain ⟨rest, hrest⟩ := List.head?_eq_some_iff.mp hpoint
+    exact .inr ⟨cs.takeWhile digit, rest.takeWhile digit, rest.dropWhile digit,
+      by rw [List.takeWhile_append_dropWhile, ← hrest, List.takeWhile_append_dropWhile],
+      htake cs, htake rest, hstop rest⟩
+  · exact .inl ⟨cs.takeWhile digit, cs.dropWhile digit, List.takeWhile_append_dropWhile.symm,
+      htake cs, fun c hc => ⟨hstop cs c hc, fun h => hpoint (h ▸ hc)⟩⟩
+
+private theorem parseDecimal_of_decimal {cs : List Char} {d : Nat} {k : Int} (h : Decimal cs d k) :
+    ∃ (e : Int) (f n : Nat), k = e - f ∧ parseDecimal cs = some (d, clip e - f) ∧ d < 10 ^ n
+      ∧ f ≤ n ∧ n ≤ cs.length := by
+  cases h with
+  | whole hne hds hexp =>
+    rename_i ds tail
+    refine ⟨k, 0, ds.length, by simp, ?_, Digits.ofChars?_lt hds, by omega, by simp⟩
+    rw [parseDecimal_whole (digit_of_ofChars? hds) (head_of_exponent hexp)]
+    simp [hne, parseExponent_of_exponent hexp, hds]
+  | pointed hne hds hexp =>
+    rename_i whole fraction tail e
+    have hdigit := digit_of_ofChars? hds
+    refine ⟨e, fraction.length, (whole ++ fraction).length, rfl, ?_, Digits.ofChars?_lt hds,
+      by simp, by simp; omega⟩
+    rw [parseDecimal_pointed (fun c hc => hdigit c (by simp [hc])) (fun c hc => hdigit c (by simp [hc]))
+      fun c hc => (head_of_exponent hexp c hc).1]
+    simp only [hne, ite_false, parseExponent_of_exponent hexp, hds, Option.bind_some, Option.map_some]
+
+private theorem decimal_of_parseDecimal {cs : List Char} {d : Nat} {k : Int}
+    (h : parseDecimal cs = some (d, k)) :
+    ∃ (e : Int) (f n : Nat), Decimal cs d (e - f) ∧ k = clip e - f ∧ d < 10 ^ n ∧ f ≤ n
+      ∧ n ≤ cs.length := by
+  rcases split_decimal cs with ⟨whole, tail, rfl, hw, ht⟩ | ⟨whole, fraction, tail, rfl, hw, hf, ht⟩
+  · rw [parseDecimal_whole hw ht] at h
+    split at h
+    · cases h
+    · rename_i hne
+      simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff, Prod.mk.injEq] at h
+      obtain ⟨c, hc, d', hd, rfl, rfl⟩ := h
+      obtain ⟨e, hexp, rfl⟩ := exponent_of_parseExponent hc
+      exact ⟨e, 0, whole.length, by simpa using Decimal.whole hne hd hexp, by simp,
+        Digits.ofChars?_lt hd, by omega, by simp⟩
+  · rw [parseDecimal_pointed hw hf ht] at h
+    split at h
+    · cases h
+    · rename_i hne
+      simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff, Prod.mk.injEq] at h
+      obtain ⟨c, hc, d', hd, rfl, rfl⟩ := h
+      obtain ⟨e, hexp, rfl⟩ := exponent_of_parseExponent hc
+      exact ⟨e, fraction.length, (whole ++ fraction).length, Decimal.pointed hne hd hexp, rfl,
+        Digits.ofChars?_lt hd, by simp, by simp; omega⟩
+
+/-! ### An exponent past `exponentBound` -/
+
+set_option exponentiation.threshold 2100 in
+private theorem scaled_infinity : scaled infinity ≤ 10 ^ 1024 * one := by decide
+
+set_option exponentiation.threshold 1076 in
+theorem ofDecimal_large {d : Nat} {k : Int} (hd : 0 < d) (hk : 1024 ≤ k) :
+    ofDecimal d k = infinity := by
+  have hq : (-k).toNat = 0 := by omega
+  have hbig : scaled infinity ≤ d * 10 ^ k.toNat * one :=
+    calc scaled infinity ≤ 10 ^ 1024 * one := scaled_infinity
+      _ ≤ 10 ^ k.toNat * one := Nat.mul_le_mul_right _ (Nat.pow_le_pow_right (by decide) (by omega))
+      _ ≤ d * 10 ^ k.toNat * one := Nat.mul_le_mul_right _ (Nat.le_mul_of_pos_left _ hd)
+  unfold ofDecimal nearest
+  rw [hq, Nat.pow_zero, Nat.div_one]
+  dsimp only
+  generalize d * 10 ^ k.toNat * one = p at *
+  have hhigh := (floor_spec p).2
+  have hfloor : infinity ≤ floor p := by
+    apply Nat.le_of_not_lt
+    intro hlt
+    have := scaled_le (show floor p + 1 ≤ infinity from hlt)
+    omega
+  split <;> omega
+
+set_option exponentiation.threshold 1076 in
+private theorem two_one_le : 2 * one ≤ 10 ^ 324 := by decide
+
+set_option exponentiation.threshold 1076 in
+theorem ofDecimal_small {d n : Nat} {k : Int} (hd : d < 10 ^ n) (hk : k + n + 324 ≤ 0) :
+    ofDecimal d k = 0 := by
+  have hk0 : k.toNat = 0 := by omega
+  have hq : 0 < 10 ^ (-k).toNat := Nat.pow_pos (by decide)
+  have htwo := two_one_le
+  unfold ofDecimal
+  generalize one = o at *
+  have hhalf : 2 * (d * 10 ^ k.toNat * o) ≤ 10 ^ (-k).toNat :=
+    calc 2 * (d * 10 ^ k.toNat * o) = d * (2 * o) := by rw [hk0, Nat.pow_zero]; ac_rfl
+      _ ≤ 10 ^ n * 10 ^ 324 := Nat.mul_le_mul (Nat.le_of_lt hd) htwo
+      _ = 10 ^ (n + 324) := (Nat.pow_add ..).symm
+      _ ≤ 10 ^ (-k).toNat := Nat.pow_le_pow_right (by decide) (by omega)
+  have hn : Nearest (d * 10 ^ k.toNat * o) (10 ^ (-k).toNat) 0 := by
+    refine ⟨?_, ?_, fun h => by omega⟩
+    · simp [lowMid, scaled_of_lt (show 0 < 2 ^ 53 by decide)]
+    · simpa [highMid, scaled_of_lt (show 0 < 2 ^ 53 by decide),
+        scaled_of_lt (show 1 < 2 ^ 53 by decide)] using hhalf
+  rw [nearest_unique hq hn]
+  exact Nat.min_eq_right (Nat.zero_le _)
+
+/-- `parseExponent`'s clip changes nothing: with the digits of a text of `maxBytes` bytes, a
+decimal is zero or an infinity from the bound on. -/
+private theorem ofDecimal_clip {d n f : Nat} {e : Int} (hd : d < 10 ^ n) (hf : f ≤ n)
+    (hn : n ≤ maxBytes) : ofDecimal d (clip e - f) = ofDecimal d (e - f) := by
+  unfold clip exponentBound maxBytes at *
+  by_cases hlow : e < -8192
+  · rw [ofDecimal_small hd (by omega), ofDecimal_small hd (by omega)]
+  · by_cases hhigh : e ≤ 8192
+    · congr 1
+      omega
+    · rcases Nat.eq_zero_or_pos d with rfl | hpos
+      · rw [ofDecimal_zero, ofDecimal_zero]
+      · rw [ofDecimal_large hpos (by omega), ofDecimal_large hpos (by omega)]
+
+/-- `ofDecimal` gives the nearest magnitude, and infinity from the midpoint above the largest
+finite one on. -/
+theorem ofDecimal_iff {d b : Nat} {k : Int} :
+    ofDecimal d k = b ↔
+      (b < infinity ∧ Nearest (d * 10 ^ k.toNat * one) (10 ^ (-k).toNat) b)
+        ∨ (b = infinity ∧ lowMid infinity * 10 ^ (-k).toNat ≤ 2 * (d * 10 ^ k.toNat * one)) := by
+  have hq : 0 < 10 ^ (-k).toNat := Nat.pow_pos (by decide)
+  have hspec := nearest_spec (p := d * 10 ^ k.toNat * one) hq
+  have hunique := fun b => nearest_unique (p := d * 10 ^ k.toNat * one) (b := b) hq
+  unfold ofDecimal
+  generalize d * 10 ^ k.toNat * one = p at *
+  generalize 10 ^ (-k).toNat = q at *
+  generalize nearest p q = r at *
+  have hpos : 0 < infinity := by decide
+  have hodd : (infinity - 1) % 2 = 1 := by decide
+  have hmid : lowMid infinity = highMid (infinity - 1) := lowMid_succ (infinity - 1)
+  constructor
+  · intro h
+    rcases Nat.lt_or_ge r infinity with hlt | hge
+    · obtain rfl : r = b := by omega
+      exact .inl ⟨hlt, hspec⟩
+    · exact .inr ⟨by omega, Nat.le_trans (Nat.mul_le_mul_right q
+        (Nat.add_le_add (scaled_le (by omega)) (scaled_le hge))) hspec.low⟩
+  · rintro (⟨hlt, hn⟩ | ⟨rfl, hpast⟩)
+    · have := hunique b hn
+      omega
+    · refine Nat.min_eq_left (Nat.le_of_not_lt fun hlt => ?_)
+      have hhigh := hspec.high
+      rcases Nat.lt_or_ge r (infinity - 1) with hless | hge
+      · have := Nat.mul_lt_mul_of_pos_right (Nat.add_lt_add (scaled_lt hless)
+          (scaled_lt (show r + 1 < infinity - 1 + 1 by omega))) hq
+        rw [hmid] at hpast
+        unfold highMid at *
+        omega
+      · obtain rfl : r = infinity - 1 := by omega
+        exact (hspec.tie hodd).2 (Nat.le_antisymm hhigh (hmid ▸ hpast))
+
+/-! ### `parse` reads the grammar and nothing else -/
+
+theorem head_of_magnitude {cs : List Char} {b : Nat} (h : Magnitude cs b) :
+    ∃ c rest, cs = c :: rest ∧ (digit c = true ∨ c = '.' ∨ c = 'I') := by
+  cases h with
+  | infinity => exact ⟨'I', _, rfl, .inr (.inr rfl)⟩
+  | decimal hdec =>
+    obtain ⟨e, f, n, -, hparse, -⟩ := parseDecimal_of_decimal hdec
+    obtain ⟨c, rest, hcs, hc⟩ := head_of_parseDecimal hparse
+    exact ⟨c, rest, hcs, hc.elim .inl fun h => .inr (.inl h)⟩
+
+theorem parseMagnitude_iff {cs : List Char} {b : Nat} (hlen : cs.length ≤ maxBytes) :
+    parseMagnitude cs = some b ↔ Magnitude cs b := by
+  constructor
+  · intro h
+    unfold parseMagnitude at h
+    split at h
+    · rename_i hinf
+      cases h
+      exact hinf ▸ .infinity
+    · simp only [Option.map_eq_some_iff] at h
+      obtain ⟨⟨d, k⟩, hparse, rfl⟩ := h
+      obtain ⟨e, f, n, hdec, rfl, hd, hf, hn⟩ := decimal_of_parseDecimal hparse
+      rw [ofDecimal_clip hd hf (by omega)]
+      exact .decimal hdec
+  · intro h
+    cases h with
+    | infinity => rfl
+    | decimal hdec =>
+      obtain ⟨e, f, n, rfl, hparse, hd, hf, hn⟩ := parseDecimal_of_decimal hdec
+      obtain ⟨c, rest, hcs, hc⟩ := head_of_parseDecimal hparse
+      have hnot : cs ≠ ['I', 'n', 'f'] := by
+        rintro rfl
+        obtain rfl : 'I' = c := (List.cons.inj hcs).1
+        revert hc
+        decide
+      simp [parseMagnitude, hnot, hparse, ofDecimal_clip hd hf (Nat.le_trans hn hlen)]
+
+theorem parseChars_iff {cs : List Char} {x : UInt64} (hlen : cs.length ≤ maxBytes) :
+    parseChars cs = some x ↔ Text cs x := by
+  constructor
+  · intro h
+    unfold parseChars at h
+    split at h
+    · rename_i hnan
+      cases h
+      exact hnan ▸ .nan
+    · split at h
+      · rename_i hminus
+        obtain ⟨rest, rfl⟩ := List.head?_eq_some_iff.mp hminus
+        simp only [List.tail_cons, Option.map_eq_some_iff] at h
+        obtain ⟨b, hb, rfl⟩ := h
+        exact Text.signed .minus ((parseMagnitude_iff (by simp at hlen; omega)).mp hb)
+      · split at h
+        · rename_i hplus
+          obtain ⟨rest, rfl⟩ := List.head?_eq_some_iff.mp hplus
+          simp only [List.tail_cons, Option.map_eq_some_iff] at h
+          obtain ⟨b, hb, rfl⟩ := h
+          exact Text.signed .plus ((parseMagnitude_iff (by simp at hlen; omega)).mp hb)
+        · simp only [Option.map_eq_some_iff] at h
+          obtain ⟨b, hb, rfl⟩ := h
+          exact Text.signed .none ((parseMagnitude_iff hlen).mp hb)
+  · intro h
+    cases h with
+    | nan => rfl
+    | signed hsign hmag =>
+      cases hsign with
+      | minus =>
+        simp only [List.cons_append, List.nil_append, List.length_cons] at hlen ⊢
+        rw [parseChars_minus, (parseMagnitude_iff (by omega)).mpr hmag]
+        rfl
+      | plus =>
+        simp only [List.cons_append, List.nil_append, List.length_cons] at hlen ⊢
+        rw [parseChars_plus, (parseMagnitude_iff (by omega)).mpr hmag]
+        rfl
+      | none =>
+        obtain ⟨c, rest, rfl, hc⟩ := head_of_magnitude hmag
+        have hnan : c ≠ 'N' := by rintro rfl; revert hc; decide
+        have hminus : c ≠ '-' := by rintro rfl; revert hc; decide
+        have hplus : c ≠ '+' := by rintro rfl; revert hc; decide
+        rw [List.nil_append] at hlen ⊢
+        simp [parseChars, hnan, hminus, hplus, (parseMagnitude_iff hlen).mpr hmag]
+
+/-- `parse` reads a text of `maxBytes` bytes or fewer that is `NaN`, or a sign or none and then
+`Inf` or a decimal, as the bits nearest the number written, and no other text. -/
+theorem parse_iff {s : String} {x : UInt64} :
+    parse s = some x ↔ s.utf8ByteSize ≤ maxBytes ∧ Text s.toList x := by
+  have hlen : s.toList.length ≤ s.utf8ByteSize := by
+    simpa using length_le_utf8ByteSize_ofList s.toList
+  unfold parse
+  split
+  · rename_i hover
+    simp only [reduceCtorEq, false_iff, not_and]
+    omega
+  · rename_i hfits
+    rw [parseChars_iff (by omega)]
+    exact ⟨fun h => ⟨by omega, h⟩, fun h => h.2⟩
 
 end Lanes.Binary64

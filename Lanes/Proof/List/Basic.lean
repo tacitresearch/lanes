@@ -302,4 +302,72 @@ theorem nodup_eraseDups [BEq α] [LawfulBEq α] : ∀ l : List α, l.eraseDups.N
 termination_by l => l.length
 decreasing_by exact Nat.lt_succ_of_le (List.length_filter_le _ _)
 
+theorem takeWhile_append_singleton_of_neg {p : α → Bool} {a : α} (h : p a = false) (l : List α) :
+    (l ++ [a]).takeWhile p = l.takeWhile p := by
+  induction l with
+  | nil => simp [List.takeWhile, h]
+  | cons b l ih => simp only [List.cons_append, List.takeWhile_cons]; split <;> simp [ih]
+
+theorem dropWhile_append_singleton_of_neg {p : α → Bool} {a : α} (h : p a = false) (l : List α) :
+    (l ++ [a]).dropWhile p = l.dropWhile p ++ [a] := by
+  induction l with
+  | nil => simp [List.dropWhile, h]
+  | cons b l ih => simp only [List.cons_append, List.dropWhile_cons]; split <;> simp [ih]
+
+/-- A merge sort puts a new head after what is strictly below it. -/
+theorem mergeSort_cons_eq {le : α → α → Bool} (trans : ∀ a b c : α, le a b → le b c → le a c)
+    (total : ∀ a b : α, le a b || le b a) (a : α) (l : List α) :
+    (a :: l).mergeSort le = (l.mergeSort le).takeWhile (fun b => !le a b) ++
+      a :: (l.mergeSort le).dropWhile (fun b => !le a b) := by
+  obtain ⟨l₁, l₂, h, hl, below⟩ := List.mergeSort_cons trans total a l
+  have sorted := List.pairwise_mergeSort trans total (a :: l)
+  rw [h, List.pairwise_append] at sorted
+  have above : ∀ b ∈ l₂, le a b := (List.pairwise_cons.mp sorted.2.1).1
+  have take : (l₁ ++ l₂).takeWhile (fun b => !le a b) = l₁ := by
+    rw [List.takeWhile_append_of_pos below]
+    cases l₂ with
+    | nil => simp
+    | cons b l₂ => simp [above b List.mem_cons_self]
+  have drop : (l₁ ++ l₂).dropWhile (fun b => !le a b) = l₂ := by
+    rw [List.dropWhile_append_of_pos below]
+    cases l₂ with
+    | nil => simp
+    | cons b l₂ => simp [above b List.mem_cons_self]
+  rw [h, hl, take, drop]
+
+/-- A stable sort leaves last what nothing before it is above and everything after it is
+strictly below. -/
+theorem mergeSort_append_cons_of_le {le : α → α → Bool}
+    (trans : ∀ a b c : α, le a b → le b c → le a c) (total : ∀ a b : α, le a b || le b a)
+    {n : α} {before after : List α} (hb : ∀ x ∈ before, le x n) (ha : ∀ x ∈ after, !le n x) :
+    (before ++ n :: after).mergeSort le = (before ++ after).mergeSort le ++ [n] := by
+  induction before with
+  | nil =>
+    have all : ∀ x ∈ after.mergeSort le, (!le n x) = true :=
+      fun x hx => ha x (List.mem_mergeSort.mp hx)
+    have take := List.takeWhile_append_of_pos (l₂ := []) all
+    have drop := List.dropWhile_append_of_pos (l₂ := []) all
+    simp only [List.append_nil, List.takeWhile_nil, List.dropWhile_nil] at take drop
+    rw [List.nil_append, List.nil_append, mergeSort_cons_eq trans total, take, drop]
+  | cons a before ih =>
+    have han : (!le a n) = false := by simp [hb a List.mem_cons_self]
+    rw [List.cons_append, List.cons_append, mergeSort_cons_eq trans total,
+      mergeSort_cons_eq trans total, ih fun x hx => hb x (List.mem_cons_of_mem _ hx),
+      takeWhile_append_singleton_of_neg (p := fun b => !le a b) han,
+      dropWhile_append_singleton_of_neg (p := fun b => !le a b) han]
+    simp
+
+/-- The last of a sorted list is above the rest. -/
+theorem le_getLast?_of_pairwise {r : α → α → Prop} {l : List α} {x y : α} (h : l.Pairwise r)
+    (hl : l.getLast? = some x) (hy : y ∈ l) : y = x ∨ r y x := by
+  obtain ⟨ys, rfl⟩ := List.getLast?_eq_some_iff.mp hl
+  rcases List.mem_append.mp hy with hy | hy
+  · exact .inr ((List.pairwise_append.mp h).2.2 y hy x List.mem_cons_self)
+  · exact .inl (by simpa using hy)
+
+theorem getLast?_append_cons {l rest : List α} {a x : α} (h : rest.getLast? = some x) :
+    (l ++ a :: rest).getLast? = some x := by
+  rw [List.getLast?_append, List.getLast?_cons, h]
+  rfl
+
 end Lanes

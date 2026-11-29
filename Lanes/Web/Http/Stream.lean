@@ -38,7 +38,6 @@ inductive Mode where
   | events
   deriving DecidableEq, Repr
 
-/-- A colon is not in a token, so a request read from a client never has a header of this name. -/
 def kindName : String := ":stream"
 def indexName : String := ":index"
 def afterName : String := ":after"
