@@ -200,6 +200,14 @@ def pastBounds : List Op :=
     .scan { table := texts, upper := some { value := tooLong }, limit := 1 }]
     ++ (atEntry 1).flatMap fun (t, row, _) => [.insert t row, .update t row, .upsert t row]
 
+/-- Each operation one past a bound aborts its call, on a connection that goes on. -/
+def past (c : Client) : IO (List (String × Bool)) := do
+  empty (← c.connection)
+  let results ← pastBounds.mapM fun o => c.call [.op o]
+  let after ← c.call [.op (.insert texts [.text "k", .text "s", .null])]
+  return [(s!"edges: each of {pastBounds.length} operations one past a bound aborts its call, and the next call commits",
+    results.all (· matches .failed (.aborted _)) && after == .committed [.flag true])]
+
 /-- PostgreSQL refuses a B-tree entry over a third of a page. A key, and the values of an
 index, at `entryBytes_max` are written, updated and read by that index; one byte more is not
 admitted in a row, and read finds no row. -/
@@ -319,6 +327,7 @@ def run (host : String) (port : UInt16) : IO (List (String × Bool) × List Json
     ++ (← atRowBound c "all but 16 in a byte string" bigBytes "octet_length(y)" 1)
     ++ (← atRowBound c "all but 16 in a text of two-byte characters" bigText "octet_length(t)" 2)
     ++ (← atEntryBound c)
+    ++ (← past c)
     ++ (← atLimit c)
     ++ (← escapedBytes c)
     ++ (← otherEncoding host port c)

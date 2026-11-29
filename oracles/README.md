@@ -234,7 +234,7 @@ What they run on:
   by its key and by each index, both ways.
 - A step in 40 is one the schema does not admit: a NUL in a text of a row, of a key, of a
   scan's equality and of a bound; a text too long for
-  where it is; a `NULL` key; a short row; a long key; a limit over
+  a key or an index; a `NULL` key; a short row; a long key; a limit over
   `Scan.limit_max`; an index that is not the table's. Its call aborts and writes nothing.
 - A row of `rowBytes_max` bytes (262,144), in bytes and in text, is inserted, updated, upserted
   and read back. A key and the values of an index of `entryBytes_max` bytes (2,696) as a B-tree

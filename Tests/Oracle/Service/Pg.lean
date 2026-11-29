@@ -208,14 +208,13 @@ def long : Value := .text (String.ofList (List.replicate (entryBytes_max - 6) 'x
 def tooLong : Value := .text (String.ofList (List.replicate (rowBytes_max + 1) 'x'))
 
 /-- An operation the schema does not admit, which aborts its call before it is sent: a NUL in a
-text of a row, a key, a scan's equality and a bound, and a text too long for where it is. -/
+text of a row, a key, a scan's equality and a bound, and a text too long for a key or an
+index. -/
 def refused (g : Gen) (t : Table) : IO Op := do
   let r ← row g t
-  match ← g.below 15 with
+  match ← g.below 13 with
   | 11 => return .insert texts [long, .text "s", .null]
   | 12 => return .upsert texts [.text "k", long, .null]
-  | 13 => return .get texts [tooLong]
-  | 14 => return .scan { table := texts, index := texts.indexes.head?, upper := some { value := tooLong }, limit := 1 }
   | 0 => return .insert texts [nul, .text "s", .null]
   | 1 => return .upsert texts [.text "k", nul, .null]
   | 2 => return .get texts [nul]
