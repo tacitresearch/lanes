@@ -50,7 +50,7 @@ def start (d : Deployment) : Async (Except (List String) Running) := do
       ids := ← Postgres.Typed.Source.new ids, queries := storeQueries d.config }
   let server ← Postgres.Typed.serve (Web.bridge d.config d.web) store d.server
     (arrive := some fun r => return .ok (Web.stamp (← nowSeconds) r))
-  let worker ← Postgres.Typed.Worker.start d.config.worker store
+  let worker ← Postgres.Typed.Worker.start d.config.worker charges store rfl
     (Stripe.perform d.config.create (·.placed_ms.toNatClampNeg) d.stripe d.config.name d.config.key_ms
       d.http) d.poll_ms
   return .ok { port := server.port, stop := do worker.stop; server.stop
