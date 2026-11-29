@@ -32,7 +32,6 @@ It moves bytes and reports readiness, and decides nothing. Declared in
 #define LOOP_READABLE 1
 #define LOOP_WRITABLE 2
 #define LOOP_HUNG_UP 4
-#define LOOP_NO_FILES 0xFFFFFFFEu
 #define LOOP_ENDED 0xFFFFFFFDu
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -151,8 +150,8 @@ LEAN_EXPORT lean_obj_res lanes_loop_peer(uint32_t fd) {
     return out;
 }
 
-/* The next connection waiting on a listening socket, LOOP_FAILED when none is, or LOOP_NO_FILES
-   when one is and the process or the system has no file left for it. */
+/* The next connection waiting on a listening socket, or LOOP_FAILED when none is or it cannot
+   be taken now: the process or the system has no file left for it. */
 LEAN_EXPORT uint32_t lanes_loop_accept(uint32_t listener) {
     for (;;) {
         int fd = accept((int)listener, NULL, NULL);
@@ -162,7 +161,7 @@ LEAN_EXPORT uint32_t lanes_loop_accept(uint32_t listener) {
             continue;
         }
         if (errno == EINTR || errno == ECONNABORTED) continue;
-        return errno == EMFILE || errno == ENFILE ? LOOP_NO_FILES : LOOP_FAILED;
+        return LOOP_FAILED;
     }
 }
 
@@ -182,12 +181,14 @@ LEAN_EXPORT uint64_t lanes_loop_pipe(void) {
     return (uint64_t)(uint32_t)ends[1] << 32 | (uint32_t)ends[0];
 }
 
-/* Whether the pipe took `socket`. A write of 4 bytes to a pipe is whole or not at all
-   (PIPE_BUF), so a reader finds whole numbers. */
+/* `Loop.Give`: 0 when the pipe took `socket`, 1 when it is full, 2 when it cannot be written.
+   A write of 4 bytes to a pipe is whole or not at all (PIPE_BUF), so a reader finds whole
+   numbers. */
 LEAN_EXPORT uint8_t lanes_loop_give(uint32_t pipe, uint32_t socket) {
     ssize_t n;
     do { n = write((int)pipe, &socket, sizeof socket); } while (n < 0 && errno == EINTR);
-    return n == sizeof socket;
+    if (n == sizeof socket) return 0;
+    return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) ? 1 : 2;
 }
 
 /* The next socket given through the pipe, LOOP_FAILED when none waits, or LOOP_ENDED when none
