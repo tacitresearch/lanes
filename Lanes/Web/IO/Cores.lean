@@ -287,7 +287,8 @@ def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event)
     | .submit seq request =>
       let accept := if core.config.compression.isSome then request.header? "accept-encoding" else none
       let who : Who := ⟨socket, use, seq, accept⟩
-      front request fun response => core.todo (.answer who response)
+      front { request with arrived_ms := ← core.wall_ms.get } fun response =>
+        core.todo (.answer who response)
     | .interim _ b | .write _ b | .part _ b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close | .begin .. | .piece .. | .pull .. | .switch .. => closing := true
   if bytes.isEmpty then

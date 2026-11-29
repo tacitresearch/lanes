@@ -259,7 +259,7 @@ def salt : ByteArray := ByteArray.mk (Array.replicate 16 7)
 /-- As the server takes a request: `arrive`, then `prepare`, then `decode`. -/
 def decoded (r : Http.Request) (stored : Option String := none) :
     Except Http.Response (Relay.In Ask Response) :=
-  decode settings 9 (prepare settings (arrive settings 0 salt stored r))
+  decode settings 9 (prepare settings (arrive settings salt stored r))
 
 def asked (r : Http.Request) (stored : Option String := none) : Except Http.Response Request :=
   (decoded r stored).map fun | .request _ a => a.request | _ => .profile ⟨"x", rfl⟩ false
@@ -321,7 +321,7 @@ def tests : List (String × Bool) :=
     ("bridge: a hash is read for a log-in only, and a log-in whose hash was not read is answered 503",
       let logIn := webPost "login" [("name", "ann"), ("password", "longenough")] none
       let unread (read : Db.Result (Option String)) : Nat :=
-        match entered settings 0 salt (some read) logIn with
+        match entered settings salt (some read) logIn with
         | .ok _ => 0
         | .error answer => answer.status
       hashToRead logIn == some "ann"
@@ -329,7 +329,7 @@ def tests : List (String × Bool) :=
         && unread (.failed .unavailable) == 503 && unread .unknown == 503
         && unread (.committed (some stored)) == 0),
     ("bridge: what enters the system holds no password, no cookie and no token",
-      let prepared := prepare settings (arrive settings 0 salt (some stored) (webPost "login"
+      let prepared := prepare settings (arrive settings salt (some stored) (webPost "login"
         [("name", "ann"), ("password", "longenough")] (some (cookieOf ann 7))))
       let api := prepare settings (apiPost "post" "{}" (apiToken settings bob 2 0))
       !contains prepared.body "longenough" && !(prepared.headers.any (·.1 == "cookie"))

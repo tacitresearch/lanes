@@ -137,8 +137,8 @@ def close (id : Int64) : Txn Unit := discard <| (table cfg).delete [.int id]
 /-- The user of a session that is open and not over at `now_s`, which it marks used when that is
 more than `touch_s` past the use last written (`Config.touch_s`). A session that is over is
 closed, when the transaction that refuses it commits. A time before the session was last used
-is judged as that time, and leaves it: a clock that steps back, another instance's that lags,
-or a request that carries no time (`0`) does not end a session. -/
+is judged as that time, and leaves it: a clock that steps back or another instance's that lags
+does not end a session. -/
 def accepts (id : Int64) (now_s : Int64) : Txn (Option String) := do
   match ← (table cfg).get [.int id] with
   | some r =>
