@@ -86,9 +86,9 @@ def sqlTests : List (String × Bool) :=
   [ ("typed store sql: an insert reads that its key and its unique values are free", ins.sql ==
       "INSERT INTO \"kv\" (\"k\", \"v\", \"n\") SELECT $1::bigint, $2::text, $3::bigint WHERE NOT EXISTS (SELECT 1 FROM \"kv\" WHERE \"k\" = $4::bigint) AND NOT EXISTS (SELECT 1 FROM \"kv\" AS o WHERE NOT (o.\"k\" = $5::bigint) AND ((o.\"v\" = $6::text))) RETURNING 1"
       && ins.params == [some "1", some "a", some "-5", some "1", some "1", some "a"]),
-    ("typed store sql: an update checks the unique index", upd.sql ==
-      "UPDATE \"kv\" SET \"v\" = $1::text, \"n\" = $2::bigint WHERE \"k\" = $3::bigint AND NOT EXISTS (SELECT 1 FROM \"kv\" AS o WHERE NOT (o.\"k\" = $4::bigint) AND ((o.\"v\" = $5::text))) RETURNING 1"
-      && upd.params == [some "a", none, some "1", some "1", some "a"]),
+    ("typed store sql: an update checks the unique index unless its row has the value already", upd.sql ==
+      "UPDATE \"kv\" SET \"v\" = $1::text, \"n\" = $2::bigint WHERE \"k\" = $3::bigint AND ((\"v\" = $4::text) OR NOT EXISTS (SELECT 1 FROM \"kv\" AS o WHERE NOT (o.\"k\" = $5::bigint) AND (o.\"v\" = $6::text))) RETURNING 1"
+      && upd.params == [some "a", none, some "1", some "a", some "1", some "a"]),
     ("typed store sql: a scan", scan.sql ==
       "SELECT \"k\", \"v\", \"n\" FROM \"kv\" WHERE \"k\" = $1::bigint ORDER BY \"k\" DESC, \"k\" DESC LIMIT 3"),
     ("typed store sql: the table and its index", (Lanes.Postgres.Sql.create kv).map (·.sql) ==

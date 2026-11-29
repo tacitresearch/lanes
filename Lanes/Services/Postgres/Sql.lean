@@ -25,6 +25,9 @@ their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lea
 - **Writes never fail.** An insert first reads, in the same statement, that its key is free. An
   insert, an update and an upsert first read that no row of another key has its values in a
   unique index. Each answers a row when it wrote, so that its answer is whether it did.
+- **An update that keeps a unique index's values does not read that index.** Its row has the
+  values already, so no other row has them; the statement compares the row's own values first,
+  and PostgreSQL then leaves the index's page unread and unlocked.
 - **A write's answer is read under a predicate lock.** Those reads are plain reads of the
   statement's snapshot, which `SERIALIZABLE` tracks, so a transaction may branch on the answer.
   An insert is not `ON CONFLICT DO NOTHING`: a PostgreSQL without the fix "Fix missing SIREAD
@@ -138,6 +141,11 @@ def condSql (t : Table) : Nat × Cond → Build String
 def whereClause (parts : List String) : String :=
   if parts.isEmpty then "" else " WHERE " ++ " AND ".intercalate parts
 
+/-- `NOT EXISTS` a row of another key with the values of `row` in the unique index `i` of `t`. -/
+def noClashIn (t : Table) (row : Row) (i : Index) : Build String := do
+  let sameKey ← eqs t "o." (keyCols t) (t.keyOf row)
+  return s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({← eqs t "o." i.columns (i.project row)}))"
+
 /-- `NOT EXISTS` a row of another key with the values of `row` in a unique index of `t`; none if
 `t` has no unique index. -/
 def noClash (t : Table) (row : Row) : Build (Option String) := do
@@ -146,6 +154,12 @@ def noClash (t : Table) (row : Row) : Build (Option String) := do
   let sameKey ← eqs t "o." (keyCols t) (t.keyOf row)
   let clauses ← unique.mapM fun i => do return s!"({← eqs t "o." i.columns (i.project row)})"
   return some s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({" OR ".intercalate clauses}))"
+
+/-- For each unique index of `t`: the row being updated has the values of `row` in it already,
+or no row of another key has them. -/
+def keepsOrNoClash (t : Table) (row : Row) : Build (List String) :=
+  (t.indexes.filter (·.unique)).mapM fun i => do
+    return s!"(({← eqs t "" i.columns (i.project row)}) OR {← noClashIn t row i})"
 
 def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
   s!"SELECT {columnList t} FROM {quote t.name}{whereClause conds}{suffix}"
@@ -172,8 +186,9 @@ def opSql : Op → Build String
     let sets ← if cols.isEmpty then pure [s!"{colName t 0} = {colName t 0}"]
       else cols.mapM fun n => do return s!"{colName t n} = {← arg (colTy t n) (r.getD n .null)}"
     let key ← eqs t "" (keyCols t) (t.keyOf r)
-    let guard ← noClash t r
-    return s!"UPDATE {quote t.name} SET {", ".intercalate sets}{whereClause ([key] ++ guard.toList)} RETURNING 1"
+    -- PostgreSQL runs the subquery after `OR` only when the row's own values differ.
+    let guards ← keepsOrNoClash t r
+    return s!"UPDATE {quote t.name} SET {", ".intercalate sets}{whereClause (key :: guards)} RETURNING 1"
   | .upsert t r => do
     let vals ← values t r
     let guard ← noClash t r

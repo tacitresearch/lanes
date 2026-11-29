@@ -86,7 +86,8 @@ bounds.
 
 The bridge reads the relay (`bridge_reads`). That is the premise of Lanes' theorems about
 answers: a request the gate admits is answered with the bridge's reading of the store's reply,
-or with `504` after its deadline (`Http.Direct.World.Run.pending_answered`).
+or with `504` after its deadline (`Db.Relay.fronted_pending_answered`: rookery is served on
+tasks, the relay behind the gate on a runtime).
 
 ### What is checked, not proved
 

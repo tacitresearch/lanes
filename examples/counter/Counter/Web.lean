@@ -63,8 +63,7 @@ def bridge : Http.Bridge (Db.Relay.sig Request Response) where
 `schema` declares. The store counts its calls for the server's metrics page. -/
 def start (postgres : Postgres.Client.Config) (migrations : List (String × String))
     (server : Http.ServerConfig) (config : Config := {}) :
-    Async (Except (List String)
-      (Http.Server (Http.admittedFronted (Db.Relay.system Request Response) bridge))) := do
+    Async (Except (List String) Http.Running) := do
   let problems ← Postgres.Typed.prepare postgres schema migrations
   unless problems.isEmpty do return .error problems
   let calls ← Postgres.Typed.Counts.new

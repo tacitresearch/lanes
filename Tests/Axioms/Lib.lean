@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
 import Lanes.Lib.Encoding.CsvSound
+import Lanes.Lib.Encoding.DerSound
 import Lanes.Lib.Encoding.Base32
 import Lanes.Lib.Encoding.Utf16
 import Lanes.Lib.Encoding.Varint
@@ -45,6 +46,46 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Binary64.parse_format_nan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Binary64.parse_format_nan
+
+-- Lanes.Lib.Encoding.DerSound
+/-- info: 'Lanes.Der.read?_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Der.read?_eq_some_iff
+
+/-- info: 'Lanes.Der.read?_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Der.read?_encode
+
+/-- info: 'Lanes.Der.int?_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Der.int?_eq_some_iff
+
+/-- info: 'Lanes.Der.bits?_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Der.bits?_eq_some_iff
+
+/-- info: 'Lanes.Der.oid?_oid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Der.oid?_oid
+
+/-- info: 'Lanes.Der.oid_of_oid?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Der.oid_of_oid?
+
+/-- info: 'Lanes.Der.utcTime?_utcTime' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Der.utcTime?_utcTime
+
+/-- info: 'Lanes.Der.utcTime_of_utcTime?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Der.utcTime_of_utcTime?
+
+/-- info: 'Lanes.Der.generalizedTime?_generalizedTime' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Der.generalizedTime?_generalizedTime
+
+/-- info: 'Lanes.Der.generalizedTime_of_generalizedTime?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Der.generalizedTime_of_generalizedTime?
+
+/-- info: 'Lanes.Der.octets?_eq_some_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Der.octets?_eq_some_iff
+
+/-- info: 'Lanes.Der.sequence?_eq_some_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Der.sequence?_eq_some_iff
+
+/-- info: 'Lanes.Der.bool?_eq_some_iff' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Der.bool?_eq_some_iff
 
 -- Lanes.Lib.Encoding.Pem
 /-- info: 'Lanes.Pem.decode_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/

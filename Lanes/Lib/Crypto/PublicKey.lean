@@ -6,6 +6,7 @@ module
 
 public import Lanes.Lib.Crypto.Native
 public import Lanes.Lib.Encoding.Base64
+public import Lanes.Lib.Encoding.Der
 public import Lanes.Lib.Encoding.Pem
 
 /-!
@@ -38,53 +39,8 @@ def Bytes.ofNat (size n : Nat) : ByteArray :=
 theorem Bytes.size_ofNat (size n : Nat) : (Bytes.ofNat size n).size = size := by
   simp [Bytes.ofNat, ByteArray.size]
 
-namespace Der
-
-/-- The bytes of `n`, most significant first, none for zero. -/
-def digits (n : Nat) : List UInt8 :=
-  if n = 0 then [] else digits (n / 256) ++ [(n % 256).toUInt8]
-termination_by n
-decreasing_by omega
-
-def length (n : Nat) : List UInt8 :=
-  if n < 128 then [n.toUInt8] else (0x80 + (digits n).length).toUInt8 :: digits n
-
-def tlv (tag : UInt8) (body : List UInt8) : List UInt8 :=
-  tag :: length body.length ++ body
-
-/-- An unsigned big-endian number as a DER INTEGER: its leading zero bytes dropped, and one put
-back when the first left has its high bit set, which would make it negative. -/
-def integer (bytes : List UInt8) : List UInt8 :=
-  match bytes.dropWhile (· == 0) with
-  | [] => tlv 0x02 [0]
-  | d :: rest => tlv 0x02 (if d < 0x80 then d :: rest else 0 :: d :: rest)
-
-def sequence (parts : List (List UInt8)) : List UInt8 := tlv 0x30 parts.flatten
-
-def bitString (body : List UInt8) : List UInt8 := tlv 0x03 (0 :: body)
-
-/-- `rsaEncryption`, 1.2.840.113549.1.1.1, with its NULL parameters. -/
-def rsaAlgorithm : List UInt8 :=
-  sequence [[0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01], [0x05, 0x00]]
-
-/-- `id-ecPublicKey`, 1.2.840.10045.2.1, on the curve `prime256v1`, 1.2.840.10045.3.1.7. -/
-def p256Algorithm : List UInt8 :=
-  sequence [[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01],
-    [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]]
-
-/-- The tag, the content and what follows of the DER element at the start of `bytes`, with a
-length of up to three bytes. -/
-def read? : List UInt8 → Option (UInt8 × List UInt8 × List UInt8)
-  | tag :: n :: rest => do
-    let k := n.toNat - 0x80
-    let (size, rest) ← if n < 0x80 then some (n.toNat, rest)
-      else if 0 < k ∧ k ≤ 3 ∧ k ≤ rest.length then
-        some ((rest.take k).foldl (fun m b => m * 256 + b.toNat) 0, rest.drop k)
-      else none
-    if size ≤ rest.length then some (tag, rest.take size, rest.drop size) else none
-  | _ => none
-
-end Der
+/-- The bytes `n` takes, one for zero. -/
+def Bytes.width (n : Nat) : Nat := (Digits.digits 256 n).length
 
 inductive PublicKey where
   /-- RSA: the modulus and the public exponent, big-endian. -/
@@ -95,7 +51,7 @@ inductive PublicKey where
 namespace PublicKey
 
 /-- The bytes a signature has under an RSA modulus: those of the modulus. -/
-def rsaSize (n : ByteArray) : Nat := (Der.digits (Bytes.toNat n)).length
+def rsaSize (n : ByteArray) : Nat := Bytes.width (Bytes.toNat n)
 
 /-- An RSA modulus of 2048 to 8192 bits and an odd exponent above one; or a point of P-256
 given as two coordinates of 32 bytes each. That the point is on the curve is OpenSSL's check. -/
@@ -104,11 +60,18 @@ def valid : PublicKey → Bool
     2 ^ 2047 ≤ Bytes.toNat n && Bytes.toNat n < 2 ^ 8192 && Bytes.toNat e % 2 == 1 && 1 < Bytes.toNat e
   | .p256 x y => x.size == 32 && y.size == 32
 
+/-- `rsaEncryption`, 1.2.840.113549.1.1.1, with its NULL parameters. -/
+def rsaAlgorithm : Der := .sequence [.oid [1, 2, 840, 113549, 1, 1, 1], .null]
+
+/-- `id-ecPublicKey`, 1.2.840.10045.2.1, on the curve `prime256v1`, 1.2.840.10045.3.1.7. -/
+def p256Algorithm : Der :=
+  .sequence [.oid [1, 2, 840, 10045, 2, 1], .oid [1, 2, 840, 10045, 3, 1, 7]]
+
 def spki : PublicKey → ByteArray
-  | .rsa n e => ⟨(Der.sequence [Der.rsaAlgorithm,
-      Der.bitString (Der.sequence [Der.integer n.data.toList, Der.integer e.data.toList])]).toArray⟩
-  | .p256 x y => ⟨(Der.sequence [Der.p256Algorithm,
-      Der.bitString (0x04 :: x.data.toList ++ y.data.toList)]).toArray⟩
+  | .rsa n e => (Der.sequence [rsaAlgorithm, .bits { bytes :=
+      (Der.sequence [.int (Bytes.toNat n), .int (Bytes.toNat e)]).write }]).encode
+  | .p256 x y => (Der.sequence [p256Algorithm,
+      .bits { bytes := 0x04 :: x.data.toList ++ y.data.toList }]).encode
 
 /-- The signature as OpenSSL reads it, if it has the size the key's signatures have: under RSA
 as it is, under P-256 its two halves as a DER sequence of two integers. -/
@@ -117,29 +80,28 @@ def derSignature (key : PublicKey) (sig : ByteArray) : Option ByteArray :=
   | .rsa n _ => if sig.size == rsaSize n then some sig else none
   | .p256 .. =>
     if sig.size == 64 then
-      some ⟨(Der.sequence [Der.integer (sig.extract 0 32).data.toList,
-        Der.integer (sig.extract 32 64).data.toList]).toArray⟩
+      some (Der.sequence [.int (Bytes.toNat (sig.extract 0 32)),
+        .int (Bytes.toNat (sig.extract 32 64))]).encode
     else none
 
-/-- A guess at the fields of the key `bytes` is the DER of. -/
-private def spkiFields (bytes : List UInt8) : Option PublicKey := do
-  let (_, body, _) ← Der.read? bytes
-  let (_, _, rest) ← Der.read? body
-  let (_, bits, _) ← Der.read? rest
-  match bits with
-  | 0 :: 0x04 :: point => some (.p256 ⟨(point.take 32).toArray⟩ ⟨(point.drop 32).toArray⟩)
-  | 0 :: inner => do
-    let (_, ints, _) ← Der.read? inner
-    let (_, n, rest) ← Der.read? ints
-    let (_, e, _) ← Der.read? rest
-    some (.rsa ⟨(n.dropWhile (· == 0)).toArray⟩ ⟨(e.dropWhile (· == 0)).toArray⟩)
-  | _ => none
+private def spkiFields (der : ByteArray) : Option PublicKey := do
+  let [algorithm, key] ← (Der.read? der).bind Der.sequence? | none
+  let bits ← Der.bits? key
+  if algorithm = p256Algorithm then
+    match bits.bytes with
+    | 0x04 :: point => some (.p256 ⟨(point.take 32).toArray⟩ ⟨(point.drop 32).toArray⟩)
+    | _ => none
+  else if algorithm = rsaAlgorithm then do
+    let [n, e] ← (Der.readList? bits.bytes).bind Der.sequence? | none
+    let n ← Der.nat? n
+    let e ← Der.nat? e
+    some (.rsa (Bytes.ofNat (Bytes.width n) n) (Bytes.ofNat (Bytes.width e) e))
+  else none
 
-/-- The key `der` names, as `spki` writes it: the guess is kept only if `spki` writes `der`
-again (`ofSpki?_spki`). -/
+/-- The key `der` names: one whose `spki` is `der` again (`ofSpki?_spki`). -/
 @[no_expose]
 def ofSpki? (der : ByteArray) : Option PublicKey := do
-  let key ← spkiFields der.data.toList
+  let key ← spkiFields der
   if key.spki = der then some key else none
 
 theorem ofSpki?_spki {der : ByteArray} {key : PublicKey} (h : ofSpki? der = some key) :

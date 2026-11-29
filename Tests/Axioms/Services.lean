@@ -263,6 +263,15 @@ import Lanes.Services
 #guard_msgs in #print axioms Lanes.Postgres.PassFile.ownerOnly_bits
 
 -- Lanes.Services.Postgres.Sql
+/-- info: 'Lanes.Postgres.Stage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Stage.next_committed
+
+/-- info: 'Lanes.Postgres.Stage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Stage.next_open
+
+/-- info: 'Lanes.Postgres.Stage.begin_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Stage.begin_open
+
 /-- info: 'Lanes.Postgres.Sql.start_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.start_done
 
