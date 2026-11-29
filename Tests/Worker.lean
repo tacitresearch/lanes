@@ -15,8 +15,8 @@ model (`Lanes/Db/Model.lean`), whose answers may be lost and whose lost `COMMIT`
 effect late, and beside a service that honours idempotency keys (`Idempotent.server`), which
 may answer an attempt, fail it, or not answer. The application's transactions (`submit`, an
 `enqueue`) run on the same database at any moment; the worker crashes, and the process
-restarts. Then an attempt over HTTP (`Jobs.http`) against a local service, and the worker on a
-PostgreSQL when `LANES_POSTGRES` names one.
+restarts. Then two workers beside one store, an attempt over HTTP (`Jobs.http`) against a local
+service, and the worker on a PostgreSQL when `LANES_POSTGRES` names one.
 -/
 
 namespace Tests.Worker
@@ -38,6 +38,11 @@ def natPayload : Payload Nat where
   decode s := s.toNat?
   decode_encode n := by simp
 
+/-- A listing, then a claim of each job listed. -/
+def claimDue (cfg : Jobs.Config) (now_ms : Int64) (limit : Nat) : Txn (List (Job String)) := do
+  let ids ← (queue.listDue now_ms limit).txn
+  return (← ids.mapM (queue.claim cfg · now_ms)).filterMap id
+
 def transactionTests : List (String × Bool) :=
   let cfg : Jobs.Config := { batch_max := 2, attempts_max := 2, lease_ms := 100 }
   let enqueued := (do
@@ -49,7 +54,7 @@ def transactionTests : List (String × Bool) :=
     let _ ← queue.enqueue 0 "a" "mail a" 10
     let _ ← queue.enqueue 1 "b" "mail b" 5
     let _ ← queue.enqueue 2 "c" "mail c" 50
-    let first ← queue.claim cfg 20 10
+    let first ← claimDue cfg 20 10
     let ok ← queue.finish cfg 1 1 21 .ok
     let again ← queue.finish cfg 1 1 21 .ok
     let retry ← queue.finish cfg 0 1 22 (.retry "busy")
@@ -57,22 +62,36 @@ def transactionTests : List (String × Bool) :=
     pure (first.map (fun (j : Job String) => j.id), ok, again, retry, stale)).run start
   let spent := (do
     let _ ← queue.enqueue 0 "a" "mail a" 0
-    let one ← queue.claim cfg 0 10
-    let two ← queue.claim cfg 1000 10
-    let three ← queue.claim cfg 2000 10
+    let one ← claimDue cfg 0 10
+    let two ← claimDue cfg 1000 10
+    let three ← claimDue cfg 2000 10
     pure (one.length, two.length, three.length)).run start
   let recurring := (do
     let _ ← queue.enqueue 0 "tick" "sweep" 0 (every_ms := 500)
-    let _ ← queue.claim cfg 0 10
+    let _ ← claimDue cfg 0 10
     let _ ← queue.finish cfg 0 1 7 .ok
     queue.find "tick").run start
   let cancelled := (do
     let _ ← queue.enqueue 0 "a" "mail a" 0
-    let first ← queue.claim cfg 0 10
+    let first ← claimDue cfg 0 10
     let c ← queue.cancel "a"
     let late ← queue.finish cfg 0 1 5 .ok
-    let next ← queue.claim cfg 10000 10
+    let next ← claimDue cfg 10000 10
     pure (first.length, c, late, next.length)).run start
+  let twoWorkers := (do
+    let _ ← queue.enqueue 0 "a" "mail a" 0
+    let listedByOne ← (queue.listDue 5 10).txn
+    let listedByOther ← (queue.listDue 6 10).txn
+    let one ← queue.claim cfg 0 5
+    let other ← queue.claim cfg 0 6
+    let afterLease ← queue.claim cfg 0 105
+    let lease (j : Option (Job String)) := j.map Job.lease
+    pure (listedByOne, listedByOther, lease one, lease other, lease afterLease)).run start
+  let batch := (do
+    let _ ← queue.enqueue 0 "a" "mail a" 0
+    let _ ← queue.enqueue 1 "b" "mail b" 0
+    let _ ← claimDue cfg 0 10
+    queue.finishAll cfg 5 [⟨0, 1, .ok⟩, ⟨1, 7, .ok⟩, ⟨9, 1, .ok⟩, ⟨1, 1, .ok⟩, ⟨0, 1, .ok⟩]).run start
   let keys : Keys Nat := { name := "done_keys", payload := natPayload }
   let once := (do
     let first ← keys.once "charge-1" (do discard <| queue.enqueue 0 "charge-1" "charge" 0; pure 7)
@@ -86,12 +105,25 @@ def transactionTests : List (String × Bool) :=
       match enqueued with
       | .ok (r, db) => r == [.added 0, .added 1, .already 0] && (jobsOf db).length == 2
       | .error _ => false),
-    ("jobs: a claim takes the jobs due, earliest first; only the current attempt's answer counts",
+    ("jobs: a listing gives the jobs due, earliest first, and a claim takes each; only the current attempt's answer counts",
       match claimed with
       | .ok ((ids, ok, again, retry, stale), db) =>
         ids == [1, 0] && ok && !again && retry && !stale
           && (jobsOf db).map (fun (j : Job String) => (j.id, j.status)) == [(0, .pending), (1, .done), (2, .pending)]
       | .error _ => false),
+    ("jobs: a job two workers listed is claimed by one, and by the other once its lease has run out",
+      match twoWorkers with
+      | .ok (r, _) => r == ([0], [0], some 1, none, some 2)
+      | .error _ => false),
+    ("jobs: a batch records each answer that counts, past a stale one, one of no job and a second one",
+      match batch with
+      | .ok (counted, db) =>
+        counted == [true, false, false, true, false] && (jobsOf db).all (·.status == .done)
+      | .error _ => false),
+    ("jobs: a claim of an id the table does not hold answers none",
+      match (queue.claim cfg 7 5).run start with
+      | .ok (none, db) => db == start
+      | _ => false),
     ("jobs: a job whose attempts are spent is failed by the next claim",
       match spent with
       | .ok ((1, 1, 0), db) => (jobsOf db).map (·.status) == [.failed]
@@ -108,26 +140,28 @@ def transactionTests : List (String × Bool) :=
 /-! ## The worker beside the store and a service -/
 
 /-- The application enqueues a job under the key it is given, its work the key, its id the
-call's: 0 at the one context the checks below give the store's model. -/
+call's own (`Db.ownIds`). -/
 def app : Handler String Queue.Enqueued where
   ids := 1
   txnAt c key := queue.enqueue (c.id 0) key key 0
 
-def config : Worker.Config Bool :=
+/-- The checks tick at 0 and 200: with the default `claim_ms` no call to the store times out. -/
+def config (claim_ms : Nat := 1000) : Worker.Config Bool :=
   { jobs := { batch_max := 2, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
-    attempt_ms := 50, claim_ms := 50
+    attempt_ms := 50, claim_ms
     classify := fun ok => if ok then .ok else .retry "refused" }
 
 abbrev wsig := Worker.sig String Queue.Enqueued String Bool
 
 instance : wsig.Inspect := {}
-abbrev worker : System wsig := Worker.system (Q := String) (A := Queue.Enqueued) (W := String) config
+abbrev worker (claim_ms : Nat := 1000) : System wsig :=
+  Worker.system (Q := String) (A := Queue.Enqueued) (W := String) (config claim_ms)
 
-instance : worker.Inspect := {}
+instance (claim_ms : Nat) : (worker claim_ms).Inspect := {}
 
 abbrev Handled := Handler (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)
 
-def handler : Handled := beside app (queue.handler config.jobs)
+def handler : Handled := beside app (queue.handler (config).jobs)
 
 /-- A service that may answer any attempt: `true` if it took it. -/
 def inner : Rpc.Server Unit String Bool Unit where
@@ -154,7 +188,7 @@ def driver {R : Type} [DecidableEq R] (ticks : List Int64) (keys : List String) 
     Outside (Worker.sig String Queue.Enqueued String R) Driver where
   init := { ticks, keys }
   allow d
-    | .tick t => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
+    | .tick t _ => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
     | .submit k => if k ∈ d.keys then some { d with keys := d.keys.erase k } else none
     | _ => none
   observe d
@@ -164,54 +198,85 @@ def driver {R : Type} [DecidableEq R] (ticks : List Int64) (keys : List String) 
 abbrev D := (Driver × Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)) × Service
 
 def world (ticks : List Int64) (keys : List String) : Outside wsig D :=
-  ((driver ticks keys).both (Db.outside {} handler start Worker.storePort)
-    fun x => x matches .tick _ | .submit _).both service fun x => !(x matches .ran ..)
+  ((driver ticks keys).both (Db.outside {} handler start Worker.storePort (Db.ownIds handler))
+    fun x => x matches .tick .. | .submit _).both service fun x => !(x matches .ran ..)
 
 def samples (losses : Bool) (d : D) : List (Worker.In String Queue.Enqueued String Bool) :=
-  d.1.1.ticks.head?.toList.map .tick ++ d.1.1.keys.map .submit
-    ++ Db.samples handler Worker.storePort false losses d.1.2
+  d.1.1.ticks.head?.toList.map (.tick · 0) ++ d.1.1.keys.map .submit
+    ++ Db.samples handler Worker.storePort false losses d.1.2 (Db.ownIds handler)
     ++ d.1.1.attempts.flatMap fun (id, lease) =>
       [.ran id lease (.answer true), .ran id lease (.answer false), .ran id lease .unknown]
 
-abbrev W := Lanes.World worker D
+abbrev W (claim_ms : Nat := 1000) := Lanes.World (worker claim_ms) D
 
-def slots (w : W) : List (Idempotent.Slot Int64 String Bool) := w.driver.2.server.slots
+def slots {c : Nat} (w : W c) : List (Idempotent.Slot Int64 String Bool) := w.driver.2.server.slots
 
 /-- Every attempt the service may have had is of a job, its work that job's, in every database
 the store may hold: no effect is sent for a transaction that did not commit. -/
-def committedOnly (w : W) : Bool :=
+def committedOnly {c : Nat} (w : W c) : Bool :=
   (slots w).all fun slot => w.driver.1.2.worlds.all fun world =>
     (jobsOf world.db).any fun j => some j.id == slot.key && j.work == slot.request
 
 /-- No two effects the service may have had are under one job's key. -/
-def onceEach (w : W) : Bool :=
+def onceEach {c : Nat} (w : W c) : Bool :=
   let keys := (slots w).filterMap (·.key)
   keys.eraseDups.length == keys.length
 
 /-- A job done in some database the store may hold had an attempt the service took. -/
-def doneTaken (w : W) : Bool :=
+def doneTaken {c : Nat} (w : W c) : Bool :=
   w.driver.1.2.worlds.all fun world => (jobsOf world.db).all fun j =>
     j.status != .done || (slots w).any fun slot => slot.key == some j.id && slot.result == some true
 
-def bounded (w : W) : Bool := (w.state.state ()).running.length ≤ config.jobs.batch_max
+def bounded {c : Nat} (w : W c) : Bool := (w.state.state ()).running.length ≤ (config).jobs.batch_max
+
+def retried {c : Nat} : Check.Property (W c) :=
+  .sometimes "a job is attempted again under its key" fun w =>
+    w.driver.1.1.attempts.any fun (_, lease) => lease ≥ 3
+
+/-- An answer the store recorded and did not count: its job's lease had moved on, by an earlier
+record of the same answer or by a later claim. -/
+def notCounted {c : Nat} : Check.Property (W c) :=
+  .sometimes "an answer recorded again, or late, is not counted" fun w =>
+    w.driver.1.2.worlds.any fun world => world.done.any fun (_, a) => a == .inr (.finished [false])
+
+/-- A batch of two answers is on its way to the store, in some world. -/
+def batchOfTwo {c : Nat} (w : W c) : Bool :=
+  w.driver.1.2.worlds.any fun world => world.pending.any fun c =>
+    match c.request with
+    | .inr (.finish _ (_ :: _ :: _)) => true
+    | _ => false
 
 def check (ticks : List Int64) (keys : List String) (losses : Bool) (maxCrashes : Nat)
-    (maxRestarts : Nat := 0) :=
-  Check.system worker
+    (maxRestarts : Nat := 0) (claim_ms : Nat := 1000)
+    (sometimes : List (Check.Property (W claim_ms)) := [retried]) :=
+  Check.system (worker claim_ms)
     { env := { mayCrash := fun _ => true, mayRestart := true }
       driver := (world ticks keys).driver (samples losses)
       maxCrashes, maxRestarts }
-    [ .always "every attempt is of a job of every database the store may hold" committedOnly,
+    ([ .always "every attempt is of a job of every database the store may hold" committedOnly,
       .always "no two effects under one job's key" onceEach,
       .always "a job done had an attempt the service took" doneTaken,
-      .always "no more attempts out than a claim takes" bounded,
+      .always "no more attempts out than batch_max" bounded,
       .sometimes "a job is done" fun w => w.driver.1.2.worlds.any fun world =>
-        (jobsOf world.db).any (·.status == .done),
-      .sometimes "a job is attempted again under its key" fun w =>
-        w.driver.1.1.attempts.any fun (_, lease) => lease ≥ 3 ]
+        (jobsOf world.db).any (·.status == .done) ] ++ sometimes)
     {}
 
-def report (name : String) (r : Check.Report W (Event wsig)) : String :=
+/-- Two jobs and one tick: both answers go to the store in one transaction, and both jobs are
+done by it. -/
+def batched := check [0] ["a", "b"] false 0 0 1000
+  [ .sometimes "two answers are recorded in one transaction" batchOfTwo,
+    .sometimes "both jobs are done" fun w => w.driver.1.2.worlds.any fun world =>
+      (jobsOf world.db).length == 2 && (jobsOf world.db).all (·.status == .done) ]
+
+/-- A batch not answered by `claim_ms`, here 50, is written again at the next tick: two
+transactions with its answer are on their way. -/
+def late := check [0, 200] ["a"] false 0 0 50
+  [ .sometimes "a batch not answered in time is written again" fun w =>
+      w.driver.1.2.worlds.any fun world =>
+        (world.pending.filter fun c => c.request matches .inr (.finish ..)).length == 2,
+    notCounted ]
+
+def report {c : Nat} (name : String) (r : Check.Report (W c) (Event wsig)) : String :=
   match r.failure with
   | none => s!"{name}: PASS ({if r.ok then "complete" else "bounded"}, {r.states} states)"
   | some (.violated p t) =>
@@ -219,6 +284,154 @@ def report (name : String) (r : Check.Report W (Event wsig)) : String :=
       "\n".intercalate (t.steps.map fun (e, _) => "  " ++ Event.render e)
   | some (.unreached ps) => s!"{name}: FAIL never reached {ps}"
   | some (.deadlock _) => s!"{name}: FAIL deadlock"
+
+/-! ## Two workers on one table
+
+Two workers beside one store, as two instances of an application are. Each has room for one job,
+lists the jobs due and claims one. With one salt both choose the same job of a listing, so their
+claims collide; with two they choose different jobs. -/
+
+def config2 : Worker.Config Bool :=
+  { jobs := { batch_max := 1, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
+    attempt_ms := 50, claim_ms := 50, spread := 2
+    classify := fun ok => if ok then .ok else .retry "refused" }
+
+abbrev worker2 : System wsig := Worker.system (Q := String) (A := Queue.Enqueued) (W := String) config2
+
+instance : worker2.Inspect := {}
+
+abbrev wsig2 := joinSig wsig wsig
+
+abbrev workers : System wsig2 := System.join worker2 worker2
+
+instance : wsig2.Inspect := .join
+instance : workers.Inspect := .join
+
+def handler2 : Handled := beside app (queue.handler config2.jobs)
+
+/-- The store as two workers see it: the left one's calls are the even ones. -/
+def port2 : Db.Port wsig2 (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) where
+  call
+    | .inl (.store c) => some ⟨2 * c.id, c.request⟩
+    | .inr (.store c) => some ⟨2 * c.id + 1, c.request⟩
+    | _ => none
+  reply r := if r.id % 2 = 0 then .inl (.store ⟨r.id / 2, r.result⟩) else .inr (.store ⟨r.id / 2, r.result⟩)
+  replied
+    | .inl (.store r) => some ⟨2 * r.id, r.result⟩
+    | .inr (.store r) => some ⟨2 * r.id + 1, r.result⟩
+    | _ => none
+
+/-- Each worker's clock and salt, the attempts each made, and those not yet answered. -/
+structure Driver2 where
+  left : List Int64
+  right : List Int64
+  salts : Nat × Nat
+  attempts : List (Bool × Int64 × Int64) := []
+  unanswered : List (Bool × Int64 × Int64) := []
+  deriving DecidableEq, Hashable
+
+instance : BEq Driver2 := instBEqOfDecidableEq
+
+def Driver2.ran (d : Driver2) (side : Bool) (id lease : Int64) : Driver2 :=
+  if (side, id, lease) ∈ d.attempts then d
+  else { d with attempts := d.attempts ++ [(side, id, lease)], unanswered := d.unanswered ++ [(side, id, lease)] }
+
+def Driver2.answered (d : Driver2) (side : Bool) (id lease : Int64) : Option Driver2 :=
+  if (side, id, lease) ∈ d.unanswered then some { d with unanswered := d.unanswered.erase (side, id, lease) }
+  else none
+
+def driver2 (left right : List Int64) (salts : Nat × Nat) : Outside wsig2 Driver2 where
+  init := { left, right, salts }
+  allow d
+    | .inl (.tick t salt) =>
+      if d.left.head? = some t ∧ salt = d.salts.1 then some { d with left := d.left.tail } else none
+    | .inr (.tick t salt) =>
+      if d.right.head? = some t ∧ salt = d.salts.2 then some { d with right := d.right.tail } else none
+    | .inl (.ran id lease _) => d.answered false id lease
+    | .inr (.ran id lease _) => d.answered true id lease
+    | _ => none
+  observe d
+    | .inl (.run id lease _ _) => d.ran false id lease
+    | .inr (.run id lease _ _) => d.ran true id lease
+    | _ => d
+
+abbrev D2 := Driver2 × Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)
+
+/-- The table with `jobs` jobs due, enqueued before either worker starts. -/
+def start2 (jobs : Nat) : Db :=
+  match ((List.range jobs).mapM fun n => queue.enqueue (Int64.ofNat n) s!"{n}" s!"{n}" 0).run start with
+  | .ok (_, db) => db
+  | .error _ => start
+
+def world2 (jobs : Nat) (left right : List Int64) (salts : Nat × Nat) : Outside wsig2 D2 :=
+  (driver2 left right salts).both (Db.outside {} handler2 (start2 jobs) port2)
+    fun x => !(x matches .inl (.store _) | .inr (.store _))
+
+abbrev WIn := Worker.In String Queue.Enqueued String Bool
+
+def samples2 (d : D2) : List (WIn ⊕ WIn) :=
+  d.1.left.head?.toList.map (fun t => .inl (.tick t d.1.salts.1))
+    ++ d.1.right.head?.toList.map (fun t => .inr (.tick t d.1.salts.2))
+    ++ Db.samples handler2 port2 false false d.2
+    ++ d.1.unanswered.map fun (side, id, lease) =>
+      if side then .inr (.ran id lease (.answer true)) else .inl (.ran id lease (.answer true))
+
+abbrev W2 := Lanes.World workers D2
+
+/-- No attempt, a job under one lease, is made by both workers. -/
+def oneWorkerEach (w : W2) : Bool :=
+  w.driver.1.attempts.all fun (side, id, lease) => !w.driver.1.attempts.contains (!side, id, lease)
+
+/-- Every attempt is of a job, under a lease no later than the job's, in every database the
+store may hold. -/
+def attemptsHeld (w : W2) : Bool :=
+  w.driver.1.attempts.all fun (_, id, lease) => w.driver.2.worlds.all fun world =>
+    (jobsOf world.db).any fun j => j.id == id && lease ≤ j.lease
+
+/-- A claim answered no job: the job listed was no longer due. -/
+def claimedNone (w : W2) : Bool :=
+  w.driver.2.worlds.any fun world => world.done.any fun (_, a) => a == .inr (.claimed none)
+
+def bothRan (w : W2) : Bool :=
+  w.driver.1.attempts.any (·.1) && w.driver.1.attempts.any (!·.1)
+
+def allDone (w : W2) : Bool :=
+  w.driver.2.worlds.any fun world => (jobsOf world.db).all (·.status == .done)
+
+def check2 (jobs : Nat) (left right : List Int64) (salts : Nat × Nat)
+    (properties : List (Check.Property W2)) :=
+  Check.system workers
+    { driver := (world2 jobs left right salts).driver samples2 }
+    ([ .always "no attempt is made by both workers" oneWorkerEach,
+       .always "every attempt is of a job of every database the store may hold" attemptsHeld ]
+      ++ properties)
+    {}
+
+def collide := check2 2 [0] [0] (0, 0)
+  [ .sometimes "a claim finds its job taken by the other worker" claimedNone,
+    .sometimes "each worker makes an attempt" bothRan,
+    .sometimes "every job is done" allDone ]
+
+def apart := check2 2 [0] [0] (0, 1)
+  [ .always "no claim finds its job taken" (!claimedNone ·),
+    .sometimes "each worker makes an attempt" bothRan,
+    .sometimes "every job is done" allDone ]
+
+def again := check2 1 [0] [200] (0, 0)
+  [ .sometimes "a job is attempted by the other worker once its lease has run out" fun w =>
+      w.driver.1.attempts.any fun (side, id, lease) =>
+        lease == 2 && w.driver.1.attempts.contains (!side, id, 1) ]
+
+def twoWorkerTests : List (String × Bool) :=
+  [ (s!"two workers: with one salt their claims collide and no attempt is made by both "
+        ++ s!"({collide.states} states)",
+      collide.ok && collide.witnesses.length == 3),
+    (s!"two workers: with two salts each claims another job and no claim finds its job taken "
+        ++ s!"({apart.states} states)",
+      apart.ok && apart.witnesses.length == 2),
+    (s!"two workers: a job whose lease ran out is attempted again, under a new lease "
+        ++ s!"({again.states} states)",
+      again.ok && again.witnesses.length == 1) ]
 
 /-! ## Beside SES, which takes no key
 
@@ -233,7 +446,7 @@ instance : ssig.Inspect := {}
 
 def sesConfig (attempts : Nat) : Worker.Config Aws.Ses.Answer :=
   { jobs := { batch_max := 2, attempts_max := attempts, lease_ms := 100, backoff_ms := 10 }
-    attempt_ms := 50, claim_ms := 50, classify := Aws.Ses.classify }
+    attempt_ms := 50, claim_ms := 1000, classify := Aws.Ses.classify }
 
 abbrev mailer (attempts : Nat) : System ssig :=
   Worker.system (Q := String) (A := Queue.Enqueued) (W := String) (sesConfig attempts)
@@ -251,11 +464,11 @@ instance : BEq Ses := instBEqOfDecidableEq
 def sesWorld (attempts : Nat) (render : String → Aws.Ses.Message) (ticks : List Int64)
     (keys : List String) : Outside ssig SD :=
   ((driver ticks keys).both (Db.outside {} (sesHandler attempts) start Worker.storePort)
-    fun x => x matches .tick _ | .submit _).both (Aws.Ses.outside (Worker.callPort render))
+    fun x => x matches .tick .. | .submit _).both (Aws.Ses.outside (Worker.callPort render))
     fun x => !(x matches .ran ..)
 
 def sesSamples (attempts : Nat) (losses : Bool) (d : SD) : List (Worker.In String Queue.Enqueued String Aws.Ses.Answer) :=
-  d.1.1.ticks.head?.toList.map .tick ++ d.1.1.keys.map .submit
+  d.1.1.ticks.head?.toList.map (.tick · 0) ++ d.1.1.keys.map .submit
     ++ Db.samples (sesHandler attempts) Worker.storePort false losses d.1.2
     ++ d.1.1.attempts.flatMap fun (id, lease) =>
       [.ran id lease (.answer (.sent s!"m-{id}-{lease}")), .ran id lease .unknown]
@@ -300,14 +513,19 @@ def sesTests : List (String × Bool) :=
 
 def tests : List (String × Bool) :=
   let plain := check [0, 200] ["a"] false 1 1
-  let lost := check [0, 200] ["a"] true 0
-  transactionTests ++ sesTests ++
+  let lost := check [0, 200] ["a"] true 0 0 1000 [retried, notCounted]
+  transactionTests ++ sesTests ++ twoWorkerTests ++
   [ (s!"worker: only jobs that committed are attempted, each under its key once at the service, "
         ++ s!"a job done was taken; with a crash and a restart ({plain.states} states)",
       plain.ok && plain.witnesses.length == 2),
-    (s!"worker: the same when the store loses answers and lost commits take effect late "
-        ++ s!"({lost.states} states)",
-      lost.ok && lost.witnesses.length == 2) ]
+    (s!"worker: the same when the store loses answers and lost commits take effect late, and a "
+        ++ s!"batch whose result is unknown is written again ({lost.states} states)",
+      lost.ok && lost.witnesses.length == 3),
+    (s!"worker: the answers of two attempts are recorded in one transaction ({batched.states} states)",
+      batched.ok && batched.witnesses.length == 3),
+    (s!"worker: a batch not answered in time is written again, and the second record is not "
+        ++ s!"counted ({late.states} states)",
+      late.ok && late.witnesses.length == 3) ]
 
 /-! ## An attempt over HTTP -/
 
@@ -434,7 +652,8 @@ def onPostgres : IO (List (String × Bool)) := do
   let pool ← Pool.new cfg
   let ids ← (underIds pool).block
   let store : Typed.Store (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) :=
-    { pool, handler := liveHandler, ids := ← Typed.Source.new liveIds }
+    { pool, handler := liveHandler, ids := ← Typed.Source.new liveIds
+      queries := besideQueries (fun _ => none) (liveQueue.queries liveConfig.jobs) }
   let reader : Typed.Store Unit (List (Job String)) :=
     { pool, handler := { txn := fun _ => liveQueue.rows.scan { table := liveQueue.table, limit := 100 } } }
   let mut enqueued := []

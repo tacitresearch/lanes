@@ -38,10 +38,12 @@ The database servers answer each request with one transaction on PostgreSQL at `
 | `go-db-read-exec`, `go-db-write-exec` | Go parsing each statement at each use, as Lanes' driver does | `go/db/main.go` |
 | `go-db-read-pipe`, `go-db-write-pipe` | `-exec` with fewer round trips | `go/db/main.go` |
 
-- The table has 100,000 rows of two `bigint` columns, and connection `k`'s row is row `1000 * k`.
-  `SERIALIZABLE` locks what a transaction read by page, so rows of one page conflict as one row
-  does.
-- Both pools hold at most `POOL` (64) connections.
+- The table has 1,100,000 rows of two `bigint` columns, and connection `k`'s row is row
+  `1000 * k`. `SERIALIZABLE` locks what a transaction read by page, so rows of one page conflict
+  as one row does.
+- Both pools hold at most `POOL` (64) connections. A Lanes process keeps up to `WAITING` (1,024)
+  requests waiting for one, where `Pool.Config.waiting_max` is 100 by default and a request
+  past it is answered `503`. pgx's pool has no such bound.
 - pgx prepares a statement once per connection by default. Lanes' driver sends `Parse` with each
   use, and `-exec` makes pgx do the same.
 - `-pipe` sends `BEGIN` with the first statement and `COMMIT` with the last statement whose
@@ -52,6 +54,16 @@ The database servers answer each request with one transaction on PostgreSQL at `
   10 ms doubled up to 200 ms.
 
 `IO_THREADS` and `WORKERS` are a quarter of the server's CPUs each by default (8 and 8 on the warm machine), `K` and `SPIN` as above; all four are read from the environment by `servers.sh`. `benchMixed` (`Mixed.lean`) is the runtime without IO on mixed step costs, below.
+
+`<server>-x<N>` is N processes of a server, for any server: `lanes-x4`, `lanes-db-read-x16`.
+
+- Each process listens on its own port. The load generator sends connection `n` to process
+  `n mod N`, so no balancer is in the path.
+- Each process is pinned to its own CPUs, an Nth of the server's, and has as many Lean threads.
+- The N pools share `POOL`: each holds at most `POOL / N` connections.
+- The report sums CPU, context switches, peak RSS and threads over the processes. A second table
+  gives the connections and the requests a second of the process that had the fewest and of the
+  one that had the most.
 
 `lanes*` run whatever `Lanes.Http.serve` is on the commit measured: a new HTTP server under
 that name is measured by the same rows. `servers.sh` holds the commands.
@@ -66,6 +78,7 @@ runs and the spread of the rate (lowest, highest, and (highest − lowest) / med
   request; reconnects (a server that closes a kept-alive connection) and errors;
 - the server's CPU time over the measured window, as cores and as µs a request
   (`/proc/<pid>/stat`), its context switches a request, its peak RSS (`VmHWM`) and its threads;
+- the load generator's own CPU time, as cores: near the number of its CPUs, it is the limit;
 - for a database server, the CPU time and the context switches of PostgreSQL's processes over
   the same window, and what PostgreSQL's `pg_stat_statements` counted over the whole run: the
   statements, the attempts (`BEGIN`) and the conflicts (attempts that did not commit), each a
@@ -79,8 +92,9 @@ The server and the load generator are pinned with `taskset` to disjoint CPUs: by
 first and the second half of the CPUs the script may use (32 and 32 on a c7a.16xlarge).
 For a database server PostgreSQL takes the second half of the load generator's CPUs (`DB_CPUS`)
 and the load generator keeps the first half. Go sizes `GOMAXPROCS` from its affinity mask, but Lean's runtime sizes its thread pool from the
-machine's CPU count, so `run.sh` sets `LEAN_NUM_THREADS` to the number of the server's CPUs
-unless it is set.
+machine's CPU count, so `run.sh` sets `LEAN_NUM_THREADS` to the number of a server process's
+CPUs unless it is set. It raises its limit of open files to the hard limit, which the servers
+inherit.
 
 `run.sh` writes `results/<date>-<commit>.md` (the table, under the machine and the settings),
 `results/<date>-<commit>.json` (the same, and every run) and `.jsonl` (one line a run, as the
@@ -106,7 +120,7 @@ CPU time and context switches from `proc_pidinfo` there. Such numbers are no res
 ratios and counts a request mean something.
 
 The settings are in the head of `run.sh`: `RUNS`, `SECONDS_EACH`, `WARMUP_SECONDS`, `CONNS`,
-`SERVER_CPUS`, `LOAD_CPUS`, `DB_CPUS`, `POOL`, `IDLE_CORES`, `IDLE_WAIT_MINUTES`, `REQUIRE_IDLE` and `BUILD`. It
+`SERVER_CPUS`, `LOAD_CPUS`, `DB_CPUS`, `POOL`, `WAITING`, `IDLE_CORES`, `IDLE_WAIT_MINUTES`, `REQUIRE_IDLE` and `BUILD`. It
 builds the Go programs into `.build/` and the Lean ones with Lake; `bench/` is a Lake package
 of its own that requires Lanes at `..` and uses the repository's `.lake/packages`, so its
 `lake-manifest.json` must pin what the repository's pins (`run.sh` checks; after a dependency
@@ -120,7 +134,8 @@ binary) and, on macOS, `sample` (shares of the CPU by owner, from `sample`'s cal
 
 Through GitHub: **Actions → Bench → Run workflow** (`.github/workflows/bench.yml`), or
 `gh workflow run bench.yml -f seconds=10 -f runs=3`. Inputs: `seconds`, `runs`, `servers` (all
-when empty), `require-idle` (on), `idle-wait-minutes` (30), `lean-threads` (the server's CPUs when empty) and `hosted`. It runs where the
+when empty), `conns` (1, 16 and 64 when empty), `settings` (others of `run.sh`, as `POOL=96 DB_CPUS=40-63`), `require-idle` (on), `idle-wait-minutes` (30),
+`lean-threads` (a process's CPUs when empty) and `hosted`. It runs where the
 mutation gate runs (`infra/README.md`): with the AWS variables set, on the warm machine, which
 it starts and, when no other run needs it, stops. The report is in the run's summary and in the
 artifact `bench-<run>-<attempt>`.
@@ -675,3 +690,109 @@ The same servers with fewer Lean threads, at 64 connections:
 - Reads stop near 10,300 a second at 4 threads and at 8, on under 4.2 cores. Every socket is on
   Lean's one event-loop thread, which more workers do not relieve.
 
+
+### Several processes on the warm machine (2026-11-29, commit 5730de2a230f)
+
+c7a.16xlarge, idle. N processes share the server's 32 CPUs: each is pinned to 32/N of them, has
+as many Lean threads, and listens on its own port. The load generator sends each process the
+same number of connections, with no balancer in the path. On the database routes the N pools
+share 64 connections to PostgreSQL 16.15, which has 16 CPUs, and the load generator has 16. On
+hello-world the load generator has 32. Three runs of 10 s, medians. No run was disturbed and no
+request failed.
+
+Database reads, requests a second at 64, 256 and 1,024 connections. The other columns are at
+256 connections.
+
+| processes | 64 | 256 | 1,024 | server CPU µs/req | server cores | PostgreSQL cores |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go | 124,685 | 133,402 | 134,283 | 190 | 25.3 | 9.6 |
+| 1 | 6,696 | 7,690 | 3,172 | 1,226 | 9.4 | 0.8 |
+| 1, 8 threads | 10,392 | 5,814 | 3,303 | 716 | 4.2 | 0.6 |
+| 2 | 16,882 | 18,307 | 11,058 | 625 | 11.4 | 1.7 |
+| 4 | 51,799 | 54,901 | 54,011 | 252 | 13.8 | 4.9 |
+| 8 | 102,177 | 100,892 | 94,628 | 199 | 20.0 | 8.9 |
+| 16 | 117,239 | 120,047 | 113,378 | 189 | 22.7 | 11.1 |
+
+Database writes:
+
+| processes | 64 | 256 | 1,024 | server CPU µs/req | server cores | PostgreSQL cores |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go | 31,231 | 31,468 | 32,374 | 251 | 7.9 | 4.5 |
+| 1 | 5,265 | 5,790 | 3,119 | 1,490 | 8.6 | 1.3 |
+| 1, 8 threads | 8,032 | 5,246 | 2,843 | 821 | 4.3 | 1.2 |
+| 2 | 12,926 | 13,375 | 11,926 | 782 | 10.5 | 2.9 |
+| 4 | 20,225 | 21,081 | 21,432 | 354 | 7.5 | 4.2 |
+| 8 | 30,744 | 32,053 | 31,601 | 327 | 10.5 | 6.5 |
+| 16 | 31,421 | 31,859 | 31,838 | 289 | 9.2 | 6.5 |
+
+Hello-world:
+
+| processes | 64 | 256 | 1,024 | server CPU µs/req | server cores | load generator cores |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go | 138,068 | 420,821 | 656,778 | 51 | 21.3 | 11.6 |
+| 1 | 30,132 | 12,007 | 2,986 | 189 | 2.3 | 0.3 |
+| 1, 8 threads | 27,427 | 11,765 | 4,338 | 183 | 2.2 | 0.3 |
+| 2 | 79,220 | 53,903 | 14,379 | 113 | 6.1 | 1.2 |
+| 4 | 209,969 | 211,499 | 99,212 | 54 | 11.4 | 5.7 |
+| 8 | 327,055 | 381,323 | 339,754 | 51 | 19.4 | 13.9 |
+| 16 | 378,301 | 472,938 | 466,409 | 60 | 28.3 | 15.9 |
+
+Throughput grows with processes on all three routes.
+
+- Sixteen processes serve 113,378 to 120,047 reads a second. One process serves 3,172 to 7,690
+  with 32 threads and 3,303 to 10,392 with 8.
+- Sixteen processes serve 6% to 16% fewer reads than Go, as many writes as Go (31,421 to 31,859
+  against 31,231 to 32,374), and on hello-world 2.7 times Go's requests at 64 connections, 12%
+  more at 256 and 29% fewer at 1,024.
+- A read costs the server 189 µs of CPU at 16 processes and 190 µs in Go. One process spends
+  716 to 1,226 µs.
+- Sixteen processes of 2 threads is the best of these on 32 cores, on every route. Eight
+  processes of 4 threads serve as many writes, 13% to 17% fewer reads and 14% to 27% fewer
+  hello-world requests.
+
+What limits each configuration:
+
+- **One process to eight: the process.** A process with 4 or 8 CPUs serves at most 13,849
+  reads a second and 53,253 hello-world requests, on 2.3 to 4.1 of its cores.
+  More CPUs for PostgreSQL (24) or a larger pool (96) leave 8 processes at 100,883 and 106,007
+  reads.
+- **Writes at 8 and 16 processes, and in Go: the pool.** With 64 connections all three stop near
+  32,000 writes a second, with PostgreSQL on 4.5 to 6.5 of its 16 cores. With a pool of 96 at
+  256 connections, Go serves 44,515, 16 processes 40,411 and 8 processes 39,297.
+- **Hello-world at 16 processes: the server's cores.** At 256 and 1,024 connections the
+  processes use 28.3 and 28.5 of 32. The load generator uses 15.9 of its 32.
+- **Reads at 16 processes: each process, on its 2 CPUs.** A process serves 7,020 to 7,600 reads
+  a second on 1.3 to 1.4 of its 2 cores, whether it has 4, 16 or 64 connections and 4 or 6
+  connections to PostgreSQL. The pool is not the limit: with 96 the 16 serve 113,231 at 256
+  connections. PostgreSQL's CPU is not: with 24 CPUs they serve 125,170, and Go 142,391. The
+  load generator uses 2.7 of its 16 cores. What holds a process of 2 CPUs there is not
+  measured.
+
+A process serves fewer requests as its connections grow.
+
+- One process serves 30,132 hello-world requests a second at 64 connections, 12,007 at 256 and
+  2,986 at 1,024, where its p99 is 363 ms.
+- A process of 8 CPUs serves 52,492 at 16 connections, 52,875 at 64 and 24,803 at 256.
+- One process serves 7,690 reads at 256 connections and 3,172 at 1,024, where its p99 is 2.0 s.
+- Sixteen processes have 64 connections each at 1,024 in all, and serve 3% fewer reads there
+  than at 64 in all.
+
+Peak RSS of one process, in MB, at 64, 256 and 1,024 connections in all:
+
+| processes | reads | writes | hello-world |
+| --- | --- | --- | --- |
+| Go | 31 / 39 / 71 | 32 / 40 / 73 | 20 / 35 / 74 |
+| 1 | 83 / 159 / 189 | 98 / 119 / 187 | 77 / 91 / 170 |
+| 1, 8 threads | 43 / 96 / 142 | 43 / 100 / 155 | 32 / 68 / 137 |
+| 2 | 55 / 125 / 146 | 60 / 116 / 150 | 44 / 61 / 98 |
+| 4 | 33 / 156 / 168 | 35 / 77 / 95 | 28 / 34 / 65 |
+| 8 | 26 / 129 / 133 | 26 / 62 / 74 | 22 / 24 / 32 |
+| 16 | 21 / 84 / 85 | 22 / 38 / 42 | 18 / 20 / 24 |
+
+- A process of 2 threads takes 18 to 22 MB with 4 connections and at most 85 MB with 64.
+- Sixteen processes take 341 MB to 1,365 MB together on reads, where Go takes 31 to 71 MB.
+
+The runs with a pool of 96 and with 24 CPUs for PostgreSQL are at 256 connections, the second
+with the load generator on 8 CPUs (commit 87e598ed894b). `Pool.Config.waiting_max` is 100 by
+default: at 1,024 connections one process with that default answered 46% of its reads `503`, so
+these runs set it to 1,024.

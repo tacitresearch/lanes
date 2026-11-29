@@ -16,6 +16,11 @@ perform. Each request does what it does to it in one pure transaction, which the
 at once still take effect in some serial order. What an actor may keep is what is safe to lose
 and to differ between instances: a cache, a connection, a request in progress.
 
+Each instance may run a worker of the same jobs table (`Lanes/Db/Worker.lean`). A job is leased
+to one worker at a time (`Queue.claim_stale`), and each worker claims a part of the jobs due
+that its own salt names, so the workers seldom claim the same job. A worker records the answers
+of a round in one transaction, and keeps them until it commits.
+
 ## The image
 
 The binary links only the C library: build it with Lake in one stage, and copy it, with the
@@ -98,11 +103,28 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
 
 ## Lean's threads
 
-Set `LEAN_NUM_THREADS` to 8, or to the machine's cores if it has fewer. Lean starts one worker
-thread for each core by default, and every task goes through one lock, so on a large machine the
-threads contend: on 32 cores a database route served 6,590 reads a second with 32 threads and
-10,285 with 8 (`bench/README.md`). More than one instance on a machine uses its cores better
-than more threads in one.
+Run one process for every 2 cores of the machine, each pinned to its 2 cores (`taskset`, or a
+container's CPU set) with `LEAN_NUM_THREADS=2`, and spread connections evenly over them. A
+process holds no state, so the processes of one machine are instances like any others.
+
+- Lean starts one worker thread for each core of the machine by default, whatever CPUs the
+  process is given. Every task goes through one lock, and every socket is on one event-loop
+  thread, so one process does not use a large machine.
+- Measured on 32 cores (`bench/README.md`, "Several processes on the warm machine"): 16
+  processes of 2 threads serve 113,378 to 120,047 database reads a second. One process serves
+  3,172 to 7,690 with 32 threads and 3,303 to 10,392 with 8. Go serves 124,685 to 134,283.
+- Eight processes of 4 threads serve 94,628 to 102,177 reads. A process serves at most about
+  13,800 reads a second however many cores it has.
+- One process alone on a machine: set `LEAN_NUM_THREADS` to 8, or to the machine's cores if it
+  has fewer.
+- Divide the database's connections among the processes: 16 pools of 4 served as many writes as
+  Go with one pool of 64.
+- Keep a process under about 64 connections. One process serves 30,132 hello-world requests a
+  second at 64 connections and 2,986 at 1,024.
+- Allow 100 MB a process. A process of 2 threads peaked at 18 to 22 MB with 4 connections and at
+  85 MB with 64.
+- The measurement reached each process on its own port. A balancer in front of them is not
+  measured.
 
 ## Migrations, at the start
 

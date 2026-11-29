@@ -112,7 +112,7 @@ def queries : Queries (handler config)
 /-- The store's handler: the application's transactions and the worker's. -/
 def store : Handler (Asked ⊕ Req) (Answer ⊕ Ans String) := beside (handler config) (queue.handler config.jobs)
 
-def storeQueries : Queries (store config) := besideQueries (queries config) (queue.handler config.jobs)
+def storeQueries : Queries (store config) := besideQueries (queries config) (queue.queries config.jobs)
 
 /-! ## The front -/
 
