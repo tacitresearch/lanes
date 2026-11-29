@@ -33,6 +33,7 @@ public import Lanes.Web.Auth.RowsSound
 public import Lanes.Web.Auth.TokenSound
 public import Lanes.Web.Html.BasicSound
 public import Lanes.Web.Html.HtmxSound
+public import Lanes.Web.Http.AcceptSound
 public import Lanes.Web.Http.AdmitSound
 public import Lanes.Web.Http.DirectSound
 public import Lanes.Web.Http.ConnSound
