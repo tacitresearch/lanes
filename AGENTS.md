@@ -43,8 +43,8 @@ lake exe lanes stats       # the total no file holds: trusted lines
   `postgres-tls`, `postgres-prepared`, `psql`, `openssl`, `go`, `python`, `network`, or `all`): a skip
   for one of them is a failure, and so is a name that is none of them. An
   application names its own need with `.own` and in its `report`. CI's `test` job
-  requires `openssl`, the `rookery` job `postgres`, and the nightly `services.yml` the three
-  of PostgreSQL and `openssl`.
+  requires `openssl`, the `rookery` job `postgres`, and the nightly `services.yml` `psql`, `openssl` and the three
+  of PostgreSQL.
 - **Small bounds on every pull request, large bounds on a schedule.** Each example's `lake
   test` takes under a minute, and a pull request's CI under ten minutes. A model-checking
   scenario has a small version in `lake test` and a large one run on a schedule. A small
@@ -97,7 +97,7 @@ Lint reads only text.
   `README.md` and the comments of every Lean file.
 - `claims`: every name `docs/CLAIMS.md` gives after `proved:` is, in full, a name of an axiom gate
   (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`). A gate is a `#guard_msgs in #print
-  axioms` before any `#exit`. It expects Lean's answer about that name, with only the three
+  axioms` before any `#exit`. It expects Lean's answer about that name, with only `psql`, `openssl` and the three
   standard axioms. Its file is a root or
   under a glob of its lakefile.
 - `seams`: rule 5.12. A seam is a file in a directory `IO`, or, in executable code, a
