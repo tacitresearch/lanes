@@ -70,7 +70,7 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 922 lines
+`Lanes/Web/IO/Server.lean`, 942 lines
 
 - **Does:** It accepts connections on `Std.Net`. For each, it tells the connection's
   `Http.Conn` what happened, one event at a time, and does the actions it answers, in order. It
@@ -146,11 +146,12 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 107 lines
+`Lanes/Web/IO/Ops.lean`, 114 lines
 
 - **Does:** It keeps the server's counts in one reference, and reads the monotonic clock around
   each request. It reads the wall clock and eight random bytes for a log line and a new
-  request id. It answers an operator's request with what `Ops.answer` gives.
+  request id. It answers an operator's request with what `Ops.answer` gives. It counts a
+  request the connection refuses by its status, and logs it.
 - **Trusted:** `front` answers an operator's request without handing it on. It hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
   system is the same with observability on as off.

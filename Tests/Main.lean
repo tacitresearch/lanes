@@ -56,6 +56,7 @@ import Tests.Throttle
 import Tests.WallClock
 import Tests.Ops
 import Tests.Log
+import Tests.PublicSuffix
 import Tests.FormData
 import Tests.Compress
 import Tests.Postgres
@@ -147,7 +148,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests ++ Tests.S3Upload.tests
     ++ Tests.Testing.tests
     ++ Tests.Queue.tests ++ Tests.Reduce.tests ++ Tests.Cache.tests ++ Tests.WallClock.tests ++ Tests.Throttle.tests
-    ++ Tests.SharedCache.tests
+    ++ Tests.SharedCache.tests ++ Tests.PublicSuffix.tests
     ++ Checks.tests ++ Checks.Google.tests ++ Checks.GitHub.tests
     ++ Tests.Restart.tests ++ Tests.Smtp.tests
   let json := Lanes.Testing.wantsJson args
@@ -156,6 +157,7 @@ def main (args : List String) : IO UInt32 := do
       ++ (← Tests.New.tests) ++ (← Tests.Copies.tests) ++ (← Tests.Shelf.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Service.replayAll)
       ++ (← Tests.Json.suite) ++ (← Tests.HttpConn.checks) ++ (← Tests.Postgres.psqlTests) ++ (← Tests.PostgresConn.checks) ++ (← Tests.PostgresPool.checks) ++ (← Tests.StoreModel.checks)
       ++ (← Tests.MultipartModel.checks) ++ (← Tests.Testing.runnerTests) ++ (← Tests.Smtp.recordedTests)
+      ++ (← Tests.PublicSuffix.fileTests)
   match args.filter (· != "--json") with
   | [] =>
     let pure := pure ++ (← impure)

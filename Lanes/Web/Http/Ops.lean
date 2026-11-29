@@ -30,6 +30,8 @@ a response carries exactly one (`header_tag`). A line of the access log is a log
 (`Lanes/Lib/Log.lean`): one line, the JSON text of its record (`Ops.Access.parse_line`, in
 `Lanes/Web/Http/OpsSound.lean`). It holds the method, the path without its query, the status,
 the time taken, the size of the body and the request id; never a header, a query or a body.
+A request the connection refuses itself (`Conn.refused`) is counted by its status and logged with
+its status alone (`Ops.Refused`), for it was not read as a request.
 -/
 
 @[expose] public section
@@ -278,6 +280,9 @@ structure Stats (bounds : List Nat) where
   latency : Metrics.Histogram bounds := {}
   /-- Connections closed on accepting them, at `connections_max`. -/
   refused : Nat := 0
+  /-- Requests a connection refused itself, by status: `400`, `408`, `413`, `414`, `431`, `501`
+  and `505`. -/
+  refusals : List (Nat × Nat) := []
 
 namespace Stats
 
@@ -289,6 +294,9 @@ def answered (method : Method) (status duration_us : Nat) (s : Stats bounds) : S
 
 def refuse (s : Stats bounds) : Stats bounds :=
   { s with refused := s.refused + 1 }
+
+def refusal (status : Nat) (s : Stats bounds) : Stats bounds :=
+  { s with refusals := bumpKey status s.refusals }
 
 end Stats
 
@@ -311,6 +319,9 @@ def families {bounds : List Nat} (s : Stats bounds) (g : Gauges) : List Metrics.
       series := .gauge [([], g.connections)] },
     { name := "lanes_http_connections_refused_total", help := "Connections closed at connections_max."
       series := .counter [([], s.refused)] },
+    { name := "lanes_http_requests_refused_total"
+      help := "Requests a connection refused before any system saw them, by status."
+      series := .counter (s.refusals.map fun (status, n) => ([("status", toString status)], n)) },
     { name := "lanes_runtime_inbox_depth", help := "Inputs accepted that their actor has not taken."
       series := .gauge [([], g.inbox)] },
     { name := "lanes_ready", help := "1 when readiness answers 200."
@@ -403,6 +414,24 @@ def Access.json (a : Access) : Json :=
   a.record.json
 
 def Access.line (a : Access) : String :=
+  Log.render a.record
+
+/-- A request the connection refused itself, as the access log records it. -/
+structure Refused where
+  /-- Milliseconds since the epoch, by the wall clock. -/
+  time_ms : Nat
+  status : Nat
+
+def Refused.record (a : Refused) : Log.Record where
+  time_ms := a.time_ms
+  level := .info
+  msg := "refused"
+  attrs := [("status", .num a.status)]
+
+def Refused.json (a : Refused) : Json :=
+  a.record.json
+
+def Refused.line (a : Refused) : String :=
   Log.render a.record
 
 end Ops

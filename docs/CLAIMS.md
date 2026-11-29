@@ -103,8 +103,11 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 - HTTP requests a second at 1, 16 and 64 connections, beside Go `net/http`. measured: `bench/README.md`
 - A read answered from actors' states by a `view` answers what the request would if it entered the system. not proved
 - A request the gate does not pass on, as busy with `503` or as `decode` answers it, leaves the waiting list as it was. proved: `Http.Gate.admit_refused`
+- A request a connection refuses itself (`400`, `408`, `413`, `414`, `431`, `501`, `505`) never reaches the gate, and its status is noted at most once. proved: `Http.Conn.step_refused`
+- The log line of a refused request is the JSON text of its record, with its status alone. proved: `Http.Ops.Refused.parse_line`
+- The server counts a connection's own refusals by status. trusted: `TRUSTED.md`, "What the server tells its operators". tested: `Tests/Ops.lean`
 - limit: `Http.Front.World` does not model reads from actors' states: that the server does what the gate of reads decides is trusted.
-- limit: The server answers `501` for a method it does not know (#171).
+- limit: The server answers `501` for a method it does not know (#314).
 - limit: Lean has one libuv loop a process, which every read and write of every connection goes through.
 - limit: A server has one certificate. `Server.reloadTls`, or SIGHUP under `stopOnSignal`, reads its files again for the connections accepted after it.
 - limit: There is no WebSocket client and no extension (permessage-deflate), and `Http.Loopback` ends its exchange at a protocol switch.
@@ -389,6 +392,17 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 - A type `lanes_data` derives CBOR for reads back what it writes, and is never `null`, by construction. proved: `Cbor.Fields.readObject_object`, `Cbor.Codec.ofAlts`
 - CBOR reads and writes as RFC 8949 and cbor2 do: Appendix A written and read, Appendix F refused, a type's CBOR in its JSON's shape. tested: `Tests/Cbor.lean`, `Tests/Oracle/Cbor.lean`
 - Each byte string has exactly one Base64 spelling (RFC 4648), as in Go's standard library on generated cases. proved: `Base64.decode_eq_some_iff`. tested: `Tests/Oracle/Base64.lean`
+- Base64 encodes and decodes in constant stack, by loops proved equal to the definitions. proved: `Base64.encodeList_eq_encodeListTR`, `Base64.decodeList_eq_decodeListTR`
+- Each byte string has exactly one Base32 spelling (RFC 4648 §6), with and without padding, as in Go's standard library on generated cases. proved: `Base32.decode_eq_some_iff`. tested: `Tests/Oracle/Base32.lean`
+- `Pem.decode` reads back what `Pem.write` writes (RFC 7468, any label), and reads as Go's `pem.Decode` does but for RFC 1421's headers. proved: `Pem.decode_write`. tested: `Tests/Oracle/Pem.lean`
+- The quoted-printable reader (RFC 2045 §6.7) reads back what Mail writes, each line break as CR LF; Go's `mime/quotedprintable` is laxer. proved: `QuotedPrintable.decode_quotedPrintable`. tested: `Tests/Oracle/QuotedPrintable.lean`
+- `Utf16.length` counts code units, and `decode` reads back exactly what `encode` writes, so a lone surrogate is refused. proved: `Utf16.length_eq_size`, `Utf16.decode_eq_some_iff`. tested: `Tests/Oracle/Utf16.lean`
+- Varints, unsigned and zigzag-signed, read back as written, as Go's `encoding/binary` writes them. proved: `Varint.readU_encodeU`, `Varint.readS_encodeS`. tested: `Tests/Oracle/Varint.lean`
+- The media type of a file by its extension agrees with Go's `mime.TypeByExtension` over a pinned FreeDesktop database, each difference decided. tested: `Tests/Oracle/FileType.lean`
+- The type of a body by its first 1445 bytes follows WHATWG MIME Sniffing with Go's additions, as Go's `http.DetectContentType` gives it. tested: `Tests/Oracle/Sniff.lean`
+- Public suffixes follow the Public Suffix List's algorithm over the list at a pinned commit, on the list's own tests. tested: `Tests/PublicSuffix.lean`
+- Unicode's full case folding agrees with Python's `str.casefold` of the same version on every code point that folds. tested: `Tests/Oracle/CaseFold.lean`
+- limit: case folding does not normalize.
 - CSV (RFC 4180) reads back as written for every table of fields within the limits, as Go's standard library reads it on generated cases. proved: `Csv.parse_write`. tested: `Tests/Oracle/Csv.lean`
 - Civil dates and day numbers convert both ways. proved: `Civil.ofDays_toDays`, `Civil.toDays_ofDays`
 - RFC 3339 and HTTP dates read back as printed, as in Go's standard library on generated cases. proved: `TimeFormat.parseRfc3339_print`, `TimeFormat.parseHttpDate_print`. tested: `Tests/Oracle/Time.lean`

@@ -69,6 +69,24 @@ theorem split_add (b w k n : Nat) : split b (w + k) n = split b w (n / b ^ k) ++
     rw [← Nat.add_assoc, split, ih, split, Nat.div_div_eq_div_mul, Nat.pow_succ, Nat.mul_comm b,
       List.append_assoc]
 
+private theorem split_join_reverse {b : Nat} {rs : List Nat} (h : ∀ d ∈ rs, d < b) :
+    split b rs.length (join b rs.reverse) = rs.reverse := by
+  induction rs with
+  | nil => rfl
+  | cons d rs ih =>
+    have hd : d < b := h d (by simp)
+    have hb : 0 < b := by omega
+    have h1 : (join b rs.reverse * b + d) / b = join b rs.reverse := by
+      rw [Nat.add_comm, Nat.add_mul_div_right _ _ hb, Nat.div_eq_of_lt hd, Nat.zero_add]
+    have h2 : (join b rs.reverse * b + d) % b = d := by
+      rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hd]
+    rw [List.length_cons, List.reverse_cons, split, join_append, h1, h2,
+      ih fun x hx => h x (by simp [hx])]
+
+theorem split_join {b : Nat} {ds : List Nat} (h : ∀ d ∈ ds, d < b) :
+    split b ds.length (join b ds) = ds := by
+  simpa using split_join_reverse (b := b) (rs := ds.reverse) (by simpa using h)
+
 theorem lt_of_mem_split {b w n d : Nat} (hb : 0 < b) (h : d ∈ split b w n) : d < b := by
   induction w generalizing n with
   | zero => cases h

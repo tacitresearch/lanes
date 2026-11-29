@@ -34,6 +34,7 @@ def serveTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
   let server ← serve (Server.system echo) bridge { port := 0, ioThreads } { record := true }
   let some port := server.port | return [("web: the server reports its port", false)]
   let ok ← fetch port "/"
+  let now_ms ← Log.wallMs
   let refused ← fetch port "/bad"
   let many ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch port "/")
   let head ← fetch port "/" (method := "HEAD")
@@ -61,7 +62,11 @@ def serveTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
     ("web: once each request is answered none is in flight", left == 0),
     ("web: HEAD is answered as GET without the body",
       head.startsWith "HTTP/1.1 200" && !head.endsWith "ok"),
-    ("web: a method no application handles is refused", options.startsWith "HTTP/1.1 501") ]
+    ("web: a method no application handles is refused", options.startsWith "HTTP/1.1 501"),
+    ("web: an answer carries the date by the wall clock, as IMF-fixdate",
+      let date := (((ok.splitOn "\r\nDate: ")[1]?.getD "").splitOn "\r\n").headD ""
+      (TimeFormat.parseHttpDate 2000 date).any fun t =>
+        (t.toUnix - ((now_ms / 1000 : Nat) : Int)).natAbs ≤ 60) ]
 
 /-! Links through a real server: what `Route.link` prints, sent over a socket and decoded by
 the server's reader, must match the route it came from with the value it was printed from. -/

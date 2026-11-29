@@ -9,8 +9,8 @@ Base64 (RFC 4648 §4 and §5): the standard and URL-safe alphabets, each with an
 padding, as Go names them (`StdEncoding`, `RawStdEncoding`, `URLEncoding`, `RawURLEncoding`).
 
 `decode e s = some b ↔ encode e b = s` (`decode_eq_some_iff`): every byte string has exactly one
-spelling, and `decode` accepts nothing else. Go's strict decoders also skip `\r` and `\n`; this
-one does not.
+spelling, and `decode` accepts nothing else. Both run in constant stack. Go's strict decoders
+also skip `\r` and `\n`; this one does not.
 -/
 
 @[expose] public section
@@ -148,6 +148,66 @@ def decodeList : List Char → Option (List UInt8)
   | c0 :: c1 :: c2 :: c3 :: c4 :: rest => do
     let bytes ← full e c0 c1 c2 c3
     return bytes ++ (← decodeList (c4 :: rest))
+
+end
+
+/-! `encodeList` and `decodeList` recurse once per group; these loops, which the compiler runs in
+their place (`@[csimp]`), take constant stack. -/
+
+private theorem append_append {α : Type} (acc : Array α) (l₁ l₂ : List α) :
+    acc ++ l₁ ++ l₂ = acc ++ (l₁ ++ l₂) := Array.ext' (by simp)
+
+def encodeLoop (e : Encoding) (acc : Array Char) : List UInt8 → Array Char
+  | b0 :: b1 :: b2 :: rest =>
+    let c := e.alphabet.char
+    encodeLoop e (acc ++ [c (sextet (b0.toNat / 4)), c (sextet (b0.toNat % 4 * 16 + b1.toNat / 16)),
+      c (sextet (b1.toNat % 16 * 4 + b2.toNat / 64)), c (sextet (b2.toNat % 64))]) rest
+  | bytes => acc ++ encodeList e bytes
+
+def encodeListTR (e : Encoding) (bytes : List UInt8) : List Char := (encodeLoop e #[] bytes).toList
+
+theorem encodeLoop_eq (e : Encoding) (acc : Array Char) (bytes : List UInt8) :
+    encodeLoop e acc bytes = acc ++ encodeList e bytes := by
+  unfold encodeLoop
+  split
+  · rw [encodeLoop_eq, append_append]; rfl
+  · rfl
+
+@[csimp] theorem encodeList_eq_encodeListTR : @encodeList = @encodeListTR := by
+  funext e bytes; simp [encodeListTR, encodeLoop_eq]
+
+def decodeLoop (e : Encoding) (acc : Array UInt8) : List Char → Option (Array UInt8)
+  | c0 :: c1 :: c2 :: c3 :: c4 :: rest =>
+    match full e c0 c1 c2 c3 with
+    | some bytes => decodeLoop e (acc ++ bytes) (c4 :: rest)
+    | none => none
+  | chars => (decodeList e chars).map fun (bytes : List UInt8) => acc ++ bytes
+
+def decodeListTR (e : Encoding) (chars : List Char) : Option (List UInt8) :=
+  (decodeLoop e #[] chars).map Array.toList
+
+theorem decodeLoop_eq (e : Encoding) (acc : Array UInt8) (chars : List Char) :
+    decodeLoop e acc chars = (decodeList e chars).map fun (bytes : List UInt8) => acc ++ bytes := by
+  unfold decodeLoop
+  split
+  · rename_i c0 c1 c2 c3 c4 rest
+    simp only [decodeList, Option.bind_eq_bind, pure]
+    cases full e c0 c1 c2 c3 with
+    | none => rfl
+    | some bytes =>
+      simp only [Option.bind_some]
+      rw [decodeLoop_eq]
+      cases decodeList e (c4 :: rest) <;> simp [append_append]
+  · rfl
+
+@[csimp] theorem decodeList_eq_decodeListTR : @decodeList = @decodeListTR := by
+  funext e chars
+  simp only [decodeListTR, decodeLoop_eq]
+  cases decodeList e chars <;> simp
+
+section
+
+variable (e : Encoding)
 
 def encode (bytes : ByteArray) : String := String.ofList (encodeList e bytes.data.toList)
 
