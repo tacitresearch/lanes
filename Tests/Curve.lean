@@ -4,12 +4,14 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Lib.Crypto.Ed25519
+import Lanes.Lib.Crypto.P256
 import Lanes.Lib.Crypto.X25519
 import Tests.Crypto
 
 /-!
-Ed25519 against RFC 8032's test vectors and X25519 against RFC 7748's, its thousand chained
-multiplications included; then their properties on random keys. Neither has a Lean reference.
+Ed25519 against RFC 8032's test vectors, X25519 against RFC 7748's, its thousand chained
+multiplications included, and ECDH on P-256 against RFC 5903's; then their properties on random
+keys, and P-256's keys at their bounds. None has a Lean reference.
 -/
 
 namespace Tests.Curve
@@ -117,6 +119,68 @@ def x25519Tests : List (String × Bool) :=
     ("x25519: the point of order one gives no secret",
       x25519 alice ⟨Array.replicate 32 0⟩ == none) ]
 
-def tests : List (String × Bool) := ed25519VectorTests ++ ed25519Tests ++ x25519Tests
+def p256Secret (hex : String) : Option P256.SecretKey := P256.SecretKey.ofBytes? (unhex hex)
+
+def p256Public (hex : String) : Option P256.PublicKey := P256.PublicKey.ofBytes? (unhex hex)
+
+def first (hex : String) (count : Nat) : String := String.ofList (hex.toList.take count)
+
+def zeros : String := "".pushn '0' 64
+
+def generatorX : String := "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
+
+def generatorY : String := "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5"
+
+/-- The `y` of the point of P-256 whose `x` is zero. -/
+def yAtZero : String := "66485c780e2f83d72433bd5d84a06bb6541c2af31dae871728bf856a174f93f4"
+
+def p256Tests : List (String × Bool) :=
+  let i := "c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433"
+  let r := "c6ef9c5d78ae012a011164acb397ce2088685d8f06bf9be0b283ab46476bee53"
+  let iPublic := "04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c3772581180"
+    ++ "5271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3"
+  let rPublic := "04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63"
+    ++ "56fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab"
+  let shared := unhex "d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de"
+  let order := "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
+  let prime := "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"
+  [ ("p256: RFC 5903 §8.1: both public keys, and the secret from either side",
+      (do let i ← p256Secret i
+          let r ← p256Secret r
+          pure (i.publicKey.bytes == unhex iPublic && r.publicKey.bytes == unhex rPublic
+            && i.shared r.publicKey == shared && r.shared i.publicKey == shared
+            && some r.publicKey == p256Public rPublic)) == some true),
+    ("p256: 200 pairs of keys agree on 32 bytes, from either side, and each public key is a point",
+      (List.range 200).all fun k =>
+        let (a, gen) := noise 32 (mkStdGen (k + 61))
+        let (b, _) := noise 32 gen
+        (do let a ← P256.SecretKey.ofBytes? a
+            let b ← P256.SecretKey.ofBytes? b
+            let ab := a.shared b.publicKey
+            pure (ab.size == 32 && b.shared a.publicKey == ab
+              && P256.PublicKey.ofBytes? a.publicKey.bytes == some a.publicKey)) == some true),
+    ("p256: a secret key is from one, whose public key is the generator, to the order less one, whose is its negative",
+      ((p256Secret (first zeros 63 ++ "1")).map (·.publicKey.bytes))
+          == some (unhex ("04" ++ generatorX ++ generatorY))
+        && ((p256Secret (first order 63 ++ "0")).map (·.publicKey.bytes))
+          == some (unhex ("04" ++ generatorX
+            ++ "b01cbd1c01e58065711814b583f061e9d431cca994cea1313449bf97c840ae0a"))
+        && (p256Secret zeros).isNone && (p256Secret order).isNone
+        && (p256Secret (first zeros 62)).isNone && (p256Secret ("00" ++ i)).isNone),
+    ("p256: a public key is a point of the curve in full: not the point at infinity, a compressed point, another length or a point off the curve",
+      (p256Public ("04" ++ generatorX ++ generatorY)).isSome
+        && (p256Public "00").isNone && (p256Public ("02" ++ generatorX)).isNone
+        && (p256Public ("02" ++ generatorX ++ generatorY)).isNone
+        && (p256Public ("04" ++ generatorX ++ first generatorY 62)).isNone
+        && (p256Public ("04" ++ generatorX ++ generatorY ++ "00")).isNone
+        && (p256Public ("04" ++ zeros ++ zeros)).isNone
+        && (p256Public ("04" ++ generatorX ++ first generatorY 63 ++ "4")).isNone),
+    ("p256: a coordinate is below the prime: zero is, and the prime, which is zero in the field, is not",
+      (p256Public ("04" ++ zeros ++ yAtZero)).isSome && (p256Public ("04" ++ prime ++ yAtZero)).isNone
+        && P256.onCurve 0 (Bytes.toNat (unhex yAtZero))
+        && !P256.onCurve 0 (Bytes.toNat (unhex yAtZero) + P256.prime)) ]
+
+def tests : List (String × Bool) :=
+  ed25519VectorTests ++ ed25519Tests ++ x25519Tests ++ p256Tests
 
 end Tests.Curve

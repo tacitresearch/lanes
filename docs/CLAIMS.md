@@ -362,15 +362,16 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - Bound C computes what its Lean reference computes, on the references and published vectors. trusted: "The C". tested: `Tests/Crypto.lean`
 - ChaCha20-Poly1305 decrypts what it encrypted under the same key, nonce and associated data, and what it encrypts is 16 bytes longer, of the Lean reference. proved: `Lanes.Aead.decrypt_encrypt`, `Lanes.Aead.size_encrypt`. trusts: "Authenticated encryption"
 - AES-256-GCM and ChaCha20-Poly1305 encrypt and decrypt as the GCM specification's and RFC 8439's vectors and Project Wycheproof's say, and decrypt nothing whose key, nonce, associated data, ciphertext or tag was changed, on generated inputs. trusted: "Authenticated encryption". tested: `Tests/Aead.lean`, `Tests/Wycheproof.lean`
-- HKDF gives as many bytes as asked, up to 8160, from a pseudorandom key of at least 32, of the Lean reference, which computes RFC 5869's test cases and Wycheproof's. proved: `Lanes.Hkdf.size_expand`. trusts: "The C". tested: `Tests/Hkdf.lean`, `Tests/Wycheproof.lean`
-- Ed25519 signs and checks as RFC 8032's vectors and Wycheproof's say, and X25519 computes RFC 7748's vectors and Wycheproof's. trusted: "Ed25519 and X25519". tested: `Tests/Curve.lean`, `Tests/Wycheproof.lean`
+- HKDF gives as many bytes as asked, up to 8160, from a pseudorandom key of at least 32, and computes RFC 5869's test cases and Wycheproof's. It is Lean over the bound HMAC-SHA-256. proved: `Lanes.Hkdf.size_expand`. trusts: "The C". tested: `Tests/Hkdf.lean`, `Tests/Wycheproof.lean`
+- Ed25519 signs and checks as RFC 8032's vectors and Wycheproof's say, and X25519 computes RFC 7748's vectors and Wycheproof's. trusted: "Ed25519, X25519 and P-256". tested: `Tests/Curve.lean`, `Tests/Wycheproof.lean`
+- ECDH on P-256 computes RFC 5903's vector and Wycheproof's. A secret key is a number from 1 to the group's order less one, and a public key a point of the curve written in full: the point at infinity, a compressed point and a point off the curve are no key. trusted: "Ed25519, X25519 and P-256". tested: `Tests/Curve.lean`, `Tests/Wycheproof.lean`
 - A signature made with a private key is the one OpenSSL's command and Python's `cryptography` make, ECDSA's as RFC 6979 makes it. trusted: "The signing key". tested: `Tests/Sign.lean`
 - A signature checks under an RSA or P-256 key as the published vectors say, and RSA's check agrees with its Lean reference. trusted: "The signature check". tested: `Tests/Signature.lean`
 - An HTTPS call reaches only a server whose certificate chains to the trust store and is for the name or address called. trusted: "TLS". tested: `Tests/Tls.lean`
 - A response framed by the end of the connection is taken only after the server's `close_notify`. trusted: "TLS". tested: `Tests/Tls.lean`
 - limit: A nonce used twice under one key of `Aead` gives away the difference of the two messages and lets tags be forged. No type prevents it: the caller counts nonces, or draws each from `randomBytes` for fewer than 2^32 messages a key.
 - limit: An Ed25519 public key of small order is taken, and a signature is checked without the cofactor, as OpenSSL does. A protocol that needs one signature to check for one key and message only checks the key itself.
-- limit: A key held as bytes in Lean (`Aead.Key`, a secret key of `Ed25519` or `X25519`, HKDF's output) is not cleared when it is dropped.
+- limit: A key held as bytes in Lean (`Aead.Key`, a secret key of `Ed25519`, `X25519` or `P256`, HKDF's output) is not cleared when it is dropped.
 - limit: That the C files of `native/` declare OpenSSL's functions as the linked OpenSSL 4.1.0 does is checked only against the system's headers, 3.0 on Ubuntu 24.04 (`scripts/tls-declarations.py`).
 
 ## The test kit

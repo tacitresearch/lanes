@@ -8,8 +8,8 @@ public import Lanes.Lib.Crypto.Native
 
 /-!
 HKDF with HMAC-SHA-256 (RFC 5869): a key of any length from keying material that is not
-uniform, such as a shared secret of `X25519`. `expandReference` is the definition, and programs
-run OpenSSL's (`native/lanes.c`), which `Tests/Hkdf.lean` compares with it.
+uniform, such as a shared secret of `X25519`. It is Lean over the bound HMAC
+(`Lanes/Lib/Crypto/Native.lean`).
 -/
 
 @[expose] public section
@@ -22,14 +22,11 @@ def bytes_max : Nat := 255 * 32
 zeros. -/
 def extract (salt ikm : ByteArray) : ByteArray := hmac salt ikm
 
-/-- The block `T(k + 1)` after `acc.1`, which is `T(k)`, appended to `acc.2`. -/
-def block (prk info : ByteArray) (acc : ByteArray × ByteArray) (k : Nat) : ByteArray × ByteArray :=
-  let t := hmac prk (acc.1 ++ info ++ ⟨#[(k + 1).toUInt8]⟩)
-  (t, acc.2 ++ t)
-
-/-- RFC 5869 §2.3. -/
-def expandReference (prk info : ByteArray) (bytes : Nat) : ByteArray :=
-  ((List.range ((bytes + 31) / 32)).foldl (block prk info) (.empty, .empty)).2.extract 0 bytes
+/-- The block `T(k + 1)` after `last`, which is `T(k)`, appended to `out`. -/
+def block (prk info : ByteArray) : ByteArray × ByteArray → Nat → ByteArray × ByteArray
+  | (last, out), k =>
+    let t := hmac prk (last ++ info ++ ⟨#[(k + 1).toUInt8]⟩)
+    (t, out ++ t)
 
 theorem size_blocks (prk info : ByteArray) (ks : List Nat) (acc : ByteArray × ByteArray) :
     (ks.foldl (block prk info) acc).2.size = acc.2.size + 32 * ks.length := by
@@ -37,31 +34,16 @@ theorem size_blocks (prk info : ByteArray) (ks : List Nat) (acc : ByteArray × B
   | nil => simp
   | cons k ks ih => simp [ih, block, ByteArray.size_append, Hmac.size_hmac]; omega
 
-theorem size_expandReference (prk info : ByteArray) (bytes : Nat) :
-    (expandReference prk info bytes).size = bytes := by
-  simp [expandReference, ByteArray.size_extract, size_blocks]
-  omega
-
-@[extern "lanes_hkdf_expand"]
-private def expandNative (prk info : @& ByteArray) (bytes : USize) : ByteArray :=
-  expandReference prk info bytes.toNat
-
-/-- RFC 5869 §2.3, from a pseudorandom key of at least a hash, as `extract` gives. -/
-@[no_expose]
+/-- RFC 5869 §2.3, from a pseudorandom key of at least a hash, as `extract` gives. The block's
+number is one byte, which 255 blocks fill. -/
 def expand (prk info : ByteArray) (bytes : Nat) (_ : 32 ≤ prk.size) (_ : bytes ≤ bytes_max) :
     ByteArray :=
-  expandNative prk info bytes.toUSize
-
-theorem expand_eq (prk info : ByteArray) (bytes : Nat) (hp : 32 ≤ prk.size)
-    (h : bytes ≤ bytes_max) : expand prk info bytes hp h = expandReference prk info bytes := by
-  have : bytes < 2 ^ 32 := by simp [bytes_max] at h; omega
-  have : bytes % 2 ^ System.Platform.numBits = bytes :=
-    Nat.mod_eq_of_lt (by cases System.Platform.numBits_eq with | _ h => rw [h]; omega)
-  simp [expand, expandNative, this]
+  ((List.range ((bytes + 31) / 32)).foldl (block prk info) (.empty, .empty)).2.extract 0 bytes
 
 theorem size_expand (prk info : ByteArray) (bytes : Nat) (hp : 32 ≤ prk.size)
     (h : bytes ≤ bytes_max) : (expand prk info bytes hp h).size = bytes := by
-  rw [expand_eq, size_expandReference]
+  simp [expand, ByteArray.size_extract, size_blocks]
+  omega
 
 /-- RFC 5869's HKDF: `expand` of `extract`. -/
 def derive (salt ikm info : ByteArray) (bytes : Nat) (h : bytes ≤ bytes_max) : ByteArray :=

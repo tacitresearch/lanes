@@ -7,14 +7,14 @@ import Lanes.Lib.Crypto.Hkdf
 import Tests.Crypto
 
 /-!
-HKDF-SHA-256 against RFC 5869's test cases, on OpenSSL's and on the Lean reference, and the two
-compared on random keys and on every length around a hash and at the limit.
+HKDF-SHA-256 against RFC 5869's test cases, and its lengths around a hash and at the limit.
+`Tests/Wycheproof.lean` has the vectors at the limit and past it.
 -/
 
 namespace Tests.Hkdf
 
 open Lanes
-open Tests.Crypto (inputs repeated)
+open Tests.Crypto (repeated)
 
 def unhex (s : String) : ByteArray := (Bytes.unhex? s).getD .empty
 
@@ -34,31 +34,24 @@ def vectors : List (String × ByteArray × ByteArray × ByteArray × Nat × Stri
       "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04",
       "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8") ]
 
+def expand? (prk info : ByteArray) (bytes : Nat) : Option ByteArray :=
+  if h : 32 ≤ prk.size ∧ bytes ≤ Hkdf.bytes_max then some (Hkdf.expand prk info bytes h.1 h.2)
+  else none
+
 def vectorTests : List (String × Bool) :=
   vectors.map fun (name, ikm, salt, info, bytes, prk, okm) =>
     (s!"hkdf: RFC 5869 {name}",
       Bytes.hex (Hkdf.extract salt ikm) == prk
-        && Bytes.hex (Hkdf.expandReference (unhex prk) info bytes) == okm
-        && if h : 32 ≤ (unhex prk).size ∧ bytes ≤ Hkdf.bytes_max then
-            Bytes.hex (Hkdf.expand (unhex prk) info bytes h.1 h.2) == okm
-              && Bytes.hex (Hkdf.derive salt ikm info bytes h.2) == okm
+        && (expand? (unhex prk) info bytes).map Bytes.hex == some okm
+        && if h : bytes ≤ Hkdf.bytes_max then Bytes.hex (Hkdf.derive salt ikm info bytes h) == okm
           else false)
 
-def agrees (prk info : ByteArray) (bytes : Nat) : Bool :=
-  if h : 32 ≤ prk.size ∧ bytes ≤ Hkdf.bytes_max then
-    Hkdf.expand prk info bytes h.1 h.2 == Hkdf.expandReference prk info bytes
-  else false
-
-def generatedTests : List (String × Bool) :=
-  let keys := (inputs 21 200 200 130).map (repeated 3 32 ++ ·)
-  let infos := inputs 22 331 300 0
-  [ ("openssl: hkdf's expansion equals the reference on 331 keys of every length from 32 to 162, each with an info and a length to 330",
-      ((keys.zip infos).zipIdx.all fun ((prk, info), k) => agrees prk info k) && keys.length == 331),
-    ("openssl: and at every length to 100, at the limit of 8160 bytes and one below",
-      ((List.range 101) ++ [Hkdf.bytes_max - 1, Hkdf.bytes_max]).all (agrees (repeated 7 32) (repeated 9 5))),
-    ("hkdf: the length asked is the length given",
-      [0, 1, 32, 33, 8160].all fun n => (Hkdf.expandReference (repeated 7 32) .empty n).size == n) ]
-
-def tests : List (String × Bool) := vectorTests ++ generatedTests
+def tests : List (String × Bool) :=
+  let whole := expand? (repeated 7 32) (repeated 9 5) Hkdf.bytes_max
+  vectorTests ++
+  [ ("hkdf: each length to 100, and 8159 and the limit of 8160 bytes, gives that many, the first of the limit's",
+      ((List.range 101) ++ [Hkdf.bytes_max - 1, Hkdf.bytes_max]).all fun n =>
+        (expand? (repeated 7 32) (repeated 9 5) n) == whole.map (·.extract 0 n)
+          && (whole.map (·.size)) == some Hkdf.bytes_max) ]
 
 end Tests.Hkdf
