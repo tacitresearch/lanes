@@ -23,7 +23,11 @@ driver tells the pure machines and does what they answer. It decides nothing (ru
 - Whether a call tries again and how long it waits first are `Retry.next`'s and
   `Retry.backoff_ms`'s.
 - Which ids a call is given is `Ids.Supply`'s. A core keeps its own supply, of at most as many
-  blocks as it has connections.
+  blocks as it has connections. A fetch of a block that fails is an attempt that was dropped:
+  the call tries again or fails as `Retry.next` says.
+
+An attempt ends only as `Stage.next` says, so one whose `COMMIT` was sent and whose reply did
+not come is `unknown`: nothing here turns a failure into `dropped`.
 
 Deadlines are looked at each tick of the core: a connection that does not open, a request
 without its reply (`Client.Config.timeout_ms`, which breaks the connection), and a call without
@@ -52,14 +56,14 @@ structure Job (Q A : Type) where
 
 /-- What a call waits for a connection to do. -/
 inductive Want (Q A : Type) where
-  /-- Fetch a block of ids, for a call that found none held. -/
-  | ids (call : Call Q)
+  /-- Fetch a block of ids, for a call that found none held, after `n` fetches that failed. -/
+  | ids (call : Call Q) (n : Nat)
   | attempt (job : Job Q A) (request : Request) (stage : Stage A)
 
 /-- What a connection is doing, and the number of the request it waits for. -/
 inductive Use (Q A : Type) where
   | idle
-  | ids (call : Call Q) (awaited : Nat)
+  | ids (call : Call Q) (n awaited : Nat)
   | attempt (job : Job Q A) (stage : Stage A) (awaited : Nat)
 
 structure Line (Q A : Type) where
@@ -80,6 +84,10 @@ structure Line (Q A : Type) where
 inductive Todo (Q A : Type) where
   | pool (event : Lanes.Pool.Event)
   | start (call : Call Q) (first : Nat)
+  /-- Draw the call's ids, after `n` fetches of a block that failed. -/
+  | draw (call : Call Q) (n : Nat)
+  /-- A fetch of a block of ids failed: no connection, or no answer. -/
+  | undrawn (call : Call Q) (n : Nat)
   | attempt (job : Job Q A)
   | ended (job : Job Q A) (attempt : Attempt A)
   | result (call : Call Q) (result : Result A)
@@ -103,7 +111,8 @@ structure Core (Q A : Type) where
   /-- Who waits for a connection, with what for and until when. -/
   clients : IO.Ref (Std.HashMap Nat (Want Q A × Nat))
   fresh : IO.Ref Nat
-  retries : IO.Ref (Array (Nat × Job Q A))
+  /-- What waits to be tried again, each with when: an attempt, or a draw of ids. -/
+  retries : IO.Ref (Array (Nat × Todo Q A))
   supply : IO.Ref Ids.Supply
   todo : IO.Ref (Array (Todo Q A))
 
@@ -175,7 +184,7 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
       | .reply replied reply =>
         match line.use with
         | .idle => pure ()
-        | .ids call awaited =>
+        | .ids call n awaited =>
           if replied == awaited then
             line := { line with use := .idle }
             core.push (.pool (.checkin id line.conn.reusable))
@@ -185,8 +194,8 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
               | some first =>
                 core.supply.modify (·.refill core.policy.max first q.block core.store.handler.ids)
                 core.push (.start call first)
-              | none => core.push (.result call (.failed .unavailable))
-            | _, _ => core.push (.result call (.failed .unavailable))
+              | none => core.push (.undrawn call n)
+            | _, _ => core.push (.undrawn call n)
         | .attempt job stage awaited =>
           if replied == awaited then
             match stage.next reply with
@@ -286,7 +295,7 @@ def checkout (core : Core Q A) (want : Want Q A) : BaseIO Unit := do
   core.push (.pool (.checkout client))
 
 def refused (core : Core Q A) : Want Q A → BaseIO Unit
-  | .ids call => core.push (.result call (.failed .unavailable))
+  | .ids call n => core.push (.undrawn call n)
   | .attempt job _ _ => core.push (.ended job .dropped)
 
 /-- Tell the pool `event` and do what it answers. -/
@@ -301,8 +310,8 @@ def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
       match ← core.clients.modifyGet fun m => (m[client]?, m.erase client) with
       | some (want, _) =>
         let sent ← match want, core.store.ids.sequence? with
-          | .ids call, some q => core.submit conn (.statement q.next) (.ids call)
-          | .ids _, none => pure false
+          | .ids call n, some q => core.submit conn (.statement q.next) (.ids call n)
+          | .ids _ _, none => pure false
           | .attempt job request stage, _ => core.submit conn request (.attempt job stage)
         unless sent do
           core.push (.pool (.checkin conn false))
@@ -333,7 +342,22 @@ def ended (core : Core Q A) (job : Job Q A) (attempt : Attempt A) : BaseIO Unit 
   | some result => core.push (.result job.call result)
   | none =>
     let wait := Retry.backoff_ms core.store.backoff_ms core.store.backoffMax_ms job.n (← random 4)
-    core.retries.modify (·.push ((← core.seat.now_ms) + wait, { job with n := job.n + 1 }))
+    core.retries.modify (·.push ((← core.seat.now_ms) + wait, .attempt { job with n := job.n + 1 }))
+
+/-- The call's ids, of those the core holds, or of a block it fetches. -/
+def draw (core : Core Q A) (call : Call Q) (n : Nat) : BaseIO Unit := do
+  match ← core.supply.modifyGet (·.take core.policy.max core.store.handler.ids) with
+  | some first => core.push (.start call first)
+  | none => core.checkout (.ids call n)
+
+/-- A fetch of a block failed, as an attempt without a connection does: the call tries again or
+fails by the same rule (`Retry.next` of `dropped`), after the same wait. -/
+def undrawn (core : Core Q A) (call : Call Q) (n : Nat) : BaseIO Unit := do
+  match Retry.next core.store.attempts_max n (.dropped : Attempt A) with
+  | some result => core.push (.result call result)
+  | none =>
+    let wait := Retry.backoff_ms core.store.backoff_ms core.store.backoffMax_ms n (← random 4)
+    core.retries.modify (·.push ((← core.seat.now_ms) + wait, .draw call (n + 1)))
 
 def drain (core : Core Q A) : BaseIO Unit := do
   repeat
@@ -343,6 +367,8 @@ def drain (core : Core Q A) : BaseIO Unit := do
       match item with
       | .pool event => core.pooled event
       | .start call first => core.start call first
+      | .draw call n => core.draw call n
+      | .undrawn call n => core.undrawn call n
       | .attempt job => core.attempt job
       | .ended job attempt => core.ended job attempt
       | .result call result =>
@@ -352,18 +378,14 @@ def drain (core : Core Q A) : BaseIO Unit := do
 /-- Begin a call: with the ids it is given, once it has them. -/
 def call (core : Core Q A) (call : Call Q) : BaseIO Unit := do
   core.count call.request (·.called)
-  if core.store.ids.sequence?.isNone then core.push (.start call 0)
-  else
-    match ← core.supply.modifyGet (·.take core.policy.max core.store.handler.ids) with
-    | some first => core.push (.start call first)
-    | none => core.checkout (.ids call)
+  core.push (if core.store.ids.sequence?.isNone then .start call 0 else .draw call 0)
   core.drain
 
 def tick (core : Core Q A) : BaseIO Unit := do
   let now ← core.seat.now_ms
   unless (← core.retries.get).isEmpty do
     let due ← core.retries.modifyGet fun retries => retries.partition (·.1 ≤ now)
-    for (_, job) in due do core.push (.attempt job)
+    for (_, todo) in due do core.push todo
   let late := (← core.clients.get).fold (init := [])
     fun late client (_, until_ms) => if until_ms ≤ now then client :: late else late
   for client in late do core.push (.pool (.expire client))

@@ -40,11 +40,22 @@ def onLoops (config : ServerConfig) (arrives : Bool) : Bool :=
 
 /-- Serve the application whose handler is `store`'s behind the gate, each request's transaction
 run on PostgreSQL: on loops where they can serve it, each core with an equal share of the
-store's pool, and so on at most as many cores as the pool has connections. -/
+store's pool, and so on at most as many cores as the pool has connections. It throws, and
+serves nothing, when the sequence the store draws ids from is not in the database as the store
+has it (`checkSequences`): blocks of another size would overlap. -/
 def serve {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db.Relay.sig Q A))
     (store : Store Q A) (config : ServerConfig := {})
     (arrive : Option (Http.Request → IO (Except Http.Response Http.Request)) := none) :
     Async Running := do
+  if let some q := store.ids.sequence? then
+    let problems ← match ← connect store.pool.cfg with
+      | .ok s =>
+        let problems ← checkSequences s [q]
+        s.close
+        pure problems
+      | .error _ => pure [s!"cannot connect to PostgreSQL at {store.pool.cfg.host}:{store.pool.cfg.port}"]
+    unless problems.isEmpty do
+      throw (IO.userError s!"lanes: the sequence the store draws ids from: {problems}")
   match store.loopAddress?, onLoops config arrive.isSome with
   | some address, true =>
     let cpus ← Loop.cpus
