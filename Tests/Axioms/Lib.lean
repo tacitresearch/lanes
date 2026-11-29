@@ -12,6 +12,7 @@ import Lanes.Lib.PathSound
 import Lanes.Lib.Encoding.Cbor
 import Lanes.Lib.Encoding.Cbor.Sound
 import Lanes.Lib.Mail.Sound
+import Lanes.Lib.Unicode.GeneralCategory
 
 /-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Lib/`. -/
 
@@ -526,3 +527,11 @@ import Lanes.Lib.Mail.Sound
 
 /-- info: 'Lanes.Mail.Message.header_bcc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Mail.Message.header_bcc
+
+-- Lanes.Lib.Unicode.Runs
+/-- info: 'Lanes.Unicode.RunTable.get_ofRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.RunTable.get_ofRuns
+
+-- Lanes.Lib.Unicode.GeneralCategory
+/-- info: 'Lanes.Unicode.generalCategoryOf_eq_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.generalCategoryOf_eq_runs

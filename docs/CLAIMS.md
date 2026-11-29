@@ -296,6 +296,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A log record renders as one line of JSON with no control character, whatever it holds. proved: `Lanes.Log.render_oneLine`. trusts: "Writing log lines"
 - The `multipart/form-data` parser refuses a body over its limits, and `Inflate`, gzip and zlib decoding never give more output than their `max`; they agree with Go's `mime/multipart` and `compress/flate` on generated and edited inputs, but where Go is laxer. proved: `Lanes.Multipart.parse_tooLarge`, `Lanes.Inflate.size_le`, `Lanes.Gzip.size_le`, `Lanes.Zlib.size_le`. tested: `Tests/Oracle/Multipart.lean`, `Tests/Oracle/Compress.lean`
 - limit: Case folding does not normalize.
+- A code point's Unicode general category is the one its run of the generated table gives, whatever the table holds, and is the one Python's `unicodedata.category` gives for every code point of Unicode 15.1.0. proved: `Lanes.Unicode.RunTable.get_ofRuns`, `Lanes.Unicode.generalCategoryOf_eq_runs`. tested: `Tests/Oracle/GeneralCategory.lean`
 - limit: A recursive type has no derived JSON or CBOR: a codec is a value, and `lanes_data` cannot define one that refers to itself.
 - limit: A CBOR value holds no float width: the encoder writes the shortest that holds the value.
 - limit: The CBOR decoder does not refuse a map with a key twice, does not check what a tag holds, and reads one item, not a sequence.

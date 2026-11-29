@@ -1,1 +1,1 @@
-# None: the reference is the standard library's str.casefold, Unicode 15.1.0 in Python 3.13.
+# None: the reference is the standard library's str.casefold and unicodedata, Unicode 15.1.0 in Python 3.13.

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Tests.Oracle.Base32
 import Tests.Oracle.Base64
 import Tests.Oracle.CaseFold
+import Tests.Oracle.GeneralCategory
 import Tests.Oracle.Cbor
 import Tests.Oracle.Compress
 import Tests.Oracle.Cookie
@@ -46,10 +47,10 @@ def packages : List Package :=
     Libpq.package,
     Checks.Mail.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
     WebSocket.package, Multipart.package, Compress.package, Message.package, Cookie.package,
-    Sniff.package, CaseFold.package, Utf16.package, Varint.package, QuotedPrintable.package,
+    Sniff.package, CaseFold.package, GeneralCategory.package, Utf16.package, Varint.package, QuotedPrintable.package,
     Pem.package, Stripe.package]
 
-def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests
+def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ GeneralCategory.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests
 
 def replayAll : IO (List (String × Bool)) :=
   return (← packages.mapM Package.replay).flatten
