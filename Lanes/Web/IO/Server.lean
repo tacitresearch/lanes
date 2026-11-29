@@ -34,7 +34,8 @@ the runtime's answer or the ticker. The runtime runs `admitted sys` (`serve`) or
 `admittedFronted sys`, which also takes inputs that are no request and puts out what is no
 response (`serveFronted`); both are `sys` with no actor that every request goes through. What
 is trusted is that this file does what `Gate.step` returns, as `Lanes/Web/Http/AdmitSound.lean`
-models it.
+models it. It keeps the requests waiting as a set (`Gate.Pending`), which decides what
+`Gate.step` decides on a list of the same ids (`Gate.Pending.admit_holds`).
 
 `serveDirect` runs no runtime: what the gate admits goes to a function, on the task that put
 the request before the gate, and the function gives the gate each answer. `Http.serveHandler`
@@ -250,9 +251,9 @@ private structure Connections where
 the system (`Gate.step`) with when each is due. -/
 private structure Desk where
   waiting : Waiting (Response → BaseIO Unit)
-  pending : List ReqId := []
+  pending : Gate.Pending := {}
   /-- The reads waiting for their peek: the state of their gate. -/
-  reads : List ReqId := []
+  reads : Gate.Pending := {}
   deadlines : Std.HashMap ReqId Nat := {}
 
 /-- What the lock's cell holds while its desk is out of it. -/
@@ -654,14 +655,14 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
   let gate := config.gate
   let desk ← Mutex.new ({ waiting := Waiting.start 0 } : Desk)
   /- Do what the gate decides on `msg`, but pass nothing on; answer whom it answers. -/
-  let decide (now : Nat) (msg : Desk → List ReqId × List (Gate.Act σ)) : BaseIO Unit := do
+  let decide (now : Nat) (msg : Desk → Gate.Pending × List (Gate.Act σ)) : BaseIO Unit := do
     let calls ← desk.atomically (modifyGet fun d =>
       let (pending, acts) := msg d
       let (d, calls) := Desk.apply { d with pending } (now + gate.requestTimeout_ms) acts
       (calls, d))
     for call in calls do call
   /- The same, for the gate of reads. -/
-  let decideRead (now : Nat) (msg : List ReqId → List ReqId × List (Gate.Act readSig)) :
+  let decideRead (now : Nat) (msg : Gate.Pending → Gate.Pending × List (Gate.Act readSig)) :
       BaseIO Unit := do
     let calls ← desk.atomically (modifyGet fun d =>
       let (reads, acts) := msg d.reads
@@ -673,7 +674,7 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
     if upgrade.isSome then
       if let some push ← routes.atomically (return (← get)[answer.1]?) then
         return ← push answer.2
-    decide (← IO.monoMsNow) (Gate.receive Gate.acts ·.pending answer)
+    decide (← IO.monoMsNow) (Gate.Pending.receive Gate.acts ·.pending answer)
   let runtime ← match direct with
     | some _ => pure none
     | none => some <$> Runtime.startWith system runtimeConfig fun _ out => do
@@ -704,13 +705,13 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
       let d ← modifyGet fun d => (d, Desk.hole)
       let (id, waiting) := d.waiting.wait (answer d.waiting.next)
       let d := { d with waiting }
-      let (reads, acts) := Gate.admit (σ := readSig) config.reads Gate.acts d.reads id (.ok id)
+      let (reads, acts) := Gate.Pending.admit (σ := readSig) config.reads Gate.acts d.reads id (.ok id)
       if acts.any (· matches .forward _) then
         let reply := fun (peek : Option (Peek system v.reads)) => do
           let response := match peek with
             | some peek => v.respond peek
             | none => busy
-          decideRead (← IO.monoMsNow) (Gate.receive Gate.acts · (id, response))
+          decideRead (← IO.monoMsNow) (Gate.Pending.receive Gate.acts · (id, response))
         let asked ← match runtime with
           | some runtime => runtime.tryPeek v.reads (every := v.every) reply
           | none => pure false
@@ -734,7 +735,7 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
       let d ← modifyGet fun d => (d, Desk.hole)
       let (id, waiting) := d.waiting.wait (answer d.waiting.next)
       let d := { d with waiting }
-      let (pending, acts) := Gate.admit gate Gate.acts d.pending id (bridge.decode id request)
+      let (pending, acts) := Gate.Pending.admit gate Gate.acts d.pending id (bridge.decode id request)
       if let some runtime := runtime then
         if acts.any (· matches .forward _) then
           unless ← runtime.tryInput (enter (id, request)) do
@@ -812,10 +813,10 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
       return (← get).deadlines.fold (fun due id at_ms => if at_ms ≤ now then id :: due else due) []
     for id in due do
       decide now fun d =>
-        let (pending, acts) := Gate.step bridge gate Gate.acts d.pending (.expire id)
+        let (pending, acts) := Gate.Pending.expire Gate.acts d.pending id
         (pending, .disarm id :: acts)
       decideRead now fun reads =>
-        let (reads, acts) := Gate.step readBridge config.reads Gate.acts reads (.expire id)
+        let (reads, acts) := Gate.Pending.expire Gate.acts reads id
         (reads, .disarm id :: acts)
   discard <| IO.asTask (prio := .dedicated) (ticker server config.tick_ms expire)
   background do

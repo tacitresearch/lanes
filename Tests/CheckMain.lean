@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Tests.Election
 import Tests.Scale
+import Tests.GatePending
 import Tests.HttpStream
 import Tests.Cache
 import Tests.MonitorSpeed
@@ -15,6 +16,6 @@ never in a repeat loop. `--json` prints the results as JSON. -/
 
 def main (args : List String) : IO UInt32 := do
   let results := Tests.Election.tests ++ Tests.Election.fuzzTests ++ (← Tests.Election.speed)
-    ++ (← Tests.Election.tasksTests) ++ (← Tests.Election.fingerprintTests) ++ (← Tests.Scale.tests) ++ (← Tests.HttpStream.checks)
+    ++ (← Tests.Election.tasksTests) ++ (← Tests.Election.fingerprintTests) ++ (← Tests.Scale.tests) ++ (← Tests.GatePending.timeTests) ++ (← Tests.HttpStream.checks)
     ++ (← Tests.Cache.checks) ++ (← Tests.MonitorSpeed.checks)
   Lanes.Testing.report args (Lanes.Testing.Result.tests results .check) (passes := false)
