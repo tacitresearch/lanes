@@ -128,9 +128,11 @@ private theorem claim_denied {used : Used} {limit now_ms : Nat} {t : Ticket} {e 
 /-- A provider's error is told only to the browser whose ticket its state is. -/
 theorem arrived_denied {key : Hmac.Key} {limit : Nat} {provider : String} {client : Client}
     {used : Used} {now_ms : Nat} {cookie : Option String} {query : List (String × String)}
-    {e : String} (h : arrived key limit provider client used now_ms cookie query = .error (.denied e)) :
-    ∃ state t, Answer.read query = .error e (some state)
-      ∧ check key now_ms provider cookie state = .ok t := by
+    {e : String} :
+    arrived key limit provider client used now_ms cookie query = .error (.denied e) ↔
+      ∃ state t, Answer.read query = .error e (some state)
+        ∧ check key now_ms provider cookie state = .ok t := by
+  refine ⟨fun h => ?_, fun ⟨state, t, hq, hc⟩ => by simp [arrived, hq, hc]⟩
   unfold arrived at h
   split at h
   · cases h
@@ -158,40 +160,46 @@ theorem known_ok_iff {settings : Settings} {client : Client} {key : Hmac.Key} {t
     {id : Identity} :
     known settings client key t now_ms issuers keys token = .ok id ↔
       ∃ verified,
-        IdToken.accept keys (expect settings client key t now_ms issuers) token = .ok verified
+        IdToken.accept keys
+            { issuers, clientId := client.id, nonce := (t.grant key).nonce, now_s := now_ms / 1000,
+              skew_s := settings.skew_s } token
+          = .ok verified
           ∧ id = verified.under issuers := by
   unfold known
-  split <;> rename_i h <;> simp [h, eq_comm]
+  split <;> rename_i h <;> simp only [expect] at h <;> simp [h, eq_comm]
 
-theorem done_ok_iff {used : Used} {limit later_ms : Nat} {t : Ticket} {id accepted : Identity} :
-    (done used limit later_ms t id).1 = .ok accepted ↔
-      (used.claim limit later_ms t).2 = .ok () ∧ accepted = id := by
+theorem done_ok_iff {used after : Used} {limit later_ms : Nat} {t : Ticket} {id accepted : Identity} :
+    done used limit later_ms t id = (.ok accepted, after) ↔
+      used.claim limit later_ms t = (after, .ok ()) ∧ accepted = id := by
   unfold done
-  split <;> rename_i h <;> simp [h, eq_comm]
+  split <;> rename_i h <;> simp [h, eq_comm, and_comm]
 
 /-- A sign-in by an ID token is accepted only with the ticket of its browser's cookie, for the
 callback's state and provider, claimed before it expires, and with a token that a key of the
 provider signed and whose claims pass for the client, the provider's issuers and the ticket's
 nonce. -/
 theorem accepted {key : Hmac.Key} {limit : Nat} {provider : String} {client : Client}
-    {used claimed : Used} {now_ms later_ms : Nat} {cookie : Option String}
+    {used claimed after : Used} {now_ms later_ms : Nat} {cookie : Option String}
     {query : List (String × String)} {x : Exchange} {settings : Settings} {issuers : List String}
     {keys : List Jose.Jwk} {token : Jose.Compact} {id signedIn : Identity}
     (h1 : arrived key limit provider client used now_ms cookie query = .ok x)
     (h2 : known settings client key x.ticket now_ms issuers keys token = .ok id)
-    (h3 : (done claimed limit later_ms x.ticket id).1 = .ok signedIn) :
+    (h3 : done claimed limit later_ms x.ticket id = (.ok signedIn, after)) :
     (∃ c, cookie = some c ∧ Ticket.ofCookie key now_ms c = some x.ticket)
       ∧ (Answer.read query).state = some x.ticket.state ∧ x.ticket.provider = provider
       ∧ later_ms < x.ticket.expires_ms ∧ token.verify keys = .ok ()
       ∧ ∃ claims, IdToken.Claims.read token.payload = some claims
-        ∧ IdToken.Accepted (expect settings client key x.ticket now_ms issuers) claims
+        ∧ IdToken.Accepted
+            { issuers, clientId := client.id, nonce := (x.ticket.grant key).nonce, now_s := now_ms / 1000,
+              skew_s := settings.skew_s }
+            claims
         ∧ signedIn = claims.identity.under issuers := by
   obtain ⟨code, state, hq, hc, -, -⟩ := arrived_ok_iff.mp h1
   obtain ⟨hcookie, hstate, hprovider, -⟩ := check_ok hc
   obtain ⟨verified, hv, rfl⟩ := known_ok_iff.mp h2
   obtain ⟨hsigned, claims, hread, hclaims, rfl⟩ := IdToken.accept_ok_iff.mp hv
   obtain ⟨hclaim, rfl⟩ := done_ok_iff.mp h3
-  exact ⟨hcookie, by simp [hq, Answer.state, hstate], hprovider, Used.claim_ok hclaim, hsigned,
+  exact ⟨hcookie, by simp [hq, Answer.state, hstate], hprovider, Used.claim_ok (by rw [hclaim]), hsigned,
     claims, hread, hclaims, rfl⟩
 
 end Lanes.OAuth.Callback
