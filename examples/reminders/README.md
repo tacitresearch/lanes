@@ -45,7 +45,7 @@ GOOGLE_CLIENT_ID=… GOOGLE_CLIENT_SECRET=… REMINDERS_MEMBERS=ada@example.com 
 | Every transaction of the reminders keeps the table: it adds or cancels reminders, and never changes what one says | `Reminders.keeps` |
 | A reminder is delivered only once every database the store may hold has it, with its text: a request whose transaction did not commit delivers nothing | `Reminders.delivered_committed` |
 | At a service that honours idempotency keys, no reminder takes effect twice | `Reminders.delivered_once` |
-| A claim takes every reminder due, no more than its limit; the attempts of a reminder are bounded; only the current attempt's answer counts | the jobs table's: `Queue.claim_takes`, `Queue.claim_length`, `Queue.claim_attempts`, `Queue.finish_stale` |
+| A listing lists every reminder due, no more than its limit; a claim takes a reminder due and leaves one that is leased; the attempts of a reminder are bounded; only the current attempt's answer counts | the jobs table's: `Queue.listDue_all`, `Queue.listDue_length`, `Queue.claim_takes`, `Queue.claim_stale`, `Queue.claim_attempts`, `Queue.finish_stale` |
 
 Checked (`Reminders/Check.lean`, run by `lake test`), beside the store's model and a service
 that answers `200`, `503` or `unknown`, or never: a reminder is delivered only once every

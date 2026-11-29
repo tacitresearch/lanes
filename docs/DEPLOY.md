@@ -16,6 +16,10 @@ perform. Each request does what it does to it in one pure transaction, which the
 at once still take effect in some serial order. What an actor may keep is what is safe to lose
 and to differ between instances: a cache, a connection, a request in progress.
 
+Each instance may run a worker of the same jobs table (`Lanes/Db/Worker.lean`). A job is leased
+to one worker at a time (`Queue.claim_stale`), and each worker claims a part of the jobs due
+that its own salt names, so the workers seldom claim the same job.
+
 ## The image
 
 The binary links only the C library: build it with Lake in one stage, and copy it, with the

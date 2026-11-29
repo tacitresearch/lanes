@@ -410,14 +410,13 @@ theorem cancel_keeps (key : String) : q.Keeps (q.cancel key) := by
 
 theorem enqueue_keeps (id : Int64) (key : String) (work : W) (due every : Int64) :
     q.Keeps (q.enqueue id key work due every) := by
-  refine Keeps.bind (Keeps.of_reads (TableOf.lookup_reads _ _ _ _)) fun js => ?_
-  cases js with
-  | cons j _ => exact Keeps.pure _
-  | nil =>
-    refine Keeps.bind (insert_keeps _) fun b => ?_
-    cases b
-    · exact Keeps.abort _
-    · exact Keeps.pure _
+  refine Keeps.bind (insert_keeps _) fun b => ?_
+  cases b
+  · refine Keeps.bind (Keeps.of_reads (TableOf.lookup_reads _ _ _ _)) fun js => ?_
+    cases js with
+    | cons j _ => exact Keeps.pure _
+    | nil => exact Keeps.abort _
+  · exact Keeps.pure _
 
 /-- Every transaction of the worker keeps the table. -/
 theorem handler_keeps (cfg : Config) (r : Req) : q.Keeps (q.handler cfg r) := by
@@ -696,14 +695,13 @@ theorem update_all (j : Job W) : (q.rows.update j).All q.OnTable := Txn.All.sing
 
 theorem enqueue_all (id : Int64) (key : String) (work : W) (due every : Int64) :
     (q.enqueue id key work due every).All q.OnTable := by
-  refine Txn.All.bind (lookup_all q _ _ _) fun js => ?_
-  cases js with
-  | cons j _ => exact .pure _
-  | nil =>
-    refine Txn.All.bind (insert_all q _) fun b => ?_
-    cases b
-    · exact .abort _
-    · exact .pure _
+  refine Txn.All.bind (insert_all q _) fun b => ?_
+  cases b
+  · refine Txn.All.bind (lookup_all q _ _ _) fun js => ?_
+    cases js with
+    | cons j _ => exact .pure _
+    | nil => exact .abort _
+  · exact .pure _
 
 theorem cancel_all (key : String) : (q.cancel key).All q.OnTable := by
   refine Txn.All.bind (lookup_all q _ _ _) fun js => ?_
@@ -939,15 +937,14 @@ theorem enqueue_adds {enq : Job W → Prop} (id : Int64) (key : String) (work : 
     unfold TableOf.decode; split
     · exact .pure _
     · exact .abort _
-  refine Txn.All.bind (Txn.All.bind (Txn.All.single (.inr (.inl ⟨rfl, rfl⟩))) fun rows =>
-    Txn.All.mapM _ hdecode rows) fun js => ?_
-  cases js with
-  | cons j _ => exact .pure _
-  | nil =>
-    refine Txn.All.bind (Txn.All.single (.inr (.inr ⟨_, henq id, rfl⟩))) fun b => ?_
-    cases b
-    · exact .abort _
-    · exact .pure _
+  refine Txn.All.bind (Txn.All.single (.inr (.inr ⟨_, henq id, rfl⟩))) fun b => ?_
+  cases b
+  · refine Txn.All.bind (Txn.All.bind (Txn.All.single (.inr (.inl ⟨rfl, rfl⟩))) fun rows =>
+      Txn.All.mapM _ hdecode rows) fun js => ?_
+    cases js with
+    | cons j _ => exact .pure _
+    | nil => exact .abort _
+  · exact .pure _
 
 end Queue
 

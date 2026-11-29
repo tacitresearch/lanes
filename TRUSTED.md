@@ -390,7 +390,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The worker of a jobs table
 
-`Lanes/Services/Postgres/IO/Worker.lean`, 62 lines\
+`Lanes/Services/Postgres/IO/Worker.lean`, 64 lines\
 `Lanes/Web/IO/Jobs.lean`, 33 lines
 
 - **Trusted:**
@@ -398,8 +398,12 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     job and lease it was emitted with.
   - An input that finds the inbox full is dropped, which the model allows. A job whose answer
     is lost is due again when its lease runs out.
+  - Every tick carries the worker's salt, 8 random bytes drawn once at its start.
   - An attempt over HTTP (the second file) carries the job's id in a header unless the call
     carries a key there already.
+- **Not tested:** That two workers draw different salts. With one salt they claim the same
+  jobs of a listing first, which costs claims that find their job taken and breaks no claim
+  (`Tests/Worker.lean`, two workers with one salt).
 
 ### The HTTP wire format
 

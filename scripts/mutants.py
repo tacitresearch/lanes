@@ -421,7 +421,7 @@ MUTANTS = [
     ("postgres store: a call's end is not counted", "Lanes/Services/Postgres/IO/Db.lean",
      "  st.count q (·.ended result)\n", "", "postgres"),
     ("jobs worker: the clock the worker is told never moves", "Lanes/Services/Postgres/IO/Worker.lean",
-     "rt.tryInput (.tick (Int64.ofNat (← clock.now)))", "rt.tryInput (.tick 0)", "postgres"),
+     "rt.tryInput (.tick (Int64.ofNat (← clock.now)) salt)", "rt.tryInput (.tick 0 salt)", "postgres"),
     ("jobs worker: an answer is handed back under another lease",
      "Lanes/Services/Postgres/IO/Worker.lean",
      "rt.tryInput (.ran id lease (match answer with",

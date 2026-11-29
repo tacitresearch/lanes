@@ -211,11 +211,18 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - No effect is sent for a transaction that did not commit, for every environment, restarts included. proved: `Worker.committed_only`
 - With a receiver that honours idempotency keys, each job takes effect at most once, however often it is attempted. proved: `Worker.once_each`. trusts: the adapter sends one key for every attempt of a job ("The worker of a jobs table")
 - With one attempt per job (`attempts_max := 1`, no period), a service that takes no key has each effect at most once. checked: `Tests/Worker.lean`
+- A job is leased to one claim: a claim of a job that is not pending, or not yet due, changes nothing and answers no job, so a job a worker leased is not given to another until its lease runs out. proved: `Queue.claim_stale`
+- A claim of a pending job due, with attempts left, leases it for one more attempt and answers it. proved: `Queue.claim_takes`, `Queue.claim_attempts`
+- A listing short of its limit lists every pending job due, and a worker claims the earliest jobs of a listing whenever its salt plus its count of listings is a multiple of `spread`. proved: `Queue.listDue_all`, `Worker.chosen_earliest`
+- Two workers on one table make no attempt at one job under one lease, also when both claim the same job of a listing. checked: `Tests/Worker.lean`
 - Acting once: a run under a key that committed makes every later run under it, of any body, a no-op that answers the same. proved: `Keys.once_again`
 - limit: A lease (`lease_ms`) must outlast an attempt (`attempt_ms`) on the worker's clock, or a job may be attempted twice at once. The key makes the second take no effect.
 - limit: An attempt counts at its claim: a worker that dies between a claim and the attempt spends one.
 - limit: A claim, an attempt or a finish lost, or a restart, leaves the job leased. It is due again when the lease runs out.
 - limit: That a job is attempted until it is done or given up, in every fair run, is not one theorem: the store's model may fail every call.
+- limit: Workers on one table still roll back some of each other's claims and finishes. Jobs whose ids, keys or due times are neighbours share a page of an index, and PostgreSQL locks what a `SERIALIZABLE` transaction read by page. A call rolled back is tried again.
+- limit: Enqueues at once whose ids or keys are neighbours in order roll each other back: each reads that its id and its key are free, on the page of the index where its neighbour inserts. Keys far apart in order do not.
+- limit: On a table PostgreSQL has no statistics for, a listing may read every job due, not only its limit. It is read only and a claim reads one job by its id, so it rolls back no claim.
 
 ## Behaviours: servers and acting once
 

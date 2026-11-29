@@ -15,8 +15,8 @@ model (`Lanes/Db/Model.lean`), whose answers may be lost and whose lost `COMMIT`
 effect late, and beside a service that honours idempotency keys (`Idempotent.server`), which
 may answer an attempt, fail it, or not answer. The application's transactions (`submit`, an
 `enqueue`) run on the same database at any moment; the worker crashes, and the process
-restarts. Then an attempt over HTTP (`Jobs.http`) against a local service, and the worker on a
-PostgreSQL when `LANES_POSTGRES` names one.
+restarts. Then two workers beside one store, an attempt over HTTP (`Jobs.http`) against a local
+service, and the worker on a PostgreSQL when `LANES_POSTGRES` names one.
 -/
 
 namespace Tests.Worker
@@ -100,7 +100,7 @@ def transactionTests : List (String × Bool) :=
       match enqueued with
       | .ok (r, db) => r == [.added 0, .added 1, .already 0] && (jobsOf db).length == 2
       | .error _ => false),
-    ("jobs: a claim takes the jobs due, earliest first; only the current attempt's answer counts",
+    ("jobs: a listing gives the jobs due, earliest first, and a claim takes each; only the current attempt's answer counts",
       match claimed with
       | .ok ((ids, ok, again, retry, stale), db) =>
         ids == [1, 0] && ok && !again && retry && !stale
@@ -226,7 +226,7 @@ def check (ticks : List Int64) (keys : List String) (losses : Bool) (maxCrashes 
     [ .always "every attempt is of a job of every database the store may hold" committedOnly,
       .always "no two effects under one job's key" onceEach,
       .always "a job done had an attempt the service took" doneTaken,
-      .always "no more attempts out than a claim takes" bounded,
+      .always "no more attempts out than batch_max" bounded,
       .sometimes "a job is done" fun w => w.driver.1.2.worlds.any fun world =>
         (jobsOf world.db).any (·.status == .done),
       .sometimes "a job is attempted again under its key" fun w =>
@@ -604,7 +604,8 @@ def onPostgres : IO (List (String × Bool)) := do
   let pool ← Pool.new cfg
   let ids ← (underIds pool).block
   let store : Typed.Store (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) :=
-    { pool, handler := liveHandler, ids := ← Typed.Source.new liveIds }
+    { pool, handler := liveHandler, ids := ← Typed.Source.new liveIds
+      queries := besideQueries (fun _ => none) (liveQueue.queries liveConfig.jobs) }
   let reader : Typed.Store Unit (List (Job String)) :=
     { pool, handler := { txn := fun _ => liveQueue.rows.scan { table := liveQueue.table, limit := 100 } } }
   let mut enqueued := []

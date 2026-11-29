@@ -20,7 +20,9 @@ The transactions:
 
 - `enqueue` adds a job in the requester's transaction, under an id the requester gives: a fresh
   one of its handler's context (`Handler.Ctx.id`). A key already in the table makes it a no-op,
-  which answers the job that holds it: a request that enqueues twice enqueues once.
+  which answers the job that holds it: a request that enqueues twice enqueues once. It inserts
+  first and looks the key up only when the insert wrote nothing, so that the read of "no job
+  holds this key" and the write are one statement.
 - `listDue` reads the ids of the jobs due by `now_ms`, earliest first, at most `limit`. It is a
   query, so it writes nothing and a driver may run it read only.
 - `claim` takes one job by its id, if it is still pending and due by `now_ms`: it is leased, so
@@ -139,7 +141,7 @@ structure Job (W : Type) where
 
 /-- Every limit is explicit (rule 2.6). -/
 structure Config where
-  /-- The most jobs one claim takes. -/
+  /-- The most jobs a worker has out at once. -/
   batch_max : Nat := 16
   /-- Attempts of one run, at least one. -/
   attempts_max : Nat := 5
@@ -254,11 +256,12 @@ inductive Enqueued where
 another job holds the id. -/
 def enqueue (id : Int64) (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0) :
     Txn Enqueued := do
-  match ← q.rows.lookup byKey [.text key] 1 with
-  | j :: _ => pure (.already j.id)
-  | [] =>
-    let job : Job W := { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0, every_ms }
-    if ← q.rows.insert job then pure (.added id) else .abort "the job's id is taken"
+  let job : Job W := { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0, every_ms }
+  -- A lookup first would hold PostgreSQL's lock on the key's index page across a round trip.
+  if ← q.rows.insert job then pure (.added id)
+  else match ← q.rows.lookup byKey [.text key] 1 with
+    | j :: _ => pure (.already j.id)
+    | [] => .abort "the job's id is taken"
 
 /-- The ids of the pending jobs due by `now_ms`, earliest first, at most `limit`. -/
 def listDue (now_ms : Int64) (limit : Nat) : Query (List Int64) := do
