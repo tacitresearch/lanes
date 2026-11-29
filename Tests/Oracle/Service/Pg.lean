@@ -392,6 +392,8 @@ structure Running where
   sent : Nat := 0
   /-- The SQLSTATE of each error met. -/
   met : List String := []
+  /-- The kind of each reply, in order. -/
+  replies : List String := []
   result : Option (Result (List Out)) := none
 
 structure Client where
@@ -434,22 +436,34 @@ def attempted (c : Client) (r : Running) (a : Attempt (List Out)) : IO Unit := d
 def send (c : Client) : IO Unit := do
   let some r ← c.running.get | return
   if r.result.isSome then return
-  let next := match r.doing with
-    | .idle => some (Next.begin r.readOnly r.txn)
-    | .ready request stage => some (.send request stage)
-    | .sent .. => none
+  -- Only an attempt's first request may open a connection: a later one sent on a new
+  -- connection would run outside the attempt's transaction.
+  let next ← match r.doing with
+    | .idle => pure (some (Next.begin r.readOnly r.txn, ← c.connection))
+    | .ready request stage => pure ((← c.wire.get).map fun w => (.send request stage, w))
+    | .sent .. => pure none
   match next with
   | none => pure ()
-  | some (.ended a) => c.attempted r a
-  | some (.send request stage) =>
-    let id ← (← c.connection).submit request
+  | some (.ended a, _) => c.attempted r a
+  | some (.send request stage, w) =>
+    let id ← w.submit request
     c.running.set (some { r with doing := .sent id stage, sent := r.sent + 1 })
 
 /-- Take the reply to the request in flight, waited for at most `wait_ms`. -/
 def receive (c : Client) (wait_ms : Nat) : IO Unit := do
   let some r ← c.running.get | return
   let .sent id stage := r.doing | return
-  let some reply ← (← c.connection).await id wait_ms | return
+  let some w ← c.wire.get | return
+  let some reply ← w.await id wait_ms | return
+  let kind := match reply with
+    | .rows rows => s!"rows {rows.tag}"
+    | .error fields => Lanes.Postgres.Sql.sqlstate fields
+    | .committed => "committed"
+    | .rolledBack => "rolled back"
+    | .tooManyRows => "too many rows"
+    | .refused _ => "refused"
+    | .unknown => "unknown"
+  let r := { r with replies := r.replies ++ [kind] }
   let r := match reply with
     | .error fields => { r with met := r.met ++ [Lanes.Postgres.Sql.sqlstate fields] }
     | _ => r
