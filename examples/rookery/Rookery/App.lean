@@ -124,10 +124,12 @@ structure Config where
   maxAccounts : Nat := 1000
   maxSessions : Nat := 4
   maxFailures : Nat := 5
+  maxFailures_lt : maxFailures < 2 ^ 63 := by decide
   /-- Posts a member keeps: one more is refused until it deletes one. -/
   maxPosts : Nat := 100
   maxFollows : Nat := 100
   maxPerWindow : Nat := 10
+  maxPerWindow_lt : maxPerWindow < 2 ^ 63 := by decide
   timelineMax : Nat := 50
   window_s : Nat := 60
   lockout_s : Nat := 300
