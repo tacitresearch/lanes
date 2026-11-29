@@ -64,6 +64,33 @@ server_path() {
   esac
 }
 
+# Starts a PostgreSQL in <dir>, as scripts/postgres-test-server makes it, with
+# pg_stat_statements, which counts the statements a run sent. The other arguments are the
+# command it runs under: env, or taskset and its CPUs. Sets pgdir, pgport and db_pid,
+# PostgreSQL's first process, and exports LANES_POSTGRES for the servers. stop_postgres stops it.
+pgdir=
+start_postgres() {
+  local dir
+  for dir in /usr/lib/postgresql/*/bin; do
+    if [ -x "$dir/initdb" ]; then PATH="$dir:$PATH"; fi
+  done
+  pgdir=$1
+  shift
+  mkdir "$pgdir"
+  pgport=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  # Without a locale, PostgreSQL does not start on macOS.
+  LC_ALL=${LC_ALL:-C} "$@" bash ../scripts/postgres-test-server "$pgdir" "$pgport" > /dev/null
+  db_sql "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'"
+  LC_ALL=${LC_ALL:-C} "$@" pg_ctl -D "$pgdir/data" -l "$pgdir/log" -w restart > /dev/null
+  db_sql "CREATE EXTENSION pg_stat_statements"
+  db_pid=$(head -1 "$pgdir/data/postmaster.pid")
+  export LANES_POSTGRES=127.0.0.1:$pgport
+}
+stop_postgres() {
+  [ -z "$pgdir" ] || pg_ctl -D "$pgdir/data" -m immediate stop > /dev/null 2>&1 || true
+}
+db_sql() { psql -h "$pgdir" -p "$pgport" -U postgres -d lanes_test -v ON_ERROR_STOP=1 -qAt -c "$1"; }
+
 # Waits up to 30 s for something to listen on <port>.
 wait_port() {
   for _ in $(seq 1 300); do
