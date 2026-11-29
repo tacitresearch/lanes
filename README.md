@@ -161,15 +161,15 @@ PGHOST=localhost PGUSER=postgres lake exe my-app   # serves http://127.0.0.1:808
 ```
 
 The app gets Lanes from GitHub, not from the clone, which it does not need once the app is
-made. Its `lakefile.toml` requires the release tag the clone is at, or else the clone's commit
-(Lanes has no release yet), so a later `lake update` does not move it; `--rev` names another.
-Any Lake project can depend on Lanes the same way:
+made. Its `lakefile.toml` requires the release tag the clone is at, or else the clone's commit,
+so a later `lake update` does not move it; `--rev` names another. Any Lake project can depend
+on Lanes the same way:
 
 ```toml
 [[require]]
 name = "lanes"
 git = "https://github.com/tacitresearch/lanes"
-rev = "<a release tag or a commit>"
+rev = "v0.0.1"
 ```
 
 The generated app is a counter kept in PostgreSQL: a typed table and its migration, one pure
@@ -180,7 +180,9 @@ than the declared ones.
 
 ## Status
 
-Early beta: the API will change. What is missing and can be fixed is in the issues labelled
+Preview: 0.0.1 is the first release, to try the shape. The API will change, and the server is
+mid-redesign (TLS, streams and actors are served on tasks, above). What is missing and can be
+fixed is in the issues labelled
 `known-limit`; the limits the design accepts are in `docs/CLAIMS.md`, with each area.
 
 `CONTRIBUTING.md` says how a change is made, `AGENTS.md` has the rules, `SECURITY.md` how to
