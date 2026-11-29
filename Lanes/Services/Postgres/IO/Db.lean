@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Postgres.IO.Pool
+public import Lanes.Services.Postgres.Counts
 public import Lanes.Services.Postgres.Sql
 public import Lanes.Db.Model
 
@@ -17,6 +18,11 @@ try again, and how long to wait first, are `Retry.next`'s and `Retry.backoff_ms`
 (`Lanes/Db/Retry.lean`). An attempt that did not commit on a
 connection still open is rolled back before the connection goes back to the pool.
 
+A store given `Counts` counts its calls there, by the kind its `kind` gives each request. What is
+counted is `Lanes/Services/Postgres/Counts.lean`'s: the driver applies `Tally.called`,
+`Tally.attempted` and `Tally.ended` to a reference, and `Counts.metrics` reads it for the
+server's metrics page (`OpsConfig.metrics`).
+
 `Db.handler` runs calls for a system, as the adapter of `Lanes/Db/Model.lean`'s port: each call
 on a task of its own, its result handed back as an input.
 -/
@@ -27,9 +33,32 @@ namespace Lanes.Postgres.Typed
 
 open Std Std.Async Lanes.Db
 
+/-- The counts of the stores it is given to, by kind of request: at most `kinds_max` kinds, and
+`other` for the calls of every kind past them (`Tallies`, rule 2.6). -/
+structure Counts where
+  private mk ::
+  kinds_max : Nat
+  private tallies : IO.Ref (Tallies kinds_max)
+
+def Counts.new (kinds_max : Nat := 32) : BaseIO Counts :=
+  return { kinds_max, tallies := ← IO.mkRef {} }
+
+def Counts.read (c : Counts) : BaseIO (Tallies c.kinds_max) :=
+  c.tallies.get
+
+/-- The counts as metrics, for `OpsConfig.metrics`. -/
+def Counts.metrics (c : Counts) : BaseIO (List Metrics.Family) :=
+  return (← c.tallies.get).families
+
 structure Store (Q A : Type) where
   pool : Pool
   handler : Handler Q A
+  /-- The kind of a request, which its call is counted under: a name the application gives, one
+  of a few, never the request's data. -/
+  kind : Q → String := fun _ => "all"
+  /-- Where the calls are counted, if anywhere. Stores given the same counts are counted
+  together, each kind once. -/
+  counts : Option Counts := none
   /-- Attempts of one call, the first included (rule 2.6). -/
   attempts_max : Nat := 5
   /-- How long a call waits for a connection of the pool. -/
@@ -72,15 +101,25 @@ def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) : Async (Attempt A
   | .ok a => return a
   | .error _ => return .dropped
 
-/-- Run a call to its result, trying again as `Retry.next` says, after `Retry.backoff_ms`. -/
-def Store.call {Q A : Type} (st : Store Q A) (q : Q) : Async (Result A) := do
+def Store.count {Q A : Type} (st : Store Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
+  if let some c := st.counts then c.tallies.modify (·.count (st.kind q) f)
+
+def Store.attempts {Q A : Type} (st : Store Q A) (q : Q) : Async (Result A) := do
   for n in [0:st.attempts_max] do
     let a ← try st.attemptOnPool q catch _ => pure .dropped
+    st.count q (·.attempted a)
     if let some r := Retry.next st.attempts_max n a then return r
     -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.
     let jitter := (← IO.getRandomBytes 4).foldl (fun j b => 256 * j + b.toNat) 0
     Std.Async.sleep (.ofNat (Retry.backoff_ms st.backoff_ms st.backoffMax_ms n jitter))
   return .failed .unavailable
+
+/-- Run a call to its result, trying again as `Retry.next` says, after `Retry.backoff_ms`. -/
+def Store.call {Q A : Type} (st : Store Q A) (q : Q) : Async (Result A) := do
+  st.count q (·.called)
+  let result ← st.attempts q
+  st.count q (·.ended result)
+  return result
 
 /-- Create the schema's tables and indexes, each statement on its own; the errors, if any. -/
 def create (s : Session) (schema : Schema) : Async (List String) := do

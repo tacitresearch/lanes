@@ -63,12 +63,12 @@ def refusal (ops : Ops) (status : Nat) : BaseIO Unit := do
 def health (ops : Ops) (probe : Probe) : BaseIO Health :=
   return { recovered := probe.recovered, stopping := probe.stopping || (← ops.draining.get) }
 
-/-- The metrics page. -/
+/-- The metrics page: the server's counts, then what `OpsConfig.metrics` reads. -/
 def page (ops : Ops) (probe : Probe) : BaseIO String := do
   let ready := (← ops.health probe).ready
   let gauges := { connections := probe.connections, inflight := probe.inflight, inbox := probe.inbox
                   ready }
-  return Metrics.render (families (← ops.stats.get) gauges)
+  return Metrics.render (families (← ops.stats.get) gauges ++ (← ops.config.metrics))
 
 /-- A new request id, from eight random bytes. -/
 def freshId : BaseIO String := do

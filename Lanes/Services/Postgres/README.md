@@ -6,7 +6,8 @@ Status: **checked: model plus oracle**.
   Pure: the messages (`Message.lean`, `Bytes.lean`), the connection (`Conn.lean`), SCRAM
   (`Scram.lean`), libpq's connection strings, URIs and service file (`ConnInfo.lean`), libpq's
   settings, which source wins and what the client refuses (`Settings.lean`), the
-  key-value store's SQL (`Table.lean`) and the typed store's (`Sql.lean`). IO, which only
+  key-value store's SQL (`Table.lean`), the typed store's (`Sql.lean`) and what its driver counts
+  (`Counts.lean`). IO, which only
   performs: `IO/Client.lean`, `IO/Pool.lean` (over the core's pool policy, `Lanes/Lib/Pool.lean`), the typed store's driver `IO/Db.lean` (with
   `prepare`, which an application runs at its start: the migrations not yet run, once each, then
   its declared tables compared with the database's), the worker of a jobs table `IO/Worker.lean`,

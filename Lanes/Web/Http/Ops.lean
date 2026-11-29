@@ -15,7 +15,8 @@ public import Lanes.Web.Http.Basic
 /-!
 What the HTTP server tells its operators, as pure functions: which requests are theirs (a
 metrics page, liveness, readiness), what each answers, the server's counts and how they render
-as metrics, a request id taken from the client or made, and a line of the access log.
+as metrics, a request id taken from the client or made, and a line of the access log. The metrics
+page holds the server's counts, then what `OpsConfig.metrics` reads.
 
 Nothing here reaches a system: an operator's request is answered by the server.
 With the default configuration no request is the
@@ -58,6 +59,9 @@ structure OpsConfig where
   metricsPath : Option String := none
   /-- Who may read it. Any other peer is answered `404` at its path. -/
   metricsAccess : MetricsAccess := .loopback
+  /-- More metrics for the page, read each time it is asked for: a store's counts, or an
+  application's own. -/
+  metrics : BaseIO (List Metrics.Family) := pure []
   /-- `200` while the server answers at all. -/
   livenessPath : Option String := none
   /-- `200` once the runtime has booted, and `503` from `Server.drain` or `stop`. -/
