@@ -20,10 +20,12 @@ sent may take effect whatever its answer, so a read may see the object it lists.
 answered `completed` only for a listing whose every part was sent, with that tag, and only with
 one listing an upload: a Complete sent again with the same listing is answered as the first, and
 one with another listing is refused. After an abort answered, nothing of the upload completes.
+An object at a key before the run (`present`) may be read at any time, as may one a Complete
+lists: the model does not say which of two objects written to a key a read sees.
 
 Proved, in every run the model allows (`Multipart.read_listed`): an object a read is answered
-with consists exactly of the parts some Complete of its key listed, in order, each one sent as
-that part of that upload, with the tag listed; and a Complete is answered `completed` only for
+with was there before the run, or consists exactly of the parts some Complete of its key listed,
+in order, each one sent as that part of that upload, with the tag listed; and a Complete is answered `completed` only for
 such a listing (`Multipart.completed_sent`). Not modelled: ListParts, the order between two
 uploads of one key (a read may see either), part sizes, and the time a call takes.
 -/
@@ -101,7 +103,8 @@ def State.readable (d : State K V T) (tag : V → T) (key : K) (vs : List V) : B
 def State.done (d : State K V T) (key : K) : Bool :=
   d.completed.any fun (u, _) => (u, key) ∈ d.uploads
 
-def server (tag : V → T) : Rpc.Server (State K V T) (Request K V T) (Answer V T) Empty where
+def server (tag : V → T) (present : List (K × List V) := []) :
+    Rpc.Server (State K V T) (Request K V T) (Answer V T) Empty where
   init := ⟨[], [], [], [], [], [], []⟩
   receive d call :=
     let d := { d with open_ := (call.id, call.request) :: d.open_ }
@@ -127,7 +130,7 @@ def server (tag : V → T) : Rpc.Server (State K V T) (Request K V T) (Answer V 
         some { d' with aborted := u :: d.aborted }
       else none
     | .get key, .found vs =>
-      if d.readable tag key vs then some { d' with read := (key, vs) :: d.read } else none
+      if (key, vs) ∈ present || d.readable tag key vs then some { d' with read := (key, vs) :: d.read } else none
     | .get key, .missing => if d.done key then none else some d'
     | _, .refused => some d'
     | _, _ => none
@@ -146,8 +149,8 @@ def Listed (d : State K V T) (tag : V → T) (key : K) (vs : List V) : Prop :=
 def Sent (d : State K V T) (tag : V → T) (upload : Nat) (listing : List (Nat × T)) : Prop :=
   ∀ p ∈ listing, ∃ v, (upload, p.1, v) ∈ d.sent ∧ tag v = p.2
 
-def Sound (tag : V → T) (d : State K V T) : Prop :=
-  (∀ key vs, (key, vs) ∈ d.read → Listed d tag key vs)
+def Sound (tag : V → T) (present : List (K × List V)) (d : State K V T) : Prop :=
+  (∀ key vs, (key, vs) ∈ d.read → (key, vs) ∈ present ∨ Listed d tag key vs)
     ∧ ∀ u listing, (u, listing) ∈ d.completed → Sent d tag u listing
 
 omit [DecidableEq K] in
@@ -189,23 +192,25 @@ theorem sent_grows {d d' : State K V T} {tag : V → T} (hg : Grows d d') {u : N
     {listing : List (Nat × T)} (h : Sent d tag u listing) : Sent d' tag u listing :=
   fun p hp => let ⟨v, hv, ht⟩ := h p hp; ⟨v, hg.1 _ hv, ht⟩
 
-theorem sound_receive (tag : V → T) (d : State K V T) (call : Rpc.Call (Request K V T))
-    (hd : Sound tag d) : Sound tag ((server tag).receive d call) := by
-  have hg : Grows d ((server tag).receive d call) := by
+theorem sound_receive (tag : V → T) (present : List (K × List V)) (d : State K V T)
+    (call : Rpc.Call (Request K V T)) (hd : Sound tag present d) :
+    Sound tag present ((server tag present).receive d call) := by
+  have hg : Grows d ((server tag present).receive d call) := by
     simp only [server]
     split <;> exact ⟨fun x h => by simp [h], fun x h => by simp [h]⟩
-  have hread : ((server tag).receive d call).read = d.read := by simp only [server]; split <;> rfl
-  have hcomp : ((server tag).receive d call).completed = d.completed := by
+  have hread : ((server tag present).receive d call).read = d.read := by
     simp only [server]; split <;> rfl
-  refine ⟨fun key vs h => listed_grows hg (hd.1 key vs (hread ▸ h)),
+  have hcomp : ((server tag present).receive d call).completed = d.completed := by
+    simp only [server]; split <;> rfl
+  refine ⟨fun key vs h => (hd.1 key vs (hread ▸ h)).imp id (listed_grows hg),
     fun u listing h => sent_grows hg (hd.2 u listing (hcomp ▸ h))⟩
 
-theorem sound_answer (tag : V → T) (d : State K V T) (call : Nat) (a : Answer V T)
-    (d' : State K V T) (hd : Sound tag d) (h : (server tag).answer d call a = some d') :
-    Sound tag d' := by
+theorem sound_answer (tag : V → T) (present : List (K × List V)) (d : State K V T) (call : Nat)
+    (a : Answer V T) (d' : State K V T) (hd : Sound tag present d)
+    (h : (server tag present).answer d call a = some d') : Sound tag present d' := by
   obtain ⟨hread, hcomp⟩ := hd
   let drop : State K V T := { d with open_ := d.open_.filter (·.1 != call) }
-  have hdrop : Sound tag drop := ⟨hread, hcomp⟩
+  have hdrop : Sound tag present drop := ⟨hread, hcomp⟩
   simp only [server, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
   obtain ⟨⟨_, request⟩, -, h⟩ := h
   split at h
@@ -236,10 +241,12 @@ theorem sound_answer (tag : V → T) (d : State K V T) (call : Nat) (a : Answer 
       refine ⟨fun k ws hmem => ?_, hcomp⟩
       rcases List.mem_cons.mp hmem with heq | hmem
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
+        rcases Bool.or_eq_true .. ▸ hr with hp | hr
+        · exact .inl (of_decide_eq_true hp)
         obtain ⟨⟨u, k', listing⟩, hc, hm⟩ := List.any_eq_true.mp hr
         simp only [Bool.and_eq_true, beq_iff_eq] at hm
         obtain ⟨⟨rfl, -⟩, hm⟩ := hm
-        exact ⟨u, listing, hc, matches_parts (d := d) hm⟩
+        exact .inr ⟨u, listing, hc, matches_parts (d := d) hm⟩
       · exact hread k ws hmem
     · cases h
   · split at h
@@ -249,27 +256,32 @@ theorem sound_answer (tag : V → T) (d : State K V T) (call : Nat) (a : Answer 
   · cases h
 
 theorem sound_after {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
-    (tag : V → T) {events : List (Event σ)} {d : Rpc.State (State K V T)}
-    (h : (Rpc.outside port (server tag)).after events = some d) : Sound tag d.server :=
-  Rpc.server_invariant port (server tag) (fun _ => True) (Sound tag)
-    ⟨by simp [server], by simp [server]⟩ (fun s c hs _ => sound_receive tag s c hs)
-    (sound_answer tag) (fun _ e => e.elim) (fun _ _ _ _ => trivial) h
+    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
+    {d : Rpc.State (State K V T)}
+    (h : (Rpc.outside port (server tag present)).after events = some d) :
+    Sound tag present d.server :=
+  Rpc.server_invariant port (server tag present) (fun _ => True) (Sound tag present)
+    ⟨by simp [server], by simp [server]⟩ (fun s c hs _ => sound_receive tag present s c hs)
+    (sound_answer tag present) (fun _ e => e.elim) (fun _ _ _ _ => trivial) h
 
-/-- An object a read is answered with consists exactly of the parts some Complete of its key
-listed, in order: each the part sent under that number of that upload, with the tag listed. In
-every run the model allows, whatever was lost, retried, sent out of order or completed twice. -/
+/-- An object a read is answered with was there before the run, or consists exactly of the parts
+some Complete of its key listed, in order: each the part sent under that number of that upload,
+with the tag listed. In every run the model allows, whatever was lost, retried, sent out of order
+or completed twice. -/
 theorem read_listed {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
-    (tag : V → T) {events : List (Event σ)} {d : Rpc.State (State K V T)}
-    (h : (Rpc.outside port (server tag)).after events = some d) :
-    ∀ key vs, (key, vs) ∈ d.server.read → Listed d.server tag key vs :=
-  (sound_after port tag h).1
+    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
+    {d : Rpc.State (State K V T)}
+    (h : (Rpc.outside port (server tag present)).after events = some d) :
+    ∀ key vs, (key, vs) ∈ d.server.read → (key, vs) ∈ present ∨ Listed d.server tag key vs :=
+  (sound_after port tag present h).1
 
 /-- A Complete is answered `completed` only for a listing whose every part was sent under its
 upload with the tag listed. -/
 theorem completed_sent {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
-    (tag : V → T) {events : List (Event σ)} {d : Rpc.State (State K V T)}
-    (h : (Rpc.outside port (server tag)).after events = some d) :
+    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
+    {d : Rpc.State (State K V T)}
+    (h : (Rpc.outside port (server tag present)).after events = some d) :
     ∀ u listing, (u, listing) ∈ d.server.completed → Sent d.server tag u listing :=
-  (sound_after port tag h).2
+  (sound_after port tag present h).2
 
 end Lanes.Multipart

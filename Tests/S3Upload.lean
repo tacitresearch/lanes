@@ -431,9 +431,9 @@ def multipartTests : Async (List (String × Bool)) := do
   let linkedObject ← ex (.get k4)
   store.stop
   return [
-    ("s3 fake, multipart: the server's upload of 5 MiB and 3 bytes, in two parts, completes",
-      match phase with
-      | .done (some e) => e.endsWith "-2\"" | _ => false),
+    ("s3 fake, multipart: the server's upload of 5 MiB and 3 bytes completes, with the ETag `etagOf` gives its parts",
+      phase == .done (Multipart.etagOf (manifest
+        [(⟨1, by decide⟩, etag (filled (5 * mib) 97)), (⟨2, by decide⟩, etag (bytes "end"))]))),
     ("s3 fake, multipart: the object is the body, whole and in order",
       match whole with | some (.object _ got) => got == body | _ => false),
     ("s3 fake, multipart: the run is one the multipart model allows",

@@ -154,9 +154,11 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The signature is over that target and is the one AWS computes, on AWS's test suite and against botocore 1.44.12 on generated requests. tested: `Tests/SigV4.lean`, `Tests/Oracle/SigV4.lean`
 - A file `Post.check` admits under a form's policy is within the policy's size range and posted before its expiry, at most seven days after signing. proved: `Lanes.S3.Post.admitted_bounded`, `Lanes.S3.Post.check_holds`
 - A multipart plan has at most 10,000 parts, each but the last of the part size and at least 5 MiB, together the body in order. proved: `Lanes.S3.Multipart.Plan.count_le`, `Lanes.S3.Multipart.Plan.range_full`, `Lanes.S3.Multipart.Plan.range_next`, `Lanes.S3.Multipart.Plan.range_last`
+- A multipart upload is reported done only on a Complete answered `completed`, or, after a Complete whose answer was lost, on a `HEAD` that answers the ETag a Complete of that manifest gives; checked against the model with another object of the plan's size at the key. proved: `Lanes.S3.Multipart.Flow.done_completed`, `Lanes.S3.Multipart.Flow.checking_completing`. tested: `Tests/Multipart.lean`
 - The reader of the XML S3 writes refuses a document type and every entity it does not know, as Go's `encoding/xml` reads. tested: `Tests/Oracle/Xml.lean`
 - A real object store does only what its model allows: a read sees the last write answered, unless a write that timed out, was refused or overlapped it came after. trusted: "Models of external services". tested: `Tests/S3.lean`, `oracles/moto/s3.jsonl`
 - A real store's multipart uploads do only what the model allows. trusted: "Models of external services". tested: `Tests/Multipart.lean`, `Tests/S3Upload.lean`, `oracles/moto/s3-multipart.jsonl`
+- limit: After a Complete whose answer was lost, an upload is confirmed by its ETag, the MD5 of the parts' MD5s with their number. Where a store makes a multipart ETag otherwise, such an upload is reported failed.
 - limit: Bodies are whole, in memory. A presigned put cannot bound an upload's size; a form under a policy does.
 - limit: Nothing of S3 is run against AWS. The fake checks signatures with the client's own functions, and moto checks no signature and no policy.
 
