@@ -26,6 +26,12 @@ def tests : List (String × Bool) :=
       bytesOf? "caf=C3=A9 =\r\nau lait\r\nfin" == some ("café au lait\r\nfin".toUTF8.data.toList)),
     ("quoted-printable: lower-case hex, trailing blanks dropped, LF kept as written",
       bytesOf? "=e9 \t\nx" == some [0xe9, 10, 0x78]),
+    ("quoted-printable: every byte is read in both cases of its hex digits, and no other character is one",
+      (List.range 256).all (fun n =>
+          let hex := Bytes.hex ⟨#[n.toUInt8]⟩
+          bytesOf? ("=" ++ hex) == some [n.toUInt8] && bytesOf? ("=" ++ hex.toUpper) == some [n.toUInt8])
+        && (List.range 128).all fun n =>
+          (hexValue? (Char.ofNat n)).isSome == "0123456789ABCDEFabcdef".toList.contains (Char.ofNat n)),
     ("quoted-printable: refused: a bare =, a byte past ASCII, a control character, a lone CR",
       ["=4", "=G0", "a=b", "é", "a\x01", "a\rb"].all fun s => (decode s).isNone),
     ("quoted-printable: a soft break needs a break: refused at the end of the text",
@@ -55,9 +61,11 @@ def has (c : Case) (p : UInt8 → Bool) : Bool := c.input.data.any p
 
 def chars (c : Case) : List Char := (String.fromUTF8? c.input).map String.toList |>.getD []
 
+def hexDigits : List Char := "0123456789ABCDEFabcdef".toList
+
 /-- Go takes a `=` not followed by two hex digits as itself. -/
 def bareEquals : List Char → Bool
-  | '=' :: h :: l :: rest => (hexValue? h).isNone || (hexValue? l).isNone || bareEquals rest
+  | '=' :: h :: l :: rest => !hexDigits.contains h || !hexDigits.contains l || bareEquals rest
   | ['=', _] => true
   | _ :: rest => bareEquals rest
   | [] => false
