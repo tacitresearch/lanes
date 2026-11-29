@@ -9,7 +9,7 @@ import Lanes
 
 A reminder is a text and a time. Each is a job of the table `reminders` (`Lanes.Db.Jobs`),
 written by the request that asks for it, due at its time; the worker
-(`Lanes/Db/Worker.lean`) posts it then to a notification service, under the job's id as the
+(`Lanes/Db/Worker.lean`) posts it then to a notification service, under the job's run as the
 idempotency key, and again after a backoff until the service takes it, its attempts run out, or
 it is cancelled. Everything is in the table, so a restart loses no reminder and repeats none
 that was taken.

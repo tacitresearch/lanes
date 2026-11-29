@@ -16,7 +16,7 @@ through a payment service (`Lanes.Payments`) from an outbox (`Lanes/Db/Jobs.lean
   the key `charge-<order>`. A request that arrives twice, or whose `COMMIT` was lost and that
   runs again, places the order once; an order placed twice under two keys is refused the second
   time.
-- **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's id as the payment's
+- **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's run as the payment's
   idempotency key, again after a backoff while the service refuses or does not answer, and
   again under the same key after a restart. Its attempt is named by the job and its lease, not
   by a counter that a restart sets back. The payment is a PaymentIntent at Stripe
@@ -236,7 +236,7 @@ abbrev worker (config : Config) : System sig :=
 
 /-- The payment service behind keys, each webhook delivered at most `maxDeliveries` times. -/
 def service (maxDeliveries : Nat) :
-    Rpc.Server (Effects.Model Int64 IntentId Payments.Status Charge) (Idempotent.Keyed Int64 Charge)
+    Rpc.Server (Effects.Model Jobs.Run IntentId Payments.Status Charge) (Idempotent.Keyed Jobs.Run Charge)
       Answer Webhook :=
   Effects.service Payments.lifecycle maxDeliveries
 
@@ -248,7 +248,7 @@ def world {D : Type} (clients : Outside sig D) (dbcfg : Db.Config) (config : Con
   Worker.world clients dbcfg (store config) start (service maxDeliveries) event ctxs
 
 /-- The payments the service may have made for `order`, seen by the shop or not. -/
-def chargesFor {S : Type} (held : Rpc.State (Idempotent.State Int64 Charge Answer S)) (order : Int64) : Nat :=
+def chargesFor {S : Type} (held : Rpc.State (Idempotent.State Jobs.Run Charge Answer S)) (order : Int64) : Nat :=
   (held.server.slots.filter (·.request.order == order)).length
 
 end Shop

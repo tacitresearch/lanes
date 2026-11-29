@@ -92,13 +92,11 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A form's origin check passes exactly when `Origin`, if any, is the form's origin and `Sec-Fetch-Site`, if any, is `same-origin` or `none`. proved: `Lanes.Http.Request.sameOrigin_iff`
 - A token is accepted exactly when it was signed for its purpose and session and is before its expiry, and another's only through an HMAC collision. proved: `Lanes.Auth.verify_eq_some`, `Lanes.Auth.verify_sign_other`, of the Lean references. trusts: HMAC-SHA-256 is a pseudorandom function ("Cryptography"), and the C computes the references and compares in constant time ("The C")
 - From unlocked, an account whose failures are kept in an actor's state is locked exactly once it has failed its limit of times in a row. proved: `Lanes.Auth.Attempts.locked_unlock_repeat`
-- Failures kept as rows stay within their limit, which the configuration's type keeps below 2^63. proved: `Lanes.Auth.Rows.Failures.bounded`
-- A failure leaves in the account's row the count before it, failed once more. proved: `Lanes.Auth.Rows.Failures.failed_run`
-- From unlocked, an account whose failures are kept as rows is locked exactly once it has failed its limit of times, each on the database the last left; no theorem follows the row across other transactions (issue #475). proved: `Lanes.Auth.Rows.Failures.locked_unlock_failed`
-- A locked account whose failures are kept as rows stays locked across a failure and a success. proved: `Lanes.Auth.Rows.Failures.locked_stays`
+- Failures kept as rows stay within their limit, for a limit below 2^63, which the caller shows. proved: `Lanes.Auth.Rows.Failures.bounded`
+- An account whose failures are kept as rows is locked once it has failed its limit of times. not proved
 - A session kept in an actor's state ends after an idle or absolute lifetime, and one that is over or closed is never let in again. proved: `Lanes.Auth.Sessions.Ended.run`, `Lanes.Auth.Sessions.accepts_iff`
-- A session kept as a row is let in exactly when its row is live at the later of the request's time and its last use, and its row is kept then. proved: `Lanes.Auth.Rows.Sessions.accepts_run`. tested: `Tests/Auth.lean`, at each lifetime and a second before
-- A session kept as a row is refused, at every time, in the database its close leaves when it commits, and in the one a refusal leaves, until a later `open`; no theorem follows the row across other transactions (issue #475). proved: `Lanes.Auth.Rows.Sessions.closed_refused`, `Lanes.Auth.Rows.Sessions.over_stays`
+- A session kept as a row is refused in the database its close leaves. proved: `Lanes.Auth.Rows.Sessions.closed_refused`
+- A session kept as a row ends after its idle or absolute lifetime. tested: `Tests/Auth.lean`
 - A sign-in's callback is accepted only with its browser's ticket, for its state and its provider and not expired, and no state twice. proved: `Lanes.OAuth.check_ok`, `Lanes.OAuth.Used.accepted_once`. trusts: "The sign-in's IO"
 - An ID token is accepted only when a key of the provider's set checks its RS256 or ES256 signature and every claim passes; `Jose.verify` agrees with jwcrypto 1.6.2 on generated tokens. proved: `Lanes.OAuth.IdToken.verify_accepted`. trusts: "The signature check", and that the provider's set holds only its keys ("Identity providers"). tested: `Tests/Oracle/Jose.lean`
 - A client cannot send the identity headers, in a server whose `arrive` is the sign-in's. proved: `Lanes.OAuth.identity?_strip`. trusts: "The sign-in's IO"
@@ -110,8 +108,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: `Html.sanitize` nests elements as the input does and does not repair a table or a paragraph as a browser's tree builder does. It keeps no `style` attribute and no CSS.
 - limit: Templates take text children as string literals (`<p>"text"</p>`), not bare text.
 - limit: A session kept as a row may end up to `touch_s` before `idle_s` after its last use.
-- limit: A row session's refusal deletes its row, so one instance whose clock runs ahead by a session's remaining lifetime ends it for every instance.
-- limit: A row session past its lifetime is let in by a request judged at an earlier time until a request past it has refused it: another instance's clock that lags, or a request that carries no time (`0`), as a stream's. A session only such requests use never ends (issue #474).
+- limit: A row session's refusal writes nothing, so a session refused as over is let in again by a request judged at an earlier time: another instance's clock that lags, or a request that carries no time (`0`).
 - limit: The browser model of `Html.lex_render` is the tokenizer's data and double-quoted-attribute states. It has no lowercasing of names, no duplicate attributes and no raw text elements (`title`, `textarea`, `noscript`).
 
 ## Adapters and models of external services
@@ -178,7 +175,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Stripe
 
 - The request that makes a payment is a form that reads back as exactly the payment's fields, under the idempotency key given; it is the request Stripe's Python library sends, and one stripe-mock's validator takes. proved: `Lanes.Stripe.call_form`, `Lanes.Stripe.call_key`. tested: `Tests/Oracle/Stripe.lean`, `oracles/stripe/stripe-mock.jsonl`
-- Two jobs never share an idempotency key at Stripe, of one application or of two, and every attempt of a job carries the job's. proved: `Lanes.Stripe.jobKey_injective`. trusts: "The Stripe adapter's IO"
+- Two runs never share an idempotency key at Stripe, of one job or of two, of one application or of two, and every attempt of a run carries the run's. proved: `Lanes.Stripe.jobKey_injective`. trusts: "The Stripe adapter's IO"
 - An attempt is sent only before Stripe forgets a key first sent when the job's work was made. proved: `Lanes.Stripe.sendable_live`. trusts: the wall clocks of the instances that wrote and attempt the job ("The Stripe adapter's IO")
 - A webhook is taken only when its header carries the HMAC, under the endpoint's secret, of its body and a time no more than the tolerance ago; the check agrees with Stripe's Python library on generated headers. proved: `Lanes.Stripe.verified_signed`. trusts: HMAC-SHA-256 is a pseudorandom function ("Cryptography"). tested: `Tests/Oracle/Stripe.lean`
 - An event read from a webhook is one the payment model reports, and a status reads back from Stripe's name for it. proved: `Lanes.Stripe.event?_reported`, `Lanes.Payments.Status.ofWire?_wire`
@@ -263,8 +260,10 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Jobs, the outbox and acting once
 
-- Where every transaction of the application keeps every job of the table, with its id and work (`Queue.Keeps`), and the table starts with no id under two works, no effect is sent for a transaction that did not commit, for every environment, restarts included. proved: `Lanes.Db.Worker.committed_only`
-- With a receiver that honours idempotency keys, each job takes effect at most once, however often it is attempted. proved: `Lanes.Db.Worker.once_each`. trusts: the adapter sends one key for every attempt of a job ("The worker of a jobs table")
+- Where every transaction of the application keeps every job of the table, with its id and work (`Queue.Keeps`), and the table starts with no id twice, no effect is sent for a transaction that did not commit, for every environment, restarts included. proved: `Lanes.Db.Worker.committed_only`
+- With a receiver that honours idempotency keys, each run of a job takes effect at most once, however often it is attempted. proved: `Lanes.Db.Worker.once_each`. trusts: the adapter sends one key for every attempt of a run ("The worker of a jobs table")
+- An attempt's key names its run, the job's id and the number of its runs that succeeded: a claim and a failure keep the run, a counted success of a job with a period moves it to the next, and two runs never share a key. proved: `Lanes.Db.Jobs.Queue.claimed_run`, `Lanes.Db.Jobs.Queue.finish_run`, `Lanes.Db.Jobs.Run.key_inj`, `Lanes.Db.Jobs.Run.key_next_ne`. checked: `Tests/Worker.lean` (`scheduled`: a schedule behind a receiver that honours keys takes effect at its second run)
+- limit: A run's number is an `Int64` that wraps: a schedule's key repeats after 2^64 successes.
 - With one attempt per job (`attempts_max := 1`, no period), a service that takes no key has each effect at most once. checked: `Tests/Worker.lean`
 - A job is leased to one claim: a claim of a job that is not pending, or not yet due, changes nothing and answers no job. proved: `Lanes.Db.Jobs.Queue.claim_stale`
 - In a table with one job per key, a claim that answers a job leaves every job of its id due `lease_ms` after the claim's time (in `Int64`, as the row holds it) with its lease counted once more, and a claim of that job before that time changes nothing and answers no job. proved: `Lanes.Db.Jobs.Queue.claim_leases`, `Lanes.Db.Jobs.Queue.claim_held`, `Lanes.Db.Jobs.Queue.one_per_key`

@@ -14,7 +14,8 @@ and how far it has got. Everything that must outlive the process is in the row, 
 loses nothing. The outbox is a jobs table whose jobs
 are effects (an HTTP call, an email, a payment), written in the transaction that causes them and
 due at once; a schedule is a job that runs again `every_ms` after each
-success.
+success. The attempts of one run share an idempotency key and two runs of a job do not
+(`Run.key`): a schedule behind a receiver that honours keys takes effect at every run.
 
 The transactions:
 
@@ -106,6 +107,9 @@ def pair {A B : Type} (p : Payload A) (q : Payload B) (hp : ∀ a, ∀ c ∈ (p.
     simp only [hl, List.dropWhile_append_of_pos hpos, List.takeWhile_append_of_pos hpos]
     simp [List.dropWhile, List.takeWhile, String.ofList_toList, p.decode_encode, q.decode_encode]
 
+theorem encode_inj {A : Type} (p : Payload A) {a b : A} (h : p.encode a = p.encode b) : a = b := by
+  simpa [p.decode_encode] using congrArg p.decode h
+
 theorem nat_colon (n : Nat) : ∀ c ∈ n.repr.toList, c ≠ ':' := by
   intro c hc heq
   subst heq
@@ -138,9 +142,46 @@ structure Job (W : Type) where
   lease : Int64
   /-- 0 for a job that runs once; otherwise it runs again this long after each success. -/
   every_ms : Int64 := 0
+  /-- The runs that succeeded. -/
+  runs : Int64 := 0
   /-- Why the last attempt failed, if it did. -/
   note : String := ""
   deriving DecidableEq, Repr, Hashable
+
+/-- One run of a job: what the idempotency key of its attempts names. -/
+@[ext] structure Run where
+  job : Int64
+  number : Int64
+  deriving DecidableEq, Repr, Hashable
+
+/-- The run the job's next attempt is of. -/
+def Job.run {W : Type} (j : Job W) : Run := ⟨j.id, j.runs⟩
+
+def Run.payload : Payload Run :=
+  (Payload.pair .int64 .int64 Payload.int64_colon).iso (fun r => (r.job, r.number))
+    (fun p => ⟨p.1, p.2⟩) fun _ => rfl
+
+/-- The run's idempotency key: `keyPrefix`, the job's id, `:`, the run's number. -/
+def Run.key (r : Run) (keyPrefix : String := "") : String := keyPrefix ++ Run.payload.encode r
+
+/-- Two runs under one prefix never share a key. -/
+theorem Run.key_inj (keyPrefix : String) {a b : Run} (h : a.key keyPrefix = b.key keyPrefix) : a = b :=
+  Run.payload.encode_inj (String.toList_inj.mp
+    (by simpa [Run.key] using congrArg String.toList h))
+
+def Run.next (r : Run) : Run := { r with number := r.number + 1 }
+
+theorem Run.next_ne (r : Run) : r.next ≠ r := by simp [Run.next, Run.ext_iff]
+
+/-- Two runs of a job in a row never share a key. -/
+theorem Run.key_next_ne (r : Run) (keyPrefix : String) : r.next.key keyPrefix ≠ r.key keyPrefix :=
+  fun h => r.next_ne (Run.key_inj keyPrefix h)
+
+/-- `j'` is `j` after a claim, a finish or a cancel: its id, key, work and period are `j`'s,
+and so is its run if it runs once. -/
+def Job.Same {W : Type} (j j' : Job W) : Prop :=
+  j'.id = j.id ∧ j'.key = j.key ∧ j'.work = j.work ∧ j'.every_ms = j.every_ms ∧
+    (¬ 0 < j.every_ms → j'.runs = j.runs)
 
 /-- Every limit is explicit (rule 2.6). -/
 structure Config where
@@ -197,7 +238,8 @@ def claimed {W : Type} (now_ms : Int64) (j : Job W) : Job W :=
 /-- A leased job, as the answer to its attempt leaves it. -/
 def finished {W : Type} (now_ms : Int64) (j : Job W) : Verdict → Job W
   | .ok =>
-    if 0 < j.every_ms then { j with lease := j.lease + 1, due_ms := now_ms + j.every_ms, attempts := 0, note := "" }
+    if 0 < j.every_ms then
+      { j with lease := j.lease + 1, due_ms := now_ms + j.every_ms, attempts := 0, note := "", runs := j.runs + 1 }
     else { j with lease := j.lease + 1, status := .done, note := "" }
   | .fatal why => { j with lease := j.lease + 1, status := .failed, note := cfg.clean why }
   | .retry why =>
@@ -223,7 +265,8 @@ def byDue : Index := { name := "by_due", columns := [4, 3, 0] }
 def columns : List Column :=
   [{ name := "id", ty := .int }, { name := "key", ty := .text }, { name := "work", ty := .text },
    { name := "due_ms", ty := .int }, { name := "status", ty := .int }, { name := "attempts", ty := .int },
-   { name := "lease", ty := .int }, { name := "every_ms", ty := .int }, { name := "note", ty := .text }]
+   { name := "lease", ty := .int }, { name := "every_ms", ty := .int }, { name := "note", ty := .text },
+   { name := "runs", ty := .int }]
 
 namespace Queue
 
@@ -233,13 +276,13 @@ def table : Table := { name := q.name, key := 1, columns, indexes := [byKey, byD
 
 def toRow (j : Job W) : Row :=
   [.int j.id, .text j.key, .text (q.payload.encode j.work), .int j.due_ms, .int j.status.code,
-   .int j.attempts, .int j.lease, .int j.every_ms, .text j.note]
+   .int j.attempts, .int j.lease, .int j.every_ms, .text j.note, .int j.runs]
 
 def ofRow : Row → Option (Job W)
   | [.int id, .text key, .text work, .int due_ms, .int status, .int attempts, .int lease,
-     .int every_ms, .text note] => do
+     .int every_ms, .text note, .int runs] => do
     some { id, key, work := ← q.payload.decode work, due_ms, status := ← Status.ofCode status,
-           attempts, lease, every_ms, note }
+           attempts, lease, every_ms, note, runs }
   | _ => none
 
 theorem ofRow_toRow (j : Job W) : q.ofRow (q.toRow j) = some j := by
