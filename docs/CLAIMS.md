@@ -201,6 +201,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: No SQL arithmetic, `LIKE`, floats, JSON, joins or ids assigned inside a statement: that logic is in Lean, and an id is an input of the handler. Key and index columns are never `NULL`.
 - limit: Ids are not in the order of time across instances, and are not dense: each instance holds a block of a sequence, and a call that uses none of its ids leaves a gap. What is newest is said by a time column.
 - limit: A write that would take a key or a unique value already taken does nothing and answers `false`.
+- limit: Two transactions that update one row conflict at `SERIALIZABLE`, also when each is a single statement such as an increment: the second fails with a serialization failure once the first commits, and is tried again. Rows inserted, or one writer, relieve a row every request writes.
 - limit: A query's transaction is not `DEFERRABLE`: a serialization failure may still roll it back, the driver then tries it again, and it may be one of the transactions whose conflict rolls another back.
 - limit: A query's call whose `COMMIT` is lost is answered unknown, as a transaction's is, though it changed nothing.
 - limit: The test kit's in-memory store runs a query's request as its transaction. That an attempt begins read only is tested on PostgreSQL only.
