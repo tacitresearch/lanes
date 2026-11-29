@@ -29,6 +29,9 @@ their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lea
   An insert is not `ON CONFLICT DO NOTHING`: a PostgreSQL without the fix "Fix missing SIREAD
   lock on the row found by ON CONFLICT" takes no predicate lock on the row that clause finds.
   An upsert's `DO UPDATE` has no `WHERE`, so it writes every row it finds.
+- **Texts.** An operation's values are parameters, so its text is the same at every use, and
+  `statement` asks the connection to keep it parsed (`Statement.prepare`). A scan's limit is in
+  its text.
 - **Conflicts.** A row that a transaction the statement could not see wrote first is a
   serialization failure or a unique violation, and the driver retries both.
 - **Queries.** `isolation` says how an attempt begins: read only for a request that is a query
@@ -174,7 +177,7 @@ def opSql : Op → Build String
 /-- The statement a valid operation is sent as. -/
 def statement (o : Op) : Statement :=
   let (sql, params) := (opSql o).run []
-  { sql, params }
+  { sql, params, prepare := true }
 
 /-- A table's `CREATE TABLE`, then a `CREATE INDEX` for each of its indexes. -/
 def create (t : Table) : List Statement :=

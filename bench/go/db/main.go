@@ -126,7 +126,7 @@ func call(ctx context.Context, pool *pgxpool.Pool, run attemptFunc, row int64, w
 func main() {
 	port := flag.Int("port", 8095, "port on 127.0.0.1")
 	poolMax := flag.Int("pool", 64, "connections to PostgreSQL, at most")
-	mode := flag.String("mode", "cache", "cache: a prepared statement per connection; exec: parse each statement at each use, as Lanes' driver does")
+	mode := flag.String("mode", "cache", "cache: a prepared statement per connection, as Lanes' driver keeps; exec: parse each statement at each use")
 	pipeline := flag.Bool("pipeline", false, "BEGIN with the first statement and COMMIT with the last")
 	flag.Parse()
 	address := os.Getenv("LANES_POSTGRES")

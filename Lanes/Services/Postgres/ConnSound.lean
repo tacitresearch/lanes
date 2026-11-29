@@ -16,6 +16,9 @@ What a connection to PostgreSQL promises, for every configuration and every sequ
 - the server answers a request's messages with one `ReadyForQuery`, after the last of them
   (`Conn.messages_ends`), and a `BEGIN` sent with a statement is that statement as it is sent
   alone, after `BEGIN`'s `Parse`, `Bind` and `Execute` (`Conn.messages_beginThen`);
+- a statement is bound to a name only when the connection holds its text under that name
+  (`Conn.use_prepared`), is parsed under a name only with no request in flight, under the next
+  free name (`Conn.use_prepare`), and no more than `prepared_max` are held (`Conn.run_prepared`);
 - `committed` is answered only to a `COMMIT` the server answered `COMMIT` without an error, from a
   transaction in progress that had not failed, with a `ReadyForQuery` that then says idle
   (`Conn.step_committed`, from `Conn.outcome_committed`);
@@ -140,7 +143,7 @@ theorem drain_fifo (fuel : Nat) (c : Conn) : Fifo c (drain cfg fuel c) := by
           rw [h1, List.append_assoc, h2, List.append_assoc]
 
 theorem submit_fifo (id : Nat) (r : Request) (c : Conn) : Fifo c (submit cfg id r c) := by
-  unfold submit
+  simp only [submit]
   repeat' split
   all_goals first
     | exact same_fifo c c rfl _ rfl rfl
@@ -420,10 +423,12 @@ theorem drain_query (fuel : Nat) (c : Conn) {id : Nat} {b : ByteArray} :
           exact ⟨onMessage_query cfg, ih _⟩
 
 /-- A request's bytes are sent only when it is submitted, to an open connection, as the bytes of
-that request, and only if each of its messages is within its bounds and `message_max`. -/
+that request with its statement sent as `use` says, and only if each of its messages is within
+its bounds and `message_max`. -/
 theorem step_query (c : Conn) (e : Event) {id : Nat} {b : ByteArray}
     (h : .query id b ∈ (step cfg c e).2) :
-    c.phase = .ready ∧ ∃ r, e = .submit id r ∧ b = Request.encode r ∧ valid cfg r = true := by
+    c.phase = .ready ∧ ∃ r, e = .submit id r ∧ b = Request.encode r (use cfg c r)
+      ∧ valid cfg r (use cfg c r) = true := by
   cases e with
   | submit i r =>
     simp only [step, submit] at h
@@ -470,43 +475,188 @@ theorem step_query (c : Conn) (e : Event) {id : Nat} {b : ByteArray}
     · exact absurd h not_mem_fail_query
 
 /-- Every message of a request sent is read by the server as that message. -/
-theorem valid_decode {r : Request} (h : valid cfg r = true) :
-    ∀ m ∈ Request.messages r, Frontend.decode m.expect m.encode = some m := by
+theorem valid_decode {r : Request} {u : Use} (h : valid cfg r u = true) :
+    ∀ m ∈ Request.messages r u, Frontend.decode m.expect m.encode = some m := by
   intro m hm
   simp only [valid, List.all_eq_true] at h
   have := h m hm
   simp only [fits, Bool.and_eq_true, decide_eq_true_eq] at this
   exact Frontend.decode_encode m this.1.1 this.2
 
+theorem statement_ends (s : Statement) (u : Use) :
+    ∀ m ∈ Statement.messages s u, Frontend.ends m = false := by
+  intro m hm
+  simp only [Statement.messages, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with hm | h | h | h
+  · split at hm
+    · simp only [List.mem_singleton] at hm
+      subst hm
+      rfl
+    · simp at hm
+  all_goals subst h; rfl
+
 /-- The last of a request's messages is the only one the server answers with `ReadyForQuery`,
 so it answers the request once, and skips to that message after an error in a batch. -/
-theorem messages_ends (r : Request) :
-    ∃ batch last, Request.messages r = batch ++ [last] ∧ Frontend.ends last = true
+theorem messages_ends (r : Request) (u : Use) :
+    ∃ batch last, Request.messages r u = batch ++ [last] ∧ Frontend.ends last = true
       ∧ ∀ m ∈ batch, Frontend.ends m = false := by
   cases r with
   | begin isolation => exact ⟨[], _, rfl, rfl, by simp⟩
   | commit => exact ⟨[], _, rfl, rfl, by simp⟩
   | rollback => exact ⟨[], _, rfl, rfl, by simp⟩
-  | statement s =>
-    refine ⟨Statement.messages s, .sync, rfl, rfl, ?_⟩
-    intro m hm
-    simp only [Statement.messages, List.mem_cons, List.not_mem_nil, or_false] at hm
-    rcases hm with h | h | h | h <;> subst h <;> rfl
+  | statement s => exact ⟨Statement.messages s u, .sync, rfl, rfl, statement_ends s u⟩
   | beginThen isolation first =>
-    refine ⟨[.parse "" (beginSql isolation) [], .bind "" "" [] [] [], .execute "" 0]
-      ++ Statement.messages first, .sync, by simp [Request.messages], rfl, ?_⟩
+    refine ⟨beginMessages isolation ++ Statement.messages first u, .sync, rfl, rfl, ?_⟩
     intro m hm
-    simp only [Statement.messages, List.cons_append, List.nil_append, List.mem_cons,
-      List.not_mem_nil, or_false] at hm
-    rcases hm with h | h | h | h | h | h | h <;> subst h <;> rfl
+    rcases List.mem_append.mp hm with h | h
+    · simp only [beginMessages, List.mem_cons, List.not_mem_nil, or_false] at h
+      rcases h with h | h | h <;> subst h <;> rfl
+    · exact statement_ends first u m h
 
 /-- A `BEGIN` sent with a statement is `BEGIN`'s `Parse`, `Bind` and `Execute`, then the
 statement as it is sent alone, with its one `Sync`. -/
-theorem messages_beginThen (isolation : Isolation) (first : Statement) :
-    Request.messages (.beginThen isolation first) =
+theorem messages_beginThen (isolation : Isolation) (first : Statement) (u : Use) :
+    Request.messages (.beginThen isolation first) u =
       [.parse "" (beginSql isolation) [], .bind "" "" [] [] [], .execute "" 0]
-        ++ Request.messages (.statement first) := by
-  simp [Request.messages]
+        ++ Request.messages (.statement first) u :=
+  List.append_assoc _ _ _
+
+/-! ## Prepared statements -/
+
+/-- A statement is bound to a name only when `prepared` holds its text under that name. -/
+theorem use_prepared {c : Conn} {r : Request} {name : String} (h : use cfg c r = .prepared name) :
+    ∃ s n, Request.statement? r = some s ∧ c.prepared[n]? = some s.sql ∧ name = statementName n := by
+  unfold use at h
+  split at h
+  · rename_i s hs
+    split at h
+    · cases h
+    · split at h
+      · rename_i n hn
+        cases h
+        obtain ⟨hlt, heq, -⟩ := List.findIdx?_eq_some_iff_getElem.mp hn
+        exact ⟨s, n, hs, by rw [List.getElem?_eq_getElem hlt, beq_iff_eq.mp heq], rfl⟩
+      · split at h <;> cases h
+  · cases h
+
+/-- A statement is parsed under a name only with no request in flight, with room for it, under
+the name of the next place in `prepared`. -/
+theorem use_prepare {c : Conn} {r : Request} {name : String} (h : use cfg c r = .prepare name) :
+    c.queue = [] ∧ c.prepared.length < cfg.prepared_max ∧ name = statementName c.prepared.length := by
+  unfold use at h
+  split at h
+  · split at h
+    · cases h
+    · split at h
+      · cases h
+      · split at h
+        · rename_i hroom
+          cases h
+          exact ⟨by simpa using hroom.1, hroom.2, rfl⟩
+        · cases h
+  · cases h
+
+theorem preparing_prepare {r : Request} {u : Use} (h : (Request.preparing r u).isSome = true) :
+    ∃ name, u = .prepare name := by
+  unfold Request.preparing at h
+  split at h <;> simp_all
+
+/-- The statements held and those being parsed under a name are within `prepared_max`. -/
+def Room (c : Conn) : Prop :=
+  c.prepared.length + c.queue.countP (·.preparing.isSome) ≤ cfg.prepared_max
+
+theorem fail_room (c : Conn) (why : Closing) (h : Room cfg c) : Room cfg (fail c why).1 := by
+  simp only [Room, fail, List.countP_nil] at h ⊢
+  omega
+
+theorem onMessage_room (c : Conn) (m : Backend) (h : Room cfg c) : Room cfg (onMessage cfg c m).1 := by
+  unfold onMessage
+  split
+  case h_7 =>
+    split
+    · rename_i p rest hq
+      unfold onReply
+      cases m <;> (try simp only) <;> (repeat' split) <;>
+        first
+        | exact fail_room cfg c _ h
+        | (simp_all [Room, List.countP_cons]; done)
+        | (simp_all [Room, List.countP_cons]; omega)
+    · cases m <;> (try simp only) <;> first | exact fail_room cfg c _ h | exact h
+  all_goals
+    (try unfold onAuth) <;> (try unfold onSasl) <;> (try unfold onSaslFinal) <;>
+      cases m <;> (try simp only) <;> (repeat' split) <;>
+      first | exact fail_room cfg c _ h | exact h
+
+theorem drain_room (fuel : Nat) (c : Conn) (h : Room cfg c) : Room cfg (drain cfg fuel c).1 := by
+  induction fuel generalizing c with
+  | zero => exact h
+  | succ fuel ih =>
+    unfold drain
+    split
+    · exact h
+    · split
+      · exact h
+      · exact fail_room cfg c _ h
+      · split
+        · exact fail_room cfg c _ h
+        · exact ih _ (onMessage_room cfg _ _ h)
+
+theorem step_room (c : Conn) (e : Event) (h : Room cfg c) : Room cfg (step cfg c e).1 := by
+  cases e with
+  | submit i r =>
+    simp only [step, submit]
+    repeat' split
+    all_goals try exact h
+    simp only [Room, List.countP_append, List.countP_cons, List.countP_nil] at h ⊢
+    split
+    · rename_i hp
+      obtain ⟨name, hu⟩ := preparing_prepare hp
+      obtain ⟨hq, hroom, -⟩ := use_prepare cfg hu
+      simp [hq]
+      omega
+    · omega
+  | received bytes =>
+    simp only [step]
+    split
+    · exact h
+    · split
+      · rcases beforeTls_cases c bytes with e | ⟨w, e⟩ | e <;> rw [e] <;>
+          first | exact h | exact fail_room cfg c _ h
+      · split
+        · exact fail_room cfg c _ h
+        · exact drain_room cfg _ _ h
+  | secured p a =>
+    simp only [step]
+    split
+    · exact h
+    · rcases secure_cases cfg c p a with ⟨w, e⟩ | ⟨_, _, e⟩ <;> rw [e] <;>
+        first | exact h | exact fail_room cfg c _ h
+  | stop =>
+    simp only [step]
+    split
+    · exact h
+    · split
+      · exact fail_room cfg c _ h
+      · exact fail_room cfg c .stopped h
+  | _ =>
+    simp only [step]
+    split
+    · exact h
+    · exact fail_room cfg c _ h
+
+/-- No more than `prepared_max` statements are ever held. -/
+theorem run_prepared (events : List Event) :
+    (run cfg (start cfg).1 events).1.prepared.length ≤ cfg.prepared_max := by
+  have room : ∀ (c : Conn), Room cfg c → Room cfg (run cfg c events).1 := by
+    induction events with
+    | nil => exact fun c h => h
+    | cons e rest ih => exact fun c h => ih _ (step_room cfg c e h)
+  have h := room (start cfg).1 (by
+    dsimp only [start, Room]
+    split
+    · simp
+    · split <;> simp)
+  exact Nat.le_trans (Nat.le_add_right _ _) h
 
 /-! ## Closing -/
 

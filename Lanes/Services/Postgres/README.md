@@ -30,6 +30,19 @@ Status: **checked: model plus oracle**.
   with TLS that `scripts/with-postgres --tls` makes (`Tests/PostgresLive.lean`,
   `Tests/PostgresTls.lean`, `Tests/Worker.lean`), nightly in `.github/workflows/services.yml`.
 
+## The typed store's statements are parsed once a connection
+
+- The driver marks each operation's statement `prepare`. A connection sends its text once, under
+  a name, and binds the name at each later use (`Conn.lean`), so PostgreSQL parses and plans the
+  text once a connection.
+- A connection holds at most `Conn.Config.prepared_max` texts (128). PostgreSQL keeps each, with
+  its plan, until the connection ends. A text past the bound is parsed at each use.
+- A statement sent with `prepare` off (a migration, a catalog query) is parsed at its use.
+- The names are a session's. Behind a pooler that gives one session's statements to another
+  connection (PgBouncer in transaction mode without `max_prepared_statements`), set
+  `prepared_max := 0`.
+- Measured: `bench/README.md`, "Statements prepared once a connection".
+
 ## Connecting
 
 `Client.fromEnv conninfo` takes each option from the connection string (`keyword=value` pairs or

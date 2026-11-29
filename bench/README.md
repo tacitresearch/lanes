@@ -35,7 +35,7 @@ The database servers answer each request with one transaction on PostgreSQL at `
 | `lanes-db-contend` | `lanes-db-write` with one row for every connection | `LanesDb.lean` |
 | `lanes-db-read-runtime`, `lanes-db-write-runtime` | the same application on a runtime, the relay an actor (`Http.serveStore`) | `LanesDb.lean` |
 | `go-db-read`, `go-db-write`, `go-db-contend` | the same routes on `net/http` and a pgx pool | `go/db/main.go` |
-| `go-db-read-exec`, `go-db-write-exec` | Go parsing each statement at each use, as Lanes' driver does | `go/db/main.go` |
+| `go-db-read-exec`, `go-db-write-exec` | Go parsing each statement at each use | `go/db/main.go` |
 | `go-db-read-pipe`, `go-db-write-pipe` | `-exec` with fewer round trips | `go/db/main.go` |
 
 - The table has 1,100,000 rows of two `bigint` columns, and connection `k`'s row is row
@@ -44,8 +44,8 @@ The database servers answer each request with one transaction on PostgreSQL at `
 - Both pools hold at most `POOL` (64) connections. A Lanes process keeps up to `WAITING` (1,024)
   requests waiting for one, where `Pool.Config.waiting_max` is 100 by default and a request
   past it is answered `503`. pgx's pool has no such bound.
-- pgx prepares a statement once per connection by default. Lanes' driver sends `Parse` with each
-  use, and `-exec` makes pgx do the same.
+- pgx prepares a statement once per connection by default, and so does Lanes' driver
+  (`Statement.prepare`). `-exec` makes pgx send `Parse` with each use.
 - `-pipe` sends `BEGIN` with the first statement and `COMMIT` with the last statement whose
   answer nothing later needs: 1 round trip for the read and 2 for the write.
 - Lanes' driver sends `BEGIN` with the first statement (`Request.beginThen`): 2 round trips for

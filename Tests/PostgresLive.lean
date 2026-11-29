@@ -181,6 +181,41 @@ def batches (cfg : Client.Config) : IO (List (String × Bool)) := do
       (match boom with | .error fields => fields.any (·.value == "22012") | _ => false)
         && failed && undone == .rolledBack && idle) ]
 
+/-- Statements the connection keeps parsed, as the server holds them: one parsed with its
+`BEGIN` and bound in a later transaction, one that does not parse, whose name the next text is
+given, and one whose `Bind` fails, which the server holds all the same. -/
+def prepares (cfg : Client.Config) : IO (List (String × Bool)) := do
+  let .ok s ← (connect cfg).block | return [("postgres live: connects to prepare", false)]
+  let kept (sql : String) (param : String) : Statement := { sql, params := [some param], prepare := true }
+  let answers (r : Reply) (value : String) : Bool :=
+    match r with | .rows r => r.rows == [[some value]] | _ => false
+  let fails (r : Reply) (code : String) : Bool :=
+    match r with | .error fields => fields.any (·.value == code) | _ => false
+  let first ← (s.exec (.beginThen .serializable (kept "SELECT $1::bigint + 1" "1"))).block
+  let firstEnded ← (s.exec .commit).block
+  let heldOne := (← s.conn.get).prepared
+  let second ← (s.exec (.beginThen .serializable (kept "SELECT $1::bigint + 1" "41"))).block
+  let secondEnded ← (s.exec .commit).block
+  let unparsed ← (s.exec (.statement (kept "SELECT nothing_here($1)" "1"))).block
+  let text ← (s.exec (.statement (kept "SELECT $1::text" "t"))).block
+  let unbound ← (s.exec (.statement (kept "SELECT $1::bigint * 2" "x"))).block
+  let bound ← (s.exec (.statement (kept "SELECT $1::bigint * 2" "21"))).block
+  let held := (← s.conn.get).prepared
+  let server ← (s.exec (.statement
+    { sql := "SELECT name || '=' || statement FROM pg_prepared_statements ORDER BY name" })).block
+  (s.close).block
+  return [
+    ("postgres live: a statement parsed under a name with its BEGIN is bound to it in a later transaction",
+      answers first "2" && firstEnded == .committed && heldOne == ["SELECT $1::bigint + 1"]
+        && answers second "42" && secondEnded == .committed),
+    ("postgres live: a statement that does not parse leaves its name to the next, and one whose Bind fails is held",
+      fails unparsed "42883" && answers text "t" && fails unbound "22P02" && answers bound "42"),
+    ("postgres live: the server holds the statements the connection says it holds, under their names",
+      held == ["SELECT $1::bigint + 1", "SELECT $1::text", "SELECT $1::bigint * 2"]
+        && (match server with
+          | .rows r => r.rows == (held.zipIdx.map fun (sql, n) => [some s!"s{n}={sql}"])
+          | _ => false)) ]
+
 def hasPsql : IO Bool := do
   try return (← IO.Process.output { cmd := "psql", args := #["--version"] }).exitCode == 0
   catch _ => return false
@@ -303,6 +338,7 @@ def live : IO (List (String × Bool)) := do
   let withOptions ← options port
   let timed ← deadlines trust
   let batched ← batches trust
+  let prepared ← prepares trust
   let zero := match boom with
     | .error fields => fields.any (·.value == "22012")
     | _ => false
@@ -321,6 +357,6 @@ def live : IO (List (String × Bool)) := do
       skewSerAllowed && skewRcAllowed),
     ("postgres live: a COMMIT whose reply is lost is answered unknown", lostRc && lostSer),
     ("postgres live: what is read after a lost COMMIT is what the store model allows",
-      lostRcAllowed && lostSerAllowed) ] ++ named ++ withOptions ++ timed ++ batched
+      lostRcAllowed && lostSerAllowed) ] ++ named ++ withOptions ++ timed ++ batched ++ prepared
 
 end Tests.PostgresLive

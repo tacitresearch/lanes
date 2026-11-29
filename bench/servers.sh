@@ -7,10 +7,10 @@ ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes
 
 # The servers whose routes run one transaction on PostgreSQL each. run.sh runs them when they are
 # named, and starts a PostgreSQL for them. -read is one get, -write a get and an upsert of the
-# connection's own row, and -contend the same on one row for every connection. -exec is Go
-# parsing each statement at each use, as Lanes' driver does, where pgx's default prepares it
-# once per connection; -pipe is -exec with BEGIN sent with the first statement and COMMIT with
-# the last. lanes-db-*-runtime is the same application on a runtime, behind the relay as an
+# connection's own row, and -contend the same on one row for every connection. pgx's default
+# and Lanes' driver prepare a statement once per connection; -exec is Go parsing each statement
+# at each use; -pipe is -exec with BEGIN sent with the first statement and COMMIT with the
+# last. lanes-db-*-runtime is the same application on a runtime, behind the relay as an
 # actor (Http.serveStore). POOL connections to PostgreSQL at most.
 DB_SERVERS=(go-db-read go-db-write go-db-contend go-db-read-exec go-db-write-exec
   go-db-read-pipe go-db-write-pipe lanes-db-read lanes-db-write lanes-db-contend
