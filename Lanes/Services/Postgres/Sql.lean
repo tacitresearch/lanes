@@ -21,11 +21,16 @@ their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lea
 - **Values.** Parameters and results are in text: integers in decimal, bytes as `\x` and
   lowercase hex, booleans as `t` and `f`. A value reads back from its parameter
   (`decode_param`), so the format the driver sends is the one it reads.
-- **Writes never fail.** An insert is `ON CONFLICT DO NOTHING`; an update or an upsert first
-  checks, in the same statement, that no row of another key has its values in a unique index.
-  Each answers a row when it wrote, so that its answer is whether it did. Under `SERIALIZABLE`,
-  a conflict with a transaction the statement could not see is a serialization failure, which
-  the driver retries.
+- **Writes never fail.** An insert first reads, in the same statement, that its key is free. An
+  insert, an update and an upsert first read that no row of another key has its values in a
+  unique index. Each answers a row when it wrote, so that its answer is whether it did.
+- **A write's answer is read under a predicate lock.** Those reads are plain reads of the
+  statement's snapshot, which `SERIALIZABLE` tracks, so a transaction may branch on the answer.
+  An insert is not `ON CONFLICT DO NOTHING`: a PostgreSQL without the fix "Fix missing SIREAD
+  lock on the row found by ON CONFLICT" takes no predicate lock on the row that clause finds.
+  An upsert's `DO UPDATE` has no `WHERE`, so it writes every row it finds.
+- **Conflicts.** A row that a transaction the statement could not see wrote first is a
+  serialization failure or a unique violation, and the driver retries both.
 - **Replies.** `classify` says what a reply means for an attempt: rows, a serialization failure
   or deadlock (`40001`, `40P01`), a unique violation (`23505`), a connection lost, or another error, by its SQLSTATE.
 -/
@@ -139,7 +144,10 @@ def opSql : Op → Build String
   | .get t k => do return selectSql t [← eqs t "" (keyCols t) k] ""
   | .scan s => scanSql s
   | .insert t r => do
-    return s!"INSERT INTO {quote t.name} ({columnList t}) VALUES ({", ".intercalate (← values t r)}) ON CONFLICT DO NOTHING RETURNING 1"
+    let vals ← values t r
+    let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
+    let guard ← noClash t r
+    return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause (free :: guard.toList)} RETURNING 1"
   | .update t r => do
     let cols := (List.range t.columns.length).drop t.key
     let sets ← if cols.isEmpty then pure [s!"{colName t 0} = {colName t 0}"]

@@ -307,6 +307,7 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 - A derived table reads a value back from its row, and a row that reads back is the row of what it read. proved: `Columns.table`, `Columns.toRow_of_ofRow`
 - A value of its column's type reads back from the text the driver sends it as. proved: `Postgres.Sql.decode_param`, `Postgres.Sql.decodeRow_param`
 - PostgreSQL answers every operation of the subset as its meaning says, and behaves like the model at `SERIALIZABLE`. trusted: `TRUSTED.md`, "Models of external services". tested: `Tests/Oracle/Service/Db.lean`, `oracles/postgres/db.jsonl`
+- A transaction that branches on an insert's answer commits no write skew with a delete of the row the insert found: the insert reads its key in the statement's snapshot. tested: `Tests/Oracle/Service/Db.lean`, `oracles/postgres/db.jsonl`
 - The operations' meaning, their SQL, the reading of replies, the retry decision and the model's litmus runs pass their tests. tested: `Tests/Db.lean`
 - A transaction each of whose operations writes a table only under keys of a set leaves every row of that table whose key is outside it as it was. proved: `Txn.All.others`
 - A transaction's weakest precondition, defined by recursion on the transaction, holds of a database exactly when every run from it that commits ends in the postcondition. proved: `Txn.wp_iff`
