@@ -8,7 +8,9 @@ import PerCore.Loop
 
 /-! The application of `bench/LanesDb.lean` and a hello-world, served by a loop a core
 (`PerCore.serve`, issue #403): `benchCore [port] threads=N pg=K`, PostgreSQL at
-`LANES_POSTGRES=host:port` when `K`, a thread's connections to it, is not 0.
+`LANES_POSTGRES=host:port` when `K`, a thread's connections to it, is not 0. With
+`PERCORE_CHECK` set, each thread says at its first answer who counts the references to what it
+holds (`PerCore.Sys.owner`).
 
 `GET /` is a transaction with no operation, which sends PostgreSQL nothing. `GET /read/<k>` and
 `GET /write/<k>` are `bench/LanesDb.lean`'s. -/
@@ -109,8 +111,9 @@ def main (args : List String) : IO UInt32 := do
     unless problems.isEmpty do
       IO.eprintln s!"benchCore: the database is not ready: {problems}"
       return 1
+  let check := (← IO.getEnv "PERCORE_CHECK").isSome
   IO.println s!"listening on {port}"
   (← IO.getStdout).flush
   PerCore.serve threads (app := app) fun _ =>
-    { port, pgIpv4, pgPort, pgConns, pg := { user := "lanes_trust", database := "lanes_test" } }
+    { port, pgIpv4, pgPort, pgConns, check, pg := { user := "lanes_trust", database := "lanes_test" } }
   return 0

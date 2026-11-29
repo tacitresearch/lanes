@@ -446,9 +446,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The per-core loop, an experiment
 
-`native/loop.c`, 223 lines\
-`bench/PerCore/Sys.lean`, 66 lines\
-`bench/PerCore/Loop.lean`, 543 lines
+`native/loop.c`, 230 lines\
+`bench/PerCore/Sys.lean`, 71 lines\
+`bench/PerCore/Loop.lean`, 559 lines
 
 - **Does:** An experiment of the benchmark (issue #403), linked into no application. The C
   binds non-blocking TCP sockets and their readiness (epoll, or kqueue). The loop runs on a

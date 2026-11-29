@@ -63,4 +63,9 @@ opaque read (socket : UInt32) (max : USize) : BaseIO Read
 @[extern "lanes_loop_write"]
 opaque write (socket : UInt32) (bytes : @& ByteArray) (start : USize) : BaseIO UInt64
 
+/-- Who counts the references to `a`: 0 nobody, for a constant; 1 one thread; 2 threads that
+share it, each count then an atomic operation; 3 when `a` is a scalar. -/
+@[extern "lanes_loop_owner"]
+opaque owner (a : @& NonScalar) : UInt8
+
 end PerCore.Sys

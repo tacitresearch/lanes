@@ -46,6 +46,10 @@ on:
         description: A database server's connections to PostgreSQL (64 when empty)
         required: false
         default: ""
+      profile:
+        description: After the runs, bench/profile.sh with these arguments, such as "threads core-32 64 5" (none when empty)
+        required: false
+        default: ""
       require-idle:
         description: Fail unless the machine is idle at the start and throughout
         type: boolean
@@ -213,6 +217,30 @@ jobs:
             *) echo "::error::run.sh failed ($status)" ;;
           esac
           exit "$status"
+      - name: Profile
+        if: ${{ inputs.profile != '' }}
+        env:
+          PROFILE: ${{ inputs.profile }}
+          CPUS_INPUT: ${{ inputs.cpus }}
+        run: |
+          [[ $PROFILE =~ ^[a-z]+\ [a-z0-9-]+(\ [0-9]+){0,2}$ ]] || { echo "::error::profile: $PROFILE"; exit 2; }
+          read -ra arguments <<<"$PROFILE"
+          half=$(( $(nproc) / 2 ))
+          server_cpus=0-$(( half - 1 )) load_cpus=$half-$(( 2 * half - 1 ))
+          if [ -n "$CPUS_INPUT" ]; then read -r server_cpus load_cpus _ <<<"$CPUS_INPUT"; fi
+          export SERVER_PIN="taskset -c $server_cpus" LOAD_PIN="taskset -c $load_cpus"
+          export LEAN_NUM_THREADS=$half
+          ulimit -n 65536 2>/dev/null || true
+          mkdir -p bench/results
+          bench/profile.sh "${arguments[@]}" 2>&1 | tee "bench/results/profile-${arguments[0]}-${arguments[1]}.txt"
+          {
+            echo
+            echo "Profile: \`$PROFILE\`"
+            echo
+            echo '```'
+            cat "bench/results/profile-${arguments[0]}-${arguments[1]}.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Report
         if: ${{ !cancelled() }}
         run: |

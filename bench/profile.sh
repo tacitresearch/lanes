@@ -9,6 +9,8 @@
 #              report is left in results/
 #
 # <server> is a name of run.sh (go, tcp, std, lanes, lanes-io, ...). Build with run.sh first.
+# SERVER_PIN and LOAD_PIN are commands the server and the load generator run under, such as
+# "taskset -c 0-31"; threads and perf use them.
 set -euo pipefail
 cd "$(dirname "$0")"
 . ./servers.sh
@@ -25,7 +27,8 @@ db_pid=0
 if uses_db "$NAME"; then start_postgres "$SCRATCH/pg" env; fi
 
 load() {
-  .build/load -addr "127.0.0.1:$PORT" -path "$(server_path "$NAME")" -c "$CONNS" \
+  # shellcheck disable=SC2086
+  ${LOAD_PIN:-} .build/load -addr "127.0.0.1:$PORT" -path "$(server_path "$NAME")" -c "$CONNS" \
     -d "${SECONDS_EACH}s" -warmup 1s "$@"
 }
 
@@ -42,7 +45,8 @@ thread_ticks() {
 
 case $WHAT in
   threads)
-    "${SERVER[@]}" > /dev/null 2>&1 &
+    # shellcheck disable=SC2086
+    ${SERVER_PIN:-} "${SERVER[@]}" > /dev/null 2>&1 &
     pid=$!
     wait_port "$PORT" || { echo "the server did not start" >&2; exit 1; }
     load > "$SCRATCH/load.txt" &
@@ -94,7 +98,8 @@ case $WHAT in
     ;;
   perf)
     perf=${PERF:-perf}
-    "${SERVER[@]}" > /dev/null 2>&1 &
+    # shellcheck disable=SC2086
+    ${SERVER_PIN:-} "${SERVER[@]}" > /dev/null 2>&1 &
     pid=$!
     wait_port "$PORT" || { echo "the server did not start" >&2; exit 1; }
     load -json > "$SCRATCH/load.json" &

@@ -47,6 +47,8 @@ structure Config where
   attempts_max : Nat := 5
   backoff_ms : Nat := 10
   backoffMax_ms : Nat := 200
+  /-- Say on stderr, at a thread's first answer, who counts the references to what it holds. -/
+  check : Bool := false
 
 structure App (Q A : Type) [DecidableEq Q] [DecidableEq A] where
   bridge : Bridge (Relay.sig Q A)
@@ -128,6 +130,7 @@ structure Core (Q A : Type) [DecidableEq Q] [DecidableEq A] where
   /-- Sockets left readable by a turn that had read enough of them. -/
   again : IO.Ref (Array UInt32)
   now_ms : IO.Ref Nat
+  checked : IO.Ref Bool
   wall_ms : IO.Ref Nat
   date : IO.Ref (Nat × Option String)
 
@@ -229,10 +232,23 @@ def httpReady (core : Core Q A) (socket : UInt32) (line : Line) (flags : UInt64)
   if flags &&& 1 != 0 then line := { line with readable := true }
   core.settle socket (← core.pump socket line)
 
+/-- Who counts the references to what a request touches (`Sys.owner`). -/
+unsafe def owners (core : Core Q A) (line : Line) (response : Response) : List (String × UInt8) :=
+  [("app", Sys.owner (unsafeCast core.app)), ("bridge", Sys.owner (unsafeCast core.app.bridge)),
+   ("handler", Sys.owner (unsafeCast core.app.handler)), ("config", Sys.owner (unsafeCast core.config)),
+   ("slots", Sys.owner (unsafeCast core.slots)), ("connection", Sys.owner (unsafeCast line.conn)),
+   ("buffer", Sys.owner (unsafeCast line.conn.buffer)), ("response", Sys.owner (unsafeCast response))]
+
+@[implemented_by owners]
+opaque ownersOf (core : Core Q A) (line : Line) (response : Response) : List (String × UInt8)
+
 def answer (core : Core Q A) (who : Who) (response : Response) : BaseIO Unit := do
   match ← core.take who.socket with
   | .http line =>
     if line.use != who.use then return ← core.put who.socket (.http line)
+    if core.config.check && !(← core.checked.get) then
+      core.checked.set true
+      discard <| (IO.eprintln s!"percore: socket {who.socket}: {ownersOf core line response}").toBaseIO
     let line ← core.react who.socket line (.answered who.seq response)
     core.settle who.socket (← core.pump who.socket line)
   | .pg index => core.put who.socket (.pg index)
@@ -524,7 +540,7 @@ def thread (index : Nat) (config : Nat → Config) (app : App Q A) : IO Unit := 
     idle := ← IO.mkRef #[], queued := ← IO.mkRef .empty, retries := ← IO.mkRef #[]
     waiting := ← IO.mkRef (Http.Waiting.start (index * 2 ^ 48)), pending := ← IO.mkRef []
     deadlines := ← IO.mkRef {}, count := ← IO.mkRef {}, uses := ← IO.mkRef 0
-    work := ← IO.mkRef #[], again := ← IO.mkRef #[], now_ms := ← IO.mkRef 0
+    work := ← IO.mkRef #[], again := ← IO.mkRef #[], now_ms := ← IO.mkRef 0, checked := ← IO.mkRef false
     wall_ms := ← IO.mkRef 0, date := ← IO.mkRef (0, none) }
   core.clock
   for i in [0:config.pgConns] do

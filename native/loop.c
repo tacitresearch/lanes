@@ -221,3 +221,10 @@ LEAN_EXPORT uint64_t lanes_loop_write(uint32_t fd, b_lean_obj_arg bytes, size_t 
     if (n >= 0) return (uint64_t)n;
     return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : UINT64_MAX;
 }
+
+/* Who counts the references to an object: 0 nobody (a constant), 1 one thread, 2 threads that
+   share it, 3 when it is no object but a scalar. */
+LEAN_EXPORT uint8_t lanes_loop_owner(b_lean_obj_arg o) {
+    if (lean_is_scalar(o)) return 3;
+    return o->m_rc == 0 ? 0 : o->m_rc > 0 ? 1 : 2;
+}
