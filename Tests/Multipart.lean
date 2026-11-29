@@ -28,7 +28,12 @@ open Lanes Lanes.S3.Multipart
 /-- A part's content in the model: its range of the body. -/
 abbrev Range := Nat × Nat
 
-def tag (r : Range) : String := s!"\"{r.1}-{r.2}\""
+def digest (r : Range) : ByteArray := Md5.hash s!"{r.1}-{r.2}".toUTF8
+
+def tag (r : Range) : String := "\"" ++ Bytes.hex (digest r) ++ "\""
+
+def objectTag (o : List Range) : String :=
+  "\"" ++ Bytes.hex (Md5.hash (o.foldl (· ++ digest ·) .empty)) ++ s!"-{o.length}\""
 
 abbrev Store := Multipart.State Unit Range String
 
@@ -99,6 +104,10 @@ def modelTests : List (String × Bool) :=
           ans 4 .completed])
         && !run (parts ++ [call 3 (.abort 7), ans 3 .aborted, call 4 (.complete () 7 listing),
           lost 4, call 5 (.get ()), ans 5 (.found [p1, p2])])),
+    ("multipart model: an object there before the run is read, and no other that no Complete lists",
+      (Rpc.outside runPort (Multipart.server tag [((), [p2])])).allows
+          [call 0 (.get ()), ans 0 (.found [p2])]
+        && !run [call 0 (.get ()), ans 0 (.found [p2])]),
     ("multipart model: an upload id is issued once",
       !run (begun ++ [call 1 (.create ()), ans 1 (.created 7)])) ]
 
@@ -129,6 +138,8 @@ def key : S3.Key := ⟨"big", by decide⟩
 
 def flow : Flow := Flow.start key plan (maxAttempts := 2)
 
+def foreign : List Range := [(0, plan.size)]
+
 /-- What S3's client reads for what the model answers. -/
 def toS3 (code : String) : Reply → Option S3.Answer
   | .unknown => none
@@ -136,7 +147,7 @@ def toS3 (code : String) : Reply → Option S3.Answer
   | .answer (.stored t) => some (.stored (some t))
   | .answer .completed => some (.completed none)
   | .answer .aborted => some .deleted
-  | .answer (.found vs) => some (.found { size := vs.foldl (fun n r => n + (r.2 - r.1)) 0 })
+  | .answer (.found vs) => some (.found { size := vs.foldl (fun n r => n + (r.2 - r.1)) 0, etag := some (objectTag vs) })
   | .answer .missing => some .missing
   | .answer .refused => some (.refused (if code == "NoSuchUpload" then 404
       else if code == "InvalidPart" then 400 else 500) code)
@@ -177,18 +188,20 @@ def flowPort : Rpc.Port flowSig Request (Multipart.Answer Range String) Empty wh
   called | .call c => some ⟨c.id, c.deadline_ms, request c.request⟩
   replied | .reply call r _ => some (call, r)
 
-def store := Rpc.outside flowPort (Multipart.server tag)
+def store := Rpc.outside flowPort (Multipart.server tag [((), foreign)])
 
 /-- The parts of the plan, in order, with their tags. -/
 def planned : List (Nat × String) :=
   (List.range plan.count).map fun i => (i + 1, tag (plan.range i))
+
+def plannedObject : List Range := (List.range plan.count).map plan.range
 
 def objects (d : Store) : List (List Range) :=
   d.completions.map fun (_, _, l) =>
     l.filterMap fun (n, t) => (d.sent.find? fun (_, m, r) => m == n && tag r == t).map (·.2.2)
 
 /-- Every answer the model may give to each open call: created, stored, completed, aborted, what
-a read may see, nothing, lost, refused for a moment, refused as gone, refused as wrong. -/
+a read may see, the object there before, nothing, lost, refused for a moment, refused as gone, refused as wrong. -/
 def samples (d : Rpc.State Store) : List FIn :=
   d.pending.eraseDups.flatMap fun call =>
     let lost := [FIn.reply call .unknown, .reply call (.answer .refused) "InternalError"]
@@ -201,7 +214,7 @@ def samples (d : Rpc.State Store) : List FIn :=
     | some (.abort _) => .reply call (.answer .aborted) :: .reply call (.answer .refused) "NoSuchUpload"
         :: lost
     | some (.get _) => .reply call (.answer .missing)
-        :: (objects d.server).map (fun o => .reply call (.answer (.found o))) ++ lost
+        :: (foreign :: objects d.server).map (fun o => .reply call (.answer (.found o))) ++ lost
     | none => []
 
 abbrev FW := World flowSystem (Rpc.State Store)
@@ -215,16 +228,57 @@ def phase (w : FW) : Phase := (w.state.state ()).flow.phase
       .always "done only when the store may hold the planned object" fun w =>
         !(phase w matches .done _) ||
           (w.driver.server.completions.any fun (u, _, l) => l == planned
-            && (w.driver.server.completed.any (·.1 == u) || w.driver.server.read.length > 0)),
+            && (w.driver.server.completed.any (·.1 == u)
+              || w.driver.server.read.any (·.2 == plannedObject))),
       .always "failed only when no Complete was answered completed" fun w =>
         !(phase w matches .failed _) || w.driver.server.completed.isEmpty,
       .sometimes "done" fun w => phase w matches .done _,
       .sometimes "done after a lost Complete, by its HEAD" fun w =>
         phase w matches .done _ && w.driver.server.completed.isEmpty,
+      .sometimes "failed on an object of the plan's size that was there before" fun w =>
+        phase w matches .failed _ && w.driver.server.read.any (·.2 == foreign),
       .sometimes "a part sent twice" fun w =>
         w.driver.server.sent.length > (w.driver.server.sent.eraseDups).length,
       .sometimes "complete sent twice" fun w => w.driver.server.completions.length ≥ 2,
       .sometimes "aborted" fun w => !w.driver.server.aborted.isEmpty ]
+
+/-! ## Each answer in each phase -/
+
+def answers : List (Option S3.Answer) :=
+  [ none, some (.stored none), some (.stored (some (tag (plan.range 0)))),
+    some (.object { size := 0 } .empty), some (.found { size := plan.size }),
+    some (.found { size := plan.size, etag := some (objectTag foreign) }),
+    some (.found { size := plan.size, etag := some (objectTag plannedObject) }),
+    some .deleted, some (.listed { entries := [] }), some (.started "7"), some (.completed none),
+    some (.parts { parts := [] }), some .missing, some (.refused 404 "NoSuchUpload"),
+    some (.refused 403 "AccessDenied"), some (.refused 503 "SlowDown"), some .unreadable ]
+
+/-- Where each of `answers` takes the flow from `p`, a letter each: `-` when it stays. -/
+def outcomes (p : Phase) : String :=
+  String.ofList <| answers.map fun a =>
+    let q := ({ flow with phase := p }.answer a).phase
+    if q == p then '-' else match q with
+      | .creating => 'n' | .uploading .. => 'u' | .completing .. => 'c' | .checking _ => 'k'
+      | .aborting .. => 'a' | .done _ => 'd' | .failed _ => 'f'
+
+def flowTests : List (String × Bool) :=
+  match S3.Manifest.of? ((List.range plan.count).filterMap fun i =>
+    (S3.PartNumber.of? (i + 1)).map (·, tag (plan.range i))) with
+  | none => [("multipart flow: the plan's parts make a manifest", false)]
+  | some m =>
+    [ ("multipart flow: the ETag of a manifest is the one S3 gives its object",
+        etagOf m == some (objectTag plannedObject)),
+      ("multipart flow: creating, only an upload begun moves on", outcomes .creating == "---------u-------"),
+      ("multipart flow: uploading, only a part stored with its ETag moves on",
+        outcomes (.uploading "7" []) == "--u--------------"),
+      ("multipart flow: completing, a lost answer is marked, a refusal aborts, a gone upload fails",
+        outcomes (.completing "7" m false) == "caaaaaaaaadaafa--"),
+      ("multipart flow: completing after a lost answer, a gone upload is checked",
+        outcomes (.completing "7" m true) == "-aaaaaaaaadaaka--"),
+      ("multipart flow: checking, done only on the manifest's ETag: not on the size, nor with no ETag",
+        outcomes (.checking m) == "----ffd-----f----"),
+      ("multipart flow: aborting, an abort answered or a gone upload ends it",
+        outcomes (.aborting "7" "why") == "-------f-----f---") ]
 
 /-! ## A browser that puts every part at once -/
 
@@ -320,10 +374,10 @@ def checks : IO (List (String × Bool)) := do
   let b := browserCheck
   return [
     ("multipart flow: against the model, every Complete lists the plan's parts in order, done and failed only when true",
-      f.ok && f.witnesses.length == 5),
+      f.ok && f.witnesses.length == 6),
     ("multipart browser: parts put at once, lost and put again, completed twice: the object is the parts in order",
       b.ok && b.witnesses.length == 3) ]
 
-def tests : List (String × Bool) := modelTests
+def tests : List (String × Bool) := modelTests ++ flowTests
 
 end Tests.MultipartModel

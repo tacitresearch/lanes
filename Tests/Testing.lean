@@ -39,7 +39,7 @@ def link (url : String) (method : Method := .get) : Request.Incoming :=
   incoming { method, path, query, headers := [("host", "127.0.0.1:9000")] }
 
 /-- The status the fake answers. -/
-def answered (i : Request.Incoming) (objects : S3.Objects := [("a", "body".toUTF8, "text/plain")]) :
+def answered (i : Request.Incoming) (objects : S3.Objects := [("a", "body".toUTF8, "text/plain", S3.etag "body".toUTF8)]) :
     Nat :=
   (S3.serve creds "test" "us-east-1" objects (S3.verb i) i.request).1.status
 
@@ -84,7 +84,7 @@ def formTests : List (String × Bool) :=
   let clip := "a clip".toUTF8
   let (stored, _, held) := posted (formPost form.fields clip)
   [ ("kit s3: a form under its policy, its file in range, is stored with its type",
-      stored == 204 && held.lookup "up/a" == some (clip, "video/mp4")),
+      stored == 204 && held.lookup "up/a" == some (clip, "video/mp4", S3.etag clip)),
     ("kit s3: a file larger or smaller than the policy's range is refused as S3 refuses it",
       (posted (formPost form.fields (ByteArray.mk (Array.replicate 11 0)))).1 == 400
         && (posted (formPost form.fields (ByteArray.mk (Array.replicate 11 0)))).2.1 == "EntityTooLarge"
