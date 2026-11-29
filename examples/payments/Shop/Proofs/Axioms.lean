@@ -15,6 +15,12 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 /-- info: 'Shop.shop_adds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.shop_adds
 
+/-- info: 'Shop.classify_fatal' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Shop.classify_fatal
+
+/-- info: 'Shop.classify_rejected' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Shop.classify_rejected
+
 /-- info: 'Shop.hook?_create' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Shop.hook?_create
 

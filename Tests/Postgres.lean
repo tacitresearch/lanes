@@ -410,7 +410,7 @@ def endPointTests : List (String × Bool) :=
           (Der.sequence [tbs, .sequence [oid, .null], .bits { bytes := [1] }]).encode == none),
     ("certificate: an object identifier of Der's limit of bytes is read, and one of a byte more is not",
       let arcs (bytes : Nat) : List Nat := [1, 2] ++ List.replicate (bytes - 1) 1
-      let limit := ({} : Der.Limits).maxOidBytes
+      let limit := Der.maxOidBytes
       Certificate.signatureAlgorithm (cert (arcs limit)) == some (arcs limit)
         && Certificate.signatureAlgorithm (cert (arcs (limit + 1))) == none
         && Certificate.signatureAlgorithm (cert (arcs 90000)) == none),

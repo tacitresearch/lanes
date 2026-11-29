@@ -94,14 +94,14 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 719 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 117 lines\
-`native/loop.c`, 330 lines
+`Lanes/Web/IO/Cores.lean`, 736 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
+`native/loop.c`, 331 lines
 
 - **Does:** `Http.serveCores` serves an application whose logic is a handler on threads, each
   on a CPU of its own with a loop over its sockets, and one more that accepts. The C binds
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
-  `Acceptor.decide`, `Acceptor.handed`, `Conn.step`,
+  `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
   `Direct.replied` and `Ops.front` return.
 - **Trusted:**
@@ -114,10 +114,12 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `Cores.Shared` and the parts of `Ops`, which a core reads and writes at its ticks and for
     its operators, and what `serveCores` was given.
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
-    `Shared.held` reads, which counts no core to hold fewer than it does: the acceptor alone
-    writes what it gave, after the pipe took it, and a core alone writes what it closed. A
-    connection reaches its core as its socket's number through the core's pipe, whole (a write
-    of 4 bytes, under `PIPE_BUF`), once.
+    `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
+    writes what it gave, before the pipe has it, and takes back one the pipe did not take; a
+    core alone writes what it closed. A connection reaches its core as its socket's number
+    through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
+    and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
+    acceptor accepts until no connection can be taken.
   - *The path.* Each core is one `Http.Direct.World`: it has its own gate, with an equal share
     of `maxPending`, and its own ids, a stride of 2^48 apart. Each call it starts is the one
     `Direct.admitted` returned, and each reply it hands the gate is that call's, once.
@@ -233,15 +235,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Stripe adapter's IO
 
-`Lanes/Services/Stripe/IO/Client.lean`, 45 lines
+`Lanes/Services/Stripe/IO/Client.lean`, 44 lines
 
 - **Trusted:**
   - It prints and logs no request and no secret key.
   - It makes one call for each attempt, under the key `Stripe.jobKey` gives the job, and none
     when `Stripe.sendable` says no of the wall clock's time. A clock that cannot be read sends
     nothing.
-  - It hands back what `Stripe.interpret` reads, or `none` when there is no response by the
-    attempt's deadline.
+  - It hands back what `Stripe.interpret` reads of the response, or `none` when there is none
+    by the attempt's deadline.
 - **Not tested:** Stripe itself. The handler runs against a fake (`Tests/Stripe.lean`) and
   stripe-mock (`oracles/stripe/run.sh`).
 

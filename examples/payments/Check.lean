@@ -6,10 +6,13 @@ import Lanes.Services.Stripe.Testing
 /-!
 `lake test`. First the model checks of the shop (Lanes rule 5.1): its worker beside the store's
 model, with the shop's transactions running at any moment, and the payment model. One order:
-its charge answered with a payment being processed, `unknown` or never; webhooks that it
+its charge answered with a payment being processed, a `401`, a `429`, a `500`, `unknown` or
+never; webhooks that it
 succeeded or was declined for every payment the service may have made, in any order, each
 delivered at most once, and that it succeeded for payments the shop never heard of; a restart.
-No order is charged twice, an order paid has a payment that succeeded, and an order is paid.
+No order is charged twice, an order paid has a payment that succeeded, and an order is paid. A
+charge is failed by a rejection, and one so failed has its order paid: the model reads a
+rejection as `unknown`, after which the payment may exist.
 Retries are checked of the worker itself (`Tests/Worker.lean`); at most once is proved, with
 retries and restarts (`Shop.charged_at_most_once`).
 
@@ -69,14 +72,15 @@ def theWorld (ticks : List Int64) (toPlace : List Action) : Outside sig D :=
 
 def statuses : List Payments.Status := [.succeeded, .requiresPaymentMethod]
 
-def samples (d : D) : List (Worker.In Action Reply Charge Answer) :=
+def samples (d : D) : List (Worker.In Action Reply Charge Stripe.Answer) :=
   let model := d.2.server
   let things := model.inner.inner.things
   let fresh := s!"pi_{things.length + 7}"
   d.1.1.ticks.head?.toList.map (.tick · 0) ++ d.1.1.toPlace.map .submit
     ++ Db.samples (store config) Worker.storePort false false d.1.2
     ++ d.1.1.attempts.flatMap (fun (id, lease) =>
-      [.ran id lease .unknown, .ran id lease (.answer (.made fresh .processing))])
+      ([.made fresh .processing, .rejected 401 "", .rejected 429 "", .uncertain 500 ""].map
+        fun a => Worker.In.ran id lease (.answer a)) ++ [.ran id lease .unknown])
     ++ things.flatMap (fun t => statuses.map fun st => .submit (.webhook ⟨t.id, st, t.params⟩))
     ++ model.inner.inner.unseen.map fun (_, p) => .submit (.webhook ⟨fresh, .succeeded, p⟩)
 
@@ -91,6 +95,12 @@ def paidSucceeded (w : W) : Bool :=
     o.status != Status.paid || w.driver.2.server.inner.inner.things.any fun t =>
       t.params.order == o.id && t.state == .succeeded
 
+/-- Whether, in some database the store may hold, the charge of order 0 is failed with the note
+of a `401`, and `also` holds of that database. -/
+def rejected (w : W) (also : Db → Bool := fun _ => true) : Bool :=
+  w.driver.1.2.worlds.any fun world =>
+    ((world.db.rows charges.name).filterMap charges.ofRow).any (fun j => j.status == .failed && j.note == "401 ") && also world.db
+
 def check :=
   Check.system (worker config)
     { env := { mayRestart := true }
@@ -99,7 +109,10 @@ def check :=
     [ .always "no order is charged twice" chargedOnce,
       .always "an order paid has a payment that succeeded" paidSucceeded,
       .sometimes "an order is paid" fun w => w.driver.1.2.worlds.any fun world =>
-        (ordersOf world.db).any (·.status == Status.paid) ]
+        (ordersOf world.db).any (·.status == Status.paid),
+      .sometimes "a charge is failed by a rejection" (rejected ·),
+      .sometimes "a charge is failed by a rejection and its order is paid" (rejected · fun db =>
+        (ordersOf db).any (·.status == Status.paid)) ]
     {}
 
 /-! ## Over HTTP, on a database in memory -/
@@ -171,6 +184,29 @@ def webTests : List (String × Bool) :=
     ("payments web: the time a client says a request arrived is dropped",
       (Web.stamp 9 { method := .post, path := [], headers := [(Web.arrivedHeader, "1")] }).headers
         == [(Web.arrivedHeader, "9")]),
+    ("payments: a 401 and a 400 fail a charge at once, a 429 is tried again, and the note says what Stripe answered",
+      let verdict (status : Nat) (body : String) := classify (Stripe.interpret { status, body := body.toUTF8 })
+      verdict 401 "{\"error\":{\"type\":\"invalid_request_error\"}}" == .fatal "401 invalid_request_error"
+        && verdict 400 "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"parameter_unknown\"}}"
+          == .fatal "400 parameter_unknown"
+        && verdict 429 "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"rate_limit\"}}"
+          == .retry "429 rate_limit"),
+    ("payments: a payment made is the charge done; a repeat refused and an uncertain answer are tried again",
+      classify (.made "pi_1" .requiresPaymentMethod) == .ok
+        && classify (.refused 400 "idempotency_error") == .retry "400 idempotency_error"
+        && classify (.uncertain 500 "api_error") == .retry "500 api_error"
+        && classify (.uncertain 402 "card_error") == .retry "402 card_error"),
+    ("payments: of the rejections only a 429 is tried again: 400, 428, 430 and 499 fail the charge",
+      [400, 428, 429, 430, 499].map (fun status => classify (.rejected status "x"))
+        == [.fatal "400 x", .fatal "428 x", .retry "429 x", .fatal "430 x", .fatal "499 x"]),
+    ("payments: a 429 before the last attempt leaves the charge due again, one at the last fails it, each with its note",
+      let job (attempts : Int64) : Job Charge :=
+        { id := 1, key := chargeKey 1, work := ⟨1, 500, 0⟩, due_ms := 0, status := .pending, attempts, lease := 1 }
+      let after (attempts : Int64) (a : Stripe.Answer) := config.jobs.finished 0 (job attempts) (classify a)
+      (after 1 (.rejected 429 "rate_limit")).status == .pending && (after 1 (.rejected 429 "rate_limit")).note == "429 rate_limit"
+        && (after 2 (.rejected 429 "rate_limit")).status == .failed && (after 2 (.rejected 429 "rate_limit")).note == "429 rate_limit"
+        && (after 1 (.rejected 401 "invalid_request_error")).status == .failed
+        && (after 1 (.rejected 401 "invalid_request_error")).note == "401 invalid_request_error"),
     ("payments: a webhook about the payment the shop made for a charge names that charge, and another shop's none",
       [(1, 500), (-7, 1), (9007199254740993, 99999999)].all fun ((order, amount) : Int64 × Int64) =>
         let c := config.create ⟨order, amount, 1764400000000⟩

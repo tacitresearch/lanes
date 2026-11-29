@@ -26,6 +26,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.Rpc.answered_le_called' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Rpc.answered_le_called
 
+/-- info: 'Lanes.Rpc.outside_read' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Rpc.outside_read
+
 -- Lanes.Outside.Idempotent
 /-- info: 'Lanes.Idempotent.keys_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Idempotent.keys_nodup
