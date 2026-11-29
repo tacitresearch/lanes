@@ -72,7 +72,17 @@ def tests : List (String × Bool) :=
         && Inflate.inflate 300 (Deflate.fixed (noise 300)) == .ok (noise 300)),
     ("compress: a stored stream ends at its last block, 5 bytes for each 65535 or part",
       [(0, 1), (1, 1), (65534, 1), (65535, 1), (65536, 2), (131070, 2), (131071, 3)].all
-        fun (n, blocks) => (Deflate.stored (noise n)).size == n + 5 * blocks),
+        fun (n, blocks) => (Deflate.stored (noise n)).size == n + 5 * blocks
+          && Deflate.storedSize n == n + 5 * blocks),
+    ("compress: no sample is written larger than its stored blocks",
+      samples.all fun x => (Deflate.compress x).size ≤ (Deflate.stored x).size),
+    ("compress: the bound is over all the members of a gzip body",
+      let two := Gzip.compress "ab".toUTF8 ++ Gzip.compress "cd".toUTF8
+      let big := Gzip.compress (noise 65535)
+      Gzip.decompress 3 two == .error .tooLarge && Gzip.decompress 4 two == .ok "abcd".toUTF8
+        && Gzip.decompress 65535 (big ++ big) == .error .tooLarge
+        && Gzip.decompress 131069 (big ++ big) == .error .tooLarge
+        && (Gzip.decompress 131070 (big ++ big)).isOk),
     ("compress: a gzip body with two members reads as both",
       Gzip.decompress 100 (Gzip.compress "ab".toUTF8 ++ Gzip.compress "cd".toUTF8)
         == .ok "abcd".toUTF8),

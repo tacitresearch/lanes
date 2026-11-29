@@ -22,7 +22,7 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Lib/`. -/
 
--- Lanes.Lib.Compress
+-- Lanes.Lib.Compress.Sound
 /-- info: 'Lanes.Inflate.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Inflate.size_le
 
@@ -32,12 +32,11 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Zlib.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Zlib.size_le
 
--- Lanes.Lib.Compress.Sound
+/-- info: 'Lanes.Inflate.symbols_refuses_literal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Inflate.symbols_refuses_literal
+
 /-- info: 'Lanes.Inflate.inflateFrom_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Inflate.inflateFrom_stored
-
-/-- info: 'Lanes.Inflate.blocks_size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Inflate.blocks_size_le
 
 -- Lanes.Lib.Encoding.FloatSound
 /-- info: 'Lanes.Binary64.nearest_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/

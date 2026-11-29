@@ -15,8 +15,9 @@ code as Mark Adler's `puff` does. A code must be complete, or be one code of one
 `tooLarge` before it would pass it, so a small input cannot make a large output (a "zip bomb").
 Every loop is bounded by the bits of the input, so `inflate` is total.
 
-Proved (`Inflate.size_le`): what `inflate` returns is at most `max` bytes, and no block read
-leaves more (`Inflate.blocks_size_le`, `Lanes/Lib/Compress/Sound.lean`). Compared with Go's
+Proved in `Lanes/Lib/Compress/Sound.lean`: what `inflate` returns is at most `max` bytes, by the
+bounds inside the loops (`Inflate.size_le`), and a literal at the bound is refused
+(`Inflate.symbols_refuses_literal`). Compared with Go's
 `compress/flate` on streams our encoder, Go's and a generator of dynamic blocks write, and on
 streams edited a byte at a time (`Tests/Oracle/Compress.lean`).
 -/
@@ -223,33 +224,11 @@ def inflateFrom (max : Nat) (data : ByteArray) (start : Nat := 0) :
     Except Error (ByteArray × Nat) := do
   let all := data.size * 8 + 1
   let (out, pos) ← blocks max data all all (start * 8) .empty
-  if out.size ≤ max then return (out, (pos + 7) / 8) else throw .tooLarge
-
-/-- `out`, if it has at most `max` bytes: the last check of each decoder. -/
-def within (max : Nat) (out : ByteArray) : Except Error ByteArray :=
-  if out.size ≤ max then .ok out else .error .tooLarge
-
-theorem size_le_of_within {max : Nat} {out out' : ByteArray} (h : within max out = .ok out') :
-    out'.size ≤ max := by
-  unfold within at h
-  split at h
-  · cases h; assumption
-  · cases h
-
-theorem size_le_of_bind {α : Type} {max : Nat} {r : Except Error α} {f : α → ByteArray}
-    {out : ByteArray} (h : (r >>= fun a => within max (f a)) = .ok out) : out.size ≤ max := by
-  cases r with
-  | error e => cases h
-  | ok a => exact size_le_of_within h
+  return (out, (pos + 7) / 8)
 
 /-- The bytes of the DEFLATE stream at the start of `data`, at most `max` of them. What follows
 the stream is ignored. -/
 def inflate (max : Nat) (data : ByteArray) : Except Error ByteArray :=
-  inflateFrom max data >>= fun r => within max r.1
-
-/-- What `inflate` returns has at most `max` bytes. -/
-theorem size_le {max : Nat} {data out : ByteArray} (h : inflate max data = .ok out) :
-    out.size ≤ max :=
-  size_le_of_bind h
+  (inflateFrom max data).map (·.1)
 
 end Lanes.Inflate
