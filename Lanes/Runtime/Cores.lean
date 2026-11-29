@@ -27,6 +27,8 @@ the inbox of the receiver's core.
   inbox, and is refused while `inbox_max` inputs wait there. It arrives, as the semantics
   counts it, when it reaches its actor's mailbox: inputs to one actor that came to different
   cores are then handled in the order they arrived.
+- Which core a connection of a client goes to is no event of the semantics: its spec is
+  `Http.Acceptor.step` (`Lanes/Web/Http/Accept.lean`).
 - A step that stops its actor is taken only when no message to that actor waits in a core's
   hands or in its core's inbox, since the semantics drops every message to it at once.
 -/

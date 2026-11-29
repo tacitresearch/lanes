@@ -223,6 +223,7 @@ func main() {
 	pid := flag.String("pid", "0", "the server's processes, separated by commas, whose CPU time, context switches and peak RSS to measure")
 	dbPid := flag.String("db-pid", "0", "a database's first process, whose CPU time and context switches, with its children's, to measure")
 	cpus := flag.String("cpus", "", "the CPUs to measure other work on, as 0-3,8 (default all)")
+	closeEach := flag.Bool("close", false, "ask the server to close after each response: a connection a request")
 	flag.Parse()
 	cpuSet, err := cpuList(*cpus)
 	if err != nil {
@@ -251,8 +252,12 @@ func main() {
 		go func(w int) {
 			defer wg.Done()
 			own := make([]time.Duration, 0, 1<<16)
+			connection := ""
+			if *closeEach {
+				connection = "Connection: close\r\n"
+			}
 			request := []byte("GET " + strings.ReplaceAll(*path, "{conn}", strconv.Itoa(w)) +
-				" HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: lanesbench\r\n\r\n")
+				" HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: lanesbench\r\n" + connection + "\r\n")
 			var conn net.Conn
 			var reader *bufio.Reader
 			dial := func() bool {

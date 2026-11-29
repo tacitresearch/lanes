@@ -10,6 +10,8 @@
 #
 # Settings, from the environment:
 #   RUNS (3), SECONDS_EACH (10), WARMUP_SECONDS (1), CONNS ("1 16 64")
+#   CLOSE=1                  a connection a request: the load generator asks for a close after
+#                            each response, and `reconnects` counts the connections
 #   SERVER_CPUS, LOAD_CPUS   CPU lists for taskset; by default the first and second half of the
 #                            CPUs this process may use
 #   DB_CPUS                  PostgreSQL's CPUs; by default the second half of LOAD_CPUS, and the
@@ -33,6 +35,7 @@ RUNS=${RUNS:-3}
 SECONDS_EACH=${SECONDS_EACH:-10}
 WARMUP_SECONDS=${WARMUP_SECONDS:-1}
 CONNS=${CONNS:-"1 16 64"}
+CLOSE=${CLOSE:-0}
 IDLE_CORES=${IDLE_CORES:-1.0}
 IDLE_WAIT_MINUTES=${IDLE_WAIT_MINUTES:-0}
 REQUIRE_IDLE=${REQUIRE_IDLE:-0}
@@ -259,7 +262,8 @@ for name in "${SERVERS[@]}"; do
       fi
       "${PIN[@]}" .build/load -addr "$(join "${addrs[@]}")" -path "$(server_path "$name")" \
         -c "$conns" -d "${SECONDS_EACH}s" -warmup "${WARMUP_SECONDS}s" -pid "$(join "${pids[@]}")" \
-        -db-pid "$measure_db" -cpus "$cpus" -json > "$SCRATCH/load.json"
+        -db-pid "$measure_db" -cpus "$cpus" ${CLOSE:+$([ "$CLOSE" = 1 ] && echo -close)} -json \
+        > "$SCRATCH/load.json"
       alive=true
       for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null || alive=false; done
       kill "${pids[@]}" 2>/dev/null || true
