@@ -23,6 +23,13 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Columns.table' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Columns.table
 
+-- Lanes.Db.ContractSound
+/-- info: 'Lanes.Db.Keeps.serial' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Keeps.serial
+
+/-- info: 'Lanes.Db.outside_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.outside_after
+
 -- Lanes.Db.Ids
 /-- info: 'Lanes.Db.Ids.Supply.given_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Ids.Supply.given_nodup

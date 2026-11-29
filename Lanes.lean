@@ -35,10 +35,12 @@ public import Lanes.Lib.Compress.Gzip
 public import Lanes.Lib.Compress.Inflate
 public import Lanes.Db.Basic
 public import Lanes.Db.Columns
+public import Lanes.Db.Contract
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
 public import Lanes.Db.Model
 public import Lanes.Db.Once
+public import Lanes.Db.Program
 public import Lanes.Db.Query
 public import Lanes.Db.ReadOnly
 public import Lanes.Db.Relay
@@ -152,6 +154,7 @@ public import Lanes.Web.IO.Server
 public import Lanes.Web.IO.SignIn
 public import Lanes.Web.IO.SigV4
 public import Lanes.Web.IO.Store
+public import Lanes.Web.Store
 
 /-!
 The Lanes API: everything an application's executable code needs, and the tools its proofs use.

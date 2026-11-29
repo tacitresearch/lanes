@@ -244,6 +244,10 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## The typed store
 
+- A store's contract (`Lanes/Db/Contract.lean`) is stated of a record of its calls and replies. Of a record that keeps it, whose calls are numbered apart, some of the calls, each once, run one after another from the start give every call answered committed its answer, and none answered failed is among them; the ids their contexts hold are all different. proved: `Lanes.Db.Keeps.serial`. tested: `Tests/Contract.lean`, what it refuses
+- PostgreSQL keeps the contract of a durable store. trusted: "Models of external services"
+- What is proved of a system beside the store's model is of its record of calls and replies, which is read off what crosses its boundary: the relay on tasks and on a loop are judged by one contract. proved: `Lanes.Db.outside_after`, `Lanes.Http.Direct.World.refines`
+- A store commits a call whose transaction does not abort; the contract allows one that answers every call failed. not proved
 - An invariant of the database that every transaction of a handler keeps, at every context, holds in every database the model allows after every run, with lost `COMMIT`s, failures, calls taking effect late, and whatever moment and ids each call is given. proved: `Lanes.Db.invariant`. trusts: PostgreSQL behaves like the model ("Models of external services")
 - A call that committed after retries answers what one run of its transaction answers on the state it committed against, and leaves that run's state. proved: `Lanes.Db.Retry.loop_committed`. trusts: "The typed store's driver"
 - An attempt whose `COMMIT` was sent is tried again only when the server answered the `COMMIT` with a conflict. A server that says it cannot serve now (SQLSTATE classes `08` and `53`, `57P01`, `57P02`, `57P03`) drops an attempt before its `COMMIT`, which is tried again, and leaves it unknown after. proved: `Lanes.Postgres.Sql.committed_retried`. tested: `Tests/Db.lean`
