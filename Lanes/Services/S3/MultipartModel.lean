@@ -23,7 +23,7 @@ one with another listing is refused. An abort answered leaves open a Complete se
 does not say that it cannot have taken effect or still take it, and versitygw answers an abort
 after a Complete took effect as any other (its issue 2570). A Complete sent after the answer takes
 no effect. A call is answered `gone`, S3's `NoSuchUpload`, only for an upload never begun or one a
-Complete or an abort was sent for by another call: the upload was completed or aborted. 
+Complete or an abort was sent for by another call: the upload was completed or aborted.
 An object at a key before the run (`present`) may be read at any time, as may one a Complete
 lists: the model does not say which of two objects written to a key a read sees.
 
@@ -31,9 +31,8 @@ Proved, in every run the model allows (`Multipart.read_listed`): an object a rea
 with was there before the run, or consists exactly of the parts some Complete of its key listed,
 in order, each one sent as that part of that upload, with the tag listed; and a Complete is
 answered `completed` only for such a listing (`Multipart.completed_sent`). Where no
-Complete was sent, every object read was there before the run (`Multipart.read_unsent`).
-Not modelled:
-ListParts, the order between two uploads of one key (a read may see either), part sizes, and
+Complete was sent, every object read was there before the run (`Multipart.read_unsent`). Not
+modelled: ListParts, the order between two uploads of one key (a read may see either), part sizes, and
 the time a call takes.
 -/
 
