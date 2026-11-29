@@ -1,0 +1,53 @@
+name: Data
+
+# The committed files that a script writes from a pinned source: Unicode's tables and its
+# normalization test, the Public Suffix List and Project Wycheproof's vectors. Each script
+# fetches its source again, checks the source's SHA-256, and fails if a committed file is not
+# what it would write. They need the network, so they run nightly on the default branch and by
+# hand; `lake test` checks the digests of oracles/unicode/SHA256SUMS on every pull request.
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: data-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  runner:
+    runs-on: ubuntu-latest
+    outputs:
+      label: ${{ steps.runner.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+      - id: runner
+        uses: ./.github/actions/runner
+        with:
+          runner: ${{ vars.LANES_RUNNER }}
+
+  data:
+    needs: runner
+    runs-on: ${{ fromJSON(needs.runner.outputs.label) }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+      - name: Unicode's categories, normalization data and normalization test
+        run: python3 scripts/unicode-tables.py --check
+      - name: Unicode's case folding
+        if: always()
+        run: python3 scripts/unicode-case-folding.py --check
+      - name: The Public Suffix List
+        if: always()
+        run: python3 scripts/public-suffix-list.py --check
+      - name: Project Wycheproof's vectors
+        if: always()
+        run: python3 scripts/wycheproof.py --check
