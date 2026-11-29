@@ -192,6 +192,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Oidc/GitHub.lean` | | Client only: GitHub's answers in the shapes its REST documentation gives, written by hand (`Tests/Oidc/GitHub.lean`); none is recorded from GitHub |
 | `Lanes/Services/Oidc/Google.lean` | `oracles/google` | The preset's endpoints, issuers and algorithms against Google's discovery document and JWK Set as recorded (`Tests/Oidc/Google.lean`) |
 | `Lanes/Services/Postgres.lean` | | Imports the modules below |
+| `Lanes/Services/Postgres/Attempt.lean` | `oracles/postgres/db.jsonl` | An attempt's requests, not a format: the oracle's transactions run through `Stage.next` against PostgreSQL itself (`Tests/Oracle/Service/Db.lean`); proved (`Postgres.Stage.next_committed`) |
 | `Lanes/Services/Postgres/Bytes.lean` | `Tests/Postgres.lean`, `oracles/postgres` | The fields of the messages, in the sessions recorded from PostgreSQL 16 and psql 16 (`Tests/Postgres/`) |
 | `Lanes/Services/Postgres/ConnInfo.lean` | `oracles/libpq` | Connection strings and URIs against `PQconninfoParse`, and service files against what `PQconnectStartParams` takes from them (`Tests/Oracle/Libpq.lean`). Known: libpq keeps percent-decoded bytes that are not UTF-8, which a Lean string cannot hold |
 | `Lanes/Services/Postgres/Conn.lean` | `Tests/Postgres.lean`, `oracles/postgres` | A state machine, not a format: the recorded sessions, and the live runs |

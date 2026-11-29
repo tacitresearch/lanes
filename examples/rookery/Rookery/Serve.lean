@@ -52,7 +52,7 @@ def arrive (s : Web.Settings) (hashes : Postgres.Typed.Store String (Option Stri
 
 /-- Serve, or the problems that stop it: a database that cannot be reached, a migration that
 fails, tables other than the declared ones, or a sequence other than `ids`. -/
-def start (d : Deployment) : Async (Except (List String) (Server (Site d))) := do
+def start (d : Deployment) : Async (Except (List String) Running) := do
   let problems ← Postgres.Typed.prepare d.postgres (schema d.config) d.migrations [ids]
   unless problems.isEmpty do return .error problems
   let pool ← Postgres.Pool.new d.postgres

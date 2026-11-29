@@ -29,22 +29,21 @@ An application is a process that keeps nothing it cannot lose.
 A request to a web application takes this path, in what `lanes new` writes (`examples/counter`)
 and in `examples/rookery`:
 
-1. The server reads it (`Http.Conn`) and does what it needs in IO on the request's own task
-   (`arrive`).
+1. The server reads it (`Http.Conn`), on the loop of the core that accepted its connection
+   (`Http.serveCores`).
 2. The bridge takes out what must not enter the system and parses the rest into an input
    (`Bridge.prepare`, `Bridge.decode`).
 3. The gate admits it, or answers `503` (`Gate.admit`).
-4. The task that put the request before the gate starts the store's call for it, under the
-   request's id (`Direct.admitted`). No actor is stepped: such an application runs no runtime.
+4. The core starts the store's call for it, under the request's id (`Direct.admitted`). No
+   actor is stepped and no task is started: such an application runs no runtime.
 5. The store makes the call's context: the time, a seed, and as many fresh ids as the handler
    declares, taken from a block of a sequence (`Handler.Ctx`, `Ids.Supply`).
-6. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`
-   (`Postgres.Typed.Store.call`). The handler is a pure function from the context and the
+6. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`, on a connection
+   of that core (`Postgres.Typed.Store.backend`, each attempt a `Postgres.Stage`). The handler is a pure function from the context and the
    request to one transaction (`Handler`, `Txn`). A request that only reads is a query
    (`Query`), whose type has no write, and the store runs the requests its `queries` names
    read only.
-7. The task the call ends on gives the gate the answer, which the bridge renders
-   (`Direct.replied`). A call that failed did nothing, and one whose result is unknown may have
+7. The core gives the gate the answer, which the bridge renders (`Direct.replied`). A call that failed did nothing, and one whose result is unknown may have
    committed: the bridge answers the two apart. If the request's deadline passed first, the gate
    has answered `504`, and it drops the store's answer.
 
@@ -56,9 +55,14 @@ an actor that keeps nothing and sends each request to the store. Every run of th
 of it (`Http.Direct.World.refines`). A request the gate admits is answered with the store's
 reply, or with `504` when its deadline passes first (`Http.Direct.World.Run.pending_answered`,
 `Http.Direct.World.Run.admitted_replied`, and `Lanes/Semantics/Relay.lean` of the
-specification). `docs/CLAIMS.md` gives the premises. An application whose system is more than
-the relay runs on the runtime, behind the same gate (`Http.serve`, `Http.serveFronted`,
-`Http.serveStore`).
+specification). `docs/CLAIMS.md` gives the premises. A core has a gate, a share of the pool and connections of
+its own, and nothing a request touches leaves its thread.
+
+An application whose system is more than the relay runs on the runtime, behind the same gate
+(`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's application that
+asks what a loop does not do: TLS to its clients or to PostgreSQL, a name to look up for
+PostgreSQL, streams, or work in IO before a request (`arrive`). `Postgres.Typed.serve` then
+serves the relay as an actor on tasks (`Http.serveHandler`).
 
 An effect is a row.
 

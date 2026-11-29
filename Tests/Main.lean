@@ -44,6 +44,7 @@ import Tests.New
 import Tests.Copies
 import Tests.Relay
 import Tests.Direct
+import Tests.CoresLive
 import Tests.ReadOnly
 import Tests.Stale
 import Tests.Shelf
@@ -133,6 +134,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
+    ++ (← safely "cores" Tests.CoresLive.live)
     ++ (← Checks.live)
 
 def main (args : List String) : IO UInt32 := do
