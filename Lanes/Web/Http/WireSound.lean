@@ -18,7 +18,10 @@ What the reader of `Lanes.Web.Http.Wire` does, for every response and every limi
 - it asks for more only while the connection is open and at most `limit` bytes have arrived
   (`Response.read_more`), and a response it gives ends within `limit` bytes, its body too
   (`Response.read_some`);
-- an answer it gives while the connection is open is final (`Response.read_append`).
+- an answer it gives while the connection is open is final (`Response.read_append`);
+- a client that keeps what it has seen of the bytes (`Response.Seen.Holds`) is answered as one
+  that reads them from their start (`Response.resume_read`, `Response.resume_holds`), and reads
+  them from their start only once an answer is due (`Response.look_more_iff`).
 
 The head is found through a model of `headEnd` on lists (`blankAt`), whose first blank line in
 the bytes of a head is its end because UTF-8 writes a CR only for a CR. What is read from fewer
@@ -1711,6 +1714,346 @@ theorem read_wireToEnd_open {r : Response} (hr : r.writable = true)
   rw [hcut]
   simp only [Bool.false_or, decide_eq_true_eq, show ¬ limit < (r.wireToEnd.extract 0 n).size by
     omega, ↓reduceIte]
+
+end Response
+
+/-! Reading on from what was seen -/
+
+theorem readHeadFrom_fuel (bytes : ByteArray) :
+    ∀ {f₁ f₂ pos : Nat}, bytes.size - pos < f₁ → bytes.size - pos < f₂ →
+      readHeadFrom bytes f₁ pos = readHeadFrom bytes f₂ pos
+  | 0, _, _, h₁, _ => absurd h₁ (Nat.not_lt_zero _)
+  | _ + 1, 0, _, _, h₂ => absurd h₂ (Nat.not_lt_zero _)
+  | f₁ + 1, f₂ + 1, pos, h₁, h₂ => by
+    unfold readHeadFrom
+    split
+    · rfl
+    · rename_i bodyStart hend
+      have hb := headEnd_bound hend
+      split
+      · rfl
+      · split
+        · exact readHeadFrom_fuel bytes (by omega) (by omega)
+        · rfl
+
+private theorem append_cut (b t : ByteArray) : (b ++ t).extract 0 b.size = b :=
+  ByteArray.extract_append_eq_left rfl
+
+private theorem done_of_cut {α : Type} {x y : Reading α} {a : Option α}
+    (h : x = .more ∨ x = y) (hx : x = .done a) : y = .done a := by
+  rcases h with h | h
+  · rw [hx] at h; cases h
+  · rw [← h, hx]
+
+private theorem headEnd_append {b : ByteArray} {pos stop : Nat} (h : headEnd b pos = some stop)
+    (t : ByteArray) : headEnd (b ++ t) pos = some stop := by
+  have e := headEnd_extract (b ++ t) b.size pos
+  rw [append_cut, h] at e
+  rcases e with e | e
+  · cases e
+  · exact e.symm
+
+private theorem crlf_append {b : ByteArray} {pos : Nat} {a : Option Nat}
+    (h : crlf b pos = .done a) (t : ByteArray) : crlf (b ++ t) pos = .done a := by
+  have e := crlf_extract (b ++ t) b.size pos
+  rw [append_cut] at e
+  exact done_of_cut e h
+
+private theorem chunkHead_append {b : ByteArray} {pos : Nat} {a : Option (Nat × Nat)}
+    (h : chunkHead b pos = .done a) (t : ByteArray) : chunkHead (b ++ t) pos = .done a := by
+  have e := chunkHead_extract (b ++ t) b.size pos
+  rw [append_cut] at e
+  exact done_of_cut e h
+
+private theorem headEnd_skip {b : ByteArray} {pos : Nat} (h : headEnd b pos = none)
+    (t : ByteArray) : headEnd (b ++ t) (max pos (b.size - 3)) = headEnd (b ++ t) pos := by
+  fun_induction headEnd b pos with
+  | case1 pos hlt hm => cases h
+  | case2 pos hlt hm ih =>
+    rw [show max pos (b.size - 3) = max (pos + 1) (b.size - 3) by omega, ih h]
+    have hsize : (b ++ t).size = b.size + t.size := ByteArray.size_append
+    have e : ∀ i (hi : i < b.size), (b ++ t)[i]'(by omega) = b[i] := fun i hi =>
+      ByteArray.getElem_append_left hi
+    conv => rhs; unfold headEnd
+    simp only [show pos + 3 < (b ++ t).size by omega, ↓reduceDIte, e pos (by omega),
+      e (pos + 1) (by omega), e (pos + 2) (by omega), e (pos + 3) (by omega), hm, Bool.false_eq_true, ↓reduceIte]
+  | case3 pos hlt => rw [show max pos (b.size - 3) = pos by omega]
+
+private theorem dechunk_more (b : ByteArray) :
+    ∀ fuel pos body body', dechunk b fuel pos body = .more → dechunk b fuel pos body' = .more
+  | 0, _, _, _, h => by simp [dechunk] at h
+  | fuel + 1, pos, body, body', h => by
+    unfold dechunk at h ⊢
+    cases hh : chunkHead b pos with
+    | more => rfl
+    | done a =>
+      simp only [hh] at h ⊢
+      cases a with
+      | none => cases h
+      | some found =>
+        obtain ⟨size, start⟩ := found
+        simp only at h ⊢
+        by_cases hz : size = 0
+        · simp only [hz, ↓reduceIte] at h ⊢
+          cases hc : crlf b start with
+          | more => rfl
+          | done a =>
+            simp only [hc] at h ⊢
+            cases a with
+            | none => cases he : headEnd b start <;> simp [he] at h ⊢
+            | some q => cases h
+        · simp only [hz, ↓reduceIte] at h ⊢
+          cases hc : crlf b (start + size) with
+          | more => rfl
+          | done a =>
+            simp only [hc] at h ⊢
+            cases a with
+            | none => cases h
+            | some next => exact dechunk_more b fuel next _ _ h
+
+private theorem dechunk_next {x : ByteArray} {pos size start next : Nat}
+    (hh : chunkHead x pos = .done (some (size, start))) (hz : size ≠ 0)
+    (hc : crlf x (start + size) = .done (some next)) :
+    dechunk x (x.size + 1) pos .empty = .more ↔ dechunk x (x.size + 1) next .empty = .more := by
+  have := chunkHead_bound hh
+  have := crlf_bound hc
+  conv => lhs; lhs; unfold dechunk; simp only [hh, hz, ↓reduceIte, hc]
+  rw [dechunk_fuel x (f₂ := x.size + 1) _ (by omega) (by omega)]
+  exact ⟨dechunk_more _ _ _ _ _, dechunk_more _ _ _ _ _⟩
+
+namespace Response
+
+def Seen.Waits (body : Bool) : Seen → ByteArray → Prop
+  | .head pos _, b =>
+    if body then readFrom b false (b.size + 1) pos = .more
+    else readHeadFrom b (b.size + 1) pos = .more
+  | .length stop, b => b.size < stop
+  | .chunks pos, b => dechunk b (b.size + 1) pos .empty = .more
+  | .trailer pos _, b => headEnd b pos = none
+  | .toEnd, _ => True
+
+def Seen.Scanned : Seen → ByteArray → Prop
+  | .head pos scanned, b | .trailer pos scanned, b => headEnd b scanned = headEnd b pos
+  | _, _ => True
+
+/-- Of the bytes and of all they grow into, with the connection open: the reader needs more from
+their start exactly when it does from where `seen` says, and the blank line `seen` looks for is
+found from where it looked to as from where it looks for it. -/
+def Seen.Holds (body : Bool) (seen : Seen) (bytes : ByteArray) : Prop :=
+  ∀ more, (Seen.start.Waits body (bytes ++ more) ↔ seen.Waits body (bytes ++ more))
+    ∧ seen.Scanned (bytes ++ more)
+
+private def Step (body : Bool) (b : ByteArray) (W : ByteArray → Prop) : Option Seen → Prop
+  | some s => s.Waits body b ∧ ∀ t, (W (b ++ t) ↔ s.Waits body (b ++ t)) ∧ s.Scanned (b ++ t)
+  | none => ¬ W b
+
+private theorem Step.of_iff {body : Bool} {b : ByteArray} {W W' : ByteArray → Prop}
+    {r : Option Seen} (h : ∀ t, W (b ++ t) ↔ W' (b ++ t)) (hs : Step body b W' r) :
+    Step body b W r := by
+  cases r with
+  | some s => exact ⟨hs.1, fun t => ⟨(h t).trans (hs.2 t).1, (hs.2 t).2⟩⟩
+  | none =>
+    have h0 := h .empty
+    rw [ByteArray.append_empty] at h0
+    exact fun hw => hs (h0.mp hw)
+
+private theorem lookTrailer_step {body : Bool} {b : ByteArray} {pos scanned : Nat}
+    (hs : ∀ t, headEnd (b ++ t) scanned = headEnd (b ++ t) pos) :
+    Step body b (fun x => headEnd x pos = none) (lookTrailer b pos scanned) := by
+  have h0 := hs .empty
+  rw [ByteArray.append_empty] at h0
+  unfold lookTrailer
+  cases hE : headEnd b scanned with
+  | none => exact ⟨show headEnd b pos = none from h0 ▸ hE, fun t => ⟨Iff.rfl, (headEnd_skip hE t).trans (hs t)⟩⟩
+  | some stop =>
+    intro hw
+    rw [← h0, hE] at hw
+    cases hw
+
+private theorem lookChunks_step {body : Bool} (b : ByteArray) :
+    ∀ fuel pos, b.size - pos < fuel →
+      Step body b (fun x => dechunk x (x.size + 1) pos .empty = .more) (lookChunks b fuel pos)
+  | 0, _, h => absurd h (Nat.not_lt_zero _)
+  | fuel + 1, pos, h => by
+    unfold lookChunks
+    cases hh : chunkHead b pos with
+    | more => exact ⟨by simp [Seen.Waits, dechunk, hh], fun t => ⟨Iff.rfl, trivial⟩⟩
+    | done a =>
+      cases a with
+      | none => simp [Step, dechunk, hh]
+      | some found =>
+        obtain ⟨size, start⟩ := found
+        have hb := chunkHead_bound hh
+        by_cases hz : size = 0
+        · subst hz
+          simp only [↓reduceIte]
+          cases hc : crlf b start with
+          | more =>
+            exact ⟨by simp [Seen.Waits, dechunk, hh, hc, Reading.map], fun t => ⟨Iff.rfl, trivial⟩⟩
+          | done a =>
+            cases a with
+            | some q => simp [Step, dechunk, hh, hc, Reading.map]
+            | none =>
+              refine Step.of_iff (fun t => ?_) (lookTrailer_step fun _ => rfl)
+              simp only [dechunk, chunkHead_append hh t, crlf_append hc t, ↓reduceIte]
+              cases headEnd (b ++ t) start <;> simp
+        · simp only [hz, ↓reduceIte]
+          cases hc : crlf b (start + size) with
+          | more =>
+            exact ⟨by simp [Seen.Waits, dechunk, hh, hz, hc], fun t => ⟨Iff.rfl, trivial⟩⟩
+          | done a =>
+            cases a with
+            | none => simp [Step, dechunk, hh, hz, hc]
+            | some next =>
+              have hn := crlf_bound hc
+              refine Step.of_iff (fun t => ?_) (lookChunks_step b fuel next (by omega))
+              exact dechunk_next (chunkHead_append hh t) hz (crlf_append hc t)
+
+private theorem lookHead_step (body : Bool) (b : ByteArray) :
+    ∀ fuel pos scanned, b.size - pos < fuel →
+      (∀ t, headEnd (b ++ t) scanned = headEnd (b ++ t) pos) →
+      Step body b ((Seen.head pos scanned).Waits body) (lookHead body b fuel pos scanned)
+  | 0, _, _, h, _ => absurd h (Nat.not_lt_zero _)
+  | fuel + 1, pos, scanned, hf, hs => by
+    have h0 := hs .empty
+    rw [ByteArray.append_empty] at h0
+    unfold lookHead
+    cases hE : headEnd b scanned with
+    | none =>
+      rw [hE] at h0
+      refine ⟨?_, fun t => ⟨Iff.rfl, (headEnd_skip hE t).trans (hs t)⟩⟩
+      cases body <;> simp [Seen.Waits, readFrom, readHeadFrom, ← h0]
+    | some bs =>
+      rw [hE] at h0
+      have hb := headEnd_bound h0.symm
+      have hx : ∀ t, headEnd (b ++ t) pos = some bs := headEnd_append h0.symm
+      have hp : ∀ t, (b ++ t).extract pos (bs - 4) = b.extract pos (bs - 4) := fun t =>
+        (extract_extract_zero (bytes := b ++ t) (n := b.size) (by omega)).symm.trans
+          (by rw [append_cut])
+      simp only
+      cases hparse : (String.fromUTF8? (b.extract pos (bs - 4))).bind (head? ·.toList) with
+      | none => cases body <;> simp [Step, Seen.Waits, readFrom, readHeadFrom, ← h0, hparse]
+      | some found =>
+        obtain ⟨status, headers⟩ := found
+        simp only
+        by_cases hst : status < 200
+        · simp only [hst, ↓reduceIte]
+          refine Step.of_iff (fun t => ?_) (lookHead_step body b fuel bs bs (by omega) fun _ => rfl)
+          have hsize : (b ++ t).size = b.size + t.size := ByteArray.size_append
+          cases body
+          · simp only [Seen.Waits, Bool.false_eq_true, ↓reduceIte]
+            conv => lhs; lhs; unfold readHeadFrom; simp only [hx t, hp t, hparse, hst, ↓reduceIte]
+            rw [readHeadFrom_fuel (b ++ t) (f₂ := (b ++ t).size + 1) (by omega) (by omega)]
+          · simp only [Seen.Waits, ↓reduceIte]
+            conv => lhs; lhs; unfold readFrom; simp only [hx t, hp t, hparse, hst, ↓reduceIte]
+            rw [readFrom_fuel (b ++ t) false (f₂ := (b ++ t).size + 1) (by omega) (by omega)]
+        · simp only [hst, ↓reduceIte]
+          cases body
+          · simp [Step, Seen.Waits, readHeadFrom, ← h0, hparse, hst]
+          · simp only [↓reduceIte]
+            cases hfr : framing? status headers with
+            | none => simp [Step, Seen.Waits, readFrom, ← h0, hparse, hst, hfr]
+            | some framing =>
+              cases framing with
+              | length n =>
+                simp only
+                by_cases hl : b.size < bs + n
+                · simp only [hl, ↓reduceIte]
+                  refine ⟨hl, fun t => ⟨?_, trivial⟩⟩
+                  have hsize : (b ++ t).size = b.size + t.size := ByteArray.size_append
+                  simp only [Seen.Waits, readFrom, hx t, hp t, hparse, hst, hfr, ↓reduceIte]
+                  split <;> simp <;> omega
+                · simp only [hl, ↓reduceIte]
+                  simp [Step, Seen.Waits, readFrom, ← h0, hparse, hst, hfr,
+                    show bs + n ≤ b.size by omega]
+              | chunked =>
+                refine Step.of_iff (fun t => ?_) (lookChunks_step b fuel bs (by omega))
+                simp only [Seen.Waits, readFrom, hx t, hp t, hparse, hst, hfr, ↓reduceIte]
+                cases dechunk (b ++ t) ((b ++ t).size + 1) bs .empty <;> simp [Reading.map]
+              | toEnd =>
+                refine ⟨trivial, fun t => ⟨?_, trivial⟩⟩
+                simp [Seen.Waits, readFrom, hx t, hp t, hparse, hst, hfr]
+
+private theorem look_step {body : Bool} {b : ByteArray} {s : Seen}
+    (hs : ∀ t, s.Scanned (b ++ t)) : Step body b (s.Waits body) (look body b s) := by
+  cases s with
+  | head pos scanned => exact lookHead_step body b _ pos scanned (by omega) hs
+  | length stop =>
+    unfold look
+    by_cases hl : b.size < stop
+    · simp only [hl, ↓reduceIte]
+      exact ⟨hl, fun t => ⟨Iff.rfl, trivial⟩⟩
+    · simp only [hl, ↓reduceIte]
+      exact hl
+  | chunks pos => exact lookChunks_step b _ pos (by omega)
+  | trailer pos scanned => exact lookTrailer_step hs
+  | toEnd => exact ⟨trivial, fun t => ⟨Iff.rfl, trivial⟩⟩
+
+theorem Seen.holds_start (body : Bool) (bytes : ByteArray) : Seen.start.Holds body bytes :=
+  fun _ => ⟨Iff.rfl, rfl⟩
+
+theorem Seen.Holds.append {body : Bool} {seen : Seen} {bytes : ByteArray}
+    (h : seen.Holds body bytes) (more : ByteArray) : seen.Holds body (bytes ++ more) := fun t => by
+  rw [ByteArray.append_assoc]
+  exact h (more ++ t)
+
+private theorem waits_start {body : Bool} {limit : Nat} {b : ByteArray} (hl : b.size ≤ limit) :
+    Seen.start.Waits body b
+      ↔ (if body then read limit b false else readHead limit b false) = .more := by
+  cases body
+  · simp only [Seen.start, Seen.Waits, readHead, Bool.false_eq_true, ↓reduceIte]
+    split <;> simp_all <;> split <;> simp
+  · simp only [Seen.start, Seen.Waits, read, ↓reduceIte]
+    split <;> simp_all <;> split <;> simp
+
+private theorem look_holds {body : Bool} {seen : Seen} {bytes : ByteArray}
+    (h : seen.Holds body bytes) :
+    Step body bytes (Seen.start.Waits body) (look body bytes seen) :=
+  Step.of_iff (fun t => (h t).1) (look_step fun t => (h t).2)
+
+theorem look_more_iff {body : Bool} {seen : Seen} {bytes : ByteArray} {limit : Nat}
+    (h : seen.Holds body bytes) (hl : bytes.size ≤ limit) :
+    (look body bytes seen).isSome
+      ↔ (if body then read limit bytes false else readHead limit bytes false) = .more := by
+  have hs := look_holds h
+  rw [← waits_start hl]
+  cases hlook : look body bytes seen with
+  | none =>
+    rw [hlook] at hs
+    simp only [Option.isSome_none, Bool.false_eq_true, false_iff]
+    exact hs
+  | some now =>
+    rw [hlook] at hs
+    have h0 := (hs.2 .empty).1
+    rw [ByteArray.append_empty] at h0
+    simpa using h0.mpr hs.1
+
+theorem resume_read {body : Bool} {seen : Seen} {bytes : ByteArray} (limit : Nat) (ended : Bool)
+    (h : seen.Holds body bytes) :
+    (resume body limit bytes ended seen).1
+      = if body then read limit bytes ended else readHead limit bytes ended := by
+  unfold resume
+  by_cases hc : (ended || decide (limit < bytes.size)) = true
+  · simp only [hc, ↓reduceIte]
+  · simp only [hc]
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Bool.not_eq_true, Nat.not_lt] at hc
+    obtain ⟨rfl, hl⟩ := hc
+    cases hlook : look body bytes seen with
+    | none => rfl
+    | some now => exact ((look_more_iff h hl).mp (by simp [hlook])).symm
+
+theorem resume_holds {body : Bool} {seen : Seen} {bytes : ByteArray} (limit : Nat) (ended : Bool)
+    (h : seen.Holds body bytes) (more : ByteArray) :
+    (resume body limit bytes ended seen).2.Holds body (bytes ++ more) := by
+  unfold resume
+  split
+  · rename_i now hnow
+    split at hnow
+    · cases hnow
+    · have hs := look_holds h
+      rw [hnow] at hs
+      exact Seen.Holds.append hs.2 more
+  · exact h.append more
 
 end Response
 

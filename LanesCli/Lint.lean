@@ -32,10 +32,11 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
 - `claims`, where there is a `docs/CLAIMS.md`: every name a line gives after `proved:` is, in
   full, a name of an axiom gate: one after `#guard_msgs in #print axioms`, outside comments and
   before any `#exit`, in a file named `Axioms.lean` or in a directory `Axioms`. Every gate
-  expects only Lean's three standard axioms, and its file is a root or under a glob of its
+  expects Lean's answer about its name, with only the three standard axioms, and its file is a root or under a glob of its
   package's lakefile.
-- `seams` (rule 5.12): no `| _ =>` and no `catch _ =>` in a seam, which is a file in a directory
-  `IO` or one `LanesCli/Seams.lean` names, beyond the number that file gives for it.
+- `seams` (rule 5.12): no arm and no `catch` that takes every case in a seam, which is a file
+  in a directory `IO`, or a declaration named `classify`, `answer`, `interpret` or `again`, beyond
+  the number `LanesCli/seams-baseline.txt` gives its file; `--fix` lowers the numbers.
 - `oracles`, where there is an `oracles/README.md`: its tables name a reference for each folder
   of `oracles/`, and an oracle, or why there is none, for each module of `Lanes/Lib/` and
   `Lanes/Web/`, each model of `Lanes/Outside/` and each module of `Lanes/Services/` that is not a
@@ -146,19 +147,28 @@ def importsProofModule (line : String) : Bool :=
       part == "Semantics" || part == "Temporal" || part.endsWith "Proofs"
   | none => false
 
-/-- `trusted` is the files `TRUSTED.md` lists with a line count. -/
-def checkFile (root file : System.FilePath) (trusted : List String) : IO (List Finding) := do
+/-- The lines of `code`, the text of the file `path` without comments, where a catch-all is in a
+seam. A declaration is a seam by its name in executable code only: a test's `answer` is not. -/
+def seamCatchAlls (path code : String) : List Nat :=
+  if !Seams.inIO path && (isProofFile path
+      || !Seams.names.any fun name => Generated.occursIn name.toUTF8 code.toUTF8) then []
+  else
+    let inSeam := (Seams.seamLines path (code.splitOn "\n")).toArray
+    (Seams.catchAlls code).filter fun line => inSeam[line - 1]?.getD false
+
+/-- `trusted` is the files `TRUSTED.md` lists with a line count. With the findings, the lines of
+the file's catch-alls at a seam. -/
+def checkFile (root file : System.FilePath) (trusted : List String) :
+    IO (List Finding × String × List Nat) := do
   let src ← IO.FS.readFile file
   let relative := (file.toString.dropPrefix (root.toString ++ "/")).toString
   let listed := trusted.contains relative
   let code := stripCommentsAndStrings src
   let mut findings : List Finding := []
-  let mut catchAlls := 0
   let bytes := code.toUTF8
   let inFile := fun (words : List String) => words.filter (Generated.occursIn ·.toUTF8 bytes)
   let unproved := inFile ["sorry", "admit", "sorryAx"]
   let trustedHere := if listed then [] else inFile (trustedWords ++ ["ofReduceBool"])
-  let seam := Seams.isSeam relative
   for (text, k) in (code.splitOn "\n").zipIdx do
     let line := k + 1
     for word in unproved do
@@ -169,11 +179,6 @@ def checkFile (root file : System.FilePath) (trusted : List String) : IO (List F
         findings := ⟨relative, line, "trusted-listed",
           s!"`{word}` in a file that TRUSTED.md does not list with its line count (rule 5.5)"⟩
           :: findings
-    if seam then
-      catchAlls := catchAlls + Seams.catchAlls text
-      if Seams.catchAlls text > 0 && catchAlls > Seams.allowed relative then
-        findings := ⟨relative, line, "seams",
-          "a seam names every case: no `| _ =>` and no `catch _` (rule 5.12)"⟩ :: findings
     if !isProofFile relative then
       let t := text.trimAscii.toString
       if t.startsWith "import " || t.startsWith "public import " then
@@ -185,7 +190,26 @@ def checkFile (root file : System.FilePath) (trusted : List String) : IO (List F
           findings := ⟨relative, line, "layering",
             "a proof module imported from executable code links the proofs into the binary "
               ++ "(rule 1.6)"⟩ :: findings
-  return findings.reverse
+  return (findings.reverse, relative, seamCatchAlls relative code)
+
+/-- `seams`: a file with more catch-alls at a seam than the baseline gives it has each as a
+finding. A baseline that gives a file more than it has is an edit that lowers it. -/
+def checkSeams (root : System.FilePath) (found : List (String × List Nat)) :
+    IO (List Finding × List Generated.Edit) := do
+  let baseline := Seams.parseBaseline
+    ((← Generated.readIfExists (root / Seams.baselinePath)).getD "")
+  let count := fun path => ((found.find? (·.1 == path)).map (·.2.length)).getD 0
+  let over := found.flatMap fun (path, lines) =>
+    let allowed := ((baseline.find? (·.1 == path)).map (·.2)).getD 0
+    if lines.length ≤ allowed then []
+    else lines.map fun line => (⟨path, line, "seams",
+      s!"a seam names every case, and this takes the rest: the file has {lines.length} such, "
+        ++ s!"and `{Seams.baselinePath}` allows it {allowed} (rule 5.12)"⟩ : Finding)
+  let lower := Seams.lowered baseline count
+  let edits := if lower == baseline then [] else
+    [⟨Seams.baselinePath, Seams.renderBaseline lower, "seams",
+      "a seam has fewer catch-alls than its baseline: run `lake exe lanes lint --fix`"⟩]
+  return (over, edits)
 
 def sourceFiles (root : System.FilePath) (extension : String := "lean") :
     IO (Array System.FilePath) := do
@@ -381,6 +405,13 @@ def unsoundGates (notes : String) : List (String × List String) :=
     let others := axioms.filter (!standardAxioms.contains ·)
     if others.isEmpty then none else some (name, others)
 
+/-- The names the comments of a gate file give Lean's answer for: `'X' depends on axioms: […]`
+and `'X' does not depend on any axioms`, which `#guard_msgs` compares with what Lean says. An
+expected error names no theorem that exists. -/
+def answeredNames (notes : String) : List String :=
+  ["' depends on axioms: [", "' does not depend on any axioms"].flatMap fun marker =>
+    ((notes.splitOn marker).dropLast).map fun before => (before.splitOn "'").getLast?.getD ""
+
 /-- The names a gate checks: those after `#guard_msgs in #print axioms` in its code, the
 comments taken out, before any `#exit`. -/
 def gatedNames (code : String) : List String :=
@@ -419,6 +450,13 @@ def provedNames (line : String) : List String :=
       (fun s marker => (s.splitOn marker).headD s) after
     ((cut.splitOn "`").zipIdx.filter fun (_, k) => k % 2 == 1).map (·.1)
 
+/-- `proved` or `Proved`, then a backquoted name with no colon between: ``proved `X` ``,
+``proved by `X` ``. -/
+def provedWithoutColon (line : String) : Bool :=
+  ((line.splitOn "roved").drop 1).any fun after =>
+    let rest := after.trimAsciiStart.toString
+    ((rest.dropPrefix "by ").toString.trimAsciiStart.toString).startsWith "`"
+
 def claimsDoc : String := "docs/CLAIMS.md"
 
 /-- `claims`: every theorem `docs/CLAIMS.md` gives as proved is in an axiom gate, by its full
@@ -431,7 +469,14 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
     let relative := relativeTo root file
     if relative.endsWith "Axioms.lean" || (relative.splitOn "/").contains "Axioms" then
       let (code, notes) := splitComments (← IO.FS.readFile file)
-      let found := gatedNames code
+      let notes := " ".intercalate
+        ((notes.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != ""))
+      let answered := (answeredNames notes).toArray
+      let (found, unanswered) := (gatedNames code).partition (answered.contains ·)
+      for name in unanswered do
+        findings := ⟨relative, 1, "claims",
+          s!"the gate of `{name}` expects no answer about its axioms, so it gates nothing"⟩
+          :: findings
       if found.isEmpty then continue
       for (name, axioms) in unsoundGates notes do
         findings := ⟨relative, 1, "claims",
@@ -444,7 +489,7 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
             ++ "its gates"⟩ :: findings
       | none => findings := ⟨relative, 1, "claims", "a gate in no package"⟩ :: findings
   for (text, k) in (claims.splitOn "\n").zipIdx do
-    if occurs text "proved `" then
+    if provedWithoutColon text then
       findings := ⟨claimsDoc, k + 1, "claims", "write `proved:` before a theorem's name"⟩
         :: findings
     if (text.splitOn "proved:").length > 1 then
@@ -551,8 +596,19 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
     (← if ← trustedFile.pathExists then IO.FS.readFile trustedFile else pure "")).map (·.1)
   let files ← sourceFiles root
   findings := findings ++ (← sourceFiles root "c").toList.flatMap (checkC root · trusted)
+  let mut seams : List (String × List Nat) := []
+  let mut fixed := fixed
   for file in files do
-    findings := findings ++ (← checkFile root file trusted)
+    let (found, path, catchAlls) ← checkFile root file trusted
+    findings := findings ++ found
+    unless catchAlls.isEmpty do seams := (path, catchAlls) :: seams
+  let (over, lower) ← checkSeams root seams.reverse
+  findings := findings ++ over
+  for e in lower do
+    if options.fix then
+      Generated.apply root e
+      fixed := fixed ++ [e]
+    else findings := findings ++ [⟨e.path, 1, e.rule, e.message⟩]
   findings := findings ++ (← checkLayers root files)
   findings := findings ++ (← checkLinks root files)
   findings := findings ++ (← checkClaims root files)

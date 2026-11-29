@@ -257,13 +257,19 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Acceptor.place_fewest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Acceptor.place_fewest
 
+/-- info: 'Lanes.Http.Acceptor.step_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Acceptor.step_sound
+
+/-- info: 'Lanes.Http.Acceptor.run_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Acceptor.run_sound
+
 /-- info: 'Lanes.Http.Acceptor.place_room' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Acceptor.place_room
 
-/-- info: 'Lanes.Http.Acceptor.place_some' depends on axioms: [propext] -/
+/-- info: 'Lanes.Http.Acceptor.place_some' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Acceptor.place_some
 
-/-- info: 'Lanes.Http.Acceptor.decide_refuse' depends on axioms: [propext] -/
+/-- info: 'Lanes.Http.Acceptor.decide_refuse' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Acceptor.decide_refuse
 
 /-- info: 'Lanes.Http.Acceptor.place_balanced' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -803,6 +809,18 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Response.read_append' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Response.read_append
+
+/-- info: 'Lanes.Http.Response.Seen.holds_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.Seen.holds_start
+
+/-- info: 'Lanes.Http.Response.resume_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.resume_holds
+
+/-- info: 'Lanes.Http.Response.resume_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.resume_read
+
+/-- info: 'Lanes.Http.Response.look_more_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.look_more_iff
 
 /-- info: 'Lanes.Http.Response.read_wire' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Response.read_wire

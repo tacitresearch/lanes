@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.S3.Basic
+public import Lanes.Lib.Crypto.Md5
 
 /-!
 A multipart upload, for an object too large for one request or one that should survive a part
@@ -17,7 +18,8 @@ object of the parts a CompleteMultipartUpload lists, in order.
 pure machine: what to send next (`Flow.next`) and what an answer, or none, does (`Flow.answer`).
 It retries each call up to `maxAttempts`, aborts an upload it gives up on, and when a Complete
 whose answer was lost is then refused because the upload is gone, asks the object's `HEAD`
-rather than guess. `S3.upload` (`Lanes/Services/S3/IO/Client.lean`) only performs it. It is model-checked
+and takes the upload for done only on the ETag a Complete of its parts gives
+(`Flow.done_completed`). `S3.upload` (`Lanes/Services/S3/IO/Client.lean`) only performs it. It is model-checked
 against `Lanes.Multipart`'s model of the store (`Tests/Multipart.lean`).
 -/
 
@@ -122,6 +124,12 @@ theorem range_last (p : Plan) : (p.range 0).1 = 0 ∧ (p.range (p.count - 1)).2 
 
 end Plan
 
+-- S3's ETag of a multipart object is the MD5 of its parts' MD5s, then `-` and their number.
+def etagOf (m : Manifest) : Option String := do
+  let digests ← m.val.mapM fun (_, etag) => Bytes.unhex? (etag.replace "\"" "")
+  return "\"" ++ Bytes.hex (Md5.hash (digests.foldl (· ++ ·) .empty)) ++ "-"
+    ++ toString m.val.length ++ "\""
+
 /-- What the flow sends next. -/
 inductive Step where
   | create
@@ -129,7 +137,7 @@ inductive Step where
   | part (uploadId : String) (number : PartNumber) (first stop : Nat)
   | complete (uploadId : String) (manifest : Manifest)
   | abort (uploadId : String)
-  /-- After a Complete whose answer was lost, refused as no such upload: is the object there? -/
+  /-- After a Complete whose answer was lost: is its object there? -/
   | check
   deriving DecidableEq, Repr, Hashable
 
@@ -139,7 +147,7 @@ inductive Phase where
   | uploading (uploadId : String) (done : List (PartNumber × String))
   /-- `lost`: a Complete was sent and its answer lost, so it may have taken effect. -/
   | completing (uploadId : String) (manifest : Manifest) (lost : Bool)
-  | checking
+  | checking (manifest : Manifest)
   | aborting (uploadId : String) (why : String)
   | done (etag : Option String)
   | failed (why : String)
@@ -166,7 +174,7 @@ def next (f : Flow) : Option Step :=
       let (first, stop) := f.plan.range done.length
       .part id n first stop
   | .completing id m _ => some (.complete id m)
-  | .checking => some .check
+  | .checking _ => some .check
   | .aborting id _ => some (.abort id)
   | .done _ | .failed _ => none
 
@@ -189,7 +197,8 @@ def transient : Answer → Bool
   | .refused status code => status == 200 || 500 ≤ status || code == "SlowDown"
     || code == "RequestTimeout"
   | .unreadable => true
-  | _ => false
+  | .stored _ | .object .. | .found _ | .deleted | .listed _ | .started _ | .completed _
+  | .parts _ | .missing => false
 
 def uploaded (f : Flow) (id : String) (done : List (PartNumber × String)) : Flow :=
   if done.length < f.plan.count then f.moveTo (.uploading id done)
@@ -197,40 +206,62 @@ def uploaded (f : Flow) (id : String) (done : List (PartNumber × String)) : Flo
     | some m => f.moveTo (.completing id m false)
     | none => f.moveTo (.aborting id "the parts are out of order")
 
-def onComplete (f : Flow) (id : String) (lost : Bool) : Option Answer → Flow
-  | some (.completed etag) => f.moveTo (.done etag)
-  | some (.refused _ "NoSuchUpload") =>
-    f.moveTo (if lost then .checking else .failed "the upload is gone")
-  | some a =>
-    if transient a then
-      markLost lost (f.retry (if lost then .checking else .aborting id "Complete was refused"))
-    else f.moveTo (.aborting id "Complete was refused")
-  | none => markLost true (f.retry .checking)
-where
-  markLost (lost : Bool) (g : Flow) : Flow :=
-    match g.phase with
-    | .completing id m was => { g with phase := .completing id m (was || lost) }
-    | _ => g
+def onCreate (f : Flow) : Option Answer → Flow
+  | some (.started id) => f.moveTo (.uploading id [])
+  | some (.stored _) | some (.object ..) | some (.found _) | some .deleted | some (.listed _)
+  | some (.completed _) | some (.parts _) | some .missing | some (.refused ..) | some .unreadable
+  | none => f.retry (.failed "the upload could not begin")
 
-/-- What the flow does with the answer to the call `next` gave, or with none by its deadline. -/
-def answer (f : Flow) (a : Option Answer) : Flow :=
-  match f.phase, a with
-  | .creating, some (.started id) => f.moveTo (.uploading id [])
-  | .creating, _ => f.retry (.failed "the upload could not begin")
-  | .uploading id done, some (.stored (some etag)) =>
+def onPart (f : Flow) (id : String) (done : List (PartNumber × String)) : Option Answer → Flow
+  | some (.stored (some etag)) =>
     match PartNumber.of? (done.length + 1) with
     | some n => f.uploaded id (done ++ [(n, etag)])
     | none => f.moveTo (.aborting id "too many parts")
-  | .uploading id _, _ => f.retry (.aborting id "a part could not be uploaded")
-  | .completing id _ lost, a => f.onComplete id lost a
-  | .checking, some (.found info) =>
-    f.moveTo (if info.size == f.plan.size then .done info.etag else .failed "another object is there")
-  | .checking, some .missing => f.moveTo (.failed "the upload did not complete")
-  | .checking, _ => f.retry (.failed "the object could not be checked")
-  | .aborting _ why, some .deleted => f.moveTo (.failed why)
-  | .aborting _ why, some (.refused _ "NoSuchUpload") => f.moveTo (.failed why)
-  | .aborting _ why, _ => f.retry (.failed (why ++ "; the abort was not confirmed"))
-  | .done _, _ | .failed _, _ => f
+  | some (.stored none) | some (.object ..) | some (.found _) | some .deleted | some (.listed _)
+  | some (.started _) | some (.completed _) | some (.parts _) | some .missing | some (.refused ..)
+  | some .unreadable | none => f.retry (.aborting id "a part could not be uploaded")
+
+def onComplete (f : Flow) (id : String) (m : Manifest) (lost : Bool) : Option Answer → Flow
+  | some (.completed etag) => f.moveTo (.done etag)
+  | some (.refused _ "NoSuchUpload") =>
+    f.moveTo (if lost then .checking m else .failed "the upload is gone")
+  | some (.refused status code) =>
+    if transient (.refused status code) then again lost else refused
+  | some .unreadable => again lost
+  | some (.stored _) | some (.object ..) | some (.found _) | some .deleted | some (.listed _)
+  | some (.started _) | some (.parts _) | some .missing => refused
+  | none => again true
+where
+  refused : Flow := f.moveTo (.aborting id "Complete was refused")
+  again (lost : Bool) : Flow :=
+    if f.attempts + 1 < f.maxAttempts then
+      { f with phase := .completing id m lost, attempts := f.attempts + 1 }
+    else f.moveTo (if lost then .checking m else .aborting id "Complete was refused")
+
+def onCheck (f : Flow) (m : Manifest) : Option Answer → Flow
+  | some (.found info) =>
+    f.moveTo (if info.etag.isSome && info.etag == etagOf m then .done info.etag
+      else .failed "the object there has another ETag")
+  | some .missing => f.moveTo (.failed "the upload did not complete")
+  | some (.stored _) | some (.object ..) | some .deleted | some (.listed _) | some (.started _)
+  | some (.completed _) | some (.parts _) | some (.refused ..) | some .unreadable | none =>
+    f.retry (.failed "the object could not be checked")
+
+def onAbort (f : Flow) (why : String) : Option Answer → Flow
+  | some .deleted | some (.refused _ "NoSuchUpload") => f.moveTo (.failed why)
+  | some (.stored _) | some (.object ..) | some (.found _) | some (.listed _) | some (.started _)
+  | some (.completed _) | some (.parts _) | some .missing | some (.refused ..) | some .unreadable
+  | none => f.retry (.failed (why ++ "; the abort was not confirmed"))
+
+/-- What the flow does with the answer to the call `next` gave, or with none by its deadline. -/
+def answer (f : Flow) (a : Option Answer) : Flow :=
+  match f.phase with
+  | .creating => f.onCreate a
+  | .uploading id done => f.onPart id done a
+  | .completing id m lost => f.onComplete id m lost a
+  | .checking m => f.onCheck m a
+  | .aborting _ why => f.onAbort why a
+  | .done _ | .failed _ => f
 
 /-- An upload of `size` bytes to `key`, cut as `Plan.auto` cuts it. -/
 def start (key : Key) (plan : Plan) (contentType : Option String := none)
@@ -240,6 +271,104 @@ def start (key : Key) (plan : Plan) (contentType : Option String := none)
 /-- How many calls the flow makes at most: each part, the create, the complete, a check and an
 abort, each up to `maxAttempts` times. -/
 def bound (f : Flow) : Nat := (f.plan.count + 4) * (f.maxAttempts + 1)
+
+theorem phase_retry {f : Flow} {p q : Phase} (h : (f.retry p).phase = q) : f.phase = q ∨ p = q := by
+  unfold retry at h
+  split at h
+  · exact .inl h
+  · exact .inr h
+
+theorem phase_again {f : Flow} {id : String} {m : Manifest} {lost : Bool} {q : Phase}
+    (h : (onComplete.again f id m lost).phase = q) :
+    q = .completing id m lost ∨ (lost = true ∧ q = .checking m)
+      ∨ q = .aborting id "Complete was refused" := by
+  unfold onComplete.again at h
+  split at h
+  · exact .inl h.symm
+  · cases lost <;> simp_all [moveTo]
+
+def Completed (f : Flow) (a : Option Answer) (etag : Option String) : Prop :=
+  (∃ id m lost, f.phase = .completing id m lost ∧ a = some (.completed etag))
+    ∨ ∃ m info tag, f.phase = .checking m ∧ a = some (.found info) ∧ etagOf m = some tag
+      ∧ info.etag = some tag ∧ etag = some tag
+
+local macro "routine " h:ident : tactic => `(tactic| first
+  | (simp [moveTo, onComplete.refused] at $h:ident; done)
+  | (rcases phase_retry $h with h | h <;> simp_all; done)
+  | (rcases phase_again $h with h | ⟨_, h⟩ | h <;> simp_all; done))
+
+theorem answer_done {f : Flow} {a : Option Answer} {etag : Option String}
+    (h : (f.answer a).phase = .done etag) : f.phase = .done etag ∨ Completed f a etag := by
+  unfold answer at h
+  split at h
+  · unfold onCreate at h
+    split at h <;> routine h
+  · unfold onPart uploaded at h
+    repeat' split at h
+    all_goals routine h
+  · next id m lost hp =>
+    unfold onComplete at h
+    split at h
+    · simp only [moveTo, Phase.done.injEq] at h
+      exact .inr (.inl ⟨id, m, lost, hp, by rw [h]⟩)
+    all_goals (repeat' split at h) <;> routine h
+  · next m hp =>
+    unfold onCheck at h
+    split at h
+    · next info =>
+      simp only [moveTo] at h
+      split at h
+      · next hc =>
+        simp only [Bool.and_eq_true, Option.isSome_iff_exists, beq_iff_eq] at hc
+        obtain ⟨⟨tag, ht⟩, he⟩ := hc
+        simp only [Phase.done.injEq] at h
+        exact .inr (.inr ⟨m, info, tag, hp, rfl, by rw [← he, ht], ht, by rw [← h, ht]⟩)
+      · simp at h
+    all_goals routine h
+  · unfold onAbort at h
+    split at h <;> routine h
+  all_goals exact .inl h
+
+/-- The flow asks `HEAD` only about a manifest whose Complete it sent. -/
+theorem checking_completing {f : Flow} {a : Option Answer} {m : Manifest}
+    (h : (f.answer a).phase = .checking m) :
+    f.phase = .checking m ∨ ∃ id lost, f.phase = .completing id m lost := by
+  unfold answer at h
+  split at h
+  · unfold onCreate at h
+    split at h <;> routine h
+  · unfold onPart uploaded at h
+    repeat' split at h
+    all_goals routine h
+  · next id m' lost hp =>
+    unfold onComplete at h
+    split at h
+    · routine h
+    · split at h <;> simp only [moveTo, Phase.checking.injEq, reduceCtorEq] at h
+      exact .inr ⟨id, lost, by rw [hp, h]⟩
+    all_goals (repeat' split at h) <;> routine h
+  · unfold onCheck at h
+    split at h
+    · simp only [moveTo] at h
+      split at h <;> simp at h
+    all_goals routine h
+  · unfold onAbort at h
+    split at h <;> routine h
+  all_goals simp_all
+
+/-- A run that ends `done` had a Complete answered `completed`, or a `HEAD` that answered the
+ETag a Complete of its manifest gives. -/
+theorem done_completed {f : Flow} {answers : List (Option Answer)} {etag : Option String}
+    (hf : f.phase ≠ .done etag) (h : (answers.foldl answer f).phase = .done etag) :
+    ∃ before a after, answers = before ++ a :: after
+      ∧ Completed (before.foldl answer f) a etag := by
+  induction answers generalizing f with
+  | nil => exact absurd h hf
+  | cons a rest ih =>
+    by_cases hd : (f.answer a).phase = .done etag
+    · exact ⟨[], a, rest, rfl, (answer_done hd).resolve_left hf⟩
+    · obtain ⟨before, b, after, rfl, hc⟩ := ih hd h
+      exact ⟨a :: before, b, after, rfl, hc⟩
 
 end Flow
 
