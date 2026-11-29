@@ -617,13 +617,12 @@ def run_generated(args, value):
         if "--json" in value:
             pathlib.Path(value["--json"]).write_text(json.dumps(report, indent=1) + "\n")
 
-    if "--baseline" in args:
-        how, word = verdict(PROOFS)
-        print(f"baseline proofs: {word}", flush=True)
-        if how != "passed":
-            report["baseline"].append(f"proofs on the code as it is: {word}")
-            save()
-            sys.exit(1)
+    how, word = verdict(PROOFS)
+    print(f"baseline proofs: {word}", flush=True)
+    if how != "passed":
+        report["baseline"].append(f"proofs on the code as it is: {word}")
+        save()
+        sys.exit(1)
     end = time.monotonic() + 60 * float(value.get("--minutes", 1e9))
     for name, path, i, changed, span, claims in mutants:
         if time.monotonic() > end:

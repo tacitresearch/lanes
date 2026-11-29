@@ -234,7 +234,7 @@ jobs:
         env:
           MINUTES: ${{ inputs.generated-minutes || '150' }}
         run: >-
-          python3 scripts/mutants.py --generated --baseline
+          python3 scripts/mutants.py --generated
           --shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }}
           --start "$(( $(date -u +%s) / 86400 * 12 ))" --minutes "$MINUTES"
           --json "$RUNNER_TEMP/theorems-${{ matrix.shard }}.json"
