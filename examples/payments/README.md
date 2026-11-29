@@ -39,26 +39,32 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 | `STRIPE_SECRET_KEY` | required | the account's secret key |
 | `STRIPE_WEBHOOK_SECRET` | required | the endpoint's secret |
 | `STRIPE_URL` | `https://api.stripe.com` | Stripe's origin |
-| `STRIPE_KEY_PREFIX` | `shop-` | before a charge's id in its key |
+| `STRIPE_NAME` | `shop` | the shop's name at the account |
 | `SHOP_CURRENCY` | `usd` | every order's currency |
-| `SHOP_PAYMENT_METHOD` | unset | confirms every charge at once |
+| `SHOP_PAYMENT_METHOD` | `pm_card_visa` | what every order is charged to |
+| `SHOP_CUSTOMER` | unset | the customer the method is saved to |
 | `LANES_HOST` | `127.0.0.1` | the address to listen on |
 | `LANES_MIGRATIONS` | `migrations` | the directory of `.sql` files |
 
-- Stripe remembers an idempotency key by the account for 24 hours. A database made again that
-  charges the same account takes another `STRIPE_KEY_PREFIX`, or its first charges are answered
-  with the earlier database's payments.
-- With `SHOP_PAYMENT_METHOD` unset a payment waits in `requires_payment_method` for the
-  customer's browser to confirm it, which this example has no page for. In test mode,
-  `SHOP_PAYMENT_METHOD=pm_card_visa` confirms each charge on the server.
+- `STRIPE_NAME` is before a charge's id in its idempotency key and in each payment's metadata.
+  Stripe keeps a key by the account, and sends the endpoint every payment's events. A second
+  database that charges the same account takes another name: its charges would otherwise be
+  answered with the first's payments, and its orders paid by them.
+- Every order is charged to one payment method, on the server, with the customer absent. A
+  shop that keeps its customers' methods would name each order's. `pm_card_visa` works in test
+  mode only.
+- A charge is sent only within 12 hours of its order's placing (`Config.key_ms`). Stripe
+  forgets an idempotency key after 24, so a later repeat could be a second payment. A charge
+  that old is left failed, for a person to resolve.
 - `STRIPE_URL=http://127.0.0.1:12111` runs the shop against stripe-mock, which answers every
   charge and sends no webhook.
 
 ## How it works
 
 - `Shop.lean`: the tables, one transaction per request, and what the worker makes of an answer.
-  `Config.create` is the PaymentIntent of a charge, with the order in its metadata, and `hook?`
-  reads the charge back from a webhook's event.
+  `Config.create` is the PaymentIntent of a charge, with the shop's name, the order and when
+  it was placed in its metadata. `Config.hook?` reads the charge back from a webhook's event,
+  and reads nothing from a payment without the shop's name.
 - `Shop/Web.lean`: the shop over HTTP, in pure functions. A webhook is verified
   (`Stripe.verified`) against the time the server stamped on the request.
 - `Shop/Serve.lean` runs the requests on PostgreSQL through the typed store's driver and starts
@@ -69,13 +75,17 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
 
 - Proved (`Shop/Proofs.lean`): the service makes at most one payment for each order, in every
   run the payment model allows, with retries, lost commits and restarts
-  (`Shop.charged_at_most_once`). A webhook about the payment made for a charge names that charge
-  (`Shop.hook?_create`).
+  (`Shop.charged_at_most_once`). A webhook about the payment the shop made for a charge names
+  that charge, another shop's says nothing, and a webhook changes only an order of its
+  payment's amount (`Shop.hook?_create`, `Shop.hook?_other`, `Shop.hook?_named`,
+  `Shop.settle_amount`).
 - Checked (`Check.lean`): beside the store's model and the payment model, no order is charged
   twice, an order paid has a payment that succeeded, and an order is paid.
 - Tested over HTTP on a database in memory (`Http.Loopback`): an order placed twice under its
-  key, refused under another; webhooks forged, late, repeated and about no order.
+  key, refused under another; webhooks forged, late, repeated, of another amount, about no
+  order, and about another shop's payment for an order of the same number.
 - Tested as served, on PostgreSQL and the fake Stripe: an order is charged once, under one key,
   when Stripe answers `429` first and when its answer is lost; the answer to a charge pays
-  nothing and the webhook does; after a restart nothing is charged again.
+  nothing and the webhook does; after a restart nothing is charged again; a charge past its
+  key's time is not sent.
 - Not tested: Stripe itself. A run in Stripe's test mode needs a test key.

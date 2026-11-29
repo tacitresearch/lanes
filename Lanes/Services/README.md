@@ -17,7 +17,7 @@ README that names its client, its model and its oracle, and says which of two it
 | `Lanes/Services/S3/` | S3, for any S3-compatible store: calls, multipart and browser uploads | checked: model plus oracle |
 | `Lanes/Services/Aws/` | AWS: SES; role credentials, SQS's calls, CloudFront's signed links | SES checked: model plus oracle; the rest client only |
 | `Lanes/Services/Oidc/` | Sign-in presets: Google and GitHub | client only |
-| `Lanes/Services/Stripe/` | Stripe: a PaymentIntent made under an idempotency key, and its webhooks | checked: model plus oracle; the model's keys are owed to Stripe's test mode |
+| `Lanes/Services/Stripe/` | Stripe: a PaymentIntent made under an idempotency key, and its webhooks | the client checked by oracles; the model has no recorded run (issue #411) |
 
 The rules:
 

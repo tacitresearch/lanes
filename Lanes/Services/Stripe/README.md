@@ -1,7 +1,9 @@
 # Stripe
 
-Status: **checked: model plus oracle**. `examples/payments` proves a property against the model
-and runs on the client. Its tests are `Tests/Stripe.lean`.
+Status: a client checked against two oracles, and a model with **no recorded run**. Nothing
+here has run against Stripe: the model's keys and a payment's moves wait for a run in test mode
+(issue #411). `examples/payments` proves a property against the model and runs on the client.
+Its tests are `Tests/Stripe.lean`.
 
 - **Client**: `Client.lean`, `IO/Client.lean`. It makes a PaymentIntent
   (`POST /v1/payment_intents`) under an idempotency key, and reads a webhook: its signature
@@ -14,7 +16,18 @@ and runs on the client. Its tests are `Tests/Stripe.lean`.
 - **Fake**: `Testing.lean`, for an application's tests. It honours idempotency keys, and
   Stripe's test payment methods say what becomes of a payment.
 - **Oracle**: Stripe's Python library for the request and the signature, and stripe-mock for the
-  request against Stripe's OpenAPI description (`oracles/README.md`, "Stripe").
+  request against Stripe's OpenAPI description (`oracles/README.md`, "Stripe"). Neither checks
+  the model.
+
+## What the client can finish
+
+One kind of payment: confirmed at once on the server, with the customer absent.
+
+- In test mode, with one of Stripe's test methods, as `pm_card_visa`.
+- Live, with a payment method saved to a customer: `Create.customer` names the customer, and
+  the request is `off_session`, so a card that asks for the customer is declined.
+- It makes no payment for a browser to confirm. It does not read a PaymentIntent's
+  `client_secret`, and has no retrieve, list, capture, cancel or refund (issue #325).
 
 ## What the client proves, and what it assumes
 
@@ -22,15 +35,18 @@ Proved (`ClientSound.lean`):
 
 - The form Stripe is sent reads back as exactly the fields of the payment (`call_form`), under
   the key given (`call_key`).
-- Two jobs never share an idempotency key (`jobKey_injective`).
+- Two jobs never share an idempotency key, of one application or of two (`jobKey_injective`).
+- An attempt sent is sent before Stripe forgets a key first sent when the job's work was made
+  (`sendable_live`).
 - A webhook is taken only when its header carries the HMAC, under the endpoint's secret, of its
   body and a time no more than the tolerance ago (`verified_signed`).
 - An event read is one the payment model reports (`event?_reported`).
 
 Assumed, and owed to a run in Stripe's test mode (issue #411):
 
-- Stripe behaves as `Payments.lean` says. stripe-mock reads no idempotency key, so nothing here
-  checks the model's keys against Stripe.
+- Stripe behaves as `Payments.lean` says: a repeat under a key is answered as the first was, and
+  a payment moves only as the lifecycle allows.
+- Stripe takes the request as stripe-mock's validator does, and runs it as documented.
 - A webhook's event has the shape `event?` reads: `type`, and the PaymentIntent in
   `data.object` with its `id`, `status`, `amount` and `metadata`.
 
@@ -48,16 +64,28 @@ Assumed, and owed to a run in Stripe's test mode (issue #411):
 - A `401`, a `400` and a `429` are read as unknown, though Stripe made no payment. The model has
   no answer that says a first request did nothing. A job answered so is attempted again under its
   key, until its attempts run out (issue #412).
-- The client has no retrieve, list, capture, cancel or refund (issue #325).
-- Stripe forgets an idempotency key after 24 hours, and the model's keys do not expire (issue
-  #325). A job's lease and backoff are far shorter.
-- Stripe remembers a key by the account. Two databases that charge one account take two prefixes
-  (`perform`'s `keyPrefix`), or a job of one is answered with the other's payment.
+
+## Keys
+
+- A job's key is the application's name, a colon and the job's id (`jobKey`). A name has no
+  colon and at most 200 characters (`Name.of?`), so no two names and ids make one key.
+- Stripe keeps a key by the account. Two databases that charge one account take two names, or
+  a job of one is answered with the other's payment.
+- Stripe forgets a key after 24 hours, and the model's keys do not expire (issue #325). So an
+  attempt is sent only within `key_ms` of the making of its job's work (`sendable`), which is
+  under 24 hours by its type. Past it nothing is sent: the attempt has no answer, and the job
+  fails when its attempts run out, for a person to resolve. This rests on the wall clocks of
+  the instance that wrote the job and the one that attempts it.
+
+## Webhooks
+
+Stripe sends an endpoint the events of every PaymentIntent of the account. An application
+tells its own by what it wrote in the payment's metadata: `examples/payments` writes its name
+there, and takes a webhook only with that name and for an order of the payment's amount.
 
 ## A payment from an outbox
 
 The charge is a job written in the transaction that places the order, and the outbox's worker
-(`Lanes/Db/Worker.lean`) performs it through `Stripe.perform`. The job's id, after a prefix, is
-the idempotency key, the same at every attempt. `Worker.once_each` says each job takes effect at
-most once at a service that honours keys. An order is paid by Stripe's webhook, never by the
-answer to the charge. `examples/payments` is that shop.
+(`Lanes/Db/Worker.lean`) performs it through `Stripe.perform`. `Worker.once_each` says each job
+takes effect at most once at a service that honours keys. An order is paid by Stripe's webhook,
+never by the answer to the charge. `examples/payments` is that shop.

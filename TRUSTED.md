@@ -192,7 +192,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 - **Trusted:**
   - It prints and logs no request and no secret key.
-  - It makes one call for each attempt, under the key `Stripe.jobKey` gives the job.
+  - It makes one call for each attempt, under the key `Stripe.jobKey` gives the job, and none
+    when `Stripe.sendable` says no of the wall clock's time. A clock that cannot be read sends
+    nothing.
   - It hands back what `Stripe.interpret` reads, or `none` when there is no response by the
     attempt's deadline.
 - **Not tested:** Stripe itself. The handler runs against a fake (`Tests/Stripe.lean`) and
@@ -560,9 +562,9 @@ against their RFCs' vectors and libpq's answers, not proved.
   assumed, and checked against recorded runs (`oracles/README.md`), with these limits:
   - Moto, which the S3, multipart, SES and SQS models are checked against, is a reference, not
     AWS.
-  - The payment model's keys and webhooks are tested only against a fake Stripe and runs
-    written by hand: stripe-mock, which the model is checked against, reads no idempotency key
-    and sends no webhook. A payment service's idempotency keys expire after 24 hours, and the
+  - The payment model is tested only against a fake Stripe and runs written by hand.
+    stripe-mock reads no idempotency key, runs no payment and sends no webhook, so no run of
+    the model is recorded from it. A payment service's idempotency keys expire after 24 hours, and the
     model's do not.
   - SES takes no idempotency key, so the model gives every send an effect of its own.
   - The object store's model assumes read-after-write, as S3 has promised since December 2020

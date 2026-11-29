@@ -41,7 +41,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/aiosmtpd` | Python's `email` package, and aiosmtpd | Python 3.13's standard library (`main.py` refuses another; CI sets it up), aiosmtpd 1.4.6 | `oracles/aiosmtpd/requirements.txt` | Messages as a mail reader reads them (`oracles/aiosmtpd/main.py`); the SMTP client's sessions with a server (`oracles/aiosmtpd/live.py`, recorded in `oracles/aiosmtpd/*.txt`) |
 | `oracles/websockets` | websockets, its Sans-I/O protocol | 15.0.1 | `oracles/websockets/requirements.txt` | A WebSocket server's side of a connection: frames, fragments, control frames and close codes |
 | `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
-| `oracles/stripe` | Stripe's Python library, and stripe-mock | stripe 17.1.0; stripe-mock 0.206.0 | `oracles/stripe/requirements.txt`, `oracles/stripe/run.sh` | the Stripe client's request and its check of a webhook's signature (`oracles/stripe/main.py`); the recorded run of the client against stripe-mock |
+| `oracles/stripe` | Stripe's Python library, and stripe-mock | stripe 17.1.0; stripe-mock 0.206.0 | `oracles/stripe/requirements.txt`, `oracles/stripe/run.sh` | the Stripe client's request and its check of a webhook's signature (`oracles/stripe/main.py`); the requests stripe-mock took and refused |
 | `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
 | `oracles/unicode` | Python's `str.casefold` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py` | Unicode's full case folding |
 | `oracles/publicsuffix` | The Public Suffix List's own tests, `tests/test_psl.txt` | the list's commit `5138c39538e3` | `scripts/public-suffix-list.py`, which writes it with the rules | the public suffixes and registrable domains of `Lanes/Lib/Net/PublicSuffix.lean` |
@@ -212,7 +212,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/S3/Xml.lean` | `oracles/go/xml` | |
 | `Lanes/Services/Stripe.lean` | | Imports the modules below |
 | `Lanes/Services/Stripe/Client.lean` | `oracles/stripe` | See "Stripe" below |
-| `Lanes/Services/Stripe/Payments.lean` | `oracles/stripe/stripe-mock.jsonl` | One request under each key only; see "Stripe" below |
+| `Lanes/Services/Stripe/Payments.lean` | | Owed: no recorded run until a run in test mode (issue #411); see "Stripe" below |
 | `Lanes/Services/Stripe/Testing.lean` | | A fake for tests, not a client |
 
 ### Stripe
@@ -227,14 +227,16 @@ Two references, and what neither checks.
   with several signatures, and edited.
 - Known: the library reads a header's time with Python's `int`, which takes a sign, blanks,
   underscores and any number of digits. Ours takes 1 to 18 digits.
-- **stripe-mock** (`Tests/Oracle/Service/Stripe.lean`, a service oracle, `oracles/stripe/run.sh`).
-  It validates each request against Stripe's OpenAPI description of `POST /v1/payment_intents`
-  and takes ours: plain, with metadata, and confirmed at once. `Stripe.interpret` reads the
-  PaymentIntent it answers with. The run is one the payment model allows.
-- Known: stripe-mock keeps no state and reads no idempotency key. It answers a repeat under a
-  key with another payment, which the model refuses. So the model's keys are not checked
-  against it, and neither are a payment's moves: every payment it answers is in
-  `requires_payment_method`.
+- **stripe-mock** (`Tests/Oracle/Service/Stripe.lean`, `oracles/stripe/run.sh`). It validates a
+  request against Stripe's OpenAPI description of `POST /v1/payment_intents`. It takes each
+  request the client writes: a payment, one with metadata, one of a customer's saved method.
+  It refuses the same request with a field Stripe does not have, and without its currency.
+  `Stripe.interpret` reads the PaymentIntent it answers with. The record is each request's
+  fields and status, and `lake test` checks that the client still writes the fields taken.
+- **The payment model has no recorded run.** stripe-mock answers from fixtures. It reads no
+  idempotency key, so a repeat under a key gets another payment, and a card that succeeds is
+  answered in `requires_payment_method`. The oracle checks both as known differences, and
+  checks no run against the model.
 - Owed, to Stripe's test mode, which needs the owner's key: a repeat under a key, a repeat that
   asks for something else, a `402`, the statuses after a confirmation, and a webhook's event as
   Stripe sends it. `Stripe.event?` reads an event by Stripe's documentation, and the fake
