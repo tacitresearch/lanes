@@ -548,7 +548,6 @@ theorem Keys.no_fetch_within (k : Keys) (settings : Settings) (t : Nat)
   have := Keys.lookup_fetch hf t rfl
   omega
 
-/-- What to check a token of `provider` naming `kid` with, a fetch recorded before it is made. -/
 def Keys.claim (all : List (String × Keys)) (settings : Settings) (provider : String) (now_ms : Nat)
     (kid : Option String) : Lookup × List (String × Keys) :=
   let held := (all.lookup provider).getD {}
@@ -556,7 +555,6 @@ def Keys.claim (all : List (String × Keys)) (settings : Settings) (provider : S
   | .use keys => (.use keys, all)
   | .fetch => (.fetch, (provider, held.fetched now_ms none) :: all.filter (·.1 != provider))
 
-/-- The keys of `provider` after its JWK Set's URL answered `got`. -/
 def Keys.put (all : List (String × Keys)) (provider : String) (now_ms : Nat)
     (got : Option Response) : List Jose.Jwk × List (String × Keys) :=
   let k := ((all.lookup provider).getD {}).fetched now_ms (keysAnswer got)

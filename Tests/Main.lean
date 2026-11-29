@@ -187,16 +187,6 @@ def main (args : List String) : IO UInt32 := do
     report args (pure ++ (← live)) pure.length
   | ["fast"] => report args (pure ++ (← impure))
   | ["live"] => report args (← live)
-  | ["oauth"] =>
-    let t0 ← IO.monoMsNow
-    let b := Tests.OAuth.Model.browsers
-    IO.println s!"browsers {repr b.verdict} states={b.states} witnesses={b.witnesses.length} failure={b.failure.isSome}"
-    IO.println s!"{(← IO.monoMsNow) - t0} ms"
-    let t1 ← IO.monoMsNow
-    let p := Tests.OAuth.Model.provider
-    IO.println s!"provider {repr p.verdict} states={p.states} witnesses={p.witnesses.length} failure={p.failure.isSome}"
-    IO.println s!"{t1 - t0} ms, {(← IO.monoMsNow) - t1} ms"
-    report args Tests.OAuth.tests
   | _ =>
     IO.eprintln "usage: lanesTest [fast|live] [--json]"
     return 2

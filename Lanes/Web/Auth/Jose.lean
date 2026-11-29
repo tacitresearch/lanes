@@ -162,7 +162,6 @@ theorem Compact.read_alg {token : String} {c : Compact} (h : Compact.read token 
 def candidates (keys : List Jwk) (c : Compact) : List Jwk :=
   keys.filter fun k => k.fits c.alg && (c.kid.isNone || k.kid == c.kid)
 
-/-- Whether a key of `keys` that may check the token does. -/
 def Compact.verify (c : Compact) (keys : List Jwk) : Except Refusal Unit :=
   if (candidates keys c).isEmpty then .error .unknownKey
   else if (candidates keys c).any fun k => k.key.verifies c.signed c.signature then .ok ()

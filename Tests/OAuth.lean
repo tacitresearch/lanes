@@ -409,7 +409,6 @@ victim's state, and has the victim's browser present its own (login CSRF); each 
 
 namespace Model
 
-/-- How the provider answers a code's exchange: in time, not at all, or once the ticket expired. -/
 inductive Told where
   | user
   | nothing
@@ -461,7 +460,6 @@ def Told.at_ms : Told → Nat
   | .nothing => 0
   | .late => 10
 
-/-- The callback's decisions once its code is exchanged, in the order of `SignIn.finish`. -/
 def finished (used : Used) (t : Ticket) (told : Told) : Except OAuth.Refusal Identity × Used :=
   match Callback.exchanged source told.answer with
   | .error why => (.error why, used)
@@ -518,21 +516,26 @@ def check (inputs : List In) (reached : List (String × (State → List Out → 
 /-- The attacker presents the victim's state, and the victim's browser the attacker's. -/
 def browsers :=
   check [.begin 0 0, .callback 0 0, .callback 1 0, .begin 1 1, .callback 0 1, .answered 0 .user,
-      .answered 0 .nothing]
-    [ ("the victim signs in", fun _ out => out.contains (.accepted 0 0)),
-      ("the attacker's browser is refused the victim's state", fun _ out =>
+      .answered 1 .user]
+    [ ("the attacker's browser, with no ticket, is refused the victim's state", fun _ out =>
         out.contains (.refused 1 0 OAuth.Refusal.unknownState.describe)),
-      ("a provider that does not answer refuses the sign-in", fun _ out =>
-        out.contains (.refused 0 0 (OAuth.Refusal.token "no answer").describe)) ]
+      ("the attacker's browser, with its own ticket, is refused the victim's state", fun _ out =>
+        out.contains (.refused 1 0 OAuth.Refusal.otherBrowser.describe)),
+      ("the victim's browser, with its own ticket, is refused the attacker's state", fun _ out =>
+        out.contains (.refused 0 1 OAuth.Refusal.otherBrowser.describe)),
+      ("the victim signs in, and the edge restarts", fun s out =>
+        out.contains (.accepted 0 0) && s.epoch == 1) ]
 
-/-- Two callbacks of one state, whose provider answers each in time or late. -/
+/-- Two callbacks of one state, each answered in time, late, or not at all. -/
 def provider :=
   check [.begin 0 0, .callback 0 0, .callback 0 0, .answered 0 .user, .answered 0 .user,
-      .answered 0 .late]
+      .answered 0 .late, .answered 0 .nothing]
     [ ("two callbacks of one state have their codes at the provider at once", fun s _ =>
         s.asked.length == 2),
       ("a replay is refused", fun _ out =>
         out.contains (.accepted 0 0) && out.contains (.refused 0 0 OAuth.Refusal.used.describe)),
+      ("a provider that does not answer refuses the sign-in", fun _ out =>
+        out.contains (.refused 0 0 (OAuth.Refusal.token "no answer").describe)),
       ("a sign-in whose ticket expires while its code is exchanged is refused", fun _ out =>
         out.contains (.refused 0 0 OAuth.Refusal.expired.describe)) ]
 
@@ -543,8 +546,8 @@ def modelTests : List (String × Bool) :=
       Model.browsers.ok),
     ("oauth model: no state twice whatever the provider answers two callbacks at once, and a restart",
       Model.provider.ok),
-    ("oauth model: the checks are not vacuous: each reaches its three witnesses",
-      Model.browsers.witnesses.length == 3 && Model.provider.witnesses.length == 3) ]
+    ("oauth model: the checks are not vacuous: each reaches its four witnesses",
+      Model.browsers.witnesses.length == 4 && Model.provider.witnesses.length == 4) ]
 
 def tests : List (String × Bool) := flowTests ++ callbackTests ++ keysTests ++ claimTests ++ edgeTests ++ modelTests
 

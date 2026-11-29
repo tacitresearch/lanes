@@ -195,7 +195,6 @@ theorem check_ok_iff {x : Expect} {c : Claims} {id : Identity} :
     simp only [h1, h2, h3', h5', h6, h4', not_true_eq_false, Bool.not_true, ite_false,
       bne_self_eq_false, Bool.false_eq_true]
 
-/-- The identity a token read gives, if a key of `keys` signed it and every claim passes. -/
 def accept (keys : List Jose.Jwk) (x : Expect) (c : Jose.Compact) : Except Refusal Identity :=
   match c.verify keys with
   | .error why => .error (.jose why)
