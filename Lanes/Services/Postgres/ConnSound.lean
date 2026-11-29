@@ -17,8 +17,10 @@ What a connection to PostgreSQL promises, for every configuration and every sequ
   (`Conn.messages_ends`), and a `BEGIN` sent with a statement is that statement as it is sent
   alone, after `BEGIN`'s `Parse`, `Bind` and `Execute` (`Conn.messages_beginThen`);
 - a statement is bound to a name only when the connection holds its text under that name
-  (`Conn.use_prepared`), is parsed under a name only with no request in flight, under the next
-  free name (`Conn.use_prepare`), and no more than `prepared_max` are held (`Conn.run_prepared`);
+  (`Conn.use_prepared`), is parsed under a name only with no request in flight, under the
+  digest of its text (`Conn.use_prepare`), and no more than `prepared_max` are held
+  (`Conn.run_prepared`); what is held only grows at its end (`Conn.step_grows`), each text under
+  its digest (`Conn.run_named`);
 - `committed` is answered only to a `COMMIT` the server answered `COMMIT` without an error, from a
   transaction in progress that had not failed, with a `ReadyForQuery` that then says idle
   (`Conn.step_committed`, from `Conn.outcome_committed`);
@@ -91,6 +93,13 @@ theorem answers_reply {id : Nat} {r : Reply} (h : ∀ why, r ≠ .refused why) :
     answers [.reply id r] = [id] := by
   cases r <;> simp_all [answers]
 
+theorem queries_cons_reply (id : Nat) (r : Reply) (l : List Action) :
+    queries (.reply id r :: l) = queries l := rfl
+
+theorem answers_cons_reply {id : Nat} {r : Reply} (h : ∀ why, r ≠ .refused why) (l : List Action) :
+    answers (.reply id r :: l) = id :: answers l := by
+  cases r <;> simp_all [answers]
+
 theorem outcome_ne_refused (p : Pending) (before after : TxStatus) (why : Refusal) :
     outcome cfg p before after ≠ .refused why := by
   unfold outcome
@@ -111,6 +120,8 @@ theorem onReply_fifo (c : Conn) (p : Pending) (rest : List Pending) (hq : c.queu
     | exact fail_fifo c _
     | exact same_fifo c _ (by simp [ids, hq]) [] rfl rfl
     | (simp [Fifo, ids, hq, answers_reply (outcome_ne_refused cfg _ _ _)]; done)
+    | (simp [Fifo, ids, hq, queries_unknown, answers_unknown, queries_cons_reply,
+        answers_cons_reply (r := .stale _) (by simp)]; done)
 
 theorem onMessage_fifo (c : Conn) (m : Backend) : Fifo c (onMessage cfg c m) := by
   unfold onMessage
@@ -285,10 +296,10 @@ theorem onReply_committed {c : Conn} {p : Pending} {rest : List Pending} {m : Ba
     | exact absurd h not_mem_fail_committed
     | simp at h
     | skip
-  rename_i status
-  obtain ⟨hid, hout⟩ := h
-  obtain ⟨hk, herr, htag, hbefore, hafter⟩ := outcome_committed cfg hout.symm
-  exact ⟨by rw [hafter], hbefore, hid.symm, hk, htag, herr⟩
+  all_goals
+    obtain ⟨hid, hout⟩ := h
+    obtain ⟨hk, herr, htag, hbefore, hafter⟩ := outcome_committed cfg hout.symm
+    exact ⟨by rw [hafter], hbefore, hid.symm, hk, htag, herr⟩
 
 theorem onMessage_committed {c : Conn} {m : Backend} {id : Nat}
     (h : .reply id .committed ∈ (onMessage cfg c m).2) : Commits c m id := by
@@ -525,9 +536,23 @@ theorem messages_beginThen (isolation : Isolation) (first : Statement) (u : Use)
 
 /-! ## Prepared statements -/
 
+theorem mem_of_lookup {l : List (String × String)} {k v : String} (h : l.lookup k = some v) :
+    (k, v) ∈ l := by
+  induction l with
+  | nil => simp at h
+  | cons x xs ih =>
+    obtain ⟨a, b⟩ := x
+    simp only [List.lookup_cons] at h
+    split at h
+    · rename_i heq
+      simp only [Option.some.injEq] at h
+      rw [← h, beq_iff_eq.mp heq]
+      exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (ih h)
+
 /-- A statement is bound to a name only when `prepared` holds its text under that name. -/
 theorem use_prepared {c : Conn} {r : Request} {name : String} (h : use cfg c r = .prepared name) :
-    ∃ s n, Request.statement? r = some s ∧ c.prepared[n]? = some s.sql ∧ name = statementName n := by
+    ∃ s, Request.statement? r = some s ∧ (s.sql, name) ∈ c.prepared := by
   unfold use at h
   split at h
   · rename_i s hs
@@ -535,33 +560,40 @@ theorem use_prepared {c : Conn} {r : Request} {name : String} (h : use cfg c r =
     · cases h
     · split at h
       · rename_i n hn
-        cases h
-        obtain ⟨hlt, heq, -⟩ := List.findIdx?_eq_some_iff_getElem.mp hn
-        exact ⟨s, n, hs, by rw [List.getElem?_eq_getElem hlt, beq_iff_eq.mp heq], rfl⟩
-      · split at h <;> cases h
+        exact ⟨s, hs, mem_of_lookup (Use.prepared.inj h ▸ hn)⟩
+      · split at h <;> nomatch h
   · cases h
 
 /-- A statement is parsed under a name only with no request in flight, with room for it, under
-the name of the next place in `prepared`. -/
+the digest of its text. -/
 theorem use_prepare {c : Conn} {r : Request} {name : String} (h : use cfg c r = .prepare name) :
-    c.queue = [] ∧ c.prepared.length < cfg.prepared_max ∧ name = statementName c.prepared.length := by
+    c.queue = [] ∧ c.prepared.length < cfg.prepared_max
+      ∧ ∃ s, Request.statement? r = some s ∧ name = statementName s.sql := by
   unfold use at h
   split at h
-  · split at h
+  · rename_i s hs
+    split at h
     · cases h
     · split at h
-      · cases h
+      · nomatch h
       · split at h
         · rename_i hroom
-          cases h
-          exact ⟨by simpa using hroom.1, hroom.2, rfl⟩
+          exact ⟨by simpa using hroom.1, hroom.2, s, hs, (Use.prepare.inj h).symm⟩
         · cases h
   · cases h
 
 theorem preparing_prepare {r : Request} {u : Use} (h : (Request.preparing r u).isSome = true) :
     ∃ name, u = .prepare name := by
-  unfold Request.preparing at h
-  split at h <;> simp_all
+  cases u with
+  | prepare name => exact ⟨name, rfl⟩
+  | once =>
+    cases r <;>
+      simp [Request.preparing, Request.messages, Statement.messages, beginMessages, parses,
+        Use.parses, Use.name, List.findIdx?_cons] at h
+  | prepared name =>
+    cases r <;>
+      simp [Request.preparing, Request.messages, Statement.messages, beginMessages, parses,
+        Use.parses, Use.name, List.findIdx?_cons] at h
 
 /-- The statements held and those being parsed under a name are within `prepared_max`. -/
 def Room (c : Conn) : Prop :=
@@ -659,6 +691,98 @@ theorem run_prepared (events : List Event) :
     · simp
     · split <;> simp)
   exact Nat.le_trans (Nat.le_add_right _ _) h
+
+/-- `c'` holds what `c` holds, then more texts, each under the digest of its text. -/
+def Grows (c c' : Conn) : Prop :=
+  ∃ more : List String, c'.prepared = c.prepared ++ more.map fun sql => (sql, statementName sql)
+
+theorem Grows.same {c c' : Conn} (h : c'.prepared = c.prepared) : Grows c c' :=
+  ⟨[], by simp [h]⟩
+
+theorem Grows.trans {a b d : Conn} (h : Grows a b) (h' : Grows b d) : Grows a d := by
+  obtain ⟨m, hm⟩ := h
+  obtain ⟨m', hm'⟩ := h'
+  exact ⟨m ++ m', by simp [hm', hm]⟩
+
+theorem onMessage_grows (c : Conn) (m : Backend) : Grows c (onMessage cfg c m).1 := by
+  unfold onMessage
+  split
+  case h_7 =>
+    split
+    · unfold onReply
+      cases m <;> (try simp only) <;> (repeat' split) <;>
+        first | exact .same rfl | exact ⟨[_], rfl⟩
+    · cases m <;> (try simp only) <;> exact .same rfl
+  all_goals
+    (try unfold onAuth) <;> (try unfold onSasl) <;> (try unfold onSaslFinal) <;>
+      cases m <;> (try simp only) <;> (repeat' split) <;> exact .same rfl
+
+theorem drain_grows (fuel : Nat) (c : Conn) : Grows c (drain cfg fuel c).1 := by
+  induction fuel generalizing c with
+  | zero => exact .same rfl
+  | succ fuel ih =>
+    unfold drain
+    split
+    · exact .same rfl
+    · split
+      · exact .same rfl
+      · exact .same rfl
+      · split
+        · exact .same rfl
+        · rename_i next _ _ m _
+          exact Grows.trans (a := c) (onMessage_grows cfg { c with pos := next } m) (ih _)
+
+/-- A step leaves what the connection holds as it is, and adds only at its end, each text under
+the digest of that text. -/
+theorem step_grows (c : Conn) (e : Event) : Grows c (step cfg c e).1 := by
+  cases e with
+  | submit i r =>
+    simp only [step, submit]
+    repeat' split
+    all_goals exact .same rfl
+  | received bytes =>
+    simp only [step]
+    split
+    · exact .same rfl
+    · split
+      · rcases beforeTls_cases c bytes with e | ⟨w, e⟩ | e <;> rw [e] <;> exact .same rfl
+      · split
+        · exact .same rfl
+        · exact Grows.trans (a := c) (b := receive bytes c) (.same rfl) (drain_grows cfg _ _)
+  | secured p a =>
+    simp only [step]
+    split
+    · exact .same rfl
+    · rcases secure_cases cfg c p a with ⟨w, e⟩ | ⟨_, _, e⟩ <;> rw [e] <;> exact .same rfl
+  | stop =>
+    simp only [step]
+    split
+    · exact .same rfl
+    · split <;> exact .same rfl
+  | _ =>
+    simp only [step]
+    split
+    · exact .same rfl
+    · exact .same rfl
+
+theorem run_grows (c : Conn) (events : List Event) : Grows c (run cfg c events).1 := by
+  induction events generalizing c with
+  | nil => exact .same rfl
+  | cons e rest ih => exact Grows.trans (step_grows cfg c e) (ih _)
+
+/-- Every text a connection holds, it holds under the digest of that text. -/
+theorem run_named (events : List Event) :
+    ∀ p ∈ (run cfg (start cfg).1 events).1.prepared, p.2 = statementName p.1 := by
+  obtain ⟨more, h⟩ := run_grows cfg (start cfg).1 events
+  have empty : (start cfg).1.prepared = [] := by
+    dsimp only [start]
+    split
+    · rfl
+    · split <;> rfl
+  intro p hp
+  rw [h, empty, List.nil_append, List.mem_map] at hp
+  obtain ⟨sql, -, rfl⟩ := hp
+  rfl
 
 /-! ## Closing -/
 

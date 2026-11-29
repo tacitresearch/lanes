@@ -44,18 +44,20 @@ takes one round trip fewer:
 - Its reply is the statement's rows, or the error of the one that failed. `BEGIN` gives no rows
   and its tag is replaced by the statement's.
 
-A statement that asks for it (`Statement.prepare`) is parsed once a connection, under a name
-the connection gives it, and bound to that name at each later use, so that the server parses and
-plans its text once:
+A statement that asks for it (`Statement.prepare`) is parsed once a connection, under a name,
+and bound to that name at each later use, so that the server parses and plans its text once:
 
-- `prepared` holds the texts the server has parsed, the `n`th under `statementName n`. A text
-  enters it when the server's `ParseComplete` for its `Parse` is read, and never leaves: the
-  server keeps a named statement through errors and rollbacks, until the connection ends.
-- A text is parsed under a name only by a request sent with none in flight, so one name is
-  never asked for twice. A text not in `prepared` is otherwise parsed at its use, as is every
-  text once `prepared_max` are held.
-- The connection sends no `DEALLOCATE` and no `DISCARD`. With a pooler that gives one session's
-  statements to another connection, `prepared_max` is 0.
+- The name is a digest of the text (`statementName`), so a name the server holds, however it
+  came to hold it, holds that text or one of the same digest.
+- `prepared` holds the texts the server has parsed, each with its name. A text enters it when
+  the server's `ParseComplete` for its `Parse` is read, and never leaves: the server keeps a
+  named statement through errors and rollbacks, until the connection ends.
+- A text is parsed under a name only by a request sent with none in flight. A text not in
+  `prepared` is otherwise parsed at its use, as is every text once `prepared_max` are held.
+- The server may stop agreeing with `prepared`: `DISCARD ALL` or a pooler drops a name
+  (`26000`), a column's type changes under a plan (`0A000`), or the session already held the
+  name (`42P05`). A request that used a name and is answered one of these is answered `stale`
+  with the error, and the connection closes (`staleName`), so the next attempt runs on another.
 
 What it promises is proved in `Lanes/Services/Postgres/ConnSound.lean`, and model-checked against a
 server that answers in any pieces and may fail any statement or leave at any moment
@@ -126,6 +128,9 @@ inductive Reply where
   dropped. -/
   | tooLarge
   | refused (why : Refusal)
+  /-- The server's error for a named statement that is not the one the connection holds
+  (`staleName`). The statement did not run, and the connection closed. -/
+  | stale (fields : List Field)
   /-- The connection ended before the reply: whether the request took effect is unknown. -/
   | unknown
   deriving DecidableEq, Repr, Hashable
@@ -143,6 +148,8 @@ inductive Closing where
   | method
   /-- The server did not prove it knows the password. -/
   | signature
+  /-- The server's named statements are not the ones the connection holds. -/
+  | statements
   | scram (why : Scram.Refusal)
   /-- The configuration cannot be sent: a NUL in the user, an empty nonce. -/
   | invalid
@@ -217,6 +224,12 @@ structure Preparing where
   parsesBefore : Nat
   deriving DecidableEq, Repr, Hashable
 
+/-- PostgreSQL's errors for a named statement that is not the one the connection holds:
+`invalid_sql_statement_name`, `duplicate_prepared_statement`, and `feature_not_supported`,
+which is what "cached plan must not change result type" carries. -/
+def staleName (fields : List Field) : Bool :=
+  fields.any fun f => f.code == 'C'.toNat.toUInt8 && (f.value == "26000" || f.value == "42P05" || f.value == "0A000")
+
 inductive Kind where
   | begin
   | statement
@@ -243,6 +256,7 @@ structure Pending where
   tag : Option String := none
   error : Option (List Field) := none
   preparing : Option Preparing := none
+  named : Bool := false
   deriving DecidableEq, Repr, Hashable
 
 inductive Phase where
@@ -305,8 +319,8 @@ structure Conn where
   queue : List Conn.Pending := []
   /-- What the TLS handshake gave to bind SCRAM to. -/
   endPoint : Option ByteArray := none
-  /-- The texts the server has parsed under a name, the `n`th under `statementName n`. -/
-  prepared : List String := []
+  /-- The texts the server has parsed under a name, each with the name. -/
+  prepared : List (String × String) := []
 
 namespace Conn
 
@@ -339,7 +353,9 @@ def fits (cfg : Config) (m : Frontend) : Bool :=
 
 def beginSql (isolation : Isolation) : String := "BEGIN ISOLATION LEVEL " ++ isolation.sql
 
-def statementName (n : Nat) : String := "s" ++ toString n
+/-- 24 bytes of the text's SHA-256: PostgreSQL keeps 63 bytes of a name. -/
+def statementName (sql : String) : String :=
+  "lanes_" ++ Bytes.hex ((Sha256.hash sql.toUTF8).extract 0 24)
 
 inductive Use where
   | once
@@ -375,11 +391,14 @@ def Request.statement? : Request → Option Statement
   | .statement s | .beginThen _ s => some s
   | _ => none
 
+def parses (ms : List Frontend) : List (String × String) :=
+  ms.filterMap fun
+    | .parse name sql _ => some (name, sql)
+    | _ => none
+
 def Request.preparing (r : Request) (u : Use) : Option Preparing :=
-  match r, u with
-  | .statement s, .prepare _ => some { sql := s.sql, parsesBefore := 0 }
-  | .beginThen _ s, .prepare _ => some { sql := s.sql, parsesBefore := 1 }
-  | _, _ => none
+  let ps := parses (Request.messages r u)
+  (ps.findIdx? (·.1 != "")).bind fun n => ps[n]?.map fun p => { sql := p.2, parsesBefore := n }
 
 /-- Whether the server answers the message with a `ReadyForQuery`: a simple query, or `Sync`. -/
 def Frontend.ends : Frontend → Bool
@@ -398,11 +417,10 @@ def use (c : Conn) (r : Request) : Use :=
   | some s =>
     if !s.prepare then .once
     else
-      match c.prepared.idxOf? s.sql with
-      | some n => .prepared (statementName n)
+      match c.prepared.lookup s.sql with
+      | some name => .prepared name
       | none =>
-        if c.queue.isEmpty ∧ c.prepared.length < cfg.prepared_max then
-          .prepare (statementName c.prepared.length)
+        if c.queue.isEmpty ∧ c.prepared.length < cfg.prepared_max then .prepare (statementName s.sql)
         else .once
   | none => .once
 
@@ -446,7 +464,8 @@ def onReply (c : Conn) (p : Pending) (rest : List Pending) : Backend → Conn ×
   | .parseComplete =>
     match p.preparing with
     | some { sql, parsesBefore := 0 } =>
-      ({ c with prepared := c.prepared ++ [sql], queue := { p with preparing := none } :: rest }, [])
+      ({ c with prepared := c.prepared ++ [(sql, statementName sql)],
+                queue := { p with preparing := none } :: rest }, [])
     | some { sql, parsesBefore := n + 1 } =>
       ({ c with queue := { p with preparing := some { sql, parsesBefore := n } } :: rest }, [])
     | none => (c, [])
@@ -466,7 +485,11 @@ def onReply (c : Conn) (p : Pending) (rest : List Pending) : Backend → Conn ×
   | .commandComplete tag => ({ c with queue := { p with tag := some tag } :: rest }, [])
   | .errorResponse fields => ({ c with queue := { p with error := some fields } :: rest }, [])
   | .readyForQuery status =>
-    ({ c with queue := rest, status }, [.reply p.id (outcome cfg p c.status status)])
+    if p.named ∧ (p.error.any staleName) then
+      ({ c with phase := .closed, queue := [], status },
+        [.reply p.id (.stale (p.error.getD []))]
+          ++ (rest.map (fun q => .reply q.id .unknown) ++ [.close .statements]))
+    else ({ c with queue := rest, status }, [.reply p.id (outcome cfg p c.status status)])
   | _ => fail c .protocol
 
 /-- Whether the nonce can be sent in SCRAM's first message. -/
@@ -616,7 +639,7 @@ def submit (id : Nat) (r : Request) (c : Conn) : Conn × List Action :=
     let u := use cfg c r
     if !valid cfg r u then (c, [.reply id (.refused .invalid)])
     else
-      ({ c with queue := c.queue ++ [{ id, kind := Request.kind r, preparing := Request.preparing r u }] },
+      ({ c with queue := c.queue ++ [{ id, kind := Request.kind r, preparing := Request.preparing r u, named := u != .once }] },
         [.query id (Request.encode r u)])
 
 /-- The start-up message, with `client_encoding` UTF-8, so that text is UTF-8 both ways. -/

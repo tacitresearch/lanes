@@ -360,7 +360,7 @@ def classify : Reply → Verdict
     if retryable (sqlstate fields) then .conflict
     else if unavailable (sqlstate fields) then .dropped
     else .error (sqlstate fields)
-  | .unknown | .refused .notReady | .refused .busy => .dropped
+  | .unknown | .stale _ | .refused .notReady | .refused .busy => .dropped
   | .tooLarge | .refused .invalid => .error "54000"
   | .committed | .rolledBack => .error ""
 
@@ -400,7 +400,7 @@ def committed {A : Type} (a : A) : Reply → Attempt A
     else .error (sqlstate fields)
   | .refused _ => .dropped
   | .unknown => .unknown
-  | .rows _ | .rolledBack | .tooLarge => .error ""
+  | .rows _ | .rolledBack | .tooLarge | .stale _ => .error ""
 
 /-- An attempt whose `COMMIT` was sent is tried again only when the server answered it with a
 conflict. -/
