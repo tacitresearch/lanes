@@ -263,6 +263,9 @@ def phase (w : FW) : Phase := (w.state.state ()).flow.phase
           && !w.driver.server.gone.isEmpty,
       .sometimes "unknown, on an object of the plan's size that was there before" fun w =>
         phase w matches .unknown _ && w.driver.server.read.any (·.2 == foreign),
+      .sometimes "done by its HEAD, the abort not answered" fun w =>
+        phase w matches .done _ && w.driver.server.completed.isEmpty
+          && w.driver.server.gone.isEmpty && w.driver.server.aborted.isEmpty,
       .sometimes "unknown, the abort not answered" fun w =>
         phase w matches .unknown _ && w.driver.server.gone.isEmpty
           && w.driver.server.aborted.isEmpty,
@@ -307,10 +310,10 @@ def flowTests : List (String × Bool) :=
         outcomes (.aborting "7" "why" none) == "-------f-----f---"),
       ("multipart flow: aborting after a Complete, an abort answered or a gone upload is checked",
         outcomes (.aborting "7" "why" (some m)) == "-------k-----k---"),
-      ("multipart flow: at the last attempt with no answer, a Complete is aborted, and an abort or a check after it ends unknown",
+      ("multipart flow: at the last attempt with no answer, a Complete is aborted, an abort after it is checked, and a check ends unknown",
         [outcomes (.completing "7" m) 1, outcomes (.aborting "7" "why" none) 1,
             outcomes (.aborting "7" "why" (some m)) 1, outcomes (.checking m) 1].map (·.toList.head?)
-          == [some 'a', some 'f', some 'x', some 'x']) ]
+          == [some 'a', some 'f', some 'k', some 'x']) ]
 
 /-! ## A browser that puts every part at once -/
 
@@ -406,7 +409,7 @@ def checks : IO (List (String × Bool)) := do
   let b := browserCheck
   return [
     ("multipart flow: against the model, every Complete lists the plan's parts in order, done and failed only when true",
-      f.ok && f.witnesses.length == 11),
+      f.ok && f.witnesses.length == 12),
     ("multipart browser: parts put at once, lost and put again, completed twice: the object is the parts in order",
       b.ok && b.witnesses.length == 3) ]
 

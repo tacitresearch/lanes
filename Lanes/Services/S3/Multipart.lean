@@ -17,8 +17,8 @@ object of the parts a CompleteMultipartUpload lists, in order.
 `Plan.range_full`, `Plan.range_next`, `Plan.range_last`). `Flow` is an upload from the server, a
 pure machine: what to send next (`Flow.next`) and what an answer, or none, does (`Flow.answer`).
 It retries each call up to `maxAttempts` and aborts an upload it gives up on. It ends `failed`
-only when no Complete was sent (`Flow.failed_unsent`). After one was sent, an abort answered or
-refused as gone does not say that no Complete took effect, so it asks the object's `HEAD`: the
+only when no Complete was sent (`Flow.failed_unsent`). After one was sent, no answer to the abort
+says that no Complete took effect, so it asks the object's `HEAD`: the
 ETag a Complete of its parts gives is `done` (`Flow.done_completed`), and anything else is
 `unknown`. `S3.upload` (`Lanes/Services/S3/IO/Client.lean`) only performs it. It is proved
 (`Lanes/Services/S3/MultipartSound.lean`) and model-checked (`Tests/Multipart.lean`) against
@@ -139,7 +139,7 @@ inductive Step where
   | part (uploadId : String) (number : PartNumber) (first stop : Nat)
   | complete (uploadId : String) (manifest : Manifest)
   | abort (uploadId : String)
-  /-- After a Complete, the upload aborted or gone: is its object there? -/
+  /-- After a Complete, and whatever the abort was answered: is its object there? -/
   | check
   deriving DecidableEq, Repr, Hashable
 
@@ -148,7 +148,7 @@ inductive Phase where
   /-- The parts answered so far, from the first, with their ETags. -/
   | uploading (uploadId : String) (done : List (PartNumber Ã— String))
   | completing (uploadId : String) (manifest : Manifest)
-  /-- A Complete of `manifest` was sent, and the upload aborted or gone. -/
+  /-- A Complete of `manifest` was sent, and the upload aborted, gone or given up on. -/
   | checking (manifest : Manifest)
   /-- `sent`: the manifest of a Complete sent, which may have taken effect. -/
   | aborting (uploadId : String) (why : String) (sent : Option Manifest)
@@ -256,7 +256,7 @@ def onAbort (f : Flow) (why : String) (sent : Option Manifest) : Option Answer â
   | some (.completed _) | some (.parts _) | some .missing | some (.refused ..) | some .unreadable
   | none =>
     match sent with
-    | some _ => f.retry (.unknown (why ++ "; the abort was not confirmed"))
+    | some m => f.retry (.checking m)
     | none => f.retry (.failed (why ++ "; the abort was not confirmed"))
 
 /-- What the flow does with the answer to the call `next` gave, or with none by its deadline. -/
