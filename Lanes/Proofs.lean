@@ -16,6 +16,7 @@ public import Lanes.Db.ReadOnlySound
 public import Lanes.Db.RelaySound
 public import Lanes.Db.WorkerSound
 public import Lanes.Db.Wp
+public import Lanes.Lib.Encoding.DerSound
 public import Lanes.Lib.Encoding.Json.BasicSound
 public import Lanes.Lib.Encoding.Json.ParserSound
 public import Lanes.Lib.Encoding.Json.PrinterSound
