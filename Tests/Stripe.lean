@@ -81,7 +81,7 @@ def answerTests : List (String × Bool) :=
           == [.uncertain 399 "x", .rejected 400 "x", .rejected 401 "x", .uncertain 402 "x", .rejected 429 "x",
             .rejected 499 "x", .uncertain 500 "x"]
         && ["<html>", "{\"error\":\"Forbidden\"}", "{\"error\":{\"code\":\"x\"}}", "{}"].all (fun body =>
-          (bounds ++ [403, 408, 409, 421, 425]).all fun status => interpret (r status body) == .uncertain status "")),
+          (bounds ++ [403, 408, 409, 421, 425]).all fun status => interpret (r status body) == Answer.uncertain status "")),
     ("stripe answer: a 200 that is not a PaymentIntent in a status the model has is uncertain",
       [r 200 (intent "requires_capture"), r 200 "{\"id\":\"cus_1\",\"object\":\"customer\",\"status\":\"succeeded\"}",
         r 200 "<html>"].all (interpret · == .uncertain 200 "")),
