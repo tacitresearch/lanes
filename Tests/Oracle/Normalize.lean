@@ -130,6 +130,21 @@ def tests : List (String × Bool) :=
         && t.compositions.toList.all fun (key, composite) =>
           composite.utf8Size ≤ (Char.ofNat (key / 0x110000)).utf8Size
             + (Char.ofNat (key % 0x110000)).utf8Size),
+    ("normalize: the quick checks pass a normal text and not one with a character that is not",
+      let passes := ["\u00E9t\u00E9 fran\u00E7ais", "\u65E5\u672C\u8A9E\u304C", "\uD55C\uAD6D\uC5B4",
+        "a\u00E9\uAC00\u3042"]
+      let marked := ["\u00E9\u0323", "a\u0301", "\u1100\u1161", "\uAC00\u11A8", "\u0915\u093C",
+        "\u0E01\u0E48", "\u212B", "\u00C5\u0300"]
+      passes.all (fun s => t.isComposed s && nfc s == s)
+        && marked.all (fun s => !t.isComposed s)
+        && ["e\u0301", "e\u0323\u0301", "\u1100\u1161", "\u0E01\u0E48"].all
+          (fun s => t.isDecomposed s && nfd s == s)
+        && ["\u00E9", "e\u0301\u0323", "\uAC00", "\u212B"].all (fun s => !t.isDecomposed s)
+        && t.isComposed "" && t.isDecomposed ""),
+    ("normalize: generated texts that pass a quick check are their own normal form by the tables",
+      (Gen.run 2 (Gen.list 5000 someText)).all fun s =>
+        (!t.isComposed s || String.ofList (t.composed (t.decomposed s.toList)) == s)
+          && (!t.isDecomposed s || String.ofList ((t.decomposed s.toList).map (·.2)) == s)),
     ("normalize: a hundred thousand marks in falling order of class",
       let marks := String.ofList ((List.replicate 50000 ['\u0301', '\u0323']).flatten)
       nfc ("a" ++ marks) == String.ofList
