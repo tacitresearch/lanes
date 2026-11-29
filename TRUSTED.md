@@ -503,7 +503,7 @@ so trusted code cannot grow without this file changing. The counts are written b
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 294 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 308 lines
 
 - **Does:** It runs a call of the typed store in attempts on connections of the pool:
   `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`, and `ROLLBACK`

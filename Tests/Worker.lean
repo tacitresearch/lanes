@@ -429,6 +429,8 @@ def onPostgres : IO (List (String × Bool)) := do
   (s.close).block
   unless errors.isEmpty do return [(s!"jobs worker on postgres: the table is created: {errors}", false)]
   let agrees ← (Typed.prepare cfg [liveQueue.table] [] [liveIds]).block
+  let otherBlock ← (Typed.prepare cfg [liveQueue.table] [] [{ liveIds with block := 8 }]).block
+  let noSequence ← (Typed.prepare cfg [liveQueue.table] [] [{ name := "lanes_no_such_ids" }]).block
   let pool ← Pool.new cfg
   let ids ← (underIds pool).block
   let store : Typed.Store (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) :=
@@ -458,6 +460,8 @@ def onPostgres : IO (List (String × Bool)) := do
   return [
     ("jobs worker on postgres: prepare refuses a table that differs from the one declared",
       !differs.isEmpty && agrees.isEmpty),
+    ("jobs worker on postgres: prepare refuses a sequence of another increment, and one that is not there",
+      otherBlock.length == 1 && noSequence.length == 1),
     ("jobs worker on postgres: a key enqueued twice is one job",
       enqueued.getLast? == some (.committed (.inl (.already 1))) && jobs.length == 3),
     ("jobs worker on postgres: every job is done", jobs.all (·.status == .done)),
