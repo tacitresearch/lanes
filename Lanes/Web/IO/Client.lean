@@ -19,7 +19,8 @@ response, or the news that there is none, as an input. `Client.outside` is what 
 may do, which the checker explores; `Client.handler` does it over a socket.
 
 HTTP/1.1, or HTTPS through `Tls.Session`, one request per connection, over IPv4. What is sent
-and what the bytes received mean are the pure `Request.wire` and `Response.resume` either way.
+and what the bytes received mean are the pure `Request.wire` and `Response.Reader.receive` either
+way.
 -/
 
 public section
@@ -109,17 +110,16 @@ structure Config where
   acceptGzip : Bool := true
 
 private def converse (socket : TCP.Socket.Client) (address : Std.Net.SocketAddress)
-    (request : ByteArray) (read : ByteArray → Bool → Response.Seen → Reading Response × Response.Seen) :
+    (request : ByteArray)
+    (read : Response.Reader → ByteArray → Bool → Reading Response × Response.Reader) :
     Async (Option Response) := do
   socket.connect address
   socket.send request
-  let mut received := ByteArray.empty
-  let mut seen := Response.Seen.start
+  let mut reader : Response.Reader := {}
   repeat
     let arrived ← socket.recv? 65536
-    received := received ++ arrived.getD .empty
-    let (reading, now) := read received arrived.isNone seen
-    seen := now
+    let (reading, now) := read reader (arrived.getD .empty) arrived.isNone
+    reader := now
     if let .done answer := reading then
       return answer
   return none
@@ -129,7 +129,7 @@ the server's `close_notify` ends the response: a connection that ends without it
 cut by an attacker, so a response framed by its end is then no answer. -/
 private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAddress)
     (request : ByteArray) (session : Tls.Session)
-    (read : ByteArray → Bool → Response.Seen → Reading Response × Response.Seen) :
+    (read : Response.Reader → ByteArray → Bool → Reading Response × Response.Reader) :
     Async (Option Response) := do
   socket.connect address
   let flush : Async Unit := do
@@ -143,15 +143,14 @@ private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAd
     session.feed arrived
   session.write request
   flush
-  let mut received := ByteArray.empty
-  let mut seen := Response.Seen.start
+  let mut reader : Response.Reader := {}
   repeat
     let arrived ← socket.recv? 65536
     if let some bytes := arrived then session.feed bytes
-    received := received ++ (← session.readAll)
+    let piece ← session.readAll
     flush
-    let (reading, now) := read received (← session.closed) seen
-    seen := now
+    let (reading, now) := read reader piece (← session.closed)
+    reader := now
     if let .done answer := reading then
       try session.shutdown; flush catch _ => pure ()
       return answer
@@ -176,7 +175,7 @@ def exchangeExplained (call : Call) (config : Config) : Async (Except String Res
     headers := call.request.headers ++ [("accept-encoding", "gzip")] } } else call
   let wire := if call.headOnly then call.request.wireHead else call.request.wire
   let some request := wire call.authority | return .error "the request cannot be written"
-  let read := Response.resume (!call.headOnly) config.maxResponseBytes
+  let read := Response.Reader.receive (!call.headOnly) config.maxResponseBytes
   let socket ← TCP.Socket.Client.mk
   let attempt : Async (Except String Response) := do
     try

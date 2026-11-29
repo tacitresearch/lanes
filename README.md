@@ -5,7 +5,45 @@ logic is a pure step function. The runtime runs them, and the same step function
 model-checked and proved against a spec. The library has what applications need: encodings,
 cryptography, time, HTTP, PostgreSQL, storage, and models of outside services.
 
+Lean on Lanes is for software that agents write and people must be able to trust. An agent can
+write code faster than anyone can review it, so a program is built from pieces small enough to
+check: pure steps over explicit state. The same code is run, tested, model-checked and proved.
+
 > Status: early beta. What is missing is under [Status](#status).
+
+## The idea
+
+A program is a set of steps. A step is a pure function from some state and an input to a new
+state and a list of effects. It decides, and the runtime acts: a step never waits, locks or
+performs IO.
+
+State lives in one of two places, and each has its kind of step:
+
+- **An actor** holds state in memory. Its step takes one message. A connection is
+  the same kind of owner: its state is the protocol's, and its step takes one I/O event.
+- **The store** holds rows that outlive the process. Its step is a transaction.
+
+Steps on one owner's state behave as if they ran one at a time. An actor takes its messages in
+turn. The store runs transactions at once at `SERIALIZABLE` and runs one again when two
+conflict. Steps on different state run in parallel. What an invariant mentions belongs to one
+owner, so that one step can keep it.
+
+Work that waits is two steps joined by a message. An effect on the outside that must not be
+lost is a row of an outbox, written by the transaction that decides it.
+
+Between two steps the world may have changed. The checker finds what goes wrong there, and
+proofs show what cannot. `docs/ARCHITECTURE.md` has the model in full.
+
+## Feedback, from cheapest to strongest
+
+- **The type checker** refuses IO in a step and an outcome left out of a `match`.
+- **Tests** run a step as a function, with no mocks.
+- **The model checker** explores every interleaving of a small instance, with the losses and
+  crashes its environment allows, and prints a violation as the run that reaches it.
+- **Random runs** go further than a search can, each from a seed that repeats it.
+- **Proofs** hold for every input and every size.
+
+What none of these can tell is whether the specification says what was meant.
 
 ## A system in three parts
 
@@ -94,10 +132,12 @@ outlive it, or that several instances must agree on, lives in PostgreSQL
 `bench/README.md` has the benchmark beside Go's `net/http`: the method, the settings and every
 figure with its date, commit and machine.
 
-- On a c7a.16xlarge on 2026-11-29, at 64 to 1,024 connections, 16 Lanes processes of 2 threads
-  served 113,378 to 120,047 database reads a second. Go served 124,685 to 134,283.
-- One Lanes process served 3,172 to 7,690 in the same run. It does not use a large machine, so
-  a deployment runs one process for every 2 cores (`docs/DEPLOY.md`).
+- On a c7a.16xlarge on 2026-11-29, at 256 connections, one Lanes process on loops served 151,778
+  database reads a second on 13.6 cores, and 32,020 writes. Go served 127,810 reads on 25.1 cores,
+  and 32,054 writes (commit `76ca9628`).
+- That is the loop a core, which serves where `Postgres.Typed.serve` can use it. An application
+  with TLS, streams or actors of its own is served on tasks, which use few cores, so it runs one
+  process for every 2 cores (`docs/DEPLOY.md`).
 
 ## Quick start
 

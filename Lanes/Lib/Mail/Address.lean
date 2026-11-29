@@ -8,6 +8,7 @@ public import Lanes.Lib.Mail.Basic
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Net.Percent
 public import Lanes.Lib.Unicode.GeneralCategory
+public import Lanes.Lib.Mail.SeparatorForms
 
 /-!
 # Addresses of mail, read with their names
@@ -31,8 +32,8 @@ Refused:
 
 - comments, groups, domain literals, routes and a line break;
 - a control character of ASCII or a `hidden` character, written or encoded;
-- a `disguise` in a local part or a domain: U+200C, U+200D, a space past ASCII, and what
-  normalization makes `@` or `.`;
+- a `disguise` in a local part or a domain: U+200C, U+200D, a space past ASCII, and a
+  `separatorForm`, such as U+FF20, which NFKD makes `@`, and U+3002, which UTS 46 makes `.`;
 - an atom shaped as an encoded word that does not decode;
 - an empty list entry;
 - a local part over `local_max_bytes`, a domain over `domain_max_bytes`, and a text over
@@ -81,17 +82,16 @@ U+009F), Cf but a `joiner`, Zl (U+2028) or Zp (U+2029). -/
 def hidden (c : Char) : Bool :=
   128 ≤ c.toNat && !joiner c && [.Cc, .Cf, .Zl, .Zp].contains (Unicode.generalCategory c)
 
-/-- U+FE6B and U+FF20, which compatibility normalization makes `@`. -/
-def wideAt (c : Char) : Bool := c == '\ufe6b' || c == '\uff20'
-
-/-- U+3002, U+FF0E and U+FF61, which IDNA makes `.` (UTS 46). -/
-def wideDot (c : Char) : Bool := c == '\u3002' || c == '\uff0e' || c == '\uff61'
+/-- A character past ASCII whose compatibility decomposition holds a separator of an address: a
+character of ASCII that is no `wordChar`, a dot, or U+3002. -/
+def separatorForm (c : Char) : Bool :=
+  separatorFormRanges.any fun (first, last) => first ≤ c.toNat && c.toNat ≤ last
 
 /-- A space past ASCII: of general category Zs. -/
 def wideSpace (c : Char) : Bool := 128 ≤ c.toNat && Unicode.generalCategory c == .Zs
 
 /-- A character with which an address is shown as another address. -/
-def disguise (c : Char) : Bool := joiner c || wideAt c || wideDot c || wideSpace c
+def disguise (c : Char) : Bool := joiner c || wideSpace c || separatorForm c
 
 /-- A character that prints, or one past ASCII that is not `hidden`. -/
 def printing (c : Char) : Bool := visible c || (128 ≤ c.toNat && !hidden c)
