@@ -45,29 +45,34 @@ def uploadsOf (db : Db.Db) : List Upload := (db.rows uploads.table.name).filterM
 def holds (db : Db.Db) (who : Member) (file : Int64) : Bool :=
   (uploadsOf db).any fun u => u.owner == who && u.id == file
 
-def begun (db : Db.Db) : Bool := !(db.rows counters.table.name).isEmpty
+/-- Whether the first upload was begun under the id the later requests name. -/
+def begun (d : Browsers) : Bool := d.answered.contains (1, .form "alice" 0 0)
 
 def requests : List (Nat × Request × List Nat) :=
   [(1, .begin "alice" 0, []), (2, .seen "alice" 0 (some 5), [1]), (3, .delete "bob" 0, [1]),
     (4, .delete "alice" 0, [2]), (5, .begin "alice" 0, [1])]
 
 /-- The seeded bug: a delete takes the file off whoever asks. -/
-def buggy (config : Config) : Db.Handler Request Answer
-  | .delete _ file => do
-    match (← onShelf config).find? (·.id == file) with
-    | some u =>
-      let _ ← uploads.delete [.text u.owner, .int file]
-      return .deleted file
-    | none => return .refused file
-  | r => handler config r
+def buggy (config : Config) : Db.Handler Request Answer where
+  ids := 1
+  txnAt c
+    | .delete _ file => do
+      match (← onShelf config).find? (·.id == file) with
+      | some u =>
+        let _ ← uploads.delete [.text u.owner, .int file]
+        return .deleted file
+      | none => return .refused file
+    | r => (handler config).txnAt c r
 
+/-- A call is given the id 0 or the id 1: two uploads may be given two ids, or the same one. -/
 def report (handler : Config → Db.Handler Request Answer) :=
+  let ctxs := [0, 1].map fun id => Db.Ids.context {} id (handler { maxFiles := 1 }).ids
   let world := (browsers requests).both
-    (Db.outside {} (handler { maxFiles := 1 }) (Db.Db.empty schema) (Db.Relay.port Request Answer))
+    (Db.outside {} (handler { maxFiles := 1 }) (Db.Db.empty schema) (Db.Relay.port Request Answer) ctxs)
     fun x => x matches .request ..
   let samples := fun (d : D) =>
     d.1.toSend.map (fun (n, r, _) => Db.Relay.In.request n r)
-      ++ Db.samples (handler { maxFiles := 1 }) (Db.Relay.port Request Answer) false false d.2
+      ++ Db.samples (handler { maxFiles := 1 }) (Db.Relay.port Request Answer) false false d.2 ctxs
   Check.system (Db.Relay.system Request Answer) { driver := world.driver samples }
     [ .always "the shelf holds at most one upload" fun w =>
         w.driver.2.worlds.all fun world => (uploadsOf world.db).length ≤ 1,
@@ -75,10 +80,10 @@ def report (handler : Config → Db.Handler Request Answer) :=
       .sometimes "a file is listed" fun w =>
         w.driver.2.worlds.any fun world => (uploadsOf world.db).any (·.size.isSome),
       .always "only its uploader deletes a file" fun w =>
-        w.driver.2.worlds.all fun world => holds world.db "alice" 0 || !begun world.db
+        w.driver.2.worlds.all fun world => holds world.db "alice" 0 || !begun w.driver.1
           || !w.driver.1.toSend.contains (4, .delete "alice" 0, [2]),
       .sometimes "a file is deleted" fun w =>
-        w.driver.2.worlds.any fun world => begun world.db && !holds world.db "alice" 0 ]
+        w.driver.2.worlds.any fun world => begun w.driver.1 && !holds world.db "alice" 0 ]
     {}
 
 end Tests.Shelf

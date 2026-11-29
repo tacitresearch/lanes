@@ -57,21 +57,21 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let form ← a.submit shelf ["files"]
   let (url, fields) := uploadOf form
   let posted ← Testing.S3.postForm url fields "twelve bytes".toUTF8
-  let listed ← a.submit form ["files", "0", "uploaded"]
+  let listed ← a.submit form ["files", "1", "uploaded"]
   let seenByBob ← b.get []
   let fetched ← Testing.S3.follow (firstLink seenByBob) .get
-  let notTheirs ← b.submit seenByBob ["files", "0", "delete"]
+  let notTheirs ← b.submit seenByBob ["files", "1", "delete"]
   let big ← a.submit shelf ["files"]
   let (bigUrl, bigFields) := uploadOf big
   let tooLarge ← Testing.S3.postForm bigUrl bigFields (ByteArray.mk (Array.replicate 2048 0))
-  let bigChecked ← a.submit big ["files", "1", "uploaded"]
-  let forged ← a.post ["files", "1", "uploaded"] [("csrf", (field big "csrf").getD "")]
+  let bigChecked ← a.submit big ["files", "2", "uploaded"]
+  let forged ← a.post ["files", "2", "uploaded"] [("csrf", (field big "csrf").getD "")]
     (headers := [(storedHeader, "2048")])
   server.stop
   let again ← start d call
   let a := a.at (again.port.getD 0)
   let afterRestart ← a.get []
-  let deleted ← a.submit afterRestart ["files", "0", "delete"]
+  let deleted ← a.submit afterRestart ["files", "1", "delete"]
   let gone ← a.get []
   again.stop
   return [

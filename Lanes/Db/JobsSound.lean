@@ -395,16 +395,12 @@ theorem cancel_keeps (key : String) : q.Keeps (q.cancel key) := by
         (⟨j, hjs j List.mem_cons_self, rfl, rfl⟩) h₂
     · exact keeps_pure_run hF h₂
 
-theorem nextId_reads : q.nextId.Reads :=
-  Txn.Reads.bind (TableOf.scan_reads _ _) fun js => by cases js <;> exact .pure _
-
-theorem enqueue_keeps (key : String) (work : W) (due every : Int64) :
-    q.Keeps (q.enqueue key work due every) := by
+theorem enqueue_keeps (id : Int64) (key : String) (work : W) (due every : Int64) :
+    q.Keeps (q.enqueue id key work due every) := by
   refine Keeps.bind (Keeps.of_reads (TableOf.lookup_reads _ _ _ _)) fun js => ?_
   cases js with
   | cons j _ => exact Keeps.pure _
   | nil =>
-    refine Keeps.bind (Keeps.of_reads nextId_reads) fun id => ?_
     refine Keeps.bind (insert_keeps _) fun b => ?_
     cases b
     · exact Keeps.abort _
@@ -420,9 +416,9 @@ theorem handler_keeps (cfg : Config) (r : Req) : q.Keeps (q.handler cfg r) := by
   | finish id lease now v => exact Keeps.map _ (finish_keeps cfg id lease now v)
 
 /-- An application whose transactions keep the table, and the worker's, keep it. -/
-theorem keeps_beside {Q A : Type} {app : Handler Q A} (happ : ∀ x, q.Keeps (app x)) (cfg : Config) :
-    ∀ x, q.Keeps (beside app (q.handler cfg) x)
-  | .inl x => Keeps.map _ (happ x)
+theorem keeps_beside {Q A : Type} {app : Handler Q A} (happ : ∀ c x, q.Keeps (app.txnAt c x))
+    (cfg : Config) (c : Handler.Ctx app.ids) : ∀ x, q.Keeps ((beside app (q.handler cfg)).txnAt c x)
+  | .inl x => Keeps.map _ (happ c x)
   | .inr r => Keeps.map _ (handler_keeps cfg r)
 
 theorem run_map {α β : Type} (f : α → β) (t : Txn α) {db : Db} {b : β} {db' : Db}
@@ -435,9 +431,9 @@ theorem run_map {α β : Type} (f : α → β) (t : Txn α) {db : Db} {b : β} {
 /-- **A claim answers jobs of the table.** A transaction beside the worker's that answers jobs
 claimed is a claim, and every job it answers is a job of the table after it, with its id and
 work. -/
-theorem claimed_has {Q A : Type} (app : Handler Q A) (cfg : Config) (x : Q ⊕ Req) {db : Db}
-    {js : List (Job W)} {db' : Db} (hF : q.Functional db)
-    (h : (beside app (q.handler cfg) x).run db = .ok (.inr (.claimed js), db')) :
+theorem claimed_has {Q A : Type} (app : Handler Q A) (cfg : Config) (c : Handler.Ctx app.ids)
+    (x : Q ⊕ Req) {db : Db} {js : List (Job W)} {db' : Db} (hF : q.Functional db)
+    (h : ((beside app (q.handler cfg)).txnAt c x).run db = .ok (.inr (.claimed js), db')) :
     ∀ j ∈ js, q.Has db' j.id j.work := by
   cases x with
   | inl x =>
@@ -675,16 +671,13 @@ theorem insert_all (j : Job W) : (q.rows.insert j).All q.OnTable := Txn.All.sing
 
 theorem update_all (j : Job W) : (q.rows.update j).All q.OnTable := Txn.All.single fun _ => rfl
 
-theorem nextId_all : q.nextId.All q.OnTable :=
-  Txn.All.bind (scan_all q _) fun js => by cases js <;> exact .pure _
-
-theorem enqueue_all (key : String) (work : W) (due every : Int64) :
-    (q.enqueue key work due every).All q.OnTable := by
+theorem enqueue_all (id : Int64) (key : String) (work : W) (due every : Int64) :
+    (q.enqueue id key work due every).All q.OnTable := by
   refine Txn.All.bind (lookup_all q _ _ _) fun js => ?_
   cases js with
   | cons j _ => exact .pure _
   | nil =>
-    refine Txn.All.bind (nextId_all q) fun id => Txn.All.bind (insert_all q _) fun b => ?_
+    refine Txn.All.bind (insert_all q _) fun b => ?_
     cases b
     · exact .abort _
     · exact .pure _
@@ -727,17 +720,17 @@ name are on that table, every database the store may hold, after every run and o
 still outstanding or lost takes effect, has no two jobs of distinct ids under one key: at most
 one job, and so at most one current attempt (`finish_stale`), per key. -/
 theorem one_per_key [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A] {app : Handler Q A}
-    (happ : ∀ x, (app x).All q.OnTable) (cfg : Config) {σ : Signature} (dbcfg : Db.Config)
+    (happ : ∀ c x, (app.txnAt c x).All q.OnTable) (cfg : Config) {σ : Signature} (dbcfg : Db.Config)
     (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W)) {start : Db} (hstart : q.KeyUnique start)
-    {events : List (Event σ)} {s : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
-    (hrun : (Db.outside dbcfg (beside app (q.handler cfg)) start port).after events = some s) :
-    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (beside app (q.handler cfg)) w.fuel,
+    {ctxs : List (Handler.Ctx app.ids)} {events : List (Event σ)} {s : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
+    (hrun : (Db.outside dbcfg (beside app (q.handler cfg)) start port ctxs).after events = some s) :
+    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (beside app (q.handler cfg)) ctxs w.fuel,
       ∀ j ∈ q.jobs w'.db, ∀ j' ∈ q.jobs w'.db, j.key = j'.key → j.id = j'.id := by
   have hP : Preserves (beside app (q.handler cfg)) q.KeyUnique := by
-    intro x db a db' hU hrun
-    have hall : (beside app (q.handler cfg) x).All q.OnTable := by
+    intro c x db a db' hU hrun
+    have hall : ((beside app (q.handler cfg)).txnAt c x).All q.OnTable := by
       cases x with
-      | inl x => exact Txn.All.map _ (happ x)
+      | inl x => exact Txn.All.map _ (happ c x)
       | inr r => exact Txn.All.map _ (handler_all q cfg r)
     exact Txn.All.unique q.table (i := byKey) (by simp [table]) rfl hall db a db' hU hrun
   intro w hw w' hw'
@@ -916,10 +909,10 @@ theorem insert_other {α : Type} (t : TableOf α) (hn : t.table.name ≠ q.name)
 theorem update_other {α : Type} (t : TableOf α) (hn : t.table.name ≠ q.name) (enq : Job W → Prop)
     (a : α) : (t.update a).All (q.Adds enq) := Txn.All.single (.inl hn)
 
-/-- `enqueue` adds the job it builds, whatever id it takes. -/
-theorem enqueue_adds {enq : Job W → Prop} (key : String) (work : W) (due every : Int64)
+/-- `enqueue` adds the job it builds, whatever id it is given. -/
+theorem enqueue_adds {enq : Job W → Prop} (id : Int64) (key : String) (work : W) (due every : Int64)
     (henq : ∀ id, enq { id, key, work, due_ms := due, status := .pending, attempts := 0, lease := 0, every_ms := every }) :
-    (q.enqueue key work due every).All (q.Adds enq) := by
+    (q.enqueue id key work due every).All (q.Adds enq) := by
   have hdecode : ∀ r, (q.rows.decode r).All (q.Adds enq) := fun r => by
     unfold TableOf.decode; split
     · exact .pure _
@@ -929,13 +922,10 @@ theorem enqueue_adds {enq : Job W → Prop} (key : String) (work : W) (due every
   cases js with
   | cons j _ => exact .pure _
   | nil =>
-    refine Txn.All.bind (Txn.All.bind (Txn.All.bind (Txn.All.single (.inr (.inl ⟨rfl, rfl⟩))) fun rows =>
-      Txn.All.mapM _ hdecode rows) fun js => ?_) fun id => ?_
-    · cases js <;> exact .pure _
-    · refine Txn.All.bind (Txn.All.single (.inr (.inr ⟨_, henq id, rfl⟩))) fun b => ?_
-      cases b
-      · exact .abort _
-      · exact .pure _
+    refine Txn.All.bind (Txn.All.single (.inr (.inr ⟨_, henq id, rfl⟩))) fun b => ?_
+    cases b
+    · exact .abort _
+    · exact .pure _
 
 end Queue
 

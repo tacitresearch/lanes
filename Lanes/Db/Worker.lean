@@ -230,12 +230,13 @@ def isStored {E : Type} (event : Q → Option E) : In Q A W R → Bool
 
 /-- The worker's outsides: its clients (any clock, and the application), the store, with the
 application's transactions beside the worker's, and the service the attempts go to, which also
-sends the transactions that carry an event it reported (`event`). -/
+sends the transactions that carry an event it reported (`event`). A call to the store takes
+effect at one of the contexts `ctxs`. -/
 def world {D S E : Type} (clients : Outside (sig Q A W R) D) (dbcfg : Db.Config)
     (h : Handler (Q ⊕ Req) (A ⊕ Ans W)) (start : Db) (svc : Rpc.Server S (Idempotent.Keyed Int64 W) R E)
-    (event : Q → Option E := fun _ => none) :
+    (event : Q → Option E := fun _ => none) (ctxs : List (Handler.Ctx h.ids) := [{}]) :
     Outside (sig Q A W R) ((D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S) :=
-  (clients.both (Db.outside dbcfg h start storePort) isClient).both (Rpc.outside (runPort event) svc)
+  (clients.both (Db.outside dbcfg h start storePort ctxs) isClient).both (Rpc.outside (runPort event) svc)
     (isStored event)
 
 end Lanes.Db.Worker

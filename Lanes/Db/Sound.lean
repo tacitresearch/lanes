@@ -33,9 +33,9 @@ namespace Lanes.Db
 
 variable {Q A : Type}
 
-/-- Every transaction of the handler keeps `I`. -/
+/-- Every transaction of the handler keeps `I`, at every context. -/
 def Preserves (h : Handler Q A) (I : Db → Prop) : Prop :=
-  ∀ q db a db', I db → (h q).run db = .ok (a, db') → I db'
+  ∀ c q db a db', I db → (h.txnAt c q).run db = .ok (a, db') → I db'
 
 /-! ## Transactions -/
 
@@ -314,30 +314,41 @@ end Retry
 
 section Model
 
-variable [DecidableEq Q] [DecidableEq A] {h : Handler Q A} {I : Db → Prop}
+variable [DecidableEq Q] [DecidableEq A] {h : Handler Q A} {ctxs : List (Handler.Ctx h.ids)}
+  {I : Db → Prop}
+
+omit [DecidableEq A] in
+/-- A world after a call takes effect: its database is one run of a call's transaction, at one
+of the contexts, on the world's, and its answers to come are those it had, with the answer of
+that call if it was pending. -/
+theorem World.mem_effects {w w' : World Q A} (hw : w' ∈ w.effects h ctxs) :
+    (∃ c ∈ w.pending, ∃ x ∈ ctxs, ∃ a,
+        (h.txnAt x c.request).run w.db = .ok (a, w'.db) ∧ w'.done = w.done ++ [(c.id, a)])
+      ∨ ∃ q ∈ w.lost, ∃ x ∈ ctxs, ∃ a, (h.txnAt x q).run w.db = .ok (a, w'.db) ∧ w'.done = w.done := by
+  simp only [World.effects, List.mem_append, List.mem_flatMap, List.mem_filterMap,
+    Option.map_eq_some_iff] at hw
+  rcases hw with ⟨c, hc, x, hx, ⟨a, db⟩, hrun, rfl⟩ | ⟨q, hq, x, hx, ⟨a, db⟩, hrun, rfl⟩
+  · left
+    refine ⟨c, hc, x, hx, a, ?_, rfl⟩
+    cases hr : (h.txnAt x c.request).run w.db with
+    | error e => simp [hr, Except.toOption] at hrun
+    | ok p => simp only [hr, Except.toOption, Option.some.injEq] at hrun; rw [hrun]
+  · right
+    refine ⟨q, hq, x, hx, a, ?_, rfl⟩
+    cases hr : (h.txnAt x q).run w.db with
+    | error e => simp [hr, Except.toOption] at hrun
+    | ok p => simp only [hr, Except.toOption, Option.some.injEq] at hrun; rw [hrun]
 
 omit [DecidableEq A] in
 theorem World.effects_inv (hI : Preserves h I) (w : World Q A) (hw : I w.db) :
-    ∀ w' ∈ w.effects h, I w'.db := by
+    ∀ w' ∈ w.effects h ctxs, I w'.db := by
   intro w' hw'
-  simp only [World.effects, List.mem_append, List.mem_filterMap, Option.map_eq_some_iff] at hw'
-  rcases hw' with ⟨c, -, ⟨a, db⟩, hrun, rfl⟩ | ⟨q, -, ⟨a, db⟩, hrun, rfl⟩
-  · cases hr : (h c.request).run w.db with
-    | error e => simp [hr, Except.toOption] at hrun
-    | ok p =>
-      simp only [hr, Except.toOption, Option.some.injEq] at hrun
-      subst hrun
-      exact hI _ _ _ _ hw hr
-  · cases hr : (h q).run w.db with
-    | error e => simp [hr, Except.toOption] at hrun
-    | ok p =>
-      simp only [hr, Except.toOption, Option.some.injEq] at hrun
-      subst hrun
-      exact hI _ _ _ _ hw hr
+  rcases World.mem_effects hw' with ⟨c, -, x, -, a, hrun, -⟩ | ⟨q, -, x, -, a, hrun, -⟩ <;>
+    exact hI _ _ _ _ _ hw hrun
 
 omit [DecidableEq A] in
 theorem World.expand_inv (hI : Preserves h I) :
-    ∀ (fuel : Nat) (w : World Q A), I w.db → ∀ w' ∈ w.expand h fuel, I w'.db := by
+    ∀ (fuel : Nat) (w : World Q A), I w.db → ∀ w' ∈ w.expand h ctxs fuel, I w'.db := by
   intro fuel
   induction fuel with
   | zero => intro w hw w' hw'; simp only [World.expand, List.mem_singleton] at hw'; exact hw' ▸ hw
@@ -354,15 +365,15 @@ theorem World.answer_db (w : World Q A) (r : Reply A) : ∀ w' ∈ w.answer r, w
   split at hw' <;> (try split at hw') <;> (try split at hw') <;> simp_all
 
 /-- What every world of the model satisfies, with every call that may still take effect applied. -/
-def Holds (h : Handler Q A) (I : Db → Prop) (s : State Q A) : Prop :=
-  ∀ w ∈ s.worlds, ∀ w' ∈ w.expand h w.fuel, I w'.db
+def Holds (h : Handler Q A) (ctxs : List (Handler.Ctx h.ids)) (I : Db → Prop) (s : State Q A) : Prop :=
+  ∀ w ∈ s.worlds, ∀ w' ∈ w.expand h ctxs w.fuel, I w'.db
 
 omit [DecidableEq A] in
-theorem expand_self (w : World Q A) (fuel : Nat) : w ∈ w.expand h fuel := by
+theorem expand_self (w : World Q A) (fuel : Nat) : w ∈ w.expand h ctxs fuel := by
   cases fuel <;> simp [World.expand]
 
 theorem allow_holds (hI : Preserves h I) {s s' : State Q A} {r : Reply A}
-    (hs : Holds h I s) (ha : s.allow h r = some s') : Holds h I s' := by
+    (hs : Holds h ctxs I s) (ha : s.allow h ctxs r = some s') : Holds h ctxs I s' := by
   simp only [State.allow] at ha
   split at ha
   · cases ha
@@ -378,7 +389,7 @@ theorem allow_holds (hI : Preserves h I) {s s' : State Q A} {r : Reply A}
 
 omit [DecidableEq A] in
 theorem observe_holds (cfg : Config) (hI : Preserves h I) {s : State Q A} (c : Call Q)
-    (hs : Holds h I s) : Holds h I (s.observe cfg c) := by
+    (hs : Holds h ctxs I s) : Holds h ctxs I (s.observe cfg c) := by
   intro w hw w' hw'
   simp only [State.observe, List.mem_map] at hw
   obtain ⟨v, hv, rfl⟩ := hw
@@ -387,16 +398,17 @@ theorem observe_holds (cfg : Config) (hI : Preserves h I) {s : State Q A} (c : C
   exact World.expand_inv hI _ _ (this ▸ hv') w' hw'
 
 /-- **The invariant theorem.** If the start satisfies `I` and every transaction of the handler
-keeps it, then after every run the model allows at `SERIALIZABLE`, with lost `COMMIT`s, failures
-and calls taking effect at any moment, every database the store may hold satisfies `I`, also
-once any call still outstanding or lost takes effect. The run may restart the process
+keeps it at every context, then after every run the model allows at `SERIALIZABLE`, with lost
+`COMMIT`s, failures and calls taking effect at any moment and at any of the contexts `ctxs`,
+every database the store may hold satisfies `I`, also once any call still outstanding or lost
+takes effect. The run may restart the process
 (`Event.restart`): the store is outside it and sees nothing of a restart, and a call the process
 forgot may still take effect. -/
 theorem invariant {σ : Signature} (cfg : Config) (port : Port σ Q A) {start : Db} (hstart : I start)
     (hI : Preserves h I) {events : List (Event σ)} {s : State Q A}
-    (hrun : (outside cfg h start port).after events = some s) :
-    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand h w.fuel, I w'.db := by
-  refine (outside cfg h start port).after_invariant (fun _ => True) (Holds h I) ?_ ?_ ?_
+    (hrun : (outside cfg h start port ctxs).after events = some s) :
+    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand h ctxs w.fuel, I w'.db := by
+  refine (outside cfg h start port ctxs).after_invariant (fun _ => True) (Holds h ctxs I) ?_ ?_ ?_
     (fun _ _ => trivial) hrun
   · intro w hw w' hw'
     simp only [outside, List.mem_singleton] at hw
@@ -419,19 +431,20 @@ took effect will be given (`World.done`). `WorldInv` is what keeps one in every 
 holds, also once any call still outstanding or lost takes effect (`world_invariant`). -/
 
 /-- A property of worlds that every call taking effect, every answer and every call sent keeps. -/
-structure WorldInv (h : Handler Q A) (J : World Q A → Prop) : Prop where
-  effects : ∀ w, J w → ∀ w' ∈ w.effects h, J w'
+structure WorldInv (h : Handler Q A) (ctxs : List (Handler.Ctx h.ids)) (J : World Q A → Prop) : Prop where
+  effects : ∀ w, J w → ∀ w' ∈ w.effects h ctxs, J w'
   answer : ∀ w r, J w → ∀ w' ∈ w.answer r, J w'
   send : ∀ (cfg : Config) w c, J w → J (w.send cfg c)
 
 /-- `J` holds of every world of the model, with every call that may still take effect applied. -/
-def WorldHolds (h : Handler Q A) (J : World Q A → Prop) (s : State Q A) : Prop :=
-  ∀ w ∈ s.worlds, ∀ w' ∈ w.expand h w.fuel, J w'
+def WorldHolds (h : Handler Q A) (ctxs : List (Handler.Ctx h.ids)) (J : World Q A → Prop)
+    (s : State Q A) : Prop :=
+  ∀ w ∈ s.worlds, ∀ w' ∈ w.expand h ctxs w.fuel, J w'
 
 variable {J : World Q A → Prop}
 
-theorem WorldInv.expand (hJ : WorldInv h J) :
-    ∀ (fuel : Nat) (w : World Q A), J w → ∀ w' ∈ w.expand h fuel, J w' := by
+theorem WorldInv.expand (hJ : WorldInv h ctxs J) :
+    ∀ (fuel : Nat) (w : World Q A), J w → ∀ w' ∈ w.expand h ctxs fuel, J w' := by
   intro fuel
   induction fuel with
   | zero => intro w hw w' hw'; simp only [World.expand, List.mem_singleton] at hw'; exact hw' ▸ hw
@@ -442,8 +455,8 @@ theorem WorldInv.expand (hJ : WorldInv h J) :
     · exact hw
     · exact ih v (hJ.effects w hw v hv) w' hw'
 
-theorem WorldInv.allow (hJ : WorldInv h J) {s s' : State Q A} {r : Reply A}
-    (hs : WorldHolds h J s) (ha : s.allow h r = some s') : WorldHolds h J s' := by
+theorem WorldInv.allow (hJ : WorldInv h ctxs J) {s s' : State Q A} {r : Reply A}
+    (hs : WorldHolds h ctxs J s) (ha : s.allow h ctxs r = some s') : WorldHolds h ctxs J s' := by
   simp only [State.allow] at ha
   split at ha
   · cases ha
@@ -455,8 +468,8 @@ theorem WorldInv.allow (hJ : WorldInv h J) {s s' : State Q A} {r : Reply A}
     obtain ⟨v, hv, u, hu, hw⟩ := hw
     exact hJ.expand _ w (hJ.answer u r (hs v hv u hu) w hw) w' hw'
 
-theorem WorldInv.observe (cfg : Config) (hJ : WorldInv h J) {s : State Q A} (c : Call Q)
-    (hs : WorldHolds h J s) : WorldHolds h J (s.observe cfg c) := by
+theorem WorldInv.observe (cfg : Config) (hJ : WorldInv h ctxs J) {s : State Q A} (c : Call Q)
+    (hs : WorldHolds h ctxs J s) : WorldHolds h ctxs J (s.observe cfg c) := by
   intro w hw w' hw'
   simp only [State.observe, List.mem_map] at hw
   obtain ⟨v, hv, rfl⟩ := hw
@@ -466,9 +479,9 @@ theorem WorldInv.observe (cfg : Config) (hJ : WorldInv h J) {s : State Q A} (c :
 every answer and every call sent keeps it, it holds of every world the model allows after every
 run, also once any call still outstanding or lost takes effect. -/
 theorem world_invariant {σ : Signature} (cfg : Config) (port : Port σ Q A) {start : Db}
-    (hJ : WorldInv h J) (hstart : J { db := start }) {events : List (Event σ)} {s : State Q A}
-    (hrun : (outside cfg h start port).after events = some s) : WorldHolds h J s := by
-  refine (outside cfg h start port).after_invariant (fun _ => True) (WorldHolds h J) ?_ ?_ ?_
+    (hJ : WorldInv h ctxs J) (hstart : J { db := start }) {events : List (Event σ)} {s : State Q A}
+    (hrun : (outside cfg h start port ctxs).after events = some s) : WorldHolds h ctxs J s := by
+  refine (outside cfg h start port ctxs).after_invariant (fun _ => True) (WorldHolds h ctxs J) ?_ ?_ ?_
     (fun _ _ => trivial) hrun
   · intro w hw w' hw'
     simp only [outside, List.mem_singleton] at hw
@@ -487,8 +500,8 @@ theorem world_invariant {σ : Signature} (cfg : Config) (port : Port σ Q A) {st
 /-- The model always keeps some world: an answer no world allows is refused. -/
 theorem worlds_ne_nil {σ : Signature} (cfg : Config) (port : Port σ Q A) {start : Db}
     {events : List (Event σ)} {s : State Q A}
-    (hrun : (outside cfg h start port).after events = some s) : s.worlds ≠ [] := by
-  refine (outside cfg h start port).after_invariant (fun _ => True) (fun s => s.worlds ≠ []) ?_ ?_ ?_
+    (hrun : (outside cfg h start port ctxs).after events = some s) : s.worlds ≠ [] := by
+  refine (outside cfg h start port ctxs).after_invariant (fun _ => True) (fun s => s.worlds ≠ []) ?_ ?_ ?_
     (fun _ _ => trivial) hrun
   · simp [outside]
   · intro d x d' _ hx
@@ -523,26 +536,6 @@ omit [DecidableEq Q] [DecidableEq A] in
 theorem World.send_done (cfg : Config) (w : World Q A) (c : Call Q) :
     (w.send cfg c).db = w.db ∧ (w.send cfg c).done = w.done := by
   unfold World.send; split <;> exact ⟨rfl, rfl⟩
-
-omit [DecidableEq A] in
-/-- A world after a call takes effect: its database is one run of a call's transaction on the
-world's, and its answers to come are those it had, with the answer of that call if it was
-pending. -/
-theorem World.mem_effects {w w' : World Q A} (hw : w' ∈ w.effects h) :
-    (∃ c ∈ w.pending, ∃ a, (h c.request).run w.db = .ok (a, w'.db) ∧ w'.done = w.done ++ [(c.id, a)])
-      ∨ ∃ q ∈ w.lost, ∃ a, (h q).run w.db = .ok (a, w'.db) ∧ w'.done = w.done := by
-  simp only [World.effects, List.mem_append, List.mem_filterMap, Option.map_eq_some_iff] at hw
-  rcases hw with ⟨c, hc, ⟨a, db⟩, hrun, rfl⟩ | ⟨q, hq, ⟨a, db⟩, hrun, rfl⟩
-  · left
-    refine ⟨c, hc, a, ?_, rfl⟩
-    cases hr : (h c.request).run w.db with
-    | error e => simp [hr, Except.toOption] at hrun
-    | ok p => simp only [hr, Except.toOption, Option.some.injEq] at hrun; rw [hrun]
-  · right
-    refine ⟨q, hq, a, ?_, rfl⟩
-    cases hr : (h q).run w.db with
-    | error e => simp [hr, Except.toOption] at hrun
-    | ok p => simp only [hr, Except.toOption, Option.some.injEq] at hrun; rw [hrun]
 
 end Model
 

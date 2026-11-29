@@ -269,11 +269,11 @@ end Every
 
 end TableOf
 
-/-- A handler keeps an invariant when each request's transaction, from a database that
-satisfies it, has it as a postcondition. -/
+/-- A handler keeps an invariant when each request's transaction, at each context and from a
+database that satisfies it, has it as a postcondition. -/
 theorem Preserves.of_wp {Q A : Type} {h : Handler Q A} {I : Db → Prop}
-    (hwp : ∀ q db, I db → (h q).wp (fun _ db' => I db') db) : Preserves h I :=
-  fun q db a db' hI hrun => (Txn.wp_iff _ _ db).mp (hwp q db hI) a db' hrun
+    (hwp : ∀ c q db, I db → (h.txnAt c q).wp (fun _ db' => I db') db) : Preserves h I :=
+  fun c q db a db' hI hrun => (Txn.wp_iff _ _ db).mp (hwp c q db hI) a db' hrun
 
 /--
 `txn_wp [defs]` rewrites a goal about `Txn.wp` until it speaks of rows and tables only. It

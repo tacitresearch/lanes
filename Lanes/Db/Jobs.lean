@@ -18,8 +18,9 @@ success.
 
 The transactions:
 
-- `enqueue` adds a job in the requester's transaction. A key already in the table makes it a
-  no-op, which answers the job that holds it: a request that enqueues twice enqueues once.
+- `enqueue` adds a job in the requester's transaction, under an id the requester gives: a fresh
+  one of its handler's context (`Handler.Ctx.id`). A key already in the table makes it a no-op,
+  which answers the job that holds it: a request that enqueues twice enqueues once.
 - `claim` takes the jobs due by `now_ms`, earliest first, at most `limit`: each is leased, so
   that it is due again `lease_ms` later if no answer comes, and its attempts are counted. A job
   whose attempts are all used is failed instead of being taken again.
@@ -240,26 +241,21 @@ def due (now_ms : Int64) (limit : Nat) : Scan :=
   { table := q.table, index := some byDue, eq := [.int Status.pending.code],
     upper := some { value := .int now_ms }, limit }
 
-/-- One more than the largest id, or 0. -/
-def nextId : Txn Int64 := do
-  match ← q.rows.scan { table := q.table, order := .desc, limit := 1 } with
-  | j :: _ => pure (j.id + 1)
-  | [] => pure 0
-
 inductive Enqueued where
   | added (id : Int64)
   /-- A job holds the key already: nothing was added. -/
   | already (id : Int64)
   deriving DecidableEq, Repr, Hashable
 
-/-- Add a job under `key`, due at `due_ms`, unless a job holds the key. -/
-def enqueue (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0) : Txn Enqueued := do
+/-- Add the job `id` under `key`, due at `due_ms`, unless a job holds the key. It aborts if
+another job holds the id. -/
+def enqueue (id : Int64) (key : String) (work : W) (due_ms : Int64) (every_ms : Int64 := 0) :
+    Txn Enqueued := do
   match ← q.rows.lookup byKey [.text key] 1 with
   | j :: _ => pure (.already j.id)
   | [] =>
-    let id ← q.nextId
     let job : Job W := { id, key, work, due_ms, status := .pending, attempts := 0, lease := 0, every_ms }
-    if ← q.rows.insert job then pure (.added id) else .abort "the next id is taken"
+    if ← q.rows.insert job then pure (.added id) else .abort "the job's id is taken"
 
 /-- Lease each job, and answer those leased for an attempt. -/
 def claimAll (cfg : Config) (now_ms : Int64) : List (Job W) → Txn (List (Job W))
@@ -309,14 +305,18 @@ inductive Ans (W : Type) where
   | finished (counted : Bool)
   deriving DecidableEq, Repr, Hashable
 
-/-- The worker's requests, as transactions on the queue. -/
-def Queue.handler {W : Type} (q : Queue W) (cfg : Config) : Handler Req (Ans W)
+/-- The worker's requests, as transactions on the queue. They read no context: a claim and a
+finish carry the worker's time. -/
+def Queue.handler {W : Type} (q : Queue W) (cfg : Config) : Req → Txn (Ans W)
   | .claim now_ms limit => .claimed <$> q.claim cfg now_ms limit
   | .finish id lease now_ms v => .finished <$> q.finish cfg id lease now_ms v
 
-/-- An application's handler and the worker's, on one database. -/
-def beside {Q A R B : Type} (app : Handler Q A) (worker : Handler R B) : Handler (Q ⊕ R) (A ⊕ B)
-  | .inl q => .inl <$> app q
-  | .inr r => .inr <$> worker r
+/-- An application's handler and the worker's transactions, on one database. The context is the
+application's. -/
+def beside {Q A R B : Type} (app : Handler Q A) (worker : R → Txn B) : Handler (Q ⊕ R) (A ⊕ B) where
+  ids := app.ids
+  txnAt c
+    | .inl q => .inl <$> app.txnAt c q
+    | .inr r => .inr <$> worker r
 
 end Lanes.Db.Jobs

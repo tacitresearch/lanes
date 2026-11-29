@@ -30,10 +30,11 @@ lanes_data structure Tally where
   table tallies key name
 
 /-- `a` set to one more than `b`. -/
-def follow : Handler Unit Int64 := fun () => do
-  let b := ((← tallies.get [.text "b"]).map (·.count)).getD 0
-  let _ ← tallies.upsert { name := "a", count := b + 1 }
-  return b + 1
+def follow : Handler Unit Int64 where
+  txn _ := do
+    let b := ((← tallies.get [.text "b"]).map (·.count)).getD 0
+    let _ ← tallies.upsert { name := "a", count := b + 1 }
+    return b + 1
 
 def exec (s : Session) (sql : String) : Async Reply :=
   s.exec (.statement { sql })

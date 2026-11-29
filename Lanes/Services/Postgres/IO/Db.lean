@@ -7,6 +7,7 @@ module
 public import Lanes.Services.Postgres.IO.Pool
 public import Lanes.Services.Postgres.Sql
 public import Lanes.Db.Model
+public import Lanes.Db.Ids
 
 /-!
 The IO of the typed store on PostgreSQL: a call runs its handler's transaction in attempts, each
@@ -16,6 +17,10 @@ the pool. It decides nothing (rule 3.9): the SQL of an operation and what its re
 try again, and how long to wait first, are `Retry.next`'s and `Retry.backoff_ms`'s
 (`Lanes/Db/Retry.lean`). An attempt that did not commit on a
 connection still open is rolled back before the connection goes back to the pool.
+
+A call's context is made once, before its first attempt, and every attempt runs the same
+transaction: the wall clock, 8 random bytes, and the ids `Ids.Supply` gives, which
+`Lanes/Db/Ids.lean` decides. A block of ids is one `nextval`, outside any transaction.
 
 `Db.handler` runs calls for a system, as the adapter of `Lanes/Db/Model.lean`'s port: each call
 on a task of its own, its result handed back as an input.
@@ -27,9 +32,35 @@ namespace Lanes.Postgres.Typed
 
 open Std Std.Async Lanes.Db
 
+/-- Where the ids of a store's contexts come from, for a handler given `n` a call: nowhere, for
+one given none; or a sequence, with what the process holds of its latest block. -/
+inductive Source : Nat → Type where
+  | nowhere : Source 0
+  | sequence {n : Nat} (sequence : Sql.Sequence) (held : IO.Ref Ids.Supply)
+      (fits : n ≤ sequence.block) : Source n
+
+def Source.new {n : Nat} (sequence : Sql.Sequence := {}) (fits : n ≤ sequence.block := by decide) :
+    BaseIO (Source n) :=
+  return .sequence sequence (← IO.mkRef {}) fits
+
+/-- The first of `n` ids no other call is given: of those held, or of a block fetched now.
+`none` if no block could be fetched. -/
+def Source.draw {n : Nat} (pool : Pool) (checkout_ms : Nat) : Source n → Async (Option Nat)
+  | .nowhere => pure (some 0)
+  | .sequence q held _ => do
+    if let some first ← held.modifyGet (·.take n) then return some first
+    match ← pool.withSession checkout_ms fun s => s.exec (.statement q.next) with
+    | .ok (.rows r) =>
+      let some first := Sql.Sequence.fetched r | return none
+      held.set (Ids.Supply.refill first q.block n)
+      return some first
+    | _ => return none
+
 structure Store (Q A : Type) where
   pool : Pool
   handler : Handler Q A
+  /-- A handler that asks for ids needs a sequence (`Source.new`). -/
+  ids : Source handler.ids := by exact Lanes.Postgres.Typed.Source.nowhere
   /-- Attempts of one call, the first included (rule 2.6). -/
   attempts_max : Nat := 5
   /-- How long a call waits for a connection of the pool. -/
@@ -67,29 +98,39 @@ def attempt {α : Type} (s : Session) (t : Txn α) : Async (Attempt α) := do
   | .dropped => return .dropped
   | .error code => return .error code
 
-def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) : Async (Attempt A) := do
-  match ← st.pool.withSession st.checkout_ms (fun s => attempt s (st.handler q)) with
+def Store.attemptOnPool {Q A : Type} (st : Store Q A) (t : Txn A) : Async (Attempt A) := do
+  match ← st.pool.withSession st.checkout_ms (fun s => attempt s t) with
   | .ok a => return a
   | .error _ => return .dropped
 
-/-- Run a call to its result, trying again as `Retry.next` says, after `Retry.backoff_ms`. -/
+/-- The context of a call that begins now; `none` if its ids could not be drawn. -/
+def Store.context {Q A : Type} (st : Store Q A) : Async (Option (Handler.Ctx st.handler.ids)) := do
+  let some first ← st.ids.draw st.pool st.checkout_ms | return none
+  let seed := (← IO.getRandomBytes 8).foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
+  return some (Ids.context { now_ms := ← Log.wallMs, seed } first st.handler.ids)
+
+/-- Run a call to its result, trying again as `Retry.next` says, after `Retry.backoff_ms`. A call
+whose context could not be made fails, and did not take effect. -/
 def Store.call {Q A : Type} (st : Store Q A) (q : Q) : Async (Result A) := do
+  let some c ← (try st.context catch _ => pure none) | return .failed .unavailable
+  let t := st.handler.txnAt c q
   for n in [0:st.attempts_max] do
-    let a ← try st.attemptOnPool q catch _ => pure .dropped
+    let a ← try st.attemptOnPool t catch _ => pure .dropped
     if let some r := Retry.next st.attempts_max n a then return r
     -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.
     let jitter := (← IO.getRandomBytes 4).foldl (fun j b => 256 * j + b.toNat) 0
     Std.Async.sleep (.ofNat (Retry.backoff_ms st.backoff_ms st.backoffMax_ms n jitter))
   return .failed .unavailable
 
-/-- Create the schema's tables and indexes, each statement on its own; the errors, if any. -/
-def create (s : Session) (schema : Schema) : Async (List String) := do
+/-- Create the schema's tables and indexes, and the sequences, each statement on its own; the
+errors, if any. -/
+def create (s : Session) (schema : Schema) (sequences : List Sql.Sequence := []) :
+    Async (List String) := do
   let mut errors := []
-  for t in schema do
-    for stmt in Sql.create t do
-      match ← s.exec (.statement stmt) with
-      | .rows _ => pure ()
-      | other => errors := errors ++ [s!"{stmt.sql}: {repr other}"]
+  for stmt in schema.flatMap Sql.create ++ sequences.map (·.create) do
+    match ← s.exec (.statement stmt) with
+    | .rows _ => pure ()
+    | other => errors := errors ++ [s!"{stmt.sql}: {repr other}"]
   return errors
 
 /-- Run migrations, each the text of a file, in order, statement by statement
@@ -154,27 +195,38 @@ def checkTables (s : Session) (schema : Schema) : Async (List String) := do
   | .rows columns, .rows keys => return Sql.tablesDiff schema columns.rows keys.rows
   | a, b => return [s!"the catalog: {repr a}, {repr b}"]
 
+/-- How the sequences declared differ from the database's (`Postgres.Sql.sequencesDiff`). -/
+def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List String) := do
+  if sequences.isEmpty then return []
+  match ← s.exec (.statement Sql.sequencesQuery) with
+  | .rows r => return Sql.sequencesDiff sequences r.rows
+  | r => return [s!"the catalog: {repr r}"]
+
 /-- What an application does before it serves: run the migrations not yet run
-(`migrateOnce`), then compare the tables `schema` declares with the database's
-(`checkTables`). The problems, if any. An application refuses to start on any, rather than run
-its transactions on tables they were not written for. -/
-def prepare (cfg : Client.Config) (schema : Schema) (files : List (String × String)) :
-    Async (List String) := do
+(`migrateOnce`), then compare the tables `schema` declares, and the sequences its ids come
+from, with the database's (`checkTables`, `checkSequences`). The problems, if any. An
+application refuses to start on any, rather than run its transactions on tables they were not
+written for, or draw ids from a sequence of another increment. -/
+def prepare (cfg : Client.Config) (schema : Schema) (files : List (String × String))
+    (sequences : List Sql.Sequence := []) : Async (List String) := do
   match ← connect cfg with
   | .error _ => return [s!"cannot connect to PostgreSQL at {cfg.host}:{cfg.port}"]
   | .ok s =>
     let errors ← migrateOnce s files
-    let diff ← if errors.isEmpty then checkTables s schema else pure []
+    let diff ← if errors.isEmpty then
+        return (← checkTables s schema) ++ (← checkSequences s sequences) else pure []
     s.close
     return errors ++ diff
 
-/-- For tests: drop the schema's tables and forget the migrations named, so that `prepare` runs
-them again on tables that hold nothing. -/
-def reset (cfg : Client.Config) (schema : Schema) (names : List String) : Async (List String) := do
+/-- For tests: drop the schema's tables and the sequences, and forget the migrations named, so
+that `prepare` runs them again on tables that hold nothing. -/
+def reset (cfg : Client.Config) (schema : Schema) (names : List String)
+    (sequences : List Sql.Sequence := []) : Async (List String) := do
   match ← connect cfg with
   | .error _ => return [s!"cannot connect to PostgreSQL at {cfg.host}:{cfg.port}"]
   | .ok s =>
-    let drops := schema.map fun t => (s!"DROP TABLE IF EXISTS {Sql.quote t.name} CASCADE", [])
+    let drops := (schema.map fun t => (s!"DROP TABLE IF EXISTS {Sql.quote t.name} CASCADE", []))
+      ++ sequences.map fun q => (s!"DROP SEQUENCE IF EXISTS {Sql.quote q.name}", [])
     let forget := names.map fun n => (s!"DELETE FROM {Sql.migrationsTable} WHERE name = $1", [some n])
     let mut errors := []
     for (sql, params) in drops ++ [(Sql.migrationsCreate, [])] ++ forget do
