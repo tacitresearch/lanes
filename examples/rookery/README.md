@@ -82,6 +82,10 @@ account the request is made as (`run_good`): on a table of the schema, a write t
 table under a key that names it, a window and a count of failed log-ins written within their
 bounds.
 
+The bridge reads the relay (`bridge_reads`). That is the premise of Lanes' theorems about
+answers: a request the gate admits is answered with the bridge's reading of the store's reply,
+or with `504` after its deadline (`Http.Direct.World.Run.pending_answered`).
+
 ### What is checked, not proved
 
 The state lives in PostgreSQL, and the spec is the transactions. No actor keeps state, so there

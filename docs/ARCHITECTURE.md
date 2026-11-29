@@ -53,8 +53,12 @@ the request does, so trying it again repeats nothing.
 
 The specification of steps 3 to 7 is the gate joined to the relay (`Http.fronted`, `Db.Relay`),
 an actor that keeps nothing and sends each request to the store. Every run of the path is a run
-of it (`Http.Direct.World.refines`). An application whose system is more than the relay runs on
-the runtime, behind the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`).
+of it (`Http.Direct.World.refines`). A request the gate admits is answered with the store's
+reply, or with `504` when its deadline passes first (`Http.Direct.World.Run.pending_answered`,
+`Http.Direct.World.Run.admitted_replied`, and `Lanes/Semantics/Relay.lean` of the
+specification). `docs/CLAIMS.md` gives the premises. An application whose system is more than
+the relay runs on the runtime, behind the same gate (`Http.serve`, `Http.serveFronted`,
+`Http.serveStore`).
 
 An effect is a row.
 
@@ -102,7 +106,8 @@ the axiom gate that lists its theorems.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
   deadline, and answers with the system's response or `504`. Connections, streams, WebSockets,
   TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`,
-  `Lanes/Semantics/Front.lean`. Gate: `Tests/Axioms/Web.lean`.
+  `Lanes/Semantics/{Front,Relay}.lean`. Gates: `Tests/Axioms/Web.lean`,
+  `Tests/Axioms/Semantics.lean`.
 - **Pages, sessions and sign-in**: typed routes, forms, HTML with a template macro, cookies,
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,
@@ -146,8 +151,9 @@ the axiom gate that lists its theorems.
   `Lanes/Services/Postgres/Counts.lean`, `Lanes/Services/Postgres/IO/Db.lean`. Gates:
   `Tests/Axioms/Db.lean`, `Tests/Axioms/Services.lean`.
 - **Jobs, the outbox and acting once**: work that must outlive the process is a row of a jobs
-  table, performed by a worker under the row's id. Acting once is a key stored in the
-  transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Services/Postgres/IO/Worker.lean`.
+  table, performed by a worker under the row's id. A worker lists the jobs due in a read-only
+  transaction and claims each job by its id in a transaction of its own, so workers of several
+  instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Services/Postgres/IO/Worker.lean`.
   Gate: `Tests/Axioms/Db.lean`.
 - **Behaviours: servers and acting once**: `Server.system` runs a service's spec as one actor,
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,

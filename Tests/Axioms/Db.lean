@@ -183,8 +183,14 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Jobs.Queue.enqueue_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.enqueue_keeps
 
-/-- info: 'Lanes.Db.Jobs.Queue.claim_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claim_length
+/-- info: 'Lanes.Db.Jobs.Queue.listDue_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.listDue_length
+
+/-- info: 'Lanes.Db.Jobs.Queue.listDue_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.listDue_all
+
+/-- info: 'Lanes.Db.Jobs.Queue.claim_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claim_stale
 
 /-- info: 'Lanes.Db.Jobs.Queue.claim_attempts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claim_attempts
@@ -194,6 +200,12 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Db.Jobs.Queue.finish_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finish_stale
+
+/-- info: 'Lanes.Db.Jobs.Queue.finishAll_skips' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishAll_skips
+
+/-- info: 'Lanes.Db.Jobs.Queue.finishAll_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finishAll_stale
 
 /-- info: 'Lanes.Db.Jobs.Queue.one_per_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.one_per_key
@@ -215,6 +227,9 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.Db.Keys.once_again
 
 -- Lanes.Db.Worker
+/-- info: 'Lanes.Db.Worker.chosen_earliest' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.Worker.chosen_earliest
+
 /-- info: 'Lanes.Db.Worker.attemptOf_attemptNumber' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.attemptOf_attemptNumber
 

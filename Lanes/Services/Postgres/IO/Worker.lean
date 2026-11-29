@@ -13,9 +13,10 @@ The worker of a jobs table (`Lanes/Db/Worker.lean`) on PostgreSQL. It runs the w
 a runtime of its own and does what it emits, deciding nothing (rule 3.9): a call to the store
 goes to the typed store's driver (`Postgres.Typed.handler`), an attempt to `perform`, the job's
 adapter, on a task of its own, whose answer, or `unknown` when it throws or gives none, is handed
-back as an input. A clock ticks every `poll_ms` with the wall clock's time (`Clock.Wall`). An
-input that finds the inbox full is dropped: a tick comes again, and an attempt whose answer is
-lost is attempted again when its lease runs out.
+back as an input. A clock ticks every `poll_ms` with the wall clock's time (`Clock.Wall`) and
+the worker's salt, 8 random bytes drawn at its start. An input that finds the inbox full is
+dropped: a tick comes again, and an attempt whose answer is lost is attempted again when its
+lease runs out.
 -/
 
 public section
@@ -39,6 +40,7 @@ def Worker.start (cfg : Db.Worker.Config R) (store : Store (Q ⊕ Req) (A ⊕ An
     Async (Worker (Q := Q) (A := A) (W := W) cfg) := do
   let clock ← Clock.Wall.start
   let stopping ← IO.mkRef false
+  let salt := (← IO.getRandomBytes 8).foldl (fun n b => 256 * n + b.toNat) 0
   let rt ← Runtime.startWith (Db.Worker.system (Q := Q) (A := A) (W := W) cfg) {} fun rt out => do
     match out with
     | .store _ => handler Db.Worker.storePort store rt out
@@ -51,7 +53,7 @@ def Worker.start (cfg : Db.Worker.Config R) (store : Store (Q ⊕ Req) (A ⊕ An
   background do
     repeat
       if ← stopping.get then break
-      discard <| rt.tryInput (.tick (Int64.ofNat (← clock.now)))
+      discard <| rt.tryInput (.tick (Int64.ofNat (← clock.now)) salt)
       Std.Async.sleep (.ofNat poll_ms)
   return { runtime := rt, stopping }
 

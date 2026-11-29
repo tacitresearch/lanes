@@ -18,8 +18,9 @@ crashes and restarts of the worker), with lost `COMMIT`s and failed calls:
 - at a notification service that honours idempotency keys, no reminder takes effect twice,
   however often it is delivered (`Reminders.delivered_once`).
 
-What a claim, an attempt and a lease are, that a claim takes every reminder due, and that the
-attempts of a reminder are bounded, is the jobs table's (`Lanes/Db/JobsSound.lean`).
+What a claim, an attempt and a lease are, that a listing lists every reminder due and a claim
+takes one, and that the attempts of a reminder are bounded, is the jobs table's
+(`Lanes/Db/JobsSound.lean`).
 -/
 
 namespace Reminders

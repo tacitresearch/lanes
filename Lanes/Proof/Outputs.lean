@@ -16,7 +16,8 @@ model. A model of something outside (`Outside`) that is shown to behave whenever
 sees are of some form is then shown to behave beside the system (`Outside.after_invariant`).
 What holds of the system and of the outside together, each input as the outside allows it, is
 proved by the rule of `Inductive.of_monotone` with the outside's memory beside the state
-(`Outside.Beside`).
+(`Outside.Beside`). With `Outside.heard`, which remembers every input, that is a property of the
+state and the inputs so far.
 -/
 
 @[expose] public section
@@ -84,6 +85,11 @@ structure Outside.Beside {D : Type} (outside : Outside σ D) (sys : System σ) (
   recover : ∀ c d i, P c d → ∀ t, P (c.grow i ((sys.actor i).recoverAt t (c.state i))) d
   restart : env.mayRestart = true → ∀ c d, sys.Reachable env c → P c d →
     P (SysState.init sys env) d
+
+/-- The outside that allows every input and remembers each, the latest first. -/
+def Outside.heard : Outside σ (List σ.In) where
+  init := []
+  allow d x := some (x :: d)
 
 namespace Outside.Beside
 
