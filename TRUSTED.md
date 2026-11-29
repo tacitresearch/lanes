@@ -121,7 +121,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 251 lines
+`Lanes/Web/IO/Client.lean`, 257 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -188,7 +188,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Stripe adapter's IO
 
-`Lanes/Services/Stripe/IO/Client.lean`, 38 lines
+`Lanes/Services/Stripe/IO/Client.lean`, 45 lines
 
 - **Trusted:**
   - It prints and logs no request and no secret key.
