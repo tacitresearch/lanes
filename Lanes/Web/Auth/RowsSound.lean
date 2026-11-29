@@ -248,7 +248,6 @@ theorem kept (h : Txn.Steps (Apart cfg user) db db') : attemptsOf cfg db' user =
   h.keeps (I := fun d => attemptsOf cfg d user = attemptsOf cfg db user)
     (fun o ho _ _ _ hI ha => by simp only [attemptsOf, Op.find?_apply o ho ha] at hI ⊢; exact hI) rfl
 
-/-- The transactions of another account's failures write no row of `user`'s. -/
 theorem apart {other : String} (hne : other ≠ user) :
     (failed cfg other).All (Apart cfg user) ∧ (succeeded cfg other).All (Apart cfg user) ∧
     (unlock cfg other).All (Apart cfg user) ∧ (locked cfg other).All (Apart cfg user) := by
@@ -350,7 +349,6 @@ theorem delete_absent {id : Int64} {db db' : Db} {b : Bool}
   rw [Absent, hrows, Op.delete_rows]
   exact List.find?_eq_none.mpr fun x hx => by simpa using (List.mem_filter.mp hx).2
 
-/-- No transaction that opens no session of an id lets a session without a row in. -/
 theorem absent_refused {id : Int64} {db db' : Db}
     (h : (Op.get (table cfg).table [.int id]).valid = true ∧ Absent cfg id db)
     (hsteps : Txn.Steps (NotOpening cfg id) db db') (now_s : Int64) :
@@ -393,7 +391,6 @@ theorem over_refused (id now_s : Int64) {db db₁ db₂ : Db}
   · simp only [close, Txn.wp_bind, Txn.wp_pure, Txn.pure_eq]
     exact fun b db' h _ => delete_absent cfg h
 
-/-- The sessions' own transactions open no session of `id`, but `open id` itself. -/
 theorem notOpening (id other now_s : Int64) (user : String) :
     (accepts cfg other now_s).All (NotOpening cfg id) ∧ (close cfg other).All (NotOpening cfg id) ∧
     (other ≠ id → («open» cfg other user now_s).All (NotOpening cfg id)) := by
