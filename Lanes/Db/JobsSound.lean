@@ -722,7 +722,7 @@ one job, and so at most one current attempt (`finish_stale`), per key. -/
 theorem one_per_key [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A] {app : Handler Q A}
     (happ : ∀ c x, (app.txnAt c x).All q.OnTable) (cfg : Config) {σ : Signature} (dbcfg : Db.Config)
     (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W)) {start : Db} (hstart : q.KeyUnique start)
-    {ctxs : List (Handler.Ctx app.ids)} {events : List (Event σ)} {s : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
+    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {events : List (Event σ)} {s : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
     (hrun : (Db.outside dbcfg (beside app (q.handler cfg)) start port ctxs).after events = some s) :
     ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (beside app (q.handler cfg)) ctxs w.fuel,
       ∀ j ∈ q.jobs w'.db, ∀ j' ∈ q.jobs w'.db, j.key = j'.key → j.id = j'.id := by

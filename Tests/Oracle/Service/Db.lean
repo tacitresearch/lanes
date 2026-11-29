@@ -277,7 +277,7 @@ def model : Config := { calls_max := 4 }
 
 /-- Whether the model allows the run, from the empty tables. -/
 def allows (events : List Event) : Bool :=
-  (({ worlds := [{ db := Db.empty schema }] } : State (List Step) (List Out)).run model handler [{}] events).isSome
+  (({ worlds := [{ db := Db.empty schema }] } : State (List Step) (List Out)).run model handler (fun _ => [{}]) events).isSome
 
 /-! ## Against PostgreSQL -/
 

@@ -66,7 +66,7 @@ def buggy (config : Config) : Db.Handler Request Answer where
 
 /-- A call is given the id 0 or the id 1: two uploads may be given two ids, or the same one. -/
 def report (handler : Config → Db.Handler Request Answer) :=
-  let ctxs := [0, 1].map fun id => Db.Ids.context {} id (handler { maxFiles := 1 }).ids
+  let ctxs := fun (_ : Db.Call Request) => [0, 1].map fun id => Db.Ids.context {} id (handler { maxFiles := 1 }).ids
   let world := (browsers requests).both
     (Db.outside {} (handler { maxFiles := 1 }) (Db.Db.empty schema) (Db.Relay.port Request Answer) ctxs)
     fun x => x matches .request ..

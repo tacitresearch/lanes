@@ -6,6 +6,7 @@ module
 
 public import Lanes.Outside.Basic
 public import Lanes.Db.Retry
+public import Lanes.Db.Ids
 
 /-!
 # The typed store as an outside
@@ -24,9 +25,9 @@ transaction begun after another's commit was answered sees it. Retries after ser
 failures are inside the call and invisible here (`Retry.loop_committed`).
 
 The driver gives each call one context (`Handler.Ctx`), which the model does not see until the
-call takes effect. So a call takes effect at any context of `ctxs`, the contexts the model is
-given: two calls may be given the same one, ids included. The checker gives a few; a theorem
-holds for every list. The faults:
+call takes effect. So a call takes effect at any of the contexts `ctxs` gives it, a parameter
+of the model: two calls may be given the same context, ids included. A theorem holds for every
+`ctxs`. A check gives each call a few, or one of its own (`ownIds`). The faults:
 
 - **A failure.** A call answered failed did not take effect: every attempt conflicted, the
   connection was lost before `COMMIT`, the handler aborted, or the server refused a statement.
@@ -70,7 +71,7 @@ structure World (Q A : Type) where
   /-- Taken effect, answer to come. -/
   done : List (Nat × A) := []
   /-- Answered unknown before taking effect: may take effect at any later moment, or never. -/
-  lost : List Q := []
+  lost : List (Call Q) := []
   /-- Sent beyond `calls_max`: answered only failed. -/
   refused : List Nat := []
   deriving DecidableEq, Hashable
@@ -83,17 +84,17 @@ variable {Q A : Type} [DecidableEq Q] [DecidableEq A]
 
 namespace World
 
-variable (h : Handler Q A) (ctxs : List (Handler.Ctx h.ids))
+variable (h : Handler Q A) (ctxs : Call Q → List (Handler.Ctx h.ids))
 
-/-- The worlds after one call, pending or lost, takes effect at one of the contexts; none for a
+/-- The worlds after one call, pending or lost, takes effect at one of its contexts; none for a
 call that aborts on this database (it stays, to be answered failed, or to take effect on a later
 one). -/
 def effects (w : World Q A) : List (World Q A) :=
-  (w.pending.flatMap fun c => ctxs.filterMap fun x =>
+  (w.pending.flatMap fun c => (ctxs c).filterMap fun x =>
       ((h.txnAt x c.request).run w.db).toOption.map fun (a, db) =>
         { w with db, pending := w.pending.erase c, done := w.done ++ [(c.id, a)] })
-    ++ w.lost.flatMap fun q => ctxs.filterMap fun x =>
-      ((h.txnAt x q).run w.db).toOption.map fun (_, db) => { w with db, lost := w.lost.erase q }
+    ++ w.lost.flatMap fun c => (ctxs c).filterMap fun x =>
+      ((h.txnAt x c.request).run w.db).toOption.map fun (_, db) => { w with db, lost := w.lost.erase c }
 
 /-- Every world reachable by letting calls take effect, in any order. -/
 def expand : Nat → World Q A → List (World Q A)
@@ -114,7 +115,7 @@ def answer (w : World Q A) (r : Reply A) : List (World Q A) :=
       | none => []
   | .unknown =>
     match pending, w.done.find? (·.1 == r.id) with
-    | some c, _ => [{ w with pending := w.pending.erase c, lost := w.lost ++ [c.request] }]
+    | some c, _ => [{ w with pending := w.pending.erase c, lost := w.lost ++ [c] }]
     | none, some d => [{ w with done := w.done.erase d }]
     | none, none => if w.refused.contains r.id then [{ w with refused := w.refused.erase r.id }] else []
 
@@ -124,7 +125,7 @@ def send (cfg : Config) (w : World Q A) (c : Call Q) : World Q A :=
 
 end World
 
-variable (cfg : Config) (h : Handler Q A) (ctxs : List (Handler.Ctx h.ids))
+variable (cfg : Config) (h : Handler Q A) (ctxs : Call Q → List (Handler.Ctx h.ids))
 
 def State.allow (s : State Q A) (r : Reply A) : Option (State Q A) :=
   let worlds := List.eraseDups (s.worlds.flatMap fun w => (w.expand h ctxs w.fuel).flatMap (·.answer r))
@@ -145,9 +146,9 @@ def State.run (s : State Q A) : List (Call Q ⊕ Reply A) → Option (State Q A)
 
 omit ctxs in
 /-- The typed store, from the database `start`, with the handler `h`, each call taking effect at
-one of the contexts `ctxs`. -/
+one of the contexts `ctxs` gives it. -/
 def outside {σ : Signature} (start : Db) (port : Port σ Q A)
-    (ctxs : List (Handler.Ctx h.ids) := [{}]) : Outside σ (State Q A) where
+    (ctxs : Call Q → List (Handler.Ctx h.ids) := fun _ => [{}]) : Outside σ (State Q A) where
   init := { worlds := [{ db := start }] }
   allow s x := (port.replied x).bind (s.allow h ctxs)
   observe s out := match port.call out with
@@ -155,10 +156,15 @@ def outside {σ : Signature} (start : Db) (port : Port σ Q A)
     | none => s
 
 omit ctxs in
+/-- One context for each call, at the default moment, its ids those no call of another number is
+given: for a check whose script names rows by id. -/
+def ownIds (c : Call Q) : List (Handler.Ctx h.ids) := [Ids.context {} (c.id * h.ids) h.ids]
+
+omit ctxs in
 /-- The replies the store may give now, as the checker samples them; `failures` adds a failure
 to each call not taken effect, `losses` an unknown to each call outstanding. -/
 def samples {σ : Signature} (port : Port σ Q A) (failures losses : Bool) (s : State Q A)
-    (ctxs : List (Handler.Ctx h.ids) := [{}]) : List σ.In :=
+    (ctxs : Call Q → List (Handler.Ctx h.ids) := fun _ => [{}]) : List σ.In :=
   List.eraseDups (s.worlds.flatMap fun w => (w.expand h ctxs w.fuel).flatMap fun w =>
     let done := w.done.flatMap fun (id, a) =>
       ([Result.committed a] ++ (if losses then [Result.unknown] else [])).map fun result => (id, result)

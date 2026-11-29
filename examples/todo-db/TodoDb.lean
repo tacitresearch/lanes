@@ -66,23 +66,17 @@ inductive Answer where
 /-- The most to-dos a list returns (rule 2.6). -/
 def list_max : Nat := 100
 
-/-- The next id: one more than the largest, or 0. -/
-def nextId : Txn Int64 := do
-  match ← todos.scan { table := todos.table, order := .desc, limit := 1 } with
-  | t :: _ => pure (t.id + 1)
-  | [] => pure 0
-
-def insertNew (owner : Int64) (title : String) : Txn Answer := do
-  let id ← nextId
-  if ← todos.insert { id, owner, title } then pure (.added id) else .abort "the next id is taken"
+/-- Add the to-do under `id`, the call's fresh id. It aborts if a to-do holds the id. -/
+def insertNew (id owner : Int64) (title : String) : Txn Answer := do
+  if ← todos.insert { id, owner, title } then pure (.added id) else .abort "the to-do's id is taken"
 
 /-- `checked`: look the title up first. -/
-def add (checked : Bool) (owner : Int64) (title : String) : Txn Answer :=
+def add (checked : Bool) (id owner : Int64) (title : String) : Txn Answer :=
   if checked then do
     match ← todos.lookup todos.byTitle [.int owner, .text title] 1 with
     | t :: _ => pure (.existing t.id)
-    | [] => insertNew owner title
-  else insertNew owner title
+    | [] => insertNew id owner title
+  else insertNew id owner title
 
 def complete (owner id : Int64) : Txn Answer := do
   match ← todos.get [.int id] with
@@ -102,11 +96,14 @@ def remove (owner id : Int64) : Txn Answer := do
     else pure .missing
   | none => pure .missing
 
-def handler (checked : Bool) : Handler Request Answer
-  | .add owner title => add checked owner title
-  | .complete owner id => complete owner id
-  | .remove owner id => remove owner id
-  | .list owner => .list <$> todos.scan { table := todos.table, index := some todos.byTitle, eq := [.int owner], limit := list_max }
+/-- Each call is given one fresh id (`Handler.ids`), which an `add` gives its to-do. -/
+def handler (checked : Bool) : Handler Request Answer where
+  ids := 1
+  txnAt c
+    | .add owner title => add checked (c.id 0) owner title
+    | .complete owner id => complete owner id
+    | .remove owner id => remove owner id
+    | .list owner => .list <$> todos.scan { table := todos.table, index := some todos.byTitle, eq := [.int owner], limit := list_max }
 
 /-! ## The actor -/
 

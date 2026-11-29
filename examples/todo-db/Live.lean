@@ -15,14 +15,19 @@ PGHOST=localhost PGPORT=5433 PGUSER=lanes_scram PGPASSWORD=scram-pw PGDATABASE=l
   lake exe todoLive
 ```
 
-It drops the table `todos` and forgets its migrations (`Postgres.Typed.reset`), then sets the
-database up as an application does at its start (`Postgres.Typed.prepare`): the migrations of
-`migrations/` not yet run, under a lock, and a check that the tables are the ones `TodoDb.schema`
+It drops the table `todos` and the sequence `lanes_ids`, and forgets its migrations
+(`Postgres.Typed.reset`), then sets the database up as an application does at its start
+(`Postgres.Typed.prepare`): the migrations of `migrations/` not yet run, under a lock, and a
+check that the tables are the ones `TodoDb.schema` declares and the sequence the one `ids`
 declares. It adds three to-dos, one of them twice, completes one and lists the user's, each
-request sent once the one before is answered. Without `PGHOST` it says so and exits.
+request sent once the one before is answered. A to-do's id is the next of the sequence, from 1.
+Without `PGHOST` it says so and exits.
 -/
 
 open Lanes TodoDb Std.Async
+
+/-- The sequence the to-dos' ids are drawn from, which the migration creates. -/
+def ids : Postgres.Sql.Sequence := {}
 
 def main : IO UInt32 := do
   if (← IO.getEnv "PGHOST").isNone then
@@ -30,11 +35,12 @@ def main : IO UInt32 := do
   let cfg ← Postgres.Client.fromEnv
   let migrations ← Postgres.Typed.readMigrations "migrations"
   let problems ← (do
-    let dropped ← Postgres.Typed.reset cfg schema (migrations.map Prod.fst)
-    if dropped.isEmpty then Postgres.Typed.prepare cfg schema migrations else pure dropped).block
+    let dropped ← Postgres.Typed.reset cfg schema (migrations.map Prod.fst) [ids]
+    if dropped.isEmpty then Postgres.Typed.prepare cfg schema migrations [ids] else pure dropped).block
   unless problems.isEmpty do IO.println s!"{problems}"; return 1
-  let store : Postgres.Typed.Store Request Answer := { pool := ← Postgres.Pool.new cfg, handler := handler true }
-  let requests := [Request.add 7 "milk", .add 7 "eggs", .add 7 "milk", .add 8 "milk", .complete 7 1, .list 7]
+  let store : Postgres.Typed.Store Request Answer :=
+    { pool := ← Postgres.Pool.new cfg, handler := handler true, ids := ← Postgres.Typed.Source.new ids }
+  let requests := [Request.add 7 "milk", .add 7 "eggs", .add 7 "milk", .add 8 "milk", .complete 7 2, .list 7]
   -- What each request was answered, `none` if it was given up.
   let answered : Array (IO.Promise (Option Answer)) ← requests.toArray.mapM fun _ => IO.Promise.new
   let run : Async (List (Nat × Answer)) := do
@@ -55,6 +61,6 @@ def main : IO UInt32 := do
   let answers ← run.block
   for (n, a) in answers do IO.println s!"{n}: {repr a}"
   let expected : List (Nat × Answer) :=
-    [(0, .added 0), (1, .added 1), (2, .existing 0), (3, .added 2), (4, .done),
-     (5, .list [{ id := 1, owner := 7, title := "eggs", done := true }, { id := 0, owner := 7, title := "milk" }])]
+    [(0, .added 1), (1, .added 2), (2, .existing 1), (3, .added 3), (4, .done),
+     (5, .list [{ id := 2, owner := 7, title := "eggs", done := true }, { id := 1, owner := 7, title := "milk" }])]
   return if answers == expected then 0 else 1

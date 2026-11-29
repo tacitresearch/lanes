@@ -314,17 +314,18 @@ end Retry
 
 section Model
 
-variable [DecidableEq Q] [DecidableEq A] {h : Handler Q A} {ctxs : List (Handler.Ctx h.ids)}
+variable [DecidableEq Q] [DecidableEq A] {h : Handler Q A} {ctxs : Call Q → List (Handler.Ctx h.ids)}
   {I : Db → Prop}
 
 omit [DecidableEq A] in
 /-- A world after a call takes effect: its database is one run of a call's transaction, at one
-of the contexts, on the world's, and its answers to come are those it had, with the answer of
-that call if it was pending. -/
+of the call's contexts, on the world's, and its answers to come are those it had, with the
+answer of that call if it was pending. -/
 theorem World.mem_effects {w w' : World Q A} (hw : w' ∈ w.effects h ctxs) :
-    (∃ c ∈ w.pending, ∃ x ∈ ctxs, ∃ a,
+    (∃ c ∈ w.pending, ∃ x ∈ ctxs c, ∃ a,
         (h.txnAt x c.request).run w.db = .ok (a, w'.db) ∧ w'.done = w.done ++ [(c.id, a)])
-      ∨ ∃ q ∈ w.lost, ∃ x ∈ ctxs, ∃ a, (h.txnAt x q).run w.db = .ok (a, w'.db) ∧ w'.done = w.done := by
+      ∨ ∃ c ∈ w.lost, ∃ x ∈ ctxs c, ∃ a,
+        (h.txnAt x c.request).run w.db = .ok (a, w'.db) ∧ w'.done = w.done := by
   simp only [World.effects, List.mem_append, List.mem_flatMap, List.mem_filterMap,
     Option.map_eq_some_iff] at hw
   rcases hw with ⟨c, hc, x, hx, ⟨a, db⟩, hrun, rfl⟩ | ⟨q, hq, x, hx, ⟨a, db⟩, hrun, rfl⟩
@@ -335,7 +336,7 @@ theorem World.mem_effects {w w' : World Q A} (hw : w' ∈ w.effects h ctxs) :
     | ok p => simp only [hr, Except.toOption, Option.some.injEq] at hrun; rw [hrun]
   · right
     refine ⟨q, hq, x, hx, a, ?_, rfl⟩
-    cases hr : (h.txnAt x q).run w.db with
+    cases hr : (h.txnAt x q.request).run w.db with
     | error e => simp [hr, Except.toOption] at hrun
     | ok p => simp only [hr, Except.toOption, Option.some.injEq] at hrun; rw [hrun]
 
@@ -365,7 +366,7 @@ theorem World.answer_db (w : World Q A) (r : Reply A) : ∀ w' ∈ w.answer r, w
   split at hw' <;> (try split at hw') <;> (try split at hw') <;> simp_all
 
 /-- What every world of the model satisfies, with every call that may still take effect applied. -/
-def Holds (h : Handler Q A) (ctxs : List (Handler.Ctx h.ids)) (I : Db → Prop) (s : State Q A) : Prop :=
+def Holds (h : Handler Q A) (ctxs : Call Q → List (Handler.Ctx h.ids)) (I : Db → Prop) (s : State Q A) : Prop :=
   ∀ w ∈ s.worlds, ∀ w' ∈ w.expand h ctxs w.fuel, I w'.db
 
 omit [DecidableEq A] in
@@ -399,7 +400,7 @@ theorem observe_holds (cfg : Config) (hI : Preserves h I) {s : State Q A} (c : C
 
 /-- **The invariant theorem.** If the start satisfies `I` and every transaction of the handler
 keeps it at every context, then after every run the model allows at `SERIALIZABLE`, with lost
-`COMMIT`s, failures and calls taking effect at any moment and at any of the contexts `ctxs`,
+`COMMIT`s, failures and calls taking effect at any moment and at any context `ctxs` gives them,
 every database the store may hold satisfies `I`, also once any call still outstanding or lost
 takes effect. The run may restart the process
 (`Event.restart`): the store is outside it and sees nothing of a restart, and a call the process
@@ -431,13 +432,13 @@ took effect will be given (`World.done`). `WorldInv` is what keeps one in every 
 holds, also once any call still outstanding or lost takes effect (`world_invariant`). -/
 
 /-- A property of worlds that every call taking effect, every answer and every call sent keeps. -/
-structure WorldInv (h : Handler Q A) (ctxs : List (Handler.Ctx h.ids)) (J : World Q A → Prop) : Prop where
+structure WorldInv (h : Handler Q A) (ctxs : Call Q → List (Handler.Ctx h.ids)) (J : World Q A → Prop) : Prop where
   effects : ∀ w, J w → ∀ w' ∈ w.effects h ctxs, J w'
   answer : ∀ w r, J w → ∀ w' ∈ w.answer r, J w'
   send : ∀ (cfg : Config) w c, J w → J (w.send cfg c)
 
 /-- `J` holds of every world of the model, with every call that may still take effect applied. -/
-def WorldHolds (h : Handler Q A) (ctxs : List (Handler.Ctx h.ids)) (J : World Q A → Prop)
+def WorldHolds (h : Handler Q A) (ctxs : Call Q → List (Handler.Ctx h.ids)) (J : World Q A → Prop)
     (s : State Q A) : Prop :=
   ∀ w ∈ s.worlds, ∀ w' ∈ w.expand h ctxs w.fuel, J w'
 

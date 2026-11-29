@@ -39,8 +39,10 @@ inductive Source : Nat → Type where
   | sequence {n : Nat} (sequence : Sql.Sequence) (held : IO.Ref Ids.Supply)
       (fits : n ≤ sequence.block) : Source n
 
-def Source.new {n : Nat} (sequence : Sql.Sequence := {}) (fits : n ≤ sequence.block := by decide) :
-    BaseIO (Source n) :=
+/-- A source on `sequence`, with nothing held yet. It does not compile for a handler given more
+ids a call than the sequence's block. -/
+def Source.new {n : Nat} (sequence : Sql.Sequence := {})
+    (fits : n ≤ sequence.block := by exact Nat.le_of_ble_eq_true rfl) : BaseIO (Source n) :=
   return .sequence sequence (← IO.mkRef {}) fits
 
 /-- The first of `n` ids no other call is given: of those held, or of a block fetched now.

@@ -129,7 +129,7 @@ def call (id : Nat) : Event := .inl { id, request := () }
 def reply (id : Nat) (r : Result Int64) : Event := .inr { id, result := r }
 
 def allows (events : List Event) : Bool :=
-  (({ worlds := [{ db := Db.empty [counter] }] } : State Unit Int64).run {} bump [{}] events).isSome
+  (({ worlds := [{ db := Db.empty [counter] }] } : State Unit Int64).run {} bump (fun _ => [{}]) events).isSome
 
 def modelTests : List (String × Bool) :=
   [ ("typed store model: calls one after another read what the earlier wrote",
@@ -158,7 +158,7 @@ def claim : Handler Unit Bool where
 def at_ (id : Int64) : Handler.Ctx 1 := { block := #v[id] }
 
 def claims (ctxs : List (Handler.Ctx 1)) (events : List (Call Unit ⊕ Reply Bool)) : Bool :=
-  (({ worlds := [{ db := Db.empty [taken] }] } : State Unit Bool).run {} claim ctxs events).isSome
+  (({ worlds := [{ db := Db.empty [taken] }] } : State Unit Bool).run {} claim (fun _ => ctxs) events).isSome
 
 def contextTests : List (String × Bool) :=
   let call := fun (id : Nat) => (.inl { id, request := () } : Call Unit ⊕ Reply Bool)
@@ -169,6 +169,11 @@ def contextTests : List (String × Bool) :=
     ("typed store model: with one context, the second call finds its id taken",
       claims [at_ 1] [call 0, reply 0 true, call 1, reply 1 false]
         && !claims [at_ 1] [call 0, reply 0 true, call 1, reply 1 true]),
+    ("typed store model: each call given its own ids, both find theirs free",
+      (({ worlds := [{ db := Db.empty [taken] }] } : State Unit Bool).run {} claim (ownIds claim)
+          [call 0, reply 0 true, call 1, reply 1 true]).isSome
+        && !(({ worlds := [{ db := Db.empty [taken] }] } : State Unit Bool).run {} claim (ownIds claim)
+          [call 0, reply 0 true, call 1, reply 1 false]).isSome),
     ("ids: a call takes what is held, and a block is fetched when too few are",
       let s := Ids.Supply.refill 1 4 2
       s == { next := 3, limit := 5 } && s.take 2 == (some 3, { next := 5, limit := 5 })

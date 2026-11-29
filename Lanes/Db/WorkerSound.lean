@@ -101,7 +101,7 @@ table holds. -/
 def Claims (wd : Db.World (Q ⊕ Req) (A ⊕ Ans W)) : Prop :=
   q.Functional wd.db ∧ ∀ p ∈ wd.done, ∀ js, p.2 = .inr (.claimed js) → ∀ j ∈ js, q.Has wd.db j.id j.work
 
-variable {cfg q app} {ctxs : List (Handler.Ctx app.ids)}
+variable {cfg q app} {ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx app.ids)}
 
 omit [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R] in
 theorem holding_preserves (happ : ∀ c x, q.Keeps (app.txnAt c x)) (id : Int64) (w : W) :
@@ -125,7 +125,7 @@ theorem claims_inv (happ : ∀ c x, q.Keeps (app.txnAt c x)) : WorldInv (handler
         simp only at hjs
         subst hjs
         exact Queue.claimed_has app cfg.jobs at_ c.request hF hrun j hj
-    · obtain ⟨hF', hk⟩ := Queue.keeps_beside happ cfg.jobs at_ x _ _ _ hF hrun
+    · obtain ⟨hF', hk⟩ := Queue.keeps_beside happ cfg.jobs at_ x.request _ _ _ hF hrun
       refine ⟨hF', fun p hp js hjs j hj => ?_⟩
       rw [hd] at hp
       exact hk _ _ (hdone p hp js hjs j hj)
