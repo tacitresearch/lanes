@@ -49,7 +49,9 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - Of a system placed behind another link, no request is answered more often than it arrived where that link does not duplicate, with crashes, loss, reordering and duplication elsewhere. proved: `Http.served_answered_le_arrived`, `Http.fronted_answered_le_arrived`
 - In a fair run in which the gate does not crash, every request the gate admits is answered, by the system or with `504`. proved: `Http.served_pending_answered`, `Http.fronted_pending_answered`. trusts: the runtime's runs are fair ("Progress")
 - Every run of the server's models, `Http.Front.World` and, with no runtime, `Http.Direct.World`, is a run of `Http.served sys`, or of `Http.fronted` over the relay, with the same requests and answers in the same order. proved: `Http.Front.World.refines`, `Http.Direct.World.refines`. trusts: the server does what `Gate.step`, `Direct.admitted` and `Direct.replied` decide ("The gate", "Serving with the typed store")
-- At most `maxPending` requests wait; with no runtime, one beyond them is answered `503`, and a deadline that passes while a transaction runs answers `504`. proved: `Http.Front.run_bounded`, `Http.Direct.World.run_bounded`, `Http.Direct.World.expire_answers`
+- At most `maxPending` requests wait at the gate, with a runtime behind it and with none. proved: `Http.Front.run_bounded`, `Http.Direct.World.run_bounded`
+- With no runtime, a deadline that passes while a request's transaction runs answers the request `504`, and the request waits no longer. proved: `Http.Direct.World.expire_answers`
+- A request that arrives while `maxPending` wait is answered `503`, which is `Gate.step`'s definition (`Lanes/Web/Http/Gate.lean`) and no theorem. checked: `Tests/Gate.lean`, `Tests/Fronted.lean`. tested: `Tests/Direct.lean`
 - A connection writes responses in the order requests were read, each once, within `message_max` buffered and `inflight_max` in flight. proved: `Http.Conn.run_writes`, `Http.Conn.run_buffer`, `Http.Conn.run_slots`. trusts: "The HTTP adapter's IO"
 - What a connection remembers of a request that is not whole stays true of its bytes: how far it looked for the end of the head, and where reading a chunked body stopped. At the head it looks no further exactly when the head is not whole, and at a chunked body exactly when the request is not. Where it looks no further, the strict reader needs more of the request, and the connection waits as it does when it reads the request from its start. Every request it hands on is read by the strict reader from the bytes it holds. proved: `Http.Conn.run_remembers`, `Http.Conn.look_more_iff`, `Http.Conn.look_more`, `Http.Conn.look_rest`, `Http.Conn.step_submit_read`. checked: `Tests/HttpConn.lean`
 - A connection's steps do not read a request again from its start as its bytes arrive: a head or a chunked body received a byte at a time costs them time linear in its bytes. tested: `Tests/HttpPieces.lean`
@@ -216,7 +218,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Jobs, the outbox and acting once
 
-- No effect is sent for a transaction that did not commit, for every environment, restarts included. proved: `Worker.committed_only`
+- Where every transaction of the application keeps every job of the table, with its id and work (`Queue.Keeps`), and the table starts with no id under two works, no effect is sent for a transaction that did not commit, for every environment, restarts included. proved: `Worker.committed_only`
 - With a receiver that honours idempotency keys, each job takes effect at most once, however often it is attempted. proved: `Worker.once_each`. trusts: the adapter sends one key for every attempt of a job ("The worker of a jobs table")
 - With one attempt per job (`attempts_max := 1`, no period), a service that takes no key has each effect at most once. checked: `Tests/Worker.lean`
 - A job is leased to one claim: a claim of a job that is not pending, or not yet due, changes nothing and answers no job, so a job a worker leased is not given to another until its lease runs out. proved: `Queue.claim_stale`
@@ -225,7 +227,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - Two workers on one table make no attempt at one job under one lease, also when both claim the same job of a listing. checked: `Tests/Worker.lean`
 - The answers of several attempts are recorded in one transaction: an answer whose lease is not its job's changes nothing, and the rest of the batch is recorded as without it. proved: `Queue.finishAll_skips`, `Queue.finishAll_stale`
 - A worker keeps an answer until a transaction that records it commits or is refused for good: a batch that conflicted, found no connection, has an unknown result or no reply in time is written again, and the second record changes nothing. checked: `Tests/Worker.lean`
-- Acting once: a run under a key that committed makes every later run under it, of any body, a no-op that answers the same. proved: `Keys.once_again`
+- Acting once: on the database a committed run of `once key body` left, a run of `once key body'`, of any body, changes nothing and answers the same. proved: `Keys.once_again`
+- A run under a key that committed stays a no-op after other transactions have run: that needs every one of them to keep the key's row. not proved
 - limit: A lease (`lease_ms`) must outlast an attempt (`attempt_ms`) and the wait of its answer for its batch, on the worker's clock, or a job may be attempted twice at once. The key makes the second take no effect.
 - limit: An attempt counts at its claim: a worker that dies between a claim and the attempt spends one.
 - limit: A claim or an attempt lost, or a restart of the worker, which loses the answers it holds, leaves the job leased. It is due again when the lease runs out.
@@ -330,7 +333,9 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Reminders
 
 - A reminder is delivered only once every database the store may hold has it, and at a service that honours keys none takes effect twice. proved: `Reminders.delivered_committed`, `Reminders.delivered_once`. trusts: "Models of external services"
-- limit: After a start the sweep runs at once, and a reminder due while the process was down is late.
+- limit: A reminder due while no process runs is late: nothing delivers it until a process runs.
+- limit: Reminders that are over stay in the table: nothing removes them.
+- limit: That no more than `maxReminders` reminders wait is checked on a small instance (`examples/reminders/Reminders/Check.lean`), not proved.
 
 ## To-do list
 
@@ -352,7 +357,10 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 - A request changes only the rows of the account it is made as, so only a post's author deletes it. proved: `Rookery.others_kept`, `Txn.All.others`
 - No window holds more than `maxPerWindow` posts and no account more than `maxFailures` failed log-ins, in every database the store may hold. proved: `Rookery.bounded_always`. trusts: "Models of external services"
-- A log-in's password is checked against a hash read in a transaction of its own, and the log-in's transaction commits only where the hash it reads is that one; otherwise it writes nothing and the log-in is answered `503`. proved: `Rookery.logIn_against`. checked: `examples/rookery/Check.lean`
+- A log-in's transaction that commits read, for the log-in's name, the hash the request says its password was checked against, or no member where the request says none was stored. proved: `Rookery.logIn_against`
+- A log-in checked against a hash that was stored again since opens no session, on one script beside the store's model. checked: `examples/rookery/Check.lean`
+- The bridge checks a log-in's password against the stored hash it is given, and on PostgreSQL a log-in at a new cost stores the hash again. tested: `examples/rookery/Check.lean`, `examples/rookery/Rookery/Live.lean`
+- The hash a log-in's password is checked against is the one `arrive` read in a transaction of its own (`examples/rookery/Rookery/Serve.lean`), and a log-in whose transaction aborts is answered `503`. not proved
 - Its bridge reads the relay (`Http.Direct.Reads`), so what "Every application" claims of a handler's application holds of it. proved: `Rookery.bridge_reads`
 - limit: A log-in that arrives while another log-in stores the member's hash again at a new cost, or while the name's sign-up commits, is answered `503` and succeeds when sent again. No request changes a password.
 
