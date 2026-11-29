@@ -24,6 +24,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 - Every run of the free-running scheduler is a run of the semantics the checker explores, on reliable links, and the one-threaded kernel stays in a state the semantics reaches, whatever its driver does. proved: `Sched.Run.reachable`, `Kernel.exec_reachable`. trusts: "The runtime shell"
 - An input is taken only while the inbox has room and the mail between actors is below its high-water mark. proved: `Sched.Ledger.offer_taken`. trusts: "The runtime shell"
+- The spec of actors on cores (`Cores.Step`: an actor on one core for its life, a bounded inbox between cores) keeps every run inside the semantics on reliable links, on 3 actors and 2 cores with 3 inputs and a restart. checked: `Tests/Cores.lean`
+- not proved: `Cores.Refines`, that every run of the cores is a run of the semantics. It is stated, and no code runs actors on cores yet.
 - limit: Actor state, timers included, is lost with the process: a restart is a boot.
 - limit: A turn's first step copies the state it updates and the write-back walks it: about two copies of a million-number state when each message is a turn (`Tests/Scale.lean`).
 - limit: A peek of several actors is not a consistent cut: their states are not read at one moment.
