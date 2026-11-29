@@ -215,6 +215,18 @@ def rowTests : List (String × Bool) :=
       let over ← Rows.Sessions.accepts scfg 7 15
       pure (far, close, row.map Rows.SessionRow.used_s, over)).run db1
     return (decide (db1 = db0), near, far, close, over, used)
+  let over : Except String (Option String × Option String × Option String × Option String
+      × Option String) := do
+    let (_, db0) ← (Rows.Sessions.open scfg 7 "ada" 0).run start
+    let (_, used5) ← (Rows.Sessions.accepts scfg 7 5).run db0
+    let (before, _) ← (Rows.Sessions.accepts scfg 7 14).run used5
+    let (at15, db1) ← (Rows.Sessions.accepts scfg 7 15).run used5
+    let ((again, lagging, noTime), _) ← (do
+      let again ← Rows.Sessions.accepts scfg 7 14
+      let lagging ← Rows.Sessions.accepts scfg 7 6
+      let noTime ← Rows.Sessions.accepts scfg 7 0
+      pure (again, lagging, noTime)).run db1
+    return (before, at15, again, lagging, noTime)
   [ ("auth rows: the second failure locks the account, a success leaves it locked, unlock unlocks",
       match failures with
       | .ok ((false, true, false, true, false), _) => true
@@ -226,6 +238,10 @@ def rowTests : List (String × Bool) :=
     ("auth rows: a use within touch_s of the one last written writes nothing; the session ends idle_s after that one",
       match touched with
       | .ok (quiet, some "ada", some "ada", some "ada", none, used) => quiet && used == some 5
+      | _ => false),
+    ("auth rows: a session is let in a second before idle_s after its last use, refused at it, and at no earlier time after",
+      match over with
+      | .ok (some "ada", none, none, none, none) => true
       | _ => false) ]
 
 def tests : List (String × Bool) :=
