@@ -23,7 +23,8 @@ And the facts a proof of `Preserves` takes apart a transaction with: `Txn.run_bi
 leaves the database as it was (`Op.apply_read`), that a write changes only its own table
 (`Op.rows_apply`), what each write leaves of its table (`Op.insert_rows`, `Op.update_rows`,
 `Op.delete_rows`), and that a lookup that found nothing means no row has those values
-(`Scan.run_eq_nil`, `Scan.matches_lookup`).
+(`Scan.run_eq_nil`, `Scan.matches_lookup`). `Lanes/Db/Wp.lean` rewrites a transaction's
+postcondition to a goal about rows, which these facts close.
 -/
 
 @[expose] public section

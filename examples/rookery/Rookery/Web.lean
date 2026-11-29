@@ -454,7 +454,8 @@ def request (s : Settings) (r : Http.Request) : Except Http.Response Request :=
     ] r).getD (.error (Http.Response.text "not found\n" 404))
 
 /-- A request as the system takes it: its id, when it arrived, and what it asks. -/
-def decode (s : Settings) (id : ReqId) (r : Http.Request) : Except Http.Response In :=
+def decode (s : Settings) (id : ReqId) (r : Http.Request) :
+    Except Http.Response (Db.Relay.In Ask Response) :=
   (request s r).map fun q => .request id { at_s := Int64.ofNat (arrived r), request := q }
 
 def postJson (q : Post) : Json :=
@@ -515,7 +516,7 @@ def encodeHtml (s : Settings) (name : Name) : Reply → Http.Response
 def streams (r : Http.Request) : Bool :=
   (Routes.timelineEvents.match? r).isSome
 
-def bridge (s : Settings) : Bridge sig where
+def bridge (s : Settings) : Bridge (Db.Relay.sig Ask Response) where
   decode := decode s
   encode
     | .answered id r => some (id, if r.json then encodeJson r.reply else encodeHtml s r.name r.reply)

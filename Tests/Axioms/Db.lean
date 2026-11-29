@@ -20,6 +20,19 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Retry.half_le_backoff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Retry.half_le_backoff
 
+-- Lanes.Db.RelaySound
+/-- info: 'Lanes.Db.Relay.output_relayed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Relay.output_relayed
+
+/-- info: 'Lanes.Db.Relay.call_requested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Relay.call_requested
+
+/-- info: 'Lanes.Db.Relay.answered_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Relay.answered_committed
+
+/-- info: 'Lanes.Db.Relay.failed_replied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Relay.failed_replied
+
 -- Lanes.Db.Sound
 /-- info: 'Lanes.Db.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.invariant
@@ -65,6 +78,52 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Db.Op.unique_apply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Op.unique_apply
+
+-- Lanes.Db.Wp
+/-- info: 'Lanes.Db.Txn.wp_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.wp_iff
+
+/-- info: 'Lanes.Db.Preserves.of_wp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Preserves.of_wp
+
+/-- info: 'Lanes.Db.Txn.wp_bind' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.wp_bind
+
+/-- info: 'Lanes.Db.Txn.wp_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.wp_get
+
+/-- info: 'Lanes.Db.Txn.wp_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.wp_scan
+
+/-- info: 'Lanes.Db.TableOf.wp_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.wp_get
+
+/-- info: 'Lanes.Db.TableOf.wp_scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.wp_scan
+
+/-- info: 'Lanes.Db.TableOf.wp_lookup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.wp_lookup
+
+/-- info: 'Lanes.Db.TableOf.Every.get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.Every.get
+
+/-- info: 'Lanes.Db.TableOf.Every.scan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.Every.scan
+
+/-- info: 'Lanes.Db.TableOf.Every.insert' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.Every.insert
+
+/-- info: 'Lanes.Db.TableOf.Every.update' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.Every.update
+
+/-- info: 'Lanes.Db.TableOf.Every.upsert' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.Every.upsert
+
+/-- info: 'Lanes.Db.TableOf.Every.delete' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.Every.delete
+
+/-- info: 'Lanes.Db.TableOf.Every.other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.Every.other
 
 -- Lanes.Db.JobsSound
 /-- info: 'Lanes.Db.Jobs.Queue.onTable_of_adds' depends on axioms: [propext, Classical.choice] -/

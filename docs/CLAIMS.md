@@ -301,6 +301,7 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 ## The typed store
 
 - An invariant of the database that every transaction of a handler keeps holds in every database the model allows after every run, with lost `COMMIT`s, failures and calls taking effect late. proved: `Db.invariant`. trusts: PostgreSQL behaves like the model ("Models of external services")
+- The relay, the system of an application whose logic is a handler, hands over nothing of its own in any run under every environment model: a call is of a request that came in before, under its id; an answer is a reply's that committed under that id; a failure is of a reply that did not commit. proved: `Relay.output_relayed`, `Relay.call_requested`, `Relay.answered_committed`, `Relay.failed_replied`. checked: `Tests/Relay.lean`
 - A call that committed after retries answers what one run of its transaction answers on the state it committed against, and leaves that run's state. proved: `Retry.loop_committed`. trusts: "The typed store's driver"
 - Before each new attempt the driver waits at least half of `backoff_ms` doubled once for each attempt before, and at most `backoffMax_ms`. proved: `Retry.half_le_backoff`, `Retry.backoff_le`. trusts: "The typed store's driver"
 - A call that conflicts with a transaction that is committing commits after it. tested: `Tests/PostgresStore.lean`
@@ -314,6 +315,11 @@ Each item below is one thing Lanes claims, or one thing it does not: a sentence,
 - A transaction that branches on an insert's answer commits no write skew with a delete of the row the insert found: the insert reads its key in the statement's snapshot. tested: `Tests/Oracle/Service/Db.lean`, `oracles/postgres/db.jsonl`
 - The operations' meaning, their SQL, the reading of replies, the retry decision and the model's litmus runs pass their tests. tested: `Tests/Db.lean`
 - A transaction each of whose operations writes a table only under keys of a set leaves every row of that table whose key is outside it as it was. proved: `Txn.All.others`
+- A transaction's weakest precondition, defined by recursion on the transaction, holds of a database exactly when every run from it that commits ends in the postcondition. proved: `Txn.wp_iff`
+- A handler keeps an invariant when each request's transaction, from every database that satisfies it, has it as a postcondition. proved: `Preserves.of_wp`
+- The weakest precondition of a `bind` is that of its parts, and that of a read is a statement about the table's rows at a database left as it was. proved: `Txn.wp_bind`, `Txn.wp_get`, `Txn.wp_scan`, `TableOf.wp_get`, `TableOf.wp_scan`, `TableOf.wp_lookup`
+- A property of every row of a typed table holds of what a read of the table answers, and is kept by a write of a value that has it, by a delete, and by an operation on a table of another name. proved: `TableOf.Every.get`, `TableOf.Every.scan`, `TableOf.Every.insert`, `TableOf.Every.update`, `TableOf.Every.upsert`, `TableOf.Every.delete`, `TableOf.Every.other`
+- `txn_wp` rewrites the weakest precondition of every operation, typed and untyped, to a goal about rows that `grind` closes for a property of every row. tested: `Tests/Wp.lean`
 - At its start an application runs the migrations not yet run, each once even with instances started at once, and refuses to start when the tables it declares differ from the database's. trusted: `TRUSTED.md`, "The typed store's driver". tested: `examples/counter/Check.lean`, `examples/rookery/Rookery/Live.lean`
 - SQL migrations leave exactly the tables, columns, types, nullability and primary keys the schema declares. Indexes are not compared. tested: `Tests/Oracle/Service/Db.lean`
 - limit: The model has a call take effect in an order that follows real time. That PostgreSQL's `SERIALIZABLE` does so for transactions that do not overlap is tested on recorded runs, not documented.

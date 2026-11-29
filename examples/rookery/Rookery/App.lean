@@ -404,50 +404,7 @@ as, which the bridge signs a session or a token for. -/
 def handler : Handler Ask Response := fun a => do
   return { name := a.request.name, json := a.request.json, reply := ← run config a.at_s a.request }
 
-/-! ## The front
-
-One actor that keeps nothing: it sends each request to the store as a call under the request's
-own id, and answers with what the store answered. -/
-
-inductive In where
-  | request (id : Nat) (a : Ask)
-  | store (reply : Db.Reply Response)
-  deriving DecidableEq, Repr, Hashable
-
-inductive Out where
-  | call (c : Db.Call Ask)
-  | answered (id : Nat) (r : Response)
-  /-- The store failed the request, or its answer is not known. -/
-  | failed (id : Nat)
-  deriving DecidableEq, Repr, Hashable
-
-abbrev sig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Out
-
-def step : In → List (Effect sig ())
-  | .request id a => [.emit (.call ⟨id, a⟩)]
-  | .store ⟨id, .committed r⟩ => [.emit (.answered id r)]
-  | .store ⟨id, _⟩ => [.emit (.failed id)]
-
-def front : sig.Actor () Unit where
-  init := ()
-  step _ x := ((), step x)
-
-abbrev system : System sig where
-  State _ := Unit
-  actor _ := front
-  accept x := ⟨(), x⟩
-
-def port : Db.Port sig Ask Response where
-  call
-    | .call c => some c
-    | _ => none
-  reply r := .store r
-  replied
-    | .store r => some r
-    | _ => none
+/-! The system is the library's relay (`Db.Relay.system Ask Response`): it sends each request to
+the store as a call under the request's own id, and answers with what the store answered. -/
 
 end Rookery
