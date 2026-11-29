@@ -66,26 +66,48 @@ def caughtAs (before : String) : Option String :=
 def indent (line : String) : Nat :=
   (line.toList.takeWhile (· == ' ')).length
 
-/-- Whether the handler whose `catch` is on line `k`, counted from 0, always throws what it
-caught as `name`: its last statement, at the indentation of its first, is `throw name`, and
-nothing before it leaves. `after` is the text after its `=>`. -/
+def notPlain : List String :=
+  ["if", "then", "else", "unless", "match", "with", "let", "have", "return", "break", "continue",
+    "do", "for", "in", "while", "repeat", "try", "catch", "finally", "fun", "by", "where", "from",
+    "show", "suffices", "nomatch", "open", "set_option", "calc", "assert!", "dbg_trace"]
+
+/-- A statement of one line: no keyword that branches, binds or leaves, and nothing at its ends
+that would join it to the line above or below. -/
+def isPlain (line : String) : Bool :=
+  let text := line.trimAscii.toString
+  let words := (text.split fun c => !(c.isAlphanum || c == '_' || c == '!')).toList.map (·.toString)
+  !text.isEmpty && !words.any notPlain.contains && !text.any ([';', '|', 'λ'].contains ·)
+    && (text.splitOn ":=").length == 1 && (text.splitOn "=>").length == 1
+    && (text.splitOn "←").length == (text.splitOn "(←").length
+    && (text.front.isAlpha || text.front == '(')
+    && (text.back.isAlphanum || [')', ']', '}', '"', '_', '\'', '!'].contains text.back)
+
+/-- `for x in xs do statement`, on one line. -/
+def isPlainFor (line : String) : Bool :=
+  match line.trimAscii.toString.splitOn " do " with
+  | [head, body] =>
+    match (head.dropPrefix "for ").toString.splitOn " in " with
+    | [x, xs] => head.startsWith "for " && isName x && isPlain (xs.dropPrefix "← ").toString
+        && isPlain body
+    | _ => false
+  | _ => false
+
+/-- Whether the handler whose `catch` is on line `k`, counted from 0, surely throws what it
+caught as `name`: it is `throw name`, or lines in one column, each a plain statement or a plain
+`for`, and then `throw name`. `after` is the text after its `=>`. -/
 def rethrows (lines : Array String) (k : Nat) (name after : String) : Bool :=
   let (first, below) := match after.splitOn "\n" with
-    | first :: rest => (first, rest)
+    | first :: rest => (first.trimAscii.toString, rest)
     | [] => ("", [])
-  let body := below.takeWhile fun l =>
-    l.trimAscii.isEmpty || indent l > indent (lines[k]?.getD "")
-  let body := body.filter (!·.trimAscii.isEmpty)
-  let statements := (if first.trimAscii.isEmpty then [] else [first]) ++ body
-  let leaves := statements.any fun l =>
-    (l.split fun c => !(c.isAlphanum || c == '_')).toList.any fun w =>
-      ["return", "break", "continue"].contains w.toString
-  let last := (((statements.getLast?.getD "").splitOn ";").getLast?.getD "").trimAscii.toString
-  let level := match body.head?, body.getLast? with
-    | some a, some b => indent a == indent b
-    | _, _ => true
-  let inline := first.trimAscii.isEmpty || body.isEmpty
-  last == s!"throw {name}" && level && inline && !leaves
+  let body := (below.takeWhile fun l =>
+    l.trimAscii.isEmpty || indent l > indent (lines[k]?.getD "")).filter (!·.trimAscii.isEmpty)
+  let throws := s!"throw {name}"
+  if !first.isEmpty then first == throws && body.isEmpty
+  else match body.reverse with
+    | last :: before =>
+      last.trimAscii.toString == throws && before.all fun l =>
+        indent l == indent last && (isPlain l || isPlainFor l)
+    | [] => false
 
 def newlines (s : String) : Nat :=
   s.toList.count '\n'

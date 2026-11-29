@@ -220,14 +220,24 @@ def seamTests (root : System.FilePath) : IO (List (String × Bool)) := do
       shapes.all fun shape => Seams.catchAlls s!"match x with\n  | .a => 1\n  {shape} 2" == [3]),
     ("lint seams: a pattern that names a constructor, or takes a pair apart by name, is none",
       named.all fun shape => Seams.catchAlls s!"match x with\n  {shape} 2" == []),
-    ("lint seams: a `catch` that always throws again what it caught is none; one that may leave "
-        ++ "otherwise, or throws another, is",
+    ("lint seams: a `catch` of plain statements that ends in throwing again what it caught is "
+        ++ "none; any other is",
       let handler (body : String) := Seams.catchAlls s!"def f : IO Unit := do\n  try g\n  catch e =>{body}\n  h\n"
-      handler " throw e" == [] && handler " c; throw e" == []
-        && handler "\n    for x in xs do c x\n    throw e" == []
-        && [" c e", " throw other", " if b then c else throw e", "\n    c\n    if b then\n      throw e",
-          "\n    if b then return\n    throw e", "\n    unless b do\n      throw e"].all
-            (handler · == [3])),
+      let on (ls : List String) := handler (String.join (ls.map ("\n    " ++ ·)))
+      handler " throw e" == [] && on ["throw e"] == [] && on ["c a.b (x)", "throw e"] == []
+        && on ["for x in ← made.get do Loop.close x", "throw e"] == []
+        && on ["for x in (← made.get) do Loop.close x", "throw e"] == []
+        && [" c e", " throw other", " c; throw e", " if b then c else throw e",
+          " if b then pure (); throw e", " unless b do pure (); throw e",
+          " for x in xs do c; throw e", " c\n    throw e"].all (handler · == [3])
+        && [["if b then pure () else", "throw e"], ["match b with", "| true => pure ()", "| false =>", "throw e"],
+          ["let some _ := x", "| pure ()", "throw e"], ["let e := other", "throw e"],
+          ["let e ← other", "throw e"], ["e ← other", "throw e"], ["c", "if b then", "  throw e"],
+          ["if b then return", "throw e"], ["unless b do", "  throw e"], ["unless b do", "throw e"],
+          ["for x in xs do", "throw e"], ["for x in xs do c; d", "throw e"], ["c; d", "throw e"],
+          ["c <|>", "throw e"], ["c <|", "throw e"], ["c $", "throw e"], ["discard fun _", "throw e"],
+          ["set_option x true in", "throw e"], ["c", "  throw e"], ["throw e", "c"],
+          ["c", "<|> d", "throw e"]].all (on · == [3])),
     ("lint seams: a line of the baseline that is no entry, or gives a path again, is unreadable",
       Seams.parseBaseline "A 1\n<<<<<<< HEAD\nA 2\nB two\nC 3\n" == ([("A", 1), ("C", 3)], [2, 3, 4])),
     ("lint seams: an unreadable baseline is a finding, and `--fix` leaves it",
