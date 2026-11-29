@@ -7,7 +7,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 namespace Lanes.Cli.Seams
 
-/-- A declaration with one of these as the last part of its name classes an outcome. -/
 def names : List String :=
   ["classify", "answer", "interpret", "again"]
 
@@ -43,7 +42,6 @@ def isName (p : String) : Bool :=
   !p.isEmpty && p.all (fun c => c.isAlphanum || c == '_' || c == '\'')
     && (p.front.isLower || p.front == '_')
 
-/-- `_`, `_e`, `x@_`. -/
 def isHole (p : String) : Bool :=
   (p.startsWith "_" && isName p) || (p.endsWith "@_" && isName (p.dropEnd 2).toString)
 
@@ -55,42 +53,85 @@ def catchAllPattern (pattern : String) : Bool :=
     |>.map (·.trimAscii.toString)
   leaves.all isHole || bare.all fun p => isHole p || (isName p && !constructors.contains p)
 
-/-- What comes before a `=>`, if it is a handler of every exception: `catch _`, `catch e`,
-`catch _ : IO.Error`. -/
-def catchesAll (before : String) : Bool :=
+/-- The name a handler of every exception binds (`catch _`, `catch e`, `catch _ : IO.Error`),
+from what comes before its `=>`. -/
+def caughtAs (before : String) : Option String :=
   let words := (before.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "")
-  match (words.reverse.takeWhile (· != "catch")).reverse with
-  | [name] => words.contains "catch" && isName name
-  | name :: ":" :: _ => words.contains "catch" && isName name
-  | _ => false
+  if !words.contains "catch" then none
+  else match (words.reverse.takeWhile (· != "catch")).reverse with
+    | [name] => if isName name then some name else none
+    | name :: ":" :: _ => if isName name then some name else none
+    | _ => none
+
+def indent (line : String) : Nat :=
+  (line.toList.takeWhile (· == ' ')).length
+
+/-- Whether the handler whose `catch` is on line `k`, counted from 0, always throws what it
+caught as `name`: its last statement, at the indentation of its first, is `throw name`, and
+nothing before it leaves. `after` is the text after its `=>`. -/
+def rethrows (lines : Array String) (k : Nat) (name after : String) : Bool :=
+  let (first, below) := match after.splitOn "\n" with
+    | first :: rest => (first, rest)
+    | [] => ("", [])
+  let body := below.takeWhile fun l =>
+    l.trimAscii.isEmpty || indent l > indent (lines[k]?.getD "")
+  let body := body.filter (!·.trimAscii.isEmpty)
+  let statements := (if first.trimAscii.isEmpty then [] else [first]) ++ body
+  let leaves := statements.any fun l =>
+    (l.split fun c => !(c.isAlphanum || c == '_')).toList.any fun w =>
+      ["return", "break", "continue"].contains w.toString
+  let last := (((statements.getLast?.getD "").splitOn ";").getLast?.getD "").trimAscii.toString
+  let level := match body.head?, body.getLast? with
+    | some a, some b => indent a == indent b
+    | _, _ => true
+  let inline := first.trimAscii.isEmpty || body.isEmpty
+  last == s!"throw {name}" && level && inline && !leaves
 
 def newlines (s : String) : Nat :=
   s.toList.count '\n'
 
 /-- The lines, from 1, where an arm or a handler that takes every case begins: `code` is cut at
 each `=>`, and what is before one is read back to its `|` or its `catch`. The second `|` of
-`a || b` begins no arm. -/
-def catchAlls (code : String) : List Nat :=
-  ((code.splitOn "=>").dropLast.foldl (init := (1, #[])) fun (line, found) before =>
-    let next := line + newlines before
-    let arm := (before.splitOn "|").reverse
-    let start := next - newlines (arm.headD "")
-    if catchesAll before then
-      (next, found.push (next - newlines (((before.splitOn "catch").getLast?).getD "")))
-    else match arm with
-      | pattern :: before :: _ =>
-        (next, if !before.isEmpty && catchAllPattern pattern then found.push start else found)
-      | _ => (next, found)).2.toList
+`a || b` begins no arm, and a handler that throws again what it caught takes no case. -/
+def catchAlls (code : String) : List Nat := Id.run do
+  let lines := (code.splitOn "\n").toArray
+  let mut found := #[]
+  let mut next := 1
+  let mut pieces := code.splitOn "=>"
+  repeat
+    let before :: rest := pieces | break
+    if rest.isEmpty then break
+    pieces := rest
+    next := next + newlines before
+    match caughtAs before, (before.splitOn "|").reverse with
+    | some name, _ =>
+      let start := next - newlines (((before.splitOn "catch").getLast?).getD "")
+      unless rethrows lines (start - 1) name ("=>".intercalate rest) do found := found.push start
+    | none, pattern :: outside :: _ =>
+      if !outside.isEmpty && catchAllPattern pattern then
+        found := found.push (next - newlines pattern)
+    | none, _ => pure ()
+  return found.toList
 
-/-- The catch-alls each seam had when the rule began, as `path count` lines (issue #468).
-`lanes lint --fix` lowers a count and never raises one. -/
+/-- `path count` lines: the catch-alls each seam may have (issue #468). `lanes lint --fix` lowers
+a count and never raises one. -/
 def baselinePath : String := "LanesCli/seams-baseline.txt"
 
-def parseBaseline (text : String) : List (String × Nat) :=
-  (text.splitOn "\n").filterMap fun line =>
+/-- The entries, and the lines, from 1, that are none or give a path again. -/
+def parseBaseline (text : String) : List (String × Nat) × List Nat := Id.run do
+  let mut entries := #[]
+  let mut unreadable := #[]
+  for (line, k) in (text.splitOn "\n").zipIdx do
+    if line.isEmpty then continue
     match line.splitOn " " with
-    | [path, count] => count.toNat?.map (path, ·)
-    | _ => none
+    | [path, count] =>
+      match count.toNat? with
+      | some n =>
+        if entries.any (·.1 == path) then unreadable := unreadable.push (k + 1)
+        else entries := entries.push (path, n)
+      | none => unreadable := unreadable.push (k + 1)
+    | _ => unreadable := unreadable.push (k + 1)
+  return (entries.toList, unreadable.toList)
 
 def renderBaseline (entries : List (String × Nat)) : String :=
   String.join (entries.map fun (path, count) => s!"{path} {count}\n")

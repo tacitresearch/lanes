@@ -94,7 +94,8 @@ Lint reads only text.
   under a glob of its lakefile.
 - `seams`: rule 5.12. A seam is a file in a directory `IO`, or, in executable code, a
   declaration named `classify`, `answer`, `interpret` or `again`. It has no arm and no `catch`
-  that takes every case (`| _ =>`, `| x =>`, `catch e =>`) beyond the number
+  that takes every case (`| _ =>`, `| x =>`, `catch e =>` that does not always end in `throw e`)
+  beyond the number
   `LanesCli/seams-baseline.txt` gives its file (issue #468). Name a function that classes
   another component's outcome one of the four.
 - `oracles`: `oracles/README.md` names an oracle, or why there is none, for every protocol
@@ -513,7 +514,12 @@ independent changes disjoint files; keep it that way.
   Escalate to the owner only what changes direction, costs money, needs the owner's accounts, or
   cannot be undone, each with the choice you would make. A question already answered stays
   answered.
-- Type no count: the line counts in `TRUSTED.md` are written by `lake exe lanes lint --fix`.
+- A remote ref moves under a worktree when another session fetches: the worktrees share one
+  repository. After a merge, never reset or rebase onto `origin/<branch>` by name; merge again.
+  Before a push, check that `git diff origin/<branch>...HEAD --stat` names only the change's
+  files.
+- Type no count: the line counts in `TRUSTED.md` are written by `lake exe lanes lint --fix`. It
+  also lowers the counts in `LanesCli/seams-baseline.txt`; a person adds the entry of a new file.
   Each generated line is about one file, and no committed file holds a total over the
   repository, so two branches that change different files merge without a conflict. A conflict
   in a generated line is resolved by taking either side and running it.

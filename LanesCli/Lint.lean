@@ -32,8 +32,8 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
 - `claims`, where there is a `docs/CLAIMS.md`: every name a line gives after `proved:` is, in
   full, a name of an axiom gate: one after `#guard_msgs in #print axioms`, outside comments and
   before any `#exit`, in a file named `Axioms.lean` or in a directory `Axioms`. Every gate
-  expects Lean's answer about its name, with only the three standard axioms, and its file is a root or under a glob of its
-  package's lakefile.
+  expects, in the docstring `#guard_msgs` reads, Lean's answer about its name, with only the
+  three standard axioms, and its file is a root or under a glob of its package's lakefile.
 - `seams` (rule 5.12): no arm and no `catch` that takes every case in a seam, which is a file
   in a directory `IO`, or a declaration named `classify`, `answer`, `interpret` or `again`, beyond
   the number `LanesCli/seams-baseline.txt` gives its file; `--fix` lowers the numbers.
@@ -55,7 +55,8 @@ structure Finding where
   message : String
 
 /-- The text of `src` as its code and its comments, each with line breaks kept and spaces where
-the other is. String literals, and the delimiters of comments, are in neither. -/
+the other is. Of a string or character literal only the quotes are code; the delimiters of
+comments are in neither. -/
 def splitComments (src : String) : String × String := Id.run do
   let mut code : Array Char := #[]
   let mut notes : Array Char := #[]
@@ -85,7 +86,9 @@ def splitComments (src : String) : String × String := Id.run do
       else isNote := true
     else if inString then
       if c == '\\' then skip := 1
-      else if c == '"' then inString := false
+      else if c == '"' then
+        inString := false
+        isCode := true
     else if c == '-' && next == some '-' then
       inLine := true
       skip := 1
@@ -94,10 +97,13 @@ def splitComments (src : String) : String × String := Id.run do
       skip := 1
     else if c == '"' then
       inString := true
+      isCode := true
     else if c == '\'' && next == some '\\' && chars[k + 3]? == some '\'' then
       skip := 3
+      isCode := true
     else if c == '\'' && chars[k + 2]? == some '\'' then
       skip := 2
+      isCode := true
     else
       isCode := true
     code := code.push (if isCode then c else blank)
@@ -196,7 +202,7 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
 finding. A baseline that gives a file more than it has is an edit that lowers it. -/
 def checkSeams (root : System.FilePath) (found : List (String × List Nat)) :
     IO (List Finding × List Generated.Edit) := do
-  let baseline := Seams.parseBaseline
+  let (baseline, unreadable) := Seams.parseBaseline
     ((← Generated.readIfExists (root / Seams.baselinePath)).getD "")
   let count := fun path => ((found.find? (·.1 == path)).map (·.2.length)).getD 0
   let over := found.flatMap fun (path, lines) =>
@@ -205,11 +211,13 @@ def checkSeams (root : System.FilePath) (found : List (String × List Nat)) :
     else lines.map fun line => (⟨path, line, "seams",
       s!"a seam names every case, and this takes the rest: the file has {lines.length} such, "
         ++ s!"and `{Seams.baselinePath}` allows it {allowed} (rule 5.12)"⟩ : Finding)
+  let bad := unreadable.map fun line => (⟨Seams.baselinePath, line, "seams",
+    "not `path count`, or a path given twice"⟩ : Finding)
   let lower := Seams.lowered baseline count
-  let edits := if lower == baseline then [] else
+  let edits := if lower == baseline || !bad.isEmpty then [] else
     [⟨Seams.baselinePath, Seams.renderBaseline lower, "seams",
       "a seam has fewer catch-alls than its baseline: run `lake exe lanes lint --fix`"⟩]
-  return (over, edits)
+  return (bad ++ over, edits)
 
 def sourceFiles (root : System.FilePath) (extension : String := "lean") :
     IO (Array System.FilePath) := do
@@ -395,30 +403,42 @@ def checkLinks (root : System.FilePath) (files : Array System.FilePath) : IO (Li
 def standardAxioms : List String :=
   ["propext", "Classical.choice", "Quot.sound"]
 
-/-- The names whose expected message, the comment `#guard_msgs` reads, lists an axiom beyond
-the standard three, each with those axioms. The file compiles only if the message is Lean's. -/
-def unsoundGates (notes : String) : List (String × List String) :=
-  let pieces := notes.splitOn "' depends on axioms: ["
-  (pieces.zip (pieces.drop 1)).filterMap fun (before, after) =>
-    let name := (before.splitOn "'").getLast?.getD ""
-    let axioms := (((after.splitOn "]").headD "").splitOn ",").map (·.trimAscii.toString)
-    let others := axioms.filter (!standardAxioms.contains ·)
-    if others.isEmpty then none else some (name, others)
+/-- The docstring that ends just before a command on line `k` of `lines`, with `before` on its
+line before it; its white space is made single spaces. -/
+def docstringBefore (lines : Array String) (k : Nat) (before : String) : Option String := Id.run do
+  let mut text := before
+  for back in [0:k + 1] do
+    unless text.trimAsciiEnd.toString.endsWith "-/" || text.trimAscii.isEmpty do return none
+    match text.splitOn "/--" with
+    | outside :: doc :: more =>
+      unless more.isEmpty && outside.trimAscii.isEmpty && (doc.splitOn "-/").length == 2 do
+        return none
+      let words := (doc.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "")
+      return some (" ".intercalate words)
+    | _ => text := lines[k - back - 1]! ++ "\n" ++ text
+  return none
 
-/-- The names the comments of a gate file give Lean's answer for: `'X' depends on axioms: […]`
-and `'X' does not depend on any axioms`, which `#guard_msgs` compares with what Lean says. An
-expected error names no theorem that exists. -/
-def answeredNames (notes : String) : List String :=
-  ["' depends on axioms: [", "' does not depend on any axioms"].flatMap fun marker =>
-    ((notes.splitOn marker).dropLast).map fun before => (before.splitOn "'").getLast?.getD ""
-
-/-- The names a gate checks: those after `#guard_msgs in #print axioms` in its code, the
-comments taken out, before any `#exit`. -/
-def gatedNames (code : String) : List String :=
-  let live := (code.splitOn "#exit").headD ""
-  ((live.splitOn "#guard_msgs in #print axioms ").drop 1).filterMap fun rest =>
-    let name := String.ofList (rest.toList.takeWhile fun c => !c.isWhitespace)
-    if name.isEmpty then none else some name
+/-- The gates of a file, `#guard_msgs in #print axioms X` in its code before any `#exit`: each
+name with the axioms beyond the standard three that its docstring expects, or with `none` when
+the docstring is not Lean's answer about that name. -/
+def gates (text : String) : List (String × Option (List String)) :=
+  let raw := (text.splitOn "\n").toArray
+  let live := (((splitComments text).1.splitOn "#exit").headD "").splitOn "\n"
+  live.zipIdx.flatMap fun (code, k) =>
+    match code.splitOn "#guard_msgs in #print axioms " with
+    | [before, rest] =>
+      let name := String.ofList (rest.toList.takeWhile fun c => !c.isWhitespace)
+      let doc := (docstringBefore raw k (raw[k]!.take before.length).toString).getD ""
+      let expects := s!"info: '{name}' depends on axioms: ["
+      let answer :=
+        if doc.startsWith s!"info: '{name}' does not depend on any axioms" then some []
+        else if doc.startsWith expects then
+          let axioms := ((doc.drop expects.length).toString.splitOn "]").headD ""
+          some ((axioms.splitOn ",").map (·.trimAscii.toString) |>.filter
+            (!standardAxioms.contains ·))
+        else none
+      [(name, answer)]
+    | _ => []
 
 /-- Whether the lakefile `lakefile` builds `module`: it is a root, or under a glob. -/
 def builds (lakefile module : String) : Bool :=
@@ -453,9 +473,11 @@ def provedNames (line : String) : List String :=
 /-- `proved` or `Proved`, then a backquoted name with no colon between: ``proved `X` ``,
 ``proved by `X` ``. -/
 def provedWithoutColon (line : String) : Bool :=
-  ((line.splitOn "roved").drop 1).any fun after =>
+  let pieces := line.splitOn "roved"
+  (pieces.zip (pieces.drop 1)).any fun (before, after) =>
+    let word := (before.toList.reverse.takeWhile (·.isAlpha))
     let rest := after.trimAsciiStart.toString
-    ((rest.dropPrefix "by ").toString.trimAsciiStart.toString).startsWith "`"
+    (word == ['p'] || word == ['P']) && ((rest.dropPrefix "by ").toString.trimAsciiStart.toString).startsWith "`"
 
 def claimsDoc : String := "docs/CLAIMS.md"
 
@@ -468,22 +490,23 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
   for file in files do
     let relative := relativeTo root file
     if relative.endsWith "Axioms.lean" || (relative.splitOn "/").contains "Axioms" then
-      let (code, notes) := splitComments (← IO.FS.readFile file)
-      let notes := " ".intercalate
-        ((notes.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != ""))
-      let answered := (answeredNames notes).toArray
-      let (found, unanswered) := (gatedNames code).partition (answered.contains ·)
-      for name in unanswered do
-        findings := ⟨relative, 1, "claims",
-          s!"the gate of `{name}` expects no answer about its axioms, so it gates nothing"⟩
-          :: findings
-      if found.isEmpty then continue
-      for (name, axioms) in unsoundGates notes do
-        findings := ⟨relative, 1, "claims",
-          s!"the gate of `{name}` expects {", ".intercalate axioms} (rule 5.5)"⟩ :: findings
+      let found := gates (← IO.FS.readFile file)
+      let mut answered := #[]
+      for (name, answer) in found do
+        match answer with
+        | none =>
+          findings := ⟨relative, 1, "claims",
+            s!"the gate of `{name}` expects no answer about its axioms, so it gates nothing"⟩
+            :: findings
+        | some others =>
+          answered := answered.push name
+          unless others.isEmpty do
+            findings := ⟨relative, 1, "claims",
+              s!"the gate of `{name}` expects {", ".intercalate others} (rule 5.5)"⟩ :: findings
+      if answered.isEmpty then continue
       match ← packageOf root relative with
       | some (lakefile, module) =>
-        if builds lakefile module then gated := gated ++ found.toArray
+        if builds lakefile module then gated := gated ++ answered
         else findings := ⟨relative, 1, "claims",
           s!"`{module}` is neither a root nor under a glob of its lakefile, so no build checks "
             ++ "its gates"⟩ :: findings

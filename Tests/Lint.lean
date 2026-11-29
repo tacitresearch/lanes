@@ -194,10 +194,14 @@ def seamTests (root : System.FilePath) : IO (List (String × Bool)) := do
   let lowered ← read root Seams.baselinePath
   write root "App/IO/Client.lean" (arms ++ "def m : Nat → Nat\n  | 0 => 0\n  | _ => 1\n")
   let over ← seams { fix := true }
+  let loweredStill ← read root Seams.baselinePath
+  write root Seams.baselinePath "App/IO/Client.lean 9\n=======\n"
+  let unreadable := (← seams { fix := true }).filter (·.1 == Seams.baselinePath) |>.map (·.2)
+  let keptText ← read root Seams.baselinePath
   let shapes := ["| _\n  =>", "| (_, _) =>", "| ⟨_, _⟩ =>", "| (_) =>", "| _n =>", "| n@_ =>",
     "| x =>", "| a, _ =>", "catch _e =>", "catch e =>", "catch _ : IO.Error =>", "catch _\n  =>"]
   let named := ["| none =>", "| .ok _ =>", "| some x =>", "| (a, b) =>", "| ⟨a, b⟩ =>", "| 0, _ =>",
-    "fun x =>", "fun _ =>", "a || b =>", "| [] =>", "| x :: _ =>"]
+    "| some \"http\" =>", "| some '\"' =>", "fun x =>", "fun _ =>", "a || b =>", "| [] =>", "| x :: _ =>"]
   return [
     ("lint seams: in a file of an `IO` directory, and in a declaration named `answer` of another, "
         ++ "an arm of only `_` and a `catch _` are findings; an arm that names a constructor, a "
@@ -211,14 +215,43 @@ def seamTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ("lint seams: a file over its baseline has every catch-all reported at its line, and "
         ++ "`--fix` raises no count",
       over == [("App/IO/Client.lean", 3), ("App/IO/Client.lean", 4), ("App/IO/Client.lean", 6),
-        ("App/IO/Client.lean", 10)] && (← read root Seams.baselinePath) == lowered),
+        ("App/IO/Client.lean", 10)] && loweredStill == lowered),
     ("lint seams: each shape that takes every case is one, where its `|` or `catch` is",
       shapes.all fun shape => Seams.catchAlls s!"match x with\n  | .a => 1\n  {shape} 2" == [3]),
     ("lint seams: a pattern that names a constructor, or takes a pair apart by name, is none",
       named.all fun shape => Seams.catchAlls s!"match x with\n  {shape} 2" == []),
+    ("lint seams: a `catch` that always throws again what it caught is none; one that may leave "
+        ++ "otherwise, or throws another, is",
+      let handler (body : String) := Seams.catchAlls s!"def f : IO Unit := do\n  try g\n  catch e =>{body}\n  h\n"
+      handler " throw e" == [] && handler " c; throw e" == []
+        && handler "\n    for x in xs do c x\n    throw e" == []
+        && [" c e", " throw other", " if b then c else throw e", "\n    c\n    if b then\n      throw e",
+          "\n    if b then return\n    throw e", "\n    unless b do\n      throw e"].all
+            (handler · == [3])),
+    ("lint seams: a line of the baseline that is no entry, or gives a path again, is unreadable",
+      Seams.parseBaseline "A 1\n<<<<<<< HEAD\nA 2\nB two\nC 3\n" == ([("A", 1), ("C", 3)], [2, 3, 4])),
+    ("lint seams: an unreadable baseline is a finding, and `--fix` leaves it",
+      unreadable == [2] && keptText == "App/IO/Client.lean 9\n=======\n"),
     ("lint seams: the baseline of this repository names files that exist, each with a count",
-      ← (Seams.parseBaseline (← IO.FS.readFile Seams.baselinePath)).allM fun (path, count) =>
+      ← (Seams.parseBaseline (← IO.FS.readFile Seams.baselinePath)).1.allM fun (path, count) =>
         return count > 0 && (← System.FilePath.pathExists ⟨path⟩))]
+
+def gateTests : List (String × Bool) :=
+  let gate (doc name : String) := gates s!"{doc}\n#guard_msgs in #print axioms {name}\n"
+  let none_ := "/-- info: 'A.x' does not depend on any axioms -/"
+  [ ("lint claims: a gate's answer is the docstring before it, about its name, a prime included",
+      gate none_ "A.x" == [("A.x", some [])]
+        && gate "/-- info: 'A.x'' depends on axioms: [propext,\n sorryAx] -/" "A.x'"
+          == [("A.x'", some ["sorryAx"])]
+        && gate none_ "A.y" == [("A.y", none)] && gate "" "A.x" == [("A.x", none)]),
+    ("lint claims: a comment is not the docstring a gate expects",
+      let wrong := "/-- error: Unknown constant `A.x` -/"
+      [s!"{wrong}\n-- 'A.x' does not depend on any axioms", s!"{wrong}\n-- {none_}",
+        s!"{wrong}\n/- {none_} -/", s!"{wrong}\n/-\n{none_}\n-/", s!"{none_}\n{wrong}"].all fun doc =>
+        gate doc "A.x" == [("A.x", none)]),
+    ("lint claims: `improved` and `unproved` before a name are not `proved`",
+      !provedWithoutColon "improved `X`" && !provedWithoutColon "unproved `X`"
+        && provedWithoutColon "is proved `X`" && provedWithoutColon "Proved by `X`") ]
 
 def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "lakefile.toml" "[[lean_lib]]\nname = \"Tests\"\nglobs = [\"Tests.+\"]\n"
@@ -301,7 +334,7 @@ def tests : IO (List (String × Bool)) := do
   try
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
-      ++ (← wordTests eighth) ++ (← seamTests ninth)
+      ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
         && Generated.withCommas 1000000 == "1,000,000"),
