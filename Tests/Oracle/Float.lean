@@ -38,7 +38,7 @@ def tests : List (String × Bool) :=
   [ ("float: zero, one, a tenth and their signs",
       writes 0 "0" && writes 0x8000000000000000 "-0" && writes 0x3ff0000000000000 "1"
         && writes 0x3fb999999999999a "0.1" && writes 0xbff8000000000000 "-1.5"),
-    ("float: an exponent under -4 or from 21 is written, with two digits at least",
+    ("float: an exponent under -4 or from 6 is written, with two digits at least",
       writes 0x3f1a36e2eb1c432d "0.0001" && writes 0x3ee4f8b588e368f1 "1e-05"
         && writes 0x40f86a0000000000 "100000" && writes 0x412e848000000000 "1e+06"
         && writes 0x4132d687e6666666 "1.2345678e+06" && writes 0x7e37e43c8800759c "1e+300"),
@@ -69,8 +69,8 @@ def tests : List (String × Bool) :=
     ("float: no digit, two points, an exponent with no digit, a blank and hex are refused",
       [".", "", "+", "e5", "1.2.3", "1e", "1e+", " 1", "1 ", "0x1p0", "1_0", "inf", "nan", "+NaN"].all
         fun s => parse s == none),
-    ("float: a text over maxLength bytes is refused",
-      reads (String.ofList (zeros maxLength)) 0 && parse (String.ofList (zeros (maxLength + 1))) == none),
+    ("float: a text over maxBytes bytes is refused",
+      reads (String.ofList (zeros maxBytes)) 0 && parse (String.ofList (zeros (maxBytes + 1))) == none),
     ("float: a Float as text and back",
       Float.shortest 0.1 == "0.1" && Float.shortest (0.1 + 0.2) == "0.30000000000000004"
         && ((Float.parse? "2.5e-3").map (·.toBits)) == some (0.0025 : Float).toBits) ]
@@ -103,8 +103,9 @@ def beside (digits : Nat) (exponent : Int) : Gen (Nat × Int) := do
   | _ => return (digits, exponent)
 
 def decimal : Gen String := do
-  let (digits, exponent) ← match ← Gen.below 5 with
+  let (digits, exponent) ← match ← Gen.below 6 with
     | 0 => beside (highMid (← magnitude) * 5 ^ 1075) (-1075)
+    | 5 => pure (scaled ((← magnitude) % infinity) * 5 ^ 1074, (-1074 : Int))
     | 1 => let (d, e) := shortest (← magnitude); beside d e
     | 2 => pure (← Gen.below (10 ^ (1 + (← Gen.below 40))), ((← Gen.below 700) - 360 : Int))
     | 3 => pure (← Gen.below (10 ^ (1 + (← Gen.below 20))), ((← Gen.below 40) - 20 : Int))
@@ -158,14 +159,14 @@ def package : Package where
   edges := [1, largest.toUInt64, 0x0010000000000000, 0x000fffffffffffff, 0x8000000000000000, nan,
       0xfff0000000000000, 0x44b52d02c7e14af6, 0x4340000000000000, 0x412e848000000000].map (⟨"format", bigEndian ·⟩)
     ++ [midpoint 0, midpoint 0 ++ "1", midpoint largest, midpoint (2 ^ 52 - 1), "1.7976931348623158e308",
-      "9007199254740993", String.ofList (zeros (maxLength + 1))].map (text · "parse")
+      "9007199254740993", String.ofList (zeros (maxBytes + 1))].map (text · "parse")
     ++ spellings.map (text · "parse")
   case := case
   answer := answer
   known c go :=
     match c.op == "parse" && (answer c).isNone && go.isSome, String.fromUTF8? c.input with
     | true, some s =>
-      if maxLength < s.utf8ByteSize then some "ours refuses a text over 4096 bytes, Go has no bound"
+      if maxBytes < s.utf8ByteSize then some "ours refuses a text over 4096 bytes, Go has no bound"
       else if ["inf", "infinity", "nan"].contains (lowercase (unsigned s)) then
         some "Go reads inf, infinity and nan in any case; ours Inf and NaN as they are written"
       else if s.contains '_' then some "Go reads an underscore between digits"

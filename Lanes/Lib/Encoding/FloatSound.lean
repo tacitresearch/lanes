@@ -8,7 +8,11 @@ public import Lanes.Lib.Encoding.Float
 public import Lanes.Proof.Utf8
 
 /-!
-What `Lanes.Binary64` is proved to do.
+What `Lanes.Binary64` is proved to do: `nearest` gives the one magnitude that is `Nearest`
+(`nearest_iff`), `parse` reads the bits `format` wrote for every binary64 but a NaN
+(`parse_format`), and no decimal that rounds to a magnitude has fewer digits than `shortest`'s
+(`shortest_minimal`). Which of the shortest `shortest` gives, which texts `parse` refuses, and
+an exponent past `exponentBound` are compared with Go, not proved (`Tests/Oracle/Float.lean`).
 -/
 
 @[expose] public section
@@ -37,11 +41,6 @@ theorem scaled_succ (b : Nat) : scaled (b + 1) = scaled b + 2 ^ shift b := by
       generalize 2 ^ shift b = t
       omega
 
-theorem shift_mono {a b : Nat} (h : a ≤ b) : shift a ≤ shift b := by
-  unfold shift
-  have := Nat.div_le_div_right (c := 2 ^ 52) h
-  omega
-
 theorem scaled_lt {a b : Nat} (h : a < b) : scaled a < scaled b := by
   induction b with
   | zero => omega
@@ -58,11 +57,6 @@ theorem scaled_le {a b : Nat} (h : a ≤ b) : scaled a ≤ scaled b := by
   · exact Nat.le_of_lt (scaled_lt hlt)
   · have : a = b := by omega
     subst this; exact Nat.le_refl _
-
-theorem lt_of_scaled_lt {a b : Nat} (h : scaled a < scaled b) : a < b := by
-  rcases Nat.lt_or_ge a b with hlt | hge
-  · exact hlt
-  · have := scaled_le hge; omega
 
 theorem scaled_of_lt {b : Nat} (h : b < 2 ^ 53) : scaled b = b := by
   have : shift b = 0 := by unfold shift; omega
@@ -400,25 +394,67 @@ theorem trim_maximal {low high j m : Nat} (hm : 0 < m)
   rw [Nat.succ_mul]
   omega
 
+/-- A decimal on a coarser grid than the one `trim` ends at is not in the interval. -/
+private theorem coarser_absurd {low high j d e : Nat}
+    (hmax : ∀ m, 0 < m → low ≤ m * 10 ^ (j + 1) → high < m * 10 ^ (j + 1)) (hd : 0 < d)
+    (hje : j < e) (hlow : low ≤ d * 10 ^ e) (hhigh : d * 10 ^ e ≤ high) : False := by
+  have hsplit : d * 10 ^ e = d * 10 ^ (e - (j + 1)) * 10 ^ (j + 1) := by
+    rw [Nat.mul_assoc, ← Nat.pow_add]
+    congr 2
+    omega
+  have := hmax (d * 10 ^ (e - (j + 1))) (Nat.mul_pos hd (Nat.pow_pos (by decide)))
+    (by rw [← hsplit]; exact hlow)
+  rw [← hsplit] at this
+  omega
+
+/-- A decimal `d * 10 ^ e`, on the grid `trim` ends at or a finer one cut in `10 ^ g`, that is
+above `x`, the last whole number under the interval, has digits no fewer than `D`'s, the
+multiple of `10 ^ j` in the interval: a power of ten between them would be in it too. -/
+private theorem finer_digits {low high x j D d e g n : Nat}
+    (hmax : ∀ m, 0 < m → low ≤ m * 10 ^ (j + 1) → high < m * 10 ^ (j + 1))
+    (hhigh : D * 10 ^ j ≤ high) (hx : low ≤ x + 1) (hd : d < 10 ^ n) (hn : 0 < n) (hje : e ≤ j)
+    (hlow : x * 10 ^ g ≤ d * 10 ^ e) : D < 10 ^ n := by
+  obtain ⟨n, rfl⟩ : ∃ n', n = n' + 1 := ⟨n - 1, by omega⟩
+  apply Nat.lt_of_not_le
+  intro hD
+  have hgpos : 0 < 10 ^ g := Nat.pow_pos (by decide)
+  have hN : 10 ^ n * 10 ^ (j + 1) = 10 ^ (n + 1) * 10 ^ j := by
+    rw [← Nat.pow_add, ← Nat.pow_add]
+    congr 1
+    omega
+  have hNhigh := Nat.le_trans (Nat.mul_le_mul_right (10 ^ j) hD) hhigh
+  have h1 : d * 10 ^ e < 10 ^ (n + 1) * 10 ^ e :=
+    Nat.mul_lt_mul_of_pos_right hd (Nat.pow_pos (by decide))
+  have h2 : 10 ^ (n + 1) * 10 ^ e ≤ 10 ^ (n + 1) * 10 ^ j * 10 ^ g := by
+    rw [Nat.mul_assoc]
+    exact Nat.mul_le_mul_left _ (Nat.le_trans (Nat.pow_le_pow_right (by decide) hje)
+      (Nat.le_mul_of_pos_right _ hgpos))
+  have h3 : x < 10 ^ (n + 1) * 10 ^ j := Nat.lt_of_mul_lt_mul_right (a := 10 ^ g) (by omega)
+  have := hmax (10 ^ n) (Nat.pow_pos (by decide)) (by rw [hN]; omega)
+  rw [hN] at this
+  omega
+
+theorem nearest_of_ofDecimal {b d : Nat} {k : Int} (hfinite : b < infinity)
+    (h : ofDecimal d k = b) : Nearest (d * 10 ^ k.toNat * one) (10 ^ (-k).toNat) b := by
+  have := nearest_spec (p := d * 10 ^ k.toNat * one) (q := 10 ^ (-k).toNat) (Nat.pow_pos (by decide))
+  unfold ofDecimal at h
+  generalize nearest (d * 10 ^ k.toNat * one) (10 ^ (-k).toNat) = r at h this
+  obtain rfl : r = b := by omega
+  exact this
+
 /-- No decimal that reads as `b` has fewer digits than the one `shortest` gives: `shortest b`'s
 digits are under every power of ten that the digits of such a decimal are under. -/
 theorem shortest_minimal {b d n : Nat} {k : Int} (hb : 0 < b) (hfinite : b < infinity)
     (h : ofDecimal d k = b) (hd : d < 10 ^ n) : (shortest b).1 < 10 ^ n := by
-  have hnear : Nearest (d * 10 ^ k.toNat * one) (10 ^ (-k).toNat) b := by
-    have := nearest_spec (p := d * 10 ^ k.toNat * one) (q := 10 ^ (-k).toNat) (Nat.pow_pos (by decide))
-    unfold ofDecimal at h
-    generalize nearest (d * 10 ^ k.toNat * one) (10 ^ (-k).toNat) = r at h this
-    obtain rfl : r = b := by omega
-    exact this
   obtain ⟨hlow, hhigh⟩ := pick_bounds (centre := (interval b).2.1)
     (trim_reaches (start_reaches hb))
   have hmax := fun m hm => trim_maximal (low := (interval b).1) (high := (interval b).2.2)
     (j := start b) (m := m) hm
   obtain ⟨hlo, hhi⟩ := interval_of_nearest (g := (-(k + (1076 - shift b : Nat))).toNat)
-    (e := (k + (1076 - shift b : Nat)).toNat) hb (by omega) hnear
+    (e := (k + (1076 - shift b : Nat)).toNat) hb (by omega) (nearest_of_ofDecimal hfinite h)
   have hquarters := lowQuarters_bounds hb
   have hlq : 0 < lowQuarters b * quarter b := Nat.mul_pos (by omega) (quarter_pos b)
-  clear hnear h
+  clear h
   unfold shortest
   dsimp only
   simp only [interval] at hlow hhigh hmax ⊢
@@ -428,46 +464,19 @@ theorem shortest_minimal {b d n : Nat} {k : Int} (hb : 0 < b) (hfinite : b < inf
     ((4 * significand b + 2) * quarter b - b % 2) j = D at *
   generalize hg : (-(k + (1076 - shift b : Nat))).toNat = g at *
   generalize he : (k + (1076 - shift b : Nat)).toNat = e at *
-  have hgpos : 0 < 10 ^ g := Nat.pow_pos (by decide)
   have hdpos : 0 < d := by
     apply Nat.pos_of_ne_zero
     rintro rfl
-    have := Nat.mul_pos hlq hgpos
+    have := Nat.mul_pos hlq (Nat.pow_pos (n := g) (show 0 < 10 by decide))
     simp only [Nat.zero_mul] at hlo
     omega
-  apply Nat.lt_of_not_le
-  intro hD
+  have hn : 0 < n := Nat.pos_of_ne_zero fun h => by simp [h] at hd; omega
   rcases Nat.lt_or_ge j e with hje | hje
   · obtain rfl : g = 0 := by omega
-    have hsplit : d * 10 ^ e = d * 10 ^ (e - (j + 1)) * 10 ^ (j + 1) := by
-      rw [Nat.mul_assoc, ← Nat.pow_add]
-      congr 2
-      omega
     simp only [Nat.pow_zero, Nat.mul_one] at hlo hhi
-    have := hmax (d * 10 ^ (e - (j + 1))) (Nat.mul_pos hdpos (Nat.pow_pos (by decide)))
-      (by rw [← hsplit]; exact hlo)
-    rw [← hsplit] at this
-    omega
-  · obtain ⟨n, rfl⟩ : ∃ n', n = n' + 1 := ⟨n - 1, by
-      rcases Nat.eq_zero_or_pos n with rfl | hn
-      · simp at hd; omega
-      · omega⟩
-    have hN : 10 ^ n * 10 ^ (j + 1) = 10 ^ (n + 1) * 10 ^ j := by
-      rw [← Nat.pow_add, ← Nat.pow_add]
-      congr 1
-      omega
-    have hNhigh := Nat.le_trans (Nat.mul_le_mul_right (10 ^ j) hD) hhigh
-    have h1 : d * 10 ^ e < 10 ^ (n + 1) * 10 ^ e :=
-      Nat.mul_lt_mul_of_pos_right hd (Nat.pow_pos (by decide))
-    have h2 : 10 ^ (n + 1) * 10 ^ e ≤ 10 ^ (n + 1) * 10 ^ j * 10 ^ g := by
-      rw [Nat.mul_assoc]
-      exact Nat.mul_le_mul_left _ (Nat.le_trans (Nat.pow_le_pow_right (by decide) hje)
-        (Nat.le_mul_of_pos_right _ hgpos))
-    have h3 : lowQuarters b * quarter b < 10 ^ (n + 1) * 10 ^ j :=
-      Nat.lt_of_mul_lt_mul_right (a := 10 ^ g) (by omega)
-    have := hmax (10 ^ n) (Nat.pow_pos (by decide)) (by rw [hN]; omega)
-    rw [hN] at this
-    omega
+    exact (coarser_absurd hmax hdpos hje hlo (by omega)).elim
+  · exact finer_digits hmax hhigh (by omega) hd hn hje
+      (Nat.le_trans (Nat.le_add_right ..) hlo)
 
 /-! ### Digits as text -/
 
@@ -714,7 +723,7 @@ theorem parseDecimal_formatMagnitude {b : Nat} (hfinite : b < infinity) :
     · omega
     obtain ⟨hlen, hlow, hhigh⟩ := shortest_bounds (Nat.pos_of_ne_zero hb) hfinite
     obtain ⟨d, k, hparse, hvalue⟩ := parseDecimal_render (d := (shortest b).1)
-      (k := (shortest b).2) (by unfold exponentBound maxLength; omega)
+      (k := (shortest b).2) (by unfold exponentBound maxBytes; omega)
     exact ⟨d, k, hparse, hvalue.trans (ofDecimal_shortest (Nat.pos_of_ne_zero hb) hfinite)⟩
 
 theorem length_formatMagnitude_le {b : Nat} (h : b ≤ infinity) :
@@ -752,7 +761,7 @@ private theorem parse_ofList {cs : List Char} (h : cs.length ≤ 1024) :
   have := utf8ByteSize_ofList_le cs
   unfold parse
   split
-  · unfold maxLength at *; omega
+  · unfold maxBytes at *; omega
   · rw [String.toList_ofList]
 
 private theorem parseChars_minus (cs : List Char) :

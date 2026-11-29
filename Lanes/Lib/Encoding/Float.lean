@@ -9,19 +9,9 @@ public import Lanes.Lib.Encoding.Digits
 /-!
 # Floats as decimals
 
-A binary64 number (IEEE 754) written as the shortest decimal that reads back as the same bits
-(`Binary64.format`), and a decimal read as the nearest binary64, ties to even
-(`Binary64.parse`). Lean's `Float` is opaque to proofs, so everything is stated on the bits:
-`Float.shortest` and `Float.parse?` only convert.
-
-The spec is `scaled`, the number a magnitude (the bits without the sign) denotes in units of
-`2 ^ -1074`, and `Nearest`, which says that a fraction lies between the midpoints to the two
-neighbours of a magnitude. Magnitudes are ordered as their numbers are, and the magnitude of
-infinity is the next after the largest finite one, so `Nearest` covers overflow too. The
-arithmetic is exact, on `Nat`. `Lanes/Lib/Encoding/FloatSound.lean` proves that `nearest` is
-`Nearest`, and that `parse` reads back what `format` writes.
-
-The text is what Go's `strconv.FormatFloat(x, 'g', -1, 64)` writes (`oracles/go/float`).
+A binary64's bits as the shortest decimal that reads back as them (`Binary64.format`), and a
+decimal as the bits of the nearest binary64, ties to even (`Binary64.parse`), in exact arithmetic
+on `Nat`. The text is what Go's `strconv.FormatFloat(x, 'g', -1, 64)` writes.
 -/
 
 @[expose] public section
@@ -134,7 +124,6 @@ def renderExponent (e : Int) : List Char :=
   'e' :: (if e < 0 then '-' else '+') :: zeros (2 - (Digits.toChars 10 e.natAbs).length)
     ++ Digits.toChars 10 e.natAbs
 
-/-- Digits, a point before the fraction if there is one, and what follows. -/
 def layout (whole fraction tail : List Char) : List Char :=
   whole ++ (if fraction = [] then [] else '.' :: fraction) ++ tail
 
@@ -160,16 +149,15 @@ def format (x : UInt64) : String :=
   else if b = infinity then String.ofList ('+' :: formatMagnitude b)
   else String.ofList (formatMagnitude b)
 
-/-- The longest text `parse` reads, in bytes. A binary64 in full is under 770 digits. -/
-def maxLength : Nat := 4096
+/-- A binary64 written in full has under 770 digits. -/
+def maxBytes : Nat := 4096
 
 def digit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
 
-/-- The largest exponent read as it is written: every text of `maxLength` digits is zero or
-infinite from here on, in either direction. -/
-def exponentBound : Nat := 2 * maxLength
+/-- The largest exponent read as it is written: from here on, in either direction, every text of
+`maxBytes` digits is zero or infinite. -/
+def exponentBound : Nat := 2 * maxBytes
 
-/-- What follows the digits: nothing, or `e` or `E`, a sign if any, and digits. -/
 def parseExponent : List Char → Option Int
   | [] => some 0
   | c :: rest =>
@@ -181,8 +169,7 @@ def parseExponent : List Char → Option Int
         if negative then -(min n exponentBound : Nat) else (min n exponentBound : Nat)
     else none
 
-/-- Digits with a point among them or none, at least one digit, and an exponent or none: the
-digits as a number and the power of ten it is multiplied by. -/
+/-- The digits as a number, and the power of ten it is multiplied by. -/
 def parseDecimal (cs : List Char) : Option (Nat × Int) :=
   let whole := cs.takeWhile digit
   let afterWhole := cs.dropWhile digit
@@ -205,15 +192,14 @@ def parseChars (cs : List Char) : Option UInt64 :=
 
 /-- The bits of the binary64 nearest a decimal, ties to even: a sign or none, then `Inf`, or
 digits with a point or none and an exponent or none (`1`, `1.5`, `.5`, `5.`, `1e-7`, `1.5E+300`);
-or `NaN`. A decimal past the largest finite number is an infinity. Refused past `maxLength`. -/
+or `NaN`. A decimal past the largest finite number is an infinity. -/
 def parse (s : String) : Option UInt64 :=
-  if maxLength < s.utf8ByteSize then none else parseChars s.toList
+  if maxBytes < s.utf8ByteSize then none else parseChars s.toList
 
 end Lanes.Binary64
 
 namespace Lanes
 
-/-- The shortest decimal that `Float.parse?` reads as `x`. -/
 def Float.shortest (x : Float) : String := Binary64.format x.toBits
 
 def Float.parse? (s : String) : Option Float := (Binary64.parse s).map Float.ofBits
