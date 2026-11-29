@@ -40,6 +40,7 @@ def bridge : Bridge (Relay.sig Q A) where
   encode
     | .answered id a => some (id, .text s!"{a}\n")
     | .failed id => some (id, .text "failed\n" 503)
+    | .unknown id => some (id, .text "unknown\n" 500)
     | .call _ => none
 
 def gate : GateConfig := { maxPending := 1 }
@@ -119,6 +120,8 @@ def report :=
         s.handed.contains (1, .text "7\n"),
       .sometimes "a request whose transaction aborts is answered as failed" fun s =>
         s.handed.contains (2, .text "failed\n" 503),
+      .sometimes "a request whose answer the store lost is answered as unknown" fun s =>
+        s.handed.contains (1, .text "unknown\n" 500),
       .sometimes "a request that arrives while one waits is answered 503" fun s =>
         s.handed.any fun (_, response) => response == busy,
       .sometimes "a deadline passes while the transaction runs: 504, and it commits after" fun s =>
@@ -175,8 +178,8 @@ def tests : List (String × Bool) :=
   [ ("direct: the path's start is the specification's", startSame),
     ("direct: beside the store's model, every event is a run of the relay behind the gate",
       report.ok),
-    ("direct: the check is not vacuous: an answer, a failure, 503, 504 and a restart are reached",
-      report.witnesses.length == 6) ] ++ loopbackTests
+    ("direct: the check is not vacuous: an answer, a failure, an unknown, 503, 504 and a restart are reached",
+      report.witnesses.length == 7) ] ++ loopbackTests
 
 /-- `Http.serveHandler` over a socket, behind a gate that holds one request: a call that ends on
 another task, a request the gate refuses meanwhile, and a call that ends at once. -/

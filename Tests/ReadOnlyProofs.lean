@@ -7,9 +7,9 @@ import Lanes.Semantics
 /-!
 The theorems of `Lanes/Db/ReadOnlySound.lean` as an application applies them, on the counter of
 `Tests/Wp.lean` with its read as a query. Marking the read (`queries`) takes it out of the proof
-that the handler keeps the invariant (`preserves`). What the read answers is a `wp` statement
-that `txn_wp` rewrites through the embedding (`read_within`), or one about the query's own run
-(`read_leaves`).
+that the handler keeps the invariant (`preserves`), as in `examples/counter/Counter/Proofs.lean`.
+What the read answers is a `wp` statement that `txn_wp` rewrites through the embedding
+(`read_within`), or one about the query's own run (`read_leaves`).
 
 Built by `lake build`, not linked into the test executable.
 -/

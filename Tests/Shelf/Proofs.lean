@@ -19,10 +19,12 @@ abbrev Writes (who : Member) : Op → Prop :=
 
 theorem writes (config : Config) (c : Handler.Ctx 1) (r : Request) :
     ((handler config).txnAt c r).All (Writes r.who) := by
-  have shelf : (onShelf config).All (Writes r.who) :=
-    TableOf.scan_all _ _ fun _ => ⟨rfl, fun k hk => by cases hk⟩
+  have shelf : (onShelf config).txn.All (Writes r.who) :=
+    QueryOf.txn_scan uploads _ ▸ TableOf.scan_all _ _ fun _ => ⟨rfl, fun k hk => by cases hk⟩
   cases r with
-  | list who at_s => exact Txn.All.bind shelf fun _ => .pure _
+  | list who at_s =>
+    rw [show (handler config).txnAt c (.list who at_s) = _ from Query.txn_bind (onShelf config) _]
+    exact Txn.All.bind shelf fun _ => .pure _
   | begin who at_s =>
     refine Txn.All.bind shelf fun _ => ?_
     split

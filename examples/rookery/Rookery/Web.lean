@@ -11,7 +11,9 @@ does, on the request's own task:
   hash stored for the name) turns a sign-up's password into its hash
   (`Auth.Password.hash`, a PHC string with a random salt) and checks a log-in's against the
   stored hash with `Auth.Password.verify`, which reads the cost and the salt from it; a hash not
-  as the deployment makes one now is made again (`Checked.right`). The password is then dropped,
+  as the deployment makes one now is made again (`Checked.right`). What the check gave carries
+  the hash it was made against, and the log-in's transaction aborts when another is stored by
+  then (`Rookery.logIn`). The password is then dropped,
   so no request that enters holds one. Argon2id is slow on purpose, and this work is done on the
   request's own task, never on a worker of the system.
 - `prepare` puts in place of a session cookie, a signed token of the session's id and the
@@ -284,23 +286,27 @@ deployment makes one now, its new hash under `salt`. A name nobody has checks no
 answered sooner; a sign-up tells as much, as it says when a name is taken. -/
 def check (s : Settings) (salt : ByteArray) (h : salt.size = 16) (name password : String)
     (stored : Option String) : Checked :=
-  match stored >>= Auth.Stored.read? with
-  | none => .wrong
-  | some st => match s.password.verify name password st with
-    | .wrong => .wrong
-    | .ok => .right none
-    | .rehash => .right (some (s.password.hash salt h password).encode)
+  match stored, stored >>= Auth.Stored.read? with
+  | some hash, some st => match s.password.verify name password st with
+    | .wrong => .wrong stored
+    | .ok => .right hash none
+    | .rehash => .right hash (some (s.password.hash salt h password).encode)
+  | _, _ => .wrong stored
 
+/-- A PHC string has no space, so the hashes are told apart by one. -/
 def _root_.Rookery.Checked.header : Checked → String
-  | .wrong => "wrong"
-  | .right none => "right"
-  | .right (some hash) => "rehash " ++ hash
+  | .wrong none => "wrong"
+  | .wrong (some stored) => "wrong " ++ stored
+  | .right stored none => "right " ++ stored
+  | .right stored (some hash) => "rehash " ++ stored ++ " " ++ hash
 
 def _root_.Rookery.Checked.ofHeader? (v : String) : Option Checked :=
-  if v == "wrong" then some .wrong
-  else if v == "right" then some (.right none)
-  else if v.startsWith "rehash " then some (.right (some (v.drop 7).toString))
-  else none
+  match v.splitOn " " with
+  | ["wrong"] => some (.wrong none)
+  | ["wrong", stored] => some (.wrong (some stored))
+  | ["right", stored] => some (.right stored none)
+  | ["rehash", stored, hash] => some (.right stored (some hash))
+  | _ => none
 
 /-- What `arrive` does with a request, given the time, 16 random bytes and, for a log-in, the
 hash stored for its name: a sign-up's password becomes its hash, a log-in's what checking it
@@ -520,7 +526,9 @@ def bridge (s : Settings) : Bridge (Db.Relay.sig Ask Response) where
   decode := decode s
   encode
     | .answered id r => some (id, if r.json then encodeJson r.reply else encodeHtml s r.name r.reply)
-    | .failed id => some (id, Http.Response.text "rookery is not available; try again.\n" 503)
+    | .failed id => some (id, Http.Response.text "Nothing was changed. Try again.\n" 503)
+    | .unknown id =>
+      some (id, Http.Response.text "The request may or may not have taken effect. Look before trying again.\n" 500)
     | .call _ => none
   prepare := prepare s
 

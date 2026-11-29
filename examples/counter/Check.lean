@@ -13,10 +13,11 @@ lost `COMMIT` may have taken effect, or may take effect at any later moment, or 
 model keeps every database consistent with what the relay has seen. Every invariant has a
 `sometimes` property next to it that shows the interesting states are reached (rule 5.3).
 
-It then builds the proofs, which this file does not import, so that a broken proof does not stop
-the checks. It exits 0 when every check explored its whole instance and the proofs build, 1 when
-something failed, and 2 when a check passed but hit a bound. `lake test -- --json` prints the
-results as JSON instead, each with its kind: check, proof or test.
+It then builds the proofs and their axiom gate, which this file does not import, so that a
+broken proof does not stop the checks. It exits 0 when every check explored its whole instance
+and the proofs build, 1 when something failed, and 2 when a check passed but hit a bound.
+`lake test -- --json` prints the results as JSON instead, each with its kind: check, proof or
+test.
 -/
 
 open Lanes Counter Std.Async
@@ -72,8 +73,9 @@ def fetch (port : UInt16) (method : Http.Method) (path : List String) : Async St
 
 def shows (page text : String) : Bool := (page.splitOn text).length > 1
 
-/-- The application on PostgreSQL, from tables that hold nothing: it counts, it refuses to start
-on a table that differs from the declared one, and a restart keeps the count. -/
+/-- The application on PostgreSQL, from tables that hold nothing: it counts, its metrics page
+shows the store's calls, it refuses to start on a table that differs from the declared one, and a
+restart keeps the count. -/
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
     | return [("counter on PostgreSQL: skipped, LANES_POSTGRES is not set", true)]
@@ -87,15 +89,17 @@ def live : IO (List (String × Bool)) := do
     unless errors.isEmpty do return [(s!"counter: the tables are dropped: {errors}", false)]
     let starts ← [0, 1].mapM fun _ => IO.asTask (Postgres.Typed.prepare pg schema migrations).block
     let prepared ← starts.mapM fun t => (IO.wait t : IO _)
-    let .ok first ← Web.start pg migrations { port := 0 } config
+    let server : Http.ServerConfig := { port := 0, ops := { metricsPath := some "/metrics" } }
+    let .ok first ← Web.start pg migrations server config
       | return [("counter: the migrations make the declared tables", false)]
     let some port := first.port | return [("counter: the server reports its port", false)]
     for _ in [0:3] do discard <| fetch port .post ["increment"]
     let counted ← fetch port .get ["count"]
+    let metrics ← fetch port .get ["metrics"]
     first.stop
     let other := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
     let refused ← Postgres.Typed.prepare pg [other] migrations
-    let .ok again ← Web.start pg migrations { port := 0 } config
+    let .ok again ← Web.start pg migrations server config
       | return [("counter: it starts again on the same tables", false)]
     let some port := again.port | return [("counter: the server reports its port again", false)]
     let kept ← fetch port .get ["count"]
@@ -104,6 +108,9 @@ def live : IO (List (String × Bool)) := do
       ("counter: two instances started at once run the migrations once, and both may start",
         prepared.all fun | Except.ok [] => true | _ => false),
       ("counter: on PostgreSQL, three increments with a limit of 2 count to 2", shows counted "Count: 2"),
+      ("counter: the metrics page counts the store's calls by kind",
+        shows metrics "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 3\n"
+          && shows metrics "lanes_store_calls_total{kind=\"read\"} 1\n"),
       ("counter: it refuses to start on a table that differs from the declared one", !refused.isEmpty),
       ("counter: a restart keeps the count", shows kept "Count: 2") ]
 
@@ -112,4 +119,4 @@ def main (args : List String) : IO UInt32 := do
   Testing.report args
     ([.check "the counter beside the store's model, with a limit of 2 and three increments" report
         report.renderSystem,
-      ← Testing.build "the proofs" ["Counter.Proofs"]] ++ Testing.Result.tests (← live))
+      ← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]] ++ Testing.Result.tests (← live))

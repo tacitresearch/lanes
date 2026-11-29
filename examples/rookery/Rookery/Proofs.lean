@@ -20,6 +20,7 @@ with lost `COMMIT`s, failures, retries, calls taking effect late and restarts:
   bridge signs a session or a token for.
 - **A change sent again with its `seq` is not acted on again** (`api_again`): while its key is
   stored, the transaction writes nothing.
+- **A log-in commits only against the hash its password was checked against** (`logIn_against`).
 
 Each works the same way: every operation a transaction may ask satisfies `Good` (`run_good`),
 and what every operation keeps, the transaction keeps (`Txn.All.keeps`, `Txn.All.others`).
@@ -272,10 +273,14 @@ theorem signUp_good (hash : String) (bot : Bool) : (signUp config n hash bot).Al
 theorem openSession_good (at_s id : Int64) : (openSession config at_s id n).All (Good config n) := by
   unfold openSession; txn_good
 
+theorem memberWith_good (stored : Option String) : (memberWith n stored).All (Good config n) := by
+  unfold memberWith; txn_good
+
 theorem logIn_good (hlimit : config.maxFailures < 2 ^ 63) (at_s id : Int64) (checked : Checked) :
     (logIn config at_s id n checked).All (Good config n) := by
   unfold logIn
   have := openSession_good (config := config) (n := n) at_s id
+  refine Txn.All.bind (memberWith_good _) fun _ => ?_
   txn_good
 
 end
@@ -321,13 +326,27 @@ theorem post_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s id : Int64) (body 
 theorem follow_good (whom : String) : (follow config n whom).All (Good config n) := by
   unfold follow; txn_good
 
-theorem postsOf_good (m : String) : (postsOf config m).All (Good config n) := by
-  unfold postsOf; txn_good
+theorem postsOf_good (m : String) : (postsOf config m).txn.All (Good config n) := by
+  rw [postsOf, QueryOf.txn_scan]; txn_good
 
-theorem timeline_good : (timeline config n).All (Good config n) := by
-  unfold timeline
+theorem timeline_good : (timeline config n).txn.All (Good config n) := by
+  simp only [timeline, Query.bind_eq, Query.txn_bind, Query.txn_mapM, QueryOf.txn_scan]
   refine Txn.All.bind (TableOf.scan_all _ _ (by read_good)) fun _ => ?_
   exact Txn.All.bind (Txn.All.mapM _ (fun m => postsOf_good m) _) fun _ => .pure _
+
+theorem profile_good : (profile config n).txn.All (Good config n) := by
+  rw [profile, Query.txn_map]; exact Txn.All.map _ (postsOf_good _)
+
+theorem bearer_good (token : Int64) : (bearer n token).txn.All (Good config n) := by
+  simp only [bearer, Query.bind_eq, Query.txn_bind, QueryOf.txn_get]
+  exact Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun _ => .pure _
+
+theorem apiTimeline_good (token : Int64) : (apiTimeline config n token).txn.All (Good config n) := by
+  simp only [apiTimeline, Query.bind_eq, Query.txn_bind]
+  refine Txn.All.bind (bearer_good token) fun found => ?_
+  cases found with
+  | none => exact .pure _
+  | some m => exact Query.txn_map _ _ ▸ Txn.All.map _ timeline_good
 
 theorem act_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s id : Int64) (op : Action) :
     (act config at_s id n op).All (Good config n) := by
@@ -360,18 +379,14 @@ theorem change_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s id : Int64) (m :
 theorem api_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s id token seq : Int64) (op : Action) :
     (api config at_s id n token seq op).All (Good config n) := by
   unfold api
-  have := act_good (config := config) (n := n) hmax at_s id op
-  have := change_good (config := config) (n := n) hmax at_s id
-  refine Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun _ => ?_
-  split
-  · exact .pure _
-  · split
+  refine Txn.All.bind (bearer_good token) fun found => ?_
+  cases found with
+  | none => exact .pure _
+  | some m =>
+    dsimp only
+    split
     · exact .pure _
-    · split
-      · assumption
-      · split
-        · exact .pure _
-        · apply change_good hmax
+    · exact change_good hmax at_s id m seq op
 
 end
 
@@ -395,12 +410,13 @@ theorem run_good (hlimit : config.maxFailures < 2 ^ 63) (hmax : config.maxPerWin
       split
       · exact act_good hmax at_s id op
       · exact .pure _
-  | api n token seq op => exact api_good hmax at_s id token seq op
-  | profile n json => exact Txn.All.map _ (postsOf_good _)
+  | api n token seq op =>
+    cases op <;> first | exact apiTimeline_good token | exact api_good hmax at_s id token seq _
+  | profile n json => exact profile_good
 
 theorem handler_good (hlimit : config.maxFailures < 2 ^ 63) (hmax : config.maxPerWindow < 2 ^ 63)
     (c : Handler.Ctx 1) (a : Ask) : ((handler config).txnAt c a).All (Good config a.request.name.val) :=
-  Txn.All.bind (run_good config hlimit hmax a.at_s (c.id 0) a.request) fun _ => .pure _
+  Txn.All.map _ (run_good config hlimit hmax a.at_s (c.id 0) a.request)
 
 /-! ## The claims -/
 
@@ -496,14 +512,24 @@ session or a token for. -/
 theorem handler_name (c : Handler.Ctx 1) (a : Ask) {db : Db} {r : Response} {db' : Db}
     (h : ((handler config).txnAt c a).run db = .ok (r, db')) : r.name = a.request.name := by
   obtain ⟨reply, db₁, -, h₂⟩ := Txn.run_bind_ok_inv h
-  simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₂
+  simp only [Function.comp, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₂
   rw [← h₂.1]
+  rfl
+
+/-- **A log-in commits only against the hash its password was checked against.** Its transaction
+reads the member first, and aborts, writing nothing, unless the hash it reads is the one
+checked. -/
+theorem logIn_against (at_s id : Int64) (n : String) (checked : Checked) {db db' : Db} {r : Reply}
+    (h : (logIn config at_s id n checked).run db = .ok (r, db')) :
+    ∃ found, (members.get [.text n]).run db = .ok (found, db) ∧ found.map (·.hash) = checked.stored := by
+  obtain ⟨found, db₁, h₁, -⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨found', db₂, h₂, h₃⟩ := Txn.run_bind_ok_inv h₁
+  obtain rfl := (TableOf.get_reads _ _).run h₂
+  split at h₃
+  · exact ⟨found', h₂, ‹_›⟩
+  · simp at h₃
 
 /-! ## A change sent again -/
-
-theorem timeline_reads (n : String) : (timeline config n).Reads :=
-  (TableOf.scan_reads _ _).bind fun _ =>
-    (Txn.Reads.mapM _ (fun _ => TableOf.scan_reads _ _) _).bind fun _ => .pure _
 
 /-- Under a key the database holds, `once` reads, and writes nothing. -/
 theorem once_held {A : Type} (k : Keys A) (key : String) (body : Txn A) {db : Db}
@@ -545,26 +571,25 @@ theorem api_again (c : Handler.Ctx 1) (at_s token seq : Int64) (n : Name) (op : 
     {db' : Db} (h : ((handler config).txnAt c ⟨at_s, .api n token seq op⟩).run db = .ok (r, db')) :
     db' = db := by
   obtain ⟨reply, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
-  simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₂
+  simp only [Function.comp, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₂
   rw [← h₂.2]
-  simp only [run, api] at h₁
-  obtain ⟨found, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv h₁
-  have hdb₂ := (TableOf.get_reads _ _).run h₃
-  subst hdb₂
-  split at h₄
-  · (simp at h₄; exact h₄.2.symm)
-  · split at h₄
-    · (simp at h₄; exact h₄.2.symm)
-    · split at h₄
-      · next hop =>
-        subst hop
-        exact (Txn.Reads.bind (timeline_reads config _) fun _ => .pure _).run h₄
-      · split at h₄
-        · (simp at h₄; exact h₄.2.symm)
-        · simp only [change] at h₄
-          obtain ⟨rem, db₃, h₅, h₆⟩ := Txn.run_bind_ok_inv h₄
-          have := once_held keys _ _ held h₅
-          subst this
-          split at h₆ <;> (simp at h₆; exact h₆.2.symm)
+  have changed : (api config at_s (c.id 0) n.val token seq op).run db = .ok (reply, db₁) → db₁ = db := by
+    intro h₁
+    obtain ⟨found, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv h₁
+    obtain rfl := (bearer n.val token).txn_reads.run h₃
+    cases found with
+    | none => simp at h₄; exact h₄.2.symm
+    | some m =>
+      dsimp only at h₄
+      split at h₄
+      · simp at h₄; exact h₄.2.symm
+      · simp only [change] at h₄
+        obtain ⟨rem, db₃, h₅, h₆⟩ := Txn.run_bind_ok_inv h₄
+        have := once_held keys _ _ held h₅
+        subst this
+        split at h₆ <;> (simp at h₆; exact h₆.2.symm)
+  cases op with
+  | timeline => exact ((apiTimeline config n.val token).run_txn_ok.mp h₁).2
+  | _ => exact changed h₁
 
 end Rookery
