@@ -41,7 +41,7 @@ Status: **checked: model plus oracle**.
 - The names are a session's. Behind a pooler that gives one session's statements to another
   connection (PgBouncer in transaction mode without `max_prepared_statements`), set
   `prepared_max := 0`.
-- Measured: `bench/README.md`, "Statements prepared once a connection".
+- Measured: `bench/README.md`, "Prepared statements cost PostgreSQL 40% less a read and 38% less a write".
 
 ## Connecting
 
