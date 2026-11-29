@@ -235,15 +235,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Stripe adapter's IO
 
-`Lanes/Services/Stripe/IO/Client.lean`, 45 lines
+`Lanes/Services/Stripe/IO/Client.lean`, 44 lines
 
 - **Trusted:**
   - It prints and logs no request and no secret key.
   - It makes one call for each attempt, under the key `Stripe.jobKey` gives the job, and none
     when `Stripe.sendable` says no of the wall clock's time. A clock that cannot be read sends
     nothing.
-  - It hands back what `Stripe.interpret` reads, or `none` when there is no response by the
-    attempt's deadline.
+  - It hands back what `Stripe.interpret` reads of the response, or `none` when there is none
+    by the attempt's deadline.
 - **Not tested:** Stripe itself. The handler runs against a fake (`Tests/Stripe.lean`) and
   stripe-mock (`oracles/stripe/run.sh`).
 
