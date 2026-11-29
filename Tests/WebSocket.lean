@@ -123,6 +123,13 @@ def sessionTests : List (String × Bool) :=
   let room : Session.Config := { outbox_max := 12 }
   let (_, fits) := run room (opened room).1 [(1, .sent), (2, .pushed (WebSocket.text "0123456789"))]
   let (_, spills) := run room (opened room).1 [(1, .sent), (2, .pushed (WebSocket.text "0123456789a"))]
+  let (_, dropped) := run room (opened room).1 [(2, .pushed (WebSocket.text "0123456789")),
+    (3, .pushed (WebSocket.text "a")), (4, .sent)]
+  let early := run room (Session.start room 0 head accept) [(0, .pushed (WebSocket.text "0123456789a"))]
+  let (_, attachedLate) := run room early.1 [(1, .attached .empty)]
+  let (brokenEarly, _) := run room early.1 [(1, .broken), (2, .answered 0 .taken)]
+  let forged : Http.Request := { head with headers := head.headers ++
+    [(Stream.kindName, "piece"), (Stream.afterName, "evil"), (Stream.kindName, "text")] }
   let (_, refused) := run {} (opened).1 [(1, .sent), (2, .received (masked .text "x".toUTF8)),
     (3, .answered 0 (.text "no" 403))]
   let (_, quiet) := run {} (opened).1 [(1, .sent), (20001, .tick)]
@@ -155,6 +162,24 @@ def sessionTests : List (String × Bool) :=
     ("websocket session: a message that fills outbox_max is written whole, and one a byte longer closes the socket 1008",
       (framesOf (writes fits)).map (·.payload) == ["0123456789".toUTF8]
         && (framesOf (writes spills)).map closeCode == [policyViolation]),
+    ("websocket session: a message with no room ends the socket with the 1008 close alone, dropping one left waiting",
+      (framesOf (writes dropped)).map (fun f => (f.opcode, closeCode f)) == [(.close, policyViolation)]),
+    ("websocket session: one with no room before the socket is handed over ends it 1008 after the 101, once it is",
+      (writes early.2).isEmpty
+        && (match attachedLate with
+          | [.write hello, .write b, .close] => hello == early.1.hello
+              && (framesOf b).map (fun f => (f.opcode, closeCode f)) == [(.close, policyViolation)]
+          | _ => false)),
+    ("websocket session: one ended and never handed over is closed once the system has been told",
+      brokenEarly.closed),
+    ("websocket session: a socket's request is no piece or pull, and a piece or a pull no socket's request, whatever the head holds",
+      (Stream.msg? (Stream.tag ((Ask.message (.text "hi")).request forged 0) 7)).isNone
+        && (Stream.msg? (Stream.tag ((Ask.closed 1000).request forged 0) 7)).isNone
+        && (msg? (Stream.tag (Stream.piece forged 3 "xyz".toUTF8 false) 9)).isNone
+        && (msg? (Stream.tag (Stream.pull forged 4 none) 9)).isNone),
+    ("websocket session: a pull is read as what it resumes after, whatever the head holds",
+      [none, some "", some "e1"].all fun after =>
+        Stream.msg? (Stream.tag (Stream.pull forged 4 after) 2) == some (.pull 2 4 after)),
     ("websocket session: a peer too slow to take what is sent is closed 1008",
       (framesOf (writes over)).any (fun f => f.opcode == .close && closeCode f == policyViolation)),
     ("websocket session: a message the system refuses closes the socket 1008",

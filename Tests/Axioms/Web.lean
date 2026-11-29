@@ -899,6 +899,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.WebSocket.msg?_of_tokens' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.msg?_of_tokens
 
+/-- info: 'Lanes.WebSocket.msg?_exclusive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.msg?_exclusive
+
 /-- info: 'Lanes.WebSocket.msg?_message' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.msg?_message
 
@@ -916,6 +919,15 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.WebSocket.Session.step_pushed_full' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.Session.step_pushed_full
+
+/-- info: 'Lanes.WebSocket.Session.step_attached_ended' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_attached_ended
+
+/-- info: 'Lanes.WebSocket.Session.start_shutEnded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.start_shutEnded
+
+/-- info: 'Lanes.WebSocket.Session.step_shutEnded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_shutEnded
 
 -- Lanes.Web.Http.WebSocketSound
 /-- info: 'Lanes.WebSocket.decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/

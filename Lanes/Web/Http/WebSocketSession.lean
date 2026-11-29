@@ -40,7 +40,6 @@ open Http
 
 /-! ### What the system sees -/
 
-def kindName : String := ":websocket"
 def codeName : String := ":code"
 
 /-- A request the server hands the system for the socket whose head entered with the id
@@ -56,7 +55,7 @@ inductive Msg where
 def msg? (r : Request) : Option Msg := do
   let socket ← (r.headers.lookup Stream.headName).bind decimal?
   let index ← (r.headers.lookup Stream.indexName).bind decimal?
-  match r.headers.lookup kindName with
+  match r.headers.lookup Stream.kindName with
   | some "text" => return .message socket index (.text (← String.fromUTF8? r.body))
   | some "binary" => return .message socket index (.binary r.body)
   | some "closed" => return .closed socket (← (r.headers.lookup codeName).bind decimal?)
@@ -71,13 +70,13 @@ inductive Ask where
 /-- The request for `ask`, numbered `index`, repeating the head. -/
 def Ask.request (head : Request) (index : Nat) : Ask → Request
   | .message (.text s) =>
-    { head with headers := (kindName, "text") :: (Stream.indexName, toString index) :: head.headers
+    { head with headers := (Stream.kindName, "text") :: (Stream.indexName, toString index) :: head.headers
                 body := s.toUTF8 }
   | .message (.binary b) =>
-    { head with headers := (kindName, "binary") :: (Stream.indexName, toString index) :: head.headers
+    { head with headers := (Stream.kindName, "binary") :: (Stream.indexName, toString index) :: head.headers
                 body := b }
   | .closed code =>
-    { head with headers := (kindName, "closed") :: (Stream.indexName, toString index)
+    { head with headers := (Stream.kindName, "closed") :: (Stream.indexName, toString index)
                   :: (codeName, toString code) :: head.headers
                 body := .empty }
 
@@ -86,13 +85,13 @@ def accept (protocol : Option String := none) : Response :=
   { status := 101, headers := (protocol.map fun p => [("sec-websocket-protocol", p)]).getD [] }
 
 /-- An output that sends a text to the socket it answers. -/
-def text (s : String) : Response := { headers := [(kindName, "text")], body := s.toUTF8 }
+def text (s : String) : Response := { headers := [(Stream.kindName, "text")], body := s.toUTF8 }
 
-def binary (b : ByteArray) : Response := { headers := [(kindName, "binary")], body := b }
+def binary (b : ByteArray) : Response := { headers := [(Stream.kindName, "binary")], body := b }
 
 /-- An output that closes the socket it answers. -/
 def close (code : Nat := 1000) (reason : String := "") : Response :=
-  { headers := [(kindName, "close"), (codeName, toString code)], body := reason.toUTF8 }
+  { headers := [(Stream.kindName, "close"), (codeName, toString code)], body := reason.toUTF8 }
 
 /-- What the system asks to be done with a socket. -/
 inductive Send where
@@ -102,7 +101,7 @@ inductive Send where
 /-- What an output to a socket asks; `none` if it is none of `text`, `binary` and `close`, or a
 close with a code a server may not send. -/
 def Send.ofResponse? (r : Response) : Option Send :=
-  match r.headers.lookup kindName with
+  match r.headers.lookup Stream.kindName with
   | some "text" => (String.fromUTF8? r.body).map (.message ∘ .text)
   | some "binary" => some (.message (.binary r.body))
   | some "close" => do
@@ -293,12 +292,15 @@ def offer (now_ms : Nat) (s : Session) : Session × List Http.Upgrade.Action :=
         [.submit s.index ((Ask.closed code).request s.head s.index)])
     | [], none => (s, [])
 
-/-- Write what is waiting, if no write is; once the socket has ended, write it all and close. -/
+/-- Write what is waiting, if no write is; once the socket has ended, write it all and close. A
+socket not handed over yet keeps it. -/
 def flush (s : Session) : Session × List Http.Upgrade.Action :=
   if s.shut then (s, [])
   else if s.ended.isSome then
-    ({ s with shut := true, outbox := .empty },
-      if s.attached then (if s.outbox.isEmpty then [] else [.write s.outbox]) ++ [.close] else [])
+    if s.attached then
+      ({ s with shut := true, outbox := .empty },
+        (if s.outbox.isEmpty then [] else [.write s.outbox]) ++ [.close])
+    else (s, [])
   else if s.attached && !s.writing && !s.outbox.isEmpty then
     ({ s with outbox := .empty, writing := true }, [.write s.outbox])
   else (s, [])
@@ -317,7 +319,8 @@ def step (now_ms : Nat) (s : Session) : Http.Upgrade.Event → Session × List H
         advance now_ms (receive now_ms rest { s with attached := true, heard_ms := now_ms, writing := true })
       (s', .write s.hello :: actions)
   | .received bytes => advance now_ms (receive now_ms bytes s)
-  | .ended | .broken => advance now_ms { s with ended := s.ended <|> some 1006 }
+  | .ended => advance now_ms { s with ended := s.ended <|> some 1006 }
+  | .broken => advance now_ms { s with ended := s.ended <|> some 1006, shut := s.shut || !s.attached }
   | .sent => advance now_ms { s with writing := false }
   | .tick => advance now_ms (tick cfg now_ms s)
   | .stop => advance now_ms (closeWith now_ms goingAway "" { s with stopping := true })

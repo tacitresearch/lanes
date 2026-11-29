@@ -1227,21 +1227,19 @@ theorem Action.handed_of_submitted {a : Action} (h : a.submitted = none) : a.han
 
 /-- Every request in `actions` that is handed on, whole or begun, has only headers whose names
 are tokens. -/
-def Hands (_ _ : Conn) (actions : List Action) : Prop :=
+def Hands (actions : List Action) : Prop :=
   ∀ a ∈ actions, ∀ request, a.handed = some request → request.Tokens
 
-theorem Hands.none {c c' : Conn} {actions : List Action}
-    (ha : ∀ a ∈ actions, a.submitted = none) : Hands c c' actions :=
+theorem Hands.none {actions : List Action}
+    (ha : ∀ a ∈ actions, a.submitted = none) : Hands actions :=
   fun a h request hr => by rw [Action.handed_of_submitted (ha a h)] at hr; cases hr
 
-theorem Hands.trans {a b c : Conn} {xs ys : List Action} (h₁ : Hands a b xs) (h₂ : Hands b c ys) :
-    Hands a c (xs ++ ys) :=
+theorem Hands.append {xs ys : List Action} (h₁ : Hands xs) (h₂ : Hands ys) : Hands (xs ++ ys) :=
   fun x hx => (List.mem_append.1 hx).elim (h₁ x) (h₂ x)
 
-theorem advance_hands (now : Nat) (c : Conn) :
-    Hands c (advance cfg now c).1 (advance cfg now c).2 := by
-  refine advance_of Hands Hands.trans
-    (take_of Hands Hands.trans ?seen ?body ?stay ?settle ?refuse ?done ?begin ?upgrade)
+theorem advance_hands (now : Nat) (c : Conn) : Hands (advance cfg now c).2 := by
+  refine advance_of (fun _ _ => Hands) .append
+    (take_of (fun _ _ => Hands) .append ?seen ?body ?stay ?settle ?refuse ?done ?begin ?upgrade)
     ?flush ?stream ?switch ?pump ?finish c
   case seen => exact fun c _ => Hands.none (by simp)
   case body =>
@@ -1297,8 +1295,8 @@ theorem advance_hands (now : Nat) (c : Conn) :
 protocols, has only headers whose names are tokens, whatever the client sent. -/
 theorem run_handed (c : Conn) (events : List (Nat × Event)) {a : Action} {request : Request}
     (h : a ∈ (run cfg c events).2) (hr : a.handed = some request) : request.Tokens :=
-  run_of Hands Hands.trans (fun _ => Hands.none (by simp))
-    (fun now c e => step_of Hands Hands.trans (advance_hands now) (fun _ => Hands.none (by simp))
+  run_of (fun _ _ => Hands) .append (fun _ => Hands.none (by simp))
+    (fun now c e => step_of (fun _ _ => Hands) .append (advance_hands now) (fun _ => Hands.none (by simp))
       (fun _ _ _ _ _ => Hands.none (by simp)) (fun _ _ _ => Hands.none (by simp))
       (fun _ => Hands.none (by simp)) (fun _ => Hands.none (by simp))
       (fun _ => Hands.none (by simp [Action.submitted])) (fun _ _ _ => Hands.none (by simp))
@@ -2171,16 +2169,12 @@ theorem msg?_piece (head : Request) {id index : Nat} (hid : id < 10 ^ 18)
   have hindex : decimal? index.repr = some index := decimal?_toString hindex
   cases last <;> simp [msg?, tag, piece, List.lookup, headName, indexName, kindName, hid, hindex]
 
-/-- A pull the server makes for a head read from a client is read as that pull: the client's
-head names no event to resume after. -/
-theorem msg?_pull {head : Request} (h : head.Tokens) {id index : Nat} (hid : id < 10 ^ 18)
+theorem msg?_pull (head : Request) {id index : Nat} (hid : id < 10 ^ 18)
     (hindex : index < 10 ^ 18) (after : Option String) :
     msg? (tag (pull head index after) id) = some (.pull id index after) := by
   have hid : decimal? id.repr = some id := decimal?_toString hid
   have hindex : decimal? index.repr = some index := decimal?_toString hindex
-  have hafter : head.headers.lookup ":after" = none := h.lookup_colon (by decide)
   cases after <;>
-    simp [msg?, tag, pull, List.lookup, headName, indexName, kindName, afterName, hid, hindex,
-      hafter]
+    simp [msg?, tag, pull, List.lookup, headName, indexName, kindName, afterName, hid, hindex]
 
 end Lanes.Http.Stream

@@ -38,7 +38,7 @@ inductive Mode where
   | events
   deriving DecidableEq, Repr
 
-def kindName : String := ":stream"
+def kindName : String := ":kind"
 def indexName : String := ":index"
 def afterName : String := ":after"
 def headName : String := ":head"
@@ -58,8 +58,9 @@ def piece (head : Request) (index : Nat) (data : ByteArray) (last : Bool) : Requ
 /-- A call for part `index` of the response to `head`, after the event `after` if one was sent. -/
 def pull (head : Request) (index : Nat) (after : Option String) : Request :=
   { head with
-    headers := (kindName, "pull") :: (indexName, toString index)
-      :: ((after.map (afterName, ·)).toList ++ head.headers)
+    headers := match after with
+      | none => (kindName, "pull") :: (indexName, toString index) :: head.headers
+      | some e => (kindName, "resume") :: (indexName, toString index) :: (afterName, e) :: head.headers
     body := .empty }
 
 /-- A piece or a pull of the request whose head entered the system with the id `head`. -/
@@ -73,7 +74,8 @@ def msg? (r : Request) : Option Msg := do
   match r.headers.lookup kindName with
   | some "piece" => some (.piece head index r.body false)
   | some "last" => some (.piece head index r.body true)
-  | some "pull" => some (.pull head index (r.headers.lookup afterName))
+  | some "pull" => some (.pull head index none)
+  | some "resume" => return .pull head index (some (← r.headers.lookup afterName))
   | _ => none
 
 /-- How the system answers a pull. -/

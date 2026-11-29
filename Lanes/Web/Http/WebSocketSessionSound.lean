@@ -19,9 +19,11 @@ every configuration and every event:
 - what `Conn.receive` sends back is such frames (`Conn.receive_sends`);
 - a message the system sends, with room for it, is written whole and in order after what was
   sent before it (`Session.step_pushed`, `Session.fragments_carries`), and one with no room ends
-  the socket (`Session.step_pushed_full`);
+  the socket with a close frame alone, dropping what waited (`Session.step_pushed_full`,
+  `Session.step_attached_ended`);
 - no request a connection hands on from a client is a socket's message (`WebSocket.msg?_of_tokens`),
-  which the session's own are (`WebSocket.msg?_message`, `WebSocket.msg?_closed`);
+  which the session's own are (`WebSocket.msg?_message`, `WebSocket.msg?_closed`),
+  and no request is one of a socket's and of a stream's (`WebSocket.msg?_exclusive`);
 - a socket hands the system at most one request in a step, and none while one is with it, but
   for the answer to that one (`Session.step_submits`, `Session.step_withSystem`), so it holds
   at most one place among the gate's pending requests.
@@ -85,7 +87,7 @@ theorem msg?_message (head : Http.Request) {socket index : Nat} (hsocket : socke
   have hindex : Http.decimal? index.repr = some index := Http.decimal?_toString hindex
   cases m <;>
     simp [msg?, Http.Stream.tag, Ask.request, List.lookup, Http.Stream.headName,
-      Http.Stream.indexName, kindName, hsocket, hindex, fromUTF8?_toByteArray]
+      Http.Stream.indexName, Http.Stream.kindName, hsocket, hindex, fromUTF8?_toByteArray]
 
 theorem msg?_closed (head : Http.Request) {socket index code : Nat} (hsocket : socket < 10 ^ 18)
     (hindex : index < 10 ^ 18) (hcode : code < 10 ^ 18) :
@@ -95,7 +97,22 @@ theorem msg?_closed (head : Http.Request) {socket index code : Nat} (hsocket : s
   have hindex : Http.decimal? index.repr = some index := Http.decimal?_toString hindex
   have hcode : Http.decimal? code.repr = some code := Http.decimal?_toString hcode
   simp [msg?, Http.Stream.tag, Ask.request, List.lookup, Http.Stream.headName,
-    Http.Stream.indexName, kindName, codeName, hsocket, hindex, hcode]
+    Http.Stream.indexName, Http.Stream.kindName, codeName, hsocket, hindex, hcode]
+
+/-- No request is read both as a piece or a pull of a stream and as one of a socket's. -/
+theorem msg?_exclusive (r : Http.Request) : Http.Stream.msg? r = none ∨ msg? r = none := by
+  unfold Http.Stream.msg? msg?
+  cases (r.headers.lookup Http.Stream.headName).bind Http.decimal? with
+  | none => exact .inl rfl
+  | some head =>
+    cases (r.headers.lookup Http.Stream.indexName).bind Http.decimal? with
+    | none => exact .inl rfl
+    | some index =>
+      cases r.headers.lookup Http.Stream.kindName with
+      | none => exact .inl rfl
+      | some kind =>
+        simp only [Option.bind_eq_bind, Option.bind_some]
+        split <;> first | exact .inl rfl | (right; simp_all)
 
 /-! ### What a connection sends back -/
 
@@ -363,9 +380,9 @@ theorem flush_writes {s : Session} (h : Inv cfg s) :
   split
   · exact ⟨h, by simp⟩
   · split
-    · refine ⟨.empty, fun b hb => ?_⟩
-      split at hb
-      · split at hb
+    · split
+      · refine ⟨.empty, fun b hb => ?_⟩
+        split at hb
         · simp at hb
         · simp only [List.cons_append, List.nil_append, List.mem_cons, Http.Upgrade.Action.write.injEq,
             reduceCtorEq] at hb
@@ -373,7 +390,7 @@ theorem flush_writes {s : Session} (h : Inv cfg s) :
           · exact h
           · cases h'
           · cases h'
-      · simp at hb
+      · exact ⟨h, by simp⟩
     · split
       · refine ⟨.empty, fun b hb => ?_⟩
         simp only [List.mem_singleton, Http.Upgrade.Action.write.injEq] at hb
@@ -478,23 +495,171 @@ theorem step_pushed {s : Session} {r : Http.Response} {m : Message}
     (by rw [hended]; exact he)
   rwa [offer_outbox] at this
 
-/-- A message with no room for it among what waits ends the socket, `1008`. -/
-theorem step_pushed_full {s : Session} {r : Http.Response} {m : Message}
-    (hr : Send.ofResponse? r = some (.message m)) (hl : s.live = true)
-    (hfull : cfg.outbox_max < s.outbox.size + (framed cfg m).size) :
-    (step cfg now s (.pushed r)).1.ended = some policyViolation := by
-  have he : s.ended = none := by
-    simp only [live, Bool.and_eq_true, Option.isNone_iff_eq_none] at hl
-    exact hl.1
-  have hp : (pushed cfg now r s).ended = some policyViolation := by
-    simp [pushed, hr, sendMessage, hl, Nat.not_le.mpr hfull, failWith, he]
-  simp only [step, advance]
-  have ho := (offer_wrote (now := now) (pushed cfg now r s)).2
-  generalize (offer now (pushed cfg now r s)).1 = s' at ho
-  rw [hp] at ho
+/-- A socket that is shut has ended. -/
+def ShutEnded (s : Session) : Prop := s.shut = true → s.ended.isSome = true
+
+/-- `s'` is shut exactly when `s` is, and has ended if `s` has. -/
+def Goes (s s' : Session) : Prop :=
+  s'.shut = s.shut ∧ (s.ended.isSome = true → s'.ended.isSome = true)
+
+theorem Goes.shutEnded {s s' : Session} (g : Goes s s') (h : ShutEnded s) : ShutEnded s' :=
+  fun hs => g.2 (h (g.1 ▸ hs))
+
+theorem closeWith_goes (s : Session) (code : Nat) (reason : String) :
+    Goes s (closeWith now code reason s) := by
+  unfold closeWith; split <;> exact ⟨rfl, id⟩
+
+theorem failWith_goes (s : Session) (code : Nat) : Goes s (failWith code s) := by
+  unfold failWith; split
+  · exact ⟨rfl, id⟩
+  · exact ⟨rfl, fun _ => rfl⟩
+
+theorem absorb_goes : ∀ (s : Session) (events : List Event), Goes s (absorb s events)
+  | _, [] => ⟨rfl, id⟩
+  | s, .message m :: rest => absorb_goes { s with inbox := s.inbox ++ [m] } rest
+  | s, .send b :: rest => absorb_goes { s with outbox := s.outbox ++ b } rest
+  | s, .closed code :: rest =>
+    have h := absorb_goes { s with ended := s.ended <|> some code } rest
+    ⟨h.1, fun _ => h.2 (by cases s.ended <;> rfl)⟩
+
+theorem receive_goes (s : Session) (bytes : ByteArray) : Goes s (receive now bytes s) := by
+  unfold receive
+  split
+  · exact ⟨rfl, id⟩
+  · exact absorb_goes _ _
+
+theorem offer_keepsSocket (s : Session) : (offer now s).1.shut = s.shut
+    ∧ (offer now s).1.ended = s.ended ∧ (offer now s).1.attached = s.attached := by
+  unfold offer
+  repeat' split
+  all_goals exact ⟨rfl, rfl, rfl⟩
+
+theorem advance_shutEnded {s : Session} (h : ShutEnded s) : ShutEnded (advance now s).1 := by
+  obtain ⟨hs, he, -⟩ := offer_keepsSocket (now := now) s
+  simp only [advance, ShutEnded] at h ⊢
+  rw [← hs, ← he] at h
   unfold flush
   repeat' split
   all_goals simp_all
+
+theorem start_shutEnded (head : Http.Request) (r : Http.Response) :
+    ShutEnded (start cfg now head r) := by
+  unfold start
+  split <;> exact fun h => by cases h
+
+theorem step_shutEnded {s : Session} (h : ShutEnded s) (e : Http.Upgrade.Event) :
+    ShutEnded (step cfg now s e).1 := by
+  have broke : ∀ shut, ShutEnded { s with ended := s.ended <|> some 1006, shut } :=
+    fun _ _ => by cases s.ended <;> rfl
+  cases e with
+  | attached rest =>
+    simp only [step]
+    split
+    · exact h
+    · exact advance_shutEnded ((receive_goes
+        { s with attached := true, heard_ms := now, writing := true } rest).shutEnded h)
+  | received bytes => exact advance_shutEnded ((receive_goes _ _).shutEnded h)
+  | ended => exact advance_shutEnded (broke _)
+  | broken => exact advance_shutEnded (broke _)
+  | sent => exact advance_shutEnded h
+  | tick =>
+    apply advance_shutEnded
+    unfold tick
+    repeat' split
+    all_goals first
+      | exact h
+      | exact fun _ => rfl
+      | exact (failWith_goes _ _).shutEnded h
+  | stop => exact advance_shutEnded ((closeWith_goes { s with stopping := true } _ _).shutEnded h)
+  | answered index r =>
+    apply advance_shutEnded
+    unfold answered
+    repeat' split
+    all_goals first
+      | exact h
+      | (dsimp only; exact (closeWith_goes _ _ _).shutEnded h)
+  | pushed r =>
+    apply advance_shutEnded
+    unfold pushed sendMessage
+    repeat' split
+    all_goals first
+      | exact h
+      | exact (failWith_goes { s with outbox := .empty } _).shutEnded h
+      | exact (closeWith_goes _ _ _).shutEnded h
+
+/-- The close frame a server writes for `code`. -/
+abbrev closeFrame (code : Nat) : ByteArray := Conn.frameBytes .close (closePayload code "")
+
+/-- What a step does that ends a socket with the bytes `s.outbox` to write. -/
+theorem advance_ended {s : Session} (hs : s.shut = false) (he : s.ended.isSome = true) :
+    (s.attached = true → (advance now s).1.outbox = .empty
+        ∧ (advance now s).2.filterMap wrote = (if s.outbox.isEmpty then [] else [s.outbox])
+        ∧ (advance now s).2.getLast? = some .close)
+      ∧ (s.attached = false → (advance now s).1.outbox = s.outbox
+        ∧ (advance now s).1.shut = false ∧ (advance now s).1.attached = false
+        ∧ (advance now s).2.filterMap wrote = []) := by
+  obtain ⟨os, oe, oa⟩ := offer_keepsSocket (now := now) s
+  have oo := offer_outbox (now := now) s
+  have ow := (offer_wrote (now := now) s).1
+  simp only [advance, List.filterMap_append, ow, List.nil_append, flush, os, oe, oa, oo, hs, he,
+    Bool.false_eq_true, ↓reduceIte]
+  constructor <;> intro ha <;>
+    simp only [ha, oo, oa, os, hs, Bool.false_eq_true, ↓reduceIte, List.filterMap_nil, and_self,
+      true_and]
+  constructor
+  · split <;> rfl
+  · rw [← List.append_assoc, List.getLast?_concat]
+
+/-- A message with no room for it among what waits ends the socket, `1008`. What waited is
+dropped. The close frame alone is written and the socket closed; on a socket not handed over
+yet, the frame waits for that (`step_attached_ended`). -/
+theorem step_pushed_full {s : Session} {r : Http.Response} {m : Message} (hs : ShutEnded s)
+    (hr : Send.ofResponse? r = some (.message m)) (hl : s.live = true)
+    (hfull : cfg.outbox_max < s.outbox.size + (framed cfg m).size) :
+    (step cfg now s (.pushed r)).1.ended = some policyViolation
+      ∧ (s.attached = true → (step cfg now s (.pushed r)).1.outbox = .empty
+        ∧ (step cfg now s (.pushed r)).2.filterMap wrote = [closeFrame policyViolation]
+        ∧ (step cfg now s (.pushed r)).2.getLast? = some .close)
+      ∧ (s.attached = false → (step cfg now s (.pushed r)).1.outbox = closeFrame policyViolation
+        ∧ (step cfg now s (.pushed r)).1.shut = false
+        ∧ (step cfg now s (.pushed r)).1.attached = false
+        ∧ (step cfg now s (.pushed r)).2.filterMap wrote = []) := by
+  simp only [live, Bool.and_eq_true, Option.isNone_iff_eq_none] at hl
+  obtain ⟨he, hc⟩ := hl
+  have hshut : s.shut = false := by
+    cases h : s.shut
+    · rfl
+    · simpa [he] using hs h
+  have hp : pushed cfg now r s = { s with outbox := closeFrame policyViolation
+                                          ended := some policyViolation } := by
+    simp [pushed, hr, sendMessage, live, he, hc, Nat.not_le.mpr hfull, failWith, Conn.close]
+  have hne : (closeFrame policyViolation).isEmpty = false := by decide
+  have := advance_ended (now := now) (s := pushed cfg now r s) (by rw [hp]; exact hshut)
+    (by rw [hp]; rfl)
+  refine ⟨?_, ?_⟩
+  · simp only [step, advance]
+    have ho := (offer_wrote (now := now) (pushed cfg now r s)).2
+    generalize (offer now (pushed cfg now r s)).1 = s' at ho
+    rw [hp] at ho
+    unfold flush
+    repeat' split
+    all_goals simp_all
+  · simp only [step]
+    simpa only [hp, hne, Bool.false_eq_true, ↓reduceIte] using this
+
+/-- A socket that ended before it was handed over writes, once it is, the answer to the head and
+then all that waited, and closes. -/
+theorem step_attached_ended {s : Session} (ha : s.attached = false) (hs : s.shut = false)
+    (he : s.ended.isSome = true) (rest : ByteArray) :
+    (step cfg now s (.attached rest)).2.filterMap wrote
+        = s.hello :: (if s.outbox.isEmpty then [] else [s.outbox])
+      ∧ (step cfg now s (.attached rest)).2.getLast? = some .close := by
+  have h := (advance_ended (now := now)
+    (s := { s with attached := true, heard_ms := now, writing := true }) hs he).1 rfl
+  simp only [step, ha, Bool.false_or, ite_eq_right (Bool.eq_false_iff.mp hs), receive, ite_eq_left he]
+  refine ⟨congrArg (s.hello :: ·) h.2.1, ?_⟩
+  rw [List.getLast?_cons, h.2.2]
+  rfl
 
 /-! ### One request with the system at a time -/
 
