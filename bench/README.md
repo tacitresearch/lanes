@@ -634,3 +634,44 @@ CPUs). Requests a second at 1 / 16 / 64 connections, CPU µs a request at 64.
 IO threads gain 21–30% and cut CPU a request by a quarter. Parallel actors gain 40–56% when each
 step does real work (`heavy`) and cost about 10% when steps are trivial (`many`). These were waves too; the free-running scheduler
 runs on the machine's hardware threads by default (`Runtime.Config.workers`).
+
+### Database routes on the warm machine (2026-11-29, commit 0f061d5efcf0)
+
+c7a.16xlarge, idle. The server is pinned to 32 CPUs, the load generator to 16 and PostgreSQL
+16.15 to 16. Three runs of 10 s, medians, `POOL` 64. A read is one `get` and a write a `get`
+and an upsert, each one transaction at `SERIALIZABLE`. `lanes-db-*` is served with no runtime
+behind the gate.
+
+Requests a second at 1 / 16 / 64 connections, with `LEAN_NUM_THREADS` 32:
+
+| server | req/s | server CPU µs/req at 64 | server cores at 64 |
+| --- | --- | ---: | ---: |
+| `go` | 29,439 / 126,007 / 139,989 | 92 | 12.9 |
+| `lanes` | 10,405 / 34,432 / 29,861 | 117 | 3.5 |
+| `go-db-read` | 6,950 / 39,482 / 122,916 | 188 | 23.2 |
+| `lanes-db-read` | 2,759 / 6,215 / 6,590 | 734 | 4.8 |
+| `lanes-db-read-runtime` | 2,387 / 5,628 / 6,279 | 1,002 | 6.3 |
+| `go-db-write` | 832 / 8,464 / 31,867 | 249 | 7.9 |
+| `lanes-db-write` | 644 / 4,133 / 5,226 | 790 | 4.1 |
+| `lanes-db-write-runtime` | 620 / 3,899 / 5,316 | 953 | 5.0 |
+
+- At one connection Lanes is 1.3 to 2.8 times behind Go. At 64 it is 4.7 times behind on
+  hello-world, 18.7 on reads and 6.1 on writes.
+- Lanes does not use the cores it is given: under 5 of 32 on the database routes, where Go uses
+  23 on reads.
+- With no runtime a read costs 27% less server CPU than behind the relay on a runtime, and is 5%
+  faster at 64 connections.
+
+The same servers with fewer Lean threads, at 64 connections:
+
+| `LEAN_NUM_THREADS` | `lanes` req/s | read req/s | read CPU µs/req | read switches/req | write req/s |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 29,861 | 6,590 | 734 | 48.5 | 5,226 |
+| 8 | 28,280 | 10,285 | 404 | 13.9 | 8,000 |
+| 4 | 36,973 | 10,263 | 332 | 8.5 | 6,837 |
+
+- More threads than the work needs cost throughput: every task goes through one lock of Lean's
+  task manager, and 32 threads contend on it. Eight threads serve 56% more reads than 32.
+- Reads stop near 10,300 a second at 4 threads and at 8, on under 4.2 cores. Every socket is on
+  Lean's one event-loop thread, which more workers do not relieve.
+
