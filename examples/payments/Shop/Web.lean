@@ -9,7 +9,8 @@ answered at once, and a transaction's answer becomes a response.
 - `GET /orders/<order>` reads its status.
 - `POST /stripe/webhook` takes an event of Stripe's: refused unless Stripe signed it with the
   endpoint's secret no more than `tolerance_s` before it arrived (`Stripe.verified`), and
-  acknowledged with nothing done when it is not about an order's payment.
+  acknowledged with nothing done when it is not about a payment this shop made
+  (`Config.hook?`).
 -/
 
 namespace Shop.Web
@@ -35,25 +36,25 @@ def place (r : Request) : Except Response Action :=
     if 0 < amount then .ok (.place key order amount) else .error (.text "an amount above zero\n" 400)
   | _, _, _ => .error (.text "an Idempotency-Key, an order and an amount\n" 400)
 
-def webhook (s : Settings) (r : Request) : Except Response Action :=
+def webhook (config : Config) (s : Settings) (r : Request) : Except Response Action :=
   match (r.header? arrivedHeader).bind Http.decimal? with
   | none => .error (.text "the time the request arrived is not known\n" 500)
   | some now_s =>
     let signature := (r.header? "stripe-signature").getD ""
     if Stripe.verified s.webhookSecret s.tolerance_s now_s signature r.body then
-      match (Stripe.event? r.body).bind hook? with
+      match (Stripe.event? r.body).bind config.hook? with
       | some w => .ok (.webhook w)
       | none => .error (.text "ignored\n")
     else .error (.text "the signature does not verify\n" 400)
 
-def action (s : Settings) (r : Request) : Except Response Action :=
+def action (config : Config) (s : Settings) (r : Request) : Except Response Action :=
   match r.method, r.path with
   | .post, ["orders"] => place r
   | .get, ["orders", order] =>
     match Payload.int64.decode order with
     | some order => .ok (.status order)
     | none => .error (.text "not found\n" 404)
-  | .post, ["stripe", "webhook"] => webhook s r
+  | .post, ["stripe", "webhook"] => webhook config s r
   | _, _ => .error (.text "not found\n" 404)
 
 def Status.name : Status → String
@@ -70,8 +71,8 @@ def answer : Reply → Response
 
 /-- A call that failed did nothing. One whose result is unknown may have committed: an order
 sent again under its key is placed once, and Stripe sends a webhook again. -/
-def bridge (s : Settings) : Bridge (Relay.sig (Action ⊕ Req) (Reply ⊕ Ans Charge)) where
-  decode id r := (action s r).map fun a => .request id (.inl a)
+def bridge (config : Config) (s : Settings) : Bridge (Relay.sig (Action ⊕ Req) (Reply ⊕ Ans Charge)) where
+  decode id r := (action config s r).map fun a => .request id (.inl a)
   encode
     | .answered id (.inl reply) => some (id, answer reply)
     | .answered id (.inr _) => some (id, .text "not a request of the shop\n" 500)

@@ -14,13 +14,14 @@ Retries are checked of the worker itself (`Tests/Worker.lean`); at most once is 
 retries and restarts (`Shop.charged_at_most_once`).
 
 Then the shop over HTTP on a database in memory (`Http.Loopback`): orders placed under keys,
-and webhooks signed, forged, late and repeated.
+and webhooks signed, forged, late, repeated, of another amount, and about the payment another
+shop of the account made for an order of the same number.
 
 Then, when `LANES_POSTGRES=host:port` names a PostgreSQL (`scripts/postgres-test-server`), the
 shop as it is served, on it and on a fake Stripe (`Lanes/Services/Stripe/Testing.lean`): each
 order is charged once, under one key, when Stripe refuses the first attempt and when its answer
-is lost; an order is paid by Stripe's webhook alone; and after a restart nothing is charged
-again.
+is lost; an order is paid by Stripe's webhook alone; after a restart nothing is charged again;
+and a charge past its key's time is not sent.
 -/
 
 open Lanes Lanes.Db Lanes.Db.Jobs Shop
@@ -107,8 +108,11 @@ open Lanes.Http Lanes.Testing.Stripe
 
 def settings : Web.Settings := { webhookSecret := ⟨"whsec_test"⟩ }
 
-def payment (order amount : Int64) (status : Payments.Status) : Intent :=
-  ⟨s!"pi_{order.toInt}", status, config.create ⟨order, amount⟩⟩
+def payment (order amount : Int64) (status : Payments.Status) (config : Shop.Config := config) : Intent :=
+  ⟨s!"pi_{order.toInt}", status, config.create ⟨order, amount, 0⟩⟩
+
+/-- Another shop that charges the same account. -/
+def otherShop : Shop.Config := { config with name := ⟨"other", by decide⟩ }
 
 /-- Stripe's webhook about `i`, signed with `secret` at 1000, as the server hands it on when it
 arrived at `arrived_s`. -/
@@ -120,7 +124,7 @@ def said (r : Except String Response) : Option (Nat × String) :=
 
 def webTests : List (String × Bool) :=
   let key (k : String) := [("Idempotency-Key", k)]
-  let lb := Http.Loopback.handler (Web.bridge settings) (store config) (Db.empty schema)
+  let lb := Http.Loopback.handler (Web.bridge config settings) (store config) (Db.empty schema)
   let (lb, placed) := lb.post ["orders"] [("order", "1"), ("amount", "500")] (key "k1")
   let (lb, again) := lb.post ["orders"] [("order", "1"), ("amount", "500")] (key "k1")
   let (lb, other) := lb.post ["orders"] [("order", "1"), ("amount", "500")] (key "k2")
@@ -133,6 +137,8 @@ def webTests : List (String × Bool) :=
   let (lb, late) := lb.send (hook (payment 1 500 .succeeded) 1301)
   let (lb, unstamped) := lb.send (webhook settings.webhookSecret 1000 ["stripe", "webhook"]
     ((eventBody 0 (payment 1 500 .succeeded)).getD .empty))
+  let (lb, theirs) := lb.send (hook (payment 1 500 .succeeded otherShop))
+  let (lb, _) := lb.send (hook (payment 1 501 .succeeded))
   let (lb, unpaid) := lb.get ["orders", "1"]
   let (lb, noted) := lb.send (hook (payment 1 500 .succeeded) 1300)
   let (lb, paid) := lb.get ["orders", "1"]
@@ -142,7 +148,7 @@ def webTests : List (String × Bool) :=
   let (lb, declined) := lb.get ["orders", "2"]
   let (lb, _) := lb.send (hook (payment 2 700 .succeeded))
   let (lb, paidLater) := lb.get ["orders", "2"]
-  let (_, stranger) := lb.send (hook ⟨"pi_9", .succeeded, { amount := 5, currency := "usd" }⟩)
+  let (_, stranger) := lb.send (hook ⟨"pi_9", .succeeded, { amount := 5, currency := "usd", method := "pm_card_visa" }⟩)
   [ ("payments web: an order is placed under its key, once, and refused under another",
       said placed == some (200, "placed\n") && said again == some (200, "placed\n")
         && (said other).map (·.1) == some 409),
@@ -153,6 +159,8 @@ def webTests : List (String × Bool) :=
       (said forged).map (·.1) == some 400 && (said late).map (·.1) == some 400
         && (said unstamped).map (·.1) == some 500 && said before == some (200, "placed\n")
         && said unpaid == some (200, "placed\n")),
+    ("payments web: another shop's payment for an order of the same number, and a payment of another amount, pay nothing",
+      said theirs == some (200, "ignored\n") && said unpaid == some (200, "placed\n")),
     ("payments web: Stripe's webhook that the payment succeeded pays the order, for good",
       said noted == some (200, "noted\n") && said paid == some (200, "paid\n")
         && said stillPaid == some (200, "paid\n")),
@@ -163,10 +171,12 @@ def webTests : List (String × Bool) :=
     ("payments web: the time a client says a request arrived is dropped",
       (Web.stamp 9 { method := .post, path := [], headers := [(Web.arrivedHeader, "1")] }).headers
         == [(Web.arrivedHeader, "9")]),
-    ("payments: a webhook about the payment made for a charge names that charge",
+    ("payments: a webhook about the payment the shop made for a charge names that charge, and another shop's none",
       [(1, 500), (-7, 1), (9007199254740993, 99999999)].all fun ((order, amount) : Int64 × Int64) =>
-        let c := config.create ⟨order, amount⟩
-        hook? ⟨"pi_1", .succeeded, c.amount, c.metadata⟩ == some ⟨"pi_1", .succeeded, ⟨order, amount⟩⟩) ]
+        let c := config.create ⟨order, amount, 1764400000000⟩
+        config.hook? ⟨"pi_1", .succeeded, c.amount, c.metadata⟩
+            == some ⟨"pi_1", .succeeded, ⟨order, amount, 1764400000000⟩⟩
+          && otherShop.hook? ⟨"pi_1", .succeeded, c.amount, c.metadata⟩ == none) ]
 
 /-! ## As it is served, on PostgreSQL and a fake Stripe -/
 
@@ -174,8 +184,8 @@ open Std.Async in
 def deployment (postgres : Postgres.Client.Config) (migrations : List (String × String)) (stripe : Fake) :
     Serve.Deployment :=
   { config := { jobs := { attempts_max := 4, lease_ms := 1000, backoff_ms := 50, backoff_max_ms := 200 }
-                attempt_ms := 300, method := some "pm_usBankAccount_processing" }
-    web := settings, stripe := stripe.account, keyPrefix := "test-"
+                attempt_ms := 300, method := "pm_usBankAccount_processing", name := ⟨"test", by decide⟩ }
+    web := settings, stripe := stripe.account
     server := { port := 0 }, postgres, migrations, poll_ms := 50 }
 
 open Std.Async in
@@ -184,16 +194,21 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
   let d := deployment pg migrations stripe
   let .ok first ← Serve.start d | return [("payments on postgres: the shop starts", false)]
   let some port := first.port | return [("payments on postgres: the server reports its port", false)]
-  let ask (r : Request) : Async (Nat × String) := do
+  let askAt (port : UInt16) (r : Request) : Async (Nat × String) := do
     let answer ← Client.exchange { host := "127.0.0.1", port, request := r } { timeout_ms := 5000 }
     return (Lanes.Testing.status answer, Lanes.Testing.text answer)
-  let place (key : String) (order amount : Nat) : Async (Nat × String) :=
-    ask { method := .post, path := ["orders"]
-          headers := [("idempotency-key", key), ("content-type", "application/x-www-form-urlencoded")]
-          body := (encodeForm [("order", toString order), ("amount", toString amount)]).toUTF8 }
+  let placeAt (port : UInt16) (key : String) (order amount : Nat) : Async (Nat × String) :=
+    askAt port { method := .post, path := ["orders"]
+                 headers := [("idempotency-key", key), ("content-type", "application/x-www-form-urlencoded")]
+                 body := (encodeForm [("order", toString order), ("amount", toString amount)]).toUTF8 }
+  let ask := askAt port
+  let place := placeAt port
   let status (order : Nat) : Async (Nat × String) := ask { method := .get, path := ["orders", toString order] }
+  let orderOf (i : Intent) : Option Int64 :=
+    (d.config.hook? ⟨i.id, i.status, i.create.amount, i.create.metadata⟩).map (·.params.order)
   let charged (order : Int64) (amount : Int64) : Async Nat :=
-    return ((← stripe.intents).filter (·.create == d.config.create ⟨order, amount⟩)).length
+    return ((← stripe.intents).filter fun i =>
+      orderOf i == some order && i.create.amount == amount.toNatClampNeg).length
   let once (order : Int64) (amount : Int64) : Async Bool :=
     Lanes.Testing.waitFor 8000 (every_ms := 20) do return (← charged order amount) == 1
   let tell (id : String) (to : Payments.Status) : Async (Nat × String) := do
@@ -222,14 +237,21 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
   -- Time for a charge that must not happen.
   Std.Async.sleep 400
   let some port2 := again2.port | return [("payments on postgres: the server reports its port again", false)]
-  let after ← Client.exchange { host := "127.0.0.1", port := port2, request := { method := .get, path := ["orders", "1"] } }
-    { timeout_ms := 5000 }
+  let after ← askAt port2 { method := .get, path := ["orders", "1"] }
   again2.stop
+  let restarted := (← stripe.keys).length == keys.length
+  let .ok old ← Serve.start { d with config := { d.config with key_ms := ⟨0, by decide⟩ } }
+    | return [("payments on postgres: the shop starts a third time", false)]
+  let some port3 := old.port | return [("payments on postgres: the server reports its port a third time", false)]
+  let late ← placeAt port3 "k4" 4 300
+  -- Time for a charge that must not be sent.
+  Std.Async.sleep 400
+  old.stop
   let intents ← stripe.intents
   return [
     ("payments on postgres: an order placed twice under its key is charged once, at Stripe",
       placed == (200, "placed\n") && again == (200, "placed\n") && charged1
-        && (intents.head?.map (·.create)) == some (d.config.create ⟨1, 500⟩)),
+        && intents.head?.bind orderOf == some 1),
     ("payments on postgres: a charge answered is not an order paid; Stripe's webhook pays it",
       waiting == (200, "placed\n") && told == (200, "noted\n") && paid == (200, "paid\n")),
     ("payments on postgres: a charge Stripe refuses for now is made again under the same key, once",
@@ -239,7 +261,9 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
     ("payments on postgres: a webhook that the payment failed declines its order",
       declined == (200, "noted\n") && order2 == (200, "declined\n")),
     ("payments on postgres: after a restart the orders are as they were and nothing is charged again",
-      Lanes.Testing.text after == "paid\n" && (← stripe.keys).length == keys.length) ]
+      after == (200, "paid\n") && restarted),
+    ("payments on postgres: a charge past its key's time is not sent",
+      late == (200, "placed\n") && (← stripe.keys).length == keys.length) ]
 
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"

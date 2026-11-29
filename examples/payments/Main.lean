@@ -16,9 +16,10 @@ structure Setup where
   host : String
   stripe : Stripe.Account
   webhookSecret : Secret
-  keyPrefix : String
+  name : Stripe.Name
   currency : String
-  method : Option String
+  method : String
+  customer : Option String
   migrations : String
 
 open Environment in
@@ -34,26 +35,31 @@ def setup : Environment.Reader Setup := do
   let at_ ← field url fun url =>
     (Http.Client.Call.at url { method := .post, path := Stripe.path }).elim
       (.error "not an origin, https://host[:port]") .ok
-  let keyPrefix ← get "STRIPE_KEY_PREFIX" "shop-"
-    (doc := "What comes before a charge's id in its idempotency key: one for each database \
-      that charges the account.")
+  let named : Environment.Var :=
+    { name := "STRIPE_NAME", default := some "shop"
+      doc := "What the shop is called at the account: before a charge's id in its idempotency \
+        key and in its payments' metadata. One for each database that charges the account." }
+  let name ← field named fun name =>
+    (Stripe.Name.of? name).elim (.error "at most 200 characters, none a colon") .ok
   let currency ← get "SHOP_CURRENCY" "usd" (doc := "The currency of every order, as Stripe names it.")
-  let method ← opt "SHOP_PAYMENT_METHOD"
-    (doc := "The payment method every charge is confirmed with at once, as pm_card_visa in \
-      test mode. Unset, the customer's browser confirms.")
+  let method ← get "SHOP_PAYMENT_METHOD" "pm_card_visa"
+    (doc := "The payment method every order is charged to: a test method, or one saved to \
+      SHOP_CUSTOMER.")
+  let customer ← opt "SHOP_CUSTOMER" (doc := "The customer the payment method is saved to.")
   let migrations ← get "LANES_MIGRATIONS" "migrations"
     (doc := "The directory of the .sql files each run once, in the order of their names, at the start.")
   let stripe : Stripe.Account := match at_ with
     | some c => { secret := key, host := c.host, port := c.port, scheme := c.scheme }
     | none => { secret := key }
-  return { host, stripe, webhookSecret, keyPrefix, currency, method, migrations }
+  return { host, stripe, webhookSecret, name := name.getD ⟨"shop", by decide⟩, currency, method, customer
+           migrations }
 
 def main (args : List String) : IO UInt32 := do
   let port := (args.head? >>= String.toNat?).getD 8080
   let s ← Environment.load setup "shop"
   let d : Serve.Deployment :=
-    { config := { currency := s.currency, method := s.method }
-      web := { webhookSecret := s.webhookSecret }, stripe := s.stripe, keyPrefix := s.keyPrefix
+    { config := { name := s.name, currency := s.currency, method := s.method, customer := s.customer }
+      web := { webhookSecret := s.webhookSecret }, stripe := s.stripe
       server := { host := s.host, port := port.toUInt16 }
       postgres := ← Postgres.Client.fromEnv
       migrations := ← Postgres.Typed.readMigrations s.migrations }
