@@ -106,7 +106,7 @@ structure World where
   pulledStopped : Bool := false
 
 def key (w : World) :=
-  ((w.conn.buffer, w.conn.pos, w.conn.need, w.conn.slots, w.conn.written, w.conn.reading,
+  ((w.conn.buffer, w.conn.pos, w.conn.need, w.conn.seen, w.conn.slots, w.conn.written, w.conn.reading,
       w.conn.closed, w.conn.stage, w.conn.since_ms, w.conn.continued, w.conn.inflow, w.conn.unsent,
       w.conn.ending),
     (w.now, w.read, w.ended, w.stopped, w.handed.map (·.1), w.answered, w.offered, w.taken,
@@ -114,6 +114,7 @@ def key (w : World) :=
     (w.given, w.repeated, w.emptied, w.finished, w.out, w.twoPieces, w.twoPulls, w.pulledUnsent,
       w.stray, w.heartbeat, w.retried, w.answeredStopped, w.pulledStopped))
 
+set_option synthInstance.maxSize 256 in
 instance : BEq World := ⟨fun a b => key a == key b⟩
 instance : Hashable World := ⟨fun w => hash (key w)⟩
 
