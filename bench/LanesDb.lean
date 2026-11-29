@@ -44,13 +44,14 @@ def current (connection : Nat) : Txn Count := do
   let id := Int64.ofNat (rowSpacing * connection)
   return (← benchCounts.get [.int id]).getD { id, value := 0 }
 
-def handler : Handler Request Int64
-  | .read connection => do return (← current connection).value
-  | .write connection => do
-    let c ← current connection
-    let c := { c with value := c.value + 1 }
-    let _ ← benchCounts.upsert c
-    return c.value
+def handler : Handler Request Int64 where
+  txn
+    | .read connection => do return (← current connection).value
+    | .write connection => do
+      let c ← current connection
+      let c := { c with value := c.value + 1 }
+      let _ ← benchCounts.upsert c
+      return c.value
 
 def readRoute : Http.Route Nat := .get ("read" /> .nat)
 def writeRoute : Http.Route Nat := .get ("write" /> .nat)

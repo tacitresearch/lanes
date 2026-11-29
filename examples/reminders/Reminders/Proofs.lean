@@ -29,12 +29,12 @@ open Lanes Lanes.Db Lanes.Db.Jobs
 variable (config : Config)
 
 theorem answer_reads (notice : String) : (answer config notice).Reads :=
-  Txn.Reads.bind (TableOf.scan_reads _ _) fun _ => .pure _
+  Txn.Reads.bind (Txn.Reads.bind (TableOf.scan_reads _ _) fun _ => .pure _) fun _ => .pure _
 
 theorem answer_keeps (notice : String) : queue.Keeps (answer config notice) :=
   Queue.Keeps.of_reads (answer_reads config notice)
 
-theorem act_keeps : ∀ x, queue.Keeps (act config x)
+theorem act_keeps (id : Int64) : ∀ x, queue.Keeps (act config id x)
   | .list => answer_keeps config _
   | .remind text due_ms => by
     simp only [act, remind]
@@ -43,8 +43,7 @@ theorem act_keeps : ∀ x, queue.Keeps (act config x)
     · refine Queue.Keeps.bind (Queue.Keeps.of_reads (TableOf.scan_reads _ _)) fun js => ?_
       split
       · exact answer_keeps config _
-      · refine Queue.Keeps.bind (Queue.Keeps.of_reads Queue.nextId_reads) fun id => ?_
-        exact Queue.Keeps.bind (Queue.Keeps.map _ (Queue.enqueue_keeps _ _ _ _)) fun _ => answer_keeps config _
+      · exact Queue.Keeps.bind (Queue.Keeps.map _ (Queue.enqueue_keeps _ _ _ _ _)) fun _ => answer_keeps config _
   | .cancel id => by
     simp only [act, cancel]
     refine Queue.Keeps.bind (Queue.Keeps.of_reads (TableOf.get_reads _ _)) fun r => ?_
@@ -54,9 +53,9 @@ theorem act_keeps : ∀ x, queue.Keeps (act config x)
       refine Queue.Keeps.bind (Queue.cancel_keeps _) fun b => ?_
       cases b <;> exact answer_keeps config _
 
-/-- Every transaction of the reminders keeps the table. -/
-theorem keeps : ∀ x, queue.Keeps (handler config x)
-  | ⟨_, a⟩ => Queue.Keeps.map _ (act_keeps config a)
+/-- Every transaction of the reminders keeps the table, at every context. -/
+theorem keeps (c : Handler.Ctx 1) : ∀ x, queue.Keeps ((handler config).txnAt c x)
+  | ⟨_, a⟩ => Queue.Keeps.map _ (act_keeps config (c.id 0) a)
 
 /-- **Only what committed is delivered.** In every run of the worker under every environment
 model, beside any clients, the store's model with the reminders' transactions, and any
@@ -64,13 +63,14 @@ notification service, every reminder delivered is, with its text, in every datab
 may hold, also once any call still outstanding or lost takes effect. -/
 theorem delivered_committed {D S E : Type} (clients : Outside (Worker.sig Asked Answer String Nat) D)
     (dbcfg : Db.Config) (svc : Rpc.Server S (Idempotent.Keyed Int64 String) Nat E) (attempt_ms : Nat)
+    (ctxs : Db.Call (Asked ⊕ Req) → List (Handler.Ctx (handler config).ids))
     (env : EnvModel (Worker.sig Asked Answer String Nat)) {events : List (Event (Worker.sig Asked Answer String Nat))}
     {c : SysState (Worker.system (Q := Asked) (A := Answer) (W := String) (config.worker attempt_ms))}
     (hrun : (SysState.init (Worker.system (config.worker attempt_ms)) env).run env events = some c)
     {d : (D × Db.State (Asked ⊕ Req) (Answer ⊕ Ans String)) × Rpc.State S}
-    (hd : (Worker.world clients dbcfg (store config) (Db.empty schema) svc).after events = some d) :
+    (hd : (Worker.world clients dbcfg (store config) (Db.empty schema) svc (ctxs := ctxs)).after events = some d) :
     ∀ id lease dl text, Event.output (Worker.Out.run id lease dl text) ∈ events →
-      Db.Holds (store config) (Worker.Holding queue id text) d.1.2 :=
+      Db.Holds (store config) ctxs (Worker.Holding queue id text) d.1.2 :=
   Worker.committed_only (cfg := config.worker attempt_ms) (app := handler config) (keeps config)
     (Queue.functional_empty _) env hrun hd
 
@@ -78,9 +78,11 @@ theorem delivered_committed {D S E : Type} (clients : Outside (Worker.sig Asked 
 delivery of each reminder takes effect, in every run. -/
 theorem delivered_once {D S E : Type} (clients : Outside (Worker.sig Asked Answer String Nat) D)
     (dbcfg : Db.Config) (inner : Rpc.Server S String Nat E) (refusal : Nat → Bool)
+    (ctxs : Db.Call (Asked ⊕ Req) → List (Handler.Ctx (handler config).ids))
     {events : List (Event (Worker.sig Asked Answer String Nat))}
     {d : (D × Db.State (Asked ⊕ Req) (Answer ⊕ Ans String)) × Rpc.State (Idempotent.State Int64 String Nat S)}
-    (hd : (Worker.world clients dbcfg (store config) (Db.empty schema) (Idempotent.server inner refusal)).after events = some d)
+    (hd : (Worker.world clients dbcfg (store config) (Db.empty schema) (Idempotent.server inner refusal)
+      (ctxs := ctxs)).after events = some d)
     (id : Int64) : (d.2.server.slots.filter fun slot => slot.key == some id).length ≤ 1 :=
   Worker.once_each clients dbcfg (store config) _ inner refusal hd id
 

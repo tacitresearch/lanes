@@ -30,6 +30,9 @@ and Proofs. The ones every change here meets:
   back as an input (rule 2.4).
 - What a request does to durable state is one pure transaction (`Handler`). What must outlive
   the process, or agree across instances, is in a table, never only in an actor's state.
+- A new row's id is a fresh id of the call's context (`Handler.Ctx.id`), drawn from a sequence
+  a migration creates. Never read "the next id" from a row or a scan: every writer would
+  conflict on it.
 - Encode invariants in types first, theorems second, runtime checks only at adapters (rule 2.1).
 - Bound every queue, map and retry in its type or `Config` (rule 2.6).
 - Never add `sorry`, `partial`, `unsafe` or an axiom without listing it in `TRUSTED.md`

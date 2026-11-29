@@ -248,6 +248,44 @@ def tablesDiff (schema : Schema) (columns keys : List (List (Option String))) : 
     rows.filter fun r => schema.any fun t => r.head? == some (some t.name)
   catalogDiff schema (declared columns) (declared keys)
 
+/-! ## The sequence ids are drawn from -/
+
+/-- A sequence whose increment is `block`: a `nextval` answers `v`, and the caller alone is
+given the `block` ids from `v`. -/
+structure Sequence where
+  name : String := "lanes_ids"
+  block : Nat := 1024
+  deriving DecidableEq, Repr
+
+namespace Sequence
+
+def create (q : Sequence) : Statement :=
+  { sql := s!"CREATE SEQUENCE {quote q.name} AS bigint INCREMENT BY {q.block} MINVALUE 1 NO CYCLE" }
+
+def next (q : Sequence) : Statement := { sql := s!"SELECT nextval('{quote q.name}')::text" }
+
+/-- Where the block starts. -/
+def fetched (r : Rows) : Option Nat :=
+  match r.rows with
+  | [[some v]] => v.toNat?.filter (0 < ·)
+  | _ => none
+
+end Sequence
+
+def sequencesQuery : Statement :=
+  { sql := "SELECT sequencename::text, increment_by::text, cycle::text FROM pg_sequences WHERE schemaname = current_schema() ORDER BY sequencename" }
+
+/-- A sequence that cycles would give an id twice. One the database has and the application does
+not declare is left out, as a table is (`tablesDiff`). -/
+def sequencesDiff (declared : List Sequence) (rows : List (List (Option String))) : List String :=
+  declared.flatMap fun q =>
+    let want := [some q.name, some (toString q.block), some "false"]
+    match rows.find? (·.head? == some (some q.name)) with
+    | none => [s!"sequence missing: {q.name}, increment {q.block}"]
+    | some got =>
+      if got == want then []
+      else [s!"sequence not as declared: {", ".intercalate (got.map (·.getD "NULL"))}; declared: {q.name}, {q.block}, false"]
+
 /-! ## Replies -/
 
 /-- What a reply to an operation's statement means; `none` if it is not one that statement

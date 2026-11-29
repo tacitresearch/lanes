@@ -329,11 +329,14 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 249 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 301 lines
 
 - **Trusted:**
   - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`,
-    and `ROLLBACK` when it ended otherwise. Each attempt runs from the start.
+    and `ROLLBACK` when it ended otherwise. Each attempt runs from the start, at the call's one
+    context: the wall clock, 8 random bytes and the ids the supply gives.
+  - It takes ids only as `Ids.Supply.take` and `Ids.Supply.refill` say. A `nextval` on a
+    sequence of increment `block` answers a value no other caller is given within `block`.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a

@@ -12,3 +12,5 @@ CREATE TABLE reminders (
 );
 CREATE UNIQUE INDEX reminders_by_key ON reminders (key);
 CREATE INDEX reminders_by_due ON reminders (status, due_ms);
+-- The reminders' ids (`Reminders.Serve.ids`). Each instance takes 1024 at a time.
+CREATE SEQUENCE lanes_ids AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;

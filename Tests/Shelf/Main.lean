@@ -16,6 +16,9 @@ yet run are run, and the site refuses to start on tables other than the declared
 
 open Lanes Shelf
 
+/-- The sequence the uploads' ids are drawn from, which a migration creates. -/
+def ids : Postgres.Sql.Sequence := {}
+
 def loadKey (path : System.FilePath) : IO ByteArray := do
   if ← path.pathExists then return ← IO.FS.readBinFile path
   let bytes ← randomBytes 32
@@ -66,12 +69,12 @@ def main (args : List String) : IO UInt32 := do
     { keys := .of (.of key), origin := d.origin, bucket := d.bucket, creds, providers := ["oidc"] }
   let postgres ← Postgres.Client.fromEnv
   let problems ← (Postgres.Typed.prepare postgres schema
-    (← Postgres.Typed.readMigrations "migrations")).block
+    (← Postgres.Typed.readMigrations "migrations") [ids]).block
   unless problems.isEmpty do
     IO.eprintln s!"shelf: not started: {problems}"
     return 1
   let store : Postgres.Typed.Store Request Answer :=
-    { pool := ← Postgres.Pool.new postgres, handler := handler {} }
+    { pool := ← Postgres.Pool.new postgres, handler := handler {}, ids := ← Postgres.Typed.Source.new ids }
   let server ← (start {
     settings
     server := { host := d.host, port := port.toUInt16, idle_ms := d.idle_ms

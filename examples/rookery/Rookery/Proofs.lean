@@ -4,9 +4,9 @@ import Lanes.Proofs
 /-!
 # What is proved
 
-Of every transaction (`handler`), and so, through `Db.invariant`, of every database the store's
-model allows at `SERIALIZABLE`, with lost `COMMIT`s, failures, retries, calls taking effect late
-and restarts:
+Of every transaction (`handler`) at every context, so whatever id a post or a session is given,
+and so, through `Db.invariant`, of every database the store's model allows at `SERIALIZABLE`,
+with lost `COMMIT`s, failures, retries, calls taking effect late and restarts:
 
 - **A request changes only the rows of the account it is made as** (`others_kept`): a row of
   `members`, `posts`, `follows`, `windows`, the failed log-ins or the API changes whose key does
@@ -171,10 +171,6 @@ macro "write_good" : tactic => `(tactic| first
   | exact good_counters _ rfl
   | exact good_sessions _ rfl)
 
-theorem take_good (c : String) : (take c).All (Good config n) :=
-  Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun _ =>
-    Txn.All.bind (TableOf.upsert_all _ _ (by write_good)) fun _ => .pure _
-
 end
 
 section
@@ -256,7 +252,6 @@ macro_rules
     | exact TableOf.update_all _ _ (by key_good)
     | exact TableOf.upsert_all _ _ (by key_good)
     | exact TableOf.delete_all _ _ (by key_good)
-    | exact take_good _
     | exact failed_good (by assumption)
     | exact succeeded_good (by assumption)
     | exact unlock_good (by assumption)
@@ -274,13 +269,13 @@ macro_rules
 theorem signUp_good (hash : String) (bot : Bool) : (signUp config n hash bot).All (Good config n) := by
   unfold signUp; txn_good
 
-theorem openSession_good (at_s : Int64) : (openSession config at_s n).All (Good config n) := by
+theorem openSession_good (at_s id : Int64) : (openSession config at_s id n).All (Good config n) := by
   unfold openSession; txn_good
 
-theorem logIn_good (hlimit : config.maxFailures < 2 ^ 63) (at_s : Int64) (checked : Checked) :
-    (logIn config at_s n checked).All (Good config n) := by
+theorem logIn_good (hlimit : config.maxFailures < 2 ^ 63) (at_s id : Int64) (checked : Checked) :
+    (logIn config at_s id n checked).All (Good config n) := by
   unfold logIn
-  have := openSession_good (config := config) (n := n) at_s
+  have := openSession_good (config := config) (n := n) at_s id
   txn_good
 
 end
@@ -304,8 +299,8 @@ theorem window_written (hmax : config.maxPerWindow < 2 ^ 63) (s : Int64) {count 
 theorem session_good (at_s sid : Int64) : (session config at_s n sid).All (Good config n) :=
   Txn.All.bind (accepts_good _ _) fun _ => .pure _
 
-theorem post_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s : Int64) (body : String) :
-    (post config at_s n body).All (Good config n) := by
+theorem post_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s id : Int64) (body : String) :
+    (post config at_s id n body).All (Good config n) := by
   unfold post
   refine Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun _ => ?_
   dsimp only
@@ -317,10 +312,11 @@ theorem post_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s : Int64) (body : S
       refine Txn.All.bind (TableOf.scan_all _ _ (by read_good)) fun _ => ?_
       split
       · exact .pure _
-      · refine Txn.All.bind (take_good _) fun _ => ?_
-        refine Txn.All.bind (TableOf.insert_all _ _ (by key_good)) fun _ => ?_
-        exact Txn.All.bind (TableOf.upsert_all _ _ (good_windows _ rfl (fun k hk => (Option.some.inj hk).symm)
-          (window_written hmax _ (Nat.lt_of_not_le hc)))) fun _ => .pure _
+      · refine Txn.All.bind (TableOf.insert_all _ _ (by key_good)) fun _ => ?_
+        split
+        · exact Txn.All.bind (TableOf.upsert_all _ _ (good_windows _ rfl (fun k hk => (Option.some.inj hk).symm)
+            (window_written hmax _ (Nat.lt_of_not_le hc)))) fun _ => .pure _
+        · exact .abort _
 
 theorem follow_good (whom : String) : (follow config n whom).All (Good config n) := by
   unfold follow; txn_good
@@ -333,17 +329,17 @@ theorem timeline_good : (timeline config n).All (Good config n) := by
   refine Txn.All.bind (TableOf.scan_all _ _ (by read_good)) fun _ => ?_
   exact Txn.All.bind (Txn.All.mapM _ (fun m => postsOf_good m) _) fun _ => .pure _
 
-theorem act_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s : Int64) (op : Action) :
-    (act config at_s n op).All (Good config n) := by
+theorem act_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s id : Int64) (op : Action) :
+    (act config at_s id n op).All (Good config n) := by
   cases op with
-  | post body => exact post_good hmax at_s body.val
+  | post body => exact post_good hmax at_s id body.val
   | delete id => unfold act; txn_good
   | follow whom => exact follow_good whom.val
   | unfollow whom => unfold act; txn_good
   | timeline => exact Txn.All.map _ timeline_good
 
-theorem change_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s : Int64) (m : Member) (seq : Int64)
-    (op : Action) : (change config at_s n m seq op).All (Good config n) := by
+theorem change_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s id : Int64) (m : Member) (seq : Int64)
+    (op : Action) : (change config at_s id n m seq op).All (Good config n) := by
   unfold change
   refine Txn.All.bind ?_ fun _ => by split; exact .pure _
   unfold Keys.once
@@ -354,18 +350,18 @@ theorem change_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s : Int64) (m : Me
       split
       · exact .pure _
       · exact .abort _
-    refine Txn.All.bind (act_good hmax at_s op) fun reply => ?_
+    refine Txn.All.bind (act_good hmax at_s id op) fun reply => ?_
     dsimp only
     split
     · exact Txn.All.bind (TableOf.delete_all _ _ (by key_good)) fun _ =>
         Txn.All.bind (TableOf.update_all _ _ (by key_good)) fun _ => .pure _
     · exact .pure _
 
-theorem api_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s token seq : Int64) (op : Action) :
-    (api config at_s n token seq op).All (Good config n) := by
+theorem api_good (hmax : config.maxPerWindow < 2 ^ 63) (at_s id token seq : Int64) (op : Action) :
+    (api config at_s id n token seq op).All (Good config n) := by
   unfold api
-  have := act_good (config := config) (n := n) hmax at_s op
-  have := change_good (config := config) (n := n) hmax at_s
+  have := act_good (config := config) (n := n) hmax at_s id op
+  have := change_good (config := config) (n := n) hmax at_s id
   refine Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun _ => ?_
   split
   · exact .pure _
@@ -381,10 +377,10 @@ end
 
 /-- Every operation of every transaction of a request is `Good` for the account it is made as. -/
 theorem run_good (hlimit : config.maxFailures < 2 ^ 63) (hmax : config.maxPerWindow < 2 ^ 63)
-    (at_s : Int64) (r : Request) : (run config at_s r).All (Good config r.name.val) := by
+    (at_s id : Int64) (r : Request) : (run config at_s id r).All (Good config r.name.val) := by
   cases r with
   | signUp n hash bot => exact signUp_good hash bot
-  | logIn n checked => exact logIn_good hlimit at_s checked
+  | logIn n checked => exact logIn_good hlimit at_s id checked
   | logOut n sid =>
     exact Txn.All.bind (session_good _ _) fun _ => by
       split
@@ -397,14 +393,14 @@ theorem run_good (hlimit : config.maxFailures < 2 ^ 63) (hmax : config.maxPerWin
   | web n sid op =>
     exact Txn.All.bind (session_good _ _) fun _ => by
       split
-      · exact act_good hmax at_s op
+      · exact act_good hmax at_s id op
       · exact .pure _
-  | api n token seq op => exact api_good hmax at_s token seq op
+  | api n token seq op => exact api_good hmax at_s id token seq op
   | profile n json => exact Txn.All.map _ (postsOf_good _)
 
 theorem handler_good (hlimit : config.maxFailures < 2 ^ 63) (hmax : config.maxPerWindow < 2 ^ 63)
-    (a : Ask) : (handler config a).All (Good config a.request.name.val) :=
-  Txn.All.bind (run_good config hlimit hmax a.at_s a.request) fun _ => .pure _
+    (c : Handler.Ctx 1) (a : Ask) : ((handler config).txnAt c a).All (Good config a.request.name.val) :=
+  Txn.All.bind (run_good config hlimit hmax a.at_s (c.id 0) a.request) fun _ => .pure _
 
 /-! ## The claims -/
 
@@ -415,9 +411,10 @@ include hlimit hmax
 /-- **A request changes only the rows of the account it is made as.** In each of `members`,
 `windows` and the failed log-ins, a row whose key is not the account's name; in `posts` and
 `follows`, a row whose key does not start with it; in the API changes, a row whose key is not a
-change of it: each is there after the transaction exactly when it was there before. -/
-theorem others_kept (a : Ask) {db : Db} {r : Response} {db' : Db}
-    (h : (handler config a).run db = .ok (r, db')) (x : Row) :
+change of it: each is there after the transaction exactly when it was there before, whatever
+the call's context. -/
+theorem others_kept (c : Handler.Ctx 1) (a : Ask) {db : Db} {r : Response} {db' : Db}
+    (h : ((handler config).txnAt c a).run db = .ok (r, db')) (x : Row) :
     let n := a.request.name.val
     (members.table.keyOf x ≠ [.text n] → (x ∈ db'.rows members.table.name ↔ x ∈ db.rows members.table.name)) ∧
     ((posts.table.keyOf x).head? ≠ some (.text n) → (x ∈ db'.rows posts.table.name ↔ x ∈ db.rows posts.table.name)) ∧
@@ -428,7 +425,7 @@ theorem others_kept (a : Ask) {db : Db} {r : Response} {db' : Db}
       (x ∈ db'.rows (failuresT config).table.name ↔ x ∈ db.rows (failuresT config).table.name)) ∧
     ((¬ ∃ seq, keys.table.keyOf x = [.text (keyOf n seq)]) →
       (x ∈ db'.rows keys.table.name ↔ x ∈ db.rows keys.table.name)) := by
-  have hg := handler_good config hlimit hmax a
+  have hg := handler_good config hlimit hmax c a
   refine ⟨fun hx => ?_, fun hx => ?_, fun hx => ?_, fun hx => ?_, fun hx => ?_, fun hx => ?_⟩
   · exact Txn.All.others (hg.mono fun _ h => h.members) h hx
   · exact Txn.All.others (hg.mono fun _ h => h.posts) h hx
@@ -461,8 +458,8 @@ theorem every_apply {α : Type} (t : TableOf α) {P : α → Prop} (o : Op)
     · exact hw x hx a ha
   · exact hP x hx a ha
 
-theorem preserves : Preserves (handler config) (Bounded config) := fun a =>
-  (handler_good config hlimit hmax a).keeps fun _ h _ _ _ hb ha =>
+theorem preserves : Preserves (handler config) (Bounded config) := fun c a =>
+  (handler_good config hlimit hmax c a).keeps fun _ h _ _ _ hb ha =>
     ⟨every_apply _ _ (fun hn => ⟨(h.windows hn).1, (h.windows hn).2.2⟩) ha hb.1,
       every_apply _ _ (fun hn => ⟨(h.failures hn).1, (h.failures hn).2.2⟩) ha hb.2⟩
 
@@ -483,20 +480,21 @@ theorem bounded_empty : Bounded config (Db.empty (schema config)) := by
 
 /-- **Every bound of a member's window and failed log-ins holds** in every database the store
 may hold after any run of the relay beside the store's model: with lost `COMMIT`s, failures,
-calls taking effect late, restarts, and every call still outstanding taking effect. -/
-theorem bounded_always (cfg : Db.Config) {events : List (Event (Relay.sig Ask Response))}
-    {s : Db.State Ask Response}
+calls taking effect late, restarts, every call still outstanding taking effect, and whatever ids
+the calls are given (`ctxs`). -/
+theorem bounded_always (cfg : Db.Config) (ctxs : Call Ask → List (Handler.Ctx (handler config).ids))
+    {events : List (Event (Relay.sig Ask Response))} {s : Db.State Ask Response}
     (hrun : (Db.outside cfg (handler config) (Db.empty (schema config))
-      (Relay.port Ask Response)).after events = some s) :
-    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler config) w.fuel, Bounded config w'.db :=
+      (Relay.port Ask Response) ctxs).after events = some s) :
+    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler config) ctxs w.fuel, Bounded config w'.db :=
   Db.invariant cfg _ (bounded_empty config) (preserves config hlimit hmax) hrun
 
 end
 
 /-- **A response names the account the request was made as**, the only one the bridge signs a
 session or a token for. -/
-theorem handler_name (a : Ask) {db : Db} {r : Response} {db' : Db}
-    (h : (handler config a).run db = .ok (r, db')) : r.name = a.request.name := by
+theorem handler_name (c : Handler.Ctx 1) (a : Ask) {db : Db} {r : Response} {db' : Db}
+    (h : ((handler config).txnAt c a).run db = .ok (r, db')) : r.name = a.request.name := by
   obtain ⟨reply, db₁, -, h₂⟩ := Txn.run_bind_ok_inv h
   simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₂
   rw [← h₂.1]
@@ -542,9 +540,10 @@ theorem once_held {A : Type} (k : Keys A) (key : String) (body : Txn A) {db : Db
 key of an account's change numbered `seq`, the transaction of an API request of that account
 with that `seq` writes nothing: it answers what the change was answered, `reused` for another
 change, `stale` or `badToken`. -/
-theorem api_again (at_s token seq : Int64) (n : Name) (op : Action) {db : Db}
+theorem api_again (c : Handler.Ctx 1) (at_s token seq : Int64) (n : Name) (op : Action) {db : Db}
     (held : ∃ x ∈ db.rows keys.name, keys.table.keyOf x = [.text (keyOf n.val seq)]) {r : Response}
-    {db' : Db} (h : (handler config ⟨at_s, .api n token seq op⟩).run db = .ok (r, db')) : db' = db := by
+    {db' : Db} (h : ((handler config).txnAt c ⟨at_s, .api n token seq op⟩).run db = .ok (r, db')) :
+    db' = db := by
   obtain ⟨reply, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
   simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₂
   rw [← h₂.2]

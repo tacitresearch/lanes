@@ -41,14 +41,14 @@ def natPayload : Payload Nat where
 def transactionTests : List (String × Bool) :=
   let cfg : Jobs.Config := { batch_max := 2, attempts_max := 2, lease_ms := 100 }
   let enqueued := (do
-    let a ← queue.enqueue "a" "mail a" 10
-    let b ← queue.enqueue "b" "mail b" 5
-    let c ← queue.enqueue "a" "mail again" 1
+    let a ← queue.enqueue 0 "a" "mail a" 10
+    let b ← queue.enqueue 1 "b" "mail b" 5
+    let c ← queue.enqueue 2 "a" "mail again" 1
     pure [a, b, c]).run start
   let claimed := (do
-    let _ ← queue.enqueue "a" "mail a" 10
-    let _ ← queue.enqueue "b" "mail b" 5
-    let _ ← queue.enqueue "c" "mail c" 50
+    let _ ← queue.enqueue 0 "a" "mail a" 10
+    let _ ← queue.enqueue 1 "b" "mail b" 5
+    let _ ← queue.enqueue 2 "c" "mail c" 50
     let first ← queue.claim cfg 20 10
     let ok ← queue.finish cfg 1 1 21 .ok
     let again ← queue.finish cfg 1 1 21 .ok
@@ -56,18 +56,18 @@ def transactionTests : List (String × Bool) :=
     let stale ← queue.finish cfg 0 1 23 .ok
     pure (first.map (fun (j : Job String) => j.id), ok, again, retry, stale)).run start
   let spent := (do
-    let _ ← queue.enqueue "a" "mail a" 0
+    let _ ← queue.enqueue 0 "a" "mail a" 0
     let one ← queue.claim cfg 0 10
     let two ← queue.claim cfg 1000 10
     let three ← queue.claim cfg 2000 10
     pure (one.length, two.length, three.length)).run start
   let recurring := (do
-    let _ ← queue.enqueue "tick" "sweep" 0 (every_ms := 500)
+    let _ ← queue.enqueue 0 "tick" "sweep" 0 (every_ms := 500)
     let _ ← queue.claim cfg 0 10
     let _ ← queue.finish cfg 0 1 7 .ok
     queue.find "tick").run start
   let cancelled := (do
-    let _ ← queue.enqueue "a" "mail a" 0
+    let _ ← queue.enqueue 0 "a" "mail a" 0
     let first ← queue.claim cfg 0 10
     let c ← queue.cancel "a"
     let late ← queue.finish cfg 0 1 5 .ok
@@ -75,8 +75,8 @@ def transactionTests : List (String × Bool) :=
     pure (first.length, c, late, next.length)).run start
   let keys : Keys Nat := { name := "done_keys", payload := natPayload }
   let once := (do
-    let first ← keys.once "charge-1" (do discard <| queue.enqueue "charge-1" "charge" 0; pure 7)
-    let again ← keys.once "charge-1" (do discard <| queue.enqueue "charge-1b" "charge" 0; pure 8)
+    let first ← keys.once "charge-1" (do discard <| queue.enqueue 0 "charge-1" "charge" 0; pure 7)
+    let again ← keys.once "charge-1" (do discard <| queue.enqueue 1 "charge-1b" "charge" 0; pure 8)
     pure (first, again)).run (Db.empty [queue.table, keys.table])
   [ ("acts once: a second run under a key answers the first's and runs nothing",
       match once with
@@ -107,8 +107,11 @@ def transactionTests : List (String × Bool) :=
 
 /-! ## The worker beside the store and a service -/
 
-/-- The application enqueues a job under the key it is given, its work the key. -/
-def app : Handler String Queue.Enqueued := fun key => queue.enqueue key key 0
+/-- The application enqueues a job under the key it is given, its work the key, its id the
+call's: 0 at the one context the checks below give the store's model. -/
+def app : Handler String Queue.Enqueued where
+  ids := 1
+  txnAt c key := queue.enqueue (c.id 0) key key 0
 
 def config : Worker.Config Bool :=
   { jobs := { batch_max := 2, attempts_max := 2, lease_ms := 100, backoff_ms := 10 }
@@ -390,7 +393,7 @@ def askPort : Db.Port askSig Nat Nat where
 /-- Calls through `Typed.handler`, each answered `10 n` for request `n`: every result comes back
 under its own call's id. -/
 def underIds (pool : Pool) : Async (List (String × Bool)) := do
-  let store : Typed.Store Nat Nat := { pool, handler := fun n => .pure (10 * n) }
+  let store : Typed.Store Nat Nat := { pool, handler := { txn := fun n => .pure (10 * n) } }
   let done ← IO.mkRef ([] : List (Db.Reply Nat))
   let rt ← Runtime.startWith asker {} fun rt out => do
     Typed.handler askPort store rt out
@@ -401,6 +404,13 @@ def underIds (pool : Pool) : Async (List (String × Bool)) := do
   let replies ← done.get
   return [("jobs worker on postgres: the store's adapter hands each result back under its call's id",
     replies.length == 3 && replies.all fun r => r.result == .committed (10 * (r.id + 1)))]
+
+def liveIds : Sql.Sequence := { name := "lanes_outbox_ids" }
+
+/-- The application's enqueue, under an id of the sequence, beside the worker's transactions. -/
+def liveHandler : Handler (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) :=
+  beside { ids := 1, txnAt := fun c key => liveQueue.enqueue (c.id 0) key key 0 }
+    (liveQueue.handler liveConfig.jobs)
 
 /-- The worker on a real PostgreSQL, when `LANES_POSTGRES` names one: three effects written by
 the application, one of them twice under one key, and a service that refuses the first attempt
@@ -413,17 +423,20 @@ def onPostgres : IO (List (String × Bool)) := do
   discard <| (s.exec (.statement { sql := "DROP TABLE IF EXISTS lanes_outbox" })).block
   discard <| (s.exec (.statement { sql := "CREATE TABLE lanes_outbox (id bigint PRIMARY KEY)" })).block
   let differs ← (Typed.prepare cfg [liveQueue.table] []).block
-  discard <| (s.exec (.statement { sql := "DROP TABLE lanes_outbox" })).block
-  let errors ← (Typed.create s [liveQueue.table]).block
+  for sql in ["DROP TABLE lanes_outbox", s!"DROP SEQUENCE IF EXISTS {Sql.quote liveIds.name}"] do
+    discard <| (s.exec (.statement { sql })).block
+  let errors ← (Typed.create s [liveQueue.table] [liveIds]).block
   (s.close).block
   unless errors.isEmpty do return [(s!"jobs worker on postgres: the table is created: {errors}", false)]
-  let agrees ← (Typed.prepare cfg [liveQueue.table] []).block
+  let agrees ← (Typed.prepare cfg [liveQueue.table] [] [liveIds]).block
+  let otherBlock ← (Typed.prepare cfg [liveQueue.table] [] [{ liveIds with block := 8 }]).block
+  let noSequence ← (Typed.prepare cfg [liveQueue.table] [] [{ name := "lanes_no_such_ids" }]).block
   let pool ← Pool.new cfg
   let ids ← (underIds pool).block
   let store : Typed.Store (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) :=
-    { pool, handler := beside (fun key => liveQueue.enqueue key key 0) (liveQueue.handler liveConfig.jobs) }
+    { pool, handler := liveHandler, ids := ← Typed.Source.new liveIds }
   let reader : Typed.Store Unit (List (Job String)) :=
-    { pool, handler := fun _ => liveQueue.rows.scan { table := liveQueue.table, limit := 100 } }
+    { pool, handler := { txn := fun _ => liveQueue.rows.scan { table := liveQueue.table, limit := 100 } } }
   let mut enqueued := []
   for key in ["a", "b", "flaky", "a"] do
     enqueued := enqueued ++ [← (store.call (.inl key)).block]
@@ -447,8 +460,10 @@ def onPostgres : IO (List (String × Bool)) := do
   return [
     ("jobs worker on postgres: prepare refuses a table that differs from the one declared",
       !differs.isEmpty && agrees.isEmpty),
+    ("jobs worker on postgres: prepare refuses a sequence of another increment, and one that is not there",
+      otherBlock.length == 1 && noSequence.length == 1),
     ("jobs worker on postgres: a key enqueued twice is one job",
-      enqueued.getLast? == some (.committed (.inl (.already 0))) && jobs.length == 3),
+      enqueued.getLast? == some (.committed (.inl (.already 1))) && jobs.length == 3),
     ("jobs worker on postgres: every job is done", jobs.all (·.status == .done)),
     ("jobs worker on postgres: each attempt is under its job's id, with its work",
       seen.all fun (id, work) => idOf work == some id),

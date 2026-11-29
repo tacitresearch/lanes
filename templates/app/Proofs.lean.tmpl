@@ -58,7 +58,7 @@ theorem ofNat_within (hlimit : config.limit < 2 ^ 63) (name : String) {n : Nat}
 /-- Every transaction keeps every count within the limit. -/
 theorem preserves (hlimit : config.limit < 2 ^ 63) :
     Preserves (handler config) (Within config) := by
-  intro q db a db' hw h
+  intro _ q db a db' hw h
   cases q with
   | increment =>
     obtain ⟨c, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv (t := current) h
@@ -85,12 +85,14 @@ theorem within_empty : Within config (Db.empty schema) := by
 
 /-- **The count never passes the limit**, in any database the store may hold after any run of
 the relay beside the store's model: with lost `COMMIT`s, failures, calls taking effect late,
-restarts, and every call still outstanding taking effect. -/
+restarts, every call still outstanding taking effect, and whatever context each call is given
+(`ctxs`). -/
 theorem within_always (hlimit : config.limit < 2 ^ 63) (cfg : Db.Config)
+    (ctxs : Db.Call Request → List (Handler.Ctx (handler config).ids))
     {events : List (Event (Relay.sig Request Response))} {s : Db.State Request Response}
-    (hrun : (Db.outside cfg (handler config) (Db.empty schema) (Relay.port Request Response)).after
-      events = some s) :
-    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler config) w.fuel, Within config w'.db :=
+    (hrun : (Db.outside cfg (handler config) (Db.empty schema) (Relay.port Request Response)
+      ctxs).after events = some s) :
+    ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler config) ctxs w.fuel, Within config w'.db :=
   Db.invariant cfg _ within_empty (preserves hlimit) hrun
 
 end {{Name}}
