@@ -309,6 +309,50 @@ def budgetTest : Async (List (String × Bool)) := do
   rt.stop
   return results
 
+/-! A timer armed as a boot actor recovers counts from the start, as one armed by a step does. -/
+
+inductive BootTick where
+  | now
+  | again
+  | soon
+  | late
+  | gone
+  deriving DecidableEq, Repr, Hashable
+
+abbrev bootTimerSig : Signature where
+  Id := Unit
+  Msg _ := BootTick
+  In := Unit
+  Out := BootTick
+
+def bootAgain_ms : Nat := 40
+def bootSoon_ms : Nat := 80
+
+abbrev bootTimer : System bootTimerSig where
+  State _ := Unit
+  actor _ := { init := (), step := fun _ m => ((), [.emit m]),
+               recover := fun _ => ((), [.after 0 .now, .after 60000 .again,
+                 .after bootSoon_ms .soon, .after 60000 .late, .after bootAgain_ms .again,
+                 .after 0 .gone, .cancel .gone]) }
+  accept _ := ⟨(), .now⟩
+  boot := [()]
+
+def bootTimerTest : Async (List (String × Bool)) := do
+  let outputs ← IO.mkRef #[]
+  let t0 ← IO.monoMsNow
+  let rt ← Runtime.start bootTimer {} fun out => do
+    outputs.modify (·.push (out, (← IO.monoMsNow) - t0))
+  Async.sleep 400
+  let seen ← outputs.get
+  rt.stop
+  let after (m : BootTick) (ms : Nat) := seen.all fun (m', at_ms) => m' != m || at_ms ≥ ms
+  return [
+    ("boot timer: one armed for now fires, one for later and one armed again no earlier than asked",
+      seen.map (·.1) == #[.now, .again, .soon] && after .again bootAgain_ms
+        && after .soon bootSoon_ms),
+    ("boot timer: one armed for a minute has not fired after 400 ms, nor has one cancelled",
+      !seen.any fun (m, _) => m == .late || m == .gone) ]
+
 /-! The one thing the shell is trusted for: handing outputs on, all of them, in order. -/
 
 abbrev burstSig : Signature where
@@ -742,6 +786,6 @@ def tests : IO (List (String × Bool)) := do
     ++ (← restingTest.block) ++ (← fanTest.block) ++ (← contextTest.block)
     ++ (← watchdogTest.block) ++ (← watchdogStopTest.block) ++ (← parkerTest)
     ++ (← highWaterTest.block) ++ (← overflowTest.block) ++ (← runawayTest.block)
-    ++ (← timerCountTest.block)
+    ++ (← timerCountTest.block) ++ (← bootTimerTest.block)
 
 end Tests.Runtime
