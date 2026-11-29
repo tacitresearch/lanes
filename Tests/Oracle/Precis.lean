@@ -3,7 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Tests.Oracle.Basic
-import Lanes.Lib.Unicode.Precis.Context
+import Lanes.Lib.Unicode.Precis
 
 /-! PRECIS against `precis_i18n`, and `Unicode.bidiClassOf` against Python's
 `unicodedata.bidirectional`: the properties over every code point, and the contextual rules and
@@ -25,20 +25,27 @@ def propertyName : Property → String
   | .disallowed => "DISALLOWED"
   | .unassigned => "UNASSIGNED"
 
+/-- What a code point maps to, as `69.307`, or `=` when the mapping has no line for it. -/
+def mapped (mapping : Std.HashMap Nat String) (codePoint : Nat) : String :=
+  match mapping[codePoint]? with
+  | some to => ".".intercalate (to.toList.map fun c => String.ofList (Nat.toDigits 16 c.toNat))
+  | none => "="
+
 def pointOps : List (String × (Nat → String)) :=
   [("derived", fun c => propertyName (derivedProperty c)),
     ("bidi", fun c => ((bidiClassOf c).map (·.abbreviation)).getD "-"),
-    ("marks", fun c => marks.get.get "" c)]
+    ("marks", fun c => marks.get.get "" c),
+    ("lower", mapped lowercase.get), ("width", mapped widths.get)]
 
-/-- The values of `count` code points from `start`, as `PVALID94 DISALLOWED33`: each run and its
-length. -/
+/-- The values of `count` code points from `start`, as `PVALID:94 DISALLOWED:33`: each run and
+its length. -/
 def valueRuns (value : Nat → String) (start count : Nat) : String :=
   let runs := (List.range count).foldl (init := ([] : List (String × Nat))) fun runs i =>
     let v := value (start + i)
     match runs with
     | (last, n) :: rest => if last == v then (last, n + 1) :: rest else (v, 1) :: runs
     | [] => [(v, 1)]
-  " ".intercalate (runs.reverse.map fun (v, n) => v ++ toString n)
+  " ".intercalate (runs.reverse.map fun (v, n) => s!"{v}:{n}")
 
 /-- A case is `start count` in decimal. -/
 def pointAnswer (c : Case) : Answer :=
@@ -69,7 +76,7 @@ def points : Package where
   case := pointCase
   answer := pointAnswer
   shrinks := false
-  recorded := 900
+  recorded := 1400
   answers := "points.jsonl"
 
 def contextHoldsFrom (whole : Whole) (before : List Char) : List Char → Bool
@@ -183,6 +190,110 @@ def rules : Package where
   answer := ruleAnswer
   answers := "rules.jsonl"
 
+def profiles : List (String × Profile) :=
+  [("UsernameCaseMapped", .usernameCaseMapped), ("UsernameCasePreserved", .usernameCasePreserved),
+    ("OpaqueString", .opaqueString)]
+
+/-- The reference has no bound: one no generated case reaches. -/
+def referenceMaxBytes : Nat := 1 <<< 20
+
+instance {ε α : Type} [BEq ε] [BEq α] : BEq (Except ε α) where
+  beq
+    | .ok a, .ok b => a == b
+    | .error a, .error b => a == b
+    | _, _ => false
+
+def enforced (p : Profile) (maxBytes : Nat) (codes : List Nat) : Except Refusal (List Nat) :=
+  (p.enforce maxBytes (str codes)).map (·.toList.map Char.toNat)
+
+def profileAnswer (c : Case) : Answer :=
+  match profiles.lookup c.op, String.fromUTF8? c.input with
+  | some p, some s => (p.enforce referenceMaxBytes s).toOption.map .str
+  | _, _ => none
+
+def capitalSigma : Nat := 0x03A3
+def smallSigma : Nat := 0x03C3
+def finalSigma : Nat := 0x03C2
+
+def withoutFinalSigma (s : String) : String :=
+  s.map fun c => if c.toNat = finalSigma then Char.ofNat smallSigma else c
+
+def halfwidthHangul (c : Char) : Bool := 0xFFA0 ≤ c.toNat && c.toNat ≤ 0xFFDC
+
+def profileKnown (c : Case) (reference : Answer) : Option String :=
+  match c.op, String.fromUTF8? c.input, profileAnswer c, reference with
+  | "UsernameCaseMapped", some input, some (.str ours), some (.str theirs) =>
+    if input.toList.contains (Char.ofNat capitalSigma)
+        && withoutFinalSigma theirs == withoutFinalSigma ours then
+      some "Python's str.lower writes U+03A3 at the end of a word as U+03C2 (Final_Sigma); \
+        ours maps each code point alone, to U+03C3"
+    else none
+  | "UsernameCaseMapped", some input, none, some _
+  | "UsernameCasePreserved", some input, none, some _ =>
+    if input.toList.any halfwidthHangul then
+      some "precis_i18n maps a halfwidth Hangul letter by NFKC, to a conjoining jamo that may \
+        compose; its decomposition mapping (RFC 8264 §5.2.1) is a compatibility jamo, which the \
+        IdentifierClass refuses"
+    else none
+  | _, _, _, _ => none
+
+/-- Characters the mappings change, or that a class refuses, beside those the rules read. -/
+def profileChars : List Char :=
+  ruleChars ++ "AZez@_".toList ++ [0xFF21, 0xFF41, 0xFF10, 0xFF76, 0xFF9E, 0xFFA0, 0xFFA1, 0x3000,
+    0xFFE3, capitalSigma, smallSigma, finalSigma, 0x0130, 0x0131, 0x01C5, 0x1F88, 0x212B, 0x2126,
+    0x212A, 0x023A, 0x00DF, 0x1E9E, 0x00C5, 0x0344, 0x0323, 0x1680, 0x2003, 0x2163, 0x221E,
+    0x2666, 0x09, 0x0378, 0xFFFF, 0xE000, 0x1100, 0x00AD].map Char.ofNat
+
+/-- The code points the width and lowercase mappings have a line for. -/
+def mappedChars : List Char :=
+  (widths.get.keys ++ lowercase.get.keys).map Char.ofNat
+
+def profileChar : Gen Char := do
+  match ← Gen.below 10 with
+  | 0 => return Char.ofNat (← Gen.below codePoints)
+  | 1 => blockChar
+  | 2 | 3 => Gen.pick mappedChars
+  | _ => Gen.pick profileChars
+
+def profileText : Gen String := return String.ofList (← Gen.list (← Gen.below 9) profileChar)
+
+def profileCase : Gen Case := return text (← profileText) (← Gen.pick (profiles.map (·.1)))
+
+/-- RFC 8265's tables 1 and 2, userparts: each with what `usernameCaseMapped` and
+`usernameCasePreserved` give, none when they refuse. -/
+def userparts : List (List Nat × Option (List Nat) × Option (List Nat)) :=
+  let same (s : String) := (s.toList.map Char.toNat, some (s.toList.map Char.toNat),
+    some (s.toList.map Char.toNat))
+  let henry := "henry".toList.map Char.toNat
+  [same "juliet@example.com", same "fussball", (henry.take 2 ++ [0x00DF], some (henry.take 2 ++ [0x00DF]),
+      some (henry.take 2 ++ [0x00DF])),
+    ([0x03C0], some [0x03C0], some [0x03C0]), ([capitalSigma], some [smallSigma], some [capitalSigma]),
+    ([smallSigma], some [smallSigma], some [smallSigma]),
+    ([finalSigma], some [finalSigma], some [finalSigma]),
+    ("foo bar".toList.map Char.toNat, none, none), ([], none, none),
+    (henry ++ [0x2163], none, none), ([0x221E], none, none)]
+
+/-- RFC 8265's tables 3 and 4, passwords: each with what `opaqueString` gives. -/
+def passwords : List (List Nat × Option (List Nat)) :=
+  let same (s : String) := (s.toList.map Char.toNat, some (s.toList.map Char.toNat))
+  let codes (s : String) := s.toList.map Char.toNat
+  [same "correct horse battery staple", same "Correct Horse Battery Staple",
+    ([0x03C0, 0x00DF, 0x00E5], some [0x03C0, 0x00DF, 0x00E5]),
+    (codes "Jack of " ++ [0x2666, 's'.toNat], some (codes "Jack of " ++ [0x2666, 's'.toNat])),
+    (codes "foo" ++ [0x1680] ++ codes "bar", some (codes "foo bar")),
+    ([], none), (codes "my cat is a " ++ [0x09] ++ codes "by", none)]
+
+def profile : Package where
+  name := "precis"
+  reference := .python "precis"
+  edges := (userparts.map (·.1) ++ passwords.map (·.1) ++ contextExamples.map (·.1)
+      ++ bidiExamples.map (·.1) ++ profileChars.map fun c => ['x'.toNat, c.toNat]).flatMap fun s =>
+    profiles.map fun (op, _) => text (str s) op
+  case := profileCase
+  answer := profileAnswer
+  known := profileKnown
+  recorded := 1500
+
 def property (codePoint : Nat) : String := propertyName (derivedProperty codePoint)
 
 def tests : List (String × Bool) :=
@@ -222,6 +333,82 @@ def tests : List (String × Bool) :=
     ("precis: a string is right to left when it has a character of class R, AL or AN",
       [[hebrewAlef], [beh], [arabicThree]].all (fun s => rightToLeft (str ('a'.toNat :: s)).toList)
         && !rightToLeft (str ['a'.toNat, '1'.toNat, extendedFive, '-'.toNat]).toList
-        && !rightToLeft [] && !bidiRule []) ]
+        && !rightToLeft [] && !bidiRule []),
+    ("precis: RFC 8265's tables 1 and 2, userparts, under both user name profiles",
+      userparts.all fun (s, mapped, preserved) =>
+        (enforced .usernameCaseMapped 64 s).toOption == mapped
+          && (enforced .usernameCasePreserved 64 s).toOption == preserved),
+    ("precis: RFC 8265's tables 3 and 4, passwords",
+      passwords.all fun (s, kept) => (enforced .opaqueString 64 s).toOption == kept),
+    ("precis: one account for the spellings of a name, and two for names that differ",
+      let same (p : Profile) (a b : List Nat) := p.equivalent 64 (str a) (str b)
+      let alice := "alice".toList.map Char.toNat
+      same .usernameCaseMapped (0xFF21 :: alice.drop 1) alice
+        && same .usernameCaseMapped ("ALICE".toList.map Char.toNat) alice
+        && same .usernameCaseMapped ['e'.toNat, acute] [0x00E9]
+        && same .usernameCaseMapped [capitalSigma] [smallSigma]
+        && same .usernameCaseMapped [0x0130] ['i'.toNat, 0x0307]
+        && same .usernameCasePreserved (0xFF41 :: alice.drop 1) alice
+        && same .opaqueString ['e'.toNat, acute, 0x3000] [0x00E9, 0x20]
+        && !same .usernameCaseMapped [smallSigma] [finalSigma]
+        && !same .usernameCaseMapped [0x00DF] ['s'.toNat, 's'.toNat]
+        && !same .usernameCasePreserved ("ALICE".toList.map Char.toNat) alice
+        && !same .opaqueString ("ALICE".toList.map Char.toNat) alice
+        && !same .opaqueString (0xFF41 :: alice.drop 1) alice
+        && !same .usernameCaseMapped [0x20] [0x20] && !same .opaqueString [] []),
+    ("precis: the class is checked on the mapped string, in RFC 8264 §7's order",
+      enforced .usernameCasePreserved 64 [0x212B] == .ok [0x00C5]
+        && enforced .usernameCaseMapped 64 [0x1F88] == .ok [0x1F80]
+        && enforced .usernameCasePreserved 64 [0x1F88] == .error (.disallowed (Char.ofNat 0x1F88))),
+    ("precis: each refusal",
+      enforced .usernameCaseMapped 64 [] == .error .empty
+        && enforced .opaqueString 64 [] == .error .empty
+        && enforced .usernameCaseMapped 64 ['a'.toNat, 0x20] == .error (.disallowed ' ')
+        && enforced .opaqueString 64 ['a'.toNat, 0x09] == .error (.disallowed '\t')
+        && enforced .opaqueString 64 [0x0378] == .error (.disallowed (Char.ofNat 0x0378))
+        && enforced .opaqueString 64 ['a'.toNat, zwnj] == .error (.disallowed (Char.ofNat zwnj))
+        && enforced .usernameCaseMapped 64 [hebrewAlef, 'a'.toNat] == .error .bidiRule
+        && enforced .usernameCasePreserved 64 [hebrewAlef, 'a'.toNat] == .error .bidiRule
+        && enforced .opaqueString 64 [hebrewAlef, 'a'.toNat] == .ok [hebrewAlef, 'a'.toNat]
+        && enforced .usernameCaseMapped 64 ['1'.toNat, 'a'.toNat] == .ok ['1'.toNat, 'a'.toNat]),
+    ("precis: a string of maxBytes is taken and one a byte longer refused, before and after mapping",
+      let name := List.replicate 64 'a'.toNat
+      enforced .usernameCaseMapped 64 name == .ok name
+        && enforced .usernameCaseMapped 64 ('a'.toNat :: name) == .error .tooLong
+        && enforced .opaqueString 0 [] == .error .empty
+        && enforced .usernameCaseMapped 3 [0xFF41] == .ok ['a'.toNat]
+        && enforced .usernameCaseMapped 2 [0xFF41] == .error .tooLong
+        && enforced .usernameCaseMapped 3 [0x023A] == .ok [0x2C65]
+        && enforced .usernameCaseMapped 2 [0x023A] == .error .tooLong),
+    ("precis: a rule settled at its fourth application is taken, and one that is not refused",
+      let grow (length : Nat) (s : String) := if s.length < length then s ++ "a" else s
+      settle (grow 3) applications "" == some "aaa" && settle (grow 4) applications "" == none
+        && settle id applications "a" == some "a" && settle (grow 1) 1 "" == none),
+    ("precis: every line of the mapping tables is read, each code point once",
+      widths.get.size == (widthText.splitOn "\n").length
+        && lowercase.get.size == (lowercaseText.splitOn "\n").length),
+    ("precis: what is enforced from generated strings is enforced to itself, and some are taken",
+      let cases := (Gen.run 1 (Gen.list 20000 profileText)).flatMap fun s =>
+        profiles.map fun (_, p) => (p, p.enforce 24 s)
+      let taken := cases.filterMap fun (p, result) => result.toOption.map (p, ·)
+      taken.length > 2000 && cases.any (·.2 == .error .tooLong)
+        && taken.all fun (p, t) => p.enforce 24 t == .ok t) ]
+
+def megabyte : Nat := 1 <<< 20
+
+/-- Ten times what the three profiles took on a megabyte when measured, about a second; a pass
+over the string for each of its characters took 54 s for one profile. -/
+def megabyteBudget_ms : Nat := 10000
+
+/-- Each profile on a megabyte of the character whose rule reads the whole string, after the
+one that makes the rule hold. -/
+def limitTests : IO (List (String × Bool)) := do
+  let dots := str (katakanaA :: List.replicate ((megabyte - 4) / 3) katakanaMiddleDot ++ ['a'.toNat])
+  let start ← IO.monoMsNow
+  let taken ← IO.lazyPure fun _ => profiles.all fun (_, p) =>
+    (p.enforce megabyte dots).toOption == some dots
+  let elapsed_ms := (← IO.monoMsNow) - start
+  return [(s!"precis: a megabyte of contextual characters is enforced within {megabyteBudget_ms} ms",
+    dots.utf8ByteSize == megabyte && taken && elapsed_ms < megabyteBudget_ms)]
 
 end Tests.Oracle.Precis

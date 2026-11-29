@@ -4,7 +4,7 @@ library has it, for `Tests/Oracle/Precis.lean`.
 Reads the cases `lanesOracle` writes, one JSON object per line ({"id", "op", "in": hex}), and
 answers one per line ({"id", "ok", "out"}). The input is read as UTF-8, and refused when it is
 not. Ops over code points take `start count` in decimal and answer each run and its length, as
-`PVALID94 DISALLOWED33`; a range that passes U+10FFFF is refused:
+`PVALID:94 DISALLOWED:33`; a range that passes U+10FFFF is refused:
 
 - derived: `precis_i18n.derived.derived_property`.
 - bidi: `unicodedata.bidirectional`, `-` for a code point it gives none.
@@ -12,6 +12,8 @@ not. Ops over code points take `start count` in decimal and answer each run and 
   or `unicodedata`: `i` default ignorable, `c` changed by NFKC, `j` old Hangul jamo, `v`
   combining class 9, the joining type `L`, `D`, `R` or `T`, and `g`, `h`, `k` for the scripts
   Greek, Hebrew, and Hiragana, Katakana or Han; `-` for none.
+- lower: `str.lower` of the code point alone, in hex, `=` when it is the code point.
+- width: `unicodedata.decomposition` in hex where it is tagged `<wide>` or `<narrow>`, else `=`.
 
 Ops over a text:
 
@@ -59,10 +61,21 @@ def marks(c):
             + "k" * UCD.hiragana_katakana_han_script(c)) or "-"
 
 
+def hexes(text):
+    return ".".join(f"{ord(c):x}" for c in text)
+
+
+def width(c):
+    tag, *to = unicodedata.decomposition(chr(c)).split() or [""]
+    return hexes(chr(int(x, 16)) for x in to) if tag in ("<wide>", "<narrow>") else "="
+
+
 OF_CODE_POINT = {
     "derived": lambda c: derived_property(c, UCD)[0],
     "bidi": lambda c: unicodedata.bidirectional(chr(c)) or "-",
     "marks": marks,
+    "lower": lambda c: "=" if chr(c).lower() == chr(c) else hexes(chr(c).lower()),
+    "width": width,
 }
 
 
@@ -80,7 +93,7 @@ def runs(text, value):
             out[-1][1] += 1
         else:
             out.append([v, 1])
-    return " ".join(f"{v}{n}" for v, n in out)
+    return " ".join(f"{v}:{n}" for v, n in out)
 
 
 def context(text):

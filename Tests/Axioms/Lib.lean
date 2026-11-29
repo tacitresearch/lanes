@@ -16,6 +16,7 @@ import Lanes.Lib.Encoding.Cbor.Sound
 import Lanes.Lib.Mail.Sound
 import Lanes.Lib.Unicode.GeneralCategory
 import Lanes.Lib.Unicode.Normalize
+import Lanes.Lib.Unicode.Precis
 import Lanes.Lib.Crypto.Aead
 import Lanes.Lib.Crypto.Hkdf
 
@@ -617,6 +618,24 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Unicode.nfd_of_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Unicode.nfd_of_lt
+
+-- Lanes.Lib.Unicode.BidiClass
+/-- info: 'Lanes.Unicode.bidiClassOf_eq_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.bidiClassOf_eq_runs
+
+-- Lanes.Lib.Unicode.Precis.Property
+/-- info: 'Lanes.Unicode.Precis.marks_eq_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.Precis.marks_eq_runs
+
+-- Lanes.Lib.Unicode.Precis
+/-- info: 'Lanes.Unicode.Precis.Profile.enforce_conforms' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.Precis.Profile.enforce_conforms
+
+/-- info: 'Lanes.Unicode.Precis.Profile.enforce_of_conforms' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.Precis.Profile.enforce_of_conforms
+
+/-- info: 'Lanes.Unicode.Precis.Profile.enforce_enforce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Unicode.Precis.Profile.enforce_enforce
 
 -- Lanes.Lib.Mail.AddressSound
 /-- info: 'Lanes.Mail.NameAddr.read?_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
