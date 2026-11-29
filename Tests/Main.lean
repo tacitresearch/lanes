@@ -171,7 +171,7 @@ def main (args : List String) : IO UInt32 := do
       ++ (← Tests.New.tests) ++ (← Tests.Copies.tests) ++ (← Tests.Shelf.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Service.replayAll)
       ++ (← Tests.Json.suite) ++ (← Tests.HttpConn.checks) ++ (← Tests.Postgres.psqlTests) ++ (← Tests.PostgresConn.checks) ++ (← Tests.PostgresPool.checks) ++ (← Tests.Deadline.checks) ++ (← Tests.StoreModel.checks)
       ++ (← Tests.MultipartModel.checks) ++ (← Tests.Testing.runnerTests) ++ (← Tests.Smtp.recordedTests)
-      ++ (← Tests.PublicSuffix.fileTests)
+      ++ (← Tests.PublicSuffix.fileTests) ++ (← Tests.Oracle.Normalize.fileTests)
   match args.filter (· != "--json") with
   | [] =>
     let pure := pure ++ (← impure)

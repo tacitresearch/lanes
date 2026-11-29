@@ -43,7 +43,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
 | `oracles/stripe` | Stripe's Python library, and stripe-mock | stripe 17.1.0; stripe-mock 0.206.0 | `oracles/stripe/requirements.txt`, `oracles/stripe/run.sh` | the Stripe client's request and its check of a webhook's signature (`oracles/stripe/main.py`); the requests stripe-mock took and refused |
 | `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
-| `oracles/unicode` | Python's `str.casefold` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py` | Unicode's full case folding |
+| `oracles/unicode` | Python's `str.casefold` and `unicodedata`; Unicode's `NormalizationTest.txt` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py`, `scripts/unicode-tables.py`, which writes the test file with the tables | Unicode's full case folding; the general category of every code point (`oracles/unicode/category.jsonl`); NFC and NFD (`oracles/unicode/normalize.jsonl`, `oracles/unicode/NormalizationTest.txt`) |
 | `oracles/publicsuffix` | The Public Suffix List's own tests, `tests/test_psl.txt` | the list's commit `5138c39538e3` | `scripts/public-suffix-list.py`, which writes it with the rules | the public suffixes and registrable domains of `Lanes/Lib/Net/PublicSuffix.lean` |
 | `oracles/wycheproof` | Project Wycheproof's test vectors (C2SP/wycheproof, Apache 2.0) | the commit `65ca494727a5` | `scripts/wycheproof.py`, which writes them | AES-256-GCM, ChaCha20-Poly1305, Ed25519, X25519 and HKDF-SHA-256 (`Tests/Wycheproof.lean`, in `lake test`) |
 | `oracles/libpq` | libpq, the copy psycopg-binary's wheel ships, loaded with ctypes; the program refuses another major | 18, in psycopg-binary 3.3.9 | `oracles/libpq/requirements.txt` | PostgreSQL's connection strings, URIs and service file |
@@ -118,6 +118,12 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Time/Format.lean` | `oracles/go/time` | |
 | `Lanes/Lib/Unicode/CaseFold.lean` | `oracles/unicode` | Every code point that folds, and generated text, against `str.casefold` of the same Unicode version (`Tests/Oracle/CaseFold.lean`) |
 | `Lanes/Lib/Unicode/CaseFolding.lean` | | Data, not a format: `CaseFolding.txt`'s mappings as `scripts/unicode-case-folding.py` writes them |
+| `Lanes/Lib/Unicode/GeneralCategory.lean` | `oracles/unicode` | Every code point, surrogates included, against `unicodedata.category` of the same Unicode version (`Tests/Oracle/GeneralCategory.lean`) |
+| `Lanes/Lib/Unicode/GeneralCategoryRuns.lean` | | Data, not a format: `UnicodeData.txt`'s categories as `scripts/unicode-tables.py` writes them |
+| `Lanes/Lib/Unicode/Hex.lean` | `oracles/unicode` | Through the tables it reads |
+| `Lanes/Lib/Unicode/NormalizationData.lean` | | Data, not a format: combining classes, canonical mappings and composition exclusions as `scripts/unicode-tables.py` writes them |
+| `Lanes/Lib/Unicode/Normalize.lean` | `oracles/unicode` | Every line of `NormalizationTest.txt` and every character outside its part 1, in `lake test`; generated text against `unicodedata.normalize` of the same Unicode version (`Tests/Oracle/Normalize.lean`) |
+| `Lanes/Lib/Unicode/Runs.lean` | `oracles/unicode` | Through the general categories; the index is proved to answer as its runs (`Unicode.RunTable.get_ofRuns`) |
 | `Lanes/Web/Auth/IdToken.lean` | | The claims of an ID token, decided and proved (`OAuth.IdToken.verify_accepted`); its JWS is `Jose`'s |
 | `Lanes/Web/Auth/Jose.lean` | `oracles/jwcrypto` | |
 | `Lanes/Web/Auth/Login.lean` | | Not a format: failed attempts and sessions, and their bounds |
@@ -145,7 +151,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/MediaType.lean` | `oracles/go/mime` | |
 | `Lanes/Web/Http/Multipart.lean` | `oracles/go/multipart` | Go's `Reader` is laxer, each a `known` difference in `Tests/Oracle/Multipart.lean`: it reads a body with no delimiter as no parts, takes a bare line feed for CR LF, a delimiter not on a line of its own as text, header names that are no tokens, folded header lines, headers that are not UTF-8, and a body that ends after a delimiter with no last delimiter; ours refuses them. Proved to read back what it writes (`Multipart.parse_write`) |
 | `Lanes/Web/Http/Ops.lean` | | Routes and access for the operators' endpoints; their page is `Metrics`' |
-| `Lanes/Web/Http/ReadRequest.lean` | `oracles/go/requests` | Go's, Node's and h11's servers on `Tests/ReadRequest.corpus`, by hand |
+| `Lanes/Web/Http/ReadRequest.lean` | `oracles/go/requests` | Go's, Node's and h11's servers on `Tests/ReadRequest.corpus`, by hand and not in CI; `lake test` replays the corpus against the reader's own verdicts |
 | `Lanes/Web/Http/Route.lean` | | Routes as values, proved (`Lanes/Web/Http/RouteSound.lean`) |
 | `Lanes/Web/Http/Shutdown.lean` | | When a draining server stops, not a format or a service: proved (`Shutdown.step_stop`), and run with a real SIGTERM in `Tests/Ops.lean` |
 | `Lanes/Web/Http/SigV4.lean` | `oracles/botocore` | |
@@ -158,7 +164,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |
 | `Lanes/Web/Http/WebSocket.lean` | `oracles/websockets` | Its frames proved to read back (`WebSocket.decode_encode`); RFC 6455's examples (`Tests/Oracle/WebSocket.lean`). Known: websockets' Sans-I/O layer leaves a text's UTF-8 to the layer above, fails a close inside a fragmented message, and counts a control frame against a fragmented message's limit |
 | `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions behind the gate; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.step_writes`). Live against websockets' client (`oracles/websockets/live.py`, run by `Tests/WebSocket.lean` when the oracle's environment is there) |
-| `Lanes/Web/Http/Wire.lean` | `oracles/go/requests` | The writer proved against the reader (`Lanes/Web/Http/WireSound.lean`); the responses it reads against `openssl s_server` (`Tests/Tls.lean`) and moto (`oracles/moto`) |
+| `Lanes/Web/Http/Wire.lean` | | Owed for `Response.read`: no reference reads generated responses beside it, and `oracles/go/requests` runs the request reader only. The writer is proved against the reader (`Lanes/Web/Http/WireSound.lean`); the responses it reads are those of `openssl s_server` (`Tests/Tls.lean`) and moto (`oracles/moto`) |
 | `Lanes/Web/Http/WireSpec.lean` | | The spec the wire format is proved against |
 
 ## Outside models
