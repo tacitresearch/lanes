@@ -195,14 +195,37 @@ theorem check_ok_iff {x : Expect} {c : Claims} {id : Identity} :
     simp only [h1, h2, h3', h5', h6, h4', not_true_eq_false, Bool.not_true, ite_false,
       bne_self_eq_false, Bool.false_eq_true]
 
-/-- The identity a token signed by a key of `keys` gives, if every claim passes. -/
-def verify (keys : List Jose.Jwk) (x : Expect) (token : String) : Except Refusal Identity :=
-  match Jose.verify keys token with
+/-- The identity a token read gives, if a key of `keys` signed it and every claim passes. -/
+def accept (keys : List Jose.Jwk) (x : Expect) (c : Jose.Compact) : Except Refusal Identity :=
+  match c.verify keys with
   | .error why => .error (.jose why)
-  | .ok c =>
+  | .ok () =>
     match Claims.read c.payload with
     | none => .error .malformed
     | some claims => check x claims
+
+theorem accept_ok_iff {keys : List Jose.Jwk} {x : Expect} {c : Jose.Compact} {id : Identity} :
+    accept keys x c = .ok id ↔ c.verify keys = .ok ()
+      ∧ ∃ claims, Claims.read c.payload = some claims ∧ Accepted x claims ∧ id = claims.identity := by
+  unfold accept
+  constructor
+  · intro h
+    split at h
+    · cases h
+    · rename_i hv
+      split at h
+      · cases h
+      · rename_i claims hc
+        exact ⟨hv, claims, hc, check_ok_iff.mp h⟩
+  · rintro ⟨hv, claims, hc, ha⟩
+    simp only [hv, hc]
+    exact check_ok_iff.mpr ha
+
+/-- The identity a token signed by a key of `keys` gives, if every claim passes. -/
+def verify (keys : List Jose.Jwk) (x : Expect) (token : String) : Except Refusal Identity :=
+  match Jose.Compact.read token with
+  | .error why => .error (.jose why)
+  | .ok c => accept keys x c
 
 /-- An accepted token: its header names RS256 or ES256, a key of `keys` of that algorithm and of
 its `kid` checks its signature, and every claim passes. -/
@@ -217,14 +240,11 @@ theorem verify_accepted {keys : List Jose.Jwk} {x : Expect} {token : String} {id
   unfold verify at h
   split at h
   · cases h
-  · rename_i c hv
-    split at h
-    · cases h
-    · rename_i claims hc
-      obtain ⟨hr, halg, hk⟩ := Jose.verify_ok hv
-      obtain ⟨ha, hid⟩ := check_ok_iff.mp h
-      refine ⟨c, claims, hr, ?_, hk, hc, ha, hid⟩
-      cases hcalg : c.alg <;> rw [hcalg] at halg <;> simp_all [Jose.Alg.name]
+  · rename_i c hr
+    obtain ⟨hv, claims, hc, ha, hid⟩ := accept_ok_iff.mp h
+    have halg := Jose.Compact.read_alg hr
+    refine ⟨c, claims, hr, ?_, Jose.Compact.verify_ok hv, hc, ha, hid⟩
+    cases hcalg : c.alg <;> rw [hcalg] at halg <;> simp_all [Jose.Alg.name]
 
 end IdToken
 

@@ -56,6 +56,11 @@ structure Provider where
   /-- Parameters the authorization request also carries. -/
   extra : List (String × String) := []
 
+def Provider.called (p : Provider) : List String :=
+  p.token :: match p.source with
+    | .idToken _ jwks => [jwks]
+    | .userApi urls _ => urls
+
 /-- What the deployment registered with a provider. -/
 structure Client where
   id : String
@@ -542,6 +547,34 @@ theorem Keys.no_fetch_within (k : Keys) (settings : Settings) (t : Nat)
     (k.fetched t got).lookup settings now_ms kid ≠ .fetch := fun hf => by
   have := Keys.lookup_fetch hf t rfl
   omega
+
+/-- What to check a token of `provider` naming `kid` with, a fetch recorded before it is made. -/
+def Keys.claim (all : List (String × Keys)) (settings : Settings) (provider : String) (now_ms : Nat)
+    (kid : Option String) : Lookup × List (String × Keys) :=
+  let held := (all.lookup provider).getD {}
+  match held.lookup settings now_ms kid with
+  | .use keys => (.use keys, all)
+  | .fetch => (.fetch, (provider, held.fetched now_ms none) :: all.filter (·.1 != provider))
+
+/-- The keys of `provider` after its JWK Set's URL answered `got`. -/
+def Keys.put (all : List (String × Keys)) (provider : String) (now_ms : Nat)
+    (got : Option Response) : List Jose.Jwk × List (String × Keys) :=
+  let k := ((all.lookup provider).getD {}).fetched now_ms (keysAnswer got)
+  (k.keys, (provider, k) :: all.filter (·.1 != provider))
+
+/-- After a callback is told to fetch a provider's keys, none is told so within `minRefresh_ms`,
+whether or not the fetch has answered. -/
+theorem Keys.claim_once {all : List (String × Keys)} {settings : Settings} {provider : String}
+    {now_ms : Nat} {kid : Option String} (h : (claim all settings provider now_ms kid).1 = .fetch)
+    (later_ms : Nat) (kid' : Option String) (hl : later_ms < now_ms + settings.minRefresh_ms) :
+    (claim (claim all settings provider now_ms kid).2 settings provider later_ms kid').1 ≠ .fetch := by
+  simp only [claim] at h ⊢
+  cases hf : ((all.lookup provider).getD {}).lookup settings now_ms kid with
+  | use keys => simp [hf] at h
+  | fetch =>
+    have := no_fetch_within ((all.lookup provider).getD {}) settings now_ms none later_ms kid' hl
+    simp only [List.lookup_cons_self, Option.getD_some]
+    split <;> simp_all
 
 /-- The routes of sign-in: `/<prefix>/<provider>` begins, `/<prefix>/<provider>/callback` is
 the callback. -/
