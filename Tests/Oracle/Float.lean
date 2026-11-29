@@ -37,6 +37,11 @@ def midpoint (b : Nat) : String :=
 def aboveMidpoint (b : Nat) : String :=
   String.ofList (render (highMid b * 5 ^ 1075 * 10 + 1) (-1076))
 
+/-- The midpoint above one, then zeros and `last`, `maxBytes` bytes in all. -/
+def atLimit (last : Char) : String :=
+  let mid := (midpoint 0x3ff0000000000000).toList
+  String.ofList (mid ++ zeros (maxBytes - mid.length - 1) ++ [last])
+
 def tests : List (String × Bool) :=
   [ ("float: zero, one, a tenth and their signs",
       writes 0 "0" && writes 0x8000000000000000 "-0" && writes 0x3ff0000000000000 "1"
@@ -74,6 +79,8 @@ def tests : List (String × Bool) :=
         fun s => parse s == none),
     ("float: a text over maxBytes bytes is refused",
       reads (String.ofList (zeros maxBytes)) 0 && parse (String.ofList (zeros (maxBytes + 1))) == none),
+    ("float: a text of maxBytes bytes is read to its last digit",
+      reads (atLimit '0') 0x3ff0000000000000 && reads (atLimit '1') 0x3ff0000000000001),
     ("float: a Float as text and back",
       Float.shortest 0.1 == "0.1" && Float.shortest (0.1 + 0.2) == "0.30000000000000004"
         && ((Float.parse? "2.5e-3").map (·.toBits)) == some (0.0025 : Float).toBits) ]
