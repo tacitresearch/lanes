@@ -181,36 +181,65 @@ def seamTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ++ "def h : IO Unit := do\n  try pure () catch _ => pure ()\n"
     ++ "def k := fun (_ : Nat) => 0 -- | _ => 0\n"
   write root "App/IO/Client.lean" arms
-  write root "App/Pure.lean" arms
-  let found := ((← lint root).findings.filter (·.rule == "seams")).map
-    fun f => (f.file.toString, f.line)
+  write root "App/Pure.lean" (arms ++ "def Reply.answer : Nat → Nat\n  | 0 => 0\n  | _ => 1\n"
+    ++ "def after : Nat → Nat\n  | 0 => 0\n  | _ => 1\n")
+  write root "Tests/Pure.lean" "def answer : Nat → Nat\n  | 0 => 0\n  | _ => 1\n"
+  let seams (options : Options := {}) : IO (List (String × Nat)) := do
+    return ((← lint root options).findings.filter (·.rule == "seams")).map
+      fun f => (f.file.toString, f.line)
+  let none ← seams
+  write root Seams.baselinePath "App/IO/Client.lean 3\nApp/Pure.lean 5\nGone.lean 2\n"
+  let stale ← seams
+  let fixed ← lint root { fix := true }
+  let lowered ← read root Seams.baselinePath
+  write root "App/IO/Client.lean" (arms ++ "def m : Nat → Nat\n  | 0 => 0\n  | _ => 1\n")
+  let over ← seams { fix := true }
+  let shapes := ["| _\n  =>", "| (_, _) =>", "| ⟨_, _⟩ =>", "| (_) =>", "| _n =>", "| n@_ =>",
+    "| x =>", "| a, _ =>", "catch _e =>", "catch e =>", "catch _ : IO.Error =>", "catch _\n  =>"]
+  let named := ["| none =>", "| .ok _ =>", "| some x =>", "| (a, b) =>", "| ⟨a, b⟩ =>", "| 0, _ =>",
+    "fun x =>", "fun _ =>", "a || b =>", "| [] =>", "| x :: _ =>"]
   return [
-    ("lint seams: in a file of an `IO` directory, an arm of only `_` and a `catch _` are "
-        ++ "findings; an arm that names a constructor, a `fun _`, a comment and another file are not",
-      found == [("App/IO/Client.lean", 3), ("App/IO/Client.lean", 4), ("App/IO/Client.lean", 6)]),
-    ("lint seams: every file the table names or allows a catch-all exists",
-      ← (Seams.files ++ Seams.baseline.map (·.1)).allM fun path =>
-        System.FilePath.pathExists ⟨path⟩),
-    ("lint seams: a file with a number is a seam, and its number is not 0",
-      Seams.baseline.all fun (path, n) => Seams.isSeam path && n > 0)]
+    ("lint seams: in a file of an `IO` directory, and in a declaration named `answer` of another, "
+        ++ "an arm of only `_` and a `catch _` are findings; an arm that names a constructor, a "
+        ++ "`fun _`, a comment, another declaration and a test's `answer` are not",
+      none == [("App/IO/Client.lean", 3), ("App/IO/Client.lean", 4), ("App/IO/Client.lean", 6),
+        ("App/Pure.lean", 10)]),
+    ("lint seams: a baseline above what a file has is a finding, and `--fix` lowers it and "
+        ++ "takes out a file with none",
+      stale == [(Seams.baselinePath, 1)] && fixed.findings.isEmpty
+        && lowered == "App/IO/Client.lean 3\nApp/Pure.lean 1\n"),
+    ("lint seams: a file over its baseline has every catch-all reported at its line, and "
+        ++ "`--fix` raises no count",
+      over == [("App/IO/Client.lean", 3), ("App/IO/Client.lean", 4), ("App/IO/Client.lean", 6),
+        ("App/IO/Client.lean", 10)] && (← read root Seams.baselinePath) == lowered),
+    ("lint seams: each shape that takes every case is one, where its `|` or `catch` is",
+      shapes.all fun shape => Seams.catchAlls s!"match x with\n  | .a => 1\n  {shape} 2" == [3]),
+    ("lint seams: a pattern that names a constructor, or takes a pair apart by name, is none",
+      named.all fun shape => Seams.catchAlls s!"match x with\n  {shape} 2" == []),
+    ("lint seams: the baseline of this repository names files that exist, each with a count",
+      ← (Seams.parseBaseline (← IO.FS.readFile Seams.baselinePath)).allM fun (path, count) =>
+        return count > 0 && (← System.FilePath.pathExists ⟨path⟩))]
 
 def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "lakefile.toml" "[[lean_lib]]\nname = \"Tests\"\nglobs = [\"Tests.+\"]\n"
   write root "app/lakefile.toml" "[[lean_lib]]\nname = \"App\"\nroots = [\"Proofs.Axioms\"]\n"
   write root "loose/lakefile.toml" "[[lean_lib]]\nname = \"Loose\"\nroots = [\"Loose\"]\n"
-  write root "loose/Loose/Axioms.lean" "#guard_msgs in #print axioms Loose.unbuilt\n"
+  write root "loose/Loose/Axioms.lean" "/-- info: 'Loose.unbuilt' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Loose.unbuilt\n"
   write root "Tests/Axioms/Bad.lean" ("/-- info: 'Lanes.Bad.sorried' depends on axioms: [propext,\n"
     ++ " sorryAx] -/\n#guard_msgs in #print axioms Lanes.Bad.sorried\n"
     ++ "/-- info: 'Lanes.Bad.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/\n"
     ++ "#guard_msgs in #print axioms Lanes.Bad.sound\n"
     ++ "#exit\n#guard_msgs in #print axioms Lanes.Bad.afterExit\n")
-  write root "Tests/Axioms/Area.lean" ("#guard_msgs in #print axioms Lanes.Area.kept\n"
+  write root "Tests/Axioms/Area.lean" ("/-- info: 'Lanes.Area.kept' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Lanes.Area.kept\n"
+    ++ "/-- info: 'Lanes.Area.Inner.held' does not depend on any axioms -/\n"
     ++ "#guard_msgs in #print axioms Lanes.Area.Inner.held\n"
+    ++ "/-- error: Unknown constant `Lanes.Area.missing` -/\n"
+    ++ "#guard_msgs in #print axioms Lanes.Area.missing\n"
     ++ "-- #guard_msgs in #print axioms Lanes.Area.noted\n"
     ++ "/- #guard_msgs in #print axioms Lanes.Area.blocked\n-/\n"
     ++ "#print axioms Lanes.Area.unguarded\n"
-    ++ "#guard_msgs in #print axioms Tests.Fixtures.App.safe\n")
-  write root "app/Proofs/Axioms.lean" "#guard_msgs in #print axioms App.safe\n"
+    ++ "/-- info: 'Tests.Fixtures.App.safe' depends on axioms: [propext] -/\n#guard_msgs in #print axioms Tests.Fixtures.App.safe\n")
+  write root "app/Proofs/Axioms.lean" "/-- info: 'App.safe' depends on axioms: [propext] -/\n#guard_msgs in #print axioms App.safe\n"
   write root "docs/CLAIMS.md" ("# Claims\n\n- It is kept. proved: `Lanes.Area.kept`, `Lanes.Area.Inner.held`. trusts: the shell\n"
     ++ "- The app is safe. proved: `App.safe`. tested: `Lost.name`\n"
     ++ "- It is lost. proved: `Lanes.Area.lost`, `Area.kept`\n- It is bare. proved: none\n- It is open. not proved\n"
@@ -218,7 +247,10 @@ def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ++ "- Nor is a line without `#guard_msgs`. proved: `Lanes.Area.unguarded`\n"
     ++ "- Twice. proved: `Lanes.Area.kept`. tested: `Lost.name`. proved: `Lanes.Area.second`\n"
     ++ "- Not built. proved: `Loose.unbuilt`\n- After `#exit`. proved: `Lanes.Bad.afterExit`\n"
-    ++ "- No colon. proved `Lanes.Area.kept`\n- Sound. proved: `Lanes.Bad.sound`\n")
+    ++ "- No colon. proved `Lanes.Area.kept`\n- Sound. proved: `Lanes.Bad.sound`\n"
+    ++ "- By. It is proved by `Lanes.Area.kept`\n- Capital. Proved `Lanes.Area.kept`\n"
+    ++ "- Prose. What is proved holds, as `Lanes.Area.kept` says. proved: `Lanes.Area.kept`\n"
+    ++ "- An error is no answer. proved: `Lanes.Area.missing`\n")
   let gateFindings := ((← lint root).findings.filter fun f =>
     f.rule == "claims" && f.file.toString != "docs/CLAIMS.md").map fun f =>
       (f.file.toString, f.message)
@@ -241,14 +273,19 @@ def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
       claims.filter (·.1 == 10) == [(10, "`Lanes.Area.second` is in no axiom gate")]),
     ("lint claims: a gate that expects another axiom than the standard three is a finding, and "
         ++ "so is a gate file its lakefile does not build",
-      gateFindings == [("Tests/Axioms/Bad.lean", "the gate of `Lanes.Bad.sorried` expects sorryAx (rule 5.5)"),
+      gateFindings == [("Tests/Axioms/Area.lean", "the gate of `Lanes.Area.missing` expects no "
+          ++ "answer about its axioms, so it gates nothing"),
+        ("Tests/Axioms/Bad.lean", "the gate of `Lanes.Bad.sorried` expects sorryAx (rule 5.5)"),
         ("loose/Loose/Axioms.lean", "`Loose.Axioms` is neither a root nor under a glob of its "
           ++ "lakefile, so no build checks its gates")]),
-    ("lint claims: a gate in a file no build checks, or after `#exit`, gates nothing; `proved` "
-        ++ "before a name needs its colon",
+    ("lint claims: a gate in a file no build checks, after `#exit`, or that expects an error, "
+        ++ "gates nothing; `proved` or `proved by` before a name needs its colon, in either case",
       claims.filter (·.1 ≥ 11) == [(11, "`Loose.unbuilt` is in no axiom gate"),
         (12, "`Lanes.Bad.afterExit` is in no axiom gate"),
-        (13, "write `proved:` before a theorem's name")]),
+        (13, "write `proved:` before a theorem's name"),
+        (15, "write `proved:` before a theorem's name"),
+        (16, "write `proved:` before a theorem's name"),
+        (18, "`Lanes.Area.missing` is in no axiom gate")]),
     ("lint claims: a name loses its gate though another gate has a name that ends with it",
       ungated.filter (·.1 == 4)
         == [(4, "`App.safe` is in no axiom gate (`Tests.Fixtures.App.safe` is)")])]
