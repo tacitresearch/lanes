@@ -272,13 +272,13 @@ def reset (cfg : Client.Config) : Async (List String) := do
 def live : IO (List (String × Bool)) := do
   let unsent ← unsent.block
   let some (host, port) ← Tests.PostgresLive.server
-    | return unsent ++ [("postgres store: skipped, LANES_POSTGRES is not set", true)]
+    | return unsent ++ (← Lanes.Testing.skip "postgres store" .postgres)
   let cfg := Tests.PostgresLive.config host port "lanes_trust" none
   let errors ← (reset cfg).block
   unless errors.isEmpty do return [(s!"postgres store: the table is created: {errors}", false)]
   let pool ← Pool.new cfg
   let some (followed, otherCommitted) ← (againstCommitting cfg { pool, handler := follow }).block
-    | return [("postgres store: skipped, the server allows no prepared transactions", true)]
+    | return unsent ++ (← Lanes.Testing.skip "postgres store" .postgresPrepared)
   let counts ← Typed.Counts.new
   let retried ← (together cfg { pool, handler := add, kind := fun _ => "add", counts := some counts }).block
   let once ← (together cfg
