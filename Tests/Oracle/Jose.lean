@@ -86,7 +86,7 @@ end P256
 
 /-- RSASSA-PKCS1-v1_5 with SHA-256 under the modulus `n` and private exponent `d`. -/
 def rsaSign (n d : Nat) (msg : ByteArray) : ByteArray :=
-  let k := (Der.digits n).length
+  let k := Bytes.width n
   Bytes.ofNat k (Rsa.powMod (Bytes.toNat (Rsa.encode msg k)) d n)
 
 /-- Keys made for this test. -/

@@ -355,10 +355,9 @@ def tlsTests : List (String × Bool) :=
 
 /-- The certificate's signature algorithm, and the hash RFC 5929 takes for it. -/
 def endPointTests : List (String × Bool) :=
-  let cert (oid : List UInt8) : ByteArray :=
-    let tlv (tag : UInt8) (body : List UInt8) := tag :: body.length.toUInt8 :: body
-    ⟨(tlv 0x30 (tlv 0x30 [2, 1, 0] ++ tlv 0x30 (tlv 6 oid ++ [5, 0]) ++ tlv 3 [0, 1])).toArray⟩
-  let pkcs1 (n : UInt8) := Certificate.pkcs1 ++ [n]
+  let cert (oid : List Nat) : ByteArray :=
+    (Der.sequence [.sequence [.int 0], .sequence [.oid oid, .null], .bits { bytes := [1] }]).encode
+  let pkcs1 (n : Nat) := Certificate.pkcs1 ++ [n]
   [ ("certificate: the hash of tls-server-end-point is the signature's, SHA-256 for MD5 and SHA-1",
       Certificate.hashOf (pkcs1 11) == some .sha256 && Certificate.hashOf (pkcs1 5) == some .sha256
         && Certificate.hashOf (pkcs1 4) == some .sha256 && Certificate.hashOf (pkcs1 12) == some .sha384
@@ -367,14 +366,18 @@ def endPointTests : List (String × Bool) :=
         && Certificate.hashOf (Certificate.ecdsa ++ [3, 3]) == some .sha384
         && Certificate.hashOf (Certificate.ecdsa ++ [3, 4]) == some .sha512
         && Certificate.hashOf (Certificate.ecdsa ++ [1]) == some .sha256
-        && Certificate.hashOf (pkcs1 10) == none && Certificate.hashOf [0x2b, 0x65, 0x70] == none),
+        && Certificate.hashOf (pkcs1 10) == none && Certificate.hashOf [1, 3, 101, 112] == none),
     ("certificate: the signature algorithm is read from the outer SEQUENCE",
       Certificate.signatureAlgorithm (cert (pkcs1 12)) == some (pkcs1 12)
         && Certificate.endPoint (cert (pkcs1 12)) == some (Sha512.hash384 (cert (pkcs1 12)))
         && Certificate.endPoint (cert (pkcs1 11)) == some (Sha256.hash (cert (pkcs1 11)))
-        && Certificate.endPoint (cert [0x2b, 0x65, 0x70]) == none
+        && Certificate.endPoint (cert [1, 3, 101, 112]) == none
         && Certificate.endPoint .empty == none
-        && Certificate.endPoint ((cert (pkcs1 11)).extract 0 10) == none) ]
+        && Certificate.endPoint ((cert (pkcs1 11)).extract 0 10) == none
+        && Certificate.endPoint ((cert (pkcs1 11)).push 0) == none),
+    ("certificate: a length in more bytes than it takes is not DER, and has no binding",
+      let der := cert (pkcs1 11)
+      der.get! 1 == 30 && Certificate.endPoint (⟨#[0x30, 0x81, 30]⟩ ++ der.extract 2 der.size) == none) ]
 
 def psqlTests : IO (List (String × Bool)) := do
   let names := ["psql-trust", "psql-cleartext", "psql-md5", "psql-scram", "psql-scram-wrong",
