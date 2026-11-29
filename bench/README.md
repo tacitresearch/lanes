@@ -45,6 +45,11 @@ The database servers answer each request with one transaction on PostgreSQL at `
   (`go/db/main.go`).
 - `go-db-read-exec`, `go-db-write-exec`: Go parsing each statement at each use.
 - `go-db-read-pipe`, `go-db-write-pipe`: `-exec` with fewer round trips.
+- `go-db-read-begin`, `go-db-write-begin`: `go-db-*` with `BEGIN` sent with the first statement.
+  These send what Lanes' driver sends: prepared statements, 2 round trips a read and 3 a
+  write. `pg_stat_statements` does not count a `BEGIN` that pgx runs as a prepared
+  statement in a batch, so these rows show 2.00 and 3.00 statements and no attempts; the
+  transaction is open and serializable all the same.
 
 What the database servers share:
 

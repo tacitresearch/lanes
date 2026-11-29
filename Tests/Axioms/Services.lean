@@ -116,6 +116,12 @@ import Lanes.Services
 /-- info: 'Lanes.Postgres.Conn.run_prepared' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.run_prepared
 
+/-- info: 'Lanes.Postgres.Conn.step_grows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.step_grows
+
+/-- info: 'Lanes.Postgres.Conn.run_named' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Conn.run_named
+
 /-- info: 'Lanes.Postgres.Conn.run_fifo' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.run_fifo
 

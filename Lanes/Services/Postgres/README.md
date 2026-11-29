@@ -35,12 +35,20 @@ Status: **checked: model plus oracle**.
 - The driver marks each operation's statement `prepare`. A connection sends its text once, under
   a name, and binds the name at each later use (`Conn.lean`), so PostgreSQL parses and plans the
   text once a connection.
+- The name is `lanes_` and 24 bytes of the text's SHA-256 (`Conn.statementName`). A name can
+  hold only its own text, so a connection that is wrong about what the server holds gets an
+  error, never another statement's answer.
 - A connection holds at most `Conn.Config.prepared_max` texts (128). PostgreSQL keeps each, with
-  its plan, until the connection ends. A text past the bound is parsed at each use.
+  its plan, until the connection ends. A text past the bound is parsed at each use. A scan's
+  `LIMIT` is in its text, so each limit a caller asks for is a text of its own.
 - A statement sent with `prepare` off (a migration, a catalog query) is parsed at its use.
-- The names are a session's. Behind a pooler that gives one session's statements to another
-  connection (PgBouncer in transaction mode without `max_prepared_statements`), set
-  `prepared_max := 0`.
+- When the server says a name is not its statement, the request is answered `stale`, the
+  connection closes, and the driver tries the attempt again on another connection. The cases:
+  `26000` after `DISCARD ALL` or a pooler's reset, `0A000` after `ALTER TABLE … ALTER COLUMN …
+  TYPE`, `42P05` for a name the session held already.
+- Behind a pooler that gives one session's statements to another connection, set
+  `LANES_DB_PREPARED_MAX=0` (`docs/DEPLOY.md`, "A pooler in transaction mode needs
+  `LANES_DB_PREPARED_MAX=0`").
 - Measured: `bench/README.md`, "Prepared statements cost PostgreSQL 40% less a read and 38% less a write".
 
 ## Connecting

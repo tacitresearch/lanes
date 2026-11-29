@@ -10,10 +10,11 @@ ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes
 # connection's own row, and -contend the same on one row for every connection. pgx's default
 # and Lanes' driver prepare a statement once per connection; -exec is Go parsing each statement
 # at each use; -pipe is -exec with BEGIN sent with the first statement and COMMIT with the
-# last. lanes-db-*-runtime is the same application on a runtime, behind the relay as an
+# last; -begin is the default with BEGIN sent with the first statement, which is what Lanes'
+# driver sends. lanes-db-*-runtime is the same application on a runtime, behind the relay as an
 # actor (Http.serveStore). POOL connections to PostgreSQL at most.
 DB_SERVERS=(go-db-read go-db-write go-db-contend go-db-read-exec go-db-write-exec
-  go-db-read-pipe go-db-write-pipe lanes-db-read lanes-db-write lanes-db-contend
+  go-db-read-pipe go-db-write-pipe go-db-read-begin go-db-write-begin lanes-db-read lanes-db-write lanes-db-contend
   lanes-db-read-runtime lanes-db-write-runtime)
 POOL=${POOL:-64}
 # The requests a Lanes process keeps waiting for a connection of its pool before it answers 503
@@ -59,6 +60,7 @@ server_argv() {
       SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" path=runtime) ;;
     go-db-read|go-db-write|go-db-contend) SERVER=(.build/db -port "$port" -pool "$pool") ;;
     go-db-read-exec|go-db-write-exec) SERVER=(.build/db -port "$port" -pool "$pool" -mode exec) ;;
+    go-db-read-begin|go-db-write-begin) SERVER=(.build/db -port "$port" -pool "$pool" -begin) ;;
     go-db-read-pipe|go-db-write-pipe)
       SERVER=(.build/db -port "$port" -pool "$pool" -mode exec -pipeline) ;;
     *) echo "unknown server $name; the servers are ${ALL_SERVERS[*]} ${DB_SERVERS[*]}" >&2; return 2 ;;

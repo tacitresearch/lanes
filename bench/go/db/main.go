@@ -106,6 +106,40 @@ func attemptPipelined(ctx context.Context, pool *pgxpool.Pool, row int64, write 
 	return value, nil
 }
 
+// attemptBeginThen is attempt with BEGIN sent with the first statement, as Lanes' driver sends
+// it: one round trip fewer, and COMMIT alone.
+func attemptBeginThen(ctx context.Context, pool *pgxpool.Pool, row int64, write bool) (value int64, err error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Release()
+	first := &pgx.Batch{}
+	first.Queue(beginSQL)
+	first.Queue(selectSQL, row).QueryRow(func(r pgx.Row) error {
+		if err := r.Scan(&value); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	if err = conn.SendBatch(ctx, first).Close(); err != nil {
+		conn.Exec(ctx, "ROLLBACK")
+		return 0, err
+	}
+	if write {
+		value++
+		if _, err = conn.Exec(ctx, upsertSQL, row, value); err != nil {
+			conn.Exec(ctx, "ROLLBACK")
+			return 0, err
+		}
+	}
+	if _, err = conn.Exec(ctx, "COMMIT"); err != nil {
+		conn.Exec(ctx, "ROLLBACK")
+		return 0, err
+	}
+	return value, nil
+}
+
 type attemptFunc func(context.Context, *pgxpool.Pool, int64, bool) (int64, error)
 
 func call(ctx context.Context, pool *pgxpool.Pool, run attemptFunc, row int64, write bool) (int64, error) {
@@ -128,6 +162,7 @@ func main() {
 	poolMax := flag.Int("pool", 64, "connections to PostgreSQL, at most")
 	mode := flag.String("mode", "cache", "cache: a prepared statement per connection, as Lanes' driver keeps; exec: parse each statement at each use")
 	pipeline := flag.Bool("pipeline", false, "BEGIN with the first statement and COMMIT with the last")
+	beginThen := flag.Bool("begin", false, "BEGIN with the first statement, as Lanes' driver sends it")
 	flag.Parse()
 	address := os.Getenv("LANES_POSTGRES")
 	if address == "" {
@@ -167,6 +202,9 @@ func main() {
 	run := attemptFunc(attempt)
 	if *pipeline {
 		run = attemptPipelined
+	}
+	if *beginThen {
+		run = attemptBeginThen
 	}
 	route := func(prefix string, write bool) {
 		http.HandleFunc(prefix, func(w http.ResponseWriter, r *http.Request) {
