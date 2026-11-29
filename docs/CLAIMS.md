@@ -297,7 +297,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Counter
 
 - The count never passes its limit, in every database the store may hold. proved: `Counter.within_always`, `Counter.preserves`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
-- limit: An increment whose result is unknown is answered `500` and is not sent again by the application: the count may or may not have changed, and the client looks before it tries again. No idempotency key makes a second try safe.
+- limit: An increment whose result is unknown is answered `504` and is not sent again by the application: the count may or may not have changed, and the client looks before it tries again. No idempotency key makes a second try safe.
 
 ## Bank
 

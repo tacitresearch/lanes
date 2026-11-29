@@ -65,7 +65,7 @@ def bridge : Http.Bridge (Relay.sig Request Int64) where
   encode
     | .answered id value => some (id, .text s!"{value}\n")
     | .failed id => some (id, .text "failed\n" 503)
-    | .unknown id => some (id, .text "unknown\n" 500)
+    | .unknown id => some (id, .text "unknown\n" 504)
     | .call _ => none
 
 /-- The value of `key=N` among the arguments. -/
