@@ -52,18 +52,26 @@ Assumed, and owed to a run in Stripe's test mode (issue #411):
 
 ## What an answer means
 
-`Stripe.interpret` reads an answer in the model's terms.
+`Stripe.interpret` reads an answer as a `Stripe.Answer`, and `Answer.modelled` says what the
+payment model makes of it.
 
-| Answer | Read as |
-| --- | --- |
-| `200` with a PaymentIntent | made, in its status |
-| `402` with a PaymentIntent | made, and declined |
-| `409`, `idempotency_error` | a repeat refused |
-| anything else | unknown |
+| Answer | `Stripe.Answer` | The model reads |
+| --- | --- | --- |
+| `200` with a PaymentIntent | `made`, in its status | made |
+| `402` with a PaymentIntent | `made`, declined | made |
+| `409`, `idempotency_error` | `refused` | a repeat refused |
+| any other `4xx` but `402` | `rejected` | unknown |
+| anything else | `uncertain` | unknown |
 
-- A `401`, a `400` and a `429` are read as unknown, though Stripe made no payment. The model has
-  no answer that says a first request did nothing. A job answered so is attempted again under its
-  key, until its attempts run out (issue #412).
+- `rejected` and `uncertain` carry the status and Stripe's error `code`, or its `type` when the
+  error has no code.
+- A `rejected` says Stripe made no payment. The model has no answer that says a first request
+  did nothing, so it reads one as unknown, which allows more than Stripe does.
+- An application's `classify` decides what a job does with each. `examples/payments` fails a
+  charge at once on a `rejected` other than a `429`, and tries again after a `429`, a
+  `refused` and an `uncertain`.
+- A world whose adapter answers with `Stripe.Answer` reads it at the model with
+  `Rpc.Server.read Answer.modelled`.
 
 ## Keys
 

@@ -79,8 +79,8 @@ def exercise (a : Account) : Async (List (String × Bool) × List Json) := do
   let (_, extra) ← send a "control:1" (order 1) ((order 1).fields ++ [("no_such_field", "1")])
   let (_, less) ← send a "control:2" (order 1) ((order 1).fields.filter (·.1 != "currency"))
   let (repeated, _) ← send a "order:0" (order 1) (order 1).fields
-  let answers := taken.map fun (r, _) => r.bind interpret
-  let id : Option (Payments.Answer String) → Option String
+  let answers := taken.map fun (r, _) => r.map interpret
+  let id : Option Answer → Option String
     | some (.made id _) => some id
     | _ => none
   return ([
@@ -89,7 +89,7 @@ def exercise (a : Account) : Async (List (String × Bool) × List Json) := do
     ("stripe on stripe-mock: a field Stripe does not have, and a payment without its currency, are refused",
       extra.status == 400 && less.status == 400),
     ("stripe on stripe-mock, known: it reads no idempotency key, and answers a repeat with another payment",
-      (id (repeated.bind interpret)).isSome && id (repeated.bind interpret) != (answers.head?.bind id)),
+      (id (repeated.map interpret)).isSome && id (repeated.map interpret) != (answers.head?.bind id)),
     ("stripe on stripe-mock, known: it runs no payment, and answers a card that succeeds in requires_payment_method",
       answers.head? == some (some (.made ((answers.head?.bind id).getD "") .requiresPaymentMethod))) ],
     (taken.map (·.2) ++ [extra, less]).map Sent.json)

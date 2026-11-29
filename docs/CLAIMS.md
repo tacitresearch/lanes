@@ -174,6 +174,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 - The request that makes a payment is a form that reads back as exactly the payment's fields, under the idempotency key given; it is the request Stripe's Python library sends, and one stripe-mock's validator takes. proved: `Lanes.Stripe.call_form`, `Lanes.Stripe.call_key`. tested: `Tests/Oracle/Stripe.lean`, `oracles/stripe/stripe-mock.jsonl`
 - Two jobs never share an idempotency key at Stripe, of one application or of two, and every attempt of a job carries the job's. proved: `Lanes.Stripe.jobKey_injective`. trusts: "The Stripe adapter's IO"
+- A `4xx` of Stripe's other than a `402` is read as a repeat refused or as rejected under its status, never as uncertain; and only such an answer is read as rejected. A `401`, a `400` and a `429` are rejected with Stripe's error code. proved: `Lanes.Stripe.interpret_4xx`, `Lanes.Stripe.interpret_rejected`. tested: `Tests/Stripe.lean`
 - An attempt is sent only before Stripe forgets a key first sent when the job's work was made. proved: `Lanes.Stripe.sendable_live`. trusts: the wall clocks of the instances that wrote and attempt the job ("The Stripe adapter's IO")
 - A webhook is taken only when its header carries the HMAC, under the endpoint's secret, of its body and a time no more than the tolerance ago; the check agrees with Stripe's Python library on generated headers. proved: `Lanes.Stripe.verified_signed`. trusts: HMAC-SHA-256 is a pseudorandom function ("Cryptography"). tested: `Tests/Oracle/Stripe.lean`
 - An event read from a webhook is one the payment model reports, and a status reads back from Stripe's name for it. proved: `Lanes.Stripe.event?_reported`, `Lanes.Payments.Status.ofWire?_wire`
@@ -259,7 +260,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Jobs, the outbox and acting once
 
 - Where every transaction of the application keeps every job of the table, with its id and work (`Queue.Keeps`), and the table starts with no id under two works, no effect is sent for a transaction that did not commit, for every environment, restarts included. proved: `Lanes.Db.Worker.committed_only`
-- With a receiver that honours idempotency keys, each job takes effect at most once, however often it is attempted. proved: `Lanes.Db.Worker.once_each`. trusts: the adapter sends one key for every attempt of a job ("The worker of a jobs table")
+- With a receiver that honours idempotency keys, each job takes effect at most once, however often it is attempted, whatever more than the model's answers the adapter's say. proved: `Lanes.Db.Worker.once_each`, `Lanes.Rpc.outside_read`. trusts: the adapter sends one key for every attempt of a job ("The worker of a jobs table")
 - With one attempt per job (`attempts_max := 1`, no period), a service that takes no key has each effect at most once. checked: `Tests/Worker.lean`
 - A job is leased to one claim: a claim of a job that is not pending, or not yet due, changes nothing and answers no job. proved: `Lanes.Db.Jobs.Queue.claim_stale`
 - In a table with one job per key, a claim that answers a job leaves every job of its id due `lease_ms` after the claim's time (in `Int64`, as the row holds it) with its lease counted once more, and a claim of that job before that time changes nothing and answers no job. proved: `Lanes.Db.Jobs.Queue.claim_leases`, `Lanes.Db.Jobs.Queue.claim_held`, `Lanes.Db.Jobs.Queue.one_per_key`
@@ -393,6 +394,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Payments
 
 - The service makes at most one payment for each order, in every run, under every fault the payment model allows, with retries, lost commits and process restarts. proved: `Shop.charged_at_most_once`. trusts: "Models of external services"
+- A charge is failed at once only when Stripe rejected it with a status other than `429`, and its job's note is the status and Stripe's error code; a `429`, a repeat refused and an uncertain answer are tried again. proved: `Shop.classify_fatal`. tested: `examples/payments/Check.lean`
 - A webhook about the payment the shop made for a charge names that charge; one about another shop's payment, or without the shop's name, says nothing; and a webhook changes only an order of its payment's amount. proved: `Shop.hook?_create`, `Shop.hook?_other`, `Shop.hook?_named`, `Shop.settle_amount`
 - Served on PostgreSQL with a fake Stripe, an order is charged once, under one key, when the first attempt is refused and when its answer is lost, is paid by the webhook alone, and is not charged once its key's time is past. tested: `examples/payments/Check.lean`
 - limit: `Shop.charged_at_most_once` is of the model, whose keys do not expire. At Stripe it holds while wall clocks are right to within the 12 hours between `Config.key_ms` and Stripe's 24.

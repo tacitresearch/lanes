@@ -15,10 +15,12 @@ method and the metadata, with the account's secret key as a bearer token and an 
 `Idempotency-Key`, answered with a PaymentIntent or an error. The form is proved to read back as
 exactly the fields given (`call_form`), under the key given (`call_key`).
 
-What the answer means is said in the terms of `Lanes.Payments`, the model (`interpret`): a
-PaymentIntent, in a `200` or in the error of a `402`, is a payment made, in its status; a `409`
-and an `idempotency_error` are a repeat refused, with no effect; every other answer is
-`unknown`, since nothing in the model says a first request made no payment.
+What Stripe answered is an `Answer` (`interpret`): a PaymentIntent, in a `200` or in the error
+of a `402`, is a payment made, in its status; a `409` and an `idempotency_error` are a repeat
+refused, with no effect; any other `4xx` is `rejected`, with its status and Stripe's error code,
+and Stripe made no payment; every other answer is `uncertain`. The payment model
+(`Lanes.Payments`) has no answer that says a first request made no payment, so it reads both of
+the last two as `unknown` (`Answer.modelled`).
 
 The client makes a payment it can finish: confirmed at once, by a method Stripe charges with
 the customer absent. It does not read a PaymentIntent's `client_secret`, so it makes none for a
@@ -129,24 +131,47 @@ def sendable (key_ms : Fin keyLifetime_ms) (made_ms now_ms : Nat) : Bool :=
 
 def str? (j : Json) (name : String) : Option String := (j.getObjVal? name >>= Json.getStr?).toOption
 
+inductive Answer where
+  | made (id : String) (status : Status)
+  /-- A repeat under a key refused, with no effect. -/
+  | refused
+  /-- A `4xx`: Stripe made no payment. The code is the error's `code`, else its `type`, or `""`. -/
+  | rejected (status : Nat) (code : String)
+  /-- Any other answer: the payment may have been made. -/
+  | uncertain (status : Nat) (code : String)
+  deriving DecidableEq, Repr, Hashable
+
 /-- The payment a PaymentIntent is. -/
-def intent? (j : Json) : Option (Payments.Answer String) :=
+def intent? (j : Json) : Option Answer :=
   if str? j "object" = some "payment_intent" then
     (str? j "id").bind fun id => ((str? j "status").bind Status.ofWire?).map (.made id)
   else none
 
+def errorCode (error : Json) : String := ((str? error "code").orElse fun _ => str? error "type").getD ""
+
+def refusal (status : Nat) (code : String) : Answer :=
+  if 400 ≤ status ∧ status < 500 ∧ status ≠ 402 then .rejected status code else .uncertain status code
+
 /-- What an error says: a repeat under a key refused, or, in a `402`, a payment made and
 declined. -/
-def failure? (status : Nat) (error : Json) : Option (Payments.Answer String) :=
-  if status = 409 ∨ str? error "type" = some "idempotency_error" then some .refused
-  else if status = 402 then (error.getObjVal? "payment_intent").toOption.bind intent?
-  else none
+def failure (status : Nat) (error : Json) : Answer :=
+  if status = 409 ∨ str? error "type" = some "idempotency_error" then .refused
+  else (if status = 402 then (error.getObjVal? "payment_intent").toOption.bind intent? else none).getD
+    (refusal status (errorCode error))
 
-/-- The answer as the payment model has it, or `none` for one that says nothing the model has:
-the payment may have been made. -/
-def interpret (r : Response) : Option (Payments.Answer String) :=
-  ((String.fromUTF8? r.body).bind fun s => (Json.parse s).toOption).bind fun j =>
-    if r.status = 200 then intent? j else (j.getObjVal? "error").toOption.bind (failure? r.status)
+def interpret (r : Response) : Answer :=
+  let j := ((String.fromUTF8? r.body).bind fun s => (Json.parse s).toOption).getD .null
+  if r.status = 200 then (intent? j).getD (.uncertain 200 "")
+  else
+    match (j.getObjVal? "error").toOption with
+    | some error => failure r.status error
+    | none => refusal r.status ""
+
+def Answer.modelled : Answer → Rpc.Reply (Payments.Answer String)
+  | .made id status => .answer (.made id status)
+  | .refused => .answer .refused
+  | .rejected .. => .unknown
+  | .uncertain .. => .unknown
 
 /-! ## Webhooks -/
 

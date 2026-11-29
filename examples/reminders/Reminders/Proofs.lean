@@ -82,6 +82,6 @@ theorem delivered_once {D S E : Type} (clients : Outside (Worker.sig Asked Answe
     (hd : (Worker.world clients dbcfg (store config) (Db.empty schema) (Idempotent.server inner refusal)
       (ctxs := ctxs)).after events = some d)
     (id : Int64) : (d.2.server.slots.filter fun slot => slot.key == some id).length ≤ 1 :=
-  Worker.once_each clients dbcfg (store config) _ inner refusal hd id
+  Worker.once_each clients dbcfg (store config) _ inner refusal .answer hd id
 
 end Reminders

@@ -17,9 +17,10 @@ through a payment service (`Lanes.Payments`) from an outbox (`Lanes/Db/Jobs.lean
   runs again, places the order once; an order placed twice under two keys is refused the second
   time.
 - **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's id as the payment's
-  idempotency key, again after a backoff while the service refuses or does not answer, and
-  again under the same key after a restart. Its attempt is named by the job and its lease, not
-  by a counter that a restart sets back. The payment is a PaymentIntent at Stripe
+  idempotency key, again after a backoff while the service refuses for now or does not answer,
+  and again under the same key after a restart. A charge Stripe rejects (a `401`, a `400`) is
+  failed at once, and its job's note is the status and Stripe's error code (`classify`). Its
+  attempt is named by the job and its lease, not by a counter that a restart sets back. The payment is a PaymentIntent at Stripe
   (`Config.create`), with the shop's name, the order and when it was placed in its metadata.
   A charge is sent only within `Config.key_ms` of its order's placing (`Stripe.sendable`):
   Stripe forgets a key after 24 hours, and a charge that old is left failed, for a person to
@@ -171,10 +172,14 @@ def queries : Queries handler
 /-! ## The worker -/
 
 /-- A payment made, in whatever status, is the charge done: what it comes to, a webhook tells.
-A refusal is a repeat while the first is being handled: try again. -/
-def classify : Answer → Verdict
+A refusal is a repeat while the first is being handled: try again, as after a `429` and an
+answer that leaves the payment uncertain. Any other rejection no attempt will mend. -/
+def classify : Stripe.Answer → Verdict
   | .made _ _ => .ok
   | .refused => .retry "refused for now"
+  | .rejected status code =>
+    if status = 429 then .retry s!"{status} {code}" else .fatal s!"{status} {code}"
+  | .uncertain status code => .retry s!"{status} {code}"
 
 structure Config where
   jobs : Jobs.Config := { attempts_max := 5, lease_ms := 30000, backoff_ms := 1000 }
@@ -193,7 +198,7 @@ structure Config where
   /-- The customer the method is saved to. -/
   customer : Option String := none
 
-def Config.worker (config : Config) : Worker.Config Answer :=
+def Config.worker (config : Config) : Worker.Config Stripe.Answer :=
   { jobs := config.jobs, attempt_ms := config.attempt_ms, claim_ms := config.attempt_ms, classify }
 
 /-- The payment Stripe is asked to make for a charge. Its metadata names the shop, the order
@@ -229,7 +234,7 @@ def event : Action → Option Webhook
   | .webhook w => some w
   | _ => none
 
-abbrev sig := Worker.sig Action Reply Charge Answer
+abbrev sig := Worker.sig Action Reply Charge Stripe.Answer
 
 abbrev worker (config : Config) : System sig :=
   Worker.system (Q := Action) (A := Reply) (W := Charge) config.worker
@@ -241,11 +246,13 @@ def service (maxDeliveries : Nat) :
   Effects.service Payments.lifecycle maxDeliveries
 
 /-- The worker's outsides: any clients, the store with the shop's transactions, each call at one
-of the contexts `ctxs` gives it, and the payment service, which sends the webhooks. -/
+of the contexts `ctxs` gives it, and the payment service, which sends the webhooks and reads
+what Stripe answered as `Stripe.Answer.modelled` says. -/
 def world {D : Type} (clients : Outside sig D) (dbcfg : Db.Config) (config : Config) (start : Db)
     (maxDeliveries : Nat)
     (ctxs : Db.Call (Action ⊕ Req) → List (Handler.Ctx (store config).ids) := fun _ => [{}]) :=
-  Worker.world clients dbcfg (store config) start (service maxDeliveries) event ctxs
+  Worker.world clients dbcfg (store config) start ((service maxDeliveries).read Stripe.Answer.modelled)
+    event ctxs
 
 /-- The payments the service may have made for `order`, seen by the shop or not. -/
 def chargesFor {S : Type} (held : Rpc.State (Idempotent.State Int64 Charge Answer S)) (order : Int64) : Nat :=
