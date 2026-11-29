@@ -36,7 +36,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The runtime shell
 
-`Lanes/Runtime/IO/Shell.lean`, 700 lines
+`Lanes/Runtime/IO/Shell.lean`, 695 lines
 
 - **Does:** It runs the actors on worker threads, with a thread for the timers and a watchdog.
 - **Trusted:**
@@ -61,7 +61,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 982 lines
+`Lanes/Web/IO/Server.lean`, 968 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -92,7 +92,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Waiting for a stop signal
 
-`Lanes/Runtime/IO/Signal.lean`, 55 lines
+`Lanes/Runtime/IO/Signal.lean`, 51 lines
 
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
