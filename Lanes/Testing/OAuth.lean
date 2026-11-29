@@ -237,9 +237,10 @@ def Fake.handle (f : Fake) (r : Request) : IO Response := do
 /-- `handle`, and under `slow/` the same after 2.5 s: a token endpoint that answers after a
 sign-in's ticket expired. -/
 def Fake.answer (f : Fake) (r : Request) : IO Response := do
-  match r.path with
-  | "slow" :: path => IO.sleep 2500; f.handle { r with path }
-  | _ => f.handle r
+  if r.path.head? == some "slow" then
+    IO.sleep 2500
+    f.handle { r with path := r.path.drop 1 }
+  else f.handle r
 
 /-- Makes the provider's RSA key and its JWK Set in `dir`, with a second key of another type
 under the same `kid`, which a sign-in must not take for it. -/

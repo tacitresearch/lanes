@@ -412,7 +412,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 121 lines
+`Lanes/Web/IO/SignIn.lean`, 124 lines
 
 - **Trusted:**
   - It prints nothing.
