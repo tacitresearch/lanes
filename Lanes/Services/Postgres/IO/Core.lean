@@ -70,6 +70,9 @@ structure Line (Q A : Type) where
   socket : UInt32
   cfg : Conn.Config
   conn : Postgres.Conn
+  tls : Option Tls.Session := none
+  /-- The session's handshake is not done. -/
+  shaking : Bool := false
   /-- The socket has become writable once: it is connected. -/
   connected : Bool := false
   opened : Bool := false
@@ -99,7 +102,7 @@ open Core in
 structure Core (Q A : Type) where
   store : Store Q A
   seat : Cores.Seat A
-  address : ByteArray
+  address : BaseIO ByteArray
   policy : Lanes.Pool.Config
   counts : Option Counts
   pool : IO.Ref Lanes.Pool.State
@@ -149,13 +152,50 @@ def shut (core : Core Q A) (line : Line Q A) : BaseIO (Line Q A) := do
   core.seat.close line.socket
   return { line with closed := true, out := .empty, sent := 0 }
 
-/-- Write what waits, to a socket that is connected. -/
-def write (line : Line Q A) (bytes : ByteArray) : BaseIO (Option (Line Q A)) := do
+/-- Write bytes as they are, to a socket that is connected. -/
+def writeRaw (line : Line Q A) (bytes : ByteArray) : BaseIO (Option (Line Q A)) := do
   if line.closed then return some line
   if !line.connected then return some { line with out := line.out ++ bytes }
   match ← Cores.push line.socket line.out line.sent bytes with
   | some (out, sent) => return some { line with out, sent }
   | none => return none
+
+/-- Write what the connection sends, through the session if there is one. -/
+def write (line : Line Q A) (bytes : ByteArray) : BaseIO (Option (Line Q A)) := do
+  let some bytes ← Channel.encrypt line.tls bytes | return none
+  writeRaw line bytes
+
+/-- A session with the server, its first bytes sent; or why there is none. -/
+def beginTls (core : Core Q A) (line : Line Q A) : BaseIO (Except String (Line Q A)) := do
+  let cfg := core.store.pool.cfg
+  let name := cfg.serverName.getD cfg.host
+  let make : IO Tls.Session := do
+    let session ← match cfg.sslmode with
+      | .verifyFull => Tls.Session.start cfg.trust name ["postgresql"]
+      | .require | .disable => Tls.Session.startChain cfg.trust name ["postgresql"]
+    discard session.handshake
+    return session
+  match ← make.toBaseIO with
+  | .error e => return .error (toString e)
+  | .ok session =>
+    match ← writeRaw line (← Channel.pending (some session)) with
+    | some line => return .ok { line with tls := some session, shaking := true }
+    | none => return .error "the server closed the connection"
+
+/-- The handshake goes on with what the session was fed: what the connection is told, once it
+is done or has failed. -/
+def shake (line : Line Q A) (session : Tls.Session) : BaseIO (Line Q A × Option Conn.Event) := do
+  let went ← session.handshake.toBaseIO
+  let some line ← writeRaw line (← Channel.pending (some session))
+    | return (line, some (.insecure "the server closed the connection"))
+  match went with
+  | .ok false => return (line, none)
+  | .error e => return (line, some (.insecure (toString e)))
+  | .ok true =>
+    match ← (do return (← session.peer, ← session.alpn)).toBaseIO with
+    | .ok (peer, alpn) =>
+      return ({ line with shaking := false }, some (.secured (Certificate.endPoint peer) alpn))
+    | .error e => return (line, some (.insecure (toString e)))
 
 /-- Do what the connection answered, and what the attempt on it answers to each reply. -/
 def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Action) :
@@ -211,7 +251,16 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
               line := { line with use := .idle }
               core.push (.pool (.checkin id line.conn.reusable))
               core.push (.ended job attempt)
-      | .close _ | .startTls =>
+      | .startTls =>
+        match ← core.beginTls line with
+        | .ok l => line := l
+        | .error why =>
+          let conn := line.conn
+          line := { line with conn := {} }
+          let (conn, more) := Conn.step line.cfg conn (.insecure why)
+          line := { line with conn }
+          todo := more ++ todo
+      | .close _ =>
         line ← core.shut line
         if line.opened then core.push (.pool (.checkin id false))
         else if (← core.opening.modifyGet fun l => (l.contains id, l.erase id)) then
@@ -232,14 +281,14 @@ def keep (core : Core Q A) (id : Nat) (line : Line Q A) : BaseIO Unit := do
 /-- Open a connection: the pool is told `opened` when the server is ready for requests, or
 `failed`. -/
 def open_ (core : Core Q A) : BaseIO Unit := do
-  let socket ← Loop.connect core.address core.store.pool.cfg.port
+  let socket ← Loop.connect (← core.address) core.store.pool.cfg.port
   if socket == Loop.failed then return ← core.push (.pool .failed)
   if !(← core.seat.watch socket) then
     Loop.close socket
     return ← core.push (.pool .failed)
   let id ← core.number
   let nonce := Base64.encode .std ((← (randomBytes 18).toBaseIO).toOption.getD .empty)
-  let cfg := { core.store.pool.cfg.conn with nonce, encryption := .plain }
+  let cfg := { core.store.pool.cfg.conn with nonce, encryption := core.store.pool.cfg.encryption }
   let (conn, actions) := Conn.start cfg
   core.sockets.modify (·.insert socket id)
   core.opening.modify (id :: ·)
@@ -275,15 +324,34 @@ def ready (core : Core Q A) (socket : UInt32) (flags : UInt64) : BaseIO Unit := 
   if flags &&& 1 != 0 then
     repeat
       if line.closed then break
-      let want := min (line.conn.room line.cfg) 65536
-      match ← Loop.read line.socket want.toUSize with
-      | .bytes b =>
-        let short := b.size < want
-        line ← core.tell id line (.received b)
-        if short && flags &&& 4 == 0 then break
-      | .again => break
-      | .ended => line ← core.tell id line .ended
-      | .broken => line ← core.tell id line .broken
+      match line.tls, line.shaking with
+      | some session, true =>
+        match ← Loop.read line.socket 65536 with
+        | .bytes raw =>
+          let fed ← (session.feed raw).toBaseIO
+          let (l, told) ← match fed with
+            | .ok () => shake line session
+            | .error e => pure (line, some (Conn.Event.insecure (toString e)))
+          line := l
+          if let some event := told then line ← core.tell id line event
+        | .again => break
+        | .ended => line ← core.tell id line .ended
+        | .broken => line ← core.tell id line .broken
+      | tls, _ =>
+        let want := min (line.conn.room line.cfg) 65536
+        let got ← Channel.read line.socket tls want.toUSize
+        match ← writeRaw line (← Channel.pending tls) with
+        | some l => line := l
+        | none =>
+          line ← core.tell id line .broken
+          break
+        match got with
+        | .bytes b =>
+          unless b.isEmpty do line ← core.tell id line (.received b)
+          if Channel.drained tls.isSome (flags &&& 4 != 0) want b.size then break
+        | .again => break
+        | .ended => line ← core.tell id line .ended
+        | .broken => line ← core.tell id line .broken
   core.keep id line
 
 /-! ## A call -/
@@ -409,9 +477,9 @@ def stop (core : Core Q A) : BaseIO Unit := do
 
 end Core
 
-/-- The store on a core's loop, its connections to `address`, of 4 bytes or 16: what
-`Http.serveCores` gives each core. -/
-def Store.backend {Q A : Type} (st : Store Q A) (address : ByteArray) : Cores.Backend Q A :=
+/-- The store on a core's loop, each new connection to what `address` gives then, of 4 bytes or
+16: what `Http.serveCores` gives each core. -/
+def Store.backend {Q A : Type} (st : Store Q A) (address : BaseIO ByteArray) : Cores.Backend Q A :=
   fun seat => do
     let policy : Lanes.Pool.Config := {
       max := max 1 (st.pool.policy.max / seat.cores)
