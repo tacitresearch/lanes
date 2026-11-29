@@ -603,8 +603,7 @@ private def ticker {system : System τ} [Hashable τ.Id] (server : Server system
 /--
 The server's loop, for any runtime behind the gate: `enter` is how a request the gate admitted
 enters `system`, and `onOutput` says of each output whether it is a response, which the gate
-reads (`Gate.step`'s `answer`), or something else to do. A runtime that ends on an error takes
-the server down with it: requests in flight are answered `503`, and `Server.wait` throws.
+reads (`Gate.step`'s `answer`), or something else to do.
 
 Which id a request gets, who waits on it and who is answered is `Waiting`, pure and proved: ids
 are handed out in order from 0, never twice in one process. A restart starts the system afresh
@@ -825,15 +824,6 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
       | none =>
         if (← server.connections.atomically (return (← get).count.stopping)) then break
         Async.sleep 50
-  if let some runtime := runtime then
-    background do
-      if (← runtime.ended).isSome then
-        for (_, waiter) in ← desk.atomically (modifyGet fun d =>
-            let (all, waiting) := d.waiting.drain
-            (all, { d with waiting })) do waiter busy
-        shutDown server
-        awaitConnections server
-        server.finish
   return server
 
 /-- Serve `sys` behind a gate it shares the process with other things: an output of `sys` that
@@ -918,12 +908,9 @@ def trace (server : Server system) : BaseIO (Array (Event τ)) :=
   | some runtime => runtime.trace
   | none => pure #[]
 
-/-- Returns when the server has shut down, and throws if the runtime ended on an error, so that a
-`main` that waits here exits with a failure and can be started again. -/
+/-- Returns when the server has shut down. -/
 def wait (server : Server system) : Async Unit := do
   discard <| await server.down.result?
-  if let some runtime := server.runtime then
-    if let some e ← runtime.ended then throw e
 
 /-- Wait for SIGHUP, from `next` on, and at each `reloadTls`, until `hup` is stopped. A reload
 that fails is said on stderr, with OpenSSL's reason, and changes nothing. -/
@@ -938,8 +925,7 @@ private def reloadOnHangup (server : Server system) (hup : Signal.Waiter) (next 
 
 private def awaitStop (server : Server system) (drain_ms : Nat) (listening : IO Unit) :
     Async Unit := do
-  if (← awaitStopSignal (discard <| await server.down.result?) listening).isSome then
-    return ← server.wait
+  if (← awaitStopSignal server.wait listening).isSome then return
   let mut phase := Shutdown.Phase.serving
   let mut event := Shutdown.Event.signal (← IO.monoMsNow)
   repeat
