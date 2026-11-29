@@ -77,8 +77,11 @@ private def identify (s : SignIn) (p : Provider) (c : Client) (t : Ticket) (now 
     let keys ← keysFor s p jwks token.kid now
     return Callback.known s.config.settings c s.key t now issuers keys token
   | .users urls read access => do
-    let answers ← urls.mapM fun url =>
-      call s.config.http url .get [("authorization", s!"Bearer {access.reveal}")]
+    let mut answers := []
+    for _ in urls do
+      let some url := Callback.next urls answers | break
+      let answered ← call s.config.http url .get [("authorization", s!"Bearer {access.reveal}")]
+      answers := answers ++ [answered]
     return Callback.told read answers
 
 def finish (s : SignIn) (p : Provider) (c : Client) (r : Request) :

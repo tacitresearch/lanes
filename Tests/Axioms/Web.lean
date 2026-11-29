@@ -22,6 +22,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.OAuth.Callback.done_ok_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Callback.done_ok_iff
 
+/-- info: 'Lanes.OAuth.Callback.done_used' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.OAuth.Callback.done_used
+
 /-- info: 'Lanes.OAuth.Callback.accepted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.OAuth.Callback.accepted
 

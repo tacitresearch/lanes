@@ -69,6 +69,13 @@ def known (settings : Settings) (client : Client) (key : Hmac.Key) (t : Ticket) 
   | .error why => .error (.idToken why)
   | .ok id => .ok (id.under issuers)
 
+/-- The user API's URL to call next, given the answers so far: none once an answer is refused, or
+when every URL has answered, so a sign-in stops at the first failure. -/
+def next (urls : List String) (answers : List (Option Response)) : Option String :=
+  match answers.mapM userAnswer with
+  | .error _ => none
+  | .ok _ => urls[answers.length]?
+
 def told (read : List Json → Except String Identity) (answers : List (Option Response)) :
     Except Refusal Identity :=
   match answers.mapM userAnswer with
@@ -173,6 +180,12 @@ theorem done_ok_iff {used after : Used} {limit later_ms : Nat} {t : Ticket} {id 
       used.claim limit later_ms t = (after, .ok ()) ∧ accepted = id := by
   unfold done
   split <;> rename_i h <;> simp [h, eq_comm, and_comm]
+
+/-- A refusal keeps the states used as the claim leaves them, so a state is refused again after. -/
+theorem done_used {used : Used} {limit later_ms : Nat} {t : Ticket} {id : Identity} :
+    (done used limit later_ms t id).2 = (used.claim limit later_ms t).1 := by
+  unfold done
+  split <;> rename_i h <;> simp [h]
 
 /-- A sign-in by an ID token is accepted only with the ticket of its browser's cookie, for the
 callback's state and provider, claimed before it expires, and with a token that a key of the

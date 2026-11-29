@@ -420,8 +420,16 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - Its key and the state of each sign-in begun are 32 random bytes.
   - It calls the URLs of the provider it was configured with.
   - A callback's request enters only through `withIdentity`, without its query.
-  - It gives each stage of `Lanes/Web/Auth/Callback.lean` the ticket of the first and the
-    answer of the call the stage before asked for, and decides nothing between them.
+  - It gives each stage of `Lanes/Web/Auth/Callback.lean` what the stage before gave and the
+    answer of the call it asked for, and decides nothing between them:
+    - `arrived` the provider's name, the states used as the callback arrives, and the time it
+      arrived;
+    - the token endpoint the form `arrived` gave, and `exchanged` its answer;
+    - `known` the ticket `arrived` gave, the time the callback arrived, the issuers `exchanged`
+      named, and the keys `Keys.claim` and `Keys.put` gave under the provider's name;
+    - the user API the URLs `Callback.next` names, in turn, until it names none, and `told`
+      their answers;
+    - `done` the ticket `arrived` gave and a time read after the identity was known.
   - The claim of a state and each decision on a provider's keys is one `modifyGet`.
   - A call that fails for a reason other than no answer from the provider is the server's
     `500`.

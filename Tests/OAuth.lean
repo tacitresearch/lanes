@@ -262,6 +262,19 @@ def callbackTests : List (String × Bool) :=
         && refusal (Callback.done used 2 (t.expires_ms - 1) t id).1 == some .used
         && refusal (Callback.done {} 2 t.expires_ms t id).1 == some .expired
         && (Callback.done {} 2 t.expires_ms t id).2.states.isEmpty),
+    ("oauth callback: a state refused as used stays used, so a third callback is refused too",
+      let (_, used) := Callback.done {} 2 2000 t id
+      let (second, used) := Callback.done used 2 2001 t id
+      refusal second == some .used && refusal (Callback.done used 2 2002 t id).1 == some .used
+        && refusal (arrived code (some cookie) 2003 used) == some .used),
+    ("oauth callback: the user API is asked URL by URL, and no more after an answer refused",
+      let user : Response := .text "{}"
+      let urls := ["u1", "u2", "u3"]
+      Callback.next urls [] == some "u1" && Callback.next urls [some user] == some "u2"
+        && Callback.next urls [some user, some user, some user] == none
+        && Callback.next urls [none] == none
+        && Callback.next urls [some user, some (.text "{}" 500)] == none
+        && Callback.next urls [some user, some (.text "not json")] == none),
     ("oauth callback: the URLs a provider is called at",
       oidc.called == ["https://id.example/token", "https://id.example/jwks"]
         && { plain with source := hub }.called == ["https://id.example/token", "u1", "u2"]) ]
@@ -287,6 +300,22 @@ def keysTests : List (String × Bool) :=
         && isFetch (Keys.claim all s "id" 100 (some "k2")).1 && keys.isEmpty
         && !isFetch (Keys.claim stored s "id" 99 (some "k2")).1
         && isFetch (Keys.claim stored s "other" 0 none).1 && all.length == 1 && stored.length == 1),
+    ("oauth keys: each provider's keys are claimed, fetched and kept under its own name",
+      let k2 : Jose.Jwk := { kid := some "k2", key := .p256 .empty .empty }
+      let both : List (String × Keys) := [("a", held), ("b", { keys := [k2], fetched_ms := some 0 })]
+      let kids (all : List (String × Keys)) (provider : String) :=
+        ((all.lookup provider).getD {}).keys.map (·.kid)
+      let fetchedAt (all : List (String × Keys)) (provider : String) :=
+        (all.lookup provider).bind (·.fetched_ms)
+      let (claimed, after) := Keys.claim both s "b" 500 (some "k9")
+      let (got, put) := Keys.put after "b" 500 none
+      (match (Keys.claim both s "b" 50 (some "k2")).1 with
+        | .use keys => keys.map (·.kid) == [some "k2"]
+        | .fetch => false)
+        && isFetch claimed && after.length == 2 && kids after "a" == [some "k1"]
+        && fetchedAt after "a" == some 0 && fetchedAt after "b" == some 500
+        && got.map (·.kid) == [some "k2"] && put.length == 2
+        && kids put "a" == [some "k1"] && kids put "b" == [some "k2"]),
     ("oauth keys: a fetch that was not answered keeps a provider's keys",
       let all := [("id", held)]
       (Keys.put all "id" 500 none).1.length == 1
@@ -600,7 +629,9 @@ def live : Async (List (String × Bool)) := do
     let discovered := Discovery.read (text found)
     let signIn ← SignIn.start {
       providers := [(p.oidc "id", p.client origin "id"), (p.userApi "hub", p.client origin "hub"),
-          ({ p.oidc "silent" with token := "http://127.0.0.1:1/token" }, p.client origin "silent")]
+          ({ p.oidc "silent" with token := "http://127.0.0.1:1/token" }, p.client origin "silent"),
+          ({ p.oidc "bare" with source := .idToken [p.issuer] (p.at "bare/jwks") },
+            p.client origin "bare")]
         ++ (discovered.map fun d => (d.provider "found", p.client origin "found")).toList
       secure := false, http := { timeout_ms := 5000 } }
     let app ← serve (Server.system Tests.Web.mute) appBridge { port := 0 }
@@ -635,6 +666,15 @@ def live : Async (List (String × Bool)) := do
       let denied ← anon.get ["sign-in", "id", "callback"]
         [("error", "access_denied"), ("state", (get (queryOf (location begun)) "state").getD "")]
       let (silent, _, _) ← flow appPort p "silent" .good
+      let (bare, _, _) ← flow appPort p "bare" .good
+      let lateIn ← SignIn.start {
+        providers := [({ p.userApi "late" with token := p.at "slow/api/token" }, p.client origin "late")]
+        settings := { ttl_ms := 2000 }, secure := false, http := { timeout_ms := 5000 } }
+      let lateApp ← serve (Server.system Tests.Web.mute) appBridge { port := 0 }
+        (arrive := some lateIn.arrive)
+      let late ← Testing.OAuth.signIn (← Browser.new (lateApp.port.getD 0) origin) p "late"
+        { subject := "42", login := "octo" }
+      lateApp.stop
       let unparsed ← (SignIn.start { providers :=
         [({ p.oidc "id" with token := "ftp://id.example/token" }, p.client origin "id")] }).toBaseIO
       let secureIn ← SignIn.start {
@@ -684,6 +724,10 @@ def live : Async (List (String × Bool)) := do
         ("oauth live: an error from a browser that began no sign-in is not told as the provider's",
           refused forgedError "no sign-in waits" && !shows forgedError "555"),
         ("oauth live: a token endpoint that does not answer is a refusal", refused silent "no answer"),
+        ("oauth live: a provider whose JWK Set gives no keys is not lent another provider's",
+          refused bare "unknownKey"),
+        ("oauth live: a sign-in whose ticket expires while its code is exchanged is refused",
+          refused late "took too long"),
         ("oauth live: a sign-in whose provider has a URL that cannot be called does not start",
           unparsed matches .error _),
         ("oauth live: over HTTPS the ticket is a __Host- cookie, which the kit's browser carries back",
