@@ -3,10 +3,13 @@ import Lanes
 /-!
 # A counter, kept in PostgreSQL
 
-The logic: the table, one transaction per request, and the front that sends each request to the
-store. This file has no IO (Lanes rule 2.4) and no theorems, so that `Check.lean` and
-`Main.lean`, which import it, build while a proof is broken. The theorems are in
-`{{Name}}/Proofs.lean`.
+The logic: the table and one transaction per request. This file has no IO (Lanes rule 2.4) and no
+theorems, so that `Check.lean` and `Main.lean`, which import it, build while a proof is broken.
+The theorems are in `{{Name}}/Proofs.lean`.
+
+The application has no actor of its own. Its system is the library's relay
+(`Db.Relay.system Request Response`), which sends each request to the store as a call under the
+request's own id, and answers with what the store answered.
 
 The process keeps nothing: the count is a row of the table `counts`, so a restart loses nothing
 and several instances behind a load balancer share one count. A request is one transaction, run
@@ -63,53 +66,5 @@ def handler (config : Config) : Handler Request Response
       return ⟨c.value, true⟩
     else return ⟨c.value, false⟩
   | .read => do return ⟨(← current).value, true⟩
-
-/-! ## The front
-
-One actor that keeps nothing: it sends each request to the store as a call under the request's
-own id, and answers with what the store answered. -/
-
-inductive In where
-  /-- A request, numbered by the server. -/
-  | request (id : Nat) (r : Request)
-  | store (reply : Db.Reply Response)
-  deriving DecidableEq, Repr, Hashable
-
-inductive Out where
-  | call (c : Db.Call Request)
-  | answered (id : Nat) (r : Response)
-  /-- The store failed the request, or its answer is not known. -/
-  | failed (id : Nat)
-  deriving DecidableEq, Repr, Hashable
-
-abbrev sig : Signature where
-  Id := Unit
-  Msg _ := In
-  In := In
-  Out := Out
-
-def step : In → List (Effect sig ())
-  | .request id r => [.emit (.call ⟨id, r⟩)]
-  | .store ⟨id, .committed r⟩ => [.emit (.answered id r)]
-  | .store ⟨id, _⟩ => [.emit (.failed id)]
-
-def front : sig.Actor () Unit where
-  init := ()
-  step _ x := ((), step x)
-
-abbrev system : System sig where
-  State _ := Unit
-  actor _ := front
-  accept x := ⟨(), x⟩
-
-/-- How the store sees the front: its calls, and the inputs that answer them. -/
-def port : Db.Port sig Request Response where
-  call
-    | .call c => some c
-    | _ => none
-  reply r := .store r
-  replied
-    | .store r => some r
-    | _ => none
 
 end {{Name}}

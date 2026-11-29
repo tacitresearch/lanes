@@ -18,9 +18,9 @@ beside a PostgreSQL made for the run).
 ## In what order to read them
 
 1. `counter`: exactly what `lake exe lanes new counter` writes. A stateless app with a store: a
-   typed table, a migration, one pure transaction per request, a front that keeps nothing, an
-   invariant proved per transaction and model-checked beside the store's model, and a web page
-   with htmx. At the start it runs its migrations and refuses to start on tables other than the
+   typed table, a migration, one pure transaction per request, the library's relay as its
+   system, an invariant proved per transaction and model-checked beside the store's model, and a
+   web page with htmx. At the start it runs its migrations and refuses to start on tables other than the
    declared ones. `lake test` fails if it and the template differ.
 2. `bank`: accounts as actors that send each other credits. An invariant of every actor
    (`balance_nonneg`), one of the whole system (`money_conserved`), and the checker finding the

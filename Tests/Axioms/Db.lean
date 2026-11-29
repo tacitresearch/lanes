@@ -20,6 +20,19 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Retry.half_le_backoff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Retry.half_le_backoff
 
+-- Lanes.Db.RelaySound
+/-- info: 'Lanes.Db.Relay.output_relayed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Relay.output_relayed
+
+/-- info: 'Lanes.Db.Relay.call_requested' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Relay.call_requested
+
+/-- info: 'Lanes.Db.Relay.answered_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Relay.answered_committed
+
+/-- info: 'Lanes.Db.Relay.failed_replied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Relay.failed_replied
+
 -- Lanes.Db.Sound
 /-- info: 'Lanes.Db.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.invariant

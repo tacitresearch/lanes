@@ -25,12 +25,12 @@ and in `examples/rookery`:
 2. The bridge takes out what must not enter the system and parses the rest into an input
    (`Bridge.prepare`, `Bridge.decode`).
 3. The gate admits it, or answers `503` (`Http.served`).
-4. The front, an actor that keeps nothing, sends it to the store as a call under the request's
-   id.
+4. The relay, the library's actor that keeps nothing (`Db.Relay`), sends it to the store as a
+   call under the request's id.
 5. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`
    (`Postgres.Typed.Store.call`). The handler is a pure function from the request to one
    transaction (`Handler`, `Txn`).
-6. The answer comes back to the front as an input and goes out as an output, and the bridge
+6. The answer comes back to the relay as an input and goes out as an output, and the bridge
    renders it.
 
 The store tries a transaction again on a conflict. The transaction is all the request does, so
