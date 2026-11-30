@@ -23,6 +23,7 @@ KNOWN = {
     "Lanes.Db.Jobs.Config.note_max",
     "Lanes.Http.OpsConfig.requestIdMax",
     "Lanes.Pools.length_max",
+    "Lanes.Sqlite.Session.statements_max",
     "Lanes.Postgres.Database.backoffMax_ms",
     "Lanes.Postgres.Typed.Driver.backoffMax_ms",
     "Lanes.Store.Config.commits_max",
