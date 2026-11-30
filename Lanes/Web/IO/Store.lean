@@ -14,16 +14,10 @@ its counts, and its calls as an adapter of a runtime. Nothing here decides anyth
 
 - `serveProgram` starts an application's program on the store `main` chose and serves it with
   `serveCalls`.
-- `serveCalls` serves a program's calls on loops, a core each (`Http.serveCores` with the
-  store's `Loops.backend`), when the store allows it (`WebStore.loops`). A request's `arrive`
-  then runs off its core's thread. Otherwise it serves them on tasks, with `serveHandler`. It says on standard error which way it serves and, on tasks, why;
-  `Running.served` holds the same.
-- `serveStore` serves a system on the runtime. An output the port reads as a call runs on a task
-  of its own, and its result comes back as an input.
-- `serveHandler` serves an application whose logic is a handler so: the relay
-  (`Lanes/Db/Relay.lean`) behind the gate, on a runtime. It is for what a loop does not serve:
-  a store that is a function. `serveCalls` serves on loops where it can
-  (`Lanes/Web/IO/Cores.lean`).
+- `serveCalls` serves a program's calls on loops, a core each (`Http.serveCores`): by the
+  store's driver (`Loops.backend`) when the store allows it (`WebStore.loops`), else each call
+  on an offload thread (`Cores.offloaded`). A request's `arrive` runs off its core's thread. It
+  says on standard error which.
 - `Calls.handler` runs a system's calls to a store, as the adapter of `Lanes/Db/Model.lean`'s
   port.
 - `Counts` is where a driver counts its calls (`Lanes/Db/Counts.lean`), read for the server's
@@ -82,38 +76,30 @@ namespace Lanes.Http
 
 open Std.Async
 
-/-- Serve `sys` behind the gate on the runtime, its calls to the store run by `call`, each on a
-task of its own. A result that finds the inbox full is dropped, which the store's model allows
-as a lost answer. -/
-def serveStore {σ : Signature} (sys : System σ) [Hashable σ.Id] {Q A : Type} (bridge : Bridge σ)
-    (port : Db.Port σ Q A) (call : Q → Async (Db.Result A)) (config : ServerConfig := {})
-    (runtimeConfig : Runtime.Config := {}) (onOutput : σ.Out → Async Unit := fun _ => pure ())
-    (arrive : Option (Request → IO (Except Response Request)) := none) :
-    Async (Server (admittedFronted sys bridge)) := do
-  let running : IO.Promise (Option (Server (admittedFronted sys bridge))) ← IO.Promise.new
-  let out : σ.Out → Async Unit := fun o =>
-    match port.call o with
-    | some c => background do
-      let result ← try call c.request catch _ => pure .unknown
-      if let some (some server) ← await running.result? then
-        discard <| server.tryInput (port.reply { id := c.id, result })
-    | none => onOutput o
-  let server ← serveFronted sys bridge config runtimeConfig out arrive
-  running.resolve (some server)
-  return server
+/-- The configuration of a server whose store's calls are offloaded: at least `offload_max`
+offload threads, so that as many calls run at once as may be in flight. -/
+def Cores.offloadedConfig (config : ServerConfig) : ServerConfig :=
+  { config with offloadThreads := max config.offloadThreads config.offload_max }
 
-/-- Serve an application whose logic is a handler on tasks: the relay behind the gate on a
-runtime, `bridge` reading and writing its inputs and outputs, and `call` running its calls to
-the store. A call that throws is answered unknown. -/
-def serveHandler {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db.Relay.sig Q A))
-    (call : Q → Async (Db.Result A)) (config : ServerConfig := {})
-    (arrive : Option (Request → IO (Except Response Request)) := none) :
-    Async (Server (admittedFronted (Db.Relay.system Q A) bridge)) :=
-  serveStore (Db.Relay.system Q A) bridge (Db.Relay.port Q A) call config (arrive := arrive)
+/-- A program's calls run off each core's thread, each on an offload thread for as long as it
+runs (`Seat.offload`, at most `offload_max` across the cores), its result as
+`Offloaded.result` decides: for a store no loop drives, a function or PostgreSQL with
+several hosts. -/
+def Cores.offloaded {Q A : Type} (call : Q → Async (Db.Result A)) : Cores.Backend Q A :=
+  fun seat => return {
+    call := fun c => do
+      let ran ← IO.mkRef (none : Option (Db.Result A))
+      seat.offload (do ran.set (some (← (call c.request).block))) fun told => do
+        seat.reply { id := c.id, result := Offloaded.result (← ran.get) told }
+    ready := fun _ _ => pure ()
+    tick := pure ()
+    wakeAt := pure none
+    stop := pure () }
 
-/-- Serve a program's calls behind the gate: on loops when the store allows it (`loops`), on as many cores as `Cores.count` gives and the store's `cores_max` allows; else on
-tasks (`serveHandler`). It says on standard error which way it serves and, on tasks, why. The
-metrics page shows `metrics` after what `config` gives it. -/
+/-- Serve a program's calls behind the gate on loops, on as many cores as `Cores.count` gives and
+the store's `cores_max` allows: by the store's driver when it allows it (`loops`), else on
+offload threads (`Cores.offloaded`). It says on standard error which, and why. The metrics page
+shows `metrics` after what `config` gives it. -/
 def serveCalls {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db.Relay.sig Q A))
     {p : Db.Program Q A} (calls : Db.Calls p) (loops : Except String (Loops p))
     (config : ServerConfig := {})
@@ -121,19 +107,22 @@ def serveCalls {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db
     (metrics : BaseIO (List Metrics.Family) := pure []) : Async Running := do
   let given := config.ops.metrics
   let config := { config with ops := { config.ops with metrics := return (← given) ++ (← metrics) } }
-  match loops with
-  | .ok l =>
-    let count ← Cores.count config
-    let cores := match l.cores_max with
-      | some most => min count most
-      | none => count
+  let (l, why) := match loops with
+    | .ok l => (l, none)
+    | .error why => ({ backend := Cores.offloaded calls.call }, some why)
+  let count ← Cores.count config
+  let cores := match l.cores_max with
+    | some most => min count most
+    | none => count
+  match why with
+  | none =>
     let running ← serveCores bridge l.backend { config with cores } arrive
     IO.eprintln s!"lanes: serving on {cores} loops"
     return running
-  | .error why =>
-    let server ← serveHandler bridge calls.call config arrive
-    IO.eprintln s!"lanes: serving on tasks, the relay on a runtime: {why}"
-    return .ofServer server why
+  | some why =>
+    let running ← serveCores bridge l.backend (Cores.offloadedConfig { config with cores }) arrive
+    IO.eprintln s!"lanes: serving on {cores} loops, the store's calls on offload threads: {why}"
+    return running.offloadedFor why
 
 /-- Start `program` on the store `main` chose and serve its calls (`serveCalls`), with the
 store's counts on the metrics page; or the problems that stop it, which `Db.Store.start`

@@ -202,7 +202,7 @@ def served : IO (List (String × Bool)) := do
   running.stop.block
   return [
     ("sqlite store: served on loops, a core each, a call each request",
-      running.served == .loops 2 && added == (200, "1") && read == (200, "1")),
+      running.cores == 2 && added == (200, "1") && read == (200, "1")),
     ("sqlite store: 32 adds at once on loops, on its one connection in memory, each commit once",
       countedOnce adds 1 32 && readAll == (200, "33")),
     ("sqlite store: its calls on loops are counted, by every core",

@@ -25,44 +25,6 @@ variable {K Q A : Type} [BEq K] [Hashable K]
 def owner (cores : Nat) (key : K) : Nat :=
   (hash key).toNat % max 1 cores
 
-structure Waiter (Q A : Type) where
-  request : Q
-  answer : IO.Promise (Result A)
-
-/-- A store call that throws is answered unknown, so that its key goes on: it may have
-committed. -/
-def runBatches {p : Program Q A} (cfg : Config K p) (calls : Calls (program p cfg.merge cfg.bounds))
-    (state : IO.Ref (State K (Waiter Q A))) (key : K) (first : List (Waiter Q A)) : Async Unit := do
-  let mut next := some first
-  while true do
-    let some batch := next | break
-    let r ← try calls.call (batch.map (·.request)) catch _ => pure .unknown
-    let acts ← state.modifyGet fun s => let (s, acts) := s.finish cfg.bounds key r; (acts, s)
-    next := none
-    for act in acts do
-      match act with
-      | .answer w r => w.answer.resolve r
-      | .run ws => next := some ws
-
-def tasks {p : Program Q A} (cfg : Config K p) (calls : Calls (program p cfg.merge cfg.bounds)) :
-    BaseIO (Calls p) := do
-  let state ← IO.mkRef ({} : State K (Waiter Q A))
-  return { call := fun q => do
-    match cfg.key q with
-    | none => return one (← calls.call [q])
-    | some key =>
-      have : Nonempty (Result A) := ⟨.unknown⟩
-      let answer ← IO.Promise.new
-      let acts ← state.modifyGet fun s =>
-        let (s, acts) := s.arrive (A := A) cfg.bounds key { request := q, answer }; (acts, s)
-      for act in acts do
-        match act with
-        | .answer w r => w.answer.resolve r
-        | .run ws => background (runBatches cfg calls state key ws)
-      match ← await answer.result? with
-      | some r => return r
-      | none => return .unknown }
-
 end Lanes.Db.HotRows
 
 namespace Lanes.Http
@@ -173,8 +135,8 @@ def serveHotRowsCores [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
 
 /-- Start `program` with hot rows on the store `main` chose and serve it: on loops when the
 store allows it, on as many cores as `Cores.count` gives and the store's `cores_max` allows;
-else on tasks (`HotRows.tasks`, `serveHandler`). It says on standard error which way it serves
-and, on tasks, why. The metrics page shows the store's counts, which count each batch as one
+else on loops too, the store's calls on offload threads (`Cores.offloaded`), which it says on
+standard error with why. The metrics page shows the store's counts, which count each batch as one
 call. -/
 def serveHotRows {S : Type} [WebStore S] [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
     (bridge : Bridge (Relay.sig Q A)) (store : S) (program : Program Q A)
@@ -199,8 +161,10 @@ def serveHotRows {S : Type} [WebStore S] [BEq K] [Hashable K] [DecidableEq Q] [D
       IO.eprintln s!"lanes: serving on {cores} loops, with hot rows"
       return .ok running
     | .error why =>
-      let server ← serveHandler bridge (← HotRows.tasks cfg calls).call config arrive
-      IO.eprintln s!"lanes: serving on tasks, the relay on a runtime, with hot rows: {why}"
-      return .ok (.ofServer server why)
+      let cores ← Cores.count config
+      let running ← serveHotRowsCores bridge cfg (Cores.offloaded calls.call)
+        (Cores.offloadedConfig { config with cores }) arrive
+      IO.eprintln s!"lanes: serving on {cores} loops, with hot rows, the store's calls on offload threads: {why}"
+      return .ok (running.offloadedFor why)
 
 end Lanes.Http

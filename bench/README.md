@@ -57,8 +57,6 @@ The database servers answer each request with one transaction on PostgreSQL at `
   the connection's own row (`LanesDb.lean`).
 - `lanes-db-write`: a `get` and an `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
-- `lanes-db-read-runtime`, `lanes-db-write-runtime`: the same application on a runtime of one
-  worker, the relay an actor (`Http.serveStore`).
 - `go-db-read`, `go-db-write`, `go-db-contend`: the same routes on `net/http` and a pgx pool
   (`go/db/main.go`).
 - `go-db-read-exec`, `go-db-write-exec`: Go parsing each statement at each use.
@@ -114,8 +112,8 @@ Each request adds one to a key's counter and answers its new value, at `SERIALIZ
 
 - `loops`: the handler on loops, a `get` and an `upsert`. `tune` and `tunewide` are it with 20
   attempts, the longest wait 200 ms and 1,000 ms.
-- `tasks`: the same handler on tasks.
-- `lane`: on tasks, a lane a key: same-key requests of a process run one call at a time.
+- `offload`: the same handler on loops, each call on an offload thread (`Http.Cores.offloaded`).
+- `lane`: so too, a lane a key: same-key requests of a process run one call at a time.
   `batchN` runs up to N queued requests in one transaction, each request's operations in turn;
   `mergeN` runs them as one `get` and one `upsert`.
 - `inc`: one statement, `UPDATE … SET value = value + n … RETURNING`, a transaction of its own,
@@ -554,7 +552,9 @@ Requests a second at 64 / 256 / 1,024 connections. The other columns are at 256.
 
 Bench runs 46330939243 and 46337952747, at commit 4c7deb749, on the warm machine, idle; three
 runs of 10 s, medians, `POOL` 64, `WAITING` 8,192. Requests answered 2xx a second at 64 / 256
-connections, and the share failed at 256.
+connections, and the share failed at 256. `tasks`, `lane`, `batchN`, `mergeN` and `inc*` ran
+then on the server on tasks, which is gone: `offload` and the lanes now run on loops, each call on
+an offload thread, and are not measured again here.
 
 | server | one key | eight keys | Zipf | apart |
 | --- | --- | --- | --- | --- |

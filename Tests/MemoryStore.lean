@@ -8,7 +8,7 @@ import Tests.Memory
 /-!
 The store in memory as `main` chooses it (`Lanes/Web/IO/Memory.lean`): the tables it takes and
 refuses, an operation on a table it does not hold, where its calls are numbered from, its calls
-served over HTTP on loops and on tasks, and the choice of a store from `--memory`.
+served over HTTP on loops, by its driver and on offload threads, and the choice of a store from `--memory`.
 -/
 
 namespace Tests.MemoryStore
@@ -130,19 +130,37 @@ def served : IO (List (String × Bool)) := do
   let readOnLoops ← get onLoops "read"
   loops.stop.block
   let .ok calls ← (Db.Store.start store program).block
-    | return [("memory store: the program starts again for tasks", false)]
-  let tasks ← (serveCalls asks calls (.error "the test asks for tasks") { port := 0 }
-    (metrics := WebStore.metrics store)).block
-  let some onTasks := tasks.port | return [("memory store: the server reports its port", false)]
-  let addedOnTasks ← get onTasks "add"
+    | return [("memory store: the program starts again for offload threads", false)]
+  let offloaded ← (serveCalls asks calls (.error "the test asks for offload threads")
+    { port := 0, cores := 1 } (metrics := WebStore.metrics store)).block
+  let some onThreads := offloaded.port | return [("memory store: the server reports its port", false)]
+  let addedOnThreads ← get onThreads "add"
   let tally := (← counts.read).get "add"
-  tasks.stop.block
+  offloaded.stop.block
+  -- A driver of the test's: a call reaches it, and not the store's calls.
+  let viaDriver ← IO.mkRef 0
+  let recording : Cores.Backend _ _ := fun seat => return {
+    call := fun c => do
+      viaDriver.modify (· + 1)
+      seat.reply { id := c.id, result := .unknown }
+    ready := fun _ _ => pure ()
+    tick := pure ()
+    wakeAt := pure none
+    stop := pure () }
+  let driven ← (serveCalls asks calls (.ok { backend := recording }) { port := 0, cores := 1 }).block
+  let some onDriver := driven.port | return [("memory store: the server reports its port", false)]
+  discard <| get onDriver "add"
+  driven.stop.block
+  let throughDriver := (← viaDriver.get) == 1 && driven.offloaded.isNone
+    && ((← counts.read).get "add").calls == tally.calls
   return [
+    ("memory store: a program whose store gives a driver is served by it, not on offload threads",
+      throughDriver),
     ("memory store: served on loops, a core each",
-      loops.served == .loops 2 && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
-    ("memory store: its calls served on tasks are calls of the same store",
-      (tasks.served matches .tasks _) && addedOnTasks == (200, "2")),
-    ("memory store: its counts are every core's and every task's",
+      loops.cores == 2 && loops.offloaded.isNone && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
+    ("memory store: its calls served on offload threads are calls of the same store",
+      offloaded.cores == 1 && offloaded.offloaded.isSome && addedOnThreads == (200, "2")),
+    ("memory store: its counts are every core's and every offloaded call's",
       tally.calls == 2 && tally.committed == 2) ]
 
 def live : IO (List (String × Bool)) :=
