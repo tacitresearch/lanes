@@ -144,7 +144,7 @@ figure with its date, commit and machine.
 ## Quick start
 
 You need [elan](https://github.com/leanprover/elan), which installs Lean and Lake, and a C
-compiler; to run an app, PostgreSQL. The cryptography and TLS come from the OpenSSL in Lean's
+compiler; to keep what an app holds past its process, PostgreSQL. The cryptography and TLS come from the OpenSSL in Lean's
 toolchain, so there is no library to install:
 
 ```bash
@@ -158,9 +158,12 @@ git clone https://github.com/tacitresearch/lanes
 cd lanes
 lake exe lanes new my-app --dir ../my-app   # builds the `lanes` command, under a minute
 cd ../my-app
-lake test            # builds Lanes and the app (minutes, once), runs the model check and the proofs
-PGHOST=localhost PGUSER=postgres lake exe my-app   # serves http://127.0.0.1:8080
+lake test            # builds Lanes and the app (minutes, once): the model check, the proofs, the app in memory
+lake exe my-app --memory                           # serves http://127.0.0.1:8080; the count ends with the process
+PGHOST=localhost PGUSER=postgres lake exe my-app   # serves it on PostgreSQL
 ```
+
+Given neither `--memory` nor a database, the app refuses to start and says both.
 
 The app gets Lanes from GitHub, not from the clone, which it does not need once the app is
 made. Its `lakefile.toml` requires the release tag the clone is at, or else the clone's commit,

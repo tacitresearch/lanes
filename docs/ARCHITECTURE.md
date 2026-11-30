@@ -111,6 +111,11 @@ A store is behind an interface.
   ones, in that store's language, so a store whose rows end with the process has none. Rows an
   application needs at its start are written by a transaction.
 - PostgreSQL implements it: `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`).
+- The store in memory implements it: `Db.Memory.Database` (`Lanes/Web/IO/Memory.lean`), one
+  reference that each call steps (`Lanes/Db/Memory.lean`). It takes and refuses a program's
+  tables as PostgreSQL's start compares them. Its rows end with the process.
+- `main` chooses: the store in memory with `--memory`, else a database when one is named, and
+  neither or both refused (`Db.Choice.of`).
 
 Several instances share only the database.
 
@@ -219,7 +224,8 @@ the axiom gate that lists its theorems.
 The applications are in `examples/`, each its own Lake package that requires Lanes as a user
 would. `examples/README.md` gives the order to read them in.
 
-- **Counter**: what `lanes new` writes, a count kept in PostgreSQL. `examples/counter`. Gate:
+- **Counter**: what `lanes new` writes, a count kept in PostgreSQL, or in memory with `--memory`.
+  `examples/counter`. Gate:
   `examples/counter/Counter/Proofs/Axioms.lean`.
 - **Bank**: accounts as actors that move money, also served over HTTP. `examples/bank`,
   `examples/bank-web`. Gate: `examples/bank/Bank/Proofs/Axioms.lean`.
