@@ -90,6 +90,29 @@ What the Lanes servers are given:
   gives the connections and the requests a second of the process that had the fewest and of the
   one that had the most.
 
+### Hot rows
+
+The servers `hot-<impl>-<workload>` measure ways of serving writes to a few rows (issue #533).
+Each request adds one to a key's counter and answers its new value, at `SERIALIZABLE`
+(`LanesHot.lean`, and `/hot/` in `go/db/main.go`). `HOT_IMPLS` and `HOT_WORKLOADS` of
+`servers.sh` list them.
+
+- `loops`: the handler on loops, a `get` and an `upsert`. `tune` and `tunewide` are it with 20
+  attempts, the longest wait 200 ms and 1,000 ms.
+- `tasks`: the same handler on tasks.
+- `lane`: on tasks, a lane a key: same-key requests of a process run one call at a time.
+  `batchN` runs up to N queued requests in one transaction, each request's operations in turn;
+  `mergeN` runs them as one `get` and one `upsert`.
+- `inc`: one statement, `UPDATE … SET value = value + n … RETURNING`, a transaction of its own,
+  `SERIALIZABLE` by the role's `default_transaction_isolation`; a reply that says another
+  isolation fails the request. `inclane` is it in a lane, `incbatchN` with batches.
+- `go`, `golaneN`, `goinc`, `goincbatchN`: the same in Go, a lane batching by merging.
+- Workloads: `one` key; `eight`, drawn uniformly for each request; `zipf`, 1,024 keys drawn by
+  Zipf's law of exponent 1.1; `apart`, each connection its own key. The load generator draws
+  `{key}` (`-keys`, `-zipf`).
+- The report's last table gives the requests answered 2xx a second, the share answered
+  otherwise, and transactions committed and rolled back by `pg_stat_database`.
+
 ## What is measured
 
 For each server, at 1, 16 and 64 connections, three runs of 10 s after a 1 s warm-up, each run
