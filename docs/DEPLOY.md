@@ -54,6 +54,36 @@ Keys used to be of the job's id alone (`outbox-7`, Stripe's `shop:7`); they are 
   its first run after the move. Every earlier run carried `k` under the old `Call.keyed`, so a
   receiver that still holds `k` answers that run as a repeat, and it takes no effect.
 
+## Live features reach every instance through the store
+
+An event that a connection on another instance must see goes through the database, never from
+actor to actor.
+
+- **Write.** The request's transaction writes the event to a feed (`Feed.publish`,
+  `Lanes/Db/Feed.lean`), numbered after the last, so the event exists exactly when what caused
+  it does.
+- **Learn.** Each instance runs one hub over the feed (`Fanout.start`,
+  `Lanes/Web/IO/Fanout.lean`), whose program is the application's handler beside the feed's
+  reads (`Jobs.beside app feed.handler`, `Fanout.reads`). The hub reads the events after the
+  last it has, in batches of `batch_max`, when it is woken:
+  - On PostgreSQL, the feed's table carries a rule, and each instance listens on a session of
+    its own (`Postgres.Listen`):
+
+    ```sql
+    CREATE TABLE events (seq bigint NOT NULL PRIMARY KEY, body text COLLATE "C" NOT NULL);
+    CREATE RULE events_notify AS ON INSERT TO events DO ALSO NOTIFY events;
+    ```
+
+  - On the store in memory, `Database.written` wakes it after each call that writes.
+  - Either way, a timer (`wake_ms`) wakes it too: a notification is a hint, and the rows are
+    the truth.
+- **Deliver.** The hub hands each event to the instance's connections. A client connects
+  again with the last sequence it has (`Last-Event-ID`) and is given what it lacks from the
+  rows. A connection that cannot keep up past `queue_max` is closed, and a client more than
+  `replay_max` behind is told to start again from the present.
+- **Cost.** Every instance reads every event, and writers of one feed take turns at its last
+  row. Latency is a commit and a wake.
+
 ## The image
 
 The binary links only the C library: build it with Lake in one stage, and copy it, with the

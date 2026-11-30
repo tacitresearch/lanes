@@ -1,0 +1,71 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+import Lanes
+
+/-! The hub run over a feed in the store in memory (`Db.Fanout`): events written by the application's calls reach the connections in order, woken by the store's hint, behind ones from the rows, a slow one closed and one too far behind told to start again. -/
+
+namespace Tests.Fanout
+
+open Lanes Lanes.Db Std.Async
+
+def feed : Feed String := { name := "events", payload := Jobs.Payload.text }
+
+def app : Handler String Int64 := { txn := feed.publish }
+
+def program : Program (String ⊕ Feed.Ask) (Int64 ⊕ Feed.Answer String) :=
+  { schema := [feed.table], handler := Jobs.beside app feed.handler
+    queries := Jobs.besideQueries (fun _ => none) feed.queries }
+
+def cfg : Hub.Config := { batch_max := 2, queue_max := 1, replay_max := 4, patience_wakes := 2 }
+
+/-- Until `p` holds, at most `ms`; how long it took, or none. -/
+def within (ms : Nat) (p : IO Bool) : IO (Option Nat) := do
+  let t ← IO.monoMsNow
+  for _ in [0:ms / 10] do
+    if ← p then return some ((← IO.monoMsNow) - t)
+    IO.sleep 10
+  return none
+
+def live : IO (List (String × Bool)) := do
+  let db ← Memory.Database.new
+  let .ok calls ← (db.start program).block | return [("fanout: the program starts", false)]
+  let sent ← IO.mkRef ([] : List (Nat × Nat))
+  let closed ← IO.mkRef ([] : List Nat)
+  let resynced ← IO.mkRef ([] : List Nat)
+  let fanout ← IO.mkRef (none : Option (Fanout Nat String))
+  let transport : Transport Nat String := {
+    send := fun c i => do
+      sent.modify (· ++ [(c, i.seq)])
+      unless c == 3 do
+        if let some fo ← fanout.get then discard <| fo.pull c
+    close := fun c => closed.modify (· ++ [c])
+    resync := fun c => resynced.modify (· ++ [c]) }
+  let fo ← Fanout.start cfg 64 (Fanout.reads feed calls rfl) transport db.written.wait 2000
+  fanout.set (some fo)
+  let got := fun (c : Nat) => do return (← sent.get).filterMap fun (d, s) => if d == c then some s else none
+  discard <| fo.connect 0 0
+  discard <| fo.connect 1 0
+  IO.sleep 100
+  for body in ["a", "b", "c"] do discard <| (calls.call (.inl body)).block
+  let woken ← within 1500 do return (← got 0) == [1, 2, 3] && (← got 1) == [1, 2, 3]
+  for body in ["d", "e"] do discard <| (calls.call (.inl body)).block
+  discard <| fo.connect 2 2
+  let caught ← within 3000 do return (← got 2) == [3, 4, 5]
+  discard <| fo.connect 3 5
+  IO.sleep 100
+  for body in ["f", "g", "h"] do discard <| (calls.call (.inl body)).block
+  let slow ← within 3000 do return (← closed.get).contains 3
+  discard <| fo.connect 4 0
+  let far ← within 3000 do return (← resynced.get).contains 4
+  fo.stop
+  return [
+    ("fanout: events written reach every connection in order, woken by the store's hint before "
+      ++ "the timer", woken.isSome),
+    ("fanout: a connection behind is given what it lacks from the rows, then the rest",
+      caught.isSome),
+    ("fanout: a connection whose transport takes nothing is closed past queue_max", slow.isSome),
+    ("fanout: a client more than replay_max behind is told to start again", far.isSome) ]
+
+end Tests.Fanout

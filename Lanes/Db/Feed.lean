@@ -6,14 +6,17 @@ module
 
 public import Lanes.Db.Jobs
 public import Lanes.Db.Hub
+public import Lanes.Db.Retry
 
 /-! # Feed: a table of events, numbered one after another in the order their transactions commit -/
 
 @[expose] public section
 
-namespace Lanes.Db.Feed
+namespace Lanes.Db
 
 open Jobs (Payload)
+
+namespace Feed
 
 structure Event (W : Type) where
   seq : Int64
@@ -24,6 +27,8 @@ structure Event (W : Type) where
 def Event.item {W : Type} (e : Event W) : Hub.Item W := { seq := e.seq.toInt.toNat, body := e.body }
 
 def columns : List Column := [{ name := "seq", ty := .int }, { name := "body", ty := .text }]
+
+end Feed
 
 structure Feed (W : Type) where
   /-- A PostgreSQL identifier. -/
@@ -70,6 +75,47 @@ def after (seq : Int64) (limit : Nat) : Query (List (Event W)) :=
   f.rows.query.scan
     { table := f.table, lower := some { value := .int seq, inclusive := false }, limit := min limit Scan.limit_max }
 
+inductive Ask where
+  | head
+  | after (seq : Int64) (limit : Nat)
+  deriving DecidableEq, Repr, Hashable
+
+inductive Answer (W : Type) where
+  | head (seq : Int64)
+  | events (events : List (Event W))
+  deriving DecidableEq, Repr, Hashable
+
+def query : Ask → Query (Answer W)
+  | .head => .head <$> f.head
+  | .after seq limit => .events <$> f.after seq limit
+
+/-- The feed's reads, to run beside an application's handler (`Jobs.beside`). -/
+def handler (a : Ask) : Txn (Answer W) := (f.query a).txn
+
+def queries : Jobs.WorkerQueries f.handler := fun a => some ⟨f.query a, rfl⟩
+
+variable {C W : Type}
+
+def ask : Hub.Out C W → Option Ask
+  | .head => some .head
+  | .read after limit | .fetch _ after limit => some (.after (Int64.ofNat after) limit)
+  | .send .. | .close _ | .resync _ => none
+
+/-- The feed's answer in what the store answered a call beside an application's. -/
+def classify {A : Type} : Result (A ⊕ Answer W) → Option (Answer W)
+  | .committed (.inr a) => some a
+  | .committed (.inl _) => none
+  | .failed _ => none
+  | .unknown => none
+
+/-- What the hub is told of the store's answer to its request: none if the answer is not one. -/
+def answer : Hub.Out C W → Answer W → Option (Hub.In C W)
+  | .head, .head seq => some (.head seq.toInt.toNat)
+  | .read .., .events es => some (.read (es.map (·.item)))
+  | .fetch c .., .events es => some (.fetched c (es.map (·.item)))
+  | .head, .events _ | .read .., .head _ | .fetch .., .head _ => none
+  | .send .., _ | .close _, _ | .resync _, _ => none
+
 end Feed
 
-end Lanes.Db.Feed
+end Lanes.Db

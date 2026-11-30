@@ -285,7 +285,7 @@ def scripted : World := Id.run do
   return w
 
 open Lanes.Db in
-def feed : Feed.Feed String := { name := "events", payload := Jobs.Payload.text }
+def feed : Feed String := { name := "events", payload := Jobs.Payload.text }
 
 open Lanes.Db in
 def feedTests : List (String × Bool) :=

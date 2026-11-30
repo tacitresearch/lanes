@@ -7,6 +7,7 @@ module
 public import Lanes.Db.Memory
 public import Lanes.Lib.Log
 public import Lanes.Web.IO.Store
+public import Lanes.Web.IO.Hint
 
 /-!
 The store in memory as the store `main` chooses (`Http.WebStore`): `Db.Memory.Database`. What it
@@ -35,6 +36,8 @@ structure Database where
   private moment : IO Moment
   /-- Where the calls of every program started on it are counted, if anywhere. -/
   counts : Option Counts
+  /-- Given after each call that committed and is not a query. -/
+  written : Hint
 
 namespace Database
 
@@ -59,7 +62,7 @@ def new (begin : Option (Fin begin_max) := none) (moment : IO Moment := now)
     | some b => pure b
     | none => drawBegin
   let held := Held.migrate migrations { state := { db := {}, next := first.val } }
-  return { held := ← IO.mkRef held, moment, counts }
+  return { held := ← IO.mkRef held, moment, counts, written := ← Hint.new }
 
 def tooManyIds {Q A : Type} (p : Program Q A) : String :=
   s!"a call takes {p.handler.ids} ids, more than a block of the store gives: {block}"
@@ -71,6 +74,7 @@ def call (db : Database) {Q A : Type} (p : Program Q A) (fits : p.handler.ids �
     | .ok moment => db.held.modifyGet (Held.call p.handler fits p.queries moment q)
     | .error _ => pure (.failed .unavailable)
   if let some c := counts then c.count (p.kind q) (Tally.ended result)
+  if (p.queries q).isNone && result matches .committed _ then db.written.give
   return result
 
 def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List String) (Calls p)) := do
