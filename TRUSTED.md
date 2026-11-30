@@ -149,7 +149,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 957 lines
+`Lanes/Web/IO/Server.lean`, 960 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -180,7 +180,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1287 lines\
+`Lanes/Web/IO/Cores.lean`, 1293 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -213,6 +213,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
+  - *Pulls answered on the core.* A pull of a request that streams that `ServerConfig.pulled`
+    answers is answered so on the core's thread, as the system's answer to it would be, and does
+    not enter the gate; the function runs on the core's thread, so it does not wait.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` its
     client) is a job in one queue of the cores, `Cores.Shared.jobs`, which `offloadThreads`
     threads take in turn. A job is given the work, a reference for its outcome, the call's
@@ -855,7 +858,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The fan-out's runner and its hint
 
-`Lanes/Web/IO/Fanout.lean`, 132 lines\
+`Lanes/Web/IO/Fanout.lean`, 139 lines\
 `Lanes/Lib/Net/IO/Hint.lean`, 49 lines
 
 - **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of

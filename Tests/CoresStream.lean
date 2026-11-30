@@ -9,8 +9,8 @@ import Tests.CoresLive
 Requests that stream, served on a core's loop (`Http.serveCores`): a stream of events whose
 every pull carries the time its core read it, a download of parts of a megabyte each, read at
 once and by a client that waits, a stream whose part is a call to the store, an upload whose
-pieces reach the gate, a part not compressed for a client that takes gzip, and a stop with a
-stream of events open.
+pieces reach the gate, a part not compressed for a client that takes gzip, a stop with a
+stream of events open, and pulls answered by `ServerConfig.pulled` without the system.
 -/
 
 namespace Tests.CoresStream
@@ -70,6 +70,27 @@ def slowly (port : UInt16) (want : Nat) : Async ByteArray := do
   socket.close
   return got
 
+/-- The first two pulls of `events`, answered by `pulled` without the system. -/
+def hook (r : Request) : BaseIO (Option Response) :=
+  return match Stream.msg? r, r.path with
+    | some (.pull _ index _), ["events"] =>
+      if index < 2 then some (Sse.Event.response { data := "hooked", id := some s!"h{index}" }) else none
+    | some (.pull ..), _ | some (.piece ..), _ | none, _ => none
+
+def hooked : IO (List (String × Bool)) := do
+  let calls ← IO.mkRef []
+  let held ← IO.Promise.new
+  held.resolve ()
+  let server ← serveCores answering (backend calls held) { config with pulled := some hook }
+  let some port := server.port | return [("cores stream: the server reports its port", false)]
+  let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
+  server.stop.block
+  return [("cores stream: a pull that `pulled` answers is answered so, without the system, and one "
+      ++ "it does not reaches the system",
+    match events.map (·.data) with
+    | ["hooked", "hooked", d] => d.toNat?.isSome
+    | _ => false)]
+
 def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
@@ -115,6 +136,6 @@ def live : IO (List (String × Bool)) := do
       texts.status == 200 && text texts == plain),
     ("cores stream: an upload's pieces reach the gate, and its head is answered by the store",
       uploaded.status == 200 && text uploaded == "7\n"),
-    ("cores stream: stop ends a stream of events that is open", stopped_ms < 3000) ]
+    ("cores stream: stop ends a stream of events that is open", stopped_ms < 3000) ] ++ (← hooked)
 
 end Tests.CoresStream
