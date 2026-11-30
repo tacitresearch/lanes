@@ -38,7 +38,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The runtime shell
 
-`Lanes/Runtime/IO/Shell.lean`, 695 lines
+`Lanes/Runtime/IO/Shell.lean`, 688 lines
 
 - **Does:** It runs the actors on worker threads, with a thread for the timers and a watchdog.
 - **Trusted:**
@@ -61,9 +61,57 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - With `record`, the record is in the order inputs and steps happened.
   - `Runtime.hasRecovered` and `Runtime.depth` read and change nothing.
 
+### Actors on cores
+
+`Lanes/Runtime/IO/Cores.lean`, 442 lines
+
+- **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
+  core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
+  actors on an agenda of the core's.
+- **Trusted:**
+  - It performs the transitions of `Cores.Step` (`Lanes/Runtime/Cores.lean`): the boot by
+    `Sched.Slot.boot` before any core runs, a drain of the whole inbox, a step by
+    `Sched.Slot.take` and `Sched.Slot.put`, each message to another core posted before the core
+    steps again, and a timer rung only while its actor has it pending.
+  - A step that sends to another core holds the process's lock shared from its write-back to
+    its last post, and a step that stops holds it alone and drains its core's inbox first, so
+    `Model.Clear` holds when it commits.
+  - A post that overflows ends the process with status 75: the spec's restart.
+  - With `record`, a transition's events are appended to one shared log as it commits. The
+    order is a run of the semantics because a core records a step before it posts what the step
+    sent, records an input as it drains it, and records a stop under the lock taken alone.
+  - `idle` reads counts each core publishes, busy at the start of a turn and its counts at the
+    end, twice a millisecond apart; an input is counted before it is posted. It may answer
+    before a timer that rang meanwhile is handled.
+  - `stop` refuses inputs, waits for every `tryInput` under way, and only then lets the cores
+    drain once more and end, so an input taken is in its actor's mailbox.
+  - The number of cores is the hardware's threads (`System.Platform.Internal`) unless given.
+  - Each step is told the wall clock read at the start plus the monotonic clock since, and a seed
+    from its core's SplitMix64 generator, seeded from `IO.getRandomBytes`.
+- **Not tested:** an overflow; a step that runs long (the scheduler's watchdog, `stepLimitMs`,
+  has no counterpart on cores); `stop` racing `tryInput`; `idle`'s timing; a stopping core
+  that waits long for the lock under steady posts (`Std.BaseSharedMutex` may favour readers).
+
+### The mailbox between cores
+
+`Lanes/Runtime/IO/Mailbox.lean`, 47 lines
+
+- **Does:** `Lanes.Mailbox` keeps a `Mailbox.Box` in a reference that any thread posts to
+  (`send`) and one thread drains (`take`), and calls the wake it was given when `Mailbox.post`
+  says the post owes one.
+- **Trusted:**
+  - A post's decision and its change of the box are one atomic update of the reference, and so
+    is a drain: Lean's reference takes its value out while one thread holds it, and others wait.
+  - The wake a core is given reaches it: a write to a pipe its loop waits for, which the loop
+    reads before it drains (`Tests/Mailbox.lean` checks that protocol with a pipe of one byte).
+    A wake that finds the pipe full is dropped, since a byte already waits.
+  - Each post is shared with the drainer's thread, so Lean counts its references atomically
+    for its life.
+- **Not tested:** a wake that fails for another reason than a full pipe.
+
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 942 lines
+`Lanes/Web/IO/Server.lean`, 950 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -94,8 +142,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 736 lines\
+`Lanes/Web/IO/Cores.lean`, 912 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
+`Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 331 lines
 
 - **Does:** `Http.serveCores` serves an application whose logic is a handler on threads, each
@@ -103,7 +152,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
   `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
-  `Direct.replied` and `Ops.front` return.
+  `Direct.replied`, `Ops.front`, `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions
+  return, and reads and ends a
+  connection, in the clear or through its TLS session, as `Channel.next`, `Channel.drained` and `Channel.settle` return.
 - **Trusted:**
   - *The C.* It reads and writes the bytes it is given, and reports a socket each time it
     becomes readable or writable. A socket that failed or hung up is reported readable.
@@ -120,9 +171,31 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until no connection can be taken.
+  - *Offload.* A request's `arrive` runs on a thread of its own, which is given the request, the
+    call's number and the wake pipe, and none of the core's state. The cores count the calls
+    whose work runs in one count, `Cores.Shared.arriving`, taken as `Offload.take` decides by
+    one atomic `modifyGet` and given back by the call's thread once its work ends. The thread
+    writes its result to the core's `landed`, gives back its place, then wakes the core through
+    the pipe. A call's deadline is the moment it starts and `requestTimeout_ms`. The pipe is
+    closed by the last of the core and the calls' threads to let it go, so no write reaches a
+    closed or reused descriptor. The core starts, finishes, drops at the stop, expires and
+    classifies each call as `Offload`'s functions decide, and takes every result at each turn.
+  - *TLS.* The identity is loaded before the server listens, and `Running.reloadTls`, called
+    at SIGHUP, keeps the old one when the load throws; a core reads it when it takes a
+    connection. A session is made on the core's thread, reads no file, and is used by that
+    thread alone. What it gives, its alerts among it, is written before the socket closes.
+    A read of the socket is fed to the session whole, and the socket is read only when the
+    session has nothing to give. Without `tls` nothing of TLS is loaded or called.
   - *The path.* Each core is one `Http.Direct.World`: it has its own gate, with an equal share
     of `maxPending`, and its own ids, a stride of 2^48 apart. Each call it starts is the one
     `Direct.admitted` returned, and each reply it hands the gate is that call's, once.
+  - *Streams.* A stream's head, pieces and pulls enter the core's gate as they are, not through
+    the operators' front or `arrive`, as on tasks. The core keeps each stream's head id with its
+    connection and tells the connection each answer as the event its kind says. After each
+    write, and each time the socket takes what waited, it tells the connection `sent` once the
+    socket holds no byte written, `Streaming.sentRounds` times at most. A stream's request enters
+    the gate inside the connection's step, while the connection is out of its slot: every answer
+    and every reply of the store reaches the connection through the core's work, after the step.
   - *Deadlines.* Each tick, `tick_ms` apart, a core passes every deadline that has passed to
     its connection or to the gate, breaks a connection whose client has not taken what was
     written for `write_ms`, and closes one that lingered `linger_ms`.
@@ -168,15 +241,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 264 lines
+`Lanes/Web/IO/Client.lean`, 263 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
     the connection, which an attacker can cause.
   - A call given up on leaves no socket and no task behind. This rests on `close` failing the
     read still pending, which is `Std`'s.
-  - Each read of a response is given all its bytes so far and what the read before it
-    remembered of them (`Response.resume`).
 - **Not tested:** A connection that never opens.
 
 ### A deadline on network work
@@ -201,7 +272,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 93 lines
+`Lanes/Services/S3/IO/Client.lean`, 94 lines
 
 - **Trusted:** It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as
   `<secret>`) but does not prevent it.
@@ -231,7 +302,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Trusted:**
   - It prints and logs no message, address or secret.
   - It makes one call for each send or attempt.
-  - SES takes no key, so the job's id is not sent. An email is sent at most once only when its
+  - SES takes no key, so the job's run is not sent. An email is sent at most once only when its
     job has one attempt (`Worker.callPort`).
 - **Not tested:** SES itself.
 
@@ -241,7 +312,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 - **Trusted:**
   - It prints and logs no request and no secret key.
-  - It makes one call for each attempt, under the key `Stripe.jobKey` gives the job, and none
+  - It makes one call for each attempt, under the key `Stripe.jobKey` gives the run, and none
     when `Stripe.sendable` says no of the wall clock's time. A clock that cannot be read sends
     nothing.
   - It hands back what `Stripe.interpret` reads of the response, or `none` when there is none
@@ -296,8 +367,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### TLS
 
-`native/tls.c`, 314 lines\
-`Lanes/Lib/Net/IO/Tls.lean`, 163 lines
+`native/tls.c`, 321 lines\
+`Lanes/Lib/Net/IO/Tls.lean`, 189 lines
 
 - **Does:** The C binds OpenSSL's TLS. A session does no IO: it is fed the bytes that arrived
   and gives the bytes to send.
@@ -316,7 +387,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     flag of `require` is given, SNI, at least TLS 1.2, the ALPN offer.
   - The server's certificate is verified against the certificates of one file: the one given,
     else the one `SSL_CERT_FILE` names, which is trusted as the environment sets it, else the
-    first of `Tls.systemFiles` there is.
+    first of `Tls.systemFiles` there is. `Tls.Trusted` reads that file once, and its sessions
+    share what it read, on any thread, as OpenSSL shares a context.
   - The certificate must be for the name called, without partial wildcards, or for the IPv4 or
     IPv6 address called. A name is sent as SNI, never an address.
   - Only `Tls.Session.startChain`, which the PostgreSQL client's `require` uses, leaves the
@@ -414,7 +486,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 150 lines
+`Lanes/Web/IO/SignIn.lean`, 124 lines
 
 - **Trusted:**
   - It prints nothing.
@@ -422,15 +494,26 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - Its key and the state of each sign-in begun are 32 random bytes.
   - It calls the URLs of the provider it was configured with.
   - A callback's request enters only through `withIdentity`, without its query.
-  - Each decision on the states used and a provider's keys is atomic (`modifyGet`). A fetch of
-    keys is recorded before it is made, so concurrent callbacks do not fetch twice.
+  - It gives each stage of `Lanes/Web/Auth/Callback.lean` what the stage before gave and the
+    answer of the call it asked for, and decides nothing between them:
+    - `arrived` the provider's name, the states used as the callback arrives, and the time it
+      arrived;
+    - the token endpoint the form `arrived` gave, and `exchanged` its answer;
+    - `known` the ticket `arrived` gave, the time the callback arrived, the issuers `exchanged`
+      named, and the keys `Keys.claim` and `Keys.put` gave under the provider's name;
+    - the user API the URLs `Callback.next` names, in turn, until it names none, and `told`
+      their answers;
+    - `done` the ticket `arrived` gave and a time read after the identity was known.
+  - The claim of a state and each decision on a provider's keys is one `modifyGet`.
+  - A call that fails for a reason other than no answer from the provider is the server's
+    `500`.
   - That nobody without the key makes a ticket is HMAC-SHA-256's (`Auth.sign`).
   - The key and the states used are in memory. A restart refuses the callbacks of sign-ins
     begun before it.
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 430 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 432 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -475,16 +558,25 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 307 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 436 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 274 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 575 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 102 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
-an attempt as `Stage.begin` and `Stage.next` say.
+an attempt as `Stage.begin` and `Stage.next` say. `IO/Database.lean` is `Postgres.Database`,
+the store `main` chooses, which makes a driver of each program started on it.
 
 - **Trusted:**
   - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`,
     and `ROLLBACK` when it ended otherwise. Each attempt runs from the start, at the call's one
     context: the wall clock, 8 random bytes and the ids the supply gives.
+  - On a core's loop, TLS to PostgreSQL is OpenSSL's session (`Tls.Session.startTrusted`) on
+    the core's thread, with the certificates read once a core at its start. The socket's bytes go
+    where `Dial.route` says, the phase is `Dial.begin`'s and `Dial.shaken`'s, and `secured` is
+    told only with the session's peer and protocol.
+  - A host given as a name is looked up with `getaddrinfo` as the core starts, then on a thread
+    of its own every `resolve_ms` (at least 100 ms) until the core stops, into one reference the core reads when it opens a
+    connection, as `Dial.resolved` says.
   - On a core's loop, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
     checkin and expiry, and does what it answers. A connection's number is never used again. A
     connection that closed is handed back as not reusable. Each tick it looks at the deadlines
@@ -504,9 +596,12 @@ an attempt as `Stage.begin` and `Stage.next` say.
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.
   - `migrateOnce` runs the pending migrations in one transaction under an advisory lock.
+  - `Database.start` runs a program's calls only after `prepare` found no problem, and only
+    when a call takes no more ids than a block of the store's source. Every program started on
+    one `Database` draws from its one `Source`.
   - Nothing in an attempt throws once its `COMMIT` has been sent: `Session.exec` answers a
     reply that is lost as `unknown`, and handing the connection back (`Pool.withSession`)
-    does not throw. `Store.attempts` catches whatever an attempt throws and takes the attempt
+    does not throw. `Driver.attempts` catches whatever an attempt throws and takes the attempt
     as one that did not commit (`Attempt.dropped`), which `Retry.next` tries again. So an
     exception thrown after `COMMIT` was sent would run again a transaction that may have
     committed.
@@ -525,21 +620,22 @@ an attempt as `Stage.begin` and `Stage.next` say.
   none the driver sends. `Tests/PostgresConn.lean` checks the connection against a model of
   the server that refuses one.
 
-### Serving with the typed store
+### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 58 lines
+`Lanes/Web/IO/Store.lean`, 152 lines
 
-- **Trusted:** `Http.serveStore` runs each call the port reads on a task of its own and hands
-  its result back as an input, once. A call that throws is answered unknown.
-  `Postgres.Typed.serve` (`Lanes/Services/Postgres/IO/Serve.lean`) serves on loops exactly
-  when `Store.loopAddress?` and `onLoops` say a loop does all that is asked. `Postgres.Typed.Store.call` throws only between
-  attempts: what an attempt throws, and what making the call's context throws, it catches
-  itself ("The typed store's driver").
+- **Trusted:** `Http.serveStore` and `Db.Calls.handler` run each call the port reads on a task
+  of its own and hand its result back as an input, once. A call that throws is answered
+  unknown. `Http.serveCalls` serves on loops exactly when the store's `WebStore.loops` says a
+  loop does all that is asked. `Postgres.Typed.Driver.call` throws only
+  between attempts: what an attempt throws, and what making the call's context throws, it
+  catches itself ("The typed store's driver"). `Db.Counts` applies `Tally` to its references
+  with `modify`, which Lean makes atomic: on tasks the calls of every task write one reference,
+  and on loops each core writes its own (`Counts.part`), which `read` adds.
 
 ### The worker of a jobs table
 
-`Lanes/Services/Postgres/IO/Worker.lean`, 67 lines\
-`Lanes/Web/IO/Jobs.lean`, 33 lines
+`Lanes/Web/IO/Jobs.lean`, 99 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -547,15 +643,15 @@ an attempt as `Stage.begin` and `Stage.next` say.
   - An input that finds the inbox full is dropped, which the model allows. A job whose answer
     is lost is due again when its lease runs out.
   - Every tick carries the worker's salt, 8 random bytes drawn once at its start.
-  - An attempt over HTTP (the second file) carries the job's id in a header unless the call
-    carries a key there already.
+  - An attempt over HTTP (`Jobs.http`) carries `Run.sentKey` in a header, in place of any
+    value the call has there.
 - **Not tested:** That two workers draw different salts. With one salt they claim the same
   jobs of a listing first, which costs claims that find their job taken and breaks no claim
   (`Tests/Worker.lean`, two workers with one salt).
 
 ### The HTTP wire format
 
-`Lanes/Web/Http/Wire.lean`, 526 lines\
+`Lanes/Web/Http/Wire.lean`, 537 lines\
 `Lanes/Web/Http/Grammar.lean`, 72 lines
 
 - **Trusted:** This is pure code. These parts of it are tested, not proved, and the rest is

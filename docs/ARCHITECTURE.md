@@ -11,7 +11,14 @@ All logic is pure step functions. The semantics is one executable function over 
 function. IO happens only in a few small shells, each of which performs what a pure function
 decides.
 
-State has one owner, and a step is atomic for its owner.
+A step decides and never acts. It takes some state and an input, and gives the new state and
+its effects as data. Waiting is two steps joined by a message, so a step sees no interference
+while it runs, and what may change between two steps is all there is to reason about.
+
+State has one owner, and a step is atomic for its owner. An actor and a connection take their
+steps in turn. The store takes many at once and runs again one that conflicts, with the same
+result as if each had waited its turn. An invariant that mentions the state of two owners can be
+broken between their steps, so what an invariant mentions has one owner.
 
 - The database owns what is durable, shared between instances or bound by an invariant. Its
   step is a transaction. `SERIALIZABLE` makes transactions that run at once equivalent to some
@@ -27,9 +34,9 @@ An application is a process that keeps nothing it cannot lose.
   through the typed store, S3 for objects, email and payments.
 
 A request to a web application whose logic is a handler takes this path where loops serve it,
-as in what `lanes new` writes (`examples/counter`) with PostgreSQL in the clear at an address.
-`examples/rookery`, which has `arrive` and streams, is served on tasks, as the last paragraph
-here says:
+as in what `lanes new` writes (`examples/counter`) and `examples/rookery`, with its `arrive` and
+its stream, on PostgreSQL. Where loops do not serve it, it is served on tasks, as the last
+paragraph here says:
 
 1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
    (`Http.serveCores`). One thread accepts, and gives each connection to the core that holds
@@ -42,7 +49,7 @@ here says:
 5. The store makes the call's context: the time, a seed, and as many fresh ids as the handler
    declares, taken from a block of a sequence (`Handler.Ctx`, `Ids.Supply`).
 6. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`, on a connection
-   of that core (`Postgres.Typed.Store.backend`, each attempt a `Postgres.Stage`). The handler is a pure function from the context and the
+   of that core (`Postgres.Typed.Driver.backend`, each attempt a `Postgres.Stage`). The handler is a pure function from the context and the
    request to one transaction (`Handler`, `Txn`). A request that only reads is a query
    (`Query`), whose type has no write, and the store runs the requests its `queries` names
    read only.
@@ -62,16 +69,17 @@ specification). `docs/CLAIMS.md` gives the premises. A core has a gate, a share 
 its own, and nothing a request touches leaves its thread.
 
 An application whose system is more than the relay runs on the runtime, behind the same gate
-(`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's application that
-asks what a loop does not do: TLS to its clients or to PostgreSQL, a name to look up for
-PostgreSQL, streams, or work in IO before a request (`arrive`). `Postgres.Typed.serve` then
-serves the relay as an actor on tasks (`Http.serveHandler`).
+(`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's application whose
+store a loop does not reach: a store that is a function, or PostgreSQL with several hosts or
+`targetSessionAttrs` (`WebStore.loops`). `Http.serveCalls` then serves the relay as an actor on
+tasks (`Http.serveHandler`).
 
 An effect is a row.
 
 - An effect, or work for later, is a row written by the request's transaction: a job of an
   outbox.
-- A worker performs the job under the row's id as the idempotency key.
+- A worker performs the job under its run, the row's id and the number of its runs that
+  succeeded, as the idempotency key.
 - A key a client sends to act once is a row too (`Keys.once`).
 - So an effect is performed only for a transaction that committed, where the application's
   transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
@@ -85,6 +93,24 @@ Invariants are proved per transaction.
   (`Lanes/Db/Wp.lean`).
 - That PostgreSQL behaves like the model is a premise, checked against runs recorded from
   PostgreSQL (`oracles/postgres/`).
+
+A store is behind an interface.
+
+- What an application gives a store is a `Program` (`Lanes/Db/Program.lean`): its tables, its
+  handler, its queries and the kinds of its requests.
+- `Db.Store` (`Lanes/Db/Store.lean`) starts a program, whose calls then run on tasks. A store
+  has one source of ids, which its programs share. A worker needs no more.
+- `Http.WebStore` (`Lanes/Web/Store.lean`) is a store that also says how its calls run
+  on loops, and gives their counts. `Http.serveProgram` starts a program on one and serves it
+  (`Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a jobs table's worker on a program's
+  calls (`Lanes/Web/IO/Jobs.lean`).
+- An application is generic in its store, and only its `main` names one.
+- Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
+  record of every caller and every process.
+- A migration belongs to a store. It takes the tables of an earlier version to the declared
+  ones, in that store's language, so a store whose rows end with the process has none. Rows an
+  application needs at its start are written by a transaction.
+- PostgreSQL implements it: `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`).
 
 Several instances share only the database.
 
@@ -160,13 +186,14 @@ the axiom gate that lists its theorems.
   a `Handler Q A`, run at `SERIALIZABLE` with retries, its calls counted by kind of request. A
   row's id is an input: a fresh id of the call's context, from a sequence
   (`Lanes/Db/Ids.lean`). A transaction that can only read is a `Query`
-  (`Lanes/Db/ReadOnly.lean`), run read only. `Lanes/Db/`, `Lanes/Services/Postgres/Sql.lean`,
-  `Lanes/Services/Postgres/Counts.lean`, `Lanes/Services/Postgres/IO/Db.lean`. Gates:
+  (`Lanes/Db/ReadOnly.lean`), run read only. `Lanes/Db/`,
+  `Lanes/Web/Store.lean`, `Lanes/Db/Counts.lean`, `Lanes/Services/Postgres/Sql.lean`,
+  `Lanes/Services/Postgres/IO/Db.lean`, `Lanes/Services/Postgres/IO/Database.lean`. Gates:
   `Tests/Axioms/Db.lean`, `Tests/Axioms/Services.lean`.
 - **Jobs, the outbox and acting once**: work that must outlive the process is a row of a jobs
   table, performed by a worker under the row's id. A worker lists the jobs due in a read-only
   transaction and claims each job by its id in a transaction of its own, so workers of several
-  instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Services/Postgres/IO/Worker.lean`.
+  instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
   Gate: `Tests/Axioms/Db.lean`.
 - **Behaviours: servers and acting once**: `Server.system` runs a service's spec as one actor,
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,
@@ -177,15 +204,21 @@ the axiom gate that lists its theorems.
 - **The proof layer**: refinement to a spec, linearizability stated as refinement, and liveness
   over fair runs. Nothing executable imports it. `Lanes/Semantics/`. Gate:
   `Tests/Axioms/Semantics.lean`.
-- **Data and the standard library**: `Enum`, `lanes_data` and the queue, then encodings,
+- **Data and the standard library**: `Enum`, `Sample`, `lanes_data` and the queue, then encodings,
   addresses, URLs, time, metrics, rate limits, logs and compression, all total and `Std`-only.
   `Lanes/Data/`, `Lanes/Lib/`, `oracles/`. Gate: `Tests/Axioms/Lib.lean`.
 - **Bound C**: what Lean cannot express is bound from OpenSSL and the operating system: hashes,
   signatures, authenticated encryption, key agreement, TLS, and the file calls `IO.FS` lacks. `native/`, `Lanes/Lib/Crypto/`,
   `Lanes/Lib/Net/IO/Tls.lean`. Gate: `Tests/Axioms/Lib.lean`.
 - **The test kit**: what an application's tests run against: a fake S3, a fake Stripe, a fake
-  identity provider and a scripted browser. No binary that serves links it. `Lanes/Testing/`,
-  `Lanes/Services/S3/Testing.lean`, `Lanes/Services/Stripe/Testing.lean`.
+  identity provider, a scripted browser, and the search for a counterexample to an invariant. No
+  binary that serves links it. `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean`,
+  `Lanes/Services/Stripe/Testing.lean`.
+  - The search tries a handler's transactions from small databases (`Lanes/Testing/FindDb.lean`)
+    and an actor's steps and restarts from small states (`Lanes/Testing/FindActor.lean`), each
+    satisfying the invariant, reachable or not. An application declares its searches as a list
+    of `Find.Search`. `lake test` runs them, and `lake exe check find` runs them alone
+    (`Find.command`, `Lanes/Testing/Find.lean`).
 - **Tooling**: the `lanes` command (`new`, `lint`, `check`, `stats`), CI, and the axiom gates.
   `LanesCli/`, `.github/`, `scripts/`, `Tests/Axioms.lean`.
 

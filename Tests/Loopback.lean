@@ -68,6 +68,14 @@ def parts : List (String × Bool) :=
       busy.wakeAt {} == some 40 && Conn.earlier (some 3) (some 2) == some 2
         && Conn.earlier none (some 5) == some 5) ]
 
+/-- Each request the loopback hands on carries its time when it was read. -/
+def arrival : List (String × Bool) :=
+  let lb := (Loopback.start (Server.system Tests.Web.mute) Tests.Web.timed).advance 1234
+  let (lb, first) := lb.get ["when"]
+  let (_, second) := (lb.advance 5678).get ["when"]
+  [ ("loopback: a request carries the loopback's time when it was read, each its own",
+      text first == "1234" && text second == "5678") ]
+
 def tests : List (String × Bool) :=
   let lb := Loopback.start (Server.system echo) bridge
   let (lb, ok) := lb.get []
@@ -96,6 +104,6 @@ def tests : List (String × Bool) :=
     ("loopback: a body over the connection's limit is refused 413", status tooLarge == 413),
     ("loopback: the bank moves money and shows it, its state carried from one request to the "
       ++ "next", status moved == 200 && (text balance).endsWith "<span>130</span>"
-        && status refused == 200 && (text after).endsWith "<span>70</span>") ] ++ streamed ++ parts
+        && status refused == 200 && (text after).endsWith "<span>70</span>") ] ++ streamed ++ parts ++ arrival
 
 end Tests.Loopback

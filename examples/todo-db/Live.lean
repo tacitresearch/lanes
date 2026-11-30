@@ -3,11 +3,12 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Services.Postgres
 import TodoDb
 
 /-!
-The to-do list on a real PostgreSQL, through the typed store's driver
-(`Postgres.Typed.handler`), connected as libpq's variables say (`Postgres.Client.fromEnv`). For
+The to-do list on a real PostgreSQL (`Postgres.Database`), its calls run by the store as an
+adapter (`Calls.handler`), connected as libpq's variables say (`Postgres.Client.fromEnv`). For
 a server set up by `scripts/postgres-test-server` on port 5433:
 
 ```bash
@@ -16,8 +17,8 @@ PGHOST=localhost PGPORT=5433 PGUSER=lanes_scram PGPASSWORD=scram-pw PGDATABASE=l
 ```
 
 It drops the table `todos` and the sequence `lanes_ids`, and forgets its migrations
-(`Postgres.Typed.reset`), then sets the database up as an application does at its start
-(`Postgres.Typed.prepare`): the migrations of `migrations/` not yet run, under a lock, and a
+(`Postgres.Typed.reset`), then starts the program as an application does
+(`Db.Store.start`), which sets the database up: the migrations of `migrations/` not yet run, under a lock, and a
 check that the tables are the ones `TodoDb.schema` declares and the sequence the one `ids`
 declares. It adds three to-dos, one of them twice, completes one and lists the user's, each
 request sent once the one before is answered. Its pool has one connection, so its ids are of
@@ -36,14 +37,14 @@ def main : IO UInt32 := do
     IO.println "PGHOST is not set: no server to run against"; return 0
   let cfg ← Postgres.Client.fromEnv
   let migrations ← Postgres.Typed.readMigrations "migrations"
-  let problems ← (do
-    let dropped ← Postgres.Typed.reset cfg schema (migrations.map Prod.fst) [ids]
-    if dropped.isEmpty then Postgres.Typed.prepare cfg schema migrations [ids] else pure dropped).block
-  unless problems.isEmpty do IO.println s!"{problems}"; return 1
-  let store : Postgres.Typed.Store Request Answer :=
-    { pool := ← Postgres.Pool.new cfg { max := 1 }, handler := handler true
-      ids := ← Postgres.Typed.Source.new ids
-      queries := queries true }
+  let dropped ← (Postgres.Typed.reset cfg schema (migrations.map Prod.fst) [ids]).block
+  unless dropped.isEmpty do IO.println s!"{dropped}"; return 1
+  let database : Postgres.Database :=
+    { pool := ← Postgres.Pool.new cfg { max := 1 }, migrations
+      source := some (← Postgres.Typed.Source.new ids) }
+  let calls ← match ← (Db.Store.start database (program true)).block with
+    | .ok calls => pure calls
+    | .error problems => IO.println s!"{problems}"; return 1
   let requests := [Request.add 7 "milk", .add 7 "eggs", .add 7 "milk", .add 8 "milk", .complete 7 2, .list 7]
   -- What each request was answered, `none` if it was given up.
   let answered : Array (IO.Promise (Option Answer)) ← requests.toArray.mapM fun _ => IO.Promise.new
@@ -52,7 +53,7 @@ def main : IO UInt32 := do
       match out with
       | .answered n a => if let some p := answered[n]? then p.resolve (some a)
       | .gaveUp n => if let some p := answered[n]? then p.resolve none
-      | .call _ => Postgres.Typed.handler port store rt out
+      | .call _ => calls.handler port rt out
     -- One at a time, so that the answers are in order.
     let mut answers := []
     for (r, n) in requests.zip (List.range requests.length) do

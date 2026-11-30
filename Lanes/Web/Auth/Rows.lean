@@ -22,7 +22,7 @@ an application that lets users log in keeps must not be:
   the server must remember of a session is whether it was closed before its token expired:
   `Sessions` keeps a row per open session, which a log-out deletes, and so does a refusal for
   its age, so that a session closed or over stays so across a restart
-  (`Sessions.closed_refused`, `Sessions.over_stays`).
+  (`Sessions.closed_run`, `Sessions.over_refused`).
 -/
 
 @[expose] public section
@@ -100,13 +100,13 @@ namespace Sessions
 structure Config where
   name : String := "sessions"
   /-- How long a session lasts after it was last used, and after it began. -/
-  idle_s : Int64 := 86400
-  absolute_s : Int64 := 2592000
+  idle_s : Nat := 86400
+  absolute_s : Nat := 2592000
   /-- How far a use must be past the last one written for `accepts` to write it. Uses closer
   than that write nothing, so that requests of one session at once do not write its row and
   conflict, and each wait and retry; a session may end up to `touch_s` before `idle_s` after
   its last use, never after. -/
-  touch_s : Int64 := 60
+  touch_s : Nat := 60
 
 variable (cfg : Config)
 
@@ -125,7 +125,7 @@ def table : TableOf SessionRow where
   ofRow_toRow _ := rfl
 
 def SessionRow.live (r : SessionRow) (now_s : Int64) : Bool :=
-  now_s < r.used_s + cfg.idle_s && now_s < r.started_s + cfg.absolute_s
+  now_s.toInt < r.used_s.toInt + cfg.idle_s && now_s.toInt < r.started_s.toInt + cfg.absolute_s
 
 /-- Open a session under an id its token will carry; `false` if the id is taken. -/
 def «open» (id : Int64) (user : String) (now_s : Int64) : Txn Bool :=
@@ -137,14 +137,14 @@ def close (id : Int64) : Txn Unit := discard <| (table cfg).delete [.int id]
 /-- The user of a session that is open and not over at `now_s`, which it marks used when that is
 more than `touch_s` past the use last written (`Config.touch_s`). A session that is over is
 closed, when the transaction that refuses it commits. A time before the session was last used
-is judged as that time, and leaves it: a clock that steps back, another instance's that lags,
-or a request that carries no time (`0`) does not end a session. -/
+is judged as that time, and leaves it: a clock that steps back or another instance's that lags
+does not end a session. -/
 def accepts (id : Int64) (now_s : Int64) : Txn (Option String) := do
   match ← (table cfg).get [.int id] with
   | some r =>
     let t := max now_s r.used_s
     if SessionRow.live cfg r t then
-      if r.used_s + cfg.touch_s < now_s then
+      if r.used_s.toInt + cfg.touch_s < now_s.toInt then
         discard <| (table cfg).update { r with used_s := t }
       return some r.user
     else

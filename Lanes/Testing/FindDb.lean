@@ -1,0 +1,396 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Testing.Find
+public import Lanes.Db.Columns
+public import Lanes.Core.Inspect
+public import Std.Data.HashSet
+
+/-! The databases that satisfy an invariant, searched for a transaction of a handler that breaks it. -/
+
+@[expose] public section
+
+namespace Lanes.Find
+
+open Db
+
+/-- A database the clauses hold of, and a transaction of the handler that commits one they do
+not hold of. -/
+structure Counterexample {Q A : Type} (h : Handler Q A) (cs : List (Clause Db)) where
+  before : Db
+  ctx : Handler.Ctx h.ids
+  request : Q
+  answer : A
+  after : Db
+  holds : All cs before
+  runs : (h.txnAt ctx request).run before = .ok (answer, after)
+  breaks : ¬ All cs after
+
+/-- A row that may be in the database, and whether it is, once that is decided. -/
+structure Cell where
+  row : Row
+  kept : Option Bool := none
+
+/-- The rows a table may hold, sorted by primary key. -/
+structure Group where
+  table : Table
+  cells : List Cell
+
+namespace Group
+
+/-- The rows decided to be in the table. -/
+def rows (g : Group) : List Row := g.cells.filterMap fun c => if c.kept = some true then some c.row else none
+
+def sorted (t : Table) (rows : List Row) : Group where
+  table := t
+  cells := ((rows.filter t.admits).eraseDups.mergeSort
+    fun a b => compareRows (t.keyOf a) (t.keyOf b) != .gt).map ({ row := · })
+
+def values (p : Pools) (c : Column) : List Value :=
+  (if c.nullable then [.null] else []) ++ match c.ty with
+    | .int => (Sample.sample p).map .int
+    | .bytes => (Sample.sample p).map .bytes
+    | .text => (Sample.sample p).map .text
+    | .bool => [.bool false, .bool true]
+
+/-- Rows made of the pools' values for each column's type, or of the values `only` gives for a
+column by name, and of the values `named` for a column by its position. -/
+def ofTable (p : Pools) (t : Table) (only : List (String × List Value) := [])
+    (named : List (Nat × Value) := []) : Group :=
+  .sorted t (t.columns.zipIdx.foldr (init := [[]]) fun (c, i) rest =>
+    ((only.lookup c.name).getD (values p c) ++ (named.filter (·.1 == i)).map (·.2)).eraseDups.flatMap
+      fun v => rest.map (v :: ·))
+
+/-- Whether each column of the row that `only` gives values holds one of them, or one `named`
+for it: what `ofTable` makes of these is a row it allows. -/
+def allows (t : Table) (only : List (String × List Value)) (named : List (Nat × Value)) (r : Row) : Bool :=
+  (t.columns.zipIdx.zip r).all fun ((c, i), v) => match only.lookup c.name with
+    | some vs => vs.contains v || named.contains (i, v)
+    | none => true
+
+/-- The first row of each primary key. -/
+def firstByKey (t : Table) (rows : List Row) : List Row :=
+  (rows.foldl (init := (({} : Std.HashSet Row), ([] : List Row))) fun (seen, kept) r =>
+    if seen.contains (t.keyOf r) then (seen, kept) else (seen.insert (t.keyOf r), r :: kept)).2.reverse
+
+/-- Without the rows that do not read back. -/
+def typed {α : Type} (g : Group) (t : TableOf α) : Group :=
+  { g with cells := g.cells.filter fun c => (t.ofRow c.row).isSome }
+
+/-- The rows of these values. -/
+def ofValues {α : Type} (t : TableOf α) (as : List α) : Group := .sorted t.table (as.map t.toRow)
+
+/-- Whether two rows may not be in the table together: they have one primary key, or one value
+of a unique index. -/
+def clash (t : Table) (a b : Row) : Bool :=
+  t.keyOf a == t.keyOf b || t.indexes.any fun i => i.unique && i.project a == i.project b
+
+end Group
+
+/-- A database some of whose rows are decided. -/
+abbrev Node := List Group
+
+namespace Node
+
+/-- The rows not decided are left out. -/
+def db (n : Node) : Db := { tables := n.map fun g => (g.table.name, g.rows) }
+
+/-- How many rows are decided to be in the database. -/
+def size (n : Node) : Nat := (n.map (·.rows.length)).sum
+
+def openCells (n : Node) : Nat := (n.map fun g => g.cells.countP (·.kept.isNone)).sum
+
+end Node
+
+/-- Whether the answer of a read may depend on a row of a table. -/
+def sees (o : Op) (table : String) (r : Row) : Bool :=
+  o.table.name == table && match o with
+    | .get t k => t.hasKey k r
+    | .scan s => s.matches r
+    | .insert .. | .update .. | .upsert .. | .delete .. => true
+
+/-- The cells, with the first undecided one that `p` takes decided each way. -/
+def splitCells (p : Row → Bool) : List Cell → Option (Row × List Cell × List Cell)
+  | [] => none
+  | c :: cs =>
+    if c.kept.isNone && p c.row then
+      some (c.row, { c with kept := some true } :: cs, { c with kept := some false } :: cs)
+    else (splitCells p cs).map fun (r, yes, no) => (r, c :: yes, c :: no)
+
+/-- The database with that cell's row, if it fits with the rows decided (`keyed`), and
+without. -/
+def split (keyed : Bool) (p : String → Row → Bool) : Node → Option (Option Node × Node)
+  | [] => none
+  | g :: gs =>
+    match splitCells (p g.table.name) g.cells with
+    | some (r, yes, no) =>
+      let fits := !keyed || g.rows.all fun r' => r' == r || !Group.clash g.table r' r
+      some (if fits then some ({ g with cells := yes } :: gs) else none, { g with cells := no } :: gs)
+    | none => (split keyed p gs).map fun (yes, no) => (yes.map (g :: ·), g :: no)
+
+/-- What a transaction does first that matters. -/
+inductive Look where
+  /-- It reads, and an undecided row may be what it finds. -/
+  | ask (o : Op)
+  | writes
+  /-- It ends without writing. -/
+  | ends
+
+def look {α : Type} (n : Node) : Txn α → Db → Look
+  | .pure _, _ | .abort _, _ => .ends
+  | .op o k, db =>
+    if o.writes then .writes
+    else if n.any fun g => g.cells.any fun c => c.kept.isNone && sees o g.table.name c.row then .ask o
+    else match o.apply db with
+      | .ok (r, _) => look n (k r) db
+      | .error _ => .ends
+
+/-- Which rows to decide. -/
+inductive Goal where
+  | op (o : Op)
+  | all
+
+def Goal.wants : Goal → String → Row → Bool
+  | .op o => sees o
+  | .all => fun _ _ => true
+
+/-- A search for a counterexample to the clauses, among the databases made of the rows of
+`tables`. -/
+structure Problem (Q A : Type) where
+  handler : Handler Q A
+  clauses : List (Clause Db)
+  tables : List Group
+  requests : List Q
+  contexts : List (Handler.Ctx handler.ids)
+  kinds : List String
+  kind : Q → String
+  /-- The requests that only read: a kind all of which do need not change the database. -/
+  isQuery : Q → Bool := fun _ => false
+  /-- The most rows in a database, over all its tables. -/
+  rows_max : Nat := 3
+  work_max : Nat := 200000
+  /-- Only databases whose primary keys and unique indexes are: no other is in PostgreSQL, but
+  `Preserves` speaks of those too. -/
+  keyed : Bool := true
+  /-- What made the rows and the requests, for the report. -/
+  pools : Pools := {}
+
+namespace Problem
+
+variable {Q A : Type} (p : Problem Q A)
+
+abbrev Found := Tally (Counterexample p.handler p.clauses)
+
+/-- The transaction, run on one database. -/
+def leaf (q : Q) (c : Handler.Ctx p.handler.ids) (db : Db) (t : p.Found) : p.Found :=
+  let t := { t with states := t.states + 1 }
+  if holds : All p.clauses db then
+    let t := { t with satisfied := t.satisfied + 1 }
+    match runs : (p.handler.txnAt c q).run db with
+    | .ok (answer, after) =>
+      let t := t.count (p.kind q) true (db != after)
+      if breaks : All p.clauses after then t
+      else { t with found := some ⟨db, c, q, answer, after, holds, runs, breaks⟩ }
+    | .error _ => t.count (p.kind q) false false
+  else t
+
+/-- The databases of `size` rows that `n` may still become. Where the transaction ends without a
+write on what is decided, it ends so on each of them, and none is tried. -/
+def explore (q : Q) (c : Handler.Ctx p.handler.ids) (size : Nat) :
+    Nat → Goal → Node → p.Found → p.Found
+  | 0, _, _, t => { t with stopped := true }
+  | fuel + 1, goal, n, t =>
+    if t.over then t
+    else
+      let t := t.spend p.work_max
+      if t.over then t
+      else if n.size == size then p.leaf q c n.db t
+      else match split p.keyed goal.wants n with
+        | some (yes, no) =>
+          explore q c size fuel goal no
+            (match yes with
+              | some yes => explore q c size fuel goal yes t
+              | none => t)
+        | none => match goal with
+          | .all => t
+          | .op _ => match look n (p.handler.txnAt c q) n.db with
+            | .ask o => explore q c size fuel (.op o) n t
+            | .writes => explore q c size fuel .all n t
+            | .ends => t
+
+/-- An operation that sees no row: the search begins by looking at the transaction. -/
+def begin : Goal := .op (.get { name := "", columns := [], key := 0 } [.null])
+
+/-- Each cell is decided once, and at most one look comes between two. -/
+def fuel : Nat := 2 * Node.openCells p.tables + 4
+
+def counts : List Count :=
+  p.kinds.map fun kind => { kind, reads := (p.requests.filter (p.kind · == kind)).all p.isQuery }
+
+def search : p.Found :=
+  (List.range (p.rows_max + 1)).foldl (init := { kinds := p.counts }) fun t size =>
+    p.requests.foldl (init := t) fun t q =>
+      p.contexts.foldl (init := t) fun t c => p.explore q c size p.fuel begin p.tables t
+
+end Problem
+
+/-! ## What is printed -/
+
+def showValue : Value → String
+  | .null => "null"
+  | .int i => toString i
+  | .bytes b => toString b.data.toList
+  | .text s => s.quote
+  | .bool b => toString b
+
+def showRow (t : Table) (r : Row) : String :=
+  "{ " ++ ", ".intercalate ((t.columns.zip r).map fun (c, v) => s!"{c.name}: {showValue v}") ++ " }"
+
+def showKey (t : Table) (k : Row) : String := ", ".intercalate (k.map showValue) ++ s!" of {t.name}"
+
+/-- The rows of a database. A row of `other` that is not in it is not printed, and one not in
+`other` is marked. -/
+def showDb (tables : List Group) (db : Db) (other : Db := db) : List String :=
+  tables.flatMap fun g => (db.rows g.table.name).map fun r =>
+    (if (other.rows g.table.name).contains r then "" else "* ") ++ s!"{g.table.name} {showRow g.table r}"
+
+def showAnswer : (o : Op) → o.Ret → String
+  | .get t _, r => match r with
+    | some r => showRow t r
+    | none => "none"
+  | .scan s, rows => toString (rows.map (showRow s.table))
+  | .insert .., b | .update .., b | .upsert .., b | .delete .., b => showValue (.bool b)
+
+def showOp : Op → String
+  | .get t k => s!"get {showKey t k}"
+  | .scan s =>
+    let conds := s.conds.map fun (n, c) =>
+      let sign := match c with | .eq _ => "=" | .gt _ => ">" | .ge _ => "≥" | .lt _ => "<" | .le _ => "≤"
+      s!"{(s.table.columns[n]?.map (·.name)).getD ""} {sign} {showValue c.value}"
+    s!"scan {s.table.name} where {" and ".intercalate conds}, at most {s.limit}"
+  | .insert t r => s!"insert {t.name} {showRow t r}"
+  | .update t r => s!"update {t.name} {showRow t r}"
+  | .upsert t r => s!"upsert {t.name} {showRow t r}"
+  | .delete t k => s!"delete {showKey t k}"
+
+/-- The operations a transaction asks, with what each answers. -/
+def trace {α : Type} : Txn α → Db → List String
+  | .pure _, _ | .abort _, _ => []
+  | .op o k, db => match o.apply db with
+    | .ok (r, db') => s!"{showOp o} → {showAnswer o r}" :: trace (k r) db'
+    | .error e => [s!"{showOp o} → {e}"]
+
+def Counterexample.shown {Q A : Type} [Repr Q] {h : Handler Q A} {cs : List (Clause Db)}
+    (tables : List Group) (e : Counterexample h cs) : Shown where
+  before := showDb tables e.before
+  step := s!"{brief e.request}, at {e.ctx.now_ms} ms, ids {e.ctx.block.toList}"
+  ops := trace (h.txnAt e.ctx e.request) e.before
+  after := showDb tables e.after e.before
+  broken := broken cs e.after
+
+namespace Problem
+
+variable {Q A : Type} [Repr Q] (p : Problem Q A)
+
+def run : Report :=
+  p.search.report (·.shown p.tables)
+    [("rows", toString p.rows_max), ("work", toString p.work_max), ("keyed", toString p.keyed),
+      ("requests", toString p.requests.length), ("contexts", toString p.contexts.length),
+      ("candidate rows", ", ".intercalate (p.tables.map fun g => s!"{g.table.name} {g.cells.length}")),
+      ("ints", toString p.pools.ints), ("texts", toString (p.pools.texts.map String.quote)),
+      ("list length", toString p.pools.length_max)]
+
+/-- The search under `name`, at the problem's bounds unless `find` gives others. -/
+def toSearch (name : String) : Search where
+  name
+  bounds := { rows_max := some p.rows_max, work_max := p.work_max }
+  run b := Problem.run { p with rows_max := b.rows_max.getD p.rows_max, work_max := b.work_max }
+
+end Problem
+
+/-- A context at each moment with each block of the pools' ids. -/
+def allContexts (p : Pools) (now_ms : List Nat) (ids : Nat) : List (Handler.Ctx ids) :=
+  now_ms.flatMap fun now_ms => (blocks ids).map fun block => { now_ms, block }
+where
+  blocks : (n : Nat) → List (Vector Int64 n)
+    | 0 => [#v[]]
+    | n + 1 => (Sample.sample p : List Int64).flatMap fun i => (blocks n).map (·.push i)
+
+/-- The values an operation names, with their table and column; of a row written, only its key's
+when `keys`. -/
+def namedBy (keys : Bool) (o : Op) : List (String × Nat × Value) :=
+  match o with
+  | .get t k | .delete t k => k.zipIdx.map fun (v, i) => (t.name, i, v)
+  | .scan s => s.conds.map fun (i, c) => (s.table.name, i, c.value)
+  | .insert t r | .update t r | .upsert t r =>
+    ((r.zipIdx.filter fun (_, i) => !keys || i < t.key)).map fun (v, i) => (t.name, i, v)
+
+/-- The values a transaction names on a database: a key that is a constant of the program, or
+made of a request's parts, is in no pool. -/
+def named {α : Type} (keys : Bool) : Txn α → Db → List (String × Nat × Value)
+  | .pure _, _ | .abort _, _ => []
+  | .op o k, db => match o.apply db with
+    | .ok (r, db') => namedBy keys o ++ named keys (k r) db'
+    | .error _ => []
+
+/-- The rows a transaction writes on a database, with their table. -/
+def written {α : Type} : Txn α → Db → List (String × Row)
+  | .pure _, _ | .abort _, _ => []
+  | .op o k, db => match o.apply db with
+    | .ok (r, db') =>
+      (match o with
+        | .insert t row | .update t row | .upsert t row => [(t.name, row)]
+        | _ => []) ++ written (k r) db'
+    | .error _ => []
+
+/-- The databases of one row of `tables`, and the empty one. -/
+def oneRow (schema : Schema) (tables : List Group) : List Db :=
+  Db.empty schema :: tables.flatMap fun g =>
+    g.cells.map fun c => (Db.empty schema).setRows g.table.name [c.row]
+
+/-- The search for a handler: the requests are sampled by their type, and the rows by the types
+of the tables' columns, with the values the requests name on the empty database. Then, `harvest`
+times, on each database of one candidate row, the keys the requests name and the rows they write
+are made candidates too: a key read from a row, or made of one, and a row whose columns are
+computed (an encoded payload), which no pool holds. Of the rows written, one a key is kept, and
+only one `only` allows. `only` gives a table's columns other values,
+and `tables` a table other rows. -/
+def Problem.of {Q A : Type} [Sample Q] (h : Handler Q A) (clauses : List (Clause Db)) (schema : Schema)
+    (only : List (String × List (String × List Value)) := []) (tables : List Group := []) (pools : Pools := {}) (now_ms : List Nat := [0, 1])
+    (isQuery : Q → Bool := fun _ => false) (harvest : Nat := 1) : Problem Q A :=
+  let requests : List Q := Sample.sample pools
+  let contexts := allContexts pools now_ms h.ids
+  let runs (dbs : List Db) := dbs.flatMap fun db =>
+    requests.flatMap fun q => contexts.map fun c => (h.txnAt c q, db)
+  let groups (named : List (String × Nat × Value)) (rows : List (String × Row)) := schema.map fun t =>
+    (tables.find? (·.table.name == t.name)).getD <|
+      let only := (only.lookup t.name).getD []
+      let named := (named.filter (·.1 == t.name)).map (·.2)
+      let g := Group.ofTable pools t only named
+      let written := ((rows.filter (·.1 == t.name)).map (·.2)).filter (Group.allows t only named)
+      .sorted t (g.cells.map (·.row) ++ Group.firstByKey t written)
+  let rec grow : Nat → List (String × Nat × Value) → List (String × Row) →
+      List (String × Nat × Value) × List (String × Row)
+    | 0, named, rows => (named, rows)
+    | n + 1, named, rows =>
+      let rs := runs (oneRow schema (groups named rows))
+      let named' := dedup (named ++ rs.flatMap fun (t, db) => Find.named true t db)
+      let rows' := dedup (rows ++ rs.flatMap fun (t, db) => written t db)
+      if named'.length == named.length && rows'.length == rows.length then (named, rows)
+      else grow n named' rows'
+  let (named, rows) := grow harvest
+    (dedup ((runs [Db.empty schema]).flatMap fun (t, db) => Find.named false t db)) []
+  { handler := h
+    clauses
+    tables := groups named rows
+    requests
+    contexts
+    kinds := Sample.kinds Q
+    kind := Sample.kind
+    isQuery
+    pools }
+
+end Lanes.Find

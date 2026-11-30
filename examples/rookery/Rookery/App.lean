@@ -26,7 +26,7 @@ A row of a member's is keyed by the member's name: `members` by it, `posts`, `fo
 Each write a request makes as `n` is to a row keyed by `n` (`Rookery.Proofs`), so no request
 changes another member's rows.
 
-Time is the request's: the server writes when it arrived into it (`Web.stamp`), in seconds. A
+Time is the request's: when the server read it (`Http.Request.arrived_ms`), in seconds. A
 window is `window_s` from its first post; a lock lifts at the first log-in `lockout_s` after it
 locked; a session ends `idle_s` after it was last used or `absolute_s` after it began
 (`Auth.Rows.Sessions`).
@@ -134,8 +134,8 @@ structure Config where
   window_s : Nat := 60
   lockout_s : Nat := 300
   /-- A session ends this long after it was last used, and after it began. -/
-  idle_s : Int64 := 86400
-  absolute_s : Int64 := 2592000
+  idle_s : Nat := 86400
+  absolute_s : Nat := 2592000
 
 def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
   { limit := config.maxFailures, limit_lt := config.maxFailures_lt }
@@ -149,13 +149,13 @@ def schema (config : Config) : Schema :=
 
 /-! ## Requests and replies -/
 
-inductive Action where
+lanes_data inductive Action where
   | post (body : {s : String // Body.valid s})
   | delete (post : Int64)
   | follow (whom : {s : String // Name.valid s})
   | unfollow (whom : {s : String // Name.valid s})
   | timeline
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 /-- A change as the API's memo compares it. -/
 def Action.text : Action → String
@@ -168,10 +168,10 @@ def Action.text : Action → String
 /-- A log-in's password, checked by the server before the request enters (`Web.check`) against
 `stored`, the hash read for the name then, `none` if no member had the name: wrong, or right,
 with a new hash to store when the stored one is not as the deployment makes one now. -/
-inductive Checked where
+lanes_data inductive Checked where
   | wrong (stored : Option String)
   | right (stored : String) (rehash : Option String)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 def Checked.stored : Checked → Option String
   | .wrong stored => stored
@@ -181,7 +181,7 @@ def Checked.stored : Checked → Option String
 API token it has verified, or from the form of a sign-up or a log-in. No request carries a
 password: a sign-up carries its hash, a log-in what checking it gave and the hash it was checked
 against. -/
-inductive Request where
+lanes_data inductive Request where
   | signUp (name : {s : String // Name.valid s}) (hash : String) (bot : Bool)
   | logIn (name : {s : String // Name.valid s}) (checked : Checked)
   | logOut (name : {s : String // Name.valid s}) (session : Int64)
@@ -192,13 +192,13 @@ inductive Request where
   | api (name : {s : String // Name.valid s}) (token : Int64) (seq : Int64) (op : Action)
   /-- A member's posts, newest first, which anyone may read; `json` if asked through the API. -/
   | profile (name : {s : String // Name.valid s}) (json : Bool)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 /-- A request, and when it arrived, in seconds. -/
-structure Ask where
+lanes_data structure Ask where
   at_s : Int64
   request : Request
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 namespace Request
 
@@ -451,7 +451,34 @@ def queries : Queries (handler config)
     some ⟨.of (.profile n json) <$> profile config n.val, fun _ => (Query.txn_map _ _).symm⟩
   | _ => none
 
+/-! ## The invariant -/
+
+/-- A window holds no more than `maxPerWindow` posts. -/
+def Window.Within (w : Window) : Prop := w.count.toInt ≤ config.maxPerWindow
+
+instance : DecidablePred (Window.Within config) := fun _ => inferInstanceAs (Decidable (_ ≤ _))
+
+/-- No window holds more than `maxPerWindow` posts. -/
+def WindowsWithin (db : Db) : Prop := windows.Every (Window.Within config) db
+
+/-- No account has more than `maxFailures` failed log-ins, and one with that many is locked. -/
+def FailuresBounded (db : Db) : Prop :=
+  (Auth.Rows.Failures.table config.failures).Every
+    (fun a => Auth.Attempts.Bounded config.maxFailures a.attempts) db
+
+instance : DecidablePred (WindowsWithin config) :=
+  fun db => inferInstanceAs (Decidable (windows.Every (Window.Within config) db))
+
+instance : DecidablePred (FailuresBounded config) := fun _ =>
+  have : DecidablePred fun a : Auth.Rows.AttemptsRow => Auth.Attempts.Bounded config.maxFailures a.attempts :=
+    fun _ => inferInstanceAs (Decidable (_ ∧ _))
+  TableOf.decidableEvery _ _ _
+
 /-! The system is the library's relay (`Db.Relay.system Ask Response`): it sends each request to
 the store as a call under the request's own id, and answers with what the store answered. -/
+
+/-- What rookery runs on its store. -/
+def program : Program Ask Response :=
+  { schema := schema config, handler := handler config, queries := queries config }
 
 end Rookery

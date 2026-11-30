@@ -1,4 +1,5 @@
 import Shop.Serve
+import Lanes.Services.Postgres
 
 /-!
 `shop [port]`. Orders and the outbox of their charges are kept in PostgreSQL, connected as
@@ -11,6 +12,9 @@ and the process refuses to start with a list of every variable that is not valid
 -/
 
 open Lanes Shop
+
+/-- The sequence the charges' ids are drawn from, which a migration creates. -/
+def ids : Postgres.Sql.Sequence := {}
 
 structure Setup where
   host : String
@@ -60,10 +64,12 @@ def main (args : List String) : IO UInt32 := do
   let d : Serve.Deployment :=
     { config := { name := s.name, currency := s.currency, method := s.method, customer := s.customer }
       web := { webhookSecret := s.webhookSecret }, stripe := s.stripe
-      server := { host := s.host, port := port.toUInt16 }
-      postgres := ← Postgres.Client.fromEnv
-      migrations := ← Postgres.Typed.readMigrations s.migrations }
-  match ← (Serve.start d).block with
+      server := { host := s.host, port := port.toUInt16 } }
+  let database : Postgres.Database :=
+    { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv)
+      migrations := ← Postgres.Typed.readMigrations s.migrations
+      source := some (← Postgres.Typed.Source.new ids) }
+  match ← (Serve.start database d).block with
   | .error problems =>
     IO.eprintln "shop: not started: the database is not ready, or not as declared:"
     for p in problems do IO.eprintln s!"  {p}"

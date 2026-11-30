@@ -1,11 +1,51 @@
 # Lean on Lanes
 
-Lanes is a runtime and library for building software in Lean 4. Programs are actors whose
-logic is a pure step function. The runtime runs them, and the same step functions are
-model-checked and proved against a spec. The library has what applications need: encodings,
-cryptography, time, HTTP, PostgreSQL, storage, and models of outside services.
+Build real programs in Lean, and prove them correct.
+
+Lanes is a standard library and runtime for Lean 4. You write your logic as pure, deterministic
+steps, and the runtime performs every effect: files, networking, storage, time and concurrency.
+So the logic of a program can be tested, simulated, model-checked and proved, in the language it
+is written in and on the code that runs. What is outside it, such as PostgreSQL or a payment
+service, is a model the proofs assume, checked against the service, a stand-in or recorded runs.
+
+It is for software that agents write and people must be able to trust. An agent can write code
+faster than anyone can review it, so a program is built from pieces small enough to check.
 
 > Status: early beta. What is missing is under [Status](#status).
+
+## The idea
+
+A program is a set of steps. A step is a pure function from some state and an input to a new
+state and a list of effects. It decides, and the runtime acts: a step never waits, locks or
+performs IO.
+
+State lives in one of two places, and each has its kind of step:
+
+- **An actor** holds state in memory. Its step takes one message. A connection is
+  the same kind of owner: its state is the protocol's, and its step takes one I/O event.
+- **The store** holds rows that outlive the process. Its step is a transaction.
+
+Steps on one owner's state behave as if they ran one at a time. An actor takes its messages in
+turn. The store runs transactions at once at `SERIALIZABLE` and runs one again when two
+conflict. Steps on different state run in parallel. What an invariant mentions belongs to one
+owner, so that one step can keep it.
+
+Work that waits is two steps joined by a message. An effect on the outside that must not be
+lost is a row of an outbox, written by the transaction that decides it.
+
+Between two steps the world may have changed. The checker finds what goes wrong there, and
+proofs show what cannot. `docs/ARCHITECTURE.md` has the model in full.
+
+## Feedback, from cheapest to strongest
+
+- **The type checker** refuses IO in a step and an outcome left out of a `match`.
+- **Tests** run a step as a function, with no mocks.
+- **The model checker** explores every interleaving of a small instance, with the losses and
+  crashes its environment allows, and prints a violation as the run that reaches it.
+- **Random runs** go further than a search can, each from a seed that repeats it.
+- **Proofs** hold for every input and every size.
+
+What none of these can tell is whether the specification says what was meant.
 
 ## A system in three parts
 
@@ -94,10 +134,12 @@ outlive it, or that several instances must agree on, lives in PostgreSQL
 `bench/README.md` has the benchmark beside Go's `net/http`: the method, the settings and every
 figure with its date, commit and machine.
 
-- On a c7a.16xlarge on 2026-11-29, at 64 to 1,024 connections, 16 Lanes processes of 2 threads
-  served 113,378 to 120,047 database reads a second. Go served 124,685 to 134,283.
-- One Lanes process served 3,172 to 7,690 in the same run. It does not use a large machine, so
-  a deployment runs one process for every 2 cores (`docs/DEPLOY.md`).
+- On a c7a.16xlarge on 2026-11-29, at 256 connections, one Lanes process on loops served 151,778
+  database reads a second on 13.6 cores, and 32,020 writes. Go served 127,810 reads on 25.1 cores,
+  and 32,054 writes (commit `76ca9628`).
+- That is the loop a core, which serves where `Http.serveCalls` can use it. An application
+  with actors of its own is served on tasks, which use few cores, so it runs one
+  process for every 2 cores (`docs/DEPLOY.md`).
 
 ## Quick start
 
@@ -121,15 +163,15 @@ PGHOST=localhost PGUSER=postgres lake exe my-app   # serves http://127.0.0.1:808
 ```
 
 The app gets Lanes from GitHub, not from the clone, which it does not need once the app is
-made. Its `lakefile.toml` requires the release tag the clone is at, or else the clone's commit
-(Lanes has no release yet), so a later `lake update` does not move it; `--rev` names another.
-Any Lake project can depend on Lanes the same way:
+made. Its `lakefile.toml` requires the release tag the clone is at, or else the clone's commit,
+so a later `lake update` does not move it; `--rev` names another. Any Lake project can depend
+on Lanes the same way:
 
 ```toml
 [[require]]
 name = "lanes"
 git = "https://github.com/tacitresearch/lanes"
-rev = "<a release tag or a commit>"
+rev = "v0.0.1"
 ```
 
 The generated app is a counter kept in PostgreSQL: a typed table and its migration, one pure
@@ -140,7 +182,9 @@ than the declared ones.
 
 ## Status
 
-Early beta: the API will change. What is missing and can be fixed is in the issues labelled
+Preview: 0.0.1 is the first release, to try the shape. The API will change, and the server is
+mid-redesign (actors are served on tasks, above). What is missing and can be
+fixed is in the issues labelled
 `known-limit`; the limits the design accepts are in `docs/CLAIMS.md`, with each area.
 
 `CONTRIBUTING.md` says how a change is made, `AGENTS.md` has the rules, `SECURITY.md` how to

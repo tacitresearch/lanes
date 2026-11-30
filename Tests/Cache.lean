@@ -205,6 +205,19 @@ def tests : List (String × Bool) :=
         answer 2 .stored, answer 1 (.hit 3)]
         && !(model).allows [call 0 (.set () 3), answer 0 .stored, call 2 (.set () 4),
           answer 2 .stored, call 1 (.get ()), answer 1 (.hit 3)]),
+    ("cache model: a get open while two writes land may see the first of them",
+      (model).allows [call 1 (.get ()), call 0 (.set () 3), answer 0 .stored, call 2 (.set () 4),
+        answer 2 .stored, answer 1 (.hit 3)]),
+    ("cache model: a fill refused is over, and never lands",
+      !(model).allows [call 0 (.lease ()), answer 0 (.miss (some 5)), call 1 (.fill () 5 7),
+        answer 1 .refused, call 2 (.get ()), answer 2 (.hit 7)]),
+    ("cache model: a get answered is no longer open: the model keeps no call it answered",
+      let s := Lanes.Cache.server (K := Unit) (V := Nat) {}
+      let get (d : Lanes.Cache.State Unit Nat) (a : Answer) : Option (Lanes.Cache.State Unit Nat) :=
+        s.answer (s.receive d ⟨1, 0, .get ()⟩) 1 a
+      let stored := s.answer (s.receive s.init ⟨0, 0, .set () 3⟩) 0 .stored
+      (get s.init (.miss none)).any (·.core.open_.isEmpty)
+        && (stored.bind (get · (.hit 3))).any (·.core.open_.isEmpty)),
     ("cache model: a write whose answer was lost may land later",
       (model).allows [call 0 (.set () 3), .input (.reply 0 .unknown), call 1 (.get ()),
         answer 1 (.hit 3)]),

@@ -37,9 +37,9 @@ inductive Failure where
   | unavailable
   /-- The transaction aborted, or asked what its schema does not admit. -/
   | aborted (why : String)
-  /-- The server refused a statement, with this SQLSTATE, or a statement or its reply passed the
-  connection's bounds, `54000`. -/
-  | error (sqlstate : String)
+  /-- The store refused an operation, with its code for why: on PostgreSQL a SQLSTATE, `54000`
+  when a statement or its reply passed the connection's bounds. -/
+  | error (code : String)
   deriving DecidableEq, Repr, Hashable
 
 inductive Result (A : Type) where
@@ -61,8 +61,8 @@ inductive Attempt (A : Type) where
   | dropped
   /-- After `COMMIT` was sent the connection was lost, or the server could not serve now. -/
   | unknown
-  /-- Another error: rolled back. -/
-  | error (sqlstate : String)
+  /-- Another error, with the store's code for it: rolled back. -/
+  | error (code : String)
   deriving DecidableEq, Repr, Hashable
 
 namespace Retry

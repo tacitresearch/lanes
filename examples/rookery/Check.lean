@@ -114,6 +114,19 @@ def oneKey (db : Db.Db) : Bool :=
   (rowsOf members db).all fun m =>
     ((rowsOf keys.rows db).filter fun (k, _) => k.startsWith (m.name ++ "/")).length ≤ 1
 
+/-- Every API change remembered is under the key of its member's last: so a member has at most
+one (`oneKey`), and the search can say so, since `oneKey` alone does not survive a sign-up beside
+another's key. -/
+def lastKey (db : Db.Db) : Bool :=
+  (rowsOf keys.rows db).all fun (k, _) => (rowsOf members db).any fun m => k == keyOf m.name m.lastSeq
+
+/-- `bob`'s API change of a later `seq` is remembered and the first one's is not: what `oneKey`
+and `lastKey` hold of is reached (rule 5.3). -/
+def replaced (db : Db.Db) : Bool :=
+  (rowsOf members db).any fun m => m.name == bob.val && m.lastSeq > 1 &&
+    (rowsOf keys.rows db).any (·.1 == keyOf m.name m.lastSeq) &&
+    !(rowsOf keys.rows db).any (·.1 == keyOf m.name 1)
+
 def answers (w : W) : List (Nat × Response) := w.driver.1.answered
 
 def replyOf (w : W) (n : Nat) : Option Reply := ((answers w).find? (·.1 == n)).map (·.2.reply)
@@ -122,7 +135,8 @@ def always : List (Check.Property W) :=
   [ .always "every bound of Config holds, in every database the store may hold" (everyDb · bounded),
     .always "no two posts have one id, and no two sessions" (everyDb · freshIds),
     .always "every post's author is a member" (everyDb · authored),
-    .always "a member has at most one API change remembered" (everyDb · oneKey) ]
+    .always "a member has at most one API change remembered" (everyDb · oneKey),
+    .always "every API change remembered is its member's last" (everyDb · lastKey) ]
 
 def check (script : Script) (claims : List (Check.Property W)) (losses := false) (restarts := 0) :=
   Check.system (Relay.system Ask Response)
@@ -181,6 +195,8 @@ def botClaims : List (Check.Property W) :=
     .always "another change with a used seq is refused" fun w => (replyOf w 9).all (· == .reused),
     .always "a token of another generation is refused" fun w => (replyOf w 10).all (· == .badToken),
     .sometimes "the window is full" fun w => replyOf w 8 == some .rateLimited,
+    .sometimes "an API change is remembered under a later seq, the earlier one's forgotten" fun w =>
+      someDb w replaced,
     .sometimes "a retry is answered as the first" fun w =>
       (replyOf w 4).isSome && replyOf w 4 == replyOf w 5 ]
 
@@ -259,7 +275,7 @@ def salt : ByteArray := ByteArray.mk (Array.replicate 16 7)
 /-- As the server takes a request: `arrive`, then `prepare`, then `decode`. -/
 def decoded (r : Http.Request) (stored : Option String := none) :
     Except Http.Response (Relay.In Ask Response) :=
-  decode settings 9 (prepare settings (arrive settings 0 salt stored r))
+  decode settings 9 (prepare settings (arrive settings salt stored r))
 
 def asked (r : Http.Request) (stored : Option String := none) : Except Http.Response Request :=
   (decoded r stored).map fun | .request _ a => a.request | _ => .profile ⟨"x", rfl⟩ false
@@ -280,6 +296,34 @@ def contains (bytes : ByteArray) (text : String) : Bool :=
 def stored : String := (settings.password.hash salt rfl "longenough").encode
 def storedOther : String :=
   ({ settings.password with cost := { ops := 1, mem_kib := 16 } }.hash salt rfl "longenough").encode
+
+/-- A pull of the timeline's stream with `ann`'s session 7, as the server hands it on, read at
+`at_ms`. -/
+def pullAt (at_ms : Nat) : Http.Request :=
+  let head := request .get ["timeline", "events"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] ""
+  { Stream.tag (Stream.pull head 0 none) 3 with arrived_ms := at_ms }
+
+/-- The time a request is judged at in the system, in seconds. -/
+def judgedAt (r : Http.Request) : Option Int64 :=
+  match decoded r with
+  | .ok (.request _ a) => some a.at_s
+  | _ => none
+
+/-- `ann`'s session 7, begun and last used at 1000, when its cookie was signed (`cookieOf`). -/
+def opened : Db.Db :=
+  match (Auth.Rows.Sessions.open Rookery.Check.config.sessions 7 "ann" 1000).run
+      (Db.Db.empty (schema Rookery.Check.config)) with
+  | .ok (_, db) => db
+  | .error _ => {}
+
+/-- The reply to a request taken as the server takes it, its transaction run on `opened`. -/
+def replyOn (r : Http.Request) : Option Reply :=
+  match decoded r with
+  | .ok (.request id a) =>
+    match (Rookery.run Rookery.Check.config a.at_s (Int64.ofNat id) a.request).run opened with
+    | .ok (reply, _) => some reply
+    | .error _ => none
+  | _ => none
 
 def tests : List (String × Bool) :=
   let csrf := Auth.formToken settings.keys (sessionOf ann 7)
@@ -321,7 +365,7 @@ def tests : List (String × Bool) :=
     ("bridge: a hash is read for a log-in only, and a log-in whose hash was not read is answered 503",
       let logIn := webPost "login" [("name", "ann"), ("password", "longenough")] none
       let unread (read : Db.Result (Option String)) : Nat :=
-        match entered settings 0 salt (some read) logIn with
+        match entered settings salt (some read) logIn with
         | .ok _ => 0
         | .error answer => answer.status
       hashToRead logIn == some "ann"
@@ -329,7 +373,7 @@ def tests : List (String × Bool) :=
         && unread (.failed .unavailable) == 503 && unread .unknown == 503
         && unread (.committed (some stored)) == 0),
     ("bridge: what enters the system holds no password, no cookie and no token",
-      let prepared := prepare settings (arrive settings 0 salt (some stored) (webPost "login"
+      let prepared := prepare settings (arrive settings salt (some stored) (webPost "login"
         [("name", "ann"), ("password", "longenough")] (some (cookieOf ann 7))))
       let api := prepare settings (apiPost "post" "{}" (apiToken settings bob 2 0))
       !contains prepared.body "longenough" && !(prepared.headers.any (·.1 == "cookie"))
@@ -339,6 +383,16 @@ def tests : List (String × Bool) :=
         "{\"text\": \"hello\", \"seq\": 4}"
       let checked := request .post ["login"] [(passwordChecked, "right hash")] "name=ann"
       status (asked claimed) == 401 && status (asked checked) == 500),
+    ("bridge: a pull of the timeline's stream is judged at the time the server read it",
+      judgedAt (pullAt 5000999) == some 5000 && judgedAt (pullAt 7000000) == some 7000),
+    ("bridge: a pull read at the session token's expiry is refused, and one a second before is not",
+      let expires_s := 1000 + settings.session_s
+      status (asked (pullAt ((expires_s - 1) * 1000 + 999))) == 0
+        && same (asked (pullAt (expires_s * 1000))) (.error notLoggedIn)),
+    ("bridge: a pull read past the session row's idle lifetime is answered noSession",
+      let ends_s := 1000 + Rookery.Check.config.idle_s
+      (replyOn (pullAt ((ends_s - 1) * 1000))).any (fun | .feed _ => true | _ => false)
+        && replyOn (pullAt (ends_s * 1000)) == some .noSession),
     ("bridge: a post too long is refused before it reaches the system",
       status (asked (webPost "post" [("body", String.ofList (List.replicate 281 'a')),
         ("csrf", csrf)] (some (cookieOf ann 7)))) == 200) ]
@@ -349,7 +403,7 @@ end Bridge
 
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
-    | return [("rookery on PostgreSQL: skipped, LANES_POSTGRES is not set", true)]
+    | return ← Lanes.Testing.skip "rookery on PostgreSQL" .postgres
   let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
   let pg : Postgres.Client.Config :=
     { host, port := (portText.toNat?.getD 5432).toUInt16, sslmode := .disable,
@@ -359,7 +413,35 @@ def live : IO (List (String × Bool)) := do
   IO.FS.createDirAll dir
   Rookery.Live.run dir pg
 
+/-- The invariant, tried from every small database that satisfies it, reachable or not. Columns
+that no transaction decides by take one value. The bounds are 1, where the model check's are 2,
+so that a database of two rows can already be at a bound: a third post in a window, or a second
+failed log-in, is then a step from it. -/
+def found (rows_max work_max : Nat) : Find.Report :=
+  let config : Config := { config with
+    maxPerWindow := 1, maxPerWindow_lt := by decide, maxFailures := 1, maxFailures_lt := by decide }
+  let zero : List Value := [.int 0]
+  let problem := Find.Problem.of (handler config)
+    [{ name := "no window holds more than maxPerWindow posts", holds := WindowsWithin config },
+      { name := "no account has more than maxFailures failed log-ins, and one with that many is locked",
+        holds := FailuresBounded config },
+      { name := "every API change remembered is its member's last", holds := fun db => lastKey db = true }]
+    (schema config) (pools := { ints := [0, 1] }) (now_ms := [0])
+    (only := [("members", [("hash", [.text "a"]), ("bot", [.bool true]), ("last_seq", zero), ("locked_at_s", zero)]),
+      ("posts", [("body", [.text "a"]), ("posted_s", zero)]), ("windows", [("start_s", zero)]),
+      ("counters", [("name", [.text "members"])]), ("api_keys", []),
+      ("sessions", [("started_s", zero), ("used_s", zero)])])
+    (isQuery := fun q => (queries config q).isSome)
+  Find.Problem.run { problem with
+    kinds := Sample.kinds Request, kind := fun q => Sample.kind q.request, rows_max, work_max }
+
+/-- `lake exe rookeryCheck find` runs these alone (`Find.command`). -/
+def searches : List Find.Search :=
+  [{ name := "every transaction keeps the bounds, and each API change remembered its member's last", bounds := { rows_max := some 2, work_max := 300000 }
+     run := fun b => found (b.rows_max.getD 2) b.work_max }]
+
 def main (args : List String) : IO UInt32 := do
+  if let some find := Find.command args searches then return ← find
   let json := Testing.wantsJson args
   let results : List (String × Check.Report W (Event (Relay.sig Ask Response))) :=
     [ ("posts, a follow, a timeline after a delete, a delete by another", check social socialClaims),
@@ -374,7 +456,8 @@ def main (args : List String) : IO UInt32 := do
     Testing.Result.check s!"rookery beside the store's model: {name}" r r.renderSystem
   unless json do
     for (name, r) in results do IO.println s!"== {name}\n{r.renderSystem}"
-  Testing.report args (checks ++ Testing.Result.tests Bridge.tests ++ Testing.Result.tests (← live))
+  Testing.report args (checks ++ searches.map (·.result) ++
+    Testing.Result.tests Bridge.tests ++ Testing.Result.tests (← live))
 
 end Rookery.Check
 

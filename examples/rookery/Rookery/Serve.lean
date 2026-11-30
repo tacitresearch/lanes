@@ -1,14 +1,13 @@
 import Rookery.Web
-import Lanes.Services.Postgres
 
 /-!
 # Serving rookery
 
-The gate, and behind it each request's transaction run on PostgreSQL by the typed store's
-driver (`Postgres.Typed.serve`), after the migrations not yet run and a check that the tables
-and the sequence of ids are the declared ones (`Postgres.Typed.prepare`). The requests that only
-read (`Rookery.queries`) run read only. `arrive` gives `Web.entered` the time, 16 random bytes
-and what reading the hash `Web.hashToRead` names gave, read in a transaction of its own; it
+The gate, and behind it each request's transaction run on the store `main` chose
+(`Http.serveProgram`), once the store has refused nothing of the program. The requests that
+only read (`Rookery.queries`) run read only. `arrive` gives `Web.entered` 16 random bytes and
+what reading the hash `Web.hashToRead` names gave, read in a transaction of its own, a call of a
+second program on the same store (`hashes`); it
 decides nothing (rule 3.9). The log-in's own transaction aborts when the hash stored by then is
 another (`Rookery.logIn_against`), and the log-in is answered `503`.
 -/
@@ -21,12 +20,6 @@ structure Deployment where
   config : Config := {}
   settings : Web.Settings
   server : ServerConfig
-  postgres : Postgres.Client.Config
-  /-- Each a file's name and its text. -/
-  migrations : List (String × String)
-
-/-- The sequence the ids of posts and sessions are drawn from, which a migration creates. -/
-def ids : Postgres.Sql.Sequence := {}
 
 def storedHash (n : String) : Query (Option String) := do
   return (← members.query.get [.text n]).map (·.hash)
@@ -34,27 +27,26 @@ def storedHash (n : String) : Query (Option String) := do
 def hashOf : Handler String (Option String) where
   txn n := (storedHash n).txn
 
+def hashes : Program String (Option String) :=
+  { schema := [members.table], handler := hashOf, queries := fun n => some ⟨storedHash n, fun _ => rfl⟩ }
+
 abbrev Site (d : Deployment) := admittedFronted (Relay.system Ask Response) (Web.bridge d.settings)
 
-def arrive (s : Web.Settings) (hashes : Postgres.Typed.Store String (Option String))
+def arrive (s : Web.Settings) (read : Calls hashes)
     (r : Http.Request) : IO (Except Http.Response Http.Request) := do
-  let now_s := (← Log.wallMs) / 1000
   let salt ← Lanes.randomBytes 16
-  let read ← (Web.hashToRead r).mapM fun n => (hashes.call n).block
-  return Web.entered s now_s salt read r
+  let stored ← (Web.hashToRead r).mapM fun n => (read.call n).block
+  return Web.entered s salt stored r
 
-/-- Serve, or the problems that stop it: a database that cannot be reached, a migration that
-fails, tables other than the declared ones, or a sequence other than `ids`. -/
-def start (d : Deployment) : Async (Except (List String) Running) := do
-  let problems ← Postgres.Typed.prepare d.postgres (schema d.config) d.migrations [ids]
-  unless problems.isEmpty do return .error problems
-  let pool ← Postgres.Pool.new d.postgres
-  let store : Postgres.Typed.Store Ask Response :=
-    { pool, handler := handler d.config, ids := ← Postgres.Typed.Source.new ids
-      queries := queries d.config }
-  let hashes : Postgres.Typed.Store String (Option String) :=
-    { pool, handler := hashOf, queries := fun n => some ⟨storedHash n, fun _ => rfl⟩ }
-  return .ok (← Postgres.Typed.serve (Web.bridge d.settings) store
-    { d.server with streams := some Web.streams } (arrive := some (arrive d.settings hashes)))
+/-- Serve on `store`, or the problems that stop it, which the store gives: on PostgreSQL a
+database that cannot be reached, a migration that fails, tables other than the declared ones,
+or a sequence of ids other than the one declared. -/
+def start {S : Type} [WebStore S] (store : S) (d : Deployment) :
+    Async (Except (List String) Running) := do
+  let hashCalls ← match ← Db.Store.start store hashes with
+    | .ok calls => pure calls
+    | .error problems => return .error problems
+  serveProgram (Web.bridge d.settings) store (program d.config)
+    { d.server with streams := some Web.streams } (arrive := some (arrive d.settings hashCalls))
 
 end Rookery.Serve

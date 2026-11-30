@@ -30,13 +30,20 @@ lake exe lanes stats       # the total no file holds: trusted lines
 
 - Run `lake build --wfail`, `lake test`, `lake exe lanesCheck` and `lake exe lanes lint` before
   calling a task done. CI runs them in that order, then `lint --fix` must change nothing, then a
-  generated app is built and tested, the small examples are built and checked, and
-  `examples/rookery` and `examples/expenses` run as jobs of their own. A pull request that
+  generated app is built and tested, the small examples are built and checked, the bench
+  (`bench/`) is built, and `examples/rookery` and `examples/expenses` run as jobs of their own. A pull request that
   changes only documentation is built and linted, and the other jobs are skipped (the `changes`
   job of `.github/workflows/ci.yml` says which files count).
-- A test that needs PostgreSQL runs when `LANES_POSTGRES=host:port` names one, and says it is
-  skipped otherwise. `scripts/with-postgres lake test` makes one for the run and removes it;
+- A test that needs PostgreSQL runs when `LANES_POSTGRES=host:port` names one.
+  `scripts/with-postgres lake test` makes one for the run and removes it;
   `scripts/postgres-test-server` makes one that stays.
+- A test that cannot run for want of a server or a command answers `Testing.skip name need`.
+  The run prints `SKIPPED` for it and counts it apart from the passes. `LANES_REQUIRE` names,
+  separated by commas, what a run must not skip for (`Testing.Need`: `postgres`,
+  `postgres-tls`, `postgres-prepared`, `openssl`, `go`, `python`, `network`, or `all`): a skip
+  for one of them is a failure, and so is a name that is none of them. CI's `test` job
+  requires `openssl`, the `rookery` job `postgres`, and the nightly `services.yml` the three
+  of PostgreSQL and `openssl`.
 - **Small bounds on every pull request, large bounds on a schedule.** Each example's `lake
   test` takes under a minute, and a pull request's CI under ten minutes. A model-checking
   scenario has a small version in `lake test` and a large one run on a schedule. A small
@@ -458,6 +465,19 @@ only a measurement finds it.
 
 Conventions:
 
+- Before proving that a handler or an actor keeps an invariant, search for a counterexample to
+  it (rule 5.1). Declare the search in the application's `Check.lean`: a `Find.Problem.of` (a
+  handler) or a `Find.Actor.Problem.of` (an actor), turned into a `Find.Search` with `toSearch`.
+  `lake test` runs it. The application's check executable runs it alone, with `find [name…]
+  [--rows N] [--work N] [--json]` (`lake exe check find` in the template, `lake exe rookeryCheck
+  find` in `examples/rookery`), and prints the state, the step and the clause broken
+  (`Find.command`). `--rows` is for a handler's search.
+  - A counterexample refutes the proof: the invariant is not inductive. Strengthen it, or fix
+    the code.
+  - A pass covers only the states, messages and contexts the search tried; the `limit:` lines of
+    the test kit in `docs/CLAIMS.md` say which. The proof is still the evidence (rule 5.8).
+  - A bound hit, or a run at bounds below the declared ones, is bounded, not a pass ("Build and
+    checks" gives its exit code). A bound raised above the declared one may pass.
 - Prove a per-actor invariant with `actor_invariant [myActor]`; it leaves the cases it cannot close
   as goals. It lifts to every system under every fault model (`System.invariant_of_actor`). The
   goals quantify over the step's context (`ctx`, the moment `t` of a recovery): an actor that
@@ -504,6 +524,8 @@ independent changes disjoint files; keep it that way.
 - Each agent works in a git worktree of its own. Lake's artifact cache makes a new one cheap.
 - A step of the redesign (issue #371) is cut from the branch `redesign` and merged there once
   the four checks pass, without the merge queue. `main` takes `redesign` at a milestone.
+- A pull request drops no `#print axioms` line the base has, unless its description names the
+  theorem under a heading `Gates replaced` (`scripts/gates_kept.py`, on every pull request).
 - Commit after every step that builds. Before reporting, merge the main branch and run the checks
   again.
 - A new claim is one line of its area in `docs/CLAIMS.md`, with its status and evidence. A
