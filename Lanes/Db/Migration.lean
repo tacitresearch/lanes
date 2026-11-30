@@ -6,19 +6,7 @@ module
 
 public import Lanes.Db.Basic
 
-/-!
-# A migration, as a step on the rows that exist
-
-A migration is the tables it makes or changes and a pure function of the database before it:
-what the rows of each table are after it (`Migration`). Its obligation is that every database
-the old invariant holds of, migrated, is one the new invariant holds of (`Migration.Keeps`).
-The checker tries it on generated rows (`Lanes/Testing/FindMigration.lean`); a proof discharges
-it. Each store runs its own text for it, found by its name: PostgreSQL its SQL file, the store in
-memory this function (`Memory.Held.migrate`).
-
-A migration keeps the tables the database holds and adds those it makes: it changes rows, never
-which tables there are (`Migration.holds_apply`).
--/
+/-! A migration as a step on the rows that exist: the tables it makes or changes, and a pure function of the rows, with its obligation (`Migration.Keeps`). Each store runs its own text for it, found by its name. -/
 
 @[expose] public section
 

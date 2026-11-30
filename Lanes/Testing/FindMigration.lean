@@ -40,6 +40,24 @@ def keyedRows (t : Table) : List Row → Bool
   | [] => true
   | r :: rs => rs.all (!Group.clash t r ·) && keyedRows t rs
 
+/-- Every row of each table is one the table admits, and no two have one primary key or one
+value of a unique index. -/
+def fits (schema : Schema) (db : Db) : Bool :=
+  schema.all fun t => (db.rows t.name).all t.admits && keyedRows t (db.rows t.name)
+
+def fitsClause (schema : Schema) : Clause Db where
+  name := "the rows fit the tables after the migration"
+  holds db := fits schema db = true
+
+/-- `n` choose `k`: each step's product is divisible by its `i + 1`. -/
+def binomial (n k : Nat) : Nat := (List.range k).foldl (fun acc i => acc * (n - i) / (i + 1)) 1
+
+/-- How many sublists of at most `k` rows in all, one of each list, lists of these lengths
+have. -/
+def count : List Nat → Nat → Nat
+  | [], _ => 1
+  | n :: rest, k => ((List.range (min n k + 1)).map fun c => binomial n c * count rest (k - c)).sum
+
 /-- A search for a counterexample to a migration's obligation, among the databases made of the
 candidate rows of the tables before it. -/
 structure Problem where
@@ -53,8 +71,12 @@ structure Problem where
   /-- The most rows in a database, over all its tables. -/
   rows_max : Nat := 3
   work_max : Nat := 200000
-  /-- Only databases whose primary keys and unique indexes are, as in a real store. -/
+  /-- Only databases in which no two rows of a table have one primary key or one value of a unique
+  index, as in a real store. -/
   keyed : Bool := true
+  /-- Whether the migration changes rows: one that changes only the schema need not change a
+  database to show something. -/
+  rewrites : Bool := true
   pools : Pools := {}
 
 namespace Problem
@@ -93,9 +115,14 @@ def leaf (t : p.Found) (sel : List (List Row)) : p.Found :=
         else { t with found := some ⟨db, holds, breaks⟩ }
       else t
 
+def start : p.Found :=
+  { kinds := { kind := p.migration.name, reads := !p.rewrites } :: p.reaches.map fun c => { kind := reachKind c } }
+
+/-- Every selection is tried, unless there are more than `work_max`: then none is made, and the
+search stops at its bound. -/
 def search : p.Found :=
-  (selections p.candidates p.rows_max).foldl p.leaf
-    { kinds := { kind := p.migration.name } :: p.reaches.map fun c => { kind := reachKind c } }
+  if p.work_max < count (p.candidates.map (·.length)) p.rows_max then { p.start with stopped := true }
+  else (selections p.candidates p.rows_max).foldl p.leaf p.start
 
 /-- The tables after the migration, holding no candidate row: how a database after it is shown. -/
 def afterTables : List Group :=
@@ -124,11 +151,11 @@ end Problem
 
 /-- The search for a migration: the candidate rows of each table before it are the pools'
 values for each column's type, or those `only` gives a column by name, or those `tables` gives
-a table. -/
+a table. The clauses after it include that its rows fit the tables after it (`fitsClause`). -/
 def Problem.of (m : Db.Migration) (before after : List (Clause Db)) (schema : Schema)
     (reaches : List (Clause Db) := []) (only : List (String × List (String × List Value)) := [])
-    (tables : List Group := []) (pools : Pools := {}) : Problem :=
-  { migration := m, before, after, reaches, pools
+    (tables : List Group := []) (pools : Pools := {}) (rewrites : Bool := true) : Problem :=
+  { migration := m, before, after := after ++ [fitsClause (m.schema schema)], reaches, pools, rewrites
     tables := schema.map fun t => (tables.find? (·.table.name == t.name)).getD
       (Group.ofTable pools t ((only.lookup t.name).getD [])) }
 

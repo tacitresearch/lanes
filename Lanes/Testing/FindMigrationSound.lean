@@ -84,6 +84,9 @@ theorem search_none (hfound : p.search.found = none) (hstop : p.search.stopped =
     (hsub : ∀ x ∈ sel.zip p.candidates, List.Sublist x.1 x.2) (hsize : (sel.map (·.length)).sum ≤ p.rows_max) (hk : p.keyedSel sel = true)
     (hb : All p.before (p.dbOf sel)) : All p.after (p.migration.apply (p.dbOf sel)) := by
   have h : p.search.over = false := by simp [Tally.over, hfound, hstop]
+  unfold search at h
+  split at h
+  · simp [Tally.over] at h
   obtain ⟨-, hall⟩ := foldl_over (fun _ _ h => p.leaf_over h) h
   obtain ⟨t, ht⟩ := hall sel (mem_selections hlen hsub hsize)
   exact p.leaf_keeps ht hk hb
