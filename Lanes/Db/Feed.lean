@@ -156,7 +156,6 @@ def queries : Jobs.WorkerQueries f.handler
   | .read a => some ⟨f.query a, rfl⟩
   | .sequence _ => none
 
-/-- A handler that takes no request. -/
 def nothing : Handler Empty Empty := { txn := (·.elim) }
 
 /-- The feed's calls as a program of their own, for a store whose application writes the feed in

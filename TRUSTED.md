@@ -215,7 +215,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
   - *Pulls answered on the core.* A pull of a request that streams that `ServerConfig.pulled`
     answers is answered so on the core's thread, as the system's answer to it would be, and does
-    not enter the gate; the function runs on the core's thread, so it does not wait.
+    not enter the gate. The function runs on the core's thread, so it must not wait: the
+    application's obligation, which `BaseIO` does not enforce.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` its
     client) is a job in one queue of the cores, `Cores.Shared.jobs`, which `offloadThreads`
     threads take in turn. A job is given the work, a reference for its outcome, the call's

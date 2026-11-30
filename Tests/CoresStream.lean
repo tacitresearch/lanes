@@ -70,11 +70,13 @@ def slowly (port : UInt16) (want : Nat) : Async ByteArray := do
   socket.close
   return got
 
-/-- The first two pulls of `events`, answered by `pulled` without the system. -/
+/-- The first two pulls of `events`, and the first of `called`, answered by `pulled` without the
+system. -/
 def hook (r : Request) : BaseIO (Option Response) :=
   return match Stream.msg? r, r.path with
     | some (.pull _ index _), ["events"] =>
       if index < 2 then some (Sse.Event.response { data := "hooked", id := some s!"h{index}" }) else none
+    | some (.pull _ index _), ["called"] => if index < 1 then some (Response.part "hooked".toUTF8) else none
     | some (.pull ..), _ | some (.piece ..), _ | none, _ => none
 
 def hooked : IO (List (String × Bool)) := do
@@ -84,12 +86,14 @@ def hooked : IO (List (String × Bool)) := do
   let server ← serveCores answering (backend calls held) { config with pulled := some hook }
   let some port := server.port | return [("cores stream: the server reports its port", false)]
   let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
+  let called ← Client.fetch port { method := .get, path := ["called"] }
   server.stop.block
   return [("cores stream: a pull that `pulled` answers is answered so, without the system, and one "
       ++ "it does not reaches the system",
-    match events.map (·.data) with
-    | ["hooked", "hooked", d] => d.toNat?.isSome
-    | _ => false)]
+    (match events.map (·.data) with
+      | ["hooked", "hooked", d] => d.toNat?.isSome
+      | _ => false)
+    && called.status == 200 && text called == "hooked" && (← calls.get).isEmpty)]
 
 def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []

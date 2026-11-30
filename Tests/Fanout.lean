@@ -53,7 +53,9 @@ def live : IO (List (String × Bool)) := do
   discard <| fo.connect 1 0
   IO.sleep 100
   for body in ["a", "b", "c"] do discard <| (calls.call (.inl body)).block
+  let headBefore ← fo.head
   let woken ← within 1500 do return (← got 0) == [1, 2, 3] && (← got 1) == [1, 2, 3]
+  let headAfter ← fo.head
   for body in ["d", "e"] do discard <| (calls.call (.inl body)).block
   discard <| fo.connect 2 2
   let caught ← within 3000 do return (← got 2) == [3, 4, 5]
@@ -82,6 +84,8 @@ def live : IO (List (String × Bool)) := do
   return [
     ("fanout: events written reach every connection in order, woken by the store's hint before "
       ++ "the timer", woken.isSome),
+    (s!"fanout: its head is the last sequence its hub read ({headBefore} before three events, {headAfter} once delivered)",
+      headBefore == 0 && headAfter == 3),
     ("fanout: a connection behind is given what it lacks from the rows, then the rest",
       caught.isSome),
     ("fanout: a connection whose transport takes nothing is closed past queue_max", slow.isSome),

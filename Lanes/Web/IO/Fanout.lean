@@ -26,7 +26,6 @@ structure Delivery (C W : Type) where
 structure Fanout (C W : Type) where
   inbox : Std.CloseableChannel (Hub.In C W)
   stopping : IO.Ref Bool
-  /-- The last sequence the hub has read, 0 before it has read the head. -/
   seen : IO.Ref Nat
 
 namespace Fanout
@@ -117,7 +116,8 @@ def start (cfg : Hub.Config) (inbox_max : Nat) (read : Feed.Ask → Async (Optio
   (background waking).block
   return { inbox, stopping, seen }
 
-/-- The last sequence the hub has read: every event up to it is in the feed. -/
+/-- The last sequence the hub has read, 0 before it has read the head: every event up to it is
+in the feed. -/
 def head (fo : Fanout C W) : BaseIO Nat := fo.seen.get
 
 /-- Whether the input was taken: false once `inbox_max` inputs wait, or after the stop. -/

@@ -143,9 +143,7 @@ def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
 def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
   { idle_s := config.idle_s, absolute_s := config.absolute_s }
 
-/-- What changes a timeline, with the author's name: a post, a delete, a follow and an unfollow.
-Each instance's fan-out numbers them (`Feed.sequence`), and a timeline's stream is asked again
-once one is numbered after the last it was given. -/
+/-- What changes a timeline, with the author's name: a post, a delete, a follow and an unfollow. -/
 def feed : Feed String := { name := "timeline_events", payload := Jobs.Payload.text }
 
 def schema (config : Config) : Schema :=

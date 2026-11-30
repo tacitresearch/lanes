@@ -303,10 +303,10 @@ def pullAt (at_ms : Nat) : Http.Request :=
   let head := request .get ["timeline", "events"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] ""
   { Stream.tag (Stream.pull head 0 none) 3 with arrived_ms := at_ms }
 
-/-- A pull of the timeline's stream whose last event was `after`. -/
-def pullAfter (after : Option String) : Http.Request :=
+/-- Pull `index` of the timeline's stream, whose last event was `after`. -/
+def pullAfter (after : Option String) (index : Nat := 1) : Http.Request :=
   let head := request .get ["timeline", "events"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] ""
-  Stream.tag (Stream.pull head 0 after) 3
+  Stream.tag (Stream.pull head index after) 3
 
 /-- The time a request is judged at in the system, in seconds. -/
 def judgedAt (r : Http.Request) : Option Int64 :=
@@ -341,7 +341,9 @@ def gate : List (String × Bool) :=
     ("gate: one that has had no event goes to the store", (Web.pulled 5 (pullAfter none)).isNone),
     ("gate: one whose last event is not a number goes to the store",
       (Web.pulled 5 (pullAfter (some "x"))).isNone),
-    ("gate: a pull of another path goes to the system", (Web.pulled 5 (Stream.tag (Stream.pull other 0 (some "9")) 3)).isNone),
+    ("gate: the first pull of a stream goes to the store, whatever last event the client names",
+      (Web.pulled 5 (pullAfter (some "999999999") 0)).isNone),
+    ("gate: a pull of another path goes to the system", (Web.pulled 5 (Stream.tag (Stream.pull other 1 (some "9")) 3)).isNone),
     ("gate: a request that is not a pull goes to the system", (Web.pulled 5 other).isNone) ]
 
 def tests : List (String × Bool) := gate ++

@@ -527,11 +527,13 @@ def streams (r : Http.Request) : Bool :=
   (Routes.timelineEvents.match? r).isSome
 
 /-- What a pull of the timeline's stream is answered without the store: nothing new, when the
-fan-out's `head` is no later than the last event the stream was given (its id, `Reply.feed`). -/
+fan-out's `head` is no later than the last event the stream was given (its id, `Reply.feed`).
+The first pull of a stream always reaches the store, which checks the session and gives the id:
+its `after` may be the client's. -/
 def pulled (head : Nat) (r : Http.Request) : Option Http.Response :=
   match Stream.msg? r with
-  | some (.pull _ _ (some after)) =>
-    if streams r && (after.toNat?.any (head ≤ ·)) then some { status := 200 } else none
+  | some (.pull _ index (some after)) =>
+    if 0 < index && streams r && (after.toNat?.any (head ≤ ·)) then some { status := 200 } else none
   | some (.pull _ _ none) | some (.piece ..) | none => none
 
 def bridge (s : Settings) : Bridge (Db.Relay.sig Ask Response) where

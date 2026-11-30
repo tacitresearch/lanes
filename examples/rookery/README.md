@@ -89,7 +89,8 @@ bounds.
 The bridge reads the relay (`bridge_reads`). That is the premise of Lanes' theorems about
 answers: a request the gate admits is answered with the bridge's reading of the store's reply,
 or with `504` after its deadline (`Http.Direct.World.Run.pending_answered`: on PostgreSQL rookery
-is served on loops, its timeline's stream among it).
+is served on loops, its timeline's stream among it, but the pulls of the stream that `Web.pulled`
+answers outside the gate).
 
 ### What is checked, not proved
 
@@ -164,11 +165,11 @@ lock that five wrong passwords close and time lifts.
 
 Pages are server-rendered with the template syntax and htmx; the home page's timeline is a
 stream of events (`GET /timeline/events`, Server-Sent Events), asked again every half second and
-written only when it changes. The server answers a pull without the store until the instance's
-fan-out has numbered an event after the last the stream was given (`Web.pulled`,
-`ServerConfig.pulled`), so the store is asked once a change, not twice a second a stream. Bots use `/api/post`, `/api/delete`, `/api/follow`,
-`/api/unfollow` (JSON bodies with `seq`), `/api/timeline` and `/api/u/<name>`, with
-`Authorization: Bearer <token>`.
+written each time an event is numbered. The server answers a pull, but a stream's first, without
+the store until the instance's fan-out has numbered an event after the last the stream was given
+(`Web.pulled`, `ServerConfig.pulled`), so the store is asked once a change, not twice a second a
+stream. Bots use `/api/post`, `/api/delete`, `/api/follow`, `/api/unfollow` (JSON bodies with
+`seq`), `/api/timeline` and `/api/u/<name>`, with `Authorization: Bearer <token>`.
 
 - Passwords: a PHC string of Argon2id with a random salt, checked against the stored one by
   `Auth.Password.verify`, which reads the cost and the salt from it, where the request arrives,
@@ -192,7 +193,9 @@ fan-out has numbered an event after the last the stream was given (`Web.pulled`,
 - The member count is one row of `counters`, which every sign-up reads and writes: two sign-ups
   at once conflict at `SERIALIZABLE`, and one is tried again.
 - A timeline is a scan per account followed, merged in Lean: at most `maxFollows + 1` scans.
-- Every event asks every open stream's timeline again, whoever follows whom.
+- Every event asks every open stream's timeline again and writes it to the stream, whoever
+  follows whom.
+- The timeline's feed keeps every event: nothing trims it.
 - A stream with nothing new marks its session used only when an event is numbered: an open
   timeline with nothing posted lets its session end `idle_s` after its last use.
 - The secrets file must be the same for every instance; Main makes one only if it is not there.
