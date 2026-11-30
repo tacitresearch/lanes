@@ -113,9 +113,12 @@ A store is behind an interface.
 - An application is generic in its store, and only its `main` names one.
 - Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
   record of every caller and every process.
-- A migration belongs to a store. It takes the tables of an earlier version to the declared
-  ones, in that store's language, so a store whose rows end with the process has none. Rows an
-  application needs at its start are written by a transaction.
+- A migration takes the tables of an earlier version to the declared ones. In Lean it is the
+  tables it makes or changes and a pure function of the rows (`Db.Migration`,
+  `Lanes/Db/Migration.lean`), whose obligation is that the new invariant holds of every database
+  the old one held of, migrated (`Migration.Keeps`). Each store runs its own text for it, found
+  by its name: PostgreSQL a SQL file, the store in memory the function. Rows an application needs
+  at its start are written by a transaction.
 - PostgreSQL implements it: `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`).
 - The store in memory implements it: `Db.Memory.Database` (`Lanes/Web/IO/Memory.lean`), one
   reference that each call steps (`Lanes/Db/Memory.lean`). It takes and refuses a program's
@@ -226,7 +229,8 @@ the axiom gate that lists its theorems.
   identity provider, a scripted browser, and the search for a counterexample to an invariant. No
   binary that serves links it. `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean`,
   `Lanes/Services/Stripe/Testing.lean`.
-  - The search tries a handler's transactions from small databases (`Lanes/Testing/FindDb.lean`)
+  - The search tries a handler's transactions from small databases (`Lanes/Testing/FindDb.lean`),
+    a migration on small databases of the tables before it (`Lanes/Testing/FindMigration.lean`),
     and an actor's steps and restarts from small states (`Lanes/Testing/FindActor.lean`), each
     satisfying the invariant, reachable or not. An application declares its searches as a list
     of `Find.Search`. `lake test` runs them, and `lake exe check find` runs them alone
