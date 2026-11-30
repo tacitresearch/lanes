@@ -23,6 +23,45 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Columns.table' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Columns.table
 
+-- Lanes.Db.ContractSound
+/-- info: 'Lanes.Db.Record.numbered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Record.numbered
+
+/-- info: 'Lanes.Db.Keeps.orders' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Keeps.orders
+
+/-- info: 'Lanes.Db.Keeps.answered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Keeps.answered
+
+/-- info: 'Lanes.Db.Runs.invariant' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Runs.invariant
+
+/-- info: 'Lanes.Db.Runs.allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Runs.allowed
+
+/-- info: 'Lanes.Db.Runs.of_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Runs.of_allowed
+
+-- Lanes.Db.Counts
+/-- info: 'Lanes.Db.Tallies.get_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Tallies.get_count
+
+/-- info: 'Lanes.Db.Tallies.bounded' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Tallies.bounded
+
+-- Lanes.Db.MemorySound
+/-- info: 'Lanes.Db.Memory.step_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.step_eq
+
+/-- info: 'Lanes.Db.Memory.step_past' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.step_past
+
+/-- info: 'Lanes.Db.Memory.keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.keeps
+
+/-- info: 'Lanes.Db.Memory.runs_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.runs_next
+
 -- Lanes.Db.Ids
 /-- info: 'Lanes.Db.Ids.Supply.given_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Ids.Supply.given_nodup
@@ -180,6 +219,16 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.TableOf.Every.other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableOf.Every.other
 
+-- Lanes.Db.Jobs
+/-- info: 'Lanes.Db.Jobs.Run.key_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Run.key_inj
+
+/-- info: 'Lanes.Db.Jobs.Run.sentKey_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Run.sentKey_inj
+
+/-- info: 'Lanes.Db.Jobs.Run.key_next_ne' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Run.key_next_ne
+
 -- Lanes.Db.JobsSound
 /-- info: 'Lanes.Db.Jobs.Queue.onTable_of_adds' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.onTable_of_adds
@@ -232,6 +281,12 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Jobs.Queue.one_per_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.one_per_key
 
+/-- info: 'Lanes.Db.Jobs.Queue.claimed_run' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claimed_run
+
+/-- info: 'Lanes.Db.Jobs.Queue.finish_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.finish_run
+
 /-- info: 'Lanes.Db.Jobs.Queue.keeps_of_adds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.keeps_of_adds
 
@@ -267,6 +322,9 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Db.Worker.committed_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.committed_only
+
+/-- info: 'Lanes.Db.Worker.once_per_job' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Worker.once_per_job
 
 /-- info: 'Lanes.Db.Worker.once_each' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.once_each

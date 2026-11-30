@@ -10,7 +10,7 @@ public import Lanes.Web.Http.Grammar
 /-!
 HTTP/1.1 on the wire, as pure functions: a request as the bytes a client sends, and the bytes a
 server answers with as a response. The client adapter (`Lanes.Web.IO.Client`) only moves these
-bytes over a socket, and asks `Response.resume` after each arrival whether to go on: it reads
+bytes over a socket, and asks `Response.Reader.receive` at each arrival whether to go on: it reads
 the response from its start only once an answer is due.
 
 The writer frames the request itself: the caller's headers cannot change where the message ends
@@ -514,6 +514,17 @@ def resume (body : Bool) (limit : Nat) (bytes : ByteArray) (ended : Bool) (seen 
   match if ended || limit < bytes.size then none else look body bytes seen with
   | some seen => (.more, seen)
   | none => (if body then read limit bytes ended else readHead limit bytes ended, seen)
+
+structure Reader where
+  received : ByteArray := .empty
+  seen : Seen := .start
+
+def Reader.receive (body : Bool) (limit : Nat) :
+    Reader → ByteArray → Bool → Reading Response × Reader
+  | ⟨received, seen⟩, piece, ended =>
+    let received := received ++ piece
+    let (reading, seen) := resume body limit received ended seen
+    (reading, ⟨received, seen⟩)
 
 end Response
 

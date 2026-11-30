@@ -1,0 +1,202 @@
+"""Tests of `scripts/mutants.py --generated`, offline, with fake builds and shards:
+`python3 -m unittest discover -s scripts -p 'test_*.py'`."""
+import contextlib
+import io
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+
+import mutants
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+@contextlib.contextmanager
+def directory(files):
+    """A temporary directory holding `files`, as the working directory."""
+    old = os.getcwd()
+    with tempfile.TemporaryDirectory() as root:
+        for name, text in files.items():
+            path = pathlib.Path(root, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(textwrap.dedent(text))
+        os.chdir(root)
+        try:
+            yield pathlib.Path(root)
+        finally:
+            os.chdir(old)
+
+
+def build(script, limit_s=60):
+    """A check whose build is `script` and whose tests pass."""
+    return dict(cwd=".", build=script, run="true", limit_s=60, build_limit_s=limit_s)
+
+
+FILES = {
+    "A.lean": """\
+        def step (s : Nat) : Nat := s + 1
+
+        theorem step_pos (s : Nat) : 0 < step s := by omega
+        """,
+    "Tests/Axioms/A.lean": """\
+        -- A
+        #guard_msgs in #print axioms step_pos
+        """,
+}
+
+
+THEOREM = "error: A.lean:3:47: omega could not prove the goal"
+
+
+class Verdicts(unittest.TestCase):
+    """A failed build is a kill only at a Lean error at a line; the machine's failures are
+    errors of the run."""
+
+    def verdict(self, script, limit_s=60):
+        with directory(FILES):
+            return mutants.verdict_generated("A.lean", (1, 2), build(script, limit_s))
+
+    # Each with a Lean error at a theorem's line, which would otherwise be a kill.
+    def test_a_build_that_times_out_is_an_error(self):
+        self.assertEqual(self.verdict(f"echo '{THEOREM}'; sleep 30", limit_s=1)[0], "error")
+
+    def test_a_build_killed_by_a_signal_is_an_error(self):
+        self.assertEqual(self.verdict(f"echo '{THEOREM}'; exit 137")[0], "error")
+        self.assertEqual(self.verdict(f"echo '{THEOREM}'; kill -9 $$")[0], "error")
+
+    def test_a_linker_error_is_an_error(self):
+        out = "error: ld.lld: undefined symbol: lean_foo\nerror: build failed"
+        self.assertEqual(self.verdict(f"echo '{out}'; exit 1")[0], "error")
+
+    def test_a_full_disk_is_an_error(self):
+        out = THEOREM + ": No space left on device"
+        self.assertEqual(self.verdict(f"echo '{out}'; exit 1")[0], "error")
+
+    def test_lean_killed_under_lake_is_an_error(self):
+        out = THEOREM + "\nerror: Lean exited with code 137\nerror: build failed"
+        self.assertEqual(self.verdict(f"echo '{out}'; exit 1")[0], "error")
+
+    def test_a_theorem_that_stops_building_is_proved(self):
+        out = "error: A.lean:3:47: omega could not prove the goal\nerror: build failed"
+        self.assertEqual(self.verdict(f"echo '{out}'; exit 1")[0], "proved")
+        out = "error: ././Tests/Axioms/A.lean:2:0: unexpected axioms"
+        self.assertEqual(self.verdict(f"echo '{out}'; exit 1")[0], "proved")
+
+    def test_its_own_declaration_is_invalid(self):
+        out = "error: A.lean:1:28: type mismatch\nerror: build failed"
+        self.assertEqual(self.verdict(f"echo '{out}'; exit 1")[0], "invalid")
+
+    def test_a_passing_build_runs_the_tests(self):
+        self.assertEqual(self.verdict("true")[0], "passed")
+
+
+def shard_report(label, how="nobuild", done=True, of=1):
+    return dict(shard=label, baseline=[], of=of, done=done,
+                verdicts=[dict(name=f"A.lean:{label}", how=how, word="w", claims=["c"])])
+
+
+class Collect(unittest.TestCase):
+    """`--collect-generated` fails on a missing or unfinished shard and on an error."""
+
+    def collect(self, reports, shards=2):
+        with directory({f"g{i}.json": json.dumps(r) for i, r in enumerate(reports)}) as root:
+            files = sorted(str(p) for p in root.glob("*.json"))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                with self.assertRaises(SystemExit) as stop:
+                    mutants.collect_generated(files + ["--shards", str(shards)])
+            return stop.exception.code, out.getvalue()
+
+    def test_every_shard(self):
+        self.assertEqual(self.collect([shard_report("1/2"), shard_report("2/2")])[0], 0)
+
+    def test_a_survivor_fails_nothing(self):
+        code, out = self.collect([shard_report("1/2", "passed"), shard_report("2/2")])
+        self.assertEqual(code, 0)
+        self.assertIn("SURVIVED", out)
+
+    def test_a_missing_shard_fails(self):
+        code, out = self.collect([shard_report("1/2")])
+        self.assertEqual(code, 1)
+        self.assertIn("MISSING  shard 2/2", out)
+
+    def test_no_shard_at_all_fails(self):
+        self.assertEqual(self.collect([])[0], 1)
+
+    def test_an_unfinished_shard_fails(self):
+        code, out = self.collect([shard_report("1/2"), shard_report("2/2", done=False, of=5)])
+        self.assertEqual(code, 1)
+        self.assertIn("UNFINISHED shard 2/2", out)
+
+    def test_an_error_fails_and_is_no_kill(self):
+        code, out = self.collect([shard_report("1/2", "error"), shard_report("2/2")])
+        self.assertEqual(code, 1)
+        self.assertIn("0 killed by a proof, 1 by another definition", out)
+        self.assertIn("1 errors of the run", out)
+
+    def test_a_shard_of_another_run_fails(self):
+        self.assertEqual(self.collect([shard_report("1/2"), shard_report("2/3")])[0], 1)
+
+
+class Mutants(unittest.TestCase):
+    def test_a_statement_is_not_mutated(self):
+        lines = textwrap.dedent("""\
+            def Bounded (xs : List Nat) (n : Nat) : Prop :=
+              xs.length ≤ n
+            def Bounded.Of (xs : List Nat)
+                (n : Nat) : List Nat → Prop
+              | ys => ys.length ≤ n
+            def bounded (xs : List Nat) (n : Nat) : Bool :=
+              xs.length ≤ n
+            """).splitlines()
+        self.assertEqual([i for _, i, _, _ in mutants.mutants_in("A.lean", lines)], [6])
+
+    def test_a_sound_directory_names_what_it_imports(self):
+        files = {
+            "Lanes/Db/Sound.lean": "module\npublic import Lanes.Db.Model\npublic import Lanes.Proof.List\n",
+            "Lanes/Db/Model.lean": "",
+            "Lanes/Proof/List.lean": "",
+            "Lanes/Lib/Mail/Sound.lean": "module\npublic import Lanes.Lib.Mail.AddressSound\n",
+            "Lanes/Lib/Mail/Address.lean": "",
+            "Lanes/Lib/Mail/AddressSound.lean": "",
+        }
+        with directory(files):
+            self.assertEqual(mutants.sources("Lanes.Db.Sound"), ["Lanes/Db/Model.lean"])
+            self.assertEqual(mutants.sources("Lanes.Lib.Mail.Sound"), ["Lanes/Lib/Mail/Address.lean"])
+            self.assertEqual(mutants.sources("Lanes.Lib.Mail.AddressSound"),
+                             ["Lanes/Lib/Mail/Address.lean"])
+
+    def test_the_checker_runs_its_checks(self):
+        self.assertIn("lanesCheck", mutants.check_of("Lanes/Check/Search.lean")["run"])
+        self.assertNotIn("lanesCheck", mutants.check_of("Lanes/Db/Model.lean")["run"])
+
+
+class Restore(unittest.TestCase):
+    def test_sigterm_writes_the_file_back(self):
+        with directory({"A.lean": "original\n"}) as root:
+            child = subprocess.Popen([sys.executable, "-c", textwrap.dedent(f"""\
+                import pathlib, sys, time
+                sys.path.insert(0, {str(HERE)!r})
+                import mutants
+                mutants.stop_on_signals()
+                with mutants.mutated(pathlib.Path("A.lean"), "mutant\\n"):
+                    print("ready", flush=True)
+                    mutants.sh("sleep 30")
+                """)], cwd=root, stdout=subprocess.PIPE, text=True)
+            self.assertEqual(child.stdout.readline().strip(), "ready")
+            self.assertEqual((root / "A.lean").read_text(), "mutant\n")
+            time.sleep(0.2)
+            child.send_signal(signal.SIGTERM)
+            self.assertEqual(child.wait(timeout=10), 128 + signal.SIGTERM)
+            child.stdout.close()
+            self.assertEqual((root / "A.lean").read_text(), "original\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

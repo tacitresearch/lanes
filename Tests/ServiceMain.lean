@@ -6,7 +6,7 @@ import Tests.Oracle.Service.All
 
 /-!
 `lake exe lanesServiceOracle [--record] [oracle…]`: Lanes's service oracles (`oracles/README.md`)
-against the services `LANES_MOTO` and `LANES_POSTGRES` name; each is skipped, with a message,
+against the services `LANES_MOTO` and `LANES_POSTGRES` name; each fails
 when its variable is not set. `oracles/moto/run.sh` and `oracles/postgres/run.sh` start a
 service, run them and stop it.
 -/

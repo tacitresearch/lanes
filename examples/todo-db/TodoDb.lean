@@ -24,7 +24,7 @@ request is idempotent: a second `add` of a title finds it. The unchecked handler
 (`Config.checked := false`) inserts without looking, and `Check.lean` finds the duplicate a lost
 `COMMIT` and a retry make; the checked one keeps every database unique.
 
-`Live.lean` runs the system on a real PostgreSQL through `Postgres.Typed.handler`.
+`Live.lean` runs the system on a real PostgreSQL, `Postgres.Database`, through `Calls.handler`.
 -/
 
 namespace TodoDb
@@ -48,12 +48,12 @@ def schema : Schema := [todos.table]
 
 /-! ## Requests and their transactions -/
 
-inductive Request where
+lanes_data inductive Request where
   | add (owner : Int64) (title : String)
   | complete (owner id : Int64)
   | remove (owner id : Int64)
   | list (owner : Int64)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 inductive Answer where
   | added (id : Int64)
@@ -112,6 +112,15 @@ def handler (checked : Bool) : Handler Request Answer where
 def queries (checked : Bool) : Queries (handler checked)
   | .list owner => some ⟨list owner, fun _ => rfl⟩
   | _ => none
+
+/-- A user's to-dos are unique by title. -/
+def TitlesUnique (db : Db) : Prop := ((db.rows todos.table.name).map todos.byTitle.project).Nodup
+
+/-- To-dos are unique by id. -/
+def IdsUnique (db : Db) : Prop := ((db.rows todos.table.name).map todos.table.keyOf).Nodup
+
+instance : DecidablePred TitlesUnique := fun _ => inferInstanceAs (Decidable (List.Nodup _))
+instance : DecidablePred IdsUnique := fun _ => inferInstanceAs (Decidable (List.Nodup _))
 
 /-! ## The actor -/
 
@@ -194,6 +203,10 @@ abbrev system : System sig where
   actor
     | .app => app cfg
   accept x := ⟨.app, x⟩
+
+/-- What the to-do list runs on its store. -/
+def program (checked : Bool) : Program Request Answer :=
+  { schema, handler := handler checked, queries := queries checked }
 
 /-- How the store sees the system: its calls and the inputs that answer them. -/
 def port : Db.Port sig Request Answer where

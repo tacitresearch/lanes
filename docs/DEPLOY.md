@@ -21,6 +21,33 @@ to one worker at a time (`Queue.claim_stale`), and each worker claims a part of 
 that its own salt names, so the workers seldom claim the same job. A worker records the answers
 of a round in one transaction, and keeps them until it commits.
 
+An attempt's idempotency key is the name the worker's adapter is given, the job's id and the
+run's number, with colons: `outbox:7:0` (`Jobs.Run.key`). A release that changes the name, or
+the key's form, sends a new key for a job whose attempt was not yet answered, and a receiver
+may then take it twice.
+
+`Jobs.http` puts its key in the header in place of any the call carries, unless `named` gives
+the application's own key, which is sent as it is at a job's first run and with `:` and the
+run's number at a later one. Before keys named runs it kept a key the call carried.
+
+### Moving to keys that name runs
+
+Keys used to be of the job's id alone (`outbox-7`, Stripe's `shop:7`); they are now
+`outbox:7:0` and `shop:7:0`.
+
+- A jobs table needs the column `runs`, and an application refuses to start without it
+  (`Postgres.Typed.prepare`). The examples' first migrations declare it, but a database that
+  already ran them records them by name and never runs them again, so add it in a new
+  migration: `ALTER TABLE <table> ADD COLUMN runs bigint NOT NULL DEFAULT 0`.
+- 0 is right for every row: a job's next attempt is then of run 0, under a key of two colons,
+  which no old key (a prefix with fewer than two colons and the id, or `name:id`) equals.
+- Deploy with no attempt in flight and no one-shot job pending: an old key not yet answered is
+  sent again under the new form, and a receiver may take it twice. A job with a schedule stays
+  pending, so it cannot wait for the table to empty.
+- A schedule whose calls carry a key `k` the application names (`named`) sends `k` as it is at
+  its first run after the move. Every earlier run carried `k` under the old `Call.keyed`, so a
+  receiver that still holds `k` answers that run as a repeat, and it takes no effect.
+
 ## The image
 
 The binary links only the C library: build it with Lake in one stage, and copy it, with the
@@ -105,17 +132,21 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   instance: from the secret store, as a file. A key made by one instance at its start would be
   another instance's stranger.
 
-## A handler's application in the clear uses its cores in one process
+## A handler's application uses its cores in one process
 
-An application whose logic is a handler, served by `Postgres.Typed.serve`, runs on loops: one
+An application whose logic is a handler, served by `Http.serveProgram` on `Postgres.Database`, runs on loops: one
 thread a core, each with its own connections from clients and to PostgreSQL
 (`ServerConfig.cores`).
 
-- Today that is a deployment whose TLS ends at a load balancer and whose PostgreSQL is on the
-  same machine, or is reached at an IP address with `sslmode=disable` on a private network.
-- A PostgreSQL on another machine is reached with TLS by default, and such a deployment runs on
-  tasks. So does one whose PostgreSQL is given by name, or with several hosts, or whose server
-  has TLS, streams or `arrive`. The next section applies to it.
+- PostgreSQL is reached in the clear or with TLS, at an address or a name. A name is looked up
+  as each loop starts, and again every `Client.Config.resolve_ms` (30 s by default) on a thread
+  of its own. A lookup that fails keeps the address found before; while none was found, every
+  call fails.
+- A deployment whose PostgreSQL has several hosts or `targetSessionAttrs` runs on tasks. A
+  server with TLS, with `arrive` or with streams is served on loops. A stream's head, pieces and
+  pulls do not pass through `arrive` or the operators' counts and access log, as on tasks. A stream holds one part at
+  most for a client that reads slowly, and closes when its client has taken nothing for
+  `write_ms`, so the client reconnects with `Last-Event-ID`. The next section applies to it.
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, or
   `lanes: serving on tasks, the relay on a runtime:` and why.
 - The loops are as many as the CPUs the process may use, and at most as many as the pool has
@@ -252,9 +283,9 @@ The server answers `ServerConfig.ops`'s paths: `/readyz` for the load balancer, 
 log goes to stderr.
 
 The metrics page shows which requests conflict in the database when the store counts its calls.
-Make the counts with `Postgres.Typed.Counts.new`, give them to the store as `counts`, and give
-`counts.metrics` to the server as `ServerConfig.ops`'s `metrics`. The store's `kind` names each
-request, with a name of the application's and never the request's data. The page then holds,
+Make the counts with `Db.Counts.new` and give them to `Postgres.Database` as `counts`:
+`Http.serveProgram` adds them to the metrics page. The program's `kind` names each request,
+with a name of the application's and never the request's data. The page then holds,
 for each kind:
 
 - `lanes_store_calls_total`: calls begun.

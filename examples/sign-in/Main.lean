@@ -44,7 +44,7 @@ def main (args : List String) : IO Unit := do
   let settings : SignIn.Settings :=
     { keys := .of (.of (← randomBytes 32)), secure := origin.startsWith "https:" }
   let signIn ← SignIn.start { providers, secure := settings.secure }
-  let server ← (Http.serve (Server.system (service settings)) (bridge settings origin)
+  let server ← (Http.serveSystem (Server.system (service settings)) (bridge settings origin)
     { port := port.toUInt16 } (arrive := some fun r => do
       match ← signIn.arrive r with
       | .ok r => return .ok (stamp ((← Log.wallMs) / 1000) r)

@@ -46,6 +46,9 @@ type dbCounts struct {
 	Begin      float64 `json:"begin"`
 	Commit     float64 `json:"commit"`
 	Rollback   float64 `json:"rollback"`
+	// Transactions of the database that committed and that rolled back, implicit ones included.
+	XactCommit   float64 `json:"xact_commit"`
+	XactRollback float64 `json:"xact_rollback"`
 }
 
 type run struct {
@@ -87,7 +90,15 @@ type row struct {
 	AttemptsPerReq   float64 `json:"attempts_per_request_median"`
 	ConflictsPerReq  float64 `json:"conflicts_per_request_median"`
 	DbCores          float64 `json:"db_cpu_cores_median"`
-	LoadCores        float64 `json:"load_cpu_cores_median"`
+	// Of a hot-row server: requests answered 2xx a second, the share of requests answered
+	// otherwise, transactions committed a second, and transactions a request and rolled back a
+	// request, by pg_stat_database.
+	OkRPS           float64 `json:"ok_rps_median"`
+	FailedPct       float64 `json:"failed_pct_median"`
+	CommitsPerSec   float64 `json:"commits_per_second_median"`
+	XactsPerReq     float64 `json:"xacts_per_request_median"`
+	RollbacksPerReq float64 `json:"rollbacks_per_request_median"`
+	LoadCores       float64 `json:"load_cpu_cores_median"`
 	// The server's processes, and the fewest and the most connections and requests a second that
 	// one of them had, over every run.
 	Processes  int     `json:"processes"`
@@ -178,7 +189,7 @@ func main() {
 		rs := groups[k]
 		var rps, p50, p99, mx, cores, perReq, rss, rec, other []float64
 		var ctx, dbCPU, dbCtx, statements, attempts, conflicts, dbCores, loadCores []float64
-		var procConns, procRPS []float64
+		var procConns, procRPS, okRPS, failedPct, commitsPerSec, xactsPerReq, rollbacksPerReq []float64
 		out := row{Server: k.server, Conns: k.conns, Runs: len(rs)}
 		for _, r := range rs {
 			l := r.Load
@@ -207,6 +218,16 @@ func main() {
 				attempts = append(attempts, r.DB.Begin/float64(l.Responses))
 				conflicts = append(conflicts, (r.DB.Begin-r.DB.Commit)/float64(l.Responses))
 			}
+			if l.Requests > 0 {
+				failed := float64(l.Non2xx) / float64(l.Requests)
+				failedPct = append(failedPct, 100*failed)
+				okRPS = append(okRPS, l.RPS*(1-failed))
+			}
+			if r.DB != nil && l.Responses > 0 {
+				commitsPerSec = append(commitsPerSec, r.DB.XactCommit/float64(l.Responses)*l.RPS)
+				xactsPerReq = append(xactsPerReq, (r.DB.XactCommit+r.DB.XactRollback)/float64(l.Responses))
+				rollbacksPerReq = append(rollbacksPerReq, r.DB.XactRollback/float64(l.Responses))
+			}
 			rss = append(rss, float64(l.ServerRSSkB)/1024)
 			rec = append(rec, float64(l.Reconnects))
 			out.Threads = max(out.Threads, l.Threads)
@@ -231,6 +252,8 @@ func main() {
 		out.StatementsPerReq, out.AttemptsPerReq = median(statements), median(attempts)
 		out.ConflictsPerReq = median(conflicts)
 		out.DbCores, out.LoadCores = median(dbCores), median(loadCores)
+		out.OkRPS, out.FailedPct, out.CommitsPerSec = median(okRPS), median(failedPct), median(commitsPerSec)
+		out.XactsPerReq, out.RollbacksPerReq = median(xactsPerReq), median(rollbacksPerReq)
 		connsMin, connsMax := minMax(procConns)
 		out.ConnsMin, out.ConnsMax = int(connsMin), int(connsMax)
 		out.ProcRPSMin, out.ProcRPSMax = minMax(procRPS)
@@ -287,6 +310,22 @@ func main() {
 				fmt.Fprintf(&md, "| %s | %d | %.0f | %.1f | %.1f | %.2f | %.1f | %.1f | %.2f | %.3f | %.3f |\n",
 					r.Server, r.Conns, r.RPS, r.CPUPerReqUs, r.DbCPUPerReqUs, r.DbCores, r.CtxPerReq, r.DbCtxPerReq,
 					r.StatementsPerReq, r.AttemptsPerReq, r.ConflictsPerReq)
+			}
+		}
+	}
+	hot := false
+	for _, r := range rows {
+		hot = hot || strings.HasPrefix(r.Server, "hot-")
+	}
+	if hot {
+		fmt.Fprintf(&md, "\nThe hot-row servers. ok req/s is the requests answered 2xx a second; failed is the share answered otherwise; commits/s, transactions and rollbacks a request are pg_stat_database's, implicit transactions included.\n\n")
+		fmt.Fprintln(&md, "| server | conns | ok req/s | failed % | commits/s | xacts/req | rollbacks/req | p50 ms | p99 ms |")
+		fmt.Fprintln(&md, "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+		for _, r := range rows {
+			if strings.HasPrefix(r.Server, "hot-") {
+				fmt.Fprintf(&md, "| %s | %d | %.0f | %.1f | %.0f | %.2f | %.2f | %.2f | %.1f |\n",
+					r.Server, r.Conns, r.OkRPS, r.FailedPct, r.CommitsPerSec, r.XactsPerReq, r.RollbacksPerReq,
+					r.P50us/1000, r.P99us/1000)
 			}
 		}
 	}

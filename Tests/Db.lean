@@ -9,7 +9,7 @@ import Lanes.Services.Postgres
 The typed store without a server: what the operations mean on small tables (`Op.apply`), the SQL
 they are sent as (`Postgres.Sql.statement`, `Postgres.Sql.create`), what a reply means
 (`Postgres.Sql.classify`, `Postgres.Sql.committed`), when the driver tries again
-(`Retry.next`), what the driver counts of a call (`Postgres.Typed.Tallies`), and the runs the
+(`Retry.next`), what the driver counts of a call (`Db.Tallies`), and the runs the
 model allows and refuses (`Db.State.run`): a lost `COMMIT`
 that took effect or not, or takes effect later; a failed call that never does; an answer that
 no order of the calls gives; a call taking effect at any of the model's contexts; and the supply
@@ -51,7 +51,12 @@ def meaningTests : List (String × Bool) :=
     .upsert kv (row 2 "bb"), scanAll, scanAll .desc 2, .delete kv [.int 9], .delete kv [.int 1],
     .get kv [.int 1], .get kv [.int 2]]
   let got := answers writes
-  [ ("typed store: an insert of a key taken, or of a unique value taken, does nothing",
+  let one (key : Nat) : Lanes.Db.Table := { name := "t", columns := [{ name := "k", ty := .int }], key }
+  [ ("typed store: a name of 1 to 63 bytes, and a key of 1 column to every column",
+      Lanes.Db.identifier (String.ofList (List.replicate 63 'a'))
+        && !Lanes.Db.identifier (String.ofList (List.replicate 64 'a')) && !Lanes.Db.identifier ""
+        && (one 1).valid && !(one 0).valid && !(one 2).valid),
+    ("typed store: an insert of a key taken, or of a unique value taken, does nothing",
       got.take 4 == ["true", "true", "false", "false"]),
     ("typed store: an update of a missing key, or onto a unique value taken, does nothing",
       (got.drop 4).take 2 == ["false", "false"]),
@@ -89,6 +94,10 @@ def sqlTests : List (String × Bool) :=
     ("typed store sql: an update checks the unique index unless its row has the value already", upd.sql ==
       "UPDATE \"kv\" SET \"v\" = $1::text, \"n\" = $2::bigint WHERE \"k\" = $3::bigint AND ((\"v\" = $4::text) OR NOT EXISTS (SELECT 1 FROM \"kv\" AS o WHERE NOT (o.\"k\" = $5::bigint) AND (o.\"v\" = $6::text))) RETURNING 1"
       && upd.params == [some "a", none, some "1", some "a", some "1", some "a"]),
+    ("typed store sql: a scan's reply of as many rows as its limit is read, and of more is not one",
+      let s : Scan := { table := kv, limit := 2 }
+      let r (n : Nat) : Lanes.Postgres.Rows := { rows := (List.range n).map fun i => [some (toString i), some s!"v{i}", none] }
+      (Lanes.Postgres.Sql.answer (.scan s) (r 2)).isSome && (Lanes.Postgres.Sql.answer (.scan s) (r 3)).isNone),
     ("typed store sql: a scan", scan.sql ==
       "SELECT \"k\", \"v\", \"n\" FROM \"kv\" WHERE \"k\" = $1::bigint ORDER BY \"k\" DESC, \"k\" DESC LIMIT 3"),
     ("typed store sql: the table and its index", (Lanes.Postgres.Sql.create kv).map (·.sql) ==
@@ -151,7 +160,11 @@ def retryTests : List (String × Bool) :=
 
 /-! ## The counts -/
 
-open Lanes.Postgres.Typed (Tallies) in
+/-- A kind named `other` is counted under `other`, never under a name of its own. -/
+def overflowNamed : Bool :=
+  !(({} : Lanes.Db.Tallies 2).named Lanes.Db.overflow) && (({} : Lanes.Db.Tallies 2).named "add")
+
+open Lanes.Db (Tallies) in
 /-- What the driver tells the counts of a call of `kind` whose attempts ended so: that it began,
 each attempt, and the result `Retry.loop` gives. -/
 def counted {kinds_max : Nat} (kind : String) (attempts_max : Nat) (attempts : List (Attempt Unit))
@@ -160,7 +173,7 @@ def counted {kinds_max : Nat} (kind : String) (attempts_max : Nat) (attempts : L
     (·.ended (Retry.loop attempts_max 0 attempts))
 
 def countTests : List (String × Bool) :=
-  let t := ({} : Lanes.Postgres.Typed.Tallies 2)
+  let t := ({} : Lanes.Db.Tallies 2)
     |> counted "add" 3 [.conflict, .conflict, .committed ()]
     |> counted "add" 3 [.conflict, .conflict, .conflict]
     |> counted "list" 2 [.dropped, .dropped]
@@ -178,8 +191,10 @@ def countTests : List (String × Bool) :=
       t.kinds.map (·.1) == ["add", "list"] && t.get "third" == {}
         && t.get "other" == { calls := 2, attempts := 2, committed := 2 }),
     ("typed store counts: with no kind to spare every call is counted under other",
-      (({} : Lanes.Postgres.Typed.Tallies 0) |> counted "add" 1 [.committed ()]).all
+      (({} : Lanes.Db.Tallies 0) |> counted "add" 1 [.committed ()]).all
         == [("other", { calls := 1, attempts := 1, committed := 1 })]),
+    ("typed store counts: a kind named other is not a name of its own, even with room for one",
+      overflowNamed),
     ("typed store counts: the page labels each count with its kind, and a call's end with its outcome",
       page.contains "lanes_store_calls_total{kind=\"add\"} 2\n"
         && page.contains "lanes_store_attempts_total{kind=\"add\"} 6\n"

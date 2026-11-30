@@ -55,6 +55,9 @@ def tests : List (String × Bool) :=
         && Crc32.hash (noise 5000) == Crc32.bitwise (noise 5000)),
     ("compress: Adler-32 past 5552 bytes, where its sums are reduced",
       Adler32.hash ⟨Array.replicate 100000 255⟩ == 0x149A302C),
+    ("compress: zlib's two bytes of header are read before the stream is: one that is no header says so",
+      Zlib.decompress 10 ⟨#[0, 0]⟩ == .error (.invalid "zlib header")
+        && Zlib.decompress 10 ⟨#[0x78]⟩ == .error .truncated),
     ("compress: every sample reads back, raw, stored, gzip and zlib",
       samples.all roundTrips),
     ("compress: text compresses to well under a third, noise is stored",
