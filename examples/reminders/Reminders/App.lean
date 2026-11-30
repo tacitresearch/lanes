@@ -33,6 +33,19 @@ def queue : Queue String := { name := "reminders", payload }
 
 def schema : Schema := [queue.table]
 
+/-- The table as `migrations/0001_reminders.sql` makes it, before `runs`. -/
+def first : Db.Migration := { name := "0001_reminders.sql", tables := [queue.tableBeforeRuns] }
+
+def runs : Db.Migration := queue.addRuns "0002_runs.sql"
+
+/-- No two jobs have one id, which the worker's theorems take of the database they start on. -/
+def Distinct (js : List (Job String)) : Prop := ∀ j ∈ js, ∀ j' ∈ js, j.id = j'.id → j = j'
+
+instance : DecidablePred Distinct := fun js => inferInstanceAs (Decidable (∀ j ∈ js, _))
+
+/-- The migrations of `migrations/`, as Lean sees them (`Reminders.first_keeps`, `Reminders.runs_keeps`). -/
+def migrations : List Db.Migration := [first, runs]
+
 /-- Every limit is explicit (Lanes rule 2.6). -/
 structure Config where
   maxReminders : Nat := 100

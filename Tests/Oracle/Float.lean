@@ -89,19 +89,22 @@ def costs (half full : String) : IO (Option (Nat × Nat)) := do
 
 def parseLimit_ms : Nat := 50
 
-/-- Rule 5.13: the time `parse` takes at `maxBytes`, and at half of it for the growth. -/
+/-- Rule 5.13: the time `parse` takes at `maxBytes`, and at half of it for the growth. A text of
+digits is a big number, whose arithmetic (GMP's) grows as Karatsuba's, about `n ^ 1.58`: twice the
+bytes take about three times as long. A quadratic parser takes four times, so the limit is three
+and a half. -/
 def timeTests : IO (List (String × Bool)) := do
   let mut within := true
-  let mut linear := true
+  let mut subquadratic := true
   for ((name, half), (_, full)) in (costly (maxBytes / 2)).zip (costly maxBytes) do
     let cost ← costs half full
     let shown := cost.elim "refused" fun (h, f) => s!"{f / 1000} µs, {half.utf8ByteSize} bytes in {h / 1000} µs"
     IO.eprintln s!"float: {name}: {full.utf8ByteSize} bytes parse in {shown}"
     within := within && full.utf8ByteSize == maxBytes && (parse (full.push '9')).isNone
       && cost.any fun (_, f) => f ≤ parseLimit_ms * 1000000
-    linear := linear && cost.any fun (h, f) => f < 3 * h
+    subquadratic := subquadratic && cost.any fun (h, f) => 2 * f < 7 * h
   return [(s!"float: each costly text of maxBytes bytes is read within {parseLimit_ms} ms, and refused a byte longer", within),
-    ("float: a costly text of maxBytes bytes takes under three times the time of one half as long", linear)]
+    ("float: a costly text of maxBytes bytes takes under three and a half times the time of one half as long", subquadratic)]
 
 def tests : List (String × Bool) :=
   [ ("float: zero, one, a tenth and their signs",

@@ -9,8 +9,8 @@ Service oracles (`oracles/README.md`): our client runs against a real or referen
 implementation of a service, the run is recorded, and the record is checked against our model of
 the service with `Outside.allows`. The record is kept in `oracles/<reference>/<model>.jsonl`, one
 event a line, so that `lake test` checks it again without the service, and a model made stricter
-than the service it describes fails there. A service oracle runs only when the variable that
-names its service is set, and says it is skipped otherwise.
+than the service it describes fails there. A service oracle fails when the variable that
+names its service is not set.
 -/
 
 namespace Tests.Oracle.Service
@@ -21,7 +21,8 @@ structure Oracle where
   name : String
   /-- The folder under `oracles/` of the reference, which holds the record. -/
   reference : String
-  /-- The variable that names the service, as `host:port`. -/
+  /-- The variable that names the service, as `host:port`; empty for a reference linked into
+  the program, which needs none (SQLite). -/
   envVar : String
   /-- Runs against the service: the checks, and the record. -/
   live : String → UInt16 → IO (List (String × Bool) × List Json)
@@ -63,7 +64,7 @@ def main (command : String) (root : System.FilePath) (oracles : List Oracle) (ar
   let chosen := if names.isEmpty then oracles else oracles.filter (names.contains ·.name)
   let mut failed := 0
   for o in chosen do
-    match ← endpoint? o.envVar with
+    match ← if o.envVar.isEmpty then pure (some ("", 0)) else endpoint? o.envVar with
     | none =>
       IO.println s!"FAIL {o.name}: {o.envVar} does not name the service as host:port"
       failed := failed + 1

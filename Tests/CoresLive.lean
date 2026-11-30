@@ -225,7 +225,149 @@ def arrival : IO (List (String × Bool)) := do
     ("cores: a request carries the time its core read it",
       ((String.fromUTF8? plain.body).getD "").toNat?.any fun t => before ≤ t + 25 && t ≤ after) ]
 
+/-- An acceptor of one core, on a port of its own, whose pipe nobody reads. -/
+def alone (connections_max accepts_max : Nat) :
+    IO (Acceptor 1 × UInt32 × UInt16) := do
+  let pipe ← Loop.pipe
+  let feed : Cores.Feed :=
+    { pipe := (pipe >>> 32).toUInt32, dealt := ← IO.mkRef 0, left := ← IO.mkRef 0 }
+  let loop ← Loop.new
+  let listener ← Loop.listen 0x7f000001 0 16
+  discard <| Loop.add loop listener
+  return ({
+    loop, listener, connections_max, accepts_max, tick_ms := 25, feeds := #v[feed]
+    phase := ← IO.mkRef 0, ops := ← Ops.new { accessLog := .off }, logged_ms := ← IO.mkRef none
+    log := { sink := .off } }, pipe.toUInt32, ← Loop.port listener)
+
+def shut (a : Acceptor 1) (reading : UInt32) : IO Unit := do
+  for socket in [a.listener, a.loop, reading, a.feeds[0].pipe] do Loop.close socket
+
+/-- The shell of the acceptor against a pipe that is full and then is not: what the pipe did not
+take is closed and leaves room for the next. Then a wake with more waiting than it accepts. -/
+def fullPipe : IO (List (String × Bool)) := do
+  let (a, reading, port) ← alone 1 2
+  let mut filled := 0
+  while (← Loop.give a.feeds[0].pipe 0) do filled := filled + 1
+  let mut refused := true
+  for _ in [0:3] do
+    let socket ← (connect port).block
+    discard <| a.wake
+    refused := refused && (← a.feeds[0].held) == 0
+      && (← (Std.Async.Async.race (do return (← socket.recv? 16).isNone)
+          (do Std.Async.sleep 2000; return false)).block)
+  for _ in [0:filled] do discard <| Loop.receive reading
+  let kept ← (connect port).block
+  discard <| a.wake
+  let taken := (← a.feeds[0].held) == 1
+  let given ← Loop.receive reading
+  Loop.close given
+  shut a reading
+  discard (pure kept)
+  let (b, reading, port) ← alone 9 2
+  let mut sockets := #[]
+  for _ in [0:5] do sockets := sockets.push (← (connect port).block)
+  let mut wakes := []
+  for _ in [0:3] do
+    let more ← b.wake
+    wakes := wakes ++ [(more, ← b.feeds[0].held)]
+  shut b reading
+  return [
+    ("cores: a connection a full pipe does not take is closed, and its room is the next one's",
+      0 < filled && refused && taken && given != Loop.failed),
+    ("cores: a wake accepts no more than its bound, so the stop is looked at between them",
+      wakes == [(true, 2), (true, 4), (false, 5)]) ]
+
+/-- An acceptor whose listener is a pipe's end, so that every accept fails: a wake ends, each
+failure is counted, and two within ten seconds are logged once. -/
+def unaccepted : IO (List (String × Bool)) := do
+  let (a, reading, _) ← alone 9 9
+  let pipe ← Loop.pipe
+  let b := { a with listener := pipe.toUInt32
+                    ops := ← Ops.new { accessLog := .off, metricsPath := some "/metrics" } }
+  let first ← b.wake
+  let logged ← b.logged_ms.get
+  let second ← b.wake
+  let page ← b.ops.page
+    { recovered := true, stopping := false, connections := 0, inflight := 0, inbox := 0 }
+  let once := logged.isSome && (← b.logged_ms.get) == logged
+  Loop.close (pipe >>> 32).toUInt32
+  shut b reading
+  Loop.close a.listener
+  return [
+    ("cores: a failed accept ends the wake, is counted each time, and is logged once in ten seconds",
+      !first && !second && once
+        && (page.splitOn "lanes_http_accepts_failed_total 2\n").length == 2) ]
+
+/-- A stop while the one core is busy and connections wait in its pipe. -/
+def stopPiped : IO (List (String × Bool)) := do
+  let calls ← IO.mkRef ([] : List Q)
+  let held : IO.Promise Unit ← IO.Promise.new
+  let busy : Cores.Backend Q A := fun seat => do
+    let store ← backend calls held seat
+    return { store with call := fun c => do
+      store.call c
+      discard <| IO.wait held.result? }
+  let server ← serveCores bridge busy { port := 0, cores := 1 }
+  let some port := server.port | return [("cores: the server reports its port", false)]
+  let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
+  untilCalled calls
+  let mut sockets := #[]
+  for _ in [0:3] do sockets := sockets.push (← (connect port).block)
+  let piped ← untilHeld server #[4]
+  let stopping ← IO.asTask (prio := .dedicated) server.stop.block
+  IO.sleep 100
+  let waits := !(← IO.hasFinished stopping)
+  held.resolve ()
+  let ended ← IO.wait stopping
+  discard <| IO.wait waiting
+  let mut closed := true
+  for socket in sockets do
+    closed := closed && (← (Std.Async.Async.race
+      (do try return (← socket.recv? 16).isNone catch _ => return true)
+      (do Std.Async.sleep 2000; return false)).block)
+  return [
+    ("cores: connections in a core's pipe when the server stops are closed, and the stop ends",
+      piped && waits && ended.toBool && closed && (← server.connections) == #[0]) ]
+
+/-- A core that has seen the stop, then finds a connection in its pipe. On a thread of its own,
+which `Cores.start` pins. -/
+def haltedCore : IO (List (String × Bool)) := do
+  let calls ← IO.mkRef ([] : List Q)
+  let held : IO.Promise Unit ← IO.Promise.new
+  let (a, reading, port) ← alone 9 9
+  let shared : Cores.Shared :=
+    { phase := a.phase, feeds := a.feeds.toArray, inflight := #[← IO.mkRef 0]
+      offloaded := ← IO.mkRef 0, jobs := ← Std.CloseableChannel.new (some 1) }
+  let root ← Ops.new {}
+  let wake ← Loop.pipe
+  let make : Cores.Place → IO (Cores.Behind (Db.Relay.sig Q A)) := fun place => do
+    return Cores.Behind.relay bridge place (← backend calls held (place.seat bridge))
+  let work ← IO.asTask (prio := .dedicated) do
+    let core ← Cores.start 0 1 { port := 0 } bridge none make shared root reading a.feeds[0].left none
+      wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)
+    let socket ← (connect port).block
+    discard <| a.wake
+    core.fed
+    let serves := (← core.held.get) == 1
+    core.shared.phase.set 1
+    core.tick
+    let late ← (connect port).block
+    discard <| a.wake
+    let before ← core.left.get
+    core.fed
+    let closes := (← core.left.get) == before + 1
+    socket.close
+    late.close
+    Loop.close core.loop
+    Cores.Core.release core.holders core.wake core.waker
+    return (serves, closes)
+  let result ← IO.wait work
+  shut a reading
+  return [
+    ("cores: a core that has seen the stop closes a connection it finds in its pipe",
+      result.toOption == some (true, true)) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← gated) ++ (← spread) ++ (← arrival) ++ (← placed) ++ (← unstarted)
+  return (← gated) ++ (← spread) ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← placed) ++ (← unstarted)
 
 end Tests.CoresLive

@@ -103,6 +103,15 @@ def placed : Keys Bool := { name := "placed", payload := boolPayload }
 
 def schema : Schema := [orders.table, charges.table, placed.table]
 
+/-- The tables as `migrations/0001_shop.sql` makes them, before `runs`. -/
+def first : Db.Migration :=
+  { name := "0001_shop.sql", tables := [orders.table, charges.tableBeforeRuns, placed.table] }
+
+def runs : Db.Migration := charges.addRuns "0002_runs.sql"
+
+/-- The migrations of `migrations/`, as Lean sees them (`Shop.first_keeps`, `Shop.runs_keeps`). -/
+def migrations : List Db.Migration := [first, runs]
+
 abbrev Answer := Payments.Answer IntentId
 
 abbrev Webhook := Payments.Webhook IntentId Charge

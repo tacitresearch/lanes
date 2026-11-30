@@ -36,9 +36,15 @@ Keys used to be of the job's id alone (`outbox-7`, Stripe's `shop:7`); they are 
 `outbox:7:0` and `shop:7:0`.
 
 - A jobs table needs the column `runs`, and an application refuses to start without it
-  (`Postgres.Typed.prepare`). The examples' first migrations declare it, but a database that
-  already ran them records them by name and never runs them again, so add it in a new
-  migration: `ALTER TABLE <table> ADD COLUMN runs bigint NOT NULL DEFAULT 0`.
+  (`Postgres.Typed.prepare`). A second migration adds it, as the examples' do
+  (`examples/reminders/migrations/0002_runs.sql`), with `Jobs.Queue.addRuns` as its function and
+  `Jobs.Queue.addRuns_keeps` for its obligation. Its `ADD COLUMN IF NOT EXISTS` also serves a
+  database whose first migration was edited to declare `runs` and then ran: that edit is
+  recorded without a hash, so its first start records the hash of today's text, unchecked.
+- A database that a build from between the hash check and the second migration started has the
+  hash of the edited first migration, and every instance refuses to start, naming it. Forget that
+  hash, so that the next start records today's: `UPDATE lanes_migrations SET sha256 = NULL WHERE
+  name = '0001_shop.sql'` (or the application's first migration's name).
 - 0 is right for every row: a job's next attempt is then of run 0, under a key of two colons,
   which no old key (a prefix with fewer than two colons and the id, or `name:id`) equals.
 - Deploy with no attempt in flight and no one-shot job pending: an old key not yet answered is
@@ -122,7 +128,9 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   whose rows end with the process and which no other instance shares, for a trial or a test; it
   says so on standard error at the start. Given neither, or both, the application refuses to
   start and names both (`Db.Choice.of`), so a misspelt variable never gives a store that loses
-  everything.
+  everything. A `DATABASE_URL` of `sqlite:PATH` asks for SQLite (`Sqlite.Database`), which an
+  application serves only if it imports `Lanes.Services.Sqlite`: a file one machine's
+  instances share, or `sqlite::memory:`.
 - **The database**: `DATABASE_URL`, a `postgresql://` URI or libpq's `keyword=value` pairs,
   which what `lanes new` writes passes to `Postgres.Client.fromEnv`; for what it leaves out,
   libpq's variables (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE`, …),
@@ -257,8 +265,8 @@ Migrations are plain SQL files in `migrations/`, applied in the order of their n
 start every instance runs `Postgres.Typed.prepare`, which:
 
 1. runs the migrations that the table `lanes_migrations` does not record, in one transaction
-   under an advisory lock, and records them: instances started at once run each migration once,
-   and a migration that fails leaves nothing of the run;
+   under an advisory lock, and records each with the SHA-256 of its text: instances started at
+   once run each migration once, and a migration that fails leaves nothing of the run;
 2. compares the tables the application declares (`lanes_data … table …`) with the database's
    catalog: columns, types, nullability, text's collation and primary keys;
 3. compares the sequence its ids come from, if it declares one (`Postgres.Sql.Sequence`), with
@@ -274,6 +282,16 @@ An application whose handler asks for ids (`Handler.ids`) creates the sequence i
 takes 1024 ids in one round trip and gives them to its calls, so instances share no row for ids.
 It holds what is left of as many blocks as its pool has connections, and its calls take from
 them in turn (`Lanes/Db/Ids.lean`).
+
+A migration that ran may not change. If the text of a recorded migration is not the text that
+ran, by its SHA-256, every instance refuses to start, names the migration and runs nothing
+(`Db.Migration.plan`): make the change a new migration. The text is compared byte for byte, so
+a file whose line endings or whitespace changed is a changed migration. A `lanes_migrations`
+from before the hash was recorded gets the column at the first start, which needs the role that
+owns the table; later starts need only to read and write it. Each migration recorded without a
+hash, there or by an instance of the earlier version still running, is recorded with the hash
+of its file's text at the next start, unchecked. A recorded migration with no file keeps no
+hash.
 
 A change to a table is a new migration and the same change to its declaration, deployed
 together. A change the running instances cannot work with (a column renamed, dropped, made `NOT

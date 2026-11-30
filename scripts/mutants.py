@@ -951,6 +951,8 @@ def main():
     if "--shard" in value:
         i, n = shard(value["--shard"])
         chosen = chosen[i - 1::n]
+    if not chosen:
+        sys.exit("no mutant is chosen")
     if "--list" in args:
         for name, path, _, _, check in chosen:
             print(f"{name}\n    {path}, must fail {check}")

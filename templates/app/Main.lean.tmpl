@@ -5,7 +5,8 @@ import Lanes.Services.Postgres
 `{{name}} [--memory] [port]`. With `--memory` the count is in the store in memory, and is lost
 when the process ends. Else it is in PostgreSQL, so the process can be stopped, replaced or run
 as several instances behind a load balancer at any moment. Given neither `--memory` nor a
-database, it refuses to start and says both (`Db.Choice.of`).
+database, it refuses to start and says both (`Db.Choice.of`). A `sqlite:` URL is refused: the
+app does not link SQLite (`Lanes/Services/Sqlite/README.md`).
 
 Everything else comes from the environment, so that a deployment sets it without a change here.
 `setup` reads it once, at the start, and the app refuses to start with a list of every
@@ -61,11 +62,16 @@ def serve {S : Type} [Http.WebStore S] (c : Setup) (args : List String) (store :
 def main (args : List String) : IO UInt32 := do
   let c ← Environment.load setup "{{name}}"
   let conninfo := (c.database.map (·.reveal)).getD ""
-  match Db.Choice.of args (← Postgres.Client.named conninfo) Postgres.Client.naming with
+  let named ← Postgres.Client.named (if (Db.Choice.sqlite? conninfo).isSome then "" else conninfo)
+  match Db.Choice.of args conninfo named Postgres.Client.naming with
   | .error why =>
     IO.eprintln s!"{{name}}: not started: {why}"
     return 1
-  | .ok (.memory, rest) => serve c rest (← Db.Memory.Database.new (counts := some (← Db.Counts.new)))
+  | .ok (.sqlite _, _) =>
+    IO.eprintln "{{name}}: not started: this app does not link SQLite; to serve on it, import \
+      Lanes.Services.Sqlite here and give `serve` a `Sqlite.Database.open path`"
+    return 1
+  | .ok (.memory, rest) => serve c rest (← Db.Memory.Database.new (counts := some (← Db.Counts.new)) (migrations := migrations))
   | .ok (.database, rest) =>
     let database : Postgres.Database :=
       { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo)

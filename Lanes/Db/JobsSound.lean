@@ -7,6 +7,7 @@ module
 public import Lanes.Db.Sound
 public import Lanes.Db.ReadOnlySound
 public import Lanes.Db.Jobs
+public import Lanes.Db.MigrationSound
 
 /-!
 What the transactions of a jobs table (`Lanes/Db/Jobs.lean`) do to it, for every database:
@@ -1233,6 +1234,22 @@ theorem enqueue_adds {enq : Job W → Prop} (id : Int64) (key : String) (work : 
     | cons j _ => exact .pure _
     | nil => exact .abort _
   · exact .pure _
+
+/-! ## The column `runs`, added to a table made before it -/
+
+theorem jobs_addRuns (name : String) (db : Db) :
+    q.jobs ((q.addRuns name).apply db) = q.jobsBeforeRuns db := by
+  unfold jobs jobsBeforeRuns
+  rw [show q.name = q.tableBeforeRuns.name from rfl, addRuns, Migration.rows_addColumn,
+    List.filterMap_map]
+  rfl
+
+/-- **Adding `runs` keeps what holds of the jobs**, `Fixed` and `Functional` among them. -/
+theorem addRuns_keeps (I : List (Job W) → Prop) (name : String) :
+    (q.addRuns name).Keeps (fun db => I (q.jobsBeforeRuns db)) (fun db => I (q.jobs db)) := by
+  intro db hb
+  rw [jobs_addRuns]
+  exact hb
 
 end Queue
 

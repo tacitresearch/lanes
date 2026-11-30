@@ -41,8 +41,12 @@ PostgreSQL the count is a row there, so instances share it and a restart loses n
   migration creates; an id read from a row or a scan makes every writer conflict on it.
 - **The tables are the declared ones.** At the start on PostgreSQL the application runs the
   migrations not yet run and refuses to start when the tables differ from `{{Name}}.schema`; the
-  store in memory makes them, holding nothing. A change to a table is a new file in
-  `migrations/` and the same change to its `lanes_data` declaration.
+  store in memory runs `{{Name}}.migrations`, the migrations as Lean sees them. A change to a
+  table is a new file in `migrations/`, the same change to its `lanes_data` declaration, and a
+  new `Db.Migration` whose obligation, from the old invariant to the new (`Migration.Keeps`), is
+  searched in `Check.lean` and proved in `{{Name}}/Proofs.lean`, and whose SQL `Check.lean`
+  compares with its function on PostgreSQL (`firstCompared` does it for the first). A
+  migration that ran may not change: an instance refuses to start on one whose text changed.
 
 ## Rules for agents
 
@@ -84,12 +88,15 @@ and Proofs. The ones every change here meets:
   kinds. Pure: no IO, and no theorems.
 - `{{Name}}/Proofs.lean`: the theorems, and `{{Name}}/Proofs/Axioms.lean`, their axiom gate.
 - `{{Name}}/Web.lean`: the edge. HTTP and HTML views, served on any store (`Http.WebStore`).
-- `migrations/`: plain SQL, run once each, in the order of their names.
+- `migrations/`: plain SQL, run once each, in the order of their names; `{{Name}}.migrations`
+  is each one in Lean.
 - `Check.lean`: the model check on a small instance and the search for a counterexample to the
   invariant, run by `lake test`, which then builds the proofs, runs the application on the store
   in memory, and on PostgreSQL when `LANES_POSTGRES` names one.
 - `Main.lean`: `main`, configured from the environment. It alone names the stores: the store in
-  memory with `--memory` (`Db.Memory.Database`), else PostgreSQL (`Postgres.Database`).
+  memory with `--memory` (`Db.Memory.Database`), else PostgreSQL (`Postgres.Database`). It
+  refuses a `sqlite:` URL: to serve on SQLite, import `Lanes.Services.Sqlite` there and give
+  `serve` a `Sqlite.Database.open path` (`Lanes/Services/Sqlite/README.md`).
 
 Executable code imports `Lanes`, and `Main.lean` and `Check.lean` import `Lanes.Services.Postgres` for
 the database. Proof files

@@ -50,25 +50,28 @@ def Status.ofVerdict : Check.Verdict → Status
 
 /-- What a test may need that is not here. -/
 inductive Need where
-  | postgres | postgresTls | postgresPrepared | openssl | go | python | network
+  | postgres | postgresTls | postgresPrepared | psql | openssl | go | python | network
+  /-- An application's own, which its `report` names in `own`. -/
+  | own (name : String)
   deriving DecidableEq, Repr
 
 namespace Need
 
 def all : List Need :=
-  [.postgres, .postgresTls, .postgresPrepared, .openssl, .go, .python, .network]
+  [.postgres, .postgresTls, .postgresPrepared, .psql, .openssl, .go, .python, .network]
 
 def label : Need → String
   | .postgres => "postgres" | .postgresTls => "postgres-tls"
-  | .postgresPrepared => "postgres-prepared" | .openssl => "openssl" | .go => "go"
-  | .python => "python" | .network => "network"
+  | .postgresPrepared => "postgres-prepared" | .psql => "psql" | .openssl => "openssl"
+  | .go => "go" | .python => "python" | .network => "network" | .own name => name
 
 /-- `LANES_REQUIRE`, names separated by commas, as the needs a run must not skip a test for and
 the names that are none. `all` is every need. -/
-def parse (value : Option String) : List Need × List String :=
+def parse (value : Option String) (own : List String := []) : List Need × List String :=
+  let needs := all ++ own.map .own
   let names := ((value.getD "").splitOn ",").map (·.trimAscii.toString) |>.filter (· != "")
-  let unknown := names.filter fun name => name != "all" && !all.any (·.label == name)
-  (if names.contains "all" then all else all.filter fun need => names.contains need.label, unknown)
+  let unknown := names.filter fun name => name != "all" && !needs.any (·.label == name)
+  (if names.contains "all" then needs else needs.filter fun need => names.contains need.label, unknown)
 
 end Need
 
@@ -104,11 +107,16 @@ def skipped (required : List Need) (name : String) (need : Need) : Result :=
     detail := if must then s!"LANES_REQUIRE names {need.label}, and it is not here" else "" }
 
 /-- What the recorded skips are under `LANES_REQUIRE`; a name in it that is no need is a failure. -/
-def ofSkips (value : Option String) (skips : List (String × Need)) : List Result :=
-  let (required, unknown) := Need.parse value
-  skips.map (fun (name, need) => skipped required name need) ++ unknown.map fun name =>
+def ofSkips (value : Option String) (skips : List (String × Need)) (own : List String := []) :
+    List Result :=
+  let (required, unknown) := Need.parse value own
+  skips.map (fun (name, need) => match need with
+    | .own label =>
+      if own.contains label then skipped required name need
+      else ofBool .test s!"{name}: needs {label}" false s!"`{label}` is no need `report` declares"
+    | _ => skipped required name need) ++ unknown.map fun name =>
     ofBool .test s!"LANES_REQUIRE: `{name}` is a need" false
-      s!"the needs are {", ".intercalate (Need.all.map (·.label))}, and `all`"
+      s!"the needs are {", ".intercalate (Need.all.map (·.label) ++ own)}, and `all`"
 
 def toJson (r : Result) : Json :=
   .obj (#[("name", .str r.name), ("kind", .str r.kind.label), ("status", .str r.status.label),
@@ -171,8 +179,8 @@ def print (args : List String) (results : List Result) (shown : Nat := 0)
 /-- `print` the results and the tests `skip` recorded, each a failure if `LANES_REQUIRE` names
 what it needs. -/
 def report (args : List String) (results : List Result) (shown : Nat := 0)
-    (passes : Bool := true) : IO UInt32 := do
-  let skipped := Result.ofSkips (← IO.getEnv "LANES_REQUIRE") (← skips.get).toList
+    (passes : Bool := true) (own : List String := []) : IO UInt32 := do
+  let skipped := Result.ofSkips (← IO.getEnv "LANES_REQUIRE") (← skips.get).toList own
   print args (results ++ skipped) shown passes
 
 /-- What Lake printed, without its `trace:` lines, which give each command it ran. -/

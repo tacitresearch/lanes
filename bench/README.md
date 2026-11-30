@@ -25,6 +25,21 @@ through the workflow.
 - `lanes-handler`: `Http.serveCalls` on `Postgres.Database` with a handler whose transaction has no operation
   (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
   loops (`Http.serveCores`), `CORES` of them.
+- `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
+  thread for every request, on `OFFLOAD` threads (1, the default, or as many as the cores when 0): the
+  cost of work in IO before a request. On the bench machine (64 CPUs, 32 cores for the server),
+  3 runs of 10 s each, in requests a second:
+
+  | connections | a thread per call | 32 threads | 1 thread | no `arrive` |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 16 | 12,081 | 19,930 | 164,594 | 298,342 |
+  | 64 | 13,567 | 73,540 | 156,594 | 757,196 |
+  | 256 | refused | 111,383 | 164,345 | 1,232,194 |
+
+  - A thread per call is the earlier offload, whose bound of 64 calls refused most requests at
+    256 connections.
+  - 32 threads cost 420 µs of CPU and 48 context switches a request at 16 connections: idle
+    threads contend for the queue. 1 thread costs 50 µs and 2.5 switches.
 - `lanes-io`: `lanes` with its connections on `IO_THREADS` threads of the server's own
   (`ServerConfig.ioThreads`).
 - `lanes-par`: `lanes` on `WORKERS` workers (`Runtime.Config.workers`). It has one actor, so it
@@ -107,6 +122,10 @@ Each request adds one to a key's counter and answers its new value, at `SERIALIZ
   `SERIALIZABLE` by the role's `default_transaction_isolation`; a reply that says another
   isolation fails the request. `inclane` is it in a lane, `incbatchN` with batches.
 - `go`, `golaneN`, `goinc`, `goincbatchN`: the same in Go, a lane batching by merging.
+- `hot`, `hotbatchN`, `hotmergeN`: the library's hot rows (`Http.serveHotRows`, issue #545) on
+  loops, `CORES` of them, each key on the core its hash names. `hot` runs one call at a time a
+  key; `hotbatchN` up to N queued calls in one transaction, each in turn; `hotmergeN` merges them
+  into one `get` and one `upsert` (`HotCount.merge`, proved sound in `bench/HotCountProofs.lean`).
 - Workloads: `one` key; `eight`, drawn uniformly for each request; `zipf`, 1,024 keys drawn by
   Zipf's law of exponent 1.1; `apart`, each connection its own key. The load generator draws
   `{key}` (`-keys`, `-zipf`).
@@ -565,6 +584,29 @@ connections, and the share failed at 256.
 - Four processes, each with its own lane (`merge64-one-x4`, `incbatch64-one-x4`), serve 15,788
   and 23,579 a second for one key at 256 connections, with 1.4% and 1.8% failed: the processes'
   batches conflict, about 0.01 rollbacks a request.
+
+### Hot rows of the library on loops serve 42,000 writes a second to one row
+
+Bench run 46405770874, at commit c9b8193, on the warm machine, idle; three runs of 10 s, medians,
+`POOL` 64, `WAITING` 8,192. Requests answered 2xx a second at 64 / 256 connections, the share
+failed at 256, and p99 at 256. Run 46401527432, at commit 83ee55fc5, gave the same within 3%.
+
+| server | one key | eight keys | Zipf | apart |
+| --- | --- | --- | --- | --- |
+| `loops` | 898 / 813, 69%, 150 ms | 2,905 / 3,861, 26% | 4,105 / 7,640, 16% | 32,128 / 33,458 |
+| `hot` | 886 / 876, 295 ms | | | 32,722 / 32,064 |
+| `hotbatch64` | 7,846 / 8,646, 31 ms | | | |
+| `hotmerge64` | 25,196 / 42,769, 6.4 ms | 18,439 / 77,922 | 22,436 / 54,912 | 31,829 / 32,075 |
+
+- No request through hot rows failed, and PostgreSQL rolled back none of their transactions.
+- Merged on loops, one key serves 3.5 times as many a second as the prototype on tasks
+  (`merge64` above, 12,394), at 49 µs of the server's CPU a request. Go's lane served 52,911 in
+  runs 46330939243 and 46337952747.
+- On separate rows hot rows serve 1% fewer a second than the handler at 64 connections and 4%
+  fewer at 256, where the three runs of each do not overlap, at about 20% more of the server's
+  CPU a request: 163 µs against 135 at 64, 160 against 132 at 256.
+- One call at a time a key (`hot`) is bounded by one transaction's round trips at a time, about
+  880 a second, and queues the rest: p99 295 ms at 256 connections.
 
 ### What has no result
 

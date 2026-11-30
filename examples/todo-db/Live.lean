@@ -24,7 +24,7 @@ declares. It adds three to-dos, one of them twice, completes one and lists the u
 request sent once the one before is answered. Its pool has one connection, so its ids are of
 one block, in order: the sequence's, from 1. Every call takes one whether it adds a to-do or
 not: the add that finds its title takes 3, so the next to-do is 4. Without `PGHOST` it says so
-and exits.
+and exits 1.
 -/
 
 open Lanes TodoDb Std.Async
@@ -34,7 +34,7 @@ def ids : Postgres.Sql.Sequence := {}
 
 def main : IO UInt32 := do
   if (← IO.getEnv "PGHOST").isNone then
-    IO.println "PGHOST is not set: no server to run against"; return 0
+    IO.println "PGHOST is not set: no server to run against"; return 1
   let cfg ← Postgres.Client.fromEnv
   let migrations ← Postgres.Typed.readMigrations "migrations"
   let dropped ← (Postgres.Typed.reset cfg schema (migrations.map Prod.fst) [ids]).block

@@ -83,7 +83,13 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   (`Shop.classify_rejected`, `Shop.classify_fatal`).
 - Checked (`Check.lean`): beside the store's model and the payment model, no order is charged
   twice, an order paid has a payment that succeeded, and an order is paid. A charge is failed
-  by a rejection, and one so failed has its order paid.
+  by a rejection, and one so failed has its order paid. An order paid in every database the
+  store may hold stays paid. `lake test` checks it four times: with a restart only, where a
+  declined webhook comes to an order paid; with a crash, a restart and messages lost and
+  reordered, where a webhook overtakes the answer that made its payment; with a message handed
+  over twice and messages reordered; and with a restart and calls to the store failed and not
+  answered, where a call is answered failed. Each fails unless its faults fired and its witnesses
+  were reached. `lake exe check --large` runs the last three at wider bounds, nightly, the duplicate one on an ordered link.
 - Tested over HTTP on a database in memory (`Http.Loopback`): an order placed twice under its
   key, refused under another; webhooks forged, late, repeated, of another amount, about no
   order, and about another shop's payment for an order of the same number.

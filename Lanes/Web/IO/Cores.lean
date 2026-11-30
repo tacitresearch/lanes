@@ -35,7 +35,7 @@ The operators' requests are `Ops.front`'s. Each core has an equal share of the g
 `maxPending`.
 
 One thread accepts on the one listening socket. Which core a connection goes to, and when it is
-refused, are `Acceptor.decide`'s and `Acceptor.Handed.kept`'s: the core that holds the fewest, while
+refused, are `Acceptor.decide`'s and `Acceptor.settle`'s: the core that holds the fewest, while
 the cores hold fewer than `connections_max` between them. The connection reaches its core as
 its socket's number, through a pipe the core's loop waits for.
 
@@ -44,9 +44,10 @@ never by another request: whether the server stops, the connections given to eac
 closed by it, each core's requests in flight, and the operators' counts (`Ops.part`).
 
 It serves requests in the clear or over TLS: a connection's session is made on its core's
-thread. A request's `arrive`, work it needs in IO before it enters, runs on a thread of its own,
-at most `arriving_max` across the cores, and its result comes back to the core through a pipe of
-the core's (`Offload`). A request that streams, its pieces and its pulls enter the core's gate
+thread. Work in IO a core runs off its thread (`Core.offload`), a request's `arrive` among it,
+waits in one queue for one of `offloadThreads` threads the cores share, at most `offload_max`
+calls across the cores, and what it gave comes back to the core through a pipe of the core's
+(`Offload`). A request that streams, its pieces and its pulls enter the core's gate
 as `Streaming.ask` says, and a stream asks for its next part once the socket has taken what it
 wrote (`Streaming.sentDue`). A request that may switch protocols (`Http.Upgrade`) and is answered
 `101` gets its protocol's machine as the gate answers, by the id its head entered with
@@ -213,9 +214,15 @@ structure Feed where
 
 /-- The connections the core holds, as `Acceptor.held` counts them. -/
 def Feed.held (feed : Feed) : BaseIO Nat := do
-  -- Read before `dealt`, so that the core is not counted to have closed more than it was given.
+  -- Read before `dealt`: a core's closes only grow, and the acceptor counts before it gives.
   let left ← feed.left.get
   return Acceptor.held (← feed.dealt.get) left
+
+/-- A call's work, as an offload thread takes it: run, or skipped with its place given back. -/
+structure Job where
+  due_ms : Nat
+  run : BaseIO Unit
+  skip : BaseIO Unit
 
 /-- What the cores of one server share. -/
 structure Shared where
@@ -225,9 +232,11 @@ structure Shared where
   /-- What a new connection's session presents; none in the clear. -/
   identity : Option (IO.Ref Tls.Identity) := none
   inflight : Array (IO.Ref Nat)
-  /-- The calls of `arrive` whose work runs, across the cores: written by the cores and the
-  calls' threads. -/
-  arriving : IO.Ref Nat
+  /-- The calls whose work waits for a thread or runs, across the cores: written by the cores
+  and the offload threads. -/
+  offloaded : IO.Ref Nat
+  /-- The calls' work, which the offload threads take in turn. -/
+  jobs : Std.CloseableChannel Job
 
 def Shared.sum (refs : Array (IO.Ref Nat)) : BaseIO Nat :=
   refs.foldlM (fun n r => return n + (← r.get)) 0
@@ -332,12 +341,14 @@ structure Core (σ : Signature) (up : Upgrade) where
   stopped : IO.Ref Bool
   /-- Work a request needs before it enters, run off the core's thread. -/
   arriving : Option (Request → IO (Except Response Request))
-  /-- The calls whose requests wait, each with its answer and its deadline. -/
-  calls : IO.Ref (Offload.Pool ((Response → BaseIO Unit) × Nat))
-  /-- What the calls' work gave, by their numbers: written by the calls' threads. -/
-  landed : IO.Ref (Array (Nat × Except IO.Error (Except Response Request)))
-  /-- The ends of the pipe a call's thread wakes the loop through, and how many of the core and
-  the calls' threads still hold them: the last closes them. -/
+  /-- The calls whose waiters wait, each with what tells it what its work gave, that its
+  deadline passed and that the server stopped, and its deadline. None of it leaves the core's
+  thread. -/
+  calls : IO.Ref (Offload.Pool ((BaseIO Unit × BaseIO Unit × BaseIO Unit) × Nat))
+  /-- The calls whose work ended, by number: written by the offload threads. -/
+  landed : IO.Ref (Array Nat)
+  /-- The ends of the pipe an offload thread wakes the loop through, and how many of the core and
+  the jobs still hold them: the last closes them. -/
   wake : UInt32
   waker : UInt32
   holders : IO.Ref Nat
@@ -700,47 +711,67 @@ def probe (core : Core σ up) : BaseIO Ops.Probe := do
 /-- The answer to a request whose work in IO threw. -/
 def unprepared : Response := .text "the request could not be prepared\n" 500
 
-/-- Let go of the wake pipe: the last of the core and the calls' threads closes it. -/
+/-- Let go of the wake pipe: the last of the core and the jobs closes it. -/
 def release (holders : IO.Ref Nat) (wake waker : UInt32) : BaseIO Unit := do
   if ← holders.modifyGet fun n => (n == 1, n - 1) then
     Loop.close wake
     Loop.close waker
 
-/-- Run `work` for `request` off the core's thread, while fewer than `arriving_max` calls'
-work runs across the cores: one more, and one after the stop, is answered `503`. The call's
-thread is given the request and the call's number, and none of the core's state. -/
-def offload (core : Core σ up) (work : Request → IO (Except Response Request)) (request : Request)
-    (answer : Response → BaseIO Unit) : BaseIO Unit := do
+/-- Run `work` off the core's thread, on an offload thread, while fewer than `offload_max` calls
+wait or run across the cores; `tell` is told, on the core's thread, what became of it, once
+(`Offload.Told`): one more call, and one after the stop, is told `refused`. The job is given the
+work, a reference for its outcome, the call's number and the wake pipe, and none of the core's
+state: what a thread can reach Lean no longer updates in place. -/
+def offload {β : Type} (core : Core σ up) (work : IO β) (tell : Offload.Told β → BaseIO Unit) :
+    BaseIO Unit := do
   let stopped ← core.stopped.get
-  let max := core.config.arriving_max
-  let taken ← core.shared.arriving.modifyGet fun n =>
+  let max := core.config.offload_max
+  let taken ← core.shared.offloaded.modifyGet fun n =>
     match Offload.take stopped max n with
     | some n => (true, n)
     | none => (false, n)
-  unless taken do return ← answer busy
+  unless taken do return ← tell .refused
   let due_ms := (← core.now_ms.get) + core.gate.requestTimeout_ms
-  let (id, calls) := Offload.start (answer, due_ms) (← core.calls.get)
+  let outcome ← IO.mkRef (Offload.Outcome.failed : Offload.Outcome β)
+  let landedTell : BaseIO Unit := do tell (← outcome.get).told
+  let (id, calls) := Offload.start ((landedTell, tell .expired, tell .stopped), due_ms)
+    (← core.calls.get)
   core.calls.set calls
   core.holders.modify (· + 1)
   let landed := core.landed
-  let arriving := core.shared.arriving
+  let offloaded := core.shared.offloaded
   let holders := core.holders
   let wake := core.wake
   let waker := core.waker
-  discard <| IO.asTask (prio := .dedicated) do
-    let result ← (work request).toBaseIO
-    landed.modify (·.push (id, result))
-    -- Given back before the wake, so a request the result's answer lets the client send finds
-    -- the place free.
-    arriving.modify (· - 1)
-    discard <| Loop.give waker 0
-    release holders wake waker
+  let job : Job := {
+    due_ms
+    run := do
+      outcome.set (Offload.outcome (← work.toBaseIO))
+      landed.modify (·.push id)
+      -- Given back before the wake, so a request the result's answer lets the client send finds
+      -- the place free.
+      offloaded.modify (· - 1)
+      discard <| Loop.give waker 0
+      release holders wake waker
+    skip := do
+      offloaded.modify (· - 1)
+      release holders wake waker }
+  unless ← core.shared.jobs.trySend job do job.skip
 
+/-- A request whose `arrive` is work in IO enters, is answered or refused as `Offload.classify`
+says of what its work was told. -/
 def submit (core : Core σ up) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO Unit :=
   match core.arriving with
   | none => core.todo (.arrive request answer)
-  | some work => core.offload work request answer
+  | some work =>
+    core.offload (work request) fun told =>
+      match Offload.classify told with
+      | .enter request => core.todo (.arrive request answer)
+      | .answer response => answer response
+      | .fail => answer unprepared
+      | .expire => answer timedOut
+      | .refuse => answer busy
 
 /-- Take the connections the acceptor gave. One that comes once the server stops is closed. -/
 def fed (core : Core σ up) : BaseIO Unit := do
@@ -787,25 +818,21 @@ def expire (core : Core σ up) (id : ReqId) : BaseIO Unit := do
 
 /-! ## The loop -/
 
-/-- Hand each call's result to what waited for it, as `Offload.classify` decides. -/
+/-- Tell each call's waiter, if it still waits, what its work gave. -/
 def land (core : Core σ up) : BaseIO Unit := do
   let landed ← core.landed.modifyGet fun l => (l, #[])
-  for (id, result) in landed do
+  for id in landed do
     let (waiter, calls) := Offload.finish id (← core.calls.get)
     core.calls.set calls
-    let some (answer, _) := waiter | continue
-    match Offload.classify (Offload.outcome result) with
-    | .enter request => core.todo (.arrive request answer)
-    | .answer response => answer response
-    | .fail => answer unprepared
+    if let some ((told, _, _), _) := waiter then told
 
-/-- Answer `504` each request whose call has waited past its deadline; its call's result is
-dropped when it comes. -/
+/-- Tell each call's waiter whose deadline has passed; its call's result is dropped when it
+comes. -/
 def expireCalls (core : Core σ up) : BaseIO Unit := do
   for id in Offload.overdue (← core.now_ms.get) (← core.calls.get) do
     let (waiter, calls) := Offload.finish id (← core.calls.get)
     core.calls.set calls
-    if let some (answer, _) := waiter then answer timedOut
+    if let some ((_, expired, _), _) := waiter then expired
 
 def drain (core : Core σ up) : BaseIO Unit := do
   core.land
@@ -838,7 +865,7 @@ def halt (core : Core σ up) : BaseIO Unit := do
   core.stopped.set true
   let (waiting, calls) := Offload.drop (← core.calls.get)
   core.calls.set calls
-  for (answer, _) in waiting do answer busy
+  for ((_, _, stopped), _) in waiting do stopped
   let waiters ← core.waiting.modifyGet (·.drain)
   core.pending.set {}
   core.deadlines.set {}
@@ -1005,6 +1032,19 @@ def thread {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge 
   Core.release holders wake waker
   Loop.close feed
 
+/-- An offload thread: it takes each job in turn and runs its work, or skips it after the stop
+or past its deadline, as `Offload.runs` says, until the jobs are closed. -/
+def worker (shared : Shared) : BaseIO Unit := do
+  repeat
+    let some job ← shared.jobs.sync.recv | break
+    let waits := (← IO.monoMsNow) < job.due_ms
+    if Offload.runs ((← shared.phase.get) != 0) waits then job.run else job.skip
+
+/-- Close the jobs once every core has ended: each offload thread skips what is left, as the
+server has stopped, and ends once the work it runs ends, which the stop does not wait for. -/
+def close (shared : Shared) : BaseIO Unit :=
+  discard <| shared.jobs.close.toBaseIO
+
 end Cores
 
 /-- The thread that accepts for `cores` cores. -/
@@ -1016,42 +1056,65 @@ structure Acceptor (cores : Nat) where
   feeds : Vector Cores.Feed cores
   phase : IO.Ref Nat
   ops : Ops
+  /-- When a failed accept was last logged. -/
+  logged_ms : IO.Ref (Option Nat)
+  log : Log.Logger := {}
+  /-- Connections accepted in one wake, at most. -/
+  accepts_max : Nat := 256
 
 namespace Acceptor
 
-def handed : Loop.Give → Handed
-  | .taken => .taken
-  | .full => .full
-  | .broken => .broken
+variable {cores : Nat}
 
-/-- Accept every connection that waits, and give each to the core `decide` names. -/
-def accepted {cores : Nat} (a : Acceptor cores) : BaseIO Unit := do
-  repeat
-    let socket ← Loop.accept a.listener
-    if socket == Loop.failed then break
-    let held ← a.feeds.mapM (·.held)
-    match decide a.connections_max held.toList with
-    | .refuse =>
+def unacceptedLog_ms : Nat := 10000
+
+def accept (a : Acceptor cores) : BaseIO Accepted := do
+  let socket ← Loop.accept a.listener
+  return if socket == Loop.failed then .none
+    else if socket == Loop.unaccepted then .failed
+    else .socket socket
+
+def enter (a : Acceptor cores) (socket : UInt32) : BaseIO Unit := do
+  let held ← a.feeds.mapM (·.held)
+  match decide a.connections_max held.toList with
+  | .refuse =>
+    a.ops.refused
+    Loop.close socket
+  | .hand core =>
+    let feed := a.feeds[(core.cast (by simp) : Fin cores)]
+    let dealt := offered (← feed.dealt.get)
+    feed.dealt.set dealt
+    let settled := settle dealt (← Loop.give feed.pipe socket)
+    if settled.refuse then
+      feed.dealt.set settled.dealt
       a.ops.refused
       Loop.close socket
-    | .hand core =>
-      let feed := a.feeds[(core.cast (by simp) : Fin cores)]
-      -- Counted before the pipe has it, so that its core closes no connection the count lacks.
-      feed.dealt.modify (· + 1)
-      unless (handed (← Loop.give feed.pipe socket)).kept do
-        feed.dealt.modify (· - 1)
-        a.ops.refused
-        Loop.close socket
 
-/-- Accept at each wake, at most `tick_ms` apart, until the server stops: a connection that
-could not be taken is tried again. Then no connection is taken, and each core finds the end of
-its feed behind what it was given. -/
-def run {cores : Nat} (a : Acceptor cores) : BaseIO Unit := do
+/-- Accept what waits, at most `accepts_max` connections: whether more may wait. -/
+def wake (a : Acceptor cores) : BaseIO Bool := do
+  for _ in [0:a.accepts_max] do
+    match next (← a.accept) with
+    | .place socket => a.enter socket
+    | .sleep => return false
+    | .report =>
+      a.ops.unaccepted
+      let now_ms ← IO.monoMsNow
+      if logs unacceptedLog_ms (← a.logged_ms.get) now_ms then
+        a.logged_ms.set (some now_ms)
+        a.log.log .error "the system could not give the server a connection"
+      return false
+  return true
+
+/-- Accept at each wake, at most `tick_ms` apart, until the server stops, which is looked at
+before each wake's `accepts_max` connections. Then no connection is taken, and each core finds
+the end of its feed behind what it was given. -/
+def run (a : Acceptor cores) : BaseIO Unit := do
   let mut events := ByteArray.emptyWithCapacity 2048
+  let mut more := false
   repeat
-    events ← Loop.wait a.loop events a.tick_ms.toUInt32
+    events ← Loop.wait a.loop events (if more then 0 else a.tick_ms.toUInt32)
     if (← a.phase.get) != 0 then break
-    a.accepted
+    more ← a.wake
   Loop.close a.listener
   for feed in a.feeds do Loop.close feed.pipe
   Loop.close a.loop
@@ -1091,7 +1154,11 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
   let shared : Cores.Shared := {
     phase := ← IO.mkRef 0
     feeds := feeds.toArray, identity
-    inflight := ← (Array.range cores).mapM fun _ => IO.mkRef 0, arriving := ← IO.mkRef 0 }
+    inflight := ← (Array.range cores).mapM fun _ => IO.mkRef 0, offloaded := ← IO.mkRef 0
+    jobs := ← Std.CloseableChannel.new (some (max 1 config.offload_max)) }
+  if arrive.isSome then
+    for _ in [0:if config.offloadThreads == 0 then cores else config.offloadThreads] do
+      discard <| BaseIO.asTask (prio := .dedicated) (Cores.worker shared)
   let root ← Ops.new config.ops
   let mut threads := #[]
   let mut failure := none
@@ -1121,18 +1188,20 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
       failure := some (IO.userError "lanes: the acceptor has no loop")
   let acceptor : Acceptor cores := {
     loop, listener, feeds, phase := shared.phase, connections_max := config.connections_max
-    tick_ms := config.tick_ms, ops := ← root.part }
+    tick_ms := config.tick_ms, ops := ← root.part, logged_ms := ← IO.mkRef none }
   if let some e := failure then
     shared.phase.set 1
     acceptor.run
     for thread in threads do IO.wait thread
     release
+    Cores.close shared
     throw e
   let port ← Loop.port listener
   let accepting ← BaseIO.asTask (prio := .dedicated) acceptor.run
   let wait : Std.Async.Async Unit := do
     for thread in threads.push accepting do Std.Async.await thread
     release
+    Cores.close shared
   let stop : Std.Async.Async Unit := do
     shared.phase.set 1
     wait

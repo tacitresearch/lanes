@@ -6,7 +6,8 @@ name: Services
 # our model of the service. The job `postgres` runs the PostgreSQL oracles again on each version
 # of its list, built from pinned source (oracles/postgres/build.sh). Then the live tests that skip without a PostgreSQL, against one with
 # TLS: `lake test` (the client, its TLS and pool, the jobs worker), the to-do list's typed store
-# (todoLive), the reminders' outbox and the shop of examples/payments on a fake Stripe. They start services and take longer than a pull request
+# (todoLive), the reminders' outbox and the shop of examples/payments on a fake Stripe. Then the
+# shop's model checks at their large bounds. They start services and take longer than a pull request
 # should wait, so they run nightly on the default branch and by hand; the pure oracles run in
 # ci.yml. Each run's records are kept as
 # the workflow's artifact: copy them over oracles/moto/*.jsonl, oracles/postgres/*.jsonl and
@@ -70,7 +71,7 @@ jobs:
       # todoLive reads libpq's variables, and goes over TLS with the certificate verified.
       - name: The live tests against PostgreSQL
         env:
-          LANES_REQUIRE: postgres,postgres-tls,postgres-prepared,openssl
+          LANES_REQUIRE: postgres,postgres-tls,postgres-prepared,psql,openssl
           LIVE: |
             lake test
             cd examples/todo-db
@@ -84,6 +85,9 @@ jobs:
             cd ../counter
             lake test
         run: scripts/with-postgres --tls bash -euo pipefail -c "$LIVE"
+      - name: The shop's model checks at their large bounds
+        working-directory: examples/payments
+        run: lake exe check --large
       - name: The object store, multipart, email and queue models against moto
         run: oracles/moto/run.sh --record
       - name: The Stripe client against stripe-mock

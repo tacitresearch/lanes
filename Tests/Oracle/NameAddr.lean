@@ -167,6 +167,18 @@ def tests : List (String × Bool) :=
         "a@c．co", "a@c｡co", "a。b@c.co"].all (fun s => (NameAddr.read? s).isNone)
         && ["a\u200db", "a\u00a0b", "a\u3000", "山田。", "a．b"].all fun name =>
           nameOf (name ++ " <a@b.co>") == some name),
+    ("nameaddr: a default-ignorable character and U+2800 are refused in a local part and a domain, \
+        and read in a name",
+      [0x34F, 0x115F, 0x1160, 0x17B4, 0x180B, 0x2065, 0x2800, 0x3164, 0xFE00, 0xFE0F, 0xFFA0,
+          0xFFF0, 0xE0080, 0xE0100, 0xE0FFF].all (fun code =>
+        let c := String.singleton (Char.ofNat code)
+        ["ad" ++ c ++ "min@good.co", "admin" ++ c ++ "@good.co", "\"ad" ++ c ++ "min\"@good.co",
+            "a@go" ++ c ++ "od.co"].all (fun s => (NameAddr.read? s).isNone)
+          && nameOf ("a" ++ c ++ "b <a@b.co>") == some ("a" ++ c ++ "b"))
+        && [0x34E, 0x350, 0x115E, 0x1161, 0x2801, 0x27FF, 0x3163, 0x3165, 0xFE20, 0xFF9F, 0xFFA1].all
+          fun code =>
+            let c := String.singleton (Char.ofNat code)
+            (NameAddr.read? ("ad" ++ c ++ "min@good.co")).isSome),
     ("nameaddr: an atom that holds an encoded word and more is its own text",
       nameOf "=?utf-8?q?a?=b <a@b.co>" == some "=?utf-8?q?a?=b"
         && nameOf "x=?UTF-8?Q?a?= <a@b.co>" == some "x=?UTF-8?Q?a?="
@@ -248,12 +260,12 @@ def locals : List String :=
     String.ofList (List.replicate 64 'l'), String.ofList (List.replicate 65 'l'),
     String.ofList (List.replicate 33 'é'), "\"" ++ String.ofList (List.replicate 65 'l') ++ "\"",
     "a＠b", "\"a＠b\"", "a﹫b", "a\u200db", "a\u202eb", "\"a\u0085\"", "ad\u200cmin", "a\u00a0",
-    "\"a\u3000b\"", "a。b", "a․b", "\"a＜b\"", "a⒈",
+    "\"a\u3000b\"", "a。b", "a․b", "\"a＜b\"", "a⒈", "ad\u3164min", "a\ufe0f", "\"a\u2800\"", "a\u034f",
     String.ofList (List.replicate 64 '\u00ad')]
 
 def domains : List String :=
   ["b.co", "mail.example.com", "b", "[1.2.3.4]", "[IPv6:::1]", "-b.co", "b_c.co", "é.example",
-    "例え.jp", "a..co", ".co", "co.", "B.CO", "xn--bcher-kva.example", "!.#", "b＠c.co", "b\u200b.co", "go\u200cod.co", "c。co", "b.co\u3000", "c․co", "c﹒co", "㏇.co",
+    "例え.jp", "a..co", ".co", "co.", "B.CO", "xn--bcher-kva.example", "!.#", "b＠c.co", "b\u200b.co", "go\u200cod.co", "c。co", "b.co\u3000", "c․co", "c﹒co", "c\u3164.co", "㏇.co",
     String.ofList (List.replicate 250 'd') ++ ".co", String.ofList (List.replicate 251 'd') ++ ".co"]
 
 def addrSpec : Gen String := do
@@ -277,7 +289,7 @@ def mailbox : Gen String := do
   | 12 => return "group: " ++ name ++ " <" ++ addr ++ ">;"
   | _ => return name ++ " <" ++ addr ++ ">"
 
-def alphabet : List Char := "ab.@<>\"() ,;:\\[]é-_+'=?QB\t\r\n\u0085\u200d\u202e＠。\u00a0".toList
+def alphabet : List Char := "ab.@<>\"() ,;:\\[]é-_+'=?QB\t\r\n\u0085\u200d\u202e＠。\u00a0\u3164".toList
 
 def text : Gen String := do
   match ← Gen.below 12 with
@@ -398,7 +410,7 @@ def package : Package where
         some "Go reads a control, format or separator character past ASCII (Cc, Cf but U+200C and U+200D, Zl, Zp); ours refuses it"
       else if let some reason := undecoded cs then some reason
       else if (addresses go).any (·.toList.any disguise) && (answer ⟨c.op, (String.ofList plain).toUTF8⟩).isSome then
-        some "Go reads U+200C, U+200D, a space past ASCII, or a character whose NFKD holds a separator of an address (U+FF20, U+2024), or U+3002, in a local part or a domain; ours refuses it"
+        some "Go reads a default-ignorable character (U+200D, U+3164), U+2800, a space past ASCII, or a character whose NFKD holds a separator of an address (U+FF20, U+2024), or U+3002, in a local part or a domain; ours refuses it"
       else if overBounds cs go then
         some "ours bounds a local part at 64 bytes, a domain at 253 and a mailbox at 1024 characters"
       else if c.op == "list" && emptyEntry cs then
@@ -433,7 +445,8 @@ def answer (c : Case) : Answer :=
   | "separators", some [some start, some count] =>
     if start + count ≤ codePoints then
       let forms := ((List.range count).map (start + ·)).filter fun n =>
-        separatorFormRanges.any fun (first, last) => first ≤ n && n ≤ last
+        if n < 128 then !wordChar (Char.ofNat n) || n == '.'.toNat
+        else separatorFormRanges.any fun (first, last) => first ≤ n && n ≤ last
       some (.str (" ".intercalate (forms.map toString)))
     else none
   | _, _ => none
