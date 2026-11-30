@@ -51,7 +51,12 @@ def meaningTests : List (String × Bool) :=
     .upsert kv (row 2 "bb"), scanAll, scanAll .desc 2, .delete kv [.int 9], .delete kv [.int 1],
     .get kv [.int 1], .get kv [.int 2]]
   let got := answers writes
-  [ ("typed store: an insert of a key taken, or of a unique value taken, does nothing",
+  let one (key : Nat) : Lanes.Db.Table := { name := "t", columns := [{ name := "k", ty := .int }], key }
+  [ ("typed store: a name of 1 to 63 bytes, and a key of 1 column to every column",
+      Lanes.Db.identifier (String.ofList (List.replicate 63 'a'))
+        && !Lanes.Db.identifier (String.ofList (List.replicate 64 'a')) && !Lanes.Db.identifier ""
+        && (one 1).valid && !(one 0).valid && !(one 2).valid),
+    ("typed store: an insert of a key taken, or of a unique value taken, does nothing",
       got.take 4 == ["true", "true", "false", "false"]),
     ("typed store: an update of a missing key, or onto a unique value taken, does nothing",
       (got.drop 4).take 2 == ["false", "false"]),
