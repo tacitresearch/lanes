@@ -319,14 +319,14 @@ def feedTests : List (String × Bool) :=
     pure (before, two, rest, after, head, all.map fun e => (e.seq, e.id, e.body), one.map (·.seq), past)
   let headEmpty := (feed.head.txn.run empty).toOption.map (·.1)
   let twice := ((do feed.publish 4 "x"; feed.publish 4 "y").run empty).toOption.isNone
-  let none := ((feed.sequence 5).run empty).toOption.map (·.1)
+  let idle := ((feed.sequence 5).run empty).toOption.map (·.1)
   [("feed: events written are numbered after the last in the order of their ids, a batch at a time, "
       ++ "read in order after a sequence, at most the limit, and the head is the last",
       ran.toOption == some (true, 2, 1, false, 3,
         [(1, 5, "b"), (2, 7, "c"), (3, 10, "a")], [2], [])),
     ("feed: an empty feed's head is 0, a sequence with nothing written numbers nothing, and an id "
       ++ "written twice aborts its transaction",
-      headEmpty == some 0 && none == some 0 && twice),
+      headEmpty == some 0 && idle == some 0 && twice),
     ("feed: the sequencer numbers only when the store answered that an event waits",
       Feed.waits (W := String) (A := Unit) (.committed (.inr (.waiting true)))
         && !Feed.waits (W := String) (A := Unit) (.committed (.inr (.waiting false)))
