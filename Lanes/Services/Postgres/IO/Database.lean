@@ -18,7 +18,7 @@ store interface, and only its `main` names `Database`.
 - `loops` is when the program's calls can run on a core's loop (`Driver.backend`): PostgreSQL at
   one host, given as an address or a name, whatever kind of server it is (`address`), each
   core with an equal share of the pool, and so at most as many cores as the pool has
-  connections. The server has a half of its own (`Http.loopsServe`).
+  connections.
 - `metrics` is the counts of every program started on it, when it is given `Counts`.
 
 Every program started on one `Database` shares its pool, its source of ids and its counts. It

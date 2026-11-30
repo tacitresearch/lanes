@@ -23,8 +23,8 @@ with lost `COMMIT`s, failures, retries, calls taking effect late and restarts:
 - **A log-in commits only against the hash its password was checked against** (`logIn_against`).
 - **The bridge reads the relay** (`bridge_reads`), which is what Lanes' theorems about answers
   ask of an application: a request the gate admits is answered with the bridge's reading of the
-  store's reply, or with `504` (`Db.Relay.fronted_pending_answered`: rookery is served on
-  tasks, the relay behind the gate on a runtime).
+  store's reply, or with `504` (`Http.Direct.World.Run.pending_answered`: on PostgreSQL rookery is
+  served on loops, its timeline's stream among it).
 
 Each works the same way: every operation a transaction may ask satisfies `Good` (`run_good`),
 and what every operation keeps, the transaction keeps (`Txn.All.keeps`, `Txn.All.others`).

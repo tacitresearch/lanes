@@ -8,6 +8,7 @@ public import Lanes.Lib.Net.IO.Channel
 public import Lanes.Web.Http.Accept
 public import Lanes.Web.Http.Direct
 public import Lanes.Web.Http.Offload
+public import Lanes.Web.Http.Streaming
 public import Lanes.Web.IO.Server
 
 /-!
@@ -39,11 +40,12 @@ What the threads share is read and written at a core's ticks or by its operators
 never by another request: whether the server stops, the connections given to each core and
 closed by it, each core's requests in flight, and the operators' counts (`Ops.part`).
 
-It serves requests that do not stream, in the clear or over TLS: a connection's session is made
-on its core's thread. A request's `arrive`, work it needs in IO before it enters, runs on a
-thread of its own, at most `arriving_max` across the cores, and its result comes back to the
-core through a pipe of the core's (`Offload`). Protocol switches and streams are
-`Lanes/Web/IO/Server.lean`'s.
+It serves requests in the clear or over TLS: a connection's session is made on its core's
+thread. A request's `arrive`, work it needs in IO before it enters, runs on a thread of its own,
+at most `arriving_max` across the cores, and its result comes back to the core through a pipe of
+the core's (`Offload`). A request that streams, its pieces and its pulls enter the core's gate
+as `Streaming.ask` says, and a stream asks for its next part once the socket has taken what it
+wrote (`Streaming.sentDue`). Protocol switches are `Lanes/Web/IO/Server.lean`'s.
 -/
 
 public section
@@ -172,11 +174,12 @@ def Shared.held (shared : Shared) : BaseIO (Array Nat) :=
   shared.feeds.mapM (·.held)
 
 /-- A request of a connection: the connection's socket, which use of that socket it is, the
-request's number on it, and what its client accepts. -/
+request's number on it, which answer it waits for, and what its client accepts. -/
 structure Who where
   socket : UInt32
   use : Nat
   seq : Nat
+  kind : Streaming.Kind
   acceptEncoding : Option String
 
 structure Line where
@@ -202,6 +205,7 @@ structure Line where
   /-- Nothing more is written, and what the client still sends is dropped until this time, so
   that it reads its last response and no reset. -/
   lingerUntil_ms : Option Nat := none
+  heads : Streaming.Heads := []
 
 inductive Slot where
   | free
@@ -298,17 +302,50 @@ variable {Q A : Type} [DecidableEq Q] [DecidableEq A]
 def todo (core : Core Q A) (work : Work A) : BaseIO Unit :=
   core.work.modify (·.push work)
 
+def publish (core : Core Q A) : BaseIO Unit := do
+  if h : core.index < core.shared.inflight.size then
+    core.shared.inflight[core.index].set (← core.waiting.get).waiters.size
+
+def perform (core : Core Q A) (acts : List (Gate.Act (Relay.sig Q A))) : BaseIO Unit := do
+  for act in acts do
+    match act with
+    | .respond id response =>
+      if let some waiter ← core.waiting.modifyGet (·.answer id) then waiter response
+    | .forward x =>
+      match Direct.admitted core.bridge x with
+      | .answer a => core.todo (.gate a)
+      | .call c => core.store.call c
+      | .nothing => pure ()
+    | .arm id =>
+      let due := (← core.now_ms.get) + core.gate.requestTimeout_ms
+      core.deadlines.modify (·.insert id due)
+    | .disarm id => core.deadlines.modify (·.erase id)
+  core.publish
+
+/-- Hand `request` to the gate, with what waits for its answer: the id it entered with. -/
+def enter (core : Core Q A) (request : Request) (answer : Response → BaseIO Unit) :
+    BaseIO ReqId := do
+  let request := core.bridge.prepare request
+  let id ← core.waiting.modifyGet (·.wait answer)
+  let acts ← core.pending.modifyGet fun pending =>
+    let (pending, acts) :=
+      Gate.Pending.admit core.gate Gate.acts pending id (core.bridge.decode id request)
+    (acts, pending)
+  core.perform acts
+  return id
+
 /-! ## A connection of a client -/
 
 def broke (core : Core Q A) (line : Line) : BaseIO Line := do
-  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _⟩ := line
+  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, _⟩ := line
   let (conn, _) := Conn.step core.conn (← core.now_ms.get) conn .broken
   return { conn, use, front, tls, farewell, readable := hungUp && !ended, hungUp, ended, closing := true }
 
-/-- Tell the connection `event` and do what it answers: its requests go to its front, and its
-bytes are written. -/
-def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
-  let ⟨conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms⟩ := line
+/-- Tell the connection `event` and do what `Streaming.ask` says of each action it answers: its
+requests go to its front, a stream's head and its pieces and pulls to the gate, and its bytes
+are written. -/
+def step (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
+  let ⟨conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms, heads⟩ := line
   let (_, date) ← core.date.get
   let before := conn.refused
   let now ← core.now_ms.get
@@ -317,24 +354,39 @@ def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event)
     if let some status := conn.refused then core.ops.refusal status
   let mut bytes := ByteArray.empty
   let mut closing := closing
+  let mut heads := heads
   for action in actions do
-    match action with
-    | .submit seq request =>
+    match Streaming.ask heads action with
+    | .front seq request =>
       let accept := if core.config.compression.isSome then request.header? "accept-encoding" else none
-      let who : Who := ⟨socket, use, seq, accept⟩
+      let who : Who := ⟨socket, use, seq, .whole, accept⟩
       front { request with arrived_ms := ← core.wall_ms.get } fun response =>
         core.todo (.answer who response)
-    | .interim _ b | .write _ b | .part _ b => bytes := if bytes.isEmpty then b else bytes ++ b
-    | .close | .begin .. | .piece .. | .pull .. | .switch .. => closing := true
+    | .enter seq kind request =>
+      let who : Who := ⟨socket, use, seq, kind, none⟩
+      let id ← core.enter { request with arrived_ms := ← core.wall_ms.get } fun response =>
+        core.todo (.answer who response)
+      heads := heads.after conn.written id (.enter seq kind request)
+    | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
+    | .close => closing := true
   if bytes.isEmpty then
-    return { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms }
+    return { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms, heads }
   let some sealed ← Channel.encrypt tls bytes
     | return ← core.broke { conn, use, front, tls, farewell, hungUp, ended }
   match ← push socket out sent sealed with
   | some (out, sent) =>
     let waiting_ms := if out.size ≤ sent then 0 else if waiting_ms == 0 then now else waiting_ms
-    return { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms }
+    return { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms, heads }
   | none => core.broke { conn, use, front, tls, farewell, hungUp, ended }
+
+/-- `step`, then `sent` while `Streaming.sentDue` says: a stream asks for its next part only once
+the socket has taken what it wrote. -/
+def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
+  let mut line ← core.step socket line event
+  for _ in [0:Streaming.sentRounds] do
+    if Streaming.sentDue line.conn.unsent line.out.size line.sent then
+      line ← core.step socket line .sent
+  return line
 
 /-- Write what the session has to send of its own: its handshake, an alert, its end. -/
 def emit (core : Core Q A) (socket : UInt32) (line : Line) (bytes : ByteArray) : BaseIO Line := do
@@ -407,6 +459,8 @@ def httpReady (core : Core Q A) (socket : UInt32) (line : Line) (flags : UInt64)
     | some (out, sent) =>
       line := { line with out, sent, waiting_ms := if out.size ≤ sent then 0 else line.waiting_ms }
     | none => line ← core.broke line
+  if Streaming.sentDue line.conn.unsent line.out.size line.sent then
+    line ← core.react socket line .sent
   if flags &&& 1 != 0 then line := { line with readable := true }
   if flags &&& 4 != 0 then line := { line with hungUp := true }
   core.settle socket (← core.pump socket line)
@@ -418,7 +472,7 @@ def answer (core : Core Q A) (who : Who) (response : Response) : BaseIO Unit := 
     let response := match core.config.compression with
       | some c => c.respond who.acceptEncoding response
       | none => response
-    let line ← core.react who.socket line (.answered who.seq response)
+    let line ← core.react who.socket line (who.kind.event who.seq response)
     core.settle who.socket (← core.pump who.socket line)
   | .store => put core.slots who.socket .store
   | .free => pure ()
@@ -497,35 +551,9 @@ def fed (core : Core Q A) : BaseIO Unit := do
 
 /-! ## The gate and the relay -/
 
-def publish (core : Core Q A) : BaseIO Unit := do
-  if h : core.index < core.shared.inflight.size then
-    core.shared.inflight[core.index].set (← core.waiting.get).waiters.size
-
-def perform (core : Core Q A) (acts : List (Gate.Act (Relay.sig Q A))) : BaseIO Unit := do
-  for act in acts do
-    match act with
-    | .respond id response =>
-      if let some waiter ← core.waiting.modifyGet (·.answer id) then waiter response
-    | .forward x =>
-      match Direct.admitted core.bridge x with
-      | .answer a => core.todo (.gate a)
-      | .call c => core.store.call c
-      | .nothing => pure ()
-    | .arm id =>
-      let due := (← core.now_ms.get) + core.gate.requestTimeout_ms
-      core.deadlines.modify (·.insert id due)
-    | .disarm id => core.deadlines.modify (·.erase id)
-  core.publish
-
 def arrive (core : Core Q A) (request : Request) (answer : Response → BaseIO Unit) :
-    BaseIO Unit := do
-  let request := core.bridge.prepare request
-  let id ← core.waiting.modifyGet (·.wait answer)
-  let acts ← core.pending.modifyGet fun pending =>
-    let (pending, acts) :=
-      Gate.Pending.admit core.gate Gate.acts pending id (core.bridge.decode id request)
-    (acts, pending)
-  core.perform acts
+    BaseIO Unit :=
+  discard <| core.enter request answer
 
 def received (core : Core Q A) (answer : ReqId × Response) : BaseIO Unit := do
   let acts ← core.pending.modifyGet fun pending =>
