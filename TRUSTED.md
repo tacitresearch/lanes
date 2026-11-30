@@ -575,6 +575,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - That nobody without the key makes a ticket is HMAC-SHA-256's (`Auth.sign`).
   - The key and the states used are in memory. A restart refuses the callbacks of sign-ins
     begun before it.
+- **Not tested:** Two callbacks of one state at once, which only the `modifyGet` keeps apart; a
+  provider that does not answer; a fetch of the keys that fails while keys are held; a restart
+  between a sign-in's start and its callback. `Tests/OAuth.lean` runs the flow end to end
+  against a fake provider, one callback at a time.
 
 ### The PostgreSQL client's IO
 
@@ -855,15 +859,18 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The fan-out's runner and its hint
 
-`Lanes/Web/IO/Fanout.lean`, 119 lines\
+`Lanes/Web/IO/Fanout.lean`, 132 lines\
 `Lanes/Lib/Net/IO/Hint.lean`, 49 lines
 
 - **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of
   at most `inbox_max`: the transports' connects, pulls and drops, the wakes, and the store's
   answers. It does what each step returns: a read of the feed in the background, whose answer
   comes back as an input if `Feed.answer` takes it, and a send, close or resync handed to the
-  `Delivery`. A hint is queued when `wait` says something was written, and a wake every
-  `wake_ms` by a clock of its own; one already queued is not queued again. A delivery that
+  `Delivery`. When `wait` says something was written, and every `wake_ms` by a clock of its
+  own, the waking loop runs the sequencer, then queues a hint or a wake; one already queued is
+  not queued again. The sequencer (`Fanout.sequencer`) asks with a read whether an event waits
+  (`Feed.waits`), and only then calls `Feed.sequence` for one batch; what that numbers hints the
+  loop again, so a backlog is numbered a batch a turn. A delivery that
   throws is logged, every connection the hub held is closed, and the hub starts again empty.
 - **Trusted:**
   - The hub's state is on its thread alone, and each input is one step.
@@ -872,6 +879,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - An input that finds the queue full is refused: a transport's is answered `false`, and a
     store's answer is dropped, which the hub's patience covers.
   - The `Delivery`'s functions run on the hub's thread, so they hand their work on.
+  - The sequencer runs on the waking loop, before the hint it answers is queued, so that the
+    hub's read finds what it numbered.
   - `Hint` wakes its one waiter at a hint since its last wait, or after its time; a hint
     between the waiter's arrival and its wait is not lost, and one after its time is dropped.
 - **Not tested:** A full queue; a store answer that is lost or late, which the model of

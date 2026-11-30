@@ -75,14 +75,16 @@ def front : List (String × Bool) :=
       | .ok _ => false) ]
 
 def told : List (String × Bool) :=
-  [ ("a line written tells the room nothing", written 7 (.committed (.inl 3)) == none),
+  [ ("a line written tells the room nothing", written 7 (.committed (.inl ())) == none),
     ("a line whose write failed drops its member", written 7 (.failed .unavailable) == some (.drop 7)),
     ("a line whose write is unknown drops its member", written 7 .unknown == some (.drop 7)),
     ("a head read is told to the room", headed 7 (some (.head 4)) == .head 7 4),
     ("a line whose call answered a read drops its member",
       written 7 (.committed (.inr (.head 1))) == some (.drop 7)),
     ("a head that could not be read drops its member", headed 7 none == .drop 7),
-    ("a head answered with lines drops its member", headed 7 (some (.events [])) == .drop 7) ]
+    ("a head answered with lines drops its member", headed 7 (some (.events [])) == .drop 7),
+    ("a head answered with what waits drops its member", headed 7 (some (.waiting true)) == .drop 7),
+    ("a head answered with what was numbered drops its member", headed 7 (some (.numbered 1)) == .drop 7) ]
 
 /-- Until `p` holds, at most `ms`. -/
 def within (ms : Nat) (p : IO Bool) : IO Bool := do
@@ -165,11 +167,12 @@ def onPostgres : IO (List (String × Bool)) := do
     { host, port := (portText.toNat?.getD 5432).toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
   let some channel := Postgres.Listen.Channel.of? feed.name | return [("chat: the feed is a channel", false)]
-  let errors ← (Postgres.Typed.reset client [feed.table] [migration.1]).block
+  let errors ← (Postgres.Typed.reset client feed.tables [migration.1] [{}]).block
   unless errors.isEmpty do return [(s!"chat: the tables are dropped: {errors}", false)]
   let listeners ← IO.mkRef ([] : List Postgres.Listen.Listener)
   let start : IO (Option Room) := do
-    let db : Postgres.Database := { pool := ← Postgres.Pool.new client, migrations := [migration] }
+    let db : Postgres.Database :=
+      { pool := ← Postgres.Pool.new client, migrations := [migration], source := some (← Postgres.Typed.Source.new {}) }
     let .ok calls ← (db.start program).block | return none
     let l ← Postgres.Listen.start { client, channel, retry_ms := 200 }
     listeners.modify (l :: ·)
