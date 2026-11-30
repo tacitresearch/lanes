@@ -88,7 +88,7 @@ need PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for ea
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `sign-in` |
 | A JSON API and rate limits | `rookery` |
 | Request bodies in pieces, responses in parts, Server-Sent Events | `upload`, `rookery` |
-| WebSockets: a request that switches protocols, messages in, pushes out | `chat` |
+| WebSockets: a request that switches protocols, messages in, pushes out; fan-out through the store | `chat` |
 | Proofs that use Mathlib; Lanes' sums and bags in Mathlib's terms | `expenses` |
 
 ## The serious systems

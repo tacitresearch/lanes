@@ -22,9 +22,27 @@ def migration : String × String :=
     ++ "CREATE RULE lines_notify AS ON INSERT TO lines DO ALSO NOTIFY lines;\n")
 
 structure Live where
+  /-- Its `conns_max` is the room's `members_max`. -/
   hub : Hub.Config := {}
-  /-- Hub inputs waiting at once; one more is refused (rule 2.6). -/
+  /-- Hub inputs waiting at once; one more is refused. -/
   inbox_max : Nat := 1024
   wake_ms : Nat := 1000
+  /-- Tries of an input the room's core or the hub refused, the `k`th after `k * retry_ms`; the
+  input is then dropped, and said on standard error. -/
+  tries_max : Nat := 50
+  retry_ms : Nat := 20
+
+/-- What the room is told when its line was written, if anything. -/
+def written (socket : ReqId) : Result (Int64 ⊕ Feed.Answer String) → Option Request
+  | .committed (.inl _) => none
+  | .committed (.inr _) => some (.drop socket)
+  | .failed _ => some (.drop socket)
+  | .unknown => some (.drop socket)
+
+/-- What the room is told when the feed's head was read for a member. -/
+def headed (socket : ReqId) : Option (Feed.Answer String) → Request
+  | some (.head seq) => .head socket seq.toInt.toNat
+  | some (.events _) => .drop socket
+  | none => .drop socket
 
 end Chat

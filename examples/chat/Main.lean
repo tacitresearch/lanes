@@ -14,7 +14,7 @@ open Lanes Lanes.Db Chat Chat.Web Std.Async
 def serve (args : List String) (calls : Calls program) (wait : Nat → Async Bool) : IO UInt32 := do
   let port := (args.head? >>= String.toNat?).getD 8080
   let offer ← IO.mkRef (none : Option (Request → BaseIO Bool))
-  let wired ← Serve.wire {} calls wait fun x => do
+  let wired ← Serve.wire {} {} calls wait fun x => do
     match ← offer.get with
     | some give => give x
     | none => pure false

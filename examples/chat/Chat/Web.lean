@@ -52,11 +52,11 @@ def encode : Reply → Http.Response
   | .full => .text "the room is full\n" 503
   | .taken => .taken
   | .line text => WebSocket.text text
-  | .closed => WebSocket.close 4000 "behind"
+  | .closed => WebSocket.close 4000 "start again"
 
 def answer : Out → Option (ReqId × Http.Response)
   | .reply req r => some (req, encode r)
-  | .publish _ | .follow _ | .unfollow _ => none
+  | .publish .. | .readHead _ | .follow .. | .unfollow _ => none
 
 def bridge : Bridge sig := ws.bridge { decode, encode := answer }
 

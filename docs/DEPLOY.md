@@ -61,9 +61,10 @@ actor to actor.
   a client more than `replay_max` behind is told to start again from the present. A `Delivery`
   for streams of events and WebSockets, with `Last-Event-ID` as the last sequence, is not
   provided yet (issue #543).
-- **Example.** `examples/chat` runs its room this way: a line said is written to the feed,
-  and the hub hands each line back to the room through the input `onStart` gives
-  (`Http.serveActors`), which sends it to the member's socket.
+- **Example.** `examples/chat` runs its room this way. A line said is written to the feed. A
+  member that joins is connected to the hub from the feed's head, read for it. The hub hands each
+  line back to the room through the input `onStart` gives (`Http.serveActors`), and the room sends
+  it to the member's socket.
 - **Cost.** Every instance reads every event. Writers of one feed take turns at its last row,
   so a feed is for events that are few, such as a room's lines: publishing each write of a hot
   table to a feed serializes those writes (issue #585). Latency is a commit and a wake.

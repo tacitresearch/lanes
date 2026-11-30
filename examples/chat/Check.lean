@@ -3,13 +3,13 @@ import Lanes.Testing
 import Lanes.Services.Postgres
 
 /-!
-Run by `lake test`. The room model-checked against itself as the spec, on joins, lines, lines
-heard from the feed, leaves and drops in any order (rule 5.1); the front: what the bridge makes
-of the requests the server hands it for a socket, and of the rest; and the wiring: a line written
-through the store in memory reaches the room as `heard` for each member followed, and for none
-that is not; and, when `LANES_POSTGRES` names a server, on two instances of one PostgreSQL.
-`Tests/WebSocket.lean` in Lanes gives an input from outside to a room like this one
-over a real socket.
+Run by `lake test`. The room model-checked against itself as the spec, on joins, lines, heads,
+lines from the feed, leaves and drops in any order (rule 5.1); the front: what the bridge makes
+of the requests the server hands it for a socket, and of the rest; what the room is told of the
+store's answers; and the room run over its wiring, whose offers to the room are refused every
+other time: on the store in memory, and, when `LANES_POSTGRES` names a server, on two instances
+of one PostgreSQL. `Tests/WebSocket.lean` in Lanes gives an input from outside to a room like
+this one over a real socket.
 -/
 
 open Lanes Lanes.Db Chat Chat.Web
@@ -17,29 +17,39 @@ open Lanes Lanes.Db Chat Chat.Web
 instance : sig.Inspect := {}
 instance : (system { members_max := 1 }).Inspect := {}
 
-def requests : List Request :=
-  [.join 1, .join 2, .say 3 1 "hi", .heard 1 "hi", .heard 2 "hi", .leave 4 1]
-
-def check : Lanes.Testing.Result :=
+/-- The room checked on `requests` in any order, with the checks every scenario has, and what
+`always` and `sometimes` add, each over the members and what the room has yet to send. -/
+def roomCheck (name : String) (requests : List Request)
+    (always sometimes : List (String × (State → List Out → Bool))) :
+    Lanes.Testing.Result :=
   let report := Check.system (system { members_max := 1 })
     { driver := (service { members_max := 1 }).monitored (Driver.anyOrder requests) }
-    [ Check.refines "every output is allowed by the spec",
+    ([ Check.refines "every output is allowed by the spec",
       .always "the room holds at most one member" fun w =>
-        let m : State := w.state.state (); m.length ≤ 1,
-      .always "a line goes only to sockets that asked to join" fun w =>
-        w.state.outbox.all fun
-          | .reply req (.line _) => req == 1 || req == 2
-          | _ => true,
-      .sometimes "a line a member says is written to the feed" fun w =>
-        w.state.outbox.any (· == .publish "hi"),
-      .sometimes "a line heard is sent to its member" fun w =>
-        w.state.outbox.any (· == .reply 1 (.line "hi")),
-      .sometimes "a line heard for a socket that is not a member stops its lines" fun w =>
-        w.state.outbox.any (· == .unfollow 2),
-      .sometimes "a member beyond the bound is refused" fun w =>
-        w.state.outbox.any (· == .reply 2 .full) ]
-  .check "chat: the room refines itself as the spec, on requests in any order" report
+        let m : State := w.state.state (); m.length ≤ 1 ]
+      ++ always.map (fun (n, p) => .always n fun w => p (w.state.state ()) w.state.outbox)
+      ++ sometimes.map (fun (n, p) => .sometimes n fun w => p (w.state.state ()) w.state.outbox))
+  .check s!"chat: the room refines itself as the spec, on {name} in any order" report
     report.renderSystem
+
+def lines : Lanes.Testing.Result :=
+  roomCheck "lines" [.join 1, .join 2, .say 3 1 "hi", .heard 1 "hi", .heard 2 "hi", .leave 4 1]
+    [ ("a line goes to socket 2, which never leaves, only while it is a member",
+        fun m o => !o.contains (.reply 2 (.line "hi")) || m.contains 2) ]
+    [ ("a line a member says is written to the feed", fun _ o => o.contains (.publish 1 "hi")),
+      ("a line of the feed is sent to its member", fun _ o => o.contains (.reply 1 (.line "hi"))),
+      ("a line for a socket that is not a member stops its lines",
+        fun m o => o.contains (.unfollow 2) && !m.contains 2),
+      ("a member beyond the bound is refused", fun _ o => o.contains (.reply 2 .full)) ]
+
+def following : Lanes.Testing.Result :=
+  roomCheck "heads and drops" [.join 1, .join 2, .head 1 0, .head 2 0, .drop 1]
+    [ ("socket 2, which never leaves, is followed only while it is a member",
+        fun m o => !o.contains (.follow 2 0) || m.contains 2) ]
+    [ ("a member is followed from the head read for it", fun _ o => o.contains (.follow 1 0)),
+      ("a member dropped is closed, and its lines stop", fun _ o =>
+        o.contains (.reply 1 .closed) && o.contains (.unfollow 1)),
+      ("a member beyond the bound is refused", fun _ o => o.contains (.reply 2 .full)) ]
 
 def head : Http.Request :=
   { method := .get, path := ["chat"]
@@ -58,12 +68,18 @@ def front : List (String × Bool) :=
     ("a socket that ends leaves", bridge.decode 9 gone matches .ok (.leave 9 7)),
     ("a line for a member is a text to its socket",
       (WebSocket.Send.ofResponse? (encode (.line "hi"))) matches some (.message (.text "hi"))),
-    ("a member that is behind is closed",
-      (WebSocket.Send.ofResponse? (encode .closed)) matches some (.close 4000 _)),
-    ("an output to the store answers no request", (answer (.publish "hi")).isNone),
+    ("a member dropped is closed", (WebSocket.Send.ofResponse? (encode .closed)) matches some (.close 4000 _)),
+    ("an output to the store answers no request", (answer (.publish 1 "hi")).isNone),
     ("the page is served", match bridge.decode 1 { method := .get, path := [] } with
       | .error r => r.status == 200
       | .ok _ => false) ]
+
+def told : List (String × Bool) :=
+  [ ("a line written tells the room nothing", written 7 (.committed (.inl 3)) == none),
+    ("a line whose write failed drops its member", written 7 (.failed .unavailable) == some (.drop 7)),
+    ("a line whose write is unknown drops its member", written 7 .unknown == some (.drop 7)),
+    ("a head read is told to the room", headed 7 (some (.head 4)) == .head 7 4),
+    ("a head that could not be read drops its member", headed 7 none == .drop 7) ]
 
 /-- Until `p` holds, at most `ms`. -/
 def within (ms : Nat) (p : IO Bool) : IO Bool := do
@@ -72,32 +88,72 @@ def within (ms : Nat) (p : IO Bool) : IO Bool := do
     IO.sleep 10
   return false
 
-def wired : IO (List (String × Bool)) := do
+structure Room where
+  wired : Serve.Wired
+  /-- What the room sent to sockets. -/
+  sent : IO.Ref (List Out)
+  /-- An input as a request brings it. -/
+  give : Request → IO Unit
+
+/-- The room run in place of its system, one step at a time, over its wiring. An offer to it is
+refused every other time, so that each handoff is tried again. -/
+def Room.start (calls : Calls program) (wait : Nat → Std.Async.Async Bool) : IO Room := do
+  let members ← IO.mkRef ([] : State)
+  let sent ← IO.mkRef ([] : List Out)
+  let wired ← IO.mkRef (none : Option Serve.Wired)
+  let turn ← Std.BaseMutex.new
+  let tries ← IO.mkRef 0
+  let step (x : Request) : IO Unit := do
+    turn.lock
+    let (m, outs) := (service {}).step (← members.get) x
+    members.set m
+    for o in outs do
+      match o, ← wired.get with
+      | .reply .., _ => sent.modify (· ++ [o])
+      | _, some w => w.onOutput o
+      | _, none => pure ()
+    turn.unlock
+  let offer (x : Request) : BaseIO Bool := do
+    if (← tries.modifyGet fun n => (n, n + 1)) % 2 == 0 then return false
+    match ← (step x).toBaseIO with
+    | .ok () => return true
+    | .error _ => return false
+  let w ← Serve.wire {} { wake_ms := 200, retry_ms := 5 } calls wait offer
+  wired.set (some w)
+  return { wired := w, sent, give := step }
+
+def got (r : Room) (o : Out) : IO Bool := return (← r.sent.get).contains o
+
+def inMemory : IO (List (String × Bool)) := do
   let db ← Memory.Database.new
   let .ok calls ← (db.start program).block | return [("chat: the store takes the room's feed", false)]
-  let heard ← IO.mkRef ([] : List Request)
-  let w ← Serve.wire { wake_ms := 200 } calls db.written.wait fun x => do heard.modify (· ++ [x]); pure true
-  w.onOutput (.follow 1)
-  w.onOutput (.follow 2)
-  -- The hub connects a member once its read of the feed's head is answered.
+  let r ← Room.start calls db.written.wait
+  r.give (.join 1)
+  r.give (.join 2)
+  -- The members are followed once their heads are read and told to the room.
   IO.sleep 300
-  w.onOutput (.publish "hi")
-  let both ← within 2000 do
-    let h ← heard.get
-    return h.contains (.heard 1 "hi") && h.contains (.heard 2 "hi")
-  w.onOutput (.unfollow 2)
-  IO.sleep 100
-  w.onOutput (.publish "bye")
-  let one ← within 2000 do return (← heard.get).contains (.heard 1 "bye")
+  r.give (.say 10 1 "hi")
+  let both ← within 3000 do return (← got r (.reply 1 (.line "hi"))) && (← got r (.reply 2 (.line "hi")))
+  r.give (.leave 11 2)
+  r.give (.say 12 1 "bye")
+  let one ← within 3000 do got r (.reply 1 (.line "bye"))
   IO.sleep 300
-  let none2 := !(← heard.get).contains (.heard 2 "bye")
-  w.fanout.stop
-  return [("chat: a line written through the store reaches the room for each member followed",
+  let notTwo := !(← got r (.reply 2 (.line "bye")))
+  r.give (.join 3)
+  r.give (.leave 13 3)
+  r.give (.say 14 1 "after")
+  let after ← within 3000 do got r (.reply 1 (.line "after"))
+  IO.sleep 300
+  let notThree := !(← r.sent.get).any fun | .reply 3 (.line _) => true | _ => false
+  r.wired.fanout.stop
+  return [
+    ("chat: a line said reaches every member through the store, each handoff refused once",
       both),
-    ("chat: a member no longer followed is handed no more lines", one && none2)]
+    ("chat: a member that left is handed no more lines", one && notTwo),
+    ("chat: a member that leaves at once is never handed a line", after && notThree)]
 
-/-- Two instances on PostgreSQL, each its own pool and listener: a line written on one reaches the
-room of each, for its member. -/
+/-- Two instances on PostgreSQL, each its own pool and listener: a line said on one reaches the
+members of both. -/
 def onPostgres : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
     | return ← Lanes.Testing.skip "chat on PostgreSQL" .postgres
@@ -108,27 +164,27 @@ def onPostgres : IO (List (String × Bool)) := do
   let some channel := Postgres.Listen.Channel.of? feed.name | return [("chat: the feed is a channel", false)]
   let errors ← (Postgres.Typed.reset client [feed.table] [migration.1]).block
   unless errors.isEmpty do return [(s!"chat: the tables are dropped: {errors}", false)]
-  let heard ← IO.mkRef ([] : List (Nat × Request))
-  let start (n : Nat) : IO (Option (Serve.Wired × Postgres.Listen.Listener)) := do
+  let listeners ← IO.mkRef ([] : List Postgres.Listen.Listener)
+  let start : IO (Option Room) := do
     let db : Postgres.Database := { pool := ← Postgres.Pool.new client, migrations := [migration] }
     let .ok calls ← (db.start program).block | return none
     let l ← Postgres.Listen.start { client, channel, retry_ms := 200 }
-    let w ← Serve.wire { wake_ms := 5000 } calls l.wait fun x => do heard.modify (· ++ [(n, x)]); pure true
-    return some (w, l)
-  let some (a, la) ← start 0 | return [("chat: an instance starts on PostgreSQL", false)]
-  let some (b, lb) ← start 1 | return [("chat: a second instance starts on PostgreSQL", false)]
-  a.onOutput (.follow 1)
-  b.onOutput (.follow 2)
-  IO.sleep 500
-  a.onOutput (.publish "hi")
-  let both ← within 3000 do
-    let h ← heard.get
-    return h.contains (0, .heard 1 "hi") && h.contains (1, .heard 2 "hi")
-  for (w, l) in [(a, la), (b, lb)] do
-    w.fanout.stop
-    l.stop.block
-  return [("chat: on two instances of one PostgreSQL, a line written on one reaches the members of "
-    ++ "both, woken by their listeners before their timers", both)]
+    listeners.modify (l :: ·)
+    return some (← Room.start calls l.wait)
+  let rooms := [← start, ← start].filterMap id
+  let result ← match rooms with
+    | [a, b] => do
+      a.give (.join 1)
+      b.give (.join 2)
+      IO.sleep 500
+      a.give (.say 10 1 "hi")
+      within 3000 do return (← got a (.reply 1 (.line "hi"))) && (← got b (.reply 2 (.line "hi")))
+    | _ => pure false
+  for r in rooms do r.wired.fanout.stop
+  for l in ← listeners.get do l.stop.block
+  return [("chat: on two instances of one PostgreSQL, a line said on one reaches the members of "
+    ++ "both, woken by their listeners before their timers", result)]
 
 def main (args : List String) : IO UInt32 := do
-  Lanes.Testing.report args (check :: Lanes.Testing.Result.tests (front ++ (← wired) ++ (← onPostgres)))
+  Lanes.Testing.report args
+    (lines :: following :: Lanes.Testing.Result.tests (front ++ told ++ (← inMemory) ++ (← onPostgres)))
