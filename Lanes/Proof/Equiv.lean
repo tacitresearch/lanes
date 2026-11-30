@@ -27,6 +27,26 @@ variable {σ : Signature}
 def onLink (src : Option σ.Id) (dst : σ.Id) (e : Envelope σ) : Bool :=
   decide (e.src = src) && decide (e.dst = dst)
 
+theorem filter_dst_onLink (q : σ.Id → Bool) (l : List (Envelope σ)) (src : Option σ.Id)
+    (dst : σ.Id) :
+    (l.filter fun e => q e.dst).filter (onLink src dst)
+      = if q dst then l.filter (onLink src dst) else [] := by
+  rw [List.filter_filter]
+  split
+  · next hd =>
+    congr 1; funext e
+    by_cases hon : onLink src dst e = true
+    · have : e.dst = dst := by simp [onLink] at hon; exact hon.2
+      simp [hon, this, hd]
+    · simp [hon]
+  · next hd =>
+    rw [List.filter_eq_nil_iff]
+    intro e _
+    by_cases hon : onLink src dst e = true
+    · have : e.dst = dst := by simp [onLink] at hon; exact hon.2
+      simp [hon, this, hd]
+    · simp [hon]
+
 /-- The same traffic: on every link the same messages, and in the same order where the link is
 ordered. -/
 structure NetEquiv (env : EnvModel σ) (a b : List (Envelope σ)) : Prop where

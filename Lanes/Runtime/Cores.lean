@@ -10,8 +10,8 @@ public import Lanes.Runtime.SchedSound
 /-!
 The spec of a loop a core (issue #415): what the loops of a process do, as one value and its
 transitions, each labelled with the events of the semantics it is. It is written before the
-code (rule 1.2). `Refines` is what it promises, as `Sched.Run.reachable` does of the
-free-running scheduler, and `Lanes/Runtime/CoresSound.lean` proves it (`Cores.refines`);
+code (rule 1.2). `Refines` is its promise, proved in `Lanes/Runtime/CoresSound.lean`
+(`Cores.refines`) as `Sched.Run.reachable` is of the free-running scheduler;
 `Tests/Cores.lean` checks it on small bounds, through `successors`, whose every transition is a
 `Step` (`successors_step`).
 

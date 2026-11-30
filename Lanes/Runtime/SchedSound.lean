@@ -1064,7 +1064,6 @@ theorem step_event_of_head (henv : Reliable env) {i : σ.Id} {j : Job sys i} {s 
       rw [hrun, hset]
       apply SysState.ext' <;> simp [base, hw, abs, update_update]
 
-
 /-- One step of a worker is the semantics' event for it: a delivery, a start or a timer. -/
 theorem step_event (henv : Reliable env) (h : m.Coherent) {i : σ.Id} {j : Job sys i}
     {s : Slot sys i} (now_ms : Nat) (htake : (m.slot i).take = (.job j, s)) :

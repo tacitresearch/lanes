@@ -403,41 +403,22 @@ theorem filter_home_onLink (p : Plan σ) (i : σ.Id) (l : List (Envelope σ)) (s
     (dst : σ.Id) :
     (l.filter fun e => decide (p.home e.dst = p.home i)).filter (onLink src dst)
       = if p.home dst = p.home i then l.filter (onLink src dst) else [] := by
-  rw [List.filter_filter]
-  split
-  · next hd =>
-    congr 1; funext e
-    by_cases hon : onLink src dst e = true
-    · have : e.dst = dst := by simp [onLink] at hon; exact hon.2
-      simp [hon, this, hd]
-    · simp [hon]
-  · next hd =>
-    rw [List.filter_eq_nil_iff]
-    intro e _
-    by_cases hon : onLink src dst e = true
-    · have : e.dst = dst := by simp [onLink] at hon; exact hon.2
-      simp [hon, this, hd]
-    · simp [hon]
+  simpa using filter_dst_onLink (fun d => decide (p.home d = p.home i)) l src dst
 
 theorem filter_home_ne_onLink (p : Plan σ) (i : σ.Id) (l : List (Envelope σ))
     (src : Option σ.Id) (dst : σ.Id) :
     (l.filter fun e => decide (p.home e.dst ≠ p.home i)).filter (onLink src dst)
       = if p.home dst = p.home i then [] else l.filter (onLink src dst) := by
-  rw [List.filter_filter]
-  split
-  · next hd =>
-    rw [List.filter_eq_nil_iff]
-    intro e _
-    by_cases hon : onLink src dst e = true
-    · have : e.dst = dst := by simp [onLink] at hon; exact hon.2
-      simp [hon, this, hd]
-    · simp [hon]
-  · next hd =>
-    congr 1; funext e
-    by_cases hon : onLink src dst e = true
-    · have : e.dst = dst := by simp [onLink] at hon; exact hon.2
-      simp [hon, this, hd]
-    · simp [hon]
+  have := filter_dst_onLink (fun d => decide (p.home d ≠ p.home i)) l src dst
+  by_cases hd : p.home dst = p.home i <;> simp_all
+
+theorem Clear.filter_nil {i : σ.Id} (h : m.Clear p i) (src : Option σ.Id) :
+    (mails (m.inbox (p.home i)).toList).filter (onLink src i) = []
+      ∧ (m.sent p src).filter (onLink src i) = [] := by
+  refine ⟨filter_onLink_eq_nil fun e he => .inr (h.2 e (mem_mails.mp he)), ?_⟩
+  cases src with
+  | none => rfl
+  | some k => exact filter_onLink_eq_nil fun e he => .inr (h.1 k e he)
 
 theorem split_onLink {m' : Model sys} {i : σ.Id} (hout : m.out (p.home i) = [])
     (hin : m.InboxHome p) {sends : List (Envelope σ)} (hsrc : ∀ e ∈ sends, e.src = some i)
@@ -499,15 +480,9 @@ theorem coherent_stage {i : σ.Id} {j : Job sys i} {s : Slot sys i}
   · simp only [hst, ite_true, Sched.Model.filter_keep_onLink] at hmail' ⊢
     by_cases hd : dst = i
     · subst hd
-      obtain ⟨hc1, hc2⟩ := hstop hst
+      obtain ⟨hI, hS⟩ := (hstop hst).filter_nil src
       have hX : (s.put now_ms (j.run m.clock)).2.sends.filter (onLink src dst) = [] :=
         filter_onLink_eq_nil fun e he => .inr ((hsends e he).2 hst)
-      have hI : (mails (m.inbox (p.home dst)).toList).filter (onLink src dst) = [] :=
-        filter_onLink_eq_nil fun e he => .inr (hc2 e (mem_mails.mp he))
-      have hS : (m.sent p src).filter (onLink src dst) = [] := by
-        cases src with
-        | none => rfl
-        | some k => exact filter_onLink_eq_nil fun e he => .inr (hc1 k e he)
       rw [hX, hI, hS] at hG
       simp only [List.append_nil] at hG
       simp only [ite_true, update_self, hmail', Fifo.toList_empty, Sched.mailEnvs_nil, hX,
