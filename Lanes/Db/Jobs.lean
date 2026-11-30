@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Db.Migration
 public import Lanes.Data.Declare
 public import Lanes.Db.ReadOnly
 
@@ -327,6 +328,16 @@ namespace Queue
 variable {W : Type} (q : Queue W)
 
 def table : Table := { name := q.name, key := 1, columns, indexes := [byKey, byDue] }
+
+/-- The table as the jobs tables of applications made before `runs` declared it. -/
+def tableBeforeRuns : Table := { q.table with columns := columns.dropLast }
+
+/-- The migration that adds `runs` to a table made before it, 0 in every job:
+`ALTER TABLE <name> ADD COLUMN runs bigint NOT NULL DEFAULT 0`. -/
+def addRuns (name : String) : Migration :=
+  .addColumn name q.tableBeforeRuns { name := "runs", ty := .int } (.int 0)
+
+theorem addRuns_tables (name : String) : (q.addRuns name).tables = [q.table] := rfl
 
 def toRow (j : Job W) : Row :=
   [.int j.id, .text j.key, .text (q.payload.encode j.work), .int j.due_ms, .int j.status.code,

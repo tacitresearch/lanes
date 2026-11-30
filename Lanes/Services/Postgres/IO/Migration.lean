@@ -1,0 +1,45 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Services.Postgres.IO.Db
+public import Lanes.Services.Postgres.Migration
+
+/-!
+A migration's SQL run on PostgreSQL from a database's rows, in one transaction that is rolled
+back, so the server is left as it was: the tables after it as PostgreSQL holds them. What they
+should hold is the migration's function (`Postgres.Migration.differs`). It decides nothing
+(rule 3.9).
+-/
+
+public section
+
+namespace Lanes.Postgres.Typed
+
+open Std.Async Lanes.Db
+
+/-- Make the tables `before` in a schema of the run's own, write the rows of `db`, run the
+migration's text, and read the tables `after`; or what PostgreSQL refused. -/
+def runMigration (s : Session) (before : Schema) (db : Db) (sql : String) (after : Schema) :
+    Async (Except String (List (Db.Table × Option (List Row)))) := do
+  let steps := ({ sql := "BEGIN" } : Statement) :: (Migration.setup.map fun sql => { sql := sql })
+    ++ Migration.seed before db ++ (Sql.statements sql).map fun sql => { sql := sql }
+  for stmt in steps do
+    match Migration.ran stmt.sql (← s.exec (.statement stmt)) with
+    | .ok _ => pure ()
+    | .error e =>
+      discard <| s.exec .rollback
+      return .error e
+  let mut got := []
+  for t in after do
+    match Migration.ran s!"the rows of {t.name}" (← s.exec (.statement (Migration.read t))) with
+    | .ok r => got := got ++ [(t, Migration.rowsOf t r)]
+    | .error e =>
+      discard <| s.exec .rollback
+      return .error e
+  discard <| s.exec .rollback
+  return .ok got
+
+end Lanes.Postgres.Typed
