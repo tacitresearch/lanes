@@ -589,7 +589,7 @@ def pump (core : Core σ up) (socket : UInt32) (line : Line) : BaseIO Line := do
   repeat
     let proto : Option up.State ← match line.switched, line.proto with
       | true, some id => (fun ps => ps[id]?.map (·.state)) <$> core.protos.get
-      | _, _ => pure none
+      | true, none | false, _ => pure none
     let (wants, room) := match proto with
       | some state => (up.wantsInput state, up.room state)
       | none => (line.conn.wantsInput core.conn, line.conn.room core.conn)
@@ -903,7 +903,7 @@ def tick (core : Core σ up) : BaseIO Unit := do
           | some id, some _ =>
             core.protoAlone id .tick
             put core.slots socket (.http line)
-          | _, _ => core.settle socket (← core.pump socket (← core.protoStep socket line .tick))
+          | some _, none | none, _ => core.settle socket (← core.pump socket (← core.protoStep socket line .tick))
         else put core.slots socket (.http line)
       else if (Conn.earlier (line.conn.deadline core.conn) (line.conn.wakeAt core.conn)).any (· ≤ now)
           && line.lingerUntil_ms.isNone then
