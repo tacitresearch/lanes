@@ -49,21 +49,32 @@ flowchart LR
 - **The runtime** performs the effects: it sends, stores, calls out and sets timers. What comes
   back is a new input to a step, so work that waits is two steps joined by a message.
 
-### Where each piece of a program goes
+### Deciding where state lives
 
-| What it is | Where it lives | What checks it |
-| --- | --- | --- |
-| Must survive a restart, or several processes must agree on it | a table, changed in one transaction | `Preserves.of_wp`, the finder |
-| Must happen outside exactly once | a row of an outbox, written by the transaction that decides it | `Worker.once_per_job` |
-| Others must see it as it happens | a row of a feed, read by a hub in each process | the hub's model check |
-| Many changes to one hot key | a lane, which runs them in turn and merges its queue (`Lanes/Db/HotRows.lean`) | its proofs and benchmark |
-| Safe to lose, needed fast | an actor | `actor_invariant` |
-| Slow work an adapter does | offloaded, off the core | its bound and deadline |
+For each piece of state, ask in order:
 
-Every queue, map and retry has a bound, and the spec says what happens at it: refuse, close or
-fail. Between two steps the world may have changed; the checker finds what goes wrong
-there, and proofs show what cannot. `docs/ARCHITECTURE.md` has the model in full, and
-`AGENTS.md` the design rules contributors follow.
+1. **Must it survive a restart, or must several processes agree on it?** Put it in a table, and
+   change it in one transaction.
+2. **Must something happen in the outside world because of it, exactly once?** Write a row to an
+   outbox in that same transaction. A worker performs it and records the answer.
+3. **Must other connections see it as it happens?** Write a row to a feed in that same
+   transaction. Each process delivers it to the connections it holds.
+4. **Otherwise**, if it is safe to lose, keep it in an actor.
+
+When one row takes too many writes, or one step is slow, Lanes has tools for it: lanes for hot
+keys (`Lanes/Db/HotRows.lean`) and offloading. `docs/ARCHITECTURE.md` has the model in full.
+
+### Writing code for Lanes
+
+- **A step never performs IO.** It returns effects, and the runtime performs them.
+- **Input is parsed once, at the edge.** A step sees typed values, never a raw string or an
+  unchecked number.
+- **Every queue, map and retry has a maximum**, and the code says what happens at it: refuse,
+  close or fail.
+- **Let it crash.** An actor in a state it does not expect stops, and starts again through its
+  `recover` on its next message. There is no defensive fallback to hide the bug from the checker.
+- **What must survive a restart goes in the store**, changed in one transaction. An actor keeps
+  only what is safe to lose.
 
 ## Feedback, from cheapest to strongest
 
@@ -222,6 +233,13 @@ name = "lanes"
 git = "https://github.com/tacitresearch/lanes"
 rev = "v0.0.2"
 ```
+
+What to import:
+
+- `import Lanes`: the API, the runtime and the proof toolkit.
+- `import Lanes.Services.Postgres`: one service; `Lanes/Services/README.md` lists them.
+- `import Lanes.Testing`: the test kit, for tests only, so that no binary that serves links it.
+- `import Lanes.Proofs`: the framework's soundness theorems, for proof files.
 
 ## Status
 
