@@ -154,6 +154,7 @@ structure Shared where
   /-- 0 while serving, 1 once the server stops. -/
   phase : IO.Ref Nat
   feeds : Array Feed
+  /-- What a new connection's session presents; none in the clear. -/
   identity : Option (IO.Ref Tls.Identity) := none
   inflight : Array (IO.Ref Nat)
 
@@ -221,8 +222,6 @@ structure Core (Q A : Type) [DecidableEq Q] [DecidableEq A] where
   feed : UInt32
   shared : Shared
   left : IO.Ref Nat
-  /-- What a new connection's session presents; none in the clear. -/
-  identity : Option (IO.Ref Tls.Identity)
   ops : Ops
   store : Store Q
   /-- By socket. -/
@@ -427,7 +426,7 @@ def fed (core : Core Q A) : BaseIO Unit := do
       let use ← core.uses.modifyGet fun n => (n, n + 1)
       let line : Line :=
         { conn := { since_ms := ← core.now_ms.get }, use, front := core.ops.front core.probe peer submit }
-      match core.identity with
+      match core.shared.identity with
       | none => core.settle socket (← core.pump socket line)
       | some identity =>
         match ← (Tls.Session.accept (← identity.get)).toBaseIO with
@@ -611,7 +610,7 @@ def start {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
       reply := fun reply => work.modify (·.push (.reply reply))
       now_ms := now_ms.get, wall_ms := wall_ms.get }
     let core : Core Q A := {
-      index, config, bridge, loop, feed, shared, left, identity := shared.identity, slots, work, now_ms, wall_ms
+      index, config, bridge, loop, feed, shared, left, slots, work, now_ms, wall_ms
       conn := config.conn none
       gate := { config.gate with maxPending := max 1 (config.gate.maxPending / cores) }
       ops := ← root.part, store := ← backend seat
