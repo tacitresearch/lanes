@@ -268,6 +268,7 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
               line := { line with use := .idle }
               core.push (.pool (.checkin id line.conn.reusable))
               core.push (.ended job attempt)
+      | .notified .. => pure ()
       | .startTls =>
         let made ← core.session
         line := { line with phase := Dial.begin made.toOption.isSome, session := made.toOption }

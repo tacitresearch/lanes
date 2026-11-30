@@ -216,11 +216,11 @@ def serve (s : Server) (m : Frontend) : Server × ByteArray :=
           frame (.commandComplete "COMMIT") ++ ready .idle)
       | .failed => ({ s' with status := .idle }, frame (.commandComplete "ROLLBACK") ++ ready .idle)
       | .idle => (s', frame (.noticeResponse [{ code := 77, value := "no transaction" }])
-          ++ frame (.commandComplete "COMMIT") ++ ready .idle)
+          ++ frame (.notificationResponse 7 "events" "") ++ frame (.commandComplete "COMMIT") ++ ready .idle)
     else ({ s' with status := .idle }, frame (.commandComplete "ROLLBACK") ++ ready .idle)
   | .ready, .sync =>
     ({ s with answered := s.answered + 1, statement := none, skipping := false, namedNow := false },
-      ready s.status)
+      ready s.status ++ frame (.notificationResponse 7 "events" "a"))
   | .ready, .parse name sql _ =>
     let afterError := if s.status == .inTx then .failed else s.status
     if s.skipping then (s, .empty)
@@ -300,6 +300,8 @@ structure World where
   stopped : Bool := false
   /-- An action came after the connection closed. -/
   stray : Bool := false
+  /-- The connection told a notification. -/
+  notified : Bool := false
   /-- The IO has said the handshake is done. -/
   secured : Bool := false
   /-- What was sent before. -/
@@ -327,7 +329,7 @@ def phaseCode : Phase → Nat × ByteArray
 def key (w : World) :=
   ((phaseCode w.conn.phase, w.conn.status, w.conn.buffer, w.conn.pos, w.conn.queue, w.conn.prepared),
     (w.server, w.wire.size, w.delivered, w.script.length, w.queried, w.replies),
-    (w.opened, w.closes, w.gone, w.stopped, w.stray, w.pieced, w.wasFull, w.secured, w.plain, w.keptOnce, w.meddles))
+    (w.opened, w.closes, w.gone, w.stopped, w.stray, w.pieced, w.wasFull, w.secured, w.plain, w.keptOnce, w.meddles, w.notified))
 
 instance : BEq World := ⟨fun a b => key a == key b⟩
 instance : Hashable World := ⟨fun w => hash (key w)⟩
@@ -343,6 +345,7 @@ def perform (w : World) : Action → World
   | .reply id r => { w with replies := w.replies ++ [(id, r)] }
   | .close _ => { w with closes := w.closes + 1 }
   | .startTls => w
+  | .notified channel payload => { w with notified := w.notified || (channel == "events" && (payload == "" || payload == "a")) }
 
 def tell (w : World) (e : Event) : World :=
   let closed := w.conn.phase == .closed
@@ -469,6 +472,7 @@ def sometimes (method : Method) (failing : Bool) : List (Property World) :=
   else
     [ .sometimes "the connection opens" (·.opened),
       .sometimes "a reply is read from more than one piece" (·.pieced),
+      .sometimes "a notification is told with its channel and payload, and the replies go on" (·.notified),
       .sometimes "a reply is lost: the connection ends with a request answered unknown" fun w =>
         w.replies.any (·.2 == .unknown) ] ++
     if failing then
