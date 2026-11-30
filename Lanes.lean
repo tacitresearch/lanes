@@ -28,6 +28,7 @@ public import Lanes.Core.World
 public import Lanes.Data.Declare
 public import Lanes.Data.Enum
 public import Lanes.Data.Fifo
+public import Lanes.Data.Sample
 public import Lanes.Data.Secret
 public import Lanes.Lib.Compress.Checksum
 public import Lanes.Lib.Compress.Deflate

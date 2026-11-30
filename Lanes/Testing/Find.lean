@@ -1,0 +1,173 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Testing.Run
+public import Lanes.Data.Sample
+
+/-! An invariant as named clauses, and what a search for a step that breaks it says: a counterexample, none within its bounds, or a bound hit. -/
+
+@[expose] public section
+
+namespace Lanes.Find
+
+structure Clause (S : Type) where
+  name : String
+  holds : S → Prop
+  [dec : DecidablePred holds]
+
+attribute [instance] Clause.dec
+
+/-- The invariant the clauses are of. -/
+def All {S : Type} (cs : List (Clause S)) (s : S) : Prop := ∀ c ∈ cs, c.holds s
+
+instance {S : Type} (cs : List (Clause S)) : DecidablePred (All cs) :=
+  fun s => inferInstanceAs (Decidable (∀ c ∈ cs, c.holds s))
+
+/-- The names of the clauses that fail. -/
+def broken {S : Type} (cs : List (Clause S)) (s : S) : List String :=
+  (cs.filter fun c => decide ¬ c.holds s).map (·.name)
+
+/-- The steps of one kind tried from a state in which the invariant held, those that happened (a
+transaction that aborts is a step that did not), and those that changed the state. -/
+structure Count where
+  kind : String
+  /-- A kind that changes nothing. -/
+  reads : Bool := false
+  tried : Nat := 0
+  happened : Nat := 0
+  changed : Nat := 0
+  deriving Repr
+
+/-- What a search has done. -/
+structure Tally (C : Type) where
+  found : Option C := none
+  stopped : Bool := false
+  work : Nat := 0
+  states : Nat := 0
+  satisfied : Nat := 0
+  kinds : List Count
+
+namespace Tally
+
+variable {C : Type}
+
+def over (t : Tally C) : Bool := t.found.isSome || t.stopped
+
+/-- One more piece of work, or the bound hit. -/
+def spend (t : Tally C) (work_max : Nat) : Tally C :=
+  if t.work < work_max then { t with work := t.work + 1 } else { t with stopped := true }
+
+def count (t : Tally C) (kind : String) (happened changed : Bool) : Tally C :=
+  { t with
+    satisfied := t.satisfied + 1
+    kinds := t.kinds.map fun k =>
+      if k.kind == kind then
+        { k with tried := k.tried + 1, happened := k.happened + happened.toNat
+                 changed := k.changed + changed.toNat }
+      else k }
+
+/-- The kinds of which no step happened, or none changed the state and some should: the search
+says nothing of them (rule 5.3). -/
+def idle (t : Tally C) : List String :=
+  (t.kinds.filter fun k => k.happened == 0 || (k.changed == 0 && !k.reads)).map (·.kind)
+
+/-- A search that found nothing passes only if it ended and a step of each kind happened. -/
+def status (t : Tally C) : Testing.Status :=
+  if t.found.isSome || !t.idle.isEmpty then .failed
+  else if t.stopped then .bounded else .passed
+
+end Tally
+
+/-- A counterexample in text, as a report prints it. -/
+structure Shown where
+  before : List String
+  step : String
+  ops : List String
+  after : List String
+  broken : List String
+
+namespace Shown
+
+def lines (s : Shown) : List String :=
+  let block (title : String) (ls : List String) :=
+    if ls.isEmpty then [s!"{title}: nothing"] else s!"{title}:" :: ls.map ("  " ++ ·)
+  block "before" s.before ++ [s!"step: {s.step}"]
+    ++ (if s.ops.isEmpty then [] else block "it did" s.ops)
+    ++ block "after" s.after ++ s.broken.map (s!"broken: {·}")
+
+def toJson (s : Shown) : Json :=
+  let strs (ls : List String) : Json := .arr (ls.map .str).toArray
+  .obj #[("before", strs s.before), ("step", .str s.step), ("ops", strs s.ops),
+    ("after", strs s.after), ("broken", strs s.broken)]
+
+end Shown
+
+/-- A report of a search: the same fields as text and as JSON. `bounds` repeats the run. -/
+structure Report where
+  found : Option Shown
+  status : Testing.Status
+  idle : List String
+  stopped : Bool
+  work : Nat
+  states : Nat
+  satisfied : Nat
+  kinds : List Count
+  bounds : List (String × String)
+
+def Tally.report {C : Type} (t : Tally C) (shown : C → Shown) (bounds : List (String × String)) :
+    Report :=
+  { t with found := t.found.map shown, status := t.status, idle := t.idle, bounds }
+
+namespace Report
+
+def verdict (r : Report) : String :=
+  if r.found.isSome then "counterexample"
+  else if !r.idle.isEmpty then "vacuous"
+  else match r.status with
+    | .passed => "none"
+    | _ => "bound hit"
+
+def render (r : Report) : String :=
+  let head := match r.found with
+    | some s => s.lines
+    | none =>
+      if !r.idle.isEmpty then
+        [s!"this search shows nothing: no step happened, or none changed the state, of \
+          {", ".intercalate r.idle}{if r.stopped then " before the bound on work was hit" else ""}"]
+      else if r.verdict == "none" then ["no counterexample within these bounds"]
+      else ["no counterexample before the bound on work was hit"]
+  let counts := r.kinds.map fun k => s!"{k.kind} {k.tried}/{k.happened}/{k.changed}"
+  "\n".intercalate (head ++
+    [s!"states: {r.states}, {r.satisfied} satisfied the invariant; work: {r.work}",
+     s!"tried/happened/changed the state: {", ".intercalate counts}"]
+    ++ ["bounds: " ++ ", ".intercalate (r.bounds.map fun (n, v) => s!"{n} {v}")])
+
+def toJson (r : Report) : Json :=
+  let nat (n : Nat) : Json := .num n
+  .obj #[("verdict", .str r.verdict), ("counterexample", (r.found.map (·.toJson)).getD .null),
+    ("bound hit", .bool r.stopped), ("idle", .arr (r.idle.map .str).toArray), ("states", nat r.states),
+    ("satisfied", nat r.satisfied), ("work", nat r.work),
+    ("kinds", .arr (r.kinds.map fun k => Json.obj #[("kind", .str k.kind), ("tried", nat k.tried),
+      ("happened", nat k.happened), ("changed", nat k.changed)]).toArray),
+    ("bounds", .obj (r.bounds.map fun (n, v) => (n, Json.str v)).toArray)]
+
+/-- The search as a result of `lake test`. Its report is printed unless it passed. -/
+def result (r : Report) (name : String) : Testing.Result :=
+  { name, kind := .check, status := r.status
+    detail := if r.status = .passed then "" else r.render, data := r.toJson }
+
+end Report
+
+/-- A test program's arguments `find <rows> <work>`: the search alone, with those bounds, its
+report printed whatever it says. -/
+def byHand (args : List String) (name : String) (search : Nat → Nat → Report) : Option (IO UInt32) :=
+  match args.filter (· != "--json") with
+  | ["find", rows, work] => do
+    let r := search (← rows.toNat?) (← work.toNat?)
+    some (Testing.report args [{ r.result name with detail := r.render }])
+  | _ => none
+
+end Lanes.Find

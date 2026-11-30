@@ -449,6 +449,9 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## The test kit
 
+- A counterexample that the search for a handler (`Lanes/Testing/FindDb.lean`) finds is a real one: from a database the invariant holds of, a transaction of the handler commits one it does not hold of, so the handler does not preserve it. proved: `Lanes.Find.Counterexample.refutes`
+- A search for a handler that found no counterexample and hit no bound leaves none among the requests and contexts it tried, from every database of at most `rows_max` of its candidate rows, whose keys are keys when `keyed`. proved: `Lanes.Find.Problem.search_none`
+- limit: The candidate rows of a search for a handler are the pools' values for each column, the values the requests name on the empty database, and the keys they name and one row a key they write on each database of one candidate row (`Find.Problem.of`). A key or a value reached only from a database of two rows is not tried, and a pass says nothing of databases of other rows.
 - limit: The fake S3 checks signatures with the functions the client signs with, so it agrees with the client by construction. That they are S3's is tested against AWS's vectors (`Tests/SigV4.lean`).
 - limit: Without the `openssl` command the fake provider issues no ID token.
 
