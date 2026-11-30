@@ -214,7 +214,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` and
-    a store's driver through `Cores.Seat.offload` its clients) is a job in one queue of the cores, `Cores.Shared.jobs`, which `offloadThreads`
+    a store's driver through `Cores.Seat.offload` its clients) is a job in one queue of the
+    cores, `Cores.Shared.jobs`, which `offloadThreads`
     threads take in turn. A job is given the work, a reference for its outcome, the call's
     number and the wake pipe, and none of the core's state: what tells the call's waiter stays
     in the core's pool, as Lean no longer updates in place what another thread can reach. The cores count the calls whose work waits or
@@ -825,7 +826,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 385 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 382 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`examples/todo-db` chooses it so; what `lanes new` writes refuses it): its connections,
@@ -840,8 +841,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     it ran to a reference of its own before the core is told, and the core reads it only when
     told `done`: what it is told of the attempt is `Offloaded.classify`'s, and an attempt is
     tried again only as `Retry.next` says of that, so one that may still run is never tried
-    again. An offload thread waits for a connection while every one is held: the holders are
-    attempts, each of which ends.
+    again. An attempt still queued for a thread past its deadline is skipped and so `unknown`
+    too, though it never ran. An offload thread waits for a connection while every one is held:
+    the holders are attempts, each of which ends.
   - A file is set to write-ahead logging and `synchronous = FULL`, each answer checked at the
     connection's opening, under which SQLite has a
     commit on the disk before it answers it, so a committed write survives a restart and a

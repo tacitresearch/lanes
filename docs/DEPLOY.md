@@ -170,6 +170,8 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   few cores: run one process for every 2 cores, each pinned to its 2, with `LEAN_NUM_THREADS=2`.
   Lean starts a worker thread for each core of the machine unless it is set, whatever CPUs the
   container is given.
+- **SQLite** is served on the loops, each attempt on one of the server's offload threads
+  (`ServerConfig.offloadThreads`, 1 by default): give it as many as queries should run at once.
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, or
   `lanes: serving on tasks` and why.
 - **Connections**: every process opens at most `Pool.Config.max` connections, so keep processes

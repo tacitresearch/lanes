@@ -20,13 +20,10 @@ again is `Retry.next`'s, and which ids a call has is `Ids.Supply`'s.
   attempt holds until it is given back, and runs off the thread that asked. On tasks it runs on
   a thread of its own, and a call waits for a connection without holding a thread, answered
   `unavailable` when `waiting_max` attempts wait already. On a core's loop it runs on one of the
-  server's offload threads (`Cores.Seat.offload`), within `offload_max` and the request's
-  deadline, and waits there for a connection while every one is held. A database in memory has
-  one connection: each connection to `:memory:` is a database of its own.
-- **Connections** are a pool, not one an offload thread: those threads are the server's, shared
-  with other work. SQLite has one writer at a time, so attempts that write (`BEGIN IMMEDIATE`)
-  run one at a time whatever the number; more connections serve queries at once, as many as
-  there are offload threads (`ServerConfig.offloadThreads`).
+  server's offload threads (`Cores.Seat.offload`), within `offload_max` and a deadline of
+  `requestTimeout_ms` from its own start, and waits there for a connection of the pool while
+  every one is held. A database in memory has one connection: each connection to `:memory:` is a
+  database of its own.
 - **`start`** runs, in one `BEGIN IMMEDIATE` transaction, the migrations not yet run, each
   recorded with the hash of its text, and for a database in memory the program's tables not
   there. A migration that ran and has changed refuses the start, and nothing is run
