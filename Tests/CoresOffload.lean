@@ -6,8 +6,9 @@ import Tests.CoresLive
 
 /-!
 `Http.serveCores` with `arrive`, work a request needs in IO before it enters, which runs off its
-core's thread: a call that blocks while the core answers other requests, the bound on calls in
-flight, work that answers the request itself or throws, and a stop with a call in flight.
+core's thread: a call that blocks while the core answers other requests, the bound on calls
+across the cores, work that answers the request itself or throws, a result that wakes its core,
+a call past its deadline, and a stop with a call in flight.
 -/
 
 namespace Tests.CoresOffload
@@ -28,9 +29,10 @@ def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (request : Request) :
   | _ => return .ok request
 
 def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (arriving_max : Nat)
-    (tick_ms : Nat := 25) : IO Running := do
+    (tick_ms : Nat := 25) (cores : Nat := 1) (requestTimeout_ms : Nat := 5000) : IO Running := do
   serveCores bridge (backend (← IO.mkRef []) (← IO.Promise.new))
-    { port := 0, cores := 1, arriving_max, tick_ms } (arrive := some (arrive held started))
+    { port := 0, cores, arriving_max, tick_ms, gate := { requestTimeout_ms } }
+    (arrive := some (arrive held started))
 
 def untilStarted (started : IO.Ref Nat) (n : Nat) : IO Bool := do
   for _ in [0:500] do
@@ -43,8 +45,8 @@ def says (r : Except IO.Error Response) (status : Nat) (body : String) : Bool :=
   | .ok r => r.status == status && (String.fromUTF8? r.body).getD "" == body
   | .error _ => false
 
-/-- Every request's `arrive` runs off the core, so each holds one of the core's 3 calls while
-its work runs. -/
+/-- Every request's `arrive` runs off the core, so each holds one of the 3 calls of
+`arriving_max` while its work runs. -/
 def blocking : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef 0
@@ -68,7 +70,7 @@ def blocking : IO (List (String × Bool)) := do
   return [
     ("offload: while two calls block, the core answers another request",
       both && says meanwhile 504 "unknown\n"),
-    ("offload: a request past the core's 3 calls in flight is answered 503 before its work begins",
+    ("offload: a request past arriving_max calls running is answered 503 before its work begins",
       all && says past 503 "the system is busy\n"),
     ("offload: a blocked call's request enters as its work made it, once its work is done",
       says first 504 "unknown\n" && says second 504 "unknown\n" && says third 504 "unknown\n"
@@ -76,8 +78,8 @@ def blocking : IO (List (String × Bool)) := do
     ("offload: work that answers the request itself is that answer, and work that throws is 500",
       says refused 403 "no\n" && says thrown 500 "the request could not be prepared\n") ]
 
-/-- A stop with a call in flight: it returns once the call's work is done, and the request is
-answered `503`, since it may not enter once the server stops. -/
+/-- A stop with a call in flight: the request is answered `503` at once, and the stop returns
+while the work still runs. -/
 def stopping : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef 0
@@ -86,19 +88,61 @@ def stopping : IO (List (String × Bool)) := do
   let request ← IO.asTask (prio := .dedicated) (get port "slow")
   let began ← untilStarted started 1
   let stop ← IO.asTask (prio := .dedicated) server.stop.block
-  IO.sleep 200
-  let waited := !(← IO.hasFinished stop)
-  held.resolve ()
-  let answer ← IO.wait request
   let mut stopped := false
   for _ in [0:500] do
     if ← IO.hasFinished stop then
       stopped := true
       break
     IO.sleep 10
+  let answer ← IO.wait request
+  held.resolve ()
   return [
-    ("offload: a stop with a call in flight waits for its work, answers its request 503, and "
-      ++ "returns", began && waited && stopped && says answer 503 "the system is busy\n") ]
+    ("offload: a stop answers a request whose work runs 503 at once, and returns while the work "
+      ++ "still runs", began && stopped && says answer 503 "the system is busy\n") ]
+
+/-- A call whose work runs past the gate's deadline: its request is answered `504`, and its
+result, when it comes, is dropped. -/
+def overdue : IO (List (String × Bool)) := do
+  let held ← IO.Promise.new
+  let started ← IO.mkRef 0
+  let server ← serve held started 2 (requestTimeout_ms := 300)
+  let some port := server.port | return [("offload: the server reports its port", false)]
+  let before ← IO.monoMsNow
+  let answer ← (get port "slow").toBaseIO
+  let took ← IO.monoMsNow
+  held.resolve ()
+  IO.sleep 100
+  let after ← (get port "abort").toBaseIO
+  server.stop.block
+  return [
+    ("offload: a request whose work runs past requestTimeout_ms is answered 504 near it, and the "
+      ++ "late result is dropped",
+      says answer 504 "the system did not answer in time\n" && took - before < 2000
+        && says after 504 "unknown\n") ]
+
+/-- `arriving_max` bounds the calls across the cores: with 1 and two cores, a call on either
+core while one runs is refused, and with 0 every request is. -/
+def across : IO (List (String × Bool)) := do
+  let held ← IO.Promise.new
+  let started ← IO.mkRef 0
+  let server ← serve held started 1 (cores := 2)
+  let some port := server.port | return [("offload: the server reports its port", false)]
+  let first ← IO.asTask (prio := .dedicated) (get port "slow")
+  let began ← untilStarted started 1
+  let mut refused := true
+  for _ in [0:4] do
+    refused := refused && says (← (get port "abort").toBaseIO) 503 "the system is busy\n"
+  held.resolve ()
+  let first ← IO.wait first
+  server.stop.block
+  let none ← serve held started 0 (cores := 2)
+  let some port := none.port | return [("offload: the server reports its port", false)]
+  let zero ← (get port "abort").toBaseIO
+  none.stop.block
+  return [
+    ("offload: with arriving_max 1 on two cores, a request on either core is refused while a "
+      ++ "call runs", began && refused && says first 504 "unknown\n"),
+    ("offload: with arriving_max 0 every request is refused", says zero 503 "the system is busy\n") ]
 
 /-- A call's result wakes its core: the request is answered well within the 2 s between the
 core's ticks. -/
@@ -119,39 +163,7 @@ def woken : IO (List (String × Bool)) := do
     ("offload: a call's result is answered within 500 ms, with 2 s between the core's ticks",
       began && says answer 504 "unknown\n" && took - released < 500) ]
 
-open Std Std.Async in
-/-- A client that sends a request needing work and closes at once. -/
-def hangUp (port : UInt16) : Async Unit := do
-  let socket ← TCP.Socket.Client.mk
-  socket.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
-  socket.send "GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n".toUTF8
-  socket.close
-
-/-- A stop while a call runs whose client has gone: the core holds no connection, and still
-waits for the call's thread before it ends. -/
-def orphaned : IO (List (String × Bool)) := do
-  let held ← IO.Promise.new
-  let started ← IO.mkRef 0
-  let server ← serve held started 2
-  let some port := server.port | return [("offload: the server reports its port", false)]
-  (hangUp port).block
-  let began ← untilStarted started 1
-  IO.sleep 100
-  let stop ← IO.asTask (prio := .dedicated) server.stop.block
-  IO.sleep 300
-  let waited := !(← IO.hasFinished stop)
-  held.resolve ()
-  let mut stopped := false
-  for _ in [0:500] do
-    if ← IO.hasFinished stop then
-      stopped := true
-      break
-    IO.sleep 10
-  return [
-    ("offload: a stop waits for a call whose client has gone, and returns once it ends",
-      began && waited && stopped) ]
-
 def live : IO (List (String × Bool)) :=
-  return (← blocking) ++ (← stopping) ++ (← woken) ++ (← orphaned)
+  return (← blocking) ++ (← stopping) ++ (← woken) ++ (← overdue) ++ (← across)
 
 end Tests.CoresOffload

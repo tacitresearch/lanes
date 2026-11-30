@@ -6,11 +6,11 @@ import Lanes
 
 /-!
 A core's calls of work that runs off its thread, in their spec's world (`Http.Offload.step`):
-requests arrive, a call's work ends with any outcome for any number, one in flight or not, and
-the server stops, at any moment. Over every sequence of events the calls in flight stay within
-the bound, every request is refused, waiting, entered or answered once, each call keeps its own
-number, and none enters after the stop; the sequences reach a refusal at the bound, a delivery
-for no call in flight, each outcome, and a request answered busy after the stop.
+requests arrive, a call's work ends with any outcome for any number, a request waits past its
+deadline for any number, and the server stops, at any moment. Over every sequence of events
+the calls whose work runs stay within the bound, every request is counted, each call keeps its
+own number, each request is served once at most and with its own call's result, and none waits
+after the stop; the sequences reach each kind of answer.
 -/
 
 namespace Tests.Offload
@@ -20,33 +20,48 @@ open Lanes.Http.Offload
 def max : Nat := 2
 
 def events : List Event :=
-  [.arrive, .stop] ++ (List.range 3).flatMap fun id =>
-    [.done id (.enter ()), .done id (.answer ()), .done id .failed]
+  [.arrive, .stop] ++ (List.range 2).flatMap fun id =>
+    [.done id (.enter ()), .done id (.answer ()), .done id .failed, .expire id]
 
 def ok (w : World) : Bool :=
-  w.pool.flying.length ≤ max
-    && w.arrived == w.refused + w.pool.flying.length + w.entered + w.answered
-    && (w.pool.flying.map (·.1)).eraseDups.length == w.pool.flying.length
-    && w.pool.flying.all (·.1 < w.pool.next)
+  let keys := w.pool.flying.map (·.1)
+  let waiting := w.pool.flying.map (·.2) ++ w.served
+  w.running.length ≤ max
+    && w.arrived == w.refused + w.pool.flying.length + w.entered + w.answered + w.expired
+    && keys.eraseDups.length == keys.length && w.running.eraseDups.length == w.running.length
+    && w.running.all (· < w.pool.next) && keys.all (w.running.contains ·)
+    && waiting.eraseDups.length == waiting.length && waiting.all (· < w.arrived)
+    && (!w.stopped || w.pool.flying.isEmpty)
+    && (w.running.foldl (fun w id => step max w (.done id .failed)) w).running.isEmpty
 
+/-- The witnesses: a refusal at the bound and one after the stop, a delivery for no call
+running, one for a call whose request no longer waits, each outcome, an expiry, and requests
+answered at the stop. -/
 def atBound : Nat := 1
-def stale : Nat := 2
-def entered : Nat := 4
-def answered : Nat := 8
-def failed : Nat := 16
-def busyAfterStop : Nat := 32
+def afterStop : Nat := 2
+def stale : Nat := 4
+def late : Nat := 8
+def entered : Nat := 16
+def answered : Nat := 32
+def failed : Nat := 64
+def expired : Nat := 128
+def atStop : Nat := 256
 
-/-- The witnesses an event reaches in `w`. -/
 def reached (w : World) : Event → Nat
-  | .arrive => if start max () w.pool |>.isNone then atBound else 0
+  | .arrive =>
+    if w.stopped then afterStop else if (take max w.running.length).isNone then atBound else 0
   | .done id outcome =>
-    if (w.pool.flying.lookup id).isNone then stale
-    else match classify w.stopped outcome with
+    if !w.running.contains id then stale
+    else if (w.pool.flying.lookup id).isNone then late
+    else match classify outcome with
       | .enter _ => entered
       | .answer _ => answered
       | .fail => failed
-      | .busy => busyAfterStop
-  | .stop => 0
+  | .expire id => if (w.pool.flying.lookup id).isSome then expired else 0
+  | .stop => if !w.pool.flying.isEmpty then atStop else 0
+
+def all : Nat := atBound ||| afterStop ||| stale ||| late ||| entered ||| answered ||| failed
+  ||| expired ||| atStop
 
 /-- Whether every state of every sequence of `depth` events is `ok` and none enters after the
 stop, and the witnesses the sequences reach. -/
@@ -61,19 +76,18 @@ def explore : Nat → World → Bool × Nat
 
 def tests : List (String × Bool) :=
   let (good, seen) := explore 6 {}
-  [ ("offload: over every 6 events of a core with room for 2 calls, with any outcome for any "
-      ++ "number and a stop at any moment, the calls stay within the bound, every request is "
-      ++ "refused, waiting, entered or answered once, each call keeps its own number, and none "
-      ++ "enters after the stop", good),
-    ("offload: the sequences reach a refusal at the bound, a delivery for no call in flight, "
-      ++ "each outcome, and a request answered busy after the stop",
-      seen == atBound ||| stale ||| entered ||| answered ||| failed ||| busyAfterStop),
-    ("offload: a call is admitted below the bound, at it refused, and one past it refused",
-      (start 2 () { flying := [(0, ())] }).isSome
-        && (start 2 () { next := 2, flying := [(1, ()), (0, ())] }).isNone
-        && (start 2 () { next := 3, flying := [(2, ()), (1, ()), (0, ())] }).isNone),
-    ("offload: a delivery for a call is taken once",
-      let w := step max (step max {} .arrive) (.done 0 (.answer ()))
-      w.answered == 1 && (step max w (.done 0 (.answer ()))).answered == 1) ]
+  [ ("offload: over every 6 events of a core with room for 2 calls, with any outcome or expiry "
+      ++ "for any number and a stop at any moment, the calls stay within the bound, every "
+      ++ "request is counted, each call keeps its own number, each request is served once at "
+      ++ "most and with its own call's result, none waits after the stop and none enters, and the "
+      ++ "end of every call's work frees every slot", good),
+    ("offload: the sequences reach a refusal at the bound and after the stop, a delivery for no "
+      ++ "call running and one whose request was answered, each outcome, an expiry, and "
+      ++ "requests answered at the stop", seen == all),
+    ("offload: a call is taken below the bound, and at it and past it refused",
+      take 2 1 == some 2 && take 2 2 == none && take 2 3 == none && take 0 0 == none),
+    ("offload: the calls past their deadline are those due at or before now",
+      overdue 10 ({ flying := [(0, ((), 9)), (1, ((), 10)), (2, ((), 11))] } : Pool (Unit × Nat))
+        == [0, 1]) ]
 
 end Tests.Offload
