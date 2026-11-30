@@ -10,8 +10,9 @@ import Lanes.Services.Postgres
 `LANES_POSTGRES=host:port`. `GET /hot/<k>` adds one to key `k`'s counter and answers its new
 value. Every transaction is `SERIALIZABLE`.
 
-- `impl=loops`: the handler on `Postgres.Typed.serve`'s loops, a `get` and an `upsert`.
-- `impl=tasks`: the same handler on tasks (`Http.serveHandler`, `Store.call`).
+- `impl=loops`: the handler on loops (`Http.serveCalls` on `Postgres.Database`), a `get` and an
+  `upsert`.
+- `impl=tasks`: the same handler on tasks (`Http.serveHandler`, `Driver.call`).
 - `impl=lane`: on tasks, a lane a key: same-key requests of the process run one call at a time.
   With `batch=N` the call runs up to `N` queued same-key requests in one transaction: each
   request's transaction in turn, or with `merge=1` one `get` and one `upsert` for them all.
@@ -179,7 +180,7 @@ def incAttempt (pool : Postgres.Pool) (checkout_ms key n : Nat) : Async (Attempt
     else return .error code
   | .ok _ => return .dropped
 
-def incCall (st : Postgres.Typed.Store Request Int64) (key n : Nat) : Async (Result Int64) := do
+def incCall (st : Postgres.Typed.Driver Request Int64) (key n : Nat) : Async (Result Int64) := do
   for i in [0:st.attempts_max] do
     let a ← incAttempt st.pool st.checkout_ms key n
     if let some r := Retry.next st.attempts_max i a then return r
@@ -188,7 +189,7 @@ def incCall (st : Postgres.Typed.Store Request Int64) (key n : Nat) : Async (Res
   return .failed .unavailable
 
 /-- The answers of `n` increments by one, from the value after all of them. -/
-def incBatch (st : Postgres.Typed.Store Request Int64) : List Request → Async (List (Result Int64))
+def incBatch (st : Postgres.Typed.Driver Request Int64) : List Request → Async (List (Result Int64))
   | [] => return []
   | q :: rest => do
     let n := rest.length + 1
@@ -224,15 +225,15 @@ def main (args : List String) : IO UInt32 := do
   if impl == "inc" then setSerializableDefault cfg
   let waiting := (option args "waiting").getD 100
   let pool ← Postgres.Pool.new cfg { max := (option args "pool").getD 64, waiting_max := waiting }
-  let retry (st : Postgres.Typed.Store Request Int64) : Postgres.Typed.Store Request Int64 :=
+  let retry (st : Postgres.Typed.Driver Request Int64) : Postgres.Typed.Driver Request Int64 :=
     { st with attempts_max := (option args "attempts").getD st.attempts_max
               backoff_ms := (option args "backoff").getD st.backoff_ms
               backoffMax_ms := (option args "backoffmax").getD st.backoffMax_ms }
   let store := retry { pool, handler }
   let batch_max := max 1 ((option args "batch").getD 1)
   let lane : Lane Int64 := { queues := ← IO.mkRef {}, batch_max, waiting_max := waiting }
-  let batchStore : Postgres.Typed.Store (List Request) (List Int64) :=
-    { pool, handler := batchHandler (args.contains "merge=1")
+  let batchStore : Postgres.Typed.Driver (List Request) (List Int64) :=
+    { pool, handler := batchHandler (args.contains "merge=1"), fits := Nat.zero_le _
       attempts_max := store.attempts_max, backoff_ms := store.backoff_ms
       backoffMax_ms := store.backoffMax_ms }
   let laneRun : List Request → Async (List (Result Int64))
@@ -242,7 +243,12 @@ def main (args : List String) : IO UInt32 := do
     let server ← (Http.serveHandler bridge call config).block
     return Http.Running.ofServer server s!"impl={impl}"
   let server ← match impl with
-    | "loops" => (Postgres.Typed.serve bridge store config).block
+    | "loops" =>
+      let db : Postgres.Database :=
+        { pool, attempts_max := store.attempts_max, backoff_ms := store.backoff_ms
+          backoffMax_ms := store.backoffMax_ms }
+      let program : Program Request Int64 := { schema := [benchCounts.table], handler }
+      (Http.serveCalls bridge { call := store.call } (db.loops program) config).block
     | "tasks" => onTasks store.call
     | "lane" => onTasks (lane.call laneRun)
     | "inc" =>

@@ -46,6 +46,20 @@ def rfc6979 (key : SigningKey) (msg rs : String) : Bool :=
   key.sign .sha256 msg.toUTF8 == key.publicKey.derSignature (hex rs)
     && key.publicKey.verifies msg.toUTF8 (hex rs)
 
+/-- The bounds of a key and of the Lean reference, without OpenSSL. -/
+def boundTests : List (String × Bool) :=
+  [ ("sign: an RSA modulus of 2048 to 8192 bits is taken, one of 8193 is not",
+      let e : ByteArray := ⟨#[1, 0, 1]⟩
+      PublicKey.valid (.rsa (Bytes.ofNat 256 (2 ^ 2047)) e)
+        && !PublicKey.valid (.rsa (Bytes.ofNat 256 (2 ^ 2047 - 1)) e)
+        && PublicKey.valid (.rsa (Bytes.ofNat 1024 (2 ^ 8192 - 1)) e)
+        && !PublicKey.valid (.rsa (Bytes.ofNat 1025 (2 ^ 8192)) e)),
+    ("sign: the Lean reference checks a signature under a modulus of 62 bytes, the least that "
+        ++ "leaves eight bytes of padding",
+      let n := Bytes.ofNat 62 (2 ^ 496 - 1)
+      Rsa.verifyReference n ⟨#[1]⟩ "m".toUTF8 (Rsa.encode "m".toUTF8 62)
+        && !Rsa.verifyReference n ⟨#[1]⟩ "n".toUTF8 (Rsa.encode "m".toUTF8 62)) ]
+
 def tests : List (String × Bool) :=
   [ ("sign: RFC 9500's RSA key and RFC 6979's P-256 key are read, the latter with its public point",
       (rsa.any fun k => k.publicKey matches .rsa ..)
@@ -74,7 +88,7 @@ def tests : List (String × Bool) :=
         (PublicKey.ofSpki? der).any (·.spki == der)
           && (PublicKey.ofSpki? (der.extract 0 (der.size - 1))).isNone
           && (PublicKey.ofSpki? (der.set! 0 0x31)).isNone
-          && (PublicKey.ofSpki? (der.push 0)).isNone) ]
+          && (PublicKey.ofSpki? (der.push 0)).isNone) ] ++ boundTests
 
 def file (dir : System.FilePath) (name : String) : IO ByteArray := IO.FS.readBinFile (dir / name)
 
