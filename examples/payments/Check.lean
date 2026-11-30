@@ -96,7 +96,6 @@ structure Faults where
   statuses : List Payments.Status := [.succeeded]
   /-- The kinds of event that must each fire. -/
   fires : List String
-  /-- Whether a link reorders, which a witness then shows. -/
   reorders : Bool := false
 
 def samples (f : Faults) (d : D) : List (Worker.In Action Reply Charge Stripe.Answer) :=
@@ -113,13 +112,9 @@ def samples (f : Faults) (d : D) : List (Worker.In Action Reply Charge Stripe.An
 
 def ordersOf (db : Db) : List Shop.Order := (db.rows orders.table.name).filterMap orders.ofRow
 
-/-- Whether every database the store may hold has an order paid. -/
 def surelyPaid (d : D) : Bool :=
   d.1.2.worlds.all fun world => (ordersOf world.db).any (·.status == Status.paid)
 
-/-- What the check keeps beside the outside: the inputs sent less the messages the worker was
-handed, when `counting`, and whether an order was ever paid in every database the store may hold,
-a ghost that adds no state while a paid order stays paid. -/
 structure Ghost where
   owed : Int := 0
   paid : Bool := false
@@ -129,7 +124,6 @@ instance : BEq Ghost := instBEqOfDecidableEq
 
 def Ghost.after (g : Ghost) (d : D) (owed : Int) : Ghost := { owed, paid := g.paid || surelyPaid d }
 
-/-- `driver`, with its `Ghost`. -/
 def owing (counting : Bool) (driver : Lanes.Driver sig D) : Lanes.Driver sig (D × Ghost) where
   init := (driver.init, {})
   inputs d := (driver.inputs d.1).map fun (x, d') =>
@@ -144,15 +138,12 @@ abbrev W := Lanes.World (worker config) (D × Ghost)
 those owed. -/
 def duplicates (w : W) : Int := w.state.net.length - w.driver.2.owed
 
-/-- Whether the store's answer `failed` to a call is on its way to the worker. -/
 def failedCall (w : W) : Bool :=
   w.state.net.any fun e => match e.msg with
     | .store ⟨_, .failed .conflict⟩ => true
     | _ => false
 
-/-- Whether an order is paid, by a webhook about a payment, while the answer that made that
-payment is still on its way to the worker, behind it: the webhook overtook it, which an ordered
-link does not allow, since the webhook can be sent only once the answer was. -/
+-- Unreachable on an ordered link: a webhook about a payment is sent only after the answer that made it.
 def overtaken (w : W) : Bool :=
   w.state.net.any fun e => match e.msg with
     | .ran _ _ (.answer (.made pid _)) =>
@@ -160,8 +151,6 @@ def overtaken (w : W) : Bool :=
         && w.driver.1.1.2.worlds.any fun world => (ordersOf world.db).any (·.status == Status.paid)
     | _ => false
 
-/-- Whether a webhook that a payment was declined is on its way to the worker, while the store's
-every database has an order paid. -/
 def declineAfterPaid (w : W) : Bool :=
   surelyPaid w.driver.1 && w.state.net.any fun e => match e.msg with
     | .submit (.webhook ⟨_, .requiresPaymentMethod, _⟩) => true
