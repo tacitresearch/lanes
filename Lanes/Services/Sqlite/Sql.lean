@@ -165,15 +165,17 @@ def statement (o : Op) : Statement :=
   let (sql, params) := (opSql o).run #[]
   { sql, params }
 
-/-- A table's `CREATE TABLE`, then a `CREATE INDEX` for each of its indexes. -/
-def create (t : Table) : List String :=
+/-- A table's `CREATE TABLE`, then a `CREATE INDEX` for each of its indexes; with `ifAbsent`, each
+made only if it is not there. -/
+def create (t : Table) (ifAbsent : Bool := false) : List String :=
+  let absent := if ifAbsent then "IF NOT EXISTS " else ""
   let cols := t.columns.map fun c =>
     let check := if c.ty == .bool then s!" CHECK ({quote c.name} IN (0, 1))" else ""
     s!"{quote c.name} {tySql c.ty}{if c.nullable then "" else " NOT NULL"}{check}"
   let key := s!"PRIMARY KEY ({", ".intercalate ((keyCols t).map (colName t))})"
-  s!"CREATE TABLE {quote t.name} ({", ".intercalate (cols ++ [key])}) STRICT, WITHOUT ROWID" ::
+  s!"CREATE TABLE {absent}{quote t.name} ({", ".intercalate (cols ++ [key])}) STRICT, WITHOUT ROWID" ::
     t.indexes.map fun i =>
-      s!"CREATE {if i.unique then "UNIQUE " else ""}INDEX {quote (t.name ++ "_" ++ i.name)} ON {quote t.name} ({", ".intercalate (i.columns.map (colName t))})"
+      s!"CREATE {if i.unique then "UNIQUE " else ""}INDEX {absent}{quote (t.name ++ "_" ++ i.name)} ON {quote t.name} ({", ".intercalate (i.columns.map (colName t))})"
 
 /-! ## Answers -/
 

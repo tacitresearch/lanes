@@ -89,7 +89,9 @@ and Proofs. The ones every change here meets:
   invariant, run by `lake test`, which then builds the proofs, runs the application on the store
   in memory, and on PostgreSQL when `LANES_POSTGRES` names one.
 - `Main.lean`: `main`, configured from the environment. It alone names the stores: the store in
-  memory with `--memory` (`Db.Memory.Database`), else PostgreSQL (`Postgres.Database`).
+  memory with `--memory` (`Db.Memory.Database`), else PostgreSQL (`Postgres.Database`). It
+  refuses a `sqlite:` URL: to serve on SQLite, import `Lanes.Services.Sqlite` there and give
+  `serve` a `Sqlite.Database.open path` (`Lanes/Services/Sqlite/README.md`).
 
 Executable code imports `Lanes`, and `Main.lean` and `Check.lean` import `Lanes.Services.Postgres` for
 the database. Proof files

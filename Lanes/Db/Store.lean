@@ -32,20 +32,31 @@ class Store (S : Type) where
 inductive Choice where
   | memory
   | database
+  /-- SQLite, at the path a `sqlite:` URL names: a file, or `:memory:`. -/
+  | sqlite (path : String)
   deriving DecidableEq, Repr
 
+/-- The path a `sqlite:` URL names. -/
+def Choice.sqlite? (url : String) : Option String :=
+  (url.dropPrefix? "sqlite:").map (·.toString)
+
 /-- The store the arguments and the environment ask for, and the arguments left: the store in
-memory with the flag `--memory`, else the database, when one is named. Neither, or both, is
-refused with why, naming both choices (`database` says how a database is named), so that a
-misspelt variable never gives a store that loses what it holds. -/
-def Choice.of (args : List String) (databaseNamed : Bool) (database : String) :
+memory with the flag `--memory`, SQLite when `url` is `sqlite:PATH`, else the database, when one
+is named; `databaseNamed` is whether one is named other than by a `sqlite:` URL. None, or two, is refused with why, naming the choices (`database` says how a database
+is named), so that a misspelt variable never gives a store that loses what it holds. -/
+def Choice.of (args : List String) (url : String) (databaseNamed : Bool) (database : String) :
     Except String (Choice × List String) :=
   let rest := args.filter (· != "--memory")
-  match args.contains "--memory", databaseNamed with
-  | true, false => .ok (.memory, rest)
-  | false, true => .ok (.database, rest)
-  | true, true => .error s!"both --memory and {database} are given: give one"
-  | false, false => .error s!"no store is given: run with --memory for the store in memory, which \
-      loses what it holds when the process ends, or name {database}"
+  let both := s!"both --memory and {database} are given: give one"
+  match args.contains "--memory", sqlite? url, databaseNamed with
+  | true, none, false => .ok (.memory, rest)
+  | false, none, true => .ok (.database, rest)
+  | false, some path, false =>
+    if path.isEmpty then .error "sqlite: names no path: give sqlite:PATH, or sqlite::memory:"
+    else .ok (.sqlite path, rest)
+  | false, some _, true => .error s!"both a sqlite: URL and {database} are given: give one"
+  | true, none, true | true, some _, true | true, some _, false => .error both
+  | false, none, false => .error s!"no store is given: run with --memory for the store in memory, \
+      which loses what it holds when the process ends, or name {database}"
 
 end Lanes.Db

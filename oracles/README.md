@@ -52,6 +52,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/wycheproof` | Project Wycheproof's test vectors (C2SP/wycheproof, Apache 2.0) | the commit `65ca494727a5` | `scripts/wycheproof.py`, which writes them | AES-256-GCM, ChaCha20-Poly1305, Ed25519, X25519, ECDH on P-256 and HKDF-SHA-256 (`Tests/Wycheproof.lean`, in `lake test`) |
 | `oracles/libpq` | libpq, the copy psycopg-binary's wheel ships, loaded with ctypes; the program refuses another major | 18, in psycopg-binary 3.3.9 | `oracles/libpq/requirements.txt` | PostgreSQL's connection strings, URIs and service file |
 | `oracles/postgres` | PostgreSQL | 16.16, 17.12 and 18.7, and the distribution's 16, in CI; recorded on 18.7 | `oracles/postgres/build.sh` | the store models, and the typed store's answers ("The typed store against PostgreSQL") |
+| `oracles/sqlite` | SQLite, the one Lanes links | 3.52.0 | `TRUSTED.md`, "SQLite" | the typed store on SQLite (`Tests/Oracle/Service/Sqlite.lean`), its runs checked against the store model |
 
 ## Protocol modules
 
@@ -340,6 +341,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/S3/Xml.lean` | `oracles/go/xml` | |
 | `Lanes/Services/Sqlite/Attempt.lean` | `Tests/Sqlite/Sql.lean` | An attempt's requests, not a format: generated transactions run through `Stage.next` against SQLite itself; proved (`Sqlite.Stage.next_committed`) |
 | `Lanes/Services/Sqlite/Basic.lean` | `Tests/Sqlite/Binding.lean` | SQLite's values and result codes, as the SQLite linked gives them; where a reply stops against its Lean reference (`Answer.bounded`) |
+| `Lanes/Services/Sqlite/Store.lean` | `oracles/sqlite/sqlite.jsonl` | The store's own tables and the catalog's columns, not a format: against SQLite itself (`Tests/Sqlite/Store.lean`) |
 | `Lanes/Services/Sqlite/Sql.lean` | `Tests/Sqlite/Sql.lean` | Every answer of 520 generated calls, and the tables after them, against `Op.apply`, on the SQLite linked; a value reads back from its parameter (`Sqlite.Sql.decode_param`) |
 | `Lanes/Services/Stripe.lean` | | Imports the modules below |
 | `Lanes/Services/Stripe/Client.lean` | `oracles/stripe` | See "Stripe" below |
