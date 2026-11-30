@@ -574,6 +574,9 @@ end State
 
 variable {Q : Type}
 
+/-- The default merge, each call in turn, is sound. -/
+theorem Merge.default_sound {Q : Type} (h : Handler Q A) : ({} : Merge h).Sound := fun _ _ => rfl
+
 theorem contexts_length {ids n : Nat} (c : Handler.Ctx (n * ids)) :
     ∀ (i : Nat) (qs : List Q), i + qs.length ≤ n → (contexts c i qs).length = qs.length
   | _, [], _ => rfl
@@ -584,7 +587,7 @@ theorem contexts_length {ids n : Nat} (c : Handler.Ctx (n * ids)) :
 
 /-- The batch's transaction, where it commits, runs to what its calls' transactions run to in
 turn, each at its own context, in the batch's order. -/
-theorem batchTxn_run (p : Program Q A) (m : Merge p.handler) (b : Bounds)
+theorem batchTxn_run (p : Program Q A) (m : Merge p.handler) (hm : m.Sound) (b : Bounds)
     (c : Handler.Ctx (b.batch_max * p.handler.ids)) (qs : List Q) (db : Db) (as : List A) (db' : Db)
     (h : (batchTxn p m b c qs).run db = .ok (as, db')) :
     ((contexts c 0 qs).mapM fun (x, q) => p.handler.txnAt x q).run db = .ok (as, db')
@@ -602,20 +605,20 @@ theorem batchTxn_run (p : Program Q A) (m : Merge p.handler) (b : Bounds)
     rfl
   | [], h =>
     simp only [batchTxn, List.length_nil, Nat.zero_le, ↓reduceIte] at h
-    rw [m.sound] at h
+    rw [hm] at h
     exact ⟨h, rfl⟩
   | q₁ :: q₂ :: qs, h =>
     simp only [batchTxn] at h
     split at h
-    · rw [m.sound] at h
+    · rw [hm] at h
       exact ⟨h, contexts_length c 0 _ (by omega)⟩
     · simp at h
 
 /-- **A batch that committed after attempts that conflicted or lost their connection is its
 calls' transactions run in turn, in the batch's order, against the state it committed
-against**, given the application's merge is sound (`Merge.sound`); and it answered every call
+against**, given the application's merge is sound (`Merge.Sound`); and it answered every call
 of the batch (`committedEach_zip`). -/
-theorem batch_committed (p : Program Q A) (m : Merge p.handler) (b : Bounds)
+theorem batch_committed (p : Program Q A) (m : Merge p.handler) (hm : m.Sound) (b : Bounds)
     (c : Handler.Ctx (b.batch_max * p.handler.ids)) (qs : List Q) (attempts_max : Nat)
     (served : List Served) (n : Nat) (as : List A) (db' : Db)
     (h : Retry.loop attempts_max n
@@ -625,7 +628,7 @@ theorem batch_committed (p : Program Q A) (m : Merge p.handler) (b : Bounds)
       ∧ ((contexts c 0 qs).mapM fun (x, q) => p.handler.txnAt x q).run db = .ok (as, db')
       ∧ as.length = qs.length := by
   obtain ⟨k, db, hk, hs, hrun⟩ := Retry.loop_committed _ attempts_max served n as db' h
-  obtain ⟨hmap, hlen⟩ := batchTxn_run p m b c qs db as db' hrun
+  obtain ⟨hmap, hlen⟩ := batchTxn_run p m hm b c qs db as db' hrun
   exact ⟨k, db, hk, hs, hmap, by rw [Txn.run_mapM_length _ _ hmap, hlen]⟩
 
 end Lanes.Db.HotRows

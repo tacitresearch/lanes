@@ -241,6 +241,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.HotRows.committedEach_zip' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Db.HotRows.committedEach_zip
 
+/-- info: 'Lanes.Db.HotRows.Merge.default_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.Merge.default_sound
+
 /-- info: 'Lanes.Db.HotRows.batch_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.HotRows.batch_committed
 

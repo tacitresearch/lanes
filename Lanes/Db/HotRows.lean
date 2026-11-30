@@ -158,10 +158,11 @@ end State
 
 structure Merge {Q A : Type} (h : Handler Q A) where
   merge : List (Handler.Ctx h.ids × Q) → Txn (List A) := fun cqs => cqs.mapM fun (c, q) => h.txnAt c q
-  /-- The application's obligation, which its axiom gate lists: a merged batch is its calls'
-  transactions in turn. -/
-  sound : ∀ cqs db, (merge cqs).run db = (cqs.mapM fun (c, q) => h.txnAt c q).run db := by
-    intros; rfl
+
+/-- The application's obligation, proved in its proof files and gated there: a merged batch is
+its calls' transactions in turn. -/
+def Merge.Sound {Q A : Type} {h : Handler Q A} (m : Merge h) : Prop :=
+  ∀ cqs db, (m.merge cqs).run db = (cqs.mapM fun (c, q) => h.txnAt c q).run db
 
 def slice {ids n : Nat} (c : Handler.Ctx (n * ids)) (i : Fin n) : Handler.Ctx ids where
   now_ms := c.now_ms
