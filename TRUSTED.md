@@ -63,7 +63,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 99 lines
+`Lanes/Web/IO/Actors.lean`, 100 lines
 
 - **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
   whose wake is the loop's pipe. `Http.serveSystem` is `Http.serveActors`.
@@ -82,14 +82,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - An output that answers no request goes to `onOutput` on the thread of the core that put it
     out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
   - A request `view` names asks `Cores.Shared.tryPeek` for the actors it reads; the response is
-    made on the thread of the core that reads last and goes through the asking core's mailbox of
-    answers, from any core.
+    made on the thread of the core that reads last, before that core steps its actors again, and
+    goes through the asking core's mailbox of answers, from any core. A read is answered `503`
+    when nothing was asked: the cores are stopping, or a core holds `reads.maxPending` reads.
 - **Not tested:** a full mailbox of answers, and so a lost push; timers on loops; `onOutput`; a
   stop while actors are at work.
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 505 lines
+`Lanes/Runtime/IO/Cores.lean`, 514 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -114,14 +115,17 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - `Shared.tryPeek` asks every core, each of which answers at the start of its turn, and on its
     last drain, with the states of the actors named that live there and of its started actors
     `every` holds of; the last to answer puts the peek together (`Peek.collect`). It is counted in
-    `offering`, so `stop` answers every read asked before it. Reads asked of a core are bounded
-    by its readers: a server's gates of reads.
+    `offering`, so `stop` answers every read asked before it. It asks nothing once a core holds
+    `asks_max` reads, a read given up by its asker included; two asking at once may each find
+    room, so a core holds at most `asks_max` and one more for each other thread that asks.
+  - A read of an actor that has no slot gives its initial state and makes no slot.
   - The number of cores is the hardware's threads (`System.Platform.Internal`) unless given.
   - Each step is told the wall clock read at the start plus the monotonic clock since, and a seed
     from its core's SplitMix64 generator, seeded from `IO.getRandomBytes`.
 - **Not tested:** an overflow; a step that runs long (the scheduler's watchdog, `stepLimitMs`,
   has no counterpart on cores); `stop` racing `tryInput`; `idle`'s timing; a stopping core
-  that waits long for the lock under steady posts (`Std.BaseSharedMutex` may favour readers).
+  that waits long for the lock under steady posts (`Std.BaseSharedMutex` may favour readers);
+  an actor that has a slot and is not started, left out of a peek's others.
 
 ### The mailbox between cores
 
