@@ -44,11 +44,11 @@ never by another request: whether the server stops, the connections given to eac
 closed by it, each core's requests in flight, and the operators' counts (`Ops.part`).
 
 It serves requests in the clear or over TLS: a connection's session is made on its core's
-thread. Work in IO a core runs off its thread (`Core.offload`), a request's `arrive` among it,
-waits in one queue for one of `offloadThreads` threads the cores share, at most `offload_max`
-calls across the cores, and what it gave comes back to the core through a pipe of the core's
-(`Offload`). A request that streams, its pieces and its pulls enter the core's gate
-as `Streaming.ask` says, and a stream asks for its next part once the socket has taken what it
+thread. Work in IO a core runs off its thread (`Core.offload`), a request's `arrive` and a store's
+calls (`Seat.offload`) among it, waits in one queue for one of `offloadThreads` threads the cores
+share, at most `offload_max` calls across the cores, and what it gave comes back to the core
+through a pipe of the core's (`Offload`). A request that streams, its pieces and its pulls enter
+the core's gate as `Streaming.ask` says, and a stream asks for its next part once the socket has taken what it
 wrote (`Streaming.sentDue`). A request that may switch protocols (`Http.Upgrade`) and is answered
 `101` gets its protocol's machine as the gate answers, by the id its head entered with
 (`Cores.Core.protos`); an output that answers that id goes to the machine from then on. The
