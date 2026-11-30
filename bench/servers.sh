@@ -20,7 +20,7 @@ DB_SERVERS=(go-db-read go-db-write go-db-contend go-db-read-exec go-db-write-exe
 # one to a key's counter at SERIALIZABLE; the workload says which key (server_load_args): one
 # key, eight, Zipf's law of exponent 1.1 over 1,024, or each connection its own.
 HOT_IMPLS=(loops tune tunewide tasks lane batch16 batch64 batch256 merge16 merge64 merge256
-  inc inclane incbatch64 go golane64 goinc goincbatch64)
+  inc inclane incbatch64 go golane64 goinc goincbatch64 hot hotbatch64 hotmerge64)
 HOT_WORKLOADS=(one eight zipf apart)
 POOL=${POOL:-64}
 # The requests a Lanes process keeps waiting for a connection of its pool before it answers 503
@@ -92,6 +92,9 @@ hot_argv() {
     lane) SERVER=("${lean[@]}" impl=lane) ;;
     batch[0-9]*) SERVER=("${lean[@]}" impl=lane "batch=${impl#batch}") ;;
     merge[0-9]*) SERVER=("${lean[@]}" impl=lane "batch=${impl#merge}" merge=1) ;;
+    hot) SERVER=("${lean[@]}" impl=hot "cores=$4" batch=1) ;;
+    hotbatch[0-9]*) SERVER=("${lean[@]}" impl=hot "cores=$4" "batch=${impl#hotbatch}") ;;
+    hotmerge[0-9]*) SERVER=("${lean[@]}" impl=hot "cores=$4" "batch=${impl#hotmerge}" merge=1) ;;
     inc) SERVER=("${lean[@]}" impl=inc) ;;
     inclane) SERVER=("${lean[@]}" impl=inc lane=1) ;;
     incbatch[0-9]*) SERVER=("${lean[@]}" impl=inc "batch=${impl#incbatch}") ;;
