@@ -53,18 +53,17 @@ structure Database where
 
 namespace Database
 
-/-- Where a core's loop connects to, of 4 bytes or 16, when a loop can reach PostgreSQL as
-`cfg` asks; else why not: PostgreSQL in the clear at one host given as an address, whatever kind
-of server it is. -/
-def address (cfg : Client.Config) : Except String ByteArray :=
-  if cfg.sslmode != .disable then .error "PostgreSQL is reached with TLS"
-  else if !cfg.moreHosts.isEmpty then .error "PostgreSQL has more than one host"
+/-- Where a core's loop connects to, when a loop can reach PostgreSQL as `cfg` asks: an address
+of 4 bytes or 16, or a name; else why not: PostgreSQL at one host, whatever kind of server it
+is. -/
+def address (cfg : Client.Config) : Except String Typed.Target :=
+  if !cfg.moreHosts.isEmpty then .error "PostgreSQL has more than one host"
   else if cfg.targetSessionAttrs != .any then .error "a kind of PostgreSQL server is asked for"
   else
     match Address.of cfg.host with
-    | .ip (.v4 n) => .ok ⟨((Digits.split 256 4 n.val).map Nat.toUInt8).toArray⟩
-    | .ip (.v6 n) => .ok ⟨((Digits.split 256 16 n.val).map Nat.toUInt8).toArray⟩
-    | .name _ => .error "PostgreSQL's host is a name"
+    | .ip (.v4 n) => .ok (.address ⟨((Digits.split 256 4 n.val).map Nat.toUInt8).toArray⟩)
+    | .ip (.v6 n) => .ok (.address ⟨((Digits.split 256 16 n.val).map Nat.toUInt8).toArray⟩)
+    | .name name => .ok (.name name)
 
 /-- The driver of `p`'s calls on the database. -/
 def driver (db : Database) {Q A : Type} (p : Program Q A)
