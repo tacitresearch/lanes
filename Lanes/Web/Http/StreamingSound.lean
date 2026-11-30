@@ -74,4 +74,20 @@ theorem sentDue_taken {unsent : Bool} {out sent : Nat} (h : sentDue unsent out s
 theorem sentDue_of {out sent : Nat} (h : out ≤ sent) : sentDue true out sent = true := by
   simp [sentDue, h]
 
+/-- A request that may switch, answered `101`, hands its connection to the protocol with what was
+read after its head. -/
+theorem switches_switch {wants : Request → Bool} {seq : Nat} {head : Request} {r : Response}
+    {rest : ByteArray} (hw : wants head = true) (h101 : r.status = 101) :
+    switches wants (.switch seq head r rest) = some (head, r, rest) := by
+  simp [switches, hw, h101]
+
+/-- Only a handing over switches: no other action of a connection gives it to a protocol. -/
+theorem switches_some {wants : Request → Bool} {a : Conn.Action} {x : Request × Response × ByteArray}
+    (h : switches wants a = some x) :
+    ∃ seq, a = .switch seq x.1 x.2.1 x.2.2 ∧ wants x.1 = true ∧ x.2.1.status = 101 := by
+  cases a <;> simp [switches] at h
+  rename_i seq head r rest
+  obtain ⟨⟨hw, h101⟩, rfl⟩ := h
+  exact ⟨seq, rfl, hw, h101⟩
+
 end Lanes.Http.Streaming

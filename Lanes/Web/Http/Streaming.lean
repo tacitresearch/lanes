@@ -67,6 +67,15 @@ def ask (heads : Heads) : Conn.Action → Ask
   | .interim _ bytes | .write _ bytes | .part _ bytes => .write bytes
   | .switch .. | .close => .close
 
+/-- The protocol a connection is handed over to, when the action hands it over, its request may
+switch (`wants`) and was answered `101`: the head, the answer and the bytes read after the head.
+Any other handing over closes the connection (`ask`). -/
+def switches (wants : Request → Bool) : Conn.Action → Option (Request × Response × ByteArray)
+  | .switch _ head response rest =>
+    if wants head && response.status == 101 then some (head, response, rest) else none
+  | .submit .. | .begin .. | .piece .. | .pull .. | .interim .. | .write .. | .part .. | .close =>
+    none
+
 /-- The heads once the gate took what `ask` said, under `id`: a stream's head is kept. -/
 def Heads.after (heads : Heads) (written id : Nat) : Ask → Heads
   | .enter seq .head _ => heads.enter written seq id

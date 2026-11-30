@@ -289,10 +289,12 @@ def python (port : UInt16) (name : String → String) : IO (List (String × Bool
   return [(name "websocket live: Python's websockets client talks to the server",
     out.exitCode == 0 && out.stdout.trimAscii.toString == "ok")]
 
-def liveTest (ioThreads : Nat) : Async (List (String × Bool)) := do
-  let server ← serve (Lanes.Server.system room) bridge { port := 0, ioThreads }
-    (upgrade := some ws.upgrade)
-  let some port := server.port | return [("websocket live: the server reports its port", false)]
+/-- The room over WebSockets, on a server `start` starts, which gives its port and its stop;
+`suffix` names it in each result. -/
+def liveOn (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
+    Async (List (String × Bool)) := do
+  let (port?, stop) ← start
+  let some port := port? | return [("websocket live: the server reports its port", false)]
   let (a, headA) ← openPeer port (handshake)
   let (b, _) ← openPeer port (handshake "x3JJHMbDL1EzLkh9GBhXDw==")
   a.send .text "hi".toUTF8
@@ -324,12 +326,12 @@ def liveTest (ioThreads : Nat) : Async (List (String × Bool)) := do
     "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n")
   let (_, oldVersion) ← openPeer port (handshake (version := "8"))
   let (_, plain) ← openPeer port "GET /else HTTP/1.1\r\nHost: localhost\r\n\r\n"
-  let name := fun (s : String) => if ioThreads == 0 then s else s!"{s} (on {ioThreads} IO threads)"
+  let name := fun (s : String) => if suffix.isEmpty then s else s!"{s} ({suffix})"
   let py ← python port name
   let (d, _) ← openPeer port (handshake)
   d.send .text "still here".toUTF8
   let dHere ← d.until (isText "still here")
-  let stopping ← async server.stop
+  let stopping ← async stop
   let away ← d.until (·.opcode == .close)
   let ended ← within 5000 do
     let ended ← d.ends
@@ -361,7 +363,20 @@ def liveTest (ioThreads : Nat) : Async (List (String × Bool)) := do
 
 def tests : List (String × Bool) := frameTests ++ sessionTests ++ connTests
 
+def onTasks (ioThreads : Nat) : Async (Option UInt16 × Async Unit) := do
+  let server ← serve (Lanes.Server.system room) bridge { port := 0, ioThreads }
+    (upgrade := some ws.upgrade)
+  return (server.port, server.stop)
+
+/-- On two loops, the room's one actor on core 1, so that a socket on core 0 is pushed to from
+the other core. -/
+def onLoops : Async (Option UInt16 × Async Unit) := do
+  let running ← serveActors (Lanes.Server.system room) bridge { port := 0, cores := 2 }
+    (home := fun _ => 1) (upgrade := some ws.upgrade)
+  return (running.port, running.stop)
+
 def live : Async (List (String × Bool)) := do
-  return (← liveTest 0) ++ (← liveTest 2)
+  return (← liveOn "" (onTasks 0)) ++ (← liveOn "on 2 IO threads" (onTasks 2))
+    ++ (← liveOn "on 2 loops" onLoops)
 
 end Tests.WebSocket

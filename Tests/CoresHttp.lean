@@ -96,13 +96,6 @@ def uploads : Async (List (String × Bool)) := do
       answers.all fun (_, count) =>
         count.startsWith "HTTP/1.1 200" && count.endsWith "2\r\n0\n\r\n2\r\n1\n\r\n2\r\n2\n\r\n0\r\n\r\n") ]
 
-/-- Which way `serveSystem` serves, each case. -/
-def tests : List (String × Bool) :=
-  [ ("actors on loops: a server whose requests may not switch protocols serves on loops",
-      (actorsServe false).toBool),
-    ("actors on loops: a server whose requests may switch protocols serves on tasks",
-      (actorsServe true).toBool == false) ]
-
 def live : IO (List (String × Bool)) := do
   return (← (transfers).block) ++ (← (reads).block) ++ (← (refusals).block) ++ (← (uploads).block)
 
