@@ -708,9 +708,11 @@ the store `main` chooses, which makes a driver of each program started on it.
   - The files are those of `sqlite-autoconf-3520000.tar.gz` (SHA-256
     `f6b50b0c103392af32a8be15b2b9d25959de9a00a70c3979128aafeaa5338b3f`), whose `SQLITE_SOURCE_ID`
     is `2026-03-06 16:01:44 557aeb43869d3585137b17690cb3b64f7de6921774daae9e56403c3717dceab6`.
-    That archive was taken from the npm package `sqlite3` 6.0.1, as sqlite.org could not be
-    reached from where it was vendored.
-- **Not checked:** the archive against the hash sqlite.org publishes for the release.
+- **Checked** on 2026-11-30: `https://www.sqlite.org/2026/sqlite-autoconf-3520000.tar.gz`,
+  downloaded from sqlite.org itself, has that SHA-256 and the SHA3-256
+  `45a4911475950ab5fd486afb776102eb29d69e7569b48947f21e3c8501b51822`, and the `sqlite3.c` and
+  `sqlite3.h` in it have the checksums above. The files were first taken from the same archive
+  in the npm package `sqlite3` 6.0.1.
 
 ### SQLite's binding
 
