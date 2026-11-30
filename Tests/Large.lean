@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Tests.Bounds
 import Tests.Cores
 import Tests.Election
+import Tests.Hub
 
 /-! The large versions of the model checks, and the measurements at the bounds (rules 5.11 and
 5.13): `lake exe lanesCheck --large`, run by `.github/workflows/large.yml`. -/
@@ -42,6 +43,10 @@ def tests : IO (List (String × Bool)) := do
     let r := Tests.Election.check {} crashes
     [(s!"election: at most one leader per term with {crashes} crashes, exact ({r.states} states)",
       r.ok && r.witnesses.length == 2)]
-  return bounds ++ fuzz ++ cores ++ election
+  let hub ← timed "hub" fun _ =>
+    let r := Tests.Hub.explore Tests.Hub.largeDepth
+    [(s!"hub: two instances over one store, to depth {Tests.Hub.largeDepth} ({r.states} states), as in lake test",
+      r.bad.isNone && r.seen == Tests.Hub.everySeen)]
+  return bounds ++ fuzz ++ cores ++ election ++ hub
 
 end Tests.Large
