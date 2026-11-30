@@ -132,6 +132,13 @@ def flowTests : List (String × Bool) :=
         && refusal (full.claim 2 0 (at_ 9 15)).2 == some .expired
         && (full.claim 2 0 (at_ 4 40)).2.toOption == some ()
         && refusal ((full.claim 2 0 (at_ 4 40)).1.claim 2 0 (at_ 2 20)).2 == some .expired),
+    ("oauth: a ticket that expires when the state dropped for it does is refused, and a refused "
+        ++ "ticket drops no state",
+      let at_ (n x : Nat) : Ticket := { provider := "id", state := s!"s{n}", expires_ms := x }
+      let one : Used := { states := [("s1", 200)] }
+      refusal (one.claim 1 0 (at_ 2 200)).2 == some .expired
+        && (one.claim 1 0 (at_ 2 201)).2.toOption == some ()
+        && (one.claim 1 100 (at_ 3 100)).1.states == [("s1", 200)]),
     ("oauth: over a run, a state is accepted once however often its ticket comes",
       acceptedStates 4 [(1, t), (1, t), (2, ticketOf 1 0), (3, t)] == [t.state, (ticketOf 1 0).state]),
     ("oauth: the provider's answer is a code and the state, or an error",
@@ -375,7 +382,9 @@ def claimTests : List (String × Bool) :=
       (DisplayName.of? "Ada").isSome && (DisplayName.of? "").isNone
         && (DisplayName.of? "a\nb").isNone && (DisplayName.of? "a\u2066b").isNone
         && (DisplayName.of? (String.ofList (List.replicate 65 'a'))).isNone
-        && (DisplayName.of? "\u00e9\u00e8").isSome) ]
+        && (DisplayName.of? "\u00e9\u00e8").isSome
+        && !DisplayName.allowed '\x7f' && !DisplayName.allowed '\u202a' && DisplayName.allowed '~'
+        && DisplayName.allowed '\u2030') ]
 
 def edgeTests : List (String × Bool) :=
   let r : Request := {

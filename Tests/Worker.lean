@@ -459,9 +459,11 @@ def scheduleProps : List (Check.Property W) :=
 
 /-- A schedule beside a service that honours keys, answers lost and attempts refused or not
 answered, with no crash: each run takes effect at most once, and the second run takes effect
-after the first. -/
+after the first. It reaches 63,424 states; the bound turns a worker whose state space has no end
+into a failure, not a run that hangs. -/
 def scheduledNoCrash :=
-  Check.system (worker 1000) { driver := (worldSchedule [0, 10, 20]).driver (samples true) } scheduleProps {}
+  Check.system (worker 1000) { driver := (worldSchedule [0, 10, 20]).driver (samples true) } scheduleProps
+    { maxStates := 100000 }
 
 /-- The same with a crash of the worker and a restart of the process, and no answer of the store
 lost. A crash loses the answer the worker holds, and the run is attempted again, under its key,
@@ -710,10 +712,56 @@ def sesTests : List (String × Bool) :=
       (s!"worker beside ses: with two attempts a message may be sent twice ({twice.states} states)",
         twice.ok && twice.witnesses.length == 1) ]
 
+/-! ## One step at a time -/
+
+/-- The worker stepped on `inputs` from `s`: its state and the effects of the last step. -/
+def stepAll (cfg : Worker.Config Bool) (s : Worker.State) (inputs : List WIn) :
+    Worker.State × List (Worker.Eff String Queue.Enqueued String Bool) :=
+  inputs.foldl (fun (s, _) i => Worker.step cfg s i) (s, [])
+
+/-- The calls to the store among `effects`. -/
+def storeCalls (effects : List (Worker.Eff String Queue.Enqueued String Bool)) : List (Db.Call (String ⊕ Req)) :=
+  effects.filterMap fun
+    | .emit (.store c) => some c
+    | _ => none
+
+def listings (effects : List (Worker.Eff String Queue.Enqueued String Bool)) : Nat :=
+  (storeCalls effects).countP (·.request matches .inr (.due ..))
+
+def jobOf (id : Int64) : Job String :=
+  { id, key := "k", work := "w", due_ms := 0, status := .pending, attempts := 1, lease := 1 }
+
+def stepTests : List (String × Bool) :=
+  let c := config
+  let answer (id : Nat) (a : Ans String) : WIn := .store ⟨id, .committed (.inr a)⟩
+  let roomless : Worker.State := { claims := [(0, 0), (1, 0)], listed := [7] }
+  let (afterFull, _) := stepAll c roomless [answer 0 (.claimed (some (jobOf 5)))]
+  [ ("worker step: each call to the store has a number of its own",
+      (storeCalls (stepAll c {} [.submit "a"]).2).map (·.id) == [0]
+        && (storeCalls (stepAll c {} [.submit "a", .submit "b"]).2).map (·.id) == [1]),
+    ("worker step: a listing not answered in `claim_ms` is given up on at `claim_ms`, not before",
+      listings (stepAll c {} [.tick 0 0]).2 == 1
+        && listings (stepAll c {} [.tick 0 0, .tick 999 0]).2 == 0
+        && listings (stepAll c {} [.tick 0 0, .tick 1000 0]).2 == 1),
+    ("worker step: a listing that failed is over, and the next tick lists again",
+      listings (stepAll c {} [.tick 0 0, .store ⟨0, .failed .unavailable⟩, .tick 1 0]).2 == 1),
+    ("worker step: `finish_max` answers are a batch, written while an attempt is still out",
+      let one : Worker.Config Bool := { c with finish_max := 1 }
+      let busy : Worker.State := { running := [⟨1, 1, 0⟩, ⟨2, 1, 0⟩] }
+      (storeCalls (stepAll one busy [.ran 1 1 (.answer true)]).2).any
+        (·.request matches .inr (.finish ..))),
+    ("worker step: a batch recorded is over: its answers leave, and its place is free",
+      let out : Worker.State := { finish := some (0, 0), sent := [⟨1, 1, .ok⟩], nextCall := 1 }
+      let (s, _) := stepAll c out [answer 0 (.finished [true])]
+      s.finish.isNone && s.sent.isEmpty),
+    ("worker step: a job chosen when there is no room is dropped, not claimed later",
+      afterFull.listed.isEmpty
+        && (storeCalls (stepAll c afterFull [answer 1 (.claimed none)]).2).isEmpty) ]
+
 def tests : List (String × Bool) :=
   let plain := check [0, 200] ["a"] false 1 1
   let lost := check [0, 200] ["a"] true 0 0 1000 [retried, notCounted]
-  transactionTests ++ sesTests ++ twoWorkerTests ++ placeTests ++
+  transactionTests ++ sesTests ++ twoWorkerTests ++ placeTests ++ stepTests ++
   [ (s!"worker: only jobs that committed are attempted, each under its key once at the service, "
         ++ s!"a job done was taken; with a crash and a restart ({plain.states} states)",
       plain.ok && plain.witnesses.length == 2),

@@ -85,7 +85,14 @@ def modelTests : List (String × Bool) :=
     ("multipart model: a Complete answered for a part never sent, or out of order, is not allowed",
       !run (begun ++ [call 1 (.part 7 1 p1), call 2 (.complete () 7 listing), ans 2 .completed])
         && !run (parts ++ [call 3 (.complete () 7 listing.reverse), ans 3 .completed])
-        && !run (parts ++ [call 3 (.complete () 7 [(1, tag p2)]), ans 3 .completed])),
+        && !run (parts ++ [call 3 (.complete () 7 [(1, tag p2)]), ans 3 .completed])
+        && !run (parts ++ [call 3 (.complete () 7 [(1, tag p1), (1, tag p1)]), ans 3 .completed])),
+    ("multipart model: a call answered is no longer open",
+      let s := Multipart.server tag
+      (s.answer (s.receive s.init ⟨0, 1000, .create ()⟩) 0 (.created 7)).any (·.open_.isEmpty)),
+    ("multipart: a 500 is an error that may pass, a 404 is not",
+      Lanes.S3.Multipart.Flow.transient (.refused 500 "InternalError")
+        && !Lanes.S3.Multipart.Flow.transient (.refused 404 "NoSuchUpload")),
     ("multipart model: a part whose answer was lost may be there, and a Complete lost may have taken effect",
       run (begun ++ [call 1 (.part 7 1 p1), lost 1, call 2 (.part 7 2 p2), lost 2,
           call 3 (.complete () 7 listing), lost 3, call 4 (.get ()), ans 4 (.found [p1, p2])])

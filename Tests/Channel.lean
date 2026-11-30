@@ -99,6 +99,17 @@ def tests : List (String × Bool) :=
         && next (Decrypted.of (.mk #[1]) true) == .give (.mk #[1])),
     ("channel: a short read shows a socket empty only in the clear and before the peer hung up",
       drained false false 4 3 && !drained true false 4 3 && !drained false true 4 3
-        && !drained false false 4 4) ]
+        && !drained false false 4 4),
+    ("channel: a read that finds nothing leaves the connection waiting for the loop",
+      let read (r : Reading) := [ReadEvent.arrive 2, .read 2, .read 2, .read 2].foldl Reading.step r
+      !(read { tls := false }).readable && (read { tls := false }).given == 2
+        && !(read { tls := true }).readable),
+    ("channel: a byte taken, the connection closed and the peer gone: the socket closes clean; "
+      ++ "with the byte unsent it waits, and a broken socket drops it",
+      let run (events : List EndEvent) := events.foldl Ending.step { tls := false }
+      let done := run [.write, .close, .take, .peerEnds, .settle]
+      let broken := run [.write, .broken]
+      done.closed && done.clean && !(run [.write, .close, .peerEnds, .settle]).closed
+        && broken.broken && broken.closing && broken.dropped == 1 && broken.unsent == 0) ]
 
 end Tests.Channel
