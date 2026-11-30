@@ -8,11 +8,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 Text that is derived from other files, so that no one types it and two branches never edit it
 by hand: the line counts in `TRUSTED.md` (`` `path.lean`, N lines `` or `` `path.c`, N lines ``),
-from the files.
+from the files, and the README's trusted-line total, the number `lanes stats` prints.
 
-Every line written is about one file. No line holds a count or a total over the repository, so
-two branches that change different files never change the same line, and git merges them.
-`lanes stats` prints the total.
+Every line written is about one file, except the README's total: it is the one total over the
+repository that a committed file holds. Two branches that change different trusted files both
+change it, and the conflict is resolved by running `lanes lint --fix`.
 
 A plan is the edits that would make the files agree, and the findings no edit can fix. `lanes
 lint` reports the edits as findings; `lanes lint --fix` performs them.
@@ -157,10 +157,41 @@ def trustedTotal (root : System.FilePath) : IO (Nat × Nat) := do
     if let some text ← readIfExists (root / path) then total := total + lineCount text
   return (paths.length, total)
 
+/-! ## The README's trusted-line total -/
+
+/-- What follows the total in the README's sentence that gives it, on the total's line. -/
+def readmeTotalTail : String := " lines as `lake exe lanes stats` prints it"
+
+/-- `readme` with the number before each `readmeTotalTail` written as `total`, and the numbers
+it held there. -/
+def rewriteReadmeTotal (readme : String) (total : Nat) : String × List String :=
+  let parts := readme.splitOn readmeTotalTail
+  let n := parts.length - 1
+  let numeral := fun (c : Char) => c.isDigit || c == ','
+  let cut := fun (part : String) =>
+    let cs := part.toList.reverse
+    (String.ofList (cs.dropWhile numeral).reverse, String.ofList (cs.takeWhile numeral).reverse)
+  let pieces := (parts.take n).map cut
+  (readmeTotalTail.intercalate (pieces.map (·.1 ++ withCommas total) ++ parts.drop n),
+    pieces.map (·.2))
+
+def readmePlan (root : System.FilePath) : IO Plan := do
+  let some readme ← readIfExists (root / "README.md") | return {}
+  let total := (← trustedTotal root).2
+  let (rewritten, held) := rewriteReadmeTotal readme total
+  if held.isEmpty then
+    if occursIn "`lake exe lanes stats`".toUTF8 readme.toUTF8 then
+      return { problems := [("README.md", 1, "trusted-total",
+        s!"`lake exe lanes stats` is named with no total before it: write `N{readmeTotalTail}` on one line")] }
+    return {}
+  let edits ← writeIfChanged root "README.md" rewritten "trusted-total"
+    s!"the README gives {", ".intercalate held} trusted lines, and `lanes stats` counts {withCommas total}: run `lake exe lanes lint --fix`"
+  return { edits }
+
 /-! ## Applying a plan -/
 
 def plan (root : System.FilePath) : IO Plan :=
-  trustedPlan root
+  return (← trustedPlan root) ++ (← readmePlan root)
 
 def Edit.describe (e : Edit) : String :=
   s!"{e.path}: rewritten"

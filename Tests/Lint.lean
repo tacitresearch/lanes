@@ -40,6 +40,34 @@ def fixTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ("lint --fix: the count is the file's", trusted == "| The shell | `Shell.lean`, 60 lines | |\n"),
     ("lint --fix: the README holds no total", readme == "Trusted code.\n")]
 
+def totalTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  project root
+  discard <| lint root { fix := true }
+  let says := fun (n : String) => s!"Trusted: {n} lines as `lake exe lanes stats` prints it.\n"
+  write root "README.md" (says "1,234")
+  let stale ← lint root
+  let fixed ← lint root { fix := true }
+  let readme ← read root "README.md"
+  let again ← lint root { fix := true }
+  write root "Shell.lean" (String.join (List.replicate 1001 "-- a line\n"))
+  let grown ← lint root { fix := true }
+  let readmeGrown ← read root "README.md"
+  let wrapped := "Trusted: 1,001 lines as `lake exe lanes stats`\nprints it.\n"
+  write root "README.md" wrapped
+  let broken ← lint root { fix := true }
+  return [
+    ("lint trusted-total: a README total that is not what `lanes stats` counts is reported",
+      rules stale == ["trusted-total"]),
+    ("lint trusted-total: --fix writes the count, and a second run changes nothing",
+      fixed.findings.isEmpty && readme == says "60" && again.fixed.isEmpty && again.findings.isEmpty),
+    ("lint trusted-total: --fix follows the trusted files, with commas",
+      grown.findings.isEmpty && readmeGrown == says "1,001"),
+    ("lint trusted-total: a total its sentence no longer gives on one line is a finding --fix cannot repair",
+      rules broken == ["trusted-total"] && broken.fixed.isEmpty),
+    ("lint trusted-total: the number before the sentence is replaced, and what it held is told",
+      Generated.rewriteReadmeTotal (s!"a {says "7"}b {says ""}") 1587
+        == (s!"a {says "1,587"}b {says "1,587"}", ["7", ""]))]
+
 def citing : String :=
   "See `Lanes/A.lean`, `Lanes/{A,B}.lean` and `Lanes/`.\n"
     ++ "Gone: `Lanes/Gone.lean`, and `Lanes/{A,Lost}.lean`.\n"
@@ -356,10 +384,11 @@ def tests : IO (List (String × Bool)) := do
   let seventh ← Tests.Live.scratch "lint"
   let eighth ← Tests.Live.scratch "lint"
   let ninth ← Tests.Live.scratch "lint"
+  let tenth ← Tests.Live.scratch "lint"
   try
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
-      ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth)
+      ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
         && Generated.withCommas 1000000 == "1,000,000"),
@@ -375,7 +404,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end Tests.Lint

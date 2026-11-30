@@ -215,7 +215,7 @@ def checkSchema (s : Session) (schema : Schema) : Async (List String) := do
   let b ← s.exec (.statement Sql.keysQuery)
   match Sql.rowsOf a, Sql.rowsOf b with
   | some columns, some keys => return Sql.catalogDiff schema columns.rows keys.rows
-  | some _, none | none, _ => return [s!"the catalog: {repr a}, {repr b}"]
+  | some _, none | none, some _ | none, none => return [s!"the catalog: {repr a}, {repr b}"]
 
 /-- How the tables `schema` names differ from the database's (`Postgres.Sql.tablesDiff`). -/
 def checkTables (s : Session) (schema : Schema) : Async (List String) := do
@@ -223,7 +223,7 @@ def checkTables (s : Session) (schema : Schema) : Async (List String) := do
   let b ← s.exec (.statement Sql.keysQuery)
   match Sql.rowsOf a, Sql.rowsOf b with
   | some columns, some keys => return Sql.tablesDiff schema columns.rows keys.rows
-  | some _, none | none, _ => return [s!"the catalog: {repr a}, {repr b}"]
+  | some _, none | none, some _ | none, none => return [s!"the catalog: {repr a}, {repr b}"]
 
 def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List String) := do
   if sequences.isEmpty then return []
