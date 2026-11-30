@@ -120,6 +120,13 @@ another's key. -/
 def lastKey (db : Db.Db) : Bool :=
   (rowsOf keys.rows db).all fun (k, _) => (rowsOf members db).any fun m => k == keyOf m.name m.lastSeq
 
+/-- `bob`'s API change of a later `seq` is remembered and the first one's is not: what `oneKey`
+and `lastKey` hold of is reached (rule 5.3). -/
+def replaced (db : Db.Db) : Bool :=
+  (rowsOf members db).any fun m => m.name == bob.val && m.lastSeq > 1 &&
+    (rowsOf keys.rows db).any (·.1 == keyOf m.name m.lastSeq) &&
+    !(rowsOf keys.rows db).any (·.1 == keyOf m.name 1)
+
 def answers (w : W) : List (Nat × Response) := w.driver.1.answered
 
 def replyOf (w : W) (n : Nat) : Option Reply := ((answers w).find? (·.1 == n)).map (·.2.reply)
@@ -188,6 +195,8 @@ def botClaims : List (Check.Property W) :=
     .always "another change with a used seq is refused" fun w => (replyOf w 9).all (· == .reused),
     .always "a token of another generation is refused" fun w => (replyOf w 10).all (· == .badToken),
     .sometimes "the window is full" fun w => replyOf w 8 == some .rateLimited,
+    .sometimes "an API change is remembered under a later seq, the earlier one's forgotten" fun w =>
+      someDb w replaced,
     .sometimes "a retry is answered as the first" fun w =>
       (replyOf w 4).isSome && replyOf w 4 == replyOf w 5 ]
 
@@ -405,7 +414,9 @@ def live : IO (List (String × Bool)) := do
   Rookery.Live.run dir pg
 
 /-- The invariant, tried from every small database that satisfies it, reachable or not. Columns
-that no transaction decides by take one value. -/
+that no transaction decides by take one value. The bounds are 1, where the model check's are 2,
+so that a database of two rows can already be at a bound: a third post in a window, or a second
+failed log-in, is then a step from it. -/
 def found (rows_max work_max : Nat) : Find.Report :=
   let config : Config := { config with
     maxPerWindow := 1, maxPerWindow_lt := by decide, maxFailures := 1, maxFailures_lt := by decide }

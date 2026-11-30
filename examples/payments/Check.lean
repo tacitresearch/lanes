@@ -325,7 +325,10 @@ def live : IO (List (String × Bool)) := do
     try flow pg migrations stripe finally stripe.stop
 
 /-- The invariant of the store's transactions, the shop's and the worker's, tried from every
-small database that satisfies it, reachable or not: two orders, and a job for each. -/
+small database that satisfies it, reachable or not: two orders, and a job for each. `Keyed` reads
+a job's key, work and period only, so the other columns take one value each (`every_ms` 0, a
+job that runs once, which `Keyed` requires), and its status one open (pending, 0) and one closed
+(failed, 2), so that the search has few rows and ends in seconds. -/
 def found (rows_max work_max : Nat) : Find.Report :=
   let pools : Pools := { ints := [0, 1], texts := ["a"] }
   let works := [0, 1].map fun order => Value.text (chargePayload.encode { order, amount := 1, placed_ms := 0 })
@@ -343,4 +346,4 @@ def main (args : List String) : IO UInt32 := do
   let checked := check
   Lanes.Testing.report args ([Lanes.Testing.Result.check
     "payments: no order charged twice, and an order paid has a payment that succeeded"
-    checked checked.renderSystem, (found 2 400000).result keeps] ++ Lanes.Testing.Result.tests (webTests ++ (← live)))
+    checked checked.renderSystem, (found 2 600000).result keeps] ++ Lanes.Testing.Result.tests (webTests ++ (← live)))
