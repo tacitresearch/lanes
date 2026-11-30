@@ -68,11 +68,15 @@ reply, or with `504` when its deadline passes first (`Http.Direct.World.Run.pend
 specification). `docs/CLAIMS.md` gives the premises. A core has a gate, a share of the pool and connections of
 its own, and nothing a request touches leaves its thread.
 
-An application whose system is more than the relay runs on the runtime, behind the same gate
-(`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's application that
-asks what a loop does not do: TLS to its clients or to PostgreSQL, a name to look up for
-PostgreSQL, streams, or work in IO before a request (`arrive`). `Http.serveCalls` then
-serves the relay as an actor on tasks (`Http.serveHandler`).
+An application whose system is more than the relay runs its actors on the same cores
+(`Http.serveSystem`, `Http.serveActors`): each loop's thread is also a core of
+`Lanes/Runtime/IO/Cores.lean`, each actor lives on one core, and a message, an input or a
+response for another core crosses through that core's bounded mailbox (`Lanes.Mailbox`). Where
+loops do not serve, streams or a protocol switch, the actors run on the runtime on tasks, behind
+the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's
+application that asks what a loop does not do: TLS to PostgreSQL, a name to look up for
+PostgreSQL, or streams.
+`Http.serveCalls` then serves the relay as an actor on tasks (`Http.serveHandler`).
 
 An effect is a row.
 
@@ -130,9 +134,10 @@ the axiom gate that lists its theorems.
 - **Actors and the semantics**: an actor is `init`, `step` and `recover`, and one function,
   `SysState.step`, says what a system of actors does under an environment model. `Lanes/Core/`,
   `Lanes/Proof/`. Gates: `Tests/Axioms/Core.lean`, `Tests/Axioms/Proof.lean`.
-- **The kernel and the runtime**: a system runs in one process, its actors free on worker
-  threads. The scheduler's decisions are pure functions, and the kernel is the same decisions on
-  one thread. `Lanes/Runtime/`, `Lanes/Runtime/IO/Shell.lean`. Gate:
+- **The kernel and the runtime**: a system runs in one process, its actors on cores, each
+  actor on one (`Lanes/Runtime/Cores.lean`, `Lanes/Runtime/IO/Cores.lean`), or free on worker
+  threads (`Lanes/Runtime/IO/Shell.lean`). The scheduler's decisions are pure functions, and the
+  kernel is the same decisions on one thread. `Lanes/Runtime/`. Gate:
   `Tests/Axioms/Runtime.lean`.
 - **Composition: joins**: `System.join` makes two systems one, routing an output of one to the
   other as a message. `Lanes/Core/Join.lean`, `Lanes/Proof/{JoinSound,MapIOSound}.lean`,

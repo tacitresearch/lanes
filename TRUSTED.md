@@ -61,9 +61,27 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - With `record`, the record is in the order inputs and steps happened.
   - `Runtime.hasRecovered` and `Runtime.depth` read and change nothing.
 
+### Actors on loops
+
+`Lanes/Web/IO/Actors.lean`, 92 lines
+
+- **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
+  whose wake is the loop's pipe. `Http.serveSystem` serves on loops unless the server streams or
+  a request may switch protocols, and then on tasks.
+- **Trusted:**
+  - An admitted input goes to its actor's core by `Cores.Host.input`, on the thread of the core
+    whose gate admitted it.
+  - A response goes to the core whose gate waits for it, `Cores.coreOf` of its id: on the same
+    core at once, on another through that core's mailbox of answers, which holds `maxPending`
+    and is drained at each turn of its loop. One past that is dropped, and its request is
+    answered `504` at its deadline.
+  - An output that answers no request goes to `onOutput` on the thread of the core that put it
+    out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
+- **Not tested:** a full mailbox of answers; a refusal of an input by another core over HTTP.
+
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 466 lines
+`Lanes/Runtime/IO/Cores.lean`, 490 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -136,13 +154,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 884 lines\
+`Lanes/Web/IO/Cores.lean`, 962 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 331 lines
 
-- **Does:** `Http.serveCores` serves an application whose logic is a handler on threads, each
-  on a CPU of its own with a loop over its sockets, and one more that accepts. The C binds
+- **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
+  sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
+  for `Http.serveCores` an application whose logic is a handler, for `Http.serveActors` a host
+  of actors. The C binds
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
   `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
@@ -180,8 +200,14 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     A read of the socket is fed to the session whole, and the socket is read only when the
     session has nothing to give. Without `tls` nothing of TLS is loaded or called.
   - *The path.* Each core is one `Http.Direct.World`: it has its own gate, with an equal share
-    of `maxPending`, and its own ids, a stride of 2^48 apart. Each call it starts is the one
-    `Direct.admitted` returned, and each reply it hands the gate is that call's, once.
+    of `maxPending`, and its own ids, a stride of 2^48 apart (`Cores.idSpan`). Each call it
+    starts is the one `Direct.admitted` returned, and each reply it hands the gate is that
+    call's, once, as `Direct.replied` reads it.
+  - *Refused.* An input that what stands behind the gate refuses is answered `503`: the gate
+    arms a request right after it forwards its input, and the core answers that request.
+  - *Wake.* Each core has a pipe made before any core starts, which wakes its loop from any
+    thread: for offloaded work and for what stands behind the gate. At each turn of its loop
+    the core lets what stands behind the gate do its work (`Behind.turn`).
   - *Deadlines.* Each tick, `tick_ms` apart, a core passes every deadline that has passed to
     its connection or to the gate, breaks a connection whose client has not taken what was
     written for `write_ms`, and closes one that lingered `linger_ms`.
