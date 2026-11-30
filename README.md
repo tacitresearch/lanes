@@ -15,54 +15,45 @@ faster than anyone can review it, so a program is built from pieces small enough
 
 ## The idea
 
-A program is a set of steps. A step is a pure function from some state and an input to a new
-state and a list of effects. It decides, and the runtime acts: a step never waits, locks or
-performs IO. So a step can be run as a function in a test, explored by the model checker, and
-proved, and the code that runs in production is the code that was checked.
-
-State lives in one of two places, and each has its kind of step:
-
-- **The store** holds rows that outlive the process. Its step is a transaction, run at
-  `SERIALIZABLE`: transactions run at once and take effect in some serial order.
-- **An actor** holds state in memory, for as long as the process lives. Its step takes one
-  message. A connection is the same kind of owner: its state is the protocol's, and its step
-  takes one I/O event.
-
-What an invariant mentions belongs to one owner, so one step can keep it, and steps on
-different owners run in parallel on all the cores.
-
-### The loop every program runs
+Every part of a program that decides is a pure step: state and an input in, a new state and a
+list of effects out. The runtime performs the effects, and what comes back is a new input. A
+step never waits, locks or performs IO, so it can be run as a function in a test, explored by the
+model checker and proved, and the code that runs is the code that was checked.
 
 ```mermaid
 flowchart LR
-  outside([the outside world:<br/>sockets, clocks, files,<br/>databases, services]) -- "bytes, events" --> adapter["adapter<br/>parses once"]
-  adapter -- typed input --> step["step, pure:<br/>state + input →<br/>state + effects"]
-  step -- effects --> runtime["runtime<br/>performs them"]
-  runtime -- requests --> outside
-  runtime -- "answers come back<br/>as inputs" --> step
+  outside([the outside world:<br/>sockets, clocks, files,<br/>databases, services]) -- "bytes, events" --> inbound["inbound adapter<br/>parses once"]
+  inbound -- typed input --> step["step, pure:<br/>state + input →<br/>state + effects"]
+  step -- effects --> outbound["runtime and<br/>outbound adapters<br/>perform them"]
+  outbound -- requests --> outside
+  outbound -- "answers come back<br/>as inputs" --> step
 ```
 
-- **An adapter** turns bytes into a typed input once, at the edge: a request, a message, a timer,
-  a database's answer. Raw strings and secrets stay at the edge; the step sees facts.
-- **A step** decides, and nothing else. It cannot wait, lock or perform IO, so it can be run as
-  a function, explored by the checker and proved.
-- **The runtime** performs the effects: it sends, stores, calls out and sets timers. What comes
-  back is a new input to a step, so work that waits is two steps joined by a message.
+### Two owners of state
 
-### Deciding where state lives
+- **An actor** owns memory. Its step takes one message. Its state lasts as long as the process.
+- **The store** owns rows. Its step is a transaction at `SERIALIZABLE`. Its rows survive a restart
+  and are shared by every process.
 
-For each piece of state, ask in order:
+What an invariant mentions belongs to one owner, so one step can keep it.
 
-1. **Must it survive a restart, or must several processes agree on it?** Put it in a table, and
-   change it in one transaction.
-2. **Must something happen in the outside world because of it, exactly once?** Write a row to an
-   outbox in that same transaction. A worker performs it and records the answer.
-3. **Must other connections see it as it happens?** Write a row to a feed in that same
-   transaction. Each process delivers it to the connections it holds.
-4. **Otherwise**, if it is safe to lose, keep it in an actor.
+### Two kinds of edge
 
-When one row takes too many writes, or one step is slow, Lanes has tools for it: lanes for hot
-keys (`Lanes/Db/HotRows.lean`) and offloading. `docs/ARCHITECTURE.md` has the model in full.
+- **An inbound adapter** turns bytes into a typed input, once: a request, a message, a timer, a
+  database's answer. Raw strings and secrets stay at the edge.
+- **An outbound adapter** performs an effect, such as a payment or an email, with an id and a
+  deadline, and its answer comes back as an input.
+
+### One pattern: a transaction writes a row, and something reacts
+
+A decision that must reach beyond the transaction is a row written in the same commit, so it
+exists exactly when the decision does.
+
+- **An outbox row**: a worker performs it through an outbound adapter, once per idempotency key,
+  and records the answer.
+- **A feed row**: each process pushes it to the live connections it holds.
+
+`docs/ARCHITECTURE.md` has the model in full.
 
 ### Writing code for Lanes
 
@@ -168,15 +159,8 @@ outlive it, or that several instances must agree on, lives in PostgreSQL
 
 ## Performance
 
-`bench/README.md` has the benchmark beside Go's `net/http`: the method, the settings and every
-figure with its date, commit and machine.
-
-- On a c7a.16xlarge on 2026-11-29, at 256 connections, one Lanes process on loops served 151,778
-  database reads a second on 13.6 cores, and 32,020 writes. Go served 127,810 reads on 25.1 cores,
-  and 32,054 writes (commit `76ca9628`).
-- That is the loop a core. Actors, streams, WebSockets and TLS run on the loops too. What still
-  runs on tasks, which use few cores, is a view of actors, `Runtime.start` called directly, and
-  SQLite (`docs/DEPLOY.md`).
+One Lanes process served 151,778 database reads a second on 13.6 cores where Go served 127,810 on
+25.1, on the same machine. `bench/README.md` has the method, the settings and every figure.
 
 ## Quick start
 
