@@ -530,6 +530,37 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Http.percentEncode_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.percentEncode_plain
 
+-- Lanes.Lib.Net.ChannelSound
+/-- info: 'Lanes.Channel.Reading.sound_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Channel.Reading.sound_run
+
+/-- info: 'Lanes.Channel.Ending.sound_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Channel.Ending.sound_run
+
+/-- info: 'Lanes.Channel.settle_ready' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Channel.settle_ready
+
+/-- info: 'Lanes.Channel.settle_farewell' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Channel.settle_farewell
+
+/-- info: 'Lanes.Channel.settle_clear' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Channel.settle_clear
+
+/-- info: 'Lanes.Channel.drained_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Channel.drained_iff
+
+/-- info: 'Lanes.Channel.next_give' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Channel.next_give
+
+/-- info: 'Lanes.Channel.next_failed' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Channel.next_failed
+
+/-- info: 'Lanes.Channel.next_socket' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Channel.next_socket
+
+/-- info: 'Lanes.Channel.of_empty' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Channel.of_empty
+
 -- Lanes.Lib.Net.UrlSound
 /-- info: 'Lanes.Url.parse_print' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Url.parse_print

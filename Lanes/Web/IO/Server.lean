@@ -278,6 +278,26 @@ private def Desk.apply {σ : Signature} (d : Desk) (due_ms : Nat) :
     let (d, later) := d.apply due_ms acts
     (d, now ++ later)
 
+/-- Wait for SIGHUP, from `next` on, and `reload` at each, until `hup` is stopped. A reload that
+fails is said on stderr, with OpenSSL's reason, and changes nothing. -/
+private def reloadOnHangup (reload : IO Unit) (hup : Signal.Waiter) (next : AsyncTask Int) :
+    Async Unit := do
+  let mut next := next
+  repeat
+    let some _ ← (try some <$> await next catch _ => pure none) | break
+    try reload
+    catch e => IO.eprintln s!"lanes: the TLS certificate and key were not reloaded: {e}"
+    next ← hup.wait
+
+/-- `act`, with `reload`, if there is one, run at each SIGHUP meanwhile. -/
+def onHangup (reload : Option (IO Unit)) (act : Async Unit) : Async Unit := do
+  let some reload := reload | act
+  let hup ← Signal.Waiter.mk .sighup true
+  let first ← hup.wait
+  background (reloadOnHangup reload hup first)
+  try act
+  finally hup.stop
+
 /-- The runtime is private because the gate answers each request once only if request ids are
 never reused, and the server is what allocates them. -/
 structure Server (system : System τ) [Hashable τ.Id] where
@@ -892,17 +912,6 @@ def trace (server : Server system) : BaseIO (Array (Event τ)) :=
 def wait (server : Server system) : Async Unit := do
   discard <| await server.down.result?
 
-/-- Wait for SIGHUP, from `next` on, and at each `reloadTls`, until `hup` is stopped. A reload
-that fails is said on stderr, with OpenSSL's reason, and changes nothing. -/
-private def reloadOnHangup (server : Server system) (hup : Signal.Waiter) (next : AsyncTask Int) :
-    Async Unit := do
-  let mut next := next
-  repeat
-    let some _ ← (try some <$> await next catch _ => pure none) | break
-    try server.reloadTls
-    catch e => IO.eprintln s!"lanes: the TLS certificate and key were not reloaded: {e}"
-    next ← hup.wait
-
 private def awaitStop (server : Server system) (drain_ms : Nat) (listening : IO Unit) :
     Async Unit := do
   if (← awaitStopSignal server.wait listening).isSome then return
@@ -927,12 +936,7 @@ once (`awaitStopSignal`). A server with TLS also reloads its certificate and key
 (`reloadTls`). `listening` runs once the signals are caught. -/
 def stopOnSignal (server : Server system) (drain_ms : Nat) (listening : IO Unit := pure ()) :
     Async Unit := do
-  let hangup ← server.identity.mapM fun _ => Signal.Waiter.mk .sighup true
-  if let some hup := hangup then
-    let first ← hup.wait
-    background (reloadOnHangup server hup first)
-  try awaitStop server drain_ms listening
-  finally if let some hup := hangup then hup.stop
+  onHangup (server.identity.map fun _ => server.reloadTls) (awaitStop server drain_ms listening)
 
 /-- Hand the system behind the gate an input that is not a request, such as an adapter's answer.
 `false` if the runtime's inbox is full. A request
