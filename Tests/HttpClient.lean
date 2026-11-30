@@ -618,6 +618,36 @@ def deadlineTest : Async (List (String × Bool)) := do
       | some before, some after => after < before + calls
       | _, _ => true) ]
 
+def sized (size : Nat) : ByteArray :=
+  bytes s!"HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n" ++ ⟨Array.replicate size 120⟩
+
+/-- The fastest of three fetches from `port`, in milliseconds, or `none` if one did not bring
+back `size` bytes. -/
+def fetchTime (port : UInt16) (size : Nat) : IO (Option Nat) := do
+  let mut best : Option Nat := none
+  for _ in [0:3] do
+    let start ← IO.monoMsNow
+    let r ← Client.fetch port (get []) { timeout_ms := 20000, maxResponseBytes := size + 1024 }
+    let elapsed_ms := (← IO.monoMsNow) - start
+    unless r.status == 200 && r.body.size == size do return none
+    best := some (min elapsed_ms (best.getD elapsed_ms))
+  return best
+
+/-- A socket's `recv?` gives at most 65536 bytes, so 32 MiB arrive in at least 512 pieces. -/
+def piecesTest : Async (List (String × Bool)) := do
+  let small := 8 * 1048576
+  let (smallServer, smallPort) ← holding (sized small)
+  let (largeServer, largePort) ← holding (sized (4 * small))
+  let smallTime ← fetchTime smallPort small
+  let largeTime ← fetchTime largePort (4 * small)
+  smallServer.close
+  largeServer.close
+  return [(s!"http client: a response of 32 MiB over a socket takes under 6 times one of 8 MiB "
+      ++ s!"({largeTime} ms against {smallTime} ms)",
+    match smallTime, largeTime with
+    | some s, some l => l < 6 * max s 5
+    | _, _ => false)]
+
 def live : Async (List (String × Bool)) := do
   let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge { port := 0 }
   let some tcpPort := server.port | return [("http client: the server reports its port", false)]
@@ -644,6 +674,6 @@ def live : Async (List (String × Bool)) := do
     ("http client: a closed port and a bad address are reported as no answer",
       statuses.lookup 2 == some none && statuses.lookup 3 == some none),
     ("http client: the real service does only what its model allows", world.allows events),
-    ← timedChunks 20000 ] ++ (← framingTest) ++ (← deadlineTest)
+    ← timedChunks 20000 ] ++ (← framingTest) ++ (← deadlineTest) ++ (← piecesTest)
 
 end Tests.HttpClient
