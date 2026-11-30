@@ -777,7 +777,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 248 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 259 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`examples/todo-db` chooses it so; what `lanes new` writes refuses it): its connections,
@@ -800,7 +800,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     with a chance of about n · `Config.block` / 256 in 2^43, four times the store in memory's by
     default.
   - `start` runs the migrations and makes the store's tables in one `BEGIN IMMEDIATE`
-    transaction, so instances started at once on one file run each migration once.
+    transaction, so instances started at once on one file run each migration once. It reads
+    the migrations recorded, with their hashes, in that transaction, and sends what
+    `Store.migrationSteps` gives, in order, or nothing when it refuses.
 - **Not tested:** a connection replaced after a `ROLLBACK` failed; a loss of power.
 
 ### The worker of a jobs table
