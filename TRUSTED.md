@@ -493,9 +493,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 273 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 436 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 104 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 274 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 437 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 103 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
 an attempt as `Stage.begin` and `Stage.next` say. `IO/Database.lean` is `Postgres.Database`,
@@ -550,7 +550,7 @@ the store `main` chooses, which makes a driver of each program started on it.
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 160 lines
+`Lanes/Web/IO/Store.lean`, 162 lines
 
 - **Trusted:** `Http.serveStore` and `Db.Calls.handler` run each call the port reads on a task
   of its own and hand its result back as an input, once. A call that throws is answered
