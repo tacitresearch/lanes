@@ -53,7 +53,8 @@ need PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for ea
     job's run as the idempotency key, and again with a backoff until it is taken, refused, out of
     attempts or cancelled.
 11. `chat`: a chat room over WebSockets: each member a socket, each line through the gate as a
-    request, each line for a member an output to its socket (`Lanes.Web.Http.WebSocketSession`).
+    request and written to a feed in the store, and each line the fan-out reads back an output to
+    a member's socket (`Lanes.Web.Http.WebSocketSession`, `Lanes/Web/IO/Fanout.lean`).
 12. `expenses`: groups that share costs, in exact rationals, with a page per group. The one
     example that requires Mathlib, as an application may for its proofs while Lanes does not:
     the balances add up to zero in every reachable state, and the settle-up plan leaves
@@ -87,7 +88,7 @@ need PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for ea
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `sign-in` |
 | A JSON API and rate limits | `rookery` |
 | Request bodies in pieces, responses in parts, Server-Sent Events | `upload`, `rookery` |
-| WebSockets: a request that switches protocols, messages in, pushes out | `chat` |
+| WebSockets: a request that switches protocols, messages in, pushes out; fan-out through the store | `chat` |
 | Proofs that use Mathlib; Lanes' sums and bags in Mathlib's terms | `expenses` |
 
 ## The serious systems
