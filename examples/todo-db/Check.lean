@@ -111,8 +111,8 @@ def found (rows_max work_max : Nat) : Find.Report :=
 
 /-- `lake exe check find` runs these alone (`Find.command`). -/
 def searches : List Find.Search :=
-  [{ name := "every transaction keeps the to-dos unique", bounds := { rows_max := 3, work_max := 200000 }
-     run := fun b => found b.rows_max b.work_max }]
+  [{ name := "every transaction keeps the to-dos unique", bounds := { rows_max := some 3, work_max := 200000 }
+     run := fun b => found (b.rows_max.getD 3) b.work_max }]
 
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
