@@ -4,11 +4,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Web.Auth.OAuth
+public import Lanes.Web.Auth.Callback
 public import Lanes.Web.IO.Client
 
 /-!
-Sign-in with another service, performed: what `Lanes/Web/Auth/OAuth.lean` decides, done where a
+Sign-in with another service, performed: what `Lanes/Web/Auth/OAuth.lean` and
+`Lanes/Web/Auth/Callback.lean` decide, done where a
 request arrives, before the system sees it (`serve`'s `arrive`). It draws the random bytes and
 the key that tags the browsers' tickets, keeps the states used and the providers' keys, and calls
 the token endpoint, the JWK Set and the user API through the HTTP client. A request to begin is answered here with the redirect; a
@@ -45,89 +46,62 @@ structure SignIn where
   used : IO.Ref Used
   keys : IO.Ref (List (String × Keys))
 
-def SignIn.start (config : SignIn.Config) : IO SignIn :=
+def SignIn.start (config : SignIn.Config) : IO SignIn := do
+  if let some url := (config.providers.flatMap (·.1.called)).find? (Endpoint.parse · |>.isNone) then
+    throw (IO.userError s!"sign-in: {url} is not a URL to call")
   return { config, key := .of (← randomBytes 32), used := ← IO.mkRef {}, keys := ← IO.mkRef [] }
 
 namespace SignIn
 
 private def call (config : Client.Config) (url : String) (method : Http.Method)
     (headers : List (String × String)) (body : ByteArray := .empty) : IO (Option Response) := do
-  let some e := Endpoint.parse url | return none
+  let some e := Endpoint.parse url | throw (IO.userError s!"sign-in: {url} is not a URL to call")
   let request : Request := {
     method, path := e.path, query := e.query, body
     headers := headers ++ [("accept", "application/json"), ("user-agent", "lanes")] }
   let call : Client.Call :=
     { host := e.host, port := e.port, request, scheme := if e.https then .https else .http }
-  try (Client.exchange call config).block catch _ => return none
+  (Client.exchange call config).block
 
-/-- The provider's keys to check a token naming `kid` with, fetched first if `Keys.lookup` says
-so. The fetch is claimed before it is made, so concurrent callbacks do not fetch twice. -/
 private def keysFor (s : SignIn) (p : Provider) (jwks : String) (kid : Option String) (now : Nat) :
     IO (List Jose.Jwk) := do
-  let decision ← s.keys.modifyGet fun all =>
-    let held := (all.lookup p.name).getD {}
-    match held.lookup s.config.settings now kid with
-    | .use _ => (none, all)
-    | .fetch => (some held.keys, (p.name, held.fetched now none) :: all.filter (·.1 != p.name))
-  match decision with
-  | none => return (((← s.keys.get).lookup p.name).getD {}).keys
-  | some held =>
-    let got := keysAnswer (← call s.config.http jwks .get [])
-    let keys := got.getD held
-    s.keys.modify fun all =>
-      (p.name, { keys, fetched_ms := some now }) :: all.filter (·.1 != p.name)
-    return keys
+  match ← s.keys.modifyGet (Keys.claim · s.config.settings p.name now kid) with
+  | .use keys => return keys
+  | .fetch =>
+    let got ← call s.config.http jwks .get []
+    s.keys.modifyGet (Keys.put · p.name now got)
 
-private def identify (s : SignIn) (p : Provider) (c : Client) (g : Grant) (tokens : Tokens)
-    (now : Nat) : IO (Except Refusal Identity) := do
-  match p.source with
-  | .idToken issuers jwks =>
-    let some token := tokens.idToken | return .error (.idToken (.jose .malformed))
-    let kid := (Jose.Compact.read token.reveal).toOption.bind (·.kid)
-    let keys ← keysFor s p jwks kid now
-    let expect := { issuers, clientId := c.id, nonce := g.nonce, now_s := now / 1000,
-                    skew_s := s.config.settings.skew_s }
-    return (IdToken.verify keys expect token.reveal).map (Identity.under issuers) |>.mapError .idToken
-  | .userApi urls read =>
+private def identify (s : SignIn) (p : Provider) (c : Client) (t : Ticket) (now : Nat) :
+    Callback.Ask → IO (Except Refusal Identity)
+  | .keys issuers jwks token => do
+    let keys ← keysFor s p jwks token.kid now
+    return Callback.known s.config.settings c s.key t now issuers keys token
+  | .users urls read access => do
     let mut answers := []
-    for url in urls do
-      match userAnswer (← call s.config.http url .get
-          [("authorization", s!"Bearer {tokens.access.reveal}")]) with
-      | .ok j => answers := answers ++ [j]
-      | .error why => return .error why
-    return (read answers).mapError .userApi
+    for _ in urls do
+      let some url := Callback.next urls answers | break
+      let answered ← call s.config.http url .get [("authorization", s!"Bearer {access.reveal}")]
+      answers := answers ++ [answered]
+    return Callback.told read answers
 
-/-- The provider's callback: the browser's ticket checked, then the code exchanged and the user
-known, and only then the state claimed, so that a state is used up only by a sign-in that
-succeeded and filling the set takes a code from the provider for each state. -/
 def finish (s : SignIn) (p : Provider) (c : Client) (r : Request) :
     IO (Except Refusal Identity) := do
   let now ← Log.wallMs
   let limit := s.config.settings.maxUsed
-  let answer := Answer.read r.query
-  let some state := answer.state | return .error .malformed
-  let ticket := check s.key now p.name (r.cookie? (hostCookie s.config.cookie s.config.secure)) state
-  match answer, ticket with
-  | .error e _, _ => return .error (.denied e)
-  | _, .error why => return .error why
-  | .malformed, _ => return .error .malformed
-  | .code code _, .ok t =>
-    if let .error why := ((← s.used.get).claim limit now t).2 then return .error why
-    let g := t.grant s.key
-    let form := encodeForm (tokenForm c code g.verifier)
+  let cookie := r.cookie? (hostCookie s.config.cookie s.config.secure)
+  match Callback.arrived s.key limit p.name c (← s.used.get) now cookie r.query with
+  | .error why => return .error why
+  | .ok x =>
     let answered ← call s.config.http p.token .post
-      [("content-type", "application/x-www-form-urlencoded")] form.toUTF8
-    match tokenAnswer answered with
+      [("content-type", "application/x-www-form-urlencoded")] (encodeForm x.form).toUTF8
+    match Callback.exchanged p.source answered with
     | .error why => return .error why
-    | .ok tokens =>
-      match ← identify s p c g tokens now with
+    | .ok ask =>
+      match ← identify s p c x.ticket now ask with
       | .error why => return .error why
       | .ok id =>
         let later ← Log.wallMs
-        let claimed ← s.used.modifyGet fun u =>
-          let (u, claimed) := u.claim limit later t
-          (claimed, u)
-        return claimed.map fun () => id
+        s.used.modifyGet (Callback.done · limit later x.ticket id)
 
 /-- What the server does with a request before it enters the system (`serve`'s `arrive`). -/
 def arrive (s : SignIn) (r : Request) : IO (Except Response Request) := do
