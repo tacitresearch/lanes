@@ -147,7 +147,7 @@ thread a core, each with its own connections from clients and to PostgreSQL
   same machine, or is reached at an IP address with `sslmode=disable` on a private network.
 - A PostgreSQL on another machine is reached with TLS by default, and such a deployment runs on
   tasks. So does one whose PostgreSQL is given by name, or with several hosts, or whose server
-  has TLS, streams or `arrive`. The next section applies to it.
+  has streams. A server with TLS, or with `arrive`, is served on loops. The next section applies to it.
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, or
   `lanes: serving on tasks, the relay on a runtime:` and why.
 - The loops are as many as the CPUs the process may use, and at most as many as the pool has
