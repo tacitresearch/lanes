@@ -49,6 +49,19 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Tallies.bounded' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Db.Tallies.bounded
 
+-- Lanes.Db.MemorySound
+/-- info: 'Lanes.Db.Memory.step_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.step_eq
+
+/-- info: 'Lanes.Db.Memory.step_past' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.step_past
+
+/-- info: 'Lanes.Db.Memory.keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.keeps
+
+/-- info: 'Lanes.Db.Memory.runs_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.runs_next
+
 -- Lanes.Db.Ids
 /-- info: 'Lanes.Db.Ids.Supply.given_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Ids.Supply.given_nodup
