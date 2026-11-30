@@ -102,8 +102,9 @@ def check : Bool :=
   let r := search model properties
   r.ok && r.witnesses.length == 4
 
-/-- `posters` threads each post `each` messages while this thread drains, waking only on the pipe, with no timeout but the deadline:
-each poster's messages arrive once, in order. -/
+/-- `posters` threads each post `each` messages while this thread drains, waking only on the
+pipe, with no timeout but the deadline: each poster's messages arrive once, in order, and no
+wait ends but by a wake. -/
 def concurrent (posters each : Nat) : IO Bool := do
   let ends ← Loop.pipe
   if ends == Loop.broken then return false
@@ -121,6 +122,9 @@ def concurrent (posters each : Nat) : IO Bool := do
   while next.toList.any (· < each) && (← IO.monoMsNow) < deadline do
     let now ← IO.monoMsNow
     events ← Loop.wait loop events (deadline - now).toUInt32
+    if events.isEmpty then
+      ok := false
+      break
     repeat
       let got ← Loop.receive wake
       if got == Loop.failed || got == Loop.ended then break
