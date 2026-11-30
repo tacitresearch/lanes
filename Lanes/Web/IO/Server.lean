@@ -97,9 +97,16 @@ structure ServerConfig where
   inflight_max : Nat := 16
   /-- Connections open at once. One more is closed as soon as it is accepted. -/
   connections_max : Nat := 1024
-  /-- Requests whose `arrive` runs at once, each on a thread of its own; one more is answered
-  `503` before its work begins. -/
-  arriving_max : Nat := 64
+  /-- Calls of work in IO, a request's `arrive` among them, that wait or run at once; one more is
+  refused (a request answered `503` before its work begins). On tasks each runs on a thread of
+  its own. -/
+  offload_max : Nat := 64
+  /-- On loops, the threads that run the calls' work, shared by the cores; `0` is as many as the
+  cores. Work that is cheap wants one, since idle threads contend for the queue: with work that
+  does nothing, 1 thread served 8 times the requests of 32 on 32 cores (`bench/README.md`). Work
+  that waits on the network or takes much CPU (a password hash) runs on no more threads than
+  this. -/
+  offloadThreads : Nat := 1
   /-- How long a connection with nothing in flight is kept open for the next request. -/
   idle_ms : Nat := 10000
   head_ms : Nat := 10000
@@ -764,7 +771,7 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
     | none => discard <| hand request fun _ => answer
     | some work => do
       let taken ← arriving.modifyGet fun n =>
-        if n < config.arriving_max then (true, n + 1) else (false, n)
+        if n < config.offload_max then (true, n + 1) else (false, n)
       unless taken do return ← answer busy
       discard <| IO.asTask (prio := .dedicated) do
         let done ← (work request).toBaseIO

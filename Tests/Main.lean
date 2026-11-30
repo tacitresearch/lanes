@@ -3,12 +3,17 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Tests.Live
+import Tests.Sqlite.Binding
+import Tests.Sqlite.Sql
+import Tests.Sqlite.Store
+import Tests.Oracle.Service.Sqlite
 import Tests.Engine
 import Tests.Fair
 import Tests.Bank
 import Tests.Json
 import Tests.Runtime
 import Tests.Html
+import Tests.HotRows
 import Tests.KV
 import Tests.Gate
 import Tests.GatePending
@@ -90,6 +95,8 @@ import Tests.PostgresPool
 import Tests.Deadline
 import Tests.PostgresSettings
 import Tests.PostgresLive
+import Tests.Migration
+import Tests.PostgresMigrations
 import Tests.PostgresStore
 import Tests.Contract
 import Tests.Memory
@@ -152,12 +159,16 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres tls" Tests.PostgresTls.live)
     ++ (← safely "postgres pool" Tests.PostgresPool.live)
     ++ (← safely "postgres store" Tests.PostgresStore.live)
+    ++ (← safely "postgres migrations" Tests.PostgresMigrations.live)
     ++ (← safely "s3" Tests.S3.live) ++ (← safely "s3 uploads" Tests.S3Upload.live)
     ++ (← safely "reads" Tests.Reads.live)
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
     ++ (← safely "memory store" Tests.MemoryStore.live)
+    ++ (← safely "sqlite" Tests.Sqlite.Binding.live) ++ (← safely "sqlite sql" Tests.Sqlite.Sql.live)
+    ++ (← safely "sqlite store" Tests.Sqlite.Store.live)
+    ++ (← safely "sqlite oracle" Tests.Oracle.Service.SqliteStore.live)
     ++ (← safely "mailbox" Tests.Mailbox.live)
     ++ (← safely "actors on cores" Tests.CoresActors.live)
     ++ (← safely "actors on loops" Tests.CoresHttp.live)
@@ -176,7 +187,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests
     ++ Tests.Fair.tests ++ Tests.Derive.tests ++ Tests.Cbor.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.CoresHttp.tests ++ Tests.Accept.tests ++ Tests.Offload.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests
+    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.CoresHttp.tests ++ Tests.Accept.tests ++ Tests.Offload.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
@@ -186,9 +197,9 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Worker.tests ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests
     ++ Tests.Postgres.replyTests
-    ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
+    ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
     ++ Tests.PostgresCores.paths
-    ++ Tests.Find.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
+    ++ Tests.Find.tests ++ Tests.Migration.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
     ++ Tests.Ops.tests
     ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests ++ Tests.S3Upload.tests
     ++ Tests.Testing.tests

@@ -110,18 +110,26 @@ A store is behind an interface.
   on loops, and gives their counts. `Http.serveProgram` starts a program on one and serves it
   (`Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a jobs table's worker on a program's
   calls (`Lanes/Web/IO/Jobs.lean`).
+- Hot rows (`Lanes/Db/HotRows.lean`, issue #545) is a pure machine by which a process runs the
+  calls of one key one at a time and the calls queued behind them as one transaction, and the
+  program of batches a store runs for it (`HotRows.program`). No server serves it yet.
 - An application is generic in its store, and only its `main` names one.
 - Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
   record of every caller and every process.
-- A migration belongs to a store. It takes the tables of an earlier version to the declared
-  ones, in that store's language, so a store whose rows end with the process has none. Rows an
-  application needs at its start are written by a transaction.
+- A migration takes the tables of an earlier version to the declared ones. In Lean it is the
+  tables it makes or changes and a pure function of the rows (`Db.Migration`,
+  `Lanes/Db/Migration.lean`), whose obligation is that the new invariant holds of every database
+  the old one held of, migrated (`Migration.Keeps`). Each store runs its own text for it, found
+  by its name: PostgreSQL a SQL file, the store in memory the function. Rows an application needs
+  at its start are written by a transaction.
 - PostgreSQL implements it: `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`).
 - The store in memory implements it: `Db.Memory.Database` (`Lanes/Web/IO/Memory.lean`), one
   reference that each call steps (`Lanes/Db/Memory.lean`). It takes and refuses a program's
   tables as PostgreSQL's start compares them, its columns in order. Its rows end with the process.
-- `main` chooses: the store in memory with `--memory`, else a database when one is named, and
-  neither or both refused (`Db.Choice.of`).
+- SQLite implements it: `Sqlite.Database` (`Lanes/Services/Sqlite/IO/Database.lean`), a file
+  or `:memory:`, its calls on tasks, each attempt on a thread of its own.
+- `main` chooses: the store in memory with `--memory`, SQLite with a `sqlite:` URL, else a
+  database when one is named, and none or two refused (`Db.Choice.of`).
 
 Several instances share only the database.
 
@@ -188,6 +196,10 @@ the axiom gate that lists its theorems.
 - **Mail and SMTP**: messages written as RFC 5322 and MIME say, mailboxes read with their names,
   and an SMTP client that is a pure state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
   `Tests/Axioms/Lib.lean`.
+- **SQLite**: SQLite 3.52.0, vendored and bound, and the typed store's SQL for it with what
+  an attempt sends after each answer. A library of its own, linked only by a program that
+  imports it. `Lanes/Services/Sqlite/`, `native/sqlite.c`, `native/sqlite/`. Gate:
+  `Tests/Axioms/Services.lean`.
 - **PostgreSQL and the store model**: the frontend/backend protocol 3.0 in Lean, a connection as
   a pure step, a pool, the deadline of a connection's request, and a model of a transactional
   store at read committed and serializable.
@@ -226,7 +238,8 @@ the axiom gate that lists its theorems.
   identity provider, a scripted browser, and the search for a counterexample to an invariant. No
   binary that serves links it. `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean`,
   `Lanes/Services/Stripe/Testing.lean`.
-  - The search tries a handler's transactions from small databases (`Lanes/Testing/FindDb.lean`)
+  - The search tries a handler's transactions from small databases (`Lanes/Testing/FindDb.lean`),
+    a migration on small databases of the tables before it (`Lanes/Testing/FindMigration.lean`),
     and an actor's steps and restarts from small states (`Lanes/Testing/FindActor.lean`), each
     satisfying the invariant, reachable or not. An application declares its searches as a list
     of `Find.Search`. `lake test` runs them, and `lake exe check find` runs them alone

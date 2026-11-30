@@ -153,15 +153,28 @@ def naming : String := "a database"
 /-- The choice of a store from the arguments, in each case. -/
 def tests : List (String × Bool) :=
   [ ("store choice: --memory and no database is the store in memory, the flag taken from the arguments",
-      Choice.of ["8080", "--memory"] false naming matches .ok (.memory, ["8080"])),
+      Choice.of ["8080", "--memory"] "" false naming matches .ok (.memory, ["8080"])),
     ("store choice: a database named and no flag is the database",
-      Choice.of ["8080"] true naming matches .ok (.database, ["8080"])),
+      Choice.of ["8080"] "" true naming matches .ok (.database, ["8080"])),
     ("store choice: neither is refused, naming both choices",
-      match Choice.of ["8080"] false naming with
+      match Choice.of ["8080"] "" false naming with
       | .error why => (why.splitOn "--memory").length > 1 && (why.splitOn naming).length > 1
       | .ok _ => false),
     ("store choice: both is refused",
-      Choice.of ["--memory"] true naming matches .error _),
+      Choice.of ["--memory"] "" true naming matches .error _),
+    ("store choice: a sqlite: URL is SQLite at its path",
+      (match Choice.of ["8080"] "sqlite:data/app.db" false naming with
+        | .ok (choice, rest) => choice == .sqlite "data/app.db" && rest == ["8080"]
+        | .error _ => false)
+        && (match Choice.of ["8080"] "sqlite::memory:" false naming with
+        | .ok (choice, rest) => choice == .sqlite ":memory:" && rest == ["8080"]
+        | .error _ => false)),
+    ("store choice: a sqlite: URL and a database named otherwise is refused",
+      Choice.of ["8080"] "sqlite:x.db" true naming matches .error _),
+    ("store choice: sqlite: with no path, or with --memory, is refused",
+      Choice.of [] "sqlite:" false naming matches .error _
+        && Choice.of ["--memory"] "sqlite:x.db" false naming matches .error _
+        && Choice.of ["--memory"] "sqlite:x.db" true naming matches .error _),
     ("store lifetime: a store whose lifetime is the process says so at the start, and a durable one says nothing",
       (Lifetime.process.notice.any fun n => (n.splitOn "until this process ends").length > 1)
         && Lifetime.durable.notice == none) ]

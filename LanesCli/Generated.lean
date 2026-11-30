@@ -93,6 +93,16 @@ def trustedSizes (trusted : String) : List (String × Nat) :=
   (parts.zip (parts.drop 1)).filterMap fun (path, after) =>
     if isTrustedSource path then (parseCount after).map fun (n, _) => (path, n) else none
 
+/-- The `` `path`, third-party: what, SHA-256 `hex` `` entries of `TRUSTED.md`, each a path and
+its checksum: C vendored as its authors released it, trusted as theirs and not counted.
+`Tests/Sqlite/Binding.lean` checks each file against its checksum. -/
+def thirdParty (trusted : String) : List (String × String) :=
+  let parts := trusted.splitOn "`"
+  ((parts.zip (parts.drop 1)).zip (parts.drop 2)).filterMap fun ((path, after), sum) =>
+    if (path.endsWith ".c" || path.endsWith ".h") && after.startsWith ", third-party: "
+        && after.endsWith " SHA-256 " && sum.length == 64 then some (path, sum)
+    else none
+
 /-- `TRUSTED.md` with each entry's count replaced by `actual path`, where that is known. -/
 def rewriteSizes (trusted : String) (actual : String → Option Nat) : String :=
   let parts := trusted.splitOn "`"

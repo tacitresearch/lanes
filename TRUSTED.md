@@ -134,7 +134,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 950 lines
+`Lanes/Web/IO/Server.lean`, 957 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -153,7 +153,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     is from before a restart.
   - *Reads.* A request the application's `view` names (`Http.View`) is never an input of the
     runtime. It is answered from a peek of the actors the view names.
-  - *`arrive`.* It runs before `prepare`, for at most `ServerConfig.arriving_max` requests at
+  - *`arrive`.* It runs before `prepare`, for at most `ServerConfig.offload_max` requests at
     once (64). Requests of one connection may then enter in another order than they were read.
   - *Streams.* Each answer goes to the piece or pull it was asked under. `sent` is told only
     once every write before it has ended.
@@ -165,17 +165,17 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 994 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
+`Lanes/Web/IO/Cores.lean`, 1063 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 331 lines
+`native/loop.c`, 345 lines
 
 - **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
   for `Http.serveCores` an application whose logic is a handler, for `Http.serveActors` a host
   of actors. The C binds
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
-  `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
+  `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
   `Direct.replied`, `Ops.front`, `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions
   return, and reads and ends a
@@ -191,21 +191,31 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     its operators, and what `serveCores` was given.
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
     `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
-    writes what it gave, before the pipe has it, and takes back one the pipe did not take; a
-    core alone writes what it closed. A connection reaches its core as its socket's number
+    writes a core's count, `offered` before the pipe has the connection and what `settle`
+    returns when the pipe refused it, as a taken connection keeps the count
+    (`Acceptor.settle_taken`); a core alone writes what it closed. A connection reaches its
+    core as its socket's number
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
-    acceptor accepts until no connection can be taken.
-  - *Offload.* A request's `arrive` runs on a thread of its own, which is given the request, the
-    call's number and the wake pipe, and none of the core's state. The cores count the calls
-    whose work runs in one count, `Cores.Shared.arriving`, taken as `Offload.take` decides by
-    one atomic `modifyGet` and given back by the call's thread once its work ends. The thread
-    writes its result to the core's `landed`, gives back its place, then wakes the core through
-    the pipe. A call's deadline is the moment it starts and `requestTimeout_ms`. The pipe is
-    closed by the last of the core, the calls' threads and the server to let it go, and the
-    server lets go once every core has ended, since every core's actors may wake every other
-    core: no write reaches a closed or reused descriptor. The core starts, finishes, drops at the stop, expires and
-    classifies each call as `Offload`'s functions decide, and takes every result at each turn.
+    acceptor accepts until none waits, the system gives none or it took `accepts_max`.
+  - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` its
+    client) is a job in one queue of the cores, `Cores.Shared.jobs`, which `offloadThreads`
+    threads take in turn. A job is given the work, a reference for its outcome, the call's
+    number and the wake pipe, and none of the core's state: what tells the call's waiter stays
+    in the core's pool, as Lean no longer updates in place what another thread can reach. The cores count the calls whose work waits or
+    runs in one count, `Cores.Shared.offloaded`, taken as `Offload.take` decides by one atomic
+    `modifyGet` and given back once the work ends or the job is skipped, so the queue holds at
+    most `offload_max` jobs. A thread skips a job after the stop or past its deadline, as
+    `Offload.runs` decides. A thread that ran a job writes its outcome and its number to the
+    core's `landed`, gives back its place, then wakes the core through the pipe. `offloadThreads`
+    of 0 starts as many threads as cores. A call's deadline is
+    the moment it starts and `requestTimeout_ms`. The pipe is closed by the last of the core, the
+    jobs and the server to let it go, and the server lets go once every core has ended, since
+    every core's actors may wake every other core: no write reaches a closed or reused
+    descriptor. The core starts,
+    finishes, drops at the stop and expires each call as `Offload`'s functions decide, tells
+    each waiter once on its own thread, and takes every result at each turn. The queue is
+    closed once every core has ended; the stop does not wait for work that runs.
   - *TLS.* The identity is loaded before the server listens, and `Running.reloadTls`, called
     at SIGHUP, keeps the old one when the load throws; a core reads it when it takes a
     connection. A session is made on the core's thread, reads no file, and is used by that
@@ -231,7 +241,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - *Deadlines.* Each tick, `tick_ms` apart, a core passes every deadline that has passed to
     its connection or to the gate, breaks a connection whose client has not taken what was
     written for `write_ms`, and closes one that lingered `linger_ms`.
-  - *Stop.* The acceptor sees the server stop within `tick_ms`, closes the listening socket
+  - *Stop.* The acceptor looks whether the server stops before each wake, and closes the listening socket
     and its ends of the pipes. A core that sees the server stop, at its next tick, answers
     every request in flight `503`, tells every connection, and closes each connection it
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
@@ -239,8 +249,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     could not start threw, after the cores that did have ended.
 - **Not tested:** a client that does not take what is written (`write_ms`), the wait of
   `linger_ms`, a socket still readable after 16 reads in a turn, an answer for an earlier use
-  of a socket's number, a pipe that is full, a process with no file left for a connection, and
-  a connection given to a core between the stop and the end of its pipe.
+  of a socket's number, a process with no file left for a connection, and
+  that a core's count is published before, not after, its pipe has the connection.
 
 ### Waiting for a stop signal
 
@@ -258,7 +268,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 126 lines
+`Lanes/Web/IO/Ops.lean`, 130 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
@@ -627,7 +637,9 @@ the store `main` chooses, which makes a driver of each program started on it.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.
-  - `migrateOnce` runs the pending migrations in one transaction under an advisory lock.
+  - `migrateOnce` runs the pending migrations in one transaction under an advisory lock, and
+    does what `Sql.plan` decides: it refuses, rolled back and running nothing, when a recorded
+    migration's text changed (`Tests/PostgresMigrations.lean`).
   - `Database.start` runs a program's calls only after `prepare` found no problem, and only
     when a call takes no more ids than a block of the store's source. Every program started on
     one `Database` draws from its one `Source`.
@@ -667,7 +679,7 @@ the store `main` chooses, which makes a driver of each program started on it.
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 105 lines
+`Lanes/Web/IO/Memory.lean`, 108 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -684,6 +696,90 @@ the store `main` chooses, which makes a driver of each program started on it.
     answered `unavailable` before it is stepped, so it changes nothing and draws no number.
 - **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
   given and apart at random, calls on loops and on tasks on one state.
+
+### SQLite
+
+`native/sqlite/sqlite3.c`, third-party: SQLite 3.52.0, the amalgamation as released, SHA-256 `a503acc9fe98f628eed36eb2aa2116a26f2541270d757f9b7cdbc2f19eb72b8f`\
+`native/sqlite/sqlite3.h`, third-party: SQLite 3.52.0, SHA-256 `37537d6131c1d2e507b34a6cee5590e27cedb7d82f543f257afbc72c0cbbcc22`
+
+- **Does:** SQLite, in the public domain, vendored as its authors released it and not counted
+  in the trusted lines. Only a program that imports a module of `Lanes.Services.Sqlite` builds
+  and links it (`lean_lib LanesSqlite` in `lakefile.lean`), with the options of the target
+  `sqliteAmalgamation` there. `lake test` checks both files against these checksums.
+- **Trusted:**
+  - SQLite does what its documentation says. A transaction happens whole or not at all. One
+    connection writes at a time: `BEGIN IMMEDIATE` takes the lock to write, or answers
+    `SQLITE_BUSY` once the connection's wait is up. A reader of a file in WAL mode reads one
+    committed state, and its own write is busy if a commit came after that state.
+  - After a `COMMIT` answered busy, the transaction is still open. After any other error the
+    transaction may be open or not. `Session.attempt` throws when one is still open after its
+    `ROLLBACK`, and its caller uses that connection no more.
+  - A `STRICT` table refuses a value of another type. `COLLATE BINARY` compares text as its
+    UTF-8 bytes, a `BLOB` compares as its bytes, and an `INTEGER` as a signed 64-bit integer.
+    `ORDER BY` and `LIMIT` order and cut as written.
+  - The files are those of `sqlite-autoconf-3520000.tar.gz` (SHA-256
+    `f6b50b0c103392af32a8be15b2b9d25959de9a00a70c3979128aafeaa5338b3f`), whose `SQLITE_SOURCE_ID`
+    is `2026-03-06 16:01:44 557aeb43869d3585137b17690cb3b64f7de6921774daae9e56403c3717dceab6`.
+- **Checked** on 2026-11-30: `https://www.sqlite.org/2026/sqlite-autoconf-3520000.tar.gz`,
+  downloaded from sqlite.org itself, has that SHA-256 and the SHA3-256
+  `45a4911475950ab5fd486afb776102eb29d69e7569b48947f21e3c8501b51822`, and the `sqlite3.c` and
+  `sqlite3.h` in it have the checksums above. The files were first taken from the same archive
+  in the npm package `sqlite3` 6.0.1.
+
+### SQLite's binding
+
+`native/sqlite.c`, 229 lines\
+`Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
+`Lanes/Services/Sqlite/IO/Session.lean`, 61 lines
+
+- **Does:** `native/sqlite.c` binds a connection, a statement prepared on it and a run of the
+  statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
+  `Stage.begin` and `Stage.next` say (`Lanes/Services/Sqlite/Attempt.lean`).
+- **Trusted:**
+  - The C reads its arguments without taking them over, and frees what it makes. A prepare and
+    a run hold the connection's mutex until their error is copied. A connection
+    is opened with SQLite's full mutex, so a statement may be finalized on any thread, and a
+    connection closed while statements of it live is closed when the last is finalized.
+  - A run binds the parameters in order, steps the statement to its end, and reads each value
+    as SQLite holds it: text through `lean_mk_string_from_bytes`, which replaces UTF-8 that is
+    not valid, so such text another program wrote reads, and is written back, otherwise (Lanes
+    writes none), and a float, which no table Lanes declares holds,
+    as its text. It stops where `Answer.bounded` says, past `rows_max` rows or `bytes_max`
+    bytes.
+  - One attempt at a time runs on a session.
+  - `Session.attempt` is `partial`: each answer moves its stage on, and a transaction has
+    finitely many operations.
+- **Not tested:** an answer of `SQLITE_IOERR`, `SQLITE_FULL` or `SQLITE_NOMEM` from a real
+  disk; `Tests/Sqlite/Sql.lean` checks what an attempt does with each at `BEGIN`, at an
+  operation and at `COMMIT`, as a value. A `ROLLBACK` that fails.
+
+### SQLite as a store
+
+`Lanes/Services/Sqlite/IO/Database.lean`, 248 lines
+
+- **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
+  URL (`examples/todo-db` chooses it so; what `lanes new` writes refuses it): its connections,
+  each attempt on a free one on a thread of its own, its start, its calls and its ids.
+- **Trusted:**
+  - A connection is given back only once its attempt has ended, so no two attempts share one. A
+    file's connection whose attempt threw is replaced by a new one, as it may hold a
+    transaction open.
+  - A file is set to write-ahead logging and `synchronous = FULL`, each answer checked at the
+    connection's opening, under which SQLite has a
+    commit on the disk before it answers it, so a committed write survives a restart and a
+    loss of power (contract 4).
+  - Every attempt of a call runs at the call's one context: the wall clock, 8 random bytes and
+    the ids the supply gives. A block of ids is used only once the transaction that moved
+    `lanes_ids` past it is answered committed, so the blocks given are disjoint in every life
+    of a file (the premise of `Ids.Supply.given_nodup`). A database in memory begins at
+    random below `Memory.begin_max` blocks of `Memory.block`, as the store in memory does, and
+    trusts what it trusts for that (`hapart`, `hfew` of `Lanes.Db.Memory.keeps`, which is not
+    proved of this store): its ids advance `Config.block` at a time, so two lives of n blocks meet
+    with a chance of about n · `Config.block` / 256 in 2^43, four times the store in memory's by
+    default.
+  - `start` runs the migrations and makes the store's tables in one `BEGIN IMMEDIATE`
+    transaction, so instances started at once on one file run each migration once.
+- **Not tested:** a connection replaced after a `ROLLBACK` failed; a loss of power.
 
 ### The worker of a jobs table
 

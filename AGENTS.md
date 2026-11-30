@@ -51,6 +51,10 @@ lake exe lanes stats       # the total no file holds: trusted lines
   are exact: the fingerprinted mode is not a pull request's check. A check over its budget is
   made smaller, never moved to the schedule alone. *Why:* a check that takes ten minutes is run
   less, and bugs wait for it.
+- `lake exe lanesCheck --large` (`Tests/Large.lean`, nightly in `.github/workflows/large.yml`)
+  runs the large versions of checks and measures each default bound of `Tests/Bounds.lean`: a
+  case at it, one past it, and time linear up to it. `scripts/bounds.py` fails on a bound no test
+  names. A new large version goes in `Tests/Large.lean`.
 - Test programs print through `Lanes.Testing.report` (`Lanes/Testing/Run.lean`). A program
   exits 1 when a result failed and 2 when a model check passed but hit a bound, which is not a
   pass. `--json` (`lake test -- --json`, `lanes check --json`, `lanes lint --json`) prints one
@@ -89,7 +93,8 @@ Lint reads only text.
 - `no-sorry`: no `sorry`, `admit` or `sorryAx`.
 - `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`, `implemented_by`,
   `extern`, `native_decide`, `bv_decide`, `+native`, `ofReduceBool` and C appear only in files
-  `TRUSTED.md` lists with a line count.
+  `TRUSTED.md` lists with a line count, or, for C vendored as released, as third-party with its
+  version and SHA-256.
 - `trusted-size`: each trusted file has the line count `TRUSTED.md` gives.
 - `layering`: rule 1.6.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
@@ -352,7 +357,7 @@ commit message), history. Older files are denser than this: write to the rule.
 
 - `import Lanes`: the API, executable code and the proof toolkit. It leaves out the services.
 - `import Lanes.Services.Postgres`: one service. `import Lanes.Services`: all of them with
-  their soundness theorems.
+  their soundness theorems, but SQLite, which brings C of its own (`Lanes/Services/README.md`).
 - `import Lanes.Proofs`: the framework's soundness theorems (the `…Sound` modules).
 - `import Lanes.Semantics`: the proof layer, which imports both. Tests and the examples' proofs
   import what they cite.
