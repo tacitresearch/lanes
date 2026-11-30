@@ -83,6 +83,24 @@ def farBelow : Clause Db where
   holds := stories.Every fun s => s.id.toInt ≤ 10 ∨ s.score.toInt < 2
   dec := inferInstance
 
+/-- A score no pool holds, written from a row: a submit on story 0 at zero writes story 1 at
+seven, and any other request on that writes nine. -/
+def computed : Handler Request Answer where
+  txn
+    | .submit => do
+      let some s ← stories.get [.int 0] | return .refused
+      if s.score == 0 then discard <| stories.upsert { id := 1, score := 7 }
+      return .done
+    | _ => do
+      let some s ← stories.get [.int 1] | return .refused
+      if s.score == 7 then discard <| stories.update { s with score := 9 }
+      return .done
+
+def notNine : Clause Db where
+  name := "no story scores nine"
+  holds := stories.Every fun s => s.score ≠ 9
+  dec := inferInstance
+
 def tests : List (String × Bool) := [
   ("find: none within the bounds where the handler keeps the invariant, each kind of request tried",
     kept.verdict == "none" && kept.status == .passed && kept.kinds.all (·.happened > 0)),
@@ -118,6 +136,10 @@ def tests : List (String × Bool) := [
     summary (Problem.run (.of chained [farBelow] [stories.table])) "submit"
         == some (2, true, ["a story past id 10 has a score below two"])
       && (Problem.run (.of chained [farBelow] [stories.table] (harvest := 0))).found.isNone),
+  ("find: a row a transaction writes from a database of one row is tried, with a column no pool holds",
+    summary (Problem.run (.of computed [notNine] [stories.table])) "vote"
+        == some (1, true, ["no story scores nine"])
+      && (Problem.run (.of computed [notNine] [stories.table] (harvest := 0))).found.isNone),
   ("find: the JSON has the report's fields",
     ((votedTwice.result "votes").toJson.compress.splitOn "\"verdict\":\"counterexample\"").length == 2) ]
 
