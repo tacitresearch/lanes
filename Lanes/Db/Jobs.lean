@@ -332,8 +332,8 @@ def table : Table := { name := q.name, key := 1, columns, indexes := [byKey, byD
 /-- The table as the jobs tables of applications made before `runs` declared it. -/
 def tableBeforeRuns : Table := { q.table with columns := columns.dropLast }
 
-/-- The migration that adds `runs` to a table made before it, 0 in every job:
-`ALTER TABLE <name> ADD COLUMN runs bigint NOT NULL DEFAULT 0`. -/
+/-- The migration, recorded as `name`, that adds `runs` to the table made before it, 0 in every
+job: `ALTER TABLE … ADD COLUMN runs bigint NOT NULL DEFAULT 0`. -/
 def addRuns (name : String) : Migration :=
   .addColumn name q.tableBeforeRuns { name := "runs", ty := .int } (.int 0)
 

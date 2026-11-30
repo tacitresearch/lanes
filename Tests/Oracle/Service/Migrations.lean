@@ -10,9 +10,9 @@ import Tests.Oracle.Service.Db
 Each migration's SQL against its function (`Db.Migration`), on PostgreSQL (rule 5.9): from every
 database of at most three candidate rows of the tables before it, the SQL is run
 (`Postgres.Typed.runMigration`) and the tables after it are compared with the function's
-(`Postgres.Migration.differs`). The migrations: a column added with a default, `runs` added to a
-jobs table (`Jobs.Queue.addRuns`), a table made and filled from another, and rows rewritten
-where a condition holds. Each run is kept in `oracles/postgres/migrations.jsonl`, the rows before
+(`Postgres.Migration.differs`). The migrations: a column added with a default, a nullable column
+added, `runs` added to a jobs table (`Jobs.Queue.addRuns`), a table made and filled from
+another, and rows rewritten where a condition holds. Each run is kept in `oracles/postgres/migrations.jsonl`, the rows before
 and the rows PostgreSQL held after, and `lake test` compares them with the function again.
 -/
 
@@ -39,16 +39,21 @@ structure Case where
   sql : String
   /-- Values for columns by name, else the pools' values for each column's type. -/
   only : List (String × List (String × List Value)) := []
+  rows_max : Nat := 3
 
 def cases : List Case :=
   [ { name := "a column added with a default", before := [notes]
-      migration := .addColumn "stars" notes { name := "stars", ty := .int } (.int 0)
-      sql := "ALTER TABLE lanes_notes ADD COLUMN stars bigint NOT NULL DEFAULT 0;\n" },
+      migration := .addColumn "stars" notes { name := "stars", ty := .int } (.int 7)
+      sql := "ALTER TABLE lanes_notes ADD COLUMN stars bigint NOT NULL DEFAULT 7;\n" },
+    { name := "a nullable column added", before := [notes], rows_max := 2
+      migration := .addColumn "note" notes { name := "note", ty := .text, nullable := true } .null
+      sql := "ALTER TABLE lanes_notes ADD COLUMN note text COLLATE \"C\";\n" },
     { name := "runs added to a jobs table", before := [jobs.tableBeforeRuns]
       migration := jobs.addRuns "runs"
       sql := "ALTER TABLE lanes_mig_jobs ADD COLUMN runs bigint NOT NULL DEFAULT 0;\n"
       only := [(jobs.name, [("work", [.text "w"]), ("due_ms", [.int 5]), ("status", [.int 0, .int 2]),
-        ("attempts", [.int 1]), ("lease", [.int 0]), ("every_ms", [.int 0]), ("note", [.text ""])])] },
+        ("attempts", [.int 1]), ("lease", [.int 0]), ("every_ms", [.int 0]), ("note", [.text ""])])]
+      rows_max := 2 },
     { name := "a table made and filled from another", before := [notes]
       migration := { name := "tags", tables := [tags]
                      rows := fun db => db.setRows tags.name (db.rows notes.name) }
@@ -60,16 +65,19 @@ def cases : List Case :=
 
 def Case.after (c : Case) : Schema := c.migration.schema c.before
 
-/-- Every database of at most three candidate rows, keyed. -/
+/-- Each column's type at its edges: a negative id against `id > 0`, the largest, the empty text
+and one not in ASCII against `||`. -/
+def pools : Pools := { ints := [-1, 0, 1, 9223372036854775807], texts := ["", "a", "é"] }
+
 def Case.databases (c : Case) : List Db :=
-  let p := Migration.Problem.of c.migration [] [] c.before (only := c.only)
-  ((Migration.selections p.candidates 3).filter p.keyedSel).map p.dbOf
+  let p := Migration.Problem.of c.migration [] [] c.before (only := c.only) (pools := pools)
+  ((Migration.selections p.candidates c.rows_max).filter p.keyedSel).map p.dbOf
 
 def tablesJson (schema : Schema) (rows : String → List Row) : Json :=
   .arr (schema.map fun t => Json.arr #[.str t.name, .arr ((rows t.name).map rowJson).toArray]).toArray
 
 def runJson (c : Case) (db : Db) (after : List (Table × List Row)) : Json :=
-  .mkObj [("case", .str c.name), ("before", tablesJson c.before db.rows),
+  .mkObj [("case", .str c.name), ("sql", .str c.sql), ("before", tablesJson c.before db.rows),
     ("after", tablesJson c.after fun n => ((after.find? (·.1.name == n)).map (·.2)).getD [])]
 
 def readTables (j : Json) : Option (List (String × List Row)) := do
@@ -79,10 +87,10 @@ def readTables (j : Json) : Option (List (String × List Row)) := do
     let rows ← (pair[1]? >>= (·.getArr?.toOption))
     return (name, ← rows.toList.mapM readRow)
 
-/-- What a recorded run differs in from the function now, or why it does not read. -/
 def replayLine (j : Json) : Except String (String × List String) := do
   let some name := str? j "case" | .error "no case"
   let some c := cases.find? (·.name == name) | .error s!"no case {name}"
+  unless str? j "sql" == some c.sql do .error s!"{name}: recorded with other SQL"
   let some before := (j.getObjVal? "before").toOption >>= readTables | .error s!"{name}: before"
   let some after := (j.getObjVal? "after").toOption >>= readTables | .error s!"{name}: after"
   let got := c.after.map fun t => (t, after.lookup t.name)
@@ -100,16 +108,15 @@ def live (host : String) (port : UInt16) : IO (List (String × Bool) × List Jso
     for db in dbs do
       match ← (Lanes.Postgres.Typed.runMigration s c.before db c.sql c.after).block with
       | .error e => wrong := wrong ++ [e]
-      | .ok got =>
-        wrong := wrong ++ Postgres.Migration.differs c.migration db got
+      | .ok (catalog, got) =>
+        wrong := wrong ++ catalog ++ Postgres.Migration.differs c.migration db got
         lines := lines ++ [runJson c db (got.map fun (t, rows) => (t, rows.getD []))]
     for w in wrong.take 3 do IO.println s!"  {c.name}: {w}"
-    checks := checks ++ [(s!"migrations on postgres, {c.name}: the SQL leaves what the function gives, \
-      from each of {dbs.length} databases", wrong.isEmpty && dbs.length > 1)]
+    checks := checks ++ [(s!"migrations on postgres, {c.name}: the SQL leaves the tables and rows the \
+      function gives, from each of {dbs.length} databases", wrong.isEmpty && dbs.length > 1)]
   (s.close).block
   return (checks, lines)
 
-/-- The rewrite with its condition dropped, which the records must refute. -/
 def everywhere : Db.Migration :=
   { name := "exclaim", tables := [notes], rows := Db.mapRows notes.name fun
       | [.int i, .text b] => [.int i, .text (b ++ "!")]
@@ -127,8 +134,13 @@ def replay (lines : List Json) : List (String × Bool) :=
   [ (s!"migrations on postgres, recorded: {ok.length} runs read", ok.length == lines.length && !lines.isEmpty) ]
     ++ (cases.map fun c =>
       let runs := ok.filter (·.1 == c.name)
-      (s!"migrations on postgres, recorded, {c.name}: each of {runs.length} runs is what the function gives",
-        runs.length > 1 && runs.all (·.2.isEmpty)))
+      (s!"migrations on postgres, recorded, {c.name}: a run from each of its {c.databases.length} databases, \
+        each what the function gives", runs.length == c.databases.length && runs.all (·.2.isEmpty)))
+    ++ [("migrations on postgres: a migration's statement that ends or opens a transaction is refused unsent",
+      ["COMMIT", "commit;", "BEGIN", "begin\ntransaction", "ROLLBACK", "END", "START TRANSACTION",
+          "SAVEPOINT a", "RELEASE a", "PREPARE TRANSACTION 'x'", "abort"].all Postgres.Migration.controlsTransaction
+        && !(["ALTER TABLE t ADD COLUMN c bigint", "UPDATE t SET b = 'commit'", "INSERT INTO t SELECT 1",
+          "CREATE TABLE beginning (id bigint)"].any Postgres.Migration.controlsTransaction))]
     ++ [("migrations on postgres: a statement of the run that answers anything but rows fails it",
       (Postgres.Migration.ran "s" (.rows {})).isOk
         && ([Lanes.Postgres.Reply.error [], .committed, .rolledBack, .tooLarge, .refused .busy, .stale [],

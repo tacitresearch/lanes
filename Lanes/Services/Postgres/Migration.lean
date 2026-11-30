@@ -20,11 +20,21 @@ namespace Lanes.Postgres.Migration
 
 open Lanes.Db
 
-/-- The schema the run happens in, made and dropped inside its transaction. -/
+/-- The schema the run happens in, made inside its transaction and rolled back with it. -/
 def schemaName : String := "lanes_migration_oracle"
 
 def setup : List String :=
-  [s!"CREATE SCHEMA {schemaName}", s!"SET LOCAL search_path TO {schemaName}"]
+  [s!"DROP SCHEMA IF EXISTS {schemaName} CASCADE", s!"CREATE SCHEMA {schemaName}",
+    s!"SET LOCAL search_path TO {schemaName}"]
+
+/-- A statement that ends or opens a transaction would take the run out of the one it rolls
+back. -/
+def controlsTransaction (sql : String) : Bool :=
+  let words := ((sql.toUpper.split fun c => c.isWhitespace || c == ';').toList.map (·.toString)).filter (· ≠ "")
+  match words.head? with
+  | some w => ["BEGIN", "COMMIT", "ROLLBACK", "END", "ABORT", "START", "SAVEPOINT", "RELEASE",
+      "PREPARE"].contains w
+  | none => false
 
 def seed (before : Schema) (db : Db) : List Statement :=
   before.flatMap Sql.create ++ before.flatMap fun t =>
@@ -34,7 +44,6 @@ def scanAll (t : Db.Table) : Scan := { table := t, limit := Scan.limit_max }
 
 def read (t : Db.Table) : Statement := Sql.statement (.scan (scanAll t))
 
-/-- The rows a statement of the run answered, or why it failed, naming `what` it was. -/
 def ran (what : String) : Reply → Except String Rows
   | .rows r => .ok r
   | .error fields => .error s!"{what}: refused, {Sql.sqlstate fields}"
@@ -47,12 +56,10 @@ def ran (what : String) : Reply → Except String Rows
 
 def rowsOf (t : Db.Table) (r : Rows) : Option (List Row) := Sql.answer (.scan (scanAll t)) r
 
-/-- The rows sorted by primary key, as a scan of the table orders them. -/
 def sorted (t : Db.Table) (rows : List Row) : List Row :=
   rows.mergeSort fun a b => compareRows (t.keyOf a) (t.keyOf b) != .gt
 
-/-- How the tables after the migration, each with what PostgreSQL held (`none` for a reply that
-does not decode), differ from what its function gives from `db`. Empty when they agree. -/
+/-- `none` is a reply that does not decode as the table. -/
 def differs (m : Db.Migration) (db : Db) (got : List (Db.Table × Option (List Row))) : List String :=
   got.filterMap fun (t, rows) =>
     let want := sorted t ((m.apply db).rows t.name)

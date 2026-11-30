@@ -21,7 +21,8 @@ namespace Tests.Oracle.Service
 
 def oracles : List Oracle :=
   [S3.oracle, S3Post.oracle, S3Multipart.oracle, Postgres.oracle, Typed.oracle, Edges.oracle,
-    Histories.oracle, Faults.oracle, Migrations.oracle, Checks.SesMoto.oracle, Checks.SqsMoto.oracle, Stripe.oracle]
+    Histories.oracle, Faults.oracle, Migrations.oracle, Checks.SesMoto.oracle, Checks.SqsMoto.oracle,
+    Stripe.oracle]
 
 def replayAll : IO (List (String × Bool)) :=
   return (← oracles.mapM (·.replayFile)).flatten

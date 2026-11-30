@@ -212,7 +212,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/ses.jsonl` | The calls the object store's and the email model are made of |
 | `Lanes/Outside/Store/Basic.lean` | `oracles/postgres/store.jsonl` | |
 | `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl`, `oracles/postgres/histories.jsonl`, `oracles/postgres/faults.jsonl` | "The typed store against PostgreSQL" |
-| `Lanes/Db/Migration.lean` | `oracles/postgres/migrations.jsonl` | A migration's SQL against its function: "The typed store against PostgreSQL" |
+| `Lanes/Db/Migration.lean` | `oracles/postgres/migrations.jsonl` | It has no SQL: the oracle compares five migrations' SQL, written in the test, with their functions; "The typed store against PostgreSQL" |
 | `Lanes/Outside/Throttle.lean` | | Owed: no service in CI answers 429 as a real one does; checked against a seeded bug in `Tests/Throttle.lean` |
 
 ## The typed store against PostgreSQL
@@ -308,15 +308,18 @@ What they run on:
 `migrations` (`Tests/Oracle/Service/Migrations.lean`), a migration's SQL against its function
 (`Db.Migration`):
 
-- Four migrations: a column added with a default, `runs` added to a jobs table
-  (`Jobs.Queue.addRuns`), a table made and filled from another, and rows rewritten where a
-  condition holds.
-- From every database of at most three candidate rows of the tables before it, keyed, the SQL
-  runs in a schema of its own inside a transaction that is rolled back
-  (`Postgres.Typed.runMigration`), and every table after it is compared with what the function
-  gives (`Postgres.Migration.differs`): 118 runs.
-- `lake test` compares each recorded run with the function again, and checks that the rewrite
-  without its condition is refuted by a run.
+- Five migrations: a column added with a default, a nullable column added, `runs` added to a
+  jobs table (`Jobs.Queue.addRuns`), a table made and filled from another, and rows rewritten
+  where a condition holds.
+- From every database of at most three candidate rows of the tables before it (two for two of
+  them), keyed, with integers -1, 0, 1 and 2^63 − 1 and texts empty, `a` and `é`, the SQL runs in
+  a schema of its own inside a transaction that is rolled back (`Postgres.Typed.runMigration`,
+  which refuses a statement that ends or opens one). The catalog is compared with the tables
+  after it, and every table's rows with what the function gives (`Postgres.Migration.differs`):
+  761 runs.
+- Each record holds the SQL it ran. `lake test` requires it to be the test's, a run from every
+  database, and each run what the function gives; and that the rewrite without its condition is
+  refuted by a run.
 - An application compares its own migrations the same way, from its checks
   (`Lanes.Services.Postgres.Testing`).
 

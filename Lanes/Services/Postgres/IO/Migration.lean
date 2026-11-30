@@ -7,12 +7,7 @@ module
 public import Lanes.Services.Postgres.IO.Db
 public import Lanes.Services.Postgres.Migration
 
-/-!
-A migration's SQL run on PostgreSQL from a database's rows, in one transaction that is rolled
-back, so the server is left as it was: the tables after it as PostgreSQL holds them. What they
-should hold is the migration's function (`Postgres.Migration.differs`). It decides nothing
-(rule 3.9).
--/
+/-! A migration's SQL run on PostgreSQL from a database's rows, in one transaction that is rolled back: the tables after it as PostgreSQL holds them, and how its catalog differs from them. -/
 
 public section
 
@@ -20,12 +15,17 @@ namespace Lanes.Postgres.Typed
 
 open Std.Async Lanes.Db
 
-/-- Make the tables `before` in a schema of the run's own, write the rows of `db`, run the
-migration's text, and read the tables `after`; or what PostgreSQL refused. -/
+/-- A migration's text that controls the transaction is refused unsent. -/
 def runMigration (s : Session) (before : Schema) (db : Db) (sql : String) (after : Schema) :
-    Async (Except String (List (Db.Table × Option (List Row)))) := do
-  let steps := ({ sql := "BEGIN" } : Statement) :: (Migration.setup.map fun sql => { sql := sql })
-    ++ Migration.seed before db ++ (Sql.statements sql).map fun sql => { sql := sql }
+    Async (Except String (List String × List (Db.Table × Option (List Row)))) := do
+  let migration := Sql.statements sql
+  if let some stmt := migration.find? Migration.controlsTransaction then
+    return .error s!"{stmt}: a migration run here may not end or open a transaction"
+  match ← s.exec (.begin .readCommitted) with
+  | .rows _ => pure ()
+  | r => return .error s!"BEGIN: {repr r}"
+  let steps := (Migration.setup.map fun sql => ({ sql := sql } : Statement))
+    ++ Migration.seed before db ++ migration.map fun sql => { sql := sql }
   for stmt in steps do
     match Migration.ran stmt.sql (← s.exec (.statement stmt)) with
     | .ok _ => pure ()
@@ -39,7 +39,8 @@ def runMigration (s : Session) (before : Schema) (db : Db) (sql : String) (after
     | .error e =>
       discard <| s.exec .rollback
       return .error e
+  let catalog ← checkSchema s after
   discard <| s.exec .rollback
-  return .ok got
+  return .ok (catalog, got)
 
 end Lanes.Postgres.Typed
