@@ -61,6 +61,31 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - With `record`, the record is in the order inputs and steps happened.
   - `Runtime.hasRecovered` and `Runtime.depth` read and change nothing.
 
+### Actors on cores
+
+`Lanes/Runtime/IO/Cores.lean`, 466 lines
+
+- **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
+  core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
+  actors on an agenda of the core's.
+- **Trusted:**
+  - It performs the transitions of `Cores.Step` (`Lanes/Runtime/Cores.lean`): the boot by
+    `Sched.Slot.boot` before any core runs, a drain of the whole inbox, a step by
+    `Sched.Slot.take` and `Sched.Slot.put`, each message to another core posted before the core
+    steps again, and a timer rung only while its actor has it pending.
+  - A step that sends to another core holds the process's lock shared from its write-back to
+    its last post, and a step that stops holds it alone and drains its core's inbox first, so
+    `Model.Clear` holds when it commits.
+  - A post that overflows goes to `Config.onOverflow`, by default an exit with status 75: the
+    spec's restart.
+  - With `record`, each transition's events are recorded under one lock, as it commits.
+  - `idle` reads counts each core publishes at the end of a turn, twice a millisecond apart. It
+    may answer before a timer that rang meanwhile is handled.
+  - Each step is told the wall clock read at the start plus the monotonic clock since, and a seed
+    from its core's SplitMix64 generator, seeded from `IO.getRandomBytes`.
+- **Not tested:** an overflow; a step that runs long (the scheduler's watchdog, `stepLimitMs`,
+  has no counterpart on cores).
+
 ### The mailbox between cores
 
 `Lanes/Runtime/IO/Mailbox.lean`, 47 lines

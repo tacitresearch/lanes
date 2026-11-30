@@ -65,4 +65,21 @@ def Plan.split (p : Plan σ) (i : σ.Id) (sends : List (Envelope σ)) :
     List (Envelope σ) × List (Envelope σ) :=
   (sends.filter fun e => p.home e.dst = p.home i, sends.filter fun e => p.home e.dst ≠ p.home i)
 
+/-- Whether a step of `i` with these effects sends to an actor of another core. -/
+def Plan.crosses (p : Plan σ) (i : σ.Id) (effects : List (Effect σ i)) : Bool :=
+  effects.any fun
+    | .send to _ => p.home to != p.home i
+    | .emit _ | .after .. | .cancel _ | .stop => false
+
+theorem Plan.crosses_iff (p : Plan σ) (i : σ.Id) (effects : List (Effect σ i)) :
+    p.crosses i effects = true ↔ ∃ to msg, Effect.send to msg ∈ effects ∧ p.home to ≠ p.home i := by
+  simp only [Plan.crosses, List.any_eq_true]
+  constructor
+  · rintro ⟨e, he, h⟩
+    cases e with
+    | send to msg => exact ⟨to, msg, he, by simpa using h⟩
+    | emit | after | cancel | stop => simp at h
+  · rintro ⟨to, msg, he, h⟩
+    exact ⟨_, he, by simpa using h⟩
+
 end Lanes.Cores
