@@ -26,6 +26,8 @@ structure Delivery (C W : Type) where
 structure Fanout (C W : Type) where
   inbox : Std.CloseableChannel (Hub.In C W)
   stopping : IO.Ref Bool
+  /-- The last sequence the hub has read, 0 before it has read the head. -/
+  seen : IO.Ref Nat
 
 namespace Fanout
 
@@ -80,6 +82,7 @@ def start (cfg : Hub.Config) (inbox_max : Nat) (read : Feed.Ask → Async (Optio
     IO (Fanout C W) := do
   let inbox ← Std.CloseableChannel.new (some (max 1 inbox_max))
   let stopping ← IO.mkRef false
+  let seen ← IO.mkRef 0
   let woken ← IO.mkRef false
   let hinted ← IO.mkRef false
   let hub : IO Unit := do
@@ -92,6 +95,7 @@ def start (cfg : Hub.Config) (inbox_max : Nat) (read : Feed.Ask → Async (Optio
       | .head _ | .read _ | .connect .. | .fetched .. | .pull _ | .gone _ => pure ()
       let (s', outs) := Hub.step cfg s x
       s := s'
+      seen.set (s'.seen.getD 0)
       for o in outs do
         match ← (perform inbox read delivery o).toBaseIO with
         | .ok () => pure ()
@@ -113,7 +117,10 @@ def start (cfg : Hub.Config) (inbox_max : Nat) (read : Feed.Ask → Async (Optio
         sequence
         queue hinted .hint
   (background waking).block
-  return { inbox, stopping }
+  return { inbox, stopping, seen }
+
+/-- The last sequence the hub has read: every event up to it is in the feed. -/
+def head (fo : Fanout C W) : BaseIO Nat := fo.seen.get
 
 /-- Whether the input was taken: false once `inbox_max` inputs wait, or after the stop. -/
 def tell (fo : Fanout C W) (x : Hub.In C W) : BaseIO Bool := fo.inbox.trySend x
