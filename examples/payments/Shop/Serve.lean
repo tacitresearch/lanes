@@ -7,7 +7,7 @@ import Lanes.Services.Postgres
 The shop's requests behind the gate, each one's transaction run on PostgreSQL by the typed
 store's driver, and the worker of the outbox beside it (`Postgres.Typed.Worker.start`), whose
 attempts are payments at Stripe (`Stripe.perform`): the payment `Config.create` makes of the
-charge, under the shop's name and the job's id, the same at every attempt (rule 3.4), cut off
+charge, under the shop's name and the job's run, the same at every attempt (rule 3.4), cut off
 at the attempt's deadline, and not sent once the order is `Config.key_ms` old. This file only
 performs (rule 3.9).
 -/

@@ -4,7 +4,7 @@ open Lake DSL System
 /-! A Lake file in Lean rather than TOML because TOML cannot build C. -/
 
 package lanes where
-  version := v!"0.1.0"
+  version := v!"0.0.1"
   description := "Verified software in Lean 4: actors with pure step functions, a model checker, proofs and a runtime"
   keywords := #["software-verification", "actors", "model-checking", "distributed-systems", "web"]
   license := "Apache-2.0"

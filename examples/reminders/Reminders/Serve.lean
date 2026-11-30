@@ -11,7 +11,7 @@ import Lanes.Services.Postgres
 The sign-in where a request arrives, the relay behind the gate, each request's transaction run on
 PostgreSQL by the typed store's driver (`Postgres.Typed.serve`), and the worker of the table
 beside it (`Postgres.Typed.Worker.start`). Each attempt is a `POST` of
-the reminder's text to the notification service, with `reminder-` and the job's id in
+the reminder's text to the notification service, with `reminder` and the run's key in
 `Idempotency-Key`, the same for every attempt (rule 3.4), cut off at the attempt's deadline.
 This file only performs (rule 3.9).
 -/
@@ -77,8 +77,8 @@ def start (d : Deployment) : Async (Running d) := do
     | .error answer => return .error answer
   let server ← Postgres.Typed.serve (Web.bridge d.settings) store d.server (arrive := some arrive)
   let worker ← Postgres.Typed.Worker.start (d.config.worker d.attempt_ms) queue jobs rfl
-    (fun id deadline_ms text => do
-      let r ← Jobs.http d.http "reminder-" "Idempotency-Key" id deadline_ms (delivery d.notify text)
+    (fun run deadline_ms text => do
+      let r ← (Jobs.http d.http ⟨"reminder", by decide⟩) run deadline_ms (delivery d.notify text)
       return r.map (·.status))
     d.poll_ms
   return { server, worker }

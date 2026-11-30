@@ -114,7 +114,7 @@ where
     -- Time for a delivery that must not happen.
     Async.sleep 300
     again.stop
-    let tries ← deliveries notifyPort s!"reminder-{idOf listed "tea"}"
+    let tries ← deliveries notifyPort s!"reminder:{idOf listed "tea"}:0"
     service.stop
     return [
       ("reminders: signed out, the site offers the sign-in and takes no reminder",

@@ -113,6 +113,7 @@ public import Lanes.Runtime.IO.Shell
 public import Lanes.Runtime.IO.Signal
 public import Lanes.Runtime.Kernel
 public import Lanes.Runtime.Sched
+public import Lanes.Web.Auth.Callback
 public import Lanes.Web.Auth.IdToken
 public import Lanes.Web.Auth.Jose
 public import Lanes.Web.Auth.Login
