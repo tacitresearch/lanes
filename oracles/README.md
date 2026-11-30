@@ -141,6 +141,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Unicode/Precis/Property.lean` | `oracles/precis` | The derived property of every code point against precis_i18n (`Tests/Oracle/Precis.lean`) |
 | `Lanes/Lib/Unicode/PrecisData.lean` | | Data, not a format: the width and lowercase mappings as `scripts/unicode-tables.py` writes them |
 | `Lanes/Lib/Unicode/Runs.lean` | `oracles/unicode` | Through the general categories; the index is proved to answer as its runs (`Unicode.RunTable.get_ofRuns`) |
+| `Lanes/Web/Auth/Callback.lean` | | Not a format: the order of a callback's decisions, proved (`OAuth.Callback.accepted`) and model-checked (`Tests/OAuth.lean`) |
 | `Lanes/Web/Auth/IdToken.lean` | | The claims of an ID token, decided and proved (`OAuth.IdToken.verify_accepted`); its JWS is `Jose`'s |
 | `Lanes/Web/Auth/Jose.lean` | `oracles/jwcrypto` | |
 | `Lanes/Web/Auth/Login.lean` | | Not a format: failed attempts and sessions, and their bounds |
@@ -180,6 +181,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Upgrade.lean` | | The interface of a protocol a connection switches to, not a format |
 | `Lanes/Web/Http/View.lean` | | Reads answered from the state, not a format |
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |
+| `Lanes/Web/Store.lean` | | An interface, not a format |
 | `Lanes/Web/Http/WebSocket.lean` | `oracles/websockets` | Its frames proved to read back (`WebSocket.decode_encode`); RFC 6455's examples (`Tests/Oracle/WebSocket.lean`). Known: websockets' Sans-I/O layer leaves a text's UTF-8 to the layer above, fails a close inside a fragmented message, and counts a control frame against a fragmented message's limit |
 | `Lanes/Web/Http/WebSocketSession.lean` | `oracles/websockets` | A socket's decisions behind the gate; its frames are `WebSocket`'s, proved to be ones a client reads back (`WebSocket.Session.step_writes`). Live against websockets' client (`oracles/websockets/live.py`, run by `Tests/WebSocket.lean` when the oracle's environment is there) |
 | `Lanes/Web/Http/Wire.lean` | | Owed for `Response.read`: no reference reads generated responses beside it, and `oracles/go/requests` runs the request reader only. The writer is proved against the reader (`Lanes/Web/Http/WireSound.lean`); the responses it reads are those of `openssl s_server` (`Tests/Tls.lean`) and moto (`oracles/moto`) |

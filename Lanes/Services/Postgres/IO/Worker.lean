@@ -35,11 +35,12 @@ variable {Q A W R : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] [Decid
 
 /-- Start the worker of the table `q` on a store whose handler is the application's
 transactions beside the worker's under `cfg.jobs` (`same`, by `rfl`): the store leases and
-counts as the worker expects. `perform id deadline_ms work` does one attempt of job `id` through
-its adapter, with `id` as the idempotency key, and answers by `deadline_ms`, or with `none`. -/
+counts as the worker expects. `perform run deadline_ms work` does one attempt of `run` through
+its adapter, with the run as the idempotency key (`Run.key`), and answers by `deadline_ms`, or
+with `none`. -/
 def Worker.start (cfg : Db.Worker.Config R) (q : Jobs.Queue W) {app : Handler Q A}
     (store : Store (Q ⊕ Req) (A ⊕ Ans W)) (_same : store.handler = beside app (q.handler cfg.jobs))
-    (perform : Int64 → Nat → W → Async (Option R)) (poll_ms : Nat := 1000) :
+    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000) :
     Async (Worker (Q := Q) (A := A) (W := W) cfg) := do
   let clock ← Clock.Wall.start
   let stopping ← IO.mkRef false
@@ -47,10 +48,10 @@ def Worker.start (cfg : Db.Worker.Config R) (q : Jobs.Queue W) {app : Handler Q 
   let rt ← Runtime.startWith (Db.Worker.system (Q := Q) (A := A) (W := W) cfg) {} fun rt out => do
     match out with
     | .store _ => handler Db.Worker.storePort store rt out
-    | .run id lease deadline_ms work =>
+    | .run run lease deadline_ms work =>
       background do
-        let answer ← try perform id deadline_ms work catch _ => pure none
-        discard <| rt.tryInput (.ran id lease (match answer with
+        let answer ← try perform run deadline_ms work catch _ => pure none
+        discard <| rt.tryInput (.ran run.job lease (match answer with
           | some r => .answer r
           | none => .unknown))
   background do

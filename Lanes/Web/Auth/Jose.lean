@@ -162,13 +162,33 @@ theorem Compact.read_alg {token : String} {c : Compact} (h : Compact.read token 
 def candidates (keys : List Jwk) (c : Compact) : List Jwk :=
   keys.filter fun k => k.fits c.alg && (c.kid.isNone || k.kid == c.kid)
 
+def Compact.verify (c : Compact) (keys : List Jwk) : Except Refusal Unit :=
+  if (candidates keys c).isEmpty then .error .unknownKey
+  else if (candidates keys c).any fun k => k.key.verifies c.signed c.signature then .ok ()
+  else .error .signature
+
+theorem Compact.verify_ok {keys : List Jwk} {c : Compact} (h : c.verify keys = .ok ()) :
+    ∃ k ∈ keys, k.fits c.alg ∧ (c.kid = none ∨ k.kid = c.kid)
+      ∧ k.key.verifies c.signed c.signature := by
+  unfold Compact.verify at h
+  split at h
+  · cases h
+  · split at h
+    · rename_i hany
+      obtain ⟨k, hk, hv⟩ := List.any_eq_true.mp hany
+      simp only [candidates, List.mem_filter, Bool.and_eq_true, Bool.or_eq_true,
+        Option.isNone_iff_eq_none, beq_iff_eq] at hk
+      exact ⟨k, hk.1, hk.2.1, hk.2.2.imp id Eq.symm |>.imp id (fun h => h.symm), hv⟩
+    · cases h
+
 /-- The token, if a key of `keys` that may check it does. -/
-def verify (keys : List Jwk) (token : String) : Except Refusal Compact := do
-  let c ← Compact.read token
-  let ks := candidates keys c
-  if ks.isEmpty then throw .unknownKey
-  if ks.any fun k => k.key.verifies c.signed c.signature then return c
-  throw .signature
+def verify (keys : List Jwk) (token : String) : Except Refusal Compact :=
+  match Compact.read token with
+  | .error why => .error why
+  | .ok c =>
+    match c.verify keys with
+    | .error why => .error why
+    | .ok () => .ok c
 
 theorem verify_ok {keys : List Jwk} {token : String} {c : Compact}
     (h : verify keys token = .ok c) :
@@ -176,20 +196,13 @@ theorem verify_ok {keys : List Jwk} {token : String} {c : Compact}
       ∧ ∃ k ∈ keys, k.fits c.alg ∧ (c.kid = none ∨ k.kid = c.kid)
         ∧ k.key.verifies c.signed c.signature := by
   unfold verify at h
-  cases hr : Compact.read token with
-  | error _ => rw [hr] at h; cases h
-  | ok c' =>
-    simp only [hr, bind, Except.bind] at h
+  split at h
+  · cases h
+  · rename_i c' hr
     split at h
     · cases h
-    · split at h
-      · rename_i hany
-        cases h
-        refine ⟨rfl, Compact.read_alg hr, ?_⟩
-        obtain ⟨k, hk, hv⟩ := List.any_eq_true.mp hany
-        simp only [candidates, List.mem_filter, Bool.and_eq_true, Bool.or_eq_true,
-          Option.isNone_iff_eq_none, beq_iff_eq] at hk
-        exact ⟨k, hk.1, hk.2.1, hk.2.2.imp id Eq.symm |>.imp id (fun h => h.symm), hv⟩
-      · cases h
+    · rename_i hv
+      cases h
+      exact ⟨hr, Compact.read_alg hr, Compact.verify_ok hv⟩
 
 end Lanes.Jose

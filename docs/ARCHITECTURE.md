@@ -78,7 +78,8 @@ An effect is a row.
 
 - An effect, or work for later, is a row written by the request's transaction: a job of an
   outbox.
-- A worker performs the job under the row's id as the idempotency key.
+- A worker performs the job under its run, the row's id and the number of its runs that
+  succeeded, as the idempotency key.
 - A key a client sends to act once is a row too (`Keys.once`).
 - So an effect is performed only for a transaction that committed, where the application's
   transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
@@ -92,6 +93,21 @@ Invariants are proved per transaction.
   (`Lanes/Db/Wp.lean`).
 - That PostgreSQL behaves like the model is a premise, checked against runs recorded from
   PostgreSQL (`oracles/postgres/`).
+
+A store is behind an interface.
+
+- What an application gives a store is a `Program` (`Lanes/Db/Program.lean`): its tables, its
+  handler, its queries and the kinds of its requests.
+- `Db.Store` (`Lanes/Db/Store.lean`) starts a program, whose calls then run on tasks. A store
+  has one source of ids, which its programs share. A worker needs no more.
+- `Http.WebStore` (`Lanes/Web/Store.lean`) is a store that also says how its calls run
+  on loops, and gives their counts.
+- Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
+  record of every caller and every process.
+- A migration belongs to a store. It takes the tables of an earlier version to the declared
+  ones, in that store's language, so a store whose rows end with the process has none. Rows an
+  application needs at its start are written by a transaction.
+- PostgreSQL does not yet implement it (issue #514).
 
 Several instances share only the database.
 
@@ -167,7 +183,8 @@ the axiom gate that lists its theorems.
   a `Handler Q A`, run at `SERIALIZABLE` with retries, its calls counted by kind of request. A
   row's id is an input: a fresh id of the call's context, from a sequence
   (`Lanes/Db/Ids.lean`). A transaction that can only read is a `Query`
-  (`Lanes/Db/ReadOnly.lean`), run read only. `Lanes/Db/`, `Lanes/Services/Postgres/Sql.lean`,
+  (`Lanes/Db/ReadOnly.lean`), run read only. `Lanes/Db/`,
+  `Lanes/Web/Store.lean`, `Lanes/Services/Postgres/Sql.lean`,
   `Lanes/Services/Postgres/Counts.lean`, `Lanes/Services/Postgres/IO/Db.lean`. Gates:
   `Tests/Axioms/Db.lean`, `Tests/Axioms/Services.lean`.
 - **Jobs, the outbox and acting once**: work that must outlive the process is a row of a jobs

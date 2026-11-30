@@ -18,7 +18,7 @@ carry out what it emits (rule 3.9). At each `tick` with room for a job it lists 
 (`Jobs.Req.due`), then claims jobs of the listing one at a time, each by its id in a transaction
 of its own (`Jobs.Req.claim`), while it has room. Each job a committed claim gives it is an
 attempt: an output `run`, which the job's adapter performs (the HTTP client, SES, S3, a payment
-service) with the job's id as the idempotency key, and whose answer, or `unknown`, comes back
+service) with the job's run as the idempotency key (`Job.run`), and whose answer, or `unknown`, comes back
 as `ran`. The worker then records it (`Jobs.Req.finish`), with what `classify` makes of it.
 
 The worker has `batch_max` places. A claim out holds one from the step that sends it, the
@@ -52,8 +52,8 @@ same jobs. Of every `spread` listings in a row, one claims the earliest jobs
 
 It keeps nothing that a restart may not lose. A claim whose answer is lost, an attempt whose
 answer never comes, a `finish` that fails: the lease of the job runs out, and the next claim
-takes it again, for another attempt under the same key. That is why a job is performed at
-least once, and why the key is what makes it take effect at most once.
+takes it again, for another attempt of the same run under the same key. That is why a run is
+performed at least once, and why the key is what makes it take effect at most once.
 
 An attempt is named by its job and lease (`runPort`, and `callPort` for an adapter that takes
 no idempotency key): never by a counter the worker keeps, which starts again at a restart, so
@@ -133,8 +133,8 @@ inductive In (Q A W R : Type) where
 
 inductive Out (Q W : Type) where
   | store (call : Db.Call (Q ⊕ Req))
-  /-- An attempt at job `id` under lease `lease`, to be answered by `deadline_ms`. -/
-  | run (id lease : Int64) (deadline_ms : Nat) (work : W)
+  /-- An attempt of `run` under lease `lease`, to be answered by `deadline_ms`. -/
+  | run (run : Jobs.Run) (lease : Int64) (deadline_ms : Nat) (work : W)
   deriving DecidableEq, Repr, Hashable
 
 variable {Q A W R : Type}
@@ -225,7 +225,7 @@ def tick (s : State) (now_ms : Int64) (salt : Nat) : State × List (Eff Q A W R)
   let (s, listings) := list cfg s
   (s, finishes ++ listings)
 
-def attempt (j : Job W) : Eff Q A W R := .emit (.run j.id j.lease cfg.attempt_ms j.work)
+def attempt (j : Job W) : Eff Q A W R := .emit (.run j.run j.lease cfg.attempt_ms j.work)
 
 /-- The jobs of a listing the worker claims: as many as it has room for, from the part its
 salt and its turn name, or from the start when that part is empty. -/
@@ -338,13 +338,13 @@ theorem attemptOf_attemptNumber (id lease : Int64) :
     rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt h]
   simp [attemptOf, attemptNumber, hd, hm]
 
-/-- How the adapter sees the worker: an attempt is a call under the job's id as its key. A
+/-- How the adapter sees the worker: an attempt is a call under its run as its key. A
 transaction of the application may carry an event the service reported (a webhook): `event`
 says which. -/
 def runPort {E : Type} (event : Q → Option E := fun _ => none) :
-    Rpc.Port (sig Q A W R) (Idempotent.Keyed Int64 W) R E where
+    Rpc.Port (sig Q A W R) (Idempotent.Keyed Jobs.Run W) R E where
   called
-    | .run id lease deadline_ms work => some ⟨attemptNumber id lease, deadline_ms, ⟨some id, work⟩⟩
+    | .run run lease deadline_ms work => some ⟨attemptNumber run.job lease, deadline_ms, ⟨some run, work⟩⟩
     | _ => none
   replied
     | .ran id lease reply => some (attemptNumber id lease, reply)
@@ -358,7 +358,7 @@ attempt at a job sends the message `render` makes of its work, as call `attemptN
 and its answer comes back as `ran`. -/
 def callPort {M : Type} (render : W → M) : Email.Port (sig Q A W R) M R where
   called
-    | .run id lease deadline_ms work => some ⟨attemptNumber id lease, deadline_ms, render work⟩
+    | .run run lease deadline_ms work => some ⟨attemptNumber run.job lease, deadline_ms, render work⟩
     | _ => none
   reply call r := let (id, lease) := attemptOf call; .ran id lease r
   replied
@@ -383,7 +383,7 @@ application's transactions beside the worker's, and the service the attempts go 
 sends the transactions that carry an event it reported (`event`). A call to the store takes
 effect at one of the contexts `ctxs` gives it. -/
 def world {D S E : Type} (clients : Outside (sig Q A W R) D) (dbcfg : Db.Config)
-    (h : Handler (Q ⊕ Req) (A ⊕ Ans W)) (start : Db) (svc : Rpc.Server S (Idempotent.Keyed Int64 W) R E)
+    (h : Handler (Q ⊕ Req) (A ⊕ Ans W)) (start : Db) (svc : Rpc.Server S (Idempotent.Keyed Jobs.Run W) R E)
     (event : Q → Option E := fun _ => none)
     (ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx h.ids) := fun _ => [{}]) :
     Outside (sig Q A W R) ((D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S) :=

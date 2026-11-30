@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.AdmitSound
+public import Lanes.Db.Contract
 public import Lanes.Web.Http.Direct
 
 /-!
@@ -633,6 +634,16 @@ theorem World.refines {events : List (World.Event Q A)} {w : World Q A}
       · rw [SysState.run_append, hrun₁, Option.bind_some, hrun₂]
       · rw [List.filterMap_append, hvis₁, hvis₂, List.filterMap_cons]
         cases World.Event.visible ev <;> rfl
+
+/-- A loop's part of a store's record is the part of the relay behind the gate on tasks. -/
+theorem World.record_refines {events : List (World.Event Q A)} {w : World Q A}
+    (hrun : ({} : World Q A).run bridge config events = some w) :
+    ∃ (events' : List (Lanes.Event (frontedSig (Relay.sig Q A)))) (c : SysState _),
+      (SysState.init (fronted (Relay.system Q A) bridge config) env).run env events' = some c
+        ∧ port.record (events.filterMap World.Event.visible)
+          = port.record (events'.filterMap Lanes.Event.visible) := by
+  obtain ⟨events', up, hrun', hvis⟩ := World.refines hrun
+  exact ⟨events', _, hrun', congrArg _ hvis.symm⟩
 
 namespace World
 
