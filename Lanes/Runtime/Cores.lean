@@ -10,9 +10,10 @@ public import Lanes.Runtime.SchedSound
 /-!
 The spec of a loop a core (issue #415): what the loops of a process do, as one value and its
 transitions, each labelled with the events of the semantics it is. It is written before the
-code (rule 1.2). `Refines` is the theorem to prove of it, the one `Sched.Run.reachable` is of
-today's scheduler; `Tests/Cores.lean` checks it on small bounds, through `successors`, whose
-every transition is a `Step` (`successors_step`).
+code (rule 1.2). `Refines` is what it promises, as `Sched.Run.reachable` does of the
+free-running scheduler, and `Lanes/Runtime/CoresSound.lean` proves it (`Cores.refines`);
+`Tests/Cores.lean` checks it on small bounds, through `successors`, whose every transition is a
+`Step` (`successors_step`).
 
 An actor lives on one core for its life (`Plan.home`), and only that core's thread touches its
 state and its mailbox. A message crosses a thread in one place: from the core that sent it to
@@ -202,7 +203,7 @@ inductive Run (p : Plan σ) : Model sys → List (Event σ) → Model sys → Pr
   | step {m m' m'' : Model sys} {ev evs : List (Event σ)} :
     Step p m ev m' → Run p m' evs m'' → Run p m (ev ++ evs) m''
 
-/-- **The refinement to prove.** Every run of the cores from their start is a run of the
+/-- **The refinement.** Every run of the cores from their start is a run of the
 semantics under an environment whose links are reliable and which allows process restarts if
 the run has one: the events its transitions are, in order, lead from `SysState.init` to the
 state the cores stand for. -/

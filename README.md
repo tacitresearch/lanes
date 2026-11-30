@@ -131,8 +131,8 @@ Every claim, with its theorem, check or test and its limits, is one line of `doc
 In short:
 
 - **Proved**, each theorem with an axiom gate in `Tests/Axioms/`:
-  - every run of the task-based scheduler, and of the one-threaded kernel that tests and
-    `Http.Loopback` run, is a run of the semantics;
+  - every run of the loops a core (`Cores.refines`) and of the task-based scheduler, and of the
+    one-threaded kernel that tests and `Http.Loopback` run, is a run of the semantics;
   - a complete pass of the model checker means the property holds in every reachable state of
     the instance;
   - the memory store meets the store's contract (`Memory.keeps`); PostgreSQL and SQLite are
@@ -140,8 +140,8 @@ In short:
   - the HTTP gate answers no request more often than it arrived;
   - a sign-in accepts no state more often than it was issued;
   - the parsers, routes, HTML rendering and tokens `docs/CLAIMS.md` lists.
-- **Model-checked, not proved**: that the loop a core refines the semantics (`Cores.Refines`
-  is stated), the hub of live updates, and the examples' systems on small instances.
+- **Model-checked, not proved**: the hub of live updates, and the examples' systems on small
+  instances.
 - **Tested**: parsers and models of services against reference implementations and recorded
   runs (`oracles/README.md`); servers stopped with requests in flight; and, nightly, generated
   mutants of the code that claims rest on, each of which must break a theorem or a test.

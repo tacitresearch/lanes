@@ -257,8 +257,8 @@ theorem Coherent.land {x : Post σ} {rest : List (Post σ)} (h : m.Coherent p (x
     · subst hd
       by_cases hsr : es = src
       · subst hsr
-        simp [mailEnvs_append, mailEnvs, onLink]
-      · simp [mailEnvs_append, mailEnvs, onLink, hsr, Ne.symm hsr]
+        simp [mailEnvs, onLink]
+      · simp [mailEnvs, onLink, hsr]
     · simp [hd, onLink, Ne.symm hd]
   | input x =>
     simp only [mails_cons_input] at h'
@@ -270,8 +270,8 @@ theorem Coherent.land {x : Post σ} {rest : List (Post σ)} (h : m.Coherent p (x
       | none =>
         have h1 := mails_filter_onLink_none (fun e he => hsrc e (List.mem_cons_of_mem _ he)) dst
         have h2 := hin.filter_none (p.home dst) dst
-        simp [mailEnvs_append, mailEnvs, onLink, h1, h2]
-      | some k => simp [mailEnvs_append, mailEnvs, onLink]
+        simp [mailEnvs, onLink, h1, h2]
+      | some k => simp [mailEnvs, onLink]
     · simp [hd, onLink, Ne.symm hd]
 
 /-- Landing the whole hand empties it. -/
@@ -519,7 +519,7 @@ theorem coherent_stage {i : σ.Id} {j : Job sys i} {s : Slot sys i}
         | none => rfl
         | some k => exact filter_onLink_eq_nil fun e he => .inr (hc1 k e he)
       rw [hX, hI, hS] at hG
-      simp only [List.append_nil, List.nil_append] at hG
+      simp only [List.append_nil] at hG
       simp only [ite_true, update_self, hmail', Fifo.toList_empty, Sched.mailEnvs_nil, hX,
         List.nil_append]
       simp only [Plan.split, filter_home_onLink, hX, ite_self] at hG ⊢
@@ -748,6 +748,202 @@ theorem init_spec (p : Plan σ) (sys : System σ) (henv : Reliable env) :
     simp only [List.foldl_cons]
     rw [h1, abs_bootOne henv m i hq.clock]
 
+/-! ## Every transition -/
+
+/-- An inbox drained: its posts are in hand. -/
+theorem Coherent.unpost (h : m.Coherent p []) (hin : m.InboxHome p) (c : Nat) :
+    ({ m with inbox := update m.inbox c {} } : Model sys).Coherent p (m.inbox c).toList := by
+  intro src dst
+  have h' := h src dst
+  have hs : ({ m with inbox := update m.inbox c {} } : Model sys).sent p src = m.sent p src :=
+    sent_congr rfl src
+  rw [hs]
+  dsimp only
+  rw [h']
+  simp only [mails_nil, List.filter_nil, List.append_nil]
+  by_cases hd : p.home dst = c
+  · subst hd; simp [Mailbox.Box.toList]
+  · have hI : (mails (m.inbox c).toList).filter (onLink src dst) = [] :=
+      filter_onLink_eq_nil fun e he => .inr fun hed => hd (hed ▸ (hin c e (mem_mails.mp he)).1)
+    simp [hd, hI]
+
+theorem Coherent.push (h : m.Coherent p []) (hoh : m.OutHome p) {c : Nat} {e : Envelope σ}
+    {rest : List (Envelope σ)} (hout : m.out c = e :: rest) {box : Mailbox.Box (Post σ)}
+    (hbox : box.toList = (m.inbox (p.home e.dst)).toList ++ [.mail e]) :
+    ({ m with out := update m.out c rest, inbox := update m.inbox (p.home e.dst) box } :
+      Model sys).Coherent p [] := by
+  obtain ⟨⟨k, hk, hkc⟩, -⟩ := hoh c e (by simp [hout])
+  intro src dst
+  have h' := h src dst
+  have hS : (({ m with out := update m.out c rest, inbox := update m.inbox (p.home e.dst) box } :
+      Model sys).sent p src).filter (onLink src dst)
+      = if onLink src dst e then rest.filter (onLink src dst)
+        else (m.sent p src).filter (onLink src dst) := by
+    cases src with
+    | none => simp [hk, onLink]
+    | some k' =>
+      by_cases hc : p.home k' = c
+      · subst hc
+        by_cases hl : onLink (some k') dst e = true
+        · simp [hl]
+        · simp [hl, hout]
+      · have hl : onLink (some k') dst e = false := by
+          simp only [onLink, hk, Option.some.injEq, Bool.and_eq_false_iff, decide_eq_false_iff_not]
+          exact .inl fun h => hc (h ▸ hkc)
+        simp [hl, hc]
+  have hI : (mails (update m.inbox (p.home e.dst) box (p.home dst)).toList).filter (onLink src dst)
+      = (mails (m.inbox (p.home dst)).toList).filter (onLink src dst)
+        ++ if onLink src dst e then [e] else [] := by
+    by_cases hd : p.home dst = p.home e.dst
+    · rw [hd, update_self, hbox, mails_append, List.filter_append]
+      by_cases hl : onLink src dst e = true <;> simp [hl]
+    · have hl : onLink src dst e = false := by
+        simp only [onLink, Bool.and_eq_false_iff, decide_eq_false_iff_not]
+        exact .inr fun h => hd (h ▸ rfl)
+      simp [hd, hl]
+  rw [hS]
+  dsimp only
+  rw [hI, h']
+  by_cases hl : onLink src dst e = true
+  · have hsrc : src = some k := by
+      simp only [onLink, Bool.and_eq_true, decide_eq_true_eq] at hl; rw [← hl.1, hk]
+    subst hsrc
+    simp [hl, hkc, hout]
+  · simp [hl]
+
+theorem Inv.of_mail {m' : Model sys} (h : m.Inv p) (hnet : m'.net = m.net)
+    (hout : m'.out = m.out) (hinbox : m'.inbox = m.inbox)
+    (hmail : ∀ k src, mailEnvs k src (m'.slot k).mail.toList
+      = mailEnvs k src (m.slot k).mail.toList) : m'.Inv p :=
+  ⟨h.coherent.of_mail hnet hout (fun c => by rw [hinbox]) hmail, h.outHome.of_out hout,
+    h.inboxHome.of_inbox hinbox⟩
+
 end Model
+
+open Model in
+/-- Every transition of the cores is the events of the semantics it is labelled with, from the
+state it stands for to the state it leads to. -/
+theorem Step.sound (henv : Reliable env) {p : Plan σ} {m m' : Model sys} {ev : List (Event σ)}
+    (hr : .restart ∈ ev → env.mayRestart = true) (hinv : m.Inv p) (h : Step p m ev m') :
+    m.abs.run env ev = some m'.abs := by
+  cases h with
+  | input x =>
+    simp only [SysState.run, SysState.step, Option.bind_some, abs_arrive]
+  | forward x c haway w box hpost => rfl
+  | ring i msg due hpending hfresh =>
+    simp only [SysState.run, abs_deliverTo]
+  | drain c =>
+    simp only [Model.drain, Model.drained, Mailbox.drain_eq]
+    exact run_foldl_land (m := { m with inbox := update m.inbox c {} }) _
+  | step i t j s hout htake hstop =>
+    have hc : ({ m with clock := t } : Model sys).Coherent p [] := hinv.coherent
+    have hstep := step_event henv hc t.now_ms (m := { m with clock := t }) htake
+    simp only [SysState.run, SysState.step, Option.bind_some]
+    exact (congrArg (·.bind fun c => c.run env []) hstep).trans rfl
+  | stale i s hout htake =>
+    obtain ⟨-, -, -, hcell, -⟩ := Slot.take_eq_stale htake
+    simp only [SysState.run, Option.some.injEq]
+    exact (abs_setSlot hcell).symm
+  | push c e rest hout w box hpost => rfl
+  | handOver out hmem =>
+    simp [SysState.run, SysState.step, Model.abs, hmem]
+  | restart =>
+    simp [SysState.run, SysState.step, hr (by simp), (Model.init_spec p sys henv).1]
+
+open Model in
+/-- Every transition keeps the invariant. -/
+theorem Step.inv {p : Plan σ} {m m' : Model sys} {ev : List (Event σ)} (hinv : m.Inv p)
+    (h : Step p m ev m') : m'.Inv p := by
+  obtain ⟨hcoh, hoh, hin⟩ := hinv
+  cases h with
+  | input x =>
+    refine ⟨(show m.Coherent p [.input x] from hcoh).land (by simp) hin, ?_, ?_⟩
+    · exact hoh.of_out (land_out m (.input x))
+    · exact hin.of_inbox (land_inbox m (.input x))
+  | forward x c haway w box hpost =>
+    obtain ⟨hbox, -⟩ := Mailbox.post_taken hpost
+    have hmails : ∀ c', mails (update m.inbox (p.home (sys.accept x).1) box c').toList
+        = mails (m.inbox c').toList := by
+      intro c'
+      by_cases hc : c' = p.home (sys.accept x).1
+      · subst hc; simp [hbox]
+      · simp [hc]
+    refine ⟨hcoh.of_mail rfl rfl hmails (fun _ _ => rfl), hoh, fun c' e he => ?_⟩
+    refine hin c' e ?_
+    by_cases hc : c' = p.home (sys.accept x).1
+    · subst hc; simpa [hbox] using he
+    · simpa [hc] using he
+  | ring i msg due hpending hfresh =>
+    refine Inv.of_mail ⟨hcoh, hoh, hin⟩ rfl rfl rfl fun k src => ?_
+    by_cases hk : k = i
+    · subst hk; simp [Sched.mailEnvs]
+    · simp [hk]
+  | drain c =>
+    simp only [Model.drain, Mailbox.drain_eq]
+    have hin0 : ({ m with inbox := update m.inbox c {} } : Model sys).InboxHome p := by
+      intro c' e he
+      by_cases hc : c' = c
+      · subst hc; simp [Mailbox.Box.toList] at he
+      · exact hin c' e (by simpa [hc] using he)
+    refine ⟨(hcoh.unpost hin c).foldl_land (fun e he => ?_) hin0, ?_, ?_⟩
+    · obtain ⟨-, k, hk, -⟩ := hin c e he
+      simp [hk]
+    · exact hoh.of_out (foldl_land_out ..)
+    · exact hin0.of_inbox (foldl_land_inbox ..)
+  | step i t j s hout htake hstop =>
+    have hc : ({ m with clock := t } : Model sys).Coherent p [] := hcoh
+    refine ⟨coherent_commit (m := { m with clock := t }) (hc.take htake) t.now_ms hout hin hstop,
+      outHome_commit (m := { m with clock := t }) t.now_ms hoh, ?_⟩
+    rw [commit_eq]
+    exact hin.of_inbox (by simp)
+  | stale i s hout htake =>
+    exact ⟨hcoh.stale htake, hoh, hin⟩
+  | push c e rest hout w box hpost =>
+    obtain ⟨hbox, -⟩ := Mailbox.post_taken hpost
+    obtain ⟨⟨k, hk, hkc⟩, hne⟩ := hoh c e (by simp [hout])
+    refine ⟨hcoh.push hoh hout hbox, fun c' e' he' => ?_, fun c' e' he' => ?_⟩
+    · by_cases hc : c' = c
+      · subst hc; exact hoh c' e' (by simp [hout, by simpa using he'])
+      · exact hoh c' e' (by simpa [hc] using he')
+    · by_cases hc : c' = p.home e.dst
+      · subst hc
+        simp only [update_self, hbox, List.mem_append, List.mem_singleton, Post.mail.injEq] at he'
+        rcases he' with he' | rfl
+        · exact hin _ e' he'
+        · exact ⟨rfl, k, hk, fun h => hne (h ▸ hkc.symm ▸ rfl)⟩
+      · exact hin c' e' (by simpa [hc] using he')
+  | handOver out hmem => exact ⟨hcoh, hoh, hin⟩
+  | restart => exact (Model.init_spec (env := Kernel.env) p sys kernel_reliable).2
+
+theorem Run.sound (henv : Reliable env) {p : Plan σ} {m m' : Model sys} {evs : List (Event σ)}
+    (hr : .restart ∈ evs → env.mayRestart = true) (hinv : m.Inv p) (h : Run p m evs m') :
+    m.abs.run env evs = some m'.abs ∧ m'.Inv p := by
+  induction h with
+  | refl => exact ⟨rfl, hinv⟩
+  | @step m₁ m₂ m₃ ev evs hstep _ ih =>
+    obtain ⟨hrun, hinv'⟩ := ih (fun h => hr (List.mem_append_right _ h)) (Step.inv hinv hstep)
+    refine ⟨?_, hinv'⟩
+    rw [SysState.run_append, Step.sound henv (fun h => hr (List.mem_append_left _ h)) hinv hstep]
+    exact hrun
+
+/-- **The cores refine the semantics.** Every run of the cores from their start is a run of the
+semantics under every environment whose links are reliable and which allows process restarts if
+the run has one. -/
+theorem refines (p : Plan σ) (sys : System σ) (env : EnvModel σ) : Refines p sys env := by
+  intro henv m evs hr h
+  obtain ⟨habs, hinv⟩ := Model.init_spec p sys henv
+  obtain ⟨hrun, -⟩ := Run.sound henv hr hinv h
+  rw [habs] at hrun
+  exact hrun
+
+/-- Every state the cores reach stands for a state the semantics reaches, and keeps the
+invariant. -/
+theorem Run.reachable (henv : Reliable env) {p : Plan σ} {m : Model sys} {evs : List (Event σ)}
+    (hr : .restart ∈ evs → env.mayRestart = true) (h : Run p (Model.init sys) evs m) :
+    sys.Reachable env m.abs ∧ m.Inv p := by
+  obtain ⟨habs, hinv⟩ := Model.init_spec p sys henv
+  obtain ⟨hrun, hinv'⟩ := Run.sound henv hr hinv h
+  rw [habs] at hrun
+  exact ⟨System.Reachable.init.run hrun, hinv'⟩
 
 end Lanes.Cores
