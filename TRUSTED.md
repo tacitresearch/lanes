@@ -165,17 +165,17 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1040 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
+`Lanes/Web/IO/Cores.lean`, 1063 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 331 lines
+`native/loop.c`, 345 lines
 
 - **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
   for `Http.serveCores` an application whose logic is a handler, for `Http.serveActors` a host
   of actors. The C binds
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
-  `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
+  `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
   `Direct.replied`, `Ops.front`, `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions
   return, and reads and ends a
@@ -191,11 +191,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     its operators, and what `serveCores` was given.
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
     `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
-    writes what it gave, before the pipe has it, and takes back one the pipe did not take; a
-    core alone writes what it closed. A connection reaches its core as its socket's number
+    writes a core's count, `offered` before the pipe has the connection and what `settle`
+    returns when the pipe refused it, as a taken connection keeps the count
+    (`Acceptor.settle_taken`); a core alone writes what it closed. A connection reaches its
+    core as its socket's number
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
-    acceptor accepts until no connection can be taken.
+    acceptor accepts until none waits, the system gives none or it took `accepts_max`.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` its
     client) is a job in one queue of the cores, `Cores.Shared.jobs`, which `offloadThreads`
     threads take in turn. A job is given the work, a reference for its outcome, the call's
@@ -239,7 +241,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - *Deadlines.* Each tick, `tick_ms` apart, a core passes every deadline that has passed to
     its connection or to the gate, breaks a connection whose client has not taken what was
     written for `write_ms`, and closes one that lingered `linger_ms`.
-  - *Stop.* The acceptor sees the server stop within `tick_ms`, closes the listening socket
+  - *Stop.* The acceptor looks whether the server stops before each wake, and closes the listening socket
     and its ends of the pipes. A core that sees the server stop, at its next tick, answers
     every request in flight `503`, tells every connection, and closes each connection it
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
@@ -247,8 +249,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     could not start threw, after the cores that did have ended.
 - **Not tested:** a client that does not take what is written (`write_ms`), the wait of
   `linger_ms`, a socket still readable after 16 reads in a turn, an answer for an earlier use
-  of a socket's number, a pipe that is full, a process with no file left for a connection, and
-  a connection given to a core between the stop and the end of its pipe.
+  of a socket's number, a process with no file left for a connection, and
+  that a core's count is published before, not after, its pipe has the connection.
 
 ### Waiting for a stop signal
 
@@ -266,7 +268,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 126 lines
+`Lanes/Web/IO/Ops.lean`, 130 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
