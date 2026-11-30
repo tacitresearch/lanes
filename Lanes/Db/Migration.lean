@@ -64,7 +64,7 @@ theorem holds_apply (db : Db) (name : String) :
   simp only [apply, Db.holds, List.any_map]
   rfl
 
-/-! ## A migration that ran may not change -/
+/-! ## The plan of a start -/
 
 /-- What a start does with its migrations, from what its store records of those that ran. -/
 inductive Plan where
@@ -77,11 +77,8 @@ def editedMessage (name : String) : String :=
   s!"migration {name} is not the text that ran: a migration that ran may not change, so make the \
     change a new migration"
 
-/-- From each migration a store records, with its hash if one was recorded, and the migrations,
-each a name and a text: refuse the migrations whose text is not the one recorded, in the order of
-their names, or run the others. A migration recorded without a hash, by an instance from before
-hashes were recorded, is taken to have run as its text is now. `digest` is the store's hash,
-`Sha256.hexOf`. -/
+/-- A migration recorded without a hash, by an instance from before hashes were recorded, is
+taken to have run as its text is now. -/
 def plan (digest : String → String) (recorded : List (String × Option String))
     (files : List (String × String)) : Plan :=
   let edited := files.filter fun (name, text) => match recorded.lookup name with

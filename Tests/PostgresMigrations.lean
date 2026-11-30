@@ -7,7 +7,7 @@ import Lanes.Services.Postgres
 import Tests.PostgresLive
 
 /-!
-A migration that ran may not change: each arm of `Postgres.Sql.plan`, and `Typed.migrateOnce` on
+A migration that ran may not change: each arm of `Postgres.Sql.plan` and the core's `Db.Migration.plan` it calls, and `Typed.migrateOnce` on
 a real PostgreSQL when `LANES_POSTGRES` names one, in a schema of its own. There a table from
 before the hash column gets the column and its hashes at the first start, an edited migration
 refuses every start that follows and runs nothing, and the text that ran starts again.
