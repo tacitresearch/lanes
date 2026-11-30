@@ -141,9 +141,9 @@ def replies : List Case :=
     { name := "postgres: a reply's bytes", bound := config.replyBytes_max
       takes n := (rowsOf n |>.map (·.utf8ByteSize + 4)).sum == n && rowsTaken (rowsOf n)
       refuses n := rowsRefused (rowsOf n) },
-    -- A thousand pieces, so a reader that copies what it holds at each piece is quadratic.
-    { name := "postgres: a message, 1024 bytes at a time", bound := config.message_max
-      takes n := rowsTaken [value (n - 10)] 1024, refuses n := closes [value (n - 10)] 1024 } ]
+    -- A reader that copies what it holds at each piece fails here, and passes in 1024-byte pieces.
+    { name := "postgres: a message, 128 bytes at a time", bound := config.message_max
+      takes n := rowsTaken [value (n - 10)] 128, refuses n := closes [value (n - 10)] 128 } ]
 
 def tests : IO (List (String × Bool)) := do
   return (← (requests ++ replies).mapM (·.run)).flatten
