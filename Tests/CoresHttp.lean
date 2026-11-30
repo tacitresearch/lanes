@@ -155,13 +155,6 @@ def crowded : Async (List (String × Bool)) := do
     answers.size == 4 && answers.any done
       && answers.all fun a => done a || a.startsWith "HTTP/1.1 503")]
 
-/-- Which way `serveSystem` serves, each case. -/
-def tests : List (String × Bool) :=
-  [ ("actors on loops: a server whose requests may not switch protocols serves on loops",
-      (actorsServe false).toBool),
-    ("actors on loops: a server whose requests may switch protocols serves on tasks",
-      (actorsServe true).toBool == false) ]
-
 def live : IO (List (String × Bool)) := do
   return (← (transfers).block) ++ (← (reads).block) ++ (← (refusals).block) ++ (← (uploads).block)
     ++ (← (ticks).block) ++ (← (crowded).block)

@@ -72,7 +72,7 @@ An application whose system is more than the relay runs its actors on the same c
 (`Http.serveSystem`, `Http.serveActors`): each loop's thread is also a core of
 `Lanes/Runtime/IO/Cores.lean`, each actor lives on one core, and a message, an input or a
 response for another core crosses through that core's bounded mailbox (`Lanes.Mailbox`). Where
-its requests may switch protocols, where it reads actors' states (`Http.serve`'s
+a request may switch protocols on loops too (WebSockets, `Http.Upgrade`). Where it reads actors' states (`Http.serve`'s
 `view`), or where it calls `Http.serve` itself, its actors run on the runtime on tasks, behind
 the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`); issue #559 lists what is
 to move. So does a handler's

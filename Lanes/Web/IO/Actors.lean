@@ -15,13 +15,14 @@ goes to its actor's core (`Cores.Host.input`), and the response an actor puts ou
 the core whose gate waits for it (`Cores.coreOf`), through that core's mailbox of answers.
 
 - An input another core's mailbox refuses is answered `503` (rule 3.8).
-- An answer for another core is posted to its mailbox of answers, which holds as many as its
-  gate may have waiting; one past that is dropped, and its request is answered `504` at its
-  deadline.
+- An answer, or a push to a connection that switched protocols, for another core is posted to
+  that core's mailbox of answers, which holds `answers_max`; one past that is dropped: a request
+  is then answered `504` at its deadline, and a push is lost.
 - An output that answers no request goes to `onOutput`, on the thread of the core that put it
   out.
+- A request `upgrade` wants switches its connection to the protocol when its actor answers it
+  `101`; an output that answers the head's id is then pushed to the connection, on its core.
 
-`serveSystem` serves on loops what they can serve, and the rest on tasks.
 -/
 
 public section
@@ -31,17 +32,19 @@ namespace Lanes.Http
 variable {σ : Signature}
 
 /-- Serve `sys` over HTTP on loops, a core each, its actors on the cores `home` names (counted
-round), with no views or protocol switches (`actorsServe`). Of `cores`, its bounds and
-`budget` count: the cores are `ServerConfig.cores`, and nothing is recorded. Returns once every core has started and the
-port is listened on. -/
+round), a request `upgrade` wants switching to its protocol when its actor answers it `101`
+(`Http.Upgrade`). Of `cores`, its bounds and `budget` count: the cores are
+`ServerConfig.cores`, and nothing is recorded. Returns once every core has started and the port
+is listened on. -/
 def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
     (cores : Lanes.Cores.Config := {}) (home : σ.Id → Nat := fun i => (hash i).toNat)
     (onOutput : σ.Out → BaseIO Unit := fun _ => pure ())
-    (arrive : Option (Request → IO (Except Response Request)) := none) : IO Running :=
-  serveWith bridge (config := config) (arrive := arrive) fun wakes => do
+    (arrive : Option (Request → IO (Except Response Request)) := none)
+    (upgrade : Option Upgrade := none) (answers_max : Nat := 65536) : IO Running :=
+  serveWith bridge (config := config) (arrive := arrive) (upgrade := upgrade) fun wakes => do
     let sh ← Lanes.Cores.Shared.new sys { cores with record := false } home wakes
     let answers ← wakes.mapM fun wake =>
-      Mailbox.new (α := ReqId × Response) { inputs_max := config.gate.maxPending, mail_max := 0 } wake
+      Mailbox.new (α := ReqId × Response) { inputs_max := answers_max, mail_max := 0 } wake
     let (booted, armed, outputs, _) := Lanes.Cores.Runtime.boot sys sh.wall
     for out in outputs do
       if (bridge.encode out).isNone then onOutput out
@@ -71,24 +74,12 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
         wakeAt := return (← h.wakeAt).map fun at_ms => at_ms + sh.epoch - sh.wall
         stop := sh.stopping.set true }
 
-/-- Whether actors on loops serve what is asked: no protocol switch; else why not. -/
-def actorsServe (switches : Bool) : Except String Unit :=
-  if switches then .error "a request may switch protocols" else .ok ()
-
-/-- Serve `sys` over HTTP: on loops (`serveActors`) when `actorsServe` allows it, else on tasks
-(`serve`). It says on standard error which way it serves and, on tasks, why; `Running.served`
-holds the same. -/
+/-- Serve `sys` over HTTP on loops (`serveActors`), saying so on standard error. -/
 def serveSystem (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
     (arrive : Option (Request → IO (Except Response Request)) := none)
     (upgrade : Option Upgrade := none) : Std.Async.Async Running := do
-  match actorsServe upgrade.isSome with
-  | .ok () =>
-    let running ← serveActors sys bridge config (arrive := arrive)
-    IO.eprintln s!"lanes: serving on loops"
-    return running
-  | .error why =>
-    let server ← serve sys bridge config (arrive := arrive) (upgrade := upgrade)
-    IO.eprintln s!"lanes: serving on tasks: {why}"
-    return .ofServer server why
+  let running ← serveActors sys bridge config (arrive := arrive) (upgrade := upgrade)
+  IO.eprintln s!"lanes: serving on loops"
+  return running
 
 end Lanes.Http

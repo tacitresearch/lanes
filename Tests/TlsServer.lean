@@ -330,6 +330,7 @@ def webSocket (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String 
         | some bytes => buffer.modify (· ++ bytes)
         | none => return none
     return none
+  let here ← frame
   p.send (Tests.WebSocket.masked .text "over tls".toUTF8)
   let echoed ← frame
   let stopping ← async server.stop
@@ -340,7 +341,8 @@ def webSocket (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String 
   p.socket.close
   return [
     ("tls server: a WebSocket over TLS opens with 101, and a text is echoed to its sender",
-      head.startsWith "HTTP/1.1 101" && echoed.any (Tests.WebSocket.isText "over tls")),
+      head.startsWith "HTTP/1.1 101" && here.any (Tests.WebSocket.isText "1 here")
+        && echoed.any (Tests.WebSocket.isText "over tls")),
     ("tls server: a WebSocket over TLS is closed when the server stops",
       closed.any (·.opcode == .close)),
     ("tls server: a WebSocket over TLS whose peer does not answer its close is ended at \

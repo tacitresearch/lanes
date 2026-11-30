@@ -9,6 +9,7 @@ public import Lanes.Web.Http.Accept
 public import Lanes.Web.Http.Direct
 public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Streaming
+public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.IO.Server
 
 /-!
@@ -48,7 +49,11 @@ waits in one queue for one of `offloadThreads` threads the cores share, at most 
 calls across the cores, and what it gave comes back to the core through a pipe of the core's
 (`Offload`). A request that streams, its pieces and its pulls enter the core's gate
 as `Streaming.ask` says, and a stream asks for its next part once the socket has taken what it
-wrote (`Streaming.sentDue`). Protocol switches are `Lanes/Web/IO/Server.lean`'s.
+wrote (`Streaming.sentDue`). A request that may switch protocols (`Http.Upgrade`) and is answered
+`101` gets its protocol's machine as the gate answers, by the id its head entered with
+(`Cores.Core.protos`); an output that answers that id goes to the machine from then on. The
+connection is handed to it when `Streaming.switches` says, and the machine outlives the socket
+until it is done (`Upgrade.closed`).
 -/
 
 public section
@@ -247,6 +252,8 @@ structure Who where
   seq : Nat
   kind : Streaming.Kind
   acceptEncoding : Option String
+  /-- The request the protocol of the head that entered with this id handed on as this index. -/
+  proto : Option (ReqId × Nat) := none
 
 structure Line where
   conn : Conn
@@ -272,6 +279,20 @@ structure Line where
   that it reads its last response and no reset. -/
   lingerUntil_ms : Option Nat := none
   heads : Streaming.Heads := []
+  /-- The connection is the protocol's it switched to (`Cores.Core.protos`). -/
+  switched : Bool := false
+  /-- The id its last head that may switch entered with. -/
+  proto : Option ReqId := none
+
+/-- A protocol after `101`: its state, and the socket of its connection. -/
+structure Proto (S : Type) where
+  state : S
+  socket : UInt32
+  use : Nat
+  /-- The socket has closed: the protocol is told the system's answers, pushes, ticks and the
+  stop, and what it writes is dropped. -/
+  gone : Bool := false
+  broken : Bool := false
 
 inductive Slot where
   | free
@@ -287,7 +308,7 @@ inductive Work where
 
 /-- What one core has. Each reference but `shared`'s is made on the core's thread and never
 leaves it. -/
-structure Core (σ : Signature) where
+structure Core (σ : Signature) (up : Upgrade) where
   index : Nat
   config : ServerConfig
   conn : Conn.Config
@@ -302,6 +323,8 @@ structure Core (σ : Signature) where
   behind : Behind σ
   /-- By socket. -/
   slots : IO.Ref (Array Slot)
+  /-- By the id its head entered with, of each head answered `101`, until it is done. -/
+  protos : IO.Ref (Std.HashMap ReqId (Proto up.State))
   waiting : IO.Ref (Waiting (Response → BaseIO Unit))
   pending : IO.Ref Gate.Pending
   deadlines : IO.Ref (Std.HashMap ReqId Nat)
@@ -364,17 +387,17 @@ def peerOf (bytes : ByteArray) : Option Ip.Addr :=
 
 namespace Core
 
-variable {σ : Signature}
+variable {σ : Signature} {up : Upgrade}
 
-def todo (core : Core σ) (work : Work) : BaseIO Unit :=
+def todo (core : Core σ up) (work : Work) : BaseIO Unit :=
   core.work.modify (·.push work)
 
-def publish (core : Core σ) : BaseIO Unit := do
+def publish (core : Core σ up) : BaseIO Unit := do
   if h : core.index < core.shared.inflight.size then
     core.shared.inflight[core.index].set (← core.waiting.get).waiters.size
 
 /-- Do what the gate decided. `true` if what stands behind the gate refused an input. -/
-def perform (core : Core σ) (acts : List (Gate.Act σ)) : BaseIO Bool := do
+def perform (core : Core σ up) (acts : List (Gate.Act σ)) : BaseIO Bool := do
   let mut refused := false
   for act in acts do
     match act with
@@ -388,11 +411,12 @@ def perform (core : Core σ) (acts : List (Gate.Act σ)) : BaseIO Bool := do
   core.publish
   return refused
 
-/-- Hand `request` to the gate, with what waits for its answer: the id it entered with. -/
-def enter (core : Core σ) (request : Request) (answer : Response → BaseIO Unit) :
+/-- Hand `request` to the gate, with what waits for its answer, which is given the id it
+entered with: that id. -/
+def enterAs (core : Core σ up) (request : Request) (answer : ReqId → Response → BaseIO Unit) :
     BaseIO ReqId := do
   let request := core.bridge.prepare request
-  let id ← core.waiting.modifyGet (·.wait answer)
+  let id ← core.waiting.modifyGet fun w => w.wait (answer w.next)
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) :=
       Gate.Pending.admit core.gate Gate.acts pending id (core.bridge.decode id request)
@@ -401,18 +425,98 @@ def enter (core : Core σ) (request : Request) (answer : Response → BaseIO Uni
   if ← core.perform acts then core.todo (.gate (id, busy))
   return id
 
+def enter (core : Core σ up) (request : Request) (answer : Response → BaseIO Unit) :
+    BaseIO ReqId :=
+  core.enterAs request fun _ => answer
+
 /-! ## A connection of a client -/
 
-def broke (core : Core σ) (line : Line) : BaseIO Line := do
-  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, _⟩ := line
+/-- Hand the system a request of the protocol of the head that entered with `id`, tagged with
+that id; its answer is told the protocol as `index`'s. -/
+def protoSubmit (core : Core σ up) (id : ReqId) (index : Nat) (request : Request) : BaseIO Unit := do
+  let who : Who :=
+    { socket := 0, use := 0, seq := 0, kind := .whole, acceptEncoding := none, proto := some (id, index) }
+  discard <| core.enter { Stream.tag request id with arrived_ms := ← core.wall_ms.get } fun response =>
+    core.todo (.answer who response)
+
+/-- Tell the protocol `event` with no socket to write to: of what it answers only its requests
+are done. One whose socket has closed goes once it is done. -/
+def protoAlone (core : Core σ up) (id : ReqId) (event : Upgrade.Event) : BaseIO Unit := do
+  let some p := (← core.protos.get)[id]? | return
+  let (state, actions) := up.step (← core.now_ms.get) p.state event
+  let broken := p.broken || event matches .broken
+  if p.gone && up.closed state then core.protos.modify (·.erase id)
+  else core.protos.modify (·.insert id { p with state, broken })
+  for action in actions do
+    match action with
+    | .submit index request => core.protoSubmit id index request
+    | .write _ | .close => pure ()
+
+/-- The socket of a switched connection broke: the protocol is told, and the connection closes
+with nothing more to write. -/
+def protoBroken (core : Core σ up) (line : Line) : BaseIO Line := do
+  if let some id := line.proto then core.protoAlone id .broken
+  return { line with out := .empty, sent := 0, waiting_ms := 0,
+                     readable := line.hungUp && !line.ended, closing := true }
+
+/-- Tell the connection's protocol `event`, and do what it answers: its bytes are written and its
+requests go to the gate. -/
+def protoOnce (core : Core σ up) (socket : UInt32) (line : Line) (event : Upgrade.Event) :
+    BaseIO Line := do
+  let some id := line.proto | return line
+  let some p := (← core.protos.get)[id]? | return line
+  let now ← core.now_ms.get
+  let (state, actions) := up.step now p.state event
+  core.protos.modify (·.insert id { p with state })
+  let mut bytes := ByteArray.empty
+  let mut closing := line.closing || up.closed state
+  for action in actions do
+    match action with
+    | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
+    | .submit index request => core.protoSubmit id index request
+    | .close => closing := true
+  let line := { line with closing }
+  if bytes.isEmpty then return line
+  let some sealed ← Channel.encrypt line.tls bytes | return ← core.protoBroken line
+  match ← push socket line.out line.sent sealed with
+  | some (out, sent) =>
+    let waiting_ms := if out.size ≤ sent then 0 else if line.waiting_ms == 0 then now else line.waiting_ms
+    return { line with out, sent, waiting_ms }
+  | none => core.protoBroken line
+
+/-- Whether the connection's protocol is in a state `f` holds of. -/
+def protoIs (core : Core σ up) (line : Line) (f : up.State → Bool) : BaseIO Bool := do
+  let some id := line.proto | return false
+  return (← core.protos.get)[id]?.any (f ·.state)
+
+/-- `protoOnce`, then, once the connection is handed over, `sent` while the socket has taken
+every byte written and the protocol waits for it: a socket that took every byte reports no
+readiness to write. -/
+def protoStep (core : Core σ up) (socket : UInt32) (line : Line) (event : Upgrade.Event) :
+    BaseIO Line := do
+  let mut line ← core.protoOnce socket line event
+  -- The WebSocket session writes its whole queue on a `sent`, whose own `sent` writes nothing.
+  for _ in [0:2] do
+    if line.switched && line.out.size ≤ line.sent && !line.closing
+        && (← core.protoIs line up.unsent) then
+      line ← core.protoOnce socket line .sent
+  return line
+
+/-- The connection is the protocol's from now on: it is told the bytes read after the head. -/
+def adopt (core : Core σ up) (socket : UInt32) (line : Line) (rest : ByteArray) : BaseIO Line :=
+  core.protoStep socket { line with switched := true } (.attached rest)
+
+def broke (core : Core σ up) (line : Line) : BaseIO Line := do
+  if line.switched then return ← core.protoBroken line
+  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, _, _, proto⟩ := line
   let (conn, _) := Conn.step core.conn (← core.now_ms.get) conn .broken
-  return { conn, use, front, tls, farewell, readable := hungUp && !ended, hungUp, ended, closing := true }
+  return { conn, use, front, tls, farewell, readable := hungUp && !ended, hungUp, ended, closing := true, proto }
 
 /-- Tell the connection `event` and do what `Streaming.ask` says of each action it answers: its
 requests go to its front, a stream's head and its pieces and pulls to the gate, and its bytes
 are written. -/
-def step (core : Core σ) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
-  let ⟨conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms, heads⟩ := line
+def step (core : Core σ up) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
+  let ⟨conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms, heads, _, proto⟩ := line
   let (_, date) ← core.date.get
   let before := conn.refused
   let now ← core.now_ms.get
@@ -422,33 +526,47 @@ def step (core : Core σ) (socket : UInt32) (line : Line) (event : Conn.Event) :
   let mut bytes := ByteArray.empty
   let mut closing := closing
   let mut heads := heads
+  let mut proto := proto
+  let mut switchTo := none
   for action in actions do
+    if let some (_, _, rest) := Streaming.switches up.wants action then
+      switchTo := some rest
+      continue
     match Streaming.ask heads action with
     | .front seq request =>
       let accept := if core.config.compression.isSome then request.header? "accept-encoding" else none
-      let who : Who := ⟨socket, use, seq, .whole, accept⟩
+      let who : Who := { socket, use, seq, kind := .whole, acceptEncoding := accept }
       front { request with arrived_ms := ← core.wall_ms.get } fun response =>
         core.todo (.answer who response)
     | .enter seq kind request =>
-      let who : Who := ⟨socket, use, seq, kind, none⟩
-      let id ← core.enter { request with arrived_ms := ← core.wall_ms.get } fun response =>
+      let who : Who := { socket, use, seq, kind, acceptEncoding := none }
+      let wants := kind == .head && up.wants request
+      -- The protocol starts as the gate answers, so an output of the same step reaches it.
+      let id ← core.enterAs { request with arrived_ms := ← core.wall_ms.get } fun id response => do
+        if wants && response.status == 101 then
+          core.protos.modify (·.insert id { state := up.start (← core.now_ms.get) request response, socket, use })
         core.todo (.answer who response)
       heads := heads.after conn.written id (.enter seq kind request)
+      if wants then proto := some id
     | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close => closing := true
-  if bytes.isEmpty then
-    return { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms, heads }
-  let some sealed ← Channel.encrypt tls bytes
-    | return ← core.broke { conn, use, front, tls, farewell, hungUp, ended }
-  match ← push socket out sent sealed with
-  | some (out, sent) =>
-    let waiting_ms := if out.size ≤ sent then 0 else if waiting_ms == 0 then now else waiting_ms
-    return { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms, heads }
-  | none => core.broke { conn, use, front, tls, farewell, hungUp, ended }
+  let line : Line ← if bytes.isEmpty then
+      pure { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms, heads, proto }
+    else match ← Channel.encrypt tls bytes with
+      | none => core.broke { conn, use, front, tls, farewell, hungUp, ended, proto }
+      | some sealed =>
+        match ← push socket out sent sealed with
+        | some (out, sent) =>
+          let waiting_ms := if out.size ≤ sent then 0 else if waiting_ms == 0 then now else waiting_ms
+          pure { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms, heads, proto }
+        | none => core.broke { conn, use, front, tls, farewell, hungUp, ended, proto }
+  match switchTo with
+  | some rest => if line.closing then return line else core.adopt socket line rest
+  | none => return line
 
 /-- `step`, then `sent` while `Streaming.sentDue` says: a stream asks for its next part only once
 the socket has taken what it wrote. -/
-def react (core : Core σ) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
+def react (core : Core σ up) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
   let mut line ← core.step socket line event
   for _ in [0:Streaming.sentRounds] do
     if Streaming.sentDue line.conn.unsent line.out.size line.sent then
@@ -456,7 +574,7 @@ def react (core : Core σ) (socket : UInt32) (line : Line) (event : Conn.Event) 
   return line
 
 /-- Write what the session has to send of its own: its handshake, an alert, its end. -/
-def emit (core : Core σ) (socket : UInt32) (line : Line) (bytes : ByteArray) : BaseIO Line := do
+def emit (core : Core σ up) (socket : UInt32) (line : Line) (bytes : ByteArray) : BaseIO Line := do
   if bytes.isEmpty then return line
   match ← push socket line.out line.sent bytes with
   | some (out, sent) =>
@@ -467,16 +585,24 @@ def emit (core : Core σ) (socket : UInt32) (line : Line) (bytes : ByteArray) : 
 
 /-- Read while the connection wants bytes, the socket has some and takes what is written. A
 connection that lingers reads and drops. -/
-def pump (core : Core σ) (socket : UInt32) (line : Line) : BaseIO Line := do
+def pump (core : Core σ up) (socket : UInt32) (line : Line) : BaseIO Line := do
   let mut line := line
   let mut rounds := 0
-  while line.readable && (line.lingerUntil_ms.isSome
-      || (!line.closing && line.out.size ≤ line.sent && line.conn.wantsInput core.conn)) do
+  repeat
+    let proto : Option up.State ← match line.switched, line.proto with
+      | true, some id => (fun ps => ps[id]?.map (·.state)) <$> core.protos.get
+      | true, none | false, _ => pure none
+    let (wants, room) := match proto with
+      | some state => (up.wantsInput state, up.room state)
+      | none => (line.conn.wantsInput core.conn, line.conn.room core.conn)
+    -- A switched connection reads while it writes, as its protocol bounds what waits to be sent.
+    unless line.readable && (line.lingerUntil_ms.isSome
+        || (!line.closing && (line.switched || line.out.size ≤ line.sent) && wants)) do break
     if rounds == 16 then
       core.again.modify (·.push socket)
       break
     rounds := rounds + 1
-    let want := if line.lingerUntil_ms.isSome then 65536 else min (line.conn.room core.conn) 65536
+    let want := if line.lingerUntil_ms.isSome then 65536 else min room 65536
     let lingers := line.lingerUntil_ms.isSome
     let got ← Channel.read socket (if lingers then none else line.tls) want.toUSize
     unless lingers do line ← core.emit socket line (← Channel.pending line.tls)
@@ -484,17 +610,32 @@ def pump (core : Core σ) (socket : UInt32) (line : Line) : BaseIO Line := do
     | .bytes b =>
       if Channel.drained (line.tls.isSome && !lingers) line.hungUp want b.size then
         line := { line with readable := false }
-      unless lingers || b.isEmpty do line ← core.react socket line (.received b)
+      unless lingers || b.isEmpty do
+        line ← if line.switched then core.protoStep socket line (.received b)
+          else core.react socket line (.received b)
     | .again => line := { line with readable := false }
     | .ended =>
       line := { line with readable := false, ended := true }
-      unless line.lingerUntil_ms.isSome do line ← core.react socket line .ended
+      unless line.lingerUntil_ms.isSome do
+        line ← if line.switched then core.protoStep socket line .ended else core.react socket line .ended
     | .broken =>
       line := { line with readable := false, ended := true }
-      unless line.lingerUntil_ms.isSome do line ← core.react socket line .broken
+      unless line.lingerUntil_ms.isSome do
+        line ← if line.switched then core.protoStep socket line .broken
+          else core.react socket line .broken
   return line
 
-def leave (core : Core σ) (socket : UInt32) : BaseIO Unit := do
+/-- The socket of the protocol of the head that entered with `id` has closed: a protocol that is
+done goes, and one that is not is told the socket broke, if it was not, and stays until it is. -/
+def detach (core : Core σ up) (id : ReqId) : BaseIO Unit := do
+  let some p := (← core.protos.get)[id]? | return
+  if up.closed p.state then core.protos.modify (·.erase id)
+  else
+    core.protos.modify (·.insert id { p with gone := true })
+    unless p.broken do core.protoAlone id .broken
+
+def leave (core : Core σ up) (socket : UInt32) (proto : Option ReqId := none) : BaseIO Unit := do
+  if let some id := proto then core.detach id
   Loop.close socket
   core.held.modify (· - 1)
   core.left.modify (· + 1)
@@ -506,33 +647,53 @@ def settling (line : Line) : Channel.Settle :=
 
 /-- Keep the connection, or end it once what it wrote is sent, over TLS with the session's end:
 the socket closes when the client has sent its end, or `linger_ms` later. -/
-def settle (core : Core σ) (socket : UInt32) (line : Line) : BaseIO Unit := do
+def settle (core : Core σ up) (socket : UInt32) (line : Line) : BaseIO Unit := do
   let line : Line ← match settling line with
     | .farewell => core.emit socket { line with farewell := true } (← Channel.farewell line.tls)
     | .keep | .leave | .linger | .wait => pure line
   match settling line with
   | .keep | .wait | .farewell => put core.slots socket (.http line)
-  | .leave => core.leave socket
+  | .leave => core.leave socket line.proto
   | .linger =>
     Loop.shutdown socket
     let until_ms := (← core.now_ms.get) + core.config.linger_ms
     let line ← core.pump socket { line with lingerUntil_ms := some until_ms }
-    if line.ended then core.leave socket else put core.slots socket (.http line)
+    if line.ended then core.leave socket line.proto else put core.slots socket (.http line)
 
-def httpReady (core : Core σ) (socket : UInt32) (line : Line) (flags : UInt64) : BaseIO Unit := do
+def httpReady (core : Core σ up) (socket : UInt32) (line : Line) (flags : UInt64) : BaseIO Unit := do
   let mut line := line
   if flags &&& 2 != 0 && line.sent < line.out.size then
     match ← flush socket line.out line.sent with
     | some (out, sent) =>
       line := { line with out, sent, waiting_ms := if out.size ≤ sent then 0 else line.waiting_ms }
     | none => line ← core.broke line
-  if Streaming.sentDue line.conn.unsent line.out.size line.sent then
+  if line.switched then
+    if line.out.size ≤ line.sent && (← core.protoIs line up.unsent) then
+      line ← core.protoStep socket line .sent
+  else if Streaming.sentDue line.conn.unsent line.out.size line.sent then
     line ← core.react socket line .sent
   if flags &&& 1 != 0 then line := { line with readable := true }
   if flags &&& 4 != 0 then line := { line with hungUp := true }
   core.settle socket (← core.pump socket line)
 
-def answer (core : Core σ) (who : Who) (response : Response) : BaseIO Unit := do
+/-- Tell the protocol of the head that entered with `id` `event`: on its connection while its
+socket is open, else with none. -/
+def protoEvent (core : Core σ up) (id : ReqId) (event : Upgrade.Event) : BaseIO Unit := do
+  let some p := (← core.protos.get)[id]? | return
+  if p.gone then return ← core.protoAlone id event
+  match ← take core.slots p.socket with
+  | .http line =>
+    if line.use != p.use || line.proto != some id || line.lingerUntil_ms.isSome then
+      put core.slots p.socket (.http line)
+      core.protoAlone id event
+    else core.settle p.socket (← core.pump p.socket (← core.protoStep p.socket line event))
+  | .store =>
+    put core.slots p.socket .store
+    core.protoAlone id event
+  | .free => core.protoAlone id event
+
+def answer (core : Core σ up) (who : Who) (response : Response) : BaseIO Unit := do
+  if let some (id, index) := who.proto then return ← core.protoEvent id (.answered index response)
   match ← take core.slots who.socket with
   | .http line =>
     if line.use != who.use then return ← put core.slots who.socket (.http line)
@@ -544,7 +705,7 @@ def answer (core : Core σ) (who : Who) (response : Response) : BaseIO Unit := d
   | .store => put core.slots who.socket .store
   | .free => pure ()
 
-def probe (core : Core σ) : BaseIO Ops.Probe := do
+def probe (core : Core σ up) : BaseIO Ops.Probe := do
   return { recovered := true, stopping := (← core.shared.phase.get) != 0
            connections := (← core.shared.held).sum
            inflight := ← Shared.sum core.shared.inflight, inbox := 0 }
@@ -563,7 +724,7 @@ wait or run across the cores; `tell` is told, on the core's thread, what became 
 (`Offload.Told`): one more call, and one after the stop, is told `refused`. The job is given the
 work, a reference for its outcome, the call's number and the wake pipe, and none of the core's
 state: what a thread can reach Lean no longer updates in place. -/
-def offload {β : Type} (core : Core σ) (work : IO β) (tell : Offload.Told β → BaseIO Unit) :
+def offload {β : Type} (core : Core σ up) (work : IO β) (tell : Offload.Told β → BaseIO Unit) :
     BaseIO Unit := do
   let stopped ← core.stopped.get
   let max := core.config.offload_max
@@ -601,7 +762,7 @@ def offload {β : Type} (core : Core σ) (work : IO β) (tell : Offload.Told β 
 
 /-- A request whose `arrive` is work in IO enters, is answered or refused as `Offload.classify`
 says of what its work was told. -/
-def submit (core : Core σ) (request : Request) (answer : Response → BaseIO Unit) :
+def submit (core : Core σ up) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO Unit :=
   match core.arriving with
   | none => core.todo (.arrive request answer)
@@ -615,7 +776,7 @@ def submit (core : Core σ) (request : Request) (answer : Response → BaseIO Un
       | .refuse => answer busy
 
 /-- Take the connections the acceptor gave. One that comes once the server stops is closed. -/
-def fed (core : Core σ) : BaseIO Unit := do
+def fed (core : Core σ up) : BaseIO Unit := do
   let submit : Request → (Response → BaseIO Unit) → BaseIO Unit := core.submit
   repeat
     let socket ← Loop.receive core.feed
@@ -638,17 +799,20 @@ def fed (core : Core σ) : BaseIO Unit := do
 
 /-! ## The gate and the relay -/
 
-def arrive (core : Core σ) (request : Request) (answer : Response → BaseIO Unit) :
+def arrive (core : Core σ up) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO Unit :=
   discard <| core.enter request answer
 
-def received (core : Core σ) (answer : ReqId × Response) : BaseIO Unit := do
+/-- An output that answers the id of a head answered `101` goes to its protocol: the gate takes
+no answer to an id it has answered. -/
+def received (core : Core σ up) (answer : ReqId × Response) : BaseIO Unit := do
+  if (← core.protos.get).contains answer.1 then return ← core.protoEvent answer.1 (.pushed answer.2)
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) := Gate.Pending.receive Gate.acts pending answer
     (acts, pending)
   discard <| core.perform acts
 
-def expire (core : Core σ) (id : ReqId) : BaseIO Unit := do
+def expire (core : Core σ up) (id : ReqId) : BaseIO Unit := do
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) := Gate.Pending.expire Gate.acts pending id
     (acts, pending)
@@ -657,7 +821,7 @@ def expire (core : Core σ) (id : ReqId) : BaseIO Unit := do
 /-! ## The loop -/
 
 /-- Tell each call's waiter, if it still waits, what its work gave. -/
-def land (core : Core σ) : BaseIO Unit := do
+def land (core : Core σ up) : BaseIO Unit := do
   let landed ← core.landed.modifyGet fun l => (l, #[])
   for id in landed do
     let (waiter, calls) := Offload.finish id (← core.calls.get)
@@ -666,13 +830,13 @@ def land (core : Core σ) : BaseIO Unit := do
 
 /-- Tell each call's waiter whose deadline has passed; its call's result is dropped when it
 comes. -/
-def expireCalls (core : Core σ) : BaseIO Unit := do
+def expireCalls (core : Core σ up) : BaseIO Unit := do
   for id in Offload.overdue (← core.now_ms.get) (← core.calls.get) do
     let (waiter, calls) := Offload.finish id (← core.calls.get)
     core.calls.set calls
     if let some ((_, expired, _), _) := waiter then expired
 
-def drain (core : Core σ) : BaseIO Unit := do
+def drain (core : Core σ up) : BaseIO Unit := do
   core.land
   repeat
     let work ← core.work.modifyGet fun w => (w, #[])
@@ -683,7 +847,7 @@ def drain (core : Core σ) : BaseIO Unit := do
       | .answer who response => core.answer who response
       | .gate a => core.received a
 
-def ready (core : Core σ) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
+def ready (core : Core σ up) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if socket == core.feed then return ← core.fed
   if socket == core.wake then
     repeat
@@ -699,7 +863,7 @@ def ready (core : Core σ) (socket : UInt32) (flags : UInt64) : BaseIO Unit := d
 
 /-- The server stops: every request in flight answered `503`, and every connection told, which
 then writes what it owes and closes. -/
-def halt (core : Core σ) : BaseIO Unit := do
+def halt (core : Core σ up) : BaseIO Unit := do
   core.stopped.set true
   let (waiting, calls) := Offload.drop (← core.calls.get)
   core.calls.set calls
@@ -714,14 +878,17 @@ def halt (core : Core σ) : BaseIO Unit := do
     let socket := socket.toUInt32
     match ← take core.slots socket with
     | .http line =>
-      let line ← core.react socket line .stop
+      let line ← if line.switched then core.protoStep socket line .stop
+        else core.react socket (← core.protoOnce socket line .stop) .stop
       core.settle socket (← core.pump socket line)
     | .store => put core.slots socket .store
     | .free => pure ()
+  for (id, p) in (← core.protos.get).toList do
+    if p.gone then core.protoAlone id .stop
 
 /-- Tell each connection whose deadline has passed, end those whose client does not take what
 is written or sends no end, and tell the gate each request whose deadline has passed. -/
-def tick (core : Core σ) : BaseIO Unit := do
+def tick (core : Core σ up) : BaseIO Unit := do
   let now ← core.now_ms.get
   if (← core.shared.phase.get) != 0 && !(← core.stopped.get) then core.halt
   core.expireCalls
@@ -729,9 +896,17 @@ def tick (core : Core σ) : BaseIO Unit := do
     let socket := socket.toUInt32
     match ← take core.slots socket with
     | .http line =>
-      if line.lingerUntil_ms.any (· ≤ now) then core.leave socket
+      if line.lingerUntil_ms.any (· ≤ now) then core.leave socket line.proto
       else if line.waiting_ms != 0 && line.waiting_ms + core.config.write_ms ≤ now then
         core.settle socket (← core.broke line)
+      else if line.switched then
+        if ← core.protoIs line fun state => (up.wakeAt state).any (· ≤ now) then
+          match line.proto, line.lingerUntil_ms with
+          | some id, some _ =>
+            core.protoAlone id .tick
+            put core.slots socket (.http line)
+          | some _, none | none, _ => core.settle socket (← core.pump socket (← core.protoStep socket line .tick))
+        else put core.slots socket (.http line)
       else if (Conn.earlier (line.conn.deadline core.conn) (line.conn.wakeAt core.conn)).any (· ≤ now)
           && line.lingerUntil_ms.isNone then
         let line ← core.react socket line .tick
@@ -739,12 +914,14 @@ def tick (core : Core σ) : BaseIO Unit := do
       else put core.slots socket (.http line)
     | .store => put core.slots socket .store
     | .free => pure ()
+  for (id, p) in (← core.protos.get).toList do
+    if p.gone && (up.wakeAt p.state).any (· ≤ now) then core.protoAlone id .tick
   let due := (← core.deadlines.get).fold (init := [])
     fun due id at_ms => if at_ms ≤ now then id :: due else due
   for id in due do core.expire id
   unless ← core.stopped.get do core.behind.tick
 
-def clock (core : Core σ) : BaseIO Unit := do
+def clock (core : Core σ up) : BaseIO Unit := do
   core.now_ms.set (← IO.monoMsNow)
   let wall ← Log.wallMs
   core.wall_ms.set wall
@@ -753,7 +930,7 @@ def clock (core : Core σ) : BaseIO Unit := do
 
 /-- Wait for the core's sockets and do what each one's readiness asks, until the server has
 stopped, the acceptor gives no more and the core's last connection has closed. -/
-def run (core : Core σ) : BaseIO Unit := do
+def run (core : Core σ up) : BaseIO Unit := do
   let mut events := ByteArray.emptyWithCapacity 2048
   let mut tickAt := 0
   let mut busy := false
@@ -798,9 +975,9 @@ def coreOf (id : ReqId) : Nat := id / idSpan
 /-- A core, made on its thread: its loop, which waits for its feed and its wake pipe, and what
 stands behind its gate, which `make` makes. -/
 def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge : Bridge σ)
-    (make : Place → IO (Behind σ)) (shared : Shared) (root : Ops) (feed : UInt32)
-    (left : IO.Ref Nat) (arrive : Option (Request → IO (Except Response Request)))
-    (wake waker : UInt32) (holders : IO.Ref Nat) : IO (Core σ) := do
+    (upgrade : Option Upgrade) (make : Place → IO (Behind σ)) (shared : Shared) (root : Ops)
+    (feed : UInt32) (left : IO.Ref Nat) (arrive : Option (Request → IO (Except Response Request)))
+    (wake waker : UInt32) (holders : IO.Ref Nat) : IO (Core σ (upgrade.getD .none)) := do
   discard <| Loop.pin index.toUInt32
   let loop ← Loop.new
   if loop == Loop.failed then throw (IO.userError s!"lanes: core {index} has no loop")
@@ -823,9 +1000,10 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
         Loop.close socket
       answer := fun a => work.modify (·.push (.gate a))
       now_ms := now_ms.get, wall_ms := wall_ms.get }
-    let core : Core σ := {
+    let core : Core σ (upgrade.getD .none) := {
       index, config, bridge, loop, feed, shared, left, slots, work, now_ms, wall_ms
-      conn := config.conn none
+      protos := ← IO.mkRef {}
+      conn := config.conn (upgrade.map (·.wants))
       gate := { config.gate with maxPending := max 1 (config.gate.maxPending / cores) }
       ops := ← root.part, behind := ← make place
       waiting := ← IO.mkRef (Waiting.start (index * idSpan)), pending := ← IO.mkRef {}
@@ -843,11 +1021,11 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
 /-- One core's whole life. `started` is told once the core waits for its feed, or why it does
 not. -/
 def thread {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge : Bridge σ)
-    (make : Place → IO (Behind σ)) (shared : Shared) (root : Ops) (feed : UInt32)
+    (up : Option Upgrade) (make : Place → IO (Behind σ)) (shared : Shared) (root : Ops) (feed : UInt32)
     (left : IO.Ref Nat) (arrive : Option (Request → IO (Except Response Request)))
     (wake waker : UInt32) (holders : IO.Ref Nat) (started : IO.Promise (Option IO.Error)) :
     BaseIO Unit := do
-  match ← (start index cores config bridge make shared root feed left arrive wake waker holders).toBaseIO with
+  match ← (start index cores config bridge up make shared root feed left arrive wake waker holders).toBaseIO with
   | .ok core =>
     started.resolve none
     core.run
@@ -952,7 +1130,8 @@ core could not start. -/
 def serveWith {σ : Signature} (bridge : Bridge σ)
     (setup : Array (BaseIO Unit) → IO (Cores.Place → IO (Cores.Behind σ)))
     (config : ServerConfig := {})
-    (arrive : Option (Request → IO (Except Response Request)) := none) : IO Running := do
+    (arrive : Option (Request → IO (Except Response Request)) := none)
+    (upgrade : Option Upgrade := none) : IO Running := do
   let some (.v4 address) := Ip.parse config.host
     | throw (IO.userError s!"lanes: {config.host} is not an IPv4 address")
   let identity ← config.tls.mapM fun tls => do IO.mkRef (← Tls.Identity.load tls.cert tls.key)
@@ -998,7 +1177,7 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
     starts := starts.push started
     threads := threads.push
       (← BaseIO.asTask (prio := .dedicated)
-        (Cores.thread index cores config bridge make shared root feed counts.left arrive
+        (Cores.thread index cores config bridge upgrade make shared root feed counts.left arrive
           (wakes[index]!).1 (wakes[index]!).2 held started))
   for started in starts do
     if let some (some e) ← IO.wait started.result? then failure := failure <|> some e

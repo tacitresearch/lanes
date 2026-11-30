@@ -1030,6 +1030,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Streaming.Heads.lookup_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.Heads.lookup_enter
 
+/-- info: 'Lanes.Http.Streaming.switches_switch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.switches_switch
+
+/-- info: 'Lanes.Http.Streaming.switches_some' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.switches_some
+
 /-- info: 'Lanes.Http.Streaming.Heads.mem_enter' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.Heads.mem_enter
 

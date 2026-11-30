@@ -63,11 +63,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 94 lines
+`Lanes/Web/IO/Actors.lean`, 85 lines
 
 - **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
-  whose wake is the loop's pipe. `Http.serveSystem` serves on loops unless a request may switch
-  protocols, and then on tasks.
+  whose wake is the loop's pipe. `Http.serveSystem` is `Http.serveActors`.
 - **Trusted:**
   - An admitted input goes to its actor's core by `Cores.Host.input`, on the thread of the core
     whose gate admitted it. One for an actor of that core arrives at once, with no bound but the
@@ -75,14 +74,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `inbox_max`, its request then answered `503`.
   - A host's times are the wall clock at the start plus the monotonic clock since; the loop is
     told them on its monotonic clock.
-  - A response goes to the core whose gate waits for it, `Cores.coreOf` of its id: on the same
-    core at once, on another through that core's mailbox of answers, which holds `maxPending`
-    and is drained at each turn of its loop. One past that is dropped, and its request is
-    answered `504` at its deadline.
+  - A response, or a push to a connection that switched protocols, goes to the core whose gate
+    waits for its id, `Cores.coreOf` of the id: on the same core at once, on another through
+    that core's mailbox of answers, which holds `answers_max` and is drained at each turn of its
+    loop. One past that is dropped: a request is answered `504` at its deadline, a push is lost
+    (#575).
   - An output that answers no request goes to `onOutput` on the thread of the core that put it
     out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
-- **Not tested:** a full mailbox of answers; timers on loops; `onOutput`; a stop while actors
-  are at work.
+- **Not tested:** a full mailbox of answers, and so a lost push; timers on loops; `onOutput`; a
+  stop while actors are at work.
 
 ### Actors on cores
 
@@ -165,7 +165,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1063 lines\
+`Lanes/Web/IO/Cores.lean`, 1242 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -231,6 +231,14 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - *Wake.* Each core has a pipe made before any core starts, which wakes its loop from any
     thread: for offloaded work and for what stands behind the gate. At each turn of its loop
     the core lets what stands behind the gate do its work (`Behind.turn`).
+  - *Protocols.* A request the `Upgrade` wants gets its protocol's state, by its head's id, as
+    the gate answers it `101`, so an output of the same step that answers that id is the
+    protocol's. When `Conn` hands the connection over (`Streaming.switches`), the protocol is
+    told `attached`. From then on the core tells the protocol, not `Conn`, what the socket does,
+    reads while it writes, tells it `sent` when the socket has taken every byte written, and
+    writes and closes as it answers. Each answer to a request it handed on, each push, each tick
+    and the stop reach it whether or not the socket is open. When the socket closes, a protocol
+    not done is told `broken` once, and its state goes once `Upgrade.closed` holds.
   - *Streams.* A stream's head, pieces and pulls enter the core's gate as they are, not through
     the operators' front or `arrive`, as on tasks. The core keeps each stream's head id with its
     connection and tells the connection each answer as the event its kind says. After each
