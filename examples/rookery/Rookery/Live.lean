@@ -75,28 +75,37 @@ def timeline (b : Browser) (enough : List Sse.Event → Bool) (onEvent : Sse.Eve
   Http.Client.events b.port { method := .get, path := ["timeline", "events"], headers := cookie }
     enough timeout_ms (onEvent := onEvent)
 
-abbrev Process := IO.Process.Child { stdin := .null, stdout := .piped, stderr := .inherit }
+abbrev Process := IO.Process.Child { stdin := .null, stdout := .piped, stderr := .piped }
 
 /-- The port in the line `rookery listening on http://<host>:<port>`. -/
 def portOf (line : String) : Option UInt16 :=
   ((line.trimAscii.toString.splitOn ":").getLast?.bind String.toNat?).map (·.toUInt16)
 
 /-- `rookery` on the database, on a port the system chose, with a cost of Argon2id in KiB and a
-lock of `lockout_s`, and the port it says it listens on. It says so once it listens; `none`, and
-the process killed, if it says nothing within a minute. -/
+lock of `lockout_s`, the port it says it listens on, and the first line it writes to standard
+error, which says how it serves. It says so once it listens; `none`, and the process killed, if
+it says nothing within a minute. -/
 def start (dir : System.FilePath) (pg : Postgres.Client.Config) (mem_kib : Nat := 1000)
-    (lockout_s : Nat := 300) : Async (Option (Process × UInt16)) := do
+    (lockout_s : Nat := 300) : Async (Option (Process × UInt16 × String)) := do
   let child : Process ← IO.Process.spawn
     { cmd := ".lake/build/bin/rookery"
       args := #["0", (dir / "rookery.secrets").toString, toString mem_kib, "2", toString lockout_s]
       env := #[("PGHOST", some pg.host), ("PGPORT", some (toString pg.port)),
         ("PGUSER", some pg.conn.user), ("PGDATABASE", some pg.conn.database),
         ("PGSSLMODE", some "disable"), ("PGPASSWORD", none), ("ROOKERY_ORIGIN", some origin)]
-      stdin := .null, stdout := .piped, stderr := .inherit }
+      stdin := .null, stdout := .piped, stderr := .piped }
   let line ← IO.asTask (prio := .dedicated) child.stdout.getLine
+  let first ← IO.Promise.new
+  discard <| IO.asTask (prio := .dedicated) do
+    first.resolve (← child.stderr.getLine)
+    -- Read to the end, so that the process never waits on a full pipe.
+    repeat
+      if (← child.stderr.getLine).isEmpty then break
   let said ← Async.race (some <$> await line) (do Async.sleep 60000; return none)
   match (said.bind (·.toOption)).bind portOf with
-  | some port => return some (child, port)
+  | some port =>
+    let how ← Async.race (some <$> await first.result!) (do Async.sleep 5000; return none)
+    return some (child, port, how.getD "")
   | none => child.kill; return none
 
 def stop (p : Process) : IO Unit := do
@@ -126,7 +135,7 @@ def storedHash (pg : Postgres.Client.Config) (name : String) : Async (Option Str
 def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.block do
   let errors ← Postgres.Typed.reset pg (schema {}) ["0001_rookery.sql"] [{}]
   unless errors.isEmpty do return [(s!"live: the tables are dropped: {errors}", false)]
-  let some (server, port) ← start dir pg | return [("live: rookery starts", false)]
+  let some (server, port, served) ← start dir pg | return [("live: rookery starts", false)]
   let ann ← browser port
   let bob ← browser port
   unless ← signUp ann "ann" "ann password" do stop server; return [("live: ann signs up", false)]
@@ -176,7 +185,7 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   stop server
   -- Killed, and started again at another cost: everything is in the database.
   let firstHash ← storedHash pg "ann"
-  let some (again, port) ← start dir pg (mem_kib := 2000)
+  let some (again, port, _) ← start dir pg (mem_kib := 2000)
     | return [("live: rookery starts again", false)]
   let bobAgain ← get (bob.at port) "/timeline"
   let annAgain ← logIn (ann.at port) "ann" "ann password"
@@ -186,7 +195,7 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   let retriedAgain ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
   stop again
   -- A lock of two seconds: five wrong passwords close it, the right one is refused, time lifts it.
-  let some (locking, port) ← start dir pg (mem_kib := 2000) (lockout_s := 2)
+  let some (locking, port, _) ← start dir pg (mem_kib := 2000) (lockout_s := 2)
     | return [("live: rookery starts with a short lock", false)]
   let guess ← browser port
   for _ in [0:5] do discard <| guess.post ["login"] [("name", "ann"), ("password", "wrong guess")]
@@ -195,6 +204,8 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   let afterLock ← logIn guess "ann" "ann password"
   stop locking
   return [
+    ("live: rookery, its timeline's stream among it, is served on loops",
+      served.startsWith "lanes: serving on " && served.trimAscii.toString.endsWith " loops"),
     ("live: ann posts twice, each under an id of its own", 0 < a && 0 < b && a != b),
     ("live: bob follows ann and sees her posts, newest first",
       contains follows "Following" && ids bobTimeline == [b, a]),
