@@ -153,8 +153,8 @@ theorem read_bound (s : State C W) (items : List (Item W)) (h : Bounded cfg s) :
     have hd := deliver_bound cfg (contiguous n items) s.conns [] h.2
     have hs := settleAll_bound cfg
       { s with seen := some (n + (contiguous n items).length),
-               reading := if cfg.batch ≤ (contiguous n items).length then some 0 else none,
-               conns := (deliver cfg s.conns (contiguous n items)).1 } hd.1
+               reading := if (cfg.batch ≤ (contiguous n items).length || s.again) then some 0 else none,
+               again := false, conns := (deliver cfg s.conns (contiguous n items)).1 } hd.1
     exact ⟨by rw [hs.2]; exact Nat.le_trans hd.2 h.1, hs.1⟩
 
 theorem Conn.age_queue (k : Conn W) : (k.age cfg).queue = k.queue := by
@@ -170,21 +170,30 @@ theorem wake_bound (s : State C W) (h : Bounded cfg s) : Bounded cfg (wake cfg s
   split <;> (try split) <;>
     (refine ⟨?_, (settleAll_bound cfg _ hq).1⟩; rw [(settleAll_bound cfg _ hq).2]; simpa using h.1)
 
-theorem head_bound (s : State C W) (n : Nat) (h : Bounded cfg s) : Bounded cfg (head cfg s n).1 := by
-  unfold head
+theorem headSeen_bound (s : State C W) (n : Nat) (h : Bounded cfg s) : Bounded cfg (headSeen cfg s n).1 := by
+  unfold headSeen
   split
   · exact h
   · dsimp only
     have hq : QueuesBounded cfg (s.conns.filter fun (_, k) => !k.behind cfg n) :=
       fun p hp => h.2 p (List.mem_filter.mp hp).1
     have hb := settleAll_bound cfg
-      { s with seen := some n, reading := none, conns := s.conns.filter (fun (_, k) => !k.behind cfg n) } hq
+      { s with seen := some n, conns := s.conns.filter (fun (_, k) => !k.behind cfg n) } hq
     exact ⟨by rw [hb.2]; exact Nat.le_trans (List.length_filter_le _ _) h.1, hb.1⟩
+
+theorem head_bound (s : State C W) (n : Nat) (h : Bounded cfg s) : Bounded cfg (head cfg s n).1 := by
+  have hs := headSeen_bound cfg s n h
+  unfold head
+  generalize headSeen cfg s n = r at hs ⊢
+  obtain ⟨t, outs⟩ := r
+  dsimp only
+  split <;> exact hs
 
 /-- Every step keeps the hub within its bounds. -/
 theorem step_bound [DecidableEq C] (s : State C W) (x : In C W) (h : Bounded cfg s) : Bounded cfg (step cfg s x).1 := by
   cases x with
   | wake => exact wake_bound cfg s h
+  | hint => cases hr : s.reading <;> simp only [step, hint, hr] <;> exact h
   | head n => exact head_bound cfg s n h
   | read items => exact read_bound cfg s items h
   | connect c after => exact connect_bound cfg s c after h
