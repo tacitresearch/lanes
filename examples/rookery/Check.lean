@@ -114,6 +114,12 @@ def oneKey (db : Db.Db) : Bool :=
   (rowsOf members db).all fun m =>
     ((rowsOf keys.rows db).filter fun (k, _) => k.startsWith (m.name ++ "/")).length ≤ 1
 
+/-- Every API change remembered is under the key of its member's last: so a member has at most
+one (`oneKey`), and the search can say so, since `oneKey` alone does not survive a sign-up beside
+another's key. -/
+def lastKey (db : Db.Db) : Bool :=
+  (rowsOf keys.rows db).all fun (k, _) => (rowsOf members db).any fun m => k == keyOf m.name m.lastSeq
+
 def answers (w : W) : List (Nat × Response) := w.driver.1.answered
 
 def replyOf (w : W) (n : Nat) : Option Reply := ((answers w).find? (·.1 == n)).map (·.2.reply)
@@ -122,7 +128,8 @@ def always : List (Check.Property W) :=
   [ .always "every bound of Config holds, in every database the store may hold" (everyDb · bounded),
     .always "no two posts have one id, and no two sessions" (everyDb · freshIds),
     .always "every post's author is a member" (everyDb · authored),
-    .always "a member has at most one API change remembered" (everyDb · oneKey) ]
+    .always "a member has at most one API change remembered" (everyDb · oneKey),
+    .always "every API change remembered is its member's last" (everyDb · lastKey) ]
 
 def check (script : Script) (claims : List (Check.Property W)) (losses := false) (restarts := 0) :=
   Check.system (Relay.system Ask Response)
@@ -406,7 +413,8 @@ def found (rows_max work_max : Nat) : Find.Report :=
   let problem := Find.Problem.of (handler config)
     [{ name := "no window holds more than maxPerWindow posts", holds := WindowsWithin config },
       { name := "no account has more than maxFailures failed log-ins, and one with that many is locked",
-        holds := FailuresBounded config }]
+        holds := FailuresBounded config },
+      { name := "every API change remembered is its member's last", holds := fun db => lastKey db = true }]
     (schema config) (pools := { ints := [0, 1] }) (now_ms := [0])
     (only := [("members", [("hash", [.text "a"]), ("bot", [.bool true]), ("last_seq", zero), ("locked_at_s", zero)]),
       ("posts", [("body", [.text "a"]), ("posted_s", zero)]), ("windows", [("start_s", zero)]),
@@ -417,7 +425,7 @@ def found (rows_max work_max : Nat) : Find.Report :=
     kinds := Sample.kinds Request, kind := fun q => Sample.kind q.request, rows_max, work_max }
 
 def main (args : List String) : IO UInt32 := do
-  let keeps := "every transaction keeps the bounds"
+  let keeps := "every transaction keeps the bounds, and each API change remembered its member's last"
   if let some byHand := Find.byHand args keeps found then return ← byHand
   let json := Testing.wantsJson args
   let results : List (String × Check.Report W (Event (Relay.sig Ask Response))) :=
@@ -433,7 +441,7 @@ def main (args : List String) : IO UInt32 := do
     Testing.Result.check s!"rookery beside the store's model: {name}" r r.renderSystem
   unless json do
     for (name, r) in results do IO.println s!"== {name}\n{r.renderSystem}"
-  Testing.report args (checks ++ [(found 2 200000).result keeps] ++
+  Testing.report args (checks ++ [(found 2 300000).result keeps] ++
     Testing.Result.tests Bridge.tests ++ Testing.Result.tests (← live))
 
 end Rookery.Check

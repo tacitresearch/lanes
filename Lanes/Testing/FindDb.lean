@@ -63,6 +63,18 @@ def ofTable (p : Pools) (t : Table) (only : List (String × List Value) := [])
     ((only.lookup c.name).getD (values p c) ++ (named.filter (·.1 == i)).map (·.2)).eraseDups.flatMap
       fun v => rest.map (v :: ·))
 
+/-- Whether each column of the row that `only` gives values holds one of them, or one `named`
+for it: what `ofTable` makes of these is a row it allows. -/
+def allows (t : Table) (only : List (String × List Value)) (named : List (Nat × Value)) (r : Row) : Bool :=
+  (t.columns.zipIdx.zip r).all fun ((c, i), v) => match only.lookup c.name with
+    | some vs => vs.contains v || named.contains (i, v)
+    | none => true
+
+/-- The first row of each primary key. -/
+def firstByKey (t : Table) (rows : List Row) : List Row :=
+  (rows.foldl (init := []) fun kept r =>
+    if kept.any (t.keyOf · == t.keyOf r) then kept else r :: kept).reverse
+
 /-- Without the rows that do not read back. -/
 def typed {α : Type} (g : Group) (t : TableOf α) : Group :=
   { g with cells := g.cells.filter fun c => (t.ofRow c.row).isSome }
@@ -315,34 +327,56 @@ def named {α : Type} (keys : Bool) : Txn α → Db → List (String × Nat × V
     | .ok (r, db') => namedBy keys o ++ named keys (k r) db'
     | .error _ => []
 
+/-- The rows a transaction writes on a database, with their table. -/
+def written {α : Type} : Txn α → Db → List (String × Row)
+  | .pure _, _ | .abort _, _ => []
+  | .op o k, db => match o.apply db with
+    | .ok (r, db') =>
+      (match o with
+        | .insert t row | .update t row | .upsert t row => [(t.name, row)]
+        | _ => []) ++ written (k r) db'
+    | .error _ => []
+
 /-- The databases of one row of `tables`, and the empty one. -/
 def oneRow (schema : Schema) (tables : List Group) : List Db :=
   Db.empty schema :: tables.flatMap fun g =>
     g.cells.map fun c => (Db.empty schema).setRows g.table.name [c.row]
 
 /-- The search for a handler: the requests are sampled by their type, and the rows by the types
-of the tables' columns, with the values the requests name. Those are harvested on the empty
-database, then the keys they name `harvest` times more on each database of one candidate row, so
-that a key read from a row, or made of one, is a candidate too. `only` gives a table's columns other values, and
-`tables` a table other rows. -/
+of the tables' columns, with the values the requests name on the empty database. Then, `harvest`
+times, on each database of one candidate row, the keys the requests name and the rows they write
+are made candidates too: a key read from a row, or made of one, and a row whose columns are
+computed (an encoded payload), which no pool holds. Of the rows written, one a key is kept, and
+only one `only` allows. `only` gives a table's columns other values,
+and `tables` a table other rows. -/
 def Problem.of {Q A : Type} [Sample Q] (h : Handler Q A) (clauses : List (Clause Db)) (schema : Schema)
     (only : List (String × List (String × List Value)) := []) (tables : List Group := []) (pools : Pools := {}) (now_ms : List Nat := [0, 1])
-    (isQuery : Q → Bool := fun _ => false) (harvest : Nat := 2) : Problem Q A :=
+    (isQuery : Q → Bool := fun _ => false) (harvest : Nat := 1) : Problem Q A :=
   let requests : List Q := Sample.sample pools
   let contexts := allContexts pools now_ms h.ids
-  let namedOn (keys : Bool) (dbs : List Db) := dbs.flatMap fun db =>
-    requests.flatMap fun q => contexts.flatMap fun c => named keys (h.txnAt c q) db
-  let groups (named : List (String × Nat × Value)) := schema.map fun t =>
-    (tables.find? (·.table.name == t.name)).getD
-      (.ofTable pools t ((only.lookup t.name).getD []) ((named.filter (·.1 == t.name)).map (·.2)))
-  let rec grow : Nat → List (String × Nat × Value) → List (String × Nat × Value)
-    | 0, named => named
-    | n + 1, named =>
-      let more := (named ++ namedOn true (oneRow schema (groups named))).eraseDups
-      if more.length == named.length then named else grow n more
+  let runs (dbs : List Db) := dbs.flatMap fun db =>
+    requests.flatMap fun q => contexts.map fun c => (h.txnAt c q, db)
+  let groups (named : List (String × Nat × Value)) (rows : List (String × Row)) := schema.map fun t =>
+    (tables.find? (·.table.name == t.name)).getD <|
+      let only := (only.lookup t.name).getD []
+      let named := (named.filter (·.1 == t.name)).map (·.2)
+      let g := Group.ofTable pools t only named
+      let written := ((rows.filter (·.1 == t.name)).map (·.2)).filter (Group.allows t only named)
+      .sorted t (g.cells.map (·.row) ++ Group.firstByKey t written)
+  let rec grow : Nat → List (String × Nat × Value) → List (String × Row) →
+      List (String × Nat × Value) × List (String × Row)
+    | 0, named, rows => (named, rows)
+    | n + 1, named, rows =>
+      let rs := runs (oneRow schema (groups named rows))
+      let named' := (named ++ rs.flatMap fun (t, db) => Find.named true t db).eraseDups
+      let rows' := (rows ++ rs.flatMap fun (t, db) => written t db).eraseDups
+      if named'.length == named.length && rows'.length == rows.length then (named, rows)
+      else grow n named' rows'
+  let (named, rows) := grow harvest
+    ((runs [Db.empty schema]).flatMap fun (t, db) => Find.named false t db).eraseDups []
   { handler := h
     clauses
-    tables := groups (grow harvest (namedOn false [Db.empty schema]).eraseDups)
+    tables := groups named rows
     requests
     contexts
     kinds := Sample.kinds Q
