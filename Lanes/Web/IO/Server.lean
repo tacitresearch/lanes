@@ -780,7 +780,11 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
       if !admitted then return none
       let id := c.next
       let ctx : Ctx up := {
-        config, conn := connConfig, submit := front, submitStream := hand
+        config, conn := connConfig
+        submit := fun request answer => do
+          front { request with arrived_ms := ← Log.wallMs } answer
+        submitStream := fun request answer => do
+          hand { request with arrived_ms := ← Log.wallMs } answer
         route id push := routes.atomically (modify (·.insert id push))
         unroute id := if upgrade.isSome then routes.atomically (modify (·.erase id)) else pure ()
         leave := server.connections.atomically do

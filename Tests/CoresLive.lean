@@ -11,7 +11,7 @@ import Tests.Ops
 a call that ends at a later tick, a request the gate refuses meanwhile, a call that ends at
 once, the operators' endpoints with the counts of every core, readiness while draining, a
 stop with a request in flight, where the acceptor puts connections that stay, close and come
-and go at once, and a core that cannot start.
+and go at once, a core that cannot start, and the time a request carries.
 -/
 
 namespace Tests.CoresLive
@@ -211,7 +211,21 @@ def unstarted : IO (List (String × Bool)) := do
       | .error e => toString e == "no store on core 1"
       | .ok _ => false) ]
 
+/-- A request on a loop carries the time its core read it. -/
+def arrival : IO (List (String × Bool)) := do
+  let timed : Bridge (Db.Relay.sig Q A) :=
+    { bridge with decode := fun _ r => .error (.text (toString r.arrived_ms)) }
+  let server ← serveCores timed (backend (← IO.mkRef []) (← IO.Promise.new)) { port := 0, cores := 1 }
+  let some port := server.port | return [("cores: the server reports its port", false)]
+  let before ← Log.wallMs
+  let plain ← get port "when"
+  let after ← Log.wallMs
+  server.stop.block
+  return [
+    ("cores: a request carries the time its core read it",
+      ((String.fromUTF8? plain.body).getD "").toNat?.any fun t => before ≤ t + 25 && t ≤ after) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← gated) ++ (← spread) ++ (← placed) ++ (← unstarted)
+  return (← gated) ++ (← spread) ++ (← arrival) ++ (← placed) ++ (← unstarted)
 
 end Tests.CoresLive
