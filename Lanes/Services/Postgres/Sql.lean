@@ -7,6 +7,7 @@ module
 public import Lanes.Services.Postgres.Conn
 public import Lanes.Lib.Crypto.Hmac
 public import Lanes.Db.Retry
+public import Lanes.Db.Migration
 
 /-!
 # The typed store in SQL
@@ -215,17 +216,6 @@ def create (t : Table) : List Statement :=
 
 /-! ## Migrations, checked against the schema -/
 
-/-- The statements of a migration file: each ends with `;` at the end of a line. Lines that are
-blank or start with `--` between statements are dropped. -/
-def statements (file : String) : List String :=
-  let lines := (file.splitOn "\n").map (·.trimAscii.toString)
-  let (done, cur) := lines.foldl (fun (acc : List String × List String) line =>
-    let (done, cur) := acc
-    if cur.isEmpty && (line.isEmpty || line.startsWith "--") then (done, cur)
-    else if line.endsWith ";" then (done ++ ["\n".intercalate (cur ++ [line])], [])
-    else (done, cur ++ [line])) ([], [])
-  if cur.isEmpty then done else done ++ ["\n".intercalate cur]
-
 /-- The columns of the tables of the current schema, from the catalog, in order; for a text
 column, its collation and the database's encoding, which together give its order. -/
 def columnsQuery : Statement :=
@@ -260,11 +250,6 @@ def migrationsTable : String := "lanes_migrations"
 /-- The table of the migrations run, made if it is not there. -/
 def migrationsCreate : String :=
   s!"CREATE TABLE IF NOT EXISTS {migrationsTable} (name text COLLATE \"C\" NOT NULL PRIMARY KEY)"
-
-/-- The migrations, each a name and a text, that `applied` does not name, in the order of their
-names. -/
-def pending (applied : List String) (files : List (String × String)) : List (String × String) :=
-  (files.mergeSort fun a b => decide (a.1 ≤ b.1)).filter (!applied.contains ·.1)
 
 /-- How the catalog's answers differ from the schema's: rows the schema has and the database
 not, and rows the database has and the schema not. Empty when they agree. The table of the
