@@ -345,7 +345,7 @@ def perform (w : World) : Action → World
   | .reply id r => { w with replies := w.replies ++ [(id, r)] }
   | .close _ => { w with closes := w.closes + 1 }
   | .startTls => w
-  | .notified .. => { w with notified := true }
+  | .notified channel payload => { w with notified := w.notified || (channel == "events" && (payload == "" || payload == "a")) }
 
 def tell (w : World) (e : Event) : World :=
   let closed := w.conn.phase == .closed
@@ -472,7 +472,7 @@ def sometimes (method : Method) (failing : Bool) : List (Property World) :=
   else
     [ .sometimes "the connection opens" (·.opened),
       .sometimes "a reply is read from more than one piece" (·.pieced),
-      .sometimes "a notification between the messages of a reply is told, and the replies go on" (·.notified),
+      .sometimes "a notification is told with its channel and payload, and the replies go on" (·.notified),
       .sometimes "a reply is lost: the connection ends with a request answered unknown" fun w =>
         w.replies.any (·.2 == .unknown) ] ++
     if failing then
