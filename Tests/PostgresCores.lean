@@ -153,8 +153,8 @@ def countWith (cfg : Postgres.Client.Config) : IO (Http.Served × Nat × String)
   countOn ({ pool := ← Pool.new cfg { max := 2 } } : Database)
 
 /-- The store on a loop over TLS, to a PostgreSQL with `LANES_POSTGRES_TLS`: verified against
-the test's authority, it is served on the loop and answers; a loop trusting none of it fails
-the call. -/
+the test's authority, it is served on the loop and answers; a loop trusting none of it, or
+verifying another name, fails the call. -/
 def overTls : IO (List (String × Bool)) := do
   let some (port, certs) ← Tests.PostgresTls.server
     | return ← Lanes.Testing.skip "postgres over tls on a loop" .postgresTls
@@ -167,11 +167,16 @@ def overTls : IO (List (String × Bool)) := do
   let ready : Database := { pool := ← Pool.new cfg { max := 2 } }
   let loop : Database := { pool := ← Pool.new { cfg with trust := .system } { max := 2 } }
   let (untrustedServed, untrusted) ← countOn ({ ready, loop } : Split)
+  let misnamed : Database :=
+    { pool := ← Pool.new { cfg with serverName := some "elsewhere.invalid" } { max := 2 } }
+  let (misnamedServed, misnamedCount) ← countOn ({ ready, loop := misnamed } : Split)
   return [
     ("postgres over tls on a loop: a store reached over TLS, the server's certificate verified, is "
       ++ "served on a loop and answers", served == .loops 1 && counted.1 == 200),
     ("postgres over tls on a loop: a server whose certificate chains to no trusted authority is "
-      ++ "not reached on the loop", untrustedServed == .loops 1 && untrusted.1 != 200) ]
+      ++ "not reached on the loop", untrustedServed == .loops 1 && untrusted.1 != 200),
+    ("postgres over tls on a loop: a server whose certificate is for another name is not reached "
+      ++ "on the loop", misnamedServed == .loops 1 && misnamedCount.1 != 200) ]
 
 /-- A host given as a name, this machine's own (`/etc/hosts`): looked up off the loop, and
 served on it; a name that is not there finds no address. -/
@@ -186,6 +191,25 @@ def named (host : String) (port : UInt16) : IO (List (String × Bool)) := do
       ++ "it, and answers", served == .loops 1 && counted.1 == 200),
     ("postgres on a loop by name: a name that is not there finds no address",
       (← Typed.lookup "no-such-host.invalid").isNone) ]
+
+/-- Lookups again of a name, the first finding an address and every later one none: the
+address found is kept. -/
+def keptAddress : IO (List (String × Bool)) := do
+  let first := ByteArray.mk #[127, 0, 0, 1]
+  let looked ← IO.mkRef 0
+  let look : BaseIO (Option ByteArray) := do
+    let n ← looked.modifyGet fun n => (n, n + 1)
+    return if n == 0 then some first else none
+  let address ← IO.mkRef none
+  let done ← IO.mkRef false
+  Typed.lookups look 1 address done
+  let mut waited := 0
+  while (← looked.get) < 3 && waited < 5000 do
+    IO.sleep 10
+    waited := waited + 10
+  done.set true
+  return [("postgres on a loop by name: a lookup again that finds none keeps the address found "
+    ++ "before", (← looked.get) ≥ 3 && (← address.get) == some first)]
 
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← Tests.PostgresLive.server

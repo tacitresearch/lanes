@@ -154,6 +154,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "cores offload" Tests.CoresOffload.live)
     ++ (← safely "postgres on a loop" Tests.PostgresCores.live)
     ++ (← safely "postgres over tls on a loop" Tests.PostgresCores.overTls)
+    ++ (← safely "postgres on a loop by name: lookups again" Tests.PostgresCores.keptAddress)
     ++ (← safely "database refusals" Tests.PostgresCores.refusals)
     ++ (← safely "stripe" Tests.Stripe.live)
     ++ (← Checks.live)

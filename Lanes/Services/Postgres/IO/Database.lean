@@ -15,8 +15,8 @@ store interface, and only its `main` names `Database`.
   on any difference, and a program whose calls take more ids than a block of the source. It then
   runs the program's calls on tasks, with a driver (`Typed.Driver`) made of the program and the
   store.
-- `loops` is when the program's calls can run on a core's loop (`Driver.backend`): PostgreSQL in
-  the clear at one host given as an address, whatever kind of server it is (`address`), each
+- `loops` is when the program's calls can run on a core's loop (`Driver.backend`): PostgreSQL at
+  one host, given as an address or a name, whatever kind of server it is (`address`), each
   core with an equal share of the pool, and so at most as many cores as the pool has
   connections. The server has a half of its own (`Http.loopsServe`).
 - `metrics` is the counts of every program started on it, when it is given `Counts`.

@@ -34,9 +34,12 @@ Deadlines are looked at each tick of the core: a connection that does not open, 
 without its reply (`Client.Config.timeout_ms`, which breaks the connection), and a call without
 a connection (`Driver.checkout_ms`).
 
-It connects in the clear to one address. TLS, a name to look up, more hosts and a kind of server
-to look for are `Lanes/Services/Postgres/IO/Client.lean`'s, which the driver on tasks then uses
-(`Postgres.Database`'s `loops` says which).
+It connects to one host, in the clear or with TLS as `Conn.step` asks. The certificates to trust
+are read once a core, and the socket's bytes go where `Dial.route` says. A host given as a name is
+looked up again every `Client.Config.resolve_ms` on a thread of its own, never the core's, and a
+lookup that finds none keeps the address found before (`Dial.resolved`). More hosts and a kind of
+server to look for are `Lanes/Services/Postgres/IO/Client.lean`'s, which the driver on tasks then
+uses (`Postgres.Database`'s `loops` says which).
 -/
 
 public section
@@ -512,14 +515,14 @@ def lookup (name : String) : BaseIO (Option ByteArray) := do
       | .v6 a => ⟨a.segments.toArray.foldl (fun (b : Array UInt8) (s : UInt16) =>
           (b.push (s >>> 8).toUInt8).push s.toUInt8) #[]⟩
 
-/-- Look `name` up every `every_ms`, on a thread of its own, into `address` as `Dial.resolved`
+/-- Run `look` every `every_ms`, on a thread of its own, into `address` as `Dial.resolved`
 says, until `done` is set. -/
-def lookups (name : String) (every_ms : Nat) (address : IO.Ref (Option ByteArray))
+def lookups (look : BaseIO (Option ByteArray)) (every_ms : Nat) (address : IO.Ref (Option ByteArray))
     (done : IO.Ref Bool) : BaseIO Unit := do
   discard <| IO.asTask (prio := .dedicated) do
     repeat
       if ← done.get then break
-      let found ← lookup name
+      let found ← look
       address.modify (Dial.resolved · found)
       let mut waited := 0
       while waited < every_ms && !(← done.get) do
@@ -541,7 +544,7 @@ def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Back
       | .address bytes => IO.mkRef (some bytes)
       | .name name => do
         let address ← IO.mkRef (← lookup name)
-        lookups name cfg.resolve_ms address done
+        lookups (lookup name) cfg.resolve_ms address done
         pure address
     let core : Core Q A := {
       store := st, seat, address, trusted, done, policy
