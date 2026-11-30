@@ -72,17 +72,17 @@ def codes : IO (List (String × Bool)) := do
 
 /-- Rows of `n` blobs of `size` bytes each. -/
 def blobs (n size : Nat) : List (Array Value) :=
-  (List.range n).map fun i => #[.int i.toInt64, .blob ⟨Array.replicate size 7⟩]
+  (List.range n).map fun i => #[.int i.toInt64, .blob ⟨Array.replicate size 7⟩, .text "é"]
 
 def bounds : IO (List (String × Bool)) := do
   let c ← Conn.open ":memory:" 0
-  discard <| c.exec "CREATE TABLE r (k INTEGER NOT NULL PRIMARY KEY, b BLOB NOT NULL) STRICT"
+  discard <| c.exec "CREATE TABLE r (k INTEGER NOT NULL PRIMARY KEY, b BLOB NOT NULL, t TEXT NOT NULL) STRICT"
   let rows := blobs 4 100
-  for row in rows do discard <| c.exec "INSERT INTO r VALUES (?1, ?2)" row
-  let .ok s ← c.prepare "SELECT k, b FROM r ORDER BY k"
+  for row in rows do discard <| c.exec "INSERT INTO r VALUES (?1, ?2, ?3)" row
+  let .ok s ← c.prepare "SELECT k, b, t FROM r ORDER BY k"
     | return [("sqlite: a scan is prepared", false)]
   let cases : List (Nat × Nat) :=
-    [(4, 1000), (3, 1000), (0, 1000), (4, 432), (4, 431), (4, 108), (4, 107), (4, 0), (5, 432)]
+    [(4, 1000), (3, 1000), (0, 1000), (4, 440), (4, 439), (4, 110), (4, 109), (4, 108), (4, 0), (5, 440)]
   let mut agree := true
   for (rows_max, bytes_max) in cases do
     let got ← s.run #[] rows_max.toUSize bytes_max.toUSize
@@ -114,6 +114,15 @@ def locks : IO (List (String × Bool)) := do
   discard <| b.exec "COMMIT"
   let c ← Conn.open path.toString 0
   let kept ← c.exec "SELECT k FROM n"
+  -- A lock let go within the wait is waited for.
+  let patient ← Conn.open path.toString 5000
+  discard <| a.exec "BEGIN IMMEDIATE"
+  let release ← IO.asTask (prio := .dedicated) do
+    IO.sleep 200
+    discard <| a.exec "COMMIT"
+  let waited ← patient.exec "BEGIN IMMEDIATE"
+  discard <| IO.wait release
+  discard <| patient.exec "COMMIT"
   return [("sqlite: no transaction is open until BEGIN, and none after COMMIT",
       before && !inside && after && (rowsOf began).isSome && (rowsOf committed).isSome),
     ("sqlite: a second writer is SQLITE_BUSY while one holds the lock",
@@ -121,7 +130,8 @@ def locks : IO (List (String × Bool)) := do
     ("sqlite: a reader of a WAL file is not blocked by a writer", rowsOf read == some [[.int 0]]),
     ("sqlite: the lock is had once the writer commits", (rowsOf later).isSome),
     ("sqlite: what was committed is read by a new connection to the file",
-      rowsOf kept == some [[.int 1]])]
+      rowsOf kept == some [[.int 1]]),
+    ("sqlite: a lock let go within busy_ms is waited for", (rowsOf waited).isSome)]
 
 def threads : IO (List (String × Bool)) := do
   let c ← Conn.open ":memory:" 0

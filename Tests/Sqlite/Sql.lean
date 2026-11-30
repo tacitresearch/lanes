@@ -57,6 +57,55 @@ def generated : IO (List (String × Bool)) := do
       wrong.isEmpty)]
   return results
 
+/-- A table whose secondary index repeats: scans by it meet ties, which the key orders. -/
+def notes : Table :=
+  { name := "notes", key := 1,
+    columns := [{ name := "id", ty := .int }, { name := "owner", ty := .int }, { name := "tag", ty := .text }],
+    indexes := [{ name := "by_owner", columns := [1] }, { name := "by_tag", columns := [2], unique := true }] }
+
+def note (g : Gen) : IO Row := do
+  return [.int (Int64.ofNat (← g.below 6)), .int (Int64.ofNat (← g.below 2)), .text (← g.pick ["a", "b", "c", "d"])]
+
+def noteOp (g : Gen) : IO Op := do
+  let r ← note g
+  match ← g.below 6 with
+  | 0 => return .insert notes r
+  | 1 => return .update notes r
+  | 2 => return .upsert notes r
+  | 3 => return .delete notes (r.take 1)
+  | _ =>
+    let byOwner := (← g.below 3) != 0
+    let index : Option Index := if byOwner then notes.indexes[0]? else none
+    let eq : Row := if (← g.below 2) == 0 then [] else [r.getD (if byOwner then 1 else 0) .null]
+    let order : Order := if (← g.below 2) == 0 then .asc else .desc
+    return .scan { table := notes, index, eq, order, limit := ← g.below 7 }
+
+/-- An operation as a transaction answering its answer's text. -/
+def opTxn : Op → Txn String
+  | .get t k => (fun r => (repr r).pretty) <$> Txn.get t k
+  | .scan sc => (fun r => (repr r).pretty) <$> Txn.scan sc
+  | .insert t r => toString <$> Txn.insert t r
+  | .update t r => toString <$> Txn.update t r
+  | .upsert t r => toString <$> Txn.upsert t r
+  | .delete t k => toString <$> Txn.delete t k
+
+/-- Operations on `notes`, one a transaction, each answer compared with its meaning. -/
+def ties (seed n : Nat) : IO Bool := do
+  let s ← Session.open ":memory:" 0
+  for sql in Sql.create notes do discard <| s.exec (.statement { sql })
+  let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
+  let mut db := Db.empty [notes]
+  let mut same := true
+  for _ in [0:n] do
+    let o ← noteOp g
+    let got ← s.attempt (Stage.begin false (opTxn o))
+    match (opTxn o).run db with
+    | .ok (r, db') =>
+      same := same && got == .committed r
+      db := db'
+    | .error _ => same := same && got matches .aborted _
+  return same
+
 def ofAnswer : Answer → Bool
   | .rows _ => true
   | .error .. => false
@@ -80,6 +129,15 @@ def busy : IO (List (String × Bool)) := do
   -- A statement answered busy inside a transaction is rolled back, and the attempt is a conflict.
   let midway := Stage.next (A := List Out) (.op (.get Tests.Oracle.Service.Typed.pairs [.int 1, .text "a"]) fun _ => .pure [])
     (.error "database is locked" 5)
+  let get1 : Op := .get Tests.Oracle.Service.Typed.pairs [.int 1, .text "a"]
+  let unavailableCodes : List UInt32 := [10, 13, 7, 14, 15, 266]
+  let opDropped := unavailableCodes.all fun code =>
+    Stage.next (A := List Out) (.op get1 fun _ => .pure []) (.error "" code) matches .send .rollback (.rollback .dropped)
+  let beginDropped := unavailableCodes.all fun code =>
+    Stage.next (A := List Out) (.begun get1 fun _ => .pure []) (.error "" code) matches .done .dropped
+  let beginBusy := Stage.next (A := List Out) (.begun get1 fun _ => .pure []) (.error "" 5) matches .done .conflict
+  let opError := Stage.next (A := List Out) (.op get1 fun _ => .pure []) (.error "no such table" 1)
+    matches .send .rollback (.rollback (.error "1"))
   let atCommit := Stage.next (A := Nat) (.commit 1) (.error "database is locked" 5)
   let lostCommit := Stage.next (A := Nat) (.commit 1) (.error "disk I/O error" 10)
   return [("sqlite attempt: BEGIN answered busy is a conflict, and leaves no transaction open",
@@ -88,11 +146,22 @@ def busy : IO (List (String × Bool)) := do
       wrote matches .committed _ && match late with | .error _ code => Lanes.Sqlite.Sql.busy code | .rows _ => false),
     ("sqlite attempt: an operation answered busy is rolled back as a conflict",
       midway matches .send .rollback (.rollback .conflict)),
+    ("sqlite attempt: an operation answered an I/O error, a full disk, no memory, a file that cannot be opened or a lock protocol error is rolled back and tried again",
+      opDropped),
+    ("sqlite attempt: BEGIN answered so is tried again with no ROLLBACK, and BEGIN answered busy is a conflict",
+      beginDropped && beginBusy),
+    ("sqlite attempt: an operation answered another error is rolled back, and ends the call with its code",
+      opError),
     ("sqlite attempt: COMMIT answered busy is rolled back as a conflict",
       atCommit matches .send .rollback (.rollback .conflict)),
     ("sqlite attempt: COMMIT answered an I/O error is unknown, and rolled back if still open",
       lostCommit matches .send .rollback (.rollback .unknown))]
 
-def live : IO (List (String × Bool)) := return (← generated) ++ (← busy)
+def tied : IO (List (String × Bool)) := do
+  let mut ok := true
+  for seed in [0:10] do ok := ok && (← ties seed 60)
+  return [("sqlite sql: 600 operations on a table whose non-unique index repeats answer what Op.apply answers, ties ordered by the key", ok)]
+
+def live : IO (List (String × Bool)) := return (← generated) ++ (← tied) ++ (← busy)
 
 end Tests.Sqlite.Sql
