@@ -94,7 +94,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 776 lines\
+`Lanes/Web/IO/Cores.lean`, 884 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 331 lines
@@ -104,8 +104,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
   `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
-  `Direct.replied` and `Ops.front` return, and reads and ends a connection, in the clear or
-  through its TLS session, as `Channel.next`, `Channel.drained` and `Channel.settle` return.
+  `Direct.replied`, `Ops.front` and `Offload`'s functions return, and reads and ends a
+  connection, in the clear or through its TLS session, as `Channel.next`, `Channel.drained` and `Channel.settle` return.
 - **Trusted:**
   - *The C.* It reads and writes the bytes it is given, and reports a socket each time it
     becomes readable or writable. A socket that failed or hung up is reported readable.
@@ -122,6 +122,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until no connection can be taken.
+  - *Offload.* A request's `arrive` runs on a thread of its own, which is given the request, the
+    call's number and the wake pipe, and none of the core's state. The cores count the calls
+    whose work runs in one count, `Cores.Shared.arriving`, taken as `Offload.take` decides by
+    one atomic `modifyGet` and given back by the call's thread once its work ends. The thread
+    writes its result to the core's `landed`, gives back its place, then wakes the core through
+    the pipe. A call's deadline is the moment it starts and `requestTimeout_ms`. The pipe is
+    closed by the last of the core and the calls' threads to let it go, so no write reaches a
+    closed or reused descriptor. The core starts, finishes, drops at the stop, expires and
+    classifies each call as `Offload`'s functions decide, and takes every result at each turn.
   - *TLS.* The identity is loaded before the server listens, and `Running.reloadTls`, called
     at SIGHUP, keeps the old one when the load throws; a core reads it when it takes a
     connection. A session is made on the core's thread, reads no file, and is used by that
@@ -550,7 +559,7 @@ the store `main` chooses, which makes a driver of each program started on it.
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 162 lines
+`Lanes/Web/IO/Store.lean`, 160 lines
 
 - **Trusted:** `Http.serveStore` and `Db.Calls.handler` run each call the port reads on a task
   of its own and hand its result back as an input, once. A call that throws is answered

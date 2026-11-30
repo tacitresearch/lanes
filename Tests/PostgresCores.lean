@@ -57,9 +57,8 @@ def adds (port : UInt16) (n : Nat) : IO Nat := do
 def clear : Postgres.Client.Config :=
   { host := "10.0.0.5", sslmode := .disable, conn := { user := "u", database := "d" } }
 
-def why (postgres : Postgres.Client.Config) (config : ServerConfig := {}) (arrives : Bool := false) :
-    Option String :=
-  match Http.loopsServe config arrives *> Database.address postgres with
+def why (postgres : Postgres.Client.Config) (config : ServerConfig := {}) : Option String :=
+  match Http.loopsServe config *> Database.address postgres with
   | .ok _ => none
   | .error why => some why
 
@@ -80,12 +79,9 @@ def paths : List (String × Bool) :=
         == some "PostgreSQL has more than one host"),
     ("path: a kind of server asked for is on tasks",
       why { clear with targetSessionAttrs := .readWrite } == some "a kind of PostgreSQL server is asked for"),
-    ("path: a server with TLS is on tasks",
-      why clear { tls := some { cert := "c", key := "k" } } == some "the server has TLS"),
+    ("path: a server with TLS is on loops", why clear { tls := some { cert := "c", key := "k" } } == none),
     ("path: streams are on tasks",
-      why clear { streams := some fun _ => true } == some "requests may stream"),
-    ("path: arrive is on tasks",
-      why clear {} true == some "requests have work in IO before they enter (arrive)") ]
+      why clear { streams := some fun _ => true } == some "requests may stream") ]
 
 /-- Where nothing listens: a `start` that got past its check of ids would fail to connect. -/
 def nowhere : Postgres.Client.Config := { clear with host := "127.0.0.1", port := 1 }
