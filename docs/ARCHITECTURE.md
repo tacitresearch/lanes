@@ -78,7 +78,8 @@ An effect is a row.
 
 - An effect, or work for later, is a row written by the request's transaction: a job of an
   outbox.
-- A worker performs the job under the row's id as the idempotency key.
+- A worker performs the job under its run, the row's id and the number of its runs that
+  succeeded, as the idempotency key.
 - A key a client sends to act once is a row too (`Keys.once`).
 - So an effect is performed only for a transaction that committed, where the application's
   transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting

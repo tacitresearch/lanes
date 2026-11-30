@@ -12,6 +12,7 @@ public import Lanes.Check.SystemSound
 public import Lanes.Db.Sound
 public import Lanes.Db.ContractSound
 public import Lanes.Db.JobsSound
+public import Lanes.Db.MemorySound
 public import Lanes.Db.OnceSound
 public import Lanes.Db.ReadOnlySound
 public import Lanes.Db.RelaySound

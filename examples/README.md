@@ -50,7 +50,7 @@ need PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for ea
    and checksum: a request that streams, through the gate a piece at a time.
 10. `reminders`: reminders over HTTP, each a job of a jobs table in PostgreSQL
     (`Lanes.Db.Jobs`), posted by the worker to a notification service at its time, under the
-    job's id as the idempotency key, and again with a backoff until it is taken, refused, out of
+    job's run as the idempotency key, and again with a backoff until it is taken, refused, out of
     attempts or cancelled.
 11. `chat`: a chat room over WebSockets: each member a socket, each line through the gate as a
     request, each line for a member an output to its socket (`Lanes.Web.Http.WebSocketSession`).
