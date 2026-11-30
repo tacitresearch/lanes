@@ -13,6 +13,7 @@ The store in memory as the store `main` chooses (`Http.WebStore`): `Db.Memory.Da
 holds is one reference, and each call and each start of a program is one `modifyGet` of a pure
 function of it (`Memory.Held.call`, `Memory.Held.declare`). It decides nothing (rule 3.9).
 
+- `new` runs the migrations it is given as their functions (`Memory.Held.migrate`).
 - `start` takes the program's tables as PostgreSQL's `start` compares them
   (`Memory.Held.declare`), and refuses a program whose calls take more ids than a block.
 - Its calls run on tasks or on loops, each core calling the same reference.
@@ -48,15 +49,17 @@ def drawBegin : IO (Fin begin_max) := do
   let n := b.foldl (fun n byte => 256 * n + byte.toNat) 0
   return ⟨n % begin_max, Nat.mod_lt _ (by decide)⟩
 
-/-- A store that holds no table, its calls numbered from `begin`, drawn at random unless given,
-each at the moment `moment` gives. A call whose moment cannot be read is answered `unavailable`
-and is not stepped. -/
+/-- A store that holds the tables the migrations make, as their functions leave them
+(`Memory.Held.migrate`), its calls numbered from `begin`, drawn at random unless given, each at
+the moment `moment` gives. A call whose moment cannot be read is answered `unavailable` and is
+not stepped. -/
 def new (begin : Option (Fin begin_max) := none) (moment : IO Moment := now)
-    (counts : Option Counts := none) : IO Database := do
+    (counts : Option Counts := none) (migrations : List Migration := []) : IO Database := do
   let first ← match begin with
     | some b => pure b
     | none => drawBegin
-  return { held := ← IO.mkRef { state := { db := {}, next := first.val } }, moment, counts }
+  let held := Held.migrate migrations { state := { db := {}, next := first.val } }
+  return { held := ← IO.mkRef held, moment, counts }
 
 def tooManyIds {Q A : Type} (p : Program Q A) : String :=
   s!"a call takes {p.handler.ids} ids, more than a block of the store gives: {block}"

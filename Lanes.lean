@@ -42,6 +42,7 @@ public import Lanes.Db.HotRows
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
 public import Lanes.Db.Memory
+public import Lanes.Db.Migration
 public import Lanes.Db.MigrationText
 public import Lanes.Db.Model
 public import Lanes.Db.Once

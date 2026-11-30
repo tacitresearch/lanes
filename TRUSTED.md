@@ -679,7 +679,7 @@ the store `main` chooses, which makes a driver of each program started on it.
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 105 lines
+`Lanes/Web/IO/Memory.lean`, 108 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
