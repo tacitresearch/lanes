@@ -259,9 +259,12 @@ def live : Async (List (String × Bool)) := do
   let relayed ← try connect { scram with port := relayPort } finally pure ()
   let relayedUnbound ← opensWith { scram with port := relayPort, conn.channelBinding := .disable }
   let libpq ← hasPsql
-  let libpqDirect ← if libpq then psql port certs "sslmode=verify-full channel_binding=require" else pure true
-  let libpqRelayed ← if libpq then psql relayPort certs "sslmode=verify-full channel_binding=require" else pure false
-  let libpqRelayedUnbound ← if libpq then psql relayPort certs "sslmode=verify-full channel_binding=disable" else pure true
+  let agrees := "postgres tls live: libpq agrees: it binds directly, is refused through the relay, and is not when it does not bind"
+  let libpqAgrees ← if libpq then
+      pure [(agrees, (← psql port certs "sslmode=verify-full channel_binding=require")
+        && !(← psql relayPort certs "sslmode=verify-full channel_binding=require")
+        && (← psql relayPort certs "sslmode=verify-full channel_binding=disable"))]
+    else Lanes.Testing.skip agrees .psql
   child.kill
   discard child.wait
   let refusedByServer := match relayed with
@@ -283,8 +286,7 @@ def live : Async (List (String × Bool)) := do
       refusedByServer),
     ("postgres tls live: through the same relay, a client that does not bind is not refused",
       relayedUnbound == some "1"),
-    ("postgres tls live: libpq agrees: it binds directly, is refused through the relay, and is not when it does not bind",
-      libpqDirect && !libpqRelayed && libpqRelayedUnbound) ] ++ (← pooled port trust)
+      ] ++ libpqAgrees ++ (← pooled port trust)
     ++ (← fromSettings port certs)
 
 end Tests.PostgresTls

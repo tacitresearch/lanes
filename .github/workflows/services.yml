@@ -71,7 +71,7 @@ jobs:
       # todoLive reads libpq's variables, and goes over TLS with the certificate verified.
       - name: The live tests against PostgreSQL
         env:
-          LANES_REQUIRE: postgres,postgres-tls,postgres-prepared,openssl
+          LANES_REQUIRE: postgres,postgres-tls,postgres-prepared,psql,openssl
           LIVE: |
             lake test
             cd examples/todo-db

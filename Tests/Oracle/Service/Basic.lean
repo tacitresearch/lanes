@@ -9,8 +9,8 @@ Service oracles (`oracles/README.md`): our client runs against a real or referen
 implementation of a service, the run is recorded, and the record is checked against our model of
 the service with `Outside.allows`. The record is kept in `oracles/<reference>/<model>.jsonl`, one
 event a line, so that `lake test` checks it again without the service, and a model made stricter
-than the service it describes fails there. A service oracle runs only when the variable that
-names its service is set, and says it is skipped otherwise.
+than the service it describes fails there. A service oracle fails when the variable that
+names its service is not set.
 -/
 
 namespace Tests.Oracle.Service
