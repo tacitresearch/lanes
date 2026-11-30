@@ -44,8 +44,8 @@ PostgreSQL the count is a row there, so instances share it and a restart loses n
   store in memory runs `Counter.migrations`, the migrations as Lean sees them. A change to a
   table is a new file in `migrations/`, the same change to its `lanes_data` declaration, and a
   new `Db.Migration` whose obligation, from the old invariant to the new (`Migration.Keeps`), is
-  searched in `Check.lean` and proved in `Counter/Proofs.lean`. `lake test` compares its SQL
-  with its function on PostgreSQL. A migration that ran may not change: an instance refuses to
+  searched in `Check.lean` and proved in `Counter/Proofs.lean`, and whose SQL `Check.lean`
+  compares with its function on PostgreSQL (`firstCompared` does it for the first). A migration that ran may not change: an instance refuses to
   start on one whose text changed.
 
 ## Rules for agents

@@ -326,6 +326,22 @@ def runsSearch : Find.Migration.Problem :=
       ("due_ms", [.int 0]), ("note", [.text ""])])])
     (pools := { ints := [0, 1], texts := ["a"] })
 
+/-- The migrations make the declared tables: those `first` makes, then `runs`'s in place. -/
+def migrationsDeclared : Bool :=
+  let made := migrations.foldl (fun tables m => m.schema tables) []
+  made.length == schema.length && schema.all made.contains
+
+/-- `migrations/0001_shop.sql` against `first`, on PostgreSQL, from the database without tables: what
+differs. -/
+def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do
+  let sql ← IO.FS.readFile "migrations/0001_shop.sql"
+  let .ok s ← (Postgres.connect pg).block | return ["connects"]
+  let result ← (Postgres.Typed.runMigration s [] {} sql (first.schema [])).block
+  (s.close).block
+  return match result with
+    | .ok (catalog, got) => catalog ++ Postgres.Migration.differs first {} got
+    | .error e => [e]
+
 /-- `migrations/0002_runs.sql` against `runs`, on PostgreSQL, from each database the search tries:
 what differs. -/
 def runsCompared (pg : Postgres.Client.Config) : IO (List String) := do
@@ -352,9 +368,10 @@ def live : IO (List (String × Bool)) := do
   let migrations ← Postgres.Typed.readMigrations "migrations"
   let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [ids]).block
   unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
-  let differs ← runsCompared pg
+  let differs := (← firstCompared pg) ++ (← runsCompared pg)
   for d in differs.take 3 do IO.println s!"  {d}"
-  let compared := ("payments: on PostgreSQL, migrations/0002_runs.sql leaves what `runs` gives", differs.isEmpty)
+  let compared := ("payments: on PostgreSQL, migrations/0001_shop.sql makes what `first` gives, and \
+    migrations/0002_runs.sql leaves what `runs` gives", differs.isEmpty)
   Lanes.block do
     let stripe ← Fake.start (hold_ms := 400)
     return compared :: (← try flow pg migrations stripe finally stripe.stop)
@@ -387,4 +404,5 @@ def main (args : List String) : IO UInt32 := do
   Lanes.Testing.report args ([Lanes.Testing.Result.check
     "payments: no order charged twice, and an order paid has a payment that succeeded"
     checked checked.renderSystem]
-    ++ searches.map (·.result) ++ Lanes.Testing.Result.tests (webTests ++ (← live)))
+    ++ searches.map (·.result) ++ Lanes.Testing.Result.tests (webTests
+      ++ [("payments: the migrations make the declared tables", migrationsDeclared)] ++ (← live)))

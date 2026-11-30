@@ -27,8 +27,7 @@ def schema : Schema := [counts.table]
 /-- The table as `migrations/0001_counts.sql` makes it, holding nothing. -/
 def first : Db.Migration := { name := "0001_counts.sql", tables := [counts.table] }
 
-/-- The migrations of `migrations/`, as Lean sees them: a change to a table is a new file there
-and a new migration here, with its obligation proved (`Counter.first_keeps`). -/
+/-- The migrations of `migrations/`, as Lean sees them. -/
 def migrations : List Db.Migration := [first]
 
 lanes_data inductive Request where

@@ -83,7 +83,7 @@ def searches : List Find.Search :=
       "the first migration keeps every count within the limit"]
 
 /-- `migrations/0001_counts.sql` against `first`, on PostgreSQL, from the database without
-tables: what differs. A later migration is compared from each database its search tries. -/
+tables: what differs. -/
 def firstCompared (pg : Postgres.Client.Config) : Async (List String) := do
   let sql ← IO.FS.readFile "migrations/0001_counts.sql"
   let .ok s ← Postgres.connect pg | return ["connects"]
