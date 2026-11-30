@@ -585,6 +585,30 @@ connections, and the share failed at 256.
   and 23,579 a second for one key at 256 connections, with 1.4% and 1.8% failed: the processes'
   batches conflict, about 0.01 rollbacks a request.
 
+### Hot rows of the library on loops serve 42,000 writes a second to one row
+
+Bench run 46401527432, at commit 83ee55fc5, on the warm machine, idle; three runs of 10 s, medians,
+`POOL` 64, `WAITING` 8,192. Requests answered 2xx a second at 64 / 256 connections, the share
+failed at 256, and p99 at 256.
+
+| server | one key | eight keys | Zipf | apart |
+| --- | --- | --- | --- | --- |
+| `loops` | 903 / 806, 70%, 150 ms | 2,888 / 3,857, 26% | 4,113 / 7,646, 16% | 32,266 / 33,545 |
+| `merge64` (#537, tasks) | 9,779 / 12,235, 24 ms | | | |
+| `hot` | 878 / 874, 294 ms | | | 31,815 / 32,009 |
+| `hotbatch64` | 7,725 / 8,774, 30 ms | | | |
+| `hotmerge64` | 25,151 / 42,428, 6.3 ms | 18,185 / 77,134 | 22,451 / 52,814 | 32,287 / 32,056 |
+
+- No request through hot rows failed, and PostgreSQL rolled back none of their transactions.
+- Merged on loops, one key serves 3.5 times as many a second as the prototype on tasks, and
+  80% of Go's lane (52,911), at 49 µs of the server's CPU a request.
+- On separate rows hot rows serve what the handler serves at 64 connections and 4% less at 256,
+  at 158 µs of the server's CPU a request against 132.
+- One call at a time a key (`hot`) serves no more than the rows' contention allows, about 880
+  a second, and queues the rest: p99 294 ms at 256 connections.
+- The run is of the wiring before the review of #569, which takes a store's reply up after its
+  call returns rather than inside it.
+
 ### What has no result
 
 - `lanes-db-contend` and `go-db-contend` on the driver as it is.
