@@ -335,4 +335,4 @@ def main (args : List String) : IO UInt32 := do
   let checked := check
   Lanes.Testing.report args ([Lanes.Testing.Result.check
     "payments: no order charged twice, and an order paid has a payment that succeeded"
-    checked checked.renderSystem, (found 2 200000).result keeps] ++ Lanes.Testing.Result.tests (webTests ++ (← live)))
+    checked checked.renderSystem, (found 2 400000).result keeps] ++ Lanes.Testing.Result.tests (webTests ++ (← live)))

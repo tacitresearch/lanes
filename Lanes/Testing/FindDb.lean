@@ -7,6 +7,7 @@ module
 public import Lanes.Testing.Find
 public import Lanes.Db.Columns
 public import Lanes.Core.Inspect
+public import Std.Data.HashSet
 
 /-! The databases that satisfy an invariant, searched for a transaction of a handler that breaks it. -/
 
@@ -72,8 +73,8 @@ def allows (t : Table) (only : List (String × List Value)) (named : List (Nat �
 
 /-- The first row of each primary key. -/
 def firstByKey (t : Table) (rows : List Row) : List Row :=
-  (rows.foldl (init := []) fun kept r =>
-    if kept.any (t.keyOf · == t.keyOf r) then kept else r :: kept).reverse
+  (rows.foldl (init := (({} : Std.HashSet Row), ([] : List Row))) fun (seen, kept) r =>
+    if seen.contains (t.keyOf r) then (seen, kept) else (seen.insert (t.keyOf r), r :: kept)).2.reverse
 
 /-- Without the rows that do not read back. -/
 def typed {α : Type} (g : Group) (t : TableOf α) : Group :=
@@ -327,6 +328,11 @@ def named {α : Type} (keys : Bool) : Txn α → Db → List (String × Nat × V
     | .ok (r, db') => namedBy keys o ++ named keys (k r) db'
     | .error _ => []
 
+/-- The first of each value, in a time linear in the list's length: a harvest names many. -/
+def dedup {α : Type} [BEq α] [Hashable α] (xs : List α) : List α :=
+  (xs.foldl (init := (({} : Std.HashSet α), ([] : List α))) fun (seen, kept) x =>
+    if seen.contains x then (seen, kept) else (seen.insert x, x :: kept)).2.reverse
+
 /-- The rows a transaction writes on a database, with their table. -/
 def written {α : Type} : Txn α → Db → List (String × Row)
   | .pure _, _ | .abort _, _ => []
@@ -368,12 +374,12 @@ def Problem.of {Q A : Type} [Sample Q] (h : Handler Q A) (clauses : List (Clause
     | 0, named, rows => (named, rows)
     | n + 1, named, rows =>
       let rs := runs (oneRow schema (groups named rows))
-      let named' := (named ++ rs.flatMap fun (t, db) => Find.named true t db).eraseDups
-      let rows' := (rows ++ rs.flatMap fun (t, db) => written t db).eraseDups
+      let named' := dedup (named ++ rs.flatMap fun (t, db) => Find.named true t db)
+      let rows' := dedup (rows ++ rs.flatMap fun (t, db) => written t db)
       if named'.length == named.length && rows'.length == rows.length then (named, rows)
       else grow n named' rows'
   let (named, rows) := grow harvest
-    ((runs [Db.empty schema]).flatMap fun (t, db) => Find.named false t db).eraseDups []
+    (dedup ((runs [Db.empty schema]).flatMap fun (t, db) => Find.named false t db)) []
   { handler := h
     clauses
     tables := groups named rows
