@@ -207,6 +207,8 @@ def exchanges : Async (List (String × Bool)) := do
   let performed ← perform (fun n => order n) (fun _ => now) a shop halfDay config ⟨9, 0⟩ 5000 9
   let sent := (← fake.keys).length
   let stale ← perform (fun n => order n) (fun _ => now - 43200000) a shop halfDay config ⟨10, 0⟩ 5000 10
+  let unsent := (← fake.keys).length
+  let later ← perform (fun n => order n) (fun _ => now) a shop halfDay config ⟨9, 1⟩ 5000 9
   let intents ← fake.intents
   let keys ← fake.keys
   fake.stop
@@ -240,9 +242,11 @@ def exchanges : Async (List (String × Bool)) := do
       run.problems.isEmpty && run.hooks == [hook "pi_3" .succeeded 3, hook "pi_3" .succeeded 3,
         hook "pi_4" .processing 4, hook "pi_4" .succeeded 4, hook "pi_2" .canceled 2]),
     ("stripe outbox: an attempt makes the payment of the job's work under the job's key",
-      performed == some (.made "pi_7" .succeeded) && keys.getLast? == some "shop:9:0"),
+      performed == some (.made "pi_7" .succeeded) && keys[sent - 1]? == some "shop:9:0"),
     ("stripe outbox: an attempt at a job made half a day ago is not sent",
-      stale.isNone && keys.length == sent),
+      stale.isNone && unsent == sent),
+    ("stripe outbox: an attempt at a later run of the job is under that run's key",
+      later.isSome && keys.getLast? == some "shop:9:1"),
     ("stripe fake: the run, with its webhooks, is one the payment model allows", model.allows run.events),
     ("stripe fake: and the model refuses a second payment under one key, and a payment that succeeded canceled",
       !model.allows twice && !model.allows undone) ]

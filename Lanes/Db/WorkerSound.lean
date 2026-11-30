@@ -24,8 +24,9 @@ database at any moment:
   (`Worker.once_each`). Every attempt is under its job's run (`Worker.runPort`), however often
   it is made: after a lost answer, a lease that ran out, a restart. Behind
   `Idempotent.server`, no two effects the service may have had are under one run of a job. A
-  claim keeps a job's run and only a counted success of a schedule moves it to the next
-  (`Queue.claimed_run`, `Queue.finish_run`), and two runs never share a key (`Run.key_inj`). An adapter's
+  claim of the worker keeps a job's run, and of the worker's transactions only a counted success
+  of a schedule moves it to the next (`Queue.claimed_run`, `Queue.finish_run`); a transaction of
+  the application may rewrite `runs` (#504). Two runs never share a key (`Run.key_inj`). An adapter's
   answers may say more than the model's: `read` says what the model makes of each
   (`Rpc.Server.read`), and is `.answer` for an adapter that answers as the model does.
 

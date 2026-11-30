@@ -21,7 +21,7 @@ namespace Lanes.Db.Jobs
 open Std Std.Async
 
 /-- The call with `key` in `header`, in place of any value it has there. -/
-def keyed (header key : String) (call : Http.Client.Call) : Http.Client.Call :=
+def replaceKey (header key : String) (call : Http.Client.Call) : Http.Client.Call :=
   { call with request := { call.request with
     headers := call.request.headers.filter (·.1.toLower != header.toLower) ++ [(header, key)] } }
 
@@ -33,7 +33,7 @@ def http (config : Http.Client.Config) (name : KeyName) (header : String := "Ide
     (named : Http.Client.Call → Option KeyName := fun _ => none) :
     Run → Nat → Http.Client.Call → Async (Option Http.Response) :=
   fun run deadline_ms call =>
-    Http.Client.exchange (keyed header (run.sentKey name (named call)) call)
+    Http.Client.exchange (replaceKey header (run.sentKey name (named call)) call)
       { config with timeout_ms := min config.timeout_ms deadline_ms }
 
 end Lanes.Db.Jobs

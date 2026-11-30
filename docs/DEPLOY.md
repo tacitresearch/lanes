@@ -24,9 +24,29 @@ of a round in one transaction, and keeps them until it commits.
 An attempt's idempotency key is the name the worker's adapter is given, the job's id and the
 run's number, with colons: `outbox:7:0` (`Jobs.Run.key`). A release that changes the name, or
 the key's form, sends a new key for a job whose attempt was not yet answered, and a receiver
-may then take it twice. So does the move from keys of the job's id alone (`outbox-7` is now
-`outbox:7:0`, and Stripe's `shop:7` is `shop:7:0`): let the outbox empty before it. A jobs table
-needs the column `runs bigint NOT NULL`, and an application refuses to start without it.
+may then take it twice.
+
+`Jobs.http` puts its key in the header in place of any the call carries, unless `named` gives
+the application's own key, which is sent as it is at a job's first run and with `:` and the
+run's number at a later one. Before keys named runs it kept a key the call carried.
+
+### Moving to keys that name runs
+
+Keys used to be of the job's id alone (`outbox-7`, Stripe's `shop:7`); they are now
+`outbox:7:0` and `shop:7:0`.
+
+- A jobs table needs the column `runs`, and an application refuses to start without it
+  (`Postgres.Typed.prepare`). The examples' first migrations declare it, but a database that
+  already ran them records them by name and never runs them again, so add it in a new
+  migration: `ALTER TABLE <table> ADD COLUMN runs bigint NOT NULL DEFAULT 0`.
+- 0 is right for every row: a job's next attempt is then of run 0, under a key of two colons,
+  which no old key (a prefix with fewer than two colons and the id, or `name:id`) equals.
+- Deploy with no attempt in flight and no one-shot job pending: an old key not yet answered is
+  sent again under the new form, and a receiver may take it twice. A job with a schedule stays
+  pending, so it cannot wait for the table to empty.
+- A schedule whose calls carry a key `k` the application names (`named`) sends `k` as it is at
+  its first run after the move. Every earlier run carried `k` under the old `Call.keyed`, so a
+  receiver that still holds `k` answers that run as a repeat, and it takes no effect.
 
 ## The image
 

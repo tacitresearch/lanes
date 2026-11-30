@@ -730,8 +730,9 @@ def tests : List (String × Bool) :=
 
 open Std.Async Lanes.Postgres
 
-/-- `Jobs.http` against a local service: the run's key under the prefix, or the key the
-call had instead, and the attempt's deadline or the client's timeout, whichever is shorter. -/
+/-- `Jobs.http` against a local service: the run's key after its name, or the key the
+application names with the run's number after the first run, in place of any the call carries;
+and the attempt's deadline or the client's timeout, whichever is shorter. -/
 def overHttp : Async (List (String × Bool)) := do
   let keys ← IO.mkRef ([] : List (List String))
   let (server, port) ← Checks.Fake.serve fun r => do
