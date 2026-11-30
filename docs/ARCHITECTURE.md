@@ -112,7 +112,11 @@ A store is behind an interface.
   calls (`Lanes/Web/IO/Jobs.lean`).
 - Hot rows (`Lanes/Db/HotRows.lean`, issue #545) is a pure machine by which a process runs the
   calls of one key one at a time and the calls queued behind them as one transaction, and the
-  program of batches a store runs for it (`HotRows.program`). No server serves it yet.
+  program of batches a store runs for it (`HotRows.program`). `Http.serveHotRows` serves a
+  program so, given the key of each request (`HotRows.Config`): on loops each key belongs to the
+  core its hash names (`HotRows.owner`), and a call for another core's key, and its answer back,
+  cross through the cores' mailboxes (`Lanes.Mailbox`); on tasks every key's state is one
+  reference (`HotRows.tasks`). `Lanes/Web/IO/HotRows.lean`.
 - An application is generic in its store, and only its `main` names one.
 - Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
   record of every caller and every process.

@@ -242,6 +242,10 @@ def tests : List (String × Bool) :=
       | some (as, rows) => as == [10, 11, 12] && rows.map (·.id) == [10, 11, 12]
           && (rows.map (·.seed)).eraseDups.length == 3
       | none => false),
+    ("hot rows: a call run as a batch of one is answered what the batch gave it",
+      HotRows.one (.committed [3]) == Result.committed 3 && HotRows.one (.committed ([] : List Nat)) == .unknown
+        && HotRows.one (.committed [3, 4]) == .unknown && HotRows.one (.failed .conflict : Result (List Nat)) == .failed .conflict
+        && HotRows.one (.unknown : Result (List Nat)) == .unknown),
     ("hot rows: a batch of one that is a query is a query, and a larger batch is not",
       ((HotRows.program reads {} {}).queries [()]).isSome
         && ((HotRows.program reads {} {}).queries [(), ()]).isNone) ]
