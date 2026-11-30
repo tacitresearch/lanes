@@ -96,7 +96,10 @@ def «open» (path : String) (migrations : List (String × String) := []) (count
   return { path, cfg, migrations, counts, free, waiting := ← IO.mkRef 0, supply := ← IO.mkRef {}, first }
 
 /-- Run `job` on a free connection, on a thread of its own; `none` if `waiting_max` jobs wait
-already, or it threw. -/
+already, or it threw. A job that threw may leave a transaction open, so a file's connection is
+then replaced by a new one, or, if none can be opened, the database has a connection fewer. A
+database in memory keeps its one connection, which is the database: a transaction left open
+fails every later call, loudly. -/
 def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (Option α) := do
   let admitted ← db.waiting.modifyGet fun n => if n < db.cfg.waiting_max then (true, n + 1) else (false, n)
   if !admitted then return none
@@ -105,8 +108,17 @@ def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (
   let some s := taken | return none
   let result ← await (← IO.asTask (prio := .dedicated) (job s))
   -- Given back only once the job has ended, so that no two attempts share a connection.
-  discard <| db.free.trySend s
-  return result.toOption
+  match result with
+  | .ok a =>
+    discard <| db.free.trySend s
+    return some a
+  | .error _ =>
+    if memory db.path then discard <| db.free.trySend s
+    else
+      match ← (connect db.path db.cfg).toBaseIO with
+      | .ok fresh => discard <| db.free.trySend fresh
+      | .error _ => pure ()
+    return none
 
 def count {Q : Type} (db : Database) (kind : Q → String) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := db.counts then c.count (kind q) f
@@ -115,8 +127,8 @@ def count {Q : Type} (db : Database) (kind : Q → String) (q : Q) (f : Tally �
 def attempt {A : Type} (db : Database) (query : Bool) (t : Txn A) : Async (Attempt A) := do
   match Stage.begin query t with
   | .done a => return a
-  | first =>
-    match ← db.onConnection (fun s => s.attempt first) with
+  | .send request stage =>
+    match ← db.onConnection (fun s => s.attempt (.send request stage)) with
     | some a => return a
     | none => return .dropped
 
@@ -142,15 +154,19 @@ def draw (db : Database) (n : Nat) : Async (Option Nat) := do
     return some first
   | .failed _ | .unknown => return none
 
+/-- A call's context; `none` if no ids could be drawn, or 8 random bytes could not be read. -/
 def context (db : Database) (ids : Nat) : Async (Option (Handler.Ctx ids)) := do
   let some first ← db.draw ids | return none
-  let seed := (← IO.getRandomBytes 8).foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
-  return some (Ids.context { now_ms := ← Log.wallMs, seed } first ids)
+  match ← (IO.getRandomBytes 8).toBaseIO with
+  | .ok bytes =>
+    let seed := bytes.foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
+    return some (Ids.context { now_ms := ← Log.wallMs, seed } first ids)
+  | .error _ => return none
 
 def call {Q A : Type} (db : Database) (p : Program Q A) (q : Q) : Async (Result A) := do
   db.count p.kind q (·.called)
   let counted := fun (a : Attempt A) => db.count p.kind q (·.attempted a)
-  let result ← match ← (try db.context p.handler.ids catch _ => pure none) with
+  let result ← match ← db.context p.handler.ids with
     | some c => db.attempts (p.queries q).isSome (p.handler.txnAt c q) counted
     | none => pure (.failed .unavailable)
   db.count p.kind q (·.ended result)
@@ -170,7 +186,7 @@ def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (List Str
   if let .error message _ ← s.exec (.begin false) then return [s!"BEGIN: {message}"]
   let applied ← match ← s.exec (.statement { sql := Store.migrationsCreate }), ← s.exec (.statement { sql := Store.migrationsRead }) with
     | .rows _, .rows names => pure (some (Store.migrationsRun names))
-    | _, _ => pure none
+    | .rows _, .error .. | .error .., .rows _ | .error .., .error .. => pure none
   let mut errors := if applied.isNone then ["the table of migrations could not be read"] else []
   for (name, text) in Migration.pending (applied.getD []) db.migrations do
     if errors.isEmpty then
@@ -206,7 +222,7 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
   unless problems.isEmpty do return .error problems
   match ← db.attempts false (Store.seed db.first) with
   | .committed () => return .ok { call := db.call p }
-  | _ => return .error ["the source of ids could not be made"]
+  | .failed _ | .unknown => return .error ["the source of ids could not be made"]
 
 end Database
 

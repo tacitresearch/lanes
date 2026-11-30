@@ -739,6 +739,28 @@ the store `main` chooses, which makes a driver of each program started on it.
   disk; `Tests/Sqlite/Sql.lean` checks what an attempt does with each at `BEGIN`, at an
   operation and at `COMMIT`, as a value. A `ROLLBACK` that fails.
 
+### SQLite as a store
+
+`Lanes/Services/Sqlite/IO/Database.lean`, 237 lines
+
+- **Does:** `Sqlite.Database`, the store `main` chooses with a `sqlite:` URL: its connections,
+  each attempt on a free one on a thread of its own, its start, its calls and its ids.
+- **Trusted:**
+  - A connection is given back only once its attempt has ended, so no two attempts share one. A
+    file's connection whose attempt threw is replaced by a new one, as it may hold a
+    transaction open.
+  - A file is set to write-ahead logging and `synchronous = FULL`, under which SQLite has a
+    commit on the disk before it answers it, so a committed write survives a restart and a
+    loss of power (contract 4).
+  - Every attempt of a call runs at the call's one context: the wall clock, 8 random bytes and
+    the ids the supply gives. A block of ids is used only once the transaction that moved
+    `lanes_ids` past it is answered committed, so the blocks given are disjoint in every life
+    of a file (the premise of `Ids.Supply.given_nodup`). A database in memory begins at
+    random, as the store in memory does, and its two trusts (`hapart`, `hfew`) apply.
+  - `start` runs the migrations and makes the store's tables in one `BEGIN IMMEDIATE`
+    transaction, so instances started at once on one file run each migration once.
+- **Not tested:** a connection replaced after a `ROLLBACK` failed; a loss of power.
+
 ### The worker of a jobs table
 
 `Lanes/Web/IO/Jobs.lean`, 99 lines
