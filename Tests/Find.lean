@@ -137,7 +137,8 @@ def tests : List (String × Bool) := [
   ("find command: arguments refused, no search declared, or two of one name, exit 1",
     exitOf ["--fast"] == 1 && exitOf ["--rows"] == 1 && says ["--rows"] "--rows takes a number"
       && Testing.exitCode (outcome [] []) == 1
-      && Testing.exitCode (outcome [] (searches ++ searches.take 1)) == 1),
+      && Testing.exitCode (outcome [] (searches.take 1)) == 0
+      && Testing.exitCode (outcome [] (searches.take 1 ++ searches.take 1)) == 1),
   ("find: none within the bounds where the handler keeps the invariant, each kind of request tried",
     kept.verdict == "none" && kept.status == .passed && kept.kinds.all (·.happened > 0)),
   ("find: an invariant without the clause that links votes to stories is broken by a story under a vote's id",
