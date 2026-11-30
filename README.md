@@ -138,7 +138,7 @@ figure with its date, commit and machine.
   database reads a second on 13.6 cores, and 32,020 writes. Go served 127,810 reads on 25.1 cores,
   and 32,054 writes (commit `76ca9628`).
 - That is the loop a core, which serves where `Http.serveCalls` can use it. An application
-  with TLS, streams or actors of its own is served on tasks, which use few cores, so it runs one
+  with actors of its own is served on tasks, which use few cores, so it runs one
   process for every 2 cores (`docs/DEPLOY.md`).
 
 ## Quick start
@@ -183,7 +183,7 @@ than the declared ones.
 ## Status
 
 Preview: 0.0.1 is the first release, to try the shape. The API will change, and the server is
-mid-redesign (TLS, streams and actors are served on tasks, above). What is missing and can be
+mid-redesign (actors are served on tasks, above). What is missing and can be
 fixed is in the issues labelled
 `known-limit`; the limits the design accepts are in `docs/CLAIMS.md`, with each area.
 

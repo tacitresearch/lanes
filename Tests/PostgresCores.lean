@@ -59,8 +59,8 @@ def adds (port : UInt16) (n : Nat) : IO Nat := do
 def clear : Postgres.Client.Config :=
   { host := "10.0.0.5", sslmode := .disable, conn := { user := "u", database := "d" } }
 
-def why (postgres : Postgres.Client.Config) (config : ServerConfig := {}) : Option String :=
-  match Http.loopsServe config *> Database.address postgres with
+def why (postgres : Postgres.Client.Config) : Option String :=
+  match Database.address postgres with
   | .ok _ => none
   | .error why => some why
 
@@ -69,7 +69,7 @@ def bytes : Except String Typed.Target → Option (List UInt8)
   | .ok (.address b) => some b.data.toList
   | .ok (.name _) | .error _ => none
 
-/-- Which applications loops serve (`Http.loopsServe`, `Database.address`), a condition at a time. -/
+/-- Which applications loops serve (`Database.address`), a condition at a time. -/
 def paths : List (String × Bool) :=
   [ ("path: PostgreSQL in the clear at an IPv4 address, a server that asks nothing more: loops",
       bytes (Database.address clear) == some [10, 0, 0, 5]),
@@ -87,10 +87,7 @@ def paths : List (String × Bool) :=
       why { clear with moreHosts := [{ host := "10.0.0.6", port := 5432, password := none }] }
         == some "PostgreSQL has more than one host"),
     ("path: a kind of server asked for is on tasks",
-      why { clear with targetSessionAttrs := .readWrite } == some "a kind of PostgreSQL server is asked for"),
-    ("path: a server with TLS is on loops", why clear { tls := some { cert := "c", key := "k" } } == none),
-    ("path: streams are on tasks",
-      why clear { streams := some fun _ => true } == some "requests may stream") ]
+      why { clear with targetSessionAttrs := .readWrite } == some "a kind of PostgreSQL server is asked for") ]
 
 /-- Where nothing listens: a `start` that got past its check of ids would fail to connect. -/
 def nowhere : Postgres.Client.Config := { clear with host := "127.0.0.1", port := 1 }

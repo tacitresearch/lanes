@@ -15,15 +15,14 @@ its counts, and its calls as an adapter of a runtime. Nothing here decides anyth
 - `serveProgram` starts an application's program on the store `main` chose and serves it with
   `serveCalls`.
 - `serveCalls` serves a program's calls on loops, a core each (`Http.serveCores` with the
-  store's `Loops.backend`), when both halves allow it: the server's (`loopsServe`: no streams)
-  and the store's (`WebStore.loops`). A request's `arrive` then runs off its core's thread. Otherwise it serves them on
-  tasks, with `serveHandler`. It says on standard error which way it serves and, on tasks, why;
+  store's `Loops.backend`), when the store allows it (`WebStore.loops`). A request's `arrive`
+  then runs off its core's thread. Otherwise it serves them on tasks, with `serveHandler`. It says on standard error which way it serves and, on tasks, why;
   `Running.served` holds the same.
 - `serveStore` serves a system on the runtime. An output the port reads as a call runs on a task
   of its own, and its result comes back as an input.
 - `serveHandler` serves an application whose logic is a handler so: the relay
   (`Lanes/Db/Relay.lean`) behind the gate, on a runtime. It is for what a loop does not serve:
-  a store that is a function, and streams. `serveCalls` serves on loops where it can
+  a store that is a function. `serveCalls` serves on loops where it can
   (`Lanes/Web/IO/Cores.lean`).
 - `Calls.handler` runs a system's calls to a store, as the adapter of `Lanes/Db/Model.lean`'s
   port.
@@ -112,14 +111,7 @@ def serveHandler {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (
     Async (Server (admittedFronted (Db.Relay.system Q A) bridge)) :=
   serveStore (Db.Relay.system Q A) bridge (Db.Relay.port Q A) call config (arrive := arrive)
 
-/-- Whether loops can serve what the server is asked: with no streams; else why not. The store
-has a half of its own (`WebStore.loops`). -/
-def loopsServe (config : ServerConfig) : Except String Unit :=
-  if config.streams.isSome then .error "requests may stream"
-  else .ok ()
-
-/-- Serve a program's calls behind the gate: on loops when both the server and the store allow
-it (`loops`), on as many cores as `Cores.count` gives and the store's `cores_max` allows; else on
+/-- Serve a program's calls behind the gate: on loops when the store allows it (`loops`), on as many cores as `Cores.count` gives and the store's `cores_max` allows; else on
 tasks (`serveHandler`). It says on standard error which way it serves and, on tasks, why. The
 metrics page shows `metrics` after what `config` gives it. -/
 def serveCalls {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db.Relay.sig Q A))
@@ -129,7 +121,7 @@ def serveCalls {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db
     (metrics : BaseIO (List Metrics.Family) := pure []) : Async Running := do
   let given := config.ops.metrics
   let config := { config with ops := { config.ops with metrics := return (← given) ++ (← metrics) } }
-  match loopsServe config *> loops with
+  match loops with
   | .ok l =>
     let count ← Cores.count config
     let cores := match l.cores_max with
