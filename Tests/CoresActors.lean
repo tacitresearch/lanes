@@ -9,8 +9,8 @@ import Tests.Signal
 /-!
 Actors on cores (`Lanes/Runtime/IO/Cores.lean`): systems run on several cores with recording
 on, each trace replayed through the semantics (`SysState.run`). The systems are those of
-`Tests/Runtime.lean`, with actors placed so that messages cross cores, and one whose actors stop
-while others send to them.
+`Tests/Fixtures/Systems.lean`, with actors placed so that messages cross cores, and one whose
+actors stop while others send to them.
 -/
 
 namespace Tests.CoresActors

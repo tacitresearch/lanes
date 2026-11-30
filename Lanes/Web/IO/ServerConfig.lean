@@ -111,10 +111,13 @@ private def reloadOnHangup (reload : IO Unit) (hup : Signal.Waiter) (next : Asyn
     Async Unit := do
   let mut next := next
   repeat
-    let some _ ← (try some <$> await next catch _ => pure none) | break
-    try reload
-    catch e => IO.eprintln s!"lanes: the TLS certificate and key were not reloaded: {e}"
-    next ← hup.wait
+    match ← await (Task.map (Except.ok (ε := IO.Error)) next) with
+    | .error _ => break
+    | .ok _ =>
+      match ← reload.toBaseIO with
+      | .ok () => pure ()
+      | .error e => IO.eprintln s!"lanes: the TLS certificate and key were not reloaded: {e}"
+      next ← hup.wait
 
 /-- `act`, with `reload`, if there is one, run at each SIGHUP meanwhile. -/
 def onHangup (reload : Option (IO Unit)) (act : Async Unit) : Async Unit := do

@@ -5,8 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Std.Http
 
 /-! `Std.Http.Server` with a handler that returns a constant: `benchStd [port] [maxRequests]`.
-The server's configuration is the default, which is what `Lanes.Http.serve` runs, unless
-`maxRequests` is given. -/
+The server's configuration is the default, unless `maxRequests` is given. -/
 
 open Std Std.Async
 

@@ -1,7 +1,6 @@
 Lanes/Lib/Mail/IO/Smtp.lean 4
 Lanes/Outside/IO/FileSystem.lean 2
 Lanes/Outside/Store/Basic.lean 3
-Lanes/Runtime/IO/Shell.lean 4
 Lanes/Runtime/IO/Signal.lean 1
 Lanes/Services/Aws/IO/Credentials.lean 3
 Lanes/Services/Aws/IO/Ses.lean 1
@@ -13,6 +12,5 @@ Lanes/Services/S3/Basic.lean 1
 Lanes/Services/S3/IO/Client.lean 2
 Lanes/Web/IO/Client.lean 6
 Lanes/Web/IO/Jobs.lean 1
-Lanes/Web/IO/Server.lean 12
 Lanes/Web/IO/Store.lean 1
 Lanes/Web/IO/Transport.lean 2
