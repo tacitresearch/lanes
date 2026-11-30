@@ -213,21 +213,22 @@ def churned (release : Bool) (count : Nat) : Kernel (churn Nat release) × Nat :
     (k, zeros + outs.countP (· == (n, 0)))
 
 /-- How many actors a live runtime holds: those a peek at every actor finds started. -/
-def held {release : Bool} (rt : Runtime (churn Nat release)) : Async Nat := do
+def held {release : Bool} (rt : Cores.Runtime (churn Nat release)) : Async Nat := do
   let reply : IO.Promise (Option Nat) ← IO.Promise.new
-  discard <| rt.tryPeek [] (fun p => reply.resolve (p.map (·.others.length))) (every := fun _ => true)
+  discard <| rt.shared.tryPeek [] (fun p => reply.resolve (p.map (·.others.length))) (every := fun _ => true)
   return ((← await reply.result?).join).getD 0
 
 /-- A live runtime on which `touched` identities are touched once each: how many actors it holds
 then, how many outputs said zero, and what was handed over afterwards, when an identity touched
 before is touched again and one never touched is touched. The handler counts rather than keeps:
 it runs on the workers' threads, and an array two threads can see is copied on every push. -/
-def live (release : Bool) (touched : Nat) : Async (Nat × Nat × List (Nat × Nat)) := do
+def live (release : Bool) (touched : Nat) (record : Bool := false) :
+    Async (Nat × Nat × List (Nat × Nat)) := do
   let zeros ← IO.mkRef 0
   let after ← IO.mkRef false
   let shown ← IO.mkRef #[]
-  let rt ← Runtime.start (churn Nat release) {}
-    (fun out => do
+  let rt ← Cores.Runtime.start (churn Nat release) { cores := 2, record }
+    (onOutput := fun out => do
       if ← after.get then shown.modify (·.push out)
       else if out.2 == 0 then zeros.modify (· + 1))
   for n in [0:touched] do rt.input (n, .ping)
@@ -264,9 +265,11 @@ def tests : List (String × Bool) :=
 def liveTests : Async (List (String × Bool)) := do
   let (actors, count, after) ← live true strangers
   let (keptActors, _, _) ← live false (strangers / 5)
+  let (recorded, _, _) ← live true 1000 (record := true)
   IO.eprintln s!"release: {strangers} identities touched; the runtime holds {actors} actors, {keptActors} of {strangers / 5} without release"
   return [("release: a live runtime touched by a hundred thousand identities stays small",
       count == strangers && actors ≤ 1 && keptActors ≥ strangers / 10),
+    ("release: cores that record their steps keep every actor they started", recorded ≥ 1000),
     ("release: on a live runtime a released actor touched again is as new",
       after.filter (·.1 == 7) == [(7, 5), (7, 0)] && after.length == 3
         && after.contains (strangers + 1, 0))]

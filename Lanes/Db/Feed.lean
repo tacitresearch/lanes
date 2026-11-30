@@ -7,6 +7,7 @@ module
 public import Lanes.Db.Jobs
 public import Lanes.Db.Hub
 public import Lanes.Db.Retry
+public import Lanes.Db.Program
 
 /-! # Feed: events written under ids of the writers' own, then numbered one after another in the order a sequencer's transactions commit -/
 
@@ -154,6 +155,14 @@ def handler : Op → Txn (Answer W)
 def queries : Jobs.WorkerQueries f.handler
   | .read a => some ⟨f.query a, rfl⟩
   | .sequence _ => none
+
+def nothing : Handler Empty Empty := { txn := (·.elim) }
+
+/-- The feed's calls as a program of their own, for a store whose application writes the feed in
+a program of its own (`publish`) and declares `stagedTable`. -/
+def program : Program (Empty ⊕ Op) (Empty ⊕ Answer W) :=
+  { schema := f.tables, handler := Jobs.beside nothing f.handler
+    queries := Jobs.besideQueries (fun e => e.elim) f.queries }
 
 /-- Whether the store answered that an event waits to be numbered. -/
 def waits {A : Type} : Result (A ⊕ Answer W) → Bool

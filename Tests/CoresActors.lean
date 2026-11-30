@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Tests.Runtime
+import Tests.Signal
 
 /-!
 Actors on cores (`Lanes/Runtime/IO/Cores.lean`): systems run on several cores with recording
@@ -130,6 +131,30 @@ def timers : IO (List (String × Bool)) := do
     fired.isSome && ticks == some 1 && replayed && stopped.isSome
       && (← outputs.get) == #[Tests.Runtime.tickOutput])]
 
+/-- Unrecorded, so that an actor at rest is let go of: one with a timer pending is kept, and the
+timer goes off. -/
+def restingTimer : IO (List (String × Bool)) := do
+  let outputs ← IO.mkRef #[]
+  let rt ← Cores.Runtime.start Tests.Runtime.restingSystem { cores := 2 }
+    (onOutput := fun out => outputs.modify (·.push out))
+  rt.input (.arm 30)
+  let fired ← within 2000 (rt.idle (timers := true))
+  let ticks ← within 2000 (rt.state ())
+  rt.stop
+  return [("cores: an actor at rest with a timer pending is kept, and the timer goes off",
+    fired.isSome && ticks == some 1 && (← outputs.get) == #[Tests.Runtime.tickOutput])]
+
+/-- A handler that throws on one output: the cores go on, and later outputs are handled. -/
+def handlerThrows : IO (List (String × Bool)) := do
+  let handled ← IO.mkRef 0
+  let rt ← Cores.Runtime.startWith Tests.Signal.counter { cores := 1 } fun _ n => do
+    if n == 2 then throw (IO.userError "no")
+    handled.modify (· + 1)
+  for _ in [0:4] do rt.input ()
+  rt.idle
+  let later ← handled.get
+  rt.stop
+  return [("cores: a handler that throws does not end the cores", later == 3)]
 
 abbrev bootSig : Signature where
   Id := Fin 2
@@ -161,6 +186,7 @@ def bootStops : IO (List (String × Bool)) := do
     idle.isSome && n == some 2 && replayed)]
 
 def live : IO (List (String × Bool)) := do
-  return (← flood) ++ (← fan) ++ (← stops) ++ (← refusals) ++ (← timers) ++ (← bootStops)
+  return (← flood) ++ (← fan) ++ (← stops) ++ (← refusals) ++ (← timers) ++ (← restingTimer)
+    ++ (← handlerThrows) ++ (← bootStops)
 
 end Tests.CoresActors

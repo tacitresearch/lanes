@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Runtime.IO.Shell
+public import Lanes.Runtime.IO.Cores
 
 /-!
 SIGTERM and SIGINT, through `Std.Async`'s signal waiters: what a supervisor (systemd,
@@ -46,6 +47,13 @@ inputs, and every input it took is taken by its actor before it returns. Returns
 `main` that ends here exits with status 0. -/
 def Runtime.stopOnSignal {σ : Signature} {sys : System σ} [Hashable σ.Id] (rt : Runtime sys)
     (caught : IO Unit := pure ()) : Async Unit := do
+  if (← awaitStopSignal rt.ended caught).isNone then rt.stop
+
+/-- Run until SIGTERM or SIGINT, then `stop` the cores: they take no more inputs, and every input
+they took is in its actor's mailbox before it returns. Returns then, so a `main` that ends here
+exits with status 0. -/
+def Cores.Runtime.stopOnSignal {σ : Signature} {sys : System σ} [Hashable σ.Id]
+    (rt : Cores.Runtime sys) (caught : IO Unit := pure ()) : Async Unit := do
   if (← awaitStopSignal rt.ended caught).isNone then rt.stop
 
 end Lanes

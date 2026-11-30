@@ -84,6 +84,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     (#575).
   - An output that answers no request goes to `onOutput` on the thread of the core that put it
     out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
+  - Nothing is recorded, so an actor at rest is let go of ("Actors on cores").
   - A request `view` names asks `Cores.Shared.tryPeek` for the actors it reads; the response is
     made on the thread of the core that reads last, before that core steps its actors again, and
     goes through the asking core's mailbox of answers, from any core. A read is answered `503`
@@ -93,7 +94,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 514 lines
+`Lanes/Runtime/IO/Cores.lean`, 541 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -122,6 +123,14 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `asks_max` reads, a read given up by its asker included; two asking at once may each find
     room, so a core holds at most `asks_max` and one more for each other thread that asks.
   - A read of an actor that has no slot gives its initial state and makes no slot.
+  - Beyond the model, as on tasks: an actor at rest (`Actor.fresh`), with no mail and no timer,
+    leaves its core's table, unless steps are recorded. Its next message starts it from `init`,
+    which recovers to the same state (`Actor.fresh_recover`). A timer entry of an actor let go
+    of is stale and makes no slot.
+  - `startWith` gives each output to a handler with `Shared.offer`; the handler runs on the
+    core's thread until its first wait (`EAsync.toBaseIO`), so an adapter does its work in
+    `background`. An error the handler throws is written to standard error.
+  - `ended` returns once every core's thread has ended, which happens only after `stop`.
   - The number of cores is the hardware's threads (`System.Platform.Internal`) unless given.
   - Each step is told the wall clock read at the start plus the monotonic clock since, and a seed
     from its core's SplitMix64 generator, seeded from `IO.getRandomBytes`.
@@ -149,7 +158,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 957 lines
+`Lanes/Web/IO/Server.lean`, 960 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -180,7 +189,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1275 lines\
+`Lanes/Web/IO/Cores.lean`, 1281 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -213,6 +222,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
+  - *Pulls answered on the core.* A pull of a request that streams that `ServerConfig.pulled`
+    answers is answered so on the core's thread, as the system's answer to it would be, and does
+    not enter the gate. The function runs on the core's thread, so it must not wait: the
+    application's obligation, which `BaseIO` does not enforce.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` and
     a store's driver through `Cores.Seat.offload` its clients) is a job in one queue of the
     cores, `Cores.Shared.jobs`, which `offloadThreads`
@@ -278,10 +291,11 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Waiting for a stop signal
 
-`Lanes/Runtime/IO/Signal.lean`, 51 lines
+`Lanes/Runtime/IO/Signal.lean`, 59 lines
 
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
+  `Cores.Runtime.stopOnSignal` then stops the cores, unless they had ended.
 
 ### Writing log lines
 
@@ -300,14 +314,14 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The clock adapter's handler
 
-`Lanes/Outside/IO/Clock.lean`, 47 lines
+`Lanes/Outside/IO/Clock.lean`, 48 lines
 
 - **Trusted:** It hands back the wall clock's time, never earlier than one it gave, nor
   earlier than the floor it was started with.
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 285 lines
+`Lanes/Web/IO/Client.lean`, 286 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -584,7 +598,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 441 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 442 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -869,7 +883,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The fan-out's runner and its hint
 
-`Lanes/Web/IO/Fanout.lean`, 132 lines\
+`Lanes/Web/IO/Fanout.lean`, 139 lines\
 `Lanes/Lib/Net/IO/Hint.lean`, 49 lines
 
 - **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of
@@ -898,7 +912,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 99 lines
+`Lanes/Web/IO/Jobs.lean`, 101 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the

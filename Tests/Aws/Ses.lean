@@ -190,9 +190,9 @@ def conformance : Async (List (String × Bool)) := do
   let seen ← IO.mkRef []
   let (server, port_) ← Fake.serve (handle Tests.S3.creds seen)
   let done ← IO.mkRef 0
-  let rt ← Runtime.startWith mailer { record := true } fun rt out => do
+  let rt ← Cores.Runtime.startWith mailer { record := true } fun input out => do
     -- The client would wait ten seconds; a send waits only its call's deadline.
-    Ses.handler port (endpointAt port_) Tests.S3.creds { timeout_ms := 10000 } rt out
+    Ses.handler port (endpointAt port_) Tests.S3.creds { timeout_ms := 10000 } input out
     if let .done .. := out then done.modify (· + 1)
   let asks := [["ann@b.co"], ["rejected@b.co"], ["flaky@b.co"], ["slow@b.co"], ["bo@c.co", "cy@d.co"]]
   for (to, id) in asks.zipIdx do
@@ -218,8 +218,8 @@ def impatient : Async (List (String × Bool)) := do
   let seen ← IO.mkRef []
   let (server, port_) ← Fake.serve (handle Tests.S3.creds seen)
   let answer ← IO.mkRef none
-  let rt ← Runtime.startWith (mailerWithin 3000) {} fun rt out => do
-    Ses.handler port (endpointAt port_) Tests.S3.creds { timeout_ms := 200 } rt out
+  let rt ← Cores.Runtime.startWith (mailerWithin 3000) {} fun input out => do
+    Ses.handler port (endpointAt port_) Tests.S3.creds { timeout_ms := 200 } input out
     if let .done _ a := out then answer.set (some a)
   let start ← IO.monoMsNow
   let some m := msg? ["slow@b.co"] | return [("ses handler: the message", false)]

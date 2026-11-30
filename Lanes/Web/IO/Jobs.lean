@@ -9,12 +9,13 @@ public import Lanes.Web.IO.Store
 public import Lanes.Db.Jobs
 public import Lanes.Db.Worker
 public import Lanes.Outside.IO.Clock
+public import Lanes.Runtime.IO.Cores
 
 /-!
 The worker of a jobs table (`Lanes/Db/Worker.lean`) on a store, and an attempt whose work is a
 call to another service.
 
-`Worker.start` runs the worker's system on a runtime of its own and does what it emits,
+`Worker.start` runs the worker's system on a core of its own (`Cores.Runtime`) and does what it emits,
 deciding nothing (rule 3.9): a call to the store goes to the store (`Calls.handler`), an attempt
 to `perform`, the job's adapter, on a task of its own, whose answer, or `unknown` when it throws
 or gives none, is handed back as an input. A clock ticks every `poll_ms` with the wall clock's
@@ -57,7 +58,7 @@ open Std Std.Async Lanes.Db.Jobs
 
 structure Worker {Q A W R : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R]
     (cfg : Worker.Config R) where
-  runtime : Runtime (Worker.system (Q := Q) (A := A) (W := W) cfg)
+  runtime : Cores.Runtime (Worker.system (Q := Q) (A := A) (W := W) cfg)
   private stopping : IO.Ref Bool
 
 variable {Q A W R : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R]
@@ -76,15 +77,16 @@ def Worker.start (cfg : Worker.Config R) (q : Jobs.Queue W) {app : Handler Q A}
   let clock ← Clock.Wall.start
   let stopping ← IO.mkRef false
   let salt := (← IO.getRandomBytes 8).foldl (fun n b => 256 * n + b.toNat) 0
-  let rt ← Runtime.startWith (Worker.system (Q := Q) (A := A) (W := W) cfg) {} fun rt out => do
-    match out with
-    | .store _ => calls.handler Worker.storePort rt out
-    | .run run lease deadline_ms work =>
-      background do
-        let answer ← try perform run deadline_ms work catch _ => pure none
-        discard <| rt.tryInput (.ran run.job lease (match answer with
-          | some r => .answer r
-          | none => .unknown))
+  let rt ← Cores.Runtime.startWith (Worker.system (Q := Q) (A := A) (W := W) cfg) { cores := 1 }
+      (handle := fun input out => do
+        match out with
+        | .store _ => calls.handler Worker.storePort input out
+        | .run run lease deadline_ms work =>
+          background do
+            let answer ← try perform run deadline_ms work catch _ => pure none
+            discard <| input (.ran run.job lease (match answer with
+              | some r => .answer r
+              | none => .unknown)))
   background do
     repeat
       if ← stopping.get then break

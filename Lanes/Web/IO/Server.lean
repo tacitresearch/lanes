@@ -115,6 +115,9 @@ structure ServerConfig where
   system in pieces, and the answer may open a response whose parts the system gives one at a
   time. -/
   streams : Option (Request → Bool) := none
+  /-- On loops, a pull of a request that streams that this answers is answered so, and the
+  system is not asked (`Stream.pull`); one it answers `none` enters the system. -/
+  pulled : Option (Request → BaseIO (Option Response)) := none
   piece_max : Nat := 65536
   streamBody_max : Nat := 1099511627776
   part_max : Nat := 1048576

@@ -556,6 +556,12 @@ def step (core : Core σ up) (socket : UInt32) (line : Line) (event : Conn.Event
         core.todo (.answer who response)
     | .enter seq kind request =>
       let who : Who := { socket, use, seq, kind, acceptEncoding := none }
+      let answered ← match kind, core.config.pulled with
+        | .pull _, some ask => ask request
+        | .pull _, none | .whole, _ | .head, _ | .piece _, _ => pure none
+      if let some response := answered then
+        core.todo (.answer who response)
+        continue
       let wants := kind == .head && up.wants request
       -- The protocol starts as the gate answers, so an output of the same step reaches it.
       let id ← core.enterAs { request with arrived_ms := ← core.wall_ms.get } fun id response => do
