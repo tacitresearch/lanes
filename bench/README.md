@@ -531,6 +531,41 @@ Requests a second at 64 / 256 / 1,024 connections. The other columns are at 256.
   Go with prepared statements costs it 74 µs and 144 µs.
 - `lanes` is one actor on a runtime behind the server on tasks.
 
+### A lane a key that merges its queue serves 15 times as many writes to one row
+
+Bench runs 46330939243 and 46337952747, at commit 4c7deb749, on the warm machine, idle; three
+runs of 10 s, medians, `POOL` 64, `WAITING` 8,192. Requests answered 2xx a second at 64 / 256
+connections, and the share failed at 256.
+
+| server | one key | eight keys | Zipf | apart |
+| --- | --- | --- | --- | --- |
+| `loops` | 915 / 809, 69% | 2,879 / 3,826, 26% | 4,174 / 7,693, 16% | 32,759 / 32,057 |
+| `tune` | 829 / 838, 3% | 2,547 / 3,338 | 2,522 / 3,103, 1% | 31,833 / 32,026 |
+| `tasks` | 474 / 144, 88% | 1,645 / 983, 42% | 2,374 / 2,251, 19% | 5,321 / 5,422 |
+| `lane` | 690 / 695 | 2,467 / 2,513 | 2,330 / 2,368 | 5,023 / 5,001 |
+| `batch64` | 3,170 / 3,365 | 5,523 / 6,300 | 4,036 / 4,231 | 5,060 / 5,018 |
+| `merge64` | 9,733 / 12,394 | 8,099 / 13,151 | 5,671 / 8,212 | 5,075 / 4,969 |
+| `inc` | 748 / 453, 79% | 2,628 / 2,514, 27% | 3,652 / 4,846, 13% | 7,472 / 8,807 |
+| `incbatch64` | 11,901 / 12,579 | 11,336 / 11,136 | 8,934 / 11,775 | 7,194 / 7,089 |
+| `go` | 870 / 783, 54% | 2,800 / 3,546, 17% | 3,429 / 6,060, 12% | 31,046 / 31,455 |
+| `golane64` | 25,562 / 52,911 | 19,177 / 71,977 | 23,678 / 59,882 | 30,626 / 31,133 |
+| `goincbatch64` | 30,688 / 61,094 | 18,238 / 72,152 | 24,513 / 64,753 | 32,407 / 32,369 |
+
+- No request of a lane failed. A lane alone runs one transaction at a time a key: 690 a second
+  for one key.
+- Merging is what gains: `batchN` runs each request's statements in turn, a round trip each,
+  and gains a third as much as `mergeN`. Caps of 64 and 256 serve the same; 16 serves less.
+- Retrying longer (`tune`, `tunewide`) turns failures into waits of 0.5 to 7.7 s at p99, at the
+  same commits a second.
+- The one statement alone fails as often as the transaction: a `SERIALIZABLE` update of a row
+  another transaction changed is a serialization failure.
+- The lane prototypes run on tasks, and tasks serve 5,000 a second on separate rows where loops
+  serve 32,000: the Lanes rows past 5,000 are bounded by the server's path, at about 650 µs of
+  its CPU a request. Go's lane costs it 80 µs and serves 53,000 to 72,000.
+- Four processes, each with its own lane (`merge64-one-x4`, `incbatch64-one-x4`), serve 15,788
+  and 23,579 a second for one key at 256 connections, with 1.4% and 1.8% failed: the processes'
+  batches conflict, about 0.01 rollbacks a request.
+
 ### What has no result
 
 - `lanes-db-contend` and `go-db-contend` on the driver as it is.
