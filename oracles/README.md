@@ -213,6 +213,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/ses.jsonl` | The calls the object store's and the email model are made of |
 | `Lanes/Outside/Store/Basic.lean` | `oracles/postgres/store.jsonl` | |
 | `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl`, `oracles/postgres/histories.jsonl`, `oracles/postgres/faults.jsonl` | "The typed store against PostgreSQL" |
+| `Lanes/Db/Migration.lean` | `oracles/postgres/migrations.jsonl` | It has no SQL: the oracle compares five migrations' SQL, written in the test, with their functions; "The typed store against PostgreSQL" |
 | `Lanes/Outside/Throttle.lean` | | Owed: no service in CI answers 429 as a real one does; checked against a seeded bug in `Tests/Throttle.lean` |
 
 ## The typed store against PostgreSQL
@@ -305,6 +306,24 @@ What they run on:
 - The driver's new attempt after a lost connection is not run: the oracle's connection is its
   own.
 
+`migrations` (`Tests/Oracle/Service/Migrations.lean`), a migration's SQL against its function
+(`Db.Migration`):
+
+- Five migrations: a column added with a default, a nullable column added, `runs` added to a
+  jobs table (`Jobs.Queue.addRuns`), a table made and filled from another, and rows rewritten
+  where a condition holds.
+- From every database of at most three candidate rows of the tables before it (two for two of
+  them), keyed, with integers -1, 0, 1 and 2^63 − 1 and texts empty, `a` and `é`, the SQL runs in
+  a schema of its own inside a transaction that is rolled back (`Postgres.Typed.runMigration`,
+  which refuses a statement that ends or opens one). The catalog is compared with the tables
+  after it, and every table's rows with what the function gives (`Postgres.Migration.differs`):
+  761 runs.
+- Each record holds the SQL it ran. `lake test` requires it to be the test's, a run from every
+  database, and each run what the function gives; and that the rewrite without its condition is
+  refuted by a run.
+- An application compares its own migrations the same way, from its checks
+  (`Lanes.Services.Postgres.Testing`).
+
 What is still assumed of PostgreSQL is listed in `Lanes/Services/Postgres/README.md`.
 
 ## Services
@@ -331,6 +350,8 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Postgres/Scram.lean` | `Tests/Postgres.lean`, `Tests/PostgresTls.lean` | RFC 7677's example and libpq's recorded session; with channel binding, Python's `hashlib` and PostgreSQL 16 with TLS |
 | `Lanes/Services/Postgres/Settings.lean` | `Tests/PostgresLive.lean`, `oracles/libpq` | libpq's variables and password file: `psql` connects with the same, against PostgreSQL 16; its strings and service files through `ConnInfo.lean`'s oracle; which source wins, by hand from libpq's documentation (`Tests/PostgresSettings.lean`) |
 | `Lanes/Services/Postgres/Sql.lean` | `oracles/postgres/edges.jsonl`, `oracles/postgres/db.jsonl` | "The typed store against PostgreSQL"; a value reads back from its parameter (`Postgres.Sql.decode_param`) |
+| `Lanes/Services/Postgres/Migration.lean` | `oracles/postgres/migrations.jsonl` | It is the oracle's comparison: the SQL it builds is the store's own (`Postgres.Sql`), compared under `Lanes/Services/Postgres/Sql.lean` |
+| `Lanes/Services/Postgres/Testing.lean` | `oracles/postgres/migrations.jsonl` | The test kit that runs a migration's SQL for the oracle and an application's checks, not a client |
 | `Lanes/Services/Postgres/Table.lean` | `oracles/postgres` | The SQL of the store's operations, against PostgreSQL itself |
 | `Lanes/Services/S3.lean` | | Imports the modules below |
 | `Lanes/Services/S3/Basic.lean` | `oracles/moto`, `oracles/botocore` | Its calls signed as botocore signs, and run against moto |
