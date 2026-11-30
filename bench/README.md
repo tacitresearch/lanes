@@ -22,9 +22,24 @@ through the workflow.
 - `std-unlimited`: `std` with no limit of requests per connection.
 - `lanes`: `Lanes.Http.serve` with one actor (`Server.system`) that answers each request, on
   one worker (`LanesHello.lean`).
-- `lanes-handler`: `Postgres.Typed.serve` with a handler whose transaction has no operation
+- `lanes-handler`: `Http.serveCalls` on `Postgres.Database` with a handler whose transaction has no operation
   (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
   loops (`Http.serveCores`), `CORES` of them.
+- `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
+  thread for every request, on `OFFLOAD` threads (1, the default, or as many as the cores when 0): the
+  cost of work in IO before a request. On the bench machine (64 CPUs, 32 cores for the server),
+  3 runs of 10 s each, in requests a second:
+
+  | connections | a thread per call | 32 threads | 1 thread | no `arrive` |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 16 | 12,081 | 19,930 | 164,594 | 298,342 |
+  | 64 | 13,567 | 73,540 | 156,594 | 757,196 |
+  | 256 | refused | 111,383 | 164,345 | 1,232,194 |
+
+  - A thread per call is the earlier offload, whose bound of 64 calls refused most requests at
+    256 connections.
+  - 32 threads cost 420 µs of CPU and 48 context switches a request at 16 connections: idle
+    threads contend for the queue. 1 thread costs 50 µs and 2.5 switches.
 - `lanes-io`: `lanes` with its connections on `IO_THREADS` threads of the server's own
   (`ServerConfig.ioThreads`).
 - `lanes-par`: `lanes` on `WORKERS` workers (`Runtime.Config.workers`). It has one actor, so it
@@ -38,7 +53,7 @@ through the workflow.
 The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
 `run.sh` runs them when they are named, and starts a PostgreSQL for them.
 
-- `lanes-db-read`: `Postgres.Typed.serve`, on loops (`CORES` of them), and one `get` of
+- `lanes-db-read`: `Http.serveCalls`, on loops (`CORES` of them), and one `get` of
   the connection's own row (`LanesDb.lean`).
 - `lanes-db-write`: a `get` and an `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
@@ -89,6 +104,29 @@ What the Lanes servers are given:
 - The report sums CPU, context switches, peak RSS and threads over the processes. A second table
   gives the connections and the requests a second of the process that had the fewest and of the
   one that had the most.
+
+### Hot rows
+
+The servers `hot-<impl>-<workload>` measure ways of serving writes to a few rows (issue #533).
+Each request adds one to a key's counter and answers its new value, at `SERIALIZABLE`
+(`LanesHot.lean`, and `/hot/` in `go/db/main.go`). `HOT_IMPLS` and `HOT_WORKLOADS` of
+`servers.sh` list them.
+
+- `loops`: the handler on loops, a `get` and an `upsert`. `tune` and `tunewide` are it with 20
+  attempts, the longest wait 200 ms and 1,000 ms.
+- `tasks`: the same handler on tasks.
+- `lane`: on tasks, a lane a key: same-key requests of a process run one call at a time.
+  `batchN` runs up to N queued requests in one transaction, each request's operations in turn;
+  `mergeN` runs them as one `get` and one `upsert`.
+- `inc`: one statement, `UPDATE … SET value = value + n … RETURNING`, a transaction of its own,
+  `SERIALIZABLE` by the role's `default_transaction_isolation`; a reply that says another
+  isolation fails the request. `inclane` is it in a lane, `incbatchN` with batches.
+- `go`, `golaneN`, `goinc`, `goincbatchN`: the same in Go, a lane batching by merging.
+- Workloads: `one` key; `eight`, drawn uniformly for each request; `zipf`, 1,024 keys drawn by
+  Zipf's law of exponent 1.1; `apart`, each connection its own key. The load generator draws
+  `{key}` (`-keys`, `-zipf`).
+- The report's last table gives the requests answered 2xx a second, the share answered
+  otherwise, and transactions committed and rolled back by `pg_stat_database`.
 
 ## What is measured
 
@@ -507,6 +545,41 @@ Requests a second at 64 / 256 / 1,024 connections. The other columns are at 256.
   `go-db-write-exec`, commit 4d6c9542) costs PostgreSQL 105 µs a read and 213 µs a write, where
   Go with prepared statements costs it 74 µs and 144 µs.
 - `lanes` is one actor on a runtime behind the server on tasks.
+
+### A lane a key that merges its queue serves 15 times as many writes to one row
+
+Bench runs 46330939243 and 46337952747, at commit 4c7deb749, on the warm machine, idle; three
+runs of 10 s, medians, `POOL` 64, `WAITING` 8,192. Requests answered 2xx a second at 64 / 256
+connections, and the share failed at 256.
+
+| server | one key | eight keys | Zipf | apart |
+| --- | --- | --- | --- | --- |
+| `loops` | 915 / 809, 69% | 2,879 / 3,826, 26% | 4,174 / 7,693, 16% | 32,759 / 32,057 |
+| `tune` | 829 / 838, 3% | 2,547 / 3,338 | 2,522 / 3,103, 1% | 31,833 / 32,026 |
+| `tasks` | 474 / 144, 88% | 1,645 / 983, 42% | 2,374 / 2,251, 19% | 5,321 / 5,422 |
+| `lane` | 690 / 695 | 2,467 / 2,513 | 2,330 / 2,368 | 5,023 / 5,001 |
+| `batch64` | 3,170 / 3,365 | 5,523 / 6,300 | 4,036 / 4,231 | 5,060 / 5,018 |
+| `merge64` | 9,733 / 12,394 | 8,099 / 13,151 | 5,671 / 8,212 | 5,075 / 4,969 |
+| `inc` | 748 / 453, 79% | 2,628 / 2,514, 27% | 3,652 / 4,846, 13% | 7,472 / 8,807 |
+| `incbatch64` | 11,901 / 12,579 | 11,336 / 11,136 | 8,934 / 11,775 | 7,194 / 7,089 |
+| `go` | 870 / 783, 54% | 2,800 / 3,546, 17% | 3,429 / 6,060, 12% | 31,046 / 31,455 |
+| `golane64` | 25,562 / 52,911 | 19,177 / 71,977 | 23,678 / 59,882 | 30,626 / 31,133 |
+| `goincbatch64` | 30,688 / 61,094 | 18,238 / 72,152 | 24,513 / 64,753 | 32,407 / 32,369 |
+
+- No request of a lane failed. A lane alone runs one transaction at a time a key: 690 a second
+  for one key.
+- Merging is what gains: `batchN` runs each request's statements in turn, a round trip each,
+  and gains a third as much as `mergeN`. Caps of 64 and 256 serve the same; 16 serves less.
+- Retrying longer (`tune`, `tunewide`) turns failures into waits of 0.5 to 7.7 s at p99, at the
+  same commits a second.
+- The one statement alone fails as often as the transaction: a `SERIALIZABLE` update of a row
+  another transaction changed is a serialization failure.
+- The lane prototypes run on tasks, and tasks serve 5,000 a second on separate rows where loops
+  serve 32,000: the Lanes rows past 5,000 are bounded by the server's path, at about 650 µs of
+  its CPU a request. Go's lane costs it 80 µs and serves 53,000 to 72,000.
+- Four processes, each with its own lane (`merge64-one-x4`, `incbatch64-one-x4`), serve 15,788
+  and 23,579 a second for one key at 256 connections, with 1.4% and 1.8% failed: the processes'
+  batches conflict, about 0.01 rollbacks a request.
 
 ### What has no result
 

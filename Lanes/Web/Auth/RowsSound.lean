@@ -342,21 +342,27 @@ variable (cfg)
 
 theorem delete_absent {id : Int64} {db db' : Db} {b : Bool}
     (h : (Op.delete (table cfg).table [.int id]).apply db = .ok (b, db')) :
-    (Op.get (table cfg).table [.int id]).valid = true ∧ Absent cfg id db' := by
+    (Op.get (table cfg).table [.int id]).valid = true ∧ db'.holds (table cfg).table.name = true ∧
+      Absent cfg id db' := by
   have hrows := Op.rows_apply _ h (table cfg).table.name
   simp only [Op.writes, Op.table, true_and, ↓reduceIte] at hrows
-  refine ⟨by simpa [Op.valid] using (Op.apply_ok _ h).1, ?_⟩
+  refine ⟨by simpa [Op.valid] using (Op.apply_ok _ h).1, ?_, ?_⟩
+  · rw [(Op.apply_holds _ h).2]
+    exact (Op.apply_holds _ h).1
   rw [Absent, hrows, Op.delete_rows]
   exact List.find?_eq_none.mpr fun x hx => by simpa using (List.mem_filter.mp hx).2
 
 theorem absent_refused {id : Int64} {db db' : Db}
-    (h : (Op.get (table cfg).table [.int id]).valid = true ∧ Absent cfg id db)
+    (h : (Op.get (table cfg).table [.int id]).valid = true ∧ db.holds (table cfg).table.name = true ∧
+      Absent cfg id db)
     (hsteps : Txn.Steps (NotOpening cfg id) db db') (now_s : Int64) :
     (accepts cfg id now_s).run db' = .ok (none, db') := by
-  have hab : Absent cfg id db' := hsteps.keeps (fun _ ho _ _ _ hab ha => hab.apply ho ha) h.2
+  have hab : Absent cfg id db' := hsteps.keeps (fun _ ho _ _ _ hab ha => hab.apply ho ha) h.2.2
+  have hheld : db'.holds (table cfg).table.name = true :=
+    hsteps.keeps (fun o _ _ _ _ hh ha => ((Op.apply_holds o ha).2 _).trans hh) h.2.1
   have hget : (Op.get (table cfg).table [.int id]).apply db' = .ok (none, db') := by
     unfold Op.apply
-    simp only [h.1, ↓reduceIte, Op.writes, Op.onRows, Op.table]
+    simp only [h.1, hheld, Bool.and_self, ↓reduceIte, Op.writes, Op.onRows, Op.table]
     rw [show (db'.rows (table cfg).table.name).find? _ = none from hab]
     rfl
   simp only [accepts, TableOf.get, Txn.bind_eq, Txn.get]
@@ -380,9 +386,9 @@ theorem over_refused (id now_s : Int64) {db db₁ db₂ : Db}
     (accepts cfg id later_s).run db₂ = .ok (none, db₂) := by
   refine absent_refused cfg ?_ hsteps later_s
   refine (Txn.wp_iff _ (fun a db' => a = none → (Op.get (table cfg).table [.int id]).valid = true ∧
-      Absent cfg id db') db).mp ?_ _ _ h rfl
+      db'.holds (table cfg).table.name = true ∧ Absent cfg id db') db).mp ?_ _ _ h rfl
   simp only [accepts, Txn.bind_eq, Txn.wp_bind, TableOf.wp_get]
-  refine fun hv => ⟨fun hnone _ => ⟨hv, hnone⟩, fun r _ a _ => ?_⟩
+  refine fun hv => ⟨fun hnone _ => ⟨hv.1, hv.2, hnone⟩, fun r _ a _ => ?_⟩
   split
   · split
     · rw [Txn.wp_bind]

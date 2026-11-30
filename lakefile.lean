@@ -4,7 +4,7 @@ open Lake DSL System
 /-! A Lake file in Lean rather than TOML because TOML cannot build C. -/
 
 package lanes where
-  version := v!"0.1.0"
+  version := v!"0.0.1"
   description := "Verified software in Lean 4: actors with pure step functions, a model checker, proofs and a runtime"
   keywords := #["software-verification", "actors", "model-checking", "distributed-systems", "web"]
   license := "Apache-2.0"
@@ -70,7 +70,8 @@ lean_lib Lanes where
   -- WebSockets, mail, authenticated encryption, Ed25519, X25519, P-256 and HKDF) are roots
   -- of their own, not imported by `Lanes`: a program that does not import one does not build it
   -- or link it.
-  roots := #[`Lanes, `Lanes.Proofs, `Lanes.Semantics, `Lanes.Testing, `Lanes.Services,
+  roots := #[`Lanes, `Lanes.Proofs, `Lanes.Semantics, `Lanes.Testing, `Lanes.Testing.FindSound,
+    `Lanes.Testing.FindActorSound, `Lanes.Services,
     `Lanes.Services.S3.Testing, `Lanes.Lib.Encoding.Cbor, `Lanes.Lib.Encoding.Cbor.Sound,
     `Lanes.Lib.Encoding.Csv, `Lanes.Lib.Encoding.CsvSound, `Lanes.Lib.Path, `Lanes.Lib.PathSound,
     `Lanes.Lib.Glob, `Lanes.Web.Html.Sanitize, `Lanes.Web.Html.SanitizeSound,
@@ -83,6 +84,31 @@ lean_lib Lanes where
     `Lanes.Lib.Encoding.Float,
     `Lanes.Lib.Encoding.FloatSound]
   moreLinkObjs := #[native, tls, verify, sign, aead, curve, loop]
+
+/-- SQLite's amalgamation as released, vendored in `native/sqlite/` (`TRUSTED.md`), with no
+extension loading and no float in what Lanes declares. `SQLITE_DISABLE_LFS` keeps it to the
+symbols of the glibc Lean links against; `off_t` is 64 bits on every 64-bit system. -/
+target sqliteAmalgamation pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "native" / "sqlite" / "sqlite3.c")
+  buildO (pkg.buildDir / "native" / "sqlite3.o") src #[]
+    #["-O2", "-fPIC", "-DNDEBUG", "-DSQLITE_THREADSAFE=1", "-DSQLITE_OMIT_LOAD_EXTENSION",
+      "-DSQLITE_DQS=0", "-DSQLITE_DEFAULT_MEMSTATUS=0", "-DSQLITE_OMIT_DEPRECATED",
+      "-DSQLITE_OMIT_SHARED_CACHE", "-DSQLITE_LIKE_DOESNT_MATCH_BLOBS", "-DSQLITE_DISABLE_LFS"]
+
+/-- `native/sqlite.c`, the binding of `Lanes/Services/Sqlite/IO/Binding.lean`. -/
+target sqliteBinding pkg : FilePath := do
+  let src ← inputTextFile (pkg.dir / "native" / "sqlite.c")
+  let header ← inputTextFile (pkg.dir / "native" / "sqlite" / "sqlite3.h")
+  buildO (pkg.buildDir / "native" / "sqlite.o") (src.zipWith (fun c _ => c) header)
+    #["-I", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "native" / "sqlite").toString]
+    #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+
+/-- The SQLite service, a library of its own so that only a program that imports a module of
+`Lanes.Services.Sqlite` builds and links SQLite. Declared after `Lanes`, whose root `Lanes` would
+also take these modules: Lake gives a module to the last library that takes it. -/
+lean_lib LanesSqlite where
+  globs := #[.andSubmodules `Lanes.Services.Sqlite]
+  moreLinkObjs := #[sqliteBinding, sqliteAmalgamation]
 
 /-! Files that modules embed with `include_str`, which Lake does not track. A library that `needs`
 them mixes their hashes into each of its modules' traces, so that neither `.lake/build` nor the

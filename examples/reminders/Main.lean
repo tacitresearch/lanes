@@ -1,4 +1,5 @@
 import Reminders.Serve
+import Lanes.Services.Postgres
 import Lanes.Services.Oidc
 
 /-!
@@ -70,17 +71,22 @@ def setup (port : Nat) : Environment.Reader Setup := do
   return { host, origin, members, providers, keyFile, migrations
            notify := notify.getD { host := "127.0.0.1", port := 9090, request } }
 
+/-- The sequence the reminders' ids are drawn from, which a migration creates. -/
+def ids : Postgres.Sql.Sequence := {}
+
 def main (args : List String) : IO Unit := do
   let port := (args.head? >>= String.toNat?).getD 8080
   let d ← Environment.load (setup port) "reminders"
   let settings : Web.Settings :=
     { keys := .of (.of (← loadKey d.keyFile)), origin := d.origin, members := d.members
       providers := d.providers.map (·.1.name) }
-  let running ← (Serve.start
+  let database : Postgres.Database :=
+    { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv)
+      migrations := ← Postgres.Typed.readMigrations d.migrations
+      source := some (← Postgres.Typed.Source.new ids) }
+  let running ← (Serve.start database
     { settings, signIn := { providers := d.providers, secure := settings.secure }
-      server := { host := d.host, port := port.toUInt16 }
-      postgres := ← Postgres.Client.fromEnv, notify := d.notify
-      migrations := ← Postgres.Typed.readMigrations d.migrations }).block
+      server := { host := d.host, port := port.toUInt16 }, notify := d.notify }).block
   IO.println s!"reminders listening on http://{d.host}:{running.server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block (running.server.stopOnSignal 10000)

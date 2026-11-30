@@ -94,6 +94,21 @@ def tests : List (String × Bool) :=
       capped.states == 10 && !capped.complete && capped.passed
         && cappedInit.states == 3 && !cappedInit.complete && cappedInit.passed),
     ("a comparison without spaces still parses in a file that imports Lanes",
-      tight 1 2 && !tight 2 1) ]
+      tight 1 2 && !tight 2 1),
+    ("fingerprinted: the same bounds, deadlocks and coverage as the exact search, and never `ok`",
+      let fp := fingerprint bitmask [] { maxStates := 10 }
+      let fd := fingerprint bitmask [] { maxDepth := some 1 }
+      let fdead := fingerprint counter [] { checkDeadlock := true }
+      let flive := fingerprint counter [] { checkDeadlock := true, terminal := (· == 3) }
+      let counted := fingerprint dieHard [] {} id ["fillSmall", "neverTaken"]
+      fp.states == 10 && !fp.complete && fp.passed
+        && fd.states == 9 && !fd.complete
+        && (match fdead.failure with
+          | some (.deadlock t) => t.steps.length == 3
+          | _ => false)
+        && flive.failure.isNone && flive.complete && flive.fingerprinted
+        && counted.failure.isNone && counted.transitions == 96
+        && counted.coverage.lookup "fillSmall" == some 16
+        && counted.coverage.lookup "neverTaken" == some 0) ]
 
 end Tests.Engine

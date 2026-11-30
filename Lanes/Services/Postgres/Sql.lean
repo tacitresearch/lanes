@@ -6,7 +6,10 @@ module
 
 public import Lanes.Services.Postgres.Conn
 public import Lanes.Lib.Crypto.Hmac
+public import Lanes.Lib.Crypto.Native
+public import Lanes.Lib.Encoding.Digits
 public import Lanes.Db.Retry
+public import Lanes.Db.MigrationText
 
 /-!
 # The typed store in SQL
@@ -215,17 +218,6 @@ def create (t : Table) : List Statement :=
 
 /-! ## Migrations, checked against the schema -/
 
-/-- The statements of a migration file: each ends with `;` at the end of a line. Lines that are
-blank or start with `--` between statements are dropped. -/
-def statements (file : String) : List String :=
-  let lines := (file.splitOn "\n").map (·.trimAscii.toString)
-  let (done, cur) := lines.foldl (fun (acc : List String × List String) line =>
-    let (done, cur) := acc
-    if cur.isEmpty && (line.isEmpty || line.startsWith "--") then (done, cur)
-    else if line.endsWith ";" then (done ++ ["\n".intercalate (cur ++ [line])], [])
-    else (done, cur ++ [line])) ([], [])
-  if cur.isEmpty then done else done ++ ["\n".intercalate cur]
-
 /-- The columns of the tables of the current schema, from the catalog, in order; for a text
 column, its collation and the database's encoding, which together give its order. -/
 def columnsQuery : Statement :=
@@ -257,14 +249,57 @@ def expectedKeys (schema : Schema) : List (List (Option String)) :=
 no schema, and `catalogDiff` leaves it out. -/
 def migrationsTable : String := "lanes_migrations"
 
-/-- The table of the migrations run, made if it is not there. -/
 def migrationsCreate : String :=
-  s!"CREATE TABLE IF NOT EXISTS {migrationsTable} (name text COLLATE \"C\" NOT NULL PRIMARY KEY)"
+  s!"CREATE TABLE IF NOT EXISTS {migrationsTable} (name text COLLATE \"C\" NOT NULL PRIMARY KEY, \
+    sha256 text COLLATE \"C\")"
 
-/-- The migrations, each a name and a text, that `applied` does not name, in the order of their
-names. -/
-def pending (applied : List String) (files : List (String × String)) : List (String × String) :=
-  (files.mergeSort fun a b => decide (a.1 ≤ b.1)).filter (!applied.contains ·.1)
+def migrationsRecorded : String := s!"SELECT * FROM {migrationsTable}"
+
+def digest (text : String) : String := Bytes.hex (Sha256.hash text.toUTF8)
+
+inductive Plan where
+  | refused (why : List String)
+  | run (hashColumn : Bool) (fill : List (String × String)) (pending : List (String × String))
+  deriving DecidableEq, Repr
+
+def editedMessage (name : String) : String :=
+  s!"migration {name} is not the text that ran: a migration that ran may not change, so make the \
+    change a new migration"
+
+def recordedOf (columns : List String) (rows : List (List (Option String))) :
+    Option (List (String × Option String)) :=
+  let at_ (column : String) (row : List (Option String)) : Option String :=
+    (columns.idxOf? column).bind fun i => (row[i]?).join
+  rows.mapM fun row => (at_ "name" row).map fun name => (name, at_ "sha256" row)
+
+/-- A migration recorded without a hash, by an instance from before hashes were recorded, is
+taken to have run as its text is now. -/
+def plan (columns : List String) (rows : List (List (Option String)))
+    (files : List (String × String)) : Plan :=
+  match recordedOf columns rows with
+  | none => .refused [s!"{migrationsTable} holds a row without a name"]
+  | some recorded =>
+    let edited := files.filter fun (name, text) => match recorded.lookup name with
+      | some (some hash) => hash != digest text
+      | some none | none => false
+    if edited.isEmpty then
+      .run (columns.contains "sha256")
+        (files.filterMap fun (name, text) =>
+          if recorded.lookup name == some none then some (name, digest text) else none)
+        (MigrationText.pending (recorded.map (·.1)) files)
+    else .refused (((edited.map (·.1)).mergeSort fun a b => decide (a ≤ b)).map editedMessage)
+
+def Plan.steps (hashColumn : Bool) (fill pending : List (String × String)) :
+    List (String × String × List (Option String)) :=
+  -- `ALTER TABLE` needs the table's owner, even with `IF NOT EXISTS`.
+  (if hashColumn then [] else
+    [("the hash column", s!"ALTER TABLE {migrationsTable} ADD COLUMN sha256 text COLLATE \"C\"", [])])
+    ++ fill.map (fun (name, hash) =>
+      (name, s!"UPDATE {migrationsTable} SET sha256 = $2 WHERE name = $1", [some name, some hash]))
+    ++ pending.flatMap fun (name, text) =>
+      (MigrationText.statements text).map (fun sql => (s!"{name}: {sql}", sql, []))
+        ++ [(name, s!"INSERT INTO {migrationsTable} (name, sha256) VALUES ($1, $2)",
+          [some name, some (digest text)])]
 
 /-- How the catalog's answers differ from the schema's: rows the schema has and the database
 not, and rows the database has and the schema not. Empty when they agree. The table of the

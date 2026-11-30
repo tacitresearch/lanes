@@ -1,0 +1,61 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Services.Sqlite.Attempt
+public import Lanes.Services.Sqlite.IO.Binding
+public import Std.Data.HashMap
+
+/-!
+A connection to SQLite and the statements it keeps prepared (`Session`), and an attempt run on
+it to its end (`Session.attempt`): each answer is told to its stage, which says what to send
+next (`Stage.next`, `Lanes/Services/Sqlite/Attempt.lean`). It decides nothing of an attempt
+(rule 3.9). At most `statements_max` texts are kept prepared; past them every one is let go, and prepared again
+when it is next sent.
+-/
+
+public section
+
+namespace Lanes.Sqlite
+
+open Lanes.Db
+
+structure Session where
+  private mk ::
+  conn : Conn
+  private stmts : IO.Ref (Std.HashMap String Stmt)
+  statements_max : Nat
+  rows_max : USize
+  bytes_max : USize
+
+/-- A session on the file at `path`, or on a database in memory of its own for `:memory:`. It
+throws when the file cannot be opened. -/
+def Session.open (path : String) (busy_ms : UInt32) (statements_max : Nat := 256)
+    (rows_max : USize := 10000) (bytes_max : USize := 67108864) : IO Session := do
+  return { conn := ← Conn.open path busy_ms, stmts := ← IO.mkRef {}, statements_max, rows_max,
+           bytes_max }
+
+def Session.prepare (s : Session) (sql : String) : IO Prepared := do
+  if let some stmt := (← s.stmts.get)[sql]? then return .ok stmt
+  let prepared ← s.conn.prepare sql
+  if let .ok stmt := prepared then
+    s.stmts.modify fun m => (if m.size < s.statements_max then m else {}).insert sql stmt
+  return prepared
+
+def Session.exec (s : Session) (r : Request) : IO Answer := do
+  match ← s.prepare r.sql with
+  | .ok stmt => stmt.run r.params s.rows_max s.bytes_max
+  | .error message code => return .error message code
+
+/-- Run an attempt to its end, from what it does first. It throws when a transaction is still
+open once the attempt has ended, as after a `ROLLBACK` that failed; its caller then uses the
+session no more (rule 3.1). -/
+partial def Session.attempt {α : Type} (s : Session) : Stage.Next α → IO (Attempt α)
+  | .done a => do
+    unless ← s.conn.autocommit do throw (IO.userError "sqlite: a transaction is open after its attempt ended")
+    pure a
+  | .send request stage => do s.attempt (stage.next (← s.exec request))
+
+end Lanes.Sqlite

@@ -21,9 +21,7 @@ namespace TodoDb
 open Lanes.Db
 
 /-- A user's to-dos are unique by title, and to-dos by id. -/
-def Unique (db : Db) : Prop :=
-  ((db.rows todos.table.name).map todos.byTitle.project).Nodup
-    ∧ ((db.rows todos.table.name).map todos.table.keyOf).Nodup
+def Unique (db : Db) : Prop := TitlesUnique db ∧ IdsUnique db
 
 theorem nodup_map_inj {α β : Type} {f : α → β} :
     ∀ {l : List α}, (l.map f).Nodup → ∀ {x y : α}, x ∈ l → y ∈ l → f x = f y → x = y
@@ -51,7 +49,7 @@ theorem insert_preserves (id owner : Int64) (title : String) {db : Db}
     (hu : Unique db) {b : Bool} {db' : Db}
     (happ : (Op.insert todos.table (todos.toRow { id, owner, title })).apply db = .ok (b, db')) :
     Unique db' := by
-  unfold Unique
+  unfold Unique TitlesUnique IdsUnique
   rw [rows_after happ rfl rfl]
   rcases Op.insert_rows todos.table (todos.toRow { id, owner, title }) (db.rows todos.table.name)
     with heq | ⟨hperm, hkeys⟩
@@ -86,7 +84,7 @@ theorem update_preserves {db : Db} (hu : Unique db) {t t' : Todo} (hid : t'.id =
     (howner : t'.owner = t.owner) (htitle : t'.title = t.title)
     (hmem : todos.toRow t ∈ db.rows todos.table.name) {r : Bool} {db' : Db}
     (happ : (Op.update todos.table (todos.toRow t')).apply db = .ok (r, db')) : Unique db' := by
-  unfold Unique
+  unfold Unique TitlesUnique IdsUnique
   rw [rows_after happ rfl rfl]
   rcases Op.update_rows todos.table (todos.toRow t') (db.rows todos.table.name) with heq | heq
   · rw [heq]; exact hu
@@ -127,7 +125,7 @@ theorem remove_preserves (owner id : Int64) {db : Db} (hu : Unique db) :
   refine fun _ => ⟨fun _ => hu, fun r hr t ht => ?_⟩
   split
   · intro _ _ happ
-    unfold Unique
+    unfold Unique TitlesUnique IdsUnique
     rw [rows_after happ rfl rfl, Op.delete_rows]
     exact ⟨hu.1.sublist (List.filter_sublist.map _), hu.2.sublist (List.filter_sublist.map _)⟩
   · exact hu
@@ -143,7 +141,7 @@ theorem preserves : Preserves (handler true) Unique :=
     | list owner => cases hq
 
 theorem unique_empty : Unique (Db.empty schema) := by
-  simp [Unique, Db.empty, Db.rows, schema]
+  simp [Unique, TitlesUnique, IdsUnique, Db.empty, Db.rows, schema]
 
 /-- **A user's to-dos are unique by title in every database the store may hold**, after every
 run the store model allows at `SERIALIZABLE` with the checked handler: lost `COMMIT`s, failures,

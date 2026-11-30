@@ -132,6 +132,13 @@ def flowTests : List (String × Bool) :=
         && refusal (full.claim 2 0 (at_ 9 15)).2 == some .expired
         && (full.claim 2 0 (at_ 4 40)).2.toOption == some ()
         && refusal ((full.claim 2 0 (at_ 4 40)).1.claim 2 0 (at_ 2 20)).2 == some .expired),
+    ("oauth: a ticket that expires when the state dropped for it does is refused, and a refused "
+        ++ "ticket drops no state",
+      let at_ (n x : Nat) : Ticket := { provider := "id", state := s!"s{n}", expires_ms := x }
+      let one : Used := { states := [("s1", 200)] }
+      refusal (one.claim 1 0 (at_ 2 200)).2 == some .expired
+        && (one.claim 1 0 (at_ 2 201)).2.toOption == some ()
+        && (one.claim 1 100 (at_ 3 100)).1.states == [("s1", 200)]),
     ("oauth: over a run, a state is accepted once however often its ticket comes",
       acceptedStates 4 [(1, t), (1, t), (2, ticketOf 1 0), (3, t)] == [t.state, (ticketOf 1 0).state]),
     ("oauth: the provider's answer is a code and the state, or an error",
@@ -186,6 +193,99 @@ def flowTests : List (String × Bool) :=
       && (Tokens.read 200 "access_token=a".toUTF8 matches .error _)
       && (tokenAnswer none matches .error (.token _))) ]
 
+def compact (header : String) : Option Jose.Compact :=
+  (Jose.Compact.read s!"{b64 header.toUTF8}.{b64 "{}".toUTF8}.{b64 "sig".toUTF8}").toOption
+
+def callbackTests : List (String × Bool) :=
+  let (url, cookie) := begin settings key oidc client 1000 (stateOf 0)
+  let (_, other) := begin settings key oidc client 1000 (stateOf 1)
+  let t := ticketOf 0 1000
+  let code := [("code", "c"), ("state", t.state)]
+  let denied := [("error", "access_denied"), ("state", t.state)]
+  let arrived (query : List (String × String)) (cookie : Option String) (now_ms : Nat := 2000)
+      (used : Used := {}) := Callback.arrived key 2 "id" client used now_ms cookie query
+  let bearer : Response := .text "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}"
+  let id : Identity := { issuer := "i", subject := "s" }
+  let hub : Source := .userApi ["u1", "u2"] fun _ => .ok id
+  let asks (source : Source) (answered : Option Response) : String :=
+    match Callback.exchanged source answered with
+    | .ok (.keys issuers jwks token) => s!"keys {issuers} {jwks} {token.kid}"
+    | .ok (.users urls _ access) => s!"users {urls} {access.reveal}"
+    | .error why => why.describe
+  let idToken (header : String) : Response :=
+    .text s!"\{\"access_token\":\"a\",\"token_type\":\"Bearer\",\"id_token\":\"\
+      {b64 header.toUTF8}.{b64 "{}".toUTF8}.{b64 "s".toUTF8}\"}"
+  [ ("oauth callback: a code with its browser's ticket is exchanged with the verifier whose challenge was sent",
+      match arrived code (some cookie) with
+      | .ok x => x.ticket == t && x.form == tokenForm client ⟨"c"⟩ (t.grant key).verifier
+          && (get x.form "code_verifier").map challenge == get (queryOf url) "code_challenge"
+      | .error _ => false),
+    ("oauth callback: a provider's error is told to the browser that began the sign-in, and to no other",
+      refusal (arrived denied (some cookie)) == some (.denied "access_denied")
+        && refusal (arrived denied none) == some .unknownState
+        && refusal (arrived denied (some other)) == some .otherBrowser
+        && refusal (Callback.arrived key 2 "plain" client {} 2000 (some cookie) denied)
+          == some .otherProvider
+        && refusal (arrived denied (some cookie) t.expires_ms) == some .expired),
+    ("oauth callback: an answer without a state, or without a code, is malformed",
+      refusal (arrived [("error", "e")] (some cookie)) == some .malformed
+        && refusal (arrived [("code", "c")] (some cookie)) == some .malformed
+        && refusal (arrived [("state", t.state)] (some cookie)) == some .malformed),
+    ("oauth callback: a code is exchanged until the millisecond its ticket expires, and never a state used",
+      (arrived code (some cookie) (t.expires_ms - 1)).toOption.isSome
+        && refusal (arrived code (some cookie) t.expires_ms) == some .expired
+        && refusal (arrived code (some cookie) 2000 (({} : Used).claim 2 1500 t).1) == some .used
+        && refusal (arrived code none) == some .unknownState
+        && refusal (arrived code (some other)) == some .otherBrowser),
+    ("oauth callback: the token endpoint's answer says what is asked next, or refuses",
+      asks plain.source none == "no token: no answer"
+        && asks plain.source (some (.text "{\"error\":\"invalid_grant\"}" 400)) == "no token: invalid_grant"
+        && asks hub (some bearer) == "users [u1, u2] a"
+        && asks oidc.source (some bearer) == (OAuth.Refusal.idToken (.jose .malformed)).describe
+        && asks oidc.source (some (idToken "{")) == (OAuth.Refusal.idToken (.jose .malformed)).describe
+        && asks oidc.source (some (idToken "{\"alg\":\"none\"}"))
+          == (OAuth.Refusal.idToken (.jose (.alg "none"))).describe
+        && asks oidc.source (some (idToken "{\"alg\":\"RS256\",\"kid\":\"k1\"}"))
+          == "keys [https://id.example] https://id.example/jwks (some k1)"),
+    ("oauth callback: an ID token no key of the provider signed gives no identity",
+      (compact "{\"alg\":\"RS256\"}").any fun c =>
+        refusal (Callback.known settings client key t 2000 ["https://id.example"] [] c)
+          == some (.idToken (.jose .unknownKey))),
+    ("oauth callback: the ID token is checked against the client, the ticket's nonce and the seconds now",
+      let x := Callback.expect settings client key t 61999 ["i"]
+      x.clientId == "app" && x.nonce == (t.grant key).nonce && x.now_s == 61 && x.skew_s == 60
+        && x.issuers == ["i"] && x.nonce != ((ticketOf 1 1000).grant key).nonce),
+    ("oauth callback: a user API that does not answer, or whose answers the provider's reader refuses, gives no identity",
+      let user : Response := .text "{}"
+      (Callback.told (fun js => if js.length == 2 then .ok id else .error "short")
+          [some user, some user]).toOption == some id
+        && refusal (Callback.told (fun _ => .ok id) [some user, none]) == some (.userApi "no answer")
+        && refusal (Callback.told (fun _ => .ok id) [some (.text "{}" 500)])
+          == some (.userApi "status 500")
+        && refusal (Callback.told (fun _ => .error "short") [some user]) == some (.userApi "short")),
+    ("oauth callback: the state is claimed until the millisecond its ticket expires, and once",
+      let (first, used) := Callback.done {} 2 (t.expires_ms - 1) t id
+      first.toOption == some id
+        && refusal (Callback.done used 2 (t.expires_ms - 1) t id).1 == some .used
+        && refusal (Callback.done {} 2 t.expires_ms t id).1 == some .expired
+        && (Callback.done {} 2 t.expires_ms t id).2.states.isEmpty),
+    ("oauth callback: a state refused as used stays used, so a third callback is refused too",
+      let (_, used) := Callback.done {} 2 2000 t id
+      let (second, used) := Callback.done used 2 2001 t id
+      refusal second == some .used && refusal (Callback.done used 2 2002 t id).1 == some .used
+        && refusal (arrived code (some cookie) 2003 used) == some .used),
+    ("oauth callback: the user API is asked URL by URL, and no more after an answer refused",
+      let user : Response := .text "{}"
+      let urls := ["u1", "u2", "u3"]
+      Callback.next urls [] == some "u1" && Callback.next urls [some user] == some "u2"
+        && Callback.next urls [some user, some user, some user] == none
+        && Callback.next urls [none] == none
+        && Callback.next urls [some user, some (.text "{}" 500)] == none
+        && Callback.next urls [some user, some (.text "not json")] == none),
+    ("oauth callback: the URLs a provider is called at",
+      oidc.called == ["https://id.example/token", "https://id.example/jwks"]
+        && { plain with source := hub }.called == ["https://id.example/token", "u1", "u2"]) ]
+
 def keysTests : List (String × Bool) :=
   let s : Settings := { minRefresh_ms := 100, maxAge_ms := 1000 }
   let k1 : Jose.Jwk := { kid := some "k1", key := .p256 .empty .empty }
@@ -200,6 +300,35 @@ def keysTests : List (String × Bool) :=
     ("oauth keys: a fetch that gave nothing keeps the keys held and starts the wait again",
       let after := held.fetched 500 none
       after.keys.length == 1 && after.fetched_ms == some 500 && !isFetch (after.lookup s 599 (some "k2"))),
+    ("oauth keys: of callbacks at once one fetches, and none again until minRefresh_ms after",
+      let (first, all) := Keys.claim [] s "id" 0 (some "k2")
+      let (keys, stored) := Keys.put all "id" 0 (some (.text "{\"keys\":[]}"))
+      isFetch first && !isFetch (Keys.claim all s "id" 99 (some "k2")).1
+        && isFetch (Keys.claim all s "id" 100 (some "k2")).1 && keys.isEmpty
+        && !isFetch (Keys.claim stored s "id" 99 (some "k2")).1
+        && isFetch (Keys.claim stored s "other" 0 none).1 && all.length == 1 && stored.length == 1),
+    ("oauth keys: each provider's keys are claimed, fetched and kept under its own name",
+      let k2 : Jose.Jwk := { kid := some "k2", key := .p256 .empty .empty }
+      let both : List (String × Keys) := [("a", held), ("b", { keys := [k2], fetched_ms := some 0 })]
+      let kids (all : List (String × Keys)) (provider : String) :=
+        ((all.lookup provider).getD {}).keys.map (·.kid)
+      let fetchedAt (all : List (String × Keys)) (provider : String) :=
+        (all.lookup provider).bind (·.fetched_ms)
+      let (claimed, after) := Keys.claim both s "b" 500 (some "k9")
+      let (got, put) := Keys.put after "b" 500 none
+      (match (Keys.claim both s "b" 50 (some "k2")).1 with
+        | .use keys => keys.map (·.kid) == [some "k2"]
+        | .fetch => false)
+        && isFetch claimed && after.length == 2 && kids after "a" == [some "k1"]
+        && fetchedAt after "a" == some 0 && fetchedAt after "b" == some 500
+        && got.map (·.kid) == [some "k2"] && put.length == 2
+        && (Keys.put both "b" 500 none).1.map (·.kid) == [some "k2"]
+        && kids put "a" == [some "k1"] && kids put "b" == [some "k2"]),
+    ("oauth keys: a fetch that was not answered keeps a provider's keys",
+      let all := [("id", held)]
+      (Keys.put all "id" 500 none).1.length == 1
+        && (Keys.put all "id" 500 (some (.text "no" 500))).1.length == 1
+        && (Keys.put all "id" 500 (some (.text "{\"keys\":[]}"))).1.isEmpty),
     ("oauth keys: an answer that is not a JWK Set gives no keys",
       (keysAnswer (some (.text "{}"))).isNone && (keysAnswer none).isNone
         && (keysAnswer (some (.text "{\"keys\":[]}" 404))).isNone
@@ -253,7 +382,9 @@ def claimTests : List (String × Bool) :=
       (DisplayName.of? "Ada").isSome && (DisplayName.of? "").isNone
         && (DisplayName.of? "a\nb").isNone && (DisplayName.of? "a\u2066b").isNone
         && (DisplayName.of? (String.ofList (List.replicate 65 'a'))).isNone
-        && (DisplayName.of? "\u00e9\u00e8").isSome) ]
+        && (DisplayName.of? "\u00e9\u00e8").isSome
+        && !DisplayName.allowed '\x7f' && !DisplayName.allowed '\u202a' && DisplayName.allowed '~'
+        && DisplayName.allowed '\u2030') ]
 
 def edgeTests : List (String × Bool) :=
   let r : Request := {
@@ -317,21 +448,30 @@ victim's state, and has the victim's browser present its own (login CSRF); each 
 
 namespace Model
 
+inductive Told where
+  | user
+  | nothing
+  | late
+  deriving DecidableEq, Repr, Hashable
+
 inductive In where
   | begin (state browser : Fin 2)
   | callback (browser state : Fin 2)
+  | answered (browser : Fin 2) (told : Told)
   deriving DecidableEq, Repr, Hashable
 
 inductive Out where
   | accepted (browser state : Fin 2)
-  | refused (browser state : Fin 2)
+  | refused (browser state : Fin 2) (why : String)
   deriving DecidableEq, Repr, Hashable
 
-/-- `issued` and `accepted` are ghosts: pairs of a state and a browser. `jar` is the browsers'. -/
+/-- `issued` and `accepted` are ghosts: pairs of a state and a browser. `jar` is the browsers'.
+`asked` are the callbacks whose code is at the provider. -/
 structure State where
   epoch : Nat := 0
   used : Used := {}
   jar : List (Fin 2 × String) := []
+  asked : List (Fin 2 × Fin 2 × Ticket) := []
   issued : List (Fin 2 × Fin 2) := []
   accepted : List (Fin 2 × Fin 2) := []
   deriving DecidableEq, Repr, Hashable
@@ -347,7 +487,28 @@ def ticket (i : Fin 2) : Ticket := { provider := "p", state := s!"s{i}", expires
 /-- The key of the edge's `epoch`th start. -/
 def keyOf (epoch : Nat) : Hmac.Key := .of s!"key {epoch}".toUTF8
 
-/-- The edge, which a restart gives another key and no states used. -/
+def source : Source := .userApi [] fun _ => .ok { issuer := "p", subject := "u" }
+
+def Told.answer : Told → Option Response
+  | .user => some (.text "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}")
+  | .late => some (.text "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}")
+  | .nothing => none
+
+def Told.at_ms : Told → Nat
+  | .user => 0
+  | .nothing => 0
+  | .late => 10
+
+def finished (used : Used) (t : Ticket) (told : Told) : Except OAuth.Refusal Identity × Used :=
+  match Callback.exchanged source told.answer with
+  | .error why => (.error why, used)
+  | .ok (.keys ..) => (.error .malformed, used)
+  | .ok (.users _ read _) =>
+    match Callback.told read [] with
+    | .error why => (.error why, used)
+    | .ok id => Callback.done used 2 told.at_ms t id
+
+/-- The edge, which a restart gives another key, no states used and no callback waiting. -/
 abbrev signIn : System sig where
   State _ := State
   actor _ :=
@@ -358,14 +519,20 @@ abbrev signIn : System sig where
           ({ s with issued := (i, b) :: s.issued,
                     jar := (b, (ticket i).toCookie (keyOf s.epoch)) :: s.jar.filter (·.1 != b) }, [])
         | .callback b i =>
-          match check (keyOf s.epoch) 0 "p" (s.jar.lookup b) (ticket i).state with
-          | .error _ => (s, [.emit (.refused b i)])
-          | .ok t =>
-            let (used, claimed) := s.used.claim 2 0 t
-            match claimed with
-            | .ok _ => ({ s with used, accepted := (i, b) :: s.accepted }, [.emit (.accepted b i)])
-            | .error _ => ({ s with used }, [.emit (.refused b i)])
-      recover := fun s => ({ s with epoch := s.epoch + 1, used := {} }, []) }
+          match Callback.arrived (keyOf s.epoch) 2 "p" client s.used 0 (s.jar.lookup b)
+              [("code", "c"), ("state", (ticket i).state)] with
+          | .error why => (s, [.emit (.refused b i why.describe)])
+          | .ok x => ({ s with asked := s.asked ++ [(b, i, x.ticket)] }, [])
+        | .answered b told =>
+          match s.asked.find? (·.1 == b) with
+          | none => (s, [])
+          | some (_, i, t) =>
+            let s := { s with asked := s.asked.erase (b, i, t) }
+            match finished s.used t told with
+            | (.ok _, used) =>
+              ({ s with used, accepted := (i, b) :: s.accepted }, [.emit (.accepted b i)])
+            | (.error why, used) => ({ s with used }, [.emit (.refused b i why.describe)])
+      recover := fun s => ({ s with epoch := s.epoch + 1, used := {}, asked := [] }, []) }
   accept x := ⟨(), x⟩
 
 instance : sig.Inspect := {}
@@ -374,34 +541,54 @@ instance : signIn.Inspect := {}
 def crashing : EnvModel sig where
   mayCrash _ := true
 
-def check (maxCrashes : Nat) :=
-  Check.system signIn
-    { env := crashing, maxCrashes
-      driver := Driver.anyOrder [.begin 0 0, .callback 0 0, .callback 0 0, .callback 1 0,
-        .begin 1 1, .callback 0 1] }
-    [ .always "no state is accepted more often than it was issued" fun w =>
+def check (inputs : List In) (reached : List (String × (State → List Out → Bool))) :=
+  Check.system signIn { env := crashing, maxCrashes := 1, driver := Driver.anyOrder inputs }
+    ([ .always "no state is accepted more often than it was issued" fun w =>
         let s := w.state.state ()
         [0, 1].all fun (i : Fin 2) =>
           (s.accepted.filter (·.1 == i)).length ≤ (s.issued.filter (·.1 == i)).length,
       .always "a state is accepted only from the browser it was issued to" fun w =>
         let s := w.state.state ()
-        s.accepted.all (s.issued.contains ·),
-      .sometimes "the victim signs in" fun w => w.state.outbox.contains (.accepted 0 0),
-      .sometimes "a replay is refused" fun w =>
-        w.state.outbox.contains (.accepted 0 0) && w.state.outbox.contains (.refused 0 0),
-      .sometimes "the attacker's browser is refused the victim's state" fun w =>
-        w.state.outbox.contains (.refused 1 0) ]
+        s.accepted.all (s.issued.contains ·) ]
+      ++ reached.map fun (name, p) => .sometimes name fun w => p (w.state.state ()) w.state.outbox)
+
+/-- The attacker presents the victim's state, and the victim's browser the attacker's. -/
+def browsers :=
+  check [.begin 0 0, .callback 0 0, .callback 1 0, .begin 1 1, .callback 0 1, .answered 0 .user,
+      .answered 1 .user]
+    [ ("the attacker's browser, with no ticket, is refused the victim's state", fun _ out =>
+        out.contains (.refused 1 0 OAuth.Refusal.unknownState.describe)),
+      ("the attacker's browser, with its own ticket, is refused the victim's state", fun _ out =>
+        out.contains (.refused 1 0 OAuth.Refusal.otherBrowser.describe)),
+      ("the victim's browser, with its own ticket, is refused the attacker's state", fun _ out =>
+        out.contains (.refused 0 1 OAuth.Refusal.otherBrowser.describe)),
+      ("the victim signs in, and the edge restarts", fun s out =>
+        out.contains (.accepted 0 0) && s.epoch == 1) ]
+
+/-- Two callbacks of one state, each answered in time, late, or not at all. -/
+def provider :=
+  check [.begin 0 0, .callback 0 0, .callback 0 0, .answered 0 .user, .answered 0 .user,
+      .answered 0 .late, .answered 0 .nothing]
+    [ ("two callbacks of one state have their codes at the provider at once", fun s _ =>
+        s.asked.length == 2),
+      ("a replay is refused", fun _ out =>
+        out.contains (.accepted 0 0) && out.contains (.refused 0 0 OAuth.Refusal.used.describe)),
+      ("a provider that does not answer refuses the sign-in", fun _ out =>
+        out.contains (.refused 0 0 (OAuth.Refusal.token "no answer").describe)),
+      ("a sign-in whose ticket expires while its code is exchanged is refused", fun _ out =>
+        out.contains (.refused 0 0 OAuth.Refusal.expired.describe)) ]
 
 end Model
 
 def modelTests : List (String × Bool) :=
-  let r := Model.check 1
   [ ("oauth model: no replay and no state from another browser, under every order and a restart",
-      r.ok),
-    ("oauth model: the check is not vacuous: a sign-in, a replay refused, the attacker refused",
-      r.witnesses.length == 3) ]
+      Model.browsers.ok),
+    ("oauth model: no state twice whatever the provider answers two callbacks at once, and a restart",
+      Model.provider.ok),
+    ("oauth model: the checks are not vacuous: each reaches its four witnesses",
+      Model.browsers.witnesses.length == 4 && Model.provider.witnesses.length == 4) ]
 
-def tests : List (String × Bool) := flowTests ++ keysTests ++ claimTests ++ edgeTests ++ modelTests
+def tests : List (String × Bool) := flowTests ++ callbackTests ++ keysTests ++ claimTests ++ edgeTests ++ modelTests
 
 /-! ## End to end, against the test kit's provider (`Lanes/Testing/OAuth.lean`) -/
 
@@ -451,7 +638,10 @@ def live : Async (List (String × Bool)) := do
     let found ← Testing.S3.follow (p.at ".well-known/openid-configuration") .get
     let discovered := Discovery.read (text found)
     let signIn ← SignIn.start {
-      providers := [(p.oidc "id", p.client origin "id"), (p.userApi "hub", p.client origin "hub")]
+      providers := [(p.oidc "id", p.client origin "id"), (p.userApi "hub", p.client origin "hub"),
+          ({ p.oidc "silent" with token := "http://127.0.0.1:1/token" }, p.client origin "silent"),
+          ({ p.oidc "bare" with source := .idToken [p.issuer] (p.at "bare/jwks") },
+            p.client origin "bare")]
         ++ (discovered.map fun d => (d.provider "found", p.client origin "found")).toList
       secure := false, http := { timeout_ms := 5000 } }
     let app ← serve (Server.system Tests.Web.mute) appBridge { port := 0 }
@@ -481,8 +671,22 @@ def live : Async (List (String × Bool)) := do
       let anon ← Browser.new appPort origin
       let forged ← anon.get [] (headers := [("x-lanes-identity-issuer", "https://id.example"),
         ("x-lanes-identity-subject", "admin"), ("x-lanes-identity-email-verified", "true")])
-      let denied ← anon.get ["sign-in", "id", "callback"] [("error", "access_denied"), ("state", "s")]
+      let forgedError ← anon.get ["sign-in", "id", "callback"] [("error", "call 555"), ("state", "s")]
       let begun ← anon.get ["sign-in", "id"]
+      let denied ← anon.get ["sign-in", "id", "callback"]
+        [("error", "access_denied"), ("state", (get (queryOf (location begun)) "state").getD "")]
+      let (silent, _, _) ← flow appPort p "silent" .good
+      let (bare, _, _) ← flow appPort p "bare" .good
+      let lateIn ← SignIn.start {
+        providers := [({ p.userApi "late" with token := p.at "slow/api/token" }, p.client origin "late")]
+        settings := { ttl_ms := 2000 }, secure := false, http := { timeout_ms := 5000 } }
+      let lateApp ← serve (Server.system Tests.Web.mute) appBridge { port := 0 }
+        (arrive := some lateIn.arrive)
+      let late ← Testing.OAuth.signIn (← Browser.new (lateApp.port.getD 0) origin) p "late"
+        { subject := "42", login := "octo" }
+      lateApp.stop
+      let unparsed ← (SignIn.start { providers :=
+        [({ p.oidc "id" with token := "ftp://id.example/token" }, p.client origin "id")] }).toBaseIO
       let secureIn ← SignIn.start {
         providers := [(p.oidc "id", p.client origin "id")], http := { timeout_ms := 5000 } }
       let secureApp ← serve (Server.system Tests.Web.mute) appBridge { port := 0 }
@@ -527,6 +731,15 @@ def live : Async (List (String × Bool)) := do
           text viaApi == "https://hub.example 42 (some o@example.com) true name=octo query=0"),
         ("oauth live: identity headers a client sends do not reach the system", status forged == 401),
         ("oauth live: the provider's error is a refusal", refused denied "access_denied"),
+        ("oauth live: an error from a browser that began no sign-in is not told as the provider's",
+          refused forgedError "no sign-in waits" && !shows forgedError "555"),
+        ("oauth live: a token endpoint that does not answer is a refusal", refused silent "no answer"),
+        ("oauth live: a provider whose JWK Set gives no keys is not lent another provider's",
+          refused bare "unknownKey"),
+        ("oauth live: a sign-in whose ticket expires while its code is exchanged is refused",
+          refused late "took too long"),
+        ("oauth live: a sign-in whose provider has a URL that cannot be called does not start",
+          unparsed matches .error _),
         ("oauth live: over HTTPS the ticket is a __Host- cookie, which the kit's browser carries back",
           status secureGood == 200 && secureTicket.isSome && plainTicket.isNone) ]
     finally

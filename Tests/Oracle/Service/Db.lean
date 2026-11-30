@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Tests.Oracle.Service.Basic
 import Tests.PostgresLive
-import Lanes.Services.Postgres.IO.Db
+import Lanes.Services.Postgres.IO.Database
 
 /-!
 The typed store against a real PostgreSQL (`oracles/postgres`): transactions generated at random
@@ -293,7 +293,7 @@ def everything : List Step := [.scan 0 none [] none none false 100, .scan 1 none
 
 /-- One call at a time, each answer compared with the meaning; the run, and the calls whose
 answers differ. -/
-def sequential (st : Lanes.Postgres.Typed.Store (List Step) (List Out)) (seed calls : Nat) :
+def sequential (st : Lanes.Postgres.Typed.Driver (List Step) (List Out)) (seed calls : Nat) :
     IO (List Event × List String) := do
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
   let mut db := Db.empty schema
@@ -311,7 +311,7 @@ def sequential (st : Lanes.Postgres.Typed.Store (List Step) (List Out)) (seed ca
   return (events, wrong)
 
 /-- Rounds of three calls at once on the same few keys. -/
-def concurrent (st : Lanes.Postgres.Typed.Store (List Step) (List Out)) (seed rounds : Nat) : IO (List Event) := do
+def concurrent (st : Lanes.Postgres.Typed.Driver (List Step) (List Out)) (seed rounds : Nat) : IO (List Event) := do
   let g : Gen := { gen := ← IO.mkRef (mkStdGen seed) }
   let events ← IO.mkRef ([] : List Event)
   for round in [0:rounds] do
@@ -372,7 +372,7 @@ def claimSkew : List Event :=
   claimRun (.committed [.flag true]) (.committed [.flag false]) (.committed [.row none, .flag true])
 
 def claimBesideDelete (cfg : Lanes.Postgres.Client.Config)
-    (st : Lanes.Postgres.Typed.Store (List Step) (List Out)) : IO (List Event) := do
+    (st : Lanes.Postgres.Typed.Driver (List Step) (List Out)) : IO (List Event) := do
   let made ← (st.call [.claim 1]).block
   let (claimed, deleted) ← overlapping cfg [.claim 1] (unclaim 1)
   let after ← (st.call everything).block
@@ -428,10 +428,13 @@ def ids (cfg : Lanes.Postgres.Client.Config) : IO (List (String × Bool)) := do
   (s.close).block
   let pool ← Lanes.Postgres.Pool.new cfg
   let stores ← (List.range 2).mapM fun _ => do
-    return ({ pool, handler := mark, attempts_max := 20, ids := ← Lanes.Postgres.Typed.Source.new idsSequence }
-      : Lanes.Postgres.Typed.Store Unit (List Int64 × Bool))
+    let db : Lanes.Postgres.Database :=
+      { pool, attempts_max := 20, source := some (← Lanes.Postgres.Typed.Source.new idsSequence) }
+    match ← (Lanes.Db.Store.start db ({ schema := [marks], handler := mark } : Lanes.Db.Program _ _)).block with
+    | .ok calls => return calls.call
+    | .error e => throw (IO.userError s!"typed store ids: the program starts: {e}")
   let tasks ← (stores.flatMap fun st => List.replicate 24 st).mapM fun st =>
-    IO.asTask (st.call ()).block
+    IO.asTask (st ()).block
   let results ← tasks.mapM fun t => IO.ofExcept t.get
   let given := results.flatMap fun | .committed (given, true) => given | _ => []
   for e in errors ++ declared do IO.println s!"  {e}"
@@ -449,7 +452,7 @@ def run (host : String) (tcpPort : UInt16) : IO (List (String × Bool) × List J
   let errors ← reset cfg
   unless errors.isEmpty do
     return ([(s!"typed store on postgres: the schema is created: {errors}", false)], [])
-  let st : Lanes.Postgres.Typed.Store (List Step) (List Out) := { pool := ← Lanes.Postgres.Pool.new cfg, handler, attempts_max := 20 }
+  let st : Lanes.Postgres.Typed.Driver (List Step) (List Out) := { pool := ← Lanes.Postgres.Pool.new cfg, handler, attempts_max := 20 }
   let mut checks := checks
   let mut lines := []
   for seed in [0:20] do

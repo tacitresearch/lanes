@@ -105,6 +105,23 @@ def fragmentsRead (cap n : Nat) : Bool :=
     && fs.map (·.opcode) == .binary :: List.replicate (fs.length - 1) .continuation
     && fs.map (·.fin) == List.replicate (fs.length - 1) false ++ [true]
 
+/-- The texts a connection reads from `bytes`, and whether it wrote anything back. -/
+def readBack (c : Lanes.WebSocket.Conn) (bytes : ByteArray) : List String × Bool :=
+  let events := (c.receive bytes).2
+  (events.filterMap fun | .message (.text s) => some s | _ => none,
+    events.any fun | .send _ => true | _ => false)
+
+def frameTests : List (String × Bool) :=
+  let (closing, _) := ({} : Lanes.WebSocket.Conn).close
+  [ ("websocket frames: a message of three fragments is read whole, and the next after it",
+      readBack {} (masked .text "a".toUTF8 (fin := false) ++ masked .continuation "b".toUTF8 (fin := false)
+          ++ masked .continuation "c".toUTF8 ++ masked .text "d".toUTF8)
+        == (["abc", "d"], false)),
+    ("websocket frames: once this side has closed, the peer's ping and close are not answered",
+      readBack closing (masked .ping "p".toUTF8) == ([], false)
+        && readBack closing (masked .close (closePayload 1000 "")) == ([], false)
+        && readBack {} (masked .close (closePayload 1000 "")) == ([], true)) ]
+
 def sessionTests : List (String × Bool) :=
   let (_, hello) := opened
   let helloText := (String.fromUTF8? (writes hello)).getD ""
@@ -342,7 +359,7 @@ def liveTest (ioThreads : Nat) : Async (List (String × Bool)) := do
     (name "websocket live: a socket whose peer does not answer its close is ended at close_ms, \
       and stop returns", ended == some true)] ++ py
 
-def tests : List (String × Bool) := sessionTests ++ connTests
+def tests : List (String × Bool) := frameTests ++ sessionTests ++ connTests
 
 def live : Async (List (String × Bool)) := do
   return (← liveTest 0) ++ (← liveTest 2)

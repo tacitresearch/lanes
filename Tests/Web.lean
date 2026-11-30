@@ -168,7 +168,7 @@ def prepareTest : Async (List (String × Bool)) := do
     ("web: and not what was sent",
       requests.all fun r => !r.headers.any (·.1.toLower == "x-secret")) ]
 
-/-- `arrive` runs for at most `arriving_max` requests at once, each on a thread of its own: one
+/-- `arrive` runs for at most `offload_max` requests at once, each on a thread of its own: one
 more is answered `503` before its work begins, and once one is done the next is taken. -/
 def arriveTest : Async (List (String × Bool)) := do
   let entered ← IO.Promise.new
@@ -177,7 +177,7 @@ def arriveTest : Async (List (String × Bool)) := do
     entered.resolve ()
     let _ ← IO.wait release.result?
     return .error (.text "worked")
-  let server ← serve (Server.system mute) slugBridge { port := 0, arriving_max := 1 }
+  let server ← serve (Server.system mute) slugBridge { port := 0, offload_max := 1 }
     (arrive := some work)
   let some port := server.port | return [("web: the server reports its port", false)]
   let first ← IO.Promise.new
@@ -193,7 +193,7 @@ def arriveTest : Async (List (String × Bool)) := do
   let third ← fetch port "/c"
   server.stop
   return [
-    ("web: beyond arriving_max, a request whose work is in IO is answered 503 at once",
+    ("web: beyond offload_max, a request whose work is in IO is answered 503 at once",
       second.any (·.startsWith "HTTP/1.1 503") && first.endsWith "worked"
         && third.endsWith "worked") ]
 
@@ -303,6 +303,44 @@ def endless : Bridge (Server.sig ReqId ReqId) where
     if r.path == ["events"] then .error (if (Stream.msg? r).isSome then Response.nothing else Response.events)
     else .error (.text "no" 404)
   encode _ := none
+
+/-- Says when each request arrived: a plain one in its answer, and a stream of events in the
+events its first and third pulls give. The stream opens only for a head that has a time. -/
+def timed : Bridge (Server.sig ReqId ReqId) where
+  decode _ r :=
+    match Stream.msg? r with
+    | some (.pull _ index _) =>
+      .error (match index with
+        | 0 | 2 => Sse.Event.response { data := toString r.arrived_ms, id := some s!"{index}" }
+        | 1 => Response.nothing
+        | _ => Response.finished)
+    | some (.piece ..) => .error (.text "no" 404)
+    | none =>
+      if r.path != ["events"] then .error (.text (toString r.arrived_ms))
+      else if r.arrived_ms == 0 then .error (.text "no time" 500)
+      else .error Response.events
+  encode _ := none
+
+/-- Every request the server hands on carries the time it was read, also a stream's head and
+each of its pulls. -/
+def arrivalTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
+  let server ← serve (Server.system mute) timed
+    { port := 0, ioThreads, streams := some (·.path == ["events"]), poll_ms := 20 }
+  let some port := server.port | return [("web: the server reports its port", false)]
+  let before ← Log.wallMs
+  let plain ← (Client.fetch port { method := .get, path := ["when"] } : IO Response)
+  let events ← (Client.events port { method := .get, path := ["events"] } (·.length ≥ 2) : IO _)
+  let after ← Log.wallMs
+  server.stop
+  let at_ms := ((String.fromUTF8? plain.body).getD "").toNat?
+  let pulls := events.filterMap (·.data.toNat?)
+  return [
+    ("web: a request carries the time the server read it",
+      at_ms.any fun t => before ≤ t && t ≤ after),
+    ("web: a stream's head carries a time, and each pull its own, the later the later",
+      match pulls with
+      | [first, third] => before ≤ first && first < third && third ≤ after
+      | _ => false) ]
 
 open Tests.Fixtures.Upload in
 def streamTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
@@ -416,7 +454,7 @@ def tests : IO (List (String × Bool)) := do
     ++ (← run restartTest)
     ++ (← run prepareTest)
     ++ (← run arriveTest) ++ (← run (wireTest 0))
-    ++ (← run (streamTest 0)) ++ (← run (hangUpTest 0))
+    ++ (← run (streamTest 0)) ++ (← run (arrivalTest 0)) ++ (← run (hangUpTest 0))
     ++ onLanes ((← run (serveTest 2)) ++ (← run (wireTest 2)) ++ (← run (streamTest 2))
       ++ (← run (hangUpTest 2)))
 
