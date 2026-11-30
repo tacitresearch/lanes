@@ -10,12 +10,14 @@ model, with the shop's transactions running at any moment, and the payment model
 its charge answered with a payment being processed, a `401`, a `429`, a `500`, `unknown` or
 never; webhooks that it succeeded or was declined for every payment the service may have made,
 in any order, each delivered at most once, and that it succeeded for payments the shop never
-heard of. No order is charged twice, an order paid has a payment that succeeded, and an order
-is paid. A charge is failed by a rejection, and one so failed has its order paid: the model
+heard of. No order is charged twice, an order paid has a payment that succeeded, an order paid
+in every database the store may hold stays so, and an order is paid. A charge is failed by a rejection, and one so failed has its order paid: the model
 reads a rejection as `unknown`, after which the payment may exist.
 
 Each check names the faults it runs with (`Faults`), reaches every witness, and fails unless
-each of its faults fired (rule 5.11). `small` is what `lake test` runs. `large` is the same
+each of its faults fired (rule 5.11). A fault the coverage line does not count has a witness of
+its own: a link that reorders, a webhook overtaking the answer that made its payment; a store
+that fails calls, a call answered failed. `small` is what `lake test` runs. `large` is the same
 checks at wider bounds, run by `lake exe check --large` on a schedule
 (`.github/workflows/services.yml`). All are exact.
 
@@ -219,8 +221,9 @@ def crashing : Faults :=
     reorders := true }
 
 def repeating : Faults :=
-  { name := "with one message handed over twice, and no crash, restart, loss or failed call"
-    env := { link := fun _ _ => { duplicating := true } }, maxDuplicates := some 1, fires := ["duplicate"] }
+  { name := "with one message handed over twice and messages reordered, and no crash, restart, loss or failed call"
+    env := { link := fun _ _ => { ordered := false, duplicating := true } }, maxDuplicates := some 1, fires := ["duplicate"]
+    reorders := true }
 
 def storeFailing : Faults :=
   { name := "with a restart, and calls to the store failed and not answered, and no crash, loss or repeat"
