@@ -608,7 +608,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL listener
 
-`Lanes/Services/Postgres/IO/Listen.lean`, 107 lines
+`Lanes/Services/Postgres/IO/Listen.lean`, 96 lines
 
 - **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
   waiter at each notification, and once it listens, since what was written while it did not
@@ -732,7 +732,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 108 lines
+`Lanes/Web/IO/Memory.lean`, 112 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -747,6 +747,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     2^44, and its calls end by `Memory.next_max`, 2^55 − 8): a year at a billion a second.
   - A call's seed is 8 bytes of `IO.getRandomBytes`. A call whose bytes cannot be read is
     answered `unavailable` before it is stepped, so it changes nothing and draws no number.
+  - `written` is given after each call that committed and is not one of its program's
+    queries, so a waiter that reads with queries is not woken by its own reads.
 - **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
   given and apart at random, calls on loops and on tasks on one state.
 
@@ -835,6 +837,30 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     the migrations recorded, with their hashes, in that transaction, and sends what
     `Store.migrationSteps` gives, in order, or nothing when it refuses.
 - **Not tested:** a connection replaced after a `ROLLBACK` failed; a loss of power.
+
+### The fan-out's runner and its hint
+
+`Lanes/Web/IO/Fanout.lean`, 119 lines\
+`Lanes/Lib/Net/IO/Hint.lean`, 49 lines
+
+- **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of
+  at most `inbox_max`: the transports' connects, pulls and drops, the wakes, and the store's
+  answers. It does what each step returns: a read of the feed in the background, whose answer
+  comes back as an input if `Feed.answer` takes it, and a send, close or resync handed to the
+  `Delivery`. A hint is queued when `wait` says something was written, and a wake every
+  `wake_ms` by a clock of its own; one already queued is not queued again. A delivery that
+  throws is logged, every connection the hub held is closed, and the hub starts again empty.
+- **Trusted:**
+  - The hub's state is on its thread alone, and each input is one step.
+  - A read runs as work of `Async` in the background, and no thread of the pool waits on it:
+    one that waited could hold the threads the read needs (issue #583).
+  - An input that finds the queue full is refused: a transport's is answered `false`, and a
+    store's answer is dropped, which the hub's patience covers.
+  - The `Delivery`'s functions run on the hub's thread, so they hand their work on.
+  - `Hint` wakes its one waiter at a hint since its last wait, or after its time; a hint
+    between the waiter's arrival and its wait is not lost, and one after its time is dropped.
+- **Not tested:** A full queue; a store answer that is lost or late, which the model of
+  `Tests/Hub.lean` covers for the hub's step.
 
 ### The worker of a jobs table
 

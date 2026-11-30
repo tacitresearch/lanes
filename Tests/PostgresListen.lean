@@ -16,7 +16,7 @@ def exec (s : Session) (sql : String) : IO Reply := (s.exec (.statement { sql })
 
 def timed (l : Listen.Listener) (timeout_ms : Nat) : IO Nat := do
   let t ← IO.monoMsNow
-  (l.wait timeout_ms).block
+  discard <| (l.wait timeout_ms).block
   return (← IO.monoMsNow) - t
 
 /-- The backends, other than `s`'s, whose last statement was a `LISTEN`. -/
