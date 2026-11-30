@@ -40,8 +40,8 @@ structure Problem (S Msg Eff Id : Type) where
   /-- What made the states and the messages, for the report. -/
   pools : Pools := {}
 
-/-- The kind of a restart, in the report. -/
-def restart : String := "restart"
+/-- The kind of a restart, in the report: in parentheses, so that no constructor's name is it. -/
+def restart : String := "(restart)"
 
 namespace Problem
 
@@ -49,13 +49,12 @@ variable (p : Problem S Msg Eff Id) [DecidableEq S]
 
 abbrev Found := Tally (Counterexample p.actor p.clauses)
 
-/-- The steps tried from each state. -/
-def steps : Nat := p.messages.length * p.contexts.length + p.moments.length
-
 def tryStep (s : S) (holds : All p.clauses s) (t : p.Found) (c : Ctx Id) (m : Msg) : p.Found :=
   if t.over then t
   else
-    let t := { t.spend p.work_max with states := t.states + 1 }
+    let t := t.spend p.work_max
+    if t.over then t
+    else
     let after := (p.actor.stepAt c s m).1
     let t := t.count (p.kind m) true (after != s)
     if breaks : All p.clauses after then t
@@ -64,7 +63,9 @@ def tryStep (s : S) (holds : All p.clauses s) (t : p.Found) (c : Ctx Id) (m : Ms
 def tryRecover (s : S) (holds : All p.clauses s) (t : p.Found) (moment : Moment) : p.Found :=
   if t.over then t
   else
-    let t := { t.spend p.work_max with states := t.states + 1 }
+    let t := t.spend p.work_max
+    if t.over then t
+    else
     let after := (p.actor.recoverAt moment s).1
     let t := t.count restart true (after != s)
     if breaks : All p.clauses after then t
@@ -73,16 +74,20 @@ def tryRecover (s : S) (holds : All p.clauses s) (t : p.Found) (moment : Moment)
 /-- Every step from one state, if the clauses hold of it. -/
 def fromState (t : p.Found) (s : S) : p.Found :=
   if t.over then t
-  else if holds : All p.clauses s then
+  else
+  let t := { t with states := t.states + 1 }
+  if holds : All p.clauses s then
+    let t := { t with satisfied := t.satisfied + 1 }
     let t := p.messages.foldl (init := t) fun t m =>
       p.contexts.foldl (init := t) fun t c => p.tryStep s holds t c m
     p.moments.foldl (init := t) (p.tryRecover s holds)
-  else { t with states := t.states + p.steps }
+  else t
 
-/-- A restart need not change the state: one that keeps it is the actor's choice. -/
+/-- A restart is a kind of step that must happen (rule 3.3), and need not change the state: one
+that keeps it is the actor's choice. -/
 def counts : List Count :=
   p.kinds.map (fun kind => { kind, reads := (p.messages.filter (p.kind · == kind)).all p.isQuery })
-    ++ if p.moments.isEmpty then [] else [{ kind := restart, reads := true }]
+    ++ [{ kind := restart, reads := true }]
 
 def search : p.Found :=
   let t : p.Found := { kinds := p.counts }
@@ -103,7 +108,7 @@ def Counterexample.shown [Repr S] [Repr Msg] [Repr Id] {A : Lanes.Actor S Msg Ef
       ops := [], after := [brief after], broken := broken cs after }
   | .recover t s _ _ =>
     let after := (A.recoverAt t s).1
-    { before := [brief s], step := s!"{restart}, at {t.now_ms} ms, seed {t.seed}", ops := []
+    { before := [brief s], step := s!"restart, at {t.now_ms} ms, seed {t.seed}", ops := []
       after := [brief after], broken := broken cs after }
 
 namespace Problem
@@ -129,13 +134,20 @@ def grow [BEq S] [Hashable S] (A : Lanes.Actor S Msg Eff Id) (messages : List Ms
         ++ moments.map fun t => (A.recoverAt t s).1)
     if next.length == states.length then states else grow A messages contexts moments n next
 
+/-- A context from each sender, at two moments and with two seeds. -/
+def contextsOf (ids : List Id) : List (Ctx Id) :=
+  ([Sender.outside, .timer] ++ ids.map Sender.actor).flatMap fun src =>
+    [((0 : Nat), (0 : UInt64)), (0, 1), (1, 0), (1, 1)].map fun (now_ms, seed) => { now_ms, seed, src }
+
 /-- The search for an actor: the messages are sampled by their type, and the states by theirs,
-with `init` and the states `states` gives. Then, `harvest` times, the states one step or restart
+with `init` and the states `states` gives. The contexts are from each sender, the actors `ids`
+names among them, at two moments with two seeds, and the restarts at two moments. Then, `harvest` times, the states one step or restart
 reaches from those are added: a state whose fields are computed (a sum, a length), which no pool
 holds. -/
 def Problem.of [Sample S] [Sample Msg] [BEq S] [Hashable S] (A : Lanes.Actor S Msg Eff Id)
     (clauses : List (Clause S)) (pools : Pools := {}) (states : List S := [])
-    (contexts : List (Ctx Id) := [{}]) (moments : List Moment := [{}])
+    (ids : List Id := []) (contexts : List (Ctx Id) := contextsOf ids)
+    (moments : List Moment := [{}, { now_ms := 1, seed := 1 }])
     (isQuery : Msg → Bool := fun _ => false) (harvest : Nat := 1) : Problem S Msg Eff Id :=
   let messages : List Msg := Sample.sample pools
   { actor := A

@@ -63,7 +63,6 @@ def spend (t : Tally C) (work_max : Nat) : Tally C :=
 
 def count (t : Tally C) (kind : String) (happened changed : Bool) : Tally C :=
   { t with
-    satisfied := t.satisfied + 1
     kinds := t.kinds.map fun k =>
       if k.kind == kind then
         { k with tried := k.tried + 1, happened := k.happened + happened.toNat

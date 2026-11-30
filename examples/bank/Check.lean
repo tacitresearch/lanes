@@ -61,7 +61,7 @@ def nonneg : Find.Clause Account := { name := "the balance is not negative", hol
 
 /-- Balances from -1 to 2 and transfers of up to 2: a step reaches 4. -/
 def found (A : (sig (Fin 2)).Actor 0 Account) : Find.Report :=
-  (Find.Actor.Problem.of A [nonneg] (pools := { ints := [-1, 0, 1, 2] })
+  (Find.Actor.Problem.of A [nonneg] (pools := { ints := [-1, 0, 1, 2] }) (ids := Enum.all)
     (isQuery := (· matches .query _))).run
 
 def tests : List (String × Bool) :=

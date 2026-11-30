@@ -296,6 +296,8 @@ theorem explore_keeps (keep : String → Row → Bool) (q : Q) (c : Handler.Ctx 
     have ht := over_of_explore p h
     simp only [explore, ht, Bool.false_eq_true, ↓reduceIte] at h
     split at h
+    · next hs => rw [hs] at h; cases h
+    split at h
     · next hs =>
       rw [← db_of_size keep n (by rw [hsize]; exact beq_iff_eq.mp hs)]
       exact leaf_keeps p h

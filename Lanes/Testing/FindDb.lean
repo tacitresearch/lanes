@@ -188,6 +188,7 @@ abbrev Found := Tally (Counterexample p.handler p.clauses)
 def leaf (q : Q) (c : Handler.Ctx p.handler.ids) (db : Db) (t : p.Found) : p.Found :=
   let t := { t with states := t.states + 1 }
   if holds : All p.clauses db then
+    let t := { t with satisfied := t.satisfied + 1 }
     match runs : (p.handler.txnAt c q).run db with
     | .ok (answer, after) =>
       let t := t.count (p.kind q) true (db != after)
@@ -205,7 +206,8 @@ def explore (q : Q) (c : Handler.Ctx p.handler.ids) (size : Nat) :
     if t.over then t
     else
       let t := t.spend p.work_max
-      if n.size == size then p.leaf q c n.db t
+      if t.over then t
+      else if n.size == size then p.leaf q c n.db t
       else match split p.keyed goal.wants n with
         | some (yes, no) =>
           explore q c size fuel goal no

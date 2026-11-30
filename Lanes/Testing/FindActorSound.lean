@@ -42,6 +42,8 @@ theorem tryStep_over {s : S} {holds : All p.clauses s} {t : p.Found} {c : Ctx Id
   · next ht =>
     refine ⟨by simpa using ht, ?_⟩
     split at h
+    · next hs => rw [hs] at h; cases h
+    split at h
     · next hb => exact hb
     · simp [Tally.over] at h
 
@@ -54,6 +56,8 @@ theorem tryRecover_over {s : S} {holds : All p.clauses s} {t : p.Found} {moment 
   · next ht =>
     refine ⟨by simpa using ht, ?_⟩
     split at h
+    · next hs => rw [hs] at h; cases h
+    split at h
     · next hb => exact hb
     · simp [Tally.over] at h
 
@@ -64,7 +68,7 @@ theorem fromState_keeps {t : p.Found} {s : S} (h : (p.fromState t s).over = fals
   · next ht => simp [ht] at h
   · next ht =>
     refine ⟨by simpa using ht, fun holds => ?_⟩
-    rw [dite_eq_left_of_eq_true (eq_true holds)] at h
+    simp only [holds, ↓reduceDIte] at h
     have inner : ∀ m t, (p.contexts.foldl (init := t) fun t c => p.tryStep s holds t c m).over = false →
         t.over = false ∧ ∀ c ∈ p.contexts, ∃ t', (p.tryStep s holds t' c m).over = false :=
       fun m t h => foldl_over (fun _ _ h => (p.tryStep_over h).1) h
