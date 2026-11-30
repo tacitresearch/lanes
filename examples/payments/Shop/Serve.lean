@@ -40,7 +40,7 @@ def start {S : Type} [WebStore S] (store : S) (d : Deployment) :
   let calls ← match ← Db.Store.start store (program d.config) with
     | .ok calls => pure calls
     | .error problems => return .error problems
-  let server ← serveCalls (Web.bridge d.config d.web) calls (WebStore.loops store calls) d.server
+  let server ← serveCalls (Web.bridge d.config d.web) calls (WebStore.loops store (program d.config)) d.server
     (arrive := some fun r => return .ok (Web.stamp (← nowSeconds) r)) (WebStore.metrics store)
   let worker ← Db.Worker.start d.config.worker charges calls rfl
     (Stripe.perform d.config.create (·.placed_ms.toNatClampNeg) d.stripe d.config.name d.config.key_ms

@@ -378,7 +378,8 @@ def drain (core : Core Q A) : BaseIO Unit := do
 /-- Begin a call: with the ids it is given, once it has them. -/
 def call (core : Core Q A) (call : Call Q) : BaseIO Unit := do
   core.count call.request (·.called)
-  core.push (if core.store.source.isNone then .start call 0 else .draw call 0)
+  core.push (if core.store.source.isNone || core.store.handler.ids = 0 then .start call 0
+    else .draw call 0)
   core.drain
 
 def tick (core : Core Q A) : BaseIO Unit := do

@@ -87,20 +87,40 @@ def paths : List (String × Bool) :=
     ("path: arrive is on tasks",
       why clear {} true == some "requests have work in IO before they enter (arrive)") ]
 
-/-- A program whose call takes an id, on a database with no source of ids: `start` refuses it
-before it connects, and `loops` says why it does not run on loops. -/
-def refusals : IO (List (String × Bool)) := do
-  let db : Database := { pool := ← Pool.new clear }
-  let program : Db.Program Unit (List Int64) := { schema := [], handler := given }
-  let started ← (Db.Store.start db program).block
-  let refused := match started with
+/-- Where nothing listens: a `start` that got past its check of ids would fail to connect. -/
+def nowhere : Postgres.Client.Config := { clear with host := "127.0.0.1", port := 1 }
+
+/-- A call of five ids, more than a block of `ids` (4). -/
+def five : Handler Unit (List Int64) where
+  ids := 5
+  txnAt _ _ := .pure []
+
+/-- Whether `start` refuses `program` on `db` for its ids, and `loops` says the same. -/
+def refusesIds (db : Database) (program : Db.Program Unit (List Int64)) : IO Bool := do
+  let refused := match ← (Db.Store.start db program).block with
     | .error [why] => why == db.tooManyIds program
     | _ => false
-  let onLoops := match db.loops (p := program) { call := fun _ => pure .unknown } with
+  let onLoops := match db.loops program with
     | .error why => why == db.tooManyIds program
     | .ok _ => false
-  return [("database: a program whose calls take more ids than its source gives is refused, and not served",
-    refused && onLoops)]
+  return refused && onLoops
+
+/-- `start` refuses, before it connects, a program whose calls take more ids than a block of the
+store's source: with no source, and with one of a small block. `loops` says why such a program
+does not run on loops, and gives a program that fits at most as many cores as the pool has
+connections. -/
+def refusals : IO (List (String × Bool)) := do
+  let pool ← Pool.new nowhere { max := 3 }
+  let noSource ← refusesIds { pool } { schema := [], handler := given }
+  let small : Database := { pool, source := some (← Typed.Source.new ids) }
+  let smallBlock ← refusesIds small { schema := [], handler := five }
+  let capped := match small.loops ({ schema := [], handler := given } : Db.Program Unit (List Int64)) with
+    | .ok l => l.cores_max == some 3
+    | .error _ => false
+  return [("database: a program whose calls take ids from no source is refused, and not served", noSource),
+    ("database: a program whose calls take more ids than a block of its source is refused, and not served",
+      smallBlock),
+    ("database: on loops a program is served on at most as many cores as the pool has connections", capped)]
 
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← Tests.PostgresLive.server
@@ -133,6 +153,21 @@ def live : IO (List (String × Bool)) := do
   let mut given := []
   for _ in [0:8] do given := given ++ [(← get at_ "ids").2]
   server.stop.block
+  -- A source whose sequence is not there: a call that took an id from it would fail.
+  let missing ← Typed.Source.new { name := "lanes_no_such_ids" }
+  let none_ : Db.Program Unit (List Int64) := { schema := [], handler := { txn := fun _ => .pure [] } }
+  let driver : Typed.Driver Unit (List Int64) :=
+    { pool := ← Pool.new cfg { max := 2 }, handler := none_.handler, source := some missing
+      fits := Nat.zero_le _ }
+  let onTasks ← (driver.call ()).block
+  let calls : Db.Calls none_ := { call := driver.call }
+  let toLoops := (Database.address cfg).map fun a =>
+    ({ cores_max := some 1, backend := driver.backend a } : Http.Loops none_)
+  let server ← (Http.serveCalls gives calls toLoops { port := 0, cores := 1 }).block
+  let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
+  let onLoop ← get at_ "none"
+  let servedNone := server.served
+  server.stop.block
   return [
     ("postgres on a loop: a store in the clear at an address is served on a loop",
       served == .loops 1),
@@ -146,6 +181,8 @@ def live : IO (List (String × Bool)) := do
       tally.calls == 41 && tally.committed == 1 + committed && tally.calls ≤ tally.attempts
         && tally.attempts == tally.committed + tally.conflicts),
     ("postgres on a loop: calls one after another take ids of two blocks in turn, a block fetched when one is used up",
-      given == ["[1, 2]", "[5, 6]", "[3, 4]", "[7, 8]", "[9, 10]", "[13, 14]", "[11, 12]", "[15, 16]"]) ]
+      given == ["[1, 2]", "[5, 6]", "[3, 4]", "[7, 8]", "[9, 10]", "[13, 14]", "[11, 12]", "[15, 16]"]),
+    ("postgres store: a call that takes no id draws none from the store's source, on tasks and on a loop",
+      onTasks == .committed [] && onLoop == (200, "[]") && servedNone == .loops 1) ]
 
 end Tests.PostgresCores

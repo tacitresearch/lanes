@@ -115,7 +115,7 @@ def main (args : List String) : IO UInt32 := do
       (Http.Running.ofServer · "path=runtime") <$> Http.serveStore
         (Relay.system Request (Option Int64)) bridge (Relay.port Request (Option Int64)) calls.call
         config runtimeConfig
-    else Http.serveCalls bridge calls (db.loops calls) config).block
+    else Http.serveCalls bridge calls (db.loops program) config).block
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait

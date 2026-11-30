@@ -74,10 +74,11 @@ def Source.block : Option Source → Nat
   | some src => src.sequence.block
 
 /-- The first of `n` ids no other call is given; `none` if no block could be fetched. A call
-with no source takes none. -/
+that takes no id, or has no source, draws nothing. -/
 def Source.draw (source : Option Source) (n : Nat) (pool : Pool) (checkout_ms : Nat) :
     Async (Option Nat) := do
   let some src := source | return some 0
+  if n = 0 then return some 0
   if let some first ← src.held.modifyGet (·.take pool.policy.max n) then return some first
   match ← pool.withSession checkout_ms fun s => s.exec (.statement src.sequence.next) with
   | .ok (.rows r) =>

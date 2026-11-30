@@ -557,8 +557,9 @@ the store `main` chooses, which makes a driver of each program started on it.
   unknown. `Http.serveCalls` serves on loops exactly when `Http.loopsServe` and the store's
   `WebStore.loops` say a loop does all that is asked. `Postgres.Typed.Driver.call` throws only
   between attempts: what an attempt throws, and what making the call's context throws, it
-  catches itself ("The typed store's driver"). `Db.Counts` applies `Tally` to references that
-  one thread each writes.
+  catches itself ("The typed store's driver"). `Db.Counts` applies `Tally` to its references
+  with `modify`, which Lean makes atomic: on tasks the calls of every task write one reference,
+  and on loops each core writes its own (`Counts.part`), which `read` adds.
 
 ### The worker of a jobs table
 

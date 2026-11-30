@@ -24,8 +24,8 @@ structure Loops {Q A : Type} (p : Db.Program Q A) where
 /-- A store a server can be given. A call on a task and a call on a loop are calls of one store:
 together they are one record of its contract, each core a caller. -/
 class WebStore (S : Type) extends Db.Store S where
-  /-- Of a program started: how its calls run on loops, or why they run only on tasks. -/
-  loops : {Q A : Type} → S → {p : Db.Program Q A} → Db.Calls p → Except String (Loops p)
+  /-- How the calls of a program `start` gave run on loops, or why they run only on tasks. -/
+  loops : {Q A : Type} → S → (p : Db.Program Q A) → Except String (Loops p)
   /-- The counts of the calls of every program started, by kind of request. -/
   metrics : S → BaseIO (List Metrics.Family)
 

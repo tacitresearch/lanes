@@ -84,8 +84,7 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
     return .ok { call := (db.driver p h).call }
   else return .error [db.tooManyIds p]
 
-def loops (db : Database) {Q A : Type} {p : Program Q A} (_ : Calls p) :
-    Except String (Http.Loops p) :=
+def loops (db : Database) {Q A : Type} (p : Program Q A) : Except String (Http.Loops p) :=
   if h : p.handler.ids ≤ Source.block db.source then
     (address db.pool.cfg).map fun addr =>
       { cores_max := some (max 1 db.pool.policy.max), backend := (db.driver p h).backend addr }
@@ -96,7 +95,7 @@ end Database
 instance : Http.WebStore Database where
   lifetime _ := .durable
   start db p := db.start p
-  loops db _ calls := db.loops calls
+  loops db p := db.loops p
   metrics db := match db.counts with
     | some c => c.metrics
     | none => pure []

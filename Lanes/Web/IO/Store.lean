@@ -156,7 +156,7 @@ def serveProgram {S : Type} [WebStore S] {Q A : Type} [DecidableEq Q] [Decidable
   match ← Db.Store.start store program with
   | .error problems => return .error problems
   | .ok calls =>
-    return .ok (← serveCalls bridge calls (WebStore.loops store calls) config arrive
+    return .ok (← serveCalls bridge calls (WebStore.loops store program) config arrive
       (WebStore.metrics store))
 
 end Lanes.Http

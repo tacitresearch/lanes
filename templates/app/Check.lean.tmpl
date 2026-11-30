@@ -104,7 +104,9 @@ def live : IO (List (String × Bool)) := do
     let metrics ← fetch port .get ["metrics"]
     first.stop
     let other := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
-    let refused ← Postgres.Typed.prepare pg [other] migrations
+    let refused ← match ← Db.Store.start (← database pg migrations) { program config with schema := [other] } with
+      | .ok _ => pure false
+      | .error problems => pure !problems.isEmpty
     let .ok again ← Web.start (← database pg migrations) server config
       | return [("{{name}}: it starts again on the same tables", false)]
     let some port := again.port | return [("{{name}}: the server reports its port again", false)]
@@ -117,7 +119,7 @@ def live : IO (List (String × Bool)) := do
       ("{{name}}: the metrics page counts the store's calls by kind",
         shows metrics "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 3\n"
           && shows metrics "lanes_store_calls_total{kind=\"read\"} 1\n"),
-      ("{{name}}: it refuses to start on a table that differs from the declared one", !refused.isEmpty),
+      ("{{name}}: it refuses to start on a table that differs from the declared one", refused),
       ("{{name}}: a restart keeps the count", shows kept "Count: 2") ]
 
 def main (args : List String) : IO UInt32 := do

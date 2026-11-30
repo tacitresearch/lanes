@@ -151,6 +151,10 @@ def retryTests : List (String × Bool) :=
 
 /-! ## The counts -/
 
+/-- A kind named `other` is counted under `other`, never under a name of its own. -/
+def overflowNamed : Bool :=
+  !(({} : Lanes.Db.Tallies 2).named Lanes.Db.overflow) && (({} : Lanes.Db.Tallies 2).named "add")
+
 open Lanes.Db (Tallies) in
 /-- What the driver tells the counts of a call of `kind` whose attempts ended so: that it began,
 each attempt, and the result `Retry.loop` gives. -/
@@ -180,6 +184,8 @@ def countTests : List (String × Bool) :=
     ("typed store counts: with no kind to spare every call is counted under other",
       (({} : Lanes.Db.Tallies 0) |> counted "add" 1 [.committed ()]).all
         == [("other", { calls := 1, attempts := 1, committed := 1 })]),
+    ("typed store counts: a kind named other is not a name of its own, even with room for one",
+      overflowNamed),
     ("typed store counts: the page labels each count with its kind, and a call's end with its outcome",
       page.contains "lanes_store_calls_total{kind=\"add\"} 2\n"
         && page.contains "lanes_store_attempts_total{kind=\"add\"} 6\n"
