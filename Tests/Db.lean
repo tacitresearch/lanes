@@ -94,6 +94,10 @@ def sqlTests : List (String × Bool) :=
     ("typed store sql: an update checks the unique index unless its row has the value already", upd.sql ==
       "UPDATE \"kv\" SET \"v\" = $1::text, \"n\" = $2::bigint WHERE \"k\" = $3::bigint AND ((\"v\" = $4::text) OR NOT EXISTS (SELECT 1 FROM \"kv\" AS o WHERE NOT (o.\"k\" = $5::bigint) AND (o.\"v\" = $6::text))) RETURNING 1"
       && upd.params == [some "a", none, some "1", some "a", some "1", some "a"]),
+    ("typed store sql: a scan's reply of as many rows as its limit is read, and of more is not one",
+      let s : Scan := { table := kv, limit := 2 }
+      let r (n : Nat) : Lanes.Postgres.Rows := { rows := (List.range n).map fun i => [some (toString i), some s!"v{i}", none] }
+      (Lanes.Postgres.Sql.answer (.scan s) (r 2)).isSome && (Lanes.Postgres.Sql.answer (.scan s) (r 3)).isNone),
     ("typed store sql: a scan", scan.sql ==
       "SELECT \"k\", \"v\", \"n\" FROM \"kv\" WHERE \"k\" = $1::bigint ORDER BY \"k\" DESC, \"k\" DESC LIMIT 3"),
     ("typed store sql: the table and its index", (Lanes.Postgres.Sql.create kv).map (·.sql) ==
