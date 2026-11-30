@@ -115,6 +115,20 @@ private def onThread {α : Type} (work : IO α) : Async α := do
   | .ok a => return a
   | .error e => throw e
 
+private def recvNow (socket : TCP.Socket.Client) : IO (Option ByteArray) := do
+  -- An `Async` run by `.block` whose result is discarded may not wait (issue #583).
+  match ← IO.wait (← socket.native.recv? 65536).result? with
+  | some (.ok arrived) => return arrived
+  | some (.error e) => throw e
+  | none => throw (IO.userError "the read was dropped")
+
+private def sendNow (socket : TCP.Socket.Client) (bytes : ByteArray) : IO Unit := do
+  if bytes.isEmpty then return
+  match ← IO.wait (← socket.native.send #[bytes]).result? with
+  | some (.ok ()) => return
+  | some (.error e) => throw e
+  | none => throw (IO.userError "the send was dropped")
+
 private def converse (socket : TCP.Socket.Client) (address : Std.Net.SocketAddress)
     (request : ByteArray)
     (read : Response.Reader → ByteArray → Bool → Reading Response × Response.Reader) :
@@ -124,7 +138,7 @@ private def converse (socket : TCP.Socket.Client) (address : Std.Net.SocketAddre
   onThread do
     let mut reader : Response.Reader := {}
     repeat
-      let arrived ← (socket.recv? 65536).block
+      let arrived ← recvNow socket
       let (reading, now) := read reader (arrived.getD .empty) arrived.isNone
       reader := now
       if let .done answer := reading then
@@ -153,14 +167,14 @@ private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAd
   onThread do
     let mut reader : Response.Reader := {}
     repeat
-      let arrived ← (socket.recv? 65536).block
+      let arrived ← recvNow socket
       if let some bytes := arrived then session.feed bytes
       let piece ← session.readAll
-      flush.block
+      sendNow socket (← session.take)
       let (reading, now) := read reader piece (← session.closed)
       reader := now
       if let .done answer := reading then
-        try session.shutdown; flush.block catch _ => pure ()
+        try session.shutdown; sendNow socket (← session.take) catch _ => pure ()
         return answer
       if arrived.isNone then return none
     return none

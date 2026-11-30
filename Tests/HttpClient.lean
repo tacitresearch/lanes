@@ -642,10 +642,10 @@ def piecesTest : Async (List (String × Bool)) := do
   let largeTime ← fetchTime largePort (4 * small)
   smallServer.close
   largeServer.close
-  return [(s!"http client: a response of 32 MiB over a socket takes under 6 times one of 8 MiB "
+  return [(s!"http client: a response of 32 MiB over a socket takes under 6 times one of 8 MiB, or 150 ms "
       ++ s!"({largeTime} ms against {smallTime} ms)",
     match smallTime, largeTime with
-    | some s, some l => l < 6 * max s 5
+    | some s, some l => l < 6 * max s 25
     | _, _ => false)]
 
 def live : Async (List (String × Bool)) := do

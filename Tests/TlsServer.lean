@@ -158,6 +158,49 @@ def sClient (dir : System.FilePath) (port : UInt16) (args : Array String) : Asyn
     | some (.ok s) => s
     | _ => ""
 
+/-- A server of one connection over `Tls.Session`, which answers `reply` to what it reads and
+resolves `told` with whether the client said it closes (`close_notify`) before its socket ended. -/
+def oneShot (dir : System.FilePath) (reply : ByteArray) (told : IO.Promise Bool) :
+    Async UInt16 := do
+  let identity ← Tls.Identity.load (dir / "good.pem") (dir / "good.key")
+  let server ← TCP.Socket.Server.mk
+  server.bind (.v4 ⟨.ofParts 127 0 0 1, 0⟩)
+  server.listen 8
+  let port := (← server.getSockName).port
+  background do
+    try
+      let client ← server.accept
+      let s ← Tls.Session.accept identity
+      let mut answered := false
+      let mut closed := false
+      for _ in [0:256] do
+        let got ← s.readAll
+        if !got.isEmpty && !answered then
+          s.write reply
+          answered := true
+        let out ← s.take
+        unless out.isEmpty do client.send out
+        if ← s.closed then
+          closed := true
+          break
+        match ← within 5000 (client.recv? 65536) with
+        | some (some bytes) => s.feed bytes
+        | _ => break
+      told.resolve closed
+      client.close
+    catch _ => told.resolve false
+    server.close
+  return port
+
+/-- The client says it closes once its answer is whole, before it closes the socket. -/
+def closeNotify (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
+  let told ← IO.Promise.new
+  let port ← oneShot dir "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".toUTF8 told
+  let answer ← call port trust
+  let closed ← within 5000 (await told)
+  return [("tls client: an answer read whole is followed by the client's close_notify",
+    says answer 200 "ok" && closed == some true)]
+
 /-! ### The tests -/
 
 def echoServer (tls : TlsConfig) (idle_ms : Nat := 10000) :
@@ -412,7 +455,7 @@ def offline : Async (List (String × Bool)) := do
     unless says spoken 200 "ok" do
       return [("tls server: an HTTPS request is answered, to the name and to the address", false)]
     return (← requests dir trust) ++ (← openssl dir) ++ (← refusals dir trust)
-      ++ (← reload dir trust next) ++ (← webSocket dir trust) ++ (← child dir trust next)
+      ++ (← reload dir trust next) ++ (← webSocket dir trust) ++ (← child dir trust next) ++ (← closeNotify dir trust)
   finally
     IO.FS.removeDirAll dir
 
