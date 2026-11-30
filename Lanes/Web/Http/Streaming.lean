@@ -1,0 +1,75 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Web.Http.Conn
+
+/-!
+Requests that stream, served on a core's loop: what a core does with each action of a connection
+(`ask`), which event its answer becomes (`Kind.event`), and when the connection is told that what
+it wrote was sent (`sentDue`), as `Lanes/Web/IO/Cores.lean` performs them.
+`Lanes/Web/Http/StreamingSound.lean` proves them, and `Tests/Streaming.lean` checks them with
+`Conn.step` against a client that takes its bytes when it will.
+-/
+
+@[expose] public section
+
+namespace Lanes.Http.Streaming
+
+/-- Which answer of the system a connection's request waits for. -/
+inductive Kind where
+  | whole
+  /-- The head of a request that streams. -/
+  | head
+  | piece (index : Nat)
+  | pull (index : Nat)
+  deriving DecidableEq, Repr
+
+/-- What the connection is told of the system's answer to its request numbered `seq`. -/
+def Kind.event (seq : Nat) (response : Response) : Kind → Conn.Event
+  | .whole => .answered seq response
+  | .head => .responded seq response
+  | .piece index => .took seq index response
+  | .pull index => .pulled seq index response
+
+/-- The ids the heads of a connection's streams entered the gate with, by request number. -/
+abbrev Heads := List (Nat × Nat)
+
+/-- The heads once the stream numbered `seq` entered with `id`: those of requests the connection
+has written are forgotten. -/
+def Heads.enter (heads : Heads) (written seq id : Nat) : Heads :=
+  (seq, id) :: heads.filter (written ≤ ·.1)
+
+/-- What a core does with an action of a connection. -/
+inductive Ask where
+  /-- Hand the request on through the operators' front and the request's work in IO. -/
+  | front (seq : Nat) (request : Request)
+  /-- Hand the request to the gate as it is, and tell the connection the answer as `kind` says. -/
+  | enter (seq : Nat) (kind : Kind) (request : Request)
+  | write (bytes : ByteArray)
+  | close
+  deriving Repr
+
+/-- A piece or a pull of the stream numbered `seq`, tagged with the id its head entered with; a
+stream whose head did not enter is in a state the core does not cover, and closes (rule 3.1). -/
+def tagged (heads : Heads) (seq : Nat) (kind : Kind) (request : Request) : Ask :=
+  match heads.lookup seq with
+  | some id => .enter seq kind (Stream.tag request id)
+  | none => .close
+
+def ask (heads : Heads) : Conn.Action → Ask
+  | .submit seq request => .front seq request
+  | .begin seq request => .enter seq .head request
+  | .piece seq index request => tagged heads seq (.piece index) request
+  | .pull seq index request => tagged heads seq (.pull index) request
+  | .interim _ bytes | .write _ bytes | .part _ bytes => .write bytes
+  | .switch .. | .close => .close
+
+/-- Whether the connection is told that what it wrote was sent: it waits for that, and the
+socket has taken every byte written, from `sent` on of `out`. -/
+def sentDue (unsent : Bool) (out sent : Nat) : Bool :=
+  unsent && out ≤ sent
+
+end Lanes.Http.Streaming
