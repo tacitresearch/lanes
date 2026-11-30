@@ -547,8 +547,8 @@ def fetchAll (config : Client.Config) (ports : List UInt16) (patience_ms : Nat) 
   let key : Out → Option String
     | .call id _ => some s!"call-{id}"
     | .done .. => none
-  let rt ← Cores.Runtime.startWith caller {} fun rt out => do
-    Client.handlerKeyed port key config rt out
+  let rt ← Cores.Runtime.startWith caller {} fun input out => do
+    Client.handlerKeyed port key config input out
     if let .done id status := out then
       if (← reported.modifyGet fun r => ((r.push (id, status)).size, r.push (id, status)))
           == ports.length
@@ -623,8 +623,8 @@ def live : Async (List (String × Bool)) := do
   let some tcpPort := server.port | return [("http client: the server reports its port", false)]
   let reported ← IO.mkRef #[]
   let all ← IO.Promise.new
-  let rt ← Cores.Runtime.startWith caller { record := true } fun rt out => do
-    Client.handler port { timeout_ms := 3000 } rt out
+  let rt ← Cores.Runtime.startWith caller { record := true } fun input out => do
+    Client.handler port { timeout_ms := 3000 } input out
     if let .done id status := out then
       if (← reported.modifyGet fun r => ((r.push (id, status)).size, r.push (id, status))) == 4
       then all.resolve ()

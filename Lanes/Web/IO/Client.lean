@@ -5,7 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Async
-public import Lanes.Runtime.IO.Shell
+public import Lanes.Runtime.IO.Log
+public import Std.Async
 public import Lanes.Outside.Basic
 public import Lanes.Web.Http.Compress
 public import Lanes.Web.Http.Sse

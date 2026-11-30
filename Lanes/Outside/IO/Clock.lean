@@ -4,7 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Runtime.IO.Shell
+public import Std.Async
+public import Lanes.Runtime.IO.Log
 public import Lanes.Outside.Clock
 
 /-!

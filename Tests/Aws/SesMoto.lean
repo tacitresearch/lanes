@@ -125,9 +125,9 @@ def msg (to : List String) (deadline : Nat := 3000) (id : Nat) : Option (Rpc.Cal
 
 def exercise (e : Endpoint) : Async (List (String × Bool) × List Json) := do
   let answered ← IO.mkRef 0
-  let rt ← Cores.Runtime.startWith mailer { record := true } fun rt out => do
+  let rt ← Cores.Runtime.startWith mailer { record := true } fun input out => do
     match out with
-    | .send _ => Ses.handler port e creds {} rt out
+    | .send _ => Ses.handler port e creds {} input out
     | .done .. => answered.modify (· + 1)
   let send (c : Option (Rpc.Call Message)) : Async Unit := do
     if let some c := c then

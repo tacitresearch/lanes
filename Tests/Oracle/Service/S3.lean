@@ -161,9 +161,9 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   unless status == some 200 do
     return ([(s!"s3 on moto: the bucket is made, {status}", false)], [])
   let answered ← IO.mkRef 0
-  let rt ← Cores.Runtime.startWith caller { record := true } fun rt out => do
+  let rt ← Cores.Runtime.startWith caller { record := true } fun input out => do
     match out with
-    | .call _ => S3.handler port b creds {} rt out
+    | .call _ => S3.handler port b creds {} input out
     | .done .. => answered.modify (· + 1)
   let mut id := 0
   for ask in script do

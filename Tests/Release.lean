@@ -222,11 +222,12 @@ def held {release : Bool} (rt : Cores.Runtime (churn Nat release)) : Async Nat :
 then, how many outputs said zero, and what was handed over afterwards, when an identity touched
 before is touched again and one never touched is touched. The handler counts rather than keeps:
 it runs on the workers' threads, and an array two threads can see is copied on every push. -/
-def live (release : Bool) (touched : Nat) : Async (Nat × Nat × List (Nat × Nat)) := do
+def live (release : Bool) (touched : Nat) (record : Bool := false) :
+    Async (Nat × Nat × List (Nat × Nat)) := do
   let zeros ← IO.mkRef 0
   let after ← IO.mkRef false
   let shown ← IO.mkRef #[]
-  let rt ← Cores.Runtime.start (churn Nat release) { cores := 2 }
+  let rt ← Cores.Runtime.start (churn Nat release) { cores := 2, record }
     (onOutput := fun out => do
       if ← after.get then shown.modify (·.push out)
       else if out.2 == 0 then zeros.modify (· + 1))
@@ -264,9 +265,11 @@ def tests : List (String × Bool) :=
 def liveTests : Async (List (String × Bool)) := do
   let (actors, count, after) ← live true strangers
   let (keptActors, _, _) ← live false (strangers / 5)
+  let (recorded, _, _) ← live true 1000 (record := true)
   IO.eprintln s!"release: {strangers} identities touched; the runtime holds {actors} actors, {keptActors} of {strangers / 5} without release"
   return [("release: a live runtime touched by a hundred thousand identities stays small",
       count == strangers && actors ≤ 1 && keptActors ≥ strangers / 10),
+    ("release: cores that record their steps keep every actor they started", recorded ≥ 1000),
     ("release: on a live runtime a released actor touched again is as new",
       after.filter (·.1 == 7) == [(7, 5), (7, 0)] && after.length == 3
         && after.contains (strangers + 1, 0))]

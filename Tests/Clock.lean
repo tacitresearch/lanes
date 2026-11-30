@@ -96,8 +96,8 @@ def live : Async (List (String × Bool)) := do
   let given ← IO.mkRef 0
   let all ← IO.Promise.new
   let clock ← Lanes.Clock.Wall.start future
-  let rt ← Cores.Runtime.startWith stamper { record := true } fun rt out => do
-    Lanes.Clock.handler clock port rt out
+  let rt ← Cores.Runtime.startWith stamper { record := true } fun input out => do
+    Lanes.Clock.handler clock port input out
     if out matches .stamped .. then
       if (← given.modifyGet fun n => (n + 1, n + 1)) == 20 then all.resolve ()
   for id in [0:20] do rt.input (.stamp id)

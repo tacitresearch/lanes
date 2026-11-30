@@ -227,7 +227,8 @@ def ring (h : Host sys) (now_ms : Nat) : BaseIO Unit := do
       | some (key, e) => if key.deadline_ms ≤ now_ms then (some e, a.erase key) else (none, a)
       | none => (none, a)
     let some ⟨i, msg, d⟩ := due | break
-    let r ← h.slot i
+    -- An actor let go of had no timer pending: its entries are stale, and make no slot.
+    let some r := (← h.slots.get).get? i | continue
     if (← r.get).cell.timers.contains (msg, d) then h.push i (.timer msg d)
 
 def arm (h : Host sys) (i : σ.Id) (armed : List (σ.Msg i × Kernel.Due)) : BaseIO Unit := do
@@ -451,11 +452,16 @@ def start (sys : System σ) (config : Config := {}) (home : σ.Id → Nat := fun
 
 /-- Start `sys` as `start` does, each output handed to `handle` with a way to hand an input back
 (`Shared.offer`), as an adapter's handler takes them: `handle` runs until its first wait on the
-thread that put the output out, and on from there off it. -/
+thread that put the output out, and on from there off it. An error it throws is written to
+standard error, and the cores go on. It must not call `stop`, which waits for that thread. -/
 def startWith (sys : System σ) (config : Config := {})
     (handle : (σ.In → BaseIO Bool) → σ.Out → Std.Async.Async Unit)
     (home : σ.Id → Nat := fun i => (hash i).toNat) : IO (Runtime sys) :=
-  startOn sys config home fun sh out => discard <| (handle sh.offer out).toBaseIO
+  startOn sys config home fun sh out => do
+    let task ← (handle sh.offer out).toBaseIO
+    discard <| BaseIO.mapTask (t := task) fun
+      | .ok () => pure ()
+      | .error e => discard <| (IO.eprintln s!"lanes: an output handler failed: {e}").toBaseIO
 
 /-- Hand over an input if its core's mailbox has room. `false`: it is full, or the cores have
 stopped. -/
