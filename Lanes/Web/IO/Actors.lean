@@ -35,8 +35,9 @@ variable {σ : Signature}
 round), a request `upgrade` wants switching to its protocol when its actor answers it `101`
 (`Http.Upgrade`). Of `cores`, its bounds and `budget` count: the cores are
 `ServerConfig.cores`, and nothing is recorded. Returns once every core has started and the port
-is listened on. `onStart` is given, once, a way to give the system an input from outside a request:
-whether it was taken. -/
+is listened on. `onStart` is given, once, before the cores start, a way to give the system an
+input from outside a request; it answers whether the input was taken, and is refused once the
+server stops. `onStart` must not wait. -/
 def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
     (cores : Lanes.Cores.Config := {}) (home : σ.Id → Nat := fun i => (hash i).toNat)
     (onOutput : σ.Out → BaseIO Unit := fun _ => pure ())
@@ -75,7 +76,9 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
         tick := pure ()
         -- The host's times are the wall clock at the start plus the monotonic clock since.
         wakeAt := return (← h.wakeAt).map fun at_ms => at_ms + sh.epoch - sh.wall
-        stop := sh.stopping.set true }
+        stop := do
+          sh.stopping.set true
+          while (← sh.offering.get) != 0 do IO.sleep 0 }
 
 /-- Serve `sys` over HTTP on loops (`serveActors`), saying so on standard error. -/
 def serveSystem (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})

@@ -63,7 +63,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 89 lines
+`Lanes/Web/IO/Actors.lean`, 92 lines
 
 - **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
   whose wake is the loop's pipe. `Http.serveSystem` is `Http.serveActors`.
@@ -75,7 +75,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A host's times are the wall clock at the start plus the monotonic clock since; the loop is
     told them on its monotonic clock.
   - `onStart` is given `Cores.Shared.offer`, which posts an input from any thread as an input
-    another core posts, and is refused at `inbox_max`.
+    another core posts, and is refused at `inbox_max` and after the stop, which waits for every
+    offer under way.
   - A response, or a push to a connection that switched protocols, goes to the core whose gate
     waits for its id, `Cores.coreOf` of the id: on the same core at once, on another through
     that core's mailbox of answers, which holds `answers_max` and is drained at each turn of its
