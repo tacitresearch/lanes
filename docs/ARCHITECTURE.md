@@ -72,8 +72,10 @@ An application whose system is more than the relay runs its actors on the same c
 (`Http.serveSystem`, `Http.serveActors`): each loop's thread is also a core of
 `Lanes/Runtime/IO/Cores.lean`, each actor lives on one core, and a message, an input or a
 response for another core crosses through that core's bounded mailbox (`Lanes.Mailbox`). Where
-its requests stream or may switch protocols, its actors run on the runtime on tasks, behind the
-same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's
+its requests stream or may switch protocols, where it reads actors' states (`Http.serve`'s
+`view`), or where it calls `Http.serve` itself, its actors run on the runtime on tasks, behind
+the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`); issue #559 lists what is
+to move. So does a handler's
 application whose store a loop does not reach: a store that is a function, or PostgreSQL with
 several hosts or `targetSessionAttrs` (`WebStore.loops`). `Http.serveCalls` then serves the
 relay as an actor on tasks (`Http.serveHandler`).

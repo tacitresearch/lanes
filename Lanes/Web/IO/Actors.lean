@@ -31,14 +31,15 @@ namespace Lanes.Http
 variable {σ : Signature}
 
 /-- Serve `sys` over HTTP on loops, a core each, its actors on the cores `home` names (counted
-round), with no streams, views or protocol switches (`actorsServe`). Returns once every core has started and the
+round), with no streams, views or protocol switches (`actorsServe`). Of `cores`, its bounds and
+`budget` count: the cores are `ServerConfig.cores`, and nothing is recorded. Returns once every core has started and the
 port is listened on. -/
 def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
     (cores : Lanes.Cores.Config := {}) (home : σ.Id → Nat := fun i => (hash i).toNat)
     (onOutput : σ.Out → BaseIO Unit := fun _ => pure ())
     (arrive : Option (Request → IO (Except Response Request)) := none) : IO Running :=
   serveWith bridge (config := config) (arrive := arrive) fun wakes => do
-    let sh ← Lanes.Cores.Shared.new sys cores home wakes
+    let sh ← Lanes.Cores.Shared.new sys { cores with record := false } home wakes
     let answers ← wakes.mapM fun wake =>
       Mailbox.new (α := ReqId × Response) { inputs_max := config.gate.maxPending, mail_max := 0 } wake
     let (booted, armed, outputs, _) := Lanes.Cores.Runtime.boot sys sh.wall
@@ -66,7 +67,8 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
             for a in ← mb.take do place.answer a
           h.turn
         tick := pure ()
-        wakeAt := h.wakeAt
+        -- The host's times are the wall clock at the start plus the monotonic clock since.
+        wakeAt := return (← h.wakeAt).map fun at_ms => at_ms + sh.epoch - sh.wall
         stop := sh.stopping.set true }
 
 /-- Whether actors on loops serve what is asked: no stream and no protocol switch; else why

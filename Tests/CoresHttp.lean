@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Tests.Live
 import Tests.Web
 
 /-!
@@ -33,12 +34,13 @@ def transfers : Async (List (String × Bool)) := do
     let src := n % 3
     let dst := (n + 1) % 3
     Tests.Web.fetch port "/transfer" (method := "POST") (body := s!"src={src}&dst={dst}&amount=1")
-  let answers ← Async.concurrentlyAll moves.toArray
+  let answers ← Tests.Live.within 60000 (Async.concurrentlyAll moves.toArray)
+  let answers := answers.getD #[]
   let balances ← (List.range 3).mapM (balance port)
   running.stop
   return [
     ("actors on loops: every transfer between accounts on other cores is answered 200",
-      answers.all (·.startsWith "HTTP/1.1 200")),
+      answers.size == 60 && answers.all (·.startsWith "HTTP/1.1 200")),
     ("actors on loops: the balances keep their sum",
       balances.all Option.isSome && (balances.filterMap id).foldl (· + ·) 0 == 300) ]
 
@@ -47,12 +49,36 @@ def reads : Async (List (String × Bool)) := do
   let running ← serveActors bank Tests.Fixtures.BankWeb.bridge { port := 0, cores := 3 }
     (home := fun k => k.val)
   let some port := running.port | return [("actors on loops: the server reports its port", false)]
-  let answers ← (List.range 12).mapM fun n => balance port (n % 3)
+  let answers ← Tests.Live.within 60000 ((List.range 12).mapM fun n => balance port (n % 3))
+  let answers := answers.getD []
   running.stop
   return [("actors on loops: reads of accounts on each of three cores are answered",
-    answers.all (· == some 100))]
+    answers.length == 12 && answers.all (· == some 100))]
+
+/-- With no room in another core's mailbox, a request whose account lives there is answered
+`503`; one on the account's own core is not refused. -/
+def refusals : Async (List (String × Bool)) := do
+  let running ← serveActors bank Tests.Fixtures.BankWeb.bridge { port := 0, cores := 2 }
+    (cores := { inbox_max := 0 }) (home := fun _ => 1)
+  let some port := running.port | return [("actors on loops: the server reports its port", false)]
+  let answers ← Tests.Live.within 60000
+    ((List.range 6).mapM fun _ => Tests.Web.fetch port "/accounts/1")
+  let answers := answers.getD []
+  running.stop
+  return [("actors on loops: a request refused by its actor's core is answered 503",
+    answers.length == 6 && answers.any (·.startsWith "HTTP/1.1 503")
+      && answers.all fun a => a.startsWith "HTTP/1.1 503" || a.startsWith "HTTP/1.1 200")]
+
+/-- Which way `serveSystem` serves, each case. -/
+def tests : List (String × Bool) :=
+  [ ("actors on loops: a server with no stream and no switch serves on loops",
+      (actorsServe {} false).toBool),
+    ("actors on loops: a server whose requests may switch protocols serves on tasks",
+      (actorsServe {} true).toBool == false),
+    ("actors on loops: a server whose requests may stream serves on tasks",
+      (actorsServe { streams := some fun _ => true } false).toBool == false) ]
 
 def live : IO (List (String × Bool)) := do
-  return (← (transfers).block) ++ (← (reads).block)
+  return (← (transfers).block) ++ (← (reads).block) ++ (← (refusals).block)
 
 end Tests.CoresHttp

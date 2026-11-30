@@ -63,21 +63,26 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 95 lines
+`Lanes/Web/IO/Actors.lean`, 97 lines
 
 - **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
   whose wake is the loop's pipe. `Http.serveSystem` serves on loops unless the server streams or
   a request may switch protocols, and then on tasks.
 - **Trusted:**
   - An admitted input goes to its actor's core by `Cores.Host.input`, on the thread of the core
-    whose gate admitted it.
+    whose gate admitted it. One for an actor of that core arrives at once, with no bound but the
+    gate's (`Cores.Step.input`, #554); one for another core is posted, and refused at
+    `inbox_max`, its request then answered `503`.
+  - A host's times are the wall clock at the start plus the monotonic clock since; the loop is
+    told them on its monotonic clock.
   - A response goes to the core whose gate waits for it, `Cores.coreOf` of its id: on the same
     core at once, on another through that core's mailbox of answers, which holds `maxPending`
     and is drained at each turn of its loop. One past that is dropped, and its request is
     answered `504` at its deadline.
   - An output that answers no request goes to `onOutput` on the thread of the core that put it
     out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
-- **Not tested:** a full mailbox of answers; a refusal of an input by another core over HTTP.
+- **Not tested:** a full mailbox of answers; timers on loops; `onOutput`; a stop while actors
+  are at work.
 
 ### Actors on cores
 
@@ -160,7 +165,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 990 lines\
+`Lanes/Web/IO/Cores.lean`, 994 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 331 lines
@@ -197,8 +202,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     one atomic `modifyGet` and given back by the call's thread once its work ends. The thread
     writes its result to the core's `landed`, gives back its place, then wakes the core through
     the pipe. A call's deadline is the moment it starts and `requestTimeout_ms`. The pipe is
-    closed by the last of the core and the calls' threads to let it go, so no write reaches a
-    closed or reused descriptor. The core starts, finishes, drops at the stop, expires and
+    closed by the last of the core, the calls' threads and the server to let it go, and the
+    server lets go once every core has ended, since every core's actors may wake every other
+    core: no write reaches a closed or reused descriptor. The core starts, finishes, drops at the stop, expires and
     classifies each call as `Offload`'s functions decide, and takes every result at each turn.
   - *TLS.* The identity is loaded before the server listens, and `Running.reloadTls`, called
     at SIGHUP, keeps the old one when the load throws; a core reads it when it takes a

@@ -153,8 +153,6 @@ structure Place where
   answer : ReqId × Response → BaseIO Unit
   now_ms : BaseIO Nat
   wall_ms : BaseIO Nat
-  /-- Wakes this core's loop from any thread. -/
-  wake : BaseIO Unit
 
 /-- What stands behind a core's gate: a store's driver, or actors. Made on the core's thread
 and used by no other. -/
@@ -165,6 +163,7 @@ structure Behind (σ : Signature) where
   /-- Work of its own, at each turn of the loop: `true` while some is left. -/
   turn : BaseIO Bool
   tick : BaseIO Unit
+  /-- When it next has work, on the monotonic clock. -/
   wakeAt : BaseIO (Option Nat)
   stop : BaseIO Unit
 
@@ -363,22 +362,20 @@ def publish (core : Core σ) : BaseIO Unit := do
   if h : core.index < core.shared.inflight.size then
     core.shared.inflight[core.index].set (← core.waiting.get).waiters.size
 
-def perform (core : Core σ) (acts : List (Gate.Act σ)) : BaseIO Unit := do
-  -- The gate arms a request right after it forwards the request's input.
+/-- Do what the gate decided. `true` if what stands behind the gate refused an input. -/
+def perform (core : Core σ) (acts : List (Gate.Act σ)) : BaseIO Bool := do
   let mut refused := false
   for act in acts do
     match act with
     | .respond id response =>
       if let some waiter ← core.waiting.modifyGet (·.answer id) then waiter response
-    | .forward x => refused := !(← core.behind.forward x)
+    | .forward x => refused := refused || !(← core.behind.forward x)
     | .arm id =>
       let due := (← core.now_ms.get) + core.gate.requestTimeout_ms
       core.deadlines.modify (·.insert id due)
-      if refused then
-        refused := false
-        core.todo (.gate (id, busy))
     | .disarm id => core.deadlines.modify (·.erase id)
   core.publish
+  return refused
 
 /-- Hand `request` to the gate, with what waits for its answer: the id it entered with. -/
 def enter (core : Core σ) (request : Request) (answer : Response → BaseIO Unit) :
@@ -389,7 +386,8 @@ def enter (core : Core σ) (request : Request) (answer : Response → BaseIO Uni
     let (pending, acts) :=
       Gate.Pending.admit core.gate Gate.acts pending id (core.bridge.decode id request)
     (acts, pending)
-  core.perform acts
+  -- Only an arrival forwards an input, its own.
+  if ← core.perform acts then core.todo (.gate (id, busy))
   return id
 
 /-! ## A connection of a client -/
@@ -617,13 +615,13 @@ def received (core : Core σ) (answer : ReqId × Response) : BaseIO Unit := do
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) := Gate.Pending.receive Gate.acts pending answer
     (acts, pending)
-  core.perform acts
+  discard <| core.perform acts
 
 def expire (core : Core σ) (id : ReqId) : BaseIO Unit := do
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) := Gate.Pending.expire Gate.acts pending id
     (acts, pending)
-  core.perform (.disarm id :: acts)
+  discard <| core.perform (.disarm id :: acts)
 
 /-! ## The loop -/
 
@@ -775,7 +773,7 @@ stands behind its gate, which `make` makes. -/
 def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge : Bridge σ)
     (make : Place → IO (Behind σ)) (shared : Shared) (root : Ops) (feed : UInt32)
     (left : IO.Ref Nat) (arrive : Option (Request → IO (Except Response Request)))
-    (wake waker : UInt32) : IO (Core σ) := do
+    (wake waker : UInt32) (holders : IO.Ref Nat) : IO (Core σ) := do
   discard <| Loop.pin index.toUInt32
   let loop ← Loop.new
   if loop == Loop.failed then throw (IO.userError s!"lanes: core {index} has no loop")
@@ -797,8 +795,7 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
         put slots socket .free
         Loop.close socket
       answer := fun a => work.modify (·.push (.gate a))
-      now_ms := now_ms.get, wall_ms := wall_ms.get
-      wake := discard <| Loop.give waker 0 }
+      now_ms := now_ms.get, wall_ms := wall_ms.get }
     let core : Core σ := {
       index, config, bridge, loop, feed, shared, left, slots, work, now_ms, wall_ms
       conn := config.conn none
@@ -809,7 +806,7 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
       uses := ← IO.mkRef 0, again := ← IO.mkRef #[], date := ← IO.mkRef (0, none)
       stopped := ← IO.mkRef false
       arriving := arrive, calls := ← IO.mkRef {}, landed := ← IO.mkRef #[], wake, waker
-      holders := ← IO.mkRef 1 }
+      holders }
     core.clock
     return core
   catch e =>
@@ -821,17 +818,15 @@ not. -/
 def thread {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge : Bridge σ)
     (make : Place → IO (Behind σ)) (shared : Shared) (root : Ops) (feed : UInt32)
     (left : IO.Ref Nat) (arrive : Option (Request → IO (Except Response Request)))
-    (wake waker : UInt32) (started : IO.Promise (Option IO.Error)) : BaseIO Unit := do
-  match ← (start index cores config bridge make shared root feed left arrive wake waker).toBaseIO with
+    (wake waker : UInt32) (holders : IO.Ref Nat) (started : IO.Promise (Option IO.Error)) :
+    BaseIO Unit := do
+  match ← (start index cores config bridge make shared root feed left arrive wake waker holders).toBaseIO with
   | .ok core =>
     started.resolve none
     core.run
     Loop.close core.loop
-    Core.release core.holders core.wake core.waker
-  | .error e =>
-    started.resolve (some e)
-    Loop.close wake
-    Loop.close waker
+  | .error e => started.resolve (some e)
+  Core.release holders wake waker
   Loop.close feed
 
 end Cores
@@ -924,13 +919,20 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
   let mut threads := #[]
   let mut failure := none
   let mut starts := #[]
-  for (counts, feed) in ends, index in [0:cores] do
+  -- Each wake pipe is held by its core and by the server, since every core's actors may wake
+  -- every other core until all have ended: the server lets go once every core has.
+  let holders ← wakes.mapM fun _ => IO.mkRef 2
+  let letGo ← IO.mkRef false
+  let release : BaseIO Unit := do
+    if ← letGo.modifyGet fun done => (!done, true) then
+      for (wake, waker) in wakes, held in holders do Cores.Core.release held wake waker
+  for (counts, feed) in ends, index in [0:cores], held in holders do
     let started ← IO.Promise.new
     starts := starts.push started
     threads := threads.push
       (← BaseIO.asTask (prio := .dedicated)
         (Cores.thread index cores config bridge make shared root feed counts.left arrive
-          (wakes[index]!).1 (wakes[index]!).2 started))
+          (wakes[index]!).1 (wakes[index]!).2 held started))
   for started in starts do
     if let some (some e) ← IO.wait started.result? then failure := failure <|> some e
   let loop ← Loop.new
@@ -947,11 +949,13 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
     shared.phase.set 1
     acceptor.run
     for thread in threads do IO.wait thread
+    release
     throw e
   let port ← Loop.port listener
   let accepting ← BaseIO.asTask (prio := .dedicated) acceptor.run
   let wait : Std.Async.Async Unit := do
     for thread in threads.push accepting do Std.Async.await thread
+    release
   let stop : Std.Async.Async Unit := do
     shared.phase.set 1
     wait
