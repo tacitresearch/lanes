@@ -24,13 +24,13 @@ answers mean, pure, so that the driver decides nothing (rule 3.9).
   insert, an update and an upsert that no row of another key has its values in a unique index.
   Each answers a row when it wrote. One writer runs at a time (`BEGIN IMMEDIATE`), so what a
   statement reads is what it writes against.
-- **Replies.** `classify` says what an answer means: rows; a conflict (`SQLITE_BUSY`,
-  `SQLITE_LOCKED`: another connection holds the lock past the wait), which is tried again; dropped,
+- **Replies.** `classify` says what an answer means: rows; a conflict (`SQLITE_BUSY`: another
+  connection holds the lock past the wait), which is tried again; dropped,
   which is tried again, when the file could not be read or written now (`SQLITE_IOERR`,
   `SQLITE_FULL`, `SQLITE_NOMEM`, `SQLITE_CANTOPEN`, `SQLITE_PROTOCOL`); or another error, with
   its extended code in decimal, which ends the call.
 - **`COMMIT`.** `committed` says how an attempt ended by the answer to its `COMMIT`: committed;
-  a conflict for `SQLITE_BUSY` or `SQLITE_LOCKED`, after which SQLite keeps the transaction open
+  a conflict for `SQLITE_BUSY`, after which SQLite keeps the transaction open
   and the driver rolls it back (`committed_retried`); else unknown, since a write that failed
   while committing may be on the disk.
 - **How an attempt begins.** `start` says what is sent first: nothing for a transaction with no
@@ -151,8 +151,7 @@ def opSql : Op → Build String
     let guards ← noClash t r
     let sets := t.columns.map fun c => s!"{quote c.name} = excluded.{quote c.name}"
     let keys := ", ".intercalate ((keyCols t).map (colName t))
-    -- SQLite parses `ON CONFLICT` after a `SELECT` as an upsert only when the `SELECT` has a `WHERE`.
-    return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause (if guards.isEmpty then ["true"] else guards)} ON CONFLICT ({keys}) DO UPDATE SET {", ".intercalate sets} RETURNING 1"
+    return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause guards} ON CONFLICT ({keys}) DO UPDATE SET {", ".intercalate sets} RETURNING 1"
   | .delete t k => do return s!"DELETE FROM {quote t.name}{whereClause [← eqs t "" (keyCols t) k]} RETURNING 1"
 
 /-- A statement's text and its parameters. -/
@@ -195,8 +194,8 @@ def answer : (o : Op) → Array (Array Sqlite.Value) → Option o.Ret
     | [_] => some true
     | _ :: _ :: _ => none
 
-/-- Another connection holds the lock past the wait, or a table is locked: tried again. -/
-def busy (code : UInt32) : Bool := primary code == SQLITE_BUSY || primary code == SQLITE_LOCKED
+/-- Another connection holds the lock past the wait: tried again. -/
+def busy (code : UInt32) : Bool := primary code == SQLITE_BUSY
 
 /-- The file could not be read or written now. -/
 def unavailable (code : UInt32) : Bool :=
@@ -249,8 +248,7 @@ def committed {A : Type} (a : A) : Answer → Attempt A
   | .rows _ => .committed a
   | .error _ code => if busy code then .conflict else .unknown
 
-/-- An attempt whose `COMMIT` was sent is tried again only when SQLite answered it busy or
-locked. -/
+/-- An attempt whose `COMMIT` was sent is tried again only when SQLite answered it busy. -/
 theorem committed_retried {A : Type} {a : A} {r : Answer} {attempts_max n : Nat}
     (h : Retry.next attempts_max n (committed a r) = none) :
     ∃ message code, r = .error message code ∧ busy code = true := by

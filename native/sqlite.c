@@ -77,15 +77,19 @@ LEAN_EXPORT lean_obj_res lanes_sqlite_prepare(b_lean_obj_arg conn, b_lean_obj_ar
     sqlite3 *db = lean_get_external_data(conn);
     sqlite3_stmt *stmt = NULL;
     const char *text = lean_string_cstr(sql);
+    /* Held until the error is copied: another thread's call would replace it. */
+    sqlite3_mutex_enter(sqlite3_db_mutex(db));
     size_t size = lean_string_size(sql) - 1;
     const char *tail = NULL;
     int rc = sqlite3_prepare_v3(db, text, size > INT32_MAX ? -1 : (int)size, SQLITE_PREPARE_PERSISTENT,
                                 &stmt, &tail);
     if (rc != SQLITE_OK) {
-        lean_object *r = lanes_sqlite_failure(sqlite3_extended_errcode(db), sqlite3_errmsg(db));
+        lean_object *r = lanes_sqlite_failure(rc, sqlite3_errmsg(db));
         sqlite3_finalize(stmt);
+        sqlite3_mutex_leave(sqlite3_db_mutex(db));
         return lean_io_result_mk_ok(r);
     }
+    sqlite3_mutex_leave(sqlite3_db_mutex(db));
     if (stmt == NULL) return lean_io_result_mk_ok(lanes_sqlite_failure(SQLITE_MISUSE, "no statement"));
     while (tail && (*tail == ' ' || *tail == '\n' || *tail == '\t' || *tail == '\r' || *tail == ';')) tail++;
     if (tail && *tail != '\0') {
@@ -158,43 +162,30 @@ static lean_obj_res lanes_sqlite_column(sqlite3_stmt *stmt, int i, size_t *bytes
 
 /* Run the statement with the parameters: `Answer.rows`, or `Answer.error` with SQLite's code and
    message. The statement is reset first and after, so that it holds no lock between runs. */
-LEAN_EXPORT lean_obj_res lanes_sqlite_run(b_lean_obj_arg st, b_lean_obj_arg params, size_t rows_max,
-                                          size_t bytes_max, lean_obj_arg w) {
-    (void)w;
-    sqlite3_stmt *stmt = lean_get_external_data(st);
-    sqlite3 *db = sqlite3_db_handle(stmt);
+/* The run itself, with the connection's mutex held, so that its error is not another thread's. */
+static lean_obj_res lanes_sqlite_run_held(sqlite3_stmt *stmt, sqlite3 *db, b_lean_obj_arg params,
+                                          size_t rows_max, size_t bytes_max) {
     sqlite3_reset(stmt);
     sqlite3_clear_bindings(stmt);
     size_t n = lean_array_size(params);
     if (n > (size_t)sqlite3_bind_parameter_count(stmt))
-        return lean_io_result_mk_ok(lanes_sqlite_failure(SQLITE_RANGE, "more parameters than the statement takes"));
+        return lanes_sqlite_failure(SQLITE_RANGE, "more parameters than the statement takes");
     for (size_t i = 0; i < n; i++) {
         int rc = lanes_sqlite_bind(stmt, (int)i + 1, lean_array_get_core(params, i));
         if (rc != SQLITE_OK) {
-            lean_object *r = lanes_sqlite_failure(rc, sqlite3_errstr(rc));
             sqlite3_clear_bindings(stmt);
-            return lean_io_result_mk_ok(r);
+            return lanes_sqlite_failure(rc, sqlite3_errstr(rc));
         }
     }
     int columns = sqlite3_column_count(stmt);
     lean_object *rows = lean_mk_empty_array();
+    lean_object *failure = NULL;
     size_t count = 0, total = 0;
     for (;;) {
         int rc = sqlite3_step(stmt);
         if (rc == SQLITE_DONE) break;
-        if (rc != SQLITE_ROW) {
-            lean_object *r = lanes_sqlite_failure(sqlite3_extended_errcode(db), sqlite3_errmsg(db));
-            lean_dec(rows);
-            sqlite3_reset(stmt);
-            sqlite3_clear_bindings(stmt);
-            return lean_io_result_mk_ok(r);
-        }
-        if (count == rows_max) {
-            lean_dec(rows);
-            sqlite3_reset(stmt);
-            sqlite3_clear_bindings(stmt);
-            return lean_io_result_mk_ok(lanes_sqlite_failure(SQLITE_TOOBIG, "more rows than rows_max"));
-        }
+        if (rc != SQLITE_ROW) { failure = lanes_sqlite_failure(rc, sqlite3_errmsg(db)); break; }
+        if (count == rows_max) { failure = lanes_sqlite_failure(SQLITE_TOOBIG, "more rows than rows_max"); break; }
         lean_object *row = lean_alloc_array(0, (size_t)columns);
         for (int i = 0; i < columns; i++) {
             size_t bytes = 0;
@@ -204,16 +195,26 @@ LEAN_EXPORT lean_obj_res lanes_sqlite_run(b_lean_obj_arg st, b_lean_obj_arg para
         }
         rows = lean_array_push(rows, row);
         count++;
-        if (total > bytes_max) {
-            lean_dec(rows);
-            sqlite3_reset(stmt);
-            sqlite3_clear_bindings(stmt);
-            return lean_io_result_mk_ok(lanes_sqlite_failure(SQLITE_TOOBIG, "more bytes than bytes_max"));
-        }
+        if (total > bytes_max) { failure = lanes_sqlite_failure(SQLITE_TOOBIG, "more bytes than bytes_max"); break; }
     }
     sqlite3_reset(stmt);
     sqlite3_clear_bindings(stmt);
-    return lean_io_result_mk_ok(lanes_sqlite_ok(rows));
+    if (failure) { lean_dec(rows); return failure; }
+    return lanes_sqlite_ok(rows);
+}
+
+/* Run the statement with the parameters: `Answer.rows`, or `Answer.error` with SQLite's extended
+   code and message. The statement is reset first and after, so that it holds no lock between
+   runs. */
+LEAN_EXPORT lean_obj_res lanes_sqlite_run(b_lean_obj_arg st, b_lean_obj_arg params, size_t rows_max,
+                                          size_t bytes_max, lean_obj_arg w) {
+    (void)w;
+    sqlite3_stmt *stmt = lean_get_external_data(st);
+    sqlite3 *db = sqlite3_db_handle(stmt);
+    sqlite3_mutex_enter(sqlite3_db_mutex(db));
+    lean_object *r = lanes_sqlite_run_held(stmt, db, params, rows_max, bytes_max);
+    sqlite3_mutex_leave(sqlite3_db_mutex(db));
+    return lean_io_result_mk_ok(r);
 }
 
 /* Whether no transaction is open on the connection. */

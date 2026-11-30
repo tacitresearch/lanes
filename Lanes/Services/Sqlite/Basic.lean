@@ -33,6 +33,19 @@ inductive Answer where
   | error (message : String) (code : UInt32)
   deriving Inhabited
 
+/-! ## Result codes -/
+
+/-- The primary result code of an extended one. -/
+def primary (code : UInt32) : UInt32 := code &&& 0xff
+
+def SQLITE_BUSY : UInt32 := 5
+def SQLITE_NOMEM : UInt32 := 7
+def SQLITE_IOERR : UInt32 := 10
+def SQLITE_FULL : UInt32 := 13
+def SQLITE_CANTOPEN : UInt32 := 14
+def SQLITE_PROTOCOL : UInt32 := 15
+def SQLITE_TOOBIG : UInt32 := 18
+
 /-- The bytes of a value a reply counts against `bytes_max`. -/
 def Value.size : Value → Nat
   | .null => 0
@@ -48,27 +61,10 @@ where
   go : List (Array Value) → Array (Array Value) → Nat → Answer
     | [], done, _ => .rows done
     | row :: rest, done, total =>
-      if done.size = rows_max then .error "more rows than rows_max" 18
+      if done.size = rows_max then .error "more rows than rows_max" SQLITE_TOOBIG
       else
         let total := total + (row.toList.map Value.size).sum
-        if bytes_max < total then .error "more bytes than bytes_max" 18
+        if bytes_max < total then .error "more bytes than bytes_max" SQLITE_TOOBIG
         else go rest (done.push row) total
-
-/-! ## Result codes -/
-
-/-- The primary result code of an extended one. -/
-def primary (code : UInt32) : UInt32 := code &&& 0xff
-
-def SQLITE_ERROR : UInt32 := 1
-def SQLITE_BUSY : UInt32 := 5
-def SQLITE_LOCKED : UInt32 := 6
-def SQLITE_NOMEM : UInt32 := 7
-def SQLITE_IOERR : UInt32 := 10
-def SQLITE_CORRUPT : UInt32 := 11
-def SQLITE_FULL : UInt32 := 13
-def SQLITE_CANTOPEN : UInt32 := 14
-def SQLITE_PROTOCOL : UInt32 := 15
-def SQLITE_TOOBIG : UInt32 := 18
-def SQLITE_CONSTRAINT : UInt32 := 19
 
 end Lanes.Sqlite
