@@ -178,12 +178,12 @@ def overTls : IO (List (String × Bool)) := do
     ("postgres over tls on a loop: a server whose certificate is for another name is not reached "
       ++ "on the loop", misnamedServed == .loops 1 && misnamedCount.1 != 200) ]
 
-/-- A host given as a name, this machine's own (`/etc/hosts`): looked up off the loop, and
-served on it; a name that is not there finds no address. -/
+/-- A host given as a name, `localhost`: looked up off the loop, and served on it; a name that
+is not there finds no address. -/
 def named (host : String) (port : UInt16) : IO (List (String × Bool)) := do
-  let name := ((← IO.Process.output { cmd := "hostname" }).stdout.trimAscii).toString
-  if name.isEmpty || (← Typed.lookup name).isNone then
-    return ← Lanes.Testing.skip "postgres on a loop by name: this machine's name" .network
+  let name := "localhost"
+  if (← Typed.lookup name) != some (ByteArray.mk #[127, 0, 0, 1]) then
+    return ← Lanes.Testing.skip "postgres on a loop by name: localhost at 127.0.0.1" .network
   let cfg := { Tests.PostgresLive.config host port "lanes_trust" none with host := name }
   let (served, counted) ← countWith cfg
   return [
@@ -192,24 +192,33 @@ def named (host : String) (port : UInt16) : IO (List (String × Bool)) := do
     ("postgres on a loop by name: a name that is not there finds no address",
       (← Typed.lookup "no-such-host.invalid").isNone) ]
 
-/-- Lookups again of a name, the first finding an address and every later one none: the
-address found is kept. -/
+/-- Lookups of a name, the first finding an address and every later one none: the address
+found is kept, the name is looked up again, and no more once the core is done; an address is
+never looked up. -/
 def keptAddress : IO (List (String × Bool)) := do
   let first := ByteArray.mk #[127, 0, 0, 1]
   let looked ← IO.mkRef 0
-  let look : BaseIO (Option ByteArray) := do
+  let look : String → BaseIO (Option ByteArray) := fun _ => do
     let n ← looked.modifyGet fun n => (n, n + 1)
     return if n == 0 then some first else none
-  let address ← IO.mkRef none
   let done ← IO.mkRef false
-  Typed.lookups look 1 address done
+  let address ← Typed.resolving look (.name "db") 1 done
   let mut waited := 0
   while (← looked.get) < 3 && waited < 5000 do
     IO.sleep 10
     waited := waited + 10
+  let again := (← looked.get) ≥ 3
   done.set true
-  return [("postgres on a loop by name: a lookup again that finds none keeps the address found "
-    ++ "before", (← looked.get) ≥ 3 && (← address.get) == some first)]
+  IO.sleep 300
+  let atDone ← looked.get
+  IO.sleep 300
+  let byAddress ← IO.mkRef 0
+  let _ ← Typed.resolving (fun _ => do byAddress.modify (· + 1); pure none) (.address first) 1 done
+  return [
+    ("postgres on a loop by name: a name is looked up again, and a lookup that finds none keeps "
+      ++ "the address found before", again && (← address.get) == some first),
+    ("postgres on a loop by name: lookups end once the core is done", (← looked.get) == atDone),
+    ("postgres on a loop by name: an address is not looked up", (← byAddress.get) == 0)]
 
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← Tests.PostgresLive.server

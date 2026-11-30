@@ -81,20 +81,15 @@ structure Lookups where
   address : Option Nat := none
   /-- The addresses lookups found, the last first. -/
   found : List Nat := []
-  /-- The addresses new connections went to, the last first. -/
-  used : List (Option Nat) := []
   deriving DecidableEq, Repr
 
-inductive Lookup where
-  /-- A lookup ends: with an address, or with none. -/
-  | ended (found : Option Nat)
-  | connect
+/-- A lookup ends: with an address, or with none. -/
+structure Lookup where
+  found : Option Nat
   deriving DecidableEq, Repr
 
-def Lookups.step (l : Lookups) : Lookup → Lookups
-  | .ended found =>
-    { l with address := resolved l.address found, found := found.toList ++ l.found }
-  | .connect => { l with used := l.address :: l.used }
+def Lookups.step (l : Lookups) (e : Lookup) : Lookups :=
+  { address := resolved l.address e.found, found := e.found.toList ++ l.found }
 
 /-- A connection goes to the address the last lookup that found one found, and to none only
 before any did. -/
@@ -145,11 +140,12 @@ def Dialing.step (d : Dialing) : DialEvent → Dialing
     else { d with shook := d.shook || s == Shake.done }.enter (shaken s)
 
 /-- The connection is told `secured` or `insecure` once at most, and neither before the
-handshake ends; `secured` only once the handshake is done; and it is never given the socket's
-bytes as they came once it asked for TLS. -/
+handshake ends; `secured` only once the handshake is done, and `insecure` once a session was
+not made or its handshake failed; and it is never given the socket's bytes as they came once it
+asked for TLS. -/
 def Dialing.Sound (d : Dialing) : Prop :=
-  d.secured + d.insecure ≤ 1 ∧ (d.phase = .up ↔ d.secured = 1) ∧ d.clearAfter = 0
-    ∧ (d.asked = false ↔ d.phase = .clear) ∧ (d.secured = 1 → d.shook = true)
+  d.secured + d.insecure ≤ 1 ∧ (d.phase = .up ↔ d.secured = 1) ∧ (d.phase = .failed ↔ d.insecure = 1)
+    ∧ d.clearAfter = 0 ∧ (d.asked = false ↔ d.phase = .clear) ∧ (d.secured = 1 → d.shook = true)
     ∧ ((d.phase = .clear ∨ d.phase = .shaking) → d.secured + d.insecure = 0)
 
 end Lanes.Dial

@@ -6,10 +6,11 @@ import Lanes
 
 /-!
 A client's connection on a loop in its spec's worlds (`Lanes/Lib/Net/Dial.lean`). Lookups of a
-name end with an address or with none at any moment, and connections are made between them:
-over every sequence a connection goes to the last address found, and to none only before any
+name end with an address or with none: over every sequence a new connection goes to the last
+address found, and to none only before any
 was. A connection asks for TLS, the socket reads and the handshake steps at any moment: it is
-told `secured` or `insecure` once at most, `secured` only once the handshake is done, and is
+told `secured` or `insecure` once at most, `secured` only once the handshake is done and
+`insecure` once it failed or no session was made, and is
 never given the socket's bytes in the clear once it asked for TLS; the sequences reach a session
 up, a session not made, a handshake that fails, and a lookup that fails after one that found.
 -/
@@ -18,11 +19,11 @@ namespace Tests.Dial
 
 open Lanes.Dial
 
-def lookups : List Lookup := [.ended (some 1), .ended (some 2), .ended none, .connect]
+def lookups : List Lookup := [⟨some 1⟩, ⟨some 2⟩, ⟨none⟩]
 
 def latest (l : Lookups) : Bool := l.address == l.found.head?
 
-/-- Whether every state of every sequence of `depth` lookups and connections is `latest`, and
+/-- Whether every state of every sequence of `depth` lookups is `latest`, and
 whether one keeps an address through a lookup that found none. -/
 def exploreLookups : Nat → Lookups → Bool × Bool
   | 0, l => (latest l, false)
@@ -30,13 +31,14 @@ def exploreLookups : Nat → Lookups → Bool × Bool
     lookups.foldl (init := (latest l, false)) fun (ok, kept) event =>
       let l' := l.step event
       let (ok', kept') := exploreLookups depth l'
-      (ok && ok', kept || kept' || (event == .ended none && l.address.isSome && l'.address == l.address))
+      (ok && ok', kept || kept' || (event.found.isNone && l.address.isSome && l'.address == l.address))
 
 def dialEvents : List DialEvent :=
   [.ask true, .ask false, .read, .shake .more, .shake .done, .shake .failed]
 
 def sound (d : Dialing) : Bool :=
-  d.secured + d.insecure ≤ 1 && (d.phase == .up) == (d.secured == 1) && d.clearAfter == 0
+  d.secured + d.insecure ≤ 1 && (d.phase == .up) == (d.secured == 1)
+    && (d.phase == .failed) == (d.insecure == 1) && d.clearAfter == 0
     && (!d.asked) == (d.phase == .clear) && (d.secured != 1 || d.shook)
     && (!(d.phase == .clear || d.phase == .shaking) || d.secured + d.insecure == 0)
 
@@ -44,11 +46,14 @@ def up : Nat := 1
 def notMade : Nat := 2
 def shakeFailed : Nat := 4
 
-def reached (d : Dialing) : DialEvent → Nat
-  | .ask false => if !d.asked && d.phase == .clear then notMade else 0
-  | .shake .done => if d.phase == .shaking then up else 0
-  | .shake .failed => if d.phase == .shaking then shakeFailed else 0
-  | _ => 0
+/-- What the event reached, judged by what the connection was told after it. -/
+def reached (d : Dialing) (event : DialEvent) : Nat :=
+  let d' := d.step event
+  match event with
+  | .ask false => if !d.asked && d'.insecure == 1 then notMade else 0
+  | .shake .done => if d.phase == .shaking && d'.secured == 1 then up else 0
+  | .shake .failed => if d.phase == .shaking && d'.insecure == 1 then shakeFailed else 0
+  | .ask true | .read | .shake .more => 0
 
 def exploreDialing : Nat → Dialing → Bool × Nat
   | 0, d => (sound d, 0)
@@ -60,11 +65,11 @@ def exploreDialing : Nat → Dialing → Bool × Nat
 def tests : List (String × Bool) :=
   let (latestOk, kept) := exploreLookups 6 {}
   let (dialOk, seen) := exploreDialing 7 {}
-  [ ("dial: over every 6 lookups and connections, a connection goes to the last address found, "
+  [ ("dial: over every 6 lookups, a connection goes to the last address found, "
       ++ "and to none only before any was", latestOk),
     ("dial: the sequences keep an address through a lookup that found none", kept),
     ("dial: over every 7 events of a connection's TLS, it is told secured or insecure once at "
-      ++ "most, secured only once the handshake is done, and is given no bytes in the clear "
+      ++ "most, secured only once the handshake is done, insecure once it failed, and is given no bytes in the clear "
       ++ "once it asked for TLS", dialOk),
     ("dial: the sequences reach a session up, a session not made, and a handshake that fails",
       seen == up ||| notMade ||| shakeFailed),

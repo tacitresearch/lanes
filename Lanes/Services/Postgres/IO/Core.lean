@@ -36,8 +36,9 @@ a connection (`Driver.checkout_ms`).
 
 It connects to one host, in the clear or with TLS as `Conn.step` asks. The certificates to trust
 are read once a core, and the socket's bytes go where `Dial.route` says. A host given as a name is
-looked up again every `Client.Config.resolve_ms` on a thread of its own, never the core's, and a
-lookup that finds none keeps the address found before (`Dial.resolved`). More hosts and a kind of
+looked up once as the core starts, then again every `Client.Config.resolve_ms` on a thread of its
+own, never the core's, and a lookup that finds none keeps the address found before
+(`Dial.resolved`). More hosts and a kind of
 server to look for are `Lanes/Services/Postgres/IO/Client.lean`'s, which the driver on tasks then
 uses (`Postgres.Database`'s `loops` says which).
 -/
@@ -201,7 +202,7 @@ what the connection is told of it. -/
 def shake (line : Line Q A) (session : Tls.Session) : BaseIO (Line Q A × Option Conn.Event) := do
   let step ← session.handshake.toBaseIO
   let some line ← writeRaw line (← Channel.pending (some session))
-    | return (line, some (.insecure "the server closed the connection"))
+    | return ({ line with phase := .failed }, some (.insecure "the server closed the connection"))
   let phase := Dial.shaken (Dial.Shake.of step)
   let line := { line with phase }
   match phase, step with
@@ -515,19 +516,30 @@ def lookup (name : String) : BaseIO (Option ByteArray) := do
       | .v6 a => ⟨a.segments.toArray.foldl (fun (b : Array UInt8) (s : UInt16) =>
           (b.push (s >>> 8).toUInt8).push s.toUInt8) #[]⟩
 
-/-- Run `look` every `every_ms`, on a thread of its own, into `address` as `Dial.resolved`
-says, until `done` is set. -/
+/-- After every `every_ms`, at least 100, run `look` on a thread of its own, into `address` as
+`Dial.resolved` says, until `done` is set. -/
 def lookups (look : BaseIO (Option ByteArray)) (every_ms : Nat) (address : IO.Ref (Option ByteArray))
     (done : IO.Ref Bool) : BaseIO Unit := do
   discard <| IO.asTask (prio := .dedicated) do
     repeat
+      let mut waited := 0
+      while waited < max 100 every_ms && !(← done.get) do
+        IO.sleep 100
+        waited := waited + 100
       if ← done.get then break
       let found ← look
       address.modify (Dial.resolved · found)
-      let mut waited := 0
-      while waited < every_ms && !(← done.get) do
-        IO.sleep 100
-        waited := waited + 100
+
+/-- Where a core connects: an address, or a name looked up by `look` once now and then again
+by `lookups` until `done` is set. -/
+def resolving (look : String → BaseIO (Option ByteArray)) (target : Target) (every_ms : Nat)
+    (done : IO.Ref Bool) : BaseIO (IO.Ref (Option ByteArray)) := do
+  match target with
+  | .address bytes => IO.mkRef (some bytes)
+  | .name name =>
+    let address ← IO.mkRef (← look name)
+    lookups (look name) every_ms address done
+    pure address
 
 /-- The store on a core's loop, its connections to `target`: what `Http.serveCores` gives each
 core. With TLS the certificates to trust are read here, once, and a name is looked up off the
@@ -540,12 +552,7 @@ def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Back
     let cfg := st.pool.cfg
     let trusted ← if cfg.sslmode == .disable then pure none else some <$> Tls.Trusted.load cfg.trust
     let done ← IO.mkRef false
-    let address ← match target with
-      | .address bytes => IO.mkRef (some bytes)
-      | .name name => do
-        let address ← IO.mkRef (← lookup name)
-        lookups (lookup name) cfg.resolve_ms address done
-        pure address
+    let address ← resolving lookup target cfg.resolve_ms done
     let core : Core Q A := {
       store := st, seat, address, trusted, done, policy
       counts := ← st.counts.mapM (·.part)

@@ -28,12 +28,10 @@ theorem Lookups.latest_run (events : List Lookup) : (events.foldl Lookups.step {
   | cons e es ih =>
     intro l h
     apply ih
-    cases e with
-    | connect => exact h
-    | ended found =>
-      cases found with
-      | none => simpa [Lookups.step, Lookups.Latest, resolved_none] using h
-      | some a => simp [Lookups.step, Lookups.Latest, resolved]
+    obtain ⟨found⟩ := e
+    cases found with
+    | none => simpa [Lookups.step, Lookups.Latest, resolved_none] using h
+    | some a => simp [Lookups.step, Lookups.Latest, resolved]
 
 /-- Bytes the socket reads while the handshake runs go to the handshake, and never to the
 connection as they came. -/
@@ -48,9 +46,9 @@ theorem Dialing.sound_start : ({} : Dialing).Sound := by
 
 theorem Dialing.sound_step (d : Dialing) (event : DialEvent) (h : d.Sound) :
     (d.step event).Sound := by
-  obtain ⟨once, up, clear, asked, shook, before⟩ := h
+  obtain ⟨once, up, failed, clear, asked, shook, before⟩ := h
   obtain ⟨phase, ask, secured, insecure, clearAfter, shook'⟩ := d
-  simp only at once up clear asked shook before
+  simp only at once up failed clear asked shook before
   cases event with
   | ask made =>
     cases ask <;> cases phase <;> cases made <;>
@@ -63,7 +61,8 @@ theorem Dialing.sound_step (d : Dialing) (event : DialEvent) (h : d.Sound) :
       simp_all [Dialing.step, Dialing.Sound, Dialing.enter, shaken] <;> omega
 
 /-- In every run of a connection's TLS, it is told `secured` or `insecure` once at most,
-`secured` only once the handshake is done, and it is never given the socket's bytes as they
+`secured` only once the handshake is done, `insecure` once a session was not made or its
+handshake failed, and it is never given the socket's bytes as they
 came once it asked for TLS. -/
 theorem Dialing.sound_run (events : List DialEvent) : (events.foldl Dialing.step {}).Sound := by
   suffices ∀ d : Dialing, d.Sound → (events.foldl Dialing.step d).Sound from this _ sound_start

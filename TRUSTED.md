@@ -503,7 +503,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 274 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 568 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 575 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 102 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
@@ -518,8 +518,8 @@ the store `main` chooses, which makes a driver of each program started on it.
     the core's thread, with the certificates read once a core at its start. The socket's bytes go
     where `Dial.route` says, the phase is `Dial.begin`'s and `Dial.shaken`'s, and `secured` is
     told only with the session's peer and protocol.
-  - A host given as a name is looked up with `getaddrinfo` on a thread of its own, every
-    `resolve_ms` until the core stops, into one reference the core reads when it opens a
+  - A host given as a name is looked up with `getaddrinfo` as the core starts, then on a thread
+    of its own every `resolve_ms` (at least 100 ms) until the core stops, into one reference the core reads when it opens a
     connection, as `Dial.resolved` says.
   - On a core's loop, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
     checkin and expiry, and does what it answers. A connection's number is never used again. A
