@@ -168,7 +168,7 @@ def prepareTest : Async (List (String × Bool)) := do
     ("web: and not what was sent",
       requests.all fun r => !r.headers.any (·.1.toLower == "x-secret")) ]
 
-/-- `arrive` runs for at most `arriving_max` requests at once, each on a thread of its own: one
+/-- `arrive` runs for at most `offload_max` requests at once, each on a thread of its own: one
 more is answered `503` before its work begins, and once one is done the next is taken. -/
 def arriveTest : Async (List (String × Bool)) := do
   let entered ← IO.Promise.new
@@ -177,7 +177,7 @@ def arriveTest : Async (List (String × Bool)) := do
     entered.resolve ()
     let _ ← IO.wait release.result?
     return .error (.text "worked")
-  let server ← serve (Server.system mute) slugBridge { port := 0, arriving_max := 1 }
+  let server ← serve (Server.system mute) slugBridge { port := 0, offload_max := 1 }
     (arrive := some work)
   let some port := server.port | return [("web: the server reports its port", false)]
   let first ← IO.Promise.new
@@ -193,7 +193,7 @@ def arriveTest : Async (List (String × Bool)) := do
   let third ← fetch port "/c"
   server.stop
   return [
-    ("web: beyond arriving_max, a request whose work is in IO is answered 503 at once",
+    ("web: beyond offload_max, a request whose work is in IO is answered 503 at once",
       second.any (·.startsWith "HTTP/1.1 503") && first.endsWith "worked"
         && third.endsWith "worked") ]
 
