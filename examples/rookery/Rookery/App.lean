@@ -143,9 +143,15 @@ def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
 def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
   { idle_s := config.idle_s, absolute_s := config.absolute_s }
 
+/-- What changes a timeline, with the author's name: a post, a delete, a follow and an unfollow.
+Each instance's fan-out numbers them (`Feed.sequence`), and a timeline's stream is asked again
+once one is numbered after the last it was given. -/
+def feed : Feed String := { name := "timeline_events", payload := Jobs.Payload.text }
+
 def schema (config : Config) : Schema :=
   [members.table, posts.table, follows.table, windows.table, counters.table, keys.table,
     (Auth.Rows.Failures.table config.failures).table, (Auth.Rows.Sessions.table config.sessions).table]
+    ++ feed.tables
 
 /-! ## Requests and replies -/
 
@@ -243,7 +249,8 @@ inductive Reply where
   | unfollowed
   | noSuchAccount
   | tooManyFollows
-  | feed (posts : List Post)
+  /-- The posts, and the last event of `feed` numbered when they were read. -/
+  | feed (posts : List Post) (head : Int64)
   deriving DecidableEq, Repr, Hashable
 
 /-- What an API change is remembered by: a code and a number. -/
@@ -351,16 +358,18 @@ def post (at_s id : Int64) (n : String) (body : String) : Txn Reply := do
   if config.maxPosts ≤ kept.length then return .tooManyPosts
   if ← posts.insert { author := n, id, body, posted_s := at_s } then
     let _ ← windows.upsert { name := n, start_s, count := Int64.ofNat (count + 1) }
+    feed.publish id n
     return .posted id
   else .abort "the post's id is taken"
 
-def follow (n whom : String) : Txn Reply := do
+def follow (id : Int64) (n whom : String) : Txn Reply := do
   if whom = n then return .followed
   if (← follows.get [.text n, .text whom]).isSome then return .followed
   if (← members.get [.text whom]).isNone then return .noSuchAccount
   let following ← follows.scan { table := follows.table, eq := [.text n], limit := config.maxFollows }
   if config.maxFollows ≤ following.length then return .tooManyFollows
   let _ ← follows.insert { follower := n, followee := whom }
+  feed.publish id n
   return .followed
 
 /-- The newest posts of a member, at most `timelineMax`: by time, then by id. -/
@@ -375,16 +384,23 @@ def timeline (n : String) : Query (List Post) := do
   return (each.flatten.mergeSort fun x y => older (y.posted_s, y.id) (x.posted_s, x.id)).take
     config.timelineMax
 
+/-- The timeline of `n`, and the feed's head. -/
+def timelineReply (n : String) : Query Reply := do
+  return .feed (← timeline config n) (← feed.head)
+
 /-- What `n`, signed in, asks. `id` is the call's fresh id. -/
 def act (at_s id : Int64) (n : String) : Action → Txn Reply
   | .post body => post config at_s id n body.val
-  | .delete id => do
-    if ← posts.delete [.text n, .int id] then return .deleted else return .notYours
-  | .follow whom => follow config n whom.val
+  | .delete post => do
+    if ← posts.delete [.text n, .int post] then
+      feed.publish id n
+      return .deleted
+    else return .notYours
+  | .follow whom => follow config id n whom.val
   | .unfollow whom => do
-    let _ ← follows.delete [.text n, .text whom.val]
+    if ← follows.delete [.text n, .text whom.val] then feed.publish id n
     return .unfollowed
-  | .timeline => .feed <$> (timeline config n).txn
+  | .timeline => (timelineReply config n).txn
 
 /-- An API change, acted on once for its `seq`; the key of the one before is forgotten. -/
 def change (at_s id : Int64) (n : String) (m : Member) (seq : Int64) (op : Action) : Txn Reply := do
@@ -409,9 +425,9 @@ def api (at_s id : Int64) (n : String) (token seq : Int64) (op : Action) : Txn R
 def apiTimeline (n : String) (token : Int64) : Query Reply := do
   match ← bearer n token with
   | none => return .badToken
-  | some _ => .feed <$> timeline config n
+  | some _ => timelineReply config n
 
-def profile (n : String) : Query Reply := .feed <$> postsOf config n
+def profile (n : String) : Query Reply := do return .feed (← postsOf config n) (← feed.head)
 
 def run (at_s id : Int64) : Request → Txn Reply
   | .signUp n hash bot => signUp config n.val hash bot

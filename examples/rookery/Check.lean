@@ -166,7 +166,7 @@ def social : Script :=
 
 def feedIds (r : Option Reply) : List Int64 :=
   match r with
-  | some (.feed ps) => ps.map (·.id)
+  | some (.feed ps _) => ps.map (·.id)
   | _ => []
 
 def socialClaims : List (Check.Property W) :=
@@ -217,7 +217,7 @@ def abuseClaims : List (Check.Property W) :=
     .always "a session is no key to another account" fun w => (replyOf w 10).all (· == .noSession),
     .always "a session closed is closed" fun w => (replyOf w 13).all (· == .noSession),
     .sometimes "a lock lifts after its time" fun w => replyOf w 6 == some (.loggedIn 6 20),
-    .sometimes "a session is let in" fun w => (replyOf w 11).any fun | .feed _ => true | _ => false ]
+    .sometimes "a session is let in" fun w => (replyOf w 11).any fun | .feed _ _ => true | _ => false ]
 
 /-- A post, its answer lost, sent again with its `seq`, while the process restarts. -/
 def lost : Script :=
@@ -303,6 +303,11 @@ def pullAt (at_ms : Nat) : Http.Request :=
   let head := request .get ["timeline", "events"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] ""
   { Stream.tag (Stream.pull head 0 none) 3 with arrived_ms := at_ms }
 
+/-- A pull of the timeline's stream whose last event was `after`. -/
+def pullAfter (after : Option String) : Http.Request :=
+  let head := request .get ["timeline", "events"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] ""
+  Stream.tag (Stream.pull head 0 after) 3
+
 /-- The time a request is judged at in the system, in seconds. -/
 def judgedAt (r : Http.Request) : Option Int64 :=
   match decoded r with
@@ -325,7 +330,21 @@ def replyOn (r : Http.Request) : Option Reply :=
     | .error _ => none
   | _ => none
 
-def tests : List (String × Bool) :=
+def gate : List (String × Bool) :=
+  let other := request .get ["timeline"] [] ""
+  [ ("gate: a pull of the timeline's stream whose last event is the fan-out's head is answered "
+      ++ "nothing, without the store",
+      (Web.pulled 5 (pullAfter (some "5"))).any fun r => Stream.part r == .nothing),
+    ("gate: so is one whose last event is past the head, which another instance read first",
+      (Web.pulled 5 (pullAfter (some "6"))).isSome),
+    ("gate: one behind the head goes to the store", (Web.pulled 5 (pullAfter (some "4"))).isNone),
+    ("gate: one that has had no event goes to the store", (Web.pulled 5 (pullAfter none)).isNone),
+    ("gate: one whose last event is not a number goes to the store",
+      (Web.pulled 5 (pullAfter (some "x"))).isNone),
+    ("gate: a pull of another path goes to the system", (Web.pulled 5 (Stream.tag (Stream.pull other 0 (some "9")) 3)).isNone),
+    ("gate: a request that is not a pull goes to the system", (Web.pulled 5 other).isNone) ]
+
+def tests : List (String × Bool) := gate ++
   let csrf := Auth.formToken settings.keys (sessionOf ann 7)
   let hello : Body := ⟨"hello", rfl⟩
   [ ("bridge: a session's cookie makes a request of its account, whatever the form says",
@@ -391,7 +410,7 @@ def tests : List (String × Bool) :=
         && same (asked (pullAt (expires_s * 1000))) (.error notLoggedIn)),
     ("bridge: a pull read past the session row's idle lifetime is answered noSession",
       let ends_s := 1000 + Rookery.Check.config.idle_s
-      (replyOn (pullAt ((ends_s - 1) * 1000))).any (fun | .feed _ => true | _ => false)
+      (replyOn (pullAt ((ends_s - 1) * 1000))).any (fun | .feed _ _ => true | _ => false)
         && replyOn (pullAt (ends_s * 1000)) == some .noSession),
     ("bridge: a post too long is refused before it reaches the system",
       status (asked (webPost "post" [("body", String.ofList (List.replicate 281 'a')),

@@ -484,7 +484,7 @@ def encodeJson : Reply → Http.Response
   | .deleted => jsonOk [("deleted", toJson true)]
   | .followed => jsonOk [("following", toJson true)]
   | .unfollowed => jsonOk [("following", toJson false)]
-  | .feed posts => jsonOk [("posts", .arr (posts.map postJson).toArray)]
+  | .feed posts _ => jsonOk [("posts", .arr (posts.map postJson).toArray)]
   | .rateLimited => jsonError "too many posts in this window; wait and try again" 429
   | .tooManyPosts => jsonError "the account keeps as many posts as it may; delete one" 409
   | .tooManyFollows => jsonError "the account follows as many as it may" 409
@@ -494,10 +494,6 @@ def encodeJson : Reply → Http.Response
   | .stale => jsonError "a request with a later seq was already acted on" 409
   | .reused => jsonError "this seq was already used for another request" 422
   | _ => jsonError "not an answer the API gives" 500
-
-/-- What a timeline shows, as the id of the event that shows it: the same posts, the same id. -/
-def feedId (posts : List Post) : String :=
-  toString (hash (posts.map (·.id)))
 
 /-- An answer to a browser, for the account `name` the request was made as. -/
 def encodeHtml (s : Settings) (name : Name) : Reply → Http.Response
@@ -523,12 +519,20 @@ def encodeHtml (s : Settings) (name : Name) : Reply → Http.Response
   | .unfollowed => (fragment <span>"Not following."</span>).trigger posted
   | .noSuchAccount => fragment (Error "No such account.")
   | .tooManyFollows => fragment (Error "You follow as many as you may.")
-  | .feed posts => (fragment (Feed posts)).withHeader "event-id" (feedId posts)
+  | .feed posts head => (fragment (Feed posts)).withHeader "event-id" (toString head)
   | .badToken | .stale | .reused => forbidden
 
 /-- The requests that stream: the timeline as events. -/
 def streams (r : Http.Request) : Bool :=
   (Routes.timelineEvents.match? r).isSome
+
+/-- What a pull of the timeline's stream is answered without the store: nothing new, when the
+fan-out's `head` is no later than the last event the stream was given (its id, `Reply.feed`). -/
+def pulled (head : Nat) (r : Http.Request) : Option Http.Response :=
+  match Stream.msg? r with
+  | some (.pull _ _ (some after)) =>
+    if streams r && (after.toNat?.any (head ≤ ·)) then some { status := 200 } else none
+  | some (.pull _ _ none) | some (.piece ..) | none => none
 
 def bridge (s : Settings) : Bridge (Db.Relay.sig Ask Response) where
   decode := decode s

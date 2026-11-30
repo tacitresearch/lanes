@@ -627,6 +627,9 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The bridge checks a log-in's password against the stored hash it is given, and on PostgreSQL a log-in at a new cost stores the hash again. tested: `examples/rookery/Check.lean`, `examples/rookery/Rookery/Live.lean`
 - The hash a log-in's password is checked against is the one `arrive` read in a transaction of its own (`examples/rookery/Rookery/Serve.lean`), and a log-in whose transaction aborts is answered `503`. not proved
 - Its bridge reads the relay (`Http.Direct.Reads`), so what "Every application" claims of a handler's application holds of it. proved: `Rookery.bridge_reads`
+- A request writes the timeline's feed only by staging an event under its fresh id (`Feed.publish`), and numbers none. proved: `Rookery.run_good`
+- A pull of the timeline's stream is answered without the store when the fan-out's head is not past the last event the stream was given, and goes to the store otherwise; on PostgreSQL the stream shows a post as soon as it is made. tested: `examples/rookery/Check.lean`, `examples/rookery/Rookery/Live.lean`
+- limit: Every event asks every open stream's timeline again, whoever follows whom; and a stream with nothing new marks its session used only when an event is numbered.
 - limit: A log-in that arrives while another log-in stores the member's hash again at a new cost, or while the name's sign-up commits, is answered `503` and succeeds when sent again. No request changes a password.
 
 ## Shared expenses

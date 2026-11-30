@@ -71,11 +71,15 @@ def main (args : List String) : IO UInt32 := do
   let d : Serve.Deployment :=
     { config, settings
       server := { host := e.host, port := port.toUInt16, poll_ms := 500 } }
+  let client ← Postgres.Client.fromEnv ((e.database.map (·.reveal)).getD "")
   let database : Postgres.Database :=
-    { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv ((e.database.map (·.reveal)).getD ""))
+    { pool := ← Postgres.Pool.new client
       migrations := ← Postgres.Typed.readMigrations e.migrations
       source := some (← Postgres.Typed.Source.new ids) }
-  match ← (Serve.start database d).block with
+  let some channel := Postgres.Listen.Channel.of? feed.name
+    | IO.eprintln s!"rookery: {feed.name} is not a channel"; return 2
+  let listener ← Postgres.Listen.start { client, channel, retry_ms := 1000 }
+  match ← (Serve.start database d listener.wait).block with
   | .error problems =>
     IO.eprintln "rookery: not started: the database is not ready, or not as declared:"
     for p in problems do IO.eprintln s!"  {p}"
