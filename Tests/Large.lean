@@ -36,7 +36,7 @@ def tests : IO (List (String × Bool)) := do
     [(s!"election: {r.runs} random runs from seed {seed} on five nodes keep one leader",
       r.ok && r.runs == runs)]
   let cores ← timed "cores" fun _ =>
-    let (ok, states) := Tests.Cores.check inputs
+    let (ok, states) := Tests.Cores.check inputs (maxStates := 40000000)
     [(s!"cores: every run of {inputs} inputs and a restart on 2 cores is a run of the semantics ({states} states)", ok)]
   let election ← timed "election" fun _ =>
     let r := Tests.Election.check {} crashes
