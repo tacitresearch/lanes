@@ -42,7 +42,7 @@ flowchart LR
   runtime -- "answers come back<br/>as inputs" --> step
 ```
 
-- **An adapter** turns bytes into a typed input once (rule 2.2): a request, a message, a timer,
+- **An adapter** turns bytes into a typed input once, at the edge: a request, a message, a timer,
   a database's answer. Raw strings and secrets stay at the edge; the step sees facts.
 - **A step** decides, and nothing else. It cannot wait, lock or perform IO, so it can be run as
   a function, explored by the checker and proved.
@@ -61,9 +61,9 @@ flowchart LR
 | Slow work an adapter does | offloaded, off the core | its bound and deadline |
 
 Every queue, map and retry has a bound, and the spec says what happens at it: refuse, close or
-fail (rule 2.6). Between two steps the world may have changed; the checker finds what goes wrong
+fail. Between two steps the world may have changed; the checker finds what goes wrong
 there, and proofs show what cannot. `docs/ARCHITECTURE.md` has the model in full, and
-`AGENTS.md` the rules.
+`AGENTS.md` the design rules contributors follow.
 
 ## Feedback, from cheapest to strongest
 
