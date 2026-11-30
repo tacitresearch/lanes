@@ -41,9 +41,10 @@ never by another request: whether the server stops, the connections given to eac
 closed by it, each core's requests in flight, and the operators' counts (`Ops.part`).
 
 It serves requests in the clear or over TLS: a connection's session is made on its core's
-thread. A request's `arrive`, work it needs in IO before it enters, runs on a thread of its own,
-at most `offload_max` across the cores, and its result comes back to the core through a pipe of
-the core's (`Offload`). A request that streams, its pieces and its pulls enter the core's gate
+thread. Work in IO a core runs off its thread (`Core.offload`), a request's `arrive` among it,
+waits in one queue for one of `offloadThreads` threads the cores share, at most `offload_max`
+calls across the cores, and what it gave comes back to the core through a pipe of the core's
+(`Offload`). A request that streams, its pieces and its pulls enter the core's gate
 as `Streaming.ask` says, and a stream asks for its next part once the socket has taken what it
 wrote (`Streaming.sentDue`). Protocol switches are `Lanes/Web/IO/Server.lean`'s.
 -/
