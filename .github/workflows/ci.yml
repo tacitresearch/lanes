@@ -37,7 +37,8 @@ jobs:
   # Whether the change touches anything but prose: when a pull request or a merge queue's group
   # changes only documentation, `compile` still builds and lints (the lint checks the docs' links
   # and the generated files), and the other jobs are skipped. A push to main and a run by hand
-  # check everything. `examples/counter`'s Markdown must match `LanesCli/templates/app`, so it is code.
+  # check everything. `examples/counter`'s Markdown must match `LanesCli/templates/app`, so it is
+  # code.
   changes:
     runs-on: ubuntu-latest
     outputs:
