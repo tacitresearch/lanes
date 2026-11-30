@@ -64,6 +64,60 @@ theorem start_held (b : Bounds) (w : List C) :
     simp only [start, heldOf, Busy.held, answered, and_true]
     simp [List.take_append_drop]
 
+/-! ## What each call is answered -/
+
+/-- **A merged batch runs again alone exactly when it aborted or the store refused a
+statement**: never after a conflict, an unavailability or a lost `COMMIT`. -/
+theorem classify_alone_iff (r : Result (List A)) :
+    classify r = .alone ↔ (∃ why, r = .failed (.aborted why)) ∨ (∃ code, r = .failed (.error code)) := by
+  cases r with
+  | committed as => simp [classify]
+  | failed why => cases why <;> simp [classify]
+  | unknown => simp [classify]
+
+theorem answer_failed (why : Failure) (cs : List C) :
+    answer (.failed why) cs = cs.map fun c => (.answer c (.failed why) : Act C A) := rfl
+
+theorem answer_unknown (cs : List C) :
+    answer (.unknown : Result (List A)) cs = cs.map fun c => .answer c .unknown := rfl
+
+/-- A merged batch that ended so it is answered answers its calls with its result, and starts
+the queue. -/
+theorem finish_merged_answer (b : Bounds) (r : Result (List A)) (first : C) (rest waiting : List C)
+    (h : classify r = .answer) :
+    finish b r { running := { mode := .merged, first, rest }, waiting }
+      = ((start (A := A) b waiting).1, answer r (first :: rest) ++ (start b waiting).2) := by
+  simp only [finish, h]
+
+/-- A merged batch of several that aborted or was refused answers none yet and runs its first
+call alone. -/
+theorem finish_merged_alone (b : Bounds) (r : Result (List A)) (first c : C) (cs waiting : List C)
+    (h : classify r = .alone) :
+    finish b r { running := { mode := .merged, first, rest := c :: cs }, waiting }
+      = (some { running := { mode := .alone, first, rest := c :: cs }, waiting }, [.run [first]]) := by
+  simp only [finish, h]
+
+/-- A batch of one answers its call with its result, whatever it is, and starts the queue. -/
+theorem finish_merged_single (b : Bounds) (r : Result (List A)) (first : C) (waiting : List C) :
+    finish b r { running := { mode := .merged, first, rest := [] }, waiting }
+      = ((start (A := A) b waiting).1, answer r [first] ++ (start b waiting).2) := by
+  simp only [finish]
+  cases classify r <;> rfl
+
+/-- A call run alone is answered with its own result, and the next runs alone. -/
+theorem finish_alone_next (b : Bounds) (r : Result (List A)) (first c : C) (cs waiting : List C) :
+    finish b r { running := { mode := .alone, first, rest := c :: cs }, waiting }
+      = (some { running := { mode := .alone, first := c, rest := cs }, waiting },
+          answer r [first] ++ [.run [c]]) := rfl
+
+theorem finish_alone_last (b : Bounds) (r : Result (List A)) (first : C) (waiting : List C) :
+    finish b r { running := { mode := .alone, first, rest := [] }, waiting }
+      = ((start (A := A) b waiting).1, answer r [first] ++ (start b waiting).2) := rfl
+
+/-- A restart answers every call held unknown, in order. -/
+theorem restart_unknown (k : Busy C) :
+    restart (A := A) k = k.held.map fun c => .answer c .unknown := rfl
+
 /-! ## Each call is answered exactly once -/
 
 /-- An arriving call is held or answered, and every call held before is still held. -/
@@ -495,15 +549,24 @@ theorem finish_other (b : Bounds) {key key' : K} (r : Result (List A)) (s : Stat
   | some k => exact set_other _ _ h
 
 omit [LawfulBEq K] [LawfulHashable K] in
-/-- A restart of a process answers every call of every key, and leaves no key busy. -/
+/-- A restart of a process answers every call of every key unknown, and leaves no key busy. -/
 theorem restart_answers (s : State K C) :
-    answered (s.restart (A := A)).2 = s.keys.toList.flatMap (fun (_, k) => k.held)
+    (s.restart (A := A)).2 = (s.keys.toList.flatMap (fun (_, k) => k.held)).map
+        (fun c => .answer c .unknown)
       ∧ (s.restart (A := A)).1.keys.isEmpty := by
   refine ⟨?_, by simp [restart]⟩
   simp only [restart]
   induction s.keys.toList with
   | nil => rfl
-  | cons x xs ih => simp [ih, restart_answered]
+  | cons x xs ih => simp only [List.flatMap_cons, List.map_append, ← ih]; rfl
+
+/-- There are no more busy keys than calls held. -/
+theorem size_le_held (s : State K C) :
+    s.keys.size ≤ (s.keys.toList.flatMap (fun (_, k) => k.held)).length := by
+  rw [← Std.HashMap.length_toList]
+  induction s.keys.toList with
+  | nil => simp
+  | cons x xs ih => simp [Busy.held] at ih ⊢; omega
 
 end State
 

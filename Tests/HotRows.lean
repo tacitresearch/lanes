@@ -21,9 +21,12 @@ structure W where
   answered : List Nat := []
   refused : Nat := 0
   restarts : Nat := 0
-  /-- A restart found more than one call held. -/
+  /-- A restart found calls queued. -/
   restartedFull : Bool := false
-  /-- A committed answer carried another call's value, or a run was not the calls running. -/
+  /-- Calls whose transaction ended unknown: none may run again. -/
+  doubtful : List Nat := []
+  /-- An answer was not what its call's end gave, or a run was not the calls running, or ran a
+  doubtful call. -/
   wrong : Bool := false
   deriving DecidableEq, Hashable, Repr
 
@@ -35,17 +38,23 @@ def runs : Option (Busy Nat) → List Nat
   | some k => k.running.calls
   | none => []
 
-/-- Perform the acts on the ghost: an answer is recorded, and checked against its call. -/
-def perform (w : W) (next : Option (Busy Nat)) (acts : List (Act Nat Nat)) : W :=
+/-- Perform the acts on the ghost: an answer is recorded and checked with `ok`, and a run is
+checked against the calls running. -/
+def perform (w : W) (next : Option (Busy Nat)) (acts : List (Act Nat Nat))
+    (ok : Nat → Result Nat → Bool) : W :=
   acts.foldl (init := { w with key := next }) fun w act =>
     match act with
-    | .answer c r =>
-      let wrong := match r with
-        | .committed a => a != c
-        | .failed _ => false
-        | .unknown => false
-      { w with answered := w.answered ++ [c], wrong := w.wrong || wrong }
-    | .run cs => { w with wrong := w.wrong || cs != runs next }
+    | .answer c r => { w with answered := w.answered ++ [c], wrong := w.wrong || !ok c r }
+    | .run cs =>
+      { w with wrong := w.wrong || cs != runs next || cs.any w.doubtful.contains }
+
+/-- What a call of a transaction that ended with `r` may be answered: its own value, unknown
+where a commit gave it none, or the failure or unknown itself. -/
+def expected (r : Result (List Nat)) (c : Nat) (x : Result Nat) : Bool :=
+  match r with
+  | .committed as => x == .committed c || (x == .unknown && !as.contains c)
+  | .failed why => x == .failed why
+  | .unknown => x == .unknown
 
 /-- What the store may answer a transaction of `cs`: each value its call's, too few values,
 each failure, and unknown. -/
@@ -61,19 +70,20 @@ def model (finish : Machine) (calls restarts_max : Nat) : Model W String where
     let arrivals := if w.next < calls then
         let (next, acts) := HotRows.arrive bounds w.next w.key
         let refused := acts.any fun | .answer _ (.failed .unavailable) => true | _ => false
-        [("arrive", { perform w next acts with
+        [("arrive", { perform w next acts (fun _ x => x == .failed .unavailable) with
           next := w.next + 1, refused := w.refused + if refused then 1 else 0 })]
       else []
     let finishes := match w.key with
       | some k => (results k.running.calls).map fun (name, r) =>
         let (next, acts) := finish bounds r k
-        (name, perform w next acts)
+        let w := if r == .unknown then { w with doubtful := w.doubtful ++ k.running.calls } else w
+        (name, perform w next acts (expected r))
       | none => []
     let crashes := match w.key with
       | some k =>
         if w.restarts < restarts_max then
-          [("restart", { perform w none (HotRows.restart k) with
-            restarts := w.restarts + 1, restartedFull := w.restartedFull || k.held.length > 1 })]
+          [("restart", { perform w none (HotRows.restart k) (fun _ x => x == .unknown) with
+            restarts := w.restarts + 1, restartedFull := w.restartedFull || !k.waiting.isEmpty })]
         else []
       | none => []
     arrivals ++ finishes ++ crashes
@@ -91,7 +101,7 @@ def properties (finish : Machine) (calls : Nat) : List (Property W) :=
   [ .always "each call is answered at most once" fun w => w.answered.Nodup,
     .always "every call arrived is answered or held, and no other" fun w =>
       (w.answered ++ held w.key).mergeSort (· ≤ ·) == List.range w.next,
-    .always "each committed answer is its own call's, and each run is the calls running" fun w =>
+    .always "each answer is what its call's end gave, each run is the calls running, and no call runs again after its transaction ended unknown" fun w =>
       !w.wrong,
     .always "the queue never holds more than waiting_max" fun w =>
       match w.key with
@@ -129,6 +139,10 @@ def dropsRest : Machine := fun b r k =>
 def unbounded : Machine := fun b r k =>
   HotRows.finish { b with batch_max := 100, batch_pos := by decide } r k
 
+/-- A machine that runs again alone a batch whose `COMMIT` was lost. -/
+def rerunsUnknown : Machine := fun b r k =>
+  HotRows.finish b (if r == .unknown then .failed (.aborted "lost") else r) k
+
 /-! ## The batched program -/
 
 lanes_data structure Total where
@@ -154,10 +168,42 @@ def batched : Program (List Int64) (List Int64) := HotRows.program adds {} {}
 def runOn (db : Db) (qs : List Int64) : Except String (List Int64 × Db) :=
   (batched.handler.txnAt {} qs).run db
 
+lanes_data structure Mark where
+  id : Int64
+  seed : Int64
+  deriving DecidableEq, Repr, Hashable
+  table marks key id
+
+/-- A call that takes one id and writes a row under it, with its seed. -/
+def marking : Program Unit Int64 :=
+  { schema := [marks.table]
+    handler := { ids := 1, txnAt := fun c _ => do
+      discard <| marks.insert { id := c.id 0, seed := c.seed.toInt64 }
+      return c.id 0 } }
+
+/-- Three calls in one batch whose context's ids are 10, 11, …: the rows they wrote. -/
+def marked : Option (List Int64 × List Mark) :=
+  let ctx : Handler.Ctx (64 * 1) := { seed := 7, block := Vector.ofFn fun i => Int64.ofNat (i.val + 10) }
+  match ((HotRows.program marking {} {}).handler.txnAt ctx [(), (), ()]).run (Db.empty [marks.table]) with
+  | .ok (as, db) => some (as, (db.rows marks.table.name).filterMap marks.ofRow)
+  | .error _ => none
+
+def readTotal : Query Int64 := do
+  return ((← totals.query.get [.text "main"]).map (·.value)).getD 0
+
+def reads : Program Unit Int64 :=
+  { schema := [totals.table], handler := { txn := fun _ => readTotal.txn }
+    queries := fun _ => some ⟨readTotal, fun _ => rfl⟩ }
+
+def classified : List (Result (List Nat) × Then) :=
+  [ (.committed [], .answer), (.failed (.aborted "no"), .alone), (.failed (.error "54000"), .alone),
+    (.failed .conflict, .answer), (.failed .unavailable, .answer), (.unknown, .answer) ]
+
 def tests : List (String × Bool) :=
   let r := check HotRows.finish 7 2
   let dropped := check dropsRest 4 0
   let wide := check unbounded 5 0
+  let rerun := check rerunsUnknown 4 0
   let empty : Db := Db.empty [totals.table]
   let violated (r : Report W String) (name : String) := match r.failure with
     | some (.violated n _) => n == name
@@ -169,6 +215,10 @@ def tests : List (String × Bool) :=
       violated dropped "every call arrived is answered or held, and no other"),
     ("hot rows: a machine that batches past batch_max is caught",
       violated wide "a transaction runs at most batch_max calls"),
+    ("hot rows: a machine that runs again a batch whose COMMIT was lost is caught",
+      violated rerun "each answer is what its call's end gave, each run is the calls running, and no call runs again after its transaction ended unknown"),
+    ("hot rows: only an abort and a refused statement run a batch's calls again alone",
+      classified.all fun (r, t) => classify r == t),
     ("hot rows: a merged batch that aborted runs its first call alone, and answers none yet",
       HotRows.finish (A := Nat) bounds (.failed (.aborted "no")) ({ running := { mode := .merged, first := 0, rest := [1] } } : Busy Nat)
         == (some { running := { mode := .alone, first := 0, rest := [1] } }, [.run [0]])),
@@ -186,6 +236,14 @@ def tests : List (String × Bool) :=
     ("hot rows: a batch past batch_max aborts",
       match runOn empty (List.replicate 65 1) with
       | .ok _ => false
-      | .error _ => true) ]
+      | .error _ => true),
+    ("hot rows: each call of a batch has its own share of the batch's ids and its own seed",
+      match marked with
+      | some (as, rows) => as == [10, 11, 12] && rows.map (·.id) == [10, 11, 12]
+          && (rows.map (·.seed)).eraseDups.length == 3
+      | none => false),
+    ("hot rows: a batch of one that is a query is a query, and a larger batch is not",
+      ((HotRows.program reads {} {}).queries [()]).isSome
+        && ((HotRows.program reads {} {}).queries [(), ()]).isNone) ]
 
 end Tests.HotRows

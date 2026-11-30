@@ -8,71 +8,45 @@ public import Lanes.Db.Model
 public import Lanes.Db.Program
 public import Std.Data.HashMap
 
-/-!
-# Hot rows: the calls of one key one at a time, the queue behind one as one transaction
-
-Calls that write one row at `SERIALIZABLE` conflict with each other, and past a few hundred a
-second most fail at the retry bound (issue #545). A process that knows the row a call writes runs
-the calls of one key one at a time, and the calls queued behind the running one as one
-transaction of at most `batch_max`, merged by the application (`Merge`). The queue holds at most
-`waiting_max`; a call past it is refused, answered `failed unavailable` (rule 2.6). Every
-transaction stays `SERIALIZABLE`, and the store still retries a conflict with other processes
-and other keys.
-
-The machine of one key is `arrive`, `finish` and `restart`, pure; the runtime performs its
-`Act`s (`Lanes.Web.IO.HotRows`). A merged batch that aborted, or that the store refused,
-is run again one call at a time, in order, so that one call's abort fails only that call; a
-batch that failed by conflicts or unavailability at `attempts_max`, or whose result is unknown,
-answers every call of it so (`classify`). A restart answers every call held `unknown`.
-
-`program` is the application's program with batches for requests: what the store runs.
--/
+/-! Hot rows (issue #545): the calls of one key one at a time, those queued behind as one transaction. -/
 
 @[expose] public section
 
 namespace Lanes.Db.HotRows
 
-/-- How the calls a key runs run: merged into one transaction, or each alone, after a merged
-batch of them aborted. -/
 inductive Mode where
   | merged
   | alone
   deriving DecidableEq, Repr, Hashable
 
-/-- The calls a key runs: `first :: rest` as one transaction when merged; when alone, `first`,
-with `rest` to run alone after it, in order. -/
+/-- When alone, `first` runs and `rest` run alone after it, in order. -/
 structure Running (C : Type) where
   mode : Mode
   first : C
   rest : List C
   deriving DecidableEq, Repr, Hashable
 
-/-- A key with calls running and the calls queued behind them, oldest first. A key with none
-running is absent from `State`. -/
+/-- A key with none running is absent from `State`. -/
 structure Busy (C : Type) where
   running : Running C
   waiting : List C := []
   deriving DecidableEq, Repr, Hashable
 
 structure Bounds where
-  /-- Calls of one transaction, at most. -/
   batch_max : Nat := 64
   batch_pos : 0 < batch_max := by decide
-  /-- Calls queued behind a key's running ones, at most: one more is refused. -/
   waiting_max : Nat := 8192
 
-/-- What the runtime performs: run calls as one transaction, or answer a call. -/
 inductive Act (C A : Type) where
   | run (cs : List C)
   | answer (c : C) (r : Result A)
   deriving DecidableEq, Repr, Hashable
 
-/-- What a key does with a merged batch that ended so. -/
+/-- A merged batch that aborted, or whose statement the store refused, may have failed for one
+call's sake, so its calls run again alone. One whose `COMMIT` was lost may have committed, so
+none of its calls runs again. -/
 inductive Then where
-  /-- Answer every call of it. -/
   | answer
-  /-- Run its calls again, each alone, in order: it aborted, or the store refused a statement,
-  maybe for one call's sake. -/
   | alone
   deriving DecidableEq, Repr
 
@@ -86,33 +60,27 @@ def classify : Result (List A) → Then
   | .failed .unavailable => .answer
   | .unknown => .answer
 
-/-- The answers of calls run as one transaction that committed `as`, in order. A call it gave
-no answer for is answered unknown: the transaction committed. -/
+/-- A call the transaction gave no answer for is answered unknown: it committed. -/
 def committedEach : List C → List A → List (Act C A)
   | [], [] => []
   | [], _ :: _ => []
   | c :: cs, a :: as => .answer c (.committed a) :: committedEach cs as
   | c :: cs, [] => .answer c .unknown :: committedEach cs []
 
-/-- The answers of calls run as one transaction that ended with `r`. -/
 def answer (r : Result (List A)) (cs : List C) : List (Act C A) :=
   match r with
   | .committed as => committedEach cs as
   | .failed why => cs.map fun c => .answer c (.failed why)
   | .unknown => cs.map fun c => .answer c .unknown
 
-/-- The calls `cs` run as one transaction now. -/
 def Running.calls (r : Running C) : List C :=
   match r.mode with
   | .merged => r.first :: r.rest
   | .alone => [r.first]
 
-/-- Every call a key holds, in the order they are answered. -/
 def Busy.held (k : Busy C) : List C :=
   k.running.first :: k.running.rest ++ k.waiting
 
-/-- Start the oldest of `waiting`, as many as a batch holds, merged; a key with none waiting
-is idle. -/
 def start (b : Bounds) : List C → Option (Busy C) × List (Act C A)
   | [] => (none, [])
   | c :: cs =>
@@ -126,7 +94,6 @@ def arrive (b : Bounds) (c : C) : Option (Busy C) → Option (Busy C) × List (A
     if k.waiting.length < b.waiting_max then (some { k with waiting := k.waiting ++ [c] }, [])
     else (some k, [.answer c (.failed .unavailable)])
 
-/-- The key's running transaction ended with `r`. -/
 def finish (b : Bounds) (r : Result (List A)) (k : Busy C) : Option (Busy C) × List (Act C A) :=
   match k.running.mode with
   | .merged =>
@@ -149,14 +116,14 @@ def finish (b : Bounds) (r : Result (List A)) (k : Busy C) : Option (Busy C) × 
       let (next, acts) := start b k.waiting
       (next, answer r [k.running.first] ++ acts)
 
-/-- A restart answers every call held unknown: the running ones may have committed. -/
+/-- The process restarts: the running calls may have committed. -/
 def restart (k : Busy C) : List (Act C A) :=
   k.held.map fun c => .answer c .unknown
 
 /-! ## Every key of a process -/
 
-/-- The keys with calls running, each with its calls. Each holds at least one call, so there
-are no more of them than calls held. -/
+/-- Each key holds at least one call, so there are no more keys than calls held
+(`State.size_le_held`), which the gate bounds. -/
 structure State (K C : Type) [BEq K] [Hashable K] where
   keys : Std.HashMap K (Busy C) := {}
 
@@ -172,8 +139,8 @@ def arrive (b : Bounds) (key : K) (c : C) (s : State K C) : State K C × List (A
   let (next, acts) := HotRows.arrive b c s.keys[key]?
   (s.set key next, acts)
 
-/-- The running transaction of `key` ended with `r`. A key with none running has nothing to
-finish. -/
+/-- Only a key's own running transaction ends it, and a restart is of the whole process, so a
+key with none running is never finished. -/
 def finish (b : Bounds) (key : K) (r : Result (List A)) (s : State K C) :
     State K C × List (Act C A) :=
   match s.keys[key]? with
@@ -189,8 +156,6 @@ end State
 
 /-! ## What the store runs -/
 
-/-- How the calls of a batch run as one transaction, each at its own context. The default runs
-each call's transaction in turn. -/
 structure Merge {Q A : Type} (h : Handler Q A) where
   merge : List (Handler.Ctx h.ids × Q) → Txn (List A) := fun cqs => cqs.mapM fun (c, q) => h.txnAt c q
   /-- The application's obligation, which its axiom gate lists: a merged batch is its calls'
@@ -198,15 +163,6 @@ structure Merge {Q A : Type} (h : Handler Q A) where
   sound : ∀ cqs db, (merge cqs).run db = (cqs.mapM fun (c, q) => h.txnAt c q).run db := by
     intros; rfl
 
-/-- What an application gives for its hot rows. -/
-structure Config (K : Type) {Q A : Type} (p : Program Q A) where
-  /-- The key of the row a request writes, if it is one to queue by. -/
-  key : Q → Option K
-  merge : Merge p.handler := {}
-  bounds : Bounds := {}
-
-/-- The context of the call at position `i` of a batch: the batch's moment, a seed of its own,
-and its share of the batch's ids. -/
 def slice {ids n : Nat} (c : Handler.Ctx (n * ids)) (i : Fin n) : Handler.Ctx ids where
   now_ms := c.now_ms
   seed := c.seed + i.val.toUInt64 * 0x9E3779B97F4A7C15
@@ -215,15 +171,13 @@ def slice {ids n : Nat} (c : Handler.Ctx (n * ids)) (i : Fin n) : Handler.Ctx id
     rw [Nat.succ_mul] at this
     omega)
 
-/-- The contexts of a batch's calls from position `i`. -/
 def contexts {Q : Type} {ids n : Nat} (c : Handler.Ctx (n * ids)) : Nat → List Q → List (Handler.Ctx ids × Q)
   | _, [] => []
   | i, q :: qs => if h : i < n then (slice c ⟨i, h⟩, q) :: contexts c (i + 1) qs else []
 
 variable {Q : Type}
 
-/-- The transaction of a batch of `p`'s calls: a batch of one is the call's transaction, and a
-larger one the merged transaction of its calls. -/
+/-- A batch of one is the call's own transaction, so a query stays one. -/
 def batchTxn (p : Program Q A) (m : Merge p.handler) (b : Bounds)
     (c : Handler.Ctx (b.batch_max * p.handler.ids)) : List Q → Txn (List A)
   | [q] => (fun a => [a]) <$> p.handler.txnAt (slice c ⟨0, b.batch_pos⟩) q
@@ -231,8 +185,6 @@ def batchTxn (p : Program Q A) (m : Merge p.handler) (b : Bounds)
     if qs.length ≤ b.batch_max then m.merge (contexts c 0 qs)
     else .abort s!"a batch of {qs.length} calls, past batch_max {b.batch_max}"
 
-/-- The program `p` with a batch of at most `batch_max` calls for a request. A batch of one that
-is a query of `p` is a query. -/
 def program (p : Program Q A) (m : Merge p.handler) (b : Bounds) : Program (List Q) (List A) where
   schema := p.schema
   handler := { ids := b.batch_max * p.handler.ids, txnAt := batchTxn p m b }

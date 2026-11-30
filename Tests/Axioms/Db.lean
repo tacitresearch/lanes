@@ -193,6 +193,33 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.HotRows.steps_answers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.HotRows.steps_answers
 
+/-- info: 'Lanes.Db.HotRows.classify_alone_iff' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.classify_alone_iff
+
+/-- info: 'Lanes.Db.HotRows.answer_failed' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.answer_failed
+
+/-- info: 'Lanes.Db.HotRows.answer_unknown' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.answer_unknown
+
+/-- info: 'Lanes.Db.HotRows.finish_merged_answer' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.finish_merged_answer
+
+/-- info: 'Lanes.Db.HotRows.finish_merged_alone' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.finish_merged_alone
+
+/-- info: 'Lanes.Db.HotRows.finish_merged_single' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.finish_merged_single
+
+/-- info: 'Lanes.Db.HotRows.finish_alone_next' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.finish_alone_next
+
+/-- info: 'Lanes.Db.HotRows.finish_alone_last' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.finish_alone_last
+
+/-- info: 'Lanes.Db.HotRows.restart_unknown' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.restart_unknown
+
 /-- info: 'Lanes.Db.HotRows.State.arrive_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.HotRows.State.arrive_key
 
@@ -207,6 +234,9 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Db.HotRows.State.restart_answers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.HotRows.State.restart_answers
+
+/-- info: 'Lanes.Db.HotRows.State.size_le_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.State.size_le_held
 
 /-- info: 'Lanes.Db.HotRows.committedEach_zip' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Db.HotRows.committedEach_zip
