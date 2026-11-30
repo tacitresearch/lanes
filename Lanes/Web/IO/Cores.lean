@@ -895,7 +895,7 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
     inflight := ← (Array.range cores).mapM fun _ => IO.mkRef 0, offloaded := ← IO.mkRef 0
     jobs := ← Std.CloseableChannel.new (some (max 1 config.offload_max)) }
   if arrive.isSome then
-    for _ in [0:max 1 config.offloadThreads] do
+    for _ in [0:if config.offloadThreads == 0 then cores else config.offloadThreads] do
       discard <| BaseIO.asTask (prio := .dedicated) (Cores.worker shared)
   let root ← Ops.new config.ops
   let mut threads := #[]

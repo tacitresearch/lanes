@@ -63,7 +63,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 953 lines
+`Lanes/Web/IO/Server.lean`, 955 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -133,7 +133,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     most `offload_max` jobs. A thread skips a job after the stop or past its deadline, as
     `Offload.runs` decides. A thread that ran a job writes its outcome and its number to the
     core's `landed`, gives back its place, then wakes the core through the pipe. `offloadThreads`
-    of 0 starts one thread. A call's deadline is
+    of 0 starts as many threads as cores, at least one. A call's deadline is
     the moment it starts and `requestTimeout_ms`. The pipe is closed by the last of the core and
     the jobs to let it go, so no write reaches a closed or reused descriptor. The core starts,
     finishes, drops at the stop and expires each call as `Offload`'s functions decide, tells
