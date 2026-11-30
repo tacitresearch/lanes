@@ -466,7 +466,9 @@ def packageOf (root : System.FilePath) (file : String) : IO (Option (String × S
 /-- The backquoted names a line gives as proved: those after each `proved:`, up to the next
 status word. -/
 def provedNames (line : String) : List String :=
-  ((line.splitOn "proved:").drop 1).flatMap fun after =>
+  let pieces := line.splitOn "proved:"
+  (pieces.zip (pieces.drop 1)).flatMap fun (before, after) =>
+    if before.toList.getLast?.any Char.isAlpha || before.endsWith "not " then [] else
     let cut := [" tested:", " checked:", " trusted:", " trusts:", " measured:"].foldl
       (fun s marker => (s.splitOn marker).headD s) after
     ((cut.splitOn "`").zipIdx.filter fun (_, k) => k % 2 == 1).map (·.1)

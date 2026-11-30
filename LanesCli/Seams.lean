@@ -56,7 +56,8 @@ def catchAllPattern (pattern : String) : Bool :=
 /-- The name a handler of every exception binds (`catch _`, `catch e`, `catch _ : IO.Error`),
 from what comes before its `=>`. -/
 def caughtAs (before : String) : Option String :=
-  let words := (before.split Char.isWhitespace).toList.map (·.toString) |>.filter (· != "")
+  let words := ((before.replace ":" " : ").split Char.isWhitespace).toList.map (·.toString)
+    |>.filter (· != "")
   if !words.contains "catch" then none
   else match (words.reverse.takeWhile (· != "catch")).reverse with
     | [name] => if isName name then some name else none
@@ -69,7 +70,8 @@ def indent (line : String) : Nat :=
 def notPlain : List String :=
   ["if", "then", "else", "unless", "match", "with", "let", "have", "return", "break", "continue",
     "do", "for", "in", "while", "repeat", "try", "catch", "finally", "fun", "by", "where", "from",
-    "show", "suffices", "nomatch", "open", "set_option", "calc", "assert!", "dbg_trace"]
+    "show", "suffices", "nomatch", "open", "set_option", "calc", "assert!", "dbg_trace", "throw",
+    "throwThe", "exit"]
 
 /-- A statement of one line: no keyword that branches, binds or leaves, and nothing at its ends
 that would join it to the line above or below. -/
@@ -79,6 +81,7 @@ def isPlain (line : String) : Bool :=
   !text.isEmpty && !words.any notPlain.contains && !text.any ([';', '|', 'λ'].contains ·)
     && (text.splitOn ":=").length == 1 && (text.splitOn "=>").length == 1
     && (text.splitOn "←").length == (text.splitOn "(←").length
+    && (text.splitOn "<-").length == (text.splitOn "(<-").length
     && (text.front.isAlpha || text.front == '(')
     && (text.back.isAlphanum || [')', ']', '}', '"', '_', '\'', '!'].contains text.back)
 
