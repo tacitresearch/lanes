@@ -1,0 +1,253 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+import Lanes.Services.Sqlite.IO.Database
+import Lanes.Lib.Crypto.Digest
+import Tests.MemoryStore
+import Tests.Oracle.Service.Db
+
+/-!
+SQLite as `main` chooses it (`Lanes/Services/Sqlite/IO/Database.lean`): the tables it makes,
+migrates and refuses, its lifetime, its ids over two databases on one file and over two lives of
+a file, what a writer holding the file's lock does to its calls, and its calls served over HTTP
+on tasks.
+-/
+
+namespace Tests.Sqlite.Store
+
+open Lanes Lanes.Db Lanes.Http
+open Tests.MemoryStore (program asks get at0)
+open Tests.Oracle.Service.Typed (mark marks)
+
+def tempFile (name : String) : IO String := do
+  return ((← IO.FS.createTempDir) / name).toString
+
+def started {Q A : Type} (store : Sqlite.Database) (p : Program Q A) : IO (Except (List String) (Calls p)) :=
+  (Db.Store.start store p).block
+
+def refused {α : Type} : Except (List String) α → Bool
+  | .error problems => !problems.isEmpty
+  | .ok _ => false
+
+def problemsOf {α : Type} : Except (List String) α → List String
+  | .error problems => problems
+  | .ok _ => []
+
+/-- The SQL that makes `program`'s table, as a migration. -/
+def migration (t : Table) : String := String.intercalate ";\n" (Sqlite.Sql.create t) ++ ";\n"
+
+def tables : IO (List (String × Bool)) := do
+  let memory ← Sqlite.Database.open ":memory:"
+  let .ok calls ← started memory program
+    | return [("sqlite store: a program starts on a database in memory, which makes its tables", false)]
+  let added ← (calls.call .add).block
+  let read ← (calls.call .read).block
+  let aborted ← (calls.call .fail).block
+  let path ← tempFile "tables.db"
+  let bare ← Sqlite.Database.open path
+  let missing ← started bare program
+  let counts := Tests.Contract.counts.table
+  let migrated ← Sqlite.Database.open path [("0001_counts.sql", migration counts)]
+  let first ← started migrated program
+  let again ← started migrated program
+  let ranOnce ← match ← (migrated.onConnection fun s => s.exec (.statement { sql := "SELECT count(*) FROM lanes_migrations" })).block with
+    | some (.rows rows) => pure (rows == #[#[.int 1]])
+    | _ => pure false
+  let wider := { counts with columns := counts.columns ++ [{ name := "extra", ty := .int }] }
+  let refusedWider ← started migrated { program with schema := [wider] }
+  let refusedKey ← started migrated { program with schema := [{ counts with key := 2 }] }
+  let refusedType ← started migrated
+    { program with schema := [{ counts with columns := counts.columns.map ({ · with ty := .text }) }] }
+  let brokenPath ← tempFile "broken.db"
+  let broken ← Sqlite.Database.open brokenPath [("0001_bad.sql", "CREATE TABLE x (;\n")]
+  let badMigration ← started broken program
+  let other ← Sqlite.Session.open brokenPath 0
+  let lockFree ← other.exec (.begin false)
+  discard <| other.exec .rollback
+  -- Used after the check, so that its connection is not closed, which would roll back alone.
+  let brokenAgain ← started broken program
+  let refusedNull ← started migrated
+    { program with schema := [{ counts with columns := counts.columns.map ({ · with nullable := true }) }] }
+  let nocase ← Sqlite.Database.open (← tempFile "nocase.db")
+    [("0001_counts.sql", (migration counts).replace "COLLATE BINARY" "COLLATE NOCASE")]
+  let refusedCollation ← started nocase program
+  let pragmas ← (migrated.onConnection fun s => do
+    let mode ← s.exec (.statement { sql := "PRAGMA journal_mode" })
+    let sync ← s.exec (.statement { sql := "PRAGMA synchronous" })
+    return (mode, sync)).block
+  let emptyPath ← try discard <| Sqlite.Database.open ""; pure false catch _ => pure true
+  let tooMany ← started memory
+    ({ schema := [], handler := Tests.Memory.giving (memory.cfg.block + 1) } : Program Unit (List Int64))
+  for p in problemsOf missing ++ problemsOf refusedWider ++ problemsOf refusedKey ++ problemsOf refusedType do
+    IO.println s!"  {p}"
+  return [
+    ("sqlite store: a program's call commits, a query reads it, and a call that aborts fails",
+      added == .committed 1 && read == .committed 1 && aborted == .failed (.aborted "no")),
+    ("sqlite store: in memory its lifetime is the process, and a file's is durable",
+      Db.Store.lifetime memory == .process && Db.Store.lifetime bare == .durable),
+    ("sqlite store: a file without the program's table, and no migration that makes it, is refused",
+      problemsOf missing == ["table missing: counts"]),
+    ("sqlite store: a migration makes the table, and runs once however many programs start",
+      (first matches .ok _) && (again matches .ok _) && ranOnce),
+    ("sqlite store: a table held with another column, another key or another type is refused, as on PostgreSQL",
+      refused refusedWider && refused refusedKey && refused refusedType),
+    ("sqlite store: a migration that fails is refused, and its transaction is rolled back, the lock let go",
+      refused badMigration && refused brokenAgain && (match lockFree with | .rows _ => true | .error .. => false)),
+    ("sqlite store: a table held with a column of another nullability is refused", refused refusedNull),
+    ("sqlite store: a key compared by another collation than BINARY is refused",
+      problemsOf refusedCollation == ["column counts.name is compared by the collation NOCASE, not BINARY"]),
+    ("sqlite store: a file is in write-ahead logging, every commit on the disk before it is answered",
+      match pragmas with
+      | some (.rows mode, .rows sync) => mode == #[#[.text "wal"]] && sync == #[#[.int 2]]
+      | _ => false),
+    ("sqlite store: an empty path is refused", emptyPath),
+    ("sqlite store: a program whose calls take more ids than a block is refused", refused tooMany),
+    ("sqlite store: its calls are not served on loops", (WebStore.loops memory program) matches .error _) ]
+
+def marksProgram : Program Unit (List Int64 × Bool) := { schema := [marks], handler := mark }
+
+/-- Calls at once of each of `stores`: the ids of the calls that committed with every id free. -/
+def given (stores : List Sqlite.Database) (each : Nat) : IO (List Int64 × Nat) := do
+  let calls ← stores.mapM fun db => do
+    match ← started db marksProgram with
+    | .ok calls => return calls.call
+    | .error e => throw (IO.userError s!"sqlite store ids: {e}")
+  let tasks ← (calls.flatMap fun c => List.replicate each c).mapM fun c => IO.asTask (c ()).block
+  let results ← tasks.mapM fun t => IO.ofExcept t.get
+  return (results.flatMap fun | .committed (ids, true) => ids | _ => [],
+    results.countP fun | .committed (_, true) => true | _ => false)
+
+def ids : IO (List (String × Bool)) := do
+  let path ← tempFile "ids.db"
+  let m := [("0001_marks.sql", migration marks)]
+  let cfg : Sqlite.Config := { block := 8, attempts_max := 20 }
+  let a ← Sqlite.Database.open path m (cfg := cfg)
+  let b ← Sqlite.Database.open path m (cfg := cfg)
+  let (once, committed) ← given [a, b] 24
+  -- A life of the file after them, as a process started again is.
+  let c ← Sqlite.Database.open path m (cfg := cfg)
+  let (later, committedLater) ← given [c] 8
+  let all := once ++ later
+  let memory ← Sqlite.Database.open ":memory:" (begin := some at0)
+  let .ok calls ← started memory marksProgram | return [("sqlite store ids: starts in memory", false)]
+  let firstInMemory ← (calls.call ()).block
+  let late ← Sqlite.Database.open ":memory:" (begin := some ⟨Memory.begin_max - 1, by decide⟩)
+  let .ok lateCalls ← started late marksProgram | return [("sqlite store ids: starts in memory", false)]
+  let lateIds ← (lateCalls.call ()).block
+  let one ← Sqlite.Database.open (← tempFile "one.db") m (cfg := cfg)
+  let .ok oneCalls ← started one marksProgram | return [("sqlite store ids: starts on a file", false)]
+  let sequential ← (List.range 5).mapM fun _ => (oneCalls.call ()).block
+  return [
+    (s!"sqlite store ids: 48 calls of two databases on one file commit, each under two ids that were free",
+      committed == 48 && once.length == 96),
+    ("sqlite store ids: 8 calls of a later life of the file commit under ids no earlier call was given",
+      committedLater == 8 && all.length == 112 && all.eraseDups.length == all.length && all.all (0 < ·)),
+    ("sqlite store ids: a database in memory begins its ids where it is given",
+      firstInMemory == .committed ([1, 2], true)),
+    ("sqlite store ids: one that begins as late as it may begins there, with ids exact as JSON numbers",
+      match lateIds with
+      | .committed (l, true) => l.head? == some (Int64.ofNat (1 + (Memory.begin_max - 1) * Memory.block))
+          && l.all fun id => 0 < id && id < 9007199254740992
+      | _ => false),
+    ("sqlite store ids: calls one after another take the rest of a block, then a new one",
+      sequential == [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]].map fun ids => .committed (ids, true)) ]
+
+def locked : IO (List (String × Bool)) := do
+  let path ← tempFile "locked.db"
+  let db ← Sqlite.Database.open path [("0001_counts.sql", migration Tests.Contract.counts.table)]
+    (cfg := { busy_ms := 0, attempts_max := 2, backoff_ms := 1, backoffMax_ms := 1 })
+  let .ok calls ← started db program | return [("sqlite store: starts on a file", false)]
+  let holder ← Sqlite.Session.open path 0
+  discard <| holder.exec (.begin false)
+  let busy ← (calls.call .add).block
+  let read ← (calls.call .read).block
+  discard <| holder.exec .rollback
+  let after ← (calls.call .add).block
+  -- What was committed is read by the next life of the file.
+  let next ← Sqlite.Database.open path [("0001_counts.sql", migration Tests.Contract.counts.table)]
+  let .ok nextCalls ← started next program | return [("sqlite store: starts again on the file", false)]
+  let kept ← (nextCalls.call .read).block
+  return [
+    ("sqlite store: a call while another writer holds the lock fails as a conflict, after its attempts",
+      busy == .failed .conflict),
+    ("sqlite store: a query is not blocked by that writer", read == .committed 0),
+    ("sqlite store: once the lock is let go the call commits", after == .committed 1),
+    ("sqlite store: what a life of a file committed, the next reads", kept == .committed 1) ]
+
+def served : IO (List (String × Bool)) := do
+  let counts ← Counts.new
+  let store ← Sqlite.Database.open ":memory:" (counts := some counts)
+  let .ok running ← (serveProgram asks store program { port := 0, cores := 2 }).block
+    | return [("sqlite store: it is served", false)]
+  let some port := running.port | return [("sqlite store: the server reports its port", false)]
+  let added ← get port "add"
+  let read ← get port "read"
+  let tally := (← counts.read).get "add"
+  running.stop.block
+  return [
+    ("sqlite store: served on tasks, a call each request",
+      (running.served matches .tasks _) && added == (200, "1") && read == (200, "1")),
+    ("sqlite store: its calls are counted", tally.calls == 1 && tally.committed == 1) ]
+
+def recordedIn (db : Sqlite.Database) : IO (Option (Array (Array Sqlite.Value))) := do
+  match ← (db.onConnection fun s => s.exec (.statement { sql := "SELECT name, sha256 FROM lanes_migrations ORDER BY name" })).block with
+  | some (.rows rows) => return some rows
+  | some (.error ..) | none => return none
+
+/-- Each arm of the plan of a start's migrations (`Db.Migration.plan`), on a file. -/
+def hashes : IO (List (String × Bool)) := do
+  let counts := Tests.Contract.counts.table
+  let m1 := ("0001_counts.sql", migration counts)
+  let m2 := ("0002_extra.sql", "CREATE TABLE extra (k INTEGER NOT NULL PRIMARY KEY) STRICT;\n")
+  let m3 := ("0003_extra2.sql", "CREATE TABLE extra2 (k INTEGER NOT NULL PRIMARY KEY) STRICT;\n")
+  let edited := (m1.1, m1.2 ++ "-- changed\n")
+  let path ← tempFile "hashes.db"
+  let first ← started (← Sqlite.Database.open path [m1]) program
+  let recorded ← recordedIn (← Sqlite.Database.open path [m1])
+  let again ← started (← Sqlite.Database.open path [m1]) program
+  let changed ← started (← Sqlite.Database.open path [edited]) program
+  let added ← started (← Sqlite.Database.open path [m1, m2]) program
+  let both ← recordedIn (← Sqlite.Database.open path [m1, m2])
+  -- A refused start runs no migration, and lets go of the lock while its database lives.
+  let refusing ← Sqlite.Database.open path [edited, m2, m3]
+  let refusedBoth ← started refusing program
+  let probe ← Sqlite.Session.open path 0
+  let freeAfter ← probe.exec (.begin false)
+  discard <| probe.exec .rollback
+  let extraMade ← probe.exec (.statement { sql := "SELECT count(*) FROM sqlite_schema WHERE name = 'extra2'" })
+  let stillRecorded ← recordedIn refusing
+  let beforeHashes ← tempFile "old.db"
+  let s ← Sqlite.Session.open beforeHashes 0
+  for sql in ["CREATE TABLE lanes_migrations (name TEXT COLLATE BINARY NOT NULL PRIMARY KEY) STRICT",
+      s!"INSERT INTO lanes_migrations (name) VALUES ('{m1.1}')"] ++ Sqlite.Sql.create counts do
+    discard <| s.exec (.statement { sql })
+  let filled ← started (← Sqlite.Database.open beforeHashes [m1]) program
+  let filledHash ← recordedIn (← Sqlite.Database.open beforeHashes [m1])
+  let oldChanged ← started (← Sqlite.Database.open beforeHashes [edited]) program
+  let hashOf := fun (m : String × String) => Sqlite.Value.text (Sha256.hexOf m.2)
+  return [
+    ("sqlite migrations: a migration run is recorded with the hash of its text",
+      (first matches .ok _) && recorded == some #[#[.text m1.1, hashOf m1]]),
+    ("sqlite migrations: a start with the texts that ran runs none again", again matches .ok _),
+    ("sqlite migrations: a start whose migration that ran has changed is refused, naming it",
+      problemsOf changed == [Db.Migration.editedMessage m1.1]),
+    ("sqlite migrations: a new migration runs, and is recorded with its hash",
+      (added matches .ok _) && both == some #[#[.text m1.1, hashOf m1], #[.text m2.1, hashOf m2]]),
+    ("sqlite migrations: a refused start runs no migration, not even a new one, and lets go of the lock while its database lives",
+      problemsOf refusedBoth == [Db.Migration.editedMessage m1.1]
+        && (match freeAfter with | .rows _ => true | .error .. => false)
+        && (match extraMade with | .rows r => r == #[#[.int 0]] | .error .. => false)
+        && stillRecorded.isSome),
+    ("sqlite migrations: a file from before hashes gets the column, and the hash of the text as it is",
+      (filled matches .ok _) && filledHash == some #[#[.text m1.1, hashOf m1]]),
+    ("sqlite migrations: then a change to that migration is refused",
+      problemsOf oldChanged == [Db.Migration.editedMessage m1.1]),
+    ("sqlite migrations: a record not of a name and a hash, or a column count not 0 or 1, is refused",
+      (Sqlite.Store.migrationSteps true #[#[.int 1, .null]] [] matches .error _)
+        && Sqlite.Store.hashColumn #[#[.int 2]] == none) ]
+
+def live : IO (List (String × Bool)) :=
+  return (← tables) ++ (← ids) ++ (← locked) ++ (← served) ++ (← hashes)
+
+end Tests.Sqlite.Store

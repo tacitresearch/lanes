@@ -180,29 +180,21 @@ theorem lookup_replace (l : List (String × List Row)) (n m : String) (rows : Li
       simp only [hkn, Bool.false_eq_true, ↓reduceIte, Bool.false_or]
       split <;> simp_all
 
-theorem Db.rows_setRows (db : Db) (n m : String) (rows : List Row) :
-    (db.setRows n rows).rows m = if m = n then rows else db.rows m := by
+theorem Db.rows_setRows {db : Db} {n : String} (hn : db.holds n = true) (m : String)
+    (rows : List Row) : (db.setRows n rows).rows m = if m = n then rows else db.rows m := by
   unfold Db.setRows Db.rows
-  split
-  · rename_i hany
-    simp only [lookup_replace, hany, ↓reduceIte]
-    split <;> simp
-  · rename_i hany
-    simp only [Bool.not_eq_true, List.any_eq_false, beq_iff_eq] at hany
-    by_cases hm : m = n
-    · subst hm
-      have : db.tables.lookup m = none := by
-        rw [List.lookup_eq_none_iff]
-        intro p hp
-        have := hany p hp
-        simp only [bne_iff_ne, ne_eq]
-        exact fun h => this h.symm
-      simp [List.lookup_append, this, List.lookup]
-    · cases h : db.tables.lookup m with
-      | some rs => simp [List.lookup_append, h, hm]
-      | none =>
-        have : (m == n) = false := by simpa using hm
-        simp [List.lookup_append, h, hm, List.lookup, this]
+  simp only [lookup_replace, show db.tables.any (·.1 == n) = true from hn, ↓reduceIte]
+  split <;> simp
+
+theorem Db.holds_setRows (db : Db) (n m : String) (rows : List Row) :
+    (db.setRows n rows).holds m = db.holds m := by
+  unfold Db.setRows Db.holds
+  induction db.tables with
+  | nil => rfl
+  | cons p l ih =>
+    obtain ⟨k, rs⟩ := p
+    simp only [List.map_cons, List.any_cons]
+    split <;> simp_all
 
 /-- A valid operation answers what it answers on its table's rows; a write leaves those rows as
 `onRows` says, and every other table as it was. -/
@@ -212,10 +204,11 @@ theorem Op.rows_apply (o : Op) {db : Db} {r : o.Ret} {db' : Db} (h : o.apply db 
       else db.rows name := by
   unfold Op.apply at h
   split at h
-  · simp only [Except.ok.injEq, Prod.mk.injEq] at h
+  · rename_i hv
+    simp only [Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨-, rfl⟩ := h
     by_cases hw : o.writes = true
-    · simp [hw, Db.rows_setRows]
+    · simp [hw, Db.rows_setRows (Bool.and_eq_true_iff.mp hv).2]
     · simp [hw]
   · cases h
 
@@ -225,8 +218,44 @@ theorem Op.apply_ok (o : Op) {db : Db} {r : o.Ret} {db' : Db} (h : o.apply db = 
   split at h
   · rename_i hv
     simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    exact ⟨hv, h.1.symm⟩
+    exact ⟨(Bool.and_eq_true_iff.mp hv).1, h.1.symm⟩
   · cases h
+
+/-- **An operation runs only on a table the database holds**, and leaves the tables it holds as
+they were. -/
+theorem Op.apply_holds (o : Op) {db : Db} {r : o.Ret} {db' : Db} (h : o.apply db = .ok (r, db')) :
+    db.holds o.table.name = true ∧ ∀ name, db'.holds name = db.holds name := by
+  unfold Op.apply at h
+  split at h
+  · rename_i hv
+    simp only [Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h
+    refine ⟨(Bool.and_eq_true_iff.mp hv).2, fun name => ?_⟩
+    split
+    · exact Db.holds_setRows _ _ _ _
+    · rfl
+  · cases h
+
+/-- A transaction that commits leaves the tables the database holds as they were. -/
+theorem Txn.run_holds {α : Type} : ∀ (t : Txn α) {db : Db} {a : α} {db' : Db},
+    t.run db = .ok (a, db') → ∀ name, db'.holds name = db.holds name
+  | .pure _, _, _, _, h => by
+    simp only [Txn.run, Except.ok.injEq, Prod.mk.injEq] at h
+    rw [h.2]; exact fun _ => rfl
+  | .abort _, _, _, _, h => by cases h
+  | .op o k, db, a, db', h => by
+    unfold Txn.run at h
+    split at h
+    · rename_i r db₁ ho
+      intro name
+      rw [Txn.run_holds (k r) h name, (Op.apply_holds o ho).2 name]
+    · cases h
+
+/-- An operation on a table the database does not hold is refused. -/
+theorem Op.apply_unheld (o : Op) {db : Db} (h : db.holds o.table.name = false) :
+    ∃ why, o.apply db = .error why := by
+  unfold Op.apply
+  simp [h]
 
 theorem TableOf.decode_reads {α : Type} (t : TableOf α) (r : Row) : (t.decode r).Reads := by
   unfold TableOf.decode; split
@@ -889,10 +918,6 @@ theorem Op.onRows_sub (o : Op) (rows : List Row) :
       · exact .inl (List.mem_filter.mp hx).1
   | delete t k => exact .inl (List.mem_filter.mp hx).1
 
-/-- Every row of the table that reads back is a value `P` admits. -/
-def TableOf.Every {α : Type} (t : TableOf α) (P : α → Prop) (db : Db) : Prop :=
-  ∀ x ∈ db.rows t.table.name, ∀ a, t.ofRow x = some a → P a
-
 /-- An operation on the table, or on another one, that writes only values `P` admits keeps every
 row of the table admitted. -/
 theorem TableOf.every_apply {α : Type} (t : TableOf α) {P : α → Prop} (o : Op)
@@ -1028,5 +1053,63 @@ theorem Txn.All.and {α : Type} {P Q : Op → Prop} {t : Txn α} (hp : t.All P) 
   | op o k hpo _ ih =>
     cases hq with
     | op _ _ hqo hk => exact .op o k ⟨hpo, hqo⟩ fun r => ih r (hk r)
+
+/-! ## An upsert, then a get of its key -/
+
+theorem Table.clashes_none (t : Table) (h : t.indexes = []) (rows : List Row) (r : Row) :
+    t.clashes rows r = false := by
+  simp [Table.clashes, h]
+
+/-- Taking out key `k` after `r` of key `k` is put in is taking it out of the rows before. -/
+theorem Table.without_insertSorted (t : Table) {k r : Row} (hk : t.keyOf r = k) :
+    ∀ rows : List Row, t.without k (t.insertSorted r rows) = t.without k rows
+  | [] => by simp [Table.insertSorted, Table.without, Table.hasKey, hk]
+  | x :: rest => by
+    unfold Table.insertSorted
+    split
+    · simp [Table.without, Table.hasKey, hk]
+    · have ih := Table.without_insertSorted t hk rest
+      simp only [Table.without] at ih
+      simp only [Table.without, List.filter_cons, ih]
+
+theorem Table.find_insertSorted (t : Table) {k r : Row} (hk : t.keyOf r = k) :
+    ∀ rows : List Row, (∀ x ∈ rows, t.hasKey k x = false) →
+      (t.insertSorted r rows).find? (t.hasKey k) = some r
+  | [], _ => by simp [Table.insertSorted, Table.hasKey, hk]
+  | x :: rest, h => by
+    unfold Table.insertSorted
+    split
+    · simp [Table.hasKey, hk]
+    · have hx := h x (by simp)
+      rw [List.find?_cons, hx]
+      exact Table.find_insertSorted t hk rest fun y hy => h y (by simp [hy])
+
+theorem Table.find_insertSorted_without (t : Table) {k r : Row} (hk : t.keyOf r = k)
+    (rows : List Row) : (t.insertSorted r (t.without k rows)).find? (t.hasKey k) = some r :=
+  t.find_insertSorted hk _ fun x hx => by
+    simp only [Table.without, List.mem_filter, Bool.not_eq_eq_eq_not, Bool.not_true] at hx
+    exact hx.2
+
+theorem Db.setRows_setRows (db : Db) (n : String) (a b : List Row) :
+    (db.setRows n a).setRows n b = db.setRows n b := by
+  unfold Db.setRows
+  simp only [List.map_map, Db.mk.injEq]
+  apply List.map_congr_left
+  intro ⟨m, rs⟩ _
+  simp only [Function.comp]
+  split <;> simp_all
+
+/-- An upsert on a table with no unique index, valid and held, puts its row in place of its
+key's. -/
+theorem Op.apply_upsert_free {t : Table} {r : Row} {db : Db} (hi : t.indexes = [])
+    (hv : (Op.upsert t r).valid = true) (hh : db.holds t.name = true) :
+    (Op.upsert t r).apply db
+      = .ok (true, db.setRows t.name (t.insertSorted r (t.without (t.keyOf r) (db.rows t.name)))) := by
+  simp [Op.apply, hv, hh, Op.onRows, Op.table, Op.writes, Table.clashes_none t hi]
+
+theorem Op.apply_get_held {t : Table} {k : Row} {db : Db} (hv : (Op.get t k).valid = true)
+    (hh : db.holds t.name = true) :
+    (Op.get t k).apply db = .ok ((db.rows t.name).find? (t.hasKey k), db) := by
+  simp [Op.apply, hv, hh, Op.onRows, Op.table, Op.writes]
 
 end Lanes.Db

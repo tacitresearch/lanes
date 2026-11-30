@@ -11,7 +11,11 @@ public import Lanes.Check.SearchSound
 public import Lanes.Check.SystemSound
 public import Lanes.Db.Sound
 public import Lanes.Db.ContractSound
+public import Lanes.Db.HotRowsSound
+public import Lanes.Db.HubSound
 public import Lanes.Db.JobsSound
+public import Lanes.Db.MemorySound
+public import Lanes.Db.MigrationSound
 public import Lanes.Db.OnceSound
 public import Lanes.Db.ReadOnlySound
 public import Lanes.Db.RelaySound
@@ -23,6 +27,8 @@ public import Lanes.Lib.Encoding.Json.BasicSound
 public import Lanes.Lib.Encoding.Json.ParserSound
 public import Lanes.Lib.Encoding.Json.PrinterSound
 public import Lanes.Lib.LogSound
+public import Lanes.Lib.Net.ChannelSound
+public import Lanes.Lib.Net.DialSound
 public import Lanes.Lib.Net.UrlSound
 public import Lanes.Outside.Store.Sound
 public import Lanes.Proof.JoinSound
@@ -36,6 +42,8 @@ public import Lanes.Web.Auth.TokenSound
 public import Lanes.Web.Html.BasicSound
 public import Lanes.Web.Html.HtmxSound
 public import Lanes.Web.Http.AcceptSound
+public import Lanes.Web.Http.OffloadSound
+public import Lanes.Web.Http.StreamingSound
 public import Lanes.Web.Http.AdmitSound
 public import Lanes.Web.Http.DirectSound
 public import Lanes.Web.Http.ConnSound

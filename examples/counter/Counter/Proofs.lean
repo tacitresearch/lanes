@@ -14,14 +14,6 @@ namespace Counter
 
 open Lanes Lanes.Db
 
-/-- A count is between zero and the limit. -/
-def Count.Within (config : Config) (c : Count) : Prop :=
-  0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit
-
-/-- Every count of the table is between zero and the limit. -/
-def Within (config : Config) (db : Db) : Prop :=
-  counts.Every (Count.Within config) db
-
 variable {config : Config}
 
 theorem ofNat_within (name : String) {n : Nat} (h : n ≤ config.limit) :
@@ -39,6 +31,13 @@ theorem preserves : Preserves (handler config) (Within config) :=
     | increment =>
       txn_wp [handler, current]
       grind [Within, Count.Within, ofNat_within]
+
+/-- **The migration keeps the invariant**: on a database without counts it makes the table with
+none, so every count is within the limit. -/
+theorem first_keeps : first.Keeps (fun db => db.rows counts.table.name = []) (Within config) := by
+  intro db h x hx
+  simp only [Migration.rows_apply, first] at hx
+  split at hx <;> simp [Db.rows_create, h] at hx
 
 theorem within_empty : Within config (Db.empty schema) := by
   intro x hx

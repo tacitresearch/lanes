@@ -1,5 +1,7 @@
 import Reminders.Check
 import Reminders.Serve
+import Lanes.Services.Postgres
+import Lanes.Services.Postgres.Testing
 import Lanes.Testing
 
 /-!
@@ -56,17 +58,64 @@ def idOf (page : Option Http.Response) (work : String) : String :=
 def shown (b : Testing.Browser) (text : String) : Async Bool :=
   Testing.waitFor 8000 (every_ms := 50) do return Testing.shows (← b.get []) text
 
-def deployment (postgres : Postgres.Client.Config) (notifyPort : UInt16)
-    (migrations : List (String × String)) (provider : Testing.OAuth.Fake) : Serve.Deployment :=
+/-- Adding `runs` (`Reminders.runs_keeps`), checked on every database of three reminders made
+before it. -/
+def runsSearch : Find.Migration.Problem :=
+  .of runs [{ name := "no two reminders have one id", holds := fun db => Distinct (queue.jobsBeforeRuns db) }]
+    [{ name := "no two reminders have one id, with runs", holds := fun db => Distinct (Check.jobsOf db) }]
+    [queue.tableBeforeRuns]
+    (reaches := [{ name := "a reminder that has not run", holds := fun db => (Check.jobsOf db).any (·.runs == 0) }])
+    (only := [(queue.name, [("work", [.text "w"]), ("due_ms", [.int 5]), ("status", [.int 0, .int 2]),
+      ("attempts", [.int 1]), ("lease", [.int 0]), ("every_ms", [.int 0]), ("note", [.text ""])])])
+
+/-- The migrations make the declared tables: those `first` makes, then `runs`'s in place. -/
+def migrationsDeclared : Bool :=
+  let made := migrations.foldl (fun tables m => m.schema tables) []
+  made.length == schema.length && schema.all made.contains
+
+/-- `migrations/0001_reminders.sql` against `first`, on PostgreSQL, from the database without tables: what
+differs. -/
+def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do
+  let sql ← IO.FS.readFile "migrations/0001_reminders.sql"
+  let .ok s ← (Postgres.connect pg).block | return ["connects"]
+  let result ← (Postgres.Typed.runMigration s [] {} sql (first.schema [])).block
+  (s.close).block
+  return match result with
+    | .ok (catalog, got) => catalog ++ Postgres.Migration.differs first {} got
+    | .error e => [e]
+
+/-- `migrations/0002_runs.sql` against `runs`, on PostgreSQL, from each database the search tries:
+what differs. -/
+def runsCompared (pg : Postgres.Client.Config) : IO (List String) := do
+  let sql ← IO.FS.readFile "migrations/0002_runs.sql"
+  let .ok s ← (Postgres.connect pg).block | return ["connects"]
+  let p := runsSearch
+  let mut wrong := []
+  for sel in (Find.Migration.selections p.candidates p.rows_max).filter p.keyedSel do
+    let db := p.dbOf sel
+    match ← (Postgres.Typed.runMigration s [queue.tableBeforeRuns] db sql (runs.schema [queue.tableBeforeRuns])).block with
+    | .ok (catalog, got) => wrong := wrong ++ catalog ++ Postgres.Migration.differs runs db got
+    | .error e => wrong := wrong ++ [e]
+  (s.close).block
+  return wrong
+
+/-- The sequence the reminders' ids are drawn from, which a migration creates. -/
+def ids : Postgres.Sql.Sequence := {}
+
+/-- The store a process of the site starts on. -/
+def database (pg : Postgres.Client.Config) (migrations : List (String × String)) :
+    IO Postgres.Database := do
+  return { pool := ← Postgres.Pool.new pg, migrations, source := some (← Postgres.Typed.Source.new ids) }
+
+def deployment (notifyPort : UInt16) (provider : Testing.OAuth.Fake) : Serve.Deployment :=
   { config := { jobs := { attempts_max := 4, lease_ms := 3000, backoff_ms := 50, backoff_max_ms := 200 } }
     settings := { keys := .of (.of "the key of the test".toUTF8), origin, members := ["ada@example.com"]
                   providers := ["id"] }
     signIn := { providers := [(provider.oidc "id", provider.client origin "id")], secure := false
                 http := { timeout_ms := 5000 } }
     server := { port := 0 }
-    postgres
     notify := { host := "127.0.0.1", port := notifyPort, request := { method := .post, path := ["notify"] } }
-    attempt_ms := 1000, poll_ms := 50, migrations }
+    attempt_ms := 1000, poll_ms := 50 }
 
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
@@ -78,19 +127,23 @@ def live : IO (List (String × Bool)) := do
     { host, port := portText.toNat!.toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
   let migrations ← Postgres.Typed.readMigrations "migrations"
-  let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [Serve.ids]).block
+  let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [ids]).block
   unless errors.isEmpty do return [(s!"reminders on postgres: the table is dropped: {errors}", false)]
+  let differs := (← firstCompared pg) ++ (← runsCompared pg)
+  for d in differs.take 3 do IO.println s!"  {d}"
+  let compared := ("reminders: on PostgreSQL, migrations/0001_reminders.sql makes what `first` gives, and \
+    migrations/0002_runs.sql leaves what `runs` gives", differs.isEmpty)
   Lanes.block do
     let provider ← Testing.OAuth.Fake.start
-    try flow pg migrations provider finally provider.stop
+    return compared :: (← try flow pg migrations provider finally provider.stop)
 
 where
   flow (pg : Postgres.Client.Config) (migrations : List (String × String))
       (provider : Testing.OAuth.Fake) : Async (List (String × Bool)) := do
     let service ← serve (Server.system notify) notifyBridge { port := 0 }
     let some notifyPort := service.port | return [("the notification service reports its port", false)]
-    let d := deployment pg notifyPort migrations provider
-    let first ← Serve.start d
+    let d := deployment notifyPort provider
+    let first ← Serve.start (← database pg migrations) d
     let some port := first.server.port | return [("the server reports its port", false)]
     let b ← Testing.Browser.new port origin
     let signedOut ← b.get []
@@ -108,7 +161,7 @@ where
     discard <| b.submit listed ["cancel", idOf listed "later"]
     let cancelled ← shown b "later (cancelled)"
     first.stop
-    let again ← Serve.start d
+    let again ← Serve.start (← database pg migrations) d
     let some port := again.server.port | return [("the server reports its port again", false)]
     let restarted ← (b.at port).get []
     -- Time for a delivery that must not happen.
@@ -138,5 +191,7 @@ def main (args : List String) : IO UInt32 := do
       "reminders: checked beside the store's model and a service that refuses, answers unknown or never"
       delivered delivered.renderSystem,
     Lanes.Testing.Result.check "reminders: a reminder cancelled, and the bound on those that wait"
-      cancelled cancelled.renderSystem ]
+      cancelled cancelled.renderSystem,
+    (runsSearch.toSearch "reminders: adding runs keeps no two reminders under one id").result,
+    .ofBool .test "reminders: the migrations make the declared tables" migrationsDeclared ]
   Lanes.Testing.report args (checks ++ Lanes.Testing.Result.tests (← live))

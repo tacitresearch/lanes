@@ -163,6 +163,13 @@ theorem Backend.decodeBody_body (m : Backend) (h : m.Ok) : Backend.decodeBody m.
     simp only [Backend.tag, Backend.body]
     unfold Backend.decodeBody
     simp [whole_append (inverse_list16 inverse_u32) h]
+  | notificationResponse pid channel payload =>
+    obtain ⟨h1, h2⟩ := h
+    have hp : getParam (putParam (channel, payload)) = some ((channel, payload), []) := by
+      simpa using param_inverse (channel, payload) [] h2
+    simp only [Backend.tag, Backend.body]
+    unfold Backend.decodeBody
+    simp [whole, getU32_put pid _ h1, hp]
 
 /-! ## Frames -/
 

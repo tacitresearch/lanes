@@ -30,8 +30,8 @@ lake exe lanes stats       # the total no file holds: trusted lines
 
 - Run `lake build --wfail`, `lake test`, `lake exe lanesCheck` and `lake exe lanes lint` before
   calling a task done. CI runs them in that order, then `lint --fix` must change nothing, then a
-  generated app is built and tested, the small examples are built and checked, and
-  `examples/rookery` and `examples/expenses` run as jobs of their own. A pull request that
+  generated app is built and tested, the small examples are built and checked, the bench
+  (`bench/`) is built, and `examples/rookery` and `examples/expenses` run as jobs of their own. A pull request that
   changes only documentation is built and linted, and the other jobs are skipped (the `changes`
   job of `.github/workflows/ci.yml` says which files count).
 - A test that needs PostgreSQL runs when `LANES_POSTGRES=host:port` names one.
@@ -40,10 +40,11 @@ lake exe lanes stats       # the total no file holds: trusted lines
 - A test that cannot run for want of a server or a command answers `Testing.skip name need`.
   The run prints `SKIPPED` for it and counts it apart from the passes. `LANES_REQUIRE` names,
   separated by commas, what a run must not skip for (`Testing.Need`: `postgres`,
-  `postgres-tls`, `postgres-prepared`, `openssl`, `go`, `python`, `network`, or `all`): a skip
-  for one of them is a failure, and so is a name that is none of them. CI's `test` job
-  requires `openssl`, the `rookery` job `postgres`, and the nightly `services.yml` the three
-  of PostgreSQL and `openssl`.
+  `postgres-tls`, `postgres-prepared`, `psql`, `openssl`, `go`, `python`, `network`, or `all`):
+  a skip for one of them is a failure, and so is a name that is none of them. An application
+  names its own need with `.own` and in its `report`. CI's `test` job requires `openssl`, the
+  `rookery` job `postgres`, and the nightly `services.yml` the three of PostgreSQL, `psql` and
+  `openssl`.
 - **Small bounds on every pull request, large bounds on a schedule.** Each example's `lake
   test` takes under a minute, and a pull request's CI under ten minutes. A model-checking
   scenario has a small version in `lake test` and a large one run on a schedule. A small
@@ -51,6 +52,10 @@ lake exe lanes stats       # the total no file holds: trusted lines
   are exact: the fingerprinted mode is not a pull request's check. A check over its budget is
   made smaller, never moved to the schedule alone. *Why:* a check that takes ten minutes is run
   less, and bugs wait for it.
+- `lake exe lanesCheck --large` (`Tests/Large.lean`, nightly in `.github/workflows/large.yml`)
+  runs the large versions of checks and measures each default bound of `Tests/Bounds.lean`: a
+  case at it, one past it, and time linear up to it. `scripts/bounds.py` fails on a bound no test
+  names. A new large version goes in `Tests/Large.lean`.
 - Test programs print through `Lanes.Testing.report` (`Lanes/Testing/Run.lean`). A program
   exits 1 when a result failed and 2 when a model check passed but hit a bound, which is not a
   pass. `--json` (`lake test -- --json`, `lanes check --json`, `lanes lint --json`) prints one
@@ -89,19 +94,21 @@ Lint reads only text.
 - `no-sorry`: no `sorry`, `admit` or `sorryAx`.
 - `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`, `implemented_by`,
   `extern`, `native_decide`, `bv_decide`, `+native`, `ofReduceBool` and C appear only in files
-  `TRUSTED.md` lists with a line count.
+  `TRUSTED.md` lists with a line count, or, for C vendored as released, as third-party with its
+  version and SHA-256.
 - `trusted-size`: each trusted file has the line count `TRUSTED.md` gives.
 - `layering`: rule 1.6.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
   `README.md` and the comments of every Lean file.
 - `claims`: every name `docs/CLAIMS.md` gives after `proved:` is, in full, a name of an axiom gate
   (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`). A gate is a `#guard_msgs in #print
-  axioms` before any `#exit`. It expects Lean's answer about that name, with only the three
-  standard axioms. Its file is a root or
-  under a glob of its lakefile.
+  axioms` before any `#exit`, on one line. It expects Lean's answer about that name, with only
+  the three standard axioms. Its file is a root or under a glob of its lakefile. A `#print` or
+  `#guard_msgs` of a gate file in any other form is a finding.
 - `seams`: rule 5.12. A seam is a file in a directory `IO`, or, in executable code, a
   declaration named `classify`, `answer`, `interpret` or `again`. It has no arm and no `catch`
-  that takes every case (`| _ =>`, `| x =>`, `catch e =>`) beyond the number
+  that takes every case (`| _ =>`, `| x =>`, `catch e =>` that does not always end in `throw e`)
+  beyond the number
   `LanesCli/seams-baseline.txt` gives its file (issue #468). Name a function that classes
   another component's outcome one of the four.
 - `oracles`: `oracles/README.md` names an oracle, or why there is none, for every protocol
@@ -352,7 +359,7 @@ commit message), history. Older files are denser than this: write to the rule.
 
 - `import Lanes`: the API, executable code and the proof toolkit. It leaves out the services.
 - `import Lanes.Services.Postgres`: one service. `import Lanes.Services`: all of them with
-  their soundness theorems.
+  their soundness theorems, but SQLite, which brings C of its own (`Lanes/Services/README.md`).
 - `import Lanes.Proofs`: the framework's soundness theorems (the `…Sound` modules).
 - `import Lanes.Semantics`: the proof layer, which imports both. Tests and the examples' proofs
   import what they cite.
@@ -465,6 +472,19 @@ only a measurement finds it.
 
 Conventions:
 
+- Before proving that a handler or an actor keeps an invariant, search for a counterexample to
+  it (rule 5.1). Declare the search in the application's `Check.lean`: a `Find.Problem.of` (a
+  handler) or a `Find.Actor.Problem.of` (an actor), turned into a `Find.Search` with `toSearch`.
+  `lake test` runs it. The application's check executable runs it alone, with `find [name…]
+  [--rows N] [--work N] [--json]` (`lake exe check find` in the template, `lake exe rookeryCheck
+  find` in `examples/rookery`), and prints the state, the step and the clause broken
+  (`Find.command`). `--rows` is for a handler's search.
+  - A counterexample refutes the proof: the invariant is not inductive. Strengthen it, or fix
+    the code.
+  - A pass covers only the states, messages and contexts the search tried; the `limit:` lines of
+    the test kit in `docs/CLAIMS.md` say which. The proof is still the evidence (rule 5.8).
+  - A bound hit, or a run at bounds below the declared ones, is bounded, not a pass ("Build and
+    checks" gives its exit code). A bound raised above the declared one may pass.
 - Prove a per-actor invariant with `actor_invariant [myActor]`; it leaves the cases it cannot close
   as goals. It lifts to every system under every fault model (`System.invariant_of_actor`). The
   goals quantify over the step's context (`ctx`, the moment `t` of a recovery): an actor that
@@ -496,8 +516,11 @@ Each of these was weighed and decided. Reopen one only with new evidence.
 - **Actor state is volatile.** A restart resets every actor. Lanes keeps no journal, snapshot
   or replay of inputs.
 - **A system runs in one process.** Lanes has no clustering between processes.
-- **Actors run free on worker threads.** The scheduler refines the interleaving semantics and
-  keeps no single recorded order.
+- **Actors run on cores.** Each actor lives on one core for its life, stepped by that core's
+  thread alone, and a message to an actor of another core crosses through that core's bounded
+  mailbox (issue #415, the owner's decision). On the task-based runtime, which still serves
+  what has not moved to the loops (issue #559: views, `Runtime.start` itself), actors run free on worker threads. Neither keeps a
+  single recorded order.
 - **The core is the atomic step.** Interaction trees, fibers with shared memory, software
   transactional memory, session types and ownership or mode types were weighed against it and
   are not built: pure steps on single-owner state give their guarantees with proofs Lean checks
@@ -522,7 +545,12 @@ independent changes disjoint files; keep it that way.
   Escalate to the owner only what changes direction, costs money, needs the owner's accounts, or
   cannot be undone, each with the choice you would make. A question already answered stays
   answered.
-- Type no count: the line counts in `TRUSTED.md` are written by `lake exe lanes lint --fix`.
+- A remote ref moves under a worktree when another session fetches: the worktrees share one
+  repository. After a merge, never reset or rebase onto `origin/<branch>` by name; merge again.
+  Before a push, check that `git diff origin/<branch>...HEAD --stat` names only the change's
+  files.
+- Type no count: the line counts in `TRUSTED.md` are written by `lake exe lanes lint --fix`. It
+  also lowers the counts in `LanesCli/seams-baseline.txt`; a person adds the entry of a new file.
   Each generated line is about one file, and no committed file holds a total over the
   repository, so two branches that change different files merge without a conflict. A conflict
   in a generated line is resolved by taking either side and running it.

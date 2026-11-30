@@ -286,13 +286,14 @@ def byName (port : UInt16) : IO (List (String × Bool)) := do
         ++ #[("PGPASSWORD", none), ("PGSSLMODE", none), ("PGSERVICE", none)]
       let out ← IO.Process.output
         { cmd := "psql", args := #["-w", "-Atc", "SELECT current_user"], env }
-      pure (out.exitCode == 0 && out.stdout.trimAscii.toString == "lanes_scram")
-    else pure true
+      pure [("postgres live: psql reads the same variables and password file",
+        out.exitCode == 0 && out.stdout.trimAscii.toString == "lanes_scram")]
+    else Lanes.Testing.skip "postgres live: psql reads the same variables and password file" .psql
   IO.FS.removeDirAll dir
   return [
     ("postgres live: localhost by name, without TLS by default", named),
-    ("postgres live: libpq's variables and password file, as psql reads them",
-      fromEnv && libpq && settings.toOption.map (·.sslmode) == some .disable) ]
+    ("postgres live: libpq's variables and password file",
+      fromEnv && settings.toOption.map (·.sslmode) == some .disable) ] ++ libpq
 
 /-- One value the server gives a session opened with `cfg`. -/
 def ask (cfg : Client.Config) (sql : String) : IO (Option String) := do

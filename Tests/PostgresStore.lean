@@ -18,7 +18,7 @@ The other transaction here read one row and wrote another, and is prepared (`PRE
 TRANSACTION`, which `scripts/postgres-test-server` allows), so PostgreSQL can no longer cancel
 it: the call, which reads the row it wrote and writes the row it read, is the one rolled back.
 
-The driver's counts (`Typed.Counts`) are read after two calls at once that both read one row
+The driver's counts (`Db.Counts`) are read after two calls at once that both read one row
 before either writes it, so that one commits and a serialization failure rolls the other back:
 once with attempts to spare, and once with one attempt each.
 
@@ -72,7 +72,7 @@ def held_ms : Nat := 30
 /-- `follow` while a transaction that read `a` and wrote `b` is prepared, as a transaction is
 while its `COMMIT` is written to disk, and committed `held_ms` later: the call's result, and
 whether the other committed; `none` if the server allows no prepared transactions. -/
-def againstCommitting (cfg : Client.Config) (store : Typed.Store Unit Int64) :
+def againstCommitting (cfg : Client.Config) (store : Typed.Driver Unit Int64) :
     Async (Option (Result Int64 × Bool)) := do
   let .ok other ← connect cfg | return some (.failed .unavailable, false)
   discard <| other.exec (.begin .serializable)
@@ -97,7 +97,7 @@ def add : Handler Unit Int64 where
 /-- Two calls of `store` at once, each of which has read `a` before either writes it: another
 session holds the row until both wait for it, then lets go. The first to write commits, and the
 other's write is a serialization failure. -/
-def together (cfg : Client.Config) (store : Typed.Store Unit Int64) :
+def together (cfg : Client.Config) (store : Typed.Driver Unit Int64) :
     Async (List (Result Int64)) := do
   let .ok other ← connect cfg | return []
   discard <| other.exec (.begin .readCommitted)
@@ -159,8 +159,8 @@ def unsent : Async (List (String × Bool)) := do
   let pool ← Pool.new { host := "127.0.0.1", port := 1, sslmode := .disable, timeout_ms := 500
                         conn := { user := "lanes", database := "lanes_test" } }
   let handler : Handler Bool Int64 := { txn := fun commits => if commits then pure 5 else .abort "no" }
-  let counts ← Typed.Counts.new
-  let store : Typed.Store Bool Int64 := { pool, handler, counts := some counts, checkout_ms := 500 }
+  let counts ← Lanes.Db.Counts.new
+  let store : Typed.Driver Bool Int64 := { pool, handler, counts := some counts, checkout_ms := 500 }
   let results ← [true, false].mapM store.call
   let empty := (← pool.state.get).size == 0
   return [("postgres store: a transaction with no operation is answered without a connection, and counted",
@@ -174,10 +174,10 @@ lanes_data structure Missing where
 
 /-- A `get` of a table the database does not have, then `add`, on one pool. -/
 def refusedFirst (pool : Pool) : Async (Result Bool × Result Int64) := do
-  let missing : Typed.Store Unit Bool :=
+  let missing : Typed.Driver Unit Bool :=
     { pool, handler := { txn := fun () => do return (← missingTallies.get [.text "a"]).isSome } }
   let refused ← missing.call ()
-  let added ← ({ pool, handler := add } : Typed.Store Unit Int64).call ()
+  let added ← ({ pool, handler := add } : Typed.Driver Unit Int64).call ()
   return (refused, added)
 
 lanes_data structure Blob where
@@ -195,10 +195,10 @@ def keep : Handler Nat Bool where
 /-- Calls of `keep` one after another on a pool of one connection whose replies hold at most
 `replyBytes_max` bytes, and their counts. -/
 def kept (cfg : Client.Config) (replyBytes_max : Nat) (sizes : List Nat) :
-    Async (List (Result Bool) × Typed.Tally) := do
-  let counts ← Typed.Counts.new
+    Async (List (Result Bool) × Lanes.Db.Tally) := do
+  let counts ← Lanes.Db.Counts.new
   let pool ← Pool.new { cfg with conn := { cfg.conn with replyBytes_max } } { max := 1 }
-  let store : Typed.Store Nat Bool := { pool, handler := keep, counts := some counts }
+  let store : Typed.Driver Nat Bool := { pool, handler := keep, counts := some counts }
   let results ← sizes.mapM store.call
   return (results, (← counts.read).get "all")
 
@@ -211,9 +211,10 @@ def given : Handler Unit (List Int64) where
 
 /-- What eight calls, one after another, are given on a pool of two connections. -/
 def inTurn (cfg : Client.Config) : Async (List (Result (List Int64))) := do
-  let store : Typed.Store Unit (List Int64) :=
-    { pool := ← Pool.new cfg { max := 2 }, handler := given, ids := ← Typed.Source.new ids }
-  (List.range 8).mapM fun _ => store.call ()
+  let db : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (← Typed.Source.new ids) }
+  let .ok calls ← Db.Store.start db ({ schema := [], handler := given } : Db.Program _ _)
+    | return []
+  (List.range 8).mapM fun _ => calls.call ()
 
 lanes_data structure Mark where
   id : Int64
@@ -279,11 +280,11 @@ def live : IO (List (String × Bool)) := do
   let pool ← Pool.new cfg
   let some (followed, otherCommitted) ← (againstCommitting cfg { pool, handler := follow }).block
     | return unsent ++ (← Lanes.Testing.skip "postgres store" .postgresPrepared)
-  let counts ← Typed.Counts.new
+  let counts ← Lanes.Db.Counts.new
   let retried ← (together cfg { pool, handler := add, kind := fun _ => "add", counts := some counts }).block
   let once ← (together cfg
     { pool, handler := add, kind := fun _ => "once", counts := some counts, attempts_max := 1 }).block
-  let store : Typed.Store Ask String :=
+  let store : Typed.Driver Ask String :=
     { pool, handler := asked, queries, kind := fun q => if q matches .count then "count" else "asked", counts := some counts }
   let answers ← ([Ask.add, .count, .mode, .modeOfTransaction].mapM store.call).block
   let refused ← (writeInQuery cfg).block

@@ -41,7 +41,7 @@ def act (w : Wire) (actions : List Conn.Action) : IO Bool := do
         catch _ => failed := true
     | .reply id r => w.replies.modify (· ++ [(id, r)])
     | .close _ => try w.socket.close catch _ => pure ()
-    | .opened | .startTls => pure ()
+    | .opened | .startTls | .notified .. => pure ()
   return failed
 
 def tell (w : Wire) (e : Conn.Event) : IO Unit := do

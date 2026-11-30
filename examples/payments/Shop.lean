@@ -46,12 +46,12 @@ open Lanes Lanes.Db Lanes.Db.Jobs
 
 abbrev IntentId := String
 
-structure Charge where
+lanes_data structure Charge where
   order : Int64
   amount : Int64
   /-- When the order was placed, in milliseconds since the epoch. -/
   placed_ms : Int64
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 def chargePayload : Payload Charge :=
   (Payload.pair Payload.int64 (Payload.pair Payload.int64 Payload.int64 Payload.int64_colon)
@@ -103,16 +103,25 @@ def placed : Keys Bool := { name := "placed", payload := boolPayload }
 
 def schema : Schema := [orders.table, charges.table, placed.table]
 
+/-- The tables as `migrations/0001_shop.sql` makes them, before `runs`. -/
+def first : Db.Migration :=
+  { name := "0001_shop.sql", tables := [orders.table, charges.tableBeforeRuns, placed.table] }
+
+def runs : Db.Migration := charges.addRuns "0002_runs.sql"
+
+/-- The migrations of `migrations/`, as Lean sees them (`Shop.first_keeps`, `Shop.runs_keeps`). -/
+def migrations : List Db.Migration := [first, runs]
+
 abbrev Answer := Payments.Answer IntentId
 
 abbrev Webhook := Payments.Webhook IntentId Charge
 
-inductive Action where
+lanes_data inductive Action where
   /-- Place an order, under the customer's idempotency key. -/
   | place (key : String) (order amount : Int64)
   | webhook (w : Webhook)
   | status (order : Int64)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 inductive Reply where
   | placed
@@ -170,6 +179,11 @@ def handler : Handler Action Reply where
 def queries : Queries handler
   | .status order => some ⟨status order, fun _ => rfl⟩
   | _ => none
+
+/-- The job is under its order's key, and runs once. -/
+def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_ms = 0
+
+instance : DecidablePred Keyed := fun _ => inferInstanceAs (Decidable (_ = _ ∧ _ = _))
 
 /-! ## The worker -/
 
@@ -231,6 +245,10 @@ def store (config : Config) : Handler (Action ⊕ Req) (Reply ⊕ Ans Charge) :=
 
 def storeQueries (config : Config) : Queries (store config) :=
   besideQueries queries (charges.queries config.jobs)
+
+/-- What the shop runs on its store. -/
+def program (config : Config) : Program (Action ⊕ Req) (Reply ⊕ Ans Charge) :=
+  { schema, handler := store config, queries := storeQueries config }
 
 /-- The transactions that carry an event of the payment service: webhooks. -/
 def event : Action → Option Webhook

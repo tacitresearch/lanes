@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"os"
 	"sort"
@@ -218,7 +219,9 @@ func main() {
 	conns := flag.Int("c", 16, "connections")
 	duration := flag.Duration("d", 10*time.Second, "measured duration")
 	warmup := flag.Duration("warmup", time.Second, "unmeasured time before the measurement")
-	path := flag.String("path", "/", "request path; {conn} is the connection's number, from 0")
+	path := flag.String("path", "/", "request path; {conn} is the connection's number, from 0, and {key} a key drawn for each request")
+	keys := flag.Int("keys", 1, "the keys {key} is drawn from: 0 to keys - 1")
+	zipf := flag.Float64("zipf", 0, "draw {key} with Zipf's law of this exponent, above 1; 0 draws it uniformly")
 	asJSON := flag.Bool("json", false, "print one JSON line")
 	pid := flag.String("pid", "0", "the server's processes, separated by commas, whose CPU time, context switches and peak RSS to measure")
 	dbPid := flag.String("db-pid", "0", "a database's first process, whose CPU time and context switches, with its children's, to measure")
@@ -256,8 +259,21 @@ func main() {
 			if *closeEach {
 				connection = "Connection: close\r\n"
 			}
-			request := []byte("GET " + strings.ReplaceAll(*path, "{conn}", strconv.Itoa(w)) +
-				" HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: lanesbench\r\n" + connection + "\r\n")
+			target := strings.ReplaceAll(*path, "{conn}", strconv.Itoa(w))
+			rest := " HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: lanesbench\r\n" + connection + "\r\n"
+			request := []byte("GET " + target + rest)
+			drawn := strings.Contains(target, "{key}")
+			rng := rand.New(rand.NewPCG(uint64(w), 0x9e3779b97f4a7c15))
+			var z *rand.Zipf
+			if *zipf > 1 {
+				z = rand.NewZipf(rng, *zipf, 1, uint64(max(*keys, 1)-1))
+			}
+			draw := func() int {
+				if z != nil {
+					return int(z.Uint64())
+				}
+				return rng.IntN(max(*keys, 1))
+			}
 			var conn net.Conn
 			var reader *bufio.Reader
 			dial := func() bool {
@@ -278,6 +294,9 @@ func main() {
 			for !stop.Load() {
 				if conn == nil && !dial() {
 					continue
+				}
+				if drawn {
+					request = []byte("GET " + strings.ReplaceAll(target, "{key}", strconv.Itoa(draw())) + rest)
 				}
 				start := time.Now()
 				if _, err := conn.Write(request); err != nil {

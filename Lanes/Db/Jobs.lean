@@ -4,6 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Db.Migration
+public import Lanes.Data.Declare
 public import Lanes.Db.ReadOnly
 
 /-!
@@ -253,20 +255,20 @@ structure Config where
   deriving Repr
 
 /-- What the worker made of an attempt's answer. -/
-inductive Verdict where
+lanes_data inductive Verdict where
   | ok
   /-- A failure worth another attempt, or no answer. -/
   | retry (why : String)
   /-- A failure no attempt will mend. -/
   | fatal (why : String)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 /-- The answer to the attempt `lease` of job `id`. -/
-structure Outcome where
+lanes_data structure Outcome where
   id : Int64
   lease : Int64
   verdict : Verdict
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 namespace Config
 
@@ -327,6 +329,16 @@ variable {W : Type} (q : Queue W)
 
 def table : Table := { name := q.name, key := 1, columns, indexes := [byKey, byDue] }
 
+/-- The table as the jobs tables of applications made before `runs` declared it. -/
+def tableBeforeRuns : Table := { q.table with columns := columns.dropLast }
+
+/-- The migration, recorded as `name`, that adds `runs` to the table made before it, 0 in every
+job: `ALTER TABLE … ADD COLUMN runs bigint NOT NULL DEFAULT 0`. -/
+def addRuns (name : String) : Migration :=
+  .addColumn name q.tableBeforeRuns { name := "runs", ty := .int } (.int 0)
+
+theorem addRuns_tables (name : String) : (q.addRuns name).tables = [q.table] := rfl
+
 def toRow (j : Job W) : Row :=
   [.int j.id, .text j.key, .text (q.payload.encode j.work), .int j.due_ms, .int j.status.code,
    .int j.attempts, .int j.lease, .int j.every_ms, .text j.note, .int j.runs]
@@ -337,6 +349,10 @@ def ofRow : Row → Option (Job W)
     some { id, key, work := ← q.payload.decode work, due_ms, status := ← Status.ofCode status,
            attempts, lease, every_ms, note, runs }
   | _ => none
+
+/-- The jobs of a table made before `runs`, each read as a job that has not run. -/
+def jobsBeforeRuns (db : Db) : List (Job W) :=
+  (db.rows q.name).filterMap fun r => q.ofRow (r ++ [.int 0])
 
 theorem ofRow_toRow (j : Job W) : q.ofRow (q.toRow j) = some j := by
   simp [ofRow, toRow, q.payload.decode_encode, Status.ofCode_code]
@@ -418,12 +434,12 @@ end Queue
 
 /-! ## The worker's transactions -/
 
-inductive Req where
+lanes_data inductive Req where
   | due (now_ms : Int64) (limit : Nat)
   | claim (id now_ms : Int64)
   /-- Every outcome is recorded: its sender bounds the batch (`Worker.Config.finish_max`). -/
   | finish (now_ms : Int64) (outcomes : List Outcome)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 inductive Ans (W : Type) where
   | due (ids : List Int64)

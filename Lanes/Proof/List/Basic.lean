@@ -314,7 +314,6 @@ theorem dropWhile_append_singleton_of_neg {p : α → Bool} {a : α} (h : p a = 
   | nil => simp [List.dropWhile, h]
   | cons b l ih => simp only [List.cons_append, List.dropWhile_cons]; split <;> simp [ih]
 
-/-- A merge sort puts a new head after what is strictly below it. -/
 theorem mergeSort_cons_eq {le : α → α → Bool} (trans : ∀ a b c : α, le a b → le b c → le a c)
     (total : ∀ a b : α, le a b || le b a) (a : α) (l : List α) :
     (a :: l).mergeSort le = (l.mergeSort le).takeWhile (fun b => !le a b) ++
@@ -335,8 +334,6 @@ theorem mergeSort_cons_eq {le : α → α → Bool} (trans : ∀ a b c : α, le 
     | cons b l₂ => simp [above b List.mem_cons_self]
   rw [h, hl, take, drop]
 
-/-- A stable sort leaves last what nothing before it is above and everything after it is
-strictly below. -/
 theorem mergeSort_append_cons_of_le {le : α → α → Bool}
     (trans : ∀ a b c : α, le a b → le b c → le a c) (total : ∀ a b : α, le a b || le b a)
     {n : α} {before after : List α} (hb : ∀ x ∈ before, le x n) (ha : ∀ x ∈ after, !le n x) :
@@ -357,7 +354,6 @@ theorem mergeSort_append_cons_of_le {le : α → α → Bool}
       dropWhile_append_singleton_of_neg (p := fun b => !le a b) han]
     simp
 
-/-- The last of a sorted list is above the rest. -/
 theorem le_getLast?_of_pairwise {r : α → α → Prop} {l : List α} {x y : α} (h : l.Pairwise r)
     (hl : l.getLast? = some x) (hy : y ∈ l) : y = x ∨ r y x := by
   obtain ⟨ys, rfl⟩ := List.getLast?_eq_some_iff.mp hl
@@ -369,5 +365,30 @@ theorem getLast?_append_cons {l rest : List α} {a x : α} (h : rest.getLast? = 
     (l ++ a :: rest).getLast? = some x := by
   rw [List.getLast?_append, List.getLast?_cons, h]
   rfl
+
+theorem lookup_rekey {α β γ : Type} [BEq α] [LawfulBEq α] (l : List (α × β)) (g : α → γ) (n : α) :
+    (l.map fun x => (x.1, g x.1)).lookup n = if l.any (·.1 == n) then some (g n) else none := by
+  induction l with
+  | nil => simp
+  | cons hd tl ih =>
+    obtain ⟨k, b⟩ := hd
+    by_cases h : n = k
+    · subst h; simp
+    · have h1 : (n == k) = false := beq_eq_false_iff_ne.mpr h
+      have h2 : (k == n) = false := beq_eq_false_iff_ne.mpr (Ne.symm h)
+      simp only [List.map_cons, List.lookup, h1, List.any_cons, h2, Bool.false_or] at ih ⊢
+      exact ih
+
+theorem lookup_none {α β : Type} [BEq α] [LawfulBEq α] {l : List (α × β)} {n : α} (h : l.any (·.1 == n) = false) :
+    l.lookup n = none := by
+  induction l with
+  | nil => rfl
+  | cons hd tl ih =>
+    obtain ⟨k, b⟩ := hd
+    simp only [List.any_cons, Bool.or_eq_false_iff] at h
+    have h1 : (n == k) = false := by
+      have := h.1; simp only [beq_eq_false_iff_ne] at this ⊢; exact Ne.symm this
+    simp only [List.lookup, h1]
+    exact ih h.2
 
 end Lanes

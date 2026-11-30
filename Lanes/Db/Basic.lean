@@ -171,10 +171,11 @@ def empty (schema : Schema) : Db := { tables := schema.map (·.name, []) }
 
 def rows (db : Db) (name : String) : List Row := (db.tables.lookup name).getD []
 
+def holds (db : Db) (name : String) : Bool := db.tables.any (·.1 == name)
+
+/-- The rows of the table `name`, replaced; a database that does not hold it is left as it was. -/
 def setRows (db : Db) (name : String) (rows : List Row) : Db :=
-  if db.tables.any (·.1 == name) then
-    { tables := db.tables.map fun (n, rs) => if n == name then (n, rows) else (n, rs) }
-  else { tables := db.tables ++ [(name, rows)] }
+  { tables := db.tables.map fun (n, rs) => if n == name then (n, rows) else (n, rs) }
 
 end Db
 

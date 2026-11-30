@@ -168,7 +168,7 @@ def sendMessage (client : Client) (m : Mail.Message) : Async Answer := do
   | some env => send client env (Content.ofMessage m)
   | none => return .failed .recipients
 
-/-- An attempt of a job of an outbox (`Postgres.Typed.Worker.start`'s `perform`): the message
+/-- An attempt of a job of an outbox (`Db.Worker.start`'s `perform`): the message
 `render` makes of the job's work, sent once within the attempt's deadline. SMTP has no
 idempotency key, so the run is not sent; the job's id may be the message's id, which `render`
 chooses (`Mail.Message.messageId`), so that a message sent twice carries one id. -/

@@ -194,10 +194,14 @@ def seamTests (root : System.FilePath) : IO (List (String × Bool)) := do
   let lowered ← read root Seams.baselinePath
   write root "App/IO/Client.lean" (arms ++ "def m : Nat → Nat\n  | 0 => 0\n  | _ => 1\n")
   let over ← seams { fix := true }
+  let loweredStill ← read root Seams.baselinePath
+  write root Seams.baselinePath "App/IO/Client.lean 9\n=======\n"
+  let unreadable := (← seams { fix := true }).filter (·.1 == Seams.baselinePath) |>.map (·.2)
+  let keptText ← read root Seams.baselinePath
   let shapes := ["| _\n  =>", "| (_, _) =>", "| ⟨_, _⟩ =>", "| (_) =>", "| _n =>", "| n@_ =>",
     "| x =>", "| a, _ =>", "catch _e =>", "catch e =>", "catch _ : IO.Error =>", "catch _\n  =>"]
   let named := ["| none =>", "| .ok _ =>", "| some x =>", "| (a, b) =>", "| ⟨a, b⟩ =>", "| 0, _ =>",
-    "fun x =>", "fun _ =>", "a || b =>", "| [] =>", "| x :: _ =>"]
+    "| some \"http\" =>", "| some '\"' =>", "fun x =>", "fun _ =>", "a || b =>", "| [] =>", "| x :: _ =>"]
   return [
     ("lint seams: in a file of an `IO` directory, and in a declaration named `answer` of another, "
         ++ "an arm of only `_` and a `catch _` are findings; an arm that names a constructor, a "
@@ -211,14 +215,67 @@ def seamTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ("lint seams: a file over its baseline has every catch-all reported at its line, and "
         ++ "`--fix` raises no count",
       over == [("App/IO/Client.lean", 3), ("App/IO/Client.lean", 4), ("App/IO/Client.lean", 6),
-        ("App/IO/Client.lean", 10)] && (← read root Seams.baselinePath) == lowered),
+        ("App/IO/Client.lean", 10)] && loweredStill == lowered),
     ("lint seams: each shape that takes every case is one, where its `|` or `catch` is",
       shapes.all fun shape => Seams.catchAlls s!"match x with\n  | .a => 1\n  {shape} 2" == [3]),
     ("lint seams: a pattern that names a constructor, or takes a pair apart by name, is none",
       named.all fun shape => Seams.catchAlls s!"match x with\n  {shape} 2" == []),
+    ("lint seams: a `catch` of plain statements that ends in throwing again what it caught is "
+        ++ "none; any other is",
+      let handler (body : String) := Seams.catchAlls s!"def f : IO Unit := do\n  try g\n  catch e =>{body}\n  h\n"
+      let on (ls : List String) := handler (String.join (ls.map ("\n    " ++ ·)))
+      handler " throw e" == [] && on ["throw e"] == [] && on ["c a.b (x)", "throw e"] == []
+        && on ["for x in ← made.get do Loop.close x", "throw e"] == []
+        && on ["for x in (← made.get) do Loop.close x", "throw e"] == []
+        && [" c e", " throw other", " c; throw e", " if b then c else throw e",
+          " if b then pure (); throw e", " unless b do pure (); throw e",
+          " for x in xs do c; throw e", " c\n    throw e"].all (handler · == [3])
+        && [["if b then pure () else", "throw e"], ["match b with", "| true => pure ()", "| false =>", "throw e"],
+          ["let some _ := x", "| pure ()", "throw e"], ["let e := other", "throw e"],
+          ["let e ← other", "throw e"], ["e ← other", "throw e"], ["c", "if b then", "  throw e"],
+          ["if b then return", "throw e"], ["unless b do", "  throw e"], ["unless b do", "throw e"],
+          ["for x in xs do", "throw e"], ["for x in xs do c; d", "throw e"], ["c; d", "throw e"],
+          ["c <|>", "throw e"], ["c <|", "throw e"], ["c $", "throw e"], ["discard fun _", "throw e"],
+          ["set_option x true in", "throw e"], ["c", "  throw e"], ["throw e", "c"],
+          ["c", "<|> d", "throw e"], ["throw (IO.userError \"other\")", "throw e"],
+          ["throw other", "throw e"], ["throwThe IO.Error x", "throw e"],
+          ["IO.Process.exit 1", "throw e"], ["e <- other", "throw e"]].all (on · == [3])),
+    ("lint seams: a `catch` whose type follows its name with no space is read as one",
+      let typed (head body : String) :=
+        Seams.catchAlls s!"def f : IO Unit := do\n  try g\n  {head} =>\n    {body}\n"
+      typed "catch e: IO.Error" "IO.println \"swallowed\"" == [3]
+        && typed "catch e:IO.Error" "IO.println \"swallowed\"" == [3]
+        && typed "catch e: IO.Error" "throw e" == []),
+    ("lint seams: a line of the baseline that is no entry, or gives a path again, is unreadable",
+      Seams.parseBaseline "A 1\n<<<<<<< HEAD\nA 2\nB two\nC 3\n" == ([("A", 1), ("C", 3)], [2, 3, 4])),
+    ("lint seams: an unreadable baseline is a finding, and `--fix` leaves it",
+      unreadable == [2] && keptText == "App/IO/Client.lean 9\n=======\n"),
     ("lint seams: the baseline of this repository names files that exist, each with a count",
-      ← (Seams.parseBaseline (← IO.FS.readFile Seams.baselinePath)).allM fun (path, count) =>
+      ← (Seams.parseBaseline (← IO.FS.readFile Seams.baselinePath)).1.allM fun (path, count) =>
         return count > 0 && (← System.FilePath.pathExists ⟨path⟩))]
+
+def gateTests : List (String × Bool) :=
+  let gate (doc name : String) := gates s!"{doc}\n#guard_msgs in #print axioms {name}\n"
+  let none_ := "/-- info: 'A.x' does not depend on any axioms -/"
+  [ ("lint claims: a gate's answer is the docstring before it, about its name, a prime included",
+      gate none_ "A.x" == [("A.x", some [])]
+        && gate "/-- info: 'A.x'' depends on axioms: [propext,\n sorryAx] -/" "A.x'"
+          == [("A.x'", some ["sorryAx"])]
+        && gate none_ "A.y" == [("A.y", none)] && gate "" "A.x" == [("A.x", none)]),
+    ("lint claims: a gate in another form is found, and one in a comment or a string is not",
+      otherForms ("#guard_msgs (info) in #print axioms A.x\n#guard_msgs in\n#print axioms A.x\n"
+          ++ "  #guard_msgs in #print axioms A.x\n#guard_msgs in #print axioms A.x\n"
+          ++ "-- #print axioms A.x\ndef s := \"#print axioms A.x\"\n") == [1, 2, 3, 4]),
+    ("lint claims: a comment is not the docstring a gate expects",
+      let wrong := "/-- error: Unknown constant `A.x` -/"
+      [s!"{wrong}\n-- 'A.x' does not depend on any axioms", s!"{wrong}\n-- {none_}",
+        s!"{wrong}\n/- {none_} -/", s!"{wrong}\n/-\n{none_}\n-/", s!"{none_}\n{wrong}"].all fun doc =>
+        gate doc "A.x" == [("A.x", none)]),
+    ("lint claims: `improved` and `unproved` before a name are not `proved`",
+      !provedWithoutColon "improved `X`" && !provedWithoutColon "unproved `X`"
+        && provedWithoutColon "is proved `X`" && provedWithoutColon "Proved by `X`"
+        && provedNames "improved: `X`" == [] && provedNames "unproved: `X`" == []
+        && provedNames "not proved: `X`" == [] && provedNames "proved: `X`. tested: `Y`" == ["X"]) ]
 
 def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "lakefile.toml" "[[lean_lib]]\nname = \"Tests\"\nglobs = [\"Tests.+\"]\n"
@@ -275,6 +332,7 @@ def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
         ++ "so is a gate file its lakefile does not build",
       gateFindings == [("Tests/Axioms/Area.lean", "the gate of `Lanes.Area.missing` expects no "
           ++ "answer about its axioms, so it gates nothing"),
+        ("Tests/Axioms/Area.lean", "a gate is the one line `#guard_msgs in #print axioms X`"),
         ("Tests/Axioms/Bad.lean", "the gate of `Lanes.Bad.sorried` expects sorryAx (rule 5.5)"),
         ("loose/Loose/Axioms.lean", "`Loose.Axioms` is neither a root nor under a glob of its "
           ++ "lakefile, so no build checks its gates")]),
@@ -301,7 +359,7 @@ def tests : IO (List (String × Bool)) := do
   try
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
-      ++ (← wordTests eighth) ++ (← seamTests ninth)
+      ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
         && Generated.withCommas 1000000 == "1,000,000"),

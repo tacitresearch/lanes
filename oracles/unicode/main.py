@@ -11,7 +11,7 @@ not. Ops:
   code points from `start`, as `Lu26 Ps1`: each run and its length. A range that passes
   U+10FFFF is refused.
 - nfc, nfd: the text as `unicodedata.normalize` gives it in that form.
-- separators: the input is `start count`; the code points past ASCII among `count` from `start`
+- separators: the input is `start count`; the code points among `count` from `start`
   whose NFKD holds a character of ASCII that is no `atext`, a dot or U+3002, in decimal
   between spaces.
 
@@ -62,7 +62,7 @@ def separator_forms(text):
     start, count = int(fields[0]), int(fields[1])
     if start + count > 0x110000:
         raise Refused
-    return " ".join(str(c) for c in range(max(start, 128), start + count)
+    return " ".join(str(c) for c in range(start, start + count)
                     if SEPARATORS & set(unicodedata.normalize("NFKD", chr(c))))
 
 

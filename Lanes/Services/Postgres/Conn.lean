@@ -304,6 +304,8 @@ inductive Action where
   /-- Authenticated and ready for requests. -/
   | opened
   | reply (id : Nat) (reply : Reply)
+  /-- A `NOTIFY` on a channel the session listens on. -/
+  | notified (channel payload : String)
   | close (why : Closing)
   deriving DecidableEq
 
@@ -471,6 +473,7 @@ def onReply (c : Conn) (p : Pending) (rest : List Pending) : Backend → Conn ×
     | none => (c, [])
   | .bindComplete | .noData | .parameterDescription _ | .emptyQuery
   | .noticeResponse _ | .parameterStatus .. => (c, [])
+  | .notificationResponse _ channel payload => (c, [.notified channel payload])
   | .rowDescription columns => ({ c with queue := { p with columns := columns.map (·.name) } :: rest }, [])
   | .dataRow values =>
     if cfg.rows_max ≤ p.count ∨ cfg.replyBytes_max < p.bytes then
@@ -604,6 +607,7 @@ def onMessage (c : Conn) (m : Backend) : Conn × List Action :=
     | [] =>
       match m with
       | .noticeResponse _ | .parameterStatus .. => (c, [])
+      | .notificationResponse _ channel payload => (c, [.notified channel payload])
       | .errorResponse fields => fail c (.server fields)
       | _ => fail c .protocol
   | .closed => (c, [])

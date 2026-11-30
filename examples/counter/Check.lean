@@ -1,10 +1,13 @@
 import Lanes
 import Lanes.Testing
 import Counter.Web
+import Lanes.Services.Postgres
+import Lanes.Services.Postgres.Testing
 
 /-!
-`lake test`: the model check, the proofs, and, when `LANES_POSTGRES=host:port` names a
-PostgreSQL, the application on it.
+`lake test`: the model check, the search for a counterexample to the invariant, the proofs, the
+application on the store in memory, and, when `LANES_POSTGRES=host:port` names a PostgreSQL, the
+application on it.
 
 The model check runs the relay beside the store's model (`Lanes/Db/Model.lean`), on a small
 instance: a limit of 2 and three increments in any order, the process restarting once. The store
@@ -67,11 +70,39 @@ def check :=
       .sometimes "an increment is refused" fun w => w.driver.1.answered.any (!·.2.applied) ]
     {}
 
+/-- The invariant, tried from every small database that satisfies it, reachable or not: what a
+proof that `preserves` leaves unproved is looked for here first (rule 5.1). `lake exe check find`
+runs these alone, and `--rows`, `--work` and a name choose bounds and searches (`Find.command`).
+An actor's invariant is searched the same way, with `Find.Actor.Problem.of`. -/
+def searches : List Find.Search :=
+  [(Find.Problem.of (handler config) [{ name := "every count is within the limit", holds := Within config }]
+    schema (isQuery := fun q => (queries config q).isSome)).toSearch
+      "every transaction keeps every count within the limit",
+    (Find.Migration.Problem.of first [{ name := "no count", holds := fun db => db.rows counts.table.name = [] }]
+      [{ name := "every count is within the limit", holds := Within config }] []).toSearch
+      "the first migration keeps every count within the limit"]
+
+/-- `migrations/0001_counts.sql` against `first`, on PostgreSQL, from the database without
+tables: what differs. -/
+def firstCompared (pg : Postgres.Client.Config) : Async (List String) := do
+  let sql ← IO.FS.readFile "migrations/0001_counts.sql"
+  let .ok s ← Postgres.connect pg | return ["connects"]
+  let result ← Postgres.Typed.runMigration s [] {} sql (first.schema [])
+  s.close
+  return match result with
+    | .ok (catalog, got) => catalog ++ Postgres.Migration.differs first {} got
+    | .error e => [e]
+
 def fetch (port : UInt16) (method : Http.Method) (path : List String) : Async String := do
   let r ← Http.Client.exchange { host := "127.0.0.1", port, request := { method, path } } {}
   return (r.bind fun r => String.fromUTF8? r.body).getD ""
 
 def shows (page text : String) : Bool := (page.splitOn text).length > 1
+
+/-- The store a process of the application starts on: the database, counting its calls. -/
+def database (pg : Postgres.Client.Config) (migrations : List (String × String)) :
+    IO Postgres.Database := do
+  return { pool := ← Postgres.Pool.new pg, migrations, counts := some (← Db.Counts.new) }
 
 /-- The application on PostgreSQL, from tables that hold nothing: it counts, its metrics page
 shows the store's calls, it refuses to start on a table that differs from the declared one, and a
@@ -87,10 +118,11 @@ def live : IO (List (String × Bool)) := do
   Lanes.block do
     let errors ← Postgres.Typed.reset pg schema (migrations.map (·.1))
     unless errors.isEmpty do return [(s!"counter: the tables are dropped: {errors}", false)]
+    let compared ← firstCompared pg
     let starts ← [0, 1].mapM fun _ => IO.asTask (Postgres.Typed.prepare pg schema migrations).block
     let prepared ← starts.mapM fun t => (IO.wait t : IO _)
     let server : Http.ServerConfig := { port := 0, ops := { metricsPath := some "/metrics" } }
-    let .ok first ← Web.start pg migrations server config
+    let .ok first ← Web.start (← database pg migrations) server config
       | return [("counter: the migrations make the declared tables", false)]
     let some port := first.port | return [("counter: the server reports its port", false)]
     for _ in [0:3] do discard <| fetch port .post ["increment"]
@@ -98,25 +130,60 @@ def live : IO (List (String × Bool)) := do
     let metrics ← fetch port .get ["metrics"]
     first.stop
     let other := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
-    let refused ← Postgres.Typed.prepare pg [other] migrations
-    let .ok again ← Web.start pg migrations server config
+    let refused ← match ← Db.Store.start (← database pg migrations) { program config with schema := [other] } with
+      | .ok _ => pure false
+      | .error problems => pure !problems.isEmpty
+    let .ok again ← Web.start (← database pg migrations) server config
       | return [("counter: it starts again on the same tables", false)]
     let some port := again.port | return [("counter: the server reports its port again", false)]
     let kept ← fetch port .get ["count"]
     again.stop
     return [
+      ("counter: on PostgreSQL, migrations/0001_counts.sql makes what `first` gives", compared.isEmpty),
       ("counter: two instances started at once run the migrations once, and both may start",
         prepared.all fun | Except.ok [] => true | _ => false),
       ("counter: on PostgreSQL, three increments with a limit of 2 count to 2", shows counted "Count: 2"),
       ("counter: the metrics page counts the store's calls by kind",
         shows metrics "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 3\n"
           && shows metrics "lanes_store_calls_total{kind=\"read\"} 1\n"),
-      ("counter: it refuses to start on a table that differs from the declared one", !refused.isEmpty),
+      ("counter: it refuses to start on a table that differs from the declared one", refused),
       ("counter: a restart keeps the count", shows kept "Count: 2") ]
 
+/-- The application on the store in memory, which needs no database: it counts, its metrics page
+shows the store's calls, it refuses a table that differs from the one the store holds, and a new
+store holds no count. -/
+def inMemory : IO (List (String × Bool)) := Lanes.block do
+  let store ← Db.Memory.Database.new (counts := some (← Db.Counts.new)) (migrations := migrations)
+  let server : Http.ServerConfig := { port := 0, ops := { metricsPath := some "/metrics" } }
+  let .ok running ← Web.start store server config
+    | return [("counter: it starts on the store in memory", false)]
+  let some port := running.port | return [("counter: the server reports its port", false)]
+  for _ in [0:3] do discard <| fetch port .post ["increment"]
+  let counted ← fetch port .get ["count"]
+  let metrics ← fetch port .get ["metrics"]
+  running.stop
+  let other := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
+  let refused ← match ← Db.Store.start store { program config with schema := [other] } with
+    | .ok _ => pure false
+    | .error problems => pure !problems.isEmpty
+  let .ok fresh ← Web.start (← Db.Memory.Database.new) server config
+    | return [("counter: it starts on a new store in memory", false)]
+  let some port := fresh.port | return [("counter: the server reports its port again", false)]
+  let lost ← fetch port .get ["count"]
+  fresh.stop
+  return [
+    ("counter: in memory, three increments with a limit of 2 count to 2", shows counted "Count: 2"),
+    ("counter: in memory, the metrics page counts the store's calls by kind",
+      shows metrics "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 3\n"),
+    ("counter: in memory, a table that differs from the one the store holds is refused", refused),
+    ("counter: a new store in memory holds no count", shows lost "Count: 0") ]
+
 def main (args : List String) : IO UInt32 := do
+  if let some find := Find.command args searches then return ← find
   let report := check
   Testing.report args
     ([.check "the counter beside the store's model, with a limit of 2 and three increments" report
-        report.renderSystem,
-      ← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]] ++ Testing.Result.tests (← live))
+        report.renderSystem]
+    ++ searches.map (·.result)
+    ++ [← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]]
+    ++ Testing.Result.tests ((← inMemory) ++ (← live)))

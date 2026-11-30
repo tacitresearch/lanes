@@ -26,7 +26,7 @@ def exchange (a : Account) (key : String) (c : Create) (config : Client.Config :
     Async (Option Answer) := do
   return (← Client.exchange (call a key c) config).map interpret
 
-/-- An attempt of a job of an outbox (`Postgres.Typed.Worker.start`'s `perform`): the payment
+/-- An attempt of a job of an outbox (`Db.Worker.start`'s `perform`): the payment
 `render` makes of the job's work, under the run's key (`jobKey`), the same at every attempt of it,
 waiting for the attempt's deadline or the client's timeout, whichever is shorter. Nothing is
 sent, and the answer is `none`, once the wall clock is `key_ms` past `made_ms` of the work

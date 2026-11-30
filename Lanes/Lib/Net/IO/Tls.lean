@@ -12,7 +12,8 @@ TLS sessions, from OpenSSL (`native/tls.c`). They do no IO: what arrives from th
 to `feed`, and what `take` gives is sent to it, so they sit under any socket. A client's session
 (`Session.start`) always verifies the server's certificate, and the name it is for, except by
 `Session.startChain`, which PostgreSQL's `require` asks for. It may offer ALPN protocols, and
-gives the server's certificate for channel binding. A server's session (`Session.accept`)
+gives the server's certificate for channel binding. A client's session started from `Trusted`,
+certificates read once, reads no file. A server's session (`Session.accept`)
 presents an `Identity` and answers ALPN with `http/1.1` only. TLS 1.2 or 1.3.
 -/
 
@@ -57,8 +58,26 @@ def Session : Type := SessionImpl.type
 
 instance : Nonempty Session := SessionImpl.property
 
+opaque TrustedImpl : NonemptyType
+
+/-- The certificates of a `Trust`, read once and shared by the client sessions started from
+them, on any thread. -/
+def Trusted : Type := TrustedImpl.type
+
+instance : Nonempty Trusted := TrustedImpl.property
+
+@[extern "lanes_tls_trusted"]
+private opaque trusted (path : @& String) : IO Trusted
+
+/-- Read the certificates `trust` names. It throws, with OpenSSL's reason, when there is no such
+file or it holds no certificate. -/
+@[no_expose]
+def Trusted.load (trust : Trust) : IO Trusted := do
+  trusted (← trust.path).toString
+
 @[extern "lanes_tls_new"]
-private opaque new (trust host : @& String) (ip check : Bool) (alpn : @& ByteArray) : IO Session
+private opaque new (trusted : @& Trusted) (host : @& String) (ip check : Bool) (alpn : @& ByteArray) :
+    IO Session
 
 /-- ALPN protocols as TLS sends them, each after its length in a byte; none if one is empty or
 longer than 255 bytes. -/
@@ -72,10 +91,17 @@ is sent as no SNI, which RFC 6066 allows only for a name. -/
 def isAddress (host : String) : Bool :=
   (Ip.parse host).isSome
 
+/-- A session with the server `host` whose certificate must chain to `trusted`, and be for
+`host` unless `chainOnly`, as `Session.start` and `Session.startChain` say. It reads no file. -/
+@[no_expose]
+def Session.startTrusted (trusted : Trusted) (host : String) (alpn : List String := [])
+    (chainOnly : Bool := false) : IO Session := do
+  let some protocols := alpnWire alpn | throw (.userError "tls: an ALPN protocol is empty or too long")
+  new trusted host (isAddress host) (!chainOnly) protocols
+
 @[no_expose]
 private def begin (trust : Trust) (host : String) (check : Bool) (alpn : List String) : IO Session := do
-  let some protocols := alpnWire alpn | throw (.userError "tls: an ALPN protocol is empty or too long")
-  new (← trust.path).toString host (isAddress host) check protocols
+  Session.startTrusted (← Trusted.load trust) host alpn (!check)
 
 /-- A session with the server `host`, a name or an IP address, whose certificate must chain to
 `trust` and be for `host`, offering the ALPN protocols `alpn`. A name is also sent as SNI. -/
