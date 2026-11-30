@@ -48,8 +48,8 @@ thread. Work in IO a core runs off its thread (`Core.offload`), a request's `arr
 calls (`Seat.offload`) among it, waits in one queue for one of `offloadThreads` threads the cores
 share, at most `offload_max` calls across the cores, and what it gave comes back to the core
 through a pipe of the core's (`Offload`). A request that streams, its pieces and its pulls enter
-the core's gate as `Streaming.ask` says, and a stream asks for its next part once the socket has taken what it
-wrote (`Streaming.sentDue`). A request that may switch protocols (`Http.Upgrade`) and is answered
+the core's gate as `Streaming.ask` says, and a stream asks for its next part once the socket has
+taken what it wrote (`Streaming.sentDue`). A request that may switch protocols (`Http.Upgrade`) and is answered
 `101` gets its protocol's machine as the gate answers, by the id its head entered with
 (`Cores.Core.protos`); an output that answers that id goes to the machine from then on. The
 connection is handed to it when `Streaming.switches` says, and the machine outlives the socket
@@ -175,6 +175,9 @@ structure Behind (σ : Signature) where
   /-- When it next has work, on the monotonic clock. -/
   wakeAt : BaseIO (Option Nat)
   stop : BaseIO Unit
+  /-- For a request that is a read (`Http.View`): what asks for it under its id, whose response
+  comes back to the core as an answer to that id. `false`: nothing was asked. -/
+  read : Request → Option (ReqId → BaseIO Bool) := fun _ => none
 
 /-- The seat a store's driver is given at `place`: a reply of the store reaches the gate as
 `Direct.replied` reads it. -/
@@ -317,6 +320,8 @@ structure Core (σ : Signature) (up : Upgrade) where
   config : ServerConfig
   conn : Conn.Config
   gate : GateConfig
+  /-- The bounds of the reads, the gate of reads' share of `ServerConfig.reads`. -/
+  readGate : GateConfig
   bridge : Bridge σ
   loop : UInt32
   /-- The reading end of the pipe the acceptor gives this core its connections through. -/
@@ -331,6 +336,8 @@ structure Core (σ : Signature) (up : Upgrade) where
   protos : IO.Ref (Std.HashMap ReqId (Proto up.State))
   waiting : IO.Ref (Waiting (Response → BaseIO Unit))
   pending : IO.Ref Gate.Pending
+  /-- The reads that wait for their peek. -/
+  reads : IO.Ref Gate.Pending
   deadlines : IO.Ref (Std.HashMap ReqId Nat)
   held : IO.Ref Nat
   /-- The acceptor gives no more: it closed its end of `feed`, and every socket was read. -/
@@ -414,6 +421,29 @@ def perform (core : Core σ up) (acts : List (Gate.Act σ)) : BaseIO Bool := do
     | .disarm id => core.deadlines.modify (·.erase id)
   core.publish
   return refused
+
+/-- Do what the gate of reads decided; `ask` asks for the read it forwards. -/
+def performRead (core : Core σ up) (ask : ReqId → BaseIO Bool) (acts : List (Gate.Act readSig)) :
+    BaseIO Unit := do
+  for act in acts do
+    match act with
+    | .respond id response =>
+      if let some waiter ← core.waiting.modifyGet (·.answer id) then waiter response
+    | .forward id => unless ← ask id do core.todo (.gate (id, busy))
+    | .arm id =>
+      let due := (← core.now_ms.get) + core.readGate.requestTimeout_ms
+      core.deadlines.modify (·.insert id due)
+    | .disarm id => core.deadlines.modify (·.erase id)
+  core.publish
+
+/-- A read enters the gate of reads with an id from the same table as every request. -/
+def read (core : Core σ up) (ask : ReqId → BaseIO Bool) (answer : Response → BaseIO Unit) :
+    BaseIO Unit := do
+  let id ← core.waiting.modifyGet (·.wait answer)
+  let acts ← core.reads.modifyGet fun reads =>
+    let (reads, acts) := Gate.Pending.admit (σ := readSig) core.readGate Gate.acts reads id (.ok id)
+    (acts, reads)
+  core.performRead ask acts
 
 /-- Hand `request` to the gate, with what waits for its answer, which is given the id it
 entered with: that id. -/
@@ -803,20 +833,33 @@ def fed (core : Core σ up) : BaseIO Unit := do
 
 /-! ## The gate and the relay -/
 
+/-- A request enters the gate, or the gate of reads if it is a read. -/
 def arrive (core : Core σ up) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO Unit :=
-  discard <| core.enter request answer
+  match core.behind.read (core.bridge.prepare request) with
+  | some ask => core.read ask answer
+  | none => discard <| core.enter request answer
 
 /-- An output that answers the id of a head answered `101` goes to its protocol: the gate takes
 no answer to an id it has answered. -/
 def received (core : Core σ up) (answer : ReqId × Response) : BaseIO Unit := do
   if (← core.protos.get).contains answer.1 then return ← core.protoEvent answer.1 (.pushed answer.2)
+  if (← core.reads.get).contains answer.1 then
+    let acts ← core.reads.modifyGet fun reads =>
+      let (reads, acts) := Gate.Pending.receive (σ := readSig) Gate.acts reads answer
+      (acts, reads)
+    return ← core.performRead (fun _ => pure true) acts
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) := Gate.Pending.receive Gate.acts pending answer
     (acts, pending)
   discard <| core.perform acts
 
 def expire (core : Core σ up) (id : ReqId) : BaseIO Unit := do
+  if (← core.reads.get).contains id then
+    let acts ← core.reads.modifyGet fun reads =>
+      let (reads, acts) := Gate.Pending.expire (σ := readSig) Gate.acts reads id
+      (acts, reads)
+    return ← core.performRead (fun _ => pure true) (.disarm id :: acts)
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) := Gate.Pending.expire Gate.acts pending id
     (acts, pending)
@@ -874,6 +917,7 @@ def halt (core : Core σ up) : BaseIO Unit := do
   for ((_, _, stopped), _) in waiting do stopped
   let waiters ← core.waiting.modifyGet (·.drain)
   core.pending.set {}
+  core.reads.set {}
   core.deadlines.set {}
   for (_, waiter) in waiters do waiter busy
   core.publish
@@ -1014,8 +1058,9 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
       protos := ← IO.mkRef {}
       conn := config.conn (upgrade.map (·.wants))
       gate := { config.gate with maxPending := max 1 (config.gate.maxPending / cores) }
+      readGate := { config.reads with maxPending := max 1 (config.reads.maxPending / cores) }
       ops := ← root.part, behind := ← make place
-      waiting := ← IO.mkRef (Waiting.start (index * idSpan)), pending := ← IO.mkRef {}
+      waiting := ← IO.mkRef (Waiting.start (index * idSpan)), pending := ← IO.mkRef {}, reads := ← IO.mkRef {}
       deadlines := ← IO.mkRef {}, held := ← IO.mkRef 0, feedEnded := ← IO.mkRef false
       uses := ← IO.mkRef 0, again := ← IO.mkRef #[], date := ← IO.mkRef (0, none)
       stopped, arriving := arrive, calls, landed, wake, waker, holders }
