@@ -1,4 +1,4 @@
-import Chat.Chat
+import Chat.Serve
 import Lanes.Web.Http.WebSocket
 import Lanes.Web.Http.WebSocketSession
 
@@ -9,7 +9,8 @@ import Lanes.Web.Http.WebSocketSession
 handshake (`WebSocket.Server.bridge`) and hands the system the opening request, which it answers
 `WebSocket.accept`; each line a browser sends is then a request through the gate, answered
 `Response.taken`, and each line for a member is an output that answers the member's socket.
-When a socket ends the server tells the system once, as `leave`.
+When a socket ends the server tells the system once, as `leave`. The outputs that answer no
+request go to `Serve.wire`.
 -/
 
 namespace Chat.Web
@@ -46,14 +47,18 @@ def decode (id : ReqId) (r : Http.Request) : Except Http.Response Request :=
     else if r.path.isEmpty then .error (.html page)
     else .error (.text "not found\n" 404)
 
-def encode (out : Out) : Http.Response :=
-  match out.reply with
+def encode : Reply → Http.Response
   | .accepted => WebSocket.accept
   | .full => .text "the room is full\n" 503
   | .taken => .taken
   | .line text => WebSocket.text text
+  | .closed => WebSocket.close 4000 "start again"
 
-def bridge : Bridge sig := ws.bridge { decode, encode := fun out => some (out.req, encode out) }
+def answer : Out → Option (ReqId × Http.Response)
+  | .reply req r => some (req, encode r)
+  | .publish .. | .readHead _ | .follow .. | .unfollow _ => none
+
+def bridge : Bridge sig := ws.bridge { decode, encode := answer }
 
 def serverConfig (port : UInt16) : ServerConfig := { port }
 
