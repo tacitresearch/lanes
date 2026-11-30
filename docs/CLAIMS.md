@@ -343,11 +343,13 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - SQLite gives back each kind of value as it was bound: integers at both ends, text with `NUL` and beyond the BMP, bytes, `NULL`. trusted: "SQLite's binding". tested: `Tests/Sqlite/Binding.lean`
 - Each operation of the query subset, compiled to SQLite's SQL, answers on SQLite 3.52.0 what `Op.apply` answers, and leaves the tables `Op.apply` leaves, on 520 generated calls over every column type, nullable columns, a composite key and a unique index, and on 600 operations on a table whose non-unique index repeats. tested: `Tests/Sqlite/Sql.lean`. trusted: "SQLite"
 - A statement's reply stops past `rows_max` rows or `bytes_max` bytes where its Lean reference says. tested: `Tests/Sqlite/Binding.lean`. trusted: "SQLite's binding"
-- SQLite is a store of the contract on a file (`.durable`) or `:memory:` (`.process`): its start refuses a program whose tables differ from the file's in a column's name, type or nullability, or in the key, or whose calls take more ids than a block, as PostgreSQL's and the store in memory's do. tested: `Tests/Sqlite/Store.lean`. trusted: "SQLite as a store"
+- SQLite's start, on a file (`.durable`) or `:memory:` (`.process`), refuses a program whose tables differ from the file's in a column's name, type or nullability, in the key, or in an indexed column compared by a collation other than `BINARY`, or whose calls take more ids than a block, as PostgreSQL's and the store in memory's refuse theirs. tested: `Tests/Sqlite/Store.lean`. trusted: "SQLite as a store"
 - SQLite gives no id twice: not to calls of two databases on one file, nor across two lives of a file. tested: `Tests/Sqlite/Store.lean`. trusted: "SQLite as a store", "SQLite"
 - The runs of the typed store on SQLite, one call at a time and three at once, recorded, are runs the model allows; every answer of a call made alone is the meaning's. tested: `Tests/Oracle/Service/Sqlite.lean`, `oracles/sqlite/sqlite.jsonl`. trusted: "SQLite"
 - limit: SQLite's calls run on tasks, not on a core's loop: each attempt takes a thread of its own, and one writer runs at a time.
-- limit: A table a migration makes with another collation than `BINARY` is not refused: SQLite's catalog does not give a column's collation, and its scans would then order otherwise than the model.
+- That SQLite as a store keeps `Db.Keeps`. not proved; its runs are checked against the model above.
+- limit: A column no index has may be given another collation by a migration and not be refused; no operation compares such a column.
+- limit: An instance whose start waits more than `busy_ms` for another's migration refuses to start.
 - limit: A program that imports `Lanes.Services.Sqlite` compiles SQLite's 9.4 MB amalgamation once on a machine (about 22 s on one core of the machine it was measured on, then served by Lake's artifact cache), and its binary grows by about 1.4 MB.
 
 ## Jobs, the outbox and acting once

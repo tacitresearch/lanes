@@ -104,9 +104,27 @@ def tablesDiff (schema : Schema) (held : List Held) : List String :=
         ++ (if key == declared then []
             else [s!"key of {t.name}: ({", ".intercalate key}), declared ({", ".intercalate declared})"])
 
-/-- What a connection to a file is set to before its first call: write-ahead logging, so that a
-reader waits for no writer, and every commit on the disk before it is answered. -/
-def pragmas (memory : Bool) : List String :=
-  if memory then [] else ["PRAGMA journal_mode = WAL", "PRAGMA synchronous = FULL"]
+/-- The collation of each column of an index of a table, the primary key's included: of a
+table without rowid, every column's. -/
+def collationsQuery : String :=
+  "SELECT m.name, x.name, x.coll FROM sqlite_schema AS m JOIN pragma_index_list(m.name) AS l JOIN pragma_index_xinfo(l.name) AS x WHERE m.type = 'table' AND x.cid >= 0 AND x.name IS NOT NULL"
+
+/-- The columns of the tables `schema` declares that an index compares otherwise than byte by
+byte, as `Value.compare` does: a key, an index or a unique guard would then find another row. -/
+def collationsDiff (schema : Schema) (rows : Array (Array Value)) : List String :=
+  (rows.toList.filterMap fun row => match row.toList with
+    | [.text table, .text column, .text coll] =>
+      if schema.any (·.name == table) && coll.toUpper != "BINARY" then
+        some s!"column {table}.{column} is compared by the collation {coll}, not BINARY"
+      else none
+    | _ => none).eraseDups
+
+/-- What a connection to a file is set to before its first call, and the answer each must give:
+write-ahead logging, so that a reader waits for no writer, and every commit on the disk before
+it is answered (`synchronous` 2, `FULL`). -/
+def pragmas (memory : Bool) : List (String × Option (Array (Array Value))) :=
+  if memory then []
+  else [("PRAGMA journal_mode = WAL", some #[#[.text "wal"]]), ("PRAGMA synchronous = FULL", none),
+    ("PRAGMA synchronous", some #[#[.int 2]])]
 
 end Lanes.Sqlite.Store

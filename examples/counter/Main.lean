@@ -62,8 +62,7 @@ def serve {S : Type} [Http.WebStore S] (c : Setup) (args : List String) (store :
 def main (args : List String) : IO UInt32 := do
   let c ← Environment.load setup "counter"
   let conninfo := (c.database.map (·.reveal)).getD ""
-  let named ← if (Db.Choice.sqlite? conninfo).isSome then pure false
-    else Postgres.Client.named conninfo
+  let named ← Postgres.Client.named (if (Db.Choice.sqlite? conninfo).isSome then "" else conninfo)
   match Db.Choice.of args conninfo named Postgres.Client.naming with
   | .error why =>
     IO.eprintln s!"counter: not started: {why}"

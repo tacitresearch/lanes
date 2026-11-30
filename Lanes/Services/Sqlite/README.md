@@ -11,8 +11,9 @@ model plus oracle**: every operation's answer on the SQLite linked is compared w
 - **SQL.** `Sql.lean` compiles the query subset to SQLite's SQL and says what each answer means;
   `Attempt.lean` says what an attempt sends after each answer. Both are pure and proved
   (`docs/CLAIMS.md`, "SQLite").
-- **Store.** `IO/Database.lean` is `Sqlite.Database`, the store `main` chooses with a
-  `sqlite:PATH` URL (`Db.Choice.of`), on a file or `:memory:`. `Store.lean` decides what it
+- **Store.** `IO/Database.lean` is `Sqlite.Database`, on a file or `:memory:`: the store an
+  application's `main` gives for a `sqlite:PATH` URL (`Db.Choice.of`), as `examples/todo-db`
+  does. What `lanes new` writes refuses `sqlite:`, so that it does not link SQLite. `Store.lean` decides what it
   sends: its tables of migrations and of ids, and the comparison of the file's tables with a
   program's. A migration is in SQLite's SQL, as `examples/todo-db/migrations-sqlite/` shows.
 - **Model.** The typed store's (`Lanes/Db/Model.lean`), as for PostgreSQL.

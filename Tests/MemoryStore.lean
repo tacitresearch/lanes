@@ -162,13 +162,15 @@ def tests : List (String × Bool) :=
       | .ok _ => false),
     ("store choice: both is refused",
       Choice.of ["--memory"] "" true naming matches .error _),
-    ("store choice: a sqlite: URL is SQLite at its path, whether or not a database is also named",
+    ("store choice: a sqlite: URL is SQLite at its path",
       (match Choice.of ["8080"] "sqlite:data/app.db" false naming with
         | .ok (choice, rest) => choice == .sqlite "data/app.db" && rest == ["8080"]
         | .error _ => false)
-        && (match Choice.of ["8080"] "sqlite::memory:" true naming with
+        && (match Choice.of ["8080"] "sqlite::memory:" false naming with
         | .ok (choice, rest) => choice == .sqlite ":memory:" && rest == ["8080"]
         | .error _ => false)),
+    ("store choice: a sqlite: URL and a database named otherwise is refused",
+      Choice.of ["8080"] "sqlite:x.db" true naming matches .error _),
     ("store choice: sqlite: with no path, or with --memory, is refused",
       Choice.of [] "sqlite:" false naming matches .error _
         && Choice.of ["--memory"] "sqlite:x.db" false naming matches .error _

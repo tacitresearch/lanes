@@ -78,15 +78,20 @@ def memory (path : String) : Bool := path == ":memory:"
 /-- A connection made ready: the pragmas of a file, each answered. -/
 def connect (path : String) (cfg : Config) : IO Session := do
   let s ← Session.open path cfg.busy_ms cfg.statements_max
-  for sql in Store.pragmas (memory path) do
-    if let .error message _ ← s.exec (.statement { sql }) then
-      throw (IO.userError s!"sqlite: {sql}: {message}")
+  for (sql, want) in Store.pragmas (memory path) do
+    match ← s.exec (.statement { sql }), want with
+    | .error message _, _ => throw (IO.userError s!"sqlite: {sql}: {message}")
+    | .rows got, some want =>
+      unless got == want do throw (IO.userError s!"sqlite: {sql}: answered {repr got.toList}")
+    | .rows _, none => pure ()
   return s
 
-/-- The database at `path`, or one in memory for `:memory:`, its connections opened. It throws when the file cannot be opened. `begin` is where a database in memory
+/-- The database at `path`, or one in memory for `:memory:`, its connections opened. It throws
+on an empty path, which SQLite takes as a temporary database of each connection's own, and when the file cannot be opened. `begin` is where a database in memory
 begins its ids, drawn at random unless given. -/
 def «open» (path : String) (migrations : List (String × String) := []) (counts : Option Counts := none)
     (cfg : Config := {}) (begin : Option (Fin Memory.begin_max) := none) : IO Database := do
+  if path.isEmpty then throw (IO.userError "sqlite: no path: give a file, or :memory:")
   let free ← Std.CloseableChannel.new
   for _ in List.range (if memory path then 1 else max 1 cfg.connections) do
     discard <| free.trySend (← connect path cfg)
@@ -96,10 +101,10 @@ def «open» (path : String) (migrations : List (String × String) := []) (count
   return { path, cfg, migrations, counts, free, waiting := ← IO.mkRef 0, supply := ← IO.mkRef {}, first }
 
 /-- Run `job` on a free connection, on a thread of its own; `none` if `waiting_max` jobs wait
-already, or it threw. A job that threw may leave a transaction open, so a file's connection is
-then replaced by a new one, or, if none can be opened, the database has a connection fewer. A
-database in memory keeps its one connection, which is the database: a transaction left open
-fails every later call, loudly. -/
+already, or it threw. A job that threw may leave a transaction open: its connection is rolled
+back and given back if that ends it. Otherwise a file's connection is replaced by a new one, if
+one can be opened, so the database never runs out of connections; a database in memory keeps
+its one connection, which is the database, and its later calls fail. -/
 def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (Option α) := do
   let admitted ← db.waiting.modifyGet fun n => if n < db.cfg.waiting_max then (true, n + 1) else (false, n)
   if !admitted then return none
@@ -113,11 +118,14 @@ def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (
     discard <| db.free.trySend s
     return some a
   | .error _ =>
-    if memory db.path then discard <| db.free.trySend s
-    else
+    discard <| (s.exec .rollback).toBaseIO
+    let ended ← (s.conn.autocommit).toBaseIO
+    match ended, memory db.path with
+    | .ok true, _ | .ok false, true | .error _, true => discard <| db.free.trySend s
+    | .ok false, false | .error _, false =>
       match ← (connect db.path db.cfg).toBaseIO with
       | .ok fresh => discard <| db.free.trySend fresh
-      | .error _ => pure ()
+      | .error _ => discard <| db.free.trySend s
     return none
 
 def count {Q : Type} (db : Database) (kind : Q → String) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
@@ -205,7 +213,10 @@ def checkTables (s : Session) (schema : Schema) : IO (List String) := do
   match ← s.exec (.statement { sql := Store.catalogQuery }) with
   | .rows rows =>
     match Store.readCatalog rows with
-    | some held => return Store.tablesDiff schema held
+    | some held =>
+      match ← s.exec (.statement { sql := Store.collationsQuery }) with
+      | .rows colls => return Store.tablesDiff schema held ++ Store.collationsDiff schema colls
+      | .error message _ => return [s!"the catalog's collations: {message}"]
     | none => return ["the catalog: an answer not of its shape"]
   | .error message _ => return [s!"the catalog: {message}"]
 

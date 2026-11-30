@@ -58,8 +58,22 @@ def tables : IO (List (String × Bool)) := do
   let refusedKey ← started migrated { program with schema := [{ counts with key := 2 }] }
   let refusedType ← started migrated
     { program with schema := [{ counts with columns := counts.columns.map ({ · with ty := .text }) }] }
-  let broken ← Sqlite.Database.open (← tempFile "broken.db") [("0001_bad.sql", "CREATE TABLE x (;\n")]
+  let brokenPath ← tempFile "broken.db"
+  let broken ← Sqlite.Database.open brokenPath [("0001_bad.sql", "CREATE TABLE x (;\n")]
   let badMigration ← started broken program
+  let other ← Sqlite.Session.open brokenPath 0
+  let lockFree ← other.exec (.begin false)
+  discard <| other.exec .rollback
+  let refusedNull ← started migrated
+    { program with schema := [{ counts with columns := counts.columns.map ({ · with nullable := true }) }] }
+  let nocase ← Sqlite.Database.open (← tempFile "nocase.db")
+    [("0001_counts.sql", (migration counts).replace "COLLATE BINARY" "COLLATE NOCASE")]
+  let refusedCollation ← started nocase program
+  let pragmas ← (migrated.onConnection fun s => do
+    let mode ← s.exec (.statement { sql := "PRAGMA journal_mode" })
+    let sync ← s.exec (.statement { sql := "PRAGMA synchronous" })
+    return (mode, sync)).block
+  let emptyPath ← try discard <| Sqlite.Database.open ""; pure false catch _ => pure true
   let tooMany ← started memory
     ({ schema := [], handler := Tests.Memory.giving (memory.cfg.block + 1) } : Program Unit (List Int64))
   for p in problemsOf missing ++ problemsOf refusedWider ++ problemsOf refusedKey ++ problemsOf refusedType do
@@ -75,8 +89,16 @@ def tables : IO (List (String × Bool)) := do
       (first matches .ok _) && (again matches .ok _) && ranOnce),
     ("sqlite store: a table held with another column, another key or another type is refused, as on PostgreSQL",
       refused refusedWider && refused refusedKey && refused refusedType),
-    ("sqlite store: a migration that fails is refused, and leaves no table of it",
-      refused badMigration),
+    ("sqlite store: a migration that fails is refused, and its transaction is rolled back, the lock let go",
+      refused badMigration && (match lockFree with | .rows _ => true | .error .. => false)),
+    ("sqlite store: a table held with a column of another nullability is refused", refused refusedNull),
+    ("sqlite store: a key compared by another collation than BINARY is refused",
+      problemsOf refusedCollation == ["column counts.name is compared by the collation NOCASE, not BINARY"]),
+    ("sqlite store: a file is in write-ahead logging, every commit on the disk before it is answered",
+      match pragmas with
+      | some (.rows mode, .rows sync) => mode == #[#[.text "wal"]] && sync == #[#[.int 2]]
+      | _ => false),
+    ("sqlite store: an empty path is refused", emptyPath),
     ("sqlite store: a program whose calls take more ids than a block is refused", refused tooMany),
     ("sqlite store: its calls are not served on loops", (WebStore.loops memory program) matches .error _) ]
 
@@ -110,6 +132,9 @@ def ids : IO (List (String × Bool)) := do
   let late ← Sqlite.Database.open ":memory:" (begin := some ⟨Memory.begin_max - 1, by decide⟩)
   let .ok lateCalls ← started late marksProgram | return [("sqlite store ids: starts in memory", false)]
   let lateIds ← (lateCalls.call ()).block
+  let one ← Sqlite.Database.open (← tempFile "one.db") m (cfg := cfg)
+  let .ok oneCalls ← started one marksProgram | return [("sqlite store ids: starts on a file", false)]
+  let sequential ← (List.range 5).mapM fun _ => (oneCalls.call ()).block
   return [
     (s!"sqlite store ids: 48 calls of two databases on one file commit, each under two ids that were free",
       committed == 48 && once.length == 96),
@@ -117,10 +142,13 @@ def ids : IO (List (String × Bool)) := do
       committedLater == 8 && all.length == 112 && all.eraseDups.length == all.length && all.all (0 < ·)),
     ("sqlite store ids: a database in memory begins its ids where it is given",
       firstInMemory == .committed ([1, 2], true)),
-    ("sqlite store ids: one that begins as late as it may gives ids exact as JSON numbers",
+    ("sqlite store ids: one that begins as late as it may begins there, with ids exact as JSON numbers",
       match lateIds with
-      | .committed (l, true) => l.all fun id => 0 < id && id < 9007199254740992
-      | _ => false) ]
+      | .committed (l, true) => l.head? == some (Int64.ofNat (1 + (Memory.begin_max - 1) * Memory.block))
+          && l.all fun id => 0 < id && id < 9007199254740992
+      | _ => false),
+    ("sqlite store ids: calls one after another take the rest of a block, then a new one",
+      sequential == [[1, 2], [3, 4], [5, 6], [7, 8], [9, 10]].map fun ids => .committed (ids, true)) ]
 
 def locked : IO (List (String × Bool)) := do
   let path ← tempFile "locked.db"
