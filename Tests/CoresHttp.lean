@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Tests.Live
 import Tests.Web
+import Tests.Fixtures.Upload
 
 /-!
 A system with actors of its own served on loops (`Http.serveActors`): the bank of
@@ -69,16 +70,40 @@ def refusals : Async (List (String × Bool)) := do
     answers.length == 6 && answers.any (·.startsWith "HTTP/1.1 503")
       && answers.all fun a => a.startsWith "HTTP/1.1 503" || a.startsWith "HTTP/1.1 200")]
 
+open Tests.Fixtures.Upload in
+/-- `examples/upload`'s service, its one actor on another core than half the connections: an
+upload in pieces is answered with its size and checksum, and a streamed response is read whole. -/
+def uploads : Async (List (String × Bool)) := do
+  let running ← serveActors system bridge
+    { port := 0, cores := 2, streams := some streams, piece_max := 1000, poll_ms := 10 }
+    (home := fun _ => 1)
+  let some port := running.port | return [("actors on loops: the server reports its port", false)]
+  let text := String.ofList ((List.range 100000).map fun k => Char.ofNat (97 + k % 26))
+  let data := text.toUTF8
+  let answers ← Tests.Live.within 60000 do
+    (List.range 4).mapM fun _ => do
+      let up ← Tests.Web.fetch port "/upload" (method := "PUT")
+        (body := text)
+      let count ← Tests.Web.fetch port "/count"
+      return (up, count)
+  let answers := answers.getD []
+  running.stop
+  return [
+    ("actors on loops: uploads in pieces to an actor of another core are answered with their size and checksum",
+      answers.length == 4 && answers.all fun (up, _) =>
+        up.endsWith s!"100000 bytes, Adler-32 {checksum data}\n"),
+    ("actors on loops: a streamed response is read whole",
+      answers.all fun (_, count) =>
+        count.startsWith "HTTP/1.1 200" && count.endsWith "2\r\n0\n\r\n2\r\n1\n\r\n2\r\n2\n\r\n0\r\n\r\n") ]
+
 /-- Which way `serveSystem` serves, each case. -/
 def tests : List (String × Bool) :=
-  [ ("actors on loops: a server with no stream and no switch serves on loops",
-      (actorsServe {} false).toBool),
+  [ ("actors on loops: a server whose requests may not switch protocols serves on loops",
+      (actorsServe false).toBool),
     ("actors on loops: a server whose requests may switch protocols serves on tasks",
-      (actorsServe {} true).toBool == false),
-    ("actors on loops: a server whose requests may stream serves on tasks",
-      (actorsServe { streams := some fun _ => true } false).toBool == false) ]
+      (actorsServe true).toBool == false) ]
 
 def live : IO (List (String × Bool)) := do
-  return (← (transfers).block) ++ (← (reads).block) ++ (← (refusals).block)
+  return (← (transfers).block) ++ (← (reads).block) ++ (← (refusals).block) ++ (← (uploads).block)
 
 end Tests.CoresHttp

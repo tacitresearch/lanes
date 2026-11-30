@@ -63,11 +63,11 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 97 lines
+`Lanes/Web/IO/Actors.lean`, 94 lines
 
 - **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
-  whose wake is the loop's pipe. `Http.serveSystem` serves on loops unless the server streams or
-  a request may switch protocols, and then on tasks.
+  whose wake is the loop's pipe. `Http.serveSystem` serves on loops unless a request may switch
+  protocols, and then on tasks.
 - **Trusted:**
   - An admitted input goes to its actor's core by `Cores.Host.input`, on the thread of the core
     whose gate admitted it. One for an actor of that core arrives at once, with no bound but the

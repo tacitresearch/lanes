@@ -31,7 +31,7 @@ namespace Lanes.Http
 variable {σ : Signature}
 
 /-- Serve `sys` over HTTP on loops, a core each, its actors on the cores `home` names (counted
-round), with no streams, views or protocol switches (`actorsServe`). Of `cores`, its bounds and
+round), with no views or protocol switches (`actorsServe`). Of `cores`, its bounds and
 `budget` count: the cores are `ServerConfig.cores`, and nothing is recorded. Returns once every core has started and the
 port is listened on. -/
 def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
@@ -71,12 +71,9 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
         wakeAt := return (← h.wakeAt).map fun at_ms => at_ms + sh.epoch - sh.wall
         stop := sh.stopping.set true }
 
-/-- Whether actors on loops serve what is asked: no stream and no protocol switch; else why
-not. -/
-def actorsServe (config : ServerConfig) (switches : Bool) : Except String Unit :=
-  if switches then .error "a request may switch protocols"
-  else if config.streams.isSome then .error "requests may stream, which actors on loops do not take"
-  else .ok ()
+/-- Whether actors on loops serve what is asked: no protocol switch; else why not. -/
+def actorsServe (switches : Bool) : Except String Unit :=
+  if switches then .error "a request may switch protocols" else .ok ()
 
 /-- Serve `sys` over HTTP: on loops (`serveActors`) when `actorsServe` allows it, else on tasks
 (`serve`). It says on standard error which way it serves and, on tasks, why; `Running.served`
@@ -84,7 +81,7 @@ holds the same. -/
 def serveSystem (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
     (arrive : Option (Request → IO (Except Response Request)) := none)
     (upgrade : Option Upgrade := none) : Std.Async.Async Running := do
-  match actorsServe config upgrade.isSome with
+  match actorsServe upgrade.isSome with
   | .ok () =>
     let running ← serveActors sys bridge config (arrive := arrive)
     IO.eprintln s!"lanes: serving on loops"
