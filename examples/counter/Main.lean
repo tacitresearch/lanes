@@ -1,4 +1,5 @@
 import Counter.Web
+import Lanes.Services.Postgres
 
 /-!
 `counter [port]`. The process keeps nothing: the count is in PostgreSQL, so the process can be
@@ -7,7 +8,8 @@ stopped, replaced or run as several instances behind a load balancer at any mome
 Everything else comes from the environment, so that a deployment sets it without a change here.
 `setup` reads it once, at the start, and the app refuses to start with a list of every
 variable that is not valid. It refuses to start when the database's tables differ from the ones
-`Counter.schema` declares. The server answers `/readyz` and `/healthz`, which a load balancer
+`Counter.schema` declares. This is the one file that names the store: PostgreSQL
+(`Postgres.Database`). The server answers `/readyz` and `/healthz`, which a load balancer
 asks, `/metrics` to this machine only, with the store's calls by kind of request, and writes an
 access log to stderr (`ServerConfig.ops`).
 -/
@@ -43,9 +45,11 @@ def main (args : List String) : IO UInt32 := do
     { host := c.host, port := port.toUInt16, idle_ms := c.idle_ms
       ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
                metricsPath := some "/metrics", accessLog := .stderr, requestIds := true } }
-  let postgres ← Postgres.Client.fromEnv ((c.database.map (·.reveal)).getD "")
-  let migrations ← Postgres.Typed.readMigrations c.migrations
-  match ← (Web.start postgres migrations server).block with
+  let database : Postgres.Database :=
+    { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv ((c.database.map (·.reveal)).getD ""))
+      migrations := ← Postgres.Typed.readMigrations c.migrations
+      counts := some (← Db.Counts.new) }
+  match ← (Web.start database server).block with
   | .error problems =>
     IO.eprintln "counter: not started: the database is not ready, or not as declared:"
     for p in problems do IO.eprintln s!"  {p}"

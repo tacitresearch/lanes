@@ -50,8 +50,8 @@ acted on is refused (`409`).
 - `Rookery/Web.lean`: the pages, the API and the bridge, and what is done where a request
   arrives, before it enters: a sign-up's password hashed with a random salt
   (`Auth.Password.hash`), a log-in's checked against the stored hash (`Auth.Password.verify`).
-- `Rookery/Serve.lean`: the gate, and behind it each request's transaction run on PostgreSQL
-  (`Postgres.Typed.serve`), and `arrive`, which reads a log-in's stored hash in a transaction of
+- `Rookery/Serve.lean`: the gate, and behind it each request's transaction run on the store
+  `Main.lean` chose (`Http.serveProgram`), and `arrive`, which reads a log-in's stored hash in a transaction of
   its own. It decides nothing: whose hash is read is `Web.hashToRead`, and what a request whose
   hash was not read is answered is `Web.entered`. The log-in's transaction aborts when the hash
   stored by then is another than the one its password was checked against, and the log-in is

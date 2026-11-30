@@ -47,7 +47,7 @@ def handler {σ : Signature} {sys : System σ} [Hashable σ.Id] (port : Port σ)
     Async Unit := do
   if let some call := port.called out then sendCall port e creds config rt call
 
-/-- An attempt of a job of an outbox (`Postgres.Typed.Worker.start`'s `perform`): the message
+/-- An attempt of a job of an outbox (`Db.Worker.start`'s `perform`): the message
 `render` makes of the job's work, sent once, waiting for the attempt's deadline or the client's
 timeout, whichever is shorter (`Worker.Config.attempt_ms`). SES takes no idempotency key, so
 the job's run is not sent (`Worker.callPort`). -/

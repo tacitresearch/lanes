@@ -149,6 +149,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
     ++ (← safely "cores" Tests.CoresLive.live) ++ (← safely "cores tls" Tests.CoresTls.live)
     ++ (← safely "postgres on a loop" Tests.PostgresCores.live)
+    ++ (← safely "database refusals" Tests.PostgresCores.refusals)
     ++ (← safely "stripe" Tests.Stripe.live)
     ++ (← Checks.live)
 

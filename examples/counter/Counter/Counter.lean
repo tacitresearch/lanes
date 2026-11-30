@@ -81,4 +81,7 @@ def Request.kind : Request → String
   | .increment => "increment"
   | .read => "read"
 
+def program (config : Config) : Program Request Response :=
+  { schema, handler := handler config, queries := queries config, kind := Request.kind }
+
 end Counter

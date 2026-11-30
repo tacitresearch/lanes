@@ -24,7 +24,7 @@ request is idempotent: a second `add` of a title finds it. The unchecked handler
 (`Config.checked := false`) inserts without looking, and `Check.lean` finds the duplicate a lost
 `COMMIT` and a retry make; the checked one keeps every database unique.
 
-`Live.lean` runs the system on a real PostgreSQL through `Postgres.Typed.handler`.
+`Live.lean` runs the system on a real PostgreSQL, `Postgres.Database`, through `Calls.handler`.
 -/
 
 namespace TodoDb
@@ -203,6 +203,10 @@ abbrev system : System sig where
   actor
     | .app => app cfg
   accept x := ⟨.app, x⟩
+
+/-- What the to-do list runs on its store. -/
+def program (checked : Bool) : Program Request Answer :=
+  { schema, handler := handler checked, queries := queries checked }
 
 /-- How the store sees the system: its calls and the inputs that answer them. -/
 def port : Db.Port sig Request Answer where

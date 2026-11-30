@@ -15,7 +15,7 @@ with no task between a request's bytes and its answer's.
 
 `serveCores` starts threads, each on a CPU of its own, and one more that accepts. A core's
 thread has the connections it was given, the gate's state for their requests, and a
-store it runs calls on (`Cores.Store`), which holds what the store needs on that thread: for
+store it runs calls on (`Cores.Driver`), which holds what the store needs on that thread: for
 PostgreSQL, its connections (`Lanes/Services/Postgres/IO/Core.lean`). One loop waits for all of
 the thread's sockets (`Lanes/Lib/Net/IO/Loop.lean`). Nothing a request touches leaves its
 thread, so no count of a reference to it is atomic and its state is updated in place.
@@ -107,7 +107,7 @@ namespace Cores
 structure Seat (A : Type) where
   index : Nat
   cores : Nat
-  /-- From now on the core tells the store, through `Store.ready`, when `socket` is readable or
+  /-- From now on the core tells the store, through `Driver.ready`, when `socket` is readable or
   writable. `false` if the loop did not take it. -/
   watch : UInt32 → BaseIO Bool
   /-- The core forgets `socket` and closes it. -/
@@ -119,7 +119,7 @@ structure Seat (A : Type) where
   wall_ms : BaseIO Nat
 
 /-- A store one core runs calls on. It is made on the core's thread and used by no other. -/
-structure Store (Q : Type) where
+structure Driver (Q : Type) where
   /-- Start a call. Its reply is given to `Seat.reply`, now or later. -/
   call : Call Q → BaseIO Unit
   /-- A socket the store had the core watch is readable (1) or writable (2). -/
@@ -132,7 +132,7 @@ structure Store (Q : Type) where
   stop : BaseIO Unit
 
 /-- How each core gets its store: called on the core's thread. -/
-abbrev Backend (Q A : Type) := Seat A → IO (Store Q)
+abbrev Backend (Q A : Type) := Seat A → IO (Driver Q)
 
 /-- How the acceptor gives one core its connections, and what the two count. -/
 structure Feed where
@@ -223,7 +223,7 @@ structure Core (Q A : Type) [DecidableEq Q] [DecidableEq A] where
   shared : Shared
   left : IO.Ref Nat
   ops : Ops
-  store : Store Q
+  store : Driver Q
   /-- By socket. -/
   slots : IO.Ref (Array Slot)
   waiting : IO.Ref (Waiting (Response → BaseIO Unit))
