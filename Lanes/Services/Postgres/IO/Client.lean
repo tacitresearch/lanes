@@ -137,6 +137,15 @@ def Client.fromEnv (conninfo : String := "") : IO Client.Config := do
   | .ok s => return .ofSettings s
   | .error why => throw (IO.userError s!"lanes: PostgreSQL: {why}")
 
+/-- Whether `conninfo`, the service or the environment names a database (`Settings.named`). -/
+def Client.named (conninfo : String := "") : IO Bool := do
+  match ← (Settings.named Env.io conninfo).run with
+  | .ok named => return named
+  | .error why => throw (IO.userError s!"lanes: PostgreSQL: {why}")
+
+/-- How a database is named, for an application that says which stores it can be given. -/
+def Client.naming : String := "a PostgreSQL database (DATABASE_URL, PGHOST or LANES_DB_HOST)"
+
 abbrev ReadEnd := IO.Promise (Except IO.Error (Option ByteArray))
 abbrev WriteEnd := IO.Promise (Except IO.Error Unit)
 

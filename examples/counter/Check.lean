@@ -4,8 +4,9 @@ import Counter.Web
 import Lanes.Services.Postgres
 
 /-!
-`lake test`: the model check, the search for a counterexample to the invariant, the proofs, and,
-when `LANES_POSTGRES=host:port` names a PostgreSQL, the application on it.
+`lake test`: the model check, the search for a counterexample to the invariant, the proofs, the
+application on the store in memory, and, when `LANES_POSTGRES=host:port` names a PostgreSQL, the
+application on it.
 
 The model check runs the relay beside the store's model (`Lanes/Db/Model.lean`), on a small
 instance: a limit of 2 and three increments in any order, the process restarting once. The store
@@ -131,6 +132,35 @@ def live : IO (List (String × Bool)) := do
       ("counter: it refuses to start on a table that differs from the declared one", refused),
       ("counter: a restart keeps the count", shows kept "Count: 2") ]
 
+/-- The application on the store in memory, which needs no database: it counts, its metrics page
+shows the store's calls, it refuses a table that differs from the one the store holds, and a new
+store holds no count. -/
+def inMemory : IO (List (String × Bool)) := Lanes.block do
+  let store ← Db.Memory.Database.new (counts := some (← Db.Counts.new))
+  let server : Http.ServerConfig := { port := 0, ops := { metricsPath := some "/metrics" } }
+  let .ok running ← Web.start store server config
+    | return [("counter: it starts on the store in memory", false)]
+  let some port := running.port | return [("counter: the server reports its port", false)]
+  for _ in [0:3] do discard <| fetch port .post ["increment"]
+  let counted ← fetch port .get ["count"]
+  let metrics ← fetch port .get ["metrics"]
+  running.stop
+  let other := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
+  let refused ← match ← Db.Store.start store { program config with schema := [other] } with
+    | .ok _ => pure false
+    | .error problems => pure !problems.isEmpty
+  let .ok fresh ← Web.start (← Db.Memory.Database.new) server config
+    | return [("counter: it starts on a new store in memory", false)]
+  let some port := fresh.port | return [("counter: the server reports its port again", false)]
+  let lost ← fetch port .get ["count"]
+  fresh.stop
+  return [
+    ("counter: in memory, three increments with a limit of 2 count to 2", shows counted "Count: 2"),
+    ("counter: in memory, the metrics page counts the store's calls by kind",
+      shows metrics "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 3\n"),
+    ("counter: in memory, a table that differs from the one the store holds is refused", refused),
+    ("counter: a new store in memory holds no count", shows lost "Count: 0") ]
+
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
   let report := check
@@ -138,4 +168,5 @@ def main (args : List String) : IO UInt32 := do
     ([.check "the counter beside the store's model, with a limit of 2 and three increments" report
         report.renderSystem]
     ++ searches.map (·.result)
-    ++ [← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]] ++ Testing.Result.tests (← live))
+    ++ [← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]]
+    ++ Testing.Result.tests ((← inMemory) ++ (← live)))

@@ -62,6 +62,18 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Memory.runs_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Memory.runs_next
 
+/-- info: 'Lanes.Db.Memory.Held.declare_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.Held.declare_holds
+
+/-- info: 'Lanes.Db.Memory.Held.declare_refuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.Held.declare_refuses
+
+/-- info: 'Lanes.Db.Memory.Held.refusal_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.Held.refusal_none
+
+/-- info: 'Lanes.Db.Memory.Held.call_tabled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.Held.call_tabled
+
 -- Lanes.Db.Ids
 /-- info: 'Lanes.Db.Ids.Supply.given_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Ids.Supply.given_nodup
@@ -107,6 +119,15 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Db.Op.rows_apply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Op.rows_apply
+
+/-- info: 'Lanes.Db.Op.apply_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Op.apply_holds
+
+/-- info: 'Lanes.Db.Op.apply_unheld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Op.apply_unheld
+
+/-- info: 'Lanes.Db.Txn.run_holds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.run_holds
 
 /-- info: 'Lanes.Db.Txn.All.others' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Txn.All.others

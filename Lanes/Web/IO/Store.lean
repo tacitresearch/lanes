@@ -137,7 +137,7 @@ def serveCalls {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db
 
 /-- Start `program` on the store `main` chose and serve its calls (`serveCalls`), with the
 store's counts on the metrics page; or the problems that stop it, which `Db.Store.start`
-gives. -/
+gives. A store whose lifetime is the process says so on standard error. -/
 def serveProgram {S : Type} [WebStore S] {Q A : Type} [DecidableEq Q] [DecidableEq A]
     (bridge : Bridge (Db.Relay.sig Q A)) (store : S) (program : Db.Program Q A)
     (config : ServerConfig := {})
@@ -146,6 +146,7 @@ def serveProgram {S : Type} [WebStore S] {Q A : Type} [DecidableEq Q] [Decidable
   match ← Db.Store.start store program with
   | .error problems => return .error problems
   | .ok calls =>
+    if let some notice := (Db.Store.lifetime store).notice then IO.eprintln notice
     return .ok (← serveCalls bridge calls (WebStore.loops store program) config arrive
       (WebStore.metrics store))
 

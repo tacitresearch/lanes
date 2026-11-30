@@ -314,7 +314,6 @@ theorem dropWhile_append_singleton_of_neg {p : α → Bool} {a : α} (h : p a = 
   | nil => simp [List.dropWhile, h]
   | cons b l ih => simp only [List.cons_append, List.dropWhile_cons]; split <;> simp [ih]
 
-/-- A merge sort puts a new head after what is strictly below it. -/
 theorem mergeSort_cons_eq {le : α → α → Bool} (trans : ∀ a b c : α, le a b → le b c → le a c)
     (total : ∀ a b : α, le a b || le b a) (a : α) (l : List α) :
     (a :: l).mergeSort le = (l.mergeSort le).takeWhile (fun b => !le a b) ++
@@ -335,8 +334,6 @@ theorem mergeSort_cons_eq {le : α → α → Bool} (trans : ∀ a b c : α, le 
     | cons b l₂ => simp [above b List.mem_cons_self]
   rw [h, hl, take, drop]
 
-/-- A stable sort leaves last what nothing before it is above and everything after it is
-strictly below. -/
 theorem mergeSort_append_cons_of_le {le : α → α → Bool}
     (trans : ∀ a b c : α, le a b → le b c → le a c) (total : ∀ a b : α, le a b || le b a)
     {n : α} {before after : List α} (hb : ∀ x ∈ before, le x n) (ha : ∀ x ∈ after, !le n x) :
@@ -357,7 +354,6 @@ theorem mergeSort_append_cons_of_le {le : α → α → Bool}
       dropWhile_append_singleton_of_neg (p := fun b => !le a b) han]
     simp
 
-/-- The last of a sorted list is above the rest. -/
 theorem le_getLast?_of_pairwise {r : α → α → Prop} {l : List α} {x y : α} (h : l.Pairwise r)
     (hl : l.getLast? = some x) (hy : y ∈ l) : y = x ∨ r y x := by
   obtain ⟨ys, rfl⟩ := List.getLast?_eq_some_iff.mp hl
