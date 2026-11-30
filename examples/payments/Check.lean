@@ -1,5 +1,6 @@
 import Lanes
 import Shop.Serve
+import Lanes.Services.Postgres
 import Lanes.Testing
 import Lanes.Services.Stripe.Testing
 
@@ -54,10 +55,11 @@ def driver (ticks : List Int64) (toPlace : List Action) : Outside sig Driver whe
     | .submit a => if a ∈ d.toPlace then some { d with toPlace := d.toPlace.erase a } else none
     | _ => none
   observe d
-    | .run id lease _ _ => if (id, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(id, lease)] }
+    | .run run lease _ _ =>
+      if (run.job, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(run.job, lease)] }
     | _ => d
 
-abbrev Held := Rpc.State (Effects.Model Int64 IntentId Payments.Status Charge)
+abbrev Held := Rpc.State (Effects.Model Jobs.Run IntentId Payments.Status Charge)
 
 abbrev D := (Driver × Db.State (Action ⊕ Req) (Reply ⊕ Ans Charge)) × Held
 
@@ -216,19 +218,26 @@ def webTests : List (String × Bool) :=
 
 /-! ## As it is served, on PostgreSQL and a fake Stripe -/
 
+/-- The sequence the charges' ids are drawn from, which a migration creates. -/
+def ids : Postgres.Sql.Sequence := {}
+
 open Std.Async in
-def deployment (postgres : Postgres.Client.Config) (migrations : List (String × String)) (stripe : Fake) :
-    Serve.Deployment :=
+def deployment (stripe : Fake) : Serve.Deployment :=
   { config := { jobs := { attempts_max := 4, lease_ms := 1000, backoff_ms := 50, backoff_max_ms := 200 }
                 attempt_ms := 300, method := "pm_usBankAccount_processing", name := ⟨"test", by decide⟩ }
     web := settings, stripe := stripe.account
-    server := { port := 0 }, postgres, migrations, poll_ms := 50 }
+    server := { port := 0 }, poll_ms := 50 }
+
+/-- The store a process of the shop starts on. -/
+def database (pg : Postgres.Client.Config) (migrations : List (String × String)) :
+    IO Postgres.Database := do
+  return { pool := ← Postgres.Pool.new pg, migrations, source := some (← Postgres.Typed.Source.new ids) }
 
 open Std.Async in
 def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (stripe : Fake) :
     Async (List (String × Bool)) := do
-  let d := deployment pg migrations stripe
-  let .ok first ← Serve.start d | return [("payments on postgres: the shop starts", false)]
+  let d := deployment stripe
+  let .ok first ← Serve.start (← database pg migrations) d | return [("payments on postgres: the shop starts", false)]
   let some port := first.port | return [("payments on postgres: the server reports its port", false)]
   let askAt (port : UInt16) (r : Request) : Async (Nat × String) := do
     let answer ← Client.exchange { host := "127.0.0.1", port, request := r } { timeout_ms := 5000 }
@@ -269,14 +278,14 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
   let order2 ← status 2
   first.stop
   let keys ← stripe.keys
-  let .ok again2 ← Serve.start d | return [("payments on postgres: the shop starts again", false)]
+  let .ok again2 ← Serve.start (← database pg migrations) d | return [("payments on postgres: the shop starts again", false)]
   -- Time for a charge that must not happen.
   Std.Async.sleep 400
   let some port2 := again2.port | return [("payments on postgres: the server reports its port again", false)]
   let after ← askAt port2 { method := .get, path := ["orders", "1"] }
   again2.stop
   let restarted := (← stripe.keys).length == keys.length
-  let .ok old ← Serve.start { d with config := { d.config with key_ms := ⟨0, by decide⟩ } }
+  let .ok old ← Serve.start (← database pg migrations) { d with config := { d.config with key_ms := ⟨0, by decide⟩ } }
     | return [("payments on postgres: the shop starts a third time", false)]
   let some port3 := old.port | return [("payments on postgres: the server reports its port a third time", false)]
   let late ← placeAt port3 "k4" 4 300
@@ -303,20 +312,43 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
 
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
-    | return [("payments on postgres: skipped, LANES_POSTGRES is not set", true)]
+    | return ← Lanes.Testing.skip "payments on postgres" .postgres
   let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
   let pg : Postgres.Client.Config :=
     { host, port := portText.toNat!.toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
   let migrations ← Postgres.Typed.readMigrations "migrations"
-  let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [Serve.ids]).block
+  let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [ids]).block
   unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
   Lanes.block do
     let stripe ← Fake.start (hold_ms := 400)
     try flow pg migrations stripe finally stripe.stop
 
+/-- The invariant of the store's transactions, the shop's and the worker's, tried from every
+small database that satisfies it, reachable or not: two orders, and a job for each. `Keyed` reads
+a job's key, work and period only, so the other columns take one value each (`every_ms` 0, a
+job that runs once, which `Keyed` requires), and its status one open (pending, 0) and one closed
+(failed, 2), so that the search has few rows and ends in seconds. -/
+def found (rows_max work_max : Nat) : Find.Report :=
+  let pools : Pools := { ints := [0, 1], texts := ["a"] }
+  let works := [0, 1].map fun order => Value.text (chargePayload.encode { order, amount := 1, placed_ms := 0 })
+  Find.Problem.run { Find.Problem.of (store config)
+      [{ name := "every job is under its order's key", holds := charges.rows.Every Keyed }]
+      schema (pools := pools) (now_ms := [0])
+      (only := [("charges", [("key", []), ("work", works), ("status", [.int 0, .int 2]), ("lease", [.int 0]),
+        ("attempts", [.int 0]), ("every_ms", [.int 0]),
+        ("due_ms", [.int 0]), ("note", [.text ""])]), ("placed", [("answer", [.text "1"])])])
+      (isQuery := fun q => (storeQueries config q).isSome) with rows_max, work_max }
+
+/-- `lake exe check find` runs these alone (`Find.command`). -/
+def searches : List Find.Search :=
+  [{ name := "every transaction keeps every job under its order's key", bounds := { rows_max := some 2, work_max := 600000 }
+     run := fun b => found (b.rows_max.getD 2) b.work_max }]
+
 def main (args : List String) : IO UInt32 := do
+  if let some find := Find.command args searches then return ← find
   let checked := check
   Lanes.Testing.report args ([Lanes.Testing.Result.check
     "payments: no order charged twice, and an order paid has a payment that succeeded"
-    checked checked.renderSystem] ++ Lanes.Testing.Result.tests (webTests ++ (← live)))
+    checked checked.renderSystem]
+    ++ searches.map (·.result) ++ Lanes.Testing.Result.tests (webTests ++ (← live)))

@@ -50,8 +50,9 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
     Async (List (String × Bool)) := do
   let d := deployment store creds provider
   let rows ← Testing.Store.empty schema (handler {})
-  let call := fun (r : Request) => (do return ← rows.call r : Async (Db.Result Answer))
-  let server ← start d call
+  let calls : Db.Calls (program d.config) := { call := fun r => do return ← rows.call r }
+  let inMemory : Except String (Http.Loops (program d.config)) := .error "the store of the test kit"
+  let server ← serve d calls inMemory
   let a ← Browser.new (server.port.getD 0) origin
   let b ← Browser.new (server.port.getD 0) origin
   let signedOut ← a.get []
@@ -73,7 +74,7 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let forged ← a.post ["files", fileOf big, "uploaded"] [("csrf", (field big "csrf").getD "")]
     (headers := [(storedHeader, "2048")])
   server.stop
-  let again ← start d call
+  let again ← serve d calls inMemory
   let a := a.at (again.port.getD 0)
   let afterRestart ← a.get []
   let deleted ← a.submit afterRestart ["files", file, "delete"]
@@ -98,8 +99,7 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
 
 def live : Async (List (String × Bool)) := do
   unless ← Testing.OAuth.hasOpenssl do
-    IO.println "shelf: skipped the flow end to end, there is no openssl command"
-    return []
+    return ← Lanes.Testing.skip "shelf: the flow end to end" .openssl
   let creds : SigV4.Credentials := { accessKeyId := "AKIDTUTORIAL", secretAccessKey := ⟨"secret"⟩ }
   let store ← Testing.S3.Fake.start creds
   let provider ← Testing.OAuth.Fake.start

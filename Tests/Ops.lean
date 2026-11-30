@@ -340,7 +340,8 @@ def refusedTest : Async (List (String × Bool)) := do
       refused && valueOf page "lanes_http_connections_refused_total" == some (1 + more)) ]
 
 /-- The same requests, with all of it off and with all of it on and probed between them: the
-same inputs enter the system, the four the gate admits (`/bad` it refuses before the runtime). -/
+same inputs enter the system but for when they arrived, the four the gate admits (`/bad` it
+refuses before the runtime). -/
 def inputsTest : Async (List (String × Bool)) := do
   let run := fun (ops : OpsConfig) (probe : Bool) => do
     let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge
@@ -355,7 +356,7 @@ def inputsTest : Async (List (String × Bool)) := do
         page ← Tests.Web.fetch port "/metrics"
     server.stop
     let inputs := (← server.trace).toList.filterMap fun
-      | .input x => some x
+      | .input (id, request) => some (id, { request with arrived_ms := 0 })
       | _ => none
     return (inputs, page)
   let lines ← IO.mkRef #[]

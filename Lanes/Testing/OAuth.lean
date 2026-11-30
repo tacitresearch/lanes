@@ -234,6 +234,14 @@ def Fake.handle (f : Fake) (r : Request) : IO Response := do
     | none => return json "{\"message\":\"Bad credentials\"}" 401
   | _, _ => return .text "not found" 404
 
+/-- `handle`, and under `slow/` the same after 2.5 s: a token endpoint that answers after a
+sign-in's ticket expired. -/
+def Fake.answer (f : Fake) (r : Request) : IO Response := do
+  if r.path.head? == some "slow" then
+    IO.sleep 2500
+    f.handle { r with path := r.path.drop 1 }
+  else f.handle r
+
 /-- Makes the provider's RSA key and its JWK Set in `dir`, with a second key of another type
 under the same `kid`, which a sign-in must not take for it. -/
 def makeKeys (dir : System.FilePath) : IO Unit := do
@@ -262,7 +270,7 @@ def Fake.start (oidc : Bool := true) (clientId : String := "app")
   let handler ← IO.mkRef (fun (_ : Request) => (pure (.text "starting" 503) : IO Response))
   let (server, port) ← listen fun r => do (← handler.get) r
   let f : Fake := { server, port, keys, codes, issued, jwksFetches, issuer, clientId, clientSecret }
-  handler.set f.handle
+  handler.set f.answer
   return f
 
 def Fake.stop (f : Fake) : Async Unit := do

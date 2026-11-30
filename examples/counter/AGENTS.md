@@ -8,6 +8,7 @@ lake build
 lake test                                    # the model check, then the proofs
 LANES_POSTGRES=127.0.0.1:5432 lake test      # and the application on that PostgreSQL
 lake test -- --json                          # as JSON: each result with its kind
+lake exe check find                          # the search for a counterexample to the invariant, alone
 PGHOST=... PGUSER=... PGDATABASE=... lake exe counter 8080   # run
 ```
 
@@ -48,6 +49,15 @@ and Proofs. The ones every change here meets:
 
 - Write or update the spec first, and model-check it before the implementation or a proof
   (rules 1.2, 5.1). Pair every `always` property with a `sometimes` (rule 5.3).
+- Before proving that the handler keeps an invariant, search for a counterexample to it:
+  declare it in `searches` (`Check.lean`), and run `lake exe check find`. Add `--rows N` or
+  `--work N` to change the bounds, and a name to run one search.
+  - A counterexample is a database the invariant holds of, a request, and the clause its
+    transaction breaks. The proof cannot succeed: strengthen the invariant or fix the handler.
+  - A pass says no database of the candidate rows, request and context tried, within the
+    bounds, breaks it. That is not a proof, and it says nothing of other rows.
+  - A bound hit exits 2, and is not a pass. So does a run with `--rows` or `--work` below the
+    bounds `searches` declares; a bound raised above them may pass.
 - Encode invariants in types first, theorems second, runtime checks only at the bridge
   (rule 2.1).
 - Bound every table's growth, list and retry in its type or `Config` (rule 2.6).
@@ -61,19 +71,23 @@ and Proofs. The ones every change here meets:
 - Run `lake build && lake test && lake exe lanes lint` before claiming a task is done.
   `lake test` exits 0 only when every check explored its whole instance and the proofs build
   with no warning (a `sorry` is one); it exits 2 when a check passed but hit a bound, which is
-  not a pass of the instance.
+  not a pass of the instance. A test that needs PostgreSQL prints `SKIPPED` without one and
+  leaves the exit code 0; `LANES_REQUIRE=postgres` makes that a failure.
 
 ## Layout
 
 - `Counter/Counter.lean`: the logic. The table, the query, the handler, `queries` and the
   kinds. Pure: no IO, and no theorems.
 - `Counter/Proofs.lean`: the theorems, and `Counter/Proofs/Axioms.lean`, their axiom gate.
-- `Counter/Web.lean`: the edge. HTTP, HTML views, and the store on PostgreSQL.
+- `Counter/Web.lean`: the edge. HTTP and HTML views, served on any store (`Http.WebStore`).
 - `migrations/`: plain SQL, run once each, in the order of their names.
-- `Check.lean`: the model check on a small instance, run by `lake test`, which then builds the
-  proofs, and runs the application on PostgreSQL when `LANES_POSTGRES` names one.
-- `Main.lean`: `main`, configured from the environment.
+- `Check.lean`: the model check on a small instance and the search for a counterexample to the
+  invariant, run by `lake test`, which then builds the proofs, and runs the application on
+  PostgreSQL when `LANES_POSTGRES` names one.
+- `Main.lean`: `main`, configured from the environment. It alone names the store: PostgreSQL
+  (`Postgres.Database`).
 
-Executable code imports `Lanes`, and `Lanes.Services.Postgres` for the database. Proof files
+Executable code imports `Lanes`, and `Main.lean` and `Check.lean` import `Lanes.Services.Postgres` for
+the database. Proof files
 import `Lanes.Semantics`. `Main.lean` and `Check.lean` depend on no proof file, so the binary
 links no proof and a broken proof does not stop the checks.

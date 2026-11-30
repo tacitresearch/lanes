@@ -3,7 +3,7 @@ import Lanes
 /-!
 # A counter, kept in PostgreSQL
 
-The logic: the table, one transaction per request, and which requests only read. This file has
+The logic: the table, one transaction per request, which requests only read, and the invariant. This file has
 no IO (Lanes rule 2.4) and no theorems, so that `Check.lean` and `Main.lean`, which import it,
 build while a proof is broken. The theorems are in `Counter/Proofs.lean`.
 
@@ -24,10 +24,10 @@ lanes_data structure Count where
 
 def schema : Schema := [counts.table]
 
-inductive Request where
+lanes_data inductive Request where
   | increment
   | read
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 structure Response where
   value : Int64
@@ -62,9 +62,26 @@ def queries (config : Config) : Queries (handler config)
   | .read => some ⟨read, fun _ => rfl⟩
   | .increment => none
 
+/-- A count is between zero and the limit. -/
+def Count.Within (config : Config) (c : Count) : Prop :=
+  0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit
+
+instance (config : Config) : DecidablePred (Count.Within config) :=
+  fun _ => inferInstanceAs (Decidable (_ ∧ _))
+
+/-- Every count of the table is between zero and the limit. -/
+def Within (config : Config) (db : Db) : Prop :=
+  counts.Every (Count.Within config) db
+
+instance (config : Config) : DecidablePred (Within config) :=
+  fun db => inferInstanceAs (Decidable (counts.Every (Count.Within config) db))
+
 /-- The name a request's calls are counted under on the metrics page. -/
 def Request.kind : Request → String
   | .increment => "increment"
   | .read => "read"
+
+def program (config : Config) : Program Request Response :=
+  { schema, handler := handler config, queries := queries config, kind := Request.kind }
 
 end Counter

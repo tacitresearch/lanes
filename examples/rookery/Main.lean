@@ -1,4 +1,5 @@
 import Rookery.Serve
+import Lanes.Services.Postgres
 
 /-!
 rookery as a web application: `rookery [port] [secrets] [memory_kib] [maxPerWindow] [lockout_s]`.
@@ -46,6 +47,9 @@ def loadSecrets (path : System.FilePath) : IO ByteArray := do
   IO.FS.writeBinFile path bytes
   return bytes
 
+/-- The sequence the ids of posts and sessions are drawn from, which a migration creates. -/
+def ids : Postgres.Sql.Sequence := {}
+
 def main (args : List String) : IO UInt32 := do
   let port := (args[0]? >>= String.toNat?).getD 8080
   let e ← Environment.load (setup port) "rookery"
@@ -66,10 +70,12 @@ def main (args : List String) : IO UInt32 := do
     | IO.eprintln "rookery: maxPerWindow is below 2 ^ 63"; return 2
   let d : Serve.Deployment :=
     { config, settings
-      server := { host := e.host, port := port.toUInt16, poll_ms := 500 }
-      postgres := ← Postgres.Client.fromEnv ((e.database.map (·.reveal)).getD "")
-      migrations := ← Postgres.Typed.readMigrations e.migrations }
-  match ← (Serve.start d).block with
+      server := { host := e.host, port := port.toUInt16, poll_ms := 500 } }
+  let database : Postgres.Database :=
+    { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv ((e.database.map (·.reveal)).getD ""))
+      migrations := ← Postgres.Typed.readMigrations e.migrations
+      source := some (← Postgres.Typed.Source.new ids) }
+  match ← (Serve.start database d).block with
   | .error problems =>
     IO.eprintln "rookery: not started: the database is not ready, or not as declared:"
     for p in problems do IO.eprintln s!"  {p}"

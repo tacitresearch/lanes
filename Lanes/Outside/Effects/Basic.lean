@@ -6,6 +6,7 @@ module
 
 public import Lanes.Outside.Idempotent
 public import Lanes.Outside.Events
+public import Lanes.Data.Declare
 public import Lanes.Data.Enum
 public import Lanes.Proof.List.Basic
 
@@ -90,11 +91,11 @@ def Answer.isRefused {R : Type} : Answer R St → Bool
   | .made .. => false
 
 /-- An event: thing `id`, made by a request with parameters `params`, is in state `state`. -/
-structure Report (R St P : Type) where
+lanes_data structure Report (R St P : Type) where
   id : R
   state : St
   params : P
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 /-- A thing that has been seen, made by the request of slot `slot`. -/
 structure Thing (R St P : Type) where

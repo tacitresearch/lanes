@@ -231,6 +231,11 @@ def headTests : List (String × Bool) :=
       match Request.readHead {} expecting 0, Request.read {} expecting 0 with
       | .done h start, .more => h.expectsContinue && start == expecting.size
       | _, _ => false),
+    ("read request: a head not whole yet: the scan remembers how far it looked for the line's end",
+      let part := "GET /abcdef HTTP/1.1".toUTF8
+      let (more, scan) := Request.scanHead {} part 0 {}
+      more && scan.line == part.size - 1
+        && Request.scanHead {} (part ++ "\r".toUTF8) 0 scan == (true, { line := part.size })),
     ("read request: a head without Expect does not",
       match Request.readHead {} (head ["POST / HTTP/1.1", "Host: a", "Content-Length: 5"]) 0 with
       | .done h _ => !h.expectsContinue

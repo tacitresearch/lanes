@@ -51,11 +51,12 @@ def fits (limits : Limits) (r : Request) (host : String) : Bool :=
 
 /-- What the reader gives back of the bytes `wire` writes of `r` for `host`: the writer's own
 headers and the caller's that are written, in lowercase and without the blanks around their
-values. -/
+values, and no time of arrival, which the bytes do not carry. -/
 def sent (r : Request) (host : String) : Incoming where
   request := { r with
     headers := (r.fields host).map fun (name, value) =>
-      (name.toLower, String.ofList (trimOws value.toList)) }
+      (name.toLower, String.ofList (trimOws value.toList))
+    arrived_ms := 0 }
   headOnly := false
   close := true
 
