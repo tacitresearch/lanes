@@ -754,6 +754,11 @@ def stepTests : List (String × Bool) :=
       let out : Worker.State := { finish := some (0, 0), sent := [⟨1, 1, .ok⟩], nextCall := 1 }
       let (s, _) := stepAll c out [answer 0 (.finished [true])]
       s.finish.isNone && s.sent.isEmpty),
+    ("worker step: a batch is tried again after a conflict, an unavailable store or no answer, never after it committed, aborted or met an error",
+      let again (r : Db.Result (Queue.Enqueued ⊕ Ans String)) : Bool := Lanes.Db.Worker.again r
+      again (.failed .conflict) && again (.failed .unavailable) && again .unknown
+        && !again (.committed (.inr (.claimed none))) && !again (.failed (.aborted "no"))
+        && !again (.failed (.error "23505"))),
     ("worker step: a job chosen when there is no room is dropped, not claimed later",
       afterFull.listed.isEmpty
         && (storeCalls (stepAll c afterFull [answer 1 (.claimed none)]).2).isEmpty) ]

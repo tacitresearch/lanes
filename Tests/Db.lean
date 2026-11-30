@@ -98,6 +98,14 @@ def sqlTests : List (String × Bool) :=
       let s : Scan := { table := kv, limit := 2 }
       let r (n : Nat) : Lanes.Postgres.Rows := { rows := (List.range n).map fun i => [some (toString i), some s!"v{i}", none] }
       (Lanes.Postgres.Sql.answer (.scan s) (r 2)).isSome && (Lanes.Postgres.Sql.answer (.scan s) (r 3)).isNone),
+    ("typed store sql: a get's reply of no row is none, of one its row, and of more is not one; a write's of none is false, of one true, and of more is not one",
+      let r (n : Nat) : Lanes.Postgres.Rows := { rows := (List.range n).map fun i => [some (toString i), some s!"v{i}", none] }
+      let get (n : Nat) : Option (Option Row) := Lanes.Postgres.Sql.answer (.get kv [.int 0]) (r n)
+      let wrote (n : Nat) : List (Option Bool) :=
+        [Lanes.Postgres.Sql.answer (.insert kv (row 1 "a")) (r n), Lanes.Postgres.Sql.answer (.update kv (row 1 "a")) (r n),
+          Lanes.Postgres.Sql.answer (.upsert kv (row 1 "a")) (r n), Lanes.Postgres.Sql.answer (.delete kv [.int 1]) (r n)]
+      get 0 == some none && (get 1).any Option.isSome && (get 2).isNone
+        && (wrote 0).all (· == some false) && (wrote 1).all (· == some true) && (wrote 2).all Option.isNone),
     ("typed store sql: a scan", scan.sql ==
       "SELECT \"k\", \"v\", \"n\" FROM \"kv\" WHERE \"k\" = $1::bigint ORDER BY \"k\" DESC, \"k\" DESC LIMIT 3"),
     ("typed store sql: the table and its index", (Lanes.Postgres.Sql.create kv).map (·.sql) ==
@@ -126,6 +134,12 @@ def retryTests : List (String × Bool) :=
         && Lanes.Postgres.Sql.classify (.error (fields "40P01")) == .conflict
         && Lanes.Postgres.Sql.classify (.error (fields "23505")) == .conflict
         && Lanes.Postgres.Sql.classify (.error (fields "22012")) == .error "22012"),
+    ("typed store sql: a statement sent alone succeeded only on rows; every other reply is reported",
+      let rows : Lanes.Postgres.Rows := { rows := [[some "1"]] }
+      Lanes.Postgres.Sql.rowsOf (.rows rows) == some rows
+        && ([.error (fields "40001"), .error (fields "08006"), .error (fields "42P01"), .committed,
+            .rolledBack, .tooLarge, .refused .notReady, .refused .busy, .refused .invalid,
+            .stale [], .unknown] : List Lanes.Postgres.Reply).all (Lanes.Postgres.Sql.rowsOf · == none)),
     ("typed store retry: a COMMIT whose reply is lost is unknown",
       Lanes.Postgres.Sql.committed () .unknown == .unknown
         && Lanes.Postgres.Sql.committed () (.error (fields "40001")) == .conflict),

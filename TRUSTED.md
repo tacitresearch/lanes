@@ -651,7 +651,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 274 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 271 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 576 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 102 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
