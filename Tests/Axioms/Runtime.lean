@@ -6,6 +6,10 @@ import Lanes.Semantics
 
 /-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Runtime/`. -/
 
+-- Lanes.Runtime.Cores
+/-- info: 'Lanes.Cores.successors_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Cores.successors_step
+
 -- Lanes.Runtime.KernelSound
 /-- info: 'Lanes.Kernel.exec_inductive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Kernel.exec_inductive
@@ -82,6 +86,28 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Kernel.WellFormed.wait_forever' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Kernel.WellFormed.wait_forever
+
+-- Lanes.Runtime.Mailbox
+/-- info: 'Lanes.Mailbox.post_taken' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Mailbox.post_taken
+
+/-- info: 'Lanes.Mailbox.post_not_taken' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Mailbox.post_not_taken
+
+/-- info: 'Lanes.Mailbox.post_refused' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Mailbox.post_refused
+
+/-- info: 'Lanes.Mailbox.post_overflow' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Mailbox.post_overflow
+
+/-- info: 'Lanes.Mailbox.post_counted' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Mailbox.post_counted
+
+/-- info: 'Lanes.Mailbox.post_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Mailbox.post_bounded
+
+/-- info: 'Lanes.Mailbox.drain_eq' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Mailbox.drain_eq
 
 -- Lanes.Runtime.Peek
 /-- info: 'Lanes.Peek.get_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/

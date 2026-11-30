@@ -111,6 +111,8 @@ public import Lanes.Proof.Monotone
 public import Lanes.Proof.Outputs
 public import Lanes.Proof.Past
 public import Lanes.Runtime.IO.Log
+public import Lanes.Runtime.IO.Mailbox
+public import Lanes.Runtime.Mailbox
 public import Lanes.Runtime.Peek
 public import Lanes.Runtime.IO.Park
 public import Lanes.Runtime.IO.Shell

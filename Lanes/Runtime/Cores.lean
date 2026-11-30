@@ -4,33 +4,42 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Runtime.Mailbox
 public import Lanes.Runtime.SchedSound
 
 /-!
 The spec of a loop a core (issue #415): what the loops of a process do, as one value and its
 transitions, each labelled with the events of the semantics it is. It is written before the
 code (rule 1.2). `Refines` is the theorem to prove of it, the one `Sched.Run.reachable` is of
-today's scheduler; `Tests/Cores.lean` checks it on small bounds.
+today's scheduler; `Tests/Cores.lean` checks it on small bounds, through `successors`, whose
+every transition is a `Step` (`successors_step`).
 
 An actor lives on one core for its life (`Plan.home`), and only that core's thread touches its
 state and its mailbox. A message crosses a thread in one place: from the core that sent it to
-the inbox of the receiver's core.
+the inbox of the receiver's core, a `Mailbox.Box` that any thread posts to and its core drains.
 
+- The process starts every actor of `sys.boot` in order (`Sched.Slot.boot`) before any core
+  runs, and puts what each sent in its receiver's mailbox.
 - A core steps one of its actors on the next item of that actor's mailbox, as the scheduler
   does (`Sched.Slot.take`, `Sched.Slot.put`).
 - What the step sent to actors of its own core is in their mailboxes when the step is done.
-- What it sent to other cores the core pushes, one message at a time and in order, to the
+- What it sent to other cores the core posts, one message at a time and in order, to the
   inbox of each receiver's core, before it steps again. A message that finds `mail_max` in the
-  inbox is not pushed: the process restarts, as it does today past `mailCapacity` (rule 3.8).
-- A core moves what is in its inbox to its actors' mailboxes, oldest first.
+  inbox is not posted (`Mailbox.post` overflows): the process restarts, as it does today past
+  `mailCapacity` (rule 3.8).
+- A core drains its inbox into its actors' mailboxes, oldest first, all at once.
 - An input comes to any core. For an actor of another core it goes through that core's
   inbox, and is refused while `inbox_max` inputs wait there. It arrives, as the semantics
-  counts it, when it reaches its actor's mailbox: inputs to one actor that came to different
-  cores are then handled in the order they arrived.
+  counts it, when its core drains it: inputs to one actor that came to different cores are
+  then handled in the order they were posted.
+- A timer rings once while it is pending and not yet in its actor's mailbox.
 - Which core a connection of a client goes to is no event of the semantics: its spec is
   `Http.Acceptor.step` (`Lanes/Web/Http/Accept.lean`).
-- A step that stops its actor is taken only when no message to that actor waits in a core's
-  hands or in its core's inbox, since the semantics drops every message to it at once.
+- A step that stops its actor is taken only when no core has a message left to post and no
+  message to that actor waits in its core's inbox, since the semantics drops every message to it
+  at once. A core knows it by a lock of the process: a core holds it shared from a step that
+  sends to another core to its last post, and a step that stops takes it alone and then drains
+  its core's inbox.
 -/
 
 @[expose] public section
@@ -46,8 +55,12 @@ structure Plan (σ : Signature) where
   home : σ.Id → Nat
   /-- Inputs from other cores that wait in one core's inbox, at most: one more is refused. -/
   inbox_max : Nat := 1024
-  /-- Messages in one core's inbox, at most: one more restarts the process. -/
+  /-- Messages from other cores that wait in one core's inbox, at most: one more restarts the
+  process. -/
   mail_max : Nat := 65536
+
+def Plan.bounds (p : Plan σ) : Mailbox.Bounds :=
+  { inputs_max := p.inbox_max, mail_max := p.mail_max }
 
 /-- What waits in a core's inbox: an input that came to another core, or a message an actor of
 another core sent. -/
@@ -55,16 +68,32 @@ inductive Post (σ : Signature) where
   | input (x : σ.In)
   | mail (e : Envelope σ)
 
-def Post.isInput : Post σ → Bool
-  | .input _ => true
-  | .mail _ => false
+def Post.kind : Post σ → Mailbox.Kind
+  | .input _ => .input
+  | .mail _ => .mail
+
+/-- The event a post is when its core drains it: an input arrives then. -/
+def Post.event? : Post σ → Option (Event σ)
+  | .input x => some (.input x)
+  | .mail _ => none
+
+instance {i : σ.Id} [DecidableEq σ.Id] [∀ i, DecidableEq (σ.Msg i)] : DecidableEq (Item σ i) :=
+  fun a b =>
+    match a, b with
+    | .msg s m, .msg s' m' =>
+      if h : s = s' ∧ m = m' then isTrue (by obtain ⟨rfl, rfl⟩ := h; rfl)
+      else isFalse (by intro e; cases e; exact h ⟨rfl, rfl⟩)
+    | .timer m d, .timer m' d' =>
+      if h : m = m' ∧ d = d' then isTrue (by obtain ⟨rfl, rfl⟩ := h; rfl)
+      else isFalse (by intro e; cases e; exact h ⟨rfl, rfl⟩)
+    | .msg .., .timer .. => isFalse (by intro e; cases e)
+    | .timer .., .msg .. => isFalse (by intro e; cases e)
 
 /-- The state of every core of a process. -/
 structure Model (sys : System σ) where
   slot : (i : σ.Id) → Slot sys i
-  /-- What reached each core from the others and is not yet in its actors' mailboxes, oldest
-  first. -/
-  inbox : Nat → List (Post σ)
+  /-- What reached each core from the others and is not yet in its actors' mailboxes. -/
+  inbox : Nat → Mailbox.Box (Post σ)
   /-- The messages of each core's last step to other cores, not yet in their inboxes. -/
   out : Nat → List (Envelope σ)
   /-- Ghost: the messages in flight, oldest first. -/
@@ -78,7 +107,7 @@ namespace Model
 
 def blank (sys : System σ) : Model sys where
   slot i := Slot.fresh sys i
-  inbox _ := []
+  inbox _ := {}
   out _ := []
   net := []
   outbox := []
@@ -100,29 +129,24 @@ def setSlot (m : Model sys) (i : σ.Id) (s : Slot sys i) : Model sys :=
 def deliverTo (m : Model sys) (i : σ.Id) (x : Item σ i) : Model sys :=
   m.setSlot i ((m.slot i).push x).2
 
-/-- Put `x` at the back of the inbox of core `c`. -/
-def post (m : Model sys) (c : Nat) (x : Post σ) : Model sys :=
-  { m with inbox := update m.inbox c (m.inbox c ++ [x]) }
-
-/-- The inputs waiting in an inbox. -/
-def inputs (inbox : List (Post σ)) : Nat :=
-  inbox.countP Post.isInput
-
-/-- Whether an input that came to another core than its actor's is taken: fewer than
-`inbox_max` inputs wait in the inbox of its actor's core. -/
-def admits (p : Plan σ) (m : Model sys) (x : σ.In) : Bool :=
-  inputs (m.inbox (p.home (sys.accept x).1)) < p.inbox_max
+/-- What posting `x` to core `c`'s inbox answers. -/
+def offer (p : Plan σ) (m : Model sys) (c : Nat) (x : Post σ) : Mailbox.Posted × Mailbox.Box (Post σ) :=
+  Mailbox.post p.bounds x.kind x (m.inbox c)
 
 /-- An input arrives: it is in its actor's mailbox and in flight. -/
 def arrive (m : Model sys) (x : σ.In) : Model sys :=
   match sys.accept x with
   | ⟨i, msg⟩ => { m.deliverTo i (.msg none msg) with net := m.net ++ [⟨none, i, msg⟩] }
 
-/-- The first of core `c`'s inbox goes to its actor's mailbox, the rest staying: an input
-arrives, and a message is delivered to the mailbox. -/
-def take (m : Model sys) (c : Nat) (rest : List (Post σ)) : Post σ → Model sys
-  | .input x => ({ m with inbox := update m.inbox c rest } : Model sys).arrive x
-  | .mail e => ({ m with inbox := update m.inbox c rest } : Model sys).deliverTo e.dst (.msg e.src e.msg)
+/-- What a core does with a post it drained: an input arrives, and a message is delivered to the
+mailbox. -/
+def land (m : Model sys) : Post σ → Model sys
+  | .input x => m.arrive x
+  | .mail e => m.deliverTo e.dst (.msg e.src e.msg)
+
+/-- Core `c` drains its inbox into its actors' mailboxes, oldest first. -/
+def drain (m : Model sys) (c : Nat) : Model sys :=
+  (m.inbox c).toList.foldl land { m with inbox := update m.inbox c {} }
 
 /-- The messages in flight once the item of a step is taken: a message delivered is no longer. -/
 def base (m : Model sys) (i : σ.Id) : Work σ i → List (Envelope σ)
@@ -131,7 +155,7 @@ def base (m : Model sys) (i : σ.Id) : Work σ i → List (Envelope σ)
 
 /-- The step of `i` that `j` is, with its item and state taken out of the slot, leaving `s`, at
 `now_ms`. The result is written back, what it sent to its own core is in the mailboxes, what it
-sent to other cores is left to push, and the ghosts are updated. -/
+sent to other cores is left to post, and the ghosts are updated. -/
 def commit (p : Plan σ) (m : Model sys) (i : σ.Id) (s : Slot sys i) (j : Job sys i)
     (now_ms : Nat) : Model sys :=
   let put := s.put now_ms (j.run m.clock)
@@ -144,17 +168,23 @@ def commit (p : Plan σ) (m : Model sys) (i : σ.Id) (s : Slot sys i) (j : Job s
       else m.base i j.work) ++ put.2.sends
     outbox := m.outbox ++ put.2.outputs }
 
-/-- Core `c` pushes every message it has left to push. -/
-def flush (p : Plan σ) (m : Model sys) (c : Nat) : Model sys :=
-  { (m.out c).foldl (fun m e => m.post (p.home e.dst) (.mail e)) m with out := update m.out c [] }
+/-- Start `i` (`Sched.Slot.boot`), and put what it sent in its receivers' mailboxes. -/
+def bootOne (m : Model sys) (i : σ.Id) : Model sys :=
+  let booted := (m.slot i).boot 0
+  let m' := booted.2.sends.foldl (fun m e => m.deliverTo e.dst (.msg e.src e.msg)) (m.setSlot i booted.1)
+  { m' with
+    net := (if ((sys.actor i).recoverAt {} (m.slot i).cell.state).2.any Effect.isStop then
+        m.net.filter (Sched.Model.keep i) else m.net) ++ booted.2.sends
+    outbox := m.outbox ++ booted.2.outputs }
 
-/-- Start `i`, as `SysState.init` does, and push what it sent. -/
-def bootOne (p : Plan σ) (m : Model sys) (i : σ.Id) : Model sys :=
-  (m.commit p i { (m.slot i) with cell := { (m.slot i).cell with up := true } }
-    ⟨.start, (m.slot i).cell.state⟩ 0).flush p (p.home i)
+/-- The cores as the process starts them: every actor of `sys.boot` started, in order. -/
+def init (sys : System σ) : Model sys :=
+  sys.boot.foldl bootOne (blank sys)
 
-def init (p : Plan σ) (sys : System σ) : Model sys :=
-  sys.boot.foldl (bootOne p) (blank sys)
+/-- No core has a message left to post, and no message to `i` waits in its core's inbox: a step
+that stops `i` may be taken. -/
+def Clear (p : Plan σ) (m : Model sys) (i : σ.Id) : Prop :=
+  (∀ j, m.out (p.home j) = []) ∧ ∀ e, .mail e ∈ (m.inbox (p.home i)).toList → e.dst ≠ i
 
 end Model
 
@@ -166,37 +196,38 @@ inductive Step (p : Plan σ) : Model sys → List (Event σ) → Model sys → P
   /-- An input comes to core `c`, where its actor does not live, and the inbox of its actor's
   core takes it. -/
   | forward (m : Model sys) (x : σ.In) (c : Nat) (haway : p.home (sys.accept x).1 ≠ c)
-    (hroom : m.admits p x = true) :
-    Step p m [] (m.post (p.home (sys.accept x).1) (.input x))
-  /-- A timer goes off, whenever its core's clock says, or not at all: what it puts in the
-  mailbox is checked against the actor's pending timers when it is taken. -/
-  | ring (m : Model sys) (i : σ.Id) (msg : σ.Msg i) (due : Kernel.Due) :
+    (w : Bool) (box : Mailbox.Box (Post σ))
+    (hpost : m.offer p (p.home (sys.accept x).1) (.input x) = (.taken w, box)) :
+    Step p m [] { m with inbox := update m.inbox (p.home (sys.accept x).1) box }
+  /-- A timer of `i` that is pending and not in its mailbox goes off, whenever its core's clock
+  says, or not at all: whether it is still pending is checked again when it is taken. -/
+  | ring (m : Model sys) (i : σ.Id) (msg : σ.Msg i) (due : Kernel.Due)
+    (hpending : (msg, due) ∈ (m.slot i).cell.timers)
+    (hfresh : Item.timer msg due ∉ (m.slot i).mail.toList) :
     Step p m [] (m.deliverTo i (.timer msg due))
-  /-- Core `c` moves the oldest of its inbox to its actor's mailbox: an input arrives then. -/
-  | take (m : Model sys) (c : Nat) (x : Post σ) (rest : List (Post σ))
-    (hin : m.inbox c = x :: rest) :
-    Step p m (match x with | .input x => [.input x] | .mail _ => []) (m.take c rest x)
-  /-- The core of `i`, with nothing left to push, steps `i` on the next item of its mailbox,
-  told the moment `t`. If the step stops `i`, no message to `i` waits in a core's hands or in
-  the inbox of its core. -/
+  /-- Core `c` drains its inbox into its actors' mailboxes: each input arrives then. -/
+  | drain (m : Model sys) (c : Nat) :
+    Step p m ((m.inbox c).toList.filterMap Post.event?) (m.drain c)
+  /-- The core of `i`, with nothing left to post, steps `i` on the next item of its mailbox,
+  told the moment `t`. A step that stops `i` is taken only when `Clear`. -/
   | step (m : Model sys) (i : σ.Id) (t : Moment) (j : Job sys i) (s : Slot sys i)
     (hout : m.out (p.home i) = []) (htake : (m.slot i).take = (.job j, s))
-    (hstop : (j.run t).2.any Effect.isStop = true →
-      (∀ k, ∀ e ∈ m.out k, e.dst ≠ i) ∧ ∀ e, .mail e ∈ m.inbox (p.home i) → e.dst ≠ i) :
+    (hstop : (j.run t).2.any Effect.isStop = true → m.Clear p i) :
     Step p m [.tick t, j.work.event] (({ m with clock := t } : Model sys).commit p i s j t.now_ms)
   /-- The next item is a timer no longer pending: it is dropped. -/
   | stale (m : Model sys) (i : σ.Id) (s : Slot sys i) (hout : m.out (p.home i) = [])
     (htake : (m.slot i).take = (.stale, s)) :
     Step p m [] (m.setSlot i s)
-  /-- Core `c` pushes the first message it has left to push, if its receiver's core has room. -/
+  /-- Core `c` posts the first message it has left to post, if its receiver's core has room. -/
   | push (m : Model sys) (c : Nat) (e : Envelope σ) (rest : List (Envelope σ))
-    (hout : m.out c = e :: rest) (hroom : (m.inbox (p.home e.dst)).length < p.mail_max) :
-    Step p m [] (({ m with out := update m.out c rest } : Model sys).post (p.home e.dst) (.mail e))
+    (hout : m.out c = e :: rest) (w : Bool) (box : Mailbox.Box (Post σ))
+    (hpost : m.offer p (p.home e.dst) (.mail e) = (.taken w, box)) :
+    Step p m [] { m with out := update m.out c rest, inbox := update m.inbox (p.home e.dst) box }
   /-- An output put out is handed over, in any order. -/
   | handOver (m : Model sys) (out : σ.Out) (h : out ∈ m.outbox) :
     Step p m [.output out] { m with outbox := m.outbox.erase out }
   /-- The process restarts: the next process's cores start afresh. -/
-  | restart (m : Model sys) : Step p m [.restart] (Model.init p sys)
+  | restart (m : Model sys) : Step p m [.restart] (Model.init sys)
 
 /-- Transitions one after another, and the events they are. -/
 inductive Run (p : Plan σ) : Model sys → List (Event σ) → Model sys → Prop
@@ -210,7 +241,178 @@ the run has one: the events its transitions are, in order, lead from `SysState.i
 state the cores stand for. -/
 def Refines (p : Plan σ) (sys : System σ) (env : EnvModel σ) : Prop :=
   Reliable env → ∀ (m : Model sys) (evs : List (Event σ)),
-    (.restart ∈ evs → env.mayRestart = true) → Run p (Model.init p sys) evs m →
+    (.restart ∈ evs → env.mayRestart = true) → Run p (Model.init sys) evs m →
       (SysState.init sys env).run env evs = some m.abs
+
+/-! ## The transitions a checker explores -/
+
+/-- Which transition it was. -/
+inductive Label where
+  | input | forward | ring | drain | step | stale | push | handOver | restart
+  deriving DecidableEq, Repr, Hashable
+
+section Successors
+
+namespace Model
+
+/-- `Clear`, as the actors `ids` show it. -/
+def clear [DecidableEq σ.Id] (p : Plan σ) (ids : List σ.Id) (m : Model sys) (i : σ.Id) : Bool :=
+  ids.all (fun j => (m.out (p.home j)).isEmpty)
+    && (m.inbox (p.home i)).toList.all fun
+      | .mail e => decide (e.dst ≠ i)
+      | .input _ => true
+
+theorem clear_sound [DecidableEq σ.Id] {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {m : Model sys}
+    {i : σ.Id} (h : m.clear p ids i = true) : m.Clear p i := by
+  simp only [clear, Bool.and_eq_true, List.all_eq_true, List.isEmpty_iff] at h
+  refine ⟨fun j => h.1 j (hids j), fun e he => ?_⟩
+  simpa using h.2 _ he
+
+end Model
+
+/-- The inputs of `arrivals`, each at the core it comes to, as `input` or `forward`, where the
+inbox takes it. -/
+def arrivals (p : Plan σ) (m : Model sys) (xs : List (σ.In × Nat)) :
+    List (Label × List (Event σ) × Model sys) :=
+  xs.filterMap fun (x, c) =>
+    if p.home (sys.accept x).1 = c then some (.input, [.input x], m.arrive x)
+    else match m.offer p (p.home (sys.accept x).1) (.input x) with
+      | (.taken _, box) => some (.forward, [], { m with inbox := update m.inbox (p.home (sys.accept x).1) box })
+      | _ => none
+
+def rings [∀ i, DecidableEq (σ.Msg i)] [DecidableEq σ.Id] (ids : List σ.Id) (m : Model sys) : List (Label × List (Event σ) × Model sys) :=
+  ids.flatMap fun i =>
+    ((m.slot i).cell.timers.filter fun (msg, due) =>
+      !(m.slot i).mail.toList.contains (.timer msg due)).map fun (msg, due) =>
+        (.ring, [], m.deliverTo i (.timer msg due))
+
+def drains (cores : List Nat) (m : Model sys) : List (Label × List (Event σ) × Model sys) :=
+  cores.filterMap fun c =>
+    if (m.inbox c).toList.isEmpty then none
+    else some (.drain, (m.inbox c).toList.filterMap Post.event?, m.drain c)
+
+/-- The steps of the actors `ids` told one of `times`, each where `Clear` allows it. -/
+def steps [DecidableEq σ.Id] (p : Plan σ) (ids : List σ.Id) (times : List Moment) (m : Model sys) :
+    List (Label × List (Event σ) × Model sys) :=
+  ids.flatMap fun i =>
+    if !(m.out (p.home i)).isEmpty then [] else
+      match (m.slot i).take with
+      | (.job j, s) =>
+        times.filterMap fun t =>
+          if (j.run t).2.any Effect.isStop && !m.clear p ids i then none
+          else some (.step, [.tick t, j.work.event],
+            (({ m with clock := t } : Model sys).commit p i s j t.now_ms))
+      | (.stale, s) => [(.stale, [], m.setSlot i s)]
+      | (.empty, _) => []
+
+def pushes (p : Plan σ) (cores : List Nat) (m : Model sys) :
+    List (Label × List (Event σ) × Model sys) :=
+  cores.filterMap fun c =>
+    match m.out c with
+    | e :: rest =>
+      match m.offer p (p.home e.dst) (.mail e) with
+      | (.taken _, box) =>
+        some (.push, [], { m with out := update m.out c rest, inbox := update m.inbox (p.home e.dst) box })
+      | _ => none
+    | [] => none
+
+def handOvers (m : Model sys) : List (Label × List (Event σ) × Model sys) :=
+  m.outbox.eraseDups.map fun out => (.handOver, [.output out], { m with outbox := m.outbox.erase out })
+
+/-- The transitions from `m` with the inputs `xs`, the actors `ids`, the cores `cores` and the
+moments `times`, and a restart if `restarts`. -/
+def successors [DecidableEq σ.Id] [∀ i, DecidableEq (σ.Msg i)] (p : Plan σ) (ids : List σ.Id) (cores : List Nat) (xs : List (σ.In × Nat))
+    (times : List Moment) (restarts : Bool) (m : Model sys) :
+    List (Label × List (Event σ) × Model sys) :=
+  arrivals p m xs ++ rings ids m ++ drains cores m ++ steps p ids times m ++ pushes p cores m
+    ++ handOvers m ++ (if restarts then [(.restart, [.restart], Model.init sys)] else [])
+
+theorem arrivals_step {p : Plan σ} {m m' : Model sys} {xs : List (σ.In × Nat)} {l : Label}
+    {ev : List (Event σ)} (h : (l, ev, m') ∈ arrivals p m xs) : Step p m ev m' := by
+  simp only [arrivals, List.mem_filterMap] at h
+  obtain ⟨⟨x, c⟩, -, h⟩ := h
+  split at h
+  · cases h; exact .input m x
+  · rename_i haway
+    split at h
+    · rename_i w box hpost; cases h; exact .forward m x c haway w box hpost
+    · cases h
+
+theorem rings_step [DecidableEq σ.Id] [∀ i, DecidableEq (σ.Msg i)] {ids : List σ.Id} {m m' : Model sys} {l : Label} {ev : List (Event σ)}
+    (p : Plan σ) (h : (l, ev, m') ∈ rings ids m) : Step p m ev m' := by
+  simp only [rings, List.mem_flatMap, List.mem_map, List.mem_filter] at h
+  obtain ⟨i, -, ⟨msg, due⟩, ⟨hpending, hfresh⟩, h⟩ := h
+  cases h
+  exact .ring m i msg due hpending (by simpa using hfresh)
+
+theorem drains_step {cores : List Nat} {m m' : Model sys} {l : Label} {ev : List (Event σ)}
+    (p : Plan σ) (h : (l, ev, m') ∈ drains cores m) : Step p m ev m' := by
+  simp only [drains, List.mem_filterMap] at h
+  obtain ⟨c, -, h⟩ := h
+  split at h
+  · cases h
+  · cases h; exact .drain m c
+
+theorem steps_step [DecidableEq σ.Id] {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {times : List Moment}
+    {m m' : Model sys} {l : Label} {ev : List (Event σ)} (h : (l, ev, m') ∈ steps p ids times m) :
+    Step p m ev m' := by
+  simp only [steps, List.mem_flatMap] at h
+  obtain ⟨i, -, h⟩ := h
+  split at h
+  · simp at h
+  · rename_i hout
+    have hout : m.out (p.home i) = [] := by simpa using hout
+    split at h
+    · rename_i j s htake
+      simp only [List.mem_filterMap] at h
+      obtain ⟨t, -, h⟩ := h
+      split at h
+      · cases h
+      · rename_i hclear
+        cases h
+        refine .step m i t j s hout htake fun hstop => Model.clear_sound hids ?_
+        simpa [hstop] using hclear
+    · rename_i s htake
+      simp only [List.mem_singleton] at h
+      cases h
+      exact .stale m i s hout htake
+    · simp at h
+
+theorem pushes_step {p : Plan σ} {cores : List Nat} {m m' : Model sys} {l : Label}
+    {ev : List (Event σ)} (h : (l, ev, m') ∈ pushes p cores m) : Step p m ev m' := by
+  simp only [pushes, List.mem_filterMap] at h
+  obtain ⟨c, -, h⟩ := h
+  split at h
+  · rename_i e rest hout
+    split at h
+    · rename_i w box hpost; cases h; exact .push m c e rest hout w box hpost
+    · cases h
+  · cases h
+
+theorem handOvers_step {m m' : Model sys} {l : Label} {ev : List (Event σ)} (p : Plan σ)
+    (h : (l, ev, m') ∈ handOvers m) : Step p m ev m' := by
+  simp only [handOvers, List.mem_map] at h
+  obtain ⟨out, hout, h⟩ := h
+  cases h
+  exact .handOver m out (List.mem_eraseDups.mp hout)
+
+/-- Every transition `successors` gives is a transition of the cores, given every actor. -/
+theorem successors_step [DecidableEq σ.Id] [∀ i, DecidableEq (σ.Msg i)] {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {cores : List Nat}
+    {xs : List (σ.In × Nat)} {times : List Moment} {restarts : Bool} {m m' : Model sys}
+    {l : Label} {ev : List (Event σ)}
+    (h : (l, ev, m') ∈ successors p ids cores xs times restarts m) : Step p m ev m' := by
+  simp only [successors, List.mem_append] at h
+  rcases h with (((((h | h) | h) | h) | h) | h) | h
+  · exact arrivals_step h
+  · exact rings_step p h
+  · exact drains_step p h
+  · exact steps_step hids h
+  · exact pushes_step h
+  · exact handOvers_step p h
+  · split at h
+    · simp only [List.mem_singleton] at h; cases h; exact .restart m
+    · simp at h
+
+end Successors
 
 end Lanes.Cores
