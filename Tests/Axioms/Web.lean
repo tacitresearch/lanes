@@ -296,6 +296,12 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Offload.classify_enter' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Offload.classify_enter
 
+/-- info: 'Lanes.Http.Offload.runs_iff' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Offload.runs_iff
+
+/-- info: 'Lanes.Http.Offload.World.begin_waits' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Offload.World.begin_waits
+
 /-- info: 'Lanes.Http.Offload.World.sound_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Offload.World.sound_run
 
