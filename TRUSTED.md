@@ -700,7 +700,8 @@ the store `main` chooses, which makes a driver of each program started on it.
     `SQLITE_BUSY` once the connection's wait is up. A reader of a file in WAL mode reads one
     committed state, and its own write is busy if a commit came after that state.
   - After a `COMMIT` answered busy, the transaction is still open. After any other error the
-    transaction may be open or not, and `ROLLBACK` ends it if it is.
+    transaction may be open or not. `Session.attempt` throws when one is still open after its
+    `ROLLBACK`, and its caller uses that connection no more.
   - A `STRICT` table refuses a value of another type. `COLLATE BINARY` compares text as its
     UTF-8 bytes, a `BLOB` compares as its bytes, and an `INTEGER` as a signed 64-bit integer.
     `ORDER BY` and `LIMIT` order and cut as written.
@@ -713,27 +714,30 @@ the store `main` chooses, which makes a driver of each program started on it.
 
 ### SQLite's binding
 
-`native/sqlite.c`, 228 lines\
+`native/sqlite.c`, 229 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
-`Lanes/Services/Sqlite/IO/Session.lean`, 57 lines
+`Lanes/Services/Sqlite/IO/Session.lean`, 61 lines
 
 - **Does:** `native/sqlite.c` binds a connection, a statement prepared on it and a run of the
   statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
   `Stage.begin` and `Stage.next` say (`Lanes/Services/Sqlite/Attempt.lean`).
 - **Trusted:**
-  - The C reads its arguments without taking them over, and frees what it makes. A connection
+  - The C reads its arguments without taking them over, and frees what it makes. A prepare and
+    a run hold the connection's mutex until their error is copied. A connection
     is opened with SQLite's full mutex, so a statement may be finalized on any thread, and a
     connection closed while statements of it live is closed when the last is finalized.
   - A run binds the parameters in order, steps the statement to its end, and reads each value
-    as SQLite holds it: text through `lean_mk_string_from_bytes`, which would replace UTF-8
-    that is not valid (Lanes writes none), and a float, which no table Lanes declares holds,
+    as SQLite holds it: text through `lean_mk_string_from_bytes`, which replaces UTF-8 that is
+    not valid, so such text another program wrote reads, and is written back, otherwise (Lanes
+    writes none), and a float, which no table Lanes declares holds,
     as its text. It stops where `Answer.bounded` says, past `rows_max` rows or `bytes_max`
     bytes.
   - One attempt at a time runs on a session.
   - `Session.attempt` is `partial`: each answer moves its stage on, and a transaction has
     finitely many operations.
 - **Not tested:** an answer of `SQLITE_IOERR`, `SQLITE_FULL` or `SQLITE_NOMEM` from a real
-  disk; `Tests/Sqlite/Sql.lean` checks what an attempt does with each, as a value.
+  disk; `Tests/Sqlite/Sql.lean` checks what an attempt does with each at `BEGIN`, at an
+  operation and at `COMMIT`, as a value. A `ROLLBACK` that fails.
 
 ### The worker of a jobs table
 
