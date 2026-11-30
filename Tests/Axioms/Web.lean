@@ -1020,3 +1020,46 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Shutdown.step_deadline' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Http.Shutdown.step_deadline
+
+-- Lanes.Web.Http.StreamingSound
+/-- info: 'Lanes.Http.Streaming.Heads.lookup_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.Heads.lookup_enter
+
+/-- info: 'Lanes.Http.Streaming.Heads.mem_enter' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.Heads.mem_enter
+
+/-- info: 'Lanes.Http.Streaming.ask_pull' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.ask_pull
+
+/-- info: 'Lanes.Http.Streaming.ask_piece' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.ask_piece
+
+/-- info: 'Lanes.Http.Streaming.ask_begin' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.ask_begin
+
+/-- info: 'Lanes.Http.Streaming.ask_submit' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.ask_submit
+
+/-- info: 'Lanes.Http.Streaming.event_pull' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.event_pull
+
+/-- info: 'Lanes.Http.Streaming.event_piece' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.event_piece
+
+/-- info: 'Lanes.Http.Streaming.event_head' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.event_head
+
+/-- info: 'Lanes.Http.Streaming.event_whole' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.event_whole
+
+/-- info: 'Lanes.Http.Streaming.sentDue_taken' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.sentDue_taken
+
+/-- info: 'Lanes.Http.Streaming.sentDue_of' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.sentDue_of
+
+/-- info: 'Lanes.Http.Streaming.Heads.mem_enter_of' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.Heads.mem_enter_of
+
+/-- info: 'Lanes.Http.Streaming.Heads.after_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.Heads.after_head

@@ -8,6 +8,7 @@ lake build
 lake test                                    # the model check, the proofs, the application in memory
 LANES_POSTGRES=127.0.0.1:5432 lake test      # and the application on that PostgreSQL
 lake test -- --json                          # as JSON: each result with its kind
+lake exe check find                          # the search for a counterexample to the invariant, alone
 lake exe {{name}} --memory 8080              # run on the store in memory: the count ends with the process
 PGHOST=... PGUSER=... PGDATABASE=... lake exe {{name}} 8080   # run on PostgreSQL
 ```
@@ -52,6 +53,15 @@ and Proofs. The ones every change here meets:
 
 - Write or update the spec first, and model-check it before the implementation or a proof
   (rules 1.2, 5.1). Pair every `always` property with a `sometimes` (rule 5.3).
+- Before proving that the handler keeps an invariant, search for a counterexample to it:
+  declare it in `searches` (`Check.lean`), and run `lake exe check find`. Add `--rows N` or
+  `--work N` to change the bounds, and a name to run one search.
+  - A counterexample is a database the invariant holds of, a request, and the clause its
+    transaction breaks. The proof cannot succeed: strengthen the invariant or fix the handler.
+  - A pass says no database of the candidate rows, request and context tried, within the
+    bounds, breaks it. That is not a proof, and it says nothing of other rows.
+  - A bound hit exits 2, and is not a pass. So does a run with `--rows` or `--work` below the
+    bounds `searches` declares; a bound raised above them may pass.
 - Encode invariants in types first, theorems second, runtime checks only at the bridge
   (rule 2.1).
 - Bound every table's growth, list and retry in its type or `Config` (rule 2.6).
@@ -75,9 +85,9 @@ and Proofs. The ones every change here meets:
 - `{{Name}}/Proofs.lean`: the theorems, and `{{Name}}/Proofs/Axioms.lean`, their axiom gate.
 - `{{Name}}/Web.lean`: the edge. HTTP and HTML views, served on any store (`Http.WebStore`).
 - `migrations/`: plain SQL, run once each, in the order of their names.
-- `Check.lean`: the model check on a small instance, run by `lake test`, which then builds the
-  proofs, runs the application on the store in memory, and on PostgreSQL when `LANES_POSTGRES`
-  names one.
+- `Check.lean`: the model check on a small instance and the search for a counterexample to the
+  invariant, run by `lake test`, which then builds the proofs, runs the application on the store
+  in memory, and on PostgreSQL when `LANES_POSTGRES` names one.
 - `Main.lean`: `main`, configured from the environment. It alone names the stores: the store in
   memory with `--memory` (`Db.Memory.Database`), else PostgreSQL (`Postgres.Database`).
 

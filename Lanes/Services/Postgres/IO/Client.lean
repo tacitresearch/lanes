@@ -80,6 +80,8 @@ structure Client.Config where
   moreHosts : List Target := []
   /-- How long connecting to one host and authenticating may take, if not `timeout_ms`. -/
   connectTimeout_ms : Option Nat := none
+  /-- On a core's loop, how often a host given as a name is looked up again, off the loop. -/
+  resolve_ms : Nat := 30000
   targetSessionAttrs : TargetSessionAttrs := .any
 
 /-- The encryption `Conn.step` is told to use. -/

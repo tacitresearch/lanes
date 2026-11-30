@@ -87,6 +87,8 @@ def tests : List (String × Bool) :=
         && NameAddr.read? "\"Lee, Ann\" <\"a b\"@b.co>" == some ⟨"Lee, Ann", "a b", "b.co"⟩
         && NameAddr.read? "Zoë <zoë@例え.jp>" == some ⟨"Zoë", "zoë", "例え.jp"⟩
         && NameAddr.read? " a@b.co " == some ⟨"", "a", "b.co"⟩),
+    ("nameaddr: US-ASCII is seven bits",
+      charsetText? "US-ASCII".toList [65, 127] == some ['A', '\x7f'] && charsetText? "us-ascii".toList [65, 128] == none),
     ("nameaddr: a line break, an encoded one, a comment, a group and a literal are refused",
       ["a@b.co\r\nBcc: x@y.co", "=?UTF-8?Q?a=0D=0ABcc:_x?= <a@b.co>", "a@b.co (Ann)",
         "g: a@b.co;", "a@[1.2.3.4]", "=?KOI8-R?Q?a?= <a@b.co>", "=?UTF-8?B?!?= <a@b.co>",

@@ -435,9 +435,13 @@ def found (rows_max work_max : Nat) : Find.Report :=
   Find.Problem.run { problem with
     kinds := Sample.kinds Request, kind := fun q => Sample.kind q.request, rows_max, work_max }
 
+/-- `lake exe rookeryCheck find` runs these alone (`Find.command`). -/
+def searches : List Find.Search :=
+  [{ name := "every transaction keeps the bounds, and each API change remembered its member's last", bounds := { rows_max := some 2, work_max := 300000 }
+     run := fun b => found (b.rows_max.getD 2) b.work_max }]
+
 def main (args : List String) : IO UInt32 := do
-  let keeps := "every transaction keeps the bounds, and each API change remembered its member's last"
-  if let some byHand := Find.byHand args keeps found then return ← byHand
+  if let some find := Find.command args searches then return ← find
   let json := Testing.wantsJson args
   let results : List (String × Check.Report W (Event (Relay.sig Ask Response))) :=
     [ ("posts, a follow, a timeline after a delete, a delete by another", check social socialClaims),
@@ -452,7 +456,7 @@ def main (args : List String) : IO UInt32 := do
     Testing.Result.check s!"rookery beside the store's model: {name}" r r.renderSystem
   unless json do
     for (name, r) in results do IO.println s!"== {name}\n{r.renderSystem}"
-  Testing.report args (checks ++ [(found 2 300000).result keeps] ++
+  Testing.report args (checks ++ searches.map (·.result) ++
     Testing.Result.tests Bridge.tests ++ Testing.Result.tests (← live))
 
 end Rookery.Check

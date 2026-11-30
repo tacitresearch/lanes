@@ -25,6 +25,7 @@ public import Lanes.Lib.Encoding.Json.ParserSound
 public import Lanes.Lib.Encoding.Json.PrinterSound
 public import Lanes.Lib.LogSound
 public import Lanes.Lib.Net.ChannelSound
+public import Lanes.Lib.Net.DialSound
 public import Lanes.Lib.Net.UrlSound
 public import Lanes.Outside.Store.Sound
 public import Lanes.Proof.JoinSound
@@ -39,6 +40,7 @@ public import Lanes.Web.Html.BasicSound
 public import Lanes.Web.Html.HtmxSound
 public import Lanes.Web.Http.AcceptSound
 public import Lanes.Web.Http.OffloadSound
+public import Lanes.Web.Http.StreamingSound
 public import Lanes.Web.Http.AdmitSound
 public import Lanes.Web.Http.DirectSound
 public import Lanes.Web.Http.ConnSound

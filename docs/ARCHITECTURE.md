@@ -34,9 +34,9 @@ An application is a process that keeps nothing it cannot lose.
   through the typed store, S3 for objects, email and payments.
 
 A request to a web application whose logic is a handler takes this path where loops serve it,
-as in what `lanes new` writes (`examples/counter`) with PostgreSQL in the clear at an address.
-`examples/rookery`, which has `arrive` and streams, is served on tasks, as the last paragraph
-here says:
+as in what `lanes new` writes (`examples/counter`) and `examples/rookery`, with its `arrive` and
+its stream, on PostgreSQL. Where loops do not serve it, it is served on tasks, as the last
+paragraph here says:
 
 1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
    (`Http.serveCores`). One thread accepts, and gives each connection to the core that holds
@@ -69,10 +69,10 @@ specification). `docs/CLAIMS.md` gives the premises. A core has a gate, a share 
 its own, and nothing a request touches leaves its thread.
 
 An application whose system is more than the relay runs on the runtime, behind the same gate
-(`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's application that
-asks what a loop does not do: TLS to its clients or to PostgreSQL, a name to look up for
-PostgreSQL, streams, or work in IO before a request (`arrive`). `Http.serveCalls` then
-serves the relay as an actor on tasks (`Http.serveHandler`).
+(`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's application whose
+store a loop does not reach: a store that is a function, or PostgreSQL with several hosts or
+`targetSessionAttrs` (`WebStore.loops`). `Http.serveCalls` then serves the relay as an actor on
+tasks (`Http.serveHandler`).
 
 An effect is a row.
 
@@ -219,6 +219,11 @@ the axiom gate that lists its theorems.
   identity provider, a scripted browser, and the search for a counterexample to an invariant. No
   binary that serves links it. `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean`,
   `Lanes/Services/Stripe/Testing.lean`.
+  - The search tries a handler's transactions from small databases (`Lanes/Testing/FindDb.lean`)
+    and an actor's steps and restarts from small states (`Lanes/Testing/FindActor.lean`), each
+    satisfying the invariant, reachable or not. An application declares its searches as a list
+    of `Find.Search`. `lake test` runs them, and `lake exe check find` runs them alone
+    (`Find.command`, `Lanes/Testing/Find.lean`).
 - **Tooling**: the `lanes` command (`new`, `lint`, `check`, `stats`), CI, and the axiom gates.
   `LanesCli/`, `.github/`, `scripts/`, `Tests/Axioms.lean`.
 

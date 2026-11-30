@@ -70,10 +70,13 @@ def check :=
     {}
 
 /-- The invariant, tried from every small database that satisfies it, reachable or not: what a
-proof that `preserves` leaves unproved is looked for here first. -/
-def found (rows_max work_max : Nat) : Find.Report :=
-  Find.Problem.run { Find.Problem.of (handler config) [{ name := "every count is within the limit", holds := Within config }]
-    schema (isQuery := fun q => (queries config q).isSome) with rows_max, work_max }
+proof that `preserves` leaves unproved is looked for here first (rule 5.1). `lake exe check find`
+runs these alone, and `--rows`, `--work` and a name choose bounds and searches (`Find.command`).
+An actor's invariant is searched the same way, with `Find.Actor.Problem.of`. -/
+def searches : List Find.Search :=
+  [(Find.Problem.of (handler config) [{ name := "every count is within the limit", holds := Within config }]
+    schema (isQuery := fun q => (queries config q).isSome)).toSearch
+      "every transaction keeps every count within the limit"]
 
 def fetch (port : UInt16) (method : Http.Method) (path : List String) : Async String := do
   let r ← Http.Client.exchange { host := "127.0.0.1", port, request := { method, path } } {}
@@ -159,12 +162,11 @@ def inMemory : IO (List (String × Bool)) := Lanes.block do
     ("counter: a new store in memory holds no count", shows lost "Count: 0") ]
 
 def main (args : List String) : IO UInt32 := do
-  let keeps := "every transaction keeps every count within the limit"
-  if let some byHand := Find.byHand args keeps found then return ← byHand
+  if let some find := Find.command args searches then return ← find
   let report := check
   Testing.report args
     ([.check "the counter beside the store's model, with a limit of 2 and three increments" report
-        report.renderSystem,
-      (found 3 200000).result keeps,
-      ← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]]
-      ++ Testing.Result.tests ((← inMemory) ++ (← live)))
+        report.renderSystem]
+    ++ searches.map (·.result)
+    ++ [← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]]
+    ++ Testing.Result.tests ((← inMemory) ++ (← live)))

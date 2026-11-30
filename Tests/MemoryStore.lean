@@ -129,16 +129,18 @@ def served : IO (List (String × Bool)) := do
   let addedOnLoops ← get onLoops "add"
   let readOnLoops ← get onLoops "read"
   loops.stop.block
-  let .ok tasks ← (serveProgram asks store program { port := 0, streams := some fun _ => false }).block
-    | return [("memory store: it is served on tasks", false)]
+  let .ok calls ← (Db.Store.start store program).block
+    | return [("memory store: the program starts again for tasks", false)]
+  let tasks ← (serveCalls asks calls (.error "the test asks for tasks") { port := 0 }
+    (metrics := WebStore.metrics store)).block
   let some onTasks := tasks.port | return [("memory store: the server reports its port", false)]
   let addedOnTasks ← get onTasks "add"
   let tally := (← counts.read).get "add"
   tasks.stop.block
   return [
-    ("memory store: served on loops, a core each, when the server allows it",
+    ("memory store: served on loops, a core each",
       loops.served == .loops 2 && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
-    ("memory store: served on tasks when the server asks it, on the same store",
+    ("memory store: its calls served on tasks are calls of the same store",
       (tasks.served matches .tasks _) && addedOnTasks == (200, "2")),
     ("memory store: its counts are every core's and every task's",
       tally.calls == 2 && tally.committed == 2) ]

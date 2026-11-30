@@ -69,6 +69,7 @@ public import Lanes.Lib.Log
 public import Lanes.Lib.Metrics
 public import Lanes.Lib.Net.Channel
 public import Lanes.Lib.Net.Deadline
+public import Lanes.Lib.Net.Dial
 public import Lanes.Lib.Net.Ip
 public import Lanes.Lib.Net.IO.Channel
 public import Lanes.Lib.Net.IO.Deadline
@@ -110,7 +111,11 @@ public import Lanes.Proof.Lossy
 public import Lanes.Proof.Monotone
 public import Lanes.Proof.Outputs
 public import Lanes.Proof.Past
+public import Lanes.Runtime.IO.Cores
 public import Lanes.Runtime.IO.Log
+public import Lanes.Runtime.IO.Mailbox
+public import Lanes.Runtime.Mailbox
+public import Lanes.Runtime.Plan
 public import Lanes.Runtime.Peek
 public import Lanes.Runtime.IO.Park
 public import Lanes.Runtime.IO.Shell
@@ -150,6 +155,7 @@ public import Lanes.Web.Http.SigV4
 public import Lanes.Web.Http.Sniff
 public import Lanes.Web.Http.Sse
 public import Lanes.Web.Http.Stream
+public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.View
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Wire
