@@ -7,7 +7,7 @@ module
 public import Lanes.Db.Memory
 public import Lanes.Lib.Log
 public import Lanes.Web.IO.Store
-public import Lanes.Web.IO.Hint
+public import Lanes.Lib.Net.IO.Hint
 
 /-!
 The store in memory as the store `main` chooses (`Http.WebStore`): `Db.Memory.Database`. What it

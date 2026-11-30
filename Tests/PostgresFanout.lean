@@ -43,14 +43,14 @@ def live : IO (List (String × Bool)) := do
     | _ => none
   let sent ← IO.mkRef ([] : List Nat)
   let fanout ← IO.mkRef (none : Option (Fanout Nat String))
-  let transport : Transport Nat String := {
+  let transport : Delivery Nat String := {
     send := fun _ i => do
       sent.modify (· ++ [i.seq])
       if let some fo ← fanout.get then discard <| fo.pull 0
     close := fun _ => pure ()
     resync := fun _ => pure () }
   let l ← Listen.start { client := cfg, channel, retry_ms := 200 }
-  let fo ← Fanout.start {} 64 (Fanout.reads feed calls rfl) transport l.wait 5000
+  let fo ← Fanout.start {} 64 (Fanout.reads feed calls rfl (fun _ => rfl)) transport l.wait 5000
   fanout.set (some fo)
   let head := seqs.length
   discard <| fo.connect 0 head
@@ -62,7 +62,7 @@ def live : IO (List (String × Bool)) := do
   return [
     (s!"postgres fanout: writers at once take the numbers one after another, none twice and none "
       ++ s!"skipped ({seqs.length} of 20 committed)",
-      0 < seqs.length && seqs.mergeSort (· ≤ ·) == (List.range seqs.length).map (· + 1)),
+      10 ≤ seqs.length && seqs.mergeSort (· ≤ ·) == (List.range seqs.length).map (· + 1)),
     ("postgres fanout: the hub, woken by a listener, hands what is written to a connection before "
       ++ "its timer", got.isSome) ]
 

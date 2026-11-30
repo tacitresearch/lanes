@@ -840,21 +840,23 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The fan-out's runner and its hint
 
-`Lanes/Web/IO/Fanout.lean`, 89 lines\
-`Lanes/Web/IO/Hint.lean`, 48 lines
+`Lanes/Web/IO/Fanout.lean`, 119 lines\
+`Lanes/Lib/Net/IO/Hint.lean`, 49 lines
 
 - **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of
   at most `inbox_max`: the transports' connects, pulls and drops, the wakes, and the store's
   answers. It does what each step returns: a read of the feed in the background, whose answer
   comes back as an input if `Feed.answer` takes it, and a send, close or resync handed to the
-  transport. A wake is queued at a hint from `wait`, or `wake_ms` after the last.
+  `Delivery`. A hint is queued when `wait` says something was written, and a wake every
+  `wake_ms` by a clock of its own; one already queued is not queued again. A delivery that
+  throws is logged, every connection the hub held is closed, and the hub starts again empty.
 - **Trusted:**
   - The hub's state is on its thread alone, and each input is one step.
   - A read runs as work of `Async` in the background, and no thread of the pool waits on it:
     one that waited could hold the threads the read needs (issue #583).
   - An input that finds the queue full is refused: a transport's is answered `false`, and a
     store's answer is dropped, which the hub's patience covers.
-  - The transport's functions run on the hub's thread, so they hand their work on.
+  - The `Delivery`'s functions run on the hub's thread, so they hand their work on.
   - `Hint` wakes its one waiter at a hint since its last wait, or after its time; a hint
     between the waiter's arrival and its wait is not lost, and one after its time is dropped.
 - **Not tested:** A full queue; a store answer that is lost or late, which the model of

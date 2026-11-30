@@ -64,8 +64,9 @@ actor to actor.
   it does.
 - **Learn.** Each instance runs one hub over the feed (`Fanout.start`,
   `Lanes/Web/IO/Fanout.lean`), whose program is the application's handler beside the feed's
-  reads (`Jobs.beside app feed.handler`, `Fanout.reads`). The hub reads the events after the
-  last it has, in batches of `batch_max`, when it is woken:
+  reads, with the feed's reads among its queries (`Jobs.beside app feed.handler`,
+  `Jobs.besideQueries`, `Fanout.reads`). The hub reads the events after the last it has, in
+  batches of `batch_max`, when it is hinted or woken:
   - On PostgreSQL, the feed's table carries a rule, and each instance listens on a session of
     its own (`Postgres.Listen`):
 
@@ -74,13 +75,16 @@ actor to actor.
     CREATE RULE events_notify AS ON INSERT TO events DO ALSO NOTIFY events;
     ```
 
-  - On the store in memory, `Database.written` wakes it after each call that writes.
+  - On the store in memory, `Database.written` hints it after each call that commits and is
+    not a query; the application hands `db.written.wait` to `Fanout.start`.
   - Either way, a timer (`wake_ms`) wakes it too: a notification is a hint, and the rows are
     the truth.
-- **Deliver.** The hub hands each event to the instance's connections. A client connects
-  again with the last sequence it has (`Last-Event-ID`) and is given what it lacks from the
-  rows. A connection that cannot keep up past `queue_max` is closed, and a client more than
-  `replay_max` behind is told to start again from the present.
+- **Deliver.** The hub hands each event to the instance's connections through a `Delivery`
+  the application gives. A client that connects again with the last sequence it has is given
+  what it lacks from the rows. A connection that cannot keep up past `queue_max` is closed, and
+  a client more than `replay_max` behind is told to start again from the present. A `Delivery`
+  for streams of events and WebSockets, with `Last-Event-ID` as the last sequence, is not
+  provided yet (issue #543).
 - **Cost.** Every instance reads every event, and writers of one feed take turns at its last
   row. Latency is a commit and a wake.
 

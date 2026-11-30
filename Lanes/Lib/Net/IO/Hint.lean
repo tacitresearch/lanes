@@ -31,17 +31,18 @@ def resolved (p : IO.Promise Unit) : Async (Option Unit) := do
   if ← p.isResolved then return p.result?.get
   Async.ofAsyncTask (p.result?.map (sync := true) .ok)
 
-/-- Until a hint has come since the last wait, or `timeout_ms` has passed. -/
-def wait (h : Hint) (timeout_ms : Nat) : Async Unit := do
-  if ← h.hinted.modifyGet fun x => (x, false) then return
+/-- Until a hint has come since the last wait, or `timeout_ms` has passed: whether one came. -/
+def wait (h : Hint) (timeout_ms : Nat) : Async Bool := do
+  if ← h.hinted.modifyGet fun x => (x, false) then return true
   let p ← IO.Promise.new
   h.waiter.set (some p)
   -- Read after the waiter is set, so a hint between the two is not lost.
   if ← h.hinted.get then p.resolve ()
-  discard <| Lanes.Async.within timeout_ms (resolved p)
+  let came ← Lanes.Async.within timeout_ms (resolved p)
   h.waiter.set none
   -- A hint that comes after the time is dropped: whoever waited reads what changed next.
   h.hinted.set false
+  return came.isSome
 
 end Hint
 

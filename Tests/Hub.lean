@@ -158,7 +158,7 @@ def next (w : World) : List (World × Seen) :=
   let cls : List Cl := [0, 1]
   (if w.n < events_max then [({ w with n := w.n + 1 }, ({} : Seen))] else [])
     ++ insts.flatMap (fun i =>
-      [input w i .wake]
+      [input w i .wake, input w i .hint]
       ++ (if (hub w i).isSome && w.crashes < faults_max then [(crash w i, ({} : Seen)), (reset w i, ({} : Seen))] else [])
       ++ (if (hub w i).isNone then [({ w with hubs := w.hubs.set i (some {}) }, ({} : Seen))] else []))
     ++ (List.range w.pending.length).map (answer w)
@@ -262,12 +262,21 @@ def unitTests : List (String × Bool) :=
       ((step cfg behind (.fetched 0 [])).2.all fun | .fetch .. => false | _ => true)
         && ((step cfg (step cfg (step cfg behind (.fetched 0 [])).1 .wake).1 .wake).2.any
           fun | .fetch .. => true | _ => false)),
-    ("hub: a wake while a read is out makes the hub read again once it is answered, though the "
-      ++ "answer was short",
-      let reading := (step cfg ({ seen := some 0 } : State Cl Unit) .wake).1
-      let woken := (step cfg reading .wake).1
-      ((step cfg woken (.read [{ seq := 1, body := () }])).2.any fun | .read 1 _ => true | _ => false)
-        && ((step cfg reading (.read [{ seq := 1, body := () }])).2.all fun | .read .. => false | _ => true)),
+    ("hub: a hint while a read is out makes the hub read again once it is answered, though the "
+      ++ "answer was short; a wake does not",
+      let reading := (step cfg ({ seen := some 0 } : State Cl Unit) .hint).1
+      let one := [{ seq := 1, body := () }]
+      ((step cfg (step cfg reading .hint).1 (.read one)).2.any fun | .read 1 _ => true | _ => false)
+        && ((step cfg (step cfg reading .wake).1 (.read one)).2.all fun | .read .. => false | _ => true)),
+    ("hub: hints do not age a read still out, and a wake past patience asks it again",
+      let reading := (step cfg ({ seen := some 0 } : State Cl Unit) .hint).1
+      let hinted := [1, 2, 3, 4].foldl (fun s _ => (step cfg s .hint).1) reading
+      (step cfg hinted .hint).2.isEmpty
+        && ((List.range cfg.patience).foldl (fun (s, outs) _ => let (s, o) := step cfg s .wake; (s, outs ++ o))
+          (reading, [])).2.any fun | .read .. => true | _ => false),
+    ("hub: a hint while the head is read makes the hub read once it has the head",
+      let asked := (step cfg ({} : State Cl Unit) .hint).1
+      ((step cfg (step cfg asked .hint).1 (.head 3)).2.any fun | .read 3 _ => true | _ => false)),
     ("hub: a pull or an answer for a connection it does not hold is answered with a close",
       (step cfg ({} : State Cl Unit) (.pull 1)).2 == [.close 1]
         && (step cfg ({} : State Cl Unit) (.fetched 1 [])).2 == [.close 1])]

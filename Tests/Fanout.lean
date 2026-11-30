@@ -18,7 +18,7 @@ def program : Program (String ⊕ Feed.Ask) (Int64 ⊕ Feed.Answer String) :=
   { schema := [feed.table], handler := Jobs.beside app feed.handler
     queries := Jobs.besideQueries (fun _ => none) feed.queries }
 
-def cfg : Hub.Config := { batch_max := 2, queue_max := 1, replay_max := 4, patience_wakes := 2 }
+def cfg : Hub.Config := { batch_max := 2, queue_max := 2, replay_max := 6, patience_wakes := 2 }
 
 /-- Until `p` holds, at most `ms`; how long it took, or none. -/
 def within (ms : Nat) (p : IO Bool) : IO (Option Nat) := do
@@ -35,14 +35,17 @@ def live : IO (List (String × Bool)) := do
   let closed ← IO.mkRef ([] : List Nat)
   let resynced ← IO.mkRef ([] : List Nat)
   let fanout ← IO.mkRef (none : Option (Fanout Nat String))
-  let transport : Transport Nat String := {
+  let reads ← IO.mkRef 0
+  let read := fun (a : Feed.Ask) => do reads.modify (· + 1); Fanout.reads feed calls rfl (fun _ => rfl) a
+  let transport : Delivery Nat String := {
     send := fun c i => do
+      if c == 9 then throw (IO.userError "the transport of 9 is gone")
       sent.modify (· ++ [(c, i.seq)])
       unless c == 3 do
         if let some fo ← fanout.get then discard <| fo.pull c
     close := fun c => closed.modify (· ++ [c])
     resync := fun c => resynced.modify (· ++ [c]) }
-  let fo ← Fanout.start cfg 64 (Fanout.reads feed calls rfl) transport db.written.wait 2000
+  let fo ← Fanout.start cfg 64 read transport db.written.wait 2000
   fanout.set (some fo)
   let got := fun (c : Nat) => do return (← sent.get).filterMap fun (d, s) => if d == c then some s else none
   discard <| fo.connect 0 0
@@ -55,10 +58,25 @@ def live : IO (List (String × Bool)) := do
   let caught ← within 3000 do return (← got 2) == [3, 4, 5]
   discard <| fo.connect 3 5
   IO.sleep 100
-  for body in ["f", "g", "h"] do discard <| (calls.call (.inl body)).block
+  for body in ["f", "g", "h", "i"] do discard <| (calls.call (.inl body)).block
   let slow ← within 3000 do return (← closed.get).contains 3
   discard <| fo.connect 4 0
   let far ← within 3000 do return (← resynced.get).contains 4
+  closed.set []
+  discard <| fo.connect 5 8
+  IO.sleep 100
+  discard <| fo.connect 9 8
+  IO.sleep 300
+  discard <| (calls.call (.inl "j")).block
+  let thrown ← within 3000 do return (← closed.get).contains 5
+  discard <| fo.connect 6 9
+  IO.sleep 300
+  discard <| (calls.call (.inl "k")).block
+  let afterThrow ← within 3000 do return (← got 6) == [10]
+  IO.sleep 300
+  let before ← reads.get
+  IO.sleep 1000
+  let idle := (← reads.get) - before
   fo.stop
   return [
     ("fanout: events written reach every connection in order, woken by the store's hint before "
@@ -66,6 +84,10 @@ def live : IO (List (String × Bool)) := do
     ("fanout: a connection behind is given what it lacks from the rows, then the rest",
       caught.isSome),
     ("fanout: a connection whose transport takes nothing is closed past queue_max", slow.isSome),
-    ("fanout: a client more than replay_max behind is told to start again", far.isSome) ]
+    ("fanout: a client more than replay_max behind is told to start again", far.isSome),
+    ("fanout: a delivery that throws closes every connection, and the hub serves again from empty",
+      thrown.isSome && afterThrow.isSome),
+    (s!"fanout: with nothing written the hub reads only at its timer ({idle} reads in a second)",
+      idle ≤ 2) ]
 
 end Tests.Fanout

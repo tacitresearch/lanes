@@ -58,14 +58,16 @@ structure State (C W : Type) where
   seen : Option Nat := none
   /-- The wakes since a read of the store was made. -/
   reading : Option Nat := none
-  /-- A wake came while a read was out: what it announced may be after what the read finds. -/
+  /-- A hint came while a read was out: what it announced may be after what the read finds. -/
   again : Bool := false
   conns : List (C × Conn W) := []
   deriving DecidableEq, Repr, Hashable
 
 inductive In (C W : Type) where
-  /-- A timer, or a hint that events were written. -/
+  /-- A timer: the reads and fetches still out wait one wake more. -/
   | wake
+  /-- That events may have been written. -/
+  | hint
   | head (seq : Nat)
   /-- The events after the one `Out.read` named, in order. -/
   | read (items : List (Item W))
@@ -188,18 +190,27 @@ def wake (s : State C W) : State C W × List (Out C W) :=
   let (reading, asked) := match s.reading with
     | none => (some 0, [ask cfg s])
     | some w => if cfg.patience ≤ w + 1 then (some 0, [ask cfg s]) else (some (w + 1), [])
-  let again := s.reading.isSome
-  let (s, outs) := settleAll cfg { s with reading, again, conns := s.conns.map fun (c, k) => (c, k.age cfg) }
+  let (s, outs) := settleAll cfg { s with reading, conns := s.conns.map fun (c, k) => (c, k.age cfg) }
   (s, asked ++ outs)
 
-def head (s : State C W) (n : Nat) : State C W × List (Out C W) :=
+def hint (s : State C W) : State C W × List (Out C W) :=
+  match s.reading with
+  | some _ => ({ s with again := true }, [])
+  | none => ({ s with reading := some 0 }, [ask cfg s])
+
+def headSeen (s : State C W) (n : Nat) : State C W × List (Out C W) :=
   match s.seen with
-  | some _ => ({ s with reading := none }, [])
+  | some _ => (s, [])
   | none =>
-    let far := s.conns.filter fun (_, k) => k.behind cfg n
-    let (s, outs) := settleAll cfg
-      { s with seen := some n, reading := none, conns := s.conns.filter fun (_, k) => !k.behind cfg n }
-    (s, far.map (fun (c, _) => .resync c) ++ outs)
+    let far := s.conns.filter fun (_, k) => Conn.behind cfg n k
+    let (s, outs) := settleAll cfg { s with seen := some n, conns := s.conns.filter fun (_, k) => !k.behind cfg n }
+    (s, far.map (fun (c, _) => Out.resync c) ++ outs)
+
+/-- Reads at once after a hint that came while the head was being read. -/
+def head (s : State C W) (n : Nat) : State C W × List (Out C W) :=
+  let (s, outs) := headSeen cfg s n
+  if s.again then ({ s with reading := some 0, again := false }, outs ++ [ask cfg s])
+  else ({ s with reading := none }, outs)
 
 def read (s : State C W) (items : List (Item W)) : State C W × List (Out C W) :=
   match s.seen with
@@ -215,6 +226,7 @@ def read (s : State C W) (items : List (Item W)) : State C W × List (Out C W) :
 
 def step (s : State C W) : In C W → State C W × List (Out C W)
   | .wake => wake cfg s
+  | .hint => hint cfg s
   | .head n => head cfg s n
   | .read items => read cfg s items
   | .connect c after => connect cfg s c after

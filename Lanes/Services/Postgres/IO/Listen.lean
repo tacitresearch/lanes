@@ -7,7 +7,7 @@ module
 public import Lanes.Services.Postgres.IO.Client
 public import Lanes.Services.Postgres.Sql
 public import Lanes.Lib.Net.IO.Deadline
-public import Lanes.Web.IO.Hint
+public import Lanes.Lib.Net.IO.Hint
 
 /-! # Listen: a session of its own, outside the pool, that wakes a waiter on each `NOTIFY` of one channel -/
 
@@ -44,8 +44,8 @@ namespace Listener
 
 def hint (l : Listener) : BaseIO Unit := l.hinted.give
 
-/-- Until a notification has come since the last wait, or `timeout_ms` has passed. -/
-def wait (l : Listener) (timeout_ms : Nat) : Async Unit := l.hinted.wait timeout_ms
+/-- Until a notification has come since the last wait, or `timeout_ms` has passed: whether one came. -/
+def wait (l : Listener) (timeout_ms : Nat) : Async Bool := l.hinted.wait timeout_ms
 
 /-- One session: connect, listen, and hint at every notification until it closes. -/
 def listenOnce (l : Listener) (cfg : Config) : IO Unit := do

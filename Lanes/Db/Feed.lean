@@ -114,7 +114,8 @@ def answer : Hub.Out C W → Answer W → Option (Hub.In C W)
   | .read .., .events es => some (.read (es.map (·.item)))
   | .fetch c .., .events es => some (.fetched c (es.map (·.item)))
   | .head, .events _ | .read .., .head _ | .fetch .., .head _ => none
-  | .send .., _ | .close _, _ | .resync _, _ => none
+  | .send .., .head _ | .send .., .events _ | .close _, .head _ | .close _, .events _
+  | .resync _, .head _ | .resync _, .events _ => none
 
 end Feed
 
