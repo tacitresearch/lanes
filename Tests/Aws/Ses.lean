@@ -239,13 +239,13 @@ def outbox : Async (List (String × Bool)) := do
   let some fallback := msg? ["ann@b.co"] | return [("ses outbox: the message", false)]
   let render (to : String) : Message := (msg? [to]).getD fallback
   let attempt := perform render (endpointAt port_) Tests.S3.creds config
-  let sent ← attempt 7 1000 "ann@b.co"
+  let sent ← attempt ⟨7, 0⟩ 1000 "ann@b.co"
   let start ← IO.monoMsNow
-  let slow ← attempt 8 200 "slow@b.co"
+  let slow ← attempt ⟨8, 0⟩ 200 "slow@b.co"
   let took := (← IO.monoMsNow) - start
   let impatient := perform render (endpointAt port_) Tests.S3.creds { config with timeout_ms := 200 }
   let start ← IO.monoMsNow
-  let cut ← impatient 9 3000 "slow@b.co"
+  let cut ← impatient ⟨9, 0⟩ 3000 "slow@b.co"
   let tookCut := (← IO.monoMsNow) - start
   server.close
   return [

@@ -50,9 +50,9 @@ def handler {σ : Signature} {sys : System σ} [Hashable σ.Id] (port : Port σ)
 /-- An attempt of a job of an outbox (`Postgres.Typed.Worker.start`'s `perform`): the message
 `render` makes of the job's work, sent once, waiting for the attempt's deadline or the client's
 timeout, whichever is shorter (`Worker.Config.attempt_ms`). SES takes no idempotency key, so
-the job's id is not sent (`Worker.callPort`). -/
+the job's run is not sent (`Worker.callPort`). -/
 def perform {W : Type} (render : W → Message) (e : Endpoint) (creds : SigV4.Source)
-    (config : Client.Config := {}) : Int64 → Nat → W → Async (Option Answer) :=
+    (config : Client.Config := {}) : Db.Jobs.Run → Nat → W → Async (Option Answer) :=
   fun _ deadline_ms work =>
     exchange e creds (render work) { config with timeout_ms := min config.timeout_ms deadline_ms }
 

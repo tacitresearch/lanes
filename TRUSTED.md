@@ -229,7 +229,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Trusted:**
   - It prints and logs no message, address or secret.
   - It makes one call for each send or attempt.
-  - SES takes no key, so the job's id is not sent. An email is sent at most once only when its
+  - SES takes no key, so the job's run is not sent. An email is sent at most once only when its
     job has one attempt (`Worker.callPort`).
 - **Not tested:** SES itself.
 
@@ -239,7 +239,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 - **Trusted:**
   - It prints and logs no request and no secret key.
-  - It makes one call for each attempt, under the key `Stripe.jobKey` gives the job, and none
+  - It makes one call for each attempt, under the key `Stripe.jobKey` gives the run, and none
     when `Stripe.sendable` says no of the wall clock's time. A clock that cannot be read sends
     nothing.
   - It hands back what `Stripe.interpret` reads of the response, or `none` when there is none
@@ -547,8 +547,8 @@ an attempt as `Stage.begin` and `Stage.next` say.
 
 ### The worker of a jobs table
 
-`Lanes/Services/Postgres/IO/Worker.lean`, 67 lines\
-`Lanes/Web/IO/Jobs.lean`, 33 lines
+`Lanes/Services/Postgres/IO/Worker.lean`, 68 lines\
+`Lanes/Web/IO/Jobs.lean`, 39 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -556,8 +556,8 @@ an attempt as `Stage.begin` and `Stage.next` say.
   - An input that finds the inbox full is dropped, which the model allows. A job whose answer
     is lost is due again when its lease runs out.
   - Every tick carries the worker's salt, 8 random bytes drawn once at its start.
-  - An attempt over HTTP (the second file) carries the job's id in a header unless the call
-    carries a key there already.
+  - An attempt over HTTP (the second file) carries `Run.sentKey` in a header, in place of any
+    value the call has there.
 - **Not tested:** That two workers draw different salts. With one salt they claim the same
   jobs of a listing first, which costs claims that find their job taken and breaks no claim
   (`Tests/Worker.lean`, two workers with one salt).
