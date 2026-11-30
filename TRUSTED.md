@@ -77,7 +77,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A response, or a push to a connection that switched protocols, goes to the core whose gate
     waits for its id, `Cores.coreOf` of the id: on the same core at once, on another through
     that core's mailbox of answers, which holds `answers_max` and is drained at each turn of its
-    loop. One past that is dropped: a request is answered `504` at its deadline, a push is lost.
+    loop. One past that is dropped: a request is answered `504` at its deadline, a push is lost
+    (#575).
   - An output that answers no request goes to `onOutput` on the thread of the core that put it
     out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
 - **Not tested:** a full mailbox of answers, and so a lost push; timers on loops; `onOutput`; a
