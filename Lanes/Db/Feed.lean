@@ -55,7 +55,6 @@ def table : Table := { name := f.name, key := 1, columns, indexes := [] }
 
 def stagedTable : Table := { name := f.name ++ "_staged", key := 1, columns := stagedColumns, indexes := [] }
 
-/-- The feed's tables. -/
 def tables : List Table := [f.table, f.stagedTable]
 
 def toRow (e : Event W) : Row := [.int e.seq, .int e.id, .text (f.payload.encode e.body)]
@@ -103,7 +102,7 @@ def sequence (limit : Nat) : Txn Nat := do
   let staged ← f.staged.scan { table := f.stagedTable, limit := batch limit }
   let last := match ← f.rows.scan f.lastScan with | e :: _ => e.seq | [] => 0
   for (e, k) in staged.zipIdx do
-    discard <| f.staged.delete [.int e.id]
+    unless ← f.staged.delete [.int e.id] do .abort "the staged event is gone"
     -- Two sequencers of one next event: PostgreSQL fails one, and its driver tries it again.
     unless ← f.rows.insert { seq := last + 1 + Int64.ofNat k, id := e.id, body := e.body } do
       .abort "the event's sequence is taken"
@@ -134,7 +133,6 @@ inductive Answer (W : Type) where
   | head (seq : Int64)
   | events (events : List (Event W))
   | waiting (yes : Bool)
-  /-- How many events a `sequence` numbered. -/
   | numbered (n : Nat)
   deriving DecidableEq, Repr, Hashable
 
@@ -171,12 +169,6 @@ def program : Program (Empty ⊕ Op) (Empty ⊕ Answer W) :=
 def waits {A : Type} : Result (A ⊕ Answer W) → Bool
   | .committed (.inr (.waiting yes)) => yes
   | .committed (.inr (.head _)) | .committed (.inr (.events _)) | .committed (.inr (.numbered _)) => false
-  | .committed (.inl _) | .failed _ | .unknown => false
-
-/-- Whether a `sequence` numbered a full batch, so that more may wait. -/
-def full {A : Type} (limit : Nat) : Result (A ⊕ Answer W) → Bool
-  | .committed (.inr (.numbered n)) => n == batch limit
-  | .committed (.inr (.head _)) | .committed (.inr (.events _)) | .committed (.inr (.waiting _)) => false
   | .committed (.inl _) | .failed _ | .unknown => false
 
 variable {C W : Type}

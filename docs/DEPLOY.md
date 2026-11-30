@@ -40,8 +40,8 @@ actor to actor.
   what caused it does, and writers share no row.
 - **Number.** Each instance's fan-out numbers what was staged, after the last event, in a
   transaction of its own (`Feed.sequence`, run by `Fanout.sequencer` when the fan-out is hinted
-  or woken). Only sequencers take turns at the feed's last row, at most one an instance, each
-  numbering up to a batch.
+  or woken), a batch a turn. Only sequencers take turns at the feed's last row, at most one an
+  instance. At least one instance runs a fan-out, or nothing is numbered.
 - **Learn.** Each instance runs one hub over the feed (`Fanout.start`,
   `Lanes/Web/IO/Fanout.lean`), whose program is the application's handler beside the feed's
   calls, with the feed's reads among its queries (`Jobs.beside app feed.handler`,
@@ -74,7 +74,8 @@ actor to actor.
 - **Cost.** Every instance reads every event. Writers insert into one table, so at
   `SERIALIZABLE` two whose ids fall on one page of its index may conflict, and the store tries one
   again, as for any table. Events written at once are numbered in the order of their ids, which
-  is not the order they committed in. Latency is two commits and two wakes.
+  is not the order they committed in. Each write wakes every instance's sequencer, and all but
+  one find nothing or are tried again. Latency, with no backlog, is two commits and two wakes.
 
 ## The image
 

@@ -843,7 +843,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The fan-out's runner and its hint
 
-`Lanes/Web/IO/Fanout.lean`, 134 lines\
+`Lanes/Web/IO/Fanout.lean`, 132 lines\
 `Lanes/Lib/Net/IO/Hint.lean`, 49 lines
 
 - **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of
@@ -852,9 +852,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   comes back as an input if `Feed.answer` takes it, and a send, close or resync handed to the
   `Delivery`. When `wait` says something was written, and every `wake_ms` by a clock of its
   own, the waking loop runs the sequencer, then queues a hint or a wake; one already queued is
-  not queued again. The sequencer (`Fanout.sequencer`) asks with a read whether an event waits,
-  and only then calls `Feed.sequence`, again while it numbers a full batch (`Feed.waits`,
-  `Feed.full`). A delivery that
+  not queued again. The sequencer (`Fanout.sequencer`) asks with a read whether an event waits
+  (`Feed.waits`), and only then calls `Feed.sequence` for one batch; what that numbers hints the
+  loop again, so a backlog is numbered a batch a turn. A delivery that
   throws is logged, every connection the hub held is closed, and the hub starts again empty.
 - **Trusted:**
   - The hub's state is on its thread alone, and each input is one step.
