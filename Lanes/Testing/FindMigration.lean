@@ -53,7 +53,8 @@ def fitsClause (schema : Schema) : Clause Db where
 def binomial (n k : Nat) : Nat := (List.range k).foldl (fun acc i => acc * (n - i) / (i + 1)) 1
 
 /-- How many sublists of at most `k` rows in all, one of each list, lists of these lengths
-have. -/
+have: databases whose keys are taken twice included, so a bound on it may stop a search of few
+keyed databases. -/
 def count : List Nat → Nat → Nat
   | [], _ => 1
   | n :: rest, k => ((List.range (min n k + 1)).map fun c => binomial n c * count rest (k - c)).sum
@@ -121,7 +122,7 @@ def start : p.Found :=
 /-- Every selection is tried, unless there are more than `work_max`: then none is made, and the
 search stops at its bound. -/
 def search : p.Found :=
-  if p.work_max < count (p.candidates.map (·.length)) p.rows_max then { p.start with stopped := true }
+  if p.work_max < count (p.candidates.map (·.length)) p.rows_max then { kinds := [], stopped := true }
   else (selections p.candidates p.rows_max).foldl p.leaf p.start
 
 /-- The tables after the migration, holding no candidate row: how a database after it is shown. -/

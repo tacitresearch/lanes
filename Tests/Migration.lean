@@ -77,10 +77,18 @@ def uniqueBodies : Clause Db where
   name := "no two notes have one body"
   holds db := ((db.rows "notes").map (·[1]?)).eraseDups.length == (db.rows "notes").length
 
-/-- On a table whose index is unique, only databases that keep it are tried. -/
+/-- A unique index added to bodies that are unique. -/
 def indexed : Report :=
-  (Migration.Problem.of { name := "0003_index.sql", tables := [notesUnique] } [before] [uniqueBodies]
-    [notesUnique] (rewrites := false)).run
+  (Migration.Problem.of { name := "0003_index.sql", tables := [notesUnique] } [before, uniqueBodies]
+    [uniqueBodies] [notesV1] (rewrites := false)).run
+
+/-- The same, from bodies that may repeat: the rows then do not fit the index. -/
+def indexedRepeats : Report :=
+  (Migration.Problem.of { name := "0003_index.sql", tables := [notesUnique] } [before] []
+    [notesV1] (rewrites := false)).run
+
+/-- A column added to the table, and none to its rows. -/
+def unchanged : Report := (problem { addStars with rows := id }).run
 
 /-- Six columns of integers: more databases than the work allowed. -/
 def wide : Table :=
@@ -88,12 +96,11 @@ def wide : Table :=
 
 def tooMany : Report := (Migration.Problem.of { name := "0004_wide.sql" } [] [] [wide]).run
 
-def tags : Db.Migration :=
-  { name := "0001_notes.sql", tables := [notesV1] }
+def notesFirst : Db.Migration := { name := "0001_notes.sql", tables := [notesV1] }
 
 def migrated : Memory.Held := Memory.Held.migrate [addStars] { state := { db := {}, next := 0 } }
 
-def migratedBoth : Memory.Held := Memory.Held.migrate [addStars, tags] { state := { db := {}, next := 0 } }
+def migratedBoth : Memory.Held := Memory.Held.migrate [addStars, notesFirst] { state := { db := {}, next := 0 } }
 
 def tests : List (String × Bool) :=
   [ ("migration search: a migration that keeps the new invariant passes, and reaches a note",
@@ -110,10 +117,18 @@ def tests : List (String × Bool) :=
       nothing.status == .failed && nothing.found.isNone && nothing.idle == [addStars.name]),
     ("migration search: a state to reach that is not reached does not pass",
       unreached.status == .failed && unreached.idle == ["reaches: nine notes"]),
-    ("migration search: one that only adds an index passes, trying only databases that keep it",
+    ("migration search: a unique index added to unique bodies passes",
       indexed.status == .passed),
-    ("migration search: more databases than its work stops it at once, without a pass",
-      tooMany.stopped && tooMany.states == 0 && tooMany.status != .passed),
+    ("migration search: a unique index added to bodies that may repeat is found, as not fitting",
+      match indexedRepeats.found with
+      | some s => s.broken == ["the rows fit the tables after the migration"]
+      | none => false),
+    ("migration search: a column added to the table and not to its rows is found, as not fitting",
+      match unchanged.found with
+      | some s => s.broken.contains "the rows fit the tables after the migration"
+      | none => false),
+    ("migration search: more databases than its work stops it at once, bounded",
+      tooMany.status == .bounded && tooMany.states == 0),
     ("migration: the database after holds the tables it made, and the rows it changed",
       (addStars.apply { tables := [("notes", [[.int 1, .text "a"]])] }).rows "notes"
           == [[.int 1, .text "a", .int 0]]
