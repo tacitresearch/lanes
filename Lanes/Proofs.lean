@@ -37,6 +37,7 @@ public import Lanes.Runtime.KernelSound
 public import Lanes.Runtime.KernelTimers
 public import Lanes.Runtime.SchedSound
 public import Lanes.Runtime.Cores
+public import Lanes.Runtime.CoresSound
 public import Lanes.Web.Auth.RowsSound
 public import Lanes.Web.Auth.TokenSound
 public import Lanes.Web.Html.BasicSound
