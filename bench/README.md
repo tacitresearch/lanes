@@ -205,7 +205,7 @@ Through GitHub: **Actions → Bench → Run workflow** (`.github/workflows/bench
 when empty), `conns` (1, 16 and 64 when empty), `settings` (others of `run.sh`, as
 `POOL=96 DB_CPUS=40-63`), `require-idle` (on), `idle-wait-minutes` (30), `lean-threads` (a
 process's CPUs when empty) and `hosted`. It runs where the mutation gate runs
-(`infra/README.md`): with the AWS variables set, on the warm machine, which it starts and, when
+(`.github/runners/README.md`): with the AWS variables set, on the warm machine, which it starts and, when
 no other run needs it, stops. The report is in the run's summary and in the artifact
 `bench-<run>-<attempt>`.
 

@@ -1,5 +1,5 @@
--- The to-dos, as `TodoDb.schema` declares them, in SQLite's SQL. The ids come from the store's
--- own table, `lanes_ids`, which it makes.
+-- The to-dos, as `Tests.Fixtures.Todo.schema` declares them, in SQLite's SQL. The ids come from
+-- the store's own table, `lanes_ids`, which it makes.
 CREATE TABLE todos (
   id INTEGER NOT NULL,
   owner INTEGER NOT NULL,

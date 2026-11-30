@@ -9,10 +9,10 @@ of `examples/bank`, `examples/kv-cache` and `examples/watchdog`. `examples/count
 framework is missing: anything one of them has to work around is a defect of Lanes, and is fixed
 there. Actor state lives as long as the process, as in Go, Tokio or Erlang: every start is a
 boot. State that must outlive the process, or that several instances must agree on, lives in
-PostgreSQL, one pure transaction per request, as `counter`, `todo-db`, `payments`, `reminders`
-and `rookery` keep theirs. `bank`, `bank-web`, `kv-cache`, `watchdog` and `expenses` keep their
-state in actors on purpose, to show what actors are for; it lasts until a restart. An example whose tests
-need PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for each
+PostgreSQL, one pure transaction per request, as `counter`, `payments`, `reminders` and
+`rookery` keep theirs. `bank`, `kv-cache`, `watchdog` and `expenses` keep their state in actors
+on purpose, to show what actors are for; it lasts until a restart. An example whose tests need
+PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for each
 (`scripts/with-postgres lake test` runs them beside a PostgreSQL made for the run).
 
 ## In what order to read them
@@ -25,65 +25,59 @@ need PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for ea
    declared ones. `lake test` fails if it and the template differ.
 2. `bank`: accounts as actors that send each other credits. An invariant of every actor
    (`balance_nonneg`), one of the whole system (`money_conserved`), and the checker finding the
-   credit a lossy link drops. Its balances last until a restart, on purpose (its README).
-3. `bank-web`: the bank behind a server-rendered page: typed routes, a bridge from requests to
-   inputs and templates.
-4. `kv-cache`: a key-value store with front ends, checked against a five-line spec with no
+   credit a lossy link drops. Its balances last until a restart, on purpose (its README). It is
+   also served behind a server-rendered page (`examples/bank/Bank/Web.lean`): typed routes, a
+   bridge from requests to inputs, and templates.
+3. `kv-cache`: a key-value store with front ends, checked against a five-line spec with no
    refinement mapping. A read cache breaks it, and the checker and the proof both show the stale
    read; behind the `Once` memo it takes each request once under every fault.
-5. `watchdog`: what fairness says about a keep-alive: a fair run in which the dog never barks.
-6. `payments`: a shop whose orders are rows, each placed under the customer's idempotency key
+4. `watchdog`: what fairness says about a keep-alive: a fair run in which the dog never barks.
+5. `payments`: a shop whose orders are rows, each placed under the customer's idempotency key
    with its charge in an outbox, charged by the worker at Stripe (`Lanes/Services/Stripe/`),
    whose answers may be late, lost or `unknown` and whose webhooks come late and out of order.
    An order is charged at most once in every run the payment model allows, restarts included
    (proved), and an order paid has a payment that succeeded (checked). It runs as a program,
    and its tests serve it on PostgreSQL with a fake Stripe.
-7. `todo-db`: a to-do list kept in PostgreSQL through the typed store: one pure transaction per
-   request, at `SERIALIZABLE`. A user's to-dos are unique by title, proved per transaction and so
-   in every database the store model allows; adding without looking first, and retrying a lost
-   answer, stores a title twice, and the checker finds it. `lake exe todoLive` runs it on a real
-   server.
-8. `sign-in`: a site whose members sign in with Google or GitHub. The
+6. `sign-in`: a site whose members sign in with Google or GitHub. The
    sign-in is Lanes' and runs before the system, which gets only the identity it verified and
    gives the member a session.
-9. `upload`: uploads of any size, handed to the system in pieces and answered with their size
+7. `upload`: uploads of any size, handed to the system in pieces and answered with their size
    and checksum: a request that streams, through the gate a piece at a time.
-10. `reminders`: reminders over HTTP, each a job of a jobs table in PostgreSQL
+8. `reminders`: reminders over HTTP, each a job of a jobs table in PostgreSQL
     (`Lanes.Db.Jobs`), posted by the worker to a notification service at its time, under the
     job's run as the idempotency key, and again with a backoff until it is taken, refused, out of
     attempts or cancelled.
-11. `chat`: a chat room over WebSockets: each member a socket, each line through the gate as a
+9. `chat`: a chat room over WebSockets: each member a socket, each line through the gate as a
     request and written to a feed in the store, and each line the fan-out reads back an output to
     a member's socket (`Lanes.Web.Http.WebSocketSession`, `Lanes/Web/IO/Fanout.lean`).
-12. `expenses`: groups that share costs, in exact rationals, with a page per group. The one
+10. `expenses`: groups that share costs, in exact rationals, with a page per group. The one
     example that requires Mathlib, as an application may for its proofs while Lanes does not:
     the balances add up to zero in every reachable state, and the settle-up plan leaves
     everyone square, proved with `Finset` sums and arithmetic in `ℚ`. Its bridge moves Lanes'
     `Enum.sum` and `Bag` into Mathlib's terms. The program that runs imports no Mathlib.
-13. `rookery`: the serious system below.
+11. `rookery`: the serious system below.
 
 | Feature | Where to see it |
 | --- | --- |
 | A stateless app with a store: a table, a migration, transactions, a check of the schema at start | `counter`, `rookery` |
 | A migration in Lean (`Db.Migration`): its obligation searched and proved, its SQL compared on PostgreSQL; a second migration that adds a column | `counter`; `payments`, `reminders` |
 | A spec as a `Service`, implemented by actors | `kv-cache` |
-| `lanes_data`, with JSON (`ToJson, FromJson`) and a table (`table`) | `counter`, `rookery`, `todo-db` |
+| `lanes_data`, with JSON (`ToJson, FromJson`) and a table (`table`) | `counter`, `rookery` |
 | Per-actor invariants (`actor_invariant`, `System.invariant_of_actor`) | `bank`, `upload` |
 | Refinement to a spec (`System.Implements`, `System.Refines`) | `kv-cache`, `upload` |
-| Invariants per transaction, in every database the store allows (`Db.invariant`, `Txn.All.others`) | `counter`, `todo-db`, `rookery` |
-| A request that only reads, as a query the store runs read only (`Query`, `Queries`) | `counter`, `todo-db`, `rookery`, `reminders`, `payments` |
-| A transaction's weakest precondition (`txn_wp`, `Preserves.of_queries`) | `counter`, `todo-db` |
+| Invariants per transaction, in every database the store allows (`Db.invariant`, `Txn.All.others`) | `counter`, `rookery` |
+| A request that only reads, as a query the store runs read only (`Query`, `Queries`) | `counter`, `rookery`, `reminders`, `payments` |
+| A transaction's weakest precondition (`txn_wp`, `Preserves.of_queries`) | `counter` |
 | The store's calls counted by kind of request on the metrics page (`Db.Counts`) | `counter` |
 | A request takes effect once on an actor's own state (`Once.actor`, `Service.once`) | `kv-cache` |
 | Fairness and liveness | `watchdog` |
 | Work due later, an outbox, retried with a backoff, under an idempotency key (`Lanes.Db.Jobs`, `Lanes.Db.Worker`) | `reminders`, `payments` |
 | Acting once across restarts: a key stored in the transaction (`Lanes.Db.Keys`) | `payments`, `rookery` |
-| A row's id from the call's context, drawn from a sequence (`Handler.Ctx.id`, `Postgres.Sql.Sequence`) | `rookery`, `todo-db`, `reminders` |
+| A row's id from the call's context, drawn from a sequence (`Handler.Ctx.id`, `Postgres.Sql.Sequence`) | `rookery`, `reminders` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |
 | A vendor's client behind an outbox, and its fake in the tests (`Lanes/Services/Stripe/`) | `payments` |
-| A database: typed tables, pure transactions, an invariant per transaction, PostgreSQL | `todo-db` |
-| Model checks, a bug found, random runs | `bank`, `kv-cache`, `todo-db` |
-| HTTP, routes, htmx, templates | `counter`, `bank-web`, `rookery` |
+| Model checks, a bug found, random runs | `bank`, `kv-cache` |
+| HTTP, routes, htmx, templates | `counter`, `bank`, `rookery` |
 | Sessions and failed log-ins as rows, passwords checked against a stored hash, cookies, tokens | `rookery` |
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `sign-in` |
 | A JSON API and rate limits | `rookery` |
@@ -106,11 +100,10 @@ lake test                               # the model checks and the bridge's test
 ../../scripts/with-postgres lake test   # and a person and a bot over HTTP on PostgreSQL
 ```
 
-and in each small one, `lake build` and `lake test` (`bank-web` needs `bank` beside it, which it
-requires by path; `expenses` needs `lake exe cache get` first, which fetches Mathlib's built
-files into its `.lake`, about 7 GB, and its README says how its Mathlib follows the toolchain;
-`upload`'s test drives its front end with no socket, and `lake exe upload 8080` serves it:
-`curl -T file http://127.0.0.1:8080/upload`).
+and in each small one, `lake build` and `lake test` (`expenses` needs `lake exe cache get` first,
+which fetches Mathlib's built files into its `.lake`, about 7 GB, and its README says how its
+Mathlib follows the toolchain; `upload`'s test drives its front end with no socket, and `lake
+exe upload 8080` serves it: `curl -T file http://127.0.0.1:8080/upload`).
 
 Each example's test program prints through `Lanes.Testing.report`: a line for each result, with
 its kind (check or test), and the counts. It exits 1 when a result failed and 2 when a model
@@ -131,7 +124,7 @@ let (lb, moved) := lb.post ["transfer"] [("src", "0"), ("dst", "1"), ("amount", 
 let (_, balance) := lb.get ["accounts", "1"]
 ```
 
-`bank-web`'s `Check.lean` does this. An application whose logic is a handler is driven the same
+`bank`'s `Check.lean` does this. An application whose logic is a handler is driven the same
 way from `Http.Loopback.handler bridge handler (Db.empty schema)`: each request's transaction
 runs at once on a database in memory, at the loopback's time, by the decisions
 `Http.serveCalls` performs (`Tests/Direct.lean`). `lb.advance now_ms` lets time pass

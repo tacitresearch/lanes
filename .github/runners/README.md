@@ -23,12 +23,12 @@ build cache. Workflows read the region from `LANES_AWS_REGION`; nothing assumes 
 2. **The stack.** In the AWS console, pick the region first (top right; c7a is in us-east-1,
    us-east-2, us-west-2, eu-west-1 and others), then **CloudFormation → Stacks → Create stack →
    With new resources (standard) → Choose an existing template → Upload a template file**, and
-   upload `infra/lanes-ci.yaml`. Name it `lanes-ci`. Parameters:
+   upload `.github/runners/lanes-ci.yaml`. Name it `lanes-ci`. Parameters:
    - `GitHubToken`: the token of step 1.
    - `ExistingOidcProviderArn`: empty, unless **IAM → Identity providers** already lists
      `token.actions.githubusercontent.com`; then its ARN (an account has at most one).
    - `ScriptRef`: `main`, once this file is on `main`; before that, the branch that has
-     `infra/ec2-runner.sh`.
+     `.github/runners/ec2-runner.sh`.
    - Everything else as it is (`c7a.16xlarge`, 200 GiB, one runner per 4 vCPUs, stop after 2
      idle hours).
 
@@ -85,7 +85,7 @@ in parallel, each restoring the build from the Actions cache (`.github/workflows
 jobs and what each runs). The benchmark workflow (`bench.yml`) uses the box
 the same way as `mutants.yml`: its `start` and `stop` jobs are `.github/actions/box`.
 
-On the machine (`infra/ec2-runner.sh`):
+On the machine (`.github/runners/ec2-runner.sh`):
 
 - **Runners.** One per 4 vCPUs (16 on a c7a.16xlarge), each with its own directory and work
   directory under `/opt/lanes/runners`, all labelled `lanes`, run as systemd services by the user
@@ -166,7 +166,7 @@ and builds Lanes before its first job). Set `LANES_AWS_INSTANCE_TYPE` (say `c7a.
 instead of `LANES_AWS_INSTANCE_ID`, and optionally `LANES_AWS_SUBNET`,
 `LANES_AWS_SECURITY_GROUP` and `LANES_AWS_AMI` (Ubuntu 24.04 by default). `start` makes a
 registration token with `LANES_RUNNER_PAT` (required here), launches the machine with
-`infra/ec2-runner.sh` as its user data under the label `lanes-run-<run>-<attempt>`, and `stop`
+`.github/runners/ec2-runner.sh` as its user data under the label `lanes-run-<run>-<attempt>`, and `stop`
 terminates it and removes its runners. It powers itself off, and so terminates, after an idle
 hour or six hours in all. The role then needs, in addition to the stack's policy:
 
@@ -199,7 +199,7 @@ then launch Ubuntu 24.04 with the script as user data:
 ```bash
 TOKEN=$(gh api -X POST repos/tacitresearch/lanes/actions/runners/registration-token --jq .token)
 { echo '#!/bin/bash'
-  echo "cat >/root/ec2-runner.sh <<'LANES_EOF'"; cat infra/ec2-runner.sh; echo LANES_EOF
+  echo "cat >/root/ec2-runner.sh <<'LANES_EOF'"; cat .github/runners/ec2-runner.sh; echo LANES_EOF
   echo "REPO=tacitresearch/lanes TOKEN=$TOKEN bash /root/ec2-runner.sh"
 } | gzip -9 >user-data.gz
 aws ec2 run-instances --instance-type c7a.16xlarge \

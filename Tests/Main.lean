@@ -6,6 +6,7 @@ import Tests.Live
 import Tests.Sqlite.Binding
 import Tests.Sqlite.Sql
 import Tests.Sqlite.Store
+import Tests.Sqlite.Todo
 import Tests.Oracle.Service.Sqlite
 import Tests.Engine
 import Tests.Fair
@@ -103,6 +104,8 @@ import Tests.Fanout
 import Tests.Migration
 import Tests.PostgresMigrations
 import Tests.PostgresStore
+import Tests.PostgresTodo
+import Tests.Todo
 import Tests.Contract
 import Tests.Memory
 import Tests.MemoryStore
@@ -167,6 +170,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres tls" Tests.PostgresTls.live)
     ++ (← safely "postgres pool" Tests.PostgresPool.live)
     ++ (← safely "postgres store" Tests.PostgresStore.live)
+    ++ (← safely "postgres to-dos" Tests.PostgresTodo.live)
     ++ (← safely "postgres migrations" Tests.PostgresMigrations.live)
     ++ (← safely "s3" Tests.S3.live) ++ (← safely "s3 uploads" Tests.S3Upload.live)
     ++ (← safely "reads" Tests.Reads.live)
@@ -176,6 +180,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "memory store" Tests.MemoryStore.live) ++ (← safely "hot rows" Tests.HotRowsLive.live)
     ++ (← safely "sqlite" Tests.Sqlite.Binding.live) ++ (← safely "sqlite sql" Tests.Sqlite.Sql.live)
     ++ (← safely "sqlite store" Tests.Sqlite.Store.live)
+    ++ (← safely "sqlite to-dos" Tests.Sqlite.Todo.live)
     ++ (← safely "sqlite oracle" Tests.Oracle.Service.SqliteStore.live)
     ++ (← safely "mailbox" Tests.Mailbox.live)
     ++ (← safely "actors on cores" Tests.CoresActors.live)
@@ -207,7 +212,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Postgres.replyTests
     ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
     ++ Tests.PostgresCores.paths
-    ++ Tests.Find.tests ++ Tests.Migration.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
+    ++ Tests.Find.tests ++ Tests.Todo.tests ++ Tests.Migration.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
     ++ Tests.Ops.tests
     ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests ++ Tests.S3Upload.tests
     ++ Tests.Testing.tests

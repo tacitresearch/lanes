@@ -116,6 +116,7 @@ artifact cache serves a module built from older copies. A new `include_str` adds
 
 /-- The template of `lanes new`, embedded by `LanesCli.New` and `Tests.New`. -/
 input_dir templates where
+  path := "LanesCli/templates"
   text := true
 
 /-- The `lean-toolchain` that `LanesCli.New` copies into a new app. -/

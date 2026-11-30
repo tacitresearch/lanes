@@ -2,7 +2,7 @@ name: Lean
 description: >
   Installs elan and the toolchain of `lean-toolchain`, and gives the job a `.lake/build` to start
   from, so Lake rebuilds only what changed. Lanes requires no package, so there is no
-  `.lake/packages` to fetch. On a runner set up by infra/ec2-runner.sh (LANES_SHARED is set) the
+  `.lake/packages` to fetch. On a runner set up by .github/runners/ec2-runner.sh (LANES_SHARED is set) the
   build is the one the job's work directory kept, or the machine's warm one. Elsewhere it comes
   from the Actions cache, keyed on the commit, falling back to the newest earlier one. With
   `system`, `examples/<system>` gets its own build back.

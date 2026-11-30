@@ -259,8 +259,8 @@ would. `examples/README.md` gives the order to read them in.
 - **Counter**: what `lanes new` writes, a count kept in PostgreSQL, or in memory with `--memory`.
   `examples/counter`. Gate:
   `examples/counter/Counter/Proofs/Axioms.lean`.
-- **Bank**: accounts as actors that move money, also served over HTTP. `examples/bank`,
-  `examples/bank-web`. Gate: `examples/bank/Bank/Proofs/Axioms.lean`.
+- **Bank**: accounts as actors that move money, also served over HTTP. `examples/bank`. Gate:
+  `examples/bank/Bank/Proofs/Axioms.lean`.
 - **Key-value store**: a store with front ends, whose read cache breaks refinement.
   `examples/kv-cache`. Gate: `examples/kv-cache/KV/Proofs/Axioms.lean`.
 - **Watchdog**: a dog that barks unless its keeper pings. `examples/watchdog`. Gate:
@@ -270,8 +270,6 @@ would. `examples/README.md` gives the order to read them in.
   `examples/payments/Shop/Proofs/Axioms.lean`.
 - **Reminders**: reminders over HTTP, each a job of a jobs table, for members who sign in.
   `examples/reminders`. Gate: `examples/reminders/Reminders/Proofs/Axioms.lean`.
-- **To-do list**: to-dos in PostgreSQL through the typed store. `examples/todo-db`. Gate:
-  `examples/todo-db/TodoDb/Proofs/Axioms.lean`.
 - **Uploads**: uploads of any size, handed to the system in pieces of 64 KiB.
   `examples/upload`. Gate: `examples/upload/Upload/Proofs/Axioms.lean`.
 - **Sign-in**: members of a site signed in with Google or GitHub, with sessions.

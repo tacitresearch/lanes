@@ -2,7 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import TodoDb
+import Tests.Fixtures.Todo
 import Lanes.Proofs
 
 /-!
@@ -16,7 +16,7 @@ every run satisfies it (`unique_always`, through `Db.invariant`): with lost `COM
 taking effect late, and the actor's retries.
 -/
 
-namespace TodoDb
+namespace Tests.Fixtures.Todo
 
 open Lanes.Db
 
@@ -154,4 +154,4 @@ theorem unique_always {σ : Lanes.Signature} (cfg : Lanes.Db.Config) (port : Por
     ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler true) ctxs w.fuel, Unique w'.db :=
   invariant cfg port unique_empty preserves hrun
 
-end TodoDb
+end Tests.Fixtures.Todo

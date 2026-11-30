@@ -35,20 +35,26 @@ run's number at a later one.
 An event that a connection on another instance must see goes through the database, never from
 actor to actor.
 
-- **Write.** The request's transaction writes the event to a feed (`Feed.publish`,
-  `Lanes/Db/Feed.lean`), numbered after the last, so the event exists exactly when what caused
-  it does.
+- **Write.** The request's transaction writes the event to the feed's staged table, under a
+  fresh id of its own (`Feed.publish`, `Lanes/Db/Feed.lean`), so the event exists exactly when
+  what caused it does, and writers share no row.
+- **Number.** Each instance's fan-out numbers what was staged, after the last event, in a
+  transaction of its own (`Feed.sequence`, run by `Fanout.sequencer` when the fan-out is hinted
+  or woken), a batch a turn. Only sequencers take turns at the feed's last row, at most one an
+  instance. At least one instance runs a fan-out, or nothing is numbered.
 - **Learn.** Each instance runs one hub over the feed (`Fanout.start`,
   `Lanes/Web/IO/Fanout.lean`), whose program is the application's handler beside the feed's
-  reads, with the feed's reads among its queries (`Jobs.beside app feed.handler`,
+  calls, with the feed's reads among its queries (`Jobs.beside app feed.handler`,
   `Jobs.besideQueries`, `Fanout.reads`). The hub reads the events after the last it has, in
   batches of `batch_max`, when it is hinted or woken:
-  - On PostgreSQL, the feed's table carries a rule, and each instance listens on a session of
-    its own (`Postgres.Listen`):
+  - On PostgreSQL, the feed's two tables carry a rule each, and each instance listens on a
+    session of its own (`Postgres.Listen`):
 
     ```sql
-    CREATE TABLE events (seq bigint NOT NULL PRIMARY KEY, body text COLLATE "C" NOT NULL);
+    CREATE TABLE events (seq bigint NOT NULL PRIMARY KEY, id bigint NOT NULL, body text COLLATE "C" NOT NULL);
+    CREATE TABLE events_staged (id bigint NOT NULL PRIMARY KEY, body text COLLATE "C" NOT NULL);
     CREATE RULE events_notify AS ON INSERT TO events DO ALSO NOTIFY events;
+    CREATE RULE events_staged_notify AS ON INSERT TO events_staged DO ALSO NOTIFY events;
     ```
 
   - On the store in memory, `Database.written` hints it after each call that commits and is
@@ -65,9 +71,11 @@ actor to actor.
   member that joins is connected to the hub from the feed's head, read for it. The hub hands each
   line back to the room through the input `onStart` gives (`Http.serveActors`), and the room sends
   it to the member's socket.
-- **Cost.** Every instance reads every event. Writers of one feed take turns at its last row,
-  so a feed is for events that are few, such as a room's lines: publishing each write of a hot
-  table to a feed serializes those writes (issue #585). Latency is a commit and a wake.
+- **Cost.** Every instance reads every event. Writers insert into one table, so at
+  `SERIALIZABLE` two whose ids fall on one page of its index may conflict, and the store tries one
+  again, as for any table. Events written at once are numbered in the order of their ids, which
+  is not the order they committed in. Each write wakes every instance's sequencer, and all but
+  one find nothing or are tried again. Latency, with no backlog, is two commits and two wakes.
 
 ## The image
 
