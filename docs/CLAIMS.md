@@ -166,6 +166,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 - limit: The sign-in presets and AWS's role credentials are clients only, with tests and no model or oracle of their own (`Lanes/Services/README.md`). CloudFront's links are compared with botocore and SQS's calls run against moto (`oracles/README.md`).
 - limit: The network and DNS, and standard input and output, have no model.
+- A program that imports neither `Lanes.Services.Sqlite` nor a module of it links no SQLite: SQLite is a library of its own (`LanesSqlite`). tested: `Tests/Sqlite/Binding.lean`
 
 ## The platform: the file system
 
@@ -332,6 +333,16 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A query's call whose `COMMIT` is lost is answered unknown, as a transaction's is, though it changed nothing.
 - limit: The model admits a value of any size. The driver sends at most `message_max` bytes a message (1 MiB), and PostgreSQL refuses a key or index value over a third of a page (about 2,692 bytes that do not compress). A write past either fails and writes nothing (#455).
 - limit: What is assumed of PostgreSQL with no test behind it is listed in `Lanes/Services/Postgres/README.md`: durability across a crash or a failover, a server with nothing the schema does not declare, a backend ended inside `COMMIT`, more than three transactions at once.
+
+## SQLite
+
+- An attempt on SQLite of a transaction with no operation sends nothing: it ends as the transaction's run on any database ends, and that run leaves the database as it was. Any other attempt begins with `BEGIN`, then the statement of the transaction's first operation, which the schema admits. proved: `Lanes.Sqlite.Sql.start_done`, `Lanes.Sqlite.Sql.start_committed`, `Lanes.Sqlite.Sql.start_aborted`, `Lanes.Sqlite.Sql.start_first`. tested: `Tests/Sqlite/Sql.lean`
+- An attempt on SQLite ends committed only by an answer of rows to its `COMMIT`, and no stage an attempt reaches waits for a `ROLLBACK` of an attempt that committed. proved: `Lanes.Sqlite.Stage.next_committed`, `Lanes.Sqlite.Stage.next_open`, `Lanes.Sqlite.Stage.begin_open`. trusts: "SQLite's binding"
+- An attempt on SQLite whose `COMMIT` was sent is tried again only when SQLite answered the `COMMIT` busy or locked; any other error then is `unknown`. proved: `Lanes.Sqlite.Sql.committed_retried`. trusts: "SQLite"
+- A value written to SQLite reads back as the value of its column. proved: `Lanes.Sqlite.Sql.decode_param`, `Lanes.Sqlite.Sql.decodeRow_param`
+- Each operation of the query subset, compiled to SQLite's SQL, answers on SQLite 3.52.0 what `Op.apply` answers, and leaves the tables `Op.apply` leaves, on 520 generated calls over every column type, nullable columns, a composite key and a unique and a non-unique index. tested: `Tests/Sqlite/Sql.lean`. trusted: "SQLite"
+- A statement's reply stops past `rows_max` rows or `bytes_max` bytes where its Lean reference says. tested: `Tests/Sqlite/Binding.lean`. trusted: "SQLite's binding"
+- limit: A program that imports `Lanes.Services.Sqlite` compiles SQLite's 9.4 MB amalgamation once on a machine (about 22 s on one core of the machine it was measured on, then served by Lake's artifact cache), and its binary grows by about 1.4 MB.
 
 ## Jobs, the outbox and acting once
 
