@@ -3,33 +3,49 @@
 # results/<date>-<commit>.md (the table), .json (the table, the machine and every run) and
 # .jsonl (one line a run). See README.md.
 #
-#   ./run.sh                                   every server: 3 runs of 10 s at 1, 16 and 64 connections
+#   ./run.sh                                   every hello-world server: 3 runs of 10 s at 1, 16 and 64 connections
 #   RUNS=1 SECONDS_EACH=2 ./run.sh go std lanes   a quick look at some servers
+#   ./run.sh go lanes go-db-write lanes-db-write  database servers (DB_SERVERS of servers.sh) run when named
+#   CONNS="64 256 1024" ./run.sh lanes lanes-x4   <server>-x<N> is N processes of a server
 #
 # Settings, from the environment:
 #   RUNS (3), SECONDS_EACH (10), WARMUP_SECONDS (1), CONNS ("1 16 64")
+#   CLOSE=1                  a connection a request: the load generator asks for a close after
+#                            each response, and `reconnects` counts the connections
 #   SERVER_CPUS, LOAD_CPUS   CPU lists for taskset; by default the first and second half of the
 #                            CPUs this process may use
+#   DB_CPUS                  PostgreSQL's CPUs; by default the second half of LOAD_CPUS, and the
+#                            load generator of a database server keeps the first half
+#   POOL (64)                a database server's connections to PostgreSQL, at most
+#   WAITING (1024)           the requests a Lanes process keeps waiting for one of them
 #   IDLE_CORES (1.0)         CPU, in cores, that other processes may use before a run counts as disturbed
 #   IDLE_WAIT_MINUTES (0)    how long to wait at the start for the machine to be idle
 #   REQUIRE_IDLE (0)         1: exit 3 if the machine is not idle at the start, 4 if a run was disturbed
 #   BUILD (1)                0: use the binaries already built
-#   LEAN_NUM_THREADS         Lean's worker threads; by default as many as SERVER_CPUS
+#   LEAN_NUM_THREADS         Lean's worker threads in each process; by default as many as the
+#                            process has CPUs
 set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="$HOME/.elan/bin:/usr/local/go/bin:$PATH"
 . ./servers.sh
+OS=$(uname)
+ulimit -Sn "$(ulimit -Hn)" 2>/dev/null || true
 
 RUNS=${RUNS:-3}
 SECONDS_EACH=${SECONDS_EACH:-10}
 WARMUP_SECONDS=${WARMUP_SECONDS:-1}
 CONNS=${CONNS:-"1 16 64"}
+CLOSE=${CLOSE:-0}
 IDLE_CORES=${IDLE_CORES:-1.0}
 IDLE_WAIT_MINUTES=${IDLE_WAIT_MINUTES:-0}
 REQUIRE_IDLE=${REQUIRE_IDLE:-0}
 SERVERS=("$@")
 [ ${#SERVERS[@]} -gt 0 ] || SERVERS=("${ALL_SERVERS[@]}")
-for name in "${SERVERS[@]}"; do server_argv "$name" 0 /nonexistent; done
+with_db=
+for name in "${SERVERS[@]}"; do
+  server_argv "$name" 0 /nonexistent
+  if uses_db "$name"; then with_db=1; fi
+done
 
 # "0-2,5" -> "0 1 2 5"
 expand_cpus() {
@@ -40,22 +56,53 @@ expand_cpus() {
   done
   echo "${out[@]}"
 }
-join_cpus() { local IFS=,; echo "$*"; }
+join() { local IFS=,; echo "$*"; }
 
-read -ra allowed <<<"$(expand_cpus "$(awk '/^Cpus_allowed_list/ {print $2}' /proc/self/status)")"
+# macOS has no CPU affinity and no /proc: there nothing is pinned, the CPU lists only size
+# LEAN_NUM_THREADS, and other CPU is the whole machine's.
+if [ "$OS" = Darwin ]; then
+  allowed_list=0-$(( $(sysctl -n hw.ncpu) - 1 ))
+  pin() { PIN=(env); }
+  load1() { sysctl -n vm.loadavg | cut -d' ' -f2; }
+  cpu_model() { sysctl -n machdep.cpu.brand_string; }
+else
+  allowed_list=$(awk '/^Cpus_allowed_list/ {print $2}' /proc/self/status)
+  pin() { PIN=(taskset -c "$1"); }
+  load1() { cut -d' ' -f1 /proc/loadavg; }
+  cpu_model() { awk -F': ' '/^model name/ {print $2; exit}' /proc/cpuinfo; }
+fi
+read -ra allowed <<<"$(expand_cpus "$allowed_list")"
 if [ -z "${SERVER_CPUS:-}" ] || [ -z "${LOAD_CPUS:-}" ]; then
   if [ ${#allowed[@]} -lt 2 ]; then
     echo "run.sh: one CPU only; the server and the load generator share it" >&2
     SERVER_CPUS=${allowed[0]} LOAD_CPUS=${allowed[0]}
   else
     half=$(( ${#allowed[@]} / 2 ))
-    SERVER_CPUS=$(join_cpus "${allowed[@]:0:half}")
-    LOAD_CPUS=$(join_cpus "${allowed[@]:half}")
+    SERVER_CPUS=$(join "${allowed[@]:0:half}")
+    LOAD_CPUS=$(join "${allowed[@]:half}")
   fi
 fi
 read -ra server_cpus <<<"$(expand_cpus "$SERVER_CPUS")"
+read -ra load_cpus <<<"$(expand_cpus "$LOAD_CPUS")"
+DB_LOAD_CPUS=$LOAD_CPUS
+if [ -z "${DB_CPUS:-}" ]; then
+  DB_CPUS=$LOAD_CPUS
+  if [ ${#load_cpus[@]} -ge 2 ]; then
+    half=$(( ${#load_cpus[@]} / 2 ))
+    DB_LOAD_CPUS=$(join "${load_cpus[@]:0:half}")
+    DB_CPUS=$(join "${load_cpus[@]:half}")
+  fi
+fi
+for name in "${SERVERS[@]}"; do
+  processes=$(server_processes "$name")
+  if [ "$processes" -lt 1 ] || [ "$processes" -gt ${#server_cpus[@]} ] || [ "$processes" -gt "$POOL" ]; then
+    echo "run.sh: $name: $processes processes on ${#server_cpus[@]} CPUs with a pool of $POOL" >&2
+    exit 2
+  fi
+done
 # Lean's runtime sizes its thread pool from the machine's CPUs, not from its affinity mask, as
-# Go does; this gives it as many workers as it has CPUs, unless LEAN_NUM_THREADS is set.
+# Go does; this gives a process as many workers as it has CPUs, unless LEAN_NUM_THREADS is set.
+lean_threads_given=${LEAN_NUM_THREADS:-}
 export LEAN_NUM_THREADS=${LEAN_NUM_THREADS:-${#server_cpus[@]}}
 
 # Runner.Worker is the process of a GitHub Actions job: one is this job (if any), others are
@@ -76,6 +123,11 @@ busy_ticks() { awk '/^cpu / {print $2 + $3 + $4}' /proc/stat; }
 # CPU, in cores, that the machine spends over 5 s while this script only sleeps.
 busy_cores() {
   local a b
+  if [ "$OS" = Darwin ]; then
+    top -l 2 -n 0 -s 5 | awk -v n="${#allowed[@]}" \
+      '/^CPU usage/ {idle = $7} END {printf "%.2f", (100 - idle) / 100 * n}'
+    return
+  fi
   a=$(busy_ticks); sleep 5; b=$(busy_ticks)
   awk -v a="$a" -v b="$b" -v t="$(getconf CLK_TCK)" 'BEGIN {printf "%.2f", (b - a) / t / 5}'
 }
@@ -83,7 +135,7 @@ busy_cores() {
 idle_now() {
   start_jobs=$(other_jobs)
   start_cores=$(busy_cores)
-  echo "run.sh: $start_jobs other jobs, $start_cores cores busy, load $(cut -d' ' -f1-3 /proc/loadavg)" >&2
+  echo "run.sh: $start_jobs other jobs, $start_cores cores busy, load $(load1)" >&2
   [ "$start_jobs" -eq 0 ] && awk -v c="$start_cores" -v m="$IDLE_CORES" 'BEGIN {exit !(c <= m)}'
 }
 
@@ -116,8 +168,32 @@ if [ "$idle" = false ]; then
 fi
 
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/lanesbench.XXXXXX")
-pid=
-trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; rm -rf "$SCRATCH"' EXIT
+pids=()
+finish() {
+  [ ${#pids[@]} -eq 0 ] || kill "${pids[@]}" 2>/dev/null
+  stop_postgres
+  rm -rf "$SCRATCH"
+}
+trap finish EXIT
+
+db_pid=0
+postgres_version=
+if [ -n "$with_db" ]; then
+  pin "$DB_CPUS"
+  start_postgres "$SCRATCH/pg" "${PIN[@]}"
+  postgres_version=$(postgres --version)
+fi
+
+# The statements PostgreSQL ran for the servers' user since the counts were reset: all of them,
+# and those that open, commit and roll back a transaction. A statement that failed is not counted.
+db_counts() {
+  db_sql "SELECT json_build_object(
+      'statements', coalesce(sum(calls), 0),
+      'begin', coalesce(sum(calls) FILTER (WHERE query ILIKE 'begin%'), 0),
+      'commit', coalesce(sum(calls) FILTER (WHERE query ILIKE 'commit%'), 0),
+      'rollback', coalesce(sum(calls) FILTER (WHERE query ILIKE 'rollback%'), 0))
+    FROM pg_stat_statements WHERE userid = 'lanes_trust'::regrole"
+}
 mkdir -p results
 commit=$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 [ -z "$(git status --porcelain --untracked-files=no 2>/dev/null)" ] || commit="$commit-dirty"
@@ -130,14 +206,19 @@ jstr() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
   echo "{"
   echo "\"date\": $(jstr "$(date -u +%Y-%m-%dT%H:%M:%SZ)"),"
   echo "\"commit\": $(jstr "$commit"),"
-  echo "\"cpu\": $(jstr "$(awk -F': ' '/^model name/ {print $2; exit}' /proc/cpuinfo)"),"
+  echo "\"cpu\": $(jstr "$(cpu_model)"),"
   echo "\"cpus\": ${#allowed[@]},"
   echo "\"kernel\": $(jstr "$(uname -r)"),"
-  echo "\"go\": $(jstr "$(go version | cut -d' ' -f3)"),"
+  echo "\"go\": $(jstr "$(cd go && go version | cut -d' ' -f3)"),"
   echo "\"lean\": $(jstr "$(cat lean-toolchain)"),"
   echo "\"server_cpus\": $(jstr "$SERVER_CPUS"),"
   echo "\"load_cpus\": $(jstr "$LOAD_CPUS"),"
-  echo "\"lean_num_threads\": $LEAN_NUM_THREADS,"
+  if [ "$OS" = Darwin ]; then echo "\"pinned\": false,"; fi
+  if [ -n "$with_db" ]; then
+    echo "\"postgres\": $(jstr "$postgres_version"),"
+    echo "\"db_cpus\": $(jstr "$DB_CPUS"), \"db_load_cpus\": $(jstr "$DB_LOAD_CPUS"), \"pool\": $POOL,"
+  fi
+  echo "\"lean_num_threads\": $(jstr "${lean_threads_given:-the CPUs of a process}"),"
   echo "\"runs\": $RUNS, \"seconds\": $SECONDS_EACH, \"warmup_seconds\": $WARMUP_SECONDS,"
   echo "\"conns\": $(jstr "$CONNS"),"
   echo "\"idle_at_start\": $idle,"
@@ -150,28 +231,48 @@ port=$((18100 + RANDOM % 1000))
 for name in "${SERVERS[@]}"; do
   for conns in $CONNS; do
     for run in $(seq 1 "$RUNS"); do
-      port=$((port + 1))
       rm -f "$SCRATCH"/j*
-      server_argv "$name" "$port" "$SCRATCH"
-      taskset -c "$SERVER_CPUS" "${SERVER[@]}" > "$SCRATCH/server.log" 2>&1 &
-      pid=$!
-      if ! wait_port "$port"; then
-        echo "run.sh: $name did not listen on $port:" >&2
-        cat "$SCRATCH/server.log" >&2
-        exit 1
-      fi
+      processes=$(server_processes "$name")
+      cpus_each=$(( ${#server_cpus[@]} / processes ))
+      export LEAN_NUM_THREADS=${lean_threads_given:-$cpus_each}
+      addrs=()
+      for ((i = 0; i < processes; i++)); do
+        port=$((port + 1))
+        server_argv "$name" "$port" "$SCRATCH"
+        pin "$(join "${server_cpus[@]:i*cpus_each:cpus_each}")"
+        "${PIN[@]}" "${SERVER[@]}" > "$SCRATCH/server.log" 2>&1 &
+        pids+=($!)
+        addrs+=("127.0.0.1:$port")
+        if ! wait_port "$port"; then
+          echo "run.sh: $name did not listen on $port:" >&2
+          cat "$SCRATCH/server.log" >&2
+          exit 1
+        fi
+      done
       run_jobs=$(other_jobs)
-      load1=$(cut -d' ' -f1 /proc/loadavg)
-      taskset -c "$LOAD_CPUS" .build/load -addr "127.0.0.1:$port" -c "$conns" \
-        -d "${SECONDS_EACH}s" -warmup "${WARMUP_SECONDS}s" -pid "$pid" \
-        -cpus "$SERVER_CPUS,$LOAD_CPUS" -json > "$SCRATCH/load.json"
+      run_load1=$(load1)
+      cpus=$SERVER_CPUS,$LOAD_CPUS
+      pin "$LOAD_CPUS"
+      measure_db=0
+      if uses_db "$name"; then
+        cpus=$cpus,$DB_CPUS
+        pin "$DB_LOAD_CPUS"
+        measure_db=$db_pid
+        db_sql "SELECT pg_stat_statements_reset()" > /dev/null
+      fi
+      "${PIN[@]}" .build/load -addr "$(join "${addrs[@]}")" -path "$(server_path "$name")" \
+        -c "$conns" -d "${SECONDS_EACH}s" -warmup "${WARMUP_SECONDS}s" -pid "$(join "${pids[@]}")" \
+        -db-pid "$measure_db" -cpus "$cpus" ${CLOSE:+$([ "$CLOSE" = 1 ] && echo -close)} -json \
+        > "$SCRATCH/load.json"
       alive=true
-      kill -0 "$pid" 2>/dev/null || alive=false
-      kill "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
-      pid=
-      printf '{"server":"%s","run":%d,"load1":%s,"other_jobs":%d,"alive":%s,"load":%s}\n' \
-        "$name" "$run" "$load1" "$run_jobs" "$alive" "$(cat "$SCRATCH/load.json")" \
+      for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null || alive=false; done
+      kill "${pids[@]}" 2>/dev/null || true
+      wait "${pids[@]}" 2>/dev/null || true
+      pids=()
+      db=null
+      if uses_db "$name"; then db=$(db_counts); fi
+      printf '{"server":"%s","run":%d,"load1":%s,"other_jobs":%d,"alive":%s,"db":%s,"load":%s}\n' \
+        "$name" "$run" "$run_load1" "$run_jobs" "$alive" "$db" "$(cat "$SCRATCH/load.json")" \
         | tee -a "$base.jsonl"
     done
   done

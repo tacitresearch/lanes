@@ -46,6 +46,12 @@ def origin : String := "http://reminders.test"
 def ada : Testing.OAuth.User := { subject := "ada" }
 def eve : Testing.OAuth.User := { subject := "eve" }
 
+/-- The id the page shows for the reminder that says `work`: the store gave it, so the test
+reads it. -/
+def idOf (page : Option Http.Response) (work : String) : String :=
+  let before := ((Testing.text page).splitOn s!" ms: {work} (").headD ""
+  ((before.splitOn "#").getLast?.map fun rest => String.ofList (rest.toList.takeWhile Char.isDigit)).getD ""
+
 /-- Whether the browser's page shows `text` within eight seconds. -/
 def shown (b : Testing.Browser) (text : String) : Async Bool :=
   Testing.waitFor 8000 (every_ms := 50) do return Testing.shows (← b.get []) text
@@ -64,15 +70,15 @@ def deployment (postgres : Postgres.Client.Config) (notifyPort : UInt16)
 
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
-    | return [("reminders on postgres: skipped, LANES_POSTGRES is not set", true)]
+    | return ← Lanes.Testing.skip "reminders on postgres" .postgres
   unless ← Testing.OAuth.hasOpenssl do
-    return [("reminders on postgres: skipped, there is no openssl command for the identity provider", true)]
+    return ← Lanes.Testing.skip "reminders on postgres" .openssl
   let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
   let pg : Postgres.Client.Config :=
     { host, port := portText.toNat!.toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
   let migrations ← Postgres.Typed.readMigrations "migrations"
-  let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1))).block
+  let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [Serve.ids]).block
   unless errors.isEmpty do return [(s!"reminders on postgres: the table is dropped: {errors}", false)]
   Lanes.block do
     let provider ← Testing.OAuth.Fake.start
@@ -98,7 +104,8 @@ where
     let sent ← shown b "tea (sent)"
     discard <| b.submit page ["remind"] [("text", "later"), ("in", "3600")]
     let waiting ← shown b "later (waiting)"
-    discard <| b.submit (← b.get []) ["cancel", "1"]
+    let listed ← b.get []
+    discard <| b.submit listed ["cancel", idOf listed "later"]
     let cancelled ← shown b "later (cancelled)"
     first.stop
     let again ← Serve.start d
@@ -107,7 +114,7 @@ where
     -- Time for a delivery that must not happen.
     Async.sleep 300
     again.stop
-    let tries ← deliveries notifyPort "reminder-0"
+    let tries ← deliveries notifyPort s!"reminder:{idOf listed "tea"}:0"
     service.stop
     return [
       ("reminders: signed out, the site offers the sign-in and takes no reminder",

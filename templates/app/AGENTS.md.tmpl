@@ -11,11 +11,33 @@ lake test -- --json                          # as JSON: each result with its kin
 PGHOST=... PGUSER=... PGDATABASE=... lake exe {{name}} 8080   # run
 ```
 
-The process keeps nothing: the count is a row in PostgreSQL. A request is one pure transaction,
-which the store runs at `SERIALIZABLE` and tries again on a conflict. At the start the
-application runs the migrations of `migrations/` not yet run, and refuses to start when the
-tables differ from the ones `{{Name}}.schema` declares. An actor's state is a cache of its
-process: whatever several instances must agree on lives in the database.
+## How the application is written
+
+The application is a handler, a bridge and an invariant. The process keeps nothing: the count is
+a row in PostgreSQL, so instances share it and a restart loses nothing.
+
+- **A request is one transaction.** `handler` is a pure function from a request to a `Txn`. The
+  store runs it at `SERIALIZABLE` and runs it again after a conflict.
+- **A request that only reads is a `Query`**, named in `queries`. A query has no write, so the
+  store runs it `READ ONLY` and no proof of an invariant has a case for it. A transaction that
+  also writes reads through `current.txn`.
+- **The invariant is proved per transaction**: `preserves`, by `Preserves.of_queries`, then
+  `txn_wp [handler, …]` and `grind` for each request that writes. `within_always` carries it to
+  every database the store's model allows. Each headline theorem has a line in
+  `{{Name}}/Proofs/Axioms.lean`.
+- **Each constructor of `Request` has a kind** (`Request.kind`). The metrics page counts calls,
+  attempts, conflicts and outcomes by kind. A kind is a name of the application's, one of a
+  few; a request's data stays out of it.
+- **The bridge parses a request once** (`Web.bridge`, rule 2.2) and answers three results: the
+  handler's answer, a call that failed (nothing changed), and a call whose result is unknown (it
+  may have committed). A request that a client may send again after an unknown result reads
+  first, or carries a key the transaction remembers (`Keys.once`).
+- **A handler that needs the time or a fresh id gives `txnAt` and `ids`.** `txnAt` takes the
+  call's context (`Handler.Ctx`). A new row's id is `Handler.Ctx.id`, drawn from a sequence a
+  migration creates; an id read from a row or a scan makes every writer conflict on it.
+- **The tables are the declared ones.** At the start the application runs the migrations not
+  yet run and refuses to start when the tables differ from `{{Name}}.schema`. A change to a
+  table is a new file in `migrations/` and the same change to its `lanes_data` declaration.
 
 ## Rules for agents
 
@@ -26,38 +48,33 @@ and Proofs. The ones every change here meets:
 
 - Write or update the spec first, and model-check it before the implementation or a proof
   (rules 1.2, 5.1). Pair every `always` property with a `sometimes` (rule 5.3).
-- `step` is pure: no IO. Work outside the system is an output to an adapter, and its answer comes
-  back as an input (rule 2.4).
-- What a request does to durable state is one pure transaction (`Handler`). What must outlive
-  the process, or agree across instances, is in a table, never only in an actor's state.
-- Encode invariants in types first, theorems second, runtime checks only at adapters (rule 2.1).
-- Bound every queue, map and retry in its type or `Config` (rule 2.6).
-- Never add `sorry`, `partial`, `unsafe` or an axiom without listing it in `TRUSTED.md`
-  (rule 5.5).
-- On an unexpected state, emit `stop`; do not add defensive fallbacks (rule 3.1).
-- Write almost no comments. A comment is for a *why* that a name, a type or a theorem cannot
-  carry. If code needs explaining, rename or restructure it.
+- Encode invariants in types first, theorems second, runtime checks only at the bridge
+  (rule 2.1).
+- Bound every table's growth, list and retry in its type or `Config` (rule 2.6).
+- Check a proof against the four places bugs hide beside one (rules 5.10 to 5.13): a theorem
+  weaker than its claim, a modelled world kinder than the real one, a seam with a catch-all,
+  and a cost nothing measures.
+- A transaction in a state its spec does not cover aborts (`Txn.abort`); it has no defensive
+  fallback (rule 3.1).
+- List every `sorry`, `partial`, `unsafe` and axiom in `TRUSTED.md` (rule 5.5).
+- Code reads bare. A comment is for a *why* that a name, a type or a theorem cannot carry.
 - Run `lake build && lake test && lake exe lanes lint` before claiming a task is done.
   `lake test` exits 0 only when every check explored its whole instance and the proofs build
   with no warning (a `sorry` is one); it exits 2 when a check passed but hit a bound, which is
-  not a pass of the instance.
+  not a pass of the instance. A test that needs PostgreSQL prints `SKIPPED` without one and
+  leaves the exit code 0; `LANES_REQUIRE=postgres` makes that a failure.
 
 ## Layout
 
-- `{{Name}}/Counter.lean`: logic. The table (`lanes_data … table …`) and the transactions.
-  Pure: no IO, and no theorems. The system is the library's relay (`Db.Relay`), which sends
-  each request to the store and answers with what the store answered.
-- `{{Name}}/Proofs.lean`: the theorems: each transaction keeps the count within its limit, so
-  every database the store's model allows does.
+- `{{Name}}/Counter.lean`: the logic. The table, the query, the handler, `queries` and the
+  kinds. Pure: no IO, and no theorems.
+- `{{Name}}/Proofs.lean`: the theorems, and `{{Name}}/Proofs/Axioms.lean`, their axiom gate.
 - `{{Name}}/Web.lean`: the edge. HTTP, HTML views, and the store on PostgreSQL.
-- `migrations/`: plain SQL, run once each, in the order of their names. A change to a table is
-  a new file here and the same change to its `lanes_data` declaration.
+- `migrations/`: plain SQL, run once each, in the order of their names.
 - `Check.lean`: the model check on a small instance, run by `lake test`, which then builds the
-  proofs, and runs the application on PostgreSQL when `LANES_POSTGRES` names one. It does not
-  import the proofs, so a broken proof does not stop the checks.
+  proofs, and runs the application on PostgreSQL when `LANES_POSTGRES` names one.
 - `Main.lean`: `main`, configured from the environment.
 
 Executable code imports `Lanes`, and `Lanes.Services.Postgres` for the database. Proof files
-import `Lanes.Semantics`; keep that import, and every theorem, out of anything `Main.lean` and
-`Check.lean` depend on: the binary would link the proofs, and a broken proof would stop the
-checks.
+import `Lanes.Semantics`. `Main.lean` and `Check.lean` depend on no proof file, so the binary
+links no proof and a broken proof does not stop the checks.

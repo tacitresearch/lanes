@@ -34,7 +34,12 @@ the runtime's answer or the ticker. The runtime runs `admitted sys` (`serve`) or
 `admittedFronted sys`, which also takes inputs that are no request and puts out what is no
 response (`serveFronted`); both are `sys` with no actor that every request goes through. What
 is trusted is that this file does what `Gate.step` returns, as `Lanes/Web/Http/AdmitSound.lean`
-models it.
+models it. It keeps the requests waiting as a set (`Gate.Pending`), which decides what
+`Gate.step` decides on a list of the same ids (`Gate.Pending.admit_holds`).
+
+An application whose logic is a handler is not served here when it can be served on loops
+(`Lanes/Web/IO/Cores.lean`): here it is the relay behind the gate on a runtime
+(`Http.serveHandler`).
 
 A request the application's `view` names is a read (`Http.View`): it never enters the system.
 It waits behind a gate of its own (`readBridge`, bounded by `ServerConfig.reads`) for a peek of
@@ -120,6 +125,10 @@ structure ServerConfig where
   whichever of Lean's task threads tells it something. Four by default: on the warm machine they
   serve 21–30% more requests a second than `0` for a quarter less CPU (`bench/README.md`). -/
   ioThreads : Nat := 4
+  /-- For a server on loops (`Lanes/Web/IO/Cores.lean`): its threads, each on a CPU of its own
+  with the connections the acceptor gave it. `0`: as many as the CPUs the process may use
+  (`Cores.count`). Each core has an equal share of the gate's `maxPending`, at least one. -/
+  cores : Nat := 0
   /-- The gate's bounds. -/
   gate : GateConfig := {}
   /-- The bounds of the reads, the requests a view answers from the state: how long one waits for
@@ -134,7 +143,7 @@ structure ServerConfig where
   /-- Serve TLS with this certificate and key; with none, connections are in the clear. -/
   tls : Option TlsConfig := none
 
-private def ServerConfig.conn (config : ServerConfig) (upgrades : Option (Request → Bool)) :
+def ServerConfig.conn (config : ServerConfig) (upgrades : Option (Request → Bool)) :
     Conn.Config where
   limits := { config.limits with body_max := config.maxBodyBytes }
   inflight_max := config.inflight_max
@@ -245,9 +254,9 @@ private structure Connections where
 the system (`Gate.step`) with when each is due. -/
 private structure Desk where
   waiting : Waiting (Response → BaseIO Unit)
-  pending : List ReqId := []
+  pending : Gate.Pending := {}
   /-- The reads waiting for their peek: the state of their gate. -/
-  reads : List ReqId := []
+  reads : Gate.Pending := {}
   deadlines : Std.HashMap ReqId Nat := {}
 
 /-- What the lock's cell holds while its desk is out of it. -/
@@ -597,8 +606,7 @@ private def ticker {system : System τ} [Hashable τ.Id] (server : Server system
 /--
 The server's loop, for any runtime behind the gate: `enter` is how a request the gate admitted
 enters `system`, and `onOutput` says of each output whether it is a response, which the gate
-reads (`Gate.step`'s `answer`), or something else to do. A runtime that ends on an error takes
-the server down with it: requests in flight are answered `503`, and `Server.wait` throws.
+reads (`Gate.step`'s `answer`), or something else to do.
 
 Which id a request gets, who waits on it and who is answered is `Waiting`, pure and proved: ids
 are handed out in order from 0, never twice in one process. A restart starts the system afresh
@@ -644,28 +652,30 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
   let gate := config.gate
   let desk ← Mutex.new ({ waiting := Waiting.start 0 } : Desk)
   /- Do what the gate decides on `msg`, but pass nothing on; answer whom it answers. -/
-  let decide (now : Nat) (msg : Desk → List ReqId × List (Gate.Act σ)) : BaseIO Unit := do
+  let decide (now : Nat) (msg : Desk → Gate.Pending × List (Gate.Act σ)) : BaseIO Unit := do
     let calls ← desk.atomically (modifyGet fun d =>
       let (pending, acts) := msg d
       let (d, calls) := Desk.apply { d with pending } (now + gate.requestTimeout_ms) acts
       (calls, d))
     for call in calls do call
   /- The same, for the gate of reads. -/
-  let decideRead (now : Nat) (msg : List ReqId → List ReqId × List (Gate.Act readSig)) :
+  let decideRead (now : Nat) (msg : Gate.Pending → Gate.Pending × List (Gate.Act readSig)) :
       BaseIO Unit := do
     let calls ← desk.atomically (modifyGet fun d =>
       let (reads, acts) := msg d.reads
       let (d, calls) := Desk.apply { d with reads } (now + config.reads.requestTimeout_ms) acts
       (calls, d))
     for call in calls do call
+  /- Give the gate an answer, or the connection that switched protocols under its id. -/
+  let receive (answer : ReqId × Response) : BaseIO Unit := do
+    if upgrade.isSome then
+      if let some push ← routes.atomically (return (← get)[answer.1]?) then
+        return ← push answer.2
+    decide (← IO.monoMsNow) (Gate.Pending.receive Gate.acts ·.pending answer)
   let runtime ← Runtime.startWith system runtimeConfig fun _ out => do
     let out := output out
     match bridge.encode out with
-    | some answer =>
-      if upgrade.isSome then
-        if let some push ← routes.atomically (return (← get)[answer.1]?) then
-          return ← push answer.2
-      decide (← IO.monoMsNow) (Gate.receive Gate.acts ·.pending answer)
+    | some answer => receive answer
     | none => other out
   let listener ← try
       let listener ← TCP.Socket.Server.mk
@@ -690,14 +700,14 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
       let d ← modifyGet fun d => (d, Desk.hole)
       let (id, waiting) := d.waiting.wait (answer d.waiting.next)
       let d := { d with waiting }
-      let (reads, acts) := Gate.admit (σ := readSig) config.reads Gate.acts d.reads id (.ok id)
+      let (reads, acts) := Gate.Pending.admit (σ := readSig) config.reads Gate.acts d.reads id (.ok id)
       if acts.any (· matches .forward _) then
-        let asked ← runtime.tryPeek v.reads (every := v.every) fun peek => do
+        let reply := fun (peek : Option (Peek system v.reads)) => do
           let response := match peek with
             | some peek => v.respond peek
             | none => busy
-          decideRead (← IO.monoMsNow) (Gate.receive Gate.acts · (id, response))
-        unless asked do
+          decideRead (← IO.monoMsNow) (Gate.Pending.receive Gate.acts · (id, response))
+        unless ← runtime.tryPeek v.reads (every := v.every) reply do
           let (waiter, waiting) := d.waiting.answer id
           set { d with waiting }
           return (waiter.map (· busy)).toList
@@ -717,7 +727,7 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
       let d ← modifyGet fun d => (d, Desk.hole)
       let (id, waiting) := d.waiting.wait (answer d.waiting.next)
       let d := { d with waiting }
-      let (pending, acts) := Gate.admit gate Gate.acts d.pending id (bridge.decode id request)
+      let (pending, acts) := Gate.Pending.admit gate Gate.acts d.pending id (bridge.decode id request)
       if acts.any (· matches .forward _) then
         unless ← runtime.tryInput (enter (id, request)) do
           let (waiter, waiting) := d.waiting.answer id
@@ -745,8 +755,9 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
         | .error _ => answer (.text "the request could not be prepared\n" 500)
   let probe : BaseIO Ops.Probe := do
     let count ← server.connections.atomically (return (← get).count)
-    return { recovered := ← runtime.hasRecovered, stopping := count.stopping
-             connections := count.count, inbox := ← runtime.depth
+    let recovered ← runtime.hasRecovered
+    let inbox ← runtime.depth
+    return { recovered, stopping := count.stopping, connections := count.count, inbox
              inflight := ← desk.atomically (return (← get).waiting.waiters.size) }
   let adopt (socket : TCP.Socket.Client) : Async Unit := do
     try socket.noDelay catch _ => pure ()
@@ -769,7 +780,11 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
       if !admitted then return none
       let id := c.next
       let ctx : Ctx up := {
-        config, conn := connConfig, submit := front, submitStream := hand
+        config, conn := connConfig
+        submit := fun request answer => do
+          front { request with arrived_ms := ← Log.wallMs } answer
+        submitStream := fun request answer => do
+          hand { request with arrived_ms := ← Log.wallMs } answer
         route id push := routes.atomically (modify (·.insert id push))
         unroute id := if upgrade.isSome then routes.atomically (modify (·.erase id)) else pure ()
         leave := server.connections.atomically do
@@ -789,10 +804,10 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
       return (← get).deadlines.fold (fun due id at_ms => if at_ms ≤ now then id :: due else due) []
     for id in due do
       decide now fun d =>
-        let (pending, acts) := Gate.step bridge gate Gate.acts d.pending (.expire id)
+        let (pending, acts) := Gate.Pending.expire Gate.acts d.pending id
         (pending, .disarm id :: acts)
       decideRead now fun reads =>
-        let (reads, acts) := Gate.step readBridge config.reads Gate.acts reads (.expire id)
+        let (reads, acts) := Gate.Pending.expire Gate.acts reads id
         (reads, .disarm id :: acts)
   discard <| IO.asTask (prio := .dedicated) (ticker server config.tick_ms expire)
   background do
@@ -802,14 +817,6 @@ private def serveOn (system : System τ) [Hashable τ.Id] (bridge : Bridge σ) (
       | none =>
         if (← server.connections.atomically (return (← get).count.stopping)) then break
         Async.sleep 50
-  background do
-    if (← runtime.ended).isSome then
-      for (_, waiter) in ← desk.atomically (modifyGet fun d =>
-          let (all, waiting) := d.waiting.drain
-          (all, { d with waiting })) do waiter busy
-      shutDown server
-      awaitConnections server
-      server.finish
   return server
 
 /-- Serve `sys` behind a gate it shares the process with other things: an output of `sys` that
@@ -881,11 +888,9 @@ def inFlight (server : Server system) : BaseIO Nat :=
 def trace (server : Server system) : BaseIO (Array (Event τ)) :=
   server.runtime.trace
 
-/-- Returns when the server has shut down, and throws if the runtime ended on an error, so that a
-`main` that waits here exits with a failure and can be started again. -/
+/-- Returns when the server has shut down. -/
 def wait (server : Server system) : Async Unit := do
   discard <| await server.down.result?
-  if let some e ← server.runtime.ended then throw e
 
 /-- Wait for SIGHUP, from `next` on, and at each `reloadTls`, until `hup` is stopped. A reload
 that fails is said on stderr, with OpenSSL's reason, and changes nothing. -/
@@ -900,8 +905,7 @@ private def reloadOnHangup (server : Server system) (hup : Signal.Waiter) (next 
 
 private def awaitStop (server : Server system) (drain_ms : Nat) (listening : IO Unit) :
     Async Unit := do
-  if (← awaitStopSignal (discard <| await server.down.result?) listening).isSome then
-    return ← server.wait
+  if (← awaitStopSignal server.wait listening).isSome then return
   let mut phase := Shutdown.Phase.serving
   let mut event := Shutdown.Event.signal (← IO.monoMsNow)
   repeat
@@ -931,8 +935,8 @@ def stopOnSignal (server : Server system) (drain_ms : Nat) (listening : IO Unit 
   finally if let some hup := hangup then hup.stop
 
 /-- Hand the system behind the gate an input that is not a request, such as an adapter's answer.
-`false` if the runtime's inbox is full. A request cannot be handed in this way,
-so request ids stay the server's. -/
+`false` if the runtime's inbox is full. A request
+cannot be handed in this way, so request ids stay the server's. -/
 def tryInput {sys : System σ} [Hashable σ.Id] {bridge : Bridge σ}
     (server : Server (admittedFronted sys bridge)) (x : σ.In) : Async Bool :=
   server.runtime.tryInput (.inr x)

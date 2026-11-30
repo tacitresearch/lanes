@@ -8,7 +8,10 @@ CREATE TABLE reminders (
   attempts bigint NOT NULL,
   lease bigint NOT NULL,
   every_ms bigint NOT NULL,
-  note text COLLATE "C" NOT NULL
+  note text COLLATE "C" NOT NULL,
+  runs bigint NOT NULL
 );
 CREATE UNIQUE INDEX reminders_by_key ON reminders (key);
-CREATE INDEX reminders_by_due ON reminders (status, due_ms);
+CREATE INDEX reminders_by_due ON reminders (status, due_ms, id);
+-- The reminders' ids (`Reminders.Serve.ids`). Each instance takes 1024 at a time.
+CREATE SEQUENCE lanes_ids AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;

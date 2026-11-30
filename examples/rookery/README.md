@@ -42,14 +42,20 @@ acted on is refused (`409`).
   that keeps nothing: it sends each request to the store under its own id and answers with what
   the store answered. The tables are `members`, `posts`
   (keyed by author and id), `follows`, `windows` (each member's rate-limit window), `counters`
-  (the next post's id, the next session's, the members so far), `api_keys` (the API changes acted
-  on, `Lanes.Db.Keys`), and the failed log-ins and open sessions of `Lanes/Web/Auth/Rows.lean`.
+  (the members so far), `api_keys` (the API changes acted on, `Lanes.Db.Keys`), and the failed
+  log-ins and open sessions of `Lanes/Web/Auth/Rows.lean`. A post's id and a session's are the
+  call's fresh id (`Handler.Ctx.id`), which the store draws from the sequence `lanes_ids`, 1024
+  at a time. A profile and a bot's timeline only read: each is a query (`Query`), named in
+  `queries`, which the store runs read only.
 - `Rookery/Web.lean`: the pages, the API and the bridge, and what is done where a request
-  arrives, before it enters: the time it arrived, a sign-up's password hashed with a random salt
+  arrives, before it enters: a sign-up's password hashed with a random salt
   (`Auth.Password.hash`), a log-in's checked against the stored hash (`Auth.Password.verify`).
-- `Rookery/Serve.lean`: the relay behind the gate, its calls run on PostgreSQL
+- `Rookery/Serve.lean`: the gate, and behind it each request's transaction run on PostgreSQL
   (`Postgres.Typed.serve`), and `arrive`, which reads a log-in's stored hash in a transaction of
-  its own. It decides nothing.
+  its own. It decides nothing: whose hash is read is `Web.hashToRead`, and what a request whose
+  hash was not read is answered is `Web.entered`. The log-in's transaction aborts when the hash
+  stored by then is another than the one its password was checked against, and the log-in is
+  answered `503`.
 - `migrations/`: the tables, in SQL.
 
 Time is the request's, in seconds. A window lasts `window_s` from its first post; a lock lifts at
@@ -59,8 +65,8 @@ that meets it.
 
 ## The claims
 
-Each is a theorem in `Rookery/Proofs.lean`, for every configuration whose bounds fit 63 bits,
-gated in `Rookery/Proofs/Axioms.lean`. They are proved per transaction, and the store runs
+Each is a theorem in `Rookery/Proofs.lean`, for every configuration, gated in
+`Rookery/Proofs/Axioms.lean`. They are proved per transaction, and the store runs
 transactions at `SERIALIZABLE`, so they hold in every database the store's model allows after
 every run: with lost `COMMIT`s, failures, retries, calls taking effect late, and restarts
 (`Db.invariant`, `Txn.All.others`).
@@ -71,11 +77,17 @@ every run: with lost `COMMIT`s, failures, retries, calls taking effect late, and
 | No window holds more than `maxPerWindow` posts, and no account more than `maxFailures` failed log-ins, an account with that many being locked, in every database the store may hold | `bounded_always` |
 | A response names the account the request was made as, the only one the bridge signs a session or a token for; no reply carries a password, a hash or another account's name (`Reply` holds none) | `handler_name` |
 | An API change sent again with its `seq`, while its key is stored, writes nothing | `api_again` |
+| A log-in's transaction commits only where the hash it reads for the member is the one the password was checked against | `logIn_against` |
 
 Each rests on one fact proved once: every operation every transaction may ask is `Good` for the
 account the request is made as (`run_good`): on a table of the schema, a write to a member's
 table under a key that names it, a window and a count of failed log-ins written within their
 bounds.
+
+The bridge reads the relay (`bridge_reads`). That is the premise of Lanes' theorems about
+answers: a request the gate admits is answered with the bridge's reading of the store's reply,
+or with `504` after its deadline (`Db.Relay.fronted_pending_answered`: rookery is served on
+tasks, the relay behind the gate on a runtime).
 
 ### What is checked, not proved
 
@@ -106,10 +118,10 @@ signs for `Response.name`, which `handler_name` proves is the request's.
   that a request is made as the account its cookie or token verifies, that no password, cookie
   or token enters the system, that a form needs its token. Signed tokens rest on
   `Auth.verify_sign` and on HMAC being a PRF.
-- **Time.** A request's time is the wall clock where it arrived. Instances whose clocks differ
-  judge a window, a lock or a session by their own; a session is never judged at a time before
-  its last use (`Auth.Rows.Sessions.accepts`). The timeline's stream asks again on its
-  connection without a time of its own; it is judged at the session's last use.
+- **Time.** A request's time is the wall clock where the server read it
+  (`Http.Request.arrived_ms`), also each time the timeline's stream asks again. Instances whose
+  clocks differ judge a window, a lock or a session by their own; a session is never judged at
+  a time before its last use (`Auth.Rows.Sessions.accepts`).
 
 ## What is checked
 
@@ -122,7 +134,7 @@ database the store may hold, and every `always` has `sometimes` witnesses beside
 
 | Scenario | What is judged |
 | --- | --- |
-| posts, a follow, a timeline after a delete, a delete by another | every bound; no two posts with one id, every id below the next; every post's author a member; a member with at most one API key; a deleted post in no later read; no delete of another's post |
+| posts, a follow, a timeline after a delete, a delete by another | every bound; no two posts with one id, no two sessions; every post's author a member; a member with at most one API key; a deleted post in no later read; no delete of another's post |
 | a bot's token, a post retried with its `seq`, an older `seq`, the window full, a `seq` reused, a token of another generation | the above; a change twice with one `seq` posted once and answered the same; `stale`, `reused` and `badToken` where due |
 | a lock and its lifting, a session closed by another log-in, a session of another account, a log-out | the above; a locked account refused even the right password; the oldest session closed past `maxSessions`; a session no key to another account; a closed session closed |
 | a post retried with its `seq`, answers lost and the process restarting | a change twice with one `seq` posted once, in every database the store may hold |
@@ -131,7 +143,8 @@ Also tested, without a socket (`Check.lean`, `Bridge`): a session cookie makes a
 account whatever the form says; a cookie or a token whose payload is changed does not verify; a
 form token of another session is refused; a session cookie is no API token; an API change
 without `seq` is refused; a sign-up's password enters only as its hash; a log-in's is checked
-against the stored hash, and one stored at another cost is made again at the deployment's; what
+against the stored hash, and one stored at another cost is made again at the deployment's; a
+hash is read for a log-in only, and a log-in whose hash was not read is answered `503`; what
 enters holds no password, no cookie and no token; a header the server writes that a client sends
 is dropped.
 
@@ -168,9 +181,12 @@ written only when it changes. Bots use `/api/post`, `/api/delete`, `/api/follow`
 
 ## Limits
 
-- Post and session ids come from one row each of `counters`, so every post, and every log-in,
-  conflicts with every other at `SERIALIZABLE`, and is tried again. That is the price of ids that
-  are never given twice.
+- Ids are not in the order of time, and are not dense: each instance holds several blocks of
+  the sequence and takes from them in turn, and a request that makes no post and no session
+  leaves a gap. So a profile and a timeline are ordered by `posted_s` and then id, and the
+  oldest session is the one that began first.
+- The member count is one row of `counters`, which every sign-up reads and writes: two sign-ups
+  at once conflict at `SERIALIZABLE`, and one is tried again.
 - A timeline is a scan per account followed, merged in Lean: at most `maxFollows + 1` scans.
 - The secrets file must be the same for every instance; Main makes one only if it is not there.
 
@@ -179,17 +195,14 @@ written only when it changes. Bots use `/api/post`, `/api/delete`, `/api/follow`
 What rookery needed from Lanes and did not find, or found clumsy. Workarounds are in this
 package.
 
-1. **The stream's requests carry no arrival time.** `arrive` is not run for a request that
-   streams, so the timeline's stream asks with no time of its own. Worked around by judging a
-   session at a time no earlier than its last use (`Auth.Rows.Sessions.accepts`, in Lanes).
-2. **A transaction's proof follows its code.** `run_good` walks every transaction operation by
+1. **A transaction's proof follows its code.** `run_good` walks every transaction operation by
    operation with a tactic of this package (`txn_good`); a library tactic for `Txn.All` would
    serve every application.
-3. **A row written from one read must restate its key.** `{ m with name := n, … }`: the proof
+2. **A row written from one read must restate its key.** `{ m with name := n, … }`: the proof
    that a write is under the account's key is per operation, and cannot know that `m` was read
    under `n`.
-4. **The bridge's `encode` sees only the output.** The answer to a bot is JSON and to a browser
+3. **The bridge's `encode` sees only the output.** The answer to a bot is JSON and to a browser
    HTML, so `Response` carries `json`; a timeline cannot render a delete button per post, so the
    page has one delete form that takes a number.
-5. **`<style>` is refused in a template**, so the style sheet is a route the bridge answers.
-6. **The origin of the pages** must be configured (`ROOKERY_ORIGIN`).
+4. **`<style>` is refused in a template**, so the style sheet is a route the bridge answers.
+5. **The origin of the pages** must be configured (`ROOKERY_ORIGIN`).

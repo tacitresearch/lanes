@@ -8,6 +8,7 @@ public import Lanes.Core.Step
 public import Lanes.Proof.List
 public import Lanes.Web.Http.Admit
 public import Lanes.Web.Http.FrontSound
+public import Std.Data.TreeSet.Lemmas
 
 /-!
 # The gate before the runtime is the gate in the system
@@ -54,6 +55,100 @@ def Act.answers (id : ReqId) : Gate.Act σ → Bool
   | .respond i _ => i == id
   | _ => false
 
+variable {bridge : Bridge σ} {config : GateConfig} {pending : List ReqId} {msg : GateMsg σ}
+  {id : ReqId}
+
+/-- A request stops waiting only as its deadline passes, answered `504`, or as the gate is
+handed an output the bridge reads as a response to it, answered with that response. -/
+theorem step_leaves (hin : id ∈ pending)
+    (hout : id ∉ (Gate.step bridge config Gate.acts pending msg).1) :
+    (msg = .expire id ∧ (Gate.step bridge config Gate.acts pending msg).2 = [.respond id timedOut])
+      ∨ ∃ out response, msg = .answer out ∧ bridge.encode out = some (id, response) ∧
+        (Gate.step bridge config Gate.acts pending msg).2 = [.disarm id, .respond id response] := by
+  cases msg with
+  | arrive i request =>
+    simp only [Gate.step] at hout
+    repeat' split at hout
+    all_goals simp [hin] at hout
+  | answer out =>
+    simp only [Gate.step] at hout ⊢
+    split at hout
+    · next i response henc =>
+      split at hout
+      · next hi =>
+        have hid : i = id := Classical.byContradiction fun hne =>
+          hout ((List.mem_erase_of_ne (Ne.symm hne)).mpr hin)
+        subst hid
+        exact .inr ⟨out, response, rfl, henc, by simp [hi, Gate.acts]⟩
+      · exact absurd hin hout
+    · exact absurd hin hout
+  | expire i =>
+    simp only [Gate.step] at hout ⊢
+    split at hout
+    · next hi =>
+      have hid : i = id := Classical.byContradiction fun hne =>
+        hout ((List.mem_erase_of_ne (Ne.symm hne)).mpr hin)
+      subst hid
+      exact .inl ⟨rfl, by simp [hi, Gate.acts]⟩
+    · exact absurd hin hout
+
+/-- A request starts to wait only as the gate admits its arrival: the bridge decodes it, and
+the gate passes the input on and arms the deadline. -/
+theorem step_enters (hnew : id ∉ pending)
+    (hin : id ∈ (Gate.step bridge config Gate.acts pending msg).1) :
+    ∃ request x, msg = .arrive id request ∧ bridge.decode id request = .ok x ∧
+      (Gate.step bridge config Gate.acts pending msg).2 = [.forward x, .arm id] := by
+  cases msg with
+  | arrive i request =>
+    simp only [Gate.step] at hin ⊢
+    split at hin
+    · exact absurd hin hnew
+    · split at hin
+      · exact absurd hin hnew
+      · split at hin
+        · exact absurd hin hnew
+        · next x hdecode =>
+          have hid : i = id := by
+            rcases List.mem_cons.mp hin with h | h
+            · exact h.symm
+            · exact absurd h hnew
+          subst hid
+          exact ⟨request, x, rfl, hdecode, by simp [*, Gate.acts]⟩
+  | answer out =>
+    simp only [Gate.step] at hin
+    repeat' split at hin
+    all_goals first | exact absurd hin hnew | exact absurd (List.mem_of_mem_erase hin) hnew
+  | expire i =>
+    simp only [Gate.step] at hin
+    split at hin
+    · exact absurd (List.mem_of_mem_erase hin) hnew
+    · exact absurd hin hnew
+
+/-- What the gate passes on is what the bridge decoded of a request. -/
+theorem step_forwards {x : σ.In}
+    (h : .forward x ∈ (Gate.step bridge config Gate.acts pending msg).2) :
+    ∃ id request, msg = .arrive id request ∧ bridge.decode id request = .ok x := by
+  cases msg with
+  | arrive i request =>
+    simp only [Gate.step] at h
+    repeat' split at h
+    all_goals simp [Gate.acts] at h
+    next x' hdecode => exact ⟨i, request, rfl, h ▸ hdecode⟩
+  | answer out =>
+    simp only [Gate.step] at h
+    repeat' split at h
+    all_goals simp [Gate.acts] at h
+  | expire i =>
+    simp only [Gate.step] at h
+    split at h <;> simp [Gate.acts] at h
+
+/-- An output the bridge reads as a response to a request that waits answers it. -/
+theorem step_answers {out : σ.Out} {response : Response} (hin : id ∈ pending)
+    (hencode : bridge.encode out = some (id, response)) :
+    Gate.step bridge config Gate.acts pending (.answer out)
+      = (pending.erase id, [.disarm id, .respond id response]) := by
+  simp [Gate.step, hencode, hin, Gate.acts]
+
 end Gate
 
 def GateMsg.arrives (id : ReqId) : GateMsg σ → Bool
@@ -64,6 +159,7 @@ def GateMsg.arrives (id : ReqId) : GateMsg σ → Bool
 structure Front where
   pending : List ReqId := []
   armed : List ReqId := []
+  deriving DecidableEq, Hashable
 
 namespace Front
 
@@ -1335,5 +1431,82 @@ theorem World.answered_le_arrived {events : List (World.Event σ)} {w : World sy
   exact hle
 
 end Front
+
+/-! ## The waiting list as a set -/
+
+namespace Gate.Pending
+
+variable {E : Type}
+
+/-- The set holds the ids of the list, which has no repeats, and as many. -/
+def Holds (set : Gate.Pending) (pending : List ReqId) : Prop :=
+  pending.Nodup ∧ set.size = pending.length ∧ ∀ id, id ∈ set ↔ id ∈ pending
+
+theorem holds_empty : Holds {} [] :=
+  ⟨List.nodup_nil, by simp, fun _ => by simp⟩
+
+theorem Holds.insert {set : Gate.Pending} {pending : List ReqId} (h : Holds set pending)
+    {id : ReqId} (hnew : id ∉ pending) : Holds (set.insert id) (id :: pending) := by
+  obtain ⟨hnodup, hsize, hmem⟩ := h
+  have hout : id ∉ set := mt (hmem id).1 hnew
+  refine ⟨List.nodup_cons.mpr ⟨hnew, hnodup⟩, ?_, fun a => ?_⟩
+  · simp [Std.TreeSet.size_insert, hout, hsize]
+  · rw [Std.TreeSet.mem_insert, hmem a, Nat.compare_eq_eq, List.mem_cons, eq_comm]
+
+theorem Holds.erase {set : Gate.Pending} {pending : List ReqId} (h : Holds set pending)
+    {id : ReqId} (hin : id ∈ pending) : Holds (set.erase id) (pending.erase id) := by
+  obtain ⟨hnodup, hsize, hmem⟩ := h
+  have hmember : id ∈ set := (hmem id).2 hin
+  refine ⟨hnodup.erase id, ?_, fun a => ?_⟩
+  · simp [Std.TreeSet.size_erase, hmember, hsize, List.length_erase_of_mem hin]
+  · rw [Std.TreeSet.mem_erase, hnodup.mem_erase_iff, hmem a, ne_eq, Nat.compare_eq_eq, ne_eq, eq_comm]
+
+/-- On an arrival the set decides what the gate decides on the list it holds. -/
+theorem admit_holds (config : GateConfig) (does : Gate.Effects σ E) {set : Gate.Pending}
+    {pending : List ReqId} (h : Holds set pending) (id : ReqId) (decoded : Except Response σ.In) :
+    (Pending.admit config does set id decoded).2 = (Gate.admit config does pending id decoded).2
+      ∧ Holds (Pending.admit config does set id decoded).1 (Gate.admit config does pending id decoded).1 := by
+  unfold Pending.admit Gate.admit
+  by_cases hin : id ∈ pending
+  · simp only [(h.2.2 id).2 hin, hin, ↓reduceIte]
+    exact ⟨trivial, h⟩
+  · simp only [mt (h.2.2 id).1 hin, hin, ↓reduceIte, h.2.1]
+    split
+    · exact ⟨rfl, h⟩
+    · cases decoded with
+      | error response => exact ⟨rfl, h⟩
+      | ok x => exact ⟨rfl, h.insert hin⟩
+
+/-- On an answer the set decides what the gate decides on the list it holds. -/
+theorem receive_holds (does : Gate.Effects σ E) {set : Gate.Pending} {pending : List ReqId}
+    (h : Holds set pending) (answer : ReqId × Response) :
+    (receive does set answer).2 = (Gate.receive does pending answer).2
+      ∧ Holds (receive does set answer).1 (Gate.receive does pending answer).1 := by
+  unfold receive Gate.receive
+  by_cases hin : answer.1 ∈ pending
+  · simp only [(h.2.2 _).2 hin, hin, ↓reduceIte]
+    exact ⟨trivial, h.erase hin⟩
+  · simp only [mt (h.2.2 _).1 hin, hin, ↓reduceIte]
+    exact ⟨trivial, h⟩
+
+/-- At a deadline the set decides what the gate decides on the list it holds. -/
+theorem expire_holds (bridge : Bridge σ) (config : GateConfig) (does : Gate.Effects σ E)
+    {set : Gate.Pending} {pending : List ReqId} (h : Holds set pending) (id : ReqId) :
+    (expire does set id).2 = (Gate.step bridge config does pending (.expire id)).2
+      ∧ Holds (expire does set id).1 (Gate.step bridge config does pending (.expire id)).1 := by
+  unfold expire
+  simp only [Gate.step]
+  by_cases hin : id ∈ pending
+  · simp only [(h.2.2 _).2 hin, hin, ↓reduceIte]
+    exact ⟨trivial, h.erase hin⟩
+  · simp only [mt (h.2.2 _).1 hin, hin, ↓reduceIte]
+    exact ⟨trivial, h⟩
+
+/-- A set that holds a list within `maxPending` holds no more ids than that. -/
+theorem Holds.size_le {set : Gate.Pending} {pending : List ReqId} (h : Holds set pending)
+    {config : GateConfig} (hle : pending.length ≤ config.maxPending) : set.size ≤ config.maxPending :=
+  h.2.1 ▸ hle
+
+end Gate.Pending
 
 end Lanes.Http

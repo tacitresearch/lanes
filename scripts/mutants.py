@@ -16,13 +16,13 @@ run by hand and nightly, not on every push.
 
 CI runs the list in pieces on several machines and then puts the verdicts together:
 
-    python3 scripts/mutants.py --all --shard 2/8 --baseline --json v2.json
+    python3 scripts/mutants.py --all --shard 2/8 --json v2.json
     python3 scripts/mutants.py --collect v*.json
 
 `--shard i/n` takes every n-th mutant from the i-th on, so the n shards hold each mutant
-exactly once (`--list --shard i/n` shows a shard). `--baseline` first runs each check the
-shard needs on the code as it is, and stops if one does not pass: a broken baseline would kill
-every mutant. `--json` writes the verdicts to a file; `--collect` reads such files, checks that
+exactly once (`--list --shard i/n` shows a shard). Every run first
+runs each check it needs on the code as it is, and stops if one does not pass: a broken baseline
+would kill every mutant. `--json` writes the verdicts to a file; `--collect` reads such files, checks that
 together they hold every mutant once, prints them, and fails as the gate does.
 
 A mutant is killed when a test fails on it, or when it no longer builds, which is how a
@@ -106,10 +106,8 @@ MUTANTS = [
      "writeAt (pathOf root p).toString true 0 bytes"),
     ("file system: a path through a file is read as a directory", "Lanes/Outside/IO/FileSystem.lean",
      "  | .inappropriateType _ 20 _ => .notDir", "  | .inappropriateType _ 20 _ => .isDir"),
-    ("http: a shard that ends on an error is not noticed", "Lanes/Web/IO/Server.lean",
-     "    if (← runtime.ended).isSome then", "    if false then"),
     ("http: the runtime is left running when the port is taken", "Lanes/Web/IO/Server.lean",
-     "      runtime.stop\n      throw e", "      throw e"),
+     "      if let some runtime := runtime then runtime.stop\n      throw e", "      throw e"),
     ("http: a connection's deadline is never acted on", "Lanes/Web/IO/Server.lean",
      "        if t ≤ now then c.tell .alarm", "        if t ≤ now && false then c.tell .alarm"),
     ("http: every answer goes to the first request of its connection", "Lanes/Web/IO/Server.lean",
@@ -152,7 +150,7 @@ MUTANTS = [
      "  false && match c.slots with\n    | .stream _ :: _ => true"),
     ("http stream: a stream that opens after stop goes on until the client leaves",
      "Lanes/Web/Http/Conn.lean",
-     "(seq - c.written) (if c.ending then slot.stop else slot) }",
+     "(seq - c.written) (if c.ending then slot.stop c.date else slot) }",
      "(seq - c.written) slot }"),
     ("http stream: the loop reads a connection only while it reads requests",
      "Lanes/Web/IO/Server.lean",
@@ -202,7 +200,20 @@ MUTANTS = [
      "    | .verifyFull => Tls.Session.startChain cfg.trust name [\"postgresql\"]"),
     ("postgres client: after the handshake, bytes are sent in the clear",
      "Lanes/Services/Postgres/IO/Client.lean",
-     "  | some t => t.write bytes; s.flush t", "  | some _ => s.socket.send bytes"),
+     "  | some t => t.write bytes; s.flush t",
+     "  | some _ => some <$> s.socket.native.send #[bytes]"),
+    ("postgres client: a request has no deadline", "Lanes/Services/Postgres/IO/Client.lean",
+     "  | .go watcher => if watcher then Deadline.watch s.watch (discard s.socket.close.toBaseIO)",
+     "  | .go _ => pure ()", "postgres"),
+    ("deadline: a request's deadline is the one of the request before it",
+     "Lanes/Lib/Net/Deadline.lean",
+     "  | .idle watched | .busy _ watched => (.busy (now + timeout_ms) true, .go (!watched))",
+     "  | .busy due_ms watched => (.busy due_ms true, .go (!watched))\n"
+     "  | .idle watched => (.busy (now + timeout_ms) true, .go (!watched))"),
+    ("deadline: the watcher leaves a request in flight unwatched",
+     "Lanes/Lib/Net/Deadline.lean",
+     "(.late, .close) else (.busy due_ms watched, .sleep (due_ms - now))",
+     "(.late, .close) else (.busy due_ms false, .leave)"),
     ("tls: the trust store given is not the one used", "Lanes/Lib/Net/IO/Tls.lean",
      "  | .file path => pure path", "  | .file _ => pure (systemFiles.headD \"\")"),
     ("https client: the call is made in the clear", "Lanes/Web/IO/Client.lean",
@@ -280,11 +291,23 @@ MUTANTS = [
     ("server: the work a request needs before it enters is not done", "Lanes/Web/IO/Server.lean",
      "        | .ok (.ok request) => discard <| hand request fun _ => answer",
      "        | .ok (.ok _) => discard <| hand request fun _ => answer"),
+    ("direct: a call is made for a request the gate refused", "Lanes/Web/IO/Server.lean",
+     "      for act in acts do\n        if let .forward x := act then run x receive",
+     "      if let .ok x := bridge.decode id request then run x receive"),
+    ("direct: a call's result is given to the gate under another call's id",
+     "Lanes/Web/IO/Store.lean",
+     "Direct.replied bridge { id := c.id, result }",
+     "Direct.replied bridge { id := c.id + 1, result }"),
+    ("direct: a call that ends on another task is not answered", "Lanes/Web/IO/Store.lean",
+     "      | .ofTask task => discard <| BaseIO.mapTask (t := task) (sync := true) finish",
+     "      | .ofTask _ => pure ()"),
     ("ops: readiness stays 200 through a drain", "Lanes/Web/IO/Ops.lean",
      "stopping := probe.stopping || (← ops.draining.get) }", "stopping := probe.stopping }"),
     ("ops: a connection refused at the bound is not counted", "Lanes/Web/IO/Ops.lean",
      "  if ops.config.counting then ops.stats.modify (·.refuse)",
      "  if false then ops.stats.modify (·.refuse)"),
+    ("ops: the metrics page leaves out what the configuration reads", "Lanes/Web/IO/Ops.lean",
+     "gauges ++ (← ops.config.metrics))", "gauges)"),
     ("ops: the metrics page is shown to a peer elsewhere, as to the loopback address",
      "Lanes/Web/IO/Ops.lean",
      "    match route? config peer request with",
@@ -368,10 +391,38 @@ MUTANTS = [
      "rt.tryInput (port.reply { id := c.id + 1, result })", "postgres"),
     ("postgres store: prepare takes tables that differ from those declared",
      "Lanes/Services/Postgres/IO/Db.lean",
-     "    let diff ← if errors.isEmpty then checkTables s schema else pure []",
+     "    let diff ← if errors.isEmpty then checkDeclared s schema sequences else pure []",
      "    let diff ← pure []", "postgres"),
+    ("postgres store: BEGIN is sent at another isolation than asked",
+     "Lanes/Services/Postgres/IO/Db.lean",
+     "s.exec (.beginThen isolation (Sql.statement o))",
+     "s.exec (.beginThen .readCommitted (Sql.statement o))", "postgres"),
+    ("postgres store: the first statement is sent without its BEGIN",
+     "Lanes/Services/Postgres/IO/Db.lean",
+     "s.exec (.beginThen isolation (Sql.statement o))",
+     "s.exec (.statement (Sql.statement o))", "postgres"),
+    ("postgres store: a transaction with no operation does not commit",
+     "Lanes/Services/Postgres/Sql.lean",
+     "  | .pure a => .done (.committed a)", "  | .pure _ => .done .dropped"),
+    ("postgres store ids: the first id of a block is given to two calls",
+     "Lanes/Services/Postgres/IO/Db.lean",
+     "held.modify (·.refill pool.policy.max first q.block n)",
+     "held.modify (·.refill pool.policy.max first q.block 0)", "postgres"),
+    ("postgres store ids: calls one after another take ids of one block",
+     "Lanes/Services/Postgres/IO/Db.lean",
+     "held.modifyGet (·.take pool.policy.max n)", "held.modifyGet (·.take 1 n)", "postgres"),
+    ("postgres store ids: a sequence that differs from the one declared is taken",
+     "Lanes/Services/Postgres/IO/Db.lean",
+     "  | .rows r => return Sql.sequencesDiff sequences r.rows", "  | .rows _ => return []", "postgres"),
+    ("postgres store: a query's attempt begins as a transaction's",
+     "Lanes/Services/Postgres/IO/Db.lean",
+     "Sql.isolation (st.queries q).isSome", "Sql.isolation false", "postgres"),
+    ("postgres store: an attempt is not counted", "Lanes/Services/Postgres/IO/Db.lean",
+     "    st.count q (·.attempted a)\n", "", "postgres"),
+    ("postgres store: a call's end is not counted", "Lanes/Services/Postgres/IO/Db.lean",
+     "  st.count q (·.ended result)\n", "", "postgres"),
     ("jobs worker: the clock the worker is told never moves", "Lanes/Services/Postgres/IO/Worker.lean",
-     "rt.tryInput (.tick (Int64.ofNat (← clock.now)))", "rt.tryInput (.tick 0)", "postgres"),
+     "rt.tryInput (.tick (Int64.ofNat (← clock.now)) salt)", "rt.tryInput (.tick 0 salt)", "postgres"),
     ("jobs worker: an answer is handed back under another lease",
      "Lanes/Services/Postgres/IO/Worker.lean",
      "rt.tryInput (.ran id lease (match answer with",
@@ -391,6 +442,30 @@ MUTANTS = [
     ("crypto: argon2id in one lane whatever is asked", "native/lanes.c",
      'OSSL_PARAM_BLD_push_uint32(bld, "lanes", lanes)',
      'OSSL_PARAM_BLD_push_uint32(bld, "lanes", 1)'),
+    ("hkdf: a block is made without the info", "Lanes/Lib/Crypto/Hkdf.lean",
+     "hmac prk (last ++ info ++ ", "hmac prk (last ++ "),
+    ("hkdf: blocks are numbered from zero", "Lanes/Lib/Crypto/Hkdf.lean",
+     "⟨#[(k + 1).toUInt8]⟩", "⟨#[k.toUInt8]⟩"),
+    ("aead: the associated data is left out of what is encrypted", "native/aead.c",
+     "lean_sarray_size(ad))\n        && lanes_update(ctx, at,",
+     "0)\n        && lanes_update(ctx, at,"),
+    ("aead: a message is given whatever its tag", "native/aead.c",
+     "&& EVP_CipherFinal_ex(ctx, lean_sarray_cptr(out) + size, &last) == 1;",
+     "&& (EVP_CipherFinal_ex(ctx, lean_sarray_cptr(out) + size, &last), 1);"),
+    ("aead: chacha20-poly1305 encrypts as aes-256-gcm", "native/aead.c",
+     "return lanes_seal(EVP_chacha20_poly1305(),", "return lanes_seal(EVP_aes_256_gcm(),"),
+    ("ed25519: every signature checks", "native/curve.c",
+     "int ok = key && ctx && EVP_DigestVerifyInit(", "int ok = 1 || EVP_DigestVerifyInit("),
+    ("ed25519: half the message is signed", "native/curve.c",
+     "lean_sarray_size(msg)) == 1\n             && size == LANES_SIGNATURE;",
+     "lean_sarray_size(msg) / 2) == 1\n             && size == LANES_SIGNATURE;"),
+    ("x25519, p256: the secret is shared with one's own key, not the peer's", "native/curve.c",
+     "EVP_PKEY_derive_set_peer(ctx, peer) == 1", "EVP_PKEY_derive_set_peer(ctx, key) == 1"),
+    ("p256: a point off the curve is a public key", "Lanes/Lib/Crypto/P256.lean",
+     "x < prime && y < prime && y * y % prime == (x * x * x + (prime - 3) * x + b) % prime",
+     "x < prime && y < prime"),
+    ("p256: the group's order is a secret key", "Lanes/Lib/Crypto/P256.lean",
+     "0 < Bytes.toNat bytes && Bytes.toNat bytes < order", "0 < Bytes.toNat bytes"),
 ]
 
 
@@ -401,7 +476,7 @@ CHECKS = {
     "lanesTest": dict(cwd=".", build="lake build lanesTest",
                       run="./.lake/build/bin/lanesTest", limit_s=360),
     # The same tests beside a PostgreSQL with TLS made for the run, as the nightly services
-    # workflow runs them; without PostgreSQL its tests are skipped, and its mutants survive.
+    # workflow runs them; without PostgreSQL it fails, and the baseline stops the run.
     "postgres": dict(cwd=".", build="lake build lanesTest",
                      run="scripts/with-postgres --tls ./.lake/build/bin/lanesTest", limit_s=420),
 }
@@ -521,7 +596,7 @@ def main():
             if k + 1 == len(args):
                 sys.exit(f"{flag} needs a value")
             value[flag] = args.pop(k + 1)
-    known = ("--all", "--list", "--baseline", "--shard", "--json")
+    known = ("--all", "--list", "--shard", "--json")
     unknown = [a for a in args if a.startswith("-") and a not in known]
     if unknown:
         sys.exit(f"unknown option {unknown[0]}: see --help")
@@ -544,14 +619,13 @@ def main():
         if "--json" in value:
             pathlib.Path(value["--json"]).write_text(json.dumps(report, indent=1) + "\n")
 
-    if "--baseline" in args:
-        for check in dict.fromkeys(m[4] for m in chosen):
-            how, word = verdict(CHECKS[check])
-            print(f"baseline {check}: {word}", flush=True)
-            if how != "passed":
-                report["baseline"].append(f"{check} on the code as it is: {word}")
-                save()
-                sys.exit(1)
+    for check in dict.fromkeys(m[4] for m in chosen):
+        how, word = verdict(CHECKS[check])
+        print(f"baseline {check}: {word}", flush=True)
+        if how != "passed":
+            report["baseline"].append(f"{check} on the code as it is: {word}")
+            save()
+            sys.exit(1)
     counts = {}
     for name, path, old, new, check in chosen:
         file = pathlib.Path(path)

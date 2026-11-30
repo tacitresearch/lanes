@@ -39,7 +39,7 @@ def link (url : String) (method : Method := .get) : Request.Incoming :=
   incoming { method, path, query, headers := [("host", "127.0.0.1:9000")] }
 
 /-- The status the fake answers. -/
-def answered (i : Request.Incoming) (objects : S3.Objects := [("a", "body".toUTF8, "text/plain")]) :
+def answered (i : Request.Incoming) (objects : S3.Objects := [("a", "body".toUTF8, "text/plain", S3.etag "body".toUTF8)]) :
     Nat :=
   (S3.serve creds "test" "us-east-1" objects (S3.verb i) i.request).1.status
 
@@ -84,7 +84,7 @@ def formTests : List (String × Bool) :=
   let clip := "a clip".toUTF8
   let (stored, _, held) := posted (formPost form.fields clip)
   [ ("kit s3: a form under its policy, its file in range, is stored with its type",
-      stored == 204 && held.lookup "up/a" == some (clip, "video/mp4")),
+      stored == 204 && held.lookup "up/a" == some (clip, "video/mp4", S3.etag clip)),
     ("kit s3: a file larger or smaller than the policy's range is refused as S3 refuses it",
       (posted (formPost form.fields (ByteArray.mk (Array.replicate 11 0)))).1 == 400
         && (posted (formPost form.fields (ByteArray.mk (Array.replicate 11 0)))).2.1 == "EntityTooLarge"
@@ -239,12 +239,28 @@ def runTests : List (String × Bool) :=
         && failed.verdict.exitCode == 1),
     ("kit runner: the text gives each detail, a line for each result, or each that did not pass, and the counts",
       render (results ++ Result.tests [("t", false)])
-        == "ok (check) all\nthe report\nBOUNDED (check) cut\nFAIL (test) t\n1 passed, 1 bounded, 1 failed"
-      && render results 2 == "1 passed, 1 bounded, 0 failed"
-      && render results (passes := false) == "the report\nBOUNDED (check) cut\n1 passed, 1 bounded, 0 failed"),
+        == "ok (check) all\nthe report\nBOUNDED (check) cut\nFAIL (test) t\n1 passed, 1 bounded, 0 skipped, 1 failed"
+      && render results 2 == "1 passed, 1 bounded, 0 skipped, 0 failed"
+      && render results (passes := false) == "the report\nBOUNDED (check) cut\n1 passed, 1 bounded, 0 skipped, 0 failed"),
+    ("kit runner: a skipped test is no pass, has its line though passes have none, and leaves "
+        ++ "the exit code 0; it fails when what it needs is required, by name or by `all`",
+      let skipped := Result.skipped [] "live" .postgres
+      skipped.status == .skipped && exitCode [skipped] == 0
+        && render [skipped, .ofBool .test "t" true] (passes := false)
+          == "SKIPPED (test) live: needs postgres\n1 passed, 0 bounded, 1 skipped, 0 failed"
+        && (Result.ofSkips (some "openssl") [("live", .postgres)]).map (·.status) == [.skipped]
+        && (Result.ofSkips (some "openssl, postgres") [("live", .postgres)]).map (·.status) == [.failed]
+        && (Result.ofSkips (some "all") [("live", .go)]).map (·.status) == [.failed]
+        && (Result.ofSkips none [("live", .go)]).map (·.status) == [.skipped]),
+    ("kit runner: a name in `LANES_REQUIRE` that is no need fails the run, with or without a skip",
+      exitCode (Result.ofSkips (some "postgress") []) == 1
+        && exitCode (Result.ofSkips (some "postgres,python3") [("live", .go)]) == 1
+        && exitCode (Result.ofSkips (some "postgres,,all") []) == 0),
+    ("kit runner: every need is read back from its name",
+      Need.all.all fun need => Need.parse (some need.label) == ([need], [])),
     ("kit runner: the JSON gives the counts and each result with its kind and status",
       (toJson [Result.check "cut" bounded "the report", .ofBool .proof "proofs" false]).compress
-        == "{\"passed\":0,\"bounded\":1,\"failed\":1,\"results\":[{\"name\":\"cut\",\"kind\":\"check\",\"status\":\"bounded\",\"detail\":\"the report\"},{\"name\":\"proofs\",\"kind\":\"proof\",\"status\":\"failed\",\"detail\":\"\"}]}"),
+        == "{\"passed\":0,\"bounded\":1,\"skipped\":0,\"failed\":1,\"results\":[{\"name\":\"cut\",\"kind\":\"check\",\"status\":\"bounded\",\"detail\":\"the report\"},{\"name\":\"proofs\",\"kind\":\"proof\",\"status\":\"failed\",\"detail\":\"\"}]}"),
     ("kit runner: `--json` asks for JSON, and Lake's trace lines are left out of a build's messages",
       wantsJson ["fast", "--json"] && !wantsJson ["fast"]
         && messages "trace: .> lean A.lean\nerror: A.lean:1:0: unknown\n" == "error: A.lean:1:0: unknown") ]
@@ -254,16 +270,22 @@ def runnerTests : IO (List (String × Bool)) := do
   let printed ← IO.mkRef ""
   let print := fun s => printed.set s
   let complete := Check.search counting [.always "below four" fun n => n < 4]
-  let code ← report ["--json"] [Result.check "all" complete] (print := print)
+  let code ← Testing.print ["--json"] [Result.check "all" complete] (print := print)
   let json ← printed.get
-  let bounded ← report [] [Result.check "cut" (Check.search counting [] { maxDepth := some 1 })]
+  let bounded ← Testing.print [] [Result.check "cut" (Check.search counting [] { maxDepth := some 1 })]
     (print := print)
+  let before ← skips.get
+  let none ← skip "kit runner: a test that cannot run" .network
+  let recorded ← skips.get
+  skips.set before
   let text ← printed.get
   let missing ← build "missing" ["Tests.NoSuchModule"]
   return [
     ("kit runner: a test program prints the results as asked and exits as `exitCode` says",
       code == 0 && json.startsWith "{\"passed\":1," && bounded == 2
-        && text == "BOUNDED (check) cut\n0 passed, 1 bounded, 0 failed"),
+        && text == "BOUNDED (check) cut\n0 passed, 1 bounded, 0 skipped, 0 failed"),
+    ("kit runner: `skip` answers no result and records the test for `report`",
+      none == [] && recorded.toList == before.toList ++ [("kit runner: a test that cannot run", .network)]),
     ("kit runner: a proof module that does not build is a failure of kind proof, with Lake's message",
       missing.kind == .proof && missing.status == .failed && !missing.detail.isEmpty) ]
 

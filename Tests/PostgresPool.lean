@@ -96,8 +96,24 @@ def checks : IO (List (String × Bool)) := do
   return [("postgres pool: the bounds hold and a broken connection is never handed out again",
     r.ok)]
 
+/-- Whether a timer started where another timer's promise resolves, on the event loop's thread,
+ends: the client starts its read where its send ends (`Postgres.readAfter`), which needs the
+loop's thread to take the loop's lock while it holds it. `false` after a second. -/
+def loopLockAgain : IO Bool := do
+  let ended ← IO.Promise.new
+  let first ← (← Std.Internal.UV.Timer.mk 10 false).next
+  BaseIO.chainTask first.result? (sync := true) fun _ => do
+    match ← (do (← Std.Internal.UV.Timer.mk 10 false).next : IO _).toBaseIO with
+    | .ok second => BaseIO.chainTask second.result? (sync := true) fun _ => ended.resolve ()
+    | .error _ => pure ()
+  for _ in [0:100] do
+    if ← ended.isResolved then return true
+    IO.sleep 10
+  return false
+
 open Std.Async in
 def live : Async (List (String × Bool)) := do
+  let again ← loopLockAgain
   let (server, port) ← Checks.Fake.serve fun _ => pure none
   let pool ← Postgres.Pool.new { host := "127.0.0.1", port, sslmode := .disable, timeout_ms := 3000
                                  conn := { user := "lanes", database := "lanes_test" } }
@@ -105,7 +121,8 @@ def live : Async (List (String × Bool)) := do
   let got ← pool.checkout 200
   let took := (← IO.monoMsNow) - start
   server.close
-  return [("postgres pool: a client whose deadline passes waiting is refused at it",
+  return [("postgres client: the event loop's thread takes the loop's lock again", again),
+    ("postgres pool: a client whose deadline passes waiting is refused at it",
     (match got with | .error .timeout => true | _ => false) && took < 1500)]
 
 end Tests.PostgresPool

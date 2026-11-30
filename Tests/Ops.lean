@@ -11,8 +11,8 @@ import Tests.Log
 /-!
 Metrics, health and the access log. The rendering against text checked by hand; who may read the
 metrics page; then a server with all of it on: readiness once the runtime has booted, and while
-draining; a scrape of the metrics page, with its path written as itself and
-percent-encoded, and the page hidden from a peer elsewhere; request ids; access-log lines read
+draining; a scrape of the metrics page, with the metrics the configuration reads, its path
+written as itself and percent-encoded, and the page hidden from a peer elsewhere; request ids; access-log lines read
 back as JSON; a request the connection refuses, counted and logged; a connection refused at the
 bound, counted; and the same inputs entering the system
 with all of it on as with all of it off. Last, a process stopped by SIGTERM with a request in flight
@@ -169,7 +169,8 @@ def tests : List (String × Bool) :=
 def opsConfig (lines : IO.Ref (Array String)) : OpsConfig :=
   { metricsPath := some "/metrics", livenessPath := some "/healthz"
     readinessPath := some "/readyz", accessLog := .call fun l => lines.modify (·.push l)
-    requestIds := true }
+    requestIds := true
+    metrics := pure [{ name := "app_orders_total", help := "Orders.", series := .counter [([], 7)] }] }
 
 /-- The value of the sample that starts with `name`, followed by a space. -/
 def valueOf (page name : String) : Option Nat :=
@@ -217,6 +218,8 @@ def readyTest : Async (List (String × Bool)) := do
       status alive == "200" && status ready == "200"),
     ("ops: the metrics page is served in the text format, to a peer on the loopback address",
       status page == "200" && page.contains ("content-type: " ++ Metrics.contentType)),
+    ("ops: the page holds the metrics the configuration reads, after the server's own",
+      valueOf page "app_orders_total" == some 7),
     ("ops: its path is matched once decoded",
       status encoded == "200" && encoded.contains "lanes_ready 1"),
     ("ops: it counts what was answered, by method and status class",
@@ -337,7 +340,8 @@ def refusedTest : Async (List (String × Bool)) := do
       refused && valueOf page "lanes_http_connections_refused_total" == some (1 + more)) ]
 
 /-- The same requests, with all of it off and with all of it on and probed between them: the
-same inputs enter the system, the four the gate admits (`/bad` it refuses before the runtime). -/
+same inputs enter the system but for when they arrived, the four the gate admits (`/bad` it
+refuses before the runtime). -/
 def inputsTest : Async (List (String × Bool)) := do
   let run := fun (ops : OpsConfig) (probe : Bool) => do
     let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge
@@ -352,7 +356,7 @@ def inputsTest : Async (List (String × Bool)) := do
         page ← Tests.Web.fetch port "/metrics"
     server.stop
     let inputs := (← server.trace).toList.filterMap fun
-      | .input x => some x
+      | .input (id, request) => some (id, { request with arrived_ms := 0 })
       | _ => none
     return (inputs, page)
   let lines ← IO.mkRef #[]

@@ -31,6 +31,8 @@ structure Ops where
   config : OpsConfig
   private stats : IO.Ref (Ops.Stats config.latencyBounds_us)
   private draining : IO.Ref Bool
+  /-- The counts of each core of a server on loops (`part`); none for a server on tasks. -/
+  private parts : IO.Ref (Array (IO.Ref (Ops.Stats config.latencyBounds_us)))
 
 namespace Ops
 
@@ -43,7 +45,14 @@ structure Probe where
   inbox : Nat
 
 def new (config : OpsConfig) : BaseIO Ops :=
-  return { config, stats := ← IO.mkRef {}, draining := ← IO.mkRef false }
+  return { config, stats := ← IO.mkRef {}, draining := ← IO.mkRef false, parts := ← IO.mkRef #[] }
+
+/-- What one core of the server keeps: counts of its own, which only its thread writes, and the
+rest shared. The metrics page of any core adds the counts of them all. -/
+def part (ops : Ops) : BaseIO Ops := do
+  let stats ← IO.mkRef {}
+  ops.parts.modify (·.push stats)
+  return { ops with stats }
 
 /-- From now on readiness answers `503`, so that a load balancer stops sending requests. -/
 def drain (ops : Ops) : BaseIO Unit :=
@@ -63,12 +72,15 @@ def refusal (ops : Ops) (status : Nat) : BaseIO Unit := do
 def health (ops : Ops) (probe : Probe) : BaseIO Health :=
   return { recovered := probe.recovered, stopping := probe.stopping || (← ops.draining.get) }
 
-/-- The metrics page. -/
+/-- The metrics page: the server's counts, then what `OpsConfig.metrics` reads. -/
 def page (ops : Ops) (probe : Probe) : BaseIO String := do
   let ready := (← ops.health probe).ready
   let gauges := { connections := probe.connections, inflight := probe.inflight, inbox := probe.inbox
                   ready }
-  return Metrics.render (families (← ops.stats.get) gauges)
+  let parts ← ops.parts.get
+  let own ← if parts.isEmpty then ops.stats.get else pure {}
+  let stats ← parts.foldlM (fun sum part => return sum.add (← part.get)) own
+  return Metrics.render (families stats gauges ++ (← ops.config.metrics))
 
 /-- A new request id, from eight random bytes. -/
 def freshId : BaseIO String := do

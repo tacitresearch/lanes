@@ -37,7 +37,7 @@ def inner : Rpc.Server Unit String Nat Unit where
   receive _ _ := ()
   answer _ _ _ := some ()
 
-abbrev Service := Rpc.State (Idempotent.State Int64 String Nat Unit)
+abbrev Service := Rpc.State (Idempotent.State Jobs.Run String Nat Unit)
 
 /-- The clock and the browser: the times still to tick, the requests still to send, and the
 deliveries the worker made, which the service may answer. -/
@@ -52,23 +52,32 @@ instance : BEq Driver := instBEqOfDecidableEq
 def driver (ticks : List Int64) (requests : List Asked) : Outside wsig Driver where
   init := { ticks, requests }
   allow d
-    | .tick t => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
+    | .tick t _ => if d.ticks.head? = some t then some { d with ticks := d.ticks.tail } else none
     | .submit r => if r ∈ d.requests then some { d with requests := d.requests.erase r } else none
     | _ => none
   observe d
-    | .run id lease _ _ => if (id, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(id, lease)] }
+    | .run run lease _ _ =>
+      if (run.job, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(run.job, lease)] }
     | _ => d
 
 abbrev D := (Driver × Db.State (Asked ⊕ Req) (Answer ⊕ Ans String)) × Service
 
 def start : Db := Db.empty schema
 
+/-- The reminder "tea" is given the id 0, which the script's cancel names, and any other call
+the id 1. -/
+def ctxs (c : Db.Call (Asked ⊕ Req)) : List (Handler.Ctx 1) :=
+  match c.request with
+  | .inl ⟨_, .remind "tea" _⟩ => [{ block := #v[0] }]
+  | _ => [{ block := #v[1] }]
+
 def world (ticks : List Int64) (requests : List Asked) : Outside wsig D :=
   Worker.world (driver ticks requests) {} (store config) start (Idempotent.server inner fun _ => false)
+    (ctxs := ctxs)
 
 def samples (d : D) : List (Worker.In Asked Answer String Nat) :=
-  d.1.1.ticks.head?.toList.map .tick ++ d.1.1.requests.map .submit
-    ++ Db.samples (store config) Worker.storePort false false d.1.2
+  d.1.1.ticks.head?.toList.map (.tick · 0) ++ d.1.1.requests.map .submit
+    ++ Db.samples (store config) Worker.storePort false false d.1.2 ctxs
     ++ d.1.1.attempts.flatMap fun (id, lease) =>
       [.ran id lease (.answer 200), .ran id lease (.answer 503), .ran id lease .unknown]
 
@@ -76,11 +85,11 @@ abbrev W := Lanes.World worker D
 
 def jobsOf (db : Db) : List (Job String) := (db.rows queue.name).filterMap queue.ofRow
 
-def slots (w : W) : List (Idempotent.Slot Int64 String Nat) := w.driver.2.server.slots
+def slots (w : W) : List (Idempotent.Slot Jobs.Run String Nat) := w.driver.2.server.slots
 
 def committedOnly (w : W) : Bool :=
   (slots w).all fun slot => w.driver.1.2.worlds.all fun world =>
-    (jobsOf world.db).any fun j => some j.id == slot.key && j.work == slot.request
+    (jobsOf world.db).any fun j => some j.run == slot.key && j.work == slot.request
 
 def onceEach (w : W) : Bool :=
   let keys := (slots w).filterMap (·.key)
@@ -88,7 +97,7 @@ def onceEach (w : W) : Bool :=
 
 def sentWasTaken (w : W) : Bool :=
   w.driver.1.2.worlds.all fun world => (jobsOf world.db).all fun j =>
-    j.status != .done || (slots w).any fun slot => slot.key == some j.id && slot.result == some 200
+    j.status != .done || (slots w).any fun slot => slot.key == some j.run && slot.result == some 200
 
 def bounded (w : W) : Bool :=
   w.driver.1.2.worlds.all fun world =>

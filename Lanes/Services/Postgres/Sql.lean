@@ -16,7 +16,8 @@ their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lea
 (rule 3.9).
 
 - **Tables.** `create` gives a table's `CREATE TABLE` and `CREATE INDEX` statements: `bigint`,
-  `bytea`, `text COLLATE "C"` (so that text compares byte by byte, as `Value.compare` does) and
+  `bytea`, `text COLLATE "C"` (so that text compares byte by byte, as `Value.compare` does, in
+  a database encoded in UTF-8, which the catalog's comparison with the schema requires) and
   `boolean`, `NOT NULL` unless the column is nullable, the primary key, and each index.
 - **Values.** Parameters and results are in text: integers in decimal, bytes as `\x` and
   lowercase hex, booleans as `t` and `f`. A value reads back from its parameter
@@ -24,15 +25,39 @@ their replies mean, pure, so that the driver (`Lanes/Services/Postgres/IO/Db.lea
 - **Writes never fail.** An insert first reads, in the same statement, that its key is free. An
   insert, an update and an upsert first read that no row of another key has its values in a
   unique index. Each answers a row when it wrote, so that its answer is whether it did.
+- **An update that keeps a unique index's values does not read that index.** Its row has the
+  values already, so no other row has them; the statement compares the row's own values first,
+  and PostgreSQL then leaves the index's page unread and unlocked.
 - **A write's answer is read under a predicate lock.** Those reads are plain reads of the
   statement's snapshot, which `SERIALIZABLE` tracks, so a transaction may branch on the answer.
   An insert is not `ON CONFLICT DO NOTHING`: a PostgreSQL without the fix "Fix missing SIREAD
   lock on the row found by ON CONFLICT" takes no predicate lock on the row that clause finds.
   An upsert's `DO UPDATE` has no `WHERE`, so it writes every row it finds.
+- **Texts.** An operation's values are parameters, so its text is the same at every use, and
+  `statement` asks the connection to keep it parsed (`Statement.prepare`). A scan's limit is in
+  its text.
 - **Conflicts.** A row that a transaction the statement could not see wrote first is a
   serialization failure or a unique violation, and the driver retries both.
-- **Replies.** `classify` says what a reply means for an attempt: rows, a serialization failure
-  or deadlock (`40001`, `40P01`), a unique violation (`23505`), a connection lost, or another error, by its SQLSTATE.
+- **Queries.** `isolation` says how an attempt begins: read only for a request that is a query
+  (`Lanes/Db/ReadOnly.lean`).
+- **Replies.** `classify` says what a reply means for an attempt, an error by its SQLSTATE:
+  - rows;
+  - a conflict (`retryable`), which is rolled back and tried again;
+  - dropped, which is tried again on another connection: the connection was lost or not open,
+    or the server could not serve the statement now (`unavailable`);
+  - another error, which is rolled back and ends the call. A statement the connection does not
+    send because it passes `message_max`, and a reply past `rows_max` or `replyBytes_max`, are
+    the error `54000`, PostgreSQL's `program_limit_exceeded`.
+
+  `reply` says how the attempt goes on after an operation's statement: with the operation's
+  answer, or to its end.
+- **`COMMIT`.** `committed` says how an attempt ended by the reply to its `COMMIT`. Once
+  `COMMIT` is sent the attempt is tried again only for a conflict (`committed_retried`): a
+  server that answers it could not serve now may have committed, so the attempt is unknown.
+- **How an attempt begins.** `start` says what is sent first: nothing for a transaction with no
+  operation, which ends as it runs on any database (`start_committed`, `start_aborted`), else
+  `BEGIN` with the first operation's statement (`Request.beginThen`), whose reply `reply` reads
+  as that statement's.
 -/
 
 @[expose] public section
@@ -119,6 +144,11 @@ def condSql (t : Table) : Nat × Cond → Build String
 def whereClause (parts : List String) : String :=
   if parts.isEmpty then "" else " WHERE " ++ " AND ".intercalate parts
 
+/-- `NOT EXISTS` a row of another key with the values of `row` in the unique index `i` of `t`. -/
+def noClashIn (t : Table) (row : Row) (i : Index) : Build String := do
+  let sameKey ← eqs t "o." (keyCols t) (t.keyOf row)
+  return s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({← eqs t "o." i.columns (i.project row)}))"
+
 /-- `NOT EXISTS` a row of another key with the values of `row` in a unique index of `t`; none if
 `t` has no unique index. -/
 def noClash (t : Table) (row : Row) : Build (Option String) := do
@@ -127,6 +157,12 @@ def noClash (t : Table) (row : Row) : Build (Option String) := do
   let sameKey ← eqs t "o." (keyCols t) (t.keyOf row)
   let clauses ← unique.mapM fun i => do return s!"({← eqs t "o." i.columns (i.project row)})"
   return some s!"NOT EXISTS (SELECT 1 FROM {quote t.name} AS o WHERE NOT ({sameKey}) AND ({" OR ".intercalate clauses}))"
+
+/-- For each unique index of `t`: the row being updated has the values of `row` in it already,
+or no row of another key has them. -/
+def keepsOrNoClash (t : Table) (row : Row) : Build (List String) :=
+  (t.indexes.filter (·.unique)).mapM fun i => do
+    return s!"(({← eqs t "" i.columns (i.project row)}) OR {← noClashIn t row i})"
 
 def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
   s!"SELECT {columnList t} FROM {quote t.name}{whereClause conds}{suffix}"
@@ -153,8 +189,9 @@ def opSql : Op → Build String
     let sets ← if cols.isEmpty then pure [s!"{colName t 0} = {colName t 0}"]
       else cols.mapM fun n => do return s!"{colName t n} = {← arg (colTy t n) (r.getD n .null)}"
     let key ← eqs t "" (keyCols t) (t.keyOf r)
-    let guard ← noClash t r
-    return s!"UPDATE {quote t.name} SET {", ".intercalate sets}{whereClause ([key] ++ guard.toList)} RETURNING 1"
+    -- PostgreSQL runs the subquery after `OR` only when the row's own values differ.
+    let guards ← keepsOrNoClash t r
+    return s!"UPDATE {quote t.name} SET {", ".intercalate sets}{whereClause (key :: guards)} RETURNING 1"
   | .upsert t r => do
     let vals ← values t r
     let guard ← noClash t r
@@ -166,7 +203,7 @@ def opSql : Op → Build String
 /-- The statement a valid operation is sent as. -/
 def statement (o : Op) : Statement :=
   let (sql, params) := (opSql o).run []
-  { sql, params }
+  { sql, params, prepare := true }
 
 /-- A table's `CREATE TABLE`, then a `CREATE INDEX` for each of its indexes. -/
 def create (t : Table) : List Statement :=
@@ -189,9 +226,10 @@ def statements (file : String) : List String :=
     else (done, cur ++ [line])) ([], [])
   if cur.isEmpty then done else done ++ ["\n".intercalate cur]
 
-/-- The columns of the tables of the current schema, from the catalog, in order. -/
+/-- The columns of the tables of the current schema, from the catalog, in order; for a text
+column, its collation and the database's encoding, which together give its order. -/
 def columnsQuery : Statement :=
-  { sql := "SELECT table_name::text, column_name::text, data_type::text, is_nullable::text, collation_name::text FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY table_name, ordinal_position" }
+  { sql := "SELECT table_name::text, column_name::text, data_type::text, is_nullable::text, collation_name::text, CASE WHEN data_type = 'text' THEN current_setting('server_encoding') END FROM information_schema.columns WHERE table_schema = current_schema() ORDER BY table_name, ordinal_position" }
 
 /-- The primary keys' columns, in order. -/
 def keysQuery : Statement :=
@@ -208,7 +246,7 @@ def expectedColumns (schema : Schema) : List (List (Option String)) :=
   ((schema.map (·.name)).mergeSort (fun a b => decide (a ≤ b))).flatMap fun name =>
     ((schema.find? (·.name == name)).map (·.columns)).getD [] |>.map fun c =>
       [some name, some c.name, some (catalogType c.ty), some (if c.nullable then "YES" else "NO"),
-       if c.ty == .text then some "C" else none]
+       if c.ty == .text then some "C" else none, if c.ty == .text then some "UTF8" else none]
 
 /-- What `keysQuery` answers for the schema. -/
 def expectedKeys (schema : Schema) : List (List (Option String)) :=
@@ -246,6 +284,44 @@ def tablesDiff (schema : Schema) (columns keys : List (List (Option String))) : 
     rows.filter fun r => schema.any fun t => r.head? == some (some t.name)
   catalogDiff schema (declared columns) (declared keys)
 
+/-! ## The sequence ids are drawn from -/
+
+/-- A sequence whose increment is `block`: a `nextval` answers `v`, and the caller alone is
+given the `block` ids from `v`. -/
+structure Sequence where
+  name : String := "lanes_ids"
+  block : Nat := 1024
+  deriving DecidableEq, Repr
+
+namespace Sequence
+
+def create (q : Sequence) : Statement :=
+  { sql := s!"CREATE SEQUENCE {quote q.name} AS bigint INCREMENT BY {q.block} MINVALUE 1 NO CYCLE" }
+
+def next (q : Sequence) : Statement := { sql := s!"SELECT nextval('{quote q.name}')::text" }
+
+/-- Where the block starts. -/
+def fetched (r : Rows) : Option Nat :=
+  match r.rows with
+  | [[some v]] => v.toNat?.filter (0 < ·)
+  | _ => none
+
+end Sequence
+
+def sequencesQuery : Statement :=
+  { sql := "SELECT sequencename::text, increment_by::text, cycle::text FROM pg_sequences WHERE schemaname = current_schema() ORDER BY sequencename" }
+
+/-- A sequence that cycles would give an id twice. One the database has and the application does
+not declare is left out, as a table is (`tablesDiff`). -/
+def sequencesDiff (declared : List Sequence) (rows : List (List (Option String))) : List String :=
+  declared.flatMap fun q =>
+    let want := [some q.name, some (toString q.block), some "false"]
+    match rows.find? (·.head? == some (some q.name)) with
+    | none => [s!"sequence missing: {q.name}, increment {q.block}"]
+    | some got =>
+      if got == want then []
+      else [s!"sequence not as declared: {", ".intercalate (got.map (·.getD "NULL"))}; declared: {q.name}, {q.block}, false"]
+
 /-! ## Replies -/
 
 /-- What a reply to an operation's statement means; `none` if it is not one that statement
@@ -271,7 +347,8 @@ inductive Verdict where
   | rows (rows : Rows)
   /-- A serialization failure or a deadlock: the attempt is rolled back, and may be tried again. -/
   | conflict
-  /-- Not sent, or the connection was lost: the attempt did not commit. -/
+  /-- Not sent, the connection was lost, or the server could not serve it now: the attempt did
+  not commit, and may be tried again on another connection. -/
   | dropped
   | error (sqlstate : String)
   deriving DecidableEq, Repr
@@ -282,22 +359,132 @@ the values first, which PostgreSQL does not always report as a serialization fai
 pure transaction again is safe in every case; these are the ones a new attempt can change. -/
 def retryable (code : String) : Bool := code == "40001" || code == "40P01" || code == "23505"
 
-/-- A reply to `BEGIN` or to a statement. -/
+/-- The server could not serve the statement now: a connection exception (class `08`),
+insufficient resources (class `53`), or a server shutting down, crashing or starting (`57P01`,
+`57P02`, `57P03`). -/
+def unavailable (code : String) : Bool :=
+  code.startsWith "08" || code.startsWith "53" || code == "57P01" || code == "57P02" || code == "57P03"
+
+/-- The isolation an attempt begins at: a query's is read only. -/
+def isolation (query : Bool) : Isolation :=
+  if query then .serializableReadOnly else .serializable
+
+/-- A reply to `BEGIN` or to a statement. A request refused as not ready or busy was not sent
+and may be sent on another connection; one refused as invalid would be refused again. -/
 def classify : Reply → Verdict
   | .rows r => .rows r
-  | .error fields => if retryable (sqlstate fields) then .conflict else .error (sqlstate fields)
-  | .unknown | .refused _ => .dropped
-  | .tooManyRows => .error "54000"
+  | .error fields =>
+    if retryable (sqlstate fields) then .conflict
+    else if unavailable (sqlstate fields) then .dropped
+    else .error (sqlstate fields)
+  | .unknown | .stale _ | .refused .notReady | .refused .busy => .dropped
+  | .tooLarge | .refused .invalid => .error "54000"
   | .committed | .rolledBack => .error ""
 
-/-- How an attempt whose transaction answered `a` ended, by the reply to its `COMMIT`. -/
+/-- How an attempt goes on after the reply to an operation's statement, sent alone or with
+`BEGIN`: the operation's answer, or how the attempt ends. -/
+def reply {A : Type} (o : Op) (r : Reply) : Except (Attempt A) o.Ret :=
+  match classify r with
+  | .rows rows =>
+    match answer o rows with
+    | some ret => .ok ret
+    | none => .error (.error "")
+  | .conflict => .error .conflict
+  | .dropped => .error .dropped
+  | .error code => .error (.error code)
+
+/-- How an attempt begins. -/
+inductive Start (A : Type) where
+  /-- The transaction has no operation: nothing is sent, and the attempt ends so. -/
+  | done (attempt : Attempt A)
+  /-- `BEGIN` is sent with the statement of `o`, and `k` takes its answer. -/
+  | first (o : Op) (k : o.Ret → Txn A)
+
+def start {A : Type} : Txn A → Start A
+  | .pure a => .done (.committed a)
+  | .abort why => .done (.aborted why)
+  | .op o k =>
+    if o.valid then .first o k
+    else .done (.aborted s!"an operation on {o.table.name} that the schema does not admit")
+
+/-- How an attempt whose transaction answered `a` ended, by the reply to its `COMMIT`. A
+`COMMIT` refused was not sent. -/
 def committed {A : Type} (a : A) : Reply → Attempt A
   | .committed => .committed a
-  | .error fields => if retryable (sqlstate fields) then .conflict else .error (sqlstate fields)
+  | .error fields =>
+    if retryable (sqlstate fields) then .conflict
+    else if unavailable (sqlstate fields) then .unknown
+    else .error (sqlstate fields)
   | .refused _ => .dropped
   | .unknown => .unknown
-  | .rows _ | .rolledBack | .tooManyRows => .error ""
+  | .rows _ | .rolledBack | .tooLarge | .stale _ => .error ""
 
+/-- An attempt whose `COMMIT` was sent is tried again only when the server answered it with a
+conflict. -/
+theorem committed_retried {A : Type} {a : A} {r : Reply} {attempts_max n : Nat}
+    (h : Retry.next attempts_max n (committed a r) = none) :
+    (∃ why, r = .refused why) ∨ ∃ fields, r = .error fields ∧ retryable (sqlstate fields) = true := by
+  cases r with
+  | refused why => exact .inl ⟨why, rfl⟩
+  | error fields =>
+    refine .inr ⟨fields, rfl, ?_⟩
+    simp only [committed] at h
+    split at h
+    · assumption
+    · split at h <;> simp [Retry.next] at h
+  | _ => simp [committed, Retry.next] at h
+
+/-! ## An attempt that sends nothing -/
+
+/-- An attempt that sends nothing ends committed or aborted. -/
+theorem start_done {A : Type} {t : Txn A} {a : Attempt A} (h : start t = .done a) :
+    (∃ x, a = .committed x) ∨ ∃ why, a = .aborted why := by
+  cases t with
+  | pure x => exact .inl ⟨x, by simpa [start] using h.symm⟩
+  | abort why => exact .inr ⟨why, by simpa [start] using h.symm⟩
+  | op o k =>
+    simp only [start] at h
+    split at h
+    · cases h
+    · exact .inr ⟨_, by simpa using h.symm⟩
+
+/-- An attempt that sends nothing and commits is the transaction's run on any database, which
+it leaves as it was. -/
+theorem start_committed {A : Type} {t : Txn A} {a : A} (h : start t = .done (.committed a))
+    (db : Db) : t.run db = .ok (a, db) := by
+  cases t with
+  | pure x => simp only [start, Start.done.injEq, Attempt.committed.injEq] at h; simp [Txn.run, h]
+  | abort why => simp [start] at h
+  | op o k => simp only [start] at h; split at h <;> simp at h
+
+/-- An attempt that sends nothing and aborts is the transaction's run on any database. -/
+theorem start_aborted {A : Type} {t : Txn A} {why : String} (h : start t = .done (.aborted why))
+    (db : Db) : t.run db = .error why := by
+  cases t with
+  | pure x => simp [start] at h
+  | abort w => simp only [start, Start.done.injEq, Attempt.aborted.injEq] at h; simp [Txn.run, h]
+  | op o k =>
+    simp only [start] at h
+    split at h
+    · cases h
+    · rename_i hv
+      simp only [Start.done.injEq, Attempt.aborted.injEq] at h
+      simp [Txn.run, Op.apply, hv, h]
+
+/-- An attempt sends `BEGIN` with a statement only for the transaction's first operation, and
+only if the schema admits it. -/
+theorem start_first {A : Type} {t : Txn A} {o : Op} {k : o.Ret → Txn A}
+    (h : start t = .first o k) : t = .op o k ∧ o.valid = true := by
+  cases t with
+  | pure x => simp [start] at h
+  | abort why => simp [start] at h
+  | op o' k' =>
+    simp only [start] at h
+    split at h
+    · rename_i hv
+      cases h
+      exact ⟨rfl, hv⟩
+    · cases h
 
 /-! ## A value reads back from its parameter -/
 

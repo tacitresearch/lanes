@@ -14,7 +14,7 @@ The two wrappings of a DEFLATE stream that HTTP names: `gzip` (RFC 1952), a head
 its CRC-32 and its size; and `deflate`, which is zlib's (RFC 1950), two bytes, the stream and its
 Adler-32. Reading checks the header, the checksum and the size, and is bounded by `max` as
 `Inflate` is: what `Gzip.decompress` and `Zlib.decompress` return is at most `max` bytes
-(`Gzip.size_le`, `Zlib.size_le`). A gzip body may hold several members, read one after another
+(`Gzip.size_le`, `Zlib.size_le`, in `Lanes/Lib/Compress/Sound.lean`). A gzip body may hold several members, read one after another
 as Go and zlib read them; anything else after the last is refused.
 -/
 
@@ -95,12 +95,7 @@ def members (max : Nat) (data : ByteArray) : (fuel : Nat) → (i : Nat) → Byte
 
 /-- The bytes a gzip body holds, at most `max` of them. -/
 def decompress (max : Nat) (data : ByteArray) : Except Error ByteArray :=
-  members max data (data.size / 18 + 1) 0 .empty >>= fun out => Inflate.within max out
-
-/-- What `decompress` returns has at most `max` bytes. -/
-theorem size_le {max : Nat} {data out : ByteArray} (h : decompress max data = .ok out) :
-    out.size ≤ max :=
-  Inflate.size_le_of_bind (f := id) h
+  members max data (data.size / 18 + 1) 0 .empty
 
 end Gzip
 
@@ -115,8 +110,9 @@ def be32 (n : UInt32) : ByteArray :=
 def compress (data : ByteArray) : ByteArray :=
   header ++ Deflate.compress data ++ be32 (Adler32.hash data)
 
-/-- The bytes of a zlib stream, its header and checksum checked. -/
-def read (max : Nat) (data : ByteArray) : Except Error ByteArray := do
+/-- The bytes a zlib stream holds, its header and checksum checked, at most `max` of them. What
+follows the stream is ignored, as Go and zlib ignore it. -/
+def decompress (max : Nat) (data : ByteArray) : Except Error ByteArray := do
   if data.size < 2 then throw .truncated
   let cmf := data[0]!.toNat
   let flg := data[1]!.toNat
@@ -129,16 +125,6 @@ def read (max : Nat) (data : ByteArray) : Except Error ByteArray := do
     ||| (data[next + 2]!.toUInt32 <<< 8) ||| data[next + 3]!.toUInt32
   if sum != Adler32.hash out then throw (.invalid "zlib checksum")
   return out
-
-/-- The bytes a zlib stream holds, at most `max` of them. What follows the stream is ignored, as
-Go and zlib ignore it. -/
-def decompress (max : Nat) (data : ByteArray) : Except Error ByteArray :=
-  read max data >>= fun out => Inflate.within max out
-
-/-- What `decompress` returns has at most `max` bytes. -/
-theorem size_le {max : Nat} {data out : ByteArray} (h : decompress max data = .ok out) :
-    out.size ≤ max :=
-  Inflate.size_le_of_bind (f := id) h
 
 end Zlib
 

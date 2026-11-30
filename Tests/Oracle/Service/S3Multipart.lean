@@ -14,7 +14,8 @@ a bucket made for the run:
   with the first part 1's ETag and one with an ETag no part has, both refused, the Complete with
   the parts listed, made twice, and the object read;
 - an upload of two parts under 5 MiB, whose Complete is refused, aborted, a part sent after the
-  abort, and the key read.
+  abort, the key read, a Complete after the abort, and an abort of it and of the completed
+  upload, both refused as gone.
 
 A part is recorded as its size and its MD5 and SHA-256, not its bytes, and the model's tag of a
 part is the ETag S3 gives it, the MD5 in quotes; an object read is recorded as its pieces, cut at
@@ -110,6 +111,7 @@ def answerJson (status : Nat) (code : String) : Rpc.Reply Ans → Json
   | .answer .aborted => Json.mkObj [("answer", "aborted")]
   | .answer (.found vs) => Json.mkObj [("answer", "found"), ("parts", .arr (vs.map (·.json)).toArray)]
   | .answer .missing => Json.mkObj [("answer", "missing")]
+  | .answer .gone => Json.mkObj [("answer", "gone")]
   | .answer .refused => Json.mkObj [("answer", "refused"), ("status", status), ("code", code)]
 
 def readAnswer (j : Json) : Option (Rpc.Reply Ans) := do
@@ -123,6 +125,7 @@ def readAnswer (j : Json) : Option (Rpc.Reply Ans) := do
     let parts ← (j.getObjVal? "parts" >>= Json.getArr?).toOption
     return .answer (.found (← parts.toList.mapM readDigest))
   | "missing" => return .answer .missing
+  | "gone" => return .answer .gone
   | "refused" => return .answer .refused
   | _ => none
 
@@ -188,6 +191,7 @@ def Run.modelled (r : Run) (sizes : List Nat) : Option Answer → IO (Rpc.Reply 
   | none => return .unknown
   | some (.started id) => return .answer (.created (← r.upload id))
   | some (.stored (some t)) => return .answer (.stored t)
+  | some (.refused _ "NoSuchUpload") => return .answer .gone
   | some (.completed _) => return .answer .completed
   | some .deleted => return .answer .aborted
   | some (.object _ body) => return .answer (.found ((pieces body sizes).map digest))
@@ -271,9 +275,9 @@ def body (a : Option Answer) : ByteArray :=
   | some (.object _ got) => got
   | _ => .empty
 
-/-- A part sent after its upload was aborted: S3 answers `404 NoSuchUpload`. A known difference:
-moto 5.2.6 looks the upload up without checking that it is there, and answers `500`. Either is a
-refusal to the model. -/
+/-- A part or a Complete sent after its upload was aborted: S3 answers `404 NoSuchUpload`. A
+known difference: moto 5.2.6 looks the upload up without checking that it is there, and answers
+`500`. Either is a refusal to the model. -/
 def goneOrKnown : Option Answer → Bool
   | some (.refused 404 "NoSuchUpload") | some (.refused 500 _) => true
   | _ => false
@@ -309,22 +313,36 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   let aborted ← r.call (.abortUpload (k small) id3) (some (.abort (← r.upload id3)))
   let afterAbort ← r.part small id3 ⟨1, by decide⟩ "x".toUTF8
   let nothing ← r.get small []
+  let late ← r.complete small id3 [(1, etagOf s1), (2, etagOf s2)]
+  let abortedAgain ← r.call (.abortUpload (k small) id3) (some (.abort (← r.upload id3)))
+  let abortCompleted ← r.call (.abortUpload (k key) id) (some (.abort (← r.upload id)))
+  let head ← r.call (.head (k "big/a.bin")) none
   let lines := (← r.lines.get).toList
   return ([
-    (s!"s3 multipart on moto: the server's upload of 5 MiB and 3 bytes completes in two parts: {repr phase}",
-      match phase with | .done (some e) => e.endsWith "-2\"" | _ => false),
+    (s!"s3 multipart on moto: the server's upload of 5 MiB and 3 bytes completes, with the ETag `etagOf` gives its parts: {repr phase}",
+      phase == .done ((manifest [(1, tag (digest (filled (5 * mib) 97))), (2, tag (digest "end".toUTF8))]).bind
+        S3.Multipart.etagOf)),
     ("s3 multipart on moto: its object is the body, whole and in order", body read == whole),
     ("s3 multipart on moto: ListParts gives parts 1 and 2, with the last ETags",
       listed.map (·.number) == [1, 2] && listed.map (·.etag) == [etagOf p1, etagOf p2]),
     (s!"s3 multipart on moto: a Complete with the first part 1's ETag, and one with an ETag no part has, refused: {said stale}, {said bogus}",
       stale == some (.refused 400 "InvalidPart") && bogus == some (.refused 400 "InvalidPart")),
     (s!"s3 multipart on moto: the Complete with the parts listed completes: {said done}; made again: {said again}",
-      done matches some (.completed _)),
+      done == some (.completed ((manifest listing).bind S3.Multipart.etagOf))),
     ("s3 multipart on moto: its object is the second part 1, then part 2", body object == first ++ tail),
     (s!"s3 multipart on moto: parts under 5 MiB refused at Complete: {said tooSmall}; then aborted: {said aborted}; a part after: {said afterAbort}",
       tooSmall == some (.refused 400 "EntityTooSmall") && aborted == some .deleted
         && goneOrKnown afterAbort),
-    ("s3 multipart on moto: the aborted upload's key holds nothing", nothing == some .missing) ]
+    ("s3 multipart on moto: the aborted upload's key holds nothing", nothing == some .missing),
+    (s!"s3 multipart on moto: a Complete of the aborted upload is refused: {said late}",
+      goneOrKnown late),
+    (s!"s3 multipart on moto: an abort of an upload aborted, and of one completed, is refused as gone: {said abortedAgain}, {said abortCompleted}",
+      abortedAgain == some (.refused 404 "NoSuchUpload")
+        && abortCompleted == some (.refused 404 "NoSuchUpload")),
+    ("s3 multipart on moto: a `HEAD` of the completed object answers the ETag the Complete did",
+      match head, phase with
+      | some (.found info), .done (some e) => info.etag == some e
+      | _, _ => false) ]
       ++ checks lines,
     lines)
 

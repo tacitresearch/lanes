@@ -7,6 +7,10 @@ import Tests.Oracle.Service.S3Post
 import Tests.Oracle.Service.S3Multipart
 import Tests.Oracle.Service.Postgres
 import Tests.Oracle.Service.Db
+import Tests.Oracle.Service.Edges
+import Tests.Oracle.Service.Histories
+import Tests.Oracle.Service.Faults
+import Tests.Oracle.Service.Stripe
 import Tests.Aws.SesMoto
 import Tests.Aws.SqsMoto
 
@@ -15,8 +19,8 @@ import Tests.Aws.SqsMoto
 namespace Tests.Oracle.Service
 
 def oracles : List Oracle :=
-  [S3.oracle, S3Post.oracle, S3Multipart.oracle, Postgres.oracle, Typed.oracle,
-    Checks.SesMoto.oracle, Checks.SqsMoto.oracle]
+  [S3.oracle, S3Post.oracle, S3Multipart.oracle, Postgres.oracle, Typed.oracle, Edges.oracle,
+    Histories.oracle, Faults.oracle, Checks.SesMoto.oracle, Checks.SqsMoto.oracle, Stripe.oracle]
 
 def replayAll : IO (List (String × Bool)) :=
   return (← oracles.mapM (·.replayFile)).flatten

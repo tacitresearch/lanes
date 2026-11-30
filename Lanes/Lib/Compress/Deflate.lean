@@ -181,23 +181,26 @@ def block (codes : Codes) (lz : Bool) (data : ByteArray) (w : Writer) : Writer :
 def fixed (data : ByteArray) : ByteArray :=
   (block fixedCodes true data (({} : Writer).put 0b011 3)).finish
 
+def storedHeader (last : Bool) (len : Nat) : ByteArray :=
+  ⟨#[if last then 1 else 0, len.toUInt8, (len >>> 8).toUInt8, (0xffff - len).toUInt8,
+    ((0xffff - len) >>> 8).toUInt8]⟩
+
+def storedFrom (data : ByteArray) (start : Nat) (out : ByteArray) : ByteArray :=
+  let len := min 65535 (data.size - start)
+  if start + len < data.size then
+    storedFrom data (start + len)
+      (out ++ storedHeader false len ++ data.extract start (start + len))
+  else out ++ storedHeader true len ++ data.extract start (start + len)
+termination_by data.size - start
+
 /-- Stored blocks of at most 65535 bytes, the last marked so. -/
-def stored (data : ByteArray) : ByteArray := Id.run do
-  let mut out := ByteArray.empty
-  let mut start := 0
-  for _ in [0:data.size / 65535 + 1] do
-    let len := min 65535 (data.size - start)
-    let last := start + len ≥ data.size
-    out := out.push (if last then 1 else 0)
-    out := out.push len.toUInt8 |>.push (len >>> 8).toUInt8
-    out := out.push (0xffff - len).toUInt8 |>.push ((0xffff - len) >>> 8).toUInt8
-    out := out ++ data.extract start (start + len)
-    start := start + len
-  return out
+def stored (data : ByteArray) : ByteArray := storedFrom data 0 .empty
+
+def storedSize (size : Nat) : Nat := size + 5 * max 1 ((size + 65534) / 65535)
 
 /-- A DEFLATE stream of `data`: the fixed code, or stored blocks when they are smaller. -/
 def compress (data : ByteArray) : ByteArray :=
   let f := fixed data
-  if f.size ≤ data.size + 5 * (data.size / 65535 + 1) then f else stored data
+  if f.size ≤ storedSize data.size then f else stored data
 
 end Lanes.Deflate

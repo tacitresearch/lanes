@@ -12,15 +12,16 @@ boot. State that must outlive the process, or that several instances must agree 
 PostgreSQL, one pure transaction per request, as `counter`, `todo-db`, `payments`, `reminders`
 and `rookery` keep theirs. `bank`, `bank-web`, `kv-cache`, `watchdog` and `expenses` keep their
 state in actors on purpose, to show what actors are for; it lasts until a restart. An example whose tests
-need PostgreSQL skips them without `LANES_POSTGRES` (`scripts/with-postgres lake test` runs them
-beside a PostgreSQL made for the run).
+need PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for each
+(`scripts/with-postgres lake test` runs them beside a PostgreSQL made for the run).
 
 ## In what order to read them
 
 1. `counter`: exactly what `lake exe lanes new counter` writes. A stateless app with a store: a
-   typed table, a migration, one pure transaction per request, the library's relay as its
-   system, an invariant proved per transaction and model-checked beside the store's model, and a
-   web page with htmx. At the start it runs its migrations and refuses to start on tables other than the
+   typed table, a migration, one pure transaction per request, its read a query, the library's
+   relay as its system, an invariant proved per transaction with `txn_wp` and model-checked
+   beside the store's model, the store's calls counted by kind on the metrics page, and a web
+   page with htmx. At the start it runs its migrations and refuses to start on tables other than the
    declared ones. `lake test` fails if it and the template differ.
 2. `bank`: accounts as actors that send each other credits. An invariant of every actor
    (`balance_nonneg`), one of the whole system (`money_conserved`), and the checker finding the
@@ -32,10 +33,11 @@ beside a PostgreSQL made for the run).
    read; behind the `Once` memo it takes each request once under every fault.
 5. `watchdog`: what fairness says about a keep-alive: a fair run in which the dog never barks.
 6. `payments`: a shop whose orders are rows, each placed under the customer's idempotency key
-   with its charge in an outbox, charged by the worker through a model of a payment service
+   with its charge in an outbox, charged by the worker at Stripe (`Lanes/Services/Stripe/`),
    whose answers may be late, lost or `unknown` and whose webhooks come late and out of order.
-   An order is charged at most once in every run, restarts included (proved), and an order
-   paid has a payment that succeeded (checked).
+   An order is charged at most once in every run the payment model allows, restarts included
+   (proved), and an order paid has a payment that succeeded (checked). It runs as a program,
+   and its tests serve it on PostgreSQL with a fake Stripe.
 7. `todo-db`: a to-do list kept in PostgreSQL through the typed store: one pure transaction per
    request, at `SERIALIZABLE`. A user's to-dos are unique by title, proved per transaction and so
    in every database the store model allows; adding without looking first, and retrying a lost
@@ -48,7 +50,7 @@ beside a PostgreSQL made for the run).
    and checksum: a request that streams, through the gate a piece at a time.
 10. `reminders`: reminders over HTTP, each a job of a jobs table in PostgreSQL
     (`Lanes.Db.Jobs`), posted by the worker to a notification service at its time, under the
-    job's id as the idempotency key, and again with a backoff until it is taken, refused, out of
+    job's run as the idempotency key, and again with a backoff until it is taken, refused, out of
     attempts or cancelled.
 11. `chat`: a chat room over WebSockets: each member a socket, each line through the gate as a
     request, each line for a member an output to its socket (`Lanes.Web.Http.WebSocketSession`).
@@ -67,11 +69,16 @@ beside a PostgreSQL made for the run).
 | Per-actor invariants (`actor_invariant`, `System.invariant_of_actor`) | `bank`, `upload` |
 | Refinement to a spec (`System.Implements`, `System.Refines`) | `kv-cache`, `upload` |
 | Invariants per transaction, in every database the store allows (`Db.invariant`, `Txn.All.others`) | `counter`, `todo-db`, `rookery` |
+| A request that only reads, as a query the store runs read only (`Query`, `Queries`) | `counter`, `todo-db`, `rookery`, `reminders`, `payments` |
+| A transaction's weakest precondition (`txn_wp`, `Preserves.of_queries`) | `counter`, `todo-db` |
+| The store's calls counted by kind of request on the metrics page (`Postgres.Typed.Counts`) | `counter` |
 | A request takes effect once on an actor's own state (`Once.actor`, `Service.once`) | `kv-cache` |
 | Fairness and liveness | `watchdog` |
 | Work due later, an outbox, retried with a backoff, under an idempotency key (`Lanes.Db.Jobs`, `Lanes.Db.Worker`) | `reminders`, `payments` |
 | Acting once across restarts: a key stored in the transaction (`Lanes.Db.Keys`) | `payments`, `rookery` |
+| A row's id from the call's context, drawn from a sequence (`Handler.Ctx.id`, `Postgres.Sql.Sequence`) | `rookery`, `todo-db`, `reminders` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |
+| A vendor's client behind an outbox, and its fake in the tests (`Lanes/Services/Stripe/`) | `payments` |
 | A database: typed tables, pure transactions, an invariant per transaction, PostgreSQL | `todo-db` |
 | Model checks, a bug found, random runs | `bank`, `kv-cache`, `todo-db` |
 | HTTP, routes, htmx, templates | `counter`, `bank-web`, `rookery` |
@@ -122,6 +129,10 @@ let (lb, moved) := lb.post ["transfer"] [("src", "0"), ("dst", "1"), ("amount", 
 let (_, balance) := lb.get ["accounts", "1"]
 ```
 
-`bank-web`'s `Check.lean` does this. A live test of a process uses `Http.Client.fetch port
+`bank-web`'s `Check.lean` does this. An application whose logic is a handler is driven the same
+way from `Http.Loopback.handler bridge handler (Db.empty schema)`: each request's transaction
+runs at once on a database in memory, at the loopback's time, by the decisions
+`Postgres.Typed.serve` performs (`Tests/Direct.lean`). `lb.advance now_ms` lets time pass
+between two requests. A live test of a process uses `Http.Client.fetch port
 request`, one request on a connection of its own, as `rookery/Rookery/Live.lean` does.
 

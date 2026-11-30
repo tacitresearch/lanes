@@ -24,7 +24,7 @@ lake build --wfail         # the library, warnings as errors (as CI builds it)
 lake test                  # pure tests and live runtime tests, about two minutes
 lake exe lanesCheck        # larger model checks, random runs and the scale benchmark, about 20 s: run once, never in a loop
 lake exe lanes lint        # the checks below, and that generated files are up to date
-lake exe lanes lint --fix  # rewrite the generated files: TRUSTED.md's line counts
+lake exe lanes lint --fix  # rewrite the generated files: TRUSTED.md's line counts, the seams' baseline
 lake exe lanes stats       # the total no file holds: trusted lines
 ```
 
@@ -34,9 +34,16 @@ lake exe lanes stats       # the total no file holds: trusted lines
   `examples/rookery` and `examples/expenses` run as jobs of their own. A pull request that
   changes only documentation is built and linted, and the other jobs are skipped (the `changes`
   job of `.github/workflows/ci.yml` says which files count).
-- A test that needs PostgreSQL runs when `LANES_POSTGRES=host:port` names one, and says it is
-  skipped otherwise. `scripts/with-postgres lake test` makes one for the run and removes it;
+- A test that needs PostgreSQL runs when `LANES_POSTGRES=host:port` names one.
+  `scripts/with-postgres lake test` makes one for the run and removes it;
   `scripts/postgres-test-server` makes one that stays.
+- A test that cannot run for want of a server or a command answers `Testing.skip name need`.
+  The run prints `SKIPPED` for it and counts it apart from the passes. `LANES_REQUIRE` names,
+  separated by commas, what a run must not skip for (`Testing.Need`: `postgres`,
+  `postgres-tls`, `postgres-prepared`, `openssl`, `go`, `python`, `network`, or `all`): a skip
+  for one of them is a failure, and so is a name that is none of them. CI's `test` job
+  requires `openssl`, the `rookery` job `postgres`, and the nightly `services.yml` the three
+  of PostgreSQL and `openssl`.
 - **Small bounds on every pull request, large bounds on a schedule.** Each example's `lake
   test` takes under a minute, and a pull request's CI under ten minutes. A model-checking
   scenario has a small version in `lake test` and a large one run on a schedule. A small
@@ -79,15 +86,24 @@ build output, by hard links from `.lake/build`.
 
 Lint reads only text.
 
-- `no-sorry`: no `sorry` or `admit`.
-- `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `implemented_by`, `extern` and C
-  appear only in files `TRUSTED.md` names.
+- `no-sorry`: no `sorry`, `admit` or `sorryAx`.
+- `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`, `implemented_by`,
+  `extern`, `native_decide`, `bv_decide`, `+native`, `ofReduceBool` and C appear only in files
+  `TRUSTED.md` lists with a line count.
 - `trusted-size`: each trusted file has the line count `TRUSTED.md` gives.
 - `layering`: rule 1.6.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
   `README.md` and the comments of every Lean file.
-- `claims`: every name `docs/CLAIMS.md` gives after `proved:` is in an axiom gate
-  (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`).
+- `claims`: every name `docs/CLAIMS.md` gives after `proved:` is, in full, a name of an axiom gate
+  (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`). A gate is a `#guard_msgs in #print
+  axioms` before any `#exit`. It expects Lean's answer about that name, with only the three
+  standard axioms. Its file is a root or
+  under a glob of its lakefile.
+- `seams`: rule 5.12. A seam is a file in a directory `IO`, or, in executable code, a
+  declaration named `classify`, `answer`, `interpret` or `again`. It has no arm and no `catch`
+  that takes every case (`| _ =>`, `| x =>`, `catch e =>`) beyond the number
+  `LanesCli/seams-baseline.txt` gives its file (issue #468). Name a function that classes
+  another component's outcome one of the four.
 - `oracles`: `oracles/README.md` names an oracle, or why there is none, for every protocol
   module and model, and every path it names exists.
 
@@ -101,8 +117,12 @@ says how each is run and recorded.
 
 - `lake exe lanesOracle --cases 100000 [package…]` asks the reference implementations. It needs
   `go` and `python3`. `--record` rewrites the recorded answers that `lake test` replays.
-- `oracles/moto/run.sh` and `oracles/postgres/run.sh` start the service, run our clients
-  against it, and check the runs against the models. `--record` rewrites the records.
+- `oracles/moto/run.sh`, `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the
+  service, run our clients against it, and check the runs against the models. `--record`
+  rewrites the records.
+- `oracles/postgres/run.sh --version 18.7` runs on a PostgreSQL that
+  `oracles/postgres/build.sh` builds from pinned source into `.cache/postgres`. It takes about
+  four minutes a version. `LANES_ORACLE_CASES=40` makes it a few seconds.
 
 ### Tests of a front end, and proof work
 
@@ -179,6 +199,14 @@ A general piece whose reach is worth its total cost stays even if no example use
 that pulls its design into everything else goes even if it works. Say how you weighed these in
 the PR. *Why:* a library is used for things its authors did not build, and a feature can be
 finished, proved and still not worth its cost.
+
+1.9 **Every line earns its place.** Before a change, state what it buys and what it costs:
+lines, a new state, a knob. The zero-line option is always on the shortlist: delete the code
+path, accept the behaviour, or move the rule to where a type or a schema already enforces it. A
+guard earns its place only when some current writer can produce the state it catches; fail at
+the boundary where a value enters, loudly. Argue a design on its forward merits, and rewrite old
+code to fit the right design. *Why:* code nobody needed is still read, proved and kept true by
+everyone after.
 
 2.1 **Make illegal states unrepresentable.** A role is a sum type that carries its own data in
 place of flags in a record; bounds are subtypes and `Fin`. *Why:* a state the type rules out is
@@ -269,10 +297,7 @@ balancer share nothing else; `docs/DEPLOY.md`.
 Conventions:
 
 - Library files use the module system: `module`, `public import`, then `@[expose] public section`. A definition whose body uses private helpers is `@[no_expose]`.
-- Code reads bare. A comment or docstring is for a *why* that a name, a type or a theorem
-  cannot carry. Each file keeps a short `/-! -/` header. A public declaration gets a docstring
-  only when its name and type do not say what it is. Older files are denser than this: write to
-  the rule.
+- Comments: see "Comments" below.
 - Define a concrete system with `abbrev`, so instance resolution can see its `State`.
 - Template syntax is scoped: a view file starts with `open scoped Lanes.Html`; a tag follows `<`
   with no space (`<div>`), and `a < b` with a space is a comparison. Keep views and `main` on
@@ -289,6 +314,28 @@ Conventions:
   definition and give it in one line: `instance : (joinSig a b).Inspect := .join`.
 - A family of instances by cases on an identity (`∀ i, DecidableEq (Msg i)`, the `Inspect` of a
   system whose actors differ) is `by instance_by_cases`.
+
+### Comments
+
+Code reads bare. Agents copy what they see, so every comment is a template for the next
+hundred. A comment earns its line only when a competent reader, without it, would make a wrong
+change, and no name, type, theorem or test can carry the fact. Three kinds pass, each one line:
+
+- **A library or upstream behaviour the code cannot show.** `-- PostgreSQL takes no predicate
+  lock on the row ON CONFLICT finds.`
+- **An ordering or timing constraint a reorder would silently break.** `-- Pushed before the
+  actor is let go of, so a link's messages arrive in order.`
+- **A measurement rule a type cannot express.** `-- Rollbacks are read after the pool closes,
+  when every backend has reported.`
+
+Before writing one, reach for a name with its unit in it (`timeout_ms`), then a type, then a
+test that pins the behaviour, then a design that removes the surprise. A comment that says
+"careful, this breaks when" marks a bug: fix it or file it.
+
+Two things stay: a file's `/-! -/` header, one line saying what the file is, and an invariant's
+one-sentence docstring (rule 5.2). Everything else goes: a summary of a function, a field
+described by its own name, a restatement of the code, a design argument (it belongs in the
+commit message), history. Older files are denser than this: write to the rule.
 
 ### Where code goes
 
@@ -391,6 +438,31 @@ against a run recorded from a real or reference implementation; or `oracles/READ
 not. *Why:* a proof says the code meets its spec. It does not say the spec reads the standard,
 or the service, as others do.
 
+Rules 5.10 to 5.13 are where bugs were found beside proofs that held. Check a change against
+each before calling it proved.
+
+5.10 **A theorem says what its claim says.** A claim that something never happens is paired
+with one that the wanted thing does happen, or with a `not proved` line. A theorem about what a
+function writes concludes about the state after, not only about the answer. A premise is
+discharged by a type or at the place the value enters. Test each: delete the line that does the
+work, and a gated theorem or a test must fail. *Why:* a theorem that still holds without the
+code it describes proves nothing about that code.
+
+5.11 **The modelled world is no kinder than the real one.** A check runs with failures and
+crashes on, and one that turns them off says so in its name. A model of an outside service
+allows everything the service can send, asked for or not. A generator aims at each bound: a
+case at the limit and one past it. *Why:* a proof and a check are as wide as their environment,
+and no wider.
+
+5.12 **A seam names every case.** Where one component's outcome becomes another's input, the
+`match` names each constructor, with no `_` and no `catch _`, and it is pure code with a
+theorem or a test for each case. A value two components must agree on is passed once. *Why:* a
+catch-all classes a case nobody thought about, and each side's proof stops at the seam.
+
+5.13 **Quantities are measured.** Bytes, time, conflicts and retries are bounded in the unit
+that hurts and measured at the bound, on a schedule. *Why:* no theorem here speaks of cost, so
+only a measurement finds it.
+
 Conventions:
 
 - Prove a per-actor invariant with `actor_invariant [myActor]`; it leaves the cases it cannot close
@@ -436,6 +508,11 @@ Each of these was weighed and decided. Reopen one only with new evidence.
 Several agents work at once, each on a branch merged into the main branch. The layout gives
 independent changes disjoint files; keep it that way.
 
+- Each agent works in a git worktree of its own. Lake's artifact cache makes a new one cheap.
+- A step of the redesign (issue #371) is cut from the branch `redesign` and merged there once
+  the four checks pass, without the merge queue. `main` takes `redesign` at a milestone.
+- A pull request drops no `#print axioms` line the base has, unless its description names the
+  theorem under a heading `Gates replaced` (`scripts/gates_kept.py`, on every pull request).
 - Commit after every step that builds. Before reporting, merge the main branch and run the checks
   again.
 - A new claim is one line of its area in `docs/CLAIMS.md`, with its status and evidence. A

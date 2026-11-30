@@ -19,7 +19,8 @@ response, or the news that there is none, as an input. `Client.outside` is what 
 may do, which the checker explores; `Client.handler` does it over a socket.
 
 HTTP/1.1, or HTTPS through `Tls.Session`, one request per connection, over IPv4. What is sent
-and what the bytes received mean are the pure `Request.wire` and `Response.read` either way.
+and what the bytes received mean are the pure `Request.wire` and `Response.Reader.receive` either
+way.
 -/
 
 public section
@@ -44,7 +45,13 @@ structure Call where
   scheme : Scheme := .http
   /-- Sent as `HEAD`, whatever the request's method, and the answer read without a body. -/
   headOnly : Bool := false
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Hashable
+
+/-- A call prints as where it goes. Its headers, query and body may hold a secret: a bearer
+token, a session token, a signature. -/
+instance : Repr Call where
+  reprPrec call _ :=
+    s!"<call {repr call.request.method} {call.host}:{call.port}/{"/".intercalate call.request.path}>"
 
 /-- What the `Host` header names: the host, and the port when it is not the scheme's. -/
 def Call.authority (call : Call) : String :=
@@ -103,14 +110,17 @@ structure Config where
   acceptGzip : Bool := true
 
 private def converse (socket : TCP.Socket.Client) (address : Std.Net.SocketAddress)
-    (request : ByteArray) (read : ByteArray → Bool → Reading Response) : Async (Option Response) := do
+    (request : ByteArray)
+    (read : Response.Reader → ByteArray → Bool → Reading Response × Response.Reader) :
+    Async (Option Response) := do
   socket.connect address
   socket.send request
-  let mut received := ByteArray.empty
+  let mut reader : Response.Reader := {}
   repeat
     let arrived ← socket.recv? 65536
-    received := received ++ arrived.getD .empty
-    if let .done answer := read received arrived.isNone then
+    let (reading, now) := read reader (arrived.getD .empty) arrived.isNone
+    reader := now
+    if let .done answer := reading then
       return answer
   return none
 
@@ -118,7 +128,8 @@ private def converse (socket : TCP.Socket.Client) (address : Std.Net.SocketAddre
 the server's `close_notify` ends the response: a connection that ends without it may have been
 cut by an attacker, so a response framed by its end is then no answer. -/
 private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAddress)
-    (request : ByteArray) (session : Tls.Session) (read : ByteArray → Bool → Reading Response) :
+    (request : ByteArray) (session : Tls.Session)
+    (read : Response.Reader → ByteArray → Bool → Reading Response × Response.Reader) :
     Async (Option Response) := do
   socket.connect address
   let flush : Async Unit := do
@@ -132,13 +143,15 @@ private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAd
     session.feed arrived
   session.write request
   flush
-  let mut received := ByteArray.empty
+  let mut reader : Response.Reader := {}
   repeat
     let arrived ← socket.recv? 65536
     if let some bytes := arrived then session.feed bytes
-    received := received ++ (← session.readAll)
+    let piece ← session.readAll
     flush
-    if let .done answer := read received (← session.closed) then
+    let (reading, now) := read reader piece (← session.closed)
+    reader := now
+    if let .done answer := reading then
       try session.shutdown; flush catch _ => pure ()
       return answer
     if arrived.isNone then return none
@@ -162,8 +175,7 @@ def exchangeExplained (call : Call) (config : Config) : Async (Except String Res
     headers := call.request.headers ++ [("accept-encoding", "gzip")] } } else call
   let wire := if call.headOnly then call.request.wireHead else call.request.wire
   let some request := wire call.authority | return .error "the request cannot be written"
-  let read := if call.headOnly then Response.readHead config.maxResponseBytes
-    else Response.read config.maxResponseBytes
+  let read := Response.Reader.receive (!call.headOnly) config.maxResponseBytes
   let socket ← TCP.Socket.Client.mk
   let attempt : Async (Except String Response) := do
     try

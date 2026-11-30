@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Postgres.IO.Client
+import Lanes.Services.Postgres.Sql
 import Tests.Live
 
 /-!
@@ -10,12 +11,12 @@ The client against a real PostgreSQL server, when one is there: `LANES_POSTGRES=
 names it, set up as `scripts/postgres-test-server` sets one up (a database `lanes_test`, and
 users `lanes_trust`, `lanes_md5` with password `md5-pw` stored as MD5, `lanes_scram` with
 `scram-pw` stored as SCRAM, `lanes_clear` with `clear-pw` asked in cleartext). Without it the
-tests say they are skipped and pass. `scripts/with-postgres` makes such a server and runs a command
+tests are skipped (`Testing.skip`). `scripts/with-postgres` makes such a server and runs a command
 against it; CI runs them so nightly (`.github/workflows/services.yml`).
 
 Authentication by each method, and a wrong password refused; `localhost` by name, and the
 settings of libpq's variables and password file, which `psql` reads too; rows, `NULL`, UTF-8 and errors; a
-failed transaction's `COMMIT` rolled back; and runs of the store (`Lanes/Outside/Store/Basic.lean`)
+failed transaction's `COMMIT` rolled back; `BEGIN` sent with a statement; a request's deadline; and runs of the store (`Lanes/Outside/Store/Basic.lean`)
 on a table at read committed and at serializable, with two transactions interleaved and a
 `COMMIT` whose reply is lost, each recorded and checked against the model with
 `Store.State.run`: that the server behaves like the model is the premise of every theorem proved
@@ -112,8 +113,8 @@ def lostCommitRun (cfg : Client.Config) (isolation : Store.Isolation) : IO (Bool
   discard <| r.ask 1 (.insert 7 "seven")
   let some s := (← r.sessions.get).lookup 1 | return (false, r)
   r.events.modify (· ++ [.inl { id := 100, txn := 1, op := .commit }])
-  discard <| (s.tell (.submit 9 .commit)).block
-  let late ← (s.tell .broken).block
+  let (_, sending) ← s.tell (.submit 9 .commit)
+  let (late, _) ← s.tell .broken sending
   let lost := late.any (· == .reply 9 .unknown)
   r.events.modify (· ++ [.inr { id := 100, answer := .unknown }])
   IO.sleep 200
@@ -125,6 +126,137 @@ def lostCommitRun (cfg : Client.Config) (isolation : Store.Isolation) : IO (Bool
 def lostCommit (cfg : Client.Config) (isolation : Store.Isolation) : IO (Bool × Bool) := do
   let (lost, r) ← lostCommitRun cfg isolation
   return (lost, ← r.allowed [])
+
+/-- A request's deadline, 300 ms here. A statement that sleeps past it is answered `unknown` at
+the deadline, and its connection is then closed to requests. One started 200 ms after another,
+while the watcher sleeps towards the first one's deadline, still has 300 ms of its own. A
+connection idle for longer than the deadline answers its next request. -/
+def deadlines (cfg : Client.Config) : IO (List (String × Bool)) := do
+  let cfg := { cfg with timeout_ms := 300 }
+  let sleeps := Request.statement { sql := "SELECT pg_sleep(3)::text" }
+  let quick := Request.statement { sql := "SELECT 1" }
+  let .ok s ← (connect cfg).block | return [("postgres live: connects with a deadline", false)]
+  let first ← (s.exec quick).block
+  IO.sleep 200
+  let began ← IO.monoMsNow
+  let late ← (s.exec sleeps).block
+  let took := (← IO.monoMsNow) - began
+  let after ← (s.exec quick).block
+  let reusable := (← s.conn.get).reusable
+  (s.close).block
+  let .ok idle ← (connect cfg).block | return [("postgres live: connects with a deadline", false)]
+  discard <| (idle.exec quick).block
+  IO.sleep 700
+  let rested ← (idle.exec quick).block
+  (idle.close).block
+  return [
+    ("postgres live: a request past its deadline is answered unknown, at its own deadline",
+      first matches .rows _ && late == .unknown && 280 ≤ took && took < 1500),
+    ("postgres live: a connection whose request passed its deadline takes no other",
+      after == .refused .notReady && !reusable),
+    ("postgres live: a connection idle for longer than the deadline answers its next request",
+      rested matches .rows _) ]
+
+/-- `BEGIN` sent with a statement, as the server answers it: the statement's rows from inside
+the transaction at the isolation asked for, which then commits; and a statement that fails,
+which leaves the transaction `BEGIN` opened failed, so that its `COMMIT` rolls back. -/
+def batches (cfg : Client.Config) : IO (List (String × Bool)) := do
+  let .ok s ← (connect cfg).block | return [("postgres live: connects for a batch", false)]
+  let level := Request.beginThen .serializableReadOnly
+    { sql := "SELECT current_setting('transaction_isolation'), current_setting('transaction_read_only'), $1::text",
+      params := [some "p"] }
+  let rows ← (s.exec level).block
+  let open? := (← s.conn.get).status == .inTx
+  let ended ← (s.exec .commit).block
+  let boom ← (s.exec (.beginThen .serializable { sql := "SELECT 1 / 0" })).block
+  let failed := (← s.conn.get).status == .failed
+  let undone ← (s.exec .commit).block
+  let idle := (← s.conn.get).reusable
+  (s.close).block
+  return [
+    ("postgres live: BEGIN sent with a statement: the statement's rows, read in the transaction it opened",
+      (match rows with
+        | .rows r => r.rows == [[some "serializable", some "on", some "p"]] && r.tag == "SELECT 1"
+        | _ => false) && open? && ended == .committed),
+    ("postgres live: a statement that fails after its BEGIN leaves the transaction failed, and its COMMIT rolls back",
+      (match boom with | .error fields => fields.any (·.value == "22012") | _ => false)
+        && failed && undone == .rolledBack && idle) ]
+
+/-- Statements the connection keeps parsed, as the server holds them: one parsed with its
+`BEGIN` and bound in a later transaction, one that does not parse, whose name the next text is
+given, and one whose `Bind` fails, which the server holds all the same. -/
+def prepares (cfg : Client.Config) : IO (List (String × Bool)) := do
+  let .ok s ← (connect cfg).block | return [("postgres live: connects to prepare", false)]
+  let kept (sql : String) (param : String) : Statement := { sql, params := [some param], prepare := true }
+  let answers (r : Reply) (value : String) : Bool :=
+    match r with | .rows r => r.rows == [[some value]] | _ => false
+  let fails (r : Reply) (code : String) : Bool :=
+    match r with | .error fields => fields.any (·.value == code) | _ => false
+  let first ← (s.exec (.beginThen .serializable (kept "SELECT $1::bigint + 1" "1"))).block
+  let firstEnded ← (s.exec .commit).block
+  let heldOne := (← s.conn.get).prepared
+  let second ← (s.exec (.beginThen .serializable (kept "SELECT $1::bigint + 1" "41"))).block
+  let secondEnded ← (s.exec .commit).block
+  let unparsed ← (s.exec (.statement (kept "SELECT nothing_here($1)" "1"))).block
+  let text ← (s.exec (.statement (kept "SELECT $1::text" "t"))).block
+  let unbound ← (s.exec (.statement (kept "SELECT $1::bigint * 2" "x"))).block
+  let bound ← (s.exec (.statement (kept "SELECT $1::bigint * 2" "21"))).block
+  let held := (← s.conn.get).prepared
+  let server ← (s.exec (.statement
+    { sql := "SELECT name || '=' || statement FROM pg_prepared_statements ORDER BY name" })).block
+  (s.close).block
+  return [
+    ("postgres live: a statement parsed under a name with its BEGIN is bound to it in a later transaction",
+      answers first "2" && firstEnded == .committed && heldOne.map (·.1) == ["SELECT $1::bigint + 1"]
+        && answers second "42" && secondEnded == .committed),
+    ("postgres live: a statement that does not parse leaves its name to the next, and one whose Bind fails is held",
+      fails unparsed "42883" && answers text "t" && fails unbound "22P02" && answers bound "42"),
+    ("postgres live: the server holds the statements the connection says it holds, under their names",
+      held.map (·.1) == ["SELECT $1::bigint + 1", "SELECT $1::text", "SELECT $1::bigint * 2"]
+        && (match server with
+          | .rows r => r.rows.length == held.length
+            && held.all fun (sql, name) => name == Conn.statementName sql && r.rows.contains [some s!"{name}={sql}"]
+          | _ => false)) ]
+
+/-- A session whose named statements stop being the ones the connection holds: the request that
+finds out is answered `stale` with the server's error, which the driver tries again on another
+connection, and the connection closes. `run` changes the session after `sql` is held. -/
+def staleRun (cfg : Client.Config) (sql : String) (before after : List String) (code : String) :
+    IO Bool := do
+  let .ok s ← (connect cfg).block | return false
+  let raw (sql : String) : IO Unit := discard <| (s.exec (.statement { sql })).block
+  let kept : Statement := { sql, params := [some "1"], prepare := true }
+  for q in before do raw q
+  let first ← (s.exec (.statement kept)).block
+  for q in after do raw q
+  let second ← (s.exec (.statement kept)).block
+  let closed := (← s.conn.get).phase == .closed
+  let next ← (s.exec (.statement kept)).block
+  let found := match second with | .stale fields => fields.any (·.value == code) | _ => false
+  let was := if before.isEmpty then first matches .rows _ else true
+  return was && found && Lanes.Postgres.Sql.classify second == .dropped && closed && next == .refused .notReady
+
+def stales (cfg : Client.Config) : IO (List (String × Bool)) := do
+  let discarded ← staleRun cfg "SELECT $1::bigint + 2" [] ["DISCARD ALL"] "26000"
+  let retyped ← staleRun cfg "SELECT v FROM lanes_stale WHERE $1::bigint = 1"
+    ["CREATE TEMP TABLE lanes_stale (v bigint)"]
+    ["ALTER TABLE lanes_stale ALTER COLUMN v TYPE text"] "0A000"
+  let other := "SELECT $1::bigint + 3"
+  let held ← do
+    let .ok s ← (connect cfg).block | pure false
+    discard <| (s.exec (.statement
+      { sql := s!"PREPARE {Conn.statementName other}(bigint) AS SELECT $1 - 1000" })).block
+    let r ← (s.exec (.statement { sql := other, params := [some "1"], prepare := true })).block
+    let closed := (← s.conn.get).phase == .closed
+    pure ((match r with | .stale fields => fields.any (·.value == "42P05") | _ => false)
+      && Lanes.Postgres.Sql.classify r == .dropped && closed)
+  return [
+    ("postgres live: after DISCARD ALL a held statement is answered 26000, to try again, and the connection closes",
+      discarded),
+    ("postgres live: after a column's type changes a held statement is answered 0A000, to try again, and the connection closes",
+      retyped),
+    ("postgres live: a name the session held before is answered 42P05, never the other statement's rows, and the connection closes",
+      held) ]
 
 def hasPsql : IO Bool := do
   try return (← IO.Process.output { cmd := "psql", args := #["--version"] }).exitCode == 0
@@ -216,11 +348,11 @@ def options (port : UInt16) : IO (List (String × Bool)) := do
         && preferStandby == some "here") ]
 
 def live : IO (List (String × Bool)) := do
-  let some (host, port) ← server | return [("postgres live: skipped, LANES_POSTGRES is not set", true)]
+  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live" .postgres
   let trust := config host port "lanes_trust" none
   let probe ← (connect trust).block
   match probe with
-  | .error none => return [(s!"postgres live: skipped, no server at {host}:{port}", true)]
+  | .error none => return [(s!"postgres live: a server answers at {host}:{port}", false)]
   | .error (some _) => return [(s!"postgres live: the server at {host}:{port} refused lanes_trust", false)]
   | .ok s => (s.close).block
   let scram ← opens (config host port "lanes_scram" (some "scram-pw"))
@@ -246,6 +378,10 @@ def live : IO (List (String × Bool)) := do
   let (lostSer, lostSerAllowed) ← lostCommit trust .serializable
   let named ← byName port
   let withOptions ← options port
+  let timed ← deadlines trust
+  let batched ← batches trust
+  let prepared ← prepares trust
+  let stale ← stales trust
   let zero := match boom with
     | .error fields => fields.any (·.value == "22012")
     | _ => false
@@ -264,6 +400,6 @@ def live : IO (List (String × Bool)) := do
       skewSerAllowed && skewRcAllowed),
     ("postgres live: a COMMIT whose reply is lost is answered unknown", lostRc && lostSer),
     ("postgres live: what is read after a lost COMMIT is what the store model allows",
-      lostRcAllowed && lostSerAllowed) ] ++ named ++ withOptions
+      lostRcAllowed && lostSerAllowed) ] ++ named ++ withOptions ++ timed ++ batched ++ prepared ++ stale
 
 end Tests.PostgresLive

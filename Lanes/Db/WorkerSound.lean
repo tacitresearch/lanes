@@ -21,20 +21,33 @@ database at any moment:
   the worker performs its effect only once a claim, a transaction that committed after it, has
   read it.
 - **Each effect takes effect at most once, with a receiver that honours idempotency keys**
-  (`Worker.once_each`). Every attempt is under its job's id (`Worker.runPort`), however often
+  (`Worker.once_each`). Every attempt is under its job's run (`Worker.runPort`), however often
   it is made: after a lost answer, a lease that ran out, a restart. Behind
-  `Idempotent.server`, no two effects the service may have had are under one job.
+  `Idempotent.server`, no two effects the service may have had are under one run of a job. A
+  claim of the worker keeps a job's run, and of the worker's transactions only a counted success
+  of a schedule moves it to the next (`Queue.claimed_run`, `Queue.finish_run`); a transaction of
+  the application may rewrite `runs` (#504). Two runs never share a key (`Run.key_inj`). An adapter's
+  answers may say more than the model's: `read` says what the model makes of each
+  (`Rpc.Server.read`), and is `.answer` for an adapter that answers as the model does.
 
 What the store must be given: an application whose transactions keep the table
 (`Jobs.Queue.Keeps`: they may add jobs, and leave those there alone), as `enqueue` does
-(`Jobs.Queue.enqueue_keeps`), and a start whose table has no id twice with two works.
+(`Jobs.Queue.enqueue_keeps`), and a start whose table has no id twice.
 
-The worker attempts every job it is given: each job a committed claim answers is handed over in
-the step that reads the answer (`Worker.stored_runs`). With the facts of
-`Lanes/Db/JobsSound.lean` (a claim short of its limit takes every job due, `Queue.claim_takes`;
-a lease that runs out makes a job due again; attempts are bounded) that is why a committed job
-is attempted until it is done or given up. That this happens in every fair run is not proved
-as one theorem: the store's model may fail every call forever.
+The worker attempts every job it is given: the answer to a claim it holds, committed with a job,
+starts the attempt in the step that reads it (`Worker.claimed_runs`), and every attempt is of
+such a job (`Worker.stored_runs`). A claim out holds one of the worker's `batch_max` places,
+which the attempt takes over, and the places taken never pass `batch_max` (`Worker.within`).
+With the facts of
+`Lanes/Db/JobsSound.lean` (a listing short of its limit lists every job due,
+`Queue.listDue_all`; a claim of a job due takes it, `Queue.claim_takes`; a lease that runs out
+makes a job due again; attempts are bounded) and the worker's choice of the earliest jobs once
+in every `spread` listings (`Worker.chosen_earliest`), that is why a committed job is attempted
+until it is done or given up. An attempt's answer is kept until a transaction that records it
+commits or the store refuses it for good (`Worker.finished`), and a second record of it changes
+nothing (`Queue.finish_once`).
+That all this happens in every fair run is not proved as one theorem: the store's model may fail
+every call forever.
 -/
 
 @[expose] public section
@@ -47,7 +60,7 @@ variable {Q A W R : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] [Decid
 
 /-! ## At most once -/
 
-theorem filter_key_le {S' : Type} {f : S' → Option Int64} :
+theorem filter_key_le {S' K : Type} [DecidableEq K] {f : S' → Option K} :
     ∀ (l : List S'), (l.filterMap f).Nodup → ∀ id, (l.filter fun x => f x == some id).length ≤ 1 := by
   intro l
   induction l with
@@ -75,16 +88,18 @@ theorem filter_key_le {S' : Type} {f : S' → Option Int64} :
 
 /-- **At most once.** Beside a service that honours idempotency keys (`Idempotent.server`),
 whatever the inner service does, at most one effect the service may have had is under the key
-of each job, in every run the model allows: an attempt made again, after an answer lost, a lease
-run out or a restart, has no second effect. -/
-theorem once_each {D S E : Type} (clients : Outside (sig Q A W R) D) (dbcfg : Db.Config)
-    (h : Handler (Q ⊕ Req) (A ⊕ Ans W)) (start : Db) (inner : Rpc.Server S W R E)
-    (refusal : R → Bool) {event : Q → Option E} {events : List (Event (sig Q A W R))}
-    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Int64 W R S)}
-    (hd : (world clients dbcfg h start (Idempotent.server inner refusal) event).after events = some d)
-    (id : Int64) : (d.2.server.slots.filter fun slot => slot.key == some id).length ≤ 1 :=
-  filter_key_le _ (Idempotent.keys_nodup (runPort event) inner refusal
-    (Outside.after_both _ _ _ hd).2) id
+of each run of a job, in every run the model allows: an attempt made again, after an answer
+lost, a lease run out or a restart, has no second effect. -/
+theorem once_each {D S E M : Type} [DecidableEq M] (clients : Outside (sig Q A W R) D) (dbcfg : Db.Config)
+    (h : Handler (Q ⊕ Req) (A ⊕ Ans W)) (start : Db) (inner : Rpc.Server S W M E)
+    (refusal : M → Bool) (read : R → Rpc.Reply M) {event : Q → Option E}
+    {ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx h.ids)} {events : List (Event (sig Q A W R))}
+    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Jobs.Run W M S)}
+    (hd : (world clients dbcfg h start ((Idempotent.server inner refusal).read read) event ctxs).after
+      events = some d)
+    (run : Jobs.Run) : (d.2.server.slots.filter fun slot => slot.key == some run).length ≤ 1 :=
+  filter_key_le _ (Idempotent.keys_nodup ((runPort event).read read) inner refusal
+    (Rpc.outside_read .. ▸ (Outside.after_both _ _ _ hd).2)) run
 
 /-! ## Only what committed -/
 
@@ -93,110 +108,320 @@ variable (cfg : Config R) (q : Queue W) (app : Handler Q A)
 /-- The store's handler: the application's transactions beside the worker's. -/
 abbrev handler : Handler (Q ⊕ Req) (A ⊕ Ans W) := beside app (q.handler cfg.jobs)
 
-/-- The table holds a job with this id and work, and no id twice with two works. -/
-def Holding (id : Int64) (w : W) (db : Db) : Prop := q.Functional db ∧ q.Has db id w
+/-- The table holds the job of this run with this work, and no id twice. -/
+def Holding (run : Jobs.Run) (w : W) (db : Db) : Prop := q.Functional db ∧ q.Has db run w
 
-/-- Of a world: no id twice with two works, and each claim that took effect answers jobs the
+/-- Of a world: no id twice, and each claim that took effect answers a job the
 table holds. -/
 def Claims (wd : Db.World (Q ⊕ Req) (A ⊕ Ans W)) : Prop :=
-  q.Functional wd.db ∧ ∀ p ∈ wd.done, ∀ js, p.2 = .inr (.claimed js) → ∀ j ∈ js, q.Has wd.db j.id j.work
+  q.Functional wd.db ∧ ∀ p ∈ wd.done, ∀ j, p.2 = .inr (.claimed (some j)) → q.Has wd.db j.run j.work
 
-variable {cfg q app}
+variable {cfg q app} {ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx app.ids)}
 
 omit [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R] in
-theorem holding_preserves (happ : ∀ x, q.Keeps (app x)) (id : Int64) (w : W) :
+theorem holding_preserves (happ : ∀ c x, q.Keeps (app.txnAt c x)) (id : Jobs.Run) (w : W) :
     Preserves (handler cfg q app) (Holding q id w) := by
-  intro x db a db' ⟨hF, hh⟩ hrun
-  obtain ⟨hF', hk⟩ := Queue.keeps_beside happ cfg.jobs x db a db' hF hrun
+  intro c x db a db' ⟨hF, hh⟩ hrun
+  obtain ⟨hF', hk⟩ := Queue.keeps_beside happ cfg.jobs c x db a db' hF hrun
   exact ⟨hF', hk id w hh⟩
 
 omit [DecidableEq R] in
-theorem claims_inv (happ : ∀ x, q.Keeps (app x)) : WorldInv (handler cfg q app) (Claims q) where
+theorem claims_inv (happ : ∀ c x, q.Keeps (app.txnAt c x)) : WorldInv (handler cfg q app) ctxs (Claims q) where
   effects wd hwd wd' hmem := by
     obtain ⟨hF, hdone⟩ := hwd
-    rcases World.mem_effects hmem with ⟨c, -, a, hrun, hd⟩ | ⟨x, -, a, hrun, hd⟩
-    · obtain ⟨hF', hk⟩ := Queue.keeps_beside happ cfg.jobs c.request _ _ _ hF hrun
-      refine ⟨hF', fun p hp js hjs j hj => ?_⟩
+    rcases World.mem_effects hmem with ⟨c, -, at_, -, a, hrun, hd⟩ | ⟨x, -, at_, -, a, hrun, hd⟩
+    · obtain ⟨hF', hk⟩ := Queue.keeps_beside happ cfg.jobs at_ c.request _ _ _ hF hrun
+      refine ⟨hF', fun p hp j hj => ?_⟩
       rw [hd] at hp
       rcases List.mem_append.mp hp with hp | hp
-      · exact hk _ _ (hdone p hp js hjs j hj)
+      · exact hk _ _ (hdone p hp j hj)
       · simp only [List.mem_singleton] at hp
         subst hp
-        simp only at hjs
-        subst hjs
-        exact Queue.claimed_has app cfg.jobs c.request hF hrun j hj
-    · obtain ⟨hF', hk⟩ := Queue.keeps_beside happ cfg.jobs x _ _ _ hF hrun
-      refine ⟨hF', fun p hp js hjs j hj => ?_⟩
+        simp only at hj
+        subst hj
+        exact Queue.claimed_has app cfg.jobs at_ c.request hF hrun
+    · obtain ⟨hF', hk⟩ := Queue.keeps_beside happ cfg.jobs at_ x.request _ _ _ hF hrun
+      refine ⟨hF', fun p hp j hj => ?_⟩
       rw [hd] at hp
-      exact hk _ _ (hdone p hp js hjs j hj)
+      exact hk _ _ (hdone p hp j hj)
   answer wd r hwd wd' hmem := by
     obtain ⟨hF, hdone⟩ := hwd
     have hdb := World.answer_db wd r wd' hmem
-    refine ⟨hdb ▸ hF, fun p hp js hjs j hj => ?_⟩
+    refine ⟨hdb ▸ hF, fun p hp j hj => ?_⟩
     rw [hdb]
-    exact hdone p (World.answer_done hmem p hp) js hjs j hj
+    exact hdone p (World.answer_done hmem p hp) j hj
   send dbcfg wd c hwd := by
     obtain ⟨hdb, hdone⟩ := World.send_done dbcfg wd c
     obtain ⟨hF, hd⟩ := hwd
-    exact ⟨hdb ▸ hF, fun p hp js hjs j hj => hdb ▸ hd p (hdone ▸ hp) js hjs j hj⟩
+    exact ⟨hdb ▸ hF, fun p hp j hj => hdb ▸ hd p (hdone ▸ hp) j hj⟩
 
 /-- What holds of the worker beside its outsides: every world's claims answer jobs the table
 holds; every committed claim in flight to the worker, and every attempt waiting to go out, is of
-jobs every world's table holds; and the worker has no timer. -/
+a job every world's table holds; and the worker has no timer. -/
 structure Inv {D S : Type} (c : SysState (system (Q := Q) (A := A) (W := W) cfg))
     (d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S) : Prop where
-  worlds : WorldHolds (handler cfg q app) (Claims q) d.1.2
-  replies : ∀ e ∈ c.net, ∀ r js, e.msg = .store r → r.result = .committed (.inr (.claimed js)) →
-    ∀ j ∈ js, Db.Holds (handler cfg q app) (Holding q j.id j.work) d.1.2
-  outbox : ∀ id lease dl w, Out.run id lease dl w ∈ c.outbox →
-    Db.Holds (handler cfg q app) (Holding q id w) d.1.2
+  worlds : WorldHolds (handler cfg q app) ctxs (Claims q) d.1.2
+  replies : ∀ e ∈ c.net, ∀ r j, e.msg = .store r → r.result = .committed (.inr (.claimed (some j))) →
+    Db.Holds (handler cfg q app) ctxs (Holding q j.run j.work) d.1.2
+  outbox : ∀ run lease dl w, Out.run run lease dl w ∈ c.outbox →
+    Db.Holds (handler cfg q app) ctxs (Holding q run w) d.1.2
   timers : c.timers () = []
 
-/-- Every attempt the worker emits on a message is of a job of a committed claim it reads. -/
-theorem stored_runs (s : State) (msg : In Q A W R) {id lease : Int64} {w : W} {dl : Nat}
-    (h : Effect.emit (Out.run id lease dl w) ∈ (step cfg s msg).2) :
-    ∃ r js, msg = .store r ∧ r.result = .committed (.inr (.claimed js)) ∧ ∃ j ∈ js, j.id = id ∧ j.work = w := by
-  cases msg with
-  | tick now =>
-    simp only [step, tick, call] at h
-    split at h <;> simp at h
-  | store r =>
-    simp only [step, stored] at h
-    split at h
-    · next jobs hres =>
-      obtain ⟨j, hj, he⟩ := List.mem_map.mp h
-      simp only [attempt, Effect.emit.injEq, Out.run.injEq] at he
-      obtain ⟨rfl, -, -, rfl⟩ := he
-      refine ⟨r, jobs, rfl, ?_, j, List.mem_of_mem_take hj, rfl, rfl⟩
-      exact hres
-    · simp at h
-  | ran id' lease' reply =>
-    simp only [step, ran, call] at h
-    simp at h
-  | submit x =>
-    simp only [step, call] at h
-    simp at h
+/-- An effect that is a call to the store. -/
+def IsCall (e : Eff Q A W R) : Prop := ∃ c, e = .emit (.store c)
 
+theorem claimNext_effects (s : State) : ∀ e ∈ (claimNext (Q := Q) (A := A) (W := W) cfg s).2, IsCall e := by
+  intro e he
+  unfold claimNext at he
+  split at he
+  · split at he
+    · cases he
+    · simp only [List.mem_singleton] at he
+      exact ⟨_, he⟩
+  · cases he
+
+theorem enlisted_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) :
+    ∀ e ∈ (enlisted (Q := Q) cfg s r).2, IsCall e := by
+  intro e he
+  unfold enlisted at he
+  split at he
+  · exact claimNext_effects _ e he
+  · cases he
+
+theorem flush_effects (s : State) : ∀ e ∈ (flush (Q := Q) (A := A) (W := W) cfg s).2, IsCall e := by
+  intro e he
+  unfold flush at he
+  split at he
+  · cases he
+  · simp only [List.mem_singleton] at he
+    exact ⟨_, he⟩
+
+theorem flushReady_effects (s : State) :
+    ∀ e ∈ (flushReady (Q := Q) (A := A) (W := W) cfg s).2, IsCall e := by
+  intro e he
+  unfold flushReady at he
+  split at he
+  · exact flush_effects s e he
+  · cases he
+
+theorem finished_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) :
+    ∀ e ∈ (finished (Q := Q) cfg s r).2, IsCall e := by
+  intro e he
+  unfold finished at he
+  split at he
+  · split at he
+    · cases he
+    · exact flushReady_effects _ e he
+  · exact flushReady_effects _ e he
+
+theorem list_effects (s : State) : ∀ e ∈ (list (Q := Q) (A := A) (W := W) cfg s).2, IsCall e := by
+  intro e he
+  unfold list at he
+  split at he
+  · cases he
+  · simp only [List.mem_singleton] at he
+    exact ⟨_, he⟩
+
+/-- An attempt the worker starts on a result is of the job of a committed claim. -/
+theorem started_runs (s : State) (since_ms : Int64) (res : Db.Result (A ⊕ Ans W)) :
+    ∀ e ∈ (started (Q := Q) cfg s since_ms res).2,
+      ∃ j, res = .committed (.inr (.claimed (some j))) ∧ e = attempt cfg j := by
+  intro e he
+  unfold started at he
+  split at he
+  · next j =>
+    simp only [List.mem_singleton] at he
+    exact ⟨j, rfl, he⟩
+  · cases he
+
+theorem claimed_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) : ∀ e ∈ (claimed (Q := Q) cfg s r).2,
+    (∃ j, r.result = .committed (.inr (.claimed (some j))) ∧ e = attempt cfg j) ∨ IsCall e := by
+  intro e he
+  unfold claimed at he
+  split at he
+  · rcases List.mem_append.mp he with he | he
+    · exact .inl (started_runs _ _ r.result e he)
+    · exact .inr (claimNext_effects _ e he)
+  · cases he
+
+theorem stored_effects (s : State) (r : Db.Reply (A ⊕ Ans W)) : ∀ e ∈ (stored (Q := Q) cfg s r).2,
+    (∃ j, r.result = .committed (.inr (.claimed (some j))) ∧ e = attempt cfg j) ∨ IsCall e := by
+  intro e he
+  simp only [stored, List.mem_append] at he
+  rcases he with (he | he) | he
+  · exact claimed_effects s r e he
+  · exact .inr (enlisted_effects _ r e he)
+  · exact .inr (finished_effects _ r e he)
+
+/-- **A committed claim is attempted.** The answer to a claim the worker holds, committed with
+a job, starts the attempt at that job in the step that reads it, whatever else the worker
+holds. -/
+theorem claimed_runs (s : State) (r : Db.Reply (A ⊕ Ans W)) {j : Job W} {c : Nat × Int64}
+    (hheld : c ∈ s.claims) (hcall : c.1 = r.id)
+    (hres : r.result = .committed (.inr (.claimed (some j)))) :
+    attempt cfg j ∈ (step (Q := Q) cfg s (.store r)).2 := by
+  obtain ⟨c', hfind⟩ : ∃ c', s.claims.find? (·.1 == r.id) = some c' := by
+    cases h : s.claims.find? (·.1 == r.id) with
+    | some c' => exact ⟨c', rfl⟩
+    | none => exact absurd (by simpa using hcall) (List.find?_eq_none.mp h c hheld)
+  simp [step, stored, claimed, hfind, started, hres]
+
+/-! ## The places are within `batch_max` -/
+
+section Within
+
+theorem flush_held (s : State) : held (flush (Q := Q) (A := A) (W := W) cfg s).1 ≤ held s := by
+  unfold flush
+  split
+  · exact Nat.le_refl _
+  · simp only [held, call, List.length_take, List.length_drop]
+    omega
+
+theorem flushReady_held (s : State) :
+    held (flushReady (Q := Q) (A := A) (W := W) cfg s).1 ≤ held s := by
+  unfold flushReady
+  split
+  · exact flush_held s
+  · exact Nat.le_refl _
+
+theorem unsent_held (s : State) : held (unsent s) = held s := by
+  simp only [unsent, held, List.length_append, List.length_nil]
+  omega
+
+theorem finished_held (s : State) (r : Db.Reply (A ⊕ Ans W)) :
+    held (finished (Q := Q) cfg s r).1 ≤ held s := by
+  unfold finished
+  split
+  · split
+    · exact Nat.le_of_eq (unsent_held s)
+    · refine Nat.le_trans (flushReady_held _) ?_
+      simp only [held, List.length_nil]
+      omega
+  · exact flushReady_held s
+
+theorem list_held (s : State) : held (list (Q := Q) (A := A) (W := W) cfg s).1 = held s := by
+  unfold list
+  split <;> rfl
+
+theorem claimNext_within (s : State) (h : Within cfg s) :
+    Within cfg (claimNext (Q := Q) (A := A) (W := W) cfg s).1 := by
+  unfold claimNext
+  split
+  · split
+    · exact h
+    · next hfree =>
+      simp only [Within, held, free, call, List.length_append, List.length_singleton] at h hfree ⊢
+      omega
+  · exact h
+
+theorem enlisted_within (s : State) (r : Db.Reply (A ⊕ Ans W)) (h : Within cfg s) :
+    Within cfg (enlisted (Q := Q) cfg s r).1 := by
+  unfold enlisted
+  split
+  · refine claimNext_within _ ?_
+    split <;> exact h
+  · exact h
+
+theorem claimed_within (s : State) (r : Db.Reply (A ⊕ Ans W)) (h : Within cfg s) :
+    Within cfg (claimed (Q := Q) cfg s r).1 := by
+  unfold claimed
+  split
+  · next c hfind =>
+    have hc := List.mem_of_find?_eq_some hfind
+    have hlen := List.length_erase_of_mem hc
+    have hpos := List.length_pos_of_mem hc
+    refine claimNext_within _ ?_
+    unfold started
+    split <;>
+      simp only [Within, held, List.length_append, List.length_singleton, hlen] at h ⊢ <;> omega
+  · exact h
+
+theorem stored_within (s : State) (r : Db.Reply (A ⊕ Ans W)) (h : Within cfg s) :
+    Within cfg (stored (Q := Q) cfg s r).1 :=
+  Nat.le_trans (finished_held _ r) (enlisted_within _ r (claimed_within s r h))
+
+theorem ran_within (s : State) (id lease : Int64) (reply : Rpc.Reply R) (h : Within cfg s) :
+    Within cfg (ran (Q := Q) (A := A) (W := W) cfg s id lease reply).1 := by
+  have hfilter := List.length_filter_le (fun a : Attempt => !(a.id = id ∧ a.lease = lease)) s.running
+  simp only [ran]
+  split
+  · refine Nat.le_trans (flushReady_held _) ?_
+    simp only [Within, held] at h ⊢
+    omega
+  · next hfree =>
+    refine Nat.le_trans (flushReady_held _) ?_
+    simp only [Within, held, free, List.length_append, List.length_singleton] at h hfree ⊢
+    omega
+
+theorem tick_within (s : State) (now_ms : Int64) (salt : Nat) (h : Within cfg s) :
+    Within cfg (tick (Q := Q) (A := A) (W := W) cfg s now_ms salt).1 := by
+  have hr := List.length_filter_le (fun a : Attempt => leased cfg now_ms a.since_ms) s.running
+  have hc := List.length_filter_le (fun c : Nat × Int64 => leased cfg now_ms c.2) s.claims
+  have hexp : held { expire cfg s now_ms with now_ms, salt } ≤ cfg.jobs.batch_max := by
+    simp only [Within, held, expire] at h ⊢
+    omega
+  simp only [tick, Within]
+  rw [list_held]
+  refine Nat.le_trans (flush_held _) ?_
+  split
+  · exact hexp
+  · rw [unsent_held]; exact hexp
+
+end Within
+
+/-- **The worker's places are within `batch_max`**, in every state it reaches: attempts out,
+claims out and answers not yet recorded together. -/
+theorem within : (actor (Q := Q) (A := A) (W := W) cfg).Invariant (Within cfg) :=
+  Actor.Inductive.invariant
+    { init := Nat.zero_le _
+      step := fun _ s m h => by
+        cases m with
+        | tick now_ms salt => exact tick_within s now_ms salt h
+        | store r => exact stored_within s r h
+        | ran id lease reply => exact ran_within s id lease reply h
+        | submit x => exact h
+      recover := fun _ _ _ => Nat.zero_le _ }
+
+/-- Every effect of a step that is not the answer to a call to the store is a call to it. -/
+theorem step_calls (s : State) (msg : In Q A W R) (hmsg : ∀ r, msg ≠ .store r) :
+    ∀ e ∈ (step cfg s msg).2, IsCall e := by
+  intro e he
+  cases msg with
+  | tick now salt =>
+    simp only [step, tick, List.mem_append] at he
+    rcases he with he | he
+    · exact flush_effects _ e he
+    · exact list_effects _ e he
+  | store r => exact absurd rfl (hmsg r)
+  | ran id lease reply =>
+    simp only [step, ran] at he
+    split at he <;> exact flushReady_effects _ e he
+  | submit x =>
+    simp only [step, call, List.mem_singleton] at he
+    exact ⟨_, he⟩
+
+/-- Every attempt the worker emits on a message is of the job of a committed claim it reads. -/
+theorem stored_runs (s : State) (msg : In Q A W R) {run : Jobs.Run} {lease : Int64} {w : W} {dl : Nat}
+    (h : Effect.emit (Out.run run lease dl w) ∈ (step cfg s msg).2) :
+    ∃ r j, msg = .store r ∧ r.result = .committed (.inr (.claimed (some j))) ∧ j.run = run ∧ j.work = w := by
+  by_cases hmsg : ∃ r, msg = .store r
+  · obtain ⟨r, rfl⟩ := hmsg
+    rcases stored_effects s r _ h with ⟨j, hres, he⟩ | ⟨c, he⟩
+    · simp only [attempt, Effect.emit.injEq, Out.run.injEq] at he
+      obtain ⟨rfl, -, -, rfl⟩ := he
+      exact ⟨r, j, rfl, hres, rfl, rfl⟩
+    · cases he
+  · obtain ⟨c, he⟩ := step_calls s msg (fun r hr => hmsg ⟨r, hr⟩) _ h
+    cases he
 
 theorem step_effects (s : State) (msg : In Q A W R) : ∀ e ∈ (step cfg s msg).2, ∃ out, e = .emit out := by
   intro e he
-  cases msg with
-  | tick now =>
-    simp only [step, tick, call] at he
-    split at he <;> simp at he <;> exact ⟨_, he⟩
-  | store r =>
-    simp only [step, stored] at he
-    split at he
-    · obtain ⟨j, -, rfl⟩ := List.mem_map.mp he
-      exact ⟨_, rfl⟩
-    · simp at he
-  | ran id lease reply =>
-    simp only [step, ran, call] at he
-    simp at he
-    exact ⟨_, he⟩
-  | submit x =>
-    simp only [step, call] at he
-    simp at he
+  by_cases hmsg : ∃ r, msg = .store r
+  · obtain ⟨r, rfl⟩ := hmsg
+    rcases stored_effects s r e he with ⟨j, -, he⟩ | ⟨c, he⟩
+    · exact ⟨_, he⟩
+    · exact ⟨_, he⟩
+  · obtain ⟨c, he⟩ := step_calls s msg (fun r hr => hmsg ⟨r, hr⟩) e he
     exact ⟨_, he⟩
 
 theorem sends_nil {effs : List (Eff Q A W R)} (h : ∀ e ∈ effs, ∃ out, e = .emit out) :
@@ -214,18 +439,17 @@ theorem armed_nil {effs : List (Eff Q A W R)} (h : ∀ e ∈ effs, ∃ out, e = 
   cases ho
 
 variable {D S E : Type} {clients : Outside (sig Q A W R) D} {dbcfg : Db.Config} {start : Db}
-  {svc : Rpc.Server S (Idempotent.Keyed Int64 W) R E} {event : Q → Option E}
+  {svc : Rpc.Server S (Idempotent.Keyed Jobs.Run W) R E} {event : Q → Option E}
 
 omit [DecidableEq R] in
-/-- A committed claim the store's model allows answers jobs every world's table holds. -/
-theorem holding_of_allow (happ : ∀ x, q.Keeps (app x)) {s s' : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
-    {r : Db.Reply (A ⊕ Ans W)} {js : List (Job W)} (hw : WorldHolds (handler cfg q app) (Claims q) s)
-    (hs : s.allow (handler cfg q app) r = some s') (hr : r.result = .committed (.inr (.claimed js))) :
-    ∀ j ∈ js, Db.Holds (handler cfg q app) (Holding q j.id j.work) s' := by
+/-- A committed claim the store's model allows answers a job every world's table holds. -/
+theorem holding_of_allow (happ : ∀ c x, q.Keeps (app.txnAt c x)) {s s' : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
+    {r : Db.Reply (A ⊕ Ans W)} {j : Job W} (hw : WorldHolds (handler cfg q app) ctxs (Claims q) s)
+    (hs : s.allow (handler cfg q app) ctxs r = some s') (hr : r.result = .committed (.inr (.claimed (some j)))) :
+    Db.Holds (handler cfg q app) ctxs (Holding q j.run j.work) s' := by
   obtain ⟨rid, res⟩ := r
   simp only at hr
   subst hr
-  intro j hj
   simp only [State.allow] at hs
   split at hs
   · cases hs
@@ -237,14 +461,14 @@ theorem holding_of_allow (happ : ∀ x, q.Keeps (app x)) {s s' : Db.State (Q ⊕
     obtain ⟨v, hv, u, hu, hans⟩ := hw'
     obtain ⟨hdone, hdb⟩ := World.answer_committed hans
     obtain ⟨hF, hc⟩ := hw v hv u hu
-    have : Holding q j.id j.work w.db := hdb ▸ ⟨hF, hc _ hdone js rfl j hj⟩
-    exact World.expand_inv (holding_preserves happ j.id j.work) _ w this w' hw''
+    have : Holding q j.run j.work w.db := hdb ▸ ⟨hF, hc _ hdone j rfl⟩
+    exact World.expand_inv (holding_preserves happ j.run j.work) _ w this w' hw''
 
 /-- What the worker's outsides allow keeps what the store holds in every world. -/
 theorem holds_allow {I : Db → Prop} (hI : Preserves (handler cfg q app) I)
     {d d' : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S} {x : In Q A W R}
-    (hallow : (world clients dbcfg (handler cfg q app) start svc event).allow d x = some d')
-    (hd : Db.Holds (handler cfg q app) I d.1.2) : Db.Holds (handler cfg q app) I d'.1.2 := by
+    (hallow : (world clients dbcfg (handler cfg q app) start svc event ctxs).allow d x = some d')
+    (hd : Db.Holds (handler cfg q app) ctxs I d.1.2) : Db.Holds (handler cfg q app) ctxs I d'.1.2 := by
   simp only [world, Outside.both] at hallow
   split at hallow
   · obtain ⟨d₁, hd₁, rfl⟩ := Option.map_eq_some_iff.mp hallow
@@ -260,9 +484,9 @@ theorem holds_allow {I : Db → Prop} (hI : Preserves (handler cfg q app) I)
 
 /-- Which outside an input went to, and what it left the store's model. -/
 theorem allow_cases {d d' : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S} {x : In Q A W R}
-    (hallow : (world clients dbcfg (handler cfg q app) start svc event).allow d x = some d') :
+    (hallow : (world clients dbcfg (handler cfg q app) start svc event ctxs).allow d x = some d') :
     d'.1.2 = d.1.2 ∧ (∀ r, x ≠ .store r) ∨
-      ∃ r, x = .store r ∧ d.1.2.allow (handler cfg q app) r = some d'.1.2 := by
+      ∃ r, x = .store r ∧ d.1.2.allow (handler cfg q app) ctxs r = some d'.1.2 := by
   simp only [world, Outside.both] at hallow
   split at hallow
   · obtain ⟨d₁, hd₁, rfl⟩ := Option.map_eq_some_iff.mp hallow
@@ -286,26 +510,26 @@ theorem allow_cases {d d' : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.Sta
 
 theorem holds_observe {I : Db → Prop} (hI : Preserves (handler cfg q app) I) (out : Out Q W)
     {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S}
-    (hd : Db.Holds (handler cfg q app) I d.1.2) :
-    Db.Holds (handler cfg q app) I ((world clients dbcfg (handler cfg q app) start svc event).observe d out).1.2 := by
+    (hd : Db.Holds (handler cfg q app) ctxs I d.1.2) :
+    Db.Holds (handler cfg q app) ctxs I ((world clients dbcfg (handler cfg q app) start svc event ctxs).observe d out).1.2 := by
   simp only [world, Outside.both, Db.outside]
   split
   · exact observe_holds dbcfg hI _ hd
   · exact hd
 
-theorem worlds_observe (happ : ∀ x, q.Keeps (app x)) (out : Out Q W)
+theorem worlds_observe (happ : ∀ c x, q.Keeps (app.txnAt c x)) (out : Out Q W)
     {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S}
-    (hd : WorldHolds (handler cfg q app) (Claims q) d.1.2) :
-    WorldHolds (handler cfg q app) (Claims q)
-      ((world clients dbcfg (handler cfg q app) start svc event).observe d out).1.2 := by
+    (hd : WorldHolds (handler cfg q app) ctxs (Claims q) d.1.2) :
+    WorldHolds (handler cfg q app) ctxs (Claims q)
+      ((world clients dbcfg (handler cfg q app) start svc event ctxs).observe d out).1.2 := by
   simp only [world, Outside.both, Db.outside]
   split
   · exact (claims_inv happ).observe dbcfg _ hd
   · exact hd
 
-theorem inv_beside (happ : ∀ x, q.Keeps (app x)) (hstart : q.Functional start) (env : EnvModel (sig Q A W R)) :
-    (world clients dbcfg (handler cfg q app) start svc event).Beside (system cfg) env
-      (Inv (cfg := cfg) (q := q) (app := app)) where
+theorem inv_beside (happ : ∀ c x, q.Keeps (app.txnAt c x)) (hstart : q.Functional start) (env : EnvModel (sig Q A W R)) :
+    (world clients dbcfg (handler cfg q app) start svc event ctxs).Beside (system cfg) env
+      (Inv (cfg := cfg) (q := q) (app := app) (ctxs := ctxs)) where
   blank := by
     refine ⟨?_, by simp [SysState.blank], by simp [SysState.blank], rfl⟩
     intro w hw w' hw'
@@ -321,27 +545,27 @@ theorem inv_beside (happ : ∀ x, q.Keeps (app x)) (hstart : q.Functional start)
       cases this
   input c d x d' h hallow := by
     have hold : ∀ {I : Db → Prop}, Preserves (handler cfg q app) I →
-        Db.Holds (handler cfg q app) I d.1.2 → Db.Holds (handler cfg q app) I d'.1.2 :=
+        Db.Holds (handler cfg q app) ctxs I d.1.2 → Db.Holds (handler cfg q app) ctxs I d'.1.2 :=
       fun hI hd => holds_allow hI hallow hd
     rcases allow_cases hallow with ⟨hsame, hx⟩ | ⟨r, rfl, hs⟩
-    · refine ⟨hsame ▸ h.worlds, fun e he r js hm hres j hj => ?_,
+    · refine ⟨hsame ▸ h.worlds, fun e he r j hm hres => ?_,
         fun id lease dl w ho => hold (holding_preserves happ id w) (h.outbox id lease dl w ho), h.timers⟩
       rcases List.mem_append.mp he with he | he
-      · exact hold (holding_preserves happ _ _) (h.replies e he r js hm hres j hj)
+      · exact hold (holding_preserves happ _ _) (h.replies e he r j hm hres)
       · simp only [List.mem_singleton] at he
         subst he
         exact absurd hm (hx r)
-    · refine ⟨(claims_inv happ).allow h.worlds hs, fun e he r' js hm hres j hj => ?_,
+    · refine ⟨(claims_inv happ).allow h.worlds hs, fun e he r' j hm hres => ?_,
         fun id lease dl w ho => hold (holding_preserves happ id w) (h.outbox id lease dl w ho), h.timers⟩
       rcases List.mem_append.mp he with he | he
-      · exact hold (holding_preserves happ _ _) (h.replies e he r' js hm hres j hj)
+      · exact hold (holding_preserves happ _ _) (h.replies e he r' j hm hres)
       · simp only [List.mem_singleton] at he
         subst he
         obtain rfl : r = r' := by simpa using hm
-        exact holding_of_allow happ h.worlds hs hres j hj
+        exact holding_of_allow happ h.worlds hs hres
   output c d out h hout := by
-    refine ⟨worlds_observe happ out h.worlds, fun e he r js hm hres j hj =>
-      holds_observe (holding_preserves happ _ _) out (h.replies e he r js hm hres j hj),
+    refine ⟨worlds_observe happ out h.worlds, fun e he r j hm hres =>
+      holds_observe (holding_preserves happ _ _) out (h.replies e he r j hm hres),
       fun id lease dl w ho => holds_observe (holding_preserves happ _ _) out
         (h.outbox id lease dl w (List.mem_of_mem_erase ho)), h.timers⟩
   step c d i msg _ h hpending ctx := by
@@ -353,9 +577,9 @@ theorem inv_beside (happ : ∀ x, q.Keeps (app x)) (hstart : q.Functional start)
     refine ⟨h.worlds, fun e he => h.replies e (by simpa using he), fun id lease dl w ho => ?_, by simp [h.timers]⟩
     rcases List.mem_append.mp ho with ho | ho
     · exact h.outbox id lease dl w ho
-    · obtain ⟨r, js, rfl, hres, j, hj, rfl, rfl⟩ := stored_runs (cfg := cfg) (c.state ()) msg (Effect.mem_emits.mp ho)
+    · obtain ⟨r, j, rfl, hres, rfl, rfl⟩ := stored_runs (cfg := cfg) (c.state ()) msg (Effect.mem_emits.mp ho)
       rcases hpending with ⟨src, he⟩ | hm
-      · exact h.replies _ he r js rfl hres j hj
+      · exact h.replies _ he r j rfl hres
       · rw [h.timers] at hm; cases hm
   recover c d i h t := by
     cases i
@@ -373,24 +597,24 @@ environment model, beside any clients, the store's model with the application's 
 beside the worker's, and any service: every attempt the worker hands over is of a job, with that
 job's work, in every database the store may hold, also once any call still outstanding or lost
 takes effect. -/
-theorem committed_only (happ : ∀ x, q.Keeps (app x)) (hstart : q.Functional start)
+theorem committed_only (happ : ∀ c x, q.Keeps (app.txnAt c x)) (hstart : q.Functional start)
     (env : EnvModel (sig Q A W R)) {events : List (Event (sig Q A W R))}
     {c : SysState (system (Q := Q) (A := A) (W := W) cfg)}
     (hrun : (SysState.init (system cfg) env).run env events = some c)
     {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S}
-    (hd : (world clients dbcfg (handler cfg q app) start svc event).after events = some d) :
-    ∀ id lease dl w, Event.output (Out.run id lease dl w) ∈ events →
-      Db.Holds (handler cfg q app) (Holding q id w) d.1.2 := by
+    (hd : (world clients dbcfg (handler cfg q app) start svc event ctxs).after events = some d) :
+    ∀ run lease dl w, Event.output (Out.run run lease dl w) ∈ events →
+      Db.Holds (handler cfg q app) ctxs (Holding q run w) d.1.2 := by
   have hb := inv_beside (clients := clients) (dbcfg := dbcfg) (svc := svc) (event := event) (cfg := cfg)
-    happ hstart env
-  refine ((world clients dbcfg (handler cfg q app) start svc event).run_induction
-    (P := fun events c d => Inv (cfg := cfg) (q := q) (app := app) c d ∧
+    (ctxs := ctxs) happ hstart env
+  refine ((world clients dbcfg (handler cfg q app) start svc event ctxs).run_induction
+    (P := fun events c d => Inv (cfg := cfg) (q := q) (app := app) (ctxs := ctxs) c d ∧
       ∀ id lease dl w, Event.output (Out.run id lease dl w) ∈ events →
-        Db.Holds (handler cfg q app) (Holding q id w) d.1.2)
+        Db.Holds (handler cfg q app) ctxs (Holding q id w) d.1.2)
     ⟨hb.init, by simp⟩ ?_ hrun hd).2
   intro evs c d ev c' d' hc ⟨hinv, hran⟩ hstep hsee
-  have hkeep : ∀ id w, Db.Holds (handler cfg q app) (Holding q id w) d.1.2 →
-      Db.Holds (handler cfg q app) (Holding q id w) d'.1.2 := by
+  have hkeep : ∀ id w, Db.Holds (handler cfg q app) ctxs (Holding q id w) d.1.2 →
+      Db.Holds (handler cfg q app) ctxs (Holding q id w) d'.1.2 := by
     intro id w hh
     cases ev with
     | input x => exact holds_allow (holding_preserves happ id w) hsee hh
@@ -407,29 +631,77 @@ theorem committed_only (happ : ∀ x, q.Keeps (app x)) (hstart : q.Functional st
     exact hkeep id w (hinv.outbox id lease dl w (SysState.step_output.mp hstep).1)
 
 /-- **What the service may have had, committed.** Behind a service that honours keys, every
-effect the service may have had is under the key of a job, and of that job's work, in every
-database the store may hold. -/
-theorem slots_held {S' : Type} (happ : ∀ x, q.Keeps (app x)) (hstart : q.Functional start)
-    (env : EnvModel (sig Q A W R)) {inner : Rpc.Server S' W R E} {refusal : R → Bool}
+effect the service may have had is under the key of a run of a job, and of that job's work, in
+every database the store may hold, and a job that runs once is still at that run. -/
+theorem slots_held {S' M : Type} [DecidableEq M] (happ : ∀ c x, q.Keeps (app.txnAt c x))
+    (hstart : q.Functional start) (env : EnvModel (sig Q A W R)) {inner : Rpc.Server S' W M E}
+    {refusal : M → Bool} {read : R → Rpc.Reply M}
     {events : List (Event (sig Q A W R))} {c : SysState (system (Q := Q) (A := A) (W := W) cfg)}
     (hrun : (SysState.init (system cfg) env).run env events = some c)
-    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Int64 W R S')}
-    (hd : (world clients dbcfg (handler cfg q app) start (Idempotent.server inner refusal) event).after events = some d) :
-    ∀ slot ∈ d.2.server.slots, ∃ id, slot.key = some id ∧
-      Db.Holds (handler cfg q app) (Holding q id slot.request) d.1.2 := by
+    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Jobs.Run W M S')}
+    (hd : (world clients dbcfg (handler cfg q app) start ((Idempotent.server inner refusal).read read) event
+      ctxs).after events = some d) :
+    ∀ slot ∈ d.2.server.slots, ∃ run, slot.key = some run ∧
+      Db.Holds (handler cfg q app) ctxs (Holding q run slot.request) d.1.2 := by
   have hc := committed_only (cfg := cfg) happ hstart env hrun hd
-  have hh := Idempotent.holds (runPort event) inner refusal
-    (fun r => ∃ id, r.1 = some id ∧ Db.Holds (handler cfg q app) (Holding q id r.2) d.1.2)
+  have hh := Idempotent.holds ((runPort event).read read) inner refusal
+    (fun r => ∃ id, r.1 = some id ∧ Db.Holds (handler cfg q app) ctxs (Holding q id r.2) d.1.2)
     (fun out hout call hcall => by
       have hout := (List.mem_filter.mp hout).1
       cases out with
       | run id lease dl w =>
-        simp only [runPort, Option.some.injEq] at hcall
+        simp only [Rpc.Port.read, runPort, Option.some.injEq] at hcall
         subst hcall
         exact ⟨id, rfl, hc id lease dl w hout⟩
-      | store _ => simp [runPort] at hcall)
-    (Outside.after_both _ _ _ hd).2
+      | store _ => simp [Rpc.Port.read, runPort] at hcall)
+    (Rpc.outside_read .. ▸ (Outside.after_both _ _ _ hd).2)
   intro slot hslot
   exact hh.2 (slot.key, slot.request) (List.mem_map.mpr ⟨slot, hslot, rfl⟩)
+
+/-- **At most once for each job.** Where no job of the table runs again (`Queue.Once`), at most
+one effect a service that honours keys may have had is of each job. -/
+theorem once_per_job {S' M : Type} [DecidableEq M] (happ : ∀ c x, q.Keeps (app.txnAt c x))
+    (honce : ∀ c x, q.KeepsFixed Queue.Once (app.txnAt c x)) (hstart : q.Functional start)
+    (hstart' : q.Fixed Queue.Once start) (env : EnvModel (sig Q A W R)) {inner : Rpc.Server S' W M E}
+    {refusal : M → Bool} {read : R → Rpc.Reply M}
+    {events : List (Event (sig Q A W R))} {c : SysState (system (Q := Q) (A := A) (W := W) cfg)}
+    (hrun : (SysState.init (system cfg) env).run env events = some c)
+    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State (Idempotent.State Jobs.Run W M S')}
+    (hd : (world clients dbcfg (handler cfg q app) start ((Idempotent.server inner refusal).read read) event
+      ctxs).after events = some d) (id : Int64) :
+    (d.2.server.slots.filter fun slot => slot.key.any (·.job == id)).length ≤ 1 := by
+  have hslots := slots_held (cfg := cfg) happ hstart env hrun hd
+  have hstore := (Outside.after_both _ _ _ (Outside.after_both _ _ _ hd).1).2
+  have hpre : Preserves (handler cfg q app) (q.Fixed Queue.Once) := by
+    intro c x db a db' hP hrun
+    cases x with
+    | inl x => exact Queue.KeepsFixed.map _ (honce c x) db a db' hP hrun
+    | inr r =>
+      obtain ⟨b, hb, -⟩ := Queue.run_map _ _ hrun
+      exact Queue.handler_fixed Queue.once_stable cfg.jobs r db b db' hP hb
+  have hfixed := Db.invariant dbcfg storePort hstart' hpre hstore
+  obtain ⟨w, hw⟩ := List.exists_mem_of_ne_nil _ (Db.worlds_ne_nil dbcfg storePort hstore)
+  have hself := expand_self (h := handler cfg q app) (ctxs := ctxs) w w.fuel
+  have hof : ∀ slot ∈ d.2.server.slots, slot.key.any (·.job == id) →
+      q.Functional w.db ∧ ∃ j ∈ q.jobs w.db, j.id = id ∧ slot.key = some j.run := by
+    intro slot hslot hid
+    obtain ⟨run, hkey, hh⟩ := hslots slot hslot
+    obtain ⟨hF, j, hj, hjob, -, hruns⟩ := hh w hw w hself
+    simp only [hkey, Option.any_some, beq_iff_eq] at hid
+    have hzero : j.every_ms = 0 := hfixed w hw w hself j hj
+    refine ⟨hF, j, hj, hjob.trans hid, ?_⟩
+    rw [hkey, Job.run, hjob, hruns (by simp [hzero])]
+  cases hfilter : d.2.server.slots.filter (fun slot => slot.key.any (·.job == id)) with
+  | nil => simp
+  | cons s _ =>
+    have hs : s ∈ d.2.server.slots.filter (fun slot => slot.key.any (·.job == id)) := by simp [hfilter]
+    obtain ⟨hs, hsid⟩ := List.mem_filter.mp hs
+    obtain ⟨hF, j, hj, hid, hkey⟩ := hof s hs hsid
+    rw [← hfilter]
+    refine Nat.le_trans ?_ (once_each clients dbcfg (handler cfg q app) start inner refusal read hd j.run)
+    rw [← List.countP_eq_length_filter, ← List.countP_eq_length_filter]
+    refine List.countP_mono_left fun x hx hxid => ?_
+    obtain ⟨-, j', hj', hid', hkey'⟩ := hof x hx hxid
+    simp [hkey', hF j' hj' j hj (hid'.trans hid.symm)]
 
 end Lanes.Db.Worker

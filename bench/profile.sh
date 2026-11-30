@@ -5,6 +5,8 @@
 #   syscalls   system calls per request, from strace -c -f
 #   callgrind  instructions per request by function, from valgrind --tool=callgrind
 #   perf       context switches per request and where the CPU goes, from perf ($PERF, or perf)
+#   sample     where the CPU goes on macOS, from sample's call stacks (sample_shares.py); the
+#              report is left in results/
 #
 # <server> is a name of run.sh (go, tcp, std, lanes, lanes-io, ...). Build with run.sh first.
 set -euo pipefail
@@ -17,11 +19,19 @@ SECONDS_EACH=${4:-5}
 PORT=$((18900 + RANDOM % 50))
 SCRATCH=$(mktemp -d /tmp/lanesprofile.XXXXXX)
 pid=
-trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; rm -rf "$SCRATCH"' EXIT
+trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; stop_postgres; rm -rf "$SCRATCH"' EXIT
 server_argv "$NAME" "$PORT" "$SCRATCH"
+db_pid=0
+if uses_db "$NAME"; then start_postgres "$SCRATCH/pg" env; fi
 
 load() {
-  .build/load -addr "127.0.0.1:$PORT" -c "$CONNS" -d "${SECONDS_EACH}s" -warmup 1s "$@"
+  .build/load -addr "127.0.0.1:$PORT" -path "$(server_path "$NAME")" -c "$CONNS" \
+    -d "${SECONDS_EACH}s" -warmup 1s "$@"
+}
+
+# The process's user and system CPU seconds so far, from ps's min:sec.hundredths.
+cpu_seconds() {
+  ps -o utime= -o stime= -p "$1" | awk '{split($1, u, ":"); split($2, s, ":"); print u[1] * 60 + u[2], s[1] * 60 + s[2]}'
 }
 
 thread_ticks() {
@@ -100,8 +110,27 @@ case $WHAT in
     "$perf" report -i "$SCRATCH/perf.data" --no-children --sort dso,sym --stdio -g none 2> /dev/null \
       | grep '%' | head -40
     ;;
+  sample)
+    "${SERVER[@]}" > /dev/null 2>&1 &
+    pid=$!
+    wait_port "$PORT" || { echo "the server did not start" >&2; exit 1; }
+    load -pid "$pid" -db-pid "$db_pid" > "$SCRATCH/load.txt" &
+    lpid=$!
+    sleep 2
+    mkdir -p results
+    report=results/sample-$NAME-$CONNS.txt
+    read -r user_before system_before <<<"$(cpu_seconds "$pid")"
+    began=$(python3 -c 'import time; print(time.time())')
+    sample "$pid" $((SECONDS_EACH - 2)) 1 -file "$report" > /dev/null 2>&1
+    ended=$(python3 -c 'import time; print(time.time())')
+    read -r user_after system_after <<<"$(cpu_seconds "$pid")"
+    wait "$lpid"
+    cat "$SCRATCH/load.txt"
+    python3 sample_shares.py "$report" "$(echo "$ended - $began" | bc)" \
+      "$(echo "$user_after - $user_before" | bc)" "$(echo "$system_after - $system_before" | bc)"
+    ;;
   *)
-    echo "usage: ./profile.sh threads|syscalls|callgrind|perf <server> [conns] [seconds]" >&2
+    echo "usage: ./profile.sh threads|syscalls|callgrind|perf|sample <server> [conns] [seconds]" >&2
     exit 2
     ;;
 esac

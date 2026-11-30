@@ -78,7 +78,7 @@ if the cookie is signed with a key of the site's and has not expired when the re
 and no cookie, so none enters the system. -/
 def prepare (s : Settings) (r : Request) : Request :=
   let kept := r.headers.filter fun (name, _) => name != "cookie" && name != memberHeader
-  let member := (r.cookie? s.cookieName).bind (Auth.verify s.keys "session" (arrived_s r))
+  let member := (r.cookie? s.cookieName).bind (Auth.verify s.keys { name := "session" } (arrived_s r))
   { r with headers := kept ++ (member.map (memberHeader, ·)).toList }
 
 def member? (r : Request) : Option String := r.header? memberHeader
@@ -143,7 +143,7 @@ def home : Response := .redirect (Routes.home.link ())
 /-- A form that changes something: from a member, with the member's form token, from this
 origin. -/
 def signed (s : Settings) (id : ReqId) (r : Request) (f : Request → Except Response Action) :
-    Except Response In :=
+    Except Response (Db.Relay.In Asked Answer) :=
   match member? r with
   | none => .error home
   | some member =>
@@ -162,10 +162,10 @@ def signIn (s : Settings) (r : Request) : Response :=
   | none => page (Message "Not found" "There is no such page.") 404
   | some who => match admitted s who with
     | some member =>
-      home.setCookie (cookie s (Auth.sign s.keys "session" (arrived_s r + s.session_s) member))
+      home.setCookie (cookie s (Auth.sign s.keys { name := "session" } (arrived_s r + s.session_s) member))
     | none => page (Message "Not a member" "This site is for its members only.") 403
 
-def decode (s : Settings) (id : ReqId) (r : Request) : Except Response In :=
+def decode (s : Settings) (id : ReqId) (r : Request) : Except Response (Db.Relay.In Asked Answer) :=
   (dispatch [
     Routes.home.handle fun () r => match member? r with
       | some member => .ok (.request id ⟨member, .list⟩)
@@ -175,11 +175,13 @@ def decode (s : Settings) (id : ReqId) (r : Request) : Except Response In :=
     Routes.cancel.handle fun n r => signed s id r fun _ => .ok (.cancel (Int64.ofNat n))
   ] r).getD (.error (page (Message "Not found" "There is no such page.") 404))
 
-def bridge (s : Settings) : Bridge sig where
+def bridge (s : Settings) : Bridge (Db.Relay.sig Asked Answer) where
   decode := decode s
   encode
     | .answered n a => some (n, page (Page s a))
-    | .failed n => some (n, page (Message "Not now" "The reminders are not available; try again.") 503)
+    | .failed n => some (n, page (Message "Not now" "Nothing was changed. Try again.") 503)
+    | .unknown n =>
+      some (n, page (Message "Not known" "The reminders may or may not have changed. Look at them before trying again.") 504)
     | .call _ => none
   prepare := prepare s
 

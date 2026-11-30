@@ -106,6 +106,7 @@ def homes : List (String × Package) := [
   ("Lanes/Lib/Mail/Outbox.lean", .web),
   ("Lanes/Lib/Mail/Sound.lean", .web),
   ("Lanes/Semantics/Front.lean", .web),
+  ("Lanes/Semantics/Relay.lean", .web),
   ("Lanes/Testing/", .web),
   ("Lanes/Testing.lean", .web),
   ("Lanes.lean", .umbrella),

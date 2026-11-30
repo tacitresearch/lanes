@@ -52,7 +52,7 @@ def roomDecode (id : ReqId) (r : Http.Request) : Except Http.Response In :=
   | some (.closed socket code) => .ok (.left id socket code)
   | none => if r.path == ["chat"] then .ok (.join id) else .error (.text "not found\n" 404)
 
-def ws : WebSocket.Server := { wants := (·.path == ["chat"]) }
+def ws : WebSocket.Server := { wants := (·.path == ["chat"]), config := { close_ms := 500 } }
 
 def bridge : Bridge sig := ws.bridge { decode := roomDecode, encode := some }
 
@@ -94,6 +94,17 @@ def opened (cfg : Session.Config := {}) : Session × List Upgrade.Action :=
 
 def closeCode (f : Frame) : Nat := f.payload[0]!.toNat * 256 + f.payload[1]!.toNat
 
+def bytesOf (n : Nat) : ByteArray := ⟨(Array.range n).map (·.toUInt8)⟩
+
+/-- Whether `fragments` writes `n` bytes as frames a client reads back as those bytes: each at
+most `cap`, the first with the opcode, the others continuations, only the last final. -/
+def fragmentsRead (cap n : Nat) : Bool :=
+  let fs := framesOf (Session.fragments cap .binary (bytesOf n))
+  fs.foldl (fun (acc : ByteArray) (f : Frame) => acc ++ f.payload) .empty == bytesOf n
+    && fs.all (·.payload.size ≤ cap)
+    && fs.map (·.opcode) == .binary :: List.replicate (fs.length - 1) .continuation
+    && fs.map (·.fin) == List.replicate (fs.length - 1) false ++ [true]
+
 def sessionTests : List (String × Bool) :=
   let (_, hello) := opened
   let helloText := (String.fromUTF8? (writes hello)).getD ""
@@ -109,6 +120,9 @@ def sessionTests : List (String × Bool) :=
   let (_, long) := run small (opened small).1 [(1, .sent), (2, .pushed (WebSocket.text (String.ofList (List.replicate 500 'x'))))]
   let tight : Session.Config := { outbox_max := 100 }
   let (_, over) := run tight (opened tight).1 [(2, .pushed (WebSocket.text (String.ofList (List.replicate 200 'x'))))]
+  let room : Session.Config := { outbox_max := 12 }
+  let (_, fits) := run room (opened room).1 [(1, .sent), (2, .pushed (WebSocket.text "0123456789"))]
+  let (_, spills) := run room (opened room).1 [(1, .sent), (2, .pushed (WebSocket.text "0123456789a"))]
   let (_, refused) := run {} (opened).1 [(1, .sent), (2, .received (masked .text "x".toUTF8)),
     (3, .answered 0 (.text "no" 403))]
   let (_, quiet) := run {} (opened).1 [(1, .sent), (20001, .tick)]
@@ -136,6 +150,11 @@ def sessionTests : List (String × Bool) :=
       fs.length == 3 && fs.all (·.payload.size ≤ 200) && (fs.map (·.fin)) == [false, false, true]
         && (fs.map (·.opcode)) == [.text, .continuation, .continuation]
         && (fs.foldl (fun (acc : ByteArray) (f : Frame) => acc ++ f.payload) .empty).size == 500),
+    ("websocket session: a message of every size up to three frames and a byte is read back from its fragments",
+      [1, 2, 125, 126].all fun cap => (List.range (3 * cap + 2)).all (fragmentsRead cap)),
+    ("websocket session: a message that fills outbox_max is written whole, and one a byte longer closes the socket 1008",
+      (framesOf (writes fits)).map (·.payload) == ["0123456789".toUTF8]
+        && (framesOf (writes spills)).map closeCode == [policyViolation]),
     ("websocket session: a peer too slow to take what is sent is closed 1008",
       (framesOf (writes over)).any (fun f => f.opcode == .close && closeCode f == policyViolation)),
     ("websocket session: a message the system refuses closes the socket 1008",
@@ -246,7 +265,8 @@ closes. -/
 def python (port : UInt16) (name : String → String) : IO (List (String × Bool)) := do
   let cache := (← IO.getEnv "LANES_ORACLE_CACHE").getD ".lake/oracles"
   let exe : System.FilePath := s!"{cache}/venv/websockets/bin/python"
-  unless ← exe.pathExists do return []
+  unless ← exe.pathExists do
+    return ← Lanes.Testing.skip (name "websocket live: Python's websockets client") .python
   let out ← IO.Process.output
     { cmd := exe.toString, args := #["-I", "oracles/websockets/live.py", toString port] }
   return [(name "websocket live: Python's websockets client talks to the server",
@@ -292,8 +312,12 @@ def liveTest (ioThreads : Nat) : Async (List (String × Bool)) := do
   let (d, _) ← openPeer port (handshake)
   d.send .text "still here".toUTF8
   let dHere ← d.until (isText "still here")
-  server.stop
+  let stopping ← async server.stop
   let away ← d.until (·.opcode == .close)
+  let ended ← within 5000 do
+    let ended ← d.ends
+    await stopping
+    return ended
   return [
     (name "websocket live: the server answers the handshake 101 with RFC 6455's key",
       headA.startsWith "HTTP/1.1 101" && (headA.splitOn "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=").length == 2),
@@ -314,7 +338,9 @@ def liveTest (ioThreads : Nat) : Async (List (String × Bool)) := do
     (name "websocket live: requests that do not switch are served as before",
       plain.startsWith "HTTP/1.1 404"),
     (name "websocket live: stopping the server closes an open socket 1001",
-      dHere.isSome && away.any (closeCode · == goingAway))] ++ py
+      dHere.isSome && away.any (closeCode · == goingAway)),
+    (name "websocket live: a socket whose peer does not answer its close is ended at close_ms, \
+      and stop returns", ended == some true)] ++ py
 
 def tests : List (String × Bool) := sessionTests ++ connTests
 

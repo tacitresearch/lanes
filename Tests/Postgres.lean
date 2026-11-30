@@ -214,6 +214,29 @@ def vectorTests : List (String × Bool) :=
       Table.over .commit .committed && Table.over .rollback .ok && Table.over (.read 1) .failed
         && Table.over (.read 1) .unknown && !Table.over (.read 1) (.value none) && !Table.over .begin .ok) ]
 
+/-- What a ready connection answers a statement whose reply is `rows`, each a row of one value,
+and whether it is then ready for the next request. -/
+def replyTo (cfg : Conn.Config) (rows : List String) : List Conn.Action × Bool :=
+  let (c, _) := Conn.submit cfg 1 (.statement { sql := "SELECT v FROM t" }) { phase := .ready }
+  let reply := rows.map (fun v => Backend.dataRow [some v.toUTF8])
+    ++ [.commandComplete s!"SELECT {rows.length}", .readyForQuery .idle]
+  let (c, actions) := Conn.step cfg c (.received (reply.foldl (fun acc m => acc ++ m.encode) .empty))
+  (actions, c.reusable)
+
+def replyTests : List (String × Bool) :=
+  let cfg : Conn.Config := { user := "u", database := "d", rows_max := 3, replyBytes_max := 24 }
+  let rows (vs : List String) : Reply := .rows { rows := vs.map fun v => [some v], tag := s!"SELECT {vs.length}" }
+  [ ("postgres: a row's bytes are each value's four bytes of length and its bytes",
+      Conn.rowBytes [some "abcd", none, some ""] == 16),
+    ("postgres: a reply of replyBytes_max bytes of rows is answered, and of one more is too large",
+      replyTo cfg ["abcd", "efgh", "ijkl"] == ([.reply 1 (rows ["abcd", "efgh", "ijkl"])], true)
+        && replyTo cfg ["abcd", "efgh", "ijklm"] == ([.reply 1 .tooLarge], true)),
+    ("postgres: after the row that passes replyBytes_max the rest are read and dropped, and the connection is ready",
+      replyTo { cfg with rows_max := 9 } ["abcdefghijklmnopqrstuvwxyz", "a", "b", "c"] == ([.reply 1 .tooLarge], true)),
+    ("postgres: a reply of more rows than rows_max is too large",
+      replyTo cfg ["a", "b", "c"] == ([.reply 1 (rows ["a", "b", "c"])], true)
+        && replyTo cfg ["a", "b", "c", "d"] == ([.reply 1 .tooLarge], true)) ]
+
 /-- This client's session replayed: the server's writes received as they came, and each request
 submitted where the recording has the client send it. What the connection sends, all of it,
 must be the bytes the recording has the client send. -/
@@ -355,10 +378,9 @@ def tlsTests : List (String × Bool) :=
 
 /-- The certificate's signature algorithm, and the hash RFC 5929 takes for it. -/
 def endPointTests : List (String × Bool) :=
-  let cert (oid : List UInt8) : ByteArray :=
-    let tlv (tag : UInt8) (body : List UInt8) := tag :: body.length.toUInt8 :: body
-    ⟨(tlv 0x30 (tlv 0x30 [2, 1, 0] ++ tlv 0x30 (tlv 6 oid ++ [5, 0]) ++ tlv 3 [0, 1])).toArray⟩
-  let pkcs1 (n : UInt8) := Certificate.pkcs1 ++ [n]
+  let cert (oid : List Nat) : ByteArray :=
+    (Der.sequence [.sequence [.int 0], .sequence [.oid oid, .null], .bits { bytes := [1] }]).encode
+  let pkcs1 (n : Nat) := Certificate.pkcs1 ++ [n]
   [ ("certificate: the hash of tls-server-end-point is the signature's, SHA-256 for MD5 and SHA-1",
       Certificate.hashOf (pkcs1 11) == some .sha256 && Certificate.hashOf (pkcs1 5) == some .sha256
         && Certificate.hashOf (pkcs1 4) == some .sha256 && Certificate.hashOf (pkcs1 12) == some .sha384
@@ -367,14 +389,34 @@ def endPointTests : List (String × Bool) :=
         && Certificate.hashOf (Certificate.ecdsa ++ [3, 3]) == some .sha384
         && Certificate.hashOf (Certificate.ecdsa ++ [3, 4]) == some .sha512
         && Certificate.hashOf (Certificate.ecdsa ++ [1]) == some .sha256
-        && Certificate.hashOf (pkcs1 10) == none && Certificate.hashOf [0x2b, 0x65, 0x70] == none),
+        && Certificate.hashOf (pkcs1 10) == none && Certificate.hashOf [1, 3, 101, 112] == none),
     ("certificate: the signature algorithm is read from the outer SEQUENCE",
       Certificate.signatureAlgorithm (cert (pkcs1 12)) == some (pkcs1 12)
         && Certificate.endPoint (cert (pkcs1 12)) == some (Sha512.hash384 (cert (pkcs1 12)))
         && Certificate.endPoint (cert (pkcs1 11)) == some (Sha256.hash (cert (pkcs1 11)))
-        && Certificate.endPoint (cert [0x2b, 0x65, 0x70]) == none
+        && Certificate.endPoint (cert [1, 3, 101, 112]) == none
         && Certificate.endPoint .empty == none
-        && Certificate.endPoint ((cert (pkcs1 11)).extract 0 10) == none) ]
+        && Certificate.endPoint ((cert (pkcs1 11)).extract 0 10) == none
+        && Certificate.endPoint ((cert (pkcs1 11)).push 0) == none),
+    ("certificate: the signature algorithm is read from bytes written by hand",
+      let der : ByteArray := ⟨#[0x30, 0x18, 0x30, 0x03, 0x02, 0x01, 0x00, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48,
+        0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b, 0x05, 0x00, 0x03, 0x02, 0x00, 0x01]⟩
+      Certificate.signatureAlgorithm der == some (pkcs1 11) && cert (pkcs1 11) == der),
+    ("certificate: a tbsCertificate that is not a SEQUENCE has no signature algorithm",
+      let oid := Der.oid (pkcs1 11)
+      Certificate.signatureAlgorithm
+          (Der.sequence [.sequence [], .sequence [oid, .null], .bits { bytes := [1] }]).encode == some (pkcs1 11)
+        && [Der.int 0, .cons ⟨.context, 0⟩ [], .octets []].all fun tbs => Certificate.signatureAlgorithm
+          (Der.sequence [tbs, .sequence [oid, .null], .bits { bytes := [1] }]).encode == none),
+    ("certificate: an object identifier of Der's limit of bytes is read, and one of a byte more is not",
+      let arcs (bytes : Nat) : List Nat := [1, 2] ++ List.replicate (bytes - 1) 1
+      let limit := Der.maxOidBytes
+      Certificate.signatureAlgorithm (cert (arcs limit)) == some (arcs limit)
+        && Certificate.signatureAlgorithm (cert (arcs (limit + 1))) == none
+        && Certificate.signatureAlgorithm (cert (arcs 90000)) == none),
+    ("certificate: a length in more bytes than it takes is not DER, and has no binding",
+      let der := cert (pkcs1 11)
+      der.get! 1 < 128 && Certificate.endPoint (⟨#[0x30, 0x81, der.get! 1]⟩ ++ der.extract 2 der.size) == none) ]
 
 def psqlTests : IO (List (String × Bool)) := do
   let names := ["psql-trust", "psql-cleartext", "psql-md5", "psql-scram", "psql-scram-wrong",

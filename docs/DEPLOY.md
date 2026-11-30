@@ -16,6 +16,38 @@ perform. Each request does what it does to it in one pure transaction, which the
 at once still take effect in some serial order. What an actor may keep is what is safe to lose
 and to differ between instances: a cache, a connection, a request in progress.
 
+Each instance may run a worker of the same jobs table (`Lanes/Db/Worker.lean`). A job is leased
+to one worker at a time (`Queue.claim_stale`), and each worker claims a part of the jobs due
+that its own salt names, so the workers seldom claim the same job. A worker records the answers
+of a round in one transaction, and keeps them until it commits.
+
+An attempt's idempotency key is the name the worker's adapter is given, the job's id and the
+run's number, with colons: `outbox:7:0` (`Jobs.Run.key`). A release that changes the name, or
+the key's form, sends a new key for a job whose attempt was not yet answered, and a receiver
+may then take it twice.
+
+`Jobs.http` puts its key in the header in place of any the call carries, unless `named` gives
+the application's own key, which is sent as it is at a job's first run and with `:` and the
+run's number at a later one. Before keys named runs it kept a key the call carried.
+
+### Moving to keys that name runs
+
+Keys used to be of the job's id alone (`outbox-7`, Stripe's `shop:7`); they are now
+`outbox:7:0` and `shop:7:0`.
+
+- A jobs table needs the column `runs`, and an application refuses to start without it
+  (`Postgres.Typed.prepare`). The examples' first migrations declare it, but a database that
+  already ran them records them by name and never runs them again, so add it in a new
+  migration: `ALTER TABLE <table> ADD COLUMN runs bigint NOT NULL DEFAULT 0`.
+- 0 is right for every row: a job's next attempt is then of run 0, under a key of two colons,
+  which no old key (a prefix with fewer than two colons and the id, or `name:id`) equals.
+- Deploy with no attempt in flight and no one-shot job pending: an old key not yet answered is
+  sent again under the new form, and a receiver may take it twice. A job with a schedule stays
+  pending, so it cannot wait for the table to empty.
+- A schedule whose calls carry a key `k` the application names (`named`) sends `k` as it is at
+  its first run after the move. Every earlier run carried `k` under the old `Call.keyed`, so a
+  receiver that still holds `k` answers that run as a repeat, and it takes no effect.
+
 ## The image
 
 The binary links only the C library: build it with Lake in one stage, and copy it, with the
@@ -36,11 +68,15 @@ COPY --from=build /app/.lake/build/bin/myapp /usr/local/bin/myapp
 COPY --from=build /app/migrations /app/migrations
 WORKDIR /app
 ENV LANES_HOST=0.0.0.0
+ENV LEAN_NUM_THREADS=2
 EXPOSE 8080
 ENTRYPOINT ["myapp", "8080"]
 ```
 
-`ca-certificates` is for TLS to the database and other services (`Tls.Trust.system`).
+- `ca-certificates` is for TLS to the database and other services (`Tls.Trust.system`).
+- `LEAN_NUM_THREADS` is the number of Lean's worker threads. Lean starts one for each core of
+  the machine unless it is set, whatever CPUs the container is given. Set it to the container's
+  CPUs: 2 here, for a container of 2 CPUs ("One process for every 2 cores" below).
 
 ## TLS: at the load balancer, or in the application
 
@@ -86,7 +122,7 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   which what `lanes new` writes passes to `Postgres.Client.fromEnv`; for what it leaves out,
   libpq's variables (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE`, …),
   then a deploy's (`LANES_DB_HOST`, `LANES_DB_PORT`, `LANES_DB_USER`, `LANES_DB_NAME`,
-  `LANES_DB_PASSWORD_FILE`, `LANES_DB_CA`), as `Lanes/Services/Postgres/README.md` says. Give the
+  `LANES_DB_PASSWORD_FILE`, `LANES_DB_CA`, `LANES_DB_PREPARED_MAX`), as `Lanes/Services/Postgres/README.md` says. Give the
   password as a file the platform mounts from its secret store (`LANES_DB_PASSWORD_FILE`), not in
   the URL or a variable a process listing shows. TLS is verified to the host's name unless the
   host is this machine.
@@ -95,6 +131,116 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
 - **Secrets of the application** (a key that signs cookies, a pepper), the same for every
   instance: from the secret store, as a file. A key made by one instance at its start would be
   another instance's stranger.
+
+## A handler's application in the clear uses its cores in one process
+
+An application whose logic is a handler, served by `Postgres.Typed.serve`, runs on loops: one
+thread a core, each with its own connections from clients and to PostgreSQL
+(`ServerConfig.cores`).
+
+- Today that is a deployment whose TLS ends at a load balancer and whose PostgreSQL is on the
+  same machine, or is reached at an IP address with `sslmode=disable` on a private network.
+- A PostgreSQL on another machine is reached with TLS by default, and such a deployment runs on
+  tasks. So does one whose PostgreSQL is given by name, or with several hosts, or whose server
+  has TLS, streams or `arrive`. The next section applies to it.
+- The process says which on standard error at its start: `lanes: serving on 8 loops`, or
+  `lanes: serving on tasks, the relay on a runtime:` and why.
+- The loops are as many as the CPUs the process may use, and at most as many as the pool has
+  connections (`Pool.Config.max`, 10 by default). Each loop has an equal share of the pool, of
+  `waiting_max` and of the gate's `maxPending`.
+- One more thread accepts. It gives a connection to the loop that holds the fewest, and closes
+  it when the loops hold `connections_max` between them.
+- Each thread pins itself to one of the process's CPUs, the first loop to the first. Give two
+  processes on one machine different CPUs (`taskset`, or a container's CPU set).
+- Measured on 32 cores (`bench/README.md`, "On loops one process serves what Go serves, on
+  fewer cores"): 122,933 database reads a second on 11 cores at 256 connections, where Go
+  serves 130,396 on 25, and 32,024 writes, where Go serves 32,552.
+
+## One process for every 2 cores, for an application on tasks
+
+Run one process for every 2 cores of the machine. Pin each to its 2 cores (`taskset`, or a
+container's CPU set), give it `LEAN_NUM_THREADS=2`, and spread connections evenly over the
+processes. A process holds no state, so the processes of one machine are instances like any
+others.
+
+Lean starts one worker thread for each core of the machine unless `LEAN_NUM_THREADS` is set,
+whatever CPUs the process is given. Every task goes through one lock, and every socket is on
+one event-loop thread, so one process does not use a large machine.
+
+### What the figures were measured on
+
+`bench/README.md`, "Sixteen processes of 2 threads serve the most on 32 cores", has the run: a
+c7a.16xlarge, the server on 32 cores, 2026-11-29. The application is `bench/LanesDb.lean`. It
+differs from what `lanes new` writes:
+
+| Setting | Measured | What `lanes new` writes |
+| --- | --- | --- |
+| `ServerConfig.ioThreads` | 0 | 4, the default |
+| `Pool.Config.max` | 4 a process, 64 over 16 | 10 a process, the default |
+| `Pool.Config.waiting_max` | 1,024 | 100, the default |
+| The store's `queries` and `counts` | none | both |
+| Access log, request ids, `/metrics` | off | on |
+
+- Each process was reached on its own port. A balancer in front of them is not measured.
+- PostgreSQL was on the same machine, on 16 cores of its own, over loopback without TLS.
+- A generated app as `lanes new` writes it is not measured.
+
+### What a generated app sets to run as measured
+
+- In `Main.lean`, add `ioThreads := 0` to `server : Http.ServerConfig`. With the default, each
+  process runs 4 threads for its connections beside its 2 worker threads.
+- In `<Name>/Web.lean`, give `Postgres.Pool.new` its bounds:
+  `Postgres.Pool.new postgres { max := 4, waiting_max := 1024 }`. `max` is the measurement's 64
+  connections over 16 processes.
+- In the environment, `LEAN_NUM_THREADS=2`, as the image above sets it.
+
+### Connections to PostgreSQL
+
+A process opens at most `Pool.Config.max` connections (`Lanes/Lib/Pool.lean`), so the processes
+of a deployment open at most their number times `max`. PostgreSQL refuses a connection past its
+`max_connections`, 100 by default.
+
+- With the default `max` of 10, 16 processes open up to 160 connections, 60 more than
+  PostgreSQL's default allows.
+- With `max := 4`, 16 processes open up to 64.
+- Keep processes × `max` under `max_connections`, with room for whatever else connects: every
+  instance of every machine counts.
+- 16 pools of 4 served as many writes as Go with one pool of 64.
+
+### The figures
+
+- 16 processes of 2 threads serve 113,378 to 120,047 database reads a second. Go serves 124,685
+  to 134,283.
+- One process serves 3,172 to 7,690 reads a second with 32 threads and 3,303 to 10,392 with 8.
+- Eight processes of 4 threads serve 94,628 to 102,177 reads. A process of 4 or 8 cores serves
+  at most 13,849 reads a second.
+- One process alone on a machine: set `LEAN_NUM_THREADS` to 8, or to the machine's cores if it
+  has fewer. At 64 connections it serves 10,392 reads a second with 8 threads and 6,696 with
+  32. At 256 connections it serves 5,814 with 8 and 7,690 with 32.
+- Keep a process under about 64 connections. One process serves 30,132 hello-world requests a
+  second at 64 connections and 2,986 at 1,024.
+- Allow 100 MB a process. A process of 2 threads peaked at 18 to 22 MB with 4 connections and at
+  85 MB with 64.
+
+## A pooler in transaction mode needs `LANES_DB_PREPARED_MAX=0`
+
+A connection keeps each of the typed store's statements parsed on its PostgreSQL session, under
+a name (`Lanes/Services/Postgres/README.md`). A pooler in transaction mode gives each
+transaction whichever backend is free, so the session a name was parsed on is not the one the
+next transaction runs on.
+
+- **PgBouncer in transaction mode without `max_prepared_statements`, and RDS Proxy without
+  pinning**: set `LANES_DB_PREPARED_MAX=0`. Every statement is then parsed at its use.
+- **PgBouncer 1.21 or later with `max_prepared_statements` above 0, session mode, or no
+  pooler**: leave it unset. PgBouncer then follows the names itself.
+- **Left unset behind a pooler that does not follow names**: no wrong answer. A name is a
+  digest of its text, so a backend that holds the name holds that text. A backend that lacks
+  it answers `26000`; the attempt is tried again on a new connection, and each such miss costs
+  one attempt and one connection.
+- **`ALTER TABLE … ALTER COLUMN … TYPE` under running instances**: a connection that held a
+  statement over the column is answered `0A000` once, closes, and the attempt is tried again.
+
+Not measured: Lanes behind a pooler.
 
 ## Migrations, at the start
 
@@ -105,12 +251,20 @@ start every instance runs `Postgres.Typed.prepare`, which:
    under an advisory lock, and records them: instances started at once run each migration once,
    and a migration that fails leaves nothing of the run;
 2. compares the tables the application declares (`lanes_data … table …`) with the database's
-   catalog: columns, types, nullability, text's collation and primary keys.
+   catalog: columns, types, nullability, text's collation and primary keys;
+3. compares the sequence its ids come from, if it declares one (`Postgres.Sql.Sequence`), with
+   the catalog: it is there, its increment is its block, and it does not cycle.
 
 On any difference the instance refuses to start and says what differs. So a deploy whose
 migrations and code disagree fails at its first instance, before it serves a request on tables
 its transactions were not written for. Give each application a database of its own:
 `lanes_migrations` names migrations by file, for every application that shares it.
+
+An application whose handler asks for ids (`Handler.ids`) creates the sequence in a migration:
+`CREATE SEQUENCE lanes_ids AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE;`. Each instance
+takes 1024 ids in one round trip and gives them to its calls, so instances share no row for ids.
+It holds what is left of as many blocks as its pool has connections, and its calls take from
+them in turn (`Lanes/Db/Ids.lean`).
 
 A change to a table is a new migration and the same change to its declaration, deployed
 together. A change the running instances cannot work with (a column renamed, dropped, made `NOT
@@ -123,3 +277,19 @@ The server answers `ServerConfig.ops`'s paths: `/readyz` for the load balancer, 
 `503` from SIGTERM on so that the balancer stops sending requests while those in flight finish,
 `/healthz` for the platform's liveness check, and `/metrics` to this machine only. The access
 log goes to stderr.
+
+The metrics page shows which requests conflict in the database when the store counts its calls.
+Make the counts with `Postgres.Typed.Counts.new`, give them to the store as `counts`, and give
+`counts.metrics` to the server as `ServerConfig.ops`'s `metrics`. The store's `kind` names each
+request, with a name of the application's and never the request's data. The page then holds,
+for each kind:
+
+- `lanes_store_calls_total`: calls begun.
+- `lanes_store_attempts_total`: attempts, each a transaction.
+- `lanes_store_conflicts_total`: attempts rolled back by a serialization failure, a deadlock or
+  a unique violation.
+- `lanes_store_calls_ended_total`: calls ended, by `outcome`. `conflict` is a call that failed
+  at `attempts_max`.
+
+`Counts.new` takes `kinds_max`, 32 by default. Calls of a kind past it are counted under
+`other`.

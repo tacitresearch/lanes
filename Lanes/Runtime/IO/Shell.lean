@@ -111,8 +111,8 @@ structure Runtime.Config where
   stepLimitMs : Nat := 30000
   /-- What the watchdog does with a step that has run longer than `stepLimitMs`. -/
   onStuck : Runtime.Stuck → IO Unit := Runtime.Stuck.restart
-  /-- Where the runtime reports what goes wrong outside the system: an output handler that failed,
-  a worker stopped on an error. -/
+  /-- Where the runtime reports what goes wrong outside the system: an output handler that
+  failed. -/
   log : Log.Logger := {}
   /-- What to do when a step leaves more than `mailCapacity` messages between actors waiting. A
   handler that returns lets the runtime go on, its messages pushed: the bound is then only
@@ -163,7 +163,7 @@ structure Runtime (sys : System σ) [Hashable σ.Id] where
   private recording : Std.BaseMutex
   private log : IO.Ref (Array (Event σ))
   private stopping : IO.Ref Bool
-  private finished : IO.Promise (Option IO.Error)
+  private finished : IO.Promise Unit
   private recovered : IO.Ref Bool
   /-- The monotonic clock at the start. -/
   private epoch : Nat
@@ -416,7 +416,7 @@ private def next (rt : Runtime sys) (w : Nat) : BaseIO (Option σ.Id) := do
       return some i
   return none
 
-private def worker (rt : Runtime sys) (w : Nat) (onOutput : σ.Out → Async Unit) : IO Unit := do
+private def worker (rt : Runtime sys) (w : Nat) (onOutput : σ.Out → Async Unit) : BaseIO Unit := do
   repeat
     if ← rt.ending then break
     match ← rt.next w with
@@ -439,10 +439,9 @@ private def worker (rt : Runtime sys) (w : Nat) (onOutput : σ.Out → Async Uni
 private def boot (rt : Runtime sys) (onOutput : σ.Out → Async Unit) : BaseIO Unit := do
   for i in sys.boot do
     let b ← rt.box i
+    let now ← rt.clock
     let (c, after) ← b.modifyGet fun bx =>
-      let s := bx.slot
-      match ({ s with cell := { s.cell with up := true } } : Sched.Slot sys i).put 0
-          ((sys.actor i).recoverAt {} s.cell.state) with
+      match bx.slot.boot now with
       | (s, c) => ((c, s.pending), { bx with slot := s })
     rt.record (c.outputs.map .output)
     rt.ledgerDo fun l => ((), l.pushed c.sends.length)
@@ -482,22 +481,18 @@ private def run (rt : Runtime sys) (onOutput : σ.Out → Async Unit) : IO Unit 
       some <$> IO.asTask (prio := .dedicated) (rt.watch done)
     else pure none
   let threads ← (List.range rt.workers).mapM fun w =>
-    IO.asTask (prio := .dedicated) (rt.worker w onOutput)
-  let mut error : Option IO.Error := none
-  for t in threads do
-    if let .error e ← IO.wait t then error := some e
+    BaseIO.asTask (prio := .dedicated) (rt.worker w onOutput)
+  for t in threads do Parker.wait t
   rt.timer.unpark
-  discard <| IO.wait timer
+  discard <| Parker.wait timer
   done.set true
   rt.watchdog.unpark
-  if let some w := watcher then discard <| IO.wait w
-  if let some e := error then
-    rt.config.log.error "a worker stopped on an error" [("error", .str (toString e))]
+  if let some w := watcher then discard <| Parker.wait w
   let (room, idle) ← rt.ledgerDo Sched.Ledger.close
   for p in room do p.resolve ()
   for p in idle do p.resolve false
   live.modify (· - 1)
-  rt.finished.resolve error
+  rt.finished.resolve ()
 
 /-- Start a system, which runs on worker threads of its own until `stop`. The handler is given
 the runtime, so that an adapter can answer an output with an input (`tryInput`). A program
@@ -507,7 +502,8 @@ Each output goes to `onOutput`, and the worker that put it out waits for it: a s
 holds that worker up, and a handler must not call `input`, `idle`, `state` or `stop`, which may
 wait for the workers. `tryInput` is safe.
 
-A timer counts from the clock reading at the start of the step that armed it. Nothing may
+A timer counts from the clock reading at the start of the step that armed it, or at the
+boot of an actor that armed it as it recovered. Nothing may
 depend on a timer not firing early: the semantics lets one fire at any moment.
 
 Every start is a boot, with every actor in its initial state. State that must outlive the
@@ -690,10 +686,9 @@ def depth (rt : Runtime sys) : BaseIO Nat :=
 def mail (rt : Runtime sys) : BaseIO Nat :=
   return (← rt.ledger.get).mail
 
-/-- Wait until the runtime has ended, and say whether an error ended it. Whoever owns the
-runtime should then end the process, so that it is started again. -/
-def ended (rt : Runtime sys) : Async (Option IO.Error) := do
-  return (← await rt.finished.result?).join
+/-- Wait until the runtime has ended. -/
+def ended (rt : Runtime sys) : Async Unit := do
+  discard <| await rt.finished.result?
 
 end Runtime
 

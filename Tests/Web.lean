@@ -304,6 +304,44 @@ def endless : Bridge (Server.sig ReqId ReqId) where
     else .error (.text "no" 404)
   encode _ := none
 
+/-- Says when each request arrived: a plain one in its answer, and a stream of events in the
+events its first and third pulls give. The stream opens only for a head that has a time. -/
+def timed : Bridge (Server.sig ReqId ReqId) where
+  decode _ r :=
+    match Stream.msg? r with
+    | some (.pull _ index _) =>
+      .error (match index with
+        | 0 | 2 => Sse.Event.response { data := toString r.arrived_ms, id := some s!"{index}" }
+        | 1 => Response.nothing
+        | _ => Response.finished)
+    | some (.piece ..) => .error (.text "no" 404)
+    | none =>
+      if r.path != ["events"] then .error (.text (toString r.arrived_ms))
+      else if r.arrived_ms == 0 then .error (.text "no time" 500)
+      else .error Response.events
+  encode _ := none
+
+/-- Every request the server hands on carries the time it was read, also a stream's head and
+each of its pulls. -/
+def arrivalTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
+  let server ← serve (Server.system mute) timed
+    { port := 0, ioThreads, streams := some (·.path == ["events"]), poll_ms := 20 }
+  let some port := server.port | return [("web: the server reports its port", false)]
+  let before ← Log.wallMs
+  let plain ← (Client.fetch port { method := .get, path := ["when"] } : IO Response)
+  let events ← (Client.events port { method := .get, path := ["events"] } (·.length ≥ 2) : IO _)
+  let after ← Log.wallMs
+  server.stop
+  let at_ms := ((String.fromUTF8? plain.body).getD "").toNat?
+  let pulls := events.filterMap (·.data.toNat?)
+  return [
+    ("web: a request carries the time the server read it",
+      at_ms.any fun t => before ≤ t && t ≤ after),
+    ("web: a stream's head carries a time, and each pull its own, the later the later",
+      match pulls with
+      | [first, third] => before ≤ first && first < third && third ≤ after
+      | _ => false) ]
+
 open Tests.Fixtures.Upload in
 def streamTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
   let server ← serve system bridge
@@ -411,12 +449,13 @@ def hangUpTest (ioThreads : Nat := 0) : Async (List (String × Bool)) := do
 def tests : IO (List (String × Bool)) := do
   let onLanes := fun (results : List (String × Bool)) =>
     results.map fun (name, ok) => (s!"{name} (on 2 IO threads)", ok)
-  return (← (serveTest 0).block) ++ (← linkTest.block) ++ (← deadlineTest.block)
-    ++ (← restartTest.block)
-    ++ (← prepareTest.block)
-    ++ (← arriveTest.block) ++ (← (wireTest 0).block)
-    ++ (← (streamTest 0).block) ++ (← (hangUpTest 0).block)
-    ++ onLanes ((← (serveTest 2).block) ++ (← (wireTest 2).block) ++ (← (streamTest 2).block)
-      ++ (← (hangUpTest 2).block))
+  let run := safely "web"
+  return (← run (serveTest 0)) ++ (← run linkTest) ++ (← run deadlineTest)
+    ++ (← run restartTest)
+    ++ (← run prepareTest)
+    ++ (← run arriveTest) ++ (← run (wireTest 0))
+    ++ (← run (streamTest 0)) ++ (← run (arrivalTest 0)) ++ (← run (hangUpTest 0))
+    ++ onLanes ((← run (serveTest 2)) ++ (← run (wireTest 2)) ++ (← run (streamTest 2))
+      ++ (← run (hangUpTest 2)))
 
 end Tests.Web

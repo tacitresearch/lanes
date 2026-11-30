@@ -4,15 +4,20 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.Model
+public import Lanes.Web.Http.Direct
 public import Lanes.Web.IO.Server
 
 /-!
-A system served over HTTP whose calls to the typed store are run by a function it is given. It
-decides nothing (rule 3.9): an output the port reads as a call is run on a task of its own, and
-its result comes back as an input; any other output the bridge does not answer goes to
-`onOutput`. The function may be PostgreSQL's driver (`Postgres.Typed.serve`) or the store in
-memory of the test kit (`Lanes.Testing.Store`).
+Serving over HTTP on tasks with the typed store behind, its calls run by a function:
+PostgreSQL's driver (`Postgres.Typed.Store.call`) or the store in memory of the test kit
+(`Lanes.Testing.Store`). Neither function here decides anything (rule 3.9).
+
+- `serveStore` serves a system on the runtime. An output the port reads as a call runs on a task
+  of its own, and its result comes back as an input.
+- `serveHandler` serves an application whose logic is a handler so: the relay
+  (`Lanes/Db/Relay.lean`) behind the gate, on a runtime. It is for what a loop does not serve:
+  a store that is a function, TLS, streams and `arrive`. `Postgres.Typed.serve` serves on loops
+  where it can (`Lanes/Web/IO/Cores.lean`).
 -/
 
 public section
@@ -21,9 +26,9 @@ namespace Lanes.Http
 
 open Std.Async
 
-/-- Serve `sys` behind the gate, its calls to the store run by `call`, each on a task of its
-own. A result that finds the inbox full is dropped, which the store's model allows as a lost
-answer. -/
+/-- Serve `sys` behind the gate on the runtime, its calls to the store run by `call`, each on a
+task of its own. A result that finds the inbox full is dropped, which the store's model allows
+as a lost answer. -/
 def serveStore {σ : Signature} (sys : System σ) [Hashable σ.Id] {Q A : Type} (bridge : Bridge σ)
     (port : Db.Port σ Q A) (call : Q → Async (Db.Result A)) (config : ServerConfig := {})
     (runtimeConfig : Runtime.Config := {}) (onOutput : σ.Out → Async Unit := fun _ => pure ())
@@ -40,5 +45,14 @@ def serveStore {σ : Signature} (sys : System σ) [Hashable σ.Id] {Q A : Type} 
   let server ← serveFronted sys bridge config runtimeConfig out arrive
   running.resolve (some server)
   return server
+
+/-- Serve an application whose logic is a handler on tasks: the relay behind the gate on a
+runtime, `bridge` reading and writing its inputs and outputs, and `call` running its calls to
+the store. A call that throws is answered unknown. -/
+def serveHandler {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db.Relay.sig Q A))
+    (call : Q → Async (Db.Result A)) (config : ServerConfig := {})
+    (arrive : Option (Request → IO (Except Response Request)) := none) :
+    Async (Server (admittedFronted (Db.Relay.system Q A) bridge)) :=
+  serveStore (Db.Relay.system Q A) bridge (Db.Relay.port Q A) call config (arrive := arrive)
 
 end Lanes.Http

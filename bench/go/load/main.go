@@ -1,5 +1,5 @@
 // A minimal keep-alive HTTP/1.1 load generator: N connections, each sending one GET at a
-// time for a fixed duration. A server that closes a connection (Connection: close, or EOF
+// time for a fixed duration. Connection n goes to address n modulo the number of addresses. A server that closes a connection (Connection: close, or EOF
 // between responses) is dialed again, and the reconnect is counted.
 package main
 
@@ -33,12 +33,23 @@ type result struct {
 	Errors     int64   `json:"errors"`
 	Reconnects int64   `json:"reconnects"`
 	Non2xx     int64   `json:"non2xx"`
-	// Measured over the same window as the requests, when -pid is given.
-	ServerCPUs  float64 `json:"server_cpu_s"`
-	ServerRSSkB int64   `json:"server_rss_peak_kb"`
-	Threads     int64   `json:"server_threads"`
-	LoadCPUs    float64 `json:"load_cpu_s"`
-	// CPU time spent on the -cpus set by anything but the server, this process and the
+	// One entry an address: the connections that were answered in the window, and their requests.
+	ConnsPerAddr    []int `json:"conns_per_addr"`
+	RequestsPerAddr []int `json:"requests_per_addr"`
+	// Measured over the same window as the requests, when -pid is given, and summed over its
+	// processes.
+	ServerCPUs        float64 `json:"server_cpu_s"`
+	ServerCtxSwitches int64   `json:"server_ctx_switches"`
+	ServerRSSkB       int64   `json:"server_rss_peak_kb"`
+	Threads           int64   `json:"server_threads"`
+	LoadCPUs          float64 `json:"load_cpu_s"`
+	// The process -db-pid names and its children, over the same window: PostgreSQL.
+	DbCPUs        float64 `json:"db_cpu_s"`
+	DbCtxSwitches int64   `json:"db_ctx_switches"`
+	// Every response read, the warm-up's included: what PostgreSQL's counts over the whole run
+	// are divided by.
+	Responses int64 `json:"responses"`
+	// CPU time spent on the -cpus set by anything but the server, the database, this process and the
 	// kernel's threads: other jobs on the machine. Kernel threads are counted on every CPU, so
 	// this is exact when -cpus covers the machine. Softirq time is apart from all of these.
 	OtherCPUs         float64 `json:"other_cpu_s"`
@@ -46,8 +57,49 @@ type result struct {
 	SoftirqCPUs       float64 `json:"softirq_s"`
 }
 
-// The kernel's USER_HZ, which /proc/<pid>/stat and /proc/stat count in; 100 on Linux.
-const userHz = 100
+// procStat is what the operating system counts for one process since it began.
+type procStat struct {
+	cpu         float64 // seconds, user and system
+	ctxSwitches int64
+	rssPeakKB   int64
+	threads     int64
+}
+
+// treeStats is the counters of the processes and of their children, by pid.
+func treeStats(pids []int) map[int]procStat {
+	out := map[int]procStat{}
+	for _, pid := range pids {
+		for _, p := range append(childPids(pid), pid) {
+			out[p] = processStat(p)
+		}
+	}
+	return out
+}
+
+// pidList parses "12,34"; a pid of 0 names no process.
+func pidList(s string) ([]int, error) {
+	var out []int
+	for _, part := range strings.Split(s, ",") {
+		pid, err := strconv.Atoi(part)
+		if err != nil {
+			return nil, err
+		}
+		if pid != 0 {
+			out = append(out, pid)
+		}
+	}
+	return out, nil
+}
+
+// since sums what the processes of after did since before. One that began in between counts
+// from its start, and one that ended in between is not counted.
+func since(before, after map[int]procStat) (cpu float64, ctxSwitches int64) {
+	for pid, a := range after {
+		cpu += a.cpu - before[pid].cpu
+		ctxSwitches += a.ctxSwitches - before[pid].ctxSwitches
+	}
+	return cpu, ctxSwitches
+}
 
 // The largest response body the load generator reads; a benchmark server answers a few bytes.
 const maxBodyBytes = 16 << 20
@@ -75,91 +127,6 @@ func cpuList(s string) (map[int]bool, error) {
 		}
 	}
 	return set, nil
-}
-
-// cpuTicks sums the busy (user, nice, system) and softirq ticks of the CPUs in set.
-func cpuTicks(set map[int]bool) (busy, softirq int64) {
-	data, err := os.ReadFile("/proc/stat")
-	if err != nil {
-		return 0, 0
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		f := strings.Fields(line)
-		if len(f) < 8 || !strings.HasPrefix(f[0], "cpu") || f[0] == "cpu" {
-			continue
-		}
-		n, err := strconv.Atoi(f[0][3:])
-		if err != nil || (set != nil && !set[n]) {
-			continue
-		}
-		v := func(i int) int64 { x, _ := strconv.ParseInt(f[i], 10, 64); return x }
-		busy += v(1) + v(2) + v(3)
-		softirq += v(7)
-	}
-	return busy, softirq
-}
-
-// processTicks is utime + stime of a process, from the fields after its name in /proc/<pid>/stat.
-func processTicks(pid int) int64 {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0
-	}
-	s := string(data)
-	f := strings.Fields(s[strings.LastIndexByte(s, ')')+1:])
-	if len(f) < 13 {
-		return 0
-	}
-	u, _ := strconv.ParseInt(f[11], 10, 64)
-	k, _ := strconv.ParseInt(f[12], 10, 64)
-	return u + k
-}
-
-// kernelThreadTicks sums utime + stime of the kernel's threads (kthreadd, pid 2, and its
-// children), such as ksoftirqd, which carry the loopback's packets under load.
-func kernelThreadTicks() int64 {
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return 0
-	}
-	var total int64
-	for _, e := range entries {
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil {
-			continue
-		}
-		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if err != nil {
-			continue
-		}
-		s := string(data)
-		f := strings.Fields(s[strings.LastIndexByte(s, ')')+1:])
-		if len(f) < 13 || (pid != 2 && f[1] != "2") {
-			continue
-		}
-		u, _ := strconv.ParseInt(f[11], 10, 64)
-		k, _ := strconv.ParseInt(f[12], 10, 64)
-		total += u + k
-	}
-	return total
-}
-
-// status reads a "Name: value kB" field of /proc/<pid>/status.
-func status(pid int, name string) int64 {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	if err != nil {
-		return 0
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if rest, ok := strings.CutPrefix(line, name+":"); ok {
-			f := strings.Fields(rest)
-			if len(f) > 0 {
-				x, _ := strconv.ParseInt(f[0], 10, 64)
-				return x
-			}
-		}
-	}
-	return 0
 }
 
 func selfCPU() time.Duration {
@@ -247,23 +214,35 @@ func readResponse(r *bufio.Reader) (status int, keep bool, err error) {
 }
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8090", "server address")
+	addr := flag.String("addr", "127.0.0.1:8090", "server addresses, separated by commas")
 	conns := flag.Int("c", 16, "connections")
 	duration := flag.Duration("d", 10*time.Second, "measured duration")
 	warmup := flag.Duration("warmup", time.Second, "unmeasured time before the measurement")
-	path := flag.String("path", "/", "request path")
+	path := flag.String("path", "/", "request path; {conn} is the connection's number, from 0")
 	asJSON := flag.Bool("json", false, "print one JSON line")
-	pid := flag.Int("pid", 0, "the server's process, whose CPU time and peak RSS to measure")
+	pid := flag.String("pid", "0", "the server's processes, separated by commas, whose CPU time, context switches and peak RSS to measure")
+	dbPid := flag.String("db-pid", "0", "a database's first process, whose CPU time and context switches, with its children's, to measure")
 	cpus := flag.String("cpus", "", "the CPUs to measure other work on, as 0-3,8 (default all)")
+	closeEach := flag.Bool("close", false, "ask the server to close after each response: a connection a request")
 	flag.Parse()
 	cpuSet, err := cpuList(*cpus)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "bad -cpus:", err)
 		os.Exit(2)
 	}
+	serverPids, err := pidList(*pid)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bad -pid:", err)
+		os.Exit(2)
+	}
+	dbPids, err := pidList(*dbPid)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "bad -db-pid:", err)
+		os.Exit(2)
+	}
+	addrs := strings.Split(*addr, ",")
 
-	request := []byte("GET " + *path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: lanesbench\r\n\r\n")
-	var errorCount, reconnects, non2xx atomic.Int64
+	var errorCount, reconnects, non2xx, responses atomic.Int64
 	var measuring atomic.Bool
 	var stop atomic.Bool
 	latencies := make([][]time.Duration, *conns)
@@ -273,13 +252,19 @@ func main() {
 		go func(w int) {
 			defer wg.Done()
 			own := make([]time.Duration, 0, 1<<16)
+			connection := ""
+			if *closeEach {
+				connection = "Connection: close\r\n"
+			}
+			request := []byte("GET " + strings.ReplaceAll(*path, "{conn}", strconv.Itoa(w)) +
+				" HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: lanesbench\r\n" + connection + "\r\n")
 			var conn net.Conn
 			var reader *bufio.Reader
 			dial := func() bool {
 				if conn != nil {
 					conn.Close()
 				}
-				c, err := net.Dial("tcp", *addr)
+				c, err := net.Dial("tcp", addrs[w%len(addrs)])
 				if err != nil {
 					errorCount.Add(1)
 					time.Sleep(10 * time.Millisecond)
@@ -317,6 +302,7 @@ func main() {
 					conn = nil
 					continue
 				}
+				responses.Add(1)
 				if measuring.Load() && !stop.Load() {
 					own = append(own, elapsed)
 					if status < 200 || status >= 300 {
@@ -338,24 +324,28 @@ func main() {
 		}(w)
 	}
 	time.Sleep(*warmup)
-	serverBefore, selfBefore := processTicks(*pid), selfCPU()
-	kernelBefore := kernelThreadTicks()
-	busyBefore, softBefore := cpuTicks(cpuSet)
+	serverBefore, dbBefore, selfBefore := treeStats(serverPids), treeStats(dbPids), selfCPU()
+	kernelBefore := kernelThreadsCPU()
+	busyBefore, softBefore := machineCPU(cpuSet)
 	measuring.Store(true)
 	began := time.Now()
 	time.Sleep(*duration)
 	stop.Store(true)
 	seconds := time.Since(began).Seconds()
-	busyAfter, softAfter := cpuTicks(cpuSet)
-	kernelAfter := kernelThreadTicks()
-	serverAfter, selfAfter := processTicks(*pid), selfCPU()
+	busyAfter, softAfter := machineCPU(cpuSet)
+	kernelAfter := kernelThreadsCPU()
+	serverAfter, dbAfter, selfAfter := treeStats(serverPids), treeStats(dbPids), selfCPU()
 	wg.Wait()
-	serverCPU := float64(serverAfter-serverBefore) / userHz
 	loadCPU := (selfAfter - selfBefore).Seconds()
 
 	var all []time.Duration
-	for _, l := range latencies {
+	connsPerAddr, requestsPerAddr := make([]int, len(addrs)), make([]int, len(addrs))
+	for w, l := range latencies {
 		all = append(all, l...)
+		requestsPerAddr[w%len(addrs)] += len(l)
+		if len(l) > 0 {
+			connsPerAddr[w%len(addrs)]++
+		}
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i] < all[j] })
 	pct := func(p float64) float64 {
@@ -370,16 +360,19 @@ func main() {
 		P50us: pct(0.50), P90us: pct(0.90), P99us: pct(0.99), MaxUs: pct(1),
 		Errors: errorCount.Load(), Reconnects: reconnects.Load(), Non2xx: non2xx.Load(),
 		LoadCPUs:          loadCPU,
-		KernelThreadsCPUs: float64(kernelAfter-kernelBefore) / userHz,
-		SoftirqCPUs:       float64(softAfter-softBefore) / userHz,
+		KernelThreadsCPUs: kernelAfter - kernelBefore,
+		SoftirqCPUs:       softAfter - softBefore,
+		Responses:         responses.Load(),
+		ConnsPerAddr:      connsPerAddr,
+		RequestsPerAddr:   requestsPerAddr,
 	}
-	res.OtherCPUs = float64(busyAfter-busyBefore)/userHz - loadCPU - res.KernelThreadsCPUs
-	if *pid != 0 {
-		res.ServerCPUs = serverCPU
-		res.OtherCPUs -= serverCPU
-		res.ServerRSSkB = status(*pid, "VmHWM")
-		res.Threads = status(*pid, "Threads")
+	res.ServerCPUs, res.ServerCtxSwitches = since(serverBefore, serverAfter)
+	res.DbCPUs, res.DbCtxSwitches = since(dbBefore, dbAfter)
+	for _, p := range serverPids {
+		res.ServerRSSkB += serverAfter[p].rssPeakKB
+		res.Threads += serverAfter[p].threads
 	}
+	res.OtherCPUs = busyAfter - busyBefore - loadCPU - res.KernelThreadsCPUs - res.ServerCPUs - res.DbCPUs
 	if *asJSON {
 		json.NewEncoder(os.Stdout).Encode(res)
 		return
@@ -387,6 +380,7 @@ func main() {
 	fmt.Printf("%d connections, %.1f s: %d requests, %.0f req/s\n", res.Conns, res.Seconds, res.Requests, res.RPS)
 	fmt.Printf("latency p50 %.0f us, p90 %.0f us, p99 %.0f us, max %.0f us\n", res.P50us, res.P90us, res.P99us, res.MaxUs)
 	fmt.Printf("errors %d, reconnects %d, non-2xx %d\n", res.Errors, res.Reconnects, res.Non2xx)
-	fmt.Printf("CPU s: server %.2f, load generator %.2f, kernel threads %.2f, other %.2f, softirq %.2f\n",
-		res.ServerCPUs, res.LoadCPUs, res.KernelThreadsCPUs, res.OtherCPUs, res.SoftirqCPUs)
+	fmt.Printf("CPU s: server %.2f, database %.2f, load generator %.2f, kernel threads %.2f, other %.2f, softirq %.2f\n",
+		res.ServerCPUs, res.DbCPUs, res.LoadCPUs, res.KernelThreadsCPUs, res.OtherCPUs, res.SoftirqCPUs)
+	fmt.Printf("context switches: server %d, database %d\n", res.ServerCtxSwitches, res.DbCtxSwitches)
 }

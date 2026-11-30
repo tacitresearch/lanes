@@ -6,6 +6,7 @@ module
 
 public import Std.Data.HashMap
 public import Lanes.Lib.Unicode.CaseFolding
+public import Lanes.Lib.Unicode.Hex
 
 /-!
 Unicode's full case folding (§3.13, `CaseFolding.txt`'s mappings of status C and F), so that
@@ -23,9 +24,6 @@ Its own root: `import Lanes.Lib.Unicode.CaseFold`.
 @[expose] public section
 
 namespace Lanes.Unicode
-
-def hexNat (s : String) : Nat :=
-  s.foldl (fun n c => n * 16 + if c ≤ '9' then c.toNat - '0'.toNat else c.toNat - 'A'.toNat + 10) 0
 
 /-- Each code point that folds, and what it folds to. -/
 @[never_extract] def buildFolds (_ : Unit) : Std.HashMap Nat String :=

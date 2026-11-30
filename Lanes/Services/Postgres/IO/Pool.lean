@@ -13,7 +13,8 @@ or closed, and who waits or is refused, are `Pool.step`'s (`Lanes/Lib/Pool.lean`
 proved); whether a connection handed back may be handed out again is `Conn.reusable`, pure. This
 file opens and closes the connections, keeps the clients waiting on promises, numbers
 connections and clients from one counter, so that no number is used twice (the premise of
-`Pool.never_again`), and tells the policy when a client's deadline passed.
+`Pool.never_again`), and tells the policy when a client's deadline passed. A client the policy
+answers at once starts no deadline and waits on no task.
 -/
 
 public section
@@ -69,9 +70,10 @@ def checkout (p : Pool) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refusal (
   let promise ← IO.Promise.new
   p.clients.modify (·.insert client promise)
   p.tell (.checkout client)
-  let waited := (← Async.within deadline_ms (await promise.result?)).join
-  if waited.isNone then p.tell (.expire client)
-  match ← await promise.result? with
+  unless ← promise.isResolved do
+    let waited := (← Async.within deadline_ms (await promise.result?)).join
+    if waited.isNone then p.tell (.expire client)
+  match ← resolved promise with
   | some (.ok conn) =>
     match (← p.sessions.get)[conn]? with
     | some s => return .ok (conn, s)

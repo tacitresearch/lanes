@@ -10,7 +10,8 @@ public import Lanes.Web.Http.Grammar
 /-!
 HTTP/1.1 on the wire, as pure functions: a request as the bytes a client sends, and the bytes a
 server answers with as a response. The client adapter (`Lanes.Web.IO.Client`) only moves these
-bytes over a socket, and asks `Response.read` after each arrival whether to go on.
+bytes over a socket, and asks `Response.Reader.receive` at each arrival whether to go on: it reads
+the response from its start only once an answer is due.
 
 The writer frames the request itself: the caller's headers cannot change where the message ends
 or add a line (`Request.fields_framing`, `Request.head_plain`). The reader is total, never
@@ -417,44 +418,115 @@ theorem Response.read_ended (limit : Nat) (bytes : ByteArray) :
   · simp
 
 /-- The response to a `HEAD` request whose head starts at `pos`, or the one after it when that
-one is interim. It has no body, whatever its headers say (RFC 9110, 9.3.2). -/
-def readHeadFrom (bytes : ByteArray) (ended : Bool) (limit : Nat) : (fuel pos : Nat) → Reading Response
+one is interim, and the index just after its head. It has no body, whatever its headers say
+(RFC 9110, 9.3.2). -/
+def readHeadFrom (bytes : ByteArray) : (fuel pos : Nat) → Reading (Response × Nat)
   | 0, _ => .done none
   | fuel + 1, pos =>
     match headEnd bytes pos with
-    | none => if ended || limit < bytes.size then .done none else .more
+    | none => .more
     | some bodyStart =>
-      if limit < bodyStart then .done none
-      else
-        match (String.fromUTF8? (bytes.extract pos (bodyStart - 4))).bind (head? ·.toList) with
-        | none => .done none
-        | some (status, headers) =>
-          if status < 200 then readHeadFrom bytes ended limit fuel bodyStart
-          else .done (some { status, headers })
+      match (String.fromUTF8? (bytes.extract pos (bodyStart - 4))).bind (head? ·.toList) with
+      | none => .done none
+      | some (status, headers) =>
+        if status < 200 then readHeadFrom bytes fuel bodyStart
+        else .done (some ({ status, headers }, bodyStart))
 
 /-- As `Response.read`, for the answer to a `HEAD` request: its head, as soon as it is whole
 within `limit` bytes. -/
 def Response.readHead (limit : Nat) (bytes : ByteArray) (ended : Bool) : Reading Response :=
-  readHeadFrom bytes ended limit (bytes.size + 1) 0
+  match readHeadFrom bytes (bytes.size + 1) 0 with
+  | .done (some (response, stop)) => if stop ≤ limit then .done (some response) else .done none
+  | .done none => .done none
+  | .more => if ended || limit < bytes.size then .done none else .more
 
 theorem Response.readHead_ended (limit : Nat) (bytes : ByteArray) :
     Response.readHead limit bytes true ≠ .more := by
   unfold Response.readHead
-  generalize bytes.size + 1 = fuel
-  generalize 0 = pos
-  induction fuel generalizing pos with
-  | zero => simp [readHeadFrom]
-  | succ n ih =>
-    simp only [readHeadFrom]
-    split
-    · simp
-    · split
-      · simp
-      · split
-        · simp
-        · split
-          · exact ih _
-          · simp
+  split
+  · split <;> simp
+  · simp
+  · simp
+
+namespace Response
+
+inductive Seen where
+  | head (pos scanned : Nat)
+  | length (stop : Nat)
+  | chunks (pos : Nat)
+  | trailer (pos scanned : Nat)
+  | toEnd
+  deriving DecidableEq, Repr
+
+def Seen.start : Seen := .head 0 0
+
+def lookTrailer (bytes : ByteArray) (pos scanned : Nat) : Option Seen :=
+  match headEnd bytes scanned with
+  | none => some (.trailer pos (max scanned (bytes.size - 3)))
+  | some _ => none
+
+def lookChunks (bytes : ByteArray) : (fuel pos : Nat) → Option Seen
+  | 0, _ => none
+  | fuel + 1, pos =>
+    match chunkHead bytes pos with
+    | .more => some (.chunks pos)
+    | .done none => none
+    | .done (some (size, start)) =>
+      if size = 0 then
+        match crlf bytes start with
+        | .more => some (.chunks pos)
+        | .done (some _) => none
+        | .done none => lookTrailer bytes start start
+      else
+        match crlf bytes (start + size) with
+        | .more => some (.chunks pos)
+        | .done none => none
+        | .done (some next) => lookChunks bytes fuel next
+
+def lookHead (body : Bool) (bytes : ByteArray) : (fuel pos scanned : Nat) → Option Seen
+  | 0, _, _ => none
+  | fuel + 1, pos, scanned =>
+    match headEnd bytes scanned with
+    | none => some (.head pos (max scanned (bytes.size - 3)))
+    | some bodyStart =>
+      match (String.fromUTF8? (bytes.extract pos (bodyStart - 4))).bind (head? ·.toList) with
+      | none => none
+      | some (status, headers) =>
+        if status < 200 then lookHead body bytes fuel bodyStart bodyStart
+        else if body then
+          match framing? status headers with
+          | none => none
+          | some (.length length) =>
+            if bytes.size < bodyStart + length then some (.length (bodyStart + length)) else none
+          | some .chunked => lookChunks bytes fuel bodyStart
+          | some .toEnd => some .toEnd
+        else none
+
+def look (body : Bool) (bytes : ByteArray) : Seen → Option Seen
+  | .head pos scanned => lookHead body bytes (bytes.size + 1) pos scanned
+  | .length stop => if bytes.size < stop then some (.length stop) else none
+  | .chunks pos => lookChunks bytes (bytes.size + 1) pos
+  | .trailer pos scanned => lookTrailer bytes pos scanned
+  | .toEnd => some .toEnd
+
+def resume (body : Bool) (limit : Nat) (bytes : ByteArray) (ended : Bool) (seen : Seen) :
+    Reading Response × Seen :=
+  match if ended || limit < bytes.size then none else look body bytes seen with
+  | some seen => (.more, seen)
+  | none => (if body then read limit bytes ended else readHead limit bytes ended, seen)
+
+structure Reader where
+  received : ByteArray := .empty
+  seen : Seen := .start
+
+def Reader.receive (body : Bool) (limit : Nat) :
+    Reader → ByteArray → Bool → Reading Response × Reader
+  | ⟨received, seen⟩, piece, ended =>
+    let received := received ++ piece
+    let (reading, seen) := resume body limit received ended seen
+    (reading, ⟨received, seen⟩)
+
+end Response
 
 /-- The one response in all the bytes of a connection. -/
 def Response.parse (bytes : ByteArray) : Option Response :=

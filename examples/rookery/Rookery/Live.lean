@@ -106,6 +106,14 @@ def stop (p : Process) : IO Unit := do
 def ids (page : String) : List Nat :=
   ((page.splitOn " · #").drop 1).filterMap fun rest => (rest.takeWhile Char.isDigit).toNat?
 
+/-- The number after `mark` in a text: a post's id, which the store gave, so the test reads it. -/
+def numberAfter (mark text : String) : Nat :=
+  (((text.splitOn mark)[1]?.map fun rest => rest.takeWhile Char.isDigit).bind (·.toNat?)).getD 0
+
+/-- A timeline orders the posts of one second by id, and ids are not in the order of time. So a
+post that must show as the newer one is made in a later second. -/
+def nextSecond : Async Unit := Async.sleep 1100
+
 /-- The hash stored for a name. -/
 def storedHash (pg : Postgres.Client.Config) (name : String) : Async (Option String) := do
   let store : Postgres.Typed.Store String (Option String) :=
@@ -115,7 +123,7 @@ def storedHash (pg : Postgres.Client.Config) (name : String) : Async (Option Str
   | _ => return none
 
 def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.block do
-  let errors ← Postgres.Typed.reset pg (schema {}) ["0001_rookery.sql"]
+  let errors ← Postgres.Typed.reset pg (schema {}) ["0001_rookery.sql"] [Serve.ids]
   unless errors.isEmpty do return [(s!"live: the tables are dropped: {errors}", false)]
   let some (server, port) ← start dir pg | return [("live: rookery starts", false)]
   let ann ← browser port
@@ -124,7 +132,9 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   unless ← signUp bob "bob" "bob password" (bot := true) do
     stop server; return [("live: bob signs up", false)]
   let first ← send ann "/post" [("body", "hello, rookery")]
+  nextSecond
   let second ← send ann "/post" [("body", "a second post <b>escaped</b>")]
+  let (a, b) := (numberAfter "Posted #" first, numberAfter "Posted #" second)
   let follows ← send bob "/follow" [("name", "ann")]
   let bobTimeline ← get bob "/timeline"
   let issued ← send bob "/token" []
@@ -132,20 +142,24 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   -- One stream, open throughout: its first event is the timeline as it is, on which bob posts,
   -- and the stream pushes the timeline again with his post.
   let posted ← IO.mkRef (none : Option (Http.Response × Http.Response))
+  nextSecond
   let events ← timeline bob (·.length ≥ 2) fun _ => do
     if (← posted.get).isNone then
       let beep ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
       let retried ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
       posted.set (some (beep, retried))
   let some (beep, retried) ← posted.get | stop server; return [("live: bob posts", false)]
+  let c := numberAfter "\"id\":" (body beep)
   discard <| send ann "/follow" [("name", "bob")]
   let annTimeline ← get ann "/timeline"
-  let deleted ← send ann "/delete" [("id", "0")]
+  let deleted ← send ann "/delete" [("id", toString a)]
   let bobAfterDelete ← get bob "/timeline"
   let annProfile ← api port .get "/api/u/ann" token
-  let notHers ← api port .post "/api/delete" token "{\"id\": 1, \"seq\": 2}"
+  let notHers ← api port .post "/api/delete" token s!"\{\"id\": {b}, \"seq\": 2}"
   let annStill ← get bob "/timeline"
+  nextSecond
   let more ← api port .post "/api/post" token "{\"text\": \"boop\", \"seq\": 3}"
+  let d := numberAfter "\"id\":" (body more)
   let limited ← api port .post "/api/post" token "{\"text\": \"one too many\", \"seq\": 4}"
   let reused ← api port .post "/api/post" token "{\"text\": \"another\", \"seq\": 4}"
   let stale ← api port .post "/api/post" token "{\"text\": \"old\", \"seq\": 2}"
@@ -180,31 +194,31 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   let afterLock ← logIn guess "ann" "ann password"
   stop locking
   return [
-    ("live: ann posts twice", contains first "Posted #0" && contains second "Posted #1"),
+    ("live: ann posts twice, each under an id of its own", 0 < a && 0 < b && a != b),
     ("live: bob follows ann and sees her posts, newest first",
-      contains follows "Following" && ids bobTimeline == [1, 0]),
+      contains follows "Following" && ids bobTimeline == [b, a]),
     ("live: a post's text is escaped", contains bobTimeline "&lt;b&gt;escaped&lt;/b&gt;"),
     ("live: bob, a bot, posts through the API with a token", beep.status == 201),
     ("live: bob's timeline as a stream of events shows it, then his post as soon as it is made",
-      (events.map fun e => ids e.data) == [[1, 0], [2, 1, 0]]),
+      (events.map fun e => ids e.data) == [[b, a], [c, b, a]]),
     ("live: a post retried with the same seq is posted once, with the same id",
-      retried.status == 201 && body retried == body beep && contains (body beep) "\"id\":2"),
-    ("live: ann follows bob and sees his post with hers", ids annTimeline == [2, 1, 0]),
+      retried.status == 201 && body retried == body beep && 0 < c && ![a, b].contains c),
+    ("live: ann follows bob and sees his post with hers", ids annTimeline == [c, b, a]),
     ("live: ann deletes her first post", contains deleted "Deleted"),
     ("live: the deleted post is in no timeline and no read",
-      ids bobAfterDelete == [2, 1] && !contains (body annProfile) "\"id\":0"),
-    ("live: bob cannot delete ann's post", notHers.status == 404 && ids annStill == [2, 1]),
+      ids bobAfterDelete == [c, b] && !contains (body annProfile) s!"\"id\":{a},"),
+    ("live: bob cannot delete ann's post", notHers.status == 404 && ids annStill == [c, b]),
     ("live: the rate limit holds: two posts a window, the third refused",
       more.status == 201 && limited.status == 429),
     ("live: a seq used for another post is refused", reused.status == 422),
     ("live: an older seq is stale", stale.status == 409),
     ("live: a token that does not verify is refused", forged.status == 401),
     ("live: a form without its token is refused", status noToken == 403),
-    ("live: bob's timeline has the posts left, newest first", ids beforeKill == [3, 2, 1]),
+    ("live: bob's timeline has the posts left, newest first", ids beforeKill == [d, c, b]),
     ("live: after logging out the cookie opens nothing",
       status loggedOut == 303 && hxRedirect afterLogOut == some "/login"),
     ("live: after SIGKILL and a restart, the posts, follows and sessions are as they were",
-      ids bobAgain == [3, 2, 1] && annAgain && shows taken "That name is taken"),
+      ids bobAgain == [d, c, b] && annAgain && shows taken "That name is taken"),
     ("live: a session closed before the restart stays closed",
       hxRedirect annStillOut == some "/login"),
     ("live: a post retried with its seq after the restart is not posted again",

@@ -170,10 +170,10 @@ def sendMessage (client : Client) (m : Mail.Message) : Async Answer := do
 
 /-- An attempt of a job of an outbox (`Postgres.Typed.Worker.start`'s `perform`): the message
 `render` makes of the job's work, sent once within the attempt's deadline. SMTP has no
-idempotency key, so the job's id is not sent; it may be the message's id, which `render`
+idempotency key, so the run is not sent; the job's id may be the message's id, which `render`
 chooses (`Mail.Message.messageId`), so that a message sent twice carries one id. -/
-def perform {W : Type} (render : W → Mail.Message) (client : Client) :
-    Int64 → Nat → W → Async (Option Answer) :=
+def perform {Run W : Type} (render : W → Mail.Message) (client : Client) :
+    Run → Nat → W → Async (Option Answer) :=
   fun _ deadline_ms work =>
     some <$> sendMessage { client with timeout_ms := min client.timeout_ms deadline_ms } (render work)
 

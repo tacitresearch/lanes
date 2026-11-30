@@ -11,9 +11,12 @@ does, on the request's own task:
   hash stored for the name) turns a sign-up's password into its hash
   (`Auth.Password.hash`, a PHC string with a random salt) and checks a log-in's against the
   stored hash with `Auth.Password.verify`, which reads the cost and the salt from it; a hash not
-  as the deployment makes one now is made again (`Checked.right`). The password is then dropped,
+  as the deployment makes one now is made again (`Checked.right`). What the check gave carries
+  the hash it was made against, and the log-in's transaction aborts when another is stored by
+  then (`Rookery.logIn`). The password is then dropped,
   so no request that enters holds one. Argon2id is slow on purpose, and this work is done on the
-  request's own task, never on a worker of the system.
+  request's own task, never on a worker of the system. Whose hash the server reads is
+  `Web.hashToRead`, and what it answers when the read fails is `Web.entered`.
 - `prepare` puts in place of a session cookie, a signed token of the session's id and the
   account's name, and of an API token, a signed token of its generation and the account's name
   (`Auth.sign`), what one that verifies carried, so nothing in a request's body names an account.
@@ -86,25 +89,22 @@ def sessionOf (name : Name) (session : Int64) : String := s!"{session.toInt}.{na
 
 /-- The token of a session's cookie, signed at `at_s`. -/
 def sessionToken (s : Settings) (name : Name) (session : Int64) (at_s : Nat) : String :=
-  Auth.sign s.keys "session" (at_s + s.session_s) (sessionOf name session)
+  Auth.sign s.keys { name := "session" } (at_s + s.session_s) (sessionOf name session)
 
 def apiToken (s : Settings) (name : Name) (generation : Int64) (at_s : Nat) : String :=
-  Auth.sign s.keys "api" (at_s + s.apiToken_s) s!"{generation.toInt}.{name.val}"
+  Auth.sign s.keys { name := "api" } (at_s + s.apiToken_s) s!"{generation.toInt}.{name.val}"
 
-/-- The headers `arrive` writes: when the request arrived, a sign-up's hash, and what a
-log-in's password checked against the stored hash gave. One a client sends is dropped. -/
-def arrivedHeader : String := "rookery-arrived"
+/-- The headers `arrive` writes: a sign-up's hash, and what a log-in's password checked against
+the stored hash gave. One a client sends is dropped. -/
 def passwordHash : String := "rookery-password-hash"
 def passwordChecked : String := "rookery-password-checked"
 
-/-- When the request arrived, in seconds. -/
-def arrived (r : Http.Request) : Nat := ((r.header? arrivedHeader).bind String.toNat?).getD 0
+/-- When the server read the request, in seconds. -/
+def arrived (r : Http.Request) : Nat := r.arrived_ms / 1000
 
-/-- The request with the time it arrived, and none of the headers `arrive` writes that a client
-wrote. -/
-def stamp (now_s : Nat) (r : Http.Request) : Http.Request :=
-  { r with headers := r.headers.filter (fun (n, _) =>
-      n != arrivedHeader && n != passwordHash && n != passwordChecked) ++ [(arrivedHeader, toString now_s)] }
+/-- The request with none of the headers `arrive` writes that a client wrote. -/
+def unmarked (r : Http.Request) : Http.Request :=
+  { r with headers := r.headers.filter fun (n, _) => n != passwordHash && n != passwordChecked }
 
 /-- A number and a name, as a session's and a token's payloads hold them. -/
 def numbered? (payload : String) : Option (Int64 × Name) :=
@@ -127,9 +127,9 @@ and generation it verifies. -/
 def prepare (s : Settings) (r : Http.Request) : Http.Request :=
   let kept := r.headers.filter fun (name, _) =>
     name != "cookie" && name != "authorization" && name != verifiedSession && name != verifiedToken
-  let session := (r.cookie? sessionCookie >>= Auth.verify s.keys "session" (arrived r)).map
+  let session := (r.cookie? sessionCookie >>= Auth.verify s.keys { name := "session" } (arrived r)).map
     (verifiedSession, ·)
-  let token := (bearer? r >>= Auth.verify s.keys "api" (arrived r)).map (verifiedToken, ·)
+  let token := (bearer? r >>= Auth.verify s.keys { name := "api" } (arrived r)).map (verifiedToken, ·)
   { r with headers := kept ++ session.toList ++ token.toList }
 
 /-- The session `prepare` verified, as its form tokens are bound to, its name and its id. -/
@@ -284,30 +284,34 @@ deployment makes one now, its new hash under `salt`. A name nobody has checks no
 answered sooner; a sign-up tells as much, as it says when a name is taken. -/
 def check (s : Settings) (salt : ByteArray) (h : salt.size = 16) (name password : String)
     (stored : Option String) : Checked :=
-  match stored >>= Auth.Stored.read? with
-  | none => .wrong
-  | some st => match s.password.verify name password st with
-    | .wrong => .wrong
-    | .ok => .right none
-    | .rehash => .right (some (s.password.hash salt h password).encode)
+  match stored, stored >>= Auth.Stored.read? with
+  | some hash, some st => match s.password.verify name password st with
+    | .wrong => .wrong stored
+    | .ok => .right hash none
+    | .rehash => .right hash (some (s.password.hash salt h password).encode)
+  | _, _ => .wrong stored
 
+/-- A PHC string has no space, so the hashes are told apart by one. -/
 def _root_.Rookery.Checked.header : Checked → String
-  | .wrong => "wrong"
-  | .right none => "right"
-  | .right (some hash) => "rehash " ++ hash
+  | .wrong none => "wrong"
+  | .wrong (some stored) => "wrong " ++ stored
+  | .right stored none => "right " ++ stored
+  | .right stored (some hash) => "rehash " ++ stored ++ " " ++ hash
 
 def _root_.Rookery.Checked.ofHeader? (v : String) : Option Checked :=
-  if v == "wrong" then some .wrong
-  else if v == "right" then some (.right none)
-  else if v.startsWith "rehash " then some (.right (some (v.drop 7).toString))
-  else none
+  match v.splitOn " " with
+  | ["wrong"] => some (.wrong none)
+  | ["wrong", stored] => some (.wrong (some stored))
+  | ["right", stored] => some (.right stored none)
+  | ["rehash", stored, hash] => some (.right stored (some hash))
+  | _ => none
 
-/-- What `arrive` does with a request, given the time, 16 random bytes and, for a log-in, the
+/-- What `arrive` does with a request, given 16 random bytes and, for a log-in, the
 hash stored for its name: a sign-up's password becomes its hash, a log-in's what checking it
 gave, or `short`, and the password is dropped. -/
-def arrive (s : Settings) (now_s : Nat) (salt : ByteArray) (stored : Option String)
+def arrive (s : Settings) (salt : ByteArray) (stored : Option String)
     (r : Http.Request) : Http.Request :=
-  let r := stamp now_s r
+  let r := unmarked r
   match r.field? "name" >>= Name.ofString?, r.field? "password", decide (salt.size = 16) with
   | some name, some password, true =>
     let header :=
@@ -322,6 +326,16 @@ def arrive (s : Settings) (now_s : Nat) (salt : ByteArray) (stored : Option Stri
       headers := r.headers ++ header
       body := (encodeForm (r.form.filter (·.1 != "password"))).toUTF8 }
   | _, _, _ => r
+
+def hashToRead (r : Http.Request) : Option String :=
+  if (Routes.logIn.match? r).isSome then r.field? "name" else none
+
+def entered (s : Settings) (salt : ByteArray) (read : Option (Db.Result (Option String)))
+    (r : Http.Request) : Except Http.Response Http.Request :=
+  match read with
+  | none => .ok (arrive s salt none r)
+  | some (.committed stored) => .ok (arrive s salt stored r)
+  | some _ => .error (Http.Response.text "rookery is not available; try again.\n" 503)
 
 /-- The name of a log-in or sign-up form, and what `arrive` wrote of its password. -/
 def credentials (s : Settings) (header : String) (r : Http.Request) :
@@ -520,7 +534,9 @@ def bridge (s : Settings) : Bridge (Db.Relay.sig Ask Response) where
   decode := decode s
   encode
     | .answered id r => some (id, if r.json then encodeJson r.reply else encodeHtml s r.name r.reply)
-    | .failed id => some (id, Http.Response.text "rookery is not available; try again.\n" 503)
+    | .failed id => some (id, Http.Response.text "Nothing was changed. Try again.\n" 503)
+    | .unknown id =>
+      some (id, Http.Response.text "The request may or may not have taken effect. Look before trying again.\n" 504)
     | .call _ => none
   prepare := prepare s
 

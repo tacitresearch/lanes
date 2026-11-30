@@ -74,10 +74,7 @@ def tests : List (String × Bool) :=
         (PublicKey.ofSpki? der).any (·.spki == der)
           && (PublicKey.ofSpki? (der.extract 0 (der.size - 1))).isNone
           && (PublicKey.ofSpki? (der.set! 0 0x31)).isNone
-          && (PublicKey.ofSpki? (der.push 0)).isNone),
-    ("sign: Der.read? reads each length tlv writes, and what follows",
-      [0, 1, 127, 128, 255, 256, 65535, 70000].all fun n =>
-        Der.read? (Der.tlv 4 (List.replicate n 7) ++ [9]) == some (4, List.replicate n 7, [9])) ]
+          && (PublicKey.ofSpki? (der.push 0)).isNone) ]
 
 def file (dir : System.FilePath) (name : String) : IO ByteArray := IO.FS.readBinFile (dir / name)
 
@@ -87,8 +84,7 @@ def refused (dir : System.FilePath) (args : Array String) : IO Bool := do
 
 def live : IO (List (String × Bool)) := do
   unless ← Tests.Tls.hasOpenssl do
-    IO.eprintln "sign: skipped the comparison with openssl, there is no openssl command"
-    return []
+    return ← Lanes.Testing.skip "sign: the comparison with openssl" .openssl
   let (some rsa, some p256) := (rsa, p256) | return [("sign: the test keys are read", false)]
   let dir ← Tests.Live.scratch "sign"
   IO.FS.createDirAll dir

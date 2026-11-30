@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.Front
+public import Std.Data.TreeSet.Basic
 
 /-!
 The gate off the runtime's hot path. The gate's decisions are `Gate.step`, and they need
@@ -15,6 +16,9 @@ its own memory, and hands the runtime only what the gate admitted. The runtime t
 `Gate.Act` is what the gate does, as data, so the server and `Loopback` perform the same
 decisions. `Gate.admit` and `Gate.receive` are `Gate.step` on an arrival and on an answer with
 `decode` and `encode` taken out, so that the server runs those outside its lock.
+`Gate.Pending` is the waiting list as an ordered set, which the server keeps: its `admit`,
+`receive` and `expire` cost time logarithmic in the requests waiting, and decide what the gate
+decides on a list of the same ids (`Gate.Pending.admit_holds`, in `Lanes.Web.Http.AdmitSound`).
 
 A request the gate admitted reaches the runtime as `(id, request)`, and is decoded again there.
 A request that does not decode there goes to `.inl ()`, an actor that does nothing; the gate
@@ -92,6 +96,29 @@ theorem Gate.admit_refused (config : GateConfig) (pending : List ReqId) (id : Re
     · split
       · rfl
       · exact absurd (by simp_all [Gate.acts]) (h x)
+
+/-! ## The waiting list as a set -/
+
+abbrev Gate.Pending := Std.TreeSet ReqId
+
+def Gate.Pending.admit {E : Type} (config : GateConfig) (does : Gate.Effects σ E) (pending : Gate.Pending)
+    (id : ReqId) (decoded : Except Response σ.In) : Gate.Pending × List E :=
+  if id ∈ pending then (pending, [])
+  else if pending.size ≥ config.maxPending then (pending, [does.respond id busy])
+  else
+    match decoded with
+    | .error response => (pending, [does.respond id response])
+    | .ok x => (pending.insert id, [does.forward x, does.arm id])
+
+def Gate.Pending.receive {E : Type} (does : Gate.Effects σ E) (pending : Gate.Pending)
+    (answer : ReqId × Response) : Gate.Pending × List E :=
+  if answer.1 ∈ pending then
+    (pending.erase answer.1, [does.disarm answer.1, does.respond answer.1 answer.2])
+  else (pending, [])
+
+def Gate.Pending.expire {E : Type} (does : Gate.Effects σ E) (pending : Gate.Pending) (id : ReqId) :
+    Gate.Pending × List E :=
+  if id ∈ pending then (pending.erase id, [does.respond id timedOut]) else (pending, [])
 
 /-! ## The system the runtime runs -/
 

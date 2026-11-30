@@ -27,6 +27,38 @@ the transaction is the one the last `ReadyForQuery` reported. A connection that 
 receives what the protocol does not allow answers every request in flight with `unknown`, and
 closes (rule 3.1).
 
+A reply's rows are kept up to `rows_max` rows and `replyBytes_max` bytes (`rowBytes`). The rows
+past either are read and dropped, to the reply's `ReadyForQuery`, and the request is answered
+`tooLarge`. The connection stays open, and the state of the transaction is the one the server
+reports.
+
+`beginThen` is `BEGIN` and a transaction's first statement as one request, so that a transaction
+takes one round trip fewer:
+
+- It is sent in the extended-query form, as `BEGIN`'s `Parse`, `Bind` and `Execute`, then the
+  statement's messages as `statement` sends them, then one `Sync`. The simple-query form takes
+  no parameters, and two requests would let the statement run alone if `BEGIN` failed.
+- After an error the server skips every message up to the `Sync`. So if `BEGIN` fails the
+  statement is not run, and the `ReadyForQuery` says idle. If the statement fails, the
+  transaction `BEGIN` opened is left failed, and the `ReadyForQuery` says so.
+- Its reply is the statement's rows, or the error of the one that failed. `BEGIN` gives no rows
+  and its tag is replaced by the statement's.
+
+A statement that asks for it (`Statement.prepare`) is parsed once a connection, under a name,
+and bound to that name at each later use, so that the server parses and plans its text once:
+
+- The name is a digest of the text (`statementName`), so a name the server holds, however it
+  came to hold it, holds that text or one of the same digest.
+- `prepared` holds the texts the server has parsed, each with its name. A text enters it when
+  the server's `ParseComplete` for its `Parse` is read, and never leaves: the server keeps a
+  named statement through errors and rollbacks, until the connection ends.
+- A text is parsed under a name only by a request sent with none in flight. A text not in
+  `prepared` is otherwise parsed at its use, as is every text once `prepared_max` are held.
+- The server may stop agreeing with `prepared`: `DISCARD ALL` or a pooler drops a name
+  (`26000`), a column's type changes under a plan (`0A000`), or the session already held the
+  name (`42P05`). A request that used a name and is answered one of these is answered `stale`
+  with the error, and the connection closes (`staleName`), so the next attempt runs on another.
+
 What it promises is proved in `Lanes/Services/Postgres/ConnSound.lean`, and model-checked against a
 server that answers in any pieces and may fail any statement or leave at any moment
 (`Tests/PostgresConn.lean`).
@@ -40,22 +72,28 @@ inductive Isolation where
   | readCommitted
   | repeatableRead
   | serializable
+  /-- Serializable, and the server refuses a write. -/
+  | serializableReadOnly
   deriving DecidableEq, Repr, Hashable
 
 def Isolation.sql : Isolation → String
   | .readCommitted => "READ COMMITTED"
   | .repeatableRead => "REPEATABLE READ"
   | .serializable => "SERIALIZABLE"
+  | .serializableReadOnly => "SERIALIZABLE READ ONLY"
 
 /-- SQL with `$1`, `$2`, … and their values in text, `none` for `NULL`. -/
 structure Statement where
   sql : String
   params : List (Option String) := []
+  prepare : Bool := false
   deriving DecidableEq, Repr, Hashable
 
 inductive Request where
   | begin (isolation : Isolation)
   | statement (s : Statement)
+  /-- `BEGIN` and the transaction's first statement, in one batch. -/
+  | beginThen (isolation : Isolation) (first : Statement)
   | commit
   | rollback
   deriving DecidableEq, Repr, Hashable
@@ -86,9 +124,13 @@ inductive Reply where
   /-- No transaction was committed: a `ROLLBACK`, or a `COMMIT` in a transaction that had failed
   or outside one. -/
   | rolledBack
-  /-- More than `rows_max` rows; the rest were read and dropped. -/
-  | tooManyRows
+  /-- More than `rows_max` rows, or than `replyBytes_max` bytes of them; the rest were read and
+  dropped. -/
+  | tooLarge
   | refused (why : Refusal)
+  /-- The server's error for a named statement that is not the one the connection holds
+  (`staleName`). The statement did not run, and the connection closed. -/
+  | stale (fields : List Field)
   /-- The connection ended before the reply: whether the request took effect is unknown. -/
   | unknown
   deriving DecidableEq, Repr, Hashable
@@ -106,6 +148,8 @@ inductive Closing where
   | method
   /-- The server did not prove it knows the password. -/
   | signature
+  /-- The server's named statements are not the ones the connection holds. -/
+  | statements
   | scram (why : Scram.Refusal)
   /-- The configuration cannot be sent: a NUL in the user, an empty nonce. -/
   | invalid
@@ -161,7 +205,11 @@ structure Config where
   /-- A message's length, counting its four bytes of length. -/
   message_max : Nat := 1048576
   rows_max : Nat := 100000
+  /-- The bytes of one reply's rows (`rowBytes`). -/
+  replyBytes_max : Nat := 67108864
   inflight_max : Nat := 16
+  /-- The server holds each prepared statement, with its plan, until the connection ends. -/
+  prepared_max : Nat := 128
   /-- SCRAM's iteration count, which the server chooses and the client pays for. -/
   iterations_max : Nat := 100000
   /-- Set by the IO from its TLS mode. -/
@@ -170,6 +218,17 @@ structure Config where
   /-- More parameters of the start-up, after the user, the database and `client_encoding`:
   `application_name`, `options`. -/
   parameters : List (String × String) := []
+
+structure Preparing where
+  sql : String
+  parsesBefore : Nat
+  deriving DecidableEq, Repr, Hashable
+
+/-- PostgreSQL's errors for a named statement that is not the one the connection holds:
+`invalid_sql_statement_name`, `duplicate_prepared_statement`, and `feature_not_supported`,
+which is what "cached plan must not change result type" carries. -/
+def staleName (fields : List Field) : Bool :=
+  fields.any fun f => f.code == 'C'.toNat.toUInt8 && (f.value == "26000" || f.value == "42P05" || f.value == "0A000")
 
 inductive Kind where
   | begin
@@ -180,7 +239,7 @@ inductive Kind where
 
 def Request.kind : Request → Kind
   | .begin _ => .begin
-  | .statement _ => .statement
+  | .statement _ | .beginThen .. => .statement
   | .commit => .commit
   | .rollback => .rollback
 
@@ -192,8 +251,12 @@ structure Pending where
   /-- Newest first. -/
   rows : List (List (Option String)) := []
   count : Nat := 0
+  /-- The bytes of `rows`, and of the row that passed `replyBytes_max` if one did. -/
+  bytes : Nat := 0
   tag : Option String := none
   error : Option (List Field) := none
+  preparing : Option Preparing := none
+  named : Bool := false
   deriving DecidableEq, Repr, Hashable
 
 inductive Phase where
@@ -256,6 +319,8 @@ structure Conn where
   queue : List Conn.Pending := []
   /-- What the TLS handshake gave to bind SCRAM to. -/
   endPoint : Option ByteArray := none
+  /-- The texts the server has parsed under a name, each with the name. -/
+  prepared : List (String × String) := []
 
 namespace Conn
 
@@ -286,20 +351,78 @@ instance : DecidablePred Frontend.Ok
 def fits (cfg : Config) (m : Frontend) : Bool :=
   decide m.Ok && m.body.length + 4 ≤ cfg.message_max && m.body.length + 4 < 4294967296
 
-def Request.messages : Request → List Frontend
-  | .begin isolation => [.query ("BEGIN ISOLATION LEVEL " ++ isolation.sql)]
+def beginSql (isolation : Isolation) : String := "BEGIN ISOLATION LEVEL " ++ isolation.sql
+
+/-- 24 bytes of the text's SHA-256: PostgreSQL keeps 63 bytes of a name. -/
+def statementName (sql : String) : String :=
+  "lanes_" ++ Bytes.hex ((Sha256.hash sql.toUTF8).extract 0 24)
+
+inductive Use where
+  | once
+  | prepare (name : String)
+  | prepared (name : String)
+  deriving DecidableEq, Repr, Hashable
+
+def Use.name : Use → String
+  | .once => ""
+  | .prepare name | .prepared name => name
+
+def Use.parses : Use → Bool
+  | .prepared _ => false
+  | _ => true
+
+/-- A statement in the extended-query form, without the `Sync` that ends its batch. -/
+def Statement.messages (s : Statement) (u : Use := .once) : List Frontend :=
+  (if u.parses then [.parse u.name s.sql []] else [])
+    ++ [.bind "" u.name [] (s.params.map (·.map String.toUTF8)) [], .describe true "", .execute "" 0]
+
+def beginMessages (isolation : Isolation) : List Frontend :=
+  [.parse "" (beginSql isolation) [], .bind "" "" [] [] [], .execute "" 0]
+
+def Request.messages (r : Request) (u : Use := .once) : List Frontend :=
+  match r with
+  | .begin isolation => [.query (beginSql isolation)]
   | .commit => [.query "COMMIT"]
   | .rollback => [.query "ROLLBACK"]
-  | .statement s =>
-    [.parse "" s.sql [], .bind "" "" [] (s.params.map (·.map String.toUTF8)) [], .describe true "",
-      .execute "" 0, .sync]
+  | .statement s => Statement.messages s u ++ [.sync]
+  | .beginThen isolation first => beginMessages isolation ++ Statement.messages first u ++ [.sync]
 
-def Request.encode (r : Request) : ByteArray :=
-  (Request.messages r).foldl (fun acc m => acc ++ m.encode) .empty
+def Request.statement? : Request → Option Statement
+  | .statement s | .beginThen _ s => some s
+  | _ => none
+
+def parses (ms : List Frontend) : List (String × String) :=
+  ms.filterMap fun
+    | .parse name sql _ => some (name, sql)
+    | _ => none
+
+def Request.preparing (r : Request) (u : Use) : Option Preparing :=
+  let ps := parses (Request.messages r u)
+  (ps.findIdx? (·.1 != "")).bind fun n => ps[n]?.map fun p => { sql := p.2, parsesBefore := n }
+
+/-- Whether the server answers the message with a `ReadyForQuery`: a simple query, or `Sync`. -/
+def Frontend.ends : Frontend → Bool
+  | .query _ | .sync => true
+  | _ => false
+
+def Request.encode (r : Request) (u : Use := .once) : ByteArray :=
+  (Request.messages r u).foldl (fun acc m => acc ++ m.encode) .empty
 
 variable (cfg : Config)
 
-def valid (r : Request) : Bool := (Request.messages r).all (fits cfg)
+def valid (r : Request) (u : Use := .once) : Bool := (Request.messages r u).all (fits cfg)
+
+def use (c : Conn) (r : Request) : Use :=
+  match Request.statement? r with
+  | some s =>
+    if !s.prepare then .once
+    else
+      match c.prepared.lookup s.sql with
+      | some name => .prepared name
+      | none =>
+        if c.queue.isEmpty ∧ c.prepared.length < cfg.prepared_max then .prepare (statementName s.sql)
+        else .once
+  | none => .once
 
 def room (c : Conn) : Nat := cfg.message_max + 1 - (c.buffer.size - c.pos)
 
@@ -320,7 +443,7 @@ def outcome (p : Pending) (before after : TxStatus) : Reply :=
       if p.tag = some "COMMIT" ∧ before = .inTx ∧ after = .idle then .committed else .rolledBack
     | .rollback => .rolledBack
     | _ =>
-      if cfg.rows_max < p.count then .tooManyRows
+      if cfg.rows_max < p.count ∨ cfg.replyBytes_max < p.bytes then .tooLarge
       else .rows { columns := p.columns, rows := p.rows.reverse, tag := p.tag.getD "" }
 
 def texts : List (Option ByteArray) → Option (List (Option String))
@@ -331,21 +454,42 @@ def texts : List (Option ByteArray) → Option (List (Option String))
     let rest ← texts rest
     pure (some s :: rest)
 
+/-- The bytes of a row as the server sends it: each value's four bytes of length, and its
+bytes. -/
+def rowBytes (row : List (Option String)) : Nat :=
+  (row.map fun v => 4 + (v.map (·.utf8ByteSize)).getD 0).sum
+
 /-- A message that is a part of the reply at the head of the queue. -/
 def onReply (c : Conn) (p : Pending) (rest : List Pending) : Backend → Conn × List Action
-  | .parseComplete | .bindComplete | .noData | .parameterDescription _ | .emptyQuery
+  | .parseComplete =>
+    match p.preparing with
+    | some { sql, parsesBefore := 0 } =>
+      ({ c with prepared := c.prepared ++ [(sql, statementName sql)],
+                queue := { p with preparing := none } :: rest }, [])
+    | some { sql, parsesBefore := n + 1 } =>
+      ({ c with queue := { p with preparing := some { sql, parsesBefore := n } } :: rest }, [])
+    | none => (c, [])
+  | .bindComplete | .noData | .parameterDescription _ | .emptyQuery
   | .noticeResponse _ | .parameterStatus .. => (c, [])
   | .rowDescription columns => ({ c with queue := { p with columns := columns.map (·.name) } :: rest }, [])
   | .dataRow values =>
-    if cfg.rows_max ≤ p.count then ({ c with queue := { p with count := p.count + 1 } :: rest }, [])
+    if cfg.rows_max ≤ p.count ∨ cfg.replyBytes_max < p.bytes then
+      ({ c with queue := { p with count := p.count + 1 } :: rest }, [])
     else
       match texts values with
-      | some row => ({ c with queue := { p with rows := row :: p.rows, count := p.count + 1 } :: rest }, [])
+      | some row =>
+        let bytes := p.bytes + rowBytes row
+        let rows := if bytes ≤ cfg.replyBytes_max then row :: p.rows else p.rows
+        ({ c with queue := { p with rows, count := p.count + 1, bytes } :: rest }, [])
       | none => fail c .protocol
   | .commandComplete tag => ({ c with queue := { p with tag := some tag } :: rest }, [])
   | .errorResponse fields => ({ c with queue := { p with error := some fields } :: rest }, [])
   | .readyForQuery status =>
-    ({ c with queue := rest, status }, [.reply p.id (outcome cfg p c.status status)])
+    if p.named ∧ (p.error.any staleName) then
+      ({ c with phase := .closed, queue := [], status },
+        [.reply p.id (.stale (p.error.getD []))]
+          ++ (rest.map (fun q => .reply q.id .unknown) ++ [.close .statements]))
+    else ({ c with queue := rest, status }, [.reply p.id (outcome cfg p c.status status)])
   | _ => fail c .protocol
 
 /-- Whether the nonce can be sent in SCRAM's first message. -/
@@ -491,8 +635,12 @@ def receive (bytes : ByteArray) (c : Conn) : Conn :=
 def submit (id : Nat) (r : Request) (c : Conn) : Conn × List Action :=
   if c.phase ≠ .ready then (c, [.reply id (.refused .notReady)])
   else if cfg.inflight_max ≤ c.queue.length then (c, [.reply id (.refused .busy)])
-  else if !valid cfg r then (c, [.reply id (.refused .invalid)])
-  else ({ c with queue := c.queue ++ [{ id, kind := Request.kind r }] }, [.query id (Request.encode r)])
+  else
+    let u := use cfg c r
+    if !valid cfg r u then (c, [.reply id (.refused .invalid)])
+    else
+      ({ c with queue := c.queue ++ [{ id, kind := Request.kind r, preparing := Request.preparing r u, named := u != .once }] },
+        [.query id (Request.encode r u)])
 
 /-- The start-up message, with `client_encoding` UTF-8, so that text is UTF-8 both ways. -/
 def startup : Frontend :=

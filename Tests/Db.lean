@@ -9,9 +9,12 @@ import Lanes.Services.Postgres
 The typed store without a server: what the operations mean on small tables (`Op.apply`), the SQL
 they are sent as (`Postgres.Sql.statement`, `Postgres.Sql.create`), what a reply means
 (`Postgres.Sql.classify`, `Postgres.Sql.committed`), when the driver tries again
-(`Retry.next`), and the runs the model allows and refuses (`Db.State.run`): a lost `COMMIT`
+(`Retry.next`), what the driver counts of a call (`Postgres.Typed.Tallies`), and the runs the
+model allows and refuses (`Db.State.run`): a lost `COMMIT`
 that took effect or not, or takes effect later; a failed call that never does; an answer that
-no order of the calls gives. `Tests/Oracle/Service/Db.lean` compares the same with PostgreSQL.
+no order of the calls gives; a call taking effect at any of the model's contexts; and the supply
+of ids (`Ids.Supply`) with its sequence's SQL. `Tests/Oracle/Service/Db.lean` compares the same
+with PostgreSQL.
 -/
 
 namespace Tests.Db
@@ -64,7 +67,17 @@ def meaningTests : List (String × Bool) :=
     ("typed store: a scan by an index, with equality and a range",
       (answers [.insert kv (row 1 "b"), .insert kv (row 2 "a"), .insert kv (row 3 "c"),
         .scan { table := kv, index := kv.indexes[0]?, lower := some { value := .text "a", inclusive := false }, limit := 5 }]).getLast?
-        == some s!"{repr [row 1 "b", row 3 "c"]}") ]
+        == some s!"{repr [row 1 "b", row 3 "c"]}"),
+    ("typed store: a scan by an index its table does not declare is an error",
+      let byN : Index := { name := "by_n", columns := [2] }
+      let nowhere : Index := { name := "by_w", columns := [7] }
+      let other : Table := { kv with name := "other", indexes := [byN] }
+      answers [.insert kv (row 1 "a"),
+        .scan { table := kv, index := some byN, upper := some { value := .int 5 }, limit := 5 },
+        .scan { table := kv, index := some nowhere, limit := 5 },
+        .scan { table := kv, index := other.indexes[0]?, limit := 5 },
+        .scan { table := kv, index := kv.indexes[0]?, limit := 5 }]
+        == ["true", "error", "error", "error", s!"{repr [row 1 "a"]}"]) ]
 
 def sqlTests : List (String × Bool) :=
   let ins := Lanes.Postgres.Sql.statement (.insert kv (row 1 "a" (some (-5))))
@@ -73,9 +86,9 @@ def sqlTests : List (String × Bool) :=
   [ ("typed store sql: an insert reads that its key and its unique values are free", ins.sql ==
       "INSERT INTO \"kv\" (\"k\", \"v\", \"n\") SELECT $1::bigint, $2::text, $3::bigint WHERE NOT EXISTS (SELECT 1 FROM \"kv\" WHERE \"k\" = $4::bigint) AND NOT EXISTS (SELECT 1 FROM \"kv\" AS o WHERE NOT (o.\"k\" = $5::bigint) AND ((o.\"v\" = $6::text))) RETURNING 1"
       && ins.params == [some "1", some "a", some "-5", some "1", some "1", some "a"]),
-    ("typed store sql: an update checks the unique index", upd.sql ==
-      "UPDATE \"kv\" SET \"v\" = $1::text, \"n\" = $2::bigint WHERE \"k\" = $3::bigint AND NOT EXISTS (SELECT 1 FROM \"kv\" AS o WHERE NOT (o.\"k\" = $4::bigint) AND ((o.\"v\" = $5::text))) RETURNING 1"
-      && upd.params == [some "a", none, some "1", some "1", some "a"]),
+    ("typed store sql: an update checks the unique index unless its row has the value already", upd.sql ==
+      "UPDATE \"kv\" SET \"v\" = $1::text, \"n\" = $2::bigint WHERE \"k\" = $3::bigint AND ((\"v\" = $4::text) OR NOT EXISTS (SELECT 1 FROM \"kv\" AS o WHERE NOT (o.\"k\" = $5::bigint) AND (o.\"v\" = $6::text))) RETURNING 1"
+      && upd.params == [some "a", none, some "1", some "a", some "1", some "a"]),
     ("typed store sql: a scan", scan.sql ==
       "SELECT \"k\", \"v\", \"n\" FROM \"kv\" WHERE \"k\" = $1::bigint ORDER BY \"k\" DESC, \"k\" DESC LIMIT 3"),
     ("typed store sql: the table and its index", (Lanes.Postgres.Sql.create kv).map (·.sql) ==
@@ -92,7 +105,10 @@ def sqlTests : List (String × Bool) :=
     ("typed store migrations: the catalog the schema expects agrees with it, and a column missing is named",
       Lanes.Postgres.Sql.catalogDiff [kv] (Lanes.Postgres.Sql.expectedColumns [kv]) (Lanes.Postgres.Sql.expectedKeys [kv]) == []
         && Lanes.Postgres.Sql.catalogDiff [kv] ((Lanes.Postgres.Sql.expectedColumns [kv]).take 2) (Lanes.Postgres.Sql.expectedKeys [kv])
-          == ["column missing: kv, n, bigint, YES, NULL"]) ]
+          == ["column missing: kv, n, bigint, YES, NULL, NULL"]) ]
+
+def blobs : Table :=
+  { name := "blobs", key := 1, columns := [{ name := "k", ty := .int }, { name := "body", ty := .bytes }] }
 
 def retryTests : List (String × Bool) :=
   let fields (code : String) : List Lanes.Postgres.Field := [{ code := 'C'.toNat.toUInt8, value := code }]
@@ -104,21 +120,91 @@ def retryTests : List (String × Bool) :=
     ("typed store retry: a COMMIT whose reply is lost is unknown",
       Lanes.Postgres.Sql.committed () .unknown == .unknown
         && Lanes.Postgres.Sql.committed () (.error (fields "40001")) == .conflict),
+    ("typed store retry: a statement past message_max is refused unsent, and is the error 54000: rolled back, not tried again",
+      let big : Op := .insert blobs [.int 1, .bytes ⟨Array.replicate 600000 0⟩]
+      let request := Lanes.Postgres.Request.statement (Lanes.Postgres.Sql.statement big)
+      let refused := (Lanes.Postgres.Conn.submit { user := "u", database := "d" } 1 request { phase := .ready }).2
+      big.valid && refused == [.reply 1 (.refused .invalid)]
+        && (match Lanes.Postgres.Sql.reply (A := Unit) big (.refused .invalid) with
+          | .error stop => stop == .error "54000"
+          | .ok _ => false)
+        && Retry.next (A := Unit) 5 0 (.error "54000") == some (.failed (.error "54000"))),
+    ("typed store retry: a reply past the connection's bounds is the error 54000; a request not sent for another reason is dropped",
+      Lanes.Postgres.Sql.classify .tooLarge == .error "54000"
+        && Lanes.Postgres.Sql.classify (.refused .notReady) == .dropped
+        && Lanes.Postgres.Sql.classify (.refused .busy) == .dropped
+        && Lanes.Postgres.Sql.classify .unknown == .dropped),
+    ("typed store retry: a server that cannot serve now (classes 08 and 53, 57P01 to 57P03) drops the attempt; a query canceled is an error",
+      ["08000", "08006", "08P01", "53000", "53100", "53200", "53300", "57P01", "57P02", "57P03"].all
+          (fun code => Lanes.Postgres.Sql.classify (.error (fields code)) == .dropped)
+        && ["57014", "57000", "57P04", "58000", "54000", "0A000", "42P01", ""].all
+          (fun code => Lanes.Postgres.Sql.classify (.error (fields code)) == .error code)),
+    ("typed store retry: after COMMIT was sent, a server that cannot serve now is unknown, never tried again",
+      ["08006", "53100", "57P01", "57P02", "57P03"].all (fun code =>
+          Lanes.Postgres.Sql.committed () (.error (fields code)) == .unknown)
+        && Retry.next (A := Unit) 5 0 .unknown == some .unknown
+        && Lanes.Postgres.Sql.committed () (.error (fields "22012")) == .error "22012"
+        && Lanes.Postgres.Sql.committed () (.refused .notReady) == .dropped),
     ("typed store retry: a conflict is tried again until the last attempt, a lost COMMIT never",
       Retry.next (A := Unit) 3 0 .conflict == none && Retry.next (A := Unit) 3 2 .conflict == some (.failed .conflict)
         && Retry.next (A := Unit) 3 0 .unknown == some .unknown && Retry.next (A := Unit) 3 1 .dropped == none) ]
+
+/-! ## The counts -/
+
+open Lanes.Postgres.Typed (Tallies) in
+/-- What the driver tells the counts of a call of `kind` whose attempts ended so: that it began,
+each attempt, and the result `Retry.loop` gives. -/
+def counted {kinds_max : Nat} (kind : String) (attempts_max : Nat) (attempts : List (Attempt Unit))
+    (t : Tallies kinds_max) : Tallies kinds_max :=
+  (attempts.foldl (fun t a => t.count kind (·.attempted a)) (t.count kind (·.called))).count kind
+    (·.ended (Retry.loop attempts_max 0 attempts))
+
+def countTests : List (String × Bool) :=
+  let t := ({} : Lanes.Postgres.Typed.Tallies 2)
+    |> counted "add" 3 [.conflict, .conflict, .committed ()]
+    |> counted "add" 3 [.conflict, .conflict, .conflict]
+    |> counted "list" 2 [.dropped, .dropped]
+    |> counted "list" 2 [.aborted "no"]
+    |> counted "list" 2 [.error "22012"]
+    |> counted "list" 2 [.unknown]
+    |> counted "third" 2 [.committed ()]
+    |> counted "other" 2 [.committed ()]
+  let page := Lanes.Metrics.render t.families
+  [ ("typed store counts: a call, its attempts, their conflicts and its outcome are counted under its kind",
+      t.get "add" == { calls := 2, attempts := 6, conflicts := 5, committed := 1, conflicted := 1 }),
+    ("typed store counts: each way a call ends is an outcome of its own",
+      t.get "list" == { calls := 4, attempts := 5, unavailable := 1, aborted := 1, errors := 1, unknown := 1 }),
+    ("typed store counts: a call of a kind past kinds_max, or of a kind named other, is counted under other",
+      t.kinds.map (·.1) == ["add", "list"] && t.get "third" == {}
+        && t.get "other" == { calls := 2, attempts := 2, committed := 2 }),
+    ("typed store counts: with no kind to spare every call is counted under other",
+      (({} : Lanes.Postgres.Typed.Tallies 0) |> counted "add" 1 [.committed ()]).all
+        == [("other", { calls := 1, attempts := 1, committed := 1 })]),
+    ("typed store counts: the page labels each count with its kind, and a call's end with its outcome",
+      page.contains "lanes_store_calls_total{kind=\"add\"} 2\n"
+        && page.contains "lanes_store_attempts_total{kind=\"add\"} 6\n"
+        && page.contains "lanes_store_conflicts_total{kind=\"add\"} 5\n"
+        && page.contains "lanes_store_conflicts_total{kind=\"list\"} 0\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"add\",outcome=\"committed\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"add\",outcome=\"conflict\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"list\",outcome=\"unavailable\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"list\",outcome=\"aborted\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"list\",outcome=\"error\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"list\",outcome=\"unknown\"} 1\n"
+        && page.contains "lanes_store_calls_ended_total{kind=\"other\",outcome=\"committed\"} 2\n") ]
 
 /-! ## The model -/
 
 /-- A counter: each call adds one to row 0, and answers the value it read. -/
 def counter : Table := { name := "counter", key := 1, columns := [{ name := "k", ty := .int }, { name := "n", ty := .int }] }
 
-def bump : Handler Unit Int64 := fun _ => do
-  let n ← match ← Txn.get counter [.int 0] with
-    | some [_, .int n] => pure n
-    | _ => pure 0
-  discard <| Txn.upsert counter [.int 0, .int (n + 1)]
-  pure n
+def bump : Handler Unit Int64 where
+  txn _ := do
+    let n ← match ← Txn.get counter [.int 0] with
+      | some [_, .int n] => pure n
+      | _ => pure 0
+    discard <| Txn.upsert counter [.int 0, .int (n + 1)]
+    pure n
 
 abbrev Event := Call Unit ⊕ Reply Int64
 
@@ -126,7 +212,7 @@ def call (id : Nat) : Event := .inl { id, request := () }
 def reply (id : Nat) (r : Result Int64) : Event := .inr { id, result := r }
 
 def allows (events : List Event) : Bool :=
-  (({ worlds := [{ db := Db.empty [counter] }] } : State Unit Int64).run {} bump events).isSome
+  (({ worlds := [{ db := Db.empty [counter] }] } : State Unit Int64).run {} bump (fun _ => [{}]) events).isSome
 
 def modelTests : List (String × Bool) :=
   [ ("typed store model: calls one after another read what the earlier wrote",
@@ -143,6 +229,73 @@ def modelTests : List (String × Bool) :=
       allows [call 0, call 1, reply 1 (.committed 0), reply 0 (.committed 1)]
         && !allows [call 0, call 1, reply 0 (.committed 0), reply 1 (.committed 0)]) ]
 
-def tests : List (String × Bool) := meaningTests ++ sqlTests ++ retryTests ++ modelTests
+/-! ## Contexts and ids -/
+
+def taken : Table := { name := "taken", key := 1, columns := [{ name := "id", ty := .int }] }
+
+/-- Insert a row under the call's id: whether the id was free. -/
+def claim : Handler Unit Bool where
+  ids := 1
+  txnAt c _ := Txn.insert taken [.int (c.id 0)]
+
+def at_ (id : Int64) : Handler.Ctx 1 := { block := #v[id] }
+
+def claims (ctxs : List (Handler.Ctx 1)) (events : List (Call Unit ⊕ Reply Bool)) : Bool :=
+  (({ worlds := [{ db := Db.empty [taken] }] } : State Unit Bool).run {} claim (fun _ => ctxs) events).isSome
+
+def contextTests : List (String × Bool) :=
+  let call := fun (id : Nat) => (.inl { id, request := () } : Call Unit ⊕ Reply Bool)
+  let reply := fun (id : Nat) (b : Bool) => (.inr { id, result := .committed b } : Call Unit ⊕ Reply Bool)
+  [ ("typed store model: two calls may be given two ids, or the same one",
+      claims [at_ 1, at_ 2] [call 0, reply 0 true, call 1, reply 1 true]
+        && claims [at_ 1, at_ 2] [call 0, reply 0 true, call 1, reply 1 false]),
+    ("typed store model: with one context, the second call finds its id taken",
+      claims [at_ 1] [call 0, reply 0 true, call 1, reply 1 false]
+        && !claims [at_ 1] [call 0, reply 0 true, call 1, reply 1 true]),
+    ("typed store model: each call given its own ids, both find theirs free",
+      (({ worlds := [{ db := Db.empty [taken] }] } : State Unit Bool).run {} claim (ownIds claim)
+          [call 0, reply 0 true, call 1, reply 1 true]).isSome
+        && !(({ worlds := [{ db := Db.empty [taken] }] } : State Unit Bool).run {} claim (ownIds claim)
+          [call 0, reply 0 true, call 1, reply 1 false]).isSome),
+    ("ids: a call takes of the lane held, which is dropped once it holds too few",
+      let s := ({} : Ids.Supply).refill 1 1 4 2
+      s == { lanes := [{ next := 3, limit := 5 }] }
+        && s.take 1 2 == (some 3, { lanes := [{ next := 5, limit := 5 }] })
+        && s.take 1 3 == (none, {}) && ({} : Ids.Supply).take 1 0 == (none, {})),
+    ("ids: nothing is taken while fewer than `lanes_max` lanes are held",
+      let s := ({} : Ids.Supply).refill 2 1 4 2
+      s.take 2 1 == (none, s) && (s.take 1 1).1 == some 3),
+    ("ids: a block fetched while `lanes_max` lanes are held is not kept",
+      let s := (({} : Ids.Supply).refill 2 1 4 2).refill 2 5 4 2
+      s.lanes.length == 2 && s.refill 2 9 4 2 == s),
+    ("ids: calls in turn take of different blocks",
+      ({} : Ids.Supply).given 2 4 [.fetched 1 1, .fetched 5 1, .held 1, .held 1, .held 1, .held 1]
+        == [1, 5, 2, 6, 3, 7]),
+    ("ids: a lane that holds too few is dropped, and the rest of a block fetched takes its place",
+      ({} : Ids.Supply).given 2 4 [.fetched 1 2, .fetched 5 2, .held 2, .held 2, .held 2, .fetched 9 2,
+          .held 2, .fetched 13 2, .held 2, .held 2]
+        == [1, 2, 5, 6, 3, 4, 7, 8, 9, 10, 13, 14, 11, 12, 15, 16]),
+    ("ids: a context holds the ids from the first, in order",
+      (Ids.context { now_ms := 7 } 40 3).block == #v[40, 41, 42]
+        && (Ids.context { now_ms := 7 } 40 3).id 2 == 42 && (Ids.context { now_ms := 7 } 40 3).now_ms == 7),
+    ("ids: the sequence's statements, and where a block starts",
+      (Lanes.Postgres.Sql.Sequence.create {}).sql
+          == "CREATE SEQUENCE \"lanes_ids\" AS bigint INCREMENT BY 1024 MINVALUE 1 NO CYCLE"
+        && (Lanes.Postgres.Sql.Sequence.next {}).sql == "SELECT nextval('\"lanes_ids\"')::text"
+        && Lanes.Postgres.Sql.Sequence.fetched { rows := [[some "2049"]] } == some 2049
+        && Lanes.Postgres.Sql.Sequence.fetched { rows := [[some "0"]] } == none
+        && Lanes.Postgres.Sql.Sequence.fetched { rows := [[none]] } == none
+        && Lanes.Postgres.Sql.Sequence.fetched { rows := [] } == none),
+    ("ids: a sequence that is missing, of another increment, or that cycles is a difference",
+      let diff := Lanes.Postgres.Sql.sequencesDiff [{}]
+      diff [[some "lanes_ids", some "1024", some "false"]] == []
+        && diff [[some "other", some "1", some "false"], [some "lanes_ids", some "1024", some "false"]] == []
+        && diff [] == ["sequence missing: lanes_ids, increment 1024"]
+        && (diff [[some "lanes_ids", some "1", some "false"]]).length == 1
+        && (diff [[some "lanes_ids", some "1024", some "true"]]).length == 1
+        && Lanes.Postgres.Sql.sequencesDiff [] [[some "lanes_ids", some "1", some "false"]] == []) ]
+
+def tests : List (String × Bool) :=
+  meaningTests ++ sqlTests ++ retryTests ++ countTests ++ modelTests ++ contextTests
 
 end Tests.Db

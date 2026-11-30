@@ -7,6 +7,7 @@ module
 public import Lanes.Runtime.Kernel
 public import Lanes.Web.Http.Admit
 public import Lanes.Web.Http.Conn
+public import Lanes.Web.Http.Direct
 public import Lanes.Web.Http.View
 
 /-!
@@ -17,10 +18,16 @@ own, and the bytes written back are read by the client's reader (`Response.read`
 server's loop does with these is IO; everything it decides is here, run as it runs there. Time
 passes only when nothing else can happen: then the next timer of the kernel or the next
 deadline of the gate is due, so a request the system never answers gets the gate's `504`.
+Between exchanges a test lets time pass with `Loopback.advance`.
 
 A request the `view` names is a read, as the server answers it: its gate admits it, and it is
 answered from the kernel's states at the end of the next batch of work, without entering the
 kernel.
+
+An application whose logic is a handler is run as a core's loop serves it (`Http.serveCores`)
+(`Loopback.handler`): what the gate admits does not enter the kernel, and is answered by the
+relay's steps (`Direct.memory`) on a database in memory, each transaction at once, at the
+loopback's time (`now_ms`).
 
 Each exchange is a connection of its own; the system's state carries over from one to the next.
 -/
@@ -47,6 +54,12 @@ structure Loopback (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (gate
   reads : List ReqId := []
   /-- The reads admitted, to be answered at the end of the next batch. -/
   peeks : List (ReqId × View sys) := []
+  /-- For an application whose logic is a handler: what an input the gate admitted is answered
+  with on the database at a moment, and the database after (`Direct.memory`). -/
+  direct : Option (Moment → σ.In → Db.Db → Db.Db × Option (ReqId × Response)) := none
+  db : Db.Db := {}
+  /-- The answers of `direct` the gate has not yet been given, oldest first. -/
+  taken : List (ReqId × Response) := []
   conn : Conn.Config := {}
   nextId : ReqId := 0
   now_ms : Nat := 0
@@ -66,6 +79,13 @@ def start (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (gate : GateCo
     (readGate : GateConfig := {}) : Loopback sys bridge gate :=
   { kernel := (Kernel.boot (admitted sys bridge)).1, conn, view, readGate }
 
+/-- The front end of an application whose logic is `handler`, on the database `db`. -/
+def handler {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db.Relay.sig Q A))
+    (handler : Db.Handler Q A) (db : Db.Db) (gate : GateConfig := {}) (conn : Conn.Config := {}) :
+    Loopback (Db.Relay.system Q A) bridge gate :=
+  { start (Db.Relay.system Q A) bridge gate conn with
+    direct := some (Direct.memory bridge handler), db }
+
 /-- Do what the gate decided; what it passes on is `entry`, the arrival it decided on. -/
 def act (lb : Loopback sys bridge gate) (entry : Option (ReqId × Request)) :
     List (Gate.Act σ) → Loopback sys bridge gate
@@ -73,7 +93,12 @@ def act (lb : Loopback sys bridge gate) (entry : Option (ReqId × Request)) :
   | a :: acts =>
     let lb := match a, entry with
       | .respond id response, _ => { lb with answers := lb.answers ++ [(id, response)] }
-      | .forward _, some entry => { lb with kernel := (lb.kernel.accept entry).kernel }
+      | .forward x, some entry =>
+        match lb.direct with
+        | some run =>
+          let (db, answer) := run { now_ms := lb.now_ms } x lb.db
+          { lb with db, taken := lb.taken ++ answer.toList }
+        | none => { lb with kernel := (lb.kernel.accept entry).kernel }
       | .forward _, none => lb
       | .arm id, _ =>
         { lb with deadlines := lb.deadlines ++ [(id, lb.now_ms + gate.requestTimeout_ms)] }
@@ -87,6 +112,11 @@ def decide (lb : Loopback sys bridge gate) (msg : GateMsg σ) : Loopback sys bri
     | .arrive id request => some (id, request)
     | _ => none
   { lb with pending }.act entry acts
+
+/-- Give the gate an answer already read as a response, as the server does. -/
+def receive (lb : Loopback sys bridge gate) (answer : ReqId × Response) : Loopback sys bridge gate :=
+  let (pending, acts) := Gate.receive Gate.acts lb.pending answer
+  { lb with pending }.act none acts
 
 /-- Let the gate of reads decide on `msg`, as the server does; what it admits is read by `v`. -/
 def decideRead (lb : Loopback sys bridge gate) (msg : GateMsg readSig) (v : Option (View sys)) :
@@ -113,6 +143,12 @@ def expire (lb : Loopback sys bridge gate) (now_ms : Nat) : Loopback sys bridge 
   due.foldl (fun lb (id, _) => (lb.decide (.expire id)).decideRead (.expire id) none)
     { lb with deadlines := rest }
 
+/-- Let time pass to `now_ms`, which is never earlier than now: the kernel's clock, and the
+deadlines due by then. -/
+def advance (lb : Loopback sys bridge gate) (now_ms : Nat) : Loopback sys bridge gate :=
+  let now_ms := max lb.now_ms now_ms
+  { lb with kernel := lb.kernel.advance now_ms, now_ms }.expire now_ms
+
 /-- What a connection's loop would be told and what the client has received so far. -/
 structure Exchange where
   conn : Conn
@@ -125,12 +161,13 @@ structure Exchange where
   /-- Time does not pass beyond this. -/
   until_ms : Nat := 0
 
-/-- Put a request before the gate, as the server does: prepared, under the next id. `reply` is
-what the connection is told when the gate answers that id. -/
+/-- Put a request before the gate, as the server does: with the loopback's time as the time it
+was read, prepared, under the next id. `reply` is what the connection is told when the gate
+answers that id. -/
 def submit (lb : Loopback sys bridge gate) (x : Exchange) (request : Request)
     (reply : Response → Conn.Event) : Loopback sys bridge gate × Exchange :=
   let id := lb.nextId
-  let request := bridge.prepare request
+  let request := bridge.prepare { request with arrived_ms := lb.now_ms }
   let lb := match lb.view request with
     | some v => lb.decideRead (.arrive id request) (some v)
     | none => lb.decide (.arrive id request)
@@ -194,6 +231,8 @@ def settle (lb : Loopback sys bridge gate) (x : Exchange) (timers : Bool) :
     else if !lb.answers.isEmpty then
       let (lb, x) := lb.tellAnswers x
       settle lb x timers fuel
+    else if !lb.taken.isEmpty then
+      settle (lb.taken.foldl receive { lb with taken := [] }) x timers fuel
     else
       let step := lb.kernel.runBatch 64
       let peeked := !lb.peeks.isEmpty
@@ -209,9 +248,7 @@ def settle (lb : Loopback sys bridge gate) (x : Exchange) (timers : Bool) :
         | some at_ms =>
           if !timers || x.until_ms < at_ms then (lb, x)
           else
-            let now_ms := max lb.now_ms at_ms
-            let lb := { lb with kernel := lb.kernel.advance now_ms, now_ms }.expire now_ms
-            let (lb, x) := tell lb x .tick
+            let (lb, x) := tell (lb.advance at_ms) x .tick
             settle lb x timers fuel
         | none => (lb, x)
       else settle lb x timers fuel

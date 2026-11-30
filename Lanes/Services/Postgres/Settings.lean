@@ -289,6 +289,9 @@ structure Settings where
   targetSessionAttrs : TargetSessionAttrs := .any
   /-- PostgreSQL 17's direct TLS (`sslnegotiation=direct`). -/
   direct : Bool := false
+  /-- `LANES_DB_PREPARED_MAX`: the statements a connection keeps parsed
+  (`Conn.Config.prepared_max`). -/
+  preparedMax : Option Nat := none
   deriving DecidableEq, Repr
 
 namespace Settings
@@ -510,10 +513,16 @@ def read (env : Env m) (conninfo : String := "") : ExceptT String m Settings := 
   let passwords ← passwordsOf env g hosts database user
   let targets := (hosts.zip passwords).map fun ((host, port), password) =>
     ({ host, port, password } : Target)
+  let preparedMax ← match ← ExceptT.lift (first env ["LANES_DB_PREPARED_MAX"]) with
+    | none => pure none
+    | some text =>
+      match text.trimAscii.toString.toNat? with
+      | some n => pure (some n)
+      | none => throw s!"LANES_DB_PREPARED_MAX {text} is not a number of statements"
   let first :: moreHosts := targets | throw "no host"
   return { host := first.host, port := first.port, user, database, password := first.password,
            sslmode, rootCert, channelBinding, moreHosts, applicationName,
-           options := ← get "options", connectTimeout_ms, targetSessionAttrs, direct }
+           options := ← get "options", connectTimeout_ms, targetSessionAttrs, direct, preparedMax }
 
 end Settings
 
