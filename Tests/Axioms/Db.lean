@@ -42,6 +42,13 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Runs.of_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Runs.of_allowed
 
+-- Lanes.Db.Counts
+/-- info: 'Lanes.Db.Tallies.get_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Tallies.get_count
+
+/-- info: 'Lanes.Db.Tallies.bounded' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Tallies.bounded
+
 -- Lanes.Db.Ids
 /-- info: 'Lanes.Db.Ids.Supply.given_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Ids.Supply.given_nodup

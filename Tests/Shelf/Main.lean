@@ -67,23 +67,21 @@ def main (args : List String) : IO UInt32 := do
     | throw (IO.userError "shelf: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY are not set")
   let settings : Settings :=
     { keys := .of (.of key), origin := d.origin, bucket := d.bucket, creds, providers := ["oidc"] }
-  let postgres ← Postgres.Client.fromEnv
-  let problems ← (Postgres.Typed.prepare postgres schema
-    (← Postgres.Typed.readMigrations "migrations") [ids]).block
-  unless problems.isEmpty do
-    IO.eprintln s!"shelf: not started: {problems}"
-    return 1
-  let calls ← Postgres.Typed.Counts.new
-  let store : Postgres.Typed.Store Request Answer :=
-    { pool := ← Postgres.Pool.new postgres, handler := handler {}, ids := ← Postgres.Typed.Source.new ids
-      queries := queries {}, kind := Request.kind, counts := some calls }
-  let server ← (start {
+  let database : Postgres.Database :=
+    { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv)
+      migrations := ← Postgres.Typed.readMigrations "migrations"
+      source := some (← Postgres.Typed.Source.new ids), counts := some (← Db.Counts.new) }
+  let started ← (start database {
     settings
     server := { host := d.host, port := port.toUInt16, idle_ms := d.idle_ms
                 ops := { readinessPath := some "/readyz", livenessPath := some "/healthz"
-                         metricsPath := some "/metrics", metrics := calls.metrics, accessLog := .stderr } }
-    signIn := { providers := [(← provider d.discovery, d.client)], secure := settings.secure } }
-      store.call).block
+                         metricsPath := some "/metrics", accessLog := .stderr } }
+    signIn := { providers := [(← provider d.discovery, d.client)], secure := settings.secure } }).block
+  let server ← match started with
+    | .ok server => pure server
+    | .error problems =>
+      IO.eprintln s!"shelf: not started: {problems}"
+      return 1
   IO.println s!"shelf listening on http://{d.host}:{server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block (server.stopOnSignal d.drain_ms)

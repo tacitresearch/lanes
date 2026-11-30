@@ -69,12 +69,14 @@ and Proofs. The ones every change here meets:
 - `{{Name}}/Counter.lean`: the logic. The table, the query, the handler, `queries` and the
   kinds. Pure: no IO, and no theorems.
 - `{{Name}}/Proofs.lean`: the theorems, and `{{Name}}/Proofs/Axioms.lean`, their axiom gate.
-- `{{Name}}/Web.lean`: the edge. HTTP, HTML views, and the store on PostgreSQL.
+- `{{Name}}/Web.lean`: the edge. HTTP and HTML views, served on any store (`Http.WebStore`).
 - `migrations/`: plain SQL, run once each, in the order of their names.
 - `Check.lean`: the model check on a small instance, run by `lake test`, which then builds the
   proofs, and runs the application on PostgreSQL when `LANES_POSTGRES` names one.
-- `Main.lean`: `main`, configured from the environment.
+- `Main.lean`: `main`, configured from the environment. It alone names the store: PostgreSQL
+  (`Postgres.Database`).
 
-Executable code imports `Lanes`, and `Lanes.Services.Postgres` for the database. Proof files
+Executable code imports `Lanes`, and `Main.lean` and `Check.lean` import `Lanes.Services.Postgres` for
+the database. Proof files
 import `Lanes.Semantics`. `Main.lean` and `Check.lean` depend on no proof file, so the binary
 links no proof and a broken proof does not stop the checks.

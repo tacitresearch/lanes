@@ -9,7 +9,7 @@ import Tests.PostgresStore
 /-!
 The typed store's driver on a core's loop (`Lanes/Services/Postgres/IO/Core.lean`) against a
 live PostgreSQL, with `LANES_POSTGRES` set: the stores of `Tests/PostgresStore.lean`, served by
-`Postgres.Typed.serve` on one loop and asked over HTTP.
+`Http.serveProgram` on `Postgres.Database`, on one loop and asked over HTTP.
 
 A transaction commits and a query reads it, a query's attempt is read only, calls take ids of
 two blocks in turn, writes of one row from two connections at once lose no update, and the
@@ -59,18 +59,18 @@ def clear : Postgres.Client.Config :=
 
 def why (postgres : Postgres.Client.Config) (config : ServerConfig := {}) (arrives : Bool := false) :
     Option String :=
-  match Typed.path postgres config arrives with
+  match Http.loopsServe config arrives *> Database.address postgres with
   | .ok _ => none
   | .error why => some why
 
-/-- Which applications loops serve (`Typed.path`), a condition at a time. -/
+/-- Which applications loops serve (`Http.loopsServe`, `Database.address`), a condition at a time. -/
 def paths : List (String × Bool) :=
   [ ("path: PostgreSQL in the clear at an IPv4 address, a server that asks nothing more: loops",
-      (Typed.path clear {} false).toOption.map (·.data.toList) == some [10, 0, 0, 5]),
+      (Database.address clear).toOption.map (·.data.toList) == some [10, 0, 0, 5]),
     ("path: localhost is this machine's address, and an IPv6 address is 16 bytes",
-      (Typed.path { clear with host := "localhost" } {} false).toOption.map (·.data.toList)
+      (Database.address { clear with host := "localhost" }).toOption.map (·.data.toList)
           == some [127, 0, 0, 1]
-        && (Typed.path { clear with host := "::1" } {} false).toOption.map (·.size) == some 16),
+        && (Database.address { clear with host := "::1" }).toOption.map (·.size) == some 16),
     ("path: a remote PostgreSQL is reached with TLS unless told otherwise, so it is on tasks",
       why { host := "10.0.0.5", conn := clear.conn } == some "PostgreSQL is reached with TLS"),
     ("path: a host that is a name is on tasks",
@@ -93,11 +93,12 @@ def live : IO (List (String × Bool)) := do
   let cfg := Tests.PostgresLive.config host port "lanes_trust" none
   let errors ← (Tests.PostgresStore.reset cfg).block
   unless errors.isEmpty do return [(s!"postgres on a loop: the table is created: {errors}", false)]
-  let counts ← Typed.Counts.new
-  let store : Typed.Store Ask String :=
-    { pool := ← Pool.new cfg { max := 2 }, handler := asked, queries, counts := some counts
-      kind := fun q => if q matches .add then "add" else "asked" }
-  let server ← (Typed.serve asks store { port := 0, cores := 1 }).block
+  let counts ← Lanes.Db.Counts.new
+  let db : Database := { pool := ← Pool.new cfg { max := 2 }, counts := some counts }
+  let program : Db.Program Ask String :=
+    { schema := [], handler := asked, queries, kind := fun q => if q matches .add then "add" else "asked" }
+  let .ok server ← (Http.serveProgram asks db program { port := 0, cores := 1 }).block
+    | return [("postgres on a loop: the program starts", false)]
   let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
   let served := server.served
   let added ← get at_ "add"
@@ -110,9 +111,9 @@ def live : IO (List (String × Bool)) := do
   let after ← get at_ "count"
   let tally := (← counts.read).get "add"
   server.stop.block
-  let giving : Typed.Store Unit (List Int64) :=
-    { pool := ← Pool.new cfg { max := 2 }, handler := given, ids := ← Typed.Source.new ids }
-  let server ← (Typed.serve gives giving { port := 0, cores := 1 }).block
+  let giving : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (← Typed.Source.new ids) }
+  let .ok server ← (Http.serveProgram gives giving { schema := [], handler := given } { port := 0, cores := 1 }).block
+    | return [("postgres on a loop: the program with ids starts", false)]
   let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
   let mut given := []
   for _ in [0:8] do given := given ++ [(← get at_ "ids").2]
