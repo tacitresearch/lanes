@@ -36,9 +36,15 @@ Keys used to be of the job's id alone (`outbox-7`, Stripe's `shop:7`); they are 
 `outbox:7:0` and `shop:7:0`.
 
 - A jobs table needs the column `runs`, and an application refuses to start without it
-  (`Postgres.Typed.prepare`). The examples' first migrations declare it, but a database that
-  already ran them records them by name and never runs them again, so add it in a new
-  migration: `ALTER TABLE <table> ADD COLUMN runs bigint NOT NULL DEFAULT 0`.
+  (`Postgres.Typed.prepare`). A second migration adds it, as the examples' do
+  (`examples/reminders/migrations/0002_runs.sql`), with `Jobs.Queue.addRuns` as its function and
+  `Jobs.Queue.addRuns_keeps` for its obligation. Its `ADD COLUMN IF NOT EXISTS` also serves a
+  database whose first migration was edited to declare `runs` and then ran: that edit is
+  recorded without a hash, so its first start records the hash of today's text, unchecked.
+- A database that a build from between the hash check and the second migration started has the
+  hash of the edited first migration, and every instance refuses to start, naming it. Forget that
+  hash, so that the next start records today's: `UPDATE lanes_migrations SET sha256 = NULL WHERE
+  name = '0001_shop.sql'` (or the application's first migration's name).
 - 0 is right for every row: a job's next attempt is then of run 0, under a key of two colons,
   which no old key (a prefix with fewer than two colons and the id, or `name:id`) equals.
 - Deploy with no attempt in flight and no one-shot job pending: an old key not yet answered is

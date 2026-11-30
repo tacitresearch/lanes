@@ -371,6 +371,12 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.Db.Jobs.Run.key_next_ne
 
 -- Lanes.Db.JobsSound
+/-- info: 'Lanes.Db.Jobs.Queue.addRuns_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.addRuns_keeps
+
+/-- info: 'Lanes.Db.Jobs.Queue.jobs_addRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.jobs_addRuns
+
 /-- info: 'Lanes.Db.Jobs.Queue.onTable_of_adds' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.onTable_of_adds
 

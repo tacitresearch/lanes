@@ -375,6 +375,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Jobs, the outbox and acting once
 
 - Where every transaction of the application keeps every job of the table, with its id and work (`Queue.Keeps`), and the table starts with no id twice, no effect is sent for a transaction that did not commit, for every environment, restarts included. proved: `Lanes.Db.Worker.committed_only`
+- Adding `runs` to a jobs table made before it keeps whatever holds of its jobs, each read as a job that has not run: its jobs after are those (`Jobs.Queue.addRuns`). proved: `Lanes.Db.Jobs.Queue.addRuns_keeps`, `Lanes.Db.Jobs.Queue.jobs_addRuns`
+- limit: The examples' `0002_runs.sql` adds `runs` only if it is missing (`ADD COLUMN IF NOT EXISTS`), so that a database whose first migration was edited to declare it starts too. `Jobs.Queue.addRuns` models the table without it: where the column is already there, its values are kept, which no function states or check compares.
 - With a receiver that honours idempotency keys, each run of a job takes effect at most once, however often it is attempted, whatever more than the model's answers the adapter's say. proved: `Lanes.Db.Worker.once_each`, `Lanes.Rpc.outside_read`. trusts: the adapter sends one key for every attempt of a run ("The worker of a jobs table")
 - A run's key (`Run.key`) names its run, the job's id and the number of its runs that succeeded: a claim and a failure keep the run, a counted success of a job with a period moves it to the next, and two runs never share a run's key, under one name or under two, a name holding no colon. What is sent over HTTP may be a key the application names instead, which runs of one number share by design (the next line). proved: `Lanes.Db.Jobs.Queue.claimed_run`, `Lanes.Db.Jobs.Queue.finish_run`, `Lanes.Db.Jobs.Run.key_inj`, `Lanes.Db.Jobs.Run.key_next_ne`. checked: `Tests/Worker.lean` (`scheduledNoCrash`, with answers lost, and `scheduledCrashNoLoss`, with a crash and a restart: a schedule behind a receiver that honours keys takes effect at its second run, and a run attempted again after a crash is under its key). tested: `Tests/Worker.lean` (on PostgreSQL, a schedule's second run)
 - Of one table name, two attempts over HTTP under one key are of one run, or of runs of one number whose works name one key: a key the application names holds no colon by its type, and is sent with the run's number after the first run. A key in a call's header that the application does not name is replaced. Two tables given one name share keys, since a run does not name its table. proved: `Lanes.Db.Jobs.Run.sentKey_inj`. trusts: `Jobs.http` sends `Run.sentKey` in its header ("The worker of a jobs table"). tested: `Tests/Worker.lean`
@@ -535,6 +537,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Counter
 
 - The count never passes its limit, in every database the store may hold. proved: `Counter.within_always`, `Counter.preserves`. trusts: PostgreSQL at `SERIALIZABLE` behaves like the store's model
+- Its migration makes the table with no count in it, so every count is within the limit, and its SQL makes on PostgreSQL what the migration's function gives. proved: `Counter.first_keeps`. tested: `examples/counter/Check.lean`
 - limit: An increment whose result is unknown is answered `504` and is not sent again by the application: the count may or may not have changed, and the client looks before it tries again. No idempotency key makes a second try safe.
 
 ## Bank
@@ -552,6 +555,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Payments
 
 - The service makes at most one payment for each order, in every run, under every fault the payment model allows, with retries, lost commits and process restarts. proved: `Shop.charged_at_most_once`. trusts: "Models of external services"
+- Its migrations keep every charge under its order's key: the first makes the outbox with no charge, the second adds `runs`. The second is searched first, and each one's SQL is compared with its function on PostgreSQL. proved: `Shop.first_keeps`, `Shop.runs_keeps`. tested: `examples/payments/Check.lean`
 - A charge is failed at once when Stripe rejected it with a status other than `429`, and only then, and its job's note is the status and Stripe's error code; a `429`, a repeat refused and an uncertain answer are tried again. proved: `Shop.classify_rejected`, `Shop.classify_fatal`. tested: `examples/payments/Check.lean`
 - A charge failed by a rejection may have its order paid, and the shop's model reaches both. checked: `examples/payments/Check.lean`
 - On one order, no order is charged twice, an order paid has a payment that succeeded, and an order paid in every database the store may hold stays paid: with a restart only; with a crash, a restart and messages lost and reordered; with a message handed over twice and messages reordered; and with a restart and calls to the store failed and not answered. Each check is exact, fails unless its faults fired, and reaches a witness of each fault: a webhook that overtakes the answer that made its payment, a call to the store answered failed, one not answered, and a declined webhook that comes to an order paid. checked: `examples/payments/Check.lean`
@@ -563,6 +567,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Reminders
 
 - A reminder is delivered only once every database the store may hold has it, and at a service that honours keys none takes effect twice. proved: `Reminders.delivered_committed`, `Reminders.delivered_once`. trusts: "Models of external services"
+- Its migrations leave no two reminders under one id, which the worker's theorems take of the database they start on (`Lanes/Db/WorkerSound.lean`): the first makes the table with no reminder, the second adds `runs`. The second is searched first, and each one's SQL compared with its function on PostgreSQL. proved: `Reminders.first_keeps`, `Reminders.runs_keeps`. tested: `examples/reminders/Test.lean`
 - limit: A reminder due while no process runs is late: nothing delivers it until a process runs.
 - limit: Reminders that are over stay in the table: nothing removes them.
 - limit: That no more than `maxReminders` reminders wait is checked on a small instance (`examples/reminders/Reminders/Check.lean`), not proved.

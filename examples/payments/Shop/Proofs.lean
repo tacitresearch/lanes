@@ -207,4 +207,17 @@ theorem settle_amount {o o' : Order} {amount : Int64} {status : Payments.Status}
     split at h <;> (try split at h) <;> simp_all <;> (subst h; exact ⟨rfl, rfl⟩)
   · simp at h
 
+/-! ## The migrations -/
+
+/-- The first migration makes the outbox with no charge in it. -/
+theorem first_keeps : first.Keeps (fun db => db.rows charges.name = [])
+    (fun db => ∀ j ∈ charges.jobsBeforeRuns db, Keyed j) := by
+  intro db h j hj
+  simp only [Queue.jobsBeforeRuns, Migration.rows_apply, first] at hj
+  split at hj <;> simp [Db.rows_create, h] at hj
+
+/-- Adding `runs` keeps every job under its order's key. -/
+theorem runs_keeps : runs.Keeps (fun db => ∀ j ∈ charges.jobsBeforeRuns db, Keyed j) (charges.Fixed Keyed) :=
+  Queue.addRuns_keeps (fun js => ∀ j ∈ js, Keyed j) _
+
 end Shop

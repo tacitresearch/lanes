@@ -71,7 +71,7 @@ def main (args : List String) : IO UInt32 := do
     IO.eprintln "{{name}}: not started: this app does not link SQLite; to serve on it, import \
       Lanes.Services.Sqlite here and give `serve` a `Sqlite.Database.open path`"
     return 1
-  | .ok (.memory, rest) => serve c rest (← Db.Memory.Database.new (counts := some (← Db.Counts.new)))
+  | .ok (.memory, rest) => serve c rest (← Db.Memory.Database.new (counts := some (← Db.Counts.new)) (migrations := migrations))
   | .ok (.database, rest) =>
     let database : Postgres.Database :=
       { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo)

@@ -1,6 +1,7 @@
 import Lanes
 import Shop.Serve
 import Lanes.Services.Postgres
+import Lanes.Services.Postgres.Testing
 import Lanes.Testing
 import Lanes.Services.Stripe.Testing
 
@@ -428,6 +429,53 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
     ("payments on postgres: a charge past its key's time is not sent",
       late == (200, "placed\n") && (← stripe.keys).length == keys.length) ]
 
+/-- Adding `runs` (`Shop.runs_keeps`), from every database of three charges made before it, under
+their orders' keys or not. -/
+def runsSearch : Find.Migration.Problem :=
+  let works := [0, 1].map fun order => Value.text (chargePayload.encode { order, amount := 1, placed_ms := 0 })
+  .of runs [{ name := "every job is under its order's key", holds := fun db => ∀ j ∈ charges.jobsBeforeRuns db, Keyed j }]
+    [{ name := "every job is under its order's key, with runs",
+       holds := fun db => ∀ j ∈ ((db.rows charges.name).filterMap charges.ofRow), Keyed j }]
+    [charges.tableBeforeRuns]
+    (reaches := [{ name := "a charge that has not run"
+                   holds := fun db => ((db.rows charges.name).filterMap charges.ofRow).any (·.runs == 0) }])
+    (only := [("charges", [("key", [.text (chargeKey 0), .text (chargeKey 1)]), ("work", works),
+      ("status", [.int 0, .int 2]), ("lease", [.int 0]), ("attempts", [.int 0]), ("every_ms", [.int 0]),
+      ("due_ms", [.int 0]), ("note", [.text ""])])])
+    (pools := { ints := [0, 1], texts := ["a"] })
+
+/-- The migrations make the declared tables: those `first` makes, then `runs`'s in place. -/
+def migrationsDeclared : Bool :=
+  let made := migrations.foldl (fun tables m => m.schema tables) []
+  made.length == schema.length && schema.all made.contains
+
+/-- `migrations/0001_shop.sql` against `first`, on PostgreSQL, from the database without tables: what
+differs. -/
+def firstCompared (pg : Postgres.Client.Config) : IO (List String) := do
+  let sql ← IO.FS.readFile "migrations/0001_shop.sql"
+  let .ok s ← (Postgres.connect pg).block | return ["connects"]
+  let result ← (Postgres.Typed.runMigration s [] {} sql (first.schema [])).block
+  (s.close).block
+  return match result with
+    | .ok (catalog, got) => catalog ++ Postgres.Migration.differs first {} got
+    | .error e => [e]
+
+/-- `migrations/0002_runs.sql` against `runs`, on PostgreSQL, from each database the search tries:
+what differs. -/
+def runsCompared (pg : Postgres.Client.Config) : IO (List String) := do
+  let sql ← IO.FS.readFile "migrations/0002_runs.sql"
+  let .ok s ← (Postgres.connect pg).block | return ["connects"]
+  let p := runsSearch
+  let mut wrong := []
+  for sel in (Find.Migration.selections p.candidates p.rows_max).filter p.keyedSel do
+    let db := p.dbOf sel
+    match ← (Postgres.Typed.runMigration s [charges.tableBeforeRuns] db sql
+        (runs.schema [charges.tableBeforeRuns])).block with
+    | .ok (catalog, got) => wrong := wrong ++ catalog ++ Postgres.Migration.differs runs db got
+    | .error e => wrong := wrong ++ [e]
+  (s.close).block
+  return wrong
+
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
     | return ← Lanes.Testing.skip "payments on postgres" .postgres
@@ -438,9 +486,13 @@ def live : IO (List (String × Bool)) := do
   let migrations ← Postgres.Typed.readMigrations "migrations"
   let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [ids]).block
   unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
+  let differs := (← firstCompared pg) ++ (← runsCompared pg)
+  for d in differs.take 3 do IO.println s!"  {d}"
+  let compared := ("payments: on PostgreSQL, migrations/0001_shop.sql makes what `first` gives, and \
+    migrations/0002_runs.sql leaves what `runs` gives", differs.isEmpty)
   Lanes.block do
     let stripe ← Fake.start (hold_ms := 400)
-    try flow pg migrations stripe finally stripe.stop
+    return compared :: (← try flow pg migrations stripe finally stripe.stop)
 
 /-- The invariant of the store's transactions, the shop's and the worker's, tried from every
 small database that satisfies it, reachable or not: two orders, and a job for each. `Keyed` reads
@@ -461,10 +513,12 @@ def found (rows_max work_max : Nat) : Find.Report :=
 /-- `lake exe check find` runs these alone (`Find.command`). -/
 def searches : List Find.Search :=
   [{ name := "every transaction keeps every job under its order's key", bounds := { rows_max := some 2, work_max := 600000 }
-     run := fun b => found (b.rows_max.getD 2) b.work_max }]
+     run := fun b => found (b.rows_max.getD 2) b.work_max },
+   runsSearch.toSearch "adding runs keeps every job under its order's key"]
 
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
   if args.contains "--large" then Lanes.Testing.report args (large.flatMap checked)
   else Lanes.Testing.report args (small.flatMap checked ++ searches.map (·.result)
-    ++ Lanes.Testing.Result.tests (webTests ++ (← live)))
+    ++ Lanes.Testing.Result.tests (webTests
+      ++ [("payments: the migrations make the declared tables", migrationsDeclared)] ++ (← live)))
