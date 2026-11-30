@@ -43,11 +43,11 @@ jobs:
       - name: Unicode's categories, normalization data and normalization test
         run: python3 scripts/unicode-tables.py --check
       - name: Unicode's case folding
-        if: always()
+        if: ${{ !cancelled() }}
         run: python3 scripts/unicode-case-folding.py --check
       - name: The Public Suffix List
-        if: always()
+        if: ${{ !cancelled() }}
         run: python3 scripts/public-suffix-list.py --check
       - name: Project Wycheproof's vectors
-        if: always()
+        if: ${{ !cancelled() }}
         run: python3 scripts/wycheproof.py --check

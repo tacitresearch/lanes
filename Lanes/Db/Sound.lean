@@ -180,29 +180,21 @@ theorem lookup_replace (l : List (String × List Row)) (n m : String) (rows : Li
       simp only [hkn, Bool.false_eq_true, ↓reduceIte, Bool.false_or]
       split <;> simp_all
 
-theorem Db.rows_setRows (db : Db) (n m : String) (rows : List Row) :
-    (db.setRows n rows).rows m = if m = n then rows else db.rows m := by
+theorem Db.rows_setRows {db : Db} {n : String} (hn : db.holds n = true) (m : String)
+    (rows : List Row) : (db.setRows n rows).rows m = if m = n then rows else db.rows m := by
   unfold Db.setRows Db.rows
-  split
-  · rename_i hany
-    simp only [lookup_replace, hany, ↓reduceIte]
-    split <;> simp
-  · rename_i hany
-    simp only [Bool.not_eq_true, List.any_eq_false, beq_iff_eq] at hany
-    by_cases hm : m = n
-    · subst hm
-      have : db.tables.lookup m = none := by
-        rw [List.lookup_eq_none_iff]
-        intro p hp
-        have := hany p hp
-        simp only [bne_iff_ne, ne_eq]
-        exact fun h => this h.symm
-      simp [List.lookup_append, this, List.lookup]
-    · cases h : db.tables.lookup m with
-      | some rs => simp [List.lookup_append, h, hm]
-      | none =>
-        have : (m == n) = false := by simpa using hm
-        simp [List.lookup_append, h, hm, List.lookup, this]
+  simp only [lookup_replace, show db.tables.any (·.1 == n) = true from hn, ↓reduceIte]
+  split <;> simp
+
+theorem Db.holds_setRows (db : Db) (n m : String) (rows : List Row) :
+    (db.setRows n rows).holds m = db.holds m := by
+  unfold Db.setRows Db.holds
+  induction db.tables with
+  | nil => rfl
+  | cons p l ih =>
+    obtain ⟨k, rs⟩ := p
+    simp only [List.map_cons, List.any_cons]
+    split <;> simp_all
 
 /-- A valid operation answers what it answers on its table's rows; a write leaves those rows as
 `onRows` says, and every other table as it was. -/
@@ -212,10 +204,11 @@ theorem Op.rows_apply (o : Op) {db : Db} {r : o.Ret} {db' : Db} (h : o.apply db 
       else db.rows name := by
   unfold Op.apply at h
   split at h
-  · simp only [Except.ok.injEq, Prod.mk.injEq] at h
+  · rename_i hv
+    simp only [Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨-, rfl⟩ := h
     by_cases hw : o.writes = true
-    · simp [hw, Db.rows_setRows]
+    · simp [hw, Db.rows_setRows (Bool.and_eq_true_iff.mp hv).2]
     · simp [hw]
   · cases h
 
@@ -225,8 +218,44 @@ theorem Op.apply_ok (o : Op) {db : Db} {r : o.Ret} {db' : Db} (h : o.apply db = 
   split at h
   · rename_i hv
     simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    exact ⟨hv, h.1.symm⟩
+    exact ⟨(Bool.and_eq_true_iff.mp hv).1, h.1.symm⟩
   · cases h
+
+/-- **An operation runs only on a table the database holds**, and leaves the tables it holds as
+they were. -/
+theorem Op.apply_holds (o : Op) {db : Db} {r : o.Ret} {db' : Db} (h : o.apply db = .ok (r, db')) :
+    db.holds o.table.name = true ∧ ∀ name, db'.holds name = db.holds name := by
+  unfold Op.apply at h
+  split at h
+  · rename_i hv
+    simp only [Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h
+    refine ⟨(Bool.and_eq_true_iff.mp hv).2, fun name => ?_⟩
+    split
+    · exact Db.holds_setRows _ _ _ _
+    · rfl
+  · cases h
+
+/-- A transaction that commits leaves the tables the database holds as they were. -/
+theorem Txn.run_holds {α : Type} : ∀ (t : Txn α) {db : Db} {a : α} {db' : Db},
+    t.run db = .ok (a, db') → ∀ name, db'.holds name = db.holds name
+  | .pure _, _, _, _, h => by
+    simp only [Txn.run, Except.ok.injEq, Prod.mk.injEq] at h
+    rw [h.2]; exact fun _ => rfl
+  | .abort _, _, _, _, h => by cases h
+  | .op o k, db, a, db', h => by
+    unfold Txn.run at h
+    split at h
+    · rename_i r db₁ ho
+      intro name
+      rw [Txn.run_holds (k r) h name, (Op.apply_holds o ho).2 name]
+    · cases h
+
+/-- An operation on a table the database does not hold is refused. -/
+theorem Op.apply_unheld (o : Op) {db : Db} (h : db.holds o.table.name = false) :
+    ∃ why, o.apply db = .error why := by
+  unfold Op.apply
+  simp [h]
 
 theorem TableOf.decode_reads {α : Type} (t : TableOf α) (r : Row) : (t.decode r).Reads := by
   unfold TableOf.decode; split
@@ -888,10 +917,6 @@ theorem Op.onRows_sub (o : Op) (rows : List Row) :
       · exact .inr rfl
       · exact .inl (List.mem_filter.mp hx).1
   | delete t k => exact .inl (List.mem_filter.mp hx).1
-
-/-- Every row of the table that reads back is a value `P` admits. -/
-def TableOf.Every {α : Type} (t : TableOf α) (P : α → Prop) (db : Db) : Prop :=
-  ∀ x ∈ db.rows t.table.name, ∀ a, t.ofRow x = some a → P a
 
 /-- An operation on the table, or on another one, that writes only values `P` admits keeps every
 row of the table admitted. -/

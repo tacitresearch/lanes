@@ -315,11 +315,15 @@ def haltedCore : IO (List (String × Bool)) := do
   let held : IO.Promise Unit ← IO.Promise.new
   let (a, reading, port) ← alone 9 9
   let shared : Cores.Shared :=
-    { phase := a.phase, feeds := a.feeds.toArray, inflight := #[← IO.mkRef 0] }
+    { phase := a.phase, feeds := a.feeds.toArray, inflight := #[← IO.mkRef 0]
+      offloaded := ← IO.mkRef 0, jobs := ← Std.CloseableChannel.new (some 1) }
   let root ← Ops.new {}
+  let wake ← Loop.pipe
+  let make : Cores.Place → IO (Cores.Behind (Db.Relay.sig Q A)) := fun place => do
+    return Cores.Behind.relay bridge place (← backend calls held (place.seat bridge))
   let work ← IO.asTask (prio := .dedicated) do
-    let core ← Cores.start 0 1 { port := 0 } bridge (backend calls held) shared root reading
-      a.feeds[0].left
+    let core ← Cores.start 0 1 { port := 0 } bridge make shared root reading a.feeds[0].left none
+      wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)
     let socket ← (connect port).block
     discard <| a.wake
     core.fed
@@ -334,6 +338,7 @@ def haltedCore : IO (List (String × Bool)) := do
     socket.close
     late.close
     Loop.close core.loop
+    Cores.Core.release core.holders core.wake core.waker
     return (serves, closes)
   let result ← IO.wait work
   shut a reading

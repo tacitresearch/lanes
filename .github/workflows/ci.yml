@@ -226,6 +226,9 @@ jobs:
             (cd "$package" && lake build --wfail)
             echo "::endgroup::"
           done
+      - name: Build the bench
+        if: matrix.group == 'small'
+        run: cd bench && lake build --wfail
       - if: steps.lean.outputs.warm != 'true' && steps.built.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

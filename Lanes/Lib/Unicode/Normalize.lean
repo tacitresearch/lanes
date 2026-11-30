@@ -22,11 +22,19 @@ The tables are built the first time a text with a character from U+00C0 up is no
 when a program starts.
 
 - A text of characters below U+00C0 is returned as it came, read once and with nothing
-  allocated. It is what the tables would give (`nfc_eq`, `nfd_eq`), whatever they hold
-  (`nfc_of_lt`, `nfd_of_lt`).
-- Any other text is decomposed and composed whole, in lists, even if it is already normal.
+  allocated, whatever the tables hold (`nfc_of_lt`, `nfd_of_lt`).
+- A text that passes a quick check is returned as it came, read once more. For NFD the check
+  is UAX #15's (`Normalization.isDecomposed`). For NFC it passes a text of starters that
+  compose with nothing before them and that normalization gives back
+  (`Normalization.isComposed`): one with a combining mark does not pass.
+- Any other text is decomposed and composed whole, in lists.
+- Whichever way is taken, the answer is what the tables give (`nfc_eq`, `nfd_eq`, in
+  `Lanes/Lib/Unicode/NormalizeSound.lean`).
 - `nfc` and `nfd` take a text of any size. `nfcWithin` and `nfdWithin` take the most bytes of
-  UTF-8 a text may have and refuse a longer one with `none`, for text from outside.
+  UTF-8 a text may have and refuse a longer one with `none`, for text from outside
+  (`nfcWithin_eq_none_iff`). The bound is also the bound on memory and on the answer: a text
+  off the fast path takes up to 100 bytes for each of its bytes while it is normalized, and its
+  normal form is at most three times its bytes (`docs/CLAIMS.md` has both as measured).
 - A `Normalization` carries three facts about its tables as proofs (`whole`, `jamo`,
   `composite`), and `Normalization.read` leaves out a line that would break one. From them
   `Lanes/Lib/Unicode/NormalizeSound.lean` proves a normal form is its own normal form.
@@ -331,7 +339,64 @@ theorem composed_of_lt (t : Normalization) {chars : List Char}
   rw [composed, foldl_composeStep_of_lt t h _ rfl]
   simp [Composing.settled]
 
+/-- Whether a character's decomposition is `parts`, begins with a starter and composes back to
+the character. -/
+def recomposes (t : Normalization) (c : Char) (parts : List Char) : Bool :=
+  t.decompose c == parts && t.combiningClass (parts.headD c) == 0
+    && t.composed (t.decomposed [c]) == [c]
+
+/-- The decompositions that begin with a starter and compose back: computed once, as
+recomposing each character of a text costs as much as normalizing it. -/
+structure QuickCheck (t : Normalization) where
+  decompositions : Std.HashMap Nat (List Char)
+  recomposes : ∀ (code : Nat) (parts : List Char), decompositions[code]? = some parts →
+    t.recomposes (Char.ofNat code) parts
+
+def quickCheck (t : Normalization) : QuickCheck t where
+  decompositions := t.decompositions.filter fun code parts => t.recomposes (Char.ofNat code) parts
+  recomposes code parts h := by
+    rw [Std.HashMap.getElem?_filter', Option.filter_eq_some_iff] at h
+    exact h.2
+
+/-- Whether `c` after `prev` is a starter that composes with nothing before it and that
+normalization gives back. -/
+def keeps (t : Normalization) (q : t.QuickCheck) (prev : Option Char) (c : Char) : Bool :=
+  let apart (first : Char) := prev.all fun p => (t.composePair p first).isNone
+  if c.toNat < firstDecomposition then true
+  else match q.decompositions[c.toNat]? with
+    | some parts => apart (parts.headD c)
+    | none => match Hangul.decompose? c with
+      | some parts => parts.all (t.combiningClass · == 0) && apart (parts.headD c)
+      | none => !t.decompositions.contains c.toNat && t.combiningClass c == 0 && apart c
+
+/-- The character before, or `none` once a character is not kept. -/
+def composedStep (t : Normalization) (q : t.QuickCheck) (state : Option (Option Char)) (c : Char) :
+    Option (Option Char) :=
+  state.bind fun prev => if t.keeps q prev c then some (some c) else none
+
+/-- A quick check for NFC: every character is kept after the one before it. A text with a
+combining mark does not pass. -/
+def isComposed (t : Normalization) (q : t.QuickCheck) (s : String) : Bool :=
+  (s.foldl (t.composedStep q) (some none)).isSome
+
+/-- The class of the character before, or `none` once a character decomposes or a mark is of a
+lower class than the mark before it. -/
+def decomposedStep (t : Normalization) (state : Option Nat) (c : Char) : Option Nat :=
+  state.bind fun prev =>
+    if (t.combiningClass c = 0 || prev ≤ t.combiningClass c) && t.decompose c == [c] then
+      some (t.combiningClass c)
+    else none
+
+/-- UAX #15's quick check for NFD: no character decomposes and the marks are in order. -/
+def isDecomposed (t : Normalization) (s : String) : Bool :=
+  (s.foldl t.decomposedStep (some 0)).isSome
+
 end Normalization
+
+@[never_extract] def buildQuickCheck (_ : Unit) : normalization.get.QuickCheck :=
+  normalization.get.quickCheck
+
+def quickCheck : Thunk normalization.get.QuickCheck := Thunk.mk buildQuickCheck
 
 /-- Whether every character is below U+00C0: read in place, nothing allocated. -/
 def belowDecompositions (s : String) : Bool :=
@@ -339,10 +404,12 @@ def belowDecompositions (s : String) : Bool :=
 
 def nfd (s : String) : String :=
   if belowDecompositions s then s
+  else if normalization.get.isDecomposed s then s
   else String.ofList ((normalization.get.decomposed s.toList).map (·.2))
 
 def nfc (s : String) : String :=
   if belowDecompositions s then s
+  else if normalization.get.isComposed quickCheck.get s then s
   else String.ofList (normalization.get.composed (normalization.get.decomposed s.toList))
 
 /-- NFD of a text of at most `maxBytes` bytes of UTF-8; a longer one is refused. -/
@@ -353,36 +420,33 @@ def nfdWithin (maxBytes : Nat) (s : String) : Option String :=
 def nfcWithin (maxBytes : Nat) (s : String) : Option String :=
   if s.utf8ByteSize ≤ maxBytes then some (nfc s) else none
 
+theorem nfdWithin_eq_none_iff {maxBytes : Nat} {s : String} :
+    nfdWithin maxBytes s = none ↔ maxBytes < s.utf8ByteSize := by
+  simp [nfdWithin]
+
+theorem nfcWithin_eq_none_iff {maxBytes : Nat} {s : String} :
+    nfcWithin maxBytes s = none ↔ maxBytes < s.utf8ByteSize := by
+  simp [nfcWithin]
+
+theorem nfdWithin_eq_some_iff {maxBytes : Nat} {s t : String} :
+    nfdWithin maxBytes s = some t ↔ s.utf8ByteSize ≤ maxBytes ∧ nfd s = t := by
+  simp [nfdWithin]
+
+theorem nfcWithin_eq_some_iff {maxBytes : Nat} {s t : String} :
+    nfcWithin maxBytes s = some t ↔ s.utf8ByteSize ≤ maxBytes ∧ nfc s = t := by
+  simp [nfcWithin]
+
 theorem belowDecompositions_iff {s : String} :
     belowDecompositions s ↔ ∀ c ∈ s.toList, c.toNat < 0xC0 := by
   rw [belowDecompositions, String.all_bool_eq, List.all_eq_true]
   exact ⟨fun h c hc => of_decide_eq_true (h c hc), fun h c hc => decide_eq_true (h c hc)⟩
 
-/-- The text that is returned as it came is the text the tables would give. -/
-theorem nfd_eq (s : String) :
-    nfd s = String.ofList ((normalization.get.decomposed s.toList).map (·.2)) := by
-  rw [nfd]
-  split
-  · next h =>
-    simp [Normalization.decomposed_of_lt _ (belowDecompositions_iff.mp h), Function.comp_def]
-  · rfl
-
-/-- The text that is returned as it came is the text the tables would give. -/
-theorem nfc_eq (s : String) :
-    nfc s = String.ofList (normalization.get.composed (normalization.get.decomposed s.toList)) := by
-  rw [nfc]
-  split
-  · next h =>
-    have h := belowDecompositions_iff.mp h
-    simp [Normalization.decomposed_of_lt _ h, Normalization.composed_of_lt _ h]
-  · rfl
-
 /-- Text below U+00C0, ASCII with it, is its own NFD. -/
 theorem nfd_of_lt {s : String} (h : ∀ c ∈ s.toList, c.toNat < 0xC0) : nfd s = s := by
-  simp [nfd_eq, Normalization.decomposed_of_lt _ h, Function.comp_def]
+  simp [nfd, belowDecompositions_iff.mpr h]
 
 /-- Text below U+00C0, ASCII with it, is its own NFC. -/
 theorem nfc_of_lt {s : String} (h : ∀ c ∈ s.toList, c.toNat < 0xC0) : nfc s = s := by
-  simp [nfc_eq, Normalization.decomposed_of_lt _ h, Normalization.composed_of_lt _ h]
+  simp [nfc, belowDecompositions_iff.mpr h]
 
 end Lanes.Unicode

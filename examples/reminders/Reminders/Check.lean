@@ -37,7 +37,7 @@ def inner : Rpc.Server Unit String Nat Unit where
   receive _ _ := ()
   answer _ _ _ := some ()
 
-abbrev Service := Rpc.State (Idempotent.State Int64 String Nat Unit)
+abbrev Service := Rpc.State (Idempotent.State Jobs.Run String Nat Unit)
 
 /-- The clock and the browser: the times still to tick, the requests still to send, and the
 deliveries the worker made, which the service may answer. -/
@@ -56,7 +56,8 @@ def driver (ticks : List Int64) (requests : List Asked) : Outside wsig Driver wh
     | .submit r => if r ∈ d.requests then some { d with requests := d.requests.erase r } else none
     | _ => none
   observe d
-    | .run id lease _ _ => if (id, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(id, lease)] }
+    | .run run lease _ _ =>
+      if (run.job, lease) ∈ d.attempts then d else { d with attempts := d.attempts ++ [(run.job, lease)] }
     | _ => d
 
 abbrev D := (Driver × Db.State (Asked ⊕ Req) (Answer ⊕ Ans String)) × Service
@@ -84,11 +85,11 @@ abbrev W := Lanes.World worker D
 
 def jobsOf (db : Db) : List (Job String) := (db.rows queue.name).filterMap queue.ofRow
 
-def slots (w : W) : List (Idempotent.Slot Int64 String Nat) := w.driver.2.server.slots
+def slots (w : W) : List (Idempotent.Slot Jobs.Run String Nat) := w.driver.2.server.slots
 
 def committedOnly (w : W) : Bool :=
   (slots w).all fun slot => w.driver.1.2.worlds.all fun world =>
-    (jobsOf world.db).any fun j => some j.id == slot.key && j.work == slot.request
+    (jobsOf world.db).any fun j => some j.run == slot.key && j.work == slot.request
 
 def onceEach (w : W) : Bool :=
   let keys := (slots w).filterMap (·.key)
@@ -96,7 +97,7 @@ def onceEach (w : W) : Bool :=
 
 def sentWasTaken (w : W) : Bool :=
   w.driver.1.2.worlds.all fun world => (jobsOf world.db).all fun j =>
-    j.status != .done || (slots w).any fun slot => slot.key == some j.id && slot.result == some 200
+    j.status != .done || (slots w).any fun slot => slot.key == some j.run && slot.result == some 200
 
 def bounded (w : W) : Bool :=
   w.driver.1.2.worlds.all fun world =>

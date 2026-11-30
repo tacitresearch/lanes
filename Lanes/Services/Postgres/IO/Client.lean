@@ -80,6 +80,8 @@ structure Client.Config where
   moreHosts : List Target := []
   /-- How long connecting to one host and authenticating may take, if not `timeout_ms`. -/
   connectTimeout_ms : Option Nat := none
+  /-- On a core's loop, how often a host given as a name is looked up again, off the loop. -/
+  resolve_ms : Nat := 30000
   targetSessionAttrs : TargetSessionAttrs := .any
 
 /-- The encryption `Conn.step` is told to use. -/
@@ -134,6 +136,15 @@ def Client.fromEnv (conninfo : String := "") : IO Client.Config := do
   match ← (Settings.read Env.io conninfo).run with
   | .ok s => return .ofSettings s
   | .error why => throw (IO.userError s!"lanes: PostgreSQL: {why}")
+
+/-- Whether `conninfo`, the service or the environment names a database (`Settings.named`). -/
+def Client.named (conninfo : String := "") : IO Bool := do
+  match ← (Settings.named Env.io conninfo).run with
+  | .ok named => return named
+  | .error why => throw (IO.userError s!"lanes: PostgreSQL: {why}")
+
+/-- How a database is named, for an application that says which stores it can be given. -/
+def Client.naming : String := "a PostgreSQL database (DATABASE_URL, PGHOST or LANES_DB_HOST)"
 
 abbrev ReadEnd := IO.Promise (Except IO.Error (Option ByteArray))
 abbrev WriteEnd := IO.Promise (Except IO.Error Unit)

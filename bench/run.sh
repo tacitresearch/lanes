@@ -191,7 +191,9 @@ db_counts() {
       'statements', coalesce(sum(calls), 0),
       'begin', coalesce(sum(calls) FILTER (WHERE query ILIKE 'begin%'), 0),
       'commit', coalesce(sum(calls) FILTER (WHERE query ILIKE 'commit%'), 0),
-      'rollback', coalesce(sum(calls) FILTER (WHERE query ILIKE 'rollback%'), 0))
+      'rollback', coalesce(sum(calls) FILTER (WHERE query ILIKE 'rollback%'), 0),
+      'xact_commit', (SELECT xact_commit FROM pg_stat_database WHERE datname = current_database()),
+      'xact_rollback', (SELECT xact_rollback FROM pg_stat_database WHERE datname = current_database()))
     FROM pg_stat_statements WHERE userid = 'lanes_trust'::regrole"
 }
 mkdir -p results
@@ -258,11 +260,11 @@ for name in "${SERVERS[@]}"; do
         cpus=$cpus,$DB_CPUS
         pin "$DB_LOAD_CPUS"
         measure_db=$db_pid
-        db_sql "SELECT pg_stat_statements_reset()" > /dev/null
+        db_sql "SELECT pg_stat_statements_reset(), pg_stat_reset()" > /dev/null
       fi
       "${PIN[@]}" .build/load -addr "$(join "${addrs[@]}")" -path "$(server_path "$name")" \
         -c "$conns" -d "${SECONDS_EACH}s" -warmup "${WARMUP_SECONDS}s" -pid "$(join "${pids[@]}")" \
-        -db-pid "$measure_db" -cpus "$cpus" ${CLOSE:+$([ "$CLOSE" = 1 ] && echo -close)} -json \
+        -db-pid "$measure_db" -cpus "$cpus" $(server_load_args "$name") ${CLOSE:+$([ "$CLOSE" = 1 ] && echo -close)} -json \
         > "$SCRATCH/load.json"
       alive=true
       for p in "${pids[@]}"; do kill -0 "$p" 2>/dev/null || alive=false; done

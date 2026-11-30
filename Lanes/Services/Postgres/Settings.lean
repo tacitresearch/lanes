@@ -524,6 +524,14 @@ def read (env : Env m) (conninfo : String := "") : ExceptT String m Settings := 
            sslmode, rootCert, channelBinding, moreHosts, applicationName,
            options := ← get "options", connectTimeout_ms, targetSessionAttrs, direct, preparedMax }
 
+/-- Whether a database is named: by the connection string, or by a host the service or a
+variable gives. Unnamed, `read` would take `localhost`. -/
+def named (env : Env m) (conninfo : String := "") : ExceptT String m Bool := do
+  let string ← lift (ConnInfo.parse conninfo)
+  if !string.isEmpty then return true
+  let service ← serviceOf env string
+  return (← ExceptT.lift (get env { string, service } "host")).isSome
+
 end Settings
 
 end Lanes.Postgres

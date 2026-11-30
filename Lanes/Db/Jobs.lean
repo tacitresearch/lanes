@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Declare
 public import Lanes.Db.ReadOnly
 
 /-!
@@ -14,7 +15,8 @@ and how far it has got. Everything that must outlive the process is in the row, 
 loses nothing. The outbox is a jobs table whose jobs
 are effects (an HTTP call, an email, a payment), written in the transaction that causes them and
 due at once; a schedule is a job that runs again `every_ms` after each
-success.
+success. The attempts of one run share an idempotency key and two runs of a job do not
+(`Run.key`): a schedule behind a receiver that honours keys takes effect at every run.
 
 The transactions:
 
@@ -106,6 +108,9 @@ def pair {A B : Type} (p : Payload A) (q : Payload B) (hp : ∀ a, ∀ c ∈ (p.
     simp only [hl, List.dropWhile_append_of_pos hpos, List.takeWhile_append_of_pos hpos]
     simp [List.dropWhile, List.takeWhile, String.ofList_toList, p.decode_encode, q.decode_encode]
 
+theorem encode_inj {A : Type} (p : Payload A) {a b : A} (h : p.encode a = p.encode b) : a = b := by
+  simpa [p.decode_encode] using congrArg p.decode h
+
 theorem nat_colon (n : Nat) : ∀ c ∈ n.repr.toList, c ≠ ':' := by
   intro c hc heq
   subst heq
@@ -138,9 +143,99 @@ structure Job (W : Type) where
   lease : Int64
   /-- 0 for a job that runs once; otherwise it runs again this long after each success. -/
   every_ms : Int64 := 0
+  /-- The runs that succeeded. -/
+  runs : Int64 := 0
   /-- Why the last attempt failed, if it did. -/
   note : String := ""
   deriving DecidableEq, Repr, Hashable
+
+/-- One run of a job: what the idempotency key of its attempts names. -/
+@[ext] structure Run where
+  job : Int64
+  number : Int64
+  deriving DecidableEq, Repr, Hashable
+
+/-- The run the job's next attempt is of. -/
+def Job.run {W : Type} (j : Job W) : Run := ⟨j.id, j.runs⟩
+
+def Run.payload : Payload Run :=
+  (Payload.pair .int64 .int64 Payload.int64_colon).iso (fun r => (r.job, r.number))
+    (fun p => ⟨p.1, p.2⟩) fun _ => rfl
+
+/-- What comes before a run in its key, without `:`, so that it ends where the run begins. -/
+abbrev KeyName := { s : String // ∀ c ∈ s.toList, c ≠ ':' }
+
+def KeyName.of? (s : String) : Option KeyName :=
+  if h : ∀ c ∈ s.toList, c ≠ ':' then some ⟨s, h⟩ else none
+
+def KeyName.payload : Payload KeyName where
+  encode name := name.val
+  decode := KeyName.of?
+  decode_encode name := by simpa [KeyName.of?] using name.property
+
+def Run.keyPayload : Payload (KeyName × Run) :=
+  .pair KeyName.payload Run.payload fun name => name.property
+
+/-- The run's idempotency key: `name`, `:`, the job's id, `:`, the run's number. -/
+def Run.key (r : Run) (name : KeyName) : String := Run.keyPayload.encode (name, r)
+
+/-- Two runs never share a key, under one name or under two. -/
+theorem Run.key_inj {a b : Run} {m n : KeyName} (h : a.key m = b.key n) : m = n ∧ a = b := by
+  simpa using Run.keyPayload.encode_inj h
+
+def Run.next (r : Run) : Run := { r with number := r.number + 1 }
+
+theorem Run.next_ne (r : Run) : r.next ≠ r := by simp [Run.next, Run.ext_iff]
+
+/-- The key an attempt carries: the run's, or one the job's work names. A named key is sent as
+it is at the first run, as the application's own calls send it, and with `:` and the run's
+number at a later one. -/
+def Run.sentKey (name : KeyName) (named : Option KeyName) (r : Run) : String :=
+  match named with
+  | none => r.key name
+  | some k => if r.number = 0 then k.val else k.val ++ ":" ++ Payload.int64.encode r.number
+
+/-- Two attempts under one key are of one run, or of runs of one number whose works name one
+key. -/
+theorem Run.sentKey_inj {m n : KeyName} {j k : Option KeyName} {a b : Run}
+    (h : a.sentKey m j = b.sentKey n k) :
+    (j = none ∧ k = none ∧ m = n ∧ a = b) ∨ (j.isSome ∧ j = k ∧ a.number = b.number) := by
+  have zero : ∀ x : KeyName, x.val.toList.count ':' = 0 := fun x =>
+    List.count_eq_zero.mpr fun hc => x.property _ hc rfl
+  have int : ∀ i : Int64, (Payload.int64.encode i).toList.count ':' = 0 := fun i =>
+    List.count_eq_zero.mpr fun hc => Payload.int64_colon i _ hc rfl
+  have two : ∀ (x : KeyName) (r : Run), (r.key x).toList.count ':' = 2 := fun x r => by
+    simp [Run.key, Run.keyPayload, Run.payload, KeyName.payload, Payload.pair, Payload.iso, zero, int]
+  have hc := congrArg (fun s : String => s.toList.count ':') h
+  cases j with
+  | none =>
+    cases k with
+    | none => exact .inl ⟨rfl, rfl, Run.key_inj h⟩
+    | some k => simp only [sentKey, two] at hc; split at hc <;> simp [zero, int] at hc
+  | some j =>
+    cases k with
+    | none => simp only [sentKey, two] at hc; split at hc <;> simp [zero, int] at hc
+    | some k =>
+      refine .inr ⟨rfl, ?_⟩
+      simp only [sentKey] at h hc
+      split at h <;> split at h
+      · next h1 h2 => exact ⟨congrArg some (Subtype.ext h), h1.trans h2.symm⟩
+      · next h1 h2 => rw [ite_eq_left h1, ite_eq_right h2] at hc; simp [zero, int] at hc
+      · next h1 h2 => rw [ite_eq_right h1, ite_eq_left h2] at hc; simp [zero, int] at hc
+      · have := (Payload.pair KeyName.payload .int64 fun name => name.property).encode_inj
+          (a := (j, a.number)) (b := (k, b.number)) h
+        simp only [Prod.mk.injEq] at this
+        exact ⟨congrArg some this.1, this.2⟩
+
+/-- Two runs of a job in a row never share a key. -/
+theorem Run.key_next_ne (r : Run) (name : KeyName) : r.next.key name ≠ r.key name :=
+  fun h => r.next_ne (Run.key_inj h).2
+
+/-- `j'` is `j` after a claim, a finish or a cancel: its id, key, work and period are `j`'s,
+and so is its run if it runs once. -/
+def Job.Same {W : Type} (j j' : Job W) : Prop :=
+  j'.id = j.id ∧ j'.key = j.key ∧ j'.work = j.work ∧ j'.every_ms = j.every_ms ∧
+    (¬ 0 < j.every_ms → j'.runs = j.runs)
 
 /-- Every limit is explicit (rule 2.6). -/
 structure Config where
@@ -159,20 +254,20 @@ structure Config where
   deriving Repr
 
 /-- What the worker made of an attempt's answer. -/
-inductive Verdict where
+lanes_data inductive Verdict where
   | ok
   /-- A failure worth another attempt, or no answer. -/
   | retry (why : String)
   /-- A failure no attempt will mend. -/
   | fatal (why : String)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 /-- The answer to the attempt `lease` of job `id`. -/
-structure Outcome where
+lanes_data structure Outcome where
   id : Int64
   lease : Int64
   verdict : Verdict
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 namespace Config
 
@@ -197,7 +292,8 @@ def claimed {W : Type} (now_ms : Int64) (j : Job W) : Job W :=
 /-- A leased job, as the answer to its attempt leaves it. -/
 def finished {W : Type} (now_ms : Int64) (j : Job W) : Verdict → Job W
   | .ok =>
-    if 0 < j.every_ms then { j with lease := j.lease + 1, due_ms := now_ms + j.every_ms, attempts := 0, note := "" }
+    if 0 < j.every_ms then
+      { j with lease := j.lease + 1, due_ms := now_ms + j.every_ms, attempts := 0, note := "", runs := j.runs + 1 }
     else { j with lease := j.lease + 1, status := .done, note := "" }
   | .fatal why => { j with lease := j.lease + 1, status := .failed, note := cfg.clean why }
   | .retry why =>
@@ -223,7 +319,8 @@ def byDue : Index := { name := "by_due", columns := [4, 3, 0] }
 def columns : List Column :=
   [{ name := "id", ty := .int }, { name := "key", ty := .text }, { name := "work", ty := .text },
    { name := "due_ms", ty := .int }, { name := "status", ty := .int }, { name := "attempts", ty := .int },
-   { name := "lease", ty := .int }, { name := "every_ms", ty := .int }, { name := "note", ty := .text }]
+   { name := "lease", ty := .int }, { name := "every_ms", ty := .int }, { name := "note", ty := .text },
+   { name := "runs", ty := .int }]
 
 namespace Queue
 
@@ -233,13 +330,13 @@ def table : Table := { name := q.name, key := 1, columns, indexes := [byKey, byD
 
 def toRow (j : Job W) : Row :=
   [.int j.id, .text j.key, .text (q.payload.encode j.work), .int j.due_ms, .int j.status.code,
-   .int j.attempts, .int j.lease, .int j.every_ms, .text j.note]
+   .int j.attempts, .int j.lease, .int j.every_ms, .text j.note, .int j.runs]
 
 def ofRow : Row → Option (Job W)
   | [.int id, .text key, .text work, .int due_ms, .int status, .int attempts, .int lease,
-     .int every_ms, .text note] => do
+     .int every_ms, .text note, .int runs] => do
     some { id, key, work := ← q.payload.decode work, due_ms, status := ← Status.ofCode status,
-           attempts, lease, every_ms, note }
+           attempts, lease, every_ms, note, runs }
   | _ => none
 
 theorem ofRow_toRow (j : Job W) : q.ofRow (q.toRow j) = some j := by
@@ -322,12 +419,12 @@ end Queue
 
 /-! ## The worker's transactions -/
 
-inductive Req where
+lanes_data inductive Req where
   | due (now_ms : Int64) (limit : Nat)
   | claim (id now_ms : Int64)
   /-- Every outcome is recorded: its sender bounds the batch (`Worker.Config.finish_max`). -/
   | finish (now_ms : Int64) (outcomes : List Outcome)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 inductive Ans (W : Type) where
   | due (ids : List Int64)

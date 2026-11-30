@@ -6,7 +6,8 @@ module
 
 public import Lanes.Testing.Http
 public import Lanes.Testing.Browser
-public import Lanes.Testing.Db
+public import Lanes.Testing.FindDb
+public import Lanes.Testing.FindActor
 public import Lanes.Testing.OAuth
 public import Lanes.Testing.Run
 public import Lanes.Testing.Wait

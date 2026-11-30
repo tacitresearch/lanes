@@ -25,7 +25,7 @@ def tests : List (String × Bool) :=
   [ ("quoted-printable: a soft break, an escape, a kept break",
       bytesOf? "caf=C3=A9 =\r\nau lait\r\nfin" == some ("café au lait\r\nfin".toUTF8.data.toList)),
     ("quoted-printable: lower-case hex, trailing blanks dropped, LF kept as written",
-      bytesOf? "=e9 \t\nx" == some [0xe9, 10, 0x78]),
+      bytesOf? "=e9 \t\nx" == some [0xe9, 10, 0x78] && bytesOf? "=aa=AF" == some [0xaa, 0xaf]),
     ("quoted-printable: refused: a bare =, a byte past ASCII, a control character, a lone CR",
       ["=4", "=G0", "a=b", "é", "a\x01", "a\rb"].all fun s => (decode s).isNone),
     ("quoted-printable: a soft break needs a break: refused at the end of the text",

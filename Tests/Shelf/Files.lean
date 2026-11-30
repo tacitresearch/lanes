@@ -99,4 +99,7 @@ def Request.kind : Request → String
   | .seen .. => "seen"
   | .delete .. => "delete"
 
+def program (config : Config) : Db.Program Request Answer :=
+  { schema, handler := handler config, queries := queries config, kind := Request.kind }
+
 end Shelf

@@ -26,18 +26,18 @@ def exchange (a : Account) (key : String) (c : Create) (config : Client.Config :
     Async (Option Answer) := do
   return (← Client.exchange (call a key c) config).map interpret
 
-/-- An attempt of a job of an outbox (`Postgres.Typed.Worker.start`'s `perform`): the payment
-`render` makes of the job's work, under the job's key (`jobKey`), the same at every attempt,
+/-- An attempt of a job of an outbox (`Db.Worker.start`'s `perform`): the payment
+`render` makes of the job's work, under the run's key (`jobKey`), the same at every attempt of it,
 waiting for the attempt's deadline or the client's timeout, whichever is shorter. Nothing is
 sent, and the answer is `none`, once the wall clock is `key_ms` past `made_ms` of the work
 (`sendable`). -/
 def perform {W : Type} (render : W → Create) (made_ms : W → Nat) (a : Account) (name : Name)
     (key_ms : Fin keyLifetime_ms) (config : Client.Config := {}) :
-    Int64 → Nat → W → Async (Option Answer) :=
-  fun id deadline_ms work => do
+    Db.Jobs.Run → Nat → W → Async (Option Answer) :=
+  fun run deadline_ms work => do
     let now ← Std.Time.Timestamp.now
     if sendable key_ms (made_ms work) now.toMillisecondsSinceUnixEpoch.toInt.toNat then
-      exchange a (jobKey name id) (render work)
+      exchange a (jobKey name run) (render work)
         { config with timeout_ms := min config.timeout_ms deadline_ms }
     else return none
 

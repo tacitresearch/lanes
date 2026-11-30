@@ -30,6 +30,13 @@ namespace Lanes.Sched
 
 variable {σ : Signature}
 
+/-- SplitMix64 (Steele, Lea and Flood, 2014): the next state of a generator, and its output. -/
+def splitMix (x : UInt64) : UInt64 × UInt64 :=
+  let x := x + 0x9E3779B97F4A7C15
+  let z := (x ^^^ (x >>> 30)) * 0xBF58476D1CE4E5B9
+  let z := (z ^^^ (z >>> 27)) * 0x94D049BB133111EB
+  (x, z ^^^ (z >>> 31))
+
 /-- What waits in an actor's mailbox: a message, from an actor or from outside, or one of its
 timers that went off. -/
 inductive Item (σ : Signature) (i : σ.Id) where

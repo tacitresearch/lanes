@@ -94,7 +94,10 @@ def properties : List (Property World) :=
 def checks : IO (List (String × Bool)) := do
   let r := report
   return [("postgres pool: the bounds hold and a broken connection is never handed out again",
-    r.ok)]
+    r.ok),
+    ("postgres pool: a broken connection handed back with no client waiting is closed, none opened",
+      (Pool.step cfg { busy := [0] } (.checkin 0 false)).2 == [.close 0]
+        && (Pool.step cfg { busy := [0], waiting := [5] } (.checkin 0 false)).2 == [.close 0, .connect])]
 
 /-- Whether a timer started where another timer's promise resolves, on the event loop's thread,
 ends: the client starts its read where its send ends (`Postgres.readAfter`), which needs the

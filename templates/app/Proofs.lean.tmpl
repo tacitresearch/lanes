@@ -14,14 +14,6 @@ namespace {{Name}}
 
 open Lanes Lanes.Db
 
-/-- A count is between zero and the limit. -/
-def Count.Within (config : Config) (c : Count) : Prop :=
-  0 ≤ c.value.toInt ∧ c.value.toInt ≤ config.limit
-
-/-- Every count of the table is between zero and the limit. -/
-def Within (config : Config) (db : Db) : Prop :=
-  counts.Every (Count.Within config) db
-
 variable {config : Config}
 
 theorem ofNat_within (name : String) {n : Nat} (h : n ≤ config.limit) :

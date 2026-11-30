@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
 import Lanes.Services
+import Lanes.Services.Sqlite.Attempt
 
 /-! Axiom gates for `Lanes/Services/` (see `Tests/Axioms.lean`). -/
 
@@ -200,13 +201,6 @@ import Lanes.Services
 /-- info: 'Lanes.Postgres.Conn.onMessage_binds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.onMessage_binds
 
--- Lanes.Services.Postgres.Counts
-/-- info: 'Lanes.Postgres.Typed.Tallies.get_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.Tallies.get_count
-
-/-- info: 'Lanes.Postgres.Typed.Tallies.bounded' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.Tallies.bounded
-
 -- Lanes.Services.Postgres.IO.Client
 /-- info: 'Lanes.Postgres.Client.Config.sslmode_default' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Client.Config.sslmode_default
@@ -331,8 +325,20 @@ import Lanes.Services
 /-- info: 'Lanes.S3.Multipart.Flow.done_completed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Multipart.Flow.done_completed
 
-/-- info: 'Lanes.S3.Multipart.Flow.checking_completing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.checking_completing
+/-- info: 'Lanes.S3.Multipart.Flow.checking_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.checking_sent
+
+/-- info: 'Lanes.S3.Multipart.Flow.aborting_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.aborting_sent
+
+/-- info: 'Lanes.S3.Multipart.Flow.failed_unsent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.failed_unsent
+
+/-- info: 'Lanes.S3.Multipart.Flow.answer_unsent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.answer_unsent
+
+/-- info: 'Lanes.S3.Multipart.Flow.sent_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.sent_ends
 
 -- Lanes.Services.S3.MultipartModel
 /-- info: 'Lanes.Multipart.read_listed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -340,6 +346,13 @@ import Lanes.Services
 
 /-- info: 'Lanes.Multipart.completed_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Multipart.completed_sent
+
+/-- info: 'Lanes.Multipart.read_unsent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Multipart.read_unsent
+
+-- Lanes.Services.S3.MultipartSound
+/-- info: 'Lanes.S3.Multipart.Flow.failed_makes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.failed_makes_nothing
 
 -- Lanes.Services.S3.PostSound
 /-- info: 'Lanes.S3.Post.form_policy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -356,6 +369,40 @@ import Lanes.Services
 
 /-- info: 'Lanes.S3.Post.admitted_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Post.admitted_bounded
+
+-- Lanes.Services.Sqlite.Attempt
+
+/-- info: 'Lanes.Sqlite.Stage.next_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Stage.next_committed
+
+/-- info: 'Lanes.Sqlite.Stage.next_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Stage.next_open
+
+/-- info: 'Lanes.Sqlite.Stage.begin_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Stage.begin_open
+
+-- Lanes.Services.Sqlite.Sql
+
+/-- info: 'Lanes.Sqlite.Sql.start_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Sql.start_done
+
+/-- info: 'Lanes.Sqlite.Sql.start_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Sql.start_committed
+
+/-- info: 'Lanes.Sqlite.Sql.start_aborted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Sql.start_aborted
+
+/-- info: 'Lanes.Sqlite.Sql.start_first' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Sql.start_first
+
+/-- info: 'Lanes.Sqlite.Sql.committed_retried' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Sql.committed_retried
+
+/-- info: 'Lanes.Sqlite.Sql.decode_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Sql.decode_param
+
+/-- info: 'Lanes.Sqlite.Sql.decodeRow_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Sql.decodeRow_param
 
 -- Lanes.Services.Stripe.Payments
 /-- info: 'Lanes.Payments.final' depends on axioms: [propext, Classical.choice] -/

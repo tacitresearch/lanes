@@ -183,9 +183,11 @@ def Op.onRows : (o : Op) → List Row → o.Ret × List Row
     else (true, t.insertSorted r (t.without (t.keyOf r) rows))
   | .delete t k, rows => (rows.any (t.hasKey k), t.without k rows)
 
-/-- What an operation means: its answer and the database after it, or why it is an error. -/
+/-- What an operation means: its answer and the database after it, or why it is an error. An
+operation on a table the database does not hold is an error, as PostgreSQL refuses a statement on
+a table it does not have. -/
 def Op.apply (o : Op) (db : Db) : Except String (o.Ret × Db) :=
-  if o.valid then
+  if o.valid && db.holds o.table.name then
     let (ret, rows) := o.onRows (db.rows o.table.name)
     .ok (ret, if o.writes then db.setRows o.table.name rows else db)
   else .error s!"an operation on {o.table.name} that the schema does not admit"

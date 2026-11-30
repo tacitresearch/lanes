@@ -233,6 +233,15 @@ def replyTests : List (String × Bool) :=
         && replyTo cfg ["abcd", "efgh", "ijklm"] == ([.reply 1 .tooLarge], true)),
     ("postgres: after the row that passes replyBytes_max the rest are read and dropped, and the connection is ready",
       replyTo { cfg with rows_max := 9 } ["abcdefghijklmnopqrstuvwxyz", "a", "b", "c"] == ([.reply 1 .tooLarge], true)),
+    ("postgres: a row past replyBytes_max, after rows of exactly replyBytes_max bytes, makes the reply too large",
+      replyTo cfg ["abcdefghijklmnopqrst"] == ([.reply 1 (rows ["abcdefghijklmnopqrst"])], true)
+        && replyTo cfg ["abcdefghijklmnopqrst", "x"] == ([.reply 1 .tooLarge], true)),
+    ("postgres: a message of message_max bytes is sent, and bytes up to message_max and one more are read at once",
+      let reply := [Backend.dataRow [some "a".toUTF8], .commandComplete "SELECT 1", .readyForQuery .idle]
+      let bytes := reply.foldl (fun acc m => acc ++ m.encode) .empty
+      let tight := { cfg with message_max := bytes.size - 1 }
+      Conn.fits { cfg with message_max := 4 } .sync && !Conn.fits { cfg with message_max := 3 } .sync
+        && replyTo tight ["a"] == ([.reply 1 (rows ["a"])], true)),
     ("postgres: a reply of more rows than rows_max is too large",
       replyTo cfg ["a", "b", "c"] == ([.reply 1 (rows ["a", "b", "c"])], true)
         && replyTo cfg ["a", "b", "c", "d"] == ([.reply 1 .tooLarge], true)) ]
@@ -308,7 +317,19 @@ def downgradeTests : List (String × Bool) :=
       (afterAuth { cfg with requireScram := false } .authOk).contains .opened
         && sends (afterAuth { cfg with requireScram := false, allowMd5 := true } md5)),
     ("postgres: without a password, a server that trusts the user opens",
-      (afterAuth { cfg with password := none } .authOk).contains .opened) ]
+      (afterAuth { cfg with password := none } .authOk).contains .opened),
+    ("postgres: once a password is sent, the server asking again closes the connection: the password goes once",
+      let open_ := { cfg with requireScram := false, allowCleartext := true, allowMd5 := true }
+      let twice (first : Backend) : List Conn.Action × List Conn.Action :=
+        let (c, _) := Conn.start open_
+        let (c, a) := Conn.step open_ c (.received first.encode)
+        (a, (Conn.step open_ c (.received first.encode)).2)
+      [Backend.authCleartext, md5].all fun first =>
+        let (a, b) := twice first
+        sends a && !sends b && b.contains (.close .protocol)),
+    ("postgres: SCRAM's nonce is printable ASCII from ! to ~ but the comma (RFC 5802 §7)",
+      Conn.nonceOk "!~" && !Conn.nonceOk "a,b" && !Conn.nonceOk "a b" && !Conn.nonceOk ""
+        && !Conn.nonceOk "a\x7f") ]
 
 /-- A connection that asks for TLS: what it sends and does as the server answers. -/
 def tlsTests : List (String × Bool) :=

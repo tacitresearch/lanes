@@ -19,15 +19,21 @@ What makes it a model is what is not known. A part sent may have been stored wha
 sent may take effect whatever its answer, so a read may see the object it lists. A Complete is
 answered `completed` only for a listing whose every part was sent, with that tag, and only with
 one listing an upload: a Complete sent again with the same listing is answered as the first, and
-one with another listing is refused. After an abort answered, nothing of the upload completes.
+one with another listing is refused. An abort answered leaves open a Complete sent before it: AWS
+does not say that it cannot have taken effect or still take it, and versitygw answers an abort
+after a Complete took effect as any other (its issue 2570). A Complete sent after the answer takes
+no effect. A call is answered `gone`, S3's `NoSuchUpload`, only for an upload never begun or one a
+Complete or an abort was sent for by another call: the upload was completed or aborted.
 An object at a key before the run (`present`) may be read at any time, as may one a Complete
 lists: the model does not say which of two objects written to a key a read sees.
 
 Proved, in every run the model allows (`Multipart.read_listed`): an object a read is answered
 with was there before the run, or consists exactly of the parts some Complete of its key listed,
 in order, each one sent as that part of that upload, with the tag listed; and a Complete is
-answered `completed` only for such a listing (`Multipart.completed_sent`). Not modelled: ListParts, the order between two
-uploads of one key (a read may see either), part sizes, and the time a call takes.
+answered `completed` only for such a listing (`Multipart.completed_sent`). Where no
+Complete was sent, every object read was there before the run (`Multipart.read_unsent`). Not
+modelled: ListParts, the order between two uploads of one key (a read may see either), part sizes, and
+the time a call takes.
 -/
 
 @[expose] public section
@@ -49,6 +55,8 @@ inductive Answer (V T : Type) where
   | aborted
   | found (object : List V)
   | missing
+  /-- No such upload: it was completed or aborted, or never begun. -/
+  | gone
   /-- An error, which may have come after the request took effect. -/
   | refused
   deriving DecidableEq, Repr, Hashable
@@ -60,12 +68,17 @@ structure State (K V T : Type) where
   uploads : List (Nat × K)
   /-- Every part sent: its upload, its number and what it holds. -/
   sent : List (Nat × Nat × V)
-  /-- Every Complete sent, which may take effect: its upload, its key and its listing. -/
+  /-- Every Complete sent before its upload's abort was answered, which may take effect: its
+  upload, its key and its listing. -/
   completions : List (Nat × K × List (Nat × T))
   /-- The listing each upload's Complete was answered `completed` with. -/
   completed : List (Nat × List (Nat × T))
-  /-- The uploads whose abort was answered. -/
+  /-- Every abort sent, which may take effect. -/
+  aborts : List Nat
+  /-- The uploads whose abort was answered: a Complete sent after takes no effect. -/
   aborted : List Nat
+  /-- The uploads a call was answered `gone` for. -/
+  gone : List Nat
   /-- Every object a read was answered with, under its key. -/
   read : List (K × List V)
   deriving DecidableEq, Repr, Hashable
@@ -92,7 +105,7 @@ def ordered (listing : List (Nat × T)) : Bool :=
 /-- Whether a Complete of `upload` for `key` with `listing` may take effect. -/
 def State.valid (d : State K V T) (tag : V → T) (key : K) (upload : Nat)
     (listing : List (Nat × T)) : Bool :=
-  (upload, key) ∈ d.uploads && upload ∉ d.aborted && ordered listing && d.held tag upload listing
+  (upload, key) ∈ d.uploads && ordered listing && d.held tag upload listing
 
 /-- Whether a read of `key` may see `vs`: what a Complete of it sent lists. -/
 def State.readable (d : State K V T) (tag : V → T) (key : K) (vs : List V) : Bool :=
@@ -103,15 +116,26 @@ def State.readable (d : State K V T) (tag : V → T) (key : K) (vs : List V) : B
 def State.done (d : State K V T) (key : K) : Bool :=
   d.completed.any fun (u, _) => (u, key) ∈ d.uploads
 
+/-- Whether `upload` may be gone when `request` arrives: never begun, or a Complete or an abort
+of it was sent by another call. -/
+def State.mayBeGone (d : State K V T) (upload : Nat) (request : Request K V T) : Bool :=
+  let own := match request with
+    | .complete .. | .abort _ => 1
+    | .create _ | .part .. | .get _ => 0
+  !d.uploads.any (·.1 == upload) || upload ∈ d.aborted
+    || own < (d.completions.filter (·.1 == upload)).length + (d.aborts.filter (· == upload)).length
+
 def server (tag : V → T) (present : List (K × List V) := []) :
     Rpc.Server (State K V T) (Request K V T) (Answer V T) Empty where
-  init := ⟨[], [], [], [], [], [], []⟩
+  init := ⟨[], [], [], [], [], [], [], [], []⟩
   receive d call :=
     let d := { d with open_ := (call.id, call.request) :: d.open_ }
     match call.request with
     | .part u n v => { d with sent := (u, n, v) :: d.sent }
-    | .complete k u listing => { d with completions := (u, k, listing) :: d.completions }
-    | _ => d
+    | .complete k u listing =>
+      if u ∈ d.aborted then d else { d with completions := (u, k, listing) :: d.completions }
+    | .abort u => { d with aborts := u :: d.aborts }
+    | .create _ | .get _ => d
   answer d call a := do
     let (_, request) ← d.open_.find? (·.1 == call)
     let d' := { d with open_ := d.open_.filter (·.1 != call) }
@@ -119,19 +143,25 @@ def server (tag : V → T) (present : List (K × List V) := []) :
     | .create key, .created u =>
       if d.uploads.any (·.1 == u) then none else some { d' with uploads := (u, key) :: d.uploads }
     | .part u n v, .stored t =>
-      if d.uploads.any (·.1 == u) && u ∉ d.aborted && 1 ≤ n && n ≤ 10000 && tag v == t then some d'
+      if d.uploads.any (·.1 == u) && 1 ≤ n && n ≤ 10000 && tag v == t then some d'
       else none
     | .complete key u listing, .completed =>
-      if d.valid tag key u listing && d.completed.all (fun (u', l) => u' != u || l == listing) then
+      if (u, key, listing) ∈ d.completions && d.valid tag key u listing
+          && d.completed.all (fun (u', l) => u' != u || l == listing) then
         some { d' with completed := (u, listing) :: d.completed }
       else none
     | .abort u, .aborted =>
-      if d.uploads.any (·.1 == u) && !d.completed.any (·.1 == u) then
+      if d.uploads.any (·.1 == u) then
         some { d' with aborted := u :: d.aborted }
       else none
     | .get key, .found vs =>
-      if (key, vs) ∈ present || d.readable tag key vs then some { d' with read := (key, vs) :: d.read } else none
-    | .get key, .missing => if d.done key then none else some d'
+      if (key, vs) ∈ present || d.readable tag key vs then
+        some { d' with read := (key, vs) :: d.read }
+      else none
+    | .get key, .missing =>
+      if d.done key then none else some d'
+    | .part u _ _, .gone | .complete _ u _, .gone | .abort u, .gone =>
+      if d.mayBeGone u request then some { d' with gone := u :: d.gone } else none
     | _, .refused => some d'
     | _, _ => none
 
@@ -197,11 +227,14 @@ theorem sound_receive (tag : V → T) (present : List (K × List V)) (d : State 
     Sound tag present ((server tag present).receive d call) := by
   have hg : Grows d ((server tag present).receive d call) := by
     simp only [server]
-    split <;> exact ⟨fun x h => by simp [h], fun x h => by simp [h]⟩
+    repeat' split
+    all_goals exact ⟨fun x h => by simp [h], fun x h => by simp [h]⟩
   have hread : ((server tag present).receive d call).read = d.read := by
-    simp only [server]; split <;> rfl
+    simp only [server]; repeat' split
+    all_goals rfl
   have hcomp : ((server tag present).receive d call).completed = d.completed := by
-    simp only [server]; split <;> rfl
+    simp only [server]; repeat' split
+    all_goals rfl
   refine ⟨fun key vs h => (hd.1 key vs (hread ▸ h)).imp id (listed_grows hg),
     fun u listing h => sent_grows hg (hd.2 u listing (hcomp ▸ h))⟩
 
@@ -228,7 +261,7 @@ theorem sound_answer (tag : V → T) (present : List (K × List V)) (d : State K
       rcases List.mem_cons.mp hmem with heq | hmem
       · obtain ⟨rfl, rfl⟩ := Prod.mk.inj heq
         simp only [State.valid, Bool.and_eq_true] at hv
-        exact held_sent hv.1.2
+        exact held_sent hv.1.2.2
       · exact hcomp u' l hmem
     · cases h
   · split at h
@@ -249,11 +282,11 @@ theorem sound_answer (tag : V → T) (present : List (K × List V)) (d : State K
         exact .inr ⟨u, listing, hc, matches_parts (d := d) hm⟩
       · exact hread k ws hmem
     · cases h
-  · split at h
-    · cases h
-    · cases h; exact hdrop
-  · cases h; exact hdrop
-  · cases h
+  all_goals
+    try split at h
+    all_goals first
+      | (cases h; done)
+      | (cases h; exact ⟨hread, hcomp⟩)
 
 theorem sound_after {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
     (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
@@ -283,5 +316,37 @@ theorem completed_sent {σ : Signature} (port : Rpc.Port σ (Request K V T) (Ans
     (h : (Rpc.outside port (server tag present)).after events = some d) :
     ∀ u listing, (u, listing) ∈ d.server.completed → Sent d.server tag u listing :=
   (sound_after port tag present h).2
+
+/-- Where no Complete was sent, every object read was there before the run, whatever else was
+sent, lost or answered. -/
+theorem read_unsent {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
+    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
+    {d : Rpc.State (State K V T)}
+    (hunsent : ∀ out, Event.output out ∈ events → ∀ call, port.called out = some call →
+      ∀ key upload listing, call.request ≠ .complete key upload listing)
+    (h : (Rpc.outside port (server tag present)).after events = some d) :
+    ∀ key vs, (key, vs) ∈ d.server.read → (key, vs) ∈ present := by
+  have hnone : d.server.completions = [] :=
+    Rpc.server_invariant port (server tag present)
+      (fun call => ∀ key upload listing, call.request ≠ .complete key upload listing)
+      (·.completions = []) rfl
+      (fun s call hs hc => by
+        simp only [server]
+        split
+        · exact hs
+        · next heq => exact absurd heq (hc _ _ _)
+        all_goals exact hs)
+      (fun s call a s' hs hans => by
+        simp only [server, Option.bind_eq_bind, Option.bind_eq_some_iff] at hans
+        obtain ⟨⟨_, request⟩, -, hans⟩ := hans
+        repeat' split at hans
+        all_goals first
+          | (cases hans; done)
+          | (cases hans; exact hs))
+      (fun _ e => e.elim) hunsent h
+  intro key vs hm
+  rcases read_listed port tag present h key vs hm with hp | ⟨_, _, hc, -⟩
+  · exact hp
+  · simp [hnone] at hc
 
 end Lanes.Multipart

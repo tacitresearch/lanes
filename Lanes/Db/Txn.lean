@@ -158,6 +158,13 @@ def upsert (a : α) : Txn Bool := Txn.upsert t.table (t.toRow a)
 
 def delete (key : Row) : Txn Bool := Txn.delete t.table key
 
+/-- Every row of the table that reads back is a value `P` admits. -/
+def Every (P : α → Prop) (db : Db) : Prop :=
+  ∀ x ∈ db.rows t.table.name, ∀ a, t.ofRow x = some a → P a
+
+instance decidableEvery (P : α → Prop) [DecidablePred P] : DecidablePred (t.Every P) :=
+  fun db => decidable_of_iff (∀ x ∈ db.rows t.table.name, ∀ a ∈ t.ofRow x, P a) Iff.rfl
+
 end TableOf
 
 end Lanes.Db
