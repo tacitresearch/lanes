@@ -8,7 +8,7 @@ import Lanes.Runtime.Cores
 /-!
 Model checks of the spec of a loop a core (`Lanes/Runtime/Cores.lean`, rule 5.1): every run of
 the cores' transitions, up to a bound, of three actors on two cores, with an inbox that holds
-one input and two messages, and steps told the last moment or, while a timer is pending, a
+one input and two messages, mailboxes that hold two items a core, and steps told the last moment or, while a timer is pending, a
 millisecond later. The transitions are `Cores.successors`, each a `Cores.Step`
 (`Cores.successors_step`), and each is replayed through the semantics (`SysState.run`):
 `Cores.Refines` for the runs `successors` gives on these bounds.
@@ -54,6 +54,7 @@ def plan : Plan sig where
   home i := if i = 2 then 1 else 0
   inbox_max := 1
   mail_max := 2
+  held_max := 2
 
 def env : EnvModel sig := { mayRestart := true }
 
@@ -223,6 +224,10 @@ def held (m : Cores) : List (Option (Fin 3) × Fin 3 × Msg) :=
       | .mail e => some (envelope e)
       | .input _ => none) ++ (m.out c).map envelope
 
+/-- The items core `c`'s actors' mailboxes hold between them. -/
+def heldBy (m : Cores) (c : Nat) : Nat :=
+  ((ids.filter (plan.home · == c)).map fun i => (m.slot i).mail.toList.length).sum
+
 def count (l : List (Option (Fin 3) × Fin 3 × Msg)) (x : Option (Fin 3) × Fin 3 × Msg) : Nat :=
   l.count x
 
@@ -245,6 +250,10 @@ def properties : List (Property St) :=
     .always "a timer is in its actor's mailbox at most once" fun s =>
       ids.all fun i => let mail := ((s.m.slot i).mail.toList.map item).filter (·.1 == 1)
         mail.eraseDups.length == mail.length,
+    .always "a core's actors' mailboxes hold at most `held_max` items" fun s =>
+      coreIds.all fun c => heldBy s.m c ≤ plan.held_max,
+    .sometimes "a core's actors' mailboxes hold `held_max` items" fun s =>
+      coreIds.any fun c => heldBy s.m c == plan.held_max,
     .sometimes "an actor handles a message from an actor of another core" (·.crossed),
     .sometimes "an input is refused at a full inbox" (·.refused),
     .sometimes "a core cannot push to a full inbox" (·.blocked),
@@ -266,7 +275,7 @@ def properties : List (Property St) :=
     .sometimes "every actor is up" fun s => ids.all fun i => (s.m.slot i).cell.up,
     .sometimes "the process restarted" fun s => s.restartsLeft == 0 ]
 
-def witnesses : Nat := 13
+def witnesses : Nat := 14
 
 /-- The check with `inputs` inputs and one restart: whether it passed with every witness, and
 how many states it saw. -/
