@@ -431,7 +431,7 @@ def probe (core : Core Q A) : BaseIO Ops.Probe := do
 call's number, and none of the core's state. -/
 def offload (core : Core Q A) (work : Request → IO (Except Response Request)) (request : Request)
     (answer : Response → BaseIO Unit) : BaseIO Unit := do
-  let some (id, calls) := Offload.admit core.arriving_max answer (← core.calls.get)
+  let some (id, calls) := Offload.start core.arriving_max answer (← core.calls.get)
     | answer busy
   core.calls.set calls
   core.running.modify (· + 1)

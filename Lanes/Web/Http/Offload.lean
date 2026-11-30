@@ -23,7 +23,7 @@ structure Pool (α : Type) where
 
 /-- A new call's number and the pool with it, holding `waiter`, while fewer than `max` are in
 flight; `none` refuses the request. -/
-def admit (max : Nat) (waiter : α) (p : Pool α) : Option (Nat × Pool α) :=
+def start (max : Nat) (waiter : α) (p : Pool α) : Option (Nat × Pool α) :=
   if p.flying.length < max then
     some (p.next, { next := p.next + 1, flying := (p.next, waiter) :: p.flying })
   else none
@@ -80,7 +80,7 @@ inductive Event where
 
 def step (max : Nat) (w : World) : Event → World
   | .arrive =>
-    match admit max () w.pool with
+    match start max () w.pool with
     | some (_, pool) => { w with pool, arrived := w.arrived + 1 }
     | none => { w with arrived := w.arrived + 1, refused := w.refused + 1 }
   | .done id outcome =>

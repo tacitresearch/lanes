@@ -16,8 +16,8 @@ PostgreSQL's driver (`Postgres.Typed.Store.call`) or the store in memory of the 
   of its own, and its result comes back as an input.
 - `serveHandler` serves an application whose logic is a handler so: the relay
   (`Lanes/Db/Relay.lean`) behind the gate, on a runtime. It is for what a loop does not serve:
-  a store that is a function, streams and `arrive`. `Postgres.Typed.serve` serves on loops
-  where it can (`Lanes/Web/IO/Cores.lean`), and not yet with TLS (issue #538).
+  a store that is a function, and streams. `Postgres.Typed.serve` serves on loops where it can
+  (`Lanes/Web/IO/Cores.lean`), and not yet with TLS or `arrive` (issue #538).
 -/
 
 public section

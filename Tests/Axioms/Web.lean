@@ -284,11 +284,11 @@ import Lanes.Web.Http.WebSocketSessionSound
 #guard_msgs in #print axioms Lanes.Hx.render_plain
 
 -- Lanes.Web.Http.OffloadSound
-/-- info: 'Lanes.Http.Offload.admit_isSome' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Offload.admit_isSome
+/-- info: 'Lanes.Http.Offload.start_isSome' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Offload.start_isSome
 
-/-- info: 'Lanes.Http.Offload.finish_admit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Offload.finish_admit
+/-- info: 'Lanes.Http.Offload.finish_start' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Offload.finish_start
 
 /-- info: 'Lanes.Http.Offload.classify_stopped' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Offload.classify_stopped

@@ -94,7 +94,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 776 lines\
+`Lanes/Web/IO/Cores.lean`, 860 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 331 lines
@@ -104,8 +104,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
   `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
-  `Direct.replied` and `Ops.front` return, and reads and ends a connection, in the clear or
-  through its TLS session, as `Channel.next`, `Channel.drained` and `Channel.settle` return.
+  `Direct.replied`, `Ops.front` and `Offload`'s functions return, and reads and ends a
+  connection, in the clear or through its TLS session, as `Channel.next`, `Channel.drained` and `Channel.settle` return.
 - **Trusted:**
   - *The C.* It reads and writes the bytes it is given, and reports a socket each time it
     becomes readable or writable. A socket that failed or hung up is reported readable.
@@ -122,6 +122,12 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until no connection can be taken.
+  - *Offload.* A request's `arrive` runs on a thread of its own, which is given the request and
+    the call's number and none of the core's state. It writes its result to the core's
+    `landed`, wakes the core through a pipe the core owns, and counts itself out of `running`
+    last. The core admits, finishes and classifies each call as `Offload.start`,
+    `Offload.finish` and `Offload.classify` decide, takes every result at each turn, and closes
+    the pipe only once `running` is 0.
   - *TLS.* The identity is loaded before the server listens, and `Running.reloadTls`, called
     at SIGHUP, keeps the old one when the load throws; a core reads it when it takes a
     connection. A session is made on the core's thread, reads no file, and is used by that

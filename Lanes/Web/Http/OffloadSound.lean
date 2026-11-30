@@ -13,15 +13,15 @@ public import Lanes.Web.Http.Offload
 namespace Lanes.Http.Offload
 
 /-- A call is admitted exactly while fewer than `max` are in flight. -/
-theorem admit_isSome (max : Nat) (waiter : α) (p : Pool α) :
-    (admit max waiter p).isSome ↔ p.flying.length < max := by
-  unfold admit
+theorem start_isSome (max : Nat) (waiter : α) (p : Pool α) :
+    (start max waiter p).isSome ↔ p.flying.length < max := by
+  unfold start
   split <;> simp_all
 
-/-- What `finish` gives back is what waited for that call, the one `admit` was given. -/
-theorem finish_admit {max : Nat} {waiter : α} {p p' : Pool α} {id : Nat}
-    (h : admit max waiter p = some (id, p')) : (finish id p').1 = some waiter := by
-  unfold admit at h
+/-- What `finish` gives back is what waited for that call, the one `start` was given. -/
+theorem finish_start {max : Nat} {waiter : α} {p p' : Pool α} {id : Nat}
+    (h : start max waiter p = some (id, p')) : (finish id p').1 = some waiter := by
+  unfold start at h
   split at h
   · cases h
     simp [finish, List.lookup]
@@ -77,7 +77,7 @@ private theorem fresh_filter {l : List (Nat × α)} {next id : Nat}
     (List.filter_sublist).map _
   exact ⟨h.1.sublist sub, fun i m => h.2 i (sub.subset m)⟩
 
-private theorem fresh_admit {l : List (Nat × α)} {next : Nat} (a : α)
+private theorem fresh_start {l : List (Nat × α)} {next : Nat} (a : α)
     (h : (l.map (·.1)).Nodup ∧ ∀ i ∈ l.map (·.1), i < next) :
     (((next, a) :: l).map (·.1)).Nodup ∧ ∀ i ∈ ((next, a) :: l).map (·.1), i < next + 1 := by
   obtain ⟨nd, lt⟩ := h
@@ -93,11 +93,11 @@ theorem World.sound_step (max : Nat) (w : World) (event : Event) (h : w.Sound ma
   simp only [World.Bounded, World.Counted, World.Fresh] at bounded counted fresh
   cases event with
   | arrive =>
-    unfold step admit
+    unfold step start
     by_cases room : w.pool.flying.length < max
     · simp only [room, ↓reduceIte, World.Sound, World.Bounded, World.Counted, World.Fresh,
         List.length_cons]
-      exact ⟨by omega, by omega, fresh_admit () fresh⟩
+      exact ⟨by omega, by omega, fresh_start () fresh⟩
     · simp only [room, ↓reduceIte, World.Sound, World.Bounded, World.Counted, World.Fresh]
       exact ⟨bounded, by omega, fresh⟩
   | stop => exact ⟨bounded, counted, fresh⟩
@@ -132,7 +132,7 @@ theorem World.step_stopsEntry (max : Nat) (w : World) (event : Event) :
   cases event with
   | arrive =>
     simp only [step]
-    cases admit max () w.pool with
+    cases start max () w.pool with
     | none => rfl
     | some r => rfl
   | stop => rfl
