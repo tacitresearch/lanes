@@ -27,10 +27,19 @@ through the workflow.
   loops (`Http.serveCores`), `CORES` of them.
 - `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
   thread for every request, on `OFFLOAD` threads (as many as the cores when 0, the default): the
-  cost of work in IO before a request. On this repository's 4-CPU container, with 2 for the
-  server and 16 connections, 1 thread served 39,479 requests a second, 2 served 33,021 and 8
-  served 14,381; no `arrive` served 85,379. These numbers are from a small shared machine, so
-  they are no results.
+  cost of work in IO before a request. On the bench machine (64 CPUs, 32 cores for the server),
+  3 runs of 10 s each, in requests a second:
+
+  | connections | a thread per call | 32 threads | 1 thread | no `arrive` |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 16 | 12,081 | 19,930 | 164,594 | 298,342 |
+  | 64 | 13,567 | 73,540 | 156,594 | 757,196 |
+  | 256 | refused | 111,383 | 164,345 | 1,232,194 |
+
+  - A thread per call is the earlier offload, whose bound of 64 calls refused most requests at
+    256 connections.
+  - 32 threads cost 420 µs of CPU and 48 context switches a request at 16 connections: idle
+    threads contend for the queue. 1 thread costs 50 µs and 2.5 switches.
 - `lanes-io`: `lanes` with its connections on `IO_THREADS` threads of the server's own
   (`ServerConfig.ioThreads`).
 - `lanes-par`: `lanes` on `WORKERS` workers (`Runtime.Config.workers`). It has one actor, so it

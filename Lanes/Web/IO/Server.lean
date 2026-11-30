@@ -102,8 +102,9 @@ structure ServerConfig where
   its own. -/
   offload_max : Nat := 64
   /-- On loops, the threads that run the calls' work, shared by the cores. `0`: as many as the
-  cores. More threads than CPUs only switch: with a work that does nothing, 1 thread served 2.7
-  times the requests of 8 on 2 cores (`bench/README.md`). -/
+  cores. Work that waits wants many; work that is cheap wants one, since idle threads contend for
+  the queue: with work that does nothing, 1 thread served 8 times the requests of 32 on 32 cores
+  (`bench/README.md`). -/
   offloadThreads : Nat := 0
   /-- How long a connection with nothing in flight is kept open for the next request. -/
   idle_ms : Nat := 10000
