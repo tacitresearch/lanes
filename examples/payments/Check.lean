@@ -94,6 +94,8 @@ structure Faults where
   statuses : List Payments.Status := [.succeeded]
   /-- The kinds of event that must each fire. -/
   fires : List String
+  /-- Whether a link reorders, which a witness then shows. -/
+  reorders : Bool := false
 
 def samples (f : Faults) (d : D) : List (Worker.In Action Reply Charge Stripe.Answer) :=
   let model := d.2.server
@@ -107,20 +109,61 @@ def samples (f : Faults) (d : D) : List (Worker.In Action Reply Charge Stripe.An
     ++ things.flatMap (fun t => f.statuses.map fun st => .submit (.webhook ⟨t.id, st, t.params⟩))
     ++ model.inner.inner.unseen.map fun (_, p) => .submit (.webhook ⟨fresh, .succeeded, p⟩)
 
-/-- `driver`, with the inputs it sent less the messages the worker was handed, when `counting`. -/
-def owing (counting : Bool) (driver : Lanes.Driver sig D) : Lanes.Driver sig (D × Int) where
-  init := (driver.init, 0)
-  inputs d := (driver.inputs d.1).map fun (x, d') => (x, d', if counting then d.2 + 1 else d.2)
-  observe d out := (driver.observe d.1 out, d.2)
-  deliver d i msg := (driver.deliver d.1 i msg, if counting then d.2 - 1 else d.2)
+def ordersOf (db : Db) : List Shop.Order := (db.rows orders.table.name).filterMap orders.ofRow
 
-abbrev W := Lanes.World (worker config) (D × Int)
+/-- Whether every database the store may hold has an order paid. -/
+def surelyPaid (d : D) : Bool :=
+  d.1.2.worlds.all fun world => (ordersOf world.db).any (·.status == Status.paid)
+
+/-- What the check keeps beside the outside: the inputs sent less the messages the worker was
+handed, when `counting`, and whether an order was ever paid in every database the store may hold,
+a ghost that adds no state while a paid order stays paid. -/
+structure Ghost where
+  owed : Int := 0
+  paid : Bool := false
+  deriving DecidableEq, Hashable
+
+instance : BEq Ghost := instBEqOfDecidableEq
+
+def Ghost.after (g : Ghost) (d : D) (owed : Int) : Ghost := { owed, paid := g.paid || surelyPaid d }
+
+/-- `driver`, with its `Ghost`. -/
+def owing (counting : Bool) (driver : Lanes.Driver sig D) : Lanes.Driver sig (D × Ghost) where
+  init := (driver.init, {})
+  inputs d := (driver.inputs d.1).map fun (x, d') =>
+    (x, d', d.2.after d' (if counting then d.2.owed + 1 else d.2.owed))
+  observe d out := let d' := driver.observe d.1 out; (d', d.2.after d' d.2.owed)
+  deliver d i msg := let d' := driver.deliver d.1 i msg
+    (d', d.2.after d' (if counting then d.2.owed - 1 else d.2.owed))
+
+abbrev W := Lanes.World (worker config) (D × Ghost)
 
 /-- The messages the worker was handed a second time, where none is lost: those in flight less
 those owed. -/
-def duplicates (w : W) : Int := w.state.net.length - w.driver.2
+def duplicates (w : W) : Int := w.state.net.length - w.driver.2.owed
 
-def ordersOf (db : Db) : List Shop.Order := (db.rows orders.table.name).filterMap orders.ofRow
+/-- Whether the store's answer `failed` to a call is on its way to the worker. -/
+def failedCall (w : W) : Bool :=
+  w.state.net.any fun e => match e.msg with
+    | .store ⟨_, .failed .conflict⟩ => true
+    | _ => false
+
+/-- Whether an order is paid, by a webhook about a payment, while the answer that made that
+payment is still on its way to the worker, behind it: the webhook overtook it, which an ordered
+link does not allow, since the webhook can be sent only once the answer was. -/
+def overtaken (w : W) : Bool :=
+  w.state.net.any fun e => match e.msg with
+    | .ran _ _ (.answer (.made pid _)) =>
+      w.driver.1.2.server.inner.inner.things.any (fun t => t.id == pid && t.state == .succeeded)
+        && w.driver.1.1.2.worlds.any fun world => (ordersOf world.db).any (·.status == Status.paid)
+    | _ => false
+
+/-- Whether a webhook that a payment was declined is on its way to the worker, while the store's
+every database has an order paid. -/
+def declineAfterPaid (w : W) : Bool :=
+  surelyPaid w.driver.1 && w.state.net.any fun e => match e.msg with
+    | .submit (.webhook ⟨_, .requiresPaymentMethod, _⟩) => true
+    | _ => false
 
 def chargedOnce (w : W) : Bool := chargesFor w.driver.1.2 0 ≤ 1
 
@@ -142,15 +185,24 @@ def check (f : Faults) :=
       maxCrashes := f.maxCrashes, maxRestarts := f.maxRestarts }
     ([ .always "no order is charged twice" chargedOnce,
       .always "an order paid has a payment that succeeded" paidSucceeded,
+      .always "an order paid in every database the store may hold stays so" fun w =>
+        !w.driver.2.paid || surelyPaid w.driver.1,
       .sometimes "an order is paid" fun w => w.driver.1.1.2.worlds.any fun world =>
         (ordersOf world.db).any (·.status == Status.paid),
       .sometimes "a charge is failed by a rejection" (rejected ·),
       .sometimes "a charge is failed by a rejection and its order is paid" (rejected · fun db =>
         (ordersOf db).any (·.status == Status.paid)) ]
-      ++ if f.storeFails then
-        [.sometimes "a call to the store is not answered, and may still take effect" fun w =>
+      ++ (if f.storeFails then
+        [.sometimes "a call to the store is answered failed" failedCall,
+         .sometimes "a call to the store is not answered, and may still take effect" fun w =>
           w.driver.1.1.2.worlds.any (!·.lost.isEmpty)]
       else [])
+      ++ (if f.reorders then
+        [.sometimes "a webhook overtakes the answer that made its payment, and pays the order" overtaken]
+      else [])
+      ++ (if f.statuses.contains .requiresPaymentMethod then
+        [.sometimes "a webhook that the payment was declined comes to an order paid" declineAfterPaid]
+      else []))
     { constraint := fun w => f.maxDuplicates.all (duplicates w ≤ ·) }
 
 def everyRefusal : List Stripe.Answer := [.rejected 401 "", .rejected 429 "", .uncertain 500 ""]
@@ -163,7 +215,8 @@ def restartOnly : Faults :=
 def crashing : Faults :=
   { name := "with a crash, a restart, and messages lost and reordered, and no repeat or failed call"
     env := { mayCrash := fun _ => true, mayRestart := true, link := fun _ _ => { ordered := false, lossy := true } }
-    maxCrashes := 1, maxRestarts := 1, refusals := everyRefusal, fires := ["crash", "restart", "drop"] }
+    maxCrashes := 1, maxRestarts := 1, refusals := everyRefusal, fires := ["crash", "restart", "drop"]
+    reorders := true }
 
 def repeating : Faults :=
   { name := "with one message handed over twice, and no crash, restart, loss or failed call"
