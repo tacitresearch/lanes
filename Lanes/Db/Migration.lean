@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Basic
+public import Lanes.Db.MigrationText
 
 /-! A migration as a step on the rows that exist: the tables it makes or changes, and a pure function of the rows, with its obligation (`Migration.Keeps`). Each store runs its own text for it, found by its name. -/
 
@@ -62,6 +63,32 @@ theorem holds_apply (db : Db) (name : String) :
     (m.apply db).holds name = (db.create m.tables).holds name := by
   simp only [apply, Db.holds, List.any_map]
   rfl
+
+/-! ## The plan of a start -/
+
+/-- What a start does with its migrations, from what its store records of those that ran. -/
+inductive Plan where
+  | refused (why : List String)
+  /-- Record the hash of each migration recorded without one, then run and record the others. -/
+  | run (fill : List (String × String)) (pending : List (String × String))
+  deriving DecidableEq, Repr
+
+def editedMessage (name : String) : String :=
+  s!"migration {name} is not the text that ran: a migration that ran may not change, so make the \
+    change a new migration"
+
+/-- A migration recorded without a hash, by an instance from before hashes were recorded, is
+taken to have run as its text is now. -/
+def plan (digest : String → String) (recorded : List (String × Option String))
+    (files : List (String × String)) : Plan :=
+  let edited := files.filter fun (name, text) => match recorded.lookup name with
+    | some (some hash) => hash != digest text
+    | some none | none => false
+  if edited.isEmpty then
+    .run (files.filterMap fun (name, text) =>
+        if recorded.lookup name == some none then some (name, digest text) else none)
+      (MigrationText.pending (recorded.map (·.1)) files)
+  else .refused (((edited.map (·.1)).mergeSort fun a b => decide (a ≤ b)).map editedMessage)
 
 end Migration
 

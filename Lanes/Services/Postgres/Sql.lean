@@ -6,7 +6,8 @@ module
 
 public import Lanes.Services.Postgres.Conn
 public import Lanes.Lib.Crypto.Hmac
-public import Lanes.Lib.Crypto.Native
+public import Lanes.Lib.Crypto.Digest
+public import Lanes.Db.Migration
 public import Lanes.Lib.Encoding.Digits
 public import Lanes.Db.Retry
 public import Lanes.Db.MigrationText
@@ -255,16 +256,10 @@ def migrationsCreate : String :=
 
 def migrationsRecorded : String := s!"SELECT * FROM {migrationsTable}"
 
-def digest (text : String) : String := Bytes.hex (Sha256.hash text.toUTF8)
-
 inductive Plan where
   | refused (why : List String)
   | run (hashColumn : Bool) (fill : List (String × String)) (pending : List (String × String))
   deriving DecidableEq, Repr
-
-def editedMessage (name : String) : String :=
-  s!"migration {name} is not the text that ran: a migration that ran may not change, so make the \
-    change a new migration"
 
 def recordedOf (columns : List String) (rows : List (List (Option String))) :
     Option (List (String × Option String)) :=
@@ -272,22 +267,16 @@ def recordedOf (columns : List String) (rows : List (List (Option String))) :
     (columns.idxOf? column).bind fun i => (row[i]?).join
   rows.mapM fun row => (at_ "name" row).map fun name => (name, at_ "sha256" row)
 
-/-- A migration recorded without a hash, by an instance from before hashes were recorded, is
-taken to have run as its text is now. -/
+/-- `Db.Migration.plan`, on what `SELECT *` of `lanes_migrations` answered, and whether the table
+has the hash column. -/
 def plan (columns : List String) (rows : List (List (Option String)))
     (files : List (String × String)) : Plan :=
   match recordedOf columns rows with
   | none => .refused [s!"{migrationsTable} holds a row without a name"]
   | some recorded =>
-    let edited := files.filter fun (name, text) => match recorded.lookup name with
-      | some (some hash) => hash != digest text
-      | some none | none => false
-    if edited.isEmpty then
-      .run (columns.contains "sha256")
-        (files.filterMap fun (name, text) =>
-          if recorded.lookup name == some none then some (name, digest text) else none)
-        (MigrationText.pending (recorded.map (·.1)) files)
-    else .refused (((edited.map (·.1)).mergeSort fun a b => decide (a ≤ b)).map editedMessage)
+    match Db.Migration.plan Sha256.hexOf recorded files with
+    | .refused why => .refused why
+    | .run fill pending => .run (columns.contains "sha256") fill pending
 
 def Plan.steps (hashColumn : Bool) (fill pending : List (String × String)) :
     List (String × String × List (Option String)) :=
@@ -299,7 +288,7 @@ def Plan.steps (hashColumn : Bool) (fill pending : List (String × String)) :
     ++ pending.flatMap fun (name, text) =>
       (MigrationText.statements text).map (fun sql => (s!"{name}: {sql}", sql, []))
         ++ [(name, s!"INSERT INTO {migrationsTable} (name, sha256) VALUES ($1, $2)",
-          [some name, some (digest text)])]
+          [some name, some (Sha256.hexOf text)])]
 
 /-- How the catalog's answers differ from the schema's: rows the schema has and the database
 not, and rows the database has and the schema not. Empty when they agree. The table of the
