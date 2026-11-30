@@ -130,8 +130,9 @@ inductive Event where
   /-- A request arrives while the other cores have `others` calls waiting or running. -/
   | arrive (others : Nat)
   /-- A thread takes the oldest queued call while the other cores' calls hold `others` of the
-  threads. -/
-  | begin (others : Nat)
+  threads; `late`, its clock says the call's deadline passed or the server stops before the core
+  has told the call's waiter. -/
+  | begin (others : Nat) (late : Bool)
   /-- A call's work is done with `outcome`, and its thread gives back its place: any number,
   one started or not. -/
   | done (id : Nat) (outcome : Outcome Unit)
@@ -151,12 +152,12 @@ def step (max threads : Nat) (w : World) : Event → World
     | some _ =>
       let (id, pool) := start request w.pool
       { w with pool, running := id :: w.running, queued := w.queued ++ [id] }
-  | .begin others =>
+  | .begin others late =>
     match w.queued with
     | [] => w
     | id :: rest =>
       if threads ≤ others + w.started.length then w
-      else if runs w.stopped (id ∈ w.pool.flying.map (·.1)) then
+      else if runs (w.stopped || late) (id ∈ w.pool.flying.map (·.1)) then
         { w with queued := rest, started := id :: w.started }
       else { w with queued := rest, running := w.running.erase id }
   | .done id outcome =>
@@ -188,7 +189,7 @@ bounds them. -/
 def World.Bounded (max : Nat) (w : World) : Prop :=
   w.running.length ≤ max
 
-/-- At most `threads` of the core's calls' work runs; across the cores `begin` bounds them. -/
+/-- At most `threads` of the core's calls' work runs; `begin` bounds the cores' together. -/
 def World.Pooled (threads : Nat) (w : World) : Prop :=
   w.started.length ≤ threads
 

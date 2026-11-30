@@ -101,7 +101,7 @@ structure ServerConfig where
   refused (a request answered `503` before its work begins). On tasks each runs on a thread of
   its own. -/
   offload_max : Nat := 64
-  /-- On loops, the threads that run the calls' work, shared by the cores. -/
+  /-- On loops, the threads that run the calls' work, shared by the cores: at least one. -/
   offloadThreads : Nat := 8
   /-- How long a connection with nothing in flight is kept open for the next request. -/
   idle_ms : Nat := 10000

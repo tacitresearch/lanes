@@ -166,8 +166,8 @@ private theorem sound_arrive (max threads others : Nat) (w : World) (h : w.Sound
       · have := olt r m; omega
     · simp [hs]
 
-private theorem sound_begin (max threads others : Nat) (w : World) (h : w.Sound max threads) :
-    (step max threads w (.begin others)).Sound max threads := by
+private theorem sound_begin (max threads others : Nat) (late : Bool) (w : World)
+    (h : w.Sound max threads) : (step max threads w (.begin others late)).Sound max threads := by
   obtain ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, klt⟩, once, stopped⟩ := h
   cases hq : w.queued with
   | nil =>
@@ -179,7 +179,7 @@ private theorem sound_begin (max threads others : Nat) (w : World) (h : w.Sound 
     · simp only [step, hq, full, ↓reduceIte]
       exact ⟨bounded, pooled, by simpa [World.Placed, hq] using placed, counted,
         ⟨knd, rnd, rlt, klt⟩, once, stopped⟩
-    · by_cases r : runs w.stopped (decide (id ∈ w.pool.flying.map (·.1))) = true
+    · by_cases r : runs (w.stopped || late) (decide (id ∈ w.pool.flying.map (·.1))) = true
       · simp only [step, hq, full, r, ↓reduceIte]
         dsimp only [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted,
           World.Fresh, World.Once, World.Stopped]
@@ -292,7 +292,7 @@ theorem World.sound_step (max threads : Nat) (w : World) (event : Event)
     (h : w.Sound max threads) : (step max threads w event).Sound max threads := by
   cases event with
   | arrive others => exact sound_arrive max threads others w h
-  | begin others => exact sound_begin max threads others w h
+  | begin others late => exact sound_begin max threads others late w h
   | done id outcome => exact sound_done max threads w id outcome h
   | land => exact sound_land max threads w h
   | expire id => exact sound_expire max threads w id h
@@ -320,7 +320,7 @@ theorem World.step_stopsEntry (max threads : Nat) (w : World) (event : Event)
     cases ht : take w.stopped max (others + w.running.length) with
     | none => simp [step, ht]
     | some n => simp [take, s] at ht
-  | begin others =>
+  | begin others late =>
     cases hq : w.queued with
     | nil => simp [step, hq]
     | cons id rest =>
@@ -337,11 +337,12 @@ theorem World.step_stopsEntry (max threads : Nat) (w : World) (event : Event)
     | nil => simp [step, hl]
     | cons head rest => simp [step, hl, finish, empty]
 
-/-- A thread starts no work after the stop, nor for a call whose waiter no longer waits: what
-`begin` starts was started before, or is a call that waits, before the stop. -/
-theorem World.begin_waits (max threads others : Nat) (w : World) {id : Nat}
-    (m : id ∈ (step max threads w (.begin others)).started) :
-    id ∈ w.started ∨ (w.stopped = false ∧ id ∈ w.pool.flying.map (·.1)) := by
+/-- A thread starts no work after the stop, nor for a call whose waiter no longer waits, nor
+when its clock says it is late: what `begin` starts was started before, or is a call that waits,
+before the stop. -/
+theorem World.begin_waits (max threads others : Nat) (late : Bool) (w : World) {id : Nat}
+    (m : id ∈ (step max threads w (.begin others late)).started) :
+    id ∈ w.started ∨ (w.stopped = false ∧ late = false ∧ id ∈ w.pool.flying.map (·.1)) := by
   cases hq : w.queued with
   | nil => simp only [step, hq] at m; exact .inl m
   | cons first rest =>
@@ -352,7 +353,8 @@ theorem World.begin_waits (max threads others : Nat) (w : World) {id : Nat}
       · rename_i r
         rcases List.mem_cons.mp m with rfl | m
         · have := (runs_iff _ _).mp r
-          exact .inr ⟨this.1, by simpa using this.2⟩
+          simp only [Bool.or_eq_false_iff] at this
+          exact .inr ⟨this.1.1, this.1.2, by simpa using this.2⟩
         · exact .inl m
       · exact .inl m
 

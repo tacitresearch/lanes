@@ -24,7 +24,7 @@ def max : Nat := 2
 def threads : Nat := 1
 
 def events : List Event :=
-  [.arrive 0, .arrive 1, .begin 0, .begin 1, .land, .stop] ++ (List.range 2).flatMap fun id =>
+  [.arrive 0, .arrive 1, .begin 0 false, .begin 0 true, .begin 1 false, .land, .stop] ++ (List.range 2).flatMap fun id =>
     [.done id (.done ()), .done id .failed, .expire id]
 
 def ok (w : World) : Bool :=
@@ -37,9 +37,10 @@ def ok (w : World) : Bool :=
     && w.running.all (· < w.pool.next) && keys.all (· < w.pool.next)
     && waiting.eraseDups.length == waiting.length && waiting.all (· < w.arrived)
     && (!w.stopped || w.pool.flying.isEmpty)
+    && (w.queued.zip w.queued.tail).all (fun (a, b) => a < b)
     && (let w := w.started.foldl (fun w id => step max threads w (.done id .failed)) w
         let w := (List.range w.queued.length).foldl (fun w _ =>
-          let w := step max threads w (.begin 0)
+          let w := step max threads w (.begin 0 false)
           w.started.foldl (fun w id => step max threads w (.done id .failed)) w) w
         let w := (List.range w.landed.length).foldl (fun w _ => step max threads w .land) w
         w.running.isEmpty && w.landed.isEmpty)
@@ -64,6 +65,7 @@ def byOthers : Nat := 256
 def waitsThread : Nat := 512
 def skippedStopped : Nat := 1024
 def skippedExpired : Nat := 2048
+def skippedLate : Nat := 4096
 
 def reached (w : World) : Event → Nat
   | .arrive others =>
@@ -71,13 +73,14 @@ def reached (w : World) : Event → Nat
     else if (take false max (others + w.running.length)).isNone then
       if w.running.length < max then byOthers ||| atBound else atBound
     else 0
-  | .begin others =>
+  | .begin others late =>
     match w.queued with
     | [] => 0
     | id :: _ =>
       if threads ≤ others + w.started.length then waitsThread
       else if w.stopped then skippedStopped
       else if (w.pool.flying.lookup id).isNone then skippedExpired
+      else if late then skippedLate
       else 0
   | .done id _ => if !w.started.contains id then stale else 0
   | .land =>
@@ -93,6 +96,7 @@ def reached (w : World) : Event → Nat
 
 def all : Nat := atBound ||| afterStop ||| stale ||| late ||| done ||| failed
   ||| expired ||| atStop ||| byOthers ||| waitsThread ||| skippedStopped ||| skippedExpired
+  ||| skippedLate
 
 /-- Whether every state of every sequence of `depth` events is `ok`, none is delivered after the
 stop and every thread's start is one `begins` allows, and the witnesses the sequences reach. -/
@@ -117,7 +121,7 @@ def tests : List (String × Bool) :=
     ("offload: the sequences reach a refusal at the bound, one while the other cores' calls fill "
       ++ "it, and one after the stop, a delivery for no call running and a result whose request "
       ++ "was answered, each outcome, an expiry, requests answered at the stop, a call that waits "
-      ++ "for a thread, and calls skipped after the stop and after their request expired",
+      ++ "for a thread, and calls skipped after the stop, after their request expired and when the thread was late",
       seen == all),
     ("offload: a call is taken below the bound, and at it, past it and after the stop refused",
       take false 2 1 == some 2 && take false 2 2 == none && take false 2 3 == none
