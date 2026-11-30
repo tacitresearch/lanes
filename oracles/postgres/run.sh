@@ -9,7 +9,7 @@
 # scripts/with-postgres, which makes a cluster with scripts/postgres-test-server, names it in
 # LANES_POSTGRES, and stops and removes it after. PostgreSQL's binaries must be on PATH or in
 # /usr/lib/postgresql/<version>/bin; with --version they are the ones oracles/postgres/build.sh
-# builds from the pinned source of that version. Without PostgreSQL it says it is skipped.
+# builds from the pinned source of that version. Without PostgreSQL it fails.
 #
 # LANES_ORACLE_CASES is how many generated cases `edges`, `histories` and `faults` each run,
 # 2000 unless given: 80,000 calls one at a time, 2,000 histories and 2,000 lost connections.
@@ -20,8 +20,8 @@ if [ "${1:-}" = --version ]; then
   shift 2
 fi
 if ! command -v initdb >/dev/null && ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
-  echo "store: skipped, no PostgreSQL: initdb is not on PATH or in /usr/lib/postgresql"
-  exit 0
+  echo "store: not run, no PostgreSQL: initdb is not on PATH or in /usr/lib/postgresql" >&2
+  exit 1
 fi
 cd "$root"
 export LANES_ORACLE_CASES="${LANES_ORACLE_CASES:-2000}"

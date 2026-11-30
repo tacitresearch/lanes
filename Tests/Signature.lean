@@ -199,8 +199,7 @@ def raw (der : ByteArray) : Option ByteArray := do
 
 def live : IO (List (String × Bool)) := do
   unless ← Tests.Tls.hasOpenssl do
-    IO.eprintln "signature: skipped the keys made by openssl, there is no openssl command"
-    return []
+    return ← Lanes.Testing.skip "signature: the keys made by openssl" .openssl
   let dir ← Tests.Live.scratch "signature"
   IO.FS.createDirAll dir
   try

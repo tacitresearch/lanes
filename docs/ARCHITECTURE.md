@@ -11,7 +11,14 @@ All logic is pure step functions. The semantics is one executable function over 
 function. IO happens only in a few small shells, each of which performs what a pure function
 decides.
 
-State has one owner, and a step is atomic for its owner.
+A step decides and never acts. It takes some state and an input, and gives the new state and
+its effects as data. Waiting is two steps joined by a message, so a step sees no interference
+while it runs, and what may change between two steps is all there is to reason about.
+
+State has one owner, and a step is atomic for its owner. An actor and a connection take their
+steps in turn. The store takes many at once and runs again one that conflicts, with the same
+result as if each had waited its turn. An invariant that mentions the state of two owners can be
+broken between their steps, so what an invariant mentions has one owner.
 
 - The database owns what is durable, shared between instances or bound by an invariant. Its
   step is a transaction. `SERIALIZABLE` makes transactions that run at once equivalent to some
