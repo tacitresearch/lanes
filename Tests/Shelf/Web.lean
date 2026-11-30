@@ -262,12 +262,6 @@ structure Deployment where
   server : Http.ServerConfig
   signIn : OAuth.SignIn.Config
 
-/-- Serve the shelf on the calls of a program started on a store. -/
-def serve (d : Deployment) {p : Db.Program Request Answer} (calls : Db.Calls p)
-    (loops : Except String (Http.Loops p)) : Async Http.Running := do
-  let signIn ← OAuth.SignIn.start d.signIn
-  Http.serveCalls (bridge d.settings) calls loops d.server (arrive := some (arrive d.settings signIn))
-
 /-- Serve the shelf on the store `main` chose; or the problems that stop it. -/
 def start {S : Type} [Http.WebStore S] (store : S) (d : Deployment) :
     Async (Except (List String) Http.Running) := do

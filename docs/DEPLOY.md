@@ -118,6 +118,11 @@ reader of the environment (`Lanes/Outside/Environment.lean`). A variable that is
 required and unset, stops the start, and every such variable is listed at once; a secret's
 value is never shown. `Environment.describe setup` lists the variables, each with its text and its default.
 
+- **The store**: a deploy names a database. The flag `--memory` asks for the store in memory,
+  whose rows end with the process and which no other instance shares, for a trial or a test; it
+  says so on standard error at the start. Given neither, or both, the application refuses to
+  start and names both (`Db.Choice.of`), so a misspelt variable never gives a store that loses
+  everything.
 - **The database**: `DATABASE_URL`, a `postgresql://` URI or libpq's `keyword=value` pairs,
   which what `lanes new` writes passes to `Postgres.Client.fromEnv`; for what it leaves out,
   libpq's variables (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE`, …),
