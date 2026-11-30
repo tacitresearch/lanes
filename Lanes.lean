@@ -55,6 +55,7 @@ public import Lanes.Db.Store
 public import Lanes.Db.Txn
 public import Lanes.Db.Worker
 public import Lanes.Lib.Crypto.Certificate
+public import Lanes.Lib.Crypto.Digest
 public import Lanes.Lib.Crypto.Hmac
 public import Lanes.Lib.Crypto.Md5
 public import Lanes.Lib.Crypto.Native

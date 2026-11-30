@@ -26,28 +26,33 @@ def hashed : List String := ["name", "sha256"]
 def row (name : String) (hash : Option String) : List (Option String) := [some name, hash]
 
 def tests : List (String × Bool) :=
-  [ ("migrations: the hash of a text is its SHA-256 in lowercase hex",
-      Sql.digest "" == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+  [ ("migrations: the core plan takes the store's hash, and refuses or runs as PostgreSQL's does",
+      Db.Migration.plan String.toUpper [("0001_a.sql", some "X;")] [("0001_a.sql", "x;"), two]
+          == .run [] [two]
+        && Db.Migration.plan String.toUpper [("0001_a.sql", some "x;")] [("0001_a.sql", "x;")]
+          == .refused [Db.Migration.editedMessage "0001_a.sql"]),
+    ("migrations: the hash of a text is its SHA-256 in lowercase hex",
+      Sha256.hexOf "" == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
     ("migrations: none recorded, every migration runs, in the order of their names",
       Sql.plan hashed [] [two, one] == .run true [] [one, two]),
     ("migrations: one recorded with the hash of its text does not run again",
-      Sql.plan hashed [row one.1 (some (Sql.digest one.2))] [two, one] == .run true [] [two]),
+      Sql.plan hashed [row one.1 (some (Sha256.hexOf one.2))] [two, one] == .run true [] [two]),
     ("migrations: one recorded without a hash gets the hash of its text, and does not run again",
-      Sql.plan hashed [row one.1 none] [one, two] == .run true [(one.1, Sql.digest one.2)] [two]),
+      Sql.plan hashed [row one.1 none] [one, two] == .run true [(one.1, Sha256.hexOf one.2)] [two]),
     ("migrations: a table without the hash column gets it, and each row the hash of its text",
-      Sql.plan ["name"] [[some one.1]] [one, two] == .run false [(one.1, Sql.digest one.2)] [two]),
+      Sql.plan ["name"] [[some one.1]] [one, two] == .run false [(one.1, Sha256.hexOf one.2)] [two]),
     ("migrations: one recorded with the hash of another text refuses the start, and nothing runs",
-      Sql.plan hashed [row one.1 (some (Sql.digest one.2))] [edited, two]
-        == .refused [Sql.editedMessage one.1]),
+      Sql.plan hashed [row one.1 (some (Sha256.hexOf one.2))] [edited, two]
+        == .refused [Db.Migration.editedMessage one.1]),
     ("migrations: the migrations refused are named in the order of their names",
       Sql.plan hashed [row two.1 (some "00"), row one.1 (some "00")] [two, one]
-        == .refused [Sql.editedMessage one.1, Sql.editedMessage two.1]),
+        == .refused [Db.Migration.editedMessage one.1, Db.Migration.editedMessage two.1]),
     ("migrations: a row without a name refuses the start",
       Sql.plan hashed [[none, some "00"]] [one] == .refused ["lanes_migrations holds a row without a name"]),
     ("migrations: one recorded that is not among the migrations is left as it is",
       Sql.plan hashed [row "0000_gone.sql" (some "00")] [one] == .run true [] [one]),
     ("migrations: the refusal names the migration and says a change is a new migration",
-      Sql.editedMessage one.1 == "migration 0001_a.sql is not the text that ran: a migration that \
+      Db.Migration.editedMessage one.1 == "migration 0001_a.sql is not the text that ran: a migration that \
         ran may not change, so make the change a new migration"),
     ("migrations: a run adds the hash column only when it is missing",
       (Sql.Plan.steps false [] []).map (·.2.1) == ["ALTER TABLE lanes_migrations ADD COLUMN sha256 text COLLATE \"C\""]
@@ -58,7 +63,7 @@ def tests : List (String × Bool) :=
          ("0001_a.sql: CREATE TABLE lanes_mig_a (id bigint PRIMARY KEY);",
            "CREATE TABLE lanes_mig_a (id bigint PRIMARY KEY);", []),
          ("0001_a.sql", "INSERT INTO lanes_migrations (name, sha256) VALUES ($1, $2)",
-           [some "0001_a.sql", some (Sql.digest one.2)])]) ]
+           [some "0001_a.sql", some (Sha256.hexOf one.2)])]) ]
 
 def recorded (s : Session) : Async (List (List (Option String))) := do
   match ← s.exec (.statement { sql := "SELECT name, sha256 FROM lanes_migrations ORDER BY name" }) with
@@ -113,14 +118,14 @@ def live : IO (List (String × Bool)) := do
     (allowCleartext := true) (legacy := true))
   run "DROP SCHEMA lanes_mig CASCADE"
   (s.close).block
-  let hashed := [[some one.1, some (Sql.digest one.2)], [some two.1, some (Sql.digest two.2)]]
+  let hashed := [[some one.1, some (Sha256.hexOf one.2)], [some two.1, some (Sha256.hexOf two.2)]]
   return [
     ("postgres migrations: a table from before the hash column gets its hashes at the first start, \
       and the new migration runs", first.isEmpty && afterFirst == hashed),
     ("postgres migrations: an edited migration refuses the start, naming it",
-      refused == [Sql.editedMessage one.1]),
+      refused == [Db.Migration.editedMessage one.1]),
     ("postgres migrations: a refused start leaves no transaction open", lockFree),
-    ("postgres migrations: it refuses every start after, alike", again == [Sql.editedMessage one.1]),
+    ("postgres migrations: it refuses every start after, alike", again == [Db.Migration.editedMessage one.1]),
     ("postgres migrations: a refused start runs no migration", !madeC),
     ("postgres migrations: a role that does not own the table starts", notOwner.isEmpty),
     ("postgres migrations: the text that ran starts again, and nothing is recorded twice",
