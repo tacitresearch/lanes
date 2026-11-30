@@ -78,7 +78,7 @@ build output, by hard links from `.lake/build`.
   embedded file is an `input_dir` or `input_file` target that the module's library `needs`
   (`lakefile.lean`). A new `include_str` adds its file the same way.
 
-### After editing `templates/`
+### After editing `LanesCli/templates/`
 
 1. Run `lake build lanes`.
 2. Write `examples/counter` again: move it aside, run `lake exe lanes new counter --dir

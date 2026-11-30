@@ -7,7 +7,6 @@
 /native/          @nathanrs
 /lakefile.lean    @nathanrs
 /.github/         @nathanrs
-/infra/           @nathanrs
 # The adapters' IO and the shell: each area keeps what performs IO in an `IO/` directory.
 /Lanes/**/IO/     @nathanrs
 # Trusted code outside an `IO/` directory (TRUSTED.md): the wire format and its grammar, the
