@@ -34,6 +34,7 @@ import Tests.Sched
 import Tests.Accept
 import Tests.Offload
 import Tests.Channel
+import Tests.Dial
 import Tests.Cores
 import Tests.Mailbox
 import Tests.CoresActors
@@ -159,6 +160,8 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "cores" Tests.CoresLive.live) ++ (← safely "cores tls" Tests.CoresTls.live)
     ++ (← safely "cores offload" Tests.CoresOffload.live)
     ++ (← safely "postgres on a loop" Tests.PostgresCores.live)
+    ++ (← safely "postgres over tls on a loop" Tests.PostgresCores.overTls)
+    ++ (← safely "postgres on a loop by name: lookups again" Tests.PostgresCores.keptAddress)
     ++ (← safely "database refusals" Tests.PostgresCores.refusals)
     ++ (← safely "stripe" Tests.Stripe.live)
     ++ (← Checks.live)
@@ -169,7 +172,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests
     ++ Tests.Fair.tests ++ Tests.Derive.tests ++ Tests.Cbor.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests ++ Tests.Channel.tests ++ Tests.Batch.tests
+    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests

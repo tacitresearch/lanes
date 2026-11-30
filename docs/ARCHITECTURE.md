@@ -219,6 +219,11 @@ the axiom gate that lists its theorems.
   identity provider, a scripted browser, and the search for a counterexample to an invariant. No
   binary that serves links it. `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean`,
   `Lanes/Services/Stripe/Testing.lean`.
+  - The search tries a handler's transactions from small databases (`Lanes/Testing/FindDb.lean`)
+    and an actor's steps and restarts from small states (`Lanes/Testing/FindActor.lean`), each
+    satisfying the invariant, reachable or not. An application declares its searches as a list
+    of `Find.Search`. `lake test` runs them, and `lake exe check find` runs them alone
+    (`Find.command`, `Lanes/Testing/Find.lean`).
 - **Tooling**: the `lanes` command (`new`, `lint`, `check`, `stats`), CI, and the axiom gates.
   `LanesCli/`, `.github/`, `scripts/`, `Tests/Axioms.lean`.
 

@@ -561,6 +561,25 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Channel.of_empty' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Channel.of_empty
 
+-- Lanes.Lib.Net.DialSound
+/-- info: 'Lanes.Dial.resolved_found' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Dial.resolved_found
+
+/-- info: 'Lanes.Dial.resolved_none' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Dial.resolved_none
+
+/-- info: 'Lanes.Dial.Lookups.latest_run' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Dial.Lookups.latest_run
+
+/-- info: 'Lanes.Dial.route_shaking' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Dial.route_shaking
+
+/-- info: 'Lanes.Dial.shaken_up' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Dial.shaken_up
+
+/-- info: 'Lanes.Dial.Dialing.sound_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Dial.Dialing.sound_run
+
 -- Lanes.Lib.Net.UrlSound
 /-- info: 'Lanes.Url.parse_print' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Url.parse_print
