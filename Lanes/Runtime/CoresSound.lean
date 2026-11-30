@@ -6,11 +6,7 @@ module
 
 public import Lanes.Runtime.Cores
 
-/-!
-The cores refine the semantics: every run of `Cores.Step` from the process's start is a run of
-the semantics on reliable links (`Cores.refines`), as `Sched.Run.reachable` is of the
-free-running scheduler.
--/
+/-! Every run of the cores is a run of the semantics on reliable links (`Cores.refines`). -/
 
 @[expose] public section
 
@@ -63,7 +59,8 @@ def OutHome (p : Plan σ) (m : Model sys) : Prop :=
 
 /-- A message in a core's inbox is to an actor of that core, from an actor of another. -/
 def InboxHome (p : Plan σ) (m : Model sys) : Prop :=
-  ∀ c e, .mail e ∈ (m.inbox c).toList → p.home e.dst = c ∧ ∃ k, e.src = some k ∧ p.home k ≠ c
+  ∀ c e, .mail e ∈ (m.inbox c).toList →
+    p.home e.dst = c ∧ ∃ k, e.src = some k ∧ p.home k ≠ c
 
 /-- What every state of the cores satisfies. -/
 structure Inv (p : Plan σ) (m : Model sys) : Prop where
@@ -177,7 +174,6 @@ theorem abs_arrive (m : Model sys) (x : σ.In) :
   · have := congrArg SysState.timers hp; exact this
   · rfl
 
-/-- Landing posts is the arrival of the inputs among them. -/
 theorem run_foldl_land (l : List (Post σ)) (m : Model sys) :
     m.abs.run env (l.filterMap Post.event?) = some (l.foldl land m).abs := by
   induction l generalizing m with
@@ -211,8 +207,6 @@ theorem InboxHome.filter_none (h : m.InboxHome p) (c : Nat) (dst : σ.Id) :
     obtain ⟨-, k, hk, -⟩ := h c e he
     simp [hk]) dst
 
-/-- Only the mailboxes' messages, the hand, the inboxes, what the cores have not posted and the
-ghost of the messages in flight matter to coherence. -/
 theorem Coherent.of_mail {m' : Model sys} {hand : List (Post σ)} (h : m.Coherent p hand)
     (hnet : m'.net = m.net) (hout : m'.out = m.out)
     (hinbox : ∀ c, mails (m'.inbox c).toList = mails (m.inbox c).toList)
@@ -240,7 +234,6 @@ theorem land_input_slot (m : Model sys) (x : σ.In) :
       = update m.slot (sys.accept x).1 ((m.slot _).push (.msg none (sys.accept x).2)).2 := by
   simp only [land, arrive]; rfl
 
-/-- A post landed leaves the hand for its mailbox. -/
 theorem Coherent.land {x : Post σ} {rest : List (Post σ)} (h : m.Coherent p (x :: rest))
     (hsrc : ∀ e, .mail e ∈ x :: rest → e.src ≠ none) (hin : m.InboxHome p) :
     (m.land x).Coherent p rest := by
@@ -274,7 +267,6 @@ theorem Coherent.land {x : Post σ} {rest : List (Post σ)} (h : m.Coherent p (x
       | some k => simp [mailEnvs, onLink]
     · simp [hd, onLink, Ne.symm hd]
 
-/-- Landing the whole hand empties it. -/
 theorem Coherent.foldl_land {hand : List (Post σ)} (h : m.Coherent p hand)
     (hsrc : ∀ e, .mail e ∈ hand → e.src ≠ none) (hin : m.InboxHome p) :
     (hand.foldl Model.land m).Coherent p [] := by
@@ -300,7 +292,8 @@ theorem Coherent.take (h : m.Coherent p []) {i : σ.Id} {j : Job sys i} {s : Slo
     ({ m.setSlot i s with net := m.base i j.work } : Model sys).Coherent p [] := by
   obtain ⟨-, -, hcase⟩ := Slot.take_eq_job htake
   rcases hcase with ⟨src₀, msg, rest, hw, hpop, -, hmail, -, -⟩
-      | ⟨src₀, msg, rest, hw, hpop, -, hmail, -, -⟩ | ⟨msg, due, rest, hw, hpop, -, -, hmail, -, -⟩
+      | ⟨src₀, msg, rest, hw, hpop, -, hmail, -, -⟩
+      | ⟨msg, due, rest, hw, hpop, -, -, hmail, -, -⟩
   · have hlist := Fifo.toList_of_pop? hpop
     intro src dst
     have hs : ({ m.setSlot i s with net := m.base i j.work } : Model sys).sent p src
@@ -365,14 +358,16 @@ theorem stage_out (p : Plan σ) (m : Model sys) (i : σ.Id) (s : Slot sys i)
 
 theorem foldl_deliver_with (l : List (Envelope σ)) (m : Model sys) (o : Nat → List (Envelope σ))
     (n : List (Envelope σ)) (ob : List σ.Out) :
-    l.foldl (fun m e => m.deliverTo e.dst (.msg e.src e.msg)) { m with out := o, net := n, outbox := ob }
+    l.foldl (fun m e => m.deliverTo e.dst (.msg e.src e.msg))
+        { m with out := o, net := n, outbox := ob }
       = { l.foldl (fun m e => m.deliverTo e.dst (.msg e.src e.msg)) m with
           out := o, net := n, outbox := ob } := by
   induction l generalizing m with
   | nil => rfl
   | cons e l ih =>
     have hd : ({ m with out := o, net := n, outbox := ob } : Model sys).deliverTo e.dst
-        (.msg e.src e.msg) = { m.deliverTo e.dst (.msg e.src e.msg) with out := o, net := n, outbox := ob } := rfl
+        (.msg e.src e.msg)
+        = { m.deliverTo e.dst (.msg e.src e.msg) with out := o, net := n, outbox := ob } := rfl
     rw [List.foldl_cons, List.foldl_cons, hd, ih]
 
 theorem foldl_deliver_with' (l : List (Envelope σ)) (m : Model sys) (n : List (Envelope σ))
@@ -384,7 +379,8 @@ theorem foldl_deliver_with' (l : List (Envelope σ)) (m : Model sys) (n : List (
   | nil => rfl
   | cons e l ih =>
     have hd : ({ m with net := n, outbox := ob } : Model sys).deliverTo e.dst
-        (.msg e.src e.msg) = { m.deliverTo e.dst (.msg e.src e.msg) with net := n, outbox := ob } := rfl
+        (.msg e.src e.msg)
+        = { m.deliverTo e.dst (.msg e.src e.msg) with net := n, outbox := ob } := rfl
     rw [List.foldl_cons, List.foldl_cons, hd, ih]
 
 theorem commit_eq (p : Plan σ) (m : Model sys) (i : σ.Id) (s : Slot sys i) (j : Job sys i)
@@ -443,9 +439,6 @@ theorem filter_home_ne_onLink (p : Plan σ) (i : σ.Id) (l : List (Envelope σ))
       simp [hon, this, hd]
     · simp [hon]
 
-/-- On each link, what a step of `i` sent comes after what waits in the inbox and what its core
-had not posted, and the part of it to `i`'s own core before what waits in the inbox and the part
-to other cores after. -/
 theorem split_onLink {m' : Model sys} {i : σ.Id} (hout : m.out (p.home i) = [])
     (hin : m.InboxHome p) {sends : List (Envelope σ)} (hsrc : ∀ e ∈ sends, e.src = some i)
     (hout' : m'.out = update m.out (p.home i) (p.split i sends).2) (src : Option σ.Id)
@@ -484,9 +477,6 @@ theorem split_onLink {m' : Model sys} {i : σ.Id} (hout : m.out (p.home i) = [])
     have hX' := hX fun h => hs ⟨i, h, rfl⟩
     simp [hS', hX']
 
-/-- A step written back keeps the mailboxes coherent with the messages in flight, with what it
-sent to its own core in hand, if what its core had not posted is empty and a step that stops its
-actor is taken only when `Clear`. -/
 theorem coherent_stage {i : σ.Id} {j : Job sys i} {s : Slot sys i}
     (h1 : ({ m.setSlot i s with net := m.base i j.work } : Model sys).Coherent p [])
     (now_ms : Nat) (hout : m.out (p.home i) = []) (hin : m.InboxHome p)
@@ -540,7 +530,6 @@ theorem coherent_stage {i : σ.Id} {j : Job sys i} {s : Slot sys i}
     simp only [List.append_assoc] at hG ⊢
     rw [hG]
 
-/-- A step written back keeps the mailboxes coherent with the messages in flight. -/
 theorem coherent_commit {i : σ.Id} {j : Job sys i} {s : Slot sys i}
     (h1 : ({ m.setSlot i s with net := m.base i j.work } : Model sys).Coherent p [])
     (now_ms : Nat) (hout : m.out (p.home i) = []) (hin : m.InboxHome p)
@@ -595,7 +584,6 @@ theorem abs_commit (p : Plan σ) (m : Model sys) (i : σ.Id) (s : Slot sys i) (j
   · rfl
   · rfl
 
-/-- A step of a core is the semantics' event for it: a delivery, a start or a timer. -/
 theorem step_event (henv : Reliable env) (h : m.Coherent p []) {i : σ.Id} {j : Job sys i}
     {s : Slot sys i} (now_ms : Nat) (htake : (m.slot i).take = (.job j, s)) :
     m.abs.step env j.work.event = some (m.commit p i s j now_ms).abs := by
@@ -636,7 +624,6 @@ theorem bootOne_eq (m : Model sys) (i : σ.Id) :
   simp only [land_mail]
   exact (foldl_deliver_with' _ (m.setSlot i ((m.slot i).boot 0).1) _ _).symm
 
-/-- A boot stops its actor exactly when it is not up after it. -/
 theorem boot_settle (m : Model sys) (i : σ.Id) :
     let r := (sys.actor i).recoverAt {} (m.slot i).cell.state
     (!((m.slot i).boot 0).1.cell.up) = r.2.any Effect.isStop
@@ -648,7 +635,8 @@ theorem boot_settle (m : Model sys) (i : σ.Id) :
     { (m.slot i) with cell := { (m.slot i).cell with up := true } }
     { m.abs with up := update m.abs.up i true } (by simp [abs]) (by simp [abs]) kernel_reliable
   refine ⟨?_, hmail, hsends⟩
-  change (!((Slot.put 0 r { (m.slot i) with cell := { (m.slot i).cell with up := true } }).1.cell.up))
+  change (!((Slot.put 0 r
+      { (m.slot i) with cell := { (m.slot i).cell with up := true } }).1.cell.up))
     = r.2.any Effect.isStop
   split at hup
   · next hst => rw [hup, hst]; rfl
@@ -750,7 +738,6 @@ theorem init_spec (p : Plan σ) (sys : System σ) (henv : Reliable env) :
 
 /-! ## Every transition -/
 
-/-- An inbox drained: its posts are in hand. -/
 theorem Coherent.unpost (h : m.Coherent p []) (hin : m.InboxHome p) (c : Nat) :
     ({ m with inbox := update m.inbox c {} } : Model sys).Coherent p (m.inbox c).toList := by
   intro src dst
@@ -821,8 +808,6 @@ theorem Inv.of_mail {m' : Model sys} (h : m.Inv p) (hnet : m'.net = m.net)
 end Model
 
 open Model in
-/-- Every transition of the cores is the events of the semantics it is labelled with, from the
-state it stands for to the state it leads to. -/
 theorem Step.sound (henv : Reliable env) {p : Plan σ} {m m' : Model sys} {ev : List (Event σ)}
     (hr : .restart ∈ ev → env.mayRestart = true) (hinv : m.Inv p) (h : Step p m ev m') :
     m.abs.run env ev = some m'.abs := by
@@ -851,7 +836,6 @@ theorem Step.sound (henv : Reliable env) {p : Plan σ} {m m' : Model sys} {ev : 
     simp [SysState.run, SysState.step, hr (by simp), (Model.init_spec p sys henv).1]
 
 open Model in
-/-- Every transition keeps the invariant. -/
 theorem Step.inv {p : Plan σ} {m m' : Model sys} {ev : List (Event σ)} (hinv : m.Inv p)
     (h : Step p m ev m') : m'.Inv p := by
   obtain ⟨hcoh, hoh, hin⟩ := hinv
