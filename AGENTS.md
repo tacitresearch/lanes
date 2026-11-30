@@ -30,8 +30,8 @@ lake exe lanes stats       # the total no file holds: trusted lines
 
 - Run `lake build --wfail`, `lake test`, `lake exe lanesCheck` and `lake exe lanes lint` before
   calling a task done. CI runs them in that order, then `lint --fix` must change nothing, then a
-  generated app is built and tested, the small examples are built and checked, and
-  `examples/rookery` and `examples/expenses` run as jobs of their own. A pull request that
+  generated app is built and tested, the small examples are built and checked, the bench
+  (`bench/`) is built, and `examples/rookery` and `examples/expenses` run as jobs of their own. A pull request that
   changes only documentation is built and linted, and the other jobs are skipped (the `changes`
   job of `.github/workflows/ci.yml` says which files count).
 - A test that needs PostgreSQL runs when `LANES_POSTGRES=host:port` names one.
