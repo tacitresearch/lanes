@@ -34,9 +34,9 @@ An application is a process that keeps nothing it cannot lose.
   through the typed store, S3 for objects, email and payments.
 
 A request to a web application whose logic is a handler takes this path where loops serve it,
-as in what `lanes new` writes (`examples/counter`) with PostgreSQL in the clear at an address.
-`examples/rookery`, which has `arrive` and streams, is served on tasks, as the last paragraph
-here says:
+as in what `lanes new` writes (`examples/counter`) and `examples/rookery`, with its `arrive` and
+its stream, on PostgreSQL. Where loops do not serve it, it is served on tasks, as the last
+paragraph here says:
 
 1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
    (`Http.serveCores`). One thread accepts, and gives each connection to the core that holds
@@ -72,11 +72,11 @@ An application whose system is more than the relay runs its actors on the same c
 (`Http.serveSystem`, `Http.serveActors`): each loop's thread is also a core of
 `Lanes/Runtime/IO/Cores.lean`, each actor lives on one core, and a message, an input or a
 response for another core crosses through that core's bounded mailbox (`Lanes.Mailbox`). Where
-loops do not serve, streams or a protocol switch, the actors run on the runtime on tasks, behind
-the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's
-application that asks what a loop does not do: TLS to PostgreSQL, a name to look up for
-PostgreSQL, or streams.
-`Http.serveCalls` then serves the relay as an actor on tasks (`Http.serveHandler`).
+its requests stream or may switch protocols, its actors run on the runtime on tasks, behind the
+same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's
+application whose store a loop does not reach: a store that is a function, or PostgreSQL with
+several hosts or `targetSessionAttrs` (`WebStore.loops`). `Http.serveCalls` then serves the
+relay as an actor on tasks (`Http.serveHandler`).
 
 An effect is a row.
 

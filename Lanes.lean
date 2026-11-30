@@ -155,6 +155,7 @@ public import Lanes.Web.Http.SigV4
 public import Lanes.Web.Http.Sniff
 public import Lanes.Web.Http.Sse
 public import Lanes.Web.Http.Stream
+public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.View
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Wire

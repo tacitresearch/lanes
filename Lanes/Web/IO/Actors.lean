@@ -6,7 +6,6 @@ module
 
 public import Lanes.Runtime.IO.Cores
 public import Lanes.Web.IO.Cores
-public import Lanes.Web.IO.Store
 
 /-!
 A system with actors of its own, served on loops (issue #415): each loop's thread is a core of
@@ -32,7 +31,7 @@ namespace Lanes.Http
 variable {σ : Signature}
 
 /-- Serve `sys` over HTTP on loops, a core each, its actors on the cores `home` names (counted
-round), with no streams, views or protocol switches. Returns once every core has started and the
+round), with no streams, views or protocol switches (`actorsServe`). Returns once every core has started and the
 port is listened on. -/
 def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
     (cores : Lanes.Cores.Config := {}) (home : σ.Id → Nat := fun i => (hash i).toNat)
@@ -70,16 +69,20 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
         wakeAt := h.wakeAt
         stop := sh.stopping.set true }
 
-/-- Serve `sys` over HTTP: on loops (`serveActors`) when they can serve what is asked, which
-`loopsServe` and the absence of a protocol switch decide; else on tasks (`serve`). It says on
-standard error which way it serves and, on tasks, why; `Running.served` holds the same. -/
+/-- Whether actors on loops serve what is asked: no stream and no protocol switch; else why
+not. -/
+def actorsServe (config : ServerConfig) (switches : Bool) : Except String Unit :=
+  if switches then .error "a request may switch protocols"
+  else if config.streams.isSome then .error "requests may stream, which actors on loops do not take"
+  else .ok ()
+
+/-- Serve `sys` over HTTP: on loops (`serveActors`) when `actorsServe` allows it, else on tasks
+(`serve`). It says on standard error which way it serves and, on tasks, why; `Running.served`
+holds the same. -/
 def serveSystem (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
     (arrive : Option (Request → IO (Except Response Request)) := none)
     (upgrade : Option Upgrade := none) : Std.Async.Async Running := do
-  let loops : Except String Unit := match upgrade with
-    | some _ => .error "a request may switch protocols"
-    | none => loopsServe config
-  match loops with
+  match actorsServe config upgrade.isSome with
   | .ok () =>
     let running ← serveActors sys bridge config (arrive := arrive)
     IO.eprintln s!"lanes: serving on loops"
