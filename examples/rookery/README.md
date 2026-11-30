@@ -48,7 +48,7 @@ acted on is refused (`409`).
   at a time. A profile and a bot's timeline only read: each is a query (`Query`), named in
   `queries`, which the store runs read only.
 - `Rookery/Web.lean`: the pages, the API and the bridge, and what is done where a request
-  arrives, before it enters: the time it arrived, a sign-up's password hashed with a random salt
+  arrives, before it enters: a sign-up's password hashed with a random salt
   (`Auth.Password.hash`), a log-in's checked against the stored hash (`Auth.Password.verify`).
 - `Rookery/Serve.lean`: the gate, and behind it each request's transaction run on PostgreSQL
   (`Postgres.Typed.serve`), and `arrive`, which reads a log-in's stored hash in a transaction of
@@ -118,10 +118,10 @@ signs for `Response.name`, which `handler_name` proves is the request's.
   that a request is made as the account its cookie or token verifies, that no password, cookie
   or token enters the system, that a form needs its token. Signed tokens rest on
   `Auth.verify_sign` and on HMAC being a PRF.
-- **Time.** A request's time is the wall clock where it arrived. Instances whose clocks differ
-  judge a window, a lock or a session by their own; a session is never judged at a time before
-  its last use (`Auth.Rows.Sessions.accepts`). The timeline's stream asks again on its
-  connection without a time of its own; it is judged at the session's last use.
+- **Time.** A request's time is the wall clock where the server read it
+  (`Http.Request.arrived_ms`), also each time the timeline's stream asks again. Instances whose
+  clocks differ judge a window, a lock or a session by their own; a session is never judged at
+  a time before its last use (`Auth.Rows.Sessions.accepts`).
 
 ## What is checked
 
@@ -195,17 +195,14 @@ written only when it changes. Bots use `/api/post`, `/api/delete`, `/api/follow`
 What rookery needed from Lanes and did not find, or found clumsy. Workarounds are in this
 package.
 
-1. **The stream's requests carry no arrival time.** `arrive` is not run for a request that
-   streams, so the timeline's stream asks with no time of its own. Worked around by judging a
-   session at a time no earlier than its last use (`Auth.Rows.Sessions.accepts`, in Lanes).
-2. **A transaction's proof follows its code.** `run_good` walks every transaction operation by
+1. **A transaction's proof follows its code.** `run_good` walks every transaction operation by
    operation with a tactic of this package (`txn_good`); a library tactic for `Txn.All` would
    serve every application.
-3. **A row written from one read must restate its key.** `{ m with name := n, … }`: the proof
+2. **A row written from one read must restate its key.** `{ m with name := n, … }`: the proof
    that a write is under the account's key is per operation, and cannot know that `m` was read
    under `n`.
-4. **The bridge's `encode` sees only the output.** The answer to a bot is JSON and to a browser
+3. **The bridge's `encode` sees only the output.** The answer to a bot is JSON and to a browser
    HTML, so `Response` carries `json`; a timeline cannot render a delete button per post, so the
    page has one delete form that takes a number.
-5. **`<style>` is refused in a template**, so the style sheet is a route the bridge answers.
-6. **The origin of the pages** must be configured (`ROOKERY_ORIGIN`).
+4. **`<style>` is refused in a template**, so the style sheet is a route the bridge answers.
+5. **The origin of the pages** must be configured (`ROOKERY_ORIGIN`).

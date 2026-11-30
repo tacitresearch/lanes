@@ -16,7 +16,7 @@ through a payment service (`Lanes.Payments`) from an outbox (`Lanes/Db/Jobs.lean
   the key `charge-<order>`. A request that arrives twice, or whose `COMMIT` was lost and that
   runs again, places the order once; an order placed twice under two keys is refused the second
   time.
-- **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's id as the payment's
+- **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's run as the payment's
   idempotency key, again after a backoff while the service refuses for now or does not answer,
   and again under the same key after a restart. A charge Stripe rejects (a `401`, a `400`) is
   failed at once, and its job's note is the status and Stripe's error code (`classify`). A
@@ -171,10 +171,10 @@ def queries : Queries handler
   | .status order => some ⟨status order, fun _ => rfl⟩
   | _ => none
 
-/-- The job is under its order's key. -/
-def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order
+/-- The job is under its order's key, and runs once. -/
+def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_ms = 0
 
-instance : DecidablePred Keyed := fun _ => inferInstanceAs (Decidable (_ = _))
+instance : DecidablePred Keyed := fun _ => inferInstanceAs (Decidable (_ = _ ∧ _ = _))
 
 /-! ## The worker -/
 
@@ -249,7 +249,7 @@ abbrev worker (config : Config) : System sig :=
 
 /-- The payment service behind keys, each webhook delivered at most `maxDeliveries` times. -/
 def service (maxDeliveries : Nat) :
-    Rpc.Server (Effects.Model Int64 IntentId Payments.Status Charge) (Idempotent.Keyed Int64 Charge)
+    Rpc.Server (Effects.Model Jobs.Run IntentId Payments.Status Charge) (Idempotent.Keyed Jobs.Run Charge)
       Answer Webhook :=
   Effects.service Payments.lifecycle maxDeliveries
 
@@ -263,7 +263,7 @@ def world {D : Type} (clients : Outside sig D) (dbcfg : Db.Config) (config : Con
     event ctxs
 
 /-- The payments the service may have made for `order`, seen by the shop or not. -/
-def chargesFor {S : Type} (held : Rpc.State (Idempotent.State Int64 Charge Answer S)) (order : Int64) : Nat :=
+def chargesFor {S : Type} (held : Rpc.State (Idempotent.State Jobs.Run Charge Answer S)) (order : Int64) : Nat :=
   (held.server.slots.filter (·.request.order == order)).length
 
 end Shop

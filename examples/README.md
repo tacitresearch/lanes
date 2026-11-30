@@ -12,8 +12,8 @@ boot. State that must outlive the process, or that several instances must agree 
 PostgreSQL, one pure transaction per request, as `counter`, `todo-db`, `payments`, `reminders`
 and `rookery` keep theirs. `bank`, `bank-web`, `kv-cache`, `watchdog` and `expenses` keep their
 state in actors on purpose, to show what actors are for; it lasts until a restart. An example whose tests
-need PostgreSQL skips them without `LANES_POSTGRES` (`scripts/with-postgres lake test` runs them
-beside a PostgreSQL made for the run).
+need PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for each
+(`scripts/with-postgres lake test` runs them beside a PostgreSQL made for the run).
 
 ## In what order to read them
 
@@ -50,7 +50,7 @@ beside a PostgreSQL made for the run).
    and checksum: a request that streams, through the gate a piece at a time.
 10. `reminders`: reminders over HTTP, each a job of a jobs table in PostgreSQL
     (`Lanes.Db.Jobs`), posted by the worker to a notification service at its time, under the
-    job's id as the idempotency key, and again with a backoff until it is taken, refused, out of
+    job's run as the idempotency key, and again with a backoff until it is taken, refused, out of
     attempts or cancelled.
 11. `chat`: a chat room over WebSockets: each member a socket, each line through the gate as a
     request, each line for a member an output to its socket (`Lanes.Web.Http.WebSocketSession`).

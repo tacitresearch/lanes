@@ -51,7 +51,7 @@ def endpoint? (envVar : String) : IO (Option (String × UInt16)) := do
   | _ => return none
 
 /-- Runs each oracle whose service is named, writes its record with `record`, and prints the
-checks; an oracle whose service is not named is skipped, with a message. -/
+checks; an oracle whose service is not named fails. -/
 def main (command : String) (root : System.FilePath) (oracles : List Oracle) (args : List String) :
     IO UInt32 := do
   let record := args.contains "--record"
@@ -64,7 +64,9 @@ def main (command : String) (root : System.FilePath) (oracles : List Oracle) (ar
   let mut failed := 0
   for o in chosen do
     match ← endpoint? o.envVar with
-    | none => IO.println s!"{o.name}: skipped, {o.envVar} does not name the service as host:port"
+    | none =>
+      IO.println s!"FAIL {o.name}: {o.envVar} does not name the service as host:port"
+      failed := failed + 1
     | some (host, port) =>
       let (checks, lines) ← o.live host port
       for (name, ok) in checks do IO.println s!"{if ok then "ok  " else "FAIL"} {name}"
