@@ -70,7 +70,6 @@ def made (s : Session) (table : String) : Async Bool := do
   | .rows r => return r.rows == [[some table]]
   | _ => return false
 
-/-- Whether another connection takes the lock `migrateOnce` holds while its transaction is open. -/
 def lockTaken (cfg : Client.Config) : IO Bool := do
   let .ok other ← (connect cfg).block | return false
   let sql := s!"SELECT pg_try_advisory_lock({Typed.migrationsLock}), pg_advisory_unlock_all()"
@@ -80,7 +79,6 @@ def lockTaken (cfg : Client.Config) : IO Bool := do
     | .rows r => r.rows.head?.bind (·.head?) == some (some "t")
     | _ => false
 
-/-- A start by a role that may read and write `lanes_migrations` but does not own it. -/
 def notOwnerStarts (cfg : Client.Config) : IO (List String) := do
   let .ok s ← (connect cfg).block | return ["connects"]
   discard <| (s.exec (.statement { sql := "SET search_path TO lanes_mig" })).block

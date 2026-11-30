@@ -259,7 +259,6 @@ def expectedKeys (schema : Schema) : List (List (Option String)) :=
 no schema, and `catalogDiff` leaves it out. -/
 def migrationsTable : String := "lanes_migrations"
 
-/-- The table of the migrations run, made if it is not there. -/
 def migrationsCreate : String :=
   s!"CREATE TABLE IF NOT EXISTS {migrationsTable} (name text COLLATE \"C\" NOT NULL PRIMARY KEY, \
     sha256 text COLLATE \"C\")"
@@ -275,8 +274,6 @@ def pending (applied : List String) (files : List (String × String)) : List (St
 
 inductive Plan where
   | refused (why : List String)
-  /-- `hashColumn` is whether the table has it: an `ALTER TABLE` needs its owner, and so runs
-  only when it is missing. -/
   | run (hashColumn : Bool) (fill : List (String × String)) (pending : List (String × String))
   deriving DecidableEq, Repr
 
@@ -284,17 +281,14 @@ def editedMessage (name : String) : String :=
   s!"migration {name} is not the text that ran: a migration that ran may not change, so make the \
     change a new migration"
 
-/-- Each row of `lanes_migrations` as its name and its hash, from `SELECT *`'s columns and
-rows; `none` if a row has no name. -/
 def recordedOf (columns : List String) (rows : List (List (Option String))) :
     Option (List (String × Option String)) :=
   let at_ (column : String) (row : List (Option String)) : Option String :=
     (columns.idxOf? column).bind fun i => (row[i]?).join
   rows.mapM fun row => (at_ "name" row).map fun name => (name, at_ "sha256" row)
 
-/-- What a start does, from what `SELECT *` of `lanes_migrations` answered and the migrations,
-each a name and a text. A migration recorded without a hash, by an instance from before hashes
-were recorded, is taken to have run as its text is now. -/
+/-- A migration recorded without a hash, by an instance from before hashes were recorded, is
+taken to have run as its text is now. -/
 def plan (columns : List String) (rows : List (List (Option String)))
     (files : List (String × String)) : Plan :=
   match recordedOf columns rows with
@@ -310,9 +304,9 @@ def plan (columns : List String) (rows : List (List (Option String)))
         (pending (recorded.map (·.1)) files)
     else .refused (((edited.map (·.1)).mergeSort fun a b => decide (a ≤ b)).map editedMessage)
 
-/-- Each statement of a run, with what it is for. -/
 def Plan.steps (hashColumn : Bool) (fill pending : List (String × String)) :
     List (String × String × List (Option String)) :=
+  -- `ALTER TABLE` needs the table's owner, even with `IF NOT EXISTS`.
   (if hashColumn then [] else
     [("the hash column", s!"ALTER TABLE {migrationsTable} ADD COLUMN sha256 text COLLATE \"C\"", [])])
     ++ fill.map (fun (name, hash) =>
