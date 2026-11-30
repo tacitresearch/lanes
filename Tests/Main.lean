@@ -38,6 +38,7 @@ import Tests.Dial
 import Tests.Streaming
 import Tests.Cores
 import Tests.Mailbox
+import Tests.CoresActors
 import Tests.Reads
 import Tests.Crypto
 import Tests.Aead
@@ -155,6 +156,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
     ++ (← safely "mailbox" Tests.Mailbox.live)
+    ++ (← safely "actors on cores" Tests.CoresActors.live)
     ++ (← safely "cores" Tests.CoresLive.live) ++ (← safely "cores stream" Tests.CoresStream.live) ++ (← safely "cores tls" Tests.CoresTls.live)
     ++ (← safely "cores offload" Tests.CoresOffload.live)
     ++ (← safely "postgres on a loop" Tests.PostgresCores.live)

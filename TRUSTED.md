@@ -38,7 +38,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The runtime shell
 
-`Lanes/Runtime/IO/Shell.lean`, 695 lines
+`Lanes/Runtime/IO/Shell.lean`, 688 lines
 
 - **Does:** It runs the actors on worker threads, with a thread for the timers and a watchdog.
 - **Trusted:**
@@ -60,6 +60,37 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `IO.getRandomBytes`.
   - With `record`, the record is in the order inputs and steps happened.
   - `Runtime.hasRecovered` and `Runtime.depth` read and change nothing.
+
+### Actors on cores
+
+`Lanes/Runtime/IO/Cores.lean`, 442 lines
+
+- **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
+  core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
+  actors on an agenda of the core's.
+- **Trusted:**
+  - It performs the transitions of `Cores.Step` (`Lanes/Runtime/Cores.lean`): the boot by
+    `Sched.Slot.boot` before any core runs, a drain of the whole inbox, a step by
+    `Sched.Slot.take` and `Sched.Slot.put`, each message to another core posted before the core
+    steps again, and a timer rung only while its actor has it pending.
+  - A step that sends to another core holds the process's lock shared from its write-back to
+    its last post, and a step that stops holds it alone and drains its core's inbox first, so
+    `Model.Clear` holds when it commits.
+  - A post that overflows ends the process with status 75: the spec's restart.
+  - With `record`, a transition's events are appended to one shared log as it commits. The
+    order is a run of the semantics because a core records a step before it posts what the step
+    sent, records an input as it drains it, and records a stop under the lock taken alone.
+  - `idle` reads counts each core publishes, busy at the start of a turn and its counts at the
+    end, twice a millisecond apart; an input is counted before it is posted. It may answer
+    before a timer that rang meanwhile is handled.
+  - `stop` refuses inputs, waits for every `tryInput` under way, and only then lets the cores
+    drain once more and end, so an input taken is in its actor's mailbox.
+  - The number of cores is the hardware's threads (`System.Platform.Internal`) unless given.
+  - Each step is told the wall clock read at the start plus the monotonic clock since, and a seed
+    from its core's SplitMix64 generator, seeded from `IO.getRandomBytes`.
+- **Not tested:** an overflow; a step that runs long (the scheduler's watchdog, `stepLimitMs`,
+  has no counterpart on cores); `stop` racing `tryInput`; `idle`'s timing; a stopping core
+  that waits long for the lock under steady posts (`Std.BaseSharedMutex` may favour readers).
 
 ### The mailbox between cores
 
