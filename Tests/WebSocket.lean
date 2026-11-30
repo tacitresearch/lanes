@@ -499,10 +499,28 @@ def onLoops : Async (Option UInt16 × Async Unit) := do
     (home := fun _ => 1) (upgrade := some ws.upgrade)
   return (running.port, running.stop)
 
+/-- On two loops, an input given from outside any request (`serveActors`'s `onStart`) reaches
+an open socket on the other core. -/
+def pushed : Async (List (String × Bool)) := do
+  let offer ← IO.mkRef (none : Option (In → BaseIO Bool))
+  let running ← serveActors (Lanes.Server.system room) bridge { port := 0, cores := 2 }
+    (home := fun _ => 1) (upgrade := some ws.upgrade) (onStart := fun o => offer.set (some o))
+  let name := "websocket live: an input given from outside a request reaches an open socket (on 2 loops)"
+  let some port := running.port | return [(name, false)]
+  let (a, _) ← openPeer port (handshake)
+  let here ← a.until (isText "1 here")
+  let taken ← match ← offer.get with
+    | some give => give (.say 999999 999999 "from outside")
+    | none => pure false
+  let got ← a.until (isText "from outside")
+  a.send .close (closePayload 1000 "bye")
+  discard <| within 10000 running.stop
+  return [(name, here.isSome && taken && got.isSome)]
+
 def live : Async (List (String × Bool)) := do
   return (← liveOn "" (onTasks 0)) ++ (← liveOn "on 2 IO threads" (onTasks 2))
     ++ (← liveOn "on 2 loops" onLoops)
-    ++ (← deaf "on tasks" smallOnTasks) ++ (← deaf "on 2 loops" smallOnLoops)
+    ++ (← deaf "on tasks" smallOnTasks) ++ (← deaf "on 2 loops" smallOnLoops) ++ (← pushed)
 
 end Tests.WebSocket
 
