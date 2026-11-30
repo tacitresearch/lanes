@@ -1,0 +1,131 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+import Tests.CoresLive
+import Tests.TlsServer
+
+/-!
+`Http.serveCores` with `ServerConfig.tls`, with the certificates of `Tests/TlsServer.lean`: HTTPS
+calls on two cores, several requests on one connection and the server's `close_notify`, a batch
+of requests that spans several records, a client that says it closes first, a client in the
+clear, one the handshake refuses, `openssl s_client`, and `reloadTls`. Skipped where there is no
+`openssl` command.
+-/
+
+namespace Tests.CoresTls
+
+open Lanes Lanes.Http Std Std.Async Tests.Live Tests.TlsServer Tests.Direct
+
+def serveTls (tls : TlsConfig) : IO Running := do
+  serveCores bridge (Tests.CoresLive.backend (← IO.mkRef []) (← IO.Promise.new))
+    { port := 0, cores := 2, tls := some tls }
+
+/-- The answer of the store to `abort`, as `Tests.Direct.bridge` gives it. -/
+def unknown (answer : Except String Response) : Bool := says answer 504 "unknown\n"
+
+/-- `n` requests for `abort` in one write, the last of which closes. -/
+def batch (n : Nat) : ByteArray :=
+  (List.range n).foldl (init := .empty) fun b i => b ++ get "/abort" (close := i + 1 == n)
+
+def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
+  let server ← serveTls (tlsOf dir "good")
+  let some port := server.port | return [("cores tls: the server reports its port", false)]
+  let byName ← call port trust "/abort"
+  let byAddress ← call port trust "/abort" (host := "127.0.0.1")
+  let kept ← match ← dial port trust with
+    | .ok p => do
+      p.send (get "/abort")
+      let one ← p.until (·.endsWith "unknown\n")
+      p.send (get "/abort" (close := true))
+      let two ← p.until fun _ => false
+      let notified ← p.session.closed
+      let alpn ← p.session.alpn
+      p.socket.close
+      pure (one.startsWith "HTTP/1.1 504" && two.startsWith "HTTP/1.1 504" && notified
+        && alpn == "http/1.1".toUTF8)
+    | .error _ => pure false
+  let many ← match ← dial port trust with
+    | .ok p => do
+      p.send (batch 600)
+      let got ← p.until fun _ => false
+      p.socket.close
+      pure (count got "HTTP/1.1 504" == 600)
+    | .error _ => pure false
+  let first ← match ← dial port trust with
+    | .ok p => do
+      p.send (get "/abort")
+      let answered := (← p.until (·.endsWith "unknown\n")).startsWith "HTTP/1.1 504"
+      p.session.shutdown
+      p.flush
+      let rest ← p.until fun _ => false
+      let notified ← p.session.closed
+      p.socket.close
+      pure (answered && rest.isEmpty && notified)
+    | .error _ => pure false
+  let h2 ← match ← dial port trust (alpn := ["h2"]) with
+    | .ok p => do p.socket.close; pure false
+    | .error e => pure ((e.splitOn "no application protocol").length > 1)
+  let (clear, clearEnded) ← plain port (get "/abort")
+  let modern ← sClient dir port #["-alpn", "http/1.1"]
+  let after ← call port trust "/abort"
+  server.stop
+  return [
+    ("cores tls: an HTTPS request on loops is answered, to the name and to the address",
+      unknown byName && unknown byAddress),
+    ("cores tls: several requests on one connection are answered, ALPN chose http/1.1, and the \
+      server says it closes (close_notify) before it closes", kept),
+    ("cores tls: 600 requests in one write, which spans several records, are all answered", many),
+    ("cores tls: a client that says it closes is answered with the server's close_notify", first),
+    ("cores tls: a client that offers only h2 gets the alert no_application_protocol",
+      h2),
+    ("cores tls: a request in the clear gets no HTTP answer, and the connection is closed",
+      clearEnded && !(text clear).startsWith "HTTP"),
+    ("cores tls: openssl s_client is answered over TLS 1.3, the chain verified",
+      count modern "HTTP/1.1 404" == 1 && count modern "TLSv1.3" > 0
+        && count modern "Verify return code: 0 (ok)" > 0),
+    ("cores tls: after them it still serves", unknown after) ]
+
+/-- `reloadTls` on loops: connections accepted after it present the new identity, and a reload
+that fails throws and changes nothing. -/
+def reload (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (String × Bool)) := do
+  IO.FS.writeFile (dir / "loop.pem") (← IO.FS.readFile (dir / "good.pem"))
+  IO.FS.writeFile (dir / "loop.key") (← IO.FS.readFile (dir / "good.key"))
+  let server ← serveTls (tlsOf dir "loop")
+  let some port := server.port | return [("cores tls: the server reports its port", false)]
+  let before ← call port next "/abort"
+  IO.FS.writeFile (dir / "loop.pem") (← IO.FS.readFile (dir / "next.pem"))
+  IO.FS.writeFile (dir / "loop.key") (← IO.FS.readFile (dir / "next.key"))
+  server.reloadTls
+  let after ← call port next "/abort"
+  let oldName ← call port trust "/abort"
+  IO.FS.writeFile (dir / "loop.key") "not a key\n"
+  let failed ← throws server.reloadTls
+  let still ← call port next "/abort"
+  server.stop
+  return [
+    ("cores tls: after reloadTls new connections present the new certificate, and not the old",
+      before matches .error _ && unknown after && oldName matches .error _),
+    ("cores tls: a reload that fails throws and leaves the certificate as it was",
+      failed && unknown still) ]
+
+def offline : Async (List (String × Bool)) := do
+  let dir ← Tests.Live.scratch "cores-tls"
+  IO.FS.createDirAll dir
+  try
+    IO.FS.writeFile (dir / "ca.cnf") config
+    Tests.Tls.authority dir "ca"
+    Tests.Tls.authority dir "ca2"
+    Tests.Tls.leaf dir "good" "ca" "DNS:localhost,IP:127.0.0.1"
+    Tests.Tls.leaf dir "next" "ca2" "DNS:localhost,IP:127.0.0.1"
+    let trust := Tls.Trust.file (dir / "ca.pem")
+    return (← requests dir trust) ++ (← reload dir trust (.file (dir / "ca2.pem")))
+  finally
+    IO.FS.removeDirAll dir
+
+def live : Async (List (String × Bool)) := do
+  unless ← Tests.Tls.hasOpenssl do
+    return ← Lanes.Testing.skip "cores tls" .openssl
+  offline
+
+end Tests.CoresTls

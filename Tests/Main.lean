@@ -52,6 +52,7 @@ import Tests.Copies
 import Tests.Relay
 import Tests.Direct
 import Tests.CoresLive
+import Tests.CoresTls
 import Tests.PostgresCores
 import Tests.ReadOnly
 import Tests.Stale
@@ -144,7 +145,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
-    ++ (← safely "cores" Tests.CoresLive.live)
+    ++ (← safely "cores" Tests.CoresLive.live) ++ (← safely "cores tls" Tests.CoresTls.live)
     ++ (← safely "postgres on a loop" Tests.PostgresCores.live)
     ++ (← safely "stripe" Tests.Stripe.live)
     ++ (← Checks.live)
