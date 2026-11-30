@@ -209,15 +209,16 @@ the axiom gate that lists its theorems.
 - **The proof layer**: refinement to a spec, linearizability stated as refinement, and liveness
   over fair runs. Nothing executable imports it. `Lanes/Semantics/`. Gate:
   `Tests/Axioms/Semantics.lean`.
-- **Data and the standard library**: `Enum`, `lanes_data` and the queue, then encodings,
+- **Data and the standard library**: `Enum`, `Sample`, `lanes_data` and the queue, then encodings,
   addresses, URLs, time, metrics, rate limits, logs and compression, all total and `Std`-only.
   `Lanes/Data/`, `Lanes/Lib/`, `oracles/`. Gate: `Tests/Axioms/Lib.lean`.
 - **Bound C**: what Lean cannot express is bound from OpenSSL and the operating system: hashes,
   signatures, authenticated encryption, key agreement, TLS, and the file calls `IO.FS` lacks. `native/`, `Lanes/Lib/Crypto/`,
   `Lanes/Lib/Net/IO/Tls.lean`. Gate: `Tests/Axioms/Lib.lean`.
 - **The test kit**: what an application's tests run against: a fake S3, a fake Stripe, a fake
-  identity provider and a scripted browser. No binary that serves links it. `Lanes/Testing/`,
-  `Lanes/Services/S3/Testing.lean`, `Lanes/Services/Stripe/Testing.lean`.
+  identity provider, a scripted browser, and the search for a counterexample to an invariant. No
+  binary that serves links it. `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean`,
+  `Lanes/Services/Stripe/Testing.lean`.
 - **Tooling**: the `lanes` command (`new`, `lint`, `check`, `stats`), CI, and the axiom gates.
   `LanesCli/`, `.github/`, `scripts/`, `Tests/Axioms.lean`.
 

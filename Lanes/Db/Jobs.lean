@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Data.Declare
 public import Lanes.Db.ReadOnly
 
 /-!
@@ -253,20 +254,20 @@ structure Config where
   deriving Repr
 
 /-- What the worker made of an attempt's answer. -/
-inductive Verdict where
+lanes_data inductive Verdict where
   | ok
   /-- A failure worth another attempt, or no answer. -/
   | retry (why : String)
   /-- A failure no attempt will mend. -/
   | fatal (why : String)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 /-- The answer to the attempt `lease` of job `id`. -/
-structure Outcome where
+lanes_data structure Outcome where
   id : Int64
   lease : Int64
   verdict : Verdict
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 namespace Config
 
@@ -418,12 +419,12 @@ end Queue
 
 /-! ## The worker's transactions -/
 
-inductive Req where
+lanes_data inductive Req where
   | due (now_ms : Int64) (limit : Nat)
   | claim (id now_ms : Int64)
   /-- Every outcome is recorded: its sender bounds the batch (`Worker.Config.finish_max`). -/
   | finish (now_ms : Int64) (outcomes : List Outcome)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 inductive Ans (W : Type) where
   | due (ids : List Int64)

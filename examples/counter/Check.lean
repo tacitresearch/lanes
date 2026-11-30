@@ -4,8 +4,13 @@ import Counter.Web
 import Lanes.Services.Postgres
 
 /-!
+<<<<<<< HEAD
 `lake test`: the model check, the proofs, the application on the store in memory, and, when
 `LANES_POSTGRES=host:port` names a PostgreSQL, the application on it.
+=======
+`lake test`: the model check, the search for a counterexample to the invariant, the proofs, and,
+when `LANES_POSTGRES=host:port` names a PostgreSQL, the application on it.
+>>>>>>> origin/redesign
 
 The model check runs the relay beside the store's model (`Lanes/Db/Model.lean`), on a small
 instance: a limit of 2 and three increments in any order, the process restarting once. The store
@@ -67,6 +72,12 @@ def check :=
         w.driver.2.worlds.any fun world => (countsOf world.db).any (·.value.toInt == config.limit),
       .sometimes "an increment is refused" fun w => w.driver.1.answered.any (!·.2.applied) ]
     {}
+
+/-- The invariant, tried from every small database that satisfies it, reachable or not: what a
+proof that `preserves` leaves unproved is looked for here first. -/
+def found (rows_max work_max : Nat) : Find.Report :=
+  Find.Problem.run { Find.Problem.of (handler config) [{ name := "every count is within the limit", holds := Within config }]
+    schema (isQuery := fun q => (queries config q).isSome) with rows_max, work_max }
 
 def fetch (port : UInt16) (method : Http.Method) (path : List String) : Async String := do
   let r ← Http.Client.exchange { host := "127.0.0.1", port, request := { method, path } } {}
@@ -152,9 +163,16 @@ def inMemory : IO (List (String × Bool)) := Lanes.block do
     ("counter: a new store in memory holds no count", shows lost "Count: 0") ]
 
 def main (args : List String) : IO UInt32 := do
+  let keeps := "every transaction keeps every count within the limit"
+  if let some byHand := Find.byHand args keeps found then return ← byHand
   let report := check
   Testing.report args
     ([.check "the counter beside the store's model, with a limit of 2 and three increments" report
         report.renderSystem,
+<<<<<<< HEAD
       ← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]]
       ++ Testing.Result.tests ((← inMemory) ++ (← live)))
+=======
+      (found 3 200000).result keeps,
+      ← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]] ++ Testing.Result.tests (← live))
+>>>>>>> origin/redesign
