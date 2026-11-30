@@ -21,8 +21,10 @@ again is `Retry.next`'s, and which ids a call has is `Ids.Supply`'s.
   connection without holding a thread, and is answered `unavailable` when `waiting_max` attempts
   wait already. A database in memory has one connection: each connection to `:memory:` is a
   database of its own.
-- **`start`** runs, in one `BEGIN IMMEDIATE` transaction, the migrations not yet run, and for a
-  database in memory the program's tables not there. Then it compares the program's tables with
+- **`start`** runs, in one `BEGIN IMMEDIATE` transaction, the migrations not yet run, each
+  recorded with the hash of its text, and for a database in memory the program's tables not
+  there. A migration that ran and has changed refuses the start, and nothing is run
+  (`Store.migrationSteps`). Then it compares the program's tables with
   the file's (`Store.tablesDiff`), and refuses a program on any difference, or whose calls take
   more ids than a block.
 - **Calls** run as PostgreSQL's driver runs them: one context, attempts tried again as

@@ -65,6 +65,8 @@ def tables : IO (List (String × Bool)) := do
   let other ← Sqlite.Session.open brokenPath 0
   let lockFree ← other.exec (.begin false)
   discard <| other.exec .rollback
+  -- Used after the check, so that its connection is not closed, which would roll back alone.
+  let brokenAgain ← started broken program
   let refusedNull ← started migrated
     { program with schema := [{ counts with columns := counts.columns.map ({ · with nullable := true }) }] }
   let nocase ← Sqlite.Database.open (← tempFile "nocase.db")
@@ -91,7 +93,7 @@ def tables : IO (List (String × Bool)) := do
     ("sqlite store: a table held with another column, another key or another type is refused, as on PostgreSQL",
       refused refusedWider && refused refusedKey && refused refusedType),
     ("sqlite store: a migration that fails is refused, and its transaction is rolled back, the lock let go",
-      refused badMigration && (match lockFree with | .rows _ => true | .error .. => false)),
+      refused badMigration && refused brokenAgain && (match lockFree with | .rows _ => true | .error .. => false)),
     ("sqlite store: a table held with a column of another nullability is refused", refused refusedNull),
     ("sqlite store: a key compared by another collation than BINARY is refused",
       problemsOf refusedCollation == ["column counts.name is compared by the collation NOCASE, not BINARY"]),
@@ -198,6 +200,7 @@ def hashes : IO (List (String × Bool)) := do
   let counts := Tests.Contract.counts.table
   let m1 := ("0001_counts.sql", migration counts)
   let m2 := ("0002_extra.sql", "CREATE TABLE extra (k INTEGER NOT NULL PRIMARY KEY) STRICT;\n")
+  let m3 := ("0003_extra2.sql", "CREATE TABLE extra2 (k INTEGER NOT NULL PRIMARY KEY) STRICT;\n")
   let edited := (m1.1, m1.2 ++ "-- changed\n")
   let path ← tempFile "hashes.db"
   let first ← started (← Sqlite.Database.open path [m1]) program
@@ -206,15 +209,22 @@ def hashes : IO (List (String × Bool)) := do
   let changed ← started (← Sqlite.Database.open path [edited]) program
   let added ← started (← Sqlite.Database.open path [m1, m2]) program
   let both ← recordedIn (← Sqlite.Database.open path [m1, m2])
-  -- A file whose migrations ran before hashes were recorded.
-  let old ← tempFile "old.db"
-  let s ← Sqlite.Session.open old 0
+  -- A refused start runs no migration, and lets go of the lock while its database lives.
+  let refusing ← Sqlite.Database.open path [edited, m2, m3]
+  let refusedBoth ← started refusing program
+  let probe ← Sqlite.Session.open path 0
+  let freeAfter ← probe.exec (.begin false)
+  discard <| probe.exec .rollback
+  let extraMade ← probe.exec (.statement { sql := "SELECT count(*) FROM sqlite_schema WHERE name = 'extra2'" })
+  let stillRecorded ← recordedIn refusing
+  let beforeHashes ← tempFile "old.db"
+  let s ← Sqlite.Session.open beforeHashes 0
   for sql in ["CREATE TABLE lanes_migrations (name TEXT COLLATE BINARY NOT NULL PRIMARY KEY) STRICT",
       s!"INSERT INTO lanes_migrations (name) VALUES ('{m1.1}')"] ++ Sqlite.Sql.create counts do
     discard <| s.exec (.statement { sql })
-  let filled ← started (← Sqlite.Database.open old [m1]) program
-  let filledHash ← recordedIn (← Sqlite.Database.open old [m1])
-  let oldChanged ← started (← Sqlite.Database.open old [edited]) program
+  let filled ← started (← Sqlite.Database.open beforeHashes [m1]) program
+  let filledHash ← recordedIn (← Sqlite.Database.open beforeHashes [m1])
+  let oldChanged ← started (← Sqlite.Database.open beforeHashes [edited]) program
   let hashOf := fun (m : String × String) => Sqlite.Value.text (Sha256.hexOf m.2)
   return [
     ("sqlite migrations: a migration run is recorded with the hash of its text",
@@ -224,6 +234,11 @@ def hashes : IO (List (String × Bool)) := do
       problemsOf changed == [Db.Migration.editedMessage m1.1]),
     ("sqlite migrations: a new migration runs, and is recorded with its hash",
       (added matches .ok _) && both == some #[#[.text m1.1, hashOf m1], #[.text m2.1, hashOf m2]]),
+    ("sqlite migrations: a refused start runs no migration, not even a new one, and lets go of the lock while its database lives",
+      problemsOf refusedBoth == [Db.Migration.editedMessage m1.1]
+        && (match freeAfter with | .rows _ => true | .error .. => false)
+        && (match extraMade with | .rows r => r == #[#[.int 0]] | .error .. => false)
+        && stillRecorded.isSome),
     ("sqlite migrations: a file from before hashes gets the column, and the hash of the text as it is",
       (filled matches .ok _) && filledHash == some #[#[.text m1.1, hashOf m1]]),
     ("sqlite migrations: then a change to that migration is refused",
