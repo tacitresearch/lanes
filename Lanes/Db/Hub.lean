@@ -6,27 +6,7 @@ module
 
 public import Lanes.Core.Service
 
-/-!
-# Hub: an instance's connections, fed from the store's events
-
-Every instance reads the events of one feed (`Lanes/Db/Feed.lean`) in order of their sequence
-number, and its hub hands each to the instance's connections. The hub decides; an adapter
-performs: it reads the store when the hub asks (`Out.head`, `Out.read`, `Out.fetch`), carries
-`Out.send` to a connection's transport, and brings the answers and the transport's pulls back as
-inputs. The step never sees the store, a socket or a clock.
-
-- A connection names the last sequence its client has (`In.connect`). One the hub can serve
-  from its reads is live: it is given each event the hub reads after that one. One behind is
-  catching: it is fed from the store's rows, a batch at a time, until it reaches what the hub
-  has read, and is then live.
-- A transport holds one event at a time: the hub sends the next when the connection pulls.
-- At most `queue_max` events wait for a connection; a connection that would have one more is
-  closed (`Out.close`), and its client connects again from the last event it has.
-- A client more than `replay_max` events behind is told to start again from the present
-  (`Out.resync`), and so is one the hub has no room for (`conns_max`) told to go (`Out.close`).
-- A crash loses the hub's state; its clients connect again with their last sequence, and catch
-  up from the rows.
--/
+/-! # Hub: an instance's connections, fed in order from a feed's events in the store (`Lanes/Db/Feed.lean`) -/
 
 @[expose] public section
 
@@ -135,17 +115,24 @@ def deliver (conns : List (C × Conn W)) (items : List (Item W)) :
   items.foldl (fun (conns, outs) i => let (conns, closed) := offerAll cfg i conns
     (conns, outs ++ closed)) (conns, [])
 
-/-- Send the next event if the transport can take it; then, for a catching connection with
-nothing left to send, fetch more or go live. -/
-def Conn.settle (seen : Option Nat) (c : C) (k : Conn W) : Conn W × List (Out C W) :=
-  let (k, sent) := match k.ready, k.queue with
-    | true, i :: rest => ({ k with ready := false, queue := rest }, [Out.send c i])
-    | _, _ => (k, [])
+def Conn.sendNext (c : C) (k : Conn W) : Conn W × List (Out C W) :=
+  match k.ready, k.queue with
+  | true, i :: rest => ({ k with ready := false, queue := rest }, [Out.send c i])
+  | _, _ => (k, [])
+
+/-- A catching connection with nothing left to send fetches more, or goes live once it has what
+the hub has read. -/
+def Conn.refill (seen : Option Nat) (c : C) (k : Conn W) : Conn W × List (Out C W) :=
   match k.mode, k.queue, seen with
   | .catching false, [], some s =>
-    if s ≤ k.cursor then ({ k with mode := .live }, sent)
-    else ({ k with mode := .catching true }, sent ++ [.fetch c k.cursor cfg.fetch])
-  | _, _, _ => (k, sent)
+    if s ≤ k.cursor then ({ k with mode := .live }, [])
+    else ({ k with mode := .catching true }, [.fetch c k.cursor cfg.fetch])
+  | _, _, _ => (k, [])
+
+def Conn.settle (seen : Option Nat) (c : C) (k : Conn W) : Conn W × List (Out C W) :=
+  let (k, sent) := k.sendNext c
+  let (k, more) := k.refill cfg seen c
+  (k, sent ++ more)
 
 def settleAll (s : State C W) : State C W × List (Out C W) :=
   let pairs := s.conns.map fun (c, k) => let (k, outs) := k.settle cfg s.seen c; ((c, k), outs)
@@ -173,7 +160,7 @@ def connect (s : State C W) (c : C) (after : Nat) : State C W × List (Out C W) 
 def Conn.fill (items : List (Item W)) (k : Conn W) : Conn W :=
   match k.mode with
   | .catching _ =>
-    let got := contiguous k.cursor items
+    let got := (contiguous k.cursor items).take (cfg.queue - k.queue.length)
     { k with cursor := k.cursor + got.length, queue := k.queue ++ got, mode := .catching false }
   | .live => k
 
@@ -198,7 +185,7 @@ def step (s : State C W) : In C W → State C W × List (Out C W)
     | none => settleAll cfg { s with seen := some n, reading := false }
   | .read items => read cfg s items
   | .connect c after => connect cfg s c after
-  | .fetched c items => touch cfg s c (Conn.fill items)
+  | .fetched c items => touch cfg s c (Conn.fill cfg items)
   | .pull c => touch cfg s c fun k => { k with ready := true }
   | .gone c => ({ s with conns := s.conns.filter (·.1 != c) }, [])
 

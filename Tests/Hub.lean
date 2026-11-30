@@ -230,7 +230,34 @@ def scripted : World := Id.run do
   w := (take w 1).1
   return w
 
-def tests : List (String × Bool) :=
+open Lanes.Db in
+def feed : Feed.Feed String := { name := "events", payload := Jobs.Payload.text }
+
+open Lanes.Db in
+def feedTests : List (String × Bool) :=
+  let empty := Db.empty [feed.table]
+  let three : Txn (List Int64) := do
+    let a ← feed.publish "a"
+    let b ← feed.publish "b"
+    pure [a, b]
+  let ran : Except String (List Int64 × Int64 × List String × List Int64 × List (Feed.Event String)) := do
+    let (seqs, db) ← three.run empty
+    let (c, db) ← (feed.publish "c").run db
+    let (head, _) ← feed.head.txn.run db
+    let (all, _) ← (feed.after 0 10).txn.run db
+    let (one, _) ← (feed.after 1 1).txn.run db
+    let (past, _) ← (feed.after 3 10).txn.run db
+    pure (seqs ++ [c], head, all.map (·.body), one.map (·.seq), past)
+  let aborted := (do let _ ← feed.publish "x"; Txn.abort "no" : Txn Unit).run empty
+  let headEmpty := (feed.head.txn.run empty).toOption.map (·.1)
+  [("feed: events written are numbered one after another, read in order after a sequence, at most "
+      ++ "the limit, and the head is the last",
+      ran.toOption == some ([1, 2, 3], 3, ["a", "b", "c"], [2], [])),
+    ("feed: a transaction that aborts takes no sequence, and an empty feed's head is 0",
+      aborted.isOk == false && headEmpty == some 0
+        && ((feed.publish "y").run empty).toOption.map (·.1) == some 1)]
+
+def tests : List (String × Bool) := feedTests ++
   let r := explore depth
   let a := explore aheadDepth aheadStart
   [("hub: over two instances, either crashing, each client has every event since it last started "
