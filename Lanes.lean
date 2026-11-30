@@ -41,6 +41,8 @@ public import Lanes.Db.Counts
 public import Lanes.Db.HotRows
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
+public import Lanes.Db.Hub
+public import Lanes.Db.Feed
 public import Lanes.Db.Memory
 public import Lanes.Db.Migration
 public import Lanes.Db.MigrationText
