@@ -295,7 +295,8 @@ def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event)
     | .submit seq request =>
       let accept := if core.config.compression.isSome then request.header? "accept-encoding" else none
       let who : Who := ⟨socket, use, seq, accept⟩
-      front request fun response => core.todo (.answer who response)
+      front { request with arrived_ms := ← core.wall_ms.get } fun response =>
+        core.todo (.answer who response)
     | .interim _ b | .write _ b | .part _ b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close | .begin .. | .piece .. | .pull .. | .switch .. => closing := true
   if bytes.isEmpty then
@@ -663,18 +664,16 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
     | throw (IO.userError s!"lanes: {config.host} is not an IPv4 address")
   Loop.files
   let cores ← Cores.count config
-  let made ← IO.mkRef #[]
-  let ends : Vector (Cores.Feed × UInt32) cores ←
-    try
-      (Vector.range cores).mapM fun _ => do
-        let pipe ← Loop.pipe
-        if pipe == Loop.broken then throw (IO.userError "lanes: no pipe for a core")
-        made.modify fun made => made.push pipe.toUInt32 |>.push (pipe >>> 32).toUInt32
-        return ({ pipe := (pipe >>> 32).toUInt32, dealt := ← IO.mkRef 0, left := ← IO.mkRef 0 },
-          pipe.toUInt32)
-    catch e =>
-      for end_ in ← made.get do Loop.close end_
-      throw e
+  let pipes ← (Vector.range cores).mapM fun _ => Loop.pipe
+  if pipes.any (· == Loop.broken) then
+    for pipe in pipes do
+      unless pipe == Loop.broken do
+        Loop.close pipe.toUInt32
+        Loop.close (pipe >>> 32).toUInt32
+    throw (IO.userError "lanes: no pipe for a core")
+  let ends : Vector (Cores.Feed × UInt32) cores ← pipes.mapM fun (pipe : UInt64) =>
+    return ({ pipe := (pipe >>> 32).toUInt32, dealt := ← IO.mkRef 0, left := ← IO.mkRef 0 },
+      pipe.toUInt32)
   let feeds := ends.map (·.1)
   let shared : Cores.Shared := {
     phase := ← IO.mkRef 0

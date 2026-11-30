@@ -26,7 +26,7 @@ A row of a member's is keyed by the member's name: `members` by it, `posts`, `fo
 Each write a request makes as `n` is to a row keyed by `n` (`Rookery.Proofs`), so no request
 changes another member's rows.
 
-Time is the request's: the server writes when it arrived into it (`Web.stamp`), in seconds. A
+Time is the request's: when the server read it (`Http.Request.arrived_ms`), in seconds. A
 window is `window_s` from its first post; a lock lifts at the first log-in `lockout_s` after it
 locked; a session ends `idle_s` after it was last used or `absolute_s` after it began
 (`Auth.Rows.Sessions`).
