@@ -545,7 +545,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 432 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 441 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -654,16 +654,36 @@ the store `main` chooses, which makes a driver of each program started on it.
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 152 lines
+`Lanes/Web/IO/Store.lean`, 153 lines
 
 - **Trusted:** `Http.serveStore` and `Db.Calls.handler` run each call the port reads on a task
   of its own and hand its result back as an input, once. A call that throws is answered
   unknown. `Http.serveCalls` serves on loops exactly when the store's `WebStore.loops` says a
   loop does all that is asked. `Postgres.Typed.Driver.call` throws only
   between attempts: what an attempt throws, and what making the call's context throws, it
-  catches itself ("The typed store's driver"). `Db.Counts` applies `Tally` to its references
+  catches itself ("The typed store's driver"). `Http.serveProgram` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
   with `modify`, which Lean makes atomic: on tasks the calls of every task write one reference,
   and on loops each core writes its own (`Counts.part`), which `read` adds.
+
+### The store in memory
+
+`Lanes/Web/IO/Memory.lean`, 105 lines
+
+- **Trusted:**
+  - Each call and each start of a program is one `modifyGet` of the one reference, of
+    `Memory.Held.call` or `Memory.Held.declare`. Lean's `modifyGet` takes the value, applies
+    the function and puts the result back; a thread that finds it taken waits. So each step is
+    made alone, which `Lanes.Db.Memory.keeps` takes as its `Busy` events.
+  - A store's beginning is drawn from 8 bytes of `IO.getRandomBytes`, below
+    `Memory.begin_max`, and drawing fails the start if they cannot be read. That two
+    processes' calls do not meet (`hapart` of `keeps`) rests on it: two lives of n calls meet
+    with a chance of about n in 2^43.
+  - A process makes at most 2^55 − 2^44 − 7 calls (`hfew` of `keeps`: its beginning, below
+    2^44, and its calls end by `Memory.next_max`, 2^55 − 8): a year at a billion a second.
+  - A call's seed is 8 bytes of `IO.getRandomBytes`. A call whose bytes cannot be read is
+    answered `unavailable` before it is stepped, so it changes nothing and draws no number.
+- **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
+  given and apart at random, calls on loops and on tasks on one state.
 
 ### The worker of a jobs table
 
@@ -853,8 +873,8 @@ imports them, and their lines are not counted above. The tests that run against 
 them:
 
 - A fake that accepts what the real service refuses makes a test pass that should fail.
-- The store in memory (`Lanes/Testing/Db.lean`) never conflicts, fails or loses an answer, as
-  PostgreSQL may.
+- A test on the store in memory (`Lanes/Web/IO/Memory.lean`) sees no conflict, failure or lost
+  answer, as PostgreSQL may give.
 - The fake S3 (`Lanes/Services/S3/Testing.lean`) checks a signature and judges a form with
   Lanes' own functions. So it does not check that those are S3's.
 - The fake Stripe (`Lanes/Services/Stripe/Testing.lean`) takes only the form the client writes,

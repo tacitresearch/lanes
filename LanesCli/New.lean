@@ -111,7 +111,7 @@ def run (name : String) (dir : System.FilePath) (source : Source) : IO UInt32 :=
   IO.println s!"Created {dir}. Next:"
   IO.println s!"  cd {dir}"
   IO.println "  lake test"
-  IO.println s!"  lake exe {name}"
+  IO.println s!"  lake exe {name} --memory"
   return 0
 
 end Lanes.Cli.New

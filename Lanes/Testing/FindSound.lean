@@ -207,6 +207,11 @@ theorem rows_filter (keep : String → Row → Bool) (n : Node) (name : String) 
         | some b => cases b <;> simp [List.filter_cons, ihc, -List.filterMap_map]
     · exact ih fun g hg => h g (List.mem_cons_of_mem _ hg)
 
+theorem holds_complete (keep : String → Row → Bool) (n : Node) (name : String) :
+    (n.complete keep).db.holds name = n.db.holds name := by
+  simp only [Node.complete, Node.db, Db.holds, List.map_map, List.any_map]
+  rfl
+
 theorem look_ends {α : Type} (keep : String → Row → Bool) (n : Node) (t : Txn α)
     (h : look n t n.db = .ends) {a : α} {db' : Db}
     (hrun : t.run (n.complete keep).db = .ok (a, db')) : db' = (n.complete keep).db := by
@@ -235,6 +240,7 @@ theorem look_ends {α : Type} (keep : String → Row → Bool) (n : Node) (t : T
           simp only [Op.apply, hw] at ha ⊢
           split at ha
           · next hv =>
+            rw [holds_complete] at hv
             simp only [hv, ↓reduceIte, Except.ok.injEq, Prod.mk.injEq, Bool.false_eq_true, and_true] at ha ⊢
             rw [← ha]
             cases o with

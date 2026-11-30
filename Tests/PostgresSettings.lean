@@ -243,7 +243,27 @@ def optionTests : List (String × Bool) :=
           && s.password == some "secret" && s.sslmode == .verifyCa && s.applicationName == some "web"
       | none => false) ]
 
+def named (vars : List (String × String)) (files : List (String × String) := [])
+    (conninfo : String := "") : Option Bool :=
+  (Settings.named (env vars files) conninfo).run.toOption
+
+def namedTests : List (String × Bool) :=
+  let home := [("USER", "me"), ("HOME", "/h")]
+  [ ("postgres settings: a database is named by a connection string, PGHOST, LANES_DB_HOST or a service's host",
+      named home (conninfo := "postgresql://db.example/app") == some true
+        && named home (conninfo := "dbname=app") == some true
+        && named (("PGHOST", "db.example") :: home) == some true
+        && named (("LANES_DB_HOST", "db.example") :: home) == some true
+        && named (("PGSERVICE", "app") :: home) [("/h/.pg_service.conf", serviceFile)] == some true),
+    ("postgres settings: no database is named by a user alone, a misspelt variable, or a service with no host",
+      named (("PGUSER", "postgres") :: home) == some false
+        && named (("DATABSE_URL", "postgresql://db.example/app") :: ("PG_HOST", "db.example") :: home)
+          == some false
+        && named (("PGSERVICE", "x") :: home) [("/h/.pg_service.conf", "[x]\nport=1")] == some false),
+    ("postgres settings: a connection string that cannot be read names nothing: it is refused",
+      named home (conninfo := "postgresql://db.example/app?nosuch=1") == none) ]
+
 def tests : List (String × Bool) :=
-  defaultTests ++ readTests ++ connInfoTests ++ serviceTests ++ optionTests
+  defaultTests ++ readTests ++ connInfoTests ++ serviceTests ++ optionTests ++ namedTests
 
 end Tests.PostgresSettings
