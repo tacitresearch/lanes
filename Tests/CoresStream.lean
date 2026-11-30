@@ -9,7 +9,8 @@ import Tests.CoresLive
 Requests that stream, served on a core's loop (`Http.serveCores`): a stream of events whose
 every pull carries the time its core read it, a download of parts of a megabyte each, read at
 once and by a client that waits, a stream whose part is a call to the store, an upload whose
-pieces reach the gate, and a stop with a stream of events open.
+pieces reach the gate, a part not compressed for a client that takes gzip, and a stop with a
+stream of events open.
 -/
 
 namespace Tests.CoresStream
@@ -18,10 +19,13 @@ open Lanes Lanes.Http Tests.Direct Tests.CoresLive
 
 def streams (r : Request) : Bool :=
   r.path == ["events"] || r.path == ["large"] || r.path == ["called"] || r.path == ["upload"]
-    || r.path == ["endless"]
+    || r.path == ["endless"] || r.path == ["texts"]
 
 def large (index : Nat) : ByteArray :=
   ⟨Array.replicate 1000000 (65 + index).toUInt8⟩
+
+/-- A part that compresses, were compression applied to parts. -/
+def plain : String := String.ofList (List.replicate 4000 'a')
 
 /-- A request that streams is answered by the bridge itself, but a part of `called` and the head
 of `upload`, which are calls to the store. -/
@@ -30,7 +34,7 @@ def answering : Bridge (Db.Relay.sig Q A) :=
     decode := fun id r =>
       match Stream.msg? r, r.path with
       | none, ["events"] | none, ["endless"] => .error Response.events
-      | none, ["large"] | none, ["called"] => .error Response.stream
+      | none, ["large"] | none, ["called"] | none, ["texts"] => .error Response.stream
       | none, ["upload"] => .ok (.request id true)
       | some (.pull _ index _), ["events"] =>
         if index < 3 then .error (Sse.Event.response { data := toString r.arrived_ms, id := some (toString index) })
@@ -39,12 +43,15 @@ def answering : Bridge (Db.Relay.sig Q A) :=
         if index < 8 then .error (Response.part (large index)) else .error Response.finished
       | some (.pull _ index _), ["called"] =>
         if index < 1 then .ok (.request id true) else .error Response.finished
+      | some (.pull _ index _), ["texts"] =>
+        if index < 1 then .error (.text plain) else .error Response.finished
       | some (.pull _ _ _), ["endless"] => .error Response.nothing
       | some (.piece _ _ _ _), ["upload"] => .error Response.taken
       | _, _ => bridge.decode id r }
 
 def config : ServerConfig :=
-  { port := 0, cores := 1, streams := some streams, poll_ms := 20, piece_max := 8192 }
+  { port := 0, cores := 1, streams := some streams, poll_ms := 20, piece_max := 8192
+    compression := some {} }
 
 def text (r : Response) : String := (String.fromUTF8? r.body).getD ""
 
@@ -77,6 +84,8 @@ def live : IO (List (String × Bool)) := do
   let slow ← (Async.within 20000 (slowly port (parts.size + 1000))).block
   let called ← Client.fetch port { method := .get, path := ["called"] }
   let uploaded ← Client.fetch port { method := .put, path := ["upload"], body := large 0 }
+  let texts ← Client.fetch port
+    { method := .get, path := ["texts"], headers := [("accept-encoding", "gzip")] }
   let open_ ← IO.asTask (Client.events port { method := .get, path := ["endless"] } (fun _ => false) 3000)
   IO.sleep 200
   let asked ← IO.monoMsNow
@@ -92,8 +101,7 @@ def live : IO (List (String × Bool)) := do
       match times with
       | [a, b, c] => before ≤ a + 25 && a ≤ b && b ≤ c && c ≤ after
       | _ => false),
-    ("cores stream: a download of eight parts of a megabyte each is read back whole, each part "
-      ++ "asked for once the socket took the last",
+    ("cores stream: a download of eight parts of a megabyte each is read back whole",
       download.status == 200 && download.body == parts
         && download.headers.contains ("transfer-encoding", "chunked")),
     ("cores stream: a client that reads nothing for a while, so that the socket holds what was "
@@ -103,6 +111,8 @@ def live : IO (List (String × Bool)) := do
       | none => false),
     ("cores stream: a part that is a call to the store is the store's answer",
       called.status == 200 && text called == "7\n"),
+    ("cores stream: a part is sent as the system gave it, not compressed, to a client that takes gzip",
+      texts.status == 200 && text texts == plain),
     ("cores stream: an upload's pieces reach the gate, and its head is answered by the store",
       uploaded.status == 200 && text uploaded == "7\n"),
     ("cores stream: stop ends a stream of events that is open", stopped_ms < 3000) ]

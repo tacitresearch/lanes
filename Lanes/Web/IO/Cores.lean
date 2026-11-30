@@ -366,7 +366,7 @@ def step (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event) 
       let who : Who := ⟨socket, use, seq, kind, none⟩
       let id ← core.enter { request with arrived_ms := ← core.wall_ms.get } fun response =>
         core.todo (.answer who response)
-      if kind == .head then heads := heads.enter conn.written seq id
+      heads := heads.after conn.written id (.enter seq kind request)
     | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close => closing := true
   if bytes.isEmpty then
@@ -383,7 +383,7 @@ def step (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event) 
 the socket has taken what it wrote. -/
 def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
   let mut line ← core.step socket line event
-  for _ in [0:3] do
+  for _ in [0:Streaming.sentRounds] do
     if Streaming.sentDue line.conn.unsent line.out.size line.sent then
       line ← core.step socket line .sent
   return line
@@ -470,7 +470,7 @@ def answer (core : Core Q A) (who : Who) (response : Response) : BaseIO Unit := 
   | .http line =>
     if line.use != who.use then return ← put core.slots who.socket (.http line)
     let response := match core.config.compression with
-      | some c => if who.kind == .whole then c.respond who.acceptEncoding response else response
+      | some c => c.respond who.acceptEncoding response
       | none => response
     let line ← core.react who.socket line (who.kind.event who.seq response)
     core.settle who.socket (← core.pump who.socket line)

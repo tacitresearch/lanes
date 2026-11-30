@@ -25,6 +25,16 @@ theorem Heads.mem_enter {heads : Heads} {written seq id : Nat} {e : Nat × Nat}
   · exact .inl h
   · exact .inr h
 
+/-- A head of a request not yet written is kept when another stream's head enters. -/
+theorem Heads.mem_enter_of {heads : Heads} {written seq id : Nat} {e : Nat × Nat}
+    (h : e ∈ heads) (hw : written ≤ e.1) : e ∈ heads.enter written seq id := by
+  simp [Heads.enter, h, hw]
+
+/-- What the gate took for a stream's head is kept under the id it entered with. -/
+theorem Heads.after_head (heads : Heads) (written id seq : Nat) (request : Request) :
+    (heads.after written id (.enter seq .head request)).lookup seq = some id :=
+  Heads.lookup_enter heads written seq id
+
 /-- A pull of a stream whose head entered with `id` goes to the gate tagged with `id`. -/
 theorem ask_pull {heads : Heads} {seq index id : Nat} {request : Request}
     (h : heads.lookup seq = some id) :

@@ -143,7 +143,8 @@ thread a core, each with its own connections from clients and to PostgreSQL
   of its own. A lookup that fails keeps the address found before; while none was found, every
   call fails.
 - A deployment whose PostgreSQL has several hosts or `targetSessionAttrs` runs on tasks. A
-  server with TLS, with `arrive` or with streams is served on loops. A stream holds one part at
+  server with TLS, with `arrive` or with streams is served on loops. A stream's head, pieces and
+  pulls do not pass through `arrive` or the operators' counts and access log, as on tasks. A stream holds one part at
   most for a client that reads slowly, and closes when its client has taken nothing for
   `write_ms`, so the client reconnects with `Last-Event-ID`. The next section applies to it.
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, or

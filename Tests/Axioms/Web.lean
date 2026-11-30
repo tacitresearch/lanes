@@ -1057,3 +1057,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Streaming.sentDue_of' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.sentDue_of
+
+/-- info: 'Lanes.Http.Streaming.Heads.mem_enter_of' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.Heads.mem_enter_of
+
+/-- info: 'Lanes.Http.Streaming.Heads.after_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.Heads.after_head

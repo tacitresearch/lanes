@@ -67,6 +67,18 @@ def ask (heads : Heads) : Conn.Action → Ask
   | .interim _ bytes | .write _ bytes | .part _ bytes => .write bytes
   | .switch .. | .close => .close
 
+/-- The heads once the gate took what `ask` said, under `id`: a stream's head is kept. -/
+def Heads.after (heads : Heads) (written id : Nat) : Ask → Heads
+  | .enter seq .head _ => heads.enter written seq id
+  | .enter _ .whole _ | .enter _ (.piece _) _ | .enter _ (.pull _) _ | .front .. | .write _ | .close =>
+    heads
+
+/-- How often a core tells a connection `sent` after a step, while `sentDue` says: after a
+`sent` the connection asks for a part, which writes nothing, or writes a heartbeat, after whose
+`sent` nothing is due at the same moment. `Tests/Streaming.lean` checks that no `sent` is still
+due after them, with a socket that takes every byte as it is written. -/
+def sentRounds : Nat := 1
+
 /-- Whether the connection is told that what it wrote was sent: it waits for that, and the
 socket has taken every byte written, from `sent` on of `out`. -/
 def sentDue (unsent : Bool) (out sent : Nat) : Bool :=

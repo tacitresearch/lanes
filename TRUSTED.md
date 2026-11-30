@@ -145,7 +145,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     the operators' front or `arrive`, as on tasks. The core keeps each stream's head id with its
     connection and tells the connection each answer as the event its kind says. After each
     write, and each time the socket takes what waited, it tells the connection `sent` once the
-    socket holds no byte written.
+    socket holds no byte written, `Streaming.sentRounds` times at most. A stream's request enters
+    the gate inside the connection's step, while the connection is out of its slot: every answer
+    and every reply of the store reaches the connection through the core's work, after the step.
   - *Deadlines.* Each tick, `tick_ms` apart, a core passes every deadline that has passed to
     its connection or to the gate, breaks a connection whose client has not taken what was
     written for `write_ms`, and closes one that lingered `linger_ms`.
