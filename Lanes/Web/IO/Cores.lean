@@ -10,7 +10,12 @@ public import Lanes.Web.Http.Direct
 public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.Upgrade
-public import Lanes.Web.IO.Server
+public import Lanes.Web.IO.ServerConfig
+public import Lanes.Web.IO.Transport
+public import Lanes.Web.Http.Upgrade
+public import Lanes.Web.Http.View
+public import Lanes.Web.Http.Waiting
+public import Lanes.Web.Http.Shutdown
 
 /-!
 The HTTP server on a loop a core (issue #415), with no task between a request's bytes and its

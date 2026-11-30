@@ -13,7 +13,7 @@ public import Lanes.Web.Http.Multipart
 
 Plain data types for an HTTP exchange. Application logic, specs and tests use these and never
 touch a socket: the server reads them from bytes and writes them as bytes at the edge
-(`Lanes.Web.Http.Conn`, `Lanes.Web.IO.Server`), which keeps handlers pure.
+(`Lanes.Web.Http.Conn`, `Lanes.Web.IO.Cores`), which keeps handlers pure.
 -/
 
 @[expose] public section

@@ -203,9 +203,8 @@ def closeNotify (dir : System.FilePath) (trust : Tls.Trust) : Async (List (Strin
 
 /-! ### The tests -/
 
-def echoServer (tls : TlsConfig) (idle_ms : Nat := 10000) :
-    Async (Server (admitted (Lanes.Server.system Tests.Gate.echo) Tests.Gate.bridge)) :=
-  serve (Lanes.Server.system Tests.Gate.echo) Tests.Gate.bridge
+def echoServer (tls : TlsConfig) (idle_ms : Nat := 10000) : Async Running :=
+  serveActors (Lanes.Server.system Tests.Gate.echo) Tests.Gate.bridge
     { port := 0, tls := some tls, idle_ms, maxBodyBytes := 16 }
 
 /-- Requests, keep-alive, ALPN, the limits and the gate, and what is not TLS. -/
@@ -343,7 +342,7 @@ def reload (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (Strin
 
 /-- A WebSocket over TLS: the handshake, a text echoed to its sender, and a close at `stop`. -/
 def webSocket (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
-  let server ← serve (Lanes.Server.system Tests.WebSocket.room) Tests.WebSocket.bridge
+  let server ← serveActors (Lanes.Server.system Tests.WebSocket.room) Tests.WebSocket.bridge
     { port := 0, tls := some (tlsOf dir "good") } (upgrade := some Tests.WebSocket.ws.upgrade)
   let port := server.port.getD 0
   let .ok p ← dial port trust | do

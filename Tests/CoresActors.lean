@@ -3,7 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Tests.Runtime
+import Tests.Fixtures.Systems
 import Tests.Signal
 
 /-!
@@ -34,13 +34,13 @@ def within {α : Type} (ms : Nat) (x : IO α) : IO (Option α) := do
 
 /-- Two actors on two cores flood each other and themselves: every message arrives, in order. -/
 def flood : IO (List (String × Bool)) := do
-  let rt ← Cores.Runtime.start Tests.Runtime.flood { cores := 2, record := true, inbox_max := 2 }
+  let rt ← Cores.Runtime.start Tests.Systems.flood { cores := 2, record := true, inbox_max := 2 }
     (home := fun i => i.val)
   rt.input (0, 200)
   rt.input (1, 200)
   let idle ← within 20000 rt.idle
   let states ← (List.finRange 2).mapM fun k => rt.state k
-  let replayed ← replay Tests.Runtime.flood rt
+  let replayed ← replay Tests.Systems.flood rt
   rt.stop
   return [
     ("cores: self-sends and a cycle of sends across two cores all arrive",
@@ -54,12 +54,12 @@ def flood : IO (List (String × Bool)) := do
 sent, and the trace replays. -/
 def fan : IO (List (String × Bool)) := do
   let outputs ← IO.mkRef #[]
-  let rt ← Cores.Runtime.start Tests.Runtime.fan { cores := 4, record := true }
+  let rt ← Cores.Runtime.start Tests.Systems.fan { cores := 4, record := true }
     (home := fun i => i.val) (onOutput := fun out => outputs.modify (·.push out))
   let inputs := List.replicate 20 (16, 2000) ++ List.replicate 300 (1, 0)
   for x in inputs do rt.input x
   let idle ← within 20000 rt.idle
-  let replayed := (← replay Tests.Runtime.fan rt).isSome
+  let replayed := (← replay Tests.Systems.fan rt).isSome
   rt.stop
   let out ← outputs.get
   return [
@@ -105,14 +105,14 @@ def stops : IO (List (String × Bool)) := do
 /-- With an inbox of two inputs, inputs handed over faster than a core takes them are refused,
 and the trace holds exactly those taken. -/
 def refusals : IO (List (String × Bool)) := do
-  let rt ← Cores.Runtime.start Tests.Runtime.fan { cores := 1, record := true, inbox_max := 2 }
+  let rt ← Cores.Runtime.start Tests.Systems.fan { cores := 1, record := true, inbox_max := 2 }
   let mut taken := 0
   let mut refused := 0
   for _ in [0:200] do
     if ← rt.tryInput (16, 5000) then taken := taken + 1 else refused := refused + 1
   let idle ← within 20000 rt.idle
   let inputs := (← rt.trace).toList.countP fun | .input _ => true | _ => false
-  let replayed := (← replay Tests.Runtime.fan rt).isSome
+  let replayed := (← replay Tests.Systems.fan rt).isSome
   rt.stop
   return [("cores: a full inbox refuses an input, and the trace holds exactly those taken",
     idle.isSome && refused != 0 && inputs == taken && replayed)]
@@ -120,29 +120,29 @@ def refusals : IO (List (String × Bool)) := do
 /-- A timer armed on one core goes off, and the stop ends every core's thread. -/
 def timers : IO (List (String × Bool)) := do
   let outputs ← IO.mkRef #[]
-  let rt ← Cores.Runtime.start Tests.Runtime.restingSystem { cores := 2, record := true }
+  let rt ← Cores.Runtime.start Tests.Systems.restingSystem { cores := 2, record := true }
     (onOutput := fun out => outputs.modify (·.push out))
   rt.input (.arm 30)
   let fired ← within 2000 (rt.idle (timers := true))
   let ticks ← within 2000 (rt.state ())
-  let replayed := (← replay Tests.Runtime.restingSystem rt).isSome
+  let replayed := (← replay Tests.Systems.restingSystem rt).isSome
   let stopped ← within 2000 rt.stop
   return [("cores: a timer goes off, its trace replays, and the stop ends the cores",
     fired.isSome && ticks == some 1 && replayed && stopped.isSome
-      && (← outputs.get) == #[Tests.Runtime.tickOutput])]
+      && (← outputs.get) == #[Tests.Systems.tickOutput])]
 
 /-- Unrecorded, so that an actor at rest is let go of: one with a timer pending is kept, and the
 timer goes off. -/
 def restingTimer : IO (List (String × Bool)) := do
   let outputs ← IO.mkRef #[]
-  let rt ← Cores.Runtime.start Tests.Runtime.restingSystem { cores := 2 }
+  let rt ← Cores.Runtime.start Tests.Systems.restingSystem { cores := 2 }
     (onOutput := fun out => outputs.modify (·.push out))
   rt.input (.arm 30)
   let fired ← within 2000 (rt.idle (timers := true))
   let ticks ← within 2000 (rt.state ())
   rt.stop
   return [("cores: an actor at rest with a timer pending is kept, and the timer goes off",
-    fired.isSome && ticks == some 1 && (← outputs.get) == #[Tests.Runtime.tickOutput])]
+    fired.isSome && ticks == some 1 && (← outputs.get) == #[Tests.Systems.tickOutput])]
 
 /-- A handler that throws on one output: the cores go on, and later outputs are handled. -/
 def handlerThrows : IO (List (String × Bool)) := do

@@ -38,8 +38,6 @@ def slowBridge : Bridge (Server.sig Job Work) where
     | .reply id => some (id, .text "done\n")
     | .start _ => none
 
-abbrev Slow := admittedFronted (Server.system slow) slowBridge
-
 /-- A server whose work is done when a line arrives on standard input, and never if it ends
 first, stopped by a signal. It says on standard output when it is listening and when work has
 started. -/
@@ -48,19 +46,19 @@ def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
   let say (line : String) : IO Unit := do
     out.putStrLn line
     out.flush
-  let held : IO.Ref (Option (Http.Server Slow)) ← IO.mkRef none
-  let onOutput : Work → Async Unit
+  let offer : IO.Ref (Option (Job → BaseIO Bool)) ← IO.mkRef none
+  let onOutput : Work → BaseIO Unit
     | .start id => do
-      say "working"
+      discard <| (say "working").toBaseIO
       discard <| IO.asTask (prio := .dedicated) do
         let line ← (← IO.getStdin).getLine
-        if let (some server, false) := (← held.get, line.isEmpty) then
-          discard <| Lanes.block (server.tryInput (.done id))
+        if let (some offer, false) := (← offer.get, line.isEmpty) then
+          discard <| offer (.done id)
     | .reply _ => pure ()
   Lanes.block do
-    let server ← serveFronted (Server.system slow) slowBridge
-      { port := 0, ops := { readinessPath := some "/readyz" }, tls } {} onOutput
-    held.set (some server)
+    let server ← serveActors (Server.system slow) slowBridge
+      { port := 0, ops := { readinessPath := some "/readyz" }, tls }
+      (onOutput := onOutput) (onStart := fun o => offer.set (some o))
     server.stopOnSignal drain_ms (listening := say s!"listening {server.port.getD 0}")
 
 end Tests.StopChild

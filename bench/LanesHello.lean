@@ -4,10 +4,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 
-/-! `Lanes.Http.serve` with one actor that answers each request it is handed:
-`benchLanes [port] [io=N] [workers=N]`. `io=N` runs the connections on N threads of the
-server's own (`ServerConfig.ioThreads`), `workers=N` runs the actors on N worker threads
-(`Runtime.Config.workers`), one by default. -/
+/-! `Lanes.Http.serveActors` with one actor that answers each request it is handed:
+`benchLanes [port] [cores=N]`, on N loops (`ServerConfig.cores`), one by default. -/
 
 open Lanes Lanes.Http
 
@@ -26,10 +24,9 @@ def option (args : List String) (key : String) : Option Nat :=
 def main (args : List String) : IO Unit := do
   let positional := args.filter (!·.contains '=')
   let port := (positional.head? >>= String.toNat?).getD 8093
-  let config : Http.ServerConfig := { port := port.toUInt16, ioThreads := (option args "io").getD 0 }
-  let runtimeConfig : Runtime.Config :=
-    { workers := (option args "workers").getD 1 }
-  let server ← (Http.serve (Server.system hello) bridge config runtimeConfig).block
+  let config : Http.ServerConfig :=
+    { port := port.toUInt16, cores := (option args "cores").getD 1 }
+  let server ← Http.serveActors (Server.system hello) bridge config
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait

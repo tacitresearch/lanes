@@ -96,8 +96,7 @@ def main (args : List String) : IO UInt32 := do
   let positional := args.filter (!·.contains '=')
   let listen := (positional.head? >>= String.toNat?).getD 8094
   let config : Http.ServerConfig :=
-    { port := listen.toUInt16, ioThreads := (option args "io").getD 0
-      cores := (option args "cores").getD 0, connections_max := 65536, offload_max := 65536
+    { port := listen.toUInt16, cores := (option args "cores").getD 0, connections_max := 65536, offload_max := 65536
       offloadThreads := (option args "offload").getD 1
       gate := { maxPending := 65536 } }
   let (cfg, given) ← postgres
