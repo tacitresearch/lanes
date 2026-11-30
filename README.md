@@ -17,24 +17,66 @@ faster than anyone can review it, so a program is built from pieces small enough
 
 A program is a set of steps. A step is a pure function from some state and an input to a new
 state and a list of effects. It decides, and the runtime acts: a step never waits, locks or
-performs IO.
+performs IO. So a step can be run as a function in a test, explored by the model checker, and
+proved, and the code that runs in production is the code that was checked.
 
 State lives in one of two places, and each has its kind of step:
 
-- **An actor** holds state in memory. Its step takes one message. A connection is
-  the same kind of owner: its state is the protocol's, and its step takes one I/O event.
-- **The store** holds rows that outlive the process. Its step is a transaction.
+- **The store** holds rows that outlive the process. Its step is a transaction, run at
+  `SERIALIZABLE`: transactions run at once and take effect in some serial order.
+- **An actor** holds state in memory, for as long as the process lives. Its step takes one
+  message. A connection is the same kind of owner: its state is the protocol's, and its step
+  takes one I/O event.
 
-Steps on one owner's state behave as if they ran one at a time. An actor takes its messages in
-turn. The store runs transactions at once at `SERIALIZABLE` and runs one again when two
-conflict. Steps on different state run in parallel. What an invariant mentions belongs to one
-owner, so that one step can keep it.
+What an invariant mentions belongs to one owner, so one step can keep it, and steps on
+different owners run in parallel on all the cores.
 
-Work that waits is two steps joined by a message. An effect on the outside that must not be
-lost is a row of an outbox, written by the transaction that decides it.
+### How a request flows
 
-Between two steps the world may have changed. The checker finds what goes wrong there, and
-proofs show what cannot. `docs/ARCHITECTURE.md` has the model in full.
+```mermaid
+flowchart LR
+  client([client]) -- bytes --> edge["edge: parse and check<br/>(arrive)"]
+  edge -- typed request --> txn["handler:<br/>one pure transaction"]
+  txn <--> store[("store<br/>PostgreSQL, SQLite<br/>or memory")]
+  txn -- answer --> client
+  store -- outbox row --> worker["job worker"]
+  worker -- "call with an<br/>idempotency key" --> outside([payments, mail, ...])
+  outside -- answer --> worker
+  worker -- recorded in a transaction --> store
+  store -- feed row --> hub["hub"]
+  hub -- push --> others([connections on<br/>every instance])
+  edge -- message --> actors["actors on cores<br/>(state safe to lose)"]
+  actors -- effects --> client
+```
+
+- **The edge** turns bytes into a typed request once (rule 2.2). Passwords, cookies and tokens
+  stay there: the logic sees "this is user 7", never the secret.
+- **The handler** does what a request does to the store in one pure transaction, and answers.
+  Most of an application is handlers.
+- **An effect outside** (a charge, an email) is a row of an outbox written by the transaction
+  that decides it. A worker performs it with an idempotency key that names the attempt's run,
+  and records the answer in a transaction, so a crash at any point neither loses it nor does it
+  twice.
+- **A live update** for connections held by other instances is a row of a feed, written in the
+  same transaction. A hub on each instance reads it and pushes it to the connections it holds.
+- **Actors** keep what is safe to lose and to differ between instances: a cache, a game in
+  progress, a connection's protocol. A restart resets them.
+
+### Where each piece of a program goes
+
+| What it is | Where it lives | What checks it |
+| --- | --- | --- |
+| Must outlive the process, or instances must agree on it | a table, changed by a handler | `Preserves.of_wp`, the finder |
+| Must happen outside, exactly once | an outbox row and a job | `Worker.once_per_job` |
+| Others must see it live | a feed row | the hub's model check |
+| Many requests on one hot key | a lane (`Lanes/Db/HotRows.lean`) | its proofs and benchmark |
+| Safe to lose, needed fast | an actor | `actor_invariant` |
+| Slow work at the edge (a password hash) | offloaded off the core | its bound and deadline |
+
+Every queue, map and retry has a bound, and the spec says what happens at it: refuse, close or
+fail (rule 2.6). Between two steps the world may have changed; the checker finds what goes wrong
+there, and proofs show what cannot. `docs/ARCHITECTURE.md` has the model in full, and
+`AGENTS.md` the rules.
 
 ## Feedback, from cheapest to strongest
 
@@ -87,29 +129,26 @@ FAIL: "money is conserved" is violated after 4 steps
 
 ## What is proved, checked, tested and trusted
 
-Every claim, with its theorem, check or test and its status, is one line of `docs/CLAIMS.md`,
-area by area, with the limits of each. In short:
+Every claim, with its theorem, check or test and its limits, is one line of `docs/CLAIMS.md`.
+In short:
 
-- **Proved** (Lean theorems, each with an axiom gate in `Tests/Axioms/`): every run of the
-  runtime's scheduler, its actors free on worker threads, is a run of the semantics (the threads
-  are trusted to perform its transitions), and so is every run of the one-threaded kernel that
-  the tests and `Http.Loopback` run; a complete PASS of the model checker means the property
-  holds in every reachable state of the instance; the HTTP gate
-  answers no request more often than it arrived and, in a fair run in which it does not crash,
-  answers every request it admits; a sign-in accepts no state more often than it was issued, and
-  an ID token only when signed for an allowed algorithm with every claim passing; and the
-  parsers, routes, HTML rendering and tokens of `docs/CLAIMS.md`. Each theorem states its
-  premises.
-- **Checked**: model checks of the examples on small instances, and of what the proofs do not
-  yet cover, such as that a request reaches the gate.
-- **Tested**: servers stopped with requests in flight, the bound C against its Lean references,
-  and the parsers, encoders and models of services against reference implementations and runs
-  recorded from them; `oracles/README.md` lists each, with its oracle or why it has none.
-- **Trusted**: the code the proofs do not reach, chiefly the IO and the bound C, with the
-  assumptions the runtime makes; `TRUSTED.md` lists each file with its size, why it is trusted
-  and how it is checked. `lake exe lanes stats` prints the total. `lanes lint` fails if a
-  trusted file changes without the list, and `scripts/mutants.py` holds known ways of breaking
-  that code, each of which must fail a test.
+- **Proved**, each theorem with an axiom gate in `Tests/Axioms/`:
+  - every run of the task-based scheduler, and of the one-threaded kernel that tests and
+    `Http.Loopback` run, is a run of the semantics;
+  - a complete pass of the model checker means the property holds in every reachable state of
+    the instance;
+  - the memory store meets the store's contract (`Memory.keeps`); PostgreSQL and SQLite are
+    trusted to behave as the store's model says;
+  - the HTTP gate answers no request more often than it arrived;
+  - a sign-in accepts no state more often than it was issued;
+  - the parsers, routes, HTML rendering and tokens `docs/CLAIMS.md` lists.
+- **Model-checked, not proved**: that the loop a core refines the semantics (`Cores.Refines`
+  is stated), the hub of live updates, and the examples' systems on small instances.
+- **Tested**: parsers and models of services against reference implementations and recorded
+  runs (`oracles/README.md`); servers stopped with requests in flight; and, nightly, generated
+  mutants of the code that claims rest on, each of which must break a theorem or a test.
+- **Trusted**: the IO and the bound C, and PostgreSQL and SQLite as their models say.
+  `TRUSTED.md` lists each file with why it is trusted and how it is checked.
 
 ## Examples
 
@@ -143,32 +182,52 @@ figure with its date, commit and machine.
 
 ## Quick start
 
-You need [elan](https://github.com/leanprover/elan), which installs Lean and Lake, and a C
-compiler; to keep what an app holds past its process, PostgreSQL. The cryptography and TLS come from the OpenSSL in Lean's
-toolchain, so there is no library to install:
-
-```bash
-curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh
-sudo apt-get install build-essential   # Debian, Ubuntu
-xcode-select --install                 # macOS
-```
+Make an app, run it, and break it:
 
 ```bash
 git clone https://github.com/tacitresearch/lanes
 cd lanes
-lake exe lanes new my-app --dir ../my-app   # builds the `lanes` command, under a minute
+lake exe lanes new my-app --dir ../my-app
 cd ../my-app
-lake test            # builds Lanes and the app (minutes, once): the model check, the proofs, the app in memory
-lake exe my-app --memory                           # serves http://127.0.0.1:8080; the count ends with the process
-PGHOST=localhost PGUSER=postgres lake exe my-app   # serves it on PostgreSQL
+lake test                  # builds Lanes and the app, then the model check, the finder and the proofs
+lake exe my-app --memory   # serves http://127.0.0.1:8080
 ```
 
-Given neither `--memory` nor a database, the app refuses to start and says both.
+The first build compiles Lanes from source, about 10 minutes on 4 cores; later builds take
+seconds. You need [elan](https://github.com/leanprover/elan), which installs Lean and Lake, and a
+C compiler (`build-essential`, or `xcode-select --install`). OpenSSL comes with Lean's
+toolchain.
 
-The app gets Lanes from GitHub, not from the clone, which it does not need once the app is
-made. Its `lakefile.toml` requires the release tag the clone is at, or else the clone's commit,
-so a later `lake update` does not move it; `--rev` names another. Any Lake project can depend
-on Lanes the same way:
+The app is a counter kept in a store, with a limit it never passes:
+
+- `<Name>/Counter.lean`: its table, its one pure transaction per request, and the invariant
+  that every count is within the limit.
+- `<Name>/Proofs.lean`: the proof that every transaction keeps the invariant.
+- `Check.lean`: a model check beside the store's model, and the search for a counterexample.
+- `<Name>/Web.lean` and `Main.lean`: the page and the server.
+- `migrations/`: its tables in SQL, and the start refuses tables other than these.
+
+Now break it. In `<Name>/Counter.lean`, change `if c.value.toInt.toNat < config.limit then` to
+`≤`, and run `lake exe check find`:
+
+```
+before:
+  counts { name: "main", value: 2 }
+step: increment, at 0 ms, ids []
+after:
+  * counts { name: "main", value: 3 }
+broken: every count is within the limit
+FAIL (check) every transaction keeps every count within the limit
+```
+
+The finder shows the state, the step and the broken invariant in seconds, before any proof is
+attempted. Put the `<` back.
+
+To keep the count past the process, give it PostgreSQL (`PGHOST=localhost PGUSER=postgres lake
+exe my-app`) or a file (`DATABASE_URL=sqlite:counter.db`, in an app that links SQLite). Given no
+store at all, the app refuses to start and names the choices.
+
+Any Lake project can depend on Lanes:
 
 ```toml
 [[require]]
@@ -176,12 +235,6 @@ name = "lanes"
 git = "https://github.com/tacitresearch/lanes"
 rev = "v0.0.2"
 ```
-
-The generated app is a counter kept in PostgreSQL: a typed table and its migration, one pure
-transaction per request behind an actor that keeps nothing, its invariant proved per
-transaction, a model check beside the store's model with vacuity witnesses, and a
-server-rendered page. It runs its migrations at the start and refuses to start on tables other
-than the declared ones.
 
 ## Status
 
