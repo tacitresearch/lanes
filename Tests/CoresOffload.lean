@@ -27,9 +27,10 @@ def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (request : Request) :
   | ["throw"] => throw (IO.userError "the work failed")
   | _ => return .ok request
 
-def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (arriving_max : Nat) : IO Running := do
+def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (arriving_max : Nat)
+    (tick_ms : Nat := 25) : IO Running := do
   serveCores bridge (backend (← IO.mkRef []) (← IO.Promise.new))
-    { port := 0, cores := 1, arriving_max } (arrive := some (arrive held started))
+    { port := 0, cores := 1, arriving_max, tick_ms } (arrive := some (arrive held started))
 
 def untilStarted (started : IO.Ref Nat) (n : Nat) : IO Bool := do
   for _ in [0:500] do
@@ -99,7 +100,58 @@ def stopping : IO (List (String × Bool)) := do
     ("offload: a stop with a call in flight waits for its work, answers its request 503, and "
       ++ "returns", began && waited && stopped && says answer 503 "the system is busy\n") ]
 
+/-- A call's result wakes its core: the request is answered well within the 2 s between the
+core's ticks. -/
+def woken : IO (List (String × Bool)) := do
+  let held ← IO.Promise.new
+  let started ← IO.mkRef 0
+  let server ← serve held started 2 (tick_ms := 2000)
+  let some port := server.port | return [("offload: the server reports its port", false)]
+  let request ← IO.asTask (prio := .dedicated) (get port "slow")
+  let began ← untilStarted started 1
+  IO.sleep 100
+  let released ← IO.monoMsNow
+  held.resolve ()
+  let answer ← IO.wait request
+  let took ← IO.monoMsNow
+  server.stop.block
+  return [
+    ("offload: a call's result is answered within 500 ms, with 2 s between the core's ticks",
+      began && says answer 504 "unknown\n" && took - released < 500) ]
+
+open Std Std.Async in
+/-- A client that sends a request needing work and closes at once. -/
+def hangUp (port : UInt16) : Async Unit := do
+  let socket ← TCP.Socket.Client.mk
+  socket.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
+  socket.send "GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n".toUTF8
+  socket.close
+
+/-- A stop while a call runs whose client has gone: the core holds no connection, and still
+waits for the call's thread before it ends. -/
+def orphaned : IO (List (String × Bool)) := do
+  let held ← IO.Promise.new
+  let started ← IO.mkRef 0
+  let server ← serve held started 2
+  let some port := server.port | return [("offload: the server reports its port", false)]
+  (hangUp port).block
+  let began ← untilStarted started 1
+  IO.sleep 100
+  let stop ← IO.asTask (prio := .dedicated) server.stop.block
+  IO.sleep 300
+  let waited := !(← IO.hasFinished stop)
+  held.resolve ()
+  let mut stopped := false
+  for _ in [0:500] do
+    if ← IO.hasFinished stop then
+      stopped := true
+      break
+    IO.sleep 10
+  return [
+    ("offload: a stop waits for a call whose client has gone, and returns once it ends",
+      began && waited && stopped) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← blocking) ++ (← stopping)
+  return (← blocking) ++ (← stopping) ++ (← woken) ++ (← orphaned)
 
 end Tests.CoresOffload
