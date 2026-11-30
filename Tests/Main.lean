@@ -10,6 +10,7 @@ import Tests.Json
 import Tests.Runtime
 import Tests.Html
 import Tests.HotRows
+import Tests.HotRowsLive
 import Tests.KV
 import Tests.Gate
 import Tests.GatePending
@@ -158,7 +159,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
-    ++ (← safely "memory store" Tests.MemoryStore.live)
+    ++ (← safely "memory store" Tests.MemoryStore.live) ++ (← safely "hot rows" Tests.HotRowsLive.live)
     ++ (← safely "mailbox" Tests.Mailbox.live)
     ++ (← safely "actors on cores" Tests.CoresActors.live)
     ++ (← safely "actors on loops" Tests.CoresHttp.live)

@@ -665,6 +665,19 @@ the store `main` chooses, which makes a driver of each program started on it.
   with `modify`, which Lean makes atomic: on tasks the calls of every task write one reference,
   and on loops each core writes its own (`Counts.part`), which `read` adds.
 
+
+### Hot rows served
+
+`Lanes/Web/IO/HotRows.lean`, 217 lines
+
+- **Trusted:** it performs each `HotRows.Act` that `HotRows.State.arrive` and
+  `HotRows.State.finish` give, once, and steps a key's state only with what the store answered
+  its running batch. On tasks the state is one reference stepped with `modifyGet`, which Lean
+  makes atomic, and a key's batches run one after another on one task; a batch whose call
+  throws is answered unknown. On loops a key's state is stepped by its owner core's thread
+  alone (`HotRows.owner`), and a call or an answer for another core crosses through that core's
+  `Lanes.Mailbox`, one past `maxPending` refused (a call answered `failed unavailable`) or
+  dropped (an answer, whose request the gate answers `504`).
 ### The store in memory
 
 `Lanes/Web/IO/Memory.lean`, 105 lines
