@@ -9,7 +9,7 @@ import Tests.TlsServer
 `Http.serveCores` with `ServerConfig.tls`, with the certificates of `Tests/TlsServer.lean`: HTTPS
 calls on two cores, several requests on one connection and the server's `close_notify`, a batch
 of requests that spans several records, a client that says it closes first, a client in the
-clear, one the handshake refuses, `openssl s_client`, and `reloadTls`. Skipped where there is no
+clear, one the handshake refuses, `openssl s_client`, `reloadTls`, and client sessions started from certificates read once. Skipped where there is no
 `openssl` command.
 -/
 
@@ -27,6 +27,43 @@ def unknown (answer : Except String Response) : Bool := says answer 504 "unknown
 /-- `n` requests for `abort` in one write, the last of which closes. -/
 def batch (n : Nat) : ByteArray :=
   (List.range n).foldl (init := .empty) fun b i => b ++ get "/abort" (close := i + 1 == n)
+
+/-- Whether a handshake with the server at `port` over `session` ends, and the request is
+answered. -/
+def shake (port : UInt16) (session : Tls.Session) : Async Bool := do
+  let socket ← TCP.Socket.Client.mk
+  socket.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
+  let p : Peer := { socket, session }
+  try
+    for _ in [0:64] do
+      let done ← session.handshake
+      p.flush
+      if done then
+        p.send (get "/abort" (close := true))
+        return (← p.until fun _ => false).startsWith "HTTP/1.1 504"
+      match ← within 5000 (socket.recv? 65536) with
+      | some (some bytes) => session.feed bytes
+      | _ => break
+    return false
+  catch _ => return false
+  finally socket.close
+
+/-- Client sessions started from certificates read once, after their file is gone. -/
+def trusted (dir : System.FilePath) : Async (List (String × Bool)) := do
+  let server ← serveTls (tlsOf dir "good")
+  let some port := server.port | return [("cores tls: the server reports its port", false)]
+  IO.FS.writeFile (dir / "once.pem") (← IO.FS.readFile (dir / "ca.pem"))
+  let read ← Tls.Trusted.load (.file (dir / "once.pem"))
+  IO.FS.removeFile (dir / "once.pem")
+  let one ← shake port (← Tls.Session.startTrusted read "localhost")
+  let two ← shake port (← Tls.Session.startTrusted read "127.0.0.1")
+  let other ← shake port (← Tls.Session.startTrusted read "elsewhere.example")
+  let chain ← shake port (← Tls.Session.startTrusted read "elsewhere.example" (chainOnly := true))
+  let missing ← throws (Tls.Trusted.load (.file (dir / "once.pem")))
+  server.stop
+  return [
+    ("cores tls: sessions started from certificates read once verify the server, after the file       is gone", one && two && missing),
+    ("cores tls: such a session refuses a certificate for another name, unless it checks the       chain only", !other && chain) ]
 
 def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
   let server ← serveTls (tlsOf dir "good")
@@ -120,6 +157,7 @@ def offline : Async (List (String × Bool)) := do
     Tests.Tls.leaf dir "next" "ca2" "DNS:localhost,IP:127.0.0.1"
     let trust := Tls.Trust.file (dir / "ca.pem")
     return (← requests dir trust) ++ (← reload dir trust (.file (dir / "ca2.pem")))
+      ++ (← trusted dir)
   finally
     IO.FS.removeDirAll dir
 

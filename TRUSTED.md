@@ -63,7 +63,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 946 lines
+`Lanes/Web/IO/Server.lean`, 950 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -94,8 +94,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 735 lines\
+`Lanes/Web/IO/Cores.lean`, 777 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
+`Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 331 lines
 
 - **Does:** `Http.serveCores` serves an application whose logic is a handler on threads, each
@@ -103,7 +104,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
   `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
-  `Direct.replied` and `Ops.front` return.
+  `Direct.replied` and `Ops.front` return, and reads and ends a connection, in the clear or
+  through its TLS session, as `Channel.next`, `Channel.drained` and `Channel.settle` return.
 - **Trusted:**
   - *The C.* It reads and writes the bytes it is given, and reports a socket each time it
     becomes readable or writable. A socket that failed or hung up is reported readable.
@@ -120,6 +122,12 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until no connection can be taken.
+  - *TLS.* The identity is loaded before the server listens, and `Running.reloadTls`, called
+    at SIGHUP, keeps the old one when the load throws; a core reads it when it takes a
+    connection. A session is made on the core's thread, reads no file, and is used by that
+    thread alone. What it gives, its alerts among it, is written before the socket closes.
+    A read of the socket is fed to the session whole, and the socket is read only when the
+    session has nothing to give. Without `tls` nothing of TLS is loaded or called.
   - *The path.* Each core is one `Http.Direct.World`: it has its own gate, with an equal share
     of `maxPending`, and its own ids, a stride of 2^48 apart. Each call it starts is the one
     `Direct.admitted` returned, and each reply it hands the gate is that call's, once.
@@ -294,8 +302,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### TLS
 
-`native/tls.c`, 314 lines\
-`Lanes/Lib/Net/IO/Tls.lean`, 163 lines
+`native/tls.c`, 321 lines\
+`Lanes/Lib/Net/IO/Tls.lean`, 189 lines
 
 - **Does:** The C binds OpenSSL's TLS. A session does no IO: it is fed the bytes that arrived
   and gives the bytes to send.
@@ -314,7 +322,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     flag of `require` is given, SNI, at least TLS 1.2, the ALPN offer.
   - The server's certificate is verified against the certificates of one file: the one given,
     else the one `SSL_CERT_FILE` names, which is trusted as the environment sets it, else the
-    first of `Tls.systemFiles` there is.
+    first of `Tls.systemFiles` there is. `Tls.Trusted` reads that file once, and its sessions
+    share what it read, on any thread, as OpenSSL shares a context.
   - The certificate must be for the name called, without partial wildcards, or for the IPv4 or
     IPv6 address called. A name is sent as SNI, never an address.
   - Only `Tls.Session.startChain`, which the PostgreSQL client's `require` uses, leaves the
