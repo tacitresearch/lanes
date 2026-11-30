@@ -49,7 +49,8 @@ def main (args : List String) : IO UInt32 := do
     let client ← Postgres.Client.fromEnv conninfo
     let some channel := Postgres.Listen.Channel.of? feed.name
       | IO.eprintln s!"chat: not started: {feed.name} is not a channel"; return 1
-    let db : Postgres.Database := { pool := ← Postgres.Pool.new client, migrations := [migration] }
+    let db : Postgres.Database :=
+      { pool := ← Postgres.Pool.new client, migrations := [migration], source := some (← Postgres.Typed.Source.new {}) }
     match ← (db.start program).block with
     | .error problems => refused problems
     | .ok calls =>

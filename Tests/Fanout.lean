@@ -12,10 +12,10 @@ open Lanes Lanes.Db Std.Async
 
 def feed : Feed String := { name := "events", payload := Jobs.Payload.text }
 
-def app : Handler String Int64 := { txn := feed.publish }
+def app : Handler String Unit := { ids := 1, txnAt := fun c body => feed.publish (c.id 0) body }
 
-def program : Program (String ⊕ Feed.Ask) (Int64 ⊕ Feed.Answer String) :=
-  { schema := [feed.table], handler := Jobs.beside app feed.handler
+def program : Program (String ⊕ Feed.Op) (Unit ⊕ Feed.Answer String) :=
+  { schema := feed.tables, handler := Jobs.beside app feed.handler
     queries := Jobs.besideQueries (fun _ => none) feed.queries }
 
 def cfg : Hub.Config := { batch_max := 2, queue_max := 2, replay_max := 6, patience_wakes := 2 }
@@ -37,6 +37,7 @@ def live : IO (List (String × Bool)) := do
   let fanout ← IO.mkRef (none : Option (Fanout Nat String))
   let reads ← IO.mkRef 0
   let read := fun (a : Feed.Ask) => do reads.modify (· + 1); Fanout.reads feed calls rfl (fun _ => rfl) a
+  let sequence := Fanout.sequencer feed calls rfl (fun _ => rfl) 2
   let transport : Delivery Nat String := {
     send := fun c i => do
       if c == 9 then throw (IO.userError "the transport of 9 is gone")
@@ -45,7 +46,7 @@ def live : IO (List (String × Bool)) := do
         if let some fo ← fanout.get then discard <| fo.pull c
     close := fun c => closed.modify (· ++ [c])
     resync := fun c => resynced.modify (· ++ [c]) }
-  let fo ← Fanout.start cfg 64 read transport db.written.wait 2000
+  let fo ← Fanout.start cfg 64 read sequence transport db.written.wait 2000
   fanout.set (some fo)
   let got := fun (c : Nat) => do return (← sent.get).filterMap fun (d, s) => if d == c then some s else none
   discard <| fo.connect 0 0

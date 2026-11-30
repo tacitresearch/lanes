@@ -42,7 +42,8 @@ def wire (config : Config) (live : Live) (calls : Calls program) (wait : Nat →
         discard <| hub s!"the pull of {socket}" (·.pull socket)
     close := fun socket => later (tell (.drop socket))
     resync := fun socket => later (tell (.drop socket)) }
-  let fo ← Fanout.start { live.hub with conns_max := config.members_max } live.inbox_max read delivery wait live.wake_ms
+  let fo ← Fanout.start { live.hub with conns_max := config.members_max } live.inbox_max read
+    (Fanout.sequencer feed calls rfl (fun _ => rfl) live.batch_max) delivery wait live.wake_ms
   fanout.set (some fo)
   let onOutput : Out → BaseIO Unit
     | .reply .. => pure ()

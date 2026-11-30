@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Testing
 import Std.Data.HashSet
 
 /-! The hub (`Db.Hub.step`) on two instances over one store, with faults, checked over every run to a depth; and the feed's reads and writes. -/
@@ -304,28 +305,92 @@ def feed : Feed String := { name := "events", payload := Jobs.Payload.text }
 
 open Lanes.Db in
 def feedTests : List (String × Bool) :=
-  let empty := Db.empty [feed.table]
-  let three : Txn (List Int64) := do
-    let a ← feed.publish "a"
-    let b ← feed.publish "b"
-    pure [a, b]
-  let ran : Except String (List Int64 × Int64 × List String × List Int64 × List (Feed.Event String)) := do
-    let (seqs, db) ← three.run empty
-    let (c, db) ← (feed.publish "c").run db
+  let empty := Db.empty feed.tables
+  let ran : Except String (Bool × Nat × Nat × Bool × Int64 × List (Int64 × Int64 × String) × List Int64 × List (Feed.Event String)) := do
+    let ((), db) ← (do feed.publish 10 "a"; feed.publish 5 "b"; feed.publish 7 "c").run empty
+    let (before, _) ← feed.waiting.txn.run db
+    let (two, db) ← (feed.sequence 2).run db
+    let (rest, db) ← (feed.sequence 2).run db
+    let (after, _) ← feed.waiting.txn.run db
     let (head, _) ← feed.head.txn.run db
     let (all, _) ← (feed.after 0 10).txn.run db
     let (one, _) ← (feed.after 1 1).txn.run db
     let (past, _) ← (feed.after 3 10).txn.run db
-    pure (seqs ++ [c], head, all.map (·.body), one.map (·.seq), past)
+    pure (before, two, rest, after, head, all.map fun e => (e.seq, e.id, e.body), one.map (·.seq), past)
   let headEmpty := (feed.head.txn.run empty).toOption.map (·.1)
-  [("feed: events written are numbered one after another, read in order after a sequence, at most "
-      ++ "the limit, and the head is the last",
-      ran.toOption == some ([1, 2, 3], 3, ["a", "b", "c"], [2], [])),
-    ("feed: an empty feed's head is 0, and its first event is 1",
-      headEmpty == some 0
-        && ((feed.publish "y").run empty).toOption.map (·.1) == some 1)]
+  let twice := ((do feed.publish 4 "x"; feed.publish 4 "y").run empty).toOption.isNone
+  let idle := ((feed.sequence 5).run empty).toOption.map (·.1)
+  [("feed: events written are numbered after the last in the order of their ids, a batch at a time, "
+      ++ "read in order after a sequence, at most the limit, and the head is the last",
+      ran.toOption == some (true, 2, 1, false, 3,
+        [(1, 5, "b"), (2, 7, "c"), (3, 10, "a")], [2], [])),
+    ("feed: an empty feed's head is 0, a sequence with nothing written numbers nothing, and an id "
+      ++ "written twice aborts its transaction",
+      headEmpty == some 0 && idle == some 0 && twice),
+    ("feed: the sequencer numbers only when the store answered that an event waits",
+      Feed.waits (W := String) (A := Unit) (.committed (.inr (.waiting true)))
+        && !Feed.waits (W := String) (A := Unit) (.committed (.inr (.waiting false)))
+        && !Feed.waits (W := String) (A := Unit) (.committed (.inr (.head 1)))
+        && !Feed.waits (W := String) (A := Unit) (.committed (.inr (.events [])))
+        && !Feed.waits (W := String) (A := Unit) (.committed (.inr (.numbered 1)))
+        && !Feed.waits (W := String) (A := Unit) (.committed (.inl ()))
+        && !Feed.waits (W := String) (A := Unit) (.failed .unavailable)
+        && !Feed.waits (W := String) (A := Unit) .unknown)]
+
+namespace Sequenced
+
+open Lanes Lanes.Db
+
+lanes_data inductive Req where
+  | publish (body : String)
+  | sequence (limit : Nat)
+  deriving DecidableEq, Repr, Sample
+
+/-- The store gives no id twice (`Ids.Supply.given_nodup`), so a write under an id already
+written is not a call the search need try: it aborts. -/
+def fresh (id : Int64) : Txn Bool := do
+  let staged ← feed.staged.get [.int id]
+  let numbered ← feed.rows.scan { table := feed.table, limit := 10 }
+  return staged.isNone && !numbered.any (·.id == id)
+
+def handler : Handler Req Unit where
+  ids := 1
+  txnAt c
+    | .publish body => do
+      if ← fresh (c.id 0) then feed.publish (c.id 0) body else .abort "the id was given before"
+    | .sequence limit => discard <| feed.sequence limit
+
+/-- The feed's events are numbered 1 to their count, none twice and none skipped. -/
+def Contiguous (db : Db) : Prop :=
+  let seqs := ((db.rows feed.table.name).filterMap feed.ofRow).map (·.seq.toInt)
+  seqs.mergeSort (· ≤ ·) = (List.range seqs.length).map (Int.ofNat · + 1)
+
+instance : DecidablePred Contiguous := fun _ => inferInstanceAs (Decidable (_ = _))
+
+/-- Each event is numbered once: no id twice in the feed, and none both numbered and waiting. -/
+def Once (db : Db) : Prop :=
+  let ids := ((db.rows feed.table.name).filterMap feed.ofRow).map (·.id)
+  let staged := ((db.rows feed.stagedTable.name).filterMap feed.stagedOfRow).map (·.id)
+  ids.eraseDups.length = ids.length ∧ ids.all (!staged.contains ·)
+
+instance : DecidablePred Once := fun _ => inferInstanceAs (Decidable (_ ∧ _))
+
+/-- From every database of at most `rows_max` rows whose feed is contiguous, a write and a
+sequence of any batch keep it so. -/
+def found (rows_max : Nat) : Find.Report :=
+  let problem := Find.Problem.of handler
+    [{ name := "the feed's events are numbered 1 to their count", holds := Contiguous },
+      { name := "each event is numbered once", holds := Once }]
+    feed.tables (pools := { ints := [0, 1, 2, 3], texts := ["a"] })
+  Find.Problem.run { problem with rows_max }
+
+end Sequenced
 
 def tests : List (String × Bool) := feedTests ++
+  (let r := Sequenced.found 3
+   [(s!"feed: from every database of three rows whose events are numbered 1 to their count, each "
+      ++ s!"once, a write under a fresh id and a sequence keep them so ({r.states} databases)",
+      r.found.isNone && r.status == .passed)]) ++
   let r := explore depth
   let a := explore aheadDepth aheadStart
   let t := explore staleDepth staleStart

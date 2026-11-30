@@ -8,7 +8,7 @@ public import Lanes.Db.Feed
 public import Lanes.Db.Store
 public import Std.Sync.Channel
 
-/-! # Fan-out: an instance's hub (`Db.Hub`) over a feed in the store, woken by a timer or a hint, its sends handed to the connections -/
+/-! # Fan-out: an instance's hub (`Db.Hub`) over a feed in the store, woken by a timer or a hint, which first numbers what was written, its sends handed to the connections -/
 
 @[expose] public section
 
@@ -34,10 +34,19 @@ variable {C W : Type} [DecidableEq C]
 /-- The feed's reads, as calls of a program whose handler is the application's beside the
 feed's, and whose queries take them: a read that is not a query would be a write to the store in
 memory, whose hint would wake the hub to read again. -/
-def reads {Q A : Type} {app : Handler Q A} (f : Feed W) {p : Program (Q ⊕ Feed.Ask) (A ⊕ Feed.Answer W)}
+def reads {Q A : Type} {app : Handler Q A} (f : Feed W) {p : Program (Q ⊕ Feed.Op) (A ⊕ Feed.Answer W)}
     (calls : Calls p) (_same : p.handler = Jobs.beside app f.handler)
-    (_queries : ∀ a, (p.queries (.inr a)).isSome) : Feed.Ask → Async (Option (Feed.Answer W)) :=
-  fun a => return Feed.classify (← calls.call (.inr a))
+    (_queries : ∀ a, (p.queries (.inr (.read a))).isSome) : Feed.Ask → Async (Option (Feed.Answer W)) :=
+  fun a => return Feed.classify (← calls.call (.inr (.read a)))
+
+/-- Number at most `limit` of what waits. It asks first with a read, so that with nothing
+written it writes nothing; what its own write numbers hints the fan-out again, so that more
+waiting is numbered at the next turn. -/
+def sequencer {Q A : Type} {app : Handler Q A} (f : Feed W) {p : Program (Q ⊕ Feed.Op) (A ⊕ Feed.Answer W)}
+    (calls : Calls p) (_same : p.handler = Jobs.beside app f.handler)
+    (_queries : ∀ a, (p.queries (.inr (.read a))).isSome) (limit : Nat) : Async Unit := do
+  if Feed.waits (← calls.call (.inr (.read .waiting))) then
+    discard <| calls.call (.inr (.sequence limit))
 
 def perform (inbox : Std.CloseableChannel (Hub.In C W)) (read : Feed.Ask → Async (Option (Feed.Answer W)))
     (delivery : Delivery C W) (o : Hub.Out C W) : IO Unit :=
@@ -61,11 +70,12 @@ def recover (delivery : Delivery C W) (s : Hub.State C W) (e : IO.Error) : IO (H
     | .ok () | .error _ => pure ()
   return {}
 
-/-- Start the hub: inputs wait in a queue of at most `inbox_max`, and one more is refused. It is
-hinted when `wait` says something was written, and woken every `wake_ms`; a wake or a hint
-already queued is not queued again. -/
+/-- Start the hub: inputs wait in a queue of at most `inbox_max`, and one more is refused. When
+`wait` says something was written, and every `wake_ms`, `sequence` numbers what was written and
+the hub is hinted or woken; a wake or a hint already queued is not queued again. -/
 def start (cfg : Hub.Config) (inbox_max : Nat) (read : Feed.Ask → Async (Option (Feed.Answer W)))
-    (delivery : Delivery C W) (wait : Nat → Async Bool) (wake_ms : Nat) : IO (Fanout C W) := do
+    (sequence : Async Unit) (delivery : Delivery C W) (wait : Nat → Async Bool) (wake_ms : Nat) :
+    IO (Fanout C W) := do
   let inbox ← Std.CloseableChannel.new (some (max 1 inbox_max))
   let stopping ← IO.mkRef false
   let woken ← IO.mkRef false
@@ -94,9 +104,12 @@ def start (cfg : Hub.Config) (inbox_max : Nat) (read : Feed.Ask → Async (Optio
     while !(← stopping.get) do
       let now_ms ← IO.monoMsNow
       if next_ms ≤ now_ms then
+        sequence
         queue woken .wake
         next_ms := now_ms + max 1 wake_ms
-      else if ← wait (next_ms - now_ms) then queue hinted .hint
+      else if ← wait (next_ms - now_ms) then
+        sequence
+        queue hinted .hint
   (background waking).block
   return { inbox, stopping }
 
