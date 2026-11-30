@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import TodoDb
 import Lanes.Testing
+import Lanes.Services.Sqlite.IO.Database
 
 /-!
 The to-do list against a user and the typed store's model (`Lanes/Db/Model.lean`), run by `lake
@@ -12,6 +13,10 @@ test`. The store answers each call with what one run of the handler gives, fails
 the answer; a lost `COMMIT` may have taken effect, or may take effect at any later moment, or
 never, and the model keeps every database consistent with what the system has seen. Check
 before you prove (Lanes rule 5.1).
+
+Then the program on SQLite, chosen as `main` chooses a store from `DATABASE_URL=sqlite:PATH`
+(`Db.Choice.of`): on a file with the migrations of `migrations-sqlite/`, again on the next life
+of the file, and on `sqlite::memory:`.
 
 With the unchecked handler the checker finds a duplicate: the answer to an `add` is lost, the
 actor sends it again, and in a database the answers allow the title is there twice. With the
@@ -114,8 +119,46 @@ def searches : List Find.Search :=
   [{ name := "every transaction keeps the to-dos unique", bounds := { rows_max := some 3, work_max := 200000 }
      run := fun b => found (b.rows_max.getD 3) b.work_max }]
 
+/-- The store `sqlite:PATH` asks for, as `main` would choose it. -/
+def chosen (url : String) (migrations : List (String × String)) : IO (Option Sqlite.Database) := do
+  match Db.Choice.of [] url false "a database" with
+  | .ok (.sqlite path, _) => return some (← Sqlite.Database.open path migrations)
+  | .ok (.memory, _) | .ok (.database, _) | .error _ => return none
+
+def asked : List Request :=
+  [.add 7 "milk", .add 7 "eggs", .add 7 "milk", .add 8 "milk", .complete 7 2, .list 7]
+
+def callAll (db : Sqlite.Database) (rs : List Request) : IO (List (Db.Result Answer)) := do
+  match ← (Db.Store.start db (program true)).block with
+  | .ok calls => rs.mapM fun r => (calls.call r).block
+  | .error problems => throw (IO.userError s!"sqlite: {problems}")
+
+def onSqlite : IO (List (String × Bool)) := do
+  let migrations ← (← System.FilePath.readDir "migrations-sqlite").toList.mapM fun e =>
+    return (e.fileName, ← IO.FS.readFile e.path)
+  let path := (← IO.FS.createTempDir) / "todos.db"
+  let some file ← chosen s!"sqlite:{path}" migrations | return [("sqlite: the URL chooses SQLite", false)]
+  let answers ← callAll file asked
+  let some again ← chosen s!"sqlite:{path}" migrations | return [("sqlite: the URL chooses SQLite", false)]
+  let later ← callAll again [.list 7, .add 7 "tea"]
+  let some memory ← chosen "sqlite::memory:" [] | return [("sqlite: the URL chooses SQLite", false)]
+  let inMemory ← callAll memory [.add 7 "milk", .list 7]
+  let listed : List Todo := [{ id := 2, owner := 7, title := "eggs", done := true }, { id := 1, owner := 7, title := "milk" }]
+  return [
+    ("on SQLite: adds, a title twice, a completion and a list answer as on PostgreSQL",
+      answers == [.committed (.added 1), .committed (.added 2), .committed (.existing 1),
+        .committed (.added 4), .committed .done, .committed (.list listed)]),
+    ("on SQLite: the next life of the file reads what was committed, and gives a new id no earlier call had",
+      match later with
+      | [.committed (.list l), .committed (.added id)] => l == listed && 1024 < id
+      | _ => false),
+    ("on SQLite in memory: the program's table is made, and a to-do added and listed",
+      match inMemory with
+      | [.committed (.added id), .committed (.list [t])] => t.id == id && t.title == "milk"
+      | _ => false) ]
+
 def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
-  let results ← tests (Lanes.Testing.wantsJson args)
+  let results := (← tests (Lanes.Testing.wantsJson args)) ++ (← onSqlite)
   Lanes.Testing.report args (Lanes.Testing.Result.tests results .check ++
     searches.map (·.result))

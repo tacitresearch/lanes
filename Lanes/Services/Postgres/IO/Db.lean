@@ -167,10 +167,10 @@ def create (s : Session) (schema : Schema) (sequences : List Sql.Sequence := [])
   return errors
 
 /-- Run migrations, each the text of a file, in order, statement by statement
-(`Postgres.Sql.statements`); the errors, stopping at the first. -/
+(`Db.MigrationText.statements`); the errors, stopping at the first. -/
 def migrate (s : Session) (files : List String) : Async (List String) := do
   for file in files do
-    for sql in Sql.statements file do
+    for sql in MigrationText.statements file do
       match ← s.exec (.statement { sql }) with
       | .rows _ => pure ()
       | other => return [s!"{sql}: {repr other}"]
