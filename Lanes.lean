@@ -140,6 +140,7 @@ public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Loopback
 public import Lanes.Web.Http.MediaType
 public import Lanes.Web.Http.Multipart
+public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Ops
 public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.Route
