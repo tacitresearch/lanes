@@ -15,7 +15,7 @@ namespace Lanes.Http.Streaming
 /-- A stream's head, once entered, is what its pieces and pulls are tagged with. -/
 theorem Heads.lookup_enter (heads : Heads) (written seq id : Nat) :
     (heads.enter written seq id).lookup seq = some id := by
-  simp [Heads.enter, List.lookup]
+  simp [Heads.enter]
 
 /-- The heads keep only the new one and those of requests not yet written. -/
 theorem Heads.mem_enter {heads : Heads} {written seq id : Nat} {e : Nat × Nat}

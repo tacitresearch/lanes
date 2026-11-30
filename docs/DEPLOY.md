@@ -142,8 +142,10 @@ thread a core, each with its own connections from clients and to PostgreSQL
   as each loop starts, and again every `Client.Config.resolve_ms` (30 s by default) on a thread
   of its own. A lookup that fails keeps the address found before; while none was found, every
   call fails.
-- A deployment whose PostgreSQL has several hosts or `targetSessionAttrs`, or whose server has
-  streams, runs on tasks. A server with TLS, or with `arrive`, is served on loops. The next section applies to it.
+- A deployment whose PostgreSQL has several hosts or `targetSessionAttrs` runs on tasks. A
+  server with TLS, with `arrive` or with streams is served on loops. A stream holds one part at
+  most for a client that reads slowly, and closes when its client has taken nothing for
+  `write_ms`, so the client reconnects with `Last-Event-ID`. The next section applies to it.
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, or
   `lanes: serving on tasks, the relay on a runtime:` and why.
 - The loops are as many as the CPUs the process may use, and at most as many as the pool has

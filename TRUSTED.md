@@ -94,7 +94,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 884 lines\
+`Lanes/Web/IO/Cores.lean`, 912 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 331 lines
@@ -104,7 +104,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
   `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
-  `Direct.replied`, `Ops.front` and `Offload`'s functions return, and reads and ends a
+  `Direct.replied`, `Ops.front`, `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions
+  return, and reads and ends a
   connection, in the clear or through its TLS session, as `Channel.next`, `Channel.drained` and `Channel.settle` return.
 - **Trusted:**
   - *The C.* It reads and writes the bytes it is given, and reports a socket each time it
@@ -140,6 +141,11 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - *The path.* Each core is one `Http.Direct.World`: it has its own gate, with an equal share
     of `maxPending`, and its own ids, a stride of 2^48 apart. Each call it starts is the one
     `Direct.admitted` returned, and each reply it hands the gate is that call's, once.
+  - *Streams.* A stream's head, pieces and pulls enter the core's gate as they are, not through
+    the operators' front or `arrive`, as on tasks. The core keeps each stream's head id with its
+    connection and tells the connection each answer as the event its kind says. After each
+    write, and each time the socket takes what waited, it tells the connection `sent` once the
+    socket holds no byte written.
   - *Deadlines.* Each tick, `tick_ms` apart, a core passes every deadline that has passed to
     its connection or to the gate, breaks a connection whose client has not taken what was
     written for `write_ms`, and closes one that lingered `linger_ms`.
@@ -566,12 +572,12 @@ the store `main` chooses, which makes a driver of each program started on it.
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 160 lines
+`Lanes/Web/IO/Store.lean`, 152 lines
 
 - **Trusted:** `Http.serveStore` and `Db.Calls.handler` run each call the port reads on a task
   of its own and hand its result back as an input, once. A call that throws is answered
-  unknown. `Http.serveCalls` serves on loops exactly when `Http.loopsServe` and the store's
-  `WebStore.loops` say a loop does all that is asked. `Postgres.Typed.Driver.call` throws only
+  unknown. `Http.serveCalls` serves on loops exactly when the store's `WebStore.loops` says a
+  loop does all that is asked. `Postgres.Typed.Driver.call` throws only
   between attempts: what an attempt throws, and what making the call's context throws, it
   catches itself ("The typed store's driver"). `Db.Counts` applies `Tally` to its references
   with `modify`, which Lean makes atomic: on tasks the calls of every task write one reference,
