@@ -27,9 +27,15 @@ theorem finish_start (waiter : α) (p : Pool α) :
 theorem finish_lookup (id : Nat) (p : Pool α) : (finish id p).1 = p.flying.lookup id := rfl
 
 /-- A request whose work let it in enters exactly as the work made it. -/
-theorem classify_enter (outcome : Outcome Q R) (request : Q) :
-    classify outcome = .enter request ↔ outcome = .enter request := by
-  cases outcome <;> simp [classify]
+theorem classify_enter (told : Told (Except R Q)) (request : Q) :
+    classify told = .enter request ↔ told = .done (.ok request) := by
+  cases told with
+  | done result => cases result <;> simp [classify]
+  | failed | expired | stopped | refused => simp [classify]
+
+/-- A thread runs a call's work exactly before the stop and while its waiter waits. -/
+theorem runs_iff (stopped waits : Bool) : runs stopped waits = true ↔ stopped = false ∧ waits = true := by
+  cases stopped <;> cases waits <;> simp [runs]
 
 /-! ## Lemmas on the pool's list -/
 
@@ -96,11 +102,12 @@ private theorem mem_keys_filter {l : List (Nat × α)} {id k : Nat}
 /-! ## The world -/
 
 /-- What a core's calls keep at every step. -/
-def World.Sound (max : Nat) (w : World) : Prop :=
-  w.Bounded max ∧ w.Counted ∧ w.Fresh ∧ w.Once ∧ w.Stopped
+def World.Sound (max threads : Nat) (w : World) : Prop :=
+  w.Bounded max ∧ w.Pooled threads ∧ w.Placed ∧ w.Counted ∧ w.Fresh ∧ w.Once ∧ w.Stopped
 
-theorem World.sound_start (max : Nat) : ({} : World).Sound max := by
-  simp [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
+theorem World.sound_start (max threads : Nat) : ({} : World).Sound max threads := by
+  simp [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted, World.Fresh,
+    World.Once, World.Stopped]
 
 private theorem sound_served {w : World} {r : Nat}
     (ond : (w.pool.flying.map (·.2) ++ w.served).Nodup)
@@ -115,25 +122,30 @@ private theorem sound_served {w : World} {r : Nat}
   · omega
   · have := olt x m; omega
 
-private theorem sound_arrive (max others : Nat) (w : World) (h : w.Sound max) :
-    (step max w (.arrive others)).Sound max := by
-  obtain ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩ := h
+private theorem sound_arrive (max threads others : Nat) (w : World) (h : w.Sound max threads) :
+    (step max threads w (.arrive others)).Sound max threads := by
+  obtain ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩ := h
   cases ht : take w.stopped max (others + w.running.length) with
   | none =>
     simp only [step, ht]
-    dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
-    exact ⟨bounded, by simp only [World.Counted] at *; omega, ⟨knd, rnd, rlt, klt⟩,
+    dsimp only [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted, World.Fresh,
+      World.Once, World.Stopped]
+    exact ⟨bounded, pooled, placed, by simp only [World.Counted] at *; omega, ⟨knd, rnd, rlt, klt⟩,
       sound_served ond olt rfl, stopped⟩
   | some n =>
     have ⟨hs, room⟩ := (take_isSome w.stopped max (others + w.running.length)).mp (by simp [ht])
     simp only [step, ht, start]
-    dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
+    dsimp only [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted, World.Fresh,
+      World.Once, World.Stopped]
     have notRun : w.pool.next ∉ w.running := fun m => by have := rlt _ m; omega
     have notKey : w.pool.next ∉ w.pool.flying.map (·.1) := fun m => by have := klt _ m; omega
     have fresh : w.arrived ∉ w.pool.flying.map (·.2) ++ w.served := fun m => by
       have := olt _ m; omega
-    refine ⟨?_, ?_, ⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_⟩, ?_⟩
+    refine ⟨?_, pooled, ?_, ?_, ⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_⟩, ?_⟩
     · simp only [List.length_cons]; omega
+    · simp only [World.Placed] at placed
+      simp only [List.append_assoc, List.singleton_append]
+      exact (placed.cons _).trans List.perm_middle.symm
     · simp only [World.Counted, List.length_cons] at *; omega
     · simp only [List.map_cons, List.nodup_cons]; exact ⟨notKey, knd⟩
     · exact List.nodup_cons.mpr ⟨notRun, rnd⟩
@@ -154,6 +166,35 @@ private theorem sound_arrive (max others : Nat) (w : World) (h : w.Sound max) :
       · have := olt r m; omega
     · simp [hs]
 
+private theorem sound_begin (max threads others : Nat) (w : World) (h : w.Sound max threads) :
+    (step max threads w (.begin others)).Sound max threads := by
+  obtain ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, klt⟩, once, stopped⟩ := h
+  cases hq : w.queued with
+  | nil =>
+    simp only [step, hq]
+    exact ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, klt⟩, once, stopped⟩
+  | cons id rest =>
+    simp only [World.Placed, hq, List.cons_append] at placed
+    by_cases full : threads ≤ others + w.started.length
+    · simp only [step, hq, full, ↓reduceIte]
+      exact ⟨bounded, pooled, by simpa [World.Placed, hq] using placed, counted,
+        ⟨knd, rnd, rlt, klt⟩, once, stopped⟩
+    · by_cases r : runs w.stopped (decide (id ∈ w.pool.flying.map (·.1))) = true
+      · simp only [step, hq, full, r, ↓reduceIte]
+        dsimp only [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted,
+          World.Fresh, World.Once, World.Stopped]
+        refine ⟨bounded, ?_, placed.trans List.perm_middle.symm, counted, ⟨knd, rnd, rlt, klt⟩,
+          once, stopped⟩
+        simp only [List.length_cons]; omega
+      · simp only [step, hq, full, r, ↓reduceIte]
+        dsimp only [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted,
+          World.Fresh, World.Once, World.Stopped]
+        have erased : (w.running.erase id).Perm (rest ++ w.started) := by
+          simpa using placed.erase id
+        refine ⟨?_, pooled, erased, counted,
+          ⟨knd, rnd.erase id, fun i m => rlt i (List.mem_of_mem_erase m), klt⟩, once, stopped⟩
+        exact Nat.le_trans (List.length_erase_le ..) bounded
+
 private theorem sound_take {w : World} {id : Nat} {r : Nat} {served : List Nat}
     (ond : (w.pool.flying.map (·.2) ++ served).Nodup)
     (olt : ∀ x ∈ w.pool.flying.map (·.2) ++ served, x < w.arrived)
@@ -165,34 +206,40 @@ private theorem sound_take {w : World} {id : Nat} {r : Nat} {served : List Nat}
     ((perm_filter knd h).append_right served).trans List.perm_middle.symm
   exact ⟨perm.nodup_iff.mp ond, fun x m => olt x (perm.mem_iff.mpr m)⟩
 
-private theorem sound_done (max : Nat) (w : World) (id : Nat) (outcome : Outcome Unit Unit)
-    (h : w.Sound max) : (step max w (.done id outcome)).Sound max := by
-  obtain ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, once, stopped⟩ := h
-  by_cases hr : id ∈ w.running
-  · simp only [step, hr, not_true_eq_false, ↓reduceIte]
-    dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
-    refine ⟨?_, counted, ⟨knd, rnd.erase id, fun i m => rlt i (List.mem_of_mem_erase m), klt⟩,
-      once, stopped⟩
-    have := List.length_erase_of_mem hr
-    have := List.length_pos_of_mem hr
-    simp only [World.Bounded] at bounded; omega
-  · simp only [step, hr, not_false_eq_true, ↓reduceIte]
-    exact ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, once, stopped⟩
+private theorem sound_done (max threads : Nat) (w : World) (id : Nat) (outcome : Outcome Unit)
+    (h : w.Sound max threads) : (step max threads w (.done id outcome)).Sound max threads := by
+  obtain ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, klt⟩, once, stopped⟩ := h
+  by_cases hs : id ∈ w.started
+  · simp only [step, hs, not_true_eq_false, ↓reduceIte]
+    dsimp only [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted, World.Fresh,
+      World.Once, World.Stopped]
+    simp only [World.Placed] at placed
+    have nd : (w.queued ++ w.started).Nodup := placed.nodup_iff.mp rnd
+    have notQ : id ∉ w.queued := fun m => (List.nodup_append.mp nd).2.2 id m id hs rfl
+    have erased : (w.running.erase id).Perm (w.queued ++ w.started.erase id) := by
+      rw [← List.erase_append_right _ notQ]; exact placed.erase id
+    refine ⟨?_, ?_, erased, counted,
+      ⟨knd, rnd.erase id, fun i m => rlt i (List.mem_of_mem_erase m), klt⟩, once, stopped⟩
+    · exact Nat.le_trans (List.length_erase_le ..) bounded
+    · exact Nat.le_trans (List.length_erase_le ..) pooled
+  · simp only [step, hs, not_false_eq_true, ↓reduceIte]
+    exact ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, klt⟩, once, stopped⟩
 
-private theorem sound_land (max : Nat) (w : World) (h : w.Sound max) :
-    (step max w .land).Sound max := by
-  obtain ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩ := h
+private theorem sound_land (max threads : Nat) (w : World) (h : w.Sound max threads) :
+    (step max threads w .land).Sound max threads := by
+  obtain ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩ := h
   cases hl : w.landed with
   | nil =>
     simp only [step, hl]
-    exact ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩
+    exact ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩
   | cons head rest =>
     obtain ⟨id, outcome⟩ := head
     cases hk : w.pool.flying.lookup id with
     | none =>
       simp only [step, hl, finish, hk]
-      dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
-      exact ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩
+      dsimp only [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted,
+        World.Fresh, World.Once, World.Stopped]
+      exact ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩
     | some r =>
       have len := length_filter knd hk
       have once := sound_take ond olt knd hk
@@ -201,82 +248,112 @@ private theorem sound_land (max : Nat) (w : World) (h : w.Sound max) :
         fun k m => klt k (mem_keys_filter m).1
       have stopped' : w.stopped = true → w.pool.flying.filter (·.1 != id) = [] := fun s => by
         simp [stopped s]
-      cases outcome <;>
-        simp only [step, hl, finish, hk, classify] <;>
-        dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once,
-          World.Stopped] <;>
-        exact ⟨bounded, by simp only [World.Counted] at *; omega, ⟨knd', rnd, rlt, klt'⟩,
-          once, stopped'⟩
+      simp only [step, hl, finish, hk]
+      dsimp only [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted,
+        World.Fresh, World.Once, World.Stopped]
+      exact ⟨bounded, pooled, placed, by simp only [World.Counted] at *; omega,
+        ⟨knd', rnd, rlt, klt'⟩, once, stopped'⟩
 
-private theorem sound_expire (max : Nat) (w : World) (id : Nat) (h : w.Sound max) :
-    (step max w (.expire id)).Sound max := by
-  obtain ⟨bounded, counted, ⟨knd, rnd, rlt, krun⟩, ⟨ond, olt⟩, stopped⟩ := h
+private theorem sound_expire (max threads : Nat) (w : World) (id : Nat) (h : w.Sound max threads) :
+    (step max threads w (.expire id)).Sound max threads := by
+  obtain ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, krun⟩, ⟨ond, olt⟩, stopped⟩ := h
   cases hl : w.pool.flying.lookup id with
   | none =>
     simp only [step, finish, hl]
-    dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
-    exact ⟨bounded, counted, ⟨knd, rnd, rlt, krun⟩, ⟨ond, olt⟩, stopped⟩
+    dsimp only [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted, World.Fresh,
+      World.Once, World.Stopped]
+    exact ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, krun⟩, ⟨ond, olt⟩, stopped⟩
   | some r =>
     have len := length_filter knd hl
     simp only [step, finish, hl]
-    dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
-    refine ⟨bounded, by simp only [World.Counted] at *; omega,
+    dsimp only [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted, World.Fresh,
+      World.Once, World.Stopped]
+    refine ⟨bounded, pooled, placed, by simp only [World.Counted] at *; omega,
       ⟨knd.sublist (keys_filter_sub (id := id)), rnd, rlt, fun k m => krun k (mem_keys_filter m).1⟩,
       sound_take ond olt knd hl, fun s => by simp [stopped s]⟩
 
-private theorem sound_stop (max : Nat) (w : World) (h : w.Sound max) :
-    (step max w .stop).Sound max := by
-  obtain ⟨bounded, counted, ⟨knd, rnd, rlt, krun⟩, ⟨ond, olt⟩, _⟩ := h
+private theorem sound_stop (max threads : Nat) (w : World) (h : w.Sound max threads) :
+    (step max threads w .stop).Sound max threads := by
+  obtain ⟨bounded, pooled, placed, counted, ⟨knd, rnd, rlt, krun⟩, ⟨ond, olt⟩, _⟩ := h
   have perm : (w.pool.flying.map (·.2) ++ w.served).Perm
       ((w.pool.flying.map (·.2)).reverse ++ w.served) :=
     (List.reverse_perm _).symm.append_right _
   simp only [step, drop]
-  dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
-  refine ⟨bounded, by simp only [World.Counted, List.length_map, List.length_nil] at *; omega,
+  dsimp only [World.Sound, World.Bounded, World.Pooled, World.Placed, World.Counted, World.Fresh,
+    World.Once, World.Stopped]
+  refine ⟨bounded, pooled, placed,
+    by simp only [World.Counted, List.length_map, List.length_nil] at *; omega,
     ⟨by simp, rnd, rlt, by simp⟩, ⟨?_, ?_⟩, fun _ => rfl⟩
   · simpa using perm.nodup_iff.mp ond
   · intro r m
     exact olt r (perm.mem_iff.mpr (by simpa using m))
 
-theorem World.sound_step (max : Nat) (w : World) (event : Event) (h : w.Sound max) :
-    (step max w event).Sound max := by
+theorem World.sound_step (max threads : Nat) (w : World) (event : Event)
+    (h : w.Sound max threads) : (step max threads w event).Sound max threads := by
   cases event with
-  | arrive others => exact sound_arrive max others w h
-  | done id outcome => exact sound_done max w id outcome h
-  | land => exact sound_land max w h
-  | expire id => exact sound_expire max w id h
-  | stop => exact sound_stop max w h
+  | arrive others => exact sound_arrive max threads others w h
+  | begin others => exact sound_begin max threads others w h
+  | done id outcome => exact sound_done max threads w id outcome h
+  | land => exact sound_land max threads w h
+  | expire id => exact sound_expire max threads w id h
+  | stop => exact sound_stop max threads w h
 
-/-- In every run of a core's calls, at most `max` calls' work runs, every request that reached
-the core is counted, each call has a number of its own, each request is served once at most and
-with its own call's result, and after the stop no request waits for a call. -/
-theorem World.sound_run (max : Nat) (events : List Event) :
-    (events.foldl (step max) {}).Sound max := by
-  suffices ∀ w : World, w.Sound max → (events.foldl (step max) w).Sound max from
-    this _ (World.sound_start max)
+/-- In every run of a core's calls, at most `max` calls wait or run and at most `threads` run,
+each waits for a thread or runs, every request that reached the core is counted, each call has a
+number of its own, each request is served once at most and with its own call's result, and
+after the stop no request waits for a call. -/
+theorem World.sound_run (max threads : Nat) (events : List Event) :
+    (events.foldl (step max threads) {}).Sound max threads := by
+  suffices ∀ w : World, w.Sound max threads → (events.foldl (step max threads) w).Sound max threads
+    from this _ (World.sound_start max threads)
   induction events with
   | nil => exact fun _ h => h
-  | cons e es ih => exact fun w h => ih _ (World.sound_step max w e h)
+  | cons e es ih => exact fun w h => ih _ (World.sound_step max threads w e h)
 
-/-- After the stop no request enters. -/
-theorem World.step_stopsEntry (max : Nat) (w : World) (event : Event) (h : w.Sound max) :
-    World.StopsEntry w (step max w event) := by
+/-- After the stop no result is delivered. -/
+theorem World.step_stopsEntry (max threads : Nat) (w : World) (event : Event)
+    (h : w.Sound max threads) : World.StopsEntry w (step max threads w event) := by
   intro s
-  have empty := h.2.2.2.2 s
+  have empty := h.2.2.2.2.2.2 s
   cases event with
   | arrive others =>
     cases ht : take w.stopped max (others + w.running.length) with
     | none => simp [step, ht]
     | some n => simp [take, s] at ht
+  | begin others =>
+    cases hq : w.queued with
+    | nil => simp [step, hq]
+    | cons id rest =>
+      simp only [step, hq]
+      split <;> (try split) <;> rfl
   | stop => rfl
   | expire id => simp only [step, finish, empty, List.lookup]
   | done id outcome =>
-    by_cases hr : id ∈ w.running
+    by_cases hr : id ∈ w.started
     · simp [step, hr]
     · simp [step, hr]
   | land =>
     cases hl : w.landed with
     | nil => simp [step, hl]
     | cons head rest => simp [step, hl, finish, empty]
+
+/-- A thread starts no work after the stop, nor for a call whose waiter no longer waits: what
+`begin` starts was started before, or is a call that waits, before the stop. -/
+theorem World.begin_waits (max threads others : Nat) (w : World) {id : Nat}
+    (m : id ∈ (step max threads w (.begin others)).started) :
+    id ∈ w.started ∨ (w.stopped = false ∧ id ∈ w.pool.flying.map (·.1)) := by
+  cases hq : w.queued with
+  | nil => simp only [step, hq] at m; exact .inl m
+  | cons first rest =>
+    simp only [step, hq] at m
+    split at m
+    · exact .inl m
+    · split at m
+      · rename_i r
+        rcases List.mem_cons.mp m with rfl | m
+        · have := (runs_iff _ _).mp r
+          exact .inr ⟨this.1, by simpa using this.2⟩
+        · exact .inl m
+      · exact .inl m
 
 end Lanes.Http.Offload

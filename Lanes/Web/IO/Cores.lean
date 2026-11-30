@@ -576,10 +576,12 @@ def land (core : Core Q A) : BaseIO Unit := do
     let (waiter, calls) := Offload.finish id (← core.calls.get)
     core.calls.set calls
     let some (answer, _) := waiter | continue
-    match Offload.classify (Offload.outcome result) with
+    match Offload.classify (Offload.outcome result).told with
     | .enter request => core.todo (.arrive request answer)
     | .answer response => answer response
     | .fail => answer unprepared
+    | .expire => answer timedOut
+    | .refuse => answer busy
 
 /-- Answer `504` each request whose call has waited past its deadline; its call's result is
 dropped when it comes. -/
