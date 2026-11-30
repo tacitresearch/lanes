@@ -187,18 +187,27 @@ def execAll (s : Session) (what : String) (sqls : List (String × Array Value)) 
       return [s!"{what}: {sql}: {message} ({code})"]
   return []
 
-/-- In one `BEGIN IMMEDIATE` transaction: the table of migrations, the migrations not yet run,
-each recorded, the table of ids, and for a database in memory the program's tables not there.
+/-- In one `BEGIN IMMEDIATE` transaction: the table of migrations, the steps `Store.migrationSteps`
+gives (the start refused if a migration that ran has changed), the table of ids, and for a database in memory the program's tables not there.
 The errors, if any; a transaction with an error is rolled back. -/
 def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (List String) := do
   if let .error message _ ← s.exec (.begin false) then return [s!"BEGIN: {message}"]
-  let applied ← match ← s.exec (.statement { sql := Store.migrationsCreate }), ← s.exec (.statement { sql := Store.migrationsRead }) with
-    | .rows _, .rows names => pure (some (Store.migrationsRun names))
-    | .rows _, .error .. | .error .., .rows _ | .error .., .error .. => pure none
-  let mut errors := if applied.isNone then ["the table of migrations could not be read"] else []
-  for (name, text) in MigrationText.pending (applied.getD []) db.migrations do
-    if errors.isEmpty then
-      errors ← execAll s name ((MigrationText.statements text).map (·, #[]) ++ [(Store.migrationsRecord, #[Value.text name])])
+  let steps ← match ← s.exec (.statement { sql := Store.migrationsCreate }), ← s.exec (.statement { sql := Store.hashColumnQuery }) with
+    | .rows _, .rows answer =>
+      match Store.hashColumn answer with
+      | some column =>
+        match ← s.exec (.statement { sql := Store.migrationsRead column }) with
+        | .rows rows => pure (Store.migrationSteps column rows db.migrations)
+        | .error message _ => pure (.error [s!"the migrations run: {message}"])
+      | none => pure (.error ["the table of migrations: an answer not of its shape"])
+    | .rows _, .error message _ | .error message _, .rows _ | .error message _, .error .. =>
+      pure (.error [s!"the table of migrations: {message}"])
+  let mut errors := match steps with
+    | .ok _ => []
+    | .error why => why
+  if let .ok todo := steps then
+    for (what, sql, params) in todo do
+      if errors.isEmpty then errors ← execAll s what [(sql, params)]
   if errors.isEmpty then
     let made := (Sql.create Store.idsTable (ifAbsent := true))
       ++ (if memory db.path then schema.flatMap (Sql.create · (ifAbsent := true)) else [])

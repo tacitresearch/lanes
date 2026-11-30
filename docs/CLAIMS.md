@@ -356,6 +356,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## SQLite
 
+- SQLite refuses to start, running no migration, when the text of a recorded migration is not the text whose SHA-256 was recorded for it, and names it, by `Db.Migration.plan` as PostgreSQL does. A file whose migrations ran before hashes were recorded gets the column, and the hash of each text as it is, unchecked, at its next start. tested: `Tests/Sqlite/Store.lean`. trusted: "SQLite as a store"
 - An attempt on SQLite of a transaction with no operation sends nothing: it ends as the transaction's run on any database ends, and that run leaves the database as it was. Any other attempt begins with `BEGIN`, then the statement of the transaction's first operation, which the schema admits. proved: `Lanes.Sqlite.Sql.start_done`, `Lanes.Sqlite.Sql.start_committed`, `Lanes.Sqlite.Sql.start_aborted`, `Lanes.Sqlite.Sql.start_first`. tested: `Tests/Sqlite/Sql.lean`
 - An attempt on SQLite that sent `BEGIN` ends committed only by an answer of rows to its `COMMIT`, and no stage an attempt reaches waits for a `ROLLBACK` of an attempt that committed. proved: `Lanes.Sqlite.Stage.next_committed`, `Lanes.Sqlite.Stage.next_open`, `Lanes.Sqlite.Stage.begin_open`. trusts: "SQLite's binding"
 - An attempt on SQLite whose `COMMIT` was sent is tried again only when SQLite answered the `COMMIT` busy; any other error then is `unknown`. proved: `Lanes.Sqlite.Sql.committed_retried`. trusts: "SQLite"

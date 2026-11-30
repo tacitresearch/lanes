@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Sqlite.IO.Database
+import Lanes.Lib.Crypto.Digest
 import Tests.MemoryStore
 import Tests.Oracle.Service.Db
 
@@ -187,7 +188,51 @@ def served : IO (List (String × Bool)) := do
       (running.served matches .tasks _) && added == (200, "1") && read == (200, "1")),
     ("sqlite store: its calls are counted", tally.calls == 1 && tally.committed == 1) ]
 
+def recordedIn (db : Sqlite.Database) : IO (Option (Array (Array Sqlite.Value))) := do
+  match ← (db.onConnection fun s => s.exec (.statement { sql := "SELECT name, sha256 FROM lanes_migrations ORDER BY name" })).block with
+  | some (.rows rows) => return some rows
+  | some (.error ..) | none => return none
+
+/-- Each arm of the plan of a start's migrations (`Db.Migration.plan`), on a file. -/
+def hashes : IO (List (String × Bool)) := do
+  let counts := Tests.Contract.counts.table
+  let m1 := ("0001_counts.sql", migration counts)
+  let m2 := ("0002_extra.sql", "CREATE TABLE extra (k INTEGER NOT NULL PRIMARY KEY) STRICT;\n")
+  let edited := (m1.1, m1.2 ++ "-- changed\n")
+  let path ← tempFile "hashes.db"
+  let first ← started (← Sqlite.Database.open path [m1]) program
+  let recorded ← recordedIn (← Sqlite.Database.open path [m1])
+  let again ← started (← Sqlite.Database.open path [m1]) program
+  let changed ← started (← Sqlite.Database.open path [edited]) program
+  let added ← started (← Sqlite.Database.open path [m1, m2]) program
+  let both ← recordedIn (← Sqlite.Database.open path [m1, m2])
+  -- A file whose migrations ran before hashes were recorded.
+  let old ← tempFile "old.db"
+  let s ← Sqlite.Session.open old 0
+  for sql in ["CREATE TABLE lanes_migrations (name TEXT COLLATE BINARY NOT NULL PRIMARY KEY) STRICT",
+      s!"INSERT INTO lanes_migrations (name) VALUES ('{m1.1}')"] ++ Sqlite.Sql.create counts do
+    discard <| s.exec (.statement { sql })
+  let filled ← started (← Sqlite.Database.open old [m1]) program
+  let filledHash ← recordedIn (← Sqlite.Database.open old [m1])
+  let oldChanged ← started (← Sqlite.Database.open old [edited]) program
+  let hashOf := fun (m : String × String) => Sqlite.Value.text (Sha256.hexOf m.2)
+  return [
+    ("sqlite migrations: a migration run is recorded with the hash of its text",
+      (first matches .ok _) && recorded == some #[#[.text m1.1, hashOf m1]]),
+    ("sqlite migrations: a start with the texts that ran runs none again", again matches .ok _),
+    ("sqlite migrations: a start whose migration that ran has changed is refused, naming it",
+      problemsOf changed == [Db.Migration.editedMessage m1.1]),
+    ("sqlite migrations: a new migration runs, and is recorded with its hash",
+      (added matches .ok _) && both == some #[#[.text m1.1, hashOf m1], #[.text m2.1, hashOf m2]]),
+    ("sqlite migrations: a file from before hashes gets the column, and the hash of the text as it is",
+      (filled matches .ok _) && filledHash == some #[#[.text m1.1, hashOf m1]]),
+    ("sqlite migrations: then a change to that migration is refused",
+      problemsOf oldChanged == [Db.Migration.editedMessage m1.1]),
+    ("sqlite migrations: a record not of a name and a hash, or a column count not 0 or 1, is refused",
+      (Sqlite.Store.migrationSteps true #[#[.int 1, .null]] [] matches .error _)
+        && Sqlite.Store.hashColumn #[#[.int 2]] == none) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← locked) ++ (← served)
+  return (← tables) ++ (← ids) ++ (← locked) ++ (← served) ++ (← hashes)
 
 end Tests.Sqlite.Store

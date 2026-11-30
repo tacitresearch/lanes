@@ -6,13 +6,16 @@ module
 
 public import Lanes.Services.Sqlite.Sql
 public import Lanes.Db.Txn
+public import Lanes.Db.Migration
+public import Lanes.Lib.Crypto.Digest
 
 /-!
 What SQLite as a store decides, pure, so that `Lanes/Services/Sqlite/IO/Database.lean` only
 performs (rule 3.9).
 
 - **Two tables of the store's own**, which belong to no schema and `tablesDiff` leaves out:
-  `lanes_migrations`, the migrations run, and `lanes_ids`, the store's one source of ids.
+  `lanes_migrations`, the migrations run with the hash of each one's text (`migrationSteps`, which
+  refuses a start when a migration that ran has changed), and `lanes_ids`, the store's one source of ids.
 - **Ids.** `lanes_ids` holds one row: the first id no call was given. `take` moves it past a
   block in a transaction of its own, which commits before any id of the block is given, so no
   block is given twice in any life of a file. A database in memory begins it where `seed` says.
@@ -31,17 +34,49 @@ open Lanes.Db
 def migrationsTable : String := "lanes_migrations"
 
 def migrationsCreate : String :=
-  s!"CREATE TABLE IF NOT EXISTS {migrationsTable} (name TEXT COLLATE BINARY NOT NULL PRIMARY KEY) STRICT"
+  s!"CREATE TABLE IF NOT EXISTS {migrationsTable} (name TEXT COLLATE BINARY NOT NULL PRIMARY KEY, sha256 TEXT) STRICT"
 
-def migrationsRead : String := s!"SELECT name FROM {migrationsTable}"
+/-- Whether the table of migrations has the column of hashes: a file whose migrations ran before
+hashes were recorded has none. -/
+def hashColumnQuery : String :=
+  s!"SELECT count(*) FROM pragma_table_info('{migrationsTable}') WHERE name = 'sha256'"
 
-def migrationsRecord : String := s!"INSERT INTO {migrationsTable} (name) VALUES (?1)"
+def hashColumn (rows : Array (Array Value)) : Option Bool :=
+  match rows.toList.map (·.toList) with
+  | [[Value.int 1]] => some true
+  | [[Value.int 0]] => some false
+  | _ => none
 
-/-- The names a reply to `migrationsRead` gives. -/
-def migrationsRun (rows : Array (Array Value)) : List String :=
-  rows.toList.filterMap fun row => match row.toList with
-    | [.text name] => some name
+def migrationsRead (hashColumn : Bool) : String :=
+  s!"SELECT name, {if hashColumn then "sha256" else "NULL"} FROM {migrationsTable}"
+
+/-- Each migration recorded, with its hash if one was recorded; `none` if a row is not of that
+shape. -/
+def recordedOf (rows : Array (Array Value)) : Option (List (String × Option String)) :=
+  rows.toList.mapM fun row => match row.toList with
+    | [.text name, .text hash] => some (name, some hash)
+    | [.text name, .null] => some (name, none)
     | _ => none
+
+/-- What a start sends for its migrations (`Db.Migration.plan`), each statement with what it is
+and its parameters: the column of hashes if it is missing, the hash of each migration recorded
+without one, then each migration not yet run and its record. Or why the start is refused. -/
+def migrationSteps (hashColumn : Bool) (rows : Array (Array Value)) (files : List (String × String)) :
+    Except (List String) (List (String × String × Array Value)) :=
+  match recordedOf rows with
+  | none => .error [s!"{migrationsTable} holds a row not of a name and a hash"]
+  | some recorded =>
+    match Migration.plan Sha256.hexOf recorded files with
+    | .refused why => .error why
+    | .run fill pending =>
+      .ok ((if hashColumn then [] else
+          [("the hash column", s!"ALTER TABLE {migrationsTable} ADD COLUMN sha256 TEXT", #[])])
+        ++ fill.map (fun (name, hash) =>
+          (name, s!"UPDATE {migrationsTable} SET sha256 = ?2 WHERE name = ?1", #[.text name, .text hash]))
+        ++ pending.flatMap fun (name, text) =>
+          (MigrationText.statements text).map (fun sql => (s!"{name}: {sql}", sql, #[]))
+            ++ [(name, s!"INSERT INTO {migrationsTable} (name, sha256) VALUES (?1, ?2)",
+              #[.text name, .text (Sha256.hexOf text)])])
 
 /-! ## Ids -/
 
