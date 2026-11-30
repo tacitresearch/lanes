@@ -61,7 +61,10 @@ opaque port (socket : UInt32) : BaseIO UInt16
 @[extern "lanes_loop_peer"]
 opaque peer (socket : UInt32) : BaseIO ByteArray
 
-/-- The next connection waiting, or `failed` when none is or it cannot be taken now. -/
+/-- What `accept` answers when the system could not give a connection. -/
+def unaccepted : UInt32 := 0xFFFFFFFE
+
+/-- The next connection waiting, `failed` when none is, or `unaccepted`. -/
 @[extern "lanes_loop_accept"]
 opaque accept (listener : UInt32) : BaseIO UInt32
 
@@ -69,16 +72,9 @@ opaque accept (listener : UInt32) : BaseIO UInt32
 @[extern "lanes_loop_pipe"]
 opaque pipe : BaseIO UInt64
 
-/-- What a pipe did with a socket given to its writing end. -/
-inductive Give where
-  | taken
-  | full
-  /-- The pipe cannot be written. -/
-  | broken
-  deriving Inhabited
-
+/-- Whether the pipe, by its writing end, took `socket`. -/
 @[extern "lanes_loop_give"]
-opaque give (pipe socket : UInt32) : BaseIO Give
+opaque give (pipe socket : UInt32) : BaseIO Bool
 
 /-- The next socket given through the pipe, by its reading end: `failed` when none waits, or
 `ended`. -/

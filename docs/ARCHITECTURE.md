@@ -72,7 +72,7 @@ An application whose system is more than the relay runs its actors on the same c
 (`Http.serveSystem`, `Http.serveActors`): each loop's thread is also a core of
 `Lanes/Runtime/IO/Cores.lean`, each actor lives on one core, and a message, an input or a
 response for another core crosses through that core's bounded mailbox (`Lanes.Mailbox`). Where
-its requests stream or may switch protocols, where it reads actors' states (`Http.serve`'s
+its requests may switch protocols, where it reads actors' states (`Http.serve`'s
 `view`), or where it calls `Http.serve` itself, its actors run on the runtime on tasks, behind
 the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`); issue #559 lists what is
 to move. So does a handler's
@@ -112,7 +112,11 @@ A store is behind an interface.
   calls (`Lanes/Web/IO/Jobs.lean`).
 - Hot rows (`Lanes/Db/HotRows.lean`, issue #545) is a pure machine by which a process runs the
   calls of one key one at a time and the calls queued behind them as one transaction, and the
-  program of batches a store runs for it (`HotRows.program`). No server serves it yet.
+  program of batches a store runs for it (`HotRows.program`). `Http.serveHotRows` serves a
+  program so, given the key of each request (`HotRows.Config`): on loops each key belongs to the
+  core its hash names (`HotRows.owner`), and a call for another core's key, and its answer back,
+  cross through the cores' mailboxes (`Lanes.Mailbox`); on tasks every key's state is one
+  reference (`HotRows.tasks`). `Lanes/Web/IO/HotRows.lean`.
 - An application is generic in its store, and only its `main` names one.
 - Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
   record of every caller and every process.

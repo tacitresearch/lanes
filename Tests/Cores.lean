@@ -270,8 +270,8 @@ def witnesses : Nat := 13
 
 /-- The check with `inputs` inputs and one restart: whether it passed with every witness, and
 how many states it saw. -/
-def check (inputs : Nat) : Bool × Nat :=
-  let r := search (cores inputs 1) properties { maxStates := 4000000 }
+def check (inputs : Nat) (maxStates : Nat := 4000000) : Bool × Nat :=
+  let r := search (cores inputs 1) properties { maxStates }
   (r.ok && r.witnesses.length == witnesses, r.states)
 
 def tests : List (String × Bool) :=

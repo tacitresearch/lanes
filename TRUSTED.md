@@ -63,11 +63,11 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 97 lines
+`Lanes/Web/IO/Actors.lean`, 94 lines
 
 - **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
-  whose wake is the loop's pipe. `Http.serveSystem` serves on loops unless the server streams or
-  a request may switch protocols, and then on tasks.
+  whose wake is the loop's pipe. `Http.serveSystem` serves on loops unless a request may switch
+  protocols, and then on tasks.
 - **Trusted:**
   - An admitted input goes to its actor's core by `Cores.Host.input`, on the thread of the core
     whose gate admitted it. One for an actor of that core arrives at once, with no bound but the
@@ -165,17 +165,17 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1040 lines\
-`Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
+`Lanes/Web/IO/Cores.lean`, 1063 lines\
+`Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 331 lines
+`native/loop.c`, 345 lines
 
 - **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
   for `Http.serveCores` an application whose logic is a handler, for `Http.serveActors` a host
   of actors. The C binds
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
-  `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
+  `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
   `Direct.replied`, `Ops.front`, `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions
   return, and reads and ends a
@@ -191,11 +191,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     its operators, and what `serveCores` was given.
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
     `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
-    writes what it gave, before the pipe has it, and takes back one the pipe did not take; a
-    core alone writes what it closed. A connection reaches its core as its socket's number
+    writes a core's count, `offered` before the pipe has the connection and what `settle`
+    returns when the pipe refused it, as a taken connection keeps the count
+    (`Acceptor.settle_taken`); a core alone writes what it closed. A connection reaches its
+    core as its socket's number
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
-    acceptor accepts until no connection can be taken.
+    acceptor accepts until none waits, the system gives none or it took `accepts_max`.
   - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` its
     client) is a job in one queue of the cores, `Cores.Shared.jobs`, which `offloadThreads`
     threads take in turn. A job is given the work, a reference for its outcome, the call's
@@ -239,7 +241,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - *Deadlines.* Each tick, `tick_ms` apart, a core passes every deadline that has passed to
     its connection or to the gate, breaks a connection whose client has not taken what was
     written for `write_ms`, and closes one that lingered `linger_ms`.
-  - *Stop.* The acceptor sees the server stop within `tick_ms`, closes the listening socket
+  - *Stop.* The acceptor looks whether the server stops before each wake, and closes the listening socket
     and its ends of the pipes. A core that sees the server stop, at its next tick, answers
     every request in flight `503`, tells every connection, and closes each connection it
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
@@ -247,8 +249,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     could not start threw, after the cores that did have ended.
 - **Not tested:** a client that does not take what is written (`write_ms`), the wait of
   `linger_ms`, a socket still readable after 16 reads in a turn, an answer for an earlier use
-  of a socket's number, a pipe that is full, a process with no file left for a connection, and
-  a connection given to a core between the stop and the end of its pipe.
+  of a socket's number, a process with no file left for a connection, and
+  that a core's count is published before, not after, its pipe has the connection.
 
 ### Waiting for a stop signal
 
@@ -266,7 +268,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 126 lines
+`Lanes/Web/IO/Ops.lean`, 130 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
@@ -677,6 +679,25 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   catches itself ("The typed store's driver"). `Http.serveProgram` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
   with `modify`, which Lean makes atomic: on tasks the calls of every task write one reference,
   and on loops each core writes its own (`Counts.part`), which `read` adds.
+
+### Hot rows served
+
+`Lanes/Web/IO/HotRows.lean`, 206 lines
+
+- **Trusted:** it performs each `HotRows.Act` that `HotRows.State.arrive` and
+  `HotRows.State.finish` give, once, and steps a key's state only with what the store answered
+  its running batch. On tasks the state is one reference stepped with `modifyGet`, which Lean
+  makes atomic, and a key's batches run one after another on one task; a batch whose call
+  throws is answered unknown. On loops a key's state is stepped by its owner core's thread
+  alone (`HotRows.owner`), a store's reply is taken up only after its call, `ready` or `tick`
+  has returned, and a call or an answer for another core crosses through that core's
+  `Lanes.Mailbox` of calls or of answers, one past `maxPending` refused (a call answered
+  `failed unavailable`) or dropped (an answer, whose request the gate answers `504`).
+- **Tested:** `Tests/HotRowsLive.lean`: batching, refusal and a store that throws on tasks;
+  on two loops, with a store that holds each call until its core's tick, that every batch of a
+  key runs on its owner core, that queued calls run as one batch and that a full queue refuses;
+  and requests at once for one row on the store in memory and on PostgreSQL. A mailbox past its
+  bound is not tested.
 
 ### The store in memory
 
