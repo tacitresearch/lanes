@@ -298,39 +298,56 @@ where
     | 0 => [#v[]]
     | n + 1 => (Sample.sample p : List Int64).flatMap fun i => (blocks n).map (·.push i)
 
-/-- The values an operation names, with their table and column. -/
-def namedBy (o : Op) : List (String × Nat × Value) :=
+/-- The values an operation names, with their table and column; of a row written, only its key's
+when `keys`. -/
+def namedBy (keys : Bool) (o : Op) : List (String × Nat × Value) :=
   match o with
   | .get t k | .delete t k => k.zipIdx.map fun (v, i) => (t.name, i, v)
   | .scan s => s.conds.map fun (i, c) => (s.table.name, i, c.value)
-  | .insert t r | .update t r | .upsert t r => r.zipIdx.map fun (v, i) => (t.name, i, v)
+  | .insert t r | .update t r | .upsert t r =>
+    ((r.zipIdx.filter fun (_, i) => !keys || i < t.key)).map fun (v, i) => (t.name, i, v)
 
 /-- The values a transaction names on a database: a key that is a constant of the program, or
 made of a request's parts, is in no pool. -/
-def named {α : Type} : Txn α → Db → List (String × Nat × Value)
+def named {α : Type} (keys : Bool) : Txn α → Db → List (String × Nat × Value)
   | .pure _, _ | .abort _, _ => []
   | .op o k, db => match o.apply db with
-    | .ok (r, db') => namedBy o ++ named (k r) db'
+    | .ok (r, db') => namedBy keys o ++ named keys (k r) db'
     | .error _ => []
 
+/-- The databases of one row of `tables`, and the empty one. -/
+def oneRow (schema : Schema) (tables : List Group) : List Db :=
+  Db.empty schema :: tables.flatMap fun g =>
+    g.cells.map fun c => (Db.empty schema).setRows g.table.name [c.row]
+
 /-- The search for a handler: the requests are sampled by their type, and the rows by the types
-of the tables' columns, with the values the requests name on an empty database. `only` gives a
-table's columns other values, and `tables` a table other rows. -/
+of the tables' columns, with the values the requests name. Those are harvested on the empty
+database, then the keys they name `harvest` times more on each database of one candidate row, so
+that a key read from a row, or made of one, is a candidate too. `only` gives a table's columns other values, and
+`tables` a table other rows. -/
 def Problem.of {Q A : Type} [Sample Q] (h : Handler Q A) (clauses : List (Clause Db)) (schema : Schema)
     (only : List (String × List (String × List Value)) := []) (tables : List Group := []) (pools : Pools := {}) (now_ms : List Nat := [0, 1])
-    (isQuery : Q → Bool := fun _ => false) : Problem Q A where
-  handler := h
-  clauses
-  tables :=
-    let named := ((Sample.sample pools).flatMap fun q => (allContexts pools now_ms h.ids).flatMap fun c =>
-      named (h.txnAt c q) (Db.empty schema)).eraseDups
-    schema.map fun t => (tables.find? (·.table.name == t.name)).getD
+    (isQuery : Q → Bool := fun _ => false) (harvest : Nat := 2) : Problem Q A :=
+  let requests : List Q := Sample.sample pools
+  let contexts := allContexts pools now_ms h.ids
+  let namedOn (keys : Bool) (dbs : List Db) := dbs.flatMap fun db =>
+    requests.flatMap fun q => contexts.flatMap fun c => named keys (h.txnAt c q) db
+  let groups (named : List (String × Nat × Value)) := schema.map fun t =>
+    (tables.find? (·.table.name == t.name)).getD
       (.ofTable pools t ((only.lookup t.name).getD []) ((named.filter (·.1 == t.name)).map (·.2)))
-  requests := Sample.sample pools
-  contexts := allContexts pools now_ms h.ids
-  kinds := Sample.kinds Q
-  kind := Sample.kind
-  isQuery
-  pools
+  let rec grow : Nat → List (String × Nat × Value) → List (String × Nat × Value)
+    | 0, named => named
+    | n + 1, named =>
+      let more := (named ++ namedOn true (oneRow schema (groups named))).eraseDups
+      if more.length == named.length then named else grow n more
+  { handler := h
+    clauses
+    tables := groups (grow harvest (namedOn false [Db.empty schema]).eraseDups)
+    requests
+    contexts
+    kinds := Sample.kinds Q
+    kind := Sample.kind
+    isQuery
+    pools }
 
 end Lanes.Find

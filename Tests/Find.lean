@@ -69,6 +69,20 @@ def below : Clause Db where
   holds := stories.Every fun s => s.score.toInt < 2
   dec := inferInstance
 
+/-- A key made of a row's value: story 0's score names the story it bumps. -/
+def chained : Handler Request Answer where
+  txn _ := do
+    let some s ← stories.get [.int 0] | return .refused
+    let some t ← stories.get [.int (s.score + 50)] | return .refused
+    discard <| stories.update { t with score := t.score + 1 }
+    return .done
+
+/-- A story past the pools' ids has a score below two. -/
+def farBelow : Clause Db where
+  name := "a story past id 10 has a score below two"
+  holds := stories.Every fun s => s.id.toInt ≤ 10 ∨ s.score.toInt < 2
+  dec := inferInstance
+
 def tests : List (String × Bool) := [
   ("find: none within the bounds where the handler keeps the invariant, each kind of request tried",
     kept.verdict == "none" && kept.status == .passed && kept.kinds.all (·.happened > 0)),
@@ -100,6 +114,10 @@ def tests : List (String × Bool) := [
   ("find: a key that is a constant of the program is tried",
     summary (Problem.run (.of constant [below] [stories.table])) "submit"
       == some (1, true, ["a score is below two"])),
+  ("find: a key made of a row's value is tried, and only when keys are harvested beyond the empty database",
+    summary (Problem.run (.of chained [farBelow] [stories.table])) "submit"
+        == some (2, true, ["a story past id 10 has a score below two"])
+      && (Problem.run (.of chained [farBelow] [stories.table] (harvest := 0))).found.isNone),
   ("find: the JSON has the report's fields",
     ((votedTwice.result "votes").toJson.compress.splitOn "\"verdict\":\"counterexample\"").length == 2) ]
 
