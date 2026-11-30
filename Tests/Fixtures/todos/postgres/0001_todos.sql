@@ -1,5 +1,5 @@
--- The to-dos, as `TodoDb.schema` declares them. Uniqueness by title is not a constraint: it is
--- the invariant every transaction keeps (`TodoDb.preserves`).
+-- The to-dos, as `Tests.Fixtures.Todo.schema` declares them. Uniqueness by title is not a
+-- constraint: it is the invariant every transaction keeps (`Tests.Fixtures.Todo.preserves`).
 CREATE TABLE todos (
   id bigint NOT NULL PRIMARY KEY,
   owner bigint NOT NULL,

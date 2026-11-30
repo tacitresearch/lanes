@@ -816,7 +816,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 `Lanes/Services/Sqlite/IO/Database.lean`, 259 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
-  URL (`examples/todo-db` chooses it so; what `lanes new` writes refuses it): its connections,
+  URL (`Tests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,
   each attempt on a free one on a thread of its own, its start, its calls and its ids.
 - **Trusted:**
   - A connection is given back only once its attempt has ended, so no two attempts share one. A

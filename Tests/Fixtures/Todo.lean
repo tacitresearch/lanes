@@ -3,31 +3,21 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Lanes.Services.Postgres
 
 /-!
-# todo-db
+# A to-do list on the typed store
 
-A to-do list kept in PostgreSQL through the typed store (`Lanes/Db/`). Each request is handled by
-one pure transaction (`handler`): add a to-do, complete one, remove one, list a user's. Listing
-is a query (`list`, named in `queries`), which the store runs read only. A to-do's id is the
-call's fresh id (`Handler.Ctx.id`).
-
-A user's to-dos are unique by title. No constraint says so: `add` first looks the title up by the
-index `by_title`, and inserts only if it is not there. `TodoDb/Proofs.lean` proves that every
-transaction keeps the invariant (`Unique`), and so, through `Db.invariant`, that every database
-the store may hold satisfies it, with lost `COMMIT`s, failures and calls taking effect late.
-
-The actor (`app`) takes requests from users and sends each to the store as a call. A call
-answered unknown, or failed, is sent again, up to `attempts_max` times. That is safe because each
-request is idempotent: a second `add` of a title finds it. The unchecked handler
-(`Config.checked := false`) inserts without looking, and `Check.lean` finds the duplicate a lost
-`COMMIT` and a retry make; the checked one keeps every database unique.
-
-`Live.lean` runs the system on a real PostgreSQL, `Postgres.Database`, through `Calls.handler`.
+Each request is one pure transaction (`handler`): add a to-do, complete one, remove one, list a
+user's, the list a query the store runs read only. A user's to-dos are unique by title with no
+constraint saying so: `add` looks the title up first, and `Tests/Fixtures/TodoProofs.lean` proves
+every transaction keeps it. The actor (`app`) sends each request to the store as a call and sends
+it again when the answer is lost, which is safe because each request is idempotent. The
+unchecked handler (`Config.checked := false`) inserts without looking. `Tests/Todo.lean` checks
+it on the store's model, `Tests/Sqlite/Todo.lean` runs it on SQLite and
+`Tests/PostgresTodo.lean` on PostgreSQL.
 -/
 
-namespace TodoDb
+namespace Tests.Fixtures.Todo
 
 open Lanes.Db
 
@@ -218,4 +208,4 @@ def port : Db.Port sig Request Answer where
     | .store r => some r
     | _ => none
 
-end TodoDb
+end Tests.Fixtures.Todo

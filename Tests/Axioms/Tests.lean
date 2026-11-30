@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Tests.BatchProofs
 import Tests.Migration
 import Tests.Fixtures.BankProofs
+import Tests.Fixtures.TodoProofs
 import Tests.Oracle.Url
 import Tests.ReduceProofs
 import Tests.SystemSound
@@ -18,6 +19,13 @@ import Tests.SystemSound
 -- Tests.Fixtures.BankProofs
 /-- info: 'Tests.Fixtures.Bank.money_conserved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Tests.Fixtures.Bank.money_conserved
+
+-- Tests.Fixtures.TodoProofs
+/-- info: 'Tests.Fixtures.Todo.preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tests.Fixtures.Todo.preserves
+
+/-- info: 'Tests.Fixtures.Todo.unique_always' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Tests.Fixtures.Todo.unique_always
 
 -- Tests.BatchProofs
 /-- info: 'Tests.Batch.implements' depends on axioms: [propext, Classical.choice, Quot.sound] -/
