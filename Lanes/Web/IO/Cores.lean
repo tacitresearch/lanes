@@ -12,13 +12,15 @@ public import Lanes.Web.Http.Streaming
 public import Lanes.Web.IO.Server
 
 /-!
-The HTTP server on a loop a core (issue #415): an application whose logic is a handler, served
-with no task between a request's bytes and its answer's.
+The HTTP server on a loop a core (issue #415), with no task between a request's bytes and its
+answer's.
 
-`serveCores` starts threads, each on a CPU of its own, and one more that accepts. A core's
-thread has the connections it was given, the gate's state for their requests, and a
-store it runs calls on (`Cores.Driver`), which holds what the store needs on that thread: for
-PostgreSQL, its connections (`Lanes/Services/Postgres/IO/Core.lean`). One loop waits for all of
+`serveWith` starts threads, each on a CPU of its own, and one more that accepts. A core's
+thread has the connections it was given, the gate's state for their requests, and what stands
+behind its gate (`Cores.Behind`): for an application whose logic is a handler (`serveCores`), a
+store it runs calls on (`Cores.Driver`), which holds what the store needs on that thread, for
+PostgreSQL its connections (`Lanes/Services/Postgres/IO/Core.lean`); for a system with actors of
+its own, the core's host of actors (`Lanes/Web/IO/Actors.lean`). One loop waits for all of
 the thread's sockets (`Lanes/Lib/Net/IO/Loop.lean`). Nothing a request touches leaves its
 thread, so no count of a reference to it is atomic and its state is updated in place.
 
@@ -140,6 +142,61 @@ structure Driver (Q : Type) where
 /-- How each core gets its store: called on the core's thread. -/
 abbrev Backend (Q A : Type) := Seat A → IO (Driver Q)
 
+/-- What whatever stands behind a core's gate is given of the core. -/
+structure Place where
+  index : Nat
+  cores : Nat
+  watch : UInt32 → BaseIO Bool
+  close : UInt32 → BaseIO Unit
+  /-- An answer to a request waiting at this core's gate, given it after what the core is
+  doing. -/
+  answer : ReqId × Response → BaseIO Unit
+  now_ms : BaseIO Nat
+  wall_ms : BaseIO Nat
+
+/-- What stands behind a core's gate: a store's driver, or actors. Made on the core's thread
+and used by no other. -/
+structure Behind (σ : Signature) where
+  /-- An input the gate admitted. `false`: it was refused, and its request is answered `503`. -/
+  forward : σ.In → BaseIO Bool
+  ready : UInt32 → UInt64 → BaseIO Unit
+  /-- Work of its own, at each turn of the loop: `true` while some is left. -/
+  turn : BaseIO Bool
+  tick : BaseIO Unit
+  /-- When it next has work, on the monotonic clock. -/
+  wakeAt : BaseIO (Option Nat)
+  stop : BaseIO Unit
+
+/-- The seat a store's driver is given at `place`: a reply of the store reaches the gate as
+`Direct.replied` reads it. -/
+def Place.seat {Q A : Type} [DecidableEq Q] [DecidableEq A] (place : Place)
+    (bridge : Bridge (Relay.sig Q A)) : Seat A where
+  index := place.index
+  cores := place.cores
+  watch := place.watch
+  close := place.close
+  reply r := match Direct.replied bridge r with
+    | some a => place.answer a
+    | none => pure ()
+  now_ms := place.now_ms
+  wall_ms := place.wall_ms
+
+/-- The relay behind a gate, its calls run by `driver`: what an admitted input does is
+`Direct.admitted`'s. -/
+def Behind.relay {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
+    (place : Place) (driver : Driver Q) : Behind (Relay.sig Q A) where
+  forward x := do
+    match Direct.admitted bridge x with
+    | .answer a => place.answer a
+    | .call c => driver.call c
+    | .nothing => pure ()
+    return true
+  ready := driver.ready
+  turn := pure false
+  tick := driver.tick
+  wakeAt := driver.wakeAt
+  stop := driver.stop
+
 /-- How the acceptor gives one core its connections, and what the two count. -/
 structure Feed where
   /-- The writing end of the core's pipe. -/
@@ -214,27 +271,26 @@ inductive Slot where
 
 instance : Inhabited Slot := ⟨.free⟩
 
-inductive Work (A : Type) where
+inductive Work where
   | arrive (request : Request) (answer : Response → BaseIO Unit)
   | answer (who : Who) (response : Response)
   | gate (answer : ReqId × Response)
-  | reply (reply : Reply A)
 
 /-- What one core has. Each reference but `shared`'s is made on the core's thread and never
 leaves it. -/
-structure Core (Q A : Type) [DecidableEq Q] [DecidableEq A] where
+structure Core (σ : Signature) where
   index : Nat
   config : ServerConfig
   conn : Conn.Config
   gate : GateConfig
-  bridge : Bridge (Relay.sig Q A)
+  bridge : Bridge σ
   loop : UInt32
   /-- The reading end of the pipe the acceptor gives this core its connections through. -/
   feed : UInt32
   shared : Shared
   left : IO.Ref Nat
   ops : Ops
-  store : Driver Q
+  behind : Behind σ
   /-- By socket. -/
   slots : IO.Ref (Array Slot)
   waiting : IO.Ref (Waiting (Response → BaseIO Unit))
@@ -244,7 +300,7 @@ structure Core (Q A : Type) [DecidableEq Q] [DecidableEq A] where
   /-- The acceptor gives no more: it closed its end of `feed`, and every socket was read. -/
   feedEnded : IO.Ref Bool
   uses : IO.Ref Nat
-  work : IO.Ref (Array (Work A))
+  work : IO.Ref (Array Work)
   /-- Sockets left readable by a turn that had read enough of them. -/
   again : IO.Ref (Array UInt32)
   now_ms : IO.Ref Nat
@@ -297,33 +353,32 @@ def peerOf (bytes : ByteArray) : Option Ip.Addr :=
 
 namespace Core
 
-variable {Q A : Type} [DecidableEq Q] [DecidableEq A]
+variable {σ : Signature}
 
-def todo (core : Core Q A) (work : Work A) : BaseIO Unit :=
+def todo (core : Core σ) (work : Work) : BaseIO Unit :=
   core.work.modify (·.push work)
 
-def publish (core : Core Q A) : BaseIO Unit := do
+def publish (core : Core σ) : BaseIO Unit := do
   if h : core.index < core.shared.inflight.size then
     core.shared.inflight[core.index].set (← core.waiting.get).waiters.size
 
-def perform (core : Core Q A) (acts : List (Gate.Act (Relay.sig Q A))) : BaseIO Unit := do
+/-- Do what the gate decided. `true` if what stands behind the gate refused an input. -/
+def perform (core : Core σ) (acts : List (Gate.Act σ)) : BaseIO Bool := do
+  let mut refused := false
   for act in acts do
     match act with
     | .respond id response =>
       if let some waiter ← core.waiting.modifyGet (·.answer id) then waiter response
-    | .forward x =>
-      match Direct.admitted core.bridge x with
-      | .answer a => core.todo (.gate a)
-      | .call c => core.store.call c
-      | .nothing => pure ()
+    | .forward x => refused := refused || !(← core.behind.forward x)
     | .arm id =>
       let due := (← core.now_ms.get) + core.gate.requestTimeout_ms
       core.deadlines.modify (·.insert id due)
     | .disarm id => core.deadlines.modify (·.erase id)
   core.publish
+  return refused
 
 /-- Hand `request` to the gate, with what waits for its answer: the id it entered with. -/
-def enter (core : Core Q A) (request : Request) (answer : Response → BaseIO Unit) :
+def enter (core : Core σ) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO ReqId := do
   let request := core.bridge.prepare request
   let id ← core.waiting.modifyGet (·.wait answer)
@@ -331,12 +386,13 @@ def enter (core : Core Q A) (request : Request) (answer : Response → BaseIO Un
     let (pending, acts) :=
       Gate.Pending.admit core.gate Gate.acts pending id (core.bridge.decode id request)
     (acts, pending)
-  core.perform acts
+  -- Only an arrival forwards an input, its own.
+  if ← core.perform acts then core.todo (.gate (id, busy))
   return id
 
 /-! ## A connection of a client -/
 
-def broke (core : Core Q A) (line : Line) : BaseIO Line := do
+def broke (core : Core σ) (line : Line) : BaseIO Line := do
   let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, _⟩ := line
   let (conn, _) := Conn.step core.conn (← core.now_ms.get) conn .broken
   return { conn, use, front, tls, farewell, readable := hungUp && !ended, hungUp, ended, closing := true }
@@ -344,7 +400,7 @@ def broke (core : Core Q A) (line : Line) : BaseIO Line := do
 /-- Tell the connection `event` and do what `Streaming.ask` says of each action it answers: its
 requests go to its front, a stream's head and its pieces and pulls to the gate, and its bytes
 are written. -/
-def step (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
+def step (core : Core σ) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
   let ⟨conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms, heads⟩ := line
   let (_, date) ← core.date.get
   let before := conn.refused
@@ -381,7 +437,7 @@ def step (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event) 
 
 /-- `step`, then `sent` while `Streaming.sentDue` says: a stream asks for its next part only once
 the socket has taken what it wrote. -/
-def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
+def react (core : Core σ) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
   let mut line ← core.step socket line event
   for _ in [0:Streaming.sentRounds] do
     if Streaming.sentDue line.conn.unsent line.out.size line.sent then
@@ -389,7 +445,7 @@ def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event)
   return line
 
 /-- Write what the session has to send of its own: its handshake, an alert, its end. -/
-def emit (core : Core Q A) (socket : UInt32) (line : Line) (bytes : ByteArray) : BaseIO Line := do
+def emit (core : Core σ) (socket : UInt32) (line : Line) (bytes : ByteArray) : BaseIO Line := do
   if bytes.isEmpty then return line
   match ← push socket line.out line.sent bytes with
   | some (out, sent) =>
@@ -400,7 +456,7 @@ def emit (core : Core Q A) (socket : UInt32) (line : Line) (bytes : ByteArray) :
 
 /-- Read while the connection wants bytes, the socket has some and takes what is written. A
 connection that lingers reads and drops. -/
-def pump (core : Core Q A) (socket : UInt32) (line : Line) : BaseIO Line := do
+def pump (core : Core σ) (socket : UInt32) (line : Line) : BaseIO Line := do
   let mut line := line
   let mut rounds := 0
   while line.readable && (line.lingerUntil_ms.isSome
@@ -427,7 +483,7 @@ def pump (core : Core Q A) (socket : UInt32) (line : Line) : BaseIO Line := do
       unless line.lingerUntil_ms.isSome do line ← core.react socket line .broken
   return line
 
-def leave (core : Core Q A) (socket : UInt32) : BaseIO Unit := do
+def leave (core : Core σ) (socket : UInt32) : BaseIO Unit := do
   Loop.close socket
   core.held.modify (· - 1)
   core.left.modify (· + 1)
@@ -439,7 +495,7 @@ def settling (line : Line) : Channel.Settle :=
 
 /-- Keep the connection, or end it once what it wrote is sent, over TLS with the session's end:
 the socket closes when the client has sent its end, or `linger_ms` later. -/
-def settle (core : Core Q A) (socket : UInt32) (line : Line) : BaseIO Unit := do
+def settle (core : Core σ) (socket : UInt32) (line : Line) : BaseIO Unit := do
   let line : Line ← match settling line with
     | .farewell => core.emit socket { line with farewell := true } (← Channel.farewell line.tls)
     | .keep | .leave | .linger | .wait => pure line
@@ -452,7 +508,7 @@ def settle (core : Core Q A) (socket : UInt32) (line : Line) : BaseIO Unit := do
     let line ← core.pump socket { line with lingerUntil_ms := some until_ms }
     if line.ended then core.leave socket else put core.slots socket (.http line)
 
-def httpReady (core : Core Q A) (socket : UInt32) (line : Line) (flags : UInt64) : BaseIO Unit := do
+def httpReady (core : Core σ) (socket : UInt32) (line : Line) (flags : UInt64) : BaseIO Unit := do
   let mut line := line
   if flags &&& 2 != 0 && line.sent < line.out.size then
     match ← flush socket line.out line.sent with
@@ -465,7 +521,7 @@ def httpReady (core : Core Q A) (socket : UInt32) (line : Line) (flags : UInt64)
   if flags &&& 4 != 0 then line := { line with hungUp := true }
   core.settle socket (← core.pump socket line)
 
-def answer (core : Core Q A) (who : Who) (response : Response) : BaseIO Unit := do
+def answer (core : Core σ) (who : Who) (response : Response) : BaseIO Unit := do
   match ← take core.slots who.socket with
   | .http line =>
     if line.use != who.use then return ← put core.slots who.socket (.http line)
@@ -477,7 +533,7 @@ def answer (core : Core Q A) (who : Who) (response : Response) : BaseIO Unit := 
   | .store => put core.slots who.socket .store
   | .free => pure ()
 
-def probe (core : Core Q A) : BaseIO Ops.Probe := do
+def probe (core : Core σ) : BaseIO Ops.Probe := do
   return { recovered := true, stopping := (← core.shared.phase.get) != 0
            connections := (← core.shared.held).sum
            inflight := ← Shared.sum core.shared.inflight, inbox := 0 }
@@ -494,7 +550,7 @@ def release (holders : IO.Ref Nat) (wake waker : UInt32) : BaseIO Unit := do
 /-- Run `work` for `request` off the core's thread, while fewer than `arriving_max` calls'
 work runs across the cores: one more, and one after the stop, is answered `503`. The call's
 thread is given the request and the call's number, and none of the core's state. -/
-def offload (core : Core Q A) (work : Request → IO (Except Response Request)) (request : Request)
+def offload (core : Core σ) (work : Request → IO (Except Response Request)) (request : Request)
     (answer : Response → BaseIO Unit) : BaseIO Unit := do
   let stopped ← core.stopped.get
   let max := core.config.arriving_max
@@ -521,14 +577,14 @@ def offload (core : Core Q A) (work : Request → IO (Except Response Request)) 
     discard <| Loop.give waker 0
     release holders wake waker
 
-def submit (core : Core Q A) (request : Request) (answer : Response → BaseIO Unit) :
+def submit (core : Core σ) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO Unit :=
   match core.arriving with
   | none => core.todo (.arrive request answer)
   | some work => core.offload work request answer
 
 /-- Take the connections the acceptor gave. One that comes once the server stops is closed. -/
-def fed (core : Core Q A) : BaseIO Unit := do
+def fed (core : Core σ) : BaseIO Unit := do
   let submit : Request → (Response → BaseIO Unit) → BaseIO Unit := core.submit
   repeat
     let socket ← Loop.receive core.feed
@@ -551,26 +607,26 @@ def fed (core : Core Q A) : BaseIO Unit := do
 
 /-! ## The gate and the relay -/
 
-def arrive (core : Core Q A) (request : Request) (answer : Response → BaseIO Unit) :
+def arrive (core : Core σ) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO Unit :=
   discard <| core.enter request answer
 
-def received (core : Core Q A) (answer : ReqId × Response) : BaseIO Unit := do
+def received (core : Core σ) (answer : ReqId × Response) : BaseIO Unit := do
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) := Gate.Pending.receive Gate.acts pending answer
     (acts, pending)
-  core.perform acts
+  discard <| core.perform acts
 
-def expire (core : Core Q A) (id : ReqId) : BaseIO Unit := do
+def expire (core : Core σ) (id : ReqId) : BaseIO Unit := do
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) := Gate.Pending.expire Gate.acts pending id
     (acts, pending)
-  core.perform (.disarm id :: acts)
+  discard <| core.perform (.disarm id :: acts)
 
 /-! ## The loop -/
 
 /-- Hand each call's result to what waited for it, as `Offload.classify` decides. -/
-def land (core : Core Q A) : BaseIO Unit := do
+def land (core : Core σ) : BaseIO Unit := do
   let landed ← core.landed.modifyGet fun l => (l, #[])
   for (id, result) in landed do
     let (waiter, calls) := Offload.finish id (← core.calls.get)
@@ -583,13 +639,13 @@ def land (core : Core Q A) : BaseIO Unit := do
 
 /-- Answer `504` each request whose call has waited past its deadline; its call's result is
 dropped when it comes. -/
-def expireCalls (core : Core Q A) : BaseIO Unit := do
+def expireCalls (core : Core σ) : BaseIO Unit := do
   for id in Offload.overdue (← core.now_ms.get) (← core.calls.get) do
     let (waiter, calls) := Offload.finish id (← core.calls.get)
     core.calls.set calls
     if let some (answer, _) := waiter then answer timedOut
 
-def drain (core : Core Q A) : BaseIO Unit := do
+def drain (core : Core σ) : BaseIO Unit := do
   core.land
   repeat
     let work ← core.work.modifyGet fun w => (w, #[])
@@ -599,10 +655,8 @@ def drain (core : Core Q A) : BaseIO Unit := do
       | .arrive request answer => core.arrive request answer
       | .answer who response => core.answer who response
       | .gate a => core.received a
-      | .reply r =>
-        if let some a := Direct.replied core.bridge r then core.received a
 
-def ready (core : Core Q A) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
+def ready (core : Core σ) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if socket == core.feed then return ← core.fed
   if socket == core.wake then
     repeat
@@ -613,12 +667,12 @@ def ready (core : Core Q A) (socket : UInt32) (flags : UInt64) : BaseIO Unit := 
   | .http line => core.httpReady socket line flags
   | .store =>
     put core.slots socket .store
-    core.store.ready socket flags
+    core.behind.ready socket flags
   | .free => pure ()
 
 /-- The server stops: every request in flight answered `503`, and every connection told, which
 then writes what it owes and closes. -/
-def halt (core : Core Q A) : BaseIO Unit := do
+def halt (core : Core σ) : BaseIO Unit := do
   core.stopped.set true
   let (waiting, calls) := Offload.drop (← core.calls.get)
   core.calls.set calls
@@ -628,7 +682,7 @@ def halt (core : Core Q A) : BaseIO Unit := do
   core.deadlines.set {}
   for (_, waiter) in waiters do waiter busy
   core.publish
-  core.store.stop
+  core.behind.stop
   for socket in [0:(← core.slots.get).size] do
     let socket := socket.toUInt32
     match ← take core.slots socket with
@@ -640,7 +694,7 @@ def halt (core : Core Q A) : BaseIO Unit := do
 
 /-- Tell each connection whose deadline has passed, end those whose client does not take what
 is written or sends no end, and tell the gate each request whose deadline has passed. -/
-def tick (core : Core Q A) : BaseIO Unit := do
+def tick (core : Core σ) : BaseIO Unit := do
   let now ← core.now_ms.get
   if (← core.shared.phase.get) != 0 && !(← core.stopped.get) then core.halt
   core.expireCalls
@@ -661,9 +715,9 @@ def tick (core : Core Q A) : BaseIO Unit := do
   let due := (← core.deadlines.get).fold (init := [])
     fun due id at_ms => if at_ms ≤ now then id :: due else due
   for id in due do core.expire id
-  unless ← core.stopped.get do core.store.tick
+  unless ← core.stopped.get do core.behind.tick
 
-def clock (core : Core Q A) : BaseIO Unit := do
+def clock (core : Core σ) : BaseIO Unit := do
   core.now_ms.set (← IO.monoMsNow)
   let wall ← Log.wallMs
   core.wall_ms.set wall
@@ -672,14 +726,15 @@ def clock (core : Core Q A) : BaseIO Unit := do
 
 /-- Wait for the core's sockets and do what each one's readiness asks, until the server has
 stopped, the acceptor gives no more and the core's last connection has closed. -/
-def run (core : Core Q A) : BaseIO Unit := do
+def run (core : Core σ) : BaseIO Unit := do
   let mut events := ByteArray.emptyWithCapacity 2048
   let mut tickAt := 0
+  let mut busy := false
   repeat
     let again ← core.again.modifyGet fun a => (a, #[])
     let now ← core.now_ms.get
-    let wakeAt := ((← core.store.wakeAt).getD tickAt)
-    let wait := if again.isEmpty then min (wakeAt - now) (tickAt - now) else 0
+    let wakeAt := ((← core.behind.wakeAt).getD tickAt)
+    let wait := if again.isEmpty && !busy then min (wakeAt - now) (tickAt - now) else 0
     events ← Loop.wait core.loop events wait.toUInt32
     core.clock
     for socket in again do
@@ -689,8 +744,10 @@ def run (core : Core Q A) : BaseIO Unit := do
       let event := Loop.event events i.toUSize
       core.ready (event >>> 8).toUInt32 (event &&& 7)
       core.drain
+    busy ← core.behind.turn
+    core.drain
     let now ← core.now_ms.get
-    if tickAt ≤ now || (← core.store.wakeAt).any (· ≤ now) then
+    if tickAt ≤ now || (← core.behind.wakeAt).any (· ≤ now) then
       core.tick
       core.drain
       tickAt := now + core.config.tick_ms
@@ -705,27 +762,29 @@ def count (config : ServerConfig) : BaseIO Nat := do
   if config.cores != 0 then return config.cores
   return (← Loop.cpus).toNat
 
-/-- A core, made on its thread: its loop, which waits for its feed, and its store. -/
-def start {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
-    (config : ServerConfig) (bridge : Bridge (Relay.sig Q A)) (backend : Backend Q A)
-    (shared : Shared) (root : Ops) (feed : UInt32) (left : IO.Ref Nat)
-    (arrive : Option (Request → IO (Except Response Request))) : IO (Core Q A) := do
+/-- The id the requests of core `index` start from: a request's core is its id's quotient by
+it (`coreOf`). -/
+def idSpan : Nat := 2 ^ 48
+
+def coreOf (id : ReqId) : Nat := id / idSpan
+
+/-- A core, made on its thread: its loop, which waits for its feed and its wake pipe, and what
+stands behind its gate, which `make` makes. -/
+def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge : Bridge σ)
+    (make : Place → IO (Behind σ)) (shared : Shared) (root : Ops) (feed : UInt32)
+    (left : IO.Ref Nat) (arrive : Option (Request → IO (Except Response Request)))
+    (wake waker : UInt32) (holders : IO.Ref Nat) : IO (Core σ) := do
   discard <| Loop.pin index.toUInt32
   let loop ← Loop.new
   if loop == Loop.failed then throw (IO.userError s!"lanes: core {index} has no loop")
-  let ends ← if arrive.isSome then Loop.pipe else pure Loop.broken
-  let (wake, waker) := if ends == Loop.broken then (Loop.failed, Loop.failed)
-    else (ends.toUInt32, (ends >>> 32).toUInt32)
   try
     unless ← Loop.add loop feed do throw (IO.userError s!"lanes: core {index} has no feed")
-    if arrive.isSome then
-      unless wake != Loop.failed && (← Loop.add loop wake) do
-        throw (IO.userError s!"lanes: core {index} has no pipe for its calls")
+    unless ← Loop.add loop wake do throw (IO.userError s!"lanes: core {index} has no wake pipe")
     let slots ← IO.mkRef #[]
     let work ← IO.mkRef #[]
     let now_ms ← IO.mkRef (← IO.monoMsNow)
     let wall_ms ← IO.mkRef (← Log.wallMs)
-    let seat : Seat A := {
+    let place : Place := {
       index, cores
       watch := fun socket => do
         if ← Loop.add loop socket then
@@ -735,42 +794,39 @@ def start {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
       close := fun socket => do
         put slots socket .free
         Loop.close socket
-      reply := fun reply => work.modify (·.push (.reply reply))
+      answer := fun a => work.modify (·.push (.gate a))
       now_ms := now_ms.get, wall_ms := wall_ms.get }
-    let core : Core Q A := {
+    let core : Core σ := {
       index, config, bridge, loop, feed, shared, left, slots, work, now_ms, wall_ms
       conn := config.conn none
       gate := { config.gate with maxPending := max 1 (config.gate.maxPending / cores) }
-      ops := ← root.part, store := ← backend seat
-      waiting := ← IO.mkRef (Waiting.start (index * 2 ^ 48)), pending := ← IO.mkRef {}
+      ops := ← root.part, behind := ← make place
+      waiting := ← IO.mkRef (Waiting.start (index * idSpan)), pending := ← IO.mkRef {}
       deadlines := ← IO.mkRef {}, held := ← IO.mkRef 0, feedEnded := ← IO.mkRef false
       uses := ← IO.mkRef 0, again := ← IO.mkRef #[], date := ← IO.mkRef (0, none)
       stopped := ← IO.mkRef false
       arriving := arrive, calls := ← IO.mkRef {}, landed := ← IO.mkRef #[], wake, waker
-      holders := ← IO.mkRef 1 }
+      holders }
     core.clock
     return core
   catch e =>
     Loop.close loop
-    if wake != Loop.failed then
-      Loop.close wake
-      Loop.close waker
     throw e
 
 /-- One core's whole life. `started` is told once the core waits for its feed, or why it does
 not. -/
-def thread {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
-    (config : ServerConfig) (bridge : Bridge (Relay.sig Q A)) (backend : Backend Q A)
-    (shared : Shared) (root : Ops) (feed : UInt32) (left : IO.Ref Nat)
-    (arrive : Option (Request → IO (Except Response Request)))
-    (started : IO.Promise (Option IO.Error)) : BaseIO Unit := do
-  match ← (start index cores config bridge backend shared root feed left arrive).toBaseIO with
+def thread {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge : Bridge σ)
+    (make : Place → IO (Behind σ)) (shared : Shared) (root : Ops) (feed : UInt32)
+    (left : IO.Ref Nat) (arrive : Option (Request → IO (Except Response Request)))
+    (wake waker : UInt32) (holders : IO.Ref Nat) (started : IO.Promise (Option IO.Error)) :
+    BaseIO Unit := do
+  match ← (start index cores config bridge make shared root feed left arrive wake waker holders).toBaseIO with
   | .ok core =>
     started.resolve none
     core.run
     Loop.close core.loop
-    if core.wake != Loop.failed then Core.release core.holders core.wake core.waker
   | .error e => started.resolve (some e)
+  Core.release holders wake waker
   Loop.close feed
 
 end Cores
@@ -826,26 +882,32 @@ def run {cores : Nat} (a : Acceptor cores) : BaseIO Unit := do
 
 end Acceptor
 
-/-- Serve an application whose logic is a handler on loops, a core each: `bridge` reads and
-writes the relay's inputs and outputs, and each core runs the relay's calls on the store
-`backend` makes for it. Returns once every core has started and the port is listened on, and
-throws if a core could not start. -/
-def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
-    (backend : Cores.Backend Q A) (config : ServerConfig := {})
+/-- Serve on loops, a core each, what `setup` puts behind each core's gate. `setup` is given
+each core's wake, before any core starts, and makes what stands behind a core's gate on that
+core's thread. Returns once every core has started and the port is listened on, and throws if a
+core could not start. -/
+def serveWith {σ : Signature} (bridge : Bridge σ)
+    (setup : Array (BaseIO Unit) → IO (Cores.Place → IO (Cores.Behind σ)))
+    (config : ServerConfig := {})
     (arrive : Option (Request → IO (Except Response Request)) := none) : IO Running := do
   let some (.v4 address) := Ip.parse config.host
     | throw (IO.userError s!"lanes: {config.host} is not an IPv4 address")
   let identity ← config.tls.mapM fun tls => do IO.mkRef (← Tls.Identity.load tls.cert tls.key)
   Loop.files
   let cores ← Cores.count config
-  let pipes ← (Vector.range cores).mapM fun _ => Loop.pipe
+  let pipes ← (Vector.range (2 * cores)).mapM fun _ => Loop.pipe
   if pipes.any (· == Loop.broken) then
     for pipe in pipes do
       unless pipe == Loop.broken do
         Loop.close pipe.toUInt32
         Loop.close (pipe >>> 32).toUInt32
     throw (IO.userError "lanes: no pipe for a core")
-  let ends : Vector (Cores.Feed × UInt32) cores ← pipes.mapM fun (pipe : UInt64) =>
+  let wakes := (Array.range cores).map fun c =>
+    let pipe : UInt64 := pipes.toArray[cores + c]!
+    (pipe.toUInt32, (pipe >>> 32).toUInt32)
+  let make ← setup (wakes.map fun (_, waker) => discard <| Loop.give waker 0)
+  let ends : Vector (Cores.Feed × UInt32) cores ← (Vector.range cores).mapM fun c =>
+    let pipe : UInt64 := pipes.toArray[c]!
     return ({ pipe := (pipe >>> 32).toUInt32, dealt := ← IO.mkRef 0, left := ← IO.mkRef 0 },
       pipe.toUInt32)
   let feeds := ends.map (·.1)
@@ -857,12 +919,20 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
   let mut threads := #[]
   let mut failure := none
   let mut starts := #[]
-  for (counts, feed) in ends, index in [0:cores] do
+  -- Each wake pipe is held by its core and by the server, since every core's actors may wake
+  -- every other core until all have ended: the server lets go once every core has.
+  let holders ← wakes.mapM fun _ => IO.mkRef 2
+  let letGo ← IO.mkRef false
+  let release : BaseIO Unit := do
+    if ← letGo.modifyGet fun done => (!done, true) then
+      for (wake, waker) in wakes, held in holders do Cores.Core.release held wake waker
+  for (counts, feed) in ends, index in [0:cores], held in holders do
     let started ← IO.Promise.new
     starts := starts.push started
     threads := threads.push
       (← BaseIO.asTask (prio := .dedicated)
-        (Cores.thread index cores config bridge backend shared root feed counts.left arrive started))
+        (Cores.thread index cores config bridge make shared root feed counts.left arrive
+          (wakes[index]!).1 (wakes[index]!).2 held started))
   for started in starts do
     if let some (some e) ← IO.wait started.result? then failure := failure <|> some e
   let loop ← Loop.new
@@ -879,11 +949,13 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
     shared.phase.set 1
     acceptor.run
     for thread in threads do IO.wait thread
+    release
     throw e
   let port ← Loop.port listener
   let accepting ← BaseIO.asTask (prio := .dedicated) acceptor.run
   let wait : Std.Async.Async Unit := do
     for thread in threads.push accepting do Std.Async.await thread
+    release
   let stop : Std.Async.Async Unit := do
     shared.phase.set 1
     wait
@@ -908,5 +980,15 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
         if phase == .stopping then break
         Std.Async.sleep 10
         event := .tick (← IO.monoMsNow) (← inFlight) }
+
+/-- Serve an application whose logic is a handler on loops, a core each: `bridge` reads and
+writes the relay's inputs and outputs, and each core runs the relay's calls on the store
+`backend` makes for it. Returns once every core has started and the port is listened on, and
+throws if a core could not start. -/
+def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
+    (backend : Cores.Backend Q A) (config : ServerConfig := {})
+    (arrive : Option (Request → IO (Except Response Request)) := none) : IO Running :=
+  serveWith bridge (fun _ => return fun place => do
+    return Cores.Behind.relay bridge place (← backend (place.seat bridge))) config arrive
 
 end Lanes.Http
