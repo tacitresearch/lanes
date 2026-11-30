@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Runtime.Mailbox
+public import Lanes.Runtime.Plan
 public import Lanes.Runtime.SchedSound
 
 /-!
@@ -49,45 +49,6 @@ namespace Lanes.Cores
 open Lanes.Sched (Slot Item Job Work Reliable)
 
 variable {σ : Signature} {sys : System σ} {env : EnvModel σ}
-
-/-- Which core each actor lives on, and the bounds of a core's inbox (rule 2.6). -/
-structure Plan (σ : Signature) where
-  home : σ.Id → Nat
-  /-- Inputs from other cores that wait in one core's inbox, at most: one more is refused. -/
-  inbox_max : Nat := 1024
-  /-- Messages from other cores that wait in one core's inbox, at most: one more restarts the
-  process. -/
-  mail_max : Nat := 65536
-
-def Plan.bounds (p : Plan σ) : Mailbox.Bounds :=
-  { inputs_max := p.inbox_max, mail_max := p.mail_max }
-
-/-- What waits in a core's inbox: an input that came to another core, or a message an actor of
-another core sent. -/
-inductive Post (σ : Signature) where
-  | input (x : σ.In)
-  | mail (e : Envelope σ)
-
-def Post.kind : Post σ → Mailbox.Kind
-  | .input _ => .input
-  | .mail _ => .mail
-
-/-- The event a post is when its core drains it: an input arrives then. -/
-def Post.event? : Post σ → Option (Event σ)
-  | .input x => some (.input x)
-  | .mail _ => none
-
-instance {i : σ.Id} [DecidableEq σ.Id] [∀ i, DecidableEq (σ.Msg i)] : DecidableEq (Item σ i) :=
-  fun a b =>
-    match a, b with
-    | .msg s m, .msg s' m' =>
-      if h : s = s' ∧ m = m' then isTrue (by obtain ⟨rfl, rfl⟩ := h; rfl)
-      else isFalse (by intro e; cases e; exact h ⟨rfl, rfl⟩)
-    | .timer m d, .timer m' d' =>
-      if h : m = m' ∧ d = d' then isTrue (by obtain ⟨rfl, rfl⟩ := h; rfl)
-      else isFalse (by intro e; cases e; exact h ⟨rfl, rfl⟩)
-    | .msg .., .timer .. => isFalse (by intro e; cases e)
-    | .timer .., .msg .. => isFalse (by intro e; cases e)
 
 /-- The state of every core of a process. -/
 structure Model (sys : System σ) where
@@ -159,8 +120,7 @@ sent to other cores is left to post, and the ghosts are updated. -/
 def commit (p : Plan σ) (m : Model sys) (i : σ.Id) (s : Slot sys i) (j : Job sys i)
     (now_ms : Nat) : Model sys :=
   let put := s.put now_ms (j.run m.clock)
-  let here := put.2.sends.filter fun e => p.home e.dst = p.home i
-  let away := put.2.sends.filter fun e => p.home e.dst ≠ p.home i
+  let (here, away) := p.split i put.2.sends
   let m' := here.foldl (fun m e => m.deliverTo e.dst (.msg e.src e.msg)) (m.setSlot i put.1)
   { m' with
     out := update m.out (p.home i) away
@@ -256,13 +216,13 @@ section Successors
 namespace Model
 
 /-- `Clear`, as the actors `ids` show it. -/
-def clear [DecidableEq σ.Id] (p : Plan σ) (ids : List σ.Id) (m : Model sys) (i : σ.Id) : Bool :=
+def clear (p : Plan σ) (ids : List σ.Id) (m : Model sys) (i : σ.Id) : Bool :=
   ids.all (fun j => (m.out (p.home j)).isEmpty)
     && (m.inbox (p.home i)).toList.all fun
       | .mail e => decide (e.dst ≠ i)
       | .input _ => true
 
-theorem clear_sound [DecidableEq σ.Id] {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {m : Model sys}
+theorem clear_sound {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {m : Model sys}
     {i : σ.Id} (h : m.clear p ids i = true) : m.Clear p i := by
   simp only [clear, Bool.and_eq_true, List.all_eq_true, List.isEmpty_iff] at h
   refine ⟨fun j => h.1 j (hids j), fun e he => ?_⟩
@@ -280,7 +240,7 @@ def arrivals (p : Plan σ) (m : Model sys) (xs : List (σ.In × Nat)) :
       | (.taken _, box) => some (.forward, [], { m with inbox := update m.inbox (p.home (sys.accept x).1) box })
       | _ => none
 
-def rings [∀ i, DecidableEq (σ.Msg i)] [DecidableEq σ.Id] (ids : List σ.Id) (m : Model sys) : List (Label × List (Event σ) × Model sys) :=
+def rings (ids : List σ.Id) (m : Model sys) : List (Label × List (Event σ) × Model sys) :=
   ids.flatMap fun i =>
     ((m.slot i).cell.timers.filter fun (msg, due) =>
       !(m.slot i).mail.toList.contains (.timer msg due)).map fun (msg, due) =>
@@ -292,7 +252,7 @@ def drains (cores : List Nat) (m : Model sys) : List (Label × List (Event σ) �
     else some (.drain, (m.inbox c).toList.filterMap Post.event?, m.drain c)
 
 /-- The steps of the actors `ids` told one of `times`, each where `Clear` allows it. -/
-def steps [DecidableEq σ.Id] (p : Plan σ) (ids : List σ.Id) (times : List Moment) (m : Model sys) :
+def steps (p : Plan σ) (ids : List σ.Id) (times : List Moment) (m : Model sys) :
     List (Label × List (Event σ) × Model sys) :=
   ids.flatMap fun i =>
     if !(m.out (p.home i)).isEmpty then [] else
@@ -321,7 +281,7 @@ def handOvers (m : Model sys) : List (Label × List (Event σ) × Model sys) :=
 
 /-- The transitions from `m` with the inputs `xs`, the actors `ids`, the cores `cores` and the
 moments `times`, and a restart if `restarts`. -/
-def successors [DecidableEq σ.Id] [∀ i, DecidableEq (σ.Msg i)] (p : Plan σ) (ids : List σ.Id) (cores : List Nat) (xs : List (σ.In × Nat))
+def successors (p : Plan σ) (ids : List σ.Id) (cores : List Nat) (xs : List (σ.In × Nat))
     (times : List Moment) (restarts : Bool) (m : Model sys) :
     List (Label × List (Event σ) × Model sys) :=
   arrivals p m xs ++ rings ids m ++ drains cores m ++ steps p ids times m ++ pushes p cores m
@@ -338,7 +298,7 @@ theorem arrivals_step {p : Plan σ} {m m' : Model sys} {xs : List (σ.In × Nat)
     · rename_i w box hpost; cases h; exact .forward m x c haway w box hpost
     · cases h
 
-theorem rings_step [DecidableEq σ.Id] [∀ i, DecidableEq (σ.Msg i)] {ids : List σ.Id} {m m' : Model sys} {l : Label} {ev : List (Event σ)}
+theorem rings_step {ids : List σ.Id} {m m' : Model sys} {l : Label} {ev : List (Event σ)}
     (p : Plan σ) (h : (l, ev, m') ∈ rings ids m) : Step p m ev m' := by
   simp only [rings, List.mem_flatMap, List.mem_map, List.mem_filter] at h
   obtain ⟨i, -, ⟨msg, due⟩, ⟨hpending, hfresh⟩, h⟩ := h
@@ -353,7 +313,7 @@ theorem drains_step {cores : List Nat} {m m' : Model sys} {l : Label} {ev : List
   · cases h
   · cases h; exact .drain m c
 
-theorem steps_step [DecidableEq σ.Id] {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {times : List Moment}
+theorem steps_step {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {times : List Moment}
     {m m' : Model sys} {l : Label} {ev : List (Event σ)} (h : (l, ev, m') ∈ steps p ids times m) :
     Step p m ev m' := by
   simp only [steps, List.mem_flatMap] at h
@@ -397,7 +357,7 @@ theorem handOvers_step {m m' : Model sys} {l : Label} {ev : List (Event σ)} (p 
   exact .handOver m out (List.mem_eraseDups.mp hout)
 
 /-- Every transition `successors` gives is a transition of the cores, given every actor. -/
-theorem successors_step [DecidableEq σ.Id] [∀ i, DecidableEq (σ.Msg i)] {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {cores : List Nat}
+theorem successors_step {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {cores : List Nat}
     {xs : List (σ.In × Nat)} {times : List Moment} {restarts : Bool} {m m' : Model sys}
     {l : Label} {ev : List (Event σ)}
     (h : (l, ev, m') ∈ successors p ids cores xs times restarts m) : Step p m ev m' := by
