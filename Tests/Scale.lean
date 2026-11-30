@@ -11,12 +11,10 @@ makes every step copy the actor table, and a kernel that steps a state its table
 makes every step copy the state. No functional test notices either: it only shows as time. So
 these measure time, with a wide margin.
 
-On the runtime, a state crosses threads: between two turns of its actor it lives in the actor's
-slot, which every worker can reach, and Lean never updates in place an object another thread may
-see. A worker keeps the state in its own hands while it steps the actor, so the steps of one turn
-update it in place, and the first step of a turn copies it. These tests send one message at a
-time, so each is a turn and each write a copy and the walk that shares it again; the bound is a
-few copies, so that a copy at every step of a turn would be caught.
+On the cores (`Cores.Runtime`), an actor's state lives on its core's thread, and a step takes it
+out of the actor's slot and puts it back (`Sched.Slot.take`, `Sched.Slot.put`). These tests send
+one message at a time, so each is a turn; the bound is a few copies of the state a write, so that
+a copy at every step would be caught.
 
 Nor must an effect of a step cost more for the effects before it in the same step: a list that
 an output is appended to makes a step with many outputs quadratic.
@@ -40,7 +38,7 @@ def messages : Nat := 20000
 
 /-- Milliseconds to send `messages` messages to one actor of a runtime that holds `actors`. -/
 def cost (actors : Nat) : Async Nat := do
-  let rt ← Runtime.start counters
+  let rt ← Cores.Runtime.start counters
   for i in [0:actors] do rt.input (i + 1)
   rt.idle
   let t0 ← IO.monoMsNow
@@ -54,7 +52,7 @@ def cost (actors : Nat) : Async Nat := do
 /-- Inputs a second through one runtime with `producers` senders that do not wait for each other,
 each input one message to an actor. -/
 def flood (producers each : Nat) : Async Nat := do
-  let rt ← Runtime.start counters { inboxCapacity := 4096 }
+  let rt ← Cores.Runtime.start counters { inbox_max := 4096 }
   let t0 ← IO.monoNanosNow
   discard <| Async.concurrentlyAll ((List.range producers).toArray.map fun p => do
     for _ in [0:each] do rt.input p)
@@ -105,7 +103,7 @@ def kernelWrites (size : Nat) : IO Nat := do
 
 /-- `kernelWrites` on the runtime. -/
 def runtimeWrites (size : Nat) : IO Nat := (do
-  let rt ← Runtime.start (array (Array.replicate size 0))
+  let rt ← Cores.Runtime.start (array (Array.replicate size 0))
   rt.input 0
   rt.idle
   let t0 ← IO.monoNanosNow
@@ -129,9 +127,9 @@ abbrev pair (initial : Array Nat) : System pairSig where
     { init := initial, step := fun s n => (s.set! (n % s.size) n, []), recover := fun s => (s, []) }
   accept n := ⟨Fin.ofNat 2 n, n⟩
 
-/-- `runtimeWrites` with the writes shared by two busy actors, on four workers. -/
+/-- `runtimeWrites` with the writes shared by two busy actors, on four cores. -/
 def pairWrites (size : Nat) : IO Nat := (do
-  let rt ← Runtime.start (pair (Array.replicate size 0)) { workers := 4 }
+  let rt ← Cores.Runtime.start (pair (Array.replicate size 0)) { cores := 4 }
   rt.input 0
   rt.input 1
   rt.idle
@@ -191,7 +189,7 @@ def kernelNs (n : Nat) : IO Nat := do
 output is handed over. -/
 def runtimeNs (n : Nat) : IO Nat := (do
   let outputs ← IO.mkRef 0
-  let rt ← Runtime.start burst { workers := 2 } fun _ => outputs.modify (· + 1)
+  let rt ← Cores.Runtime.start burst { cores := 2 } (onOutput := fun _ => outputs.modify (· + 1))
   rt.idle
   let t0 ← IO.monoNanosNow
   rt.input n
@@ -218,7 +216,7 @@ def tests : IO (List (String × Bool)) := do
   let pairSmall ← fastest (pairWrites 10000)
   let pairLarge ← fastest (pairWrites 1000000)
   let copy ← fastest (copyNs 1000000)
-  IO.eprintln s!"two busy actors on four workers: a write to a state of 10^4 numbers takes {us pairSmall}, to one of 10^6 {us pairLarge}; a copy of 10^6 numbers takes {copy / 1000} µs"
+  IO.eprintln s!"two busy actors on four cores: a write to a state of 10^4 numbers takes {us pairSmall}, to one of 10^6 {us pairLarge}; a copy of 10^6 numbers takes {copy / 1000} µs"
   let sizes := [1000, 10000, 100000]
   let burstTimes ← [putNs, kernelNs, runtimeNs].mapM fun run => sizes.mapM (fastest ∘ run)
   let ms (ns : Nat) := s!"{ns / 1000000}.{ns / 100000 % 10} ms"
@@ -233,7 +231,7 @@ def tests : IO (List (String × Bool)) := do
       aloneLarge ≤ 10 * aloneSmall + 50000000),
     ("scale: on the runtime, a write costs at most a few copies of the state",
       runtimeLarge ≤ 6 * writes * copy + 50000000 && runtimeSmall < 1000000000000),
-    ("scale: and on two busy actors on four workers",
+    ("scale: and on two busy actors on four cores",
       pairLarge ≤ 6 * writes * copy + 50000000 && pairSmall < 1000000000000)]
 
 end Tests.Scale

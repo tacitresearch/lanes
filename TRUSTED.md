@@ -93,7 +93,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 514 lines
+`Lanes/Runtime/IO/Cores.lean`, 535 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -277,7 +277,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Waiting for a stop signal
 
-`Lanes/Runtime/IO/Signal.lean`, 51 lines
+`Lanes/Runtime/IO/Signal.lean`, 59 lines
 
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
@@ -879,7 +879,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 99 lines
+`Lanes/Web/IO/Jobs.lean`, 101 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the

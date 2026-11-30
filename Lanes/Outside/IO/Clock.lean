@@ -39,9 +39,9 @@ structure Wall where
 
 /-- An answer that finds the inbox full is dropped, which the model allows: whoever asks must
 be able to do without. -/
-def handler {sys : System σ} [Hashable σ.Id] (clock : Wall) (port : Port σ) (rt : Runtime sys)
+def handler (clock : Wall) (port : Port σ) (input : σ.In → BaseIO Bool)
     (out : σ.Out) : Async Unit := do
   if let some question := port.asked out then
-    discard <| rt.tryInput (port.tell question (← clock.now))
+    discard <| input (port.tell question (← clock.now))
 
 end Lanes.Clock

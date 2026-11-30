@@ -290,8 +290,11 @@ def serve (h : Host sys) (i : σ.Id) : BaseIO Unit := do
   while n < max 1 h.budget do
     unless ← h.step i r do break
     n := n + 1
-  if ← r.modifyGet fun s => match s.release with | (q, s) => (q, s) then
-    h.ready.modify (·.push i)
+  let (again, rest) ← r.modifyGet fun s => match s.release with
+    | (q, s) => ((q, !q && s.cell.up && s.cell.timers.isEmpty && (sys.actor i).fresh s.cell.state), s)
+  if again then h.ready.modify (·.push i)
+  -- Kept while steps are recorded: a run of the semantics keeps every actor it started.
+  else if rest && h.shared.recording.isNone then h.slots.modify (·.erase i)
 
 /-- Answer the reads of states asked of this core. -/
 def answer (h : Host sys) : BaseIO Unit := do
@@ -422,15 +425,14 @@ def host (sh : Shared sys) (index budget : Nat) (onOutput : σ.Out → BaseIO Un
     if sh.plan.home i == index then h.arm i a
   return h
 
-/-- Start `sys` on `config.cores` cores, actor `i` on core `home i` (counted round). Each output
-goes to `onOutput`, which must not wait: the boot's on the calling thread, a step's on the
-thread of the core that put it out. -/
-def start (sys : System σ) (config : Config := {}) (home : σ.Id → Nat := fun i => (hash i).toNat)
-    (onOutput : σ.Out → BaseIO Unit := fun _ => pure ()) : IO (Runtime sys) := do
+/-- `start`, each output given to `onOutput` with what the cores share. -/
+private def startOn (sys : System σ) (config : Config) (home : σ.Id → Nat)
+    (onOutput : Shared sys → σ.Out → BaseIO Unit) : IO (Runtime sys) := do
   let cores := max 1 (if config.cores == 0 then
     (System.Platform.Internal.getHardwareConcurrency ()).toNat else config.cores)
   let parkers ← (Array.range cores).mapM fun _ => Parker.new
   let sh ← Shared.new sys config home (parkers.map (·.unpark))
+  let onOutput := onOutput sh
   let (booted, armed, outputs, events) := boot sys sh.wall
   if let some log := sh.recording then log.set events.toArray
   for out in outputs do onOutput out
@@ -439,6 +441,21 @@ def start (sys : System σ) (config : Config := {}) (home : σ.Id → Nat := fun
       let h ← host sh index config.budget onOutput lane booted armed
       h.run (parkers[index]?.getD (← Parker.new))
   return { shared := sh, threads }
+
+/-- Start `sys` on `config.cores` cores, actor `i` on core `home i` (counted round). Each output
+goes to `onOutput`, which must not wait: the boot's on the calling thread, a step's on the
+thread of the core that put it out. -/
+def start (sys : System σ) (config : Config := {}) (home : σ.Id → Nat := fun i => (hash i).toNat)
+    (onOutput : σ.Out → BaseIO Unit := fun _ => pure ()) : IO (Runtime sys) :=
+  startOn sys config home fun _ => onOutput
+
+/-- Start `sys` as `start` does, each output handed to `handle` with a way to hand an input back
+(`Shared.offer`), as an adapter's handler takes them: `handle` runs until its first wait on the
+thread that put the output out, and on from there off it. -/
+def startWith (sys : System σ) (config : Config := {})
+    (handle : (σ.In → BaseIO Bool) → σ.Out → Std.Async.Async Unit)
+    (home : σ.Id → Nat := fun i => (hash i).toNat) : IO (Runtime sys) :=
+  startOn sys config home fun sh out => discard <| (handle sh.offer out).toBaseIO
 
 /-- Hand over an input if its core's mailbox has room. `false`: it is full, or the cores have
 stopped. -/
@@ -492,6 +509,10 @@ def state (rt : Runtime sys) (i : σ.Id) : IO (sys.State i) := do
   match ← IO.wait reply.result? with
   | some (some s) => return s
   | some none | none => throw (IO.userError "lanes: the cores have stopped")
+
+/-- Returns once every core has ended, which they do only after `stop`. -/
+def ended (rt : Runtime sys) : Std.Async.Async Unit := do
+  for t in rt.threads do discard <| Std.Async.await t
 
 /-- The events performed so far. Empty unless `Config.record` is on. -/
 def trace (rt : Runtime sys) : BaseIO (Array (Event σ)) := do

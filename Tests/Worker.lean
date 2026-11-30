@@ -870,7 +870,7 @@ def underIds (pool : Pool) : Async (List (String × Bool)) := do
   let .ok calls ← Db.Store.start ({ pool } : Database) tens
     | return [("jobs worker on postgres: a program with no table starts", false)]
   let done ← IO.mkRef ([] : List (Db.Reply Nat))
-  let rt ← Runtime.startWith asker {} fun rt out => do
+  let rt ← Cores.Runtime.startWith asker {} fun rt out => do
     calls.handler askPort rt out
     if let .done r := out then done.modify (· ++ [r])
   for n in [0:3] do rt.input (.ask ⟨n, n + 1⟩)

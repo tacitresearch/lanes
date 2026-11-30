@@ -213,9 +213,9 @@ def churned (release : Bool) (count : Nat) : Kernel (churn Nat release) × Nat :
     (k, zeros + outs.countP (· == (n, 0)))
 
 /-- How many actors a live runtime holds: those a peek at every actor finds started. -/
-def held {release : Bool} (rt : Runtime (churn Nat release)) : Async Nat := do
+def held {release : Bool} (rt : Cores.Runtime (churn Nat release)) : Async Nat := do
   let reply : IO.Promise (Option Nat) ← IO.Promise.new
-  discard <| rt.tryPeek [] (fun p => reply.resolve (p.map (·.others.length))) (every := fun _ => true)
+  discard <| rt.shared.tryPeek [] (fun p => reply.resolve (p.map (·.others.length))) (every := fun _ => true)
   return ((← await reply.result?).join).getD 0
 
 /-- A live runtime on which `touched` identities are touched once each: how many actors it holds
@@ -226,8 +226,8 @@ def live (release : Bool) (touched : Nat) : Async (Nat × Nat × List (Nat × Na
   let zeros ← IO.mkRef 0
   let after ← IO.mkRef false
   let shown ← IO.mkRef #[]
-  let rt ← Runtime.start (churn Nat release) {}
-    (fun out => do
+  let rt ← Cores.Runtime.start (churn Nat release) { cores := 2 }
+    (onOutput := fun out => do
       if ← after.get then shown.modify (·.push out)
       else if out.2 == 0 then zeros.modify (· + 1))
   for n in [0:touched] do rt.input (n, .ping)

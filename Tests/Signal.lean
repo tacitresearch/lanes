@@ -44,8 +44,10 @@ abbrev counter : System countSig where
   accept x := ⟨(), x⟩
 
 def live : Async (List (String × Bool)) := do
-  let rt ← Runtime.start counter
+  let last ← IO.mkRef 0
+  let rt ← Cores.Runtime.start counter { cores := 1 } (onOutput := last.set)
   for _ in [0:100] do rt.input ()
+  rt.idle
   let caught ← IO.Promise.new
   let stopped ← async (rt.stopOnSignal (caught := caught.resolve ()))
   let some () ← Tests.Live.within 10000 (await caught.result!) |
@@ -54,7 +56,7 @@ def live : Async (List (String × Bool)) := do
   discard <| IO.Process.output { cmd := "kill", args := #["-TERM", toString (← IO.Process.getPID)] }
   let returned ← Tests.Live.within 10000 (await stopped)
   return [
-    ("signal: a runtime sent SIGTERM stops, every input it took taken, and its process lives on",
-      returned.isSome && (← rt.depth) == 0) ]
+    ("signal: cores sent SIGTERM stop, and their process lives on",
+      returned.isSome && (← last.get) == 100) ]
 
 end Tests.Signal

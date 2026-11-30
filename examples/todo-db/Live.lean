@@ -49,7 +49,7 @@ def main : IO UInt32 := do
   -- What each request was answered, `none` if it was given up.
   let answered : Array (IO.Promise (Option Answer)) ← requests.toArray.mapM fun _ => IO.Promise.new
   let run : Async (List (Nat × Answer)) := do
-    let rt ← Runtime.startWith (system {}) {} fun rt out => do
+    let rt ← Cores.Runtime.startWith (system {}) {} fun rt out => do
       match out with
       | .answered n a => if let some p := answered[n]? then p.resolve (some a)
       | .gaveUp n => if let some p := answered[n]? then p.resolve none

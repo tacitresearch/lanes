@@ -428,13 +428,13 @@ def perform (cfg : Client.Config) (table : Table) (isolation : Lanes.Store.Isola
 
 /-- The store as an adapter: each request on a task of its own, its answer handed back as an
 input. An answer that finds the inbox full is dropped, which the model allows as a lost one. -/
-def handler {σ : Signature} {sys : System σ} [Hashable σ.Id] (port : Lanes.Store.Port σ Nat String)
+def handler {σ : Signature} (port : Lanes.Store.Port σ Nat String)
     (cfg : Client.Config) (table : Table) (isolation : Lanes.Store.Isolation) (sessions : Sessions)
-    (rt : Runtime sys) (out : σ.Out) : Async Unit := do
+    (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
   if let some r := port.request out then
     background do
       let answer ← try perform cfg table isolation sessions r catch _ => pure .unknown
-      discard <| rt.tryInput (port.reply { id := r.id, answer })
+      discard <| input (port.reply { id := r.id, answer })
 
 end Store
 
