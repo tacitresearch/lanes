@@ -48,7 +48,9 @@ thread. A request's `arrive`, work it needs in IO before it enters, runs on a th
 at most `arriving_max` across the cores, and its result comes back to the core through a pipe of
 the core's (`Offload`). A request that streams, its pieces and its pulls enter the core's gate
 as `Streaming.ask` says, and a stream asks for its next part once the socket has taken what it
-wrote (`Streaming.sentDue`). Protocol switches are `Lanes/Web/IO/Server.lean`'s.
+wrote (`Streaming.sentDue`). A request that may switch protocols (`Http.Upgrade`) and is answered
+`101` hands its connection to the protocol's machine when `Streaming.switches` says; an output
+that answers the id its head entered with then goes to the connection (`Cores.Core.routes`).
 -/
 
 public section
@@ -430,7 +432,7 @@ def protoBroken (core : Core σ up) (socket : UInt32) (line : Line) : BaseIO Lin
 
 /-- Tell the protocol the connection on `socket` switched to `event`, and do what it answers: its
 bytes are written and its requests go to the gate. -/
-def protoStep (core : Core σ up) (socket : UInt32) (line : Line) (event : Upgrade.Event) :
+def protoOnce (core : Core σ up) (socket : UInt32) (line : Line) (event : Upgrade.Event) :
     BaseIO Line := do
   let some p := (← core.protos.get)[socket]? | return line
   let now ← core.now_ms.get
@@ -451,6 +453,18 @@ def protoStep (core : Core σ up) (socket : UInt32) (line : Line) (event : Upgra
     let waiting_ms := if out.size ≤ sent then 0 else if line.waiting_ms == 0 then now else line.waiting_ms
     return { line with out, sent, waiting_ms }
   | none => core.protoBroken socket line
+
+/-- `protoOnce`, then `sent` while the socket has taken every byte written and the protocol waits
+for it: a socket that took every byte reports no readiness to write. -/
+def protoStep (core : Core σ up) (socket : UInt32) (line : Line) (event : Upgrade.Event) :
+    BaseIO Line := do
+  let mut line ← core.protoOnce socket line event
+  -- A `sent` writes what waited, whose own `sent` writes nothing: two rounds leave none due.
+  for _ in [0:2] do
+    let unsent := (← core.protos.get)[socket]?.any (up.unsent ·.state)
+    if unsent && line.out.size ≤ line.sent && !line.closing then
+      line ← core.protoOnce socket line .sent
+  return line
 
 /-- The connection is the protocol's from now on: it is told the bytes read after the head, then
 what the system pushed before. -/
@@ -545,8 +559,9 @@ def pump (core : Core σ up) (socket : UInt32) (line : Line) : BaseIO Line := do
     let (wants, room) := match proto with
       | some state => (up.wantsInput state, up.room state)
       | none => (line.conn.wantsInput core.conn, line.conn.room core.conn)
+    -- A switched connection reads while it writes, as its protocol bounds what waits to be sent.
     unless line.readable && (line.lingerUntil_ms.isSome
-        || (!line.closing && line.out.size ≤ line.sent && wants)) do break
+        || (!line.closing && (line.switched || line.out.size ≤ line.sent) && wants)) do break
     if rounds == 16 then
       core.again.modify (·.push socket)
       break

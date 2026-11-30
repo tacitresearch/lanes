@@ -20,6 +20,8 @@ the core whose gate waits for it (`Cores.coreOf`), through that core's mailbox o
   is then answered `504` at its deadline, and a push is lost.
 - An output that answers no request goes to `onOutput`, on the thread of the core that put it
   out.
+- A request `upgrade` wants switches its connection to the protocol when its actor answers it
+  `101`; an output that answers the head's id is then pushed to the connection, on its core.
 
 -/
 
