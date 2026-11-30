@@ -56,7 +56,10 @@ status and body. -/
 def burst (port : UInt16) (threads each : Nat) : IO (List (Nat × String)) := do
   let tasks ← (List.range threads).mapM fun _ => IO.asTask (prio := .dedicated) do
     let mut out := []
-    for _ in [0:each] do out := (← get port "add") :: out
+    for _ in [0:each] do
+      let r ← get port "add"
+      out := r :: out
+      if r.1 != 200 && r.1 != 503 then break
     return out
   let mut all := []
   for t in tasks do all := all ++ (← IO.ofExcept (← IO.wait t))
@@ -108,7 +111,8 @@ def allApart (answers : List (Nat × String)) (count : Nat × String) : Bool :=
 
 def onStore {S : Type} [WebStore S] (store : S) (cores : Nat) (waiting_max : Nat := 8192) :
     IO (Option (Http.Served × List (Nat × String) × (Nat × String))) := do
-  let .ok server ← (serveHotRows asks store program (hot waiting_max) { port := 0, cores }).block
+  let .ok server ← (serveHotRows asks store program (hot waiting_max)
+    { port := 0, cores, gate := { requestTimeout_ms := 5000 } }).block
     | return none
   let some port := server.port | return none
   let answers ← burst port 16 20
