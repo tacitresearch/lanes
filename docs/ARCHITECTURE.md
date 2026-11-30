@@ -195,6 +195,10 @@ the axiom gate that lists its theorems.
 - **Mail and SMTP**: messages written as RFC 5322 and MIME say, mailboxes read with their names,
   and an SMTP client that is a pure state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
   `Tests/Axioms/Lib.lean`.
+- **SQLite**: SQLite 3.52.0, vendored and bound, and the typed store's SQL for it with what
+  an attempt sends after each answer. A library of its own, linked only by a program that
+  imports it. `Lanes/Services/Sqlite/`, `native/sqlite.c`, `native/sqlite/`. Gate:
+  `Tests/Axioms/Services.lean`.
 - **PostgreSQL and the store model**: the frontend/backend protocol 3.0 in Lean, a connection as
   a pure step, a pool, the deadline of a connection's request, and a model of a transactional
   store at read committed and serializable.
