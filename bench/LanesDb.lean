@@ -109,7 +109,8 @@ def main (args : List String) : IO UInt32 := do
     { max := (option args "pool").getD 64, waiting_max := (option args "waiting").getD 100 }
   let db : Postgres.Database := { pool }
   let program : Program Request (Option Int64) := { schema := [benchCounts.table], handler }
-  let calls : Calls program := { call := (db.driver program (by decide)).call }
+  let driver : Postgres.Typed.Driver Request (Option Int64) := { pool, handler }
+  let calls : Calls program := { call := driver.call }
   let server ← (if args.contains "path=runtime" then
       (Http.Running.ofServer · "path=runtime") <$> Http.serveStore
         (Relay.system Request (Option Int64)) bridge (Relay.port Request (Option Int64)) calls.call
