@@ -611,9 +611,9 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The system is `Server.system` of its service, the function the proof also takes as the spec, so it implements it in an environment that loses, duplicates and crashes nothing. proved: `Chat.implements`
 - The room asks for the feed's head for a member that joins, and follows it from the head read; a socket that left before its head was read is not followed. proved: `Chat.step_join`, `Chat.step_head`, `Chat.step_head_stranger`
 - The room outputs a line a member says to be written to the feed; it sends a line of the feed to the member it is for, and for a socket that is not a member stops its lines; a member dropped is closed and its lines stop. proved: `Chat.step_say`, `Chat.step_heard`, `Chat.step_heard_stranger`, `Chat.step_drop`
-- A line said reaches every member through the store, with each handoff to the room refused once and tried again; a member that left, or left before it was followed, is handed no more lines: in memory, and on two instances of one PostgreSQL. tested: `examples/chat/Check.lean`, on PostgreSQL when `LANES_POSTGRES` names one. trusts: "The fan-out's runner and its hint"
+- A line said reaches every member through the store, with every other offer to the room refused and tried again; a member that left, or left before it was followed, is handed no more lines: in memory, and on two instances of one PostgreSQL. tested: `examples/chat/Check.lean`, on PostgreSQL when `LANES_POSTGRES` names one. trusts: "The fan-out's runner and its hint"
 - The room is told to drop, and so to close, a member whose line could not be written or whose head could not be read. tested: `examples/chat/Check.lean`
-- limit: A handoff the room's core or the hub refuses `tries_max` times is dropped, with a line on standard error: a line for a member is then lost, or a member stays open hearing nothing.
+- limit: A handoff the room's core or the hub refuses `tries_max` times is dropped, with a line on standard error: a line for a member is then lost, a member stays open hearing nothing, or a member that left holds a place in the hub until the next line.
 - limit: The room counts and bounds only the members of its own instance, and tells nobody who is here.
 
 ## rookery

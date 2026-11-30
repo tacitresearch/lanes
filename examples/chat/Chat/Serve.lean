@@ -47,8 +47,11 @@ def wire (config : Config) (live : Live) (calls : Calls program) (wait : Nat →
   let onOutput : Out → BaseIO Unit
     | .reply .. => pure ()
     | .publish socket line => later do
-      if let some x := written socket (← calls.call (.inl line)) then tell x
-    | .readHead socket => later do tell (headed socket (← read .head))
+      let result ← try calls.call (.inl line) catch _ => pure .unknown
+      if let some x := written socket result then tell x
+    | .readHead socket => later do
+      let answer ← try read .head catch _ => pure none
+      tell (headed socket answer)
     | .follow socket seq => do
       unless ← fo.connect socket seq do later (tell (.drop socket))
     | .unfollow socket => do

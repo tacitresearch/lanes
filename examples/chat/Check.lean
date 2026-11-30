@@ -79,7 +79,10 @@ def told : List (String × Bool) :=
     ("a line whose write failed drops its member", written 7 (.failed .unavailable) == some (.drop 7)),
     ("a line whose write is unknown drops its member", written 7 .unknown == some (.drop 7)),
     ("a head read is told to the room", headed 7 (some (.head 4)) == .head 7 4),
-    ("a head that could not be read drops its member", headed 7 none == .drop 7) ]
+    ("a line whose call answered a read drops its member",
+      written 7 (.committed (.inr (.head 1))) == some (.drop 7)),
+    ("a head that could not be read drops its member", headed 7 none == .drop 7),
+    ("a head answered with lines drops its member", headed 7 (some (.events [])) == .drop 7) ]
 
 /-- Until `p` holds, at most `ms`. -/
 def within (ms : Nat) (p : IO Bool) : IO Bool := do

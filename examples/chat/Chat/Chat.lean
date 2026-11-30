@@ -7,9 +7,8 @@ The spec, the actor and its proofs. Each member is a WebSocket, known by the id 
 request entered with. A line a member says is written to the room's feed in the store
 (`Chat/Store.lean`). A member that joins is followed from the feed's head, read for it; the
 instance's fan-out hands each line written after back as `heard`, and the room sends it to that
-member. What the room tells the fan-out leaves its core in the order of its steps. So a line reaches every member of every instance that reads the
-store, its sender included. The room holds at most `Config.members_max` members, and a member
-that would be one more is refused.
+member. The room holds at most `Config.members_max` members, and a member that would be one more
+is refused.
 -/
 
 namespace Chat
