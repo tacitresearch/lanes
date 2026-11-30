@@ -26,8 +26,8 @@ def events : List Event :=
 def ok (w : World) : Bool :=
   w.pool.flying.length ≤ max
     && w.arrived == w.refused + w.pool.flying.length + w.entered + w.answered
-    && w.pool.flying.eraseDups.length == w.pool.flying.length
-    && w.pool.flying.all (· < w.pool.next)
+    && (w.pool.flying.map (·.1)).eraseDups.length == w.pool.flying.length
+    && w.pool.flying.all (·.1 < w.pool.next)
 
 def atBound : Nat := 1
 def stale : Nat := 2
@@ -38,9 +38,9 @@ def busyAfterStop : Nat := 32
 
 /-- The witnesses an event reaches in `w`. -/
 def reached (w : World) : Event → Nat
-  | .arrive => if admit max w.pool |>.isNone then atBound else 0
+  | .arrive => if admit max () w.pool |>.isNone then atBound else 0
   | .done id outcome =>
-    if !w.pool.flying.contains id then stale
+    if (w.pool.flying.lookup id).isNone then stale
     else match classify w.stopped outcome with
       | .enter _ => entered
       | .answer _ => answered
@@ -69,10 +69,11 @@ def tests : List (String × Bool) :=
       ++ "each outcome, and a request answered busy after the stop",
       seen == atBound ||| stale ||| entered ||| answered ||| failed ||| busyAfterStop),
     ("offload: a call is admitted below the bound, at it refused, and one past it refused",
-      (admit 2 { flying := [0] }).isSome && (admit 2 { next := 2, flying := [1, 0] }).isNone
-        && (admit 2 { next := 3, flying := [2, 1, 0] }).isNone),
+      (admit 2 () { flying := [(0, ())] }).isSome
+        && (admit 2 () { next := 2, flying := [(1, ()), (0, ())] }).isNone
+        && (admit 2 () { next := 3, flying := [(2, ()), (1, ()), (0, ())] }).isNone),
     ("offload: a delivery for a call is taken once",
       let w := step max (step max {} .arrive) (.done 0 (.answer ()))
-      w.answered == 1 && step max w (.done 0 (.answer ())) == w) ]
+      w.answered == 1 && (step max w (.done 0 (.answer ()))).answered == 1) ]
 
 end Tests.Offload

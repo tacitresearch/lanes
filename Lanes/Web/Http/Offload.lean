@@ -16,21 +16,21 @@ decisions that `Lanes/Web/IO/Cores.lean` performs, and their spec as a world (`W
 
 namespace Lanes.Http.Offload
 
-/-- A core's calls in flight, each by the number it was given. -/
-structure Pool where
+/-- A core's calls in flight, each by the number it was given, with what waits for it. -/
+structure Pool (α : Type) where
   next : Nat := 0
-  flying : List Nat := []
-  deriving DecidableEq, Repr
+  flying : List (Nat × α) := []
 
-/-- A new call's number and the pool with it, while fewer than `max` are in flight; `none`
-refuses the request. -/
-def admit (max : Nat) (p : Pool) : Option (Nat × Pool) :=
-  if p.flying.length < max then some (p.next, { next := p.next + 1, flying := p.next :: p.flying })
+/-- A new call's number and the pool with it, holding `waiter`, while fewer than `max` are in
+flight; `none` refuses the request. -/
+def admit (max : Nat) (waiter : α) (p : Pool α) : Option (Nat × Pool α) :=
+  if p.flying.length < max then
+    some (p.next, { next := p.next + 1, flying := (p.next, waiter) :: p.flying })
   else none
 
-/-- Whether call `id` was in flight, and the pool without it. -/
-def finish (id : Nat) (p : Pool) : Bool × Pool :=
-  (p.flying.contains id, { p with flying := p.flying.erase id })
+/-- What waited for call `id`, if it was in flight, and the pool without it. -/
+def finish (id : Nat) (p : Pool α) : Option α × Pool α :=
+  (p.flying.lookup id, { p with flying := p.flying.filter (·.1 != id) })
 
 /-- What a request's work gave. -/
 inductive Outcome (Q R : Type) where
@@ -61,7 +61,7 @@ def classify (stopped : Bool) : Outcome Q R → Act Q R
 
 /-- One core's calls, and what became of the requests that reached it. -/
 structure World where
-  pool : Pool := {}
+  pool : Pool Unit := {}
   stopped : Bool := false
   arrived : Nat := 0
   /-- Answered `503` at the bound, with no call started. -/
@@ -69,7 +69,6 @@ structure World where
   entered : Nat := 0
   /-- Answered by their work, by its failure, or as busy after the stop. -/
   answered : Nat := 0
-  deriving DecidableEq, Repr
 
 inductive Event where
   | arrive
@@ -81,13 +80,13 @@ inductive Event where
 
 def step (max : Nat) (w : World) : Event → World
   | .arrive =>
-    match admit max w.pool with
+    match admit max () w.pool with
     | some (_, pool) => { w with pool, arrived := w.arrived + 1 }
     | none => { w with arrived := w.arrived + 1, refused := w.refused + 1 }
   | .done id outcome =>
     match finish id w.pool with
-    | (false, _) => w
-    | (true, pool) =>
+    | (none, _) => w
+    | (some (), pool) =>
       match classify w.stopped outcome with
       | .enter _ => { w with pool, entered := w.entered + 1 }
       | .answer _ | .fail | .busy => { w with pool, answered := w.answered + 1 }
@@ -105,7 +104,7 @@ def World.Counted (w : World) : Prop :=
 /-- Each call in flight has its own number, below every number not yet given, so a delivery is
 taken for one call at most and a late one for none. -/
 def World.Fresh (w : World) : Prop :=
-  w.pool.flying.Nodup ∧ ∀ id ∈ w.pool.flying, id < w.pool.next
+  (w.pool.flying.map (·.1)).Nodup ∧ ∀ id ∈ w.pool.flying.map (·.1), id < w.pool.next
 
 /-- No request enters after the stop. -/
 def World.StopsEntry (before after : World) : Prop :=
