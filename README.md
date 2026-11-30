@@ -20,20 +20,30 @@ list of effects out. The runtime performs the effects, and what comes back is a 
 step never waits, locks or performs IO, so it can be run as a function in a test, explored by the
 model checker and proved, and the code that runs is the code that was checked.
 
-```mermaid
-flowchart LR
-  outside([the outside world:<br/>sockets, clocks, files,<br/>databases, services]) -- "bytes, events" --> inbound["inbound adapter<br/>parses once"]
-  inbound -- typed input --> step["step, pure:<br/>state + input →<br/>state + effects"]
-  step -- effects --> outbound["runtime and<br/>outbound adapters<br/>perform them"]
-  outbound -- requests --> outside
-  outbound -- "answers come back<br/>as inputs" --> step
+```
+        the outside world: sockets, clocks, files, databases, services
+               │                                          ▲
+               │ bytes, events                            │ requests
+               ▼                                          │
+     ┌───────────────────┐                     ┌──────────┴──────────┐
+     │  inbound adapter  │                     │  outbound adapters  │
+     │  parses once      │                     │  perform effects    │
+     └─────────┬─────────┘                     └───┬─────────────▲───┘
+               │ typed input                       │             │
+               ▼                                   │ answers,    │ effects
+     ┌─────────────────────────────────────┐       │ as inputs   │
+     │  step, pure                         │◀──────┘             │
+     │  state + input → state + effects    │─────────────────────┘
+     └─────────────────────────────────────┘
 ```
 
 ### Two owners of state
 
 - **An actor** owns memory. Its step takes one message. Its state lasts as long as the process.
 - **The store** owns rows. Its step is a transaction at `SERIALIZABLE`. Its rows survive a restart
-  and are shared by every process.
+  and are shared by every process. A transaction cannot perform effects either: one it decides,
+  such as a payment or an email, is a row written in the same commit, and a worker performs it
+  afterwards.
 
 What an invariant mentions belongs to one owner, so one step can keep it.
 
@@ -43,15 +53,6 @@ What an invariant mentions belongs to one owner, so one step can keep it.
   database's answer. Raw strings and secrets stay at the edge.
 - **An outbound adapter** performs an effect, such as a payment or an email, with an id and a
   deadline, and its answer comes back as an input.
-
-### One pattern: a transaction writes a row, and something reacts
-
-A decision that must reach beyond the transaction is a row written in the same commit, so it
-exists exactly when the decision does.
-
-- **An outbox row**: a worker performs it through an outbound adapter, once per idempotency key,
-  and records the answer.
-- **A feed row**: each process pushes it to the live connections it holds.
 
 `docs/ARCHITECTURE.md` has the model in full.
 
