@@ -20,12 +20,14 @@ namespace Lanes.Db.Keys
 variable {A : Type} (k : Keys A)
 
 theorem get_apply {key : String} {db : Db} {r : Option Row} {db' : Db}
-    (h : (Op.get k.rows.table [.text key]).apply db = .ok (r, db')) (db₂ : Db) :
+    (h : (Op.get k.rows.table [.text key]).apply db = .ok (r, db')) {db₂ : Db}
+    (hheld : db₂.holds k.rows.table.name = true) :
     (Op.get k.rows.table [.text key]).apply db₂ =
       .ok ((db₂.rows k.name).find? (k.table.hasKey [.text key]), db₂) := by
   obtain ⟨hv, -⟩ := Op.apply_ok _ h
   unfold Op.apply
-  simp only [hv, ↓reduceIte, Op.writes]
+  simp only [hv, show (Op.get k.rows.table [.text key]).table = k.rows.table from rfl, hheld,
+    Bool.and_self, ↓reduceIte, Op.writes]
   rfl
 
 theorem find_only {l : List Row} {p : Row → Bool} {r : Row} (hr : r ∈ l) (hp : p r = true)
@@ -71,7 +73,10 @@ theorem once_again (key : String) (body body' : Txn A) {db : Db} {a : A} {db' : 
         · exact hnew'
         · next hc => exact absurd ⟨rfl, rfl⟩ hc
       have hkey : k.table.keyOf (k.rows.toRow (key, a')) = [.text key] := rfl
-      have hget := get_apply k ha db₄
+      have hheld : db₄.holds k.rows.table.name = true := by
+        rw [(Op.apply_holds _ hi).2]
+        exact (Op.apply_holds _ hi).1
+      have hget := get_apply k ha hheld
       have hfind : (db₄.rows k.name).find? (k.table.hasKey [.text key]) = some (k.rows.toRow (key, a')) := by
         rw [hnew]
         refine find_only ((k.table.mem_insertSorted _ _ _).mpr (.inl rfl)) ?_ fun x hx hk => ?_
