@@ -194,18 +194,11 @@ monotonic clock, so that setting the wall clock back while the runtime runs chan
 private def clock (rt : Runtime sys) : BaseIO Nat :=
   return rt.wall + ((← IO.monoMsNow) - rt.epoch)
 
-/-- SplitMix64 (Steele, Lea and Flood, 2014): the next state of a generator, and its output. -/
-private def splitMix (x : UInt64) : UInt64 × UInt64 :=
-  let x := x + 0x9E3779B97F4A7C15
-  let z := (x ^^^ (x >>> 30)) * 0xBF58476D1CE4E5B9
-  let z := (z ^^^ (z >>> 27)) * 0x94D049BB133111EB
-  (x, z ^^^ (z >>> 31))
-
 /-- The moment worker `w` tells its next step: the time and a seed from its own generator. -/
 private def moment (rt : Runtime sys) (w : Nat) : BaseIO Moment := do
   let now_ms ← rt.clock
   let seed ← match rt.seeds[w]? with
-    | some g => g.modifyGet fun x => match splitMix x with | (x, out) => (out, x)
+    | some g => g.modifyGet fun x => match Sched.splitMix x with | (x, out) => (out, x)
     | none => pure 0
   return { now_ms, seed }
 

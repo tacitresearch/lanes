@@ -15,7 +15,8 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
 - `trusted-listed` (rule 5.5): `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`,
   `@[implemented_by]`, `@[extern]`, `native_decide`, `bv_decide`, `+native` and `ofReduceBool`
   appear only in files `TRUSTED.md` lists with a line count, and so does every C file, all of
-  which is trusted.
+  which is trusted, but C vendored as released, which it lists as third-party with its version
+  and checksum.
 - `trusted-size` (rule 5.5): a file that `TRUSTED.md` lists as `` `path`, N lines `` has `N`
   lines, so trusted code cannot grow without the list changing; `--fix` rewrites the counts.
 - `layering` (rule 1.6): files that import Mathlib or CSLib (which an application may use for
@@ -230,7 +231,7 @@ def checkC (root file : System.FilePath) (trusted : List String) : List Finding 
   let relative := (file.toString.dropPrefix (root.toString ++ "/")).toString
   if trusted.contains relative then []
   else [⟨relative, 1, "trusted-listed",
-    "C in a file that TRUSTED.md does not list with its line count (rule 5.5)"⟩]
+    "C in a file that TRUSTED.md does not list with its line count, or as third-party with its checksum (rule 5.5)"⟩]
 
 /-- `layering`, in Lanes itself (a project with `Lanes.lean` and `LanesCli/Layers.lean`): each
 module of `Lanes/` is in a package of `Layers.homes`, and imports modules of Lanes only from that
@@ -471,7 +472,9 @@ def packageOf (root : System.FilePath) (file : String) : IO (Option (String × S
 /-- The backquoted names a line gives as proved: those after each `proved:`, up to the next
 status word. -/
 def provedNames (line : String) : List String :=
-  ((line.splitOn "proved:").drop 1).flatMap fun after =>
+  let pieces := line.splitOn "proved:"
+  (pieces.zip (pieces.drop 1)).flatMap fun (before, after) =>
+    if before.toList.getLast?.any Char.isAlpha || before.endsWith "not " then [] else
     let cut := [" tested:", " checked:", " trusted:", " trusts:", " measured:"].foldl
       (fun s marker => (s.splitOn marker).headD s) after
     ((cut.splitOn "`").zipIdx.filter fun (_, k) => k % 2 == 1).map (·.1)
@@ -628,7 +631,9 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
   let trusted := (Generated.trustedSizes
     (← if ← trustedFile.pathExists then IO.FS.readFile trustedFile else pure "")).map (·.1)
   let files ← sourceFiles root
-  findings := findings ++ (← sourceFiles root "c").toList.flatMap (checkC root · trusted)
+  let vendored := (Generated.thirdParty
+    (← if ← trustedFile.pathExists then IO.FS.readFile trustedFile else pure "")).map (·.1)
+  findings := findings ++ (← sourceFiles root "c").toList.flatMap (checkC root · (trusted ++ vendored))
   let mut seams : List (String × List Nat) := []
   let mut fixed := fixed
   for file in files do

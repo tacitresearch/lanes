@@ -262,12 +262,11 @@ structure Deployment where
   server : Http.ServerConfig
   signIn : OAuth.SignIn.Config
 
-abbrev Site (d : Deployment) :=
-  Http.admittedFronted (Db.Relay.system Request Answer) (bridge d.settings)
-
-/-- Serve the shelf, each call of the relay to the database run by `call`. -/
-def start (d : Deployment) (call : Request → Async (Db.Result Answer)) : Async (Http.Server (Site d)) := do
+/-- Serve the shelf on the store `main` chose; or the problems that stop it. -/
+def start {S : Type} [Http.WebStore S] (store : S) (d : Deployment) :
+    Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
-  Http.serveHandler (bridge d.settings) call d.server (arrive := some (arrive d.settings signIn))
+  Http.serveProgram (bridge d.settings) store (program d.config) d.server
+    (arrive := some (arrive d.settings signIn))
 
 end Shelf

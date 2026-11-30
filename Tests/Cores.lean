@@ -8,8 +8,10 @@ import Lanes.Runtime.Cores
 /-!
 Model checks of the spec of a loop a core (`Lanes/Runtime/Cores.lean`, rule 5.1): every run of
 the cores' transitions, up to a bound, of three actors on two cores, with an inbox that holds
-one input and two messages. Each transition is replayed through the semantics
-(`SysState.run`), which is `Cores.Refines` on these bounds.
+one input and two messages, and steps told the last moment or, while a timer is pending, a
+millisecond later. The transitions are `Cores.successors`, each a `Cores.Step`
+(`Cores.successors_step`), and each is replayed through the semantics (`SysState.run`):
+`Cores.Refines` for the runs `successors` gives on these bounds.
 -/
 
 namespace Tests.Cores
@@ -20,7 +22,7 @@ open Lanes.Sched (Item)
 
 inductive Msg where
   | ping
-  /-- Send `ping` to another actor. -/
+  /-- Send another actor `ping`, then `arm`. -/
   | pass (to : Fin 3)
   | arm
   | halt
@@ -40,7 +42,7 @@ abbrev trio : System sig where
     init := 0
     step := fun n msg => match msg with
       | .ping => (min (n + 1) 2, [.emit i])
-      | .pass to => (n, [.send to .ping])
+      | .pass to => (n, [.send to .ping, .send to .arm])
       | .arm => (n, [.after 1 .ping])
       | .halt => (n, [.stop])
     recover := fun n => (n, if i = 0 then [.send 2 .ping] else []) }
@@ -134,7 +136,7 @@ structure View where
 
 def view (s : St) : View where
   actors := ids.map (actorView s.m)
-  inboxes := coreIds.map fun c => (s.m.inbox c).map post
+  inboxes := coreIds.map fun c => (s.m.inbox c).toList.map post
   outs := coreIds.map fun c => (s.m.out c).map envelope
   system := sysView s.m.abs
   flags := [s.sound, s.refused, s.blocked, s.waited, s.crossed, s.stale, s.dropped]
@@ -150,85 +152,74 @@ def St.to (s : St) (m : Cores) (events : List (Event sig)) : St :=
 
 /-- An input and the core it arrives at. -/
 def arrivals : List ((Fin 3 × Msg) × Nat) :=
-  [((2, .ping), 0), ((0, .pass 2), 0), ((2, .pass 1), 1), ((2, .halt), 0), ((0, .arm), 0),
-   ((2, .arm), 1)]
+  [((2, .ping), 0), ((0, .pass 2), 0), ((2, .pass 1), 1), ((2, .halt), 0)]
 
-def inputs (s : St) : List (String × St) :=
-  if s.inputsLeft = 0 then [] else
-    arrivals.map fun (x, c) =>
-      let s' := { s with inputsLeft := s.inputsLeft - 1 }
-      if plan.home x.1 = c then ("input", s'.to (s.m.arrive x) [.input x])
-      else if s.m.admits plan x then ("forward", s'.to (s.m.post (plan.home x.1) (.input x)) [])
-      else ("refuse", { s with refused := true })
+/-- The moments a step may be told: the last one, or, while a timer is pending, a millisecond
+later. -/
+def times (m : Cores) : List Moment :=
+  if ids.any fun i => !(m.slot i).cell.timers.isEmpty then
+    [m.clock, { m.clock with now_ms := m.clock.now_ms + 1 }]
+  else [m.clock]
 
-def rings (s : St) : List (String × St) :=
-  ids.flatMap fun i =>
-    ((s.m.slot i).cell.timers.filter fun (msg, due) =>
-      !((s.m.slot i).mail.toList.map item).contains (item (.timer (i := i) msg due))).map
-      fun (msg, due) => ("ring", s.to (s.m.deliverTo i (.timer msg due)) [])
+/-- The step's actor, from the events of the step. -/
+def stepped : List (Event sig) → Option (Fin 3 × Option (Fin 3))
+  | [.tick _, .deliver e] => some (e.dst, e.src)
+  | [.tick _, .start i] => some (i, none)
+  | [.tick _, .timeout i _] => some (i, none)
+  | _ => none
 
-def takes (s : St) : List (String × St) :=
-  coreIds.filterMap fun c =>
-    match s.m.inbox c with
-    | x :: rest =>
-      some ("take", s.to (s.m.take c rest x) (match x with | .input x => [.input x] | .mail _ => []))
-    | [] => none
+/-- The state after a transition, its flags set by what the transition was. -/
+def St.after (s : St) (l : Lanes.Cores.Label) (events : List (Event sig)) (m : Cores) : St :=
+  let s' := s.to m events
+  match l with
+  | .input | .forward => { s' with inputsLeft := s.inputsLeft - 1 }
+  | .restart => { s' with restartsLeft := s.restartsLeft - 1 }
+  | .stale => { s' with stale := true }
+  | .step =>
+    match stepped events with
+    | some (i, src) =>
+      let stops := (s.m.slot i).cell.up && !(m.slot i).cell.up
+      { s' with
+        crossed := s.crossed || src.any (plan.home · != plan.home i)
+        dropped := s.dropped || (stops && !(s.m.slot i).mail.toList.tail.isEmpty) }
+    | none => s'
+  | _ => s'
 
-/-- No message to `i` waits in a core's hands or in the inbox of its core. -/
-def clear (m : Cores) (i : Fin 3) : Bool :=
-  (coreIds.all fun k => (m.out k).all fun e => e.dst != i)
-    && (m.inbox (plan.home i)).all fun
-      | .mail e => e.dst != i
-      | .input _ => true
+/-- What the cores cannot do from `s`: an input refused at a full inbox, a post that finds the
+inbox full, a stop that waits. -/
+def St.flagged (s : St) : St :=
+  let refused := s.inputsLeft != 0 && arrivals.any fun (x, c) =>
+    plan.home x.1 != c && (s.m.offer plan (plan.home x.1) (.input x)).1 == .refused
+  let blocked := coreIds.any fun c => match s.m.out c with
+    | e :: _ => (s.m.offer plan (plan.home e.dst) (.mail e)).1 == .overflow
+    | [] => false
+  let waited := ids.any fun i => (s.m.out (plan.home i)).isEmpty && match (s.m.slot i).take with
+    | (.job j, _) => (j.run s.m.clock).2.any Effect.isStop && !s.m.clear plan ids i
+    | _ => false
+  { s with refused := s.refused || refused, blocked := s.blocked || blocked
+           waited := s.waited || waited }
 
-def steps (s : St) : List (String × St) :=
-  ids.filterMap fun i =>
-    if !(s.m.out (plan.home i)).isEmpty then none else
-      let t := s.m.clock
-      match (s.m.slot i).take with
-      | (.job j, slot) =>
-        let stops := (j.run t).2.any Effect.isStop
-        if stops && !clear s.m i then some ("wait", { s with waited := true })
-        else
-          let m := ({ s.m with clock := t } : Cores).commit plan i slot j t.now_ms
-          let crossed := match j.work with
-            | .deliver (some src) _ => plan.home src != plan.home i
-            | _ => false
-          some ("step", { s.to m [.tick t, j.work.event] with
-            crossed := s.crossed || crossed
-            dropped := s.dropped || (stops && !(s.m.slot i).mail.toList.tail.isEmpty) })
-      | (.stale, slot) => some ("stale", { s.to (s.m.setSlot i slot) [] with stale := true })
-      | (.empty, _) => none
+def name : Lanes.Cores.Label → String
+  | .input => "input" | .forward => "forward" | .ring => "ring" | .drain => "drain"
+  | .step => "step" | .stale => "stale" | .push => "push" | .handOver => "hand over"
+  | .restart => "restart"
 
-def pushes (s : St) : List (String × St) :=
-  coreIds.filterMap fun c =>
-    match s.m.out c with
-    | e :: rest =>
-      if (s.m.inbox (plan.home e.dst)).length < plan.mail_max then
-        some ("push", s.to (({ s.m with out := update s.m.out c rest } : Cores).post
-          (plan.home e.dst) (.mail e)) [])
-      else some ("block", { s with blocked := true })
-    | [] => none
-
-def handOvers (s : St) : List (String × St) :=
-  s.m.outbox.eraseDups.map fun out =>
-    ("hand over", s.to { s.m with outbox := s.m.outbox.erase out } [.output out])
-
-def restarts (s : St) : List (String × St) :=
-  if s.restartsLeft = 0 then [] else
-    [("restart", { s.to (Lanes.Cores.Model.init plan trio) [.restart] with restartsLeft := s.restartsLeft - 1 })]
+def next (s : St) : List (String × St) :=
+  let xs := if s.inputsLeft = 0 then [] else arrivals
+  (Lanes.Cores.successors plan ids coreIds xs (times s.m) (s.restartsLeft != 0) s.m).map
+    fun (l, events, m) => (name l, (s.after l events m).flagged)
 
 def cores (inputsLeft restartsLeft : Nat) : Lanes.Check.Model St String where
-  init := [{ m := Model.init plan trio, inputsLeft, restartsLeft
-             sound := sysView (Lanes.Cores.Model.init plan trio).abs == sysView (SysState.init trio env) }]
-  next s := inputs s ++ rings s ++ takes s ++ steps s ++ pushes s ++ handOvers s ++ restarts s
+  init := [({ m := Model.init trio, inputsLeft, restartsLeft
+              sound := sysView (Lanes.Cores.Model.init trio).abs == sysView (SysState.init trio env) } : St).flagged]
+  next
 
 /-- The messages a core's actors' mailboxes, its inbox and the cores' hands hold. -/
 def held (m : Cores) : List (Option (Fin 3) × Fin 3 × Msg) :=
   (ids.flatMap fun i => (m.slot i).mail.toList.filterMap fun
     | .msg src msg => some (src, i, msg)
     | .timer .. => none)
-  ++ coreIds.flatMap fun c => (m.inbox c).filterMap (fun
+  ++ coreIds.flatMap fun c => (m.inbox c).toList.filterMap (fun
       | .mail e => some (envelope e)
       | .input _ => none) ++ (m.out c).map envelope
 
@@ -241,13 +232,19 @@ def properties : List (Property St) :=
       let flying := s.m.net.map envelope
       (flying ++ held s.m).all fun x => count flying x == count (held s.m) x,
     .always "what is in a core's inbox is for an actor of that core" fun s =>
-      coreIds.all fun c => (s.m.inbox c).all fun x => plan.home (post x).2.2.1 == c,
+      coreIds.all fun c => (s.m.inbox c).toList.all fun x => plan.home (post x).2.2.1 == c,
     .always "what a core has left to push is for another core" fun s =>
       coreIds.all fun c => (s.m.out c).all fun e => plan.home e.dst != c,
     .always "an inbox holds at most `inbox_max` inputs" fun s =>
-      coreIds.all fun c => Lanes.Cores.Model.inputs (s.m.inbox c) ≤ plan.inbox_max,
-    .always "an inbox holds at most `mail_max` messages past the inputs" fun s =>
-      coreIds.all fun c => (s.m.inbox c).length ≤ plan.mail_max + plan.inbox_max,
+      coreIds.all fun c => (s.m.inbox c).toList.countP (·.kind == .input) ≤ plan.inbox_max,
+    .always "an inbox holds at most `mail_max` messages" fun s =>
+      coreIds.all fun c => (s.m.inbox c).toList.countP (·.kind == .mail) ≤ plan.mail_max,
+    .always "an inbox counts its posts by kind" fun s =>
+      coreIds.all fun c => (s.m.inbox c).inputs == (s.m.inbox c).toList.countP (·.kind == .input)
+        && (s.m.inbox c).mail == (s.m.inbox c).toList.countP (·.kind == .mail),
+    .always "a timer is in its actor's mailbox at most once" fun s =>
+      ids.all fun i => let mail := ((s.m.slot i).mail.toList.map item).filter (·.1 == 1)
+        mail.eraseDups.length == mail.length,
     .sometimes "an actor handles a message from an actor of another core" (·.crossed),
     .sometimes "an input is refused at a full inbox" (·.refused),
     .sometimes "a core cannot push to a full inbox" (·.blocked),
@@ -255,13 +252,21 @@ def properties : List (Property St) :=
     .sometimes "a step that stops its actor drops its mail" (·.dropped),
     .sometimes "a timer that is no longer pending is dropped" (·.stale),
     .sometimes "an input for an actor of another core waits in an inbox" fun s =>
-      coreIds.any fun c => Lanes.Cores.Model.inputs (s.m.inbox c) == 1,
+      coreIds.any fun c => (s.m.inbox c).inputs == 1,
     .sometimes "a core has a message left to push while an input waits in its own inbox" fun s =>
-      coreIds.any fun c => !(s.m.out c).isEmpty && Lanes.Cores.Model.inputs (s.m.inbox c) == 1,
+      coreIds.any fun c => !(s.m.out c).isEmpty && (s.m.inbox c).inputs == 1,
+    .sometimes "a step is told a later moment than the one before" fun s => s.m.clock.now_ms != 0,
+    .sometimes "an inbox holds an input and a message at once" fun s =>
+      coreIds.any fun c => (s.m.inbox c).inputs == 1 && (s.m.inbox c).mail != 0,
+    .sometimes "an inbox holds two messages of one link" fun s =>
+      coreIds.any fun c => let mail := (s.m.inbox c).toList.filterMap fun
+          | .mail e => some (e.src, e.dst)
+          | .input _ => none
+        mail.eraseDups.length < mail.length,
     .sometimes "every actor is up" fun s => ids.all fun i => (s.m.slot i).cell.up,
     .sometimes "the process restarted" fun s => s.restartsLeft == 0 ]
 
-def witnesses : Nat := 10
+def witnesses : Nat := 13
 
 /-- The check with `inputs` inputs and one restart: whether it passed with every witness, and
 how many states it saw. -/

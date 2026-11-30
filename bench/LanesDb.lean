@@ -6,13 +6,17 @@ import Lanes
 import Lanes.Services.Postgres
 
 /-! An application whose logic is a handler, as `examples/counter` is:
-`benchDb [port] [pool=N] [waiting=N] [cores=N] [io=N] [path=runtime] [workers=N]`, PostgreSQL
+`benchDb [port] [pool=N] [waiting=N] [cores=N] [io=N] [path=runtime] [workers=N] [arrive=cheap]
+[offload=N]`, PostgreSQL
 at `LANES_POSTGRES=host:port` as `scripts/postgres-test-server` makes it. Without
 `LANES_POSTGRES` it starts with no database, for `GET /` alone.
 
-It is served by `Postgres.Typed.serve`: on loops, `cores` of them, or as many as the process
-has CPUs and the pool connections. With `path=runtime` it is served by `Http.serveStore` over
+It is served by `Http.serveCalls` on `Postgres.Database`: on loops, `cores` of them, or as many
+as the process has CPUs and the pool connections. With `path=runtime` it is served by `Http.serveStore` over
 the relay, on a runtime of `workers` workers: the path of a system that is more than a relay.
+With `arrive=cheap` every request has an `arrive` that does nothing, off its core's thread on one
+of `offload` threads (1 by default, as many as the cores when 0): what running work in IO before a request
+costs.
 
 `GET /` is a transaction with no operation, which sends PostgreSQL nothing.
 `GET /read/<k>` is one transaction with one `get` of connection `k`'s row. `GET /write/<k>` is
@@ -96,7 +100,8 @@ def main (args : List String) : IO UInt32 := do
   let listen := (positional.head? >>= String.toNat?).getD 8094
   let config : Http.ServerConfig :=
     { port := listen.toUInt16, ioThreads := (option args "io").getD 0
-      cores := (option args "cores").getD 0, connections_max := 65536
+      cores := (option args "cores").getD 0, connections_max := 65536, offload_max := 65536
+      offloadThreads := (option args "offload").getD 1
       gate := { maxPending := 65536 } }
   let runtimeConfig : Runtime.Config := { workers := (option args "workers").getD 1 }
   let (cfg, given) ← postgres
@@ -107,12 +112,16 @@ def main (args : List String) : IO UInt32 := do
       return 1
   let pool ← Postgres.Pool.new cfg
     { max := (option args "pool").getD 64, waiting_max := (option args "waiting").getD 100 }
-  let store : Postgres.Typed.Store Request (Option Int64) := { pool, handler }
+  let db : Postgres.Database := { pool }
+  let program : Program Request (Option Int64) := { schema := [benchCounts.table], handler }
+  let driver : Postgres.Typed.Driver Request (Option Int64) := { pool, handler }
+  let calls : Calls program := { call := driver.call }
   let server ← (if args.contains "path=runtime" then
       (Http.Running.ofServer · "path=runtime") <$> Http.serveStore
-        (Relay.system Request (Option Int64)) bridge (Relay.port Request (Option Int64)) store.call
+        (Relay.system Request (Option Int64)) bridge (Relay.port Request (Option Int64)) calls.call
         config runtimeConfig
-    else Postgres.Typed.serve bridge store config).block
+    else Http.serveCalls bridge calls (db.loops program) config
+      (arrive := if args.contains "arrive=cheap" then some fun r => pure (.ok r) else none)).block
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait

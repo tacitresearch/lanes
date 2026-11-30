@@ -14,7 +14,7 @@ open Lanes Expenses Expenses.Web in
 def main (args : List String) : IO Unit := do
   let port := (args.head? >>= String.toNat?).getD 8080
   let config : Http.ServerConfig := { port := port.toUInt16 }
-  let server ← (Http.serve (expenses GroupId Member) bridge config).block
+  let server ← (Http.serveSystem (expenses GroupId Member) bridge config).block
   IO.println s!"Shared expenses listening on http://127.0.0.1:{server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block (server.stopOnSignal 10000)

@@ -237,7 +237,15 @@ def seamTests (root : System.FilePath) : IO (List (String × Bool)) := do
           ["for x in xs do", "throw e"], ["for x in xs do c; d", "throw e"], ["c; d", "throw e"],
           ["c <|>", "throw e"], ["c <|", "throw e"], ["c $", "throw e"], ["discard fun _", "throw e"],
           ["set_option x true in", "throw e"], ["c", "  throw e"], ["throw e", "c"],
-          ["c", "<|> d", "throw e"]].all (on · == [3])),
+          ["c", "<|> d", "throw e"], ["throw (IO.userError \"other\")", "throw e"],
+          ["throw other", "throw e"], ["throwThe IO.Error x", "throw e"],
+          ["IO.Process.exit 1", "throw e"], ["e <- other", "throw e"]].all (on · == [3])),
+    ("lint seams: a `catch` whose type follows its name with no space is read as one",
+      let typed (head body : String) :=
+        Seams.catchAlls s!"def f : IO Unit := do\n  try g\n  {head} =>\n    {body}\n"
+      typed "catch e: IO.Error" "IO.println \"swallowed\"" == [3]
+        && typed "catch e:IO.Error" "IO.println \"swallowed\"" == [3]
+        && typed "catch e: IO.Error" "throw e" == []),
     ("lint seams: a line of the baseline that is no entry, or gives a path again, is unreadable",
       Seams.parseBaseline "A 1\n<<<<<<< HEAD\nA 2\nB two\nC 3\n" == ([("A", 1), ("C", 3)], [2, 3, 4])),
     ("lint seams: an unreadable baseline is a finding, and `--fix` leaves it",
@@ -265,7 +273,9 @@ def gateTests : List (String × Bool) :=
         gate doc "A.x" == [("A.x", none)]),
     ("lint claims: `improved` and `unproved` before a name are not `proved`",
       !provedWithoutColon "improved `X`" && !provedWithoutColon "unproved `X`"
-        && provedWithoutColon "is proved `X`" && provedWithoutColon "Proved by `X`") ]
+        && provedWithoutColon "is proved `X`" && provedWithoutColon "Proved by `X`"
+        && provedNames "improved: `X`" == [] && provedNames "unproved: `X`" == []
+        && provedNames "not proved: `X`" == [] && provedNames "proved: `X`. tested: `Y`" == ["X"]) ]
 
 def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "lakefile.toml" "[[lean_lib]]\nname = \"Tests\"\nglobs = [\"Tests.+\"]\n"

@@ -162,6 +162,7 @@ def limitTests : List (String × Bool) :=
         && decode { maxLength := 2 } (hexOf "9f010203ff") == .error .tooLong
         && decode { maxLength := 1 } (hexOf "a201020304") == .error .tooLong
         && decode { maxLength := 3 } (hexOf "5f42010243030405ff") == .error .tooLong
+        && decode { maxLength := 3 } (hexOf "5f4201024103ff") matches .ok _
         && decode { maxLength := 2 } (hexOf "5affffffff00") == .error .tooLong),
     ("cbor: the size of the input",
       decode { maxSize := 2 } (hexOf "1903e8") == .error .tooLarge

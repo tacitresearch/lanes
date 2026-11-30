@@ -21,7 +21,8 @@ structure Oracle where
   name : String
   /-- The folder under `oracles/` of the reference, which holds the record. -/
   reference : String
-  /-- The variable that names the service, as `host:port`. -/
+  /-- The variable that names the service, as `host:port`; empty for a reference linked into
+  the program, which needs none (SQLite). -/
   envVar : String
   /-- Runs against the service: the checks, and the record. -/
   live : String → UInt16 → IO (List (String × Bool) × List Json)
@@ -63,7 +64,7 @@ def main (command : String) (root : System.FilePath) (oracles : List Oracle) (ar
   let chosen := if names.isEmpty then oracles else oracles.filter (names.contains ·.name)
   let mut failed := 0
   for o in chosen do
-    match ← endpoint? o.envVar with
+    match ← if o.envVar.isEmpty then pure (some ("", 0)) else endpoint? o.envVar with
     | none =>
       IO.println s!"FAIL {o.name}: {o.envVar} does not name the service as host:port"
       failed := failed + 1

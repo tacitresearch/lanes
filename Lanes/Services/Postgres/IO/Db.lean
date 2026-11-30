@@ -5,14 +5,14 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Postgres.IO.Pool
-public import Lanes.Services.Postgres.Counts
 public import Lanes.Services.Postgres.Attempt
 public import Lanes.Db.Model
 public import Lanes.Db.Ids
 public import Lanes.Db.ReadOnly
+public import Lanes.Web.IO.Store
 
 /-!
-The IO of the typed store on PostgreSQL: a call runs its handler's transaction in attempts, each
+The typed store's driver on tasks, on PostgreSQL (`Driver`): a call runs its handler's transaction in attempts, each
 `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`, on a connection of
 the pool. `BEGIN` goes with the first operation's statement in one request
 (`Request.beginThen`), so an attempt of `n` operations is `n + 1` round trips, and an attempt of
@@ -28,10 +28,11 @@ connection still open is rolled back before the connection goes back to the pool
 
 A call's context is made once, before its first attempt, and every attempt runs the same
 transaction: the wall clock, 8 random bytes, and the ids `Ids.Supply` gives, which
-`Lanes/Db/Ids.lean` decides. A block of ids is one `nextval`, outside any transaction. The
-supply holds what is left of at most as many blocks as the pool has connections
-(`Pool.Config.max`). The ids are drawn before the transaction is known, so a call whose
-transaction has no operation draws them too.
+`Lanes/Db/Ids.lean` decides. A block of ids is one `nextval`, outside any transaction. The ids
+come from the store's one `Source`, which every driver on the store shares. Its supply holds
+what is left of at most as many blocks as the pool has connections (`Pool.Config.max`). The ids
+are drawn before the transaction is known, so a call whose transaction has no operation draws
+them too.
 
 An attempt of a request the store's `queries` names is read only:
 
@@ -43,13 +44,13 @@ An attempt of a request the store's `queries` names is read only:
 - It is not `DEFERRABLE`. Such a transaction may block when it takes its snapshot, which suits a
   report and not a request.
 
-A store given `Counts` counts its calls there, by the kind its `kind` gives each request. What is
-counted is `Lanes/Services/Postgres/Counts.lean`'s: the driver applies `Tally.called`,
-`Tally.attempted` and `Tally.ended` to a reference, and `Counts.metrics` reads it for the
-server's metrics page (`OpsConfig.metrics`).
+A driver given `Counts` counts its calls there, by the kind its `kind` gives each request. What
+is counted is `Lanes/Db/Counts.lean`'s: the driver applies `Tally.called`, `Tally.attempted` and
+`Tally.ended` to a reference, and `Counts.metrics` reads it for the server's metrics page
+(`OpsConfig.metrics`).
 
-`Db.handler` runs calls for a system, as the adapter of `Lanes/Db/Model.lean`'s port: each call
-on a task of its own, its result handed back as an input.
+`Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`) makes a driver for each program
+started on it.
 -/
 
 public section
@@ -58,73 +59,48 @@ namespace Lanes.Postgres.Typed
 
 open Std Std.Async Lanes.Db
 
-/-- Where a store's ids come from, for a handler given `n` a call. -/
-inductive Source : Nat → Type where
-  | nowhere : Source 0
-  | sequence {n : Nat} (sequence : Sql.Sequence) (held : IO.Ref Ids.Supply)
-      (fits : n ≤ sequence.block) : Source n
+/-- A store's one source of ids, which every program started on it draws from: a sequence, and
+what is held of the blocks it gave. -/
+structure Source where
+  sequence : Sql.Sequence
+  private held : IO.Ref Ids.Supply
 
-def Source.new {n : Nat} (sequence : Sql.Sequence := {})
-    (fits : n ≤ sequence.block := by exact Nat.le_of_ble_eq_true rfl) : BaseIO (Source n) :=
-  return .sequence sequence (← IO.mkRef {}) fits
+def Source.new (sequence : Sql.Sequence := {}) : BaseIO Source :=
+  return { sequence, held := ← IO.mkRef {} }
 
-/-- The sequence the ids come from, if they come from one. -/
-def Source.sequence? {n : Nat} : Source n → Option Sql.Sequence
-  | .nowhere => none
-  | .sequence q _ _ => some q
+/-- The most ids a call may take of a source, if there is one. -/
+def Source.block : Option Source → Nat
+  | none => 0
+  | some src => src.sequence.block
 
-/-- The first of `n` ids no other call is given; `none` if no block could be fetched. -/
-def Source.draw {n : Nat} (pool : Pool) (checkout_ms : Nat) : Source n → Async (Option Nat)
-  | .nowhere => pure (some 0)
-  | .sequence q held _ => do
-    if let some first ← held.modifyGet (·.take pool.policy.max n) then return some first
-    match ← pool.withSession checkout_ms fun s => s.exec (.statement q.next) with
-    | .ok (.rows r) =>
-      let some first := Sql.Sequence.fetched r | return none
-      held.modify (·.refill pool.policy.max first q.block n)
-      return some first
-    | _ => return none
+/-- The first of `n` ids no other call is given; `none` if no block could be fetched. A call
+that takes no id, or has no source, draws nothing. -/
+def Source.draw (source : Option Source) (n : Nat) (pool : Pool) (checkout_ms : Nat) :
+    Async (Option Nat) := do
+  let some src := source | return some 0
+  if n = 0 then return some 0
+  if let some first ← src.held.modifyGet (·.take pool.policy.max n) then return some first
+  match ← pool.withSession checkout_ms fun s => s.exec (.statement src.sequence.next) with
+  | .ok (.rows r) =>
+    let some first := Sql.Sequence.fetched r | return none
+    src.held.modify (·.refill pool.policy.max first src.sequence.block n)
+    return some first
+  | _ => return none
 
-/-- The counts of the stores it is given to, by kind of request: at most `kinds_max` kinds, and
-`other` for the calls of every kind past them (`Tallies`, rule 2.6). -/
-structure Counts where
-  private mk ::
-  kinds_max : Nat
-  private tallies : IO.Ref (Tallies kinds_max)
-  /-- The tallies of each core of a server on loops (`part`). -/
-  private parts : IO.Ref (Array (IO.Ref (Tallies kinds_max)))
-
-def Counts.new (kinds_max : Nat := 32) : BaseIO Counts :=
-  return { kinds_max, tallies := ← IO.mkRef {}, parts := ← IO.mkRef #[] }
-
-/-- What one core counts in: tallies of its own, which only its thread writes. `read` adds the
-tallies of every core. -/
-def Counts.part (c : Counts) : BaseIO Counts := do
-  let tallies ← IO.mkRef {}
-  c.parts.modify (·.push tallies)
-  return { c with tallies }
-
-def Counts.count (c : Counts) (kind : String) (f : Tally → Tally) : BaseIO Unit :=
-  c.tallies.modify (·.count kind f)
-
-def Counts.read (c : Counts) : BaseIO (Tallies c.kinds_max) := do
-  (← c.parts.get).foldlM (fun sum part => return sum.merge (← part.get)) (← c.tallies.get)
-
-/-- The counts as metrics, for `OpsConfig.metrics`. -/
-def Counts.metrics (c : Counts) : BaseIO (List Metrics.Family) :=
-  return (← c.read).families
-
-structure Store (Q A : Type) where
+/-- A handler's calls on PostgreSQL, on tasks: what `Postgres.Database` makes of a program. -/
+structure Driver (Q A : Type) where
   pool : Pool
   handler : Handler Q A
-  /-- A handler that asks for ids needs a sequence (`Source.new`). -/
-  ids : Source handler.ids := by exact Lanes.Postgres.Typed.Source.nowhere
+  /-- Where the ids come from: a handler that asks for ids needs a source. -/
+  source : Option Source := none
+  /-- No call takes more ids than a block (`Ids.Fits`), so that blocks never overlap. -/
+  fits : handler.ids ≤ Source.block source := by decide
   /-- The requests that are queries: an attempt of one begins read only (`Sql.isolation`). -/
   queries : Queries handler := fun _ => none
   /-- The kind of a request, which its call is counted under: a name the application gives, one
   of a few, never the request's data. -/
   kind : Q → String := fun _ => "all"
-  /-- Where the calls are counted, if anywhere. Stores given the same counts are counted
+  /-- Where the calls are counted, if anywhere. Drivers given the same counts are counted
   together, each kind once. -/
   counts : Option Counts := none
   /-- Attempts of one call, the first included (rule 2.6). -/
@@ -142,7 +118,7 @@ partial def attempt {α : Type} (s : Session) : Stage.Next α → Async (Attempt
   | .done a => pure a
   | .send request stage => do attempt s (stage.next (← s.exec request))
 
-def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Async (Attempt A) := do
+def Driver.attemptOnPool {Q A : Type} (st : Driver Q A) (q : Q) (t : Txn A) : Async (Attempt A) := do
   match Stage.begin (Sql.isolation (st.queries q).isSome) t with
   | .done a => return a
   | first =>
@@ -150,16 +126,16 @@ def Store.attemptOnPool {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Asyn
     | .ok a => return a
     | .error _ => return .dropped
 
-def Store.context {Q A : Type} (st : Store Q A) : Async (Option (Handler.Ctx st.handler.ids)) := do
-  let some first ← st.ids.draw st.pool st.checkout_ms | return none
+def Driver.context {Q A : Type} (st : Driver Q A) : Async (Option (Handler.Ctx st.handler.ids)) := do
+  let some first ← Source.draw st.source st.handler.ids st.pool st.checkout_ms | return none
   let seed := (← IO.getRandomBytes 8).foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
   return some (Ids.context { now_ms := ← Log.wallMs, seed } first st.handler.ids)
 
-def Store.count {Q A : Type} (st : Store Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
+def Driver.count {Q A : Type} (st : Driver Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := st.counts then c.count (st.kind q) f
 
 /-- The attempts of a call whose transaction is `t`, every one at the call's one context. -/
-def Store.attempts {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Async (Result A) := do
+def Driver.attempts {Q A : Type} (st : Driver Q A) (q : Q) (t : Txn A) : Async (Result A) := do
   for n in [0:st.attempts_max] do
     let a ← try st.attemptOnPool q t catch _ => pure .dropped
     st.count q (·.attempted a)
@@ -171,7 +147,7 @@ def Store.attempts {Q A : Type} (st : Store Q A) (q : Q) (t : Txn A) : Async (Re
 
 /-- Run a call to its result, trying again as `Retry.next` says, after `Retry.backoff_ms`. A call
 whose context could not be made fails with no attempt, and did not take effect. -/
-def Store.call {Q A : Type} (st : Store Q A) (q : Q) : Async (Result A) := do
+def Driver.call {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result A) := do
   st.count q (·.called)
   let result ← match ← (try st.context catch _ => pure none) with
     | some c => st.attempts q (st.handler.txnAt c q)
@@ -191,10 +167,10 @@ def create (s : Session) (schema : Schema) (sequences : List Sql.Sequence := [])
   return errors
 
 /-- Run migrations, each the text of a file, in order, statement by statement
-(`Postgres.Sql.statements`); the errors, stopping at the first. -/
+(`Db.MigrationText.statements`); the errors, stopping at the first. -/
 def migrate (s : Session) (files : List String) : Async (List String) := do
   for file in files do
-    for sql in Sql.statements file do
+    for sql in MigrationText.statements file do
       match ← s.exec (.statement { sql }) with
       | .rows _ => pure ()
       | other => return [s!"{sql}: {repr other}"]
@@ -203,10 +179,9 @@ def migrate (s : Session) (files : List String) : Async (List String) := do
 /-- The key of the advisory lock `migrateOnce` takes: any number, the same in every instance. -/
 def migrationsLock : Nat := 7406223
 
-/-- Run the migrations that `lanes_migrations` does not record, each a file's name and text, in
-the order of their names, and record them. It is one transaction under an advisory lock, so that
-instances started at once run each migration once, and a migration that fails leaves nothing of
-the run. The errors, if any. -/
+/-- Run the migrations that `lanes_migrations` does not record, or refuse, as `Sql.plan` says,
+in one transaction under an advisory lock, so that instances started at once run each migration
+once and a migration that fails leaves nothing of the run. The errors, if any. -/
 def migrateOnce (s : Session) (files : List (String × String)) : Async (List String) := do
   let exec := fun (sql : String) (params : List (Option String)) => s.exec (.statement { sql, params })
   let fail := fun (what : String) (r : Reply) => do
@@ -219,17 +194,18 @@ def migrateOnce (s : Session) (files : List (String × String)) : Async (List St
     match ← exec sql [] with
     | .rows _ => pure ()
     | r => return (← fail sql r)
-  let applied ← match ← exec s!"SELECT name FROM {Sql.migrationsTable}" [] with
-    | .rows r => pure (r.rows.filterMap fun row => row.head?.join)
+  let (columns, rows) ← match ← exec Sql.migrationsRecorded [] with
+    | .rows r => pure (r.columns, r.rows)
     | r => return (← fail "the migrations run" r)
-  for (name, text) in Sql.pending applied files do
-    for sql in Sql.statements text do
-      match ← exec sql [] with
+  match Sql.plan columns rows files with
+  | .refused why =>
+    discard <| s.exec .rollback
+    return why
+  | .run hashColumn fill pending =>
+    for (what, sql, params) in Sql.Plan.steps hashColumn fill pending do
+      match ← exec sql params with
       | .rows _ => pure ()
-      | r => return (← fail s!"{name}: {sql}" r)
-    match ← exec s!"INSERT INTO {Sql.migrationsTable} (name) VALUES ($1)" [some name] with
-    | .rows _ => pure ()
-    | r => return (← fail name r)
+      | r => return (← fail what r)
   match ← s.exec .commit with
   | .committed => return []
   | r => return [s!"COMMIT: {repr r}"]
@@ -294,14 +270,5 @@ def reset (cfg : Client.Config) (schema : Schema) (names : List String)
       | r => errors := errors ++ [s!"{sql}: {repr r}"]
     s.close
     return errors
-
-/-- The store as an adapter: each call on a task of its own, its result handed back as an input.
-A result that finds the inbox full is dropped, which the model allows as a lost answer. -/
-def handler {σ : Signature} {sys : System σ} [Hashable σ.Id] {Q A : Type}
-    (port : Db.Port σ Q A) (st : Store Q A) (rt : Runtime sys) (out : σ.Out) : Async Unit := do
-  if let some c := port.call out then
-    background do
-      let result ← try st.call c.request catch _ => pure .unknown
-      discard <| rt.tryInput (port.reply { id := c.id, result })
 
 end Lanes.Postgres.Typed
