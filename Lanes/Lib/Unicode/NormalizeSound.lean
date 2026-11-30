@@ -582,7 +582,369 @@ theorem decomposed_composed_decomposed (t : Normalization) (chars : List Char) :
     t.decomposed (t.composed (t.decomposed chars)) = t.decomposed chars :=
   t.decomposed_composed (fun _ hp => t.whole_of_mem_decomposed hp) (t.rising_decomposed chars)
 
+theorem foldl_decomposedStep_none (t : Normalization) (chars : List Char) :
+    chars.foldl t.decomposedStep none = none := by
+  induction chars with
+  | nil => rfl
+  | cons c rest ih => simpa [decomposedStep] using ih
+
+theorem foldl_decomposedStep (t : Normalization) {chars : List Char} {prev : Nat}
+    (h : (chars.foldl t.decomposedStep (some prev)).isSome) :
+    Rising prev (chars.map t.classed) ∧ ∀ c ∈ chars, t.decompose c = [c] := by
+  induction chars generalizing prev with
+  | nil => exact ⟨trivial, by simp⟩
+  | cons c rest ih =>
+    rw [List.foldl_cons] at h
+    by_cases step : (t.combiningClass c = 0 ∨ prev ≤ t.combiningClass c) ∧ t.decompose c = [c]
+    · have next : t.decomposedStep (some prev) c = some (t.combiningClass c) := by
+        simp [decomposedStep, step.1, step.2]
+      rw [next] at h
+      exact ⟨⟨step.1, (ih h).1⟩, by simpa [step.2] using (ih h).2⟩
+    · have next : t.decomposedStep (some prev) c = none := by
+        simp only [decomposedStep, Option.bind_some, ite_eq_right_iff, reduceCtorEq]
+        intro pass
+        exact step (by simpa using pass)
+      simp [next, foldl_decomposedStep_none] at h
+
+theorem flatMap_decompose_of_fixed (t : Normalization) {chars : List Char}
+    (fixed : ∀ c ∈ chars, t.decompose c = [c]) : chars.flatMap t.decompose = chars := by
+  induction chars with
+  | nil => rfl
+  | cons c rest ih =>
+    rw [List.flatMap_cons, fixed c List.mem_cons_self,
+      ih fun d hd => fixed d (List.mem_cons_of_mem _ hd)]
+    rfl
+
+theorem decomposed_of_isDecomposed (t : Normalization) {s : String} (h : t.isDecomposed s) :
+    (t.decomposed s.toList).map (·.2) = s.toList := by
+  rw [isDecomposed, String.foldl_eq_foldl_toList] at h
+  obtain ⟨rising, fixed⟩ := t.foldl_decomposedStep h
+  have flat_eq : t.flat s.toList = s.toList.map t.classed := by
+    rw [flat, t.flatMap_decompose_of_fixed fixed]
+  rw [decomposed_eq, flat_eq, ordered_of_rising_nil rising]
+  simp [classed, Function.comp_def]
+
+theorem decomposed_singleton (t : Normalization) {c : Char} (fixed : t.decompose c = [c])
+    (starter : t.combiningClass c = 0) : t.decomposed [c] = [(0, c)] := by
+  simp [decomposed_eq, flat, fixed, classed, starter, ordered]
+
+theorem composeStep_out (t : Normalization) (s : Composing) (base : List Char)
+    (next : Classed) :
+    t.composeStep { s with out := s.out ++ base } next
+      = { t.composeStep s next with out := (t.composeStep s next).out ++ base } := by
+  obtain ⟨out, starter, marks⟩ := s
+  cases starter with
+  | none => simp only [composeStep]; split <;> simp
+  | some starter =>
+    simp only [composeStep]
+    split
+    · next found => simp only [found]
+    · next found =>
+      simp only [found]
+      split <;> simp [Composing.settled]
+
+theorem foldl_composeStep_out (t : Normalization) (text : List Classed) (s : Composing)
+    (base : List Char) :
+    text.foldl t.composeStep { s with out := s.out ++ base }
+      = { text.foldl t.composeStep s with out := (text.foldl t.composeStep s).out ++ base } := by
+  induction text generalizing s with
+  | nil => rfl
+  | cons next rest ih => rw [List.foldl_cons, composeStep_out, ih, List.foldl_cons]
+
+theorem foldl_composeStep_starter (t : Normalization) (text : List Classed) (s : Composing)
+    (h : s.starter.isSome) : (text.foldl t.composeStep s).starter.isSome := by
+  induction text generalizing s with
+  | nil => exact h
+  | cons next rest ih =>
+    refine ih _ ?_
+    obtain ⟨out, starter, marks⟩ := s
+    cases starter with
+    | none => cases h
+    | some starter =>
+      simp only [composeStep]
+      split
+      · rfl
+      · split <;> rfl
+
+/-- What `keeps` says of a character after `prev`: its decomposition begins with a starter that
+does not compose with `prev`, and it composes back to the character. -/
+structure Kept (t : Normalization) (prev : Option Char) (c : Char) : Prop where
+  starter_first : ∃ first rest, first.1 = 0 ∧ t.flat [c] = first :: rest
+  apart : ∀ p first rest, prev = some p → t.flat [c] = first :: rest →
+    t.composePair p first.2 = none
+  back : t.composed (t.decomposed [c]) = [c]
+
+theorem kept_of_lt (t : Normalization) (prev : Option Char) {c : Char}
+    (h : c.toNat < firstDecomposition) : t.Kept prev c := by
+  have mark : c.toNat < firstMark := Nat.lt_trans h (by decide)
+  have fixed := decompose_of_lt t h
+  have starter : t.combiningClass c = 0 := by simp [combiningClass, mark]
+  refine ⟨⟨(0, c), [], rfl, by simp [flat, fixed, classed, starter]⟩, ?_, ?_⟩
+  · intro p first rest _ hflat
+    have first_eq : first = (0, c) ∧ rest = [] := by
+      simpa [flat, fixed, classed, starter] using hflat.symm
+    simp [first_eq.1, composePair, mark]
+  · rw [t.decomposed_singleton fixed starter]
+    simp [composed, composeStep, Composing.settled]
+
+theorem compose?_lead_vowel {n : Nat} (h : n < 11172) :
+    Hangul.compose? (Char.ofNat (0x1100 + n / 588)) (Char.ofNat (0x1161 + n % 588 / 28))
+      = some (Char.ofNat (0xAC00 + (n - n % 28))) := by
+  have lead := toNat_ofNat_of_lt (n := 0x1100 + n / 588) (by omega)
+  have vowel := toNat_ofNat_of_lt (n := 0x1161 + n % 588 / 28) (by omega)
+  simp only [Hangul.compose?, Hangul.leadBase, Hangul.leadCount, Hangul.vowelBase,
+    Hangul.vowelCount, Hangul.syllableBase, Hangul.trailCount, lead, vowel]
+  rw [ite_eq_left (by omega), show 44032 + ((4352 + n / 588 - 4352) * 21
+    + (4449 + n % 588 / 28 - 4449)) * 28 = 44032 + (n - n % 28) by omega]
+
+theorem compose?_trail {n : Nat} (h : n < 11172) (trail : n % 28 ≠ 0) :
+    Hangul.compose? (Char.ofNat (0xAC00 + (n - n % 28))) (Char.ofNat (0x11A7 + n % 28))
+      = some (Char.ofNat (0xAC00 + n)) := by
+  have first := toNat_ofNat_of_lt (n := 0xAC00 + (n - n % 28)) (by omega)
+  have second := toNat_ofNat_of_lt (n := 0x11A7 + n % 28) (by omega)
+  simp only [Hangul.compose?, Hangul.leadBase, Hangul.leadCount, Hangul.vowelBase,
+    Hangul.vowelCount, Hangul.syllableBase, Hangul.syllableCount, Hangul.trailBase,
+    Hangul.trailCount, Nat.reduceMul, first, second]
+  rw [ite_eq_right (by omega), ite_eq_left (by omega),
+    show 44032 + (n - n % 28) + (4519 + n % 28 - 4519) = 44032 + n by omega]
+
+theorem composePair_of_compose? (t : Normalization) {first second syllable : Char}
+    (above : 0x300 ≤ second.toNat) (h : Hangul.compose? first second = some syllable) :
+    t.composePair first second = some syllable := by
+  simp [composePair, firstMark, Nat.not_lt.mpr above, h]
+
+theorem composed_of_two (t : Normalization) {c first second : Char}
+    (decomposes : t.decompose c = [first, second])
+    (starters : ∀ d ∈ t.decompose c, t.combiningClass d = 0)
+    (pair : t.composePair first second = some c) : t.composed (t.decomposed [c]) = [c] := by
+  simp only [decomposes, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
+    forall_eq] at starters
+  simp [decomposed_eq, flat, decomposes, classed, starters.1, starters.2, ordered, composed,
+    composeStep, pair, Composing.settled]
+
+theorem composed_of_three (t : Normalization) {c first second third both : Char}
+    (decomposes : t.decompose c = [first, second, third])
+    (starters : ∀ d ∈ t.decompose c, t.combiningClass d = 0)
+    (pair : t.composePair first second = some both) (last : t.composePair both third = some c) :
+    t.composed (t.decomposed [c]) = [c] := by
+  simp only [decomposes, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
+    forall_eq] at starters
+  simp [decomposed_eq, flat, decomposes, classed, starters.1, starters.2.1, starters.2.2, ordered,
+    composed, composeStep, pair, last, Composing.settled]
+
+theorem syllable_of_decompose? {c : Char} {parts : List Char}
+    (found : Hangul.decompose? c = some parts) : ∃ n, n < 11172 ∧ c.toNat = 0xAC00 + n := by
+  simp only [Hangul.decompose?, Hangul.syllableBase, Hangul.syllableCount, Hangul.leadCount,
+    Hangul.vowelCount, Hangul.trailCount, Nat.reduceMul] at found
+  split at found
+  · exact ⟨c.toNat - 44032, by omega, by omega⟩
+  · cases found
+
+theorem composed_decomposed_hangul (t : Normalization) {c : Char} {parts : List Char}
+    (found : Hangul.decompose? c = some parts) (decomposes : t.decompose c = parts)
+    (starters : ∀ d ∈ parts, t.combiningClass d = 0) : t.composed (t.decomposed [c]) = [c] := by
+  obtain ⟨n, bound, code⟩ := syllable_of_decompose? found
+  have whole : Char.ofNat (0xAC00 + n) = c := by rw [← code, Char.ofNat_toNat]
+  have syllable := t.decompose_syllable (c := c) (by omega) (by omega)
+  rw [code, Nat.add_sub_cancel_left] at syllable
+  have vowel := t.composePair_of_compose? (second := Char.ofNat (0x1161 + n % 588 / 28))
+    (by rw [toNat_ofNat_of_lt (by omega)]; omega) (compose?_lead_vowel bound)
+  subst decomposes
+  split at syllable
+  · next even =>
+    rw [even, Nat.sub_zero, whole] at vowel
+    exact t.composed_of_two syllable starters vowel
+  · next odd =>
+    have trail := t.composePair_of_compose? (second := Char.ofNat (0x11A7 + n % 28))
+      (by rw [toNat_ofNat_of_lt (by omega)]; omega) (compose?_trail bound odd)
+    rw [whole] at trail
+    exact t.composed_of_three syllable starters vowel trail
+
+theorem kept_of_parts (t : Normalization) {prev : Option Char} {c : Char} {parts : List Char}
+    (decomposes : t.decompose c = parts) (nonempty : parts ≠ [])
+    (starter : t.combiningClass (parts.headD c) = 0)
+    (apart : prev.all fun p => (t.composePair p (parts.headD c)).isNone)
+    (back : t.composed (t.decomposed [c]) = [c]) : t.Kept prev c := by
+  obtain ⟨first, rest, rfl⟩ := List.exists_cons_of_ne_nil nonempty
+  simp only [List.headD_cons] at starter apart
+  have hflat : t.flat [c] = (0, first) :: rest.map t.classed := by
+    simp [flat, decomposes, classed, starter]
+  refine ⟨⟨_, _, rfl, hflat⟩, ?_, back⟩
+  intro p first' rest' hp hflat'
+  obtain rfl : first' = (0, first) := by
+    rw [hflat] at hflat'
+    exact (List.cons.inj hflat').1.symm
+  subst hp
+  simpa using apart
+
+theorem kept_of_keeps (t : Normalization) {q : t.QuickCheck} {prev : Option Char} {c : Char}
+    (h : t.keeps q prev c) : t.Kept prev c := by
+  unfold keeps at h
+  split at h
+  · next below => exact t.kept_of_lt prev below
+  · next above =>
+    split at h
+    · next parts found =>
+      have facts := q.recomposes _ _ found
+      rw [Char.ofNat_toNat] at facts
+      simp only [recomposes, Bool.and_eq_true, beq_iff_eq] at facts
+      obtain ⟨⟨decomposes, starter⟩, back⟩ := facts
+      refine t.kept_of_parts decomposes ?_ starter h back
+      rintro rfl
+      have empty : t.decomposed [c] = [] := by simp [decomposed_eq, flat, decomposes, ordered]
+      simp [empty, composed, Composing.settled] at back
+    · split at h
+      · next parts found =>
+        simp only [Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at h
+        have decomposes : t.decompose c = parts := by
+          simp [decompose, decomposeWith, above, found]
+        have nonempty : parts ≠ [] := by
+          rintro rfl
+          simp only [Hangul.decompose?] at found
+          repeat' split at found
+          all_goals cases found
+        refine t.kept_of_parts decomposes nonempty ?_ h.2
+          (t.composed_decomposed_hangul found decomposes h.1)
+        obtain ⟨_, _, rfl⟩ := List.exists_cons_of_ne_nil nonempty
+        exact h.1 _ List.mem_cons_self
+      · next found =>
+        simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq] at h
+        obtain ⟨⟨absent, starter⟩, apart⟩ := h
+        have decomposes : t.decompose c = [c] := by
+          simp [decompose, decomposeWith, above, found, Std.HashMap.getD_eq_fallback_of_contains_eq_false absent]
+        refine t.kept_of_parts decomposes (by simp) starter apart ?_
+        rw [t.decomposed_singleton decomposes starter]
+        simp [composed, composeStep, Composing.settled]
+
+theorem ordered_cons_starter {p : Classed} (hp : p.1 = 0) (rest : List Classed) :
+    ordered [] (p :: rest) = p :: ordered [] rest := by
+  simp [ordered, hp]
+
+theorem decomposed_cons (t : Normalization) {c : Char} {chars : List Char}
+    (next : t.flat chars = [] ∨ ∃ p rest, p.1 = 0 ∧ t.flat chars = p :: rest) :
+    t.decomposed (c :: chars) = t.decomposed [c] ++ t.decomposed chars := by
+  rw [decomposed_eq, decomposed_eq, decomposed_eq, flat_cons]
+  rcases next with empty | ⟨p, rest, hp, hflat⟩
+  · simp [empty, ordered]
+  · rw [hflat, ordered_append_starter hp, ordered_cons_starter hp]
+
+/-- A kept character's decomposition, composed after `prev`, leaves the character as the
+starter and `prev` settled. -/
+theorem foldl_composeStep_kept (t : Normalization) {prev : Option Char} {c : Char}
+    (h : t.Kept prev c) (out : List Char) :
+    (t.decomposed [c]).foldl t.composeStep { out, starter := prev, marks := [] }
+      = { out := (Composing.settled { out, starter := prev, marks := [] }), starter := some c,
+          marks := [] } := by
+  obtain ⟨first, rest, starter, hflat⟩ := h.starter_first
+  have back := h.back
+  rw [decomposed_eq, hflat, ordered_cons_starter starter] at back ⊢
+  have alone : t.composeStep { out := [], starter := none, marks := [] } first
+      = { out := [], starter := some first.2, marks := [] } := by simp [composeStep, starter]
+  have after : t.composeStep { out, starter := prev, marks := [] } first
+      = { out := (Composing.settled { out, starter := prev, marks := [] }) ++ [],
+          starter := some first.2, marks := [] } := by
+    cases prev with
+    | none => simp [composeStep, starter, Composing.settled]
+    | some p =>
+      simp [composeStep, starter, Composing.settled, h.apart p first rest rfl hflat]
+  rw [composed, List.foldl_cons, alone] at back
+  rw [List.foldl_cons, after]
+  generalize hfinal : (ordered [] rest).foldl t.composeStep
+    { out := [], starter := some first.2, marks := [] } = final at back
+  have starts := t.foldl_composeStep_starter (ordered [] rest)
+    { out := [], starter := some first.2, marks := [] } rfl
+  rw [hfinal] at starts
+  have := t.foldl_composeStep_out (ordered [] rest)
+    { out := [], starter := some first.2, marks := [] }
+    (Composing.settled { out, starter := prev, marks := [] } ++ [])
+  simp only [List.nil_append] at this
+  rw [this, hfinal]
+  obtain ⟨fout, fstarter, fmarks⟩ := final
+  cases fstarter with
+  | none => cases starts
+  | some st =>
+    have settled : fmarks.map (·.2) ++ st :: fout = [c] := by
+      simpa [Composing.settled] using congrArg List.reverse back
+    cases fmarks with
+    | nil =>
+      obtain ⟨rfl, rfl⟩ : st = c ∧ fout = [] := by simpa using settled
+      simp
+    | cons m fmarks => simp at settled
+
+theorem foldl_composedStep_none (t : Normalization) (q : t.QuickCheck) (chars : List Char) :
+    chars.foldl (t.composedStep q) none = none := by
+  induction chars with
+  | nil => rfl
+  | cons c rest ih => simpa [composedStep] using ih
+
+theorem foldl_composedStep_cons (t : Normalization) {q : t.QuickCheck} {prev : Option Char} {c : Char}
+    {chars : List Char} (h : ((c :: chars).foldl (t.composedStep q) (some prev)).isSome) :
+    t.keeps q prev c ∧ (chars.foldl (t.composedStep q) (some (some c))).isSome := by
+  rw [List.foldl_cons] at h
+  by_cases kept : t.keeps q prev c
+  · exact ⟨kept, by simpa [composedStep, kept] using h⟩
+  · simp [composedStep, kept, foldl_composedStep_none] at h
+
+/-- The characters of a text that passes the quick check compose to themselves, one settled
+after the other. -/
+theorem foldl_composeStep_of_isComposed (t : Normalization) {q : t.QuickCheck} {chars : List Char}
+    {prev : Option Char} (h : (chars.foldl (t.composedStep q) (some prev)).isSome)
+    (out : List Char) :
+    (t.decomposed chars).foldl t.composeStep { out, starter := prev, marks := [] }
+      = chars.foldl (fun s c => { out := s.settled, starter := some c, marks := [] })
+        { out, starter := prev, marks := [] } := by
+  induction chars generalizing prev out with
+  | nil => simp [decomposed_eq, flat, ordered]
+  | cons c rest ih =>
+    obtain ⟨kept, pass⟩ := t.foldl_composedStep_cons h
+    have next : t.flat rest = [] ∨ ∃ p tail, p.1 = 0 ∧ t.flat rest = p :: tail := by
+      cases rest with
+      | nil => exact .inl rfl
+      | cons d rest =>
+        obtain ⟨p, tail, hp, hflat⟩ :=
+          (t.kept_of_keeps (t.foldl_composedStep_cons pass).1).starter_first
+        exact .inr ⟨p, tail ++ t.flat rest, hp, by rw [flat_cons, hflat]; rfl⟩
+    rw [t.decomposed_cons next, List.foldl_append,
+      t.foldl_composeStep_kept (t.kept_of_keeps kept), ih pass, List.foldl_cons]
+
+theorem settled_foldl (chars : List Char) (s : Composing) :
+    (chars.foldl (fun s c => { out := s.settled, starter := some c, marks := [] }) s).settled
+      = chars.reverse ++ s.settled := by
+  induction chars generalizing s with
+  | nil => rfl
+  | cons c rest ih =>
+    rw [List.foldl_cons, ih]
+    simp [Composing.settled]
+
+theorem composed_of_isComposed (t : Normalization) {q : t.QuickCheck} {s : String}
+    (h : t.isComposed q s) :
+    t.composed (t.decomposed s.toList) = s.toList := by
+  rw [isComposed, String.foldl_eq_foldl_toList] at h
+  rw [composed, t.foldl_composeStep_of_isComposed h, settled_foldl]
+  simp [Composing.settled]
+
 end Normalization
+
+theorem nfd_eq (s : String) :
+    nfd s = String.ofList ((normalization.get.decomposed s.toList).map (·.2)) := by
+  rw [nfd]
+  split
+  · next h =>
+    simp [Normalization.decomposed_of_lt _ (belowDecompositions_iff.mp h), Function.comp_def]
+  · split
+    · next h => simp [Normalization.decomposed_of_isDecomposed _ h]
+    · rfl
+
+theorem nfc_eq (s : String) :
+    nfc s = String.ofList (normalization.get.composed (normalization.get.decomposed s.toList)) := by
+  rw [nfc]
+  split
+  · next h =>
+    have h := belowDecompositions_iff.mp h
+    simp [Normalization.decomposed_of_lt _ h, Normalization.composed_of_lt _ h]
+  · split
+    · next h => simp [Normalization.composed_of_isComposed _ h]
+    · rfl
 
 theorem nfd_nfd (s : String) : nfd (nfd s) = nfd s := by
   simp [nfd_eq, Normalization.decomposed_decomposed]
