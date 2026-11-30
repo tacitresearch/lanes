@@ -17,11 +17,13 @@ namespace Tests.CoresOffload
 open Lanes Lanes.Http Tests.Direct Tests.CoresLive
 
 /-- `slow` waits for `held` and enters as `abort`; `refuse` is answered `403` by its work;
-`throw` throws; any other request enters as it came. `started` counts the calls of `slow`. -/
+`throw` throws; `wait` waits for `gate`; any other request enters as it came. `started` counts
+the calls of `slow` and `wait`. -/
 def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (gate : IO.Promise Unit)
     (request : Request) : IO (Except Response Request) := do
   match request.path with
   | ["wait"] =>
+    started.modify (· + 1)
     discard <| IO.wait gate.result?
     return .ok { request with path := ["abort"] }
   | ["slow"] =>
@@ -178,7 +180,7 @@ def pooled : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef 0
   let gate ← IO.Promise.new
-  let server ← serve held started 2 (requestTimeout_ms := 400) (offloadThreads := 1) (gate := some gate)
+  let server ← serve held started 2 (requestTimeout_ms := 1000) (offloadThreads := 1) (gate := some gate)
   let some port := server.port | return [("offload: the server reports its port", false)]
   let first ← IO.asTask (prio := .dedicated) (get port "slow")
   let began ← untilStarted started 1
@@ -191,7 +193,8 @@ def pooled : IO (List (String × Bool)) := do
   IO.sleep 300
   let skipped := (← started.get) == 1
   let holding ← IO.asTask (prio := .dedicated) (get port "wait")
-  IO.sleep 100
+  -- The one thread took the skipped call before this one, so its place is back once this runs.
+  let holds ← untilStarted started 2
   let room ← IO.asTask (prio := .dedicated) (get port "abort")
   IO.sleep 100
   gate.resolve ()
@@ -222,7 +225,7 @@ def pooled : IO (List (String × Bool)) := do
         && says after 504 "unknown\n"),
     ("offload: the run call and the skipped one each give back their place: with offload_max 2, "
       ++ "a call waits for a thread while another is taken",
-      says holding 504 "unknown\n" && says room 504 "unknown\n"),
+      holds && says holding 504 "unknown\n" && says room 504 "unknown\n"),
     ("offload: at a stop a call that waits for the thread is answered 503, and its work never runs",
       runs && says running 503 "the system is busy\n" && says waiting 503 "the system is busy\n"
         && (← started.get) == 1) ]
