@@ -8,6 +8,9 @@ Model checks of the bank on two accounts and three transfers in any order, run b
 two `sometimes` properties show a credit arriving and a transfer refused (rule 5.3). Over links
 that lose messages, the checker finds the dropped credit that breaks conservation. A seeded run
 of the scheduler is the same run each time, and its events replay through `SysState.run`.
+Before `Account.balance_nonneg` is proved, the search for a counterexample to it tries every
+message from every small balance, reachable or not, and finds the overdraft of an account that
+checks a transfer against its balance plus one.
 -/
 
 open Lanes Bank
@@ -32,6 +35,35 @@ def props : List (Check.Property W) :=
 
 def lossy : EnvModel (sig (Fin 2)) := { link := fun _ _ => Link.network }
 
+instance : Sample Account := .ofEquiv (α := Int) (⟨·⟩)
+
+instance : Sample (Msg (Fin 2)) where
+  sample p := (Sample.sample p : List (ReqId × Fin 2 × Nat)).map (fun (r, d, a) => .transfer r d a)
+    ++ (Sample.sample p : List Nat).map .credit ++ (Sample.sample p : List ReqId).map .query
+  kinds := ["transfer", "credit", "query"]
+  kind
+    | .transfer .. => "transfer"
+    | .credit _ => "credit"
+    | .query _ => "query"
+
+/-- An account that lets a transfer overdraw it by one. -/
+def overdrawn : (sig (Fin 2)).Actor 0 Account where
+  init := { balance := 2 }
+  step s
+    | .transfer req dst amount =>
+      if (amount : Int) ≤ s.balance + 1 then
+        ({ balance := s.balance - amount }, [.send dst (.credit amount), .emit ⟨req, .accepted⟩])
+      else (s, [.emit ⟨req, .insufficient⟩])
+    | m => (account 2 (0 : Fin 2)).step s m
+  recover s := (s, [])
+
+def nonneg : Find.Clause Account := { name := "the balance is not negative", holds := (0 ≤ ·.balance) }
+
+/-- Balances from -1 to 2 and transfers of up to 2: a step reaches 4. -/
+def found (A : (sig (Fin 2)).Actor 0 Account) : Find.Report :=
+  (Find.Actor.Problem.of A [nonneg] (pools := { ints := [-1, 0, 1, 2] })
+    (isQuery := (· matches .query _))).run
+
 def tests : List (String × Bool) :=
   let reliable := Check.system Bank2 { driver := Driver.anyOrder transfers } props
   let broken := Check.system Bank2 { env := lossy, driver := Driver.anyOrder transfers } props
@@ -55,7 +87,12 @@ def tests : List (String × Bool) :=
     ("replay: the run's events lead to the same state through SysState.run",
       match replayed with
       | some c => c.equiv {} run.final.state
-      | none => false) ]
+      | none => false),
+    ("find: an account that lets a transfer overdraw it by one is found, from a balance of zero",
+      (found overdrawn).found.any fun e =>
+        e.before == ["{ balance := 0 }"] && e.after == ["{ balance := -1 }"]) ]
 
 def main (args : List String) : IO UInt32 :=
-  Lanes.Testing.report args (Lanes.Testing.Result.tests tests .check)
+  Lanes.Testing.report args ((found (account 2 0)).result
+      "find: no step or restart from a balance not negative leaves a negative one"
+    :: Lanes.Testing.Result.tests tests .check)
