@@ -105,15 +105,21 @@ def searches : List Search :=
   [(problem {} [Linked, Counted]).toSearch "kept", (problem { voteTwice := true } [Linked, Counted]).toSearch "twice"]
 
 /-- The searches `find` would run with these arguments, by name and bounds. -/
-def chosen (args : List String) : Option (List (String × Nat × Nat)) :=
+def chosen (args : List String) : Option (List (String × Option Nat × Nat)) :=
   match (parse args).bind (·.select searches) with
   | .ok ss => some (ss.map fun (s, b) => (s.name, b.rows_max, b.work_max))
   | .error _ => none
 
+def exitOf (args : List String) : UInt32 := Testing.exitCode (outcome args searches)
+
+/-- Whether a result of `find` with these arguments prints `text`. -/
+def says (args : List String) (text : String) : Bool :=
+  (outcome args searches).any fun r => (r.detail.splitOn text).length > 1
+
 def tests : List (String × Bool) := [
   ("find command: every search at its own bounds, or those named at the bounds given",
-    chosen [] == some [("kept", 3, 200000), ("twice", 3, 200000)]
-      && chosen ["twice", "--rows", "2", "--work", "50", "--json"] == some [("twice", 2, 50)]),
+    chosen [] == some [("kept", some 3, 200000), ("twice", some 3, 200000)]
+      && chosen ["twice", "--rows", "2", "--work", "50", "--json"] == some [("twice", some 2, 50)]),
   ("find command: a name not declared, an option it does not take, or a bound not a number is refused",
     chosen ["thrice"] == none && chosen ["--fast"] == none && chosen ["--rows", "two"] == none),
   ("find command: other arguments are not its own",
@@ -121,6 +127,17 @@ def tests : List (String × Bool) := [
       && (Find.command ["find"] searches).isSome),
   ("find command: a declared search's result is its report at its own bounds",
     searches.map (·.result.status) == [.passed, .failed]),
+  ("find command: a counterexample exits 1, and a bound on work hit exits 2, at the bound given",
+    exitOf ["twice"] == 1 && exitOf ["kept", "--work", "20000"] == 2 && says ["kept", "--work", "20000"] "work 20000"),
+  ("find command: a search that breaks its invariant at its own bounds and passes below them exits 2, never 0",
+    exitOf ["twice", "--rows", "1"] == 2 && says ["twice", "--rows", "1"] "rows 1"
+      && says ["twice", "--rows", "1"] "below the declared bounds"),
+  ("find command: a bound raised above the declared one may pass",
+    exitOf ["kept", "--work", "300000"] == 0 && says ["kept", "--work", "300000"] "work 300000"),
+  ("find command: arguments refused, no search declared, or two of one name, exit 1",
+    exitOf ["--fast"] == 1 && exitOf ["--rows"] == 1 && says ["--rows"] "--rows takes a number"
+      && Testing.exitCode (outcome [] []) == 1
+      && Testing.exitCode (outcome [] (searches ++ searches.take 1)) == 1),
   ("find: none within the bounds where the handler keeps the invariant, each kind of request tried",
     kept.verdict == "none" && kept.status == .passed && kept.kinds.all (·.happened > 0)),
   ("find: an invariant without the clause that links votes to stories is broken by a story under a vote's id",
