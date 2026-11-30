@@ -70,6 +70,44 @@ theorem get_ofStates (ids : List σ.Id) (f : (i : σ.Id) → sys.State i) (every
 instance {ids : List σ.Id} : Nonempty (Peek sys ids) :=
   ⟨ofStates ids fun i => (sys.actor i).init⟩
 
+/-- The state of `i` among states read, the first if several. -/
+def lookup : List ((i : σ.Id) × sys.State i) → (i : σ.Id) → Option (sys.State i)
+  | [], _ => none
+  | ⟨j, s⟩ :: rest, i => if h : j = i then some (h ▸ s) else lookup rest i
+
+/-- The peek of `ids` made of states read apart, as the cores read their own actors: none if
+the state of one of `ids` was not read. -/
+def collect (ids : List σ.Id) (got : List ((i : σ.Id) × sys.State i)) (every : σ.Id → Bool)
+    (others : List ((i : σ.Id) × sys.State i)) : Option (Peek sys ids) :=
+  if ids.all fun i => (lookup got i).isSome then
+    some (ofStates ids (fun i => (lookup got i).getD (sys.actor i).init) every others)
+  else none
+
+/-- A peek made of states read apart gives each actor the state read of it. -/
+theorem get_collect {ids : List σ.Id} {got : List ((i : σ.Id) × sys.State i)}
+    {every : σ.Id → Bool} {others : List ((i : σ.Id) × sys.State i)} {p : Peek sys ids}
+    (hp : collect ids got every others = some p) (i : σ.Id) (h : i ∈ ids) :
+    lookup got i = some (p.get i h) := by
+  unfold collect at hp
+  split at hp
+  · next hall =>
+    cases hp
+    rw [get_ofStates]
+    have hsome := List.all_eq_true.mp hall i h
+    cases hl : lookup got i with
+    | none => simp [hl] at hsome
+    | some s => rfl
+  · cases hp
+
+/-- A peek is made when every one of `ids` was read, with the others given. -/
+theorem collect_isSome {ids : List σ.Id} {got : List ((i : σ.Id) × sys.State i)}
+    {every : σ.Id → Bool} {others : List ((i : σ.Id) × sys.State i)}
+    (h : ∀ i ∈ ids, (lookup got i).isSome) :
+    ∃ p, collect ids got every others = some p ∧ p.others = others := by
+  refine ⟨ofStates ids (fun i => (lookup got i).getD (sys.actor i).init) every others, ?_, rfl⟩
+  have hall : (ids.all fun i => (lookup got i).isSome) = true := List.all_eq_true.mpr h
+  simp only [collect, hall, ite_true]
+
 variable [Hashable σ.Id]
 
 /-- The states of `ids` in kernel `k`, and of every actor of `k` started that `every` holds of. -/
