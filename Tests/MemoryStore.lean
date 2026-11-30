@@ -70,6 +70,13 @@ def tables : IO (List (String × Bool)) := do
   let other ← Memory.Database.new (begin := some at0)
   let strayed ← call other stray .add
   let afterStray ← call other program .read
+  let reads ← IO.mkRef 0
+  let once : IO Moment := do
+    if (← reads.modifyGet fun n => (n, n + 1)) == 0 then throw (IO.userError "no clock")
+    Memory.Database.now
+  let blind ← Memory.Database.new (begin := some at0) (moment := once)
+  let unread ← call blind program .add
+  let afterUnread ← call blind program .read
   let tooMany ← (Db.Store.start store
     ({ schema := [], handler := Tests.Memory.giving (Memory.block + 1) } : Program Unit (List Int64))).block
   let refused {α : Type} : Except (List String) α → Bool
@@ -88,7 +95,11 @@ def tables : IO (List (String × Bool)) := do
       flagsFresh && indexed),
     ("memory store: an operation on a table the store does not hold fails, and makes no table",
       (strayed matches some (.failed (.aborted _))) && afterStray == some (.committed 0)),
-    ("memory store: a program whose calls take more ids than a block is refused", refused tooMany) ]
+    ("memory store: a program whose calls take more ids than a block is refused", refused tooMany),
+    ("memory store: a call whose moment cannot be read is answered unavailable and changes nothing",
+      unread == some (.failed .unavailable) && afterUnread == some (.committed 0)),
+    ("memory store: its lifetime is the process, which the server says at the start",
+      Db.Store.lifetime store == .process && (Db.Store.lifetime store).notice.isSome) ]
 
 def ids : IO (List (String × Bool)) := do
   let giving : Program Unit (List Int64) := { schema := [], handler := Tests.Memory.giving 2 }
@@ -149,6 +160,9 @@ def tests : List (String × Bool) :=
       | .error why => (why.splitOn "--memory").length > 1 && (why.splitOn naming).length > 1
       | .ok _ => false),
     ("store choice: both is refused",
-      Choice.of ["--memory"] true naming matches .error _) ]
+      Choice.of ["--memory"] true naming matches .error _),
+    ("store lifetime: a store whose lifetime is the process says so at the start, and a durable one says nothing",
+      (Lifetime.process.notice.any fun n => (n.splitOn "until this process ends").length > 1)
+        && Lifetime.durable.notice == none) ]
 
 end Tests.MemoryStore

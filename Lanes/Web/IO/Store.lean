@@ -156,8 +156,7 @@ def serveProgram {S : Type} [WebStore S] {Q A : Type} [DecidableEq Q] [Decidable
   match ← Db.Store.start store program with
   | .error problems => return .error problems
   | .ok calls =>
-    if Db.Store.lifetime store matches .process then
-      IO.eprintln "lanes: the store keeps what it commits only until this process ends"
+    if let some notice := (Db.Store.lifetime store).notice then IO.eprintln notice
     return .ok (← serveCalls bridge calls (WebStore.loops store program) config arrive
       (WebStore.metrics store))
 

@@ -31,18 +31,16 @@ and its counts. What it holds ends with its process. -/
 structure Database where
   private mk ::
   private held : IO.Ref Held
-  private moment : BaseIO Moment
+  private moment : IO Moment
   /-- Where the calls of every program started on it are counted, if anywhere. -/
   counts : Option Counts
 
 namespace Database
 
 /-- The moment of a call: the wall clock and 64 random bits. -/
-def now : BaseIO Moment := do
-  let seed := match ← (IO.getRandomBytes 8).toBaseIO with
-    | .ok b => b.foldl (fun n byte => 256 * n + byte.toNat) 0
-    | .error _ => 0
-  return { now_ms := ← Log.wallMs, seed := seed.toUInt64 }
+def now : IO Moment := do
+  let b ← IO.getRandomBytes 8
+  return { now_ms := ← Log.wallMs, seed := (b.foldl (fun n byte => 256 * n + byte.toNat) 0).toUInt64 }
 
 /-- A beginning below `begin_max`, from 8 random bytes. -/
 def drawBegin : IO (Fin begin_max) := do
@@ -51,8 +49,9 @@ def drawBegin : IO (Fin begin_max) := do
   return ⟨n % begin_max, Nat.mod_lt _ (by decide)⟩
 
 /-- A store that holds no table, its calls numbered from `begin`, drawn at random unless given,
-each at the moment `moment` gives. -/
-def new (begin : Option (Fin begin_max) := none) (moment : BaseIO Moment := now)
+each at the moment `moment` gives. A call whose moment cannot be read is answered `unavailable`
+and is not stepped. -/
+def new (begin : Option (Fin begin_max) := none) (moment : IO Moment := now)
     (counts : Option Counts := none) : IO Database := do
   let first ← match begin with
     | some b => pure b
@@ -65,8 +64,9 @@ def tooManyIds {Q A : Type} (p : Program Q A) : String :=
 def call (db : Database) {Q A : Type} (p : Program Q A) (fits : p.handler.ids ≤ block)
     (counts : Option Counts) (q : Q) : BaseIO (Result A) := do
   if let some c := counts then c.count (p.kind q) Tally.called
-  let moment ← db.moment
-  let result ← db.held.modifyGet (Held.call p.handler fits p.queries moment q)
+  let result ← match ← db.moment.toBaseIO with
+    | .ok moment => db.held.modifyGet (Held.call p.handler fits p.queries moment q)
+    | .error _ => pure (.failed .unavailable)
   if let some c := counts then c.count (p.kind q) (Tally.ended result)
   return result
 

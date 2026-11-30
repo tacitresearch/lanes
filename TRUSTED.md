@@ -550,14 +550,14 @@ the store `main` chooses, which makes a driver of each program started on it.
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 164 lines
+`Lanes/Web/IO/Store.lean`, 163 lines
 
 - **Trusted:** `Http.serveStore` and `Db.Calls.handler` run each call the port reads on a task
   of its own and hand its result back as an input, once. A call that throws is answered
   unknown. `Http.serveCalls` serves on loops exactly when `Http.loopsServe` and the store's
   `WebStore.loops` say a loop does all that is asked. `Postgres.Typed.Driver.call` throws only
   between attempts: what an attempt throws, and what making the call's context throws, it
-  catches itself ("The typed store's driver"). `Db.Counts` applies `Tally` to its references
+  catches itself ("The typed store's driver"). `Http.serveProgram` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
   with `modify`, which Lean makes atomic: on tasks the calls of every task write one reference,
   and on loops each core writes its own (`Counts.part`), which `read` adds.
 
@@ -574,9 +574,10 @@ the store `main` chooses, which makes a driver of each program started on it.
     `Memory.begin_max`, and drawing fails the start if they cannot be read. That two
     processes' calls do not meet (`hapart` of `keeps`) rests on it: two lives of n calls meet
     with a chance of about n in 2^43.
-  - A process makes fewer than 2^55 − 2^44 calls (`hfew` of `keeps`): a year at a billion a
-    second.
-  - A call's seed is 8 bytes of `IO.getRandomBytes`, 0 if they cannot be read.
+  - A process makes at most 2^55 − 2^44 − 7 calls (`hfew` of `keeps`: its beginning, below
+    2^44, and its calls end by `Memory.next_max`, 2^55 − 8): a year at a billion a second.
+  - A call's seed is 8 bytes of `IO.getRandomBytes`. A call whose bytes cannot be read is
+    answered `unavailable` before it is stepped, so it changes nothing and draws no number.
 - **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
   given and apart at random, calls on loops and on tasks on one state.
 

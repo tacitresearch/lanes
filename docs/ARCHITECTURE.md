@@ -113,7 +113,7 @@ A store is behind an interface.
 - PostgreSQL implements it: `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`).
 - The store in memory implements it: `Db.Memory.Database` (`Lanes/Web/IO/Memory.lean`), one
   reference that each call steps (`Lanes/Db/Memory.lean`). It takes and refuses a program's
-  tables as PostgreSQL's start compares them. Its rows end with the process.
+  tables as PostgreSQL's start compares them, its columns in order. Its rows end with the process.
 - `main` chooses: the store in memory with `--memory`, else a database when one is named, and
   neither or both refused (`Db.Choice.of`).
 
