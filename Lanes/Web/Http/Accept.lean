@@ -61,7 +61,8 @@ def settle (dealt : Nat) (taken : Bool) : Settled :=
 inductive Accepted where
   | socket (socket : UInt32)
   | none
-  /-- One may wait, and the system could not give it: no file is left, or no memory. -/
+  /-- One may wait, and the system could not give it: no file is left, or no memory, or the
+  listener is not one. -/
   | failed
   deriving DecidableEq, Repr
 

@@ -165,10 +165,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1064 lines\
+`Lanes/Web/IO/Cores.lean`, 1063 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 330 lines
+`native/loop.c`, 345 lines
 
 - **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
@@ -192,8 +192,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
     `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
     writes a core's count, `offered` before the pipe has the connection and what `settle`
-    returns when the pipe refused it, as a taken connection leaves the count
-    (`Acceptor.settle_taken`); a core alone writes what it closed. A connection reaches its core as its socket's number
+    returns when the pipe refused it, as a taken connection keeps the count
+    (`Acceptor.settle_taken`); a core alone writes what it closed. A connection reaches its
+    core as its socket's number
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.

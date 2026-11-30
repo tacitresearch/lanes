@@ -277,6 +277,27 @@ def fullPipe : IO (List (String × Bool)) := do
     ("cores: a wake accepts no more than its bound, so the stop is looked at between them",
       wakes == [(true, 2), (true, 4), (false, 5)]) ]
 
+/-- An acceptor whose listener is a pipe's end, so that every accept fails: a wake ends, each
+failure is counted, and two within ten seconds are logged once. -/
+def unaccepted : IO (List (String × Bool)) := do
+  let (a, reading, _) ← alone 9 9
+  let pipe ← Loop.pipe
+  let b := { a with listener := pipe.toUInt32
+                    ops := ← Ops.new { accessLog := .off, metricsPath := some "/metrics" } }
+  let first ← b.wake
+  let logged ← b.logged_ms.get
+  let second ← b.wake
+  let page ← b.ops.page
+    { recovered := true, stopping := false, connections := 0, inflight := 0, inbox := 0 }
+  let once := logged.isSome && (← b.logged_ms.get) == logged
+  Loop.close (pipe >>> 32).toUInt32
+  shut b reading
+  Loop.close a.listener
+  return [
+    ("cores: a failed accept ends the wake, is counted each time, and is logged once in ten seconds",
+      !first && !second && once
+        && (page.splitOn "lanes_http_accepts_failed_total 2\n").length == 2) ]
+
 /-- A stop while the one core is busy and connections wait in its pipe. -/
 def stopPiped : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
@@ -347,6 +368,6 @@ def haltedCore : IO (List (String × Bool)) := do
       result.toOption == some (true, true)) ]
 
 def live : IO (List (String × Bool)) :=
-  return (← gated) ++ (← spread) ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← haltedCore) ++ (← placed) ++ (← unstarted)
+  return (← gated) ++ (← spread) ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← placed) ++ (← unstarted)
 
 end Tests.CoresLive

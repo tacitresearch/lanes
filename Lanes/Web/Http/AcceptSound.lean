@@ -45,7 +45,7 @@ theorem place_room {connections_max : Nat} {held : List Nat} {core : Fin held.le
   · assumption
   · cases h
 
-/-- A connection the pipe took leaves the count it was offered under. -/
+/-- A connection the pipe took keeps the count it was offered under. -/
 theorem settle_taken (dealt : Nat) : settle dealt true = { dealt, refuse := false } := rfl
 
 /-- While there is room and a core, a connection is placed. -/

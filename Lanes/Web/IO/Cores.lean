@@ -898,7 +898,6 @@ def accept (a : Acceptor cores) : BaseIO Accepted := do
     else if socket == Loop.unaccepted then .failed
     else .socket socket
 
-/-- Give a connection to the core `decide` names. -/
 def enter (a : Acceptor cores) (socket : UInt32) : BaseIO Unit := do
   let held ← a.feeds.mapM (·.held)
   match decide a.connections_max held.toList with
