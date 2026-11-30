@@ -259,62 +259,63 @@ def expectedKeys (schema : Schema) : List (List (Option String)) :=
 no schema, and `catalogDiff` leaves it out. -/
 def migrationsTable : String := "lanes_migrations"
 
-/-- The table of the migrations run, made if it is not there: each one's name and the SHA-256 of
-its text. -/
+/-- The table of the migrations run, made if it is not there. -/
 def migrationsCreate : String :=
   s!"CREATE TABLE IF NOT EXISTS {migrationsTable} (name text COLLATE \"C\" NOT NULL PRIMARY KEY, \
     sha256 text COLLATE \"C\")"
 
-/-- A table made before the hash column gets it, `NULL` in each row until `plan` fills it. -/
-def migrationsHashColumn : String :=
-  s!"ALTER TABLE {migrationsTable} ADD COLUMN IF NOT EXISTS sha256 text COLLATE \"C\""
+def migrationsRecorded : String := s!"SELECT * FROM {migrationsTable}"
 
-def migrationsRecorded : String := s!"SELECT name, sha256 FROM {migrationsTable}"
-
-/-- The SHA-256 of a migration's text, in lowercase hex. -/
 def digest (text : String) : String := Bytes.hex (Sha256.hash text.toUTF8)
-
-/-- Each migration `lanes_migrations` records, and the hash of its text if it was recorded. -/
-def recordedOf (rows : List (List (Option String))) : List (String × Option String) :=
-  rows.filterMap fun
-    | [some name, hash] => some (name, hash)
-    | _ => none
 
 /-- The migrations, each a name and a text, that `applied` does not name, in the order of their
 names. -/
 def pending (applied : List String) (files : List (String × String)) : List (String × String) :=
   (files.mergeSort fun a b => decide (a.1 ≤ b.1)).filter (!applied.contains ·.1)
 
-/-- What an instance does with its migrations at its start. -/
 inductive Plan where
-  /-- Migrations that ran whose text is no longer what ran: the instance refuses to start. -/
-  | edited (names : List String)
-  /-- Record the hash of each migration that ran before hashes were recorded (`fill`), then run
-  and record the migrations not run, in the order of their names. -/
-  | run (fill : List (String × String)) (pending : List (String × String))
+  | refused (why : List String)
+  /-- `hashColumn` is whether the table has it: an `ALTER TABLE` needs its owner, and so runs
+  only when it is missing. -/
+  | run (hashColumn : Bool) (fill : List (String × String)) (pending : List (String × String))
   deriving DecidableEq, Repr
-
-/-- The plan, from what `lanes_migrations` records and the migrations, each a name and a text. A
-migration recorded without a hash is taken to have run as its text is now. -/
-def plan (recorded : List (String × Option String)) (files : List (String × String)) : Plan :=
-  let edited := files.filter fun (name, text) => match recorded.lookup name with
-    | some (some hash) => hash != digest text
-    | some none | none => false
-  if edited.isEmpty then
-    .run (files.filterMap fun (name, text) =>
-        if recorded.lookup name == some none then some (name, digest text) else none)
-      (pending (recorded.map (·.1)) files)
-  else .edited (edited.map (·.1))
 
 def editedMessage (name : String) : String :=
   s!"migration {name} is not the text that ran: a migration that ran may not change, so make the \
     change a new migration"
 
-/-- What `plan`'s `run` sends, in order, each with what it is for: the hashes filled, then each
-migration's statements (`statements`) and the row that records it. -/
-def Plan.steps (fill pending : List (String × String)) :
+/-- Each row of `lanes_migrations` as its name and its hash, from `SELECT *`'s columns and
+rows; `none` if a row has no name. -/
+def recordedOf (columns : List String) (rows : List (List (Option String))) :
+    Option (List (String × Option String)) :=
+  let at_ (column : String) (row : List (Option String)) : Option String :=
+    (columns.idxOf? column).bind fun i => (row[i]?).join
+  rows.mapM fun row => (at_ "name" row).map fun name => (name, at_ "sha256" row)
+
+/-- What a start does, from what `SELECT *` of `lanes_migrations` answered and the migrations,
+each a name and a text. A migration recorded without a hash, by an instance from before hashes
+were recorded, is taken to have run as its text is now. -/
+def plan (columns : List String) (rows : List (List (Option String)))
+    (files : List (String × String)) : Plan :=
+  match recordedOf columns rows with
+  | none => .refused [s!"{migrationsTable} holds a row without a name"]
+  | some recorded =>
+    let edited := files.filter fun (name, text) => match recorded.lookup name with
+      | some (some hash) => hash != digest text
+      | some none | none => false
+    if edited.isEmpty then
+      .run (columns.contains "sha256")
+        (files.filterMap fun (name, text) =>
+          if recorded.lookup name == some none then some (name, digest text) else none)
+        (pending (recorded.map (·.1)) files)
+    else .refused (((edited.map (·.1)).mergeSort fun a b => decide (a ≤ b)).map editedMessage)
+
+/-- Each statement of a run, with what it is for. -/
+def Plan.steps (hashColumn : Bool) (fill pending : List (String × String)) :
     List (String × String × List (Option String)) :=
-  fill.map (fun (name, hash) =>
+  (if hashColumn then [] else
+    [("the hash column", s!"ALTER TABLE {migrationsTable} ADD COLUMN sha256 text COLLATE \"C\"", [])])
+    ++ fill.map (fun (name, hash) =>
       (name, s!"UPDATE {migrationsTable} SET sha256 = $2 WHERE name = $1", [some name, some hash]))
     ++ pending.flatMap fun (name, text) =>
       (statements text).map (fun sql => (s!"{name}: {sql}", sql, []))

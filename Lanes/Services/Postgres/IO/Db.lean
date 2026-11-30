@@ -179,11 +179,9 @@ def migrate (s : Session) (files : List String) : Async (List String) := do
 /-- The key of the advisory lock `migrateOnce` takes: any number, the same in every instance. -/
 def migrationsLock : Nat := 7406223
 
-/-- Run the migrations that `lanes_migrations` does not record, each a file's name and text, in
-the order of their names, and record them with the hash of their text, as `Sql.plan` says; or
-refuse, naming each migration that ran whose text has changed. It is one transaction under an
-advisory lock, so that instances started at once run each migration once, and a migration that
-fails leaves nothing of the run. The errors, if any. -/
+/-- Run the migrations that `lanes_migrations` does not record, or refuse, as `Sql.plan` says,
+in one transaction under an advisory lock, so that instances started at once run each migration
+once and a migration that fails leaves nothing of the run. The errors, if any. -/
 def migrateOnce (s : Session) (files : List (String × String)) : Async (List String) := do
   let exec := fun (sql : String) (params : List (Option String)) => s.exec (.statement { sql, params })
   let fail := fun (what : String) (r : Reply) => do
@@ -192,20 +190,19 @@ def migrateOnce (s : Session) (files : List (String × String)) : Async (List St
   match ← s.exec (.begin .readCommitted) with
   | .rows _ => pure ()
   | r => return [s!"BEGIN: {repr r}"]
-  for sql in [s!"SELECT pg_advisory_xact_lock({migrationsLock})", Sql.migrationsCreate,
-      Sql.migrationsHashColumn] do
+  for sql in [s!"SELECT pg_advisory_xact_lock({migrationsLock})", Sql.migrationsCreate] do
     match ← exec sql [] with
     | .rows _ => pure ()
     | r => return (← fail sql r)
-  let recorded ← match ← exec Sql.migrationsRecorded [] with
-    | .rows r => pure (Sql.recordedOf r.rows)
+  let (columns, rows) ← match ← exec Sql.migrationsRecorded [] with
+    | .rows r => pure (r.columns, r.rows)
     | r => return (← fail "the migrations run" r)
-  match Sql.plan recorded files with
-  | .edited names =>
+  match Sql.plan columns rows files with
+  | .refused why =>
     discard <| s.exec .rollback
-    return names.map Sql.editedMessage
-  | .run fill pending =>
-    for (what, sql, params) in Sql.Plan.steps fill pending do
+    return why
+  | .run hashColumn fill pending =>
+    for (what, sql, params) in Sql.Plan.steps hashColumn fill pending do
       match ← exec sql params with
       | .rows _ => pure ()
       | r => return (← fail what r)

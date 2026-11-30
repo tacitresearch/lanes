@@ -279,8 +279,11 @@ A migration that ran may not change. If the text of a recorded migration is not 
 ran, by its SHA-256, every instance refuses to start, names the migration and runs nothing
 (`Postgres.Sql.plan`): make the change a new migration. The text is compared byte for byte, so
 a file whose line endings or whitespace changed is a changed migration. A `lanes_migrations`
-from before the hash was recorded gets the column at the first start, and each migration it
-names is recorded with the hash of its text as it is then.
+from before the hash was recorded gets the column at the first start, which needs the role that
+owns the table; later starts need only to read and write it. Each migration recorded without a
+hash, there or by an instance of the earlier version still running, is recorded with the hash
+of its file's text at the next start, unchecked. A recorded migration with no file keeps no
+hash.
 
 A change to a table is a new migration and the same change to its declaration, deployed
 together. A change the running instances cannot work with (a column renamed, dropped, made `NOT
