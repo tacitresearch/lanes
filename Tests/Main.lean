@@ -83,6 +83,7 @@ import Tests.PostgresLive
 import Tests.PostgresStore
 import Tests.Contract
 import Tests.Memory
+import Tests.MemoryStore
 import Tests.Db
 import Tests.PostgresTls
 import Tests.Store
@@ -146,6 +147,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
+    ++ (← safely "memory store" Tests.MemoryStore.live)
     ++ (← safely "cores" Tests.CoresLive.live) ++ (← safely "cores tls" Tests.CoresTls.live)
     ++ (← safely "postgres on a loop" Tests.PostgresCores.live)
     ++ (← safely "database refusals" Tests.PostgresCores.refusals)
@@ -168,7 +170,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Worker.tests ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests
     ++ Tests.Postgres.replyTests
-    ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
+    ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
     ++ Tests.PostgresCores.paths
     ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
     ++ Tests.Ops.tests
