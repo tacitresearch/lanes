@@ -8,9 +8,10 @@ import Lanes.Runtime.Cores
 /-!
 Model checks of the spec of a loop a core (`Lanes/Runtime/Cores.lean`, rule 5.1): every run of
 the cores' transitions, up to a bound, of three actors on two cores, with an inbox that holds
-one input and one message, and steps told the moment before or, while a timer is pending, a millisecond later. The
-transitions are `Cores.successors`, each a `Cores.Step` (`Cores.successors_step`), and each is
-replayed through the semantics (`SysState.run`), which is `Cores.Refines` on these bounds.
+one input and two messages, and steps told the last moment or, while a timer is pending, a
+millisecond later. The transitions are `Cores.successors`, each a `Cores.Step`
+(`Cores.successors_step`), and each is replayed through the semantics (`SysState.run`):
+`Cores.Refines` for the runs `successors` gives on these bounds.
 -/
 
 namespace Tests.Cores
@@ -21,7 +22,7 @@ open Lanes.Sched (Item)
 
 inductive Msg where
   | ping
-  /-- Send `ping` to another actor. -/
+  /-- Send another actor `ping`, then `arm`. -/
   | pass (to : Fin 3)
   | arm
   | halt
@@ -41,7 +42,7 @@ abbrev trio : System sig where
     init := 0
     step := fun n msg => match msg with
       | .ping => (min (n + 1) 2, [.emit i])
-      | .pass to => (n, [.send to .ping])
+      | .pass to => (n, [.send to .ping, .send to .arm])
       | .arm => (n, [.after 1 .ping])
       | .halt => (n, [.stop])
     recover := fun n => (n, if i = 0 then [.send 2 .ping] else []) }
@@ -52,7 +53,7 @@ abbrev trio : System sig where
 def plan : Plan sig where
   home i := if i = 2 then 1 else 0
   inbox_max := 1
-  mail_max := 1
+  mail_max := 2
 
 def env : EnvModel sig := { mayRestart := true }
 
@@ -151,8 +152,7 @@ def St.to (s : St) (m : Cores) (events : List (Event sig)) : St :=
 
 /-- An input and the core it arrives at. -/
 def arrivals : List ((Fin 3 × Msg) × Nat) :=
-  [((2, .ping), 0), ((0, .pass 2), 0), ((2, .pass 1), 1), ((2, .halt), 0), ((0, .arm), 0),
-   ((2, .arm), 1)]
+  [((2, .ping), 0), ((0, .pass 2), 0), ((2, .pass 1), 1), ((2, .halt), 0)]
 
 /-- The moments a step may be told: the last one, or, while a timer is pending, a millisecond
 later. -/
@@ -256,12 +256,17 @@ def properties : List (Property St) :=
     .sometimes "a core has a message left to push while an input waits in its own inbox" fun s =>
       coreIds.any fun c => !(s.m.out c).isEmpty && (s.m.inbox c).inputs == 1,
     .sometimes "a step is told a later moment than the one before" fun s => s.m.clock.now_ms != 0,
-    .sometimes "a core drains an input and a message at once" fun s =>
+    .sometimes "an inbox holds an input and a message at once" fun s =>
       coreIds.any fun c => (s.m.inbox c).inputs == 1 && (s.m.inbox c).mail != 0,
+    .sometimes "an inbox holds two messages of one link" fun s =>
+      coreIds.any fun c => let mail := (s.m.inbox c).toList.filterMap fun
+          | .mail e => some (e.src, e.dst)
+          | .input _ => none
+        mail.eraseDups.length < mail.length,
     .sometimes "every actor is up" fun s => ids.all fun i => (s.m.slot i).cell.up,
     .sometimes "the process restarted" fun s => s.restartsLeft == 0 ]
 
-def witnesses : Nat := 12
+def witnesses : Nat := 13
 
 /-- The check with `inputs` inputs and one restart: whether it passed with every witness, and
 how many states it saw. -/

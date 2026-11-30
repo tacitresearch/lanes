@@ -33,18 +33,14 @@ def new (bounds : Bounds) (wake : BaseIO Unit) : BaseIO (Mailbox α) :=
 
 /-- Post `x`, and wake the drainer if the box was empty. -/
 def send (mb : Mailbox α) (kind : Kind) (x : α) : BaseIO Posted := do
-  let posted ← mb.box.modifyGet fun box =>
-    match Mailbox.post mb.bounds kind x box with
-    | (posted, box) => (posted, box)
+  let posted ← mb.box.modifyGet (Mailbox.post mb.bounds kind x)
   if posted == .taken true then mb.wake
   return posted
 
 /-- What was posted, oldest first. The drainer reads its wakes before it drains, so that a post
 after the drain wakes it again. -/
 def take (mb : Mailbox α) : BaseIO (List α) :=
-  mb.box.modifyGet fun box =>
-    match Mailbox.drain box with
-    | (posts, box) => (posts, box)
+  mb.box.modifyGet Mailbox.drain
 
 end Mailbox
 

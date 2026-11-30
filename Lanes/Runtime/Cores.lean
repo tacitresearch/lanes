@@ -32,14 +32,15 @@ the inbox of the receiver's core, a `Mailbox.Box` that any thread posts to and i
   inbox, and is refused while `inbox_max` inputs wait there. It arrives, as the semantics
   counts it, when its core drains it: inputs to one actor that came to different cores are
   then handled in the order they were posted.
-- A timer rings once while it is pending and not yet in its actor's mailbox.
+- A timer rings once while it is pending and not yet in its actor's mailbox: a core checks the
+  actor's pending timers before it rings one.
 - Which core a connection of a client goes to is no event of the semantics: its spec is
   `Http.Acceptor.step` (`Lanes/Web/Http/Accept.lean`).
-- A step that stops its actor is taken only when no core has a message left to post and no
-  message to that actor waits in its core's inbox, since the semantics drops every message to it
-  at once. A core knows it by a lock of the process: a core holds it shared from a step that
-  sends to another core to its last post, and a step that stops takes it alone and then drains
-  its core's inbox.
+- A step that stops its actor is taken only when no message to that actor waits in a core's
+  hands or in its core's inbox (`Model.Clear`), since the semantics drops every message to it at
+  once. One way a core knows it is a lock of the process: a core holds it shared from a step
+  that sends to another core to its last post, and a step that stops takes it alone and then
+  drains its core's inbox, so that no core has a message left to post.
 -/
 
 @[expose] public section
@@ -105,9 +106,14 @@ def land (m : Model sys) : Post σ → Model sys
   | .input x => m.arrive x
   | .mail e => m.deliverTo e.dst (.msg e.src e.msg)
 
-/-- Core `c` drains its inbox into its actors' mailboxes, oldest first. -/
+/-- Core `c` drains its inbox (`Mailbox.drain`) into its actors' mailboxes, oldest first. -/
 def drain (m : Model sys) (c : Nat) : Model sys :=
-  (m.inbox c).toList.foldl land { m with inbox := update m.inbox c {} }
+  match Mailbox.drain (m.inbox c) with
+  | (posts, box) => posts.foldl land { m with inbox := update m.inbox c box }
+
+/-- The events of core `c`'s drain: each input it drains arrives. -/
+def drained (m : Model sys) (c : Nat) : List (Event σ) :=
+  (Mailbox.drain (m.inbox c)).1.filterMap Post.event?
 
 /-- The messages in flight once the item of a step is taken: a message delivered is no longer. -/
 def base (m : Model sys) (i : σ.Id) : Work σ i → List (Envelope σ)
@@ -133,18 +139,18 @@ def bootOne (m : Model sys) (i : σ.Id) : Model sys :=
   let booted := (m.slot i).boot 0
   let m' := booted.2.sends.foldl (fun m e => m.deliverTo e.dst (.msg e.src e.msg)) (m.setSlot i booted.1)
   { m' with
-    net := (if ((sys.actor i).recoverAt {} (m.slot i).cell.state).2.any Effect.isStop then
-        m.net.filter (Sched.Model.keep i) else m.net) ++ booted.2.sends
+    net := (if !booted.1.cell.up then m.net.filter (Sched.Model.keep i) else m.net)
+      ++ booted.2.sends
     outbox := m.outbox ++ booted.2.outputs }
 
 /-- The cores as the process starts them: every actor of `sys.boot` started, in order. -/
 def init (sys : System σ) : Model sys :=
   sys.boot.foldl bootOne (blank sys)
 
-/-- No core has a message left to post, and no message to `i` waits in its core's inbox: a step
-that stops `i` may be taken. -/
+/-- No message to `i` waits in a core's hands or in its core's inbox: a step that stops `i` may
+be taken. -/
 def Clear (p : Plan σ) (m : Model sys) (i : σ.Id) : Prop :=
-  (∀ j, m.out (p.home j) = []) ∧ ∀ e, .mail e ∈ (m.inbox (p.home i)).toList → e.dst ≠ i
+  (∀ j, ∀ e ∈ m.out (p.home j), e.dst ≠ i) ∧ ∀ e, .mail e ∈ (m.inbox (p.home i)).toList → e.dst ≠ i
 
 end Model
 
@@ -160,14 +166,15 @@ inductive Step (p : Plan σ) : Model sys → List (Event σ) → Model sys → P
     (hpost : m.offer p (p.home (sys.accept x).1) (.input x) = (.taken w, box)) :
     Step p m [] { m with inbox := update m.inbox (p.home (sys.accept x).1) box }
   /-- A timer of `i` that is pending and not in its mailbox goes off, whenever its core's clock
-  says, or not at all: whether it is still pending is checked again when it is taken. -/
+  says, or not at all: whether it is still pending is checked again when it is taken. A core
+  whose agenda keeps entries for timers cancelled since looks at the actor's pending timers
+  before it rings one. -/
   | ring (m : Model sys) (i : σ.Id) (msg : σ.Msg i) (due : Kernel.Due)
     (hpending : (msg, due) ∈ (m.slot i).cell.timers)
     (hfresh : Item.timer msg due ∉ (m.slot i).mail.toList) :
     Step p m [] (m.deliverTo i (.timer msg due))
   /-- Core `c` drains its inbox into its actors' mailboxes: each input arrives then. -/
-  | drain (m : Model sys) (c : Nat) :
-    Step p m ((m.inbox c).toList.filterMap Post.event?) (m.drain c)
+  | drain (m : Model sys) (c : Nat) : Step p m (m.drained c) (m.drain c)
   /-- The core of `i`, with nothing left to post, steps `i` on the next item of its mailbox,
   told the moment `t`. A step that stops `i` is taken only when `Clear`. -/
   | step (m : Model sys) (i : σ.Id) (t : Moment) (j : Job sys i) (s : Slot sys i)
@@ -217,16 +224,17 @@ namespace Model
 
 /-- `Clear`, as the actors `ids` show it. -/
 def clear (p : Plan σ) (ids : List σ.Id) (m : Model sys) (i : σ.Id) : Bool :=
-  ids.all (fun j => (m.out (p.home j)).isEmpty)
+  ids.all (fun j => (m.out (p.home j)).all fun e => decide (e.dst ≠ i))
     && (m.inbox (p.home i)).toList.all fun
       | .mail e => decide (e.dst ≠ i)
       | .input _ => true
 
 theorem clear_sound {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {m : Model sys}
     {i : σ.Id} (h : m.clear p ids i = true) : m.Clear p i := by
-  simp only [clear, Bool.and_eq_true, List.all_eq_true, List.isEmpty_iff] at h
-  refine ⟨fun j => h.1 j (hids j), fun e he => ?_⟩
-  simpa using h.2 _ he
+  simp only [clear, Bool.and_eq_true, List.all_eq_true] at h
+  refine ⟨fun j e he => ?_, fun e he => ?_⟩
+  · simpa using h.1 j (hids j) e he
+  · simpa using h.2 _ he
 
 end Model
 
@@ -249,7 +257,7 @@ def rings (ids : List σ.Id) (m : Model sys) : List (Label × List (Event σ) ×
 def drains (cores : List Nat) (m : Model sys) : List (Label × List (Event σ) × Model sys) :=
   cores.filterMap fun c =>
     if (m.inbox c).toList.isEmpty then none
-    else some (.drain, (m.inbox c).toList.filterMap Post.event?, m.drain c)
+    else some (.drain, m.drained c, m.drain c)
 
 /-- The steps of the actors `ids` told one of `times`, each where `Clear` allows it. -/
 def steps (p : Plan σ) (ids : List σ.Id) (times : List Moment) (m : Model sys) :

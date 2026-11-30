@@ -36,6 +36,8 @@ structure St where
   owes : List Bool := [false, false]
   /-- What the drainer has, in the order it drained. -/
   got : List (Nat × Nat) := []
+  /-- What the box took, in the order it took it. -/
+  taken : List (Nat × Nat) := []
   refused : Bool := false
   full : Bool := false
   quiet : Bool := false
@@ -55,6 +57,7 @@ def postBy (s : St) (k : Nat) : List (String × St) :=
     match Mailbox.post bounds (kind x) x s.box with
     | (.taken wake, box) =>
       [("post", { s with box, sent := s.sent.set k (n + 1), owes := s.owes.set k wake
+                         taken := s.taken ++ [x]
                          quiet := s.quiet || !wake })]
     | (_, _) => [("refuse", { s with sent := s.sent.set k (n + 1), refused := true })]
 
@@ -79,8 +82,7 @@ def model : Lanes.Check.Model St String where
 /-- What poster `k` posted that was taken, in order, is what the drainer has of `k` followed by
 what the box holds of `k`. -/
 def inOrder (s : St) (k : Nat) : Bool :=
-  let mine := (s.got ++ s.box.toList).filter (·.1 == k)
-  mine.map (·.2) == (mine.map (·.2)).mergeSort && mine.eraseDups.length == mine.length
+  (s.got ++ s.box.toList).filter (·.1 == k) == s.taken.filter (·.1 == k)
 
 def properties : List (Property St) :=
   [ .always "no drainer sleeps on an empty pipe while the box holds a post no wake is owed for"
@@ -100,7 +102,7 @@ def check : Bool :=
   let r := search model properties
   r.ok && r.witnesses.length == 4
 
-/-- `posters` threads each post `each` messages while this thread drains, waking on the pipe:
+/-- `posters` threads each post `each` messages while this thread drains, waking only on the pipe, with no timeout but the deadline:
 each poster's messages arrive once, in order. -/
 def concurrent (posters each : Nat) : IO Bool := do
   let ends ← Loop.pipe
@@ -117,7 +119,8 @@ def concurrent (posters each : Nat) : IO Bool := do
   let mut events := ByteArray.emptyWithCapacity 64
   let deadline := (← IO.monoMsNow) + 20000
   while next.toList.any (· < each) && (← IO.monoMsNow) < deadline do
-    events ← Loop.wait loop events 100
+    let now ← IO.monoMsNow
+    events ← Loop.wait loop events (deadline - now).toUInt32
     repeat
       let got ← Loop.receive wake
       if got == Loop.failed || got == Loop.ended then break

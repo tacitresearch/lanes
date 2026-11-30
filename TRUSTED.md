@@ -63,7 +63,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The mailbox between cores
 
-`Lanes/Runtime/IO/Mailbox.lean`, 51 lines
+`Lanes/Runtime/IO/Mailbox.lean`, 47 lines
 
 - **Does:** `Lanes.Mailbox` keeps a `Mailbox.Box` in a reference that any thread posts to
   (`send`) and one thread drains (`take`), and calls the wake it was given when `Mailbox.post`
