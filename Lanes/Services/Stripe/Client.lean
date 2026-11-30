@@ -30,8 +30,8 @@ the customer absent. It does not read a PaymentIntent's `client_secret`, so it m
 browser to confirm.
 
 A payment made from an outbox is a job, and its idempotency key is the application's name, a
-colon and the job's id (`jobKey`): one key for every attempt of a job, and no two jobs' the
-same, of one application or of two (`jobKey_injective`). Stripe keeps a key for 24 hours, so an
+colon and the key of the job's run (`jobKey`): one key for every attempt of a run, and no two
+runs' the same, of one application or of two (`jobKey_injective`). Stripe keeps a key for 24 hours, so an
 attempt is sent only within `key_ms` of the making of its job's work (`sendable`): a job whose
 answer was lost and whose worker was down for a day is failed, not paid twice.
 
@@ -115,12 +115,12 @@ def namePayload : Db.Jobs.Payload Name where
     · rfl
     · next h => exact absurd name.property h
 
-/-- A name, a colon and a job's id. -/
-def keyPayload : Db.Jobs.Payload (Name × Int64) :=
-  .pair namePayload .int64 fun name => name.property.2
+/-- A name, a colon and a run's key. -/
+def keyPayload : Db.Jobs.Payload (Name × Db.Jobs.Run) :=
+  .pair namePayload Db.Jobs.Run.payload fun name => name.property.2
 
-/-- The idempotency key of the job `id` of an outbox of the application `name`. -/
-def jobKey (name : Name) (id : Int64) : String := keyPayload.encode (name, id)
+/-- The idempotency key of `run` of a job of an outbox of the application `name`. -/
+def jobKey (name : Name) (run : Db.Jobs.Run) : String := keyPayload.encode (name, run)
 
 /-- How long Stripe keeps an idempotency key. A repeat after it is a payment of its own. -/
 def keyLifetime_ms : Nat := 24 * 3600 * 1000

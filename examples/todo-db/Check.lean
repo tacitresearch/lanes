@@ -102,6 +102,20 @@ def tests (json : Bool) : IO (List (String × Bool)) := do
     ("nor when a user adds the same title twice", two.ok),
     ("nor with add, complete and remove at once", mixed.ok) ]
 
+/-- The invariant, tried from every small database that satisfies it, reachable or not. -/
+def found (rows_max work_max : Nat) : Find.Report :=
+  Find.Problem.run { Find.Problem.of (handler true)
+    [{ name := "a user's to-dos are unique by title", holds := TitlesUnique },
+      { name := "to-dos are unique by id", holds := IdsUnique }]
+    schema (pools := { ints := [0, 1] }) (now_ms := [0]) (isQuery := fun q => (queries true q).isSome) with rows_max, work_max }
+
+/-- `lake exe check find` runs these alone (`Find.command`). -/
+def searches : List Find.Search :=
+  [{ name := "every transaction keeps the to-dos unique", bounds := { rows_max := some 3, work_max := 200000 }
+     run := fun b => found (b.rows_max.getD 3) b.work_max }]
+
 def main (args : List String) : IO UInt32 := do
+  if let some find := Find.command args searches then return ← find
   let results ← tests (Lanes.Testing.wantsJson args)
-  Lanes.Testing.report args (Lanes.Testing.Result.tests results .check)
+  Lanes.Testing.report args (Lanes.Testing.Result.tests results .check ++
+    searches.map (·.result))

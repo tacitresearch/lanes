@@ -31,7 +31,10 @@ def unescapeTests : List (String × Bool) :=
         && unescape "&ampx &amp=" true == "&ampx &amp=" && unescape "&amp;x" true == "&x") ]
 
 def sanitizeTests : List (String × Bool) :=
-  [ ("sanitize: scripts, handlers and styles go, text stays",
+  [ ("sanitize: an element left out with all it holds, when it holds itself",
+      basic "<p>a<object><object>b</object>secret</object>c</p>" == "<p>ac</p>"
+        && basic "<p>a<svg><svg></svg>secret</svg>c</p>" == "<p>ac</p>"),
+    ("sanitize: scripts, handlers and styles go, text stays",
       basic "<p onclick=\"x()\">Hi <b>there</b><script>alert(1)</script></p>" == "<p>Hi <b>there</b></p>"
         && basic "<img src=x onerror=alert(1)>" == "<img src=\"x\">"
         && basic "<style>p{}</style><div style=\"x\">t</div>" == "<div>t</div>"

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Data.Enum
+public import Lanes.Data.Sample
 
 /-!
 `lanes_data structure …` and `lanes_data inductive …` declare a type and derive from the same
@@ -16,6 +17,7 @@ text what Lean's own deriving handlers cannot give an application that imports o
 - `ToCbor` and `FromCbor` in the same way, by the same code (`Declare.Format`), with the pieces of
   `Lanes/Lib/Encoding/Cbor/Derive.lean`: so a type's CBOR has the shape of its JSON;
 - `Enum`;
+- `Sample`, the small values a search tries (`Lanes/Data/Sample.lean`);
 - `LawfulBEq`: a `BEq` field by field, with its law, for a structure holding a function on an
   `Enum` type;
 - a `TableOf`, for a structure, from a `table` line after `deriving`: the columns of
@@ -136,7 +138,7 @@ meta def splitDeriving (classes : Array Ident) : MacroM (Array Ident × Array Na
     | `TableOf => Macro.throwErrorAt c "lanes_data: a table is declared by a line after \
         `deriving`: `table todos key id`, then `index byOwner on owner` lines"
     | n =>
-      if [`ToJson, `FromJson, `ToCbor, `FromCbor, `Enum, `LawfulBEq].contains n then
+      if [`ToJson, `FromJson, `ToCbor, `FromCbor, `Enum, `Sample, `LawfulBEq].contains n then
         return (lean, ours.push n)
       else return (lean.push c, ours)
 
@@ -299,6 +301,12 @@ meta def enum (p : Params) (applied : TSyntax `term) (code : TSyntax `term)
   `(instance $instBinders:bracketedBinder* : Lanes.Enum $applied :=
       Lanes.Enum.ofEquiv (α := $code) $back $to (by intro x; cases x <;> rfl))
 
+meta def sample (p : Params) (applied code back : TSyntax `term) (kinds : Array (TSyntax `term)) :
+    MacroM (TSyntax `command) := do
+  let instBinders := p.binders ++ (← classBinders ``Lanes.Sample p.types)
+  `(instance $instBinders:bracketedBinder* : Lanes.Sample $applied :=
+      Lanes.Sample.ofEquiv (α := $code) $back $kinds*)
+
 /-- A constructor's arguments, one by one: the name and the type. -/
 meta def ctorArgs (groups : Array (TSyntax `Lanes.lanesDataArgs)) :
     MacroM (Array (Ident × TSyntax `term)) :=
@@ -394,6 +402,10 @@ macro_rules
       cmds := cmds.push (← enum p applied (← productType types)
         (← `(fun $r => $(← tuple projections)))
         (← `(fun $(← tuple values) => { $[$fields:ident := $values],* })))
+    if ours.contains `Sample then
+      let values ← fresh fields
+      cmds := cmds.push (← sample p applied (← productType types)
+        (← `(fun $(← tuple values) => { $[$fields:ident := $values],* })) #[])
     if ours.contains `LawfulBEq then
       let a := mkIdent (← Macro.addMacroScope `a)
       let b := mkIdent (← Macro.addMacroScope `b)
@@ -437,9 +449,10 @@ macro_rules
     for f in Format.all do
       if ← wants ours f then
         cmds := cmds ++ (← instances f T p argTypes.flatten (← sumCodec f T ctors fieldss))
-    if ours.contains `Enum then
+    if ours.contains `Enum || ours.contains `Sample then
       let n := ctors.size
       let mut cases : Array (TSyntax `term) := #[]
+      let mut names : Array (TSyntax `term) := #[]
       let mut backs : Array (TSyntax `term) := #[]
       for k in [0:n] do
         let ctor := mkIdent (T.getId ++ ctors[k]!.getId)
@@ -448,10 +461,18 @@ macro_rules
         cases := cases.push (← if vars.isEmpty then pure injected
           else `(fun $vars* => $injected))
         backs := backs.push (← `(fun $(← tuple vars) => $ctor $vars*))
+        let name := Syntax.mkStrLit (nameString ctors[k]!)
+        names := names.push (← if vars.isEmpty then pure ⟨name.raw⟩ else `(fun $vars* => $name))
       let back ← nest (fun f acc => `(Sum.elim $f $acc)) (← `(fun x => nomatch x)) backs
       let casesOn := mkIdent (T.getId ++ `casesOn)
-      cmds := cmds.push (← enum p applied (← sumType (← argTypes.mapM productType))
-        (← `(fun x => $casesOn:ident (motive := fun _ => _) x $cases*)) back)
+      let code ← sumType (← argTypes.mapM productType)
+      if ours.contains `Enum then
+        cmds := cmds.push (← enum p applied code
+          (← `(fun x => $casesOn:ident (motive := fun _ => _) x $cases*)) back)
+      if ours.contains `Sample then
+        cmds := cmds.push (← sample p applied code back
+          #[← strings (ctors.map nameString),
+            ← `(fun x => $casesOn:ident (motive := fun _ => String) x $names*)])
     if ours.contains `LawfulBEq then
       Macro.throwError "lanes_data: `LawfulBEq` is derived for a structure only"
     return mkNullNode (cmds.map (·.raw))

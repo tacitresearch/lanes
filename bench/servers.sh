@@ -16,6 +16,12 @@ ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes lanes-handler
 DB_SERVERS=(go-db-read go-db-write go-db-contend go-db-read-exec go-db-write-exec
   go-db-read-pipe go-db-write-pipe go-db-read-begin go-db-write-begin lanes-db-read lanes-db-write lanes-db-contend
   lanes-db-read-runtime lanes-db-write-runtime)
+# The hot-row servers (issue #533) are hot-<impl>-<workload>: HOT_IMPLS below, each request adding
+# one to a key's counter at SERIALIZABLE; the workload says which key (server_load_args): one
+# key, eight, Zipf's law of exponent 1.1 over 1,024, or each connection its own.
+HOT_IMPLS=(loops tune tunewide tasks lane batch16 batch64 batch256 merge16 merge64 merge256
+  inc inclane incbatch64 go golane64 goinc goincbatch64)
+HOT_WORKLOADS=(one eight zipf apart)
 POOL=${POOL:-64}
 # The requests a Lanes process keeps waiting for a connection of its pool before it answers 503
 # (Pool.Config.waiting_max, 100 by default). pgx's pool has no such bound.
@@ -67,18 +73,54 @@ server_argv() {
     go-db-read-begin|go-db-write-begin) SERVER=(.build/db -port "$port" -pool "$pool" -begin) ;;
     go-db-read-pipe|go-db-write-pipe)
       SERVER=(.build/db -port "$port" -pool "$pool" -mode exec -pipeline) ;;
+    hot-*-*) hot_argv "$name" "$port" "$pool" "$cores" || return 2 ;;
     *) echo "unknown server $name; the servers are ${ALL_SERVERS[*]} ${DB_SERVERS[*]}" >&2; return 2 ;;
   esac
 }
 
-uses_db() { case $1 in *-db-*) return 0 ;; *) return 1 ;; esac; }
+hot_argv() {
+  local rest=${1#hot-} bin=.lake/build/bin
+  local impl=${rest%-*} workload=${rest##*-}
+  case " ${HOT_WORKLOADS[*]} " in *" $workload "*) ;; *) echo "unknown workload $workload" >&2; return 2 ;; esac
+  local lean=("$bin/benchHot" "$2" "pool=$3" "waiting=$WAITING")
+  case $impl in
+    loops) SERVER=("${lean[@]}" impl=loops "cores=$4") ;;
+    tune) SERVER=("${lean[@]}" impl=loops "cores=$4" attempts=20 backoff=10 backoffmax=200) ;;
+    tunewide) SERVER=("${lean[@]}" impl=loops "cores=$4" attempts=20 backoff=10 backoffmax=1000) ;;
+    tasks) SERVER=("${lean[@]}" impl=tasks) ;;
+    lane) SERVER=("${lean[@]}" impl=lane) ;;
+    batch[0-9]*) SERVER=("${lean[@]}" impl=lane "batch=${impl#batch}") ;;
+    merge[0-9]*) SERVER=("${lean[@]}" impl=lane "batch=${impl#merge}" merge=1) ;;
+    inc) SERVER=("${lean[@]}" impl=inc) ;;
+    inclane) SERVER=("${lean[@]}" impl=inc lane=1) ;;
+    incbatch[0-9]*) SERVER=("${lean[@]}" impl=inc "batch=${impl#incbatch}") ;;
+    go) SERVER=(.build/db -port "$2" -pool "$3") ;;
+    golane[0-9]*) SERVER=(.build/db -port "$2" -pool "$3" -batch "${impl#golane}") ;;
+    goinc) SERVER=(.build/db -port "$2" -pool "$3" -inc) ;;
+    goincbatch[0-9]*) SERVER=(.build/db -port "$2" -pool "$3" -inc -batch "${impl#goincbatch}") ;;
+    *) echo "unknown hot server $1; the implementations are ${HOT_IMPLS[*]}" >&2; return 2 ;;
+  esac
+}
+
+# The load generator's arguments for server <name> beyond its path.
+server_load_args() {
+  case ${1%-x[0-9]*} in
+    hot-*-eight) echo -keys 8 ;;
+    hot-*-zipf) echo -keys 1024 -zipf 1.1 ;;
+  esac
+}
+
+uses_db() { case $1 in *-db-*|hot-*) return 0 ;; *) return 1 ;; esac; }
 
 # The path the load generator asks server <name> for; {conn} is the connection's number.
 server_path() {
-  case $1 in
+  case ${1%-x[0-9]*} in
     *-db-read*) echo "/read/{conn}" ;;
     *-db-write*) echo "/write/{conn}" ;;
     *-db-contend*) echo /write/0 ;;
+    hot-*-one) echo /hot/0 ;;
+    hot-*-eight|hot-*-zipf) echo "/hot/{key}" ;;
+    hot-*-apart) echo "/hot/{conn}" ;;
     *) echo / ;;
   esac
 }

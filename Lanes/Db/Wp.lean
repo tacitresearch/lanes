@@ -99,31 +99,36 @@ theorem wp_ite (c : Prop) [Decidable c] (t e : Txn α) (post : α → Db → Pro
 
 theorem wp_read {o : Op} (hread : o.writes = false) (post : o.Ret → Db → Prop) (db : Db) :
     (Txn.op o Txn.pure).wp post db
-      ↔ (o.valid = true → post (o.onRows (db.rows o.table.name)).1 db) := by
+      ↔ (o.valid = true ∧ db.holds o.table.name = true →
+        post (o.onRows (db.rows o.table.name)).1 db) := by
   simp only [wp, Op.apply, hread]
   constructor
   · intro h hv
-    exact h _ _ (by simp [hv])
+    exact h _ _ (by simp [hv.1, hv.2])
   · intro h r db' ha
     split at ha
-    · next hv => simp at ha; rw [← ha.1, ← ha.2]; exact h hv
+    · next hv =>
+      simp at ha; rw [← ha.1, ← ha.2]
+      exact h (Bool.and_eq_true_iff.mp hv)
     · cases ha
 
 theorem wp_get (t : Table) (key : Row) (post : Option Row → Db → Prop) (db : Db) :
     (Txn.get t key).wp post db
-      ↔ ((Op.get t key).valid = true → post ((db.rows t.name).find? (t.hasKey key)) db) :=
+      ↔ ((Op.get t key).valid = true ∧ db.holds t.name = true →
+        post ((db.rows t.name).find? (t.hasKey key)) db) :=
   wp_read (o := .get t key) rfl post db
 
 theorem wp_scan (s : Scan) (post : List Row → Db → Prop) (db : Db) :
     (Txn.scan s).wp post db
-      ↔ ((Op.scan s).valid = true → post (s.run (db.rows s.table.name)) db) :=
+      ↔ ((Op.scan s).valid = true ∧ db.holds s.table.name = true →
+        post (s.run (db.rows s.table.name)) db) :=
   wp_read (o := .scan s) rfl post db
 
 theorem wp_lookup (t : Table) (i : Index) (vals : Row) (limit : Nat)
     (post : List Row → Db → Prop) (db : Db) :
     (Txn.lookup t i vals limit).wp post db
       ↔ ((Op.scan { table := t, index := some i, eq := vals, limit }).valid = true
-        → post (Scan.run { table := t, index := some i, eq := vals, limit } (db.rows t.name))
+        ∧ db.holds t.name = true → post (Scan.run { table := t, index := some i, eq := vals, limit } (db.rows t.name))
           db) :=
   wp_scan _ post db
 
@@ -174,7 +179,8 @@ theorem wp_mapM_decode (rows : List Row) (post : List α → Db → Prop) (db : 
       exact h (a :: as) (by simp [ha, has])
 
 theorem wp_get (key : Row) (post : Option α → Db → Prop) (db : Db) :
-    (t.get key).wp post db ↔ ((Op.get t.table key).valid = true →
+    (t.get key).wp post db ↔ ((Op.get t.table key).valid = true ∧
+      db.holds t.table.name = true →
       ((db.rows t.table.name).find? (t.table.hasKey key) = none → post none db)
         ∧ ∀ r, (db.rows t.table.name).find? (t.table.hasKey key) = some r
           → ∀ a, t.ofRow r = some a → post (some a) db) := by
@@ -183,16 +189,16 @@ theorem wp_get (key : Row) (post : Option α → Db → Prop) (db : Db) :
     simp [Txn.wp_map, Txn.wp_pure, wp_decode]
 
 theorem wp_scan (s : Scan) (post : List α → Db → Prop) (db : Db) :
-    (t.scan s).wp post db ↔ ((Op.scan { s with table := t.table }).valid = true →
-      ∀ as, (Scan.run { s with table := t.table } (db.rows t.table.name)).map t.ofRow
+    (t.scan s).wp post db ↔ ((Op.scan { s with table := t.table }).valid = true ∧
+      db.holds t.table.name = true → ∀ as, (Scan.run { s with table := t.table } (db.rows t.table.name)).map t.ofRow
         = as.map some → post as db) := by
   simp only [scan, Txn.bind_eq, Txn.wp_bind, Txn.wp_scan, wp_mapM_decode]
 
 theorem wp_lookup (i : Index) (vals : Row) (limit : Nat) (post : List α → Db → Prop)
     (db : Db) :
     (t.lookup i vals limit).wp post db
-      ↔ ((Op.scan { table := t.table, index := some i, eq := vals, limit }).valid = true →
-        ∀ as, (Scan.run { table := t.table, index := some i, eq := vals, limit }
+      ↔ ((Op.scan { table := t.table, index := some i, eq := vals, limit }).valid = true ∧
+        db.holds t.table.name = true → ∀ as, (Scan.run { table := t.table, index := some i, eq := vals, limit }
             (db.rows t.table.name)).map t.ofRow = as.map some → post as db) := by
   simp only [lookup, Txn.bind_eq, Txn.wp_bind, Txn.wp_lookup, wp_mapM_decode]
 

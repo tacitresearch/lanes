@@ -16,7 +16,7 @@ through a payment service (`Lanes.Payments`) from an outbox (`Lanes/Db/Jobs.lean
   the key `charge-<order>`. A request that arrives twice, or whose `COMMIT` was lost and that
   runs again, places the order once; an order placed twice under two keys is refused the second
   time.
-- **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's id as the payment's
+- **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's run as the payment's
   idempotency key, again after a backoff while the service refuses for now or does not answer,
   and again under the same key after a restart. A charge Stripe rejects (a `401`, a `400`) is
   failed at once, and its job's note is the status and Stripe's error code (`classify`). A
@@ -46,12 +46,12 @@ open Lanes Lanes.Db Lanes.Db.Jobs
 
 abbrev IntentId := String
 
-structure Charge where
+lanes_data structure Charge where
   order : Int64
   amount : Int64
   /-- When the order was placed, in milliseconds since the epoch. -/
   placed_ms : Int64
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 def chargePayload : Payload Charge :=
   (Payload.pair Payload.int64 (Payload.pair Payload.int64 Payload.int64 Payload.int64_colon)
@@ -107,12 +107,12 @@ abbrev Answer := Payments.Answer IntentId
 
 abbrev Webhook := Payments.Webhook IntentId Charge
 
-inductive Action where
+lanes_data inductive Action where
   /-- Place an order, under the customer's idempotency key. -/
   | place (key : String) (order amount : Int64)
   | webhook (w : Webhook)
   | status (order : Int64)
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Sample
 
 inductive Reply where
   | placed
@@ -170,6 +170,11 @@ def handler : Handler Action Reply where
 def queries : Queries handler
   | .status order => some ⟨status order, fun _ => rfl⟩
   | _ => none
+
+/-- The job is under its order's key, and runs once. -/
+def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_ms = 0
+
+instance : DecidablePred Keyed := fun _ => inferInstanceAs (Decidable (_ = _ ∧ _ = _))
 
 /-! ## The worker -/
 
@@ -232,6 +237,10 @@ def store (config : Config) : Handler (Action ⊕ Req) (Reply ⊕ Ans Charge) :=
 def storeQueries (config : Config) : Queries (store config) :=
   besideQueries queries (charges.queries config.jobs)
 
+/-- What the shop runs on its store. -/
+def program (config : Config) : Program (Action ⊕ Req) (Reply ⊕ Ans Charge) :=
+  { schema, handler := store config, queries := storeQueries config }
+
 /-- The transactions that carry an event of the payment service: webhooks. -/
 def event : Action → Option Webhook
   | .webhook w => some w
@@ -244,7 +253,7 @@ abbrev worker (config : Config) : System sig :=
 
 /-- The payment service behind keys, each webhook delivered at most `maxDeliveries` times. -/
 def service (maxDeliveries : Nat) :
-    Rpc.Server (Effects.Model Int64 IntentId Payments.Status Charge) (Idempotent.Keyed Int64 Charge)
+    Rpc.Server (Effects.Model Jobs.Run IntentId Payments.Status Charge) (Idempotent.Keyed Jobs.Run Charge)
       Answer Webhook :=
   Effects.service Payments.lifecycle maxDeliveries
 
@@ -258,7 +267,7 @@ def world {D : Type} (clients : Outside sig D) (dbcfg : Db.Config) (config : Con
     event ctxs
 
 /-- The payments the service may have made for `order`, seen by the shop or not. -/
-def chargesFor {S : Type} (held : Rpc.State (Idempotent.State Int64 Charge Answer S)) (order : Int64) : Nat :=
+def chargesFor {S : Type} (held : Rpc.State (Idempotent.State Jobs.Run Charge Answer S)) (order : Int64) : Nat :=
   (held.server.slots.filter (·.request.order == order)).length
 
 end Shop

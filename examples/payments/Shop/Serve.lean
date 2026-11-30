@@ -1,13 +1,12 @@
 import Shop.Web
-import Lanes.Services.Postgres
 
 /-!
 # Serving the shop
 
-The shop's requests behind the gate, each one's transaction run on PostgreSQL by the typed
-store's driver, and the worker of the outbox beside it (`Postgres.Typed.Worker.start`), whose
+The shop's requests behind the gate, each one's transaction run on the store `main` chose
+(`Http.serveCalls`), and the worker of the outbox beside it (`Db.Worker.start`), whose
 attempts are payments at Stripe (`Stripe.perform`): the payment `Config.create` makes of the
-charge, under the shop's name and the job's id, the same at every attempt (rule 3.4), cut off
+charge, under the shop's name and the job's run, the same at every attempt (rule 3.4), cut off
 at the attempt's deadline, and not sent once the order is `Config.key_ms` old. This file only
 performs (rule 3.9).
 -/
@@ -21,9 +20,6 @@ structure Deployment where
   web : Web.Settings
   stripe : Stripe.Account
   server : ServerConfig
-  postgres : Postgres.Client.Config
-  /-- Each a file's name and its text. -/
-  migrations : List (String × String)
   http : Client.Config := {}
   poll_ms : Nat := 1000
 
@@ -34,23 +30,19 @@ structure Running where
   /-- Serve until SIGTERM or SIGINT, wait `drain_ms` for the requests in flight, and stop. -/
   stopOnSignal : (drain_ms : Nat) → Async Unit
 
-/-- The sequence the charges' ids are drawn from, which a migration creates. -/
-def ids : Postgres.Sql.Sequence := {}
-
 def nowSeconds : IO Nat :=
   return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat / 1000
 
-/-- Run the migrations not yet run, check the tables and the sequence, and serve; or the
-problems that stop it. -/
-def start (d : Deployment) : Async (Except (List String) Running) := do
-  let problems ← Postgres.Typed.prepare d.postgres schema d.migrations [ids]
-  unless problems.isEmpty do return .error problems
-  let store : Postgres.Typed.Store (Action ⊕ Jobs.Req) (Reply ⊕ Jobs.Ans Charge) :=
-    { pool := ← Postgres.Pool.new d.postgres, handler := Shop.store d.config
-      ids := ← Postgres.Typed.Source.new ids, queries := storeQueries d.config }
-  let server ← Postgres.Typed.serve (Web.bridge d.config d.web) store d.server
-    (arrive := some fun r => return .ok (Web.stamp (← nowSeconds) r))
-  let worker ← Postgres.Typed.Worker.start d.config.worker charges store rfl
+/-- Start the shop's program on `store` and serve it; or the problems that stop it, which the
+store gives. -/
+def start {S : Type} [WebStore S] (store : S) (d : Deployment) :
+    Async (Except (List String) Running) := do
+  let calls ← match ← Db.Store.start store (program d.config) with
+    | .ok calls => pure calls
+    | .error problems => return .error problems
+  let server ← serveCalls (Web.bridge d.config d.web) calls (WebStore.loops store (program d.config)) d.server
+    (arrive := some fun r => return .ok (Web.stamp (← nowSeconds) r)) (WebStore.metrics store)
+  let worker ← Db.Worker.start d.config.worker charges calls rfl
     (Stripe.perform d.config.create (·.placed_ms.toNatClampNeg) d.stripe d.config.name d.config.key_ms
       d.http) d.poll_ms
   return .ok { port := server.port, stop := do worker.stop; server.stop

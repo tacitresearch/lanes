@@ -4,7 +4,7 @@ open Lake DSL System
 /-! A Lake file in Lean rather than TOML because TOML cannot build C. -/
 
 package lanes where
-  version := v!"0.1.0"
+  version := v!"0.0.1"
   description := "Verified software in Lean 4: actors with pure step functions, a model checker, proofs and a runtime"
   keywords := #["software-verification", "actors", "model-checking", "distributed-systems", "web"]
   license := "Apache-2.0"
@@ -70,7 +70,8 @@ lean_lib Lanes where
   -- WebSockets, mail, authenticated encryption, Ed25519, X25519, P-256 and HKDF) are roots
   -- of their own, not imported by `Lanes`: a program that does not import one does not build it
   -- or link it.
-  roots := #[`Lanes, `Lanes.Proofs, `Lanes.Semantics, `Lanes.Testing, `Lanes.Services,
+  roots := #[`Lanes, `Lanes.Proofs, `Lanes.Semantics, `Lanes.Testing, `Lanes.Testing.FindSound,
+    `Lanes.Testing.FindActorSound, `Lanes.Services,
     `Lanes.Services.S3.Testing, `Lanes.Lib.Encoding.Cbor, `Lanes.Lib.Encoding.Cbor.Sound,
     `Lanes.Lib.Encoding.Csv, `Lanes.Lib.Encoding.CsvSound, `Lanes.Lib.Path, `Lanes.Lib.PathSound,
     `Lanes.Lib.Glob, `Lanes.Web.Html.Sanitize, `Lanes.Web.Html.SanitizeSound,
