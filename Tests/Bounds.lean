@@ -95,8 +95,9 @@ def requests : List Case :=
 def config : Postgres.Conn.Config := { user := "u", database := "d" }
 
 /-- `Tests.Postgres.replyTo`, the reply's bytes received as the driver's IO
-reads them: never more than the connection has room for. -/
-@[noinline] def replyTo (rows : List String) : List Postgres.Conn.Action × Bool := Id.run do
+reads them: never more than the connection has room for, and at most `piece` at a time. -/
+@[noinline] def replyTo (rows : List String) (piece : Nat := 65536) :
+    List Postgres.Conn.Action × Bool := Id.run do
   let (c, _) := Postgres.Conn.submit config 1 (.statement { sql := "SELECT v FROM t" }) { phase := .ready }
   let reply := rows.map (fun v => Backend.dataRow [some v.toUTF8])
     ++ [.commandComplete s!"SELECT {rows.length}", .readyForQuery .idle]
@@ -105,16 +106,16 @@ reads them: never more than the connection has room for. -/
   let mut actions := #[]
   let mut i := 0
   while i < bytes.size do
-    let piece := min (c.room config) 65536
-    if piece == 0 then break
-    let (c', now) := Postgres.Conn.step config c (.received (bytes.extract i (i + piece)))
+    let size := min (c.room config) piece
+    if size == 0 then break
+    let (c', now) := Postgres.Conn.step config c (.received (bytes.extract i (i + size)))
     c := c'
     actions := actions ++ now.toArray
-    i := i + piece
+    i := i + size
   return (actions.toList, c.reusable)
 
-def rowsTaken (values : List String) : Bool :=
-  match replyTo values with
+def rowsTaken (values : List String) (piece : Nat := 65536) : Bool :=
+  match replyTo values piece with
   | ([.reply 1 (.rows r)], true) => r.rows.length == values.length
   | _ => false
 
@@ -122,8 +123,8 @@ def rowsRefused (values : List String) : Bool :=
   replyTo values == ([.reply 1 .tooLarge], true)
 
 /-- A reply no connection answers: it is closed, and its request's outcome is unknown. -/
-def closes (values : List String) : Bool :=
-  let (actions, reusable) := replyTo values
+def closes (values : List String) (piece : Nat := 65536) : Bool :=
+  let (actions, reusable) := replyTo values piece
   !reusable && actions.all (!· matches .reply _ (.rows _))
 
 def value (n : Nat) : String := String.ofList (List.replicate n 'a')
@@ -140,8 +141,9 @@ def replies : List Case :=
     { name := "postgres: a reply's bytes", bound := config.replyBytes_max
       takes n := (rowsOf n |>.map (·.utf8ByteSize + 4)).sum == n && rowsTaken (rowsOf n)
       refuses n := rowsRefused (rowsOf n) },
-    { name := "postgres: a message", bound := config.message_max
-      takes n := rowsTaken [value (n - 10)], refuses n := closes [value (n - 10)] } ]
+    -- A thousand pieces, so a reader that copies what it holds at each piece is quadratic.
+    { name := "postgres: a message, 1024 bytes at a time", bound := config.message_max
+      takes n := rowsTaken [value (n - 10)] 1024, refuses n := closes [value (n - 10)] 1024 } ]
 
 def tests : IO (List (String × Bool)) := do
   return (← (requests ++ replies).mapM (·.run)).flatten
