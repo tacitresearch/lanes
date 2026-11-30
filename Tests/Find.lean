@@ -101,7 +101,26 @@ def notNine : Clause Db where
   holds := stories.Every fun s => s.score ≠ 9
   dec := inferInstance
 
+def searches : List Search :=
+  [(problem {} [Linked, Counted]).toSearch "kept", (problem { voteTwice := true } [Linked, Counted]).toSearch "twice"]
+
+/-- The searches `find` would run with these arguments, by name and bounds. -/
+def chosen (args : List String) : Option (List (String × Nat × Nat)) :=
+  match (parse args).bind (·.select searches) with
+  | .ok ss => some (ss.map fun (s, b) => (s.name, b.rows_max, b.work_max))
+  | .error _ => none
+
 def tests : List (String × Bool) := [
+  ("find command: every search at its own bounds, or those named at the bounds given",
+    chosen [] == some [("kept", 3, 200000), ("twice", 3, 200000)]
+      && chosen ["twice", "--rows", "2", "--work", "50", "--json"] == some [("twice", 2, 50)]),
+  ("find command: a name not declared, an option it does not take, or a bound not a number is refused",
+    chosen ["thrice"] == none && chosen ["--fast"] == none && chosen ["--rows", "two"] == none),
+  ("find command: other arguments are not its own",
+    (Find.command [] searches).isNone && (Find.command ["--json"] searches).isNone
+      && (Find.command ["find"] searches).isSome),
+  ("find command: a declared search's result is its report at its own bounds",
+    searches.map (·.result.status) == [.passed, .failed]),
   ("find: none within the bounds where the handler keeps the invariant, each kind of request tried",
     kept.verdict == "none" && kept.status == .passed && kept.kinds.all (·.happened > 0)),
   ("find: an invariant without the clause that links votes to stories is broken by a story under a vote's id",

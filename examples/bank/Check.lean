@@ -60,9 +60,15 @@ def overdrawn : (sig (Fin 2)).Actor 0 Account where
 def nonneg : Find.Clause Account := { name := "the balance is not negative", holds := (0 ≤ ·.balance) }
 
 /-- Balances from -1 to 2 and transfers of up to 2: a step reaches 4. -/
-def found (A : (sig (Fin 2)).Actor 0 Account) : Find.Report :=
-  (Find.Actor.Problem.of A [nonneg] (pools := { ints := [-1, 0, 1, 2] }) (ids := Enum.all)
-    (isQuery := (· matches .query _))).run
+def problem (A : (sig (Fin 2)).Actor 0 Account) :=
+  Find.Actor.Problem.of A [nonneg] (pools := { ints := [-1, 0, 1, 2] }) (ids := Enum.all)
+    (isQuery := (· matches .query _))
+
+def found (A : (sig (Fin 2)).Actor 0 Account) : Find.Report := (problem A).run
+
+/-- `lake exe check find` runs these alone (`Find.command`). -/
+def searches : List Find.Search :=
+  [(problem (account 2 0)).toSearch "find: no step or restart from a balance not negative leaves a negative one"]
 
 def tests : List (String × Bool) :=
   let reliable := Check.system Bank2 { driver := Driver.anyOrder transfers } props
@@ -92,7 +98,6 @@ def tests : List (String × Bool) :=
       (found overdrawn).found.any fun e =>
         e.before == ["{ balance := 0 }"] && e.after == ["{ balance := -1 }"]) ]
 
-def main (args : List String) : IO UInt32 :=
-  Lanes.Testing.report args ((found (account 2 0)).result
-      "find: no step or restart from a balance not negative leaves a negative one"
-    :: Lanes.Testing.Result.tests tests .check)
+def main (args : List String) : IO UInt32 := do
+  if let some find := Find.command args searches then return ← find
+  Lanes.Testing.report args (searches.map (·.result) ++ Lanes.Testing.Result.tests tests .check)

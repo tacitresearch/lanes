@@ -340,10 +340,15 @@ def found (rows_max work_max : Nat) : Find.Report :=
         ("due_ms", [.int 0]), ("note", [.text ""])]), ("placed", [("answer", [.text "1"])])])
       (isQuery := fun q => (storeQueries config q).isSome) with rows_max, work_max }
 
+/-- `lake exe check find` runs these alone (`Find.command`). -/
+def searches : List Find.Search :=
+  [{ name := "every transaction keeps every job under its order's key", bounds := { rows_max := 2, work_max := 600000 }
+     run := fun b => found b.rows_max b.work_max }]
+
 def main (args : List String) : IO UInt32 := do
-  let keeps := "every transaction keeps every job under its order's key"
-  if let some byHand := Find.byHand args keeps found then return ← byHand
+  if let some find := Find.command args searches then return ← find
   let checked := check
   Lanes.Testing.report args ([Lanes.Testing.Result.check
     "payments: no order charged twice, and an order paid has a payment that succeeded"
-    checked checked.renderSystem, (found 2 600000).result keeps] ++ Lanes.Testing.Result.tests (webTests ++ (← live)))
+    checked checked.renderSystem]
+    ++ searches.map (·.result) ++ Lanes.Testing.Result.tests (webTests ++ (← live)))

@@ -181,13 +181,71 @@ def result (r : Report) (name : String) : Testing.Result :=
 
 end Report
 
-/-- A test program's arguments `find <rows> <work>`: the search alone, with those bounds, its
-report printed whatever it says. -/
-def byHand (args : List String) (name : String) (search : Nat → Nat → Report) : Option (IO UInt32) :=
+/-- The bounds of a search: the most rows in a database, which an actor's search has none of,
+and the most work. -/
+structure Bounds where
+  rows_max : Nat := 0
+  work_max : Nat
+
+/-- A search an application declares: an invariant of its handler or of an actor, with the
+bounds `lake test` runs it at. -/
+structure Search where
+  name : String
+  bounds : Bounds
+  run : Bounds → Report
+
+/-- The search at its own bounds, as a result of `lake test`. -/
+def Search.result (s : Search) : Testing.Result := (s.run s.bounds).result s.name
+
+/-- What `find` was asked: the searches by name (all when none is named), and bounds in place of
+theirs. -/
+structure Asked where
+  names : List String := []
+  rows_max : Option Nat := none
+  work_max : Option Nat := none
+  deriving DecidableEq, Repr
+
+def usage : String := "usage: find [name…] [--rows N] [--work N] [--json]"
+
+/-- The arguments after `find`. -/
+def parse : List String → Except String Asked
+  | [] => .ok {}
+  | "--json" :: rest => parse rest
+  | "--rows" :: n :: rest => do
+    let some n := n.toNat? | .error s!"--rows takes a number, not {n}"
+    return { ← parse rest with rows_max := some n }
+  | "--work" :: n :: rest => do
+    let some n := n.toNat? | .error s!"--work takes a number, not {n}"
+    return { ← parse rest with work_max := some n }
+  | name :: rest => do
+    if name.startsWith "--" then .error s!"{name} is not an option of find"
+    let a ← parse rest
+    return { a with names := name :: a.names }
+
+/-- The searches asked for, at the bounds asked for, or an error naming what is not declared. -/
+def Asked.select (a : Asked) (searches : List Search) : Except String (List (Search × Bounds)) := do
+  let unknown := a.names.filter fun n => !searches.any (·.name == n)
+  unless unknown.isEmpty do
+    .error s!"no search is named {", ".intercalate unknown}; the searches are: \
+      {"; ".intercalate (searches.map (·.name))}"
+  let chosen := if a.names.isEmpty then searches else searches.filter fun s => a.names.contains s.name
+  return chosen.map fun s =>
+    (s, Bounds.mk (a.rows_max.getD s.bounds.rows_max) (a.work_max.getD s.bounds.work_max))
+
+/-- A test program's arguments `find [name…] [--rows N] [--work N]`: the searches alone, each
+report printed whatever it says, through `Testing.report`: 1 on a counterexample, 2 on a bound
+hit. Any other arguments are not this command's. -/
+def command (args : List String) (searches : List Search) : Option (IO UInt32) :=
   match args.filter (· != "--json") with
-  | ["find", rows, work] => do
-    let r := search (← rows.toNat?) (← work.toNat?)
-    some (Testing.report args [{ r.result name with detail := r.render }])
+  | "find" :: rest => some do
+    match (parse rest).bind (·.select searches) with
+    | .error e =>
+      IO.eprintln s!"{e}\n{usage}"
+      return 1
+    | .ok chosen =>
+      Testing.report args (chosen.map fun (s, b) =>
+        let r := s.run b
+        { r.result s.name with detail := r.render })
   | _ => none
 
 end Lanes.Find

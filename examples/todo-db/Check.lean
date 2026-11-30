@@ -109,9 +109,13 @@ def found (rows_max work_max : Nat) : Find.Report :=
       { name := "to-dos are unique by id", holds := IdsUnique }]
     schema (pools := { ints := [0, 1] }) (now_ms := [0]) (isQuery := fun q => (queries true q).isSome) with rows_max, work_max }
 
+/-- `lake exe check find` runs these alone (`Find.command`). -/
+def searches : List Find.Search :=
+  [{ name := "every transaction keeps the to-dos unique", bounds := { rows_max := 3, work_max := 200000 }
+     run := fun b => found b.rows_max b.work_max }]
+
 def main (args : List String) : IO UInt32 := do
-  let keeps := "every transaction keeps the to-dos unique"
-  if let some byHand := Find.byHand args keeps found then return ← byHand
+  if let some find := Find.command args searches then return ← find
   let results ← tests (Lanes.Testing.wantsJson args)
   Lanes.Testing.report args (Lanes.Testing.Result.tests results .check ++
-    [(found 3 200000).result keeps])
+    searches.map (·.result))

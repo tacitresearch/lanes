@@ -303,6 +303,13 @@ def run : Report :=
       ("ints", toString p.pools.ints), ("texts", toString (p.pools.texts.map String.quote)),
       ("list length", toString p.pools.length_max)]
 
+
+/-- The search under `name`, at the problem's bounds unless `find` gives others. -/
+def toSearch (name : String) : Search where
+  name
+  bounds := { rows_max := p.rows_max, work_max := p.work_max }
+  run b := Problem.run { p with rows_max := b.rows_max, work_max := b.work_max }
+
 end Problem
 
 /-- A context at each moment with each block of the pools' ids. -/
