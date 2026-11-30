@@ -609,6 +609,9 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 - The chat room stays within its bound in every reachable state. proved: `Chat.system_bounded`
 - The system is `Server.system` of its service, the function the proof also takes as the spec, so it implements it in an environment that loses, duplicates and crashes nothing. proved: `Chat.implements`
+- A member that joins is handed the lines written from then on; a line a member says is written to the feed; a line the fan-out hands back is sent to its member, and one for a socket that is not a member stops its lines. proved: `Chat.step_join`, `Chat.step_say`, `Chat.step_heard`, `Chat.step_heard_stranger`
+- A line written through the store reaches the room for each member followed, and for none that is not: in memory, and on two instances of one PostgreSQL, where each instance's room hears it. tested: `examples/chat/Check.lean`, on PostgreSQL when `LANES_POSTGRES` names one. trusts: "The fan-out's runner and its hint"
+- limit: the room counts and bounds only the members of its own instance, and tells nobody who is here.
 
 ## rookery
 
