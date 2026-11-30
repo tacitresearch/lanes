@@ -262,6 +262,12 @@ def unitTests : List (String × Bool) :=
       ((step cfg behind (.fetched 0 [])).2.all fun | .fetch .. => false | _ => true)
         && ((step cfg (step cfg (step cfg behind (.fetched 0 [])).1 .wake).1 .wake).2.any
           fun | .fetch .. => true | _ => false)),
+    ("hub: a wake while a read is out makes the hub read again once it is answered, though the "
+      ++ "answer was short",
+      let reading := (step cfg ({ seen := some 0 } : State Cl Unit) .wake).1
+      let woken := (step cfg reading .wake).1
+      ((step cfg woken (.read [{ seq := 1, body := () }])).2.any fun | .read 1 _ => true | _ => false)
+        && ((step cfg reading (.read [{ seq := 1, body := () }])).2.all fun | .read .. => false | _ => true)),
     ("hub: a pull or an answer for a connection it does not hold is answered with a close",
       (step cfg ({} : State Cl Unit) (.pull 1)).2 == [.close 1]
         && (step cfg ({} : State Cl Unit) (.fetched 1 [])).2 == [.close 1])]

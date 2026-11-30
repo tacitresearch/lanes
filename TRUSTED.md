@@ -606,10 +606,33 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   replaces one client's promise with another's, and the client whose promise was dropped
   waits forever. So a run with such a mutant hangs and fails no test.
 
+### The PostgreSQL listener
+
+`Lanes/Services/Postgres/IO/Listen.lean`, 96 lines
+
+- **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
+  waiter at each notification, and once it listens, since what was written while it did not
+  goes unannounced. A waiter otherwise comes back after its time. A lost session is taken
+  again `retry_ms` later, until the listener is stopped; why the last one did not listen is
+  kept in `failure` until one does.
+- **Trusted:**
+  - A notification is a hint and no more: what was written is read from the rows, and a waiter
+    woken late or not at all only waits for its time. So a hint that comes after a wait's time
+    is dropped, and notifications read with the `LISTEN`'s answer are covered by the hint the
+    `LISTEN` gives.
+  - One read at a time: each wait for a notification starts after the last has been told.
+  - One waiter at a time: a second `wait` while one is blocked takes its place.
+  - A hint between the waiter's arrival and its wait is not lost: it is read again once the
+    waiter is set.
+  - A stop while a session opens closes it: the session is kept before `stopped` is read.
+- **Not tested:** A path that dies without a reset (issue #581). A notification that arrives
+  with the session's close in one read is told, and the close found by the next read; no test
+  sends the two together.
+
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 274 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 575 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 576 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 102 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 

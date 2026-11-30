@@ -153,8 +153,8 @@ theorem read_bound (s : State C W) (items : List (Item W)) (h : Bounded cfg s) :
     have hd := deliver_bound cfg (contiguous n items) s.conns [] h.2
     have hs := settleAll_bound cfg
       { s with seen := some (n + (contiguous n items).length),
-               reading := if cfg.batch ≤ (contiguous n items).length then some 0 else none,
-               conns := (deliver cfg s.conns (contiguous n items)).1 } hd.1
+               reading := if (cfg.batch ≤ (contiguous n items).length || s.again) then some 0 else none,
+               again := false, conns := (deliver cfg s.conns (contiguous n items)).1 } hd.1
     exact ⟨by rw [hs.2]; exact Nat.le_trans hd.2 h.1, hs.1⟩
 
 theorem Conn.age_queue (k : Conn W) : (k.age cfg).queue = k.queue := by

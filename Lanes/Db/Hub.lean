@@ -58,6 +58,8 @@ structure State (C W : Type) where
   seen : Option Nat := none
   /-- The wakes since a read of the store was made. -/
   reading : Option Nat := none
+  /-- A wake came while a read was out: what it announced may be after what the read finds. -/
+  again : Bool := false
   conns : List (C × Conn W) := []
   deriving DecidableEq, Repr, Hashable
 
@@ -186,7 +188,8 @@ def wake (s : State C W) : State C W × List (Out C W) :=
   let (reading, asked) := match s.reading with
     | none => (some 0, [ask cfg s])
     | some w => if cfg.patience ≤ w + 1 then (some 0, [ask cfg s]) else (some (w + 1), [])
-  let (s, outs) := settleAll cfg { s with reading, conns := s.conns.map fun (c, k) => (c, k.age cfg) }
+  let again := s.reading.isSome
+  let (s, outs) := settleAll cfg { s with reading, again, conns := s.conns.map fun (c, k) => (c, k.age cfg) }
   (s, asked ++ outs)
 
 def head (s : State C W) (n : Nat) : State C W × List (Out C W) :=
@@ -204,9 +207,10 @@ def read (s : State C W) (items : List (Item W)) : State C W × List (Out C W) :
   | some n =>
     let got := contiguous n items
     let seen := n + got.length
-    let more := cfg.batch ≤ got.length
+    let more := cfg.batch ≤ got.length || s.again
     let (conns, closed) := deliver cfg s.conns got
-    let (s, sent) := settleAll cfg { s with seen := some seen, reading := if more then some 0 else none, conns }
+    let (s, sent) := settleAll cfg
+      { s with seen := some seen, reading := if more then some 0 else none, again := false, conns }
     (s, closed ++ sent ++ if more then [.read seen cfg.batch] else [])
 
 def step (s : State C W) : In C W → State C W × List (Out C W)

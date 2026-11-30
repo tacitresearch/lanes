@@ -97,6 +97,8 @@ import Tests.PostgresPool
 import Tests.Deadline
 import Tests.PostgresSettings
 import Tests.PostgresLive
+import Tests.PostgresListen
+import Tests.PostgresFanout
 import Tests.Fanout
 import Tests.Migration
 import Tests.PostgresMigrations
@@ -159,6 +161,8 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "signal" Tests.Signal.live)
     ++ (← safely "log" Tests.Log.live) ++ (← safely "compress" Tests.Compress.live)
     ++ (← safely "postgres" Tests.PostgresLive.live)
+    ++ (← safely "postgres listen" Tests.PostgresListen.live)
+    ++ (← safely "postgres fanout" Tests.PostgresFanout.live)
     ++ (← safely "fanout" Tests.Fanout.live)
     ++ (← safely "postgres tls" Tests.PostgresTls.live)
     ++ (← safely "postgres pool" Tests.PostgresPool.live)
