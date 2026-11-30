@@ -63,7 +63,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 85 lines
+`Lanes/Web/IO/Actors.lean`, 99 lines
 
 - **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
   whose wake is the loop's pipe. `Http.serveSystem` is `Http.serveActors`.
@@ -81,12 +81,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     (#575).
   - An output that answers no request goes to `onOutput` on the thread of the core that put it
     out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
+  - A request `view` names asks `Cores.Shared.tryPeek` for the actors it reads; the response is
+    made on the thread of the core that reads last and goes through the asking core's mailbox of
+    answers, from any core.
 - **Not tested:** a full mailbox of answers, and so a lost push; timers on loops; `onOutput`; a
   stop while actors are at work.
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 463 lines
+`Lanes/Runtime/IO/Cores.lean`, 505 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -108,6 +111,11 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     before a timer that rang meanwhile is handled.
   - `stop` refuses inputs, waits for every `tryInput` under way, and only then lets the cores
     drain once more and end, so an input taken is in its actor's mailbox.
+  - `Shared.tryPeek` asks every core, each of which answers at the start of its turn, and on its
+    last drain, with the states of the actors named that live there and of its started actors
+    `every` holds of; the last to answer puts the peek together (`Peek.collect`). It is counted in
+    `offering`, so `stop` answers every read asked before it. Reads asked of a core are bounded
+    by its readers: a server's gates of reads.
   - The number of cores is the hardware's threads (`System.Platform.Internal`) unless given.
   - Each step is told the wall clock read at the start plus the monotonic clock since, and a seed
     from its core's SplitMix64 generator, seeded from `IO.getRandomBytes`.
@@ -165,7 +173,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1242 lines\
+`Lanes/Web/IO/Cores.lean`, 1287 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
