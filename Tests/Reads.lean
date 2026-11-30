@@ -77,25 +77,32 @@ def peekTest : Async (List (String × Bool)) := do
       askedEvery && others == some (some ([], [(0, 70), (1, 80)]))),
     ("reads: a runtime that has stopped is asked nothing", refused) ]
 
-/-- The same peeks of actors on two cores, read by each core of its own. -/
+/-- The same peeks of actors on two cores, read by each core of its own; account 2 is never
+started. -/
 def coresPeekTest : IO (List (String × Bool)) := do
   let rt ← Cores.Runtime.start bankSys { cores := 2 } (home := fun a => a.val)
   rt.input (transfer 0 0 1 30)
-  rt.input (transfer 1 1 2 50)
   rt.idle
   let named ← IO.Promise.new
   let asked ← rt.shared.tryPeek (List.finRange 3) fun p => named.resolve (p.map balances)
   let others ← IO.Promise.new
-  let askedEvery ← rt.shared.tryPeek [] (every := fun a => a != 2) fun p => others.resolve (p.map balances)
+  let askedEvery ← rt.shared.tryPeek [] (every := fun _ => true) fun p => others.resolve (p.map balances)
   let named ← IO.wait named.result?
   let others ← IO.wait others.result?
+  rt.idle
+  -- A read left on core 0, whose thread is parked and not woken.
+  let some lane := rt.shared.lane 0 | return [("reads on cores: the runtime has a core 0", false)]
+  lane.asks.modify ({ ids := [], every := fun _ => false, reply := fun _ _ => pure () } :: ·)
+  let full := !(← rt.shared.tryPeek [] (asks_max := 1) fun _ => pure ())
+  lane.wake
   rt.stop
   let refused := !(← rt.shared.tryPeek [] fun _ => pure ())
   return [
-    ("reads on cores: a peek reads each actor it names on its core, here after every transfer",
-      asked && named == some (some ([(0, 70), (1, 80), (2, 150)], []))),
-    ("reads on cores: a peek of every actor started reads each once, from every core",
-      askedEvery && others == some (some ([], [(0, 70), (1, 80)]))),
+    ("reads on cores: a peek reads each actor it names on its core, one never started at its "
+        ++ "initial state", asked && named == some (some ([(0, 70), (1, 130), (2, 100)], []))),
+    ("reads on cores: a peek of every actor started reads each once, from every core, and "
+        ++ "not one never started", askedEvery && others == some (some ([], [(0, 70), (1, 130)]))),
+    ("reads on cores: a core that holds asks_max reads not answered is asked nothing", full),
     ("reads on cores: cores that have stopped are asked nothing", refused) ]
 
 /-! Through `Loopback`. -/
@@ -240,7 +247,7 @@ core 1 waits for core 0's peek past its deadline, and one past core 1's share of
 refused. A read on core 0 is taken once its thread is free. -/
 def loopsDeadlineTest : Async (List (String × Bool)) := do
   let onOutput : Told → BaseIO Unit
-    | .stalled => IO.sleep 400
+    | .stalled => IO.sleep 800
     | .done _ _ => pure ()
   let running ← serveActors counterSys counterBridge
     { port := 0, cores := 2, reads := { requestTimeout_ms := 50, maxPending := 2 } }
@@ -249,7 +256,13 @@ def loopsDeadlineTest : Async (List (String × Bool)) := do
   let added ← fetch port "/add" (method := "POST")
   let stall ← async (fetch port "/stall" (method := "POST"))
   Async.sleep 60
-  let reads ← Async.concurrentlyAll ((List.range 6).toArray.map fun _ => fetch port "/count")
+  let wave ← async (Async.concurrentlyAll ((List.range 6).toArray.map fun _ => fetch port "/count"))
+  Async.sleep 200
+  -- Core 0 holds the reads it has not taken, so a lone connection goes to core 1, which has a
+  -- share of one read: the wave left one ask on core 0, the first lone read a second.
+  let lone ← fetch port "/count"
+  let lone' ← fetch port "/count"
+  let reads ← await wave
   let stalled ← await stall
   let read ← fetch port "/count"
   running.stop
@@ -258,11 +271,16 @@ def loopsDeadlineTest : Async (List (String × Bool)) := do
   let known := reads.all fun r => r.startsWith "HTTP/1.1 504" || r.startsWith "HTTP/1.1 503"
     || body r == "1"
   unless known && late && refused do IO.eprintln s!"reads on loops: the reads beside a stall: {reads}"
+  unless lone.startsWith "HTTP/1.1 504" && lone'.startsWith "HTTP/1.1 503" do
+    IO.eprintln s!"reads on loops: the lone reads: {lone} / {lone'}"
   return [
     ("reads on loops: a read whose peek a held-up core does not answer by its deadline gets 504, "
         ++ "and the cores go on", body added == "1" && late && known && body stalled == "1"
         && body read == "1"),
-    ("reads on loops: beyond its core's share of the bound a read gets 503", refused && known) ]
+    ("reads on loops: beyond its core's share of the bound a read gets 503", refused && known
+        && lone.startsWith "HTTP/1.1 504"),
+    ("reads on loops: a read is refused 503 once a held-up core holds reads.maxPending reads "
+        ++ "not answered, those given up included", lone'.startsWith "HTTP/1.1 503") ]
 
 def live : Async (List (String × Bool)) := do
   return (← peekTest) ++ (← coresPeekTest) ++ (← socketTest) ++ (← loopsSocketTest)

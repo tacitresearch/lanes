@@ -133,13 +133,18 @@ def Shared.offer {sys : System σ} (sh : Shared sys) (x : σ.In) : BaseIO Bool :
 /-- Ask for the states of the actors `ids`, and of every started actor that `every` holds of, as
 `Runtime.tryPeek` does: each is read between two of its steps, on its core's thread, and the
 states of different actors are not read at one moment. `reply` is given them on the thread of
-the core that reads last. `false` means nothing was asked: the cores have stopped. A read asked
-before `stop` is answered, as `stop` waits for `offering` and each core answers once more. -/
+the core that reads last. `false` means nothing was asked: the cores have stopped, or a core
+already holds `asks_max` reads not yet answered (rule 2.6), as one held up does, whose reads may
+have been given up by those who asked. A read asked before `Runtime.stop` is answered, as `stop`
+waits for `offering` and each core answers once more. -/
 def Shared.tryPeek {sys : System σ} (sh : Shared sys) (ids : List σ.Id)
-    (reply : Option (Peek sys ids) → BaseIO Unit) (every : σ.Id → Bool := fun _ => false) :
-    BaseIO Bool := do
+    (reply : Option (Peek sys ids) → BaseIO Unit) (every : σ.Id → Bool := fun _ => false)
+    (asks_max : Nat := 1024) : BaseIO Bool := do
   sh.offering.modify (· + 1)
-  if ← sh.stopping.get then
+  let mut full := false
+  for lane in sh.lanes do
+    if (← lane.asks.get).length ≥ asks_max then full := true
+  if (← sh.stopping.get) || full then
     sh.offering.modify (· - 1)
     return false
   let left ← IO.mkRef sh.lanes.size
@@ -294,7 +299,11 @@ def answer (h : Host sys) : BaseIO Unit := do
   for ask in asks.reverse do
     let mut states := []
     for i in ask.ids.reverse do
-      states := ⟨i, (← (← h.slot i).get).cell.state⟩ :: states
+      -- A read makes no slot: an actor that has none has its initial state.
+      let state ← match (← h.slots.get).get? i with
+        | some r => pure (← r.get).cell.state
+        | none => pure (sys.actor i).init
+      states := ⟨i, state⟩ :: states
     let mut others := []
     for ⟨i, r⟩ in (← h.slots.get).toList do
       if ask.every i then

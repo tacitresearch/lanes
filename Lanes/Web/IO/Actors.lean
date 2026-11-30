@@ -25,7 +25,8 @@ the core whose gate waits for it (`Cores.coreOf`), through that core's mailbox o
 - A request `view` names is a read (`Http.View`): it never enters the system. It waits behind
   its core's gate of reads (`ServerConfig.reads`) for a peek (`Cores.Shared.tryPeek`), which
   each core answers for its own actors between two of their steps; the response is made on the
-  thread of the core that reads last and goes back through the mailbox of answers.
+  thread of the core that reads last and goes back through the mailbox of answers. A read is
+  answered `503` once a core holds `ServerConfig.reads.maxPending` reads it has not answered.
 
 -/
 
@@ -79,7 +80,7 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
         wakeAt := return (← h.wakeAt).map fun at_ms => at_ms + sh.epoch - sh.wall
         stop := sh.stopping.set true
         read := fun request => (view request).map fun v id =>
-          sh.tryPeek v.reads (every := v.every) fun peek =>
+          sh.tryPeek v.reads (every := v.every) (asks_max := config.reads.maxPending) fun peek =>
             let response := match peek with
               | some p => v.respond p
               | none => busy
