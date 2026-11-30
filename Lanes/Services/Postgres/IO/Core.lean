@@ -8,11 +8,11 @@ public import Lanes.Services.Postgres.IO.Db
 public import Lanes.Web.IO.Cores
 
 /-!
-The typed store's driver on a core's loop (issue #415): what `Store.call` does on tasks
+The typed store's driver on a core's loop (issue #415): what `Driver.call` does on tasks
 (`Lanes/Services/Postgres/IO/Db.lean`), done by the thread that read the request, with no task.
 
 A core has connections to PostgreSQL of its own, and a call's attempt runs on one of them. The
-core's loop tells this driver when a connection's socket is ready (`Http.Cores.Store`), and the
+core's loop tells this driver when a connection's socket is ready (`Http.Cores.Driver`), and the
 driver tells the pure machines and does what they answer. It decides nothing (rule 3.9):
 
 - Which call gets which connection, when one is opened and closed, who waits and who is refused
@@ -22,7 +22,7 @@ driver tells the pure machines and does what they answer. It decides nothing (ru
 - What an attempt sends after each reply is `Stage.next`'s, and how it begins `Stage.begin`'s.
 - Whether a call tries again and how long it waits first are `Retry.next`'s and
   `Retry.backoff_ms`'s.
-- Which ids a call is given is `Ids.Supply`'s. A core keeps its own supply, of at most as many
+- Which ids a call is given is `Ids.Supply`'s, of blocks of the store's `Source`. A core keeps its own supply, of at most as many
   blocks as it has connections. A fetch of a block that fails is an attempt that was dropped:
   the call tries again or fails as `Retry.next` says.
 
@@ -31,11 +31,11 @@ not come is `unknown`: nothing here turns a failure into `dropped`.
 
 Deadlines are looked at each tick of the core: a connection that does not open, a request
 without its reply (`Client.Config.timeout_ms`, which breaks the connection), and a call without
-a connection (`Store.checkout_ms`).
+a connection (`Driver.checkout_ms`).
 
 It connects in the clear to one address. TLS, a name to look up, more hosts and a kind of server
-to look for are `Lanes/Services/Postgres/IO/Client.lean`'s, which `Postgres.Typed.serve` then
-uses.
+to look for are `Lanes/Services/Postgres/IO/Client.lean`'s, which the driver on tasks then uses
+(`Postgres.Database`'s `loops` says which).
 -/
 
 public section
@@ -97,7 +97,7 @@ end Core
 open Core in
 /-- What one core has of a store. Every reference is made on the core's thread. -/
 structure Core (Q A : Type) where
-  store : Store Q A
+  store : Driver Q A
   seat : Cores.Seat A
   address : ByteArray
   policy : Lanes.Pool.Config
@@ -188,7 +188,7 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
           if replied == awaited then
             line := { line with use := .idle }
             core.push (.pool (.checkin id line.conn.reusable))
-            match core.store.ids.sequence?, reply with
+            match core.store.source.map (·.sequence), reply with
             | some q, .rows r =>
               match Sql.Sequence.fetched r with
               | some first =>
@@ -309,7 +309,7 @@ def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
     | .give client conn =>
       match ← core.clients.modifyGet fun m => (m[client]?, m.erase client) with
       | some (want, _) =>
-        let sent ← match want, core.store.ids.sequence? with
+        let sent ← match want, core.store.source.map (·.sequence) with
           | .ids call n, some q => core.submit conn (.statement q.next) (.ids call n)
           | .ids _ _, none => pure false
           | .attempt job request stage, _ => core.submit conn request (.attempt job stage)
@@ -378,7 +378,7 @@ def drain (core : Core Q A) : BaseIO Unit := do
 /-- Begin a call: with the ids it is given, once it has them. -/
 def call (core : Core Q A) (call : Call Q) : BaseIO Unit := do
   core.count call.request (·.called)
-  core.push (if core.store.ids.sequence?.isNone then .start call 0 else .draw call 0)
+  core.push (if core.store.source.isNone then .start call 0 else .draw call 0)
   core.drain
 
 def tick (core : Core Q A) : BaseIO Unit := do
@@ -411,7 +411,7 @@ end Core
 
 /-- The store on a core's loop, its connections to `address`, of 4 bytes or 16: what
 `Http.serveCores` gives each core. -/
-def Store.backend {Q A : Type} (st : Store Q A) (address : ByteArray) : Cores.Backend Q A :=
+def Driver.backend {Q A : Type} (st : Driver Q A) (address : ByteArray) : Cores.Backend Q A :=
   fun seat => do
     let policy : Lanes.Pool.Config := {
       max := max 1 (st.pool.policy.max / seat.cores)
