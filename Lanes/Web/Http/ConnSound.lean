@@ -334,7 +334,7 @@ theorem answer_eq (seq : Nat) (r : Response) (c : Conn) :
   split
   · split
     · exact ⟨_, rfl, by simp⟩
-    · exact ⟨c.slots, rfl, rfl⟩
+    all_goals exact ⟨c.slots, rfl, rfl⟩
   · exact ⟨c.slots, rfl, rfl⟩
 
 theorem expire_eq (now : Nat) (c : Conn) :
@@ -1104,7 +1104,7 @@ theorem answer_ignored {seq : Nat} {c : Conn}
     split
     · rename_i headOnly close e
       exact absurd e (h hw headOnly close)
-    · rfl
+    all_goals rfl
   · rfl
 
 /-- The answer to a request that is waiting is what will be written for it, as it asked. -/

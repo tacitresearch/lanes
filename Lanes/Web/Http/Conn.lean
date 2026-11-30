@@ -734,7 +734,8 @@ def answer (seq : Nat) (r : Response) (c : Conn) : Conn :=
     match c.slots[seq - c.written]? with
     | some (.asked headOnly close) =>
       { c with slots := c.slots.set (seq - c.written) (.ready (encode headOnly close r c.date)) }
-    | _ => c
+    | some (.ready _) | some (.opened ..) | some (.stream _) | some (.upgrading _)
+    | some (.switched ..) | none => c
   else c
 
 /-- Consumed bytes are dropped here, when more arrive, so that each byte is copied once. What is

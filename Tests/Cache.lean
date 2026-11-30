@@ -230,6 +230,22 @@ def tests : List (String × Bool) :=
         && !(model).allows [call 0 (.lease ()), answer 0 (.miss (some 5)), call 1 (.delete ()),
           call 2 (.fill () 5 7), answer 2 .stored, answer 1 .deleted, call 3 (.get ()),
           answer 3 (.hit 7)]),
+    ("cache model: each answer is taken only for the requests that give it, a fill's stored only "
+        ++ "under its lease",
+      let requests : List Request := [.get (), .lease (), .set () 3, .fill () 5 3, .delete ()]
+      let answers : List Answer := [.hit 3, .miss none, .miss (some 5), .stored, .refused, .deleted]
+      let taken (r : Request) (a : Answer) : Bool :=
+        let d : Lanes.Cache.Core Unit Nat := ({} : Lanes.Cache.Core Unit Nat).receive ⟨0, 0, r⟩
+        (d.open_.head?.bind (d.answer · a)).isSome
+      let leased : Lanes.Cache.Core Unit Nat := { leases := [((), 5)] }
+      let leasedFill := (leased.receive ⟨0, 0, .fill () 5 3⟩)
+      requests.map (fun r => answers.map (taken r)) ==
+          [ [true, true, false, false, false, false],
+            [true, true, true, false, false, false],
+            [false, false, false, true, false, false],
+            [false, false, false, false, true, false],
+            [false, false, false, false, false, true] ]
+        && (leasedFill.open_.head?.bind (leasedFill.answer · .stored)).isSome),
     ("cache model: a stale cache may answer a value overwritten long ago",
       (model true).allows [call 0 (.set () 3), answer 0 .stored, call 1 (.set () 4),
         answer 1 .stored, call 2 (.get ()), answer 2 (.hit 3)]) ]

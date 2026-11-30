@@ -197,7 +197,7 @@ def unsent (s : State) : State :=
 /-- Whether a batch with this result may be recorded by another try. -/
 def again : Db.Result (A ⊕ Ans W) → Bool
   | .failed .conflict | .failed .unavailable | .unknown => true
-  | _ => false
+  | .committed _ | .failed (.aborted _) | .failed (.error _) => false
 
 /-- The answer to the batch out. Recorded, or refused for good: the next batch goes. Else its
 answers wait for the next tick. -/

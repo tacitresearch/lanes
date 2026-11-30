@@ -81,11 +81,11 @@ def Source.draw (source : Option Source) (n : Nat) (pool : Pool) (checkout_ms : 
   if n = 0 then return some 0
   if let some first ← src.held.modifyGet (·.take pool.policy.max n) then return some first
   match ← pool.withSession checkout_ms fun s => s.exec (.statement src.sequence.next) with
-  | .ok (.rows r) =>
-    let some first := Sql.Sequence.fetched r | return none
+  | .ok reply =>
+    let some first := (Sql.rowsOf reply).bind Sql.Sequence.fetched | return none
     src.held.modify (·.refill pool.policy.max first src.sequence.block n)
     return some first
-  | _ => return none
+  | .error _ => return none
 
 /-- A handler's calls on PostgreSQL, on tasks: what `Postgres.Database` makes of a program. -/
 structure Driver (Q A : Type) where
@@ -121,8 +121,8 @@ partial def attempt {α : Type} (s : Session) : Stage.Next α → Async (Attempt
 def Driver.attemptOnPool {Q A : Type} (st : Driver Q A) (q : Q) (t : Txn A) : Async (Attempt A) := do
   match Stage.begin (Sql.isolation (st.queries q).isSome) t with
   | .done a => return a
-  | first =>
-    match ← st.pool.withSession st.checkout_ms (fun s => attempt s first) with
+  | .send request stage =>
+    match ← st.pool.withSession st.checkout_ms (fun s => attempt s (.send request stage)) with
     | .ok a => return a
     | .error _ => return .dropped
 
@@ -161,9 +161,8 @@ def create (s : Session) (schema : Schema) (sequences : List Sql.Sequence := [])
     Async (List String) := do
   let mut errors := []
   for stmt in schema.flatMap Sql.create ++ sequences.map (·.create) do
-    match ← s.exec (.statement stmt) with
-    | .rows _ => pure ()
-    | other => errors := errors ++ [s!"{stmt.sql}: {repr other}"]
+    let reply ← s.exec (.statement stmt)
+    if (Sql.rowsOf reply).isNone then errors := errors ++ [s!"{stmt.sql}: {repr reply}"]
   return errors
 
 /-- Run migrations, each the text of a file, in order, statement by statement
@@ -171,9 +170,8 @@ def create (s : Session) (schema : Schema) (sequences : List Sql.Sequence := [])
 def migrate (s : Session) (files : List String) : Async (List String) := do
   for file in files do
     for sql in MigrationText.statements file do
-      match ← s.exec (.statement { sql }) with
-      | .rows _ => pure ()
-      | other => return [s!"{sql}: {repr other}"]
+      let reply ← s.exec (.statement { sql })
+      if (Sql.rowsOf reply).isNone then return [s!"{sql}: {repr reply}"]
   return []
 
 /-- The key of the advisory lock `migrateOnce` takes: any number, the same in every instance. -/
@@ -187,28 +185,23 @@ def migrateOnce (s : Session) (files : List (String × String)) : Async (List St
   let fail := fun (what : String) (r : Reply) => do
     discard <| s.exec .rollback
     return [s!"{what}: {repr r}"]
-  match ← s.exec (.begin .readCommitted) with
-  | .rows _ => pure ()
-  | r => return [s!"BEGIN: {repr r}"]
+  let begun ← s.exec (.begin .readCommitted)
+  if (Sql.rowsOf begun).isNone then return [s!"BEGIN: {repr begun}"]
   for sql in [s!"SELECT pg_advisory_xact_lock({migrationsLock})", Sql.migrationsCreate] do
-    match ← exec sql [] with
-    | .rows _ => pure ()
-    | r => return (← fail sql r)
-  let (columns, rows) ← match ← exec Sql.migrationsRecorded [] with
-    | .rows r => pure (r.columns, r.rows)
-    | r => return (← fail "the migrations run" r)
-  match Sql.plan columns rows files with
+    let reply ← exec sql []
+    if (Sql.rowsOf reply).isNone then return (← fail sql reply)
+  let recorded ← exec Sql.migrationsRecorded []
+  let some r := Sql.rowsOf recorded | return (← fail "the migrations run" recorded)
+  match Sql.plan r.columns r.rows files with
   | .refused why =>
     discard <| s.exec .rollback
     return why
   | .run hashColumn fill pending =>
     for (what, sql, params) in Sql.Plan.steps hashColumn fill pending do
-      match ← exec sql params with
-      | .rows _ => pure ()
-      | r => return (← fail what r)
-  match ← s.exec .commit with
-  | .committed => return []
-  | r => return [s!"COMMIT: {repr r}"]
+      let reply ← exec sql params
+      if (Sql.rowsOf reply).isNone then return (← fail what reply)
+  let ended ← s.exec .commit
+  if ended == .committed then return [] else return [s!"COMMIT: {repr ended}"]
 
 /-- The migrations of a directory: each `.sql` file's name and text. -/
 def readMigrations (dir : System.FilePath) : IO (List (String × String)) := do
@@ -218,21 +211,26 @@ def readMigrations (dir : System.FilePath) : IO (List (String × String)) := do
 /-- How the tables of the session's current schema differ from `schema`
 (`Postgres.Sql.catalogDiff`); empty when they agree. -/
 def checkSchema (s : Session) (schema : Schema) : Async (List String) := do
-  match ← s.exec (.statement Sql.columnsQuery), ← s.exec (.statement Sql.keysQuery) with
-  | .rows columns, .rows keys => return Sql.catalogDiff schema columns.rows keys.rows
-  | a, b => return [s!"the catalog: {repr a}, {repr b}"]
+  let a ← s.exec (.statement Sql.columnsQuery)
+  let b ← s.exec (.statement Sql.keysQuery)
+  match Sql.rowsOf a, Sql.rowsOf b with
+  | some columns, some keys => return Sql.catalogDiff schema columns.rows keys.rows
+  | some _, none | none, _ => return [s!"the catalog: {repr a}, {repr b}"]
 
 /-- How the tables `schema` names differ from the database's (`Postgres.Sql.tablesDiff`). -/
 def checkTables (s : Session) (schema : Schema) : Async (List String) := do
-  match ← s.exec (.statement Sql.columnsQuery), ← s.exec (.statement Sql.keysQuery) with
-  | .rows columns, .rows keys => return Sql.tablesDiff schema columns.rows keys.rows
-  | a, b => return [s!"the catalog: {repr a}, {repr b}"]
+  let a ← s.exec (.statement Sql.columnsQuery)
+  let b ← s.exec (.statement Sql.keysQuery)
+  match Sql.rowsOf a, Sql.rowsOf b with
+  | some columns, some keys => return Sql.tablesDiff schema columns.rows keys.rows
+  | some _, none | none, _ => return [s!"the catalog: {repr a}, {repr b}"]
 
 def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List String) := do
   if sequences.isEmpty then return []
-  match ← s.exec (.statement Sql.sequencesQuery) with
-  | .rows r => return Sql.sequencesDiff sequences r.rows
-  | r => return [s!"the catalog: {repr r}"]
+  let reply ← s.exec (.statement Sql.sequencesQuery)
+  match Sql.rowsOf reply with
+  | some r => return Sql.sequencesDiff sequences r.rows
+  | none => return [s!"the catalog: {repr reply}"]
 
 def checkDeclared (s : Session) (schema : Schema) (sequences : List Sql.Sequence) :
     Async (List String) := do
@@ -265,9 +263,8 @@ def reset (cfg : Client.Config) (schema : Schema) (names : List String)
     let forget := names.map fun n => (s!"DELETE FROM {Sql.migrationsTable} WHERE name = $1", [some n])
     let mut errors := []
     for (sql, params) in drops ++ [(Sql.migrationsCreate, [])] ++ forget do
-      match ← s.exec (.statement { sql, params }) with
-      | .rows _ => pure ()
-      | r => errors := errors ++ [s!"{sql}: {repr r}"]
+      let reply ← s.exec (.statement { sql, params })
+      if (Sql.rowsOf reply).isNone then errors := errors ++ [s!"{sql}: {repr reply}"]
     s.close
     return errors
 

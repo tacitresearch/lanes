@@ -72,21 +72,21 @@ def Table.answer : Store.Op Nat String → Reply → Store.Answer Nat String
   | _, .unknown => .unknown
   | _, .error _ | _, .refused _ | _, .tooLarge => .failed
   | .commit, .committed => .committed
-  | .commit, _ => .failed
-  | .rollback, _ => .ok
+  | .commit, .rows _ | .commit, .rolledBack | .commit, .stale _ => .failed
+  | .rollback, .rows _ | .rollback, .committed | .rollback, .rolledBack | .rollback, .stale _ => .ok
   | .begin, .rows _ => .ok
   | .read _, .rows r =>
     match r.rows with
     | [] => .value none
     | [[some v]] => .value (some v)
-    | _ => .failed
+    | [[none]] | [[]] | [_ :: _ :: _] | _ :: _ :: _ => .failed
   | .scan, .rows r => (scanRows r.rows).elim .failed .rows
   | .write .., .rows _ | .insert .., .rows _ | .delete _, .rows _ => .ok
   | .append _, .rows r =>
     match r.rows with
     | [[some k]] => (k.toNat?).elim .failed .key
-    | _ => .failed
-  | _, _ => .failed
+    | [] | [[none]] | [[]] | [_ :: _ :: _] | _ :: _ :: _ => .failed
+  | _, .committed | _, .rolledBack | _, .stale _ => .failed
 
 /-- Whether a transaction is over once an operation got an answer, so that its connection is
 closed: after `commit` and `rollback`, a failure, or no answer. -/
