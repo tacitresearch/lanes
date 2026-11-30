@@ -41,6 +41,12 @@ def runMigration (s : Session) (before : Schema) (db : Db) (sql : String) (after
       return .error e
   let catalog ← checkSchema s after
   discard <| s.exec .rollback
-  return .ok (catalog, got)
+  match Migration.ran "the schema left" (← s.exec (.statement { sql := Migration.leftOverQuery })) with
+  | .ok r =>
+    if Migration.leftOver r then
+      discard <| s.exec (.statement { sql := s!"DROP SCHEMA IF EXISTS {Migration.schemaName} CASCADE" })
+      return .error "the migration committed its run, which is dropped"
+    else return .ok (catalog, got)
+  | .error e => return .error e
 
 end Lanes.Postgres.Typed

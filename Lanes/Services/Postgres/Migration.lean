@@ -27,14 +27,36 @@ def setup : List String :=
   [s!"DROP SCHEMA IF EXISTS {schemaName} CASCADE", s!"CREATE SCHEMA {schemaName}",
     s!"SET LOCAL search_path TO {schemaName}"]
 
+/-- The text without the whitespace and comments it begins with, `/* */` and `--`. -/
+def uncommented : Nat → List Char → List Char
+  | 0, cs => cs
+  | fuel + 1, c :: cs =>
+    if c.isWhitespace then uncommented fuel cs
+    else match c, cs with
+      | '/', '*' :: rest =>
+        let rec close : List Char → List Char
+          | '*' :: '/' :: after => after
+          | _ :: more => close more
+          | [] => []
+        uncommented fuel (close rest)
+      | '-', '-' :: rest => uncommented fuel (rest.dropWhile (· != '\n'))
+      | _, _ => c :: cs
+  | _, [] => []
+
 /-- A statement that ends or opens a transaction would take the run out of the one it rolls
 back. -/
 def controlsTransaction (sql : String) : Bool :=
-  let words := ((sql.toUpper.split fun c => c.isWhitespace || c == ';').toList.map (·.toString)).filter (· ≠ "")
+  let text := String.ofList (uncommented sql.length sql.toList)
+  let words := ((text.toUpper.split fun c => c.isWhitespace || c == ';' || c == '/').toList.map (·.toString)).filter (· ≠ "")
   match words.head? with
   | some w => ["BEGIN", "COMMIT", "ROLLBACK", "END", "ABORT", "START", "SAVEPOINT", "RELEASE",
       "PREPARE"].contains w
   | none => false
+
+def leftOverQuery : String := s!"SELECT count(*)::text FROM pg_namespace WHERE nspname = '{schemaName}'"
+
+/-- Whether the run's schema outlived its rollback: a statement committed it. -/
+def leftOver (r : Rows) : Bool := r.rows != [[some "0"]]
 
 def seed (before : Schema) (db : Db) : List Statement :=
   before.flatMap Sql.create ++ before.flatMap fun t =>

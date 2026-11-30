@@ -8,12 +8,13 @@ import Tests.Oracle.Service.Db
 
 /-!
 Each migration's SQL against its function (`Db.Migration`), on PostgreSQL (rule 5.9): from every
-database of at most three candidate rows of the tables before it, the SQL is run
-(`Postgres.Typed.runMigration`) and the tables after it are compared with the function's
+database of at most three candidate rows of the tables before it (two for two of them), the SQL
+is run (`Postgres.Typed.runMigration`) and the tables after it are compared with the function's
 (`Postgres.Migration.differs`). The migrations: a column added with a default, a nullable column
 added, `runs` added to a jobs table (`Jobs.Queue.addRuns`), a table made and filled from
-another, and rows rewritten where a condition holds. Each run is kept in `oracles/postgres/migrations.jsonl`, the rows before
-and the rows PostgreSQL held after, and `lake test` compares them with the function again.
+another, and rows rewritten where a condition holds. Each run is kept in
+`oracles/postgres/migrations.jsonl`, with its SQL, the rows before and the rows PostgreSQL held
+after, and `lake test` compares them with the function again.
 -/
 
 namespace Tests.Oracle.Service.Migrations
@@ -138,9 +139,13 @@ def replay (lines : List Json) : List (String × Bool) :=
         each what the function gives", runs.length == c.databases.length && runs.all (·.2.isEmpty)))
     ++ [("migrations on postgres: a migration's statement that ends or opens a transaction is refused unsent",
       ["COMMIT", "commit;", "BEGIN", "begin\ntransaction", "ROLLBACK", "END", "START TRANSACTION",
-          "SAVEPOINT a", "RELEASE a", "PREPARE TRANSACTION 'x'", "abort"].all Postgres.Migration.controlsTransaction
+          "SAVEPOINT a", "RELEASE a", "PREPARE TRANSACTION 'x'", "abort", "/* x */ COMMIT",
+          "/* a */ /* b */\n-- c\n commit", "/*x*/commit"].all Postgres.Migration.controlsTransaction
         && !(["ALTER TABLE t ADD COLUMN c bigint", "UPDATE t SET b = 'commit'", "INSERT INTO t SELECT 1",
-          "CREATE TABLE beginning (id bigint)"].any Postgres.Migration.controlsTransaction))]
+          "CREATE TABLE beginning (id bigint)", "/* commit */ ALTER TABLE t ADD COLUMN c bigint"].any
+            Postgres.Migration.controlsTransaction))]
+    ++ [("migrations on postgres: a schema left after the rollback fails the run",
+      Postgres.Migration.leftOver { rows := [[some "1"]] } && !Postgres.Migration.leftOver { rows := [[some "0"]] })]
     ++ [("migrations on postgres: a statement of the run that answers anything but rows fails it",
       (Postgres.Migration.ran "s" (.rows {})).isOk
         && ([Lanes.Postgres.Reply.error [], .committed, .rolledBack, .tooLarge, .refused .busy, .stale [],
