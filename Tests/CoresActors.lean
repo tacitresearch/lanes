@@ -102,6 +102,28 @@ def stops : IO (List (String × Bool)) := do
   return [("cores: actors stopping while other cores send to them is a run of the semantics",
     idle.isSome && replayed && events.any fun | .output _ => true | _ => false)]
 
+/-- One core whose actors' mailboxes hold at most seven items: a burst of seven pings from actor
+0 to actor 1 is at the bound, twice, actor 1 stopping at its fifth ping and dropping two each
+time; a burst of eight is past it, and is reported once. -/
+def held : IO (List (String × Bool)) := do
+  let reports ← IO.mkRef #[]
+  let rt ← Cores.Runtime.start stopper
+    { cores := 1, held_max := 7, onOverflow := fun o => reports.modify (·.push o) }
+  rt.input (0, 7)
+  let first ← within 20000 rt.idle
+  rt.input (0, 7)
+  let second ← within 20000 rt.idle
+  let atBound ← reports.get
+  rt.input (0, 8)
+  let third ← within 20000 rt.idle
+  let past ← reports.get
+  rt.stop
+  return [
+    ("cores: a burst that fills one core's mailboxes to held_max is not reported, nor is it again "
+      ++ "once a stop dropped what was left", first.isSome && second.isSome && atBound.isEmpty),
+    ("cores: one item past held_max is reported, once, with how many the core's mailboxes held",
+      third.isSome && past == #[.held 0 8]) ]
+
 /-- With an inbox of two inputs, inputs handed over faster than a core takes them are refused,
 and the trace holds exactly those taken. -/
 def refusals : IO (List (String × Bool)) := do
@@ -187,6 +209,6 @@ def bootStops : IO (List (String × Bool)) := do
 
 def live : IO (List (String × Bool)) := do
   return (← flood) ++ (← fan) ++ (← stops) ++ (← refusals) ++ (← timers) ++ (← restingTimer)
-    ++ (← handlerThrows) ++ (← bootStops)
+    ++ (← handlerThrows) ++ (← bootStops) ++ (← held)
 
 end Tests.CoresActors
