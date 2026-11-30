@@ -5,7 +5,7 @@ name: PR issue
 # issue with sub-issues, or labelled `tracker`), so that a pull request that finishes work always
 # closes an issue. scripts/pr_issue.py decides it; its tests run in ci.yml.
 #
-# `gates-kept`: the merged result drops no `#print axioms` line of the base, unless the
+# `gates-kept`: the merged result drops no axiom gate of the base, unless the
 # description names it under a heading `Gates replaced` (scripts/gates_kept.py). It reads the
 # merge commit as data, and is made again on a push or an edit, so a base that moves later is
 # not compared.

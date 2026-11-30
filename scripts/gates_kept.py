@@ -31,7 +31,7 @@ def replaced(body):
 def live(text):
     """The text before any `#exit`, with comments and strings taken out."""
     out, depth, at = [], 0, 0
-    token = re.compile(r"/-|-/|--[^\n]*|\"(?:\\.|[^\"\\])*\"", re.DOTALL)
+    token = re.compile(r"/-|-/|--[^\n]*|\"(?:\\.|[^\"\\])*\"|'\\.'|'.'", re.DOTALL)
     while m := (re.compile(r"/-|-/").search(text, at) if depth else token.search(text, at)):
         if not depth:
             out.append(text[at:m.start()])
@@ -72,7 +72,7 @@ def main():
         sys.exit(f"{base} has no gate: this is not the base's tree")
     lost = dropped(before, tree(merged), body)
     for name in lost:
-        print(f"::error::The merged result has no `#print axioms {name}`, which the base has. "
+        print(f"::error::The merged result has no gate of `{name}`, which the base has. "
               "Merge the base branch again if the change did not mean to drop it, or name it "
               "under a heading `Gates replaced` in the description.")
     print(f"{len(before)} gates in the base, {len(lost)} dropped")

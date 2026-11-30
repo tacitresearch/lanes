@@ -19,8 +19,9 @@ class Gates(unittest.TestCase):
             self.assertEqual(gates(text), set(), text)
 
     def test_after_a_comment(self):
-        for before in ("/- a /- b -/ c -/\n", "-- /-\n", 'def s := "/-"\n', "/- \" -/\n"):
-            self.assertEqual(gates(f"{before}{GATE}A.x\n"), {"A.x"}, before)
+        for before in ("/- a /- b -/ c -/\n", "-- /-\n", 'def s := "/-"\n', "/- \" -/\n",
+                       "def q := '\"'\n", "def q := '\\\"'\n"):
+            self.assertEqual(gates(f"{before}{GATE}A.x\n{before}"), {"A.x"}, before)
 
 
 class Dropped(unittest.TestCase):

@@ -109,10 +109,12 @@ def skipped (required : List Need) (name : String) (need : Need) : Result :=
 /-- What the recorded skips are under `LANES_REQUIRE`; a name in it that is no need is a failure. -/
 def ofSkips (value : Option String) (skips : List (String × Need)) (own : List String := []) :
     List Result :=
-  let own := own ++ skips.filterMap fun (_, need) =>
-    match need with | .own name => some name | _ => none
   let (required, unknown) := Need.parse value own
-  skips.map (fun (name, need) => skipped required name need) ++ unknown.map fun name =>
+  skips.map (fun (name, need) => match need with
+    | .own label =>
+      if own.contains label then skipped required name need
+      else ofBool .test s!"{name}: needs {label}" false s!"`{label}` is no need `report` declares"
+    | _ => skipped required name need) ++ unknown.map fun name =>
     ofBool .test s!"LANES_REQUIRE: `{name}` is a need" false
       s!"the needs are {", ".intercalate (Need.all.map (·.label) ++ own)}, and `all`"
 
