@@ -2,7 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes
+import HotCount
 import Lanes.Services.Postgres
 
 /-! Prototypes for hot rows (issue #533): `benchHot [port] impl=… [batch=N] [merge=1]
@@ -20,48 +20,17 @@ value. Every transaction is `SERIALIZABLE`.
   its own, which `default_transaction_isolation` makes `SERIALIZABLE`; each reply also says the
   transaction's isolation, and a reply that is not `serializable` fails the request. With
   `lane=1` it runs in a lane, and with `batch=N` one statement adds the batch's count.
+- `impl=hot`: the library's hot rows (`Http.serveHotRows` on `Postgres.Database`), on loops: a
+  key's calls one at a time on the core that owns the key, up to `batch=N` queued calls in one
+  transaction, each in turn or with `merge=1` by `HotCount.merge`, `hotwaiting=N` queued at most.
 
 The key's row is row `rowSpacing * k` of `LanesDb.lean`'s table. -/
 
 open Lanes Lanes.Db Std.Async
 
-lanes_data structure Count where
-  id : Int64
-  value : Int64
-  deriving DecidableEq, Repr, Hashable
-  table benchCounts key id
-
-def rows : Nat := 1100000
-def rowSpacing : Nat := 1000
-
-def migrations : List (String × String) :=
-  [("0001_bench_counts.sql",
-    s!"CREATE TABLE bench_counts (id bigint NOT NULL PRIMARY KEY, value bigint NOT NULL);
-       INSERT INTO bench_counts SELECT n, 0 FROM generate_series(0, {rows} - 1) AS n;
-       ANALYZE bench_counts;")]
-
-structure Request where
-  key : Nat
-  deriving DecidableEq, Repr, Hashable
-
-def rowOf (key : Nat) : Int64 := Int64.ofNat (rowSpacing * key)
-
-def current (key : Nat) : Txn Count := do
-  let id := rowOf key
-  return (← benchCounts.get [.int id]).getD { id, value := 0 }
-
-def add (key n : Nat) : Txn Int64 := do
-  let c ← current key
-  let c := { c with value := c.value + Int64.ofNat n }
-  let _ ← benchCounts.upsert c
-  return c.value
-
-def handler : Handler Request Int64 where
-  txn q := add q.key 1
-
 /-- Requests of one key in one `get` and one `upsert`: the answers are those of running them in
 turn. -/
-def merged : List Request → Txn (List Int64)
+def mergedRequests : List Request → Txn (List Int64)
   | [] => return []
   | q :: rest => do
     let n := rest.length + 1
@@ -70,7 +39,7 @@ def merged : List Request → Txn (List Int64)
 
 /-- A batch in one transaction: each request's transaction in turn, or `merged`. -/
 def batchHandler (merge : Bool) : Handler (List Request) (List Int64) where
-  txn qs := if merge then merged qs else qs.mapM handler.txn
+  txn qs := if merge then mergedRequests qs else qs.mapM handler.txn
 
 def hotRoute : Http.Route Nat := .get ("hot" /> .nat)
 
@@ -254,6 +223,19 @@ def main (args : List String) : IO UInt32 := do
     | "inc" =>
       if args.contains "lane=1" || batch_max > 1 then onTasks (lane.call (incBatch store))
       else onTasks fun q => incCall store q.key 1
+    | "hot" =>
+      let db : Postgres.Database :=
+        { pool, attempts_max := store.attempts_max, backoff_ms := store.backoff_ms
+          backoffMax_ms := store.backoffMax_ms }
+      let program : Program Request Int64 := { schema := [benchCounts.table], handler }
+      let hot : HotRows.Config Nat program :=
+        { key := fun q => some q.key
+          merge := if args.contains "merge=1" then merge else {}
+          bounds := { batch_max, batch_pos := Nat.lt_of_lt_of_le Nat.zero_lt_one (Nat.le_max_left _ _)
+                      waiting_max := (option args "hotwaiting").getD 8192 } }
+      match ← (Http.serveHotRows bridge db program hot config).block with
+      | .ok running => pure running
+      | .error problems => throw (IO.userError s!"benchHot: {problems}")
     | other => throw (IO.userError s!"benchHot: impl={other}")
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush

@@ -1,6 +1,6 @@
 name = "lanesBench"
 version = "0.1.0"
-defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchMany", "benchMixed", "benchDb", "benchHot"]
+defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchMany", "benchMixed", "benchDb", "benchHot", "HotCount"]
 
 [[require]]
 name = "lanes"
@@ -35,6 +35,11 @@ root = "Mixed"
 [[lean_exe]]
 name = "benchDb"
 root = "LanesDb"
+
+# The counters of the hot-row servers, and the proof that their merged batch is its calls in turn.
+[[lean_lib]]
+name = "HotCount"
+roots = ["HotCount", "HotCountProofs"]
 
 # Prototypes for hot rows: lanes a key, batching and a one-statement increment (`LanesHot.lean`).
 [[lean_exe]]

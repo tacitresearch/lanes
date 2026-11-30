@@ -1054,4 +1054,62 @@ theorem Txn.All.and {α : Type} {P Q : Op → Prop} {t : Txn α} (hp : t.All P) 
     cases hq with
     | op _ _ hqo hk => exact .op o k ⟨hpo, hqo⟩ fun r => ih r (hk r)
 
+/-! ## An upsert, then a get of its key -/
+
+theorem Table.clashes_none (t : Table) (h : t.indexes = []) (rows : List Row) (r : Row) :
+    t.clashes rows r = false := by
+  simp [Table.clashes, h]
+
+/-- Rows that hold none of key `k` after `r` of key `k` is put among them hold only `r` of it. -/
+theorem Table.without_insertSorted (t : Table) {k r : Row} (hk : t.keyOf r = k) :
+    ∀ rows : List Row, t.without k (t.insertSorted r rows) = t.without k rows
+  | [] => by simp [Table.insertSorted, Table.without, Table.hasKey, hk]
+  | x :: rest => by
+    unfold Table.insertSorted
+    split
+    · simp [Table.without, Table.hasKey, hk]
+    · have ih := Table.without_insertSorted t hk rest
+      simp only [Table.without] at ih
+      simp only [Table.without, List.filter_cons, ih]
+
+theorem Table.find_insertSorted (t : Table) {k r : Row} (hk : t.keyOf r = k) :
+    ∀ rows : List Row, (∀ x ∈ rows, t.hasKey k x = false) →
+      (t.insertSorted r rows).find? (t.hasKey k) = some r
+  | [], _ => by simp [Table.insertSorted, Table.hasKey, hk]
+  | x :: rest, h => by
+    unfold Table.insertSorted
+    split
+    · simp [Table.hasKey, hk]
+    · have hx := h x (by simp)
+      rw [List.find?_cons, hx]
+      exact Table.find_insertSorted t hk rest fun y hy => h y (by simp [hy])
+
+theorem Table.find_insertSorted_without (t : Table) {k r : Row} (hk : t.keyOf r = k)
+    (rows : List Row) : (t.insertSorted r (t.without k rows)).find? (t.hasKey k) = some r :=
+  t.find_insertSorted hk _ fun x hx => by
+    simp only [Table.without, List.mem_filter, Bool.not_eq_eq_eq_not, Bool.not_true] at hx
+    exact hx.2
+
+theorem Db.setRows_setRows (db : Db) (n : String) (a b : List Row) :
+    (db.setRows n a).setRows n b = db.setRows n b := by
+  unfold Db.setRows
+  simp only [List.map_map, Db.mk.injEq]
+  apply List.map_congr_left
+  intro ⟨m, rs⟩ _
+  simp only [Function.comp]
+  split <;> simp_all
+
+/-- An upsert on a table with no unique index, valid and held, puts its row in place of its
+key's. -/
+theorem Op.apply_upsert_free {t : Table} {r : Row} {db : Db} (hi : t.indexes = [])
+    (hv : (Op.upsert t r).valid = true) (hh : db.holds t.name = true) :
+    (Op.upsert t r).apply db
+      = .ok (true, db.setRows t.name (t.insertSorted r (t.without (t.keyOf r) (db.rows t.name)))) := by
+  simp [Op.apply, hv, hh, Op.onRows, Op.table, Op.writes, Table.clashes_none t hi]
+
+theorem Op.apply_get_held {t : Table} {k : Row} {db : Db} (hv : (Op.get t k).valid = true)
+    (hh : db.holds t.name = true) :
+    (Op.get t k).apply db = .ok ((db.rows t.name).find? (t.hasKey k), db) := by
+  simp [Op.apply, hv, hh, Op.onRows, Op.table, Op.writes]
+
 end Lanes.Db
