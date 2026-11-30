@@ -10,6 +10,16 @@ import Lanes.Semantics
 /-- info: 'Lanes.Cores.successors_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Cores.successors_step
 
+-- Lanes.Runtime.CoresSound
+/-- info: 'Lanes.Cores.refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Cores.refines
+
+/-- info: 'Lanes.Cores.Run.reachable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Cores.Run.reachable
+
+/-- info: 'Lanes.Cores.Step.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Cores.Step.sound
+
 -- Lanes.Runtime.KernelSound
 /-- info: 'Lanes.Kernel.exec_inductive' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Kernel.exec_inductive

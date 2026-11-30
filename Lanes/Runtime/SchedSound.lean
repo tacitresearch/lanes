@@ -1001,15 +1001,18 @@ theorem deliverable_head (h : m.Coherent) {i : σ.Id} {src : Option σ.Id} {msg 
   rw [h src i, Fifo.toList_of_pop? hpop, mailEnvs_msg]
   simp
 
-/-- One step of a worker is the semantics' event for it: a delivery, a start or a timer. -/
-theorem step_event (henv : Reliable env) (h : m.Coherent) {i : σ.Id} {j : Job sys i}
-    {s : Slot sys i} (now_ms : Nat) (htake : (m.slot i).take = (.job j, s)) :
+/-- One step of a worker is the semantics' event for it: a delivery, a start or a timer, given
+that a message at the head of the actor's mailbox is the oldest in flight on its link. -/
+theorem step_event_of_head (henv : Reliable env) {i : σ.Id} {j : Job sys i} {s : Slot sys i}
+    (hhead : ∀ src msg rest, (m.slot i).mail.pop? = some (.msg src msg, rest) →
+      ∃ tail, m.net.filter (onLink src i) = ⟨src, i, msg⟩ :: tail)
+    (now_ms : Nat) (htake : (m.slot i).take = (.job j, s)) :
     m.abs.step env j.work.event = some (m.commit i s j now_ms).abs := by
   obtain ⟨hstate, -, hcase⟩ := Slot.take_eq_job htake
   rcases hcase with ⟨src, msg, rest, hw, hpop, hup, -, hup', htimers⟩
       | ⟨src, msg, rest, hw, hpop, hup, -, hup', htimers⟩
       | ⟨msg, due, rest, hw, hpop, hup, hmem, -, hup', htimers⟩
-  · have hhead := deliverable_head h hpop
+  · obtain ⟨tail, hhead⟩ := hhead src msg rest hpop
     rw [hw]
     apply SysState.step_deliver.mpr
     refine ⟨by simpa [abs] using hup, ?_, ?_⟩
@@ -1031,7 +1034,7 @@ theorem step_event (henv : Reliable env) (h : m.Coherent) {i : σ.Id} {j : Job s
   · rw [hw]
     apply SysState.step_start.mpr
     refine ⟨by simpa [abs] using hup, .inl ?_, ?_⟩
-    · have hhead := deliverable_head h hpop
+    · obtain ⟨tail, hhead⟩ := hhead src msg rest hpop
       have hmem : (⟨src, i, msg⟩ : Envelope σ) ∈ m.net := by
         have : (⟨src, i, msg⟩ : Envelope σ) ∈ m.net.filter (onLink src i) := by simp [hhead]
         exact (List.mem_filter.mp this).1
@@ -1060,6 +1063,12 @@ theorem step_event (henv : Reliable env) (h : m.Coherent) {i : σ.Id} {j : Job s
       simp only at hset ⊢
       rw [hrun, hset]
       apply SysState.ext' <;> simp [base, hw, abs, update_update]
+
+/-- One step of a worker is the semantics' event for it: a delivery, a start or a timer. -/
+theorem step_event (henv : Reliable env) (h : m.Coherent) {i : σ.Id} {j : Job sys i}
+    {s : Slot sys i} (now_ms : Nat) (htake : (m.slot i).take = (.job j, s)) :
+    m.abs.step env j.work.event = some (m.commit i s j now_ms).abs :=
+  step_event_of_head henv (fun _ _ _ hpop => ⟨_, deliverable_head h hpop⟩) now_ms htake
 
 end Model
 
