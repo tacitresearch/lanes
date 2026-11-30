@@ -567,4 +567,125 @@ theorem runs_next {b : Busy Q A} {c : Call Q} (hc : c ∈ b.sent) (moment : Mome
 
 end Memory
 
+namespace Memory
+
+/-! ## The tables of the programs started -/
+
+theorem holds_append (db : Db) (more : List (String × List Row)) (name : String) :
+    ({ tables := db.tables ++ more } : Db).holds name = (db.holds name || more.any (·.1 == name)) := by
+  simp [Db.holds, List.any_append]
+
+theorem rows_append (db : Db) (names : List String) (name : String) :
+    ({ tables := db.tables ++ names.map (·, []) } : Db).rows name = db.rows name := by
+  unfold Db.rows
+  rw [List.lookup_append]
+  cases h : db.tables.lookup name with
+  | some _ => rfl
+  | none =>
+    simp only [Option.none_or]
+    induction names with
+    | nil => rfl
+    | cons n names ih =>
+      simp only [List.map_cons, List.lookup_cons]
+      split <;> simp_all
+
+theorem step_holds (h : Handler Q A) (fits : h.ids ≤ block) (queries : Queries h) (moment : Moment)
+    (q : Q) (s : State) (name : String) :
+    (step h fits queries moment q s).2.db.holds name = s.db.holds name := by
+  by_cases hn : s.next < next_max
+  · rw [step_eq _ _ _ _ _ hn]
+    simp only [Handler.call]
+    split
+    · next hrun => exact Txn.run_holds _ hrun name
+    · rfl
+  · rw [step_past _ _ _ _ _ hn]
+
+namespace Held
+
+/-- Every table the store has taken is one its database holds. -/
+def Tabled (held : Held) : Prop := ∀ u ∈ held.tables, held.state.db.holds u.name = true
+
+/-- **A program's tables are taken, or it is refused.** When `declare` finds no problem, the
+database holds every table of the program, those it held hold the rows they held, and the
+numbers of calls go on as they were. -/
+theorem declare_holds {schema : Schema} {held held' : Held} (htab : held.Tabled)
+    (h : declare schema held = ([], held')) :
+    held'.Tabled ∧ (∀ t ∈ schema, held'.state.db.holds t.name = true) ∧
+      (∀ name, held'.state.db.rows name = held.state.db.rows name) ∧
+      held'.state.next = held.state.next := by
+  unfold declare at h
+  dsimp only at h
+  split at h
+  · simp only [Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h
+    have hmem : ∀ t ∈ schema, ({ tables := held.state.db.tables ++ ((schema.filter fun t =>
+        !held.tables.any (·.name == t.name)).map (·.name)).eraseDups.map (·, []) } : Db).holds
+        t.name = true := by
+      intro t ht
+      rw [holds_append]
+      by_cases hin : held.tables.any (·.name == t.name) = true
+      · obtain ⟨u, hu, hname⟩ := List.any_eq_true.mp hin
+        have := htab u hu
+        rw [beq_iff_eq] at hname
+        rw [← hname, this, Bool.true_or]
+      · refine Bool.or_eq_true_iff.mpr (.inr (List.any_eq_true.mpr ⟨(t.name, []), ?_, by simp⟩))
+        refine List.mem_map.mpr ⟨t.name, List.mem_eraseDups.mpr ?_, rfl⟩
+        exact List.mem_map.mpr ⟨t, List.mem_filter.mpr ⟨ht, by simpa using hin⟩, rfl⟩
+    refine ⟨fun u hu => ?_, hmem, fun name => rows_append _ _ name, rfl⟩
+    rcases List.mem_append.mp hu with hu | hu
+    · rw [holds_append, htab u hu, Bool.true_or]
+    · exact hmem u (List.mem_filter.mp hu).1
+  · rename_i hne
+    simp only [Prod.mk.injEq] at h
+    exact absurd (by rw [h.1]; rfl) hne
+
+/-- **A table held otherwise is refused**, and the store is left as it was. -/
+theorem declare_refuses {schema : Schema} {t : Table} (ht : t ∈ schema) (held : Held) {why : String}
+    (hwhy : refusal held.tables t = some why) :
+    why ∈ (declare schema held).1 ∧ (declare schema held).2 = held := by
+  have hin : why ∈ schema.filterMap (refusal held.tables) := List.mem_filterMap.mpr ⟨t, ht, hwhy⟩
+  have hne : (schema.filterMap (refusal held.tables)).isEmpty = false := by
+    cases hl : schema.filterMap (refusal held.tables) with
+    | nil => simp [hl] at hin
+    | cons _ _ => rfl
+  unfold declare
+  dsimp only
+  simp only [hne, Bool.false_eq_true, ↓reduceIte]
+  exact ⟨hin, trivial⟩
+
+/-- A table of a name the store holds is refused exactly when its columns or its key differ. -/
+theorem refusal_none {held : Schema} {t u : Table} (hu : held.find? (·.name == t.name) = some u) :
+    refusal held t = none ↔ u.columns = t.columns ∧ u.columns.take u.key = t.columns.take t.key := by
+  unfold refusal
+  rw [hu]
+  dsimp only
+  split
+  · next hc =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    exact ⟨fun _ => hc, fun _ => rfl⟩
+  · next hc =>
+    simp only [Bool.and_eq_true, beq_iff_eq] at hc
+    exact ⟨fun h => (nomatch h), fun h => absurd h hc⟩
+
+/-- **A call is a step**, and leaves the tables taken as they were. -/
+theorem call_eq (handler : Handler Q A) (fits : handler.ids ≤ block) (queries : Queries handler)
+    (moment : Moment) (q : Q) (held : Held) :
+    held.call handler fits queries moment q =
+      ((step handler fits queries moment q held.state).1,
+        { held with state := (step handler fits queries moment q held.state).2 }) := by
+  unfold call
+  rfl
+
+theorem call_tabled (handler : Handler Q A) (fits : handler.ids ≤ block) (queries : Queries handler)
+    (moment : Moment) (q : Q) {held : Held} (htab : held.Tabled) :
+    (held.call handler fits queries moment q).2.Tabled := by
+  intro u hu
+  rw [call_eq] at hu ⊢
+  rw [step_holds]
+  exact htab u hu
+
+end Held
+
+end Memory
+
 end Lanes.Db

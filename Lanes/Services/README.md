@@ -17,6 +17,7 @@ README that names its client, its model and its oracle, and says which of two it
 | `Lanes/Services/S3/` | S3, for any S3-compatible store: calls, multipart and browser uploads | checked: model plus oracle |
 | `Lanes/Services/Aws/` | AWS: SES; role credentials, SQS's calls, CloudFront's signed links | SES checked: model plus oracle; the rest client only |
 | `Lanes/Services/Oidc/` | Sign-in presets: Google and GitHub | client only |
+| `Lanes/Services/Sqlite/` | SQLite, in a file or in memory: its binding, the typed store's SQL and the store | checked: model plus oracle |
 | `Lanes/Services/Stripe/` | Stripe: a PaymentIntent made under an idempotency key, and its webhooks | the client checked by oracles; the model has no recorded run (issue #411) |
 
 The rules:
@@ -26,12 +27,15 @@ The rules:
 - `import Lanes` leaves the services out. A program imports the services it calls
   (`import Lanes.Services.Postgres`), and Lake builds only the modules a program imports, so a
   service it does not use costs it nothing. `import Lanes.Services` imports every service with
-  its soundness theorems.
+  its soundness theorems, but a service with C of its own.
 - A protocol (HTTP, Signature Version 4, OAuth and OpenID Connect) and a shape (a store, a queue,
   a lifecycle) are core. What only one vendor does (S3's multipart uploads, Stripe's statuses) is
   the vendor's service.
 - A service's fake for tests is in its folder (`Lanes/Services/S3/Testing.lean`,
   `Lanes/Services/Stripe/Testing.lean`), and its tests are in `Tests/` (`Tests/Aws/`,
   `Tests/Oidc/`, `Tests/S3.lean`, `Tests/Stripe.lean`).
-- A service becomes a Lake package of its own only when it brings a heavy dependency (a new C
-  library, a large package) or needs its own release cadence.
+- A service that brings C of its own is a Lake library of its own in this package, which links
+  the C, so that only a program importing the service compiles and links it (`LanesSqlite` in
+  `lakefile.lean`). `import Lanes.Services` leaves such a service out.
+- A service becomes a Lake package of its own only when it brings a large package or needs its
+  own release cadence.
