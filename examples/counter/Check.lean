@@ -4,13 +4,9 @@ import Counter.Web
 import Lanes.Services.Postgres
 
 /-!
-<<<<<<< HEAD
-`lake test`: the model check, the proofs, the application on the store in memory, and, when
-`LANES_POSTGRES=host:port` names a PostgreSQL, the application on it.
-=======
-`lake test`: the model check, the search for a counterexample to the invariant, the proofs, and,
-when `LANES_POSTGRES=host:port` names a PostgreSQL, the application on it.
->>>>>>> origin/redesign
+`lake test`: the model check, the search for a counterexample to the invariant, the proofs, the
+application on the store in memory, and, when `LANES_POSTGRES=host:port` names a PostgreSQL, the
+application on it.
 
 The model check runs the relay beside the store's model (`Lanes/Db/Model.lean`), on a small
 instance: a limit of 2 and three increments in any order, the process restarting once. The store
@@ -169,10 +165,6 @@ def main (args : List String) : IO UInt32 := do
   Testing.report args
     ([.check "the counter beside the store's model, with a limit of 2 and three increments" report
         report.renderSystem,
-<<<<<<< HEAD
+      (found 3 200000).result keeps,
       ← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]]
       ++ Testing.Result.tests ((← inMemory) ++ (← live)))
-=======
-      (found 3 200000).result keeps,
-      ← Testing.build "the proofs and their axiom gate" ["Counter.Proofs.Axioms"]] ++ Testing.Result.tests (← live))
->>>>>>> origin/redesign
