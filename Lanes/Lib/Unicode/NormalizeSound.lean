@@ -51,7 +51,6 @@ theorem jamo_of_mem_decompose? {c d : Char} {parts : List Char}
       rcases hd with hd | hd | hd <;> exact hd ▸ jamo_ofNat (by omega) (by omega)
   · cases h
 
-/-- A syllable's lead and vowel, and its trail if it has one, in numbers. -/
 theorem decompose?_syllable {c : Char} (lower : 0xAC00 ≤ c.toNat) (upper : c.toNat < 0xD7A4) :
     decompose? c = some (
       if (c.toNat - 0xAC00) % 28 = 0 then
@@ -80,7 +79,6 @@ theorem decompose_jamo (t : Normalization) {c : Char} (h : Hangul.jamo c.toNat) 
     omega
   simp [decompose, decomposeWith, above, none, Std.HashMap.getD_eq_getD_getElem?, t.jamo _ h]
 
-/-- No character of a decomposition decomposes. -/
 theorem decompose_fixed (t : Normalization) {c d : Char} (h : d ∈ t.decompose c) :
     t.decompose d = [d] := by
   simp only [decompose, decomposeWith] at h
@@ -143,7 +141,6 @@ theorem decompose_hangul (t : Normalization) {first second syllable : Char}
       simp [show ¬ (n - 44032) % 28 = 0 by omega, bounds.2.2.1, lead, vowel, trail]
     · cases h
 
-/-- A composite decomposes to what the two it composes from decompose to. -/
 theorem decompose_composePair (t : Normalization) {first second composite : Char}
     (h : t.composePair first second = some composite) :
     t.decompose composite = t.decompose first ++ t.decompose second := by
@@ -221,7 +218,6 @@ theorem ordered_rising (pending l : List Classed) : Rising 0 (ordered pending l)
         (.of_pairwise (List.pairwise_mergeSort classLE_trans classLE_total _)) (ih [])
     · exact ih _
 
-/-- A text in canonical order is its own canonical order. -/
 theorem ordered_of_rising {prev : Nat} {pending l : List Classed}
     (sorted : pending.Pairwise fun a b => classLE a b) (below : ∀ p ∈ pending, p.1 ≤ prev)
     (h : Rising prev l) : ordered pending l = pending ++ l := by
@@ -281,8 +277,22 @@ theorem ordered_marks {pending l : List Classed} (h : ∀ p ∈ l, p.1 ≠ 0) :
     · rw [ih fun p hp => h p (List.mem_cons_of_mem _ hp)]
       simp
 
-/-- A mark that nothing before it in its run is above, and that the marks after it are strictly
-below, is last in canonical order. -/
+theorem mergeSort_append_mark {p : Classed} {pending marks : List Classed}
+    (hmarks : ∀ m ∈ marks, m.1 < p.1)
+    (hlast : ∀ x, ((pending ++ marks).mergeSort classLE).getLast? = some x → x.1 ≤ p.1) :
+    (pending ++ p :: marks).mergeSort classLE = (pending ++ marks).mergeSort classLE ++ [p] := by
+  refine mergeSort_append_cons_of_le classLE_trans classLE_total (fun x hx => ?_)
+    fun m h => by simpa [classLE] using hmarks m h
+  have sorted := List.pairwise_mergeSort classLE_trans classLE_total (pending ++ marks)
+  have mem : x ∈ (pending ++ marks).mergeSort classLE := by simp [hx]
+  obtain ⟨last, hl⟩ : ∃ last, ((pending ++ marks).mergeSort classLE).getLast? = some last := by
+    cases h : ((pending ++ marks).mergeSort classLE).getLast? with
+    | none => simp [List.getLast?_eq_none_iff.mp h] at mem
+    | some last => exact ⟨last, rfl⟩
+  rcases le_getLast?_of_pairwise sorted hl mem with rfl | hle
+  · simpa [classLE] using hlast _ hl
+  · simpa [classLE] using Nat.le_trans (by simpa [classLE] using hle) (hlast _ hl)
+
 theorem ordered_append_mark {p : Classed} (hp : p.1 ≠ 0) {pending l marks : List Classed}
     (hmarks : ∀ m ∈ marks, m.1 ≠ 0 ∧ m.1 < p.1)
     (hlast : ∀ x, (ordered pending (l ++ marks)).getLast? = some x → x.1 ≤ p.1) :
@@ -293,17 +303,7 @@ theorem ordered_append_mark {p : Classed} (hp : p.1 ≠ 0) {pending l marks : Li
     rw [List.nil_append, ordered_marks hm] at hlast
     rw [List.nil_append, List.nil_append, ordered_marks hm,
       ordered_marks fun m h => (List.mem_cons.mp h).elim (· ▸ hp) (hm m)]
-    refine mergeSort_append_cons_of_le classLE_trans classLE_total (fun x hx => ?_)
-      fun m h => by simpa [classLE] using (hmarks m h).2
-    have sorted := List.pairwise_mergeSort classLE_trans classLE_total (pending ++ marks)
-    have mem : x ∈ (pending ++ marks).mergeSort classLE := by simp [hx]
-    obtain ⟨last, hl⟩ : ∃ last, ((pending ++ marks).mergeSort classLE).getLast? = some last := by
-      cases h : ((pending ++ marks).mergeSort classLE).getLast? with
-      | none => simp [List.getLast?_eq_none_iff.mp h] at mem
-      | some last => exact ⟨last, rfl⟩
-    rcases le_getLast?_of_pairwise sorted hl mem with rfl | hle
-    · simpa [classLE] using hlast _ hl
-    · simpa [classLE] using Nat.le_trans (by simpa [classLE] using hle) (hlast _ hl)
+    exact mergeSort_append_mark (fun m h => (hmarks m h).2) hlast
   | cons q l ih =>
     simp only [List.cons_append, ordered] at hlast ⊢
     split at hlast
@@ -315,7 +315,6 @@ theorem ordered_append_mark {p : Classed} (hp : p.1 ≠ 0) {pending l marks : Li
       simp only [hq, ↓reduceIte]
       exact ih hlast
 
-/-- The last of a text in canonical order is no lower than a mark of its last run. -/
 theorem le_getLast?_ordered {pending l marks : List Classed} {m x : Classed}
     (hmarks : ∀ m ∈ marks, m.1 ≠ 0) (hm : m ∈ marks)
     (hx : (ordered pending (l ++ marks)).getLast? = some x) : m.1 ≤ x.1 := by
@@ -368,7 +367,6 @@ theorem foldl_addOrdered (t : Normalization) (chars : List Char) (out marks : Li
     · next hk => rw [ih]; simp [ordered, classed, hk, flushMarks_eq, List.reverseAux_eq]
     · next hk => rw [ih]; simp [ordered, classed, hk]
 
-/-- `decomposed` puts the decomposition of a text in canonical order. -/
 theorem decomposed_eq (t : Normalization) (chars : List Char) :
     t.decomposed chars = ordered [] (t.flat chars) := by
   have := foldl_addOrdered t (chars.flatMap t.decompose) [] []
@@ -403,7 +401,6 @@ theorem rising_decomposed (t : Normalization) (chars : List Char) :
   rw [decomposed_eq]
   exact ordered_rising _ _
 
-/-- A text in NFD decomposes to itself. -/
 theorem decomposed_decomposed (t : Normalization) (chars : List Char) :
     t.decomposed ((t.decomposed chars).map (·.2)) = t.decomposed chars := by
   rw [decomposed_eq, t.flat_of_whole fun p hp => t.whole_of_mem_decomposed hp]
@@ -448,7 +445,6 @@ theorem Run.getLast?_le {t : Normalization} {out : List Char} {starter : Char}
 theorem ordered_singleton {p : Classed} (hp : p.1 = 0) : ordered [] [p] = [p] := by
   simp [ordered, hp]
 
-/-- The next character composes with the starter: nothing kept since is of its class or above. -/
 theorem Run.composed {t : Normalization} {out : List Char} {starter composite : Char}
     {marks read : List Classed} {next : Classed} (h : t.Run out starter marks read)
     (whole : t.Whole next) (rising : Rising 0 (read ++ [next]))
@@ -475,7 +471,6 @@ theorem Run.composed {t : Normalization} {out : List Char} {starter composite : 
         below m (List.mem_reverse.mp hm)⟩)
       fun x hx => h.getLast?_le rising hk hx).symm
 
-/-- The next character is a starter that does not compose: what was kept is settled. -/
 theorem Run.restarted {t : Normalization} {out : List Char} {starter : Char}
     {marks read : List Classed} {next : Classed} (h : t.Run out starter marks read)
     (whole : t.Whole next) (hk : next.1 = 0) :
@@ -487,7 +482,6 @@ theorem Run.restarted {t : Normalization} {out : List Char} {starter : Char}
   marks_whole := by simp
   marks_rising := .nil
 
-/-- The next character is a mark that does not compose: it is kept. -/
 theorem Run.kept {t : Normalization} {out : List Char} {starter : Char}
     {marks read : List Classed} {next : Classed} (h : t.Run out starter marks read)
     (whole : t.Whole next) (rising : Rising 0 (read ++ [next])) (hk : next.1 ≠ 0) :
@@ -512,6 +506,22 @@ theorem Run.kept {t : Normalization} {out : List Char} {starter : Char}
         (h.getLast?_le rising hk hx),
     h.marks_rising⟩
 
+theorem composeStep_composed_none (t : Normalization) {out : List Char} {read : List Classed}
+    {next : Classed} (hread : t.flat out.reverse = read) (whole : t.Whole next)
+    (rising : Rising 0 (read ++ [next])) :
+    t.Composed (t.composeStep { out, starter := none, marks := [] } next) (read ++ [next]) := by
+  simp only [composeStep]
+  split
+  · next hk =>
+    exact {
+      read_eq := by
+        simp only [List.reverse_nil, List.append_nil]
+        rw [hread, whole, ordered_of_rising_nil rising.of_append, ordered_singleton hk]
+      starter_first := ⟨next, [], hk, whole⟩
+      marks_whole := by simp
+      marks_rising := .nil }
+  · exact ⟨rfl, by rw [List.reverse_cons, flat_append, hread, whole]⟩
+
 theorem composeStep_composed (t : Normalization) {s : Composing} {read : List Classed}
     {next : Classed} (h : t.Composed s read) (whole : t.Whole next)
     (rising : Rising 0 (read ++ [next])) : t.Composed (t.composeStep s next) (read ++ [next]) := by
@@ -519,17 +529,7 @@ theorem composeStep_composed (t : Normalization) {s : Composing} {read : List Cl
   cases starter with
   | none =>
     obtain ⟨rfl, hread⟩ : marks = [] ∧ t.flat out.reverse = read := h
-    simp only [composeStep]
-    split
-    · next hk =>
-      exact {
-        read_eq := by
-          simp only [List.reverse_nil, List.append_nil]
-          rw [hread, whole, ordered_of_rising_nil rising.of_append, ordered_singleton hk]
-        starter_first := ⟨next, [], hk, whole⟩
-        marks_whole := by simp
-        marks_rising := .nil }
-    · exact ⟨rfl, by rw [List.reverse_cons, flat_append, hread, whole]⟩
+    exact t.composeStep_composed_none hread whole rising
   | some starter =>
     have h : t.Run out starter marks read := h
     simp only [composeStep]
@@ -564,7 +564,6 @@ theorem foldl_composeStep_composed (t : Normalization) {text : List Classed}
       (t.composeStep_composed h (whole next (by simp [← split]))
         (Rising.of_append (split' ▸ rising)))
 
-/-- Composing a text in NFD does not change what it decomposes to. -/
 theorem decomposed_composed (t : Normalization) {text : List Classed}
     (whole : ∀ p ∈ text, t.Whole p) (rising : Rising 0 text) :
     t.decomposed (t.composed text) = text := by
@@ -585,19 +584,15 @@ theorem decomposed_composed_decomposed (t : Normalization) (chars : List Char) :
 
 end Normalization
 
-/-- NFD is its own NFD. -/
 theorem nfd_nfd (s : String) : nfd (nfd s) = nfd s := by
   simp [nfd_eq, Normalization.decomposed_decomposed]
 
-/-- NFC is its own NFC. -/
 theorem nfc_nfc (s : String) : nfc (nfc s) = nfc s := by
   simp [nfc_eq, Normalization.decomposed_composed_decomposed]
 
-/-- Composing does not change what a text decomposes to: the NFD of NFC is the NFD. -/
 theorem nfd_nfc (s : String) : nfd (nfc s) = nfd s := by
   simp [nfd_eq, nfc_eq, Normalization.decomposed_composed_decomposed]
 
-/-- The NFC of NFD is the NFC. -/
 theorem nfc_nfd (s : String) : nfc (nfd s) = nfc s := by
   simp [nfd_eq, nfc_eq, Normalization.decomposed_decomposed]
 
