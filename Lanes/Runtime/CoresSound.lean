@@ -356,6 +356,8 @@ def stage (p : Plan σ) (m : Model sys) (i : σ.Id) (s : Slot sys i) (j : Job sy
     (m.stage p i s j now_ms).net = (if (j.run m.clock).2.any Effect.isStop
         then (m.base i j.work).filter (Sched.Model.keep i) else m.base i j.work)
       ++ (s.put now_ms (j.run m.clock)).2.sends := rfl
+@[simp] theorem stage_clock (p : Plan σ) (m : Model sys) (i : σ.Id) (s : Slot sys i)
+    (j : Job sys i) (now_ms : Nat) : (m.stage p i s j now_ms).clock = m.clock := rfl
 theorem stage_out (p : Plan σ) (m : Model sys) (i : σ.Id) (s : Slot sys i)
     (j : Job sys i) (now_ms : Nat) :
     (m.stage p i s j now_ms).out
@@ -371,6 +373,18 @@ theorem foldl_deliver_with (l : List (Envelope σ)) (m : Model sys) (o : Nat →
   | cons e l ih =>
     have hd : ({ m with out := o, net := n, outbox := ob } : Model sys).deliverTo e.dst
         (.msg e.src e.msg) = { m.deliverTo e.dst (.msg e.src e.msg) with out := o, net := n, outbox := ob } := rfl
+    rw [List.foldl_cons, List.foldl_cons, hd, ih]
+
+theorem foldl_deliver_with' (l : List (Envelope σ)) (m : Model sys) (n : List (Envelope σ))
+    (ob : List σ.Out) :
+    l.foldl (fun m e => m.deliverTo e.dst (.msg e.src e.msg)) { m with net := n, outbox := ob }
+      = { l.foldl (fun m e => m.deliverTo e.dst (.msg e.src e.msg)) m with
+          net := n, outbox := ob } := by
+  induction l generalizing m with
+  | nil => rfl
+  | cons e l ih =>
+    have hd : ({ m with net := n, outbox := ob } : Model sys).deliverTo e.dst
+        (.msg e.src e.msg) = { m.deliverTo e.dst (.msg e.src e.msg) with net := n, outbox := ob } := rfl
     rw [List.foldl_cons, List.foldl_cons, hd, ih]
 
 theorem commit_eq (p : Plan σ) (m : Model sys) (i : σ.Id) (s : Slot sys i) (j : Job sys i)
@@ -525,6 +539,214 @@ theorem coherent_stage {i : σ.Id} {j : Job sys i} {s : Slot sys i}
     rw [hm]
     simp only [List.append_assoc] at hG ⊢
     rw [hG]
+
+/-- A step written back keeps the mailboxes coherent with the messages in flight. -/
+theorem coherent_commit {i : σ.Id} {j : Job sys i} {s : Slot sys i}
+    (h1 : ({ m.setSlot i s with net := m.base i j.work } : Model sys).Coherent p [])
+    (now_ms : Nat) (hout : m.out (p.home i) = []) (hin : m.InboxHome p)
+    (hstop : (j.run m.clock).2.any Effect.isStop = true → m.Clear p i) :
+    (m.commit p i s j now_ms).Coherent p [] := by
+  obtain ⟨-, -, -, -, hsends⟩ :=
+    Slot.put_settle now_ms (j.run m.clock) s (m.setSlot i s).abs (by simp [abs]) (by simp [abs])
+      kernel_reliable
+  rw [commit_eq]
+  refine (coherent_stage h1 now_ms hout hin hstop).foldl_land (fun e he => ?_) (hin.of_inbox rfl)
+  simp only [List.mem_map, Post.mail.injEq, exists_eq_right, Plan.split, List.mem_filter] at he
+  simp [(hsends e he.1).1]
+
+theorem outHome_commit {i : σ.Id} {j : Job sys i} {s : Slot sys i} (now_ms : Nat)
+    (h : m.OutHome p) : (m.commit p i s j now_ms).OutHome p := by
+  obtain ⟨-, -, -, -, hsends⟩ :=
+    Slot.put_settle now_ms (j.run m.clock) s (m.setSlot i s).abs (by simp [abs]) (by simp [abs])
+      kernel_reliable
+  rw [commit_eq]
+  refine OutHome.of_out (m := m.stage p i s j now_ms) ?_ (foldl_land_out ..)
+  intro c e he
+  rw [stage_out] at he
+  by_cases hc : c = p.home i
+  · subst hc
+    simp only [update_self, Plan.split, List.mem_filter, decide_eq_true_eq] at he
+    exact ⟨⟨i, (hsends e he.1).1, rfl⟩, he.2⟩
+  · exact h c e (by simpa [hc] using he)
+
+/-- The cores as the free-running scheduler's model with nothing left to push: the same actors
+and ghosts. -/
+def toSched (m : Model sys) : Sched.Model sys where
+  slot := m.slot
+  out _ := []
+  queue _ := []
+  holding _ := none
+  net := m.net
+  outbox := m.outbox
+  clock := m.clock
+
+@[simp] theorem toSched_clock (m : Model sys) : m.toSched.clock = m.clock := rfl
+@[simp] theorem toSched_net (m : Model sys) : m.toSched.net = m.net := rfl
+
+theorem abs_commit (p : Plan σ) (m : Model sys) (i : σ.Id) (s : Slot sys i) (j : Job sys i)
+    (now_ms : Nat) : (m.commit p i s j now_ms).abs = (m.toSched.commit i s j now_ms).abs := by
+  rw [commit_eq, abs_foldl_land_mails]
+  have hb : m.toSched.base i j.work = m.base i j.work := by
+    cases j.work <;> rfl
+  refine SysState.ext' ?_ ?_ ?_ ?_ ?_
+  · rfl
+  · rfl
+  · simp only [abs, stage_net, Sched.Model.commit, hb]; rfl
+  · rfl
+  · rfl
+
+/-- A step of a core is the semantics' event for it: a delivery, a start or a timer. -/
+theorem step_event (henv : Reliable env) (h : m.Coherent p []) {i : σ.Id} {j : Job sys i}
+    {s : Slot sys i} (now_ms : Nat) (htake : (m.slot i).take = (.job j, s)) :
+    m.abs.step env j.work.event = some (m.commit p i s j now_ms).abs := by
+  rw [abs_commit]
+  refine Sched.Model.step_event_of_head (m := m.toSched) henv (fun src msg rest hpop => ?_)
+    now_ms htake
+  refine ⟨mailEnvs i src rest.toList ++ (mails (m.inbox (p.home i)).toList).filter (onLink src i)
+    ++ (m.sent p src).filter (onLink src i), ?_⟩
+  change (m.slot i).mail.pop? = _ at hpop
+  have h' := h src i
+  rw [Fifo.toList_of_pop? hpop, mailEnvs_msg] at h'
+  simpa using h'
+
+/-! ## The start -/
+
+/-- Start `i`, before what it sent is in its receivers' mailboxes. -/
+def bootStage (m : Model sys) (i : σ.Id) : Model sys :=
+  { m.setSlot i ((m.slot i).boot 0).1 with
+    net := (if !((m.slot i).boot 0).1.cell.up then m.net.filter (Sched.Model.keep i) else m.net)
+      ++ ((m.slot i).boot 0).2.sends
+    outbox := m.outbox ++ ((m.slot i).boot 0).2.outputs }
+
+@[simp] theorem bootStage_slot (m : Model sys) (i : σ.Id) :
+    (m.bootStage i).slot = update m.slot i ((m.slot i).boot 0).1 := rfl
+@[simp] theorem bootStage_inbox (m : Model sys) (i : σ.Id) : (m.bootStage i).inbox = m.inbox := rfl
+@[simp] theorem bootStage_out (m : Model sys) (i : σ.Id) : (m.bootStage i).out = m.out := rfl
+@[simp] theorem bootStage_clock (m : Model sys) (i : σ.Id) : (m.bootStage i).clock = m.clock := rfl
+@[simp] theorem bootStage_net (m : Model sys) (i : σ.Id) :
+    (m.bootStage i).net
+      = (if !((m.slot i).boot 0).1.cell.up then m.net.filter (Sched.Model.keep i) else m.net)
+        ++ ((m.slot i).boot 0).2.sends := rfl
+@[simp] theorem bootStage_outbox (m : Model sys) (i : σ.Id) :
+    (m.bootStage i).outbox = m.outbox ++ ((m.slot i).boot 0).2.outputs := rfl
+
+theorem bootOne_eq (m : Model sys) (i : σ.Id) :
+    m.bootOne i = ((((m.slot i).boot 0).2.sends).map Post.mail).foldl land (m.bootStage i) := by
+  rw [List.foldl_map]
+  simp only [land_mail]
+  exact (foldl_deliver_with' _ (m.setSlot i ((m.slot i).boot 0).1) _ _).symm
+
+/-- A boot stops its actor exactly when it is not up after it. -/
+theorem boot_settle (m : Model sys) (i : σ.Id) :
+    let r := (sys.actor i).recoverAt {} (m.slot i).cell.state
+    (!((m.slot i).boot 0).1.cell.up) = r.2.any Effect.isStop
+      ∧ ((m.slot i).boot 0).1.mail = (if r.2.any Effect.isStop then {} else (m.slot i).mail)
+      ∧ ∀ e ∈ ((m.slot i).boot 0).2.sends, e.src = some i
+        ∧ (r.2.any Effect.isStop = true → e.dst ≠ i) := by
+  intro r
+  obtain ⟨-, hup, -, hmail, hsends⟩ := Slot.put_settle 0 r
+    { (m.slot i) with cell := { (m.slot i).cell with up := true } }
+    { m.abs with up := update m.abs.up i true } (by simp [abs]) (by simp [abs]) kernel_reliable
+  refine ⟨?_, hmail, hsends⟩
+  change (!((Slot.put 0 r { (m.slot i) with cell := { (m.slot i).cell with up := true } }).1.cell.up))
+    = r.2.any Effect.isStop
+  split at hup
+  · next hst => rw [hup, hst]; rfl
+  · next hst => rw [hup]; simpa using hst
+
+theorem abs_bootStage (m : Model sys) (i : σ.Id) :
+    (m.bootStage i).abs =
+      { m.abs with
+        state := update m.abs.state i ((m.slot i).boot 0).1.cell.state
+        up := update m.abs.up i ((m.slot i).boot 0).1.cell.up
+        timers := update m.abs.timers i (((m.slot i).boot 0).1.cell.timers.map (·.1))
+        net := (if !((m.slot i).boot 0).1.cell.up then m.net.filter (Sched.Model.keep i) else m.net)
+          ++ ((m.slot i).boot 0).2.sends
+        outbox := m.abs.outbox ++ ((m.slot i).boot 0).2.outputs } := by
+  refine SysState.ext' ?_ ?_ ?_ ?_ ?_
+  · exact apply_update (fun _ (c : Slot sys _) => c.cell.state) m.slot i _
+  · exact apply_update (fun _ (c : Slot sys _) => c.cell.up) m.slot i _
+  · rfl
+  · exact apply_update (fun _ (c : Slot sys _) => c.cell.timers.map (·.1)) m.slot i _
+  · rfl
+
+theorem abs_bootOne (henv : Reliable env) (m : Model sys) (i : σ.Id) (hclock : m.clock = {}) :
+    (m.bootOne i).abs = m.abs.startActor env i := by
+  rw [bootOne_eq, abs_foldl_land_mails, abs_bootStage]
+  obtain ⟨hcond, -, -⟩ := boot_settle m i
+  rw [SysState.startActor]
+  obtain ⟨hset, -⟩ := Slot.put_settle 0 ((sys.actor i).recoverAt {} (m.slot i).cell.state)
+    { (m.slot i) with cell := { (m.slot i).cell with up := true } }
+    { m.abs with up := update m.abs.up i true } (by simp [abs]) (by simp [abs]) henv
+  have hrun : (sys.actor i).recoverAt { m.abs with up := update m.abs.up i true }.clock
+      ({ m.abs with up := update m.abs.up i true }.state i)
+      = (sys.actor i).recoverAt {} (m.slot i).cell.state := by
+    simp [abs, hclock]
+  rw [hrun, hset, hcond]
+  apply SysState.ext' <;> simp [abs, update_update] <;> rfl
+
+/-- Before any core runs, what each core has not posted and each inbox is empty. -/
+structure Quiet (m : Model sys) : Prop where
+  out : ∀ c, m.out c = []
+  inbox : ∀ c, (m.inbox c).toList = []
+  clock : m.clock = {}
+
+theorem bootOne_inv (m : Model sys) (i : σ.Id) (hc : m.Coherent p []) (hq : m.Quiet) :
+    (m.bootOne i).Coherent p [] ∧ (m.bootOne i).Quiet := by
+  obtain ⟨hcond, hmail, hsends⟩ := boot_settle m i
+  have hstage : (m.bootStage i).Coherent p ((((m.slot i).boot 0).2.sends).map Post.mail) := by
+    intro src dst
+    have h' := hc src dst
+    have hS : ∀ m' : Model sys, m'.out = m.out → m'.sent p src = [] := fun m' ho => by
+      cases src <;> simp [ho, hq.out]
+    simp only [hq.inbox, mails_nil, List.filter_nil, List.append_nil, hS m rfl] at h'
+    simp only [bootStage_slot, bootStage_inbox, bootStage_net, hq.inbox, mails_nil,
+      List.filter_nil, List.append_nil, mails_map_mail, List.filter_append,
+      hS (m.bootStage i) rfl]
+    by_cases hst : ((sys.actor i).recoverAt {} (m.slot i).cell.state).2.any Effect.isStop = true
+    · simp only [hcond, hst, ite_true, Sched.Model.filter_keep_onLink] at hmail ⊢
+      by_cases hd : dst = i
+      · subst hd
+        have hX : ((m.slot dst).boot 0).2.sends.filter (onLink src dst) = [] :=
+          filter_onLink_eq_nil fun e he => .inr ((hsends e he).2 hst)
+        simp [hmail, hX]
+      · simp [hd, h']
+    · simp only [hcond, hst, Bool.false_eq_true, ite_false] at hmail ⊢
+      rw [h']
+      by_cases hd : dst = i
+      · subst hd; simp [hmail]
+      · simp [hd]
+  refine ⟨?_, ?_⟩
+  · rw [bootOne_eq]
+    refine hstage.foldl_land (fun e he => ?_) (fun c e he => by simp [bootStage, hq.inbox] at he)
+    simp only [List.mem_map, Post.mail.injEq, exists_eq_right] at he
+    simp [(hsends e he).1]
+  · rw [bootOne_eq]
+    exact ⟨fun c => by simp [bootStage, hq.out], fun c => by simp [bootStage, hq.inbox],
+      by simp [bootStage, hq.clock]⟩
+
+theorem Inv.of_quiet (hc : m.Coherent p []) (hq : m.Quiet) : m.Inv p :=
+  ⟨hc, fun c e he => by simp [hq.out] at he, fun c e he => by simp [hq.inbox] at he⟩
+
+theorem init_spec (p : Plan σ) (sys : System σ) (henv : Reliable env) :
+    (init sys).abs = SysState.init sys env ∧ (init sys).Inv p := by
+  suffices h : ∀ (l : List σ.Id) (m : Model sys), m.Coherent p [] → m.Quiet →
+      (l.foldl bootOne m).abs = l.foldl (fun c i => c.startActor env i) m.abs
+        ∧ (l.foldl bootOne m).Coherent p [] ∧ (l.foldl bootOne m).Quiet by
+    obtain ⟨h1, h2, h3⟩ := h sys.boot (blank sys)
+      (fun src dst => by cases src <;> simp [blank, Slot.fresh, Mailbox.Box.toList])
+      ⟨fun _ => rfl, fun _ => rfl, rfl⟩
+    exact ⟨h1, Inv.of_quiet h2 h3⟩
+  intro l
+  induction l with
+  | nil => intro m hc hq; exact ⟨rfl, hc, hq⟩
+  | cons i l ih =>
+    intro m hc hq
+    obtain ⟨hc', hq'⟩ := bootOne_inv m i hc hq
+    obtain ⟨h1, h2⟩ := ih (m.bootOne i) hc' hq'
+    refine ⟨?_, h2⟩
+    simp only [List.foldl_cons]
+    rw [h1, abs_bootOne henv m i hq.clock]
 
 end Model
 
