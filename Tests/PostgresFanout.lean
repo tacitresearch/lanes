@@ -56,7 +56,7 @@ def live : IO (List (String × Bool)) := do
   let committed := (done.filter fun | .ok (.committed (.inl ())) => true | _ => false).length
   let tally := (← counts.read).get "all"
   let sequencers ← [calls, otherCalls].mapM fun c =>
-    IO.asTask (Lanes.block (Fanout.sequencer feed c rfl (fun _ => rfl) 3))
+    IO.asTask (Lanes.block do for _ in [0:10] do Fanout.sequencer feed c rfl (fun _ => rfl) 3)
   for t in sequencers do discard <| IO.wait t
   let numbered ← match ← (calls.call (.inr (.read (.after 0 100)))).block with
     | .committed (.inr (.events es)) => pure es

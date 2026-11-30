@@ -39,16 +39,14 @@ def reads {Q A : Type} {app : Handler Q A} (f : Feed W) {p : Program (Q ⊕ Feed
     (_queries : ∀ a, (p.queries (.inr (.read a))).isSome) : Feed.Ask → Async (Option (Feed.Answer W)) :=
   fun a => return Feed.classify (← calls.call (.inr (.read a)))
 
-/-- Number what waits, `limit` at a time, until none waits or a call does not number a full
-batch; it asks first with a read, so that with nothing written it writes nothing. -/
+/-- Number at most `limit` of what waits. It asks first with a read, so that with nothing
+written it writes nothing; what its own write numbers hints the fan-out again, so that more
+waiting is numbered at the next turn. -/
 def sequencer {Q A : Type} {app : Handler Q A} (f : Feed W) {p : Program (Q ⊕ Feed.Op) (A ⊕ Feed.Answer W)}
     (calls : Calls p) (_same : p.handler = Jobs.beside app f.handler)
     (_queries : ∀ a, (p.queries (.inr (.read a))).isSome) (limit : Nat) : Async Unit := do
-  let mut more := true
-  while more do
-    more := false
-    if Feed.waits (← calls.call (.inr (.read .waiting))) then
-      more := Feed.full limit (← calls.call (.inr (.sequence limit)))
+  if Feed.waits (← calls.call (.inr (.read .waiting))) then
+    discard <| calls.call (.inr (.sequence limit))
 
 def perform (inbox : Std.CloseableChannel (Hub.In C W)) (read : Feed.Ask → Async (Option (Feed.Answer W)))
     (delivery : Delivery C W) (o : Hub.Out C W) : IO Unit :=

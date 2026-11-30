@@ -326,7 +326,16 @@ def feedTests : List (String × Bool) :=
         [(1, 5, "b"), (2, 7, "c"), (3, 10, "a")], [2], [])),
     ("feed: an empty feed's head is 0, a sequence with nothing written numbers nothing, and an id "
       ++ "written twice aborts its transaction",
-      headEmpty == some 0 && none == some 0 && twice)]
+      headEmpty == some 0 && none == some 0 && twice),
+    ("feed: the sequencer numbers only when the store answered that an event waits",
+      Feed.waits (W := String) (A := Unit) (.committed (.inr (.waiting true)))
+        && !Feed.waits (W := String) (A := Unit) (.committed (.inr (.waiting false)))
+        && !Feed.waits (W := String) (A := Unit) (.committed (.inr (.head 1)))
+        && !Feed.waits (W := String) (A := Unit) (.committed (.inr (.events [])))
+        && !Feed.waits (W := String) (A := Unit) (.committed (.inr (.numbered 1)))
+        && !Feed.waits (W := String) (A := Unit) (.committed (.inl ()))
+        && !Feed.waits (W := String) (A := Unit) (.failed .unavailable)
+        && !Feed.waits (W := String) (A := Unit) .unknown)]
 
 namespace Sequenced
 
@@ -337,10 +346,18 @@ lanes_data inductive Req where
   | sequence (limit : Nat)
   deriving DecidableEq, Repr, Sample
 
+/-- The store gives no id twice (`Ids.Supply.given_nodup`), so a write under an id already
+written is not a call the search need try: it aborts. -/
+def fresh (id : Int64) : Txn Bool := do
+  let staged ← feed.staged.get [.int id]
+  let numbered ← feed.rows.scan { table := feed.table, limit := 10 }
+  return staged.isNone && !numbered.any (·.id == id)
+
 def handler : Handler Req Unit where
   ids := 1
   txnAt c
-    | .publish body => feed.publish (c.id 0) body
+    | .publish body => do
+      if ← fresh (c.id 0) then feed.publish (c.id 0) body else .abort "the id was given before"
     | .sequence limit => discard <| feed.sequence limit
 
 /-- The feed's events are numbered 1 to their count, none twice and none skipped. -/
@@ -350,11 +367,20 @@ def Contiguous (db : Db) : Prop :=
 
 instance : DecidablePred Contiguous := fun _ => inferInstanceAs (Decidable (_ = _))
 
+/-- Each event is numbered once: no id twice in the feed, and none both numbered and waiting. -/
+def Once (db : Db) : Prop :=
+  let ids := ((db.rows feed.table.name).filterMap feed.ofRow).map (·.id)
+  let staged := ((db.rows feed.stagedTable.name).filterMap feed.stagedOfRow).map (·.id)
+  ids.eraseDups.length = ids.length ∧ ids.all (!staged.contains ·)
+
+instance : DecidablePred Once := fun _ => inferInstanceAs (Decidable (_ ∧ _))
+
 /-- From every database of at most `rows_max` rows whose feed is contiguous, a write and a
 sequence of any batch keep it so. -/
 def found (rows_max : Nat) : Find.Report :=
   let problem := Find.Problem.of handler
-    [{ name := "the feed's events are numbered 1 to their count", holds := Contiguous }]
+    [{ name := "the feed's events are numbered 1 to their count", holds := Contiguous },
+      { name := "each event is numbered once", holds := Once }]
     feed.tables (pools := { ints := [0, 1, 2, 3], texts := ["a"] })
   Find.Problem.run { problem with rows_max }
 
@@ -362,8 +388,9 @@ end Sequenced
 
 def tests : List (String × Bool) := feedTests ++
   (let r := Sequenced.found 3
-   [(s!"feed: from every database of three rows whose events are numbered 1 to their count, a write "
-      ++ s!"and a sequence keep them so ({r.states} databases)", r.found.isNone && r.status == .passed)]) ++
+   [(s!"feed: from every database of three rows whose events are numbered 1 to their count, each "
+      ++ s!"once, a write under a fresh id and a sequence keep them so ({r.states} databases)",
+      r.found.isNone && r.status == .passed)]) ++
   let r := explore depth
   let a := explore aheadDepth aheadStart
   let t := explore staleDepth staleStart
