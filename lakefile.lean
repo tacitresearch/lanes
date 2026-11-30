@@ -146,12 +146,16 @@ lean_lib Tests where
 @[default_target]
 lean_exe lanesTest where
   root := `Tests.Main
-  needs := #[`@/lanesStopChild]
+  needs := #[`@/lanesStopChild, `@/lanesSqliteChild]
 
 /-- The process the stop test of `lanesTest` stops: a binary of its own, which imports `Lanes`
 alone, so that each start is not the initialisation of every test module. -/
 lean_exe lanesStopChild where
   root := `Tests.StopChildMain
+
+/-- A program served on SQLite as an application serves it, which `Tests/Sqlite/Store.lean` runs. -/
+lean_exe lanesSqliteChild where
+  root := `Tests.SqliteChildMain
 
 @[default_target]
 lean_exe lanesCheck where

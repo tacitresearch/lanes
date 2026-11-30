@@ -103,7 +103,7 @@ def serveHotRowsCores [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
       -- A reply is taken up once the store's call, ready or tick has returned, never inside it.
       let d ← backend { index := seat.index, cores := seat.cores, watch := seat.watch
                         close := seat.close, reply := fun r => replies.modify (·.push r)
-                        now_ms := seat.now_ms, wall_ms := seat.wall_ms }
+                        now_ms := seat.now_ms, wall_ms := seat.wall_ms, offload := seat.offload }
       let start (batch : Batch K) (qs : List Q) : BaseIO Unit := do
         let id ← nextBatch.modifyGet fun n => (n, n + 1)
         batches.modify (·.insert id batch)
