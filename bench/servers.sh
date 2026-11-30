@@ -2,7 +2,7 @@
 # shellcheck shell=bash
 
 # Every server, in the order run.sh runs them.
-ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes lanes-handler
+ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes lanes-handler lanes-handler-arrive
   lanes-io lanes-par lanes-io-par lanes-many lanes-many-par lanes-heavy lanes-heavy-par)
 
 # The servers whose routes run one transaction on PostgreSQL each. run.sh runs them when they are
@@ -64,6 +64,7 @@ server_argv() {
     lanes-heavy) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN") ;;
     lanes-heavy-par) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN" "workers=$workers") ;;
     lanes-handler) SERVER=("$bin/benchDb" "$port" "cores=$cores") ;;
+    lanes-handler-arrive) SERVER=("$bin/benchDb" "$port" "cores=$cores" arrive=cheap) ;;
     lanes-db-read|lanes-db-write|lanes-db-contend)
       SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" "cores=$cores") ;;
     lanes-db-read-runtime|lanes-db-write-runtime)

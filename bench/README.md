@@ -25,6 +25,8 @@ through the workflow.
 - `lanes-handler`: `Http.serveCalls` on `Postgres.Database` with a handler whose transaction has no operation
   (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
   loops (`Http.serveCores`), `CORES` of them.
+- `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
+  thread for every request: the cost of work in IO before a request.
 - `lanes-io`: `lanes` with its connections on `IO_THREADS` threads of the server's own
   (`ServerConfig.ioThreads`).
 - `lanes-par`: `lanes` on `WORKERS` workers (`Runtime.Config.workers`). It has one actor, so it
