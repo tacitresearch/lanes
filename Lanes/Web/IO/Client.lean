@@ -109,20 +109,41 @@ structure Config where
   too. -/
   acceptGzip : Bool := true
 
+private def onThread {α : Type} (work : IO α) : Async α := do
+  -- Lean never updates in place a value held across an `await`, as an `Async` loop's state is.
+  match ← Async.ofIOTask (IO.asTask work (prio := .dedicated)) with
+  | .ok a => return a
+  | .error e => throw e
+
+private def recvNow (socket : TCP.Socket.Client) : IO (Option ByteArray) := do
+  -- An `Async` run by `.block` whose result is discarded may not wait (issue #583).
+  match ← IO.wait (← socket.native.recv? 65536).result? with
+  | some (.ok arrived) => return arrived
+  | some (.error e) => throw e
+  | none => throw (IO.userError "the read was dropped")
+
+private def sendNow (socket : TCP.Socket.Client) (bytes : ByteArray) : IO Unit := do
+  if bytes.isEmpty then return
+  match ← IO.wait (← socket.native.send #[bytes]).result? with
+  | some (.ok ()) => return
+  | some (.error e) => throw e
+  | none => throw (IO.userError "the send was dropped")
+
 private def converse (socket : TCP.Socket.Client) (address : Std.Net.SocketAddress)
     (request : ByteArray)
     (read : Response.Reader → ByteArray → Bool → Reading Response × Response.Reader) :
     Async (Option Response) := do
   socket.connect address
   socket.send request
-  let mut reader : Response.Reader := {}
-  repeat
-    let arrived ← socket.recv? 65536
-    let (reading, now) := read reader (arrived.getD .empty) arrived.isNone
-    reader := now
-    if let .done answer := reading then
-      return answer
-  return none
+  onThread do
+    let mut reader : Response.Reader := {}
+    repeat
+      let arrived ← recvNow socket
+      let (reading, now) := read reader (arrived.getD .empty) arrived.isNone
+      reader := now
+      if let .done answer := reading then
+        return answer
+    return none
 
 /-- Over TLS: the handshake, the request, then what is decrypted until the answer is whole. Only
 the server's `close_notify` ends the response: a connection that ends without it may have been
@@ -143,19 +164,20 @@ private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAd
     session.feed arrived
   session.write request
   flush
-  let mut reader : Response.Reader := {}
-  repeat
-    let arrived ← socket.recv? 65536
-    if let some bytes := arrived then session.feed bytes
-    let piece ← session.readAll
-    flush
-    let (reading, now) := read reader piece (← session.closed)
-    reader := now
-    if let .done answer := reading then
-      try session.shutdown; flush catch _ => pure ()
-      return answer
-    if arrived.isNone then return none
-  return none
+  onThread do
+    let mut reader : Response.Reader := {}
+    repeat
+      let arrived ← recvNow socket
+      if let some bytes := arrived then session.feed bytes
+      let piece ← session.readAll
+      sendNow socket (← session.take)
+      let (reading, now) := read reader piece (← session.closed)
+      reader := now
+      if let .done answer := reading then
+        try session.shutdown; sendNow socket (← session.take) catch _ => pure ()
+        return answer
+      if arrived.isNone then return none
+    return none
 
 private def resolve (call : Call) : Async (Option Std.Net.SocketAddress) := do
   if let some addr := Std.Net.IPv4Addr.ofString call.host then return some (.v4 ⟨addr, call.port⟩)
