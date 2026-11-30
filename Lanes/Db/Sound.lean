@@ -889,10 +889,6 @@ theorem Op.onRows_sub (o : Op) (rows : List Row) :
       · exact .inl (List.mem_filter.mp hx).1
   | delete t k => exact .inl (List.mem_filter.mp hx).1
 
-/-- Every row of the table that reads back is a value `P` admits. -/
-def TableOf.Every {α : Type} (t : TableOf α) (P : α → Prop) (db : Db) : Prop :=
-  ∀ x ∈ db.rows t.table.name, ∀ a, t.ofRow x = some a → P a
-
 /-- An operation on the table, or on another one, that writes only values `P` admits keeps every
 row of the table admitted. -/
 theorem TableOf.every_apply {α : Type} (t : TableOf α) {P : α → Prop} (o : Op)

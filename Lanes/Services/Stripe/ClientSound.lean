@@ -41,8 +41,9 @@ theorem call_key (a : Account) (key : String) (c : Create) :
     (call a key c).request.header? keyHeader = some key := by
   simp [call, Request.header?, keyHeader]
 
-/-- Two jobs never share an idempotency key, of one application or of two. -/
-theorem jobKey_injective {a b : Name} {i j : Int64} (h : jobKey a i = jobKey b j) :
+/-- Two runs never share an idempotency key, of one job or of two, of one application or of
+two. -/
+theorem jobKey_injective {a b : Name} {i j : Db.Jobs.Run} (h : jobKey a i = jobKey b j) :
     a = b ∧ i = j := by
   have := congrArg keyPayload.decode h
   simpa [jobKey, keyPayload.decode_encode] using this

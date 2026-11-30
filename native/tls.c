@@ -119,21 +119,28 @@ static lean_obj_res lanes_tls_error(SSL *ssl, const char *what) {
 
 static lean_obj_res lanes_tls_unit(void) { return lean_io_result_mk_ok(lean_box(0)); }
 
-/* A session with the server `host`, an IP address when `ip`, whose certificate must chain to
-   one in the PEM file `trust`, and be for `host` when `check`; offering the ALPN protocols
-   `alpn`, in the form TLS sends them, if there are any. */
-LEAN_EXPORT lean_obj_res lanes_tls_new(b_lean_obj_arg trust, b_lean_obj_arg host, uint8_t ip,
-                                       uint8_t check, b_lean_obj_arg alpn) {
+/* The certificates of the PEM file `trust`, read once, for client sessions to chain to. */
+LEAN_EXPORT lean_obj_res lanes_tls_trusted(b_lean_obj_arg trust) {
     pthread_once(&lanes_tls_once, lanes_tls_register);
     ERR_clear_error();
-    const char *name = lean_string_cstr(host);
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-    SSL *ssl = NULL;
-    if (ctx && SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL)
-        && SSL_CTX_load_verify_locations(ctx, lean_string_cstr(trust), NULL) == 1)
-        ssl = SSL_new(ctx);
-    if (ctx) SSL_CTX_free(ctx);
-    if (!ssl) return lanes_tls_error(NULL, "trust store");
+    if (!ctx || !SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL)
+        || SSL_CTX_load_verify_locations(ctx, lean_string_cstr(trust), NULL) != 1) {
+        if (ctx) SSL_CTX_free(ctx);
+        return lanes_tls_error(NULL, "trust store");
+    }
+    return lean_io_result_mk_ok(lean_alloc_external(lanes_tls_identity_class, ctx));
+}
+
+/* A session with the server `host`, an IP address when `ip`, whose certificate must chain to
+   one of `trusted`, and be for `host` when `check`; offering the ALPN protocols `alpn`, in the
+   form TLS sends them, if there are any. It reads no file. */
+LEAN_EXPORT lean_obj_res lanes_tls_new(b_lean_obj_arg trusted, b_lean_obj_arg host, uint8_t ip,
+                                       uint8_t check, b_lean_obj_arg alpn) {
+    ERR_clear_error();
+    const char *name = lean_string_cstr(host);
+    SSL *ssl = SSL_new(lean_get_external_data(trusted));
+    if (!ssl) return lanes_tls_error(NULL, "session");
     SSL_set_verify(ssl, SSL_VERIFY_PEER, NULL);
     X509_VERIFY_PARAM *param = SSL_get0_param(ssl);
     X509_VERIFY_PARAM_set_hostflags(param, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);

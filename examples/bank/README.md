@@ -7,7 +7,7 @@ message in flight.
 ```bash
 cd examples/bank
 lake build      # the bank and its proofs
-lake test       # the model checks, and the lost credit found
+lake test       # the model checks, the lost credit found, and the search for an overdraft
 ```
 
 **The balances last only until the process restarts.** Every account is an actor, and an actor's
@@ -31,3 +31,4 @@ session in progress or a coordination; the bank is the smallest example of that 
 | No balance is ever negative | `Bank.balance_nonneg`, gated in `Bank/Proofs/Axioms.lean` |
 | Money is conserved, counting credits in flight, for any number of accounts, in an environment that loses, duplicates and crashes nothing; also when the process restarts | `Bank.money_conserved`, `Bank.money_conserved_restarts` |
 | Over links that lose messages, the checker finds the dropped credit | `Check.lean`, run by `lake test` |
+| No step or restart from a small balance not negative, reachable or not, leaves a negative one; an account that lets a transfer overdraw it by one is found | `Check.lean`, the search of `Lanes/Testing/FindActor.lean` |

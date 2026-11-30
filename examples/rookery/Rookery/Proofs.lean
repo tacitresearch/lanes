@@ -46,9 +46,6 @@ def WrittenOk {α : Type} (t : TableOf α) (P : α → Prop) (o : Op) : Prop :=
 def failuresT : TableOf Auth.Rows.AttemptsRow := Auth.Rows.Failures.table config.failures
 def sessionsT : TableOf Auth.Rows.SessionRow := Auth.Rows.Sessions.table config.sessions
 
-/-- A window holds no more than `maxPerWindow` posts. -/
-def Window.Within (w : Window) : Prop := w.count.toInt ≤ config.maxPerWindow
-
 /-- An operation a request made as `n` may ask: on a table of the schema; a write to a member's
 table under a key that names `n`; a window it writes within its bound, and failed log-ins within
 theirs. -/
@@ -449,11 +446,8 @@ theorem others_kept (c : Handler.Ctx 1) (a : Ask) {db : Db} {r : Response} {db' 
   · exact Txn.All.others (hg.mono fun _ h hn => ⟨(h.failures hn).1, (h.failures hn).2.1⟩) h hx
   · exact Txn.All.others (hg.mono fun _ h => h.keys) h hx
 
-/-- The bounds a member's rows keep: no window holds more than `maxPerWindow` posts, and no
-account has more than `maxFailures` failed log-ins, one with that many being locked. -/
-def Bounded (db : Db) : Prop :=
-  windows.Every (Window.Within config) db ∧
-    (failuresT config).Every (fun a => Auth.Attempts.Bounded config.maxFailures a.attempts) db
+/-- The bounds a member's rows keep. -/
+def Bounded (db : Db) : Prop := WindowsWithin config db ∧ FailuresBounded config db
 
 /-- An operation that writes to the table of `t` only values `P` admits keeps every row of it
 admitted. -/
