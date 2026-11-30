@@ -38,6 +38,7 @@ public import Lanes.Db.Columns
 public import Lanes.Db.Contract
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
+public import Lanes.Db.Memory
 public import Lanes.Db.Model
 public import Lanes.Db.Once
 public import Lanes.Db.Program
@@ -64,8 +65,10 @@ public import Lanes.Lib.Encoding.Json
 public import Lanes.Lib.File
 public import Lanes.Lib.Log
 public import Lanes.Lib.Metrics
+public import Lanes.Lib.Net.Channel
 public import Lanes.Lib.Net.Deadline
 public import Lanes.Lib.Net.Ip
+public import Lanes.Lib.Net.IO.Channel
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Loop
 public import Lanes.Lib.Net.IO.Tls

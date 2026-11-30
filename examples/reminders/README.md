@@ -32,8 +32,8 @@ GOOGLE_CLIENT_ID=… GOOGLE_CLIENT_SECRET=… REMINDERS_MEMBERS=ada@example.com 
   another origin, is refused. The key is in a file (`REMINDERS_KEY_FILE`), made at the first
   start, so a session outlives a restart.
 - `Reminders/Serve.lean` serves the relay with each request's transaction run on PostgreSQL by
-  the typed store's driver (`Postgres.Typed.serve`), and starts the worker, whose attempts are `POST`s of the text with `reminder-` and the job's
-  id in `Idempotency-Key`, the same on every attempt, cut off at the attempt's deadline. It
+  the typed store's driver (`Postgres.Typed.serve`), and starts the worker, whose attempts are `POST`s of the text with `reminder`, the job's
+  id and the run's number in `Idempotency-Key`, the same on every attempt, cut off at the attempt's deadline. It
   decides nothing.
 - The sign-in itself is Lanes' (`Lanes/Web/IO/SignIn.lean`), done where a request arrives;
   then the time it arrived is written into it (`Web.stamp`). The worker takes the time from
