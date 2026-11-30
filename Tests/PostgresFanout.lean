@@ -27,7 +27,7 @@ def migration : String × String :=
     ++ "CREATE TABLE lanes_events_staged (id bigint NOT NULL PRIMARY KEY, body text COLLATE \"C\" NOT NULL);\n"
     ++ "CREATE RULE lanes_events_notify AS ON INSERT TO lanes_events DO ALSO NOTIFY lanes_events;\n"
     ++ "CREATE RULE lanes_events_staged_notify AS ON INSERT TO lanes_events_staged DO ALSO NOTIFY lanes_events;\n"
-    ++ "CREATE SEQUENCE IF NOT EXISTS lanes_events_ids AS bigint INCREMENT BY 64 MINVALUE 1 NO CYCLE;\n")
+    ++ "CREATE SEQUENCE lanes_events_ids AS bigint INCREMENT BY 64 MINVALUE 1 NO CYCLE;\n")
 
 def ids : Sql.Sequence := { name := "lanes_events_ids", block := 64 }
 
@@ -35,7 +35,7 @@ def live : IO (List (String × Bool)) := do
   let some (host, port) ← server | return ← Lanes.Testing.skip "postgres fanout" .postgres
   let some channel := Listen.Channel.of? "lanes_events" | return [("postgres fanout: the channel", false)]
   let cfg := config host port "lanes_trust" none
-  let errors ← (Typed.reset cfg feed.tables [migration.1]).block
+  let errors ← (Typed.reset cfg feed.tables [migration.1] [ids]).block
   unless errors.isEmpty do return [(s!"postgres fanout: reset: {errors}", false)]
   let counts ← Counts.new
   let pool ← Pool.new cfg { max := 8 }

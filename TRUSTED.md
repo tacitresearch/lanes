@@ -843,7 +843,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The fan-out's runner and its hint
 
-`Lanes/Web/IO/Fanout.lean`, 119 lines\
+`Lanes/Web/IO/Fanout.lean`, 134 lines\
 `Lanes/Lib/Net/IO/Hint.lean`, 49 lines
 
 - **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of
