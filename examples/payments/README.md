@@ -89,7 +89,7 @@ not valid. PostgreSQL is named by libpq's variables (`PGHOST`, `PGPORT`, `PGUSER
   reordered, where a webhook overtakes the answer that made its payment; with a message handed
   over twice and messages reordered; and with a restart and calls to the store failed and not
   answered, where a call is answered failed. Each fails unless its faults fired and its witnesses
-  were reached. `lake exe check --large` runs the last three at wider bounds, nightly.
+  were reached. `lake exe check --large` runs the last three at wider bounds, nightly, the duplicate one on an ordered link.
 - Tested over HTTP on a database in memory (`Http.Loopback`): an order placed twice under its
   key, refused under another; webhooks forged, late, repeated, of another amount, about no
   order, and about another shop's payment for an order of the same number.

@@ -222,7 +222,10 @@ def small : List Faults := [restartOnly, crashing, repeating, storeFailing]
 
 def large : List Faults :=
   [ { crashing with statuses := [.succeeded, .requiresPaymentMethod] },
-    { repeating with refusals := everyRefusal, statuses := [.succeeded, .requiresPaymentMethod] },
+    { repeating with
+        name := "with one message handed over twice on an ordered link, and no crash, restart, loss or failed call"
+        env := { link := fun _ _ => { duplicating := true } }, reorders := false
+        refusals := everyRefusal, statuses := [.succeeded, .requiresPaymentMethod] },
     { storeFailing with refusals := everyRefusal } ]
 
 def checked (f : Faults) : List Lanes.Testing.Result :=
