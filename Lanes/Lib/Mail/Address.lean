@@ -95,7 +95,7 @@ def wideSpace (c : Char) : Bool := 128 ≤ c.toNat && Unicode.generalCategory c 
 /-- A character shown as nothing: Default_Ignorable_Code_Point, each `joiner` among them, or
 U+2800, a Braille pattern of no dots. -/
 def blankForm (c : Char) : Bool :=
-  128 ≤ c.toNat && (Unicode.defaultIgnorable c || c == '\u2800')
+  Unicode.defaultIgnorable c || c == '\u2800'
 
 /-- A character with which an address is shown as another address. -/
 def disguise (c : Char) : Bool := blankForm c || wideSpace c || separatorForm c
