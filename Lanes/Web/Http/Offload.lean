@@ -16,10 +16,10 @@ decisions that `Lanes/Web/IO/Cores.lean` performs, and their spec as a world (`W
 
 namespace Lanes.Http.Offload
 
-/-- The calls whose work runs, counted across every core: one more is allowed while fewer than
-`max` run. -/
-def take (max running : Nat) : Option Nat :=
-  if running < max then some (running + 1) else none
+/-- The calls whose work runs, counted across every core: one more is allowed while the server
+has not stopped and fewer than `max` run. -/
+def take (stopped : Bool) (max running : Nat) : Option Nat :=
+  if !stopped && running < max then some (running + 1) else none
 
 /-- A core's calls whose requests wait, each by the number it was given, with what waits for
 it. -/
@@ -80,6 +80,8 @@ structure World where
   pool : Pool Nat := {}
   /-- The calls whose work still runs, whether or not their request still waits. -/
   running : List Nat := []
+  /-- What the calls whose work ended gave, in order, which the core has not yet taken. -/
+  landed : List (Nat × Outcome Unit Unit) := []
   stopped : Bool := false
   arrived : Nat := 0
   /-- Answered `503` with no call started: at the bound, or after the stop. -/
@@ -93,29 +95,35 @@ structure World where
   served : List Nat := []
 
 inductive Event where
-  | arrive
-  /-- A call's work is done, with `outcome`, and its thread ends: any number, one running or
-  not, as a late or doubled delivery would give. -/
+  /-- A request arrives while the other cores run `others` calls' work. -/
+  | arrive (others : Nat)
+  /-- A call's work is done with `outcome`, and its thread gives back its place: any number,
+  one running or not. -/
   | done (id : Nat) (outcome : Outcome Unit Unit)
+  /-- The core takes the first result that landed: its request, if it still waits, is served. -/
+  | land
   /-- A call's request waits past its deadline: any number. -/
   | expire (id : Nat)
   | stop
   deriving DecidableEq, Repr
 
 def step (max : Nat) (w : World) : Event → World
-  | .arrive =>
+  | .arrive others =>
     let request := w.arrived
     let w := { w with arrived := w.arrived + 1 }
-    if w.stopped then { w with refused := w.refused + 1, served := request :: w.served }
-    else match take max w.running.length with
-      | none => { w with refused := w.refused + 1, served := request :: w.served }
-      | some _ =>
-        let (id, pool) := start request w.pool
-        { w with pool, running := id :: w.running }
+    match take w.stopped max (others + w.running.length) with
+    | none => { w with refused := w.refused + 1, served := request :: w.served }
+    | some _ =>
+      let (id, pool) := start request w.pool
+      { w with pool, running := id :: w.running }
   | .done id outcome =>
     if id ∉ w.running then w
-    else
-      let w := { w with running := w.running.erase id }
+    else { w with running := w.running.erase id, landed := w.landed ++ [(id, outcome)] }
+  | .land =>
+    match w.landed with
+    | [] => w
+    | (id, outcome) :: rest =>
+      let w := { w with landed := rest }
       match finish id w.pool with
       | (none, _) => w
       | (some request, pool) =>
@@ -133,7 +141,8 @@ def step (max : Nat) (w : World) : Event → World
     { w with pool, stopped := true, answered := w.answered + waiting.length
              served := waiting.reverse ++ w.served }
 
-/-- At most `max` calls' work runs. -/
+/-- At most `max` of the core's calls' work runs; across the cores the one count of `take`
+bounds them. -/
 def World.Bounded (max : Nat) (w : World) : Prop :=
   w.running.length ≤ max
 
@@ -142,11 +151,10 @@ or expired. -/
 def World.Counted (w : World) : Prop :=
   w.arrived = w.refused + w.pool.flying.length + w.entered + w.answered + w.expired
 
-/-- Each call has its own number, below every number not yet given, and a call whose request
-waits still runs. -/
+/-- Each call has its own number, below every number not yet given. -/
 def World.Fresh (w : World) : Prop :=
   (w.pool.flying.map (·.1)).Nodup ∧ w.running.Nodup ∧ (∀ id ∈ w.running, id < w.pool.next)
-    ∧ ∀ id ∈ w.pool.flying.map (·.1), id ∈ w.running
+    ∧ ∀ id ∈ w.pool.flying.map (·.1), id < w.pool.next
 
 /-- Each request is waited for by one call at most or served once at most, never both, and
 only after it arrived: no request is given another's result. -/

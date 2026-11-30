@@ -442,10 +442,10 @@ work runs across the cores: one more, and one after the stop, is answered `503`.
 thread is given the request and the call's number, and none of the core's state. -/
 def offload (core : Core Q A) (work : Request → IO (Except Response Request)) (request : Request)
     (answer : Response → BaseIO Unit) : BaseIO Unit := do
-  if ← core.stopped.get then return ← answer busy
+  let stopped ← core.stopped.get
   let max := core.config.arriving_max
   let taken ← core.shared.arriving.modifyGet fun n =>
-    match Offload.take max n with
+    match Offload.take stopped max n with
     | some n => (true, n)
     | none => (false, n)
   unless taken do return ← answer busy
@@ -461,8 +461,10 @@ def offload (core : Core Q A) (work : Request → IO (Except Response Request)) 
   discard <| IO.asTask (prio := .dedicated) do
     let result ← (work request).toBaseIO
     landed.modify (·.push (id, result))
-    discard <| Loop.give waker 0
+    -- Given back before the wake, so a request the result's answer lets the client send finds
+    -- the place free.
     arriving.modify (· - 1)
+    discard <| Loop.give waker 0
     release holders wake waker
 
 def submit (core : Core Q A) (request : Request) (answer : Response → BaseIO Unit) :

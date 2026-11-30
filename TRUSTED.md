@@ -94,7 +94,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 882 lines\
+`Lanes/Web/IO/Cores.lean`, 884 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 331 lines
@@ -126,7 +126,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     call's number and the wake pipe, and none of the core's state. The cores count the calls
     whose work runs in one count, `Cores.Shared.arriving`, taken as `Offload.take` decides by
     one atomic `modifyGet` and given back by the call's thread once its work ends. The thread
-    writes its result to the core's `landed` and wakes the core through the pipe. The pipe is
+    writes its result to the core's `landed`, gives back its place, then wakes the core through
+    the pipe. A call's deadline is the moment it starts and `requestTimeout_ms`. The pipe is
     closed by the last of the core and the calls' threads to let it go, so no write reaches a
     closed or reused descriptor. The core starts, finishes, drops at the stop, expires and
     classifies each call as `Offload`'s functions decide, and takes every result at each turn.

@@ -6,8 +6,9 @@ import Lanes
 
 /-!
 A core's calls of work that runs off its thread, in their spec's world (`Http.Offload.step`):
-requests arrive, a call's work ends with any outcome for any number, a request waits past its
-deadline for any number, and the server stops, at any moment. Over every sequence of events
+requests arrive while the other cores run any number of calls, a call's work ends with any
+outcome for any number, the core takes a result later, a request waits past its deadline for
+any number, and the server stops, at any moment. Over every sequence of events
 the calls whose work runs stay within the bound, every request is counted, each call keeps its
 own number, each request is served once at most and with its own call's result, and none waits
 after the stop; the sequences reach each kind of answer.
@@ -20,7 +21,7 @@ open Lanes.Http.Offload
 def max : Nat := 2
 
 def events : List Event :=
-  [.arrive, .stop] ++ (List.range 2).flatMap fun id =>
+  [.arrive 0, .arrive 1, .land, .stop] ++ (List.range 2).flatMap fun id =>
     [.done id (.enter ()), .done id (.answer ()), .done id .failed, .expire id]
 
 def ok (w : World) : Bool :=
@@ -29,10 +30,12 @@ def ok (w : World) : Bool :=
   w.running.length ≤ max
     && w.arrived == w.refused + w.pool.flying.length + w.entered + w.answered + w.expired
     && keys.eraseDups.length == keys.length && w.running.eraseDups.length == w.running.length
-    && w.running.all (· < w.pool.next) && keys.all (w.running.contains ·)
+    && w.running.all (· < w.pool.next) && keys.all (· < w.pool.next)
     && waiting.eraseDups.length == waiting.length && waiting.all (· < w.arrived)
     && (!w.stopped || w.pool.flying.isEmpty)
-    && (w.running.foldl (fun w id => step max w (.done id .failed)) w).running.isEmpty
+    && (let w := w.running.foldl (fun w id => step max w (.done id .failed)) w
+        let w := (List.range w.landed.length).foldl (fun w _ => step max w .land) w
+        w.running.isEmpty && w.landed.isEmpty)
 
 /-- The witnesses: a refusal at the bound and one after the stop, a delivery for no call
 running, one for a call whose request no longer waits, each outcome, an expiry, and requests
@@ -46,22 +49,29 @@ def answered : Nat := 32
 def failed : Nat := 64
 def expired : Nat := 128
 def atStop : Nat := 256
+def byOthers : Nat := 512
 
 def reached (w : World) : Event → Nat
-  | .arrive =>
-    if w.stopped then afterStop else if (take max w.running.length).isNone then atBound else 0
-  | .done id outcome =>
-    if !w.running.contains id then stale
-    else if (w.pool.flying.lookup id).isNone then late
-    else match classify outcome with
-      | .enter _ => entered
-      | .answer _ => answered
-      | .fail => failed
+  | .arrive others =>
+    if w.stopped then afterStop
+    else if (take false max (others + w.running.length)).isNone then
+      if w.running.length < max then byOthers ||| atBound else atBound
+    else 0
+  | .done id _ => if !w.running.contains id then stale else 0
+  | .land =>
+    match w.landed with
+    | [] => 0
+    | (id, outcome) :: _ =>
+      if (w.pool.flying.lookup id).isNone then late
+      else match classify outcome with
+        | .enter _ => entered
+        | .answer _ => answered
+        | .fail => failed
   | .expire id => if (w.pool.flying.lookup id).isSome then expired else 0
   | .stop => if !w.pool.flying.isEmpty then atStop else 0
 
 def all : Nat := atBound ||| afterStop ||| stale ||| late ||| entered ||| answered ||| failed
-  ||| expired ||| atStop
+  ||| expired ||| atStop ||| byOthers
 
 /-- Whether every state of every sequence of `depth` events is `ok` and none enters after the
 stop, and the witnesses the sequences reach. -/
@@ -81,11 +91,16 @@ def tests : List (String × Bool) :=
       ++ "request is counted, each call keeps its own number, each request is served once at "
       ++ "most and with its own call's result, none waits after the stop and none enters, and the "
       ++ "end of every call's work frees every slot", good),
-    ("offload: the sequences reach a refusal at the bound and after the stop, a delivery for no "
-      ++ "call running and one whose request was answered, each outcome, an expiry, and "
-      ++ "requests answered at the stop", seen == all),
-    ("offload: a call is taken below the bound, and at it and past it refused",
-      take 2 1 == some 2 && take 2 2 == none && take 2 3 == none && take 0 0 == none),
+    ("offload: the sequences reach a refusal at the bound, one while the other cores' calls fill "
+      ++ "it, and one after the stop, a delivery for no call running and a result whose request "
+      ++ "was answered, each outcome, an expiry, and requests answered at the stop", seen == all),
+    ("offload: a call is taken below the bound, and at it, past it and after the stop refused",
+      take false 2 1 == some 2 && take false 2 2 == none && take false 2 3 == none
+        && take false 0 0 == none && take true 2 0 == none),
+    ("offload: the work's request, its answer and its error are each the outcome they name",
+      outcome (.ok (.ok 1) : Except Unit (Except String Nat)) == .enter 1
+        && outcome (.ok (.error "no") : Except Unit (Except String Nat)) == .answer "no"
+        && (outcome (.error () : Except Unit (Except String Nat))) == .failed),
     ("offload: the calls past their deadline are those due at or before now",
       overdue 10 ({ flying := [(0, ((), 9)), (1, ((), 10)), (2, ((), 11))] } : Pool (Unit × Nat))
         == [0, 1]) ]

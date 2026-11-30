@@ -29,8 +29,9 @@ def arrive (held : IO.Promise Unit) (started : IO.Ref Nat) (request : Request) :
   | _ => return .ok request
 
 def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (arriving_max : Nat)
-    (tick_ms : Nat := 25) (cores : Nat := 1) (requestTimeout_ms : Nat := 5000) : IO Running := do
-  serveCores bridge (backend (← IO.mkRef []) (← IO.Promise.new))
+    (tick_ms : Nat := 25) (cores : Nat := 1) (requestTimeout_ms : Nat := 5000)
+    (calls : Option (IO.Ref (List Q)) := none) : IO Running := do
+  serveCores bridge (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new))
     { port := 0, cores, arriving_max, tick_ms, gate := { requestTimeout_ms } }
     (arrive := some (arrive held started))
 
@@ -105,20 +106,22 @@ result, when it comes, is dropped. -/
 def overdue : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef 0
-  let server ← serve held started 2 (requestTimeout_ms := 300)
+  let calls ← IO.mkRef []
+  let server ← serve held started 2 (requestTimeout_ms := 300) (calls := some calls)
   let some port := server.port | return [("offload: the server reports its port", false)]
   let before ← IO.monoMsNow
   let answer ← (get port "slow").toBaseIO
   let took ← IO.monoMsNow
   held.resolve ()
-  IO.sleep 100
+  IO.sleep 300
+  let entered ← calls.get
   let after ← (get port "abort").toBaseIO
   server.stop.block
   return [
     ("offload: a request whose work runs past requestTimeout_ms is answered 504 near it, and the "
-      ++ "late result is dropped",
+      ++ "late result is dropped: nothing reaches the store",
       says answer 504 "the system did not answer in time\n" && took - before < 2000
-        && says after 504 "unknown\n") ]
+        && entered.isEmpty && says after 504 "unknown\n" && (← calls.get) == [false]) ]
 
 /-- `arriving_max` bounds the calls across the cores: with 1 and two cores, a call on either
 core while one runs is refused, and with 0 every request is. -/

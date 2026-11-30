@@ -12,10 +12,11 @@ public import Lanes.Web.Http.Offload
 
 namespace Lanes.Http.Offload
 
-/-- A call is taken exactly while fewer than `max` run. -/
-theorem take_isSome (max running : Nat) : (take max running).isSome ↔ running < max := by
+/-- A call is taken exactly while the server has not stopped and fewer than `max` run. -/
+theorem take_isSome (stopped : Bool) (max running : Nat) :
+    (take stopped max running).isSome ↔ stopped = false ∧ running < max := by
   unfold take
-  split <;> simp_all
+  cases stopped <;> split <;> simp_all
 
 /-- `finish` gives back for a call what `start` was given for it. -/
 theorem finish_start (waiter : α) (p : Pool α) :
@@ -101,68 +102,57 @@ def World.Sound (max : Nat) (w : World) : Prop :=
 theorem World.sound_start (max : Nat) : ({} : World).Sound max := by
   simp [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
 
-private theorem sound_arrive (max : Nat) (w : World) (h : w.Sound max) :
-    (step max w .arrive).Sound max := by
-  obtain ⟨bounded, counted, ⟨knd, rnd, rlt, krun⟩, ⟨ond, olt⟩, stopped⟩ := h
+private theorem sound_served {w : World} {r : Nat}
+    (ond : (w.pool.flying.map (·.2) ++ w.served).Nodup)
+    (olt : ∀ x ∈ w.pool.flying.map (·.2) ++ w.served, x < w.arrived) (hr : r = w.arrived) :
+    (w.pool.flying.map (·.2) ++ r :: w.served).Nodup
+      ∧ ∀ x ∈ w.pool.flying.map (·.2) ++ r :: w.served, x < w.arrived + 1 := by
+  subst hr
   have fresh : w.arrived ∉ w.pool.flying.map (·.2) ++ w.served := fun m => by
     have := olt _ m; omega
-  have lt' : ∀ r ∈ w.pool.flying.map (·.2) ++ w.served, r < w.arrived + 1 := fun r m => by
-    have := olt r m; omega
-  have notRun : w.pool.next ∉ w.running := fun m => by have := rlt _ m; omega
-  by_cases hs : w.stopped = true
-  · simp only [step, hs, ↓reduceIte]
+  refine ⟨List.perm_middle.nodup_iff.mpr (List.nodup_cons.mpr ⟨fresh, ond⟩), fun x m => ?_⟩
+  rcases List.mem_cons.mp (List.perm_middle.mem_iff.mp m) with rfl | m
+  · omega
+  · have := olt x m; omega
+
+private theorem sound_arrive (max others : Nat) (w : World) (h : w.Sound max) :
+    (step max w (.arrive others)).Sound max := by
+  obtain ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩ := h
+  cases ht : take w.stopped max (others + w.running.length) with
+  | none =>
+    simp only [step, ht]
     dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
-    refine ⟨bounded, by simp only [World.Counted] at *; omega, ⟨knd, rnd, rlt, krun⟩, ?_, ?_⟩
-    · refine ⟨?_, ?_⟩
-      · exact List.perm_middle.nodup_iff.mpr (List.nodup_cons.mpr ⟨fresh, ond⟩)
-      · intro r m
-        rcases List.mem_append.mp m with m | m
-        · exact lt' r (List.mem_append_left _ m)
-        · rcases List.mem_cons.mp m with rfl | m
-          · omega
-          · exact lt' r (List.mem_append_right _ m)
-    · exact fun _ => stopped hs
-  · simp only [Bool.not_eq_true] at hs
-    simp only [step, hs, Bool.false_eq_true, ↓reduceIte]
+    exact ⟨bounded, by simp only [World.Counted] at *; omega, ⟨knd, rnd, rlt, klt⟩,
+      sound_served ond olt rfl, stopped⟩
+  | some n =>
+    have ⟨hs, room⟩ := (take_isSome w.stopped max (others + w.running.length)).mp (by simp [ht])
+    simp only [step, ht, start]
     dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
-    cases ht : take max w.running.length with
-    | none =>
-      simp only
-      refine ⟨bounded, by simp only [World.Counted] at *; omega, ⟨knd, rnd, rlt, krun⟩, ?_, ?_⟩
-      · refine ⟨List.perm_middle.nodup_iff.mpr (List.nodup_cons.mpr ⟨fresh, ond⟩), ?_⟩
-        intro r m
-        rcases List.mem_append.mp m with m | m
-        · exact lt' r (List.mem_append_left _ m)
-        · rcases List.mem_cons.mp m with rfl | m
-          · omega
-          · exact lt' r (List.mem_append_right _ m)
-      · simp
-    | some n =>
-      have room : w.running.length < max := (take_isSome max _).mp (by simp [ht])
-      simp only [start]
-      refine ⟨?_, ?_, ⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_⟩, ?_⟩
-      · simp only [List.length_cons]; omega
-      · simp only [World.Counted, List.length_cons] at *; omega
-      · simp only [List.map_cons, List.nodup_cons]
-        exact ⟨fun m => notRun (krun _ m), knd⟩
-      · exact List.nodup_cons.mpr ⟨notRun, rnd⟩
-      · intro id m
-        rcases List.mem_cons.mp m with rfl | m
-        · omega
-        · have := rlt id m; omega
-      · intro id m
-        simp only [List.map_cons, List.mem_cons] at m ⊢
-        rcases m with rfl | m
-        · exact .inl rfl
-        · exact .inr (krun id m)
-      · simp only [List.map_cons, List.cons_append, List.nodup_cons]
-        exact ⟨fresh, ond⟩
-      · intro r m
-        simp only [List.map_cons, List.cons_append, List.mem_cons] at m
-        rcases m with rfl | m
-        · omega
-        · exact lt' r m
-      · simp
+    have notRun : w.pool.next ∉ w.running := fun m => by have := rlt _ m; omega
+    have notKey : w.pool.next ∉ w.pool.flying.map (·.1) := fun m => by have := klt _ m; omega
+    have fresh : w.arrived ∉ w.pool.flying.map (·.2) ++ w.served := fun m => by
+      have := olt _ m; omega
+    refine ⟨?_, ?_, ⟨?_, ?_, ?_, ?_⟩, ⟨?_, ?_⟩, ?_⟩
+    · simp only [List.length_cons]; omega
+    · simp only [World.Counted, List.length_cons] at *; omega
+    · simp only [List.map_cons, List.nodup_cons]; exact ⟨notKey, knd⟩
+    · exact List.nodup_cons.mpr ⟨notRun, rnd⟩
+    · intro id m
+      rcases List.mem_cons.mp m with rfl | m
+      · omega
+      · have := rlt id m; omega
+    · intro id m
+      simp only [List.map_cons, List.mem_cons] at m
+      rcases m with rfl | m
+      · omega
+      · have := klt id m; omega
+    · simp only [List.map_cons, List.cons_append, List.nodup_cons]; exact ⟨fresh, ond⟩
+    · intro r m
+      simp only [List.map_cons, List.cons_append, List.mem_cons] at m
+      rcases m with rfl | m
+      · omega
+      · have := olt r m; omega
+    · simp [hs]
 
 private theorem sound_take {w : World} {id : Nat} {r : Nat} {served : List Nat}
     (ond : (w.pool.flying.map (·.2) ++ served).Nodup)
@@ -177,37 +167,46 @@ private theorem sound_take {w : World} {id : Nat} {r : Nat} {served : List Nat}
 
 private theorem sound_done (max : Nat) (w : World) (id : Nat) (outcome : Outcome Unit Unit)
     (h : w.Sound max) : (step max w (.done id outcome)).Sound max := by
-  obtain ⟨bounded, counted, ⟨knd, rnd, rlt, krun⟩, ⟨ond, olt⟩, stopped⟩ := h
+  obtain ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, once, stopped⟩ := h
   by_cases hr : id ∈ w.running
-  · have bounded' : (w.running.erase id).length ≤ max := by
-      have := List.length_erase_of_mem hr
-      have := List.length_pos_of_mem hr
-      simp only [World.Bounded] at bounded; omega
-    have rnd' := rnd.erase id
-    have rlt' : ∀ i ∈ w.running.erase id, i < w.pool.next := fun i m => rlt i (List.mem_of_mem_erase m)
-    cases hl : w.pool.flying.lookup id with
+  · simp only [step, hr, not_true_eq_false, ↓reduceIte]
+    dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
+    refine ⟨?_, counted, ⟨knd, rnd.erase id, fun i m => rlt i (List.mem_of_mem_erase m), klt⟩,
+      once, stopped⟩
+    have := List.length_erase_of_mem hr
+    have := List.length_pos_of_mem hr
+    simp only [World.Bounded] at bounded; omega
+  · simp only [step, hr, not_false_eq_true, ↓reduceIte]
+    exact ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, once, stopped⟩
+
+private theorem sound_land (max : Nat) (w : World) (h : w.Sound max) :
+    (step max w .land).Sound max := by
+  obtain ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩ := h
+  cases hl : w.landed with
+  | nil =>
+    simp only [step, hl]
+    exact ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩
+  | cons head rest =>
+    obtain ⟨id, outcome⟩ := head
+    cases hk : w.pool.flying.lookup id with
     | none =>
-      have nk := lookup_none hl
-      simp only [step, hr, not_true_eq_false, ↓reduceIte, finish, hl]
+      simp only [step, hl, finish, hk]
       dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
-      refine ⟨bounded', counted, ⟨knd, rnd', rlt', ?_⟩, ⟨ond, olt⟩, stopped⟩
-      intro k m
-      exact (List.mem_erase_of_ne fun e => by subst e; exact nk m).mpr (krun k m)
+      exact ⟨bounded, counted, ⟨knd, rnd, rlt, klt⟩, ⟨ond, olt⟩, stopped⟩
     | some r =>
-      have len := length_filter knd hl
-      have once := sound_take ond olt knd hl
+      have len := length_filter knd hk
+      have once := sound_take ond olt knd hk
       have knd' := knd.sublist (keys_filter_sub (id := id))
-      have krun' : ∀ k ∈ (w.pool.flying.filter (·.1 != id)).map (·.1), k ∈ w.running.erase id :=
-        fun k m => have ⟨m, ne⟩ := mem_keys_filter m; (List.mem_erase_of_ne ne).mpr (krun k m)
+      have klt' : ∀ k ∈ (w.pool.flying.filter (·.1 != id)).map (·.1), k < w.pool.next :=
+        fun k m => klt k (mem_keys_filter m).1
       have stopped' : w.stopped = true → w.pool.flying.filter (·.1 != id) = [] := fun s => by
         simp [stopped s]
       cases outcome <;>
-        simp only [step, hr, not_true_eq_false, ↓reduceIte, finish, hl, classify] <;>
-        exact ⟨bounded', by simp only [World.Counted] at *; omega, ⟨knd', rnd', rlt', krun'⟩,
+        simp only [step, hl, finish, hk, classify] <;>
+        dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once,
+          World.Stopped] <;>
+        exact ⟨bounded, by simp only [World.Counted] at *; omega, ⟨knd', rnd, rlt, klt'⟩,
           once, stopped'⟩
-  · simp only [step, hr, not_false_eq_true, ↓reduceIte]
-    dsimp only [World.Sound, World.Bounded, World.Counted, World.Fresh, World.Once, World.Stopped]
-    exact ⟨bounded, counted, ⟨knd, rnd, rlt, krun⟩, ⟨ond, olt⟩, stopped⟩
 
 private theorem sound_expire (max : Nat) (w : World) (id : Nat) (h : w.Sound max) :
     (step max w (.expire id)).Sound max := by
@@ -242,8 +241,9 @@ private theorem sound_stop (max : Nat) (w : World) (h : w.Sound max) :
 theorem World.sound_step (max : Nat) (w : World) (event : Event) (h : w.Sound max) :
     (step max w event).Sound max := by
   cases event with
-  | arrive => exact sound_arrive max w h
+  | arrive others => exact sound_arrive max others w h
   | done id outcome => exact sound_done max w id outcome h
+  | land => exact sound_land max w h
   | expire id => exact sound_expire max w id h
   | stop => exact sound_stop max w h
 
@@ -264,12 +264,19 @@ theorem World.step_stopsEntry (max : Nat) (w : World) (event : Event) (h : w.Sou
   intro s
   have empty := h.2.2.2.2 s
   cases event with
-  | arrive => simp [step, s]
+  | arrive others =>
+    cases ht : take w.stopped max (others + w.running.length) with
+    | none => simp [step, ht]
+    | some n => simp [take, s] at ht
   | stop => rfl
   | expire id => simp only [step, finish, empty, List.lookup]
   | done id outcome =>
     by_cases hr : id ∈ w.running
-    · simp [step, hr, finish, empty]
     · simp [step, hr]
+    · simp [step, hr]
+  | land =>
+    cases hl : w.landed with
+    | nil => simp [step, hl]
+    | cons head rest => simp [step, hl, finish, empty]
 
 end Lanes.Http.Offload
