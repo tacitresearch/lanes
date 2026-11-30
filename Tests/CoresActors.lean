@@ -102,6 +102,65 @@ def stops : IO (List (String × Bool)) := do
   return [("cores: actors stopping while other cores send to them is a run of the semantics",
     idle.isSome && replayed && events.any fun | .output _ => true | _ => false)]
 
+/-- One core whose actors' mailboxes hold at most seven items: a burst of seven pings from actor
+0 to actor 1 is at the bound, twice, actor 1 stopping at its fifth ping and dropping two each
+time; a burst of eight is past it, and is reported once. -/
+def held : IO (List (String × Bool)) := do
+  let reports ← IO.mkRef #[]
+  let rt ← Cores.Runtime.start stopper
+    { cores := 1, held_max := 7, onOverflow := fun o => reports.modify (·.push o) }
+  rt.input (0, 7)
+  let first ← within 20000 rt.idle
+  rt.input (0, 7)
+  let second ← within 20000 rt.idle
+  let atBound ← reports.get
+  rt.input (0, 8)
+  let third ← within 20000 rt.idle
+  let past ← reports.get
+  rt.stop
+  return [
+    ("cores: a burst that fills one core's mailboxes to held_max is not reported, nor is it again "
+      ++ "once a stop dropped what was left", first.isSome && second.isSome && atBound.isEmpty),
+    ("cores: one item past held_max is reported, once, with how many the core's mailboxes held",
+      third.isSome && past == #[.held 0 8]) ]
+
+inductive FanMsg where
+  | go
+  | again
+  | ping
+  deriving DecidableEq, Repr, Hashable
+
+abbrev fanSig : Signature where
+  Id := Fin 9
+  Msg _ := FanMsg
+  In := Unit
+  Out := Unit
+
+/-- Actor 0 pings each of the eight others, which start on that ping, then pings them again. -/
+abbrev fanOut : System fanSig where
+  State _ := Nat
+  actor _ := {
+    init := 0
+    step := fun n msg => match msg with
+      | .go => (n + 1, ((List.finRange 9).tail.map fun k => .send k .ping) ++ [.send 0 .again])
+      | .again => (n + 1, (List.finRange 9).tail.map fun k => .send k .ping)
+      | .ping => (n + 1, []) }
+  accept _ := ⟨0, .go⟩
+
+/-- One core of nine actors that holds at most nine items, stepping one item an actor a turn:
+each fresh actor's start leaves its ping in its mailbox, so the core holds sixteen at once and
+is told past nine. -/
+def heldFresh : IO (List (String × Bool)) := do
+  let reports ← IO.mkRef #[]
+  let rt ← Cores.Runtime.start fanOut
+    { cores := 1, budget := 1, held_max := 9, onOverflow := fun o => reports.modify (·.push o) }
+  rt.input ()
+  let idle ← within 20000 rt.idle
+  let told ← reports.get
+  rt.stop
+  return [("cores: a fresh actor's start leaves its message counted, so a core of fresh actors past "
+      ++ "held_max is told", idle.isSome && told.contains (.held 0 16))]
+
 /-- With an inbox of two inputs, inputs handed over faster than a core takes them are refused,
 and the trace holds exactly those taken. -/
 def refusals : IO (List (String × Bool)) := do
@@ -187,6 +246,6 @@ def bootStops : IO (List (String × Bool)) := do
 
 def live : IO (List (String × Bool)) := do
   return (← flood) ++ (← fan) ++ (← stops) ++ (← refusals) ++ (← timers) ++ (← restingTimer)
-    ++ (← handlerThrows) ++ (← bootStops)
+    ++ (← handlerThrows) ++ (← bootStops) ++ (← held) ++ (← heldFresh)
 
 end Tests.CoresActors
