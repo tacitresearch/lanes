@@ -366,4 +366,29 @@ theorem getLast?_append_cons {l rest : List α} {a x : α} (h : rest.getLast? = 
   rw [List.getLast?_append, List.getLast?_cons, h]
   rfl
 
+theorem lookup_rekey {α β γ : Type} [BEq α] [LawfulBEq α] (l : List (α × β)) (g : α → γ) (n : α) :
+    (l.map fun x => (x.1, g x.1)).lookup n = if l.any (·.1 == n) then some (g n) else none := by
+  induction l with
+  | nil => simp
+  | cons hd tl ih =>
+    obtain ⟨k, b⟩ := hd
+    by_cases h : n = k
+    · subst h; simp
+    · have h1 : (n == k) = false := beq_eq_false_iff_ne.mpr h
+      have h2 : (k == n) = false := beq_eq_false_iff_ne.mpr (Ne.symm h)
+      simp only [List.map_cons, List.lookup, h1, List.any_cons, h2, Bool.false_or] at ih ⊢
+      exact ih
+
+theorem lookup_none {α β : Type} [BEq α] [LawfulBEq α] {l : List (α × β)} {n : α} (h : l.any (·.1 == n) = false) :
+    l.lookup n = none := by
+  induction l with
+  | nil => rfl
+  | cons hd tl ih =>
+    obtain ⟨k, b⟩ := hd
+    simp only [List.any_cons, Bool.or_eq_false_iff] at h
+    have h1 : (n == k) = false := by
+      have := h.1; simp only [beq_eq_false_iff_ne] at this ⊢; exact Ne.symm this
+    simp only [List.lookup, h1]
+    exact ih h.2
+
 end Lanes

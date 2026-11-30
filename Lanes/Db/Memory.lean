@@ -6,6 +6,7 @@ module
 
 public import Lanes.Db.Model
 public import Lanes.Db.ReadOnly
+public import Lanes.Db.Migration
 
 /-! The store in memory: every call is one step of one state. Theorems: `Lanes/Db/MemorySound.lean`. -/
 
@@ -84,6 +85,12 @@ def declare (schema : Schema) (h : Held) : List String × Held :=
            state := { h.state with db := { tables := h.state.db.tables
              ++ ((fresh.map (·.name)).eraseDups.map (·, [])) } } })
   else (problems, h)
+
+/-- Each migration's function, in the order of their names, with its tables taken in place of
+those of their names (`Migration.schema`). -/
+def migrate (ms : List Migration) (h : Held) : Held :=
+  (ms.mergeSort fun a b => decide (a.name ≤ b.name)).foldl (init := h) fun h m =>
+    { tables := m.schema h.tables, state := { h.state with db := m.apply h.state.db } }
 
 /-- A call, as `step` makes it. -/
 def call (handler : Handler Q A) (fits : handler.ids ≤ block) (queries : Queries handler)

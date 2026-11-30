@@ -73,6 +73,14 @@ def answer (r : Result (List A)) (cs : List C) : List (Act C A) :=
   | .failed why => cs.map fun c => .answer c (.failed why)
   | .unknown => cs.map fun c => .answer c .unknown
 
+/-- A batch of one answers one value. -/
+def one : Result (List A) → Result A
+  | .committed [a] => .committed a
+  | .committed [] => .unknown
+  | .committed (_ :: _ :: _) => .unknown
+  | .failed why => .failed why
+  | .unknown => .unknown
+
 def Running.calls (r : Running C) : List C :=
   match r.mode with
   | .merged => r.first :: r.rest
@@ -163,6 +171,12 @@ structure Merge {Q A : Type} (h : Handler Q A) where
 its calls' transactions in turn. -/
 def Merge.Sound {Q A : Type} {h : Handler Q A} (m : Merge h) : Prop :=
   ∀ cqs db, (m.merge cqs).run db = (cqs.mapM fun (c, q) => h.txnAt c q).run db
+
+structure Config (K : Type) {Q A : Type} (p : Program Q A) where
+  /-- The key of the row a request writes, if it is one to queue by. -/
+  key : Q → Option K
+  merge : Merge p.handler := {}
+  bounds : Bounds := {}
 
 def slice {ids n : Nat} (c : Handler.Ctx (n * ids)) (i : Fin n) : Handler.Ctx ids where
   now_ms := c.now_ms

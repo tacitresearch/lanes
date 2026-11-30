@@ -46,11 +46,11 @@ def env5 : EnvModel (sig (Fin 5)) where
   mayCrash _ := true
   restarts _ := true
 
-def fuzz5 (config : Config) :=
+def fuzz5 (config : Config) (runs : Nat := 60) (firstSeed : Nat := 0) :=
   Check.fuzz (cluster (Fin 5) config) { env := env5, driver := Driver.silent, maxCrashes := 3 }
     [ .always "at most one leader per term" fun w => atMostOneLeaderPerTerm w.state,
       .sometimes "a leader is elected" fun w => hasLeader w.state ]
-    (runs := 60) (maxSteps := 250)
+    (runs := runs) (maxSteps := 250) (firstSeed := firstSeed)
 
 def fuzzTests : List (String × Bool) :=
   let safe := fuzz5 {}

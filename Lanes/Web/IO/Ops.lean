@@ -58,9 +58,13 @@ def part (ops : Ops) : BaseIO Ops := do
 def drain (ops : Ops) : BaseIO Unit :=
   ops.draining.set true
 
-/-- A connection was closed at `connections_max`. -/
+/-- A connection was closed on accepting it: the server had no room for it. -/
 def refused (ops : Ops) : BaseIO Unit := do
   if ops.config.counting then ops.stats.modify (·.refuse)
+
+/-- The system could not give the server a connection. -/
+def unaccepted (ops : Ops) : BaseIO Unit := do
+  if ops.config.counting then ops.stats.modify (·.unaccept)
 
 /-- A connection refused a request itself, with `status`: counted, and written to the access
 log. -/

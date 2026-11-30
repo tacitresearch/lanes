@@ -1,0 +1,58 @@
+name: Large
+
+# The large versions of the model checks and the measurements at the bounds (`lake exe lanesCheck
+# --large`, `Tests/Large.lean`), and the bounds no test names (`scripts/bounds.py`): rules 5.11
+# and 5.13 of AGENTS.md. Nightly on the default branch and by hand, never on a pull request. The
+# random runs start at a seed that moves with the day.
+
+on:
+  schedule:
+    - cron: "7 6 * * *"
+  workflow_dispatch:
+    inputs:
+      hosted:
+        description: Run on GitHub's runners, whatever the variables say
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: large-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  runner:
+    runs-on: ubuntu-latest
+    outputs:
+      label: ${{ steps.runner.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+      - id: runner
+        uses: ./.github/actions/runner
+        with:
+          runner: ${{ !inputs.hosted && vars.LANES_RUNNER || '' }}
+
+  large:
+    needs: runner
+    runs-on: ${{ fromJSON(needs.runner.outputs.label) }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+      - name: The bounds no test names
+        run: python3 scripts/bounds.py
+      - uses: ./.github/actions/lean
+        if: ${{ !cancelled() }}
+      - name: Build the checks
+        if: ${{ !cancelled() }}
+        run: lake build lanesCheck
+      - name: The large checks, and the time at each bound
+        if: ${{ !cancelled() }}
+        run: |
+          LANES_LARGE_SEED=$(( $(date -u +%s) / 86400 * 10000 )) lake exe lanesCheck --large
