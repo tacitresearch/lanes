@@ -67,6 +67,10 @@ actor to actor.
   a client more than `replay_max` behind is told to start again from the present. A `Delivery`
   for streams of events and WebSockets, with `Last-Event-ID` as the last sequence, is not
   provided yet (issue #543).
+- **Example.** `examples/chat` runs its room this way. A line said is written to the feed. A
+  member that joins is connected to the hub from the feed's head, read for it. The hub hands each
+  line back to the room through the input `onStart` gives (`Http.serveActors`), and the room sends
+  it to the member's socket.
 - **Cost.** Every instance reads every event. Writers insert into one table, so at
   `SERIALIZABLE` two whose ids fall on one page of its index may conflict, and the store tries one
   again, as for any table. Events written at once are numbered in the order of their ids, which
