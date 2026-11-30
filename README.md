@@ -31,47 +31,34 @@ State lives in one of two places, and each has its kind of step:
 What an invariant mentions belongs to one owner, so one step can keep it, and steps on
 different owners run in parallel on all the cores.
 
-### How a request flows
+### The loop every program runs
 
 ```mermaid
 flowchart LR
-  client([client]) -- bytes --> edge["edge: parse and check<br/>(arrive)"]
-  edge -- typed request --> txn["handler:<br/>one pure transaction"]
-  txn <--> store[("store<br/>PostgreSQL, SQLite<br/>or memory")]
-  txn -- answer --> client
-  store -- outbox row --> worker["job worker"]
-  worker -- "call with an<br/>idempotency key" --> outside([payments, mail, ...])
-  outside -- answer --> worker
-  worker -- recorded in a transaction --> store
-  store -- feed row --> hub["hub"]
-  hub -- push --> others([connections on<br/>every instance])
-  edge -- message --> actors["actors on cores<br/>(state safe to lose)"]
-  actors -- effects --> client
+  outside([the outside world:<br/>sockets, clocks, files,<br/>databases, services]) -- "bytes, events" --> adapter["adapter<br/>parses once"]
+  adapter -- typed input --> step["step, pure:<br/>state + input →<br/>state + effects"]
+  step -- effects --> runtime["runtime<br/>performs them"]
+  runtime -- requests --> outside
+  runtime -- "answers come back<br/>as inputs" --> step
 ```
 
-- **The edge** turns bytes into a typed request once (rule 2.2). Passwords, cookies and tokens
-  stay there: the logic sees "this is user 7", never the secret.
-- **The handler** does what a request does to the store in one pure transaction, and answers.
-  Most of an application is handlers.
-- **An effect outside** (a charge, an email) is a row of an outbox written by the transaction
-  that decides it. A worker performs it with an idempotency key that names the attempt's run,
-  and records the answer in a transaction, so a crash at any point neither loses it nor does it
-  twice.
-- **A live update** for connections held by other instances is a row of a feed, written in the
-  same transaction. A hub on each instance reads it and pushes it to the connections it holds.
-- **Actors** keep what is safe to lose and to differ between instances: a cache, a game in
-  progress, a connection's protocol. A restart resets them.
+- **An adapter** turns bytes into a typed input once (rule 2.2): a request, a message, a timer,
+  a database's answer. Raw strings and secrets stay at the edge; the step sees facts.
+- **A step** decides, and nothing else. It cannot wait, lock or perform IO, so it can be run as
+  a function, explored by the checker and proved.
+- **The runtime** performs the effects: it sends, stores, calls out and sets timers. What comes
+  back is a new input to a step, so work that waits is two steps joined by a message.
 
 ### Where each piece of a program goes
 
 | What it is | Where it lives | What checks it |
 | --- | --- | --- |
-| Must outlive the process, or instances must agree on it | a table, changed by a handler | `Preserves.of_wp`, the finder |
-| Must happen outside, exactly once | an outbox row and a job | `Worker.once_per_job` |
-| Others must see it live | a feed row | the hub's model check |
-| Many requests on one hot key | a lane (`Lanes/Db/HotRows.lean`) | its proofs and benchmark |
+| Must survive a restart, or several processes must agree on it | a table, changed in one transaction | `Preserves.of_wp`, the finder |
+| Must happen outside exactly once | a row of an outbox, written by the transaction that decides it | `Worker.once_per_job` |
+| Others must see it as it happens | a row of a feed, read by a hub in each process | the hub's model check |
+| Many changes to one hot key | a lane, which runs them in turn and merges its queue (`Lanes/Db/HotRows.lean`) | its proofs and benchmark |
 | Safe to lose, needed fast | an actor | `actor_invariant` |
-| Slow work at the edge (a password hash) | offloaded off the core | its bound and deadline |
+| Slow work an adapter does | offloaded, off the core | its bound and deadline |
 
 Every queue, map and retry has a bound, and the spec says what happens at it: refuse, close or
 fail (rule 2.6). Between two steps the world may have changed; the checker finds what goes wrong
