@@ -63,7 +63,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 108 lines
+`Lanes/Web/IO/Actors.lean`, 124 lines
 
 - **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
   whose wake is the loop's pipe. `Http.serveSystem` is `Http.serveActors`.
@@ -80,8 +80,11 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A response, or a push to a connection that switched protocols, goes to the core whose gate
     waits for its id, `Cores.coreOf` of the id: on the same core at once, on another through
     that core's mailbox of answers, which holds `answers_max` and is drained at each turn of its
-    loop. One past that is dropped: a request is answered `504` at its deadline, a push is lost
-    (#575).
+    loop. One past that is put in that core's set of lost ids, which holds `answers_max` too,
+    and the core is woken; at its next turn, after the answers it took, it tells each lost id to
+    its gate (`Place.lost`): a connection that switched protocols under it is broken, and a
+    request is answered `504` at its deadline. Past `answers_max` lost ids not yet told, the
+    process ends with status 75, a restart.
   - An output that answers no request goes to `onOutput` on the thread of the core that put it
     out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
   - Nothing is recorded, so an actor at rest is let go of ("Actors on cores").
@@ -89,7 +92,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     made on the thread of the core that reads last, before that core steps its actors again, and
     goes through the asking core's mailbox of answers, from any core. A read is answered `503`
     when nothing was asked: the cores are stopping, or a core holds `reads.maxPending` reads.
-- **Not tested:** a full mailbox of answers, and so a lost push; timers on loops; `onOutput`; a
+- **Not tested:** a full set of lost ids; timers on loops; `onOutput`; a
   stop while actors are at work.
 
 ### Actors on cores
@@ -189,7 +192,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1299 lines\
+`Lanes/Web/IO/Cores.lean`, 1308 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
