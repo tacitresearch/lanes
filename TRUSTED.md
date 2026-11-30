@@ -563,6 +563,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - That nobody without the key makes a ticket is HMAC-SHA-256's (`Auth.sign`).
   - The key and the states used are in memory. A restart refuses the callbacks of sign-ins
     begun before it.
+- **Not tested:** Two callbacks of one state at once, which only the `modifyGet` keeps apart; a
+  provider that does not answer; a fetch of the keys that fails while keys are held; a restart
+  between a sign-in's start and its callback. `Tests/OAuth.lean` runs the flow end to end
+  against a fake provider, one callback at a time.
 
 ### The PostgreSQL client's IO
 
