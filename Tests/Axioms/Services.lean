@@ -381,6 +381,12 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Sqlite.Stage.begin_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Sqlite.Stage.begin_open
 
+/-- info: 'Lanes.Sqlite.Offloaded.classify_committed' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Offloaded.classify_committed
+
+/-- info: 'Lanes.Sqlite.Offloaded.classify_dropped' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Sqlite.Offloaded.classify_dropped
+
 -- Lanes.Services.Sqlite.Sql
 
 /-- info: 'Lanes.Sqlite.Sql.start_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/

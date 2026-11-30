@@ -5,13 +5,15 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Sqlite.Sql
+public import Lanes.Web.Http.Offload
 
 /-!
 One attempt of a transaction on a connection, as a value: what it waits for, and what it does
 with the answer. An attempt sends `BEGIN IMMEDIATE`, or `BEGIN DEFERRED` for a query
 (`Stage.begin`), then a statement an operation, then `COMMIT`. One that does not commit after
 its `BEGIN` was answered sends `ROLLBACK`, whatever ended it: SQLite keeps a transaction open
-after an error, and after a `COMMIT` answered busy.
+after an error, and after a `COMMIT` answered busy. On a core's loop an attempt runs off the
+core's thread (`Offload`), and how it ended is `Offloaded.classify`'s.
 -/
 
 @[expose] public section
@@ -201,5 +203,27 @@ theorem next_rollback (ended : Attempt A) (answer : Answer) :
     (Stage.rollback ended).next answer = .done ended := rfl
 
 end Stage
+
+/-- How an attempt run off a core's thread ended, by what the core was told of it and `ran`, what
+it gave if it ran to its end. One whose deadline passed or whose server stopped may still run,
+and commit. -/
+def Offloaded.classify {A : Type} (ran : Attempt A) : Http.Offload.Told Unit → Attempt A
+  | .done () => ran
+  | .failed => .dropped
+  | .expired => .unknown
+  | .stopped => .unknown
+  | .refused => .dropped
+
+/-- An attempt run off the core ends committed only when it ran to its end and committed. -/
+theorem Offloaded.classify_committed {A : Type} {ran : Attempt A} {told : Http.Offload.Told Unit}
+    {a : A} (h : Offloaded.classify ran told = .committed a) : told = .done () ∧ ran = .committed a := by
+  cases told <;> simp_all [Offloaded.classify]
+
+/-- An attempt run off the core is tried again (`dropped`) only when it was refused, threw, or ran
+to its end dropped: never while it may still run. -/
+theorem Offloaded.classify_dropped {A : Type} {ran : Attempt A} {told : Http.Offload.Told Unit}
+    (h : Offloaded.classify ran told = .dropped) :
+    told = .refused ∨ told = .failed ∨ (told = .done () ∧ ran = .dropped) := by
+  cases told <;> simp_all [Offloaded.classify]
 
 end Lanes.Sqlite

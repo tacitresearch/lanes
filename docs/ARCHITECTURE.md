@@ -132,7 +132,8 @@ A store is behind an interface.
   reference that each call steps (`Lanes/Db/Memory.lean`). It takes and refuses a program's
   tables as PostgreSQL's start compares them, its columns in order. Its rows end with the process.
 - SQLite implements it: `Sqlite.Database` (`Lanes/Services/Sqlite/IO/Database.lean`), a file
-  or `:memory:`, its calls on tasks, each attempt on a thread of its own.
+  or `:memory:`, its calls on a core's loop, each attempt on an offload thread of the server
+  (`Cores.Seat.offload`) and a free connection of a pool.
 - `main` chooses: the store in memory with `--memory`, SQLite with a `sqlite:` URL, else a
   database when one is named, and none or two refused (`Db.Choice.of`).
 

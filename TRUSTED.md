@@ -180,7 +180,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1287 lines\
+`Lanes/Web/IO/Cores.lean`, 1293 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -213,8 +213,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
-  - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` its
-    client) is a job in one queue of the cores, `Cores.Shared.jobs`, which `offloadThreads`
+  - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` and
+    a store's driver through `Cores.Seat.offload` its clients) is a job in one queue of the
+    cores, `Cores.Shared.jobs`, which `offloadThreads`
     threads take in turn. A job is given the work, a reference for its outcome, the call's
     number and the wake pipe, and none of the core's state: what tells the call's waiter stays
     in the core's pool, as Lean no longer updates in place what another thread can reach. The cores count the calls whose work waits or
@@ -830,15 +831,24 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 259 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 382 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`Tests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,
-  each attempt on a free one on a thread of its own, its start, its calls and its ids.
+  each attempt on a free one off the thread that asked, its start, its calls and its ids. On
+  tasks an attempt runs on a thread of its own; on loops on an offload thread of the server
+  (`Cores.Seat.offload`), and the core's driver (`Database.Core`) waits out each backoff.
 - **Trusted:**
   - A connection is given back only once its attempt has ended, so no two attempts share one. A
     file's connection whose attempt threw is replaced by a new one, as it may hold a
     transaction open.
+  - On loops the core's driver is used by the core's thread alone. An attempt's job writes what
+    it ran to a reference of its own before the core is told, and the core reads it only when
+    told `done`: what it is told of the attempt is `Offloaded.classify`'s, and an attempt is
+    tried again only as `Retry.next` says of that, so one that may still run is never tried
+    again. An attempt still queued for a thread past its deadline is skipped and so `unknown`
+    too, though it never ran. An offload thread waits for a connection while every one is held:
+    the holders are attempts, each of which ends.
   - A file is set to write-ahead logging and `synchronous = FULL`, each answer checked at the
     connection's opening, under which SQLite has a
     commit on the disk before it answers it, so a committed write survives a restart and a

@@ -44,12 +44,12 @@ never by another request: whether the server stops, the connections given to eac
 closed by it, each core's requests in flight, and the operators' counts (`Ops.part`).
 
 It serves requests in the clear or over TLS: a connection's session is made on its core's
-thread. Work in IO a core runs off its thread (`Core.offload`), a request's `arrive` among it,
-waits in one queue for one of `offloadThreads` threads the cores share, at most `offload_max`
-calls across the cores, and what it gave comes back to the core through a pipe of the core's
-(`Offload`). A request that streams, its pieces and its pulls enter the core's gate
-as `Streaming.ask` says, and a stream asks for its next part once the socket has taken what it
-wrote (`Streaming.sentDue`). A request that may switch protocols (`Http.Upgrade`) and is answered
+thread. Work in IO a core runs off its thread (`Core.offload`), a request's `arrive` and a store's
+calls (`Seat.offload`) among it, waits in one queue for one of `offloadThreads` threads the cores
+share, at most `offload_max` calls across the cores, and what it gave comes back to the core
+through a pipe of the core's (`Offload`). A request that streams, its pieces and its pulls enter
+the core's gate as `Streaming.ask` says, and a stream asks for its next part once the socket has
+taken what it wrote (`Streaming.sentDue`). A request that may switch protocols (`Http.Upgrade`) and is answered
 `101` gets its protocol's machine as the gate answers, by the id its head entered with
 (`Cores.Core.protos`); an output that answers that id goes to the machine from then on. The
 connection is handed to it when `Streaming.switches` says, and the machine outlives the socket
@@ -131,6 +131,8 @@ structure Seat (A : Type) where
   /-- The monotonic clock and the wall clock, as the core read them before this turn. -/
   now_ms : BaseIO Nat
   wall_ms : BaseIO Nat
+  /-- Run work off the core's thread, told on it what became of it (`Core.offload`). -/
+  offload : IO Unit → (Offload.Told Unit → BaseIO Unit) → BaseIO Unit
 
 /-- A store one core runs calls on. It is made on the core's thread and used by no other. -/
 structure Driver (Q : Type) where
@@ -159,6 +161,7 @@ structure Place where
   answer : ReqId × Response → BaseIO Unit
   now_ms : BaseIO Nat
   wall_ms : BaseIO Nat
+  offload : IO Unit → (Offload.Told Unit → BaseIO Unit) → BaseIO Unit
 
 /-- What stands behind a core's gate: a store's driver, or actors. Made on the core's thread
 and used by no other. -/
@@ -189,6 +192,7 @@ def Place.seat {Q A : Type} [DecidableEq Q] [DecidableEq A] (place : Place)
     | none => pure ()
   now_ms := place.now_ms
   wall_ms := place.wall_ms
+  offload := place.offload
 
 /-- The relay behind a gate, its calls run by `driver`: what an admitted input does is
 `Direct.admitted`'s. -/
@@ -754,27 +758,23 @@ wait or run across the cores; `tell` is told, on the core's thread, what became 
 (`Offload.Told`): one more call, and one after the stop, is told `refused`. The job is given the
 work, a reference for its outcome, the call's number and the wake pipe, and none of the core's
 state: what a thread can reach Lean no longer updates in place. -/
-def offload {β : Type} (core : Core σ up) (work : IO β) (tell : Offload.Told β → BaseIO Unit) :
-    BaseIO Unit := do
-  let stopped ← core.stopped.get
-  let max := core.config.offload_max
-  let taken ← core.shared.offloaded.modifyGet fun n =>
+def offloadWith {β : Type} (shared : Shared) (max timeout_ms : Nat) (stopped : IO.Ref Bool)
+    (now_ms : IO.Ref Nat) (calls : IO.Ref (Offload.Pool ((BaseIO Unit × BaseIO Unit × BaseIO Unit) × Nat)))
+    (landed : IO.Ref (Array Nat)) (wake waker : UInt32) (holders : IO.Ref Nat) (work : IO β)
+    (tell : Offload.Told β → BaseIO Unit) : BaseIO Unit := do
+  let stopped ← stopped.get
+  let taken ← shared.offloaded.modifyGet fun n =>
     match Offload.take stopped max n with
     | some n => (true, n)
     | none => (false, n)
   unless taken do return ← tell .refused
-  let due_ms := (← core.now_ms.get) + core.gate.requestTimeout_ms
+  let due_ms := (← now_ms.get) + timeout_ms
   let outcome ← IO.mkRef (Offload.Outcome.failed : Offload.Outcome β)
   let landedTell : BaseIO Unit := do tell (← outcome.get).told
-  let (id, calls) := Offload.start ((landedTell, tell .expired, tell .stopped), due_ms)
-    (← core.calls.get)
-  core.calls.set calls
-  core.holders.modify (· + 1)
-  let landed := core.landed
-  let offloaded := core.shared.offloaded
-  let holders := core.holders
-  let wake := core.wake
-  let waker := core.waker
+  let (id, pool) := Offload.start ((landedTell, tell .expired, tell .stopped), due_ms) (← calls.get)
+  calls.set pool
+  holders.modify (· + 1)
+  let offloaded := shared.offloaded
   let job : Job := {
     due_ms
     run := do
@@ -788,7 +788,11 @@ def offload {β : Type} (core : Core σ up) (work : IO β) (tell : Offload.Told 
     skip := do
       offloaded.modify (· - 1)
       release holders wake waker }
-  unless ← core.shared.jobs.trySend job do job.skip
+  unless ← shared.jobs.trySend job do job.skip
+
+def offload {β : Type} (core : Core σ up) : IO β → (Offload.Told β → BaseIO Unit) → BaseIO Unit :=
+  offloadWith core.shared core.config.offload_max core.gate.requestTimeout_ms core.stopped
+    core.now_ms core.calls core.landed core.wake core.waker core.holders
 
 /-- A request whose `arrive` is work in IO enters, is answered or refused as `Offload.classify`
 says of what its work was told. -/
@@ -1032,6 +1036,9 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
     let work ← IO.mkRef #[]
     let now_ms ← IO.mkRef (← IO.monoMsNow)
     let wall_ms ← IO.mkRef (← Log.wallMs)
+    let stopped ← IO.mkRef false
+    let calls ← IO.mkRef {}
+    let landed ← IO.mkRef #[]
     let place : Place := {
       index, cores
       watch := fun socket => do
@@ -1043,7 +1050,9 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
         put slots socket .free
         Loop.close socket
       answer := fun a => work.modify (·.push (.gate a))
-      now_ms := now_ms.get, wall_ms := wall_ms.get }
+      now_ms := now_ms.get, wall_ms := wall_ms.get
+      offload := Core.offloadWith shared config.offload_max config.gate.requestTimeout_ms stopped
+        now_ms calls landed wake waker holders }
     let core : Core σ (upgrade.getD .none) := {
       index, config, bridge, loop, feed, shared, left, slots, work, now_ms, wall_ms
       protos := ← IO.mkRef {}
@@ -1054,9 +1063,7 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
       waiting := ← IO.mkRef (Waiting.start (index * idSpan)), pending := ← IO.mkRef {}, reads := ← IO.mkRef {}
       deadlines := ← IO.mkRef {}, held := ← IO.mkRef 0, feedEnded := ← IO.mkRef false
       uses := ← IO.mkRef 0, again := ← IO.mkRef #[], date := ← IO.mkRef (0, none)
-      stopped := ← IO.mkRef false
-      arriving := arrive, calls := ← IO.mkRef {}, landed := ← IO.mkRef #[], wake, waker
-      holders }
+      stopped, arriving := arrive, calls, landed, wake, waker, holders }
     core.clock
     return core
   catch e =>
@@ -1203,9 +1210,8 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
     feeds := feeds.toArray, identity
     inflight := ← (Array.range cores).mapM fun _ => IO.mkRef 0, offloaded := ← IO.mkRef 0
     jobs := ← Std.CloseableChannel.new (some (max 1 config.offload_max)) }
-  if arrive.isSome then
-    for _ in [0:if config.offloadThreads == 0 then cores else config.offloadThreads] do
-      discard <| BaseIO.asTask (prio := .dedicated) (Cores.worker shared)
+  for _ in [0:if config.offloadThreads == 0 then cores else config.offloadThreads] do
+    discard <| BaseIO.asTask (prio := .dedicated) (Cores.worker shared)
   let root ← Ops.new config.ops
   let mut threads := #[]
   let mut failure := none
