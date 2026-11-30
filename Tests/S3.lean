@@ -156,6 +156,13 @@ def callTests : List (String × Bool) :=
           ++ "Amz-Signature=" ++ (SigV4.presign creds docTime ⟨"us-east-1", "s3"⟩
             "examplebucket.s3.us-east-1.amazonaws.com" "GET" ["test.txt"] [] ⟨86400, by decide⟩
             |>.getLast!.2)),
+    ("s3 presign: AWS's example link, to the byte",
+      presign { aws with endpoint := { host := "s3.amazonaws.com" } } creds docTime .get
+          (key "test.txt") ⟨86400, by decide⟩
+        == "https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+          ++ "&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request"
+          ++ "&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host"
+          ++ "&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"),
     ("s3 presign: a put whose content type is signed, path-style with a port",
       (presign minio creds docTime .put (key "x/y z") ⟨60, by decide⟩ (some "image/png")).startsWith
         "http://localhost:9000/videos/x/y%20z?X-Amz-Algorithm=AWS4-HMAC-SHA256&"
