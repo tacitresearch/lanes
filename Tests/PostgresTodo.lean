@@ -37,11 +37,11 @@ def expected : List (Nat × Answer) :=
 def answersOf (calls : Db.Calls (program true)) : IO (List (Nat × Answer)) := do
   let answered : Array (IO.Promise (Option Answer)) ← requests.toArray.mapM fun _ => IO.Promise.new
   let run : Async (List (Nat × Answer)) := do
-    let rt ← Runtime.startWith (system {}) {} fun rt out => do
+    let rt ← Cores.Runtime.startWith (system {}) {} fun input out => do
       match out with
       | .answered n a => if let some p := answered[n]? then p.resolve (some a)
       | .gaveUp n => if let some p := answered[n]? then p.resolve none
-      | .call _ => calls.handler port rt out
+      | .call _ => calls.handler port input out
     -- One at a time, so that the answers are in order.
     let mut answers := []
     for (r, n) in requests.zip (List.range requests.length) do

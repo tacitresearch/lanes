@@ -79,15 +79,15 @@ structure Port (σ : Signature) where
 /-- Makes the call on a task of its own, waiting for the call's deadline or the client's timeout,
 whichever is shorter, and hands the answer back as an input, or `unknown`. An answer that finds
 the inbox full is dropped. -/
-def handler {σ : Signature} {sys : System σ} [Hashable σ.Id] (port : Port σ) (b : Bucket)
-    (creds : SigV4.Source) (config : Client.Config := {}) (rt : Runtime sys) (out : σ.Out) :
+def handler {σ : Signature} (port : Port σ) (b : Bucket)
+    (creds : SigV4.Source) (config : Client.Config := {}) (input : σ.In → BaseIO Bool) (out : σ.Out) :
     Async Unit := do
   if let some call := port.called out then
     background do
       let client := { config with timeout_ms := min config.timeout_ms call.deadline_ms }
       let answer ← try exchange b creds call.request client
         catch _ => pure none
-      discard <| rt.tryInput (port.reply call.id (match answer with
+      discard <| input (port.reply call.id (match answer with
         | some a => .answer a
         | none => .unknown))
 

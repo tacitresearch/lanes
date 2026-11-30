@@ -28,24 +28,24 @@ def exchange (e : Endpoint) (creds : SigV4.Source) (m : Message) (config : Clien
   let some creds ← creds.read | return none
   return (← Client.exchange (call e creds (← SigV4.now) m) config).map interpret
 
-private def sendCall {σ : Signature} {sys : System σ} [Hashable σ.Id] (port : Port σ)
-    (e : Endpoint) (creds : SigV4.Source) (config : Client.Config) (rt : Runtime sys)
+private def sendCall {σ : Signature} (port : Port σ)
+    (e : Endpoint) (creds : SigV4.Source) (config : Client.Config) (input : σ.In → BaseIO Bool)
     (call : Rpc.Call Message) : Async Unit :=
   background do
     let client := { config with timeout_ms := min config.timeout_ms call.deadline_ms }
     let answer ← try exchange e creds call.request client
       catch _ => pure none
-    discard <| rt.tryInput (port.reply call.id (match answer with
+    discard <| input (port.reply call.id (match answer with
       | some a => .answer a
       | none => .unknown))
 
 /-- Sends on a task of its own, waiting for the call's deadline or the client's timeout, whichever
 is shorter, as an attempt of an outbox does (`perform`), and hands the answer back as an input,
 or `unknown`. An answer that finds the inbox full is dropped. -/
-def handler {σ : Signature} {sys : System σ} [Hashable σ.Id] (port : Port σ) (e : Endpoint)
-    (creds : SigV4.Source) (config : Client.Config := {}) (rt : Runtime sys) (out : σ.Out) :
+def handler {σ : Signature} (port : Port σ) (e : Endpoint)
+    (creds : SigV4.Source) (config : Client.Config := {}) (input : σ.In → BaseIO Bool) (out : σ.Out) :
     Async Unit := do
-  if let some call := port.called out then sendCall port e creds config rt call
+  if let some call := port.called out then sendCall port e creds config input call
 
 /-- An attempt of a job of an outbox (`Db.Worker.start`'s `perform`): the message
 `render` makes of the job's work, sent once, waiting for the attempt's deadline or the client's

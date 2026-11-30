@@ -415,8 +415,8 @@ def conformance : Async (List (String × Bool)) := do
   let done ← IO.mkRef 0
   let all ← IO.Promise.new
   let calls := 7
-  let rt ← Runtime.startWith caller { record := true } fun rt out => do
-    S3.handler s3Port b creds config rt out
+  let rt ← Cores.Runtime.startWith caller { record := true } fun input out => do
+    S3.handler s3Port b creds config input out
     if let .done .. := out then
       if (← done.modifyGet fun n => (n + 1, n + 1)) == calls then all.resolve ()
   let k := key "k"
@@ -451,8 +451,8 @@ def waited (deadline_ms timeout_ms : Nat) : Async (Option (Rpc.Reply Answer) × 
   let b : Bucket := { name := "test", region := "us-east-1",
                       endpoint := { host := "127.0.0.1", port, scheme := .http, addressing := .path } }
   let answer ← IO.mkRef none
-  let rt ← Runtime.startWith (callerWithin deadline_ms) {} fun rt out => do
-    S3.handler s3Port b creds { timeout_ms } rt out
+  let rt ← Cores.Runtime.startWith (callerWithin deadline_ms) {} fun input out => do
+    S3.handler s3Port b creds { timeout_ms } input out
     if let .done _ a := out then answer.set (some a)
   let start ← IO.monoMsNow
   rt.input (.ask 0 (.get (key "k")))

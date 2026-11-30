@@ -521,7 +521,8 @@ Each of these was weighed and decided. Reopen one only with new evidence.
 - **Actors run on cores.** Each actor lives on one core for its life, stepped by that core's
   thread alone, and a message to an actor of another core crosses through that core's bounded
   mailbox (issue #415, the owner's decision). On the task-based runtime, which still serves
-  what has not moved to the loops (issue #559: `Runtime.start` itself), actors run free on worker threads. Neither keeps a
+  what has not moved to the loops (issue #559: an application whose store a loop does not
+  reach, and `Http.serve` called itself), actors run free on worker threads. Neither keeps a
   single recorded order.
 - **The core is the atomic step.** Interaction trees, fibers with shared memory, software
   transactional memory, session types and ownership or mode types were weighed against it and

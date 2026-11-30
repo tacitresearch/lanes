@@ -69,12 +69,12 @@ def Counts.metrics (c : Counts) : BaseIO (List Metrics.Family) :=
 an input. A result that finds the inbox full is dropped, which the model allows as a lost
 answer. -/
 def Calls.handler {Q A : Type} {p : Program Q A} (calls : Calls p) {σ : Signature}
-    {sys : System σ} [Hashable σ.Id] (port : Port σ Q A) (rt : Runtime sys) (out : σ.Out) :
+    (port : Port σ Q A) (input : σ.In → BaseIO Bool) (out : σ.Out) :
     Async Unit := do
   if let some c := port.call out then
     background do
       let result ← try calls.call c.request catch _ => pure .unknown
-      discard <| rt.tryInput (port.reply { id := c.id, result })
+      discard <| input (port.reply { id := c.id, result })
 
 end Lanes.Db
 

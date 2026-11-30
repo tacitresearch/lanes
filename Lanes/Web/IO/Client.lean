@@ -5,7 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Async
-public import Lanes.Runtime.IO.Shell
+public import Lanes.Runtime.IO.Log
+public import Std.Async
 public import Lanes.Outside.Basic
 public import Lanes.Web.Http.Compress
 public import Lanes.Web.Http.Sse
@@ -253,12 +254,12 @@ def events (port : UInt16) (request : Request) (enough : List Sse.Event → Bool
 
 /-- Makes the call on a task of its own, so the worker that put the output out does not wait for
 the network, and hands the answer back as an input. An answer that finds the inbox full is dropped. -/
-def handler {sys : System σ} [Hashable σ.Id] (port : Port σ) (config : Config := {})
-    (rt : Runtime sys) (out : σ.Out) : Async Unit := do
+def handler (port : Port σ) (config : Config := {})
+    (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
   if let some (id, call) := port.called out then
     background do
       let answer ← try exchange call config catch _ => pure none
-      discard <| rt.tryInput (port.reply id answer)
+      discard <| input (port.reply id answer)
 
 /-- The call with `key` in `header`, by default `Idempotency-Key`, the header Stripe reads,
 unless it has one. A key already in the call comes first: the application chose it from its own
@@ -272,14 +273,14 @@ def Call.keyed (key : String) (call : Call) (header := "Idempotency-Key") : Call
 a key it chose from its own data, such as the id of the payment, so that a call made again, by
 the application or after a restart, carries the key it carried the first time, and a service
 that takes keys, as Stripe does, has its effect once. With no key, the call is made as it is. -/
-def handlerKeyed {sys : System σ} [Hashable σ.Id] (port : Port σ) (key : σ.Out → Option String)
-    (config : Config := {}) (rt : Runtime sys) (out : σ.Out) : Async Unit := do
+def handlerKeyed (port : Port σ) (key : σ.Out → Option String)
+    (config : Config := {}) (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
   if let some (id, call) := port.called out then
     let call := match key out with
       | some k => call.keyed k
       | none => call
     background do
       let answer ← try exchange call config catch _ => pure none
-      discard <| rt.tryInput (port.reply id answer)
+      discard <| input (port.reply id answer)
 
 end Lanes.Http.Client
