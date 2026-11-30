@@ -328,11 +328,6 @@ def named {α : Type} (keys : Bool) : Txn α → Db → List (String × Nat × V
     | .ok (r, db') => namedBy keys o ++ named keys (k r) db'
     | .error _ => []
 
-/-- The first of each value, in a time linear in the list's length: a harvest names many. -/
-def dedup {α : Type} [BEq α] [Hashable α] (xs : List α) : List α :=
-  (xs.foldl (init := (({} : Std.HashSet α), ([] : List α))) fun (seen, kept) x =>
-    if seen.contains x then (seen, kept) else (seen.insert x, x :: kept)).2.reverse
-
 /-- The rows a transaction writes on a database, with their table. -/
 def written {α : Type} : Txn α → Db → List (String × Row)
   | .pure _, _ | .abort _, _ => []

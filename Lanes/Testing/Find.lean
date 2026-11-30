@@ -6,6 +6,7 @@ module
 
 public import Lanes.Testing.Run
 public import Lanes.Data.Sample
+public import Std.Data.HashSet
 
 /-! An invariant as named clauses, and what a search for a step that breaks it says: a counterexample, none within its bounds, or a bound hit. -/
 
@@ -80,6 +81,26 @@ def status (t : Tally C) : Testing.Status :=
   else if t.stopped then .bounded else .passed
 
 end Tally
+
+/-- The first of each value, in a time linear in the list's length: a harvest names many. -/
+def dedup {α : Type} [BEq α] [Hashable α] (xs : List α) : List α :=
+  (xs.foldl (init := (({} : Std.HashSet α), ([] : List α))) fun (seen, kept) x =>
+    if seen.contains x then (seen, kept) else (seen.insert x, x :: kept)).2.reverse
+
+/-- A fold over a tally that ends neither found nor stopped began so, and each of its items was
+taken from a tally that was neither. -/
+theorem foldl_over {α β : Type} {f : Tally β → α → Tally β}
+    (hf : ∀ t a, (f t a).over = false → t.over = false) {as : List α} {t : Tally β}
+    (h : (as.foldl f t).over = false) :
+    t.over = false ∧ ∀ a ∈ as, ∃ t', (f t' a).over = false := by
+  induction as generalizing t with
+  | nil => exact ⟨h, by simp⟩
+  | cons a as ih =>
+    obtain ⟨ht, hrest⟩ := ih (t := f t a) h
+    refine ⟨hf t a ht, fun b hb => ?_⟩
+    rcases List.mem_cons.mp hb with rfl | hb
+    · exact ⟨t, ht⟩
+    · exact hrest b hb
 
 /-- A counterexample in text, as a report prints it. -/
 structure Shown where
