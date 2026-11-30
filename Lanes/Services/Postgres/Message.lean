@@ -85,6 +85,9 @@ inductive Backend where
   | errorResponse (fields : List Field)
   | noticeResponse (fields : List Field)
   | parameterDescription (types : List Nat)
+  /-- A `NOTIFY` on a channel the session listens on, from the backend `pid`; it may come at any
+  moment, between the answers to a request. -/
+  | notificationResponse (pid : Nat) (channel payload : String)
   deriving DecidableEq
 
 inductive Frontend where
@@ -173,6 +176,7 @@ def tag : Backend → UInt8
   | errorResponse _ => 69
   | noticeResponse _ => 78
   | parameterDescription _ => 116
+  | notificationResponse .. => 65
 
 def body : Backend → List UInt8
   | authOk => putU32 0
@@ -190,6 +194,7 @@ def body : Backend → List UInt8
   | commandComplete tag => putStr tag
   | errorResponse fields | noticeResponse fields => putTerminated Field.put fields
   | parameterDescription types => putList16 putU32 types
+  | notificationResponse pid channel payload => putU32 pid ++ putParam (channel, payload)
 
 def Ok : Backend → Prop
   | authMd5 salt => salt.size = 4
@@ -201,6 +206,7 @@ def Ok : Backend → Prop
   | commandComplete tag => Plain tag
   | errorResponse fields | noticeResponse fields => ∀ f ∈ fields, f.Ok
   | parameterDescription types => types.length < 65536 ∧ ∀ t ∈ types, t < 4294967296
+  | notificationResponse pid channel payload => pid < 4294967296 ∧ Plain channel ∧ Plain payload
   | _ => True
 
 def decodeAuth (bytes : List UInt8) : Option Backend :=
@@ -231,6 +237,11 @@ def decodeBody (tag : UInt8) (bytes : List UInt8) : Option Backend :=
   else if tag = 69 then (getFields bytes).map errorResponse
   else if tag = 78 then (getFields bytes).map noticeResponse
   else if tag = 116 then (whole (getList16 getU32) bytes).map parameterDescription
+  else if tag = 65 then
+    (whole (fun b => do
+      let (pid, b) ← getU32 b
+      let (p, b) ← getParam b
+      pure ((pid, p), b)) bytes).map fun (pid, channel, payload) => notificationResponse pid channel payload
   else if bytes = [] then
     if tag = 49 then some parseComplete
     else if tag = 50 then some bindComplete
