@@ -49,7 +49,7 @@ here says:
 5. The store makes the call's context: the time, a seed, and as many fresh ids as the handler
    declares, taken from a block of a sequence (`Handler.Ctx`, `Ids.Supply`).
 6. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`, on a connection
-   of that core (`Postgres.Typed.Store.backend`, each attempt a `Postgres.Stage`). The handler is a pure function from the context and the
+   of that core (`Postgres.Typed.Driver.backend`, each attempt a `Postgres.Stage`). The handler is a pure function from the context and the
    request to one transaction (`Handler`, `Txn`). A request that only reads is a query
    (`Query`), whose type has no write, and the store runs the requests its `queries` names
    read only.
@@ -71,7 +71,7 @@ its own, and nothing a request touches leaves its thread.
 An application whose system is more than the relay runs on the runtime, behind the same gate
 (`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's application that
 asks what a loop does not do: TLS to its clients or to PostgreSQL, a name to look up for
-PostgreSQL, streams, or work in IO before a request (`arrive`). `Postgres.Typed.serve` then
+PostgreSQL, streams, or work in IO before a request (`arrive`). `Http.serveCalls` then
 serves the relay as an actor on tasks (`Http.serveHandler`).
 
 An effect is a row.
@@ -101,13 +101,16 @@ A store is behind an interface.
 - `Db.Store` (`Lanes/Db/Store.lean`) starts a program, whose calls then run on tasks. A store
   has one source of ids, which its programs share. A worker needs no more.
 - `Http.WebStore` (`Lanes/Web/Store.lean`) is a store that also says how its calls run
-  on loops, and gives their counts.
+  on loops, and gives their counts. `Http.serveProgram` starts a program on one and serves it
+  (`Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a jobs table's worker on a program's
+  calls (`Lanes/Web/IO/Jobs.lean`).
+- An application is generic in its store, and only its `main` names one.
 - Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
   record of every caller and every process.
 - A migration belongs to a store. It takes the tables of an earlier version to the declared
   ones, in that store's language, so a store whose rows end with the process has none. Rows an
   application needs at its start are written by a transaction.
-- PostgreSQL does not yet implement it (issue #514).
+- PostgreSQL implements it: `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`).
 
 Several instances share only the database.
 
@@ -184,13 +187,13 @@ the axiom gate that lists its theorems.
   row's id is an input: a fresh id of the call's context, from a sequence
   (`Lanes/Db/Ids.lean`). A transaction that can only read is a `Query`
   (`Lanes/Db/ReadOnly.lean`), run read only. `Lanes/Db/`,
-  `Lanes/Web/Store.lean`, `Lanes/Services/Postgres/Sql.lean`,
-  `Lanes/Services/Postgres/Counts.lean`, `Lanes/Services/Postgres/IO/Db.lean`. Gates:
+  `Lanes/Web/Store.lean`, `Lanes/Db/Counts.lean`, `Lanes/Services/Postgres/Sql.lean`,
+  `Lanes/Services/Postgres/IO/Db.lean`, `Lanes/Services/Postgres/IO/Database.lean`. Gates:
   `Tests/Axioms/Db.lean`, `Tests/Axioms/Services.lean`.
 - **Jobs, the outbox and acting once**: work that must outlive the process is a row of a jobs
   table, performed by a worker under the row's id. A worker lists the jobs due in a read-only
   transaction and claims each job by its id in a transaction of its own, so workers of several
-  instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Services/Postgres/IO/Worker.lean`.
+  instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
   Gate: `Tests/Axioms/Db.lean`.
 - **Behaviours: servers and acting once**: `Server.system` runs a service's spec as one actor,
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,

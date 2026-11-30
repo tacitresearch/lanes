@@ -26,7 +26,7 @@ built the same way.
 
 `Queries h` names the requests of the handler `h` that are queries, each with the query its
 transaction embeds. A driver given it may run those requests in a read-only transaction
-(`Postgres.Typed.Store.queries`). An application names them once, beside its handler:
+(`Program.queries`). An application names them once, beside its handler:
 
 ```lean
 def queries : Queries handler

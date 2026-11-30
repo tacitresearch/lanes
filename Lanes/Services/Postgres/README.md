@@ -6,19 +6,17 @@ Status: **checked: model plus oracle**.
   Pure: the messages (`Message.lean`, `Bytes.lean`), the connection (`Conn.lean`), SCRAM
   (`Scram.lean`), libpq's connection strings, URIs and service file (`ConnInfo.lean`), libpq's
   settings, which source wins and what the client refuses (`Settings.lean`), the
-  key-value store's SQL (`Table.lean`), the typed store's (`Sql.lean`) and what its driver counts
-  (`Counts.lean`). IO, which only
+  key-value store's SQL (`Table.lean`) and the typed store's (`Sql.lean`). IO, which only
   performs: `IO/Client.lean`, `IO/Pool.lean` (over the core's pool policy, `Lanes/Lib/Pool.lean`), the typed store's driver `IO/Db.lean` (with
-  `prepare`, which an application runs at its start: the migrations not yet run, once each, then
-  its declared tables compared with the database's), the worker of a jobs table `IO/Worker.lean`,
-  the same driver on a core's loop `IO/Core.lean` (an attempt is `Attempt.lean`'s `Stage` for
-  both), and `IO/Serve.lean`, which serves an application whose logic is a handler: on loops
-  (the core's `Http.serveCores`, `Lanes/Web/IO/Cores.lean`, with `Store.backend`) where a loop
-  does all that is asked, else on tasks (`Http.serveHandler`, `Lanes/Web/IO/Store.lean`, with
-  `Store.call`).
+  `prepare`: the migrations not yet run, once each, then the declared tables compared with the
+  database's), the same driver on a core's loop `IO/Core.lean` (an attempt is `Attempt.lean`'s
+  `Stage` for both), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an
+  application's `main` chooses (`Http.WebStore`, `Lanes/Web/Store.lean`). Its `start` runs
+  `prepare` and gives the program's calls on tasks; its `loops` gives them on a core's loop
+  (`Driver.backend`) where PostgreSQL is in the clear at one address.
 - **Model**: two shapes of the core. The key-value store, `Lanes/Outside/Store/Basic.lean`, for
   `Postgres.Store.handler`; and the typed store, `Lanes/Db/Model.lean`, for
-  `Postgres.Typed.handler`. An application keeps its state in the typed store, one pure
+  `Postgres.Database`. An application keeps its state in the typed store, one pure
   transaction per request (`AGENTS.md`, rule 3.10); the key-value store's transactions span
   several outputs of an actor, and it is kept as the shape's client and oracle.
 - **Oracle**: PostgreSQL itself. `oracles/postgres/run.sh` starts a PostgreSQL of its own and

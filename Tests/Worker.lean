@@ -814,13 +814,16 @@ def askPort : Db.Port askSig Nat Nat where
   reply r := .answer r
   replied | .answer r => some r | .ask _ => none
 
-/-- Calls through `Typed.handler`, each answered `10 n` for request `n`: every result comes back
+def tens : Db.Program Nat Nat := { schema := [], handler := { txn := fun n => .pure (10 * n) } }
+
+/-- Calls through `Calls.handler`, each answered `10 n` for request `n`: every result comes back
 under its own call's id. -/
 def underIds (pool : Pool) : Async (List (String × Bool)) := do
-  let store : Typed.Store Nat Nat := { pool, handler := { txn := fun n => .pure (10 * n) } }
+  let .ok calls ← Db.Store.start ({ pool } : Database) tens
+    | return [("jobs worker on postgres: a program with no table starts", false)]
   let done ← IO.mkRef ([] : List (Db.Reply Nat))
   let rt ← Runtime.startWith asker {} fun rt out => do
-    Typed.handler askPort store rt out
+    calls.handler askPort rt out
     if let .done r := out then done.modify (· ++ [r])
   for n in [0:3] do rt.input (.ask ⟨n, n + 1⟩)
   let _ ← Checks.Fake.waitFor 5000 do return (← done.get).length ≥ 3
@@ -836,6 +839,10 @@ def liveHandler : Handler (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) :=
   beside { ids := 1, txnAt := fun c key =>
       liveQueue.enqueue (c.id 0) key key 0 (every_ms := if key == "sweep" then 100 else 0) }
     (liveQueue.handler liveConfig.jobs)
+
+def liveProgram : Db.Program (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) :=
+  { schema := [liveQueue.table], handler := liveHandler
+    queries := besideQueries (fun _ => none) (liveQueue.queries liveConfig.jobs) }
 
 /-- The worker on a real PostgreSQL, when `LANES_POSTGRES` names one: three effects written by
 the application, one of them twice under one key, a service that refuses the first attempt
@@ -858,10 +865,10 @@ def onPostgres : IO (List (String × Bool)) := do
   let noSequence ← (Typed.prepare cfg [liveQueue.table] [] [{ name := "lanes_no_such_ids" }]).block
   let pool ← Pool.new cfg
   let ids ← (underIds pool).block
-  let store : Typed.Store (String ⊕ Req) (Queue.Enqueued ⊕ Ans String) :=
-    { pool, handler := liveHandler, ids := ← Typed.Source.new liveIds
-      queries := besideQueries (fun _ => none) (liveQueue.queries liveConfig.jobs) }
-  let reader : Typed.Store Unit (List (Job String)) :=
+  let db : Database := { pool, source := some (← Typed.Source.new liveIds) }
+  let .ok store ← (Db.Store.start db liveProgram).block
+    | return [("jobs worker on postgres: the program starts on the database", false)]
+  let reader : Typed.Driver Unit (List (Job String)) :=
     { pool, handler := { txn := fun _ => liveQueue.rows.scan { table := liveQueue.table, limit := 100 } } }
   let mut enqueued := []
   for key in ["a", "b", "flaky", "a"] do
@@ -873,7 +880,7 @@ def onPostgres : IO (List (String × Bool)) := do
     deadlines.modify (· ++ [deadline_ms])
     let seen ← performed.modifyGet fun l => ((l.countP (·.2 == work)), l ++ [(run, work)])
     return some (work != "flaky" || seen ≥ 1)
-  let worker ← (Typed.Worker.start liveConfig liveQueue store rfl perform (poll_ms := 50)).block
+  let worker ← (Db.Worker.start liveConfig liveQueue store rfl perform (poll_ms := 50)).block
   let mut jobs := []
   for _ in [0:100] do
     if let .committed js ← (reader.call ()).block then

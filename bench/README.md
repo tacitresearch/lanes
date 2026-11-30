@@ -22,7 +22,7 @@ through the workflow.
 - `std-unlimited`: `std` with no limit of requests per connection.
 - `lanes`: `Lanes.Http.serve` with one actor (`Server.system`) that answers each request, on
   one worker (`LanesHello.lean`).
-- `lanes-handler`: `Postgres.Typed.serve` with a handler whose transaction has no operation
+- `lanes-handler`: `Http.serveCalls` on `Postgres.Database` with a handler whose transaction has no operation
   (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
   loops (`Http.serveCores`), `CORES` of them.
 - `lanes-io`: `lanes` with its connections on `IO_THREADS` threads of the server's own
@@ -38,7 +38,7 @@ through the workflow.
 The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
 `run.sh` runs them when they are named, and starts a PostgreSQL for them.
 
-- `lanes-db-read`: `Postgres.Typed.serve`, on loops (`CORES` of them), and one `get` of
+- `lanes-db-read`: `Http.serveCalls`, on loops (`CORES` of them), and one `get` of
   the connection's own row (`LanesDb.lean`).
 - `lanes-db-write`: a `get` and an `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.

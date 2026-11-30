@@ -1,5 +1,6 @@
 import Lanes
 import Shop.Serve
+import Lanes.Services.Postgres
 import Lanes.Testing
 import Lanes.Services.Stripe.Testing
 
@@ -217,19 +218,26 @@ def webTests : List (String × Bool) :=
 
 /-! ## As it is served, on PostgreSQL and a fake Stripe -/
 
+/-- The sequence the charges' ids are drawn from, which a migration creates. -/
+def ids : Postgres.Sql.Sequence := {}
+
 open Std.Async in
-def deployment (postgres : Postgres.Client.Config) (migrations : List (String × String)) (stripe : Fake) :
-    Serve.Deployment :=
+def deployment (stripe : Fake) : Serve.Deployment :=
   { config := { jobs := { attempts_max := 4, lease_ms := 1000, backoff_ms := 50, backoff_max_ms := 200 }
                 attempt_ms := 300, method := "pm_usBankAccount_processing", name := ⟨"test", by decide⟩ }
     web := settings, stripe := stripe.account
-    server := { port := 0 }, postgres, migrations, poll_ms := 50 }
+    server := { port := 0 }, poll_ms := 50 }
+
+/-- The store a process of the shop starts on. -/
+def database (pg : Postgres.Client.Config) (migrations : List (String × String)) :
+    IO Postgres.Database := do
+  return { pool := ← Postgres.Pool.new pg, migrations, source := some (← Postgres.Typed.Source.new ids) }
 
 open Std.Async in
 def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (stripe : Fake) :
     Async (List (String × Bool)) := do
-  let d := deployment pg migrations stripe
-  let .ok first ← Serve.start d | return [("payments on postgres: the shop starts", false)]
+  let d := deployment stripe
+  let .ok first ← Serve.start (← database pg migrations) d | return [("payments on postgres: the shop starts", false)]
   let some port := first.port | return [("payments on postgres: the server reports its port", false)]
   let askAt (port : UInt16) (r : Request) : Async (Nat × String) := do
     let answer ← Client.exchange { host := "127.0.0.1", port, request := r } { timeout_ms := 5000 }
@@ -270,14 +278,14 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
   let order2 ← status 2
   first.stop
   let keys ← stripe.keys
-  let .ok again2 ← Serve.start d | return [("payments on postgres: the shop starts again", false)]
+  let .ok again2 ← Serve.start (← database pg migrations) d | return [("payments on postgres: the shop starts again", false)]
   -- Time for a charge that must not happen.
   Std.Async.sleep 400
   let some port2 := again2.port | return [("payments on postgres: the server reports its port again", false)]
   let after ← askAt port2 { method := .get, path := ["orders", "1"] }
   again2.stop
   let restarted := (← stripe.keys).length == keys.length
-  let .ok old ← Serve.start { d with config := { d.config with key_ms := ⟨0, by decide⟩ } }
+  let .ok old ← Serve.start (← database pg migrations) { d with config := { d.config with key_ms := ⟨0, by decide⟩ } }
     | return [("payments on postgres: the shop starts a third time", false)]
   let some port3 := old.port | return [("payments on postgres: the server reports its port a third time", false)]
   let late ← placeAt port3 "k4" 4 300
@@ -310,7 +318,7 @@ def live : IO (List (String × Bool)) := do
     { host, port := portText.toNat!.toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
   let migrations ← Postgres.Typed.readMigrations "migrations"
-  let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [Serve.ids]).block
+  let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [ids]).block
   unless errors.isEmpty do return [(s!"payments on postgres: the tables are dropped: {errors}", false)]
   Lanes.block do
     let stripe ← Fake.start (hold_ms := 400)

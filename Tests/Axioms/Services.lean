@@ -200,13 +200,6 @@ import Lanes.Services
 /-- info: 'Lanes.Postgres.Conn.onMessage_binds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Conn.onMessage_binds
 
--- Lanes.Services.Postgres.Counts
-/-- info: 'Lanes.Postgres.Typed.Tallies.get_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.Tallies.get_count
-
-/-- info: 'Lanes.Postgres.Typed.Tallies.bounded' does not depend on any axioms -/
-#guard_msgs in #print axioms Lanes.Postgres.Typed.Tallies.bounded
-
 -- Lanes.Services.Postgres.IO.Client
 /-- info: 'Lanes.Postgres.Client.Config.sslmode_default' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Client.Config.sslmode_default

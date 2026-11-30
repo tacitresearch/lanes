@@ -5,31 +5,29 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Retry
-public import Lanes.Lib.Metrics
 
 /-!
-# What the typed store's driver counts
+# What a store counts
 
-The calls of the typed store, counted by kind of request, pure, so that the driver
-(`Lanes/Services/Postgres/IO/Db.lean`) only applies these functions to a reference (rule 3.9).
+The calls of a store, counted by kind of request, pure, so that a driver only applies these
+functions to a reference (rule 3.9).
 
 A `Tally` is the counts of one kind: calls begun, attempts ended, the attempts among them that a
-conflict rolled back, and calls ended, by outcome. The driver tells it three things: a call began
+conflict rolled back, and calls ended, by outcome. A driver tells it three things: a call began
 (`Tally.called`), an attempt ended (`Tally.attempted`), a call ended (`Tally.ended`).
 
 `Tallies kinds_max` holds a tally for each of at most `kinds_max` kinds, the bound in its type
 (rule 2.6), and one more, `other`, for every call of a kind past them. A kind is a name the
-application gives a request, never the request. What the driver tells of a call changes the tally
-its kind is counted in and no other (`Tallies.get_count`).
+application gives a request (`Program.kind`), never the request. What a driver tells of a call
+changes the tally its kind is counted in and no other (`Tallies.get_count`).
 
-`Tallies.families` is the counts as metrics, for the server's metrics page.
+`Tallies.families` (`Lanes/Web/Store.lean`) is the counts as metrics, for the server's metrics
+page.
 -/
 
 @[expose] public section
 
-namespace Lanes.Postgres.Typed
-
-open Lanes.Db
+namespace Lanes.Db
 
 /-- The counts of one kind of request. -/
 structure Tally where
@@ -183,24 +181,6 @@ counts its kind. -/
 def merge (a b : Tallies kinds_max) : Tallies kinds_max :=
   b.all.foldl (fun t (kind, c) => t.count kind (·.add c)) a
 
-/-- The counts as metrics, each sample labelled with its kind. -/
-def families (t : Tallies kinds_max) : List Metrics.Family :=
-  let byKind := fun (count : Tally → Nat) =>
-    Metrics.Series.counter (t.all.map fun (kind, c) => ([("kind", kind)], count c))
-  [ { name := "lanes_store_calls_total", help := "Calls of the typed store begun, by kind of request."
-      series := byKind (·.calls) },
-    { name := "lanes_store_attempts_total"
-      help := "Attempts of those calls ended, each a transaction of its own."
-      series := byKind (·.attempts) },
-    { name := "lanes_store_conflicts_total"
-      help := "Attempts rolled back by a serialization failure, a deadlock or a unique violation."
-      series := byKind (·.conflicts) },
-    { name := "lanes_store_calls_ended_total"
-      help := "Calls ended, by outcome: committed; conflict or unavailable, failed at attempts_max; \
-        aborted by its transaction; error, a statement refused; unknown, the COMMIT lost."
-      series := .counter (t.all.flatMap fun (kind, c) =>
-        c.outcomes.map fun (outcome, n) => ([("kind", kind), ("outcome", outcome)], n)) } ]
-
 end Tallies
 
-end Lanes.Postgres.Typed
+end Lanes.Db
