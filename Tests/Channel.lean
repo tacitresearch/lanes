@@ -50,11 +50,11 @@ def exploreReading : Nat → Reading → Bool × Bool × Bool
       (ok && ok', short || shortWithMore r event || short', all && all')
 
 def endEvents : List EndEvent :=
-  [.write, .close, .take, .broken, .peerEnds, .settle, .expire]
+  [.write, .alert, .close, .take, .broken, .peerEnds, .settle, .expire]
 
 def endOk (e : Ending) : Bool :=
   e.clean && e.farewells ≤ 1 && (e.farewell == (e.farewells == 1)) && (e.tls || e.farewells == 0)
-    && (!e.lingering || e.ready) && e.shuts ≤ 1 && (e.lingering == (e.shuts == 1))
+    && (!e.lingering || e.ready) && e.written == e.taken + e.unsent + e.dropped && e.farewells ≤ e.written && e.shuts ≤ 1 && (e.lingering == (e.shuts == 1))
 
 /-- The ways a connection closed: at the client's end, after the linger, over TLS after the
 session's end. -/

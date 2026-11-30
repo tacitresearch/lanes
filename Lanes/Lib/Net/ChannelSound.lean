@@ -117,21 +117,22 @@ theorem settle_ready {closing unsent ended tls farewell lingering : Bool}
 
 /-- What an ending keeps at every step. -/
 def Ending.Sound (e : Ending) : Prop :=
-  e.Clean ∧ e.OneFarewell ∧ e.OneShut
+  e.Clean ∧ e.OneFarewell ∧ e.OneShut ∧ e.Counted
     ∧ (e.farewell = true → e.closing = true)
     ∧ (e.lingering = true → e.closing = true ∧ e.unsent = 0 ∧ (e.tls = true → e.farewell = true))
 
 theorem Ending.sound_start (tls : Bool) : ({ tls } : Ending).Sound := by
-  cases tls <;> simp [Ending.Sound, Ending.Clean, Ending.OneFarewell, Ending.OneShut]
+  cases tls <;> simp [Ending.Sound, Ending.Clean, Ending.OneFarewell, Ending.OneShut, Ending.Counted]
 
 theorem Ending.sound_settled (e : Ending) (h : e.Sound) : e.settled.Sound := by
-  obtain ⟨clean, ⟨f1, f2, f3⟩, ⟨s1, s2⟩, fc, lr⟩ := h
+  obtain ⟨clean, ⟨f1, f2, f3⟩, ⟨s1, s2⟩, ⟨c1, c2⟩, fc, lr⟩ := h
   simp only [Ending.Clean] at clean
-  unfold Ending.settled Ending.decide Ending.ready
+  unfold Ending.settled Ending.decide Ending.ready Ending.put
   cases hc : e.closing <;> cases ht : e.tls <;> cases hf : e.farewell <;> cases he : e.ended <;>
     cases hl : e.lingering <;> cases hb : e.broken <;>
-    simp_all [settle, Ending.Sound, Ending.Clean, Ending.OneFarewell, Ending.OneShut] <;>
-    by_cases hu : e.unsent = 0 <;> simp_all <;> omega
+    simp_all [settle, Ending.Sound, Ending.Clean, Ending.OneFarewell, Ending.OneShut,
+      Ending.Counted] <;>
+    by_cases hu : e.unsent = 0 <;> (try simp_all) <;> omega
 
 theorem Ending.sound_step (e : Ending) (event : EndEvent) (h : e.Sound) : (e.step event).Sound := by
   unfold Ending.step
@@ -141,12 +142,14 @@ theorem Ending.sound_step (e : Ending) (event : EndEvent) (h : e.Sound) : (e.ste
   cases event with
   | settle => exact e.sound_settled h
   | _ =>
-    obtain ⟨clean, ⟨f1, f2, f3⟩, ⟨s1, s2⟩, fc, lr⟩ := h
-    simp only [Ending.Sound, Ending.Clean, Ending.OneFarewell, Ending.OneShut] at *
-    (repeat' split) <;> simp_all <;> omega
+    obtain ⟨clean, ⟨f1, f2, f3⟩, ⟨s1, s2⟩, ⟨c1, c2⟩, fc, lr⟩ := h
+    simp only [Ending.Sound, Ending.Clean, Ending.OneFarewell, Ending.OneShut, Ending.Counted,
+      Ending.put, Ending.ready] at *
+    (repeat' split) <;> (try simp_all) <;> first | omega | (cases ht : e.tls <;> simp_all <;> omega)
 
-/-- Every ending a connection reaches closed its socket, and shut it, only once the socket took
-all it wrote and, over TLS, after the session's end, written once; and shut it once. -/
+/-- Every ending a connection reaches closed its socket, and shut it, only once the connection
+was over and the socket took all that was written, the session's own bytes among it, but what a
+broken socket dropped; over TLS after the session's end, written once; and shut it once. -/
 theorem Ending.sound_run (tls : Bool) (events : List EndEvent) :
     (events.foldl Ending.step { tls }).Sound := by
   suffices ∀ e : Ending, e.Sound → (events.foldl Ending.step e).Sound from

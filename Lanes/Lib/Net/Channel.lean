@@ -169,14 +169,21 @@ structure Ending where
   farewells : Nat := 0
   /-- The times the socket's sending side was shut, and the linger began. -/
   shuts : Nat := 0
-  /-- The socket was shut, or closed, with nothing unsent and, over TLS, after the session's
-  end. -/
+  /-- The bytes written, the connection's and the session's; those the socket took; those a
+  broken socket dropped. -/
+  written : Nat := 0
+  taken : Nat := 0
+  dropped : Nat := 0
+  /-- The socket was shut, or closed, only once the connection was over, with nothing unsent
+  and, over TLS, after the session's end. -/
   clean : Bool := true
   deriving DecidableEq, Repr
 
 inductive EndEvent where
   /-- The connection writes a byte; while closing, it writes nothing. -/
   | write
+  /-- The session writes a byte of its own: of its handshake, or an alert. -/
+  | alert
   /-- The connection is over, as `Conn.step` says with `close`. -/
   | close
   /-- The socket takes a byte. -/
@@ -194,7 +201,12 @@ inductive EndEvent where
 
 /-- Whether the socket may be shut or closed now. -/
 def Ending.ready (e : Ending) : Bool :=
-  e.unsent == 0 && (!e.tls || e.farewell)
+  e.closing && e.unsent == 0 && (!e.tls || e.farewell)
+
+/-- A byte written: unsent, or dropped by a broken socket. -/
+def Ending.put (e : Ending) : Ending :=
+  if e.broken then { e with written := e.written + 1, dropped := e.dropped + 1 }
+  else { e with written := e.written + 1, unsent := e.unsent + 1 }
 
 def Ending.decide (e : Ending) : Settle :=
   settle e.closing (e.unsent != 0) e.ended e.tls e.farewell e.lingering
@@ -208,31 +220,37 @@ def Ending.settled (e : Ending) : Ending :=
     | .linger => { e with lingering := true, shuts := e.shuts + 1, clean := e.clean && e.ready }
   match e.decide with
   | .farewell =>
-    let e := { e with farewell := true, farewells := e.farewells + 1
-                      unsent := if e.broken then 0 else e.unsent + 1 }
+    let e := { e with farewell := true, farewells := e.farewells + 1 }.put
     act e e.decide
   | d => act e d
 
 def Ending.step (e : Ending) (event : EndEvent) : Ending :=
   if e.closed then e else
   match event with
-  | .write => if e.closing || e.broken then e else { e with unsent := e.unsent + 1 }
+  | .write => if e.closing then e else e.put
+  | .alert => if e.tls && !e.farewell && !e.lingering then e.put else e
   | .close => { e with closing := true }
-  | .take => { e with unsent := e.unsent - 1 }
-  | .broken => { e with unsent := 0, broken := true, closing := true }
+  | .take => if e.unsent = 0 then e else { e with unsent := e.unsent - 1, taken := e.taken + 1 }
+  | .broken =>
+    { e with unsent := 0, dropped := e.dropped + e.unsent, broken := true, closing := true }
   | .peerEnds => { e with ended := true }
   | .settle => e.settled
-  | .expire => if e.lingering then { e with closed := true } else e
+  | .expire => if e.lingering then { e with closed := true, clean := e.clean && e.ready } else e
 
-/-- The socket was never shut or closed before it took all the connection wrote, the session's
-alerts and end among it, but what a broken socket dropped; and never over TLS before the
-session's end was written. -/
+/-- The socket was never shut or closed before the connection was over and the socket took all
+that was written, the session's alerts and end among it, but what a broken socket dropped; and
+never over TLS before the session's end was written. -/
 def Ending.Clean (e : Ending) : Prop :=
   e.clean = true
 
 /-- The session's end is written at most once, and only over TLS. -/
 def Ending.OneFarewell (e : Ending) : Prop :=
   e.farewells ≤ 1 ∧ (e.farewell = true ↔ e.farewells = 1) ∧ (e.tls = false → e.farewells = 0)
+
+/-- Every byte written, the session's end among them, was taken by the socket, waits to be, or
+was dropped by a broken socket. -/
+def Ending.Counted (e : Ending) : Prop :=
+  e.written = e.taken + e.unsent + e.dropped ∧ e.farewells ≤ e.written
 
 /-- The socket is shut at most once, so the linger has one deadline. -/
 def Ending.OneShut (e : Ending) : Prop :=

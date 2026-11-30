@@ -9,8 +9,9 @@ import Tests.TlsServer
 `Http.serveCores` with `ServerConfig.tls`, with the certificates of `Tests/TlsServer.lean`: HTTPS
 calls on two cores, several requests on one connection and the server's `close_notify`, a batch
 of requests that spans several records, a client that says it closes first, a client in the
-clear, one the handshake refuses, `openssl s_client`, `reloadTls`, and client sessions started from certificates read once. Skipped where there is no
-`openssl` command.
+clear, one the handshake refuses, `openssl s_client`, `reloadTls`, client sessions started from
+certificates read once, and a stop with a connection open. Skipped where there is no `openssl`
+command.
 -/
 
 namespace Tests.CoresTls
@@ -62,8 +63,29 @@ def trusted (dir : System.FilePath) : Async (List (String × Bool)) := do
   let missing ← throws (Tls.Trusted.load (.file (dir / "once.pem")))
   server.stop
   return [
-    ("cores tls: sessions started from certificates read once verify the server, after the file       is gone", one && two && missing),
-    ("cores tls: such a session refuses a certificate for another name, unless it checks the       chain only", !other && chain) ]
+    ("cores tls: sessions started from certificates read once verify the server, after the file "
+      ++ "is gone", one && two && missing),
+    ("cores tls: such a session refuses a certificate for another name, unless it checks the "
+      ++ "chain only", !other && chain) ]
+
+/-- A stop with a TLS connection open: the connection is sent `close_notify` and closed, and the
+stop returns. -/
+def stopping (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
+  let server ← serveTls (tlsOf dir "good")
+  let some port := server.port | return [("cores tls: the server reports its port", false)]
+  let .ok p ← dial port trust | do
+    server.stop
+    return [("cores tls: a connection open at the stop is sent close_notify and closed", false)]
+  p.send (get "/abort")
+  let answered := (← p.until (·.endsWith "unknown\n")).startsWith "HTTP/1.1 504"
+  let stop ← async server.stop
+  let rest ← p.until fun _ => false
+  let notified ← p.session.closed
+  p.socket.close
+  let stopped ← within 10000 (await stop)
+  return [
+    ("cores tls: a connection open at the stop is sent close_notify and closed, and the stop "
+      ++ "returns", answered && rest.isEmpty && notified && stopped.isSome) ]
 
 def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
   let server ← serveTls (tlsOf dir "good")
@@ -157,7 +179,7 @@ def offline : Async (List (String × Bool)) := do
     Tests.Tls.leaf dir "next" "ca2" "DNS:localhost,IP:127.0.0.1"
     let trust := Tls.Trust.file (dir / "ca.pem")
     return (← requests dir trust) ++ (← reload dir trust (.file (dir / "ca2.pem")))
-      ++ (← trusted dir)
+      ++ (← trusted dir) ++ (← stopping dir trust)
   finally
     IO.FS.removeDirAll dir
 
