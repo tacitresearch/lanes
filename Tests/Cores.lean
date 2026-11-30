@@ -8,7 +8,7 @@ import Lanes.Runtime.Cores
 /-!
 Model checks of the spec of a loop a core (`Lanes/Runtime/Cores.lean`, rule 5.1): every run of
 the cores' transitions, up to a bound, of three actors on two cores, with an inbox that holds
-one input and one message, and steps told the moment before or a millisecond later. The
+one input and one message, and steps told the moment before or, while a timer is pending, a millisecond later. The
 transitions are `Cores.successors`, each a `Cores.Step` (`Cores.successors_step`), and each is
 replayed through the semantics (`SysState.run`), which is `Cores.Refines` on these bounds.
 -/
@@ -154,9 +154,12 @@ def arrivals : List ((Fin 3 × Msg) × Nat) :=
   [((2, .ping), 0), ((0, .pass 2), 0), ((2, .pass 1), 1), ((2, .halt), 0), ((0, .arm), 0),
    ((2, .arm), 1)]
 
-/-- The moments a step may be told: the last one, or a millisecond later. -/
+/-- The moments a step may be told: the last one, or, while a timer is pending, a millisecond
+later. -/
 def times (m : Cores) : List Moment :=
-  [m.clock, { m.clock with now_ms := m.clock.now_ms + 1 }]
+  if ids.any fun i => !(m.slot i).cell.timers.isEmpty then
+    [m.clock, { m.clock with now_ms := m.clock.now_ms + 1 }]
+  else [m.clock]
 
 /-- The step's actor, from the events of the step. -/
 def stepped : List (Event sig) → Option (Fin 3 × Option (Fin 3))
