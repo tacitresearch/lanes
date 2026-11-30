@@ -110,6 +110,9 @@ A store is behind an interface.
   on loops, and gives their counts. `Http.serveProgram` starts a program on one and serves it
   (`Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a jobs table's worker on a program's
   calls (`Lanes/Web/IO/Jobs.lean`).
+- Calls that write one hot row can run through hot rows (`Lanes/Db/HotRows.lean`): a process runs
+  the calls of one key one at a time, and the calls queued behind them as one transaction, merged
+  by the application (`HotRows.program`), every transaction still `SERIALIZABLE`.
 - An application is generic in its store, and only its `main` names one.
 - Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
   record of every caller and every process.

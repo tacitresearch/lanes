@@ -162,6 +162,58 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Op.unique_apply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Op.unique_apply
 
+-- Lanes.Db.HotRowsSound
+/-- info: 'Lanes.Db.HotRows.finish_conserves' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.finish_conserves
+
+/-- info: 'Lanes.Db.HotRows.steps_conserves' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.steps_conserves
+
+/-- info: 'Lanes.Db.HotRows.steps_answered_nodup' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.steps_answered_nodup
+
+/-- info: 'Lanes.Db.HotRows.steps_idle_answered' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.steps_idle_answered
+
+/-- info: 'Lanes.Db.HotRows.steps_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.steps_bounded
+
+/-- info: 'Lanes.Db.HotRows.arrive_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.arrive_refused
+
+/-- info: 'Lanes.Db.HotRows.arrive_held' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.arrive_held
+
+/-- info: 'Lanes.Db.HotRows.runs_fit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.runs_fit
+
+/-- info: 'Lanes.Db.HotRows.finish_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.finish_progress
+
+/-- info: 'Lanes.Db.HotRows.steps_answers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.steps_answers
+
+/-- info: 'Lanes.Db.HotRows.State.arrive_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.State.arrive_key
+
+/-- info: 'Lanes.Db.HotRows.State.arrive_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.State.arrive_other
+
+/-- info: 'Lanes.Db.HotRows.State.finish_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.State.finish_key
+
+/-- info: 'Lanes.Db.HotRows.State.finish_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.State.finish_other
+
+/-- info: 'Lanes.Db.HotRows.State.restart_answers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.State.restart_answers
+
+/-- info: 'Lanes.Db.HotRows.committedEach_zip' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.committedEach_zip
+
+/-- info: 'Lanes.Db.HotRows.batch_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.HotRows.batch_committed
+
 -- Lanes.Db.ReadOnly
 /-- info: 'Lanes.Db.Query.txn_bind' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Query.txn_bind

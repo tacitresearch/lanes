@@ -38,6 +38,7 @@ public import Lanes.Db.Basic
 public import Lanes.Db.Columns
 public import Lanes.Db.Contract
 public import Lanes.Db.Counts
+public import Lanes.Db.HotRows
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
 public import Lanes.Db.Memory
