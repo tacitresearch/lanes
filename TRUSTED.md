@@ -590,7 +590,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 274 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 277 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 575 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 102 lines
 
@@ -627,7 +627,9 @@ the store `main` chooses, which makes a driver of each program started on it.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.
-  - `migrateOnce` runs the pending migrations in one transaction under an advisory lock.
+  - `migrateOnce` runs the pending migrations in one transaction under an advisory lock, and
+    does what `Sql.plan` decides: it refuses, running nothing, when a recorded migration's text
+    changed (`Tests/PostgresMigrations.lean`).
   - `Database.start` runs a program's calls only after `prepare` found no problem, and only
     when a call takes no more ids than a block of the store's source. Every program started on
     one `Database` draws from its one `Source`.

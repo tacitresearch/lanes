@@ -257,8 +257,8 @@ Migrations are plain SQL files in `migrations/`, applied in the order of their n
 start every instance runs `Postgres.Typed.prepare`, which:
 
 1. runs the migrations that the table `lanes_migrations` does not record, in one transaction
-   under an advisory lock, and records them: instances started at once run each migration once,
-   and a migration that fails leaves nothing of the run;
+   under an advisory lock, and records each with the SHA-256 of its text: instances started at
+   once run each migration once, and a migration that fails leaves nothing of the run;
 2. compares the tables the application declares (`lanes_data … table …`) with the database's
    catalog: columns, types, nullability, text's collation and primary keys;
 3. compares the sequence its ids come from, if it declares one (`Postgres.Sql.Sequence`), with
@@ -274,6 +274,13 @@ An application whose handler asks for ids (`Handler.ids`) creates the sequence i
 takes 1024 ids in one round trip and gives them to its calls, so instances share no row for ids.
 It holds what is left of as many blocks as its pool has connections, and its calls take from
 them in turn (`Lanes/Db/Ids.lean`).
+
+A migration that ran may not change. If the text of a recorded migration is not the text that
+ran, by its SHA-256, every instance refuses to start, names the migration and runs nothing
+(`Postgres.Sql.plan`): make the change a new migration. The text is compared byte for byte, so
+a file whose line endings or whitespace changed is a changed migration. A `lanes_migrations`
+from before the hash was recorded gets the column at the first start, and each migration it
+names is recorded with the hash of its text as it is then.
 
 A change to a table is a new migration and the same change to its declaration, deployed
 together. A change the running instances cannot work with (a column renamed, dropped, made `NOT
