@@ -61,6 +61,23 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - With `record`, the record is in the order inputs and steps happened.
   - `Runtime.hasRecovered` and `Runtime.depth` read and change nothing.
 
+### The mailbox between cores
+
+`Lanes/Runtime/IO/Mailbox.lean`, 47 lines
+
+- **Does:** `Lanes.Mailbox` keeps a `Mailbox.Box` in a reference that any thread posts to
+  (`send`) and one thread drains (`take`), and calls the wake it was given when `Mailbox.post`
+  says the post owes one.
+- **Trusted:**
+  - A post's decision and its change of the box are one atomic update of the reference, and so
+    is a drain: Lean's reference takes its value out while one thread holds it, and others wait.
+  - The wake a core is given reaches it: a write to a pipe its loop waits for, which the loop
+    reads before it drains (`Tests/Mailbox.lean` checks that protocol with a pipe of one byte).
+    A wake that finds the pipe full is dropped, since a byte already waits.
+  - Each post is shared with the drainer's thread, so Lean counts its references atomically
+    for its life.
+- **Not tested:** a wake that fails for another reason than a full pipe.
+
 ### The HTTP adapter's IO
 
 `Lanes/Web/IO/Server.lean`, 950 lines
