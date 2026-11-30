@@ -75,7 +75,7 @@ response for another core crosses through that core's bounded mailbox (`Lanes.Ma
 request may switch protocols on loops too (WebSockets, `Http.Upgrade`), and a request its `view` names is answered
 there from a peek each core reads of its own actors (`Cores.Shared.tryPeek`). Where it calls
 `Http.serve` itself, its actors run on the runtime on tasks, behind
-the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`); issue #559 lists what is
+the same gate (`Http.serve`, `Http.serveFronted`); issue #559 lists what is
 to move. A handler's application whose store no loop drives, a store that is a function or
 PostgreSQL with several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops
 too: `Http.serveCalls` runs each call on an offload thread (`Http.Cores.offloaded`).

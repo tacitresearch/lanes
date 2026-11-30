@@ -68,6 +68,8 @@ structure Running where
   private listening : UInt16
   /-- Its cores, a loop each. -/
   cores : Nat
+  /-- Why its store's calls run on offload threads (`Http.Cores.offloaded`), if they do. -/
+  offloaded : Option String := none
   /-- Readiness answers `503` from now on, while the server goes on serving. -/
   drain : BaseIO Unit
   /-- The requests taken and not yet answered. -/
@@ -94,6 +96,9 @@ as `Http.Shutdown.step` decides. `listening` runs once the signals are caught. -
 def stopOnSignal (r : Running) (drain_ms : Nat) (listening : IO Unit := pure ()) :
     Std.Async.Async Unit :=
   r.awaitStop drain_ms listening
+
+/-- The same server, its store's calls run on offload threads for `why`. -/
+def offloadedFor (r : Running) (why : String) : Running := { r with offloaded := some why }
 
 end Running
 

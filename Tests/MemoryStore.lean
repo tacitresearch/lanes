@@ -8,7 +8,7 @@ import Tests.Memory
 /-!
 The store in memory as `main` chooses it (`Lanes/Web/IO/Memory.lean`): the tables it takes and
 refuses, an operation on a table it does not hold, where its calls are numbered from, its calls
-served over HTTP on loops and on tasks, and the choice of a store from `--memory`.
+served over HTTP on loops, by its driver and on offload threads, and the choice of a store from `--memory`.
 -/
 
 namespace Tests.MemoryStore
@@ -139,9 +139,9 @@ def served : IO (List (String × Bool)) := do
   offloaded.stop.block
   return [
     ("memory store: served on loops, a core each",
-      loops.cores == 2 && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
+      loops.cores == 2 && loops.offloaded.isNone && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
     ("memory store: its calls served on offload threads are calls of the same store",
-      offloaded.cores == 1 && addedOnThreads == (200, "2")),
+      offloaded.cores == 1 && offloaded.offloaded.isSome && addedOnThreads == (200, "2")),
     ("memory store: its counts are every core's and every offloaded call's",
       tally.calls == 2 && tally.committed == 2) ]
 

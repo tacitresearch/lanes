@@ -209,7 +209,7 @@ def main (args : List String) : IO UInt32 := do
     | [q] => return [← store.call q]
     | qs => return spread qs.length (← batchStore.call qs)
   let onOffload (call : Request → Async (Result Int64)) : IO Http.Running :=
-    Http.serveCores bridge (Http.Cores.offloaded call) config
+    Http.serveCores bridge (Http.Cores.offloaded call) (Http.Cores.offloadedConfig config)
   let server ← match impl with
     | "loops" =>
       let db : Postgres.Database :=

@@ -76,6 +76,11 @@ namespace Lanes.Http
 
 open Std.Async
 
+/-- The configuration of a server whose store's calls are offloaded: at least `offload_max`
+offload threads, so that as many calls run at once as may be in flight. -/
+def Cores.offloadedConfig (config : ServerConfig) : ServerConfig :=
+  { config with offloadThreads := max config.offloadThreads config.offload_max }
+
 /-- A program's calls run off each core's thread, each on an offload thread for as long as it
 runs (`Seat.offload`, at most `offload_max` across the cores), its result as
 `Offloaded.result` decides: for a store no loop drives, a function or PostgreSQL with
@@ -109,11 +114,15 @@ def serveCalls {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db
   let cores := match l.cores_max with
     | some most => min count most
     | none => count
-  let running ← serveCores bridge l.backend { config with cores } arrive
   match why with
-  | none => IO.eprintln s!"lanes: serving on {cores} loops"
-  | some why => IO.eprintln s!"lanes: serving on {cores} loops, the store's calls on offload threads: {why}"
-  return running
+  | none =>
+    let running ← serveCores bridge l.backend { config with cores } arrive
+    IO.eprintln s!"lanes: serving on {cores} loops"
+    return running
+  | some why =>
+    let running ← serveCores bridge l.backend (Cores.offloadedConfig { config with cores }) arrive
+    IO.eprintln s!"lanes: serving on {cores} loops, the store's calls on offload threads: {why}"
+    return running.offloadedFor why
 
 /-- Start `program` on the store `main` chose and serve its calls (`serveCalls`), with the
 store's counts on the metrics page; or the problems that stop it, which `Db.Store.start`

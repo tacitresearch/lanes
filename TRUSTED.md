@@ -158,7 +158,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 960 lines
+`Lanes/Web/IO/Server.lean`, 958 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -189,7 +189,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1281 lines\
+`Lanes/Web/IO/Cores.lean`, 1286 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -735,7 +735,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 133 lines
+`Lanes/Web/IO/Store.lean`, 142 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.serveCalls`
@@ -745,8 +745,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   once it is told what became of the work, and answers as `Offloaded.result` decides. `Postgres.Typed.Driver.call` throws only
   between attempts: what an attempt throws, and what making the call's context throws, it
   catches itself ("The typed store's driver"). `Http.serveProgram` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
-  with `modify`, which Lean makes atomic: on tasks the calls of every task write one reference,
-  and on loops each core writes its own (`Counts.part`), which `read` adds.
+  with `modify`, which Lean makes atomic: a store's driver on a core writes that core's own
+  (`Counts.part`), the offload threads of offloaded calls write one together, and `read` adds
+  them.
 
 ### Hot rows served
 

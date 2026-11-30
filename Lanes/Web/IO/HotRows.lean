@@ -135,8 +135,8 @@ def serveHotRowsCores [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
 
 /-- Start `program` with hot rows on the store `main` chose and serve it: on loops when the
 store allows it, on as many cores as `Cores.count` gives and the store's `cores_max` allows;
-else on loops too, the store's calls on offload threads (`Cores.offloaded`). It says on standard
-error which way it serves and, off the loops' drivers, why. The metrics page shows the store's counts, which count each batch as one
+else on loops too, the store's calls on offload threads (`Cores.offloaded`), which it says on
+standard error with why. The metrics page shows the store's counts, which count each batch as one
 call. -/
 def serveHotRows {S : Type} [WebStore S] [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
     (bridge : Bridge (Relay.sig Q A)) (store : S) (program : Program Q A)
@@ -163,8 +163,8 @@ def serveHotRows {S : Type} [WebStore S] [BEq K] [Hashable K] [DecidableEq Q] [D
     | .error why =>
       let cores ← Cores.count config
       let running ← serveHotRowsCores bridge cfg (Cores.offloaded calls.call)
-        { config with cores } arrive
+        (Cores.offloadedConfig { config with cores }) arrive
       IO.eprintln s!"lanes: serving on {cores} loops, with hot rows, the store's calls on offload threads: {why}"
-      return .ok running
+      return .ok (running.offloadedFor why)
 
 end Lanes.Http

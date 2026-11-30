@@ -187,7 +187,8 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   connects. With the default of 10, 16 processes would open 160.
 - PostgreSQL is reached in the clear or with TLS, at an address or a name, which is looked up
   again every `Client.Config.resolve_ms` off the loops. With several hosts or
-  `targetSessionAttrs`, each call runs on an offload thread (`ServerConfig.offloadThreads`).
+  `targetSessionAttrs`, each call runs on an offload thread, and the server starts at least
+  `offload_max` of them (64 by default).
 
 `bench/README.md` has what one process serves on each, against Go, with the machine and the
 settings measured.

@@ -552,7 +552,9 @@ Requests a second at 64 / 256 / 1,024 connections. The other columns are at 256.
 
 Bench runs 46330939243 and 46337952747, at commit 4c7deb749, on the warm machine, idle; three
 runs of 10 s, medians, `POOL` 64, `WAITING` 8,192. Requests answered 2xx a second at 64 / 256
-connections, and the share failed at 256.
+connections, and the share failed at 256. `tasks`, `lane`, `batchN`, `mergeN` and `inc*` ran
+then on the server on tasks, which is gone: `offload` and the lanes now run on loops, each call on
+an offload thread, and are not measured again here.
 
 | server | one key | eight keys | Zipf | apart |
 | --- | --- | --- | --- | --- |

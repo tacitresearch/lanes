@@ -351,7 +351,30 @@ def live : IO (List (String × Bool)) := do
   let first ← IO.ofExcept (← IO.wait waiting)
   let atOnce ← Client.fetch port { method := .get, path := ["abort"] }
   server.stop.block
+  -- One call in flight at most, on two threads, so that the first runs while the second is refused.
+  let made ← IO.mkRef ([] : List Q)
+  let holdFull : IO.Promise Unit ← IO.Promise.new
+  let callFull (q : Q) : Std.Async.Async (Db.Result A) := do
+    made.modify (· ++ [q])
+    if q then
+      discard <| Std.Async.await holdFull.result?
+      return .committed 7
+    else return .unknown
+  let full ← serveCores bridge (Cores.offloaded callFull)
+    { port := 0, cores := 1, offload_max := 1, offloadThreads := 2,
+      gate := { maxPending := 4, requestTimeout_ms := 2000 } }
+  let some fullPort := full.port | return [("direct live: the server reports its port", false)]
+  let holding ← IO.asTask (prio := .dedicated)
+    (Client.fetch fullPort { method := .get, path := ["commit"] })
+  for _ in [0:200] do
+    if (← made.get).isEmpty then IO.sleep 10
+  let beyond ← Client.fetch fullPort { method := .get, path := ["abort"] }
+  holdFull.resolve ()
+  let firstFull ← IO.ofExcept (← IO.wait holding)
+  full.stop.block
   return [
+    ("direct live: a call past offload_max is refused at once, answered failed, and not made",
+      beyond.status == 503 && answer (.ok firstFull) == some (200, "7\n") && (← made.get) == [true]),
     ("direct live: a call on an offload thread that ends on another task is answered with its result",
       answer (.ok first) == some (200, "7\n")),
     ("direct live: a call that ends at once is answered with its result",

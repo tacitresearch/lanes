@@ -67,26 +67,42 @@ def allApart (answers : List (Nat × String)) (count : Nat × String) : Bool :=
     && (answers.map (·.2)).eraseDups.length == answers.length
     && count == (200, s!"{answers.length}")
 
+/-- A store whose calls no loop drives: they run on offload threads. -/
+structure Undriven (S : Type) where
+  store : S
+
+instance {S : Type} [WebStore S] : WebStore (Undriven S) where
+  lifetime u := Db.Store.lifetime u.store
+  start u p := Db.Store.start u.store p
+  loops _ _ := .error "the test drives no loop"
+  metrics u := WebStore.metrics u.store
+
 def onStore {S : Type} [WebStore S] (store : S) (cores : Nat) (waiting_max : Nat := 8192) :
-    IO (Option (Nat × List (Nat × String) × (Nat × String))) := do
+    IO (Option ((Nat × Bool) × List (Nat × String) × (Nat × String))) := do
   let .ok server ← (serveHotRows asks store program (hot waiting_max)
     { port := 0, cores, gate := { requestTimeout_ms := 5000 } }).block
     | return none
   let some port := server.port | return none
   let answers ← burst port 16 20
   let count ← get port "count"
-  let served := server.cores
+  let served := (server.cores, server.offloaded.isSome)
   server.stop.block
   return some (served, answers, count)
 
 def live : IO (List (String × Bool)) := do
   let memory ← onStore (← Memory.Database.new) 2
+  let undriven ← onStore ({ store := ← Memory.Database.new } : Undriven Memory.Database) 2
   let (held, heldAnswers) ← onHolding 8192
   let (_, refusedAnswers) ← onHolding 0
   let here := [
     ("hot rows on two loops in memory: 320 requests at once for one row each commit with their own count",
       match memory with
-      | some (served, answers, count) => served == 2 && allApart answers count
+      | some (served, answers, count) => served == (2, false) && allApart answers count
+      | none => false),
+    ("hot rows on two loops, the store's calls on offload threads: 320 requests at once for one "
+        ++ "row each commit with their own count",
+      match undriven with
+      | some (served, answers, count) => served == (2, true) && allApart answers count
       | none => false),
     ("hot rows on two loops: every batch of a key runs on the core its hash names, calls from both cores",
       !held.isEmpty && held.all fun (core, _, keyed) => !keyed || core == HotRows.owner 2 ()),
@@ -107,7 +123,7 @@ def live : IO (List (String × Bool)) := do
   return here ++ [
     ("hot rows on two loops of postgres: 320 requests at once for one row each commit with their own count",
       match postgres with
-      | some (served, answers, count) => served == 2 && allApart answers count
+      | some (served, answers, count) => served == (2, false) && allApart answers count
       | none => false),
     ("hot rows on two loops of postgres: 321 requests ran in fewer transactions", decide (calls < 321)) ]
 

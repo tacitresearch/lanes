@@ -37,9 +37,7 @@ is trusted is that this file does what `Gate.step` returns, as `Lanes/Web/Http/A
 models it. It keeps the requests waiting as a set (`Gate.Pending`), which decides what
 `Gate.step` decides on a list of the same ids (`Gate.Pending.admit_holds`).
 
-An application whose logic is a handler is not served here when it can be served on loops
-(`Lanes/Web/IO/Cores.lean`): here it is the relay behind the gate on a runtime
-(`Http.serveHandler`).
+An application whose logic is a handler is served on loops (`Lanes/Web/IO/Cores.lean`), not here.
 
 A request the application's `view` names is a read (`Http.View`): it never enters the system.
 It waits behind a gate of its own (`readBridge`, bounded by `ServerConfig.reads`) for a peek of
