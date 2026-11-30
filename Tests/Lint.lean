@@ -42,31 +42,39 @@ def fixTests (root : System.FilePath) : IO (List (String × Bool)) := do
 
 def totalTests (root : System.FilePath) : IO (List (String × Bool)) := do
   project root
+  let lines := fun (n : Nat) => String.join (List.replicate n "-- a line\n")
+  write root "Shell.lean" (lines 2600)
   discard <| lint root { fix := true }
-  let says := fun (n : String) => s!"Trusted: {n} lines as `lake exe lanes stats` prints it.\n"
-  write root "README.md" (says "1,234")
+  let says := fun (n : String) => s!"Trusted: about {n} lines as `lake exe lanes stats` prints it.\n"
+  write root "README.md" (says "2,600")
   let stale ← lint root
   let fixed ← lint root { fix := true }
   let readme ← read root "README.md"
   let again ← lint root { fix := true }
-  write root "Shell.lean" (String.join (List.replicate 1001 "-- a line\n"))
+  write root "Shell.lean" (lines 3400)
+  discard <| lint root { fix := true }
+  let near ← read root "README.md"
+  write root "Shell.lean" (lines 3500)
   let grown ← lint root { fix := true }
   let readmeGrown ← read root "README.md"
-  let wrapped := "Trusted: 1,001 lines as `lake exe lanes stats`\nprints it.\n"
+  let wrapped := "Trusted: about 4,000 lines as `lake exe lanes stats`\nprints it.\n"
   write root "README.md" wrapped
   let broken ← lint root { fix := true }
   return [
-    ("lint trusted-total: a README total that is not what `lanes stats` counts is reported",
+    ("lint trusted-total: a README total that is not what `lanes stats` counts, to the nearest thousand, is reported",
       rules stale == ["trusted-total"]),
-    ("lint trusted-total: --fix writes the count, and a second run changes nothing",
-      fixed.findings.isEmpty && readme == says "60" && again.fixed.isEmpty && again.findings.isEmpty),
-    ("lint trusted-total: --fix follows the trusted files, with commas",
-      grown.findings.isEmpty && readmeGrown == says "1,001"),
+    ("lint trusted-total: --fix writes the rounded count, and a second run changes nothing",
+      fixed.findings.isEmpty && readme == says "3,000" && again.fixed.isEmpty && again.findings.isEmpty),
+    ("lint trusted-total: a change that keeps the nearest thousand leaves the total, and one past it moves it",
+      near == says "3,000" && grown.findings.isEmpty && readmeGrown == says "4,000"),
     ("lint trusted-total: a total its sentence no longer gives on one line is a finding --fix cannot repair",
       rules broken == ["trusted-total"] && broken.fixed.isEmpty),
     ("lint trusted-total: the number before the sentence is replaced, and what it held is told",
       Generated.rewriteReadmeTotal (s!"a {says "7"}b {says ""}") 1587
-        == (s!"a {says "1,587"}b {says "1,587"}", ["7", ""]))]
+        == (s!"a {says "1,587"}b {says "1,587"}", ["7", ""])),
+    ("lint trusted-total: totals round to the nearest thousand, half up",
+      [0, 499, 500, 10979, 11091, 11499, 11500].map Generated.roundedTotal
+        == [0, 0, 1000, 11000, 11000, 11000, 12000])]
 
 def citing : String :=
   "See `Lanes/A.lean`, `Lanes/{A,B}.lean` and `Lanes/`.\n"

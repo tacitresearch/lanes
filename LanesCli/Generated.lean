@@ -8,11 +8,12 @@ Released under Apache 2.0 license as described in the file LICENSE.
 
 Text that is derived from other files, so that no one types it and two branches never edit it
 by hand: the line counts in `TRUSTED.md` (`` `path.lean`, N lines `` or `` `path.c`, N lines ``),
-from the files, and the README's trusted-line total, the number `lanes stats` prints.
+from the files, and the README's trusted-line total, the number `lanes stats` prints rounded to
+the nearest thousand.
 
 Every line written is about one file, except the README's total: it is the one total over the
-repository that a committed file holds. Two branches that change different trusted files both
-change it, and the conflict is resolved by running `lanes lint --fix`.
+repository that a committed file holds. It is rounded so that most changes to trusted files leave
+it as it is; two branches that both move it are merged by running `lanes lint --fix`.
 
 A plan is the edits that would make the files agree, and the findings no edit can fix. `lanes
 lint` reports the edits as findings; `lanes lint --fix` performs them.
@@ -175,17 +176,21 @@ def rewriteReadmeTotal (readme : String) (total : Nat) : String × List String :
   (readmeTotalTail.intercalate (pieces.map (·.1 ++ withCommas total) ++ parts.drop n),
     pieces.map (·.2))
 
+/-- `n` to the nearest thousand, half up. -/
+def roundedTotal (n : Nat) : Nat :=
+  (n + 500) / 1000 * 1000
+
 def readmePlan (root : System.FilePath) : IO Plan := do
   let some readme ← readIfExists (root / "README.md") | return {}
   let total := (← trustedTotal root).2
-  let (rewritten, held) := rewriteReadmeTotal readme total
+  let (rewritten, held) := rewriteReadmeTotal readme (roundedTotal total)
   if held.isEmpty then
     if occursIn "`lake exe lanes stats`".toUTF8 readme.toUTF8 then
       return { problems := [("README.md", 1, "trusted-total",
         s!"`lake exe lanes stats` is named with no total before it: write `N{readmeTotalTail}` on one line")] }
     return {}
   let edits ← writeIfChanged root "README.md" rewritten "trusted-total"
-    s!"the README gives {", ".intercalate held} trusted lines, and `lanes stats` counts {withCommas total}: run `lake exe lanes lint --fix`"
+    s!"the README gives {", ".intercalate held} trusted lines, and `lanes stats` counts {withCommas total}, about {withCommas (roundedTotal total)}: run `lake exe lanes lint --fix`"
   return { edits }
 
 /-! ## Applying a plan -/

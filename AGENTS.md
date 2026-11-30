@@ -97,7 +97,8 @@ Lint reads only text.
   `TRUSTED.md` lists with a line count, or, for C vendored as released, as third-party with its
   version and SHA-256.
 - `trusted-size`: each trusted file has the line count `TRUSTED.md` gives.
-- `trusted-total`: the README's trusted-line total is the number `lanes stats` prints.
+- `trusted-total`: the README's trusted-line total is the number `lanes stats` prints, to the
+  nearest thousand.
 - `layering`: rule 1.6.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
   `README.md` and the comments of every Lean file.
@@ -554,9 +555,10 @@ independent changes disjoint files; keep it that way.
   also lowers the counts in `LanesCli/seams-baseline.txt`; a person adds the entry of a new file.
   Each generated line is about one file, and no committed file holds a total over the
   repository, so two branches that change different files merge without a conflict. The one
-  exception is the README's trusted-line total, which `lint --fix` writes so that a reader sees
-  the size of what is not proved. A conflict in a generated line, that total included, is
-  resolved by taking either side and running `lint --fix`.
+  exception is the README's trusted-line total, rounded to the nearest thousand, which `lint
+  --fix` writes so that a reader sees the size of what is not proved; the rounding keeps most
+  changes to trusted files from moving it. A conflict in a generated line, that total included,
+  is resolved by taking either side and running `lint --fix`.
 
 ## Docs
 
