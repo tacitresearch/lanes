@@ -279,7 +279,7 @@ them in turn (`Lanes/Db/Ids.lean`).
 
 A migration that ran may not change. If the text of a recorded migration is not the text that
 ran, by its SHA-256, every instance refuses to start, names the migration and runs nothing
-(`Postgres.Sql.plan`): make the change a new migration. The text is compared byte for byte, so
+(`Db.Migration.plan`): make the change a new migration. The text is compared byte for byte, so
 a file whose line endings or whitespace changed is a changed migration. A `lanes_migrations`
 from before the hash was recorded gets the column at the first start, which needs the role that
 owns the table; later starts need only to read and write it. Each migration recorded without a

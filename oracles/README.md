@@ -65,6 +65,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Crypto/Aead.lean` | `oracles/wycheproof` | A binding. ChaCha20-Poly1305: RFC 8439's vectors, and OpenSSL against the Lean reference on 801 generated inputs (`Tests/Aead.lean`). AES-256-GCM has no Lean reference, which would be AES's tables and a multiplication in GF(2^128): the GCM specification's test cases 13, 14 and 16 and its properties on 801 generated inputs stand in. Wycheproof: every vector with a 256-bit key and a 96-bit nonce, 66 of AES-GCM's 316 and 316 of ChaCha20-Poly1305's 325, of the classes Ktv, Pseudorandom, SpecialCase, ModifiedTag, EdgeCaseCiphertext, EdgeCasePolyKey, EdgeCaseTag and EdgeCasePoly1305; the types refuse the other sizes |
 | `Lanes/Lib/Crypto/Certificate.lean` | `Tests/PostgresTls.lean` | The hash for channel binding of certificates `openssl` made, against `openssl dgst`, and accepted by PostgreSQL 16; the certificate is read by `Lanes/Lib/Encoding/Der.lean` |
 | `Lanes/Lib/Crypto/ChaCha20Poly1305.lean` | `oracles/wycheproof` | Not a format: RFC 8439's vectors for the block, Poly1305 and the whole, Wycheproof's 316 vectors with a 96-bit nonce, and OpenSSL on 801 generated inputs (`Tests/Aead.lean`) |
+| `Lanes/Lib/Crypto/Digest.lean` | | Not a format: SHA-256 (`Lanes/Lib/Crypto/Native.lean`) in hex (`Bytes.hex`), pinned on the empty text (`Tests/PostgresMigrations.lean`) |
 | `Lanes/Lib/Crypto/Ed25519.lean` | `oracles/wycheproof` | A binding with no Lean reference, which would be the curve's arithmetic: RFC 8032's test vectors 1, 2, 3 and SHA(abc), and its properties on 301 generated keys (`Tests/Curve.lean`), stand in. Wycheproof: all 210 vectors. The 29 acceptable ones, of the classes SmallOrderPublicKey and MixedOrderPublicKey, check, as OpenSSL takes such keys; the invalid classes InvalidSignature, TruncatedSignature, SignatureWithGarbage, CompressedSignature, InvalidEncoding, SignatureMalleability and InvalidKtv are refused |
 | `Lanes/Lib/Crypto/Hkdf.lean` | `oracles/wycheproof` | Not a format: RFC 5869's test cases 1 to 3, every length to 100 and at the limit against the limit's first bytes, and 8159 and 8160 bytes against the digest of what Python's `hmac` gives (`Tests/Hkdf.lean`). Wycheproof: 83 of 86 vectors, 3 of them of class MaximalOutputSize, 8160 bytes; the type refuses the 3 of class SizeTooLarge, 8161 |
 | `Lanes/Lib/Crypto/Hmac.lean` | | Not a format: RFC 4231's vectors, and OpenSSL on thousands of inputs (`Tests/Crypto.lean`) |
@@ -108,7 +109,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Log.lean` | | Proved one line of JSON text that the parser reads back as the record (`Log.render_oneLine`, `Log.parse_render`); its fields in `slog`'s order checked by hand (`Tests/Log.lean`) |
 | `Lanes/Lib/Metrics.lean` | `oracles/go/expfmt` | |
 | `Lanes/Lib/Mail.lean` | | Imports the modules below |
-| `Lanes/Lib/Mail/Address.lean` | `oracles/go/mail` | Mailboxes and lists against `net/mail` (`Tests/Oracle/NameAddr.lean`, `oracles/go/mail/nameaddr.jsonl`). Known: Go reads comments, groups, domain literals, a tab of a quoted string and an empty entry of a list, reads an encoded word that does not decode as an atom or with U+FFFD, keeps a control character one decodes to, drops one of an unknown charset after another word, reads a character past ASCII of general category Cc, Cf (but U+200C and U+200D), Zl or Zp, written or encoded, reads U+200C, U+200D, a space past ASCII, a character whose NFKD holds a separator of an address and U+3002 in a local part or a domain, and has no bounds; ours takes blanks before `@` and `>`. Proved to accept exactly its grammar (`Lanes.Mail.NameAddr.read?_iff`) |
+| `Lanes/Lib/Mail/Address.lean` | `oracles/go/mail` | Mailboxes and lists against `net/mail` (`Tests/Oracle/NameAddr.lean`, `oracles/go/mail/nameaddr.jsonl`). Known: Go reads comments, groups, domain literals, a tab of a quoted string and an empty entry of a list, reads an encoded word that does not decode as an atom or with U+FFFD, keeps a control character one decodes to, drops one of an unknown charset after another word, reads a character past ASCII of general category Cc, Cf (but U+200C and U+200D), Zl or Zp, written or encoded, reads a default-ignorable character (U+200C and U+200D among them), U+2800, a space past ASCII, a character whose NFKD holds a separator of an address and U+3002 in a local part or a domain, and has no bounds; ours takes blanks before `@` and `>`. Proved to accept exactly its grammar (`Lanes.Mail.NameAddr.read?_iff`) |
 | `Lanes/Lib/Mail/SeparatorForms.lean` | `oracles/unicode` | Data `scripts/unicode-tables.py` writes from `UnicodeData.txt`; every code point against the NFKD of Python's `unicodedata` (`oracles/unicode/separators.jsonl`, `Tests/Oracle/NameAddr.lean`) |
 | `Lanes/Lib/Mail/Basic.lean` | `oracles/go/mail` | The address check against `net/mail` (`Tests/Aws/Mail.lean`): Go takes more forms, each a known difference |
 | `Lanes/Lib/Mail/Message.lean` | `oracles/aiosmtpd` | Python's `email` reads the messages written (`Tests/Oracle/Message.lean`): each mailbox's name and address, the subject, the bodies and no defect. Known: Python makes each run of blanks in a name one space and counts a control character in a header as a defect, encoded or not. Proved to be CR LF lines within 998 octets (`Mail.Message.wellformed`) |
@@ -213,6 +214,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/ses.jsonl` | The calls the object store's and the email model are made of |
 | `Lanes/Outside/Store/Basic.lean` | `oracles/postgres/store.jsonl` | |
 | `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl`, `oracles/postgres/histories.jsonl`, `oracles/postgres/faults.jsonl` | "The typed store against PostgreSQL" |
+| `Lanes/Db/Migration.lean` | `oracles/postgres/migrations.jsonl` | It has no SQL: the oracle compares five migrations' SQL, written in the test, with their functions; "The typed store against PostgreSQL" |
 | `Lanes/Outside/Throttle.lean` | | Owed: no service in CI answers 429 as a real one does; checked against a seeded bug in `Tests/Throttle.lean` |
 
 ## The typed store against PostgreSQL
@@ -305,6 +307,24 @@ What they run on:
 - The driver's new attempt after a lost connection is not run: the oracle's connection is its
   own.
 
+`migrations` (`Tests/Oracle/Service/Migrations.lean`), a migration's SQL against its function
+(`Db.Migration`):
+
+- Five migrations: a column added with a default, a nullable column added, `runs` added to a
+  jobs table (`Jobs.Queue.addRuns`), a table made and filled from another, and rows rewritten
+  where a condition holds.
+- From every database of at most three candidate rows of the tables before it (two for two of
+  them), keyed, with integers -1, 0, 1 and 2^63 − 1 and texts empty, `a` and `é`, the SQL runs in
+  a schema of its own inside a transaction that is rolled back (`Postgres.Typed.runMigration`,
+  which refuses a statement that ends or opens one). The catalog is compared with the tables
+  after it, and every table's rows with what the function gives (`Postgres.Migration.differs`):
+  761 runs.
+- Each record holds the SQL it ran. `lake test` requires it to be the test's, a run from every
+  database, and each run what the function gives; and that the rewrite without its condition is
+  refuted by a run.
+- An application compares its own migrations the same way, from its checks
+  (`Lanes.Services.Postgres.Testing`).
+
 What is still assumed of PostgreSQL is listed in `Lanes/Services/Postgres/README.md`.
 
 ## Services
@@ -331,6 +351,8 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Postgres/Scram.lean` | `Tests/Postgres.lean`, `Tests/PostgresTls.lean` | RFC 7677's example and libpq's recorded session; with channel binding, Python's `hashlib` and PostgreSQL 16 with TLS |
 | `Lanes/Services/Postgres/Settings.lean` | `Tests/PostgresLive.lean`, `oracles/libpq` | libpq's variables and password file: `psql` connects with the same, against PostgreSQL 16; its strings and service files through `ConnInfo.lean`'s oracle; which source wins, by hand from libpq's documentation (`Tests/PostgresSettings.lean`) |
 | `Lanes/Services/Postgres/Sql.lean` | `oracles/postgres/edges.jsonl`, `oracles/postgres/db.jsonl` | "The typed store against PostgreSQL"; a value reads back from its parameter (`Postgres.Sql.decode_param`) |
+| `Lanes/Services/Postgres/Migration.lean` | `oracles/postgres/migrations.jsonl` | It is the oracle's comparison: the SQL it builds is the store's own (`Postgres.Sql`), compared under `Lanes/Services/Postgres/Sql.lean` |
+| `Lanes/Services/Postgres/Testing.lean` | `oracles/postgres/migrations.jsonl` | The test kit that runs a migration's SQL for the oracle and an application's checks, not a client |
 | `Lanes/Services/Postgres/Table.lean` | `oracles/postgres` | The SQL of the store's operations, against PostgreSQL itself |
 | `Lanes/Services/S3.lean` | | Imports the modules below |
 | `Lanes/Services/S3/Basic.lean` | `oracles/moto`, `oracles/botocore` | Its calls signed as botocore signs, and run against moto |

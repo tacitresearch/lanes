@@ -51,6 +51,10 @@ lake exe lanes stats       # the total no file holds: trusted lines
   are exact: the fingerprinted mode is not a pull request's check. A check over its budget is
   made smaller, never moved to the schedule alone. *Why:* a check that takes ten minutes is run
   less, and bugs wait for it.
+- `lake exe lanesCheck --large` (`Tests/Large.lean`, nightly in `.github/workflows/large.yml`)
+  runs the large versions of checks and measures each default bound of `Tests/Bounds.lean`: a
+  case at it, one past it, and time linear up to it. `scripts/bounds.py` fails on a bound no test
+  names. A new large version goes in `Tests/Large.lean`.
 - Test programs print through `Lanes.Testing.report` (`Lanes/Testing/Run.lean`). A program
   exits 1 when a result failed and 2 when a model check passed but hit a bound, which is not a
   pass. `--json` (`lake test -- --json`, `lanes check --json`, `lanes lint --json`) prints one
@@ -514,8 +518,8 @@ Each of these was weighed and decided. Reopen one only with new evidence.
 - **Actors run on cores.** Each actor lives on one core for its life, stepped by that core's
   thread alone, and a message to an actor of another core crosses through that core's bounded
   mailbox (issue #415, the owner's decision). On the task-based runtime, which still serves
-  what has not moved to the loops (issue #559: streams of a system with actors, protocol
-  switches, views, `Runtime.start` itself), actors run free on worker threads. Neither keeps a
+  what has not moved to the loops (issue #559: protocol switches, views,
+  `Runtime.start` itself), actors run free on worker threads. Neither keeps a
   single recorded order.
 - **The core is the atomic step.** Interaction trees, fibers with shared memory, software
   transactional memory, session types and ownership or mode types were weighed against it and

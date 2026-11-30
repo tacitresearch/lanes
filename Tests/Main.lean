@@ -14,6 +14,7 @@ import Tests.Json
 import Tests.Runtime
 import Tests.Html
 import Tests.HotRows
+import Tests.HotRowsLive
 import Tests.KV
 import Tests.Gate
 import Tests.GatePending
@@ -95,6 +96,7 @@ import Tests.PostgresPool
 import Tests.Deadline
 import Tests.PostgresSettings
 import Tests.PostgresLive
+import Tests.Migration
 import Tests.PostgresMigrations
 import Tests.PostgresStore
 import Tests.Contract
@@ -164,7 +166,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
-    ++ (← safely "memory store" Tests.MemoryStore.live)
+    ++ (← safely "memory store" Tests.MemoryStore.live) ++ (← safely "hot rows" Tests.HotRowsLive.live)
     ++ (← safely "sqlite" Tests.Sqlite.Binding.live) ++ (← safely "sqlite sql" Tests.Sqlite.Sql.live)
     ++ (← safely "sqlite store" Tests.Sqlite.Store.live)
     ++ (← safely "sqlite oracle" Tests.Oracle.Service.SqliteStore.live)
@@ -198,7 +200,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Postgres.replyTests
     ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
     ++ Tests.PostgresCores.paths
-    ++ Tests.Find.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
+    ++ Tests.Find.tests ++ Tests.Migration.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
     ++ Tests.Ops.tests
     ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests ++ Tests.S3Upload.tests
     ++ Tests.Testing.tests

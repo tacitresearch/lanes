@@ -122,6 +122,10 @@ Each request adds one to a key's counter and answers its new value, at `SERIALIZ
   `SERIALIZABLE` by the role's `default_transaction_isolation`; a reply that says another
   isolation fails the request. `inclane` is it in a lane, `incbatchN` with batches.
 - `go`, `golaneN`, `goinc`, `goincbatchN`: the same in Go, a lane batching by merging.
+- `hot`, `hotbatchN`, `hotmergeN`: the library's hot rows (`Http.serveHotRows`, issue #545) on
+  loops, `CORES` of them, each key on the core its hash names. `hot` runs one call at a time a
+  key; `hotbatchN` up to N queued calls in one transaction, each in turn; `hotmergeN` merges them
+  into one `get` and one `upsert` (`HotCount.merge`, proved sound in `bench/HotCountProofs.lean`).
 - Workloads: `one` key; `eight`, drawn uniformly for each request; `zipf`, 1,024 keys drawn by
   Zipf's law of exponent 1.1; `apart`, each connection its own key. The load generator draws
   `{key}` (`-keys`, `-zipf`).
@@ -580,6 +584,29 @@ connections, and the share failed at 256.
 - Four processes, each with its own lane (`merge64-one-x4`, `incbatch64-one-x4`), serve 15,788
   and 23,579 a second for one key at 256 connections, with 1.4% and 1.8% failed: the processes'
   batches conflict, about 0.01 rollbacks a request.
+
+### Hot rows of the library on loops serve 42,000 writes a second to one row
+
+Bench run 46405770874, at commit c9b8193, on the warm machine, idle; three runs of 10 s, medians,
+`POOL` 64, `WAITING` 8,192. Requests answered 2xx a second at 64 / 256 connections, the share
+failed at 256, and p99 at 256. Run 46401527432, at commit 83ee55fc5, gave the same within 3%.
+
+| server | one key | eight keys | Zipf | apart |
+| --- | --- | --- | --- | --- |
+| `loops` | 898 / 813, 69%, 150 ms | 2,905 / 3,861, 26% | 4,105 / 7,640, 16% | 32,128 / 33,458 |
+| `hot` | 886 / 876, 295 ms | | | 32,722 / 32,064 |
+| `hotbatch64` | 7,846 / 8,646, 31 ms | | | |
+| `hotmerge64` | 25,196 / 42,769, 6.4 ms | 18,439 / 77,922 | 22,436 / 54,912 | 31,829 / 32,075 |
+
+- No request through hot rows failed, and PostgreSQL rolled back none of their transactions.
+- Merged on loops, one key serves 3.5 times as many a second as the prototype on tasks
+  (`merge64` above, 12,394), at 49 µs of the server's CPU a request. Go's lane served 52,911 in
+  runs 46330939243 and 46337952747.
+- On separate rows hot rows serve 1% fewer a second than the handler at 64 connections and 4%
+  fewer at 256, where the three runs of each do not overlap, at about 20% more of the server's
+  CPU a request: 163 µs against 135 at 64, 160 against 132 at 256.
+- One call at a time a key (`hot`) is bounded by one transaction's round trips at a time, about
+  880 a second, and queues the rest: p99 295 ms at 256 connections.
 
 ### What has no result
 
