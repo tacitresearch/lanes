@@ -166,6 +166,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 - limit: The sign-in presets and AWS's role credentials are clients only, with tests and no model or oracle of their own (`Lanes/Services/README.md`). CloudFront's links are compared with botocore and SQS's calls run against moto (`oracles/README.md`).
 - limit: The network and DNS, and standard input and output, have no model.
+- A program that imports neither `Lanes.Services.Sqlite` nor a module of it links no SQLite: SQLite is a library of its own (`LanesSqlite`). tested: `Tests/Sqlite/Binding.lean`
 
 ## The platform: the file system
 
@@ -326,6 +327,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The model orders text as the UTF-8 bytes the driver sends, and bytes as the lists of their bytes, never after bytes they begin. proved: `Lanes.Db.Value.compare_text`, `Lanes.Db.Value.compare_bytes`, `Lanes.Db.Value.compare_bytes_prefix`. trusts: PostgreSQL orders `text COLLATE "C"` in a database encoded in UTF-8, and `bytea`, so; tested: `Tests/Oracle/Service/Edges.lean`
 - An update that keeps its row's values in a unique index holds no predicate lock on that index at `SERIALIZABLE`, and one that changes them holds a lock on that index alone. An upsert is not relieved so. tested: `Tests/PostgresStore.lean`
 - At its start an application runs the migrations not yet run, each once even with instances started at once, and refuses to start when the tables it declares, or the sequence its ids come from, differ from the database's. trusted: "The typed store's driver". tested: `examples/counter/Check.lean`, `examples/rookery/Rookery/Live.lean`, `Tests/Oracle/Service/Db.lean`
+- An application refuses to start, running no migration, when the text of a recorded migration is not the text whose SHA-256 was recorded for it, and names that migration; every instance decides alike, the decision being a pure function of the table and the files (`Postgres.Sql.plan`). A migration recorded without a hash, from a table before the hash column or by an instance of an earlier version during a deploy, records the hash of its text at the next start, unchecked. tested: `Tests/PostgresMigrations.lean`. trusted: "The typed store's driver"
 - limit: The store's model requires no reply: a call may stay outstanding for ever. A theorem that needs a reply assumes `Db.Answers` of its run.
 - limit: The model has a call take effect in an order that follows real time. That PostgreSQL's `SERIALIZABLE` does so is tested, not documented: by 20 chosen interleavings of two or three transactions, which the check refuses at `REPEATABLE READ` for 12, and more weakly by 2,000 generated histories a version.
 - limit: No SQL arithmetic, `LIKE`, floats, JSON, joins or ids assigned inside a statement: that logic is in Lean, and an id is an input of the handler. Key and index columns are never `NULL`.
@@ -338,6 +340,17 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A query's call whose `COMMIT` is lost is answered unknown, as a transaction's is, though it changed nothing.
 - limit: The model admits a value of any size. The driver sends at most `message_max` bytes a message (1 MiB), and PostgreSQL refuses a key or index value over a third of a page (about 2,692 bytes that do not compress). A write past either fails and writes nothing (#455).
 - limit: What is assumed of PostgreSQL with no test behind it is listed in `Lanes/Services/Postgres/README.md`: durability across a crash or a failover, a server with nothing the schema does not declare, a backend ended inside `COMMIT`, more than three transactions at once.
+
+## SQLite
+
+- An attempt on SQLite of a transaction with no operation sends nothing: it ends as the transaction's run on any database ends, and that run leaves the database as it was. Any other attempt begins with `BEGIN`, then the statement of the transaction's first operation, which the schema admits. proved: `Lanes.Sqlite.Sql.start_done`, `Lanes.Sqlite.Sql.start_committed`, `Lanes.Sqlite.Sql.start_aborted`, `Lanes.Sqlite.Sql.start_first`. tested: `Tests/Sqlite/Sql.lean`
+- An attempt on SQLite that sent `BEGIN` ends committed only by an answer of rows to its `COMMIT`, and no stage an attempt reaches waits for a `ROLLBACK` of an attempt that committed. proved: `Lanes.Sqlite.Stage.next_committed`, `Lanes.Sqlite.Stage.next_open`, `Lanes.Sqlite.Stage.begin_open`. trusts: "SQLite's binding"
+- An attempt on SQLite whose `COMMIT` was sent is tried again only when SQLite answered the `COMMIT` busy; any other error then is `unknown`. proved: `Lanes.Sqlite.Sql.committed_retried`. trusts: "SQLite"
+- A value's parameter decodes as the value of its column. proved: `Lanes.Sqlite.Sql.decode_param`, `Lanes.Sqlite.Sql.decodeRow_param`
+- SQLite gives back each kind of value as it was bound: integers at both ends, text with `NUL` and beyond the BMP, bytes, `NULL`. trusted: "SQLite's binding". tested: `Tests/Sqlite/Binding.lean`
+- Each operation of the query subset, compiled to SQLite's SQL, answers on SQLite 3.52.0 what `Op.apply` answers, and leaves the tables `Op.apply` leaves, on 520 generated calls over every column type, nullable columns, a composite key and a unique index, and on 600 operations on a table whose non-unique index repeats. tested: `Tests/Sqlite/Sql.lean`. trusted: "SQLite"
+- A statement's reply stops past `rows_max` rows or `bytes_max` bytes where its Lean reference says. tested: `Tests/Sqlite/Binding.lean`. trusted: "SQLite's binding"
+- limit: A program that imports `Lanes.Services.Sqlite` compiles SQLite's 9.4 MB amalgamation once on a machine (about 22 s on one core of the machine it was measured on, then served by Lake's artifact cache), and its binary grows by about 1.4 MB.
 
 ## Jobs, the outbox and acting once
 
