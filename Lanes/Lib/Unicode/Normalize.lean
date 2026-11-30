@@ -26,7 +26,10 @@ when a program starts.
   (`nfc_of_lt`, `nfd_of_lt`).
 - Any other text is decomposed and composed whole, in lists, even if it is already normal.
 - `nfc` and `nfd` take a text of any size. `nfcWithin` and `nfdWithin` take the most bytes of
-  UTF-8 a text may have and refuse a longer one with `none`, for text from outside.
+  UTF-8 a text may have and refuse a longer one with `none`, for text from outside
+  (`nfcWithin_eq_none_iff`). The bound is also the bound on memory and on the answer: a text
+  off the fast path takes up to 100 bytes for each of its bytes while it is normalized, and its
+  normal form is at most three times its bytes (`docs/CLAIMS.md` has both as measured).
 - A `Normalization` carries three facts about its tables as proofs (`whole`, `jamo`,
   `composite`), and `Normalization.read` leaves out a line that would break one. From them
   `Lanes/Lib/Unicode/NormalizeSound.lean` proves a normal form is its own normal form.
@@ -353,12 +356,27 @@ def nfdWithin (maxBytes : Nat) (s : String) : Option String :=
 def nfcWithin (maxBytes : Nat) (s : String) : Option String :=
   if s.utf8ByteSize ≤ maxBytes then some (nfc s) else none
 
+theorem nfdWithin_eq_none_iff {maxBytes : Nat} {s : String} :
+    nfdWithin maxBytes s = none ↔ maxBytes < s.utf8ByteSize := by
+  simp [nfdWithin]
+
+theorem nfcWithin_eq_none_iff {maxBytes : Nat} {s : String} :
+    nfcWithin maxBytes s = none ↔ maxBytes < s.utf8ByteSize := by
+  simp [nfcWithin]
+
+theorem nfdWithin_eq_some_iff {maxBytes : Nat} {s t : String} :
+    nfdWithin maxBytes s = some t ↔ s.utf8ByteSize ≤ maxBytes ∧ nfd s = t := by
+  simp [nfdWithin]
+
+theorem nfcWithin_eq_some_iff {maxBytes : Nat} {s t : String} :
+    nfcWithin maxBytes s = some t ↔ s.utf8ByteSize ≤ maxBytes ∧ nfc s = t := by
+  simp [nfcWithin]
+
 theorem belowDecompositions_iff {s : String} :
     belowDecompositions s ↔ ∀ c ∈ s.toList, c.toNat < 0xC0 := by
   rw [belowDecompositions, String.all_bool_eq, List.all_eq_true]
   exact ⟨fun h c hc => of_decide_eq_true (h c hc), fun h c hc => decide_eq_true (h c hc)⟩
 
-/-- The text that is returned as it came is the text the tables would give. -/
 theorem nfd_eq (s : String) :
     nfd s = String.ofList ((normalization.get.decomposed s.toList).map (·.2)) := by
   rw [nfd]
@@ -367,7 +385,6 @@ theorem nfd_eq (s : String) :
     simp [Normalization.decomposed_of_lt _ (belowDecompositions_iff.mp h), Function.comp_def]
   · rfl
 
-/-- The text that is returned as it came is the text the tables would give. -/
 theorem nfc_eq (s : String) :
     nfc s = String.ofList (normalization.get.composed (normalization.get.decomposed s.toList)) := by
   rw [nfc]

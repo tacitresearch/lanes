@@ -1,15 +1,19 @@
 import Counter.Web
+import Lanes.Services.Postgres
 
 /-!
-`counter [port]`. The process keeps nothing: the count is in PostgreSQL, so the process can be
-stopped, replaced or run as several instances behind a load balancer at any moment.
+`counter [--memory] [port]`. With `--memory` the count is in the store in memory, and is lost
+when the process ends. Else it is in PostgreSQL, so the process can be stopped, replaced or run
+as several instances behind a load balancer at any moment. Given neither `--memory` nor a
+database, it refuses to start and says both (`Db.Choice.of`).
 
 Everything else comes from the environment, so that a deployment sets it without a change here.
 `setup` reads it once, at the start, and the app refuses to start with a list of every
-variable that is not valid. It refuses to start when the database's tables differ from the ones
-`Counter.schema` declares. The server answers `/readyz` and `/healthz`, which a load balancer
-asks, `/metrics` to this machine only, with the store's calls by kind of request, and writes an
-access log to stderr (`ServerConfig.ops`).
+variable that is not valid. It refuses to start when the store's tables differ from the ones
+`Counter.schema` declares. This is the one file that names the stores: the store in memory
+(`Db.Memory.Database`) and PostgreSQL (`Postgres.Database`). The server answers `/readyz` and
+`/healthz`, which a load balancer asks, `/metrics` to this machine only, with the store's calls
+by kind of request, and writes an access log to stderr (`ServerConfig.ops`).
 -/
 
 open Lanes Counter
@@ -36,18 +40,16 @@ def setup : Environment.Reader Setup := do
     (doc := "The directory of the .sql files each run once, in the order of their names, at the start.")
   return { host, idle_ms, drain_ms, database, migrations }
 
-def main (args : List String) : IO UInt32 := do
+def serve {S : Type} [Http.WebStore S] (c : Setup) (args : List String) (store : S) :
+    IO UInt32 := do
   let port := (args.head? >>= String.toNat?).getD 8080
-  let c ← Environment.load setup "counter"
   let server : Http.ServerConfig :=
     { host := c.host, port := port.toUInt16, idle_ms := c.idle_ms
       ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
                metricsPath := some "/metrics", accessLog := .stderr, requestIds := true } }
-  let postgres ← Postgres.Client.fromEnv ((c.database.map (·.reveal)).getD "")
-  let migrations ← Postgres.Typed.readMigrations c.migrations
-  match ← (Web.start postgres migrations server).block with
+  match ← (Web.start store server).block with
   | .error problems =>
-    IO.eprintln "counter: not started: the database is not ready, or not as declared:"
+    IO.eprintln "counter: not started: the store is not ready, or its tables are not as declared:"
     for p in problems do IO.eprintln s!"  {p}"
     return 1
   | .ok running =>
@@ -55,3 +57,18 @@ def main (args : List String) : IO UInt32 := do
     (← IO.getStdout).flush
     Lanes.block (running.stopOnSignal c.drain_ms)
     return 0
+
+def main (args : List String) : IO UInt32 := do
+  let c ← Environment.load setup "counter"
+  let conninfo := (c.database.map (·.reveal)).getD ""
+  match Db.Choice.of args (← Postgres.Client.named conninfo) Postgres.Client.naming with
+  | .error why =>
+    IO.eprintln s!"counter: not started: {why}"
+    return 1
+  | .ok (.memory, rest) => serve c rest (← Db.Memory.Database.new (counts := some (← Db.Counts.new)))
+  | .ok (.database, rest) =>
+    let database : Postgres.Database :=
+      { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo)
+        migrations := ← Postgres.Typed.readMigrations c.migrations
+        counts := some (← Db.Counts.new) }
+    serve c rest database

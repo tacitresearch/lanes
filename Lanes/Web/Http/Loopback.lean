@@ -161,12 +161,13 @@ structure Exchange where
   /-- Time does not pass beyond this. -/
   until_ms : Nat := 0
 
-/-- Put a request before the gate, as the server does: prepared, under the next id. `reply` is
-what the connection is told when the gate answers that id. -/
+/-- Put a request before the gate, as the server does: with the loopback's time as the time it
+was read, prepared, under the next id. `reply` is what the connection is told when the gate
+answers that id. -/
 def submit (lb : Loopback sys bridge gate) (x : Exchange) (request : Request)
     (reply : Response → Conn.Event) : Loopback sys bridge gate × Exchange :=
   let id := lb.nextId
-  let request := bridge.prepare request
+  let request := bridge.prepare { request with arrived_ms := lb.now_ms }
   let lb := match lb.view request with
     | some v => lb.decideRead (.arrive id request) (some v)
     | none => lb.decide (.arrive id request)

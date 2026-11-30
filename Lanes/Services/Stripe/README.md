@@ -35,7 +35,8 @@ Proved (`ClientSound.lean`):
 
 - The form Stripe is sent reads back as exactly the fields of the payment (`call_form`), under
   the key given (`call_key`).
-- Two jobs never share an idempotency key, of one application or of two (`jobKey_injective`).
+- Two runs never share an idempotency key, of one job or of two, of one application or of two
+  (`jobKey_injective`).
 - An attempt sent is sent before Stripe forgets a key first sent when the job's work was made
   (`sendable_live`).
 - A webhook is taken only when its header carries the HMAC, under the endpoint's secret, of its
@@ -82,8 +83,9 @@ payment model makes of it.
 
 ## Keys
 
-- A job's key is the application's name, a colon and the job's id (`jobKey`). A name has no
-  colon and at most 200 characters (`Name.of?`), so no two names and ids make one key.
+- A run's key is the application's name, a colon and the run's key, the job's id, a colon and
+  the run's number (`jobKey`). A name has no colon and at most 200 characters (`Name.of?`), so
+  no two names and runs make one key.
 - Stripe keeps a key by the account. Two databases that charge one account take two names, or
   a job of one is answered with the other's payment.
 - Stripe forgets a key after 24 hours, and the model's keys do not expire (issue #325). So an
@@ -101,6 +103,6 @@ there, and takes a webhook only with that name and for an order of the payment's
 ## A payment from an outbox
 
 The charge is a job written in the transaction that places the order, and the outbox's worker
-(`Lanes/Db/Worker.lean`) performs it through `Stripe.perform`. `Worker.once_each` says each job
-takes effect at most once at a service that honours keys. An order is paid by Stripe's webhook,
+(`Lanes/Db/Worker.lean`) performs it through `Stripe.perform`. `Worker.once_each` says each run of
+a job takes effect at most once at a service that honours keys. An order is paid by Stripe's webhook,
 never by the answer to the charge. `examples/payments` is that shop.

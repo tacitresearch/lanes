@@ -7,8 +7,8 @@ import Tests.Shelf.Web
 import Lanes.Services.S3.Testing
 
 /-!
-The shelf over HTTP, against the test kit's fake identity provider, fake S3 and store in memory,
-driven by its browser, then started again on the same store.
+The shelf over HTTP, against the test kit's fake identity provider and fake S3, on the store in
+memory, driven by its browser, then started again on the same store.
 -/
 
 namespace Shelf.EndToEnd
@@ -49,9 +49,8 @@ def deployment (store : Testing.S3.Fake) (creds : SigV4.Credentials)
 def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testing.OAuth.Fake) :
     Async (List (String × Bool)) := do
   let d := deployment store creds provider
-  let rows ← Testing.Store.empty schema (handler {})
-  let call := fun (r : Request) => (do return ← rows.call r : Async (Db.Result Answer))
-  let server ← start d call
+  let rows ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
+  let .ok server ← start rows d | return [("shelf: it starts on the store in memory", false)]
   let a ← Browser.new (server.port.getD 0) origin
   let b ← Browser.new (server.port.getD 0) origin
   let signedOut ← a.get []
@@ -73,7 +72,8 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let forged ← a.post ["files", fileOf big, "uploaded"] [("csrf", (field big "csrf").getD "")]
     (headers := [(storedHeader, "2048")])
   server.stop
-  let again ← start d call
+  let .ok again ← start rows d
+    | return [("shelf: it starts again on the same store in memory", false)]
   let a := a.at (again.port.getD 0)
   let afterRestart ← a.get []
   let deleted ← a.submit afterRestart ["files", file, "delete"]
@@ -98,8 +98,7 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
 
 def live : Async (List (String × Bool)) := do
   unless ← Testing.OAuth.hasOpenssl do
-    IO.println "shelf: skipped the flow end to end, there is no openssl command"
-    return []
+    return ← Lanes.Testing.skip "shelf: the flow end to end" .openssl
   let creds : SigV4.Credentials := { accessKeyId := "AKIDTUTORIAL", secretAccessKey := ⟨"secret"⟩ }
   let store ← Testing.S3.Fake.start creds
   let provider ← Testing.OAuth.Fake.start

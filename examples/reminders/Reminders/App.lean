@@ -9,7 +9,7 @@ import Lanes
 
 A reminder is a text and a time. Each is a job of the table `reminders` (`Lanes.Db.Jobs`),
 written by the request that asks for it, due at its time; the worker
-(`Lanes/Db/Worker.lean`) posts it then to a notification service, under the job's id as the
+(`Lanes/Db/Worker.lean`) posts it then to a notification service, under the job's run as the
 idempotency key, and again after a backoff until the service takes it, its attempts run out, or
 it is cancelled. Everything is in the table, so a restart loses no reminder and repeats none
 that was taken.
@@ -113,6 +113,13 @@ def queries : Queries (handler config)
 def store : Handler (Asked ⊕ Req) (Answer ⊕ Ans String) := beside (handler config) (queue.handler config.jobs)
 
 def storeQueries : Queries (store config) := besideQueries (queries config) (queue.queries config.jobs)
+
+/-- What the site runs on its store. -/
+def program : Program Asked Answer := { schema, handler := handler config, queries := queries config }
+
+/-- What the worker runs on the same store, drawing ids from the same source. -/
+def jobs : Program (Asked ⊕ Req) (Answer ⊕ Ans String) :=
+  { schema, handler := store config, queries := storeQueries config }
 
 /-! ## The worker -/
 

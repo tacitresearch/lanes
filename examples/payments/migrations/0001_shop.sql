@@ -14,7 +14,8 @@ CREATE TABLE charges (
   attempts bigint NOT NULL,
   lease bigint NOT NULL,
   every_ms bigint NOT NULL,
-  note text COLLATE "C" NOT NULL
+  note text COLLATE "C" NOT NULL,
+  runs bigint NOT NULL
 );
 CREATE UNIQUE INDEX charges_by_key ON charges (key);
 CREATE INDEX charges_by_due ON charges (status, due_ms, id);

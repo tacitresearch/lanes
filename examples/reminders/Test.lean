@@ -1,5 +1,6 @@
 import Reminders.Check
 import Reminders.Serve
+import Lanes.Services.Postgres
 import Lanes.Testing
 
 /-!
@@ -56,29 +57,35 @@ def idOf (page : Option Http.Response) (work : String) : String :=
 def shown (b : Testing.Browser) (text : String) : Async Bool :=
   Testing.waitFor 8000 (every_ms := 50) do return Testing.shows (← b.get []) text
 
-def deployment (postgres : Postgres.Client.Config) (notifyPort : UInt16)
-    (migrations : List (String × String)) (provider : Testing.OAuth.Fake) : Serve.Deployment :=
+/-- The sequence the reminders' ids are drawn from, which a migration creates. -/
+def ids : Postgres.Sql.Sequence := {}
+
+/-- The store a process of the site starts on. -/
+def database (pg : Postgres.Client.Config) (migrations : List (String × String)) :
+    IO Postgres.Database := do
+  return { pool := ← Postgres.Pool.new pg, migrations, source := some (← Postgres.Typed.Source.new ids) }
+
+def deployment (notifyPort : UInt16) (provider : Testing.OAuth.Fake) : Serve.Deployment :=
   { config := { jobs := { attempts_max := 4, lease_ms := 3000, backoff_ms := 50, backoff_max_ms := 200 } }
     settings := { keys := .of (.of "the key of the test".toUTF8), origin, members := ["ada@example.com"]
                   providers := ["id"] }
     signIn := { providers := [(provider.oidc "id", provider.client origin "id")], secure := false
                 http := { timeout_ms := 5000 } }
     server := { port := 0 }
-    postgres
     notify := { host := "127.0.0.1", port := notifyPort, request := { method := .post, path := ["notify"] } }
-    attempt_ms := 1000, poll_ms := 50, migrations }
+    attempt_ms := 1000, poll_ms := 50 }
 
 def live : IO (List (String × Bool)) := do
   let some spec ← IO.getEnv "LANES_POSTGRES"
-    | return [("reminders on postgres: skipped, LANES_POSTGRES is not set", true)]
+    | return ← Lanes.Testing.skip "reminders on postgres" .postgres
   unless ← Testing.OAuth.hasOpenssl do
-    return [("reminders on postgres: skipped, there is no openssl command for the identity provider", true)]
+    return ← Lanes.Testing.skip "reminders on postgres" .openssl
   let [host, portText] := spec.splitOn ":" | return [("LANES_POSTGRES is host:port", false)]
   let pg : Postgres.Client.Config :=
     { host, port := portText.toNat!.toUInt16, sslmode := .disable,
       conn := { user := "lanes_trust", database := "lanes_test" } }
   let migrations ← Postgres.Typed.readMigrations "migrations"
-  let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [Serve.ids]).block
+  let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [ids]).block
   unless errors.isEmpty do return [(s!"reminders on postgres: the table is dropped: {errors}", false)]
   Lanes.block do
     let provider ← Testing.OAuth.Fake.start
@@ -89,8 +96,8 @@ where
       (provider : Testing.OAuth.Fake) : Async (List (String × Bool)) := do
     let service ← serve (Server.system notify) notifyBridge { port := 0 }
     let some notifyPort := service.port | return [("the notification service reports its port", false)]
-    let d := deployment pg notifyPort migrations provider
-    let first ← Serve.start d
+    let d := deployment notifyPort provider
+    let first ← Serve.start (← database pg migrations) d
     let some port := first.server.port | return [("the server reports its port", false)]
     let b ← Testing.Browser.new port origin
     let signedOut ← b.get []
@@ -108,13 +115,13 @@ where
     discard <| b.submit listed ["cancel", idOf listed "later"]
     let cancelled ← shown b "later (cancelled)"
     first.stop
-    let again ← Serve.start d
+    let again ← Serve.start (← database pg migrations) d
     let some port := again.server.port | return [("the server reports its port again", false)]
     let restarted ← (b.at port).get []
     -- Time for a delivery that must not happen.
     Async.sleep 300
     again.stop
-    let tries ← deliveries notifyPort s!"reminder-{idOf listed "tea"}"
+    let tries ← deliveries notifyPort s!"reminder:{idOf listed "tea"}:0"
     service.stop
     return [
       ("reminders: signed out, the site offers the sign-in and takes no reminder",

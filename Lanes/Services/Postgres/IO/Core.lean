@@ -6,13 +6,14 @@ module
 
 public import Lanes.Services.Postgres.IO.Db
 public import Lanes.Web.IO.Cores
+public import Lanes.Lib.Net.Dial
 
 /-!
-The typed store's driver on a core's loop (issue #415): what `Store.call` does on tasks
+The typed store's driver on a core's loop (issue #415): what `Driver.call` does on tasks
 (`Lanes/Services/Postgres/IO/Db.lean`), done by the thread that read the request, with no task.
 
 A core has connections to PostgreSQL of its own, and a call's attempt runs on one of them. The
-core's loop tells this driver when a connection's socket is ready (`Http.Cores.Store`), and the
+core's loop tells this driver when a connection's socket is ready (`Http.Cores.Driver`), and the
 driver tells the pure machines and does what they answer. It decides nothing (rule 3.9):
 
 - Which call gets which connection, when one is opened and closed, who waits and who is refused
@@ -22,7 +23,7 @@ driver tells the pure machines and does what they answer. It decides nothing (ru
 - What an attempt sends after each reply is `Stage.next`'s, and how it begins `Stage.begin`'s.
 - Whether a call tries again and how long it waits first are `Retry.next`'s and
   `Retry.backoff_ms`'s.
-- Which ids a call is given is `Ids.Supply`'s. A core keeps its own supply, of at most as many
+- Which ids a call is given is `Ids.Supply`'s, of blocks of the store's `Source`. A core keeps its own supply, of at most as many
   blocks as it has connections. A fetch of a block that fails is an attempt that was dropped:
   the call tries again or fails as `Retry.next` says.
 
@@ -31,11 +32,15 @@ not come is `unknown`: nothing here turns a failure into `dropped`.
 
 Deadlines are looked at each tick of the core: a connection that does not open, a request
 without its reply (`Client.Config.timeout_ms`, which breaks the connection), and a call without
-a connection (`Store.checkout_ms`).
+a connection (`Driver.checkout_ms`).
 
-It connects in the clear to one address. TLS, a name to look up, more hosts and a kind of server
-to look for are `Lanes/Services/Postgres/IO/Client.lean`'s, which `Postgres.Typed.serve` then
-uses.
+It connects to one host, in the clear or with TLS as `Conn.step` asks. The certificates to trust
+are read once a core, and the socket's bytes go where `Dial.route` says. A host given as a name is
+looked up once as the core starts, then again every `Client.Config.resolve_ms` on a thread of its
+own, never the core's, and a lookup that finds none keeps the address found before
+(`Dial.resolved`). More hosts and a kind of
+server to look for are `Lanes/Services/Postgres/IO/Client.lean`'s, which the driver on tasks then
+uses (`Postgres.Database`'s `loops` says which).
 -/
 
 public section
@@ -70,6 +75,9 @@ structure Line (Q A : Type) where
   socket : UInt32
   cfg : Conn.Config
   conn : Postgres.Conn
+  /-- The connection's TLS, and its session once one is made. -/
+  phase : Dial.Phase := .clear
+  session : Option Tls.Session := none
   /-- The socket has become writable once: it is connected. -/
   connected : Bool := false
   opened : Bool := false
@@ -94,12 +102,24 @@ inductive Todo (Q A : Type) where
 
 end Core
 
+/-- Where a store's connections on a loop go: an address of 4 bytes or 16, or a name, looked up
+off the loop. -/
+inductive Target where
+  | address (bytes : ByteArray)
+  | name (name : String)
+
 open Core in
-/-- What one core has of a store. Every reference is made on the core's thread. -/
+/-- What one core has of a store. Every reference is made on the core's thread but `address`,
+which the core's lookups write. -/
 structure Core (Q A : Type) where
-  store : Store Q A
+  store : Driver Q A
   seat : Cores.Seat A
-  address : ByteArray
+  /-- Where a new connection goes; none before a name was found. -/
+  address : IO.Ref (Option ByteArray)
+  /-- The certificates the server's must chain to, read once; none in the clear. -/
+  trusted : Option Tls.Trusted
+  /-- The core's lookups of a name end once this is set. -/
+  done : IO.Ref Bool
   policy : Lanes.Pool.Config
   counts : Option Counts
   pool : IO.Ref Lanes.Pool.State
@@ -149,13 +169,50 @@ def shut (core : Core Q A) (line : Line Q A) : BaseIO (Line Q A) := do
   core.seat.close line.socket
   return { line with closed := true, out := .empty, sent := 0 }
 
-/-- Write what waits, to a socket that is connected. -/
-def write (line : Line Q A) (bytes : ByteArray) : BaseIO (Option (Line Q A)) := do
-  if line.closed then return some line
+/-- Write bytes as they are, to a socket that is connected. -/
+def writeRaw (line : Line Q A) (bytes : ByteArray) : BaseIO (Option (Line Q A)) := do
+  if line.closed || bytes.isEmpty then return some line
   if !line.connected then return some { line with out := line.out ++ bytes }
   match ← Cores.push line.socket line.out line.sent bytes with
   | some (out, sent) => return some { line with out, sent }
   | none => return none
+
+/-- Write what the connection sends: through the session once it is up. -/
+def write (line : Line Q A) (bytes : ByteArray) : BaseIO (Option (Line Q A)) := do
+  match line.phase with
+  | .up =>
+    let some sealed ← Channel.encrypt line.session bytes | return none
+    writeRaw line sealed
+  | .clear | .shaking | .failed => writeRaw line bytes
+
+/-- A session with the server, made from certificates read once, which reads no file. -/
+def session (core : Core Q A) : BaseIO (Except String Tls.Session) := do
+  let cfg := core.store.pool.cfg
+  let some trusted := core.trusted | return .error "no certificates to trust were read"
+  let name := cfg.serverName.getD cfg.host
+  let chainOnly := match cfg.sslmode with
+    | .verifyFull => false
+    | .disable | .verifyCa => true
+  match ← (Tls.Session.startTrusted trusted name ["postgresql"] chainOnly).toBaseIO with
+  | .ok s => return .ok s
+  | .error e => return .error (toString e)
+
+/-- A step of the handshake, with what the session has to send written: the new phase, and
+what the connection is told of it. -/
+def shake (line : Line Q A) (session : Tls.Session) : BaseIO (Line Q A × Option Conn.Event) := do
+  let step ← session.handshake.toBaseIO
+  let some line ← writeRaw line (← Channel.pending (some session))
+    | return ({ line with phase := .failed }, some (.insecure "the server closed the connection"))
+  let phase := Dial.shaken (Dial.Shake.of step)
+  let line := { line with phase }
+  match phase, step with
+  | .up, _ =>
+    match ← (do return (← session.peer, ← session.alpn)).toBaseIO with
+    | .ok (peer, alpn) => return (line, some (.secured (Certificate.endPoint peer) alpn))
+    | .error e => return ({ line with phase := .failed }, some (.insecure (toString e)))
+  | .failed, .error e => return (line, some (.insecure (toString e)))
+  | .failed, .ok _ => return (line, some (.insecure "the handshake failed"))
+  | .shaking, _ | .clear, _ => return (line, none)
 
 /-- Do what the connection answered, and what the attempt on it answers to each reply. -/
 def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Action) :
@@ -188,7 +245,7 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
           if replied == awaited then
             line := { line with use := .idle }
             core.push (.pool (.checkin id line.conn.reusable))
-            match core.store.ids.sequence?, reply with
+            match core.store.source.map (·.sequence), reply with
             | some q, .rows r =>
               match Sql.Sequence.fetched r with
               | some first =>
@@ -211,7 +268,23 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
               line := { line with use := .idle }
               core.push (.pool (.checkin id line.conn.reusable))
               core.push (.ended job attempt)
-      | .close _ | .startTls =>
+      | .startTls =>
+        let made ← core.session
+        line := { line with phase := Dial.begin made.toOption.isSome, session := made.toOption }
+        let mut told : Option Conn.Event := none
+        match made with
+        | .ok session =>
+          let (l, t) ← shake line session
+          line := l
+          told := t
+        | .error why => told := some (.insecure why)
+        if let some event := told then
+          let conn := line.conn
+          line := { line with conn := {} }
+          let (conn, more) := Conn.step line.cfg conn event
+          line := { line with conn }
+          todo := more ++ todo
+      | .close _ =>
         line ← core.shut line
         if line.opened then core.push (.pool (.checkin id false))
         else if (← core.opening.modifyGet fun l => (l.contains id, l.erase id)) then
@@ -232,14 +305,15 @@ def keep (core : Core Q A) (id : Nat) (line : Line Q A) : BaseIO Unit := do
 /-- Open a connection: the pool is told `opened` when the server is ready for requests, or
 `failed`. -/
 def open_ (core : Core Q A) : BaseIO Unit := do
-  let socket ← Loop.connect core.address core.store.pool.cfg.port
+  let some address ← core.address.get | return ← core.push (.pool .failed)
+  let socket ← Loop.connect address core.store.pool.cfg.port
   if socket == Loop.failed then return ← core.push (.pool .failed)
   if !(← core.seat.watch socket) then
     Loop.close socket
     return ← core.push (.pool .failed)
   let id ← core.number
   let nonce := Base64.encode .std ((← (randomBytes 18).toBaseIO).toOption.getD .empty)
-  let cfg := { core.store.pool.cfg.conn with nonce, encryption := .plain }
+  let cfg := { core.store.pool.cfg.conn with nonce, encryption := core.store.pool.cfg.encryption }
   let (conn, actions) := Conn.start cfg
   core.sockets.modify (·.insert socket id)
   core.opening.modify (id :: ·)
@@ -275,15 +349,36 @@ def ready (core : Core Q A) (socket : UInt32) (flags : UInt64) : BaseIO Unit := 
   if flags &&& 1 != 0 then
     repeat
       if line.closed then break
-      let want := min (line.conn.room line.cfg) 65536
-      match ← Loop.read line.socket want.toUSize with
-      | .bytes b =>
-        let short := b.size < want
-        line ← core.tell id line (.received b)
-        if short && flags &&& 4 == 0 then break
-      | .again => break
-      | .ended => line ← core.tell id line .ended
-      | .broken => line ← core.tell id line .broken
+      match Dial.route line.phase, line.session with
+      | .handshake, some session =>
+        match ← Loop.read line.socket 65536 with
+        | .bytes raw =>
+          match ← (session.feed raw).toBaseIO with
+          | .ok () =>
+            let (l, told) ← shake line session
+            line := l
+            if let some event := told then line ← core.tell id line event
+          | .error e => line ← core.tell id { line with phase := .failed } (.insecure (toString e))
+        | .again => break
+        | .ended => line ← core.tell id line .ended
+        | .broken => line ← core.tell id line .broken
+      | .conn, _ | .session, _ =>
+        let tls := if Dial.route line.phase == .session then line.session else none
+        let want := min (line.conn.room line.cfg) 65536
+        let got ← Channel.read line.socket tls want.toUSize
+        match ← writeRaw line (← Channel.pending tls) with
+        | some l => line := l
+        | none =>
+          line ← core.tell id line .broken
+          break
+        match got with
+        | .bytes b =>
+          unless b.isEmpty do line ← core.tell id line (.received b)
+          if Channel.drained tls.isSome (flags &&& 4 != 0) want b.size then break
+        | .again => break
+        | .ended => line ← core.tell id line .ended
+        | .broken => line ← core.tell id line .broken
+      | .drop, _ | .handshake, none => break
   core.keep id line
 
 /-! ## A call -/
@@ -309,7 +404,7 @@ def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
     | .give client conn =>
       match ← core.clients.modifyGet fun m => (m[client]?, m.erase client) with
       | some (want, _) =>
-        let sent ← match want, core.store.ids.sequence? with
+        let sent ← match want, core.store.source.map (·.sequence) with
           | .ids call n, some q => core.submit conn (.statement q.next) (.ids call n)
           | .ids _ _, none => pure false
           | .attempt job request stage, _ => core.submit conn request (.attempt job stage)
@@ -378,7 +473,8 @@ def drain (core : Core Q A) : BaseIO Unit := do
 /-- Begin a call: with the ids it is given, once it has them. -/
 def call (core : Core Q A) (call : Call Q) : BaseIO Unit := do
   core.count call.request (·.called)
-  core.push (if core.store.ids.sequence?.isNone then .start call 0 else .draw call 0)
+  core.push (if core.store.source.isNone || core.store.handler.ids = 0 then .start call 0
+    else .draw call 0)
   core.drain
 
 def tick (core : Core Q A) : BaseIO Unit := do
@@ -409,15 +505,56 @@ def stop (core : Core Q A) : BaseIO Unit := do
 
 end Core
 
-/-- The store on a core's loop, its connections to `address`, of 4 bytes or 16: what
-`Http.serveCores` gives each core. -/
-def Store.backend {Q A : Type} (st : Store Q A) (address : ByteArray) : Cores.Backend Q A :=
+/-- The address DNS gives `name` now, of 4 bytes or 16, as `Address.preferred` picks it; none
+if the lookup fails or finds none. It blocks, so it runs off the loop. -/
+def lookup (name : String) : BaseIO (Option ByteArray) := do
+  match ← (Std.Async.DNS.getAddrInfo name "").block.toBaseIO with
+  | .error _ => return none
+  | .ok found =>
+    return (Address.preferred (· matches .v4 _) found.toList).map fun
+      | .v4 a => ⟨a.octets.toArray⟩
+      | .v6 a => ⟨a.segments.toArray.foldl (fun (b : Array UInt8) (s : UInt16) =>
+          (b.push (s >>> 8).toUInt8).push s.toUInt8) #[]⟩
+
+/-- After every `every_ms`, at least 100, run `look` on a thread of its own, into `address` as
+`Dial.resolved` says, until `done` is set. -/
+def lookups (look : BaseIO (Option ByteArray)) (every_ms : Nat) (address : IO.Ref (Option ByteArray))
+    (done : IO.Ref Bool) : BaseIO Unit := do
+  discard <| IO.asTask (prio := .dedicated) do
+    repeat
+      let mut waited := 0
+      while waited < max 100 every_ms && !(← done.get) do
+        IO.sleep 100
+        waited := waited + 100
+      if ← done.get then break
+      let found ← look
+      address.modify (Dial.resolved · found)
+
+/-- Where a core connects: an address, or a name looked up by `look` once now and then again
+by `lookups` until `done` is set. -/
+def resolving (look : String → BaseIO (Option ByteArray)) (target : Target) (every_ms : Nat)
+    (done : IO.Ref Bool) : BaseIO (IO.Ref (Option ByteArray)) := do
+  match target with
+  | .address bytes => IO.mkRef (some bytes)
+  | .name name =>
+    let address ← IO.mkRef (← look name)
+    lookups (look name) every_ms address done
+    pure address
+
+/-- The store on a core's loop, its connections to `target`: what `Http.serveCores` gives each
+core. With TLS the certificates to trust are read here, once, and a name is looked up off the
+loop, every `Client.Config.resolve_ms`. -/
+def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Backend Q A :=
   fun seat => do
     let policy : Lanes.Pool.Config := {
       max := max 1 (st.pool.policy.max / seat.cores)
       waiting_max := max 1 (st.pool.policy.waiting_max / seat.cores) }
+    let cfg := st.pool.cfg
+    let trusted ← if cfg.sslmode == .disable then pure none else some <$> Tls.Trusted.load cfg.trust
+    let done ← IO.mkRef false
+    let address ← resolving lookup target cfg.resolve_ms done
     let core : Core Q A := {
-      store := st, seat, address, policy
+      store := st, seat, address, trusted, done, policy
       counts := ← st.counts.mapM (·.part)
       pool := ← IO.mkRef {}, lines := ← IO.mkRef {}, sockets := ← IO.mkRef {}
       opening := ← IO.mkRef [], clients := ← IO.mkRef {}, fresh := ← IO.mkRef 0
@@ -431,6 +568,8 @@ def Store.backend {Q A : Type} (st : Store Q A) (address : ByteArray) : Cores.Ba
       wakeAt := do
         let retries ← core.retries.get
         return retries.foldl (fun earliest retry => some (min (earliest.getD retry.1) retry.1)) none
-      stop := core.stop }
+      stop := do
+        core.done.set true
+        core.stop }
 
 end Lanes.Postgres.Typed

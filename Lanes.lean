@@ -28,6 +28,7 @@ public import Lanes.Core.World
 public import Lanes.Data.Declare
 public import Lanes.Data.Enum
 public import Lanes.Data.Fifo
+public import Lanes.Data.Sample
 public import Lanes.Data.Secret
 public import Lanes.Lib.Compress.Checksum
 public import Lanes.Lib.Compress.Deflate
@@ -35,14 +36,19 @@ public import Lanes.Lib.Compress.Gzip
 public import Lanes.Lib.Compress.Inflate
 public import Lanes.Db.Basic
 public import Lanes.Db.Columns
+public import Lanes.Db.Contract
+public import Lanes.Db.Counts
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
+public import Lanes.Db.Memory
 public import Lanes.Db.Model
 public import Lanes.Db.Once
+public import Lanes.Db.Program
 public import Lanes.Db.Query
 public import Lanes.Db.ReadOnly
 public import Lanes.Db.Relay
 public import Lanes.Db.Retry
+public import Lanes.Db.Store
 public import Lanes.Db.Txn
 public import Lanes.Db.Worker
 public import Lanes.Lib.Crypto.Certificate
@@ -61,8 +67,11 @@ public import Lanes.Lib.Encoding.Json
 public import Lanes.Lib.File
 public import Lanes.Lib.Log
 public import Lanes.Lib.Metrics
+public import Lanes.Lib.Net.Channel
 public import Lanes.Lib.Net.Deadline
+public import Lanes.Lib.Net.Dial
 public import Lanes.Lib.Net.Ip
+public import Lanes.Lib.Net.IO.Channel
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Loop
 public import Lanes.Lib.Net.IO.Tls
@@ -102,13 +111,18 @@ public import Lanes.Proof.Lossy
 public import Lanes.Proof.Monotone
 public import Lanes.Proof.Outputs
 public import Lanes.Proof.Past
+public import Lanes.Runtime.IO.Cores
 public import Lanes.Runtime.IO.Log
+public import Lanes.Runtime.IO.Mailbox
+public import Lanes.Runtime.Mailbox
+public import Lanes.Runtime.Plan
 public import Lanes.Runtime.Peek
 public import Lanes.Runtime.IO.Park
 public import Lanes.Runtime.IO.Shell
 public import Lanes.Runtime.IO.Signal
 public import Lanes.Runtime.Kernel
 public import Lanes.Runtime.Sched
+public import Lanes.Web.Auth.Callback
 public import Lanes.Web.Auth.IdToken
 public import Lanes.Web.Auth.Jose
 public import Lanes.Web.Auth.Login
@@ -131,6 +145,7 @@ public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Loopback
 public import Lanes.Web.Http.MediaType
 public import Lanes.Web.Http.Multipart
+public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Ops
 public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.Route
@@ -140,11 +155,13 @@ public import Lanes.Web.Http.SigV4
 public import Lanes.Web.Http.Sniff
 public import Lanes.Web.Http.Sse
 public import Lanes.Web.Http.Stream
+public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.View
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Wire
 public import Lanes.Web.Http.WireSpec
 public import Lanes.Web.IO.Client
+public import Lanes.Web.IO.Actors
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Ops
@@ -152,6 +169,8 @@ public import Lanes.Web.IO.Server
 public import Lanes.Web.IO.SignIn
 public import Lanes.Web.IO.SigV4
 public import Lanes.Web.IO.Store
+public import Lanes.Web.IO.Memory
+public import Lanes.Web.Store
 
 /-!
 The Lanes API: everything an application's executable code needs, and the tools its proofs use.

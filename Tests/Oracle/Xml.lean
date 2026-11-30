@@ -182,11 +182,14 @@ def declarations (c : Case) (go : Answer) : Bool :=
     withoutCdata cs.length (withoutDeclarations cs.length cs) != cs) && oursAsGoReads c == some go
 
 /-- Go reads a reference to a surrogate, which XML 1.0's `Char` does not hold, as U+FFFD; ours
-refuses it. With U+FFFD written instead, ours answers as Go. -/
+refuses it. With U+FFFD written instead, alone or with the rest of `asGoReads`, ours answers as
+Go: alone, because `withoutDeclarations` takes a `<!` inside a comment for a declaration. -/
 def surrogate (c : Case) (go : Answer) : Bool :=
   (answer c).isNone && go.isSome &&
-    (String.fromUTF8? c.input).any (fun s => surrogatesReplaced s.toList != s.toList)
-    && oursAsGoReads c == some go
+    (String.fromUTF8? c.input).any (fun s =>
+      let replaced := surrogatesReplaced s.toList
+      replaced != s.toList &&
+        (answerWith 10000 (String.ofList replaced).toUTF8 == go || oursAsGoReads c == some go))
 
 /-- Ours refuses an element nested deeper than `maxDepth`, 16; Go has no limit. -/
 def deeper (c : Case) (go : Answer) : Bool :=

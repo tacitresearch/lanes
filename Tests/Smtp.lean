@@ -267,7 +267,25 @@ def decisionTests : List (String × Bool) :=
     ("smtp: as the email model reads it: sent is accepted, failed rejected, uncertain unknown",
       Smtp.Answer.modelled 4 (.sent ⟨250, []⟩) == .answer (.made 4 .accepted)
         && Smtp.Answer.modelled 4 (.failed .noMechanism) == .answer (.made 4 .rejected)
-        && Smtp.Answer.modelled 4 (.uncertain "x") == .unknown) ]
+        && Smtp.Answer.modelled 4 (.uncertain "x") == .unknown),
+    ("smtp: a 400 is a refusal, to the greeting and to the message's end",
+      answerOf (replay plain env (content []) (parse "S: 400 busy\nC: QUIT\n"))
+          == some (.failed (.refused .greeting ⟨400, ["busy"]⟩))
+        && atData "S: 354 go\nC: hi\nC: .\nS: 400 busy\nC: QUIT\n" .ended
+          == some (.failed (.refused .content ⟨400, ["busy"]⟩))),
+    ("smtp: a session ended without the server's word answers once, before and after the end",
+      let again (extra : String) : Bool :=
+        match replay plain env (content ["hi"]) (parse (toData ++ extra)) with
+        | .ok r =>
+          let (c, first) := r.conn.step plain env (content ["hi"]) .ended
+          !first.isEmpty && c.phase == .done && (c.step plain env (content ["hi"]) .ended).2.isEmpty
+        | .error _ => false
+      again "" && again "S: 354 go\nC: hi\nC: .\n"),
+    ("smtp: a reply that comes in pieces is read when it is whole",
+      let (c, _) := Conn.start plain
+      let (c, first) := c.step plain env (content []) (.received "220 rel".toUTF8.data.toList)
+      let (_, second) := c.step plain env (content []) (.received "ay\r\n".toUTF8.data.toList)
+      first.isEmpty && second.any (· matches .send (.ehlo _))) ]
 
 def readerTests : List (String × Bool) :=
   let r (s : String) := read {} s.toUTF8.data.toList
@@ -282,6 +300,12 @@ def readerTests : List (String × Bool) :=
         && read { line_max := 8 } "250 123456789\r\n".toUTF8.data.toList == .malformed
         && read { line_max := 8 } "250 123456789".toUTF8.data.toList == .malformed
         && read { lines_max := 2 } "250-a\r\n250-b\r\n250 c\r\n".toUTF8.data.toList == .malformed),
+    ("smtp reply: a line of `line_max` octets is read, and one waiting only for its LF",
+      read { line_max := 8 } "250 1234\r\n".toUTF8.data.toList == .reply ⟨250, ["1234"]⟩ []
+        && read { line_max := 8 } "250 1234\r".toUTF8.data.toList == .more),
+    ("smtp ehlo: a name of 1 to 255 characters",
+      !Helo.valid "" && Helo.valid "a" && Helo.valid (String.ofList (List.replicate 255 'a'))
+        && !Helo.valid (String.ofList (List.replicate 256 'a'))),
     ("smtp ehlo: extensions in uppercase, and AUTH= read as AUTH",
       let e := Reply.extensions ⟨250, ["relay", "auth=login plain", "STARTTLS", "SIZE 1000"]⟩
       offers e "STARTTLS" && mechanisms e == ["LOGIN", "PLAIN"] && offers e "SIZE") ]
@@ -403,8 +427,8 @@ def session (exe : System.FilePath) (dir : System.FilePath) (mode : String) (sec
     && j.getObjValD "content" == .str wantContent
 
 def live : IO (List (String × Bool)) := do
-  let some exe ← python | return []
-  unless ← Tests.Tls.hasOpenssl do return []
+  let some exe ← python | return ← Lanes.Testing.skip "smtp: against aiosmtpd" .python
+  unless ← Tests.Tls.hasOpenssl do return ← Lanes.Testing.skip "smtp: against aiosmtpd" .openssl
   let dir ← Tests.Live.scratch "smtp"
   IO.FS.createDirAll dir
   IO.FS.writeFile (dir / "ca.cnf") Tests.Tls.config
