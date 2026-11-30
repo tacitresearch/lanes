@@ -482,7 +482,7 @@ readiness to write. -/
 def protoStep (core : Core σ up) (socket : UInt32) (line : Line) (event : Upgrade.Event) :
     BaseIO Line := do
   let mut line ← core.protoOnce socket line event
-  -- A `sent` writes what waited, whose own `sent` writes nothing: two rounds leave none due.
+  -- The WebSocket session writes its whole queue on a `sent`, whose own `sent` writes nothing.
   for _ in [0:2] do
     if line.switched && line.out.size ≤ line.sent && !line.closing
         && (← core.protoIs line up.unsent) then

@@ -40,6 +40,7 @@ def room : Service sig.In sig.Out (List ReqId) where
       else (members, [(req, .text "the room is full\n" 503)])
     | .say req socket text =>
       if text == "slow" then (members, [(req, .text "no\n" 403)])
+      else if text.startsWith "quiet" then (members, [(req, .taken)])
       else if text == "close me" then (members, [(req, .taken), (socket, close 4000 "asked")])
       else (members, (req, .taken) :: members.map (·, WebSocket.text text))
     | .left req socket code =>
@@ -319,22 +320,35 @@ def burst (port : UInt16) : Async Bool := do
   let yEnds ← y.ends
   return xHere.isSome && yHere.isSome && got == "hi" :: sent ++ ["left 1000"] && yEnds
 
-/-- A peer alone in the room sends six megabytes before it reads any of what is sent back to it:
-the server reads it while what it writes waits. -/
+/-- A peer with five megabytes written to it and not read sends twelve megabytes before it
+reads: the server reads it while what it writes waits. Loopback holds about four megabytes
+each way. -/
 def flood (port : UInt16) : Async Bool := do
   let (e, _) ← openPeer port (handshake)
+  let (f, _) ← openPeer port (handshake "x3JJHMbDL1EzLkh9GBhXDw==")
   let eHere ← e.until (·.payload.size > 0)
-  let payload := ByteArray.mk (Array.replicate 64000 'z'.toUInt8)
-  let frame := masked .text payload
-  let sent ← within 20000 do
-    for _ in [0:96] do e.socket.send frame
+  let fHere ← f.until (·.payload.size > 0)
+  let loud := ByteArray.mk (Array.replicate 64000 'z'.toUInt8)
+  for _ in [0:80] do f.send .text loud
   let mut echoed := 0
+  for _ in [0:80] do
+    match ← f.frame with
+    | some g => if g.payload == loud then echoed := echoed + 1
+    | none => break
+  let quiet := masked .text ("quiet".toUTF8 ++ ByteArray.mk (Array.replicate 63995 'q'.toUInt8))
+  let sent ← within 30000 do
+    for _ in [0:188] do e.socket.send quiet
+  let mut got := 0
   if sent.isSome then
-    for _ in [0:96] do
+    for _ in [0:80] do
       match ← e.frame with
-      | some f => if f.payload == payload then echoed := echoed + 1
+      | some g => if g.payload == loud then got := got + 1
       | none => break
-  return eHere.isSome && sent.isSome && echoed == 96
+  f.send .close (closePayload 1000)
+  let fEnds ← f.ends
+  e.send .close (closePayload 1000)
+  let eEnds ← e.ends
+  return eHere.isSome && fHere.isSome && echoed == 80 && sent.isSome && got == 80 && fEnds && eEnds
 
 /-- The room's run on a server at `port` with its stop; `name` names each result. -/
 def liveRun (name : String → String) (port : UInt16) (stop : Async Unit) :
