@@ -172,7 +172,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/MediaType.lean` | `oracles/go/mime` | |
 | `Lanes/Web/Http/Multipart.lean` | `oracles/go/multipart` | Go's `Reader` is laxer, each a `known` difference in `Tests/Oracle/Multipart.lean`: it reads a body with no delimiter as no parts, takes a bare line feed for CR LF, a delimiter not on a line of its own as text, header names that are no tokens, folded header lines, headers that are not UTF-8, and a body that ends after a delimiter with no last delimiter; ours refuses them. Proved to read back what it writes (`Multipart.parse_write`) |
 | `Lanes/Web/Http/Streaming.lean` | | Decisions, not a format: proved (`Streaming.sentDue_taken`, `Streaming.Heads.lookup_enter`), model-checked with `Conn.step` (`Tests/Streaming.lean`) and tested on loops (`Tests/CoresStream.lean`) |
-| `Lanes/Web/Http/Offload.lean` | | Decisions, not a format: proved (`Offload.World.sound_run`), model-checked (`Tests/Offload.lean`) and tested on loops (`Tests/CoresOffload.lean`) |
+| `Lanes/Web/Http/Offload.lean` | | Decisions, not a format: proved (`Offload.World.sound_run`, `Offload.World.begin_waits`), model-checked (`Tests/Offload.lean`) and tested on loops (`Tests/CoresOffload.lean`), with one thread |
 | `Lanes/Web/Http/Ops.lean` | | Routes and access for the operators' endpoints; their page is `Metrics`' |
 | `Lanes/Web/Http/ReadRequest.lean` | `oracles/go/requests` | Go's, Node's and h11's servers on `Tests/ReadRequest.corpus`, by hand and not in CI; `lake test` replays the corpus against the reader's own verdicts |
 | `Lanes/Web/Http/Route.lean` | | Routes as values, proved (`Lanes/Web/Http/RouteSound.lean`) |

@@ -134,7 +134,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 950 lines
+`Lanes/Web/IO/Server.lean`, 957 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -153,7 +153,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     is from before a restart.
   - *Reads.* A request the application's `view` names (`Http.View`) is never an input of the
     runtime. It is answered from a peek of the actors the view names.
-  - *`arrive`.* It runs before `prepare`, for at most `ServerConfig.arriving_max` requests at
+  - *`arrive`.* It runs before `prepare`, for at most `ServerConfig.offload_max` requests at
     once (64). Requests of one connection may then enter in another order than they were read.
   - *Streams.* Each answer goes to the piece or pull it was asked under. `sent` is told only
     once every write before it has ended.
@@ -165,7 +165,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 994 lines\
+`Lanes/Web/IO/Cores.lean`, 1040 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 331 lines
@@ -196,16 +196,24 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until no connection can be taken.
-  - *Offload.* A request's `arrive` runs on a thread of its own, which is given the request, the
-    call's number and the wake pipe, and none of the core's state. The cores count the calls
-    whose work runs in one count, `Cores.Shared.arriving`, taken as `Offload.take` decides by
-    one atomic `modifyGet` and given back by the call's thread once its work ends. The thread
-    writes its result to the core's `landed`, gives back its place, then wakes the core through
-    the pipe. A call's deadline is the moment it starts and `requestTimeout_ms`. The pipe is
-    closed by the last of the core, the calls' threads and the server to let it go, and the
-    server lets go once every core has ended, since every core's actors may wake every other
-    core: no write reaches a closed or reused descriptor. The core starts, finishes, drops at the stop, expires and
-    classifies each call as `Offload`'s functions decide, and takes every result at each turn.
+  - *Offload.* Work in IO a core runs off its thread (`Core.offload`, a request's `arrive` its
+    client) is a job in one queue of the cores, `Cores.Shared.jobs`, which `offloadThreads`
+    threads take in turn. A job is given the work, a reference for its outcome, the call's
+    number and the wake pipe, and none of the core's state: what tells the call's waiter stays
+    in the core's pool, as Lean no longer updates in place what another thread can reach. The cores count the calls whose work waits or
+    runs in one count, `Cores.Shared.offloaded`, taken as `Offload.take` decides by one atomic
+    `modifyGet` and given back once the work ends or the job is skipped, so the queue holds at
+    most `offload_max` jobs. A thread skips a job after the stop or past its deadline, as
+    `Offload.runs` decides. A thread that ran a job writes its outcome and its number to the
+    core's `landed`, gives back its place, then wakes the core through the pipe. `offloadThreads`
+    of 0 starts as many threads as cores. A call's deadline is
+    the moment it starts and `requestTimeout_ms`. The pipe is closed by the last of the core, the
+    jobs and the server to let it go, and the server lets go once every core has ended, since
+    every core's actors may wake every other core: no write reaches a closed or reused
+    descriptor. The core starts,
+    finishes, drops at the stop and expires each call as `Offload`'s functions decide, tells
+    each waiter once on its own thread, and takes every result at each turn. The queue is
+    closed once every core has ended; the stop does not wait for work that runs.
   - *TLS.* The identity is loaded before the server listens, and `Running.reloadTls`, called
     at SIGHUP, keeps the old one when the load throws; a core reads it when it takes a
     connection. A session is made on the core's thread, reads no file, and is used by that

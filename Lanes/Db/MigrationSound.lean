@@ -7,13 +7,9 @@ module
 public import Lanes.Db.Migration
 public import Lanes.Db.MemorySound
 public import Lanes.Db.Sound
+public import Lanes.Proof.List.Basic
 
-/-!
-What a proof of a migration's obligation (`Migration.Keeps`) takes apart: the tables a migrated
-database holds (`Migration.holds_apply`, `Db.holds_create`), and the rows of each
-(`Migration.rows_apply`, `Db.rows_mapRows`). The store in memory runs its migrations so that
-every table it has taken is one its database holds (`Memory.Held.migrate_tabled`).
--/
+/-! What a proof of a migration's obligation (`Migration.Keeps`) takes apart, and the store in memory's migrations. -/
 
 @[expose] public section
 
@@ -45,31 +41,6 @@ theorem Db.rows_mapRows {name : String} (f : Row → Row) {db : Db} (hn : db.hol
     (Db.mapRows name f db).rows other = if other = name then (db.rows name).map f else db.rows other :=
   Db.rows_setRows hn other _
 
-theorem lookup_rekey {β γ : Type} (l : List (String × β)) (g : String → γ) (n : String) :
-    (l.map fun x => (x.1, g x.1)).lookup n = if l.any (·.1 == n) then some (g n) else none := by
-  induction l with
-  | nil => simp
-  | cons hd tl ih =>
-    obtain ⟨k, b⟩ := hd
-    by_cases h : n = k
-    · subst h; simp
-    · have h1 : (n == k) = false := beq_eq_false_iff_ne.mpr h
-      have h2 : (k == n) = false := beq_eq_false_iff_ne.mpr (Ne.symm h)
-      simp only [List.map_cons, List.lookup, h1, List.any_cons, h2, Bool.false_or] at ih ⊢
-      exact ih
-
-theorem lookup_none {β : Type} {l : List (String × β)} {n : String} (h : l.any (·.1 == n) = false) :
-    l.lookup n = none := by
-  induction l with
-  | nil => rfl
-  | cons hd tl ih =>
-    obtain ⟨k, b⟩ := hd
-    simp only [List.any_cons, Bool.or_eq_false_iff] at h
-    have h1 : (n == k) = false := by
-      have := h.1; simp only [beq_eq_false_iff_ne] at this ⊢; exact Ne.symm this
-    simp only [List.lookup, h1]
-    exact ih h.2
-
 namespace Migration
 
 variable (m : Migration)
@@ -82,7 +53,7 @@ theorem rows_apply (db : Db) (name : String) :
   unfold apply
   dsimp only
   unfold Db.rows Db.holds
-  have := lookup_rekey (db.create m.tables).tables
+  have := Lanes.lookup_rekey (db.create m.tables).tables
     (fun k => ((m.rows (db.create m.tables)).tables.lookup k).getD []) name
   erw [this]
   split <;> rfl
@@ -117,13 +88,8 @@ theorem rows_addColumn_other (name : String) (before : Table) (c : Column) (valu
     unfold Db.rows
     have hn : db.tables.any (·.1 == other) = false := by
       have := hh.1; unfold Db.holds at this; exact Bool.eq_false_iff.mpr this
-    rw [lookup_none hn]
+    rw [Lanes.lookup_none hn]
     rfl
-
-/-- The obligations of two migrations run one after the other compose. -/
-theorem Keeps.trans {m₂ : Migration} {I J K : Db → Prop} (h₁ : m.Keeps I J) (h₂ : m₂.Keeps J K) :
-    ∀ db, I db → K (m₂.apply (m.apply db)) :=
-  fun db h => h₂ _ (h₁ db h)
 
 end Migration
 

@@ -32,8 +32,11 @@ def addStars : Db.Migration := .addColumn "0002_stars.sql" notesV1 { name := "st
 /-- Every note has its two columns. -/
 def Before (db : Db) : Prop := ∀ r ∈ db.rows "notes", r.length = 2
 
-/-- Every note has its three columns, and no stars. -/
+/-- Every note has its three columns, and stars of 0. -/
 def After (db : Db) : Prop := ∀ r ∈ db.rows "notes", r.length = 3 ∧ r[2]? = some (.int 0)
+
+instance : DecidablePred Before := fun db => inferInstanceAs (Decidable (∀ r ∈ db.rows "notes", _))
+instance : DecidablePred After := fun db => inferInstanceAs (Decidable (∀ r ∈ db.rows "notes", _))
 
 theorem addStars_keeps : addStars.Keeps Before After := by
   intro db hb r hr
@@ -44,24 +47,12 @@ theorem addStars_keeps : addStars.Keeps Before After := by
   rw [List.getElem?_append_right (by omega), hl]
   rfl
 
-def before : Clause Db where
-  name := "every note has two columns"
-  holds db := ∀ r ∈ db.rows "notes", r.length = 2
+def before : Clause Db := { name := "every note has two columns", holds := Before }
+def after : Clause Db := { name := "every note has three columns, and stars of 0", holds := After }
 
-def unstarred : Option Value → Bool
-  | some (.int s) => 0 ≤ s
-  | _ => false
+def aNote : Clause Db := { name := "a note is kept", holds := fun db => (db.rows "notes").length ≥ 1 }
 
-/-- Every note has its three columns, and its stars are not below zero. -/
-def after : Clause Db where
-  name := "every note has three columns, and stars not below zero"
-  holds db := ∀ r ∈ db.rows "notes", r.length = 3 ∧ unstarred r[2]?
-
-def starred : Clause Db where
-  name := "a note is kept"
-  holds db := (db.rows "notes").length ≥ 1
-
-def problem (m : Db.Migration) (reaches : List (Clause Db) := [starred]) : Migration.Problem :=
+def problem (m : Db.Migration) (reaches : List (Clause Db) := [aNote]) : Migration.Problem :=
   .of m [before] [after] [notesV1] (reaches := reaches)
 
 def kept : Report := (problem addStars).run
@@ -69,25 +60,60 @@ def kept : Report := (problem addStars).run
 def negative : Report :=
   (problem { addStars with rows := Db.mapRows "notes" (· ++ [.int (-1)]) }).run
 
+/-- Every note given the id 0, which PostgreSQL refuses for a key taken twice. -/
+def oneKey : Report :=
+  (problem { addStars with rows := Db.mapRows "notes" fun r => .int 0 :: r.drop 1 ++ [.int 0] }).run
+
 /-- A migration that changes no row of a database the old invariant holds of. -/
 def nothing : Report := (Migration.Problem.of { addStars with tables := [], rows := id } [before] [before] [notesV1]).run
 
 def unreached : Report :=
-  (problem addStars [{ name := "three notes", holds := fun db => (db.rows "notes").length ≥ 9 }]).run
+  (problem addStars [{ name := "nine notes", holds := fun db => (db.rows "notes").length ≥ 9 }]).run
+
+/-- Notes whose bodies are unique: an index, and nothing else, added. -/
+def notesUnique : Table := { notesV1 with indexes := [{ name := "by_body", columns := [1], unique := true }] }
+
+def uniqueBodies : Clause Db where
+  name := "no two notes have one body"
+  holds db := ((db.rows "notes").map (·[1]?)).eraseDups.length == (db.rows "notes").length
+
+/-- On a table whose index is unique, only databases that keep it are tried. -/
+def indexed : Report :=
+  (Migration.Problem.of { name := "0003_index.sql", tables := [notesUnique] } [before] [uniqueBodies]
+    [notesUnique] (rewrites := false)).run
+
+/-- Six columns of integers: more databases than the work allowed. -/
+def wide : Table :=
+  { name := "wide", key := 1, columns := (List.range 6).map fun i => { name := s!"c{i}", ty := .int } }
+
+def tooMany : Report := (Migration.Problem.of { name := "0004_wide.sql" } [] [] [wide]).run
+
+def tags : Db.Migration :=
+  { name := "0001_notes.sql", tables := [notesV1] }
 
 def migrated : Memory.Held := Memory.Held.migrate [addStars] { state := { db := {}, next := 0 } }
+
+def migratedBoth : Memory.Held := Memory.Held.migrate [addStars, tags] { state := { db := {}, next := 0 } }
 
 def tests : List (String × Bool) :=
   [ ("migration search: a migration that keeps the new invariant passes, and reaches a note",
       kept.status == .passed && kept.satisfied > 1),
-    ("migration search: one that gives a row stars below zero is found, from one note",
+    ("migration search: one that gives a row stars other than 0 is found, from one note",
       match negative.found with
       | some s => s.before.length == 1 && s.broken == [after.name]
+      | none => false),
+    ("migration search: one whose rows take one key twice is found, as not fitting its tables",
+      match oneKey.found with
+      | some s => s.broken == ["the rows fit the tables after the migration"]
       | none => false),
     ("migration search: one that changes no row shows nothing, and does not pass",
       nothing.status == .failed && nothing.found.isNone && nothing.idle == [addStars.name]),
     ("migration search: a state to reach that is not reached does not pass",
-      unreached.status == .failed && unreached.idle == ["reaches: three notes"]),
+      unreached.status == .failed && unreached.idle == ["reaches: nine notes"]),
+    ("migration search: one that only adds an index passes, trying only databases that keep it",
+      indexed.status == .passed),
+    ("migration search: more databases than its work stops it at once, without a pass",
+      tooMany.stopped && tooMany.states == 0 && tooMany.status != .passed),
     ("migration: the database after holds the tables it made, and the rows it changed",
       (addStars.apply { tables := [("notes", [[.int 1, .text "a"]])] }).rows "notes"
           == [[.int 1, .text "a", .int 0]]
@@ -96,6 +122,8 @@ def tests : List (String × Bool) :=
     ("memory store: the migrations' functions run, and their tables are taken",
       migrated.tables == [notesV2] && migrated.state.db.holds "notes"
         && (migrated.declare [notesV2]).1.isEmpty),
+    ("memory store: migrations given out of order run in the order of their names",
+      migratedBoth.tables == [notesV2]),
     ("memory store: after the migrations, the table as it was before is refused",
       !(migrated.declare [notesV1]).1.isEmpty) ]
 
