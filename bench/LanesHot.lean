@@ -24,12 +24,11 @@ value. Every transaction is `SERIALIZABLE`.
   key's calls one at a time on the core that owns the key, up to `batch=N` queued calls in one
   transaction, each in turn or with `merge=1` by `HotCount.merge`, `hotwaiting=N` queued at most.
 
-The key's row is row `rowSpacing * k` of `LanesDb.lean`'s table. -/
+The key's row is row `rowSpacing * k` of `bench/HotCount.lean`'s table. -/
 
 open Lanes Lanes.Db Std.Async
 
-/-- Requests of one key in one `get` and one `upsert`: the answers are those of running them in
-turn. -/
+/-- Requests of one key in one `get` and one `upsert`. -/
 def mergedRequests : List Request → Txn (List Int64)
   | [] => return []
   | q :: rest => do
@@ -37,7 +36,7 @@ def mergedRequests : List Request → Txn (List Int64)
     let last ← add q.key n
     return (List.range n).map fun i => last - Int64.ofNat (n - 1 - i)
 
-/-- A batch in one transaction: each request's transaction in turn, or `merged`. -/
+/-- A batch in one transaction: each request's transaction in turn, or `mergedRequests`. -/
 def batchHandler (merge : Bool) : Handler (List Request) (List Int64) where
   txn qs := if merge then mergedRequests qs else qs.mapM handler.txn
 

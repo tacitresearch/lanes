@@ -56,7 +56,7 @@ def mergedAdds (key n : Nat) : Txn (List Int64) := do
   return bumps c.value n
 
 /-- One `get` and one `upsert` for a batch of one key; any other batch in turn
-(`HotCountProofs.lean`). -/
+(`bench/HotCountProofs.lean`). -/
 def merged : List (Handler.Ctx handler.ids × Request) → Txn (List Int64)
   | [] => pure []
   | (c, q) :: rest =>

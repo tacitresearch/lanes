@@ -125,7 +125,7 @@ Each request adds one to a key's counter and answers its new value, at `SERIALIZ
 - `hot`, `hotbatchN`, `hotmergeN`: the library's hot rows (`Http.serveHotRows`, issue #545) on
   loops, `CORES` of them, each key on the core its hash names. `hot` runs one call at a time a
   key; `hotbatchN` up to N queued calls in one transaction, each in turn; `hotmergeN` merges them
-  into one `get` and one `upsert` (`HotCount.merge`, proved sound in `HotCountProofs.lean`).
+  into one `get` and one `upsert` (`HotCount.merge`, proved sound in `bench/HotCountProofs.lean`).
 - Workloads: `one` key; `eight`, drawn uniformly for each request; `zipf`, 1,024 keys drawn by
   Zipf's law of exponent 1.1; `apart`, each connection its own key. The load generator draws
   `{key}` (`-keys`, `-zipf`).
@@ -600,14 +600,16 @@ failed at 256, and p99 at 256.
 | `hotmerge64` | 25,151 / 42,428, 6.3 ms | 18,185 / 77,134 | 22,451 / 52,814 | 32,287 / 32,056 |
 
 - No request through hot rows failed, and PostgreSQL rolled back none of their transactions.
-- Merged on loops, one key serves 3.5 times as many a second as the prototype on tasks, and
-  80% of Go's lane (52,911), at 49 µs of the server's CPU a request.
-- On separate rows hot rows serve what the handler serves at 64 connections and 4% less at 256,
-  at 158 µs of the server's CPU a request against 132.
-- One call at a time a key (`hot`) serves no more than the rows' contention allows, about 880
-  a second, and queues the rest: p99 294 ms at 256 connections.
-- The run is of the wiring before the review of #569, which takes a store's reply up after its
-  call returns rather than inside it.
+- Merged on loops, one key serves 3.5 times as many a second as the prototype on tasks, at
+  49 µs of the server's CPU a request; Go's lane served 52,911 in runs 46330939243 and
+  46337952747.
+- On separate rows hot rows serve as many a second as the handler, within the spread of the
+  runs, at about 20% more of the server's CPU a request: 161 µs against 135 at 64 connections,
+  158 against 132 at 256.
+- One call at a time a key (`hot`) is bounded by one transaction's round trips at a time, about
+  880 a second, and queues the rest: p99 294 ms at 256 connections.
+- The run is of commit 83ee55fc5: the wiring before the review of #569, and the loops before
+  later changes of `Lanes/Web/IO/Cores.lean` merged from `redesign`.
 
 ### What has no result
 

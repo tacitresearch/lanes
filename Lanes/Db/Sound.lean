@@ -1060,7 +1060,7 @@ theorem Table.clashes_none (t : Table) (h : t.indexes = []) (rows : List Row) (r
     t.clashes rows r = false := by
   simp [Table.clashes, h]
 
-/-- Rows that hold none of key `k` after `r` of key `k` is put among them hold only `r` of it. -/
+/-- Taking out key `k` after `r` of key `k` is put in is taking it out of the rows before. -/
 theorem Table.without_insertSorted (t : Table) {k r : Row} (hk : t.keyOf r = k) :
     ∀ rows : List Row, t.without k (t.insertSorted r rows) = t.without k rows
   | [] => by simp [Table.insertSorted, Table.without, Table.hasKey, hk]
