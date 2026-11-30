@@ -8,6 +8,7 @@ public import Std.Data.DHashMap
 public import Std.Data.TreeMap
 public import Std.Sync
 public import Std.Time
+public import Lanes.Runtime.Peek
 public import Lanes.Runtime.Plan
 public import Lanes.Runtime.IO.Mailbox
 public import Lanes.Runtime.IO.Park
@@ -51,11 +52,18 @@ structure Config where
   /-- Keep the events performed, for tests. -/
   record : Bool := false
 
+/-- A read asked of a core: the states of its actors `ids`, and of each actor of it started
+that `every` holds of, told to `reply` on the core's thread. -/
+structure Ask (sys : System σ) where
+  ids : List σ.Id
+  every : σ.Id → Bool
+  reply : List ((i : σ.Id) × sys.State i) → List ((i : σ.Id) × sys.State i) → BaseIO Unit
+
 /-- What a core shares with the other threads: its mailbox, the reads of its actors' states
 asked of it, its wake, and the counts it publishes at the end of each turn. -/
 structure Lane (sys : System σ) where
   inbox : Mailbox (Post σ)
-  asks : IO.Ref (List ((i : σ.Id) × IO.Promise (sys.State i)))
+  asks : IO.Ref (List (Ask sys))
   /-- Tells the core's thread there is something for it: a parker's unpark, or a write to a pipe
   its loop waits for. -/
   wake : BaseIO Unit
@@ -121,6 +129,31 @@ def Shared.offer {sys : System σ} (sh : Shared sys) (x : σ.In) : BaseIO Bool :
   unless taken do sh.accepted.modify (· - 1)
   sh.offering.modify (· - 1)
   return taken
+
+/-- Ask for the states of the actors `ids`, and of every started actor that `every` holds of, as
+`Runtime.tryPeek` does: each is read between two of its steps, on its core's thread, and the
+states of different actors are not read at one moment. `reply` is given them on the thread of
+the core that reads last. `false` means nothing was asked: the cores have stopped. A read asked
+before `stop` is answered, as `stop` waits for `offering` and each core answers once more. -/
+def Shared.tryPeek {sys : System σ} (sh : Shared sys) (ids : List σ.Id)
+    (reply : Option (Peek sys ids) → BaseIO Unit) (every : σ.Id → Bool := fun _ => false) :
+    BaseIO Bool := do
+  sh.offering.modify (· + 1)
+  if ← sh.stopping.get then
+    sh.offering.modify (· - 1)
+    return false
+  let left ← IO.mkRef sh.lanes.size
+  let got ← IO.mkRef (([], []) : List ((i : σ.Id) × sys.State i) × List ((i : σ.Id) × sys.State i))
+  let told := fun (states others : List ((i : σ.Id) × sys.State i)) => do
+    got.modify fun (s, o) => (states ++ s, others ++ o)
+    if ← left.modifyGet fun n => (n == 1, n - 1) then
+      let (states, others) ← got.get
+      reply (Peek.collect ids states every others)
+  for c in [0:sh.lanes.size], lane in sh.lanes do
+    lane.asks.modify ({ ids := ids.filter (sh.plan.home · == c), every, reply := told } :: ·)
+    lane.wake
+  sh.offering.modify (· - 1)
+  return true
 
 /-- One core: its actors, which only its thread touches. -/
 structure Host (sys : System σ) [Hashable σ.Id] where
@@ -258,8 +291,16 @@ def serve (h : Host sys) (i : σ.Id) : BaseIO Unit := do
 /-- Answer the reads of states asked of this core. -/
 def answer (h : Host sys) : BaseIO Unit := do
   let asks ← h.lane.asks.modifyGet fun a => (a, [])
-  for ⟨i, reply⟩ in asks.reverse do
-    reply.resolve (← (← h.slot i).get).cell.state
+  for ask in asks.reverse do
+    let mut states := []
+    for i in ask.ids.reverse do
+      states := ⟨i, (← (← h.slot i).get).cell.state⟩ :: states
+    let mut others := []
+    for ⟨i, r⟩ in (← h.slots.get).toList do
+      if ask.every i then
+        let slot ← r.get
+        if slot.cell.up then others := ⟨i, slot.cell.state⟩ :: others
+    ask.reply states others
 
 /-- Publish the counts `idle` reads. -/
 def publish (h : Host sys) (busy : Bool) : BaseIO Unit := do
@@ -436,11 +477,12 @@ def state (rt : Runtime sys) (i : σ.Id) : IO (sys.State i) := do
   let some lane := rt.shared.lane (rt.shared.plan.home i)
     | throw (IO.userError "lanes: no core")
   let reply ← IO.Promise.new
-  lane.asks.modify (⟨i, reply⟩ :: ·)
+  let told := fun (states : List ((i : σ.Id) × sys.State i)) _ => reply.resolve (Peek.lookup states i)
+  lane.asks.modify ({ ids := [i], every := fun _ => false, reply := told } :: ·)
   lane.wake
   match ← IO.wait reply.result? with
-  | some s => return s
-  | none => throw (IO.userError "lanes: the cores have stopped")
+  | some (some s) => return s
+  | some none | none => throw (IO.userError "lanes: the cores have stopped")
 
 /-- The events performed so far. Empty unless `Config.record` is on. -/
 def trace (rt : Runtime sys) : BaseIO (Array (Event σ)) := do

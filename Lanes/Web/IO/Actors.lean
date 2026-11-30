@@ -22,6 +22,10 @@ the core whose gate waits for it (`Cores.coreOf`), through that core's mailbox o
   out.
 - A request `upgrade` wants switches its connection to the protocol when its actor answers it
   `101`; an output that answers the head's id is then pushed to the connection, on its core.
+- A request `view` names is a read (`Http.View`): it never enters the system. It waits behind
+  its core's gate of reads (`ServerConfig.reads`) for a peek (`Cores.Shared.tryPeek`), which
+  each core answers for its own actors between two of their steps; the response is made on the
+  thread of the core that reads last and goes back through the mailbox of answers.
 
 -/
 
@@ -33,14 +37,15 @@ variable {σ : Signature}
 
 /-- Serve `sys` over HTTP on loops, a core each, its actors on the cores `home` names (counted
 round), a request `upgrade` wants switching to its protocol when its actor answers it `101`
-(`Http.Upgrade`). Of `cores`, its bounds and `budget` count: the cores are
+(`Http.Upgrade`), and a request `view` names answered from a peek of its actors' states. Of `cores`, its bounds and `budget` count: the cores are
 `ServerConfig.cores`, and nothing is recorded. Returns once every core has started and the port
 is listened on. -/
 def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
     (cores : Lanes.Cores.Config := {}) (home : σ.Id → Nat := fun i => (hash i).toNat)
     (onOutput : σ.Out → BaseIO Unit := fun _ => pure ())
     (arrive : Option (Request → IO (Except Response Request)) := none)
-    (upgrade : Option Upgrade := none) (answers_max : Nat := 65536) : IO Running :=
+    (upgrade : Option Upgrade := none) (answers_max : Nat := 65536)
+    (view : Request → Option (View sys) := fun _ => none) : IO Running :=
   serveWith bridge (config := config) (arrive := arrive) (upgrade := upgrade) fun wakes => do
     let sh ← Lanes.Cores.Shared.new sys { cores with record := false } home wakes
     let answers ← wakes.mapM fun wake =>
@@ -72,13 +77,22 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
         tick := pure ()
         -- The host's times are the wall clock at the start plus the monotonic clock since.
         wakeAt := return (← h.wakeAt).map fun at_ms => at_ms + sh.epoch - sh.wall
-        stop := sh.stopping.set true }
+        stop := sh.stopping.set true
+        read := fun request => (view request).map fun v id =>
+          sh.tryPeek v.reads (every := v.every) fun peek =>
+            let response := match peek with
+              | some p => v.respond p
+              | none => busy
+            match answers[Cores.coreOf id]? with
+            | some mb => discard <| mb.send .input (id, response)
+            | none => pure () }
 
 /-- Serve `sys` over HTTP on loops (`serveActors`), saying so on standard error. -/
 def serveSystem (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
     (arrive : Option (Request → IO (Except Response Request)) := none)
-    (upgrade : Option Upgrade := none) : Std.Async.Async Running := do
-  let running ← serveActors sys bridge config (arrive := arrive) (upgrade := upgrade)
+    (upgrade : Option Upgrade := none) (view : Request → Option (View sys) := fun _ => none) :
+    Std.Async.Async Running := do
+  let running ← serveActors sys bridge config (arrive := arrive) (upgrade := upgrade) (view := view)
   IO.eprintln s!"lanes: serving on loops"
   return running
 
