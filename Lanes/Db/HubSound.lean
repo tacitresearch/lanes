@@ -95,13 +95,16 @@ theorem touch_bound [DecidableEq C] (s : State C W) (c : C) (f : Conn W → Conn
     (hf : ∀ k, k.queue.length ≤ cfg.queue → (f k).queue.length ≤ cfg.queue)
     (h : QueuesBounded cfg s.conns) :
     QueuesBounded cfg (touch cfg s c f).1.conns ∧ (touch cfg s c f).1.conns.length = s.conns.length := by
-  refine ⟨fun p hp => ?_, by simp [touch]⟩
-  simp only [touch, List.map_map, List.mem_map, Function.comp] at hp
-  obtain ⟨⟨d, k⟩, hk, rfl⟩ := hp
-  dsimp only
+  unfold touch
   split
-  · exact Nat.le_trans (Conn.settle_queue cfg _ _ _) (hf k (h _ hk))
-  · exact h _ hk
+  · refine ⟨fun p hp => ?_, by simp⟩
+    simp only [List.map_map, List.mem_map, Function.comp] at hp
+    obtain ⟨⟨d, k⟩, hk, rfl⟩ := hp
+    dsimp only
+    split
+    · exact Nat.le_trans (Conn.settle_queue cfg _ _ _) (hf k (h _ hk))
+    · exact h _ hk
+  · exact ⟨h, rfl⟩
 
 theorem Conn.fill_bound (items : List (Item W)) (k : Conn W) (h : k.queue.length ≤ cfg.queue) :
     (k.fill cfg items).queue.length ≤ cfg.queue := by
@@ -135,7 +138,7 @@ theorem connect_bound [DecidableEq C] (s : State C W) (c : C) (after : Nat) (h :
       · exact ⟨hl, hf⟩
       · have hb := touch_bound cfg { s with conns := s.conns.filter (·.1 != c) ++
             [(c, { cursor := after, queue := [], ready := true,
-                   mode := if n ≤ after then Mode.live else .catching false })] } c id (fun _ h => h) (hadd _ rfl)
+                   mode := if n ≤ after then Mode.live else .catching none })] } c id (fun _ h => h) (hadd _ rfl)
         refine ⟨?_, hb.1⟩
         rw [hb.2]; simp only [List.length_append, List.length_singleton]; omega
     · exact ⟨by simp only [List.length_append, List.length_singleton]; omega, hadd _ rfl⟩
@@ -149,21 +152,40 @@ theorem read_bound (s : State C W) (items : List (Item W)) (h : Bounded cfg s) :
     dsimp only
     have hd := deliver_bound cfg (contiguous n items) s.conns [] h.2
     have hs := settleAll_bound cfg
-      { s with seen := some (n + (contiguous n items).length), reading := cfg.batch ≤ (contiguous n items).length,
+      { s with seen := some (n + (contiguous n items).length),
+               reading := if cfg.batch ≤ (contiguous n items).length then some 0 else none,
                conns := (deliver cfg s.conns (contiguous n items)).1 } hd.1
     exact ⟨by rw [hs.2]; exact Nat.le_trans hd.2 h.1, hs.1⟩
+
+theorem Conn.age_queue (k : Conn W) : (k.age cfg).queue = k.queue := by
+  unfold Conn.age; split <;> rfl
+
+theorem wake_bound (s : State C W) (h : Bounded cfg s) : Bounded cfg (wake cfg s).1 := by
+  have hq : QueuesBounded cfg (s.conns.map fun (c, k) => (c, k.age cfg)) := fun p hp => by
+    simp only [List.mem_map] at hp
+    obtain ⟨⟨d, k⟩, hk, rfl⟩ := hp
+    simp only [Conn.age_queue]; exact h.2 _ hk
+  unfold wake
+  dsimp only
+  split <;> (try split) <;>
+    (refine ⟨?_, (settleAll_bound cfg _ hq).1⟩; rw [(settleAll_bound cfg _ hq).2]; simpa using h.1)
+
+theorem head_bound (s : State C W) (n : Nat) (h : Bounded cfg s) : Bounded cfg (head cfg s n).1 := by
+  unfold head
+  split
+  · exact h
+  · dsimp only
+    have hq : QueuesBounded cfg (s.conns.filter fun (_, k) => !k.behind cfg n) :=
+      fun p hp => h.2 p (List.mem_filter.mp hp).1
+    have hb := settleAll_bound cfg
+      { s with seen := some n, reading := none, conns := s.conns.filter (fun (_, k) => !k.behind cfg n) } hq
+    exact ⟨by rw [hb.2]; exact Nat.le_trans (List.length_filter_le _ _) h.1, hb.1⟩
 
 /-- Every step keeps the hub within its bounds. -/
 theorem step_bound [DecidableEq C] (s : State C W) (x : In C W) (h : Bounded cfg s) : Bounded cfg (step cfg s x).1 := by
   cases x with
-  | wake => by_cases hr : s.reading <;> simp only [step, hr] <;> exact h
-  | head n =>
-    cases hs : s.seen with
-    | some _ => simp only [step, hs]; exact h
-    | none =>
-      simp only [step, hs]
-      have hb := settleAll_bound cfg { s with seen := some n, reading := false } h.2
-      exact ⟨by rw [hb.2]; exact h.1, hb.1⟩
+  | wake => exact wake_bound cfg s h
+  | head n => exact head_bound cfg s n h
   | read items => exact read_bound cfg s items h
   | connect c after => exact connect_bound cfg s c after h
   | fetched c items =>

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Core.Service
+public import Lanes.Db.Query
 
 /-! # Hub: an instance's connections, fed in order from a feed's events in the store (`Lanes/Db/Feed.lean`) -/
 
@@ -13,19 +14,22 @@ public import Lanes.Core.Service
 namespace Lanes.Db.Hub
 
 structure Config where
-  /-- Events one read of the store asks for; 0 reads as 1. -/
+  /-- 0 reads as 1, and more than `Scan.limit_max` as that. -/
   batch_max : Nat := 64
-  /-- Events waiting for one connection; 0 reads as 1. -/
+  /-- 0 reads as 1. -/
   queue_max : Nat := 64
   replay_max : Nat := 10000
   conns_max : Nat := 1000
+  /-- Wakes an answer of the store may take before its request is made again; 0 reads as 1. -/
+  patience_wakes : Nat := 3
   deriving DecidableEq, Repr
 
-def Config.batch (cfg : Config) : Nat := max 1 cfg.batch_max
+def Config.batch (cfg : Config) : Nat := min (max 1 cfg.batch_max) Scan.limit_max
 
 def Config.queue (cfg : Config) : Nat := max 1 cfg.queue_max
 
-/-- What a catching connection asks the store for at once: it fills its queue and no more. -/
+def Config.patience (cfg : Config) : Nat := max 1 cfg.patience_wakes
+
 def Config.fetch (cfg : Config) : Nat := min cfg.batch cfg.queue
 
 structure Item (W : Type) where
@@ -35,8 +39,8 @@ structure Item (W : Type) where
 
 inductive Mode where
   | live
-  /-- Fed from the store's rows; `fetching` while a fetch is out. -/
-  | catching (fetching : Bool)
+  /-- Fed from the store's rows; `asked` counts the wakes since a fetch was made. -/
+  | catching (asked : Option Nat)
   deriving DecidableEq, Repr, Hashable
 
 structure Conn (W : Type) where
@@ -52,7 +56,8 @@ structure Conn (W : Type) where
 structure State (C W : Type) where
   /-- The last sequence this instance has read; none before it has read the store's head. -/
   seen : Option Nat := none
-  reading : Bool := false
+  /-- The wakes since a read of the store was made. -/
+  reading : Option Nat := none
   conns : List (C × Conn W) := []
   deriving DecidableEq, Repr, Hashable
 
@@ -83,14 +88,10 @@ inductive Out (C W : Type) where
 
 variable {C W : Type} [DecidableEq C] (cfg : Config)
 
-/-- The items that follow `after` one by one, up to the first that does not. -/
 def contiguous : Nat → List (Item W) → List (Item W)
   | _, [] => []
   | n, i :: is => if i.seq = n + 1 then i :: contiguous (n + 1) is else []
 
-/-- The connection once an event the hub read is offered to it, none if its queue overflows. A
-live connection takes the event that follows its cursor: it is sent if the transport can take
-it and nothing waits, else queued. -/
 def Conn.offer (c : C) (k : Conn W) (i : Item W) : Option (Conn W) × List (Out C W) :=
   match k.mode with
   | .catching _ => (some k, [])
@@ -101,7 +102,6 @@ def Conn.offer (c : C) (k : Conn W) (i : Item W) : Option (Conn W) × List (Out 
       else (none, [.close c])
     else (some k, [])
 
-/-- Every connection offered `i`: those that overflow are dropped and closed. -/
 def offerAll (i : Item W) : List (C × Conn W) → List (C × Conn W) × List (Out C W)
   | [] => ([], [])
   | (c, k) :: rest =>
@@ -120,13 +120,11 @@ def Conn.sendNext (c : C) (k : Conn W) : Conn W × List (Out C W) :=
   | true, i :: rest => ({ k with ready := false, queue := rest }, [Out.send c i])
   | _, _ => (k, [])
 
-/-- A catching connection with nothing left to send fetches more, or goes live once it has what
-the hub has read. -/
 def Conn.refill (seen : Option Nat) (c : C) (k : Conn W) : Conn W × List (Out C W) :=
   match k.mode, k.queue, seen with
-  | .catching false, [], some s =>
+  | .catching none, [], some s =>
     if s ≤ k.cursor then ({ k with mode := .live }, [])
-    else ({ k with mode := .catching true }, [.fetch c k.cursor cfg.fetch])
+    else ({ k with mode := .catching (some 0) }, [.fetch c k.cursor cfg.fetch])
   | _, _, _ => (k, [])
 
 def Conn.settle (seen : Option Nat) (c : C) (k : Conn W) : Conn W × List (Out C W) :=
@@ -138,11 +136,13 @@ def settleAll (s : State C W) : State C W × List (Out C W) :=
   let pairs := s.conns.map fun (c, k) => let (k, outs) := k.settle cfg s.seen c; ((c, k), outs)
   ({ s with conns := pairs.map (·.1) }, (pairs.map (·.2)).flatten)
 
-/-- Change the connection `c`, if there is one, and settle it. -/
+/-- A connection the hub does not hold is told to close: the hub may have started again. -/
 def touch (s : State C W) (c : C) (f : Conn W → Conn W) : State C W × List (Out C W) :=
-  let pairs := s.conns.map fun (d, k) =>
-    if d = c then let (k, outs) := (f k).settle cfg s.seen c; ((d, k), outs) else ((d, k), [])
-  ({ s with conns := pairs.map (·.1) }, (pairs.map (·.2)).flatten)
+  if s.conns.any (·.1 == c) then
+    let pairs := s.conns.map fun (d, k) =>
+      if d = c then let (k, outs) := (f k).settle cfg s.seen c; ((d, k), outs) else ((d, k), [])
+    ({ s with conns := pairs.map (·.1) }, (pairs.map (·.2)).flatten)
+  else (s, [.close c])
 
 def connect (s : State C W) (c : C) (after : Nat) : State C W × List (Out C W) :=
   let s := { s with conns := s.conns.filter (·.1 != c) }
@@ -152,37 +152,66 @@ def connect (s : State C W) (c : C) (after : Nat) : State C W × List (Out C W) 
     | some n =>
       if after + cfg.replay_max < n then (s, [.resync c])
       else
-        let mode := if n ≤ after then Mode.live else .catching false
+        let mode := if n ≤ after then Mode.live else .catching none
         touch cfg { s with conns := s.conns ++ [(c, { cursor := after, queue := [], ready := true, mode })] } c id
     | none =>
-      ({ s with conns := s.conns ++ [(c, { cursor := after, queue := [], ready := true, mode := .catching false })] }, [])
+      ({ s with conns := s.conns ++ [(c, { cursor := after, queue := [], ready := true, mode := .catching none })] }, [])
 
+/-- An empty answer waits for a wake to be asked again, so that a store that answers nothing is
+not asked in a loop. -/
 def Conn.fill (items : List (Item W)) (k : Conn W) : Conn W :=
   match k.mode with
   | .catching _ =>
     let got := (contiguous k.cursor items).take (cfg.queue - k.queue.length)
-    { k with cursor := k.cursor + got.length, queue := k.queue ++ got, mode := .catching false }
+    { k with cursor := k.cursor + got.length, queue := k.queue ++ got
+             mode := .catching (if got.isEmpty then some 0 else none) }
   | .live => k
+
+def Conn.age (k : Conn W) : Conn W :=
+  match k.mode with
+  | .catching (some w) => { k with mode := .catching (if cfg.patience ≤ w + 1 then none else some (w + 1)) }
+  | _ => k
+
+def Conn.behind (n : Nat) (k : Conn W) : Bool :=
+  match k.mode with
+  | .catching _ => k.cursor + cfg.replay_max < n
+  | .live => false
+
+def ask (s : State C W) : Out C W :=
+  match s.seen with
+  | none => .head
+  | some n => .read n cfg.batch
+
+def wake (s : State C W) : State C W × List (Out C W) :=
+  let (reading, asked) := match s.reading with
+    | none => (some 0, [ask cfg s])
+    | some w => if cfg.patience ≤ w + 1 then (some 0, [ask cfg s]) else (some (w + 1), [])
+  let (s, outs) := settleAll cfg { s with reading, conns := s.conns.map fun (c, k) => (c, k.age cfg) }
+  (s, asked ++ outs)
+
+def head (s : State C W) (n : Nat) : State C W × List (Out C W) :=
+  match s.seen with
+  | some _ => ({ s with reading := none }, [])
+  | none =>
+    let far := s.conns.filter fun (_, k) => k.behind cfg n
+    let (s, outs) := settleAll cfg
+      { s with seen := some n, reading := none, conns := s.conns.filter fun (_, k) => !k.behind cfg n }
+    (s, far.map (fun (c, _) => .resync c) ++ outs)
 
 def read (s : State C W) (items : List (Item W)) : State C W × List (Out C W) :=
   match s.seen with
-  | none => ({ s with reading := false }, [])
+  | none => ({ s with reading := none }, [])
   | some n =>
     let got := contiguous n items
     let seen := n + got.length
     let more := cfg.batch ≤ got.length
     let (conns, closed) := deliver cfg s.conns got
-    let (s, sent) := settleAll cfg { s with seen := some seen, reading := more, conns }
+    let (s, sent) := settleAll cfg { s with seen := some seen, reading := if more then some 0 else none, conns }
     (s, closed ++ sent ++ if more then [.read seen cfg.batch] else [])
 
 def step (s : State C W) : In C W → State C W × List (Out C W)
-  | .wake =>
-    if s.reading then (s, [])
-    else ({ s with reading := true }, [match s.seen with | none => .head | some n => .read n cfg.batch])
-  | .head n =>
-    match s.seen with
-    | some _ => ({ s with reading := false }, [])
-    | none => settleAll cfg { s with seen := some n, reading := false }
+  | .wake => wake cfg s
+  | .head n => head cfg s n
   | .read items => read cfg s items
   | .connect c after => connect cfg s c after
   | .fetched c items => touch cfg s c (Conn.fill cfg items)

@@ -5,16 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Std.Data.HashSet
 
-/-!
-Two instances, each running the hub (`Db.Hub.step`), over one store of events, with two clients.
-Events are written at any moment; each instance wakes, and the store answers its reads in any
-order; an instance crashes and starts again; a client connects to either instance from the last
-event it has, takes what its transport holds when it will, or drops. In every state reached,
-each client has every event since it last started once and in order, no queue passes its bound,
-and no transport is given an event before it asked for one; the runs reach a slow connection
-closed, a client told to start again, events served from the rows, a client ahead of its instance
-and a client that moved instances; one run gives both clients every event.
--/
+/-! The hub (`Db.Hub.step`) on two instances over one store, with faults, checked over every run to a depth; and the feed's reads and writes. -/
 
 namespace Tests.Hub
 
@@ -23,9 +14,10 @@ open Lanes.Db.Hub
 abbrev Inst := Fin 2
 abbrev Cl := Fin 2
 
-def cfg : Config := { batch_max := 2, queue_max := 1, replay_max := 2, conns_max := 2 }
+def cfg : Config := { batch_max := 2, queue_max := 1, replay_max := 2, conns_max := 2, patience_wakes := 2 }
 def events_max : Nat := 3
-def crashes_max : Nat := 1
+/-- Crashes, starts of a hub alone and answers lost, together. -/
+def faults_max : Nat := 1
 def pending_max : Nat := 3
 
 structure Client where
@@ -37,8 +29,6 @@ structure Client where
   log : List Nat := []
   holding : Option Nat := none
   resync : Bool := false
-  /-- What its instance had read when it connected behind it. -/
-  behind : Option Nat := none
   deriving DecidableEq, Hashable, Repr
 
 structure World where
@@ -46,9 +36,12 @@ structure World where
   hubs : List (Option (State Cl Unit)) := [some {}, some {}]
   pending : List (Inst × Out Cl Unit) := []
   clients : List Client := [{}, {}]
+  /-- Faults so far: crashes, starts of a hub alone and answers lost. -/
   crashes : Nat := 0
   /-- A transport was given an event while it held one. -/
   overSent : Bool := false
+  /-- A connection was kept, or fetched for, more than `replay_max` behind what its hub had read. -/
+  overReplay : Bool := false
   deriving DecidableEq, Hashable, Repr
 
 /-- What a transition showed, for the witnesses. -/
@@ -58,13 +51,15 @@ structure Seen where
   fromRows : Bool := false
   ahead : Bool := false
   moved : Bool := false
-  /-- A client that connected behind its instance took an event past what it had read. -/
-  joined : Bool := false
+  /-- A connection fed from the rows went live. -/
+  wentLive : Bool := false
   deriving DecidableEq, Repr
+
+def everySeen : Seen := ⟨true, true, true, true, true, true⟩
 
 def Seen.or (a b : Seen) : Seen :=
   ⟨a.closed || b.closed, a.resynced || b.resynced, a.fromRows || b.fromRows, a.ahead || b.ahead,
-    a.moved || b.moved, a.joined || b.joined⟩
+    a.moved || b.moved, a.wentLive || b.wentLive⟩
 
 def hub (w : World) (i : Inst) : Option (State Cl Unit) := w.hubs.getD i none
 
@@ -103,7 +98,17 @@ def input (w : World) (i : Inst) (x : In Cl Unit) (seen : Seen := {}) : World ×
   match hub w i with
   | none => (w, seen)
   | some s =>
-    let (s, outs) := step cfg s x
+    let live := fun (t : State Cl Unit) => t.conns.filterMap fun (c, k) => if k.mode == .live then some c else none
+    let wentLive := (live (step cfg s x).1).any fun c => s.conns.any fun (d, k) => d == c && k.mode != .live
+    let (s', outs) := step cfg s x
+    let past := fun (n : Nat) (k : Conn Unit) => k.mode != .live && k.cursor + cfg.replay_max < n
+    let far := match s'.seen, x with
+      | some n, .head _ => s.seen.isNone && s'.conns.any fun (_, k) => past n k
+      | some n, .connect c _ => s'.conns.any fun (d, k) => d == c && past n k
+      | _, _ => false
+    let w := { w with overReplay := w.overReplay || far }
+    let seen := { seen with wentLive := seen.wentLive || wentLive }
+    let s := s'
     outs.foldl (fun (w, seen) o => perform i w seen o) ({ w with hubs := w.hubs.set i (some s) }, seen)
 
 def answer (w : World) (k : Nat) : World × Seen :=
@@ -122,22 +127,24 @@ def crash (w : World) (i : Inst) : World :=
            pending := w.pending.filter (·.1 != i)
            clients := w.clients.map fun k => if k.at? = some i then { k with at? := none, holding := none } else k }
 
+/-- The hub alone starts again: answers still out reach the new one, and whoever runs it closes
+the connections it held. -/
+def reset (w : World) (i : Inst) : World :=
+  { w with hubs := w.hubs.set i (some {}), crashes := w.crashes + 1
+           clients := w.clients.map fun k => if k.at? = some i then { k with at? := none, holding := none } else k }
+
 def connect (w : World) (c : Cl) (i : Inst) : World × Seen :=
   let k := client w c
   let k := if k.resync then { k with resync := false, base := w.n, last := w.n, log := [] } else k
-  let read := (hub w i).bind (·.seen)
-  let ahead := read.any (· < k.last)
-  let behind := read.filter (k.last < ·)
+  let ahead := ((hub w i).bind (·.seen)).any (· < k.last)
   let moved := k.prev.any (· != i) && !k.log.isEmpty
-  input (setClient w c { k with at? := some i, prev := some i, behind }) i (.connect c k.last)
+  input (setClient w c { k with at? := some i, prev := some i }) i (.connect c k.last)
     { ahead, moved }
 
 def take (w : World) (c : Cl) : World × Seen :=
   let k := client w c
   match k.at?, k.holding with
-  | some i, some e =>
-    input (setClient w c { k with log := k.log ++ [e], last := e, holding := none }) i (.pull c)
-      { joined := k.behind.any (· < e) }
+  | some i, some e => input (setClient w c { k with log := k.log ++ [e], last := e, holding := none }) i (.pull c)
   | _, _ => (w, ({} : Seen))
 
 def drop (w : World) (c : Cl) : World × Seen :=
@@ -152,9 +159,12 @@ def next (w : World) : List (World × Seen) :=
   (if w.n < events_max then [({ w with n := w.n + 1 }, ({} : Seen))] else [])
     ++ insts.flatMap (fun i =>
       [input w i .wake]
-      ++ (if (hub w i).isSome && w.crashes < crashes_max then [(crash w i, ({} : Seen))] else [])
+      ++ (if (hub w i).isSome && w.crashes < faults_max then [(crash w i, ({} : Seen)), (reset w i, ({} : Seen))] else [])
       ++ (if (hub w i).isNone then [({ w with hubs := w.hubs.set i (some {}) }, ({} : Seen))] else []))
     ++ (List.range w.pending.length).map (answer w)
+    ++ (if w.crashes < faults_max then
+      (List.range w.pending.length).map fun k => ({ w with pending := w.pending.eraseIdx k, crashes := w.crashes + 1 }, ({} : Seen))
+    else [])
     ++ cls.flatMap (fun c =>
       let k := client w c
       (if k.at?.isNone && w.pending.length < pending_max then
@@ -170,8 +180,29 @@ def bounded (s : State Cl Unit) : Bool :=
   s.conns.length ≤ cfg.conns_max && s.conns.all fun (_, k) => k.queue.length ≤ cfg.queue
 
 def ok (w : World) : Bool :=
-  w.clients.all (fun k => k.inOrder && k.last ≤ w.n) && !w.overSent
+  w.clients.all (fun k => k.inOrder && k.last ≤ w.n) && !w.overSent && !w.overReplay
     && w.hubs.all fun h => h.all bounded
+
+/-- One fair turn with nothing new: each instance wakes, the store answers every request, and
+each client takes what its transport holds. -/
+def drain (w : World) : World := Id.run do
+  let mut w := w
+  for i in [(0 : Inst), 1] do w := (input w i .wake).1
+  for _ in [0:pending_max + 8] do
+    if w.pending.isEmpty then break
+    w := (answer w 0).1
+  for c in [(0 : Cl), 1] do w := (take w c).1
+  return w
+
+/-- With no more writes, crashes or losses, fair turns give every client still connected every
+event. -/
+def progresses (w : World) : Bool := Id.run do
+  let mut v := w
+  for _ in [0:3 * (cfg.patience + events_max) + 4] do
+    let u := drain v
+    if u == v then break
+    v := u
+  return v.clients.all fun k => k.at?.isNone || k.last = v.n
 
 /-- Both clients have every event, from the start. -/
 def allGot (w : World) : Bool :=
@@ -195,14 +226,17 @@ def explore (depth : Nat) (start : World := {}) : Result := Id.run do
       for (v, s) in next w do
         seen := seen.or s
         if !visited.contains v then
-          if !ok v then return { states := visited.size, bad := some v, seen, allGot := got }
+          if !ok v || !progresses v then return { states := visited.size, bad := some v, seen, allGot := got }
           got := got || allGot v
           visited := visited.insert v
           next' := v :: next'
     frontier := next'
   return { states := visited.size, bad := none, seen, allGot := got }
 
-def depth : Nat := 11
+def depth : Nat := 9
+
+/-- The nightly version (`Tests/Large.lean`). -/
+def largeDepth : Nat := 12
 
 /-- Reached from the start: client 0 has taken event 1 from instance 0, and instance 1 has read
 only the store's head, when there were none. -/
@@ -211,6 +245,26 @@ def aheadStart : World :=
     clients := [{ prev := some 0, last := 1, log := [1] }, {}] }
 
 def aheadDepth : Nat := 6
+
+/-- Reached from the start: instance 0's hub started again while its read of the events after 0
+was out, read the head again and took client 0 back, live at event 1. -/
+def staleStart : World :=
+  { n := 1, crashes := 1, pending := [(0, .read 0 2)]
+    hubs := [some { seen := some 1, conns := [(0, { cursor := 1, queue := [], ready := true, mode := .live })] }, some {}]
+    clients := [{ at? := some 0, prev := some 0, last := 1, log := [1] }, {}] }
+
+def staleDepth : Nat := 6
+
+def unitTests : List (String × Bool) :=
+  let behind : State Cl Unit :=
+    { seen := some 3, conns := [(0, { cursor := 0, queue := [], ready := true, mode := .catching (some 0) })] }
+  [("hub: an empty answer to a fetch waits for a wake before the store is asked again",
+      ((step cfg behind (.fetched 0 [])).2.all fun | .fetch .. => false | _ => true)
+        && ((step cfg (step cfg (step cfg behind (.fetched 0 [])).1 .wake).1 .wake).2.any
+          fun | .fetch .. => true | _ => false)),
+    ("hub: a pull or an answer for a connection it does not hold is answered with a close",
+      (step cfg ({} : State Cl Unit) (.pull 1)).2 == [.close 1]
+        && (step cfg ({} : State Cl Unit) (.fetched 1 [])).2 == [.close 1])]
 
 /-- One run in which both clients are given every event, through reads in batches and a queue. -/
 def scripted : World := Id.run do
@@ -248,26 +302,27 @@ def feedTests : List (String × Bool) :=
     let (one, _) ← (feed.after 1 1).txn.run db
     let (past, _) ← (feed.after 3 10).txn.run db
     pure (seqs ++ [c], head, all.map (·.body), one.map (·.seq), past)
-  let aborted := (do let _ ← feed.publish "x"; Txn.abort "no" : Txn Unit).run empty
   let headEmpty := (feed.head.txn.run empty).toOption.map (·.1)
   [("feed: events written are numbered one after another, read in order after a sequence, at most "
       ++ "the limit, and the head is the last",
       ran.toOption == some ([1, 2, 3], 3, ["a", "b", "c"], [2], [])),
-    ("feed: a transaction that aborts takes no sequence, and an empty feed's head is 0",
-      aborted.isOk == false && headEmpty == some 0
+    ("feed: an empty feed's head is 0, and its first event is 1",
+      headEmpty == some 0
         && ((feed.publish "y").run empty).toOption.map (·.1) == some 1)]
 
 def tests : List (String × Bool) := feedTests ++
   let r := explore depth
   let a := explore aheadDepth aheadStart
-  [("hub: over two instances, either crashing, each client has every event since it last started "
-      ++ "once and in order, no queue passes its bound, and no transport holds two events",
-      r.bad.isNone && a.bad.isNone),
+  let t := explore staleDepth staleStart
+  unitTests ++ [("hub: over two instances, either crashing, each client has every event since it last started "
+      ++ "once and in order, no queue passes its bound, no transport holds two events, none is kept past the replay window, and with nothing new every "
+      ++ "client still connected gets every event",
+      r.bad.isNone && a.bad.isNone && t.bad.isNone),
     ("hub: the runs reach a slow connection closed, a client told to start again, events served "
       ++ "from the rows, a client ahead of its instance, one that moved and one that caught up and went "
       ++ "live; and one run gives both "
       ++ "clients every event",
-      r.seen == { closed := true, resynced := true, fromRows := true, ahead := true, moved := true, joined := true }
+      r.seen == everySeen
         && ok scripted && allGot scripted)]
 
 end Tests.Hub

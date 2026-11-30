@@ -56,7 +56,7 @@ def lastScan : Scan := { table := f.table, order := .desc, limit := 1 }
 /-- Write `body` as the event after the last, in the caller's transaction: its sequence. -/
 def publish (body : W) : Txn Int64 := do
   let seq := (match ← f.rows.scan f.lastScan with | e :: _ => e.seq | [] => 0) + 1
-  -- At SERIALIZABLE, PostgreSQL fails the later of two transactions that insert one key.
+  -- Two writers of one next event: PostgreSQL fails one, and its driver tries it again.
   if ← f.rows.insert { seq, body } then pure seq else .abort "the event's sequence is taken"
 
 /-- The sequence of the last event, 0 when there is none. -/
