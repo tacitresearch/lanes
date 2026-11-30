@@ -75,7 +75,7 @@ def timeline (b : Browser) (enough : List Sse.Event → Bool) (onEvent : Sse.Eve
   Http.Client.events b.port { method := .get, path := ["timeline", "events"], headers := cookie }
     enough timeout_ms (onEvent := onEvent)
 
-abbrev Process := IO.Process.Child { stdin := .null, stdout := .piped, stderr := .inherit }
+abbrev Process := IO.Process.Child { stdin := .null, stdout := .piped, stderr := .piped }
 
 /-- The port in the line `rookery listening on http://<host>:<port>`. -/
 def portOf (line : String) : Option UInt16 :=
@@ -95,17 +95,17 @@ def start (dir : System.FilePath) (pg : Postgres.Client.Config) (mem_kib : Nat :
         ("PGSSLMODE", some "disable"), ("PGPASSWORD", none), ("ROOKERY_ORIGIN", some origin)]
       stdin := .null, stdout := .piped, stderr := .piped }
   let line ← IO.asTask (prio := .dedicated) child.stdout.getLine
-  let served ← IO.asTask (prio := .dedicated) do
-    let first ← child.stderr.getLine
+  let first ← IO.Promise.new
+  discard <| IO.asTask (prio := .dedicated) do
+    first.resolve (← child.stderr.getLine)
     -- Read to the end, so that the process never waits on a full pipe.
     repeat
       if (← child.stderr.getLine).isEmpty then break
-    return first
   let said ← Async.race (some <$> await line) (do Async.sleep 60000; return none)
   match (said.bind (·.toOption)).bind portOf with
   | some port =>
-    let how ← Async.race (some <$> await served) (do Async.sleep 5000; return none)
-    return some (child, port, (how.bind (·.toOption)).getD "")
+    let how ← Async.race (some <$> await first.result!) (do Async.sleep 5000; return none)
+    return some (child, port, how.getD "")
   | none => child.kill; return none
 
 def stop (p : Process) : IO Unit := do
