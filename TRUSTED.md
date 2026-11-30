@@ -122,6 +122,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `asks_max` reads, a read given up by its asker included; two asking at once may each find
     room, so a core holds at most `asks_max` and one more for each other thread that asks.
   - A read of an actor that has no slot gives its initial state and makes no slot.
+  - Beyond the model, as on tasks: an actor at rest (`Actor.fresh`), with no mail and no timer,
+    leaves its core's table, unless steps are recorded. Its next message starts it from `init`,
+    the same state (`Actor.fresh_recover`).
+  - `startWith` gives each output to a handler with `Shared.offer`; the handler runs on the
+    core's thread until its first wait (`EAsync.toBaseIO`), so an adapter does its work in
+    `background`.
+  - `ended` returns once every core's thread has ended, which happens only after `stop`.
   - The number of cores is the hardware's threads (`System.Platform.Internal`) unless given.
   - Each step is told the wall clock read at the start plus the monotonic clock since, and a seed
     from its core's SplitMix64 generator, seeded from `IO.getRandomBytes`.
@@ -281,6 +288,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
+  `Cores.Runtime.stopOnSignal` then stops the cores, unless they had ended.
 
 ### Writing log lines
 
