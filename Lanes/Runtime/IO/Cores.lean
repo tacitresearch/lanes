@@ -57,7 +57,9 @@ structure Config where
   mail_max : Nat := 65536
   /-- Items the mailboxes of one core's actors hold between them, at most (`Plan.held_max`). -/
   held_max : Nat := 1048576
-  /-- Told when a core passes `mail_max` or `held_max`. -/
+  /-- Told when a core passes `mail_max` or `held_max`, at each post or push past it. Only a
+  handler that does not return, as `Overflow.restart`, keeps the cores inside `Cores.Step`: one
+  that returns lets the core go on past the bound, and is for tests. -/
   onOverflow : Overflow → IO Unit := Overflow.restart
   /-- Items a core handles for one actor in a turn before it goes on to the next. At least one. -/
   budget : Nat := 64
@@ -281,7 +283,7 @@ def step (h : Host sys) (i : σ.Id) (r : IO.Ref (Slot sys i)) : BaseIO Bool := d
     h.held.modify (· - 1)
     return true
   | .job j =>
-    h.held.modify (· - 1)
+    if j.work.consumes then h.held.modify (· - 1)
     let result := j.run t
     let stops := result.2.any Effect.isStop
     let plan := h.shared.plan
@@ -448,6 +450,8 @@ def host (sh : Shared sys) (index budget : Nat) (onOutput : σ.Out → BaseIO Un
       h.held.modify (· + s.mail.length)
   for ⟨i, a⟩ in armed do
     if sh.plan.home i == index then h.arm i a
+  let held ← h.held.get
+  if sh.plan.held_max < held then discard <| (sh.onOverflow (.held index held)).toBaseIO
   return h
 
 /-- `start`, each output given to `onOutput` with what the cores share. -/

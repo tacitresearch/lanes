@@ -81,6 +81,8 @@ structure St where
   stale : Bool := false
   /-- A step that stopped its actor dropped mail. -/
   dropped : Bool := false
+  /-- An input or a drain was not taken: it would put a core past `held_max`. -/
+  capped : Bool := false
 
 def envelope (e : Envelope sig) : Option (Fin 3) × Fin 3 × Msg := (e.src, e.dst, e.msg)
 
@@ -140,7 +142,7 @@ def view (s : St) : View where
   inboxes := coreIds.map fun c => (s.m.inbox c).toList.map post
   outs := coreIds.map fun c => (s.m.out c).map envelope
   system := sysView s.m.abs
-  flags := [s.sound, s.refused, s.blocked, s.waited, s.crossed, s.stale, s.dropped]
+  flags := [s.sound, s.refused, s.blocked, s.waited, s.crossed, s.stale, s.dropped, s.capped]
   inputsLeft := s.inputsLeft
   restartsLeft := s.restartsLeft
 
@@ -197,8 +199,11 @@ def St.flagged (s : St) : St :=
   let waited := ids.any fun i => (s.m.out (plan.home i)).isEmpty && match (s.m.slot i).take with
     | (.job j, _) => (j.run s.m.clock).2.any Effect.isStop && !s.m.clear plan ids i
     | _ => false
+  let capped := (s.inputsLeft != 0 && arrivals.any fun (x, c) =>
+      plan.home x.1 == c && !(s.m.arrive x).within plan ids)
+    || coreIds.any fun c => !(s.m.inbox c).toList.isEmpty && !(s.m.drain c).within plan ids
   { s with refused := s.refused || refused, blocked := s.blocked || blocked
-           waited := s.waited || waited }
+           waited := s.waited || waited, capped := s.capped || capped }
 
 def name : Lanes.Cores.Label → String
   | .input => "input" | .forward => "forward" | .ring => "ring" | .drain => "drain"
@@ -225,7 +230,7 @@ def held (m : Cores) : List (Option (Fin 3) × Fin 3 × Msg) :=
       | .input _ => none) ++ (m.out c).map envelope
 
 /-- The items core `c`'s actors' mailboxes hold between them. -/
-def heldBy (m : Cores) (c : Nat) : Nat :=
+def mailOf (m : Cores) (c : Nat) : Nat :=
   ((ids.filter (plan.home · == c)).map fun i => (m.slot i).mail.toList.length).sum
 
 def count (l : List (Option (Fin 3) × Fin 3 × Msg)) (x : Option (Fin 3) × Fin 3 × Msg) : Nat :=
@@ -251,9 +256,10 @@ def properties : List (Property St) :=
       ids.all fun i => let mail := ((s.m.slot i).mail.toList.map item).filter (·.1 == 1)
         mail.eraseDups.length == mail.length,
     .always "a core's actors' mailboxes hold at most `held_max` items" fun s =>
-      coreIds.all fun c => heldBy s.m c ≤ plan.held_max,
+      coreIds.all fun c => mailOf s.m c ≤ plan.held_max,
     .sometimes "a core's actors' mailboxes hold `held_max` items" fun s =>
-      coreIds.any fun c => heldBy s.m c == plan.held_max,
+      coreIds.any fun c => mailOf s.m c == plan.held_max,
+    .sometimes "an input or a drain is not taken at `held_max`" (·.capped),
     .sometimes "an actor handles a message from an actor of another core" (·.crossed),
     .sometimes "an input is refused at a full inbox" (·.refused),
     .sometimes "a core cannot push to a full inbox" (·.blocked),
@@ -275,7 +281,7 @@ def properties : List (Property St) :=
     .sometimes "every actor is up" fun s => ids.all fun i => (s.m.slot i).cell.up,
     .sometimes "the process restarted" fun s => s.restartsLeft == 0 ]
 
-def witnesses : Nat := 14
+def witnesses : Nat := 15
 
 /-- The check with `inputs` inputs and one restart: whether it passed with every witness, and
 how many states it saw. -/
