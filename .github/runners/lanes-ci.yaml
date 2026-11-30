@@ -2,7 +2,7 @@ AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Lanes CI: one warm EC2 machine of GitHub Actions runners (label `lanes`), which the workflows
   start and stop through GitHub's OIDC provider, with no AWS keys stored anywhere. See
-  infra/README.md.
+  .github/runners/README.md.
 
 Metadata:
   AWS::CloudFormation::Interface:
@@ -48,7 +48,7 @@ Parameters:
   ScriptRef:
     Type: String
     Default: main
-    Description: The branch or commit of the repository whose infra/ec2-runner.sh sets the machine up.
+    Description: The branch or commit of the repository whose .github/runners/ec2-runner.sh sets the machine up.
   InstanceType:
     Type: String
     Default: c7a.16xlarge
@@ -61,7 +61,7 @@ Parameters:
       - c7i.12xlarge
       - c7i.16xlarge
       - c7i.24xlarge
-    Description: c7a.16xlarge has 64 cores (no SMT) and 128 GiB, for 16 runners. See infra/README.md.
+    Description: c7a.16xlarge has 64 cores (no SMT) and 128 GiB, for 16 runners. See .github/runners/README.md.
   VolumeSize:
     Type: Number
     Default: 200
@@ -233,7 +233,7 @@ Resources:
           curl -fsSL -H @<(printf 'Authorization: Bearer %s\n' "$pat") \
             -H "Accept: application/vnd.github.raw+json" \
             -o /root/ec2-runner.sh \
-            "https://api.github.com/repos/${GitHubRepository}/contents/infra/ec2-runner.sh?ref=${ScriptRef}"
+            "https://api.github.com/repos/${GitHubRepository}/contents/.github/runners/ec2-runner.sh?ref=${ScriptRef}"
           unset pat
           REPO=${GitHubRepository} TOKEN_SECRET=${GitHubTokenSecret} AWS_REGION=${AWS::Region} \
             RUNNERS=${RunnerCount} IDLE_HOURS=${IdleHours} NAME=lanes-ci LABELS=lanes \

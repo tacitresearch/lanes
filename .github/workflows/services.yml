@@ -5,8 +5,8 @@ name: Services
 # the store's adapter against PostgreSQL (the distribution's version), each run checked against
 # our model of the service. The job `postgres` runs the PostgreSQL oracles again on each version
 # of its list, built from pinned source (oracles/postgres/build.sh). Then the live tests that skip without a PostgreSQL, against one with
-# TLS: `lake test` (the client, its TLS and pool, the jobs worker), the to-do list's typed store
-# (todoLive), the reminders' outbox and the shop of examples/payments on a fake Stripe. Then the
+# TLS: `lake test` (the client, its TLS and pool, the jobs worker, the to-do list's typed store),
+# the reminders' outbox and the shop of examples/payments on a fake Stripe. Then the
 # shop's model checks at their large bounds. They start services and take longer than a pull request
 # should wait, so they run nightly on the default branch and by hand; the pure oracles run in
 # ci.yml. Each run's records are kept as
@@ -63,22 +63,16 @@ jobs:
       - name: Build the live tests and the examples on PostgreSQL
         run: |
           lake build lanesTest lanesStopChild
-          (cd examples/todo-db && lake build todoLive)
           (cd examples/reminders && lake build)
           (cd examples/payments && lake build)
           (cd examples/counter && lake build)
-      # scripts/with-postgres sets LANES_POSTGRES, LANES_POSTGRES_TLS and LANES_POSTGRES_CERTS;
-      # todoLive reads libpq's variables, and goes over TLS with the certificate verified.
+      # scripts/with-postgres sets LANES_POSTGRES, LANES_POSTGRES_TLS and LANES_POSTGRES_CERTS.
       - name: The live tests against PostgreSQL
         env:
           LANES_REQUIRE: postgres,postgres-tls,postgres-prepared,psql,openssl
           LIVE: |
             lake test
-            cd examples/todo-db
-            PGHOST=localhost PGPORT="${LANES_POSTGRES#*:}" PGUSER=lanes_scram PGPASSWORD=scram-pw \
-              PGDATABASE=lanes_test PGSSLMODE=verify-full PGSSLROOTCERT="$LANES_POSTGRES_CERTS/ca.pem" \
-              lake exe todoLive
-            cd ../reminders
+            cd examples/reminders
             lake test
             cd ../payments
             lake test

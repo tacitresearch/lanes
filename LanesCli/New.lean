@@ -6,8 +6,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 /-!
 # `lanes new`
 
-Creates a new application from the template in `templates/app`. The template is a starting
-point, not a convention: the files are yours to reshape.
+Creates a new application from the template in `LanesCli/templates/app`. The template is a
+starting point, not a convention: the files are yours to reshape.
 -/
 
 namespace Lanes.Cli.New
@@ -80,17 +80,17 @@ def validName (name : String) : Bool :=
   | [] => false
 
 def files : List (String × String) :=
-  [ ("lakefile.toml", include_str "../templates/app/lakefile.toml.tmpl"),
-    ("{{Name}}/Counter.lean", include_str "../templates/app/Counter.lean.tmpl"),
-    ("{{Name}}/Web.lean", include_str "../templates/app/Web.lean.tmpl"),
-    ("{{Name}}/Proofs.lean", include_str "../templates/app/Proofs.lean.tmpl"),
-    ("{{Name}}/Proofs/Axioms.lean", include_str "../templates/app/Axioms.lean.tmpl"),
-    ("migrations/0001_counts.sql", include_str "../templates/app/migration.sql.tmpl"),
-    ("Check.lean", include_str "../templates/app/Check.lean.tmpl"),
-    ("Main.lean", include_str "../templates/app/Main.lean.tmpl"),
-    ("AGENTS.md", include_str "../templates/app/AGENTS.md.tmpl"),
-    ("TRUSTED.md", include_str "../templates/app/TRUSTED.md.tmpl"),
-    (".gitignore", include_str "../templates/app/gitignore.tmpl"),
+  [ ("lakefile.toml", include_str "templates/app/lakefile.toml.tmpl"),
+    ("{{Name}}/Counter.lean", include_str "templates/app/Counter.lean.tmpl"),
+    ("{{Name}}/Web.lean", include_str "templates/app/Web.lean.tmpl"),
+    ("{{Name}}/Proofs.lean", include_str "templates/app/Proofs.lean.tmpl"),
+    ("{{Name}}/Proofs/Axioms.lean", include_str "templates/app/Axioms.lean.tmpl"),
+    ("migrations/0001_counts.sql", include_str "templates/app/migration.sql.tmpl"),
+    ("Check.lean", include_str "templates/app/Check.lean.tmpl"),
+    ("Main.lean", include_str "templates/app/Main.lean.tmpl"),
+    ("AGENTS.md", include_str "templates/app/AGENTS.md.tmpl"),
+    ("TRUSTED.md", include_str "templates/app/TRUSTED.md.tmpl"),
+    (".gitignore", include_str "templates/app/gitignore.tmpl"),
     ("lean-toolchain", include_str "../lean-toolchain") ]
 
 def fill (name : String) (source : Source) (text : String) : String :=

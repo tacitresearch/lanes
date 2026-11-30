@@ -11,12 +11,12 @@ import Bank
 The bank reference app served over HTTP with a server-rendered page. All state stays in the
 account actors. The browser holds no logic: HTMX swaps in the HTML fragments the server sends.
 
-Run with `lake exe bankWeb` (`Main.lean`) and open http://127.0.0.1:8080.
+Run with `lake exe bankWeb` (`examples/bank/Main.lean`) and open http://127.0.0.1:8080.
 -/
 
-namespace BankWeb
+namespace Bank.Web
 
-open Lanes Bank
+open Lanes
 open scoped Lanes.Html
 
 abbrev Acct := Fin 3
@@ -98,4 +98,4 @@ def bridge : Http.Bridge (sig Acct) where
       | .accepted => response.trigger transferred
       | _ => response)
 
-end BankWeb
+end Bank.Web

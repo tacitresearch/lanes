@@ -597,7 +597,11 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## To-do list
 
-- Every transaction keeps a user's to-dos unique by title and to-dos unique by id, so every database the store model allows after every run does. proved: `TodoDb.preserves`, `TodoDb.unique_always`. trusts: "Models of external services"
+The to-do list is a fixture of the root tests (`Tests/Fixtures/Todo.lean`).
+
+- With an add that does not look first, a lost answer and a retry store a title twice, and the checker finds it. checked: `Tests/Todo.lean`
+- The same program runs on SQLite as a `sqlite:` URL chooses it (`Db.Choice.of`): on a file, again on its next life, and in memory. tested: `Tests/Sqlite/Todo.lean`
+- Every transaction keeps a user's to-dos unique by title and to-dos unique by id, so every database the store model allows after every run does. proved: `Tests.Fixtures.Todo.preserves`, `Tests.Fixtures.Todo.unique_always`. trusts: "Models of external services"
 
 ## Uploads
 
