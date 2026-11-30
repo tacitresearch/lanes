@@ -35,7 +35,8 @@ def room : Service sig.In sig.Out (List ReqId) where
   init := []
   step members
     | .join req =>
-      if members.length < 8 then (members ++ [req], [(req, accept)])
+      if members.length < 8 then
+        (members ++ [req], [(req, accept), (req, WebSocket.text s!"{members.length + 1} here")])
       else (members, [(req, .text "the room is full\n" 503)])
     | .say req socket text =>
       if text == "slow" then (members, [(req, .text "no\n" 403)])
@@ -289,14 +290,59 @@ def python (port : UInt16) (name : String → String) : IO (List (String × Bool
   return [(name "websocket live: Python's websockets client talks to the server",
     out.exitCode == 0 && out.stdout.trimAscii.toString == "ok")]
 
-/-- The room over WebSockets, on a server `start` starts, which gives its port and its stop;
-`suffix` names it in each result. -/
-def liveOn (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
+/-- The texts a peer is sent until `last`, at most `max`. -/
+def Peer.texts (p : Peer) (last : String) (max : Nat) : Async (List String) := do
+  let mut got := #[]
+  for _ in [0:max] do
+    match ← p.frame with
+    | some f =>
+      if f.opcode == .text then
+        let t := (String.fromUTF8? f.payload).getD ""
+        got := got.push t
+        if t == last then break
+    | none => break
+  return got.toList
+
+/-- A peer sends messages and its close and shuts its socket at once: the system is handed every
+message, then told the socket ended. -/
+def burst (port : UInt16) : Async Bool := do
+  let (x, _) ← openPeer port (handshake)
+  let (y, _) ← openPeer port (handshake "x3JJHMbDL1EzLkh9GBhXDw==")
+  let xHere ← x.until (·.payload.size > 0)
+  let yHere ← y.until (·.payload.size > 0)
+  let sent := (List.range 50).map (s!"m{·}")
+  let frames := ("hi" :: sent).foldl (fun (acc : ByteArray) m => acc ++ masked .text m.toUTF8) .empty
+  x.socket.send (frames ++ masked .close (closePayload 1000 "bye"))
+  x.socket.shutdown
+  let got ← y.texts "left 1000" 60
+  y.send .close (closePayload 1000)
+  let yEnds ← y.ends
+  return xHere.isSome && yHere.isSome && got == "hi" :: sent ++ ["left 1000"] && yEnds
+
+/-- A peer alone in the room sends six megabytes before it reads any of what is sent back to it:
+the server reads it while what it writes waits. -/
+def flood (port : UInt16) : Async Bool := do
+  let (e, _) ← openPeer port (handshake)
+  let eHere ← e.until (·.payload.size > 0)
+  let payload := ByteArray.mk (Array.replicate 64000 'z'.toUInt8)
+  let frame := masked .text payload
+  let sent ← within 20000 do
+    for _ in [0:96] do e.socket.send frame
+  let mut echoed := 0
+  if sent.isSome then
+    for _ in [0:96] do
+      match ← e.frame with
+      | some f => if f.payload == payload then echoed := echoed + 1
+      | none => break
+  return eHere.isSome && sent.isSome && echoed == 96
+
+/-- The room's run on a server at `port` with its stop; `name` names each result. -/
+def liveRun (name : String → String) (port : UInt16) (stop : Async Unit) :
     Async (List (String × Bool)) := do
-  let (port?, stop) ← start
-  let some port := port? | return [("websocket live: the server reports its port", false)]
   let (a, headA) ← openPeer port (handshake)
+  let aHere ← a.until (isText "1 here")
   let (b, _) ← openPeer port (handshake "x3JJHMbDL1EzLkh9GBhXDw==")
+  let bHere ← b.until (isText "2 here")
   a.send .text "hi".toUTF8
   let aHi ← a.until (isText "hi")
   let bHi ← b.until (isText "hi")
@@ -326,7 +372,8 @@ def liveOn (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
     "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n")
   let (_, oldVersion) ← openPeer port (handshake (version := "8"))
   let (_, plain) ← openPeer port "GET /else HTTP/1.1\r\nHost: localhost\r\n\r\n"
-  let name := fun (s : String) => if suffix.isEmpty then s else s!"{s} ({suffix})"
+  let burst ← burst port
+  let flood ← flood port
   let py ← python port name
   let (d, _) ← openPeer port (handshake)
   d.send .text "still here".toUTF8
@@ -340,6 +387,8 @@ def liveOn (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
   return [
     (name "websocket live: the server answers the handshake 101 with RFC 6455's key",
       headA.startsWith "HTTP/1.1 101" && (headA.splitOn "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=").length == 2),
+    (name "websocket live: what the system sends in the step that accepts a socket reaches it",
+      aHere.isSome && bHere.isSome),
     (name "websocket live: a text goes to every socket in the room, its sender's included",
       aHi.isSome && bHi.isSome),
     (name "websocket live: a ping is answered by a pong", pong.any (·.payload == "p".toUTF8)),
@@ -356,10 +405,25 @@ def liveOn (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
       noKey.startsWith "HTTP/1.1 400" && oldVersion.startsWith "HTTP/1.1 426"),
     (name "websocket live: requests that do not switch are served as before",
       plain.startsWith "HTTP/1.1 404"),
+    (name "websocket live: a peer that closes and shuts its socket with messages unread: the \
+      system is handed each, then told it ended", burst),
+    (name "websocket live: a peer that sends before it reads what is written to it is read", flood),
     (name "websocket live: stopping the server closes an open socket 1001",
       dHere.isSome && away.any (closeCode · == goingAway)),
     (name "websocket live: a socket whose peer does not answer its close is ended at close_ms, \
       and stop returns", ended == some true)] ++ py
+
+/-- The room over WebSockets, on a server `start` starts, which gives its port and its stop;
+`suffix` names it in each result. A run that throws stops the server and fails. -/
+def liveOn (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
+    Async (List (String × Bool)) := do
+  let (port?, stop) ← start
+  let some port := port? | return [("websocket live: the server reports its port", false)]
+  let name := fun (s : String) => if suffix.isEmpty then s else s!"{s} ({suffix})"
+  try liveRun name port stop
+  catch e =>
+    discard <| within 10000 stop
+    return [(name s!"websocket live: the run throws no error: {e}", false)]
 
 def tests : List (String × Bool) := frameTests ++ sessionTests ++ connTests
 
