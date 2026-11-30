@@ -850,8 +850,11 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   at most `inbox_max`: the transports' connects, pulls and drops, the wakes, and the store's
   answers. It does what each step returns: a read of the feed in the background, whose answer
   comes back as an input if `Feed.answer` takes it, and a send, close or resync handed to the
-  `Delivery`. A hint is queued when `wait` says something was written, and a wake every
-  `wake_ms` by a clock of its own; one already queued is not queued again. A delivery that
+  `Delivery`. When `wait` says something was written, and every `wake_ms` by a clock of its
+  own, the waking loop runs the sequencer, then queues a hint or a wake; one already queued is
+  not queued again. The sequencer (`Fanout.sequencer`) asks with a read whether an event waits,
+  and only then calls `Feed.sequence`, again while it numbers a full batch (`Feed.waits`,
+  `Feed.full`). A delivery that
   throws is logged, every connection the hub held is closed, and the hub starts again empty.
 - **Trusted:**
   - The hub's state is on its thread alone, and each input is one step.
@@ -860,6 +863,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - An input that finds the queue full is refused: a transport's is answered `false`, and a
     store's answer is dropped, which the hub's patience covers.
   - The `Delivery`'s functions run on the hub's thread, so they hand their work on.
+  - The sequencer runs on the waking loop, before the hint it answers is queued, so that the
+    hub's read finds what it numbered.
   - `Hint` wakes its one waiter at a hint since its last wait, or after its time; a hint
     between the waiter's arrival and its wait is not lost, and one after its time is dropped.
 - **Not tested:** A full queue; a store answer that is lost or late, which the model of
