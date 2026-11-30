@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Lib.Net.IO.Loop
+public import Lanes.Lib.Net.IO.Channel
 public import Lanes.Web.Http.Accept
 public import Lanes.Web.Http.Direct
 public import Lanes.Web.IO.Server
@@ -38,8 +38,8 @@ What the threads share is read and written at a core's ticks or by its operators
 never by another request: whether the server stops, the connections given to each core and
 closed by it, each core's requests in flight, and the operators' counts (`Ops.part`).
 
-It serves plain TCP and requests that do not stream. TLS, protocol switches, streams and
-`arrive` are `Lanes/Web/IO/Server.lean`'s.
+It serves requests that do not stream, in the clear or over TLS: a connection's session is made
+on its core's thread. Protocol switches, streams and `arrive` are `Lanes/Web/IO/Server.lean`'s.
 -/
 
 public section
@@ -70,6 +70,9 @@ structure Running where
   stop : Std.Async.Async Unit
   /-- Returns when the server has shut down, and throws if it ended on an error. -/
   wait : Std.Async.Async Unit
+  /-- Read the certificate and key of `ServerConfig.tls` again, for connections accepted from now
+  on. On an error, which is OpenSSL's reason, the identity is left as it was. -/
+  reloadTls : IO Unit
   private awaitStop : Nat → IO Unit → Std.Async.Async Unit
 
 namespace Running
@@ -91,6 +94,7 @@ def ofServer {τ : Signature} {system : System τ} [Hashable τ.Id] (server : Se
   drain := server.drain
   inFlight := server.inFlight
   connections := pure #[]
+  reloadTls := server.reloadTls
   stop := server.stop
   wait := server.wait
   awaitStop := fun drain_ms listening => server.stopOnSignal drain_ms listening
@@ -150,6 +154,7 @@ structure Shared where
   /-- 0 while serving, 1 once the server stops. -/
   phase : IO.Ref Nat
   feeds : Array Feed
+  identity : Option (IO.Ref Tls.Identity) := none
   inflight : Array (IO.Ref Nat)
 
 def Shared.sum (refs : Array (IO.Ref Nat)) : BaseIO Nat :=
@@ -171,6 +176,9 @@ structure Line where
   use : Nat
   /-- How the connection's requests enter: past the operators' front, for its peer. -/
   front : Request → (Response → BaseIO Unit) → BaseIO Unit
+  tls : Option Tls.Session := none
+  /-- The session's end was written. -/
+  farewell : Bool := false
   /-- What the socket has not taken, from `sent` on, and when it began to wait. -/
   out : ByteArray := .empty
   sent : Nat := 0
@@ -213,6 +221,8 @@ structure Core (Q A : Type) [DecidableEq Q] [DecidableEq A] where
   feed : UInt32
   shared : Shared
   left : IO.Ref Nat
+  /-- What a new connection's session presents; none in the clear. -/
+  identity : Option (IO.Ref Tls.Identity)
   ops : Ops
   store : Store Q
   /-- By socket. -/
@@ -274,14 +284,14 @@ def todo (core : Core Q A) (work : Work A) : BaseIO Unit :=
 /-! ## A connection of a client -/
 
 def broke (core : Core Q A) (line : Line) : BaseIO Line := do
-  let ⟨conn, use, front, _, _, _, _, hungUp, ended, _, _⟩ := line
+  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _⟩ := line
   let (conn, _) := Conn.step core.conn (← core.now_ms.get) conn .broken
-  return { conn, use, front, readable := hungUp && !ended, hungUp, ended, closing := true }
+  return { conn, use, front, tls, farewell, readable := hungUp && !ended, hungUp, ended, closing := true }
 
 /-- Tell the connection `event` and do what it answers: its requests go to its front, and its
 bytes are written. -/
 def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event) : BaseIO Line := do
-  let ⟨conn, use, front, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms⟩ := line
+  let ⟨conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms⟩ := line
   let (_, date) ← core.date.get
   let before := conn.refused
   let now ← core.now_ms.get
@@ -300,12 +310,24 @@ def react (core : Core Q A) (socket : UInt32) (line : Line) (event : Conn.Event)
     | .interim _ b | .write _ b | .part _ b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close | .begin .. | .piece .. | .pull .. | .switch .. => closing := true
   if bytes.isEmpty then
-    return { conn, use, front, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms }
-  match ← push socket out sent bytes with
+    return { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms }
+  let some sealed ← Channel.encrypt tls bytes
+    | return ← core.broke { conn, use, front, tls, farewell, hungUp, ended }
+  match ← push socket out sent sealed with
   | some (out, sent) =>
     let waiting_ms := if out.size ≤ sent then 0 else if waiting_ms == 0 then now else waiting_ms
-    return { conn, use, front, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms }
-  | none => core.broke { conn, use, front, hungUp, ended }
+    return { conn, use, front, tls, farewell, out, sent, waiting_ms, readable, hungUp, ended, closing, lingerUntil_ms }
+  | none => core.broke { conn, use, front, tls, farewell, hungUp, ended }
+
+/-- Write what the session has to send of its own: its handshake, an alert, its end. -/
+def emit (core : Core Q A) (socket : UInt32) (line : Line) (bytes : ByteArray) : BaseIO Line := do
+  if bytes.isEmpty then return line
+  match ← push socket line.out line.sent bytes with
+  | some (out, sent) =>
+    let now ← core.now_ms.get
+    let waiting_ms := if out.size ≤ sent then 0 else if line.waiting_ms == 0 then now else line.waiting_ms
+    return { line with out, sent, waiting_ms }
+  | none => core.broke line
 
 /-- Read while the connection wants bytes, the socket has some and takes what is written. A
 connection that lingers reads and drops. -/
@@ -319,10 +341,14 @@ def pump (core : Core Q A) (socket : UInt32) (line : Line) : BaseIO Line := do
       break
     rounds := rounds + 1
     let want := if line.lingerUntil_ms.isSome then 65536 else min (line.conn.room core.conn) 65536
-    match ← Loop.read socket want.toUSize with
+    let lingers := line.lingerUntil_ms.isSome
+    let got ← Channel.read socket (if lingers then none else line.tls) want.toUSize
+    unless lingers do line ← core.emit socket line (← Channel.pending line.tls)
+    match got with
     | .bytes b =>
-      if b.size < want && !line.hungUp then line := { line with readable := false }
-      unless line.lingerUntil_ms.isSome do line ← core.react socket line (.received b)
+      if Channel.drained (line.tls.isSome && !lingers) line.hungUp want b.size then
+        line := { line with readable := false }
+      unless lingers || b.isEmpty do line ← core.react socket line (.received b)
     | .again => line := { line with readable := false }
     | .ended =>
       line := { line with readable := false, ended := true }
@@ -337,14 +363,21 @@ def leave (core : Core Q A) (socket : UInt32) : BaseIO Unit := do
   core.held.modify (· - 1)
   core.left.modify (· + 1)
 
-/-- Keep the connection, or end it once what it wrote is sent: the socket closes when the client
-has sent its end, or `linger_ms` later. -/
+/-- What `Channel.settle` decides for the connection. -/
+def settling (line : Line) : Channel.Settle :=
+  Channel.settle line.closing (line.sent < line.out.size) line.ended line.tls.isSome line.farewell
+    line.lingerUntil_ms.isSome
+
+/-- Keep the connection, or end it once what it wrote is sent, over TLS with the session's end:
+the socket closes when the client has sent its end, or `linger_ms` later. -/
 def settle (core : Core Q A) (socket : UInt32) (line : Line) : BaseIO Unit := do
-  if !line.closing || line.sent < line.out.size then return ← put core.slots socket (.http line)
-  if line.ended then return ← core.leave socket
-  match line.lingerUntil_ms with
-  | some _ => put core.slots socket (.http line)
-  | none =>
+  let line : Line ← match settling line with
+    | .farewell => core.emit socket { line with farewell := true } (← Channel.farewell line.tls)
+    | .keep | .leave | .linger | .wait => pure line
+  match settling line with
+  | .keep | .wait | .farewell => put core.slots socket (.http line)
+  | .leave => core.leave socket
+  | .linger =>
     Loop.shutdown socket
     let until_ms := (← core.now_ms.get) + core.config.linger_ms
     let line ← core.pump socket { line with lingerUntil_ms := some until_ms }
@@ -394,7 +427,12 @@ def fed (core : Core Q A) : BaseIO Unit := do
       let use ← core.uses.modifyGet fun n => (n, n + 1)
       let line : Line :=
         { conn := { since_ms := ← core.now_ms.get }, use, front := core.ops.front core.probe peer submit }
-      core.settle socket (← core.pump socket line)
+      match core.identity with
+      | none => core.settle socket (← core.pump socket line)
+      | some identity =>
+        match ← (Tls.Session.accept (← identity.get)).toBaseIO with
+        | .ok session => core.settle socket (← core.pump socket { line with tls := some session })
+        | .error _ => core.leave socket
 
 /-! ## The gate and the relay -/
 
@@ -573,7 +611,7 @@ def start {Q A : Type} [DecidableEq Q] [DecidableEq A] (index cores : Nat)
       reply := fun reply => work.modify (·.push (.reply reply))
       now_ms := now_ms.get, wall_ms := wall_ms.get }
     let core : Core Q A := {
-      index, config, bridge, loop, feed, shared, left, slots, work, now_ms, wall_ms
+      index, config, bridge, loop, feed, shared, left, identity := shared.identity, slots, work, now_ms, wall_ms
       conn := config.conn none
       gate := { config.gate with maxPending := max 1 (config.gate.maxPending / cores) }
       ops := ← root.part, store := ← backend seat
@@ -662,6 +700,7 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
     (backend : Cores.Backend Q A) (config : ServerConfig := {}) : IO Running := do
   let some (.v4 address) := Ip.parse config.host
     | throw (IO.userError s!"lanes: {config.host} is not an IPv4 address")
+  let identity ← config.tls.mapM fun tls => do IO.mkRef (← Tls.Identity.load tls.cert tls.key)
   Loop.files
   let cores ← Cores.count config
   let pipes ← (Vector.range cores).mapM fun _ => Loop.pipe
@@ -677,7 +716,7 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
   let feeds := ends.map (·.1)
   let shared : Cores.Shared := {
     phase := ← IO.mkRef 0
-    feeds := feeds.toArray
+    feeds := feeds.toArray, identity
     inflight := ← (Array.range cores).mapM fun _ => IO.mkRef 0 }
   let root ← Ops.new config.ops
   let mut threads := #[]
@@ -714,10 +753,13 @@ def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Re
     shared.phase.set 1
     wait
   let inFlight := Cores.Shared.sum shared.inflight
+  let reloadTls : IO Unit := do
+    if let (some tls, some identity) := (config.tls, identity) then
+      identity.set (← Tls.Identity.load tls.cert tls.key)
   return {
     listening := port, served := .loops cores, drain := root.drain, inFlight, stop, wait
-    connections := shared.held
-    awaitStop := fun drain_ms listening => do
+    connections := shared.held, reloadTls
+    awaitStop := fun drain_ms listening => onHangup (identity.map fun _ => reloadTls) do
       if (← awaitStopSignal wait listening).isSome then return
       let mut phase := Shutdown.Phase.serving
       let mut event := Shutdown.Event.signal (← IO.monoMsNow)

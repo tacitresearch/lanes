@@ -23,6 +23,7 @@ public import Lanes.Lib.Encoding.Json.BasicSound
 public import Lanes.Lib.Encoding.Json.ParserSound
 public import Lanes.Lib.Encoding.Json.PrinterSound
 public import Lanes.Lib.LogSound
+public import Lanes.Lib.Net.ChannelSound
 public import Lanes.Lib.Net.UrlSound
 public import Lanes.Outside.Store.Sound
 public import Lanes.Proof.JoinSound
