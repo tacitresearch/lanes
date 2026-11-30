@@ -16,8 +16,10 @@ the core whose gate waits for it (`Cores.coreOf`), through that core's mailbox o
 
 - An input another core's mailbox refuses is answered `503` (rule 3.8).
 - An answer, or a push to a connection that switched protocols, for another core is posted to
-  that core's mailbox of answers, which holds `answers_max`; one past that is dropped: a request
-  is then answered `504` at its deadline, and a push is lost.
+  that core's mailbox of answers, which holds `answers_max`. One past that is told to that core
+  as lost (`Place.lost`): a connection that switched protocols is then broken, and a request is
+  answered `504` at its deadline. Past `answers_max` ids lost and not yet told, the process
+  restarts.
 - An output that answers no request goes to `onOutput`, on the thread of the core that put it
   out.
 - A request `upgrade` wants switches its connection to the protocol when its actor answers it
@@ -55,6 +57,20 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
     onStart sh.offer
     let answers ← wakes.mapM fun wake =>
       Mailbox.new (α := ReqId × Response) { inputs_max := answers_max, mail_max := 0 } wake
+    let lost ← wakes.mapM fun _ => IO.mkRef (∅ : Std.HashSet ReqId)
+    let post (a : ReqId × Response) : BaseIO Unit := do
+      let c := Cores.coreOf a.1
+      let (some mb, some ids, some wake) := (answers[c]?, lost[c]?, wakes[c]?) | return
+      match ← mb.send .input a with
+      | .taken _ => pure ()
+      | .refused | .overflow =>
+        if ← ids.modifyGet fun l => if l.size < answers_max then (true, l.insert a.1) else (false, l) then
+          wake
+        else
+          discard <| (do
+            IO.eprintln s!"lanes: core {c} has {answers_max} answers lost and not yet told; \
+              restarting the process"
+            IO.Process.exit 75 : IO Unit).toBaseIO
     let (booted, armed, outputs, _) := Lanes.Cores.Runtime.boot sys sh.wall
     for out in outputs do
       if (bridge.encode out).isNone then onOutput out
@@ -63,21 +79,23 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
         match bridge.encode out with
         | some (id, response) =>
           if Cores.coreOf id == place.index then place.answer (id, response)
-          else match answers[Cores.coreOf id]? with
-            | some mb => discard <| mb.send .input (id, response)
-            | none => pure ()
+          else post (id, response)
         | none => onOutput out
       let some lane := sh.lane place.index
         | throw (IO.userError s!"lanes: core {place.index} has no lane")
       let h ← Lanes.Cores.Runtime.host sh place.index cores.budget deliver lane
         booted armed
       let mine := answers[place.index]?
+      let mineLost := lost[place.index]?
       return {
         forward := h.input
         ready := fun _ _ => pure ()
         turn := do
           if let some mb := mine then
             for a in ← mb.take do place.answer a
+          -- After the answers taken, so that a push that came before the one lost is delivered.
+          if let some ids := mineLost then
+            for id in ← ids.modifyGet fun l => (l.toList, ∅) do place.lost id
           h.turn
         tick := pure ()
         -- The host's times are the wall clock at the start plus the monotonic clock since.
@@ -90,9 +108,7 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
             let response := match peek with
               | some p => v.respond p
               | none => busy
-            match answers[Cores.coreOf id]? with
-            | some mb => discard <| mb.send .input (id, response)
-            | none => pure () }
+            post (id, response) }
 
 /-- Serve `sys` over HTTP on loops (`serveActors`), saying so on standard error. -/
 def serveSystem (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
