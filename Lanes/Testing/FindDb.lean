@@ -188,6 +188,7 @@ abbrev Found := Tally (Counterexample p.handler p.clauses)
 def leaf (q : Q) (c : Handler.Ctx p.handler.ids) (db : Db) (t : p.Found) : p.Found :=
   let t := { t with states := t.states + 1 }
   if holds : All p.clauses db then
+    let t := { t with satisfied := t.satisfied + 1 }
     match runs : (p.handler.txnAt c q).run db with
     | .ok (answer, after) =>
       let t := t.count (p.kind q) true (db != after)
@@ -205,7 +206,8 @@ def explore (q : Q) (c : Handler.Ctx p.handler.ids) (size : Nat) :
     if t.over then t
     else
       let t := t.spend p.work_max
-      if n.size == size then p.leaf q c n.db t
+      if t.over then t
+      else if n.size == size then p.leaf q c n.db t
       else match split p.keyed goal.wants n with
         | some (yes, no) =>
           explore q c size fuel goal no
@@ -327,11 +329,6 @@ def named {α : Type} (keys : Bool) : Txn α → Db → List (String × Nat × V
   | .op o k, db => match o.apply db with
     | .ok (r, db') => namedBy keys o ++ named keys (k r) db'
     | .error _ => []
-
-/-- The first of each value, in a time linear in the list's length: a harvest names many. -/
-def dedup {α : Type} [BEq α] [Hashable α] (xs : List α) : List α :=
-  (xs.foldl (init := (({} : Std.HashSet α), ([] : List α))) fun (seen, kept) x =>
-    if seen.contains x then (seen, kept) else (seen.insert x, x :: kept)).2.reverse
 
 /-- The rows a transaction writes on a database, with their table. -/
 def written {α : Type} : Txn α → Db → List (String × Row)

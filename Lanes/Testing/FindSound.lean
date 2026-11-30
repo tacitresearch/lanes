@@ -296,6 +296,8 @@ theorem explore_keeps (keep : String → Row → Bool) (q : Q) (c : Handler.Ctx 
     have ht := over_of_explore p h
     simp only [explore, ht, Bool.false_eq_true, ↓reduceIte] at h
     split at h
+    · next hs => rw [hs] at h; cases h
+    split at h
     · next hs =>
       rw [← db_of_size keep n (by rw [hsize]; exact beq_iff_eq.mp hs)]
       exact leaf_keeps p h
@@ -319,19 +321,6 @@ theorem explore_keeps (keep : String → Row → Bool) (q : Q) (c : Handler.Ctx 
             intro hall a db' hrun
             rw [look_ends keep n _ hl hrun]
             exact hall
-
-theorem foldl_over {α β : Type} {f : Tally β → α → Tally β}
-    (hf : ∀ t a, (f t a).over = false → t.over = false) {as : List α} {t : Tally β}
-    (h : (as.foldl f t).over = false) :
-    t.over = false ∧ ∀ a ∈ as, ∃ t', (f t' a).over = false := by
-  induction as generalizing t with
-  | nil => exact ⟨h, by simp⟩
-  | cons a as ih =>
-    obtain ⟨ht, hrest⟩ := ih (t := f t a) h
-    refine ⟨hf t a ht, fun b hb => ?_⟩
-    rcases List.mem_cons.mp hb with rfl | hb
-    · exact ⟨t, ht⟩
-    · exact hrest b hb
 
 /-- **None within these bounds means none exists within them.** A search that found no
 counterexample and did not stop: from every database of at most `rows_max` of the candidate
