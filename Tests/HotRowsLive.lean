@@ -7,7 +7,7 @@ import Lanes.Services.Postgres
 import Tests.HotRows
 import Tests.PostgresCores
 
-/-! Hot rows served (`Lanes/Web/IO/HotRows.lean`), on tasks and on loops, live. -/
+/-! Hot rows served (`Lanes/Web/IO/HotRows.lean`) on loops, live. -/
 
 namespace Tests.HotRowsLive
 
@@ -20,36 +20,6 @@ def program : Program Ask String := { schema := [tallies.table], handler := aske
 def hot (waiting_max : Nat := 8192) : HotRows.Config Unit program :=
   { key := fun | .add => some () | .count | .mode | .modeOfTransaction => none
     bounds := { waiting_max } }
-
-/-- On tasks: a first call held by the store, then six more at once behind it, for a queue of
-five. The batches the store was given, and the answers of the six. -/
-def queued : IO (List (List Int64) × List (Int64 × Result Int64)) := do
-  let batches ← IO.mkRef ([] : List (List Int64))
-  let gate ← IO.Promise.new (α := Unit)
-  let store : Calls (HotRows.program Tests.HotRows.adds {} { waiting_max := 5 }) :=
-    { call := fun qs => do
-        let first ← batches.modifyGet fun bs => (bs.isEmpty, bs ++ [qs])
-        if first then discard <| await gate.result?
-        return .committed qs }
-  let cfg : HotRows.Config Unit Tests.HotRows.adds := { key := fun _ => some (), bounds := { waiting_max := 5 } }
-  let calls ← HotRows.tasks cfg store
-  let held ← IO.asTask (calls.call 1).block
-  for _ in [0:5000] do
-    if !(← batches.get).isEmpty then break
-    IO.sleep 1
-  let rest ← (List.range 6).mapM fun i =>
-    return (Int64.ofNat (i + 2), ← IO.asTask (calls.call (Int64.ofNat (i + 2))).block)
-  let mut refused := none
-  for _ in [0:5000] do
-    for (q, t) in rest do
-      if ← IO.hasFinished t then refused := some q
-    if refused.isSome then break
-    IO.sleep 1
-  gate.resolve ()
-  discard <| IO.wait held
-  let mut answers := []
-  for (q, t) in rest do answers := answers ++ [(q, ← IO.ofExcept (← IO.wait t))]
-  return (← batches.get, answers)
 
 /-- `threads` connections at once, each asking `add` `each` times one after another: every
 status and body. -/
@@ -64,18 +34,6 @@ def burst (port : UInt16) (threads each : Nat) : IO (List (Nat × String)) := do
   let mut all := []
   for t in tasks do all := all ++ (← IO.ofExcept (← IO.wait t))
   return all
-
-/-- On tasks, a store whose first call throws: the answers of that call and of one after it. -/
-def throwing : IO (Result Int64 × Result Int64) := do
-  let thrown ← IO.mkRef false
-  let store : Calls (HotRows.program Tests.HotRows.adds {} {}) :=
-    { call := fun qs => do
-        if !(← thrown.modifyGet fun t => (t, true)) then throw (IO.userError "the store fails")
-        return .committed qs }
-  let cfg : HotRows.Config Unit Tests.HotRows.adds := { key := fun _ => some () }
-  let calls ← HotRows.tasks cfg store
-  let first ← (calls.call 1).block
-  return (first, ← (calls.call 2).block)
 
 /-- A store on loops that holds each call until its core's next tick, and records the core and
 the number of calls of each batch, and whether it is of `add`s. -/
@@ -110,38 +68,26 @@ def allApart (answers : List (Nat × String)) (count : Nat × String) : Bool :=
     && count == (200, s!"{answers.length}")
 
 def onStore {S : Type} [WebStore S] (store : S) (cores : Nat) (waiting_max : Nat := 8192) :
-    IO (Option (Http.Served × List (Nat × String) × (Nat × String))) := do
+    IO (Option (Nat × List (Nat × String) × (Nat × String))) := do
   let .ok server ← (serveHotRows asks store program (hot waiting_max)
     { port := 0, cores, gate := { requestTimeout_ms := 5000 } }).block
     | return none
   let some port := server.port | return none
   let answers ← burst port 16 20
   let count ← get port "count"
-  let served := server.served
+  let served := server.cores
   server.stop.block
   return some (served, answers, count)
 
 def live : IO (List (String × Bool)) := do
-  let (batches, answers) ← queued
   let memory ← onStore (← Memory.Database.new) 2
-  let thrown ← throwing
   let (held, heldAnswers) ← onHolding 8192
   let (_, refusedAnswers) ← onHolding 0
   let here := [
-    ("hot rows on tasks: of six calls at once behind a running one, the five a queue holds run as one batch",
-      match batches with
-      | [[1], second] =>
-        second.length == 5 && (second ++ (answers.filter (·.2 == .failed .unavailable)).map (·.1)).mergeSort (· ≤ ·) == [2, 3, 4, 5, 6, 7]
-      | _ => false),
-    ("hot rows on tasks: each call is answered its own result, and the one past a full queue is refused",
-      (answers.filter (·.2 == .failed .unavailable)).length == 1
-        && answers.all fun (q, r) => r == .committed q || r == .failed .unavailable),
     ("hot rows on two loops in memory: 320 requests at once for one row each commit with their own count",
       match memory with
-      | some (served, answers, count) => served == .loops 2 && allApart answers count
+      | some (served, answers, count) => served == 2 && allApart answers count
       | none => false),
-    ("hot rows on tasks: a store call that throws answers its batch unknown, and the key goes on",
-      thrown == (.unknown, .committed 2)),
     ("hot rows on two loops: every batch of a key runs on the core its hash names, calls from both cores",
       !held.isEmpty && held.all fun (core, _, keyed) => !keyed || core == HotRows.owner 2 ()),
     ("hot rows on two loops: calls queued behind a held one run as one batch, and every request is answered",
@@ -161,7 +107,7 @@ def live : IO (List (String × Bool)) := do
   return here ++ [
     ("hot rows on two loops of postgres: 320 requests at once for one row each commit with their own count",
       match postgres with
-      | some (served, answers, count) => served == .loops 2 && allApart answers count
+      | some (served, answers, count) => served == 2 && allApart answers count
       | none => false),
     ("hot rows on two loops of postgres: 321 requests ran in fewer transactions", decide (calls < 321)) ]
 

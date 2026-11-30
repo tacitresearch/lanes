@@ -180,14 +180,14 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   container is given.
 - **SQLite** is served on the loops, each attempt on one of the server's offload threads
   (`ServerConfig.offloadThreads`, 1 by default): give it as many as queries should run at once.
-- The process says which on standard error at its start: `lanes: serving on 8 loops`, or
-  `lanes: serving on tasks` and why.
+- The process says which on standard error at its start: `lanes: serving on 8 loops`, and if
+  the store's calls run on offload threads, why.
 - **Connections**: every process opens at most `Pool.Config.max` connections, so keep processes
   × `max` under PostgreSQL's `max_connections` (100 by default), with room for whatever else
   connects. With the default of 10, 16 processes would open 160.
 - PostgreSQL is reached in the clear or with TLS, at an address or a name, which is looked up
-  again every `Client.Config.resolve_ms` off the loops. Several hosts or `targetSessionAttrs`
-  run on tasks.
+  again every `Client.Config.resolve_ms` off the loops. With several hosts or
+  `targetSessionAttrs`, each call runs on an offload thread (`ServerConfig.offloadThreads`).
 
 `bench/README.md` has what one process serves on each, against Go, with the machine and the
 settings measured.

@@ -62,22 +62,17 @@ namespace Lanes.Http
 
 open Lanes.Db
 
-/-- How a server is served: on loops, a core each, or on tasks, with why. -/
-inductive Served where
-  | loops (cores : Nat)
-  | tasks (why : String)
-  deriving DecidableEq, Repr
-
-/-- A server that is running, on loops or on tasks. -/
+/-- A server that is running on loops. -/
 structure Running where
   private mk ::
   private listening : UInt16
-  served : Served
+  /-- Its cores, a loop each. -/
+  cores : Nat
   /-- Readiness answers `503` from now on, while the server goes on serving. -/
   drain : BaseIO Unit
   /-- The requests taken and not yet answered. -/
   inFlight : BaseIO Nat
-  /-- The connections each core holds, as the acceptor counts them; none on tasks. -/
+  /-- The connections each core holds, as the acceptor counts them. -/
   connections : BaseIO (Array Nat)
   /-- Stop accepting connections; requests in flight are answered `503`. Returns once every
   connection has written what it owes and closed. -/
@@ -99,19 +94,6 @@ as `Http.Shutdown.step` decides. `listening` runs once the signals are caught. -
 def stopOnSignal (r : Running) (drain_ms : Nat) (listening : IO Unit := pure ()) :
     Std.Async.Async Unit :=
   r.awaitStop drain_ms listening
-
-/-- A server on tasks, as running, with why it is on tasks. -/
-def ofServer {τ : Signature} {system : System τ} [Hashable τ.Id] (server : Server system)
-    (why : String) : Running where
-  listening := server.port.getD 0
-  served := .tasks why
-  drain := server.drain
-  inFlight := server.inFlight
-  connections := pure #[]
-  reloadTls := server.reloadTls
-  stop := server.stop
-  wait := server.wait
-  awaitStop := fun drain_ms listening => server.stopOnSignal drain_ms listening
 
 end Running
 
@@ -1263,7 +1245,7 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
     if let (some tls, some identity) := (config.tls, identity) then
       identity.set (← Tls.Identity.load tls.cert tls.key)
   return {
-    listening := port, served := .loops cores, drain := root.drain, inFlight, stop, wait
+    listening := port, cores, drain := root.drain, inFlight, stop, wait
     connections := shared.held, reloadTls
     awaitStop := fun drain_ms listening => onHangup (identity.map fun _ => reloadTls) do
       if (← awaitStopSignal wait listening).isSome then return

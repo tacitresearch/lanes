@@ -12,8 +12,9 @@ value. Every transaction is `SERIALIZABLE`.
 
 - `impl=loops`: the handler on loops (`Http.serveCalls` on `Postgres.Database`), a `get` and an
   `upsert`.
-- `impl=tasks`: the same handler on tasks (`Http.serveHandler`, `Driver.call`).
-- `impl=lane`: on tasks, a lane a key: same-key requests of the process run one call at a time.
+- `impl=offload`: the same handler on loops, each call on an offload thread
+  (`Http.Cores.offloaded`, `Driver.call`).
+- `impl=lane`: so too, a lane a key: same-key requests of the process run one call at a time.
   With `batch=N` the call runs up to `N` queued same-key requests in one transaction: each
   request's transaction in turn, or with `merge=1` one `get` and one `upsert` for them all.
 - `impl=inc`: one statement, `UPDATE … SET value = value + n … RETURNING`, in a transaction of
@@ -207,9 +208,8 @@ def main (args : List String) : IO UInt32 := do
   let laneRun : List Request → Async (List (Result Int64))
     | [q] => return [← store.call q]
     | qs => return spread qs.length (← batchStore.call qs)
-  let onTasks (call : Request → Async (Result Int64)) : IO Http.Running := do
-    let server ← (Http.serveHandler bridge call config).block
-    return Http.Running.ofServer server s!"impl={impl}"
+  let onOffload (call : Request → Async (Result Int64)) : IO Http.Running :=
+    Http.serveCores bridge (Http.Cores.offloaded call) config
   let server ← match impl with
     | "loops" =>
       let db : Postgres.Database :=
@@ -217,11 +217,11 @@ def main (args : List String) : IO UInt32 := do
           backoffMax_ms := store.backoffMax_ms }
       let program : Program Request Int64 := { schema := [benchCounts.table], handler }
       (Http.serveCalls bridge { call := store.call } (db.loops program) config).block
-    | "tasks" => onTasks store.call
-    | "lane" => onTasks (lane.call laneRun)
+    | "offload" => onOffload store.call
+    | "lane" => onOffload (lane.call laneRun)
     | "inc" =>
-      if args.contains "lane=1" || batch_max > 1 then onTasks (lane.call (incBatch store))
-      else onTasks fun q => incCall store q.key 1
+      if args.contains "lane=1" || batch_max > 1 then onOffload (lane.call (incBatch store))
+      else onOffload fun q => incCall store q.key 1
     | "hot" =>
       let db : Postgres.Database :=
         { pool, attempts_max := store.attempts_max, backoff_ms := store.backoff_ms

@@ -21,6 +21,29 @@ structure Loops {Q A : Type} (p : Db.Program Q A) where
   cores_max : Option Nat := none
   backend : Cores.Backend Q A
 
+/-- The result of a store's call run off a core's thread (`Cores.offloaded`), from what its work
+wrote and what became of the work: a call never started failed for want of the store, and one
+that threw, ran past its deadline or was stopped may have committed. -/
+def Offloaded.result {A : Type} (ran : Option (Db.Result A)) : Offload.Told Unit → Db.Result A
+  | .done () => ran.getD .unknown
+  | .failed => .unknown
+  | .expired => .unknown
+  | .stopped => .unknown
+  | .refused => .failed .unavailable
+
+/-- A call run off the core commits only when its work ran to its end and committed. -/
+theorem Offloaded.result_committed {A : Type} {ran : Option (Db.Result A)}
+    {told : Offload.Told Unit} {a : A} (h : Offloaded.result ran told = .committed a) :
+    told = .done () ∧ ran = some (.committed a) := by
+  cases told <;> cases ran <;> simp_all [Offloaded.result]
+
+/-- A call run off the core fails for want of the store only when it was never started, or its
+work ran to its end so failing: never while it may still run. -/
+theorem Offloaded.result_unavailable {A : Type} {ran : Option (Db.Result A)}
+    {told : Offload.Told Unit} (h : Offloaded.result ran told = .failed .unavailable) :
+    told = .refused ∨ (told = .done () ∧ ran = some (.failed .unavailable)) := by
+  cases told <;> cases ran <;> simp_all [Offloaded.result]
+
 /-- A store a server can be given. A call on a task and a call on a loop are calls of one store:
 together they are one record of its contract, each core a caller. -/
 class WebStore (S : Type) extends Db.Store S where
