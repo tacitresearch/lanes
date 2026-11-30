@@ -96,6 +96,12 @@ def tests : List (String × Bool) := [
     r.status == .failed && r.found.isNone),
   ("find for an actor: no message, no pass",
     (Actor.Problem.run { problem (counter) [even, notFive] with messages := [] }).status == .failed),
+  ("find for an actor: its search takes a bound on work, and refuses one on rows",
+    let searches := [(problem (counter) [even, notFive]).toSearch "count"]
+    Testing.exitCode (outcome ["--work", "30"] searches) == 2
+      && (outcome ["--work", "30"] searches).any (fun r => (r.detail.splitOn "work 30,").length > 1)
+      && Testing.exitCode (outcome [] searches) == 0
+      && Testing.exitCode (outcome ["--rows", "2"] searches) == 1),
   ("find for an actor: the JSON has the report's fields",
     ((notInductive.result "count").toJson.compress.splitOn "\"verdict\":\"counterexample\"").length == 2) ]
 
