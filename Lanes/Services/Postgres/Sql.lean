@@ -7,7 +7,7 @@ module
 public import Lanes.Services.Postgres.Conn
 public import Lanes.Lib.Crypto.Hmac
 public import Lanes.Db.Retry
-public import Lanes.Db.Migration
+public import Lanes.Db.MigrationText
 
 /-!
 # The typed store in SQL

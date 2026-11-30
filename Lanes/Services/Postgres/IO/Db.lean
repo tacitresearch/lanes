@@ -167,10 +167,10 @@ def create (s : Session) (schema : Schema) (sequences : List Sql.Sequence := [])
   return errors
 
 /-- Run migrations, each the text of a file, in order, statement by statement
-(`Db.Migration.statements`); the errors, stopping at the first. -/
+(`Db.MigrationText.statements`); the errors, stopping at the first. -/
 def migrate (s : Session) (files : List String) : Async (List String) := do
   for file in files do
-    for sql in Migration.statements file do
+    for sql in MigrationText.statements file do
       match ← s.exec (.statement { sql }) with
       | .rows _ => pure ()
       | other => return [s!"{sql}: {repr other}"]
@@ -198,8 +198,8 @@ def migrateOnce (s : Session) (files : List (String × String)) : Async (List St
   let applied ← match ← exec s!"SELECT name FROM {Sql.migrationsTable}" [] with
     | .rows r => pure (r.rows.filterMap fun row => row.head?.join)
     | r => return (← fail "the migrations run" r)
-  for (name, text) in Migration.pending applied files do
-    for sql in Migration.statements text do
+  for (name, text) in MigrationText.pending applied files do
+    for sql in MigrationText.statements text do
       match ← exec sql [] with
       | .rows _ => pure ()
       | r => return (← fail s!"{name}: {sql}" r)

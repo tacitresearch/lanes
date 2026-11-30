@@ -7,7 +7,7 @@ module
 public import Lanes.Services.Sqlite.Store
 public import Lanes.Services.Sqlite.IO.Session
 public import Lanes.Db.Ids
-public import Lanes.Db.Migration
+public import Lanes.Db.MigrationText
 public import Lanes.Web.IO.Memory
 
 /-!
@@ -188,9 +188,9 @@ def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (List Str
     | .rows _, .rows names => pure (some (Store.migrationsRun names))
     | .rows _, .error .. | .error .., .rows _ | .error .., .error .. => pure none
   let mut errors := if applied.isNone then ["the table of migrations could not be read"] else []
-  for (name, text) in Migration.pending (applied.getD []) db.migrations do
+  for (name, text) in MigrationText.pending (applied.getD []) db.migrations do
     if errors.isEmpty then
-      errors ← execAll s name ((Migration.statements text).map (·, #[]) ++ [(Store.migrationsRecord, #[Value.text name])])
+      errors ← execAll s name ((MigrationText.statements text).map (·, #[]) ++ [(Store.migrationsRecord, #[Value.text name])])
   if errors.isEmpty then
     let made := (Sql.create Store.idsTable (ifAbsent := true))
       ++ (if memory db.path then schema.flatMap (Sql.create · (ifAbsent := true)) else [])

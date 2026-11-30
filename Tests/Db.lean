@@ -109,7 +109,7 @@ def sqlTests : List (String × Bool) :=
         && Lanes.Postgres.Sql.decode { name := "f", ty := .bool } (some "t") == some (.bool true)
         && Lanes.Postgres.Sql.decode { name := "i", ty := .int } (some "9223372036854775808") == none),
     ("typed store migrations: a file's statements end at a line ending with a semicolon",
-      Lanes.Db.Migration.statements "-- kv\nCREATE TABLE kv (\n  k bigint\n);\n\nCREATE INDEX i ON kv (k);\n"
+      Lanes.Db.MigrationText.statements "-- kv\nCREATE TABLE kv (\n  k bigint\n);\n\nCREATE INDEX i ON kv (k);\n"
         == ["CREATE TABLE kv (\nk bigint\n);", "CREATE INDEX i ON kv (k);"]),
     ("typed store migrations: the catalog the schema expects agrees with it, and a column missing is named",
       Lanes.Postgres.Sql.catalogDiff [kv] (Lanes.Postgres.Sql.expectedColumns [kv]) (Lanes.Postgres.Sql.expectedKeys [kv]) == []
