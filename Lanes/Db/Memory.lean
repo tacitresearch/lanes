@@ -25,6 +25,10 @@ def slot (n : Nat) : Nat := n / 8 * 8 + (7 - n % 8)
 
 def first (n : Nat) : Nat := 1 + slot n * block
 
+/-- The number of the first call answered `unavailable`: from it on, a call's ids would pass
+2^63 and wrap, as `(next_max + 8) * block = 2^63`. -/
+def next_max : Nat := 2 ^ 55 - 8
+
 structure State where
   db : Db
   /-- The number of the next call. A process's calls are numbered from where it begins, so that
@@ -35,16 +39,20 @@ def context (moment : Moment) (n ids : Nat) : Handler.Ctx ids := Ids.context mom
 
 variable {Q A : Type}
 
-/-- A call, at once: a query on the database, or the call's transaction. -/
-def step (h : Handler Q A) (queries : Queries h) (moment : Moment) (q : Q) (s : State) :
-    Result A × State :=
-  match queries q with
-  | some r =>
-    match r.val.run s.db with
-    | .ok a => (.committed a, { s with next := s.next + 1 })
-    | .error why => (.failed (.aborted why), { s with next := s.next + 1 })
-  | none =>
-    let (result, db) := h.call (context moment s.next h.ids) q s.db
-    (result, { db, next := s.next + 1 })
+/-- A call, at once: a query on the database, or the call's transaction. A handler is stepped
+only with a proof that a block holds its ids; a call numbered from `next_max` on is answered
+`unavailable` and given no ids. -/
+def step (h : Handler Q A) (_fits : h.ids ≤ block) (queries : Queries h) (moment : Moment) (q : Q)
+    (s : State) : Result A × State :=
+  if s.next < next_max then
+    match queries q with
+    | some r =>
+      match r.val.run s.db with
+      | .ok a => (.committed a, { s with next := s.next + 1 })
+      | .error why => (.failed (.aborted why), { s with next := s.next + 1 })
+    | none =>
+      let (result, db) := h.call (context moment s.next h.ids) q s.db
+      (result, { db, next := s.next + 1 })
+  else (.failed .unavailable, { s with next := s.next + 1 })
 
 end Lanes.Db.Memory

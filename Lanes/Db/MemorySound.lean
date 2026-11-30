@@ -21,16 +21,32 @@ namespace Memory
 
 /-- **A step is the model's call**, a query's included, at ids no other step is given: it
 commits with what the transaction answers, or fails as the transaction aborts. -/
-theorem step_eq (h : Handler Q A) (queries : Queries h) (moment : Moment) (q : Q) (s : State) :
-    step h queries moment q s =
+theorem step_eq (h : Handler Q A) (fits : h.ids ≤ block) (queries : Queries h) (moment : Moment)
+    (q : Q) {s : State} (hn : s.next < next_max) :
+    step h fits queries moment q s =
       ((h.call (context moment s.next h.ids) q s.db).1,
         { db := (h.call (context moment s.next h.ids) q s.db).2, next := s.next + 1 }) := by
   unfold step
+  simp only [hn, ↓reduceIte]
   split
   · next r _ =>
     simp only [Handler.call, r.property, Query.run_txn]
     cases r.val.run s.db <;> rfl
   · rfl
+
+/-- **Past the last number, a call is refused**: answered `unavailable`, with the database as it
+was. -/
+theorem step_past (h : Handler Q A) (fits : h.ids ≤ block) (queries : Queries h) (moment : Moment)
+    (q : Q) {s : State} (hn : ¬ s.next < next_max) :
+    step h fits queries moment q s = (.failed .unavailable, { s with next := s.next + 1 }) := by
+  unfold step
+  simp only [hn, ↓reduceIte]
+
+theorem step_next (h : Handler Q A) (fits : h.ids ≤ block) (queries : Queries h) (moment : Moment)
+    (q : Q) (s : State) : (step h fits queries moment q s).2.next = s.next + 1 := by
+  by_cases hn : s.next < next_max
+  · rw [step_eq _ _ _ _ _ hn]
+  · rw [step_past _ _ _ _ _ hn]
 
 /-! ## Ids -/
 
@@ -54,15 +70,15 @@ theorem ofNat_ne {a b : Nat} (ha : a < 2 ^ 63) (hb : b < 2 ^ 63) (h : a ≠ b) :
   rw [Int64.toInt_ofNat_of_lt ha, Int64.toInt_ofNat_of_lt hb] at this
   omega
 
-theorem id_lt {n ids i : Nat} (hids : ids ≤ block) (hi : i < ids) (hn : (n + 8) * block < 2 ^ 63) :
+theorem id_lt {n ids i : Nat} (hids : ids ≤ block) (hi : i < ids) (hn : n < next_max) :
     1 + slot n * 256 + i < 2 ^ 63 := by
   have := slot_lt n
-  simp only [block] at *
+  simp only [block, next_max] at *
   omega
 
 /-- The ids of contexts numbered apart are all different. -/
 theorem contexts_nodup {ids : Nat} (hids : ids ≤ block) : ∀ (l : List (Moment × Nat)),
-    (l.map (·.2)).Nodup → (∀ p ∈ l, (p.2 + 8) * block < 2 ^ 63) →
+    (l.map (·.2)).Nodup → (∀ p ∈ l, p.2 < next_max) →
     (l.flatMap fun p => (context p.1 p.2 ids).block.toList).Nodup := by
   intro l hl hbound
   refine List.pairwise_flatMap.mpr ⟨fun p hp => ?_, ?_⟩
@@ -98,7 +114,7 @@ inductive Event (Q A : Type) where
   | run (c : Call Q) (moment : Moment)
   | reply (c : Call Q) (result : Result A)
 
-variable [DecidableEq Q] [DecidableEq A] (h : Handler Q A) (queries : Queries h)
+variable [DecidableEq Q] [DecidableEq A] (h : Handler Q A) (fits : h.ids ≤ block) (queries : Queries h)
 
 namespace Busy
 
@@ -106,7 +122,7 @@ def next (b : Busy Q A) : Event Q A → Option (Busy Q A)
   | .call c => some { b with sent := b.sent ++ [c] }
   | .run c moment =>
     if c ∈ b.sent then
-      let (result, state) := step h queries moment c.request b.state
+      let (result, state) := step h fits queries moment c.request b.state
       some { state, sent := b.sent.erase c, ran := b.ran ++ [(c, result)] }
     else none
   | .reply c result =>
@@ -114,7 +130,7 @@ def next (b : Busy Q A) : Event Q A → Option (Busy Q A)
 
 def run (b : Busy Q A) : List (Event Q A) → Option (Busy Q A)
   | [] => some b
-  | e :: es => (b.next h queries e).bind (run · es)
+  | e :: es => (b.next h fits queries e).bind (run · es)
 
 end Busy
 
@@ -130,7 +146,7 @@ def runs (es : List (Event Q A)) : List (Call Q × Moment) := es.filterMap fun
 
 /-! ## The run of the contract -/
 
-variable {h queries} {ctx : Call Q → Handler.Ctx h.ids}
+variable {h fits queries} {ctx : Call Q → Handler.Ctx h.ids}
 
 def committedOf : Call Q × Result A → Option (Nat × A)
   | (c, .committed a) => some (c.id, a)
@@ -147,7 +163,7 @@ structure At (b : Busy Q A) (w : World Q A) (aborts : List (Nat × String)) : Pr
   done : w.done.Perm (b.ran.filterMap committedOf)
   pending : w.pending.Perm (b.sent ++ b.ran.filterMap failedOf)
   once : ((b.sent ++ b.ran.map (·.1)).map (·.id)).Nodup
-  known : ∀ p ∈ b.ran, (∃ a, p.2 = .committed a) ∨
+  known : ∀ p ∈ b.ran, (∃ a, p.2 = .committed a) ∨ p.2 = .failed .unavailable ∨
     ∃ why, p.2 = .failed (.aborted why) ∧ (p.1.id, why) ∈ aborts
 
 omit [DecidableEq Q] [DecidableEq A] in
@@ -167,14 +183,27 @@ theorem At.run {start : Db} {r : Flat Q A} {w : World Q A} {aborts : List (Nat �
     (hr : Runs h ctx start r w aborts) (e : At b w aborts) {c : Call Q} (hc : c ∈ b.sent)
     {moment : Moment} (hx : ctx c = context moment b.state.next h.ids) :
     ∃ w' aborts', Runs h ctx start r w' aborts' ∧ At
-      { state := (step h queries moment c.request b.state).2, sent := b.sent.erase c
-        ran := b.ran ++ [(c, (step h queries moment c.request b.state).1)] } w' aborts' := by
+      { state := (step h fits queries moment c.request b.state).2, sent := b.sent.erase c
+        ran := b.ran ++ [(c, (step h fits queries moment c.request b.state).1)] } w' aborts' := by
   have hmem : c ∈ w.pending := e.pending.mem_iff.mpr (List.mem_append_left _ hc)
   have honce : ((b.sent.erase c ++ (b.ran.map (·.1) ++ [c])).map (·.id)).Nodup := by
     refine (List.Perm.map _ ?_).nodup_iff.mp e.once
     refine ((List.perm_cons_erase hc).append_right _).trans ?_
     exact List.perm_middle.symm.trans (List.perm_append_comm (l₁ := [c]) |>.append_left _)
-  rw [step_eq]
+  by_cases hn : b.state.next < next_max
+  case neg =>
+    rw [step_past _ _ _ _ _ hn]
+    refine ⟨w, aborts, hr, e.db, e.refused, ?_, ?_, ?_, ?_⟩
+    · simpa [List.filterMap_append, List.filterMap_cons, committedOf] using e.done
+    · refine e.pending.trans (((List.perm_cons_erase hc).append_right _).trans ?_)
+      rw [List.filterMap_append, ← List.append_assoc]
+      exact (List.perm_append_comm (l₁ := [c]))
+    · simpa using honce
+    · simp only [List.mem_append, List.mem_singleton]
+      rintro p (hp | rfl)
+      · exact e.known p hp
+      · exact .inr (.inl rfl)
+  rw [step_eq _ _ _ _ _ hn]
   cases hrun : (h.txnAt (context moment b.state.next h.ids) c.request).run b.state.db with
   | ok p =>
     obtain ⟨a, db⟩ := p
@@ -208,8 +237,8 @@ theorem At.run {start : Db} {r : Flat Q A} {w : World Q A} {aborts : List (Nat �
     · simpa using honce
     · simp only [List.mem_append, List.mem_singleton]
       rintro p (hp | rfl)
-      · exact (e.known p hp).imp_right fun ⟨b, hb, hm⟩ => ⟨b, hb, .inl hm⟩
-      · exact .inr ⟨why, rfl, .inr rfl⟩
+      · exact (e.known p hp).imp_right (Or.imp_right fun ⟨b, hb, hm⟩ => ⟨b, hb, .inl hm⟩)
+      · exact .inr (.inr ⟨why, rfl, .inr rfl⟩)
 
 theorem At.reply {w : World Q A} {aborts : List (Nat × String)} {b : Busy Q A} (e : At b w aborts)
     {c : Call Q} {result : Result A} (hr : (c, result) ∈ b.ran) :
@@ -254,12 +283,12 @@ theorem At.reply {w : World Q A} {aborts : List (Nat × String)} {b : Busy Q A} 
       simpa [List.filterMap_cons, committedOf] using this
     · have := hp.trans List.perm_middle |>.erase d
       simpa using this
-  | unknown => rcases e.known _ hr with ⟨a, ha⟩ | ⟨why, hw, -⟩ <;> contradiction
+  | unknown => rcases e.known _ hr with ⟨a, ha⟩ | hu | ⟨why, hw, -⟩ <;> contradiction
 
 /-! ## The contract -/
 
 theorem run_kept {start : Db} : ∀ (es : List (Event Q A)) (pre : Flat Q A) {b b' : Busy Q A}
-    {w : World Q A} {aborts : List (Nat × String)}, b.run h queries es = some b' →
+    {w : World Q A} {aborts : List (Nat × String)}, b.run h fits queries es = some b' →
     (∀ p ∈ (runs es).zipIdx b.state.next, ctx p.1.1 = context p.1.2 p.2 h.ids) →
     ((b.sent ++ b.ran.map (·.1)).map (·.id) ++ (record es).calls.map (·.id)).Nodup →
     Runs h ctx start pre w aborts → At b w aborts →
@@ -292,7 +321,7 @@ theorem run_kept {start : Db} : ∀ (es : List (Event Q A)) (pre : Flat Q A) {b 
         simp only [runs, List.filterMap_cons, List.zipIdx_cons, List.mem_cons, forall_eq_or_imp] at hctx
         obtain ⟨w', aborts', hr', e'⟩ := e.run (queries := queries) hr hc hctx.1
         refine ih pre hrun ?_ ?_ hr' e'
-        · rw [step_eq]
+        · rw [step_next]
           exact hctx.2
         · refine List.Perm.nodup_iff (List.Perm.append_right _ (List.Perm.map _ ?_)) |>.mp hnum
           simp only [List.map_append, List.map_cons, List.map_nil]
@@ -310,9 +339,12 @@ theorem run_kept {start : Db} : ∀ (es : List (Event Q A)) (pre : Flat Q A) {b 
         · simpa [record] using this
         · exact (((List.erase_sublist.map _).append_left _).map _ |>.append_right _).nodup hnum
         · intro why hwhy
-          rcases e.known _ hm with ⟨a, ha⟩ | ⟨v, hv, hin⟩
+          rcases e.known _ hm with ⟨a, ha⟩ | hu | ⟨v, hv, hin⟩
           · simp only at ha hwhy
             rw [ha] at hwhy
+            cases hwhy
+          · simp only at hu hwhy
+            rw [hu] at hwhy
             cases hwhy
           · simp only at hv hwhy
             rw [hv] at hwhy
@@ -322,7 +354,7 @@ theorem run_kept {start : Db} : ∀ (es : List (Event Q A)) (pre : Flat Q A) {b 
 
 /-- The calls run, and those not, are the calls sent. -/
 theorem runs_sent : ∀ (es : List (Event Q A)) {b b' : Busy Q A},
-    b.run h queries es = some b' →
+    b.run h fits queries es = some b' →
     ∃ rest, ((runs es).map (·.1) ++ rest).Perm (b.sent ++ (record es).calls) := by
   intro es
   induction es with
@@ -373,7 +405,7 @@ theorem ctxOf_mem {ids : Nat} {l : List ((Call Q × Moment) × Nat)} (hl : (l.ma
 /-- The calls of a process that begins at `begin` can be numbered from there, so that its contexts
 are those of their numbers. -/
 theorem process_kept {start : Db} {begin : Nat} {es : List (Event Q A)} {b : Busy Q A}
-    (hrun : ({ state := { db := start, next := begin } } : Busy Q A).run h queries es = some b)
+    (hrun : ({ state := { db := start, next := begin } } : Busy Q A).run h fits queries es = some b)
     (hnum : ((record es).calls.map (·.id)).Nodup) :
     ∃ (number : Call Q → Nat) (moment : Call Q → Moment),
       (∀ c ∈ (record es).calls, begin ≤ number c ∧ number c < begin + (record es).calls.length) ∧
@@ -433,15 +465,17 @@ theorem process_kept {start : Db} {begin : Nat} {es : List (Event Q A)} {b : Bus
     simp only [hfind p hp', Option.map_some, Option.getD_some]
 
 /-- **The store in memory keeps the contract.** A record keeps it when each process's part is one
-of calls sent, run and answered by any number of tasks and cores at once, from a beginning such
-that no two processes have numbers in common and all give ids of 64 bits. -/
-theorem keeps {start : Db} {r : Record Q A} (hids : h.ids ≤ block) (hnum : r.Numbered)
+of calls sent, run and answered by any number of tasks and cores at once, by a handler a block
+holds the ids of, from a beginning such that no two processes have numbers in common and each
+ends by `next_max`. The contract gives every call ids, one refused past `next_max` too, so the
+record must end there. -/
+theorem keeps {start : Db} {r : Record Q A} (hnum : r.Numbered)
     (begin : Nat → Nat)
     (hruns : ∀ process, ∃ es b, ({ state := { db := start, next := begin process } } : Busy Q A).run
-      h queries es = some b ∧ record es = (r.ofProcess process).flat)
+      h fits queries es = some b ∧ record es = (r.ofProcess process).flat)
     (hapart : ∀ p q, p ≠ q → begin p + (r.ofProcess p).flat.calls.length ≤ begin q ∨
       begin q + (r.ofProcess q).flat.calls.length ≤ begin p)
-    (hfew : ∀ p, (begin p + (r.ofProcess p).flat.calls.length + 8) * block < 2 ^ 63) :
+    (hfew : ∀ p, begin p + (r.ofProcess p).flat.calls.length ≤ next_max) :
     Keeps .process h start r := by
   have hpart : ∀ p, ((r.ofProcess p).flat.calls.map (·.id)).Nodup := fun p =>
     (((List.filter_sublist.map _).filterMap _).map _).nodup hnum
@@ -493,7 +527,7 @@ theorem keeps {start : Db} {r : Record Q A} (hids : h.ids ≤ block) (hnum : r.N
   refine ⟨hnum, ctx, ?_, fun process => ?_⟩
   · have hcalls : r.flat.calls.Nodup :=
       (List.pairwise_map.mp hnum).imp fun hne heq => hne (congrArg _ heq)
-    have := contexts_nodup hids (r.flat.calls.map fun c => (moment (owner c) c, num c)) ?_ ?_
+    have := contexts_nodup fits (r.flat.calls.map fun c => (moment (owner c) c, num c)) ?_ ?_
     · rw [List.flatMap_map] at this
       exact this
     · rw [List.map_map]
@@ -513,21 +547,23 @@ theorem keeps {start : Db} {r : Record Q A} (hids : h.ids ≤ block) (hnum : r.N
     · intro x hx
       obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hx
       have := (spec (owner c)).1 c (howner c hc)
-      refine Nat.lt_of_le_of_lt (Nat.mul_le_mul_right _ ?_) (hfew (owner c))
+      have := hfew (owner c)
       simp only [num, number]
       omega
   · refine (spec process).2.2 ctx fun c hc => ?_
     simp only [ctx, num, hunique process c hc]
     rfl
 
-/-- **It answers.** A call that was sent can run whenever it is next, and is then answered with
-what the model's call gives: committed, unless its transaction aborts. -/
-theorem runs_next {b : Busy Q A} {c : Call Q} (hc : c ∈ b.sent) (moment : Moment) :
-    ∃ b', b.next h queries (.run c moment) = some b' ∧
+/-- **It answers.** A call that was sent can run whenever it is next, and, below the last
+number, is then answered with what the model's call gives: committed, unless its transaction
+aborts. -/
+theorem runs_next {b : Busy Q A} {c : Call Q} (hc : c ∈ b.sent) (moment : Moment)
+    (hn : b.state.next < next_max) :
+    ∃ b', b.next h fits queries (.run c moment) = some b' ∧
       (c, (h.call (context moment b.state.next h.ids) c.request b.state.db).1) ∈ b'.ran ∧
       b'.state.db = (h.call (context moment b.state.next h.ids) c.request b.state.db).2 := by
   simp only [Busy.next, hc, ↓reduceIte, Option.some.injEq, exists_eq_left']
-  exact ⟨by simp [step_eq], by simp [step_eq]⟩
+  exact ⟨by simp [step_eq _ _ _ _ _ hn], by simp [step_eq _ _ _ _ _ hn]⟩
 
 end Memory
 
