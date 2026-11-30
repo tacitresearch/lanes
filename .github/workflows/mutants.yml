@@ -5,9 +5,11 @@ name: Mutants
 # `mutants` (again on each push to it).
 #
 # Nightly and by hand, never on a pull request, the same shards also run the mutants against
-# theorems (rule 5.10 of AGENTS.md; `scripts/mutants.py --generated`), each for
-# at most `generated-minutes`. `theorems-report` prints the mutants no proof and no test noticed, with the claims that rest on their files; it
-# fails only when the code as it is does not pass.
+# theorems (rule 5.10 of AGENTS.md; `scripts/mutants.py --generated`), each for at most
+# `generated-minutes`. `theorems-report` prints the mutants no proof and no test noticed, with
+# the claims that rest on their files. It fails when a shard's report is missing or unfinished,
+# when the code as it is does not pass, and on an error of the run (a timeout, a signal, a full
+# disk, a linker error); never on a survivor.
 #
 # Where it runs (infra/README.md): with LANES_AWS_ROLE_ARN, LANES_AWS_REGION and
 # LANES_AWS_INSTANCE_ID set, on the warm runner machine of infra/lanes-ci.yaml, which `start`
@@ -261,7 +263,7 @@ jobs:
       - name: The mutants no proof and no test noticed
         run: |
           shopt -s nullglob
-          python3 scripts/mutants.py --collect-generated theorems/*.json | tee theorems.txt
+          python3 scripts/mutants.py --collect-generated --shards ${{ needs.plan.outputs.count }} theorems/*.json | tee theorems.txt
           status=${PIPESTATUS[0]}
           { echo '```'; cat theorems.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
