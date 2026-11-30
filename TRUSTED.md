@@ -168,7 +168,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1242 lines\
+`Lanes/Web/IO/Cores.lean`, 1248 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -813,7 +813,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 259 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 385 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`examples/todo-db` chooses it so; what `lanes new` writes refuses it): its connections,
