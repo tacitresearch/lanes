@@ -338,6 +338,9 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/S3/Post.lean` | `oracles/moto/s3-post.jsonl`, `Tests/S3Upload.lean` | Forms posted to moto (`Tests/Oracle/Service/S3Post.lean`): moto reads the form and stores the file at its key, with its type. Known: moto 5.2.6 reads no policy, so it admits a file over the range, another key and an expired policy, which `Post.check` refuses as S3 documents; that check is AWS's documented example and botocore 1.44's `generate_presigned_post`, recorded as vectors, and the policy is proved to read back (`S3.Post.form_policy`) |
 | `Lanes/Services/S3/Testing.lean` | | A fake for tests, not a client: it checks signatures with the client's own `SigV4`, so the client is compared with moto and botocore, not with it |
 | `Lanes/Services/S3/Xml.lean` | `oracles/go/xml` | |
+| `Lanes/Services/Sqlite/Attempt.lean` | `Tests/Sqlite/Sql.lean` | An attempt's requests, not a format: generated transactions run through `Stage.next` against SQLite itself; proved (`Sqlite.Stage.next_committed`) |
+| `Lanes/Services/Sqlite/Basic.lean` | `Tests/Sqlite/Binding.lean` | SQLite's values and result codes, as the SQLite linked gives them; where a reply stops against its Lean reference (`Answer.bounded`) |
+| `Lanes/Services/Sqlite/Sql.lean` | `Tests/Sqlite/Sql.lean` | Every answer of 520 generated calls, and the tables after them, against `Op.apply`, on the SQLite linked; a value reads back from its parameter (`Sqlite.Sql.decode_param`) |
 | `Lanes/Services/Stripe.lean` | | Imports the modules below |
 | `Lanes/Services/Stripe/Client.lean` | `oracles/stripe` | See "Stripe" below |
 | `Lanes/Services/Stripe/Payments.lean` | | Owed: no recorded run until a run in test mode (issue #411); see "Stripe" below |

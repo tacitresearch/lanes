@@ -693,6 +693,62 @@ the store `main` chooses, which makes a driver of each program started on it.
 - **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
   given and apart at random, calls on loops and on tasks on one state.
 
+### SQLite
+
+`native/sqlite/sqlite3.c`, third-party: SQLite 3.52.0, the amalgamation as released, SHA-256 `a503acc9fe98f628eed36eb2aa2116a26f2541270d757f9b7cdbc2f19eb72b8f`\
+`native/sqlite/sqlite3.h`, third-party: SQLite 3.52.0, SHA-256 `37537d6131c1d2e507b34a6cee5590e27cedb7d82f543f257afbc72c0cbbcc22`
+
+- **Does:** SQLite, in the public domain, vendored as its authors released it and not counted
+  in the trusted lines. Only a program that imports a module of `Lanes.Services.Sqlite` builds
+  and links it (`lean_lib LanesSqlite` in `lakefile.lean`), with the options of the target
+  `sqliteAmalgamation` there. `lake test` checks both files against these checksums.
+- **Trusted:**
+  - SQLite does what its documentation says. A transaction happens whole or not at all. One
+    connection writes at a time: `BEGIN IMMEDIATE` takes the lock to write, or answers
+    `SQLITE_BUSY` once the connection's wait is up. A reader of a file in WAL mode reads one
+    committed state, and its own write is busy if a commit came after that state.
+  - After a `COMMIT` answered busy, the transaction is still open. After any other error the
+    transaction may be open or not. `Session.attempt` throws when one is still open after its
+    `ROLLBACK`, and its caller uses that connection no more.
+  - A `STRICT` table refuses a value of another type. `COLLATE BINARY` compares text as its
+    UTF-8 bytes, a `BLOB` compares as its bytes, and an `INTEGER` as a signed 64-bit integer.
+    `ORDER BY` and `LIMIT` order and cut as written.
+  - The files are those of `sqlite-autoconf-3520000.tar.gz` (SHA-256
+    `f6b50b0c103392af32a8be15b2b9d25959de9a00a70c3979128aafeaa5338b3f`), whose `SQLITE_SOURCE_ID`
+    is `2026-03-06 16:01:44 557aeb43869d3585137b17690cb3b64f7de6921774daae9e56403c3717dceab6`.
+- **Checked** on 2026-11-30: `https://www.sqlite.org/2026/sqlite-autoconf-3520000.tar.gz`,
+  downloaded from sqlite.org itself, has that SHA-256 and the SHA3-256
+  `45a4911475950ab5fd486afb776102eb29d69e7569b48947f21e3c8501b51822`, and the `sqlite3.c` and
+  `sqlite3.h` in it have the checksums above. The files were first taken from the same archive
+  in the npm package `sqlite3` 6.0.1.
+
+### SQLite's binding
+
+`native/sqlite.c`, 229 lines\
+`Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
+`Lanes/Services/Sqlite/IO/Session.lean`, 61 lines
+
+- **Does:** `native/sqlite.c` binds a connection, a statement prepared on it and a run of the
+  statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
+  `Stage.begin` and `Stage.next` say (`Lanes/Services/Sqlite/Attempt.lean`).
+- **Trusted:**
+  - The C reads its arguments without taking them over, and frees what it makes. A prepare and
+    a run hold the connection's mutex until their error is copied. A connection
+    is opened with SQLite's full mutex, so a statement may be finalized on any thread, and a
+    connection closed while statements of it live is closed when the last is finalized.
+  - A run binds the parameters in order, steps the statement to its end, and reads each value
+    as SQLite holds it: text through `lean_mk_string_from_bytes`, which replaces UTF-8 that is
+    not valid, so such text another program wrote reads, and is written back, otherwise (Lanes
+    writes none), and a float, which no table Lanes declares holds,
+    as its text. It stops where `Answer.bounded` says, past `rows_max` rows or `bytes_max`
+    bytes.
+  - One attempt at a time runs on a session.
+  - `Session.attempt` is `partial`: each answer moves its stage on, and a transaction has
+    finitely many operations.
+- **Not tested:** an answer of `SQLITE_IOERR`, `SQLITE_FULL` or `SQLITE_NOMEM` from a real
+  disk; `Tests/Sqlite/Sql.lean` checks what an attempt does with each at `BEGIN`, at an
+  operation and at `COMMIT`, as a value. A `ROLLBACK` that fails.
+
 ### The worker of a jobs table
 
 `Lanes/Web/IO/Jobs.lean`, 99 lines

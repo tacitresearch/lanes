@@ -89,7 +89,8 @@ Lint reads only text.
 - `no-sorry`: no `sorry`, `admit` or `sorryAx`.
 - `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`, `implemented_by`,
   `extern`, `native_decide`, `bv_decide`, `+native`, `ofReduceBool` and C appear only in files
-  `TRUSTED.md` lists with a line count.
+  `TRUSTED.md` lists with a line count, or, for C vendored as released, as third-party with its
+  version and SHA-256.
 - `trusted-size`: each trusted file has the line count `TRUSTED.md` gives.
 - `layering`: rule 1.6.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
@@ -352,7 +353,7 @@ commit message), history. Older files are denser than this: write to the rule.
 
 - `import Lanes`: the API, executable code and the proof toolkit. It leaves out the services.
 - `import Lanes.Services.Postgres`: one service. `import Lanes.Services`: all of them with
-  their soundness theorems.
+  their soundness theorems, but SQLite, which brings C of its own (`Lanes/Services/README.md`).
 - `import Lanes.Proofs`: the framework's soundness theorems (the `…Sound` modules).
 - `import Lanes.Semantics`: the proof layer, which imports both. Tests and the examples' proofs
   import what they cite.
