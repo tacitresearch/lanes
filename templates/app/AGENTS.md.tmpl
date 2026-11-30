@@ -54,9 +54,10 @@ and Proofs. The ones every change here meets:
   `--work N` to change the bounds, and a name to run one search.
   - A counterexample is a database the invariant holds of, a request, and the clause its
     transaction breaks. The proof cannot succeed: strengthen the invariant or fix the handler.
-  - A pass says no database of the candidate rows within the bounds breaks it. That is not a
-    proof, and it says nothing of other rows.
-  - A bound hit exits 2, and is not a pass.
+  - A pass says no database of the candidate rows, request and context tried, within the
+    bounds, breaks it. That is not a proof, and it says nothing of other rows.
+  - A bound hit exits 2, and is not a pass. So does a run with `--rows` or `--work` below the
+    bounds `searches` declares; a bound raised above them may pass.
 - Encode invariants in types first, theorems second, runtime checks only at the bridge
   (rule 2.1).
 - Bound every table's growth, list and retry in its type or `Config` (rule 2.6).

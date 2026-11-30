@@ -68,7 +68,7 @@ def found (A : (sig (Fin 2)).Actor 0 Account) : Find.Report := (problem A).run
 
 /-- `lake exe check find` runs these alone (`Find.command`). -/
 def searches : List Find.Search :=
-  [(problem (account 2 0)).toSearch "find: no step or restart from a balance not negative leaves a negative one"]
+  [(problem (account 2 0)).toSearch "no step or restart from a balance not negative leaves a negative one"]
 
 def tests : List (String × Bool) :=
   let reliable := Check.system Bank2 { driver := Driver.anyOrder transfers } props
