@@ -87,6 +87,21 @@ def paths : List (String × Bool) :=
     ("path: arrive is on tasks",
       why clear {} true == some "requests have work in IO before they enter (arrive)") ]
 
+/-- A program whose call takes an id, on a database with no source of ids: `start` refuses it
+before it connects, and `loops` says why it does not run on loops. -/
+def refusals : IO (List (String × Bool)) := do
+  let db : Database := { pool := ← Pool.new clear }
+  let program : Db.Program Unit (List Int64) := { schema := [], handler := given }
+  let started ← (Db.Store.start db program).block
+  let refused := match started with
+    | .error [why] => why == db.tooManyIds program
+    | _ => false
+  let onLoops := match db.loops (p := program) { call := fun _ => pure .unknown } with
+    | .error why => why == db.tooManyIds program
+    | .ok _ => false
+  return [("database: a program whose calls take more ids than its source gives is refused, and not served",
+    refused && onLoops)]
+
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← Tests.PostgresLive.server
     | return ← Lanes.Testing.skip "postgres on a loop" .postgres

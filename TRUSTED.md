@@ -484,11 +484,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 307 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 436 lines
+`Lanes/Services/Postgres/IO/Db.lean`, 273 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 436 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 104 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
-an attempt as `Stage.begin` and `Stage.next` say.
+an attempt as `Stage.begin` and `Stage.next` say. `IO/Database.lean` is `Postgres.Database`,
+the store `main` chooses, which makes a driver of each program started on it.
 
 - **Trusted:**
   - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`,
@@ -513,9 +515,12 @@ an attempt as `Stage.begin` and `Stage.next` say.
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.
   - `migrateOnce` runs the pending migrations in one transaction under an advisory lock.
+  - `Database.start` runs a program's calls only after `prepare` found no problem, and only
+    when a call takes no more ids than a block of the store's source. Every program started on
+    one `Database` draws from its one `Source`.
   - Nothing in an attempt throws once its `COMMIT` has been sent: `Session.exec` answers a
     reply that is lost as `unknown`, and handing the connection back (`Pool.withSession`)
-    does not throw. `Store.attempts` catches whatever an attempt throws and takes the attempt
+    does not throw. `Driver.attempts` catches whatever an attempt throws and takes the attempt
     as one that did not commit (`Attempt.dropped`), which `Retry.next` tries again. So an
     exception thrown after `COMMIT` was sent would run again a transaction that may have
     committed.
@@ -534,21 +539,21 @@ an attempt as `Stage.begin` and `Stage.next` say.
   none the driver sends. `Tests/PostgresConn.lean` checks the connection against a model of
   the server that refuses one.
 
-### Serving with the typed store
+### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 58 lines
+`Lanes/Web/IO/Store.lean`, 160 lines
 
-- **Trusted:** `Http.serveStore` runs each call the port reads on a task of its own and hands
-  its result back as an input, once. A call that throws is answered unknown.
-  `Postgres.Typed.serve` (`Lanes/Services/Postgres/IO/Serve.lean`) serves on loops exactly
-  when `Store.loopAddress?` and `onLoops` say a loop does all that is asked. `Postgres.Typed.Store.call` throws only between
-  attempts: what an attempt throws, and what making the call's context throws, it catches
-  itself ("The typed store's driver").
+- **Trusted:** `Http.serveStore` and `Db.Calls.handler` run each call the port reads on a task
+  of its own and hand its result back as an input, once. A call that throws is answered
+  unknown. `Http.serveCalls` serves on loops exactly when `Http.loopsServe` and the store's
+  `WebStore.loops` say a loop does all that is asked. `Postgres.Typed.Driver.call` throws only
+  between attempts: what an attempt throws, and what making the call's context throws, it
+  catches itself ("The typed store's driver"). `Db.Counts` applies `Tally` to references that
+  one thread each writes.
 
 ### The worker of a jobs table
 
-`Lanes/Services/Postgres/IO/Worker.lean`, 68 lines\
-`Lanes/Web/IO/Jobs.lean`, 39 lines
+`Lanes/Web/IO/Jobs.lean`, 99 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -556,7 +561,7 @@ an attempt as `Stage.begin` and `Stage.next` say.
   - An input that finds the inbox full is dropped, which the model allows. A job whose answer
     is lost is due again when its lease runs out.
   - Every tick carries the worker's salt, 8 random bytes drawn once at its start.
-  - An attempt over HTTP (the second file) carries `Run.sentKey` in a header, in place of any
+  - An attempt over HTTP (`Jobs.http`) carries `Run.sentKey` in a header, in place of any
     value the call has there.
 - **Not tested:** That two workers draw different salts. With one salt they claim the same
   jobs of a listing first, which costs claims that find their job taken and breaks no claim
