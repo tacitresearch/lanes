@@ -74,6 +74,20 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Memory.Held.call_tabled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Memory.Held.call_tabled
 
+-- Lanes.Db.Migration
+/-- info: 'Lanes.Db.Migration.holds_apply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Migration.holds_apply
+
+-- Lanes.Db.MigrationSound
+/-- info: 'Lanes.Db.Migration.rows_apply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Migration.rows_apply
+
+/-- info: 'Lanes.Db.Db.holds_create' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Db.holds_create
+
+/-- info: 'Lanes.Db.Memory.Held.migrate_tabled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.Held.migrate_tabled
+
 -- Lanes.Db.Ids
 /-- info: 'Lanes.Db.Ids.Supply.given_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Ids.Supply.given_nodup
@@ -110,6 +124,27 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Db.Retry.loop_committed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Retry.loop_committed
+
+/-- info: 'Lanes.Db.Table.clashes_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Table.clashes_none
+
+/-- info: 'Lanes.Db.Table.without_insertSorted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Table.without_insertSorted
+
+/-- info: 'Lanes.Db.Table.find_insertSorted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Table.find_insertSorted
+
+/-- info: 'Lanes.Db.Table.find_insertSorted_without' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Table.find_insertSorted_without
+
+/-- info: 'Lanes.Db.Db.setRows_setRows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Db.setRows_setRows
+
+/-- info: 'Lanes.Db.Op.apply_upsert_free' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Op.apply_upsert_free
+
+/-- info: 'Lanes.Db.Op.apply_get_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Op.apply_get_held
 
 /-- info: 'Lanes.Db.Txn.interp_apply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Txn.interp_apply

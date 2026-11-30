@@ -322,6 +322,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Acceptor.place_room' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Acceptor.place_room
 
+/-- info: 'Lanes.Http.Acceptor.settle_taken' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Http.Acceptor.settle_taken
+
 /-- info: 'Lanes.Http.Acceptor.place_some' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Acceptor.place_some
 
