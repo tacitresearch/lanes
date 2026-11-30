@@ -122,6 +122,12 @@ def run : Report :=
       ("moments", toString p.moments.length), ("ints", toString p.pools.ints),
       ("texts", toString (p.pools.texts.map String.quote)), ("list length", toString p.pools.length_max)]
 
+/-- The search under `name`, at the problem's bound on work unless `find` gives another. -/
+def toSearch (name : String) : Search where
+  name
+  bounds := { work_max := p.work_max }
+  run b := Problem.run { p with work_max := b.work_max }
+
 end Problem
 
 /-- The states reached by one step or restart from each state, with them. -/

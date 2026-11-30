@@ -505,7 +505,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 430 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 432 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -551,8 +551,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 274 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 437 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 103 lines
+`Lanes/Services/Postgres/IO/Core.lean`, 575 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 102 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
 an attempt as `Stage.begin` and `Stage.next` say. `IO/Database.lean` is `Postgres.Database`,
@@ -562,6 +562,13 @@ the store `main` chooses, which makes a driver of each program started on it.
   - An attempt is `BEGIN ISOLATION LEVEL SERIALIZABLE`, one statement per operation, `COMMIT`,
     and `ROLLBACK` when it ended otherwise. Each attempt runs from the start, at the call's one
     context: the wall clock, 8 random bytes and the ids the supply gives.
+  - On a core's loop, TLS to PostgreSQL is OpenSSL's session (`Tls.Session.startTrusted`) on
+    the core's thread, with the certificates read once a core at its start. The socket's bytes go
+    where `Dial.route` says, the phase is `Dial.begin`'s and `Dial.shaken`'s, and `secured` is
+    told only with the session's peer and protocol.
+  - A host given as a name is looked up with `getaddrinfo` as the core starts, then on a thread
+    of its own every `resolve_ms` (at least 100 ms) until the core stops, into one reference the core reads when it opens a
+    connection, as `Dial.resolved` says.
   - On a core's loop, the driver tells `Lanes.Pool.step` each checkout, opening, failure,
     checkin and expiry, and does what it answers. A connection's number is never used again. A
     connection that closed is handed back as not reusable. Each tick it looks at the deadlines

@@ -132,17 +132,18 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   instance: from the secret store, as a file. A key made by one instance at its start would be
   another instance's stranger.
 
-## A handler's application in the clear uses its cores in one process
+## A handler's application uses its cores in one process
 
 An application whose logic is a handler, served by `Http.serveProgram` on `Postgres.Database`, runs on loops: one
 thread a core, each with its own connections from clients and to PostgreSQL
 (`ServerConfig.cores`).
 
-- Today that is a deployment whose TLS ends at a load balancer and whose PostgreSQL is on the
-  same machine, or is reached at an IP address with `sslmode=disable` on a private network.
-- A PostgreSQL on another machine is reached with TLS by default, and such a deployment runs on
-  tasks. So does one whose PostgreSQL is given by name, or with several hosts, or whose server
-  has streams. A server with TLS, or with `arrive`, is served on loops. The next section applies to it.
+- PostgreSQL is reached in the clear or with TLS, at an address or a name. A name is looked up
+  as each loop starts, and again every `Client.Config.resolve_ms` (30 s by default) on a thread
+  of its own. A lookup that fails keeps the address found before; while none was found, every
+  call fails.
+- A deployment whose PostgreSQL has several hosts or `targetSessionAttrs`, or whose server has
+  streams, runs on tasks. A server with TLS, or with `arrive`, is served on loops. The next section applies to it.
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, or
   `lanes: serving on tasks, the relay on a runtime:` and why.
 - The loops are as many as the CPUs the process may use, and at most as many as the pool has
