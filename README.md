@@ -137,7 +137,7 @@ figure with its date, commit and machine.
 - On a c7a.16xlarge on 2026-11-29, at 256 connections, one Lanes process on loops served 151,778
   database reads a second on 13.6 cores, and 32,020 writes. Go served 127,810 reads on 25.1 cores,
   and 32,054 writes (commit `76ca9628`).
-- That is the loop a core, which serves where `Postgres.Typed.serve` can use it. An application
+- That is the loop a core, which serves where `Http.serveCalls` can use it. An application
   with TLS, streams or actors of its own is served on tasks, which use few cores, so it runs one
   process for every 2 cores (`docs/DEPLOY.md`).
 

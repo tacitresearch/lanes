@@ -232,6 +232,10 @@ def store (config : Config) : Handler (Action ⊕ Req) (Reply ⊕ Ans Charge) :=
 def storeQueries (config : Config) : Queries (store config) :=
   besideQueries queries (charges.queries config.jobs)
 
+/-- What the shop runs on its store. -/
+def program (config : Config) : Program (Action ⊕ Req) (Reply ⊕ Ans Charge) :=
+  { schema, handler := store config, queries := storeQueries config }
+
 /-- The transactions that carry an event of the payment service: webhooks. -/
 def event : Action → Option Webhook
   | .webhook w => some w

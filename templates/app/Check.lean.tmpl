@@ -1,6 +1,7 @@
 import Lanes
 import Lanes.Testing
 import {{Name}}.Web
+import Lanes.Services.Postgres
 
 /-!
 `lake test`: the model check, the proofs, and, when `LANES_POSTGRES=host:port` names a
@@ -73,6 +74,11 @@ def fetch (port : UInt16) (method : Http.Method) (path : List String) : Async St
 
 def shows (page text : String) : Bool := (page.splitOn text).length > 1
 
+/-- The store a process of the application starts on: the database, counting its calls. -/
+def database (pg : Postgres.Client.Config) (migrations : List (String × String)) :
+    IO Postgres.Database := do
+  return { pool := ← Postgres.Pool.new pg, migrations, counts := some (← Db.Counts.new) }
+
 /-- The application on PostgreSQL, from tables that hold nothing: it counts, its metrics page
 shows the store's calls, it refuses to start on a table that differs from the declared one, and a
 restart keeps the count. -/
@@ -90,7 +96,7 @@ def live : IO (List (String × Bool)) := do
     let starts ← [0, 1].mapM fun _ => IO.asTask (Postgres.Typed.prepare pg schema migrations).block
     let prepared ← starts.mapM fun t => (IO.wait t : IO _)
     let server : Http.ServerConfig := { port := 0, ops := { metricsPath := some "/metrics" } }
-    let .ok first ← Web.start pg migrations server config
+    let .ok first ← Web.start (← database pg migrations) server config
       | return [("{{name}}: the migrations make the declared tables", false)]
     let some port := first.port | return [("{{name}}: the server reports its port", false)]
     for _ in [0:3] do discard <| fetch port .post ["increment"]
@@ -98,8 +104,10 @@ def live : IO (List (String × Bool)) := do
     let metrics ← fetch port .get ["metrics"]
     first.stop
     let other := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
-    let refused ← Postgres.Typed.prepare pg [other] migrations
-    let .ok again ← Web.start pg migrations server config
+    let refused ← match ← Db.Store.start (← database pg migrations) { program config with schema := [other] } with
+      | .ok _ => pure false
+      | .error problems => pure !problems.isEmpty
+    let .ok again ← Web.start (← database pg migrations) server config
       | return [("{{name}}: it starts again on the same tables", false)]
     let some port := again.port | return [("{{name}}: the server reports its port again", false)]
     let kept ← fetch port .get ["count"]
@@ -111,7 +119,7 @@ def live : IO (List (String × Bool)) := do
       ("{{name}}: the metrics page counts the store's calls by kind",
         shows metrics "lanes_store_calls_ended_total{kind=\"increment\",outcome=\"committed\"} 3\n"
           && shows metrics "lanes_store_calls_total{kind=\"read\"} 1\n"),
-      ("{{name}}: it refuses to start on a table that differs from the declared one", !refused.isEmpty),
+      ("{{name}}: it refuses to start on a table that differs from the declared one", refused),
       ("{{name}}: a restart keeps the count", shows kept "Count: 2") ]
 
 def main (args : List String) : IO UInt32 := do

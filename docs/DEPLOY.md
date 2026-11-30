@@ -134,7 +134,7 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
 
 ## A handler's application in the clear uses its cores in one process
 
-An application whose logic is a handler, served by `Postgres.Typed.serve`, runs on loops: one
+An application whose logic is a handler, served by `Http.serveProgram` on `Postgres.Database`, runs on loops: one
 thread a core, each with its own connections from clients and to PostgreSQL
 (`ServerConfig.cores`).
 
@@ -142,7 +142,7 @@ thread a core, each with its own connections from clients and to PostgreSQL
   same machine, or is reached at an IP address with `sslmode=disable` on a private network.
 - A PostgreSQL on another machine is reached with TLS by default, and such a deployment runs on
   tasks. So does one whose PostgreSQL is given by name, or with several hosts, or whose server
-  has TLS, streams or `arrive`. The next section applies to it.
+  has streams. A server with TLS, or with `arrive`, is served on loops. The next section applies to it.
 - The process says which on standard error at its start: `lanes: serving on 8 loops`, or
   `lanes: serving on tasks, the relay on a runtime:` and why.
 - The loops are as many as the CPUs the process may use, and at most as many as the pool has
@@ -279,9 +279,9 @@ The server answers `ServerConfig.ops`'s paths: `/readyz` for the load balancer, 
 log goes to stderr.
 
 The metrics page shows which requests conflict in the database when the store counts its calls.
-Make the counts with `Postgres.Typed.Counts.new`, give them to the store as `counts`, and give
-`counts.metrics` to the server as `ServerConfig.ops`'s `metrics`. The store's `kind` names each
-request, with a name of the application's and never the request's data. The page then holds,
+Make the counts with `Db.Counts.new` and give them to `Postgres.Database` as `counts`:
+`Http.serveProgram` adds them to the metrics page. The program's `kind` names each request,
+with a name of the application's and never the request's data. The page then holds,
 for each kind:
 
 - `lanes_store_calls_total`: calls begun.

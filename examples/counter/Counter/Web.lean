@@ -1,9 +1,8 @@
 import Lanes
-import Lanes.Services.Postgres
 import Counter.Counter
 
 /-!
-The edge of the application: HTTP in, HTML out, and the store on PostgreSQL. Everything here is
+The edge of the application: HTTP in, HTML out, and the store `main` chose. Everything here is
 an action or a view; the logic it calls is in `Counter.Counter`.
 -/
 
@@ -59,18 +58,10 @@ def bridge : Http.Bridge (Db.Relay.sig Request Response) where
       some (id, .text "The count may or may not have changed. Look at it before trying again.\n" 504)
     | .call _ => none
 
-/-- Serve, or the problems that stop it: a migration that fails, or tables other than the ones
-`schema` declares. The store counts its calls for the server's metrics page. -/
-def start (postgres : Postgres.Client.Config) (migrations : List (String × String))
-    (server : Http.ServerConfig) (config : Config := {}) :
-    Async (Except (List String) Http.Running) := do
-  let problems ← Postgres.Typed.prepare postgres schema migrations
-  unless problems.isEmpty do return .error problems
-  let calls ← Postgres.Typed.Counts.new
-  let store : Postgres.Typed.Store Request Response :=
-    { pool := ← Postgres.Pool.new postgres, handler := handler config, queries := queries config,
-      kind := Request.kind, counts := some calls }
-  return .ok (← Postgres.Typed.serve bridge store
-    { server with ops := { server.ops with metrics := calls.metrics } })
+/-- Serve on `store`, or the problems that stop it: tables other than the ones `schema` declares,
+or what else the store gives. -/
+def start {S : Type} [Http.WebStore S] (store : S) (server : Http.ServerConfig)
+    (config : Config := {}) : Async (Except (List String) Http.Running) :=
+  Http.serveProgram bridge store (program config) server
 
 end Counter.Web

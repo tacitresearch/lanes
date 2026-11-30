@@ -71,7 +71,7 @@ need PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for ea
 | Invariants per transaction, in every database the store allows (`Db.invariant`, `Txn.All.others`) | `counter`, `todo-db`, `rookery` |
 | A request that only reads, as a query the store runs read only (`Query`, `Queries`) | `counter`, `todo-db`, `rookery`, `reminders`, `payments` |
 | A transaction's weakest precondition (`txn_wp`, `Preserves.of_queries`) | `counter`, `todo-db` |
-| The store's calls counted by kind of request on the metrics page (`Postgres.Typed.Counts`) | `counter` |
+| The store's calls counted by kind of request on the metrics page (`Db.Counts`) | `counter` |
 | A request takes effect once on an actor's own state (`Once.actor`, `Service.once`) | `kv-cache` |
 | Fairness and liveness | `watchdog` |
 | Work due later, an outbox, retried with a backoff, under an idempotency key (`Lanes.Db.Jobs`, `Lanes.Db.Worker`) | `reminders`, `payments` |
@@ -132,7 +132,7 @@ let (_, balance) := lb.get ["accounts", "1"]
 `bank-web`'s `Check.lean` does this. An application whose logic is a handler is driven the same
 way from `Http.Loopback.handler bridge handler (Db.empty schema)`: each request's transaction
 runs at once on a database in memory, at the loopback's time, by the decisions
-`Postgres.Typed.serve` performs (`Tests/Direct.lean`). `lb.advance now_ms` lets time pass
+`Http.serveCalls` performs (`Tests/Direct.lean`). `lb.advance now_ms` lets time pass
 between two requests. A live test of a process uses `Http.Client.fetch port
 request`, one request on a connection of its own, as `rookery/Rookery/Live.lean` does.
 
