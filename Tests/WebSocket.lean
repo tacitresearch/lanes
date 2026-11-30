@@ -41,6 +41,8 @@ def room : Service sig.In sig.Out (List ReqId) where
     | .say req socket text =>
       if text == "slow" then (members, [(req, .text "no\n" 403)])
       else if text.startsWith "quiet" then (members, [(req, .taken)])
+      else if text == "flood me" then
+        (members, (req, .taken) :: List.replicate 12 (socket, WebSocket.text (String.ofList (List.replicate 1000000 'b'))))
       else if text == "close me" then (members, [(req, .taken), (socket, close 4000 "asked")])
       else (members, (req, .taken) :: members.map (·, WebSocket.text text))
     | .left req socket code =>
@@ -54,9 +56,17 @@ def roomDecode (id : ReqId) (r : Http.Request) : Except Http.Response In :=
   | some (.closed socket code) => .ok (.left id socket code)
   | none => if r.path == ["chat"] then .ok (.join id) else .error (.text "not found\n" 404)
 
-def ws : WebSocket.Server := { wants := (·.path == ["chat"]), config := { close_ms := 500 } }
+/-- What waits to be written to a socket is bounded at 32 MB, above what loopback holds on any
+system the tests run on, so that `flood` is not closed for its size. -/
+def ws : WebSocket.Server :=
+  { wants := (·.path == ["chat"]), config := { close_ms := 500, outbox_max := 1 <<< 25 } }
 
 def bridge : Bridge sig := ws.bridge { decode := roomDecode, encode := some }
+
+/-- The bound left at its 4 MB, for `deaf`. -/
+def wsSmall : WebSocket.Server := { wants := (·.path == ["chat"]), config := { close_ms := 500 } }
+
+def bridgeSmall : Bridge sig := wsSmall.bridge { decode := roomDecode, encode := some }
 
 /-! ### The session alone -/
 
@@ -386,8 +396,8 @@ def liveRun (name : String → String) (port : UInt16) (stop : Async Unit) :
     "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n")
   let (_, oldVersion) ← openPeer port (handshake (version := "8"))
   let (_, plain) ← openPeer port "GET /else HTTP/1.1\r\nHost: localhost\r\n\r\n"
-  let burst ← burst port
-  let flood ← flood port
+  let burst := (← within 60000 (burst port)) == some true
+  let flood := (← within 60000 (flood port)) == some true
   let py ← python port name
   let (d, _) ← openPeer port (handshake)
   d.send .text "still here".toUTF8
@@ -434,10 +444,36 @@ def liveOn (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
   let (port?, stop) ← start
   let some port := port? | return [("websocket live: the server reports its port", false)]
   let name := fun (s : String) => if suffix.isEmpty then s else s!"{s} ({suffix})"
-  try liveRun name port stop
+  try
+    match ← within 120000 (liveRun name port stop) with
+    | some results => return results
+    | none =>
+      discard <| within 10000 stop
+      return [(name "websocket live: the room's run ends within 120 s", false)]
   catch e =>
     discard <| within 10000 stop
     return [(name s!"websocket live: the run throws no error: {e}", false)]
+
+/-- A peer that reads nothing is sent more than its bound: its socket is closed, broken once
+`write_ms` passes with what waits unsent, and leaves, so the server stops. -/
+def deaf (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
+    Async (List (String × Bool)) := do
+  let (port?, stop) ← start
+  let name := s!"websocket live: a peer that reads nothing past the bound is ended, and stop returns ({suffix})"
+  let some port := port? | return [(name, false)]
+  -- A socket of the loop's own, never read: a client of `Std.Async` reads ahead of its calls.
+  let g ← Lanes.Loop.connect ⟨#[127, 0, 0, 1]⟩ port
+  let bytes := (handshake).toUTF8 ++ masked .text "flood me".toUTF8
+  let mut sent := 0
+  for _ in [0:200] do
+    if sent ≥ bytes.size then break
+    let n ← Lanes.Loop.write g bytes sent.toUSize
+    if n != Lanes.Loop.broken then sent := sent + n.toNat
+    if sent < bytes.size then Async.sleep 20
+  Async.sleep 3000
+  let stopped ← within 10000 stop
+  Lanes.Loop.close g
+  return [(name, sent == bytes.size && stopped.isSome)]
 
 def tests : List (String × Bool) := frameTests ++ sessionTests ++ connTests
 
@@ -445,6 +481,16 @@ def onTasks (ioThreads : Nat) : Async (Option UInt16 × Async Unit) := do
   let server ← serve (Lanes.Server.system room) bridge { port := 0, ioThreads }
     (upgrade := some ws.upgrade)
   return (server.port, server.stop)
+
+def smallOnTasks : Async (Option UInt16 × Async Unit) := do
+  let server ← serve (Lanes.Server.system room) bridgeSmall { port := 0, write_ms := 1000 }
+    (upgrade := some wsSmall.upgrade)
+  return (server.port, server.stop)
+
+def smallOnLoops : Async (Option UInt16 × Async Unit) := do
+  let running ← serveActors (Lanes.Server.system room) bridgeSmall { port := 0, cores := 2, write_ms := 1000 }
+    (home := fun _ => 1) (upgrade := some wsSmall.upgrade)
+  return (running.port, running.stop)
 
 /-- On two loops, the room's one actor on core 1, so that a socket on core 0 is pushed to from
 the other core. -/
@@ -456,6 +502,7 @@ def onLoops : Async (Option UInt16 × Async Unit) := do
 def live : Async (List (String × Bool)) := do
   return (← liveOn "" (onTasks 0)) ++ (← liveOn "on 2 IO threads" (onTasks 2))
     ++ (← liveOn "on 2 loops" onLoops)
+    ++ (← deaf "on tasks" smallOnTasks) ++ (← deaf "on 2 loops" smallOnLoops)
 
 end Tests.WebSocket
 

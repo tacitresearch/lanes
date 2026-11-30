@@ -452,10 +452,12 @@ def protoAlone (core : Core σ up) (id : ReqId) (event : Upgrade.Event) : BaseIO
     | .submit index request => core.protoSubmit id index request
     | .write _ | .close => pure ()
 
-/-- The socket of a switched connection broke: the protocol is told, and the connection closes. -/
+/-- The socket of a switched connection broke: the protocol is told, and the connection closes
+with nothing more to write. -/
 def protoBroken (core : Core σ up) (line : Line) : BaseIO Line := do
   if let some id := line.proto then core.protoAlone id .broken
-  return { line with readable := line.hungUp && !line.ended, closing := true }
+  return { line with out := .empty, sent := 0, waiting_ms := 0,
+                     readable := line.hungUp && !line.ended, closing := true }
 
 /-- Tell the connection's protocol `event`, and do what it answers: its bytes are written and its
 requests go to the gate. -/
