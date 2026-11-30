@@ -22,7 +22,9 @@ its counts, and its calls as an adapter of a runtime. Nothing here decides anyth
 - `serveStore` serves a system on the runtime. An output the port reads as a call runs on a task
   of its own, and its result comes back as an input.
 - `serveHandler` serves an application whose logic is a handler so: the relay
-  (`Lanes/Db/Relay.lean`) behind the gate, on a runtime.
+  (`Lanes/Db/Relay.lean`) behind the gate, on a runtime. It is for what a loop does not serve:
+  a store that is a function, streams and `arrive`. `serveCalls` serves on loops where it can
+  (`Lanes/Web/IO/Cores.lean`), and not yet with TLS (issue #538).
 - `Calls.handler` runs a system's calls to a store, as the adapter of `Lanes/Db/Model.lean`'s
   port.
 - `Counts` is where a driver counts its calls (`Lanes/Db/Counts.lean`), read for the server's

@@ -32,6 +32,7 @@ import Tests.Loopback
 import Tests.Batch
 import Tests.Sched
 import Tests.Accept
+import Tests.Channel
 import Tests.Cores
 import Tests.Reads
 import Tests.Crypto
@@ -51,6 +52,7 @@ import Tests.Copies
 import Tests.Relay
 import Tests.Direct
 import Tests.CoresLive
+import Tests.CoresTls
 import Tests.PostgresCores
 import Tests.ReadOnly
 import Tests.Stale
@@ -144,7 +146,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
-    ++ (← safely "cores" Tests.CoresLive.live)
+    ++ (← safely "cores" Tests.CoresLive.live) ++ (← safely "cores tls" Tests.CoresTls.live)
     ++ (← safely "postgres on a loop" Tests.PostgresCores.live)
     ++ (← safely "database refusals" Tests.PostgresCores.refusals)
     ++ (← safely "stripe" Tests.Stripe.live)
@@ -156,7 +158,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests
     ++ Tests.Fair.tests ++ Tests.Derive.tests ++ Tests.Cbor.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Accept.tests ++ Tests.Batch.tests
+    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Accept.tests ++ Tests.Channel.tests ++ Tests.Batch.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
