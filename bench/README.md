@@ -26,7 +26,7 @@ through the workflow.
   (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
   loops (`Http.serveCores`), `CORES` of them.
 - `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
-  thread for every request, on `OFFLOAD` threads (as many as the cores when 0, the default): the
+  thread for every request, on `OFFLOAD` threads (1, the default, or as many as the cores when 0): the
   cost of work in IO before a request. On the bench machine (64 CPUs, 32 cores for the server),
   3 runs of 10 s each, in requests a second:
 

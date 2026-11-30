@@ -101,11 +101,12 @@ structure ServerConfig where
   refused (a request answered `503` before its work begins). On tasks each runs on a thread of
   its own. -/
   offload_max : Nat := 64
-  /-- On loops, the threads that run the calls' work, shared by the cores. `0`: as many as the
-  cores. Work that waits wants many; work that is cheap wants one, since idle threads contend for
-  the queue: with work that does nothing, 1 thread served 8 times the requests of 32 on 32 cores
-  (`bench/README.md`). -/
-  offloadThreads : Nat := 0
+  /-- On loops, the threads that run the calls' work, shared by the cores; `0` is as many as the
+  cores. Work that is cheap wants one, since idle threads contend for the queue: with work that
+  does nothing, 1 thread served 8 times the requests of 32 on 32 cores (`bench/README.md`). Work
+  that waits on the network or takes much CPU (a password hash) runs on no more threads than
+  this. -/
+  offloadThreads : Nat := 1
   /-- How long a connection with nothing in flight is kept open for the next request. -/
   idle_ms : Nat := 10000
   head_ms : Nat := 10000

@@ -15,7 +15,7 @@ It is served by `Http.serveCalls` on `Postgres.Database`: on loops, `cores` of t
 as the process has CPUs and the pool connections. With `path=runtime` it is served by `Http.serveStore` over
 the relay, on a runtime of `workers` workers: the path of a system that is more than a relay.
 With `arrive=cheap` every request has an `arrive` that does nothing, off its core's thread on one
-of `offload` threads (as many as the cores when 0): what running work in IO before a request
+of `offload` threads (1 by default, as many as the cores when 0): what running work in IO before a request
 costs.
 
 `GET /` is a transaction with no operation, which sends PostgreSQL nothing.
@@ -101,7 +101,7 @@ def main (args : List String) : IO UInt32 := do
   let config : Http.ServerConfig :=
     { port := listen.toUInt16, ioThreads := (option args "io").getD 0
       cores := (option args "cores").getD 0, connections_max := 65536, offload_max := 65536
-      offloadThreads := (option args "offload").getD 0
+      offloadThreads := (option args "offload").getD 1
       gate := { maxPending := 65536 } }
   let runtimeConfig : Runtime.Config := { workers := (option args "workers").getD 1 }
   let (cfg, given) ← postgres
