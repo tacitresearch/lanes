@@ -11,8 +11,8 @@ name: Mutants
 # when the code as it is does not pass, and on an error of the run (a timeout, a signal, a full
 # disk, a linker error); never on a survivor.
 #
-# Where it runs (infra/README.md): with LANES_AWS_ROLE_ARN, LANES_AWS_REGION and
-# LANES_AWS_INSTANCE_ID set, on the warm runner machine of infra/lanes-ci.yaml, which `start`
+# Where it runs (.github/runners/README.md): with LANES_AWS_ROLE_ARN, LANES_AWS_REGION and
+# LANES_AWS_INSTANCE_ID set, on the warm runner machine of .github/runners/lanes-ci.yaml, which `start`
 # starts and `stop` stops; with LANES_AWS_INSTANCE_TYPE instead of the instance id, on a machine
 # launched for the run and terminated after it (slower: it starts cold); with only LANES_RUNNER,
 # on those runners; with none of them, or for a fork's pull request, on ubuntu-latest.

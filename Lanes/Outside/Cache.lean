@@ -151,28 +151,28 @@ def settle (d : Core K V) (p : Pending K V) (left : Option V) (lands : Bool) (to
 def answer (d : Core K V) (p : Pending K V) : Answer V → Option (Core K V)
   | .hit _ => match p.request with
     | .get _ | .lease _ => some { d with open_ := d.open_.filter (·.call != p.call) }
-    | _ => none
+    | .set .. | .fill .. | .delete _ => none
   | .miss none => match p.request with
     | .get _ | .lease _ => some { d with open_ := d.open_.filter (·.call != p.call) }
-    | _ => none
+    | .set .. | .fill .. | .delete _ => none
   | .miss (some token) => match p.request with
     | .lease key =>
       if token ∈ d.granted then none
       else some { d with open_ := d.open_.filter (·.call != p.call)
                          leases := (key, token) :: d.leases.filter (·.1 != key)
                          granted := token :: d.granted }
-    | _ => none
+    | .get _ | .set .. | .fill .. | .delete _ => none
   | .stored => match p.request with
     | .set _ value => some (d.settle p (some value) true none)
     | .fill _ token value =>
       if p.leased then some (d.settle p (some value) p.landed.isEmpty (some token)) else none
-    | _ => none
+    | .get _ | .lease _ | .delete _ => none
   | .refused => match p.request with
     | .fill .. => some { d with open_ := d.open_.filter (·.call != p.call) }
-    | _ => none
+    | .get _ | .lease _ | .set .. | .delete _ => none
   | .deleted => match p.request with
     | .delete _ => some (d.settle p none true none)
-    | _ => none
+    | .get _ | .lease _ | .set .. | .fill .. => none
 
 end Core
 

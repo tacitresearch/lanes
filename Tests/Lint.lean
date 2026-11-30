@@ -40,6 +40,42 @@ def fixTests (root : System.FilePath) : IO (List (String × Bool)) := do
     ("lint --fix: the count is the file's", trusted == "| The shell | `Shell.lean`, 60 lines | |\n"),
     ("lint --fix: the README holds no total", readme == "Trusted code.\n")]
 
+def totalTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  project root
+  let lines := fun (n : Nat) => String.join (List.replicate n "-- a line\n")
+  write root "Shell.lean" (lines 2600)
+  discard <| lint root { fix := true }
+  let says := fun (n : String) => s!"Trusted: about {n} lines as `lake exe lanes stats` prints it.\n"
+  write root "README.md" (says "2,600")
+  let stale ← lint root
+  let fixed ← lint root { fix := true }
+  let readme ← read root "README.md"
+  let again ← lint root { fix := true }
+  write root "Shell.lean" (lines 3400)
+  discard <| lint root { fix := true }
+  let near ← read root "README.md"
+  write root "Shell.lean" (lines 3500)
+  let grown ← lint root { fix := true }
+  let readmeGrown ← read root "README.md"
+  let wrapped := "Trusted: about 4,000 lines as `lake exe lanes stats`\nprints it.\n"
+  write root "README.md" wrapped
+  let broken ← lint root { fix := true }
+  return [
+    ("lint trusted-total: a README total that is not what `lanes stats` counts, to the nearest thousand, is reported",
+      rules stale == ["trusted-total"]),
+    ("lint trusted-total: --fix writes the rounded count, and a second run changes nothing",
+      fixed.findings.isEmpty && readme == says "3,000" && again.fixed.isEmpty && again.findings.isEmpty),
+    ("lint trusted-total: a change that keeps the nearest thousand leaves the total, and one past it moves it",
+      near == says "3,000" && grown.findings.isEmpty && readmeGrown == says "4,000"),
+    ("lint trusted-total: a total its sentence no longer gives on one line is a finding --fix cannot repair",
+      rules broken == ["trusted-total"] && broken.fixed.isEmpty),
+    ("lint trusted-total: the number before the sentence is replaced, and what it held is told",
+      Generated.rewriteReadmeTotal (s!"a {says "7"}b {says ""}") 1587
+        == (s!"a {says "1,587"}b {says "1,587"}", ["7", ""])),
+    ("lint trusted-total: totals round to the nearest thousand, half up",
+      [0, 499, 500, 10979, 11091, 11499, 11500].map Generated.roundedTotal
+        == [0, 0, 1000, 11000, 11000, 11000, 12000])]
+
 def citing : String :=
   "See `Lanes/A.lean`, `Lanes/{A,B}.lean` and `Lanes/`.\n"
     ++ "Gone: `Lanes/Gone.lean`, and `Lanes/{A,Lost}.lean`.\n"
@@ -58,8 +94,8 @@ def linkTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "docs/area/notes.md" "- `Lanes/Away.lean`.\n"
   write root "Lanes/C.lean" ("/-! Beside `Lanes/A.lean`. -/\n/-- Not `Lanes/Ghost.lean`. -/\n"
     ++ "def c := \"`Lanes/InAString.lean`\"\n-- `Lanes/Line.lean`\n")
-  write root "infra/README.md" "`Lanes/Gone.lean`\n"
-  write root "infra/notes.md" "`Lanes/Unread.lean`\n"
+  write root ".github/runners/README.md" "`Lanes/Gone.lean`\n"
+  write root ".github/runners/notes.md" "`Lanes/Unread.lean`\n"
   write root "examples/app/lakefile.toml" ""
   write root "examples/app/App/Main.lean" "-- `App/Main.lean`, `App/Lost.lean`, `Lanes/A.lean`\n"
   write root "notes/README.md" "`lanes/A.lean`, `Lanes/a.lean`, `Lanes/A.lean`\n"
@@ -68,7 +104,7 @@ def linkTests (root : System.FilePath) : IO (List (String × Bool)) := do
   let links := report.findings.filter (·.rule == "links")
   let found := links.map fun f => (f.file.toString, f.line, f.message)
   let lean := found.filter fun (file, _, _) => file.endsWith ".lean"
-  let nested := found.filter fun (file, _, _) => file.startsWith "infra/" || file.startsWith "examples/"
+  let nested := found.filter fun (file, _, _) => file.startsWith ".github/runners/" || file.startsWith "examples/"
   return [
     ("lint links: a path in a Lean comment is checked, and one in a string literal is not",
       lean == [("Lanes/C.lean", 2, "`Lanes/Ghost.lean` does not exist"),
@@ -76,8 +112,8 @@ def linkTests (root : System.FilePath) : IO (List (String × Bool)) := do
         ("examples/app/App/Main.lean", 1, "`App/Lost.lean` does not exist")]),
     ("lint links: every README is checked, and an example's may name its package's files",
       nested.filter (·.1.endsWith ".md")
-        == [("examples/app/README.md", 1, "`App/Gone.lean` does not exist"),
-          ("infra/README.md", 1, "`Lanes/Gone.lean` does not exist")]),
+        == [(".github/runners/README.md", 1, "`Lanes/Gone.lean` does not exist"),
+          ("examples/app/README.md", 1, "`App/Gone.lean` does not exist")]),
     ("lint links: a missing path is reported, at its file and line, and one in braces by name",
       found.filter (fun (file, _, _) => file.endsWith ".md"
         && (!file.contains '/' || file.startsWith "docs/")) == [("README.md", 3, "`Lanes/Gone.lean` does not exist"),
@@ -356,10 +392,11 @@ def tests : IO (List (String × Bool)) := do
   let seventh ← Tests.Live.scratch "lint"
   let eighth ← Tests.Live.scratch "lint"
   let ninth ← Tests.Live.scratch "lint"
+  let tenth ← Tests.Live.scratch "lint"
   try
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
-      ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth)
+      ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
         && Generated.withCommas 1000000 == "1,000,000"),
@@ -375,7 +412,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end Tests.Lint

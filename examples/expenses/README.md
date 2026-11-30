@@ -34,7 +34,7 @@ bags.
 
 **The balances last only until the process restarts.** A group is an actor, and an actor's state
 is a cache of its process (rule 3.10). An application whose data must outlive the process keeps
-it in PostgreSQL, as `examples/todo-db` and `examples/rookery` do. This one stays in memory so
+it in PostgreSQL, as `examples/counter` and `examples/rookery` do. This one stays in memory so
 that it shows Mathlib in an application's proofs and nothing else.
 
 ## The claims

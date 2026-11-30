@@ -19,6 +19,10 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
   and checksum.
 - `trusted-size` (rule 5.5): a file that `TRUSTED.md` lists as `` `path`, N lines `` has `N`
   lines, so trusted code cannot grow without the list changing; `--fix` rewrites the counts.
+- `trusted-total`: the number before `` lines as `lake exe lanes stats` prints it `` in
+  `README.md` is the trusted lines `lanes stats` counts, to the nearest thousand; `--fix`
+  rewrites it. A README that names
+  `lake exe lanes stats` with no total before it, on one line, is a finding.
 - `layering` (rule 1.6): files that import Mathlib or CSLib (which an application may use for
   its own proofs, and Lanes does not) or a proof module (`Lanes.Semantics`,
   `App.Proofs`) live in a proof directory, one named `…Proofs` included, or are named
@@ -357,11 +361,12 @@ def relativeTo (root file : System.FilePath) : String :=
   (file.toString.dropPrefix (root.toString ++ "/")).toString
 
 /-- The Markdown files whose citations are checked: those at the root and under `docs/`, and
-every `README.md`; but not what a build keeps under a `.lake/`. -/
+every `README.md`, `.github/`'s included; but not what a build keeps under a `.lake/`. -/
 def citingDocs (root : System.FilePath) : IO (List String) := do
   let top ← Generated.markdownIn root
   let nested ← root.walkDir fun dir =>
-    return !(dir.fileName.getD "").startsWith "."
+    let name := dir.fileName.getD ""
+    return !name.startsWith "." || name == ".github"
   let below := nested.toList.filterMap fun file =>
     let relative := relativeTo root file
     if file.extension == some "md" && relative.contains '/'

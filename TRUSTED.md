@@ -310,13 +310,14 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 263 lines
+`Lanes/Web/IO/Client.lean`, 285 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
     the connection, which an attacker can cause.
-  - A call given up on leaves no socket and no task behind. This rests on `close` failing the
-    read still pending, which is `Std`'s.
+  - A call given up on leaves no socket, task or thread behind. Each call reads its response on
+    a thread of its own, blocked on one read at a time. This rests on `close` failing the read
+    still pending, which is `Std`'s.
 - **Not tested:** A connection that never opens.
 
 ### A deadline on network work
@@ -654,7 +655,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 274 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 271 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 576 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 102 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
@@ -836,7 +837,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 `Lanes/Services/Sqlite/IO/Database.lean`, 259 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
-  URL (`examples/todo-db` chooses it so; what `lanes new` writes refuses it): its connections,
+  URL (`Tests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,
   each attempt on a free one on a thread of its own, its start, its calls and its ids.
 - **Trusted:**
   - A connection is given back only once its attempt has ended, so no two attempts share one. A

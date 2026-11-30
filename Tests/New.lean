@@ -14,7 +14,7 @@ namespace Tests.New
 open Lanes.Cli.New
 
 def requires (source : Source) : String :=
-  (fill "counter" source (include_str "../templates/app/lakefile.toml.tmpl")).splitOn
+  (fill "counter" source (include_str "../LanesCli/templates/app/lakefile.toml.tmpl")).splitOn
     "[[lean_lib]]" |>.head!
 
 def tests : IO (List (String × Bool)) := do

@@ -159,7 +159,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The HTTP client reads a response a server writes at its last byte and not before, and writes its own framing headers and no caller's. proved: `Lanes.Http.Response.read_wire`, `Lanes.Http.Request.fields_framing`
 - What the HTTP client remembers of a response that is not whole stays true of its bytes as more arrive: how far it looked for the end of a head or a trailer, where a body with a length ends, and where the next chunk starts. With it the client is answered what reading the bytes from their start answers. Within `maxResponseBytes` it reads them from their start exactly when that needs no more. proved: `Lanes.Http.Response.Seen.holds_start`, `Lanes.Http.Response.resume_holds`, `Lanes.Http.Response.resume_read`, `Lanes.Http.Response.look_more_iff`. trusts: "The HTTP client adapter's handler"
 - In whatever pieces a response arrives, at each piece the HTTP client is answered what reading all the bytes so far from their start answers. proved: `Lanes.Http.Response.Reader.receive_read`. tested: `Tests/HttpClient.lean`. trusts: "The HTTP client adapter's handler"
-- The client's reader, which is pure, does not read a response again from its start as its bytes arrive: a head, a body with a length, a chunked body or a trailer received a byte at a time costs it time linear in its bytes. On a live socket each piece also copies the bytes received before it (issue #522). tested: `Tests/HttpPieces.lean`, `Tests/HttpClient.lean`
+- The client's reader, which is pure, does not read a response again from its start as its bytes arrive: a head, a body with a length, a chunked body or a trailer received a byte at a time costs it time linear in its bytes. On a live socket the bytes received are kept on the reading thread and not copied at each piece: a response of 32 MiB takes under 6 times one of 8 MiB, or 150 ms. tested: `Tests/HttpPieces.lean`, `Tests/HttpClient.lean`. trusts: "The HTTP client adapter's handler"
 - A request always sent under one idempotency key has at most one effect in every run a model of a service behind keys allows. proved: `Lanes.Idempotent.at_most_once`
 - In the models of services a call is answered at most once, an event delivered at most `maxDeliveries` times, and a get of an object or a cached value answered only with one sent under its key. proved: `Lanes.Rpc.answered_le_called`, `Lanes.Events.deliveries_le`, `Lanes.ObjectStore.read_sent`, `Lanes.Cache.read_sent`
 - The clock adapter gives a time never earlier than one given before, nor than the floor it was started with. trusted: "The clock adapter's handler". tested: `Tests/Clock.lean`
@@ -600,7 +600,11 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## To-do list
 
-- Every transaction keeps a user's to-dos unique by title and to-dos unique by id, so every database the store model allows after every run does. proved: `TodoDb.preserves`, `TodoDb.unique_always`. trusts: "Models of external services"
+The to-do list is a fixture of the root tests (`Tests/Fixtures/Todo.lean`).
+
+- With an add that does not look first, a lost answer and a retry store a title twice, and the checker finds it. checked: `Tests/Todo.lean`
+- The same program runs on SQLite as a `sqlite:` URL chooses it (`Db.Choice.of`): on a file, again on its next life, and in memory. tested: `Tests/Sqlite/Todo.lean`
+- Every transaction keeps a user's to-dos unique by title and to-dos unique by id, so every database the store model allows after every run does. proved: `Tests.Fixtures.Todo.preserves`, `Tests.Fixtures.Todo.unique_always`. trusts: "Models of external services"
 
 ## Uploads
 

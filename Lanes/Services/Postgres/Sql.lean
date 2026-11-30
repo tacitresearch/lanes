@@ -355,13 +355,13 @@ def answer : (o : Op) → Rows → Option o.Ret
     match r.rows with
     | [] => some none
     | [row] => (decodeRow t row).map some
-    | _ => none
+    | _ :: _ :: _ => none
   | .scan s, r => if r.rows.length ≤ s.limit then r.rows.mapM (decodeRow s.table) else none
   | .insert .., r | .update .., r | .upsert .., r | .delete .., r =>
     match r.rows with
     | [] => some false
     | [_] => some true
-    | _ => none
+    | _ :: _ :: _ => none
 
 def sqlstate (fields : List Field) : String :=
   ((fields.find? (·.code == 'C'.toNat.toUInt8)).map (·.value)).getD ""
@@ -404,6 +404,13 @@ def classify : Reply → Verdict
   | .unknown | .stale _ | .refused .notReady | .refused .busy => .dropped
   | .tooLarge | .refused .invalid => .error "54000"
   | .committed | .rolledBack => .error ""
+
+/-- The rows of a reply to a statement sent alone, outside an attempt; `none` for every other
+verdict, which the caller reports with the reply. -/
+def rowsOf (r : Reply) : Option Rows :=
+  match classify r with
+  | .rows rows => some rows
+  | .conflict | .dropped | .error _ => none
 
 /-- How an attempt goes on after the reply to an operation's statement, sent alone or with
 `BEGIN`: the operation's answer, or how the attempt ends. -/

@@ -209,6 +209,18 @@ def vectorTests : List (String × Bool) :=
         && Table.answer .commit .committed == .committed && Table.answer .commit .rolledBack == .failed
         && Table.answer .commit .unknown == .unknown && Table.answer .rollback .rolledBack == .ok
         && Table.answer .begin (rows []) == .ok && Table.answer (.write 1 "a") (.refused .busy) == .failed
+        && Table.answer (.read 1) (rows [[none]]) == .failed && Table.answer (.read 1) (rows [[]]) == .failed
+        && Table.answer (.read 1) (rows [[some "x", some "y"]]) == .failed
+        && Table.answer (.append "a") (rows []) == .failed && Table.answer (.append "a") (rows [[none]]) == .failed
+        && Table.answer (.append "a") (rows [[]]) == .failed
+        && Table.answer (.append "a") (rows [[some "9", some "x"]]) == .failed
+        && Table.answer (.append "a") (rows [[some "9"], [some "10"]]) == .failed
+        && Table.answer (.append "a") (rows [[some "nine"]]) == .failed
+        && Table.answer .commit (rows []) == .failed && Table.answer .commit (.stale []) == .failed
+        && Table.answer .rollback (rows []) == .ok && Table.answer .rollback .committed == .ok
+        && Table.answer .rollback (.stale []) == .ok
+        && ([.begin, .read 1, .scan, .write 1 "a", .insert 1 "a", .delete 1, .append "a"] : List (Store.Op Nat String)).all
+          (fun op => [Reply.committed, .rolledBack, .stale []].all (Table.answer op · == .failed))
         && scanRows [[some "1", none]] == none),
     ("postgres: a transaction is over after commit, rollback, a failure or no answer",
       Table.over .commit .committed && Table.over .rollback .ok && Table.over (.read 1) .failed

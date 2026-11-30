@@ -24,7 +24,7 @@ lake build --wfail         # the library, warnings as errors (as CI builds it)
 lake test                  # pure tests and live runtime tests, about two minutes
 lake exe lanesCheck        # larger model checks, random runs and the scale benchmark, about 20 s: run once, never in a loop
 lake exe lanes lint        # the checks below, and that generated files are up to date
-lake exe lanes lint --fix  # rewrite the generated files: TRUSTED.md's line counts, the seams' baseline
+lake exe lanes lint --fix  # rewrite the generated files: TRUSTED.md's line counts, the README's total, the seams' baseline
 lake exe lanes stats       # the total no file holds: trusted lines
 ```
 
@@ -78,7 +78,7 @@ build output, by hard links from `.lake/build`.
   embedded file is an `input_dir` or `input_file` target that the module's library `needs`
   (`lakefile.lean`). A new `include_str` adds its file the same way.
 
-### After editing `templates/`
+### After editing `LanesCli/templates/`
 
 1. Run `lake build lanes`.
 2. Write `examples/counter` again: move it aside, run `lake exe lanes new counter --dir
@@ -97,6 +97,8 @@ Lint reads only text.
   `TRUSTED.md` lists with a line count, or, for C vendored as released, as third-party with its
   version and SHA-256.
 - `trusted-size`: each trusted file has the line count `TRUSTED.md` gives.
+- `trusted-total`: the README's trusted-line total is the number `lanes stats` prints, to the
+  nearest thousand.
 - `layering`: rule 1.6.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
   `README.md` and the comments of every Lean file.
@@ -552,8 +554,11 @@ independent changes disjoint files; keep it that way.
 - Type no count: the line counts in `TRUSTED.md` are written by `lake exe lanes lint --fix`. It
   also lowers the counts in `LanesCli/seams-baseline.txt`; a person adds the entry of a new file.
   Each generated line is about one file, and no committed file holds a total over the
-  repository, so two branches that change different files merge without a conflict. A conflict
-  in a generated line is resolved by taking either side and running it.
+  repository, so two branches that change different files merge without a conflict. The one
+  exception is the README's trusted-line total, rounded to the nearest thousand, which `lint
+  --fix` writes so that a reader sees the size of what is not proved; the rounding keeps most
+  changes to trusted files from moving it. A conflict in a generated line, that total included,
+  is resolved by taking either side and running `lint --fix`.
 
 ## Docs
 
