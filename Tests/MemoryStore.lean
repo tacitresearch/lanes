@@ -137,7 +137,25 @@ def served : IO (List (String × Bool)) := do
   let addedOnThreads ← get onThreads "add"
   let tally := (← counts.read).get "add"
   offloaded.stop.block
+  -- A driver of the test's: a call reaches it, and not the store's calls.
+  let viaDriver ← IO.mkRef 0
+  let recording : Cores.Backend _ _ := fun seat => return {
+    call := fun c => do
+      viaDriver.modify (· + 1)
+      seat.reply { id := c.id, result := .unknown }
+    ready := fun _ _ => pure ()
+    tick := pure ()
+    wakeAt := pure none
+    stop := pure () }
+  let driven ← (serveCalls asks calls (.ok { backend := recording }) { port := 0, cores := 1 }).block
+  let some onDriver := driven.port | return [("memory store: the server reports its port", false)]
+  discard <| get onDriver "add"
+  driven.stop.block
+  let throughDriver := (← viaDriver.get) == 1 && driven.offloaded.isNone
+    && ((← counts.read).get "add").calls == tally.calls
   return [
+    ("memory store: a program whose store gives a driver is served by it, not on offload threads",
+      throughDriver),
     ("memory store: served on loops, a core each",
       loops.cores == 2 && loops.offloaded.isNone && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
     ("memory store: its calls served on offload threads are calls of the same store",
