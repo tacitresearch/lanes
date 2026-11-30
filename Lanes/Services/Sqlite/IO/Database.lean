@@ -17,9 +17,12 @@ database in memory (`:memory:`). It decides nothing (rule 3.9): what is sent is
 again is `Retry.next`'s, and which ids a call has is `Ids.Supply`'s.
 
 - **Threads.** SQLite's calls block, so an attempt takes a free connection, which no other
-  attempt holds until it is given back, and runs on a thread of its own. A call waits for a
-  connection without holding a thread, and is answered `unavailable` when `waiting_max` attempts
-  wait already. A database in memory has one connection: each connection to `:memory:` is a
+  attempt holds until it is given back, and runs off the thread that asked. On tasks it runs on
+  a thread of its own, and a call waits for a connection without holding a thread, answered
+  `unavailable` when `waiting_max` attempts wait already. On a core's loop it runs on one of the
+  server's offload threads (`Cores.Seat.offload`), within `offload_max` and a deadline of
+  `requestTimeout_ms` from its own start, and waits there for a connection of the pool while
+  every one is held. A database in memory has one connection: each connection to `:memory:` is a
   database of its own.
 - **`start`** runs, in one `BEGIN IMMEDIATE` transaction, the migrations not yet run, each
   recorded with the hash of its text, and for a database in memory the program's tables not
@@ -28,7 +31,9 @@ again is `Retry.next`'s, and which ids a call has is `Ids.Supply`'s.
   the file's (`Store.tablesDiff`), and refuses a program on any difference, or whose calls take
   more ids than a block.
 - **Calls** run as PostgreSQL's driver runs them: one context, attempts tried again as
-  `Retry.next` says after `Retry.backoff_ms`. `loops` refuses, so they run on tasks.
+  `Retry.next` says after `Retry.backoff_ms`. On a loop the core waits out the backoff, holding
+  no thread, and how an attempt off the core ended is `Offloaded.classify`'s: one whose deadline
+  passed or whose server stopped may still run, so it is `unknown` and not tried again.
 - **Ids** come from `lanes_ids`, a block at a time, in a transaction of their own (`Store.take`),
   so a file gives no id twice in any of its lives. A database in memory begins at random below
   `Memory.begin_max` blocks of `Memory.block`, as the store in memory does.
@@ -44,7 +49,8 @@ open Std.Async Lanes.Db
 structure Config where
   /-- Connections to a file. `:memory:` has one. -/
   connections : Nat := 4
-  /-- Attempts waiting for a connection, past which a call is answered `unavailable`. -/
+  /-- On tasks, attempts waiting for a connection, past which a call is answered `unavailable`.
+  On loops the server's `offload_max` bounds them. -/
   waiting_max : Nat := 1024
   /-- How long a statement waits for a lock another connection holds. -/
   busy_ms : UInt32 := 5000
@@ -102,19 +108,13 @@ def «open» (path : String) (migrations : List (String × String) := []) (count
     else pure 1
   return { path, cfg, migrations, counts, free, waiting := ← IO.mkRef 0, supply := ← IO.mkRef {}, first }
 
-/-- Run `job` on a free connection, on a thread of its own; `none` if `waiting_max` jobs wait
-already, or it threw. A job that threw may leave a transaction open: its connection is rolled
-back and given back if that ends it. Otherwise a file's connection is replaced by a new one, if
-one can be opened, so the database never runs out of connections; a database in memory keeps
-its one connection, which is the database, and its later calls fail. -/
-def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (Option α) := do
-  let admitted ← db.waiting.modifyGet fun n => if n < db.cfg.waiting_max then (true, n + 1) else (false, n)
-  if !admitted then return none
-  let taken ← await (← db.free.recv)
-  db.waiting.modify (· - 1)
-  let some s := taken | return none
-  let result ← await (← IO.asTask (prio := .dedicated) (job s))
-  -- Given back only once the job has ended, so that no two attempts share a connection.
+/-- What `job`, which held connection `s` alone, gave; `none` if it threw. A job that threw may
+leave a transaction open: its connection is rolled back and given back if that ends it.
+Otherwise a file's connection is replaced by a new one, if one can be opened, so the database
+never runs out of connections; a database in memory keeps its one connection, which is the
+database, and its later calls fail. -/
+def giveBack {α : Type} (db : Database) (s : Session) (result : Except IO.Error α) :
+    BaseIO (Option α) := do
   match result with
   | .ok a =>
     discard <| db.free.trySend s
@@ -129,6 +129,23 @@ def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (
       | .ok fresh => discard <| db.free.trySend fresh
       | .error _ => discard <| db.free.trySend s
     return none
+
+/-- Run `job` on a free connection, on a thread of its own; `none` if `waiting_max` jobs wait
+already, or it threw (`giveBack`). -/
+def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (Option α) := do
+  let admitted ← db.waiting.modifyGet fun n => if n < db.cfg.waiting_max then (true, n + 1) else (false, n)
+  if !admitted then return none
+  let taken ← await (← db.free.recv)
+  db.waiting.modify (· - 1)
+  let some s := taken | return none
+  -- Given back only once the job has ended, so that no two attempts share a connection.
+  db.giveBack s (← await (← IO.asTask (prio := .dedicated) (job s)))
+
+/-- Run `job` on a free connection on this thread, waiting while every one is held: an attempt
+an offload thread of a core runs. `none` if it threw (`giveBack`). -/
+def onConnectionHere {α : Type} (db : Database) (job : Session → IO α) : BaseIO (Option α) := do
+  let some s ← db.free.sync.recv | return none
+  db.giveBack s (← (job s).toBaseIO)
 
 def count {Q : Type} (db : Database) (kind : Q → String) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := db.counts then c.count (kind q) f
@@ -154,24 +171,37 @@ def attempts {A : Type} (db : Database) (query : Bool) (t : Txn A)
     Std.Async.sleep (.ofNat (Retry.backoff_ms db.cfg.backoff_ms db.cfg.backoffMax_ms n jitter))
   return .failed .unavailable
 
-/-- The first of `n` ids no other call is given; `none` if no block could be taken. -/
-def draw (db : Database) (n : Nat) : Async (Option Nat) := do
-  if n = 0 then return some 0
-  if let some first ← db.supply.modifyGet (·.take 1 n) then return some first
-  match ← db.attempts false (Store.take db.cfg.block) with
-  | .committed first =>
+/-- The first of `n` ids no other call is given, of a block the supply holds; `none` if it
+holds none with `n` left. -/
+def held (db : Database) (n : Nat) : BaseIO (Option Nat) :=
+  if n = 0 then pure (some 0) else db.supply.modifyGet (·.take 1 n)
+
+/-- The first of `n` ids, of the block `Store.take` gave, the rest of it held; `none` if no block
+was taken. -/
+def taken (db : Database) (n : Nat) : Result Nat → BaseIO (Option Nat)
+  | .committed first => do
     db.supply.modify (·.refill 1 first db.cfg.block n)
     return some first
   | .failed _ | .unknown => return none
 
-/-- A call's context; `none` if no ids could be drawn, or 8 random bytes could not be read. -/
-def context (db : Database) (ids : Nat) : Async (Option (Handler.Ctx ids)) := do
-  let some first ← db.draw ids | return none
+/-- The first of `n` ids no other call is given; `none` if no block could be taken. -/
+def draw (db : Database) (n : Nat) : Async (Option Nat) := do
+  if let some first ← db.held n then return some first
+  db.taken n (← db.attempts false (Store.take db.cfg.block))
+
+/-- A call's context at `now_ms`, of its first id and 8 random bytes; `none` if they could not be
+read. -/
+def contextAt (ids first now_ms : Nat) : BaseIO (Option (Handler.Ctx ids)) := do
   match ← (IO.getRandomBytes 8).toBaseIO with
   | .ok bytes =>
     let seed := bytes.foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
-    return some (Ids.context { now_ms := ← Log.wallMs, seed } first ids)
+    return some (Ids.context { now_ms, seed } first ids)
   | .error _ => return none
+
+/-- A call's context; `none` if no ids could be drawn, or 8 random bytes could not be read. -/
+def context (db : Database) (ids : Nat) : Async (Option (Handler.Ctx ids)) := do
+  let some first ← db.draw ids | return none
+  contextAt ids first (← Log.wallMs)
 
 def call {Q A : Type} (db : Database) (p : Program Q A) (q : Q) : Async (Result A) := do
   db.count p.kind q (·.called)
@@ -246,12 +276,105 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
   | .committed () => return .ok { call := db.call p }
   | .failed _ | .unknown => return .error ["the source of ids could not be made"]
 
+/-! ## On a core's loop -/
+
+/-- An attempt from `request` at `stage` on a free connection on this thread, written to `ran`;
+`dropped` if it threw. The work an offload thread runs: it holds none of a core's state. -/
+def attemptHere {A : Type} (db : Database) (request : Request) (stage : Stage A)
+    (ran : IO.Ref (Attempt A)) : IO Unit := do
+  ran.set ((← db.onConnectionHere (·.attempt (.send request stage))).getD .dropped)
+
+/-- What one core holds of a database: its part of the counts, and the attempts that wait out
+their backoff, each with when it is due. Made on the core's thread and used by no other. -/
+structure Core (A : Type) where
+  db : Database
+  seat : Http.Cores.Seat A
+  counts : Option Counts
+  retries : IO.Ref (Array (Nat × BaseIO Unit))
+
+namespace Core
+
+variable {A : Type}
+
+def count {Q : Type} (core : Core A) (kind : Q → String) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
+  if let some c := core.counts then c.count (kind q) f
+
+/-- One attempt of `t`, off the core's thread, on a free connection; `ended` is told on the core's
+thread how it ended (`Offloaded.classify`). A transaction with no operation takes no connection. -/
+def attempt {B : Type} (core : Core A) (query : Bool) (t : Txn B) (ended : Attempt B → BaseIO Unit) :
+    BaseIO Unit := do
+  match Stage.begin query t with
+  | .done a => ended a
+  | .send request stage =>
+    let ran ← IO.mkRef (Attempt.dropped : Attempt B)
+    core.seat.offload (core.db.attemptHere request stage ran)
+      fun told => do ended (Offloaded.classify (← ran.get) told)
+
+/-- Attempt `n` of `t` and the `left - 1` after it, tried again as `Retry.next` says once
+`Retry.backoff_ms` has passed, each counted by `counted`; `done` is told the result. -/
+def attempts {B : Type} (core : Core A) (query : Bool) (t : Txn B) (counted : Attempt B → BaseIO Unit)
+    (done : Result B → BaseIO Unit) : (left n : Nat) → BaseIO Unit
+  | 0, _ => done (.failed .unavailable)
+  | left + 1, n => core.attempt query t fun a => do
+    counted a
+    match Retry.next core.db.cfg.attempts_max n a with
+    | some r => done r
+    | none =>
+      let jitter := match ← (IO.getRandomBytes 4).toBaseIO with
+        | .ok bytes => bytes.foldl (fun j b => 256 * j + b.toNat) 0
+        | .error _ => 0
+      let cfg := core.db.cfg
+      let due := (← core.seat.now_ms) + Retry.backoff_ms cfg.backoff_ms cfg.backoffMax_ms n jitter
+      core.retries.modify (·.push (due, core.attempts query t counted done left (n + 1)))
+
+/-- The first of `n` ids no other call is given, held or of a block taken off the core's thread;
+`done` is told it, or `none` if no block could be taken. -/
+def draw (core : Core A) (n : Nat) (done : Option Nat → BaseIO Unit) : BaseIO Unit := do
+  if let some first ← core.db.held n then return ← done (some first)
+  core.attempts false (Store.take core.db.cfg.block) (fun _ => pure ())
+    (fun r => do done (← core.db.taken n r)) core.db.cfg.attempts_max 0
+
+def call {Q : Type} (core : Core A) (p : Program Q A) (c : Call Q) : BaseIO Unit := do
+  core.count p.kind c.request (·.called)
+  let finish := fun (result : Result A) => do
+    core.count p.kind c.request (·.ended result)
+    core.seat.reply { id := c.id, result }
+  core.draw p.handler.ids fun drawn => do
+    let some first := drawn | finish (.failed .unavailable)
+    let some ctx ← contextAt p.handler.ids first (← core.seat.wall_ms) | finish (.failed .unavailable)
+    core.attempts (p.queries c.request).isSome (p.handler.txnAt ctx c.request)
+      (fun a => core.count p.kind c.request (·.attempted a)) finish core.db.cfg.attempts_max 0
+
+/-- The attempts whose backoff has passed are made. -/
+def tick (core : Core A) : BaseIO Unit := do
+  let now ← core.seat.now_ms
+  let due ← core.retries.modifyGet (·.partition (·.1 ≤ now))
+  for (_, retry) in due do retry
+
+def wakeAt (core : Core A) : BaseIO (Option Nat) := do
+  return (← core.retries.get).foldl (fun earliest (due, _) => some (min (earliest.getD due) due)) none
+
+end Core
+
+/-- Each core runs its calls' attempts off its thread (`Core`). -/
+def backend {Q A : Type} (db : Database) (p : Program Q A) : Http.Cores.Backend Q A := fun seat => do
+  let core : Core A := { db, seat, counts := ← db.counts.mapM (·.part), retries := ← IO.mkRef #[] }
+  return {
+    call := core.call p
+    ready := fun _ _ => pure ()
+    tick := core.tick
+    wakeAt := core.wakeAt
+    stop := core.retries.set #[] }
+
+def loops {Q A : Type} (db : Database) (p : Program Q A) : Except String (Http.Loops p) :=
+  if p.handler.ids ≤ db.cfg.block then .ok { backend := db.backend p } else .error (db.tooManyIds p)
+
 end Database
 
 instance : Http.WebStore Database where
   lifetime db := if Database.memory db.path then .process else .durable
   start db p := db.start p
-  loops _ _ := .error "SQLite's calls block a thread: they run on tasks, each attempt on a thread of its own"
+  loops db p := db.loops p
   metrics db := match db.counts with
     | some c => c.metrics
     | none => pure []

@@ -6,12 +6,14 @@ import Lanes.Services.Sqlite.IO.Database
 import Lanes.Lib.Crypto.Digest
 import Tests.MemoryStore
 import Tests.Oracle.Service.Db
+import Tests.Live
 
 /-!
 SQLite as `main` chooses it (`Lanes/Services/Sqlite/IO/Database.lean`): the tables it makes,
 migrates and refuses, its lifetime, its ids over two databases on one file and over two lives of
-a file, what a writer holding the file's lock does to its calls, and its calls served over HTTP
-on tasks.
+a file, what a writer holding the file's lock does to its calls, its calls served over HTTP on
+loops, in this process and in an application's (`Tests/SqliteChildMain.lean`), and how an attempt
+off a core ended (`Offloaded.classify`).
 -/
 
 namespace Tests.Sqlite.Store
@@ -103,7 +105,7 @@ def tables : IO (List (String × Bool)) := do
       | _ => false),
     ("sqlite store: an empty path is refused", emptyPath),
     ("sqlite store: a program whose calls take more ids than a block is refused", refused tooMany),
-    ("sqlite store: its calls are not served on loops", (WebStore.loops memory program) matches .error _) ]
+    ("sqlite store: its calls are served on loops", (WebStore.loops memory program) matches .ok _) ]
 
 def marksProgram : Program Unit (List Int64 × Bool) := { schema := [marks], handler := mark }
 
@@ -175,20 +177,125 @@ def locked : IO (List (String × Bool)) := do
     ("sqlite store: once the lock is let go the call commits", after == .committed 1),
     ("sqlite store: what a life of a file committed, the next reads", kept == .committed 1) ]
 
+/-- `n` requests for `path` at once, each on a connection of its own. -/
+def atOnce (port : UInt16) (path : String) (n : Nat) : IO (List (Nat × String)) := do
+  let tasks ← (List.range n).mapM fun _ => IO.asTask (prio := .dedicated) (get port path)
+  tasks.mapM fun t => IO.ofExcept t.get
+
+/-- The answers of `adds` adds at once after `before`: each `200` with a count of its own, from
+`before + 1` to `before + adds`. -/
+def countedOnce (answers : List (Nat × String)) (before adds : Nat) : Bool :=
+  answers.all (·.1 == 200)
+    && (answers.filterMap (·.2.toNat?)).mergeSort (· ≤ ·) == (List.range adds).map (· + before + 1)
+
 def served : IO (List (String × Bool)) := do
   let counts ← Counts.new
   let store ← Sqlite.Database.open ":memory:" (counts := some counts)
-  let .ok running ← (serveProgram asks store program { port := 0, cores := 2 }).block
+  let .ok running ← (serveProgram asks store program { port := 0, cores := 2, offloadThreads := 2 }).block
     | return [("sqlite store: it is served", false)]
   let some port := running.port | return [("sqlite store: the server reports its port", false)]
   let added ← get port "add"
   let read ← get port "read"
+  let adds ← atOnce port "add" 32
+  let readAll ← get port "read"
   let tally := (← counts.read).get "add"
   running.stop.block
   return [
-    ("sqlite store: served on tasks, a call each request",
-      (running.served matches .tasks _) && added == (200, "1") && read == (200, "1")),
-    ("sqlite store: its calls are counted", tally.calls == 1 && tally.committed == 1) ]
+    ("sqlite store: served on loops, a core each, a call each request",
+      running.served == .loops 2 && added == (200, "1") && read == (200, "1")),
+    ("sqlite store: 32 adds at once on loops, on its one connection in memory, each commit once",
+      countedOnce adds 1 32 && readAll == (200, "33")),
+    ("sqlite store: its calls on loops are counted, by every core",
+      tally.calls == 33 && tally.committed == 33) ]
+
+/-- The program on a file, its counts, served on loops as `cfg` and `config` say. -/
+def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
+    IO (Option (String × Counts × Running)) := do
+  let path ← tempFile name
+  let counts ← Counts.new
+  let store ← Sqlite.Database.open path [("0001_counts.sql", migration Tests.Contract.counts.table)]
+    (counts := some counts) (cfg := cfg)
+  match ← (serveProgram asks store program config).block with
+  | .ok running => return some (path, counts, running)
+  | .error _ => return none
+
+/-- On loops, a call that meets another writer's lock is tried again once its backoff has
+passed, holding no thread, and commits once the lock is let go. -/
+def retriedOnLoops : IO (List (String × Bool)) := do
+  let some (path, counts, running) ← onLoops "retried.db"
+      { busy_ms := 0, attempts_max := 50, backoff_ms := 20, backoffMax_ms := 40 }
+      { port := 0, cores := 2 }
+    | return [("sqlite on loops, retried: it is served", false)]
+  let port := running.port.getD 0
+  let holder ← Sqlite.Session.open path 0
+  discard <| holder.exec (.begin false)
+  let added ← IO.asTask (prio := .dedicated) (get port "add")
+  IO.sleep 300
+  discard <| holder.exec .rollback
+  let added ← IO.ofExcept added.get
+  let read ← get port "read"
+  let tally := (← counts.read).get "add"
+  running.stop.block
+  return [
+    ("sqlite on loops: a call that meets another writer's lock is tried again after its backoff, and commits once it is let go",
+      added == (200, "1") && read == (200, "1") && 1 < tally.attempts && tally.conflicts + 1 == tally.attempts
+        && tally.committed == 1) ]
+
+/-- On loops, an attempt still waiting for another writer's lock when its request's deadline
+passes is `unknown` and not tried again: once the lock is let go it commits, once. -/
+def expiredOnLoops : IO (List (String × Bool)) := do
+  let some (path, counts, running) ← onLoops "expired.db" { busy_ms := 5000 }
+      { port := 0, cores := 2, gate := { requestTimeout_ms := 300 } }
+    | return [("sqlite on loops, expired: it is served", false)]
+  let port := running.port.getD 0
+  let holder ← Sqlite.Session.open path 0
+  discard <| holder.exec (.begin false)
+  let added ← get port "add"
+  IO.sleep 300
+  discard <| holder.exec .rollback
+  -- The attempt that waited takes the lock as it is let go; the read waits for its commit.
+  IO.sleep 300
+  let read ← get port "read"
+  let tally := (← counts.read).get "add"
+  running.stop.block
+  return [
+    ("sqlite on loops: an attempt past its request's deadline is answered 504, is unknown, is not tried again, and commits once",
+      added.1 == 504 && read == (200, "1") && tally.attempts == 1 && tally.unknown == 1) ]
+
+/-- A program on a file served by `lanesSqliteChild`, as an application serves it: it says on
+standard error that it serves on loops, and answers adds at once, each committed once. -/
+def child : IO (List (String × Bool)) := Tests.Live.safely "sqlite child" do
+  let path ← tempFile "child.db"
+  let child ← IO.Process.spawn {
+    cmd := ((← IO.appPath).parent.getD "." / "lanesSqliteChild").toString
+    args := #[path], stdin := .piped, stdout := .piped, stderr := .piped }
+  let served ← Tests.Live.lineWithin child.stderr 60000
+  let some port := ((← Tests.Live.lineWithin child.stdout 60000).dropPrefix? "listening ").bind
+      (·.toString.toNat?) |
+    child.kill
+    return [(s!"sqlite child: says the port it listens on (standard error: {served})", false)]
+  let adds ← atOnce port.toUInt16 "add" 64
+  let read ← get port.toUInt16 "read"
+  -- Its standard input is closed as the handle is let go of.
+  let (_, child) ← child.takeStdin
+  let code ← Tests.Live.exitWithin child 30000
+  return [
+    (s!"sqlite child: an application on SQLite says it is served on loops: {served}",
+      served == "lanes: serving on 2 loops"),
+    ("sqlite child: 64 adds at once on a file, through two offload threads and its pool, each commit once",
+      countedOnce adds 0 64 && read == (200, "64")),
+    ("sqlite child: it stops when told", code == some 0) ]
+
+/-- What an attempt off a core is taken to have ended as, by what the core was told of it. -/
+def classified : List (String × Bool) :=
+  let ran : Attempt Nat := .committed 7
+  [ ("sqlite offloaded: an attempt that ran to its end ended as it ran",
+      Sqlite.Offloaded.classify ran (.done ()) == ran
+        && Sqlite.Offloaded.classify (.conflict : Attempt Nat) (.done ()) == .conflict),
+    ("sqlite offloaded: one that threw or was refused a thread is dropped, and tried again",
+      Sqlite.Offloaded.classify ran .failed == .dropped && Sqlite.Offloaded.classify ran .refused == .dropped),
+    ("sqlite offloaded: one past its deadline or at the stop may still run: unknown, not tried again",
+      Sqlite.Offloaded.classify ran .expired == .unknown && Sqlite.Offloaded.classify ran .stopped == .unknown) ]
 
 def recordedIn (db : Sqlite.Database) : IO (Option (Array (Array Sqlite.Value))) := do
   match ← (db.onConnection fun s => s.exec (.statement { sql := "SELECT name, sha256 FROM lanes_migrations ORDER BY name" })).block with
@@ -248,6 +355,6 @@ def hashes : IO (List (String × Bool)) := do
         && Sqlite.Store.hashColumn #[#[.int 2]] == none) ]
 
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← locked) ++ (← served) ++ (← hashes)
+  return (← tables) ++ (← ids) ++ (← locked) ++ (← served) ++ (← retriedOnLoops) ++ (← expiredOnLoops) ++ (← child) ++ (← hashes) ++ classified
 
 end Tests.Sqlite.Store
