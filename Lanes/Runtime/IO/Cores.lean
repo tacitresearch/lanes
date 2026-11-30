@@ -56,7 +56,9 @@ asked of it, its wake, and the counts it publishes at the end of each turn. -/
 structure Lane (sys : System σ) where
   inbox : Mailbox (Post σ)
   asks : IO.Ref (List ((i : σ.Id) × IO.Promise (sys.State i)))
-  parker : Parker
+  /-- Tells the core's thread there is something for it: a parker's unpark, or a write to a pipe
+  its loop waits for. -/
+  wake : BaseIO Unit
   /-- Messages posted to other cores, posts drained, pending timers, and whether the core has
   work left: written by the core at the end of each turn, read by `idle`. -/
   posted : IO.Ref Nat
@@ -85,6 +87,40 @@ structure Shared (sys : System σ) where
 
 def Shared.lane (sh : Shared sys) (c : Nat) : Option (Lane sys) :=
   sh.lanes[c]?
+
+/-- What every core of `sys` shares, a core for each of `wakes`, actor `i` on core `home i`
+(counted round). -/
+def Shared.new (sys : System σ) (config : Config) (home : σ.Id → Nat)
+    (wakes : Array (BaseIO Unit)) : IO (Shared sys) := do
+  let cores := max 1 wakes.size
+  let plan : Plan σ :=
+    { home := (fun i => home i % cores), inbox_max := config.inbox_max, mail_max := config.mail_max }
+  let lanes ← wakes.mapM fun wake => do
+    return ({ inbox := ← Mailbox.new plan.bounds wake, asks := ← IO.mkRef [], wake
+              posted := ← IO.mkRef 0, drained := ← IO.mkRef 0, timers := ← IO.mkRef 0
+              busy := ← IO.mkRef true } : Lane sys)
+  let recording ← if config.record then some <$> IO.mkRef #[] else pure none
+  return { plan, lanes, sending := ← Std.BaseSharedMutex.new, recording
+           accepted := ← IO.mkRef 0, stopping := ← IO.mkRef false, offering := ← IO.mkRef 0
+           ending := ← IO.mkRef false, epoch := ← IO.monoMsNow
+           wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat }
+
+/-- Post an input from any thread to its actor's core. `false`: that core's mailbox is full, or
+the cores have stopped. -/
+def Shared.offer {sys : System σ} (sh : Shared sys) (x : σ.In) : BaseIO Bool := do
+  sh.offering.modify (· + 1)
+  -- Counted before the post, so that no core drains it before `idle` can see it was taken.
+  sh.accepted.modify (· + 1)
+  let posted ← if ← sh.stopping.get then pure .refused else
+    match sh.lane (sh.plan.home (sys.accept x).1) with
+    | some lane => lane.inbox.send .input (.input x)
+    | none => pure .refused
+  let taken := match posted with
+    | .taken _ => true
+    | .refused | .overflow => false
+  unless taken do sh.accepted.modify (· - 1)
+  sh.offering.modify (· - 1)
+  return taken
 
 /-- One core: its actors, which only its thread touches. -/
 structure Host (sys : System σ) [Hashable σ.Id] where
@@ -252,9 +288,19 @@ def turn (h : Host sys) : BaseIO Bool := do
 def wakeAt (h : Host sys) : BaseIO (Option Nat) :=
   return (← h.agenda.get).minKey?.map (·.deadline_ms)
 
+/-- An input that came to this core's thread: on its actor's core it arrives at once
+(`Cores.Step.input`); for another core it is posted (`Cores.Step.forward`). `false`: refused. -/
+def input (h : Host sys) (x : σ.In) : BaseIO Bool := do
+  if h.shared.plan.home (sys.accept x).1 == h.index then
+    h.record [.input x]
+    match sys.accept x with
+    | ⟨i, msg⟩ => h.push i (.msg none msg)
+    return true
+  else h.shared.offer x
+
 /-- The core's thread: take turns until the process stops, parking between them for at most
 the time to the next timer. On a stop it drains once more. -/
-def run (h : Host sys) : BaseIO Unit := do
+def run (h : Host sys) (parker : Parker) : BaseIO Unit := do
   repeat
     if ← h.shared.ending.get then
       h.answer
@@ -265,8 +311,8 @@ def run (h : Host sys) : BaseIO Unit := do
     match ← h.wakeAt with
     | some at_ms =>
       let now ← h.clock
-      if now < at_ms then h.lane.parker.parkAtMost (at_ms - now)
-    | none => h.lane.parker.park
+      if now < at_ms then parker.parkAtMost (at_ms - now)
+    | none => parker.park
 
 end Host
 
@@ -333,46 +379,21 @@ def start (sys : System σ) (config : Config := {}) (home : σ.Id → Nat := fun
     (onOutput : σ.Out → BaseIO Unit := fun _ => pure ()) : IO (Runtime sys) := do
   let cores := max 1 (if config.cores == 0 then
     (System.Platform.Internal.getHardwareConcurrency ()).toNat else config.cores)
-  let plan : Plan σ :=
-    { home := (fun i => home i % cores), inbox_max := config.inbox_max, mail_max := config.mail_max }
-  let lanes ← (Array.range cores).mapM fun _ => do
-    let parker ← Parker.new
-    return ({ inbox := ← Mailbox.new plan.bounds parker.unpark, asks := ← IO.mkRef []
-              parker, posted := ← IO.mkRef 0, drained := ← IO.mkRef 0
-              timers := ← IO.mkRef 0, busy := ← IO.mkRef true } : Lane sys)
-  let recording ← if config.record then some <$> IO.mkRef #[] else pure none
-  let epoch ← IO.monoMsNow
-  let wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat
-  let sh : Shared sys := {
-    plan, lanes, sending := ← Std.BaseSharedMutex.new, recording
-    accepted := ← IO.mkRef 0, stopping := ← IO.mkRef false, offering := ← IO.mkRef 0
-    ending := ← IO.mkRef false, epoch, wall }
-  let (booted, armed, outputs, events) := boot sys wall
-  if let some log := recording then log.set events.toArray
+  let parkers ← (Array.range cores).mapM fun _ => Parker.new
+  let sh ← Shared.new sys config home (parkers.map (·.unpark))
+  let (booted, armed, outputs, events) := boot sys sh.wall
+  if let some log := sh.recording then log.set events.toArray
   for out in outputs do onOutput out
-  let threads ← lanes.mapIdxM fun index lane => do
+  let threads ← sh.lanes.mapIdxM fun index lane => do
     BaseIO.asTask (prio := .dedicated) do
       let h ← host sh index config.budget onOutput lane booted armed
-      h.run
+      h.run (parkers[index]?.getD (← Parker.new))
   return { shared := sh, threads }
 
 /-- Hand over an input if its core's mailbox has room. `false`: it is full, or the cores have
 stopped. -/
-def tryInput (rt : Runtime sys) (x : σ.In) : BaseIO Bool := do
-  let sh := rt.shared
-  sh.offering.modify (· + 1)
-  -- Counted before the post, so that no core drains it before `idle` can see it was taken.
-  sh.accepted.modify (· + 1)
-  let posted ← if ← sh.stopping.get then pure .refused else
-    match sh.lane (sh.plan.home (sys.accept x).1) with
-    | some lane => lane.inbox.send .input (.input x)
-    | none => pure .refused
-  let taken := match posted with
-    | .taken _ => true
-    | .refused | .overflow => false
-  unless taken do sh.accepted.modify (· - 1)
-  sh.offering.modify (· - 1)
-  return taken
+def tryInput (rt : Runtime sys) (x : σ.In) : BaseIO Bool :=
+  rt.shared.offer x
 
 /-- Hand over an input, waiting while its core's mailbox is full. Throws once the cores have
 stopped. -/
@@ -416,7 +437,7 @@ def state (rt : Runtime sys) (i : σ.Id) : IO (sys.State i) := do
     | throw (IO.userError "lanes: no core")
   let reply ← IO.Promise.new
   lane.asks.modify (⟨i, reply⟩ :: ·)
-  lane.parker.unpark
+  lane.wake
   match ← IO.wait reply.result? with
   | some s => return s
   | none => throw (IO.userError "lanes: the cores have stopped")
@@ -434,7 +455,7 @@ def stop (rt : Runtime sys) : IO Unit := do
   rt.shared.stopping.set true
   while (← rt.shared.offering.get) != 0 do IO.sleep 0
   rt.shared.ending.set true
-  for l in rt.shared.lanes do l.parker.unpark
+  for l in rt.shared.lanes do l.wake
   for t in rt.threads do discard <| Parker.wait t
 
 end Runtime

@@ -13,7 +13,7 @@ open Lanes Bank BankWeb in
 def main (args : List String) : IO Unit := do
   let port := (args.head? >>= String.toNat?).getD 8080
   let config : Http.ServerConfig := { port := port.toUInt16 }
-  let server ← (Http.serve (bank Acct 100) bridge config).block
+  let server ← (Http.serveSystem (bank Acct 100) bridge config).block
   IO.println s!"Lanes Bank listening on http://127.0.0.1:{server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block (server.stopOnSignal 10000)

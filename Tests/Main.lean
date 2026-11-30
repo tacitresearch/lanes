@@ -39,6 +39,7 @@ import Tests.Streaming
 import Tests.Cores
 import Tests.Mailbox
 import Tests.CoresActors
+import Tests.CoresHttp
 import Tests.Reads
 import Tests.Crypto
 import Tests.Aead
@@ -157,6 +158,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
     ++ (← safely "mailbox" Tests.Mailbox.live)
     ++ (← safely "actors on cores" Tests.CoresActors.live)
+    ++ (← safely "actors on loops" Tests.CoresHttp.live)
     ++ (← safely "cores" Tests.CoresLive.live) ++ (← safely "cores stream" Tests.CoresStream.live) ++ (← safely "cores tls" Tests.CoresTls.live)
     ++ (← safely "cores offload" Tests.CoresOffload.live)
     ++ (← safely "postgres on a loop" Tests.PostgresCores.live)
@@ -172,7 +174,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests
     ++ Tests.Fair.tests ++ Tests.Derive.tests ++ Tests.Cbor.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests
+    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.CoresHttp.tests ++ Tests.Accept.tests ++ Tests.Offload.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests

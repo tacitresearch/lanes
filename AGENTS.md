@@ -509,8 +509,12 @@ Each of these was weighed and decided. Reopen one only with new evidence.
 - **Actor state is volatile.** A restart resets every actor. Lanes keeps no journal, snapshot
   or replay of inputs.
 - **A system runs in one process.** Lanes has no clustering between processes.
-- **Actors run free on worker threads.** The scheduler refines the interleaving semantics and
-  keeps no single recorded order.
+- **Actors run on cores.** Each actor lives on one core for its life, stepped by that core's
+  thread alone, and a message to an actor of another core crosses through that core's bounded
+  mailbox (issue #415, the owner's decision). On the task-based runtime, which still serves
+  what has not moved to the loops (issue #559: streams of a system with actors, protocol
+  switches, views, `Runtime.start` itself), actors run free on worker threads. Neither keeps a
+  single recorded order.
 - **The core is the atomic step.** Interaction trees, fibers with shared memory, software
   transactional memory, session types and ownership or mode types were weighed against it and
   are not built: pure steps on single-owner state give their guarantees with proofs Lean checks
