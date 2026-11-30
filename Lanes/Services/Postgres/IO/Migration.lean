@@ -18,12 +18,12 @@ open Std.Async Lanes.Db
 /-- A migration's text that controls the transaction is refused unsent. -/
 def runMigration (s : Session) (before : Schema) (db : Db) (sql : String) (after : Schema) :
     Async (Except String (List String × List (Db.Table × Option (List Row)))) := do
-  let migration := Sql.statements sql
+  let migration := MigrationText.statements sql
   if let some stmt := migration.find? Migration.controlsTransaction then
     return .error s!"{stmt}: a migration run here may not end or open a transaction"
-  match ← s.exec (.begin .readCommitted) with
-  | .rows _ => pure ()
-  | r => return .error s!"BEGIN: {repr r}"
+  match Migration.ran "BEGIN" (← s.exec (.begin .readCommitted)) with
+  | .ok _ => pure ()
+  | .error e => return .error e
   let steps := (Migration.setup.map fun sql => ({ sql := sql } : Statement))
     ++ Migration.seed before db ++ migration.map fun sql => { sql := sql }
   for stmt in steps do
