@@ -114,6 +114,13 @@ def store : Handler (Asked ⊕ Req) (Answer ⊕ Ans String) := beside (handler c
 
 def storeQueries : Queries (store config) := besideQueries (queries config) (queue.queries config.jobs)
 
+/-- What the site runs on its store. -/
+def program : Program Asked Answer := { schema, handler := handler config, queries := queries config }
+
+/-- What the worker runs on the same store, drawing ids from the same source. -/
+def jobs : Program (Asked ⊕ Req) (Answer ⊕ Ans String) :=
+  { schema, handler := store config, queries := storeQueries config }
+
 /-! ## The worker -/
 
 /-- The service's answer to a delivery: its HTTP status, `2xx` taken, `4xx` refused for good. -/

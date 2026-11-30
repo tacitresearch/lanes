@@ -454,4 +454,8 @@ def queries : Queries (handler config)
 /-! The system is the library's relay (`Db.Relay.system Ask Response`): it sends each request to
 the store as a call under the request's own id, and answers with what the store answered. -/
 
+/-- What rookery runs on its store. -/
+def program : Program Ask Response :=
+  { schema := schema config, handler := handler config, queries := queries config }
+
 end Rookery
