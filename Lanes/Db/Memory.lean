@@ -55,4 +55,42 @@ def step (h : Handler Q A) (_fits : h.ids ≤ block) (queries : Queries h) (mome
       (result, { db, next := s.next + 1 })
   else (.failed .unavailable, { s with next := s.next + 1 })
 
+/-! ## The tables of the programs started -/
+
+/-- Why the store refuses a program's table `t`: it holds a table of that name with other
+columns or another key, as PostgreSQL compares them (`Postgres.Sql.tablesDiff`). -/
+def refusal (held : Schema) (t : Table) : Option String :=
+  match held.find? (·.name == t.name) with
+  | none => none
+  | some u =>
+    if u.columns == t.columns && u.columns.take u.key == t.columns.take t.key then none
+    else some s!"table {t.name} not as declared: the store holds it with other columns or another key"
+
+/-- What the store holds: the tables the programs started declare, and the state its calls step. -/
+structure Held where
+  tables : Schema := []
+  state : State
+
+namespace Held
+
+/-- Take a program's tables: those of a name the store does not hold are made, holding nothing;
+the others must be as the store holds them. The problems, and what the store holds after: as it
+was if there is a problem. -/
+def declare (schema : Schema) (h : Held) : List String × Held :=
+  let problems := schema.filterMap (refusal h.tables)
+  let fresh := schema.filter fun t => !h.tables.any (·.name == t.name)
+  if problems.isEmpty then
+    ([], { tables := h.tables ++ fresh
+           state := { h.state with db := { tables := h.state.db.tables
+             ++ ((fresh.map (·.name)).eraseDups.map (·, [])) } } })
+  else (problems, h)
+
+/-- A call, as `step` makes it. -/
+def call (handler : Handler Q A) (fits : handler.ids ≤ block) (queries : Queries handler)
+    (moment : Moment) (q : Q) (h : Held) : Result A × Held :=
+  match step handler fits queries moment q h.state with
+  | (r, state) => (r, { h with state })
+
+end Held
+
 end Lanes.Db.Memory

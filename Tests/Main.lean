@@ -37,6 +37,9 @@ import Tests.Channel
 import Tests.Dial
 import Tests.Streaming
 import Tests.Cores
+import Tests.Mailbox
+import Tests.CoresActors
+import Tests.CoresHttp
 import Tests.Reads
 import Tests.Crypto
 import Tests.Aead
@@ -90,6 +93,7 @@ import Tests.PostgresLive
 import Tests.PostgresStore
 import Tests.Contract
 import Tests.Memory
+import Tests.MemoryStore
 import Tests.Db
 import Tests.PostgresTls
 import Tests.Store
@@ -153,6 +157,10 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
+    ++ (← safely "memory store" Tests.MemoryStore.live)
+    ++ (← safely "mailbox" Tests.Mailbox.live)
+    ++ (← safely "actors on cores" Tests.CoresActors.live)
+    ++ (← safely "actors on loops" Tests.CoresHttp.live)
     ++ (← safely "cores" Tests.CoresLive.live) ++ (← safely "cores stream" Tests.CoresStream.live) ++ (← safely "cores tls" Tests.CoresTls.live)
     ++ (← safely "cores offload" Tests.CoresOffload.live)
     ++ (← safely "postgres on a loop" Tests.PostgresCores.live)
@@ -168,7 +176,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests
     ++ Tests.Fair.tests ++ Tests.Derive.tests ++ Tests.Cbor.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Accept.tests ++ Tests.Offload.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests
+    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.CoresHttp.tests ++ Tests.Accept.tests ++ Tests.Offload.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
@@ -178,7 +186,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Worker.tests ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests
     ++ Tests.Postgres.replyTests
-    ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
+    ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
     ++ Tests.PostgresCores.paths
     ++ Tests.Find.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
     ++ Tests.Ops.tests

@@ -73,6 +73,11 @@ inductive Lifetime where
   | process
   deriving DecidableEq, Repr
 
+/-- What a server says on standard error when it starts on a store of this lifetime. -/
+def Lifetime.notice : Lifetime → Option String
+  | .durable => none
+  | .process => some "lanes: the store keeps what it commits only until this process ends"
+
 variable [DecidableEq Q] [DecidableEq A]
 
 /-- A run of a store that leaves this record, from `start`. A call takes effect whole, at one

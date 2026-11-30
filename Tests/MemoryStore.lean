@@ -1,0 +1,169 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+import Lanes
+import Tests.Memory
+
+/-!
+The store in memory as `main` chooses it (`Lanes/Web/IO/Memory.lean`): the tables it takes and
+refuses, an operation on a table it does not hold, where its calls are numbered from, its calls
+served over HTTP on loops and on tasks, and the choice of a store from `--memory`.
+-/
+
+namespace Tests.MemoryStore
+
+open Lanes Lanes.Db Lanes.Http
+open Tests.Contract (counts flags Ask handler)
+
+def program : Program Ask Int64 :=
+  { schema := [counts.table], handler, queries := Tests.Memory.queries
+    kind := fun q => if q matches .add then "add" else "other" }
+
+def asks : Bridge (Relay.sig Ask Int64) where
+  decode id request :=
+    match request.path with
+    | ["add"] => .ok (.request id .add)
+    | ["read"] => .ok (.request id .read)
+    | _ => .error (.text "not found\n" 404)
+  encode
+    | .answered id a => some (id, .text s!"{a}")
+    | .failed id => some (id, .text "failed" 503)
+    | .unknown id => some (id, .text "unknown" 504)
+    | .call _ => none
+
+def get (port : UInt16) (path : String) : IO (Nat × String) := do
+  let r ← Client.fetch port { method := .get, path := [path] }
+  return (r.status, (String.fromUTF8? r.body).getD "")
+
+def at0 : Fin Memory.begin_max := ⟨0, by decide⟩
+
+def started {Q A : Type} (store : Memory.Database) (p : Program Q A) : IO Bool := do
+  return (← (Db.Store.start store p).block) matches .ok _
+
+def call {Q A : Type} (store : Memory.Database) (p : Program Q A) (q : Q) :
+    IO (Option (Result A)) := do
+  match ← (Db.Store.start store p).block with
+  | .ok calls => return some (← (calls.call q).block)
+  | .error _ => return none
+
+/-- A handler that writes a table its program does not declare. -/
+def stray : Program Ask Int64 := { program with schema := [] }
+
+def tables : IO (List (String × Bool)) := do
+  let store ← Memory.Database.new (begin := some at0)
+  let .ok calls ← (Db.Store.start store program).block
+    | return [("memory store: a program starts on a store that holds nothing", false)]
+  let added ← (calls.call .add).block
+  let read ← (calls.call .read).block
+  let aborted ← (calls.call .fail).block
+  let again ← call store program .read
+  let wider := { counts.table with columns := counts.table.columns ++ [{ name := "extra", ty := .int }] }
+  let rekeyed := { counts.table with key := 2 }
+  let refusedWider ← (Db.Store.start store { program with schema := [wider] }).block
+  let refusedKey ← (Db.Store.start store { program with schema := [rekeyed] }).block
+  let refusedOne ← (Db.Store.start store { program with schema := [flags.table, wider] }).block
+  let kept ← (calls.call .read).block
+  let flagsFresh ← started store { program with schema := [flags.table] }
+  let indexed ← started store
+    { program with schema := [{ counts.table with indexes := [{ name := "by_value", columns := [1] }] }] }
+  let other ← Memory.Database.new (begin := some at0)
+  let strayed ← call other stray .add
+  let afterStray ← call other program .read
+  let reads ← IO.mkRef 0
+  let once : IO Moment := do
+    if (← reads.modifyGet fun n => (n, n + 1)) == 0 then throw (IO.userError "no clock")
+    Memory.Database.now
+  let blind ← Memory.Database.new (begin := some at0) (moment := once)
+  let unread ← call blind program .add
+  let afterUnread ← call blind program .read
+  let tooMany ← (Db.Store.start store
+    ({ schema := [], handler := Tests.Memory.giving (Memory.block + 1) } : Program Unit (List Int64))).block
+  let refused {α : Type} : Except (List String) α → Bool
+    | .error problems => !problems.isEmpty
+    | .ok _ => false
+  return [
+    ("memory store: a program's call commits, a query reads it, and a call that aborts fails",
+      added == .committed 1 && read == .committed 1 && aborted == .failed (.aborted "no")),
+    ("memory store: a program started again on the same store reads what was committed",
+      again == some (.committed 1)),
+    ("memory store: a table the store holds with another column, or another key, is refused, as on PostgreSQL",
+      refused refusedWider && refused refusedKey),
+    ("memory store: a refused program leaves the store as it was: its new table is not taken, the rows are kept",
+      refused refusedOne && kept == .committed 1 && flagsFresh),
+    ("memory store: a table of a new name is taken, and one held with the same columns and key is taken whatever its indexes",
+      flagsFresh && indexed),
+    ("memory store: an operation on a table the store does not hold fails, and makes no table",
+      (strayed matches some (.failed (.aborted _))) && afterStray == some (.committed 0)),
+    ("memory store: a program whose calls take more ids than a block is refused", refused tooMany),
+    ("memory store: a call whose moment cannot be read is answered unavailable and changes nothing",
+      unread == some (.failed .unavailable) && afterUnread == some (.committed 0)),
+    ("memory store: its lifetime is the process, which the server says at the start",
+      Db.Store.lifetime store == .process && (Db.Store.lifetime store).notice.isSome) ]
+
+def ids : IO (List (String × Bool)) := do
+  let giving : Program Unit (List Int64) := { schema := [], handler := Tests.Memory.giving 2 }
+  let first ← call (← Memory.Database.new (begin := some at0)) giving ()
+  let late ← call (← Memory.Database.new (begin := some ⟨Memory.begin_max - 1, by decide⟩)) giving ()
+  let drawn ← (List.range 4).mapM fun _ => do return (← call (← Memory.Database.new) giving ())
+  let firsts := drawn.filterMap fun
+    | some (.committed (id :: _)) => some id
+    | _ => none
+  return [
+    ("memory store: calls are numbered from the beginning given",
+      first == some (.committed [Int64.ofNat (Memory.first 0), Int64.ofNat (Memory.first 0 + 1)])),
+    ("memory store: a store that begins as late as it may gives ids exact as JSON numbers",
+      match late with
+      | some (.committed l) => l.all fun id => 0 < id && id < 9007199254740992
+      | _ => false),
+    ("memory store: stores drawn at random begin apart, below the last beginning",
+      firsts.length == 4 && firsts.eraseDups.length == 4
+        && firsts.all fun id => 0 < id && id.toNatClampNeg < Memory.first Memory.begin_max) ]
+
+def served : IO (List (String × Bool)) := do
+  let counts ← Counts.new
+  let store ← Memory.Database.new (begin := some at0) (counts := some counts)
+  let .ok loops ← (serveProgram asks store program { port := 0, cores := 2 }).block
+    | return [("memory store: it is served on loops", false)]
+  let some onLoops := loops.port | return [("memory store: the server reports its port", false)]
+  let addedOnLoops ← get onLoops "add"
+  let readOnLoops ← get onLoops "read"
+  loops.stop.block
+  let .ok calls ← (Db.Store.start store program).block
+    | return [("memory store: the program starts again for tasks", false)]
+  let tasks ← (serveCalls asks calls (.error "the test asks for tasks") { port := 0 }
+    (metrics := WebStore.metrics store)).block
+  let some onTasks := tasks.port | return [("memory store: the server reports its port", false)]
+  let addedOnTasks ← get onTasks "add"
+  let tally := (← counts.read).get "add"
+  tasks.stop.block
+  return [
+    ("memory store: served on loops, a core each",
+      loops.served == .loops 2 && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
+    ("memory store: its calls served on tasks are calls of the same store",
+      (tasks.served matches .tasks _) && addedOnTasks == (200, "2")),
+    ("memory store: its counts are every core's and every task's",
+      tally.calls == 2 && tally.committed == 2) ]
+
+def live : IO (List (String × Bool)) :=
+  return (← tables) ++ (← ids) ++ (← served)
+
+def naming : String := "a database"
+
+/-- The choice of a store from the arguments, in each case. -/
+def tests : List (String × Bool) :=
+  [ ("store choice: --memory and no database is the store in memory, the flag taken from the arguments",
+      Choice.of ["8080", "--memory"] false naming matches .ok (.memory, ["8080"])),
+    ("store choice: a database named and no flag is the database",
+      Choice.of ["8080"] true naming matches .ok (.database, ["8080"])),
+    ("store choice: neither is refused, naming both choices",
+      match Choice.of ["8080"] false naming with
+      | .error why => (why.splitOn "--memory").length > 1 && (why.splitOn naming).length > 1
+      | .ok _ => false),
+    ("store choice: both is refused",
+      Choice.of ["--memory"] true naming matches .error _),
+    ("store lifetime: a store whose lifetime is the process says so at the start, and a durable one says nothing",
+      (Lifetime.process.notice.any fun n => (n.splitOn "until this process ends").length > 1)
+        && Lifetime.durable.notice == none) ]
+
+end Tests.MemoryStore

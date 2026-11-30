@@ -111,7 +111,11 @@ public import Lanes.Proof.Lossy
 public import Lanes.Proof.Monotone
 public import Lanes.Proof.Outputs
 public import Lanes.Proof.Past
+public import Lanes.Runtime.IO.Cores
 public import Lanes.Runtime.IO.Log
+public import Lanes.Runtime.IO.Mailbox
+public import Lanes.Runtime.Mailbox
+public import Lanes.Runtime.Plan
 public import Lanes.Runtime.Peek
 public import Lanes.Runtime.IO.Park
 public import Lanes.Runtime.IO.Shell
@@ -157,6 +161,7 @@ public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Wire
 public import Lanes.Web.Http.WireSpec
 public import Lanes.Web.IO.Client
+public import Lanes.Web.IO.Actors
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Ops
@@ -164,6 +169,7 @@ public import Lanes.Web.IO.Server
 public import Lanes.Web.IO.SignIn
 public import Lanes.Web.IO.SigV4
 public import Lanes.Web.IO.Store
+public import Lanes.Web.IO.Memory
 public import Lanes.Web.Store
 
 /-!

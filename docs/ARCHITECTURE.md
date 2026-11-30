@@ -68,11 +68,17 @@ reply, or with `504` when its deadline passes first (`Http.Direct.World.Run.pend
 specification). `docs/CLAIMS.md` gives the premises. A core has a gate, a share of the pool and connections of
 its own, and nothing a request touches leaves its thread.
 
-An application whose system is more than the relay runs on the runtime, behind the same gate
-(`Http.serve`, `Http.serveFronted`, `Http.serveStore`). So does a handler's application whose
-store a loop does not reach: a store that is a function, or PostgreSQL with several hosts or
-`targetSessionAttrs` (`WebStore.loops`). `Http.serveCalls` then serves the relay as an actor on
-tasks (`Http.serveHandler`).
+An application whose system is more than the relay runs its actors on the same cores
+(`Http.serveSystem`, `Http.serveActors`): each loop's thread is also a core of
+`Lanes/Runtime/IO/Cores.lean`, each actor lives on one core, and a message, an input or a
+response for another core crosses through that core's bounded mailbox (`Lanes.Mailbox`). Where
+its requests stream or may switch protocols, where it reads actors' states (`Http.serve`'s
+`view`), or where it calls `Http.serve` itself, its actors run on the runtime on tasks, behind
+the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`); issue #559 lists what is
+to move. So does a handler's
+application whose store a loop does not reach: a store that is a function, or PostgreSQL with
+several hosts or `targetSessionAttrs` (`WebStore.loops`). `Http.serveCalls` then serves the
+relay as an actor on tasks (`Http.serveHandler`).
 
 An effect is a row.
 
@@ -111,6 +117,11 @@ A store is behind an interface.
   ones, in that store's language, so a store whose rows end with the process has none. Rows an
   application needs at its start are written by a transaction.
 - PostgreSQL implements it: `Postgres.Database` (`Lanes/Services/Postgres/IO/Database.lean`).
+- The store in memory implements it: `Db.Memory.Database` (`Lanes/Web/IO/Memory.lean`), one
+  reference that each call steps (`Lanes/Db/Memory.lean`). It takes and refuses a program's
+  tables as PostgreSQL's start compares them, its columns in order. Its rows end with the process.
+- `main` chooses: the store in memory with `--memory`, else a database when one is named, and
+  neither or both refused (`Db.Choice.of`).
 
 Several instances share only the database.
 
@@ -130,9 +141,10 @@ the axiom gate that lists its theorems.
 - **Actors and the semantics**: an actor is `init`, `step` and `recover`, and one function,
   `SysState.step`, says what a system of actors does under an environment model. `Lanes/Core/`,
   `Lanes/Proof/`. Gates: `Tests/Axioms/Core.lean`, `Tests/Axioms/Proof.lean`.
-- **The kernel and the runtime**: a system runs in one process, its actors free on worker
-  threads. The scheduler's decisions are pure functions, and the kernel is the same decisions on
-  one thread. `Lanes/Runtime/`, `Lanes/Runtime/IO/Shell.lean`. Gate:
+- **The kernel and the runtime**: a system runs in one process, its actors on cores, each
+  actor on one (`Lanes/Runtime/Cores.lean`, `Lanes/Runtime/IO/Cores.lean`), or free on worker
+  threads (`Lanes/Runtime/IO/Shell.lean`). The scheduler's decisions are pure functions, and the
+  kernel is the same decisions on one thread. `Lanes/Runtime/`. Gate:
   `Tests/Axioms/Runtime.lean`.
 - **Composition: joins**: `System.join` makes two systems one, routing an output of one to the
   other as a message. `Lanes/Core/Join.lean`, `Lanes/Proof/{JoinSound,MapIOSound}.lean`,
@@ -225,7 +237,8 @@ the axiom gate that lists its theorems.
 The applications are in `examples/`, each its own Lake package that requires Lanes as a user
 would. `examples/README.md` gives the order to read them in.
 
-- **Counter**: what `lanes new` writes, a count kept in PostgreSQL. `examples/counter`. Gate:
+- **Counter**: what `lanes new` writes, a count kept in PostgreSQL, or in memory with `--memory`.
+  `examples/counter`. Gate:
   `examples/counter/Counter/Proofs/Axioms.lean`.
 - **Bank**: accounts as actors that move money, also served over HTTP. `examples/bank`,
   `examples/bank-web`. Gate: `examples/bank/Bank/Proofs/Axioms.lean`.

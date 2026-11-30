@@ -38,7 +38,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The runtime shell
 
-`Lanes/Runtime/IO/Shell.lean`, 695 lines
+`Lanes/Runtime/IO/Shell.lean`, 688 lines
 
 - **Does:** It runs the actors on worker threads, with a thread for the timers and a watchdog.
 - **Trusted:**
@@ -60,6 +60,77 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `IO.getRandomBytes`.
   - With `record`, the record is in the order inputs and steps happened.
   - `Runtime.hasRecovered` and `Runtime.depth` read and change nothing.
+
+### Actors on loops
+
+`Lanes/Web/IO/Actors.lean`, 97 lines
+
+- **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
+  whose wake is the loop's pipe. `Http.serveSystem` serves on loops unless the server streams or
+  a request may switch protocols, and then on tasks.
+- **Trusted:**
+  - An admitted input goes to its actor's core by `Cores.Host.input`, on the thread of the core
+    whose gate admitted it. One for an actor of that core arrives at once, with no bound but the
+    gate's (`Cores.Step.input`, #554); one for another core is posted, and refused at
+    `inbox_max`, its request then answered `503`.
+  - A host's times are the wall clock at the start plus the monotonic clock since; the loop is
+    told them on its monotonic clock.
+  - A response goes to the core whose gate waits for it, `Cores.coreOf` of its id: on the same
+    core at once, on another through that core's mailbox of answers, which holds `maxPending`
+    and is drained at each turn of its loop. One past that is dropped, and its request is
+    answered `504` at its deadline.
+  - An output that answers no request goes to `onOutput` on the thread of the core that put it
+    out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
+- **Not tested:** a full mailbox of answers; timers on loops; `onOutput`; a stop while actors
+  are at work.
+
+### Actors on cores
+
+`Lanes/Runtime/IO/Cores.lean`, 463 lines
+
+- **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
+  core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
+  actors on an agenda of the core's.
+- **Trusted:**
+  - It performs the transitions of `Cores.Step` (`Lanes/Runtime/Cores.lean`): the boot by
+    `Sched.Slot.boot` before any core runs, a drain of the whole inbox, a step by
+    `Sched.Slot.take` and `Sched.Slot.put`, each message to another core posted before the core
+    steps again, and a timer rung only while its actor has it pending.
+  - A step that sends to another core holds the process's lock shared from its write-back to
+    its last post, and a step that stops holds it alone and drains its core's inbox first, so
+    `Model.Clear` holds when it commits.
+  - A post that overflows ends the process with status 75: the spec's restart.
+  - With `record`, a transition's events are appended to one shared log as it commits. The
+    order is a run of the semantics because a core records a step before it posts what the step
+    sent, records an input as it drains it, and records a stop under the lock taken alone.
+  - `idle` reads counts each core publishes, busy at the start of a turn and its counts at the
+    end, twice a millisecond apart; an input is counted before it is posted. It may answer
+    before a timer that rang meanwhile is handled.
+  - `stop` refuses inputs, waits for every `tryInput` under way, and only then lets the cores
+    drain once more and end, so an input taken is in its actor's mailbox.
+  - The number of cores is the hardware's threads (`System.Platform.Internal`) unless given.
+  - Each step is told the wall clock read at the start plus the monotonic clock since, and a seed
+    from its core's SplitMix64 generator, seeded from `IO.getRandomBytes`.
+- **Not tested:** an overflow; a step that runs long (the scheduler's watchdog, `stepLimitMs`,
+  has no counterpart on cores); `stop` racing `tryInput`; `idle`'s timing; a stopping core
+  that waits long for the lock under steady posts (`Std.BaseSharedMutex` may favour readers).
+
+### The mailbox between cores
+
+`Lanes/Runtime/IO/Mailbox.lean`, 47 lines
+
+- **Does:** `Lanes.Mailbox` keeps a `Mailbox.Box` in a reference that any thread posts to
+  (`send`) and one thread drains (`take`), and calls the wake it was given when `Mailbox.post`
+  says the post owes one.
+- **Trusted:**
+  - A post's decision and its change of the box are one atomic update of the reference, and so
+    is a drain: Lean's reference takes its value out while one thread holds it, and others wait.
+  - The wake a core is given reaches it: a write to a pipe its loop waits for, which the loop
+    reads before it drains (`Tests/Mailbox.lean` checks that protocol with a pipe of one byte).
+    A wake that finds the pipe full is dropped, since a byte already waits.
+  - Each post is shared with the drainer's thread, so Lean counts its references atomically
+    for its life.
+- **Not tested:** a wake that fails for another reason than a full pipe.
 
 ### The HTTP adapter's IO
 
@@ -94,13 +165,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 958 lines\
+`Lanes/Web/IO/Cores.lean`, 1040 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 122 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 331 lines
 
-- **Does:** `Http.serveCores` serves an application whose logic is a handler on threads, each
-  on a CPU of its own with a loop over its sockets, and one more that accepts. The C binds
+- **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
+  sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
+  for `Http.serveCores` an application whose logic is a handler, for `Http.serveActors` a host
+  of actors. The C binds
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
   `Acceptor.decide`, `Acceptor.Handed.kept`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
@@ -134,8 +207,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `Offload.runs` decides. A thread that ran a job writes its outcome and its number to the
     core's `landed`, gives back its place, then wakes the core through the pipe. `offloadThreads`
     of 0 starts as many threads as cores, at least one. A call's deadline is
-    the moment it starts and `requestTimeout_ms`. The pipe is closed by the last of the core and
-    the jobs to let it go, so no write reaches a closed or reused descriptor. The core starts,
+    the moment it starts and `requestTimeout_ms`. The pipe is closed by the last of the core, the
+    jobs and the server to let it go, and the server lets go once every core has ended, since
+    every core's actors may wake every other core: no write reaches a closed or reused
+    descriptor. The core starts,
     finishes, drops at the stop and expires each call as `Offload`'s functions decide, tells
     each waiter once on its own thread, and takes every result at each turn. The queue is
     closed once every core has ended; the stop does not wait for work that runs.
@@ -146,8 +221,14 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     A read of the socket is fed to the session whole, and the socket is read only when the
     session has nothing to give. Without `tls` nothing of TLS is loaded or called.
   - *The path.* Each core is one `Http.Direct.World`: it has its own gate, with an equal share
-    of `maxPending`, and its own ids, a stride of 2^48 apart. Each call it starts is the one
-    `Direct.admitted` returned, and each reply it hands the gate is that call's, once.
+    of `maxPending`, and its own ids, a stride of 2^48 apart (`Cores.idSpan`). Each call it
+    starts is the one `Direct.admitted` returned, and each reply it hands the gate is that
+    call's, once, as `Direct.replied` reads it.
+  - *Refused.* An input that what stands behind the gate refuses is answered `503`: the gate
+    arms a request right after it forwards its input, and the core answers that request.
+  - *Wake.* Each core has a pipe made before any core starts, which wakes its loop from any
+    thread: for offloaded work and for what stands behind the gate. At each turn of its loop
+    the core lets what stands behind the gate do its work (`Behind.turn`).
   - *Streams.* A stream's head, pieces and pulls enter the core's gate as they are, not through
     the operators' front or `arrive`, as on tasks. The core keeps each stream's head id with its
     connection and tells the connection each answer as the event its kind says. After each
@@ -472,7 +553,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 432 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 441 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -581,16 +662,36 @@ the store `main` chooses, which makes a driver of each program started on it.
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 152 lines
+`Lanes/Web/IO/Store.lean`, 153 lines
 
 - **Trusted:** `Http.serveStore` and `Db.Calls.handler` run each call the port reads on a task
   of its own and hand its result back as an input, once. A call that throws is answered
   unknown. `Http.serveCalls` serves on loops exactly when the store's `WebStore.loops` says a
   loop does all that is asked. `Postgres.Typed.Driver.call` throws only
   between attempts: what an attempt throws, and what making the call's context throws, it
-  catches itself ("The typed store's driver"). `Db.Counts` applies `Tally` to its references
+  catches itself ("The typed store's driver"). `Http.serveProgram` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
   with `modify`, which Lean makes atomic: on tasks the calls of every task write one reference,
   and on loops each core writes its own (`Counts.part`), which `read` adds.
+
+### The store in memory
+
+`Lanes/Web/IO/Memory.lean`, 105 lines
+
+- **Trusted:**
+  - Each call and each start of a program is one `modifyGet` of the one reference, of
+    `Memory.Held.call` or `Memory.Held.declare`. Lean's `modifyGet` takes the value, applies
+    the function and puts the result back; a thread that finds it taken waits. So each step is
+    made alone, which `Lanes.Db.Memory.keeps` takes as its `Busy` events.
+  - A store's beginning is drawn from 8 bytes of `IO.getRandomBytes`, below
+    `Memory.begin_max`, and drawing fails the start if they cannot be read. That two
+    processes' calls do not meet (`hapart` of `keeps`) rests on it: two lives of n calls meet
+    with a chance of about n in 2^43.
+  - A process makes at most 2^55 − 2^44 − 7 calls (`hfew` of `keeps`: its beginning, below
+    2^44, and its calls end by `Memory.next_max`, 2^55 − 8): a year at a billion a second.
+  - A call's seed is 8 bytes of `IO.getRandomBytes`. A call whose bytes cannot be read is
+    answered `unavailable` before it is stepped, so it changes nothing and draws no number.
+- **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
+  given and apart at random, calls on loops and on tasks on one state.
 
 ### The worker of a jobs table
 
@@ -780,8 +881,8 @@ imports them, and their lines are not counted above. The tests that run against 
 them:
 
 - A fake that accepts what the real service refuses makes a test pass that should fail.
-- The store in memory (`Lanes/Testing/Db.lean`) never conflicts, fails or loses an answer, as
-  PostgreSQL may.
+- A test on the store in memory (`Lanes/Web/IO/Memory.lean`) sees no conflict, failure or lost
+  answer, as PostgreSQL may give.
 - The fake S3 (`Lanes/Services/S3/Testing.lean`) checks a signature and judges a form with
   Lanes' own functions. So it does not check that those are S3's.
 - The fake Stripe (`Lanes/Services/Stripe/Testing.lean`) takes only the form the client writes,
