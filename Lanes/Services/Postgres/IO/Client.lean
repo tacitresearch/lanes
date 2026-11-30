@@ -142,7 +142,7 @@ def Client.named (conninfo : String := "") : IO Bool := do
   | .error why => throw (IO.userError s!"lanes: PostgreSQL: {why}")
 
 /-- How a database is named, for an application that says which stores it can be given. -/
-def Client.naming : String := "a PostgreSQL database: DATABASE_URL, PGHOST or LANES_DB_HOST"
+def Client.naming : String := "a PostgreSQL database (DATABASE_URL, PGHOST or LANES_DB_HOST)"
 
 abbrev ReadEnd := IO.Promise (Except IO.Error (Option ByteArray))
 abbrev WriteEnd := IO.Promise (Except IO.Error Unit)

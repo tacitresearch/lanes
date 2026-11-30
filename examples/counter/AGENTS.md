@@ -1,20 +1,23 @@
 # counter
 
 A [Lanes](https://github.com/tacitresearch/lanes) application. It needs elan and a C compiler to
-build, and PostgreSQL to run.
+build, and PostgreSQL to keep what it holds past its process.
 
 ```bash
 lake build
-lake test                                    # the model check, then the proofs
+lake test                                    # the model check, the proofs, the application in memory
 LANES_POSTGRES=127.0.0.1:5432 lake test      # and the application on that PostgreSQL
 lake test -- --json                          # as JSON: each result with its kind
-PGHOST=... PGUSER=... PGDATABASE=... lake exe counter 8080   # run
+lake exe counter --memory 8080              # run on the store in memory: the count ends with the process
+PGHOST=... PGUSER=... PGDATABASE=... lake exe counter 8080   # run on PostgreSQL
 ```
+
+Given neither `--memory` nor a database, the application refuses to start and says both.
 
 ## How the application is written
 
-The application is a handler, a bridge and an invariant. The process keeps nothing: the count is
-a row in PostgreSQL, so instances share it and a restart loses nothing.
+The application is a handler, a bridge and an invariant. The process keeps nothing: on
+PostgreSQL the count is a row there, so instances share it and a restart loses nothing.
 
 - **A request is one transaction.** `handler` is a pure function from a request to a `Txn`. The
   store runs it at `SERIALIZABLE` and runs it again after a conflict.
@@ -35,9 +38,10 @@ a row in PostgreSQL, so instances share it and a restart loses nothing.
 - **A handler that needs the time or a fresh id gives `txnAt` and `ids`.** `txnAt` takes the
   call's context (`Handler.Ctx`). A new row's id is `Handler.Ctx.id`, drawn from a sequence a
   migration creates; an id read from a row or a scan makes every writer conflict on it.
-- **The tables are the declared ones.** At the start the application runs the migrations not
-  yet run and refuses to start when the tables differ from `Counter.schema`. A change to a
-  table is a new file in `migrations/` and the same change to its `lanes_data` declaration.
+- **The tables are the declared ones.** At the start on PostgreSQL the application runs the
+  migrations not yet run and refuses to start when the tables differ from `Counter.schema`; the
+  store in memory makes them, holding nothing. A change to a table is a new file in
+  `migrations/` and the same change to its `lanes_data` declaration.
 
 ## Rules for agents
 
@@ -72,9 +76,10 @@ and Proofs. The ones every change here meets:
 - `Counter/Web.lean`: the edge. HTTP and HTML views, served on any store (`Http.WebStore`).
 - `migrations/`: plain SQL, run once each, in the order of their names.
 - `Check.lean`: the model check on a small instance, run by `lake test`, which then builds the
-  proofs, and runs the application on PostgreSQL when `LANES_POSTGRES` names one.
-- `Main.lean`: `main`, configured from the environment. It alone names the store: PostgreSQL
-  (`Postgres.Database`).
+  proofs, runs the application on the store in memory, and on PostgreSQL when `LANES_POSTGRES`
+  names one.
+- `Main.lean`: `main`, configured from the environment. It alone names the stores: the store in
+  memory with `--memory` (`Db.Memory.Database`), else PostgreSQL (`Postgres.Database`).
 
 Executable code imports `Lanes`, and `Main.lean` and `Check.lean` import `Lanes.Services.Postgres` for
 the database. Proof files
