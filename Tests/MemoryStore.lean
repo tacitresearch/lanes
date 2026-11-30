@@ -129,8 +129,7 @@ def served : IO (List (String × Bool)) := do
   let addedOnLoops ← get onLoops "add"
   let readOnLoops ← get onLoops "read"
   loops.stop.block
-  let arrive : Request → IO (Except Response Request) := fun r => pure (.ok r)
-  let .ok tasks ← (serveProgram asks store program { port := 0 } (arrive := some arrive)).block
+  let .ok tasks ← (serveProgram asks store program { port := 0, streams := some fun _ => false }).block
     | return [("memory store: it is served on tasks", false)]
   let some onTasks := tasks.port | return [("memory store: the server reports its port", false)]
   let addedOnTasks ← get onTasks "add"
