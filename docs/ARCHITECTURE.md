@@ -71,9 +71,10 @@ its own, and nothing a request touches leaves its thread.
 An application whose system is more than the relay runs its actors on the same cores
 (`Http.serveSystem`, `Http.serveActors`): each loop's thread is also a core of
 `Lanes/Runtime/IO/Cores.lean`, each actor lives on one core, and a message, an input or a
-response for another core crosses through that core's bounded mailbox (`Lanes.Mailbox`). Where
-a request may switch protocols on loops too (WebSockets, `Http.Upgrade`). Where it reads actors' states (`Http.serve`'s
-`view`), or where it calls `Http.serve` itself, its actors run on the runtime on tasks, behind
+response for another core crosses through that core's bounded mailbox (`Lanes.Mailbox`). A
+request may switch protocols on loops too (WebSockets, `Http.Upgrade`), and a request its `view` names is answered
+there from a peek each core reads of its own actors (`Cores.Shared.tryPeek`). Where it calls
+`Http.serve` itself, its actors run on the runtime on tasks, behind
 the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`); issue #559 lists what is
 to move. So does a handler's
 application whose store a loop does not reach: a store that is a function, or PostgreSQL with
