@@ -116,4 +116,17 @@ theorem delivered_once {D S E : Type} (clients : Outside (Worker.sig Asked Answe
     (keeps config) (once config) (Queue.functional_empty _)
     (fun j hj => by simp [Queue.jobs, Queue.rows_empty] at hj) env hrun hd id
 
+/-! ## The migrations -/
+
+/-- The first migration makes the table with no reminder in it. -/
+theorem first_keeps : first.Keeps (fun db => db.rows queue.name = [])
+    (fun db => Distinct (queue.jobsBeforeRuns db)) := by
+  intro db h j hj
+  simp only [Queue.jobsBeforeRuns, Migration.rows_apply, first] at hj
+  split at hj <;> simp [Db.rows_create, h] at hj
+
+/-- Adding `runs` gives no two reminders one id. -/
+theorem runs_keeps : runs.Keeps (fun db => Distinct (queue.jobsBeforeRuns db)) queue.Functional :=
+  Queue.addRuns_keeps (fun js => Distinct js) _
+
 end Reminders

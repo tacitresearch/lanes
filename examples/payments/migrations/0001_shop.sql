@@ -1,5 +1,5 @@
--- The shop's tables, as `Shop.schema` declares them: the orders, the outbox of their charges (a
--- jobs table, `Lanes/Db/Jobs.lean`) and the customers' idempotency keys.
+-- The shop's tables: the orders, the outbox of their charges (a jobs table, `Lanes/Db/Jobs.lean`,
+-- as it was before `runs`) and the customers' idempotency keys.
 CREATE TABLE orders (
   id bigint NOT NULL PRIMARY KEY,
   amount bigint NOT NULL,
@@ -14,8 +14,7 @@ CREATE TABLE charges (
   attempts bigint NOT NULL,
   lease bigint NOT NULL,
   every_ms bigint NOT NULL,
-  note text COLLATE "C" NOT NULL,
-  runs bigint NOT NULL
+  note text COLLATE "C" NOT NULL
 );
 CREATE UNIQUE INDEX charges_by_key ON charges (key);
 CREATE INDEX charges_by_due ON charges (status, due_ms, id);

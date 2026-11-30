@@ -350,6 +350,10 @@ def ofRow : Row → Option (Job W)
            attempts, lease, every_ms, note, runs }
   | _ => none
 
+/-- The jobs of a table made before `runs`, each read as a job that has not run. -/
+def jobsBeforeRuns (db : Db) : List (Job W) :=
+  (db.rows q.name).filterMap fun r => q.ofRow (r ++ [.int 0])
+
 theorem ofRow_toRow (j : Job W) : q.ofRow (q.toRow j) = some j := by
   simp [ofRow, toRow, q.payload.decode_encode, Status.ofCode_code]
 

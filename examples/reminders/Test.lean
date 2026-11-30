@@ -1,6 +1,7 @@
 import Reminders.Check
 import Reminders.Serve
 import Lanes.Services.Postgres
+import Lanes.Services.Postgres.Testing
 import Lanes.Testing
 
 /-!
@@ -57,6 +58,31 @@ def idOf (page : Option Http.Response) (work : String) : String :=
 def shown (b : Testing.Browser) (text : String) : Async Bool :=
   Testing.waitFor 8000 (every_ms := 50) do return Testing.shows (← b.get []) text
 
+/-- Adding `runs` (`Reminders.runs_keeps`), checked on every database of three reminders made
+before it. -/
+def runsSearch : Find.Migration.Problem :=
+  .of runs [{ name := "no two reminders have one id", holds := fun db => Distinct (queue.jobsBeforeRuns db) }]
+    [{ name := "no two reminders have one id, with runs", holds := fun db => Distinct (Check.jobsOf db) }]
+    [queue.tableBeforeRuns]
+    (reaches := [{ name := "a reminder that has not run", holds := fun db => (Check.jobsOf db).any (·.runs == 0) }])
+    (only := [(queue.name, [("work", [.text "w"]), ("due_ms", [.int 5]), ("status", [.int 0, .int 2]),
+      ("attempts", [.int 1]), ("lease", [.int 0]), ("every_ms", [.int 0]), ("note", [.text ""])])])
+
+/-- `migrations/0002_runs.sql` against `runs`, on PostgreSQL, from each database the search tries:
+what differs. -/
+def runsCompared (pg : Postgres.Client.Config) : IO (List String) := do
+  let sql ← IO.FS.readFile "migrations/0002_runs.sql"
+  let .ok s ← (Postgres.connect pg).block | return ["connects"]
+  let p := runsSearch
+  let mut wrong := []
+  for sel in (Find.Migration.selections p.candidates p.rows_max).filter p.keyedSel do
+    let db := p.dbOf sel
+    match ← (Postgres.Typed.runMigration s [queue.tableBeforeRuns] db sql (runs.schema [queue.tableBeforeRuns])).block with
+    | .ok (catalog, got) => wrong := wrong ++ catalog ++ Postgres.Migration.differs runs db got
+    | .error e => wrong := wrong ++ [e]
+  (s.close).block
+  return wrong
+
 /-- The sequence the reminders' ids are drawn from, which a migration creates. -/
 def ids : Postgres.Sql.Sequence := {}
 
@@ -87,9 +113,12 @@ def live : IO (List (String × Bool)) := do
   let migrations ← Postgres.Typed.readMigrations "migrations"
   let errors ← (Postgres.Typed.reset pg schema (migrations.map (·.1)) [ids]).block
   unless errors.isEmpty do return [(s!"reminders on postgres: the table is dropped: {errors}", false)]
+  let differs ← runsCompared pg
+  for d in differs.take 3 do IO.println s!"  {d}"
+  let compared := ("reminders: on PostgreSQL, migrations/0002_runs.sql leaves what `runs` gives", differs.isEmpty)
   Lanes.block do
     let provider ← Testing.OAuth.Fake.start
-    try flow pg migrations provider finally provider.stop
+    return compared :: (← try flow pg migrations provider finally provider.stop)
 
 where
   flow (pg : Postgres.Client.Config) (migrations : List (String × String))
@@ -145,5 +174,6 @@ def main (args : List String) : IO UInt32 := do
       "reminders: checked beside the store's model and a service that refuses, answers unknown or never"
       delivered delivered.renderSystem,
     Lanes.Testing.Result.check "reminders: a reminder cancelled, and the bound on those that wait"
-      cancelled cancelled.renderSystem ]
+      cancelled cancelled.renderSystem,
+    (runsSearch.toSearch "reminders: adding runs keeps no two reminders under one id").result ]
   Lanes.Testing.report args (checks ++ Lanes.Testing.Result.tests (← live))

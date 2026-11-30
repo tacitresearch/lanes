@@ -64,6 +64,7 @@ need PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for ea
 | Feature | Where to see it |
 | --- | --- |
 | A stateless app with a store: a table, a migration, transactions, a check of the schema at start | `counter`, `rookery` |
+| A migration in Lean (`Db.Migration`): its obligation searched and proved, its SQL compared on PostgreSQL; a second migration that adds a column | `counter`; `payments`, `reminders` |
 | A spec as a `Service`, implemented by actors | `kv-cache` |
 | `lanes_data`, with JSON (`ToJson, FromJson`) and a table (`table`) | `counter`, `rookery`, `todo-db` |
 | Per-actor invariants (`actor_invariant`, `System.invariant_of_actor`) | `bank`, `upload` |

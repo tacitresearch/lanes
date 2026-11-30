@@ -2,6 +2,7 @@ import Lanes
 import Lanes.Testing
 import Counter.Web
 import Lanes.Services.Postgres
+import Lanes.Services.Postgres.Testing
 
 /-!
 `lake test`: the model check, the search for a counterexample to the invariant, the proofs, the
@@ -76,7 +77,21 @@ An actor's invariant is searched the same way, with `Find.Actor.Problem.of`. -/
 def searches : List Find.Search :=
   [(Find.Problem.of (handler config) [{ name := "every count is within the limit", holds := Within config }]
     schema (isQuery := fun q => (queries config q).isSome)).toSearch
-      "every transaction keeps every count within the limit"]
+      "every transaction keeps every count within the limit",
+    (Find.Migration.Problem.of first [{ name := "no count", holds := fun db => db.rows counts.table.name = [] }]
+      [{ name := "every count is within the limit", holds := Within config }] []).toSearch
+      "the first migration keeps every count within the limit"]
+
+/-- `migrations/0001_counts.sql` against `first`, on PostgreSQL, from the database without
+tables: what differs. A later migration is compared from each database its search tries. -/
+def firstCompared (pg : Postgres.Client.Config) : Async (List String) := do
+  let sql ← IO.FS.readFile "migrations/0001_counts.sql"
+  let .ok s ← Postgres.connect pg | return ["connects"]
+  let result ← Postgres.Typed.runMigration s [] {} sql (first.schema [])
+  s.close
+  return match result with
+    | .ok (catalog, got) => catalog ++ Postgres.Migration.differs first {} got
+    | .error e => [e]
 
 def fetch (port : UInt16) (method : Http.Method) (path : List String) : Async String := do
   let r ← Http.Client.exchange { host := "127.0.0.1", port, request := { method, path } } {}
@@ -103,6 +118,7 @@ def live : IO (List (String × Bool)) := do
   Lanes.block do
     let errors ← Postgres.Typed.reset pg schema (migrations.map (·.1))
     unless errors.isEmpty do return [(s!"counter: the tables are dropped: {errors}", false)]
+    let compared ← firstCompared pg
     let starts ← [0, 1].mapM fun _ => IO.asTask (Postgres.Typed.prepare pg schema migrations).block
     let prepared ← starts.mapM fun t => (IO.wait t : IO _)
     let server : Http.ServerConfig := { port := 0, ops := { metricsPath := some "/metrics" } }
@@ -123,6 +139,7 @@ def live : IO (List (String × Bool)) := do
     let kept ← fetch port .get ["count"]
     again.stop
     return [
+      ("counter: on PostgreSQL, migrations/0001_counts.sql makes what `first` gives", compared.isEmpty),
       ("counter: two instances started at once run the migrations once, and both may start",
         prepared.all fun | Except.ok [] => true | _ => false),
       ("counter: on PostgreSQL, three increments with a limit of 2 count to 2", shows counted "Count: 2"),
@@ -136,7 +153,7 @@ def live : IO (List (String × Bool)) := do
 shows the store's calls, it refuses a table that differs from the one the store holds, and a new
 store holds no count. -/
 def inMemory : IO (List (String × Bool)) := Lanes.block do
-  let store ← Db.Memory.Database.new (counts := some (← Db.Counts.new))
+  let store ← Db.Memory.Database.new (counts := some (← Db.Counts.new)) (migrations := migrations)
   let server : Http.ServerConfig := { port := 0, ops := { metricsPath := some "/metrics" } }
   let .ok running ← Web.start store server config
     | return [("counter: it starts on the store in memory", false)]

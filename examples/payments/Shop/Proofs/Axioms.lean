@@ -32,3 +32,9 @@ axioms. If a `sorry` or a new axiom reaches one, this file stops compiling.
 
 /-- info: 'Shop.settle_amount' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Shop.settle_amount
+
+/-- info: 'Shop.first_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.first_keeps
+
+/-- info: 'Shop.runs_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Shop.runs_keeps
