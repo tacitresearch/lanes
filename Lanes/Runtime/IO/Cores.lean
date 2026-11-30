@@ -13,28 +13,9 @@ public import Lanes.Runtime.IO.Mailbox
 public import Lanes.Runtime.IO.Park
 
 /-!
-Actors on cores (issue #415). Each actor lives on one core (`Cores.Plan.home`), and only that
-core's thread steps it or reads its slot. A message for an actor of another core, and an input
-from any other thread, crosses through that core's mailbox (`Lanes.Mailbox`): the one place a
-value crosses a thread. A core is a `Cores.Host`, what one thread does; `Cores.Runtime` runs one
-a thread.
-
-It performs the transitions of `Cores.Step` (`Lanes/Runtime/Cores.lean`) and decides nothing
-the pure functions do not: `Sched.Slot` for an actor, `Cores.Plan.split` for where a step's
-messages go, `Mailbox.post` for a post.
-
-- The boot is `Sched.Slot.boot` of each actor of `sys.boot`, in order, on the starting thread
-  before any core runs; what it sent is in its receivers' mailboxes. Each core then makes its
-  own references to its actors, so that their state is its thread's alone.
-- A turn drains the inbox, rings each timer due that its actor still has pending, and steps
-  each actor with mail on up to `budget` items. What a step sent to another core is posted
-  before the core steps again.
-- A step that sends to another core holds the process's lock shared from its write-back to its
-  last post; a step that stops holds it alone, and drains its core's inbox under it, so no core
-  has a message left to post and none to the stopping actor waits in the inbox (`Model.Clear`).
-- A post that overflows its mailbox goes to `onOverflow`, by default the process's restart
-  (`Cores.Step.restart`).
-- With `record`, each transition is recorded under one lock, in the order it happened.
+Actors on cores (issue #415): a core's thread performs the transitions of `Cores.Step`
+(`Lanes/Runtime/Cores.lean`) for the actors that live on it, and `Cores.Runtime` runs one a
+thread.
 -/
 
 public section
@@ -69,7 +50,6 @@ structure Config where
   budget : Nat := 64
   /-- Keep the events performed, for tests. -/
   record : Bool := false
-  onOverflow : Overflow → IO Unit := Overflow.restart
 
 /-- What a core shares with the other threads: its mailbox, the reads of its actors' states
 asked of it, its wake, and the counts it publishes at the end of each turn. -/
@@ -93,10 +73,14 @@ structure Shared (sys : System σ) where
   /-- Shared by a step that posts to another core, from its write-back to its last post; taken
   alone by a step that stops its actor. -/
   sending : Std.BaseSharedMutex
-  recording : Option (Std.BaseMutex × IO.Ref (Array (Event σ)))
+  recording : Option (IO.Ref (Array (Event σ)))
   /-- Inputs taken from other threads, in every mailbox. -/
   accepted : IO.Ref Nat
   stopping : IO.Ref Bool
+  /-- Calls of `tryInput` under way: `stop` waits for none before the cores end. -/
+  offering : IO.Ref Nat
+  /-- The cores drain once more and end. -/
+  ending : IO.Ref Bool
   /-- The monotonic clock and the wall clock at the start. -/
   epoch : Nat
   wall : Nat
@@ -115,23 +99,28 @@ def Shared.new (sys : System σ) (config : Config) (home : σ.Id → Nat)
     return ({ inbox := ← Mailbox.new plan.bounds wake, asks := ← IO.mkRef [], wake
               posted := ← IO.mkRef 0, drained := ← IO.mkRef 0, timers := ← IO.mkRef 0
               busy := ← IO.mkRef true } : Lane sys)
-  let recording ← if config.record then
-      some <$> (return (← Std.BaseMutex.new, ← IO.mkRef #[]))
-    else pure none
+  let recording ← if config.record then some <$> IO.mkRef #[] else pure none
   return { plan, lanes, sending := ← Std.BaseSharedMutex.new, recording
-           accepted := ← IO.mkRef 0, stopping := ← IO.mkRef false, epoch := ← IO.monoMsNow
+           accepted := ← IO.mkRef 0, stopping := ← IO.mkRef false, offering := ← IO.mkRef 0
+           ending := ← IO.mkRef false, epoch := ← IO.monoMsNow
            wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat }
 
 /-- Post an input from any thread to its actor's core. `false`: that core's mailbox is full, or
 the cores have stopped. -/
 def Shared.offer {sys : System σ} (sh : Shared sys) (x : σ.In) : BaseIO Bool := do
-  if ← sh.stopping.get then return false
-  let some lane := sh.lane (sh.plan.home (sys.accept x).1) | return false
-  match ← lane.inbox.send .input (.input x) with
-  | .taken _ =>
-    sh.accepted.modify (· + 1)
-    return true
-  | .refused | .overflow => return false
+  sh.offering.modify (· + 1)
+  -- Counted before the post, so that no core drains it before `idle` can see it was taken.
+  sh.accepted.modify (· + 1)
+  let posted ← if ← sh.stopping.get then pure .refused else
+    match sh.lane (sh.plan.home (sys.accept x).1) with
+    | some lane => lane.inbox.send .input (.input x)
+    | none => pure .refused
+  let taken := match posted with
+    | .taken _ => true
+    | .refused | .overflow => false
+  unless taken do sh.accepted.modify (· - 1)
+  sh.offering.modify (· - 1)
+  return taken
 
 /-- One core: its actors, which only its thread touches. -/
 structure Host (sys : System σ) [Hashable σ.Id] where
@@ -140,7 +129,6 @@ structure Host (sys : System σ) [Hashable σ.Id] where
   lane : Lane sys
   budget : Nat
   onOutput : σ.Out → BaseIO Unit
-  onOverflow : Overflow → IO Unit
   slots : IO.Ref (Std.DHashMap σ.Id fun i => IO.Ref (Slot sys i))
   ready : IO.Ref (Fifo σ.Id)
   /-- The timers armed, by their deadline and the order they were armed in. -/
@@ -151,13 +139,6 @@ structure Host (sys : System σ) [Hashable σ.Id] where
   drained : IO.Ref Nat
   timers : IO.Ref Nat
 
-/-- SplitMix64 (Steele, Lea and Flood, 2014): the next state of a generator, and its output. -/
-def splitMix (x : UInt64) : UInt64 × UInt64 :=
-  let x := x + 0x9E3779B97F4A7C15
-  let z := (x ^^^ (x >>> 30)) * 0xBF58476D1CE4E5B9
-  let z := (z ^^^ (z >>> 27)) * 0x94D049BB133111EB
-  (x, z ^^^ (z >>> 31))
-
 namespace Host
 
 variable {sys : System σ} [Hashable σ.Id]
@@ -167,20 +148,11 @@ def clock (h : Host sys) : BaseIO Nat :=
 
 def moment (h : Host sys) : BaseIO Moment := do
   let now_ms ← h.clock
-  let seed ← h.seed.modifyGet fun x => match splitMix x with | (x, out) => (out, x)
+  let seed ← h.seed.modifyGet fun x => match Sched.splitMix x with | (x, out) => (out, x)
   return { now_ms, seed }
 
 def record (h : Host sys) (events : List (Event σ)) : BaseIO Unit := do
-  if let some (_, log) := h.shared.recording then log.modify (· ++ events.toArray)
-
-def locked {α : Type} (h : Host sys) (x : BaseIO α) : BaseIO α := do
-  match h.shared.recording with
-  | some (lock, _) =>
-    lock.lock
-    let a ← x
-    lock.unlock
-    return a
-  | none => x
+  if let some log := h.shared.recording then log.modify (· ++ events.toArray)
 
 /-- The slot of `i`, made the first time it is asked for. -/
 def slot (h : Host sys) (i : σ.Id) : BaseIO (IO.Ref (Slot sys i)) := do
@@ -204,19 +176,19 @@ def land (h : Host sys) : Post σ → BaseIO Unit
 
 /-- Drain the inbox into the actors' mailboxes (`Cores.Step.drain`). -/
 def drain (h : Host sys) : BaseIO Unit := do
-  let n ← h.locked do
-    let posts ← h.lane.inbox.take
-    for x in posts do h.land x
-    return posts.length
-  if n != 0 then h.drained.modify (· + n)
+  let posts ← h.lane.inbox.take
+  for x in posts do h.land x
+  if !posts.isEmpty then h.drained.modify (· + posts.length)
 
 /-- Ring each timer due that its actor still has pending (`Cores.Step.ring`); an entry for one
 cancelled or armed again is dropped. -/
 def ring (h : Host sys) (now_ms : Nat) : BaseIO Unit := do
-  let due ← h.agenda.modifyGet fun a =>
-    let ready := a.toList.takeWhile (·.1.deadline_ms ≤ now_ms)
-    (ready.map (·.2), ready.foldl (fun a e => a.erase e.1) a)
-  for ⟨i, msg, d⟩ in due do
+  repeat
+    let due ← h.agenda.modifyGet fun a =>
+      match a.minEntry? with
+      | some (key, e) => if key.deadline_ms ≤ now_ms then (some e, a.erase key) else (none, a)
+      | none => (none, a)
+    let some ⟨i, msg, d⟩ := due | break
     let r ← h.slot i
     if (← r.get).cell.timers.contains (msg, d) then h.push i (.timer msg d)
 
@@ -229,11 +201,13 @@ def arm (h : Host sys) (i : σ.Id) (armed : List (σ.Msg i × Kernel.Due)) : Bas
 def post (h : Host sys) (away : List (Envelope σ)) : BaseIO Unit := do
   for e in away do
     let target := h.shared.plan.home e.dst
-    let some lane := h.shared.lane target | continue
-    match ← lane.inbox.send .mail (.mail e) with
+    let posted ← match h.shared.lane target with
+      | some lane => lane.inbox.send .mail (.mail e)
+      | none => pure .overflow
+    match posted with
     | .taken _ => h.posted.modify (· + 1)
     | .refused | .overflow =>
-      discard <| (h.onOverflow { core := h.index, target }).toBaseIO
+      discard <| (Overflow.restart { core := h.index, target }).toBaseIO
 
 /-- Step `i` once on the next item of its mailbox (`Cores.Step.step`, `Cores.Step.stale`).
 `false` when its mailbox was empty. -/
@@ -255,12 +229,10 @@ def step (h : Host sys) (i : σ.Id) (r : IO.Ref (Slot sys i)) : BaseIO Bool := d
       h.shared.sending.write
       h.drain
     else if crosses then h.shared.sending.read
-    let (c, after) ← h.locked do
-      let (c, after) ← r.modifyGet fun s =>
-        match s.put t.now_ms result with
-        | (s, c) => ((c, s.pending), s)
-      h.record (.tick t :: j.work.event :: c.outputs.map .output)
-      return (c, after)
+    let (c, after) ← r.modifyGet fun s =>
+      match s.put t.now_ms result with
+      | (s, c) => ((c, s.pending), s)
+    h.record (.tick t :: j.work.event :: c.outputs.map .output)
     let (here, away) := plan.split i c.sends
     for e in here do h.push e.dst (.msg e.src e.msg)
     h.post away
@@ -298,6 +270,7 @@ def publish (h : Host sys) (busy : Bool) : BaseIO Unit := do
 
 /-- One turn: drain, ring, step every actor that had mail at its start. `true` if work is left. -/
 def turn (h : Host sys) : BaseIO Bool := do
+  h.lane.busy.set true
   h.answer
   h.drain
   h.ring (← h.clock)
@@ -319,10 +292,9 @@ def wakeAt (h : Host sys) : BaseIO (Option Nat) :=
 (`Cores.Step.input`); for another core it is posted (`Cores.Step.forward`). `false`: refused. -/
 def input (h : Host sys) (x : σ.In) : BaseIO Bool := do
   if h.shared.plan.home (sys.accept x).1 == h.index then
-    h.locked do
-      h.record [.input x]
-      match sys.accept x with
-      | ⟨i, msg⟩ => h.push i (.msg none msg)
+    h.record [.input x]
+    match sys.accept x with
+    | ⟨i, msg⟩ => h.push i (.msg none msg)
     return true
   else h.shared.offer x
 
@@ -330,7 +302,7 @@ def input (h : Host sys) (x : σ.In) : BaseIO Bool := do
 the time to the next timer. On a stop it drains once more. -/
 def run (h : Host sys) (parker : Parker) : BaseIO Unit := do
   repeat
-    if ← h.shared.stopping.get then
+    if ← h.shared.ending.get then
       h.answer
       h.drain
       h.publish false
@@ -350,7 +322,6 @@ structure Runtime (sys : System σ) [Hashable σ.Id] where
   private mk ::
   shared : Shared sys
   private threads : Array (Task Unit)
-  private finished : IO.Promise Unit
 
 namespace Runtime
 
@@ -379,45 +350,45 @@ def boot (sys : System σ) (now_ms : Nat) :
 
 /-- Make core `index`'s host on its own thread, with its actors of the boot. -/
 def host (sh : Shared sys) (index budget : Nat) (onOutput : σ.Out → BaseIO Unit)
-    (onOverflow : Overflow → IO Unit) (lane : Lane sys) (booted : List ((i : σ.Id) × Slot sys i))
+    (lane : Lane sys) (booted : List ((i : σ.Id) × Slot sys i))
     (armed : List ((i : σ.Id) × List (σ.Msg i × Kernel.Due))) : BaseIO (Host sys) := do
   let bytes ← IO.getRandomBytes 8 |>.toBaseIO
   let seed := match bytes with
     | .ok b => b.foldl (fun (x : UInt64) b => (x <<< 8) ||| b.toUInt64) 0
     | .error _ => index.toUInt64
   let h : Host sys := {
-    index, shared := sh, lane, budget, onOutput, onOverflow
+    index, shared := sh, lane, budget, onOutput
     slots := ← IO.mkRef {}, ready := ← IO.mkRef {}, agenda := ← IO.mkRef {}
     alarms := ← IO.mkRef 0, seed := ← IO.mkRef seed, posted := ← IO.mkRef 0
     drained := ← IO.mkRef 0, timers := ← IO.mkRef 0 }
   for ⟨i, s⟩ in booted do
     if sh.plan.home i == index then
       h.slots.modify (·.insert i (← IO.mkRef s))
-      if !s.mail.isEmpty then h.ready.modify (·.push i)
+      -- A boot actor that a later one sent to and that stopped as it booted is queued with no
+      -- mail: it goes on the run queue all the same, or no push would ever queue it again.
+      if s.status == .queued then h.ready.modify (·.push i)
       h.timers.modify (· + s.pending)
   for ⟨i, a⟩ in armed do
     if sh.plan.home i == index then h.arm i a
   return h
 
 /-- Start `sys` on `config.cores` cores, actor `i` on core `home i` (counted round). Each output
-goes to `onOutput` on the thread of the core that put it out, which must not wait. -/
+goes to `onOutput`, which must not wait: the boot's on the calling thread, a step's on the
+thread of the core that put it out. -/
 def start (sys : System σ) (config : Config := {}) (home : σ.Id → Nat := fun i => (hash i).toNat)
     (onOutput : σ.Out → BaseIO Unit := fun _ => pure ()) : IO (Runtime sys) := do
   let cores := max 1 (if config.cores == 0 then
     (System.Platform.Internal.getHardwareConcurrency ()).toNat else config.cores)
   let parkers ← (Array.range cores).mapM fun _ => Parker.new
   let sh ← Shared.new sys config home (parkers.map (·.unpark))
-  let recording := sh.recording
   let (booted, armed, outputs, events) := boot sys sh.wall
-  if let some (_, log) := recording then log.set events.toArray
+  if let some log := sh.recording then log.set events.toArray
   for out in outputs do onOutput out
   let threads ← sh.lanes.mapIdxM fun index lane => do
     BaseIO.asTask (prio := .dedicated) do
-      let h ← host sh index config.budget onOutput config.onOverflow lane booted armed
+      let h ← host sh index config.budget onOutput lane booted armed
       h.run (parkers[index]?.getD (← Parker.new))
-  let finished ← IO.Promise.new
-  discard <| BaseIO.mapTasks (tasks := threads.toList) fun _ => finished.resolve ()
-  return { shared := sh, threads, finished }
+  return { shared := sh, threads }
 
 /-- Hand over an input if its core's mailbox has room. `false`: it is full, or the cores have
 stopped. -/
@@ -474,7 +445,7 @@ def state (rt : Runtime sys) (i : σ.Id) : IO (sys.State i) := do
 /-- The events performed so far. Empty unless `Config.record` is on. -/
 def trace (rt : Runtime sys) : BaseIO (Array (Event σ)) := do
   match rt.shared.recording with
-  | some (_, log) => log.get
+  | some log => log.get
   | none => return #[]
 
 /-- Stop, and return when every core has ended. It takes no more inputs, and each core drains
@@ -482,6 +453,8 @@ its mailbox once more, so every input it took is in its actor's mailbox. What wa
 mailboxes is abandoned and pending timers never fire. -/
 def stop (rt : Runtime sys) : IO Unit := do
   rt.shared.stopping.set true
+  while (← rt.shared.offering.get) != 0 do IO.sleep 0
+  rt.shared.ending.set true
   for l in rt.shared.lanes do l.wake
   for t in rt.threads do discard <| Parker.wait t
 

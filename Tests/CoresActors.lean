@@ -130,7 +130,37 @@ def timers : IO (List (String × Bool)) := do
     fired.isSome && ticks == some 1 && replayed && stopped.isSome
       && (← outputs.get) == #[Tests.Runtime.tickOutput])]
 
+
+abbrev bootSig : Signature where
+  Id := Fin 2
+  Msg _ := Nat
+  In := Fin 2 × Nat
+
+/-- Actor 0 boots first and sends actor 1 a message; actor 1 stops the first time it boots. Each
+counts what it is sent. -/
+abbrev bootStop : System bootSig where
+  State _ := Nat
+  actor i := {
+    init := 0
+    step := fun n _ => (n + 1, [])
+    recover := fun n =>
+      if i = 0 then (n, [.send 1 7]) else if n = 0 then (1, [.stop]) else (n, []) }
+  accept x := ⟨x.1, x.2⟩
+  boot := [0, 1]
+
+/-- An actor that stops as it boots, with a message an earlier boot sent it dropped, is stepped
+on its next input. -/
+def bootStops : IO (List (String × Bool)) := do
+  let rt ← Cores.Runtime.start bootStop { cores := 2, record := true } (home := fun i => i.val)
+  rt.input (1, 0)
+  let idle ← within 5000 rt.idle
+  let n ← within 5000 (rt.state 1)
+  let replayed := (← replay bootStop rt).isSome
+  rt.stop
+  return [("cores: an actor that stopped as it booted is stepped on its next input",
+    idle.isSome && n == some 2 && replayed)]
+
 def live : IO (List (String × Bool)) := do
-  return (← flood) ++ (← fan) ++ (← stops) ++ (← refusals) ++ (← timers)
+  return (← flood) ++ (← fan) ++ (← stops) ++ (← refusals) ++ (← timers) ++ (← bootStops)
 
 end Tests.CoresActors

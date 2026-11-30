@@ -56,7 +56,7 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
         | none => onOutput out
       let some lane := sh.lane place.index
         | throw (IO.userError s!"lanes: core {place.index} has no lane")
-      let h ← Lanes.Cores.Runtime.host sh place.index cores.budget deliver cores.onOverflow lane
+      let h ← Lanes.Cores.Runtime.host sh place.index cores.budget deliver lane
         booted armed
       let mine := answers[place.index]?
       return {
