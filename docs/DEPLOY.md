@@ -122,7 +122,9 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
   whose rows end with the process and which no other instance shares, for a trial or a test; it
   says so on standard error at the start. Given neither, or both, the application refuses to
   start and names both (`Db.Choice.of`), so a misspelt variable never gives a store that loses
-  everything.
+  everything. A `DATABASE_URL` of `sqlite:PATH` asks for SQLite (`Sqlite.Database`), which an
+  application serves only if it imports `Lanes.Services.Sqlite`: a file one machine's
+  instances share, or `sqlite::memory:`.
 - **The database**: `DATABASE_URL`, a `postgresql://` URI or libpq's `keyword=value` pairs,
   which what `lanes new` writes passes to `Postgres.Client.fromEnv`; for what it leaves out,
   libpq's variables (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE`, …),

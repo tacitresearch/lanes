@@ -1,8 +1,9 @@
 # SQLite
 
 SQLite as a store of the typed store's transactions, in a file or in memory. Status: **checked:
-model plus oracle** for the SQL of the query subset: every operation's answer on the SQLite
-linked is compared with `Op.apply` (`Tests/Sqlite/Sql.lean`).
+model plus oracle**: every operation's answer on the SQLite linked is compared with
+`Op.apply` (`Tests/Sqlite/Sql.lean`), and the store's runs with the model
+(`Tests/Oracle/Service/Sqlite.lean`).
 
 - **Client.** `IO/Binding.lean` binds `native/sqlite.c`, over SQLite 3.52.0 vendored in
   `native/sqlite/` (`TRUSTED.md`, "SQLite"). `IO/Session.lean` keeps a connection's statements
@@ -10,8 +11,14 @@ linked is compared with `Op.apply` (`Tests/Sqlite/Sql.lean`).
 - **SQL.** `Sql.lean` compiles the query subset to SQLite's SQL and says what each answer means;
   `Attempt.lean` says what an attempt sends after each answer. Both are pure and proved
   (`docs/CLAIMS.md`, "SQLite").
+- **Store.** `IO/Database.lean` is `Sqlite.Database`, on a file or `:memory:`: the store an
+  application's `main` gives for a `sqlite:PATH` URL (`Db.Choice.of`), as `examples/todo-db`
+  does. What `lanes new` writes refuses `sqlite:`, so that it does not link SQLite. `Store.lean` decides what it
+  sends: its tables of migrations and of ids, and the comparison of the file's tables with a
+  program's. A migration is in SQLite's SQL, as `examples/todo-db/migrations-sqlite/` shows.
 - **Model.** The typed store's (`Lanes/Db/Model.lean`), as for PostgreSQL.
-- **Oracle.** The SQLite linked itself (`oracles/README.md`).
+- **Oracle.** The SQLite linked itself: runs of the store recorded in `oracles/sqlite/` and
+  checked against the model (`oracles/README.md`).
 
 SQLite is a Lake library of its own, `LanesSqlite`, in Lanes's package: only a program that
 imports a module of `Lanes.Services.Sqlite` compiles and links its C. `import Lanes.Services`

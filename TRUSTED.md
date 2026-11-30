@@ -601,7 +601,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 `Lanes/Services/Postgres/IO/Db.lean`, 274 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 575 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 102 lines\
-`Lanes/Services/Postgres/IO/Migration.lean`, 45 lines
+`Lanes/Services/Postgres/IO/Migration.lean`, 46 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
 an attempt as `Stage.begin` and `Stage.next` say. `IO/Database.lean` is `Postgres.Database`,
@@ -753,6 +753,34 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 - **Not tested:** an answer of `SQLITE_IOERR`, `SQLITE_FULL` or `SQLITE_NOMEM` from a real
   disk; `Tests/Sqlite/Sql.lean` checks what an attempt does with each at `BEGIN`, at an
   operation and at `COMMIT`, as a value. A `ROLLBACK` that fails.
+
+### SQLite as a store
+
+`Lanes/Services/Sqlite/IO/Database.lean`, 248 lines
+
+- **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
+  URL (`examples/todo-db` chooses it so; what `lanes new` writes refuses it): its connections,
+  each attempt on a free one on a thread of its own, its start, its calls and its ids.
+- **Trusted:**
+  - A connection is given back only once its attempt has ended, so no two attempts share one. A
+    file's connection whose attempt threw is replaced by a new one, as it may hold a
+    transaction open.
+  - A file is set to write-ahead logging and `synchronous = FULL`, each answer checked at the
+    connection's opening, under which SQLite has a
+    commit on the disk before it answers it, so a committed write survives a restart and a
+    loss of power (contract 4).
+  - Every attempt of a call runs at the call's one context: the wall clock, 8 random bytes and
+    the ids the supply gives. A block of ids is used only once the transaction that moved
+    `lanes_ids` past it is answered committed, so the blocks given are disjoint in every life
+    of a file (the premise of `Ids.Supply.given_nodup`). A database in memory begins at
+    random below `Memory.begin_max` blocks of `Memory.block`, as the store in memory does, and
+    trusts what it trusts for that (`hapart`, `hfew` of `Lanes.Db.Memory.keeps`, which is not
+    proved of this store): its ids advance `Config.block` at a time, so two lives of n blocks meet
+    with a chance of about n · `Config.block` / 256 in 2^43, four times the store in memory's by
+    default.
+  - `start` runs the migrations and makes the store's tables in one `BEGIN IMMEDIATE`
+    transaction, so instances started at once on one file run each migration once.
+- **Not tested:** a connection replaced after a `ROLLBACK` failed; a loss of power.
 
 ### The worker of a jobs table
 
