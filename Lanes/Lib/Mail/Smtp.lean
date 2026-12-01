@@ -453,6 +453,33 @@ def step (c : Conn) : Event → Conn × List Action
 
 end Conn
 
+/-! ## What the socket did, as events -/
+
+/-- How a TLS handshake ended, when it threw nothing. -/
+inductive Handshake where
+  | done
+  /-- The server closed the connection before it was done. -/
+  | closed
+
+/-- What a handshake tells the machine, from how it ended or what it threw. -/
+def Handshake.event : Except IO.Error Handshake → Event
+  | .ok .done => .secured
+  | .ok .closed => .insecure "the server closed the connection"
+  | .error e => .insecure (toString e)
+
+/-- What a read tells the machine: the bytes, or the connection's end, when it ended or reading
+failed. -/
+def receivedEvent : Except IO.Error (Option ByteArray) → Event
+  | .ok (some bytes) => .received bytes.toList
+  | .ok none => .ended
+  | .error _ => .ended
+
+/-- What a send, or connecting, tells the machine: nothing, or the connection's end when it
+failed. -/
+def failedEvent : Except IO.Error Unit → Option Event
+  | .ok () => none
+  | .error _ => some .ended
+
 /-- The envelope and lines of a message: its sender, and its recipients, To, Cc and Bcc, if it
 has one to 100. -/
 def envelope? (m : Message) : Option Envelope := Envelope.of? m.from_.address m.recipients

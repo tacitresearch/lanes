@@ -10,8 +10,8 @@ public import Lanes.Services.Aws.Refresh
 # A role's credentials, from where AWS gives them to a machine
 
 Two sources, each a few HTTP calls whose answers are read here; the edge
-(`Aws/IO/Credentials.lean`) only makes the calls `Flow.call` names and hands the answers to
-`Flow.next`.
+(`Aws/IO/Credentials.lean`) only makes the calls `Flow.call` names and hands what the client
+gave or threw, as `classify` reads it, to `Flow.next`.
 
 - **An EC2 instance's metadata service, IMDSv2**: `PUT /latest/api/token` with the token's time
   to live in `X-aws-ec2-metadata-token-ttl-seconds`; then, with the token in
@@ -74,7 +74,10 @@ def Flow.call : Source → Flow → Option Client.Call
   | .container endpoint auth, .start =>
     some { endpoint with request := { endpoint.request with
       headers := endpoint.request.headers ++ (auth.map (("authorization", ·.reveal))).toList } }
-  | _, _ => none
+  | .instance .., .done _ => none
+  | .container .., .token _ => none
+  | .container .., .role .. => none
+  | .container .., .done _ => none
 
 /-- A name IAM allows for a role: letters, digits and `+=,.@_-`, up to 64 of them. -/
 def roleName? (s : String) : Option String :=
@@ -109,11 +112,17 @@ def readCredentials (body : String) : Except String (Refresh.Held SigV4.Credenti
                       sessionToken := if token.isEmpty then none else some ⟨token⟩ }
            expires_ms }
 
+/-- What the client gave for a call: the response, or why there is none. -/
+def classify : Except IO.Error (Option Response) → Except String Response
+  | .ok (some r) => .ok r
+  | .ok none => .error "no answer by the deadline"
+  | .error _ => .error "the call could not be made"
+
 /-- What the answer to the flow's call makes of it. No answer, or an answer refused, ends it. -/
-def Flow.next (source : Source) (flow : Flow) (answer : Option Response) : Flow :=
+def Flow.next (source : Source) (flow : Flow) (answer : Except String Response) : Flow :=
   match answer with
-  | none => .done (.error "no answer by the deadline")
-  | some r =>
+  | .error why => .done (.error why)
+  | .ok r =>
     match source, flow with
     | .instance .., .start =>
       match text? r with
@@ -130,12 +139,15 @@ def Flow.next (source : Source) (flow : Flow) (answer : Option Response) : Flow 
       | .error e => .done (.error ("the role: " ++ e))
     | .instance .., .role .. | .container .., .start =>
       .done ((text? r).bind readCredentials)
-    | _, _ => .done (.error "nothing was asked")
+    | .instance .., .done _ | .container .., .token _ | .container .., .role ..
+    | .container .., .done _ => .done (.error "nothing was asked")
 
 /-- The result, once the flow is done: at most three calls are made. -/
 def Flow.result : Flow → Option (Except String (Refresh.Held SigV4.Credentials))
   | .done result => some result
-  | _ => none
+  | .start => none
+  | .token _ => none
+  | .role .. => none
 
 /-! ## A container's endpoint, from its environment -/
 
@@ -156,7 +168,7 @@ def decodePair (pair : String) : Option (String × String) :=
 def endpoint? (url : String) : Option Client.Call := do
   let (scheme, rest) ← match url.splitOn "://" with
     | [scheme, rest] => some (scheme, rest)
-    | _ => none
+    | [] | [_] | _ :: _ :: _ :: _ => none
   let (authority, target) := match rest.splitOn "/" with
     | authority :: path => (authority, "/" ++ "/".intercalate path)
     | [] => (rest, "/")

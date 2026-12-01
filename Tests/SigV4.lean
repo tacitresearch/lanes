@@ -280,7 +280,30 @@ def partTests : List (String × Bool) :=
       let shown := toString (repr { docKey with sessionToken := some ⟨"session"⟩ })
       (shown.splitOn "wJalrXUtnFEMI").length == 1 && (shown.splitOn "session\"").length == 1 && toString docKey.secretAccessKey == "<secret>") ]
 
+/-- What a signed call came to, from what each part of it gave or threw. -/
+def outcomeTests : List (String × Bool) :=
+  let threw : IO.Error := .userError "threw"
+  let status (r : Http.Response) : Nat := r.status
+  let source (x : Except IO.Error (Option Credentials)) : Except (Outcome Nat) String :=
+    (Outcome.ofSource x).map (·.accessKeyId)
+  [ ("sigv4 outcome: a source's credentials are signed with",
+      (source (.ok (some docKey))).toOption == some docKey.accessKeyId),
+    ("sigv4 outcome: a source with none is a call unsigned",
+      source (.ok none) matches .error .unsigned),
+    ("sigv4 outcome: a source that throws is a call whose source failed",
+      source (.error threw) matches .error .sourceFailed),
+    ("sigv4 outcome: the client's response is read as the answer",
+      Outcome.ofClient status (.ok (some { status := 204 })) == .answered 204),
+    ("sigv4 outcome: no response by the deadline is a call unanswered",
+      Outcome.ofClient status (.ok none) == .unanswered),
+    ("sigv4 outcome: a client that throws is a call whose client failed",
+      Outcome.ofClient status (.error threw) == .clientFailed),
+    ("sigv4 outcome: only an answered call has an answer",
+      (Outcome.answered 7).answer? == some 7
+        && [Outcome.unsigned, .sourceFailed, .clientFailed, .unanswered].all
+          (·.answer? == (none : Option Nat))) ]
+
 def tests : List (String × Bool) :=
-  suiteTests ++ suiteStringToSign ++ signTests ++ s3Tests ++ partTests
+  suiteTests ++ suiteStringToSign ++ signTests ++ s3Tests ++ partTests ++ outcomeTests
 
 end Tests.SigV4

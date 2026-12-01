@@ -21,20 +21,28 @@ namespace Aws.Ses
 
 open Lanes Lanes.Http Std Std.Async
 
-/-- Sends `m`: the answer, or `none` when there is none by the deadline, which says nothing about
-whether it was sent, or when the source has no credentials, and nothing is sent. -/
+/-- Sends `m`: what it came to (`SigV4.Outcome`). Nothing is sent when the source gives no
+credentials. -/
+def attempt (e : Endpoint) (creds : SigV4.Source) (m : Message) (config : Client.Config := {}) :
+    Async (SigV4.Outcome Answer) := do
+  match SigV4.Outcome.ofSource (← observing creds.read) with
+  | .error outcome => return outcome
+  | .ok creds =>
+    let call := call e creds (← SigV4.now) m
+    return SigV4.Outcome.ofClient interpret (← observing (Client.exchange call config))
+
+/-- Sends `m`: the answer, or `none` when there is none, which says nothing about whether it was
+sent (`attempt`). -/
 def exchange (e : Endpoint) (creds : SigV4.Source) (m : Message) (config : Client.Config := {}) :
-    Async (Option Answer) := do
-  let some creds ← creds.read | return none
-  return (← Client.exchange (call e creds (← SigV4.now) m) config).map interpret
+    Async (Option Answer) :=
+  SigV4.Outcome.answer? <$> attempt e creds m config
 
 private def sendCall {σ : Signature} (port : Port σ)
     (e : Endpoint) (creds : SigV4.Source) (config : Client.Config) (input : σ.In → BaseIO Bool)
     (call : Rpc.Call Message) : Async Unit :=
   background do
     let client := { config with timeout_ms := min config.timeout_ms call.deadline_ms }
-    let answer ← try exchange e creds call.request client
-      catch _ => pure none
+    let answer ← exchange e creds call.request client
     discard <| input (port.reply call.id (match answer with
       | some a => .answer a
       | none => .unknown))
