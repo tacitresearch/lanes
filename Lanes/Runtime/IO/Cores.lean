@@ -72,9 +72,10 @@ structure Config where
   budget : Nat := 64
   /-- Keep the events performed, for tests. -/
   record : Bool := false
-  /-- Microseconds a core of `Runtime.start` with no work polls for a wake before it sleeps, at
-  most 1000; `0` sleeps at once. A message to a core caught spinning costs no wake-up by the
-  operating system (`bench/README.md`). The loops of `Http.serve` do not spin. -/
+  /-- Microseconds a core of `Runtime.start` or `Runtime.startWith` with no work polls for a wake
+  before it sleeps, at most 1000; `0` sleeps at once. A message to a core caught spinning costs
+  no wake-up by the operating system (`bench/README.md`). The loops of `Http.serve` do not spin,
+  and ignore it. -/
   spin_us : Nat := 20
 
 /-- A read asked of a core: the states of its actors `ids`, and of each actor of it started
@@ -205,7 +206,7 @@ structure Host (sys : System σ) [Hashable σ.Id] where
   timers : IO.Ref Nat
   /-- The items the mailboxes of this core's actors hold between them. -/
   held : IO.Ref Nat
-  /-- The actors and the homes this core's thread asked for last, made on it. -/
+  /-- Made on the core's thread, as `homes` is. -/
   actors : IO.Ref (Memo sys.actor)
   homes : IO.Ref (Memo shared.plan.home)
 
@@ -224,7 +225,6 @@ def moment (h : @& Host sys) : BaseIO Moment := do
 def record (h : @& Host sys) (events : List (Event σ)) : BaseIO Unit := do
   if let some log := h.shared.recording then log.modify (· ++ events.toArray)
 
-/-- Buckets of each memo of a core. -/
 def memo_buckets : Nat := 1024
 
 def actor (h : @& Host sys) (i : σ.Id) : BaseIO (σ.Actor i (sys.State i)) :=
@@ -358,7 +358,6 @@ def step (h : @& Host sys) (i : σ.Id) (r : IO.Ref (Slot sys i)) : BaseIO Bool :
     h.outputAll c.outputs
     return true
 
-/-- Step `i` on up to `n` items, fewer if its mailbox runs out first. -/
 def steps (h : @& Host sys) (i : σ.Id) (r : IO.Ref (Slot sys i)) : Nat → BaseIO Unit
   | 0 => pure ()
   | n + 1 => do if ← h.step i r then h.steps i r n
@@ -401,7 +400,6 @@ def publish (h : @& Host sys) (busy : Bool) : BaseIO Unit := do
   h.lane.timers.set (← h.timers.get)
   h.lane.busy.set busy
 
-/-- Serve the next `n` actors of the ready list. -/
 def serveReady (h : @& Host sys) : Nat → BaseIO Unit
   | 0 => pure ()
   | n + 1 => do

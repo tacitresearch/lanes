@@ -35,7 +35,7 @@ checks what it waits for and parks again. -/
 def Parker.park (p : Parker) (spin_us : Nat := 0) : BaseIO Unit :=
   Parker.parkFor p false 0 (min spin_us 1000).toUInt32
 
-/-- `park`, for at most `ms` milliseconds. -/
+/-- `park`, for at most `ms` milliseconds, the spin included. -/
 def Parker.parkAtMost (p : Parker) (ms : Nat) (spin_us : Nat := 0) : BaseIO Unit :=
   Parker.parkFor p true (min ms 3600000).toUInt32 (min spin_us 1000).toUInt32
 

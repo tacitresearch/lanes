@@ -208,12 +208,15 @@ static inline void lanes_cpu_relax(void) {
 }
 
 /* Polls the permit for up to spin_us before sleeping: an unpark seen then costs no wake-up of a
-   sleeping thread by the operating system. */
+   sleeping thread by the operating system. A timed park's deadline counts from before the spin. */
 LEAN_EXPORT lean_obj_res lanes_park(b_lean_obj_arg parker, uint8_t timed, uint32_t ms,
                                     uint32_t spin_us) {
     lanes_parker *p = lean_get_external_data(parker);
+    uint64_t start = lanes_mono_ns();
+    uint64_t deadline = start + (uint64_t)ms * 1000000u;
     if (spin_us > 0 && !__atomic_load_n(&p->permit, __ATOMIC_ACQUIRE)) {
-        uint64_t end = lanes_mono_ns() + (uint64_t)spin_us * 1000u;
+        uint64_t end = start + (uint64_t)spin_us * 1000u;
+        if (timed && deadline < end) end = deadline;
         do {
             for (int k = 0; k < 64; k++) lanes_cpu_relax();
         } while (!__atomic_load_n(&p->permit, __ATOMIC_ACQUIRE) && lanes_mono_ns() < end);
@@ -224,14 +227,12 @@ LEAN_EXPORT lean_obj_res lanes_park(b_lean_obj_arg parker, uint8_t timed, uint32
             pthread_cond_wait(&p->cond, &p->mutex);
         } else {
 #ifdef __APPLE__
-            struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000 };
+            uint64_t now = lanes_mono_ns();
+            uint64_t left = deadline > now ? deadline - now : 0;
+            struct timespec t = { (time_t)(left / 1000000000u), (long)(left % 1000000000u) };
             pthread_cond_timedwait_relative_np(&p->cond, &p->mutex, &t);
 #else
-            struct timespec t;
-            clock_gettime(CLOCK_MONOTONIC, &t);
-            t.tv_sec += ms / 1000;
-            t.tv_nsec += (long)(ms % 1000) * 1000000;
-            if (t.tv_nsec >= 1000000000) { t.tv_sec += 1; t.tv_nsec -= 1000000000; }
+            struct timespec t = { (time_t)(deadline / 1000000000u), (long)(deadline % 1000000000u) };
             pthread_cond_timedwait(&p->cond, &p->mutex, &t);
 #endif
         }

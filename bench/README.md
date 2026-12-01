@@ -241,7 +241,8 @@ No run of it is recorded here. The warm runner is the machine to quote.
   `i * C / 1000`, 1,000 tokens passed 1,000 hops each. It prints the time per message.
 - `pingpong 100000 [spin_us]`: two actors on two cores pass one token back and forth.
 - `idle 3000 2 [spin_us] [gap_ms]`: two cores for 3 s, given a token every `gap_ms`, or none for
-  `0`. It prints the CPU time the process spent.
+  `0`. It prints the CPU time the process spent, read from `/proc/self/stat` in ticks of 10 ms
+  (Linux's usual `CLK_TCK` of 100).
 
 ```bash
 cd bench && lake build benchCores
@@ -267,6 +268,11 @@ spreading by up to 30%. They show the shape, not results to quote.
 - Each core now keeps a memo of 1,024 buckets of actor records and of homes (`Lanes.Memo`),
   made on its own thread, and its loops are recursive functions with the host borrowed, which
   capture no shared object in a closure.
+- This holds while the `Signature`, the `Hashable` instance of its ids and what an actor record
+  captures are closed constants, as in the bench. One built at run time is counted on each
+  message again.
+- A core with more actors than buckets, or with ids whose hashes collide, misses its memo and
+  calls the shared closures as before.
 
 ### Spinning 20 µs before sleeping cuts a message to an idle core from 19 µs to 3.5 µs
 

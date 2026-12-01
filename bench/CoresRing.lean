@@ -41,7 +41,7 @@ def ring (k tokens hops cores spin_us : Nat) : IO Unit := do
   Parker.wait done.result!
   rt.stop
 
-/-- User and system CPU time of the process, in microseconds. -/
+/-- User and system CPU time of the process, in microseconds, for a `CLK_TCK` of 100. -/
 def cpuUs : IO Nat := do
   let stat ← IO.FS.readFile "/proc/self/stat"
   let fields := ((stat.splitOn ") ").getD 1 "").splitOn " "

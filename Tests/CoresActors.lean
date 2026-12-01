@@ -405,7 +405,13 @@ def parker : IO (List (String × Bool)) := do
   p.park (spin_us := 1000)
   let woken := (← IO.monoMsNow) - t4 < 1000
   discard <| IO.wait other
+  let mid ← IO.asTask (do IO.sleep 1; p.unpark)
+  let t5 ← IO.monoMsNow
+  p.parkAtMost 2000 (spin_us := 1000)
+  let midSpin := (← IO.monoMsNow) - t5 < 1000
+  discard <| IO.wait mid
   return [
+    ("parker: an unpark about when a spin ends wakes the park", midSpin),
     ("parker: a spinning park keeps an unpark before it", keptSpinning),
     ("parker: a spinning park of at most 50 ms ends, and not long before",
       40 ≤ timedSpinning && timedSpinning < 2000),
