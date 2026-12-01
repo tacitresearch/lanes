@@ -287,6 +287,21 @@ def child : IO (List (String × Bool)) := Tests.Live.safely "sqlite child" do
       countedOnce adds 0 64 && read == (200, "64")),
     ("sqlite child: it stops when told", code == some 0) ]
 
+/-- `lanesSqliteChild` on `:memory:`, a store whose lifetime is the process: before it says it
+serves on loops, it says on standard error that what it commits lasts only until it ends. -/
+def childInMemory : IO (List (String × Bool)) := Tests.Live.safely "sqlite child in memory" do
+  let child ← IO.Process.spawn {
+    cmd := ((← IO.appPath).parent.getD "." / "lanesSqliteChild").toString
+    args := #[":memory:"], stdin := .piped, stdout := .piped, stderr := .piped }
+  let notice ← Tests.Live.lineWithin child.stderr 60000
+  let served ← Tests.Live.lineWithin child.stderr 60000
+  let (_, child) ← child.takeStdin
+  let code ← Tests.Live.exitWithin child 30000
+  return [(s!"sqlite child in memory: says the store lasts only as long as the process, then that it "
+      ++ s!"serves: {notice} / {served}",
+    some notice == Lifetime.process.notice && served == "lanes: serving on 2 loops"
+      && code == some 0)]
+
 /-- What an attempt off a core is taken to have ended as, by what the core was told of it. -/
 def classified : List (String × Bool) :=
   let ran : Attempt Nat := .committed 7
@@ -356,6 +371,6 @@ def hashes : IO (List (String × Bool)) := do
         && Sqlite.Store.hashColumn #[#[.int 2]] == none) ]
 
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← locked) ++ (← served) ++ (← retriedOnLoops) ++ (← expiredOnLoops) ++ (← child) ++ (← hashes) ++ classified
+  return (← tables) ++ (← ids) ++ (← locked) ++ (← served) ++ (← retriedOnLoops) ++ (← expiredOnLoops) ++ (← child) ++ (← childInMemory) ++ (← hashes) ++ classified
 
 end Tests.Sqlite.Store
