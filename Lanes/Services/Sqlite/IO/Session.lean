@@ -41,7 +41,7 @@ def Session.prepare (s : Session) (sql : String) : IO Prepared := do
   if let some stmt := (← s.stmts.get)[sql]? then return .ok stmt
   let prepared ← s.conn.prepare sql
   if let .ok stmt := prepared then
-    s.stmts.modify fun m => (if m.size < s.statements_max then m else {}).insert sql stmt
+    s.stmts.modify fun m => kept s.statements_max m sql stmt
   return prepared
 
 def Session.exec (s : Session) (r : Request) : IO Answer := do

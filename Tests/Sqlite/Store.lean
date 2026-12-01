@@ -189,7 +189,9 @@ def bounds : IO (List (String × Bool)) := do
   let start (i : Nat) := IO.asTask (prio := .dedicated) (db.onConnection fun _ => pure i).block
   let waiters := [← start 1, ← start 2]
   -- The admitted waiter cannot end before the holder lets go, so the first to end is the one refused.
-  let first ← IO.waitAny waiters (by simp [waiters])
+  -- A deadline, so that two waiters both admitted fail the test, not hang it.
+  let deadline ← IO.asTask (do IO.sleep 10000; pure (some 0))
+  let first ← IO.waitAny (waiters ++ [deadline]) (by simp [waiters])
   release.resolve ()
   let held ← IO.wait holder
   let ended ← waiters.mapM fun t => (IO.wait t : IO _)
@@ -203,8 +205,13 @@ def bounds : IO (List (String × Bool)) := do
       first matches .ok none),
     ("sqlite store: the attempt at waiting_max runs once the connection is free, as does the one that held it",
       held matches .ok (some 0) && ((ended.filter (· matches .ok (some _))).length == 1)),
-    ("sqlite store: past statements_max texts prepared, each is let go and prepared again, and answers as before",
-      answered == ([1, 2, 3, 1, 2, 3].map fun n => some #[#[.int n]])) ]
+    ("sqlite store: on a session that keeps one statement prepared, statements answer as before",
+      answered == ([1, 2, 3, 1, 2, 3].map fun n => some #[#[.int n]])),
+    ("sqlite store: a session keeps statements prepared up to statements_max",
+      let two := Sqlite.kept 2 (Sqlite.kept 2 {} "a" 1) "b" 2
+      two.size == 2 && two["a"]? == some 1 && two["b"]? == some 2),
+    ("sqlite store: past statements_max, a session lets every statement go and keeps only the new one",
+      (Sqlite.kept 2 (Sqlite.kept 2 (Sqlite.kept 2 {} "a" 1) "b" 2) "c" 3).toList == [("c", 3)]) ]
 
 /-- `n` requests for `path` at once, each on a connection of its own. -/
 def atOnce (port : UInt16) (path : String) (n : Nat) : IO (List (Nat × String)) := do
