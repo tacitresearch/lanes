@@ -96,7 +96,10 @@ def start (cfg : Hub.Config) (inbox_max : Nat) (read : Feed.Ask → Async (Optio
       for o in outs do
         match ← (perform inbox read delivery o).toBaseIO with
         | .ok () => pure ()
-        | .error e => s ← recover delivery s e
+        | .error e =>
+          s ← recover delivery s e
+          -- The step's other outputs were for the hub before it: none is performed.
+          break
   discard <| IO.asTask hub (prio := .dedicated)
   let queue (flag : IO.Ref Bool) (x : Hub.In C W) : BaseIO Unit := do
     unless ← flag.modifyGet fun f => (f, true) do

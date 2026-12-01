@@ -90,4 +90,35 @@ def live : IO (List (String × Bool)) := do
     (s!"fanout: with nothing written the hub reads only at its timer ({idle} reads in a second)",
       idle ≤ 2) ]
 
+/-- A read hands one event to three live connections, and the transport of the second throws:
+every connection is closed, and the third is sent nothing more of that step. -/
+def throwMidStep : IO (List (String × Bool)) := do
+  let db ← Memory.Database.new
+  let .ok calls ← (db.start program).block | return [("fanout: the program starts", false)]
+  let sent ← IO.mkRef ([] : List (Nat × Nat))
+  let closed ← IO.mkRef ([] : List Nat)
+  let fanout ← IO.mkRef (none : Option (Fanout Nat String))
+  let transport : Delivery Nat String := {
+    send := fun c i => do
+      if c == 1 then throw (IO.userError "the transport of 1 is gone")
+      sent.modify (· ++ [(c, i.seq)])
+      if let some fo ← fanout.get then discard <| fo.pull c
+    close := fun c => closed.modify (· ++ [c])
+    resync := fun _ => pure () }
+  let fo ← Fanout.start cfg 64 (Fanout.reads feed calls rfl (fun _ => rfl))
+    (Fanout.sequencer feed calls rfl (fun _ => rfl) 2) transport db.written.wait 2000
+  fanout.set (some fo)
+  let got := fun (c : Nat) => do return (← sent.get).filterMap fun (d, s) => if d == c then some s else none
+  for c in [0, 1, 2] do discard <| fo.connect c 0
+  discard <| (calls.call (.inl "a")).block
+  let thrown ← within 3000 do return [0, 1, 2].all (← closed.get).contains
+  discard <| fo.connect 3 1
+  discard <| (calls.call (.inl "b")).block
+  let past ← within 3000 do return (← got 3) == [2]
+  let zero ← got 0
+  let two ← got 2
+  fo.stop
+  return [("fanout: once a delivery throws, the rest of that step's sends are not made to the "
+      ++ "connections just closed", thrown.isSome && past.isSome && zero == [1] && two.isEmpty)]
+
 end Tests.Fanout
