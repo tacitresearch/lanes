@@ -37,6 +37,7 @@ import Tests.Cbor
 import Tests.HttpConn
 import Tests.Loopback
 import Tests.Batch
+import Tests.OtlpBatch
 import Tests.Sched
 import Tests.Accept
 import Tests.Offload
@@ -222,7 +223,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.OAuth.tests ()
     ++ Tests.Fair.tests ++ Tests.Lasso.tests () ++ Tests.Derive.tests ++ Tests.Cbor.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.LiveServe.tests ++ Tests.PostgresLiveStore.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
+    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.LiveServe.tests ++ Tests.PostgresLiveStore.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.OtlpBatch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests ++ Tests.Leases.tests ()

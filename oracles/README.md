@@ -131,6 +131,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Net/PublicSuffix/List.lean` | | Data, not a format: the list's rules as `scripts/public-suffix-list.py` writes them |
 | `Lanes/Lib/Net/Url.lean` | `oracles/go/url` | |
 | `Lanes/Lib/Otlp/Basic.lean` | `oracles/opentelemetry` | Through the exports of `Lanes/Lib/Otlp/Trace.lean`, `Lanes/Lib/Otlp/Metrics.lean` and `Lanes/Lib/Otlp/Logs.lean` |
+| `Lanes/Lib/Otlp/Batch.lean` | | Not a format: the exporter's queue, a pure machine, proved bounded and counted (`Lanes.Otlp.Batch.step_bounded`, `Lanes.Otlp.Batch.step_counted`) |
 | `Lanes/Lib/Otlp/Logs.lean` | `oracles/opentelemetry` | |
 | `Lanes/Lib/Otlp/Metrics.lean` | `oracles/opentelemetry` | |
 | `Lanes/Lib/Otlp/Trace.lean` | `oracles/opentelemetry` | |
