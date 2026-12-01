@@ -330,7 +330,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The AWS credentials' IO
 
-`Lanes/Services/S3/IO/Credentials.lean`, 133 lines
+`Lanes/Services/S3/IO/Credentials.lean`, 134 lines
 
 - **Trusted:**
   - It ticks `S3.Refresh.step` at least once a second, and holds a fetch to its deadline on
