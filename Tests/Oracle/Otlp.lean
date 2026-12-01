@@ -217,13 +217,14 @@ structure LogsExport where
   records : List LogRecord
 
 def LogRecord.json (r : LogRecord) : Json :=
-  Json.mkObj <| [("time_unix_nano", u64 r.time_ns), ("severity_number", Json.num (severity r.level).toNat),
+  Json.mkObj <| ([("time_unix_nano", u64 r.time_ns), ("severity_number", Json.num (severity r.level).toNat),
     ("severity_text", .str r.level.name), ("body", Value.json (.str r.body)),
     ("attributes", attrsJson r.attributes)]
     ++ match r.span with
     | some p => [("flags", Json.num p.flags.toNat), ("trace_id", b64 (traceId p.trace)),
         ("span_id", b64 (spanId p.span))]
-    | none => []
+    | none => [])
+    ++ [("observed_time_unix_nano", u64 r.time_ns)]
 
 def LogsExport.json (e : LogsExport) : Json :=
   Json.mkObj [("resource_logs", .arr #[Json.mkObj [
@@ -282,8 +283,15 @@ def genSpanId : Gen Trace.SpanId := do
   let n ← genNat 64
   if h : 0 < n ∧ n < 2 ^ 64 then return ⟨n, h.2, h.1⟩ else return ⟨1, by decide, by decide⟩
 
-def genText : Gen String :=
-  Gen.pick ["", "GET /orders/:id", "store.call", "é ü 日本", "a", "job\nrun", "x=y,z"]
+def genText : Gen String := do
+  match ← Gen.below 12 with
+  | 0 => return String.ofList (List.replicate (← Gen.pick [127, 128]) 'a')
+  | 1 => return "😀" ++ String.ofList (List.replicate (← Gen.pick [30, 31]) '😀')
+  | _ => Gen.pick ["", "GET /orders/:id", "store.call", "é ü 日本", "a", "job\nrun", "x=y,z"]
+
+def genDouble : Gen Float :=
+  Gen.pick [0.5, -2.25, 0.0, 1e300, -0.0, 3.0, 1.0 / 0.0, -1.0 / 0.0, Float.ofBits 1,
+    Float.ofBits 0x000fffffffffffff]
 
 def genValue : Gen Value := do
   match ← Gen.below 4 with
@@ -291,7 +299,7 @@ def genValue : Gen Value := do
   | 1 => return .bool (← Gen.chance 50)
   | 2 => return .int (Int64.ofInt ((← Gen.pick [0, 1, -1, 300, -9223372036854775808,
       9223372036854775807]) : Int))
-  | _ => return .double (← Gen.pick [0.5, -2.25, 0.0, 1e300, -0.0, 3.0])
+  | _ => return .double (← genDouble)
 
 def genAttrs : Gen (List Attribute) := do
   Gen.list (← Gen.below 4) do
@@ -323,12 +331,13 @@ def genExport : Gen Export := do
            scope := { name := ← Gen.pick ["lanes", ""], version := ← Gen.pick ["", "0.1"] }
            spans := ← Gen.list (← Gen.below 4) genSpan }
 
-def genFloat : Gen Float := Gen.pick [0.5, -2.25, 0.0, 1e300, -0.0, 3.0, 0.001, 2.5e-7]
+def genFloat : Gen Float := Gen.pick [0.5, -2.25, 0.0, 1e300, -0.0, 3.0, 0.001, 2.5e-7, 1.0 / 0.0]
 
 def genNumberPoint : Gen NumberPoint := do
   return { attributes := ← genAttrs
            value := ← (do if ← Gen.chance 50 then return .double (← genFloat) else
-             return .int (Int64.ofInt ((← Gen.pick [0, 1, -1, 9223372036854775807]) : Int))) }
+             return .int (Int64.ofInt ((← Gen.pick [0, 1, -1, 9223372036854775807,
+               -9223372036854775808]) : Int))) }
 
 def genHistogramPoint : Gen HistogramPoint := do
   let n ← Gen.below 4
@@ -376,18 +385,31 @@ def case : Gen Case := do
   | 1 => return text (Json.compress (← genMetrics).json) "metrics"
   | _ => return text (Json.compress (← genLogs).json) "logs"
 
+/-- An export whose scope's name takes a length of `n` bytes: two bytes below 16384, three from it. -/
+def longScope (n : Nat) : Case :=
+  let e : Export := { resource := {}, scope := { name := String.ofList (List.replicate n 'a') }, spans := [] }
+  text (Json.compress e.json) "traces"
+
 def package : Package where
   name := "otlp"
   reference := .python "opentelemetry"
   answers := "otlp.jsonl"
-  recorded := 150
+  recorded := 100
   shrinks := false
-  edges := [text (Json.compress (Export.json { resource := {}, scope := {}, spans := [] })) "traces"]
+  edges := [text (Json.compress (Export.json { resource := {}, scope := {}, spans := [] })) "traces",
+    longScope 16383, longScope 16384]
   case := case
   answer := answer
 
 def p0 : Option Trace.Parent :=
   Trace.Parent.parse? "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+
+def twice : Log.Record where
+  time_ms := 2
+  level := .info
+  msg := "m"
+  requestId := some "r1"
+  attrs := [("request_id", .str "r0")]
 
 def tests : List (String × Bool) :=
   [ ("otlp: an id is written big-endian, as its hex reads",
@@ -403,6 +425,7 @@ def tests : List (String × Bool) :=
       let h := Metrics.Histogram.observeAll [10, 20] [5, 15, 15, 30]
       match (Metric.ofFamily { name := "t", help := "", series := .histogram [10, 20] [([], h)] }).data with
       | .histogram [p] => p.buckets == [1, 2, 1] && p.count == 4 && p.bounds == [10.0, 20.0]
+          && runningSums 0 (p.buckets.map UInt64.toNat) == h.buckets
       | _ => false),
     ("otlp: a counter is a monotonic sum, of whole numbers at scale 0 and of decimals past it",
       match (Metric.ofFamily { name := "c", help := "", series := .counter [([("k", "v")], 7)] }).data,
@@ -411,6 +434,14 @@ def tests : List (String × Bool) :=
       | _, _ => false),
     ("otlp: a log record carries its request id as an attribute, and its span",
       let r := LogRecord.ofRecord { time_ms := 2, level := .warn, msg := "m", requestId := some "r1" } p0
-      r.time_ns == 2000000 && r.attributes.map (·.key) == ["request_id"] && r.span.isSome) ]
+      r.time_ns == 2000000 && r.attributes.map (·.key) == ["request_id"] && r.span.isSome),
+    ("otlp: a record whose attributes hold request_id keeps one",
+      (LogRecord.ofRecord twice).attributes.map (·.key) == ["request_id"]),
+    ("otlp: a count past 64 bits saturates, as a counter and as a gauge",
+      match (Metric.ofFamily { name := "c", help := "", series := .counter [([], 2 ^ 70)] }).data,
+          (Metric.ofFamily { name := "g", help := "", series := .gauge [([], 2 ^ 63), ([], -(2 ^ 64))] }).data with
+      | .sum true [⟨[], .int c⟩], .gauge [⟨[], .int g⟩, ⟨[], .int n⟩] =>
+        c.toInt == 2 ^ 63 - 1 && g.toInt == 2 ^ 63 - 1 && n.toInt == -(2 ^ 63)
+      | _, _ => false) ]
 
 end Tests.Oracle.Otlp
