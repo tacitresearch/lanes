@@ -43,6 +43,7 @@ import Tests.Offload
 import Tests.Hub
 import Tests.LiveWatch
 import Tests.LiveStore
+import Tests.LiveServe
 import Tests.PostgresLiveStore
 import Tests.Footprint
 import Tests.Channel
@@ -183,6 +184,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
     ++ (← safely "memory store" Tests.MemoryStore.live) ++ (← safely "live store" Tests.LiveStore.live)
+    ++ (← safely "live serve" Tests.LiveServe.live)
     ++ (← safely "postgres live store" Tests.PostgresLiveStore.live) ++ (← safely "hot rows" Tests.HotRowsLive.live)
     ++ (← safely "sqlite" Tests.Sqlite.Binding.live) ++ (← safely "sqlite sql" Tests.Sqlite.Sql.live)
     ++ (← safely "sqlite store" Tests.Sqlite.Store.live)

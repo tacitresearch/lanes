@@ -144,9 +144,9 @@ def tests : List (String × Bool) :=
       let big := (List.range 100).map fun k => ({ table := "t", cells := [some (.text (String.ofList (List.replicate 100 'x') ++ toString k))] } : Change)
       Live.changes big == "t" && (Live.changes big).utf8ByteSize ≤ Live.payload_max),
     ("postgres live: a snapshot reads as PostgreSQL writes it, and one out of order does not",
-      Live.version? "10:15:11,13" == some { xmin := 10, xmax := 15, xip := [11, 13] }
-        && Live.version? "10:10:" == some { xmin := 10, xmax := 10 }
-        && Live.version? "10:15:16" == none && Live.version? "15:10:" == none && Live.version? "10:15" == none),
+      Http.Live.version? "10:15:11,13" == some { xmin := 10, xmax := 15, xip := [11, 13] }
+        && Http.Live.version? "10:10:" == some { xmin := 10, xmax := 10 }
+        && Http.Live.version? "10:15:16" == none && Http.Live.version? "15:10:" == none && Http.Live.version? "10:15" == none),
     ("postgres live: a snapshot sees what committed below xmin and between, not what was in progress, "
       ++ "and is at least another exactly when it sees all the other saw",
       let v : Version := { xmin := 10, xmax := 15, xip := [11, 13] }

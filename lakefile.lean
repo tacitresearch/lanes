@@ -84,6 +84,7 @@ lean_lib Lanes where
     `Lanes.Lib.Encoding.Float,
     `Lanes.Lib.Encoding.FloatSound]
   moreLinkObjs := #[native, tls, verify, sign, aead, curve, loop]
+  needs := #[`@/liveScript]
 
 /-- SQLite's amalgamation as released, vendored in `native/sqlite/` (`TRUSTED.md`), with no
 extension loading and no float in what Lanes declares. `SQLITE_DISABLE_LFS` keeps it to the
@@ -113,6 +114,11 @@ lean_lib LanesSqlite where
 /-! Files that modules embed with `include_str`, which Lake does not track. A library that `needs`
 them mixes their hashes into each of its modules' traces, so that neither `.lake/build` nor the
 artifact cache serves a module built from older copies. A new `include_str` adds its file here. -/
+
+/-- The client of live routes, which `Lanes.Web.IO.Live` embeds. -/
+input_file liveScript where
+  path := "Lanes/Web/IO/live.js"
+  text := true
 
 /-- The template of `lanes new`, embedded by `LanesCli.New` and `Tests.New`. -/
 input_dir templates where
@@ -181,3 +187,4 @@ lean_lib LanesCli where
 @[default_target]
 lean_exe lanes where
   root := `LanesCli.Main
+

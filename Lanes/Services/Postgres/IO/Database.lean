@@ -89,7 +89,7 @@ def snapshot (db : Database) : Async (Option Version) := do
   match ← db.pool.withSession db.checkout_ms (fun s => s.exec (.statement Live.snapshot)) with
   | .ok reply =>
     match Sql.rowsOf reply with
-    | some { rows := [[some text]], .. } => return Live.version? text
+    | some { rows := [[some text]], .. } => return Http.Live.version? text
     | some _ | none => return none
   | .error _ => return none
 

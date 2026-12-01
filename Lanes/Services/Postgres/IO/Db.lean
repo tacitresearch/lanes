@@ -171,7 +171,7 @@ def Driver.watch {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result (A × Ve
   match st.queries q with
   | none => return .failed (.aborted "a live route's request is not a query")
   | some r =>
-    let t := fun (snapshot : String) => match Live.version? snapshot with
+    let t := fun (snapshot : String) => match Http.Live.version? snapshot with
       | some v => (fun (a, spans) => (a, v, spans)) <$> r.val.withReads.txn
       | none => .abort s!"the snapshot {snapshot} does not read"
     st.count q (·.called)

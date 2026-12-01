@@ -96,7 +96,13 @@ structure Client where
   ups : List (Qy × List Tbl × Nat) := []
   /-- Answers on their way back, in any order. -/
   answers : List Fetch := []
+  /-- For each query, what the client last watched it under on this connection: a response whose
+  reads it covers is not watched again (`lanes-rewatch`). -/
+  sent : List (Option (List Tbl)) := [none, none]
   deriving DecidableEq, Hashable, Repr
+
+/-- Whether reads watched cover new ones: every table read is among them. -/
+def covers (old new : List Tbl) : Bool := new.all old.contains
 
 structure World where
   history : List Db := [(0, 0)]
@@ -141,15 +147,17 @@ structure Seen where
   evicted : Bool := false
   /-- A watch held waited one tick short of `interval`. -/
   waited : Bool := false
+  /-- A response whose reads the watch covered was not watched again. -/
+  kept : Bool := false
   deriving DecidableEq, Repr
 
-def everySeen : Seen := ⟨true, true, true, true, true, true, true, true, true, true, true, true⟩
+def everySeen : Seen := ⟨true, true, true, true, true, true, true, true, true, true, true, true, true⟩
 
 def Seen.or (a b : Seen) : Seen :=
   ⟨a.rechecked || b.rechecked, a.logged || b.logged, a.resynced || b.resynced,
     a.refusedConn || b.refusedConn, a.refusedAll || b.refusedAll, a.refusedGone || b.refusedGone,
     a.floored || b.floored, a.rejected || b.rejected, a.coalesced || b.coalesced, a.late || b.late,
-    a.evicted || b.evicted, a.waited || b.waited⟩
+    a.evicted || b.evicted, a.waited || b.waited, a.kept || b.kept⟩
 
 variable (bd : Bounds)
 
@@ -235,11 +243,14 @@ def note (w : World) : World × Seen :=
     let evicted := w.server.any fun s => bd.cfg.log_max ≤ s.log.length
     input bd { w with notes := rest, heardUpTo := max w.heardUpTo k } (.commit k ws) { late, coalesced := dirty, evicted }
 
-def tick (w : World) : World × Seen :=
+/-- A tick, after a re-check when `re`: what it tells pays what was owed, and only a re-check
+counts towards `interval`. -/
+def tick (w : World) (re : Bool) : World × Seen :=
   match w.server with
   | none => (w, {})
-  | some s =>
-    let clean := s.watches.filter (!·.dirty) |>.map fun x => (x.conn, x.query)
+  | some s0 =>
+    let s := if re then (step bd.cfg footprint s0 .recheck).1 else s0
+    let clean := s0.watches.filter (!·.dirty) |>.map fun x => (x.conn, x.query)
     let owedClean := clean.any fun (c, q) => (w.owes c q).isSome && !s.lost
     let outs := (step bd.cfg footprint s .tick).2
     let names := fun (x : Watch Cl Qy (List Tbl)) => outs.any fun
@@ -247,11 +258,12 @@ def tick (w : World) : World × Seen :=
       | .changed c qs => c == x.conn && qs.contains x.query
       | .refused .. | .full _ => false
     let slow := w.noticed && !s.watches.all names
-    let (w', seen) := input bd { w with owed := w.owed.map (·.map (· + 1)), noticed := false
+    let owed := if re then w.owed.map (·.map (· + 1)) else w.owed
+    let (w', seen) := input bd { w with server := some s, owed, noticed := false
                                         lostSlow := w.lostSlow || slow } .tick
     let paid := clean.any fun (c, q) => (w.owes c q).isSome && (w'.owes c q).isNone
     let waited := w'.owed.any (· == some (bd.cfg.interval - 1))
-    (w', { seen with rechecked := owedClean && paid, waited })
+    (w', { seen with rechecked := re && owedClean && paid, waited })
 
 /-- A response arrives: taken unless older than what is shown, then watched under what it read. -/
 def arrive (w : World) (c : Cl) (i : Nat) : World × Seen :=
@@ -265,11 +277,13 @@ def arrive (w : World) (c : Cl) (i : Nat) : World × Seen :=
     let x := { x with inflight := x.inflight - 1 }
     let x := if take then { x with shown := some (f.v, answer f.q (w.db f.v)) } else x
     let k := { k.set f.q x with answers := k.answers.eraseIdx i }
-    let k := if take && k.live then
-      { k with ups := k.ups.filter (·.1 != f.q) ++ [(f.q, reads f.q (w.db f.v), f.v)] } else k
+    let rs := reads f.q (w.db f.v)
+    let watched := (k.sent.getD f.q none).any (covers · rs)
+    let k := if take && k.live && !watched then
+      { k with ups := k.ups.filter (·.1 != f.q) ++ [(f.q, rs, f.v)], sent := k.sent.set f.q (some rs) } else k
     let w := { w.setClient c k with wentBack := w.wentBack || (take && had.any (f.v < ·)) }
     let w := if x.again && x.inflight = 0 then fetch (w.setClient c ((w.client c).set f.q { x with again := false })) c f.q else w
-    (w, { rejected := !take })
+    (w, { rejected := !take, kept := take && k.live && watched })
 
 /-- What commit `k` wrote. -/
 def World.wrote (w : World) (k : Nat) : List Tbl :=
@@ -313,7 +327,7 @@ def up (w : World) (c : Cl) : World × Seen :=
 answered, since what it was sent before may be older than what it shows. -/
 def openLive (w : World) (c : Cl) : World :=
   let k := w.client c
-  let w := (input bd (w.setClient c { k with live := true, opens := k.opens + 1 }) (.opened c)).1
+  let w := (input bd (w.setClient c { k with live := true, opens := k.opens + 1, sent := [none, none] }) (.opened c)).1
   (queries c).foldl (fun w q => told w c q) w
 
 def unheld (w : World) (c : Cl) : World := [(0 : Qy), 1].foldl (fun w q => w.setOwed c q none) w
@@ -337,7 +351,7 @@ def next (w : World) : List (World × Seen) :=
   let cls := bd.clients
   let noFault := fun (v : World) => (v, ({} : Seen))
   (if w.n < bd.commits_max then [noFault (commit w .a), noFault (commit w .b)] else [])
-    ++ [tick bd w]
+    ++ [tick bd w true, tick bd w false]
     ++ (if w.notes.isEmpty then [] else [note bd w])
     ++ (if w.faults < bd.faults_max then
           (List.range w.notes.length).map (fun i => noFault (dropNote w i))
@@ -373,7 +387,7 @@ def noOrphans (w : World) : Bool :=
 /-- The first tick after notifications were noticed lost tells every watch held. -/
 def resyncsAfterLoss (w : World) : Bool := !w.lostSlow
 
-/-- A watch the server holds is told within `interval` ticks of a commit that touched what its
+/-- A watch the server holds is told within `interval` re-checks of a commit that touched what its
 client shows, or of when it was first watched, if later. -/
 def toldInTime (w : World) : Bool :=
   [(0 : Cl), 1].all fun c => [(0 : Qy), 1].all fun q =>
@@ -461,12 +475,15 @@ def unitTests : List (String × Bool) :=
         && dirtyAfter { s with heardSince := none } 9
         && (Lanes.Db.Live.commit { cfg with log_max := 1 } footprint
               (Lanes.Db.Live.commit { cfg with log_max := 1 } footprint s 5 [.a]) 6 [.a]).dropped == some 5),
-    ("live: a tick tells the first recheck_max and every dirty watch, one output a connection, "
-      ++ "and moves them to the end in order",
+    ("live: a re-check marks the first recheck_max watches, and a tick tells every marked one, one output a "
+      ++ "connection, and moves them to the end in order",
       let three : Server := { one with watches := [⟨0, 0, [.a], false⟩, ⟨1, 0, [.b], false⟩, ⟨0, 1, [.b], true⟩] }
-      let (s, outs) := step cfg footprint three .tick
+      let (s, outs) := step cfg footprint (step cfg footprint three .recheck).1 .tick
       outs == [.changed 0 [0, 1]] && s.watches.map (fun w => (w.conn, w.query, w.dirty))
         == [(1, 0, false), (0, 0, false), (0, 1, false)]),
+    ("live: a tick with no re-check tells only the watches a commit marked",
+      let three : Server := { one with watches := [⟨0, 0, [.a], false⟩, ⟨1, 0, [.b], false⟩, ⟨0, 1, [.b], true⟩] }
+      (step cfg footprint three .tick).2 == [.changed 0 [1]]),
     ("live: after notifications are lost, the next tick resyncs every connection, those that watch "
       ++ "after the loss included",
       let s := (step cfg footprint (step cfg footprint one (.lost 0)).1 (.watch 1 0 [.a] 0)).1
@@ -485,13 +502,13 @@ def report (label : String) (results : List (String × Result)) : List (String �
   let seen := results.foldl (fun (s : Seen) (_, r) => s.or r.seen) {}
   results.map (fun (name, r) =>
     (s!"live{label}, {name}: no version goes back, a watch made after a commit heard that it missed is marked at once, none is held of a closed connection, "
-      ++ s!"a tick after a loss tells every watch, every watch is told within interval ticks of a commit "
+      ++ s!"a tick after a loss tells every watch, every watch is told within interval re-checks of a commit "
       ++ s!"that touched it and at the first tick once both reached the server, and no bound is passed "
       ++ s!"({r.states} states)", r.bad.isNone))
   ++ [(s!"live{label}: the scenarios reach a recheck that tells, a watch marked from the log and one from "
       ++ "a floor, a resync, refusals at each bound and after the connection was gone, an older response "
       ++ "refused, two commits told once, a late and an evicted notification, and a watch waiting "
-      ++ "interval - 1 ticks", seen.all)]
+      ++ "interval - 1 re-checks, and a response whose reads its watch covered not watched again", seen.all)]
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) := unitTests ++ report "" (check scenarios)

@@ -104,6 +104,10 @@ def stopOnSignal (r : Running) (drain_ms : Nat) (listening : IO Unit := pure ())
     Std.Async.Async Unit :=
   r.awaitStop drain_ms listening
 
+/-- The same server, which runs `after` once it has stopped. -/
+def alsoStop (r : Running) (after : BaseIO Unit) : Running :=
+  { r with stop := do r.stop; after, awaitStop := fun n l => do r.awaitStop n l; after }
+
 /-- The same server, its store's calls run on offload threads for `why`. -/
 def offloadedFor (r : Running) (why : String) : Running := { r with offloaded := some why }
 
