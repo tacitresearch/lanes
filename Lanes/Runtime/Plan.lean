@@ -28,6 +28,9 @@ structure Plan (σ : Signature) where
   /-- Messages from other cores that wait in one core's inbox, at most: one more restarts the
   process. -/
   mail_max : Nat := 65536
+  /-- Items the mailboxes of one core's actors hold between them, at most: a transition that
+  would put one more there is not taken, and the process restarts. -/
+  held_max : Nat := 1048576
 
 def Plan.bounds (p : Plan σ) : Mailbox.Bounds :=
   { inputs_max := p.inbox_max, mail_max := p.mail_max }

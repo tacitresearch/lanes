@@ -27,16 +27,30 @@ open Lanes.Sched (Slot Item)
 
 variable {σ : Signature}
 
-/-- A post that found its mailbox full of mail: which core posted, and to which. -/
-structure Overflow where
-  core : Nat
-  target : Nat
+/-- A bound a core passed. -/
+inductive Overflow where
+  /-- A post of `core` found the mailbox of core `target` full of mail. -/
+  | mail (core target : Nat)
+  /-- The mailboxes of `core`'s actors held `items`, more than `held_max`. -/
+  | held (core items : Nat)
+  /-- `core` held as many answers lost and not yet told as its mailbox of answers holds
+  (`Http.serveActors`). -/
+  | lost (core : Nat)
+  deriving DecidableEq, Repr
 
-/-- What the cores do by default when a post overflows: report it on standard error and end the
-process with status 75, for its supervisor to start it again. -/
+/-- What the cores do by default past a bound: report it on standard error and end the process
+with status 75, for its supervisor to start it again. -/
 def Overflow.restart (o : Overflow) : IO Unit := do
-  IO.eprintln s!"lanes: core {o.core} found the mailbox of core {o.target} full of messages; \
-    restarting the process, which drops them"
+  match o with
+  | .mail core target =>
+    IO.eprintln s!"lanes: core {core} found the mailbox of core {target} full of messages; \
+      restarting the process, which drops them"
+  | .held core items =>
+    IO.eprintln s!"lanes: the actors of core {core} held {items} items, more than held_max; \
+      restarting the process, which drops them"
+  | .lost core =>
+    IO.eprintln s!"lanes: core {core} held as many lost answers as it holds answers; \
+      restarting the process"
   IO.Process.exit 75
 
 /-- How actors run on cores. Every field has a default. -/
@@ -47,6 +61,12 @@ structure Config where
   inbox_max : Nat := 1024
   /-- Messages from other cores that wait in one core's mailbox, at most. -/
   mail_max : Nat := 65536
+  /-- Items the mailboxes of one core's actors hold between them, at most (`Plan.held_max`). -/
+  held_max : Nat := 1048576
+  /-- Told when a core passes `mail_max` or `held_max`, at each post or push past it. Only a
+  handler that does not return, as `Overflow.restart`, keeps the cores inside `Cores.Step`: one
+  that returns lets the core go on past the bound, and is for tests. -/
+  onOverflow : Overflow → IO Unit := Overflow.restart
   /-- Items a core handles for one actor in a turn before it goes on to the next. At least one. -/
   budget : Nat := 64
   /-- Keep the events performed, for tests. -/
@@ -77,6 +97,7 @@ structure Lane (sys : System σ) where
 /-- What every core shares. -/
 structure Shared (sys : System σ) where
   plan : Plan σ
+  onOverflow : Overflow → IO Unit
   lanes : Array (Lane sys)
   /-- Shared by a step that posts to another core, from its write-back to its last post; taken
   alone by a step that stops its actor. -/
@@ -102,13 +123,14 @@ def Shared.new (sys : System σ) (config : Config) (home : σ.Id → Nat)
     (wakes : Array (BaseIO Unit)) : IO (Shared sys) := do
   let cores := max 1 wakes.size
   let plan : Plan σ :=
-    { home := (fun i => home i % cores), inbox_max := config.inbox_max, mail_max := config.mail_max }
+    { home := (fun i => home i % cores), inbox_max := config.inbox_max, mail_max := config.mail_max
+      held_max := config.held_max }
   let lanes ← wakes.mapM fun wake => do
     return ({ inbox := ← Mailbox.new plan.bounds wake, asks := ← IO.mkRef [], wake
               posted := ← IO.mkRef 0, drained := ← IO.mkRef 0, timers := ← IO.mkRef 0
               busy := ← IO.mkRef true } : Lane sys)
   let recording ← if config.record then some <$> IO.mkRef #[] else pure none
-  return { plan, lanes, sending := ← Std.BaseSharedMutex.new, recording
+  return { plan, onOverflow := config.onOverflow, lanes, sending := ← Std.BaseSharedMutex.new, recording
            accepted := ← IO.mkRef 0, stopping := ← IO.mkRef false, offering := ← IO.mkRef 0
            ending := ← IO.mkRef false, epoch := ← IO.monoMsNow
            wall := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat }
@@ -176,6 +198,8 @@ structure Host (sys : System σ) [Hashable σ.Id] where
   posted : IO.Ref Nat
   drained : IO.Ref Nat
   timers : IO.Ref Nat
+  /-- The items the mailboxes of this core's actors hold between them. -/
+  held : IO.Ref Nat
 
 namespace Host
 
@@ -204,6 +228,9 @@ def push (h : Host sys) (i : σ.Id) (x : Item σ i) : BaseIO Unit := do
   let r ← h.slot i
   if ← r.modifyGet fun s => match s.push x with | (q, s) => (q, s) then
     h.ready.modify (·.push i)
+  let held ← h.held.modifyGet fun n => (n + 1, n + 1)
+  if h.shared.plan.held_max < held then
+    discard <| (h.shared.onOverflow (.held h.index held)).toBaseIO
 
 def land (h : Host sys) : Post σ → BaseIO Unit
   | .input x => do
@@ -246,7 +273,7 @@ def post (h : Host sys) (away : List (Envelope σ)) : BaseIO Unit := do
     match posted with
     | .taken _ => h.posted.modify (· + 1)
     | .refused | .overflow =>
-      discard <| (Overflow.restart { core := h.index, target }).toBaseIO
+      discard <| (h.shared.onOverflow (.mail h.index target)).toBaseIO
 
 /-- Step `i` once on the next item of its mailbox (`Cores.Step.step`, `Cores.Step.stale`).
 `false` when its mailbox was empty. -/
@@ -258,8 +285,11 @@ def step (h : Host sys) (i : σ.Id) (r : IO.Ref (Slot sys i)) : BaseIO Bool := d
     | (taken, s) => ((taken, pending), s)
   match taken with
   | .empty => return false
-  | .stale => return true
+  | .stale =>
+    h.held.modify (· - 1)
+    return true
   | .job j =>
+    if j.work.consumes then h.held.modify (· - 1)
     let result := j.run t
     let stops := result.2.any Effect.isStop
     let plan := h.shared.plan
@@ -271,6 +301,7 @@ def step (h : Host sys) (i : σ.Id) (r : IO.Ref (Slot sys i)) : BaseIO Bool := d
     let (c, after) ← r.modifyGet fun s =>
       match s.put t.now_ms result with
       | (s, c) => ((c, s.pending), s)
+    h.held.modify (· - c.dropped)
     h.record (.tick t :: j.work.event :: c.outputs.map .output)
     let (here, away) := plan.split i c.sends
     for e in here do h.push e.dst (.msg e.src e.msg)
@@ -414,7 +445,7 @@ def host (sh : Shared sys) (index budget : Nat) (onOutput : σ.Out → BaseIO Un
     index, shared := sh, lane, budget, onOutput
     slots := ← IO.mkRef {}, ready := ← IO.mkRef {}, agenda := ← IO.mkRef {}
     alarms := ← IO.mkRef 0, seed := ← IO.mkRef seed, posted := ← IO.mkRef 0
-    drained := ← IO.mkRef 0, timers := ← IO.mkRef 0 }
+    drained := ← IO.mkRef 0, timers := ← IO.mkRef 0, held := ← IO.mkRef 0 }
   for ⟨i, s⟩ in booted do
     if sh.plan.home i == index then
       h.slots.modify (·.insert i (← IO.mkRef s))
@@ -422,8 +453,11 @@ def host (sh : Shared sys) (index budget : Nat) (onOutput : σ.Out → BaseIO Un
       -- mail: it goes on the run queue all the same, or no push would ever queue it again.
       if s.status == .queued then h.ready.modify (·.push i)
       h.timers.modify (· + s.pending)
+      h.held.modify (· + s.mail.length)
   for ⟨i, a⟩ in armed do
     if sh.plan.home i == index then h.arm i a
+  let held ← h.held.get
+  if sh.plan.held_max < held then discard <| (sh.onOverflow (.held index held)).toBaseIO
   return h
 
 /-- `start`, each output given to `onOutput` with what the cores share. -/

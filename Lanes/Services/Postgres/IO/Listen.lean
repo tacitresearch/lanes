@@ -6,6 +6,7 @@ module
 
 public import Lanes.Services.Postgres.IO.Client
 public import Lanes.Services.Postgres.Sql
+public import Lanes.Services.Postgres.Probe
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Hint
 
@@ -31,6 +32,11 @@ structure Config where
   channel : Channel
   /-- How long after its session is lost a listener connects again. -/
   retry_ms : Nat := 1000
+  /-- How long the session may hear nothing before it is sent a probe. -/
+  quiet_ms : Nat := 30000
+  /-- How long a probe may go unanswered before the session is taken as dead and closed; at 0,
+  every session is closed at its first probe. -/
+  answer_ms : Nat := 10000
 
 /-- One waiter at a time: a second `wait` while one is blocked takes its place. -/
 structure Listener where
@@ -47,6 +53,56 @@ def hint (l : Listener) : BaseIO Unit := l.hinted.give
 /-- Until a notification has come since the last wait, or `timeout_ms` has passed: whether one came. -/
 def wait (l : Listener) (timeout_ms : Nat) : Async Bool := l.hinted.wait timeout_ms
 
+/-- Whether the session goes on after what the connection answered, hinting at a notification. -/
+def take (l : Listener) (actions : List Conn.Action) : BaseIO Bool := do
+  if actions.any (· matches .notified ..) then l.hint
+  return !actions.any (· matches .close _)
+
+-- One loop reads, sends and tells, so the session's TLS and its `Conn` have one thread.
+def listen (l : Listener) (cfg : Config) (s : Session) : IO Unit := do
+  let mut probe := Probe.quiet (← IO.monoMsNow)
+  let mut reading : Option (Task (Except IO.Error (Option ByteArray))) := none
+  let mut sending : Option WriteEnd := none
+  repeat
+    let tls ← s.tls.get
+    let room := min ((← s.conn.get).room s.cfg) 65536
+    if let some t := tls then
+      let .ok got ← (t.read room.toUInt32).toBaseIO | break
+      unless got.isEmpty do
+        let (actions, w) ← s.tell (.received got) sending
+        sending := w
+        if !(← l.take actions) then break
+        continue
+    let read ← match reading with
+      | some read => pure read
+      | none => readAfter s.socket sending (if tls.isSome then 65536 else room.toUInt64)
+    reading := some read
+    let mut arrived := none
+    if ← IO.hasFinished read then arrived := some (← IO.wait read)
+    else
+      let (next, decided) := probe.wake cfg.quiet_ms cfg.answer_ms (← IO.monoMsNow)
+      probe := next
+      match decided with
+      | .dead => break
+      | .ask =>
+        let id ← s.next.modifyGet fun n => (n, n + 1)
+        let (actions, w) ← s.tell (.submit id (.statement { sql := "SELECT 1" })) sending
+        sending := w
+        if !(← l.take actions) then break
+      | .sleep ms =>
+        let sleep ← (Std.Async.Sleep.mk (.ofNat ms)).block
+        let timer ← sleep.wait.asTask
+        arrived ← IO.waitAny [read.map (sync := true) some, Task.map (sync := true) (fun _ => none) timer]
+        sleep.stop
+    let some got := arrived | continue
+    reading := none
+    let (actions, w) ← s.arrived tls sending got
+    sending := w
+    match got with
+    | .ok (some _) => probe := probe.heard (← IO.monoMsNow)
+    | .ok none | .error _ => break
+    if !(← l.take actions) then break
+
 /-- One session: connect, listen, and hint at every notification until it closes. -/
 def listenOnce (l : Listener) (cfg : Config) : IO Unit := do
   match ← (Lanes.Postgres.connect cfg.client).block with
@@ -61,15 +117,10 @@ def listenOnce (l : Listener) (cfg : Config) : IO Unit := do
       | .rows _ => pure true
       | .error fields => do l.failure.set (some s!"LISTEN refused: {repr fields}"); pure false
       | .committed | .rolledBack | .tooLarge | .refused _ | .stale _ | .unknown => pure false
-    let notified := fun (actions : List Conn.Action) =>
-      if actions.any (· matches .notified ..) then some () else none
-    let mut open_ := listening
-    if open_ then
+    if listening then
       l.failure.set none
       l.hint
-    while open_ do
-      open_ := (← (s.await notified [] none).block).isSome
-      if open_ then l.hint
+      l.listen cfg s
     l.session.set none
     s.closeAfter none
 

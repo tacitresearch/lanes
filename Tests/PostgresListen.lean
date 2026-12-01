@@ -6,7 +6,7 @@ import Lanes
 import Lanes.Services.Postgres
 import Tests.PostgresLive
 
-/-! A listener against a real PostgreSQL: a rule that notifies on insert, a commit that wakes it, a wait that times out, a session lost and taken again, and a notification's channel and payload as the server sends them. -/
+/-! A listener against a real PostgreSQL: a rule that notifies on insert, a commit that wakes it, a wait that times out, a session lost and taken again, a path that dies without a reset, and a notification's channel and payload as the server sends them. -/
 
 namespace Tests.PostgresListen
 
@@ -31,6 +31,62 @@ def channelTests : List (String × Bool) :=
         && (Listen.Channel.of? "a\"b").isNone && (Listen.Channel.of? "a\x00b").isNone
         && (Listen.Channel.of? (String.ofList (List.replicate 63 'a'))).isSome
         && (Listen.Channel.of? (String.ofList (List.replicate 64 'a'))).isNone)]
+
+/-- A proxy on a local port to `host:port`. The connections it accepted before `cut` was raised
+past their number keep open and carry nothing either way: a path that dies without a reset.
+The action closes every connection it made. -/
+def proxy (host : String) (port : UInt16) (cut : IO.Ref Nat) : Async (UInt16 × BaseIO Unit) := do
+  let some addr := Std.Net.IPv4Addr.ofString host | throw (IO.userError s!"not an address: {host}")
+  let server ← TCP.Socket.Server.mk
+  server.bind (.v4 ⟨.ofParts 127 0 0 1, 0⟩)
+  server.listen 16
+  let sockets ← IO.mkRef ([] : List TCP.Socket.Client)
+  let count ← IO.mkRef 0
+  let carry := fun (k : Nat) (a b : TCP.Socket.Client) => background do
+    try
+      repeat
+        let some bytes ← a.recv? 65536 | break
+        if k ≥ (← cut.get) then b.send bytes
+    catch _ => pure ()
+    discard b.close.toBaseIO
+  background do
+    try
+      repeat
+        let client ← server.accept
+        let upstream ← TCP.Socket.Client.mk
+        upstream.connect (.v4 ⟨addr, port⟩)
+        sockets.modify ([client, upstream] ++ ·)
+        let k ← count.modifyGet fun n => (n, n + 1)
+        carry k client upstream
+        carry k upstream client
+    catch _ => pure ()
+  let close : BaseIO Unit := do
+    discard server.close.toBaseIO
+    for socket in ← sockets.get do discard socket.close.toBaseIO
+  return ((← server.getSockName).port, close)
+
+/-- A listener behind a proxy whose path dies without a reset: probes it, takes it as dead, and
+listens again on a new path within `quiet_ms + answer_ms + retry_ms`. -/
+def halfOpen (s : Session) (host : String) (port : UInt16) (channel : Listen.Channel) :
+    IO (List (String × Bool)) := do
+  let cut ← IO.mkRef 0
+  let (through, closeProxy) ← (proxy host port cut).block
+  let l ← Listen.start { client := config "127.0.0.1" through "lanes_trust" none, channel,
+                         retry_ms := 100, quiet_ms := 200, answer_ms := 300 }
+  let first ← timed l 5000
+  let calm ← timed l 1500
+  cut.set 1
+  let relistened ← timed l 5000
+  discard <| exec s "INSERT INTO lanes_feed_t VALUES (3, 'c')"
+  let woken ← timed l 5000
+  (l.stop).block
+  closeProxy
+  return [
+    ("postgres listen: a listener whose path answers its probes keeps its session",
+      first < 3000 && 1400 ≤ calm),
+    (s!"postgres listen: a listener whose path dies without a reset listens again within "
+      ++ s!"2000 ms, quiet_ms + answer_ms + retry_ms and a connection ({relistened} ms), and is woken by an insert",
+      relistened < 2000 && woken < 3000)]
 
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← server | return channelTests ++ (← Lanes.Testing.skip "postgres listen" .postgres)
@@ -75,6 +131,7 @@ def live : IO (List (String × Bool)) := do
   IO.sleep 600
   let failed := (← refused.failure.get).isSome
   (refused.stop).block
+  let cutPath ← halfOpen s host port channel
   discard <| exec s "DROP TABLE lanes_feed_t"
   (s.close).block
   return channelTests ++ [
@@ -90,6 +147,6 @@ def live : IO (List (String × Bool)) := do
     ("postgres listen: stop wakes a waiter", stopped),
     ("postgres listen: a notification's channel and payload are told as the server sends them",
       fields == some (some ("lanes_fields", "p1"))),
-    ("postgres listen: a listener that cannot have a session says why", failed) ]
+    ("postgres listen: a listener that cannot have a session says why", failed) ] ++ cutPath
 
 end Tests.PostgresListen
