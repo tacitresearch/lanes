@@ -94,13 +94,18 @@ def consumes {i : σ.Id} : Work σ i → Bool
 
 end Work
 
-/-- The step, told the moment `t` the runtime read and who sent the message. -/
+/-- The step of actor `a`, told the moment `t` the runtime read and who sent the message. -/
+def Job.runBy {sys : System σ} {i : σ.Id} (a : σ.Actor i (sys.State i)) (j : Job sys i)
+    (t : Moment) : sys.State i × List (Effect σ i) :=
+  match j.work with
+  | .deliver src m => a.stepAt { toMoment := t, src := .ofSrc src } j.state m
+  | .timeout m => a.stepAt { toMoment := t, src := .timer } j.state m
+  | .start => a.recoverAt t j.state
+
+/-- The step of `i`'s actor (`Job.runBy`). -/
 def Job.run {sys : System σ} {i : σ.Id} (j : Job sys i) (t : Moment) :
     sys.State i × List (Effect σ i) :=
-  match j.work with
-  | .deliver src m => (sys.actor i).stepAt { toMoment := t, src := .ofSrc src } j.state m
-  | .timeout m => (sys.actor i).stepAt { toMoment := t, src := .timer } j.state m
-  | .start => (sys.actor i).recoverAt t j.state
+  j.runBy (sys.actor i) t
 
 /-- Arm the timer for `msg` at `due`, replacing the one for `msg` if it is pending. -/
 def arm {α β : Type} [DecidableEq α] (timers : List (α × β)) (msg : α) (due : β) :
@@ -134,25 +139,29 @@ def release (s : Slot sys i) : Bool × Slot sys i :=
   else (true, { s with status := .queued })
 
 /-- The next item and the state, taken out of the slot so that the step updates the state in
-place. A message to an actor that is down starts it and stays queued, as in the kernel
+place, `init` left in its stead. A message to an actor that is down starts it and stays queued, as in the kernel
 (`Kernel.run1`); a timer counts only if it is still pending (`Kernel.fire`). -/
-def take (s : Slot sys i) : Taken sys i × Slot sys i :=
+def takeWith (init : sys.State i) (s : Slot sys i) : Taken sys i × Slot sys i :=
   match s.mail.pop? with
   | none => (.empty, s)
   | some (.msg src m, rest) =>
     if s.cell.up then
       (.job ⟨.deliver src m, s.cell.state⟩,
-        { s with mail := rest, cell := { s.cell with state := (sys.actor i).init } })
+        { s with mail := rest, cell := { s.cell with state := init } })
     else
       (.job ⟨.start, s.cell.state⟩,
-        { s with cell := { s.cell with state := (sys.actor i).init, up := true } })
+        { s with cell := { s.cell with state := init, up := true } })
   | some (.timer m due, rest) =>
     if s.cell.up && s.cell.timers.contains (m, due) then
       (.job ⟨.timeout m, s.cell.state⟩,
         { s with mail := rest,
-                 cell := { s.cell with state := (sys.actor i).init,
+                 cell := { s.cell with state := init,
                                        timers := s.cell.timers.eraseP (·.1 = m) } })
     else (.stale, { s with mail := rest })
+
+/-- `takeWith` the actor's initial state. -/
+def take (s : Slot sys i) : Taken sys i × Slot sys i :=
+  s.takeWith (sys.actor i).init
 
 def perform (now_ms : Nat) : Slot sys i × Commit σ i → Effect σ i → Slot sys i × Commit σ i
   | (s, c), .send to msg => (s, { c with sends := c.sends ++ [⟨some i, to, msg⟩] })

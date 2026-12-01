@@ -4,15 +4,16 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Services.Aws.Imds
+public import Lanes.Services.S3.Imds
 public import Lanes.Web.IO.SigV4
 
 /-!
 The credentials' IO: a task that reads the wall clock, ticks `Refresh.step` with it, makes the
 fetch it says through the HTTP client, the calls `Imds.Flow` names in turn within the fetch's
-deadline on the monotonic clock, and tells it the answer with a jitter drawn here; then sleeps until the machine's wake, or a second, whichever
-is sooner. What to fetch and when, what an answer means and what may be handed out are pure
-(`Aws/Refresh.lean`, `Aws/Imds.lean`). The state is a pure value in a reference, so a reader
+deadline on the monotonic clock, and tells it the answer with a jitter drawn here; then sleeps
+until the machine's wake, or a second, whichever is sooner. What to fetch and when, what an
+answer means and what may be handed out are pure (`Lanes/Services/S3/Refresh.lean`,
+`Lanes/Services/S3/Imds.lean`). The state is a pure value in a reference, so a reader
 (`Provider.source`, read at each call by `S3.exchange`, and by `S3.presignNow` and
 `S3.Post.formNow` with the expiry) sees one state or the next. Nothing here prints or logs a
 secret: why the last fetch failed is kept, and says no value.
@@ -23,7 +24,7 @@ a provider of a container's or an instance's role.
 
 public section
 
-namespace Aws.Credentials
+namespace Lanes.S3.Credentials
 
 open Lanes Lanes.Http Std Std.Async
 
@@ -60,7 +61,7 @@ def Provider.current (p : Provider) : IO (Option (SigV4.Credentials × Option Na
   return (Refresh.currentHeld p.config (← p.state.get) (← nowMs)).map fun h =>
     (h.creds, some h.expires_ms)
 
-/-- The provider as the S3 client, or SES's, reads credentials: at each call. -/
+/-- The provider as the S3 client reads credentials: at each call. -/
 def Provider.source (p : Provider) : SigV4.Source := ⟨p.current⟩
 
 /-- Why the last fetch failed, if it did. -/
@@ -130,4 +131,4 @@ def find (config : Refresh.Config := {}) (client : Client.Config := {}) : Async 
   | .role source => return some (.role (← start source config client))
   | .none => return none
 
-end Aws.Credentials
+end Lanes.S3.Credentials

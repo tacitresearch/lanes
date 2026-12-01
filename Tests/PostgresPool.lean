@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Lib.Pool
 import Lanes.Services.Postgres.IO.Pool
 import Lanes.Check.Search
-import Tests.Aws.Fake
+import Tests.Fake
 
 /-!
 The pool's policy (`Lanes/Lib/Pool.lean`) against an IO that does what it may: clients

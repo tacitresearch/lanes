@@ -41,8 +41,7 @@ import Tests.Oracle.Utf16
 import Tests.Oracle.Varint
 import Tests.Oracle.WebSocket
 import Tests.Oracle.Xml
-import Tests.Aws.Mail
-import Tests.Aws.CloudFront
+import Tests.MailAddress
 import Tests.Redis.Resp
 import Tests.Oracle.Run
 
@@ -55,7 +54,7 @@ def shards : List (List Package) :=
   [[Jose.package, Json.package, WebSocket.package, Cbor.package, RateLimit.package, Url.package,
       Base64.package, Xml.package, Utf16.package],
     [Message.package, Precis.points, Tests.Redis.Resp.package, TraceContext.package, Anthropic.package, Otlp.package],
-    [Metrics.package, Checks.CloudFront.package, Libpq.package, Float.package, Multipart.package,
+    [Metrics.package, Libpq.package, Float.package, Multipart.package,
       GeneralCategory.package, MediaType.package, Sniff.package, Time.package, Ip.package],
     [SigV4.package, Compress.package, Stripe.package, NameAddr.Forms.package, Der.package, Cookie.package,
       NameAddr.package, QuotedPrintable.package, Pem.package, Base32.package, Precis.rules,
