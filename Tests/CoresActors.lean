@@ -33,9 +33,9 @@ def within {α : Type} (ms : Nat) (x : IO α) : IO (Option α) := do
   else return none
 
 /-- Two actors on two cores flood each other and themselves: every message arrives, in order. -/
-def flood : IO (List (String × Bool)) := do
-  let rt ← Cores.Runtime.start Tests.Systems.flood { cores := 2, record := true, inbox_max := 2 }
-    (home := fun i => i.val)
+def flood (spin_us : Nat) : IO (List (String × Bool)) := do
+  let rt ← Cores.Runtime.start Tests.Systems.flood
+    { cores := 2, record := true, inbox_max := 2, spin_us } (home := fun i => i.val)
   rt.input (0, 200)
   rt.input (1, 200)
   let idle ← within 20000 rt.idle
@@ -43,9 +43,9 @@ def flood : IO (List (String × Bool)) := do
   let replayed ← replay Tests.Systems.flood rt
   rt.stop
   return [
-    ("cores: self-sends and a cycle of sends across two cores all arrive",
+    (s!"cores: self-sends and a cycle of sends across two cores all arrive, spinning {spin_us} µs",
       idle.isSome && states == [(200, 200), (200, 200)]),
-    ("cores: the trace of a flood across two cores is a run of the semantics",
+    (s!"cores: the trace of a flood across two cores is a run of the semantics, spinning {spin_us} µs",
       match replayed with
       | some c => (List.finRange 2).zip states |>.all fun (k, s) => c.state k == s
       | none => false) ]
@@ -393,15 +393,40 @@ def parker : IO (List (String × Bool)) := do
   let waited ← Parker.wait later
   let blocked ← Lanes.block (do Std.Async.sleep 20; return 8 : Std.Async.Async Nat)
   let failed ← (Lanes.block (throw (IO.userError "no") : Std.Async.Async Nat)).toBaseIO
+  p.unpark
+  let t2 ← IO.monoMsNow
+  p.park (spin_us := 1000)
+  let keptSpinning := (← IO.monoMsNow) - t2 < 1000
+  let t3 ← IO.monoMsNow
+  p.parkAtMost 50 (spin_us := 1000)
+  let timedSpinning := (← IO.monoMsNow) - t3
+  let other ← IO.asTask (do IO.sleep 5; p.unpark)
+  let t4 ← IO.monoMsNow
+  p.park (spin_us := 1000)
+  let woken := (← IO.monoMsNow) - t4 < 1000
+  discard <| IO.wait other
   return [
+    ("parker: a spinning park keeps an unpark before it", keptSpinning),
+    ("parker: a spinning park of at most 50 ms ends, and not long before",
+      40 ≤ timedSpinning && timedSpinning < 2000),
+    ("parker: an unpark from another thread ends a spinning park", woken),
     ("parker: an unpark before the park is kept", kept),
     ("parker: a park of at most 50 ms ends, and not long before", 40 ≤ timed && timed < 2000),
     ("parker: a task is waited for on a parker", waited matches .ok 7),
     ("parker: an Async is blocked on with a parker, its error thrown",
       blocked == 8 && failed matches .error _) ]
 
+/-- A memo of two buckets gives `f`'s value at each key, on a hit and after an eviction. -/
+def memo : List (String × Bool) :=
+  let keys := [0, 1, 2, 0, 4, 4, 1, 3, 0]
+  let (vals, _) := keys.foldl (fun (vs, m) k => match m.get k with | (v, m) => (vs ++ [v.val], m))
+    (([] : List Nat), Memo.empty (fun n : Nat => n * 7 + 1) 2)
+  let (none0, _) := (Memo.empty (fun n : Nat => n + 3) 0).get 5
+  [("memo: each value is the function's, hit or evicted", vals == keys.map (· * 7 + 1)),
+   ("memo: one of no buckets calls the function", none0.val == 8)]
+
 def live : IO (List (String × Bool)) := do
-  return (← flood) ++ (← fan) ++ (← stops) ++ (← refusals) ++ (← timers) ++ (← restingTimer)
+  return memo ++ (← flood 0) ++ (← flood 20) ++ (← fan) ++ (← stops) ++ (← refusals) ++ (← timers) ++ (← restingTimer)
     ++ (← handlerThrows) ++ (← bootStops) ++ (← held) ++ (← heldFresh) ++ (← timerCancel)
     ++ (← budgetZero) ++ (← bootTimers) ++ (← context) ++ (← parker)
 

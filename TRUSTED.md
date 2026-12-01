@@ -87,6 +87,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `Sched.Slot.boot` before any core runs, a drain of the whole inbox, a step by
     `Sched.Slot.take` and `Sched.Slot.put`, each message to another core posted before the core
     steps again, and a timer rung only while its actor has it pending.
+  - A core asks its own memos (`Lanes.Memo`) for an actor's record and for the core of a
+    message's receiver, so that it calls no closure the cores share on each message. A memo's
+    entry is `f`'s value by its type; trusted is only that the step taken is `Sched.Job.runBy`
+    with the actor record its memo gives, and `Sched.Slot.takeWith` its initial state.
   - A step that sends to another core holds the process's lock shared from its write-back to
     its last post, and a step that stops holds it alone and drains its core's inbox first, so
     `Model.Clear` holds when it commits. What that drain pushes between `take` and `put`
@@ -1050,7 +1054,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - `writeAt` never creates the file. It writes every byte or returns the error, some bytes
     perhaps written.
   - A parker returns once `unpark` has been called since it last returned, or its time is up,
-    or earlier.
+    or earlier. Asked to spin, it polls for the `unpark` for at most that many microseconds
+    before it sleeps.
   - `randomBytes` never returns fewer bytes than asked. It throws on a request of more than
     `INT_MAX` bytes, or when the generator cannot be seeded.
 - **Not tested:** That an `fsync` reaches the disk. Only a loss of power would show it.

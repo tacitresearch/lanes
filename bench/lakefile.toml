@@ -45,3 +45,8 @@ roots = ["HotCount", "HotCountProofs"]
 [[lean_exe]]
 name = "benchHot"
 root = "LanesHot"
+
+# Messages between actors on `Cores.Runtime`: a ring over cores, ping-pong, and the CPU of idle cores.
+[[lean_exe]]
+name = "benchCores"
+root = "CoresRing"

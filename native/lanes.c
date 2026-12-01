@@ -193,8 +193,31 @@ LEAN_EXPORT lean_obj_res lanes_parker_new(void) {
     return lean_alloc_external(lanes_parker_class, p);
 }
 
-LEAN_EXPORT lean_obj_res lanes_park(b_lean_obj_arg parker, uint8_t timed, uint32_t ms) {
+static uint64_t lanes_mono_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+static inline void lanes_cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
+/* Polls the permit for up to spin_us before sleeping: an unpark seen then costs no wake-up of a
+   sleeping thread by the operating system. */
+LEAN_EXPORT lean_obj_res lanes_park(b_lean_obj_arg parker, uint8_t timed, uint32_t ms,
+                                    uint32_t spin_us) {
     lanes_parker *p = lean_get_external_data(parker);
+    if (spin_us > 0 && !__atomic_load_n(&p->permit, __ATOMIC_ACQUIRE)) {
+        uint64_t end = lanes_mono_ns() + (uint64_t)spin_us * 1000u;
+        do {
+            for (int k = 0; k < 64; k++) lanes_cpu_relax();
+        } while (!__atomic_load_n(&p->permit, __ATOMIC_ACQUIRE) && lanes_mono_ns() < end);
+    }
     pthread_mutex_lock(&p->mutex);
     if (!p->permit) {
         if (!timed) {
@@ -213,7 +236,7 @@ LEAN_EXPORT lean_obj_res lanes_park(b_lean_obj_arg parker, uint8_t timed, uint32
 #endif
         }
     }
-    p->permit = 0;
+    __atomic_store_n(&p->permit, 0, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&p->mutex);
     return lean_box(0);
 }
@@ -221,7 +244,7 @@ LEAN_EXPORT lean_obj_res lanes_park(b_lean_obj_arg parker, uint8_t timed, uint32
 LEAN_EXPORT lean_obj_res lanes_unpark(b_lean_obj_arg parker) {
     lanes_parker *p = lean_get_external_data(parker);
     pthread_mutex_lock(&p->mutex);
-    p->permit = 1;
+    __atomic_store_n(&p->permit, 1, __ATOMIC_RELEASE);
     pthread_cond_signal(&p->cond);
     pthread_mutex_unlock(&p->mutex);
     return lean_box(0);
