@@ -62,7 +62,6 @@ def perform (inbox : Std.CloseableChannel (Hub.In C W)) (read : Feed.Ask → Asy
   | .close c, _ => delivery.close c
   | .resync c, _ => delivery.resync c
 
-/-- The connection an output lets go of: the hub no longer holds it. -/
 def leaving : Hub.Out C W → Option C
   | .close c | .resync c => some c
   | .head | .read .. | .fetch .. | .send .. => none
