@@ -4,7 +4,7 @@ import Rookery.Web
 # Serving rookery
 
 The gate, and behind it each request's transaction run on the store `main` chose
-(`Http.serveProgram`), once the store has refused nothing of the program. The requests that
+(`Http.App.program`), once the store has refused nothing of the program. The requests that
 only read (`Rookery.queries`) run read only. `arrive` gives `Web.entered` 16 random bytes and
 what reading the hash `Web.hashToRead` names gave, read in a transaction of its own, a call of a
 second program on the same store (`hashes`); it
@@ -67,9 +67,9 @@ def start {S : Type} [WebStore S] (store : S) (d : Deployment) (wait : Nat → A
     match ← fanout.get with
     | some fo => return Web.pulled (← fo.head) r
     | none => return none
-  match ← serveProgram (Web.bridge d.settings) store (program d.config)
-      { d.server with streams := some Web.streams, pulled := some pulled }
-      (arrive := some (arrive d.settings hashCalls)) with
+  match ← serve (.program store (program d.config) (Web.bridge d.settings))
+      { d.server with streams := some Web.streams, pulled := some pulled
+                      arrive := some (arrive d.settings hashCalls) } with
   | .error problems => return .error problems
   | .ok running =>
     let fo ← Fanout.start d.hub d.inbox_max (Fanout.reads feed feedCalls rfl (fun _ => rfl))

@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Lanes.Testing.Http
 
 /-!
 The process `Tests/Ops.lean` stops by SIGTERM: `lanesStopChild drain_ms`, a binary of its own
@@ -56,9 +57,8 @@ def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
           discard <| offer (.done id)
     | .reply _ => pure ()
   Lanes.block do
-    let server ← serveActors (Server.system slow) slowBridge
-      { port := 0, ops := { readinessPath := some "/readyz" }, tls }
-      (onOutput := onOutput) (onStart := fun o => offer.set (some o))
+    let server ← Lanes.Testing.served (.actors (Server.system slow) slowBridge { onOutput := onOutput, onStart := fun o => offer.set (some o) })
+        { port := 0, ops := { readinessPath := some "/readyz" }, tls }
     server.stopOnSignal drain_ms (listening := say s!"listening {server.port.getD 0}")
 
 end Tests.StopChild

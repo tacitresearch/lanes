@@ -542,7 +542,7 @@ def resolving (look : String → BaseIO (Option ByteArray)) (target : Target) (e
     lookups (look name) every_ms address done
     pure address
 
-/-- The store on a core's loop, its connections to `target`: what `Http.serveCores` gives each
+/-- The store on a core's loop, its connections to `target`: what `Http.Cores.serveRelay` gives each
 core. With TLS the certificates to trust are read here, once, and a name is looked up off the
 loop, every `Client.Config.resolve_ms`. -/
 def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Backend Q A :=

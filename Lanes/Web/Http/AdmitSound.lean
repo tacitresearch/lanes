@@ -13,7 +13,7 @@ public import Std.Data.TreeSet.Lemmas
 /-!
 # The gate before the runtime is the gate in the system
 
-`Http.serveActors` makes the gate's decisions before the runtime (`Lanes.Web.Http.Admit`). This file
+`Http.App.actors` makes the gate's decisions before the runtime (`Lanes.Web.Http.Admit`). This file
 proves that nothing is lost by it: the gate keeps its three theorems, and a run of the front
 with the runtime is a run of `served sys`, the system with the gate as an actor, with the same
 requests arriving and the same answers handed over.

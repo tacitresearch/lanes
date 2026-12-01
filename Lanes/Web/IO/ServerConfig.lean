@@ -43,6 +43,9 @@ structure ServerConfig where
   /-- Calls of work in IO, a request's `arrive` among them, that wait or run at once; one more is
   refused (a request answered `503` before its work begins). -/
   offload_max : Nat := 64
+  /-- Work in IO a request needs before it enters, run off its core's thread as a call within
+  `offload_max`: it answers the request, or gives the request that enters. -/
+  arrive : Option (Request → IO (Except Response Request)) := none
   /-- The threads that run the calls' work, shared by the cores; `0` is as many as the
   cores. Work that is cheap wants one, since idle threads contend for the queue: with work that
   does nothing, 1 thread served 8 times the requests of 32 on 32 cores (`bench/README.md`). Work

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Proofs
+import Lanes.Testing.Http
 
 /-!
 The model check of the relay off the runtime (`Lanes/Web/Http/DirectSound.lean`) beside the
@@ -339,8 +340,8 @@ def live : IO (List (String × Bool)) := do
       discard <| Std.Async.await held.result?
       return .committed 7
     else return .unknown
-  let server ← serveCores bridge (Cores.offloaded call)
-    { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 2000 } }
+  let server ← Lanes.Testing.served (.backend bridge (Cores.offloaded call))
+      { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 2000 } }
   let some port := server.port | return [("direct live: the server reports its port", false)]
   let waiting ← IO.asTask (prio := .dedicated)
     (Client.fetch port { method := .get, path := ["commit"] })
@@ -360,9 +361,9 @@ def live : IO (List (String × Bool)) := do
       discard <| Std.Async.await holdFull.result?
       return .committed 7
     else return .unknown
-  let full ← serveCores bridge (Cores.offloaded callFull)
-    { port := 0, cores := 1, offload_max := 1, offloadThreads := 2,
-      gate := { maxPending := 4, requestTimeout_ms := 2000 } }
+  let full ← Lanes.Testing.served (.backend bridge (Cores.offloaded callFull))
+      { port := 0, cores := 1, offload_max := 1, offloadThreads := 2,
+        gate := { maxPending := 4, requestTimeout_ms := 2000 } }
   let some fullPort := full.port | return [("direct live: the server reports its port", false)]
   let holding ← IO.asTask (prio := .dedicated)
     (Client.fetch fullPort { method := .get, path := ["commit"] })

@@ -4,9 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Tests.CoresLive
 import Tests.TlsServer
+import Lanes.Testing.Http
 
 /-!
-`Http.serveCores` with `ServerConfig.tls`, with the certificates of `Tests/TlsServer.lean`: HTTPS
+`Http.Cores.serveRelay` with `ServerConfig.tls`, with the certificates of `Tests/TlsServer.lean`: HTTPS
 calls on two cores, several requests on one connection and the server's `close_notify`, a batch
 of requests that spans several records, a client that says it closes first, a client in the
 clear, one the handshake refuses, `openssl s_client`, `reloadTls`, client sessions started from
@@ -19,8 +20,8 @@ namespace Tests.CoresTls
 open Lanes Lanes.Http Std Std.Async Tests.Live Tests.TlsServer Tests.Direct
 
 def serveTls (tls : TlsConfig) : IO Running := do
-  serveCores bridge (Tests.CoresLive.backend (← IO.mkRef []) (← IO.Promise.new))
-    { port := 0, cores := 2, tls := some tls }
+  Lanes.Testing.served (.backend bridge (Tests.CoresLive.backend (← IO.mkRef []) (← IO.Promise.new)))
+      { port := 0, cores := 2, tls := some tls }
 
 /-- The answer of the store to `abort`, as `Tests.Direct.bridge` gives it. -/
 def unknown (answer : Except String Response) : Bool := says answer 504 "unknown\n"

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.IO.Client
+public import Lanes.Web.IO.Cores
 public import Std.Async
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Html.Unescape
@@ -55,6 +56,12 @@ def serve (handler : Request.Incoming → IO (Option Response)) (limits : Reques
           client.close
     catch _ => pure ()
   return (server, port)
+
+/-- `Http.serve` for a test: the server running, or the problems that stop it, thrown. -/
+def served (app : Http.App) (config : Http.ServerConfig := {}) : IO Http.Running := do
+  match ← (Http.serve app config).block with
+  | .ok running => return running
+  | .error problems => throw (IO.userError s!"lanes: the application was refused: {problems}")
 
 /-- `serve` with an answer to every request. -/
 def listen (handler : Request → IO Response) : Async (TCP.Socket.Server × UInt16) :=

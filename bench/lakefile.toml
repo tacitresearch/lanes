@@ -16,12 +16,12 @@ root = "StdHello"
 name = "benchTcp"
 root = "TcpHello"
 
-# `Lanes.Http.serveActors` with one actor that answers each request.
+# `Lanes.Http.serve` of `App.actors` with one actor that answers each request.
 [[lean_exe]]
 name = "benchLanes"
 root = "LanesHello"
 
-# `Lanes.Http.serveActors` with K counters, each request to one of them, optionally with work per step.
+# `Lanes.Http.serve` of `App.actors` with K counters, each request to one of them, optionally with work per step.
 [[lean_exe]]
 name = "benchMany"
 root = "LanesMany"
@@ -31,7 +31,7 @@ root = "LanesMany"
 name = "benchMixed"
 root = "Mixed"
 
-# `Http.serveCalls` on `Postgres.Database`: each request is one transaction of the typed store on PostgreSQL.
+# `Http.App.calls` on `Postgres.Database`: each request is one transaction of the typed store on PostgreSQL.
 [[lean_exe]]
 name = "benchDb"
 root = "LanesDb"

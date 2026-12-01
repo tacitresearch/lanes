@@ -18,8 +18,10 @@ def serve (args : List String) (calls : Calls program) (wait : Nat → Async Boo
     match ← offer.get with
     | some give => give x
     | none => pure false
-  let server ← Http.serveActors (system {}) bridge (serverConfig port.toUInt16)
-    (upgrade := some ws.upgrade) (onOutput := wired.onOutput) (onStart := (offer.set <| some ·))
+  let app : Http.App := .actors (system {}) bridge
+    { upgrade := some ws.upgrade, onOutput := wired.onOutput, onStart := (offer.set <| some ·) }
+  let .ok server ← (Http.serve app (serverConfig port.toUInt16)).block
+    | throw (IO.userError "chat: not started")
   IO.println s!"chat listening on http://127.0.0.1:{server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait

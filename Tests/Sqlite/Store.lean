@@ -191,7 +191,8 @@ def countedOnce (answers : List (Nat × String)) (before adds : Nat) : Bool :=
 def served : IO (List (String × Bool)) := do
   let counts ← Counts.new
   let store ← Sqlite.Database.open ":memory:" (counts := some counts)
-  let .ok running ← (serveProgram asks store program { port := 0, cores := 2, offloadThreads := 2 }).block
+  let .ok running ← (Http.serve (.program store program asks)
+      { port := 0, cores := 2, offloadThreads := 2 }).block
     | return [("sqlite store: it is served", false)]
   let some port := running.port | return [("sqlite store: the server reports its port", false)]
   let added ← get port "add"
@@ -215,7 +216,7 @@ def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
   let counts ← Counts.new
   let store ← Sqlite.Database.open path [("0001_counts.sql", migration Tests.Contract.counts.table)]
     (counts := some counts) (cfg := cfg)
-  match ← (serveProgram asks store program config).block with
+  match ← (Http.serve (.program store program asks) config).block with
   | .ok running => return some (path, counts, running)
   | .error _ => return none
 

@@ -62,6 +62,6 @@ def bridge : Http.Bridge (Db.Relay.sig Request Response) where
 or what else the store gives. -/
 def start {S : Type} [Http.WebStore S] (store : S) (server : Http.ServerConfig)
     (config : Config := {}) : Async (Except (List String) Http.Running) :=
-  Http.serveProgram bridge store (program config) server
+  Http.serve (.program store (program config) bridge) server
 
 end Counter.Web

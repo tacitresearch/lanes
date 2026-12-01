@@ -23,7 +23,7 @@ answer's.
 
 `serveWith` starts threads, each on a CPU of its own, and one more that accepts. A core's
 thread has the connections it was given, the gate's state for their requests, and what stands
-behind its gate (`Cores.Behind`): for an application whose logic is a handler (`serveCores`), a
+behind its gate (`Cores.Behind`): for an application whose logic is a handler (`Cores.serveRelay`), a
 store it runs calls on (`Cores.Driver`), which holds what the store needs on that thread, for
 PostgreSQL its connections (`Lanes/Services/Postgres/IO/Core.lean`); for a system with actors of
 its own, the core's host of actors (`Lanes/Web/IO/Actors.lean`). One loop waits for all of
@@ -1179,9 +1179,7 @@ core's thread. Returns once every core has started and the port is listened on, 
 core could not start. -/
 def serveWith {σ : Signature} (bridge : Bridge σ)
     (setup : Array (BaseIO Unit) → IO (Cores.Place → IO (Cores.Behind σ)))
-    (config : ServerConfig := {})
-    (arrive : Option (Request → IO (Except Response Request)) := none)
-    (upgrade : Option Upgrade := none) : IO Running := do
+    (config : ServerConfig := {}) (upgrade : Option Upgrade := none) : IO Running := do
   let some (.v4 address) := Ip.parse config.host
     | throw (IO.userError s!"lanes: {config.host} is not an IPv4 address")
   let identity ← config.tls.mapM fun tls => do IO.mkRef (← Tls.Identity.load tls.cert tls.key)
@@ -1226,7 +1224,7 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
     starts := starts.push started
     threads := threads.push
       (← BaseIO.asTask (prio := .dedicated)
-        (Cores.thread index cores config bridge upgrade make shared root feed counts.left arrive
+        (Cores.thread index cores config bridge upgrade make shared root feed counts.left config.arrive
           (wakes[index]!).1 (wakes[index]!).2 held started))
   for started in starts do
     if let some (some e) ← IO.wait started.result? then failure := failure <|> some e
@@ -1278,14 +1276,38 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
         Std.Async.sleep 10
         event := .tick (← IO.monoMsNow) (← inFlight) }
 
-/-- Serve an application whose logic is a handler on loops, a core each: `bridge` reads and
-writes the relay's inputs and outputs, and each core runs the relay's calls on the store
-`backend` makes for it. Returns once every core has started and the port is listened on, and
-throws if a core could not start. -/
-def serveCores {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
-    (backend : Cores.Backend Q A) (config : ServerConfig := {})
-    (arrive : Option (Request → IO (Except Response Request)) := none) : IO Running :=
+/-- An application, as `serve` serves it: what stands behind each core's gate, made by one
+constructor for each kind (`App.actors`, `App.program`, `App.hotRows`, `App.calls`,
+`App.backend`, `App.hotBackend`), each with the options of its kind. -/
+structure App where
+  /-- Its calls go through hot rows. -/
+  hot : Bool := false
+  /-- Start what it needs and serve on loops; or the problems that stop it. -/
+  start : ServerConfig → Std.Async.Async (Except (List String) Running)
+
+/-- Serve `app` on loops, a core each, and say on standard error where (`Ops.startNotice`); or
+the problems that stop it, such as a store that refuses its program. Returns once every core has
+started and the port is listened on, and throws if a core could not start. -/
+def serve (app : App) (config : ServerConfig := {}) :
+    Std.Async.Async (Except (List String) Running) := do
+  match ← app.start config with
+  | .error problems => return .error problems
+  | .ok running =>
+    IO.eprintln (Ops.startNotice running.cores app.hot running.offloaded)
+    return .ok running
+
+/-- Serve an application whose logic is a handler on loops, each core running the relay's calls on
+the store `backend` makes for it: a driver of one's own, as tests give. `bridge` reads and writes
+the relay's inputs and outputs. -/
+def Cores.serveRelay {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
+    (backend : Cores.Backend Q A) (config : ServerConfig) : IO Running :=
   serveWith bridge (fun _ => return fun place => do
-    return Cores.Behind.relay bridge place (← backend (place.seat bridge))) config arrive
+    return Cores.Behind.relay bridge place (← backend (place.seat bridge))) config
+
+/-- An application whose logic is a handler, each core running the relay's calls on the store
+`backend` makes for it (`Cores.serveRelay`). -/
+def App.backend {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
+    (backend : Cores.Backend Q A) : App where
+  start config := return .ok (← Cores.serveRelay bridge backend config)
 
 end Lanes.Http

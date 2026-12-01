@@ -266,7 +266,7 @@ structure Deployment where
 def start {S : Type} [Http.WebStore S] (store : S) (d : Deployment) :
     Async (Except (List String) Http.Running) := do
   let signIn ← OAuth.SignIn.start d.signIn
-  Http.serveProgram (bridge d.settings) store (program d.config) d.server
-    (arrive := some (arrive d.settings signIn))
+  Http.serve (.program store (program d.config) (bridge d.settings))
+      { d.server with arrive := some (arrive d.settings signIn) }
 
 end Shelf

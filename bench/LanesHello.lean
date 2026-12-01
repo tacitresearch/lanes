@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 
-/-! `Lanes.Http.serveActors` with one actor that answers each request it is handed:
+/-! `Lanes.Http.serve` of `App.actors` with one actor that answers each request it is handed:
 `benchLanes [port] [cores=N]`, on N loops (`ServerConfig.cores`), one by default. -/
 
 open Lanes Lanes.Http
@@ -26,7 +26,8 @@ def main (args : List String) : IO Unit := do
   let port := (positional.head? >>= String.toNat?).getD 8093
   let config : Http.ServerConfig :=
     { port := port.toUInt16, cores := (option args "cores").getD 1 }
-  let server ← Http.serveActors (Server.system hello) bridge config
+  let .ok server ← (Http.serve (.actors (Server.system hello) bridge) config).block
+    | throw (IO.userError "benchLanes: not started")
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait

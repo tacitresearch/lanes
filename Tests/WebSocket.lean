@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Web.Http.WebSocketSession
 import Tests.Live
+import Lanes.Testing.Http
 
 /-!
 WebSockets behind the gate: the session alone, and a room of sockets served over a real socket
@@ -480,23 +481,23 @@ def deaf (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
 def tests : List (String × Bool) := frameTests ++ sessionTests ++ connTests
 
 def smallOnLoops : Async (Option UInt16 × Async Unit) := do
-  let running ← serveActors (Lanes.Server.system room) bridgeSmall { port := 0, cores := 2, write_ms := 1000 }
-    (home := fun _ => 1) (upgrade := some wsSmall.upgrade)
+  let running ← Lanes.Testing.served (.actors (Lanes.Server.system room) bridgeSmall { home := fun _ => 1, upgrade := some wsSmall.upgrade })
+      { port := 0, cores := 2, write_ms := 1000 }
   return (running.port, running.stop)
 
 /-- On two loops, the room's one actor on core 1, so that a socket on core 0 is pushed to from
 the other core. -/
 def onLoops : Async (Option UInt16 × Async Unit) := do
-  let running ← serveActors (Lanes.Server.system room) bridge { port := 0, cores := 2 }
-    (home := fun _ => 1) (upgrade := some ws.upgrade)
+  let running ← Lanes.Testing.served (.actors (Lanes.Server.system room) bridge { home := fun _ => 1, upgrade := some ws.upgrade })
+      { port := 0, cores := 2 }
   return (running.port, running.stop)
 
-/-- On two loops, an input given from outside any request (`serveActors`'s `onStart`) reaches
+/-- On two loops, an input given from outside any request (`App.Actors.onStart`) reaches
 an open socket on the other core. -/
 def pushed : Async (List (String × Bool)) := do
   let offer ← IO.mkRef (none : Option (In → BaseIO Bool))
-  let running ← serveActors (Lanes.Server.system room) bridge { port := 0, cores := 2 }
-    (home := fun _ => 1) (upgrade := some ws.upgrade) (onStart := fun o => offer.set (some o))
+  let running ← Lanes.Testing.served (.actors (Lanes.Server.system room) bridge { home := fun _ => 1, upgrade := some ws.upgrade, onStart := fun o => offer.set (some o) })
+      { port := 0, cores := 2 }
   let name := "websocket live: an input given from outside a request reaches an open socket, and is refused after the stop (on 2 loops)"
   let some port := running.port | return [(name, false)]
   let give (x : In) : BaseIO Bool := do

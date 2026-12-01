@@ -14,8 +14,8 @@ deadline passes. What is left in IO is reading and writing sockets.
 
 The decisions are `Gate.step`, which does not know where the gate sits. `Lanes.Web.Http.Front` has
 the gate as a system of its own (`gateSystem`), `fronted sys` with it joined in front of `sys`,
-and `served sys`, the specification of `Http.serveActors`; `Lanes.Web.Http.Admit` has the gate before the
-runtime, as `Http.serveActors` runs it.
+and `served sys`, the specification of `Http.App.actors`; `Lanes.Web.Http.Admit` has the gate before the
+runtime, as `Http.App.actors` runs it.
 -/
 
 @[expose] public section
@@ -29,7 +29,7 @@ that answers the request. -/
 abbrev ReqId := Nat
 
 /-- How an application meets HTTP, in pure functions: a request becomes an input or is
-answered at once, and an output becomes a response. `Http.serveActors` runs a system behind a gate
+answered at once, and an output becomes a response. `Http.App.actors` runs a system behind a gate
 with it. -/
 structure Bridge (σ : Signature) where
   /-- Parse a request into an input, or answer it directly without entering the system. The

@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Tests.Memory
+import Lanes.Testing.Http
 
 /-!
 The store in memory as `main` chooses it (`Lanes/Web/IO/Memory.lean`): the tables it takes and
@@ -123,7 +124,7 @@ def ids : IO (List (String × Bool)) := do
 def served : IO (List (String × Bool)) := do
   let counts ← Counts.new
   let store ← Memory.Database.new (begin := some at0) (counts := some counts)
-  let .ok loops ← (serveProgram asks store program { port := 0, cores := 2 }).block
+  let .ok loops ← (Http.serve (.program store program asks) { port := 0, cores := 2 }).block
     | return [("memory store: it is served on loops", false)]
   let some onLoops := loops.port | return [("memory store: the server reports its port", false)]
   let addedOnLoops ← get onLoops "add"
@@ -131,8 +132,8 @@ def served : IO (List (String × Bool)) := do
   loops.stop.block
   let .ok calls ← (Db.Store.start store program).block
     | return [("memory store: the program starts again for offload threads", false)]
-  let offloaded ← (serveCalls asks calls (.error "the test asks for offload threads")
-    { port := 0, cores := 1 } (metrics := WebStore.metrics store)).block
+  let offloaded ← Lanes.Testing.served (.calls calls (.error "the test asks for offload threads") asks (WebStore.metrics store))
+      { port := 0, cores := 1 }
   let some onThreads := offloaded.port | return [("memory store: the server reports its port", false)]
   let addedOnThreads ← get onThreads "add"
   let tally := (← counts.read).get "add"
@@ -147,7 +148,8 @@ def served : IO (List (String × Bool)) := do
     tick := pure ()
     wakeAt := pure none
     stop := pure () }
-  let driven ← (serveCalls asks calls (.ok { backend := recording }) { port := 0, cores := 1 }).block
+  let driven ← Lanes.Testing.served (.calls calls (.ok { backend := recording }) asks)
+      { port := 0, cores := 1 }
   let some onDriver := driven.port | return [("memory store: the server reports its port", false)]
   discard <| get onDriver "add"
   driven.stop.block

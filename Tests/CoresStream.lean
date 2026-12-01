@@ -4,9 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Tests.CoresLive
+import Lanes.Testing.Http
 
 /-!
-Requests that stream, served on a core's loop (`Http.serveCores`): a stream of events whose
+Requests that stream, served on a core's loop (`Http.Cores.serveRelay`): a stream of events whose
 every pull carries the time its core read it, a download of parts of a megabyte each, read at
 once and by a client that waits, a stream whose part is a call to the store, an upload whose
 pieces reach the gate, a part not compressed for a client that takes gzip, a stop with a
@@ -83,7 +84,8 @@ def hooked : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
   held.resolve ()
-  let server ← serveCores answering (backend calls held) { config with pulled := some hook }
+  let server ← Lanes.Testing.served (.backend answering (backend calls held))
+      { config with pulled := some hook }
   let some port := server.port | return [("cores stream: the server reports its port", false)]
   let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
   let called ← Client.fetch port { method := .get, path := ["called"] }
@@ -99,7 +101,7 @@ def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
   held.resolve ()
-  let server ← serveCores answering (backend calls held) config
+  let server ← Lanes.Testing.served (.backend answering (backend calls held)) config
   let some port := server.port | return [("cores stream: the server reports its port", false)]
   let before ← Log.wallMs
   let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
