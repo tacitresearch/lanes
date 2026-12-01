@@ -41,6 +41,7 @@ import Tests.Oracle.WebSocket
 import Tests.Oracle.Xml
 import Tests.Aws.Mail
 import Tests.Aws.CloudFront
+import Tests.Redis.Resp
 import Tests.Oracle.Run
 
 /-! The packages compared with Go, and the replay of their recorded answers for `lake test`. -/
@@ -51,7 +52,7 @@ namespace Tests.Oracle
 def shards : List (List Package) :=
   [[Jose.package, Json.package, WebSocket.package, Cbor.package, RateLimit.package, Url.package,
       Base64.package, Xml.package, Utf16.package],
-    [Message.package, Precis.points, TraceContext.package],
+    [Message.package, Precis.points, Tests.Redis.Resp.package, TraceContext.package],
     [Metrics.package, Checks.CloudFront.package, Libpq.package, Float.package, Multipart.package,
       GeneralCategory.package, MediaType.package, Sniff.package, Time.package, Ip.package],
     [SigV4.package, Compress.package, Stripe.package, NameAddr.Forms.package, Der.package, Cookie.package,

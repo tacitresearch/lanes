@@ -7,6 +7,7 @@ import Tests.Cores
 import Tests.Election
 import Tests.Hub
 import Tests.LiveWatch
+import Tests.Sequenced
 import Tests.JobContract
 import Tests.Lasso
 
@@ -52,11 +53,12 @@ def tests : IO (List (String × Bool)) := do
       r.bad.isNone && r.seen == Tests.Hub.everySeen)]
   let live ← timed "live" fun _ => Tests.LiveWatch.report " (large)" (Tests.LiveWatch.check Tests.LiveWatch.largeScenarios)
   let jobs ← timed "jobs contract" Tests.JobContract.large
+  let sequenced ← timed "sequenced" fun _ => Tests.Sequenced.report " (large)" Tests.Sequenced.large
   let lasso ← timed "lasso, bank" fun _ =>
     let transfers := Tests.Lasso.Bank.largeTransfers
     let r := Tests.Lasso.Bank.reliable transfers
     [(s!"lasso: in the bank with no faults and {transfers} transfers every credit in flight lands ({r.states} states)",
       r.ok)]
-  return bounds ++ fuzz ++ cores ++ election ++ hub ++ live ++ jobs ++ lasso
+  return bounds ++ fuzz ++ cores ++ election ++ hub ++ live ++ jobs ++ sequenced ++ lasso
 
 end Tests.Large
