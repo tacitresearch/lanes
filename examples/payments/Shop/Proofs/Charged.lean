@@ -300,18 +300,19 @@ attempts spent. -/
 theorem charged_at_least_once {D : Type} {clients : Outside sig D} {dbcfg : Db.Config} {config : Config}
     {start : Db} {maxDeliveries : Nat} {ctxs : Db.Call (Action ⊕ Req) → List (Handler.Ctx (store config).ids)}
     {env : EnvModel sig}
-    (hcontract : AtLeastOnce config.worker charges handler (world clients dbcfg config start maxDeliveries ctxs) env)
+    (hcontract : AtLeastOnce config.worker charges handler clients dbcfg start
+      ((service maxDeliveries).read Stripe.Answer.modelled) event ctxs env)
     (hstart : Charged start) {r : Contract.Run config.worker env}
     {store : Nat → Db.State (Action ⊕ Req) (Reply ⊕ Ans Charge)} (hfair : r.Fair)
     (hstore : ∀ n, (seen (world clients dbcfg config start maxDeliveries ctxs) r n).map (·.1.2) = some (store n))
     {n₀ : Nat} {horizon : Int64} (hfits : Fits config.worker horizon) (hsteady : Steady r n₀)
     (hclock : Clock r n₀ horizon)
     (hcommits : StoreCommits r n₀ (min config.worker.claim_ms config.worker.jobs.lease_ms))
-    {o : Int64} (hsettled : Settled charges o store n₀) {n : Nat} (hn : n₀ ≤ n)
-    (hplaced : ∀ w ∈ (store n).worlds, Placed o w.db) (hdue : DueBy charges config.worker horizon o (store n)) :
+    (hanswered : Answered r n₀) {o : Int64} (hsettled : Settled charges o store n₀) {n : Nat} (hn : n₀ ≤ n)
+    (hplaced : ∀ w ∈ (store n).worlds, Placed o w.db) (hdue : DueBy charges horizon o (store n)) :
     (∃ m, Attempted r o m) ∨ ∃ m, n ≤ m ∧ ∀ w ∈ (store m).worlds, givenUpIn charges config.jobs o w.db :=
   decided_attempted hcontract (fun c x => (shop_adds c x).mono fun _ => adds_pending)
     (charged_preserves config) hstart (fun _ h hp => h.2 o hp) hfair hstore hfits hsteady hclock hcommits
-    hsettled hn hplaced hdue
+    hanswered hsettled hn hplaced hdue
 
 end Shop
