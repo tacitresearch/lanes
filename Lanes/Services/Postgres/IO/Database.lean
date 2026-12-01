@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Postgres.IO.Core
+public import Lanes.Services.Postgres.IO.Listen
 
 /-!
 PostgreSQL as the store `main` chooses (`Http.WebStore`): `Database`. An application names the
@@ -69,7 +70,7 @@ def address (cfg : Client.Config) : Except String Typed.Target :=
 def driver (db : Database) {Q A : Type} (p : Program Q A)
     (fits : p.handler.ids ≤ Source.block db.source) : Typed.Driver Q A :=
   { pool := db.pool, handler := p.handler, source := db.source, fits, queries := p.queries
-    kind := p.kind, counts := db.counts, attempts_max := db.attempts_max
+    kind := p.kind, liveTables := p.liveTables, counts := db.counts, attempts_max := db.attempts_max
     checkout_ms := db.checkout_ms, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
 
 def tooManyIds (db : Database) {Q A : Type} (p : Program Q A) : String :=
@@ -80,8 +81,40 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
   if h : p.handler.ids ≤ Source.block db.source then
     let problems ← prepare db.pool.cfg p.schema db.migrations (db.source.map (·.sequence)).toList
     unless problems.isEmpty do return .error problems
-    return .ok { call := (db.driver p h).call }
+    return .ok { call := (db.driver p h).call, watch := some (db.driver p h).watch }
   else return .error [db.tooManyIds p]
+
+/-- The snapshot now, on a session of the pool; none if it could not be read. -/
+def snapshot (db : Database) : Async (Option Version) := do
+  match ← db.pool.withSession db.checkout_ms (fun s => s.exec (.statement Live.snapshot)) with
+  | .ok reply =>
+    match Sql.rowsOf reply with
+    | some { rows := [[some text]], .. } => return Live.version? text
+    | some _ | none => return none
+  | .error _ => return none
+
+/-- The version after notifications may have been lost: the snapshot now, read again until it
+reads, or past `tries_max`, one that sees no commit, which marks every watch. -/
+def floor (db : Database) (tries_max : Nat := 50) : BaseIO Version := do
+  for _ in [0:tries_max] do
+    match ← (do IO.wait (← db.snapshot.asTask)).toBaseIO with
+    | .ok (.ok (some v)) => return v
+    | .ok (.ok none) | .ok (.error _) | .error _ => IO.sleep 100
+  return { xmin := 0, xmax := 0 }
+
+/-- Listen on `Live.channel`: each commit announced, and `lost` with a snapshot read after each
+`LISTEN` took effect. A payload that does not read is taken as a loss. -/
+def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := do
+  let some channel := Listen.Channel.of? Live.channel | throw (IO.userError "the live channel's name")
+  let lost : BaseIO Unit := do hear (.lost (← db.floor))
+  let heard (payload : String) : BaseIO Unit :=
+    match Live.heard? payload with
+    | some (k, cs) => hear (.commit k cs)
+    | none => lost
+  let l ← Listen.start { client := db.pool.cfg, channel, heard, listening := lost }
+  return do
+    match ← (do IO.wait (← l.stop.asTask)).toBaseIO with
+    | .ok (.ok ()) | .ok (.error _) | .error _ => pure ()
 
 def loops (db : Database) {Q A : Type} (p : Program Q A) : Except String (Http.Loops p) :=
   if h : p.handler.ids ≤ Source.block db.source then
@@ -95,6 +128,7 @@ instance : Http.WebStore Database where
   lifetime _ := .durable
   start db p := db.start p
   loops db p := db.loops p
+  announcements db := some { listen := db.listen }
   metrics db := match db.counts with
     | some c => c.metrics
     | none => pure []

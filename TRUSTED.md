@@ -609,7 +609,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL listener
 
-`Lanes/Services/Postgres/IO/Listen.lean`, 147 lines
+`Lanes/Services/Postgres/IO/Listen.lean`, 155 lines
 
 - **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
   waiter at each notification, and once it listens, since what was written while it did not
@@ -632,15 +632,18 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A hint between the waiter's arrival and its wait is not lost: it is read again once the
     waiter is set.
   - A stop while a session opens closes it: the session is kept before `stopped` is read.
+  - `heard` is told each notification's payload in the order the session read them, which is the
+    order their transactions committed, and `listening` is told once a `LISTEN` took effect,
+    before any notification of that session (`Tests/PostgresLiveStore.lean`).
 - **Not tested:** The probe over TLS: the live test of a path that dies runs in the clear. A notification that arrives
   with the session's close in one read is told, and the close found by the next read; no test
   sends the two together.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 271 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 577 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 102 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 295 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 580 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 136 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
@@ -675,6 +678,15 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     value no other caller is given within `block`.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
+  - A live query's attempt sends `SELECT pg_current_snapshot()` with `BEGIN`, so its text is the
+    snapshot every later statement of the attempt reads at. A write's attempt sends what
+    `Live.announcement` makes of the changes its operations' answers give (`Op.changes`) as one
+    statement before `COMMIT`: `pg_notify` with `pg_current_xact_id()`, which PostgreSQL delivers
+    only if the transaction commits, after it does, and in commit order. A snapshot sees a
+    transaction exactly when its id is below `xmin`, or below `xmax` and not in progress
+    (`Tests/PostgresLiveStore.lean`).
+  - `Database.listen` reads the floor of `lost` with a session of the pool after `LISTEN` took
+    effect, so it sees every commit whose notification the session may have missed.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.
@@ -739,7 +751,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 176 lines
+`Lanes/Web/IO/Memory.lean`, 173 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -756,6 +768,10 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     answered `unavailable` before it is stepped, so it changes nothing and draws no number.
   - `written` is given after each call that committed and is not one of its program's
     queries, so a waiter that reads with queries is not woken by its own reads.
+  - A commit that changed something is numbered, and announced with its changes, in the same
+    `modifyGet` as its call, so listeners hear commits in their order; a listener more than
+    `Memory.heard_max` behind hears `lost`. A live query reads the tables and the count of
+    commits at one `get`.
 - **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
   given and apart at random, calls on loops by its driver and on offload threads.
 

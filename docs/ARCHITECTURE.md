@@ -116,7 +116,10 @@ transaction ── writes, in its commit ──┬── a job ─────�
   every event after the last number it saw.
 - What a query reads and what a transaction writes are defined from their typed operations
   (`Lanes/Db/Footprint.lean`): a query reads keys and index ranges, and a commit whose changes
-  meet none of them leaves its answer as it was. No store records them from its run yet.
+  meet none of them leaves its answer as it was. A store answers a live query (`Program.live`)
+  with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`Calls.watch`), and announces
+  each commit's changes to live tables (`Store.announcements`): in memory in process, on
+  PostgreSQL as one `NOTIFY` before `COMMIT` (`Lanes/Services/Postgres/Live.lean`).
 - An actor's effects need no commit and go to the adapters at once.
 
 Invariants are proved per transaction.

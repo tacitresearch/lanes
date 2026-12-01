@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Footprint
+public import Lanes.Db.Retry
 
 /-! # Versions: the commits a read saw, as a snapshot of commit ids, and a query's answer with the spans it read -/
 
@@ -44,5 +45,15 @@ def Query.withReads {α : Type} : Query α → Query (α × List Span)
   | .pure a => .pure (a, [])
   | .abort why => .abort why
   | .read r k => .read r fun x => (fun (a, spans) => (a, r.span :: spans)) <$> (k x).withReads
+
+/-- A live query's answer, failed when it read a table the program does not name live. -/
+def liveChecked {A : Type} (liveTables : List String) :
+    Result (A × Version × List Span) → Result (A × Version × List Span)
+  | .committed (a, v, spans) =>
+    match spans.find? (!liveTables.contains ·.table) with
+    | some sp => .failed (.aborted s!"a live query read {sp.table}, which the program does not name live")
+    | none => .committed (a, v, spans)
+  | .failed why => .failed why
+  | .unknown => .unknown
 
 end Lanes.Db

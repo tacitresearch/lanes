@@ -37,6 +37,11 @@ structure Config where
   /-- How long a probe may go unanswered before the session is taken as dead and closed; at 0,
   every session is closed at its first probe. -/
   answer_ms : Nat := 10000
+  /-- Told each notification's payload, in the order they came. -/
+  heard : String → BaseIO Unit := fun _ => pure ()
+  /-- Told each time a session listens, after its `LISTEN` took effect: notifications before may
+  have been missed. -/
+  listening : BaseIO Unit := pure ()
 
 /-- One waiter at a time: a second `wait` while one is blocked takes its place. -/
 structure Listener where
@@ -54,7 +59,9 @@ def hint (l : Listener) : BaseIO Unit := l.hinted.give
 def wait (l : Listener) (timeout_ms : Nat) : Async Bool := l.hinted.wait timeout_ms
 
 /-- Whether the session goes on after what the connection answered, hinting at a notification. -/
-def take (l : Listener) (actions : List Conn.Action) : BaseIO Bool := do
+def take (l : Listener) (cfg : Config) (actions : List Conn.Action) : BaseIO Bool := do
+  for a in actions do
+    if let .notified _ payload := a then cfg.heard payload
   if actions.any (· matches .notified ..) then l.hint
   return !actions.any (· matches .close _)
 
@@ -71,7 +78,7 @@ def listen (l : Listener) (cfg : Config) (s : Session) : IO Unit := do
       unless got.isEmpty do
         let (actions, w) ← s.tell (.received got) sending
         sending := w
-        if !(← l.take actions) then break
+        if !(← l.take cfg actions) then break
         continue
     let read ← match reading with
       | some read => pure read
@@ -88,7 +95,7 @@ def listen (l : Listener) (cfg : Config) (s : Session) : IO Unit := do
         let id ← s.next.modifyGet fun n => (n, n + 1)
         let (actions, w) ← s.tell (.submit id (.statement { sql := "SELECT 1" })) sending
         sending := w
-        if !(← l.take actions) then break
+        if !(← l.take cfg actions) then break
       | .sleep ms =>
         let sleep ← (Std.Async.Sleep.mk (.ofNat ms)).block
         let timer ← sleep.wait.asTask
@@ -101,7 +108,7 @@ def listen (l : Listener) (cfg : Config) (s : Session) : IO Unit := do
     match got with
     | .ok (some _) => probe := probe.heard (← IO.monoMsNow)
     | .ok none | .error _ => break
-    if !(← l.take actions) then break
+    if !(← l.take cfg actions) then break
 
 /-- One session: connect, listen, and hint at every notification until it closes. -/
 def listenOnce (l : Listener) (cfg : Config) : IO Unit := do
@@ -119,6 +126,7 @@ def listenOnce (l : Listener) (cfg : Config) : IO Unit := do
       | .committed | .rolledBack | .tooLarge | .refused _ | .stale _ | .unknown => pure false
     if listening then
       l.failure.set none
+      cfg.listening
       l.hint
       l.listen cfg s
     l.session.set none

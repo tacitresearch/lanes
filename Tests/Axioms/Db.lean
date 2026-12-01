@@ -204,6 +204,23 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Hub.init_bound' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Hub.init_bound
 
+-- Lanes.Db.VersionSound
+/-- info: 'Lanes.Db.Version.atLeast_sees' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Version.atLeast_sees
+
+/-- info: 'Lanes.Db.Version.atLeast_ofCount' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Version.atLeast_ofCount
+
+/-- info: 'Lanes.Db.Version.sees_ofCount' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Version.sees_ofCount
+
+/-- info: 'Lanes.Db.Query.run_withReads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Query.run_withReads
+
+-- Lanes.Db.MemoryLiveSound
+/-- info: 'Lanes.Db.Memory.step_changed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Memory.step_changed
+
 -- Lanes.Db.FootprintSound
 /-- info: 'Lanes.Db.Query.run_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Query.run_after

@@ -56,6 +56,8 @@ structure Job (Q A : Type) where
   call : Call Q
   txn : Txn A
   isolation : Isolation
+  /-- What it announces before `COMMIT`, of what it changed. -/
+  say : List Change → Option Statement := fun _ => none
   /-- Attempts that have ended. -/
   n : Nat := 0
 
@@ -422,12 +424,13 @@ def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
 def start (core : Core Q A) (call : Call Q) (first : Nat) : BaseIO Unit := do
   let moment : Moment := { now_ms := ← core.seat.wall_ms, seed := (← random 8).toUInt64 }
   let ctx := Ids.context moment first core.store.handler.ids
+  let query := (core.store.queries call.request).isSome
   core.push (.attempt
-    { call, txn := core.store.handler.txnAt ctx call.request
-      isolation := Sql.isolation (core.store.queries call.request).isSome })
+    { call, txn := core.store.handler.txnAt ctx call.request, isolation := Sql.isolation query
+      say := if query then fun _ => none else Live.announcement core.store.liveTables })
 
 def attempt (core : Core Q A) (job : Job Q A) : BaseIO Unit := do
-  match Stage.begin job.isolation job.txn with
+  match Stage.begin job.isolation job.txn job.say with
   | .done attempt => core.push (.ended job attempt)
   | .send request stage => core.checkout (.attempt job request stage)
 

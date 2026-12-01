@@ -106,10 +106,7 @@ def watch (db : Database) {Q A : Type} (p : Program Q A) (q : Q) : BaseIO (Resul
     let st ← db.held.get
     match r.val.withReads.run st.held.state.db with
     | .error why => return .failed (.aborted why)
-    | .ok (a, spans) =>
-      match spans.find? (fun sp => !p.liveTables.contains (Span.table sp)) with
-      | some sp => return .failed (.aborted s!"a live query read {Span.table sp}, which the program does not name live")
-      | none => return .committed (a, Version.ofCount st.commits, spans)
+    | .ok (a, spans) => return liveChecked p.liveTables (.committed (a, Version.ofCount st.commits, spans))
 
 /-- Listen from the commit after `cursor`: tell `hear` each commit kept since, or `lost` when some
 were let go. -/
