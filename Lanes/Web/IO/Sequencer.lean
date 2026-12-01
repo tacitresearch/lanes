@@ -25,7 +25,8 @@ structure Sequencer.Config where
 /-- Run `number`, which numbers at most a batch and answers how many it numbered (none when it
 failed), after each hint of `wait` and each `wake_ms`, until a call numbers fewer than
 `batch_max`, fails, or `calls_max` calls were made. A failure is said on standard error, at most
-once a minute. What it returns stops it, after the call it is making. -/
+once a minute. What it returns stops it, and returns once the runner has ended: within
+`wake_ms`, after the call it is making. -/
 def Sequencer.start (cfg : Sequencer.Config) (number : Nat → Async (Option Nat))
     (wait : Nat → Async Bool) : IO (BaseIO Unit) := do
   let stopped ← IO.mkRef false
@@ -49,7 +50,10 @@ def Sequencer.start (cfg : Sequencer.Config) (number : Nat → Async (Option Nat
         | .error e =>
           failed (toString e)
           break
-  discard <| IO.asTask run (prio := .dedicated)
-  return stopped.set true
+  let running ← IO.asTask run (prio := .dedicated)
+  -- Waited for here, while the process runs: a wait's timer does not fire once `main` has returned.
+  return do
+    stopped.set true
+    discard <| IO.wait running
 
 end Lanes.Db
