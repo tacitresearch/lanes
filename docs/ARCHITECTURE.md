@@ -97,7 +97,7 @@ A transaction's effects leave after its commit, as jobs or broadcasts.
 transaction ── writes, in its commit ──┬── a job ───────► jobs worker ──► outbound adapter
                                        │                  at least once, by the row's id
                                        │
-                                       └── a broadcast ─► fan-out numbers it in commit order
+                                       └── a broadcast ─► fan-out numbers it after commit
                                                           ──► hub ──► each server's sockets
 ```
 
@@ -109,7 +109,7 @@ transaction ── writes, in its commit ──┬── a job ─────�
   transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
   once", has the claim and its premise).
 - A broadcast is an event a transaction stages under an id of its own in a feed
-  (`Lanes/Db/Feed.lean`). Each instance's fan-out numbers staged events in commit order, one
+  (`Lanes/Db/Feed.lean`). Each instance's fan-out numbers staged events in the order of their ids, one
   batch a turn, and its hub pushes them to the connections that follow the feed
   (`Lanes/Web/IO/Fanout.lean`, `Lanes/Db/Hub.lean`). PostgreSQL's `LISTEN/NOTIFY` only wakes the
   other instances (`Lanes/Services/Postgres/IO/Listen.lean`); a client that missed events reads
@@ -126,6 +126,10 @@ transaction ── writes, in its commit ──┬── a job ─────�
 - `Http.App.store` serves a program's live routes beside its calls (`Lanes/Web/IO/Live.lean`,
   `docs/LIVE.md`): a live query's response carries a signed token of what it read, and a stream
   of events whose URL names the tokens tells the client which routes to fetch again.
+- A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
+  (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
+  rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told
+  to start over.
 - An actor's effects need no commit and go to the adapters at once.
 
 Invariants are proved per transaction.
@@ -203,6 +207,8 @@ the axiom gate that lists its theorems.
   TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`,
   `Lanes/Semantics/{Front,Relay}.lean`. Gates: `Tests/Axioms/Web.lean`,
   `Tests/Axioms/Semantics.lean`.
+- **Observability**: W3C trace context, read once at the edge into typed ids and written back.
+  `Lanes/Lib/Trace/`. Gate: `Tests/Axioms/Lib.lean`.
 - **Pages, sessions and sign-in**: typed routes, forms, HTML with a template macro, cookies,
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,

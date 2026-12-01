@@ -22,8 +22,11 @@ structure Program (Q A : Type) where
   /-- The requests that are live routes' queries: a store answers them with the version they read
   at and the spans they read (`Calls.watch`). -/
   live : Q → Bool := fun _ => false
-  /-- The tables a live query may read. A store announces a commit that wrote one of them, and
-  only those; a live query that reads another fails. -/
+  /-- The tables a live query may read; a live query that reads another fails. A store announces
+  every commit that wrote one of them: PostgreSQL those only, and the store in memory, which its
+  programs share, every commit that changed something. -/
   liveTables : List String := []
+  /-- The requests whose calls are given an order (`Handler.Ctx.order`), for `Sequenced.insert`. -/
+  ordered : Q → Bool := fun _ => false
 
 end Lanes.Db

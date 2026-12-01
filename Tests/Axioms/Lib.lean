@@ -432,6 +432,16 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Log.parse_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Log.parse_render
 
+-- Lanes.Lib.Trace.Context
+/-- info: 'Lanes.Trace.Parent.parse?_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Trace.Parent.parse?_render
+
+/-- info: 'Lanes.Trace.State.parse?_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Trace.State.parse?_render
+
+/-- info: 'Lanes.Trace.State.parse_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Trace.State.parse_render
+
 -- Lanes.Lib.Metrics
 /-- info: 'Lanes.Metrics.Histogram.observeAll_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Metrics.Histogram.observeAll_eq
