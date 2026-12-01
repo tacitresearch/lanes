@@ -12,8 +12,8 @@ public import Lanes
 Credentials of a role (an instance's, a container's) come with an expiry and must be fetched
 again before it. This is the policy, as a pure machine: when to fetch, what an answer or a
 timeout does, and which credentials may be handed out now. The edge
-(`Aws/IO/Credentials.lean`) reads the clock, ticks the machine at the time it asks for, makes the
-fetch it says and tells it the answer; it decides nothing.
+(`Lanes/Services/S3/IO/Credentials.lean`) reads the clock, ticks the machine at the time it asks
+for, makes the fetch it says and tells it the answer; it decides nothing.
 
 The time is in every message, as the clock read it in milliseconds, so the machine needs no
 clock of its own. A fetch is a call with an id and a deadline (`Rpc.Call`), answered with the
@@ -30,7 +30,7 @@ credentials or `unknown`, as a model of the service sees it (`Lanes.Rpc`).
 
 @[expose] public section
 
-namespace Aws.Refresh
+namespace Lanes.S3.Refresh
 
 open Lanes
 
@@ -342,4 +342,4 @@ theorem refresh_in_time (hv : cfg.Valid) {s : State C} {h : Held C} {w : Nat}
   simp only [step, hacc]
   exact ⟨current_of_fresh cfg rfl (by have := hv.1; omega), w', rfl, rfl, hw', hdue'⟩
 
-end Aws.Refresh
+end Lanes.S3.Refresh

@@ -15,7 +15,6 @@
 /Lanes/Web/Http/Grammar.lean        @nathanrs
 /Lanes/Web/Html/Syntax.lean         @nathanrs
 /Lanes/Lib/Crypto/Native.lean       @nathanrs
-/Lanes/Lib/Crypto/Sign.lean         @nathanrs
 /Lanes/Lib/Crypto/Verify.lean       @nathanrs
 
 # Specs: the applications' (`Spec.lean`), the wire format's

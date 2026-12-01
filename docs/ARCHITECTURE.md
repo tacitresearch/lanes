@@ -208,8 +208,10 @@ the axiom gate that lists its theorems.
   `Lanes/Semantics/{Front,Relay}.lean`. Gates: `Tests/Axioms/Web.lean`,
   `Tests/Axioms/Semantics.lean`.
 - **Observability**: W3C trace context, read once at the edge into typed ids and written back,
-  and spans, metrics and log records written as OTLP in Protocol Buffers. `Lanes/Lib/Trace/`, `Lanes/Lib/Otlp/`,
-  `Lanes/Lib/Encoding/Protobuf.lean`. Gate: `Tests/Axioms/Lib.lean`.
+  spans, metrics and log records written as OTLP in Protocol Buffers, and the exporter's queue as a pure machine; the server's span of each request
+  (`Lanes/Web/Http/Trace.lean`), and the exporter that sends them to a collector
+  (`Lanes/Web/IO/Otel.lean`). `Lanes/Lib/Trace/`, `Lanes/Lib/Otlp/`,
+  `Lanes/Lib/Encoding/Protobuf.lean`. Gates: `Tests/Axioms/Lib.lean`, `Tests/Axioms/Web.lean`.
 - **Pages, sessions and sign-in**: typed routes, forms, HTML with a template macro, cookies,
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,
@@ -230,12 +232,10 @@ the axiom gate that lists its theorems.
   `Lanes/Outside/Environment.lean`, `Lanes/Data/Secret.lean`, `Lanes/Web/Http/Shutdown.lean`,
   `Lanes/Runtime/IO/Signal.lean`. Gate: `Tests/Axioms/Outside.lean`.
 - **S3 and Signature Version 4**: an S3 client whose calls are pure and signed, with presigned
-  links, upload forms under a policy, and multipart uploads. `Lanes/Services/S3/`,
+  links, upload forms under a policy, and multipart uploads; on AWS it signs with static keys or
+  the server's role, whose credentials a pure machine keeps fresh. `Lanes/Services/S3/`,
   `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Outside/ObjectStore.lean`. Gates:
   `Tests/Axioms/Services.lean`, `Tests/Axioms/Web.lean`.
-- **AWS**: role credentials kept fresh by a pure machine, email through SES, SQS's calls, and
-  CloudFront's signed URLs and cookies. `Lanes/Services/Aws/`, tests in `Tests/Aws/`. Gate:
-  `Tests/Axioms/Services.lean`.
 - **Anthropic**: a client of the Messages API that streams, reads a stream into a reply, and
   tries again only after an answer the service did not bill, with a model and a fake. `Lanes/Services/Anthropic/`.
   Gate: `Tests/Axioms/Services.lean`.
@@ -244,7 +244,9 @@ the axiom gate that lists its theorems.
   `Lanes/Services/Stripe/`, `Lanes/Outside/Effects/Basic.lean`, `Lanes/Outside/Idempotent.lean`.
   Gate: `Tests/Axioms/Services.lean`.
 - **Mail and SMTP**: messages written as RFC 5322 and MIME say, mailboxes read with their names,
-  and an SMTP client that is a pure state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
+  and an SMTP client that is a pure state machine for one session, which reaches any provider
+  with an SMTP endpoint (Amazon SES, Postmark, SendGrid, Mailgun). `Lanes/Lib/Mail.lean`,
+  `Lanes/Lib/Mail/`. Gate:
   `Tests/Axioms/Lib.lean`.
 - **SQLite**: SQLite 3.52.0, vendored and bound, and the typed store's SQL for it with what
   an attempt sends after each answer. A library of its own, linked only by a program that
