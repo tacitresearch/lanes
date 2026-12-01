@@ -325,6 +325,9 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.S3.Multipart.Flow.done_completed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Multipart.Flow.done_completed
 
+/-- info: 'Lanes.S3.Multipart.Flow.check_confirmed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.check_confirmed
+
 /-- info: 'Lanes.S3.Multipart.Flow.checking_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Multipart.Flow.checking_sent
 

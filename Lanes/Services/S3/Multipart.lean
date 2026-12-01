@@ -367,8 +367,13 @@ theorem answer_unsent {f : Flow} {a : Option Answer} (h : f.phase.sent = false)
       | exact ⟨_, _, rfl⟩
       | simp_all [moveTo, Phase.sent]
 
-/-- A run that ends `done` had a Complete answered `completed`, or a `HEAD` that answered the
-ETag a Complete of its manifest gives. -/
+/-- A `HEAD` that finds the object a Complete of the manifest makes ends the check `done`. -/
+theorem check_confirmed {f : Flow} {m : Manifest} {info : Info} (hp : f.phase = .checking m)
+    (hc : f.confirms m info = true) : (f.answer (some (.found info))).phase = .done info.etag := by
+  simp [answer, onCheck, moveTo, hp, hc]
+
+/-- A run that ends `done` had a Complete answered `completed`, or a `HEAD` that found the object
+a Complete of its manifest makes. -/
 theorem done_completed {f : Flow} {answers : List (Option Answer)} {etag : Option String}
     (hf : f.phase ≠ .done etag) (h : (answers.foldl answer f).phase = .done etag) :
     ∃ before a after, answers = before ++ a :: after
