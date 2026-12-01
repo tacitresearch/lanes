@@ -3,17 +3,23 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Anthropic
+import Lanes.Services.Anthropic.Testing
+import Lanes.Testing
 
 /-!
 The Messages API's JSON: the body a request is written as, and a reply read with the fields the
 service adds, a thinking block, a tool's use and a block of a type the reader does not name.
 Then streams folded into a reply: the documentation's examples of text and of a tool's use, a
-stream cut short, one ended by an error, one with CRLF, and streams out of order.
+stream cut short, one ended by an error, one with CRLF, and streams out of order. Then the
+client: the request it writes, what it makes of each status, and when it tries again; and the
+client against the fake service (`Lanes/Services/Anthropic/Testing.lean`) over HTTP, each run
+one the model allows (`Outside.allows`), and against the API itself when `ANTHROPIC_API_KEY`
+names a key.
 -/
 
 namespace Tests.Anthropic
 
-open Lanes Lanes.Anthropic
+open Lanes Lanes.Anthropic Lanes.Testing.Anthropic Std Std.Async
 
 def weather : Tool :=
   { name := "get_weather", description := some "The weather in a city"
@@ -186,6 +192,210 @@ def streamTests : List (String × Bool) :=
         sseOf (textStream.take 5 ++ ["{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"]),
         sseOf (toolStream.take 2 ++ ["{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}"])].all fun body => (Outcome.ofBody body).toOption.isNone) ]
 
-def tests : List (String × Bool) := jsonTests ++ streamTests
+/-! ## The client -/
+
+def account : Account := { key := ⟨"sk-ant-test"⟩ }
+
+def errorBody (type : String) (code : Option String := none) : String :=
+  let details := (code.map fun c => [("details", Json.mkObj [("error_code", Json.str c)])]).getD []
+  (Json.mkObj [("type", "error"), ("error", Json.mkObj ([("type", Json.str type), ("message", "m")] ++ details))]).compress
+
+def response (status : Nat) (body : String) (headers : List (String × String) := []) : Http.Response :=
+  { status, headers, body := body.toUTF8 }
+
+def clientTests : List (String × Bool) :=
+  let c := call account ask
+  let sent := (String.fromUTF8? c.request.body).bind fun t => (Json.parse t).toOption
+  let cfg : Config := { retries_max := 2, backoff_ms := 100, backoff_max_ms := 1000 }
+  [ ("anthropic client: POST /v1/messages on api.anthropic.com over HTTPS, the key, the version, JSON",
+      c.host == "api.anthropic.com" && c.port == 443 && c.scheme == .https && c.request.method == .post
+        && c.request.target == "/v1/messages"
+        && c.request.headers == [("x-api-key", "sk-ant-test"), ("anthropic-version", "2026-10-21"),
+          ("content-type", "application/json"), ("accept", "text/event-stream")]),
+    ("anthropic client: the body is the request, asking for a stream",
+      (sent.bind fun j => (fromJson? j : Except String Request).toOption) == some { ask with stream := some true }),
+    ("anthropic client: a request past max_tokens or the bytes' bound is not sent, and one at them is",
+      (admitted { maxTokens_max := 1023 } account ask).toOption.isNone
+        && (admitted { maxTokens_max := 1024 } account ask).toOption.isSome
+        && (admitted { requestBytes_max := c.request.body.size - 1 } account ask).toOption.isNone
+        && (admitted { requestBytes_max := c.request.body.size } account ask).toOption.isSome),
+    ("anthropic client: a 200 is its stream, whole, failed or cut, and a stream that does not read is unreadable",
+      interpret (response 200 (sseOf textStream)) == .streamed (.stopped
+          { id := "msg_1nZdL29xx5MUA1yADyHTEsnR8uuvGzszyY", model := "claude-opus-5-5", content := [.text "Hello!"]
+            stop_reason := some "end_turn", usage := { input_tokens := 25, output_tokens := 15 } })
+        && interpret (response 200 (sseOf [overloaded])) == .streamed (.failed "overloaded_error" "Overloaded")
+        && interpret (response 200 "") == .streamed (.cut none)
+        && (match interpret (response 200 (sseOf (textStream.drop 1))) with | .unreadable 200 _ => true | _ => false)),
+    ("anthropic client: a 429 and a 529 are limited, with retry-after-ms or retry-after in seconds",
+      interpret (response 429 (errorBody "rate_limit_error") [("retry-after", "7")]) == .limited 429 (some 7000) true
+        && interpret (response 429 (errorBody "rate_limit_error") [("retry-after-ms", "250"), ("retry-after", "7")])
+          == .limited 429 (some 250) true
+        && interpret (response 529 (errorBody "overloaded_error")) == .limited 529 none true
+        && interpret (response 429 "" [("retry-after", "Wed, 21 Oct 2026 07:28:00 GMT")]) == .limited 429 none true),
+    ("anthropic client: x-should-retry: false takes the worth of another try from a limit and a failure",
+      interpret (response 529 (errorBody "overloaded_error") [("x-should-retry", "false")]) == .limited 529 none false
+        && interpret (response 500 (errorBody "api_error") [("x-should-retry", "false")]) == .failing 500 false
+        && interpret (response 500 (errorBody "api_error") [("x-should-retry", "true")]) == .failing 500 true),
+    ("anthropic client: a 429 of a spent limit is spent",
+      interpret (response 429 (errorBody "rate_limit_error" (some "enforced_spend_limit_reached"))) == .spent),
+    ("anthropic client: a 400, 401, 403, 404 and 413 are refused with the error's type, and a 4xx not the API's too",
+      [(400, "invalid_request_error"), (401, "authentication_error"), (403, "permission_error"),
+        (404, "not_found_error"), (413, "request_too_large")].all (fun (st, t) =>
+          interpret (response st (errorBody t)) == .refused st t)
+        && interpret (response 403 "<html>") == .refused 403 ""),
+    ("anthropic client: a 408, a 409, a 500, a 503 and a 599 are failing; a 3xx and a 600 are unreadable",
+      [408, 409, 500, 503, 599].all (fun st => interpret (response st (errorBody "api_error")) == .failing st true)
+        && [302, 600, 100].all fun st => match interpret (response st "") with | .unreadable s _ => s == st | _ => false),
+    ("anthropic client: a limit and a failure are tried again after the backoff, at least the retry-after, and only before the deadline",
+      again cfg 0 0 10000 (.limited 429 (some 700) true) == some 700
+        && again cfg 0 0 10000 (.limited 429 (some 10) true) == some 50
+        && again cfg 1 0 10000 (.failing 500 true) == some 100
+        && again cfg 0 0 700 (.limited 429 (some 700) true) == none
+        && again cfg 0 0 10000 (.limited 529 none true) == some 50),
+    ("anthropic client: no more than retries_max times, and never after a stream, a refusal, a spent limit or x-should-retry: false",
+      again cfg 2 0 10000 (.failing 500 true) == none
+        && [Answer.streamed (.cut none), .streamed (.failed "overloaded_error" ""), .refused 400 "x", .spent,
+            .unreadable 200 "x", .failing 500 false, .limited 529 none false].all (again cfg 0 0 10000 · == none)),
+    ("anthropic client: a temperature is not sent on the version 2026-10-21, and is on an older one",
+      (admitted {} account { ask with temperature := some 0 }).toOption.isNone
+        && (admitted {} { account with version := "2023-06-01" } { ask with temperature := some 0 }).toOption.isSome) ]
+
+/-! ## Against the fake, and the model -/
+
+inductive In where
+  | reply (call : Nat) (reply : Rpc.Reply Read)
+  deriving DecidableEq, Repr
+
+abbrev sig : Signature where
+  Id := Unit
+  Msg _ := Unit
+  In := In
+  Out := Rpc.Call Request
+
+def port : Rpc.Port sig Request Read Empty where
+  called c := some c
+  replied | .reply call r => some (call, r)
+
+def model := Rpc.outside port server
+
+def quick : Config := { retries_max := 2, backoff_ms := 10, backoff_max_ms := 40 }
+
+structure Run where
+  events : List (Event sig) := []
+  answers : List (Unsent ⊕ Option Answer) := []
+
+def Run.send (run : Run) (a : Account) (r : Request) (cfg : Config := quick) (deadline_ms : Nat := 3000) :
+    Async Run := do
+  let sent : Unsent ⊕ Option Answer := match ← Anthropic.send a cfg r deadline_ms with
+    | .error why => .inl why
+    | .ok answer => .inr answer
+  let id := run.answers.length
+  let events := match sent with
+    | .inl _ => []
+    | .inr answer => [.output ⟨id, deadline_ms, r⟩,
+        .input (.reply id (match answer with | some a => .answer a.read | none => .unknown))]
+  return { events := run.events ++ events, answers := run.answers ++ [sent] }
+
+def hiTo (text : String) (max_tokens : Nat := 64) : Request :=
+  { model := "claude-opus-5-5", max_tokens, messages := [{ role := .user, content := [.text text] }]
+    metadata := some { user_id := some ⟨"user-7", by decide⟩ } }
+
+def stopped? : Unsent ⊕ Option Answer → Option Reply
+  | .inr (some (.streamed (.stopped r))) => some r
+  | _ => none
+
+def exchanges : Async (List (String × Bool)) := do
+  let fake ← Fake.start (hold_ms := 600)
+  let a := fake.account
+  let mut run : Run := {}
+  run ← run.send a (hiTo "Hi")
+  run ← run.send a { hiTo "Weather?" with tools := some [weather] }
+  run ← run.send a (hiTo "Hi" 3)
+  fake.script [.limited 429 none (some 120), .limited 529 none none]
+  let before ← IO.monoMsNow
+  run ← run.send a (hiTo "after limits")
+  let waited := (← IO.monoMsNow) - before
+  fake.script [.failing 500, .failing 503, .failing 500, .failing 500]
+  run ← run.send a (hiTo "failing")
+  fake.script [.failing 503 false]
+  run ← run.send a (hiTo "no retry")
+  fake.script [.limited 429 (some 1) none]
+  let before1 ← IO.monoMsNow
+  run ← run.send a (hiTo "retry-after in seconds")
+  let waited1 := (← IO.monoMsNow) - before1
+  fake.script [.refused 400 "invalid_request_error", .spent, .cut, .failed]
+  run ← run.send a (hiTo "refused")
+  run ← run.send a (hiTo "spent")
+  run ← run.send a (hiTo "cut")
+  run ← run.send a (hiTo "failed")
+  run ← run.send { a with key := ⟨"sk-ant-wrong"⟩ } (hiTo "wrong key")
+  fake.script [.limited 429 none (some 5000)]
+  run ← run.send a (hiTo "a wait past the deadline") (deadline_ms := 1000)
+  fake.script [.silent]
+  let before ← IO.monoMsNow
+  run ← run.send a (hiTo "silent") (deadline_ms := 300)
+  let silentFor := (← IO.monoMsNow) - before
+  let taken := (← fake.requests).length
+  run ← run.send a (hiTo "too long" 200000)
+  let untaken := (← fake.requests).length == taken
+  let requests ← fake.requests
+  let billed ← fake.billed
+  fake.stop
+  let texts := requests.map fun r => (lastUserText r).getD ""
+  let count (t : String) := (texts.filter (· == t)).length
+  let answers := run.answers
+  let long := run.events ++ [.output ⟨90, 300, hiTo "x" 5⟩, .input (.reply 90 (.answer (.whole 6)))]
+  return [
+    ("anthropic fake: a reply is streamed and read whole, with the request's metadata and the model's name",
+      (stopped? <$> answers[0]?).join.map (fun r => (r.text, r.model, r.stop_reason))
+          == some ("Hello from the fake.", "claude-opus-5-5", some "end_turn")
+        && (requests.head?.bind (·.metadata)) == some { user_id := some ⟨"user-7", by decide⟩ }),
+    ("anthropic fake: a tool's use is streamed in pieces and read whole",
+      ((stopped? <$> answers[1]?).join.bind fun r => r.content.head?.bind Block.toolUse?)
+        == some ("toolu_fake_1", "get_weather", Json.mkObj [("city", "Paris")])),
+    ("anthropic fake: a reply is no longer than max_tokens",
+      (stopped? <$> answers[2]?).join.map (fun r => (r.usage.output_tokens, r.stop_reason)) == some (3, some "max_tokens")),
+    (s!"anthropic fake: after a 429 with a retry-after and a 529 the request is sent again and answered, not before the retry-after ({waited} ms)",
+      ((stopped? <$> answers[3]?).join).isSome && count "after limits" == 3 && waited ≥ 120),
+    ("anthropic fake: a 5xx is tried again retries_max times, then is the answer",
+      answers[4]? == some (.inr (some (.failing 500 true))) && count "failing" == 3),
+    ("anthropic fake: a failure marked x-should-retry: false is not tried again",
+      answers[5]? == some (.inr (some (.failing 503 false))) && count "no retry" == 1),
+    (s!"anthropic fake: a retry-after in seconds is waited ({waited1} ms)",
+      ((stopped? <$> answers[6]?).join).isSome && count "retry-after in seconds" == 2 && waited1 ≥ 1000),
+    ("anthropic fake: a refusal, a spent limit, a cut stream and a failed stream are answers, not tried again",
+      answers[7]? == some (.inr (some (.refused 400 "invalid_request_error"))) && count "refused" == 1
+        && answers[8]? == some (.inr (some .spent)) && count "spent" == 1
+        && (match (answers[9]? : Option (Unsent ⊕ Option Answer)) with | some (.inr (some (.streamed (.cut (some _))))) => true | _ => false) && count "cut" == 1
+        && (match (answers[10]? : Option (Unsent ⊕ Option Answer)) with | some (.inr (some (.streamed (.failed "overloaded_error" _)))) => true | _ => false)
+        && count "failed" == 1),
+    ("anthropic fake: another key is refused 401, and not tried again",
+      answers[11]? == some (.inr (some (.refused 401 "authentication_error"))) && count "wrong key" == 0),
+    ("anthropic fake: a retry-after past the attempt's deadline is the answer, at once",
+      answers[12]? == some (.inr (some (.limited 429 (some 5000) true))) && count "a wait past the deadline" == 1),
+    (s!"anthropic fake: no answer by the deadline is none, at the deadline ({silentFor} ms)",
+      answers[13]? == some (.inr none) && silentFor < 600),
+    ("anthropic fake: a request past max_tokens' bound is not sent",
+      answers[14]? == some (.inl (.maxTokens 200000)) && untaken),
+    ("anthropic fake: the fake billed each request it streamed to or did not answer, and no other",
+      billed == 8),
+    ("anthropic fake: the run is one the model allows", model.allows run.events),
+    ("anthropic fake: and the model refuses a reply longer than its request's max_tokens", !model.allows long) ]
+
+/-- One small request to the API, with the key `ANTHROPIC_API_KEY` names. -/
+def againstApi : Async (List (String × Bool)) := do
+  let some key ← IO.getEnv "ANTHROPIC_API_KEY"
+    | return ← Lanes.Testing.skip "anthropic: a request to the API itself" .anthropic
+  let run ← ({} : Run).send { key := ⟨key⟩ } (hiTo "Say hello in five words." 1024) {} 120000
+  let answer := run.answers.head?
+  return [
+    ("anthropic api: a request is answered with a whole reply, no longer than max_tokens",
+      ((answer.bind stopped?).any fun r => r.usage.output_tokens ≤ 1024)),
+    ("anthropic api: the run is one the model allows", model.allows run.events) ]
+
+def live : Async (List (String × Bool)) := do
+  return (← exchanges) ++ (← againstApi)
+
+def tests : List (String × Bool) := jsonTests ++ streamTests ++ clientTests
 
 end Tests.Anthropic

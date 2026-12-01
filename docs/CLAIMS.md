@@ -251,7 +251,13 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A stream cut short is read as cut with the reply so far, one ended by an `error` event as failed, and one out of order as malformed. tested: `Tests/Anthropic.lean`
 - A stream's events fold into the reply Anthropic's Python SDK accumulates from them, on generated streams, but where a stream is cut inside a tool's input or its input does not read as JSON (the SDK parses what it can, and ours keeps the start's input or the string), a delta goes to a block that does not take it (the SDK passes over it), and a `message_delta` has no `usage` (the SDK fails). tested: `Tests/Oracle/Anthropic.lean`
 - limit: The fold reads a whole body, so a reply's tokens are not shown as they arrive.
-- limit: Nothing of Anthropic is run against the API, and no reply is recorded from it.
+- A request past its `max_tokens` bound or its bytes' bound, or with a `temperature` on the API version `2026-10-21` or later, is not sent; the key is sent in `x-api-key` and the API's version in `anthropic-version`. tested: `Tests/Anthropic.lean`
+- The client tries a request again within an attempt only after a `429`, a `529`, a `408`, a `409` or a `5xx` the service did not mark `x-should-retry: false`, never after a stream, at most `retries_max` times, never sooner than the `retry-after` the service named, and only when the wait ends before the attempt's deadline. proved: `Lanes.Anthropic.again_retryable`, `Lanes.Anthropic.again_stream`, `Lanes.Anthropic.again_bounded`, `Lanes.Anthropic.again_after`. trusts: "The Anthropic adapter's IO". tested: `Tests/Anthropic.lean`
+- An answer tried again is never a whole reply: a limit, which the model reads as unbilled, or a failure, which it reads as maybe billed. proved: `Lanes.Anthropic.Answer.read_retryable`. trusts: that the API bills no request it refuses or limits ("Models of external services")
+- The client's runs against the fake are runs the model allows, and the model refuses a reply longer than its request's `max_tokens`. tested: `Tests/Anthropic.lean`
+- limit: Nothing of Anthropic is run against the API in CI, and no run is recorded from it: the model is checked against a fake written from the documentation (issue #654). `lake test` sends one request to the API when `ANTHROPIC_API_KEY` names a key.
+- limit: The API takes no idempotency key, so a request sent again, by the client after a `5xx` or by a job's next attempt, may be billed again. The model reads a `send` as one call, so a `5xx` before its last answer, which may have been billed, is not in it.
+- limit: `send`'s `none` says only that there was no answer: a connection refused, which sent nothing, is not told apart from a deadline passed.
 
 ## Stripe
 
