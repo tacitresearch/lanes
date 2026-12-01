@@ -1,6 +1,6 @@
 name = "lanesBench"
 version = "0.1.0"
-defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchMany", "benchMixed", "benchDb", "benchHot", "HotCount"]
+defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchMany", "benchMixed", "benchDb", "benchHot", "HotCount", "benchCores"]
 
 [[require]]
 name = "lanes"
