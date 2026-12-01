@@ -187,4 +187,3 @@ lean_lib LanesCli where
 @[default_target]
 lean_exe lanes where
   root := `LanesCli.Main
-

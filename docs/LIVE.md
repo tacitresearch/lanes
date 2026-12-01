@@ -35,6 +35,9 @@ Http.serve (.store started bridge { live := { keys := [⟨1, Hmac.Key.of key⟩]
   token is verified with the key of the id it names. A program with live tables refuses to start with no
   key, on a store with no `Calls.watch` (SQLite, hot rows, a store of one's own), or on one that
   announces nothing.
+- The server decides that a request may be a live route by decoding it before `prepare`
+  (`ServerConfig.arrives`), so a live route decodes as one before `prepare`. Only those requests,
+  and the script, run in `arrive`, off the core's thread.
 
 ## A live route's response
 
@@ -47,19 +50,29 @@ The response to a live query carries three headers:
 | `lanes-rewatch` | `1` or `0` |
 
 - The token is the route as fetched, the version and the spans read, signed with the server's
-  first key for `token_s` (a day). One past `token_max` (512 bytes) is not given, and the route
-  is not watched for that response.
+  first key for `token_s` (a day). One past `token_max` (480 bytes) is not given: the response
+  has no `lanes-live` and no `lanes-rewatch`, and the client stops watching the route.
 - A client fetching the route again sends the token it watches it under in `lanes-watching`.
   `lanes-rewatch` is `0` when that token is of the same route and its spans cover what the
-  response read (`Live.covered`), so the stream need not be opened again; else `1`.
+  response read, so the stream need not be opened again; else `1`.
+- A span covers a key that it holds or whose cells its conditions admit, and a range whose every
+  condition is one of its own. Then every commit that touches what the response read touches
+  the watch (`Lanes.Http.Live.covered_touches`). A range whose bounds moved is watched again.
+- A token is signed, not encrypted, and is a bearer credential. Whoever reads it, in a log of
+  the stream's URL for instance, can decode the keys and bounds the route read, and use it until
+  it expires to learn when those rows change. It is tied to no session (issue #653).
 
 ## The stream
 
 `GET /_lanes/live?w=<token>&w=<token>…` opens a stream of events (Server-Sent Events). The
 watches ride on the URL, so any instance behind a load balancer can take the stream.
 
-- At most `watches_max` (16) tokens. More, or a token the server's keys did not sign or that
-  has expired, is answered with one `denied` event and no watch, never a stream cut short.
+- At most `tokens_max` (16) tokens. More, or a token the server's keys did not sign or that has
+  expired, is answered with one `denied` event and no watch, never a stream cut short. Sixteen
+  tokens at `token_max` fit the 8,192 bytes of a request line, Lanes' default and nginx's
+  (`Lanes.Http.Live.stream_fits`).
+- A watch the runner's full inbox cannot take ends the stream as `busy`, and the client opens
+  another.
 - Each event's id is `conn:n`, the connection and the event's number on it.
 
 | Event | Data | The client |
@@ -69,12 +82,16 @@ watches ride on the URL, so any instance behind a load balancer can take the str
 | `resync` | `all` | fetches every route again |
 | `refused` | indexes | fetches those again and stops watching them until the page loads again |
 | `denied` | why | drops its tokens, fetches every route again, and opens a stream later |
-| `full`, `busy` | the bound | opens a stream later, with backoff |
+| `full`, `busy` | `conns_max`, `inbox_max` | opens a stream later, with backoff |
 
 - A stream not pulled for `lease_ms` (30 s) is gone: the machine forgets its watches. An open
   connection pulls every `poll_ms`, which keeps its stream.
 - A pull of a stream the instance does not hold ends it. The browser opens another, which is
   told `watching`.
+- What waits for a pull is kept once per kind and per route, and a pull sends one event: a
+  connection refused ends the rest, `resync` covers what changed, and a refusal covers the
+  changes of the routes it names. What a pull does not send waits for the next
+  (`Lanes.Http.Live.next_changed`, `Lanes.Http.Live.next_refused`).
 
 ## The client's rules
 
@@ -86,6 +103,10 @@ it takes, and fetches again when told. `lanesLive.unwatch(url)` stops.
   be lost. A route with a fetch out is fetched again once that fetch is answered.
 - It opens a new stream when a response says `lanes-rewatch: 1`, with every route's latest
   token.
+- A response with no token stops the route's watch, and the client opens a stream without it.
+- A `503` or `504` is not rendered: the client fetches the route again later, with backoff, and
+  keeps what it shows. Any other response is rendered.
+- Watching a URL it watches already renders with the new function and fetches it again.
 
 These are the client's actions in `Tests/LiveWatch.lean`, which checks them against the
 machine.
@@ -96,7 +117,8 @@ machine.
   marked.
 - A re-check, every `recheck_ms` (30 s), marks the `Config.recheck_max` (16) watches told least
   recently, whether or not anything changed. Every watch is told within `Config.interval`
-  re-checks, whatever the store announced.
+  re-checks, whatever the store announced. A re-check the runner's full inbox cannot take is
+  sent again at the next tick.
 - Re-checks are a safety net for an announcement lost silently. PostgreSQL delivers each `NOTIFY`
   to a listener that is connected, a listener that connects again tells `lost`, and the listener
   probes for a connection that is half open. So `recheck_ms` trades the staleness after a silent

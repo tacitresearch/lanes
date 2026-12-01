@@ -8,6 +8,7 @@ public import Lanes.Db.Version
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Web.Auth.Token
 public import Lanes.Web.Http.Sse
+public import Lanes.Db.Live
 
 /-! # Live routes' text: values, changes, spans and versions as text with no `|`, `;` or `~` in them, and a watch, a live route's version and spans under the server's key -/
 
@@ -99,20 +100,23 @@ structure Watch where
   spans : List Span
   deriving DecidableEq, Repr
 
+/-- The route goes in base64 too, since a route may hold `~`. -/
 def Watch.payload (w : Watch) : String :=
-  b64 ("~".intercalate ([w.route, Live.version w.version] ++ w.spans.map span)).toUTF8
+  b64 ("~".intercalate ([b64 w.route.toUTF8, Live.version w.version] ++ w.spans.map span)).toUTF8
 
 def Watch.ofPayload? (p : String) : Option Watch := do
   let text ← String.fromUTF8? (← Base64.decode .rawUrl p)
   match text.splitOn "~" with
-  | route :: v :: spans => some { route, version := ← version? v, spans := ← spans.mapM span? }
+  | route :: v :: spans =>
+    some { route := ← String.fromUTF8? (← Base64.decode .rawUrl route), version := ← version? v
+           spans := ← spans.mapM span? }
   | _ => none
 
 def purpose : Auth.Purpose := { name := "lanes-live" }
 
 /-- The most bytes of a watch's token: one whose spans would pass it is not given, and the route
 is not live for that response. -/
-def token_max : Nat := 512
+def token_max : Nat := 480
 
 /-- The token of a watch, valid until `expires_s`; none past `token_max`. -/
 def Watch.token (w : Watch) (keys : Auth.Keys) (expires_s : Nat) : Option String :=
@@ -124,21 +128,12 @@ def Watch.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String) : Option Wa
   if token.utf8ByteSize ≤ token_max then (Auth.verify keys purpose now_s token).bind Watch.ofPayload?
   else none
 
-/-- Every value `c` admits, `d` admits. Unsure is `false`: the cost is a reconnection. -/
-def Cond.implies : Cond → Cond → Bool
-  | .eq v, d => d.holds v
-  | .gt a, .gt b | .gt a, .ge b | .ge a, .ge b => a.compare b != .lt
-  | .ge a, .gt b => a.compare b == .gt
-  | .lt a, .lt b | .lt a, .le b | .le a, .le b => a.compare b != .gt
-  | .le a, .lt b => a.compare b == .lt
-  | .gt _, .eq _ | .gt _, .lt _ | .gt _, .le _ | .ge _, .eq _ | .ge _, .lt _ | .ge _, .le _
-  | .lt _, .eq _ | .lt _, .gt _ | .lt _, .ge _ | .le _, .eq _ | .le _, .gt _ | .le _, .ge _ => false
-
-/-- Every row `new` covers, `old` covers. -/
+/-- Every row `new` covers, `old` covers: a key `old` holds, or a range whose every condition is
+one of `old`'s. -/
 def Span.within : Span → Span → Bool
   | .key t k, .key t' k' => t == t' && k == k'
   | .key t k, .range t' conds => t == t' && conds.all fun (n, c) => (k[n]?).any c.holds
-  | .range t cs, .range t' ds => t == t' && ds.all fun (n, d) => cs.any fun (m, c) => m == n && Cond.implies c d
+  | .range t cs, .range t' ds => t == t' && ds.all (cs.contains ·)
   | .range _ _, .key _ _ => false
 
 /-- Whether spans watched cover new ones: if so, the watch need not be made again. -/
@@ -161,14 +156,19 @@ def watchingHeader : String := "lanes-watching"
 it read is not covered by the token it sent, else `0`. -/
 def rewatchHeader : String := "lanes-rewatch"
 
-/-- The most watches of one stream. -/
-def watches_max : Nat := 16
+/-- The most tokens of one stream. -/
+def tokens_max : Nat := 16
 
-/-- The tokens a stream's request names, or why it is refused: more than `watches_max`. -/
+/-- A stream's request line, its tokens at their longest, fits in the 8,192 bytes of
+`Request.Limits.line_max` by default, which is nginx's default too. -/
+theorem stream_fits : streamPath.length + tokens_max * (token_max + 3) + 64 ≤ 8192 := by
+  decide
+
+/-- The tokens a stream's request names, or why it is refused: more than `tokens_max`. -/
 def tokens (r : Request) : Except String (List String) :=
   let ts := (r.query.filter (·.1 == "w")).map (·.2)
-  if ts.length ≤ watches_max then .ok ts
-  else .error s!"a stream watches at most {watches_max} routes, and this one names {ts.length}"
+  if ts.length ≤ tokens_max then .ok ts
+  else .error s!"a stream watches at most {tokens_max} routes, and this one names {ts.length}"
 
 /-- An event's id: the connection, and the number of the event on it. -/
 def eventId (conn n : Nat) : String := s!"{conn}:{n}"
@@ -182,5 +182,51 @@ def eventId? (s : String) : Option (Nat × Nat) :=
 /-- An event; its `data` is not empty, since a part with no bytes is no part (`Stream.part`). -/
 def event (conn n : Nat) (name data : String) : Response :=
   Sse.Event.response { data, event := some name, id := some (eventId conn n) }
+
+/-! ## Decisions -/
+
+/-- Whether a client must watch a route again: unless the token it fetched under, if it verifies,
+names the same route and covers what the response read. -/
+def rewatch (old : Option Watch) (w : Watch) : Bool :=
+  match old with
+  | some o => !(o.route == w.route && covered o.spans w.spans)
+  | none => true
+
+/-- A live route's headers: its version, and with a token, the token and whether to watch again;
+with none, no token, which tells the client to stop watching the route. -/
+def headers (v : Version) (token : Option String) (again : Bool) : List (String × String) :=
+  ("lanes-version", version v) ::
+    match token with
+    | some t => [(tokenHeader, t), (rewatchHeader, if again then "1" else "0")]
+    | none => []
+
+/-- What waits for a stream's next pull: every kind of output once, each query once, so at most
+the stream's watches. -/
+structure Pending where
+  full : Bool := false
+  resync : Bool := false
+  refused : List Nat := []
+  changed : List Nat := []
+  deriving DecidableEq, Repr
+
+def addNew (l : List Nat) (q : Nat) : List Nat := if l.contains q then l else l ++ [q]
+
+def Pending.add (p : Pending) : Db.Live.Out Nat Nat → Pending
+  | .full _ => { p with full := true }
+  | .resync _ => { p with resync := true }
+  | .refused _ q => { p with refused := addNew p.refused q }
+  | .changed _ qs => { p with changed := qs.foldl addNew p.changed }
+
+def indexes (qs : List Nat) : String := " ".intercalate (qs.map toString)
+
+/-- The event a pull is answered with, and what waits for the next: a connection refused ends the
+rest; a resync covers what changed; a refusal, the changes of the queries it names. -/
+def Pending.next (p : Pending) : Option ((String × String) × Pending) :=
+  if p.full then some (("full", "conns_max"), {})
+  else if p.resync then some (("resync", "all"), { p with resync := false, changed := [] })
+  else if !p.refused.isEmpty then
+    some (("refused", indexes p.refused), { p with refused := [], changed := p.changed.filter (!p.refused.contains ·) })
+  else if !p.changed.isEmpty then some (("changed", indexes p.changed), {})
+  else none
 
 end Lanes.Http.Live

@@ -26,7 +26,7 @@ structure Options where
   /-- The first signs tokens, and any verifies the tokens that name its id, so keys rotate
   without breaking a client mid-roll. A program with live routes and no key is refused. -/
   keys : List Auth.Signer := []
-  cfg : Db.Live.Config := {}
+  cfg : Db.Live.Config := { watches_per_conn_max := tokens_max }
   /-- Each tick waits `tick_ms` and up to `jitter_ms` more. -/
   tick_ms : Nat := 50
   jitter_ms : Nat := 25
@@ -54,25 +54,14 @@ abbrev State := Db.Live.State Nat Nat Nat Version (List Change) (List Span)
 def footprint : Db.Live.Footprint Nat Version (List Change) (List Span) :=
   { touches := Change.touches, sees := Version.sees, atLeast := Version.atLeast }
 
-/-- What a stream's next pull is answered with, of the outputs for it since the last. -/
-def render (outs : List Out) : Option (String × String) :=
-  if outs.any (· matches .full _) then some ("full", "watches_max")
-  else if outs.any (· matches .resync _) then some ("resync", "all")
-  else
-    let changed := outs.flatMap fun | .changed _ qs => qs | .resync _ | .refused .. | .full _ => []
-    let refused := outs.flatMap fun | .refused _ q => [q] | .changed .. | .resync _ | .full _ => []
-    if !refused.isEmpty then some ("refused", " ".intercalate (refused.map toString))
-    else if !changed.isEmpty then some ("changed", " ".intercalate (changed.eraseDups.map toString))
-    else none
-
 /-- The client: `lanesLive.watch(url, render)` fetches `url`, calls `render` with each body it
 takes, and fetches it again when the server says it may have changed (`docs/LIVE.md`). -/
 def script : String := include_str "live.js"
 
 structure Runner where
   inbox : Std.CloseableChannel In
-  /-- The outputs for each stream since its last pull. -/
-  pending : IO.Ref (Std.HashMap Nat (List Out))
+  /-- What waits for each stream's next pull. -/
+  pending : IO.Ref (Std.HashMap Nat Pending)
   /-- When each stream was last pulled, and the number of its last event. -/
   streams : IO.Ref (Std.HashMap Nat (Nat × Nat))
   nextConn : IO.Ref Nat
@@ -83,9 +72,10 @@ structure Runner where
 
 namespace Runner
 
-def take (r : Runner) (out : Out) : BaseIO Unit :=
+/-- Keep an output for its stream's next pull; one for a stream let go of is dropped. -/
+def take (r : Runner) (out : Out) : BaseIO Unit := do
   let c := match out with | .changed c _ | .resync c | .refused c _ | .full c => c
-  r.pending.modify fun m => m.insert c ((m.getD c []) ++ [out])
+  if (← r.streams.get).contains c then r.pending.modify fun m => m.insert c ((m.getD c {}).add out)
 
 /-- Start the machine, its timer, and a listener of `announcements`. -/
 def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : IO Runner := do
@@ -108,15 +98,14 @@ def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : 
       IO.sleep (opts.tick_ms + jitter).toUInt32
       let now ← IO.monoMsNow
       if rechecked_ms + opts.recheck_ms ≤ now then
-        rechecked_ms := now
-        discard <| inbox.trySend .recheck
+        if ← inbox.trySend .recheck then rechecked_ms := now
       discard <| inbox.trySend .tick
       let stale ← r.streams.modifyGet fun m =>
         let old := m.toList.filter fun (_, (at_, _)) => at_ + opts.lease_ms < now
         (old.map (·.1), old.foldl (fun m (c, _) => m.erase c) m)
       for c in stale do
-        r.pending.modify (·.erase c)
         discard <| inbox.sync.send (.gone c)
+        r.pending.modify (·.erase c)
   discard <| IO.asTask timer (prio := .dedicated)
   -- Sent blocking: an announcement is never dropped for a full inbox; the store holds the rest.
   let stop ← announcements.listen fun
@@ -139,12 +128,19 @@ def opened (r : Runner) (head : Request) : BaseIO Response := do
     let watches := ts.map (Watch.ofToken? r.keys now_s)
     if watches.any (·.isNone) then return event 0 0 "denied" "a token does not verify"
     let c ← r.nextConn.modifyGet fun n => (n, n + 1)
+    -- Held before the machine hears of it, so that its first outputs are kept.
     r.streams.modify (·.insert c (← IO.monoMsNow, 1))
-    unless ← r.inbox.trySend (.opened c) do return event 0 0 "busy" "inbox_max"
+    unless ← r.inbox.trySend (.opened c) do
+      r.streams.modify (·.erase c)
+      return event 0 0 "busy" "inbox_max"
     for (w, i) in watches.zipIdx do
       if let some w := w then
         unless ← r.inbox.trySend (.watch c i w.spans w.version) do
-          r.pending.modify fun m => m.insert c ((m.getD c []) ++ [.resync c])
+          -- Let go of before `gone` is sent, so that no output for it is kept.
+          r.streams.modify (·.erase c)
+          r.pending.modify (·.erase c)
+          discard <| r.inbox.sync.send (.gone c) |>.toBaseIO
+          return event 0 0 "busy" "inbox_max"
     return event c 1 "watching" (toString watches.length)
 
 /-- A stream's later pull: what was given for it since the last, or nothing yet; a stream the
@@ -159,8 +155,10 @@ def pulled (r : Runner) (after : Option String) : BaseIO Response := do
     match held with
     | none => return Response.finished
     | some n =>
-      let outs ← r.pending.modifyGet fun m => (m.getD c [], m.erase c)
-      match render outs with
+      let told ← r.pending.modifyGet fun m => match (m.getD c {}).next with
+        | some (e, rest) => (some e, m.insert c rest)
+        | none => (none, m)
+      match told with
       | none => return Response.nothing
       | some (name, data) =>
         r.streams.modify (·.insert c (now, n + 1))
@@ -180,11 +178,12 @@ def route (r : Request) : String :=
   "/" ++ "/".intercalate r.path ++
     if r.query.isEmpty then "" else "?" ++ "&".intercalate (r.query.map fun (k, v) => k ++ "=" ++ v)
 
-/-- Whether `answer` answers a request: the script, or a live route. -/
+/-- Whether `answer` may answer a request: the script, or one that decodes as a live route before
+`prepare`, which may be slow and runs in `answer` off the core's thread. -/
 def arrives {Q A : Type} [DecidableEq Q] [DecidableEq A] (live : Q → Bool) (bridge : Bridge (Relay.sig Q A))
     (request : Request) : Bool :=
   request.path == scriptPath ||
-    match bridge.decode 0 (bridge.prepare request) with
+    match bridge.decode 0 request with
     | .ok (Relay.In.request _ q) => live q
     | .ok (Relay.In.store _) | .error _ => false
 
@@ -205,12 +204,9 @@ def answer {Q A : Type} [DecidableEq Q] [DecidableEq A] (r : Runner) (live : Q �
       let some base := encoded (.answered 0 a) | return none
       let now_s := (← Log.wallMs) / 1000
       let w : Watch := { route := route request, version := v, spans }
-      let fresh := match (request.header? watchingHeader).bind (Watch.ofToken? r.keys now_s) with
-        | some old => !(old.route == w.route && covered old.spans spans)
-        | none => true
-      let headers := [("lanes-version", Live.version v), (rewatchHeader, if fresh then "1" else "0")]
-        ++ ((w.token r.keys (now_s + r.opts.token_s)).map (tokenHeader, ·)).toList
-      return some { base with headers := base.headers ++ headers }
+      let old := (request.header? watchingHeader).bind (Watch.ofToken? r.keys now_s)
+      let added := headers v (w.token r.keys (now_s + r.opts.token_s)) (rewatch old w)
+      return some { base with headers := base.headers ++ added }
   | .ok (Relay.In.store _) | .error _ => return none
 
 end Runner
