@@ -17,14 +17,14 @@ faster than anyone can review it, so a program is built from pieces small enough
 
 A Lanes program is a functional core in an imperative shell.
 
-**The functional core decides.** Most of a program is plain functions: parsing, rules,
+**1. The functional core decides.** Most of a program is plain functions: parsing, rules,
 rendering, deciding what an input means. They are tested with `#eval` and proved directly. Where
 a program has to remember something, a thin step wraps them: state and an input in, a new state
 and a list of effects out. A step never waits, locks or performs IO, so it can be run as a
 function in a test, explored by the model checker and proved, and the code that runs is the code
 that was checked.
 
-**The imperative shell does the IO.** An inbound adapter turns bytes into a typed input once, at
+**2. The imperative shell does the IO.** An inbound adapter turns bytes into a typed input once, at
 the edge. An outbound adapter performs an effect, with an id and a deadline, and its answer comes
 back as an input. The only other IO is `main` at startup and the `arrive` hook before a request
 reaches its step. Both are kept small, because nothing checks them as it checks a step.
@@ -46,7 +46,7 @@ reaches its step. Both are kept small, because nothing checks them as it checks 
      └─────────────────────────────────────┘
 ```
 
-**State is in memory or durable.**
+**3. State is in memory or durable.**
 
 - **In-memory state uses actors**: connections, who is in a room, timers, caches. Each actor
   holds its own state and handles one message at a time. It is lost on a restart.
@@ -56,7 +56,7 @@ reaches its step. Both are kept small, because nothing checks them as it checks 
 
 A rule that spans pieces of state keeps them on the same side, so one step can keep it.
 
-**How effects get out.** An actor's effects go to the shell immediately. A transaction's wait
+**4. How effects get out.** An actor's effects go to the shell immediately. A transaction's wait
 for its commit: they are written in the same commit and handed to the shell after it, as one of
 two kinds.
 
@@ -66,7 +66,16 @@ two kinds.
   that missed some catches up from the last one it saw.
 
 An actor that needs durable state asks for a transaction as an effect, and the answer comes back
-as a message. `docs/ARCHITECTURE.md` has the model in full.
+as a message.
+
+**5. What you write, and what the library does.**
+
+- **You write** plain functions; actor steps and transactions; the jobs a transaction writes, and
+  what performs each kind.
+- **The library** runs the job worker and its retries, delivers broadcasts, serves on one loop a
+  core, and provides every adapter.
+
+`docs/ARCHITECTURE.md` has the model in full.
 
 ### Writing code for Lanes
 
