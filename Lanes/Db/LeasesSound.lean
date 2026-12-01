@@ -762,4 +762,114 @@ theorem grows (cfg : Config) (slots : String → Nat) (c : Handler.Ctx (handler 
     Grows db db' :=
   ((Txn.wp_iff _ _ db).mp (handler_keeps cfg slots c q hI) a db' hrun).2
 
+/-! ## What the invariant means -/
+
+/-- The rows of the holds of `k`. -/
+def holdsOf (db : Db) (k : String) : List Row :=
+  (db.rows holds.table.name).filter fun x => (holds.ofRow x).any (·.key == k)
+
+theorem eq_of_nodup_map {α β : Type} {f : α → β} {x y : α} :
+    ∀ {l : List α}, (l.map f).Nodup → x ∈ l → y ∈ l → f x = f y → x = y
+  | [], _, hx, _, _ => by cases hx
+  | a :: l, hn, hx, hy, he => by
+    rw [List.map_cons, List.nodup_cons] at hn
+    rcases List.mem_cons.mp hx with ex | lx <;> rcases List.mem_cons.mp hy with ey | ly
+    · rw [ex, ey]
+    · rw [ex] at he; exact absurd (he ▸ List.mem_map_of_mem ly) hn.1
+    · rw [ey] at he; exact absurd (he.symm ▸ List.mem_map_of_mem lx) hn.1
+    · exact eq_of_nodup_map hn.2 lx ly he
+
+/-- **At most `slots k` holders.** A key has at most `slots k` holds, live or expired. -/
+theorem holders_le {slots : String → Nat} {db : Db} (hI : Inv slots db) (k : String) :
+    (holdsOf db k).length ≤ slots k := by
+  obtain ⟨hB, -, -, -, hA⟩ := hI
+  have hn : ((holdsOf db k).map holds.table.keyOf).Nodup :=
+    (List.filter_sublist.map _).nodup hA
+  have hsub : (holdsOf db k).map holds.table.keyOf ⊆
+      (List.range (slots k)).map fun i => [Value.text k, .int (Int64.ofNat i)] := by
+    intro key hkey
+    obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hkey
+    obtain ⟨hxr, hxk⟩ := List.mem_filter.mp hx
+    cases hh : holds.ofRow x with
+    | none => simp [hh] at hxk
+    | some h =>
+      simp only [hh, Option.any_some, beq_iff_eq] at hxk
+      have hb := hB x hxr h hh
+      simp only [hxk] at hb
+      obtain ⟨i, hi, he⟩ := List.mem_map.mp hb
+      rw [holds_key hh]
+      exact List.mem_map.mpr ⟨i, hi, by rw [he, hxk]⟩
+  simpa using hn.length_le_of_subset hsub
+
+/-- **First come, first served.** Every hold's token is below every waiter's ticket of its key:
+no waiter is passed by one who came after it. -/
+theorem served_in_order {slots : String → Nat} {db : Db} (hI : Inv slots db) {x y : Row} {h : Hold} {w : Wait}
+    (hx : x ∈ db.rows holds.table.name) (hh : holds.ofRow x = some h)
+    (hy : y ∈ db.rows waits.table.name) (hw : waits.ofRow y = some w) (hk : h.key = w.key) :
+    h.token < w.ticket := by
+  obtain ⟨-, hH, hW, -, -⟩ := hI
+  have h1 := hH x hx h hh
+  have h2 := hW y hy w hw
+  simp only [hk] at h1
+  cases hc : counterIn db w.key with
+  | none => simp [hc] at h1
+  | some c =>
+    simp only [hc, Option.any_some, decide_eq_true_eq, Bool.and_eq_true] at h1 h2
+    exact Int64.lt_of_le_of_lt h1 h2.1
+
+/-- A grant's hold, current at `now_ms`. -/
+def Current (db : Db) (g : Grant) (now_ms : Int64) : Prop :=
+  ∃ h, holdAt db g.key g.slot = some h ∧ h.token = g.token ∧ now_ms < h.expires_ms
+
+theorem wp_true {α : Type} (t : Txn α) (db : Db) : t.wp (fun _ _ => True) db :=
+  (Txn.wp_iff _ _ _).mpr fun _ _ _ => trivial
+
+/-- **A stale token writes nothing.** A transaction fenced by a grant that commits an answer
+from its body ran on a database in which the grant's hold was current. -/
+theorem fenced_current {α : Type} {g : Grant} {now_ms : Int64} {body : Txn α} {db : Db} {a : α} {db' : Db}
+    (h : (fenced g now_ms body).run db = .ok (some a, db')) : Current db g now_ms := by
+  have hwp : (fenced g now_ms body).wp (fun r _ => r.isSome → Current db g now_ms) db := by
+    unfold fenced
+    simp only [Txn.bind_eq, Txn.wp_bind, Txn.pure_eq]
+    refine current_wp ?_
+    split
+    · next hold hcur =>
+      obtain ⟨hh, hp⟩ := Option.filter_eq_some_iff.mp hcur
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hp
+      exact Txn.wp_mono (wp_true _ _) fun _ _ _ _ => ⟨hold, hh, hp⟩
+    · simp [Txn.wp]
+  exact (Txn.wp_iff _ _ db).mp hwp _ _ h rfl
+
+/-- **A lease has one holder.** Of a key of one slot, a current grant's hold is the key's only
+one: its token is the latest. -/
+theorem lease_only {slots : String → Nat} {db : Db} (hI : Inv slots db) {g : Grant} {now_ms : Int64}
+    (hone : slots g.key = 1) (hc : Current db g now_ms) {y : Row} (hy : y ∈ db.rows holds.table.name)
+    {h' : Hold} (hh' : holds.ofRow y = some h') (hk : h'.key = g.key) : h'.token = g.token := by
+  obtain ⟨hold, hat, htok, -⟩ := hc
+  obtain ⟨hB, -, -, -, hA⟩ := hI
+  obtain ⟨x, hx, hxh, hkx⟩ := readAt_mem hat
+  rw [holds_key hxh] at hkx
+  simp only [List.cons.injEq, Value.text.injEq, Value.int.injEq, and_true] at hkx
+  have hs := hB x hx hold hxh
+  have hs' := hB y hy h' hh'
+  simp only [hkx.1, hone, hk] at hs hs'
+  simp only [List.range_one, List.map_cons, List.map_nil, List.mem_singleton] at hs hs'
+  have hxy : x = y := eq_of_nodup_map hA hx hy (by rw [holds_key hxh, holds_key hh', hkx.1, hk, hs, hs'])
+  subst hxy
+  rw [hxh] at hh'
+  cases hh'
+  exact htok
+
+/-- **A grant takes no live hold, and its token is the key's newest.** An acquire that answers a
+grant from a database the invariant holds of grants a slot that no hold was live in at `now_ms`,
+under a token after every token a hold of its key had. -/
+theorem acquire_granted {cfg : Config} {slots : String → Nat} {key holder : String} {n ttl_ms : Nat}
+    {now_ms : Int64} {mode : Mode} {db : Db} {g : Grant} {db' : Db} (hn : n ≤ slots key) (hI : Inv slots db)
+    (h : (acquire cfg key holder n ttl_ms now_ms mode).run db = .ok (.granted g, db')) :
+    g.key = key ∧ (holdAt db key g.slot).all (·.expires_ms ≤ now_ms) = true ∧
+      ∀ x ∈ db.rows holds.table.name, ∀ h, holds.ofRow x = some h → h.key = key → h.token < g.token := by
+  obtain ⟨-, -, hk, hlt, hfree⟩ := (Txn.wp_iff _ _ db).mp (acquire_keeps hn hI) _ _ h
+  obtain ⟨-, -, hHK, -⟩ := read_counter (K := key) hI
+  exact ⟨hk, hfree, fun x hx h hh hkey => Int64.lt_of_le_of_lt (hHK x hx h hh hkey) hlt⟩
+
 end Lanes.Db.Leases
