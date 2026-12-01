@@ -122,8 +122,8 @@ def subscriberTests : List (String × Bool) :=
   let cfg : Subscriber.Config := { channels := [b "c"], patterns := [b "p*"], retry_ms := 100, retry_max_ms := 1000 }
   let (_, opened) := Subscriber.step cfg {} .opened
   let delays := (List.range 6).map fun n => Subscriber.delay cfg n
-  [("redis subscriber: opened, it subscribes and says gap",
-      opened.length == 3 && opened.getLast? matches some .gap),
+  [("redis subscriber: opened, it says gap, then subscribes",
+      opened.length == 3 && opened.head? matches some .gap),
     ("redis subscriber: a message and a pattern's message are handed on, a confirmation taken",
       (Subscriber.step cfg {} (.pushed [.bulk (b "message"), .bulk (b "c"), .bulk (b "x")])).2
           matches [.message _]

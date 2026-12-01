@@ -11,9 +11,10 @@ public import Lanes.Services.Redis.Resp
 
 A subscriber holds a connection of its own (`Lanes.Services.Redis.IO.Subscriber`), which it opens
 again whenever it closes, after a delay that doubles from `retry_ms` to `retry_max_ms`. Each time
-it opens, the subscriber subscribes to its channels and patterns, and says `gap`: Redis keeps no
+it opens, the subscriber says `gap`, then subscribes to its channels and patterns: Redis keeps no
 message, so whatever was published while no connection was subscribed is lost, and a reader
-that takes messages as hints of change reads again after a gap. A message is handed on with its
+that takes messages as hints of change reads again after a gap. The gap comes first, so a
+message published and answered before it was taken before the subscription, and is not told. A message is handed on with its
 channel, and the pattern it matched if it came through one; a subscription's confirmation is
 taken. A push of another kind closes the connection, which then opens again (rule 3.1).
 -/
@@ -72,7 +73,7 @@ def classify : List Value → Option (Option Message)
   | [] | [_] | [_, _] | [_, _, _] | [_, _, _, _] | _ :: _ :: _ :: _ :: _ :: _ => none
 
 def step (s : State) : Event → State × List Action
-  | .opened => ({ failures := 0 }, subscriptions cfg ++ [.gap])
+  | .opened => ({ failures := 0 }, .gap :: subscriptions cfg)
   | .pushed items =>
     match classify items with
     | some (some m) => (s, [.message m])
