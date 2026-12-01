@@ -475,8 +475,11 @@ import Lanes.Lib.Crypto.Hkdf
 #guard_msgs in #print axioms Lanes.Otlp.Span.name_bounded
 
 -- Lanes.Lib.Otlp.Metrics
-/-- info: 'Lanes.Otlp.sum_increments_buckets' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Otlp.sum_increments_buckets
+/-- info: 'Lanes.Otlp.runningSums_ofHistogram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.runningSums_ofHistogram
+
+/-- info: 'Lanes.Otlp.ofFamily_histogram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.ofFamily_histogram
 
 -- Lanes.Lib.Metrics
 /-- info: 'Lanes.Metrics.Histogram.observeAll_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/

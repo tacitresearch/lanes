@@ -6,13 +6,7 @@ module
 
 public import Lanes.Lib.Encoding.Varint
 
-/-!
-The wire format of Protocol Buffers: a message is a list of fields, each a number and a value of
-one of four wire types (varint, 64-bit, length-delimited, 32-bit). `encode` writes the fields in
-the order given, and `read` reads back what it writes (`Protobuf.read_encode`). A message nested
-in another is the bytes of a length-delimited field. What a field means, and the order and
-defaults a schema asks for, are the writer's: `Lanes/Lib/Otlp/Basic.lean` writes OTLP's.
--/
+/-! Protocol Buffers' wire format: fields written in the order given, and read back as written. -/
 
 @[expose] public section
 
