@@ -284,5 +284,5 @@ exported and no thread runs.
 - A store's call is a span, a child of its request's. A job is one too when its work holds the
   `traceparent` of the request that wrote it and `Db.Worker.start` is given `telemetry` and the
   function that reads it (`trace`); its attempt is then a child of the request's span.
-- The queues are bounded (`Batch.Limits`): spans and log records past them are dropped and
+- The queues are bounded (`Otlp.Batch.Limits`): spans and log records past them are dropped and
   counted (`Exporter.dropped`), and no request waits for an export.

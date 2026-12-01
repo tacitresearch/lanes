@@ -281,7 +281,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The OpenTelemetry exporter
 
-`Lanes/Web/IO/Otel.lean`, 234 lines
+`Lanes/Web/IO/Otel.lean`, 237 lines
 
 - **Trusted:** It sends what `Batch.step` emits and tells it what came back, deciding nothing.
   `record` and `log` take the queue's reference for one pure step and never wait on the network.

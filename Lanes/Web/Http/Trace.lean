@@ -118,7 +118,7 @@ def jobSpan (p : Parent) (span : SpanId) (name : String) (job run : Int64) (ok :
 /-- What an exporter makes of the collector's answer to an export (OTLP/HTTP, "Failures"):
 taken on `2xx`; tried again on `429`, `502`, `503`, `504` or no answer; never taken on any
 other. -/
-def classify : Option Response → Batch.Outcome
+def classify : Option Response → Otlp.Batch.Outcome
   | none => .retry
   | some r =>
     if 200 ≤ r.status ∧ r.status < 300 then .ok
