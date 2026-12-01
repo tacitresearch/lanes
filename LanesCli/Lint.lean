@@ -42,8 +42,8 @@ Source-level checks of the rules in `AGENTS.md` that can be decided from the tex
 - `seams` (rule 5.12): no arm and no `catch` that takes every case in a seam, which is a file
   in a directory `IO`, or a declaration named `classify`, `answer`, `interpret` or `again`, beyond
   the number `LanesCli/seams-baseline.txt` gives its file; `--fix` lowers the numbers.
-- `block-discarded`: no `.block` is made a `toBaseIO` or sits in a `try` whose handler gives
-  `()`, whose wait the compiler may drop (issue #583).
+- `block-discarded`: no `.block` is made a `toBaseIO` or a `toIO'`, or sits in a `try` whose
+  handler gives `()`: shapes whose wait the compiler can drop (issue #583).
 - `oracles`, where there is an `oracles/README.md`: its tables name a reference for each folder
   of `oracles/`, and an oracle, or why there is none, for each module of `Lanes/Lib/` and
   `Lanes/Web/`, each model of `Lanes/Outside/` and each module of `Lanes/Services/` that is not a
@@ -138,12 +138,9 @@ def hasWord (line word : String) : Bool :=
       if startsOk && endsOk then found := true
     return found
 
-/-- `s` without the spaces, line breaks and closing parentheses it starts with. -/
 def afterClosing (s : List Char) : List Char :=
   s.dropWhile fun c => c == ' ' || c == '\n' || c == ')'
 
-/-- Whether `s`, after spaces, is a handler that drops what it caught and gives `()`:
-`catch _ => pure ()`, `catch e => return ()`. -/
 def dropsCaught (s : List Char) : Bool :=
   let s := s.dropWhile (· == ' ')
   let rest := (s.dropWhile fun c => c.isAlphanum || c == '_' || c == '\'').dropWhile (· == ' ')
@@ -153,9 +150,20 @@ def dropsCaught (s : List Char) : Bool :=
     body.startsWith "pure ()" || body.startsWith "return ()"
   | _ => false
 
-/-- `block-discarded`: the lines, from 1, of a `.block` whose value and error are both dropped,
-so that the compiler may drop the pure `Task.get` it waits with (issue #583): one made a
-`toBaseIO`, or one in a `try` on its line or the line before whose handler gives `()`. -/
+def skipGroup : Nat → List Char → List Char
+  | _, [] => []
+  | depth, '(' :: rest => skipGroup (depth + 1) rest
+  | depth, ')' :: rest => if depth ≤ 1 then rest else skipGroup (depth - 1) rest
+  | depth, _ :: rest => skipGroup depth rest
+
+/-- `s` past a named argument `(prio := …)` it starts with, after spaces. -/
+def afterNamed (s : List Char) : List Char :=
+  let s := s.dropWhile (· == ' ')
+  if s.take 5 == "(prio".toList then skipGroup 0 s else s
+
+/-- `block-discarded`: the lines, from 1, of a `.block` whose wait the compiler can drop (issue
+#583), and some that keep it: one made a `toBaseIO` or a `toIO'`, or one in a `try` on its line
+or the line before whose handler gives `()`. -/
 def discardedBlocks (code : String) : List Nat := Id.run do
   let pieces := (code.splitOn ".block").toArray
   let mut found := #[]
@@ -165,11 +173,11 @@ def discardedBlocks (code : String) : List Nat := Id.run do
     let after := pieces[k + 1]!.toList
     line := line + Seams.newlines before
     if after.head?.any fun c => c.isAlphanum || c == '_' || c == '\'' then continue
-    let rest := afterClosing after
+    let rest := afterClosing (afterNamed after)
     let rest := match rest with
       | '|' :: '>' :: r => afterClosing r
       | r => r
-    let made := String.ofList (rest.take 9) == ".toBaseIO"
+    let made := String.ofList (rest.take 9) == ".toBaseIO" || String.ofList (rest.take 6) == ".toIO'"
     let near := " ".intercalate ((before.splitOn "\n").reverse.take 2)
     let ahead := "\n".intercalate ((String.ofList after).splitOn "\n" |>.take 3)
     let handler := match ahead.splitOn "catch" with
@@ -220,7 +228,7 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
   let mut findings : List Finding := []
   for line in discardedBlocks code do
     findings := ⟨relative, line, "block-discarded",
-      "a `.block` made a `toBaseIO`, or in a `try` whose handler gives `()`, may not wait "
+      "a `.block` made a `toBaseIO` or a `toIO'`, or in a `try` whose handler gives `()`, may not wait "
         ++ "(issue #583): wait with `IO.wait (← x.asTask)` and match on the `Except` it gives"⟩ :: findings
   let bytes := code.toUTF8
   let inFile := fun (words : List String) => words.filter (Generated.occursIn ·.toUTF8 bytes)

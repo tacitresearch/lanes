@@ -407,7 +407,9 @@ def blockTests : IO (List (String × Bool)) := do
   return [
     ("block-discarded: a `.block` made a `toBaseIO` is found",
       blockLines "  discard <| (sleep 9).block.toBaseIO\n" == [1]
-        && blockLines "  x\n  match ← (y).block\n    |>.toBaseIO with\n" == [2]),
+        && blockLines "  x\n  match ← (y).block\n    |>.toBaseIO with\n" == [2]
+        && blockLines "  discard <| (x.block (prio := .dedicated)).toBaseIO\n" == [1]
+        && blockLines "  discard x.block.toIO'\n" == [1]),
     ("block-discarded: a `.block` in a `try` whose handler gives `()` is found",
       blockLines "  try (sleep 9).block\n  catch _ => pure ()\n" == [1]
         && blockLines "  try x.block catch e => return ()\n" == [1]),
@@ -415,9 +417,10 @@ def blockTests : IO (List (String × Bool)) := do
       blockLines "  let v ← x.block\n  try y.block catch e => log e\n  try discard z.block finally w\n"
         == []
         && blockLines "  let n := c.block.toList\n  discard x.blocks.toBaseIO\n" == []
-        && blockLines "  -- x.block.toBaseIO\n" == []),
+        && blockLines "  -- x.block.toBaseIO\n" == []
+        && blockLines "  discard <| (Lanes.block (x)).toBaseIO\n" == []),
     (s!"block-discarded: the compiler drops the wait of the flagged shape, {dropped} ms of 200 "
-        ++ "(a failure here means Lean waits, and the check can go)", dropped < 100),
+        ++ "(a failure here means Lean keeps this one: measure the other shapes before the check goes)", dropped < 100),
     (s!"block-discarded: `IO.wait` on the task waits, {waited} ms of 200", waited ≥ 190)]
 
 def tests : IO (List (String × Bool)) := do
