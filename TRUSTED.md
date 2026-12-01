@@ -147,7 +147,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1327 lines\
+`Lanes/Web/IO/Cores.lean`, 1353 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 137 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
@@ -664,8 +664,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 302 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 585 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 310 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 610 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 145 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -751,7 +751,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 199 lines
+`Lanes/Web/IO/Store.lean`, 197 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -767,7 +767,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 214 lines\
+`Lanes/Web/IO/Live.lean`, 208 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
@@ -813,7 +813,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 188 lines
+`Lanes/Web/IO/Memory.lean`, 189 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of

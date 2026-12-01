@@ -448,7 +448,7 @@ def attempt (core : Core Q A) (job : Job Q A) : BaseIO Unit := do
   | .send request stage => core.checkout (.attempt job request stage)
 
 /-- An attempt has ended: the call's result, or the call waits to try again. -/
-def ended (core : Core Q A) (job : Job Q A) (attempt : Attempt A) : BaseIO Unit := do
+def ended (core : Core Q A) (job : Job Q A) (attempt : Attempt (Answer A)) : BaseIO Unit := do
   core.count job.call.request (·.attempted attempt)
   match Retry.next core.store.attempts_max job.n attempt with
   | some result => core.push (.result job.call result job.live)

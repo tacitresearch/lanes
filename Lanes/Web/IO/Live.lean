@@ -191,7 +191,7 @@ def watching {Q A : Type} [DecidableEq Q] [DecidableEq A] (r : Runner) (live : Q
       | .ok (Relay.In.request _ q) => if live q then some (.inl q) else none
       | .ok (Relay.In.store _) | .error _ => none
   respond request result := do
-    let encoded := fun (o : Relay.Out Q A) => ((bridge.encode o).map (·.2)).getD unprepared
+    let encoded := fun (o : Relay.Out Q A) => ((bridge.encode o).map (·.2)).getD Cores.Core.unprepared
     match result with
     | .failed _ => return encoded (.failed 0)
     | .unknown => return encoded (.unknown 0)
