@@ -27,10 +27,23 @@ def turn (cfg : Sequencer.Config) (answers : List Nat) : IO Nat := do
     left.modifyGet fun | n :: rest => (some n, rest) | [] => (some 0, [])
   let stop ← Sequencer.start cfg number hint.wait
   hint.give
-  discard <| within 2000 do return (← left.get).isEmpty
+  discard <| within 2000 do return (← left.get).isEmpty || cfg.calls_max ≤ (← calls.get)
   IO.sleep 100
   stop
   calls.get
+
+def hints : IO (List (String × Bool)) := do
+  let h ← Hint.new
+  h.give
+  let early ← (h.wait 1000).block
+  let t0 ← IO.monoMsNow
+  let none_ ← (h.wait 100).block
+  let waited := (← IO.monoMsNow) - t0
+  h.give
+  let once ← (h.wait 1000).block
+  let twice ← (h.wait 50).block
+  return [("hint: a hint given before the wait is taken, a wait with none ends after its time, and a hint is taken once",
+    early && !none_ && 90 ≤ waited && once && !twice)]
 
 def live : IO (List (String × Bool)) := do
   let full ← turn { batch_max := 2, wake_ms := 60000, calls_max := 64 } [2, 2, 1]
@@ -43,6 +56,6 @@ def live : IO (List (String × Bool)) := do
   return [
     ("sequencer: after a hint it calls until a call numbers fewer than batch_max", full == 3),
     ("sequencer: a turn makes at most calls_max calls", capped == 3),
-    ("sequencer: with no hint, wake_ms wakes it", ticked)]
+    ("sequencer: with no hint, wake_ms wakes it", ticked)] ++ (← hints)
 
 end Tests.Sequencer

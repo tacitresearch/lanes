@@ -64,7 +64,8 @@ for its commit, and leave in one of two ways.
 - A **live route**, such as a chat room's page, shows a query and stays current. A commit that
   touches what a page last read tells it, on every server, and the page fetches the route again
   through the same handler. Rows that must be read in one order go in a sequenced table, which
-  numbers them once committed.
+  numbers them once committed; a client catches up by reading after the last number it has. No
+  rows are pushed across servers.
 
 An actor that needs durable state asks for a transaction as an effect, and the answer comes back
 as a message.

@@ -55,7 +55,8 @@ What a page on another instance must see goes through the database, never from a
 - **Example.** `examples/chat` does both: a line said is staged, numbered by the sequencer, and
   the commit that numbers it tells every page showing the room. `examples/rookery`'s timeline is
   a live route over posts and follows.
-- **Cost.** Each write to a live table sends one `NOTIFY`, and every instance hears every one.
+- **Cost.** Each write to a live table sends one `NOTIFY`, and a write to a sequenced table's
+  staged table one more by its rule; every instance hears every one.
   A page told refetches its route: one query. Sequencers of several instances take turns at the
   table's last number, and all but one find nothing or are tried again.
 

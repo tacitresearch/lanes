@@ -829,8 +829,10 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   that fails is said on standard error, at most once a minute. Stopping sets a flag that the
   runner reads before each call, so a call already made finishes, against a store that may be
   closing.
-- **Tested:** `examples/chat/Check.lean`: a line said is numbered on the store in memory, woken
-  by `Database.written`, and on PostgreSQL, woken by the staged table's rule.
+- **Tested:** `Tests/Sequencer.lean`: a turn calls until a batch is not full, at most
+  `calls_max` calls, and `wake_ms` wakes it with no hint. `examples/chat/Check.lean`: a line said
+  is numbered on the store in memory, woken by `Database.written`, and on PostgreSQL, woken by
+  the staged table's rule.
 
 ### Hot rows served
 
@@ -984,6 +986,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   such as a sequencer (`Lanes/Web/IO/Sequencer.lean`), waits for it or for its time.
 - **Trusted:** `Hint` wakes its one waiter at a hint since its last wait, or after its time; a
   hint between the waiter's arrival and its wait is not lost, and one after its time is dropped.
+- **Tested:** `Tests/Sequencer.lean`: a hint given before the wait is taken, a wait with none
+  ends after its time, and a hint is taken once.
+- **Not tested:** two waiters, which no user of it has.
 
 ### The worker of a jobs table
 
