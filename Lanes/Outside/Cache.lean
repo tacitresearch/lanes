@@ -21,15 +21,21 @@ token is the key's lease, and any write to the key (or an eviction) ends the lea
 stops a reader that missed from putting back a value older than a write and its invalidation
 that came between its read of the store and its fill.
 
-With `stale`, a get may answer any value ever written to its key, as a replica that lags or a
-failover that lost the last writes may (Redis's replication is asynchronous). The model has no
-time: a time to live is an eviction at some moment.
+With `stale`, a get may answer any value ever written to its key, as a replica that lags, a
+failover that lost the last writes (Redis's replication is asynchronous), or a restart from a
+snapshot or an AOF that lost its last second may. It is on unless turned off, since Redis does
+each of these; only a cache that loses a key it answered for by forgetting it, such as memcached
+or a Redis with no replica and no persistence, may turn it off. The model has no time: a time to
+live is an eviction at some moment. Redis has no lease, so a Redis client gives neither `lease`
+nor `fill`.
 
 Proved: a get is answered only with a value a write sent under its key (`Cache.read_sent`), and
 a fill sent when its token was not the key's lease is never stored (`Cache.fill_unleased`).
 
-Not yet checked against a real service: no run recorded from Redis or memcached
-(`oracles/README.md`).
+Checked against Redis and Valkey: the gets, sets and deletes of a run recorded from
+`redis-server` with eviction, expiry, lost answers and a restart from a snapshot
+(`oracles/redis/redis.jsonl`, `Tests/Redis/Oracle.lean`) are allowed, and refused without
+`stale`. No run is recorded from memcached, so leases are not checked.
 -/
 
 @[expose] public section
@@ -108,7 +114,7 @@ structure State (K V : Type) where
 
 structure Config where
   /-- A get may answer any value ever written to its key. -/
-  stale : Bool := false
+  stale : Bool := true
 
 variable [DecidableEq K] [DecidableEq V]
 

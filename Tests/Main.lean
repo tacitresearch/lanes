@@ -80,6 +80,7 @@ import Tests.Shelf
 import Tests.Release
 import Tests.Oracle.All
 import Tests.Redis.Client
+import Tests.Redis.Model
 import Tests.Oracle.Service.All
 import Tests.Worker
 import Tests.JobContract
@@ -216,7 +217,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
     ++ Tests.Log.tests ++ Tests.FormData.tests ++ Tests.Compress.tests
-    ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests ++ Tests.Redis.Resp.tests ++ Tests.Redis.Client.tests
+    ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests ++ Tests.Redis.Resp.tests ++ Tests.Redis.Client.tests ++ Tests.Redis.Model.tests
     ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
     ++ Tests.Worker.tests () ++ Tests.JobContract.tests () ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests

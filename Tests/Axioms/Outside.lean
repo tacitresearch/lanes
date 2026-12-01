@@ -117,6 +117,14 @@ import Lanes.Semantics
 /-- info: 'Lanes.Clock.wall_back_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Clock.wall_back_le
 
+-- Lanes.Outside.PubSub
+
+/-- info: 'Lanes.PubSub.delivered_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.PubSub.delivered_sent
+
+/-- info: 'Lanes.PubSub.gap_answered' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.PubSub.gap_answered
+
 -- Lanes.Outside.Queue
 /-- info: 'Lanes.Queue.received_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Queue.received_le

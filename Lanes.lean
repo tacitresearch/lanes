@@ -94,6 +94,7 @@ public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Time.Format
 public import Lanes.Outside.Basic
 public import Lanes.Outside.Cache
+public import Lanes.Outside.PubSub
 public import Lanes.Outside.Clock
 public import Lanes.Outside.Effects.Basic
 public import Lanes.Outside.Effects.Email

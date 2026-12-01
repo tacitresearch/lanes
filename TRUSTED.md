@@ -1112,9 +1112,11 @@ against their RFCs' vectors and libpq's answers, not proved.
     lists, that an ETag names a part's content (an MD5, unless the bucket encrypts with KMS),
     and that a Complete sent again with the same listing is answered as the first. It is not
     tested against S3.
-  - The models `Queue`, `Cache`, `Clock.wall`, `Http.SharedCache` and `Throttle` assume
-    properties of SQS, Redis and memcached, the host's clock, RFC 9111 and a rate limit. None
-    is tested against a real system.
+  - The models `Queue`, `Clock.wall`, `Http.SharedCache` and `Throttle` assume properties of
+    SQS, the host's clock, RFC 9111 and a rate limit. None is tested against a real system.
+  - The Redis, cache and pub/sub models are checked against one `redis-server`, and one Valkey,
+    on one machine. A failover between replicas is not run: a restart from a snapshot stands in
+    for one. The cache model's leases are memcached's and are not checked against memcached.
 
 ## Trusted by tests, not by applications
 
