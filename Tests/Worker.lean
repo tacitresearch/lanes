@@ -4,9 +4,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Lanes.Services.Postgres
-import Lanes.Services.Aws
+import Lanes.Lib.Mail.Outbox
 import Tests.PostgresLive
-import Tests.Aws.Fake
+import Tests.Fake
 
 /-!
 The jobs table and its worker (`Lanes/Db/Jobs.lean`, `Lanes/Db/Worker.lean`) without a server:
@@ -652,84 +652,82 @@ def twoWorkerTests (_ : Unit) : List (String × Bool) :=
         ++ s!"({again.states} states)",
       again.ok && again.witnesses.length == 1) ]
 
-/-! ## Beside SES, which takes no key
+/-! ## Beside an SMTP relay, which takes no key
 
-The worker sending email from an outbox through SES's model (`Aws.Ses.outside`, through
-`Worker.callPort`), in which every send is an effect of its own. With one attempt per job, no
-message is sent twice, with a crash, a restart and lost answers, and a job whose attempt had no
-answer is failed. With two, a message may be sent twice. -/
+The worker sending email from an outbox through SMTP, in the email model (`Smtp.Answer.modelled`,
+through `Worker.callPort`), in which every send is an effect of its own. With one attempt per
+job, no message is sent twice, with a crash, a restart and lost answers, and a job whose attempt
+had no answer is failed. With two, a message whose answer was lost may be sent twice. -/
 
-abbrev ssig := Worker.sig String Queue.Enqueued String Aws.Ses.Answer
+abbrev msig := Worker.sig String Queue.Enqueued String Smtp.Answer
 
-instance : ssig.Inspect := {}
+instance : msig.Inspect := {}
 
-def sesConfig (attempts : Nat) : Worker.Config Aws.Ses.Answer :=
+def mailConfig (attempts : Nat) : Worker.Config Smtp.Answer :=
   { jobs := { batch_max := 2, attempts_max := attempts, lease_ms := 100, backoff_ms := 10 }
-    attempt_ms := 50, claim_ms := 1000, classify := Aws.Ses.classify }
+    attempt_ms := 50, claim_ms := 1000, classify := Smtp.classify }
 
-abbrev mailer (attempts : Nat) : System ssig :=
-  Worker.system (Q := String) (A := Queue.Enqueued) (W := String) (sesConfig attempts)
+abbrev mailer (attempts : Nat) : System msig :=
+  Worker.system (Q := String) (A := Queue.Enqueued) (W := String) (mailConfig attempts)
 
 instance (attempts : Nat) : (mailer attempts).Inspect := {}
 
-def sesHandler (attempts : Nat) : Handled := beside app (queue.handler (sesConfig attempts).jobs)
+def mailHandler (attempts : Nat) : Handled := beside app (queue.handler (mailConfig attempts).jobs)
 
-abbrev Ses := Rpc.State (Effects.Model Empty Aws.Ses.Ref Email.Status Aws.Ses.Message)
+abbrev Relay := Rpc.State (Effects.Model Empty Smtp.Ref Email.Status String)
 
-abbrev SD := (Driver × Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)) × Ses
+abbrev MD := (Driver × Db.State (String ⊕ Req) (Queue.Enqueued ⊕ Ans String)) × Relay
 
-instance : BEq Ses := instBEqOfDecidableEq
+instance : BEq Relay := instBEqOfDecidableEq
 
-def sesWorld (attempts : Nat) (render : String → Aws.Ses.Message) (ticks : List Int64)
-    (keys : List String) : Outside ssig SD :=
-  ((driver ticks keys).both (Db.outside {} (sesHandler attempts) start Worker.storePort)
-    fun x => x matches .tick .. | .submit _).both (Aws.Ses.outside (Worker.callPort render))
+def mailWorld (attempts : Nat) (ticks : List Int64) (keys : List String) : Outside msig MD :=
+  ((driver ticks keys).both (Db.outside {} (mailHandler attempts) start Worker.storePort)
+    fun x => x matches .tick .. | .submit _).both
+      ((Worker.callPort (W := String) id).outside Smtp.Answer.modelled)
     fun x => !(x matches .ran ..)
 
-def sesSamples (attempts : Nat) (losses : Bool) (d : SD) : List (Worker.In String Queue.Enqueued String Aws.Ses.Answer) :=
+def mailSamples (attempts : Nat) (losses : Bool) (d : MD) :
+    List (Worker.In String Queue.Enqueued String Smtp.Answer) :=
   d.1.1.ticks.head?.toList.map (.tick · 0) ++ d.1.1.keys.map .submit
-    ++ Db.samples (sesHandler attempts) Worker.storePort false losses d.1.2
+    ++ Db.samples (mailHandler attempts) Worker.storePort false losses d.1.2
     ++ d.1.1.attempts.flatMap fun (id, lease) =>
-      [.ran id lease (.answer (.sent s!"m-{id}-{lease}")), .ran id lease .unknown]
+      [.ran id lease (.answer (.sent ⟨250, []⟩)), .ran id lease .unknown]
 
-/-- The messages SES may have sent, one for each send. -/
-def sends (w : Lanes.World (mailer n) SD) : List Aws.Ses.Message :=
+/-- The messages the relay may have sent, one for each send. -/
+def sends (w : Lanes.World (mailer n) MD) : List String :=
   w.driver.2.server.slots.map (·.request)
 
-def failedIn (w : Lanes.World (mailer n) SD) : Bool :=
+def failedIn (w : Lanes.World (mailer n) MD) : Bool :=
   w.driver.1.2.worlds.any fun world => (jobsOf world.db).any (·.status == .failed)
 
-def sesCheck (attempts : Nat) (render : String → Aws.Ses.Message) (losses : Bool) (maxCrashes : Nat)
-    (maxRestarts : Nat) (properties : List (Check.Property (Lanes.World (mailer attempts) SD))) :=
+def mailCheck (attempts : Nat) (losses : Bool) (maxCrashes : Nat) (maxRestarts : Nat)
+    (properties : List (Check.Property (Lanes.World (mailer attempts) MD))) :=
   Check.system (mailer attempts)
     { env := { mayCrash := fun _ => true, mayRestart := true }
-      driver := (sesWorld attempts render [0, 200] ["a"]).driver (sesSamples attempts losses)
+      driver := (mailWorld attempts [0, 200] ["a"]).driver (mailSamples attempts losses)
       maxCrashes, maxRestarts }
     properties {}
 
 set_option compiler.extract_closed false in
-def sesTests (_ : Unit) : List (String × Bool) :=
-  match Aws.Ses.Message.of? "noreply@example.com" ["a@example.com"] "Hello" (.text "Hello") with
-  | .error _ => [("worker beside ses: the message", false)]
-  | .ok m =>
-    let render (_ : String) := m
-    let onceProps : List (Check.Property (Lanes.World (mailer 1) SD)) :=
-      [ .always "no message sent twice" fun w => (sends w).length ≤ 1,
-        .sometimes "a job is done" fun w => w.driver.1.2.worlds.any fun world =>
-          (jobsOf world.db).any (·.status == .done),
-        .sometimes "a job failed: its attempt had no answer" failedIn ]
-    let crashed := sesCheck 1 render false 1 1 onceProps
-    let lost := sesCheck 1 render true 0 0 onceProps
-    let twice := sesCheck 2 render false 0 0
-      [ .sometimes "a message sent twice" fun w => (sends w).length == 2 ]
-    [ (s!"worker beside ses: with one attempt a job's message is sent at most once, with a crash "
-          ++ s!"and a restart, and a job not answered is failed ({crashed.states} states)",
-        crashed.ok && crashed.witnesses.length == 2),
-      (s!"worker beside ses: the same when the store loses answers and lost commits take effect "
-          ++ s!"late ({lost.states} states)",
-        lost.ok && lost.witnesses.length == 2),
-      (s!"worker beside ses: with two attempts a message may be sent twice ({twice.states} states)",
-        twice.ok && twice.witnesses.length == 1) ]
+def mailTests (_ : Unit) : List (String × Bool) :=
+  let onceProps : List (Check.Property (Lanes.World (mailer 1) MD)) :=
+    [ .always "no message sent twice" fun w => (sends w).length ≤ 1,
+      .sometimes "a job is done" fun w => w.driver.1.2.worlds.any fun world =>
+        (jobsOf world.db).any (·.status == .done),
+      .sometimes "a job failed: its attempt had no answer" failedIn ]
+  let crashed := mailCheck 1 false 1 1 onceProps
+  let lost := mailCheck 1 true 0 0 onceProps
+  let twice := mailCheck 2 false 0 0
+    [ .sometimes "a message sent twice" fun w => (sends w).length == 2 ]
+  [ (s!"worker beside smtp: with one attempt a job's message is sent at most once, with a crash "
+        ++ s!"and a restart, and a job not answered is failed ({crashed.states} states)",
+      crashed.ok && crashed.witnesses.length == 2),
+    (s!"worker beside smtp: the same when the store loses answers and lost commits take effect "
+        ++ s!"late ({lost.states} states)",
+      lost.ok && lost.witnesses.length == 2),
+    (s!"worker beside smtp: with two attempts a message whose answer was lost may be sent twice "
+        ++ s!"({twice.states} states)",
+      twice.ok && twice.witnesses.length == 1) ]
 
 /-! ## One step at a time -/
 
@@ -788,7 +786,7 @@ def tests (_ : Unit) : List (String × Bool) :=
   let late := late ()
   let plain := check [0, 200] ["a"] false 1 1
   let lost := check [0, 200] ["a"] true 0 0 1000 [retried, notCounted]
-  transactionTests ++ sesTests () ++ twoWorkerTests () ++ placeTests () ++ stepTests ++
+  transactionTests ++ mailTests () ++ twoWorkerTests () ++ placeTests () ++ stepTests ++
   [ (s!"worker: only jobs that committed are attempted, each under its key once at the service, "
         ++ s!"a job done was taken; with a crash and a restart ({plain.states} states)",
       plain.ok && plain.witnesses.length == 2),

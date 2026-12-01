@@ -14,8 +14,7 @@ README that names its client, its model and its oracle, and says which of two it
 | Service | What it is | Status |
 | --- | --- | --- |
 | `Lanes/Services/Postgres/` | PostgreSQL's client, and the typed store's driver | checked: model plus oracle |
-| `Lanes/Services/S3/` | S3, for any S3-compatible store: calls, multipart and browser uploads | checked: model plus oracle |
-| `Lanes/Services/Aws/` | AWS: SES; role credentials, SQS's calls, CloudFront's signed links | SES checked: model plus oracle; the rest client only |
+| `Lanes/Services/S3/` | S3, for any S3-compatible store: calls, multipart and browser uploads, and the credentials they are signed with on AWS | checked: model plus oracle; the role's credentials client only |
 | `Lanes/Services/Oidc/` | Sign-in presets: Google and GitHub | client only |
 | `Lanes/Services/Sqlite/` | SQLite, in a file or in memory: its binding, the typed store's SQL and the store | checked: model plus oracle |
 | `Lanes/Services/Stripe/` | Stripe: a PaymentIntent made under an idempotency key, and its webhooks | the client checked by oracles; the model has no recorded run (issue #411) |
@@ -32,8 +31,8 @@ The rules:
   a lifecycle) are core. What only one vendor does (S3's multipart uploads, Stripe's statuses) is
   the vendor's service.
 - A service's fake for tests is in its folder (`Lanes/Services/S3/Testing.lean`,
-  `Lanes/Services/Stripe/Testing.lean`), and its tests are in `Tests/` (`Tests/Aws/`,
-  `Tests/Oidc/`, `Tests/S3.lean`, `Tests/Stripe.lean`).
+  `Lanes/Services/Stripe/Testing.lean`), and its tests are in `Tests/` (`Tests/Oidc/`,
+  `Tests/S3.lean`, `Tests/Stripe.lean`).
 - A service that brings C of its own is a Lake library of its own in this package, which links
   the C, so that only a program importing the service compiles and links it (`LanesSqlite` in
   `lakefile.lean`). `import Lanes.Services` leaves such a service out.

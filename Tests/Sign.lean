@@ -9,7 +9,7 @@ import Tests.Live
 Signatures made by OpenSSL with a private key (`native/sign.c`, `Lanes/Lib/Crypto/Sign.lean`).
 The keys are published ones, never made up: RFC 9500 §2.1's RSA key of 2048 bits, as Go 1.24
 keeps it in `crypto/rsa/example_test.go`, and RFC 6979 A.2.5's P-256 key, written as PEM from
-its secret; both are in `oracles/botocore/keys/`, labelled `TESTING KEY` as Go labels them so
+its secret; both are in `Tests/Keys/`, labelled `TESTING KEY` as Go labels them so
 that no scanner takes them for secrets. RFC 6979's signatures of "sample" and "test" with SHA-256,
 as Go's `crypto/ecdsa` tests carry them, are made exactly. The RSA signatures check under the
 public half, by the binding and the Lean reference. With the `openssl` command: RSA signatures
@@ -24,9 +24,9 @@ open Lanes
 
 def testing (pem : String) : ByteArray := (pem.replace "TESTING KEY" "PRIVATE KEY").toUTF8
 
-def rsaPem : ByteArray := testing (include_str "../oracles/botocore/keys/rsa2048.pem")
+def rsaPem : ByteArray := testing (include_str "Keys/rsa2048.pem")
 
-def p256Pem : ByteArray := testing (include_str "../oracles/botocore/keys/p256.pem")
+def p256Pem : ByteArray := testing (include_str "Keys/p256.pem")
 
 open Tests.Live (hex)
 

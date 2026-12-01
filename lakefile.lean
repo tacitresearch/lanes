@@ -124,9 +124,9 @@ input_file leanToolchain where
   path := "lean-toolchain"
   text := true
 
-/-- The test keys `Tests.Sign` and `Tests.Aws.CloudFront` embed. -/
-input_dir botocoreKeys where
-  path := "oracles/botocore/keys"
+/-- The test keys `Tests.Sign` embeds. -/
+input_dir testKeys where
+  path := "Tests/Keys"
   text := true
 
 /-- Google's discovery document and keys as recorded, which `Tests.Oidc.Google` embeds. -/
@@ -142,7 +142,7 @@ input_dir wycheproof where
 @[default_target]
 lean_lib Tests where
   globs := #[.submodules `Tests]
-  needs := #[`@/templates, `@/botocoreKeys, `@/googleRecorded, `@/wycheproof]
+  needs := #[`@/templates, `@/testKeys, `@/googleRecorded, `@/wycheproof]
 
 @[default_target]
 lean_exe lanesTest where

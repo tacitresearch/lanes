@@ -214,18 +214,18 @@ the axiom gate that lists its theorems.
   `Lanes/Outside/Environment.lean`, `Lanes/Data/Secret.lean`, `Lanes/Web/Http/Shutdown.lean`,
   `Lanes/Runtime/IO/Signal.lean`. Gate: `Tests/Axioms/Outside.lean`.
 - **S3 and Signature Version 4**: an S3 client whose calls are pure and signed, with presigned
-  links, upload forms under a policy, and multipart uploads. `Lanes/Services/S3/`,
+  links, upload forms under a policy, and multipart uploads; on AWS it signs with static keys or
+  the server's role, whose credentials a pure machine keeps fresh. `Lanes/Services/S3/`,
   `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Outside/ObjectStore.lean`. Gates:
   `Tests/Axioms/Services.lean`, `Tests/Axioms/Web.lean`.
-- **AWS**: role credentials kept fresh by a pure machine, email through SES, SQS's calls, and
-  CloudFront's signed URLs and cookies. `Lanes/Services/Aws/`, tests in `Tests/Aws/`. Gate:
-  `Tests/Axioms/Services.lean`.
 - **Stripe**: a client that makes a PaymentIntent under an idempotency key and reads its
   webhooks, with the payment model it is read by and a fake for tests.
   `Lanes/Services/Stripe/`, `Lanes/Outside/Effects/Basic.lean`, `Lanes/Outside/Idempotent.lean`.
   Gate: `Tests/Axioms/Services.lean`.
 - **Mail and SMTP**: messages written as RFC 5322 and MIME say, mailboxes read with their names,
-  and an SMTP client that is a pure state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
+  and an SMTP client that is a pure state machine for one session, which reaches any provider
+  with an SMTP endpoint (Amazon SES, Postmark, SendGrid, Mailgun). `Lanes/Lib/Mail.lean`,
+  `Lanes/Lib/Mail/`. Gate:
   `Tests/Axioms/Lib.lean`.
 - **SQLite**: SQLite 3.52.0, vendored and bound, and the typed store's SQL for it with what
   an attempt sends after each answer. A library of its own, linked only by a program that

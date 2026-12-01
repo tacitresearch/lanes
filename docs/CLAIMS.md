@@ -163,7 +163,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A request always sent under one idempotency key has at most one effect in every run a model of a service behind keys allows. proved: `Lanes.Idempotent.at_most_once`
 - In the models of services a call is answered at most once, an event delivered at most `maxDeliveries` times, and a get of an object or a cached value answered only with one sent under its key. proved: `Lanes.Rpc.answered_le_called`, `Lanes.Events.deliveries_le`, `Lanes.ObjectStore.read_sent`, `Lanes.Cache.read_sent`
 - The clock adapter gives a time never earlier than one given before, nor than the floor it was started with. trusted: "The clock adapter's handler". tested: `Tests/Clock.lean`
-- A real email service does only what its model allows. Its sends are tested against moto; its bounces, complaints and webhooks only against runs written by hand. trusted: "Models of external services". tested: `oracles/moto/ses.jsonl`, `Tests/Outside.lean`
+- A real email service does only what its model allows. No run is recorded from one: SMTP's sessions with aiosmtpd are recorded but not checked against the model, and its sends, bounces, complaints and webhooks are tested against runs written by hand. trusted: "Models of external services". tested: `Tests/Outside.lean`, `Tests/Worker.lean`
 - A real payment service does only what its model allows. No run is recorded from one: the model is tested against a fake Stripe and runs written by hand (issue #411). trusted: "Models of external services". tested: `Tests/Outside.lean`, `Tests/Stripe.lean`
 - limit: The HTTP client makes one request per connection.
 - limit: The payment model's idempotency keys do not expire, and its webhooks stay within `maxDeliveries`.
@@ -171,7 +171,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## The core and the services
 
-- limit: The sign-in presets and AWS's role credentials are clients only, with tests and no model or oracle of their own (`Lanes/Services/README.md`). CloudFront's links are compared with botocore and SQS's calls run against moto (`oracles/README.md`).
+- limit: The sign-in presets and the S3 client's credentials of an AWS role are clients only, with tests and no model or oracle of their own (`Lanes/Services/README.md`).
 - limit: The network and DNS, and standard input and output, have no model.
 - A program that imports neither `Lanes.Services.Sqlite` nor a module of it links no SQLite: SQLite is a library of its own (`LanesSqlite`). tested: `Tests/Sqlite/Binding.lean`
 
@@ -217,18 +217,10 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A `HEAD` answered `404` is no such key, a bucket that is gone included: its answer has no body to say which.
 - A real object store does only what its model allows: a read sees the last write answered, unless a write that timed out, was refused or overlapped it came after. trusted: "Models of external services". tested: `Tests/S3.lean`, `oracles/moto/s3.jsonl`
 - A real store's multipart uploads do only what the model allows. trusted: "Models of external services". tested: `Tests/Multipart.lean`, `Tests/S3Upload.lean`, `oracles/moto/s3-multipart.jsonl`
-- limit: Bodies are whole, in memory. A presigned put cannot bound an upload's size; a form under a policy does.
-- limit: Nothing of S3 is run against AWS. The fake checks signatures with the client's own functions, and moto checks no signature and no policy.
-
-## AWS
-
-- The AWS service never hands out credentials within `skew_ms` of their expiry, nor any that no answer gave. proved: `Aws.Refresh.current_fresh`, `Aws.Refresh.current_answered`. trusts: "The AWS credentials' IO", and a wall clock right to within `skew_ms`
+- The S3 client's provider of a role's credentials never hands out credentials within `skew_ms` of their expiry, nor any that no answer gave. proved: `Lanes.S3.Refresh.current_fresh`, `Lanes.S3.Refresh.current_answered`. trusts: "The AWS credentials' IO", and a wall clock right to within `skew_ms`
 - A link or a form signed with credentials that expire ends no later than they do, and no later than asked. proved: `Lanes.S3.expiryWithin_le`. trusts: the source gives the true expiry and the wall clock is right ("The S3 client's IO")
-- A message sent through SES carries exactly the recipients given, if SES reads the document as `Json.parse` does. proved: `Aws.Ses.toAddresses_json`, `Aws.Ses.json_parse`
-- SES does only what the email model allows. trusted: "Models of external services". tested: `Tests/Aws/Ses.lean`, `oracles/moto/ses.jsonl`
-- limit: SES takes no idempotency key, so each send is a request without one. An email that must be sent once goes through an outbox with one attempt.
-- limit: SQS's calls (`Aws.Sqs`) are data, with no handler.
-- limit: Nothing of AWS is run against AWS: SES and SQS run against moto, CloudFront is compared with botocore, and the metadata service is a fake.
+- limit: Bodies are whole, in memory. A presigned put cannot bound an upload's size; a form under a policy does.
+- limit: Nothing of S3 is run against AWS. The fake checks signatures with the client's own functions, moto checks no signature and no policy, and the metadata service and a container's endpoint are fakes.
 
 ## Stripe
 

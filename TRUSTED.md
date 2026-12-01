@@ -330,10 +330,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The AWS credentials' IO
 
-`Lanes/Services/Aws/IO/Credentials.lean`, 133 lines
+`Lanes/Services/S3/IO/Credentials.lean`, 133 lines
 
 - **Trusted:**
-  - It ticks `Aws.Refresh.step` at least once a second, and holds a fetch to its deadline on
+  - It ticks `S3.Refresh.step` at least once a second, and holds a fetch to its deadline on
     the monotonic clock, which does not go back.
   - It prints nothing and keeps no value in a failure's reason.
   - It catches nothing: what the client gives or throws is a value (`observing`), classed by
@@ -346,19 +346,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - The jitter it draws, which no test can tell from another draw.
   - `origin`'s reading of the environment and the token file. A test could see it only in a
     process started with its own environment.
-
-### The SES adapter's IO
-
-`Lanes/Services/Aws/IO/Ses.lean`, 67 lines
-
-- **Trusted:**
-  - It prints and logs no message, address or secret.
-  - It makes one call for each send or attempt.
-  - It catches nothing: what reading the source and the client give or throw is classed as the
-    S3 client's is (`SigV4.Outcome`).
-  - SES takes no key, so the job's run is not sent. An email is sent at most once only when its
-    job has one attempt (`Worker.callPort`).
-- **Not tested:** SES itself.
 
 ### The Stripe adapter's IO
 
@@ -1060,13 +1047,13 @@ against their RFCs' vectors and libpq's answers, not proved.
 - **Models of external services.** A theorem about a system beside a model of a service holds
   of the real service only as far as the service does no more than its model allows. That is
   assumed, and checked against recorded runs (`oracles/README.md`), with these limits:
-  - Moto, which the S3, multipart, SES and SQS models are checked against, is a reference, not
-    AWS.
+  - Moto, which the S3 and multipart models are checked against, is a reference, not AWS.
   - The payment model is tested only against a fake Stripe and runs written by hand.
     stripe-mock reads no idempotency key, runs no payment and sends no webhook, so no run of
     the model is recorded from it. A payment service's idempotency keys expire after 24 hours, and the
     model's do not.
-  - SES takes no idempotency key, so the model gives every send an effect of its own.
+  - SMTP takes no idempotency key, so the email model gives every send an effect of its own.
+    No run of it is recorded from a real relay.
   - The object store's model assumes read-after-write, as S3 has promised since December 2020
     and MinIO gives.
   - The multipart model assumes that S3 makes the object of exactly the parts a Complete

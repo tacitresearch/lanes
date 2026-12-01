@@ -120,7 +120,8 @@ import Tests.S3
 import Tests.Multipart
 import Tests.S3Upload
 import Tests.Testing
-import Tests.Aws
+import Tests.S3Refresh
+import Tests.S3Imds
 import Tests.Oidc.Google
 import Tests.Oidc.GitHub
 import Tests.Smtp
@@ -194,7 +195,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres on a loop by name: lookups again" Tests.PostgresCores.keptAddress)
     ++ (← safely "database refusals" Tests.PostgresCores.refusals)
     ++ (← safely "stripe" Tests.Stripe.live)
-    ++ (← Checks.live)
+    ++ (← safely "credentials" Checks.Imds.live)
 
 set_option compiler.extract_closed false in
 -- A function, as are the checks it calls, so that a binary that imports their modules does not run them as it starts.
@@ -222,7 +223,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Testing.tests
     ++ Tests.Queue.tests ++ Tests.Reduce.tests ++ Tests.Cache.tests ++ Tests.WallClock.tests ++ Tests.Throttle.tests
     ++ Tests.SharedCache.tests ++ Tests.PublicSuffix.tests
-    ++ Checks.tests () ++ Checks.Google.tests ++ Checks.GitHub.tests
+    ++ Checks.Refresh.tests () ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests
     ++ Tests.Restart.tests ++ Tests.Smtp.tests ++ Tests.Stripe.tests
 
 def main (args : List String) : IO UInt32 := do

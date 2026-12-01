@@ -8,65 +8,6 @@ import Lanes.Services.Sqlite.Attempt
 
 /-! Axiom gates for `Lanes/Services/` (see `Tests/Axioms.lean`). -/
 
--- Lanes.Services.Aws.CloudFrontSound
-
-/-- info: 'Aws.CloudFront.cannedPolicy_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.CloudFront.cannedPolicy_eq
-
-/-- info: 'Aws.CloudFront.decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.CloudFront.decode_encode
-
-/-- info: 'Aws.CloudFront.fields_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.CloudFront.fields_safe
-
-/-- info: 'Aws.CloudFront.cookies_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.CloudFront.cookies_valid
-
--- Lanes.Services.Aws.Refresh
-
-/-- info: 'Aws.Refresh.current_fresh' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Aws.Refresh.current_fresh
-
-/-- info: 'Aws.Refresh.current_answered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.Refresh.current_answered
-
-/-- info: 'Aws.Refresh.backoff_le' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Aws.Refresh.backoff_le
-
-/-- info: 'Aws.Refresh.retry_within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.Refresh.retry_within
-
-/-- info: 'Aws.Refresh.accept_due' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.Refresh.accept_due
-
-/-- info: 'Aws.Refresh.refresh_in_time' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.Refresh.refresh_in_time
-
-/-- info: 'Aws.Refresh.currentHeld_creds' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Aws.Refresh.currentHeld_creds
-
--- Lanes.Services.Aws.Imds
-
-/-- info: 'Aws.Imds.containerSource?_container' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.Imds.containerSource?_container
-
-/-- info: 'Aws.Imds.chain_keys' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.Imds.chain_keys
-
-/-- info: 'Aws.Imds.chain_container' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.Imds.chain_container
-
-/-- info: 'Aws.Imds.chain_instance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.Imds.chain_instance
-
--- Lanes.Services.Aws.SesSound
-
-/-- info: 'Aws.Ses.json_parse' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.Ses.json_parse
-
-/-- info: 'Aws.Ses.toAddresses_json' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Aws.Ses.toAddresses_json
-
 -- Lanes.Services.Postgres.Bytes
 /-- info: 'Lanes.Postgres.inverse_byte' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Postgres.inverse_byte
@@ -322,6 +263,20 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.S3.expiryWithin_none' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.S3.expiryWithin_none
 
+-- Lanes.Services.S3.Imds
+
+/-- info: 'Lanes.S3.Imds.containerSource?_container' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Imds.containerSource?_container
+
+/-- info: 'Lanes.S3.Imds.chain_keys' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Imds.chain_keys
+
+/-- info: 'Lanes.S3.Imds.chain_container' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Imds.chain_container
+
+/-- info: 'Lanes.S3.Imds.chain_instance' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Imds.chain_instance
+
 -- Lanes.Services.S3.Multipart
 /-- info: 'Lanes.S3.Multipart.Plan.count_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Multipart.Plan.count_le
@@ -393,6 +348,29 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.S3.Post.admitted_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Post.admitted_bounded
+
+-- Lanes.Services.S3.Refresh
+
+/-- info: 'Lanes.S3.Refresh.current_fresh' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.S3.Refresh.current_fresh
+
+/-- info: 'Lanes.S3.Refresh.current_answered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Refresh.current_answered
+
+/-- info: 'Lanes.S3.Refresh.backoff_le' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.S3.Refresh.backoff_le
+
+/-- info: 'Lanes.S3.Refresh.retry_within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Refresh.retry_within
+
+/-- info: 'Lanes.S3.Refresh.accept_due' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Refresh.accept_due
+
+/-- info: 'Lanes.S3.Refresh.refresh_in_time' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Refresh.refresh_in_time
+
+/-- info: 'Lanes.S3.Refresh.currentHeld_creds' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.S3.Refresh.currentHeld_creds
 
 -- Lanes.Services.Sqlite.Attempt
 

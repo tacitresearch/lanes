@@ -4,14 +4,14 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Services.Aws.Refresh
+public import Lanes.Services.S3.Refresh
 
 /-!
 # A role's credentials, from where AWS gives them to a machine
 
 Two sources, each a few HTTP calls whose answers are read here; the edge
-(`Aws/IO/Credentials.lean`) only makes the calls `Flow.call` names and hands what the client
-gave or threw, as `classify` reads it, to `Flow.next`.
+(`Lanes/Services/S3/IO/Credentials.lean`) only makes the calls `Flow.call` names and hands what
+the client gave or threw, as `classify` reads it, to `Flow.next`.
 
 - **An EC2 instance's metadata service, IMDSv2**: `PUT /latest/api/token` with the token's time
   to live in `X-aws-ec2-metadata-token-ttl-seconds`; then, with the token in
@@ -35,7 +35,7 @@ environment, then a container's endpoint, then the instance's metadata service, 
 
 @[expose] public section
 
-namespace Aws.Imds
+namespace Lanes.S3.Imds
 
 open Lanes Lanes.Http
 
@@ -254,4 +254,4 @@ theorem chain_instance {vars : Environment.Vars} {tokenFile : Option String}
       · exact hk
       · cases hm : metadataDisabled vars <;> simp_all
 
-end Aws.Imds
+end Lanes.S3.Imds

@@ -6,9 +6,9 @@ import Lanes.Lib.Mail.Basic
 import Tests.Oracle.Basic
 
 /-!
-The address check of mail, `Mail.Address.of?`, which SES and SMTP share, against Go's `net/mail.ParseAddress`
+The address check of mail, `Mail.Address.of?`, against Go's `net/mail.ParseAddress`
 (`oracles/go/mail`). Ours takes a bare addr-spec of ASCII, a subset of RFC 5322's addresses that
-SES takes and that cannot carry a header; so every address ours takes must be one Go reads as
+every relay takes and that cannot carry a header; so every address ours takes must be one Go reads as
 itself, with no display name, and every one Go reads that ours does not is a known difference.
 -/
 
@@ -74,7 +74,7 @@ def package : Package where
       if (answer c).isSome then none
       else if a != s then
         some "Go reads display names, angle brackets, comments and quotes; ours a bare addr-spec"
-      else if !ascii s then some "Go reads UTF-8 addresses (RFC 6532); ours ASCII, as SES takes them"
+      else if !ascii s then some "Go reads UTF-8 addresses (RFC 6532); ours ASCII, as every relay takes them"
       else
         match s.splitOn "@" with
         | [l, d] =>
