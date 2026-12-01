@@ -62,11 +62,16 @@ def perform (inbox : Std.CloseableChannel (Hub.In C W)) (read : Feed.Ask → Asy
   | .close c, _ => delivery.close c
   | .resync c, _ => delivery.resync c
 
-/-- The hub after a delivery threw: every connection it held closed, and the hub empty, as after a
-crash (rule 3.3). -/
-def recover (delivery : Delivery C W) (s : Hub.State C W) (e : IO.Error) : IO (Hub.State C W) := do
+def leaving : Hub.Out C W → Option C
+  | .close c | .resync c => some c
+  | .head | .read .. | .fetch .. | .send .. => none
+
+/-- The hub after a delivery threw: every connection it held closed, and those the step let go of
+whose outputs were not performed, and the hub empty, as after a crash (rule 3.3). -/
+def recover (delivery : Delivery C W) (s : Hub.State C W) (rest : List (Hub.Out C W))
+    (e : IO.Error) : IO (Hub.State C W) := do
   IO.eprintln s!"lanes: the fan-out's delivery failed ({e}): its connections are closed and it starts again"
-  for (c, _) in s.conns do
+  for c in s.conns.map (·.1) ++ rest.filterMap leaving do
     match ← (delivery.close c).toBaseIO with
     | .ok () | .error _ => pure ()
   return {}
@@ -93,10 +98,14 @@ def start (cfg : Hub.Config) (inbox_max : Nat) (read : Feed.Ask → Async (Optio
       let (s', outs) := Hub.step cfg s x
       s := s'
       seen.set (s'.seen.getD 0)
+      let mut rest := outs
       for o in outs do
+        rest := rest.drop 1
         match ← (perform inbox read delivery o).toBaseIO with
         | .ok () => pure ()
-        | .error e => s ← recover delivery s e
+        | .error e =>
+          s ← recover delivery s rest e
+          break
   discard <| IO.asTask hub (prio := .dedicated)
   let queue (flag : IO.Ref Bool) (x : Hub.In C W) : BaseIO Unit := do
     unless ← flag.modifyGet fun f => (f, true) do
