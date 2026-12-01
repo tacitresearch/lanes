@@ -177,6 +177,35 @@ def locked : IO (List (String × Bool)) := do
     ("sqlite store: once the lock is let go the call commits", after == .committed 1),
     ("sqlite store: what a life of a file committed, the next reads", kept == .committed 1) ]
 
+def bounds : IO (List (String × Bool)) := do
+  let db ← Sqlite.Database.open (← tempFile "bounds.db") (cfg := { connections := 1, waiting_max := 1, statements_max := 1 })
+  let holding ← IO.Promise.new (α := Unit)
+  let release ← IO.Promise.new (α := Unit)
+  let holder ← IO.asTask (prio := .dedicated) (db.onConnection fun _ => do
+    holding.resolve ()
+    discard <| IO.wait release.result?
+    return 0).block
+  discard <| IO.wait holding.result?
+  let start (i : Nat) := IO.asTask (prio := .dedicated) (db.onConnection fun _ => pure i).block
+  let waiters := [← start 1, ← start 2]
+  -- The admitted waiter cannot end before the holder lets go, so the first to end is the one refused.
+  let first ← IO.waitAny waiters (by simp [waiters])
+  release.resolve ()
+  let held ← IO.wait holder
+  let ended ← waiters.mapM fun t => (IO.wait t : IO _)
+  let texts := ["SELECT 1", "SELECT 2", "SELECT 3"]
+  let answered ← (texts ++ texts).mapM fun sql => do
+    match ← (db.onConnection fun s => s.exec (.statement { sql })).block with
+    | some (.rows rows) => pure (some rows)
+    | _ => pure none
+  return [
+    ("sqlite store: with waiting_max attempts waiting, the next is answered at once, unavailable",
+      first matches .ok none),
+    ("sqlite store: the attempt at waiting_max runs once the connection is free, as does the one that held it",
+      held matches .ok (some 0) && ((ended.filter (· matches .ok (some _))).length == 1)),
+    ("sqlite store: past statements_max texts prepared, each is let go and prepared again, and answers as before",
+      answered == ([1, 2, 3, 1, 2, 3].map fun n => some #[#[.int n]])) ]
+
 /-- `n` requests for `path` at once, each on a connection of its own. -/
 def atOnce (port : UInt16) (path : String) (n : Nat) : IO (List (Nat × String)) := do
   let tasks ← (List.range n).mapM fun _ => IO.asTask (prio := .dedicated) (get port path)
@@ -371,6 +400,6 @@ def hashes : IO (List (String × Bool)) := do
         && Sqlite.Store.hashColumn #[#[.int 2]] == none) ]
 
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← locked) ++ (← served) ++ (← retriedOnLoops) ++ (← expiredOnLoops) ++ (← child) ++ (← childInMemory) ++ (← hashes) ++ classified
+  return (← tables) ++ (← ids) ++ (← locked) ++ (← bounds) ++ (← served) ++ (← retriedOnLoops) ++ (← expiredOnLoops) ++ (← child) ++ (← childInMemory) ++ (← hashes) ++ classified
 
 end Tests.Sqlite.Store

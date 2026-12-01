@@ -92,6 +92,8 @@ jobs:
         run: python3 scripts/tls-declarations.py
       - name: The tests of scripts/
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - name: The bounds no test names
+        run: python3 scripts/bounds.py
       - if: steps.lean.outputs.warm != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
