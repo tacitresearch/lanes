@@ -18,7 +18,7 @@ variable {σ : Signature} {sys : System σ} {D : Type}
 theorem obligations_due [σ.Inspect] {env : EnvModel σ} {n : Node sys env D} {o : Event σ} :
     o ∈ (obligations env : Fairness (Node sys env D) (Event σ) (Event σ)).due n
       ↔ ∃ ob : Obligation σ, ob.event = o ∧ ob.Due env n.world.state := by
-  simp only [obligations, List.mem_filter]
+  simp only [obligations, List.append_nil, List.mem_filter]
   constructor
   · rintro ⟨-, howed⟩
     cases o with
