@@ -12,8 +12,8 @@ public import Lanes.Data.Fifo
 /-!
 The kernel is a runtime's whole decision logic as pure functions over a hash map of actors, a
 queue of messages and an agenda of timers, on one thread with no concurrency. It is the reference
-that `Http.Loopback` and the tests run; the runtime runs actors on worker threads through
-`Lanes.Runtime.Sched` instead.
+that `Http.Loopback` and the tests run; the runtime runs actors on cores (`Lanes.Runtime.Cores`)
+instead.
 `Kernel.abs` reads a kernel state as a `SysState`, and `Lanes.Runtime.KernelSound` proves that
 each kernel operation is a run of `SysState.step`. Its driver (`Http.Loopback`) only moves
 data.

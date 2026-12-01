@@ -318,7 +318,7 @@ def unaccepted : IO (List (String × Bool)) := do
   let logged ← b.logged_ms.get
   let second ← b.wake
   let page ← b.ops.page
-    { recovered := true, stopping := false, connections := 0, inflight := 0, inbox := 0 }
+    { stopping := false, connections := 0, inflight := 0 }
   let once := logged.isSome && (← b.logged_ms.get) == logged
   Loop.close (pipe >>> 32).toUInt32
   shut b reading

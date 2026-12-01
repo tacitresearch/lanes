@@ -39,11 +39,9 @@ namespace Ops
 
 /-- What the server reads of itself when an operator asks. -/
 structure Probe where
-  recovered : Bool
   stopping : Bool
   connections : Nat
   inflight : Nat
-  inbox : Nat
 
 def new (config : OpsConfig) : BaseIO Ops :=
   return { config, stats := ← IO.mkRef {}, draining := ← IO.mkRef false, parts := ← IO.mkRef #[] }
@@ -75,13 +73,12 @@ def refusal (ops : Ops) (status : Nat) : BaseIO Unit := do
     ops.config.accessLog.write (Refused.line { time_ms := ← Log.wallMs, status })
 
 def health (ops : Ops) (probe : Probe) : BaseIO Health :=
-  return { recovered := probe.recovered, stopping := probe.stopping || (← ops.draining.get) }
+  return { stopping := probe.stopping || (← ops.draining.get) }
 
 /-- The metrics page: the server's counts, then what `OpsConfig.metrics` reads. -/
 def page (ops : Ops) (probe : Probe) : BaseIO String := do
   let ready := (← ops.health probe).ready
-  let gauges := { connections := probe.connections, inflight := probe.inflight, inbox := probe.inbox
-                  ready }
+  let gauges := { connections := probe.connections, inflight := probe.inflight, ready }
   let parts ← ops.parts.get
   let own ← if parts.isEmpty then ops.stats.get else pure {}
   let stats ← parts.foldlM (fun sum part => return sum.add (← part.get)) own
