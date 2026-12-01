@@ -125,7 +125,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A span is written without events or links.
 - The exporter's queue never holds more than `maxQueue` items or `maxQueueBytes` bytes, an export never holds more than `maxBatch` items, and every item added is queued, in the export in flight, exported or dropped and counted. proved: `Lanes.Batch.step_bounded`, `Lanes.Batch.step_send`, `Lanes.Batch.step_counted`. tested: `Tests/OtlpBatch.lean`
 - limit: An item that finds the exporter's queue full is dropped, and so is an export the collector refuses or that fails `maxRetries + 1` times; each is counted in `Batch.State.dropped`, and none waits for room.
-- `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar. not proved
+- `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar within the limits below. not proved
+- limit: A `traceparent` of more than 512 characters is refused, as OpenTelemetry's propagator refuses it, though a later version's extension may make a longer one well formed; the request then starts a trace of its own.
 - limit: A `tracestate` that is not well formed, has a key twice, more than 32 members or more than 8,192 characters is read as no members, and so is not passed on, as OpenTelemetry's propagator reads it.
 
 ## Pages, sessions and sign-in
