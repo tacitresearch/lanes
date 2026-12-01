@@ -167,8 +167,12 @@ def Live.serve {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
       | none => match config.pulled with
         | some ask => ask r
         | none => return none
+    arrives := fun r => (config.arrive.isSome && config.arrives r) || Live.Runner.arrives p.live bridge r
     arrive := some fun r => do
-      match ← (match config.arrive with | some work => work r | none => pure (.ok r)) with
+      let entered ← match config.arrive with
+        | some work => if config.arrives r then work r else pure (.ok r)
+        | none => pure (.ok r)
+      match entered with
       | .error response => return .error response
       | .ok r => match ← runner.answer p.live watch bridge r with
         | some response => return .error response
@@ -188,6 +192,8 @@ def App.store {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
     | none => started.serve bridge config
     | some (runner, bridge, config) =>
       try return (← started.serve bridge config).alsoStop runner.stop
-      catch e => runner.stop; throw e
+      catch e =>
+        runner.stop
+        throw e
 
 end Lanes.Http

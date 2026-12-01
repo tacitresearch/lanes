@@ -812,6 +812,7 @@ def submit (core : Core σ up) (request : Request) (answer : Response → BaseIO
   match core.arriving with
   | none => core.todo (.arrive request answer)
   | some work =>
+    if !core.config.arrives request then core.todo (.arrive request answer) else
     core.offload (work request) fun told =>
       match Offload.classify told with
       | .enter request => core.todo (.arrive request answer)

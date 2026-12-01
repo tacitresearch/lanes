@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
+import Tests.HttpPieces
 
 /-! Live routes served over HTTP on the store in memory: a live route's token, version and `lanes-rewatch`, the stream that tells a write to what a route read, the stream refused past its bounds or with a token not signed, the client's script, and a program with live routes refused without a key. -/
 
@@ -67,7 +68,7 @@ def named (name : String) (es : List Sse.Event) : List String :=
 def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Nat) : IO (List (String × Bool)) := do
   let .ok started ← (Http.start store program).block | return [(s!"{label}: the program starts", false)]
   let noKey ← (Http.serve (.store started bridge) { port := 0 }).toBaseIO
-  let running ← Http.serve (.store started bridge { live := { keys := [key], recheck_ms := 600000 } })
+  let running ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000 } })
     { port := 0, poll_ms := 20 }
   let some port := running.port | return [(s!"{label}: the server listens", false)]
   -- The first tick after the start resyncs every watch, as after any loss.
@@ -89,7 +90,7 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   let many ← stream port (List.replicate (Live.watches_max + 1) token) (fun es => !(named "denied" es).isEmpty)
   let script ← get port Live.scriptPath
   running.stop.block
-  let rechecking ← Http.serve (.store started bridge { live := { keys := [key], recheck_ms := 200 } })
+  let rechecking ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 200 } })
     { port := 0, poll_ms := 20 }
   let some port := rechecking.port | return [(s!"{label}: the server listens", false)]
   IO.sleep settle_ms.toUInt32
@@ -119,6 +120,86 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
     (s!"{label}: the client's script is served",
       script.status == 200 && script.header? "content-type" == some "text/javascript"
         && ((String.fromUTF8? script.body).getD "").startsWith "// The client of live routes")]
+
+def cells : List (Option Value) :=
+  [none, some .null, some (.int (-5)), some (.int 9223372036854775807), some (.bytes ⟨#[0, 124, 255]⟩),
+   some (.text "a|b;c~d:e é"), some (.text ""), some (.bool true), some (.bool false)]
+
+def spans : List Span :=
+  [.key "notes" [.int 1, .text "x|y"], .range "notes" [(0, .ge (.int 3)), (1, .lt (.text "m"))], .range "t" []]
+
+def watch : Live.Watch :=
+  { route := "/notes/1?a=b", version := { xmin := 10, xmax := 15, xip := [11, 13] }, spans }
+
+def signing : Auth.Keys := { current := ⟨0, Hmac.Key.of key⟩, previous := [⟨1, Hmac.Key.of "an older key".toUTF8⟩] }
+
+def other : Auth.Keys := { current := ⟨0, Hmac.Key.of "another key".toUTF8⟩ }
+
+def tests : List (String × Bool) :=
+  [("live wire: a cell, a span and a version read back as written, whatever their text",
+      cells.all (fun c => Live.cell? (Live.cell c) == some c) && spans.all (fun sp => Live.span? (Live.span sp) == some sp)
+        && Live.version? (Live.version watch.version) == some watch.version
+        && Live.version? (Live.version (Version.ofCount 0)) == some (Version.ofCount 0)),
+    ("live wire: a version with an id outside xmin and xmax, or xmax below xmin, is refused",
+      Live.version? "10:15:16" == none && Live.version? "15:10:" == none && Live.version? "10:15" == none),
+    ("live wire: a watch's token reads back under the keys that signed it, a key rotated out among them, until it expires, and under no others",
+      let t := (watch.token signing 1000).getD ""
+      let before := (watch.token { current := ⟨1, Hmac.Key.of "an older key".toUTF8⟩ } 1000).getD ""
+      Live.Watch.ofToken? signing 999 t == some watch && Live.Watch.ofToken? signing 999 before == some watch
+        && Live.Watch.ofToken? other 999 t == none
+        && Live.Watch.ofToken? signing 1001 t == none && Live.Watch.ofToken? signing 999 ("x" ++ t) == none),
+    ("live wire: a watch whose token would pass token_max gets none",
+      ({ watch with spans := (List.range 40).map fun i => .key "notes" [.int (Int64.ofNat i)] } : Live.Watch).token signing 1000 == none),
+    ("live wire: spans cover a key within a range, and a range within a wider one, of the same table only",
+      Live.covered [.range "notes" [(0, .ge (.int 3))]] [.key "notes" [.int 4], .range "notes" [(0, .gt (.int 5))]]
+        && !Live.covered [.range "notes" [(0, .gt (.int 5))]] [.range "notes" [(0, .ge (.int 3))]]
+        && !Live.covered [.range "notes" [(0, .ge (.int 3))]] [.key "notes" [.int 2]]
+        && !Live.covered [.key "notes" [.int 1]] [.key "other" [.int 1]]
+        && !Live.covered [.key "notes" [.int 1]] [.range "notes" [(0, .eq (.int 1))]]),
+    ("live wire: a stream names at most watches_max tokens, and an event's id reads back",
+      (Live.tokens { method := .get, path := Live.streamPath, query := List.replicate Live.watches_max ("w", "t") } matches .ok _)
+        && (Live.tokens { method := .get, path := Live.streamPath, query := List.replicate (Live.watches_max + 1) ("w", "t") } matches .error _)
+        && Live.eventId? (Live.eventId 4096 7) == some (4096, 7)),
+    ("live wire: a pull is told full over resync over refused over changed, each change once, and never empty data",
+      Live.render [.changed 1 [0, 2], .changed 1 [2]] == some ("changed", "0 2")
+        && Live.render [.changed 1 [0], .refused 1 3] == some ("refused", "3")
+        && Live.render [.changed 1 [0], .resync 1] == some ("resync", "all")
+        && Live.render [.resync 1, .full 1] == some ("full", "watches_max") && Live.render [] == none)]
+
+/-- The machine holding `n` watches of distinct keys, `watches_per_conn_max` a connection, after
+a loss at the version now. -/
+def holding (cfg : Db.Live.Config) (n : Nat) : Live.State :=
+  let s := (Db.Live.step cfg Live.footprint {} (.lost (Version.ofCount 0))).1
+  (List.range n).foldl (fun s i =>
+    let c := i / cfg.watches_per_conn_max
+    let s := (Db.Live.step cfg Live.footprint s (.opened c)).1
+    (Db.Live.step cfg Live.footprint s (.watch c i [.key "notes" [.int (Int64.ofNat i)]] (Version.ofCount 0))).1)
+    (Db.Live.step cfg Live.footprint s .tick).1
+
+/-- A commit that touches one watch, a tick, a re-check and a tick: what a tick costs at most. -/
+def turn (cfg : Db.Live.Config) (s : Live.State) : Bool :=
+  let (s, _) := Db.Live.step cfg Live.footprint s (.commit 1 [Change.ofKey notes.table [.int 0]])
+  let (s, told) := Db.Live.step cfg Live.footprint s .tick
+  let (s, _) := Db.Live.step cfg Live.footprint s .recheck
+  let (_, rechecked) := Db.Live.step cfg Live.footprint s .tick
+  told.length == 1 && !rechecked.isEmpty
+
+/-- The machine's turn at `watches_max` watches, against a quarter of them, and within a tick. -/
+def tickCost : IO (List (String × Bool)) := do
+  let cfg : Db.Live.Config := {}
+  let opts : Live.Options := {}
+  let full := holding cfg cfg.watches_max
+  let quarter := holding cfg (cfg.watches_max / 4)
+  let held := (full.watches.length, quarter.watches.length)
+  IO.eprintln s!"live: holding {held.1} and {held.2} watches"
+  let atFull ← Tests.HttpPieces.fastest fun _ => turn cfg full
+  let atQuarter ← Tests.HttpPieces.fastest fun _ => turn cfg quarter
+  IO.eprintln s!"live: a commit, two ticks and a re-check at {cfg.watches_max} watches: {Tests.HttpPieces.ms atFull}; at a quarter: {Tests.HttpPieces.ms atQuarter}"
+  return [(s!"live: a commit, two ticks and a re-check at watches_max ({cfg.watches_max}) take under tick_ms "
+      ++ s!"({opts.tick_ms} ms), with inbox_max ({opts.inbox_max}) inputs waiting at most, and at most 8 times a quarter of them",
+    held.1 == cfg.watches_max
+      && Tests.HttpPieces.atMost atFull (some (opts.tick_ms * 1000000))
+      && Tests.HttpPieces.atMost atFull ((8 * ·) <$> atQuarter))]
 
 def live : IO (List (String × Bool)) := do
   serving "live serve" (← Memory.Database.new (begin := some ⟨0, by decide⟩)) 300

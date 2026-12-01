@@ -23,9 +23,9 @@ namespace Lanes.Http.Live
 open Lanes.Db
 
 structure Options where
-  /-- Tokens are signed with the first and verified with any, so keys rotate without breaking a
-  client mid-roll. A program with live routes and no key is refused. -/
-  keys : List ByteArray := []
+  /-- The first signs tokens, and any verifies the tokens that name its id, so keys rotate
+  without breaking a client mid-roll. A program with live routes and no key is refused. -/
+  keys : List Auth.Signer := []
   cfg : Db.Live.Config := {}
   /-- Each tick waits `tick_ms` and up to `jitter_ms` more. -/
   tick_ms : Nat := 50
@@ -42,9 +42,7 @@ structure Options where
 def Options.signing (o : Options) : Option Auth.Keys :=
   match o.keys with
   | [] => none
-  | first :: rest =>
-    some { current := ⟨0, Hmac.Key.of first⟩
-           previous := rest.zipIdx.map fun (k, i) => ⟨i + 1, Hmac.Key.of k⟩ }
+  | current :: previous => some { current, previous }
 
 abbrev In := Db.Live.In Nat Nat Nat Version (List Change) (List Span)
 
@@ -180,6 +178,14 @@ def pull (r : Runner) (request : Request) : BaseIO (Option Response) := do
 def route (r : Request) : String :=
   "/" ++ "/".intercalate r.path ++
     if r.query.isEmpty then "" else "?" ++ "&".intercalate (r.query.map fun (k, v) => k ++ "=" ++ v)
+
+/-- Whether `answer` answers a request: the script, or a live route. -/
+def arrives {Q A : Type} [DecidableEq Q] [DecidableEq A] (live : Q → Bool) (bridge : Bridge (Relay.sig Q A))
+    (request : Request) : Bool :=
+  request.path == scriptPath ||
+    match bridge.decode 0 (bridge.prepare request) with
+    | .ok (Relay.In.request _ q) => live q
+    | .ok (Relay.In.store _) | .error _ => false
 
 /-- A live route's response, with its token, its version, and whether its client must watch it
 again; or `none` for a request that is no live route. -/

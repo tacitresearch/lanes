@@ -149,8 +149,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1322 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 135 lines\
+`Lanes/Web/IO/Cores.lean`, 1327 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 137 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -730,7 +730,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 151 lines
+`Lanes/Web/IO/Store.lean`, 199 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -743,6 +743,30 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   with `modify`, which Lean makes atomic: a store's driver on a core writes that core's own
   (`Counts.part`), the offload threads of offloaded calls write one together, and `read` adds
   them.
+
+### Live routes served
+
+`Lanes/Web/IO/Live.lean`, 217 lines\
+`Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
+
+- **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
+  queue of at most `inbox_max`: the store's announcements, a stream's opening and watches, a
+  tick every `tick_ms` and up to `jitter_ms` more, a re-check every `recheck_ms`, and a stream
+  gone when it was not pulled for `lease_ms`. Each output waits for its stream's next pull,
+  which `Live.render` answers. A live query is answered in `arrive` by the store's
+  `Calls.watch`, with the headers of `docs/LIVE.md`.
+- **Trusted:**
+  - The machine's state is on its thread alone, and each input is one step.
+  - An announcement is sent blocking, so none is dropped for a full queue; a stream's opening, a
+    watch and a tick are refused when it is full: the opening is answered `busy`, a watch's
+    stream is told `resync`, and a tick waits for the next.
+  - The tokens' keys are the application's, the same on every instance (`docs/DEPLOY.md`).
+  - The browser runs `live.js` as written: it keeps the client's rules of `docs/LIVE.md`, which
+    `Tests/LiveWatch.lean` checks as a model, not as this script.
+- **Tested:** `Tests/LiveServe.lean`, on the store in memory and on PostgreSQL: the headers of a
+  live route, a write told on the stream and one to another row not told, a re-check, a token
+  not signed and too many tokens denied, the script served, and a start with no key refused.
+- **Not tested:** A full queue, a lease that ends, and `live.js` in a browser.
 
 ### Hot rows served
 
