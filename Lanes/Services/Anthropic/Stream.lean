@@ -43,7 +43,7 @@ structure DeltaUsage where
   cache_read_input_tokens : Option Nat := none
   deriving DecidableEq, Repr
 
-inductive Event where
+inductive StreamEvent where
   | message_start (message : Reply)
   | content_block_start (index : Nat) (block : Block)
   | content_block_delta (index : Nat) (delta : Delta)
@@ -55,7 +55,7 @@ inductive Event where
   | other (type : String)
   deriving DecidableEq, Repr
 
-namespace Event
+namespace StreamEvent
 
 def str (j : Json) (key : String) : Except String String := (j.getObjValD key).getStr?
 
@@ -79,7 +79,7 @@ def usage (j : Json) : Except String DeltaUsage := do
            cache_read_input_tokens := ← optNat j "cache_read_input_tokens" }
 
 /-- The event a `data` field's JSON is, by its `type`. -/
-def read (j : Json) : Except String Event := do
+def read (j : Json) : Except String StreamEvent := do
   match ← str j "type" with
   | "message_start" => return .message_start (← fromJson? (j.getObjValD "message"))
   | "content_block_start" =>
@@ -97,11 +97,11 @@ def read (j : Json) : Except String Event := do
     return .error (← str e "type") ((str e "message").toOption.getD "")
   | t => return .other t
 
-end Event
+end StreamEvent
 
 /-- The events of a stream's body. CRLF and CR end a line as LF does. -/
-def events (body : String) : Except String (List Event) :=
-  (Http.Sse.parse (Http.Sse.Event.lf body.toList)).mapM fun e => Json.parse e.data >>= Event.read
+def events (body : String) : Except String (List StreamEvent) :=
+  (Http.Sse.parse (Http.Sse.Event.lf body.toList)).mapM fun e => Json.parse e.data >>= StreamEvent.read
 
 /-- A block as it is being read: whole, or the start of one whose input comes in pieces of JSON. -/
 inductive Building where
@@ -164,7 +164,7 @@ def Fold.at (f : Fold) (index : Nat) (change : Building → Except String Buildi
   else .error s!"no block {index}"
 
 /-- One event after `message_start`: the fold so far, or how the stream ended. -/
-def Fold.step (f : Fold) : Event → Except String (Fold ⊕ Outcome)
+def Fold.step (f : Fold) : StreamEvent → Except String (Fold ⊕ Outcome)
   | .message_start _ => .error "a second message_start"
   | .content_block_start index block =>
     if index = f.blocks.size then .ok (.inl { f with blocks := f.blocks.push (.whole block) })
@@ -187,7 +187,7 @@ def Fold.step (f : Fold) : Event → Except String (Fold ⊕ Outcome)
   | .error type message => .ok (.inr (.failed type message))
   | .other _ => .ok (.inl f)
 
-def Fold.run (f : Fold) : List Event → Except String Outcome
+def Fold.run (f : Fold) : List StreamEvent → Except String Outcome
   | [] => .ok (.cut (some f.sofar))
   | e :: rest => do
     match ← f.step e with
@@ -195,7 +195,7 @@ def Fold.run (f : Fold) : List Event → Except String Outcome
     | .inr outcome => return outcome
 
 /-- The events of a stream, in order, as the reply they make or how the stream ended. -/
-def fold : List Event → Except String Outcome
+def fold : List StreamEvent → Except String Outcome
   | [] => .ok (.cut none)
   | .message_start reply :: rest => Fold.run { reply := { reply with content := [] } } rest
   | .ping :: rest => fold rest
@@ -203,7 +203,7 @@ def fold : List Event → Except String Outcome
   | .error type message :: _ => .ok (.failed type message)
   | e :: _ => .error s!"{repr e} before message_start"
 
-theorem Fold.step_stopped {f : Fold} {e : Event} {r : Reply} (h : f.step e = .ok (.inr (.stopped r))) :
+theorem Fold.step_stopped {f : Fold} {e : StreamEvent} {r : Reply} (h : f.step e = .ok (.inr (.stopped r))) :
     e = .message_stop := by
   cases e with
   | message_stop => rfl
@@ -217,7 +217,7 @@ theorem Fold.step_stopped {f : Fold} {e : Event} {r : Reply} (h : f.step e = .ok
     cases hx : f.at i (fun b => .whole <$> b.stop) <;> rw [hx] at h <;> cases h
   | _ => simp [Fold.step] at h
 
-theorem Fold.run_stopped {r : Reply} : ∀ {f : Fold} {evs : List Event},
+theorem Fold.run_stopped {r : Reply} : ∀ {f : Fold} {evs : List StreamEvent},
     f.run evs = .ok (.stopped r) → .message_stop ∈ evs
   | _, [], h => by simp [Fold.run] at h
   | f, e :: rest, h => by
@@ -233,7 +233,7 @@ theorem Fold.run_stopped {r : Reply} : ∀ {f : Fold} {evs : List Event},
         exact List.mem_cons_self ..
 
 /-- A stream is read as a whole reply only when `message_stop` came. -/
-theorem fold_stopped {evs : List Event} {r : Reply} (h : fold evs = .ok (.stopped r)) :
+theorem fold_stopped {evs : List StreamEvent} {r : Reply} (h : fold evs = .ok (.stopped r)) :
     .message_stop ∈ evs := by
   induction evs with
   | nil => simp [fold] at h
