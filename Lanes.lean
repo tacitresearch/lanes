@@ -47,6 +47,7 @@ public import Lanes.Db.Hub
 public import Lanes.Db.Live
 public import Lanes.Db.Feed
 public import Lanes.Db.Footprint
+public import Lanes.Db.Sequenced
 public import Lanes.Db.Memory
 public import Lanes.Db.Migration
 public import Lanes.Db.MigrationText
@@ -92,6 +93,7 @@ public import Lanes.Lib.RateLimit
 public import Lanes.Lib.RateLimit.Table
 public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Time.Format
+public import Lanes.Lib.Trace.Context
 public import Lanes.Outside.Basic
 public import Lanes.Outside.Cache
 public import Lanes.Outside.Clock
