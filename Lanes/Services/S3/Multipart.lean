@@ -16,9 +16,10 @@ object of the parts a CompleteMultipartUpload lists, in order.
 5 MiB, no more than 10,000, and together the whole body in order (`Plan.count_le`,
 `Plan.range_full`, `Plan.range_next`, `Plan.range_last`). `Flow` is an upload from the server, a
 pure machine: what to send next (`Flow.next`) and what an answer, or none, does (`Flow.answer`).
-It retries each call up to `maxAttempts`, aborts an upload it gives up on, and makes no call
-past `bound` (`Flow.reaches_bound`). It ends `failed` only when no Complete was sent, or only a
-first one, which S3 refused for good and so made nothing (`Flow.failed_unsent`). After one that may take
+It makes a call again, up to `maxAttempts` times, only when it had no answer or one that may
+pass (`Flow.again_transient`), aborts an upload it gives up on, and makes no call past `bound`
+(`Flow.reaches_bound`). It ends `failed` only when no Complete was sent, or only a first one,
+which S3 refused for good and so made nothing (`Flow.failed_unsent`). After one that may take
 effect, no answer to the abort says that it took none, so it asks the object's `HEAD`: the
 ETag a Complete of its parts gives is `done` (`Flow.done_completed`), and anything else is
 `unknown`. `S3.upload` (`Lanes/Services/S3/IO/Client.lean`) only performs it. It is model-checked
@@ -199,10 +200,11 @@ def retry (f : Flow) (otherwise : Phase) : Flow :=
 
 def moveTo (f : Flow) (phase : Phase) : Flow := { f with phase, attempts := 0 }
 
-/-- An error S3 may give for a call that may succeed if made again. -/
+/-- An error S3 may give for a call that may succeed if made again: a credential that expired is
+read again for the next call. -/
 def transient : Answer → Bool
-  | .refused status code => status == 200 || 500 ≤ status || code == "SlowDown"
-    || code == "RequestTimeout"
+  | .refused status code => status == 200 || status == 429 || 500 ≤ status
+    || code ∈ ["SlowDown", "RequestTimeout", "OperationAborted", "ExpiredToken"]
   | .unreadable => true
   | .stored _ | .object .. | .found _ | .deleted | .listed _ | .started _ | .completed _
   | .parts _ | .missing => false
@@ -215,18 +217,25 @@ def uploaded (f : Flow) (id : String) (done : List (PartNumber × String)) : Flo
 
 def onCreate (f : Flow) : Option Answer → Flow
   | some (.started id) => f.moveTo (.uploading id [])
+  | some (.refused status code) =>
+    if transient (.refused status code) then f.retry (.failed "the upload could not begin")
+    else f.moveTo (.failed "the upload was refused")
+  | some .unreadable | none => f.retry (.failed "the upload could not begin")
   | some (.stored _) | some (.object ..) | some (.found _) | some .deleted | some (.listed _)
-  | some (.completed _) | some (.parts _) | some .missing | some (.refused ..) | some .unreadable
-  | none => f.retry (.failed "the upload could not begin")
+  | some (.completed _) | some (.parts _) | some .missing => f.moveTo (.failed "the upload was refused")
 
 def onPart (f : Flow) (id : String) (done : List (PartNumber × String)) : Option Answer → Flow
   | some (.stored (some etag)) =>
     match PartNumber.of? (done.length + 1) with
     | some n => f.uploaded id (done ++ [(n, etag)])
     | none => f.moveTo (.aborting id "too many parts" none)
-  | some (.stored none) | some (.object ..) | some (.found _) | some .deleted | some (.listed _)
-  | some (.started _) | some (.completed _) | some (.parts _) | some .missing | some (.refused ..)
+  | some (.refused status code) =>
+    if transient (.refused status code) then f.retry (.aborting id "a part could not be uploaded" none)
+    else f.moveTo (.aborting id "a part was refused" none)
   | some .unreadable | none => f.retry (.aborting id "a part could not be uploaded" none)
+  | some (.stored none) => f.moveTo (.aborting id "a part was stored with no ETag" none)
+  | some (.object ..) | some (.found _) | some .deleted | some (.listed _) | some (.started _)
+  | some (.completed _) | some (.parts _) | some .missing => f.moveTo (.aborting id "a part was refused" none)
 
 def onComplete (f : Flow) (id : String) (m : Manifest) : Option Answer → Flow
   | some (.completed etag) => f.moveTo (.done etag)
@@ -246,21 +255,33 @@ def onCheck (f : Flow) (m : Manifest) : Option Answer → Flow
     f.moveTo (if info.etag.isSome && info.etag == etagOf m then .done info.etag
       else .unknown "a Complete was sent, and the object there has another ETag")
   | some .missing => f.moveTo (.unknown "a Complete was sent, and no object is there")
+  | some (.refused status code) =>
+    if transient (.refused status code) then f.retry (.unknown "the object could not be checked")
+    else f.moveTo (.unknown "a Complete was sent, and the check was refused")
+  | some .unreadable | none => f.retry (.unknown "the object could not be checked")
   | some (.stored _) | some (.object ..) | some .deleted | some (.listed _) | some (.started _)
-  | some (.completed _) | some (.parts _) | some (.refused ..) | some .unreadable | none =>
-    f.retry (.unknown "the object could not be checked")
+  | some (.completed _) | some (.parts _) =>
+    f.moveTo (.unknown "a Complete was sent, and the check was refused")
+
+def abortAgain (f : Flow) (why : String) : Option Manifest → Flow
+  | some m => f.retry (.checking m)
+  | none => f.retry (.failed (why ++ "; the abort was not confirmed"))
+
+def abortRefused (f : Flow) (why : String) : Option Manifest → Flow
+  | some m => f.moveTo (.checking m)
+  | none => f.moveTo (.failed (why ++ "; the abort was refused"))
 
 def onAbort (f : Flow) (why : String) (sent : Option Manifest) : Option Answer → Flow
   | some .deleted | some (.refused _ "NoSuchUpload") =>
     match sent with
     | some m => f.moveTo (.checking m)
     | none => f.moveTo (.failed why)
+  | some (.refused status code) =>
+    if transient (.refused status code) then f.abortAgain why sent
+    else f.abortRefused why sent
+  | some .unreadable | none => f.abortAgain why sent
   | some (.stored _) | some (.object ..) | some (.found _) | some (.listed _) | some (.started _)
-  | some (.completed _) | some (.parts _) | some .missing | some (.refused ..) | some .unreadable
-  | none =>
-    match sent with
-    | some m => f.retry (.checking m)
-    | none => f.retry (.failed (why ++ "; the abort was not confirmed"))
+  | some (.completed _) | some (.parts _) | some .missing => f.abortRefused why sent
 
 /-- What the flow does with the answer to the call `next` gave, or with none by its deadline. -/
 def answer (f : Flow) (a : Option Answer) : Flow :=
@@ -299,6 +320,8 @@ local macro "phases " h:ident : tactic => `(tactic| (
   all_goals try unfold onComplete at $h:ident
   all_goals try unfold onCheck at $h:ident
   all_goals try unfold onAbort at $h:ident
+  all_goals try unfold abortAgain at $h:ident
+  all_goals try unfold abortRefused at $h:ident
   all_goals repeat' split at $h:ident
   all_goals try (unfold retry at $h:ident; split at $h:ident)
   all_goals try (simp_all [moveTo, Phase.sent, Completed]; done)))
@@ -351,6 +374,20 @@ theorem answer_unsent {f : Flow} {a : Option Answer} (h : f.phase.sent = false)
     first
       | exact ⟨_, _, rfl⟩
       | simp_all [moveTo, Phase.sent]
+
+/-- The flow makes a call again only when it had no answer, or one that may pass. -/
+theorem again_transient {f : Flow} {a : Option Answer} (h : (f.answer a).attempts = f.attempts + 1) :
+    a = none ∨ ∃ a', a = some a' ∧ transient a' = true := by
+  phases h
+  all_goals simp_all [transient]
+
+/-- An answer that may not pass moves the flow on from the call it answers. -/
+theorem final_moves {f : Flow} {a : Answer} (hn : f.next ≠ none) (ht : transient a = false) :
+    (f.answer (some a)).attempts = 0 := by
+  generalize hg : f.answer (some a) = g
+  phases hg
+  all_goals subst hg
+  all_goals simp_all [transient, next, moveTo]
 
 /-- A run that ends `done` had a Complete answered `completed`, or a `HEAD` that answered the
 ETag a Complete of its manifest gives. -/

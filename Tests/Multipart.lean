@@ -91,9 +91,12 @@ def modelTests : List (String × Bool) :=
     ("multipart model: a call answered is no longer open",
       let s := Multipart.server tag
       (s.answer (s.receive s.init ⟨0, 1000, .create ()⟩) 0 (.created 7)).any (·.open_.isEmpty)),
-    ("multipart: a 500 is an error that may pass, a 404 is not",
-      Lanes.S3.Multipart.Flow.transient (.refused 500 "InternalError")
-        && !Lanes.S3.Multipart.Flow.transient (.refused 404 "NoSuchUpload")),
+    ("multipart: a 500, a 429, an error in a 200, a credential expired or an operation aborted may pass; a 404 or a 403 does not",
+      [S3.Answer.refused 500 "InternalError", .refused 503 "SlowDown", .refused 429 "",
+          .refused 200 "InternalError", .refused 400 "RequestTimeout", .refused 400 "ExpiredToken",
+          .refused 409 "OperationAborted", .unreadable].all Lanes.S3.Multipart.Flow.transient
+        && ![S3.Answer.refused 404 "NoSuchUpload", .refused 403 "AccessDenied",
+          .refused 400 "InvalidPart", .missing].any Lanes.S3.Multipart.Flow.transient),
     ("multipart model: a part whose answer was lost may be there, and a Complete lost may have taken effect",
       run (begun ++ [call 1 (.part 7 1 p1), lost 1, call 2 (.part 7 2 p2), lost 2,
           call 3 (.complete () 7 listing), lost 3, call 4 (.get ()), ans 4 (.found [p1, p2])])
@@ -182,7 +185,7 @@ def toS3 (code : String) : Reply → Option S3.Answer
   | .answer (.found vs) => some (.found { size := vs.foldl (fun n r => n + (r.2 - r.1)) 0, etag := some (objectTag vs) })
   | .answer .missing => some .missing
   | .answer .gone => some (.refused 404 "NoSuchUpload")
-  | .answer .refused => some (.refused 500 code)
+  | .answer .refused => some (.refused (if code == "AccessDenied" then 403 else 500) code)
   | .answer .rejected => some (.refused 400 "InvalidPart")
 
 structure FState where
@@ -234,7 +237,7 @@ def objects (d : Store) : List (List Range) :=
     l.filterMap fun (n, t) => (d.sent.find? fun (_, m, r) => m == n && tag r == t).map (·.2.2)
 
 /-- Every answer the model may give to each open call: created, stored, completed, aborted, what
-a read may see, the object there before, nothing, lost, refused for a moment, refused as gone, refused as wrong. -/
+a read may see, the object there before, nothing, lost, refused for a moment, refused as gone, refused as wrong, refused access. -/
 def samples (d : Rpc.State Store) : List FIn :=
   d.pending.eraseDups.flatMap fun call =>
     let lost := [FIn.reply call .unknown, .reply call (.answer .refused) "InternalError"]
@@ -243,8 +246,9 @@ def samples (d : Rpc.State Store) : List FIn :=
     | some (.part _ _ r) => .reply call (.answer (.stored (tag r))) :: .reply call (.answer .gone) :: lost
     | some (.complete ..) => .reply call (.answer .completed) :: .reply call (.answer .gone)
         :: .reply call (.answer .rejected) :: lost
-    | some (.abort _) => .reply call (.answer .aborted) :: .reply call (.answer .gone) :: lost
-    | some (.get _) => .reply call (.answer .missing)
+    | some (.abort _) => .reply call (.answer .aborted) :: .reply call (.answer .gone)
+        :: .reply call (.answer .refused) "AccessDenied" :: lost
+    | some (.get _) => .reply call (.answer .missing) :: .reply call (.answer .refused) "AccessDenied"
         :: (foreign :: objects d.server).map (fun o => .reply call (.answer (.found o))) ++ lost
     | none => []
 
@@ -293,6 +297,12 @@ def phase (w : FW) : Phase := (w.state.state ()).flow.phase
       .sometimes "unknown, the abort not answered" fun w =>
         phase w matches .unknown _ && w.driver.server.gone.isEmpty
           && w.driver.server.aborted.isEmpty,
+      .sometimes "unknown, the check refused for good" fun w =>
+        phase w == .unknown "a Complete was sent, and the check was refused",
+      .sometimes "failed, the abort refused for good" fun w =>
+        match phase w with
+        | .failed why => why.endsWith "the abort was refused"
+        | _ => false,
       .sometimes "a part sent twice" fun w =>
         w.driver.server.sent.length > (w.driver.server.sent.eraseDups).length,
       .sometimes "complete sent twice" fun w => w.driver.server.completions.length ≥ 2,
@@ -311,8 +321,9 @@ def answers : List (Option S3.Answer) :=
 
 def outcomes (p : Phase) (attempts : Nat := 0) : String :=
   String.ofList <| answers.map fun a =>
-    let q := ({ flow with phase := p, attempts }.answer a).phase
-    if q == p then '-' else match q with
+    let g := { flow with phase := p, attempts }.answer a
+    let q := g.phase
+    if q == p then (if g.attempts == attempts + 1 then 'r' else '-') else match q with
       | .creating => 'n' | .uploading .. => 'u' | .completing .. => 'c' | .checking _ => 'k'
       | .aborting .. => 'a' | .done _ => 'd' | .failed _ => 'f' | .unknown _ => 'x'
 
@@ -323,17 +334,18 @@ def flowTests : List (String × Bool) :=
   | some m =>
     [ ("multipart flow: the ETag of a manifest is the one S3 gives its object",
         etagOf m == some (objectTag plannedObject)),
-      ("multipart flow: creating, only an upload begun moves on", outcomes .creating == "---------u-------"),
-      ("multipart flow: uploading, only a part stored with its ETag moves on",
-        outcomes (.uploading "7" []) == "--u--------------"),
+      ("multipart flow: creating, an upload begun moves on, and only no answer or one that may pass is sent again",
+        outcomes .creating == "rffffffffufffffrr"),
+      ("multipart flow: uploading, a part stored with its ETag moves on, and only no answer or one that may pass is sent again",
+        outcomes (.uploading "7" []) == "rauaaaaaaaaaaaarr"),
       ("multipart flow: completing, a refusal aborts and a gone upload is checked",
-        outcomes (.completing "7" m) == "-aaaaaaaaadaaka--"),
-      ("multipart flow: checking, done only on the manifest's ETag: not on the size, nor with no ETag",
-        outcomes (.checking m) == "----xxd-----x----"),
-      ("multipart flow: aborting before any Complete, an abort answered or a gone upload fails it",
-        outcomes (.aborting "7" "why" none) == "-------f-----f---"),
-      ("multipart flow: aborting after a Complete, an abort answered or a gone upload is checked",
-        outcomes (.aborting "7" "why" (some m)) == "-------k-----k---"),
+        outcomes (.completing "7" m) == "raaaaaaaaadaakarr"),
+      ("multipart flow: checking, done only on the manifest's ETag: not on the size, nor with no ETag; a refusal ends unknown",
+        outcomes (.checking m) == "rxxxxxdxxxxxxxxrr"),
+      ("multipart flow: aborting before any Complete, any answer but one that may pass fails it",
+        outcomes (.aborting "7" "why" none) == "rffffffffffffffrr"),
+      ("multipart flow: aborting after a Complete, any answer but one that may pass is checked",
+        outcomes (.aborting "7" "why" (some m)) == "rkkkkkkkkkkkkkkrr"),
       ("multipart flow: a first Complete refused for good is aborted as one that made nothing, a later one as one that may take effect",
         ({ flow with phase := .completing "7" m }.answer (some (.refused 400 "InvalidPart"))).phase
             == .aborting "7" "Complete was refused" none
@@ -448,7 +460,7 @@ def checks : IO (List (String × Bool)) := do
   let b := browserCheck
   return [
     ("multipart flow: against the model, every Complete lists the plan's parts in order, done and failed only when true",
-      f.ok && f.witnesses.length == 13),
+      f.ok && f.witnesses.length == 15),
     ("multipart browser: parts put at once, lost and put again, completed twice: the object is the parts in order",
       b.ok && b.witnesses.length == 3) ]
 

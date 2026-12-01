@@ -9,7 +9,6 @@ Lanes/Services/Postgres/IO/Client.lean 17
 Lanes/Services/Postgres/IO/Core.lean 1
 Lanes/Services/Postgres/IO/Db.lean 2
 Lanes/Services/Postgres/IO/Pool.lean 2
-Lanes/Services/S3/Basic.lean 1
 Lanes/Services/S3/IO/Client.lean 2
 Lanes/Web/IO/Client.lean 6
 Lanes/Web/IO/Jobs.lean 1
