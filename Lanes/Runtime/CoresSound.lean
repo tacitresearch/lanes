@@ -533,13 +533,11 @@ theorem outHome_commit {i : σ.Id} {j : Job sys i} {s : Slot sys i} (now_ms : Na
     exact ⟨⟨i, (hsends e he.1).1, rfl⟩, he.2⟩
   · exact h c e (by simpa [hc] using he)
 
-/-- The cores as the free-running scheduler's model with nothing left to push: the same actors
+/-- The cores as a model of slots (`Sched.Model`) with nothing left to push: the same actors
 and ghosts. -/
 def toSched (m : Model sys) : Sched.Model sys where
   slot := m.slot
   out _ := []
-  queue _ := []
-  holding _ := none
   net := m.net
   outbox := m.outbox
   clock := m.clock

@@ -152,12 +152,6 @@ import Lanes.Semantics
 #guard_msgs in #print axioms Lanes.SysState.Leads.reachable
 
 -- Lanes.Runtime.SchedSound
-/-- info: 'Lanes.Sched.Ledger.offer_of_mail' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sched.Ledger.offer_of_mail
-
-/-- info: 'Lanes.Sched.Step.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sched.Step.sound
-
 /-- info: 'Lanes.Sched.Slot.put_timers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Sched.Slot.put_timers
 
@@ -166,18 +160,6 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Sched.Slot.boot_timers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Sched.Slot.boot_timers
-
-/-- info: 'Lanes.Sched.Step.inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sched.Step.inv
-
-/-- info: 'Lanes.Sched.Run.sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sched.Run.sound
-
-/-- info: 'Lanes.Sched.Run.reachable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sched.Run.reachable
-
-/-- info: 'Lanes.Sched.Model.init_spec' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sched.Model.init_spec
 
 /-- info: 'Lanes.Sched.Slot.take_push' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Sched.Slot.take_push
@@ -188,14 +170,3 @@ import Lanes.Semantics
 /-- info: 'Lanes.Sched.Slot.put_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Sched.Slot.put_eq
 
-/-- info: 'Lanes.Sched.Ledger.offer_taken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sched.Ledger.offer_taken
-
-/-- info: 'Lanes.Sched.Ledger.offer_refused' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Sched.Ledger.offer_refused
-
-/-- info: 'Lanes.Sched.Ledger.done_wakes' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Sched.Ledger.done_wakes
-
-/-- info: 'Lanes.Sched.Ledger.done_armed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Sched.Ledger.done_armed

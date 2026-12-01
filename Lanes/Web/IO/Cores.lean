@@ -738,9 +738,9 @@ def answer (core : Core σ up) (who : Who) (response : Response) : BaseIO Unit :
   | .free => pure ()
 
 def probe (core : Core σ up) : BaseIO Ops.Probe := do
-  return { recovered := true, stopping := (← core.shared.phase.get) != 0
+  return { stopping := (← core.shared.phase.get) != 0
            connections := (← core.shared.held).sum
-           inflight := ← Shared.sum core.shared.inflight, inbox := 0 }
+           inflight := ← Shared.sum core.shared.inflight }
 
 /-- The answer to a request whose work in IO threw. -/
 def unprepared : Response := .text "the request could not be prepared\n" 500

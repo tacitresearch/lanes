@@ -86,7 +86,7 @@ def stats : Ops.Stats [1000] :=
 
 def tests : List (String × Bool) :=
   let page := Metrics.render (Ops.families stats
-    { connections := 2, inflight := 1, inbox := 0, ready := true })
+    { connections := 2, inflight := 1, ready := true })
   [ ("metrics: a page is rendered in the text format, escaped, as checked by hand",
       Metrics.render sample == sampleText),
     ("metrics: a valid name is left as it is and an invalid one made valid",
@@ -148,7 +148,7 @@ def tests : List (String × Bool) :=
     ("ops: by default the metrics page is answered to a loopback peer only, and hidden from others",
       metricsFrom {} loopback == some .metrics && metricsFrom {} (Ip.parse "::1") == some .metrics
         && metricsFrom {} elsewhere == some .hidden && metricsFrom {} none == some .hidden
-        && (Ops.answer .hidden { recovered := true, stopping := false } "").status == 404),
+        && (Ops.answer .hidden { stopping := false } "").status == 404),
     ("ops: with a token, a peer elsewhere reads the page only with it",
       metricsFrom { metricsAccess := .token "s3cret" } elsewhere [bearer "s3cret"] == some .metrics
         && metricsFrom { metricsAccess := .token "s3cret" } elsewhere
@@ -245,7 +245,7 @@ def hiddenTest : Async (List (String × Bool)) := do
     handed.modify (· + 1)
     answer (.text "app\n")
   let probe : BaseIO Ops.Probe :=
-    return { recovered := true, stopping := false, connections := 1, inflight := 0, inbox := 0 }
+    return { stopping := false, connections := 1, inflight := 0 }
   let ask (peer : Option Ip.Addr) (target : String) : BaseIO Response := do
     let .ok (path, _) := Request.target? target.toList | return .text "unparsed" 400
     let request : Request := { method := .get, path }
