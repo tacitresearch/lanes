@@ -192,6 +192,10 @@ of an account it shows, or its own session. Its tokens are signed with the site'
 - A timeline is a scan per account followed, merged in Lean: at most `maxFollows + 1` scans.
 - The live timeline marks its session unused: an open page that only watches lets its session
   end `idle_s` after its last other use.
+- The live timeline reads its session's row, so its page fetches it again when that row is
+  marked used, at most every `touch_s`.
+- The feed's tables (`timeline_events`) stay, unused, while an instance of the release before
+  may still write to them: a deploy cannot drop what running instances use (issue #661).
 - The secrets file must be the same for every instance; Main makes one only if it is not there.
 
 ## Friction log

@@ -108,7 +108,9 @@ it takes, and fetches again when told. `lanesLive.unwatch(url)` stops.
   keeps what it shows. Any other response is rendered.
 - Watching a URL it watches already renders with the new function and fetches it again.
 - An element with `data-lanes-live="<url>"` is watched when the page loads, and shows each body
-  taken as HTML, which the server writes and escapes: a page needs no script of its own.
+  taken: as HTML when its `content-type` is `text/html`, which the server writes and escapes, and
+  as text otherwise. A page needs no script of its own. An element added later is watched once
+  `lanesLive.bind(element)` is called.
 
 These are the client's actions in `Tests/LiveWatch.lean`, which checks them against the
 machine.
