@@ -96,7 +96,10 @@ def modelTests : List (String × Bool) :=
 def pubPort : Rpc.Port sig (PubSub.Message ByteArray ByteArray) Nat (PubSub.Event ByteArray ByteArray) where
   called | Out.publish c => some c | Out.call _ => none
   replied | In.published id r => some (id, r) | _ => none
-  notified | In.delivered m => some (.delivered m) | In.opening => some .opening | In.gap => some .gap
+  notified
+    | In.delivered m => some (.delivered m)
+    | In.opening => some .opening
+    | In.gap => some .gap
     | _ => none
 
 def pubsub := Rpc.outside pubPort PubSub.server
