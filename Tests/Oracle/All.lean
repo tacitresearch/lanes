@@ -2,6 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import Tests.Oracle.Anthropic
 import Tests.Oracle.Base32
 import Tests.Oracle.Base64
 import Tests.Oracle.CaseFold
@@ -53,7 +54,7 @@ namespace Tests.Oracle
 def shards : List (List Package) :=
   [[Jose.package, Json.package, WebSocket.package, Cbor.package, RateLimit.package, Url.package,
       Base64.package, Xml.package, Utf16.package],
-    [Message.package, Precis.points, Tests.Redis.Resp.package, TraceContext.package, Otlp.package],
+    [Message.package, Precis.points, Tests.Redis.Resp.package, TraceContext.package, Anthropic.package, Otlp.package],
     [Metrics.package, Checks.CloudFront.package, Libpq.package, Float.package, Multipart.package,
       GeneralCategory.package, MediaType.package, Sniff.package, Time.package, Ip.package],
     [SigV4.package, Compress.package, Stripe.package, NameAddr.Forms.package, Der.package, Cookie.package,
