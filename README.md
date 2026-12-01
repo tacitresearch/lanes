@@ -158,7 +158,7 @@ In short:
 - **Tested**: parsers and models of services against reference implementations and recorded
   runs (`oracles/README.md`); servers stopped with requests in flight; and, nightly, generated
   mutants of the code that claims rest on, each of which must break a theorem or a test.
-- **Trusted**: the IO and the bound C, about 10,000 lines as `lake exe lanes stats` prints it, and
+- **Trusted**: the IO and the bound C, about 11,000 lines as `lake exe lanes stats` prints it, and
   PostgreSQL and SQLite as their models say.
   `TRUSTED.md` lists each file with why it is trusted and how it is checked.
 
