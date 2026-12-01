@@ -16,6 +16,7 @@ public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.Http.View
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Shutdown
+public import Lanes.Db.Version
 
 /-!
 The HTTP server on a loop a core (issue #415), with no task between a request's bytes and its
@@ -129,6 +130,8 @@ structure Seat (A : Type) where
   close : UInt32 → BaseIO Unit
   /-- A call's reply, which the core gives the relay and the gate after what it is doing. -/
   reply : Reply A → BaseIO Unit
+  /-- A live query's reply (`Driver.watch`), with the version it read at and the spans it read. -/
+  watched : Reply (A × Db.Version × List Db.Span) → BaseIO Unit := fun _ => pure ()
   /-- The monotonic clock and the wall clock, as the core read them before this turn. -/
   now_ms : BaseIO Nat
   wall_ms : BaseIO Nat
@@ -139,6 +142,9 @@ structure Seat (A : Type) where
 structure Driver (Q : Type) where
   /-- Start a call. Its reply is given to `Seat.reply`, now or later. -/
   call : Call Q → BaseIO Unit
+  /-- Start a live query (`Program.live`). Its reply is given to `Seat.watched`, now or later.
+  `none`: the store serves no live route. -/
+  watch : Option (Call Q → BaseIO Unit) := none
   /-- A socket the store had the core watch is readable (1) or writable (2). -/
   ready : UInt32 → UInt64 → BaseIO Unit
   /-- Called at each tick of the core. -/
@@ -167,6 +173,12 @@ structure Place where
   wall_ms : BaseIO Nat
   offload : IO Unit → (Offload.Told Unit → BaseIO Unit) → BaseIO Unit
 
+/-- How a relay serves live routes: the live query a request is, as prepared, and the response to
+it from its reply; or a response of its own, as the script is. -/
+structure Watching (Q A : Type) where
+  query : Request → Option (Q ⊕ Response)
+  respond : Request → Db.Result (A × Db.Version × List Db.Span) → BaseIO Response
+
 /-- What stands behind a core's gate: a store's driver, or actors. Made on the core's thread
 and used by no other. -/
 structure Behind (σ : Signature) where
@@ -184,9 +196,11 @@ structure Behind (σ : Signature) where
   read : Request → Option (ReqId → BaseIO Bool) := fun _ => none
 
 /-- The seat a store's driver is given at `place`: a reply of the store reaches the gate as
-`Direct.replied` reads it. -/
+`Direct.replied` reads it, and a live query's reply goes to what waits for its id. -/
 def Place.seat {Q A : Type} [DecidableEq Q] [DecidableEq A] (place : Place)
-    (bridge : Bridge (Relay.sig Q A)) : Seat A where
+    (bridge : Bridge (Relay.sig Q A))
+    (waits : IO.Ref (Std.HashMap Nat (Db.Result (A × Db.Version × List Db.Span) → BaseIO Unit))) :
+    Seat A where
   index := place.index
   cores := place.cores
   watch := place.watch
@@ -194,6 +208,8 @@ def Place.seat {Q A : Type} [DecidableEq Q] [DecidableEq A] (place : Place)
   reply r := match Direct.replied bridge r with
     | some a => place.answer a
     | none => pure ()
+  watched r := do
+    if let some k ← waits.modifyGet fun m => (m[r.id]?, m.erase r.id) then k r.result
   now_ms := place.now_ms
   wall_ms := place.wall_ms
   offload := place.offload
@@ -201,7 +217,9 @@ def Place.seat {Q A : Type} [DecidableEq Q] [DecidableEq A] (place : Place)
 /-- The relay behind a gate, its calls run by `driver`: what an admitted input does is
 `Direct.admitted`'s. -/
 def Behind.relay {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
-    (place : Place) (driver : Driver Q) : Behind (Relay.sig Q A) where
+    (place : Place) (driver : Driver Q)
+    (waits : IO.Ref (Std.HashMap Nat (Db.Result (A × Db.Version × List Db.Span) → BaseIO Unit)))
+    (watching : Option (Watching Q A) := none) : Behind (Relay.sig Q A) where
   forward x := do
     match Direct.admitted bridge x with
     | .answer a => place.answer a
@@ -213,6 +231,12 @@ def Behind.relay {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (
   tick := driver.tick
   wakeAt := driver.wakeAt
   stop := driver.stop
+  read request := watching.bind fun w => (w.query request).bind fun
+    | .inr response => some fun id => do place.answer (id, response); return true
+    | .inl q => driver.watch.map fun start id => do
+      waits.modify (·.insert id fun result => do place.answer (id, ← w.respond request result))
+      start { id, request := q }
+      return true
 
 /-- How the acceptor gives one core its connections, and what the two count. -/
 structure Feed where
@@ -1314,9 +1338,11 @@ def serve (app : App) (config : ServerConfig := {}) : IO Running := do
 the store `backend` makes for it: a driver of one's own, as tests give. `bridge` reads and writes
 the relay's inputs and outputs. -/
 def Cores.serveRelay {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
-    (backend : Cores.Backend Q A) (config : ServerConfig) : IO Running :=
+    (backend : Cores.Backend Q A) (config : ServerConfig) (watching : Option (Cores.Watching Q A) := none) :
+    IO Running :=
   serveWith bridge (fun _ => return fun place => do
-    return Cores.Behind.relay bridge place (← backend (place.seat bridge))) config
+    let waits ← IO.mkRef {}
+    return Cores.Behind.relay bridge place (← backend (place.seat bridge waits)) waits watching) config
 
 /-- An application whose logic is a handler, each core running the relay's calls on the store
 `backend` makes for it (`Cores.serveRelay`). -/

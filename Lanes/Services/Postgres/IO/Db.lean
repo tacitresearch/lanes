@@ -145,7 +145,7 @@ def Driver.count {Q A : Type} (st : Driver Q A) (q : Q) (f : Tally → Tally) : 
   if let some c := st.counts then c.count (st.kind q) f
 
 /-- How an attempt of `t` begins: a write announces its changes to live tables. -/
-def Driver.begin {Q A : Type} (st : Driver Q A) (q : Q) (t : Txn A) : Stage.Next A :=
+def Driver.begin {Q A B : Type} (st : Driver Q A) (q : Q) (t : Txn B) : Stage.Next B :=
   match st.queries q with
   | some _ => Stage.begin (Sql.isolation true) t
   | none => Stage.begin (Sql.isolation false) t (Live.announcement st.liveTables)
@@ -172,15 +172,23 @@ def Driver.call {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result A) := do
   st.count q (·.ended result)
   return result
 
-/-- A live query's answer, with the snapshot it read at and the spans it read. -/
-def Driver.watch {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result (A × Version × List Span)) := do
+/-- A live query's transaction, from the snapshot its attempt reads with `BEGIN`; or why `q` is
+not one. -/
+def Driver.watchTxn {Q A : Type} (st : Driver Q A) (q : Q) :
+    Except String (String → Txn (A × Version × List Span)) :=
   match st.queries q with
-  | none => return .failed (.aborted "a live route's request is not a query")
+  | none => .error "a live route's request is not a query"
   | some r =>
-    if !st.live q then return .failed (.aborted "the program does not name this query live")
-    let t := fun (snapshot : String) => match Http.Live.version? snapshot with
+    if !st.live q then .error "the program does not name this query live"
+    else .ok fun snapshot => match Http.Live.version? snapshot with
       | some v => (fun (a, spans) => (a, v, spans)) <$> r.val.withReads.txn
       | none => .abort s!"the snapshot {snapshot} does not read"
+
+/-- A live query's answer, with the snapshot it read at and the spans it read. -/
+def Driver.watch {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result (A × Version × List Span)) := do
+  match st.watchTxn q with
+  | .error why => return .failed (.aborted why)
+  | .ok t =>
     st.count q (·.called)
     let result ← st.attemptsFrom q fun () => Stage.beginWith (Sql.isolation true) Live.snapshot t
     st.count q (·.ended result)

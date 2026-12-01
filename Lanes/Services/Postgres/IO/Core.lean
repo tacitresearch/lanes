@@ -51,13 +51,27 @@ open Lanes.Db Lanes.Http
 
 namespace Core
 
-/-- A call with its transaction, between attempts. -/
+/-- What an attempt answers: a call's answer, and a live query's version and spans. -/
+abbrev Answer (A : Type) := A × Option (Version × List Span)
+
+/-- A live query's result, from what its attempts answered. -/
+def watched {A : Type} : Result (Answer A) → Result (A × Version × List Span)
+  | .committed (a, some (v, spans)) => .committed (a, v, spans)
+  | .committed (_, none) => .failed (.aborted "a live query answered no version")
+  | .failed why => .failed why
+  | .unknown => .unknown
+
+def answered {A : Type} : Result (Answer A) → Result A
+  | .committed (a, _) => .committed a
+  | .failed why => .failed why
+  | .unknown => .unknown
+
+/-- A call, how each of its attempts begins, and whether it is a live query's
+(`Cores.Driver.watch`), between attempts. -/
 structure Job (Q A : Type) where
   call : Call Q
-  txn : Txn A
-  isolation : Isolation
-  /-- What it announces before `COMMIT`, of what it changed. -/
-  say : List Change → Option Statement := fun _ => none
+  begin : Stage.Next (Answer A)
+  live : Bool := false
   /-- Attempts that have ended. -/
   n : Nat := 0
 
@@ -65,13 +79,13 @@ structure Job (Q A : Type) where
 inductive Want (Q A : Type) where
   /-- Fetch a block of ids, for a call that found none held, after `n` fetches that failed. -/
   | ids (call : Call Q) (n : Nat)
-  | attempt (job : Job Q A) (request : Request) (stage : Stage A)
+  | attempt (job : Job Q A) (request : Request) (stage : Stage (Answer A))
 
 /-- What a connection is doing, and the number of the request it waits for. -/
 inductive Use (Q A : Type) where
   | idle
   | ids (call : Call Q) (n awaited : Nat)
-  | attempt (job : Job Q A) (stage : Stage A) (awaited : Nat)
+  | attempt (job : Job Q A) (stage : Stage (Answer A)) (awaited : Nat)
 
 structure Line (Q A : Type) where
   socket : UInt32
@@ -99,8 +113,8 @@ inductive Todo (Q A : Type) where
   /-- A fetch of a block of ids failed: no connection, or no answer. -/
   | undrawn (call : Call Q) (n : Nat)
   | attempt (job : Job Q A)
-  | ended (job : Job Q A) (attempt : Attempt A)
-  | result (call : Call Q) (result : Result A)
+  | ended (job : Job Q A) (attempt : Attempt (Answer A))
+  | result (call : Call Q) (result : Result (Answer A)) (live : Bool)
 
 end Core
 
@@ -424,14 +438,12 @@ def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
 def start (core : Core Q A) (call : Call Q) (first : Nat) : BaseIO Unit := do
   let moment : Moment := { now_ms := ← core.seat.wall_ms, seed := (← random 8).toUInt64 }
   let ctx := Ids.context moment first core.store.handler.ids
-  let query := (core.store.queries call.request).isSome
   let ctx := if core.store.ordered call.request then { ctx with order := first } else ctx
-  core.push (.attempt
-    { call, txn := core.store.handler.txnAt ctx call.request, isolation := Sql.isolation query
-      say := if query then fun _ => none else Live.announcement core.store.liveTables })
+  let txn := (·, none) <$> core.store.handler.txnAt ctx call.request
+  core.push (.attempt { call, begin := core.store.begin call.request txn })
 
 def attempt (core : Core Q A) (job : Job Q A) : BaseIO Unit := do
-  match Stage.begin job.isolation job.txn job.say with
+  match job.begin with
   | .done attempt => core.push (.ended job attempt)
   | .send request stage => core.checkout (.attempt job request stage)
 
@@ -439,7 +451,7 @@ def attempt (core : Core Q A) (job : Job Q A) : BaseIO Unit := do
 def ended (core : Core Q A) (job : Job Q A) (attempt : Attempt A) : BaseIO Unit := do
   core.count job.call.request (·.attempted attempt)
   match Retry.next core.store.attempts_max job.n attempt with
-  | some result => core.push (.result job.call result)
+  | some result => core.push (.result job.call result job.live)
   | none =>
     let wait := Retry.backoff_ms core.store.backoff_ms core.store.backoffMax_ms job.n (← random 4)
     core.retries.modify (·.push ((← core.seat.now_ms) + wait, .attempt { job with n := job.n + 1 }))
@@ -455,8 +467,8 @@ def draw (core : Core Q A) (call : Call Q) (n : Nat) : BaseIO Unit := do
 /-- A fetch of a block failed, as an attempt without a connection does: the call tries again or
 fails by the same rule (`Retry.next` of `dropped`), after the same wait. -/
 def undrawn (core : Core Q A) (call : Call Q) (n : Nat) : BaseIO Unit := do
-  match Retry.next core.store.attempts_max n (.dropped : Attempt A) with
-  | some result => core.push (.result call result)
+  match Retry.next core.store.attempts_max n (.dropped : Attempt (Answer A)) with
+  | some result => core.push (.result call result false)
   | none =>
     let wait := Retry.backoff_ms core.store.backoff_ms core.store.backoffMax_ms n (← random 4)
     core.retries.modify (·.push ((← core.seat.now_ms) + wait, .draw call (n + 1)))
@@ -473,17 +485,29 @@ def drain (core : Core Q A) : BaseIO Unit := do
       | .undrawn call n => core.undrawn call n
       | .attempt job => core.attempt job
       | .ended job attempt => core.ended job attempt
-      | .result call result =>
+      | .result call result live =>
         core.count call.request (·.ended result)
-        core.seat.reply { id := call.id, result }
+        if live then core.seat.watched { id := call.id, result := liveChecked core.store.liveTables (watched result) }
+        else core.seat.reply { id := call.id, result := answered result }
 
 /-- Begin a call: with the ids it is given, once it has them. -/
 def call (core : Core Q A) (call : Call Q) : BaseIO Unit := do
   core.count call.request (·.called)
   let ordered := core.store.ordered call.request
-  core.push (if core.store.source.isNone then (if ordered then .result call (.failed .unavailable) else .start call 0)
+  core.push (if core.store.source.isNone then (if ordered then .result call (.failed .unavailable) false else .start call 0)
     else if core.store.handler.ids = 0 && !ordered then .start call 0
     else .draw call 0)
+  core.drain
+
+/-- Begin a live query: its one attempt at a time, each reading its snapshot with `BEGIN`. -/
+def watch (core : Core Q A) (call : Call Q) : BaseIO Unit := do
+  core.count call.request (·.called)
+  match core.store.watchTxn call.request with
+  | .error why => core.push (.result call (.failed (.aborted why)) true)
+  | .ok t =>
+    let begin := Stage.beginWith (Sql.isolation true) Live.snapshot
+      fun snapshot => (fun (a, v, spans) => (a, some (v, spans))) <$> t snapshot
+    core.push (.attempt { call, begin, live := true })
   core.drain
 
 def tick (core : Core Q A) : BaseIO Unit := do
@@ -571,6 +595,7 @@ def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Back
       retries := ← IO.mkRef #[], supply := ← IO.mkRef {}, todo := ← IO.mkRef #[] }
     return {
       call := core.call
+      watch := some core.watch
       ready := fun socket flags => do
         core.ready socket flags
         core.drain

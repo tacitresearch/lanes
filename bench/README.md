@@ -55,7 +55,7 @@ The database servers answer each request with one transaction on PostgreSQL at `
 - `lanes-db-write`: a `get` and an `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
 - `lanes-db-read-live`: `lanes-db-read` as a live route (`docs/LIVE.md`): each read also reads
-  its snapshot and signs a token, in `arrive`.
+  its snapshot and signs a token, on the core's loop.
 - `lanes-db-write-live`: `lanes-db-write` on a live table: each write sends one `NOTIFY` before
   `COMMIT`, whose lock serializes the commits that notify. Run at several connection counts, it
   is the cost of announcing at those write rates.

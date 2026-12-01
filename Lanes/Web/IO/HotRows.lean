@@ -55,7 +55,7 @@ private def hotRowsOn [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
     let callBoxes ← wakes.mapM fun wake => Mailbox.new (α := K × Held Q) bounds wake
     let answerBoxes ← wakes.mapM fun wake => Mailbox.new (α := Reply A) bounds wake
     return fun place => do
-      let seat := place.seat bridge
+      let seat := place.seat bridge (← IO.mkRef {})
       let mine := place.index
       let keys ← IO.mkRef ({} : HotRows.State K (Held Q))
       let batches ← IO.mkRef ({} : Std.HashMap Nat (Batch K))
@@ -161,7 +161,7 @@ def startHot {S : Type} [WebStore S] [BEq K] [Hashable K] [DecidableEq Q] [Decid
     if let some notice := (Db.Store.lifetime store).notice then IO.eprintln notice
     let one : Calls program := { call := fun q => return HotRows.one (← calls.call [q]) }
     return .ok { calls := one, metrics := WebStore.metrics store
-                 serve := fun bridge config => do
+                 serve := fun bridge config _ => do
                    match WebStore.loops store batched with
                    | .ok l =>
                      let count ← Cores.count config

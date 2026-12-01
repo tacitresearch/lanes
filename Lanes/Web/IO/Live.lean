@@ -13,6 +13,7 @@ public import Std.Data.HashMap
 public import Lanes.Db.Relay
 public import Lanes.Web.Http.Gate
 public import Lanes.Runtime.IO.Log
+public import Lanes.Web.IO.Cores
 
 /-! # Live routes served: the live machine (`Db.Live`) on a thread of its own, fed by the store's announcements, a timer and the streams' pulls, its outputs handed to each stream's next pull -/
 
@@ -178,36 +179,29 @@ def route (r : Request) : String :=
   "/" ++ "/".intercalate r.path ++
     if r.query.isEmpty then "" else "?" ++ "&".intercalate (r.query.map fun (k, v) => k ++ "=" ++ v)
 
-/-- Whether `answer` may answer a request: the script, or one that decodes as a live route before
-`prepare`, which may be slow and runs in `answer` off the core's thread. -/
-def arrives {Q A : Type} [DecidableEq Q] [DecidableEq A] (live : Q → Bool) (bridge : Bridge (Relay.sig Q A))
-    (request : Request) : Bool :=
-  request.path == scriptPath ||
-    match bridge.decode 0 request with
-    | .ok (Relay.In.request _ q) => live q
-    | .ok (Relay.In.store _) | .error _ => false
-
-/-- A live route's response, with its token, its version, and whether its client must watch it
-again; or `none` for a request that is no live route. -/
-def answer {Q A : Type} [DecidableEq Q] [DecidableEq A] (r : Runner) (live : Q → Bool) (watch : Q → Std.Async.Async (Result (A × Version × List Span)))
-    (bridge : Bridge (Relay.sig Q A)) (request : Request) : IO (Option Response) := do
-  if request.path == scriptPath then return some (Response.withHeader { body := script.toUTF8 } "content-type" "text/javascript")
-  match bridge.decode 0 (bridge.prepare request) with
-  | .ok (Relay.In.request _ q) =>
-    if !live q then return none
-    let encoded := fun (o : Relay.Out Q A) => (bridge.encode o).map (·.2)
-    match ← IO.wait (← (watch q).asTask) with
-    | .error _ => return encoded (.unknown 0)
-    | .ok (.failed _) => return encoded (.failed 0)
-    | .ok .unknown => return encoded (.unknown 0)
-    | .ok (.committed (a, v, spans)) =>
-      let some base := encoded (.answered 0 a) | return none
+/-- How the relay serves live routes (`Cores.Watching`): the script, and each request that
+decodes as a live query once prepared, on the core's driver. Its response carries its token, its
+version, and whether its client must watch it again. -/
+def watching {Q A : Type} [DecidableEq Q] [DecidableEq A] (r : Runner) (live : Q → Bool)
+    (bridge : Bridge (Relay.sig Q A)) : Cores.Watching Q A where
+  query request :=
+    if request.path == scriptPath then
+      some (.inr (Response.withHeader { body := script.toUTF8 } "content-type" "text/javascript"))
+    else match bridge.decode 0 request with
+      | .ok (Relay.In.request _ q) => if live q then some (.inl q) else none
+      | .ok (Relay.In.store _) | .error _ => none
+  respond request result := do
+    let encoded := fun (o : Relay.Out Q A) => ((bridge.encode o).map (·.2)).getD unprepared
+    match result with
+    | .failed _ => return encoded (.failed 0)
+    | .unknown => return encoded (.unknown 0)
+    | .committed (a, v, spans) =>
+      let base := encoded (.answered 0 a)
       let now_s := (← Log.wallMs) / 1000
       let w : Watch := { route := route request, version := v, spans }
       let old := (request.header? watchingHeader).bind (Watch.ofToken? r.keys now_s)
       let added := headers v (w.token r.keys (now_s + r.opts.token_s)) (rewatch old w)
-      return some { base with headers := base.headers ++ added }
-  | .ok (Relay.In.store _) | .error _ => return none
+      return { base with headers := base.headers ++ added }
 
 end Runner
 

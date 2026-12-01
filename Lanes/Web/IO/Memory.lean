@@ -165,6 +165,7 @@ def backend (db : Database) {Q A : Type} (p : Program Q A) (fits : p.handler.ids
   let counts ← db.counts.mapM (·.part)
   return {
     call := fun c => do seat.reply { id := c.id, result := ← db.call p fits counts c.request }
+    watch := some fun c => do seat.watched { id := c.id, result := ← db.watch p c.request }
     ready := fun _ _ => pure ()
     tick := pure ()
     wakeAt := pure none

@@ -774,8 +774,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   queue of at most `inbox_max`: the store's announcements, a stream's opening and watches, a
   tick every `tick_ms` and up to `jitter_ms` more, a re-check every `recheck_ms`, and a stream
   gone when it was not pulled for `lease_ms`. Each output waits for its stream's next pull,
-  which `Live.render` answers. A live query is answered in `arrive` by the store's
-  `Calls.watch`, with the headers of `docs/LIVE.md`.
+  which `Live.render` answers. A live query is answered on the core's loop by the core's
+  driver (`Cores.Driver.watch`), with the headers of `docs/LIVE.md` (`Live.Runner.watching`).
 - **Trusted:**
   - The machine's state is on its thread alone, and each input is one step.
   - An announcement is sent blocking, so none is dropped for a full queue. A stream's opening, a
@@ -785,6 +785,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - An output is kept for a stream the runner holds, and dropped for one it has let go of; a
     stream is held before the machine hears it opened, and let go of before `gone` is sent.
   - The tokens' keys are the application's, the same on every instance (`docs/DEPLOY.md`).
+  - The relay gives a live query's reply to what waits for its id, once, on the core's thread
+    (`Cores.Place.seat`), and the gate of reads answers it as any read.
   - The browser runs `live.js` as written: it keeps the client's rules of `docs/LIVE.md`, which
     `Tests/LiveWatch.lean` checks as a model, not as this script.
 - **Tested:** `Tests/LiveServe.lean`, on the store in memory and on PostgreSQL: the headers of a
