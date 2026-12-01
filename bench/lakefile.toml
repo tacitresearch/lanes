@@ -1,6 +1,6 @@
 name = "lanesBench"
 version = "0.1.0"
-defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchMany", "benchMixed", "benchDb", "benchHot", "HotCount"]
+defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchMany", "benchMixed", "benchDb", "benchHot", "HotCount", "benchLang", "benchLangPar"]
 
 [[require]]
 name = "lanes"
@@ -45,3 +45,13 @@ roots = ["HotCount", "HotCountProofs"]
 [[lean_exe]]
 name = "benchHot"
 root = "LanesHot"
+
+# Language benchmarks next to `go/lang/main.go`: binary-trees, fannkuch-redux, n-body, spectral-norm, mandelbrot, a hash map.
+[[lean_exe]]
+name = "benchLang"
+root = "Lang"
+
+# Concurrency next to `go/lang/main.go`: skynet, and a ring of actors on Lean's tasks and on Lanes' cores.
+[[lean_exe]]
+name = "benchLangPar"
+root = "LangPar"
