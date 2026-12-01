@@ -80,6 +80,7 @@ import Tests.Release
 import Tests.Oracle.All
 import Tests.Oracle.Service.All
 import Tests.Worker
+import Tests.JobContract
 import Tests.Outside
 import Tests.Queue
 import Tests.Restart
@@ -210,7 +211,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Log.tests ++ Tests.FormData.tests ++ Tests.Compress.tests
     ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests
     ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
-    ++ Tests.Worker.tests () ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
+    ++ Tests.Worker.tests () ++ Tests.JobContract.tests () ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests
     ++ Tests.Postgres.replyTests
     ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests

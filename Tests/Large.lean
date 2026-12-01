@@ -7,6 +7,7 @@ import Tests.Cores
 import Tests.Election
 import Tests.Hub
 import Tests.LiveWatch
+import Tests.JobContract
 import Tests.Lasso
 
 /-! The large versions of the model checks, and the measurements at the bounds (rules 5.11 and
@@ -50,11 +51,12 @@ def tests : IO (List (String × Bool)) := do
     [(s!"hub: two instances over one store, to depth {Tests.Hub.largeDepth} ({r.states} states), as in lake test",
       r.bad.isNone && r.seen == Tests.Hub.everySeen)]
   let live ← timed "live" fun _ => Tests.LiveWatch.report " (large)" (Tests.LiveWatch.check Tests.LiveWatch.largeScenarios)
+  let jobs ← timed "jobs contract" Tests.JobContract.large
   let lasso ← timed "lasso, bank" fun _ =>
     let transfers := Tests.Lasso.Bank.largeTransfers
     let r := Tests.Lasso.Bank.reliable transfers
     [(s!"lasso: in the bank with no faults and {transfers} transfers every credit in flight lands ({r.states} states)",
       r.ok)]
-  return bounds ++ fuzz ++ cores ++ election ++ hub ++ live ++ lasso
+  return bounds ++ fuzz ++ cores ++ election ++ hub ++ live ++ jobs ++ lasso
 
 end Tests.Large
