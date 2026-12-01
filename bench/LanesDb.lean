@@ -120,8 +120,9 @@ def main (args : List String) : IO UInt32 := do
       liveTables := if live then [benchCounts.table.name] else [] }
   let driver : Postgres.Typed.Driver Request (Option Int64) := { pool, handler }
   let calls : Calls program := { call := driver.call }
-  let arrive := if args.contains "arrive=cheap" then some fun r => pure (.ok r) else none
-  let server ← if live then
+  let arrive : Option (Http.Request → IO (Except Http.Response Http.Request)) :=
+    if args.contains "arrive=cheap" then some fun r => pure (.ok r) else none
+  let server : Http.Running ← if live then do
       match ← (Http.start db program).block with
       | .ok started => Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] } }) { config with arrive }
       | .error problems => throw (IO.userError s!"benchDb: {problems}")
