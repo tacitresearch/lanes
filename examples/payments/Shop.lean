@@ -12,8 +12,9 @@ The shop keeps its orders in PostgreSQL through the typed store (`Lanes/Db/`), a
 through a payment service (`Lanes.Payments`) from an outbox (`Lanes/Db/Jobs.lean`):
 
 - **Placing an order** is one transaction under the customer's idempotency key
-  (`Keys.once`): it adds the order and, in the same transaction, a charge to the outbox, the
-  job of the order's id under the key `charge-<order>`, or aborts. A request that arrives twice, or whose `COMMIT` was lost and that
+  (`Keys.once`): it adds the order and, in the same transaction, a charge to the outbox: the
+  job of the order's id, under the key `charge-<order>`, due at once. If the charge cannot be
+  added, the transaction aborts. A request that arrives twice, or whose `COMMIT` was lost and that
   runs again, places the order once; an order placed twice under two keys is refused the second
   time.
 - **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's run as the payment's
@@ -131,14 +132,14 @@ inductive Reply where
   | noted
   deriving DecidableEq, Repr, Hashable
 
-/-- Add the order and its charge, the job of the order's id, unless the order is there. A
-charge that cannot be added aborts the transaction. -/
+/-- Add the order and its charge, the job of the order's id due when it is placed, unless the
+order is there. A charge that cannot be added aborts the transaction. -/
 def add (now_ms order amount : Int64) : Txn Bool := do
   match ← orders.get [.int order] with
   | some _ => pure false
   | none =>
     if ← orders.insert { id := order, amount, status := .placed } then
-      match ← charges.enqueue order (chargeKey order) { order, amount, placed_ms := now_ms } 0 with
+      match ← charges.enqueue order (chargeKey order) { order, amount, placed_ms := now_ms } now_ms with
       | .added _ => pure true
       | .already _ => .abort "the order's charge is taken"
     else pure false

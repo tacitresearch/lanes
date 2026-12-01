@@ -337,8 +337,8 @@ def webTests : List (String × Bool) :=
 
 /-! ## As it is served, on PostgreSQL and a fake Stripe -/
 
-/-- The sequence `migrations/0001_shop.sql` creates, which no call draws from since a charge
-takes its order's id: dropped with the tables, so that the migration runs again. -/
+/-- The sequence `migrations/0001_shop.sql` creates, dropped with the tables so that the
+migration runs again. -/
 def ids : Postgres.Sql.Sequence := {}
 
 open Std.Async in
