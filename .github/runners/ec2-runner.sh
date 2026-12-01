@@ -65,6 +65,8 @@ ELAN_SHA256_X86_64=0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d03
 ELAN_SHA256_AARCH64=45cde3006f82f98804c94cf2ca4949d117060a5f3cc8afa62f523759947ee21f
 SHARED=$BASE/shared
 API=https://api.github.com
+# GitHub answers a download now and then with status 618, which curl does not retry by itself.
+RETRY="--retry 5 --retry-all-errors --retry-delay 10"
 
 say() { echo "ec2-runner: $*" >&2; }
 die() { say "$*"; exit 1; }
@@ -102,7 +104,7 @@ fetch_runner() {
   if [ -z "$version" ] || [ -z "$sha" ]; then
     local release=latest
     [ -n "$version" ] && release="tags/v$version"
-    json=$(curl -fsSL "$API/repos/actions/runner/releases/$release")
+    json=$(curl -fsSL $RETRY "$API/repos/actions/runner/releases/$release")
     [ -n "$version" ] || version=$(release_version <<<"$json")
     [ -n "$sha" ] || sha=$(published_sha "$arch" <<<"$json")
   fi
@@ -110,7 +112,7 @@ fetch_runner() {
   file="actions-runner-linux-$arch-$version.tar.gz"
   mkdir -p "$dir"
   if ! [ -f "$dir/$file" ] || ! echo "$sha  $dir/$file" | sha256sum -c --status -; then
-    curl -fsSL -o "$dir/$file.part" \
+    curl -fsSL $RETRY -o "$dir/$file.part" \
       "https://github.com/actions/runner/releases/download/v$version/$file"
     if ! echo "$sha  $dir/$file.part" | sha256sum -c --status -; then
       rm -f "$dir/$file.part"
@@ -139,7 +141,7 @@ github_pat() {
 github_api() {
   local pat=$1 method=$2 path=$3
   # The header is read from a pipe, so that the token is in no command line.
-  curl -fsSL -X "$method" -H @<(printf 'Authorization: Bearer %s\n' "$pat") \
+  curl -fsSL $RETRY -X "$method" -H @<(printf 'Authorization: Bearer %s\n' "$pat") \
     -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$API$path"
 }
 
@@ -179,7 +181,7 @@ install_elan() {
       *) die "no elan for $(uname -m)" ;;
     esac
     tmp=$(mktemp -d)
-    curl -fsSL --retry 5 -o "$tmp/elan.tar.gz" \
+    curl -fsSL $RETRY -o "$tmp/elan.tar.gz" \
       "https://github.com/leanprover/elan/releases/download/$ELAN_VERSION/elan-$target.tar.gz"
     echo "$sha  $tmp/elan.tar.gz" | sha256sum -c --status - \
       || die "elan $ELAN_VERSION for $target does not have the SHA-256 $sha"
