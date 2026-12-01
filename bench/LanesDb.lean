@@ -6,7 +6,7 @@ import Lanes
 import Lanes.Services.Postgres
 
 /-! An application whose logic is a handler, as `examples/counter` is:
-`benchDb [port] [pool=N] [waiting=N] [cores=N] [io=N] [arrive=cheap] [offload=N]`, PostgreSQL
+`benchDb [port] [pool=N] [waiting=N] [cores=N] [arrive=cheap] [offload=N]`, PostgreSQL
 at `LANES_POSTGRES=host:port` as `scripts/postgres-test-server` makes it. Without
 `LANES_POSTGRES` it starts with no database, for `GET /` alone.
 

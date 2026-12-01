@@ -43,7 +43,7 @@ def Overflow.restart (o : Overflow) : IO Unit := do
 structure Config where
   /-- Cores; `0` is the machine's hardware threads. -/
   cores : Nat := 0
-  /-- Inputs from other threads that wait in one core's mailbox, at most. -/
+  /-- Inputs from other threads that wait in one core's mailbox, at most. At least one. -/
   inbox_max : Nat := 1024
   /-- Messages from other cores that wait in one core's mailbox, at most. -/
   mail_max : Nat := 65536
@@ -102,7 +102,8 @@ def Shared.new (sys : System σ) (config : Config) (home : σ.Id → Nat)
     (wakes : Array (BaseIO Unit)) : IO (Shared sys) := do
   let cores := max 1 wakes.size
   let plan : Plan σ :=
-    { home := (fun i => home i % cores), inbox_max := config.inbox_max, mail_max := config.mail_max }
+    { home := (fun i => home i % cores), inbox_max := max 1 config.inbox_max
+      mail_max := config.mail_max }
   let lanes ← wakes.mapM fun wake => do
     return ({ inbox := ← Mailbox.new plan.bounds wake, asks := ← IO.mkRef [], wake
               posted := ← IO.mkRef 0, drained := ← IO.mkRef 0, timers := ← IO.mkRef 0

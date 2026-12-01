@@ -26,8 +26,7 @@ the inbox of the receiver's core, a `Mailbox.Box` that any thread posts to and i
 - What the step sent to actors of its own core is in their mailboxes when the step is done.
 - What it sent to other cores the core posts, one message at a time and in order, to the
   inbox of each receiver's core, before it steps again. A message that finds `mail_max` in the
-  inbox is not posted (`Mailbox.post` overflows): the process restarts, as it does today past
-  `mailCapacity` (rule 3.8).
+  inbox is not posted (`Mailbox.post` overflows): the process restarts (rule 3.8).
 - A core drains its inbox into its actors' mailboxes, oldest first, all at once.
 - An input comes to any core. For an actor of another core it goes through that core's
   inbox, and is refused while `inbox_max` inputs wait there. It arrives, as the semantics

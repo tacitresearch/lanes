@@ -111,7 +111,8 @@ private def reloadOnHangup (reload : IO Unit) (hup : Signal.Waiter) (next : Asyn
     Async Unit := do
   let mut next := next
   repeat
-    match ← await (Task.map (Except.ok (ε := IO.Error)) next) with
+    let waited : Except IO.Error Int ← await (next : Task (Except IO.Error Int))
+    match waited with
     | .error _ => break
     | .ok _ =>
       match ← reload.toBaseIO with

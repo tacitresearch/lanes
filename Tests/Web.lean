@@ -53,12 +53,15 @@ def serveTest : Async (List (String × Bool)) := do
   let counting ← serveActors (Server.system counter) countBridge { port := 0 }
   let some countPort := counting.port | return [("web: the server reports its port", false)]
   discard <| fetch countPort "/bad"
-  discard <| Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch countPort "/")
+  let counted ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch countPort "/")
   let last ← fetch countPort "/"
   counting.stop
+  let counts := counted.toList.filterMap fun r => (((r.splitOn "\r\n\r\n").drop 1).headD "").toNat?
   return [
     ("web: the system is handed each request the gate admits once, and none it refuses",
       last.endsWith "51"),
+    ("web: each of fifty concurrent requests gets the answer to its own input, under an id of its own",
+      counts.mergeSort (· ≤ ·) == (List.range 50).map (· + 1)),
     ("web: a request is answered through the gate",
       ok.startsWith "HTTP/1.1 200" && ok.endsWith "ok"),
     ("web: a request the bridge refuses gets its response",

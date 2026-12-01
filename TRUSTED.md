@@ -43,6 +43,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
   whose wake is the loop's pipe. `Http.serveSystem` is `Http.serveActors`.
 - **Trusted:**
+  - *The gate.* Each core is one `Http.Front.World` with its own gate and ids: the gate does what
+    `Gate.Pending` decides, and only an input it admitted, decoded with the bridge's `decode`,
+    enters the system. A response the bridge reads from an output answers the request its id
+    names, once.
   - An admitted input goes to its actor's core by `Cores.Host.input`, on the thread of the core
     whose gate admitted it. One for an actor of that core arrives at once, with no bound but the
     gate's (`Cores.Step.input`, #554); one for another core is posted, and refused at
@@ -133,7 +137,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The server on loops
 
 `Lanes/Web/IO/Cores.lean`, 1291 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 128 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 131 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -166,6 +170,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
+  - *Prepare.* `Bridge.prepare` is applied to every request before it has an id or reaches
+    what stands behind the gate, a read included, so what it removes (a password, a cookie)
+    never enters the system.
   - *Pulls answered on the core.* A pull of a request that streams that `ServerConfig.pulled`
     answers is answered so on the core's thread, as the system's answer to it would be, and does
     not enter the gate. The function runs on the core's thread, so it must not wait: the
@@ -988,9 +995,9 @@ against their RFCs' vectors and libpq's answers, not proved.
   restarting. An application's proofs cover a restart only if its environment allows restarts
   (`EnvModel.mayRestart`). Properties proved under a stronger model do not apply to a running
   system.
-- **Bounded mail.** The mail between actors is bounded as a whole, not for each mailbox. No
-  input is taken while `mailHighWater` messages wait, and past `mailCapacity` the process
-  restarts by default.
+- **Bounded mail.** The mail between actors is bounded a core at a time: past
+  `Cores.Config.mail_max` messages waiting for one core, the process restarts by default
+  (`Cores.Overflow.restart`).
 - **Cryptography.**
   - Tested, not proved: that the references in `Lanes/Lib/Crypto/Sha256.lean`,
     `Lanes/Lib/Crypto/Hmac.lean` and `Lanes/Lib/Crypto/ChaCha20Poly1305.lean`, and

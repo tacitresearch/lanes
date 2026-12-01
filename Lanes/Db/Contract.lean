@@ -12,8 +12,8 @@ public import Lanes.Db.Model
 
 namespace Lanes.Db
 
-/-- Who calls a store: one of the callers of one process, such as a core's gate, the relay of a
-server on tasks, or a worker. A process that starts again is another process. -/
+/-- Who calls a store: one of the callers of one process, such as a core's gate or a
+worker. A process that starts again is another process. -/
 structure Caller where
   process : Nat
   index : Nat

@@ -185,8 +185,174 @@ def bootStops : IO (List (String × Bool)) := do
   return [("cores: an actor that stopped as it booted is stepped on its next input",
     idle.isSome && n == some 2 && replayed)]
 
+/-! Timers with nothing left to timing but lower bounds, a budget of zero, timers armed at boot,
+the step's context, and the parker the cores sleep on. -/
+
+open Tests.Systems (ClockMsg clockSig tickOutput) in
+/-- The state counts the ticks. -/
+abbrev clockSystem : System clockSig where
+  State _ := Nat
+  actor _ := {
+    init := 0
+    step := fun s m => match m with
+      | .echo n => (s, [.emit n])
+      | .arm delay_ms => (s, [.after delay_ms .tick])
+      | .disarm => (s, [.cancel .tick])
+      | .tick => (s + 1, [.emit tickOutput])
+    recover := fun s => (s, []) }
+  accept x := ⟨(), x⟩
+
+def timerCancel : IO (List (String × Bool)) := do
+  let rt ← Cores.Runtime.start clockSystem { cores := 1 }
+  let t0 ← IO.monoMsNow
+  rt.input (.arm 60)
+  rt.idle (timers := true)
+  let fired ← IO.monoMsNow
+  rt.input (.arm 5000)
+  rt.input .disarm
+  rt.idle (timers := true)
+  let cancelled ← IO.monoMsNow
+  let afterCancel ← rt.state ()
+  let t1 ← IO.monoMsNow
+  rt.input (.arm 5000)
+  rt.input (.arm 90)
+  rt.idle (timers := true)
+  let rearmed ← IO.monoMsNow
+  let results := [
+    ("cores timer: it goes off no earlier than asked", fired - t0 ≥ 60 && afterCancel == 1),
+    ("cores timer: a cancelled timer is not waited for and never goes off",
+      cancelled - fired < 2500 && afterCancel == 1),
+    ("cores timer: arming again replaces the pending timer",
+      rearmed - t1 ≥ 90 && rearmed - t1 < 2500 && (← rt.state ()) == 2) ]
+  rt.stop
+  return results
+
+def budgetZero : IO (List (String × Bool)) := do
+  let rt ← Cores.Runtime.start clockSystem { cores := 1, budget := 0 }
+  rt.input (.arm 1)
+  let idle ← within 5000 (rt.idle (timers := true))
+  let ticks ← within 2000 (rt.state ())
+  rt.stop
+  return [("cores: a budget of zero still makes progress", idle.isSome && ticks == some 1)]
+
+def inboxZero : IO (List (String × Bool)) := do
+  let rt ← Cores.Runtime.start clockSystem { cores := 1, inbox_max := 0 }
+  let taken ← within 2000 (rt.input (.arm 1))
+  let ticked ← within 2000 (rt.idle (timers := true))
+  let ticks ← within 2000 (rt.state ())
+  rt.stop
+  return [("cores: an inbox of capacity zero still takes an input",
+    taken.isSome && ticked.isSome && ticks == some 1)]
+
+inductive BootTick where
+  | now
+  | again
+  | soon
+  | late
+  | gone
+  deriving DecidableEq, Repr, Hashable
+
+abbrev bootTimerSig : Signature where
+  Id := Unit
+  Msg _ := BootTick
+  In := Unit
+  Out := BootTick
+
+def bootAgain_ms : Nat := 40
+def bootSoon_ms : Nat := 80
+
+abbrev bootTimer : System bootTimerSig where
+  State _ := Unit
+  actor _ := { init := (), step := fun _ m => ((), [.emit m]),
+               recover := fun _ => ((), [.after 0 .now, .after 60000 .again,
+                 .after bootSoon_ms .soon, .after 60000 .late, .after bootAgain_ms .again,
+                 .after 0 .gone, .cancel .gone]) }
+  accept _ := ⟨(), .now⟩
+  boot := [()]
+
+/-- A timer armed as a boot actor recovers counts from the start, as one armed by a step does. -/
+def bootTimers : IO (List (String × Bool)) := do
+  let outputs ← IO.mkRef #[]
+  let t0 ← IO.monoMsNow
+  let rt ← Cores.Runtime.start bootTimer { cores := 1 } (onOutput := fun out => do
+    outputs.modify (·.push (out, (← IO.monoMsNow) - t0)))
+  IO.sleep 400
+  let seen ← outputs.get
+  rt.stop
+  let after (m : BootTick) (ms : Nat) := seen.all fun (m', at_ms) => m' != m || at_ms ≥ ms
+  return [
+    ("cores boot timer: one armed for now goes off, one for later and one armed again no earlier \
+      than asked",
+      seen.map (·.1) == #[.now, .again, .soon] && after .again bootAgain_ms
+        && after .soon bootSoon_ms),
+    ("cores boot timer: one armed for a minute has not gone off after 400 ms, nor has one cancelled",
+      !seen.any fun (m, _) => m == .late || m == .gone) ]
+
+abbrev ctxSig : Signature where
+  Id := Fin 2
+  Msg _ := Nat
+  In := Nat
+  Out := Nat × UInt64 × Bool
+
+/-- Actor 0 passes each input on to actor 1, on another core, which emits the time, the seed and
+whether the message is from actor 0. -/
+abbrev ctxSystem : System ctxSig where
+  State _ := Unit
+  actor i := {
+    init := ()
+    stepAt := fun ctx s n =>
+      if i = 0 then (s, [.send 1 n])
+      else (s, [.emit (ctx.now_ms, ctx.seed, ctx.src == .actor 0)]) }
+  accept x := ⟨0, x⟩
+
+def wallMs : IO Nat :=
+  return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat
+
+def context : IO (List (String × Bool)) := do
+  let outputs ← IO.mkRef #[]
+  let before ← wallMs
+  let rt ← Cores.Runtime.start ctxSystem { cores := 2, record := true } (home := fun i => i.val)
+    (onOutput := fun out => outputs.modify (·.push out))
+  for n in List.range 20 do rt.input n
+  rt.idle
+  let replayed := (← replay ctxSystem rt).isSome
+  rt.stop
+  let after ← wallMs
+  let outs ← outputs.get
+  return [
+    ("cores context: a step is told the wall clock's time",
+      outs.size == 20 && outs.all fun (now, _, _) => before ≤ now + 1000 && now ≤ after + 1000),
+    ("cores context: a step is told who sent its message",
+      outs.all fun (_, _, fromActor) => fromActor),
+    ("cores context: the seeds differ", (outs.map (·.2.1)).toList.eraseDups.length > 1),
+    ("cores context: the trace, with a tick before each step, is a run of the semantics",
+      replayed) ]
+
+/-- A parker: an `unpark` before the `park` is kept, a timed park ends, a task and an `Async`
+are waited for on one. -/
+def parker : IO (List (String × Bool)) := do
+  let p ← Parker.new
+  p.unpark
+  let t0 ← IO.monoMsNow
+  p.park
+  let kept := (← IO.monoMsNow) - t0 < 1000
+  let t1 ← IO.monoMsNow
+  p.parkAtMost 50
+  let timed := (← IO.monoMsNow) - t1
+  let later ← IO.asTask (do IO.sleep 30; return 7)
+  let waited ← Parker.wait later
+  let blocked ← Lanes.block (do Std.Async.sleep 20; return 8 : Std.Async.Async Nat)
+  let failed ← (Lanes.block (throw (IO.userError "no") : Std.Async.Async Nat)).toBaseIO
+  return [
+    ("parker: an unpark before the park is kept", kept),
+    ("parker: a park of at most 50 ms ends, and not long before", 40 ≤ timed && timed < 2000),
+    ("parker: a task is waited for on a parker", waited matches .ok 7),
+    ("parker: an Async is blocked on with a parker, its error thrown",
+      blocked == 8 && failed matches .error _) ]
+
 def live : IO (List (String × Bool)) := do
   return (← flood) ++ (← fan) ++ (← stops) ++ (← refusals) ++ (← timers) ++ (← restingTimer)
-    ++ (← handlerThrows) ++ (← bootStops)
+    ++ (← handlerThrows) ++ (← bootStops) ++ (← timerCancel) ++ (← budgetZero) ++ (← inboxZero) ++ (← bootTimers)
+    ++ (← context) ++ (← parker)
 
 end Tests.CoresActors

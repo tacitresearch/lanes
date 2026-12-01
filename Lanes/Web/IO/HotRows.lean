@@ -11,7 +11,7 @@ public import Lanes.Web.IO.Store
 /-!
 Hot rows served (issue #545): what `HotRows.State` decides, performed (rule 3.9). On loops a key
 belongs to the core `HotRows.owner` names, and a call for it, and its answer back, cross through
-the cores' mailboxes (`Lanes.Mailbox`); on tasks every key's state is one reference.
+the cores' mailboxes (`Lanes.Mailbox`).
 -/
 
 public section

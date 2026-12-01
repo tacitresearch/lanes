@@ -116,9 +116,17 @@ def loopbackTests : List (String × Bool) :=
 def body (response : String) : String :=
   ((response.splitOn "\r\n\r\n").drop 1).headD ""
 
+/-- The bank's bridge, but a request for the total, were it to enter the system, would move 5
+from account 0 to account 2. -/
+def trapped : Bridge (sig Acct) :=
+  { bridge with decode := fun id r =>
+      match r.path, parseAcct "0", parseAcct "2" with
+      | ["total"], some src, some dst => .ok (.transfer { req := id, src, dst, amount := 5 })
+      | _, _, _ => bridge.decode id r }
+
 /-- Balances and totals over a socket on two loops, the accounts on both cores. -/
 def loopsSocketTest : Async (List (String × Bool)) := do
-  let running ← serveActors bankSys bridge { port := 0, cores := 2 } (home := fun a => a.val)
+  let running ← serveActors bankSys trapped { port := 0, cores := 2 } (home := fun a => a.val)
     (view := view)
   let some port := running.port | return [("reads on loops: the server reports its port", false)]
   let before ← fetch port "/accounts/0"
@@ -129,6 +137,7 @@ def loopsSocketTest : Async (List (String × Bool)) := do
     if n % 4 == 0 then fetch port "/transfer" (method := "POST") (body := s!"src={n % 3}&dst={(n + 1) % 3}&amount=1")
     else fetch port "/total")
   let totals := (mixed.toList.zipIdx.filter (·.2 % 4 != 0)).map (body ·.1)
+  let final ← [0, 1, 2].mapM fun n => do return body (← fetch port s!"/accounts/{n}")
   running.stop
   let within := totals.length == 30 && totals.all fun t => t.toNat?.any fun n => 290 ≤ n && n ≤ 310
   unless within do IO.eprintln s!"reads on loops: the totals read beside the transfers: {totals}"
@@ -138,7 +147,10 @@ def loopsSocketTest : Async (List (String × Bool)) := do
       body before == "<span>100</span>" && moved.startsWith "HTTP/1.1 200"
         && body after == "<span>70</span>" && body total == "300"),
     ("reads on loops: a total read beside concurrent transfers is off by at most the transfers "
-        ++ "under way", within) ]
+        ++ "under way", within),
+    -- Of the ten transfers of 1, four leave account 0 for 1, three leave 1 for 2, three 2 for 0.
+    ("reads on loops: only the transfers enter the system",
+      final == ["<span>69</span>", "<span>131</span>", "<span>100</span>"]) ]
 
 /-! A read's deadline and bound, beside an actor held up by its output handler. -/
 

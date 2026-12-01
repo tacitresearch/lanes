@@ -635,7 +635,7 @@ theorem World.refines {events : List (World.Event Q A)} {w : World Q A}
       · rw [List.filterMap_append, hvis₁, hvis₂, List.filterMap_cons]
         cases World.Event.visible ev <;> rfl
 
-/-- A loop's part of a store's record is the part of the relay behind the gate on tasks. -/
+/-- A loop's part of a store's record is the part of the relay behind the gate in `Http.fronted`. -/
 theorem World.record_refines {events : List (World.Event Q A)} {w : World Q A}
     (hrun : ({} : World Q A).run bridge config events = some w) :
     ∃ (events' : List (Lanes.Event (frontedSig (Relay.sig Q A)))) (c : SysState _),
