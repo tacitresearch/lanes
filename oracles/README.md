@@ -131,7 +131,9 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Net/PublicSuffix.lean` | `oracles/publicsuffix` | The list's tests at the commit the rules are from, in `lake test` (`Tests/PublicSuffix.lean`) |
 | `Lanes/Lib/Net/PublicSuffix/List.lean` | | Data, not a format: the list's rules as `scripts/public-suffix-list.py` writes them |
 | `Lanes/Lib/Net/Url.lean` | `oracles/go/url` | |
-| `Lanes/Lib/Otlp/Basic.lean` | `oracles/opentelemetry` | Through the exports of `Lanes/Lib/Otlp/Trace.lean` |
+| `Lanes/Lib/Otlp/Basic.lean` | `oracles/opentelemetry` | Through the exports of `Lanes/Lib/Otlp/Trace.lean`, `Lanes/Lib/Otlp/Metrics.lean` and `Lanes/Lib/Otlp/Logs.lean` |
+| `Lanes/Lib/Otlp/Logs.lean` | `oracles/opentelemetry` | |
+| `Lanes/Lib/Otlp/Metrics.lean` | `oracles/opentelemetry` | |
 | `Lanes/Lib/Otlp/Trace.lean` | `oracles/opentelemetry` | |
 | `Lanes/Lib/Path.lean` | `oracles/go/path` | `clean` and `join` against `path.Clean` and `path.Join`; `under` has no counterpart in Go's `path` and is proved (`Path.under_names`) |
 | `Lanes/Lib/Pool.lean` | | Decisions, not a format: proved (`Pool.run_size`, `Pool.never_again`) and model-checked (`Tests/PostgresPool.lean`) |
