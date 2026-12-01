@@ -51,7 +51,7 @@ def requestJ : Request → Json
   | .expire k e => Json.mkObj [("op", "expire"), ("key", hexJ k), ("expiry", expiryJ (some e))]
   | .mget k more => Json.mkObj [("op", "mget"), ("keys", .arr ((k :: more).map hexJ).toArray)]
   | .publish c m => Json.mkObj [("op", "publish"), ("channel", hexJ c), ("message", hexJ m)]
-  | .countWindow k w => Json.mkObj [("op", "window"), ("key", hexJ k), ("window_ms", w)]
+  | .countWindow k w _ => Json.mkObj [("op", "window"), ("key", hexJ k), ("window_ms", w)]
   | .ping => Json.mkObj [("op", "ping")]
 
 def answerJ : Rpc.Reply Answer → Json
@@ -96,7 +96,9 @@ def request? (j : Json) : Option Request := do
   | "expire" => return .expire (← bytes? j "key") (← (← expiry? j))
   | "mget" => match ← keys? j with | k :: more => return .mget k more | [] => none
   | "publish" => return .publish (← bytes? j "channel") (← bytes? j "message")
-  | "window" => return .countWindow (← bytes? j "key") (← nat? j "window_ms")
+  | "window" =>
+    let w ← nat? j "window_ms"
+    if h : 0 < w then return .countWindow (← bytes? j "key") w h else none
   | "ping" => return .ping
   | _ => none
 
@@ -123,6 +125,7 @@ def eventJ : Lanes.Event sig → Option Json
       ("answer", match r with | .answer n => .str (toString n) | .unknown => "unknown")])
   | .input (In.delivered m) => some (Json.mkObj [("delivered", hexJ m.payload), ("channel", hexJ m.channel)])
   | .input In.gap => some (Json.mkObj [("gap", true)])
+  | .input In.opening => some (Json.mkObj [("opening", true)])
   | _ => none
 
 def event? (j : Json) : Option (Lanes.Event sig) :=
@@ -140,6 +143,7 @@ def event? (j : Json) : Option (Lanes.Event sig) :=
   else if let some m := bytes? j "delivered" then do
     return .input (In.delivered ⟨← bytes? j "channel", m⟩)
   else if (field? j "gap").isSome then some (.input In.gap)
+  else if (field? j "opening").isSome then some (.input In.opening)
   else none
 
 /-! ## The runs -/
@@ -157,7 +161,7 @@ def Log.exec (l : Log) (pool : Pool) (r : Request) (deadline_ms : Nat := 1000) :
     Async (Rpc.Reply Answer) := do
   let id ← l.next.modifyGet fun n => (n, n + 1)
   l.add (.output (Out.call ⟨id, deadline_ms, r⟩))
-  let reply := Pool.callReply r (← pool.exec deadline_ms r.command)
+  let reply := Pool.callReply r (← pool.exec deadline_ms r)
   l.add (.input (In.reply id reply))
   return reply
 
@@ -182,7 +186,7 @@ def commands (cfg : Client.Config) : Async (List (Lanes.Event sig) × Nat) := do
   x (.mget (b "c:a") [b "d:a", b "d:b"])
   x (.incrBy (b "n") 5); x (.incrBy (b "n") (-2)); x (.incrBy (b "d:a") 1)
   x (.set (b "s") (b "text") none .always); x (.incrBy (b "s") 1)
-  x (.countWindow (b "w") 60000); x (.countWindow (b "w") 60000)
+  x (.countWindow (b "w") 60000 (by decide)); x (.countWindow (b "w") 60000 (by decide))
   x (.expire (b "n") (.seconds 600)); x (.expire (b "nothing") (.ms 10))
   x (.del (b "d:a") [b "d:b", b "d:none"]); x (.del (b "c:a") []); x (.get (b "c:a")); x .ping
   x (.publish (b "nobody") (b "hi"))
@@ -206,7 +210,7 @@ def commands (cfg : Client.Config) : Async (List (Lanes.Event sig) × Nat) := do
   discard <| admin cfg ["CONFIG", "SET", "maxmemory", "4mb"]
   for i in [0:50] do x (.set (b s!"c:e:{i}") (b "first") none .always)
   let big := ByteArray.mk (Array.replicate 20000 120)
-  for i in [1:400] do discard <| pool.exec 1000 (Request.set (b s!"e:{i}") big none .always).command
+  for i in [1:400] do discard <| pool.exec 1000 (Request.set (b s!"e:{i}") big none .always)
   for i in [0:50] do x (.get (b s!"c:e:{i}"))
   discard <| admin cfg ["CONFIG", "SET", "maxmemory", "0"]
   let beforeReload := (← l.events.get).size
@@ -263,14 +267,15 @@ def channel := b "live"
 def pubsubRun (cfg : Client.Config) : Async (List (Lanes.Event sig)) := do
   let l ← Log.new
   let pool ← Pool.new cfg
-  let task ← (Subscriber.run cfg { channels := [channel], retry_ms := 50 } fun
+  let h ← Subscriber.start cfg { channels := [channel], retry_ms := 50 } fun
+    | .opening => l.add (.input In.opening)
     | .gap => l.add (.input In.gap)
-    | .message m => l.add (.input (In.delivered ⟨m.channel, m.payload⟩))).asTask
+    | .message m => l.add (.input (In.delivered ⟨m.channel, m.payload⟩))
   let publish (text : String) : Async Unit := do
     let id ← l.next.modifyGet fun n => (n, n + 1)
     let m : PubSub.Message ByteArray ByteArray := ⟨channel, b text⟩
     l.add (.output (Out.publish ⟨id, 1000, m⟩))
-    let reply : Rpc.Reply Nat := match ← pool.exec 1000 (Request.publish channel m.payload).command with
+    let reply : Rpc.Reply Nat := match ← pool.exec 1000 (Request.publish channel m.payload) with
       | .value (.int n) => .answer n.toNat
       | _ => .unknown
     l.add (.input (In.published id reply))
@@ -282,7 +287,7 @@ def pubsubRun (cfg : Client.Config) : Async (List (Lanes.Event sig)) := do
   IO.sleep 500
   for t in ["5", "6"] do publish t
   IO.sleep 200
-  IO.cancel task
+  h.stop
   return (← l.events.get).toList
 
 /-! ## The checks -/
@@ -323,9 +328,9 @@ def pubsubChecks (events : List (Lanes.Event sig)) : List (String × Bool) :=
   let delivered := events.filterMap fun | .input (In.delivered m) => some m.payload | _ => none
   let gaps := events.countP fun | .input In.gap => true | _ => false
   [("redis pubsub oracle: the run is one the pub/sub model allows", pubsub.allows events),
-    ("redis pubsub oracle: the subscriber said gap twice, and a message was lost across it",
+    ("redis pubsub oracle: the subscriber opened and said gap twice, and a message was lost across it",
       gaps == 2 && delivered == [b "1", b "2", b "3", b "5", b "6"]),
-    ("redis pubsub oracle: the model refuses the lost message told after the gap, and a message told twice",
+    ("redis pubsub oracle: the model refuses the lost message told after the opening, and a message told twice",
       !pubsub.allows (events ++ [.input (In.delivered ⟨channel, b "4"⟩)])
         && !pubsub.allows (events ++ [.input (In.delivered ⟨channel, b "6"⟩)]))]
 

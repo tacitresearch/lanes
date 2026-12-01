@@ -116,6 +116,13 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A request is judged at the time the server read it (`Request.arrived_ms`), not when its transaction runs, which can be later by its wait at the gate and in the store's queue. On loops the time is the core's wall clock, read once a turn.
 - limit: A wall clock the server cannot read gives a request the time `0`, at which a signed token that has expired still verifies and a row session is judged at its last use.
 
+## Observability
+
+- A `traceparent` written by `Trace.Parent.render` reads back as the same trace, span and flags, and a `tracestate` written by `Trace.State.render` within 8,192 characters as the same members; both read as OpenTelemetry's Python propagator 1.45.2 reads them, on generated cases, but for the difference `oracles/README.md` lists. proved: `Lanes.Trace.Parent.parse?_render`, `Lanes.Trace.State.parse?_render`. tested: `Tests/Oracle/TraceContext.lean`
+- `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar within the limits below. not proved
+- limit: A `traceparent` of more than 512 characters is refused, as OpenTelemetry's propagator refuses it, though a later version's extension may make a longer one well formed; the request then starts a trace of its own.
+- limit: A `tracestate` that is not well formed, has a key twice, more than 32 members or more than 8,192 characters is read as no members, and so is not passed on, as OpenTelemetry's propagator reads it.
+
 ## Pages, sessions and sign-in
 
 - A link printed from a route is matched by that route's handler. A link written by hand is not covered. proved: `Lanes.Http.dispatch_link`
@@ -247,11 +254,11 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The reader reads RESP as hiredis 1.3.0 does, each difference a known one, and a command's bytes are those hiredis writes. tested: `Tests/Redis/Resp.lean`, `oracles/hiredis`
 - The reader waits on every proper prefix of a value's bytes, and refuses a value nested past `depth_max`, an aggregate past `elements_max`, and a bulk string past `bulk_max_bytes` when it reads its length. tested: `Tests/Redis/Resp.lean`
 - A connection to Redis sends a command only once open, with fewer than `inflight_max` in flight, and refuses it otherwise; gives a reply to the oldest command in flight; and when it closes answers every command in flight `unknown`. proved: `Lanes.Redis.Conn.submit_sent`, `Lanes.Redis.Conn.submit_refused`, `Lanes.Redis.Conn.onValue_reply`, `Lanes.Redis.Conn.fail_answers`
-- A connection to Redis answers each command at most once, with its own reply in the order sent or `unknown`, and every command in flight by the time it closes. tested: `Tests/Redis/Client.lean`, pure, on 500 generated runs, and live
+- A connection to Redis answers each command at most once, with its own reply in the order sent or `unknown`, and every command in flight by the time it closes; a subscription takes its confirmations, and an error to it is its refusal, not another command's reply. tested: `Tests/Redis/Client.lean`, pure, on 500 generated runs, and live
 - A command whose deadline passes is answered `unknown` and its connection closed; a connection killed by the server answers `unknown`. tested: `Tests/Redis/Client.lean`, against `redis-server` with `DEBUG SLEEP` and `CLIENT KILL`. trusts: "The Redis client's IO"
-- A subscriber says `gap` each time its connection opens, and a message published while it was not subscribed is lost. tested: `Tests/Redis/Client.lean`, against `redis-server` with `CLIENT KILL`. trusts: "The Redis client's IO"
+- A subscriber says `opening` each time its connection opens and `gap` once its subscriptions are confirmed; a message published while it was not subscribed is lost; a refused subscription is retried with a delay that doubles; a connection silent past `quiet_ms` is asked, and closed if it has not answered within `answer_ms`. tested: `Tests/Redis/Client.lean`, against `redis-server` with `CLIENT KILL` and an ACL that refuses a channel, and the probe pure. trusts: "The Redis client's IO"
 - Redis and Valkey do only what the Redis model allows: a key may vanish when evicted or past its time to live, a write without an answer may land at any moment after, and a key may hold any value it ever may have held after a restart or a failover that lost writes. trusted: "Models of external services". tested: `Tests/Redis/Model.lean`, `oracles/redis/redis.jsonl`, each fault the run shows refused with it turned off
-- A message is told to a subscriber only if a publish sent it, and none whose publish was answered before the subscriber's last gap is told after it. proved: `Lanes.PubSub.delivered_sent`, `Lanes.PubSub.gap_answered`
+- A message is told to a subscriber only if a publish sent it, and none whose publish was answered before the subscriber's connection last opened is told after it. proved: `Lanes.PubSub.delivered_sent`, `Lanes.PubSub.opening_answered`
 - Redis's pub/sub does only what the pub/sub model allows: at most once, nothing kept for a subscriber not subscribed, and order on a channel between publishes that follow each other. trusted: "Models of external services". tested: `Tests/Redis/Model.lean`, `oracles/redis/redis-pubsub.jsonl`
 - limit: No run is recorded through a failover between Redis replicas; a restart from a snapshot (`DEBUG RELOAD NOSAVE`) stands in for one.
 - limit: The client speaks RESP3 only, through `HELLO 3`: Redis 6 or later, or Valkey.

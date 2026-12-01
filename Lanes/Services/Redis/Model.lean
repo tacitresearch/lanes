@@ -60,7 +60,7 @@ structure State where
   open_ : List (Nat × Request) := []
 
 def _root_.Lanes.Redis.Request.writes : Request → List ByteArray
-  | .set key .. | .incrBy key _ | .expire key _ | .countWindow key _ => [key]
+  | .set key .. | .incrBy key _ | .expire key _ | .countWindow key .. => [key]
   | .del key more => key :: more
   | .get _ | .mget .. | .publish .. | .ping => []
 
@@ -158,7 +158,7 @@ def State.landed (d : State) (call : Nat) (r : Request) : Answer → Option Stat
     | .incrBy key by_ =>
       if (d.possible cfg key).any (intOf · == some (n - by_)) then
         some (d.settle call r fun _ => [cellOf n]) else none
-    | .countWindow key _ =>
+    | .countWindow key .. =>
       if (d.possible cfg key).any (intOf · == some (n - 1)) then
         some (d.settle call r fun _ => [cellOf n]) else none
     | .publish .. => if 0 ≤ n then some d else none

@@ -42,8 +42,8 @@ lake exe lanes stats       # the total no file holds: trusted lines
   separated by commas, what a run must not skip for (`Testing.Need`: `postgres`,
   `postgres-tls`, `postgres-prepared`, `psql`, `openssl`, `go`, `python`, `network`, `redis`, or `all`):
   a skip for one of them is a failure, and so is a name that is none of them. An application
-  names its own need with `.own` and in its `report`. CI's `test` jobs require `openssl`, the
-  `rookery` job `postgres`, and the nightly `services.yml` the three of PostgreSQL, `psql` and
+  names its own need with `.own` and in its `report`. CI's `test` jobs require `openssl`, and
+  the `live` group `redis` too, the `rookery` job `postgres`, and the nightly `services.yml` the three of PostgreSQL, `psql` and
   `openssl`.
 - **Small bounds on every pull request, large bounds on a schedule.** Each example's `lake
   test` takes under a minute, and a pull request's CI under ten minutes. A model-checking

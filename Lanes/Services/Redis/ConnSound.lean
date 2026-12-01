@@ -21,32 +21,44 @@ variable (cfg : Config)
 
 theorem fail_answers (c : Conn) (why : Closing) :
     (c.fail why).1.queue = [] ∧ (c.fail why).1.phase = .closed ∧
-      ∀ id ∈ c.queue, Action.reply id .unknown ∈ (c.fail why).2 := by
+      ∀ id, Pending.command id ∈ c.queue → Action.reply id .unknown ∈ (c.fail why).2 := by
   refine ⟨rfl, rfl, fun id h => ?_⟩
-  simp only [fail, List.mem_append, List.mem_map]
-  exact .inl ⟨id, h, rfl⟩
+  simp only [fail, List.mem_append, List.mem_filterMap]
+  exact .inl ⟨_, h, rfl⟩
 
 /-- A reply to a command goes to the oldest in flight; any other reply to a command is the
 `unknown` of a connection that closes. -/
 theorem onValue_reply (c : Conn) (v : Value) {id : Nat} {r : Reply}
     (h : Action.reply id r ∈ (onValue cfg c v).2) :
-    (c.queue.head? = some id ∧ r = .value v) ∨ (id ∈ c.queue ∧ r = .unknown) := by
-  have hfail : ∀ why, Action.reply id r ∈ (c.fail why).2 → id ∈ c.queue ∧ r = .unknown := by
-    intro why h; simp only [fail, List.mem_append, List.mem_map, List.mem_singleton] at h
-    rcases h with ⟨a, ha, h⟩ | h <;> cases h; exact ⟨ha, rfl⟩
+    (c.queue.head? = some (.command id) ∧ r = .value v) ∨ (.command id ∈ c.queue ∧ r = .unknown) := by
+  have hfail : ∀ why, Action.reply id r ∈ (c.fail why).2 → .command id ∈ c.queue ∧ r = .unknown := by
+    intro why h; simp only [fail, List.mem_append, List.mem_filterMap, List.mem_singleton] at h
+    rcases h with ⟨a, ha, h⟩ | h
+    · cases a <;> simp at h; obtain ⟨rfl, rfl⟩ := h; exact ⟨ha, rfl⟩
+    · cases h
+  have hpush : ∀ items, Action.reply id r ∉ (onPush c items).2 := by
+    intro items; unfold onPush; split <;> (try split) <;> simp
   cases hp : c.phase <;> cases v <;> simp only [onValue, hp] at h <;>
     first
     | (simp at h; done)
+    | (exact absurd h (hpush _))
     | (right; exact hfail _ h)
     | (split at h <;> first | (simp at h; done) | (right; exact hfail _ h))
     | (rcases hq : c.queue with _ | ⟨x, xs⟩
        · right; simp only [hq] at h; exact hq ▸ hfail _ h
-       · left; simp only [hq, List.mem_singleton, Action.reply.injEq] at h
-         obtain ⟨rfl, rfl⟩ := h; simp)
+       · cases x with
+         | command i =>
+           left; simp only [hq, List.mem_singleton, Action.reply.injEq] at h
+           obtain ⟨rfl, rfl⟩ := h; simp
+         | subscription n =>
+           simp only [hq] at h
+           first
+           | (simp at h; done)
+           | (right; exact hq ▸ hfail _ h))
 
 theorem submit_sent (c : Conn) (id : Nat) (command : Command) (hready : c.phase = .ready)
     (hname : command ≠ []) (hroom : c.queue.length < cfg.inflight_max) :
-    submit cfg c id command = ({ c with queue := c.queue ++ [id] }, [.send (Command.encode command)]) := by
+    submit cfg c id command = ({ c with queue := c.queue ++ [.command id] }, [.send (Command.encode command)]) := by
   simp [submit, hready, List.isEmpty_iff, hname, Nat.not_le.mpr hroom]
 
 theorem submit_refused (c : Conn) (id : Nat) (command : Command)

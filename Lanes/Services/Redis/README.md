@@ -9,6 +9,7 @@ Status: **checked: model plus oracle**, for Redis 6 and later and for Valkey.
   `RespSound.lean` proves that the reader reads back what the encoder writes
   (`Redis.Value.read_encode`, `Redis.Value.read_encode_resp2`).
 - **Connection**: `Conn.lean`, pure: `HELLO 3` with `AUTH` and `SELECT` from `Conn.Config`,
+  subscriptions that wait for their confirmations or their refusal,
   replies matched to commands in order, at most `inflight_max` in flight, at most
   `buffer_max_bytes` of a reply not yet whole, pushes handed on, and every command in flight
   answered `unknown` when it closes (`ConnSound.lean`). The IO is `IO/Client.lean`: a socket, TLS when
@@ -17,11 +18,14 @@ Status: **checked: model plus oracle**, for Redis 6 and later and for Valkey.
   `EXPIRE` and `PEXPIRE`, `MGET`, `PUBLISH`, `PING`, and `countWindow`, a Lua script that counts a
   key up and gives it a time to live when it was not there, for rate limits. `Request.answer`
   names every shape of reply.
-- **Pool and adapter**: `IO/Pool.lean`, on `Lanes/Lib/Pool.lean`'s policy; `Pool.handler` runs
-  each `Rpc.Call` within its deadline and answers `unknown` when no reply came.
+- **Pool and adapter**: `IO/Pool.lean`, on `Lanes/Lib/Pool.lean`'s policy, which sends only
+  `Request`s; `Pool.handler` runs each `Rpc.Call` within its deadline, answers `unknown` when no
+  reply came and an error when the call was refused unsent.
 - **Pub/sub**: `Subscriber.lean`, pure, and `IO/Subscriber.lean`: a connection of its own,
-  opened again after a delay that doubles, which subscribes each time and says `gap`, since a
-  message published while it was not subscribed is lost.
+  opened again after a delay that doubles while it fails. Each time it opens it says `opening`
+  and subscribes, and once Redis confirms it says `gap`, since a message published while it was
+  not subscribed is lost. A silent connection is asked with `PING` and closed if it does not
+  answer. `Subscriber.start` gives a handle that stops it.
 - **Tests**: `Tests/Redis/Client.lean`, pure and against a `redis-server` of its own
   (`Testing.Need.redis`).
 - **Model**: `Model.lean`, of what Redis may answer the client's commands: a key may be evicted

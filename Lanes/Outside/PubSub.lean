@@ -12,17 +12,18 @@ public import Lanes.Outside.Rpc
 A broker as Redis's pub/sub gives one, or PostgreSQL's `NOTIFY`: a publish is a call, answered
 or not, and a subscriber is told each message on its channels as an event. The broker stores
 nothing, so a message reaches a subscriber at most once, and only one the subscriber was
-subscribed for when the broker took it. When the subscriber subscribes again after its
-connection closed, it says so (`gap`): a message whose publish was answered before then was
-taken before the new subscription, and is never told after it. A publish not yet answered may
-still be taken, and told. A message may always be lost.
+subscribed for when the broker took it. When the subscriber's connection opens again after it
+closed, it says so (`opening`) before it subscribes: a message whose publish was answered before
+then was taken before the new subscription, and is never told after it. A publish not yet
+answered may still be taken, and told. Once subscribed it says `gap`, its readers' hint to read
+again, which changes nothing here. A message may always be lost.
 
 Order holds on a channel between publishes that follow each other: once a message is told, none
 on its channel whose publish was answered before it was sent is told after it. Messages are told
 apart by their channel and payload; of two alike, the earlier still deliverable is taken.
 
 Proved: a message is told only if a publish sent it (`PubSub.delivered_sent`); a message whose
-publish was answered before a gap is not deliverable after it (`PubSub.gap_answered`).
+publish was answered before an opening is not deliverable after it (`PubSub.opening_answered`).
 -/
 
 @[expose] public section
@@ -36,7 +37,9 @@ structure Message (C M : Type) where
 
 inductive Event (C M : Type) where
   | delivered (m : Message C M)
-  /-- The subscriber subscribed again: what was taken before may have been lost. -/
+  /-- The subscriber's connection opened, before it subscribed. -/
+  | opening
+  /-- The subscriber is subscribed. -/
   | gap
   deriving DecidableEq, Repr, Hashable
 
@@ -84,8 +87,9 @@ def server : Rpc.Server (State C M) (Message C M) Nat (Event C M) where
   event d e :=
     match e with
     | .delivered m => (d.find m).map d.tell
-    | .gap => some { d with deliverable := d.deliverable.filter fun c =>
+    | .opening => some { d with deliverable := d.deliverable.filter fun c =>
         !(d.sent.any fun s => s.call = c ∧ s.answered) }
+    | .gap => some d
 
 theorem find_mem {d : State C M} {m : Message C M} {s : Sent C M} (h : d.find m = some s) :
     s ∈ d.sent ∧ s.message = m := by
@@ -124,13 +128,17 @@ theorem delivered_sent {σ : Signature} (port : Rpc.Port σ (Message C M) Nat (E
       rcases hm with rfl | hm
       · exact ⟨t, (find_mem ht).1, rfl⟩
       · exact hs m hm
+    | opening =>
+      simp only [server] at hevent
+      obtain rfl := Option.some.inj hevent
+      exact hs m hm
     | gap =>
       simp only [server] at hevent
       obtain rfl := Option.some.inj hevent
       exact hs m hm
 
-/-- After a gap, no message whose publish was answered before it is deliverable. -/
-theorem gap_answered {d d' : State C M} (h : server.event d .gap = some d') {s : Sent C M}
+/-- After an opening, no message whose publish was answered before it is deliverable. -/
+theorem opening_answered {d d' : State C M} (h : server.event d .opening = some d') {s : Sent C M}
     (hs : s ∈ d.sent) (ha : s.answered = true) : s.call ∉ d'.deliverable := by
   simp only [server, Option.some.injEq] at h
   subst h

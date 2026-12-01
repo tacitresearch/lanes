@@ -17,6 +17,7 @@ open Lanes Lanes.Redis
 inductive In where
   | reply (call : Nat) (reply : Rpc.Reply Answer)
   | delivered (m : PubSub.Message ByteArray ByteArray)
+  | opening
   | gap
   | published (call : Nat) (reply : Rpc.Reply Nat)
   deriving DecidableEq
@@ -95,7 +96,8 @@ def modelTests : List (String × Bool) :=
 def pubPort : Rpc.Port sig (PubSub.Message ByteArray ByteArray) Nat (PubSub.Event ByteArray ByteArray) where
   called | Out.publish c => some c | Out.call _ => none
   replied | In.published id r => some (id, r) | _ => none
-  notified | In.delivered m => some (.delivered m) | In.gap => some .gap | _ => none
+  notified | In.delivered m => some (.delivered m) | In.opening => some .opening | In.gap => some .gap
+    | _ => none
 
 def pubsub := Rpc.outside pubPort PubSub.server
 
@@ -106,6 +108,8 @@ def pub (id : Nat) (s : String) : Lanes.Event sig := .output (Out.publish ⟨id,
 def puback (id : Nat) : Lanes.Event sig := .input (In.published id (.answer 1))
 
 def got (s : String) : Lanes.Event sig := .input (In.delivered (msg s))
+
+def opening : Lanes.Event sig := .input In.opening
 
 def gap : Lanes.Event sig := .input In.gap
 
@@ -119,9 +123,12 @@ def pubsubTests : List (String × Bool) :=
     ("pubsub model: on a channel, a message is not told after one published after it was answered",
       !pubsub.allows [gap, pub 0 "a", puback 0, pub 1 "b", puback 1, got "b", got "a"]
         && pubsub.allows [gap, pub 0 "a", pub 1 "b", puback 0, puback 1, got "b", got "a"]),
-    ("pubsub model: after a gap, a message answered before it is not told; one not yet answered may be",
-      !pubsub.allows [gap, pub 0 "a", puback 0, gap, got "a"]
-        && pubsub.allows [gap, pub 0 "a", gap, puback 0, got "a"])]
+    ("pubsub model: after an opening, a message answered before it is not told; one not yet answered may be",
+      !pubsub.allows [opening, gap, pub 0 "a", puback 0, opening, gap, got "a"]
+        && pubsub.allows [opening, gap, pub 0 "a", opening, puback 0, gap, got "a"]),
+    ("pubsub model: a message answered after the opening and before the gap may be told after the gap",
+      pubsub.allows [opening, gap, pub 0 "a", opening, puback 0, gap, got "a"]
+        && pubsub.allows [opening, pub 0 "a", puback 0, gap, got "a"])]
 
 def tests : List (String × Bool) := modelTests ++ pubsubTests
 
