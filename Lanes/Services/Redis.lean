@@ -5,5 +5,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Redis.Resp
+public import Lanes.Services.Redis.Conn
+public import Lanes.Services.Redis.Request
+public import Lanes.Services.Redis.Subscriber
+public import Lanes.Services.Redis.IO.Client
+public import Lanes.Services.Redis.IO.Pool
+public import Lanes.Services.Redis.IO.Subscriber
 
 /-! Redis and Valkey (`Lanes/Services/Redis/README.md`). -/
