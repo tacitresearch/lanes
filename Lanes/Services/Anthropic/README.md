@@ -1,12 +1,16 @@
 # Anthropic
 
-Status: **types only**, for now: no call, no handler and no model of the service. Nothing here
-has run against the API. Its tests are `Tests/Anthropic.lean`.
+Status: **types only**, for now: the request, the reply and a reader of streams, but no call,
+no handler and no model of the service. Nothing here has run against the API. Its tests are
+`Tests/Anthropic.lean`.
 
 - **Types**: `Messages.lean`, the body of `POST /v1/messages` (`Request`) and of its reply
   (`Reply`), with JSON that reads back what it writes (`LawfulJson`). A field is named as the
   wire names it.
-- **Oracle**: Anthropic's Python SDK reads the same replies (`oracles/README.md`, "Anthropic").
+- **Streams**: `Stream.lean`, a streamed reply's server-sent events folded into the reply, or
+  into the error or the cut that ended the stream (`Outcome.ofBody`).
+- **Oracle**: Anthropic's Python SDK reads the same replies and accumulates the same streams
+  (`oracles/README.md`, "Anthropic").
 
 ## What a request can say
 
@@ -33,3 +37,26 @@ has run against the API. Its tests are `Tests/Anthropic.lean`.
   out (`Block.written`), and an assistant's turn sent back in a tool's loop is not edited.
 - `Block.text?` and `Block.toolUse?` read text and a tool's use in either form.
 - `stop_reason` is a string, since the service adds reasons.
+
+## What a stream is read as
+
+`fold` reads the events in order (`Outcome`):
+
+- `stopped`, with the reply, once `message_stop` came, and only then (`fold_stopped`).
+- `failed`, with the error's type and message, when an `error` event ended the stream. The
+  service sends one where it would answer a `529` before the stream began.
+- `cut`, with what had come of the reply, when the events ran out first. A block whose input had
+  begun to come is the block as it started.
+- Malformed (`.error`) when events come out of order (a delta or a stop after its block's stop,
+  a block started before the last one stopped, a `message_stop` with a block not stopped), a
+  delta names no block or is one its block does not take, or JSON does not read.
+
+A delta adds to its block, as a constructor or kept whole: text to text, thinking and its
+signature to thinking, a citation to text (which makes it a block kept whole), and pieces of
+JSON to a tool's or a server tool's input, read whole at the block's stop. An input that does not
+read as JSON, as one cut at `max_tokens`, is kept as the string that came. `ping`, whatever its
+data, a delta of a type this file does not name, and an event of another type are passed over.
+The counts of a `message_delta` are totals: each one given replaces the last, and one with no
+`usage` keeps them.
+
+The fold reads a whole body: tokens are not shown as they arrive.

@@ -149,8 +149,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1326 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 135 lines\
+`Lanes/Web/IO/Cores.lean`, 1331 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 137 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -275,21 +275,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 `Lanes/Web/IO/Ops.lean`, 161 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
-  other request on unchanged but for its `traceparent`, which names the server's span when
-  `OpsConfig.telemetry` is set. With nothing configured it returns what it was given, so a
+  other request on unchanged. With nothing configured it returns what it was given, so a
   system is the same with observability on as off.
-
-### The OpenTelemetry exporter
-
-`Lanes/Web/IO/Otel.lean`, 264 lines
-
-- **Trusted:** It sends what `Otlp.Batch.step` emits and tells it what came back, deciding
-  nothing. `record` and `log` put an item in a bounded inbox, a step of constant time under its
-  reference, or count it dropped, and never wait on the network; only the exporter's thread steps
-  the machine. Nothing runs and nothing is kept until `Exporter.start`. A secret of
-  `OTEL_EXPORTER_OTLP_HEADERS` is not written in a complaint.
-- **Tested:** `Tests/Otel.lean`, against a fake collector: the spans' links, the exports of
-  metrics and log records, a collector that refuses, and a queue that overflows.
 
 ### The clock adapter's handler
 
@@ -634,7 +621,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The Redis client's IO
 
 `Lanes/Services/Redis/IO/Client.lean`, 174 lines\
-`Lanes/Services/Redis/IO/Pool.lean`, 130 lines\
+`Lanes/Services/Redis/IO/Pool.lean`, 133 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 125 lines
 
 - **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
@@ -651,7 +638,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - TLS uses `Tls.Session.start`: the server's certificate must chain to the trust and be for
     `host`. From then on every byte goes through the session.
   - The pool numbers connections and clients from one counter, so no number is used twice (the
-    premise of `Pool.never_again`). A reply of `Pool.handler` that finds the inbox full is
+    premise of `Pool.never_again`). A connection is handed back whatever its command does, and
+    a command is not sent when checking out took the whole deadline. A reply of `Pool.handler` that finds the inbox full is
     dropped, which the model of a call allows as a lost one.
   - The subscriber's one task reads its connection, sends on it and tells it, so its TLS and its
     `Conn` have one thread. A read in progress is kept across the probe's sleeps, not started
@@ -668,7 +656,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL listener
 
-`Lanes/Services/Postgres/IO/Listen.lean`, 147 lines
+`Lanes/Services/Postgres/IO/Listen.lean`, 155 lines
 
 - **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
   waiter at each notification, and once it listens, since what was written while it did not
@@ -691,15 +679,18 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A hint between the waiter's arrival and its wait is not lost: it is read again once the
     waiter is set.
   - A stop while a session opens closes it: the session is kept before `stopped` is read.
+  - `heard` is told each notification's payload in the order the session read them, which is the
+    order their transactions committed, and `listening` is told once a `LISTEN` took effect,
+    before any notification of that session (`Tests/PostgresLiveStore.lean`).
 - **Not tested:** The probe over TLS: the live test of a path that dies runs in the clear. A notification that arrives
   with the session's close in one read is told, and the close found by the next read; no test
   sends the two together.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 275 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 582 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 102 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 302 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 585 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 145 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
@@ -740,6 +731,18 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     `unavailable`.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
+  - A live query's attempt sends `SELECT pg_current_snapshot()` with `BEGIN`, so its text is the
+    snapshot every later statement of the attempt reads at, since the attempt runs at
+    `REPEATABLE READ` or above (`Sql.isolation true`). A write's attempt sends what
+    `Live.announcement` makes of the changes its operations' answers give (`Op.changes`) as one
+    statement before `COMMIT`: `pg_notify` with `pg_current_xact_id()`, which PostgreSQL delivers
+    only if the transaction commits, after it does, and in commit order. A snapshot sees a
+    transaction exactly when its id is below `xmin`, or below `xmax` and not in progress
+    (`Tests/PostgresLiveStore.lean`).
+  - `Database.listen` reads the floor of `lost` with a session of the pool after `LISTEN` took
+    effect, so it sees every commit whose notification the session may have missed. It reads
+    on a task of its own until a snapshot reads or the listener stops, and tells no `lost`
+    without one.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.
@@ -772,7 +775,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 151 lines
+`Lanes/Web/IO/Store.lean`, 199 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -785,6 +788,34 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   with `modify`, which Lean makes atomic: a store's driver on a core writes that core's own
   (`Counts.part`), the offload threads of offloaded calls write one together, and `read` adds
   them.
+
+### Live routes served
+
+`Lanes/Web/IO/Live.lean`, 214 lines\
+`Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
+
+- **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
+  queue of at most `inbox_max`: the store's announcements, a stream's opening and watches, a
+  tick every `tick_ms` and up to `jitter_ms` more, a re-check every `recheck_ms`, and a stream
+  gone when it was not pulled for `lease_ms`. Each output waits for its stream's next pull,
+  which `Live.render` answers. A live query is answered in `arrive` by the store's
+  `Calls.watch`, with the headers of `docs/LIVE.md`.
+- **Trusted:**
+  - The machine's state is on its thread alone, and each input is one step.
+  - An announcement is sent blocking, so none is dropped for a full queue. A stream's opening, a
+    watch, a tick and a re-check are refused when it is full: an opening or a watch ends the
+    stream as `busy`, after `gone` is sent for it if it had opened; a tick waits for the next;
+    and a re-check is sent again at the next tick.
+  - An output is kept for a stream the runner holds, and dropped for one it has let go of; a
+    stream is held before the machine hears it opened, and let go of before `gone` is sent.
+  - The tokens' keys are the application's, the same on every instance (`docs/DEPLOY.md`).
+  - The browser runs `live.js` as written: it keeps the client's rules of `docs/LIVE.md`, which
+    `Tests/LiveWatch.lean` checks as a model, not as this script.
+- **Tested:** `Tests/LiveServe.lean`, on the store in memory and on PostgreSQL: the headers of a
+  live route, a write told on the stream and one to another row not told, a re-check, a token
+  not signed and too many tokens denied, the script served, and a start with no key refused.
+- **Not tested:** A full queue, a lease that ends, and `live.js` in a browser. A full queue
+  depends on how fast the machine's thread takes its inputs, which a test cannot fix.
 
 ### Hot rows served
 
@@ -804,7 +835,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 112 lines
+`Lanes/Web/IO/Memory.lean`, 188 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -821,6 +852,11 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     answered `unavailable` before it is stepped, so it changes nothing and draws no number.
   - `written` is given after each call that committed and is not one of its program's
     queries, so a waiter that reads with queries is not woken by its own reads.
+  - A commit that changed something is numbered, and announced with its changes, in the same
+    `modifyGet` as its call, so listeners hear commits in their order; a listener more than
+    `heard_max` behind hears `lost`. A listener stopped is taken out of the list, which holds
+    at most `listeners_max`. A live query reads the tables and the count of
+    commits at one `get`.
   - A call's order (`Handler.Ctx.order`) is its number plus one, and a call is numbered at its
     step, which is also its commit, so a call that began after another committed has the larger.
 - **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
@@ -1133,9 +1169,11 @@ against their RFCs' vectors and libpq's answers, not proved.
     lists, that an ETag names a part's content (an MD5, unless the bucket encrypts with KMS),
     and that a Complete sent again with the same listing is answered as the first. It is not
     tested against S3.
-  - The models `Queue`, `Cache`, `Clock.wall`, `Http.SharedCache` and `Throttle` assume
-    properties of SQS, Redis and memcached, the host's clock, RFC 9111 and a rate limit. None
-    is tested against a real system.
+  - The models `Queue`, `Clock.wall`, `Http.SharedCache` and `Throttle` assume properties of
+    SQS, the host's clock, RFC 9111 and a rate limit. None is tested against a real system.
+  - The Redis, cache and pub/sub models are checked against one `redis-server`, and one Valkey,
+    on one machine. A failover between replicas is not run: a restart from a snapshot stands in
+    for one. The cache model's leases are memcached's and are not checked against memcached.
 
 ## Trusted by tests, not by applications
 

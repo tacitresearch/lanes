@@ -77,6 +77,22 @@ actor to actor.
   is not the order they committed in. Each write wakes every instance's sequencer, and all but
   one find nothing or are tried again. Latency, with no backlog, is two commits and two wakes.
 
+## Live routes need one key on every instance
+
+A live route's token is signed by the instance that answered the route and verified by whichever
+instance takes the stream (`docs/LIVE.md`).
+
+- `App.Store.live.keys` comes from the secret store, the same on every instance, like a cookie's
+  key.
+- To rotate, put the new key first under a new id, and keep the old one after it under its own
+  id for a day (`Live.Options.token_s`): a token names the id of the key that signed it.
+- A stream's URL holds its tokens, up to 8 KB. A proxy in front needs a request line at least
+  that long (nginx's default `large_client_header_buffers` is 8 KB), and should keep the query
+  of `/_lanes/live` out of its access log: a token reveals what its route read (`docs/LIVE.md`).
+- On PostgreSQL each instance listens on a session of its own outside the pool, and each write to
+  a live table sends one `NOTIFY` before `COMMIT`, which takes a lock that serializes the commits
+  that notify.
+
 ## The image
 
 The binary links only the C library: build it with Lake in one stage, and copy it, with the
