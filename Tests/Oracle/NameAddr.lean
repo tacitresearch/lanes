@@ -204,10 +204,16 @@ def atBound (n : Nat) : List String :=
     "\"" ++ run (n - 11) 'é' ++ "\" <a@b.co>",
     padded n (", ".intercalate (List.replicate (n / 8) "a@b.co"))]
 
+-- The fastest of three runs: a busy machine slows a run, and never speeds one.
 def elapsedMicros (work : Unit → Bool) : IO (Bool × Nat) := do
-  let start ← IO.monoNanosNow
-  let right := work ()
-  return (right, ((← IO.monoNanosNow) - start) / 1000)
+  let mut right := true
+  let mut best := none
+  for _ in [0:3] do
+    let start ← IO.monoNanosNow
+    right := right && work ()
+    let took := ((← IO.monoNanosNow) - start) / 1000
+    best := some (min took (best.getD took))
+  return (right, best.getD 0)
 
 set_option compiler.extract_closed false in
 -- Run from `main`: a module's initialisation has a smaller stack than `main` and the tasks.

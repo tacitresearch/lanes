@@ -71,40 +71,40 @@ def costly (bytes : Nat) : List (String × String) :=
 
 @[noinline] def parses (text : String) : Bool := (parse text).isSome
 
-/-- Nanoseconds to parse `half` and `full`, each the fastest of fifteen runs taken in turn, so
+/-- Nanoseconds to parse `quarter` and `full`, each the fastest of 31 runs taken in turn, so
 that a busy machine slows both; `none` if a run refused its text. -/
-def costs (half full : String) : IO (Option (Nat × Nat)) := do
+def costs (quarter full : String) : IO (Option (Nat × Nat)) := do
   let mut best : Option (Nat × Nat) := none
-  for _ in [0:15] do
+  for _ in [0:31] do
     let t0 ← IO.monoNanosNow
-    let readHalf := parses half
+    let readQuarter := parses quarter
     let t1 ← IO.monoNanosNow
     let readFull := parses full
     let t2 ← IO.monoNanosNow
-    if !(readHalf && readFull) then return none
+    if !(readQuarter && readFull) then return none
     best := some (match best with
-      | some (h, f) => (min h (t1 - t0), min f (t2 - t1))
+      | some (q, f) => (min q (t1 - t0), min f (t2 - t1))
       | none => (t1 - t0, t2 - t1))
   return best
 
 def parseLimit_ms : Nat := 50
 
-/-- Rule 5.13: the time `parse` takes at `maxBytes`, and at half of it for the growth. A text of
-digits is a big number, whose arithmetic (GMP's) grows as Karatsuba's, about `n ^ 1.58`: twice the
-bytes take about three times as long. A quadratic parser takes four times, so the limit is three
-and a half. -/
+/-- Rule 5.13: the time `parse` takes at `maxBytes`, and at a quarter of it for the growth. A text
+of digits is a big number, whose arithmetic (GMP's) grows as Karatsuba's, about `n ^ 1.58`: four
+times the bytes take at most about nine times as long. A quadratic parser takes sixteen, so the limit
+is eleven, with room on both sides for a busy machine. -/
 def timeTests : IO (List (String × Bool)) := do
   let mut within := true
   let mut subquadratic := true
-  for ((name, half), (_, full)) in (costly (maxBytes / 2)).zip (costly maxBytes) do
-    let cost ← costs half full
-    let shown := cost.elim "refused" fun (h, f) => s!"{f / 1000} µs, {half.utf8ByteSize} bytes in {h / 1000} µs"
+  for ((name, quarter), (_, full)) in (costly (maxBytes / 4)).zip (costly maxBytes) do
+    let cost ← costs quarter full
+    let shown := cost.elim "refused" fun (q, f) => s!"{f / 1000} µs, {quarter.utf8ByteSize} bytes in {q / 1000} µs"
     IO.eprintln s!"float: {name}: {full.utf8ByteSize} bytes parse in {shown}"
     within := within && full.utf8ByteSize == maxBytes && (parse (full.push '9')).isNone
       && cost.any fun (_, f) => f ≤ parseLimit_ms * 1000000
-    subquadratic := subquadratic && cost.any fun (h, f) => 2 * f < 7 * h
+    subquadratic := subquadratic && cost.any fun (q, f) => f < 11 * q
   return [(s!"float: each costly text of maxBytes bytes is read within {parseLimit_ms} ms, and refused a byte longer", within),
-    ("float: a costly text of maxBytes bytes takes under three and a half times the time of one half as long", subquadratic)]
+    ("float: a costly text of maxBytes bytes takes under eleven times the time of one a quarter as long", subquadratic)]
 
 def tests : List (String × Bool) :=
   [ ("float: zero, one, a tenth and their signs",
