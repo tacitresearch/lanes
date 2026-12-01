@@ -147,7 +147,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1356 lines\
+`Lanes/Web/IO/Cores.lean`, 1360 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 138 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
@@ -270,7 +270,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 128 lines
+`Lanes/Web/IO/Ops.lean`, 161 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a

@@ -279,6 +279,11 @@ def Shared.sum (refs : Array (IO.Ref Nat)) : BaseIO Nat :=
 def Shared.held (shared : Shared) : BaseIO (Array Nat) :=
   shared.feeds.mapM (·.held)
 
+def Shared.probe (shared : Shared) : BaseIO Ops.Probe := do
+  return { stopping := (← shared.phase.get) != 0
+           connections := (← shared.held).sum
+           inflight := ← Shared.sum shared.inflight }
+
 /-- A request of a connection: the connection's socket, which use of that socket it is, the
 request's number on it, which answer it waits for, and what its client accepts. -/
 structure Who where
@@ -774,10 +779,8 @@ def answer (core : Core σ up) (who : Who) (response : Response) : BaseIO Unit :
   | .store => put core.slots who.socket .store
   | .free => pure ()
 
-def probe (core : Core σ up) : BaseIO Ops.Probe := do
-  return { stopping := (← core.shared.phase.get) != 0
-           connections := (← core.shared.held).sum
-           inflight := ← Shared.sum core.shared.inflight }
+def probe (core : Core σ up) : BaseIO Ops.Probe :=
+  core.shared.probe
 
 /-- The answer to a request whose work in IO threw. -/
 def unprepared : Response := .text "the request could not be prepared\n" 500
@@ -1252,6 +1255,7 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
   for _ in [0:if config.offloadThreads == 0 then cores else config.offloadThreads] do
     discard <| BaseIO.asTask (prio := .dedicated) (Cores.worker shared)
   let root ← Ops.new config.ops
+  if let some t := config.ops.telemetry then t.metrics (do root.metrics (← shared.probe))
   let mut threads := #[]
   let mut failure := none
   let mut starts := #[]
