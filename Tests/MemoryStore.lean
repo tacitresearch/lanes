@@ -125,17 +125,22 @@ def served : IO (List (String × Bool)) := do
   let store ← Memory.Database.new (begin := some at0) (counts := some counts)
   let .ok started ← (Http.start store program).block
     | return [("memory store: the program starts", false)]
-  let loops ← Http.serve (.store started asks) { port := 0, cores := 2 }
+  let family (name : String) : Metrics.Family := { name, help := name, series := .gauge [([], 1)] }
+  let loops ← Http.serve (.store started asks { metrics := pure [family "test_extra"] })
+    { port := 0, cores := 2
+      ops := { metricsPath := some "/metrics", metrics := pure [family "test_given"] } }
   let some onLoops := loops.port | return [("memory store: the server reports its port", false)]
   let addedOnLoops ← get onLoops "add"
   let readOnLoops ← get onLoops "read"
+  let (_, page) ← get onLoops "metrics"
   loops.stop.block
+  let at_ (name : String) : Nat := ((page.splitOn name).headD page).length
+  let ordered := page.length > 0 && at_ "test_given" < at_ "lanes_store_calls_total"
+    && at_ "lanes_store_calls_total" < at_ "test_extra" && at_ "test_extra" < page.length
   let .ok calls ← (Db.Store.start store program).block
     | return [("memory store: the program starts again for offload threads", false)]
-  let onOffload : Http.Started program :=
-    { calls, metrics := WebStore.metrics store
-      serve := Cores.serveCalls calls (.error "the test asks for offload threads") }
-  let offloaded ← Http.serve (.store onOffload asks) { port := 0, cores := 1 }
+  let offloaded ← Cores.serveCalls calls (.error "the test asks for offload threads") asks
+    { port := 0, cores := 1 }
   let some onThreads := offloaded.port | return [("memory store: the server reports its port", false)]
   let addedOnThreads ← get onThreads "add"
   let tally := (← counts.read).get "add"
@@ -150,9 +155,7 @@ def served : IO (List (String × Bool)) := do
     tick := pure ()
     wakeAt := pure none
     stop := pure () }
-  let byDriver : Http.Started program :=
-    { calls, metrics := pure [], serve := Cores.serveCalls calls (.ok { backend := recording }) }
-  let driven ← Http.serve (.store byDriver asks) { port := 0, cores := 1 }
+  let driven ← Cores.serveCalls calls (.ok { backend := recording }) asks { port := 0, cores := 1 }
   let some onDriver := driven.port | return [("memory store: the server reports its port", false)]
   discard <| get onDriver "add"
   driven.stop.block
@@ -163,6 +166,8 @@ def served : IO (List (String × Bool)) := do
       throughDriver),
     ("memory store: served on loops, a core each",
       loops.cores == 2 && loops.offloaded.isNone && addedOnLoops == (200, "1") && readOnLoops == (200, "1")),
+    ("memory store: the metrics page shows the configuration's families, the store's counts, then "
+        ++ "the application's", ordered),
     ("memory store: its calls served on offload threads are calls of the same store",
       offloaded.cores == 1 && offloaded.offloaded.isSome && addedOnThreads == (200, "2")),
     ("memory store: its counts are every core's and every offloaded call's",

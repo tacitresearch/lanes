@@ -100,8 +100,6 @@ structure Started {Q A : Type} [DecidableEq Q] [DecidableEq A] (p : Db.Program Q
   calls : Db.Calls p
   /-- The store's counts of the program's calls, for the metrics page. -/
   metrics : BaseIO (List Metrics.Family)
-  /-- Its calls go through hot rows. -/
-  hot : Bool := false
   /-- Serve the program's calls on loops, behind the gate `bridge` reads. -/
   serve : Bridge (Db.Relay.sig Q A) → ServerConfig → IO Running
 
@@ -145,8 +143,7 @@ the gate `bridge` reads: by the store's driver when it allows it, else on offloa
 metrics page shows the store's counts, then `opts.metrics`. -/
 def App.store {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
     (started : Started p) (bridge : Bridge (Db.Relay.sig Q A)) (opts : App.Store := {}) : App where
-  hot := started.hot
-  start config :=
+  run config :=
     let given := config.ops.metrics
     started.serve bridge { config with
       ops := { config.ops with metrics := return (← given) ++ (← started.metrics) ++ (← opts.metrics) } }

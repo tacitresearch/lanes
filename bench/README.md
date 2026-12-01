@@ -86,7 +86,7 @@ What the Lanes servers are given:
 - `CORES` is 0 by default, as many loops as the process has CPUs. `servers.sh` reads it, `K`
   and `SPIN` from the environment.
 - The database application has no `queries`, no `counts` and no access log (`LanesDb.lean`).
-- `lanes*` run whatever `Lanes.Http.serve` are on the commit
+- `lanes*` run whatever `Lanes.Http.serve` is on the commit
   measured.
 
 `<server>-x<N>` is N processes of a server, for any server: `lanes-x4`, `lanes-db-read-x16`.

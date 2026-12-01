@@ -78,14 +78,14 @@ instance {S : Type} [WebStore S] : WebStore (Undriven S) where
   metrics u := WebStore.metrics u.store
 
 def onStore {S : Type} [WebStore S] (store : S) (cores : Nat) (waiting_max : Nat := 8192) :
-    IO (Option ((Nat × Bool) × List (Nat × String) × (Nat × String))) := do
+    IO (Option ((Nat × Bool × Bool) × List (Nat × String) × (Nat × String))) := do
   let .ok started ← (Http.startHot store program (hot waiting_max)).block | return none
   let server ← Http.serve (.store started asks)
     { port := 0, cores, gate := { requestTimeout_ms := 5000 } }
   let some port := server.port | return none
   let answers ← burst port 16 20
   let count ← get port "count"
-  let served := (server.cores, server.offloaded.isSome)
+  let served := (server.cores, server.offloaded.isSome, server.hot)
   server.stop.block
   return some (served, answers, count)
 
@@ -124,12 +124,12 @@ def live : IO (List (String × Bool)) := do
   let here := sharing ++ [
     ("hot rows on two loops in memory: 320 requests at once for one row each commit with their own count",
       match memory with
-      | some (served, answers, count) => served == (2, false) && allApart answers count
+      | some (served, answers, count) => served == (2, false, true) && allApart answers count
       | none => false),
     ("hot rows on two loops, the store's calls on offload threads: 320 requests at once for one "
         ++ "row each commit with their own count",
       match undriven with
-      | some (served, answers, count) => served == (2, true) && allApart answers count
+      | some (served, answers, count) => served == (2, true, true) && allApart answers count
       | none => false),
     ("hot rows on two loops: every batch of a key runs on the core its hash names, calls from both cores",
       !held.isEmpty && held.all fun (core, _, keyed) => !keyed || core == HotRows.owner 2 ()),
@@ -150,7 +150,7 @@ def live : IO (List (String × Bool)) := do
   return here ++ [
     ("hot rows on two loops of postgres: 320 requests at once for one row each commit with their own count",
       match postgres with
-      | some (served, answers, count) => served == (2, false) && allApart answers count
+      | some (served, answers, count) => served == (2, false, true) && allApart answers count
       | none => false),
     ("hot rows on two loops of postgres: 321 requests ran in fewer transactions", decide (calls < 321)) ]
 

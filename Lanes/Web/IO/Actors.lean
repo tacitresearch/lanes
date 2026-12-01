@@ -55,22 +55,16 @@ structure App.Actors {σ : Signature} (sys : System σ) [Hashable σ.Id] where
   /-- A request it names is answered from a peek of its actors' states, and never enters. -/
   view : Request → Option (View sys) := fun _ => none
 
-private def run (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig)
+private def serveOn (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig)
     (opts : App.Actors sys) : IO Running :=
-  let cores := opts.cores
-  let home := opts.home
-  let onOutput := opts.onOutput
-  let answers_max := opts.answers_max
-  let onStart := opts.onStart
-  let view := opts.view
   serveWith bridge (config := config) (upgrade := opts.upgrade) fun wakes => do
-    let sh ← Lanes.Cores.Shared.new sys { cores with record := false } home wakes
-    onStart sh.offer
+    let sh ← Lanes.Cores.Shared.new sys { opts.cores with record := false } opts.home wakes
+    opts.onStart sh.offer
     let answers ← wakes.mapM fun wake =>
-      Mailbox.new (α := ReqId × Response) { inputs_max := answers_max, mail_max := 0 } wake
+      Mailbox.new (α := ReqId × Response) { inputs_max := opts.answers_max, mail_max := 0 } wake
     let (booted, armed, outputs, _) := Lanes.Cores.Runtime.boot sys sh.wall
     for out in outputs do
-      if (bridge.encode out).isNone then onOutput out
+      if (bridge.encode out).isNone then opts.onOutput out
     return fun place => do
       let deliver (out : σ.Out) : BaseIO Unit :=
         match bridge.encode out with
@@ -79,10 +73,10 @@ private def run (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
           else match answers[Cores.coreOf id]? with
             | some mb => discard <| mb.send .input (id, response)
             | none => pure ()
-        | none => onOutput out
+        | none => opts.onOutput out
       let some lane := sh.lane place.index
         | throw (IO.userError s!"lanes: core {place.index} has no lane")
-      let h ← Lanes.Cores.Runtime.host sh place.index cores.budget deliver lane
+      let h ← Lanes.Cores.Runtime.host sh place.index opts.cores.budget deliver lane
         booted armed
       let mine := answers[place.index]?
       return {
@@ -98,7 +92,7 @@ private def run (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
         stop := do
           sh.stopping.set true
           while (← sh.offering.get) != 0 do IO.sleep 0
-        read := fun request => (view request).map fun v id =>
+        read := fun request => (opts.view request).map fun v id =>
           sh.tryPeek v.reads (every := v.every) (asks_max := config.reads.maxPending) fun peek =>
             let response := match peek with
               | some p => v.respond p
@@ -111,6 +105,6 @@ private def run (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
 names: `bridge` turns a request into an input, and an output into a response. -/
 def App.actors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (opts : App.Actors sys := {}) :
     App where
-  start config := run sys bridge config opts
+  run config := serveOn sys bridge config opts
 
 end Lanes.Http

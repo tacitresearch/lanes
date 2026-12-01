@@ -261,8 +261,7 @@ def live : IO (List (String × Bool)) := do
   let calls : Db.Calls none_ := { call := driver.call }
   let toLoops := (Database.address cfg).map fun a =>
     ({ cores_max := some 1, backend := driver.backend a } : Http.Loops none_)
-  let byLoop : Http.Started none_ := { calls, metrics := pure [], serve := Cores.serveCalls calls toLoops }
-  let server ← Http.serve (.store byLoop gives) { port := 0, cores := 1 }
+  let server ← Cores.serveCalls calls toLoops gives { port := 0, cores := 1 }
   let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
   let onLoop ← get at_ "none"
   let servedNone := server.offloaded.isNone && server.cores == 1

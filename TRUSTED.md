@@ -38,7 +38,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 116 lines
+`Lanes/Web/IO/Actors.lean`, 110 lines
 
 - **Does:** `Http.App.actors` makes each loop's thread a core of "Actors on cores" too: a host
   whose wake is the loop's pipe.
@@ -143,7 +143,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1310 lines\
+`Lanes/Web/IO/Cores.lean`, 1313 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 135 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
@@ -695,7 +695,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 154 lines
+`Lanes/Web/IO/Store.lean`, 151 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -711,7 +711,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Hot rows served
 
-`Lanes/Web/IO/HotRows.lean`, 173 lines
+`Lanes/Web/IO/HotRows.lean`, 178 lines
 
 - **Trusted:** it performs each `HotRows.Act` that `HotRows.State.arrive` and
   `HotRows.State.finish` give, once, and steps a key's state only with what the store answered

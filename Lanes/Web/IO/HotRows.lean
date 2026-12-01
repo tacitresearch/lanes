@@ -47,7 +47,7 @@ store for `HotRows.program`. Each core has a mailbox of calls for the keys it ow
 answers for its gate, each of `maxPending`. A call another core's mailbox refuses is answered
 `failed unavailable`; an answer refused is dropped, and the gate answers its request `504` at its
 deadline. Returns once every core has started and the port is listened on. -/
-def Cores.serveHotRows [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
+private def hotRowsOn [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
     (bridge : Bridge (Relay.sig Q A)) {p : Program Q A} (cfg : HotRows.Config K p)
     (backend : Cores.Backend (List Q) (List A)) (config : ServerConfig) : IO Running :=
   serveWith bridge (config := config) fun wakes => do
@@ -132,13 +132,18 @@ def Cores.serveHotRows [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
         wakeAt := d.wakeAt
         stop := d.stop }
 
+/-- Serve a program's calls on loops, a core each, through hot rows (`hotRowsOn`). -/
+def Cores.serveHotRows [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
+    (bridge : Bridge (Relay.sig Q A)) {p : Program Q A} (cfg : HotRows.Config K p)
+    (backend : Cores.Backend (List Q) (List A)) (config : ServerConfig) : IO Running :=
+  return (← hotRowsOn bridge cfg backend config).withHotRows
+
 /-- Hot rows with a driver of one's own (`Cores.serveHotRows`): `backend` makes each core's
 store for `HotRows.program`. -/
 def App.hotBackend [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
     {p : Program Q A} (cfg : HotRows.Config K p) (backend : Cores.Backend (List Q) (List A))
     (bridge : Bridge (Relay.sig Q A)) : App where
-  hot := true
-  start := Cores.serveHotRows bridge cfg backend
+  run := Cores.serveHotRows bridge cfg backend
 
 /-- Start `program` with hot rows (`HotRows.Config`) on the store `main` chose: the store starts the
 program of batches (`HotRows.program`), and serves it on loops when the store allows it, on as
@@ -155,7 +160,7 @@ def startHot {S : Type} [WebStore S] [BEq K] [Hashable K] [DecidableEq Q] [Decid
   | .ok calls =>
     if let some notice := (Db.Store.lifetime store).notice then IO.eprintln notice
     let one : Calls program := { call := fun q => return HotRows.one (← calls.call [q]) }
-    return .ok { calls := one, metrics := WebStore.metrics store, hot := true
+    return .ok { calls := one, metrics := WebStore.metrics store
                  serve := fun bridge config => do
                    match WebStore.loops store batched with
                    | .ok l =>

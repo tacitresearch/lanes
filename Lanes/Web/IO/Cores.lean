@@ -75,6 +75,8 @@ structure Running where
   cores : Nat
   /-- Why its store's calls run on offload threads (`Http.Cores.offloaded`), if they do. -/
   offloaded : Option String := none
+  /-- Its store's calls go through hot rows. -/
+  hot : Bool := false
   /-- Readiness answers `503` from now on, while the server goes on serving. -/
   drain : BaseIO Unit
   /-- The requests taken and not yet answered. -/
@@ -104,6 +106,9 @@ def stopOnSignal (r : Running) (drain_ms : Nat) (listening : IO Unit := pure ())
 
 /-- The same server, its store's calls run on offload threads for `why`. -/
 def offloadedFor (r : Running) (why : String) : Running := { r with offloaded := some why }
+
+/-- The same server, its store's calls through hot rows. -/
+def withHotRows (r : Running) : Running := { r with hot := true }
 
 end Running
 
@@ -1280,17 +1285,15 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
 one of two owners of state: a system of actors (`App.actors`) or a program over a store, started
 first (`App.store`). `App.backend` and `App.hotBackend` give a driver of one's own. -/
 structure App where
-  /-- Its calls go through hot rows. -/
-  hot : Bool := false
   /-- Serve on loops. -/
-  start : ServerConfig → IO Running
+  run : ServerConfig → IO Running
 
 /-- Serve `app` on loops, a core each, and say on standard error where (`Ops.startNotice`).
 Returns once every core has started and the port is listened on, and throws if a core could not
 start. -/
 def serve (app : App) (config : ServerConfig := {}) : IO Running := do
-  let running ← app.start config
-  IO.eprintln (Ops.startNotice running.cores app.hot running.offloaded)
+  let running ← app.run config
+  IO.eprintln (Ops.startNotice running.cores running.hot running.offloaded)
   return running
 
 /-- Serve an application whose logic is a handler on loops, each core running the relay's calls on
@@ -1305,6 +1308,6 @@ def Cores.serveRelay {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Brid
 `backend` makes for it (`Cores.serveRelay`). -/
 def App.backend {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
     (backend : Cores.Backend Q A) : App where
-  start := Cores.serveRelay bridge backend
+  run := Cores.serveRelay bridge backend
 
 end Lanes.Http

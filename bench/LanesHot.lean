@@ -10,7 +10,7 @@ import Lanes.Services.Postgres
 `LANES_POSTGRES=host:port`. `GET /hot/<k>` adds one to key `k`'s counter and answers its new
 value. Every transaction is `SERIALIZABLE`.
 
-- `impl=loops`: the handler on loops (`Http.App.store` on `Postgres.Database`), a `get` and an
+- `impl=loops`: the handler on loops (`Http.Cores.serveCalls` on `Postgres.Database`), a `get` and an
   `upsert`.
 - `impl=offload`: the same handler on loops, each call on an offload thread
   (`Http.Cores.offloaded`, `Driver.call`).
@@ -216,9 +216,7 @@ def main (args : List String) : IO UInt32 := do
           backoffMax_ms := store.backoffMax_ms }
       let program : Program Request Int64 := { schema := [benchCounts.table], handler }
       let calls : Calls program := { call := store.call }
-      let started : Http.Started program :=
-        { calls, metrics := pure [], serve := Http.Cores.serveCalls calls (db.loops program) }
-      Http.serve (.store started bridge) config
+      Http.Cores.serveCalls calls (db.loops program) bridge config
     | "offload" => onOffload store.call
     | "lane" => onOffload (lane.call laneRun)
     | "inc" =>
