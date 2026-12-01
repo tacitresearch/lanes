@@ -234,6 +234,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 - A request to the Messages API reads back as it was written, and so does a reply. proved: `Lanes.Anthropic.Request.fromJson?_toJson`, `Lanes.Anthropic.Reply.fromJson?_toJson`. tested: `Tests/Anthropic.lean`
 - A reply is read as Anthropic's Python SDK reads it, on generated bodies, but where the SDK's types refuse a block or a stop reason its release does not name; a block of a type ours does not name is written back as it came. proved: `Lanes.Anthropic.Block.toJson_other`. tested: `Tests/Oracle/Anthropic.lean`
+- A streamed reply is read as a whole reply only when `message_stop` came; a stream cut short is read as cut, and one ended by an `error` event as failed. proved: `Lanes.Anthropic.fold_stopped`. tested: `Tests/Anthropic.lean`
+- A stream's events fold into the reply Anthropic's Python SDK accumulates from them, on generated streams, but that the SDK reads a cut stream as a reply and parses a tool's input cut short. tested: `Tests/Oracle/Anthropic.lean`
 - limit: Nothing of Anthropic is run against the API, and no reply is recorded from it.
 
 ## Stripe

@@ -1,12 +1,15 @@
 # Anthropic
 
-Status: **client only**, and only its types so far. Nothing here has run against the API. Its
+Status: **client only**, and only its types and its reader of streams so far. Nothing here has run against the API. Its
 tests are `Tests/Anthropic.lean`.
 
 - **Types**: `Messages.lean`, the body of `POST /v1/messages` (`Request`) and of its reply
   (`Reply`), with JSON that reads back what it writes (`LawfulJson`). A field is named as the
   wire names it.
-- **Oracle**: Anthropic's Python SDK reads the same replies (`oracles/README.md`, "Anthropic").
+- **Streams**: `Stream.lean`, a streamed reply's server-sent events folded into the reply, or
+  into the error or the cut that ended the stream (`Outcome.ofBody`).
+- **Oracle**: Anthropic's Python SDK reads the same replies and accumulates the same streams
+  (`oracles/README.md`, "Anthropic").
 
 ## What a request can say
 
@@ -27,3 +30,20 @@ tests are `Tests/Anthropic.lean`.
   the turn after a tool's use, and a block kept whole is written back as it came
   (`Block.toJson_other`).
 - `stop_reason` is a string, since the service adds reasons.
+
+## What a stream is read as
+
+`fold` reads the events in order (`Outcome`):
+
+- `stopped`, with the reply, once `message_stop` came, and only then (`fold_stopped`).
+- `failed`, with the error's type and message, when an `error` event ended the stream. The
+  service sends one where it would answer a `529` before the stream began.
+- `cut`, with what had come of the reply, when the events ran out first. A block whose input had
+  begun to come is the block as it started.
+- Malformed (`.error`) when events come out of order, a delta names no block, or JSON does not
+  read.
+
+A delta adds to its block: text to text, thinking and its signature to thinking, pieces of JSON
+to a tool's input, read whole at the block's stop. A delta its block does not take, a
+`citations_delta`, `ping` and an event of another type are passed over. The counts of a
+`message_delta` are totals: each one given replaces the last.

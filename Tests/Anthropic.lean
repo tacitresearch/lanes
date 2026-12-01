@@ -7,6 +7,8 @@ import Lanes.Services.Anthropic
 /-!
 The Messages API's JSON: the body a request is written as, and a reply read with the fields the
 service adds, a thinking block, a tool's use and a block of a type the reader does not name.
+Then streams folded into a reply: the documentation's examples of text and of a tool's use, a
+stream cut short, one ended by an error, one with CRLF, and streams out of order.
 -/
 
 namespace Tests.Anthropic
@@ -50,7 +52,7 @@ def replyText : String :=
 
 def reply? : Option Reply := (parsed replyText).bind fun j => (fromJson? j).toOption
 
-def tests : List (String × Bool) :=
+def jsonTests : List (String × Bool) :=
   [ ("anthropic json: a request is written with the wire's field names, an absent option left out",
       Json.compress (toJson hi)
         == "{\"max_tokens\":16,\"messages\":[{\"content\":[{\"text\":\"Hi\",\"type\":\"text\"}],"
@@ -84,5 +86,71 @@ def tests : List (String × Bool) :=
         ((parsed s).map fun j => (fromJson? j : Except String Block).toOption.isNone) == some true),
     ("anthropic json: a reply's text is its text blocks, in order",
       reply?.map Reply.text == some "Let me check.") ]
+
+def sseOf (events : List String) : String :=
+  String.join (events.map fun data =>
+    let type := ((Json.parse data).toOption.bind fun j => (j.getObjValD "type").getStr?.toOption).getD ""
+    "event: " ++ type ++ "\ndata: " ++ data ++ "\n\n")
+
+def start : String :=
+  "{\"type\": \"message_start\", \"message\": {\"id\": \"msg_1nZdL29xx5MUA1yADyHTEsnR8uuvGzszyY\", \"type\": \"message\", \"role\": \"assistant\", \"content\": [], \"model\": \"claude-opus-5-5\", \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 25, \"output_tokens\": 1}}}"
+
+def textStream : List String :=
+  [start,
+   "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}",
+   "{\"type\": \"ping\"}",
+   "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Hello\"}}",
+   "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"!\"}}",
+   "{\"type\": \"content_block_stop\", \"index\": 0}",
+   "{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\":null}, \"usage\": {\"output_tokens\": 15}}",
+   "{\"type\": \"message_stop\"}"]
+
+def toolStream : List String :=
+  [start,
+   "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01T1x1fJ34qAmk2tNTrN7Up6\",\"name\":\"get_weather\",\"input\":{}}}",
+   "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\"}}",
+   "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"location\\\":\"}}",
+   "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\" \\\"San Francisco, CA\\\"}\"}}",
+   "{\"type\":\"content_block_stop\",\"index\":0}",
+   "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":89}}",
+   "{\"type\":\"message_stop\"}"]
+
+def overloaded : String :=
+  "{\"type\": \"error\", \"error\": {\"type\": \"overloaded_error\", \"message\": \"Overloaded\"}}"
+
+def streamTests : List (String × Bool) :=
+  let hello : Reply :=
+    { id := "msg_1nZdL29xx5MUA1yADyHTEsnR8uuvGzszyY", model := "claude-opus-5-5", content := [.text "Hello!"]
+      stop_reason := some "end_turn", usage := { input_tokens := 25, output_tokens := 15 } }
+  let sofar : Reply := { hello with content := [.text "Hello"], stop_reason := none, usage := hello.usage }
+  let sofar := { sofar with usage := { input_tokens := 25, output_tokens := 1 } }
+  [ ("anthropic stream: the documentation's text stream folds into its reply, the counts the last totals",
+      (Outcome.ofBody (sseOf textStream)).toOption == some (.stopped hello)),
+    ("anthropic stream: a tool's input comes in pieces of JSON and is read whole at its block's stop",
+      match Outcome.ofBody (sseOf toolStream) with
+      | .ok (.stopped r) => r.content == [.tool_use "toolu_01T1x1fJ34qAmk2tNTrN7Up6" "get_weather"
+          (Json.mkObj [("location", "San Francisco, CA")])] && r.stop_reason == some "tool_use"
+      | _ => false),
+    ("anthropic stream: CRLF ends a line as LF does",
+      (Outcome.ofBody ((sseOf textStream).replace "\n" "\r\n")).toOption == some (.stopped hello)),
+    ("anthropic stream: cut before message_stop, it is cut, with the reply so far and no stop reason",
+      (Outcome.ofBody (sseOf (textStream.take 4))).toOption == some (.cut (some sofar))
+        && (Outcome.ofBody "").toOption == some (.cut none)
+        && (Outcome.ofBody (String.ofList ((sseOf textStream).toList.dropLast.dropLast.dropLast))).toOption == some (.cut (some { hello with stop_reason := some "end_turn" }))),
+    ("anthropic stream: an error event ends it as failed, before the message or within it",
+      (Outcome.ofBody (sseOf (textStream.take 3 ++ [overloaded]))).toOption == some (.failed "overloaded_error" "Overloaded")
+        && (Outcome.ofBody (sseOf [overloaded])).toOption == some (.failed "overloaded_error" "Overloaded")),
+    ("anthropic stream: an event of another type and a delta of another type are passed over",
+      (Outcome.ofBody (sseOf (textStream.take 2 ++ ["{\"type\":\"future_event\"}",
+          "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"citation\":{}}}"]
+          ++ textStream.drop 2))).toOption == some (.stopped hello)),
+    ("anthropic stream: out of order, or a delta for no block, or JSON that does not read, it is malformed",
+      [sseOf (textStream.drop 1), sseOf (textStream.take 1 ++ textStream.drop 3), sseOf (start :: textStream),
+        sseOf (textStream.take 1 ++ ["{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"]),
+        "event: ping\ndata: {not json\n\n",
+        sseOf (toolStream.take 2 ++ ["{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"a\"}}"]
+          ++ toolStream.drop 5)].all fun body => (Outcome.ofBody body).toOption.isNone) ]
+
+def tests : List (String × Bool) := jsonTests ++ streamTests
 
 end Tests.Anthropic

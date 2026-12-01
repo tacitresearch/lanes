@@ -220,7 +220,7 @@ the axiom gate that lists its theorems.
 - **AWS**: role credentials kept fresh by a pure machine, email through SES, SQS's calls, and
   CloudFront's signed URLs and cookies. `Lanes/Services/Aws/`, tests in `Tests/Aws/`. Gate:
   `Tests/Axioms/Services.lean`.
-- **Anthropic**: the Messages API's request and reply, as JSON. `Lanes/Services/Anthropic/`.
+- **Anthropic**: the Messages API's request and reply, as JSON, and a streamed reply folded into one. `Lanes/Services/Anthropic/`.
   Gate: `Tests/Axioms/Services.lean`.
 - **Stripe**: a client that makes a PaymentIntent under an idempotency key and reads its
   webhooks, with the payment model it is read by and a fake for tests.

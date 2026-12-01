@@ -19,6 +19,11 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Anthropic.Request.fromJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Anthropic.Request.fromJson?_toJson
 
+-- Lanes.Services.Anthropic.Stream
+
+/-- info: 'Lanes.Anthropic.fold_stopped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.fold_stopped
+
 -- Lanes.Services.Aws.CloudFrontSound
 
 /-- info: 'Aws.CloudFront.cannedPolicy_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/

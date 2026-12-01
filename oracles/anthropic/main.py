@@ -2,17 +2,26 @@
 body of a Messages API reply.
 
 Reads the cases `lanesOracle` writes, one JSON object per line ({"id", "op", "in": hex}), and
-answers one per line ({"id", "ok", "out"}). Ops: reply.
+answers one per line ({"id", "ok", "out"}). Ops: reply, stream.
 
 For reply, the input is the body of a reply. It is read with `Message.model_validate_json` in
 strict mode, and the answer is what was read: the id, the model, the stop reason and sequence,
 the four counts of tokens, and each block as its type and fields. A body the SDK refuses has no
 answer.
+
+For stream, the input is the body of a streamed reply. The SDK's client is given it as the answer
+of `client.messages.stream`, through an HTTP transport that sends nothing, and the events are
+read to the end. The answer is how the stream ended: `stop`, with the reply the SDK accumulated,
+once a `message_stop` came; `error`, with the error's type, when the SDK raised the stream's
+`error` event; or `cut`, with the reply so far or null, when the events ran out. A stream on
+which the SDK raised anything else has no answer.
 """
 
 import json
 import sys
 
+import anthropic
+import httpx2
 import pydantic
 from anthropic.types import Message
 
@@ -46,6 +55,28 @@ def reply(text):
         return False, None
 
 
+def stream(text):
+    def handler(request):
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=text.encode())
+    client = anthropic.Anthropic(api_key="k", max_retries=0,
+                                 http_client=httpx2.Client(transport=httpx2.MockTransport(handler)))
+    stopped = False
+    try:
+        with client.messages.stream(model="m", max_tokens=1, messages=[{"role": "user", "content": "x"}]) as s:
+            for event in s:
+                if event.type == "message_stop":
+                    stopped = True
+                    break
+            snapshot = s._current_snapshot_or_none()
+    except anthropic.APIStatusError as e:
+        body = e.body if isinstance(e.body, dict) else {}
+        return True, {"end": "error", "type": body.get("error", {}).get("type")}
+    except Exception:
+        return False, None
+    reply = summary(snapshot) if snapshot is not None else None
+    return True, {"end": "stop" if stopped else "cut", "reply": reply}
+
+
 def main():
     out = sys.stdout
     with open(sys.argv[1], encoding="utf-8") as cases:
@@ -53,9 +84,10 @@ def main():
             if not line.strip():
                 continue
             c = json.loads(line)
-            if c["op"] != "reply":
+            if c["op"] not in ("reply", "stream"):
                 raise SystemExit("unknown op " + c["op"])
-            ok, answer = reply(bytes.fromhex(c["in"]).decode("utf-8"))
+            run = reply if c["op"] == "reply" else stream
+            ok, answer = run(bytes.fromhex(c["in"]).decode("utf-8"))
             row = {"id": c["id"], "ok": ok}
             if ok:
                 row["out"] = answer
