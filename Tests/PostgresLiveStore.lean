@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Services.Postgres
 import Tests.PostgresLive
+import Tests.LiveServe
 
 /-! The store's side of live routes on a real PostgreSQL: a live query's snapshot, a commit's one notification with its transaction id and changes, which a later snapshot sees and an earlier one does not, no notification for a table not named live, and the payload past its bound naming tables only. -/
 
@@ -157,5 +158,17 @@ def tests : List (String × Bool) :=
     ("postgres live: an announcement is made only of changes to live tables",
       Live.announcement ["u"] [{ table := "t", cells := [] }] == none
         && (Live.announcement ["t"] [{ table := "t", cells := [] }]).isSome)]
+
+def serveMigration : String × String :=
+  ("0001_lanes_live_notes.sql",
+    "CREATE TABLE lanes_live_notes (id bigint NOT NULL PRIMARY KEY, body text COLLATE \"C\" NOT NULL);\n")
+
+/-- `Tests.LiveServe`'s tests over HTTP, on PostgreSQL. -/
+def serve : IO (List (String × Bool)) := do
+  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live serve" .postgres
+  let cfg := config host port "lanes_trust" none
+  let errors ← (Typed.reset cfg Tests.LiveServe.program.schema [serveMigration.1] []).block
+  unless errors.isEmpty do return [(s!"postgres live serve: reset: {errors}", false)]
+  Tests.LiveServe.serving "postgres live serve" ({ pool := ← Pool.new cfg, migrations := [serveMigration] } : Database) 1500
 
 end Tests.PostgresLiveStore

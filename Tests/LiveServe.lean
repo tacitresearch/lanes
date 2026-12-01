@@ -11,7 +11,7 @@ namespace Tests.LiveServe
 open Lanes Lanes.Db Lanes.Http Std.Async
 
 def notes : TableOf (Int64 × String) where
-  table := { name := "notes", key := 1, columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
+  table := { name := "lanes_live_notes", key := 1, columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
   toRow p := [.int p.1, .text p.2]
   ofRow | [.int i, .text b] => some (i, b) | _ => none
   ofRow_toRow _ := rfl
@@ -32,7 +32,7 @@ def program : Program Req (Option (Int64 × String)) :=
   { schema := [notes.table], handler
     queries := fun | .read id => some ⟨readQ id, fun _ => rfl⟩ | .write .. => none
     live := fun | .read _ => true | .write .. => false
-    liveTables := ["notes"] }
+    liveTables := ["lanes_live_notes"] }
 
 def bridge : Bridge (Relay.sig Req (Option (Int64 × String))) where
   decode id request :=
@@ -63,14 +63,15 @@ def stream (port : UInt16) (tokens : List String) (enough : List Sse.Event → B
 def named (name : String) (es : List Sse.Event) : List String :=
   (es.filter (·.event == some name)).map (·.data)
 
-def live : IO (List (String × Bool)) := do
-  let store ← Memory.Database.new (begin := some ⟨0, by decide⟩)
-  let .ok started ← (Http.start store program).block | return [("live serve: the program starts", false)]
+/-- The tests on `store`, named after `label`, once `settle_ms` has let the first tick come. -/
+def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Nat) : IO (List (String × Bool)) := do
+  let .ok started ← (Http.start store program).block | return [(s!"{label}: the program starts", false)]
   let noKey ← (Http.serve (.store started bridge) { port := 0 }).toBaseIO
-  let running ← Http.serve (.store started bridge { live := { keys := [key] } }) { port := 0, poll_ms := 20 }
-  let some port := running.port | return [("live serve: the server listens", false)]
+  let running ← Http.serve (.store started bridge { live := { keys := [key], recheck_ms := 600000 } })
+    { port := 0, poll_ms := 20 }
+  let some port := running.port | return [(s!"{label}: the server listens", false)]
   -- The first tick after the start resyncs every watch, as after any loss.
-  IO.sleep 300
+  IO.sleep settle_ms.toUInt32
   discard <| get port ["write", "1", "a"]
   let first ← get port ["notes", "1"]
   let token := (first.header? Live.tokenHeader).getD ""
@@ -88,26 +89,38 @@ def live : IO (List (String × Bool)) := do
   let many ← stream port (List.replicate (Live.watches_max + 1) token) (fun es => !(named "denied" es).isEmpty)
   let script ← get port Live.scriptPath
   running.stop.block
+  let rechecking ← Http.serve (.store started bridge { live := { keys := [key], recheck_ms := 200 } })
+    { port := 0, poll_ms := 20 }
+  let some port := rechecking.port | return [(s!"{label}: the server listens", false)]
+  IO.sleep settle_ms.toUInt32
+  let quiet := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
+  let rechecked ← stream port [quiet] (fun es => !(named "changed" es).isEmpty)
+  rechecking.stop.block
   return [
-    ("live serve: a program with live routes and no key is refused at start",
+    (s!"{label}: a program with live routes and no key is refused at start",
       match noKey with | .error e => (toString e).startsWith "live routes need a key" | .ok _ => false),
-    ("live serve: a live route answers with its version, its token, and lanes-rewatch 1 when unwatched",
-      first.status == 200 && first.header? "lanes-version" == some (Live.version (Version.ofCount 1))
+    (s!"{label}: a live route answers with its version, its token, and lanes-rewatch 1 when unwatched",
+      first.status == 200 && ((first.header? "lanes-version").bind Live.version?).isSome
         && !token.isEmpty && first.header? Live.rewatchHeader == some "1"),
-    ("live serve: fetched again under a token that covers what it read, lanes-rewatch is 0",
+    (s!"{label}: fetched again under a token that covers what it read, lanes-rewatch is 0",
       again.header? Live.rewatchHeader == some "0"),
-    ("live serve: a route the token does not name is watched again",
+    (s!"{label}: a route the token does not name is watched again",
       other.header? Live.rewatchHeader == some "1"),
-    ("live serve: the stream opens, and a write to what a route read is told as its index",
+    (s!"{label}: the stream opens, and a write to what a route read is told as its index",
       named "watching" told == ["1"] && named "changed" told == ["0"]),
-    ("live serve: a write to a row a route did not read is not told",
+    (s!"{label}: a write to a row a route did not read is not told",
       named "watching" untouched == ["1"] && named "changed" untouched == []),
-    ("live serve: a token the server's key did not sign is denied",
+    (s!"{label}: a watch nothing wrote to is told by a re-check, within recheck_ms",
+      named "changed" rechecked == ["0"]),
+    (s!"{label}: a token the server's key did not sign is denied",
       named "denied" forged == ["a token does not verify"]),
-    ("live serve: a stream naming more than watches_max routes is denied, not cut short",
+    (s!"{label}: a stream naming more than watches_max routes is denied, not cut short",
       (named "denied" many).length == 1 && (named "watching" many).isEmpty),
-    ("live serve: the client's script is served",
+    (s!"{label}: the client's script is served",
       script.status == 200 && script.header? "content-type" == some "text/javascript"
         && ((String.fromUTF8? script.body).getD "").startsWith "// The client of live routes")]
+
+def live : IO (List (String × Bool)) := do
+  serving "live serve" (← Memory.Database.new (begin := some ⟨0, by decide⟩)) 300
 
 end Tests.LiveServe
