@@ -302,6 +302,8 @@ def step (s : State) : In Q A W R → State × List (Eff Q A W R)
 def actor : (sig Q A W R).Actor () State where
   init := {}
   step := step cfg
+  -- A crash keeps the count of calls, so that a reply to a call before it answers no call after it.
+  recover s := ({ nextCall := s.nextCall }, [])
 
 abbrev system : System (sig Q A W R) where
   State _ := State
