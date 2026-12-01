@@ -49,7 +49,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/websockets` | websockets, its Sans-I/O protocol | 15.0.1 | `oracles/websockets/requirements.txt` | A WebSocket server's side of a connection: frames, fragments, control frames and close codes |
 | `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
 | `oracles/stripe` | Stripe's Python library, and stripe-mock | stripe 17.1.0; stripe-mock 0.206.0 | `oracles/stripe/requirements.txt`, `oracles/stripe/run.sh` | the Stripe client's request and its check of a webhook's signature (`oracles/stripe/main.py`); the requests stripe-mock took and refused |
-| `oracles/anthropic` | Anthropic's Python SDK, its types read with pydantic in strict mode | anthropic 2.15.0, pydantic 2.14.4 | `oracles/anthropic/requirements.txt` | the Messages API's reply, and the request against the SDK's type (`oracles/anthropic/main.py`) |
+| `oracles/anthropic` | Anthropic's Python SDK, its types read with pydantic in strict mode | anthropic 2.15.0, pydantic 2.14.4 | `oracles/anthropic/requirements.txt` | the Messages API's reply, the request against the SDK's type, and a streamed reply as the SDK's `messages.stream` accumulates it (`oracles/anthropic/main.py`) |
 | `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
 | `oracles/unicode` | Python's `str.casefold` and `unicodedata`; Unicode's `NormalizationTest.txt` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py`, `scripts/unicode-tables.py`, which writes the test file with the tables | Unicode's full case folding; the general category of every code point (`oracles/unicode/category.jsonl`); NFC and NFD (`oracles/unicode/normalize.jsonl`, `oracles/unicode/NormalizationTest.txt`); the forms of a mail address's separators under NFKD (`oracles/unicode/separators.jsonl`) |
 | `oracles/precis` | precis_i18n, and Python's `unicodedata` and `str.lower` | precis_i18n 1.1.0, the release whose tables are of Unicode 15.1.0; Python 3.13's standard library (`main.py` refuses another Unicode) | `oracles/precis/requirements.txt`, `oracles/precis/main.py` | PRECIS (RFC 8264, RFC 8265): the derived property, Bidi_Class, the properties the rules read and the mappings, of every code point (`oracles/precis/points.jsonl`); the contextual rules and the Bidi Rule (`oracles/precis/rules.jsonl`); the three profiles |
@@ -345,6 +345,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | --- | --- | --- |
 | `Lanes/Services/Anthropic.lean` | | Imports the modules below |
 | `Lanes/Services/Anthropic/Messages.lean` | `oracles/anthropic` | See "Anthropic" below |
+| `Lanes/Services/Anthropic/Stream.lean` | `oracles/anthropic` | See "Anthropic" below |
 | `Lanes/Services/Aws.lean` | | Imports the modules below |
 | `Lanes/Services/Aws/CloudFront.lean` | `oracles/botocore` | The policy and the whole link, signature included, against botocore's `CloudFrontSigner` |
 | `Lanes/Services/Aws/Imds.lean` | | Client only: tested against fakes of the metadata service (IMDSv2) and of a container's endpoint, written from AWS's documentation, run in `Tests/Aws/Imds.lean`; no emulator of either runs in CI |
@@ -400,6 +401,22 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 - Generated bodies have blocks of every type the SDK names, some with a field more than ours
   reads (`citations`, `caller`, a field of no type), which ours keeps whole and summarises by
   their type's fields.
+- **The SDK's stream** (the same package, op `stream`). A streamed reply's body is folded by
+  `Outcome.ofBody` and given to the SDK's `client.messages.stream` through an HTTP transport
+  that sends nothing. The answer is how the stream ended (`stop`, `error` or `cut`) and the reply
+  so far. Streams are generated from a reply's blocks, text cut into deltas and inputs into
+  pieces of JSON, with pings, events of another type and deltas the block does not take among
+  them; then some are cut short, at an event or within one, some ended by an `error` event, and
+  some written with CRLF. A stream the SDK raises on, other than by its `error` event, is one
+  ours finds malformed.
+- Each block is summarised by its type's fields: text with its count of citations, a tool's and
+  a server tool's use with their input.
+- Known: in a stream cut inside a tool's input, the SDK parses the JSON so far, and ours keeps
+  the input the block started with. A stopped input that does not read as JSON, as one cut at
+  `max_tokens`, the SDK parses as far as it can, and ours keeps as the string that came.
+- Known: the SDK passes over a delta its block does not take, which ours finds malformed; the
+  generator writes one in a block in nineteen. The SDK fails on a `message_delta` without
+  `usage`, as the API's documentation shows one, and ours keeps the counts.
 - Known: the SDK's types name the blocks and stop reasons of its release, and want `type` to be
   `message` and `role` to be `assistant`. Ours keeps a block of another type, reads any stop
   reason, and reads neither `type` nor `role`, so it reads a reply the SDK refuses. These are
