@@ -1,35 +1,40 @@
-import Chat.Web
-import Lanes.Services.Postgres
+import Chat.Serve
+import Chat.Store
 
 /-!
-`chat [--memory] [port]`: a chat room over WebSockets. Open `http://127.0.0.1:8080/` in two
-windows. With `--memory` its lines are in the store in memory, and reach the members of this
-process. Else they are in PostgreSQL, named by `DATABASE_URL` or libpq's variables
-(`Postgres.Client.fromEnv`), and reach the members of every instance on that database. Given
-neither, it refuses to start and says both (`Db.Choice.of`).
+`chat [--memory] [port]`: a chat room whose page stays current on a live route. Open
+`http://127.0.0.1:8080/` in two windows. With `--memory` its lines are in the store in memory, and
+reach the windows on this process. Else they are in PostgreSQL, named by `DATABASE_URL` or libpq's
+variables (`Postgres.Client.fromEnv`), and reach the windows on every instance on that database,
+which share the key in `CHAT_LIVE_KEY` (`docs/DEPLOY.md`). Given neither, it refuses to start and
+says both (`Db.Choice.of`).
 -/
 
-open Lanes Lanes.Db Chat Chat.Web Std.Async
+open Lanes Lanes.Db Chat Std.Async
 
-def serve (args : List String) (calls : Calls program) (wait : Nat → Async Bool) : IO UInt32 := do
+/-- The key the room's tokens are signed with: `CHAT_LIVE_KEY`, or one drawn now, which only this
+process verifies. -/
+def liveKey : IO Auth.Signer := do
+  match ← IO.getEnv "CHAT_LIVE_KEY" with
+  | some k => return ⟨0, Hmac.Key.of k.toUTF8⟩
+  | none =>
+    IO.eprintln "chat: CHAT_LIVE_KEY is not set: a key drawn now signs the live tokens, which only this process verifies"
+    return ⟨0, Hmac.Key.of (← IO.getRandomBytes 32)⟩
+
+def run {S : Type} [Http.WebStore S] (store : S) (args : List String) (wait : Nat → Async Bool)
+    (after : Async Unit := pure ()) : IO UInt32 := do
   let port := (args.head? >>= String.toNat?).getD 8080
-  let offer ← IO.mkRef (none : Option (Request → BaseIO Bool))
-  let wired ← Serve.wire {} {} calls wait fun x => do
-    match ← offer.get with
-    | some give => give x
-    | none => pure false
-  let app : Http.App := .actors (system {}) bridge
-    { upgrade := some ws.upgrade, onOutput := wired.onOutput, onStart := (offer.set <| some ·) }
-  let server ← Http.serve app (serverConfig port.toUInt16)
-  IO.println s!"chat listening on http://127.0.0.1:{server.port.getD 0}"
-  (← IO.getStdout).flush
-  Lanes.block server.wait
-  return 0
-
-def refused (problems : List String) : IO UInt32 := do
-  IO.eprintln "chat: not started: the store is not ready, or its tables are not as declared:"
-  for p in problems do IO.eprintln s!"  {p}"
-  return 1
+  match ← (serve store [← liveKey] wait { port := port.toUInt16 }).block with
+  | .error problems =>
+    IO.eprintln "chat: not started: the store is not ready, or its tables are not as declared:"
+    for p in problems do IO.eprintln s!"  {p}"
+    return 1
+  | .ok server =>
+    IO.println s!"chat listening on http://127.0.0.1:{server.port.getD 0}"
+    (← IO.getStdout).flush
+    Lanes.block (server.stopOnSignal 10000)
+    Lanes.block after
+    return 0
 
 def main (args : List String) : IO UInt32 := do
   let conninfo := (← IO.getEnv "DATABASE_URL").getD ""
@@ -43,17 +48,12 @@ def main (args : List String) : IO UInt32 := do
     return 1
   | .ok (.memory, rest) =>
     let db ← Memory.Database.new
-    match ← (db.start program).block with
-    | .error problems => refused problems
-    | .ok calls => serve rest calls db.written.wait
+    run db rest db.written.wait
   | .ok (.database, rest) =>
     let client ← Postgres.Client.fromEnv conninfo
-    let some channel := Postgres.Listen.Channel.of? feed.name
-      | IO.eprintln s!"chat: not started: {feed.name} is not a channel"; return 1
+    let some ch := Postgres.Listen.Channel.of? channel
+      | IO.eprintln s!"chat: not started: {channel} is not a channel"; return 1
     let db : Postgres.Database :=
-      { pool := ← Postgres.Pool.new client, migrations := [migration], source := some (← Postgres.Typed.Source.new {}) }
-    match ← (db.start program).block with
-    | .error problems => refused problems
-    | .ok calls =>
-      let listener ← Postgres.Listen.start { client, channel, retry_ms := 1000 }
-      serve rest calls listener.wait
+      { pool := ← Postgres.Pool.new client, migrations := [migration], source := some (← Postgres.Typed.Source.new ids) }
+    let listener ← Postgres.Listen.start { client, channel := ch, retry_ms := 1000 }
+    run db rest listener.wait listener.stop

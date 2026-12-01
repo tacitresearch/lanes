@@ -7,17 +7,12 @@ module
 public import Lanes.Lib.Crypto.Native
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Encoding.Der
-public import Lanes.Lib.Encoding.Pem
 
 /-!
 Public keys that check signatures: RSA, and ECDSA on P-256. A key is written as the DER
 `SubjectPublicKeyInfo` OpenSSL reads (RFC 5280 §4.1.2.7, RFC 3279 §2.3.1, RFC 5480 §2), and an
 ECDSA signature, which JWS writes as `r ‖ s`, as the DER `ECDSA-Sig-Value` (RFC 3279 §2.2.3),
 so that the binding (`Lanes/Lib/Crypto/Verify.lean`) only hands them over.
-
-A key is also read back from the DER OpenSSL writes for it (`PublicKey.ofSpki?`), for the
-public half of a private key (`Lanes/Lib/Crypto/Sign.lean`), only when `spki` writes that DER
-again, and written as PEM for whoever checks its signatures.
 
 Which keys are accepted is decided here: an RSA modulus of 2048 to 8192 bits with an odd
 exponent above one, a P-256 point given in full. `Rsa.verifyReference` is RSASSA-PKCS1-v1_5
@@ -83,37 +78,6 @@ def derSignature (key : PublicKey) (sig : ByteArray) : Option ByteArray :=
       some (Der.sequence [.int (Bytes.toNat (sig.extract 0 32)),
         .int (Bytes.toNat (sig.extract 32 64))]).encode
     else none
-
-private def spkiFields (der : ByteArray) : Option PublicKey := do
-  let [algorithm, key] ← (Der.read? der).bind Der.sequence? | none
-  let bits ← Der.bits? key
-  if algorithm = p256Algorithm then
-    match bits.bytes with
-    | 0x04 :: point => some (.p256 ⟨(point.take 32).toArray⟩ ⟨(point.drop 32).toArray⟩)
-    | _ => none
-  else if algorithm = rsaAlgorithm then do
-    let [n, e] ← (Der.readList? bits.bytes).bind Der.sequence? | none
-    let n ← Der.nat? n
-    let e ← Der.nat? e
-    some (.rsa (Bytes.ofNat (Bytes.width n) n) (Bytes.ofNat (Bytes.width e) e))
-  else none
-
-/-- The key `der` names: one whose `spki` is `der` again (`ofSpki?_spki`). -/
-@[no_expose]
-def ofSpki? (der : ByteArray) : Option PublicKey := do
-  let key ← spkiFields der
-  if key.spki = der then some key else none
-
-theorem ofSpki?_spki {der : ByteArray} {key : PublicKey} (h : ofSpki? der = some key) :
-    key.spki = der := by
-  simp only [ofSpki?, bind, Option.bind_eq_some_iff] at h
-  obtain ⟨k, _, hk⟩ := h
-  split at hk
-  · cases hk; assumption
-  · cases hk
-
-/-- The key as a PEM `PUBLIC KEY`, as `openssl pkey -pubout` writes it. -/
-def pem (key : PublicKey) : String := Pem.write "PUBLIC KEY" key.spki
 
 end PublicKey
 

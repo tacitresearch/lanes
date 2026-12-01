@@ -27,16 +27,17 @@ instance : Nonempty Parker := ParkerImpl.property
 opaque Parker.new : BaseIO Parker
 
 @[extern "lanes_park"]
-opaque Parker.parkFor (p : @& Parker) (timed : Bool) (ms : UInt32) : BaseIO Unit
+opaque Parker.parkFor (p : @& Parker) (timed : Bool) (ms spin_us : UInt32) : BaseIO Unit
 
-/-- Sleep until `unpark`, or return at once if it was called since the last `park`. It may
-return early, so a caller checks what it waits for and parks again. -/
-def Parker.park (p : Parker) : BaseIO Unit :=
-  Parker.parkFor p false 0
+/-- Sleep until `unpark`, or return at once if it was called since the last `park`, polling for
+it for up to `spin_us` (at most a millisecond) before sleeping. It may return early, so a caller
+checks what it waits for and parks again. -/
+def Parker.park (p : Parker) (spin_us : Nat := 0) : BaseIO Unit :=
+  Parker.parkFor p false 0 (min spin_us 1000).toUInt32
 
-/-- `park`, for at most `ms` milliseconds. -/
-def Parker.parkAtMost (p : Parker) (ms : Nat) : BaseIO Unit :=
-  Parker.parkFor p true (min ms 3600000).toUInt32
+/-- `park`, for at most `ms` milliseconds, the spin included. -/
+def Parker.parkAtMost (p : Parker) (ms : Nat) (spin_us : Nat := 0) : BaseIO Unit :=
+  Parker.parkFor p true (min ms 3600000).toUInt32 (min spin_us 1000).toUInt32
 
 @[extern "lanes_unpark"]
 opaque Parker.unpark (p : @& Parker) : BaseIO Unit

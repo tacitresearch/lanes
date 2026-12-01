@@ -331,7 +331,7 @@ theorem take_eq_job {s s' : Slot sys i} {j : Job sys i} (h : s.take = (.job j, s
      ∨ (∃ msg due rest, j.work = .timeout msg ∧ s.mail.pop? = some (.timer msg due, rest)
         ∧ s.cell.up = true ∧ (msg, due) ∈ s.cell.timers ∧ s'.mail = rest ∧ s'.cell.up = true
         ∧ s'.cell.timers = s.cell.timers.eraseP (·.1 = msg))) := by
-  unfold take at h
+  unfold take takeWith at h
   split at h
   · cases h
   · next src msg rest hpop =>
@@ -354,7 +354,7 @@ theorem take_eq_job {s s' : Slot sys i} {j : Job sys i} (h : s.take = (.job j, s
 theorem take_eq_stale {s s' : Slot sys i} (h : s.take = (.stale, s')) :
     ∃ msg due, s.mail.toList = .timer msg due :: s'.mail.toList ∧ s'.cell = s.cell
       ∧ s'.status = s.status := by
-  unfold take at h
+  unfold take takeWith at h
   split at h
   · cases h
   · split at h <;> cases h
@@ -494,7 +494,7 @@ theorem step_event_of_head (henv : Reliable env) {i : σ.Id} {j : Job sys i} {s 
         hhead]
     · have hrun : (sys.actor i).stepAt { toMoment := m.abs.clock, src := .ofSrc src }
           (m.abs.state i) msg = (j.run m.clock) := by
-        simp [Job.run, hw, hstate, abs]
+        simp [Job.run, Job.runBy, hw, hstate, abs]
       rw [abs_commit, SysState.handle]
       obtain ⟨hset, -⟩ := Slot.put_settle now_ms (j.run m.clock) s { m.abs with net := m.abs.net.erase ⟨src, i, msg⟩ }
         (by simp [abs, htimers]) (by simp [abs, hup, hup']) henv
@@ -511,7 +511,7 @@ theorem step_event_of_head (henv : Reliable env) {i : σ.Id} {j : Job sys i} {s 
       simp only [SysState.hasMail, abs, List.any_eq_true, decide_eq_true_eq]
       exact ⟨_, hmem, rfl⟩
     · have hrun : (sys.actor i).recoverAt m.abs.clock (m.abs.state i) = (j.run m.clock) := by
-        simp [Job.run, hw, hstate, abs]
+        simp [Job.run, Job.runBy, hw, hstate, abs]
       rw [abs_commit, SysState.startActor]
       obtain ⟨hset, -⟩ := Slot.put_settle now_ms (j.run m.clock) s { m.abs with up := update m.abs.up i true }
         (by simp [abs, htimers]) (by simp [abs, hup']) henv
@@ -525,7 +525,7 @@ theorem step_event_of_head (henv : Reliable env) {i : σ.Id} {j : Job sys i} {s 
       exact ⟨(msg, due), hmem, rfl⟩
     · have hrun : (sys.actor i).stepAt { toMoment := m.abs.clock, src := .timer }
           (m.abs.state i) msg = (j.run m.clock) := by
-        simp [Job.run, hw, hstate, abs]
+        simp [Job.run, Job.runBy, hw, hstate, abs]
       rw [abs_commit, SysState.handle]
       obtain ⟨hset, -⟩ := Slot.put_settle now_ms (j.run m.clock) s
         { m.abs with timers := update m.abs.timers i ((m.abs.timers i).erase msg) }
@@ -576,15 +576,15 @@ theorem take_push {s : Slot sys i} (x : Item σ i) (hst : s.status ≠ .idle)
       cases a with
       | msg src m =>
         by_cases hup : s.cell.up = true
-        · simp only [take, hpop, hpop', hup, ite_true]
+        · simp only [take, takeWith, hpop, hpop', hup, ite_true]
           exact ⟨by simp, by simp [Same, push, hst, hrest]⟩
-        · simp only [take, hpop, hpop', hup, Bool.false_eq_true, ite_false]
+        · simp only [take, takeWith, hpop, hpop', hup, Bool.false_eq_true, ite_false]
           exact ⟨by simp, by simp [Same, push, hst]⟩
       | timer m due =>
         by_cases hok : (s.cell.up && s.cell.timers.contains (m, due)) = true
-        · simp only [take, hpop, hpop', hok, ite_true]
+        · simp only [take, takeWith, hpop, hpop', hok, ite_true]
           exact ⟨by simp, by simp [Same, push, hst, hrest]⟩
-        · simp only [take, hpop, hpop', hok, Bool.false_eq_true, ite_false]
+        · simp only [take, takeWith, hpop, hpop', hok, Bool.false_eq_true, ite_false]
           exact ⟨by simp, by simp [Same, push, hst, hrest]⟩
 
 theorem perform_fold_mail (now_ms : Nat) (effs : List (Effect σ i)) :

@@ -55,7 +55,7 @@ lake exe lanes stats       # the total no file holds: trusted lines
 - `lake exe lanesCheck --large` (`Tests/Large.lean`, nightly in `.github/workflows/large.yml`)
   runs the large versions of checks and measures each default bound of `Tests/Bounds.lean`: a
   case at it, one past it, and time linear up to it. `scripts/bounds.py` fails on a bound no test
-  names. A new large version goes in `Tests/Large.lean`.
+  names, on every pull request and nightly. A new large version goes in `Tests/Large.lean`.
 - Test programs print through `Lanes.Testing.report` (`Lanes/Testing/Run.lean`). A program
   exits 1 when a result failed and 2 when a model check passed but hit a bound, which is not a
   pass. `--json` (`lake test -- --json`, `lanes check --json`, `lanes lint --json`) prints one

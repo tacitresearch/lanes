@@ -10,6 +10,7 @@ import Lanes.Lib.Encoding.Base32
 import Lanes.Lib.Encoding.Utf16
 import Lanes.Lib.Encoding.Varint
 import Lanes.Lib.Encoding.Protobuf
+import Lanes.Lib.Otlp.Batch
 import Lanes.Lib.Encoding.QuotedPrintableSound
 import Lanes.Lib.Encoding.FloatSound
 import Lanes.Lib.PathSound
@@ -195,9 +196,6 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Rsa.powMod_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Rsa.powMod_eq
-
-/-- info: 'Lanes.PublicKey.ofSpki?_spki' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.PublicKey.ofSpki?_spki
 
 -- Lanes.Lib.Encoding.Base32
 /-- info: 'Lanes.Base32.decode_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -446,6 +444,32 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Trace.State.parse_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Trace.State.parse_render
+
+-- Lanes.Lib.Otlp.Batch
+/-- info: 'Lanes.Otlp.Batch.step_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_bounded
+
+/-- info: 'Lanes.Otlp.Batch.step_send' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_send
+
+/-- info: 'Lanes.Otlp.Batch.step_counted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_counted
+
+/-- info: 'Lanes.Otlp.Batch.step_add_room' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_add_room
+
+/-- info: 'Lanes.Otlp.Batch.step_ok' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_ok
+
+/-- info: 'Lanes.Otlp.Batch.step_answered_other' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_answered_other
+
+-- Lanes.Lib.Otlp.Trace
+/-- info: 'Lanes.Otlp.Span.length_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Span.length_bounded
+
+/-- info: 'Lanes.Otlp.Span.name_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Span.name_bounded
 
 -- Lanes.Lib.Otlp.Metrics
 /-- info: 'Lanes.Otlp.runningSums_ofHistogram' depends on axioms: [propext, Classical.choice, Quot.sound] -/

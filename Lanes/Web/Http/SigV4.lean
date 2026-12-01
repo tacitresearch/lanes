@@ -49,7 +49,7 @@ def credentialsOf? (vars : Environment.Vars) : Option Credentials := do
            sessionToken := (vars.get "AWS_SESSION_TOKEN").map (⟨·⟩) }
 
 /-- Credentials as each call reads them: fixed, or kept fresh by something else, such as a
-provider that fetches a role's before they expire (`Aws.Credentials.Provider`). `none` when
+provider that fetches a role's before they expire (`Lanes.S3.Credentials.Provider`). `none` when
 there are none now. -/
 structure Source where
   /-- The credentials to sign with now, and when they expire, in milliseconds since the epoch,

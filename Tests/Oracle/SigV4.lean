@@ -8,8 +8,8 @@ import Lanes.Services.S3
 /-!
 `Lanes.SigV4.sign` against botocore's signers on generated requests: the `Authorization` header
 and `X-Amz-Date` each adds. A case is a request as JSON, unescaped: botocore's side writes the URL
-as botocore's serializers do, ours signs the `Request` it describes as `S3.call` and `Ses.call`
-do, with `x-amz-content-sha256` for S3.
+as botocore's serializers do, ours signs the `Request` it describes as `S3.call` does, with
+`x-amz-content-sha256` for S3, and as another service's call would, without it.
 -/
 
 namespace Tests.Oracle.SigV4
@@ -159,7 +159,7 @@ def spec? (c : Case) : Option Spec := (readSpec c.input).toOption
 
 /-- Services other than S3 escape the path twice and remove its dot segments and empty ones
 (botocore's `normalize_url_path`); ours signs a path as S3 does, which is the same for a path
-that needs neither, as `Ses.call`'s does not. -/
+that needs neither, as `sesDoc`'s does not. -/
 def normalizedPath (s : Spec) : Bool :=
   s.service != "s3" && s.path != [] && s.path != [""] &&
     s.path.any fun seg => encode seg != seg || seg == "." || seg == ".." || seg == ""
