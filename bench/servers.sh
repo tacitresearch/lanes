@@ -13,7 +13,8 @@ ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes lanes-handler lanes-han
 # last; -begin is the default with BEGIN sent with the first statement, which is what Lanes'
 # driver sends. POOL connections to PostgreSQL at most.
 DB_SERVERS=(go-db-read go-db-write go-db-contend go-db-read-exec go-db-write-exec
-  go-db-read-pipe go-db-write-pipe go-db-read-begin go-db-write-begin lanes-db-read lanes-db-write lanes-db-contend)
+  go-db-read-pipe go-db-write-pipe go-db-read-begin go-db-write-begin lanes-db-read lanes-db-write lanes-db-contend
+  lanes-db-read-live lanes-db-write-live)
 # The hot-row servers (issue #533) are hot-<impl>-<workload>: HOT_IMPLS below, each request adding
 # one to a key's counter at SERIALIZABLE; the workload says which key (server_load_args): one
 # key, eight, Zipf's law of exponent 1.1 over 1,024, or each connection its own.
@@ -61,6 +62,8 @@ server_argv() {
     lanes-handler-arrive) SERVER=("$bin/benchDb" "$port" "cores=$cores" arrive=cheap "offload=${OFFLOAD:-1}") ;;
     lanes-db-read|lanes-db-write|lanes-db-contend)
       SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" "cores=$cores") ;;
+    lanes-db-read-live|lanes-db-write-live)
+      SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" "cores=$cores" live) ;;
     go-db-read|go-db-write|go-db-contend) SERVER=(.build/db -port "$port" -pool "$pool") ;;
     go-db-read-exec|go-db-write-exec) SERVER=(.build/db -port "$port" -pool "$pool" -mode exec) ;;
     go-db-read-begin|go-db-write-begin) SERVER=(.build/db -port "$port" -pool "$pool" -begin) ;;

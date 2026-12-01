@@ -16,7 +16,7 @@ structure Config where
   conns_max : Nat := 10000
   watches_per_conn_max : Nat := 64
   watches_max : Nat := 10000
-  /-- Watches told each tick without a commit naming them; 0 reads as 1. -/
+  /-- Watches each `recheck` marks to be told without a commit naming them; 0 reads as 1. -/
   recheck_max : Nat := 16
   /-- Recent commits kept, so that a watch made after one of them is told at once. -/
   log_max : Nat := 256
@@ -24,8 +24,8 @@ structure Config where
 
 def Config.recheck (cfg : Config) : Nat := max 1 cfg.recheck_max
 
-/-- Ticks within which every watch is told, whatever commits were heard: the watches over
-`recheck` a tick, rounded up. -/
+/-- Re-checks within which every watch is told, whatever commits were heard: the watches over
+`recheck` a re-check, rounded up. -/
 def Config.interval (cfg : Config) : Nat := (cfg.watches_max + cfg.recheck - 1) / cfg.recheck
 
 /-- What a commit wrote meets what a query read (`W`, `R`); what a response's version saw of a
@@ -72,7 +72,10 @@ inductive In (C Q K V W R : Type) where
   /-- Notifications may have been lost, and `v` was read after: at the start, when the listener
   connected again, or when its inbox was full. -/
   | lost (v : V)
+  /-- Tell the watches marked, or every watch after a loss. -/
   | tick
+  /-- Mark the `recheck` watches least recently told, which the next tick tells. -/
+  | recheck
   deriving DecidableEq, Repr, Hashable
 
 inductive Out (C Q : Type) where
@@ -132,7 +135,7 @@ def tell (s : State C Q K V W R) (ws : List (Watch C Q R)) : List (Out C Q) :=
     else .changed c ((ws.filter (·.conn == c)).map (·.query))
 
 def tick (s : State C Q K V W R) : State C Q K V W R × List (Out C Q) :=
-  let ws := recheck cfg s.watches
+  let ws := s.watches
   let out := ws.filter (told s)
   ({ s with watches := ws.filter (!told s ·) ++ out.map ({ · with dirty := false }), lost := false },
     tell s out)
@@ -144,7 +147,8 @@ def step (s : State C Q K V W R) : In C Q K V W R → State C Q K V W R × List 
   | .gone c => ({ s with conns := s.conns.filter (· != c), watches := s.watches.filter (·.conn != c) }, [])
   | .commit k writes => (commit cfg fp s k writes, [])
   | .lost v => ({ s with lost := true, heardSince := some v }, [])
-  | .tick => tick cfg s
+  | .tick => tick s
+  | .recheck => ({ s with watches := recheck cfg s.watches }, [])
 
 def service : Service (In C Q K V W R) (Out C Q) (State C Q K V W R) where
   init := {}
