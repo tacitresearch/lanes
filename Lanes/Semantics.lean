@@ -9,13 +9,13 @@ public import Lanes.Semantics.FairJoin
 public import Lanes.Semantics.FairRuns
 public import Lanes.Semantics.Front
 public import Lanes.Semantics.History
+public import Lanes.Semantics.JobContract
 public import Lanes.Semantics.Link
 public import Lanes.Semantics.Lts
 public import Lanes.Semantics.Liveness
 public import Lanes.Semantics.Monitor
 public import Lanes.Semantics.MonitorSound
 public import Lanes.Semantics.Once
-public import Lanes.Semantics.Outbox
 public import Lanes.Semantics.Projection
 public import Lanes.Semantics.Refinement
 public import Lanes.Semantics.Relay

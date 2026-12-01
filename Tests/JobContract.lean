@@ -2,11 +2,11 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Semantics.Outbox
+import Lanes.Semantics.JobContract
 import Tests.Worker
 
 /-!
-The outbox's contract (`Lanes/Semantics/Outbox.lean`) checked on the worker beside the store's
+The contract of jobs (`Lanes/Semantics/JobContract.lean`) checked on the worker beside the store's
 model and a service that honours keys: a job committed at the start is attempted, or given up
 with its attempts spent. Until the last tick the worker may crash, in one check, or the store
 may lose answers, in the other; the service may answer an attempt or never. From the last tick
@@ -15,7 +15,7 @@ and no answer of the store is to come. The large version (`Tests/Large.lean`) st
 jobs, or with one and the application enqueueing another beside the worker.
 -/
 
-namespace Tests.Outbox
+namespace Tests.JobContract
 
 open Lanes Lanes.Db Lanes.Db.Jobs Tests.Worker
 
@@ -56,7 +56,7 @@ def steady (crash : Bool) (more : Nat) (w : W) : Bool :=
 def attemptedJob (w : W) (k : Int64) : Bool := w.driver.1.1.attempts.any (·.1 == k)
 
 def givenUpJob (w : W) (k : Int64) : Bool :=
-  w.driver.1.2.worlds.all fun world => Outbox.givenUpIn queue (config).jobs k world.db
+  w.driver.1.2.worlds.all fun world => Contract.givenUpIn queue (config).jobs k world.db
 
 def attempted (w : W) : Bool := attemptedJob w job
 
@@ -109,18 +109,18 @@ attempt not answered holds a place until a tick past its lease. -/
 def large (_ : Unit) : List (String × Bool) :=
   let crashed := check 1 ["a"] true 1 20000000
   let lost := check 1 ["a"] false 1 20000000
-  [ (Tests.Worker.report "outbox: a job committed and one enqueued beside, a tick more, with a crash" crashed,
+  [ (Tests.Worker.report "jobs: a job committed and one enqueued beside, a tick more, with a crash" crashed,
       crashed.ok && crashed.witnesses.length == 2),
-    (Tests.Worker.report "outbox: a job committed and one enqueued beside, a tick more, with answers lost" lost,
+    (Tests.Worker.report "jobs: a job committed and one enqueued beside, a tick more, with answers lost" lost,
       lost.ok && lost.witnesses.length == 3) ]
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
   let crashed := check 1 [] true 0 1000000
   let lost := check 1 [] false 0 1000000
-  [ (Tests.Worker.report "outbox: a job committed is attempted at least once, with a crash until the last tick" crashed,
+  [ (Tests.Worker.report "jobs: a job committed is attempted at least once, with a crash until the last tick" crashed,
       crashed.ok && crashed.witnesses.length == 2),
-    (Tests.Worker.report "outbox: a job committed is attempted at least once, or given up, with answers lost until the last tick" lost,
+    (Tests.Worker.report "jobs: a job committed is attempted at least once, or given up, with answers lost until the last tick" lost,
       lost.ok && lost.witnesses.length == 3) ]
 
-end Tests.Outbox
+end Tests.JobContract

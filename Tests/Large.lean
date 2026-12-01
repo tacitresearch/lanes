@@ -6,7 +6,7 @@ import Tests.Bounds
 import Tests.Cores
 import Tests.Election
 import Tests.Hub
-import Tests.Outbox
+import Tests.JobContract
 
 /-! The large versions of the model checks, and the measurements at the bounds (rules 5.11 and
 5.13): `lake exe lanesCheck --large`, run by `.github/workflows/large.yml`. -/
@@ -48,7 +48,7 @@ def tests : IO (List (String × Bool)) := do
     let r := Tests.Hub.explore Tests.Hub.largeDepth
     [(s!"hub: two instances over one store, to depth {Tests.Hub.largeDepth} ({r.states} states), as in lake test",
       r.bad.isNone && r.seen == Tests.Hub.everySeen)]
-  let outbox ← timed "outbox" Tests.Outbox.large
-  return bounds ++ fuzz ++ cores ++ election ++ hub ++ outbox
+  let jobs ← timed "jobs contract" Tests.JobContract.large
+  return bounds ++ fuzz ++ cores ++ election ++ hub ++ jobs
 
 end Tests.Large

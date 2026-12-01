@@ -46,8 +46,8 @@ in every `spread` listings (`Worker.chosen_earliest`), that is why a committed j
 until it is done or given up. An attempt's answer is kept until a transaction that records it
 commits or the store refuses it for good (`Worker.finished`), and a second record of it changes
 nothing (`Queue.finish_once`).
-That all this happens in every fair run, with the assumptions it needs, is the outbox's contract
-(`Lanes/Semantics/Outbox.lean`), which is not proved.
+That all this happens in every fair run, with the assumptions it needs, is the contract of jobs
+(`Lanes/Semantics/JobContract.lean`), which is not proved.
 -/
 
 @[expose] public section

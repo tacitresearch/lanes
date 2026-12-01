@@ -9,7 +9,7 @@ public import Lanes.Db.Worker
 public import Lanes.Semantics.Liveness
 
 /-!
-# The outbox's contract: a job committed is attempted at least once
+# The contract of jobs: a job committed is attempted at least once
 
 A transaction performs no effect. It writes the effect as a job of a jobs table in its commit,
 and the worker (`Lanes/Db/Worker.lean`) attempts it afterwards. The contract (`AtLeastOnce`):
@@ -59,9 +59,7 @@ That the contract holds is not proved.
 
 @[expose] public section
 
-namespace Lanes.Db.Outbox
-
-open Jobs
+namespace Lanes.Db.Jobs.Contract
 
 variable {W : Type}
 
@@ -137,7 +135,7 @@ def Committed (q : Queue W) (cfg : Worker.Config R) (horizon : Int64) (k : Int64
   ∀ w ∈ s.worlds, ∃ j ∈ q.jobs w.db, j.id = k ∧
     j.due_ms.toInt + cfg.jobs.lease_ms + cfg.claim_ms ≤ horizon.toInt
 
-/-- **The outbox's contract.** In a fair run of the worker beside `o`, whose store is `store`
+/-- **The contract of jobs.** In a fair run of the worker beside `o`, whose store is `store`
 at each position, steady from `n₀` on, with its clock and its store as assumed, beside an
 application that adds only pending jobs: a job `k` in every database the store may hold at a
 position after `n₀` is attempted at some position, or is given up in every database the store
@@ -154,4 +152,4 @@ def AtLeastOnce {D S : Type} (cfg : Worker.Config R) (q : Queue W) (app : Handle
       ∀ n, n₀ ≤ n → Committed q cfg horizon k (store n) →
         (∃ m, Attempted r k m) ∨ ∃ m, n ≤ m ∧ ∀ w ∈ (store m).worlds, givenUpIn q cfg.jobs k w.db
 
-end Lanes.Db.Outbox
+end Lanes.Db.Jobs.Contract
