@@ -14,6 +14,6 @@ public import Lanes.Services.S3.Xml
 
 /-!
 S3's client, for any S3-compatible store: signed calls, the credentials it signs with, multipart
-uploads and their model, and browser uploads by `POST` (`Lanes/Services/S3/README.md`). The fake S3 for tests is
-`Lanes.Services.S3.Testing`.
+uploads and their model, and browser uploads by `POST` (`Lanes/Services/S3/README.md`). The fake
+S3 for tests is `Lanes.Services.S3.Testing`.
 -/

@@ -691,7 +691,9 @@ def mailSamples (attempts : Nat) (losses : Bool) (d : MD) :
   d.1.1.ticks.head?.toList.map (.tick · 0) ++ d.1.1.keys.map .submit
     ++ Db.samples (mailHandler attempts) Worker.storePort false losses d.1.2
     ++ d.1.1.attempts.flatMap fun (id, lease) =>
-      [.ran id lease (.answer (.sent ⟨250, []⟩)), .ran id lease .unknown]
+      [.ran id lease (.answer (.sent ⟨250, []⟩)),
+        .ran id lease (.answer (.failed (.tls "reset"))),
+        .ran id lease (.answer (.uncertain "no reply to the end")), .ran id lease .unknown]
 
 /-- The messages the relay may have sent, one for each send. -/
 def sends (w : Lanes.World (mailer n) MD) : List String :=

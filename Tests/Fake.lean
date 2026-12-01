@@ -8,7 +8,8 @@ import Tests.Live
 /-!
 Fakes of HTTP services, such as the metadata service, on the test kit's server
 (`Testing.serve`): each request is read whole and handed to a function, whose answer is written
-before the connection is closed; `none` answers nothing and holds the connection open, as a service that does not answer.
+before the connection is closed; `none` answers nothing and holds the connection open, as a
+service that does not answer.
 -/
 
 namespace Checks.Fake
