@@ -7,6 +7,7 @@ module
 public import Lanes.Lib.Otlp.Batch
 public import Lanes.Lib.Otlp.Trace
 public import Lanes.Web.Http.Ops
+public import Lanes.Db.Retry
 
 /-!
 The traces of HTTP, as pure functions: the span context a request carries in, the context of the
@@ -87,6 +88,32 @@ def clientSpan (p : Parent) (span : SpanId) (method : Method) (host : String) (s
     status := match status with
       | some s => if 500 ≤ s then { code := .error } else {}
       | none => { code := .error, message := "no response" } }
+
+/-- How a store's call ended, as the counts name it (`Db.Tally.outcomes`). -/
+def outcome {A : Type} : Db.Result A → String
+  | .committed _ => "committed"
+  | .failed .conflict => "conflict"
+  | .failed .unavailable => "unavailable"
+  | .failed (.aborted _) => "aborted"
+  | .failed (.error _) => "error"
+  | .unknown => "unknown"
+
+/-- The span of a store's call made for a request, as a child of the request's span `p`: the
+kind of request the program names, and how it ended, an error unless it committed or aborted. -/
+def storeSpan (p : Parent) (span : SpanId) (kind outcome : String) (start_ns end_ns : UInt64) :
+    Otlp.Span :=
+  { trace := p.trace, span, parent := some p.span, name := kind, kind := .client, start_ns, end_ns
+    attributes := [{ key := "lanes.store.outcome", value := .str outcome }]
+    status := if outcome == "committed" || outcome == "aborted" then {} else { code := .error } }
+
+/-- The span of a job's attempt, as a child of the span `p` of the request whose transaction
+wrote it. -/
+def jobSpan (p : Parent) (span : SpanId) (name : String) (job run : Int64) (ok : Bool)
+    (start_ns end_ns : UInt64) : Otlp.Span :=
+  { trace := p.trace, span, parent := some p.span, name, kind := .consumer, start_ns, end_ns
+    attributes := [{ key := "lanes.job.id", value := .int job },
+      { key := "lanes.job.run", value := .int run }]
+    status := if ok then {} else { code := .error } }
 
 /-- What an exporter makes of the collector's answer to an export (OTLP/HTTP, "Failures"):
 taken on `2xx`; tried again on `429`, `502`, `503`, `504` or no answer; never taken on any

@@ -149,7 +149,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1326 lines\
+`Lanes/Web/IO/Cores.lean`, 1337 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 135 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
@@ -729,7 +729,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 151 lines
+`Lanes/Web/IO/Store.lean`, 189 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -741,7 +741,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   catches itself ("The typed store's driver"). `Http.start` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
   with `modify`, which Lean makes atomic: a store's driver on a core writes that core's own
   (`Counts.part`), the offload threads of offloaded calls write one together, and `read` adds
-  them.
+  them. With `OpsConfig.telemetry`, `Cores.traced` records a span for a call the core started for
+  a request that carries one, from the call to its reply, and hands the reply on unchanged; at
+  most `open_max` are open on a core, and only that core's thread reads or writes them.
 
 ### Hot rows served
 
@@ -909,7 +911,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 101 lines
+`Lanes/Web/IO/Jobs.lean`, 110 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -919,6 +921,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - Every tick carries the worker's salt, 8 random bytes drawn once at its start.
   - An attempt over HTTP (`Jobs.http`) carries `Run.sentKey` in a header, in place of any
     value the call has there.
+  - With `telemetry`, an attempt whose work names a span (`trace`) is recorded as its child,
+    after the attempt and before its answer is handed back.
 - **Not tested:** That two workers draw different salts. With one salt they claim the same
   jobs of a listing first, which costs claims that find their job taken and breaks no claim
   (`Tests/Worker.lean`, two workers with one salt).

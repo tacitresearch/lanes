@@ -130,6 +130,8 @@ structure Seat (A : Type) where
   wall_ms : BaseIO Nat
   /-- Run work off the core's thread, told on it what became of it (`Core.offload`). -/
   offload : IO Unit → (Offload.Told Unit → BaseIO Unit) → BaseIO Unit
+  /-- The span of the request whose call the core starts now, when telemetry is on. -/
+  entering : BaseIO (Option Lanes.Trace.Parent) := pure none
 
 /-- A store one core runs calls on. It is made on the core's thread and used by no other. -/
 structure Driver (Q : Type) where
@@ -162,6 +164,7 @@ structure Place where
   now_ms : BaseIO Nat
   wall_ms : BaseIO Nat
   offload : IO Unit → (Offload.Told Unit → BaseIO Unit) → BaseIO Unit
+  entering : BaseIO (Option Lanes.Trace.Parent) := pure none
 
 /-- What stands behind a core's gate: a store's driver, or actors. Made on the core's thread
 and used by no other. -/
@@ -193,6 +196,7 @@ def Place.seat {Q A : Type} [DecidableEq Q] [DecidableEq A] (place : Place)
   now_ms := place.now_ms
   wall_ms := place.wall_ms
   offload := place.offload
+  entering := place.entering
 
 /-- The relay behind a gate, its calls run by `driver`: what an admitted input does is
 `Direct.admitted`'s. -/
@@ -358,6 +362,8 @@ structure Core (σ : Signature) (up : Upgrade) where
   stopped : IO.Ref Bool
   /-- Work a request needs before it enters, run off the core's thread. -/
   arriving : Option (Request → IO (Except Response Request))
+  /-- The span of the request entering now (`Place.entering`). -/
+  entering : IO.Ref (Option Lanes.Trace.Parent)
   /-- The calls whose waiters wait, each with what tells it what its work gave, that its
   deadline passed and that the server stopped, and its deadline. None of it leaves the core's
   thread. -/
@@ -461,8 +467,11 @@ def enterAs (core : Core σ up) (request : Request) (answer : ReqId → Response
     let (pending, acts) :=
       Gate.Pending.admit core.gate Gate.acts pending id (core.bridge.decode id request)
     (acts, pending)
-  -- Only an arrival forwards an input, its own.
+  -- Only an arrival forwards an input, its own: a store's call started in `perform` is this
+  -- request's.
+  if core.config.ops.telemetry.isSome then core.entering.set (Trace.parent? request)
   if ← core.perform acts then core.todo (.gate (id, busy))
+  if core.config.ops.telemetry.isSome then core.entering.set none
   return id
 
 def enter (core : Core σ up) (request : Request) (answer : Response → BaseIO Unit) :
@@ -1053,6 +1062,7 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
     let stopped ← IO.mkRef false
     let calls ← IO.mkRef {}
     let landed ← IO.mkRef #[]
+    let entering ← IO.mkRef none
     let place : Place := {
       index, cores
       watch := fun socket => do
@@ -1067,7 +1077,8 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
       lost := fun id => work.modify (·.push (.lost id))
       now_ms := now_ms.get, wall_ms := wall_ms.get
       offload := Core.offloadWith shared config.offload_max config.gate.requestTimeout_ms stopped
-        now_ms calls landed wake waker holders }
+        now_ms calls landed wake waker holders
+      entering := entering.get }
     let core : Core σ (upgrade.getD .none) := {
       index, config, bridge, loop, feed, shared, left, slots, work, now_ms, wall_ms
       protos := ← IO.mkRef {}
@@ -1078,7 +1089,7 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
       waiting := ← IO.mkRef (Waiting.start (index * idSpan)), pending := ← IO.mkRef {}, reads := ← IO.mkRef {}
       deadlines := ← IO.mkRef {}, held := ← IO.mkRef 0, feedEnded := ← IO.mkRef false
       uses := ← IO.mkRef 0, again := ← IO.mkRef #[], date := ← IO.mkRef (0, none)
-      stopped, arriving := arrive, calls, landed, wake, waker, holders }
+      stopped, arriving := arrive, calls, landed, wake, waker, holders, entering }
     core.clock
     return core
   catch e =>
