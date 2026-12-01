@@ -365,20 +365,25 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 95 lines
+`Lanes/Services/S3/IO/Client.lean`, 101 lines
 
-- **Trusted:** It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as
-  `<secret>`) but does not prevent it.
+- **Trusted:**
+  - It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as `<secret>`) but
+    does not prevent it.
+  - It catches nothing: what reading the source and the client give or throw is a value
+    (`observing`), classed by `SigV4.Outcome.ofSource` and `ofClient` (`Tests/SigV4.lean`).
 - **Not tested:** A real store (AWS, MinIO).
 
 ### The AWS credentials' IO
 
-`Lanes/Services/Aws/IO/Credentials.lean`, 134 lines
+`Lanes/Services/Aws/IO/Credentials.lean`, 133 lines
 
 - **Trusted:**
   - It ticks `Aws.Refresh.step` at least once a second, and holds a fetch to its deadline on
     the monotonic clock, which does not go back.
   - It prints nothing and keeps no value in a failure's reason.
+  - It catches nothing: what the client gives or throws is a value (`observing`), classed by
+    `Imds.classify`. A token file that cannot be read throws from `origin`.
   - The wall clock is right to within `skew_ms`.
 - **Not tested:**
   - AWS's metadata service and ECS's endpoint themselves.
@@ -390,11 +395,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The SES adapter's IO
 
-`Lanes/Services/Aws/IO/Ses.lean`, 59 lines
+`Lanes/Services/Aws/IO/Ses.lean`, 67 lines
 
 - **Trusted:**
   - It prints and logs no message, address or secret.
   - It makes one call for each send or attempt.
+  - It catches nothing: what reading the source and the client give or throw is classed as the
+    S3 client's is (`SigV4.Outcome`).
   - SES takes no key, so the job's run is not sent. An email is sent at most once only when its
     job has one attempt (`Worker.callPort`).
 - **Not tested:** SES itself.
@@ -415,7 +422,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The SMTP client's IO
 
-`Lanes/Lib/Mail/IO/Smtp.lean`, 180 lines
+`Lanes/Lib/Mail/IO/Smtp.lean`, 179 lines
 
 - **Trusted:**
   - When the session's deadline passes or the connection fails, the answer is `failed` before
@@ -423,6 +430,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - It prints and logs no message, address or credential.
   - It writes bytes to the socket only through TLS once TLS is up.
   - It opens one session per send.
+  - It catches nothing: what each socket call gives or throws is a value (`observing`), told to
+    the machine as the event `Handshake.event`, `receivedEvent` or `failedEvent` makes of it
+    (`Tests/Smtp.lean`).
 - **Not tested:** A real provider's relay.
 
 ### The signing key

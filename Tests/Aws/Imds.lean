@@ -37,8 +37,8 @@ def env (pairs : List (String × String)) : Environment.Vars := pairs
 def unitTests : List (String × Bool) :=
   let src : Source := .instance
   let start := Flow.start.call src
-  let tokened := (Flow.start.next src (some (ok "AQAEAexample=="))).call src
-  let roled := ((Flow.token ⟨"AQAEAexample=="⟩).next src (some (ok "lanes-app\n"))).call src
+  let tokened := (Flow.start.next src (.ok (ok "AQAEAexample=="))).call src
+  let roled := ((Flow.token ⟨"AQAEAexample=="⟩).next src (.ok (ok "lanes-app\n"))).call src
   [ ("imds: the documented answer is read, its expiry in milliseconds",
       match readCredentials documented with
       | .ok h => h.creds.accessKeyId == "ASIAIOSFODNN7EXAMPLE"
@@ -63,10 +63,34 @@ def unitTests : List (String × Bool) :=
         && roled.any fun c => c.request.target == "/latest/meta-data/iam/security-credentials/lanes-app"
           && c.request.headers == [("x-aws-ec2-metadata-token", "AQAEAexample==")]),
     ("imds: a refused token, no role, a role IAM would not name, and no answer end the flow",
-      (Flow.start.next src (some { status := 401 })).result.any (·.toOption.isNone)
-        && ((Flow.token ⟨"t"⟩).next src (some { status := 404 })).result.isSome
-        && ((Flow.token ⟨"t"⟩).next src (some (ok "a/b"))).result.isSome
-        && (Flow.start.next src none).result.isSome),
+      (Flow.start.next src (.ok { status := 401 })).result.any (·.toOption.isNone)
+        && ((Flow.token ⟨"t"⟩).next src (.ok { status := 404 })).result.isSome
+        && ((Flow.token ⟨"t"⟩).next src (.ok (ok "a/b"))).result.isSome
+        && (Flow.start.next src (.error "no answer")).result.isSome),
+    ("imds: the client's answer is the response, its none no answer by the deadline, and what it throws a call not made",
+      (classify (.ok (some (ok "x")))).toOption.any (·.body == "x".toUTF8)
+        && (match classify (.ok none) with
+          | .error why => why == "no answer by the deadline" | .ok _ => false)
+        && (match classify (.error (IO.userError "refused")) with
+          | .error why => why == "the call could not be made" | .ok _ => false)),
+    ("imds: why there is no answer is the flow's result",
+      (Flow.start.next src (.error "why")).result.any fun
+        | .error why => why == "why" | .ok _ => false),
+    ("imds: a finished flow, or one a container's source never reaches, makes no call and ends on an answer",
+      let c : Source := .container { host := "h", port := 80, request := { method := .get, path := [] } } none
+      let done : Flow := .done (.error "x")
+      let ended (f : Flow) := match f.result with
+        | some (.error why) => why == "nothing was asked" | _ => false
+      (done.call src).isNone && (done.call c).isNone && ((Flow.token ⟨"t"⟩).call c).isNone
+        && ((Flow.role ⟨"t"⟩ "r").call c).isNone
+        && ended (done.next src (.ok (ok "x"))) && ended (done.next c (.ok (ok "x")))
+        && ended ((Flow.token ⟨"t"⟩).next c (.ok (ok "x")))
+        && ended ((Flow.role ⟨"t"⟩ "r").next c (.ok (ok "x")))
+        && Flow.start.result.isNone && (Flow.token ⟨"t"⟩).result.isNone
+        && (Flow.role ⟨"t"⟩ "r").result.isNone),
+    ("imds: a URL with no scheme, or two, is no endpoint",
+      (endpoint? "169.254.170.23/v1").isNone && (endpoint? "http://a://b").isNone
+        && (endpoint? "").isNone && (endpoint? "http://127.0.0.1/v1").isSome),
     ("imds: a relative URI is under ECS's address, with the authorization token",
       match containerSource? (env [("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/v2/credentials/abc"),
           ("AWS_CONTAINER_AUTHORIZATION_TOKEN", "tok")]) with

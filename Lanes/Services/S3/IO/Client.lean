@@ -50,14 +50,21 @@ def Post.formNow (b : Bucket) (creds : SigV4.Source) (p : Post.Policy) : IO (Opt
   let some (c, e, t) ← signing creds p.expiry | return none
   return some (Post.form b c t { p with expiry := e })
 
-/-- Does `op` on `b`: the answer, or `none` when there is none by the deadline, which says
-nothing about whether it took effect, or when the source has no credentials, and nothing is
-sent. -/
+/-- Does `op` on `b`: what it came to (`SigV4.Outcome`). Nothing is sent when the source gives
+no credentials. -/
+def attempt (b : Bucket) (creds : SigV4.Source) (op : Op) (config : Client.Config := {})
+    (payload : Payload := .signed) : Async (SigV4.Outcome Answer) := do
+  match SigV4.Outcome.ofSource (← observing creds.read) with
+  | .error outcome => return outcome
+  | .ok creds =>
+    let call := S3.call b creds (← now) op payload
+    return SigV4.Outcome.ofClient (interpret op) (← observing (Client.exchange call config))
+
+/-- Does `op` on `b`: the answer, or `none` when there is none, which says nothing about whether
+it took effect (`attempt`). -/
 def exchange (b : Bucket) (creds : SigV4.Source) (op : Op) (config : Client.Config := {})
-    (payload : Payload := .signed) : Async (Option Answer) := do
-  let some creds ← creds.read | return none
-  let call := S3.call b creds (← now) op payload
-  return (← Client.exchange call config).map (interpret op)
+    (payload : Payload := .signed) : Async (Option Answer) :=
+  SigV4.Outcome.answer? <$> attempt b creds op config payload
 
 /-- Uploads `body` to `key` in parts, each with its SHA-256 (`Multipart.Flow.checksummed`), as
 `flow` decides, and returns where the flow ended: `done` with the object's ETag, `failed` when no
@@ -68,7 +75,7 @@ def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : B
   let mut f := flow.checksummed body
   for _ in [0:flow.bound] do
     let some step := f.next | break
-    let answer ← try exchange b creds (f.op body step) config catch _ => pure none
+    let answer ← exchange b creds (f.op body step) config
     f := f.answer answer
   return f.phase
 
@@ -86,8 +93,7 @@ def handler {σ : Signature} (port : Port σ) (b : Bucket)
   if let some call := port.called out then
     background do
       let client := { config with timeout_ms := min config.timeout_ms call.deadline_ms }
-      let answer ← try exchange b creds call.request client
-        catch _ => pure none
+      let answer ← exchange b creds call.request client
       discard <| input (port.reply call.id (match answer with
         | some a => .answer a
         | none => .unknown))
