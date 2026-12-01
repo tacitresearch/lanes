@@ -113,6 +113,9 @@ Lint reads only text.
   beyond the number
   `LanesCli/seams-baseline.txt` gives its file (issue #468). Name a function that classes
   another component's outcome one of the four.
+- `block-discarded`: no `.block` is made a `toBaseIO` or sits in a `try` whose handler gives
+  `()`. When neither its value nor its error is used, the compiler may drop the pure `Task.get`
+  it waits with, and it returns at once (issue #583). `IO.wait (← x.asTask)` always waits.
 - `oracles`: `oracles/README.md` names an oracle, or why there is none, for every protocol
   module and model, and every path it names exists.
 
