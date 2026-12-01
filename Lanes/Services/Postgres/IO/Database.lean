@@ -70,7 +70,7 @@ def address (cfg : Client.Config) : Except String Typed.Target :=
 def driver (db : Database) {Q A : Type} (p : Program Q A)
     (fits : p.handler.ids ≤ Source.block db.source) : Typed.Driver Q A :=
   { pool := db.pool, handler := p.handler, source := db.source, fits, queries := p.queries
-    kind := p.kind, liveTables := p.liveTables, ordered := p.ordered, counts := db.counts, attempts_max := db.attempts_max
+    kind := p.kind, liveTables := p.liveTables, live := p.live, ordered := p.ordered, counts := db.counts, attempts_max := db.attempts_max
     checkout_ms := db.checkout_ms, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
 
 def tooManyIds (db : Database) {Q A : Type} (p : Program Q A) : String :=
@@ -94,25 +94,34 @@ def snapshot (db : Database) : Async (Option Version) := do
   | .error _ => return none
 
 /-- The version after notifications may have been lost: the snapshot now, read again until it
-reads, or past `tries_max`, one that sees no commit, which marks every watch. -/
-def floor (db : Database) (tries_max : Nat := 50) : BaseIO Version := do
-  for _ in [0:tries_max] do
+reads, waiting longer each time up to `wait_max_ms`; or none once `stopped` holds. No version
+stands in for one not read, since every version is at least the one that sees no commit. -/
+def floor (db : Database) (stopped : IO.Ref Bool) (wait_max_ms : Nat := 1000) : BaseIO (Option Version) := do
+  let mut wait_ms := 50
+  repeat
+    if ← stopped.get then return none
     match ← (do IO.wait (← db.snapshot.asTask)).toBaseIO with
-    | .ok (.ok (some v)) => return v
-    | .ok (.ok none) | .ok (.error _) | .error _ => IO.sleep 100
-  return { xmin := 0, xmax := 0 }
+    | .ok (.ok (some v)) => return some v
+    | .ok (.ok none) | .ok (.error _) | .error _ =>
+      IO.sleep wait_ms.toUInt32
+      wait_ms := min wait_max_ms (2 * wait_ms)
+  return none
 
 /-- Listen on `Live.channel`: each commit announced, and `lost` with a snapshot read after each
-`LISTEN` took effect. A payload that does not read is taken as a loss. -/
+`LISTEN` took effect. A payload that does not read is taken as a loss. The snapshot is read off
+the listener's session, so that a pool slow to give one holds back no notification and no probe. -/
 def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := do
   let some channel := Listen.Channel.of? Live.channel | throw (IO.userError "the live channel's name")
-  let lost : BaseIO Unit := do hear (.lost (← db.floor))
+  let stopped ← IO.mkRef false
+  let lost : BaseIO Unit := discard <| IO.asTask do
+    if let some v ← db.floor stopped then hear (.lost v)
   let heard (payload : String) : BaseIO Unit :=
     match Live.heard? payload with
     | some (k, cs) => hear (.commit k cs)
     | none => lost
   let l ← Listen.start { client := db.pool.cfg, channel, heard, listening := lost }
   return do
+    stopped.set true
     match ← (do IO.wait (← l.stop.asTask)).toBaseIO with
     | .ok (.ok ()) | .ok (.error _) | .error _ => pure ()
 

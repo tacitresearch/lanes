@@ -63,12 +63,26 @@ def change? (s : String) : Option Change :=
   | table :: cells => do some { table, cells := ← cells.mapM cell? }
   | [] => none
 
+/-- Changes that do not read, which a listener takes as a loss. -/
+def unread : String := "-|?"
+
 /-- The changes as the payload carries them after the transaction id: each change, or, past
-`payload_max`, each table they name with no cell known, which every span of the table meets. -/
+`payload_max`, each table they name with no cell known, which every span of the table meets; or,
+past it still, `unread`. -/
 def changes (cs : List Change) : String :=
   let full := ";".intercalate (cs.map change)
+  let tables := ";".intercalate ((cs.map (·.table)).eraseDups)
   if full.utf8ByteSize ≤ payload_max then full
-  else ";".intercalate ((cs.map (·.table)).eraseDups)
+  else if tables.utf8ByteSize ≤ payload_max then tables
+  else unread
+
+theorem changes_size (cs : List Change) : (changes cs).utf8ByteSize ≤ payload_max := by
+  simp only [changes]
+  split
+  · assumption
+  · split
+    · assumption
+    · decide
 
 /-- A notification's payload: the transaction id that `pg_current_xact_id` gave, and the changes. -/
 def heard? (payload : String) : Option (Nat × List Change) :=

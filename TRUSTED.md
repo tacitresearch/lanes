@@ -652,9 +652,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 299 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 302 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 585 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 136 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 145 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
@@ -696,14 +696,17 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
   - A live query's attempt sends `SELECT pg_current_snapshot()` with `BEGIN`, so its text is the
-    snapshot every later statement of the attempt reads at. A write's attempt sends what
+    snapshot every later statement of the attempt reads at, since the attempt runs at
+    `REPEATABLE READ` or above (`Sql.isolation true`). A write's attempt sends what
     `Live.announcement` makes of the changes its operations' answers give (`Op.changes`) as one
     statement before `COMMIT`: `pg_notify` with `pg_current_xact_id()`, which PostgreSQL delivers
     only if the transaction commits, after it does, and in commit order. A snapshot sees a
     transaction exactly when its id is below `xmin`, or below `xmax` and not in progress
     (`Tests/PostgresLiveStore.lean`).
   - `Database.listen` reads the floor of `lost` with a session of the pool after `LISTEN` took
-    effect, so it sees every commit whose notification the session may have missed.
+    effect, so it sees every commit whose notification the session may have missed. It reads
+    on a task of its own until a snapshot reads or the listener stops, and tells no `lost`
+    without one.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.
@@ -768,7 +771,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 173 lines
+`Lanes/Web/IO/Memory.lean`, 188 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -787,7 +790,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     queries, so a waiter that reads with queries is not woken by its own reads.
   - A commit that changed something is numbered, and announced with its changes, in the same
     `modifyGet` as its call, so listeners hear commits in their order; a listener more than
-    `Memory.heard_max` behind hears `lost`. A live query reads the tables and the count of
+    `heard_max` behind hears `lost`. A listener stopped is taken out of the list, which holds
+    at most `listeners_max`. A live query reads the tables and the count of
     commits at one `get`.
   - A call's order (`Handler.Ctx.order`) is its number plus one, and a call is numbered at its
     step, which is also its commit, so a call that began after another committed has the larger.

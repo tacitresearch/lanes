@@ -105,6 +105,8 @@ structure Driver (Q A : Type) where
   kind : Q → String := fun _ => "all"
   /-- The tables whose changes a write announces (`Program.liveTables`). -/
   liveTables : List String := []
+  /-- The requests that are live routes' queries (`Program.live`). -/
+  live : Q → Bool := fun _ => false
   ordered : Q → Bool := fun _ => false
   /-- Where the calls are counted, if anywhere. Drivers given the same counts are counted
   together, each kind once. -/
@@ -175,6 +177,7 @@ def Driver.watch {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result (A × Ve
   match st.queries q with
   | none => return .failed (.aborted "a live route's request is not a query")
   | some r =>
+    if !st.live q then return .failed (.aborted "the program does not name this query live")
     let t := fun (snapshot : String) => match Live.version? snapshot with
       | some v => (fun (a, spans) => (a, v, spans)) <$> r.val.withReads.txn
       | none => .abort s!"the snapshot {snapshot} does not read"

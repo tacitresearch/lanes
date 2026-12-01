@@ -205,6 +205,10 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Client.Config.sslmode_default' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Client.Config.sslmode_default
 
+-- Lanes.Services.Postgres.Live
+/-- info: 'Lanes.Postgres.Live.changes_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.changes_size
+
 -- Lanes.Services.Postgres.MessageSound
 /-- info: 'Lanes.Postgres.Backend.read_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Backend.read_encode
@@ -296,6 +300,15 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.Postgres.Stage.beginWith_open' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Postgres.Stage.beginWith_open
+
+/-- info: 'Lanes.Postgres.Stage.advance_commit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Stage.advance_commit
+
+/-- info: 'Lanes.Postgres.Stage.advance_announce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Stage.advance_announce
+
+/-- info: 'Lanes.Postgres.Stage.next_commit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Stage.next_commit
 
 /-- info: 'Lanes.Postgres.Sql.start_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.start_done

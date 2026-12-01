@@ -71,7 +71,7 @@ def advance (say : List Change → Option Statement) (changed : List Change) : T
 def oneText (r : Reply) : Except (Attempt A) String :=
   match Sql.classify r with
   | .rows { rows := [[some v]], .. } => .ok v
-  | .rows _ => .error (.error "")
+  | .rows _ => .error (.error "not one text")
   | .conflict => .error .conflict
   | .dropped => .error .dropped
   | .error code => .error (.error code)
@@ -232,6 +232,64 @@ theorem next_committed {stage : Stage A} {reply : Reply} {a : A} (hopen : stage.
     simp only [next, Next.done.injEq] at h
     subst h
     exact absurd hopen (by simp [Open])
+
+theorem stopped_commit {ended : Attempt A} {a : A} : stopped ended ≠ .send .commit (.commit a) := by
+  cases ended <;> simp [stopped]
+
+/-- What is left of a transaction is sent `COMMIT` only once it has answered, and `say` chose
+nothing to announce of what it changed. -/
+theorem advance_commit {say : List Change → Option Statement} {changed : List Change} {t : Txn A}
+    {a : A} (h : advance say changed t = .send .commit (.commit a)) : t = .pure a ∧ say changed = none := by
+  cases t with
+  | pure b =>
+    simp only [advance] at h
+    split at h
+    · simp at h
+    · next hnone => simp_all
+  | abort why => simp only [advance] at h; exact absurd h stopped_commit
+  | op o' k' =>
+    simp only [advance] at h
+    split at h
+    · simp at h
+    · exact absurd h stopped_commit
+
+/-- What answered with changes that `say` chose a statement for sends that statement before
+anything else. -/
+theorem advance_announce {say : List Change → Option Statement} {changed : List Change} {a : A}
+    {st : Statement} (h : say changed = some st) :
+    advance say changed (.pure a) = .send (.statement st) (.announce a) := by
+  simp [advance, h]
+
+/-- An attempt sends `COMMIT` only after its announcement went through, or when `say` chose
+nothing of every change its operations made. -/
+theorem next_commit {stage : Stage A} {reply : Reply} {a : A}
+    (h : stage.next reply = .send .commit (.commit a)) :
+    stage = .announce a ∨
+      (∃ o k say changed ret, stage = .op o k say changed ∧ k ret = .pure a
+        ∧ say (changed ++ o.changes ret) = none) ∨
+      (∃ k say v, stage = .text k say ∧ k v = .pure a ∧ say [] = none) := by
+  cases stage with
+  | op o k say changed =>
+    simp only [next] at h
+    split at h
+    · next ret _ =>
+      have := advance_commit h
+      exact .inr (.inl ⟨o, k, say, changed, ret, rfl, this.1, this.2⟩)
+    · exact absurd h stopped_commit
+  | text k say =>
+    simp only [next] at h
+    split at h
+    · next v _ =>
+      have := advance_commit h
+      exact .inr (.inr ⟨k, say, v, rfl, this.1, this.2⟩)
+    · exact absurd h stopped_commit
+  | announce b =>
+    simp only [next] at h
+    split at h
+    · simp at h; exact .inl (by rw [h])
+    · exact absurd h stopped_commit
+  | commit b => simp [next] at h
+  | rollback ended => simp [next] at h
 
 /-- An attempt that waits for the reply to `ROLLBACK` sends nothing after it. -/
 theorem next_rollback (ended : Attempt A) (reply : Reply) :
