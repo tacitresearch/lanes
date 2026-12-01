@@ -116,10 +116,16 @@ transaction ── writes, in its commit ──┬── a job ─────�
   every event after the last number it saw.
 - Live watches are a pure machine (`Lanes/Db/Live.lean`): an instance's watches of queries,
   told "may have changed" after a commit that writes what one reads, and re-checked oldest first,
-  so that a lost notification costs at most `Config.interval` ticks.
+  so that a lost notification costs at most `Config.interval` re-checks.
 - What a query reads and what a transaction writes are defined from their typed operations
   (`Lanes/Db/Footprint.lean`): a query reads keys and index ranges, and a commit whose changes
-  meet none of them leaves its answer as it was. No store records them from its run yet.
+  meet none of them leaves its answer as it was. A store answers a live query (`Program.live`)
+  with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`Calls.watch`), and announces
+  each commit's changes to live tables (`Store.announcements`): in memory in process, on
+  PostgreSQL as one `NOTIFY` before `COMMIT` (`Lanes/Services/Postgres/Live.lean`).
+- `Http.App.store` serves a program's live routes beside its calls (`Lanes/Web/IO/Live.lean`,
+  `docs/LIVE.md`): a live query's response carries a signed token of what it read, and a stream
+  of events whose URL names the tokens tells the client which routes to fetch again.
 - A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
   (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
   rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told

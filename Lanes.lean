@@ -48,6 +48,7 @@ public import Lanes.Db.Hub
 public import Lanes.Db.Live
 public import Lanes.Db.Feed
 public import Lanes.Db.Footprint
+public import Lanes.Db.Version
 public import Lanes.Db.Sequenced
 public import Lanes.Db.Memory
 public import Lanes.Db.Migration

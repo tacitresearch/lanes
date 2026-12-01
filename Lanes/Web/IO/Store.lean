@@ -6,6 +6,7 @@ module
 
 public import Lanes.Web.Http.Direct
 public import Lanes.Web.IO.Cores
+public import Lanes.Web.IO.Live
 public import Lanes.Web.Store
 
 /-!
@@ -102,6 +103,8 @@ structure Started {Q A : Type} [DecidableEq Q] [DecidableEq A] (p : Db.Program Q
   metrics : BaseIO (List Metrics.Family)
   /-- Serve the program's calls on loops, behind the gate `bridge` reads. -/
   serve : Bridge (Db.Relay.sig Q A) → ServerConfig → IO Running
+  /-- What the store tells of its commits, which live routes need. -/
+  announcements : Option Db.Announcements := none
 
 /-- Serve a program's calls behind the gate on loops, on as many cores as `Cores.count` gives and
 the store's `cores_max` allows: by the store's driver when it allows it (`loops`), else on
@@ -131,21 +134,66 @@ def start {S : Type} [WebStore S] {Q A : Type} [DecidableEq Q] [DecidableEq A] (
   | .ok calls =>
     if let some notice := (Db.Store.lifetime store).notice then IO.eprintln notice
     return .ok { calls, metrics := WebStore.metrics store
-                 serve := Cores.serveCalls calls (WebStore.loops store program) }
+                 serve := Cores.serveCalls calls (WebStore.loops store program)
+                 announcements := Db.Store.announcements store }
 
 /-- The options of a program served over a store (`App.store`). -/
 structure App.Store where
   /-- Families shown on the metrics page after the store's counts. -/
   metrics : BaseIO (List Metrics.Family) := pure []
+  /-- The live routes' options, their keys among them. -/
+  live : Live.Options := {}
+
+/-- Live routes served beside a program's calls (`docs/LIVE.md`): the stream at `Live.streamPath`
+and its script, and each live query answered with its version, its token and whether to watch it
+again; or why they cannot be. A program with no live table has none. -/
+def Live.serve {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
+    (started : Started p) (bridge : Bridge (Db.Relay.sig Q A)) (opts : Live.Options)
+    (config : ServerConfig) : IO (Option (Live.Runner × Bridge (Db.Relay.sig Q A) × ServerConfig)) := do
+  if p.liveTables.isEmpty then return none
+  let some keys := opts.signing | throw (.userError "live routes need a key: App.Store.live.keys is empty")
+  let some watch := started.calls.watch | throw (.userError "this store serves no live route")
+  let some heard := started.announcements | throw (.userError "this store announces no commit, which live routes need")
+  let runner ← Live.Runner.start opts keys heard
+  let bridge := { bridge with
+    decode := fun id r =>
+      if r.path == Live.streamPath && (Stream.msg? r).isNone then .error (Response.events [])
+      else bridge.decode id r }
+  let config := { config with
+    streams := some fun r => r.path == Live.streamPath || config.streams.any (· r)
+    pulled := some fun r => do
+      match ← runner.pull r with
+      | some response => return some response
+      | none => match config.pulled with
+        | some ask => ask r
+        | none => return none
+    arrives := fun r => (config.arrive.isSome && config.arrives r) || Live.Runner.arrives p.live bridge r
+    arrive := some fun r => do
+      let entered ← match config.arrive with
+        | some work => if config.arrives r then work r else pure (.ok r)
+        | none => pure (.ok r)
+      match entered with
+      | .error response => return .error response
+      | .ok r => match ← runner.answer p.live watch bridge r with
+        | some response => return .error response
+        | none => return .ok r }
+  return some (runner, bridge, config)
 
 /-- A program over a store, started first (`start`, `startHot`), its calls served on loops behind
-the gate `bridge` reads: by the store's driver when it allows it, else on offload threads. The
-metrics page shows the store's counts, then `opts.metrics`. -/
+the gate `bridge` reads: by the store's driver when it allows it, else on offload threads, with
+its live routes (`Live.serve`). The metrics page shows the store's counts, then `opts.metrics`. -/
 def App.store {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
     (started : Started p) (bridge : Bridge (Db.Relay.sig Q A)) (opts : App.Store := {}) : App where
-  run config :=
+  run config := do
     let given := config.ops.metrics
-    started.serve bridge { config with
+    let config := { config with
       ops := { config.ops with metrics := return (← given) ++ (← started.metrics) ++ (← opts.metrics) } }
+    match ← Live.serve started bridge opts.live config with
+    | none => started.serve bridge config
+    | some (runner, bridge, config) =>
+      try return (← started.serve bridge config).alsoStop runner.stop
+      catch e =>
+        runner.stop
+        throw e
 
 end Lanes.Http
