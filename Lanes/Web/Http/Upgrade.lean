@@ -35,7 +35,8 @@ inductive Event where
   | received (bytes : ByteArray)
   /-- The peer sends no more. -/
   | ended
-  /-- The socket failed, or the connection closed before it was handed over. -/
+  /-- The socket failed, the connection closed before it was handed over, or a push to it was
+  lost on its way from another core (`Place.lost`). -/
   | broken
   /-- Everything written has been sent. -/
   | sent
