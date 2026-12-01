@@ -1,9 +1,8 @@
 name: PR issue
 
 # The first line of a pull request's description names its issues (CONTRIBUTING.md): `Fixes #n`,
-# `Closes #n` or `Resolves #n` for an issue it finishes, `Part of #n` only for a tracker (an
-# issue with sub-issues, or labelled `tracker`), so that a pull request that finishes work always
-# closes an issue. scripts/pr_issue.py decides it; its tests run in ci.yml.
+# `Closes #n` or `Resolves #n` for an issue it finishes, `Part of #n` for an open issue it does
+# one step of. scripts/pr_issue.py decides it; its tests run in ci.yml.
 #
 # `gates-kept`: the merged result drops no axiom gate of the base, unless the
 # description names it under a heading `Gates replaced` (scripts/gates_kept.py). It reads the

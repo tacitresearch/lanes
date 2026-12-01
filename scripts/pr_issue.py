@@ -3,8 +3,7 @@
 
 The first line of a pull request's description names its issues (CONTRIBUTING.md): `Fixes #n`,
 `Closes #n` or `Resolves #n` for an issue the pull request finishes, so that GitHub closes it on
-merge, and `Part of #n` for a tracker, an issue with sub-issues or the label `tracker`, of which
-the pull request does one step. Several are written with commas, `Fixes #1, Fixes #2, Part of #3`.
+merge, and `Part of #n` for an open issue of which the pull request does one step. Several are written with commas, `Fixes #1, Fixes #2, Part of #3`.
 GitHub closes only an issue written with its own keyword, so a bare `#2` may follow `Part of`
 and not `Fixes`. Every number must be an issue of this repository, not a pull request.
 
@@ -26,7 +25,6 @@ import urllib.request
 
 CLOSING = ("fixes", "closes", "resolves")
 PART = "part of"
-TRACKER_LABEL = "tracker"
 FORM = "`Fixes #n`, `Closes #n`, `Resolves #n` or `Part of #n`"
 
 # One item of the first line: a keyword and a number, or a bare number that takes the keyword
@@ -67,10 +65,10 @@ def parse(body):
     return refs, []
 
 
-def check(body, kinds, trackers):
+def check(body, kinds, closed):
     """The errors of a description. `kinds` maps each number named to `"issue"`, `"pull
-    request"`, or None when there is no such issue; `trackers` is the set of numbers that are
-    trackers (with sub-issues, or labelled `tracker`)."""
+    request"`, or None when there is no such issue; `closed` is the set of numbers of closed
+    issues."""
     refs, errors = parse(body)
     for keyword, number in refs:
         kind = kinds.get(number)
@@ -78,10 +76,9 @@ def check(body, kinds, trackers):
             errors.append(f"#{number} is not an issue of this repository.")
         elif kind != "issue":
             errors.append(f"#{number} is a pull request; the first line names issues.")
-        elif keyword == PART and number not in trackers:
-            errors.append(f"`Part of #{number}`: #{number} has no sub-issues and is not labelled "
-                          f"`{TRACKER_LABEL}`. Write `Fixes #{number}` for an issue the pull "
-                          "request finishes, so that it closes on merge.")
+        elif keyword == PART and number in closed:
+            errors.append(f"`Part of #{number}`: #{number} is closed. Reopen it, or name the "
+                          "open issue this pull request does a step of.")
     return errors
 
 
@@ -115,7 +112,7 @@ def main():
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event:
         body = json.load(event)["pull_request"].get("body")
     repo = os.environ["GITHUB_REPOSITORY"]
-    kinds, trackers = {}, set()
+    kinds, closed = {}, set()
     refs = parse(body)[0]
     for number in numbers(body):
         issue = get(f"/repos/{repo}/issues/{number}")
@@ -125,12 +122,9 @@ def main():
             kinds[number] = None
             continue
         kinds[number] = "pull request" if "pull_request" in issue else "issue"
-        if (PART, number) not in refs or kinds[number] != "issue":
-            continue
-        labels = {label["name"] for label in issue.get("labels", [])}
-        if TRACKER_LABEL in labels or get(f"/repos/{repo}/issues/{number}/sub_issues?per_page=1"):
-            trackers.add(number)
-    errors = check(body, kinds, trackers)
+        if kinds[number] == "issue" and issue.get("state") == "closed":
+            closed.add(number)
+    errors = check(body, kinds, closed)
     for error in errors:
         # `%` would start an escape in a workflow command.
         print("::error title=First line of the description::" + error.replace("%", "%25"))

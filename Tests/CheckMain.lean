@@ -23,5 +23,5 @@ def main (args : List String) : IO UInt32 := do
   let results := Tests.Election.tests ++ Tests.Election.fuzzTests ++ (← Tests.Election.speed)
     ++ (← Tests.Election.tasksTests) ++ (← Tests.Election.fingerprintTests) ++ (← Tests.Scale.tests) ++ (← Tests.GatePending.timeTests) ++ (← Tests.HttpPieces.tests)
     ++ (← Tests.HttpStream.checks)
-    ++ (← Tests.Cache.checks) ++ (← Tests.MonitorSpeed.checks) ++ Tests.Cores.larger
+    ++ (← Tests.Cache.checks) ++ (← Tests.MonitorSpeed.checks) ++ Tests.Cores.larger ()
   Lanes.Testing.report args (Lanes.Testing.Result.tests results .check) (passes := false)

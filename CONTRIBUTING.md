@@ -20,8 +20,7 @@ the repository. Read it first; this file does not repeat it. A clone needs elan 
 - Every pull request belongs to an issue, and its description's first line names it: `Fixes #n`
   (or `Closes #n`, `Resolves #n`) for an issue the pull request finishes, so that GitHub closes it
   on merge; several as `Fixes #1, Fixes #2`, since GitHub closes only an issue with its own
-  keyword. `Part of #n` is only for a tracker, an issue with sub-issues or the label `tracker`,
-  of which the pull request does one step. The check `PR issue` (`scripts/pr_issue.py`) fails
+  keyword. `Part of #n` is for an open issue of which the pull request does one step. The check `PR issue` (`scripts/pr_issue.py`) fails
   otherwise. A change with no issue gets one first.
 - A pull request merges through the merge queue once the `build` check passes. `build` passes
   only when every CI job before it passed: the build with warnings as errors, lint, the tests,

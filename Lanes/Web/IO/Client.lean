@@ -248,7 +248,9 @@ def events (port : UInt16) (request : Request) (enough : List Sse.Event → Bool
       for e in events.drop told do onEvent e
       told := events.length
       if enough events then break
-  try discard (Async.within timeout_ms (try read catch _ => pure ())).block
+  try
+    let reading ← (Async.within timeout_ms (try read catch _ => pure ())).asTask
+    discard <| IO.ofExcept (← IO.wait reading)
   finally discard socket.close.toBaseIO
   return Sse.received (← received.get)
 

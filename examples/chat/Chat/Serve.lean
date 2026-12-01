@@ -19,9 +19,8 @@ def soon (live : Live) (what : String) (give : BaseIO Bool) : Async Bool := do
   IO.eprintln s!"chat: {what} was refused {max 1 live.tries_max} times, and is dropped"
   return false
 
-def later (x : Async Unit) : BaseIO Unit := do
-  match ← (background x).block.toBaseIO with
-  | .ok () | .error _ => pure ()
+def later (x : Async Unit) : BaseIO Unit :=
+  discard x.asTask.toBaseIO
 
 /-- `wait` says when the store may have written (`Database.written` in memory, `Postgres.Listen`);
 `offer` gives the room an input from outside a request, and answers whether it was taken. -/

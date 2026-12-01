@@ -20,8 +20,9 @@ namespace Checks
 
 open Tests.Live (safely)
 
-def tests : List (String × Bool) :=
-  Refresh.tests ++ Imds.unitTests ++ Imds.chainTests ++ Ses.tests ++ CloudFront.tests ++ SqsMoto.unitTests
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) :=
+  Refresh.tests () ++ Imds.unitTests ++ Imds.chainTests ++ Ses.tests ++ CloudFront.tests ++ SqsMoto.unitTests
 
 def live : IO (List (String × Bool)) :=
   return (← safely "credentials" Imds.live) ++ (← safely "ses" Ses.live)

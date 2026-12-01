@@ -6,6 +6,7 @@ import Tests.Bounds
 import Tests.Cores
 import Tests.Election
 import Tests.Hub
+import Tests.Lasso
 
 /-! The large versions of the model checks, and the measurements at the bounds (rules 5.11 and
 5.13): `lake exe lanesCheck --large`, run by `.github/workflows/large.yml`. -/
@@ -47,6 +48,11 @@ def tests : IO (List (String × Bool)) := do
     let r := Tests.Hub.explore Tests.Hub.largeDepth
     [(s!"hub: two instances over one store, to depth {Tests.Hub.largeDepth} ({r.states} states), as in lake test",
       r.bad.isNone && r.seen == Tests.Hub.everySeen)]
-  return bounds ++ fuzz ++ cores ++ election ++ hub
+  let lasso ← timed "lasso, bank" fun _ =>
+    let transfers := Tests.Lasso.Bank.largeTransfers
+    let r := Tests.Lasso.Bank.reliable transfers
+    [(s!"lasso: in the bank with no faults and {transfers} transfers every credit in flight lands ({r.states} states)",
+      r.ok)]
+  return bounds ++ fuzz ++ cores ++ election ++ hub ++ lasso
 
 end Tests.Large

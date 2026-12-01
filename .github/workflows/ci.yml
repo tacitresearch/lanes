@@ -121,11 +121,18 @@ jobs:
       - name: Model checks
         run: lake exe lanesCheck
 
+  # The fixed seed and a new seed each run, each in the shards of `Tests.Oracle.shards`.
   oracle:
     needs: [runner, changes, compile]
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ fromJSON(needs.runner.outputs.label) }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [fixed, new]
+        shard: [1, 2, 3, 4]
+    name: oracle (${{ matrix.seed }} seed, shard ${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,16 +149,36 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
-      - name: The references, fixed seed
+      # `lanesOracle` refuses a count of shards other than its own, and
+      # scripts/test_ci_shards.py checks that the matrix names each shard.
+      - name: The references
         env:
           LANES_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: lake exe lanesOracle --cases 20000
-      - name: The references, a new seed each run
-        env:
-          LANES_PYTHON: ${{ steps.python.outputs.python-path }}
-        run: lake exe lanesOracle --cases 20000 --seed ${{ github.run_id }}
+          SEED: ${{ matrix.seed == 'new' && github.run_id || 0 }}
+        run: lake exe lanesOracle --cases 20000 --seed "$SEED" --shard ${{ matrix.shard }}/4
 
+  # `lake test` in three parts (`Tests/Main.lean`).
   test:
+    needs: [runner, changes, compile]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ fromJSON(needs.runner.outputs.label) }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [pure, impure, live]
+    name: test (${{ matrix.group }})
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+      - uses: ./.github/actions/lean
+      - name: Test
+        env:
+          LANES_REQUIRE: openssl
+        run: lake test -- ${{ matrix.group }}
+
+  app:
     needs: [runner, changes, compile]
     if: needs.changes.outputs.code == 'true'
     runs-on: ${{ fromJSON(needs.runner.outputs.label) }}
@@ -161,10 +188,6 @@ jobs:
         with:
           clean: false
       - uses: ./.github/actions/lean
-      - name: Test
-        env:
-          LANES_REQUIRE: openssl
-        run: lake test
       - name: Generated app builds and passes its checks
         run: |
           lake exe lanes new demo-app --dir "$RUNNER_TEMP/demo-app" --lanes-path "$GITHUB_WORKSPACE"
@@ -173,7 +196,7 @@ jobs:
           lake test
 
   # The small examples, each a package of its own: built with their proofs,
-  # and their checks run, in two groups at once. Their builds are kept in the Actions cache,
+  # and their checks run, in three groups at once. Their builds are kept in the Actions cache,
   # keyed on the toolchain, the manifests and the sources, so a run rebuilds only what changed;
   # the cache is saved once they are built, before their checks run.
   examples:
@@ -185,14 +208,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - group: small
+          - group: actors
             packages: >-
               examples/counter
               examples/bank examples/kv-cache examples/watchdog
+          - group: services
+            packages: >-
+              examples/payments examples/reminders
           - group: web
             packages: >-
-              examples/payments examples/sign-in examples/upload
-              examples/reminders examples/chat
+              examples/sign-in examples/upload examples/chat
     name: examples (${{ matrix.group }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -228,7 +253,7 @@ jobs:
             echo "::endgroup::"
           done
       - name: Build the bench
-        if: matrix.group == 'small'
+        if: matrix.group == 'actors'
         run: cd bench && lake build --wfail
       - if: steps.lean.outputs.warm != 'true' && steps.built.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -328,9 +353,10 @@ jobs:
         run: lake test
 
   # What a user on a Mac does: the build, the tests and a generated app, on GitHub's runner.
+  # Not in the merge queue: each pull request's run and every push to main run it.
   macos:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
     runs-on: macos-latest
     timeout-minutes: 120
     steps:
@@ -359,7 +385,7 @@ jobs:
   # succeeded or was skipped: skipped because only documentation changed, since a job whose
   # needs failed is skipped too, but then a job it needs has failed.
   build:
-    needs: [runner, changes, compile, check, oracle, test, examples, rookery, expenses, macos]
+    needs: [runner, changes, compile, check, oracle, test, app, examples, rookery, expenses, macos]
     if: always()
     runs-on: ubuntu-latest
     steps:

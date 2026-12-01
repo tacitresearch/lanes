@@ -38,7 +38,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 108 lines
+`Lanes/Web/IO/Actors.lean`, 123 lines
 
 - **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
   whose wake is the loop's pipe. `Http.serveSystem` is `Http.serveActors`.
@@ -59,8 +59,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A response, or a push to a connection that switched protocols, goes to the core whose gate
     waits for its id, `Cores.coreOf` of the id: on the same core at once, on another through
     that core's mailbox of answers, which holds `answers_max` and is drained at each turn of its
-    loop. One past that is dropped: a request is answered `504` at its deadline, a push is lost
-    (#575).
+    loop. One past that is put in that core's set of lost ids, and the core is woken. At its
+    next turn the core takes its lost ids, then its answers, and gives its gate the answers and
+    then the lost ids (`Place.lost`), so the `101` of a connection posted before its lost push
+    is there first: a connection that switched protocols is broken, its client seeing the
+    connection end without a close frame (1006), and a request is answered `504` at its
+    deadline. The set counts requests' ids too, at most `answers_max`; one more is told to
+    `Cores.Config.onOverflow`, a restart by default.
   - An output that answers no request goes to `onOutput` on the thread of the core that put it
     out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
   - Nothing is recorded, so an actor at rest is let go of ("Actors on cores").
@@ -68,12 +73,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     made on the thread of the core that reads last, before that core steps its actors again, and
     goes through the asking core's mailbox of answers, from any core. A read is answered `503`
     when nothing was asked: the cores are stopping, or a core holds `reads.maxPending` reads.
-- **Not tested:** a full mailbox of answers, and so a lost push; timers on loops; `onOutput`; a
+- **Not tested:** a full set of lost ids; a push lost before its connection's `101` is taken;
+  timers on loops; `onOutput`; a
   stop while actors are at work.
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 569 lines
+`Lanes/Runtime/IO/Cores.lean`, 575 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -142,7 +148,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1291 lines\
+`Lanes/Web/IO/Cores.lean`, 1300 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 132 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
@@ -279,7 +285,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 286 lines
+`Lanes/Web/IO/Client.lean`, 288 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -311,7 +317,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 94 lines
+`Lanes/Services/S3/IO/Client.lean`, 95 lines
 
 - **Trusted:** It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as
   `<secret>`) but does not prevent it.
@@ -601,31 +607,37 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL listener
 
-`Lanes/Services/Postgres/IO/Listen.lean`, 96 lines
+`Lanes/Services/Postgres/IO/Listen.lean`, 147 lines
 
 - **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
   waiter at each notification, and once it listens, since what was written while it did not
   goes unannounced. A waiter otherwise comes back after its time. A lost session is taken
   again `retry_ms` later, until the listener is stopped; why the last one did not listen is
-  kept in `failure` until one does.
+  kept in `failure` until one does. It sends a probe (`SELECT 1`) and closes the session as
+  `Listen.Probe.wake` decides (`Lanes/Services/Postgres/Probe.lean`).
 - **Trusted:**
   - A notification is a hint and no more: what was written is read from the rows, and a waiter
     woken late or not at all only waits for its time. So a hint that comes after a wait's time
     is dropped, and notifications read with the `LISTEN`'s answer are covered by the hint the
     `LISTEN` gives.
-  - One read at a time: each wait for a notification starts after the last has been told.
+  - One read at a time: each read starts after the last has been told, and one loop reads,
+    sends the probe and tells the connection, so the session's TLS and its connection are used
+    by one thread at a time. A read in progress is kept across a sleep, not started again.
+  - Anything read is heard, and the clock it is heard at is read after the read ends.
+  - A read that has ended is told before the probe is decided on, so an answer that came as
+    its time ran out is heard.
   - One waiter at a time: a second `wait` while one is blocked takes its place.
   - A hint between the waiter's arrival and its wait is not lost: it is read again once the
     waiter is set.
   - A stop while a session opens closes it: the session is kept before `stopped` is read.
-- **Not tested:** A path that dies without a reset (issue #581). A notification that arrives
+- **Not tested:** The probe over TLS: the live test of a path that dies runs in the clear. A notification that arrives
   with the session's close in one read is told, and the close found by the next read; no test
   sends the two together.
 
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 271 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 576 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 577 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 102 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -842,7 +854,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The fan-out's runner and its hint
 
-`Lanes/Web/IO/Fanout.lean`, 139 lines\
+`Lanes/Web/IO/Fanout.lean`, 148 lines\
 `Lanes/Lib/Net/IO/Hint.lean`, 49 lines
 
 - **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of
@@ -854,7 +866,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   not queued again. The sequencer (`Fanout.sequencer`) asks with a read whether an event waits
   (`Feed.waits`), and only then calls `Feed.sequence` for one batch; what that numbers hints the
   loop again, so a backlog is numbered a batch a turn. A delivery that
-  throws is logged, every connection the hub held is closed, and the hub starts again empty.
+  throws is logged, every connection the hub held is closed, and the hub starts again empty;
+  of that step's outputs after the one that threw, a close or resync is a close and the rest
+  are not performed.
 - **Trusted:**
   - The hub's state is on its thread alone, and each input is one step.
   - A read runs as work of `Async` in the background, and no thread of the pool waits on it:
