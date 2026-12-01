@@ -128,6 +128,12 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - An export with no answer by `timeout_ms` is tried again, the `n`th try again `n * backoff_ms` after the answer. tested: `Tests/OtlpBatch.lean`
 - limit: An item that finds the exporter's queue full is dropped, and so is an export the collector refuses or that fails `maxRetries + 1` times; each is counted in `Batch.State.dropped`, and none waits for room.
 - limit: One export is in flight at a time: while it waits to be tried again, items queue behind it, past `interval_ms`.
+- The server's span of a request continues the trace of the client's `traceparent` as a child of the client's span, and the request handed on carries a `traceparent` naming the server's span. proved: `Lanes.Http.Trace.serving_trace`, `Lanes.Http.Trace.parent?_withParent`. tested: `Tests/Otel.lean`
+- A span recorded holds at most `attributes_max` attributes, the rest counted in `droppedAttributes`, and a name of at most `text_max` characters. proved: `Lanes.Otlp.Span.length_bounded`, `Lanes.Otlp.Span.name_bounded`. tested: `Tests/Otel.lean`
+- Against a collector, the exporter sends a span for each request linked to its parent, a call out as a child of its parent with the server it reaches as the call's child, the server's metrics and log records; a collector that answers `503` is tried again and then dropped and counted, and 10,000 spans past a queue of 100 are dropped without waiting. tested: `Tests/Otel.lean`. trusts: "The OpenTelemetry exporter"
+- limit: A request's span is recorded whatever its `traceparent`'s sampled flag, and continues the client's trace: a client chooses the trace id of the server's spans.
+- limit: At `Exporter.stop` one export of each queue is sent; what is left is neither sent nor counted. A metrics export that fails is not tried again.
+- limit: An export's answer is read as taken, tried again or refused; a partial success, a `200` that names spans the collector rejected, counts as taken.
 - `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar within the limits below. not proved
 - limit: A `traceparent` of more than 512 characters is refused, as OpenTelemetry's propagator refuses it, though a later version's extension may make a longer one well formed; the request then starts a trace of its own.
 - limit: A `tracestate` that is not well formed, has a key twice, more than 32 members or more than 8,192 characters is read as no members, and so is not passed on, as OpenTelemetry's propagator reads it.
