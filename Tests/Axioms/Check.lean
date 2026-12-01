@@ -30,6 +30,17 @@ import Lanes.Semantics
 /-- info: 'Lanes.Check.Monitor.withinFrom_eq' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Monitor.withinFrom_eq
 
+-- Lanes.Check.LassoSound
+/-- info: 'Lanes.Check.Lasso.check_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Lasso.check_sound
+
+/-- info: 'Lanes.Check.live_starved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.live_starved
+
+-- Lanes.Check.LiveSound
+/-- info: 'Lanes.Check.systemLive_starved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.systemLive_starved
+
 -- Lanes.Check.FingerprintSound
 /-- info: 'Lanes.Check.fingerprint_violated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.fingerprint_violated
