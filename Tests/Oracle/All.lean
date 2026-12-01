@@ -49,15 +49,14 @@ namespace Tests.Oracle
 /-- The packages, in the groups `lanesOracle --shard` runs, of about equal time at 20000 cases. -/
 def shards : List (List Package) :=
   [[Jose.package, Json.package, WebSocket.package, Cbor.package, RateLimit.package, Url.package,
-      Base64.package, Xml.package, Precis.profile, Normalize.package, Varint.package,
-      Utf16.package],
-    [Message.package, Precis.points, SigV4.package, Metrics.package, Sniff.package,
-      Multipart.package, Time.package, Ip.package, GeneralCategory.package, MediaType.package,
-      Checks.Mail.package, Csv.package, CaseFold.package, Path.package],
-    [Checks.CloudFront.package, Libpq.package, Float.package, Compress.package, Stripe.package,
-      NameAddr.Forms.package, Der.package, Cookie.package, NameAddr.package,
-      QuotedPrintable.package, Pem.package, Base32.package, Precis.rules, FileType.package,
-      Html.package]]
+      Base64.package, Xml.package, Utf16.package],
+    [Message.package, Precis.points, SigV4.package, Sniff.package, Time.package, Ip.package],
+    [Metrics.package, Checks.CloudFront.package, Libpq.package, Float.package, Multipart.package,
+      GeneralCategory.package, MediaType.package],
+    [Compress.package, Stripe.package, NameAddr.Forms.package, Der.package, Cookie.package,
+      NameAddr.package, QuotedPrintable.package, Pem.package, Base32.package, Precis.rules,
+      FileType.package, Html.package, Precis.profile, Normalize.package, Varint.package,
+      Checks.Mail.package, Csv.package, CaseFold.package, Path.package]]
 
 def packages : List Package := shards.flatten
 

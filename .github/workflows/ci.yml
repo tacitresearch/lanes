@@ -131,7 +131,7 @@ jobs:
       fail-fast: false
       matrix:
         seed: [fixed, new]
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     name: oracle (${{ matrix.seed }} seed, shard ${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -155,9 +155,9 @@ jobs:
         env:
           LANES_PYTHON: ${{ steps.python.outputs.python-path }}
           SEED: ${{ matrix.seed == 'new' && github.run_id || 0 }}
-        run: lake exe lanesOracle --cases 20000 --seed "$SEED" --shard ${{ matrix.shard }}/3
+        run: lake exe lanesOracle --cases 20000 --seed "$SEED" --shard ${{ matrix.shard }}/4
 
-  # `lake test` in its two groups (`Tests/Main.lean`).
+  # `lake test` in three parts (`Tests/Main.lean`).
   test:
     needs: [runner, changes, compile]
     if: needs.changes.outputs.code == 'true'
@@ -166,7 +166,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [fast, live]
+        group: [pure, impure, live]
     name: test (${{ matrix.group }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
