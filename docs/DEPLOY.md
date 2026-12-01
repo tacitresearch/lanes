@@ -281,5 +281,5 @@ exported and no thread runs.
 - A request's span continues the trace of the client's `traceparent`, or starts one. The request
   handed on carries a `traceparent` naming the server's span; `Exporter.call` makes a call out as
   its child and records the client's span.
-- The queues are bounded (`Batch.Limits`): spans and log records past them are dropped and
+- The queues are bounded (`Otlp.Batch.Limits`): spans and log records past them are dropped and
   counted (`Exporter.dropped`), and no request waits for an export.

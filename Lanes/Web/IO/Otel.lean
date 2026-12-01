@@ -14,7 +14,7 @@ public import Lanes.Outside.Environment
 /-!
 An exporter of spans, metrics and log records to an OpenTelemetry collector over OTLP/HTTP, in
 Protocol Buffers. What it keeps, when it sends, what it drops and what it tries again are
-`Lanes.Batch.step`'s, pure and proved; what an answer means is `Http.Trace.classify`'s; the bodies
+`Lanes.Otlp.Batch.step`'s, pure and proved; what an answer means is `Http.Trace.classify`'s; the bodies
 are `Otlp.traces`, `Otlp.metrics` and `Otlp.logs`. Here it only performs: one thread sends what the
 machine emits, ticks it, and every `metrics_ms` exports the server's metrics.
 
@@ -38,8 +38,8 @@ structure Config where
   resource : List (String × String) := []
   /-- Sent with every export: a collector's key, say. -/
   headers : List (String × Secret) := []
-  spans : Batch.Limits := {}
-  logs : Batch.Limits := {}
+  spans : Otlp.Batch.Limits := {}
+  logs : Otlp.Batch.Limits := {}
   limits : Otlp.Limits := {}
   /-- How often the server's metrics are exported; `0`: never. -/
   metrics_ms : Nat := 60000
@@ -84,17 +84,19 @@ def reader : Environment.Reader (Option Config) := do
 /-- One signal's queue: the machine, and the export it emitted on a thread that does not send,
 which the exporter's thread takes. -/
 structure Queue (α : Type) where
-  limits : Batch.Limits
-  state : IO.Ref (Batch.State α)
-  handed : IO.Ref (Option (List α))
+  limits : Otlp.Batch.Limits
+  state : IO.Ref (Otlp.Batch.State α)
+  handed : IO.Ref (Option (Nat × List α))
 
-def Queue.new {α : Type} (limits : Batch.Limits) : BaseIO (Queue α) :=
+def Queue.new {α : Type} (limits : Otlp.Batch.Limits) : BaseIO (Queue α) :=
   return { limits, state := ← IO.mkRef {}, handed := ← IO.mkRef none }
 
 /-- `x` of about `bytes` bytes, queued or dropped, without waiting. -/
 def Queue.add {α : Type} (q : Queue α) (x : α) (bytes : Nat) : BaseIO Unit := do
-  if let some items ← q.state.modifyGet fun s => (Batch.step q.limits s (.add x bytes)).swap then
-    q.handed.set (some items)
+  let now_ms ← IO.monoMsNow
+  if let some sent ← q.state.modifyGet fun s =>
+      (Otlp.Batch.step q.limits s (.add x bytes now_ms)).swap then
+    q.handed.set (some sent)
 
 def Queue.dropped {α : Type} (q : Queue α) : BaseIO Nat := return (← q.state.get).dropped
 
@@ -136,11 +138,12 @@ def exchange (c : Config) (signal : String) (body : ByteArray) : BaseIO (Option 
 def turn {α : Type} (c : Config) (q : Queue α) (signal : String) (body : List α → ByteArray)
     (now_ms : Nat) : BaseIO Unit := do
   let handed ← q.handed.modifyGet fun h => (h, none)
-  let ticked ← q.state.modifyGet fun s => (Batch.step q.limits s (.tick now_ms)).swap
-  if let some items := handed <|> ticked then
+  let ticked ← q.state.modifyGet fun s => (Otlp.Batch.step q.limits s (.tick now_ms)).swap
+  if let some (number, items) := handed <|> ticked then
     let answer ← exchange c signal (body items)
+    let answered_ms ← IO.monoMsNow
     if let some next ← q.state.modifyGet fun s =>
-        (Batch.step q.limits s (.answered (Http.Trace.classify answer))).swap then
+        (Otlp.Batch.step q.limits s (.answered number (Http.Trace.classify answer) answered_ms)).swap then
       q.handed.set (some next)
 
 /-- Every `bytes` an item is measured at: its texts, and room for its ids and numbers. -/
