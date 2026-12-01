@@ -11,6 +11,7 @@ import Tests.Oracle.Service.Sqlite
 import Tests.Engine
 import Tests.Fair
 import Tests.Bank
+import Tests.Lasso
 import Tests.Json
 import Tests.Runtime
 import Tests.Html
@@ -203,7 +204,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.KV.tests ++ Tests.Gate.tests ++ Tests.GatePending.tests ++ Tests.Fronted.tests ++ Tests.Join.tests
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests ()
-    ++ Tests.Fair.tests ++ Tests.Derive.tests ++ Tests.Cbor.tests
+    ++ Tests.Fair.tests ++ Tests.Lasso.tests () ++ Tests.Derive.tests ++ Tests.Cbor.tests
     ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests

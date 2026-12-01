@@ -80,6 +80,8 @@ def homes : List (String × Package) := [
   ("Lanes/Lib/Time/Civil.lean", .model),
   ("Lanes/Lib/Time/Format.lean", .model),
   ("Lanes/Check/Search.lean", .model),
+  ("Lanes/Check/Lasso.lean", .model),
+  ("Lanes/Check/LassoSound.lean", .model),
   ("Lanes/Check/SearchSound.lean", .model),
   ("Lanes/Check/Fingerprint.lean", .model),
   ("Lanes/Semantics/Refinement.lean", .model),
