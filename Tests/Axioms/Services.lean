@@ -8,6 +8,20 @@ import Lanes.Services.Sqlite.Attempt
 
 /-! Axiom gates for `Lanes/Services/` (see `Tests/Axioms.lean`). -/
 
+-- Lanes.Services.Anthropic.Messages
+
+/-- info: 'Lanes.Anthropic.Block.written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Block.written
+
+/-- info: 'Lanes.Anthropic.Block.toJson_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Block.toJson_other
+
+/-- info: 'Lanes.Anthropic.Reply.fromJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Reply.fromJson?_toJson
+
+/-- info: 'Lanes.Anthropic.Request.fromJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Request.fromJson?_toJson
+
 -- Lanes.Services.Aws.CloudFrontSound
 
 /-- info: 'Aws.CloudFront.cannedPolicy_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
