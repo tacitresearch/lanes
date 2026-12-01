@@ -231,7 +231,7 @@ def retriedOnLoops : IO (List (String × Bool)) := do
   let holder ← Sqlite.Session.open path 0
   discard <| holder.exec (.begin false)
   let added ← IO.asTask (prio := .dedicated) (get port "add")
-  IO.sleep 300
+  let met ← (Tests.Live.waitFor 30000 do return ((← counts.read).get "add").conflicts ≥ 1).block
   discard <| holder.exec .rollback
   let added ← IO.ofExcept added.get
   let read ← get port "read"
@@ -239,7 +239,7 @@ def retriedOnLoops : IO (List (String × Bool)) := do
   running.stop.block
   return [
     ("sqlite on loops: a call that meets another writer's lock is tried again after its backoff, and commits once it is let go",
-      added == (200, "1") && read == (200, "1") && 1 < tally.attempts && tally.conflicts + 1 == tally.attempts
+      met && added == (200, "1") && read == (200, "1") && 1 < tally.attempts && tally.conflicts + 1 == tally.attempts
         && tally.committed == 1) ]
 
 /-- On loops, an attempt still waiting for another writer's lock when its request's deadline
@@ -254,14 +254,15 @@ def expiredOnLoops : IO (List (String × Bool)) := do
   let added ← get port "add"
   IO.sleep 300
   discard <| holder.exec .rollback
-  -- The attempt that waited takes the lock as it is let go; the read waits for its commit.
-  IO.sleep 300
+  let ended ← (Tests.Live.waitFor 30000 do
+    let tally := (← counts.read).get "add"
+    return tally.attempts ≥ 1 && tally.unknown ≥ 1).block
   let read ← get port "read"
   let tally := (← counts.read).get "add"
   running.stop.block
   return [
     ("sqlite on loops: an attempt past its request's deadline is answered 504, is unknown, is not tried again, and commits once",
-      added.1 == 504 && read == (200, "1") && tally.attempts == 1 && tally.unknown == 1) ]
+      ended && added.1 == 504 && read == (200, "1") && tally.attempts == 1 && tally.unknown == 1) ]
 
 /-- A program on a file served by `lanesSqliteChild`, as an application serves it: it says on
 standard error that it serves on loops, and answers adds at once, each committed once. -/

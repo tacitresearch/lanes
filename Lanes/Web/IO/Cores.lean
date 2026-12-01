@@ -83,6 +83,8 @@ structure Running where
   inFlight : BaseIO Nat
   /-- The connections each core holds, as the acceptor counts them. -/
   connections : BaseIO (Array Nat)
+  /-- The calls of `ServerConfig.offload_max` taken and not yet given back. -/
+  offloading : BaseIO Nat
   /-- Stop accepting connections; requests in flight are answered `503`. Returns once every
   connection has written what it owes and closed. -/
   stop : Std.Async.Async Unit
@@ -1279,7 +1281,7 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
       identity.set (← Tls.Identity.load tls.cert tls.key)
   return {
     listening := port, cores, drain := root.drain, inFlight, stop, wait
-    connections := shared.held, reloadTls
+    connections := shared.held, offloading := shared.offloaded.get, reloadTls
     awaitStop := fun drain_ms listening => onHangup (identity.map fun _ => reloadTls) do
       if (← awaitStopSignal wait listening).isSome then return
       let mut phase := Shutdown.Phase.serving

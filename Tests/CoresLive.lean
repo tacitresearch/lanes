@@ -80,9 +80,11 @@ def untilHolds (server : Running) (holds : Array Nat → Bool) : IO Bool := do
 
 def untilHeld (server : Running) (want : Array Nat) : IO Bool := untilHolds server (· == want)
 
--- The runtime waits for a running server's threads at exit, so a test that threw would hang.
-def stopOnThrow {α : Type} (server : Running) (body : IO α) : IO α :=
-  try body catch e => do server.stop.block; throw e
+-- The runtime waits at exit for a running server's threads and for work blocked on a promise, so
+-- a test that threw would hang.
+def stopOnThrow {α : Type} (server : Running) (body : IO α) (release : BaseIO Unit := pure ()) :
+    IO α :=
+  try body catch e => do release; server.stop.block; throw e
 
 def gated : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
