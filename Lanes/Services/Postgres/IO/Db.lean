@@ -186,13 +186,12 @@ def Driver.watchTxn {Q A : Type} (st : Driver Q A) (q : Q) :
 
 /-- A live query's answer, with the snapshot it read at and the spans it read. -/
 def Driver.watch {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result (A × Version × List Span)) := do
-  match st.watchTxn q with
-  | .error why => return .failed (.aborted why)
-  | .ok t =>
-    st.count q (·.called)
-    let result ← st.attemptsFrom q fun () => Stage.beginWith (Sql.isolation true) Live.snapshot t
-    st.count q (·.ended result)
-    return liveChecked st.liveTables result
+  st.count q (·.called)
+  let result ← match st.watchTxn q with
+    | .error why => pure (.failed (.aborted why))
+    | .ok t => st.attemptsFrom q fun () => Stage.beginWith (Sql.isolation true) Live.snapshot t
+  st.count q (·.ended result)
+  return liveChecked st.liveTables result
 
 /-- Create the schema's tables and indexes, and the sequences, each statement on its own; the
 errors, if any. -/

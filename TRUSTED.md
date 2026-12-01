@@ -147,8 +147,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1353 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 137 lines\
+`Lanes/Web/IO/Cores.lean`, 1356 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 138 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -664,7 +664,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 310 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 309 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 610 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 145 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines

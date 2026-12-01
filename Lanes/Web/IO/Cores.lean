@@ -131,7 +131,7 @@ structure Seat (A : Type) where
   /-- A call's reply, which the core gives the relay and the gate after what it is doing. -/
   reply : Reply A → BaseIO Unit
   /-- A live query's reply (`Driver.watch`), with the version it read at and the spans it read. -/
-  watched : Reply (A × Db.Version × List Db.Span) → BaseIO Unit := fun _ => pure ()
+  watched : Reply (A × Db.Version × List Db.Span) → BaseIO Unit
   /-- The monotonic clock and the wall clock, as the core read them before this turn. -/
   now_ms : BaseIO Nat
   wall_ms : BaseIO Nat
@@ -191,8 +191,8 @@ structure Behind (σ : Signature) where
   /-- When it next has work, on the monotonic clock. -/
   wakeAt : BaseIO (Option Nat)
   stop : BaseIO Unit
-  /-- For a request that is a read (`Http.View`): what asks for it under its id, whose response
-  comes back to the core as an answer to that id. `false`: nothing was asked. -/
+  /-- For a request that is a read (`Http.View`, or a live query): what asks for it under its id,
+  whose response comes back to the core as an answer to that id. `false`: nothing was asked. -/
   read : Request → Option (ReqId → BaseIO Bool) := fun _ => none
 
 /-- The seat a store's driver is given at `place`: a reply of the store reaches the gate as
@@ -1342,7 +1342,10 @@ def Cores.serveRelay {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Brid
     IO Running :=
   serveWith bridge (fun _ => return fun place => do
     let waits ← IO.mkRef {}
-    return Cores.Behind.relay bridge place (← backend (place.seat bridge waits)) waits watching) config
+    let driver ← backend (place.seat bridge waits)
+    if watching.isSome && driver.watch.isNone then
+      throw (.userError "live routes need a store whose driver on a loop watches (`Cores.Driver.watch`)")
+    return Cores.Behind.relay bridge place driver waits watching) config
 
 /-- An application whose logic is a handler, each core running the relay's calls on the store
 `backend` makes for it (`Cores.serveRelay`). -/
