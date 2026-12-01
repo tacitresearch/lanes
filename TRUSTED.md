@@ -16,11 +16,9 @@ every executable.
 
 Trusted of every C file (`native/`):
 
-- It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: thirteen
-  functions in `native/sign.c`, eight in `native/verify.c`, sixteen in `native/lanes.c`, ten
-  and two constants in `native/aead.c`, twenty and one constant in `native/curve.c`, and
-  those of
-  `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
+- It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: eight
+  functions in `native/verify.c`, sixteen in `native/lanes.c`, ten and two constants in
+  `native/aead.c`, twenty and one constant in `native/curve.c`, and those of `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
   headers only (3.0 on Ubuntu 24.04, which lacks `OSSL_PARAM_clear_free`). So a declaration
   that 4.1 changed and 3.0 did not would pass.
 - It reads its arguments without taking them over, and frees what it makes.
@@ -330,10 +328,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The AWS credentials' IO
 
-`Lanes/Services/Aws/IO/Credentials.lean`, 133 lines
+`Lanes/Services/S3/IO/Credentials.lean`, 134 lines
 
 - **Trusted:**
-  - It ticks `Aws.Refresh.step` at least once a second, and holds a fetch to its deadline on
+  - It ticks `S3.Refresh.step` at least once a second, and holds a fetch to its deadline on
     the monotonic clock, which does not go back.
   - It prints nothing and keeps no value in a failure's reason.
   - It catches nothing: what the client gives or throws is a value (`observing`), classed by
@@ -346,19 +344,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - The jitter it draws, which no test can tell from another draw.
   - `origin`'s reading of the environment and the token file. A test could see it only in a
     process started with its own environment.
-
-### The SES adapter's IO
-
-`Lanes/Services/Aws/IO/Ses.lean`, 67 lines
-
-- **Trusted:**
-  - It prints and logs no message, address or secret.
-  - It makes one call for each send or attempt.
-  - It catches nothing: what reading the source and the client give or throw is classed as the
-    S3 client's is (`SigV4.Outcome`).
-  - SES takes no key, so the job's run is not sent. An email is sent at most once only when its
-    job has one attempt (`Worker.callPort`).
-- **Not tested:** SES itself.
 
 ### The Stripe adapter's IO
 
@@ -403,27 +388,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     (`Tests/Smtp.lean`).
 - **Not tested:** A real provider's relay.
 
-### The signing key
-
-`native/sign.c`, 114 lines\
-`Lanes/Lib/Crypto/Sign.lean`, 83 lines
-
-- **Does:** The C reads a private key from PEM, gives its public half as DER, and signs over
-  SHA-1 or SHA-256 with OpenSSL.
-- **Trusted:**
-  - OpenSSL's PEM, RSA and ECDSA code, with PKCS #1 v1.5 padding for RSA.
-  - A signature is a function of the key and the message, which makes signing pure in Lean.
-    For ECDSA this is the nonce of RFC 6979 (OpenSSL 3.2 and later).
-  - It does no IO and chooses nothing.
-  - The password callback fails, so an encrypted key is refused and no password is asked for.
-  - Nothing about the key leaves the C but the public half. A failure is `none` with no
-    reason, and `SigningKey` prints as `<signing key>`.
-- **Not tested:**
-  - The comparison with `openssl` is skipped where there is no `openssl` command.
-  - The password callback has no mutant. Without it OpenSSL asks the terminal for a password.
-    A callback that gives an empty password still fails to decrypt the test's key. So no
-    change to it is both safe to run and caught.
-
 ### A server connection's bytes
 
 `Lanes/Web/IO/Transport.lean`, 123 lines
@@ -445,8 +409,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   and gives the bytes to send.
 - **Trusted, server sessions:**
   - An identity is the certificate chain and an unencrypted private key, read once from two
-    PEM files. OpenSSL checks that the key is the certificate's. An encrypted key is refused,
-    as in the entry "The signing key".
+    PEM files. OpenSSL checks that the key is the certificate's. An encrypted key is refused.
   - The C asks OpenSSL for these settings. At least TLS 1.2. Of TLS 1.2's suites, only ECDHE
     with AES-GCM or ChaCha20-Poly1305. TLS 1.3's suites as OpenSSL has them. ALPN `http/1.1`
     when the client offers it, `no_application_protocol` when it offers only others, and
@@ -1167,8 +1130,7 @@ against their RFCs' vectors and libpq's answers, not proved.
 - **Models of external services.** A theorem about a system beside a model of a service holds
   of the real service only as far as the service does no more than its model allows. That is
   assumed, and checked against recorded runs (`oracles/README.md`), with these limits:
-  - Moto, which the S3, multipart, SES and SQS models are checked against, is a reference, not
-    AWS.
+  - Moto, which the S3 and multipart models are checked against, is a reference, not AWS.
   - The Anthropic model assumes the API bills no request it answers with a limit (`429`, `529`)
     or a refusal (another `4xx`), and sends no reply longer than its request's `max_tokens`. It
     is tested only against a fake.
@@ -1176,7 +1138,8 @@ against their RFCs' vectors and libpq's answers, not proved.
     stripe-mock reads no idempotency key, runs no payment and sends no webhook, so no run of
     the model is recorded from it. A payment service's idempotency keys expire after 24 hours, and the
     model's do not.
-  - SES takes no idempotency key, so the model gives every send an effect of its own.
+  - SMTP takes no idempotency key, so the email model gives every send an effect of its own.
+    No run of it is recorded from a real relay.
   - The object store's model assumes read-after-write, as S3 has promised since December 2020
     and MinIO gives.
   - The multipart model assumes that S3 makes the object of exactly the parts a Complete
@@ -1218,4 +1181,4 @@ an equivalence with a matching hash that the driver respects, and for properties
 tell merged worlds apart. The refinement theorems hold under a monitored driver.
 
 No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]` appears only
-in the files of the entries "The C", "TLS", "The signing key" and "The signature check".
+in the files of the entries "The C", "TLS" and "The signature check".
