@@ -246,7 +246,12 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A request as ours writes it is taken by the SDK's request type in strict mode, on generated requests. tested: `Tests/Oracle/Anthropic.lean`
 - A streamed reply is read as a whole reply only when `message_stop` came; a stream cut short is read as cut, and one ended by an `error` event as failed. proved: `Lanes.Anthropic.fold_stopped`. tested: `Tests/Anthropic.lean`
 - A stream's events fold into the reply Anthropic's Python SDK accumulates from them, on generated streams, but that the SDK reads a cut stream as a reply and parses a tool's input cut short. tested: `Tests/Oracle/Anthropic.lean`
-- limit: Nothing of Anthropic is run against the API, and no reply is recorded from it.
+- A request past its `max_tokens` bound or its bytes' bound is not sent; the key is sent in `x-api-key` and the API's version in `anthropic-version`. tested: `Tests/Anthropic.lean`
+- The client tries a request again within an attempt only after a `429`, a `529`, a `408`, a `409` or a `5xx`, which the service does not bill, at most `retries_max` times, never sooner than the `retry-after` the service named, and only when the wait ends before the attempt's deadline. proved: `Lanes.Anthropic.again_unbilled`, `Lanes.Anthropic.again_bounded`, `Lanes.Anthropic.again_after`. trusts: "The Anthropic adapter's IO". tested: `Tests/Anthropic.lean`
+- In every run the model allows, every call that may have been billed was sent: a call is maybe billed from its sending until an answer the service does not bill. proved: `Lanes.Anthropic.billed_asked`, `Lanes.Anthropic.Answer.read_unbilled`
+- The client's runs against the fake are runs the model allows, and the model refuses a reply longer than its request's `max_tokens`. tested: `Tests/Anthropic.lean`
+- limit: Nothing of Anthropic is run against the API in CI, and no run is recorded from it: the model is checked against a fake written from the documentation. `lake test` sends one request to the API when `ANTHROPIC_API_KEY` names a key.
+- limit: The API takes no idempotency key, so a request sent again, by the client or by a job's next attempt, may be billed again.
 
 ## Stripe
 

@@ -14,7 +14,7 @@ README that names its client, its model and its oracle, and says which of two it
 
 | Service | What it is | Status |
 | --- | --- | --- |
-| `Lanes/Services/Anthropic/` | Anthropic's Messages API: the request and its reply | types only: the request and the reply, read as the Python SDK reads them |
+| `Lanes/Services/Anthropic/` | Anthropic's Messages API: a request streamed, its reply, when to try again | the types and stream checked by oracles; the model checked only against a fake (no key in CI) |
 | `Lanes/Services/Postgres/` | PostgreSQL's client, and the typed store's driver | checked: model plus oracle |
 | `Lanes/Services/S3/` | S3, for any S3-compatible store: calls, multipart and browser uploads | checked: model plus oracle |
 | `Lanes/Services/Aws/` | AWS: SES; role credentials, SQS's calls, CloudFront's signed links | SES checked: model plus oracle; the rest client only |

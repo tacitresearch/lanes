@@ -1,14 +1,19 @@
 # Anthropic
 
-Status: **types only**, for now: the request, the reply and a reader of streams, but no call,
-no handler and no model of the service. Nothing here has run against the API. Its tests are
-`Tests/Anthropic.lean`.
+Status: **a client with a model checked only against a fake**. Nothing here has run against the
+API in CI, which has no key. Its tests are `Tests/Anthropic.lean`.
 
 - **Types**: `Messages.lean`, the body of `POST /v1/messages` (`Request`) and of its reply
   (`Reply`), with JSON that reads back what it writes (`LawfulJson`). A field is named as the
   wire names it.
 - **Streams**: `Stream.lean`, a streamed reply's server-sent events folded into the reply, or
   into the error or the cut that ended the stream (`Outcome.ofBody`).
+- **Client**: `Client.lean`, `IO/Client.lean`. It sends a request, streamed, with the key in
+  `x-api-key` (`call`, `admitted`), reads what came back as an `Answer` (`interpret`), and tries
+  again within one attempt when `again` says so (`send`).
+- **Model**: `Model.lean`, a call to the service (`Lanes/Outside/Rpc.lean`) that may get any
+  answer, and a ghost ledger of the calls that may have been billed.
+- **Fake**: `Testing.lean`, for an application's tests, which answers as `Fake.script` says.
 - **Oracle**: Anthropic's Python SDK reads the same replies and accumulates the same streams
   (`oracles/README.md`, "Anthropic").
 
@@ -54,3 +59,43 @@ A delta adds to its block: text to text, thinking and its signature to thinking,
 to a tool's input, read whole at the block's stop. A delta its block does not take, a
 `citations_delta`, `ping` and an event of another type are passed over. The counts of a
 `message_delta` are totals: each one given replaces the last.
+
+## What an answer means
+
+`send` hands back why a request was not sent (`Unsent`), the last `Answer`, or `none` when there
+was none by the deadline.
+
+| Response | `Answer` | Tried again within the attempt | The model reads |
+| --- | --- | --- | --- |
+| `200`, a stream | `streamed`, its `Outcome` | no | a whole reply, or uncertain |
+| `200`, a stream that does not read | `unreadable` | no | uncertain |
+| `429`, `529` | `limited`, with the `retry-after` | yes, not before the `retry-after` | unbilled |
+| `429` of a spent limit | `spent` | no | unbilled |
+| other `4xx` but `408`, `409` | `refused`, with the error's type | no | unbilled |
+| `408`, `409`, `5xx` | `failing` | yes | unbilled |
+| any other status | `unreadable` | no | uncertain |
+| none by the deadline | `none` | no | unknown |
+
+- A try again waits the backoff (`backoff_ms`, doubling to `backoff_max_ms`, half of it chosen
+  at random) or the `retry-after`, whichever is longer, and is made only if the wait ends before
+  the attempt's deadline. So a `retry-after` past the deadline is the answer at once.
+- It tries again at most `retries_max` times (`again_bounded`), and only after an answer the
+  service did not bill (`again_unbilled`): never after a stream, whole, failed or cut, which may
+  have cost tokens.
+- An application's `classify` decides what a job does with the answer. A cut or failed stream,
+  `failing` and `none` may be worth another attempt, each billed again; a `refused` or a `spent`
+  is not.
+
+## Bounds
+
+`Config` bounds every quantity: a request's `max_tokens` (`maxTokens_max`) and its body's bytes
+(`requestBytes_max`), past which nothing is sent; a response's bytes, its stream included
+(`responseBytes_max`), past which there is no answer; and the tries again (`retries_max`). The
+attempt's deadline bounds the time.
+
+## Keys and billing
+
+- The key is a `Secret`: it shows as `<secret>` and the adapter logs nothing.
+- The API takes no idempotency key. A request sent again is a call of its own, billed again,
+  and an answer lost may have been processed and billed. The model keeps every call it was sent
+  as maybe billed until an answer the service does not bill (`billed_asked`).

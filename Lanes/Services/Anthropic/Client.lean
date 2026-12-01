@@ -12,7 +12,7 @@ public import Lanes.Services.Anthropic.Stream
 `POST /v1/messages` on `api.anthropic.com`, the key in `x-api-key`, the API's version in
 `anthropic-version`, and the request as JSON with `"stream": true`, so that a long answer is a
 stream of events and not one wait (`call`). A request past a bound of `Config` is not sent
-(`admit`).
+(`admitted`).
 
 What came back is an `Answer` (`interpret`): the stream's outcome, after a `200`; a `429` or a
 `529`, worth another try after the `retry-after` the service names; a `429` of a spent limit, a
@@ -75,7 +75,7 @@ inductive Unsent where
   deriving DecidableEq, Repr
 
 /-- The call, or why it is not sent: `max_tokens` or the body past its bound. -/
-def admit (cfg : Config) (a : Account) (r : Request) : Except Unsent Client.Call :=
+def admitted (cfg : Config) (a : Account) (r : Request) : Except Unsent Client.Call :=
   let c := call a r
   if cfg.maxTokens_max < r.max_tokens then .error (.maxTokens r.max_tokens)
   else if cfg.requestBytes_max < c.request.body.size then .error (.requestBytes c.request.body.size)

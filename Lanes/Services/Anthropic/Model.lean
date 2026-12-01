@@ -69,7 +69,7 @@ def server : Rpc.Server Ledger Request Read Empty where
 def BilledAsked (s : Ledger) : Prop := ∀ c ∈ s.billed, c ∈ s.asked.map (·.1)
 
 theorem billed_asked {σ : Signature} {E : Type} (port : Rpc.Port σ Request Read E)
-    {events : List (Lanes.Event σ)} {d : Rpc.State Ledger}
+    {events : List (Event σ)} {d : Rpc.State Ledger}
     (h : (Rpc.outside port { server with event := fun _ _ => none }).after events = some d) :
     BilledAsked d.server := by
   refine Rpc.server_invariant port { server with event := fun _ _ => none } (fun _ => True) BilledAsked
