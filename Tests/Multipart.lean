@@ -392,14 +392,23 @@ def flowTests : List (String × Bool) :=
           && !doneOn { size := plan.size, etag := some "\"opaque\"", checksum := other }
           && !doneOn { size := plan.size, checksum := sum.map (· ++ "-2") }
           && !doneOn { size := plan.size, etag := some (objectTag foreign) }
-          && !doneOn { size := plan.size, checksum := sum } == false
+          && doneOn { size := plan.size, checksum := sum }
           && !({ flow with phase := .checking m, digests := [] }.answer
               (some (.found { size := plan.size, checksum := composite [] }))).phase matches .done _),
+      ("multipart flow: `checksummed` gives each part's SHA-256 (computed apart, by Python's hashlib), and none when told not to",
+        let body := ByteArray.mk ((Array.range plan.size).map fun i => (i % 251).toUInt8)
+        ((Flow.start key plan).checksummed body).digests
+            == ["FrYy8Rz5UN2mfcTBhKP54Kof+kwYknu4l359qXyiW8o=",
+                "PuejMB4bOfo6YgjcY0+171869U6jY5/2mHH+Z52YevM=",
+                "Mdt+1HCpoP85k4rlYgaa0/cq0Hwrn2VoK9wKohd7S80="]
+          && ((Flow.start key plan (checksums := false)).checksummed body).digests.isEmpty),
       ("multipart flow: each part is sent with its checksum, the upload begun asking for one, the Complete listing them",
         flow.op .empty .create == .createUpload key none true
           && flow.op .empty (.part "7" ⟨2, by decide⟩ 0 0) == .uploadPart key "7" ⟨2, by decide⟩ .empty (some (partDigest (plan.range 1)))
           && flow.op .empty (.complete "7" m) == .completeUpload key "7" m flow.digests
-          && ({ flow with digests := [] }.op .empty .create) == .createUpload key none false),
+          && ({ flow with digests := [] }.op .empty .create) == .createUpload key none false
+          && flow.op .empty .check == .head key true
+          && ({ flow with digests := [] }.op .empty .check) == .head key false),
       ("multipart flow: at the last attempt with no answer, a Complete is aborted, an abort after it is checked, and a check ends unknown",
         [outcomes (.completing "7" m) 1, outcomes (.aborting "7" "why" none) 1,
             outcomes (.aborting "7" "why" (some m)) 1, outcomes (.checking m) 1].map (·.toList.head?)

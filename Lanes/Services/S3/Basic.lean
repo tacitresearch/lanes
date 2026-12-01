@@ -85,8 +85,7 @@ abbrev Manifest :=
 def Manifest.of? (parts : List (PartNumber × String)) : Option Manifest :=
   if h : parts ≠ [] ∧ (parts.map (·.1.val)).Pairwise (· < ·) then some ⟨parts, h⟩ else none
 
-/-- The body of CompleteMultipartUpload, with each part's SHA-256 checksum in order, where one
-is given. -/
+/-- The body of CompleteMultipartUpload. -/
 def Manifest.xml (m : Manifest) (checksums : List String := []) : String :=
   "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
     ++ String.join (m.val.zipIdx.map fun ((n, etag), i) => "<Part><PartNumber>" ++ toString n.val
@@ -104,7 +103,9 @@ inductive Op where
   | put (key : Key) (body : ByteArray) (contentType : Option String := none)
     (ifAbsent : Bool := false)
   | get (key : Key) (range : Option Range := none)
-  | head (key : Key)
+  /-- With `checksum`, the store is asked for the object's checksum (`x-amz-checksum-mode`); under
+  SSE-KMS that needs `kms:Decrypt`. -/
+  | head (key : Key) (checksum : Bool := false)
   | delete (key : Key)
   /-- ListObjectsV2: the keys that start with `keyPrefix`, after `continuation` if given, those
   with `delimiter` after the prefix rolled up into one prefix each. -/
@@ -132,10 +133,10 @@ def method : Op → Method
   | .createUpload .. | .completeUpload .. => .post
   | _ => .get
 
-def verb (op : Op) : String := if op matches .head _ then "HEAD" else SigV4.verb op.method
+def verb (op : Op) : String := if op matches .head .. then "HEAD" else SigV4.verb op.method
 
 def segments : Op → List String
-  | .put key .. | .get key _ | .head key | .delete key | .createUpload key ..
+  | .put key .. | .get key _ | .head key .. | .delete key | .createUpload key ..
   | .uploadPart key .. | .completeUpload key .. | .abortUpload key _ | .listParts key .. =>
     SigV4.segments key.val
   | .list .. => []
@@ -163,7 +164,7 @@ def headers : Op → List (String × String)
       ++ if checksummed then [("x-amz-checksum-algorithm", "SHA256")] else []
   | .uploadPart _ _ _ _ checksum => (checksum.map (("x-amz-checksum-sha256", ·))).toList
   | .get _ (some range) => [("range", range.header)]
-  | .head _ => [("x-amz-checksum-mode", "ENABLED")]
+  | .head _ true => [("x-amz-checksum-mode", "ENABLED")]
   | .completeUpload .. => [("content-type", "application/xml")]
   | _ => []
 
@@ -204,7 +205,7 @@ def call (b : Bucket) (creds : Credentials) (t : Civil.DateTime) (op : Op)
       headers := op.headers ++ [("x-amz-content-sha256", hash)], body := op.body }
   let unsigned : Client.Call :=
     { host := b.host, port := b.endpoint.port, scheme := b.endpoint.scheme, request
-      headOnly := op matches .head _ }
+      headOnly := op matches .head .. }
   { unsigned with request := sign creds t b.scope unsigned.authority op.verb hash unsigned.request }
 
 /-! ## Answers -/
@@ -331,7 +332,7 @@ def interpret (op : Op) (r : Response) : Answer :=
     if ok || r.status == 206 then .object (info r r.body.size) r.body
     else if r.status == 404 && errorCode r.body ∈ ["NoSuchKey", ""] then .missing
     else refusal r
-  | .head _ =>
+  | .head .. =>
     if ok then match (r.headers.lookup "content-length").bind decimal? with
       | some size => .found (info r size)
       | none => .unreadable
@@ -362,7 +363,7 @@ ranged get and a listing are not in it. -/
 def Op.modelled : Op → Option (ObjectStore.Request String ByteArray)
   | .put key body .. => some (.put key.val body)
   | .get key none => some (.get key.val)
-  | .head key => some (.head key.val)
+  | .head key false => some (.head key.val)
   | .delete key => some (.delete key.val)
   | _ => none
 

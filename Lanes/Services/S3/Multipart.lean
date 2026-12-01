@@ -130,7 +130,7 @@ theorem range_last (p : Plan) : (p.range 0).1 = 0 ∧ (p.range (p.count - 1)).2 
 
 end Plan
 
-/-- An ETag without its quotes, in lower case: stores differ in both. -/
+-- Stores differ in whether an ETag is quoted and in the case of its hex.
 def bareEtag (etag : String) : String := (etag.replace "\"" "").toLower
 
 -- S3's ETag of a multipart object is the MD5 of its parts' MD5s, then `-` and their number.
@@ -177,6 +177,8 @@ structure Flow where
   attempts : Nat := 0
   /-- Each part's SHA-256 in base64, in order, sent with it; none sends no checksum. -/
   digests : List String := []
+  /-- Whether `checksummed` fills `digests`: `false` for a store that refuses `x-amz-checksum-*`. -/
+  checksums : Bool := true
   deriving DecidableEq, Repr, Hashable
 
 -- A multipart object's SHA-256 on S3 is the SHA-256 of its parts' digests, then `-` and their number.
@@ -187,15 +189,13 @@ def composite (digests : List String) : Option String := do
 
 namespace Flow
 
-/-- `f`, with the SHA-256 of each part of `body`, so that the store keeps the object's and a
-`HEAD` can confirm it whatever the store's ETag. -/
 def checksummed (f : Flow) (body : ByteArray) : Flow :=
-  { f with digests := (List.range f.plan.count).map fun i =>
-      let (first, stop) := f.plan.range i
-      Base64.encode .std (Sha256.hash (body.extract first stop)) }
+  if f.checksums then
+    { f with digests := (List.range f.plan.count).map fun i =>
+        let (first, stop) := f.plan.range i
+        Base64.encode .std (Sha256.hash (body.extract first stop)) }
+  else f
 
-/-- The object a `HEAD` found is the one a Complete of `m` makes: its checksum is the composite of
-the flow's digests, or its ETag the one S3 gives such an object. -/
 def confirms (f : Flow) (m : Manifest) (info : Info) : Bool :=
   let byChecksum := match info.checksum, composite f.digests with
     | some c, some d => f.digests.length == m.val.length
@@ -223,7 +223,7 @@ def op (f : Flow) (body : ByteArray) : Step → Op
   | .part id n first stop => .uploadPart f.key id n (body.extract first stop) f.digests[n.val - 1]?
   | .complete id m => .completeUpload f.key id m f.digests
   | .abort id => .abortUpload f.key id
-  | .check => .head f.key
+  | .check => .head f.key (!f.digests.isEmpty)
 
 /-- The call now due failed: made again, or given up on, to `otherwise`. -/
 def retry (f : Flow) (otherwise : Phase) : Flow :=
@@ -327,8 +327,8 @@ def answer (f : Flow) (a : Option Answer) : Flow :=
 
 /-- An upload of `size` bytes to `key`, cut as `Plan.auto` cuts it. -/
 def start (key : Key) (plan : Plan) (contentType : Option String := none)
-    (maxAttempts : Nat := 3) : Flow :=
-  { key, plan, contentType, maxAttempts }
+    (maxAttempts : Nat := 3) (checksums : Bool := true) : Flow :=
+  { key, plan, contentType, maxAttempts, checksums }
 
 /-- How many calls the flow makes at most: each part, the create, the complete, a check and an
 abort, each up to `maxAttempts` times. -/
