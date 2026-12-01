@@ -62,6 +62,7 @@ import Tests.Signal
 import Tests.Auth
 import Tests.Clients
 import Tests.Lease
+import Tests.Leases
 import Tests.Lint
 import Tests.New
 import Tests.Copies
@@ -200,7 +201,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres over tls on a loop" Tests.PostgresCores.overTls)
     ++ (← safely "postgres on a loop by name: lookups again" Tests.PostgresCores.keptAddress)
     ++ (← safely "database refusals" Tests.PostgresCores.refusals)
-    ++ (← safely "stripe" Tests.Stripe.live)
+    ++ (← safely "stripe" Tests.Stripe.live) ++ (← safely "leases" Tests.Leases.live)
     ++ (← Checks.live)
 
 set_option compiler.extract_closed false in
@@ -214,7 +215,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
-    ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
+    ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests ++ Tests.Leases.tests ()
     ++ Tests.Log.tests ++ Tests.FormData.tests ++ Tests.Compress.tests
     ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests ++ Tests.Redis.Resp.tests ++ Tests.Redis.Client.tests
     ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
