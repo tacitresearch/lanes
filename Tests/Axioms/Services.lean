@@ -8,6 +8,20 @@ import Lanes.Services.Sqlite.Attempt
 
 /-! Axiom gates for `Lanes/Services/` (see `Tests/Axioms.lean`). -/
 
+-- Lanes.Services.Anthropic.Client
+
+/-- info: 'Lanes.Anthropic.again_retryable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.again_retryable
+
+/-- info: 'Lanes.Anthropic.again_stream' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.again_stream
+
+/-- info: 'Lanes.Anthropic.again_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.again_after
+
+/-- info: 'Lanes.Anthropic.again_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.again_bounded
+
 -- Lanes.Services.Anthropic.Messages
 
 /-- info: 'Lanes.Anthropic.Block.written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -21,6 +35,11 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.Anthropic.Request.fromJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Anthropic.Request.fromJson?_toJson
+
+-- Lanes.Services.Anthropic.Model
+
+/-- info: 'Lanes.Anthropic.Answer.read_retryable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Answer.read_retryable
 
 -- Lanes.Services.Anthropic.Stream
 

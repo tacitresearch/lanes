@@ -40,7 +40,7 @@ lake exe lanes stats       # the total no file holds: trusted lines
 - A test that cannot run for want of a server or a command answers `Testing.skip name need`.
   The run prints `SKIPPED` for it and counts it apart from the passes. `LANES_REQUIRE` names,
   separated by commas, what a run must not skip for (`Testing.Need`: `postgres`,
-  `postgres-tls`, `postgres-prepared`, `psql`, `openssl`, `go`, `python`, `network`, `redis`, or `all`):
+  `postgres-tls`, `postgres-prepared`, `psql`, `openssl`, `go`, `python`, `network`, `redis`, `anthropic`, or `all`):
   a skip for one of them is a failure, and so is a name that is none of them. An application
   names its own need with `.own` and in its `report`. CI's `test` jobs require `openssl`, and
   the `live` group `redis` too, the `rookery` job `postgres`, and the nightly `services.yml` the three of PostgreSQL, `psql` and

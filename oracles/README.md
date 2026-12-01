@@ -130,7 +130,9 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Net/PublicSuffix.lean` | `oracles/publicsuffix` | The list's tests at the commit the rules are from, in `lake test` (`Tests/PublicSuffix.lean`) |
 | `Lanes/Lib/Net/PublicSuffix/List.lean` | | Data, not a format: the list's rules as `scripts/public-suffix-list.py` writes them |
 | `Lanes/Lib/Net/Url.lean` | `oracles/go/url` | |
-| `Lanes/Lib/Otlp/Basic.lean` | `oracles/opentelemetry` | Through the exports of `Lanes/Lib/Otlp/Trace.lean` |
+| `Lanes/Lib/Otlp/Basic.lean` | `oracles/opentelemetry` | Through the exports of `Lanes/Lib/Otlp/Trace.lean`, `Lanes/Lib/Otlp/Metrics.lean` and `Lanes/Lib/Otlp/Logs.lean` |
+| `Lanes/Lib/Otlp/Logs.lean` | `oracles/opentelemetry` | |
+| `Lanes/Lib/Otlp/Metrics.lean` | `oracles/opentelemetry` | |
 | `Lanes/Lib/Otlp/Trace.lean` | `oracles/opentelemetry` | |
 | `Lanes/Lib/Path.lean` | `oracles/go/path` | `clean` and `join` against `path.Clean` and `path.Join`; `under` has no counterpart in Go's `path` and is proved (`Path.under_names`) |
 | `Lanes/Lib/Pool.lean` | | Decisions, not a format: proved (`Pool.run_size`, `Pool.never_again`) and model-checked (`Tests/PostgresPool.lean`) |
@@ -346,8 +348,11 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | Module | Oracle or recorded run | Or why not |
 | --- | --- | --- |
 | `Lanes/Services/Anthropic.lean` | | Imports the modules below |
+| `Lanes/Services/Anthropic/Client.lean` | | Decisions, not a format: what a status reads as and when to try again are tested case by case (`Tests/Anthropic.lean`) and proved (`Anthropic.again_retryable`, `Anthropic.again_stream`, `Anthropic.again_bounded`, `Anthropic.again_after`); the request's body is `Messages.lean`'s |
 | `Lanes/Services/Anthropic/Messages.lean` | `oracles/anthropic` | See "Anthropic" below |
+| `Lanes/Services/Anthropic/Model.lean` | | Owed: no run is recorded from the API, for want of a key in CI (issue #654); see "Anthropic" below |
 | `Lanes/Services/Anthropic/Stream.lean` | `oracles/anthropic` | See "Anthropic" below |
+| `Lanes/Services/Anthropic/Testing.lean` | | A fake for tests, not a client |
 | `Lanes/Services/Oidc.lean` | | Imports the modules below |
 | `Lanes/Services/Oidc/GitHub.lean` | | Client only: GitHub's answers in the shapes its REST documentation gives, written by hand (`Tests/Oidc/GitHub.lean`); none is recorded from GitHub |
 | `Lanes/Services/Oidc/Google.lean` | `oracles/google` | The preset's endpoints, issuers and algorithms against Google's discovery document and JWK Set as recorded (`Tests/Oidc/Google.lean`) |
@@ -427,6 +432,15 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
   `MessageCreateParamsNonStreaming` in strict mode, which checks each field's name and the type
   of its value. Pydantic validates a request's blocks loosely: it takes a text block without its
   text.
+- **The model has no recorded run from the API.** Recording one needs a key, which CI does not
+  have. The client's runs against the fake (`Tests/Anthropic.lean`) are checked against the
+  model with `Outside.allows`: a reply, a tool's use, a reply cut at `max_tokens`, limits tried
+  again after a `retry-after-ms` and a `retry-after` in seconds, failures tried again until
+  `retries_max`, a failure marked `x-should-retry: false`, a refusal, a spent limit, a cut stream, a
+  failed stream, another key, and no answer by the deadline. The fake is written from the API's
+  documentation, so it checks the client against the documentation, not the model against the
+  service. With `ANTHROPIC_API_KEY` set, `lake test` sends one small request to the API and
+  checks its run against the model too.
 
 ### Stripe
 
