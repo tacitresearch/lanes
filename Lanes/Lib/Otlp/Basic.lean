@@ -7,12 +7,7 @@ module
 public import Lanes.Lib.Encoding.Protobuf
 public import Lanes.Lib.Trace.Context
 
-/-!
-What every OTLP message shares, as `opentelemetry-proto`'s `common.proto` and `resource.proto`
-define it: an attribute's value, an attribute, a resource and an instrumentation scope, written
-as Protocol Buffers fields. A field of proto3 whose value is its default is not written, and the
-fields are in the order of their numbers, as the reference serializer writes them.
--/
+/-! What OTLP's messages share: attributes, a resource and a scope, as Protocol Buffers fields at proto3's defaults. -/
 
 @[expose] public section
 

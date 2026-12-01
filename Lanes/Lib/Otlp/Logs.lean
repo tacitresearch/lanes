@@ -7,13 +7,7 @@ module
 public import Lanes.Lib.Log
 public import Lanes.Lib.Otlp.Basic
 
-/-!
-Log records, and the body of an OTLP/HTTP export of them: `ExportLogsServiceRequest` of
-`opentelemetry-proto`'s `logs_service.proto` and `logs.proto`, as Protocol Buffers.
-`LogRecord.ofRecord` reads a record of `Lanes/Lib/Log.lean`: its message is the body, its
-attributes are attributes, and its request id and the span it was written in, when there are
-ones, are an attribute `request_id` and the record's trace and span.
--/
+/-! Log records as OTLP's `ExportLogsServiceRequest`, and the records of `Lanes/Lib/Log.lean` as log records. -/
 
 @[expose] public section
 
@@ -42,6 +36,7 @@ def LogRecord.fields (r : LogRecord) : List Field :=
       | some p => (if p.flags == 0 then [] else [⟨8, .fixed32 p.flags.toUInt32⟩])
           ++ raw 9 (traceId p.trace) ++ raw 10 (spanId p.span)
       | none => [])
+    ++ fixed64 11 r.time_ns
 
 /-- A JSON value as an attribute's value: text, a boolean or a whole number in 64 bits as
 itself, anything else as its JSON text. -/
@@ -57,7 +52,8 @@ def Value.ofJson (j : Json) : Value :=
 def LogRecord.ofRecord (r : Log.Record) (span : Option Trace.Parent := none) : LogRecord :=
   { time_ns := (r.time_ms * 1000000).toUInt64, level := r.level, body := r.msg, span
     attributes := r.attrs.map (fun (k, v) => { key := k, value := Value.ofJson v })
-      ++ (r.requestId.map fun id => { key := "request_id", value := .str id }).toList }
+      ++ (r.requestId.filter (fun _ => !r.attrs.any (·.1 == "request_id"))
+        |>.map fun id => { key := "request_id", value := .str id }).toList }
 
 /-- The body of a `POST` to `/v1/logs`. -/
 def logs (resource : Resource) (scope : Scope) (records : List LogRecord) : ByteArray :=
