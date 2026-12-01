@@ -389,7 +389,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Anthropic job's IO
 
-`Lanes/Services/Anthropic/IO/Job.lean`, 37 lines
+`Lanes/Services/Anthropic/IO/Job.lean`, 36 lines
 
 - **Trusted:**
   - It prints and logs no request, no reply and no key.
