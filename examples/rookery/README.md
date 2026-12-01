@@ -43,12 +43,11 @@ acted on is refused (`409`).
   the store answered. The tables are `members`, `posts`
   (keyed by author and id), `follows`, `windows` (each member's rate-limit window), `counters`
   (the members so far), `api_keys` (the API changes acted on, `Lanes.Db.Keys`), the failed
-  log-ins and open sessions of `Lanes/Web/Auth/Rows.lean`, and the timeline's feed
-  (`timeline_events` and `timeline_events_staged`, `Lanes/Db/Feed.lean`), to which a post, a
-  delete, a follow and an unfollow write an event. A post's id and a session's are the
+  log-ins and open sessions of `Lanes/Web/Auth/Rows.lean`. A post's id and a session's are the
   call's fresh id (`Handler.Ctx.id`), which the store draws from the sequence `lanes_ids`, 1024
-  at a time. A profile and a bot's timeline only read: each is a query (`Query`), named in
-  `queries`, which the store runs read only.
+  at a time. A profile, a bot's timeline and the browser's live timeline only read: each is a
+  query (`Query`), named in `queries`, which the store runs read only. The live timeline checks
+  its session with `Auth.Rows.Sessions.holder`, which marks nothing used.
 - `Rookery/Web.lean`: the pages, the API and the bridge, and what is done where a request
   arrives, before it enters: a sign-up's password hashed with a random salt
   (`Auth.Password.hash`), a log-in's checked against the stored hash (`Auth.Password.verify`).
@@ -89,8 +88,8 @@ bounds.
 The bridge reads the relay (`bridge_reads`). That is the premise of Lanes' theorems about
 answers: a request the gate admits is answered with the bridge's reading of the store's reply,
 or with `504` after its deadline (`Http.Direct.World.Run.pending_answered`: on PostgreSQL rookery
-is served on loops, its timeline's stream among it, but the pulls of the stream that `Web.pulled`
-answers outside the gate).
+is served on loops, but the live route's stream, which `Http.App.store` answers outside the gate,
+and its reads, which run in `arrive` (`docs/LIVE.md`)).
 
 ### What is checked, not proved
 
@@ -122,7 +121,7 @@ signs for `Response.name`, which `handler_name` proves is the request's.
   or token enters the system, that a form needs its token. Signed tokens rest on
   `Auth.verify_sign` and on HMAC being a PRF.
 - **Time.** A request's time is the wall clock where the server read it
-  (`Http.Request.arrived_ms`), also each time a pull of the timeline's stream reaches the store. Instances whose
+  (`Http.Request.arrived_ms`), also each time the timeline's live route is read. Instances whose
   clocks differ judge a window, a lock or a session by their own; a session is never judged at
   a time before its last use (`Auth.Rows.Sessions.accepts`).
 
@@ -153,7 +152,7 @@ is dropped.
 
 And over HTTP on PostgreSQL (`Rookery/Live.lean`, run by `lake test` when `LANES_POSTGRES` names
 one, and by CI through `scripts/with-postgres`): sign-up of a person and a bot, posts, follows,
-timelines newest first and as a stream of events, text escaped, a bot posting with a token, a
+timelines newest first and on a live route that a post tells, text escaped, a bot posting with a token, a
 retry posted once, a delete gone from every read, another account's delete refused, the rate
 limit, a `seq` used for another post refused, a stale `seq`, a forged token, a form without its
 token, a log-out; then SIGKILL and a restart, after which the posts, follows and sessions are as
@@ -163,12 +162,10 @@ lock that five wrong passwords close and time lifts.
 
 ## The web front and the API
 
-Pages are server-rendered with the template syntax and htmx; the home page's timeline is a
-stream of events (`GET /timeline/events`, Server-Sent Events), asked again every half second and
-written each time an event is numbered. The server answers a pull, but a stream's first, without
-the store until the instance's fan-out has numbered an event after the last the stream was given
-(`Web.pulled`, `ServerConfig.pulled`), so the store is asked once a change, not twice a second a
-stream. Bots use `/api/post`, `/api/delete`, `/api/follow`, `/api/unfollow` (JSON bodies with
+Pages are server-rendered with the template syntax and htmx; the home page's timeline is a live
+route (`GET /timeline/live`, `docs/LIVE.md`): the page's `data-lanes-live` element shows it, and
+fetches it again when a commit touches what it read, a post, a delete, a follow or an unfollow
+of an account it shows, or its own session. Its tokens are signed with the site's keys. Bots use `/api/post`, `/api/delete`, `/api/follow`, `/api/unfollow` (JSON bodies with
 `seq`), `/api/timeline` and `/api/u/<name>`, with `Authorization: Bearer <token>`.
 
 - Passwords: a PHC string of Argon2id with a random salt, checked against the stored one by
@@ -193,11 +190,12 @@ stream. Bots use `/api/post`, `/api/delete`, `/api/follow`, `/api/unfollow` (JSO
 - The member count is one row of `counters`, which every sign-up reads and writes: two sign-ups
   at once conflict at `SERIALIZABLE`, and one is tried again.
 - A timeline is a scan per account followed, merged in Lean: at most `maxFollows + 1` scans.
-- Every event asks every open stream's timeline again and writes it to the stream, whoever
-  follows whom.
-- The timeline's feed keeps every event: nothing trims it.
-- A stream with nothing new marks its session used only when an event is numbered: an open
-  timeline with nothing posted lets its session end `idle_s` after its last use.
+- The live timeline marks its session unused: an open page that only watches lets its session
+  end `idle_s` after its last other use.
+- The live timeline reads its session's row, so its page fetches it again when that row is
+  marked used, at most every `touch_s`.
+- The feed's tables (`timeline_events`) stay, unused, while an instance of the release before
+  may still write to them: a deploy cannot drop what running instances use (issue #661).
 - The secrets file must be the same for every instance; Main makes one only if it is not there.
 
 ## Friction log

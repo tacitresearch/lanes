@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Lib.Mail.Address
 import Lanes.Lib.Mail.Message
 import Tests.Oracle.Basic
-import Tests.Aws.Mail
+import Tests.MailAddress
 
 /-!
 `Mail.NameAddr.read?` and `readList?` against Go's `net/mail.ParseAddress` and

@@ -95,4 +95,15 @@
       if (r.token) reopenSoon(0);
     },
   };
+
+  // An element with `data-lanes-live="<url>"` shows the route's body: as HTML only when the server
+  // says it is, else as text.
+  const show = el => (body, res) => {
+    if ((res.headers.get('content-type') || '').startsWith('text/html')) el.innerHTML = body;
+    else el.textContent = body;
+  };
+  window.lanesLive.bind = (root = document) => root.querySelectorAll('[data-lanes-live]').forEach(el =>
+    window.lanesLive.watch(el.dataset.lanesLive, show(el)));
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => window.lanesLive.bind());
+  else window.lanesLive.bind();
 })();

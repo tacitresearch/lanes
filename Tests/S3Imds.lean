@@ -2,8 +2,8 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Services.Aws
-import Tests.Aws.Fake
+import Lanes.Services.S3
+import Tests.Fake
 
 /-!
 The credentials' sources and the provider: the answers AWS documents read; the calls of IMDSv2;
@@ -16,7 +16,7 @@ the provider's credentials against the fake S3 of Lanes's tests.
 
 namespace Checks.Imds
 
-open Lanes Lanes.Http Aws Aws.Imds Std Std.Async
+open Lanes Lanes.Http Lanes.S3 Lanes.S3.Imds Std Std.Async
 
 /-- The answer the EC2 documentation shows, its token shortened. -/
 def documented : String :=

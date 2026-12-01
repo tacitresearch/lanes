@@ -8,6 +8,7 @@ public import Lanes.Runtime.IO.Log
 public import Std.Async
 public import Std.Sync
 public import Lanes.Web.Http.Ops
+public import Lanes.Web.Http.Trace
 
 /-!
 The IO of what the HTTP server tells its operators. It keeps the server's counts in a reference,
@@ -75,20 +76,39 @@ def refusal (ops : Ops) (status : Nat) : BaseIO Unit := do
 def health (ops : Ops) (probe : Probe) : BaseIO Health :=
   return { stopping := probe.stopping || (← ops.draining.get) }
 
-/-- The metrics page: the server's counts, then what `OpsConfig.metrics` reads. -/
-def page (ops : Ops) (probe : Probe) : BaseIO String := do
+/-- The server's counts, then what `OpsConfig.metrics` reads. -/
+def metrics (ops : Ops) (probe : Probe) : BaseIO (List Metrics.Family) := do
   let ready := (← ops.health probe).ready
   let gauges := { connections := probe.connections, inflight := probe.inflight, ready }
   let parts ← ops.parts.get
   let own ← if parts.isEmpty then ops.stats.get else pure {}
   let stats ← parts.foldlM (fun sum part => return sum.add (← part.get)) own
-  return Metrics.render (families stats gauges ++ (← ops.config.metrics))
+  return families stats gauges ++ (← ops.config.metrics)
+
+/-- The metrics page. -/
+def page (ops : Ops) (probe : Probe) : BaseIO String :=
+  return Metrics.render (← ops.metrics probe)
 
 /-- A new request id, from eight random bytes. -/
 def freshId : BaseIO String := do
   match ← (IO.getRandomBytes 8).toBaseIO with
   | .ok bytes => return RequestId.ofBytes bytes.data.toList
   | .error _ => return toString (← IO.monoNanosNow)
+
+/-- Fresh ids for a span, and for a trace if it starts one, from 24 random bytes. -/
+def freshSpan : BaseIO Trace.Fresh := do
+  let bytes ← match ← (IO.getRandomBytes 24).toBaseIO with
+    | .ok bytes => pure bytes
+    | .error _ => pure (ByteArray.mk (Array.replicate 24 0))
+  let backup := (← IO.monoNanosNow) % (2 ^ 64 - 1) + 1
+  let trace := (Lanes.Trace.TraceId.ofBytes? (bytes.extract 0 16)).getD
+    ⟨backup, by omega, by omega⟩
+  let span := (Lanes.Trace.SpanId.ofBytes? (bytes.extract 16 24)).getD
+    ⟨backup, by omega, by omega⟩
+  return { trace, span }
+
+/-- Nanoseconds since the epoch, by the wall clock, to the millisecond. -/
+def wallNs : BaseIO Nat := return (← Log.wallMs) * 1000000
 
 /--
 `submit` with the operators' part around it, for a connection from `peer`: an operator's request
@@ -102,6 +122,11 @@ def front (ops : Ops) (probe : BaseIO Probe) (peer : Option Ip.Addr)
   else fun request answer => do
     let config := ops.config
     let start ← IO.monoNanosNow
+    let incoming := if config.telemetry.isSome then Trace.parent? request else none
+    let traced ← match config.telemetry with
+      | some t => (some ∘ (t, ·)) <$> (Trace.serving incoming <$> freshSpan)
+      | none => pure none
+    let start_ns ← if config.telemetry.isSome then wallNs else pure 0
     let tagged := config.requestIds || config.accessLog.isOn
     let id ← if !tagged then pure "" else
       match (request.header? "x-request-id").bind (RequestId.accept? config.requestIdMax) with
@@ -121,7 +146,15 @@ def front (ops : Ops) (probe : BaseIO Probe) (peer : Option Ip.Addr)
       let probe ← probe
       let page ← if endpoint == .metrics then ops.page probe else pure ""
       finish (Ops.answer endpoint (← ops.health probe) page)
-    | none => submit request finish
+    | none =>
+      match traced with
+      | some (t, ctx) =>
+        submit (Trace.withParent ctx request) fun response => do
+          let end_ns := start_ns + ((← IO.monoNanosNow) - start)
+          t.span ((Trace.serverSpan incoming ctx request response.status start_ns.toUInt64
+            end_ns.toUInt64).bounded t.limits)
+          finish response
+      | none => submit request finish
 
 end Ops
 

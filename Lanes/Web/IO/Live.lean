@@ -45,14 +45,14 @@ def Options.signing (o : Options) : Option Auth.Keys :=
   | [] => none
   | current :: previous => some { current, previous }
 
-abbrev In := Db.Live.In Nat Nat Nat Version (List Change) (List Span)
+abbrev In := Db.Live.In Nat Nat Version Version (List Change) (List Span)
 
 abbrev Out := Db.Live.Out Nat Nat
 
-abbrev State := Db.Live.State Nat Nat Nat Version (List Change) (List Span)
+abbrev State := Db.Live.State Nat Nat Version Version (List Change) (List Span)
 
-def footprint : Db.Live.Footprint Nat Version (List Change) (List Span) :=
-  { touches := Change.touches, sees := Version.sees, atLeast := Version.atLeast }
+def footprint : Db.Live.Footprint Version Version (List Change) (List Span) :=
+  { touches := Change.touches, sees := Version.atLeast, atLeast := Version.atLeast }
 
 /-- The client: `lanesLive.watch(url, render)` fetches `url`, calls `render` with each body it
 takes, and fetches it again when the server says it may have changed (`docs/LIVE.md`). -/
