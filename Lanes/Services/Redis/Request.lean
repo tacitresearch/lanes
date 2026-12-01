@@ -45,6 +45,7 @@ inductive Request where
   /-- A window of no time would delete the key at each count, which would then never limit. -/
   | countWindow (key : ByteArray) (window_ms : Nat) (positive : 0 < window_ms)
   | ping
+  deriving DecidableEq
 
 inductive Answer where
   | value (v : Option ByteArray)
@@ -58,7 +59,7 @@ inductive Answer where
   | pong
   | error (message : String)
   | unexpected
-  deriving BEq
+  deriving DecidableEq
 
 def text (s : String) : ByteArray := s.toUTF8
 

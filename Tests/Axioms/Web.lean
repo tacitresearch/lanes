@@ -1026,6 +1026,25 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Shutdown.step_deadline' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Http.Shutdown.step_deadline
 
+-- Lanes.Web.Http.LiveWireSound
+/-- info: 'Lanes.Http.Live.within_meets' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.within_meets
+
+/-- info: 'Lanes.Http.Live.covered_touches' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.covered_touches
+
+/-- info: 'Lanes.Http.Live.next_changed' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.next_changed
+
+/-- info: 'Lanes.Http.Live.next_refused' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Live.next_refused
+
+/-- info: 'Lanes.Http.Live.next_some' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Live.next_some
+
+/-- info: 'Lanes.Http.Live.stream_fits' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Http.Live.stream_fits
+
 -- Lanes.Web.Http.StreamingSound
 /-- info: 'Lanes.Http.Streaming.Heads.lookup_enter' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.Heads.lookup_enter

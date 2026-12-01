@@ -6,14 +6,15 @@ import Lanes
 import Lanes.Services.Postgres
 
 /-! An application whose logic is a handler, as `examples/counter` is:
-`benchDb [port] [pool=N] [waiting=N] [cores=N] [arrive=cheap] [offload=N]`, PostgreSQL
+`benchDb [port] [pool=N] [waiting=N] [cores=N] [arrive=cheap] [offload=N] [live]`, PostgreSQL
 at `LANES_POSTGRES=host:port` as `scripts/postgres-test-server` makes it. Without
 `LANES_POSTGRES` it starts with no database, for `GET /` alone.
 
 It is served by `Http.Cores.serveCalls` on `Postgres.Database`: on loops, `cores` of them, or as many
 as the process has CPUs and the pool connections. With `arrive=cheap` every request has an `arrive` that does nothing, off its core's thread on one
 of `offload` threads (1 by default, as many as the cores when 0): what running work in IO before a request
-costs.
+costs. With `live`, `GET /read/<k>` is a live route (`docs/LIVE.md`), answered with its version
+and token, and each write announces its change with one `NOTIFY`.
 
 `GET /` is a transaction with no operation, which sends PostgreSQL nothing.
 `GET /read/<k>` is one transaction with one `get` of connection `k`'s row. `GET /write/<k>` is
@@ -48,10 +49,13 @@ def current (connection : Nat) : Txn Count := do
   let id := Int64.ofNat (rowSpacing * connection)
   return (← benchCounts.get [.int id]).getD { id, value := 0 }
 
+def readQ (connection : Nat) : Query (Option Int64) :=
+  (fun c => some ((c.map (·.value)).getD 0)) <$> benchCounts.query.get [.int (Int64.ofNat (rowSpacing * connection))]
+
 def handler : Handler Request (Option Int64) where
   txn
     | .hello => return none
-    | .read connection => do return some (← current connection).value
+    | .read connection => (readQ connection).txn
     | .write connection => do
       let c ← current connection
       let c := { c with value := c.value + 1 }
@@ -107,12 +111,22 @@ def main (args : List String) : IO UInt32 := do
       return 1
   let pool ← Postgres.Pool.new cfg
     { max := (option args "pool").getD 64, waiting_max := (option args "waiting").getD 100 }
-  let db : Postgres.Database := { pool }
-  let program : Program Request (Option Int64) := { schema := [benchCounts.table], handler }
+  let db : Postgres.Database := { pool, migrations }
+  let live := args.contains "live"
+  let program : Program Request (Option Int64) :=
+    { schema := [benchCounts.table], handler
+      queries := fun | .read c => some ⟨readQ c, fun _ => rfl⟩ | .hello | .write _ => none
+      live := fun | .read _ => live | .hello | .write _ => false
+      liveTables := if live then [benchCounts.table.name] else [] }
   let driver : Postgres.Typed.Driver Request (Option Int64) := { pool, handler }
   let calls : Calls program := { call := driver.call }
-  let arrive := if args.contains "arrive=cheap" then some fun r => pure (.ok r) else none
-  let server ← Http.Cores.serveCalls calls (db.loops program) bridge { config with arrive }
+  let arrive : Option (Http.Request → IO (Except Http.Response Http.Request)) :=
+    if args.contains "arrive=cheap" then some fun r => pure (.ok r) else none
+  let server : Http.Running ← if live then do
+      match ← (Http.start db program).block with
+      | .ok started => Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] } }) { config with arrive }
+      | .error problems => throw (IO.userError s!"benchDb: {problems}")
+    else Http.Cores.serveCalls calls (db.loops program) bridge { config with arrive }
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait
