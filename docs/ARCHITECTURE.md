@@ -117,6 +117,9 @@ transaction ── writes, in its commit ──┬── a job ─────�
 - Live watches are a pure machine (`Lanes/Db/Live.lean`): an instance's watches of queries,
   told "may have changed" after a commit that writes what one reads, and re-checked oldest first,
   so that a lost notification costs at most `Config.interval` ticks.
+- What a query reads and what a transaction writes are defined from their typed operations
+  (`Lanes/Db/Footprint.lean`): a query reads keys and index ranges, and a commit whose changes
+  meet none of them leaves its answer as it was. No store records them from its run yet.
 - A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
   (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
   rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told
