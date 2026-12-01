@@ -16,6 +16,7 @@ README that names its client, its model and its oracle, and says which of two it
 | `Lanes/Services/Postgres/` | PostgreSQL's client, and the typed store's driver | checked: model plus oracle |
 | `Lanes/Services/S3/` | S3, for any S3-compatible store: calls, multipart and browser uploads, and the credentials they are signed with on AWS | checked: model plus oracle; the role's credentials client only |
 | `Lanes/Services/Oidc/` | Sign-in presets: Google and GitHub | client only |
+| `Lanes/Services/Redis/` | Redis and Valkey: RESP so far | client only |
 | `Lanes/Services/Sqlite/` | SQLite, in a file or in memory: its binding, the typed store's SQL and the store | checked: model plus oracle |
 | `Lanes/Services/Stripe/` | Stripe: a PaymentIntent made under an idempotency key, and its webhooks | the client checked by oracles; the model has no recorded run (issue #411) |
 
