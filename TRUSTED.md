@@ -281,7 +281,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The OpenTelemetry exporter
 
-`Lanes/Web/IO/Otel.lean`, 264 lines
+`Lanes/Web/IO/Otel.lean`, 271 lines
 
 - **Trusted:** It sends what `Otlp.Batch.step` emits and tells it what came back, deciding
   nothing. `record` and `log` put an item in a bounded inbox, a step of constant time under its

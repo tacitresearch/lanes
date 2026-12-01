@@ -137,8 +137,10 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar within the limits below. not proved
 - limit: A `traceparent` of more than 512 characters is refused, as OpenTelemetry's propagator refuses it, though a later version's extension may make a longer one well formed; the request then starts a trace of its own.
 - limit: A `tracestate` that is not well formed, has a key twice, more than 32 members or more than 8,192 characters is read as no members, and so is not passed on, as OpenTelemetry's propagator reads it.
-- A store's call made for a request is recorded as a span, a child of the request's, and a job's attempt as a child of the span its work names; an application that writes its request's `traceparent` into the job's work so links the job to the request. tested: `Tests/Otel.lean`. trusts: "Serving with a store", "The worker of a jobs table"
+- On the store in memory, served on loops, a store's call made for a request is recorded as a span, a child of the request's, and a job's attempt as a child of the span its work names; an application that writes its request's `traceparent` into the job's work so links the job to the request. tested: `Tests/Otel.lean`. trusts: "Serving with a store", "The worker of a jobs table"
 - limit: A store's call is one span, not one for each attempt; its attempts are in the store's counts. A call of hot rows (`Http.startHot`) or of a driver given by `App.backend` has no span.
+- limit: A core keeps at most `open_max` store calls open for spans; a call past them, or one whose reply never comes, has no span and is not counted.
+- limit: A job's call out (`Jobs.http`) carries no `traceparent` naming the job's span.
 - limit: A job is linked to its request only through its work: the application puts the `traceparent` in it, and gives `Worker.start` the function that reads it back.
 
 ## Pages, sessions and sign-in

@@ -46,9 +46,8 @@ def setup : Environment.Reader Setup := do
   return { host, idle_ms, drain_ms, database, migrations, otel }
 
 def serve {S : Type} [Http.WebStore S] (c : Setup) (args : List String) (store : S) :
-    IO UInt32 := do
+    IO UInt32 := Otel.Exporter.withConfig c.otel fun exporter => do
   let port := (args.head? >>= String.toNat?).getD 8080
-  let exporter ← c.otel.mapM Otel.Exporter.start
   let server : Http.ServerConfig :=
     { host := c.host, port := port.toUInt16, idle_ms := c.idle_ms
       ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
@@ -64,7 +63,6 @@ def serve {S : Type} [Http.WebStore S] (c : Setup) (args : List String) (store :
     IO.println s!"counter listening on http://{c.host}:{running.port.getD 0}"
     (← IO.getStdout).flush
     Lanes.block (running.stopOnSignal c.drain_ms)
-    if let some e := exporter then e.stop
     return 0
 
 def main (args : List String) : IO UInt32 := do
