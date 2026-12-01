@@ -42,6 +42,8 @@ def room : Service sig.In sig.Out (List ReqId) where
     | .say req socket text =>
       if text == "slow" then (members, [(req, .text "no\n" 403)])
       else if text.startsWith "quiet" then (members, [(req, .taken)])
+      else if text == "spray" then
+        (members, (req, .taken) :: List.replicate 64 (socket, WebSocket.text "s"))
       else if text == "flood me" then
         (members, (req, .taken) :: List.replicate 12 (socket, WebSocket.text (String.ofList (List.replicate 1000000 'b'))))
       else if text == "close me" then (members, [(req, .taken), (socket, close 4000 "asked")])
@@ -527,8 +529,8 @@ def pushed : Async (List (String × Bool)) := do
     throw e
 
 /-- On two loops whose mailboxes of answers hold two, the room's actor on the other core from
-the socket: a flood of twelve pushes passes the bound, and the socket is broken, not left open
-as if every push had been sent. -/
+the socket: 64 pushes in one step pass the bound, and the socket is broken, not left open as if
+every push had been sent. -/
 def lostPush : Async (List (String × Bool)) := do
   let running ← serveActors (Lanes.Server.system room) bridge { port := 0, cores := 2 }
     (home := fun _ => 1) (upgrade := some ws.upgrade) (answers_max := 2)
@@ -537,7 +539,7 @@ def lostPush : Async (List (String × Bool)) := do
   try
     let (a, _) ← openPeer port (handshake)
     let here ← a.until (isText "1 here")
-    a.send .text "flood me".toUTF8
+    a.send .text "spray".toUTF8
     let ended ← a.ends
     discard <| within 10000 running.stop
     return [(name, here.isSome && ended)]

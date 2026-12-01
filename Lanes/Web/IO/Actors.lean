@@ -18,8 +18,8 @@ the core whose gate waits for it (`Cores.coreOf`), through that core's mailbox o
 - An answer, or a push to a connection that switched protocols, for another core is posted to
   that core's mailbox of answers, which holds `answers_max`. One past that is told to that core
   as lost (`Place.lost`): a connection that switched protocols is then broken, and a request is
-  answered `504` at its deadline. Past `answers_max` ids lost and not yet told, the process
-  restarts.
+  answered `504` at its deadline. The ids lost and not yet told, of requests too, are at most
+  `answers_max`; one more is told to `Cores.Config.onOverflow`, which restarts the process.
 - An output that answers no request goes to `onOutput`, on the thread of the core that put it
   out.
 - A request `upgrade` wants switches its connection to the protocol when its actor answers it
@@ -66,11 +66,7 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
       | .refused | .overflow =>
         if ← ids.modifyGet fun l => if l.size < answers_max then (true, l.insert a.1) else (false, l) then
           wake
-        else
-          discard <| (do
-            IO.eprintln s!"lanes: core {c} has {answers_max} answers lost and not yet told; \
-              restarting the process"
-            IO.Process.exit 75 : IO Unit).toBaseIO
+        else discard <| (cores.onOverflow (.lost c)).toBaseIO
     let (booted, armed, outputs, _) := Lanes.Cores.Runtime.boot sys sh.wall
     for out in outputs do
       if (bridge.encode out).isNone then onOutput out
@@ -91,11 +87,14 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
         forward := h.input
         ready := fun _ _ => pure ()
         turn := do
+          -- The lost ids are taken before the answers, so that every answer posted before a refusal,
+          -- the `101` of its connection among them, reaches the gate before the lost id does.
+          let lostIds ← match mineLost with
+            | some ids => ids.modifyGet fun l => (l.toList, ∅)
+            | none => pure []
           if let some mb := mine then
             for a in ← mb.take do place.answer a
-          -- After the answers taken, so that a push that came before the one lost is delivered.
-          if let some ids := mineLost then
-            for id in ← ids.modifyGet fun l => (l.toList, ∅) do place.lost id
+          for id in lostIds do place.lost id
           h.turn
         tick := pure ()
         -- The host's times are the wall clock at the start plus the monotonic clock since.
