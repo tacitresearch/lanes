@@ -291,11 +291,14 @@ every `Otel.Config.metrics_ms`, and the log lines of `Exporter.sink`. Unset, not
 exported and no thread runs.
 
 - `Otel.reader` reads it with `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` and
-  `OTEL_EXPORTER_OTLP_HEADERS`, a collector's key, which is a secret. `main` starts the exporter
-  with `Otel.Exporter.start`, gives `exporter.telemetry` to `OpsConfig.telemetry`, and calls
-  `exporter.stop` after the server stops, which sends what is queued once.
+  `OTEL_EXPORTER_OTLP_HEADERS`, a collector's key, which is a secret. `main` serves inside
+  `Otel.Exporter.withConfig`, which stops the exporter however serving ends, and gives
+  `exporter.telemetry` to `OpsConfig.telemetry`.
 - A request's span continues the trace of the client's `traceparent`, or starts one. The request
   handed on carries a `traceparent` naming the server's span; `Exporter.call` makes a call out as
   its child and records the client's span.
+- A store's call is a span, a child of its request's. A job is one too when its work holds the
+  `traceparent` of the request that wrote it and `Db.Worker.start` is given `telemetry` and the
+  function that reads it (`trace`); its attempt is then a child of the request's span.
 - The queues are bounded (`Otlp.Batch.Limits`): spans and log records past them are dropped and
   counted (`Exporter.dropped`), and no request waits for an export.

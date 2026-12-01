@@ -10,6 +10,7 @@ public import Lanes.Db.Jobs
 public import Lanes.Db.Worker
 public import Lanes.Outside.IO.Clock
 public import Lanes.Runtime.IO.Cores
+public import Lanes.Web.IO.Ops
 
 /-!
 The worker of a jobs table (`Lanes/Db/Worker.lean`) on a store, and an attempt whose work is a
@@ -68,11 +69,13 @@ variable {Q A W R : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] [Decid
 application's transactions beside the worker's under `cfg.jobs` (`same`, by `rfl`): the store
 leases and counts as the worker expects. `perform run deadline_ms work` does one attempt of `run`
 through its adapter, with the run as the idempotency key (`Run.key`), and answers by
-`deadline_ms`, or with `none`. -/
+`deadline_ms`, or with `none`. With `telemetry`, an attempt of a job whose work names the span
+of the request that wrote it (`trace`) is recorded as a span, its child. -/
 def Worker.start (cfg : Worker.Config R) (q : Jobs.Queue W) {app : Handler Q A}
     {p : Program (Q ⊕ Req) (A ⊕ Ans W)} (calls : Calls p)
     (_same : p.handler = beside app (q.handler cfg.jobs))
-    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000) :
+    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
+    (telemetry : Option Http.Telemetry := none) (trace : W → Option Lanes.Trace.Parent := fun _ => none) :
     Async (Worker (Q := Q) (A := A) (W := W) cfg) := do
   let clock ← Clock.Wall.start
   let stopping ← IO.mkRef false
@@ -83,7 +86,13 @@ def Worker.start (cfg : Worker.Config R) (q : Jobs.Queue W) {app : Handler Q A}
         | .store _ => calls.handler Worker.storePort input out
         | .run run lease deadline_ms work =>
           background do
+            let start ← IO.monoNanosNow
+            let start_ns ← Http.Ops.wallNs
             let answer ← try perform run deadline_ms work catch _ => pure none
+            if let (some t, some parent) := (telemetry, trace work) then
+              let end_ns := start_ns + ((← IO.monoNanosNow) - start)
+              t.span ((Http.Trace.jobSpan parent (← Http.Ops.freshSpan).span q.name run.job
+                run.number answer.isSome start_ns.toUInt64 end_ns.toUInt64).bounded t.limits)
             discard <| input (.ran run.job lease (match answer with
               | some r => .answer r
               | none => .unknown)))

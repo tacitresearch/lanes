@@ -259,6 +259,13 @@ def stop (e : Exporter) : IO Unit := do
   e.stopping.set true
   IO.wait e.done.result!
 
+/-- `k` with an exporter started from `config`, if there is one, stopped however `k` ends: its
+thread keeps no process alive. -/
+def withConfig {β : Type} (config : Option Config) (k : Option Exporter → IO β) : IO β := do
+  let exporter ← config.mapM start
+  try k exporter
+  finally if let some e := exporter then e.stop
+
 end Exporter
 
 end Lanes.Otel
