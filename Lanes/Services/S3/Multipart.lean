@@ -6,6 +6,8 @@ module
 
 public import Lanes.Services.S3.Basic
 public import Lanes.Lib.Crypto.Md5
+public import Lanes.Lib.Crypto.Sha256
+public import Lanes.Lib.Encoding.Base64
 
 /-!
 A multipart upload, for an object too large for one request or one that should survive a part
@@ -126,9 +128,12 @@ theorem range_last (p : Plan) : (p.range 0).1 = 0 ∧ (p.range (p.count - 1)).2 
 
 end Plan
 
+/-- An ETag without its quotes, in lower case: stores differ in both. -/
+def bareEtag (etag : String) : String := (etag.replace "\"" "").toLower
+
 -- S3's ETag of a multipart object is the MD5 of its parts' MD5s, then `-` and their number.
 def etagOf (m : Manifest) : Option String := do
-  let digests ← m.val.mapM fun (_, etag) => Bytes.unhex? (etag.replace "\"" "")
+  let digests ← m.val.mapM fun (_, etag) => Bytes.unhex? (bareEtag etag)
   return "\"" ++ Bytes.hex (Md5.hash (digests.foldl (· ++ ·) .empty)) ++ "-"
     ++ toString m.val.length ++ "\""
 
@@ -168,9 +173,36 @@ structure Flow where
   phase : Phase := .creating
   /-- Of the call now due, how many were made. -/
   attempts : Nat := 0
+  /-- Each part's SHA-256 in base64, in order, sent with it; none sends no checksum. -/
+  digests : List String := []
   deriving DecidableEq, Repr, Hashable
 
+-- A multipart object's SHA-256 on S3 is the SHA-256 of its parts' digests, then `-` and their number.
+def composite (digests : List String) : Option String := do
+  if digests.isEmpty then none
+  let raw ← digests.mapM fun d => Base64.decode .std d
+  return Base64.encode .std (Sha256.hash (raw.foldl (· ++ ·) .empty))
+
 namespace Flow
+
+/-- `f`, with the SHA-256 of each part of `body`, so that the store keeps the object's and a
+`HEAD` can confirm it whatever the store's ETag. -/
+def checksummed (f : Flow) (body : ByteArray) : Flow :=
+  { f with digests := (List.range f.plan.count).map fun i =>
+      let (first, stop) := f.plan.range i
+      Base64.encode .std (Sha256.hash (body.extract first stop)) }
+
+/-- The object a `HEAD` found is the one a Complete of `m` makes: its checksum is the composite of
+the flow's digests, or its ETag the one S3 gives such an object. -/
+def confirms (f : Flow) (m : Manifest) (info : Info) : Bool :=
+  let byChecksum := match info.checksum, composite f.digests with
+    | some c, some d => f.digests.length == m.val.length
+        && (c == d || c == d ++ "-" ++ toString f.digests.length)
+    | some _, none | none, _ => false
+  let byEtag := match info.etag, etagOf m with
+    | some e, some t => bareEtag e == bareEtag t
+    | some _, none | none, _ => false
+  byChecksum || byEtag
 
 def next (f : Flow) : Option Step :=
   match f.phase with
@@ -185,9 +217,9 @@ def next (f : Flow) : Option Step :=
   | .done _ | .failed _ | .unknown _ => none
 
 def op (f : Flow) (body : ByteArray) : Step → Op
-  | .create => .createUpload f.key f.contentType
-  | .part id n first stop => .uploadPart f.key id n (body.extract first stop)
-  | .complete id m => .completeUpload f.key id m
+  | .create => .createUpload f.key f.contentType (!f.digests.isEmpty)
+  | .part id n first stop => .uploadPart f.key id n (body.extract first stop) f.digests[n.val - 1]?
+  | .complete id m => .completeUpload f.key id m f.digests
   | .abort id => .abortUpload f.key id
   | .check => .head f.key
 
@@ -240,8 +272,8 @@ def onComplete (f : Flow) (id : String) (m : Manifest) : Option Answer → Flow
 
 def onCheck (f : Flow) (m : Manifest) : Option Answer → Flow
   | some (.found info) =>
-    f.moveTo (if info.etag.isSome && info.etag == etagOf m then .done info.etag
-      else .unknown "a Complete was sent, and the object there has another ETag")
+    f.moveTo (if f.confirms m info then .done info.etag
+      else .unknown "a Complete was sent, and the object there is another")
   | some .missing => f.moveTo (.unknown "a Complete was sent, and no object is there")
   | some (.stored _) | some (.object ..) | some .deleted | some (.listed _) | some (.started _)
   | some (.completed _) | some (.parts _) | some (.refused ..) | some .unreadable | none =>
@@ -280,8 +312,8 @@ def bound (f : Flow) : Nat := (f.plan.count + 4) * (f.maxAttempts + 1)
 
 def Completed (f : Flow) (a : Option Answer) (etag : Option String) : Prop :=
   (∃ id m, f.phase = .completing id m ∧ a = some (.completed etag))
-    ∨ ∃ m info tag, f.phase = .checking m ∧ a = some (.found info) ∧ etagOf m = some tag
-      ∧ info.etag = some tag ∧ etag = some tag
+    ∨ ∃ m info, f.phase = .checking m ∧ a = some (.found info) ∧ f.confirms m info = true
+      ∧ etag = info.etag
 
 /-- A Complete has been sent, or is the call now due. -/
 def _root_.Lanes.S3.Multipart.Phase.sent : Phase → Bool
@@ -303,11 +335,6 @@ local macro "phases " h:ident : tactic => `(tactic| (
 theorem answer_done {f : Flow} {a : Option Answer} {etag : Option String}
     (h : (f.answer a).phase = .done etag) : f.phase = .done etag ∨ Completed f a etag := by
   phases h
-  rename_i m hp _ info hc
-  simp only [Bool.and_eq_true, Option.isSome_iff_exists, beq_iff_eq] at hc
-  obtain ⟨⟨tag, ht⟩, he⟩ := hc
-  simp only [moveTo, Phase.done.injEq] at h
-  exact .inr (.inr ⟨m, info, tag, hp, rfl, by rw [← he, ht], ht, by rw [← h, ht]⟩)
 
 /-- The flow asks `HEAD` only after a Complete of that manifest, or an abort that carries it. -/
 theorem checking_sent {f : Flow} {a : Option Answer} {m : Manifest}

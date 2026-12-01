@@ -85,11 +85,16 @@ abbrev Manifest :=
 def Manifest.of? (parts : List (PartNumber × String)) : Option Manifest :=
   if h : parts ≠ [] ∧ (parts.map (·.1.val)).Pairwise (· < ·) then some ⟨parts, h⟩ else none
 
-/-- The body of CompleteMultipartUpload. -/
-def Manifest.xml (m : Manifest) : String :=
+/-- The body of CompleteMultipartUpload, with each part's SHA-256 checksum in order, where one
+is given. -/
+def Manifest.xml (m : Manifest) (checksums : List String := []) : String :=
   "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
-    ++ String.join (m.val.map fun (n, etag) => "<Part><PartNumber>" ++ toString n.val
-      ++ "</PartNumber><ETag>" ++ Xml.escape etag ++ "</ETag></Part>")
+    ++ String.join (m.val.zipIdx.map fun ((n, etag), i) => "<Part><PartNumber>" ++ toString n.val
+      ++ "</PartNumber><ETag>" ++ Xml.escape etag ++ "</ETag>"
+      ++ (match checksums[i]? with
+        | some c => "<ChecksumSHA256>" ++ Xml.escape c ++ "</ChecksumSHA256>"
+        | none => "")
+      ++ "</Part>")
     ++ "</CompleteMultipartUpload>"
 
 inductive Op where
@@ -105,11 +110,15 @@ inductive Op where
   with `delimiter` after the prefix rolled up into one prefix each. -/
   | list (keyPrefix : String := "") (delimiter : Option String := none)
     (continuation : Option String := none) (pageSize : PageSize := ⟨1000, by decide⟩)
-  /-- CreateMultipartUpload: the object `key` will be, with `contentType`. -/
-  | createUpload (key : Key) (contentType : Option String := none)
+  /-- CreateMultipartUpload: the object `key` will be, with `contentType`. With `checksummed`,
+  each part carries its SHA-256, and the object their composite (`x-amz-checksum-algorithm`). -/
+  | createUpload (key : Key) (contentType : Option String := none) (checksummed : Bool := false)
+  /-- `checksum`: the part's SHA-256, in base64. -/
   | uploadPart (key : Key) (uploadId : String) (part : PartNumber) (body : ByteArray)
-  /-- CompleteMultipartUpload: the object is the parts listed, in order. -/
-  | completeUpload (key : Key) (uploadId : String) (parts : Manifest)
+    (checksum : Option String := none)
+  /-- CompleteMultipartUpload: the object is the parts listed, in order; `checksums` are theirs,
+  for an upload begun `checksummed`. -/
+  | completeUpload (key : Key) (uploadId : String) (parts : Manifest) (checksums : List String := [])
   | abortUpload (key : Key) (uploadId : String)
   /-- ListParts: the parts S3 holds, at most 1000, after `marker`. -/
   | listParts (key : Key) (uploadId : String) (marker : Option PartNumber := none)
@@ -126,7 +135,7 @@ def method : Op → Method
 def verb (op : Op) : String := if op matches .head _ then "HEAD" else SigV4.verb op.method
 
 def segments : Op → List String
-  | .put key .. | .get key _ | .head key | .delete key | .createUpload key _
+  | .put key .. | .get key _ | .head key | .delete key | .createUpload key ..
   | .uploadPart key .. | .completeUpload key .. | .abortUpload key _ | .listParts key .. =>
     SigV4.segments key.val
   | .list .. => []
@@ -139,8 +148,8 @@ def query : Op → List (String × String)
       ++ (delimiter.map (("delimiter", ·))).toList
       ++ (continuation.map (("continuation-token", ·))).toList
   | .createUpload .. => [("uploads", "")]
-  | .uploadPart _ uploadId part _ => [("partNumber", toString part.val), ("uploadId", uploadId)]
-  | .completeUpload _ uploadId _ | .abortUpload _ uploadId => [("uploadId", uploadId)]
+  | .uploadPart _ uploadId part .. => [("partNumber", toString part.val), ("uploadId", uploadId)]
+  | .completeUpload _ uploadId .. | .abortUpload _ uploadId => [("uploadId", uploadId)]
   | .listParts _ uploadId marker =>
     ("uploadId", uploadId) :: (marker.map (("part-number-marker", toString ·.val))).toList
   | _ => []
@@ -149,14 +158,18 @@ def headers : Op → List (String × String)
   | .put _ _ contentType ifAbsent =>
     (contentType.map (("content-type", ·))).toList
       ++ if ifAbsent then [("if-none-match", "*")] else []
-  | .createUpload _ (some contentType) => [("content-type", contentType)]
+  | .createUpload _ contentType checksummed =>
+    (contentType.map (("content-type", ·))).toList
+      ++ if checksummed then [("x-amz-checksum-algorithm", "SHA256")] else []
+  | .uploadPart _ _ _ _ checksum => (checksum.map (("x-amz-checksum-sha256", ·))).toList
   | .get _ (some range) => [("range", range.header)]
+  | .head _ => [("x-amz-checksum-mode", "ENABLED")]
   | .completeUpload .. => [("content-type", "application/xml")]
   | _ => []
 
 def body : Op → ByteArray
-  | .put _ body .. | .uploadPart _ _ _ body => body
-  | .completeUpload _ _ parts => parts.xml.toUTF8
+  | .put _ body .. | .uploadPart _ _ _ body _ => body
+  | .completeUpload _ _ parts checksums => (parts.xml checksums).toUTF8
   | _ => .empty
 
 end Op
@@ -202,6 +215,9 @@ structure Info where
   etag : Option String := none
   contentType : Option String := none
   lastModified : Option String := none
+  /-- The SHA-256 the store holds, asked for with `x-amz-checksum-mode`: a multipart object's is
+  the digest of its parts' digests, `-` and their number on AWS. -/
+  checksum : Option String := none
   deriving DecidableEq, Repr, Hashable
 
 structure Entry where
@@ -302,7 +318,7 @@ def completed (body : ByteArray) : Answer :=
 
 def info (r : Response) (size : Nat) : Info :=
   { size, etag := r.headers.lookup "etag", contentType := r.headers.lookup "content-type",
-    lastModified := r.headers.lookup "last-modified" }
+    lastModified := r.headers.lookup "last-modified", checksum := r.headers.lookup "x-amz-checksum-sha256" }
 
 def interpret (op : Op) (r : Response) : Answer :=
   match op, r.status with
