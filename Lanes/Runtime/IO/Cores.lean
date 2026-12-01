@@ -117,13 +117,8 @@ def Shared.new (sys : System σ) (config : Config) (home : σ.Id → Nat)
     (wakes : Array (BaseIO Unit)) : IO (Shared sys) := do
   let cores := max 1 wakes.size
   let plan : Plan σ :=
-<<<<<<< HEAD
     { home := (fun i => home i % cores), inbox_max := max 1 config.inbox_max
-      mail_max := config.mail_max }
-=======
-    { home := (fun i => home i % cores), inbox_max := config.inbox_max, mail_max := config.mail_max
-      held_max := config.held_max }
->>>>>>> origin/main
+      mail_max := config.mail_max, held_max := config.held_max }
   let lanes ← wakes.mapM fun wake => do
     return ({ inbox := ← Mailbox.new plan.bounds wake, asks := ← IO.mkRef [], wake
               posted := ← IO.mkRef 0, drained := ← IO.mkRef 0, timers := ← IO.mkRef 0

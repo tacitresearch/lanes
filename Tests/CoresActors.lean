@@ -411,11 +411,7 @@ def parker : IO (List (String × Bool)) := do
 
 def live : IO (List (String × Bool)) := do
   return (← flood) ++ (← fan) ++ (← stops) ++ (← refusals) ++ (← timers) ++ (← restingTimer)
-<<<<<<< HEAD
-    ++ (← handlerThrows) ++ (← bootStops) ++ (← timerCancel) ++ (← budgetZero) ++ (← inboxZero) ++ (← bootTimers)
-    ++ (← context) ++ (← parker)
-=======
-    ++ (← handlerThrows) ++ (← bootStops) ++ (← held) ++ (← heldFresh)
->>>>>>> origin/main
+    ++ (← handlerThrows) ++ (← bootStops) ++ (← held) ++ (← heldFresh) ++ (← timerCancel)
+    ++ (← budgetZero) ++ (← inboxZero) ++ (← bootTimers) ++ (← context) ++ (← parker)
 
 end Tests.CoresActors

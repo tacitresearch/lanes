@@ -73,7 +73,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 574 lines
+`Lanes/Runtime/IO/Cores.lean`, 569 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -1002,8 +1002,8 @@ against their RFCs' vectors and libpq's answers, not proved.
   (`EnvModel.mayRestart`). Properties proved under a stronger model do not apply to a running
   system.
 - **Bounded mail.** The mail between actors is bounded a core at a time: past
-  `Cores.Config.mail_max` messages waiting for one core, the process restarts by default
-  (`Cores.Overflow.restart`).
+  `Cores.Config.mail_max` messages waiting in one core's inbox, or `held_max` items in its
+  actors' mailboxes, the process restarts by default.
 - **Cryptography.**
   - Tested, not proved: that the references in `Lanes/Lib/Crypto/Sha256.lean`,
     `Lanes/Lib/Crypto/Hmac.lean` and `Lanes/Lib/Crypto/ChaCha20Poly1305.lean`, and

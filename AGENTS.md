@@ -272,7 +272,7 @@ still sees one message at a time, and each step is one event of the semantics
 
 3.8 **Back-pressure, with bounded inboxes.** Each core's inbox is bounded (`inbox_max`); when it
 is full the sender is refused (`tryInput`, the server's `503`). Past `mail_max` messages between
-actors waiting for one core, the process restarts.
+actors waiting for one core, or `held_max` items in its actors' mailboxes, the process restarts.
 
 3.9 **An adapter decides nothing in IO.** It is a pure function or a system that decides, a model
 of the outside it talks to (`Outside`), and a handler that only performs. *Why:* every defect
