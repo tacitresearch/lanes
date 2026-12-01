@@ -62,6 +62,40 @@ def Source.fixed (creds : Credentials) : Source := ⟨pure (some (creds, none))�
 
 instance : Coe Credentials Source := ⟨Source.fixed⟩
 
+/-- What a signed call came to, by where it ended. -/
+inductive Outcome (A : Type) where
+  /-- The source had no credentials: nothing was sent. -/
+  | unsigned
+  /-- Reading the source threw: nothing was sent. -/
+  | sourceFailed
+  /-- The client threw: a socket could not be made, or closed. -/
+  | clientFailed
+  /-- No answer: none by the deadline, or the client could not make the call (the address, the
+  connection, TLS, a broken answer). -/
+  | unanswered
+  | answered (a : A)
+  deriving DecidableEq, Repr
+
+/-- The credentials to sign with, from what reading the source gave, or the call's outcome. -/
+def Outcome.ofSource {A : Type} : Except IO.Error (Option Credentials) → Except (Outcome A) Credentials
+  | .ok (some creds) => .ok creds
+  | .ok none => .error .unsigned
+  | .error _ => .error .sourceFailed
+
+/-- The outcome of a call the client made, from what it gave, its answer read by `read`. -/
+def Outcome.ofClient {A : Type} (read : Response → A) : Except IO.Error (Option Response) → Outcome A
+  | .ok (some r) => .answered (read r)
+  | .ok none => .unanswered
+  | .error _ => .clientFailed
+
+/-- The answer, if there is one; `none` says nothing about whether the call took effect. -/
+def Outcome.answer? {A : Type} : Outcome A → Option A
+  | .answered a => some a
+  | .unsigned => none
+  | .sourceFailed => none
+  | .clientFailed => none
+  | .unanswered => none
+
 /-- Where a signature is good, besides its day. -/
 structure Scope where
   region : String

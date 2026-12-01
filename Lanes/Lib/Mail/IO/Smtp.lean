@@ -81,20 +81,21 @@ private partial def receive (s : Session) : Async (Option ByteArray) := do
     s.flush t
     s.receive
 
+private def negotiate (s : Session) : Async Handshake := do
+  let t ← Tls.Session.start s.trust s.host
+  repeat
+    let done ← t.handshake
+    s.flush t
+    if done then break
+    let some bytes ← s.socket.recv? 65536 | return .closed
+    if bytes.isEmpty then return .closed
+    t.feed bytes
+  s.tls.set (some t)
+  return .done
+
 /-- The handshake on the socket, for the host's name: `secured`, or why not. -/
 private def handshake (s : Session) : Async Event := do
-  try
-    let t ← Tls.Session.start s.trust s.host
-    repeat
-      let done ← t.handshake
-      s.flush t
-      if done then break
-      let some bytes ← s.socket.recv? 65536 | return .insecure "the server closed the connection"
-      if bytes.isEmpty then return .insecure "the server closed the connection"
-      t.feed bytes
-    s.tls.set (some t)
-    return .secured
-  catch e => return .insecure (toString e)
+  return Handshake.event (← observing s.negotiate)
 
 mutual
 /-- Do what the machine answered, in order. A send that fails is the connection's end. -/
@@ -102,8 +103,8 @@ private partial def perform (s : Session) (actions : List Action) : Async Unit :
   for a in actions do
     match a with
     | .send cmd =>
-      let ok ← try s.transmit ⟨cmd.wire.toArray⟩; pure true catch _ => pure false
-      unless ok do s.tell .ended; return
+      if let some e := failedEvent (← observing (s.transmit ⟨cmd.wire.toArray⟩)) then
+        s.tell e; return
     | .startTls => s.tell (← s.handshake); return
     | .answer x => s.answer.modify fun old => old.orElse fun _ => some x
     | .close => s.socket.close
@@ -119,9 +120,7 @@ end
 /-- Read and tell until there is an answer. -/
 private partial def loop (s : Session) : Async Unit := do
   if (← s.answer.get).isSome then return
-  match ← (try s.receive catch _ => pure none) with
-  | some bytes => s.tell (.received bytes.toList)
-  | none => s.tell .ended
+  s.tell (receivedEvent (← observing s.receive))
   s.loop
 
 end Session
@@ -143,15 +142,15 @@ def send (client : Client) (env : Envelope) (body : Content) : Async Answer := d
   let s : Session :=
     { socket, host := client.server.host, trust := client.server.trust, cfg := client.config,
       env, body, conn, tls, answer }
+  let session : Async Unit := do
+    let some addr ← resolve client.server.host client.server.port | s.tell .ended
+    socket.connect addr
+    let (c, actions) := Conn.start s.cfg
+    s.conn.set c
+    s.perform actions
+    s.loop
   let attempt : Async Unit := do
-    try
-      let some addr ← resolve client.server.host client.server.port | s.tell .ended
-      socket.connect addr
-      let (c, actions) := Conn.start s.cfg
-      s.conn.set c
-      s.perform actions
-      s.loop
-    catch _ => s.tell .ended
+    if let some e := failedEvent (← observing session) then s.tell e
   try discard <| Async.within client.timeout_ms attempt
   finally
     s.tell .ended
