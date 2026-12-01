@@ -116,6 +116,13 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A request is judged at the time the server read it (`Request.arrived_ms`), not when its transaction runs, which can be later by its wait at the gate and in the store's queue. On loops the time is the core's wall clock, read once a turn.
 - limit: A wall clock the server cannot read gives a request the time `0`, at which a signed token that has expired still verifies and a row session is judged at its last use.
 
+## Observability
+
+- A `traceparent` written by `Trace.Parent.render` reads back as the same trace, span and flags, and a `tracestate` written by `Trace.State.render` within 8,192 characters as the same members; both read as OpenTelemetry's Python propagator 1.45.2 reads them, on generated cases, but for the difference `oracles/README.md` lists. proved: `Lanes.Trace.Parent.parse?_render`, `Lanes.Trace.State.parse?_render`. tested: `Tests/Oracle/TraceContext.lean`
+- `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar within the limits below. not proved
+- limit: A `traceparent` of more than 512 characters is refused, as OpenTelemetry's propagator refuses it, though a later version's extension may make a longer one well formed; the request then starts a trace of its own.
+- limit: A `tracestate` that is not well formed, has a key twice, more than 32 members or more than 8,192 characters is read as no members, and so is not passed on, as OpenTelemetry's propagator reads it.
+
 ## Pages, sessions and sign-in
 
 - A link printed from a route is matched by that route's handler. A link written by hand is not covered. proved: `Lanes.Http.dispatch_link`
@@ -240,6 +247,15 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A webhook is taken only when its header carries the HMAC, under the endpoint's secret, of its body and a time no more than the tolerance ago; the check agrees with Stripe's Python library on generated headers. proved: `Lanes.Stripe.verified_signed`. trusts: HMAC-SHA-256 is a pseudorandom function ("Cryptography"). tested: `Tests/Oracle/Stripe.lean`
 - An event read from a webhook is one the payment model reports, and a status reads back from Stripe's name for it. proved: `Lanes.Stripe.event?_reported`, `Lanes.Payments.Status.ofWire?_wire`
 - limit: Nothing of Stripe is run against Stripe. A repeat under a key, a `402`, a payment's moves and a webhook's event are tested against the fake only (issue #411).
+
+## Redis
+
+- The RESP reader reads back what the encoder writes of every value within `Redis.Limits`, wherever it starts in a buffer and whatever follows: in RESP3, and in RESP2 for the values RESP2 has. proved: `Lanes.Redis.Value.read_encode`, `Lanes.Redis.Value.read_encode_resp2`
+- The reader reads RESP as hiredis 1.3.0 does, each difference a known one, and a command's bytes are those hiredis writes. tested: `Tests/Redis/Resp.lean`, `oracles/hiredis`
+- The reader waits on every proper prefix of a value's bytes, and refuses a value nested past `depth_max`, an aggregate past `elements_max`, and a bulk string past `bulk_max_bytes` when it reads its length. tested: `Tests/Redis/Resp.lean`
+- limit: The reader refuses RESP3's attributes and bulk errors, which Redis sends only to `DEBUG PROTOCOL`.
+- limit: The reader does not bound the bytes it waits for, a line with no CR LF included: whoever holds the buffer bounds it. A value that comes in pieces is read again from its start at each, which is quadratic in the pieces.
+- limit: Like hiredis and Redis, the reader skips the two bytes after a bulk string's data without reading them.
 
 ## Mail and SMTP
 
