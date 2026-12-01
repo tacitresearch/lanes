@@ -6,6 +6,7 @@ module
 
 public import Lanes.Services.Sqlite.Sql
 public import Lanes.Web.Http.Offload
+public import Std.Data.HashMap
 
 /-!
 One attempt of a transaction on a connection, as a value: what it waits for, and what it does
@@ -225,5 +226,11 @@ theorem Offloaded.classify_dropped {A : Type} {ran : Attempt A} {told : Http.Off
     (h : Offloaded.classify ran told = .dropped) :
     told = .refused ∨ told = .failed ∨ (told = .done () ∧ ran = .dropped) := by
   cases told <;> simp_all [Offloaded.classify]
+
+/-- The statements a session keeps once `sql` is prepared: those it kept and `sql`, or `sql` alone
+when `statements_max` are kept already. -/
+def kept {β : Type} (statements_max : Nat) (m : Std.HashMap String β) (sql : String) (stmt : β) :
+    Std.HashMap String β :=
+  (if m.size < statements_max then m else {}).insert sql stmt
 
 end Lanes.Sqlite
