@@ -109,6 +109,9 @@ structure Ctx (ids : Nat) extends Moment where
   /-- The model may give any ids, two equal ones included: an insert under a taken key answers
   `false`. -/
   block : Vector Int64 ids := .replicate ids 0
+  /-- For a request the program names `ordered`, greater than the order of every call that
+  committed before this one began; 0 otherwise. The model may give any. -/
+  order : Nat := 0
   deriving DecidableEq, Repr
 
 def Ctx.id {ids : Nat} (c : Ctx ids) (i : Nat) (h : i < ids := by decide) : Int64 := c.block[i]

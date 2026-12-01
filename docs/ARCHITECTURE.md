@@ -97,7 +97,7 @@ A transaction's effects leave after its commit, as jobs or broadcasts.
 transaction ── writes, in its commit ──┬── a job ───────► jobs worker ──► outbound adapter
                                        │                  at least once, by the row's id
                                        │
-                                       └── a broadcast ─► fan-out numbers it in commit order
+                                       └── a broadcast ─► fan-out numbers it after commit  
                                                           ──► hub ──► each server's sockets
 ```
 
@@ -109,11 +109,15 @@ transaction ── writes, in its commit ──┬── a job ─────�
   transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
   once", has the claim and its premise).
 - A broadcast is an event a transaction stages under an id of its own in a feed
-  (`Lanes/Db/Feed.lean`). Each instance's fan-out numbers staged events in commit order, one
+  (`Lanes/Db/Feed.lean`). Each instance's fan-out numbers staged events in the order of their ids, one
   batch a turn, and its hub pushes them to the connections that follow the feed
   (`Lanes/Web/IO/Fanout.lean`, `Lanes/Db/Hub.lean`). PostgreSQL's `LISTEN/NOTIFY` only wakes the
   other instances (`Lanes/Services/Postgres/IO/Listen.lean`); a client that missed events reads
   every event after the last number it saw.
+- A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
+  (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
+  rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told
+  to start over.
 - An actor's effects need no commit and go to the adapters at once.
 
 Invariants are proved per transaction.

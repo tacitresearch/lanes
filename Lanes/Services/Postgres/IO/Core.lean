@@ -422,6 +422,7 @@ def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
 def start (core : Core Q A) (call : Call Q) (first : Nat) : BaseIO Unit := do
   let moment : Moment := { now_ms := ← core.seat.wall_ms, seed := (← random 8).toUInt64 }
   let ctx := Ids.context moment first core.store.handler.ids
+  let ctx := if core.store.ordered call.request then { ctx with order := first } else ctx
   core.push (.attempt
     { call, txn := core.store.handler.txnAt ctx call.request
       isolation := Sql.isolation (core.store.queries call.request).isSome })
@@ -442,7 +443,9 @@ def ended (core : Core Q A) (job : Job Q A) (attempt : Attempt A) : BaseIO Unit 
 
 /-- The call's ids, of those the core holds, or of a block it fetches. -/
 def draw (core : Core Q A) (call : Call Q) (n : Nat) : BaseIO Unit := do
-  match ← core.supply.modifyGet (·.take core.policy.max core.store.handler.ids) with
+  let held ← if core.store.ordered call.request then pure none
+    else core.supply.modifyGet (·.take core.policy.max core.store.handler.ids)
+  match held with
   | some first => core.push (.start call first)
   | none => core.checkout (.ids call n)
 
@@ -474,7 +477,7 @@ def drain (core : Core Q A) : BaseIO Unit := do
 /-- Begin a call: with the ids it is given, once it has them. -/
 def call (core : Core Q A) (call : Call Q) : BaseIO Unit := do
   core.count call.request (·.called)
-  core.push (if core.store.source.isNone || core.store.handler.ids = 0 then .start call 0
+  core.push (if core.store.source.isNone || (core.store.handler.ids = 0 && !core.store.ordered call.request) then .start call 0
     else .draw call 0)
   core.drain
 
