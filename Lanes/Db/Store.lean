@@ -24,16 +24,16 @@ structure Calls {Q A : Type} (p : Program Q A) where
 
 /-- What a listener hears of a store's commits. -/
 inductive Heard where
-  /-- Commit `k`, which changed `changes` of a live table. -/
-  | commit (k : Nat) (changes : List Change)
+  /-- Commits that changed `changes` of a live table, which every version at least `seen` sees. -/
+  | commit (seen : Version) (changes : List Change)
   /-- Commits may have gone unheard; `v` was read after. -/
   | lost (v : Version)
   deriving DecidableEq, Repr
 
 /-- Where a store announces its commits to live tables. -/
 structure Announcements where
-  /-- Start telling `hear` what is heard, in commit order, first `.lost` with the version now;
-  what stops it. -/
+  /-- Start telling `hear` what is heard, first `.lost` with the version now, each commit after
+  what was told before it; what stops it. -/
   listen : (Heard → BaseIO Unit) → IO (BaseIO Unit)
 
 /-- What an application needs of a store. `main` chooses one, and the rest of an application is

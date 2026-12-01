@@ -58,9 +58,7 @@ def Good (n : String) (o : Op) : Prop :=
   (o.table = keys.table ∧ KeyIs (fun k => ∃ seq, k = [.text (keyOf n seq)]) o) ∨
   (o.table = (failuresT config).table ∧ KeyIs (· = [.text n]) o ∧
     WrittenOk (failuresT config) (fun a => Auth.Attempts.Bounded config.maxFailures a.attempts) o) ∨
-  (o.table = (sessionsT config).table) ∨
-  (o.table = feed.stagedTable) ∨
-  (o.table = feed.table ∧ KeyIs (fun _ => False) o)
+  (o.table = (sessionsT config).table)
 
 /-! ## The tables' names are distinct -/
 
@@ -83,19 +81,19 @@ section
 variable {config} {n : String} {o : Op}
 
 theorem Good.members (h : Good config n o) : o.WritesWithin members.table (· = [.text n]) := by
-  rcases h with ⟨ht, hk⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ht | ⟨ht, -⟩
+  rcases h with ⟨ht, hk⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht
   · exact fun _ => ⟨ht, hk⟩
   all_goals intro hn; rw [ht] at hn; try simp only [failuresT_name, sessionsT_name] at hn
   all_goals exact absurd hn (by decide)
 
 theorem Good.posts (h : Good config n o) : o.WritesWithin posts.table (·.head? = some (.text n)) := by
-  rcases h with ⟨ht, -⟩ | ⟨ht, hk⟩ | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ht | ⟨ht, -⟩
+  rcases h with ⟨ht, -⟩ | ⟨ht, hk⟩ | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht
   case inr.inl => exact fun _ => ⟨ht, hk⟩
   all_goals intro hn; rw [ht] at hn; try simp only [failuresT_name, sessionsT_name] at hn
   all_goals exact absurd hn (by decide)
 
 theorem Good.follows (h : Good config n o) : o.WritesWithin follows.table (·.head? = some (.text n)) := by
-  rcases h with ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, hk⟩ | ⟨ht, -, -⟩ | ht | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ht | ⟨ht, -⟩
+  rcases h with ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, hk⟩ | ⟨ht, -, -⟩ | ht | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht
   case inr.inr.inl => exact fun _ => ⟨ht, hk⟩
   all_goals intro hn; rw [ht] at hn; try simp only [failuresT_name, sessionsT_name] at hn
   all_goals exact absurd hn (by decide)
@@ -103,14 +101,14 @@ theorem Good.follows (h : Good config n o) : o.WritesWithin follows.table (·.he
 theorem Good.windows (h : Good config n o) :
     o.table.name = windows.table.name →
       o.table = windows.table ∧ KeyIs (· = [.text n]) o ∧ WrittenOk windows (Window.Within config) o := by
-  rcases h with ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, hk, hw⟩ | ht | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ht | ⟨ht, -⟩
+  rcases h with ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, hk, hw⟩ | ht | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht
   case inr.inr.inr.inl => exact fun _ => ⟨ht, hk, hw⟩
   all_goals intro hn; rw [ht] at hn; try simp only [failuresT_name, sessionsT_name] at hn
   all_goals exact absurd hn (by decide)
 
 theorem Good.keys (h : Good config n o) :
     o.WritesWithin keys.table (fun k => ∃ seq, k = [.text (keyOf n seq)]) := by
-  rcases h with ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ⟨ht, hk⟩ | ⟨ht, -, -⟩ | ht | ht | ⟨ht, -⟩
+  rcases h with ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ⟨ht, hk⟩ | ⟨ht, -, -⟩ | ht
   case inr.inr.inr.inr.inr.inl => exact fun _ => ⟨ht, hk⟩
   all_goals intro hn; rw [ht] at hn; try simp only [failuresT_name, sessionsT_name] at hn
   all_goals exact absurd hn (by decide)
@@ -119,7 +117,7 @@ theorem Good.failures (h : Good config n o) :
     o.table.name = (failuresT config).table.name →
       o.table = (failuresT config).table ∧ KeyIs (· = [.text n]) o ∧
         WrittenOk (failuresT config) (fun a => Auth.Attempts.Bounded config.maxFailures a.attempts) o := by
-  rcases h with ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ⟨ht, -⟩ | ⟨ht, hk, hw⟩ | ht | ht | ⟨ht, -⟩
+  rcases h with ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -⟩ | ⟨ht, -, -⟩ | ht | ⟨ht, -⟩ | ⟨ht, hk, hw⟩ | ht
   case inr.inr.inr.inr.inr.inr.inl => exact fun _ => ⟨ht, hk, hw⟩
   all_goals intro hn; rw [ht] at hn; try simp only [failuresT_name, sessionsT_name] at hn
   all_goals exact absurd hn (by decide)
@@ -154,11 +152,7 @@ theorem good_failures (o : Op) (ht : o.table = (failuresT config).table) (hk : K
     (hw : WrittenOk (failuresT config) (fun a => Auth.Attempts.Bounded config.maxFailures a.attempts) o) :
     Good config n o := .inr (.inr (.inr (.inr (.inr (.inr (.inl ⟨ht, hk, hw⟩))))))
 theorem good_sessions (o : Op) (ht : o.table = (sessionsT config).table) : Good config n o :=
-  .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ht)))))))
-theorem good_staged (o : Op) (ht : o.table = feed.stagedTable) : Good config n o :=
-  .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inl ht))))))))
-theorem good_feed (o : Op) (ht : o.table = feed.table) (hk : KeyIs (fun _ => False) o) : Good config n o :=
-  .inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr (.inr ⟨ht, hk⟩))))))))
+  .inr (.inr (.inr (.inr (.inr (.inr (.inr ht))))))
 
 /-- A read of a member's table, under any key. -/
 macro "read_good" : tactic => `(tactic| first
@@ -169,9 +163,7 @@ macro "read_good" : tactic => `(tactic| first
   | exact good_counters _ rfl
   | exact good_keys _ rfl (keyIs_none rfl)
   | exact good_failures _ rfl (keyIs_none rfl) (writtenOk_none rfl)
-  | exact good_sessions _ rfl
-  | exact good_staged _ rfl
-  | exact good_feed _ rfl (keyIs_none rfl))
+  | exact good_sessions _ rfl)
 
 /-- A write to a member's table under its key. -/
 macro "write_good" : tactic => `(tactic| first
@@ -193,8 +185,7 @@ macro "key_good" : tactic => `(tactic| first
   | exact good_follows _ rfl fun k hk => by cases hk; rfl
   | exact good_keys _ rfl fun k hk => ⟨_, (Option.some.inj hk).symm⟩
   | exact good_counters _ rfl
-  | exact good_sessions _ rfl
-  | exact good_staged _ rfl)
+  | exact good_sessions _ rfl)
 
 theorem failures_read_good : (Auth.Rows.Failures.read config.failures n).All (Good config n) :=
   Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun _ => .pure _
@@ -251,13 +242,6 @@ theorem accepts_good (id at_s : Int64) :
     · exact Txn.All.bind (close_good _) fun _ => .pure _
   · exact .pure _
 
-theorem publish_good (id : Int64) (b : String) : (feed.publish id b).All (Good config n) := by
-  unfold Feed.publish
-  refine Txn.All.bind (TableOf.insert_all _ _ (good_staged _ rfl)) fun _ => ?_
-  split
-  · exact .pure _
-  · exact .abort _
-
 syntax "txn_good" : tactic
 macro_rules
   | `(tactic| txn_good) => `(tactic| first
@@ -278,7 +262,6 @@ macro_rules
     | exact close_good _
     | exact ofUser_good _ _
     | exact accepts_good _ _
-    | exact publish_good _ _
     | (refine Txn.All.bind ?_ fun _ => ?_ <;> txn_good)
     | (split <;> txn_good)
     | (dsimp only; txn_good)
@@ -337,8 +320,7 @@ theorem post_good (at_s id : Int64) (body : String) :
       · refine Txn.All.bind (TableOf.insert_all _ _ (by key_good)) fun _ => ?_
         split
         · exact Txn.All.bind (TableOf.upsert_all _ _ (good_windows _ rfl (fun k hk => (Option.some.inj hk).symm)
-            (window_written _ (Nat.lt_of_not_le hc)))) fun _ =>
-              Txn.All.bind (publish_good _ _) fun _ => .pure _
+            (window_written _ (Nat.lt_of_not_le hc)))) fun _ => .pure _
         · exact .abort _
 
 theorem follow_good (id : Int64) (whom : String) : (follow config id n whom).All (Good config n) := by
@@ -352,18 +334,21 @@ theorem timeline_good : (timeline config n).txn.All (Good config n) := by
   refine Txn.All.bind (TableOf.scan_all _ _ (by read_good)) fun _ => ?_
   exact Txn.All.bind (Txn.All.mapM _ (fun m => postsOf_good m) _) fun _ => .pure _
 
-theorem head_good : feed.head.txn.All (Good config n) := by
-  simp only [Feed.head, Query.bind_eq, Query.txn_bind, QueryOf.txn_scan]
-  refine Txn.All.bind (TableOf.scan_all _ _ (by read_good)) fun _ => ?_
-  split <;> exact .pure _
-
 theorem timelineReply_good : (timelineReply config n).txn.All (Good config n) := by
   simp only [timelineReply, Query.bind_eq, Query.txn_bind]
-  exact Txn.All.bind timeline_good fun _ => Txn.All.bind head_good fun _ => .pure _
+  exact Txn.All.bind timeline_good fun _ => .pure _
 
 theorem profile_good : (profile config n).txn.All (Good config n) := by
   simp only [profile, Query.bind_eq, Query.txn_bind]
-  exact Txn.All.bind (postsOf_good _) fun _ => Txn.All.bind head_good fun _ => .pure _
+  exact Txn.All.bind (postsOf_good _) fun _ => .pure _
+
+theorem watchTimeline_good (at_s sid : Int64) : (watchTimeline config at_s n sid).txn.All (Good config n) := by
+  simp only [watchTimeline, Auth.Rows.Sessions.holder, Query.bind_eq, Query.txn_bind, QueryOf.txn_get]
+  refine Txn.All.bind (Txn.All.bind (TableOf.get_all _ _ (good_sessions _ rfl)) fun found => ?_) fun _ => ?_
+  · cases found <;> exact .pure _
+  · split
+    · exact timelineReply_good
+    · exact .pure _
 
 theorem bearer_good (token : Int64) : (bearer n token).txn.All (Good config n) := by
   simp only [bearer, Query.bind_eq, Query.txn_bind, QueryOf.txn_get]
@@ -441,6 +426,7 @@ theorem run_good (at_s id : Int64) (r : Request) :
   | api n token seq op =>
     cases op <;> first | exact apiTimeline_good token | exact api_good at_s id token seq _
   | profile n json => exact profile_good
+  | watch n sid => exact watchTimeline_good at_s sid
 
 theorem handler_good (c : Handler.Ctx 1) (a : Ask) :
     ((handler config).txnAt c a).All (Good config a.request.name.val) :=

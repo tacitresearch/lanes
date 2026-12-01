@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The bounds no test names (rule 5.11 of AGENTS.md), run by `.github/workflows/large.yml`.
+"""The bounds no test names (rule 5.11 of AGENTS.md), run by `.github/workflows/ci.yml` and `.github/workflows/large.yml`.
 
 A bound is a field of a structure or class of `Lanes/`, outside the checker and the `…Sound`
 files, whose name ends in `_max` or holds it (`body_max`, `wait_max_ms`), starts with `max`
@@ -20,12 +20,11 @@ import re
 import sys
 
 KNOWN = {
+    "Lanes.Anthropic.Config.responseBytes_max",
     "Lanes.Db.Jobs.Config.note_max",
     "Lanes.Http.OpsConfig.requestIdMax",
+    "Lanes.Otlp.Batch.Limits.maxBatch_pos",
     "Lanes.Pools.length_max",
-    "Lanes.Sqlite.Session.statements_max",
-    "Lanes.Postgres.Database.backoffMax_ms",
-    "Lanes.Postgres.Typed.Driver.backoffMax_ms",
     "Lanes.Store.Config.commits_max",
     "Lanes.Store.Config.history_max",
     "Lanes.Store.Config.txns_max",

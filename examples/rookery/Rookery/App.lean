@@ -7,7 +7,7 @@ What rookery keeps is rows of PostgreSQL: its members, their posts, who follows 
 member's rate-limit window, how many members there are, the API changes acted on, and, through
 `Lanes/Web/Auth/Rows.lean`, the failed log-ins and the open sessions. A request is one
 transaction (`handler`), pure: the store runs it at `SERIALIZABLE` and tries it again on a
-conflict. A profile and a bot's timeline only read: each is a query, named in `queries`. The process keeps nothing, so a restart loses nothing, and several instances behind a
+conflict. A profile, a bot's timeline and the browser's live timeline only read: each is a query, named in `queries`, and the live one is a live route (`docs/LIVE.md`). The process keeps nothing, so a restart loses nothing, and several instances behind a
 load balancer serve one site.
 
 A post's id and a session's are the call's fresh id (`Handler.Ctx.id`), which the store draws
@@ -143,13 +143,18 @@ def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
 def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
   { idle_s := config.idle_s, absolute_s := config.absolute_s }
 
-/-- What changes a timeline, with the author's name: a post, a delete, a follow and an unfollow. -/
-def feed : Feed String := { name := "timeline_events", payload := Jobs.Payload.text }
+/-- The tables of the timeline's old feed (`migrations/0002_timeline_events.sql`), which no request
+writes, kept while an instance of the release before may still write to them (issue #661). -/
+def retired : List Table :=
+  [{ name := "timeline_events", key := 1
+     columns := [{ name := "seq", ty := .int }, { name := "id", ty := .int }, { name := "body", ty := .text }] },
+   { name := "timeline_events_staged", key := 1
+     columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }]
 
 def schema (config : Config) : Schema :=
   [members.table, posts.table, follows.table, windows.table, counters.table, keys.table,
     (Auth.Rows.Failures.table config.failures).table, (Auth.Rows.Sessions.table config.sessions).table]
-    ++ feed.tables
+    ++ retired
 
 /-! ## Requests and replies -/
 
@@ -196,6 +201,8 @@ lanes_data inductive Request where
   | api (name : {s : String // Name.valid s}) (token : Int64) (seq : Int64) (op : Action)
   /-- A member's posts, newest first, which anyone may read; `json` if asked through the API. -/
   | profile (name : {s : String // Name.valid s}) (json : Bool)
+  /-- The browser's timeline as its live route reads it: the session is checked, not marked used. -/
+  | watch (name : {s : String // Name.valid s}) (session : Int64)
   deriving DecidableEq, Repr, Hashable, Sample
 
 /-- A request, and when it arrived, in seconds. -/
@@ -209,7 +216,7 @@ namespace Request
 /-- The account the request is made as, or, for `profile`, the account it reads. -/
 def name : Request → Name
   | .signUp n .. | .logIn n .. | .logOut n .. | .newToken n .. | .web n .. | .api n ..
-  | .profile n _ => n
+  | .profile n _ | .watch n _ => n
 
 def json : Request → Bool
   | .api .. => true
@@ -247,8 +254,8 @@ inductive Reply where
   | unfollowed
   | noSuchAccount
   | tooManyFollows
-  /-- The posts, and the last event of `feed` numbered when they were read. -/
-  | feed (posts : List Post) (head : Int64)
+  /-- Posts, newest first. -/
+  | feed (posts : List Post)
   deriving DecidableEq, Repr, Hashable
 
 /-- What an API change is remembered by: a code and a number. -/
@@ -356,18 +363,16 @@ def post (at_s id : Int64) (n : String) (body : String) : Txn Reply := do
   if config.maxPosts ≤ kept.length then return .tooManyPosts
   if ← posts.insert { author := n, id, body, posted_s := at_s } then
     let _ ← windows.upsert { name := n, start_s, count := Int64.ofNat (count + 1) }
-    feed.publish id n
     return .posted id
   else .abort "the post's id is taken"
 
-def follow (id : Int64) (n whom : String) : Txn Reply := do
+def follow (_id : Int64) (n whom : String) : Txn Reply := do
   if whom = n then return .followed
   if (← follows.get [.text n, .text whom]).isSome then return .followed
   if (← members.get [.text whom]).isNone then return .noSuchAccount
   let following ← follows.scan { table := follows.table, eq := [.text n], limit := config.maxFollows }
   if config.maxFollows ≤ following.length then return .tooManyFollows
   let _ ← follows.insert { follower := n, followee := whom }
-  feed.publish id n
   return .followed
 
 /-- The newest posts of a member, at most `timelineMax`: by time, then by id. -/
@@ -382,21 +387,18 @@ def timeline (n : String) : Query (List Post) := do
   return (each.flatten.mergeSort fun x y => older (y.posted_s, y.id) (x.posted_s, x.id)).take
     config.timelineMax
 
-/-- The timeline of `n`, and the feed's head. -/
 def timelineReply (n : String) : Query Reply := do
-  return .feed (← timeline config n) (← feed.head)
+  return .feed (← timeline config n)
 
 /-- What `n`, signed in, asks. `id` is the call's fresh id. -/
 def act (at_s id : Int64) (n : String) : Action → Txn Reply
   | .post body => post config at_s id n body.val
   | .delete post => do
-    if ← posts.delete [.text n, .int post] then
-      feed.publish id n
-      return .deleted
+    if ← posts.delete [.text n, .int post] then return .deleted
     else return .notYours
   | .follow whom => follow config id n whom.val
   | .unfollow whom => do
-    if ← follows.delete [.text n, .text whom.val] then feed.publish id n
+    discard <| follows.delete [.text n, .text whom.val]
     return .unfollowed
   | .timeline => (timelineReply config n).txn
 
@@ -425,7 +427,12 @@ def apiTimeline (n : String) (token : Int64) : Query Reply := do
   | none => return .badToken
   | some _ => timelineReply config n
 
-def profile (n : String) : Query Reply := do return .feed (← postsOf config n) (← feed.head)
+def profile (n : String) : Query Reply := do return .feed (← postsOf config n)
+
+/-- The timeline of `n` if `sid` is a session of `n`'s open at `at_s`, which it leaves unmarked. -/
+def watchTimeline (at_s : Int64) (n : String) (sid : Int64) : Query Reply := do
+  if (← Auth.Rows.Sessions.holder config.sessions sid at_s) == some n then timelineReply config n
+  else return .noSession
 
 def run (at_s id : Int64) : Request → Txn Reply
   | .signUp n hash bot => signUp config n.val hash bot
@@ -448,6 +455,7 @@ def run (at_s id : Int64) : Request → Txn Reply
   | .api n token _ .timeline => (apiTimeline config n.val token).txn
   | .api n token seq op => api config at_s id n.val token seq op
   | .profile n _ => (profile config n.val).txn
+  | .watch n sid => (watchTimeline config at_s n.val sid).txn
 
 /-- Each request is this one transaction. The response names the account the request was made
 as, which the bridge signs a session or a token for. A call is given one fresh id
@@ -463,6 +471,8 @@ def queries : Queries (handler config)
     some ⟨.of (.api n token seq .timeline) <$> apiTimeline config n.val token, fun _ => (Query.txn_map _ _).symm⟩
   | ⟨_, .profile n json⟩ =>
     some ⟨.of (.profile n json) <$> profile config n.val, fun _ => (Query.txn_map _ _).symm⟩
+  | ⟨at_s, .watch n sid⟩ =>
+    some ⟨.of (.watch n sid) <$> watchTimeline config at_s n.val sid, fun _ => (Query.txn_map _ _).symm⟩
   | _ => none
 
 /-! ## The invariant -/
@@ -493,6 +503,8 @@ the store as a call under the request's own id, and answers with what the store 
 
 /-- What rookery runs on its store. -/
 def program : Program Ask Response :=
-  { schema := schema config, handler := handler config, queries := queries config }
+  { schema := schema config, handler := handler config, queries := queries config
+    live := fun a => a.request matches .watch ..
+    liveTables := [posts.table.name, follows.table.name, (Auth.Rows.Sessions.table config.sessions).table.name] }
 
 end Rookery

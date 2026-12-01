@@ -77,7 +77,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 575 lines
+`Lanes/Runtime/IO/Cores.lean`, 628 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -87,6 +87,12 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `Sched.Slot.boot` before any core runs, a drain of the whole inbox, a step by
     `Sched.Slot.take` and `Sched.Slot.put`, each message to another core posted before the core
     steps again, and a timer rung only while its actor has it pending.
+  - A core asks its own memos (`Lanes.Memo`) for an actor's record and for the core of a
+    message's receiver, so that it calls no closure the cores share on each message. That leaves
+    no shared count touched only while the system's `Signature` and its `Hashable` instance are
+    closed constants, which Lean never counts. A memo's
+    entry is `f`'s value by its type; trusted is only that the step taken is `Sched.Job.runBy`
+    with the actor record its memo gives, and `Sched.Slot.takeWith` its initial state.
   - A step that sends to another core holds the process's lock shared from its write-back to
     its last post, and a step that stops holds it alone and drains its core's inbox first, so
     `Model.Clear` holds when it commits. What that drain pushes between `take` and `put`
@@ -147,7 +153,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1331 lines\
+`Lanes/Web/IO/Cores.lean`, 1342 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 137 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
@@ -279,7 +285,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The OpenTelemetry exporter
 
-`Lanes/Web/IO/Otel.lean`, 264 lines
+`Lanes/Web/IO/Otel.lean`, 271 lines
 
 - **Trusted:** It sends what `Otlp.Batch.step` emits and tells it what came back, deciding
   nothing. `record` and `log` put an item in a bounded inbox, a step of constant time under its
@@ -683,7 +689,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A stop while a session opens closes it: the session is kept before `stopped` is read.
   - `heard` is told each notification's payload in the order the session read them, which is the
     order their transactions committed, and `listening` is told once a `LISTEN` took effect,
-    before any notification of that session (`Tests/PostgresLiveStore.lean`).
+    before any notification of that session.
 - **Not tested:** The probe over TLS: the live test of a path that dies runs in the clear. A notification that arrives
   with the session's close in one read is told, and the close found by the next read; no test
   sends the two together.
@@ -692,7 +698,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 `Lanes/Services/Postgres/IO/Db.lean`, 302 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 585 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 145 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 142 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
@@ -737,14 +743,17 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     snapshot every later statement of the attempt reads at, since the attempt runs at
     `REPEATABLE READ` or above (`Sql.isolation true`). A write's attempt sends what
     `Live.announcement` makes of the changes its operations' answers give (`Op.changes`) as one
-    statement before `COMMIT`: `pg_notify` with `pg_current_xact_id()`, which PostgreSQL delivers
-    only if the transaction commits, after it does, and in commit order. A snapshot sees a
-    transaction exactly when its id is below `xmin`, or below `xmax` and not in progress
-    (`Tests/PostgresLiveStore.lean`).
-  - `Database.listen` reads the floor of `lost` with a session of the pool after `LISTEN` took
-    effect, so it sees every commit whose notification the session may have missed. It reads
-    on a task of its own until a snapshot reads or the listener stops, and tells no `lost`
-    without one.
+    statement before `COMMIT`: a row of `Live.table` keyed by `pg_current_xact_id()`, which is
+    there exactly when the transaction commits. A snapshot sees a transaction exactly when its id
+    is below `xmin`, or below `xmax` and not in progress (`Tests/PostgresLiveStore.lean`).
+  - `Database.listen` runs one read at a time on a thread of its own, each `Live.Reader.read`
+    in one statement, so the rows it answers are those of its own snapshot. It tells what
+    `Live.Reader.step` heard, in order, timed when the read began, and sends the `DELETE` it
+    chooses. A snapshot sees every transaction an earlier one saw, so a row let go of was seen
+    by a read that began within half of `keep_ms`; this holds across instances whose clocks
+    drift by less than half of `keep_ms` over it. Stopping waits for the read in flight.
+  - `Database.start` creates `Live.table` for a program with live tables, under the lock of the
+    migrations, before any of its calls runs.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.
@@ -777,7 +786,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 199 lines
+`Lanes/Web/IO/Store.lean`, 237 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -789,7 +798,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   catches itself ("The typed store's driver"). `Http.start` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
   with `modify`, which Lean makes atomic: a store's driver on a core writes that core's own
   (`Counts.part`), the offload threads of offloaded calls write one together, and `read` adds
-  them.
+  them. With `OpsConfig.telemetry`, `Cores.traced` records a span for a call the core started for
+  a request that carries one, from the call to its reply, and hands the reply on unchanged; at
+  most `open_max` are open on a core, and only that core's thread reads or writes them.
 
 ### Live routes served
 
@@ -819,6 +830,23 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 - **Not tested:** A full queue, a lease that ends, and `live.js` in a browser. A full queue
   depends on how fast the machine's thread takes its inputs, which a test cannot fix.
 
+### The sequencer of a sequenced table
+
+`Lanes/Web/IO/Sequencer.lean`, 59 lines
+
+- **Does:** One thread waits for a hint of `wait`, or `wake_ms`, then calls `number` until a
+  call numbers fewer than `batch_max`, fails, or `calls_max` calls were made, until it is
+  stopped.
+- **Trusted:** `number` is a call of the program's `Sequenced.sequence`, whose numbering the
+  model check of `Tests/Sequenced.lean` covers; the runner decides only when to call it. A call
+  that fails is said on standard error, at most once a minute. Stopping sets a flag that the
+  runner reads before each call, and waits for the runner to end: within `wake_ms`, after the
+  call it is making.
+- **Tested:** `Tests/Sequencer.lean`: a turn calls until a batch is not full, at most
+  `calls_max` calls, and `wake_ms` wakes it with no hint. `examples/chat/Check.lean`: a line said
+  is numbered on the store in memory, woken by `Database.written`, and on PostgreSQL, woken by
+  the staged table's rule.
+
 ### Hot rows served
 
 `Lanes/Web/IO/HotRows.lean`, 178 lines
@@ -837,7 +865,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 188 lines
+`Lanes/Web/IO/Memory.lean`, 189 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -852,8 +880,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     2^44, and its calls end by `Memory.next_max`, 2^55 − 8): a year at a billion a second.
   - A call's seed is 8 bytes of `IO.getRandomBytes`. A call whose bytes cannot be read is
     answered `unavailable` before it is stepped, so it changes nothing and draws no number.
-  - `written` is given after each call that committed and is not one of its program's
-    queries, so a waiter that reads with queries is not woken by its own reads.
+  - `written` is given after each call that committed and changed something (`Memory.changes`),
+    so that a sequencer whose call numbered nothing is not woken by it.
   - A commit that changed something is numbered, and announced with its changes, in the same
     `modifyGet` as its call, so listeners hear commits in their order; a listener more than
     `heard_max` behind hears `lost`. A listener stopped is taken out of the list, which holds
@@ -963,40 +991,21 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     `Store.migrationSteps` gives, in order, or nothing when it refuses.
 - **Not tested:** a connection replaced after a `ROLLBACK` failed; a loss of power.
 
-### The fan-out's runner and its hint
+### A hint to wake one waiter
 
-`Lanes/Web/IO/Fanout.lean`, 148 lines\
 `Lanes/Lib/Net/IO/Hint.lean`, 49 lines
 
-- **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of
-  at most `inbox_max`: the transports' connects, pulls and drops, the wakes, and the store's
-  answers. It does what each step returns: a read of the feed in the background, whose answer
-  comes back as an input if `Feed.answer` takes it, and a send, close or resync handed to the
-  `Delivery`. When `wait` says something was written, and every `wake_ms` by a clock of its
-  own, the waking loop runs the sequencer, then queues a hint or a wake; one already queued is
-  not queued again. The sequencer (`Fanout.sequencer`) asks with a read whether an event waits
-  (`Feed.waits`), and only then calls `Feed.sequence` for one batch; what that numbers hints the
-  loop again, so a backlog is numbered a batch a turn. A delivery that
-  throws is logged, every connection the hub held is closed, and the hub starts again empty;
-  of that step's outputs after the one that threw, a close or resync is a close and the rest
-  are not performed.
-- **Trusted:**
-  - The hub's state is on its thread alone, and each input is one step.
-  - A read runs as work of `Async` in the background, and no thread of the pool waits on it:
-    one that waited could hold the threads the read needs (issue #583).
-  - An input that finds the queue full is refused: a transport's is answered `false`, and a
-    store's answer is dropped, which the hub's patience covers.
-  - The `Delivery`'s functions run on the hub's thread, so they hand their work on.
-  - The sequencer runs on the waking loop, before the hint it answers is queued, so that the
-    hub's read finds what it numbered.
-  - `Hint` wakes its one waiter at a hint since its last wait, or after its time; a hint
-    between the waiter's arrival and its wait is not lost, and one after its time is dropped.
-- **Not tested:** A full queue; a store answer that is lost or late, which the model of
-  `Tests/Hub.lean` covers for the hub's step.
+- **Does:** The store in memory's `written` and PostgreSQL's listener give a hint, and one waiter,
+  such as a sequencer (`Lanes/Web/IO/Sequencer.lean`), waits for it or for its time.
+- **Trusted:** `Hint` wakes its one waiter at a hint since its last wait, or after its time; a
+  hint between the waiter's arrival and its wait is not lost, and one after its time is dropped.
+- **Tested:** `Tests/Sequencer.lean`: a hint given before the wait is taken, a wait with none
+  ends after its time, and a hint is taken once.
+- **Not tested:** two waiters, which no user of it has.
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 101 lines
+`Lanes/Web/IO/Jobs.lean`, 110 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -1006,6 +1015,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - Every tick carries the worker's salt, 8 random bytes drawn once at its start.
   - An attempt over HTTP (`Jobs.http`) carries `Run.sentKey` in a header, in place of any
     value the call has there.
+  - With `telemetry`, an attempt whose work names a span (`trace`) is recorded as its child,
+    after the attempt and before its answer is handed back.
 - **Not tested:** That two workers draw different salts. With one salt they claim the same
   jobs of a listing first, which costs claims that find their job taken and breaks no claim
   (`Tests/Worker.lean`, two workers with one salt).
@@ -1054,9 +1065,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The C
 
-`native/lanes.c`, 228 lines\
+`native/lanes.c`, 252 lines\
 `Lanes/Lib/Crypto/Native.lean`, 76 lines\
-`Lanes/Runtime/IO/Park.lean`, 59 lines\
+`Lanes/Runtime/IO/Park.lean`, 60 lines\
 `Lanes/Outside/IO/FileSystem.lean`, 102 lines
 
 - **Does:** The C binds what Lean cannot express or check: `fsync`, a write at an offset and a
@@ -1076,7 +1087,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - `writeAt` never creates the file. It writes every byte or returns the error, some bytes
     perhaps written.
   - A parker returns once `unpark` has been called since it last returned, or its time is up,
-    or earlier.
+    or earlier. Asked to spin, it polls for the `unpark` for at most that many microseconds
+    before it sleeps.
   - `randomBytes` never returns fewer bytes than asked. It throws on a request of more than
     `INT_MAX` bytes, or when the generator cannot be seeded.
 - **Not tested:** That an `fsync` reaches the disk. Only a loss of power would show it.
