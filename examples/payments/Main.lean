@@ -13,9 +13,6 @@ and the process refuses to start with a list of every variable that is not valid
 
 open Lanes Shop
 
-/-- The sequence the charges' ids are drawn from, which a migration creates. -/
-def ids : Postgres.Sql.Sequence := {}
-
 structure Setup where
   host : String
   stripe : Stripe.Account
@@ -67,8 +64,7 @@ def main (args : List String) : IO UInt32 := do
       server := { host := s.host, port := port.toUInt16 } }
   let database : Postgres.Database :=
     { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv)
-      migrations := ← Postgres.Typed.readMigrations s.migrations
-      source := some (← Postgres.Typed.Source.new ids) }
+      migrations := ← Postgres.Typed.readMigrations s.migrations }
   match ← (Serve.start database d).block with
   | .error problems =>
     IO.eprintln "shop: not started: the database is not ready, or not as declared:"
