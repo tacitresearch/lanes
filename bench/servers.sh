@@ -3,7 +3,7 @@
 
 # Every server, in the order run.sh runs them.
 ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes lanes-handler lanes-handler-arrive
-  lanes-io lanes-par lanes-io-par lanes-many lanes-many-par lanes-heavy lanes-heavy-par)
+  lanes-par lanes-many lanes-many-par lanes-heavy lanes-heavy-par)
 
 # The servers whose routes run one transaction on PostgreSQL each. run.sh runs them when they are
 # named, and starts a PostgreSQL for them. -read is one get, -write a get and an upsert of the
@@ -29,15 +29,13 @@ WAITING=${WAITING:-1024}
 # server's CPUs, and the N share POOL.
 server_processes() { case $1 in *-x[0-9]*) echo "${1##*-x}" ;; *) echo 1 ;; esac; }
 
-# CORES is the loops of a server on loops (lanes-handler, lanes-db-*): 0, the default, is as many
-# as the process has CPUs, and for a database server at most as many as its pool has connections.
-# The threads of the servers that run in parallel: IO_THREADS run connections
-# (ServerConfig.ioThreads) and WORKERS run the actors (Runtime.Config.workers); by default
-# a quarter of LEAN_NUM_THREADS each, which run.sh sets to the server's CPUs. K actors in
-# lanes-many* and lanes-heavy*, and SPIN rounds of hashing in each step of lanes-heavy*.
+# CORES is the loops of a server that runs in parallel (lanes-par, lanes-many-par,
+# lanes-heavy-par, lanes-handler, lanes-db-*): 0, the default, is as many as the process has
+# CPUs, and for a database server at most as many as its pool has connections. lanes,
+# lanes-many and lanes-heavy run on one loop. K actors in lanes-many* and lanes-heavy*, and SPIN
+# rounds of hashing in each step of lanes-heavy*.
 K=${K:-64}
 SPIN=${SPIN:-20000}
-quarter_cpus() { local n=$(( ${LEAN_NUM_THREADS:-4} / 4 )); echo $(( n > 0 ? n : 1 )); }
 
 # Sets SERVER to the command that runs one process of server <name> on <port>, with <dir> for its
 # scratch files.
@@ -45,7 +43,7 @@ quarter_cpus() { local n=$(( ${LEAN_NUM_THREADS:-4} / 4 )); echo $(( n > 0 ? n :
 server_argv() {
   local name=${1%-x[0-9]*} port=$2 dir=$3 bin=.lake/build/bin
   local pool=$(( POOL / $(server_processes "$1") ))
-  local io=${IO_THREADS:-$(quarter_cpus)} workers=${WORKERS:-$(quarter_cpus)} cores=${CORES:-0}
+  local cores=${CORES:-0}
   case $name in
     go1) SERVER=(env GOMAXPROCS=1 .build/hello -port "$port") ;;
     go) SERVER=(.build/hello -port "$port") ;;
@@ -54,13 +52,11 @@ server_argv() {
     std) SERVER=("$bin/benchStd" "$port") ;;
     std-unlimited) SERVER=("$bin/benchStd" "$port" 1000000000) ;;
     lanes) SERVER=("$bin/benchLanes" "$port") ;;
-    lanes-io) SERVER=("$bin/benchLanes" "$port" "io=$io") ;;
-    lanes-par) SERVER=("$bin/benchLanes" "$port" "workers=$workers") ;;
-    lanes-io-par) SERVER=("$bin/benchLanes" "$port" "io=$io" "workers=$workers") ;;
+    lanes-par) SERVER=("$bin/benchLanes" "$port" "cores=$cores") ;;
     lanes-many) SERVER=("$bin/benchMany" "$port" "$K" 0) ;;
-    lanes-many-par) SERVER=("$bin/benchMany" "$port" "$K" 0 "workers=$workers") ;;
+    lanes-many-par) SERVER=("$bin/benchMany" "$port" "$K" 0 "cores=$cores") ;;
     lanes-heavy) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN") ;;
-    lanes-heavy-par) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN" "workers=$workers") ;;
+    lanes-heavy-par) SERVER=("$bin/benchMany" "$port" "$K" "$SPIN" "cores=$cores") ;;
     lanes-handler) SERVER=("$bin/benchDb" "$port" "cores=$cores") ;;
     lanes-handler-arrive) SERVER=("$bin/benchDb" "$port" "cores=$cores" arrive=cheap "offload=${OFFLOAD:-1}") ;;
     lanes-db-read|lanes-db-write|lanes-db-contend)

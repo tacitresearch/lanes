@@ -5,7 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Runtime.IO.Log
-public import Lanes.Runtime.IO.Shell
+public import Std.Async
+public import Std.Sync
 public import Lanes.Web.Http.Ops
 
 /-!
@@ -31,7 +32,7 @@ structure Ops where
   config : OpsConfig
   private stats : IO.Ref (Ops.Stats config.latencyBounds_us)
   private draining : IO.Ref Bool
-  /-- The counts of each core of a server on loops (`part`); none for a server on tasks. -/
+  /-- The counts of each core of a server on loops (`part`). -/
   private parts : IO.Ref (Array (IO.Ref (Ops.Stats config.latencyBounds_us)))
 
 namespace Ops

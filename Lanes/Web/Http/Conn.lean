@@ -9,7 +9,7 @@ public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.Sse
 
 /-!
-One connection of the HTTP server, as a pure function. The socket loop (`Lanes.Web.IO.Server`) tells
+One connection of the HTTP server, as a pure function. The socket loop (`Lanes.Web.IO.Cores`) tells
 it what happened (`Conn.Event`) and does what it answers (`Conn.Action`), and asks it whether to
 read the socket (`Conn.wantsInput`), how many bytes (`Conn.room`) and until when to wait
 (`Conn.deadline`). Everything else is decided here: what the bytes received are as requests

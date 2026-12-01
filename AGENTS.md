@@ -253,8 +253,8 @@ count the C in `TRUSTED.md`.
 through `recover`, on its next message. Write no defensive fallbacks. *Why:* defensive code
 hides the bugs the checker should find.
 
-3.2 **The runtime is the error kernel.** Only the runtime shell, adapters' IO and bound C are
-trusted, they stay small, and an actor's crash never corrupts another's state.
+3.2 **The runtime is the error kernel.** Only the cores and the loops, adapters' IO and bound C
+are trusted, they stay small, and an actor's crash never corrupts another's state.
 
 3.3 **Crash-only.** There is no clean-shutdown path: every start, the first included, runs
 `recover`, and the semantics can crash any actor at any step. *Why:* the path that is proved is
@@ -270,13 +270,13 @@ with its spec and its proof (`Server.implements`).
 protocol or a single owner, never shared state.
 
 3.7 **Batch at the edges.** Adapters batch what they exchange with the outside (a connection's
-writes, a pool's queries), and a worker steps one actor on several messages in a turn; `step`
+writes, a pool's queries), and a core steps one actor on several messages in a turn; `step`
 still sees one message at a time, and each step is one event of the semantics
-(`Sched.Step.sound`).
+(`Cores.refines`).
 
-3.8 **Back-pressure, with bounded inboxes.** The inbox is bounded (`inboxCapacity`); when it is
-full the sender is refused (`tryInput`, the server's `503`). So is an input while
-`mailHighWater` messages between actors wait; past `mailCapacity` the process restarts.
+3.8 **Back-pressure, with bounded inboxes.** Each core's inbox is bounded (`inbox_max`); when it
+is full the sender is refused (`tryInput`, the server's `503`). Past `mail_max` messages between
+actors waiting for one core, or `held_max` items in its actors' mailboxes, the process restarts.
 
 3.9 **An adapter decides nothing in IO.** It is a pure function or a system that decides, a model
 of the outside it talks to (`Outside`), and a handler that only performs. *Why:* every defect
@@ -524,10 +524,7 @@ Each of these was weighed and decided. Reopen one only with new evidence.
 - **A system runs in one process.** Lanes has no clustering between processes.
 - **Actors run on cores.** Each actor lives on one core for its life, stepped by that core's
   thread alone, and a message to an actor of another core crosses through that core's bounded
-  mailbox (issue #415, the owner's decision). On the task-based runtime, which still serves
-  what has not moved to the loops (issue #559: an application whose store a loop does not
-  reach, and `Http.serve` called itself), actors run free on worker threads. Neither keeps a
-  single recorded order.
+  mailbox (issue #415, the owner's decision). The cores keep no single recorded order.
 - **The core is the atomic step.** Interaction trees, fibers with shared memory, software
   transactional memory, session types and ownership or mode types were weighed against it and
   are not built: pure steps on single-owner state give their guarantees with proofs Lean checks

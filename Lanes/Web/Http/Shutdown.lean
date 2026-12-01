@@ -6,7 +6,7 @@ module
 
 /-!
 What a server does when it is told to stop, decided purely (rule 3.9); `Server.stopOnSignal`
-(`Lanes/Web/IO/Server.lean`) performs it.
+(`Lanes/Web/IO/Cores.lean`) performs it.
 
 At SIGTERM or SIGINT the server drains: readiness answers `503`, so that a load balancer sends
 it nothing new, while it goes on serving and the requests the runtime has taken are answered. It

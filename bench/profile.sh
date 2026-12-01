@@ -8,7 +8,7 @@
 #   sample     where the CPU goes on macOS, from sample's call stacks (sample_shares.py); the
 #              report is left in results/
 #
-# <server> is a name of run.sh (go, tcp, std, lanes, lanes-io, ...). Build with run.sh first.
+# <server> is a name of run.sh (go, tcp, std, lanes, lanes-par, ...). Build with run.sh first.
 set -euo pipefail
 cd "$(dirname "$0")"
 . ./servers.sh

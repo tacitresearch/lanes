@@ -183,7 +183,7 @@ def status (response : String) : String :=
 /-- Readiness, metrics and the access log of a server with all of it on. -/
 def readyTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← serveFronted (Server.system Tests.Fronted.desk) Tests.Fronted.bridge
+  let server ← serveActors (Server.system Tests.Fronted.desk) Tests.Fronted.bridge
     { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let alive ← Tests.Web.fetch port "/healthz"
@@ -267,7 +267,7 @@ def hiddenTest : Async (List (String × Bool)) := do
 /-- Request ids, and what the log leaves out. -/
 def logTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge
+  let server ← serveActors (Server.system Tests.Gate.echo) Tests.Gate.bridge
     { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let given ← Tests.Web.fetch port "/videos/42?secret=s3"
@@ -301,7 +301,7 @@ def logTest : Async (List (String × Bool)) := do
 response carries the date. -/
 def refusalTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge
+  let server ← serveActors (Server.system Tests.Gate.echo) Tests.Gate.bridge
     { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let refused ← Tests.Web.fetch port "/a b"
@@ -318,7 +318,7 @@ def refusalTest : Async (List (String × Bool)) := do
 /-- One connection beyond the bound is closed and counted. -/
 def refusedTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge
+  let server ← serveActors (Server.system Tests.Gate.echo) Tests.Gate.bridge
     { port := 0, connections_max := 1, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let held ← TCP.Socket.Client.mk
@@ -340,12 +340,16 @@ def refusedTest : Async (List (String × Bool)) := do
       refused && valueOf page "lanes_http_connections_refused_total" == some (1 + more)) ]
 
 /-- The same requests, with all of it off and with all of it on and probed between them: the
-same inputs enter the system but for when they arrived, the four the gate admits (`/bad` it
-refuses before the runtime). -/
+same requests are handed on past the operators' front, as `arrive` sees them, but for when they
+arrived; the operators' own are answered before it. -/
 def inputsTest : Async (List (String × Bool)) := do
   let run := fun (ops : OpsConfig) (probe : Bool) => do
-    let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge
-      { port := 0, ops } { record := true }
+    let seen ← IO.mkRef (#[] : Array Request)
+    let arrive : Request → IO (Except Response Request) := fun r => do
+      seen.modify (·.push { r with arrived_ms := 0 })
+      return .ok r
+    let server ← serveActors (Server.system Tests.Gate.echo) Tests.Gate.bridge
+      { port := 0, ops } (arrive := some arrive)
     let port := server.port.getD 0
     let mut page := ""
     for path in ["/a", "/b?q=1", "/bad", "/c", "/"] do
@@ -355,16 +359,13 @@ def inputsTest : Async (List (String × Bool)) := do
         discard <| Tests.Web.fetch port "/readyz"
         page ← Tests.Web.fetch port "/metrics"
     server.stop
-    let inputs := (← server.trace).toList.filterMap fun
-      | .input (id, request) => some (id, { request with arrived_ms := 0 })
-      | _ => none
-    return (inputs, page)
+    return ((← seen.get).toList, page)
   let lines ← IO.mkRef #[]
   let (off, _) ← run {} false
   let (on, page) ← run (opsConfig lines) true
   return [
-    ("ops: with metrics, health and logs on, the same inputs enter the system as with them off",
-      off.length == 4 && off == on && status page == "200") ]
+    ("ops: with metrics, health and logs on, the same requests are handed on as with them off",
+      off.length == 5 && off == on && status page == "200") ]
 
 /-! ## A stop -/
 

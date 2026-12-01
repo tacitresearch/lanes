@@ -9,7 +9,7 @@ advisory's thread; a fix is coordinated there and published with the advisory.
 
 ## In scope
 
-- The trusted code: everything `TRUSTED.md` lists, the runtime shell and the adapters' IO among
+- The trusted code: everything `TRUSTED.md` lists, the cores, the loops and the adapters' IO among
   it.
 - The HTTP server and the parsers: the request reader, the response reader, the wire format,
   forms, cookies, routes, JSON, Base64, IP addresses, dates.

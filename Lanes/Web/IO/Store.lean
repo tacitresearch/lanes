@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.Direct
-public import Lanes.Web.IO.Server
+public import Lanes.Web.IO.Cores
 public import Lanes.Web.Store
 
 /-!

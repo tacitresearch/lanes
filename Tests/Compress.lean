@@ -134,8 +134,8 @@ def bigBridge : Bridge Tests.Gate.echoSig where
 
 /-- A server that compresses, and the client that reads it. -/
 def live : IO (List (String × Bool)) := do
-  let server ← (serve (Server.system Tests.Gate.echo) bigBridge
-    { port := 0, compression := some {} }).block
+  let server ← serveActors (Server.system Tests.Gate.echo) bigBridge
+    { port := 0, compression := some {} }
   let some port := server.port | return [("compress: the server reports its port", false)]
   let raw ← Client.fetch port
     { method := .get, path := ["page"], headers := [("accept-encoding", "gzip")] }
