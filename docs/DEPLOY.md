@@ -69,7 +69,7 @@ actor to actor.
   provided yet (issue #543).
 - **Example.** `examples/chat` runs its room this way. A line said is written to the feed. A
   member that joins is connected to the hub from the feed's head, read for it. The hub hands each
-  line back to the room through the input `onStart` gives (`Http.serveActors`), and the room sends
+  line back to the room through the input `onStart` gives (`Http.App.actors`), and the room sends
   it to the member's socket.
 - **Cost.** Every instance reads every event. Writers insert into one table, so at
   `SERIALIZABLE` two whose ids fall on one page of its index may conflict, and the store tries one
@@ -170,7 +170,7 @@ value is never shown. `Environment.describe setup` lists the variables, each wit
 
 ## Cores, processes and connections to PostgreSQL
 
-- **On the loops** (what `Http.serveProgram` and `Http.serveSystem` serve), one process uses the
+- **On the loops** (every application `Http.serve` serves), one process uses the
   CPUs it is given: a loop a core, at most as many loops as the pool has connections
   (`Pool.Config.max`, 10 by default), each pinned to one CPU. Give two processes on one machine
   different CPUs (`taskset`, or a container's CPU set).
@@ -253,7 +253,7 @@ log goes to stderr.
 
 The metrics page shows which requests conflict in the database when the store counts its calls.
 Make the counts with `Db.Counts.new` and give them to `Postgres.Database` as `counts`:
-`Http.serveProgram` adds them to the metrics page. The program's `kind` names each request,
+`Http.App.store` adds them to the metrics page. The program's `kind` names each request,
 with a name of the application's and never the request's data. The page then holds,
 for each kind:
 

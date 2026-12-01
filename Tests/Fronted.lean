@@ -317,10 +317,10 @@ open Std Std.Async
 /-- An output of the desk that is no response, a memo, comes to the caller. -/
 def memoTest : Async (List (String × Bool)) := do
   let memos ← IO.mkRef #[]
-  let server ← serveActors (Server.system desk) bridge { port := 0 }
-    (onOutput := fun
+  let server ← Http.serve (.actors (Server.system desk) bridge { onOutput := fun
       | .memo n => memos.modify (·.push n)
-      | .reply _ => pure ())
+      | .reply _ => pure () })
+      { port := 0 }
   let some port := server.port | return [("fronted: the server reports its port", false)]
   let answer ← Tests.Web.fetch port "/"
   let mut seen := #[]

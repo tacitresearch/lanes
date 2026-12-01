@@ -231,6 +231,15 @@ structure Health where
 def Health.ready (h : Health) : Bool :=
   !h.stopping
 
+/-- The line a server writes to standard error as it starts: its loops, whether its calls go
+through hot rows, and why its store's calls run on offload threads, if they do. Operators and
+scripts read it, so its wording stays. -/
+def startNotice (cores : Nat) (hot : Bool) (offloaded : Option String) : String :=
+  let rows := if hot then ", with hot rows" else ""
+  match offloaded with
+  | none => s!"lanes: serving on {cores} loops{rows}"
+  | some why => s!"lanes: serving on {cores} loops{rows}, the store's calls on offload threads: {why}"
+
 def answer (e : Endpoint) (health : Health) (metrics : String) : Response :=
   match e with
   | .metrics => { headers := [("content-type", Metrics.contentType)], body := metrics.toUTF8 }

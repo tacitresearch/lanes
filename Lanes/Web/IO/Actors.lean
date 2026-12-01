@@ -38,25 +38,32 @@ namespace Lanes.Http
 
 variable {σ : Signature}
 
-/-- Serve `sys` over HTTP on loops, a core each, its actors on the cores `home` names (counted
-round), a request `upgrade` wants switching to its protocol when its actor answers it `101`
-(`Http.Upgrade`), and a request `view` names answered from a peek of its actors' states. Of `cores`, its bounds and `budget` count: the cores are
-`ServerConfig.cores`, and nothing is recorded. Returns once every core has started and the port
-is listened on. `onStart` is given, once, before the cores start, a way to give the system an
-input from outside a request; it answers whether the input was taken, and is refused once the
-server stops. `onStart` must not wait. -/
-def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
-    (cores : Lanes.Cores.Config := {}) (home : σ.Id → Nat := fun i => (hash i).toNat)
-    (onOutput : σ.Out → BaseIO Unit := fun _ => pure ())
-    (arrive : Option (Request → IO (Except Response Request)) := none)
-    (upgrade : Option Upgrade := none) (answers_max : Nat := 65536)
-    (onStart : (σ.In → BaseIO Bool) → BaseIO Unit := fun _ => pure ())
-    (view : Request → Option (View sys) := fun _ => none) : IO Running :=
-  serveWith bridge (config := config) (arrive := arrive) (upgrade := upgrade) fun wakes => do
-    let sh ← Lanes.Cores.Shared.new sys { cores with record := false } home wakes
-    onStart sh.offer
+/-- The options of an application with actors of its own (`App.actors`). Of `cores`, its bounds
+and `budget` count: the cores are `ServerConfig.cores`, and nothing is recorded. -/
+structure App.Actors {σ : Signature} (sys : System σ) [Hashable σ.Id] where
+  cores : Lanes.Cores.Config := {}
+  /-- The core each actor lives on, counted round. -/
+  home : σ.Id → Nat := fun i => (hash i).toNat
+  /-- Told each output that answers no request, on the thread of the core that put it out. -/
+  onOutput : σ.Out → BaseIO Unit := fun _ => pure ()
+  /-- Switches a request it wants to its protocol when its actor answers it `101`. -/
+  upgrade : Option Upgrade := none
+  /-- Answers and pushes for one core that wait in its mailbox of answers. -/
+  answers_max : Nat := 65536
+  /-- Given, once, before the cores start, a way to give the system an input from outside a
+  request; it answers whether the input was taken, and is refused once the server stops. It must
+  not wait. -/
+  onStart : (σ.In → BaseIO Bool) → BaseIO Unit := fun _ => pure ()
+  /-- A request it names is answered from a peek of its actors' states, and never enters. -/
+  view : Request → Option (View sys) := fun _ => none
+
+private def serveOn (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig)
+    (opts : App.Actors sys) : IO Running :=
+  serveWith bridge (config := config) (upgrade := opts.upgrade) fun wakes => do
+    let sh ← Lanes.Cores.Shared.new sys { opts.cores with record := false } opts.home wakes
+    opts.onStart sh.offer
     let answers ← wakes.mapM fun wake =>
-      Mailbox.new (α := ReqId × Response) { inputs_max := answers_max, mail_max := 0 } wake
+      Mailbox.new (α := ReqId × Response) { inputs_max := opts.answers_max, mail_max := 0 } wake
     let lost ← wakes.mapM fun _ => IO.mkRef (∅ : Std.HashSet ReqId)
     let post (a : ReqId × Response) : BaseIO Unit := do
       let c := Cores.coreOf a.1
@@ -64,22 +71,22 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
       match ← mb.send .input a with
       | .taken _ => pure ()
       | .refused | .overflow =>
-        if ← ids.modifyGet fun l => if l.size < answers_max then (true, l.insert a.1) else (false, l) then
+        if ← ids.modifyGet fun l => if l.size < opts.answers_max then (true, l.insert a.1) else (false, l) then
           wake
-        else discard <| (cores.onOverflow (.lost c)).toBaseIO
+        else discard <| (opts.cores.onOverflow (.lost c)).toBaseIO
     let (booted, armed, outputs, _) := Lanes.Cores.Runtime.boot sys sh.wall
     for out in outputs do
-      if (bridge.encode out).isNone then onOutput out
+      if (bridge.encode out).isNone then opts.onOutput out
     return fun place => do
       let deliver (out : σ.Out) : BaseIO Unit :=
         match bridge.encode out with
         | some (id, response) =>
           if Cores.coreOf id == place.index then place.answer (id, response)
           else post (id, response)
-        | none => onOutput out
+        | none => opts.onOutput out
       let some lane := sh.lane place.index
         | throw (IO.userError s!"lanes: core {place.index} has no lane")
-      let h ← Lanes.Cores.Runtime.host sh place.index cores.budget deliver lane
+      let h ← Lanes.Cores.Runtime.host sh place.index opts.cores.budget deliver lane
         booted armed
       let mine := answers[place.index]?
       let mineLost := lost[place.index]?
@@ -102,22 +109,17 @@ def serveActors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
         stop := do
           sh.stopping.set true
           while (← sh.offering.get) != 0 do IO.sleep 0
-        read := fun request => (view request).map fun v id =>
+        read := fun request => (opts.view request).map fun v id =>
           sh.tryPeek v.reads (every := v.every) (asks_max := config.reads.maxPending) fun peek =>
             let response := match peek with
               | some p => v.respond p
               | none => busy
             post (id, response) }
 
-/-- Serve `sys` over HTTP on loops (`serveActors`), saying so on standard error. -/
-def serveSystem (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config : ServerConfig := {})
-    (arrive : Option (Request → IO (Except Response Request)) := none)
-    (upgrade : Option Upgrade := none)
-    (onStart : (σ.In → BaseIO Bool) → BaseIO Unit := fun _ => pure ())
-    (view : Request → Option (View sys) := fun _ => none) : Std.Async.Async Running := do
-  let running ← serveActors sys bridge config (arrive := arrive) (upgrade := upgrade)
-    (onStart := onStart) (view := view)
-  IO.eprintln s!"lanes: serving on loops"
-  return running
+/-- A system with actors of its own, served on loops, its actors on the cores `opts.home`
+names: `bridge` turns a request into an input, and an output into a response. -/
+def App.actors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (opts : App.Actors sys := {}) :
+    App where
+  run config := serveOn sys bridge config opts
 
 end Lanes.Http

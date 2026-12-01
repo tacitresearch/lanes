@@ -38,10 +38,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 123 lines
+`Lanes/Web/IO/Actors.lean`, 125 lines
 
-- **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
-  whose wake is the loop's pipe. `Http.serveSystem` is `Http.serveActors`.
+- **Does:** `Http.App.actors` makes each loop's thread a core of "Actors on cores" too: a host
+  whose wake is the loop's pipe.
 - **Trusted:**
   - *The gate.* Each core is one `Http.Front.World` with its own gate and ids: the gate does what
     `Gate.Pending` decides, and only an input it admitted, decoded with the bridge's `decode`,
@@ -149,15 +149,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1300 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 132 lines\
+`Lanes/Web/IO/Cores.lean`, 1322 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 135 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
 
 - **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  for `Http.serveCores` an application whose logic is a handler, for `Http.serveActors` a host
+  for `Http.Cores.serveRelay` an application whose logic is a handler, for `Http.App.actors` a host
   of actors. The C binds
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
   `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
@@ -173,7 +173,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     byte waits for a report that will not come.
   - *One thread.* Every reference a core makes is used by its thread alone. The cores share
     `Cores.Shared` and the parts of `Ops`, which a core reads and writes at its ticks and for
-    its operators, and what `serveCores` was given.
+    its operators, and what `Cores.serveRelay` was given.
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
     `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
     writes a core's count, `offered` before the pipe has the connection and what `settle`
@@ -247,7 +247,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     and its ends of the pipes. A core that sees the server stop, at its next tick, answers
     every request in flight `503`, tells every connection, and closes each connection it
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
-  - *Start.* `serveCores` listens once every core has started, and throws what a core that
+  - *Start.* `Cores.serveRelay` listens once every core has started, and throws what a core that
     could not start threw, after the cores that did have ended. A system's actors boot before
     the cores start, so readiness waits for no recovery.
 - **Not tested:** a client that does not take what is written (`write_ms`), the wait of
@@ -707,23 +707,23 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 142 lines
+`Lanes/Web/IO/Store.lean`, 151 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
-  its result back as an input, once. A call that throws is answered unknown. `Http.serveCalls`
+  its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
   serves by the store's driver on loops exactly when the store's `WebStore.loops` says a loop
   does all that is asked, and else with `Http.Cores.offloaded`: each call's work, the call
   run to its end on an offload thread, writes its result to a reference that the core reads
   once it is told what became of the work, and answers as `Offloaded.result` decides. `Postgres.Typed.Driver.call` throws only
   between attempts: what an attempt throws, and what making the call's context throws, it
-  catches itself ("The typed store's driver"). `Http.serveProgram` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
+  catches itself ("The typed store's driver"). `Http.start` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
   with `modify`, which Lean makes atomic: a store's driver on a core writes that core's own
   (`Counts.part`), the offload threads of offloaded calls write one together, and `read` adds
   them.
 
 ### Hot rows served
 
-`Lanes/Web/IO/HotRows.lean`, 170 lines
+`Lanes/Web/IO/HotRows.lean`, 178 lines
 
 - **Trusted:** it performs each `HotRows.Act` that `HotRows.State.arrive` and
   `HotRows.State.finish` give, once, and steps a key's state only with what the store answered
@@ -993,7 +993,7 @@ against their RFCs' vectors and libpq's answers, not proved.
   and pushes each timer of its actors when the clock reaches it. A core steps an actor on at
   most `budget` items before it goes on to the next, and no bound is proved. Liveness theorems
   are of fair runs (`System.Run.Fair`). That the runtime's runs are fair is assumed. On loops
-  (`Http.serveCores`), they are of runs of `Http.Direct.World` in which a core's ticks pass
+  (`Http.Cores.serveRelay`), they are of runs of `Http.Direct.World` in which a core's ticks pass
   each deadline that stays armed, the gate is given each result of a call, and each call is
   started and each answer written (`Run.Expires`, `Run.Takes`, `Run.Leaves`). That a core's
   runs are such is assumed. So is that the store answers every call

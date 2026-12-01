@@ -8,7 +8,7 @@ import Reminders.Web
 # Serving the reminders
 
 The sign-in where a request arrives, the relay behind the gate, each request's transaction run on
-the store `main` chose (`Http.serveProgram`), and the worker of the table beside it, on the same
+the store `main` chose (`Http.App.store`), and the worker of the table beside it, on the same
 store (`Db.Worker.start`). Each attempt is a `POST` of
 the reminder's text to the notification service, with `reminder` and the run's key in
 `Idempotency-Key`, the same for every attempt (rule 3.4), cut off at the attempt's deadline.
@@ -62,10 +62,10 @@ def start {S : Type} [WebStore S] (store : S) (d : Deployment) : Async (Running 
     match ← signIn.arrive r with
     | .ok r => return .ok (Web.stamp (← nowMs) r)
     | .error answer => return .error answer
-  let server ← match ← serveProgram (Web.bridge d.settings) store (program d.config) d.server
-      (arrive := some arrive) with
-    | .ok server => pure server
+  let started ← match ← Http.start store (program d.config) with
+    | .ok started => pure started
     | .error problems => throw (IO.userError s!"reminders: not started: {problems}")
+  let server ← serve (.store started (Web.bridge d.settings)) { d.server with arrive := some arrive }
   let worker ← Db.Worker.start (d.config.worker d.attempt_ms) queue jobs rfl
     (fun run deadline_ms text => do
       let r ← (Jobs.http d.http ⟨"reminder", by decide⟩) run deadline_ms (delivery d.notify text)

@@ -47,11 +47,10 @@ store for `HotRows.program`. Each core has a mailbox of calls for the keys it ow
 answers for its gate, each of `maxPending`. A call another core's mailbox refuses is answered
 `failed unavailable`; an answer refused is dropped, and the gate answers its request `504` at its
 deadline. Returns once every core has started and the port is listened on. -/
-def serveHotRowsCores [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
+private def hotRowsOn [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
     (bridge : Bridge (Relay.sig Q A)) {p : Program Q A} (cfg : HotRows.Config K p)
-    (backend : Cores.Backend (List Q) (List A)) (config : ServerConfig := {})
-    (arrive : Option (Request → IO (Except Response Request)) := none) : IO Running :=
-  serveWith bridge (config := config) (arrive := arrive) fun wakes => do
+    (backend : Cores.Backend (List Q) (List A)) (config : ServerConfig) : IO Running :=
+  serveWith bridge (config := config) fun wakes => do
     let bounds : Mailbox.Bounds := { inputs_max := config.gate.maxPending, mail_max := 0 }
     let callBoxes ← wakes.mapM fun wake => Mailbox.new (α := K × Held Q) bounds wake
     let answerBoxes ← wakes.mapM fun wake => Mailbox.new (α := Reply A) bounds wake
@@ -133,38 +132,47 @@ def serveHotRowsCores [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
         wakeAt := d.wakeAt
         stop := d.stop }
 
-/-- Start `program` with hot rows on the store `main` chose and serve it: on loops when the
-store allows it, on as many cores as `Cores.count` gives and the store's `cores_max` allows;
-else on loops too, the store's calls on offload threads (`Cores.offloaded`), which it says on
-standard error with why. The metrics page shows the store's counts, which count each batch as one
-call. -/
-def serveHotRows {S : Type} [WebStore S] [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
-    (bridge : Bridge (Relay.sig Q A)) (store : S) (program : Program Q A)
-    (cfg : HotRows.Config K program) (config : ServerConfig := {})
-    (arrive : Option (Request → IO (Except Response Request)) := none) :
-    Std.Async.Async (Except (List String) Running) := do
+/-- Serve a program's calls on loops, a core each, through hot rows (`hotRowsOn`). -/
+def Cores.serveHotRows [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
+    (bridge : Bridge (Relay.sig Q A)) {p : Program Q A} (cfg : HotRows.Config K p)
+    (backend : Cores.Backend (List Q) (List A)) (config : ServerConfig) : IO Running :=
+  return (← hotRowsOn bridge cfg backend config).withHotRows
+
+/-- Hot rows with a driver of one's own (`Cores.serveHotRows`): `backend` makes each core's
+store for `HotRows.program`. -/
+def App.hotBackend [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
+    {p : Program Q A} (cfg : HotRows.Config K p) (backend : Cores.Backend (List Q) (List A))
+    (bridge : Bridge (Relay.sig Q A)) : App where
+  run := Cores.serveHotRows bridge cfg backend
+
+/-- Start `program` with hot rows (`HotRows.Config`) on the store `main` chose: the store starts the
+program of batches (`HotRows.program`), and serves it on loops when the store allows it, on as
+many cores as `Cores.count` gives and its `cores_max` allows; else on loops too, its calls on
+offload threads (`Cores.offloaded`). Its `calls` are each one call's batch, for a jobs worker;
+the store's counts count each batch as one call. Or the problems that stop it, which
+`Db.Store.start` gives. -/
+def startHot {S : Type} [WebStore S] [BEq K] [Hashable K] [DecidableEq Q] [DecidableEq A]
+    (store : S) (program : Program Q A) (cfg : HotRows.Config K program) :
+    Std.Async.Async (Except (List String) (Started program)) := do
   let batched := HotRows.program program cfg.merge cfg.bounds
   match ← Db.Store.start store batched with
   | .error problems => return .error problems
   | .ok calls =>
     if let some notice := (Db.Store.lifetime store).notice then IO.eprintln notice
-    let given := config.ops.metrics
-    let config := { config with
-      ops := { config.ops with metrics := return (← given) ++ (← WebStore.metrics store) } }
-    match WebStore.loops store batched with
-    | .ok l =>
-      let count ← Cores.count config
-      let cores := match l.cores_max with
-        | some most => min count most
-        | none => count
-      let running ← serveHotRowsCores bridge cfg l.backend { config with cores } arrive
-      IO.eprintln s!"lanes: serving on {cores} loops, with hot rows"
-      return .ok running
-    | .error why =>
-      let cores ← Cores.count config
-      let running ← serveHotRowsCores bridge cfg (Cores.offloaded calls.call)
-        (Cores.offloadedConfig { config with cores }) arrive
-      IO.eprintln s!"lanes: serving on {cores} loops, with hot rows, the store's calls on offload threads: {why}"
-      return .ok (running.offloadedFor why)
+    let one : Calls program := { call := fun q => return HotRows.one (← calls.call [q]) }
+    return .ok { calls := one, metrics := WebStore.metrics store
+                 serve := fun bridge config => do
+                   match WebStore.loops store batched with
+                   | .ok l =>
+                     let count ← Cores.count config
+                     let cores := match l.cores_max with
+                       | some most => min count most
+                       | none => count
+                     Cores.serveHotRows bridge cfg l.backend { config with cores }
+                   | .error why =>
+                     let cores ← Cores.count config
+                     let running ← Cores.serveHotRows bridge cfg (Cores.offloaded calls.call)
+                       (Cores.offloadedConfig { config with cores })
+                     return running.offloadedFor why }
 
 end Lanes.Http

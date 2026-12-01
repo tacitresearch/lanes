@@ -40,7 +40,7 @@ def countBridge : Bridge (Server.sig ReqId (ReqId × Response)) where
   encode out := some out
 
 def serveTest : Async (List (String × Bool)) := do
-  let server ← serveActors (Server.system echo) bridge { port := 0 }
+  let server ← Http.serve (.actors (Server.system echo) bridge) { port := 0 }
   let some port := server.port | return [("web: the server reports its port", false)]
   let ok ← fetch port "/"
   let now_ms ← Log.wallMs
@@ -50,7 +50,7 @@ def serveTest : Async (List (String × Bool)) := do
   let options ← fetch port "/" (method := "OPTIONS")
   let left ← server.inFlight
   server.stop
-  let counting ← serveActors (Server.system counter) countBridge { port := 0 }
+  let counting ← Http.serve (.actors (Server.system counter) countBridge) { port := 0 }
   let some countPort := counting.port | return [("web: the server reports its port", false)]
   discard <| fetch countPort "/bad"
   let counted ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch countPort "/")
@@ -98,7 +98,8 @@ def edgeSegments : List String :=
   ["plain", "a b", "a/b", "a%b", "a+b", "%41", "é", "a?b", "a#b", "a.b", "...", "a&b=c", "\"q\""]
 
 def linkTest : Async (List (String × Bool)) := do
-  let server ← serveActors (Server.system mute) slugBridge { port := 0, maxBodyBytes := 16 }
+  let server ← Http.serve (.actors (Server.system mute) slugBridge)
+      { port := 0, maxBodyBytes := 16 }
   let some port := server.port | return [("web: the server reports its port", false)]
   let echoed ← edgeSegments.mapM fun text => do
     let some slug := Slug.ofString? text | return false
@@ -118,8 +119,8 @@ def linkTest : Async (List (String × Bool)) := do
       unanswered && abandoned.any (·.startsWith "HTTP/1.1 503")) ]
 
 def deadlineTest : Async (List (String × Bool)) := do
-  let server ← serveActors (Server.system mute) slugBridge
-    { port := 0, gate := { requestTimeout_ms := 50 } }
+  let server ← Http.serve (.actors (Server.system mute) slugBridge)
+      { port := 0, gate := { requestTimeout_ms := 50 } }
   let some port := server.port | return [("web: the server reports its port", false)]
   let answers ← Async.concurrentlyAll ((List.range 10).toArray.map fun _ => fetch port "/never")
   let left ← server.inFlight
@@ -131,8 +132,8 @@ def deadlineTest : Async (List (String × Bool)) := do
 /-! The bank over HTTP: stop the server, start another. -/
 
 def restartTest : Async (List (String × Bool)) := do
-  let start := serveActors (Tests.Fixtures.Bank.bank Tests.Fixtures.BankWeb.Acct 100) Tests.Fixtures.BankWeb.bridge
-    { port := 0 }
+  let start := Http.serve (.actors (Tests.Fixtures.Bank.bank Tests.Fixtures.BankWeb.Acct 100) Tests.Fixtures.BankWeb.bridge)
+      { port := 0 }
   let server ← start
   let some port := server.port | return [("web: the server reports its port", false)]
   let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
@@ -142,8 +143,8 @@ def restartTest : Async (List (String × Bool)) := do
   let some port := server.port | return [("web: the server reports its port", false)]
   let after ← fetch port "/accounts/1"
   let taken ← try
-      discard <| serveActors (Tests.Fixtures.Bank.bank Tests.Fixtures.BankWeb.Acct 100) Tests.Fixtures.BankWeb.bridge
-        { port }
+      discard <| Http.serve (.actors (Tests.Fixtures.Bank.bank Tests.Fixtures.BankWeb.Acct 100) Tests.Fixtures.BankWeb.bridge)
+          { port }
       pure false
     catch _ => pure true
   server.stop
@@ -167,7 +168,7 @@ def guarded : Bridge echoSig :=
       else bridge.decode id r }
 
 def prepareTest : Async (List (String × Bool)) := do
-  let server ← serveActors (Server.system echo) guarded { port := 0 }
+  let server ← Http.serve (.actors (Server.system echo) guarded) { port := 0 }
   let some port := server.port | return [("web: the server reports its port", false)]
   let secret ← fetch port "/" (headers := "X-Secret: hunter2hunter2\r\n")
   let plain ← fetch port "/"
@@ -186,8 +187,8 @@ def arriveTest : Async (List (String × Bool)) := do
     entered.resolve ()
     let _ ← IO.wait release.result?
     return .error (.text "worked")
-  let server ← serveActors (Server.system mute) slugBridge { port := 0, offload_max := 1 }
-    (arrive := some work)
+  let server ← Http.serve (.actors (Server.system mute) slugBridge)
+      { port := 0, offload_max := 1, arrive := some work }
   let some port := server.port | return [("web: the server reports its port", false)]
   let first ← IO.Promise.new
   background do first.resolve (← fetch port "/a")
@@ -237,8 +238,8 @@ def statuses (text : String) : List String :=
   (text.splitOn "HTTP/1.1 ").drop 1 |>.map (·.take 3 |>.toString)
 
 def wireTest : Async (List (String × Bool)) := do
-  let server ← serveActors (Server.system mute) slugBridge
-    { port := 0, head_ms := 300, idle_ms := 300, connections_max := 3 }
+  let server ← Http.serve (.actors (Server.system mute) slugBridge)
+      { port := 0, head_ms := 300, idle_ms := 300, connections_max := 3 }
   let some port := server.port | return [("web: the server reports its port", false)]
   let pipelined ← exchange port [get "/echo/a" ++ get "/echo/b" ++ get "/echo/c" true]
   let pieces ← exchange port ["GE", "T /echo/s HTTP/1.1\r\nHo", "st: h\r\nConnection: close\r\n", "\r\n"]
@@ -255,8 +256,8 @@ def wireTest : Async (List (String × Bool)) := do
   -- The bound, on a server whose deadlines are long: a held connection the server closed at its
   -- deadline would free a place for the one beyond it. Each held connection is answered once
   -- before the next, so all three are counted when the fourth arrives.
-  let bound ← serveActors (Server.system mute) slugBridge
-    { port := 0, head_ms := 10000, idle_ms := 10000, connections_max := 3 }
+  let bound ← Http.serve (.actors (Server.system mute) slugBridge)
+      { port := 0, head_ms := 10000, idle_ms := 10000, connections_max := 3 }
   let some boundPort := bound.port | return [("web: the server reports its port", false)]
   let held ← (List.range 3).mapM fun _ => do
     let socket ← TCP.Socket.Client.mk
@@ -268,7 +269,7 @@ def wireTest : Async (List (String × Bool)) := do
   let beyond ← exchange boundPort [get "/echo/n" true]
   for (socket, _) in held do socket.close
   discard <| Async.race (do bound.stop; return true) (do Async.sleep 3000; return false)
-  let server ← serveActors (Server.system mute) slugBridge { port := 0 }
+  let server ← Http.serve (.actors (Server.system mute) slugBridge) { port := 0 }
   let some port := server.port | return [("web: the server reports its port", false)]
   let socket ← TCP.Socket.Client.mk
   socket.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
@@ -333,8 +334,8 @@ def timed : Bridge (Server.sig ReqId ReqId) where
 /-- Every request the server hands on carries the time it was read, also a stream's head and
 each of its pulls. -/
 def arrivalTest : Async (List (String × Bool)) := do
-  let server ← serveActors (Server.system mute) timed
-    { port := 0, streams := some (·.path == ["events"]), poll_ms := 20 }
+  let server ← Http.serve (.actors (Server.system mute) timed)
+      { port := 0, streams := some (·.path == ["events"]), poll_ms := 20 }
   let some port := server.port | return [("web: the server reports its port", false)]
   let before ← Log.wallMs
   let plain ← (Client.fetch port { method := .get, path := ["when"] } : IO Response)
@@ -353,8 +354,8 @@ def arrivalTest : Async (List (String × Bool)) := do
 
 open Tests.Fixtures.Upload in
 def streamTest : Async (List (String × Bool)) := do
-  let server ← serveActors system bridge
-    { port := 0, streams := some streams, piece_max := 8192, poll_ms := 20 }
+  let server ← Http.serve (.actors system bridge)
+      { port := 0, streams := some streams, piece_max := 8192, poll_ms := 20 }
   let some port := server.port | return [("web: the server reports its port", false)]
   let large := body 1000000
   let byLength ← (Client.fetch port { method := .put, path := ["upload"], body := large }
@@ -369,8 +370,8 @@ def streamTest : Async (List (String × Bool)) := do
   let resumed ← (Client.events port
     { method := .get, path := ["events"], headers := [("last-event-id", "1")] } (·.length ≥ 1) : IO _)
   server.stop
-  let quiet ← serveActors (Server.system mute) endless
-    { port := 0, streams := some streams, poll_ms := 20, heartbeat_ms := 50 }
+  let quiet ← Http.serve (.actors (Server.system mute) endless)
+      { port := 0, streams := some streams, poll_ms := 20, heartbeat_ms := 50 }
   let some quietPort := quiet.port | return [("web: the server reports its port", false)]
   background do
     discard <| (Client.events quietPort { method := .get, path := ["events"] } (fun _ => false) 1500 : IO _)
@@ -431,8 +432,8 @@ def tallyBridge : Bridge tallySig where
 
 def hangUpTest : Async (List (String × Bool)) := do
   let poll_ms := 10
-  let server ← serveActors (Server.system tally) tallyBridge
-    { port := 0, streams := some (·.path == ["events"]), poll_ms, heartbeat_ms := 600000 }
+  let server ← Http.serve (.actors (Server.system tally) tallyBridge)
+      { port := 0, streams := some (·.path == ["events"]), poll_ms, heartbeat_ms := 600000 }
   let some port := server.port | return [("web: the server reports its port", false)]
   let pulls : Async Nat := do
     let r ← (Client.fetch port { method := .get, path := ["pulls"] } : IO Response)

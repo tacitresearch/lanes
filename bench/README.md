@@ -20,11 +20,11 @@ through the workflow.
 - `std`: `Std.Http.Server` with its default configuration, which closes a connection after 100
   requests (`StdHello.lean`).
 - `std-unlimited`: `std` with no limit of requests per connection.
-- `lanes`: `Lanes.Http.serveActors` with one actor (`Server.system`) that answers each
+- `lanes`: `Lanes.Http.App.actors` with one actor (`Server.system`) that answers each
   request, on one loop (`LanesHello.lean`).
-- `lanes-handler`: `Http.serveCalls` on `Postgres.Database` with a handler whose transaction has no operation
+- `lanes-handler`: `Http.App.store` on `Postgres.Database` with a handler whose transaction has no operation
   (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
-  loops (`Http.serveCores`), `CORES` of them.
+  loops (`Http.Cores.serveRelay`), `CORES` of them.
 - `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
   thread for every request, on `OFFLOAD` threads (1, the default, or as many as the cores when 0): the
   cost of work in IO before a request. On the bench machine (64 CPUs, 32 cores for the server),
@@ -50,7 +50,7 @@ through the workflow.
 The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
 `run.sh` runs them when they are named, and starts a PostgreSQL for them.
 
-- `lanes-db-read`: `Http.serveCalls`, on loops (`CORES` of them), and one `get` of
+- `lanes-db-read`: `Http.App.store`, on loops (`CORES` of them), and one `get` of
   the connection's own row (`LanesDb.lean`).
 - `lanes-db-write`: a `get` and an `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
@@ -86,7 +86,7 @@ What the Lanes servers are given:
 - `CORES` is 0 by default, as many loops as the process has CPUs. `servers.sh` reads it, `K`
   and `SPIN` from the environment.
 - The database application has no `queries`, no `counts` and no access log (`LanesDb.lean`).
-- `lanes*` run whatever `Lanes.Http.serveActors` and `Lanes.Http.serveCalls` are on the commit
+- `lanes*` run whatever `Lanes.Http.serve` is on the commit
   measured.
 
 `<server>-x<N>` is N processes of a server, for any server: `lanes-x4`, `lanes-db-read-x16`.
@@ -116,7 +116,7 @@ Each request adds one to a key's counter and answers its new value, at `SERIALIZ
   `SERIALIZABLE` by the role's `default_transaction_isolation`; a reply that says another
   isolation fails the request. `inclane` is it in a lane, `incbatchN` with batches.
 - `go`, `golaneN`, `goinc`, `goincbatchN`: the same in Go, a lane batching by merging.
-- `hot`, `hotbatchN`, `hotmergeN`: the library's hot rows (`Http.serveHotRows`, issue #545) on
+- `hot`, `hotbatchN`, `hotmergeN`: the library's hot rows (`Http.startHot`, issue #545) on
   loops, `CORES` of them, each key on the core its hash names. `hot` runs one call at a time a
   key; `hotbatchN` up to N queued calls in one transaction, each in turn; `hotmergeN` merges them
   into one `get` and one `upsert` (`HotCount.merge`, proved sound in `bench/HotCountProofs.lean`).

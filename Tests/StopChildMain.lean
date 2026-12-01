@@ -56,9 +56,8 @@ def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
           discard <| offer (.done id)
     | .reply _ => pure ()
   Lanes.block do
-    let server ← serveActors (Server.system slow) slowBridge
-      { port := 0, ops := { readinessPath := some "/readyz" }, tls }
-      (onOutput := onOutput) (onStart := fun o => offer.set (some o))
+    let server ← Http.serve (.actors (Server.system slow) slowBridge { onOutput := onOutput, onStart := fun o => offer.set (some o) })
+        { port := 0, ops := { readinessPath := some "/readyz" }, tls }
     server.stopOnSignal drain_ms (listening := say s!"listening {server.port.getD 0}")
 
 end Tests.StopChild

@@ -10,7 +10,7 @@ import Lanes.Services.Postgres
 at `LANES_POSTGRES=host:port` as `scripts/postgres-test-server` makes it. Without
 `LANES_POSTGRES` it starts with no database, for `GET /` alone.
 
-It is served by `Http.serveCalls` on `Postgres.Database`: on loops, `cores` of them, or as many
+It is served by `Http.Cores.serveCalls` on `Postgres.Database`: on loops, `cores` of them, or as many
 as the process has CPUs and the pool connections. With `arrive=cheap` every request has an `arrive` that does nothing, off its core's thread on one
 of `offload` threads (1 by default, as many as the cores when 0): what running work in IO before a request
 costs.
@@ -111,8 +111,8 @@ def main (args : List String) : IO UInt32 := do
   let program : Program Request (Option Int64) := { schema := [benchCounts.table], handler }
   let driver : Postgres.Typed.Driver Request (Option Int64) := { pool, handler }
   let calls : Calls program := { call := driver.call }
-  let server ← (Http.serveCalls bridge calls (db.loops program) config
-      (arrive := if args.contains "arrive=cheap" then some fun r => pure (.ok r) else none)).block
+  let arrive := if args.contains "arrive=cheap" then some fun r => pure (.ok r) else none
+  let server ← Http.Cores.serveCalls calls (db.loops program) bridge { config with arrive }
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait

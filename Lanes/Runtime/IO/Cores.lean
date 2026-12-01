@@ -34,7 +34,7 @@ inductive Overflow where
   /-- The mailboxes of `core`'s actors held `items`, more than `held_max`. -/
   | held (core items : Nat)
   /-- `core` held as many answers lost and not yet told as its mailbox of answers holds
-  (`Http.serveActors`). -/
+  (`Http.App.actors`). -/
   | lost (core : Nat)
   deriving DecidableEq, Repr
 

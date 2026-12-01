@@ -658,7 +658,8 @@ def piecesTest : Async (List (String × Bool)) := do
     | _, _ => false)]
 
 def live : Async (List (String × Bool)) := do
-  let server ← serveActors (Server.system Tests.Gate.echo) Tests.Gate.bridge { port := 0 }
+  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+      { port := 0 }
   let some tcpPort := server.port | return [("http client: the server reports its port", false)]
   let reported ← IO.mkRef #[]
   let all ← IO.Promise.new

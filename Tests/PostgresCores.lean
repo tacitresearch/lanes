@@ -10,7 +10,7 @@ import Tests.PostgresTls
 /-!
 The typed store's driver on a core's loop (`Lanes/Services/Postgres/IO/Core.lean`) against a
 live PostgreSQL, with `LANES_POSTGRES` set: the stores of `Tests/PostgresStore.lean`, served by
-`Http.serveProgram` on `Postgres.Database`, on one loop and asked over HTTP.
+`Http.start` and `Http.App.store` on `Postgres.Database`, on one loop and asked over HTTP.
 
 A transaction commits and a query reads it, a query's attempt is read only, calls take ids of
 two blocks in turn, writes of one row from two connections at once lose no update, and the
@@ -140,8 +140,8 @@ instance : Http.WebStore Split where
 def countOn {S : Type} [Http.WebStore S] (db : S) : IO (Bool × Nat × String) := do
   let program : Db.Program Ask String :=
     { schema := [], handler := asked, queries, kind := fun q => if q matches .add then "add" else "asked" }
-  let .ok server ← (Http.serveProgram asks db program { port := 0, cores := 1 }).block
-    | return (false, 0, "")
+  let .ok started ← (Http.start db program).block | return (false, 0, "")
+  let server ← Http.serve (.store started asks) { port := 0, cores := 1 }
   let some at_ := server.port | return (false, 0, "")
   let counted ← get at_ "count"
   server.stop.block
@@ -228,8 +228,9 @@ def live : IO (List (String × Bool)) := do
   let db : Database := { pool := ← Pool.new cfg { max := 2 }, counts := some counts }
   let program : Db.Program Ask String :=
     { schema := [], handler := asked, queries, kind := fun q => if q matches .add then "add" else "asked" }
-  let .ok server ← (Http.serveProgram asks db program { port := 0, cores := 1 }).block
+  let .ok started ← (Http.start db program).block
     | return [("postgres on a loop: the program starts", false)]
+  let server ← Http.serve (.store started asks) { port := 0, cores := 1 }
   let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
   let served := server.offloaded.isNone && server.cores == 1
   let added ← get at_ "add"
@@ -243,8 +244,9 @@ def live : IO (List (String × Bool)) := do
   let tally := (← counts.read).get "add"
   server.stop.block
   let giving : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (← Typed.Source.new ids) }
-  let .ok server ← (Http.serveProgram gives giving { schema := [], handler := given } { port := 0, cores := 1 }).block
+  let .ok started ← (Http.start giving { schema := [], handler := given }).block
     | return [("postgres on a loop: the program with ids starts", false)]
+  let server ← Http.serve (.store started gives) { port := 0, cores := 1 }
   let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
   let mut given := []
   for _ in [0:8] do given := given ++ [(← get at_ "ids").2]
@@ -259,7 +261,7 @@ def live : IO (List (String × Bool)) := do
   let calls : Db.Calls none_ := { call := driver.call }
   let toLoops := (Database.address cfg).map fun a =>
     ({ cores_max := some 1, backend := driver.backend a } : Http.Loops none_)
-  let server ← (Http.serveCalls gives calls toLoops { port := 0, cores := 1 }).block
+  let server ← Cores.serveCalls calls toLoops gives { port := 0, cores := 1 }
   let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
   let onLoop ← get at_ "none"
   let servedNone := server.offloaded.isNone && server.cores == 1

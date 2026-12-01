@@ -359,7 +359,7 @@ def Server.bridge {σ : Signature} (ws : Server) (b : Http.Bridge σ) : Http.Bri
         | .ok _ => b.decode id r
       else b.decode id r }
 
-/-- The protocol for `Http.serveActors`'s `upgrade`. -/
+/-- The protocol for `App.Actors.upgrade`. -/
 def Server.upgrade (ws : Server) : Http.Upgrade where
   wants := ws.wants
   State := Session

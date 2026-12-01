@@ -4,7 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 
-/-! `Lanes.Http.serveActors` with `K` actors, each a counter: request `n` goes to actor `n % K`,
+/-! `Lanes.Http.serve` of `App.actors` with `K` actors, each a counter: request `n` goes to actor `n % K`,
 which counts it and answers. `benchMany [port] [K] [spin] [cores=N]`:
 each step first mixes a hash `spin` times, to stand for an actor whose step costs something;
 `cores` as for `benchLanes`. -/
@@ -50,7 +50,7 @@ def main (args : List String) : IO Unit := do
   let work := (positional[2]? >>= String.toNat?).getD 0
   let config : Http.ServerConfig :=
     { port := port.toUInt16, cores := (option args "cores").getD 1 }
-  let server ← Http.serveActors (many (actors - 1) work) (bridge (actors - 1)) config
+  let server ← Http.serve (.actors (many (actors - 1) work) (bridge (actors - 1))) config
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait

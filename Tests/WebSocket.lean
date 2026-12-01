@@ -482,23 +482,23 @@ def deaf (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
 def tests : List (String × Bool) := frameTests ++ sessionTests ++ connTests
 
 def smallOnLoops : Async (Option UInt16 × Async Unit) := do
-  let running ← serveActors (Lanes.Server.system room) bridgeSmall { port := 0, cores := 2, write_ms := 1000 }
-    (home := fun _ => 1) (upgrade := some wsSmall.upgrade)
+  let running ← Http.serve (.actors (Lanes.Server.system room) bridgeSmall { home := fun _ => 1, upgrade := some wsSmall.upgrade })
+      { port := 0, cores := 2, write_ms := 1000 }
   return (running.port, running.stop)
 
 /-- On two loops, the room's one actor on core 1, so that a socket on core 0 is pushed to from
 the other core. -/
 def onLoops : Async (Option UInt16 × Async Unit) := do
-  let running ← serveActors (Lanes.Server.system room) bridge { port := 0, cores := 2 }
-    (home := fun _ => 1) (upgrade := some ws.upgrade)
+  let running ← Http.serve (.actors (Lanes.Server.system room) bridge { home := fun _ => 1, upgrade := some ws.upgrade })
+      { port := 0, cores := 2 }
   return (running.port, running.stop)
 
-/-- On two loops, an input given from outside any request (`serveActors`'s `onStart`) reaches
+/-- On two loops, an input given from outside any request (`App.Actors.onStart`) reaches
 an open socket on the other core. -/
 def pushed : Async (List (String × Bool)) := do
   let offer ← IO.mkRef (none : Option (In → BaseIO Bool))
-  let running ← serveActors (Lanes.Server.system room) bridge { port := 0, cores := 2 }
-    (home := fun _ => 1) (upgrade := some ws.upgrade) (onStart := fun o => offer.set (some o))
+  let running ← Http.serve (.actors (Lanes.Server.system room) bridge { home := fun _ => 1, upgrade := some ws.upgrade, onStart := fun o => offer.set (some o) })
+      { port := 0, cores := 2 }
   let name := "websocket live: an input given from outside a request reaches an open socket, and is refused after the stop (on 2 loops)"
   let some port := running.port | return [(name, false)]
   let give (x : In) : BaseIO Bool := do
@@ -522,8 +522,8 @@ def pushed : Async (List (String × Bool)) := do
 the socket: 64 pushes in one step pass the bound, and the socket is broken, not left open as if
 every push had been sent. -/
 def lostPush : Async (List (String × Bool)) := do
-  let running ← serveActors (Lanes.Server.system room) bridge { port := 0, cores := 2 }
-    (home := fun _ => 1) (upgrade := some ws.upgrade) (answers_max := 2)
+  let running ← Http.serve (.actors (Lanes.Server.system room) bridge
+    { home := fun _ => 1, upgrade := some ws.upgrade, answers_max := 2 }) { port := 0, cores := 2 }
   let name := "websocket live: a push past answers_max to a socket on another core breaks the socket (on 2 loops)"
   let some port := running.port | return [(name, false)]
   try

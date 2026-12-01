@@ -126,8 +126,8 @@ def trapped : Bridge (sig Acct) :=
 
 /-- Balances and totals over a socket on two loops, the accounts on both cores. -/
 def loopsSocketTest : Async (List (String × Bool)) := do
-  let running ← serveActors bankSys trapped { port := 0, cores := 2 } (home := fun a => a.val)
-    (view := view)
+  let running ← Http.serve (.actors bankSys trapped { home := fun a => a.val, view := view })
+      { port := 0, cores := 2 }
   let some port := running.port | return [("reads on loops: the server reports its port", false)]
   let before ← fetch port "/accounts/0"
   let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
@@ -189,9 +189,8 @@ def loopsDeadlineTest : Async (List (String × Bool)) := do
   let onOutput : Told → BaseIO Unit
     | .stalled => IO.sleep 800
     | .done _ _ => pure ()
-  let running ← serveActors counterSys counterBridge
-    { port := 0, cores := 2, reads := { requestTimeout_ms := 50, maxPending := 2 } }
-    (home := fun _ => 0) (onOutput := onOutput) (view := countView)
+  let running ← Http.serve (.actors counterSys counterBridge { home := fun _ => 0, onOutput := onOutput, view := countView })
+      { port := 0, cores := 2, reads := { requestTimeout_ms := 50, maxPending := 2 } }
   let some port := running.port | return [("reads on loops: the server reports its port", false)]
   let added ← fetch port "/add" (method := "POST")
   let stall ← async (fetch port "/stall" (method := "POST"))

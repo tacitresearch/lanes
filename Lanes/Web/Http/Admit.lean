@@ -156,7 +156,7 @@ abbrev admittedFrontedSig (σ : Signature) : Signature :=
   (joinSig sinkSig σ).withIO ((ReqId × Request) ⊕ σ.In) σ.Out
 
 /-- What the runtime runs behind the server's front when its system also takes inputs from
-outside (`serveActors`'s `onStart`): the requests the gate admitted, and inputs that are no
+outside (`App.Actors.onStart`): the requests the gate admitted, and inputs that are no
 request, go to `sys`; every output of `sys` comes out, for the front to read. -/
 abbrev admittedFronted (sys : System σ) (bridge : Bridge σ) : System (admittedFrontedSig σ) :=
   (sink.join sys).filterMapIO (admitInput bridge) admitOutput

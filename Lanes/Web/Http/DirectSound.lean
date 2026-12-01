@@ -11,7 +11,7 @@ public import Lanes.Web.Http.Direct
 /-!
 # The relay off the runtime is the relay in the system
 
-`Http.serveCores` runs no runtime: the core that put a request before its gate makes the
+`Http.Cores.serveRelay` runs no runtime: the core that put a request before its gate makes the
 relay's step (`Lanes.Web.Http.Direct`). This file proves that nothing is lost by it.
 
 `Direct.World` is what one core runs, as a transition system: the front's state, the relay's
