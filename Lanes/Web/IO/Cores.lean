@@ -146,6 +146,9 @@ structure Place where
   /-- An answer to a request waiting at this core's gate, given it after what the core is
   doing. -/
   answer : ReqId × Response → BaseIO Unit
+  /-- An answer to `id` that did not reach this core: a connection that switched protocols under
+  `id` is broken, and a request is answered at its deadline. -/
+  lost : ReqId → BaseIO Unit
   now_ms : BaseIO Nat
   wall_ms : BaseIO Nat
   offload : IO Unit → (Offload.Told Unit → BaseIO Unit) → BaseIO Unit
@@ -299,6 +302,7 @@ inductive Work where
   | arrive (request : Request) (answer : Response → BaseIO Unit)
   | answer (who : Who) (response : Response)
   | gate (answer : ReqId × Response)
+  | lost (id : ReqId)
 
 /-- What one core has. Each reference but `shared`'s is made on the core's thread and never
 leaves it. -/
@@ -833,6 +837,9 @@ def arrive (core : Core σ up) (request : Request) (answer : Response → BaseIO
   | some ask => core.read ask answer
   | none => discard <| core.enter request answer
 
+def lost (core : Core σ up) (id : ReqId) : BaseIO Unit := do
+  if (← core.protos.get).contains id then core.protoEvent id .broken
+
 /-- An output that answers the id of a head answered `101` goes to its protocol: the gate takes
 no answer to an id it has answered. -/
 def received (core : Core σ up) (answer : ReqId × Response) : BaseIO Unit := do
@@ -886,6 +893,7 @@ def drain (core : Core σ up) : BaseIO Unit := do
       | .arrive request answer => core.arrive request answer
       | .answer who response => core.answer who response
       | .gate a => core.received a
+      | .lost id => core.lost id
 
 def ready (core : Core σ up) (socket : UInt32) (flags : UInt64) : BaseIO Unit := do
   if socket == core.feed then return ← core.fed
@@ -1043,6 +1051,7 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
         put slots socket .free
         Loop.close socket
       answer := fun a => work.modify (·.push (.gate a))
+      lost := fun id => work.modify (·.push (.lost id))
       now_ms := now_ms.get, wall_ms := wall_ms.get
       offload := Core.offloadWith shared config.offload_max config.gate.requestTimeout_ms stopped
         now_ms calls landed wake waker holders }

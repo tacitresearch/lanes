@@ -14,6 +14,7 @@ public import Lanes.Services.Postgres.IO.Database
 public import Lanes.Services.Postgres.IO.Db
 public import Lanes.Services.Postgres.IO.Pool
 public import Lanes.Services.Postgres.Message
+public import Lanes.Services.Postgres.Probe
 public import Lanes.Services.Postgres.Scram
 public import Lanes.Services.Postgres.Settings
 public import Lanes.Services.Postgres.Sql
