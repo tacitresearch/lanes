@@ -85,7 +85,7 @@ def halfOpen (s : Session) (host : String) (port : UInt16) (channel : Listen.Cha
     ("postgres listen: a listener whose path answers its probes keeps its session",
       first < 3000 && 1400 ≤ calm),
     (s!"postgres listen: a listener whose path dies without a reset listens again within "
-      ++ s!"quiet_ms + answer_ms + retry_ms ({relistened} ms of 600), and is woken by an insert",
+      ++ s!"2000 ms, quiet_ms + answer_ms + retry_ms and a connection ({relistened} ms), and is woken by an insert",
       relistened < 2000 && woken < 3000)]
 
 def live : IO (List (String × Bool)) := do

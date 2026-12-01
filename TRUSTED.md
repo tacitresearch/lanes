@@ -666,6 +666,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     sends the probe and tells the connection, so the session's TLS and its connection are used
     by one thread at a time. A read in progress is kept across a sleep, not started again.
   - Anything read is heard, and the clock it is heard at is read after the read ends.
+  - A read that has ended is told before the probe is decided on, so an answer that came as
+    its time ran out is heard.
   - One waiter at a time: a second `wait` while one is blocked takes its place.
   - A hint between the waiter's arrival and its wait is not lost: it is read again once the
     waiter is set.

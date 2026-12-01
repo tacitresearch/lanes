@@ -5,15 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Services.Postgres.Probe
 import Lanes.Check.Search
 
-/-!
-A listener's probe (`Lanes/Services/Postgres/Probe.lean`) against a path that does what it may:
-while it lives it answers each probe before `answer_ms` and brings notifications at any moment,
-and at any moment it dies and brings nothing more. The clock moves a millisecond at a time, and
-the listener wakes when its sleep ends and after each thing it hears, as the IO's loop does
-(`Lanes/Services/Postgres/IO/Listen.lean`). The search checks that a live path is never taken
-as dead and that a dead one is taken as dead within `quiet_ms + answer_ms` of the last thing
-heard (rule 5.1), beside the proofs (`Listen.Probe.wake_dead`, `Listen.Probe.follow_quiet`).
--/
+/-! The listener's probe (`Lanes/Services/Postgres/Probe.lean`) against a path that answers before `answer_ms` or dies, with a listener woken when its sleep ends. -/
 
 namespace Tests.ListenProbe
 
@@ -83,6 +75,6 @@ def properties : List (Property World) :=
 def checks : IO (List (String × Bool)) := do
   let r := report
   return [("listen probe: a live path is never taken as dead, and a dead one is within "
-      ++ "quiet_ms + answer_ms", r.complete && r.ok)]
+      ++ "quiet_ms + answer_ms, with a listener woken on time", r.complete && r.ok)]
 
 end Tests.ListenProbe

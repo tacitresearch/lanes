@@ -6,24 +6,7 @@ module
 
 public import Std
 
-/-!
-# When a listener's session is probed, and when it is taken as dead, as a pure function
-
-A listener's session waits for notifications with nothing in flight, so a path that dies without
-a reset says nothing. Each time the session has heard nothing for `quiet_ms`, it sends a probe,
-and when the probe has gone unanswered for `answer_ms`, the session is dead and is closed.
-Anything read from the socket is heard. The IO (`Lanes/Services/Postgres/IO/Listen.lean`) reads
-the clock, sleeps, sends the probe and closes.
-
-- A session is taken as dead only when a probe has gone unanswered for `answer_ms`
-  (`Probe.wake_dead`).
-- A probe is sent only after `quiet_ms` with nothing heard, and none while one is unanswered
-  (`Probe.wake_ask`).
-- A session that hears nothing from `heard_ms` on, woken when it asks, is dead at
-  `max now (heard_ms + quiet_ms) + answer_ms` (`Probe.follow_quiet`).
-
-`Tests/ListenProbe.lean` checks it against a path that answers in time or goes silent.
--/
+/-! When a listener's session is sent a probe, and when it is taken as dead. -/
 
 @[expose] public section
 
@@ -53,8 +36,7 @@ def wake (quiet_ms answer_ms now : Nat) : Probe → Probe × Next
     if sent_ms + answer_ms ≤ now then (.asked sent_ms, .dead)
     else (.asked sent_ms, .sleep (sent_ms + answer_ms - now))
 
-/-- When a probe that hears nothing and is woken whenever it asks says the session is dead,
-within `fuel` wakes. -/
+/-- When the session is dead, if it hears nothing and is woken when each sleep ends. -/
 def follow (quiet_ms answer_ms : Nat) : Nat → Probe → Nat → Option Nat
   | 0, _, _ => none
   | fuel + 1, p, now =>
@@ -114,9 +96,8 @@ theorem follow_sleep {quiet_ms answer_ms heard_ms now fuel : Nat} (h : ¬heard_m
   have e : now + (heard_ms + quiet_ms - now) = heard_ms + quiet_ms := by omega
   simp only [follow, wake, h, ite_false, e]
 
-/-- A session that hears nothing from `heard_ms` on is dead at
-`max now (heard_ms + quiet_ms) + answer_ms`: within `quiet_ms + answer_ms` of the last it heard,
-when it is woken by then. -/
+/-- A session that hears nothing from `heard_ms` on, woken when each sleep ends, is dead at
+`max now (heard_ms + quiet_ms) + answer_ms`. -/
 theorem follow_quiet (quiet_ms answer_ms heard_ms now : Nat) :
     follow quiet_ms answer_ms 4 (.quiet heard_ms) now
       = some (max now (heard_ms + quiet_ms) + answer_ms) := by
