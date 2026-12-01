@@ -4,12 +4,15 @@ What Lanes is compared with, and what it is not compared with and why.
 There are two kinds, kept apart:
 
 - **Pure oracles** give one input to ours and to a reference implementation and compare the
-  outputs, on generated inputs: `lake exe lanesOracle [--cases N] [--seed S] [package…]`. Each
+  outputs, on generated inputs: `lake exe lanesOracle [--cases N] [--seed S] [--shard I/N] [package…]`. Each
   package is `Tests/Oracle/<Package>.lean` (or, for a service, beside its tests, as
   `Tests/Aws/Mail.lean` and `Tests/Aws/CloudFront.lean` are), the
   reference's program is in its folder here, and its answers to the first cases are kept in the
   folder's `answers.jsonl` (or another file, when two packages share a reference), which `lake test` replays
   and `--record` rewrites. Every difference is a `known` predicate with its reason, or a failure.
+  A package is listed in one of the shards of `Tests/Oracle/All.lean`, which CI runs as jobs of
+  their own (`--shard I/N`). The shards take about equal time in CI; put a new package in the
+  shard whose CI job is shortest.
 - **Service oracles** run our client against a real or reference implementation of a service and
   check the run against our model of it with `Outside.allows`: `oracles/moto/run.sh`,
   `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the service, run `lake exe
@@ -351,6 +354,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Postgres/Scram.lean` | `Tests/Postgres.lean`, `Tests/PostgresTls.lean` | RFC 7677's example and libpq's recorded session; with channel binding, Python's `hashlib` and PostgreSQL 16 with TLS |
 | `Lanes/Services/Postgres/Settings.lean` | `Tests/PostgresLive.lean`, `oracles/libpq` | libpq's variables and password file: `psql` connects with the same, against PostgreSQL 16; its strings and service files through `ConnInfo.lean`'s oracle; which source wins, by hand from libpq's documentation (`Tests/PostgresSettings.lean`) |
 | `Lanes/Services/Postgres/Sql.lean` | `oracles/postgres/edges.jsonl`, `oracles/postgres/db.jsonl` | "The typed store against PostgreSQL"; a value reads back from its parameter (`Postgres.Sql.decode_param`) |
+| `Lanes/Services/Postgres/Probe.lean` | | Decisions, not a format: proved (`Listen.Probe.wake_dead`, `Listen.Probe.follow_quiet`), model-checked (`Tests/ListenProbe.lean`) and tested on PostgreSQL behind a path that dies (`Tests/PostgresListen.lean`) |
 | `Lanes/Services/Postgres/Migration.lean` | `oracles/postgres/migrations.jsonl` | It is the oracle's comparison: the SQL it builds is the store's own (`Postgres.Sql`), compared under `Lanes/Services/Postgres/Sql.lean` |
 | `Lanes/Services/Postgres/Testing.lean` | `oracles/postgres/migrations.jsonl` | The test kit that runs a migration's SQL for the oracle and an application's checks, not a client |
 | `Lanes/Services/Postgres/Table.lean` | `oracles/postgres` | The SQL of the store's operations, against PostgreSQL itself |

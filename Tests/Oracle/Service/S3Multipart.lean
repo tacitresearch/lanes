@@ -113,6 +113,7 @@ def answerJson (status : Nat) (code : String) : Rpc.Reply Ans → Json
   | .answer .missing => Json.mkObj [("answer", "missing")]
   | .answer .gone => Json.mkObj [("answer", "gone")]
   | .answer .refused => Json.mkObj [("answer", "refused"), ("status", status), ("code", code)]
+  | .answer .rejected => Json.mkObj [("answer", "rejected"), ("status", status), ("code", code)]
 
 def readAnswer (j : Json) : Option (Rpc.Reply Ans) := do
   match ← str? j "answer" with
@@ -127,6 +128,7 @@ def readAnswer (j : Json) : Option (Rpc.Reply Ans) := do
   | "missing" => return .answer .missing
   | "gone" => return .answer .gone
   | "refused" => return .answer .refused
+  | "rejected" => return .answer .rejected
   | _ => none
 
 def readEvent (j : Json) : Option (Event sig) :=
@@ -208,6 +210,12 @@ def Run.call (r : Run) (op : Op) (request : Option Req) (sizes : List Nat := [])
   if let some _ := request then
     let (status, code) := match a with | some (.refused s c) => (s, c) | _ => (0, "")
     let reply ← r.modelled sizes a
+    let reply := match op, reply with
+      | .completeUpload .., .answer .refused =>
+        if 400 ≤ status && status < 500 && !Multipart.Flow.transient (.refused status code) then
+          .answer .rejected
+        else reply
+      | _, _ => reply
     r.lines.modify (·.push (Json.mkObj [("reply", id), ("answer", answerJson status code reply)]))
   return a
 

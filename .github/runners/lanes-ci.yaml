@@ -230,7 +230,7 @@ Resources:
           command -v aws >/dev/null || snap install aws-cli --classic
           pat=$(aws secretsmanager get-secret-value --region ${AWS::Region} \
             --secret-id ${GitHubTokenSecret} --query SecretString --output text)
-          curl -fsSL -H @<(printf 'Authorization: Bearer %s\n' "$pat") \
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -H @<(printf 'Authorization: Bearer %s\n' "$pat") \
             -H "Accept: application/vnd.github.raw+json" \
             -o /root/ec2-runner.sh \
             "https://api.github.com/repos/${GitHubRepository}/contents/.github/runners/ec2-runner.sh?ref=${ScriptRef}"

@@ -8,7 +8,7 @@ Status: **checked: model plus oracle**.
   settings, which source wins and what the client refuses (`Settings.lean`), the
   key-value store's SQL (`Table.lean`) and the typed store's (`Sql.lean`). IO, which only
   performs: `IO/Client.lean`, `IO/Pool.lean` (over the core's pool policy, `Lanes/Lib/Pool.lean`),
-  the listener on a session outside the pool `IO/Listen.lean`, the typed store's driver `IO/Db.lean` (with
+  the listener on a session outside the pool `IO/Listen.lean` (when it probes its session, `Probe.lean`), the typed store's driver `IO/Db.lean` (with
   `prepare`: the migrations not yet run, once each, then the declared tables compared with the
   database's), the same driver on a core's loop `IO/Core.lean` (an attempt is `Attempt.lean`'s
   `Stage` for both), and `IO/Database.lean`, `Postgres.Database`: PostgreSQL as the store an

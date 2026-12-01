@@ -9,9 +9,9 @@ Status: **checked: model plus oracle**. For any S3-compatible store (AWS, MinIO)
   was not answered is confirmed, after the upload is aborted, by the object's checksum, the SHA-256
   of the parts' SHA-256s, whatever the store's ETag; or, from a store that keeps no checksum, by
   its ETag, the MD5 of the parts' MD5s and their number (`Multipart.Flow.done_completed`,
-  `Multipart.Flow.check_confirmed`). `failed` says that no Complete was sent
-  (`Multipart.Flow.failed_unsent`, `Multipart.Flow.failed_makes_nothing`); after a Complete, what
-  the `HEAD` does not confirm is `unknown`.
+  `Multipart.Flow.check_confirmed`). `failed` says that no Complete was sent, or one only, which
+  S3 refused for good (`Multipart.Flow.failed_unsent`, `Multipart.read_rejected`); after a
+  Complete, what the `HEAD` does not confirm is `unknown`.
 - **Model**: the object store, `Lanes/Outside/ObjectStore.lean`, a shape of the core; and S3's
   multipart uploads, `MultipartModel.lean`, built from the core's `Lanes/Outside/Rpc.lean`. The
   multipart model is here, not in the core, because only S3 has it.
