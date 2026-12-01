@@ -173,6 +173,11 @@ def refusedAt (port : UInt16) : Async Bool := do
   let socket ← connect port
   Async.race (do return (← socket.recv? 16).isNone) (do Async.sleep 2000; return false)
 
+open Std Std.Async in
+/-- Whether the server closes `socket` within `patience_ms`, sending nothing. -/
+def endsWithin (socket : TCP.Socket.Client) (patience_ms : Nat) : Async Bool :=
+  Async.race (do return (← socket.recv? 16).isNone) (do Async.sleep (.ofNat patience_ms); return false)
+
 /-- Four cores with room for six connections between them. -/
 def placed : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
@@ -193,10 +198,23 @@ def placed : IO (List (String × Bool)) := do
     for socket in sockets do (try socket.close catch _ => pure ())
     let closed ← untilHeld server #[0, 0, 0, 0]
     let page ← (Tests.Web.fetch port "/metrics").block
-    for _ in [0:300] do (← (connect port).block).close
+    -- A connection still in the listener's backlog is in no core's count: each waits for its close.
+    let mut churning := #[]
+    for _ in [0:300] do
+      let socket ← (connect port).block
+      socket.shutdown.block
+      churning := churning.push socket
+    let mut answered := true
+    for socket in churning do
+      answered := answered && (← (endsWithin socket 30000).block)
+      socket.close
     let churned ← untilHeld server #[0, 0, 0, 0]
     let mut statuses := []
-    for _ in [0:8] do statuses := (← get port "abort").status :: statuses
+    let mut quiet := true
+    -- Past connections_max a connection is closed with its request unread, which resets it.
+    for _ in [0:8] do
+      statuses := (← get port "abort").status :: statuses
+      quiet := quiet && (← untilHeld server #[0, 0, 0, 0])
     let idle ← (connect port).block
     -- A connection still in the listener's backlog is reset by the kernel when the listener closes.
     let taken ← untilHolding server 1
@@ -208,9 +226,9 @@ def placed : IO (List (String × Bool)) := do
         refused && Tests.Ops.valueOf page "lanes_http_connections_refused_total" == some 1),
       ("cores: connections that close leave room on their core, which the next two fill",
         emptied && refilled && closed),
-      ("cores: after 300 connections that close at once no core holds one, and requests are answered",
-        churned && statuses.all (· == 504) && statuses.length == 8),
-      ("cores: a stop closes a connection that sent nothing", taken && ended) ]
+      ("cores: 300 connections that send their end at once are each closed, then no core holds one, and requests are answered",
+        answered && churned && statuses.all (· == 504) && statuses.length == 8),
+      ("cores: a stop closes a connection that sent nothing", quiet && taken && ended) ]
   catch e =>
     server.stop.block
     throw e
