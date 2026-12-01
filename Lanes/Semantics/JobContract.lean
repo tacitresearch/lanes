@@ -6,6 +6,7 @@ module
 
 public import Lanes.Db.JobsSound
 public import Lanes.Db.Worker
+public import Lanes.Db.WorkerSound
 public import Lanes.Semantics.Liveness
 
 /-!
@@ -128,18 +129,22 @@ def Settled (q : Queue W) (k : Int64) (store : Nat → Db.State (Q ⊕ Req) (A �
   ∀ m, n₀ ≤ m → ∀ w ∈ (store (m + 1)).worlds, ∀ j ∈ ahead q k w.db,
     ∃ v ∈ (store m).worlds, ∃ i ∈ q.jobs v.db, i.id = j.id
 
-/-- Job `k` is in the table of every database the store may hold, due early enough that a lease
-and a wait fit before `horizon`. -/
-def Committed (q : Queue W) (cfg : Worker.Config R) (horizon : Int64) (k : Int64)
+/-- Job `k` is in the table of every database the store may hold. -/
+def Committed (q : Queue W) (k : Int64) (s : Db.State (Q ⊕ Req) (A ⊕ Ans W)) : Prop :=
+  ∀ w ∈ s.worlds, ∃ j ∈ q.jobs w.db, j.id = k
+
+/-- Job `k` is due early enough, in every database the store may hold, that a lease and a wait
+fit before `horizon`. -/
+def DueBy (q : Queue W) (cfg : Worker.Config R) (horizon : Int64) (k : Int64)
     (s : Db.State (Q ⊕ Req) (A ⊕ Ans W)) : Prop :=
-  ∀ w ∈ s.worlds, ∃ j ∈ q.jobs w.db, j.id = k ∧
+  ∀ w ∈ s.worlds, ∀ j ∈ q.jobs w.db, j.id = k →
     j.due_ms.toInt + cfg.jobs.lease_ms + cfg.claim_ms ≤ horizon.toInt
 
 /-- **The contract of jobs.** In a fair run of the worker beside `o`, whose store is `store`
 at each position, steady from `n₀` on, with its clock and its store as assumed, beside an
 application that adds only pending jobs: a job `k` in every database the store may hold at a
-position after `n₀` is attempted at some position, or is given up in every database the store
-may hold at a later position. -/
+position after `n₀`, due early enough there, is attempted at some position, or is given up in
+every database the store may hold at a later position. -/
 def AtLeastOnce {D S : Type} (cfg : Worker.Config R) (q : Queue W) (app : Handler Q A)
     (o : Outside (Worker.sig Q A W R) ((D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S))
     (env : EnvModel (Worker.sig Q A W R)) : Prop :=
@@ -149,7 +154,50 @@ def AtLeastOnce {D S : Type} (cfg : Worker.Config R) (q : Queue W) (app : Handle
     ∀ (n₀ : Nat) (horizon : Int64) (k : Int64), Fits cfg horizon →
       Steady r n₀ → Clock r n₀ horizon → StoreCommits r n₀ (min cfg.claim_ms cfg.jobs.lease_ms) →
       Settled q k store n₀ →
-      ∀ n, n₀ ≤ n → Committed q cfg horizon k (store n) →
+      ∀ n, n₀ ≤ n → Committed q k (store n) → DueBy q cfg horizon k (store n) →
         (∃ m, Attempted r k m) ∨ ∃ m, n ≤ m ∧ ∀ w ∈ (store m).worlds, givenUpIn q cfg.jobs k w.db
+
+/-! ## Composition with an application's decision -/
+
+variable {D S E : Type} {clients : Outside (Worker.sig Q A W R) D} {dbcfg : Db.Config} {q : Queue W}
+  {app : Handler Q A} {start : Db} {svc : Rpc.Server S (Idempotent.Keyed Jobs.Run W) R E}
+  {event : Q → Option E} {ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx app.ids)}
+
+/-- What every transaction keeps, beside the worker, holds of every database the store may hold
+at every position of a run. -/
+theorem holds_seen {I : Db → Prop} (hI : Preserves (Worker.handler cfg q app) I) (hstart : I start)
+    {r : Run cfg env} {n : Nat}
+    {d : (D × Db.State (Q ⊕ Req) (A ⊕ Ans W)) × Rpc.State S}
+    (hseen : seen (Worker.world clients dbcfg (Worker.handler cfg q app) start svc event ctxs) r n = some d) :
+    Db.Holds (Worker.handler cfg q app) ctxs I d.1.2 :=
+  Outside.after_invariant _ (fun _ => True) (fun d => Db.Holds (Worker.handler cfg q app) ctxs I d.1.2)
+    (fun w hw w' hw' => by
+      simp only [Worker.world, Outside.both, Db.outside, List.mem_singleton] at hw
+      subst hw
+      exact World.expand_inv hI _ _ hstart w' hw')
+    (fun _ _ _ hd hallow => Worker.holds_allow hI hallow hd)
+    (fun _ out hd _ => Worker.holds_observe hI out hd) (fun _ _ => trivial) hseen
+
+/-- **Composition.** An application that keeps "where `X` holds, job `k` is in the table" (`I`)
+and whose decision `X` holds in every database the store may hold at a position after `n₀`, beside
+a worker that meets the contract of jobs: job `k` is attempted, or given up. -/
+theorem decided_attempted {I X : Db → Prop} {k : Int64}
+    (hcontract : AtLeastOnce cfg q app (Worker.world clients dbcfg (Worker.handler cfg q app) start svc event ctxs) env)
+    (hadds : ∀ c x, (app.txnAt c x).All (q.Adds fun j => j.status = .pending))
+    (hI : Preserves (Worker.handler cfg q app) I) (hstart : I start)
+    (hdecides : ∀ db, I db → X db → ∃ j ∈ q.jobs db, j.id = k)
+    {r : Run cfg env} {store : Nat → Db.State (Q ⊕ Req) (A ⊕ Ans W)} (hfair : r.Fair)
+    (hstore : ∀ n, (seen (Worker.world clients dbcfg (Worker.handler cfg q app) start svc event ctxs) r n).map
+      (·.1.2) = some (store n))
+    {n₀ : Nat} {horizon : Int64} (hfits : Fits cfg horizon) (hsteady : Steady r n₀)
+    (hclock : Clock r n₀ horizon) (hcommits : StoreCommits r n₀ (min cfg.claim_ms cfg.jobs.lease_ms))
+    (hsettled : Settled q k store n₀) {n : Nat} (hn : n₀ ≤ n)
+    (hX : ∀ w ∈ (store n).worlds, X w.db) (hdue : DueBy q cfg horizon k (store n)) :
+    (∃ m, Attempted r k m) ∨ ∃ m, n ≤ m ∧ ∀ w ∈ (store m).worlds, givenUpIn q cfg.jobs k w.db := by
+  obtain ⟨d, hseen, hd⟩ := Option.map_eq_some_iff.mp (hstore n)
+  have hholds := holds_seen hI hstart hseen
+  refine hcontract hadds r store hfair hstore n₀ horizon k hfits hsteady hclock hcommits hsettled n hn
+    (fun w hw => hdecides w.db ?_ (hX w hw)) hdue
+  exact hholds w (hd ▸ hw) w (Db.expand_self w _)
 
 end Lanes.Db.Jobs.Contract
