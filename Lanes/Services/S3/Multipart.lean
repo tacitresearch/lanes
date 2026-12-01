@@ -502,7 +502,8 @@ theorem reaches_bound (key : Key) (plan : Plan) (contentType : Option String) (m
   have hle : (start key plan contentType maxAttempts).calls
       ≤ (start key plan contentType maxAttempts).bound := by
     simp only [calls, start, ahead, bound, Nat.sub_zero]
-    rw [show plan.count + 4 = (plan.count + 3) + 1 by omega, Nat.add_mul, Nat.one_mul]
+    rw [Nat.add_mul, Nat.add_mul]
+    omega
   obtain ⟨k, hk, hnext⟩ := reaches_calls (f := start key plan contentType maxAttempts)
     ⟨by simp [start]; omega, by simp [start]⟩ (Nat.le_trans hle h)
   exact ⟨k, Nat.le_trans hk hle, hnext⟩
