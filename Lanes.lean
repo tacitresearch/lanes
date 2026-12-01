@@ -126,7 +126,6 @@ public import Lanes.Runtime.Mailbox
 public import Lanes.Runtime.Plan
 public import Lanes.Runtime.Peek
 public import Lanes.Runtime.IO.Park
-public import Lanes.Runtime.IO.Shell
 public import Lanes.Runtime.IO.Signal
 public import Lanes.Runtime.Kernel
 public import Lanes.Runtime.Sched
@@ -173,7 +172,7 @@ public import Lanes.Web.IO.Actors
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Ops
-public import Lanes.Web.IO.Server
+public import Lanes.Web.IO.ServerConfig
 public import Lanes.Web.IO.SignIn
 public import Lanes.Web.IO.SigV4
 public import Lanes.Web.IO.Store

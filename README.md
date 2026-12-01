@@ -144,9 +144,8 @@ Every claim, with its theorem, check or test and its limits, is one line of `doc
 In short:
 
 - **Proved**, each theorem with an axiom gate in `Tests/Axioms/`:
-  - every run of the spec of the loops a core (`Cores.refines`) and of the task-based
-    scheduler, and of the one-threaded kernel that tests and `Http.Loopback` run, is a run of
-    the semantics;
+  - every run of the spec of the loops a core (`Cores.refines`), and of the one-threaded
+    kernel that tests and `Http.Loopback` run, is a run of the semantics;
   - a complete pass of the model checker means the property holds in every reachable state of
     the instance;
   - the memory store meets the store's contract (`Memory.keeps`); PostgreSQL and SQLite are
@@ -159,7 +158,7 @@ In short:
 - **Tested**: parsers and models of services against reference implementations and recorded
   runs (`oracles/README.md`); servers stopped with requests in flight; and, nightly, generated
   mutants of the code that claims rest on, each of which must break a theorem or a test.
-- **Trusted**: the IO and the bound C, about 11,000 lines as `lake exe lanes stats` prints it, and
+- **Trusted**: the IO and the bound C, about 10,000 lines as `lake exe lanes stats` prints it, and
   PostgreSQL and SQLite as their models say.
   `TRUSTED.md` lists each file with why it is trusted and how it is checked.
 
@@ -251,8 +250,7 @@ What to import:
 
 ## Status
 
-Preview: 0.0.2, to try the shape. The API will change, and the redesign is not finished: the
-task-based server is still there for what has not moved to the loops (above). What is missing
+Preview: 0.0.2, to try the shape. The API will change. What is missing
 and can be fixed is in the issues labelled
 `known-limit`; the limits the design accepts are in `docs/CLAIMS.md`, with each area.
 

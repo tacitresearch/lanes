@@ -183,8 +183,7 @@ def main (args : List String) : IO UInt32 := do
   let listen := (positional.head? >>= String.toNat?).getD 8096
   let impl := (stringOption args "impl").getD "loops"
   let config : Http.ServerConfig :=
-    { port := listen.toUInt16, ioThreads := (option args "io").getD 0
-      cores := (option args "cores").getD 0, connections_max := 65536
+    { port := listen.toUInt16, cores := (option args "cores").getD 0, connections_max := 65536
       gate := { maxPending := 65536 } }
   let cfg ← postgres
   let problems ← (Postgres.Typed.prepare cfg [benchCounts.table] migrations).block

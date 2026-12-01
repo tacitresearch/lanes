@@ -16,17 +16,17 @@ root = "StdHello"
 name = "benchTcp"
 root = "TcpHello"
 
-# `Lanes.Http.serve` with one actor that answers each request.
+# `Lanes.Http.serveActors` with one actor that answers each request.
 [[lean_exe]]
 name = "benchLanes"
 root = "LanesHello"
 
-# `Lanes.Http.serve` with K counters, each request to one of them, optionally with work per step.
+# `Lanes.Http.serveActors` with K counters, each request to one of them, optionally with work per step.
 [[lean_exe]]
 name = "benchMany"
 root = "LanesMany"
 
-# Mixed step costs at p99: the runtime on one worker and on several, closed loop.
+# Mixed step costs at p99: the runtime on one core and on several, closed loop.
 [[lean_exe]]
 name = "benchMixed"
 root = "Mixed"

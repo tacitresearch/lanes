@@ -481,16 +481,6 @@ def deaf (suffix : String) (start : Async (Option UInt16 × Async Unit)) :
 
 def tests : List (String × Bool) := frameTests ++ sessionTests ++ connTests
 
-def onTasks (ioThreads : Nat) : Async (Option UInt16 × Async Unit) := do
-  let server ← serve (Lanes.Server.system room) bridge { port := 0, ioThreads }
-    (upgrade := some ws.upgrade)
-  return (server.port, server.stop)
-
-def smallOnTasks : Async (Option UInt16 × Async Unit) := do
-  let server ← serve (Lanes.Server.system room) bridgeSmall { port := 0, write_ms := 1000 }
-    (upgrade := some wsSmall.upgrade)
-  return (server.port, server.stop)
-
 def smallOnLoops : Async (Option UInt16 × Async Unit) := do
   let running ← serveActors (Lanes.Server.system room) bridgeSmall { port := 0, cores := 2, write_ms := 1000 }
     (home := fun _ => 1) (upgrade := some wsSmall.upgrade)
@@ -548,9 +538,8 @@ def lostPush : Async (List (String × Bool)) := do
     throw e
 
 def live : Async (List (String × Bool)) := do
-  return (← liveOn "" (onTasks 0)) ++ (← liveOn "on 2 IO threads" (onTasks 2))
-    ++ (← liveOn "on 2 loops" onLoops)
-    ++ (← deaf "on tasks" smallOnTasks) ++ (← deaf "on 2 loops" smallOnLoops) ++ (← pushed) ++ (← lostPush)
+  return (← liveOn "on 2 loops" onLoops) ++ (← deaf "on 2 loops" smallOnLoops) ++ (← pushed)
+    ++ (← lostPush)
 
 end Tests.WebSocket
 

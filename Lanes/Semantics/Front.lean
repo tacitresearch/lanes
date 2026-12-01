@@ -15,7 +15,7 @@ A request the gate of `fronted sys` admits is answered, for every `sys`, in ever
 which the gate does not crash. This file proves it of the gate alone and carries it through the
 join and the hidden inputs and outputs (`Lanes.Semantics.FairJoin`); nothing here looks at a step
 of `fronted sys`. Then once more through the hidden inputs and outputs of `served sys`, the system
-`Http.serve` runs.
+`Http.serveActors` runs.
 
 Alone, the gate is one actor whose outside is a link that may lose, reorder and duplicate. While
 a request waits its deadline is armed (`Gate.deadlines_armed`), the gate stays up if it is not

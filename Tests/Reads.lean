@@ -7,7 +7,7 @@ import Tests.Web
 import Tests.Fixtures.BankWeb
 
 /-!
-Reads answered from the state (`Http.View`): the runtime's peeks; the bank's balances and their
+Reads answered from the state (`Http.View`): the cores' peeks; the bank's balances and their
 total read from the accounts' states, through `Loopback` and over a socket; and a read's
 deadline and bound.
 -/
@@ -57,27 +57,7 @@ def balances {ids : List Acct} (p : Peek bankSys ids) : List (Nat × Int) × Lis
   (p.states.map fun e => (e.1.val, e.2.balance),
     (p.others.map fun e => (e.1.val, e.2.balance)).mergeSort (·.1 ≤ ·.1))
 
-def peekTest : Async (List (String × Bool)) := do
-  let rt ← Runtime.start bankSys
-  rt.input (transfer 0 0 1 30)
-  rt.input (transfer 1 1 2 50)
-  rt.idle
-  let named ← IO.Promise.new
-  let asked ← rt.tryPeek (List.finRange 3) fun p => named.resolve (p.map balances)
-  let others ← IO.Promise.new
-  let askedEvery ← rt.tryPeek [] (every := fun a => a != 2) fun p => others.resolve (p.map balances)
-  let named ← await named.result?
-  let others ← await others.result?
-  rt.stop
-  let refused := !(← rt.tryPeek [] fun _ => pure ())
-  return [
-    ("reads: a peek reads each actor it names between its steps, here after every transfer",
-      asked && named == some (some ([(0, 70), (1, 80), (2, 150)], []))),
-    ("reads: a peek of every actor started reads each once",
-      askedEvery && others == some (some ([], [(0, 70), (1, 80)]))),
-    ("reads: a runtime that has stopped is asked nothing", refused) ]
-
-/-- The same peeks of actors on two cores, read by each core of its own; account 2 is never
+/-- Peeks of actors on two cores, read by each core of its own; account 2 is never
 started. -/
 def coresPeekTest : IO (List (String × Bool)) := do
   let rt ← Cores.Runtime.start bankSys { cores := 2 } (home := fun a => a.val)
@@ -136,33 +116,17 @@ def loopbackTests : List (String × Bool) :=
 def body (response : String) : String :=
   ((response.splitOn "\r\n\r\n").drop 1).headD ""
 
-def socketTest : Async (List (String × Bool)) := do
-  let server ← serve bankSys bridge { port := 0 } { record := true } (view := view)
-  let some port := server.port | return [("reads: the server reports its port", false)]
-  let before ← fetch port "/accounts/0"
-  let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
-  let after ← fetch port "/accounts/0"
-  let mixed ← Async.concurrentlyAll ((List.range 40).toArray.map fun n =>
-    if n % 4 == 0 then fetch port "/transfer" (method := "POST") (body := s!"src={n % 3}&dst={(n + 1) % 3}&amount=1")
-    else fetch port "/total")
-  let totals := (mixed.toList.zipIdx.filter (·.2 % 4 != 0)).map (body ·.1)
-  server.stop
-  let inputs := (← server.trace).toList.countP (· matches .input _)
-  -- Ten transfers of 1 run beside the totals: each may be missed or counted twice, no more.
-  let within := totals.length == 30 && totals.all fun t => t.toNat?.any fun n => 290 ≤ n && n ≤ 310
-  unless within do IO.eprintln s!"reads: the totals read beside the transfers: {totals}"
-  return [
-    ("reads: over a socket a balance is read from the state, and the account that answered a "
-        ++ "transfer has it",
-      body before == "<span>100</span>" && moved.startsWith "HTTP/1.1 200"
-        && body after == "<span>70</span>"),
-    ("reads: a total read beside concurrent transfers is off by at most the transfers under way",
-      within),
-    ("reads: only the transfers enter the system", inputs == 11) ]
+/-- The bank's bridge, but a request for the total, were it to enter the system, would move 5
+from account 0 to account 2. -/
+def trapped : Bridge (sig Acct) :=
+  { bridge with decode := fun id r =>
+      match r.path, parseAcct "0", parseAcct "2" with
+      | ["total"], some src, some dst => .ok (.transfer { req := id, src, dst, amount := 5 })
+      | _, _, _ => bridge.decode id r }
 
-/-- The same over a socket on two loops, the accounts on both cores. -/
+/-- Balances and totals over a socket on two loops, the accounts on both cores. -/
 def loopsSocketTest : Async (List (String × Bool)) := do
-  let running ← serveActors bankSys bridge { port := 0, cores := 2 } (home := fun a => a.val)
+  let running ← serveActors bankSys trapped { port := 0, cores := 2 } (home := fun a => a.val)
     (view := view)
   let some port := running.port | return [("reads on loops: the server reports its port", false)]
   let before ← fetch port "/accounts/0"
@@ -173,6 +137,7 @@ def loopsSocketTest : Async (List (String × Bool)) := do
     if n % 4 == 0 then fetch port "/transfer" (method := "POST") (body := s!"src={n % 3}&dst={(n + 1) % 3}&amount=1")
     else fetch port "/total")
   let totals := (mixed.toList.zipIdx.filter (·.2 % 4 != 0)).map (body ·.1)
+  let final ← [0, 1, 2].mapM fun n => do return body (← fetch port s!"/accounts/{n}")
   running.stop
   let within := totals.length == 30 && totals.all fun t => t.toNat?.any fun n => 290 ≤ n && n ≤ 310
   unless within do IO.eprintln s!"reads on loops: the totals read beside the transfers: {totals}"
@@ -182,7 +147,10 @@ def loopsSocketTest : Async (List (String × Bool)) := do
       body before == "<span>100</span>" && moved.startsWith "HTTP/1.1 200"
         && body after == "<span>70</span>" && body total == "300"),
     ("reads on loops: a total read beside concurrent transfers is off by at most the transfers "
-        ++ "under way", within) ]
+        ++ "under way", within),
+    -- Of the ten transfers of 1, four leave account 0 for 1, three leave 1 for 2, three 2 for 0.
+    ("reads on loops: only the transfers enter the system",
+      final == ["<span>69</span>", "<span>131</span>", "<span>100</span>"]) ]
 
 /-! A read's deadline and bound, beside an actor held up by its output handler. -/
 
@@ -213,34 +181,6 @@ def counterBridge : Bridge (Server.sig Ask Told) where
 def countView (r : Request) : Option (View counterSys) :=
   if r.path == ["count"] then some { reads := [()], answer := fun get _ => .text s!"{get () List.mem_cons_self}" }
   else none
-
-def deadlineTest : Async (List (String × Bool)) := do
-  let onOutput : Told → Async Unit
-    | .stalled => IO.sleep 400
-    | _ => pure ()
-  let server ← serveFronted counterSys counterBridge
-    { port := 0, reads := { requestTimeout_ms := 50 } } {} onOutput (view := countView)
-  let some port := server.port | return [("reads: the server reports its port", false)]
-  let added ← fetch port "/add" (method := "POST")
-  let stall ← async (fetch port "/stall" (method := "POST"))
-  Async.sleep 60
-  let late ← fetch port "/count"
-  let stalled ← await stall
-  let read ← fetch port "/count"
-  let left ← server.inFlight
-  server.stop
-  let full ← serveFronted counterSys counterBridge { port := 0, reads := { maxPending := 0 } }
-    (view := countView)
-  let some port := full.port | return [("reads: the server reports its port", false)]
-  let refused ← fetch port "/count"
-  let written ← fetch port "/add" (method := "POST")
-  full.stop
-  return [
-    ("reads: a read the runtime cannot answer by its deadline gets 504, and the runtime goes on",
-      body added == "1" && late.startsWith "HTTP/1.1 504" && body stalled == "1"
-        && body read == "1" && left == 0),
-    ("reads: beyond its bound a read gets 503, and requests still enter",
-      refused.startsWith "HTTP/1.1 503" && body written == "1") ]
 
 /-- On two loops, the counter on core 0, whose thread its output handler holds up: a read on
 core 1 waits for core 0's peek past its deadline, and one past core 1's share of the bound is
@@ -283,8 +223,7 @@ def loopsDeadlineTest : Async (List (String × Bool)) := do
         ++ "not answered, those given up included", lone'.startsWith "HTTP/1.1 503") ]
 
 def live : Async (List (String × Bool)) := do
-  return (← peekTest) ++ (← coresPeekTest) ++ (← socketTest) ++ (← loopsSocketTest)
-    ++ (← deadlineTest) ++ (← loopsDeadlineTest)
+  return (← coresPeekTest) ++ (← loopsSocketTest) ++ (← loopsDeadlineTest)
 
 def tests : List (String × Bool) := loopbackTests
 

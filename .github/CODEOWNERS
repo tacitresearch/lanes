@@ -7,7 +7,7 @@
 /native/          @nathanrs
 /lakefile.lean    @nathanrs
 /.github/         @nathanrs
-# The adapters' IO and the shell: each area keeps what performs IO in an `IO/` directory.
+# The adapters' IO and the runtime's: each area keeps what performs IO in an `IO/` directory.
 /Lanes/**/IO/     @nathanrs
 # Trusted code outside an `IO/` directory (TRUSTED.md): the wire format and its grammar, the
 # template macro, and the declarations of the C.

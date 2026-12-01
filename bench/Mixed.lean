@@ -15,9 +15,8 @@ warm-up and not counted.
 
 Four ways run each workload, taking turns, `runs` times, a fresh runtime or threads each time:
 
-- `serial`: the runtime on one worker (`workers := 1`);
-- `free`: the runtime on `workers` workers, the default scheduler (a run queue a worker, work
-  stealing);
+- `serial`: the runtime on one core (`Cores.Runtime`, `cores := 1`);
+- `cores`: the runtime on `workers` cores, each actor on the core its hash names;
 - two prototypes of free-running actors with no runtime around them, kept from the measurement
   that chose the scheduler: in `proto, one run queue` each counter has a mailbox, an actor with
   mail is put on one run queue under one lock, and `workers` threads each take the next actor and
@@ -133,14 +132,14 @@ def Tally.result (t : Tally) (start : Nat) : IO Result := do
   for l in t.lat do lat := lat ++ (← l.get).toArray
   return { lat_ns := lat.map (·.1), cheap_ns := (lat.filter (·.2)).map (·.1), total_ns := (← t.last_ns.get) - start, answers := ← t.answered.get }
 
-def runShell (s : Setup) (config : Runtime.Config) : IO Result := do
+def runCores (s : Setup) (cores : Nat) : IO Result := do
   let t ← Tally.new s.clients
-  let rt ← Lanes.block <| Runtime.startWith counters config fun rt out => do
-    if let some next ← t.answer s out.1 then discard (rt.tryInput next)
+  let rt ← Cores.Runtime.startWith counters { cores } fun offer out => do
+    if let some next ← t.answer s out.1 then discard (offer next)
   let start ← IO.monoNanosNow
-  for c in [0:s.clients] do Lanes.block (rt.input (s.req c 0 (← IO.monoNanosNow)))
+  for c in [0:s.clients] do rt.input (s.req c 0 (← IO.monoNanosNow))
   Parker.wait t.done.result!
-  Lanes.block rt.stop
+  rt.stop
   t.result start
 
 /-- What the free-running prototype's threads share, under one lock: each actor's mailbox and
@@ -287,8 +286,8 @@ def main (args : List String) : IO Unit := do
   IO.println s!"{roundsPerUs} rounds of hashing a µs; {workers} workers, {runs} runs, \
     {requests} requests a run from 64 clients"
   let ways : List (String × (Setup → IO Result)) :=
-    [("serial", fun s => runShell s { workers := 1 }),
-     ("free", fun s => runShell s { workers }),
+    [("serial", fun s => runCores s 1),
+     ("cores", fun s => runCores s workers),
      ("proto, one run queue", fun s => runFree s workers),
      ("proto, a queue a thread", fun s => runOwned s workers)]
   IO.println "| workload | way | p50 µs | p99 µs | p99 of cheap steps µs | answers/s |"

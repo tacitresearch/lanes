@@ -4,10 +4,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 
-/-! `Lanes.Http.serve` with `K` actors, each a counter: request `n` goes to actor `n % K`, which
-counts it and answers. `benchMany [port] [K] [spin] [io=N] [workers=N]`:
+/-! `Lanes.Http.serveActors` with `K` actors, each a counter: request `n` goes to actor `n % K`,
+which counts it and answers. `benchMany [port] [K] [spin] [cores=N]`:
 each step first mixes a hash `spin` times, to stand for an actor whose step costs something;
-`io` and `workers` as for `benchLanes`. -/
+`cores` as for `benchLanes`. -/
 
 open Lanes Lanes.Http
 
@@ -49,10 +49,8 @@ def main (args : List String) : IO Unit := do
   let actors := max 1 ((positional[1]? >>= String.toNat?).getD 64)
   let work := (positional[2]? >>= String.toNat?).getD 0
   let config : Http.ServerConfig :=
-    { port := port.toUInt16, ioThreads := (option args "io").getD 0 }
-  let runtimeConfig : Runtime.Config :=
-    { workers := (option args "workers").getD 1 }
-  let server ← (Http.serve (many (actors - 1) work) (bridge (actors - 1)) config runtimeConfig).block
+    { port := port.toUInt16, cores := (option args "cores").getD 1 }
+  let server ← Http.serveActors (many (actors - 1) work) (bridge (actors - 1)) config
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait
