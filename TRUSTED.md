@@ -73,7 +73,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 541 lines
+`Lanes/Runtime/IO/Cores.lean`, 574 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -86,7 +86,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A step that sends to another core holds the process's lock shared from its write-back to
     its last post, and a step that stops holds it alone and drains its core's inbox first, so
     `Model.Clear` holds when it commits.
-  - A post that overflows ends the process with status 75: the spec's restart.
+  - A post that overflows, or a push that puts more than `held_max` items in the mailboxes of a
+    core's actors, is told to `onOverflow`, which by default ends the process with status 75:
+    the spec's restart. A handler that returns, or throws, lets the core go on past the bound,
+    outside `Cores.Step`: it is for tests. A core counts its items as it pushes one, takes one
+    whose work consumes it (`Work.consumes`: a start leaves its message), and as a stop drops
+    what its actor's mailbox held (`Commit.dropped`); the count starts at what the boot left,
+    which is checked against `held_max` as the core starts.
   - With `record`, a transition's events are appended to one shared log as it commits. The
     order is a run of the semantics because a core records a step before it posts what the step
     sent, records an input as it drains it, and records a stop under the lock taken alone.
@@ -137,7 +143,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The server on loops
 
 `Lanes/Web/IO/Cores.lean`, 1291 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 131 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 132 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
