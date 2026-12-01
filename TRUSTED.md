@@ -636,8 +636,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 271 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 577 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 275 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 582 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 102 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -671,6 +671,12 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - It takes ids only as `Ids.Supply.take` and `Ids.Supply.refill` say, with as many lanes as
     the pool has connections at most. A `nextval` on a sequence of increment `block` answers a
     value no other caller is given within `block`.
+  - A call whose request the program names `ordered` takes no held id: its ids are of a block
+    fetched for it, and its order (`Handler.Ctx.order`) is the block's first. `nextval` on a
+    sequence with `CACHE 1`, which `prepare` requires, answers each caller a larger value than any
+    it answered before, so a call that began after another committed has the larger order
+    (`Tests/PostgresSequenced.lean`). Without a source of ids such a call is answered
+    `unavailable`.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a
@@ -754,6 +760,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     answered `unavailable` before it is stepped, so it changes nothing and draws no number.
   - `written` is given after each call that committed and is not one of its program's
     queries, so a waiter that reads with queries is not woken by its own reads.
+  - A call's order (`Handler.Ctx.order`) is its number plus one, and a call is numbered at its
+    step, which is also its commit, so a call that began after another committed has the larger.
 - **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
   given and apart at random, calls on loops by its driver and on offload threads.
 
@@ -815,7 +823,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 382 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 386 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`Tests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,
@@ -846,6 +854,10 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     proved of this store): its ids advance `Config.block` at a time, so two lives of n blocks meet
     with a chance of about n · `Config.block` / 256 in 2^43, four times the store in memory's by
     default.
+  - A call whose request the program names `ordered` takes no held id: its ids, and its order,
+    are of a block it takes, and blocks are taken in transactions on the one file, so a call that
+    began after another committed has the larger order. Each such call uses a block, so the chance
+    above counts one block for each, and what was held of a lane is let go.
   - `start` runs the migrations and makes the store's tables in one `BEGIN IMMEDIATE`
     transaction, so instances started at once on one file run each migration once. It reads
     the migrations recorded, with their hashes, in that transaction, and sends what
