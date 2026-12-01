@@ -315,14 +315,16 @@ def contextTests : List (String × Bool) :=
         && Lanes.Postgres.Sql.Sequence.fetched { rows := [[some "0"]] } == none
         && Lanes.Postgres.Sql.Sequence.fetched { rows := [[none]] } == none
         && Lanes.Postgres.Sql.Sequence.fetched { rows := [] } == none),
-    ("ids: a sequence that is missing, of another increment, or that cycles is a difference",
+    ("ids: a sequence that is missing, of another increment, that cycles or whose sessions cache "
+      ++ "values is a difference",
       let diff := Lanes.Postgres.Sql.sequencesDiff [{}]
-      diff [[some "lanes_ids", some "1024", some "false"]] == []
-        && diff [[some "other", some "1", some "false"], [some "lanes_ids", some "1024", some "false"]] == []
+      diff [[some "lanes_ids", some "1024", some "false", some "1"]] == []
+        && diff [[some "other", some "1", some "false", some "1"], [some "lanes_ids", some "1024", some "false", some "1"]] == []
         && diff [] == ["sequence missing: lanes_ids, increment 1024"]
-        && (diff [[some "lanes_ids", some "1", some "false"]]).length == 1
-        && (diff [[some "lanes_ids", some "1024", some "true"]]).length == 1
-        && Lanes.Postgres.Sql.sequencesDiff [] [[some "lanes_ids", some "1", some "false"]] == []) ]
+        && (diff [[some "lanes_ids", some "1", some "false", some "1"]]).length == 1
+        && (diff [[some "lanes_ids", some "1024", some "true", some "1"]]).length == 1
+        && (diff [[some "lanes_ids", some "1024", some "false", some "20"]]).length == 1
+        && Lanes.Postgres.Sql.sequencesDiff [] [[some "lanes_ids", some "1", some "false", some "1"]] == []) ]
 
 def tests : List (String × Bool) :=
   meaningTests ++ sqlTests ++ retryTests ++ countTests ++ modelTests ++ contextTests
