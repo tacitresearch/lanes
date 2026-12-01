@@ -17,11 +17,10 @@ transaction that causes it, and the worker (`Lanes/Db/Worker.lean`) sends it thr
 `Worker.callPort`.
 
 SMTP has no idempotency key: nothing at the server tells an attempt made again from a new
-message, so what is sent once rests on the table, as for SES (`Lanes/Services/Aws/Ses.lean`).
-With `attempts_max := 1` and no period, a job's claim counts its one attempt, and every later
-claim fails the job instead of taking it (`Config.claimed`, `Queue.claim_attempts`): each email
-is sent at most once, and one whose answer is lost is left failed, sent or not. With more
-attempts, `classify` attempts again only what the session knows was not sent (`Smtp.Answer`: a
+message, so what is sent once rests on the table. With `attempts_max := 1` and no period, a
+job's claim counts its one attempt, and every later claim fails the job instead of taking it
+(`Config.claimed`, `Queue.claim_attempts`): each email is sent at most once, and one whose answer
+is lost is left failed, sent or not. With more attempts, `classify` attempts again only what the session knows was not sent (`Smtp.Answer`: a
 `4xx`, the connection before the message's end, TLS) and never an `uncertain` one, so a message
 is sent twice only after an attempt whose answer was lost altogether: the process stopped, or
 the answer found the worker's inbox full, and the lease ran out.

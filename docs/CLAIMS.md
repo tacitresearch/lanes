@@ -175,7 +175,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A request always sent under one idempotency key has at most one effect in every run a model of a service behind keys allows. proved: `Lanes.Idempotent.at_most_once`
 - In the models of services a call is answered at most once, an event delivered at most `maxDeliveries` times, and a get of an object or a cached value answered only with one sent under its key. proved: `Lanes.Rpc.answered_le_called`, `Lanes.Events.deliveries_le`, `Lanes.ObjectStore.read_sent`, `Lanes.Cache.read_sent`
 - The clock adapter gives a time never earlier than one given before, nor than the floor it was started with. trusted: "The clock adapter's handler". tested: `Tests/Clock.lean`
-- A real email service does only what its model allows. Its sends are tested against moto; its bounces, complaints and webhooks only against runs written by hand. trusted: "Models of external services". tested: `oracles/moto/ses.jsonl`, `Tests/Outside.lean`
+- A real email service does only what its model allows. No run is recorded from one (`oracles/README.md`): its sends, bounces, complaints and webhooks are tested against runs written by hand. trusted: "Models of external services". tested: `Tests/Outside.lean`, `Tests/Worker.lean`
 - A real payment service does only what its model allows. No run is recorded from one: the model is tested against a fake Stripe and runs written by hand (issue #411). trusted: "Models of external services". tested: `Tests/Outside.lean`, `Tests/Stripe.lean`
 - limit: The HTTP client makes one request per connection.
 - limit: The payment model's idempotency keys do not expire, and its webhooks stay within `maxDeliveries`.
@@ -183,7 +183,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## The core and the services
 
-- limit: The sign-in presets and AWS's role credentials are clients only, with tests and no model or oracle of their own (`Lanes/Services/README.md`). CloudFront's links are compared with botocore and SQS's calls run against moto (`oracles/README.md`).
+- limit: The sign-in presets and the S3 client's credentials of an AWS role are clients only, with tests and no model or oracle of their own (`Lanes/Services/README.md`).
 - limit: The network and DNS, and standard input and output, have no model.
 - A program that imports neither `Lanes.Services.Sqlite` nor a module of it links no SQLite: SQLite is a library of its own (`LanesSqlite`). tested: `Tests/Sqlite/Binding.lean`
 
@@ -229,18 +229,10 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A `HEAD` answered `404` is no such key, a bucket that is gone included: its answer has no body to say which.
 - A real object store does only what its model allows: a read sees the last write answered, unless a write that timed out, was refused or overlapped it came after. trusted: "Models of external services". tested: `Tests/S3.lean`, `oracles/moto/s3.jsonl`
 - A real store's multipart uploads do only what the model allows. trusted: "Models of external services". tested: `Tests/Multipart.lean`, `Tests/S3Upload.lean`, `oracles/moto/s3-multipart.jsonl`
-- limit: Bodies are whole, in memory. A presigned put cannot bound an upload's size; a form under a policy does.
-- limit: Nothing of S3 is run against AWS. The fake checks signatures with the client's own functions, and moto checks no signature and no policy.
-
-## AWS
-
-- The AWS service never hands out credentials within `skew_ms` of their expiry, nor any that no answer gave. proved: `Aws.Refresh.current_fresh`, `Aws.Refresh.current_answered`. trusts: "The AWS credentials' IO", and a wall clock right to within `skew_ms`
+- The S3 client's provider of a role's credentials never hands out credentials within `skew_ms` of their expiry, nor any that no answer gave. proved: `Lanes.S3.Refresh.current_fresh`, `Lanes.S3.Refresh.current_answered`. trusts: "The AWS credentials' IO", and a wall clock right to within `skew_ms`
 - A link or a form signed with credentials that expire ends no later than they do, and no later than asked. proved: `Lanes.S3.expiryWithin_le`. trusts: the source gives the true expiry and the wall clock is right ("The S3 client's IO")
-- A message sent through SES carries exactly the recipients given, if SES reads the document as `Json.parse` does. proved: `Aws.Ses.toAddresses_json`, `Aws.Ses.json_parse`
-- SES does only what the email model allows. trusted: "Models of external services". tested: `Tests/Aws/Ses.lean`, `oracles/moto/ses.jsonl`
-- limit: SES takes no idempotency key, so each send is a request without one. An email that must be sent once goes through an outbox with one attempt.
-- limit: SQS's calls (`Aws.Sqs`) are data, with no handler.
-- limit: Nothing of AWS is run against AWS: SES and SQS run against moto, CloudFront is compared with botocore, and the metadata service is a fake.
+- limit: Bodies are whole, in memory. A presigned put cannot bound an upload's size; a form under a policy does.
+- limit: Nothing of S3 is run against AWS. The fake checks signatures with the client's own functions, moto checks no signature and no policy, and the metadata service and a container's endpoint are fakes.
 
 ## Anthropic
 
@@ -603,7 +595,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: DER is read with one tag byte, so no tag number past 30, and a time in whole seconds and UTC, as RFC 5280 writes it.
 - limit: DER is read through a list of its bytes, about 24 bytes of memory for each, within `Der.Limits.maxBytes`, 1 MiB unless given.
 - `Der.read?` reads 1 MiB of elements beside one another, of INTEGERs of the limit of 2,049 bytes and of OBJECT IDENTIFIERs of the limit of 64 bytes within 10 s each, and 500,000 elements beside one another on the stack of a module's initialisation; `Der.int?` and `Der.oid?` refuse a content of 1 MiB within 1 s. Measured on a loaded machine: 0.2 s, 0.7 s and 0.9 s for each 1 MiB, 41 ms for the refusals. tested: `Tests/Oracle/Der.lean`
-- limit: `Der.int?` reads an INTEGER of at most 2,049 bytes and `Der.oid?` an OBJECT IDENTIFIER of at most 64, and neither bound can be raised: past them the arithmetic on one number takes time that grows with the square of its length. So `PublicKey.ofSpki?` reads an RSA key of at most 16,384 bits.
+- limit: `Der.int?` reads an INTEGER of at most 2,049 bytes and `Der.oid?` an OBJECT IDENTIFIER of at most 64, and neither bound can be raised: past them the arithmetic on one number takes time that grows with the square of its length.
 - limit: `Der.write` uses stack for each element beside another.
 - RFC 3339 and HTTP dates, IP addresses and CIDR prefixes, URI references and media types read back as printed, as in Go's standard library on generated cases. proved: `Lanes.TimeFormat.parseRfc3339_print`, `Lanes.TimeFormat.parseHttpDate_print`, `Lanes.Ip.parse_print`, `Lanes.Ip.Prefix.parse_print`, `Lanes.Url.parse_print`, `Lanes.MediaType.parse_format`
 - `Path.under` gives the root followed by names that are none of `.`, `..` or empty. proved: `Lanes.Path.under_names`
@@ -644,7 +636,6 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Bound C
 
-- A key is signed with only if its public half, read back from OpenSSL's DER, is a valid RSA or P-256 key. proved: `Lanes.PublicKey.ofSpki?_spki`. trusts: "The signing key". tested: `Tests/Sign.lean`
 - `Bytes.same a b` holds exactly when `a = b`, of the Lean reference. proved: `Lanes.Bytes.same_iff`. trusts: "The C"
 - Bound C computes what its Lean reference computes, on the references and published vectors. trusted: "The C". tested: `Tests/Crypto.lean`
 - ChaCha20-Poly1305 decrypts what it encrypted under the same key, nonce and associated data, and what it encrypts is 16 bytes longer, of the Lean reference. proved: `Lanes.Aead.decrypt_encrypt`, `Lanes.Aead.size_encrypt`. trusts: "Authenticated encryption"
@@ -652,7 +643,6 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - HKDF gives as many bytes as asked, up to 8160, from a pseudorandom key of at least 32, and computes RFC 5869's test cases and Wycheproof's. It is Lean over the bound HMAC-SHA-256. proved: `Lanes.Hkdf.size_expand`. trusts: "The C". tested: `Tests/Hkdf.lean`, `Tests/Wycheproof.lean`
 - Ed25519 signs and checks as RFC 8032's vectors and Wycheproof's say, and X25519 computes RFC 7748's vectors and Wycheproof's. trusted: "Ed25519, X25519 and P-256". tested: `Tests/Curve.lean`, `Tests/Wycheproof.lean`
 - ECDH on P-256 computes RFC 5903's vector and Wycheproof's. A secret key is a number from 1 to the group's order less one, and a public key a point of the curve written in full: the point at infinity, a compressed point and a point off the curve are no key. trusted: "Ed25519, X25519 and P-256". tested: `Tests/Curve.lean`, `Tests/Wycheproof.lean`
-- A signature made with a private key is the one OpenSSL's command and Python's `cryptography` make, ECDSA's as RFC 6979 makes it. trusted: "The signing key". tested: `Tests/Sign.lean`
 - A signature checks under an RSA or P-256 key as the published vectors say, and RSA's check agrees with its Lean reference. trusted: "The signature check". tested: `Tests/Signature.lean`
 - An HTTPS call reaches only a server whose certificate chains to the trust store and is for the name or address called. trusted: "TLS". tested: `Tests/Tls.lean`
 - A response framed by the end of the connection is taken only after the server's `close_notify`. trusted: "TLS". tested: `Tests/Tls.lean`

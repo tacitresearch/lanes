@@ -30,7 +30,6 @@ import Tests.HttpClient
 import Tests.Tls
 import Tests.TlsServer
 import Tests.Signature
-import Tests.Sign
 import Tests.OAuth
 import Tests.ReadRequest
 import Tests.Derive
@@ -130,7 +129,8 @@ import Tests.S3
 import Tests.Multipart
 import Tests.S3Upload
 import Tests.Testing
-import Tests.Aws
+import Tests.S3Refresh
+import Tests.S3Imds
 import Tests.Oidc.Google
 import Tests.Oidc.GitHub
 import Tests.Smtp
@@ -168,7 +168,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "clock" Tests.Clock.live)
     ++ (← safely "http client" Tests.HttpClient.live) ++ (← safely "tls" Tests.Tls.live)
     ++ (← safely "tls server" Tests.TlsServer.live)
-    ++ (← safely "signature" (liftM Tests.Signature.live)) ++ (← safely "sign" (liftM Tests.Sign.live))
+    ++ (← safely "signature" (liftM Tests.Signature.live))
     ++ (← safely "oauth" Tests.OAuth.live)
     ++ (← safely "memos" Tests.Fronted.memoTest)
     ++ (← safely "release" Tests.Release.liveTests) ++ (← safely "jobs worker" Tests.Worker.live)
@@ -212,7 +212,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "database refusals" Tests.PostgresCores.refusals)
     ++ (← safely "stripe" Tests.Stripe.live) ++ (← safely "leases" Tests.Leases.live)
     ++ (← safely "anthropic" Tests.Anthropic.live)
-    ++ (← Checks.live)
+    ++ (← safely "credentials" Checks.Imds.live)
 
 set_option compiler.extract_closed false in
 -- A function, as are the checks it calls, so that a binary that imports their modules does not run them as it starts.
@@ -220,7 +220,7 @@ def pure (_ : Unit) : List (String × Bool) :=
   Tests.Engine.tests ++ Tests.Bank.tests ++ Tests.Json.tests ++ Tests.Html.tests
     ++ Tests.KV.tests ++ Tests.Gate.tests ++ Tests.GatePending.tests ++ Tests.Fronted.tests ++ Tests.Join.tests
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
-    ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests ()
+    ++ Tests.Signature.tests ++ Tests.OAuth.tests ()
     ++ Tests.Fair.tests ++ Tests.Lasso.tests () ++ Tests.Derive.tests ++ Tests.Cbor.tests
     ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.LiveServe.tests ++ Tests.PostgresLiveStore.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
@@ -240,7 +240,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Testing.tests
     ++ Tests.Queue.tests ++ Tests.Reduce.tests ++ Tests.Cache.tests ++ Tests.WallClock.tests ++ Tests.Throttle.tests
     ++ Tests.SharedCache.tests ++ Tests.PublicSuffix.tests
-    ++ Checks.tests () ++ Checks.Google.tests ++ Checks.GitHub.tests
+    ++ Checks.Refresh.tests () ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests
     ++ Tests.Restart.tests ++ Tests.Smtp.tests ++ Tests.Stripe.tests ++ Tests.Anthropic.tests
 
 def main (args : List String) : IO UInt32 := do
