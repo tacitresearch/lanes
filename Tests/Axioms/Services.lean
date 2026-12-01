@@ -315,6 +315,20 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Sql.decodeRow_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.decodeRow_param
 
+-- Lanes.Services.Redis.ConnSound
+
+/-- info: 'Lanes.Redis.Conn.fail_answers' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.fail_answers
+
+/-- info: 'Lanes.Redis.Conn.onValue_reply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.onValue_reply
+
+/-- info: 'Lanes.Redis.Conn.submit_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.submit_sent
+
+/-- info: 'Lanes.Redis.Conn.submit_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.submit_refused
+
 -- Lanes.Services.Redis.RespSound
 
 /-- info: 'Lanes.Redis.Value.read_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -173,9 +173,15 @@ jobs:
         with:
           clean: false
       - uses: ./.github/actions/lean
+      - name: Redis, for the live tests
+        if: matrix.group == 'live'
+        run: |
+          if ! command -v redis-server >/dev/null || ! command -v redis-cli >/dev/null; then
+            sudo apt-get update -q && sudo apt-get install -yq redis-server
+          fi
       - name: Test
         env:
-          LANES_REQUIRE: openssl
+          LANES_REQUIRE: ${{ matrix.group == 'live' && 'openssl,redis' || 'openssl' }}
         run: lake test -- ${{ matrix.group }}
 
   app:
