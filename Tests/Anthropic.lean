@@ -25,7 +25,7 @@ def ask : Request :=
   { model := "claude-opus-5-5", max_tokens := 1024, system := some "Be brief."
     messages := [{ role := .user, content := [.text "Weather in Paris?"] }]
     tools := some [weather], stop_sequences := some ["\n\nHuman:"]
-    metadata := some { user_id := some "user-7" } }
+    metadata := some { user_id := some ⟨"user-7", by decide⟩ } }
 
 def toolTurn : Request :=
   { ask with
@@ -44,6 +44,8 @@ def replyText : String :=
   "{\"id\":\"msg_01\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-opus-5-5\","
     ++ "\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"EqQB\"},"
     ++ "{\"type\":\"text\",\"text\":\"Let me check.\",\"citations\":null},"
+    ++ "{\"type\":\"text\",\"text\":\" Cited.\",\"citations\":[{\"type\":\"char_location\",\"cited_text\":\"x\"}]},"
+    ++ "{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"get_weather\",\"input\":{},\"caller\":{\"type\":\"direct\"}},"
     ++ "{\"type\":\"server_tool_use\",\"id\":\"srvtoolu_1\",\"name\":\"web_search\",\"input\":{\"query\":\"paris\"}},"
     ++ "{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"get_weather\",\"input\":{\"city\":\"Paris\"}}],"
     ++ "\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"stop_details\":null,"
@@ -74,18 +76,28 @@ def jsonTests : List (String × Bool) :=
             cache_read_input_tokens := some 0 })),
     ("anthropic json: a reply's blocks: thinking, text, a block of another type kept whole, a tool's use",
       match (reply?.map (·.content) : Option (List Block)) with
-      | some [.thinking "" "EqQB", .text "Let me check.", .other raw _, .tool_use "toolu_1" "get_weather" input] =>
+      | some [.thinking "" "EqQB", .text "Let me check.", .other _ _, .other _ _, .other raw _,
+          .tool_use "toolu_1" "get_weather" input] =>
         raw.getObjValD "id" == "srvtoolu_1" && input == Json.mkObj [("city", "Paris")]
       | _ => false),
-    ("anthropic json: a block of another type is written back as it came",
+    ("anthropic json: every block of a reply is written back as it came, a null field left out",
+      ((parsed replyText).map fun j => match j.getObjValD "content", reply? with
+        | .arr blocks, some r => r.content.map toJson == blocks.toList.map Json.dropNulls
+        | _, _ => false) == some true),
+    ("anthropic json: a text block with citations and a tool's use with a caller are kept whole, and read as text and as a use",
       match (reply?.map (·.content) : Option (List Block)) with
-      | some [_, _, .other raw h, _] => toJson (Block.other raw h) == raw
+      | some [_, _, cited, called, _, _] =>
+        cited.text? == some " Cited." && called.toolUse? == some ("toolu_2", "get_weather", Json.mkObj [])
       | _ => false),
+    ("anthropic json: a known type that its constructor cannot read is kept whole",
+      ((parsed "{\"type\":\"text\"}").map fun j => match (fromJson? j : Except String Block) with
+        | .ok (.other _ _) => true
+        | _ => false) == some true),
     ("anthropic json: an object without a string type is no block",
-      ["{\"text\":\"x\"}", "{\"type\":7}", "[]", "\"text\""].all fun s =>
+      ["{\"text\":\"x\"}", "{\"type\":7}", "{\"type\":null}", "[]", "\"text\"", "null"].all fun s =>
         ((parsed s).map fun j => (fromJson? j : Except String Block).toOption.isNone) == some true),
     ("anthropic json: a reply's text is its text blocks, in order",
-      reply?.map Reply.text == some "Let me check.") ]
+      reply?.map Reply.text == some "Let me check. Cited.") ]
 
 def sseOf (events : List String) : String :=
   String.join (events.map fun data =>

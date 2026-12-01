@@ -126,7 +126,7 @@ def withInput (b : Block) (input : Json) : Except String Block :=
 /-- Whether a block's input comes as `input_json_delta`: a tool's use or a server tool's. -/
 def takesInput : Block → Bool
   | .tool_use .. => true
-  | .other raw _ => raw.getObjValD "type" == "server_tool_use"
+  | .other raw _ => ["tool_use", "server_tool_use"].contains ((raw.getObjValD "type").getStr?.toOption.getD "")
   | _ => false
 
 def Building.apply (b : Building) (d : Delta) : Building :=

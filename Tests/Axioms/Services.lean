@@ -10,6 +10,9 @@ import Lanes.Services.Sqlite.Attempt
 
 -- Lanes.Services.Anthropic.Messages
 
+/-- info: 'Lanes.Anthropic.Block.written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Block.written
+
 /-- info: 'Lanes.Anthropic.Block.toJson_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Anthropic.Block.toJson_other
 
@@ -330,6 +333,14 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.Postgres.Sql.decodeRow_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.decodeRow_param
+
+-- Lanes.Services.Redis.RespSound
+
+/-- info: 'Lanes.Redis.Value.read_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Value.read_encode
+
+/-- info: 'Lanes.Redis.Value.read_encode_resp2' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Value.read_encode_resp2
 
 -- Lanes.Services.S3.Basic
 /-- info: 'Lanes.S3.expiryWithin_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/

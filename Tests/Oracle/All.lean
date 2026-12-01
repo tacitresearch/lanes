@@ -2,6 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import Tests.Oracle.Anthropic
 import Tests.Oracle.Base32
 import Tests.Oracle.Base64
 import Tests.Oracle.CaseFold
@@ -32,7 +33,6 @@ import Tests.Oracle.RateLimit
 import Tests.Oracle.SigV4
 import Tests.Oracle.Sniff
 import Tests.Oracle.Stripe
-import Tests.Oracle.Anthropic
 import Tests.Oracle.Time
 import Tests.Oracle.Url
 import Tests.Oracle.Utf16
@@ -41,6 +41,7 @@ import Tests.Oracle.WebSocket
 import Tests.Oracle.Xml
 import Tests.Aws.Mail
 import Tests.Aws.CloudFront
+import Tests.Redis.Resp
 import Tests.Oracle.Run
 
 /-! The packages compared with Go, and the replay of their recorded answers for `lake test`. -/
@@ -51,7 +52,7 @@ namespace Tests.Oracle
 def shards : List (List Package) :=
   [[Jose.package, Json.package, WebSocket.package, Cbor.package, RateLimit.package, Url.package,
       Base64.package, Xml.package, Utf16.package],
-    [Message.package, Precis.points, Anthropic.package],
+    [Message.package, Precis.points, Tests.Redis.Resp.package, Anthropic.package],
     [Metrics.package, Checks.CloudFront.package, Libpq.package, Float.package, Multipart.package,
       GeneralCategory.package, MediaType.package, Sniff.package, Time.package, Ip.package],
     [SigV4.package, Compress.package, Stripe.package, NameAddr.Forms.package, Der.package, Cookie.package,

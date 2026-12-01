@@ -36,7 +36,7 @@ structure State where
   no other process gives their ids. -/
   next : Nat
 
-def context (moment : Moment) (n ids : Nat) : Handler.Ctx ids := Ids.context moment (first n) ids
+def context (moment : Moment) (n ids : Nat) : Handler.Ctx ids := { Ids.context moment (first n) ids with order := n + 1 }
 
 variable {Q A : Type}
 
