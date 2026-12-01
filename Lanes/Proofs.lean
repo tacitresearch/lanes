@@ -15,6 +15,7 @@ public import Lanes.Db.Sound
 public import Lanes.Db.ContractSound
 public import Lanes.Db.HotRowsSound
 public import Lanes.Db.HubSound
+public import Lanes.Db.LiveSound
 public import Lanes.Db.JobsSound
 public import Lanes.Db.MemorySound
 public import Lanes.Db.MigrationSound
