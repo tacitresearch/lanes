@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Tests.Direct
 import Tests.Ops
-import Lanes.Testing.Http
 
 /-!
 `Http.Cores.serveRelay` over sockets, with a store made on each core's thread that holds no socket:
@@ -82,7 +81,7 @@ def gated : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Lanes.Testing.served (.backend bridge (backend calls held))
+  let server ← Http.serve (.backend bridge (backend calls held))
       { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 5000 }
         ops := Tests.Ops.opsConfig lines }
   let some port := server.port | return [("cores: the server reports its port", false)]
@@ -133,7 +132,7 @@ def spread : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Lanes.Testing.served (.backend bridge (backend calls held))
+  let server ← Http.serve (.backend bridge (backend calls held))
       { port := 0, cores := 2, ops := Tests.Ops.opsConfig lines }
   let some port := server.port | return [("cores: the server reports its port", false)]
   let mut statuses := []
@@ -168,7 +167,7 @@ def placed : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Lanes.Testing.served (.backend bridge (backend calls held))
+  let server ← Http.serve (.backend bridge (backend calls held))
       { port := 0, cores := 4, connections_max := 6, ops := Tests.Ops.opsConfig lines }
   let some port := server.port | return [("cores: the server reports its port", false)]
   let mut sockets := #[]
@@ -205,7 +204,7 @@ def unstarted : IO (List (String × Bool)) := do
     if seat.index == 1 then throw (IO.userError "no store on core 1")
     return { call := fun _ => pure (), ready := fun _ _ => pure (), tick := pure ()
              wakeAt := pure none, stop := pure () }
-  let started ← (Lanes.Testing.served (.backend bridge failing) { port := 0, cores := 3 }).toBaseIO
+  let started ← (Http.serve (.backend bridge failing) { port := 0, cores := 3 }).toBaseIO
   return [
     ("cores: a server with a core that cannot start throws what the core threw",
       match started with
@@ -216,7 +215,7 @@ def unstarted : IO (List (String × Bool)) := do
 def arrival : IO (List (String × Bool)) := do
   let timed : Bridge (Db.Relay.sig Q A) :=
     { bridge with decode := fun _ r => .error (.text (toString r.arrived_ms)) }
-  let server ← Lanes.Testing.served (.backend timed (backend (← IO.mkRef []) (← IO.Promise.new)))
+  let server ← Http.serve (.backend timed (backend (← IO.mkRef []) (← IO.Promise.new)))
       { port := 0, cores := 1 }
   let some port := server.port | return [("cores: the server reports its port", false)]
   let before ← Log.wallMs
@@ -309,7 +308,7 @@ def stopPiped : IO (List (String × Bool)) := do
     return { store with call := fun c => do
       store.call c
       discard <| IO.wait held.result? }
-  let server ← Lanes.Testing.served (.backend bridge busy) { port := 0, cores := 1 }
+  let server ← Http.serve (.backend bridge busy) { port := 0, cores := 1 }
   let some port := server.port | return [("cores: the server reports its port", false)]
   let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
   untilCalled calls

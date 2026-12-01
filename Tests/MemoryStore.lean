@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Tests.Memory
-import Lanes.Testing.Http
 
 /-!
 The store in memory as `main` chooses it (`Lanes/Web/IO/Memory.lean`): the tables it takes and
@@ -124,16 +123,19 @@ def ids : IO (List (String × Bool)) := do
 def served : IO (List (String × Bool)) := do
   let counts ← Counts.new
   let store ← Memory.Database.new (begin := some at0) (counts := some counts)
-  let .ok loops ← (Http.serve (.program store program asks) { port := 0, cores := 2 }).block
-    | return [("memory store: it is served on loops", false)]
+  let .ok started ← (Http.start store program).block
+    | return [("memory store: the program starts", false)]
+  let loops ← Http.serve (.store started asks) { port := 0, cores := 2 }
   let some onLoops := loops.port | return [("memory store: the server reports its port", false)]
   let addedOnLoops ← get onLoops "add"
   let readOnLoops ← get onLoops "read"
   loops.stop.block
   let .ok calls ← (Db.Store.start store program).block
     | return [("memory store: the program starts again for offload threads", false)]
-  let offloaded ← Lanes.Testing.served (.calls calls (.error "the test asks for offload threads") asks (WebStore.metrics store))
-      { port := 0, cores := 1 }
+  let onOffload : Http.Started program :=
+    { calls, metrics := WebStore.metrics store
+      serve := Cores.serveCalls calls (.error "the test asks for offload threads") }
+  let offloaded ← Http.serve (.store onOffload asks) { port := 0, cores := 1 }
   let some onThreads := offloaded.port | return [("memory store: the server reports its port", false)]
   let addedOnThreads ← get onThreads "add"
   let tally := (← counts.read).get "add"
@@ -148,8 +150,9 @@ def served : IO (List (String × Bool)) := do
     tick := pure ()
     wakeAt := pure none
     stop := pure () }
-  let driven ← Lanes.Testing.served (.calls calls (.ok { backend := recording }) asks)
-      { port := 0, cores := 1 }
+  let byDriver : Http.Started program :=
+    { calls, metrics := pure [], serve := Cores.serveCalls calls (.ok { backend := recording }) }
+  let driven ← Http.serve (.store byDriver asks) { port := 0, cores := 1 }
   let some onDriver := driven.port | return [("memory store: the server reports its port", false)]
   discard <| get onDriver "add"
   driven.stop.block

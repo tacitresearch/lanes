@@ -191,9 +191,9 @@ def countedOnce (answers : List (Nat × String)) (before adds : Nat) : Bool :=
 def served : IO (List (String × Bool)) := do
   let counts ← Counts.new
   let store ← Sqlite.Database.open ":memory:" (counts := some counts)
-  let .ok running ← (Http.serve (.program store program asks)
-      { port := 0, cores := 2, offloadThreads := 2 }).block
-    | return [("sqlite store: it is served", false)]
+  let .ok started ← (Http.start store program).block
+    | return [("sqlite store: the program starts", false)]
+  let running ← Http.serve (.store started asks) { port := 0, cores := 2, offloadThreads := 2 }
   let some port := running.port | return [("sqlite store: the server reports its port", false)]
   let added ← get port "add"
   let read ← get port "read"
@@ -216,8 +216,8 @@ def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
   let counts ← Counts.new
   let store ← Sqlite.Database.open path [("0001_counts.sql", migration Tests.Contract.counts.table)]
     (counts := some counts) (cfg := cfg)
-  match ← (Http.serve (.program store program asks) config).block with
-  | .ok running => return some (path, counts, running)
+  match ← (Http.start store program).block with
+  | .ok started => return some (path, counts, ← Http.serve (.store started asks) config)
   | .error _ => return none
 
 /-- On loops, a call that meets another writer's lock is tried again once its backoff has

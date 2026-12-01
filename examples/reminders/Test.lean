@@ -140,7 +140,7 @@ def live : IO (List (String × Bool)) := do
 where
   flow (pg : Postgres.Client.Config) (migrations : List (String × String))
       (provider : Testing.OAuth.Fake) : Async (List (String × Bool)) := do
-    let service ← Testing.served (.actors (Server.system notify) notifyBridge) { port := 0 }
+    let service ← Http.serve (.actors (Server.system notify) notifyBridge) { port := 0 }
     let some notifyPort := service.port | return [("the notification service reports its port", false)]
     let d := deployment notifyPort provider
     let first ← Serve.start (← database pg migrations) d

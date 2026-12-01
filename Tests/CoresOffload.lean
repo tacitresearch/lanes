@@ -3,7 +3,6 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Tests.CoresLive
-import Lanes.Testing.Http
 
 /-!
 `Http.Cores.serveRelay` with `arrive`, work a request needs in IO before it enters, which runs off its
@@ -39,7 +38,7 @@ def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (offload_max : Nat)
     (tick_ms : Nat := 25) (cores : Nat := 1) (requestTimeout_ms : Nat := 5000)
     (calls : Option (IO.Ref (List Q)) := none) (offloadThreads : Nat := 8)
     (gate : Option (IO.Promise Unit) := none) : IO Running := do
-  Lanes.Testing.served (.backend bridge (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new)))
+  Http.serve (.backend bridge (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new)))
       { port := 0, cores, offload_max, offloadThreads, tick_ms, gate := { requestTimeout_ms }, arrive := some (arrive held started (← gate.getDM IO.Promise.new)) }
 
 def untilStarted (started : IO.Ref Nat) (n : Nat) : IO Bool := do

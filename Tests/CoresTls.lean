@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Tests.CoresLive
 import Tests.TlsServer
-import Lanes.Testing.Http
 
 /-!
 `Http.Cores.serveRelay` with `ServerConfig.tls`, with the certificates of `Tests/TlsServer.lean`: HTTPS
@@ -20,7 +19,7 @@ namespace Tests.CoresTls
 open Lanes Lanes.Http Std Std.Async Tests.Live Tests.TlsServer Tests.Direct
 
 def serveTls (tls : TlsConfig) : IO Running := do
-  Lanes.Testing.served (.backend bridge (Tests.CoresLive.backend (← IO.mkRef []) (← IO.Promise.new)))
+  Http.serve (.backend bridge (Tests.CoresLive.backend (← IO.mkRef []) (← IO.Promise.new)))
       { port := 0, cores := 2, tls := some tls }
 
 /-- The answer of the store to `abort`, as `Tests.Direct.bridge` gives it. -/

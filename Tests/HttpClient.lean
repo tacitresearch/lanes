@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Tests.Gate
-import Lanes.Testing.Http
 
 /-!
 The HTTP client adapter: the wire format as pure functions, a caller model-checked against what
@@ -650,7 +649,7 @@ def piecesTest : Async (List (String × Bool)) := do
     | _, _ => false)]
 
 def live : Async (List (String × Bool)) := do
-  let server ← Lanes.Testing.served (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
       { port := 0 }
   let some tcpPort := server.port | return [("http client: the server reports its port", false)]
   let reported ← IO.mkRef #[]

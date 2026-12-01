@@ -31,7 +31,7 @@ root = "LanesMany"
 name = "benchMixed"
 root = "Mixed"
 
-# `Http.App.calls` on `Postgres.Database`: each request is one transaction of the typed store on PostgreSQL.
+# `Http.App.store` on `Postgres.Database`: each request is one transaction of the typed store on PostgreSQL.
 [[lean_exe]]
 name = "benchDb"
 root = "LanesDb"

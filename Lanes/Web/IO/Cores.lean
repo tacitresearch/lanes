@@ -1276,25 +1276,22 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
         Std.Async.sleep 10
         event := .tick (← IO.monoMsNow) (← inFlight) }
 
-/-- An application, as `serve` serves it: what stands behind each core's gate, made by one
-constructor for each kind (`App.actors`, `App.program`, `App.hotRows`, `App.calls`,
-`App.backend`, `App.hotBackend`), each with the options of its kind. -/
+/-- An application, as `serve` serves it: what stands behind each core's gate. An application is
+one of two owners of state: a system of actors (`App.actors`) or a program over a store, started
+first (`App.store`). `App.backend` and `App.hotBackend` give a driver of one's own. -/
 structure App where
   /-- Its calls go through hot rows. -/
   hot : Bool := false
-  /-- Start what it needs and serve on loops; or the problems that stop it. -/
-  start : ServerConfig → Std.Async.Async (Except (List String) Running)
+  /-- Serve on loops. -/
+  start : ServerConfig → IO Running
 
-/-- Serve `app` on loops, a core each, and say on standard error where (`Ops.startNotice`); or
-the problems that stop it, such as a store that refuses its program. Returns once every core has
-started and the port is listened on, and throws if a core could not start. -/
-def serve (app : App) (config : ServerConfig := {}) :
-    Std.Async.Async (Except (List String) Running) := do
-  match ← app.start config with
-  | .error problems => return .error problems
-  | .ok running =>
-    IO.eprintln (Ops.startNotice running.cores app.hot running.offloaded)
-    return .ok running
+/-- Serve `app` on loops, a core each, and say on standard error where (`Ops.startNotice`).
+Returns once every core has started and the port is listened on, and throws if a core could not
+start. -/
+def serve (app : App) (config : ServerConfig := {}) : IO Running := do
+  let running ← app.start config
+  IO.eprintln (Ops.startNotice running.cores app.hot running.offloaded)
+  return running
 
 /-- Serve an application whose logic is a handler on loops, each core running the relay's calls on
 the store `backend` makes for it: a driver of one's own, as tests give. `bridge` reads and writes
@@ -1308,6 +1305,6 @@ def Cores.serveRelay {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Brid
 `backend` makes for it (`Cores.serveRelay`). -/
 def App.backend {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
     (backend : Cores.Backend Q A) : App where
-  start config := return .ok (← Cores.serveRelay bridge backend config)
+  start := Cores.serveRelay bridge backend
 
 end Lanes.Http

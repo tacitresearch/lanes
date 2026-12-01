@@ -4,7 +4,7 @@ import Shop.Web
 # Serving the shop
 
 The shop's requests behind the gate, each one's transaction run on the store `main` chose
-(`Http.App.calls`), and the worker of the outbox beside it (`Db.Worker.start`), whose
+(`Http.App.store`), and the worker of the outbox beside it (`Db.Worker.start`), whose
 attempts are payments at Stripe (`Stripe.perform`): the payment `Config.create` makes of the
 charge, under the shop's name and the job's run, the same at every attempt (rule 3.4), cut off
 at the attempt's deadline, and not sent once the order is `Config.key_ms` old. This file only
@@ -37,16 +37,12 @@ def nowSeconds : IO Nat :=
 store gives. -/
 def start {S : Type} [WebStore S] (store : S) (d : Deployment) :
     Async (Except (List String) Running) := do
-  let calls ← match ← Db.Store.start store (program d.config) with
-    | .ok calls => pure calls
+  let started ← match ← Http.start store (program d.config) with
+    | .ok started => pure started
     | .error problems => return .error problems
-  let app : App := .calls calls (WebStore.loops store (program d.config)) (Web.bridge d.config d.web)
-    (WebStore.metrics store)
-  let server ← match ← serve app
-      { d.server with arrive := some fun r => return .ok (Web.stamp (← nowSeconds) r) } with
-    | .ok server => pure server
-    | .error problems => return .error problems
-  let worker ← Db.Worker.start d.config.worker charges calls rfl
+  let server ← serve (.store started (Web.bridge d.config d.web))
+    { d.server with arrive := some fun r => return .ok (Web.stamp (← nowSeconds) r) }
+  let worker ← Db.Worker.start d.config.worker charges started.calls rfl
     (Stripe.perform d.config.create (·.placed_ms.toNatClampNeg) d.stripe d.config.name d.config.key_ms
       d.http) d.poll_ms
   return .ok { port := server.port, stop := do worker.stop; server.stop

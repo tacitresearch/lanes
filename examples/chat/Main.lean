@@ -20,8 +20,7 @@ def serve (args : List String) (calls : Calls program) (wait : Nat → Async Boo
     | none => pure false
   let app : Http.App := .actors (system {}) bridge
     { upgrade := some ws.upgrade, onOutput := wired.onOutput, onStart := (offer.set <| some ·) }
-  let .ok server ← (Http.serve app (serverConfig port.toUInt16)).block
-    | throw (IO.userError "chat: not started")
+  let server ← Http.serve app (serverConfig port.toUInt16)
   IO.println s!"chat listening on http://127.0.0.1:{server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait

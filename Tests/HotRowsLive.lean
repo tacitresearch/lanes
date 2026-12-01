@@ -6,7 +6,6 @@ import Lanes
 import Lanes.Services.Postgres
 import Tests.HotRows
 import Tests.PostgresCores
-import Lanes.Testing.Http
 
 /-! Hot rows served (`Lanes/Web/IO/HotRows.lean`) on loops, live. -/
 
@@ -54,7 +53,7 @@ def holding (log : IO.Ref (Array (Nat × Nat × Bool))) : Cores.Backend (List As
 
 def onHolding (waiting_max : Nat) : IO (Array (Nat × Nat × Bool) × List (Nat × String)) := do
   let log ← IO.mkRef #[]
-  let server ← Lanes.Testing.served (.hotBackend (hot waiting_max) (holding log) asks)
+  let server ← Http.serve (.hotBackend (hot waiting_max) (holding log) asks)
       { port := 0, cores := 2, gate := { requestTimeout_ms := 5000 } }
   let some port := server.port | return (#[], [])
   let answers ← burst port 16 10
@@ -80,9 +79,9 @@ instance {S : Type} [WebStore S] : WebStore (Undriven S) where
 
 def onStore {S : Type} [WebStore S] (store : S) (cores : Nat) (waiting_max : Nat := 8192) :
     IO (Option ((Nat × Bool) × List (Nat × String) × (Nat × String))) := do
-  let .ok server ← (Http.serve (.hotRows store program (hot waiting_max) asks)
-      { port := 0, cores, gate := { requestTimeout_ms := 5000 } }).block
-    | return none
+  let .ok started ← (Http.startHot store program (hot waiting_max)).block | return none
+  let server ← Http.serve (.store started asks)
+    { port := 0, cores, gate := { requestTimeout_ms := 5000 } }
   let some port := server.port | return none
   let answers ← burst port 16 20
   let count ← get port "count"

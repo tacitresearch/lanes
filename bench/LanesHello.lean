@@ -26,8 +26,7 @@ def main (args : List String) : IO Unit := do
   let port := (positional.head? >>= String.toNat?).getD 8093
   let config : Http.ServerConfig :=
     { port := port.toUInt16, cores := (option args "cores").getD 1 }
-  let .ok server ← (Http.serve (.actors (Server.system hello) bridge) config).block
-    | throw (IO.userError "benchLanes: not started")
+  let server ← Http.serve (.actors (Server.system hello) bridge) config
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait

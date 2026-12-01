@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Tests.Gate
-import Lanes.Testing.Http
 
 /-!
 Compression (`Lanes/Lib/Compress/`, `Lanes/Web/Http/Compress.lean`): the checksums against their
@@ -135,7 +134,7 @@ def bigBridge : Bridge Tests.Gate.echoSig where
 
 /-- A server that compresses, and the client that reads it. -/
 def live : IO (List (String × Bool)) := do
-  let server ← Lanes.Testing.served (.actors (Server.system Tests.Gate.echo) bigBridge)
+  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) bigBridge)
       { port := 0, compression := some {} }
   let some port := server.port | return [("compress: the server reports its port", false)]
   let raw ← Client.fetch port

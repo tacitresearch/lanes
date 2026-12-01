@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Tests.Web
 import Tests.Fixtures.BankWeb
-import Lanes.Testing.Http
 
 /-!
 Reads answered from the state (`Http.View`): the cores' peeks; the bank's balances and their
@@ -127,7 +126,7 @@ def trapped : Bridge (sig Acct) :=
 
 /-- Balances and totals over a socket on two loops, the accounts on both cores. -/
 def loopsSocketTest : Async (List (String × Bool)) := do
-  let running ← Lanes.Testing.served (.actors bankSys trapped { home := fun a => a.val, view := view })
+  let running ← Http.serve (.actors bankSys trapped { home := fun a => a.val, view := view })
       { port := 0, cores := 2 }
   let some port := running.port | return [("reads on loops: the server reports its port", false)]
   let before ← fetch port "/accounts/0"
@@ -190,7 +189,7 @@ def loopsDeadlineTest : Async (List (String × Bool)) := do
   let onOutput : Told → BaseIO Unit
     | .stalled => IO.sleep 800
     | .done _ _ => pure ()
-  let running ← Lanes.Testing.served (.actors counterSys counterBridge { home := fun _ => 0, onOutput := onOutput, view := countView })
+  let running ← Http.serve (.actors counterSys counterBridge { home := fun _ => 0, onOutput := onOutput, view := countView })
       { port := 0, cores := 2, reads := { requestTimeout_ms := 50, maxPending := 2 } }
   let some port := running.port | return [("reads on loops: the server reports its port", false)]
   let added ← fetch port "/add" (method := "POST")

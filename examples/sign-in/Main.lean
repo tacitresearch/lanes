@@ -48,9 +48,8 @@ def main (args : List String) : IO Unit := do
     match ← signIn.arrive r with
     | .ok r => return .ok (stamp ((← Log.wallMs) / 1000) r)
     | .error answer => return .error answer
-  let .ok server ← (Http.serve (.actors (Server.system (service settings)) (bridge settings origin))
-      { port := port.toUInt16, arrive := some arrive }).block
-    | throw (IO.userError "signIn: not started")
+  let server ← Http.serve (.actors (Server.system (service settings)) (bridge settings origin))
+      { port := port.toUInt16, arrive := some arrive }
   IO.println s!"signIn listening on http://127.0.0.1:{server.port.getD 0}, signing in with \
     {", ".intercalate (providers.map (·.1.name))}"
   (← IO.getStdout).flush

@@ -111,6 +111,6 @@ private def run (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (config 
 names: `bridge` turns a request into an input, and an output into a response. -/
 def App.actors (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (opts : App.Actors sys := {}) :
     App where
-  start config := return .ok (← run sys bridge config opts)
+  start config := run sys bridge config opts
 
 end Lanes.Http

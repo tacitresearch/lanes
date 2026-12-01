@@ -6,7 +6,6 @@ import Lanes
 import Tests.Live
 import Tests.Web
 import Tests.Fixtures.Upload
-import Lanes.Testing.Http
 
 /-!
 A system with actors of its own served on loops (`Http.App.actors`): the bank of
@@ -29,7 +28,7 @@ def balance (port : UInt16) (k : Nat) : Async (Option Nat) := do
 /-- Transfers among three accounts on several cores, many at once over separate connections:
 every request is answered `200`, and the balances keep their sum. -/
 def transfers : Async (List (String × Bool)) := do
-  let running ← Lanes.Testing.served (.actors bank Tests.Fixtures.BankWeb.bridge { home := fun k => k.val + 1 })
+  let running ← Http.serve (.actors bank Tests.Fixtures.BankWeb.bridge { home := fun k => k.val + 1 })
       { port := 0, cores := 4 }
   let some port := running.port | return [("actors on loops: the server reports its port", false)]
   let moves := (List.range 60).map fun n =>
@@ -48,7 +47,7 @@ def transfers : Async (List (String × Bool)) := do
 
 /-- A balance read comes back from the account's core to the request's, on each core. -/
 def reads : Async (List (String × Bool)) := do
-  let running ← Lanes.Testing.served (.actors bank Tests.Fixtures.BankWeb.bridge { home := fun k => k.val })
+  let running ← Http.serve (.actors bank Tests.Fixtures.BankWeb.bridge { home := fun k => k.val })
       { port := 0, cores := 3 }
   let some port := running.port | return [("actors on loops: the server reports its port", false)]
   let answers ← Tests.Live.within 60000 ((List.range 12).mapM fun n => balance port (n % 3))
@@ -60,7 +59,7 @@ def reads : Async (List (String × Bool)) := do
 /-- With no room in another core's mailbox, a request whose account lives there is answered
 `503`; one on the account's own core is not refused. -/
 def refusals : Async (List (String × Bool)) := do
-  let running ← Lanes.Testing.served (.actors bank Tests.Fixtures.BankWeb.bridge { cores := { inbox_max := 0 }, home := fun _ => 1 })
+  let running ← Http.serve (.actors bank Tests.Fixtures.BankWeb.bridge { cores := { inbox_max := 0 }, home := fun _ => 1 })
       { port := 0, cores := 2 }
   let some port := running.port | return [("actors on loops: the server reports its port", false)]
   let answers ← Tests.Live.within 60000
@@ -76,7 +75,7 @@ open Tests.Fixtures.Upload in
 upload in pieces is answered with its size and checksum, and a streamed response the bridge
 answers is read whole. -/
 def uploads : Async (List (String × Bool)) := do
-  let running ← Lanes.Testing.served (.actors system bridge { home := fun _ => 1 })
+  let running ← Http.serve (.actors system bridge { home := fun _ => 1 })
       { port := 0, cores := 2, streams := some streams, piece_max := 1000, poll_ms := 10 }
   let some port := running.port | return [("actors on loops: the server reports its port", false)]
   let text := String.ofList ((List.range 100000).map fun k => Char.ofNat (97 + k % 26))
@@ -124,7 +123,7 @@ def tickBridge : Bridge tickSig where
 /-- A stream whose head and pulls an actor of the other core answers: each part comes back to
 the connection's core, and the stream is read whole. -/
 def ticks : Async (List (String × Bool)) := do
-  let running ← Lanes.Testing.served (.actors (Server.system ticker) tickBridge { home := fun _ => 1 })
+  let running ← Http.serve (.actors (Server.system ticker) tickBridge { home := fun _ => 1 })
       { port := 0, cores := 2, streams := some (·.path == ["ticks"]), poll_ms := 10 }
   let some port := running.port | return [("actors on loops: the server reports its port", false)]
   let answers ← Tests.Live.within 60000 ((List.range 4).mapM fun _ => Tests.Web.fetch port "/ticks")
@@ -139,7 +138,7 @@ open Tests.Fixtures.Upload in
 finish with their checksums, or are refused `503` at their head: a piece another core refuses is
 answered `503`, and its connection offers it again. -/
 def crowded : Async (List (String × Bool)) := do
-  let running ← Lanes.Testing.served (.actors system bridge { cores := { inbox_max := 1 }, home := fun _ => 1 })
+  let running ← Http.serve (.actors system bridge { cores := { inbox_max := 1 }, home := fun _ => 1 })
       { port := 0, cores := 2, streams := some streams, piece_max := 1000, poll_ms := 5 }
   let some port := running.port | return [("actors on loops: the server reports its port", false)]
   let text := String.ofList ((List.range 20000).map fun k => Char.ofNat (97 + k % 26))

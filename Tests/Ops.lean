@@ -7,7 +7,6 @@ import Tests.Web
 import Tests.Fronted
 import Tests.Live
 import Tests.Log
-import Lanes.Testing.Http
 
 /-!
 Metrics, health and the access log. The rendering against text checked by hand; who may read the
@@ -191,7 +190,7 @@ def status (response : String) : String :=
 /-- Readiness, metrics and the access log of a server with all of it on. -/
 def readyTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← Lanes.Testing.served (.actors (Server.system Tests.Fronted.desk) Tests.Fronted.bridge)
+  let server ← Http.serve (.actors (Server.system Tests.Fronted.desk) Tests.Fronted.bridge)
       { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let alive ← Tests.Web.fetch port "/healthz"
@@ -275,7 +274,7 @@ def hiddenTest : Async (List (String × Bool)) := do
 /-- Request ids, and what the log leaves out. -/
 def logTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← Lanes.Testing.served (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
       { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let given ← Tests.Web.fetch port "/videos/42?secret=s3"
@@ -309,7 +308,7 @@ def logTest : Async (List (String × Bool)) := do
 response carries the date. -/
 def refusalTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← Lanes.Testing.served (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
       { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let refused ← Tests.Web.fetch port "/a b"
@@ -326,7 +325,7 @@ def refusalTest : Async (List (String × Bool)) := do
 /-- One connection beyond the bound is closed and counted. -/
 def refusedTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← Lanes.Testing.served (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
       { port := 0, connections_max := 1, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let held ← TCP.Socket.Client.mk
@@ -356,7 +355,7 @@ def inputsTest : Async (List (String × Bool)) := do
     let arrive : Request → IO (Except Response Request) := fun r => do
       seen.modify (·.push { r with arrived_ms := 0 })
       return .ok r
-    let server ← Lanes.Testing.served (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+    let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
         { port := 0, ops, arrive := some arrive }
     let port := server.port.getD 0
     let mut page := ""

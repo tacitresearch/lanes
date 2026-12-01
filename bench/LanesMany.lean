@@ -50,8 +50,7 @@ def main (args : List String) : IO Unit := do
   let work := (positional[2]? >>= String.toNat?).getD 0
   let config : Http.ServerConfig :=
     { port := port.toUInt16, cores := (option args "cores").getD 1 }
-  let .ok server ← (Http.serve (.actors (many (actors - 1) work) (bridge (actors - 1))) config).block
-    | throw (IO.userError "benchMany: not started")
+  let server ← Http.serve (.actors (many (actors - 1) work) (bridge (actors - 1))) config
   IO.println s!"listening on {server.port.getD 0}"
   (← IO.getStdout).flush
   Lanes.block server.wait

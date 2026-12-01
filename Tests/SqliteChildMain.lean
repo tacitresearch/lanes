@@ -19,11 +19,12 @@ def main : List String → IO UInt32
     let migration := String.intercalate ";\n" (Sqlite.Sql.create Tests.Contract.counts.table) ++ ";\n"
     let store ← Sqlite.Database.open path [("0001_counts.sql", migration)]
     let config : ServerConfig := { port := 0, cores := 2, offloadThreads := 2 }
-    match ← (Http.serve (.program store Tests.MemoryStore.program Tests.MemoryStore.asks) config).block with
+    match ← (Http.start store Tests.MemoryStore.program).block with
     | .error problems =>
       IO.eprintln s!"lanesSqliteChild: not started: {problems}"
       return 1
-    | .ok running =>
+    | .ok started =>
+      let running ← Http.serve (.store started Tests.MemoryStore.asks) config
       let out ← IO.getStdout
       out.putStrLn s!"listening {running.port.getD 0}"
       out.flush

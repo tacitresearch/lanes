@@ -10,7 +10,7 @@ import Lanes.Services.Postgres
 `LANES_POSTGRES=host:port`. `GET /hot/<k>` adds one to key `k`'s counter and answers its new
 value. Every transaction is `SERIALIZABLE`.
 
-- `impl=loops`: the handler on loops (`Http.App.calls` on `Postgres.Database`), a `get` and an
+- `impl=loops`: the handler on loops (`Http.App.store` on `Postgres.Database`), a `get` and an
   `upsert`.
 - `impl=offload`: the same handler on loops, each call on an offload thread
   (`Http.Cores.offloaded`, `Driver.call`).
@@ -21,7 +21,7 @@ value. Every transaction is `SERIALIZABLE`.
   its own, which `default_transaction_isolation` makes `SERIALIZABLE`; each reply also says the
   transaction's isolation, and a reply that is not `serializable` fails the request. With
   `lane=1` it runs in a lane, and with `batch=N` one statement adds the batch's count.
-- `impl=hot`: the library's hot rows (`Http.App.hotRows` on `Postgres.Database`), on loops: a
+- `impl=hot`: the library's hot rows (`Http.startHot` on `Postgres.Database`), on loops: a
   key's calls one at a time on the core that owns the key, up to `batch=N` queued calls in one
   transaction, each in turn or with `merge=1` by `HotCount.merge`, `hotwaiting=N` queued at most.
 
@@ -215,9 +215,10 @@ def main (args : List String) : IO UInt32 := do
         { pool, attempts_max := store.attempts_max, backoff_ms := store.backoff_ms
           backoffMax_ms := store.backoffMax_ms }
       let program : Program Request Int64 := { schema := [benchCounts.table], handler }
-      match ← (Http.serve (.calls { call := store.call } (db.loops program) bridge) config).block with
-      | .ok running => pure running
-      | .error problems => throw (IO.userError s!"benchHot: {problems}")
+      let calls : Calls program := { call := store.call }
+      let started : Http.Started program :=
+        { calls, metrics := pure [], serve := Http.Cores.serveCalls calls (db.loops program) }
+      Http.serve (.store started bridge) config
     | "offload" => onOffload store.call
     | "lane" => onOffload (lane.call laneRun)
     | "inc" =>
@@ -233,8 +234,8 @@ def main (args : List String) : IO UInt32 := do
           merge := if args.contains "merge=1" then merge else {}
           bounds := { batch_max, batch_pos := Nat.lt_of_lt_of_le Nat.zero_lt_one (Nat.le_max_left _ _)
                       waiting_max := (option args "hotwaiting").getD 8192 } }
-      match ← (Http.serve (.hotRows db program hot bridge) config).block with
-      | .ok running => pure running
+      match ← (Http.startHot db program hot).block with
+      | .ok started => Http.serve (.store started bridge) config
       | .error problems => throw (IO.userError s!"benchHot: {problems}")
     | other => throw (IO.userError s!"benchHot: impl={other}")
   IO.println s!"listening on {server.port.getD 0}"

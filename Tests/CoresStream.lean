@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Tests.CoresLive
-import Lanes.Testing.Http
 
 /-!
 Requests that stream, served on a core's loop (`Http.Cores.serveRelay`): a stream of events whose
@@ -84,7 +83,7 @@ def hooked : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
   held.resolve ()
-  let server ← Lanes.Testing.served (.backend answering (backend calls held))
+  let server ← Http.serve (.backend answering (backend calls held))
       { config with pulled := some hook }
   let some port := server.port | return [("cores stream: the server reports its port", false)]
   let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
@@ -101,7 +100,7 @@ def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
   held.resolve ()
-  let server ← Lanes.Testing.served (.backend answering (backend calls held)) config
+  let server ← Http.serve (.backend answering (backend calls held)) config
   let some port := server.port | return [("cores stream: the server reports its port", false)]
   let before ← Log.wallMs
   let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
