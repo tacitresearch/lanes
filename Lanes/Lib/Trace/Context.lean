@@ -6,13 +6,7 @@ module
 
 public import Lanes.Lib.Encoding.Digits
 
-/-!
-W3C Trace Context: the `traceparent` and `tracestate` headers, read once at the edge into typed
-ids and written back. `Parent.parse?` reads a `traceparent` as OpenTelemetry's propagator does,
-and what `Parent.render` writes reads back (`Parent.parse?_render`). `State.parse` reads a
-`tracestate`, as no members when it is not well formed, and what `State.render` writes reads back
-(`State.parse?_render`).
--/
+/-! W3C Trace Context's `traceparent` and `tracestate`, read into typed ids and written back. -/
 
 @[expose] public section
 
@@ -38,27 +32,30 @@ instance : Repr TraceId where
 instance : Repr SpanId where
   reprPrec s _ := s!"<span {String.ofList (Digits.fixed 16 16 s.val)}>"
 
-/-- An id from random bytes, big-endian; `none` when they are all zero. -/
+def bigEndian (bytes : ByteArray) : Nat := bytes.data.foldl (fun n b => 256 * n + b.toNat) 0
+
+/-- An id of exactly 16 bytes, big-endian; `none` for another length or all zeros. -/
 def TraceId.ofBytes? (bytes : ByteArray) : Option TraceId :=
-  let n := bytes.data.foldl (fun n b => 256 * n + b.toNat) 0 % 2 ^ 128
-  if h : 0 < n then some ⟨n, Nat.mod_lt _ (by decide), h⟩ else none
+  if h : bytes.size = 16 ∧ 0 < bigEndian bytes ∧ bigEndian bytes < 2 ^ 128 then
+    some ⟨bigEndian bytes, h.2.2, h.2.1⟩
+  else none
 
+/-- An id of exactly 8 bytes. -/
 def SpanId.ofBytes? (bytes : ByteArray) : Option SpanId :=
-  let n := bytes.data.foldl (fun n b => 256 * n + b.toNat) 0 % 2 ^ 64
-  if h : 0 < n then some ⟨n, Nat.mod_lt _ (by decide), h⟩ else none
+  if h : bytes.size = 8 ∧ 0 < bigEndian bytes ∧ bigEndian bytes < 2 ^ 64 then
+    some ⟨bigEndian bytes, h.2.2, h.2.1⟩
+  else none
 
-/-- What a `traceparent` names: the trace, the span of the caller, and its flags. -/
 structure Parent where
   trace : TraceId
   span : SpanId
   /-- Bit 0 is `sampled`. -/
-  flags : UInt8 := 1
+  flags : UInt8
   deriving DecidableEq, Repr
 
 def Parent.sampled (p : Parent) : Bool :=
   p.flags &&& 1 == 1
 
-/-- `n` in `width` lowercase hex digits. -/
 def hexOf (width n : Nat) : List Char := Digits.fixed 16 width n
 
 /-- Lowercase hex digits only, so that a value has one spelling. -/
@@ -84,7 +81,6 @@ def blank (c : Char) : Bool := c == ' ' || c == '\t'
 
 def trimRight (cs : List Char) : List Char := (cs.reverse.dropWhile blank).reverse
 
-/-- Without the blanks at either end. -/
 def trim (cs : List Char) : List Char := trimRight (cs.dropWhile blank)
 
 /-! ## `traceparent` -/
@@ -166,7 +162,6 @@ theorem trim_chars (p : Parent) : trim p.chars = p.chars := by
     simp [chars, hl]
   rw [this, List.dropWhile_cons_of_neg (by simp [hlast]), ← this, List.reverse_reverse]
 
-/-- What `render` writes reads back. -/
 theorem parse?_render (p : Parent) : parse? p.render = some p := by
   have : p.render.length ≤ maxLength := by
     have h : p.chars.length = 55 := by simp [chars, length_hexOf]
@@ -219,7 +214,6 @@ structure Member where
 instance : Repr Member where
   reprPrec m _ := s!"<{m.key}={m.value}>"
 
-/-- At most 32 members, no key twice. -/
 def maxMembers : Nat := 32
 
 end State
@@ -232,7 +226,6 @@ structure State where
 
 namespace State
 
-/-- The pieces between the commas. -/
 def pieces : List Char → List (List Char)
   | [] => [[]]
   | c :: cs =>
@@ -251,7 +244,6 @@ def member? (cs : List Char) : Option Member :=
     else none
   | _ => none
 
-/-- Each member without the blanks around it; an empty member is skipped. -/
 def members? (cs : List Char) : Option (List Member) :=
   (((pieces cs).map trim).filter (!·.isEmpty)).mapM member?
 
@@ -340,7 +332,6 @@ private theorem chars_ne {c : Char} (h : (lcAlpha c || digit c) = true ∨ keyCh
   · exact ⟨(lead_ne h).1, (lead_ne h).2.1⟩
   · exact ⟨(keyChar_ne h).1, (keyChar_ne h).2.1⟩
 
-/-- A key holds no `,` or `=` and does not start with a blank. -/
 private theorem key_chars {cs : List Char} (h : keyValid cs = true) :
     (∀ c ∈ cs, c ≠ ',' ∧ c ≠ '=') ∧ ∃ c rest, cs = c :: rest ∧ blank c = false := by
   unfold keyValid at h
@@ -374,7 +365,6 @@ private theorem key_chars {cs : List Char} (h : keyValid cs = true) :
       · exact chars_ne (.inr (hr x hx))
     · cases h
 
-/-- A value holds no `,` or `=` and ends with a character that is not blank. -/
 private theorem value_chars {cs : List Char} (h : valueValid cs = true) :
     (∀ c ∈ cs, c ≠ ',' ∧ c ≠ '=') ∧ ∃ init c, cs = init ++ [c] ∧ blank c = false := by
   unfold valueValid at h
@@ -416,7 +406,6 @@ private theorem member?_chars (m : Member) : member? m.chars = some m := by
   simp only [member?, htake, hdrop] at *
   simp [kv, vv]
 
-/-- What `render` writes reads back, when it is within the length the propagator reads. -/
 theorem parse?_render (st : State) (h : st.render.length ≤ maxLength) :
     parse? st.render = some st := by
   obtain ⟨ms, hlen, hnd⟩ := st
@@ -446,5 +435,10 @@ theorem parse_render (st : State) (h : st.render.length ≤ maxLength) : parse s
   simp [parse, parse?_render st h]
 
 end State
+
+/-- What a request carries: its `traceparent`, and its `tracestate` fields joined, read only when
+the `traceparent` is (W3C Trace Context, "tracestate"). -/
+def read (traceparent : Option String) (tracestate : List String) : Option (Parent × State) :=
+  (traceparent.bind Parent.parse?).map fun p => (p, State.parse (",".intercalate tracestate))
 
 end Lanes.Trace
