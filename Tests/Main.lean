@@ -213,6 +213,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres on a loop by name: lookups again" Tests.PostgresCores.keptAddress)
     ++ (← safely "database refusals" Tests.PostgresCores.refusals)
     ++ (← safely "stripe" Tests.Stripe.live) ++ (← safely "leases" Tests.Leases.live)
+    ++ (← safely "anthropic" Tests.Anthropic.live)
     ++ (← Checks.live)
 
 set_option compiler.extract_closed false in

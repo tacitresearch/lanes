@@ -387,6 +387,19 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Not tested:** Stripe itself. The handler runs against a fake (`Tests/Stripe.lean`) and
   stripe-mock (`oracles/stripe/run.sh`).
 
+### The Anthropic adapter's IO
+
+`Lanes/Services/Anthropic/IO/Client.lean`, 45 lines
+
+- **Trusted:**
+  - It prints and logs no request, no response and no key.
+  - It sends nothing of a request `Anthropic.admitted` refuses.
+  - It makes the call again only after the wait `Anthropic.again` names, and hands back the last
+    answer `Anthropic.interpret` reads, or `none` when there is none: by the deadline, from a
+    connection that failed or ended early, or within `responseBytes_max`.
+- **Not tested:** the API itself, unless `ANTHROPIC_API_KEY` names a key. The handler runs
+  against a fake written from the API's documentation (`Tests/Anthropic.lean`).
+
 ### The SMTP client's IO
 
 `Lanes/Lib/Mail/IO/Smtp.lean`, 179 lines
@@ -1171,6 +1184,9 @@ against their RFCs' vectors and libpq's answers, not proved.
   assumed, and checked against recorded runs (`oracles/README.md`), with these limits:
   - Moto, which the S3, multipart, SES and SQS models are checked against, is a reference, not
     AWS.
+  - The Anthropic model assumes the API bills no request it answers with a limit (`429`, `529`)
+    or a refusal (another `4xx`), and sends no reply longer than its request's `max_tokens`. It
+    is tested only against a fake.
   - The payment model is tested only against a fake Stripe and runs written by hand.
     stripe-mock reads no idempotency key, runs no payment and sends no webhook, so no run of
     the model is recorded from it. A payment service's idempotency keys expire after 24 hours, and the
@@ -1199,6 +1215,9 @@ them:
   answer, as PostgreSQL may give.
 - The fake S3 (`Lanes/Services/S3/Testing.lean`) checks a signature and judges a form with
   Lanes' own functions. So it does not check that those are S3's.
+- The fake Messages API (`Lanes/Services/Anthropic/Testing.lean`) reads a request with the
+  client's own `Request`, and writes its streams from the API's documentation, not recorded from
+  the API.
 - The fake Stripe (`Lanes/Services/Stripe/Testing.lean`) takes only the form the client writes,
   and signs a webhook with the client's own function. Its idempotency keys and its events are
   written from Stripe's documentation, not recorded from Stripe.
