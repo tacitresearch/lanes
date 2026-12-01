@@ -241,6 +241,14 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - An event read from a webhook is one the payment model reports, and a status reads back from Stripe's name for it. proved: `Lanes.Stripe.event?_reported`, `Lanes.Payments.Status.ofWire?_wire`
 - limit: Nothing of Stripe is run against Stripe. A repeat under a key, a `402`, a payment's moves and a webhook's event are tested against the fake only (issue #411).
 
+## Redis
+
+- The RESP reader reads back what the encoder writes of every value within `Redis.Limits`, wherever it starts in a buffer and whatever follows: in RESP3, and in RESP2 for the values RESP2 has. proved: `Lanes.Redis.Value.read_encode`, `Lanes.Redis.Value.read_encode_resp2`
+- The reader reads RESP as hiredis 1.3.0 does, each difference a known one, and a command's bytes are those hiredis writes. tested: `Tests/Redis/Resp.lean`, `oracles/hiredis`
+- The reader waits on every proper prefix of a value's bytes, and refuses a value nested past `depth_max`, an aggregate past `elements_max`, and a bulk string past `bulk_max_bytes` when it reads its length. tested: `Tests/Redis/Resp.lean`
+- limit: The reader refuses RESP3's attributes and bulk errors, which Redis sends only to `DEBUG PROTOCOL`.
+- limit: Like hiredis and Redis, the reader skips the two bytes after a bulk string's data without reading them.
+
 ## Mail and SMTP
 
 - No text given, such as a subject or a name, can add a header field or end the header, and Bcc is in no header field; Python's `email` reads a generated message as it was written, but for two known differences. proved: `Lanes.Mail.Message.header_fields`, `Lanes.Mail.Message.header_bcc`. tested: `Tests/Oracle/Message.lean`
