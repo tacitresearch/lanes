@@ -391,4 +391,17 @@ theorem lookup_none {α β : Type} [BEq α] [LawfulBEq α] {l : List (α × β)}
     simp only [List.lookup, h1]
     exact ih h.2
 
+/-- The sum of `f` over a list of distinct elements of `s` is at most its sum over `s`. -/
+theorem sum_map_le_of_subset [DecidableEq α] (f : α → Nat) :
+    ∀ {l s : List α}, l.Nodup → l ⊆ s → (l.map f).sum ≤ (s.map f).sum
+  | [], _, _, _ => Nat.zero_le _
+  | a :: l, s, hnd, hsub => by
+    have ha : a ∈ s := hsub (List.mem_cons_self ..)
+    rw [((List.perm_cons_erase ha).map f).sum_nat]
+    simp only [List.map_cons, List.sum_cons]
+    rw [List.nodup_cons] at hnd
+    have hrest : l ⊆ s.erase a := fun b hb =>
+      (List.mem_erase_of_ne fun (h : b = a) => hnd.1 (h ▸ hb)).2 (hsub (List.mem_cons_of_mem _ hb))
+    exact Nat.add_le_add_left (sum_map_le_of_subset f hnd.2 hrest) _
+
 end Lanes

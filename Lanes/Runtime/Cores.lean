@@ -6,6 +6,7 @@ module
 
 public import Lanes.Runtime.Plan
 public import Lanes.Runtime.SchedSound
+public import Lanes.Proof.List.Basic
 
 /-!
 The spec of a loop a core (issue #415): what the loops of a process do, as one value and its
@@ -29,6 +30,9 @@ the inbox of the receiver's core, a `Mailbox.Box` that any thread posts to and i
   inbox is not posted (`Mailbox.post` overflows): the process restarts, as it does today past
   `mailCapacity` (rule 3.8).
 - A core drains its inbox into its actors' mailboxes, oldest first, all at once.
+- The mailboxes of one core's actors hold at most `held_max` items between them (`Within`): a
+  transition that would put more there is not taken, and the process restarts, as it does past
+  `mail_max`.
 - An input comes to any core. For an actor of another core it goes through that core's
   inbox, and is refused while `inbox_max` inputs wait there. It arrives, as the semantics
   counts it, when its core drains it: inputs to one actor that came to different cores are
@@ -148,6 +152,14 @@ def bootOne (m : Model sys) (i : σ.Id) : Model sys :=
 def init (sys : System σ) : Model sys :=
   sys.boot.foldl bootOne (blank sys)
 
+/-- The mailboxes of core `c`'s actors hold at most `held_max` items between them. -/
+def Holds (p : Plan σ) (m : Model sys) (c : Nat) : Prop :=
+  ∀ ids : List σ.Id, ids.Nodup → (∀ i ∈ ids, p.home i = c) →
+    (ids.map fun i => (m.slot i).mail.toList.length).sum ≤ p.held_max
+
+/-- Every core's actors' mailboxes are within `held_max`. -/
+def Within (p : Plan σ) (m : Model sys) : Prop := ∀ c, m.Holds p c
+
 /-- No message to `i` waits in a core's hands or in its core's inbox: a step that stops `i` may
 be taken. -/
 def Clear (p : Plan σ) (m : Model sys) (i : σ.Id) : Prop :=
@@ -159,7 +171,7 @@ end Model
 step the moment it is told and the step. -/
 inductive Step (p : Plan σ) : Model sys → List (Event σ) → Model sys → Prop
   /-- An input comes to the core its actor lives on, and arrives. -/
-  | input (m : Model sys) (x : σ.In) : Step p m [.input x] (m.arrive x)
+  | input (m : Model sys) (x : σ.In) (hheld : (m.arrive x).Within p) : Step p m [.input x] (m.arrive x)
   /-- An input comes to core `c`, where its actor does not live, and the inbox of its actor's
   core takes it. -/
   | forward (m : Model sys) (x : σ.In) (c : Nat) (haway : p.home (sys.accept x).1 ≠ c)
@@ -172,15 +184,17 @@ inductive Step (p : Plan σ) : Model sys → List (Event σ) → Model sys → P
   before it rings one. -/
   | ring (m : Model sys) (i : σ.Id) (msg : σ.Msg i) (due : Kernel.Due)
     (hpending : (msg, due) ∈ (m.slot i).cell.timers)
-    (hfresh : Item.timer msg due ∉ (m.slot i).mail.toList) :
+    (hfresh : Item.timer msg due ∉ (m.slot i).mail.toList)
+    (hheld : (m.deliverTo i (.timer msg due)).Within p) :
     Step p m [] (m.deliverTo i (.timer msg due))
   /-- Core `c` drains its inbox into its actors' mailboxes: each input arrives then. -/
-  | drain (m : Model sys) (c : Nat) : Step p m (m.drained c) (m.drain c)
+  | drain (m : Model sys) (c : Nat) (hheld : (m.drain c).Within p) : Step p m (m.drained c) (m.drain c)
   /-- The core of `i`, with nothing left to post, steps `i` on the next item of its mailbox,
   told the moment `t`. A step that stops `i` is taken only when `Clear`. -/
   | step (m : Model sys) (i : σ.Id) (t : Moment) (j : Job sys i) (s : Slot sys i)
     (hout : m.out (p.home i) = []) (htake : (m.slot i).take = (.job j, s))
-    (hstop : (j.run t).2.any Effect.isStop = true → m.Clear p i) :
+    (hstop : (j.run t).2.any Effect.isStop = true → m.Clear p i)
+    (hheld : ((({ m with clock := t } : Model sys).commit p i s j t.now_ms)).Within p) :
     Step p m [.tick t, j.work.event] (({ m with clock := t } : Model sys).commit p i s j t.now_ms)
   /-- The next item is a timer no longer pending: it is dropped. -/
   | stale (m : Model sys) (i : σ.Id) (s : Slot sys i) (hout : m.out (p.home i) = [])
@@ -237,27 +251,49 @@ theorem clear_sound {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {
   · simpa using h.1 j (hids j) e he
   · simpa using h.2 _ he
 
+/-- `Within`, as the actors `ids` show it. -/
+def within (p : Plan σ) (ids : List σ.Id) (m : Model sys) : Bool :=
+  (ids.eraseDups.map p.home).all fun c =>
+    decide (((ids.eraseDups.filter (p.home · == c)).map fun i => (m.slot i).mail.toList.length).sum
+      ≤ p.held_max)
+
+theorem within_sound {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {m : Model sys}
+    (h : m.within p ids = true) : m.Within p := by
+  intro c l hnd hhome
+  cases l with
+  | nil => exact Nat.zero_le _
+  | cons i rest =>
+    have hc : p.home i = c := hhome i (List.mem_cons_self ..)
+    simp only [within, List.all_eq_true, List.mem_map, decide_eq_true_eq] at h
+    have hsum := h c ⟨i, List.mem_eraseDups.mpr (hids i), hc⟩
+    refine Nat.le_trans (sum_map_le_of_subset _ hnd fun k hk => ?_) hsum
+    simp only [List.mem_filter, List.mem_eraseDups, beq_iff_eq]
+    exact ⟨hids k, hhome k hk⟩
+
 end Model
 
 /-- The inputs of `arrivals`, each at the core it comes to, as `input` or `forward`, where the
 inbox takes it. -/
-def arrivals (p : Plan σ) (m : Model sys) (xs : List (σ.In × Nat)) :
+def arrivals (p : Plan σ) (ids : List σ.Id) (m : Model sys) (xs : List (σ.In × Nat)) :
     List (Label × List (Event σ) × Model sys) :=
   xs.filterMap fun (x, c) =>
-    if p.home (sys.accept x).1 = c then some (.input, [.input x], m.arrive x)
+    if p.home (sys.accept x).1 = c then
+      if (m.arrive x).within p ids then some (.input, [.input x], m.arrive x) else none
     else match m.offer p (p.home (sys.accept x).1) (.input x) with
       | (.taken _, box) => some (.forward, [], { m with inbox := update m.inbox (p.home (sys.accept x).1) box })
       | _ => none
 
-def rings (ids : List σ.Id) (m : Model sys) : List (Label × List (Event σ) × Model sys) :=
+def rings (p : Plan σ) (ids : List σ.Id) (m : Model sys) : List (Label × List (Event σ) × Model sys) :=
   ids.flatMap fun i =>
     ((m.slot i).cell.timers.filter fun (msg, due) =>
-      !(m.slot i).mail.toList.contains (.timer msg due)).map fun (msg, due) =>
+      !(m.slot i).mail.toList.contains (.timer msg due)
+        && (m.deliverTo i (.timer msg due)).within p ids).map fun (msg, due) =>
         (.ring, [], m.deliverTo i (.timer msg due))
 
-def drains (cores : List Nat) (m : Model sys) : List (Label × List (Event σ) × Model sys) :=
+def drains (p : Plan σ) (ids : List σ.Id) (cores : List Nat) (m : Model sys) :
+    List (Label × List (Event σ) × Model sys) :=
   cores.filterMap fun c =>
-    if (m.inbox c).toList.isEmpty then none
+    if (m.inbox c).toList.isEmpty || !(m.drain c).within p ids then none
     else some (.drain, m.drained c, m.drain c)
 
 /-- The steps of the actors `ids` told one of `times`, each where `Clear` allows it. -/
@@ -269,6 +305,7 @@ def steps (p : Plan σ) (ids : List σ.Id) (times : List Moment) (m : Model sys)
       | (.job j, s) =>
         times.filterMap fun t =>
           if (j.run t).2.any Effect.isStop && !m.clear p ids i then none
+          else if !((({ m with clock := t } : Model sys).commit p i s j t.now_ms)).within p ids then none
           else some (.step, [.tick t, j.work.event],
             (({ m with clock := t } : Model sys).commit p i s j t.now_ms))
       | (.stale, s) => [(.stale, [], m.setSlot i s)]
@@ -293,34 +330,41 @@ moments `times`, and a restart if `restarts`. -/
 def successors (p : Plan σ) (ids : List σ.Id) (cores : List Nat) (xs : List (σ.In × Nat))
     (times : List Moment) (restarts : Bool) (m : Model sys) :
     List (Label × List (Event σ) × Model sys) :=
-  arrivals p m xs ++ rings ids m ++ drains cores m ++ steps p ids times m ++ pushes p cores m
+  arrivals p ids m xs ++ rings p ids m ++ drains p ids cores m ++ steps p ids times m ++ pushes p cores m
     ++ handOvers m ++ (if restarts then [(.restart, [.restart], Model.init sys)] else [])
 
-theorem arrivals_step {p : Plan σ} {m m' : Model sys} {xs : List (σ.In × Nat)} {l : Label}
-    {ev : List (Event σ)} (h : (l, ev, m') ∈ arrivals p m xs) : Step p m ev m' := by
+theorem arrivals_step {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {m m' : Model sys}
+    {xs : List (σ.In × Nat)} {l : Label}
+    {ev : List (Event σ)} (h : (l, ev, m') ∈ arrivals p ids m xs) : Step p m ev m' := by
   simp only [arrivals, List.mem_filterMap] at h
   obtain ⟨⟨x, c⟩, -, h⟩ := h
   split at h
-  · cases h; exact .input m x
+  · split at h
+    · rename_i hw; cases h; exact .input m x (Model.within_sound hids hw)
+    · cases h
   · rename_i haway
     split at h
     · rename_i w box hpost; cases h; exact .forward m x c haway w box hpost
     · cases h
 
-theorem rings_step {ids : List σ.Id} {m m' : Model sys} {l : Label} {ev : List (Event σ)}
-    (p : Plan σ) (h : (l, ev, m') ∈ rings ids m) : Step p m ev m' := by
-  simp only [rings, List.mem_flatMap, List.mem_map, List.mem_filter] at h
-  obtain ⟨i, -, ⟨msg, due⟩, ⟨hpending, hfresh⟩, h⟩ := h
+theorem rings_step {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {m m' : Model sys} {l : Label}
+    {ev : List (Event σ)} (p : Plan σ) (h : (l, ev, m') ∈ rings p ids m) : Step p m ev m' := by
+  simp only [rings, List.mem_flatMap, List.mem_map, List.mem_filter, Bool.and_eq_true] at h
+  obtain ⟨i, -, ⟨msg, due⟩, ⟨hpending, hfresh, hw⟩, h⟩ := h
   cases h
-  exact .ring m i msg due hpending (by simpa using hfresh)
+  exact .ring m i msg due hpending (by simpa using hfresh) (Model.within_sound hids hw)
 
-theorem drains_step {cores : List Nat} {m m' : Model sys} {l : Label} {ev : List (Event σ)}
-    (p : Plan σ) (h : (l, ev, m') ∈ drains cores m) : Step p m ev m' := by
+theorem drains_step {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {cores : List Nat} {m m' : Model sys}
+    {l : Label} {ev : List (Event σ)} (p : Plan σ) (h : (l, ev, m') ∈ drains p ids cores m) :
+    Step p m ev m' := by
   simp only [drains, List.mem_filterMap] at h
   obtain ⟨c, -, h⟩ := h
   split at h
   · cases h
-  · cases h; exact .drain m c
+  · rename_i hw
+    cases h
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hw
+    exact .drain m c (Model.within_sound hids hw.2)
 
 theorem steps_step {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {times : List Moment}
     {m m' : Model sys} {l : Label} {ev : List (Event σ)} (h : (l, ev, m') ∈ steps p ids times m) :
@@ -338,9 +382,13 @@ theorem steps_step {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ ids) {t
       split at h
       · cases h
       · rename_i hclear
-        cases h
-        refine .step m i t j s hout htake fun hstop => Model.clear_sound hids ?_
-        simpa [hstop] using hclear
+        split at h
+        · cases h
+        · rename_i hw
+          cases h
+          refine .step m i t j s hout htake (fun hstop => Model.clear_sound hids ?_)
+            (Model.within_sound hids (by simpa using hw))
+          simpa [hstop] using hclear
     · rename_i s htake
       simp only [List.mem_singleton] at h
       cases h
@@ -372,9 +420,9 @@ theorem successors_step {p : Plan σ} {ids : List σ.Id} (hids : ∀ j, j ∈ id
     (h : (l, ev, m') ∈ successors p ids cores xs times restarts m) : Step p m ev m' := by
   simp only [successors, List.mem_append] at h
   rcases h with (((((h | h) | h) | h) | h) | h) | h
-  · exact arrivals_step h
-  · exact rings_step p h
-  · exact drains_step p h
+  · exact arrivals_step hids h
+  · exact rings_step hids p h
+  · exact drains_step hids p h
   · exact steps_step hids h
   · exact pushes_step h
   · exact handOvers_step p h
