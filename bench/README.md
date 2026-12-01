@@ -56,9 +56,9 @@ The database servers answer each request with one transaction on PostgreSQL at `
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
 - `lanes-db-read-live`: `lanes-db-read` as a live route (`docs/LIVE.md`): each read also reads
   its snapshot and signs a token, in `arrive`.
-- `lanes-db-write-live`: `lanes-db-write` on a live table: each write sends one `NOTIFY` before
-  `COMMIT`, whose lock serializes the commits that notify. Run at several connection counts, it
-  is the cost of announcing at those write rates.
+- `lanes-db-write-live`: `lanes-db-write` on a live table: each write also inserts a row of its
+  changes before `COMMIT` (`Live.announcement`), and the instance reads them every 50 ms. Run at
+  several connection counts, it is the cost of announcing at those write rates.
 - `go-db-read`, `go-db-write`, `go-db-contend`: the same routes on `net/http` and a pgx pool
   (`go/db/main.go`).
 - `go-db-read-exec`, `go-db-write-exec`: Go parsing each statement at each use.

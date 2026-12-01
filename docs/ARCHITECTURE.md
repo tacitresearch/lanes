@@ -122,7 +122,7 @@ transaction ── writes, in its commit ──┬── a job ─────�
   meet none of them leaves its answer as it was. A store answers a live query (`Program.live`)
   with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`Calls.watch`), and announces
   each commit's changes to live tables (`Store.announcements`): in memory in process, on
-  PostgreSQL as one `NOTIFY` before `COMMIT` (`Lanes/Services/Postgres/Live.lean`).
+  PostgreSQL as a row of a table each instance reads (`Lanes/Services/Postgres/Live.lean`).
 - `Http.App.store` serves a program's live routes beside its calls (`Lanes/Web/IO/Live.lean`,
   `docs/LIVE.md`): a live query's response carries a signed token of what it read, and a stream
   of events whose URL names the tokens tells the client which routes to fetch again.

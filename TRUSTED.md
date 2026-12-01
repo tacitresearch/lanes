@@ -670,7 +670,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A stop while a session opens closes it: the session is kept before `stopped` is read.
   - `heard` is told each notification's payload in the order the session read them, which is the
     order their transactions committed, and `listening` is told once a `LISTEN` took effect,
-    before any notification of that session (`Tests/PostgresLiveStore.lean`).
+    before any notification of that session.
 - **Not tested:** The probe over TLS: the live test of a path that dies runs in the clear. A notification that arrives
   with the session's close in one read is told, and the close found by the next read; no test
   sends the two together.
@@ -679,7 +679,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 `Lanes/Services/Postgres/IO/Db.lean`, 302 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 585 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 145 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 142 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
@@ -724,14 +724,17 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     snapshot every later statement of the attempt reads at, since the attempt runs at
     `REPEATABLE READ` or above (`Sql.isolation true`). A write's attempt sends what
     `Live.announcement` makes of the changes its operations' answers give (`Op.changes`) as one
-    statement before `COMMIT`: `pg_notify` with `pg_current_xact_id()`, which PostgreSQL delivers
-    only if the transaction commits, after it does, and in commit order. A snapshot sees a
-    transaction exactly when its id is below `xmin`, or below `xmax` and not in progress
-    (`Tests/PostgresLiveStore.lean`).
-  - `Database.listen` reads the floor of `lost` with a session of the pool after `LISTEN` took
-    effect, so it sees every commit whose notification the session may have missed. It reads
-    on a task of its own until a snapshot reads or the listener stops, and tells no `lost`
-    without one.
+    statement before `COMMIT`: a row of `Live.table` keyed by `pg_current_xact_id()`, which is
+    there exactly when the transaction commits. A snapshot sees a transaction exactly when its id
+    is below `xmin`, or below `xmax` and not in progress (`Tests/PostgresLiveStore.lean`).
+  - `Database.listen` runs one read at a time on a thread of its own, each `Live.Reader.read`
+    in one statement, so the rows it answers are those of its own snapshot. It tells what
+    `Live.Reader.step` heard, in order, timed when the read began, and sends the `DELETE` it
+    chooses. A snapshot sees every transaction an earlier one saw, so a row let go of was seen
+    by a read that began within half of `keep_ms`; this holds across instances whose clocks
+    drift by less than half of `keep_ms` over it. Stopping waits for the read in flight.
+  - `Database.start` creates `Live.table` for a program with live tables, under the lock of the
+    migrations, before any of its calls runs.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.

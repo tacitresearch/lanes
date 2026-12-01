@@ -126,7 +126,7 @@ def catchUp (db : Database) (hear : Heard → BaseIO Unit) (cursor : Nat) : Base
       hear (.lost (Version.ofCount st.commits))
       return st.commits
     for (k, cs) in st.heard do
-      if cursor < k then hear (.commit k cs)
+      if cursor < k then hear (.commit (Version.ofCount k) cs)
     return max cursor st.commits
   | none => return max cursor st.commits
 
