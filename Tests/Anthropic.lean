@@ -158,16 +158,39 @@ def streamTests : List (String × Bool) :=
     ("anthropic stream: an error event ends it as failed, before the message or within it",
       (Outcome.ofBody (sseOf (textStream.take 3 ++ [overloaded]))).toOption == some (.failed "overloaded_error" "Overloaded")
         && (Outcome.ofBody (sseOf [overloaded])).toOption == some (.failed "overloaded_error" "Overloaded")),
-    ("anthropic stream: an event of another type and a delta of another type are passed over",
+    ("anthropic stream: an event of another type, a delta of another type and a ping with no JSON are passed over",
       (Outcome.ofBody (sseOf (textStream.take 2 ++ ["{\"type\":\"future_event\"}",
-          "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"citation\":{}}}"]
-          ++ textStream.drop 2))).toOption == some (.stopped hello)),
-    ("anthropic stream: out of order, or a delta for no block, or JSON that does not read, it is malformed",
+          "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"future_delta\"}}"]
+          ++ textStream.drop 2) ++ "event: ping\ndata: \n\n")).toOption == some (.stopped hello)),
+    ("anthropic stream: a citation makes a text block one kept whole, to which later text is added",
+      match Outcome.ofBody (sseOf (textStream.take 4 ++
+          ["{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"citations_delta\",\"citation\":{\"type\":\"char_location\",\"cited_text\":\"x\"}}}"]
+          ++ textStream.drop 4)) with
+      | .ok (.stopped r) => r.content.map Block.text? == [some "Hello!"]
+          && (match r.content with
+            | [.other raw _] => raw.getObjValD "citations" == Json.arr #[Json.mkObj [("type", "char_location"), ("cited_text", "x")]]
+            | _ => false)
+      | _ => false),
+    ("anthropic stream: a tool's input cut at max_tokens is kept as the string that came, and the reply read",
+      match Outcome.ofBody (sseOf (toolStream.take 4 ++ toolStream.drop 5 |>.map fun e =>
+          e.replace "\"stop_reason\":\"tool_use\"" "\"stop_reason\":\"max_tokens\"")) with
+      | .ok (.stopped r) => r.content == [.tool_use "toolu_01T1x1fJ34qAmk2tNTrN7Up6" "get_weather" (.str "{\"location\":")]
+          && r.stop_reason == some "max_tokens"
+      | _ => false),
+    ("anthropic stream: a message_delta without usage keeps the counts",
+      (Outcome.ofBody (sseOf (textStream.take 6 ++
+          ["{\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\": null}}",
+           "{\"type\": \"message_stop\"}"]))).toOption
+        == some (.stopped { hello with usage := { input_tokens := 25, output_tokens := 1 } })),
+    ("anthropic stream: out of order (a delta or a stop after its block's stop, a block not stopped, one started before the last stopped), a delta for no block or one its block does not take, or JSON that does not read, it is malformed",
       [sseOf (textStream.drop 1), sseOf (textStream.take 1 ++ textStream.drop 3), sseOf (start :: textStream),
         sseOf (textStream.take 1 ++ ["{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"]),
-        "event: ping\ndata: {not json\n\n",
-        sseOf (toolStream.take 2 ++ ["{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"a\"}}"]
-          ++ toolStream.drop 5)].all fun body => (Outcome.ofBody body).toOption.isNone) ]
+        "event: other\ndata: {not json\n\n",
+        sseOf (textStream.take 6 ++ [textStream[3]!] ++ textStream.drop 6),
+        sseOf (textStream.take 6 ++ [textStream[5]!] ++ textStream.drop 6),
+        sseOf (textStream.take 5 ++ textStream.drop 6),
+        sseOf (textStream.take 5 ++ ["{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"]),
+        sseOf (toolStream.take 2 ++ ["{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}"])].all fun body => (Outcome.ofBody body).toOption.isNone) ]
 
 /-! ## The client -/
 

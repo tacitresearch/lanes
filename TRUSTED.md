@@ -634,7 +634,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The Redis client's IO
 
 `Lanes/Services/Redis/IO/Client.lean`, 174 lines\
-`Lanes/Services/Redis/IO/Pool.lean`, 130 lines\
+`Lanes/Services/Redis/IO/Pool.lean`, 133 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 125 lines
 
 - **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
@@ -651,7 +651,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - TLS uses `Tls.Session.start`: the server's certificate must chain to the trust and be for
     `host`. From then on every byte goes through the session.
   - The pool numbers connections and clients from one counter, so no number is used twice (the
-    premise of `Pool.never_again`). A reply of `Pool.handler` that finds the inbox full is
+    premise of `Pool.never_again`). A connection is handed back whatever its command does, and
+    a command is not sent when checking out took the whole deadline. A reply of `Pool.handler` that finds the inbox full is
     dropped, which the model of a call allows as a lost one.
   - The subscriber's one task reads its connection, sends on it and tells it, so its TLS and its
     `Conn` have one thread. A read in progress is kept across the probe's sleeps, not started
@@ -1135,9 +1136,11 @@ against their RFCs' vectors and libpq's answers, not proved.
     lists, that an ETag names a part's content (an MD5, unless the bucket encrypts with KMS),
     and that a Complete sent again with the same listing is answered as the first. It is not
     tested against S3.
-  - The models `Queue`, `Cache`, `Clock.wall`, `Http.SharedCache` and `Throttle` assume
-    properties of SQS, Redis and memcached, the host's clock, RFC 9111 and a rate limit. None
-    is tested against a real system.
+  - The models `Queue`, `Clock.wall`, `Http.SharedCache` and `Throttle` assume properties of
+    SQS, the host's clock, RFC 9111 and a rate limit. None is tested against a real system.
+  - The Redis, cache and pub/sub models are checked against one `redis-server`, and one Valkey,
+    on one machine. A failover between replicas is not run: a restart from a snapshot stands in
+    for one. The cache model's leases are memcached's and are not checked against memcached.
 
 ## Trusted by tests, not by applications
 

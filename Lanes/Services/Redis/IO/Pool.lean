@@ -95,16 +95,19 @@ def checkin (p : Pool) (conn : Nat) (s : Session) : Async Unit := do
 
 /-- Send `r` on a connection of the pool, within `deadline_ms` in all, and hand the connection
 back. Only a `Request` goes through the pool, so no command leaves a connection in a state the
-next client would inherit. A pool that has no connection by the deadline refuses it unsent. -/
+next client would inherit. A pool that has no connection with time left before the deadline
+refuses it unsent. The connection is handed back whatever `exec` does. -/
 def exec (p : Pool) (deadline_ms : Nat) (r : Request) : Async Conn.Reply := do
   let start ← IO.monoMsNow
   match ← p.checkout deadline_ms with
   | .error _ => return .refused .notReady
   | .ok (conn, s) =>
-    let left := deadline_ms - ((← IO.monoMsNow) - start)
-    let reply ← s.exec left r.command
-    p.checkin conn s
-    return reply
+    let elapsed := (← IO.monoMsNow) - start
+    if deadline_ms ≤ elapsed then
+      p.checkin conn s
+      return .refused .notReady
+    try s.exec (deadline_ms - elapsed) r.command
+    finally p.checkin conn s
 
 /-- What a call is answered: the reply's meaning; an error for one refused unsent; `unknown`
 when there was no reply. -/

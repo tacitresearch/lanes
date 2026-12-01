@@ -52,13 +52,19 @@ API in CI, which has no key. Its tests are `Tests/Anthropic.lean`.
   service sends one where it would answer a `529` before the stream began.
 - `cut`, with what had come of the reply, when the events ran out first. A block whose input had
   begun to come is the block as it started.
-- Malformed (`.error`) when events come out of order, a delta names no block, or JSON does not
-  read.
+- Malformed (`.error`) when events come out of order (a delta or a stop after its block's stop,
+  a block started before the last one stopped, a `message_stop` with a block not stopped), a
+  delta names no block or is one its block does not take, or JSON does not read.
 
-A delta adds to its block: text to text, thinking and its signature to thinking, pieces of JSON
-to a tool's input, read whole at the block's stop. A delta its block does not take, a
-`citations_delta`, `ping` and an event of another type are passed over. The counts of a
-`message_delta` are totals: each one given replaces the last.
+A delta adds to its block, as a constructor or kept whole: text to text, thinking and its
+signature to thinking, a citation to text (which makes it a block kept whole), and pieces of
+JSON to a tool's or a server tool's input, read whole at the block's stop. An input that does not
+read as JSON, as one cut at `max_tokens`, is kept as the string that came. `ping`, whatever its
+data, a delta of a type this file does not name, and an event of another type are passed over.
+The counts of a `message_delta` are totals: each one given replaces the last, and one with no
+`usage` keeps them.
+
+The fold reads a whole body: tokens are not shown as they arrive.
 
 ## What an answer means
 

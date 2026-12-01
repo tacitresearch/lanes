@@ -19,7 +19,7 @@ README that names its client, its model and its oracle, and says which of two it
 | `Lanes/Services/S3/` | S3, for any S3-compatible store: calls, multipart and browser uploads | checked: model plus oracle |
 | `Lanes/Services/Aws/` | AWS: SES; role credentials, SQS's calls, CloudFront's signed links | SES checked: model plus oracle; the rest client only |
 | `Lanes/Services/Oidc/` | Sign-in presets: Google and GitHub | client only |
-| `Lanes/Services/Redis/` | Redis and Valkey: a cache, counters, pub/sub and rate limits | client only |
+| `Lanes/Services/Redis/` | Redis and Valkey: a cache, counters, pub/sub and rate limits | checked: model plus oracle |
 | `Lanes/Services/Sqlite/` | SQLite, in a file or in memory: its binding, the typed store's SQL and the store | checked: model plus oracle |
 | `Lanes/Services/Stripe/` | Stripe: a PaymentIntent made under an idempotency key, and its webhooks | the client checked by oracles; the model has no recorded run (issue #411) |
 

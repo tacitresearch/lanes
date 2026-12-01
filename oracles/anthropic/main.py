@@ -34,7 +34,9 @@ REQUEST = pydantic.TypeAdapter(MessageCreateParamsNonStreaming)
 
 def block(b):
     if b.type == "text":
-        return ["text", b.text]
+        return ["text", b.text, len(b.citations or [])]
+    if b.type == "server_tool_use":
+        return ["server_tool_use", b.id, b.name, b.input]
     if b.type == "tool_use":
         return ["tool_use", b.id, b.name, b.input]
     if b.type == "thinking":
