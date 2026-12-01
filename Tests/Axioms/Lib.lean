@@ -9,6 +9,7 @@ import Lanes.Lib.Encoding.DerSound
 import Lanes.Lib.Encoding.Base32
 import Lanes.Lib.Encoding.Utf16
 import Lanes.Lib.Encoding.Varint
+import Lanes.Lib.Encoding.Protobuf
 import Lanes.Lib.Encoding.QuotedPrintableSound
 import Lanes.Lib.Encoding.FloatSound
 import Lanes.Lib.PathSound
@@ -119,6 +120,10 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Utf16.length_eq_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Utf16.length_eq_size
+
+-- Lanes.Lib.Encoding.Protobuf
+/-- info: 'Lanes.Protobuf.read_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Protobuf.read_encode
 
 -- Lanes.Lib.Encoding.Varint
 /-- info: 'Lanes.Varint.readU_encodeU' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -441,6 +446,13 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Trace.State.parse_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Trace.State.parse_render
+
+-- Lanes.Lib.Otlp.Metrics
+/-- info: 'Lanes.Otlp.runningSums_ofHistogram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.runningSums_ofHistogram
+
+/-- info: 'Lanes.Otlp.ofFamily_histogram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.ofFamily_histogram
 
 -- Lanes.Lib.Metrics
 /-- info: 'Lanes.Metrics.Histogram.observeAll_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
