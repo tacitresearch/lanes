@@ -66,6 +66,32 @@ def Span.fields (s : Span) : List Field :=
     ++ attrs 9 s.attributes ++ uvarint 10 s.droppedAttributes.toUInt64
     ++ (if s.status == {} then [] else msg 15 s.status.fields)
 
+/-- The bounds of what one span holds (rule 2.6). -/
+structure Limits where
+  attributes_max : Nat := 64
+  /-- The characters of an attribute's text, and of a span's name. -/
+  text_max : Nat := 1024
+
+def Value.bounded (l : Limits) : Value → Value
+  | .str s => .str (String.ofList (s.toList.take l.text_max))
+  | v => v
+
+/-- The span within `l`: its name and texts cut at `text_max` characters, and its attributes past
+`attributes_max` left out and counted in `droppedAttributes`. -/
+def Span.bounded (l : Limits) (s : Span) : Span :=
+  { s with
+    name := String.ofList (s.name.toList.take l.text_max)
+    attributes := (s.attributes.take l.attributes_max).map fun a =>
+      { key := String.ofList (a.key.toList.take l.text_max), value := a.value.bounded l }
+    droppedAttributes := s.droppedAttributes + (s.attributes.length - l.attributes_max).toUInt32 }
+
+theorem Span.length_bounded (l : Limits) (s : Span) :
+    (s.bounded l).attributes.length ≤ l.attributes_max := by
+  simp only [Span.bounded, List.length_map, List.length_take]; omega
+
+theorem Span.name_bounded (l : Limits) (s : Span) : (s.bounded l).name.length ≤ l.text_max := by
+  simp only [Span.bounded, String.length_ofList, List.length_take]; omega
+
 /-- The body of a `POST` to `/v1/traces`. -/
 def traces (resource : Resource) (scope : Scope) (spans : List Span) : ByteArray :=
   encode <| msg 1 <| msg 1 resource.fields ++

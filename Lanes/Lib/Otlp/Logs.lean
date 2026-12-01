@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Log
+public import Lanes.Lib.Encoding.Json
 public import Lanes.Lib.Otlp.Basic
 
 /-!
@@ -58,6 +59,24 @@ def LogRecord.ofRecord (r : Log.Record) (span : Option Trace.Parent := none) : L
   { time_ns := (r.time_ms * 1000000).toUInt64, level := r.level, body := r.msg, span
     attributes := r.attrs.map (fun (k, v) => { key := k, value := Value.ofJson v })
       ++ (r.requestId.map fun id => { key := "request_id", value := .str id }).toList }
+
+def level? : String → Option Log.Level
+  | "DEBUG" => some .debug
+  | "INFO" => some .info
+  | "WARN" => some .warn
+  | "ERROR" => some .error
+  | _ => none
+
+/-- The record of a line `Log.render` wrote, at `time_ns`: its level, message, attributes and
+request id; none when the line is not one. -/
+def LogRecord.ofLine (time_ns : UInt64) (line : String) : Option LogRecord := do
+  let .obj fields ← (Json.parse line).toOption | none
+  let .str level := (fields.find? (·.1 == "level")).map (·.2) |>.getD .null | none
+  let .str msg := (fields.find? (·.1 == "msg")).map (·.2) |>.getD .null | none
+  let level ← level? level
+  let rest := fields.toList.filter fun (k, _) => k != "time" && k != "level" && k != "msg"
+  return { time_ns, level, body := msg
+           attributes := rest.map fun (k, v) => { key := k, value := Value.ofJson v } }
 
 /-- The body of a `POST` to `/v1/logs`. -/
 def logs (resource : Resource) (scope : Scope) (records : List LogRecord) : ByteArray :=

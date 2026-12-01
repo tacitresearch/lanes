@@ -266,3 +266,20 @@ for each kind:
 
 `Counts.new` takes `kinds_max`, 32 by default. Calls of a kind past it are counted under
 `other`.
+
+## Traces, metrics and logs to an OpenTelemetry collector
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to a collector's origin, `http://host:4318`, and the server
+exports OTLP/HTTP in Protocol Buffers there: a span for each request, the metrics page's counts
+every `Otel.Config.metrics_ms`, and the log lines of `Exporter.sink`. Unset, nothing is
+exported and no thread runs.
+
+- `Otel.reader` reads it with `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` and
+  `OTEL_EXPORTER_OTLP_HEADERS`, a collector's key, which is a secret. `main` starts the exporter
+  with `Otel.Exporter.start`, gives `exporter.telemetry` to `OpsConfig.telemetry`, and calls
+  `exporter.stop` after the server stops, which sends what is queued once.
+- A request's span continues the trace of the client's `traceparent`, or starts one. The request
+  handed on carries a `traceparent` naming the server's span; `Exporter.call` makes a call out as
+  its child and records the client's span.
+- The queues are bounded (`Batch.Limits`): spans and log records past them are dropped and
+  counted (`Exporter.dropped`), and no request waits for an export.

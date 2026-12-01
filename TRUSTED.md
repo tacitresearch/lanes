@@ -149,7 +149,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1322 lines\
+`Lanes/Web/IO/Cores.lean`, 1326 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 135 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
@@ -272,11 +272,22 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 128 lines
+`Lanes/Web/IO/Ops.lean`, 161 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
-  other request on unchanged. With nothing configured it returns what it was given, so a
+  other request on unchanged but for its `traceparent`, which names the server's span when
+  `OpsConfig.telemetry` is set. With nothing configured it returns what it was given, so a
   system is the same with observability on as off.
+
+### The OpenTelemetry exporter
+
+`Lanes/Web/IO/Otel.lean`, 234 lines
+
+- **Trusted:** It sends what `Batch.step` emits and tells it what came back, deciding nothing.
+  `record` and `log` take the queue's reference for one pure step and never wait on the network.
+  Nothing runs and nothing is kept until `Exporter.start`.
+- **Tested:** `Tests/Otel.lean`, against a fake collector: the spans' links, the exports of
+  metrics and log records, a collector that refuses, and a queue that overflows.
 
 ### The clock adapter's handler
 

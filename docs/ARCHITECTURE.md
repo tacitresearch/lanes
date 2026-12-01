@@ -195,8 +195,10 @@ the axiom gate that lists its theorems.
   `Lanes/Semantics/{Front,Relay}.lean`. Gates: `Tests/Axioms/Web.lean`,
   `Tests/Axioms/Semantics.lean`.
 - **Observability**: W3C trace context, read once at the edge into typed ids and written back,
-  spans, metrics and log records written as OTLP in Protocol Buffers, and the exporter's queue as a pure machine. `Lanes/Lib/Trace/`, `Lanes/Lib/Otlp/`,
-  `Lanes/Lib/Encoding/Protobuf.lean`. Gate: `Tests/Axioms/Lib.lean`.
+  spans, metrics and log records written as OTLP in Protocol Buffers, and the exporter's queue as a pure machine; the server's span of each request
+  (`Lanes/Web/Http/Trace.lean`), and the exporter that sends them to a collector
+  (`Lanes/Web/IO/Otel.lean`). `Lanes/Lib/Trace/`, `Lanes/Lib/Otlp/`,
+  `Lanes/Lib/Encoding/Protobuf.lean`. Gates: `Tests/Axioms/Lib.lean`, `Tests/Axioms/Web.lean`.
 - **Pages, sessions and sign-in**: typed routes, forms, HTML with a template macro, cookies,
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,

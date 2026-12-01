@@ -125,6 +125,10 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A span is written without events or links.
 - The exporter's queue never holds more than `maxQueue` items or `maxQueueBytes` bytes, an export never holds more than `maxBatch` items, and every item added is queued, in the export in flight, exported or dropped and counted. proved: `Lanes.Batch.step_bounded`, `Lanes.Batch.step_send`, `Lanes.Batch.step_counted`. tested: `Tests/OtlpBatch.lean`
 - limit: An item that finds the exporter's queue full is dropped, and so is an export the collector refuses or that fails `maxRetries + 1` times; each is counted in `Batch.State.dropped`, and none waits for room.
+- The server's span of a request continues the trace of the client's `traceparent` as a child of the client's span, and the request handed on carries a `traceparent` naming the server's span. proved: `Lanes.Http.Trace.serving_trace`, `Lanes.Http.Trace.parent?_withParent`. tested: `Tests/Otel.lean`
+- A span recorded holds at most `attributes_max` attributes, the rest counted in `droppedAttributes`, and a name of at most `text_max` characters. proved: `Lanes.Otlp.Span.length_bounded`, `Lanes.Otlp.Span.name_bounded`. tested: `Tests/Otel.lean`
+- Against a collector, the exporter sends a span for each request linked to its parent, a call out as a child of its parent with the server it reaches as the call's child, the server's metrics and log records; a collector that answers `503` is tried again and then dropped and counted, and 10,000 spans past a queue of 100 are dropped without waiting. tested: `Tests/Otel.lean`. trusts: "The OpenTelemetry exporter"
+- limit: An export's answer is read as taken, tried again or refused; a partial success, a `200` that names spans the collector rejected, counts as taken.
 - `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar. not proved
 - limit: A `tracestate` that is not well formed, has a key twice, more than 32 members or more than 8,192 characters is read as no members, and so is not passed on, as OpenTelemetry's propagator reads it.
 

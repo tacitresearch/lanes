@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Metrics
+public import Lanes.Lib.Otlp.Trace
 public import Lanes.Lib.Crypto.Native
 public import Lanes.Lib.Encoding.Json
 public import Lanes.Lib.Log
@@ -52,6 +53,14 @@ inductive MetricsAccess where
   | anyone
   deriving DecidableEq, Repr
 
+/-- Where the server's spans and metrics go: an exporter's (`Lanes/Web/IO/Otel.lean`). -/
+structure Telemetry where
+  /-- A span the server ended. It never waits: an exporter drops what it has no room for. -/
+  span : Otlp.Span → BaseIO Unit
+  /-- The server gives the source of its metrics once, as it starts. -/
+  metrics : BaseIO (List Metrics.Family) → BaseIO Unit
+  limits : Otlp.Limits := {}
+
 /-- Everything is off by default. A path is the request's path as the server reads it, with no
 query (`/metrics`). -/
 structure OpsConfig where
@@ -71,6 +80,8 @@ structure OpsConfig where
   new one. The access log carries it either way. -/
   requestIds : Bool := false
   requestIdMax : Nat := 64
+  /-- A span for each request, and the metrics, given to an exporter. -/
+  telemetry : Option Telemetry := none
   /-- The bounds of the latency histogram. -/
   latencyBounds_us : List Nat :=
     [1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2500000, 5000000,
@@ -85,7 +96,7 @@ def counting (c : OpsConfig) : Bool :=
 /-- Whether anything is on. When nothing is, the server is as it was without operators. -/
 def active (c : OpsConfig) : Bool :=
   c.metricsPath.isSome || c.livenessPath.isSome || c.readinessPath.isSome || c.accessLog.isOn
-    || c.requestIds
+    || c.requestIds || c.telemetry.isSome
 
 end OpsConfig
 

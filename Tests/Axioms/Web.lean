@@ -687,6 +687,13 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Ops.route?_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Ops.route?_allowed
 
+-- Lanes.Web.Http.Trace
+/-- info: 'Lanes.Http.Trace.serving_trace' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Trace.serving_trace
+
+/-- info: 'Lanes.Http.Trace.parent?_withParent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Trace.parent?_withParent
+
 -- Lanes.Web.Http.OpsSound
 /-- info: 'Lanes.Http.Ops.Access.parse_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Ops.Access.parse_line

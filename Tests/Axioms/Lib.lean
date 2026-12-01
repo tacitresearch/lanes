@@ -458,6 +458,13 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Batch.step_counted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Batch.step_counted
 
+-- Lanes.Lib.Otlp.Trace
+/-- info: 'Lanes.Otlp.Span.length_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Span.length_bounded
+
+/-- info: 'Lanes.Otlp.Span.name_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Span.name_bounded
+
 -- Lanes.Lib.Otlp.Metrics
 /-- info: 'Lanes.Otlp.sum_increments_buckets' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Otlp.sum_increments_buckets
