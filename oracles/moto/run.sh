@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# The service oracles of the object store, multipart, email and queue models against moto, S3,
-# SES and SQS served on one local port:
+# The service oracles of the object store and multipart models, and of `POST` forms, against
+# moto's S3 on a local port:
 #
 #   oracles/moto/run.sh [--record]
 #
 # It makes a virtual environment from oracles/moto/requirements.txt (in LANES_ORACLE_CACHE, or
 # .lake/oracles), starts moto_server on a free port, runs `lake exe lanesServiceOracle s3 s3-post
-# s3-multipart ses sqs`, then stops moto by its process id. Without python3 it fails.
+# s3-multipart`, then stops moto by its process id. Without python3 it fails.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 python=${LANES_PYTHON:-python3}
 if ! command -v "$python" >/dev/null; then
-  echo "s3, s3-post, s3-multipart, ses, sqs: not run, no $python to run moto" >&2
+  echo "s3, s3-post, s3-multipart: not run, no $python to run moto" >&2
   exit 1
 fi
 cache=${LANES_ORACLE_CACHE:-$root/.lake/oracles}
@@ -35,5 +35,5 @@ done
 "$venv/bin/pip" show moto | grep '^Version'
 export LANES_MOTO="127.0.0.1:$port"
 status=0
-(cd "$root" && lake exe lanesServiceOracle s3 s3-post s3-multipart ses sqs "$@") || status=1
+(cd "$root" && lake exe lanesServiceOracle s3 s3-post s3-multipart "$@") || status=1
 exit $status

@@ -2,7 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-import Lanes.Services.Aws
+import Lanes.Services.S3
 
 /-!
 The refresh policy model-checked (Lanes rule 5.1) as an actor against a model of the metadata
@@ -22,7 +22,7 @@ margin shorter than the deadline and the skew, the checker finds a moment withou
 
 namespace Checks.Refresh
 
-open Lanes Aws.Refresh
+open Lanes Lanes.S3.Refresh
 
 inductive In where
   | tick (now : Nat)
