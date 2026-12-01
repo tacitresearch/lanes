@@ -16,11 +16,9 @@ every executable.
 
 Trusted of every C file (`native/`):
 
-- It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: thirteen
-  functions in `native/sign.c`, eight in `native/verify.c`, sixteen in `native/lanes.c`, ten
-  and two constants in `native/aead.c`, twenty and one constant in `native/curve.c`, and
-  those of
-  `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
+- It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: eight
+  functions in `native/verify.c`, sixteen in `native/lanes.c`, ten and two constants in
+  `native/aead.c`, twenty and one constant in `native/curve.c`, and those of `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
   headers only (3.0 on Ubuntu 24.04, which lacks `OSSL_PARAM_clear_free`). So a declaration
   that 4.1 changed and 3.0 did not would pass.
 - It reads its arguments without taking them over, and frees what it makes.
@@ -377,27 +375,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     (`Tests/Smtp.lean`).
 - **Not tested:** A real provider's relay.
 
-### The signing key
-
-`native/sign.c`, 114 lines\
-`Lanes/Lib/Crypto/Sign.lean`, 83 lines
-
-- **Does:** The C reads a private key from PEM, gives its public half as DER, and signs over
-  SHA-1 or SHA-256 with OpenSSL.
-- **Trusted:**
-  - OpenSSL's PEM, RSA and ECDSA code, with PKCS #1 v1.5 padding for RSA.
-  - A signature is a function of the key and the message, which makes signing pure in Lean.
-    For ECDSA this is the nonce of RFC 6979 (OpenSSL 3.2 and later).
-  - It does no IO and chooses nothing.
-  - The password callback fails, so an encrypted key is refused and no password is asked for.
-  - Nothing about the key leaves the C but the public half. A failure is `none` with no
-    reason, and `SigningKey` prints as `<signing key>`.
-- **Not tested:**
-  - The comparison with `openssl` is skipped where there is no `openssl` command.
-  - The password callback has no mutant. Without it OpenSSL asks the terminal for a password.
-    A callback that gives an empty password still fails to decrypt the test's key. So no
-    change to it is both safe to run and caught.
-
 ### A server connection's bytes
 
 `Lanes/Web/IO/Transport.lean`, 123 lines
@@ -419,8 +396,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   and gives the bytes to send.
 - **Trusted, server sessions:**
   - An identity is the certificate chain and an unencrypted private key, read once from two
-    PEM files. OpenSSL checks that the key is the certificate's. An encrypted key is refused,
-    as in the entry "The signing key".
+    PEM files. OpenSSL checks that the key is the certificate's. An encrypted key is refused.
   - The C asks OpenSSL for these settings. At least TLS 1.2. Of TLS 1.2's suites, only ECDHE
     with AES-GCM or ChaCha20-Poly1305. TLS 1.3's suites as OpenSSL has them. ALPN `http/1.1`
     when the client offers it, `no_application_protocol` when it offers only others, and
@@ -1102,4 +1078,4 @@ an equivalence with a matching hash that the driver respects, and for properties
 tell merged worlds apart. The refinement theorems hold under a monitored driver.
 
 No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]` appears only
-in the files of the entries "The C", "TLS", "The signing key" and "The signature check".
+in the files of the entries "The C", "TLS" and "The signature check".

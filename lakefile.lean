@@ -39,12 +39,6 @@ target verify pkg : FilePath := do
   buildO (pkg.buildDir / "native" / "verify.o") src
     #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
 
-/-- `native/sign.c`, signatures made by the same OpenSSL with a private key, declared in the same way. -/
-target sign pkg : FilePath := do
-  let src ← inputTextFile (pkg.dir / "native" / "sign.c")
-  buildO (pkg.buildDir / "native" / "sign.o") src
-    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
-
 /-- `native/loop.c`: non-blocking sockets and their readiness, for the loop a core runs. -/
 target loop pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "loop.c")
@@ -83,7 +77,7 @@ lean_lib Lanes where
     `Lanes.Lib.Crypto.X25519, `Lanes.Lib.Crypto.P256, `Lanes.Lib.Crypto.Hkdf,
     `Lanes.Lib.Encoding.Float,
     `Lanes.Lib.Encoding.FloatSound]
-  moreLinkObjs := #[native, tls, verify, sign, aead, curve, loop]
+  moreLinkObjs := #[native, tls, verify, aead, curve, loop]
 
 /-- SQLite's amalgamation as released, vendored in `native/sqlite/` (`TRUSTED.md`), with no
 extension loading and no float in what Lanes declares. `SQLITE_DISABLE_LFS` keeps it to the
@@ -124,11 +118,6 @@ input_file leanToolchain where
   path := "lean-toolchain"
   text := true
 
-/-- The test keys `Tests.Sign` embeds. -/
-input_dir testKeys where
-  path := "Tests/Keys"
-  text := true
-
 /-- Google's discovery document and keys as recorded, which `Tests.Oidc.Google` embeds. -/
 input_dir googleRecorded where
   path := "oracles/google"
@@ -142,7 +131,7 @@ input_dir wycheproof where
 @[default_target]
 lean_lib Tests where
   globs := #[.submodules `Tests]
-  needs := #[`@/templates, `@/testKeys, `@/googleRecorded, `@/wycheproof]
+  needs := #[`@/templates, `@/googleRecorded, `@/wycheproof]
 
 @[default_target]
 lean_exe lanesTest where

@@ -519,7 +519,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: DER is read with one tag byte, so no tag number past 30, and a time in whole seconds and UTC, as RFC 5280 writes it.
 - limit: DER is read through a list of its bytes, about 24 bytes of memory for each, within `Der.Limits.maxBytes`, 1 MiB unless given.
 - `Der.read?` reads 1 MiB of elements beside one another, of INTEGERs of the limit of 2,049 bytes and of OBJECT IDENTIFIERs of the limit of 64 bytes within 10 s each, and 500,000 elements beside one another on the stack of a module's initialisation; `Der.int?` and `Der.oid?` refuse a content of 1 MiB within 1 s. Measured on a loaded machine: 0.2 s, 0.7 s and 0.9 s for each 1 MiB, 41 ms for the refusals. tested: `Tests/Oracle/Der.lean`
-- limit: `Der.int?` reads an INTEGER of at most 2,049 bytes and `Der.oid?` an OBJECT IDENTIFIER of at most 64, and neither bound can be raised: past them the arithmetic on one number takes time that grows with the square of its length. So `PublicKey.ofSpki?` reads an RSA key of at most 16,384 bits.
+- limit: `Der.int?` reads an INTEGER of at most 2,049 bytes and `Der.oid?` an OBJECT IDENTIFIER of at most 64, and neither bound can be raised: past them the arithmetic on one number takes time that grows with the square of its length.
 - limit: `Der.write` uses stack for each element beside another.
 - RFC 3339 and HTTP dates, IP addresses and CIDR prefixes, URI references and media types read back as printed, as in Go's standard library on generated cases. proved: `Lanes.TimeFormat.parseRfc3339_print`, `Lanes.TimeFormat.parseHttpDate_print`, `Lanes.Ip.parse_print`, `Lanes.Ip.Prefix.parse_print`, `Lanes.Url.parse_print`, `Lanes.MediaType.parse_format`
 - `Path.under` gives the root followed by names that are none of `.`, `..` or empty. proved: `Lanes.Path.under_names`
@@ -560,7 +560,6 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Bound C
 
-- A key is signed with only if its public half, read back from OpenSSL's DER, is a valid RSA or P-256 key. proved: `Lanes.PublicKey.ofSpki?_spki`. trusts: "The signing key". tested: `Tests/Sign.lean`
 - `Bytes.same a b` holds exactly when `a = b`, of the Lean reference. proved: `Lanes.Bytes.same_iff`. trusts: "The C"
 - Bound C computes what its Lean reference computes, on the references and published vectors. trusted: "The C". tested: `Tests/Crypto.lean`
 - ChaCha20-Poly1305 decrypts what it encrypted under the same key, nonce and associated data, and what it encrypts is 16 bytes longer, of the Lean reference. proved: `Lanes.Aead.decrypt_encrypt`, `Lanes.Aead.size_encrypt`. trusts: "Authenticated encryption"
@@ -568,7 +567,6 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - HKDF gives as many bytes as asked, up to 8160, from a pseudorandom key of at least 32, and computes RFC 5869's test cases and Wycheproof's. It is Lean over the bound HMAC-SHA-256. proved: `Lanes.Hkdf.size_expand`. trusts: "The C". tested: `Tests/Hkdf.lean`, `Tests/Wycheproof.lean`
 - Ed25519 signs and checks as RFC 8032's vectors and Wycheproof's say, and X25519 computes RFC 7748's vectors and Wycheproof's. trusted: "Ed25519, X25519 and P-256". tested: `Tests/Curve.lean`, `Tests/Wycheproof.lean`
 - ECDH on P-256 computes RFC 5903's vector and Wycheproof's. A secret key is a number from 1 to the group's order less one, and a public key a point of the curve written in full: the point at infinity, a compressed point and a point off the curve are no key. trusted: "Ed25519, X25519 and P-256". tested: `Tests/Curve.lean`, `Tests/Wycheproof.lean`
-- A signature made with a private key is the one OpenSSL's command and Python's `cryptography` make, ECDSA's as RFC 6979 makes it. trusted: "The signing key". tested: `Tests/Sign.lean`
 - A signature checks under an RSA or P-256 key as the published vectors say, and RSA's check agrees with its Lean reference. trusted: "The signature check". tested: `Tests/Signature.lean`
 - An HTTPS call reaches only a server whose certificate chains to the trust store and is for the name or address called. trusted: "TLS". tested: `Tests/Tls.lean`
 - A response framed by the end of the connection is taken only after the server's `close_notify`. trusted: "TLS". tested: `Tests/Tls.lean`

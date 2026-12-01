@@ -30,7 +30,6 @@ import Tests.HttpClient
 import Tests.Tls
 import Tests.TlsServer
 import Tests.Signature
-import Tests.Sign
 import Tests.OAuth
 import Tests.ReadRequest
 import Tests.Derive
@@ -161,7 +160,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "clock" Tests.Clock.live)
     ++ (← safely "http client" Tests.HttpClient.live) ++ (← safely "tls" Tests.Tls.live)
     ++ (← safely "tls server" Tests.TlsServer.live)
-    ++ (← safely "signature" (liftM Tests.Signature.live)) ++ (← safely "sign" (liftM Tests.Sign.live))
+    ++ (← safely "signature" (liftM Tests.Signature.live))
     ++ (← safely "oauth" Tests.OAuth.live)
     ++ (← safely "memos" Tests.Fronted.memoTest)
     ++ (← safely "release" Tests.Release.liveTests) ++ (← safely "jobs worker" Tests.Worker.live)
@@ -208,7 +207,7 @@ def pure (_ : Unit) : List (String × Bool) :=
   Tests.Engine.tests ++ Tests.Bank.tests ++ Tests.Json.tests ++ Tests.Html.tests
     ++ Tests.KV.tests ++ Tests.Gate.tests ++ Tests.GatePending.tests ++ Tests.Fronted.tests ++ Tests.Join.tests
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
-    ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests ()
+    ++ Tests.Signature.tests ++ Tests.OAuth.tests ()
     ++ Tests.Fair.tests ++ Tests.Lasso.tests () ++ Tests.Derive.tests ++ Tests.Cbor.tests
     ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
