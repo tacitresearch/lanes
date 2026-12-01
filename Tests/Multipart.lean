@@ -14,7 +14,8 @@ model checks against it (rule 5.1).
   gone or because a part is wrong. A call with no answer may take effect at any time after. A part's content is its range of the body and its tag the range, so a part sent twice
   is the same part, as a retry is. Whatever happens, every Complete sent lists exactly the parts
   of the plan, in order, each with the tag its upload was answered; the flow is done only when
-  the store may hold that object, and failed only when no Complete was sent.
+  the store may hold that object, and failed only when no Complete may take effect: none was
+  sent, or the store refused the only one for good (`rejected`).
 - A browser that puts every part at once, so answers come in any order, puts again a part whose
   answer was lost, and completes, again when that answer is lost: what a read sees is the parts in
   order, and no Complete is answered for another listing.
@@ -131,6 +132,17 @@ def modelTests : List (String × Bool) :=
           ans 4 .gone])
         && run (parts ++ [call 3 (.complete () 7 listing), lost 3, call 4 (.abort 7), ans 4 .gone,
           call 5 (.get ()), ans 5 .missing, call 6 (.get ()), ans 6 (.found [p1, p2])])),
+    ("multipart model: a Complete rejected takes no effect, a copy sent before it may, and none is rejected once read",
+      run (parts ++ [call 3 (.complete () 7 listing), ans 3 .rejected, call 4 (.get ()), ans 4 .missing])
+        && !run (parts ++ [call 3 (.complete () 7 listing), ans 3 .rejected, call 4 (.get ()),
+          ans 4 (.found [p1, p2])])
+        && run (parts ++ [call 3 (.complete () 7 listing), lost 3, call 4 (.complete () 7 listing),
+          ans 4 .rejected, call 5 (.get ()), ans 5 (.found [p1, p2])])
+        && !run (parts ++ [call 3 (.complete () 7 listing), call 4 (.get ()), ans 4 (.found [p1, p2]),
+          ans 3 .rejected])
+        && !run (parts ++ [call 3 (.complete () 7 listing), ans 3 .completed, call 4 (.complete () 7 listing),
+          ans 4 .rejected])
+        && !run (parts ++ [call 3 (.abort 7), ans 3 .rejected])),
     ("multipart model: an upload id is issued once",
       !run (begun ++ [call 1 (.create ()), ans 1 (.created 7)])) ]
 
@@ -173,8 +185,8 @@ def toS3 (code : String) : Reply → Option S3.Answer
   | .answer (.found vs) => some (.found { size := vs.foldl (fun n r => n + (r.2 - r.1)) 0, etag := some (objectTag vs) })
   | .answer .missing => some .missing
   | .answer .gone => some (.refused 404 "NoSuchUpload")
-  | .answer .refused =>
-    some (.refused (if code == "InvalidPart" then 400 else if code == "AccessDenied" then 403 else 500) code)
+  | .answer .refused => some (.refused (if code == "AccessDenied" then 403 else 500) code)
+  | .answer .rejected => some (.refused 400 "InvalidPart")
 
 structure FState where
   flow : Flow := flow
@@ -233,7 +245,7 @@ def samples (d : Rpc.State Store) : List FIn :=
     | some (.create _) => .reply call (.answer (.created (d.server.uploads.length + 7))) :: lost
     | some (.part _ _ r) => .reply call (.answer (.stored (tag r))) :: .reply call (.answer .gone) :: lost
     | some (.complete ..) => .reply call (.answer .completed) :: .reply call (.answer .gone)
-        :: .reply call (.answer .refused) "InvalidPart" :: lost
+        :: .reply call (.answer .rejected) :: lost
     | some (.abort _) => .reply call (.answer .aborted) :: .reply call (.answer .gone)
         :: .reply call (.answer .refused) "AccessDenied" :: lost
     | some (.get _) => .reply call (.answer .missing) :: .reply call (.answer .refused) "AccessDenied"
@@ -253,7 +265,7 @@ def phase (w : FW) : Phase := (w.state.state ()).flow.phase
           (w.driver.server.completions.any fun (u, _, l) => l == planned
             && (w.driver.server.completed.any (·.1 == u)
               || w.driver.server.read.any (·.2 == plannedObject))),
-      .always "failed only when no Complete was sent" fun w =>
+      .always "failed only when no Complete may take effect, and nothing it made was read" fun w =>
         !(phase w matches .failed _) || (w.driver.server.completions.isEmpty
           && w.driver.server.read.all (· ∈ [((), foreign)])),
       .always "unknown only when a Complete was sent" fun w =>
@@ -267,6 +279,10 @@ def phase (w : FW) : Phase := (w.state.state ()).flow.phase
           && !w.driver.server.gone.isEmpty,
       .sometimes "failed, an abort answered" fun w =>
         phase w matches .failed _ && !w.driver.server.aborted.isEmpty,
+      .sometimes "failed, its first Complete refused for good" fun w =>
+        match phase w with
+        | .failed why => why.startsWith "Complete was refused"
+        | _ => false,
       .sometimes "unknown, by a HEAD of nothing after the abort was answered" fun w =>
         phase w == .unknown "a Complete was sent, and no object is there"
           && !w.driver.server.aborted.isEmpty,
@@ -330,6 +346,21 @@ def flowTests : List (String × Bool) :=
         outcomes (.aborting "7" "why" none) == "rffffffffffffffrr"),
       ("multipart flow: aborting after a Complete, any answer but one that may pass is checked",
         outcomes (.aborting "7" "why" (some m)) == "rkkkkkkkkkkkkkkrr"),
+      ("multipart flow: a first Complete refused for good is aborted as one that made nothing, a later one as one that may take effect",
+        ({ flow with phase := .completing "7" m }.answer (some (.refused 400 "InvalidPart"))).phase
+            == .aborting "7" "Complete was refused" none
+          && ({ flow with phase := .completing "7" m, attempts := 1 }.answer
+              (some (.refused 400 "InvalidPart"))).phase == .aborting "7" "Complete was refused" (some m)
+          && ({ flow with phase := .completing "7" m }.answer (some (.refused 404 "NoSuchUpload"))).phase
+            == .checking m
+          && ([307, 204, 100].all fun status =>
+            ({ flow with phase := .completing "7" m }.answer (some (.refused status ""))).phase
+              == .aborting "7" "Complete was refused" (some m))),
+      ("multipart flow: from its start, every run of answers reaches the end within its bound",
+        [[], [some (.started "7")], [some (.started "7"), some (.stored (some "\"e\""))]].all fun pre =>
+          answers.all fun a =>
+            let run := pre ++ List.replicate flow.bound a
+            ((List.range (flow.bound + 1)).any fun k => ((run.take k).foldl Flow.answer flow).next.isNone)),
       ("multipart flow: at the last attempt with no answer, a Complete is aborted, an abort after it is checked, and a check ends unknown",
         [outcomes (.completing "7" m) 1, outcomes (.aborting "7" "why" none) 1,
             outcomes (.aborting "7" "why" (some m)) 1, outcomes (.checking m) 1].map (·.toList.head?)
@@ -429,7 +460,7 @@ def checks : IO (List (String × Bool)) := do
   let b := browserCheck
   return [
     ("multipart flow: against the model, every Complete lists the plan's parts in order, done and failed only when true",
-      f.ok && f.witnesses.length == 14),
+      f.ok && f.witnesses.length == 15),
     ("multipart browser: parts put at once, lost and put again, completed twice: the object is the parts in order",
       b.ok && b.witnesses.length == 3) ]
 

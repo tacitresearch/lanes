@@ -19,7 +19,12 @@ What makes it a model is what is not known. A part sent may have been stored wha
 sent may take effect whatever its answer, so a read may see the object it lists. A Complete is
 answered `completed` only for a listing whose every part was sent, with that tag, and only with
 one listing an upload: a Complete sent again with the same listing is answered as the first, and
-one with another listing is refused. An abort answered leaves open a Complete sent before it: AWS
+one with another listing is refused. A Complete may be `rejected`, S3's refusal for good: it
+took no effect, so no read has seen its object, and it takes none, though a copy sent before may.
+It is not answered for an upload already completed: a store that refuses a Complete sent again
+after one took effect, with a `4xx` other than `NoSuchUpload`, is outside the model, which moto's
+recorded run does not show.
+An abort answered leaves open a Complete sent before it: AWS
 does not say that it cannot have taken effect or still take it, and versitygw answers an abort
 after a Complete took effect as any other (its issue 2570). A Complete sent after the answer takes
 no effect. A call is answered `gone`, S3's `NoSuchUpload`, only for an upload never begun or one a
@@ -31,7 +36,8 @@ Proved, in every run the model allows (`Multipart.read_listed`): an object a rea
 with was there before the run, or consists exactly of the parts some Complete of its key listed,
 in order, each one sent as that part of that upload, with the tag listed; and a Complete is
 answered `completed` only for such a listing (`Multipart.completed_sent`). Where no
-Complete was sent, every object read was there before the run (`Multipart.read_unsent`). Not
+Complete was sent, or every one sent was `rejected`, every object read was there before the run
+(`Multipart.read_unsent`, `Multipart.read_rejected`). Not
 modelled: ListParts, the order between two uploads of one key (a read may see either), part sizes, and
 the time a call takes.
 -/
@@ -59,6 +65,8 @@ inductive Answer (V T : Type) where
   | gone
   /-- An error, which may have come after the request took effect. -/
   | refused
+  /-- A Complete refused for good, S3's `4xx`: it took no effect, and takes none. -/
+  | rejected
   deriving DecidableEq, Repr, Hashable
 
 structure State (K V T : Type) where
@@ -160,6 +168,11 @@ def server (tag : V → T) (present : List (K × List V) := []) :
       else none
     | .get key, .missing =>
       if d.done key then none else some d'
+    | .complete key u listing, .rejected =>
+      if (u, key, listing) ∈ d.completions && !d.completed.any (·.1 == u)
+          && d.read.all (fun (k, vs) => !(k == key && d.matches tag u listing vs)) then
+        some { d' with completions := d'.completions.erase (u, key, listing) }
+      else none
     | .part u _ _, .gone | .complete _ u _, .gone | .abort u, .gone =>
       if d.mayBeGone u request then some { d' with gone := u :: d.gone } else none
     | _, .refused => some d'
@@ -196,6 +209,41 @@ theorem matches_parts {d : State K V T} {tag : V → T} {u : Nat} :
     · exact ⟨h.1.1, h.1.2⟩
     · exact hall q hq
   | [], _ :: _, h | _ :: _, [], h => by simp [State.matches] at h
+
+omit [DecidableEq K] in
+theorem parts_matches {d : State K V T} {tag : V → T} {u : Nat} :
+    ∀ {listing : List (Nat × T)} {vs : List V}, Parts d tag u listing vs →
+      d.matches tag u listing vs = true
+  | [], [], _ => rfl
+  | (n, t) :: listing, v :: vs, ⟨hlen, hall⟩ => by
+    have hh := hall ((n, t), v) (by simp)
+    have hrest : Parts d tag u listing vs :=
+      ⟨by simpa using hlen, fun q hq => hall q (List.mem_cons_of_mem _ hq)⟩
+    simp only [State.matches, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq]
+    exact ⟨⟨hh.1, hh.2⟩, parts_matches hrest⟩
+  | [], _ :: _, ⟨h, _⟩ | _ :: _, [], ⟨h, _⟩ => by simp at h
+
+/-- A Complete rejected leaves every read as sound as it was: no read saw its object. -/
+theorem sound_reject {tag : V → T} {present : List (K × List V)} {d : State K V T}
+    {key : K} {u : Nat} {listing : List (Nat × T)} (hd : Sound tag present d)
+    (hunread : (d.read.all fun (k, vs) => !(k == key && d.matches tag u listing vs)) = true)
+    (d' : State K V T) (hsent : d'.sent = d.sent) (hread : d'.read = d.read)
+    (hcomp : d'.completed = d.completed)
+    (hcs : d'.completions = d.completions.erase (u, key, listing)) : Sound tag present d' := by
+  refine ⟨fun k vs hm => ?_, fun u' l hm => ?_⟩
+  · rw [hread] at hm
+    rcases hd.1 k vs hm with hp | ⟨u', l', hc, hparts⟩
+    · exact .inl hp
+    · refine .inr ⟨u', l', ?_, ?_⟩
+      · rw [hcs]
+        by_cases heq : (u', k, l') = (u, key, listing)
+        · obtain ⟨rfl, rfl, rfl⟩ := by simpa using heq
+          have := List.all_eq_true.mp hunread (k, vs) hm
+          simp [parts_matches hparts] at this
+        · exact (List.mem_erase_of_ne heq).mpr hc
+      · exact ⟨hparts.1, fun q hq => ⟨hsent ▸ (hparts.2 q hq).1, (hparts.2 q hq).2⟩⟩
+  · rw [hcomp] at hm
+    exact fun p hp => let ⟨v, hv, ht⟩ := hd.2 u' l hm p hp; ⟨v, hsent ▸ hv, ht⟩
 
 omit [DecidableEq K] [DecidableEq V] in
 theorem held_sent {d : State K V T} {tag : V → T} {u : Nat} {listing : List (Nat × T)}
@@ -287,6 +335,10 @@ theorem sound_answer (tag : V → T) (present : List (K × List V)) (d : State K
     all_goals first
       | (cases h; done)
       | (cases h; exact ⟨hread, hcomp⟩)
+      | (next hv =>
+          cases h
+          simp only [Bool.and_eq_true] at hv
+          exact sound_reject ⟨hread, hcomp⟩ hv.2 _ rfl rfl rfl rfl)
 
 theorem sound_after {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
     (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
@@ -342,8 +394,95 @@ theorem read_unsent {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer
         repeat' split at hans
         all_goals first
           | (cases hans; done)
-          | (cases hans; exact hs))
+          | (cases hans; exact hs)
+          | (cases hans; simp [hs]))
       (fun _ e => e.elim) hunsent h
+  intro key vs hm
+  rcases read_listed port tag present h key vs hm with hp | ⟨_, _, hc, -⟩
+  · exact hp
+  · simp [hnone] at hc
+
+/-- How many Completes were called among `events`. -/
+def completesCalled {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
+    (events : List (Event σ)) : Nat :=
+  events.countP fun
+    | .output out => (port.called out).any (fun c => c.request matches .complete ..)
+    | _ => false
+
+/-- How many answers among `events` were `rejected`. -/
+def rejections {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
+    (events : List (Event σ)) : Nat :=
+  events.countP fun
+    | .input x => (port.replied x).any (fun r => r.2 matches .answer .rejected)
+    | _ => false
+
+theorem receive_completions (tag : V → T) (present : List (K × List V)) (d : State K V T)
+    (call : Rpc.Call (Request K V T)) :
+    ((server tag present).receive d call).completions.length
+      ≤ d.completions.length + if call.request matches .complete .. then 1 else 0 := by
+  cases hreq : call.request <;> simp only [server, hreq] <;> (try split) <;> simp
+
+theorem answer_completions {tag : V → T} {present : List (K × List V)} {d d' : State K V T}
+    {call : Nat} {a : Answer V T} (h : (server tag present).answer d call a = some d') :
+    d'.completions.length + (if a matches .rejected then 1 else 0) = d.completions.length := by
+  simp only [server, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨⟨_, request⟩, -, h⟩ := h
+  repeat' split at h
+  all_goals first
+    | (cases h; done)
+    | (cases h; simp; done)
+    | (next hv =>
+        cases h
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hv
+        have := List.length_erase_of_mem hv.1.1
+        have := List.length_pos_of_mem hv.1.1
+        simp; omega)
+
+/-- Completes called, less those `rejected`, bound the Completes that may take effect. -/
+theorem completions_le {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
+    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
+    {d : Rpc.State (State K V T)}
+    (h : (Rpc.outside port (server tag present)).after events = some d) :
+    d.server.completions.length + rejections port events ≤ completesCalled port events := by
+  refine (Rpc.outside port (server tag present)).after_induction
+    (P := fun events d => d.server.completions.length + rejections port events
+      ≤ completesCalled port events) (by simp [Rpc.outside, server, rejections, completesCalled]) ?_ h
+  intro events d event d' ih hsee
+  simp only [rejections, completesCalled, List.countP_append] at ih ⊢
+  cases event with
+  | input x =>
+    simp only [Outside.see, Rpc.outside] at hsee
+    split at hsee
+    · next c reply hr =>
+      split at hsee
+      · split at hsee
+        · next a =>
+          obtain ⟨s, hs, rfl⟩ := Option.map_eq_some_iff.mp hsee
+          have := answer_completions hs
+          cases a <;> simp_all <;> omega
+        · cases hsee; simp_all
+      · cases hsee
+    · split at hsee
+      · next e _ => exact e.elim
+      · cases hsee
+  | output out =>
+    simp only [Outside.see, Rpc.outside] at hsee
+    cases hsee
+    split
+    · next call hc =>
+      have := receive_completions tag present d.server call
+      split at this <;> simp_all <;> omega
+    · simp_all
+  | _ => cases hsee; simp_all
+
+/-- Where every Complete called was `rejected`, every object read was there before the run. -/
+theorem read_rejected {σ : Signature} (port : Rpc.Port σ (Request K V T) (Answer V T) Empty)
+    (tag : V → T) (present : List (K × List V)) {events : List (Event σ)}
+    {d : Rpc.State (State K V T)} (hrejected : completesCalled port events ≤ rejections port events)
+    (h : (Rpc.outside port (server tag present)).after events = some d) :
+    ∀ key vs, (key, vs) ∈ d.server.read → (key, vs) ∈ present := by
+  have hle := completions_le port tag present h
+  have hnone : d.server.completions = [] := List.eq_nil_of_length_eq_zero (by omega)
   intro key vs hm
   rcases read_listed port tag present h key vs hm with hp | ⟨_, _, hc, -⟩
   · exact hp

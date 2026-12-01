@@ -18,9 +18,9 @@
 {"answer":{"answer":"stored","tag":"\"74843a3ab193a389bced899402d99d5f\""},"reply":8}
 {"listed":1,"parts":[[1,"\"74843a3ab193a389bced899402d99d5f\"",5242880],[2,"\"7aea2552dfe7eb84b9443b6fc9ba6e01\"",4]]}
 {"call":9,"deadline_ms":10000,"request":{"key":"big/b.bin","op":"complete","parts":[[1,"\"79b281060d337b9b2b84ccf390adcf74\""],[2,"\"7aea2552dfe7eb84b9443b6fc9ba6e01\""]],"upload":1}}
-{"answer":{"answer":"refused","code":"InvalidPart","status":400},"reply":9}
+{"answer":{"answer":"rejected","code":"InvalidPart","status":400},"reply":9}
 {"call":10,"deadline_ms":10000,"request":{"key":"big/b.bin","op":"complete","parts":[[1,"\"00000000000000000000000000000000\""],[2,"\"7aea2552dfe7eb84b9443b6fc9ba6e01\""]],"upload":1}}
-{"answer":{"answer":"refused","code":"InvalidPart","status":400},"reply":10}
+{"answer":{"answer":"rejected","code":"InvalidPart","status":400},"reply":10}
 {"call":11,"deadline_ms":10000,"request":{"key":"big/b.bin","op":"complete","parts":[[1,"\"74843a3ab193a389bced899402d99d5f\""],[2,"\"7aea2552dfe7eb84b9443b6fc9ba6e01\""]],"upload":1}}
 {"answer":{"answer":"completed"},"reply":11}
 {"call":12,"deadline_ms":10000,"request":{"key":"big/b.bin","op":"complete","parts":[[1,"\"74843a3ab193a389bced899402d99d5f\""],[2,"\"7aea2552dfe7eb84b9443b6fc9ba6e01\""]],"upload":1}}
@@ -34,7 +34,7 @@
 {"call":16,"deadline_ms":10000,"request":{"number":2,"op":"part","part":{"md5":"78f0805fa8ffadabda721fdaf85b3ca9","sha256":"d887db09649dab0d83951d8d5d69b2e7d8bb70e79daa2a3a279b4fd6b8346cea","size":5},"upload":2}}
 {"answer":{"answer":"stored","tag":"\"78f0805fa8ffadabda721fdaf85b3ca9\""},"reply":16}
 {"call":17,"deadline_ms":10000,"request":{"key":"big/c.bin","op":"complete","parts":[[1,"\"eb5c1399a871211c7e7ed732d15e3a8b\""],[2,"\"78f0805fa8ffadabda721fdaf85b3ca9\""]],"upload":2}}
-{"answer":{"answer":"refused","code":"EntityTooSmall","status":400},"reply":17}
+{"answer":{"answer":"rejected","code":"EntityTooSmall","status":400},"reply":17}
 {"call":18,"deadline_ms":10000,"request":{"op":"abort","upload":2}}
 {"answer":{"answer":"aborted"},"reply":18}
 {"call":19,"deadline_ms":10000,"request":{"number":1,"op":"part","part":{"md5":"9dd4e461268c8034f5c8564e155c67a6","sha256":"2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881","size":1},"upload":2}}
