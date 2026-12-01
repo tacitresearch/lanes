@@ -365,7 +365,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 94 lines
+`Lanes/Services/S3/IO/Client.lean`, 95 lines
 
 - **Trusted:** It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as
   `<secret>`) but does not prevent it.
