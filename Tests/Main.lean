@@ -38,6 +38,7 @@ import Tests.HttpConn
 import Tests.Loopback
 import Tests.Batch
 import Tests.OtlpBatch
+import Tests.Otel
 import Tests.Sched
 import Tests.Accept
 import Tests.Offload
@@ -173,7 +174,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "oauth" Tests.OAuth.live)
     ++ (← safely "memos" Tests.Fronted.memoTest)
     ++ (← safely "release" Tests.Release.liveTests) ++ (← safely "jobs worker" Tests.Worker.live)
-    ++ (← safely "ops" Tests.Ops.live) ++ (← Tests.Crypto.live)
+    ++ (← safely "ops" Tests.Ops.live) ++ (← safely "otel" Tests.Otel.live) ++ (← Tests.Crypto.live)
     ++ (← safely "file system" Tests.FileSystem.live) ++ (← safely "environment" Tests.Environment.live)
     ++ (← safely "signal" Tests.Signal.live)
     ++ (← safely "log" Tests.Log.live) ++ (← safely "compress" Tests.Compress.live)
@@ -236,7 +237,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
     ++ Tests.PostgresCores.paths
     ++ Tests.Find.tests ++ Tests.Todo.tests () ++ Tests.Migration.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
-    ++ Tests.Ops.tests
+    ++ Tests.Ops.tests ++ Tests.Otel.environmentTests
     ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests ++ Tests.S3Upload.tests
     ++ Tests.Testing.tests
     ++ Tests.Queue.tests ++ Tests.Reduce.tests ++ Tests.Cache.tests ++ Tests.WallClock.tests ++ Tests.Throttle.tests

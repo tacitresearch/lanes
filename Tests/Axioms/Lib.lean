@@ -464,6 +464,13 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Otlp.Batch.step_answered_other' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Otlp.Batch.step_answered_other
 
+-- Lanes.Lib.Otlp.Trace
+/-- info: 'Lanes.Otlp.Span.length_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Span.length_bounded
+
+/-- info: 'Lanes.Otlp.Span.name_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Span.name_bounded
+
 -- Lanes.Lib.Otlp.Metrics
 /-- info: 'Lanes.Otlp.runningSums_ofHistogram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Otlp.runningSums_ofHistogram
