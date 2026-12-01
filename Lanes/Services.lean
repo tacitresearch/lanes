@@ -6,9 +6,6 @@ module
 
 public import Lanes
 public import Lanes.Services.Anthropic
-public import Lanes.Services.Aws
-public import Lanes.Services.Aws.CloudFrontSound
-public import Lanes.Services.Aws.SesSound
 public import Lanes.Services.Oidc
 public import Lanes.Services.Postgres
 public import Lanes.Services.Postgres.ConnSound

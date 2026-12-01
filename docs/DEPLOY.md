@@ -32,50 +32,33 @@ run's number at a later one.
 
 ## Live features reach every instance through the store
 
-An event that a connection on another instance must see goes through the database, never from
-actor to actor.
+What a page on another instance must see goes through the database, never from actor to actor.
 
-- **Write.** The request's transaction writes the event to the feed's staged table, under a
-  fresh id of its own (`Feed.publish`, `Lanes/Db/Feed.lean`), so the event exists exactly when
-  what caused it does, and writers share no row.
-- **Number.** Each instance's fan-out numbers what was staged, after the last event, in a
-  transaction of its own (`Feed.sequence`, run by `Fanout.sequencer` when the fan-out is hinted
-  or woken), a batch a turn. Only sequencers take turns at the feed's last row, at most one an
-  instance. At least one instance runs a fan-out, or nothing is numbered.
-- **Learn.** Each instance runs one hub over the feed (`Fanout.start`,
-  `Lanes/Web/IO/Fanout.lean`), whose program is the application's handler beside the feed's
-  calls, with the feed's reads among its queries (`Jobs.beside app feed.handler`,
-  `Jobs.besideQueries`, `Fanout.reads`). The hub reads the events after the last it has, in
-  batches of `batch_max`, when it is hinted or woken:
-  - On PostgreSQL, the feed's two tables carry a rule each, and each instance listens on a
-    session of its own (`Postgres.Listen`):
+- **Live routes.** A page that shows a query stays current on a live route (`docs/LIVE.md`).
+  Each write to a table a live query may read announces its changes, which every instance hears
+  and tells the pages whose last read they touch. The page fetches the route again, through the
+  same handler and session check. Nothing is pushed but "may have changed".
+- **Order.** Rows that readers must see in one order, such as a room's lines, go in a sequenced
+  table (`Db.Sequenced`). A writer stages its row under its call's order, sharing no row with
+  another writer, and `Sequencer.start` (`Lanes/Web/IO/Sequencer.lean`) numbers committed rows
+  one after another, woken by a hint and every `wake_ms`:
+  - On PostgreSQL, the staged table carries a rule, and each instance listens on a session of
+    its own (`Postgres.Listen`), as `examples/chat/Chat/Store.lean` does:
 
     ```sql
-    CREATE TABLE events (seq bigint NOT NULL PRIMARY KEY, id bigint NOT NULL, body text COLLATE "C" NOT NULL);
-    CREATE TABLE events_staged (id bigint NOT NULL PRIMARY KEY, body text COLLATE "C" NOT NULL);
-    CREATE RULE events_notify AS ON INSERT TO events DO ALSO NOTIFY events;
-    CREATE RULE events_staged_notify AS ON INSERT TO events_staged DO ALSO NOTIFY events;
+    CREATE RULE lines_staged_notify AS ON INSERT TO lines_staged DO ALSO NOTIFY lines_staged;
     ```
 
-  - On the store in memory, `Database.written` hints it after each call that commits and is
-    not a query; the application hands `db.written.wait` to `Fanout.start`.
-  - Either way, a timer (`wake_ms`) wakes it too: a notification is a hint, and the rows are
-    the truth.
-- **Deliver.** The hub hands each event to the instance's connections through a `Delivery`
-  the application gives. A client that connects again with the last sequence it has is given
-  what it lacks from the rows. A connection that cannot keep up past `queue_max` is closed, and
-  a client more than `replay_max` behind is told to start again from the present. A `Delivery`
-  for streams of events and WebSockets, with `Last-Event-ID` as the last sequence, is not
-  provided yet (issue #543).
-- **Example.** `examples/chat` runs its room this way. A line said is written to the feed. A
-  member that joins is connected to the hub from the feed's head, read for it. The hub hands each
-  line back to the room through the input `onStart` gives (`Http.App.actors`), and the room sends
-  it to the member's socket.
-- **Cost.** Every instance reads every event. Writers insert into one table, so at
-  `SERIALIZABLE` two whose ids fall on one page of its index may conflict, and the store tries one
-  again, as for any table. Events written at once are numbered in the order of their ids, which
-  is not the order they committed in. Each write wakes every instance's sequencer, and all but
-  one find nothing or are tried again. Latency, with no backlog, is two commits and two wakes.
+  - On the store in memory, `Database.written` hints it after each call that commits and is not
+    a query.
+  - At least one instance runs a sequencer, or nothing is numbered.
+- **Example.** `examples/chat` does both: a line said is staged, numbered by the sequencer, and
+  the commit that numbers it tells every page showing the room. `examples/rookery`'s timeline is
+  a live route over posts and follows.
+- **Cost.** Each write to a live table sends one `NOTIFY`, and a write to a sequenced table's
+  staged table one more by its rule; every instance hears every one.
+  A page told refetches its route: one query. Sequencers of several instances take turns at the
+  table's last number, and all but one find nothing or are tried again.
 
 ## Live routes need one key on every instance
 
@@ -282,3 +265,23 @@ for each kind:
 
 `Counts.new` takes `kinds_max`, 32 by default. Calls of a kind past it are counted under
 `other`.
+
+## Traces, metrics and logs to an OpenTelemetry collector
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to a collector's origin, `http://host:4318`, and the server
+exports OTLP/HTTP in Protocol Buffers there: a span for each request, the metrics page's counts
+every `Otel.Config.metrics_ms`, and the log lines of `Exporter.sink`. Unset, nothing is
+exported and no thread runs.
+
+- `Otel.reader` reads it with `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` and
+  `OTEL_EXPORTER_OTLP_HEADERS`, a collector's key, which is a secret. `main` serves inside
+  `Otel.Exporter.withConfig`, which stops the exporter however serving ends, and gives
+  `exporter.telemetry` to `OpsConfig.telemetry`.
+- A request's span continues the trace of the client's `traceparent`, or starts one. The request
+  handed on carries a `traceparent` naming the server's span; `Exporter.call` makes a call out as
+  its child and records the client's span.
+- A store's call is a span, a child of its request's. A job is one too when its work holds the
+  `traceparent` of the request that wrote it and `Db.Worker.start` is given `telemetry` and the
+  function that reads it (`trace`); its attempt is then a child of the request's span.
+- The queues are bounded (`Otlp.Batch.Limits`): spans and log records past them are dropped and
+  counted (`Exporter.dropped`), and no request waits for an export.

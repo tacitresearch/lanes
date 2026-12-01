@@ -60,8 +60,8 @@ def signUp : Route Unit := .post (.seg "signup")
 def logOut : Route Unit := .post (.seg "logout")
 def token : Route Unit := .post (.seg "token")
 def timeline : Route Unit := .get (.seg "timeline")
-/-- The timeline as a stream of events: each time it changes, it again. -/
-def timelineEvents : Route Unit := .get ("timeline" /> .seg "events")
+/-- The timeline as its live route reads it (`docs/LIVE.md`). -/
+def timelineLive : Route Unit := .get ("timeline" /> .seg "live")
 def post : Route Unit := .post (.seg "post")
 def delete : Route Unit := .post (.seg "delete")
 def follow : Route Unit := .post (.seg "follow")
@@ -78,9 +78,6 @@ def apiProfile : Route Slug := .get ("api" /> "u" /> .slug)
 end Routes
 
 def sessionCookie : String := "rookery_session"
-
-/-- The event a post answered fires, so that the timeline loads again. -/
-def posted : String := "posted"
 
 /-! ## Sessions and tokens -/
 
@@ -157,7 +154,7 @@ def Layout (title : String) (children : List Html) : Html :=
       <title>{title ++ " · rookery"}</title>
       <link rel="stylesheet" href={Routes.style.link ()}/>
       <script src="https://unpkg.com/htmx.org@2.0.4"></script>
-      <script src="https://unpkg.com/htmx-ext-sse@2.2.2/sse.js"></script>
+      <script src="/_lanes/live.js"></script>
     </head>
     <body>{children}</body>
   </html>
@@ -213,7 +210,7 @@ def HomePage (s : Settings) (session : String) (name : Name) : Html :=
         <span id="posted" role="status"></span>
       </form>
       <h2>"Timeline"</h2>
-      <div {Hx.events Routes.timelineEvents ()}>"…"</div>
+      <div data-lanes-live={Routes.timelineLive.link ()}>"…"</div>
       <h2>"Accounts"</h2>
       <form {Hx.request Routes.follow ()} {Hx.target "#followed"}>
         {csrfField s session}
@@ -449,10 +446,8 @@ def request (s : Settings) (r : Http.Request) : Except Http.Response Request :=
         signedIn s r true fun name session => .ok (.newToken name session),
       Routes.timeline.handle fun () r =>
         signedIn s r false fun name session => .ok (.web name session .timeline),
-      Routes.timelineEvents.handle fun () r =>
-        signedIn s r false fun name session =>
-          if (Stream.msg? r).isSome then .ok (.web name session .timeline)
-          else .error Http.Response.events,
+      Routes.timelineLive.handle fun () r =>
+        signedIn s r false fun name session => .ok (.watch name session),
       Routes.post.handle fun () r => webOp s r bodyOp,
       Routes.delete.handle fun () r => webOp s r deleteOp,
       Routes.follow.handle fun () r => webOp s r (nameOp .follow),
@@ -484,7 +479,7 @@ def encodeJson : Reply → Http.Response
   | .deleted => jsonOk [("deleted", toJson true)]
   | .followed => jsonOk [("following", toJson true)]
   | .unfollowed => jsonOk [("following", toJson false)]
-  | .feed posts _ => jsonOk [("posts", .arr (posts.map postJson).toArray)]
+  | .feed posts => jsonOk [("posts", .arr (posts.map postJson).toArray)]
   | .rateLimited => jsonError "too many posts in this window; wait and try again" 429
   | .tooManyPosts => jsonError "the account keeps as many posts as it may; delete one" 409
   | .tooManyFollows => jsonError "the account follows as many as it may" 409
@@ -510,31 +505,17 @@ def encodeHtml (s : Settings) (name : Name) : Reply → Http.Response
   | .noSession => notLoggedIn.clearCookie (cookie s "")
   | .token generation at_s =>
     fragment <span>{s!"Authorization: Bearer {apiToken s name generation at_s.toInt.toNat}"}</span>
-  | .posted id => (fragment <span>{s!"Posted #{id.toInt}."}</span>).trigger posted
+  | .posted id => fragment <span>{s!"Posted #{id.toInt}."}</span>
   | .rateLimited => fragment (Error "Too many posts for now. Wait a minute.")
   | .tooManyPosts => fragment (Error "You keep as many posts as you may. Delete one first.")
-  | .deleted => (fragment <span>"Deleted."</span>).trigger posted
+  | .deleted => fragment <span>"Deleted."</span>
   | .notYours => fragment (Error "You have no post with that number.")
-  | .followed => (fragment <span>"Following."</span>).trigger posted
-  | .unfollowed => (fragment <span>"Not following."</span>).trigger posted
+  | .followed => fragment <span>"Following."</span>
+  | .unfollowed => fragment <span>"Not following."</span>
   | .noSuchAccount => fragment (Error "No such account.")
   | .tooManyFollows => fragment (Error "You follow as many as you may.")
-  | .feed posts head => (fragment (Feed posts)).withHeader "event-id" (toString head)
+  | .feed posts => fragment (Feed posts)
   | .badToken | .stale | .reused => forbidden
-
-/-- The requests that stream: the timeline as events. -/
-def streams (r : Http.Request) : Bool :=
-  (Routes.timelineEvents.match? r).isSome
-
-/-- What a pull of the timeline's stream is answered without the store: nothing new, when the
-fan-out's `head` is no later than the last event the stream was given (its id, `Reply.feed`).
-The first pull of a stream always reaches the store, which checks the session and gives the id:
-its `after` may be the client's. -/
-def pulled (head : Nat) (r : Http.Request) : Option Http.Response :=
-  match Stream.msg? r with
-  | some (.pull _ index (some after)) =>
-    if 0 < index && streams r && (after.toNat?.any (head ≤ ·)) then some { status := 200 } else none
-  | some (.pull _ _ none) | some (.piece ..) | none => none
 
 def bridge (s : Settings) : Bridge (Db.Relay.sig Ask Response) where
   decode := decode s

@@ -14,7 +14,9 @@ variable that is not valid. It refuses to start when the store's tables differ f
 `Counter.schema` declares. This is the one file that names the stores: the store in memory
 (`Db.Memory.Database`) and PostgreSQL (`Postgres.Database`). The server answers `/readyz` and
 `/healthz`, which a load balancer asks, `/metrics` to this machine only, with the store's calls
-by kind of request, and writes an access log to stderr (`ServerConfig.ops`).
+by kind of request, and writes an access log to stderr (`ServerConfig.ops`). With
+`OTEL_EXPORTER_OTLP_ENDPOINT` set it exports a span for each request and each store call, the
+metrics and the log lines to that OpenTelemetry collector (`Otel.reader`).
 -/
 
 open Lanes Counter
@@ -25,6 +27,7 @@ structure Setup where
   drain_ms : Nat
   database : Option Secret
   migrations : String
+  otel : Option Otel.Config
 
 open Environment in
 def setup : Environment.Reader Setup := do
@@ -39,15 +42,18 @@ def setup : Environment.Reader Setup := do
       LANES_DB_PASSWORD_FILE, …): Postgres.Client.fromEnv.")
   let migrations ← get "LANES_MIGRATIONS" "migrations"
     (doc := "The directory of the .sql files each run once, in the order of their names, at the start.")
-  return { host, idle_ms, drain_ms, database, migrations }
+  let otel ← Otel.reader
+  return { host, idle_ms, drain_ms, database, migrations, otel }
 
 def serve {S : Type} [Http.WebStore S] (c : Setup) (args : List String) (store : S) :
-    IO UInt32 := do
+    IO UInt32 := Otel.Exporter.withConfig c.otel fun exporter => do
   let port := (args.head? >>= String.toNat?).getD 8080
   let server : Http.ServerConfig :=
     { host := c.host, port := port.toUInt16, idle_ms := c.idle_ms
       ops := { readinessPath := some "/readyz", livenessPath := some "/healthz",
-               metricsPath := some "/metrics", accessLog := .stderr, requestIds := true } }
+               metricsPath := some "/metrics", requestIds := true
+               accessLog := (exporter.map (·.sink)).getD .stderr
+               telemetry := exporter.map (·.telemetry) } }
   match ← (Web.start store server).block with
   | .error problems =>
     IO.eprintln "counter: not started: the store is not ready, or its tables are not as declared:"

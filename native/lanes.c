@@ -193,27 +193,51 @@ LEAN_EXPORT lean_obj_res lanes_parker_new(void) {
     return lean_alloc_external(lanes_parker_class, p);
 }
 
-LEAN_EXPORT lean_obj_res lanes_park(b_lean_obj_arg parker, uint8_t timed, uint32_t ms) {
+static uint64_t lanes_mono_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+static inline void lanes_cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#endif
+}
+
+/* Polls the permit for up to spin_us before sleeping: an unpark seen then costs no wake-up of a
+   sleeping thread by the operating system. A timed park's deadline counts from before the spin. */
+LEAN_EXPORT lean_obj_res lanes_park(b_lean_obj_arg parker, uint8_t timed, uint32_t ms,
+                                    uint32_t spin_us) {
     lanes_parker *p = lean_get_external_data(parker);
+    uint64_t start = lanes_mono_ns();
+    uint64_t deadline = start + (uint64_t)ms * 1000000u;
+    if (spin_us > 0 && !__atomic_load_n(&p->permit, __ATOMIC_ACQUIRE)) {
+        uint64_t end = start + (uint64_t)spin_us * 1000u;
+        if (timed && deadline < end) end = deadline;
+        do {
+            for (int k = 0; k < 64; k++) lanes_cpu_relax();
+        } while (!__atomic_load_n(&p->permit, __ATOMIC_ACQUIRE) && lanes_mono_ns() < end);
+    }
     pthread_mutex_lock(&p->mutex);
     if (!p->permit) {
         if (!timed) {
             pthread_cond_wait(&p->cond, &p->mutex);
         } else {
 #ifdef __APPLE__
-            struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000 };
+            uint64_t now = lanes_mono_ns();
+            uint64_t left = deadline > now ? deadline - now : 0;
+            struct timespec t = { (time_t)(left / 1000000000u), (long)(left % 1000000000u) };
             pthread_cond_timedwait_relative_np(&p->cond, &p->mutex, &t);
 #else
-            struct timespec t;
-            clock_gettime(CLOCK_MONOTONIC, &t);
-            t.tv_sec += ms / 1000;
-            t.tv_nsec += (long)(ms % 1000) * 1000000;
-            if (t.tv_nsec >= 1000000000) { t.tv_sec += 1; t.tv_nsec -= 1000000000; }
+            struct timespec t = { (time_t)(deadline / 1000000000u), (long)(deadline % 1000000000u) };
             pthread_cond_timedwait(&p->cond, &p->mutex, &t);
 #endif
         }
     }
-    p->permit = 0;
+    __atomic_store_n(&p->permit, 0, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&p->mutex);
     return lean_box(0);
 }
@@ -221,7 +245,7 @@ LEAN_EXPORT lean_obj_res lanes_park(b_lean_obj_arg parker, uint8_t timed, uint32
 LEAN_EXPORT lean_obj_res lanes_unpark(b_lean_obj_arg parker) {
     lanes_parker *p = lean_get_external_data(parker);
     pthread_mutex_lock(&p->mutex);
-    p->permit = 1;
+    __atomic_store_n(&p->permit, 1, __ATOMIC_RELEASE);
     pthread_cond_signal(&p->cond);
     pthread_mutex_unlock(&p->mutex);
     return lean_box(0);

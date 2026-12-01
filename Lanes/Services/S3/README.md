@@ -22,3 +22,20 @@ Status: **checked: model plus oracle**. For any S3-compatible store (AWS, MinIO)
   reader with Go's (`oracles/go/xml`) on every pull request.
 - **Fake**: `Testing.lean`, the fake S3 that tests run against, which checks each signature.
   It is here rather than in `Lanes/Testing/` because the core never imports a service.
+
+## Authentication
+
+`Credentials.find` reads the environment once at start and returns what to sign with, in the
+SDKs' order (`Imds.chain`):
+
+- static keys: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`;
+- else the server's AWS role, from a container's endpoint (ECS, EKS Pod Identity) or the
+  instance's metadata service (IMDSv2), unless `AWS_EC2_METADATA_DISABLED` is `true`.
+
+A role's credentials are fetched at once and again before they expire, by a proved machine
+(`Refresh.lean`, `Refresh.refresh_in_time`) whose IO only performs (`IO/Credentials.lean`). A
+presigned link or form lasts no longer than the credentials it was signed with
+(`S3.expiryWithin_le`). This part is client only: tested against fakes of the metadata service
+and of a container's endpoint written from AWS's documentation (`Tests/S3Imds.lean`), and
+model-checked against a model of the metadata service (`Tests/S3Refresh.lean`). Profiles, SSO
+and STS's `AssumeRole` are not read.

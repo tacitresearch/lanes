@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Postgres.IO.Core
-public import Lanes.Services.Postgres.IO.Listen
 
 /-!
 PostgreSQL as the store `main` chooses (`Http.WebStore`): `Database`. An application names the
@@ -51,6 +50,8 @@ structure Database where
   `backoffMax_ms` (`Retry.backoff_ms`). -/
   backoff_ms : Nat := 10
   backoffMax_ms : Nat := 200
+  /-- How each instance reads the commits' changes (`Live.Reader`). -/
+  live : Live.Reader.Config := {}
 
 namespace Database
 
@@ -81,49 +82,45 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
   if h : p.handler.ids ≤ Source.block db.source then
     let problems ← prepare db.pool.cfg p.schema db.migrations (db.source.map (·.sequence)).toList
     unless problems.isEmpty do return .error problems
+    unless p.liveTables.isEmpty do
+      let created ← db.pool.withSession db.checkout_ms fun s => do
+        discard <| s.exec (.begin .readCommitted)
+        discard <| s.exec (.statement { sql := s!"SELECT pg_advisory_xact_lock({migrationsLock})" })
+        let made ← s.exec (.statement Live.create)
+        let ended ← s.exec .commit
+        return (Sql.rowsOf made).isSome && ended == .committed
+      unless created matches .ok true do return .error [s!"cannot create {Live.table}"]
     return .ok { call := (db.driver p h).call, watch := some (db.driver p h).watch }
   else return .error [db.tooManyIds p]
 
-/-- The snapshot now, on a session of the pool; none if it could not be read. -/
-def snapshot (db : Database) : Async (Option Version) := do
-  match ← db.pool.withSession db.checkout_ms (fun s => s.exec (.statement Live.snapshot)) with
-  | .ok reply =>
-    match Sql.rowsOf reply with
-    | some { rows := [[some text]], .. } => return Http.Live.version? text
-    | some _ | none => return none
+/-- A statement's rows, on a session of the pool; none if it did not run. -/
+def exec (db : Database) (st : Statement) : Async (Option (List (List (Option String)))) := do
+  match ← db.pool.withSession db.checkout_ms (fun s => s.exec (.statement st)) with
+  | .ok reply => return (Sql.rowsOf reply).map (·.rows)
   | .error _ => return none
 
-/-- The version after notifications may have been lost: the snapshot now, read again until it
-reads, waiting longer each time up to `wait_max_ms`; or none once `stopped` holds. No version
-stands in for one not read, since every version is at least the one that sees no commit. -/
-def floor (db : Database) (stopped : IO.Ref Bool) (wait_max_ms : Nat := 1000) : BaseIO (Option Version) := do
-  let mut wait_ms := 50
-  repeat
-    if ← stopped.get then return none
-    match ← (do IO.wait (← db.snapshot.asTask)).toBaseIO with
-    | .ok (.ok (some v)) => return some v
-    | .ok (.ok none) | .ok (.error _) | .error _ =>
-      IO.sleep wait_ms.toUInt32
-      wait_ms := min wait_max_ms (2 * wait_ms)
-  return none
-
-/-- Listen on `Live.channel`: each commit announced, and `lost` with a snapshot read after each
-`LISTEN` took effect. A payload that does not read is taken as a loss. The snapshot is read off
-the listener's session, so that a pool slow to give one holds back no notification and no probe. -/
+/-- Read `Live.table` every `poll_ms` and tell what `Live.Reader.step` heard, on a thread of its
+own; what stops it returns once its last read has been told. -/
 def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := do
-  let some channel := Listen.Channel.of? Live.channel | throw (IO.userError "the live channel's name")
   let stopped ← IO.mkRef false
-  let lost : BaseIO Unit := discard <| IO.asTask do
-    if let some v ← db.floor stopped then hear (.lost v)
-  let heard (payload : String) : BaseIO Unit :=
-    match Live.heard? payload with
-    | some (k, cs) => hear (.commit k cs)
-    | none => lost
-  let l ← Listen.start { client := db.pool.cfg, channel, heard, listening := lost }
+  let run : IO Unit := do
+    let mut r : Live.Reader := {}
+    while !(← stopped.get) do
+      -- Read before the statement is sent: the snapshot is at least as late as this.
+      let began_ms ← IO.monoMsNow
+      let rows ← match ← (do IO.wait (← (db.exec (r.read db.live)).asTask)).toBaseIO with
+        | .ok (.ok rows) => pure (rows.bind Live.Reader.rows?)
+        | .ok (.error _) | .error _ => pure none
+      let (r', heard, prune) := r.step db.live began_ms rows
+      r := r'
+      for h in heard do hear h
+      if let some st := prune then
+        discard <| (do IO.wait (← (db.exec st).asTask)).toBaseIO
+      IO.sleep db.live.poll_ms.toUInt32
+  let task ← IO.asTask run (prio := .dedicated)
   return do
     stopped.set true
-    match ← (do IO.wait (← l.stop.asTask)).toBaseIO with
-    | .ok (.ok ()) | .ok (.error _) | .error _ => pure ()
+    discard <| IO.wait task
 
 def loops (db : Database) {Q A : Type} (p : Program Q A) : Except String (Http.Loops p) :=
   if h : p.handler.ids ≤ Source.block db.source then

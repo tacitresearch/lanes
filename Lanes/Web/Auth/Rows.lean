@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Txn
+public import Lanes.Db.ReadOnly
 public import Lanes.Web.Auth.Login
 
 /-!
@@ -150,6 +151,13 @@ def accepts (id : Int64) (now_s : Int64) : Txn (Option String) := do
     else
       close cfg id
       return none
+  | none => return none
+
+/-- The user of a session open and not over at `now_s`, as `accepts` judges it, for a request
+that only reads: it marks nothing used and closes nothing. -/
+def holder (id : Int64) (now_s : Int64) : Query (Option String) := do
+  match ← (table cfg).query.get [.int id] with
+  | some r => return if SessionRow.live cfg r (max now_s r.used_s) then some r.user else none
   | none => return none
 
 /-- A user's open sessions, at most `limit`, by id. -/
