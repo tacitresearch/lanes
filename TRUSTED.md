@@ -77,7 +77,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 575 lines
+`Lanes/Runtime/IO/Cores.lean`, 630 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -1032,9 +1032,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The C
 
-`native/lanes.c`, 228 lines\
+`native/lanes.c`, 251 lines\
 `Lanes/Lib/Crypto/Native.lean`, 76 lines\
-`Lanes/Runtime/IO/Park.lean`, 59 lines\
+`Lanes/Runtime/IO/Park.lean`, 60 lines\
 `Lanes/Outside/IO/FileSystem.lean`, 102 lines
 
 - **Does:** The C binds what Lean cannot express or check: `fsync`, a write at an offset and a
