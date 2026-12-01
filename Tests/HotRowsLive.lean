@@ -77,6 +77,63 @@ instance {S : Type} [WebStore S] : WebStore (Undriven S) where
   loops _ _ := .error "the test drives no loop"
   metrics u := WebStore.metrics u.store
 
+/-- A store whose driver serves at most one core. -/
+structure Capped (S : Type) where
+  store : S
+
+instance {S : Type} [WebStore S] : WebStore (Capped S) where
+  lifetime u := Db.Store.lifetime u.store
+  start u p := Db.Store.start u.store p
+  loops u p := (WebStore.loops u.store p).map fun l => { l with cores_max := some 1 }
+  metrics u := WebStore.metrics u.store
+
+/-- On a store whose driver serves at most one core, a server asked for two runs on one, with
+hot rows and without. -/
+def capped : IO (List (String × Bool)) := do
+  let store : Capped Memory.Database := { store := ← Memory.Database.new }
+  let .ok plain ← (Http.start store program).block
+    | return [("a store's cores_max: the program starts", false)]
+  let server ← Http.serve (.store plain asks) { port := 0, cores := 2 }
+  let some port := server.port | return [("a store's cores_max: the port", false)]
+  let added ← get port "add"
+  server.stop.block
+  let .ok hot ← (Http.startHot store program (hot 8192)).block
+    | return [("a store's cores_max: the program starts with hot rows", false)]
+  let hotServer ← Http.serve (.store hot asks) { port := 0, cores := 2 }
+  let some hotPort := hotServer.port | return [("a store's cores_max: the port", false)]
+  let hotAdded ← get hotPort "add"
+  hotServer.stop.block
+  return [("a store's cores_max caps the loops a server asked for two runs on, with hot rows and without",
+    server.cores == 1 && added.1 == 200 && hotServer.cores == 1 && hotAdded.1 == 200)]
+
+/-- `x`'s value if it ends within `ms`; else `none`, and `x` is left running. -/
+def within {α : Type} (ms : Nat) (x : IO α) : IO (Option α) := do
+  let t ← IO.asTask (prio := .dedicated) x
+  let deadline := (← IO.monoMsNow) + ms
+  while !(← IO.hasFinished t) && (← IO.monoMsNow) < deadline do IO.sleep 10
+  if ← IO.hasFinished t then
+    match t.get with
+    | .ok a => return some a
+    | .error _ => return none
+  else return none
+
+/-- Calls on offload threads, `offload_max` of them, each waiting until all have started: they
+end only if as many threads run them as calls may be in flight (`Cores.offloadedConfig`). -/
+def offloadedAtOnce : IO (List (String × Bool)) := do
+  let begun ← IO.mkRef 0
+  let calls : Calls program := { call := fun _ => do
+    begun.modify (· + 1)
+    let deadline := (← IO.monoMsNow) + 5000
+    while (← begun.get) < 4 && (← IO.monoMsNow) < deadline do Std.Async.sleep 5
+    return if (← begun.get) ≥ 4 then .committed "1" else .unknown }
+  let server ← Cores.serveCalls calls (.error "the test asks for offload threads") asks
+    { port := 0, cores := 1, offload_max := 4, gate := { requestTimeout_ms := 10000 } }
+  let some port := server.port | return [("offload threads: the port", false)]
+  let answers ← within 20000 (burst port 4 1)
+  discard <| within 10000 server.stop.block
+  return [("on offload threads, as many calls as offload_max run at once, with offloadThreads left at 1",
+    answers.any fun as => as.length == 4 && as.all (·.1 == 200))]
+
 def onStore {S : Type} [WebStore S] (store : S) (cores : Nat) (waiting_max : Nat := 8192) :
     IO (Option ((Nat × Bool × Bool) × List (Nat × String) × (Nat × String))) := do
   let .ok started ← (Http.startHot store program (hot waiting_max)).block | return none
@@ -121,7 +178,9 @@ def live : IO (List (String × Bool)) := do
   let (held, heldAnswers) ← onHolding 8192
   let (_, refusedAnswers) ← onHolding 0
   let sharing ← shared
-  let here := sharing ++ [
+  let cappedLoops ← capped
+  let atOnce ← offloadedAtOnce
+  let here := sharing ++ cappedLoops ++ atOnce ++ [
     ("hot rows on two loops in memory: 320 requests at once for one row each commit with their own count",
       match memory with
       | some (served, answers, count) => served == (2, false, true) && allApart answers count
