@@ -223,7 +223,8 @@ the axiom gate that lists its theorems.
   table, performed by a worker under the row's id. A worker lists the jobs due in a read-only
   transaction and claims each job by its id in a transaction of its own, so workers of several
   instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
-  Gate: `Tests/Axioms/Db.lean`.
+  The outbox's contract, that a job committed is attempted at least once, is
+  `Lanes/Semantics/Outbox.lean`. Gate: `Tests/Axioms/Db.lean`.
 - **Behaviours: servers and acting once**: `Server.system` runs a service's spec as one actor,
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,
   `Lanes/Semantics/{Service,Once}.lean`. Gate: `Tests/Axioms/Semantics.lean`.

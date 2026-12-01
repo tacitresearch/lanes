@@ -57,7 +57,10 @@ performed at least once, and why the key is what makes it take effect at most on
 
 An attempt is named by its job and lease (`runPort`, and `callPort` for an adapter that takes
 no idempotency key): never by a counter the worker keeps, which starts again at a restart, so
-that an answer to an attempt before a restart is never taken for one after it.
+that an answer to an attempt before a restart is never taken for one after it. A call to the store
+is named by the worker's count of calls, which a crash of the worker keeps (`actor`): else the
+reply to a claim before the crash would be taken for the reply to a claim after it, and the
+claim's own reply dropped.
 
 `submit` stands, in the model, for the transactions of the application, which run on the same
 database at any moment; in production nothing sends it. Theorems: `Lanes/Db/WorkerSound.lean`.
@@ -302,6 +305,7 @@ def step (s : State) : In Q A W R → State × List (Eff Q A W R)
 def actor : (sig Q A W R).Actor () State where
   init := {}
   step := step cfg
+  recover s := ({ nextCall := s.nextCall }, [])
 
 abbrev system : System (sig Q A W R) where
   State _ := State
