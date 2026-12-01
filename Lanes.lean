@@ -160,6 +160,7 @@ public import Lanes.Web.Http.MediaType
 public import Lanes.Web.Http.Multipart
 public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Ops
+public import Lanes.Web.Http.Trace
 public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.Route
 public import Lanes.Web.Http.SharedCache
@@ -178,6 +179,7 @@ public import Lanes.Web.IO.Actors
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Ops
+public import Lanes.Web.IO.Otel
 public import Lanes.Web.IO.ServerConfig
 public import Lanes.Web.IO.SignIn
 public import Lanes.Web.IO.SigV4
