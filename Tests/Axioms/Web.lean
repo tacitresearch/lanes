@@ -1074,3 +1074,10 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Streaming.Heads.after_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.Heads.after_head
+
+-- Lanes.Web.Store
+/-- info: 'Lanes.Http.Offloaded.result_committed' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Offloaded.result_committed
+
+/-- info: 'Lanes.Http.Offloaded.result_unavailable' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Offloaded.result_unavailable

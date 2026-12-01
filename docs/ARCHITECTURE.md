@@ -35,8 +35,8 @@ An application is a process that keeps nothing it cannot lose.
 
 A request to a web application whose logic is a handler takes this path where loops serve it,
 as in what `lanes new` writes (`examples/counter`) and `examples/rookery`, with its `arrive` and
-its stream, on PostgreSQL. Where loops do not serve it, it is served on tasks, as the last
-paragraph here says:
+its stream, on PostgreSQL. Where the store's driver does not serve it on a loop, its calls run
+on the loops' offload threads, as the last paragraph here says:
 
 1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
    (`Http.serveCores`). One thread accepts, and gives each connection to the core that holds
@@ -75,11 +75,10 @@ response for another core crosses through that core's bounded mailbox (`Lanes.Ma
 request may switch protocols on loops too (WebSockets, `Http.Upgrade`), and a request its `view` names is answered
 there from a peek each core reads of its own actors (`Cores.Shared.tryPeek`). Where it calls
 `Http.serve` itself, its actors run on the runtime on tasks, behind
-the same gate (`Http.serve`, `Http.serveFronted`, `Http.serveStore`); issue #559 lists what is
-to move. So does a handler's
-application whose store a loop does not reach: a store that is a function, or PostgreSQL with
-several hosts or `targetSessionAttrs` (`WebStore.loops`). `Http.serveCalls` then serves the
-relay as an actor on tasks (`Http.serveHandler`).
+the same gate (`Http.serve`, `Http.serveFronted`); issue #559 lists what is
+to move. A handler's application whose store no loop drives, a store that is a function or
+PostgreSQL with several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops
+too: `Http.serveCalls` runs each call on an offload thread (`Http.Cores.offloaded`).
 
 An effect is a row.
 

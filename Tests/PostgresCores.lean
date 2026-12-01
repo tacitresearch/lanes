@@ -83,10 +83,10 @@ def paths : List (String × Bool) :=
         && (match Database.address { clear with host := "db.internal" } with
             | .ok (.name n) => n == "db.internal"
             | .ok (.address _) | .error _ => false)),
-    ("path: more hosts are on tasks",
+    ("path: more hosts are on offload threads",
       why { clear with moreHosts := [{ host := "10.0.0.6", port := 5432, password := none }] }
         == some "PostgreSQL has more than one host"),
-    ("path: a kind of server asked for is on tasks",
+    ("path: a kind of server asked for is on offload threads",
       why { clear with targetSessionAttrs := .readWrite } == some "a kind of PostgreSQL server is asked for") ]
 
 /-- Where nothing listens: a `start` that got past its check of ids would fail to connect. -/
@@ -135,18 +135,19 @@ instance : Http.WebStore Split where
   loops s p := s.loop.loops p
   metrics _ := pure []
 
-/-- A program served on loops on `db`: how it is served, and what `count` answers. -/
-def countOn {S : Type} [Http.WebStore S] (db : S) : IO (Http.Served × Nat × String) := do
+/-- A program served on loops on `db`: whether the store's driver serves it on one core, and what
+`count` answers. -/
+def countOn {S : Type} [Http.WebStore S] (db : S) : IO (Bool × Nat × String) := do
   let program : Db.Program Ask String :=
     { schema := [], handler := asked, queries, kind := fun q => if q matches .add then "add" else "asked" }
   let .ok server ← (Http.serveProgram asks db program { port := 0, cores := 1 }).block
-    | return (.tasks "the program does not start", 0, "")
-  let some at_ := server.port | return (.tasks "no port", 0, "")
+    | return (false, 0, "")
+  let some at_ := server.port | return (false, 0, "")
   let counted ← get at_ "count"
   server.stop.block
-  return (server.served, counted)
+  return (server.offloaded.isNone && server.cores == 1, counted)
 
-def countWith (cfg : Postgres.Client.Config) : IO (Http.Served × Nat × String) := do
+def countWith (cfg : Postgres.Client.Config) : IO (Bool × Nat × String) := do
   countOn ({ pool := ← Pool.new cfg { max := 2 } } : Database)
 
 /-- The store on a loop over TLS, to a PostgreSQL with `LANES_POSTGRES_TLS`: verified against
@@ -169,11 +170,11 @@ def overTls : IO (List (String × Bool)) := do
   let (misnamedServed, misnamedCount) ← countOn ({ ready, loop := misnamed } : Split)
   return [
     ("postgres over tls on a loop: a store reached over TLS, the server's certificate verified, is "
-      ++ "served on a loop and answers", served == .loops 1 && counted.1 == 200),
+      ++ "served on a loop and answers", served && counted.1 == 200),
     ("postgres over tls on a loop: a server whose certificate chains to no trusted authority is "
-      ++ "not reached on the loop", untrustedServed == .loops 1 && untrusted.1 != 200),
+      ++ "not reached on the loop", untrustedServed && untrusted.1 != 200),
     ("postgres over tls on a loop: a server whose certificate is for another name is not reached "
-      ++ "on the loop", misnamedServed == .loops 1 && misnamedCount.1 != 200) ]
+      ++ "on the loop", misnamedServed && misnamedCount.1 != 200) ]
 
 /-- A host given as a name, `localhost`: looked up off the loop, and served on it; a name that
 is not there finds no address. -/
@@ -185,7 +186,7 @@ def named (host : String) (port : UInt16) : IO (List (String × Bool)) := do
   let (served, counted) ← countWith cfg
   return [
     ("postgres on a loop by name: a store whose host is a name is looked up off the loop, served on "
-      ++ "it, and answers", served == .loops 1 && counted.1 == 200),
+      ++ "it, and answers", served && counted.1 == 200),
     ("postgres on a loop by name: a name that is not there finds no address",
       (← Typed.lookup "no-such-host.invalid").isNone) ]
 
@@ -230,7 +231,7 @@ def live : IO (List (String × Bool)) := do
   let .ok server ← (Http.serveProgram asks db program { port := 0, cores := 1 }).block
     | return [("postgres on a loop: the program starts", false)]
   let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
-  let served := server.served
+  let served := server.offloaded.isNone && server.cores == 1
   let added ← get at_ "add"
   let counted ← get at_ "count"
   let mode ← get at_ "mode"
@@ -261,11 +262,11 @@ def live : IO (List (String × Bool)) := do
   let server ← (Http.serveCalls gives calls toLoops { port := 0, cores := 1 }).block
   let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
   let onLoop ← get at_ "none"
-  let servedNone := server.served
+  let servedNone := server.offloaded.isNone && server.cores == 1
   server.stop.block
   return (← named host port) ++ [
     ("postgres on a loop: a store in the clear at an address is served on a loop",
-      served == .loops 1),
+      served),
     ("postgres on a loop: a transaction commits, and a query reads what it wrote",
       added == (200, "1") && counted == (200, "1")),
     ("postgres on a loop: a query's call runs in a read-only transaction, and a transaction's does not",
@@ -278,6 +279,6 @@ def live : IO (List (String × Bool)) := do
     ("postgres on a loop: calls one after another take ids of two blocks in turn, a block fetched when one is used up",
       given == ["[1, 2]", "[5, 6]", "[3, 4]", "[7, 8]", "[9, 10]", "[13, 14]", "[11, 12]", "[15, 16]"]),
     ("postgres store: a call that takes no id draws none from the store's source, on tasks and on a loop",
-      onTasks == .committed [] && onLoop == (200, "[]") && servedNone == .loops 1) ]
+      onTasks == .committed [] && onLoop == (200, "[]") && servedNone) ]
 
 end Tests.PostgresCores

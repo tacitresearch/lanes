@@ -63,7 +63,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 108 lines
+`Lanes/Web/IO/Actors.lean`, 123 lines
 
 - **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
   whose wake is the loop's pipe. `Http.serveSystem` is `Http.serveActors`.
@@ -80,8 +80,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A response, or a push to a connection that switched protocols, goes to the core whose gate
     waits for its id, `Cores.coreOf` of the id: on the same core at once, on another through
     that core's mailbox of answers, which holds `answers_max` and is drained at each turn of its
-    loop. One past that is dropped: a request is answered `504` at its deadline, a push is lost
-    (#575).
+    loop. One past that is put in that core's set of lost ids, and the core is woken. At its
+    next turn the core takes its lost ids, then its answers, and gives its gate the answers and
+    then the lost ids (`Place.lost`), so the `101` of a connection posted before its lost push
+    is there first: a connection that switched protocols is broken, its client seeing the
+    connection end without a close frame (1006), and a request is answered `504` at its
+    deadline. The set counts requests' ids too, at most `answers_max`; one more is told to
+    `Cores.Config.onOverflow`, a restart by default.
   - An output that answers no request goes to `onOutput` on the thread of the core that put it
     out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
   - Nothing is recorded, so an actor at rest is let go of ("Actors on cores").
@@ -89,12 +94,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     made on the thread of the core that reads last, before that core steps its actors again, and
     goes through the asking core's mailbox of answers, from any core. A read is answered `503`
     when nothing was asked: the cores are stopping, or a core holds `reads.maxPending` reads.
-- **Not tested:** a full mailbox of answers, and so a lost push; timers on loops; `onOutput`; a
+- **Not tested:** a full set of lost ids; a push lost before its connection's `101` is taken;
+  timers on loops; `onOutput`; a
   stop while actors are at work.
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 541 lines
+`Lanes/Runtime/IO/Cores.lean`, 575 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -107,7 +113,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A step that sends to another core holds the process's lock shared from its write-back to
     its last post, and a step that stops holds it alone and drains its core's inbox first, so
     `Model.Clear` holds when it commits.
-  - A post that overflows ends the process with status 75: the spec's restart.
+  - A post that overflows, or a push that puts more than `held_max` items in the mailboxes of a
+    core's actors, is told to `onOverflow`, which by default ends the process with status 75:
+    the spec's restart. A handler that returns, or throws, lets the core go on past the bound,
+    outside `Cores.Step`: it is for tests. A core counts its items as it pushes one, takes one
+    whose work consumes it (`Work.consumes`: a start leaves its message), and as a stop drops
+    what its actor's mailbox held (`Commit.dropped`); the count starts at what the boot left,
+    which is checked against `held_max` as the core starts.
   - With `record`, a transition's events are appended to one shared log as it commits. The
     order is a run of the semantics because a core records a step before it posts what the step
     sent, records an input as it drains it, and records a stop under the lock taken alone.
@@ -158,7 +170,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 960 lines
+`Lanes/Web/IO/Server.lean`, 958 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -189,7 +201,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1299 lines\
+`Lanes/Web/IO/Cores.lean`, 1295 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -321,7 +333,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 286 lines
+`Lanes/Web/IO/Client.lean`, 288 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -667,7 +679,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 271 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 576 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 577 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 102 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -735,32 +747,32 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 153 lines
+`Lanes/Web/IO/Store.lean`, 142 lines
 
-- **Trusted:** `Http.serveStore` and `Db.Calls.handler` run each call the port reads on a task
-  of its own and hand its result back as an input, once. A call that throws is answered
-  unknown. `Http.serveCalls` serves on loops exactly when the store's `WebStore.loops` says a
-  loop does all that is asked. `Postgres.Typed.Driver.call` throws only
+- **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
+  its result back as an input, once. A call that throws is answered unknown. `Http.serveCalls`
+  serves by the store's driver on loops exactly when the store's `WebStore.loops` says a loop
+  does all that is asked, and else with `Http.Cores.offloaded`: each call's work, the call
+  run to its end on an offload thread, writes its result to a reference that the core reads
+  once it is told what became of the work, and answers as `Offloaded.result` decides. `Postgres.Typed.Driver.call` throws only
   between attempts: what an attempt throws, and what making the call's context throws, it
   catches itself ("The typed store's driver"). `Http.serveProgram` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
-  with `modify`, which Lean makes atomic: on tasks the calls of every task write one reference,
-  and on loops each core writes its own (`Counts.part`), which `read` adds.
+  with `modify`, which Lean makes atomic: a store's driver on a core writes that core's own
+  (`Counts.part`), the offload threads of offloaded calls write one together, and `read` adds
+  them.
 
 ### Hot rows served
 
-`Lanes/Web/IO/HotRows.lean`, 206 lines
+`Lanes/Web/IO/HotRows.lean`, 170 lines
 
 - **Trusted:** it performs each `HotRows.Act` that `HotRows.State.arrive` and
   `HotRows.State.finish` give, once, and steps a key's state only with what the store answered
-  its running batch. On tasks the state is one reference stepped with `modifyGet`, which Lean
-  makes atomic, and a key's batches run one after another on one task; a batch whose call
-  throws is answered unknown. On loops a key's state is stepped by its owner core's thread
+  its running batch. A key's state is stepped by its owner core's thread
   alone (`HotRows.owner`), a store's reply is taken up only after its call, `ready` or `tick`
   has returned, and a call or an answer for another core crosses through that core's
   `Lanes.Mailbox` of calls or of answers, one past `maxPending` refused (a call answered
   `failed unavailable`) or dropped (an answer, whose request the gate answers `504`).
-- **Tested:** `Tests/HotRowsLive.lean`: batching, refusal and a store that throws on tasks;
-  on two loops, with a store that holds each call until its core's tick, that every batch of a
+- **Tested:** `Tests/HotRowsLive.lean`: on two loops, with a store that holds each call until its core's tick, that every batch of a
   key runs on its owner core, that queued calls run as one batch and that a full queue refuses;
   and requests at once for one row on the store in memory and on PostgreSQL. A mailbox past its
   bound is not tested.
