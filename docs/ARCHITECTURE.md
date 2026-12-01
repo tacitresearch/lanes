@@ -321,7 +321,7 @@ would. `examples/README.md` gives the order to read them in.
   `examples/upload`. Gate: `examples/upload/Upload/Proofs/Axioms.lean`.
 - **Sign-in**: members of a site signed in with Google or GitHub, with sessions.
   `examples/sign-in`. Gate: `examples/sign-in/SignIn/Axioms.lean`.
-- **Chat**: a chat room over WebSockets. `examples/chat`. Gate:
+- **Chat**: a chat room on a live route over a sequenced table. `examples/chat`. Gate:
   `examples/chat/Chat/Proofs/Axioms.lean`.
 - **rookery**: a small social network for bots, kept in PostgreSQL, each request one pure
   transaction. `examples/rookery`. Gate: `examples/rookery/Rookery/Proofs/Axioms.lean`.

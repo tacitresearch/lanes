@@ -817,6 +817,18 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 - **Not tested:** A full queue, a lease that ends, and `live.js` in a browser. A full queue
   depends on how fast the machine's thread takes its inputs, which a test cannot fix.
 
+### The sequencer of a sequenced table
+
+`Lanes/Web/IO/Sequencer.lean`, 42 lines
+
+- **Does:** One thread waits for a hint of `wait`, or `wake_ms`, then calls `number` until a
+  call numbers fewer than `batch_max`, fails, or `calls_max` calls were made, until it is
+  stopped.
+- **Trusted:** `number` is a call of the program's `Sequenced.sequence`, whose numbering the
+  model check of `Tests/Sequenced.lean` covers; the runner decides only when to call it.
+- **Tested:** `examples/chat/Check.lean`: a line said is numbered on the store in memory, woken
+  by `Database.written`, and on PostgreSQL, woken by the staged table's rule.
+
 ### Hot rows served
 
 `Lanes/Web/IO/HotRows.lean`, 178 lines

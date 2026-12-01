@@ -380,6 +380,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - `prepare` refuses a sequence that cycles, or whose sessions cache values, which would give them out of the order they were asked in. tested: `Tests/Db.lean`
 - On PostgreSQL, twenty writers of a sequenced table at once on two instances all commit, two sequencers started at once number each row once, past the retention bound a reader is told to start over at the last number, and a write of a program that does not name its request ordered is refused. tested: `Tests/PostgresSequenced.lean`
 - limit: A call named `ordered` takes a block of ids for itself: on PostgreSQL one round trip more, on SQLite a transaction of its own, synced to disk, and on both a whole block of the id space. A row is numbered only when some instance runs the sequencer. A sequenced table's indexes are not unique.
+- `Sequencer.start` calls a sequenced table's numbering after each hint and each `wake_ms`, until a call numbers less than a batch. tested: `examples/chat/Check.lean`, on the store in memory and on PostgreSQL. trusts: "The sequencer of a sequenced table"
 - On PostgreSQL, twenty writers of one feed at once all commit, and two sequencers at once number what they wrote one after another, each once, none skipped. tested: `Tests/PostgresFanout.lean`
 - limit: Writers share no row, but insert into one table: at `SERIALIZABLE`, two whose ids fall on one page of its index may conflict, and the store tries one again up to `attempts_max`. Sequencers, at most one an instance, take turns at the feed's last event in the same way.
 - limit: Events written at once are numbered in the order of their ids, not of their commits, so two calls of one client that commit in turn may be numbered the other way when one sequence finds both. Ids come a block at a time to each instance, so behind a backlog of more than a batch, one instance's events wait behind up to a block of another's.
@@ -738,14 +739,11 @@ The to-do list is a fixture of the root tests (`Tests/Fixtures/Todo.lean`).
 
 ## Chat
 
-- The chat room stays within its bound in every reachable state. proved: `Chat.system_bounded`
-- The system is `Server.system` of its service, the function the proof also takes as the spec, so it implements it in an environment that loses, duplicates and crashes nothing. proved: `Chat.implements`
-- The room asks for the feed's head for a member that joins, and follows it from the head read; a socket that left before its head was read is not followed. proved: `Chat.step_join`, `Chat.step_head`, `Chat.step_head_stranger`
-- The room outputs a line a member says to be written to the feed; it sends a line of the feed to the member it is for, and for a socket that is not a member stops its lines; a member dropped is closed and its lines stop. proved: `Chat.step_say`, `Chat.step_heard`, `Chat.step_heard_stranger`, `Chat.step_drop`
-- A line said reaches every member through the store, with every other offer to the room refused and tried again; a member that left, or left before it was followed, is handed no more lines: in memory, and on two instances of one PostgreSQL. tested: `examples/chat/Check.lean`, on PostgreSQL when `LANES_POSTGRES` names one. trusts: "The fan-out's runner and its hint"
-- The room is told to drop, and so to close, a member whose line could not be written or whose head could not be read. tested: `examples/chat/Check.lean`
-- limit: A handoff the room's core or the hub refuses `tries_max` times is dropped, with a line on standard error: a line for a member is then lost, a member stays open hearing nothing, or a member that left holds a place in the hub until the next line.
-- limit: The room counts and bounds only the members of its own instance, and tells nobody who is here.
+- A line said leaves the numbered lines, which the page's live route reads, as they were: it is shown only once the sequencer numbers it. proved: `Chat.say_unseen`
+- A line is at most `line_max` bytes, on one line: a request with another is refused. tested: `examples/chat/Check.lean`
+- A line said is shown only once numbered, then in the order said; over HTTP a line said is numbered by the sequencer and told on the page's live route, which then shows it, on the store in memory and from one instance of one PostgreSQL to the other. tested: `examples/chat/Check.lean`
+- limit: The page shows the last `shown_max` lines, and the store keeps the last `retain_max`.
+- limit: A line is numbered only while some instance runs its sequencer, woken by the staged table's rule or every `wake_ms`.
 
 ## rookery
 
