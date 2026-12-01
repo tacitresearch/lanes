@@ -119,6 +119,9 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Observability
 
 - A `traceparent` written by `Trace.Parent.render` reads back as the same trace, span and flags, and a `tracestate` written by `Trace.State.render` within 8,192 characters as the same members; both read as OpenTelemetry's Python propagator 1.45.2 reads them, on generated cases, but for the difference `oracles/README.md` lists. proved: `Lanes.Trace.Parent.parse?_render`, `Lanes.Trace.State.parse?_render`. tested: `Tests/Oracle/TraceContext.lean`
+- What `Protobuf.encode` writes, of fields whose numbers are from 1 to 2^29 - 1, reads back as the same fields. proved: `Lanes.Protobuf.read_encode`
+- An export of spans written by `Otlp.traces` is byte for byte what `opentelemetry-proto` 1.45.2's Python classes write for the message it describes, on generated exports. tested: `Tests/Oracle/Otlp.lean`
+- limit: A span is written without events or links.
 - `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar within the limits below. not proved
 - limit: A `traceparent` of more than 512 characters is refused, as OpenTelemetry's propagator refuses it, though a later version's extension may make a longer one well formed; the request then starts a trace of its own.
 - limit: A `tracestate` that is not well formed, has a key twice, more than 32 members or more than 8,192 characters is read as no members, and so is not passed on, as OpenTelemetry's propagator reads it.
@@ -245,6 +248,10 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A reply is read as Anthropic's Python SDK reads it in strict mode, on generated bodies, but that ours also reads a block or a stop reason of a type the SDK's release does not name, a missing or other `type` or `role`, and a count written `25.0` or `1e2`, and refuses a negative count. tested: `Tests/Oracle/Anthropic.lean`
 - limit: A request writes the user's and the assistant's messages, with text, a tool's use and a tool's result as text. No system message in a conversation, image, document or tool's result as blocks is written.
 - A request as ours writes it is taken by the SDK's request type in strict mode, on generated requests. tested: `Tests/Oracle/Anthropic.lean`
+- A streamed reply is read as a whole reply only when `message_stop` came. proved: `Lanes.Anthropic.fold_stopped`
+- A stream cut short is read as cut with the reply so far, one ended by an `error` event as failed, and one out of order as malformed. tested: `Tests/Anthropic.lean`
+- A stream's events fold into the reply Anthropic's Python SDK accumulates from them, on generated streams, but where a stream is cut inside a tool's input or its input does not read as JSON (the SDK parses what it can, and ours keeps the start's input or the string), a delta goes to a block that does not take it (the SDK passes over it), and a `message_delta` has no `usage` (the SDK fails). tested: `Tests/Oracle/Anthropic.lean`
+- limit: The fold reads a whole body, so a reply's tokens are not shown as they arrive.
 - limit: Nothing of Anthropic is run against the API, and no reply is recorded from it.
 
 ## Stripe
