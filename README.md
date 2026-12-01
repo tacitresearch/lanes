@@ -15,12 +15,19 @@ faster than anyone can review it, so a program is built from pieces small enough
 
 ## The idea
 
-Most of a Lanes program is plain functions: parsing, rules, rendering, deciding what an input
-means. They are tested with `#eval` and proved directly. Where a program has to remember
-something, the change is a pure step: state and an input in, a new state and a list of effects
-out. The runtime performs the effects, and what comes back is a new input. A step never waits,
-locks or performs IO, so it can be run as a function in a test, explored by the model checker and
-proved, and the code that runs is the code that was checked.
+A Lanes program is a functional core in an imperative shell.
+
+**The functional core decides.** Most of a program is plain functions: parsing, rules,
+rendering, deciding what an input means. They are tested with `#eval` and proved directly. Where
+a program has to remember something, a thin step wraps them: state and an input in, a new state
+and a list of effects out. A step never waits, locks or performs IO, so it can be run as a
+function in a test, explored by the model checker and proved, and the code that runs is the code
+that was checked.
+
+**The imperative shell does the IO.** An inbound adapter turns bytes into a typed input once, at
+the edge. An outbound adapter performs an effect, with an id and a deadline, and its answer comes
+back as an input. The only other IO is `main` at startup and the `arrive` hook before a request
+reaches its step. Both are kept small, because nothing checks them as it checks a step.
 
 ```
         the outside world: sockets, clocks, files, databases, services
@@ -39,28 +46,27 @@ proved, and the code that runs is the code that was checked.
      └─────────────────────────────────────┘
 ```
 
-### Two owners of state
+**State is in memory or durable.**
 
-- **An actor** owns memory: connections, who is in a room, timers, caches. Its step takes one
-  message. Its state lasts as long as the process.
-- **The store** owns rows: accounts, orders, and long workflows as rows with a status that jobs
-  move on. Its step is a transaction at `SERIALIZABLE`. Its rows survive a restart and are shared
-  by every process. A transaction cannot perform effects either: one it decides, such as a
-  payment or an email, is a row written in the same commit, and a worker performs it afterwards.
+- **In-memory state uses actors**: connections, who is in a room, timers, caches. Each actor
+  holds its own state and handles one message at a time. It is lost on a restart.
+- **Durable state uses transactions**: accounts, orders, workflows with a status, kept in a
+  database such as PostgreSQL or SQLite. Each change runs as one transaction at `SERIALIZABLE`
+  and is retried on a conflict. It survives restarts and is shared by every server.
 
-The two meet by writing data. A transaction writes an outbox or feed row that is acted on after
-the commit. An actor asks for a transaction as an effect, and the answer comes back as a message.
+A rule that spans pieces of state keeps them on the same side, so one step can keep it.
 
-What an invariant mentions belongs to one owner, so one step can keep it.
+**How effects get out.** An actor's effects go to the shell immediately. A transaction's wait
+for its commit: they are written in the same commit and handed to the shell after it, as one of
+two kinds.
 
-### Two kinds of edge
+- A **job**, such as a payment or an email: one worker performs it, at least once, and its id
+  lets a repeat be recognised.
+- A **broadcast**, such as a chat message: every server sees it in commit order, and a client
+  that missed some catches up from the last one it saw.
 
-- **An inbound adapter** turns bytes into a typed input, once: a request, a message, a timer, a
-  database's answer. Raw strings and secrets stay at the edge.
-- **An outbound adapter** performs an effect, such as a payment or an email, with an id and a
-  deadline, and its answer comes back as an input.
-
-`docs/ARCHITECTURE.md` has the model in full.
+An actor that needs durable state asks for a transaction as an effect, and the answer comes back
+as a message. `docs/ARCHITECTURE.md` has the model in full.
 
 ### Writing code for Lanes
 

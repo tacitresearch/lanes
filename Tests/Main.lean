@@ -169,7 +169,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres" Tests.PostgresLive.live)
     ++ (← safely "postgres listen" Tests.PostgresListen.live)
     ++ (← safely "postgres fanout" Tests.PostgresFanout.live)
-    ++ (← safely "fanout" Tests.Fanout.live)
+    ++ (← safely "fanout" Tests.Fanout.live) ++ (← safely "fanout throw" Tests.Fanout.throwMidStep)
     ++ (← safely "postgres tls" Tests.PostgresTls.live)
     ++ (← safely "postgres pool" Tests.PostgresPool.live)
     ++ (← safely "postgres store" Tests.PostgresStore.live)

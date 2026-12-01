@@ -80,16 +80,37 @@ to move. A handler's application whose store no loop drives, a store that is a f
 PostgreSQL with several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops
 too: `Http.serveCalls` runs each call on an offload thread (`Http.Cores.offloaded`).
 
-An effect is a row.
+A transaction's effects leave after its commit, as jobs or broadcasts.
 
-- An effect, or work for later, is a row written by the request's transaction: a job of an
-  outbox.
-- A worker performs the job under its run, the row's id and the number of its runs that
-  succeeded, as the idempotency key.
+| Kind of thing | What it is | In Lanes |
+| --- | --- | --- |
+| Pure code | decides | an application's functions, handlers and steps |
+| Rows | what a transaction writes | jobs, feed events, keys |
+| In-memory owners | live state of one process | actors, the hub |
+| Adapters | the IO at the edge | the HTTP server, the PostgreSQL client, `LISTEN/NOTIFY`, mail and payment clients |
+
+```
+transaction ── writes, in its commit ──┬── a job ───────► jobs worker ──► outbound adapter
+                                       │                  at least once, by the row's id
+                                       │
+                                       └── a broadcast ─► fan-out numbers it in commit order
+                                                          ──► hub ──► each server's sockets
+```
+
+- A job is a row of an outbox, written by the request's transaction (`Lanes/Db/Jobs.lean`). A
+  worker performs it under its run, the row's id and the number of its runs that succeeded, as
+  the idempotency key (`Lanes/Web/IO/Jobs.lean`).
 - A key a client sends to act once is a row too (`Keys.once`).
 - So an effect is performed only for a transaction that committed, where the application's
   transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
   once", has the claim and its premise).
+- A broadcast is an event a transaction stages under an id of its own in a feed
+  (`Lanes/Db/Feed.lean`). Each instance's fan-out numbers staged events in commit order, one
+  batch a turn, and its hub pushes them to the connections that follow the feed
+  (`Lanes/Web/IO/Fanout.lean`, `Lanes/Db/Hub.lean`). PostgreSQL's `LISTEN/NOTIFY` only wakes the
+  other instances (`Lanes/Services/Postgres/IO/Listen.lean`); a client that missed events reads
+  every event after the last number it saw.
+- An actor's effects need no commit and go to the adapters at once.
 
 Invariants are proved per transaction.
 
