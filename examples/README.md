@@ -47,9 +47,10 @@ PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for each
     (`Lanes.Db.Jobs`), posted by the worker to a notification service at its time, under the
     job's run as the idempotency key, and again with a backoff until it is taken, refused, out of
     attempts or cancelled.
-9. `chat`: a chat room over WebSockets: each member a socket, each line through the gate as a
-    request and written to a feed in the store, and each line the fan-out reads back an output to
-    a member's socket (`Lanes.Web.Http.WebSocketSession`, `Lanes/Web/IO/Fanout.lean`).
+9. `chat`: a chat room whose page stays current on a live route (`docs/LIVE.md`): each line said
+    staged under its call's order in a sequenced table (`Lanes.Db.Sequenced`), numbered by the
+    library's sequencer (`Lanes/Web/IO/Sequencer.lean`), and the last lines shown again whenever a
+    commit numbers more, on every instance.
 10. `expenses`: groups that share costs, in exact rationals, with a page per group. The one
     example that requires Mathlib, as an application may for its proofs while Lanes does not:
     the balances add up to zero in every reachable state, and the settle-up plan leaves
@@ -81,8 +82,8 @@ PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for each
 | Sessions and failed log-ins as rows, passwords checked against a stored hash, cookies, tokens | `rookery` |
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `sign-in` |
 | A JSON API and rate limits | `rookery` |
-| Request bodies in pieces, responses in parts, Server-Sent Events | `upload`, `rookery` |
-| WebSockets: a request that switches protocols, messages in, pushes out; fan-out through the store | `chat` |
+| Request bodies in pieces, responses in parts | `upload` |
+| Live routes: pages kept current across instances; a sequenced table | `chat`, `rookery` |
 | Proofs that use Mathlib; Lanes' sums and bags in Mathlib's terms | `expenses` |
 
 ## The serious systems

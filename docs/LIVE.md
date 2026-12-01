@@ -107,6 +107,8 @@ it takes, and fetches again when told. `lanesLive.unwatch(url)` stops.
 - A `503` or `504` is not rendered: the client fetches the route again later, with backoff, and
   keeps what it shows. Any other response is rendered.
 - Watching a URL it watches already renders with the new function and fetches it again.
+- An element with `data-lanes-live="<url>"` is watched when the page loads, and shows each body
+  taken as HTML, which the server writes and escapes: a page needs no script of its own.
 
 These are the client's actions in `Tests/LiveWatch.lean`, which checks them against the
 machine.

@@ -95,4 +95,10 @@
       if (r.token) reopenSoon(0);
     },
   };
+
+  // An element with `data-lanes-live="<url>"` shows the route's body, as HTML the server wrote.
+  const bind = () => document.querySelectorAll('[data-lanes-live]').forEach(el =>
+    window.lanesLive.watch(el.dataset.lanesLive, body => { el.innerHTML = body; }));
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bind);
+  else bind();
 })();

@@ -67,13 +67,18 @@ def tokenOf (fragment : String) : Option String :=
   | [_, rest] => (rest.splitOn "<").head?
   | _ => none
 
-/-- The timeline as a stream of events, as the browser's `EventSource` opens it: once it sends
-`enough`, or after `timeout_ms`, with `onEvent` run on each event while the stream is open. -/
-def timeline (b : Browser) (enough : List Sse.Event → Bool) (onEvent : Sse.Event → Async Unit)
-    (timeout_ms : Nat := 10000) : IO (List Sse.Event) := do
+/-- The timeline's live route, as the browser's `lanesLive` reads it, with the session's cookie. -/
+def timelineLive (b : Browser) : IO Http.Response := do
   let cookie := ((← b.cookie sessionCookie).map fun c => [("cookie", s!"{sessionCookie}={c}")]).getD []
-  Http.Client.events b.port { method := .get, path := ["timeline", "events"], headers := cookie }
-    enough timeout_ms (onEvent := onEvent)
+  Http.Client.fetch b.port { method := .get, path := ["timeline", "live"], headers := cookie }
+
+/-- The live stream of `token`, as `lanesLive` opens it, until it says `changed`; `watching` runs
+once the stream watches. -/
+def watchLive (port : UInt16) (token : String) (watching : Async Unit) (timeout_ms : Nat := 10000) :
+    IO (List Sse.Event) :=
+  Http.Client.events port { method := .get, path := Http.Live.streamPath, query := [("w", token)] }
+    (fun es => es.any (·.event == some "changed")) timeout_ms
+    (onEvent := fun e => if e.event == some "watching" then watching else pure ())
 
 abbrev Process := IO.Process.Child { stdin := .null, stdout := .piped, stderr := .piped }
 
@@ -149,17 +154,18 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   let bobTimeline ← get bob "/timeline"
   let issued ← send bob "/token" []
   let some token := tokenOf issued | stop server; return [("live: bob gets a token", false)]
-  -- One stream, open throughout: its first event is the timeline as it is, on which bob posts,
-  -- and the stream pushes the timeline again with his post.
+  -- The live route as it is; once its stream watches, bob posts, and the stream says it changed.
   let posted ← IO.mkRef (none : Option (Http.Response × Http.Response))
   nextSecond
-  let events ← timeline bob (·.length ≥ 2) fun _ => do
+  let before ← timelineLive bob
+  let events ← watchLive port ((before.header? Http.Live.tokenHeader).getD "") do
     if (← posted.get).isNone then
       let beep ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
       let retried ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
       posted.set (some (beep, retried))
   let some (beep, retried) ← posted.get | stop server; return [("live: bob posts", false)]
   let c := numberAfter "\"id\":" (body beep)
+  let after ← timelineLive bob
   discard <| send ann "/follow" [("name", "bob")]
   let annTimeline ← get ann "/timeline"
   let deleted ← send ann "/delete" [("id", toString a)]
@@ -204,15 +210,15 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   let afterLock ← logIn guess "ann" "ann password"
   stop locking
   return [
-    ("live: rookery, its timeline's stream among it, is served on loops",
+    ("live: rookery, its timeline's live route among it, is served on loops",
       served.startsWith "lanes: serving on " && served.trimAscii.toString.endsWith " loops"),
     ("live: ann posts twice, each under an id of its own", 0 < a && 0 < b && a != b),
     ("live: bob follows ann and sees her posts, newest first",
       contains follows "Following" && ids bobTimeline == [b, a]),
     ("live: a post's text is escaped", contains bobTimeline "&lt;b&gt;escaped&lt;/b&gt;"),
     ("live: bob, a bot, posts through the API with a token", beep.status == 201),
-    ("live: bob's timeline as a stream of events shows it, then his post as soon as it is made",
-      (events.map fun e => ids e.data) == [[b, a], [c, b, a]]),
+    ("live: bob's timeline on its live route shows it; once bob posts, its stream says it changed, and it shows his post",
+      ids (body before) == [b, a] && events.any (·.event == some "changed") && ids (body after) == [c, b, a]),
     ("live: a post retried with the same seq is posted once, with the same id",
       retried.status == 201 && body retried == body beep && 0 < c && ![a, b].contains c),
     ("live: ann follows bob and sees his post with hers", ids annTimeline == [c, b, a]),

@@ -138,6 +138,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A locked account whose failures are kept as rows stays locked across a failure and a success. proved: `Lanes.Auth.Rows.Failures.locked_stays`
 - A session kept in an actor's state ends after an idle or absolute lifetime, and one that is over or closed is never let in again. proved: `Lanes.Auth.Sessions.Ended.run`, `Lanes.Auth.Sessions.accepts_iff`
 - A session kept as a row is let in exactly when its row is live at the later of the request's time and its last use, and its row is kept then. proved: `Lanes.Auth.Rows.Sessions.accepts_run`. tested: `Tests/Auth.lean`, at each lifetime and a second before
+- `Auth.Rows.Sessions.holder` names the user of a session whose row is live at the later of the request's time and its last use, as `accepts` does, and writes nothing. tested: `examples/rookery/Check.lean`, a live route read before and at the session's idle end
 - A session kept as a row, once closed or refused, is refused at every time after any transactions that insert no row of its id: a later `open` of the id is the application's to rule out. proved: `Lanes.Auth.Rows.Sessions.closed_run`, `Lanes.Auth.Rows.Sessions.over_refused`
 - A row session's lifetimes are natural numbers of seconds compared with its times as integers, so none is negative and no sum wraps. tested: `Tests/Auth.lean`, at 0, at 2^63 - 1 and at 2^63
 - A sign-in's callback is accepted only with its browser's ticket, for its state and its provider and not expired, and no state twice. proved: `Lanes.OAuth.check_ok`, `Lanes.OAuth.Used.accepted_once`. trusts: "The sign-in's IO"
@@ -754,9 +755,8 @@ The to-do list is a fixture of the root tests (`Tests/Fixtures/Todo.lean`).
 - The bridge checks a log-in's password against the stored hash it is given, and on PostgreSQL a log-in at a new cost stores the hash again. tested: `examples/rookery/Check.lean`, `examples/rookery/Rookery/Live.lean`
 - The hash a log-in's password is checked against is the one `arrive` read in a transaction of its own (`examples/rookery/Rookery/Serve.lean`), and a log-in whose transaction aborts is answered `503`. not proved
 - Its bridge reads the relay (`Http.Direct.Reads`), so what "Every application" claims of a handler's application holds of it. proved: `Rookery.bridge_reads`
-- A request writes no row of the timeline's feed (`timeline_events`): of the feed's tables it writes only the staged one (`Feed.publish`). proved: `Rookery.run_good`
-- A pull of the timeline's stream other than its first is answered without the store when the fan-out's head is not past the last event the stream was given, and goes to the store otherwise; on PostgreSQL the stream shows a post once the fan-out has numbered and read it. tested: `examples/rookery/Check.lean`, `examples/rookery/Rookery/Live.lean`
-- limit: Every event asks every open stream's timeline again and writes it to the stream, whoever follows whom; a stream with nothing new marks its session used only when an event is numbered; and the timeline's feed keeps every event, with nothing that trims it.
+- The browser's timeline on its live route is a live query of the program, which leaves its session row as it was, and is judged at the time the server read it; on PostgreSQL, over HTTP, its stream says it changed once a bot posts, and it then shows the post. tested: `examples/rookery/Check.lean`, `examples/rookery/Rookery/Live.lean`
+- limit: The live timeline marks its session unused, so an open page that only watches lets its session end `idle_s` after its last other use.
 - limit: A log-in that arrives while another log-in stores the member's hash again at a new cost, or while the name's sign-up commits, is answered `503` and succeeds when sent again. No request changes a password.
 
 ## Shared expenses
