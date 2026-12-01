@@ -537,7 +537,6 @@ theorem outHome_commit {i : σ.Id} {j : Job sys i} {s : Slot sys i} (now_ms : Na
 and ghosts. -/
 def toSched (m : Model sys) : Sched.Model sys where
   slot := m.slot
-  out _ := []
   net := m.net
   outbox := m.outbox
   clock := m.clock

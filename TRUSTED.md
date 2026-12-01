@@ -85,7 +85,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     steps again, and a timer rung only while its actor has it pending.
   - A step that sends to another core holds the process's lock shared from its write-back to
     its last post, and a step that stops holds it alone and drains its core's inbox first, so
-    `Model.Clear` holds when it commits.
+    `Model.Clear` holds when it commits. What that drain pushes between `take` and `put`
+    commutes with both (`Sched.Slot.take_push`, `Sched.Slot.put_push`).
   - A post that overflows, or a push that puts more than `held_max` items in the mailboxes of a
     core's actors, is told to `onOverflow`, which by default ends the process with status 75:
     the spec's restart. A handler that returns, or throws, lets the core go on past the bound,
@@ -241,7 +242,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     every request in flight `503`, tells every connection, and closes each connection it
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
   - *Start.* `Cores.serveRelay` listens once every core has started, and throws what a core that
-    could not start threw, after the cores that did have ended.
+    could not start threw, after the cores that did have ended. A system's actors boot before
+    the cores start, so readiness waits for no recovery.
 - **Not tested:** a client that does not take what is written (`write_ms`), the wait of
   `linger_ms`, a socket still readable after 16 reads in a turn, an answer for an earlier use
   of a socket's number, a process with no file left for a connection, and

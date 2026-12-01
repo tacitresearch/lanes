@@ -12,11 +12,12 @@ public import Lanes.Proof.Equiv
 What a slot's step does, stated over the semantics. `Sched.Model` is a set of slots with two
 ghosts, the messages in flight in the order the semantics sent them and the outputs not yet
 handed over; `Model.commit` is one step of one actor. Under an environment whose links are
-reliable (`Reliable`, which `Kernel.env` is), a step on the message at the head of a mailbox
-coherent with the messages in flight (`Model.Coherent`) is one event of `SysState.step`
-(`Model.step_event_of_head`). `Lanes.Runtime.CoresSound` builds the cores' proof on these.
+reliable (`Reliable`, which `Kernel.env` is), a step on a message deliverable at the head of its
+mailbox is one event of `SysState.step` (`Model.step_event_of_head`).
+`Lanes.Runtime.CoresSound` builds the cores' proof on these.
 
-A push to a slot meanwhile commutes with `take` and `put` (`Slot.take_push`, `Slot.put_push`).
+A push to a slot between `take` and `put` commutes with both (`Slot.take_push`,
+`Slot.put_push`): a stopping step drains its core's inbox meanwhile ("Actors on cores").
 -/
 @[expose] public section
 
@@ -31,11 +32,9 @@ def Reliable (env : EnvModel σ) : Prop :=
 
 theorem kernel_reliable : Reliable (Kernel.env : EnvModel σ) := fun _ _ => rfl
 
-/-- Every actor's slot, what its last step sent, and the ghosts. -/
+/-- Every actor's slot, and the ghosts. -/
 structure Model (sys : System σ) where
   slot : (i : σ.Id) → Slot sys i
-  /-- The messages of each actor's last step not yet pushed to their receivers' mailboxes. -/
-  out : σ.Id → List (Envelope σ)
   /-- Ghost: the messages in flight, oldest first. -/
   net : List (Envelope σ)
   /-- Ghost: the outputs put out and not yet handed over. -/
@@ -45,13 +44,6 @@ structure Model (sys : System σ) where
 
 namespace Model
 
-def blank (sys : System σ) : Model sys where
-  slot i := Slot.fresh sys i
-  out _ := []
-  net := []
-  outbox := []
-  clock := {}
-
 /-- The system state the scheduler stands for. -/
 def abs (m : Model sys) : SysState sys where
   state i := (m.slot i).cell.state
@@ -60,9 +52,6 @@ def abs (m : Model sys) : SysState sys where
   timers i := (m.slot i).cell.timers.map (·.1)
   outbox := m.outbox
   clock := m.clock
-
-def setSlot (m : Model sys) (i : σ.Id) (s : Slot sys i) : Model sys :=
-  { m with slot := update m.slot i s }
 
 /-- The messages in flight that the semantics keeps when actor `i` stops: none to `i`, since
 every link of `Kernel.env` is reliable. -/
@@ -84,7 +73,6 @@ def commit (m : Model sys) (i : σ.Id) (s : Slot sys i) (j : Job sys i) (now_ms 
     Model sys :=
   { m with
     slot := update m.slot i (s.put now_ms (j.run m.clock)).1
-    out := update m.out i (s.put now_ms (j.run m.clock)).2.sends
     net := (if (j.run m.clock).2.any Effect.isStop then (m.base i j.work).filter (keep i)
       else m.base i j.work) ++ (s.put now_ms (j.run m.clock)).2.sends
     outbox := m.outbox ++ (s.put now_ms (j.run m.clock)).2.outputs }
@@ -331,22 +319,6 @@ theorem put_settle (now_ms : Nat) (r : sys.State i × List (Effect σ i)) (s : S
 @[simp] theorem push_cell (x : Item σ i) (s : Slot sys i) : (s.push x).2.cell = s.cell := by
   unfold push; split <;> rfl
 
-theorem push_status (x : Item σ i) (s : Slot sys i) :
-    (s.push x).2.status = (if s.status = .idle then .queued else s.status) := by
-  unfold push; split <;> simp_all
-
-@[simp] theorem begin_cell (s : Slot sys i) : s.begin.2.cell = s.cell := by
-  unfold begin; split <;> rfl
-@[simp] theorem begin_mail (s : Slot sys i) : s.begin.2.mail = s.mail := by
-  unfold begin; split <;> rfl
-@[simp] theorem release_cell (s : Slot sys i) : s.release.2.cell = s.cell := by
-  unfold release; split <;> rfl
-@[simp] theorem release_mail (s : Slot sys i) : s.release.2.mail = s.mail := by
-  unfold release; split <;> rfl
-
-theorem push_fst (x : Item σ i) (s : Slot sys i) : (s.push x).1 = decide (s.status = .idle) := by
-  unfold push; split <;> simp_all
-
 /-- What `take` leaves when it gives a step: the state taken out, the status as it was, and the
 mailbox and the actor as the step's kind says. -/
 theorem take_eq_job {s s' : Slot sys i} {j : Job sys i} (h : s.take = (.job j, s')) :
@@ -406,17 +378,6 @@ def mailEnvs (dst : σ.Id) (src : Option σ.Id) (items : List (Item σ dst)) : L
 
 namespace Model
 
-/-- The messages a sender's step sent and not yet pushed: none from outside. -/
-def pend (out : σ.Id → List (Envelope σ)) : Option σ.Id → List (Envelope σ)
-  | none => []
-  | some j => out j
-
-/-- On every link, the messages in flight are those in the receiver's mailbox, then those the
-sender has not pushed yet, in order. -/
-def Coherent (m : Model sys) : Prop :=
-  ∀ src dst, m.net.filter (onLink src dst)
-    = mailEnvs dst src (m.slot dst).mail.toList ++ (pend m.out src).filter (onLink src dst)
-
 end Model
 
 @[simp] theorem mailEnvs_nil (dst : σ.Id) (src : Option σ.Id) : mailEnvs dst src [] = [] := rfl
@@ -457,44 +418,9 @@ namespace Model
 
 variable {m : Model sys}
 
-@[simp] theorem setSlot_slot (m : Model sys) (i : σ.Id) (s : Slot sys i) :
-    (m.setSlot i s).slot = update m.slot i s := rfl
-
 @[simp] theorem abs_clock (m : Model sys) : m.abs.clock = m.clock := rfl
 @[simp] theorem commit_clock (m : Model sys) (i : σ.Id) (s : Slot sys i) (j : Job sys i) (n : Nat) :
     (m.commit i s j n).clock = m.clock := rfl
-@[simp] theorem setSlot_out (m : Model sys) (i : σ.Id) (s : Slot sys i) :
-    (m.setSlot i s).out = m.out := rfl
-@[simp] theorem setSlot_net (m : Model sys) (i : σ.Id) (s : Slot sys i) :
-    (m.setSlot i s).net = m.net := rfl
-@[simp] theorem setSlot_outbox (m : Model sys) (i : σ.Id) (s : Slot sys i) :
-    (m.setSlot i s).outbox = m.outbox := rfl
-@[simp] theorem setSlot_clock (m : Model sys) (i : σ.Id) (s : Slot sys i) :
-    (m.setSlot i s).clock = m.clock := rfl
-theorem slot_update_apply {i k : σ.Id} {s : Slot sys i} {f : (j : σ.Id) → Slot sys j}
-    (P : (j : σ.Id) → Slot sys j → Prop) (hi : P i s) (hk : k ≠ i → P k (f k)) :
-    P k (update f i s k) := by
-  by_cases h : k = i
-  · subst h; simpa using hi
-  · simpa [h] using hk h
-
-/-- Only the mailboxes' messages, the messages not pushed and the ghost of the messages in
-flight matter to coherence. -/
-theorem Coherent.of_mail {m' : Model sys} (h : m.Coherent) (hnet : m'.net = m.net)
-    (hout : m'.out = m.out)
-    (hmail : ∀ k src, mailEnvs k src (m'.slot k).mail.toList = mailEnvs k src (m.slot k).mail.toList) :
-    m'.Coherent := by
-  intro src dst
-  rw [hnet, hmail, hout]
-  exact h src dst
-
-theorem Coherent.setSlot (h : m.Coherent) {i : σ.Id} {s : Slot sys i}
-    (hs : s.mail.toList = (m.slot i).mail.toList) : (m.setSlot i s).Coherent := by
-  refine h.of_mail rfl rfl fun k src => ?_
-  by_cases hk : k = i
-  · subst hk; simp [hs]
-  · simp [hk]
-
 end Model
 
 
@@ -520,102 +446,6 @@ theorem filter_keep_onLink (i : σ.Id) (src : Option σ.Id) (dst : σ.Id) (l : L
       simp [hon, keep, hd, h]
     · simp [hon]
 
-/-- Taking the next item out keeps the mailboxes coherent with the messages in flight once the
-message delivered, if any, is no longer. -/
-theorem Coherent.take (h : m.Coherent) {i : σ.Id} {j : Job sys i} {s : Slot sys i}
-    (htake : (m.slot i).take = (.job j, s)) :
-    ({ m.setSlot i s with net := m.base i j.work } : Model sys).Coherent := by
-  obtain ⟨-, -, hcase⟩ := Slot.take_eq_job htake
-  rcases hcase with ⟨src₀, msg, rest, hw, hpop, -, hmail, -, -⟩
-      | ⟨src₀, msg, rest, hw, hpop, -, hmail, -, -⟩ | ⟨msg, due, rest, hw, hpop, -, -, hmail, -, -⟩
-  · have hlist := Fifo.toList_of_pop? hpop
-    intro src dst
-    simp only [hw, base, setSlot_slot]
-    by_cases hq : onLink src dst ⟨src₀, i, msg⟩ = true
-    · have hs : src₀ = src ∧ i = dst := by simpa [onLink] using hq
-      obtain ⟨rfl, rfl⟩ := hs
-      rw [filter_erase_of_pos _ _ hq, h src₀ i, hlist, mailEnvs_msg]
-      simp [hmail]
-    · have hq' : onLink src dst ⟨src₀, i, msg⟩ = false := by simpa using hq
-      rw [filter_erase_of_neg _ _ hq', h src dst]
-      by_cases hd : dst = i
-      · subst hd
-        have : ¬ src₀ = src := fun hs => hq (by simp [onLink, hs])
-        simp [hlist, mailEnvs_msg, this, hmail]
-      · simp [hd]
-  · refine h.of_mail (by simp [hw, base]) rfl fun k src => ?_
-    by_cases hk : k = i
-    · subst hk; simp [hmail]
-    · simp [hk]
-  · refine h.of_mail (by simp [hw, base]) rfl fun k src => ?_
-    by_cases hk : k = i
-    · subst hk; simp [hmail, Fifo.toList_of_pop? hpop]
-    · simp [hk]
-
-theorem Coherent.stale (h : m.Coherent) {i : σ.Id} {s : Slot sys i}
-    (htake : (m.slot i).take = (.stale, s)) : (m.setSlot i s).Coherent := by
-  obtain ⟨msg, due, hmail, -, -⟩ := Slot.take_eq_stale htake
-  refine h.of_mail rfl rfl fun k src => ?_
-  by_cases hk : k = i
-  · subst hk; simp [hmail]
-  · simp [hk]
-
-/-- A step written back keeps the mailboxes coherent: its messages are those not yet pushed,
-and if it stopped the actor, nothing in flight is for it any more. -/
-theorem coherent_commit {i : σ.Id} {j : Job sys i} {s : Slot sys i}
-    (h1 : ({ m.setSlot i s with net := m.base i j.work } : Model sys).Coherent)
-    (now_ms : Nat) (hout : m.out i = [])
-    (hstop : (j.run m.clock).2.any Effect.isStop = true → ∀ k, ∀ e ∈ m.out k, e.dst ≠ i) :
-    (m.commit i s j now_ms).Coherent := by
-  obtain ⟨-, -, -, hmail', hsends⟩ :=
-    Slot.put_settle now_ms (j.run m.clock) s (m.setSlot i s).abs (by simp [abs]) (by simp [abs]) kernel_reliable
-  have hpend : ∀ src, pend (m.commit i s j now_ms).out src
-      = if src = some i then (s.put now_ms (j.run m.clock)).2.sends else pend m.out src := by
-    intro src
-    cases src with
-    | none => simp [pend]
-    | some k =>
-      by_cases hk : k = i
-      · subst hk; simp [pend, Model.commit]
-      · simp [pend, Model.commit, hk]
-  have hnil : ∀ src dst, src ≠ some i →
-      (s.put now_ms (j.run m.clock)).2.sends.filter (onLink src dst) = [] := fun src dst hs =>
-    filter_onLink_eq_nil fun e he => .inl ((hsends e he).1 ▸ fun h' => hs h'.symm)
-  intro src dst
-  have h1' := h1 src dst
-  simp only [setSlot_slot, setSlot_out] at h1'
-  rw [hpend]
-  simp only [Model.commit, List.filter_append]
-  by_cases hstop' : (j.run m.clock).2.any Effect.isStop = true
-  · simp only [hstop', ite_true, filter_keep_onLink] at hmail' ⊢
-    by_cases hd : dst = i
-    · subst hd
-      have hsnil : (s.put now_ms (j.run m.clock)).2.sends.filter (onLink src dst) = [] :=
-        filter_onLink_eq_nil fun e he => .inr ((hsends e he).2 hstop')
-      simp only [ite_true, List.nil_append, hsnil, update_self, hmail', Fifo.toList_empty,
-        mailEnvs_nil]
-      split
-      · exact hsnil.symm
-      · cases src with
-        | none => rfl
-        | some k =>
-          exact (filter_onLink_eq_nil fun e he => .inr (hstop hstop' k e he)).symm
-    · simp only [hd, ite_false, ne_eq, not_false_eq_true, update_of_ne, h1']
-      split
-      · next hs => subst hs; simp [pend, hout]
-      · next hs => simp [hnil src dst hs]
-  · simp only [hstop', Bool.false_eq_true, ite_false] at hmail' ⊢
-    rw [h1']
-    have hm : mailEnvs dst src (update m.slot i (s.put now_ms (j.run m.clock)).1 dst).mail.toList
-        = mailEnvs dst src (update m.slot i s dst).mail.toList := by
-      by_cases hd : dst = i
-      · subst hd; simp [hmail']
-      · simp [hd]
-    rw [hm]
-    split
-    · next hs => subst hs; simp [pend, hout]
-    · next hs => simp [hnil src dst hs]
-
 end Model
 
 
@@ -624,21 +454,6 @@ end Model
 namespace Model
 
 variable {m : Model sys}
-
-theorem abs_setSlot {i : σ.Id} {s : Slot sys i} (h : s.cell = (m.slot i).cell) :
-    (m.setSlot i s).abs = m.abs := by
-  refine SysState.ext' ?_ ?_ ?_ ?_ ?_
-  · funext k; by_cases hk : k = i
-    · subst hk; simp [abs, h]
-    · simp [abs, hk]
-  · funext k; by_cases hk : k = i
-    · subst hk; simp [abs, h]
-    · simp [abs, hk]
-  · rfl
-  · funext k; by_cases hk : k = i
-    · subst hk; simp [abs, h]
-    · simp [abs, hk]
-  · rfl
 
 theorem abs_commit (m : Model sys) (i : σ.Id) (s : Slot sys i) (j : Job sys i) (now_ms : Nat) :
     (m.commit i s j now_ms).abs =
@@ -655,14 +470,6 @@ theorem abs_commit (m : Model sys) (i : σ.Id) (s : Slot sys i) (j : Job sys i) 
   · rfl
   · exact apply_update (fun _ (c : Slot sys _) => c.cell.timers.map (·.1)) m.slot i _
   · rfl
-
-/-- The head of a mailbox is the oldest message on its link, so the semantics may deliver it. -/
-theorem deliverable_head (h : m.Coherent) {i : σ.Id} {src : Option σ.Id} {msg : σ.Msg i}
-    {rest : Fifo (Item σ i)} (hpop : (m.slot i).mail.pop? = some (.msg src msg, rest)) :
-    m.net.filter (onLink src i) = ⟨src, i, msg⟩ :: (mailEnvs i src rest.toList
-      ++ (pend m.out src).filter (onLink src i)) := by
-  rw [h src i, Fifo.toList_of_pop? hpop, mailEnvs_msg]
-  simp
 
 /-- One step of an actor is the semantics' event for it: a delivery, a start or a timer, given
 that a message at the head of the actor's mailbox is the oldest in flight on its link. -/
@@ -727,17 +534,11 @@ theorem step_event_of_head (henv : Reliable env) {i : σ.Id} {j : Job sys i} {s 
       rw [hrun, hset]
       apply SysState.ext' <;> simp [base, hw, abs, update_update]
 
-/-- One step of an actor is the semantics' event for it: a delivery, a start or a timer. -/
-theorem step_event (henv : Reliable env) (h : m.Coherent) {i : σ.Id} {j : Job sys i}
-    {s : Slot sys i} (now_ms : Nat) (htake : (m.slot i).take = (.job j, s)) :
-    m.abs.step env j.work.event = some (m.commit i s j now_ms).abs :=
-  step_event_of_head henv (fun _ _ _ hpop => ⟨_, deliverable_head h hpop⟩) now_ms htake
-
 end Model
 
 
-/-! The step function runs outside the slot's lock: between `take` and `put` only pushes reach
-the slot, and they commute with both. -/
+/-! Between `take` and `put` only pushes reach the slot, the drain of a stopping step's inbox
+among them, and they commute with both. -/
 
 namespace Slot
 

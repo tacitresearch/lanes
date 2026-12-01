@@ -35,10 +35,6 @@ inductive Item (σ : Signature) (i : σ.Id) where
   | msg (src : Option σ.Id) (m : σ.Msg i)
   | timer (m : σ.Msg i) (due : Kernel.Due)
 
-def Item.isInput {i : σ.Id} : Item σ i → Bool
-  | .msg none _ => true
-  | _ => false
-
 inductive Status where
   | idle
   /-- Ready: its core will take it. -/
@@ -47,7 +43,7 @@ inductive Status where
   | running
   deriving DecidableEq, Repr
 
-/-- One actor, as the scheduler keeps it. -/
+/-- One actor, as its core keeps it. -/
 structure Slot (sys : System σ) (i : σ.Id) where
   cell : Kernel.Cell sys i
   mail : Fifo (Item σ i) := {}
@@ -79,8 +75,6 @@ structure Commit (σ : Signature) (i : σ.Id) where
   outputs : List σ.Out := []
   armed : List (σ.Msg i × Kernel.Due) := []
   dropped : Nat := 0
-  /-- How many of those were inputs. -/
-  droppedInputs : Nat := 0
 
 /-- The commit with its lists the other way round. -/
 def Commit.reverse {i : σ.Id} (c : Commit σ i) : Commit σ i :=
@@ -97,11 +91,6 @@ def event {i : σ.Id} : Work σ i → Event σ
 def consumes {i : σ.Id} : Work σ i → Bool
   | .start => false
   | _ => true
-
-/-- Whether the item was an input, whose place in the inbox's bound is then free. -/
-def input {i : σ.Id} : Work σ i → Bool
-  | .deliver none _ => true
-  | _ => false
 
 end Work
 
@@ -192,8 +181,7 @@ def performRev (now_ms : Nat) : Slot sys i × Commit σ i → Effect σ i → Sl
 /-- Take the actor down: it loses its timers and its mailbox, and what it sent itself. -/
 def down (s : Slot sys i) (c : Commit σ i) : Slot sys i × Commit σ i :=
   ({ s with mail := {}, cell := { s.cell with up := false, timers := [] } },
-    { c with sends := c.sends.filter fun e => decide (e.dst ≠ i), dropped := s.mail.length
-             droppedInputs := s.mail.toList.countP Item.isInput })
+    { c with sends := c.sends.filter fun e => decide (e.dst ≠ i), dropped := s.mail.length })
 
 /-- Write back the result of a step taken at `now_ms` and perform its effects on the actor. -/
 def put (now_ms : Nat) (r : sys.State i × List (Effect σ i)) (s : Slot sys i) :
@@ -205,10 +193,6 @@ def put (now_ms : Nat) (r : sys.State i × List (Effect σ i)) (s : Slot sys i) 
 def boot (now_ms : Nat) (s : Slot sys i) : Slot sys i × Commit σ i :=
   ({ s with cell := { s.cell with up := true } } : Slot sys i).put now_ms
     ((sys.actor i).recoverAt {} s.cell.state)
-
-/-- The state of an actor its core does not hold: its state between two steps. -/
-def peek? (s : Slot sys i) : Option (sys.State i) :=
-  if s.status = .running then none else some s.cell.state
 
 /-- How many timers of the actor are pending. -/
 def pending (s : Slot sys i) : Nat :=

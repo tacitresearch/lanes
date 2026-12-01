@@ -68,7 +68,7 @@ def stopTests : List (String × Bool) :=
   let (s, c) := s.put 0 ((4 : Nat), [(.send () 9 : Effect sig ()), .after 5 1, .stop])
   [ ("sched: a stop takes the actor down with its timers and mail, and what it sent itself",
       !s.cell.up && s.cell.timers.isEmpty && s.mail.isEmpty && c.dropped == 2
-        && c.droppedInputs == 2 && c.sends.isEmpty) ]
+        && c.sends.isEmpty) ]
 
 def tests : List (String × Bool) :=
   slotTests ++ timerTests ++ stopTests
