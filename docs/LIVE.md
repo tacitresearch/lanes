@@ -127,7 +127,8 @@ machine.
   - at `watches_max` (10,000), each watch is re-checked every 625 re-checks, about 5 hours at
     30 s, and the instance answers about one refetch every 2 s for them.
 - A pull is answered with what was told since the last. A change reaches the client within a
-  tick and a `poll_ms` (1 s by default) of its announcement.
+  tick and a `ServerConfig.poll_ms` (1 s by default) of its announcement, which on PostgreSQL
+  is up to a `Reader.Config.poll_ms` (50) after its commit.
 
 ## On PostgreSQL
 
@@ -137,13 +138,17 @@ a `NOTIFY` until its transaction has committed, so the commits that notify run o
 - A write whose changes touch a live table inserts one row of `lanes_announced` before `COMMIT`:
   its transaction id (`pg_current_xact_id()`) and its changes (`Live.announcement`). The row is
   there exactly when the write commits.
-- Each instance reads the table every `Reader.Config.poll_ms` (50) in one statement: the snapshot
+- Each instance reads the table every `Reader.Config.poll_ms` (50 ms) in one statement: the snapshot
   now, and the rows its last snapshot did not see and this one does (`Live.Reader.read`). It
   tells their changes as one commit, which every version at least the new snapshot sees.
 - A read at its start, after one more than half of `keep_ms` (10 s) old, past `rows_max` (8,192)
   rows, or with a row that does not read, tells `lost` at its snapshot. Past `told_max` (4,096)
   changes it tells their tables.
-- Each reader deletes the rows below the `xmin` of a snapshot it read `keep_ms` before. A reader
-  whose last read is more recent than half of that saw them all.
-- `Database.start` creates the table for a program with live tables. Other instances need no
-  `LISTEN` connection: each reads the table.
+- Each reader deletes the rows a snapshot it read `keep_ms` before saw. A reader whose last read
+  began more recently than half of that saw them all, since a later snapshot sees what an earlier
+  one saw.
+- A read is bounded in bytes: `rows_max` rows of at most `changes_max` (7,900) bytes each, and
+  at most `told_max` (65,536) bytes told.
+- `Database.start` creates the table for a program with live tables, so its role needs `CREATE`
+  on the schema once, as for `lanes_migrations`, and `INSERT`, `SELECT` and `DELETE` on the table.
+  Other instances need no `LISTEN` connection: each reads the table.

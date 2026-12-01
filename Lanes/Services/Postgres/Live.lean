@@ -64,52 +64,59 @@ def announcement (liveTables : List String) (cs : List Change) : Option Statemen
 structure Reader.Config where
   /-- How often an instance reads `table`. -/
   poll_ms : Nat := 50
-  /-- A row is kept at least this long. A reader whose last read is older than half of it may
-  have missed rows another instance let go of, and hears `lost`. -/
+  /-- A row is kept at least this long. A reader whose last read began longer ago than half of it
+  may have missed rows another instance let go of, and hears `lost`. -/
   keep_ms : Nat := 10000
-  /-- Rows a read takes; one that finds more hears `lost`. -/
-  rows_max : Nat := 8192
-  /-- Changes one read tells; past them it tells their tables. -/
-  told_max : Nat := 4096
+  /-- Rows a read takes; one that finds more hears `lost`. At `changes_max` bytes a row, a read
+  stays far below a connection's `replyBytes_max` (64 MiB). -/
+  rows_max : Nat := 4096
+  /-- Bytes of changes one read tells; past them it tells their tables. -/
+  told_max : Nat := 65536
 
 /-- What an instance's reader of `table` holds between reads. -/
 structure Reader where
-  /-- The snapshot of the last read, and when it was read; none before the first. -/
+  /-- The snapshot of the last read, and when it began; none before the first. -/
   last : Option (Version × Nat) := none
-  /-- The `xmin` of a snapshot and when it was read: rows below it go once `keep_ms` has passed. -/
-  mark : Option (Nat × Nat) := none
+  /-- A snapshot and when its read began: the rows it saw go once `keep_ms` has passed. -/
+  mark : Option (Version × Nat) := none
 
 namespace Reader
 
-/-- The snapshot now, and the changes of each row the last snapshot did not see and this one
-does: a commit below the last `xmin` was seen by it. -/
+/-- The snapshot now, in the first row, then the changes of each row the last snapshot did not
+see and this one does: a commit below the last `xmin` was seen by it. -/
 def read (cfg : Config) (r : Reader) : Statement :=
   match r.last with
   | none => { sql := "SELECT pg_current_snapshot()::text, NULL::text" }
   | some (v, _) =>
-    { sql := s!"WITH s AS (SELECT pg_current_snapshot() AS v) SELECT s.v::text, a.changes FROM s \
-        LEFT JOIN (SELECT changes FROM {table} WHERE xid >= $1::xid8 \
-        AND NOT pg_visible_in_snapshot(xid, $2::pg_snapshot) LIMIT {cfg.rows_max + 1}) a ON true"
+    { sql := s!"SELECT * FROM (SELECT pg_current_snapshot()::text AS v, NULL::text AS changes UNION ALL \
+        (SELECT NULL, changes FROM {table} WHERE xid >= $1::xid8 \
+        AND NOT pg_visible_in_snapshot(xid, $2::pg_snapshot) LIMIT {cfg.rows_max + 1})) u \
+        ORDER BY v NULLS LAST"
       params := [some (toString v.xmin), some (Http.Live.version v)] }
 
-/-- A read's rows as its snapshot and the changes of each row. -/
+/-- A read's rows as its snapshot and the changes of each row; a row of another form reads as
+`unread`, which tells `lost`. -/
 def rows? (rows : List (List (Option String))) : Option (Version × List String) :=
   match rows with
-  | (some v :: _) :: _ =>
-    (Http.Live.version? v).map fun v => (v, rows.filterMap fun | [_, some cs] => some cs | _ => none)
-  | _ => none
+  | [some v, none] :: rest =>
+    (Http.Live.version? v).map fun v => (v, rest.map fun
+      | [none, some cs] => cs
+      | [] | [_] | [some _, _] | [none, none] | _ :: _ :: _ :: _ => unread)
+  | [] | [] :: _ | [_] :: _ | [none, _] :: _ | [some _, some _] :: _ | (_ :: _ :: _ :: _) :: _ => none
 
-def prune (xmin : Nat) : Statement :=
-  { sql := s!"DELETE FROM {table} WHERE xid < $1::xid8", params := [some (toString xmin)] }
+/-- Let go of the rows `v` saw: every version read after it sees them too. -/
+def prune (v : Version) : Statement :=
+  { sql := s!"DELETE FROM {table} WHERE xid < $1::xid8 AND pg_visible_in_snapshot(xid, $2::pg_snapshot)"
+    params := [some (toString v.xmax), some (Http.Live.version v)] }
 
-/-- The changes of one read, or past `told_max` their tables. -/
+/-- The changes of one read, or past `told_max` bytes their tables. -/
 def told (cfg : Config) (cs : List Change) : List Change :=
-  if cs.length ≤ cfg.told_max then cs
+  if (cs.map fun c => (Http.Live.change c).utf8ByteSize).sum ≤ cfg.told_max then cs
   else (cs.map (·.table)).eraseDups.map fun t => { table := t, cells := [] }
 
-/-- What a read heard: at its first, after one older than half of `keep_ms`, past `rows_max`
-rows or with a row that does not read, `lost` at its snapshot; else the rows' changes, which
-every version at least its snapshot sees. -/
+/-- What a read that began at `now_ms` heard: at its first, after one that began more than half
+of `keep_ms` before, past `rows_max` rows or with a row that does not read, `lost` at its
+snapshot; else the rows' changes, which every version at least its snapshot sees. -/
 def heard (cfg : Config) (r : Reader) (now_ms : Nat) (v : Version) (rows : List String) : List Heard :=
   let fresh := r.last.any fun (_, at_ms) => now_ms ≤ at_ms + cfg.keep_ms / 2
   if !fresh || cfg.rows_max < rows.length then [.lost v]
@@ -120,17 +127,18 @@ def heard (cfg : Config) (r : Reader) (now_ms : Nat) (v : Version) (rows : List 
       | [] => []
       | cs => [.commit v (told cfg cs)]
 
-/-- After a read: what it heard, and the rows to let go of, below a snapshot `keep_ms` old. A read
-that failed changes nothing. -/
+/-- After a read that began at `now_ms`: what it heard, and the rows to let go of, those a
+snapshot read `keep_ms` before saw. A read that failed changes nothing: the next that does not
+fail tells `lost` if it began too late. -/
 def step (cfg : Config) (r : Reader) (now_ms : Nat) : Option (Version × List String) →
     Reader × List Heard × Option Statement
   | none => (r, [], none)
   | some (v, rows) =>
     let (mark, prune) := match r.mark with
-      | some (xmin, at_ms) =>
-        if at_ms + cfg.keep_ms ≤ now_ms then (some (v.xmin, now_ms), some (Reader.prune xmin))
+      | some (m, at_ms) =>
+        if at_ms + cfg.keep_ms ≤ now_ms then (some (v, now_ms), some (Reader.prune m))
         else (r.mark, none)
-      | none => (some (v.xmin, now_ms), none)
+      | none => (some (v, now_ms), none)
     ({ last := some (v, now_ms), mark }, heard cfg r now_ms v rows, prune)
 
 end Reader

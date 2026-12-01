@@ -657,7 +657,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A stop while a session opens closes it: the session is kept before `stopped` is read.
   - `heard` is told each notification's payload in the order the session read them, which is the
     order their transactions committed, and `listening` is told once a `LISTEN` took effect,
-    before any notification of that session (`Tests/PostgresLiveStore.lean`).
+    before any notification of that session.
 - **Not tested:** The probe over TLS: the live test of a path that dies runs in the clear. A notification that arrives
   with the session's close in one read is told, and the close found by the next read; no test
   sends the two together.
@@ -666,7 +666,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 `Lanes/Services/Postgres/IO/Db.lean`, 302 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 585 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 138 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 142 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
@@ -716,10 +716,10 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     is below `xmin`, or below `xmax` and not in progress (`Tests/PostgresLiveStore.lean`).
   - `Database.listen` runs one read at a time on a thread of its own, each `Live.Reader.read`
     in one statement, so the rows it answers are those of its own snapshot. It tells what
-    `Live.Reader.step` heard, in order, and sends the `DELETE` it chooses. Snapshots read later
-    have an `xmin` no lower, so a row let go of is below the `xmin` of a read within `keep_ms`
-    of it, which saw its transaction; this holds across instances whose clocks drift by less
-    than half of `keep_ms` over it.
+    `Live.Reader.step` heard, in order, timed when the read began, and sends the `DELETE` it
+    chooses. A snapshot sees every transaction an earlier one saw, so a row let go of was seen
+    by a read that began within half of `keep_ms`; this holds across instances whose clocks
+    drift by less than half of `keep_ms` over it. Stopping waits for the read in flight.
   - `Database.start` creates `Live.table` for a program with live tables, under the lock of the
     migrations, before any of its calls runs.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a

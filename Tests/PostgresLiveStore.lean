@@ -137,12 +137,49 @@ def live : IO (List (String × Bool)) := do
         | some (.commit _ cs) => cs == [Change.ofRow notes.table [.int 7, .text "loop"], Change.ofKey notes.table [.int 7]]
         | _ => false)]
 
+/-- The reader on a real PostgreSQL, with bounds small enough to reach: a read past `rows_max`
+rows hears `lost`, one within it each commit's changes, and rows a snapshot `keep_ms` old saw go. -/
+def reader_live : IO (List (String × Bool)) := do
+  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live reader" .postgres
+  let cfg := config host port "lanes_trust" none
+  let errors ← (Typed.reset cfg program.schema [migration.1] []).block
+  unless errors.isEmpty do return [(s!"postgres live reader: reset: {errors}", false)]
+  let db : Database := { pool := ← Pool.new cfg, migrations := [migration]
+                         live := { poll_ms := 300, keep_ms := 1200, rows_max := 2 } }
+  let .ok calls ← (Store.start db program).block | return [("postgres live reader: the program starts", false)]
+  discard <| db.exec { sql := s!"DELETE FROM {Live.table}" } |>.block
+  let some ann := Store.announcements db | return [("postgres live reader: the store announces", false)]
+  let heard ← IO.mkRef (#[] : Array Heard)
+  let stop ← ann.listen fun h => heard.modify (·.push h)
+  let started ← within 3000 do return (← heard.get).size ≥ 1
+  IO.sleep 350
+  for k in [0:3] do discard <| (calls.call (.write (Int64.ofNat (20 + k)) "r")).block
+  let over ← within 3000 do return (← heard.get).size ≥ 2
+  IO.sleep 350
+  discard <| (calls.call (.write 30 "s")).block
+  let one ← within 3000 do return (← heard.get).size ≥ 3
+  IO.sleep 2800
+  let left ← db.exec { sql := s!"SELECT count(*)::text FROM {Live.table}" } |>.block
+  stop
+  let hs : List Heard := (← heard.get).toList
+  let h1 : Option Heard := hs[1]?
+  let h2 : Option Heard := hs[2]?
+  return [
+    ("postgres live reader: a read past rows_max rows hears lost",
+      started && over && h1 matches some (.lost _)),
+    ("postgres live reader: a read within rows_max hears the changes of the commits it newly sees",
+      one && match h2 with
+        | some (.commit _ cs) => cs == [Change.ofRow notes.table [.int 30, .text "s"], Change.ofKey notes.table [.int 30]]
+        | _ => false),
+    ("postgres live reader: rows a snapshot keep_ms old saw are let go",
+      left == some [[some "0"]])]
+
 def tricky : List Change :=
   [{ table := "t", cells := [some (.int (-5)), some (.text "a|b;c 汉 '"), none, some .null,
       some (.bool true), some (.bool false), some (.bytes ⟨#[0, 255, 124]⟩)] },
    { table := "u", cells := [] }]
 
-def cfg : Live.Reader.Config := { keep_ms := 1000, rows_max := 2, told_max := 2 }
+def cfg : Live.Reader.Config := { keep_ms := 1000, rows_max := 2, told_max := 8 }
 
 def at0 : Version := { xmin := 10, xmax := 12, xip := [10] }
 def at1 : Version := { xmin := 12, xmax := 14 }
@@ -157,7 +194,7 @@ def same (a b : Live.Reader × List Heard × Option Statement) : Bool :=
 
 def reader : List (String × Bool) :=
   [("postgres live: a reader's first read hears lost at its snapshot, and marks it to let rows go",
-      same (Live.Reader.step cfg {} 0 (some (at0, []))) ({ last := some (at0, 0), mark := some (10, 0) }, [.lost at0], none)),
+      same (Live.Reader.step cfg {} 0 (some (at0, []))) ({ last := some (at0, 0), mark := some (at0, 0) }, [.lost at0], none)),
     ("postgres live: a read within half of keep_ms hears its rows' changes at its snapshot, and one with none hears nothing",
       (Live.Reader.step cfg first 500 (some (at1, [Live.changes [note 1], Live.changes [note 2]]))).2.1
           == [.commit at1 [note 1, note 2]]
@@ -166,7 +203,7 @@ def reader : List (String × Bool) :=
       (Live.Reader.step cfg first 501 (some (at1, []))).2.1 == [.lost at1]
         && (Live.Reader.step cfg first 100 (some (at1, ["t|1", "t|2", "t|3"]))).2.1 == [.lost at1]
         && (Live.Reader.step cfg first 100 (some (at1, ["t|q"]))).2.1 == [.lost at1]),
-    ("postgres live: changes past told_max are told as their tables",
+    ("postgres live: changes past told_max bytes are told as their tables",
       (Live.Reader.step cfg first 100 (some (at1, [Live.changes [note 1, note 2, note 3]]))).2.1
         == [.commit at1 [{ table := "t", cells := [] }]]),
     ("postgres live: a read that failed changes nothing",
@@ -174,13 +211,15 @@ def reader : List (String × Bool) :=
     ("postgres live: rows below a snapshot keep_ms old are let go, and the mark moves to the read's",
       (Live.Reader.step cfg first 999 (some (at1, []))).2.2 == none
         && same (Live.Reader.step cfg first 1000 (some (at1, [])))
-          ({ last := some (at1, 1000), mark := some (12, 1000) }, [.lost at1], some (Live.Reader.prune 10))),
+          ({ last := some (at1, 1000), mark := some (at1, 1000) }, [.lost at1], some (Live.Reader.prune at0))
+        && (Live.Reader.prune at0).params == [some "12", some "10:12:10"]),
     ("postgres live: a read after the first takes the rows its last snapshot did not see, past xmin, at most rows_max + 1",
       (Live.Reader.read cfg first).params == [some "10", some "10:12:10"]
         && ((Live.Reader.read cfg first).sql.splitOn "LIMIT 3").length == 2),
     ("postgres live: a read's rows are its snapshot and each row's changes",
-      Live.Reader.rows? [[some "12:14:", some "t|1"], [some "12:14:", some "t|2"]] == some (at1, ["t|1", "t|2"])
+      Live.Reader.rows? [[some "12:14:", none], [none, some "t|1"], [none, some "t|2"]] == some (at1, ["t|1", "t|2"])
         && Live.Reader.rows? [[some "12:14:", none]] == some (at1, [])
+        && Live.Reader.rows? [[some "12:14:", none], [some "12:14:", some "t|1"]] == some (at1, [Live.unread])
         && Live.Reader.rows? [[some "x", none]] == none && Live.Reader.rows? [] == none)]
 
 def tests : List (String × Bool) :=

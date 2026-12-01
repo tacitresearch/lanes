@@ -100,23 +100,27 @@ def exec (db : Database) (st : Statement) : Async (Option (List (List (Option St
   | .error _ => return none
 
 /-- Read `Live.table` every `poll_ms` and tell what `Live.Reader.step` heard, on a thread of its
-own, until stopped. -/
+own; what stops it returns once its last read has been told. -/
 def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := do
   let stopped ← IO.mkRef false
   let run : IO Unit := do
     let mut r : Live.Reader := {}
     while !(← stopped.get) do
+      -- Read before the statement is sent: the snapshot is at least as late as this.
+      let began_ms ← IO.monoMsNow
       let rows ← match ← (do IO.wait (← (db.exec (r.read db.live)).asTask)).toBaseIO with
         | .ok (.ok rows) => pure (rows.bind Live.Reader.rows?)
         | .ok (.error _) | .error _ => pure none
-      let (r', heard, prune) := r.step db.live (← IO.monoMsNow) rows
+      let (r', heard, prune) := r.step db.live began_ms rows
       r := r'
       for h in heard do hear h
       if let some st := prune then
         discard <| (do IO.wait (← (db.exec st).asTask)).toBaseIO
       IO.sleep db.live.poll_ms.toUInt32
-  discard <| IO.asTask run (prio := .dedicated)
-  return stopped.set true
+  let task ← IO.asTask run (prio := .dedicated)
+  return do
+    stopped.set true
+    discard <| IO.wait task
 
 def loops (db : Database) {Q A : Type} (p : Program Q A) : Except String (Http.Loops p) :=
   if h : p.handler.ids ≤ Source.block db.source then
