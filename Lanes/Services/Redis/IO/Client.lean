@@ -45,8 +45,8 @@ structure Session where
   tls : IO.Ref (Option Tls.Session)
   opened : IO.Ref Bool
   replies : IO.Ref (List (Nat × Conn.Reply))
-  /-- What a push is handed to. -/
-  pushed : List Value → BaseIO Unit
+  /-- Pushes and refused subscriptions, for whoever holds the session; `exec` drops them. -/
+  notices : IO.Ref (Array Conn.Action)
   next : IO.Ref Nat
 
 namespace Session
@@ -95,7 +95,7 @@ partial def perform (s : Session) (actions : List Conn.Action) : Async Unit := d
         s.tell e; return
     | .opened => s.opened.set true
     | .reply id r => s.replies.modify ((id, r) :: ·)
-    | .pushed items => s.pushed items
+    | .pushed _ | .refusedSubscription _ => s.notices.modify (·.push a)
     | .close _ => s.socket.close
 
 /-- Tell the connection `e` and do what it answers. -/
@@ -119,6 +119,7 @@ partial def readUntil (s : Session) (done : BaseIO Bool) : Async Unit := do
 connection closed. -/
 def exec (s : Session) (timeout_ms : Nat) (command : Command) : Async Conn.Reply := do
   let id ← s.next.modifyGet fun n => (n, n + 1)
+  s.notices.set #[]
   s.tell (.submit id command)
   let wait : Async Unit := s.readUntil (return (← s.replies.get).any (·.1 == id))
   if (← Async.within timeout_ms wait).isNone then
@@ -126,8 +127,11 @@ def exec (s : Session) (timeout_ms : Nat) (command : Command) : Async Conn.Reply
     s.socket.close
   return (← s.take id).getD .unknown
 
-/-- Send a command whose replies come as pushes. -/
-def subscribe (s : Session) (command : Command) : Async Unit := s.tell (.subscribe command)
+def subscribe (s : Session) (names : List ByteArray) (patterns : Bool) : Async Unit :=
+  s.tell (.subscribe names patterns)
+
+/-- The pushes and refused subscriptions since the last call. -/
+def takeNotices (s : Session) : BaseIO (Array Conn.Action) := s.notices.modifyGet fun n => (n, #[])
 
 /-- The session is over: every command in flight is answered `unknown`, and the socket closes. -/
 def close (s : Session) : Async Unit := s.tell .stop
@@ -141,13 +145,9 @@ def resolve (host : String) (port : UInt16) : Async (Option Std.Net.SocketAddres
     | .v4 addr => .v4 ⟨addr, port⟩
     | .v6 addr => .v6 ⟨addr, port⟩
 
-/-- Connect, run TLS if asked, and authenticate: a session open for commands, or `none` by the
-deadline or when the connection closed. Pushes go to `pushed`. -/
-def connect (cfg : Client.Config) (pushed : List Value → BaseIO Unit := fun _ => pure ()) :
-    Async (Option Session) := do
-  let socket ← TCP.Socket.Client.mk
+def connectOn (cfg : Client.Config) (socket : TCP.Socket.Client) : Async (Option Session) := do
   let s : Session := { socket, cfg := cfg.conn, conn := ← IO.mkRef {}, tls := ← IO.mkRef none,
-                       opened := ← IO.mkRef false, replies := ← IO.mkRef [], pushed,
+                       opened := ← IO.mkRef false, replies := ← IO.mkRef [], notices := ← IO.mkRef #[],
                        next := ← IO.mkRef 0 }
   let attempt : Async Bool := do
     let some addr ← resolve cfg.server.host cfg.server.port | return false
@@ -163,5 +163,12 @@ def connect (cfg : Client.Config) (pushed : List Value → BaseIO Unit := fun _ 
   | .ok (some false) | .ok none | .error _ =>
     discard <| socket.close.toBaseIO
     return none
+
+/-- Connect, run TLS if asked, and authenticate: a session open for commands, or `none` by the
+deadline, when the connection closed, or when a socket could not be had. -/
+def connect (cfg : Client.Config) : Async (Option Session) := do
+  match ← observing TCP.Socket.Client.mk with
+  | .error _ => return none
+  | .ok socket => connectOn cfg socket
 
 end Lanes.Redis

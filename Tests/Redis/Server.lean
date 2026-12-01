@@ -10,8 +10,11 @@ namespace Tests.Redis
 
 open Lanes Std Std.Async
 
+/-- `redis-server`, and `redis-cli`, which the tests make faults with. -/
 def hasRedis : IO Bool := do
-  try return (← IO.Process.output { cmd := "redis-server", args := #["--version"] }).exitCode == 0
+  try
+    return (← IO.Process.output { cmd := "redis-server", args := #["--version"] }).exitCode == 0
+      && (← IO.Process.output { cmd := "redis-cli", args := #["--version"] }).exitCode == 0
   catch _ => return false
 
 structure Server where

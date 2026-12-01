@@ -57,7 +57,7 @@ def ready (cfg : Conn.Config := {}) : Conn := (stepAll cfg (Conn.start cfg).1 [.
 
 def pureTests : List (String × Bool) :=
   let cfg : Conn.Config := {}
-  let auth : Conn.Config := { password := some "pw", database := 2 }
+  let auth : Conn.Config := { auth := some { password := "pw" }, database := 2 }
   let (c, first) := stepAll cfg (Conn.start cfg).1 [.submit 0 [b "PING"], .received helloReply]
   let (_, two) := stepAll cfg (ready cfg)
     [.submit 1 [b "GET", b "k"], .submit 2 [b "PING"],
@@ -83,6 +83,15 @@ def pureTests : List (String × Bool) :=
     ("redis conn: past inflight_max a command is refused busy, and one with no name invalid",
       refusal (stepAll small (ready small) [.submit 1 [b "A"], .submit 2 [b "B"]]).2 == some .busy
         && refusal (stepAll cfg (ready cfg) [.submit 1 []]).2 == some .invalid),
+    ("redis conn: a subscription waits for a confirmation per channel, and an error to it is its refusal",
+      let confirm (ch : String) := v3 (.push [.bulk (b "subscribe"), .bulk (b ch), .int 1])
+      let (_, ok) := stepAll cfg (ready cfg) [.subscribe [b "a", b "c"] false, .submit 1 [b "PING"],
+        .received (confirm "a" ++ confirm "c" ++ v3 (.simple "PONG"))]
+      let (_, no) := stepAll cfg (ready cfg) [.subscribe [b "a"] false, .submit 1 [b "PING"],
+        .received (v3 (.error "NOPERM x") ++ v3 (.simple "PONG"))]
+      replies ok == [(1, some (.simple "PONG"))] && sent ok == [Command.encode [b "SUBSCRIBE", b "a", b "c"],
+          Command.encode [b "PING"]]
+        && replies no == [(1, some (.simple "PONG"))] && no.any (· matches .refusedSubscription "NOPERM x")),
     ("redis conn: a reply no command waits for closes it",
       closed (stepAll cfg (ready cfg) [.received (v3 (.int 1))]).2),
     ("redis conn: bytes that are not RESP close it, and every command in flight is unknown",
@@ -107,7 +116,7 @@ def answerTests : List (String × Bool) :=
         && (Request.mget k [k]).answer (.array [.null, .bulk k]) == .values [none, some k]),
     ("redis answers: counts, EXPIRE's 1 and 0, PONG",
       (Request.del k []).answer (.int 1) == .count 1
-        && (Request.countWindow k 1000).answer (.int 3) == .count 3
+        && (Request.countWindow k 1000 (by decide)).answer (.int 3) == .count 3
         && (Request.expire k (.ms 5)).answer (.int 0) == .applied false
         && Request.ping.answer (.simple "PONG") == .pong),
     ("redis answers: an error reply is its text, a shape the command does not give unexpected",
@@ -119,21 +128,42 @@ def answerTests : List (String × Bool) :=
       (Request.set k k (some (.ms 250)) .present).command == [b "SET", k, k, b "PX", b "250", b "XX"])]
 
 def subscriberTests : List (String × Bool) :=
-  let cfg : Subscriber.Config := { channels := [b "c"], patterns := [b "p*"], retry_ms := 100, retry_max_ms := 1000 }
-  let (_, opened) := Subscriber.step cfg {} .opened
+  let cfg : Subscriber.Config :=
+    { channels := [b "c"], patterns := [b "p*"], retry_ms := 100, retry_max_ms := 1000
+      quiet_ms := 1000, answer_ms := 300 }
+  let (s, opened) := Subscriber.step cfg {} .opened
+  let confirm (kind ch : String) : Subscriber.Event := .pushed [.bulk (b kind), .bulk (b ch), .int 1]
+  let (s1, first) := Subscriber.step cfg s (confirm "subscribe" "c")
+  let (s2, second) := Subscriber.step cfg s1 (confirm "psubscribe" "p*")
   let delays := (List.range 6).map fun n => Subscriber.delay cfg n
-  [("redis subscriber: opened, it says gap, then subscribes",
-      opened.length == 3 && opened.head? matches some .gap),
-    ("redis subscriber: a message and a pattern's message are handed on, a confirmation taken",
+  let failing := (List.range 3).foldl (fun st _ =>
+    let (st, _) := Subscriber.step cfg st .opened
+    let (st, _) := Subscriber.step cfg st (.refused "NOPERM")
+    (Subscriber.step cfg st .closed).1) ({} : Subscriber.State)
+  [("redis subscriber: opened, it says opening and subscribes; gap once every subscription is confirmed",
+      opened matches [.opening, .subscribe [_] false, .subscribe [_] true]
+        && first.isEmpty && second matches [.gap] && s2.failures == 0),
+    ("redis subscriber: a message and a pattern's message are handed on",
       (Subscriber.step cfg {} (.pushed [.bulk (b "message"), .bulk (b "c"), .bulk (b "x")])).2
           matches [.message _]
         && (Subscriber.step cfg {} (.pushed [.bulk (b "pmessage"), .bulk (b "p*"), .bulk (b "pa"),
-          .bulk (b "x")])).2 matches [.message ⟨_, _, some _⟩]
-        && (Subscriber.step cfg {} (.pushed [.bulk (b "subscribe"), .bulk (b "c"), .int 1])).2.isEmpty),
-    ("redis subscriber: a push of another kind restarts the connection",
-      (Subscriber.step cfg {} (.pushed [.bulk (b "invalidate"), .null])).2 matches [.restart]),
-    ("redis subscriber: the delay doubles from retry_ms to retry_max_ms",
-      delays == [100, 200, 400, 800, 1000, 1000] && Subscriber.delay cfg 1000 == 1000)]
+          .bulk (b "x")])).2 matches [.message ⟨_, _, some _⟩]),
+    ("redis subscriber: a refused subscription, a push of another kind, a confirmation not awaited restart it",
+      (Subscriber.step cfg s (.refused "NOPERM")).2 matches [.restart]
+        && (Subscriber.step cfg {} (.pushed [.bulk (b "invalidate"), .null])).2 matches [.restart]
+        && (Subscriber.step cfg {} (confirm "subscribe" "c")).2 matches [.restart]),
+    ("redis subscriber: the delay doubles from retry_ms to retry_max_ms, and grows while subscriptions are refused",
+      delays == [100, 200, 400, 800, 1000, 1000] && Subscriber.delay cfg 1000 == 1000
+        && failing.failures == 3),
+    ("redis subscriber: the probe sleeps until quiet_ms, asks, and gives up answer_ms after asking",
+      let p : Subscriber.Probe := { heard_ms := 0 }
+      let (p1, w1) := p.wake cfg 400
+      let (p2, w2) := p1.wake cfg 1000
+      let (p3, w3) := p2.wake cfg 1200
+      let (_, w4) := p3.wake cfg 1300
+      let (_, w5) := (p3.heard 1250).wake cfg 1300
+      w1 matches .sleep 600 && w2 matches .ask && w3 matches .sleep 100 && w4 matches .dead
+        && w5 matches .sleep 950)]
 
 /-! ## Generated runs -/
 
@@ -180,13 +210,14 @@ def exec (s : Session) (r : Request) (timeout_ms : Nat := 2000) : Async (Option 
 
 def commands (server : Server) : Async (List (String × Bool)) := do
   let cfg : Client.Config := { server := { host := "127.0.0.1", port := server.port },
-                               conn := { password := some "pw", database := 3 } }
+                               conn := { auth := some { password := "pw" }, database := 3 } }
   let refused ← connect { cfg with conn := {} }
   let some s ← connect cfg | return [("redis live: connect with AUTH and SELECT", false)]
   let k := b "k"
   let results ← [Request.set k (b "v") (some (.seconds 60)) .always, .get k, .set k (b "w") none .absent,
     .incrBy (b "n") 41, .incrBy (b "n") 1, .mget k [b "absent"], .expire k (.ms 50000),
-    .countWindow (b "w") 1000, .countWindow (b "w") 1000, .del k [b "n"], .get k, .ping,
+    .countWindow (b "w") 1000 (by decide), .countWindow (b "w") 1000 (by decide), .del k [b "n"],
+    .get k, .ping,
     .incrBy (b "w") 1].mapM (exec s ·)
   let db ← server.cli #["-a", "pw", "--no-auth-warning", "-n", "3", "PTTL", "w"]
   s.close
@@ -211,7 +242,7 @@ def faults (server : Server) : Async (List (String × Bool)) := do
   let killed ← s2.exec 1000 [b "PING"]
   let pool ← Pool.new cfg { max := 2 }
   let pooled ← (List.range 10).mapM fun i =>
-    pool.exec 1000 (Request.incrBy (b "p") (Int.ofNat i)).command
+    pool.exec 1000 (Request.incrBy (b "p") (Int.ofNat i))
   return [("redis live: a command past its deadline is unknown, and the connection closes",
       late matches .unknown && lateClosed),
     ("redis live: a connection CLIENT KILL ends answers unknown", id.isSome && killed matches .unknown),
@@ -221,22 +252,43 @@ def faults (server : Server) : Async (List (String × Bool)) := do
 def subscriber (server : Server) : Async (List (String × Bool)) := do
   let cfg : Client.Config := { server := { host := "127.0.0.1", port := server.port } }
   let got ← IO.mkRef ([] : List String)
-  let task ← (Subscriber.run cfg { channels := [b "c"], retry_ms := 50 } fun
+  let h ← Subscriber.start cfg { channels := [b "c"], retry_ms := 50 } fun
+    | .opening => got.modify (· ++ ["opening"])
     | .gap => got.modify (· ++ ["gap"])
-    | .message m => got.modify (· ++ [String.fromUTF8! m.payload])).asTask
+    | .message m => got.modify (· ++ [String.fromUTF8! m.payload])
   let pool ← Pool.new cfg
-  let publish (msg : String) : Async Unit := discard <| pool.exec 1000 (Request.publish (b "c") (b msg)).command
-  IO.sleep 300
+  let publish (msg : String) : Async Unit := discard <| pool.exec 1000 (Request.publish (b "c") (b msg))
+  let waitFor (n : Nat) : Async Unit := do
+    for _ in [0:200] do
+      if (← got.get).length ≥ n then break
+      IO.sleep 10
+  waitFor 2
   publish "1"; publish "2"
-  IO.sleep 100
+  waitFor 4
   discard <| server.cli #["CLIENT", "KILL", "TYPE", "pubsub"]
-  IO.sleep 400
+  waitFor 6
   publish "3"
-  IO.sleep 200
-  IO.cancel task
+  waitFor 7
+  h.stop
   let seen ← got.get
-  return [("redis live: the subscriber gets messages in order, and says gap after its connection was killed",
-      seen == ["gap", "1", "2", "gap", "3"])]
+  return [("redis live: the subscriber gets messages in order, and says opening and gap again after its connection was killed",
+      seen == ["opening", "gap", "1", "2", "opening", "gap", "3"])]
+
+def refusedSubscription : Async (List (String × Bool)) := do
+  let server ← Server.start #["--user", "default", "off", "--user", "app", "on", ">pw", "~*",
+    "&allowed", "+@all"]
+  try
+    let cfg : Client.Config := { server := { host := "127.0.0.1", port := server.port },
+                                 conn := { auth := some { user := "app", password := "pw" } } }
+    let got ← IO.mkRef ([] : List String)
+    let h ← Subscriber.start cfg { channels := [b "denied"], retry_ms := 20, retry_max_ms := 2000 }
+      fun d => got.modify (· ++ [match d with | .opening => "opening" | .gap => "gap" | .message _ => "m"])
+    IO.sleep 700
+    h.stop
+    let seen ← got.get
+    return [("redis live: a subscription the ACL refuses is retried with a growing delay, and never says gap",
+      !seen.contains "gap" && seen.length ≥ 2 && seen.length ≤ 7)]
+  finally server.stop
 
 def tlsTest : Async (List (String × Bool)) := do
   let dir ← Tests.Live.scratch "redis-tls"
@@ -267,8 +319,9 @@ def live : Async (List (String × Bool)) := do
   let first ← try commands server finally server.stop
   let plain ← Server.start #["--enable-debug-command", "local"]
   let second ← try (return (← faults plain) ++ (← subscriber plain)) finally plain.stop
+  let third ← refusedSubscription
   let tls ← if ← Tests.Tls.hasOpenssl then tlsTest
     else Lanes.Testing.skip "redis: the client over TLS" .openssl
-  return first ++ second ++ tls
+  return first ++ second ++ third ++ tls
 
 end Tests.Redis.Client

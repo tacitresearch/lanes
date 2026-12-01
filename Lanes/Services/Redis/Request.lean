@@ -42,7 +42,8 @@ inductive Request where
   | expire (key : ByteArray) (expiry : Expiry)
   | mget (key : ByteArray) (more : List ByteArray)
   | publish (channel message : ByteArray)
-  | countWindow (key : ByteArray) (window_ms : Nat)
+  /-- A window of no time would delete the key at each count, which would then never limit. -/
+  | countWindow (key : ByteArray) (window_ms : Nat) (positive : 0 < window_ms)
   | ping
 
 inductive Answer where
@@ -83,7 +84,7 @@ def Request.command : Request → Command
   | .expire key (.ms n) => [text "PEXPIRE", key, text (toString n)]
   | .mget key more => text "MGET" :: key :: more
   | .publish channel message => [text "PUBLISH", channel, message]
-  | .countWindow key window_ms =>
+  | .countWindow key window_ms _ =>
     [text "EVAL", text windowScript, text "1", key, text (toString window_ms)]
   | .ping => [text "PING"]
 

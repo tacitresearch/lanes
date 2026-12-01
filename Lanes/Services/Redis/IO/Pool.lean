@@ -18,8 +18,8 @@ number is used twice (the premise of `Pool.never_again`), and tells the policy w
 deadline passed.
 
 `handler` is the adapter: each call (`Rpc.Call`) on a task of its own, on a connection of the
-pool, within the call's deadline, its reply handed back as an input. A call refused by the pool
-or by the connection, or not answered by its deadline, is answered `unknown`.
+pool, within the call's deadline, its reply handed back as an input. A call not answered by its
+deadline is answered `unknown`, and one refused unsent an error.
 -/
 
 public section
@@ -93,22 +93,27 @@ def checkout (p : Pool) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refusal (
 def checkin (p : Pool) (conn : Nat) (s : Session) : Async Unit := do
   p.tell (.checkin conn (← s.conn.get).reusable)
 
-/-- Send `command` on a connection of the pool, within `deadline_ms` in all, and hand the
-connection back. -/
-def exec (p : Pool) (deadline_ms : Nat) (command : Command) : Async Conn.Reply := do
+/-- Send `r` on a connection of the pool, within `deadline_ms` in all, and hand the connection
+back. Only a `Request` goes through the pool, so no command leaves a connection in a state the
+next client would inherit. A pool that has no connection by the deadline refuses it unsent. -/
+def exec (p : Pool) (deadline_ms : Nat) (r : Request) : Async Conn.Reply := do
   let start ← IO.monoMsNow
   match ← p.checkout deadline_ms with
-  | .error _ => return .unknown
+  | .error _ => return .refused .notReady
   | .ok (conn, s) =>
     let left := deadline_ms - ((← IO.monoMsNow) - start)
-    let reply ← s.exec left command
+    let reply ← s.exec left r.command
     p.checkin conn s
     return reply
 
-/-- What a call is answered: the reply's meaning, or `unknown` when there was none. -/
+/-- What a call is answered: the reply's meaning; an error for one refused unsent; `unknown`
+when there was no reply. -/
 def callReply (r : Request) : Conn.Reply → Rpc.Reply Answer
   | .value v => .answer (r.answer v)
-  | .unknown | .refused _ => .unknown
+  | .refused .notReady => .answer (.error "lanes: not sent: no connection")
+  | .refused .busy => .answer (.error "lanes: not sent: inflight_max commands wait")
+  | .refused .invalid => .answer (.error "lanes: not sent: a command with no name")
+  | .unknown => .unknown
 
 /-- The adapter: each call on a task of its own, its reply handed back as an input. A reply
 that finds the inbox full is dropped, which the model allows as a lost one. -/
@@ -117,7 +122,7 @@ def handler {σ : Signature} (port : Rpc.Port σ Request Answer Unit) (p : Pool)
     Async Unit := do
   if let some call := port.called out then
     background do
-      let reply ← p.exec call.deadline_ms call.request.command
+      let reply ← p.exec call.deadline_ms call.request
       discard <| input (replied call.id (callReply call.request reply))
 
 end Pool

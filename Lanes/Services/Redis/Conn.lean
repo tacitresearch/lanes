@@ -20,8 +20,9 @@ The connection starts with `HELLO 3`, with `AUTH` when the configuration names a
 that every reply is RESP3, and with `SELECT` when it names a database other than 0. Commands are
 sent only once it is open, at most `inflight_max` waiting for their replies, and replies are
 matched to commands in the order they were sent. A push (`>`) answers no command: it is handed
-on. A command whose replies are pushes (`SUBSCRIBE`, `PSUBSCRIBE`, `UNSUBSCRIBE`) waits for no
-reply.
+on. A subscription (`SUBSCRIBE`, `PSUBSCRIBE`) waits in the same order for a confirmation, a push,
+for each of its channels, or for an error, which Redis sends as a reply and which is handed on as
+the subscription's refusal (`refusedSubscription`).
 
 A connection that ends, breaks, receives bytes that are not RESP, a reply no command waits for,
 or more than `buffer_max_bytes` of a reply not yet whole, answers every command in flight
@@ -34,10 +35,12 @@ namespace Lanes.Redis
 
 namespace Conn
 
+structure Auth where
+  user : String := "default"
+  password : String
+
 structure Config where
-  /-- An ACL user; `default` when only a password is given. -/
-  user : Option String := none
-  password : Option String := none
+  auth : Option Auth := none
   database : Nat := 0
   limits : Limits := {}
   /-- The bytes of replies received and not yet whole. -/
@@ -84,8 +87,8 @@ inductive Event where
   | ended
   | broken
   | submit (id : Nat) (command : Command)
-  /-- A command whose replies come as pushes. -/
-  | subscribe (command : Command)
+  /-- A subscription to `channels`, or to patterns with `patterns`. -/
+  | subscribe (channels : List ByteArray) (patterns : Bool)
   /-- The client is done with the connection. -/
   | stop
 
@@ -94,15 +97,22 @@ inductive Action where
   | opened
   | reply (id : Nat) (reply : Reply)
   | pushed (items : List Value)
+  | refusedSubscription (error : String)
   | close (why : Closing)
+
+/-- What waits for a reply: a command, or a subscription for its confirmations. -/
+inductive Pending where
+  | command (id : Nat)
+  | subscription (left : Nat)
+  deriving DecidableEq, Repr
 
 end Conn
 
 structure Conn where
   phase : Conn.Phase := .hello
   buffer : ByteArray := .empty
-  /-- The commands sent whose replies have not come, oldest first. -/
-  queue : List Nat := []
+  /-- What was sent and waits for its reply, oldest first. -/
+  queue : List Conn.Pending := []
 
 namespace Conn
 
@@ -111,8 +121,8 @@ variable (cfg : Config)
 def bytes (s : String) : ByteArray := s.toUTF8
 
 def hello : Command :=
-  [bytes "HELLO", bytes "3"] ++ match cfg.password with
-    | some password => [bytes "AUTH", bytes (cfg.user.getD "default"), bytes password]
+  [bytes "HELLO", bytes "3"] ++ match cfg.auth with
+    | some auth => [bytes "AUTH", bytes auth.user, bytes auth.password]
     | none => []
 
 def select : Command := [bytes "SELECT", bytes (toString cfg.database)]
@@ -121,13 +131,30 @@ def start : Conn × List Action := ({}, [.send (Command.encode (hello cfg))])
 
 /-- Every command in flight is answered `unknown`, and the connection closes. -/
 def fail (c : Conn) (why : Closing) : Conn × List Action :=
-  ({ c with phase := .closed, queue := [] }, c.queue.map (fun id => .reply id .unknown) ++ [.close why])
+  ({ c with phase := .closed, queue := [] },
+    c.queue.filterMap (fun | .command id => some (.reply id .unknown) | .subscription _ => none)
+      ++ [.close why])
+
+/-- A push that confirms a subscription to one channel or pattern. -/
+def confirms : List Value → Bool
+  | [.bulk kind, .bulk _, .int _] => kind == bytes "subscribe" || kind == bytes "psubscribe"
+  | _ => false
+
+/-- A push: handed on, and counted against the subscription that waits, if it confirms one. -/
+def onPush (c : Conn) (items : List Value) : Conn × List Action :=
+  match c.queue with
+  | .subscription (n + 2) :: rest =>
+    if confirms items then ({ c with queue := .subscription (n + 1) :: rest }, [.pushed items])
+    else (c, [.pushed items])
+  | .subscription _ :: rest =>
+    if confirms items then ({ c with queue := rest }, [.pushed items]) else (c, [.pushed items])
+  | .command _ :: _ | [] => (c, [.pushed items])
 
 /-- What a reply means in the phase the connection is in. -/
 def onValue (c : Conn) (v : Value) : Conn × List Action :=
   match c.phase, v with
   | .closed, _ => (c, [])
-  | _, .push items => (c, [.pushed items])
+  | _, .push items => onPush c items
   | .hello, .error e | .selecting, .error e => fail c (.refused e)
   | .hello, .map _ =>
     if cfg.database = 0 then ({ c with phase := .ready }, [.opened])
@@ -137,9 +164,11 @@ def onValue (c : Conn) (v : Value) : Conn × List Action :=
     else fail c (.refused "an answer to SELECT it does not give")
   | .hello, _ | .selecting, _ => fail c (.refused "an answer to HELLO or SELECT it does not give")
   | .ready, v =>
-    match c.queue with
-    | id :: rest => ({ c with queue := rest }, [.reply id (.value v)])
-    | [] => fail c (.protocol "a reply no command waits for")
+    match c.queue, v with
+    | .command id :: rest, v => ({ c with queue := rest }, [.reply id (.value v)])
+    | .subscription _ :: rest, .error e => ({ c with queue := rest }, [.refusedSubscription e])
+    | .subscription _ :: _, _ => fail c (.protocol "a reply where a subscription waits")
+    | [], _ => fail c (.protocol "a reply no command waits for")
 
 /-- The values whole in `buffer` from `pos`, told one by one; `fuel` is the bytes there are,
 since each value takes three bytes or more. -/
@@ -164,14 +193,16 @@ def submit (c : Conn) (id : Nat) (command : Command) : Conn × List Action :=
   if c.phase ≠ .ready then (c, [.reply id (.refused .notReady)])
   else if command.isEmpty then (c, [.reply id (.refused .invalid)])
   else if cfg.inflight_max ≤ c.queue.length then (c, [.reply id (.refused .busy)])
-  else ({ c with queue := c.queue ++ [id] }, [.send (Command.encode command)])
+  else ({ c with queue := c.queue ++ [.command id] }, [.send (Command.encode command)])
 
 def step (c : Conn) : Event → Conn × List Action
   | .submit id command => submit cfg c id command
-  | .subscribe command =>
+  | .subscribe channels patterns =>
     if c.phase = .closed then (c, [])
-    else if c.phase = .ready ∧ !command.isEmpty then (c, [.send (Command.encode command)])
-    else fail c (.protocol "a subscription before the connection was open, or with no name")
+    else if c.phase = .ready ∧ !channels.isEmpty then
+      ({ c with queue := c.queue ++ [.subscription channels.length] },
+        [.send (Command.encode (bytes (if patterns then "PSUBSCRIBE" else "SUBSCRIBE") :: channels))])
+    else fail c (.protocol "a subscription before the connection was open, or to nothing")
   | .received bytes =>
     if c.phase = .closed then (c, [])
     else

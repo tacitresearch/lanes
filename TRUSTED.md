@@ -620,9 +620,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Redis client's IO
 
-`Lanes/Services/Redis/IO/Client.lean`, 167 lines\
-`Lanes/Services/Redis/IO/Pool.lean`, 125 lines\
-`Lanes/Services/Redis/IO/Subscriber.lean`, 61 lines
+`Lanes/Services/Redis/IO/Client.lean`, 174 lines\
+`Lanes/Services/Redis/IO/Pool.lean`, 130 lines\
+`Lanes/Services/Redis/IO/Subscriber.lean`, 125 lines
 
 - **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
   the connection (`Redis.Conn.step`), the pool's policy (`Pool.step`) and the subscriber
@@ -640,10 +640,18 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - The pool numbers connections and clients from one counter, so no number is used twice (the
     premise of `Pool.never_again`). A reply of `Pool.handler` that finds the inbox full is
     dropped, which the model of a call allows as a lost one.
-  - The subscriber hands on what the pure subscriber answers, in order, on the task that reads
-    its connection, and opens the connection again after the delay it answers.
+  - The subscriber's one task reads its connection, sends on it and tells it, so its TLS and its
+    `Conn` have one thread. A read in progress is kept across the probe's sleeps, not started
+    again. It hands on what the pure subscriber answers, in order, and opens the connection
+    again after the delay it answers, until it is stopped; a stop while a connection opens
+    closes it.
+  - A connection made by `connect` that cannot have a socket, or whose connecting throws, is
+    `none`: the pool is told it failed, and the subscriber tries again.
+  - `Session.exec` drops the pushes a pooled connection holds: no command the pool sends
+    subscribes, so none comes but by a server's own choice.
 - **Not tested:** A send that fails while its read stays open; a TLS session through the pool
-  or the subscriber (the live test of TLS connects one session).
+  or the subscriber (the live test of TLS connects one session); the probe against a connection
+  dropped without a word (its decisions are tested pure); a socket that cannot be had.
 
 ### The PostgreSQL listener
 
