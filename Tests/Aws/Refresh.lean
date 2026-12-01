@@ -163,7 +163,8 @@ def answering (cfg : Config := small) (horizon : Nat := 22) :=
 /-- The margin shorter than the deadline and the skew: a configuration `Config.Valid` refuses. -/
 def tight : Config := { small with margin_ms := 2 }
 
-def tests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) :=
   let f := faults
   let a := answering
   let gap := match (answering tight).failure with
@@ -176,7 +177,8 @@ def tests : List (String × Bool) :=
     ("refresh: with the margin shorter than the deadline, the checker finds a moment without them",
       gap && decide small.Valid && !decide tight.Valid) ]
 
-def report : String :=
+set_option compiler.extract_closed false in
+def report (_ : Unit) : String :=
   faults.renderSystem ++ "\n" ++ answering.renderSystem
 
 end Checks.Refresh

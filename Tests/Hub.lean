@@ -386,7 +386,8 @@ def found (rows_max : Nat) : Find.Report :=
 
 end Sequenced
 
-def tests : List (String × Bool) := feedTests ++
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) := feedTests ++
   (let r := Sequenced.found 3
    [(s!"feed: from every database of three rows whose events are numbered 1 to their count, each "
       ++ s!"once, a write under a fresh id and a sequence keep them so ({r.states} databases)",

@@ -40,22 +40,40 @@ import Tests.Oracle.WebSocket
 import Tests.Oracle.Xml
 import Tests.Aws.Mail
 import Tests.Aws.CloudFront
+import Tests.Oracle.Run
 
 /-! The packages compared with Go, and the replay of their recorded answers for `lake test`. -/
 
 namespace Tests.Oracle
 
-def packages : List Package :=
-  [Base32.package, Base64.package, Cbor.package, Ip.package, Time.package, Json.package,
-    MediaType.package, FileType.package,
-    RateLimit.package, Url.package, Xml.package, Metrics.package, SigV4.package, Jose.package,
-    Libpq.package,
-    Checks.Mail.package, NameAddr.package, NameAddr.Forms.package, Checks.CloudFront.package, Csv.package, Path.package, Html.package,
-    WebSocket.package, Multipart.package, Compress.package, Message.package, Cookie.package,
-    Sniff.package, CaseFold.package, GeneralCategory.package, Normalize.package, Utf16.package, Varint.package, QuotedPrintable.package,
-    Pem.package, Stripe.package, Float.package, Der.package, Precis.points, Precis.rules, Precis.profile]
+/-- The packages, in the groups `lanesOracle --shard` runs (`oracles/README.md`). -/
+def shards : List (List Package) :=
+  [[Jose.package, Json.package, WebSocket.package, Cbor.package, RateLimit.package, Url.package,
+      Base64.package, Xml.package, Utf16.package],
+    [Message.package, Precis.points],
+    [Metrics.package, Checks.CloudFront.package, Libpq.package, Float.package, Multipart.package,
+      GeneralCategory.package, MediaType.package, Sniff.package, Time.package, Ip.package],
+    [SigV4.package, Compress.package, Stripe.package, NameAddr.Forms.package, Der.package, Cookie.package,
+      NameAddr.package, QuotedPrintable.package, Pem.package, Base32.package, Precis.rules,
+      FileType.package, Html.package, Precis.profile, Normalize.package, Varint.package,
+      Checks.Mail.package, Csv.package, CaseFold.package, Path.package]]
 
-def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ GeneralCategory.tests ++ Normalize.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests ++ Float.tests ++ NameAddr.tests ++ NameAddr.knownTests ++ Der.tests ++ Precis.tests
+def packages : List Package := shards.flatten
+
+def shardTests : List (String × Bool) :=
+  let names := packages.map (·.name)
+  let n := shards.length
+  let shard (i : Nat) := (choose { command := "", shard := some (i, n) } shards).toOption
+  let chosen := (List.range n).filterMap (shard ·.succ) |>.flatten |>.map (·.name)
+  [("each oracle package is in one shard", names.eraseDups.length == names.length),
+    ("--shard I/N for I from 1 to N runs every oracle package once", chosen == names),
+    ("--shard refuses a shard 0, one past the last and a wrong count",
+      (shard 0).isNone && (shard (n + 1)).isNone
+        && (choose { command := "", shard := some (1, n + 1) } shards).toOption.isNone),
+    ("--shard refuses a package of another shard",
+      (choose { command := "", shard := some (2, n), names := [Jose.package.name] } shards).toOption.isNone)]
+
+def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ GeneralCategory.tests ++ Normalize.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests ++ Float.tests ++ NameAddr.tests ++ NameAddr.knownTests ++ Der.tests ++ Precis.tests ++ shardTests
 
 def replayAll : IO (List (String × Bool)) :=
   return (← packages.mapM Package.replay).flatten ++ (← Precis.limitTests)

@@ -17,13 +17,14 @@ object of the parts a CompleteMultipartUpload lists, in order.
 `Plan.range_full`, `Plan.range_next`, `Plan.range_last`). `Flow` is an upload from the server, a
 pure machine: what to send next (`Flow.next`) and what an answer, or none, does (`Flow.answer`).
 It makes a call again, up to `maxAttempts` times, only when it had no answer or one that may
-pass (`Flow.again_transient`), and aborts an upload it gives up on. It ends `failed`
-only when no Complete was sent (`Flow.failed_unsent`). After one was sent, no answer to the abort
-says that no Complete took effect, so it asks the object's `HEAD`: the
+pass (`Flow.again_transient`), aborts an upload it gives up on, and makes no call past `bound`
+(`Flow.reaches_bound`). It ends `failed` only when no Complete was sent, or only a first one,
+which S3 refused for good and so made nothing (`Flow.failed_unsent`). After one that may take
+effect, no answer to the abort says that it took none, so it asks the object's `HEAD`: the
 ETag a Complete of its parts gives is `done` (`Flow.done_completed`), and anything else is
-`unknown`. `S3.upload` (`Lanes/Services/S3/IO/Client.lean`) only performs it. It is proved
-(`Lanes/Services/S3/MultipartSound.lean`) and model-checked (`Tests/Multipart.lean`) against
-`Lanes.Multipart`'s model of the store.
+`unknown`. `S3.upload` (`Lanes/Services/S3/IO/Client.lean`) only performs it. It is model-checked
+(`Tests/Multipart.lean`) against `Lanes.Multipart`'s model of the store
+(`Lanes/Services/S3/MultipartModel.lean`).
 -/
 
 @[expose] public section
@@ -151,10 +152,10 @@ inductive Phase where
   | completing (uploadId : String) (manifest : Manifest)
   /-- A Complete of `manifest` was sent, and the upload aborted, gone or given up on. -/
   | checking (manifest : Manifest)
-  /-- `sent`: the manifest of a Complete sent, which may have taken effect. -/
+  /-- `sent`: the manifest of a Complete sent that may take effect. -/
   | aborting (uploadId : String) (why : String) (sent : Option Manifest)
   | done (etag : Option String)
-  /-- No Complete of the upload was sent. -/
+  /-- No Complete of the upload was sent, or one only, which S3 refused for good. -/
   | failed (why : String)
   /-- A Complete was sent, and nothing showed its object: it may be made yet. -/
   | unknown (why : String)
@@ -241,6 +242,8 @@ def onComplete (f : Flow) (id : String) (m : Manifest) : Option Answer → Flow
   | some (.refused _ "NoSuchUpload") => f.moveTo (.checking m)
   | some (.refused status code) =>
     if transient (.refused status code) then f.retry (.aborting id "Complete was not answered" m)
+    else if f.attempts == 0 && 400 ≤ status && status < 500 then
+      f.moveTo (.aborting id "Complete was refused" none)
     else f.moveTo (.aborting id "Complete was refused" m)
   | some .unreadable | none => f.retry (.aborting id "Complete was not answered" m)
   | some (.stored _) | some (.object ..) | some (.found _) | some .deleted | some (.listed _)
@@ -297,14 +300,14 @@ def start (key : Key) (plan : Plan) (contentType : Option String := none)
 
 /-- How many calls the flow makes at most: each part, the create, the complete, a check and an
 abort, each up to `maxAttempts` times. -/
-def bound (f : Flow) : Nat := (f.plan.count + 4) * (f.maxAttempts + 1)
+def bound (f : Flow) : Nat := (f.plan.count + 4) * max 1 f.maxAttempts
 
 def Completed (f : Flow) (a : Option Answer) (etag : Option String) : Prop :=
   (∃ id m, f.phase = .completing id m ∧ a = some (.completed etag))
     ∨ ∃ m info tag, f.phase = .checking m ∧ a = some (.found info) ∧ etagOf m = some tag
       ∧ info.etag = some tag ∧ etag = some tag
 
-/-- A Complete has been sent, or is the call now due. -/
+/-- A Complete that may take effect has been sent, or is the call now due. -/
 def _root_.Lanes.S3.Multipart.Phase.sent : Phase → Bool
   | .completing .. | .checking _ | .aborting _ _ (some _) | .done _ | .unknown _ => true
   | .creating | .uploading .. | .aborting _ _ none | .failed _ => false
@@ -345,11 +348,20 @@ theorem aborting_sent {f : Flow} {a : Option Answer} {id why : String} {m : Mani
     f.phase = .aborting id why (some m) ∨ f.phase = .completing id m := by
   phases h
 
-theorem answer_sent {f : Flow} {a : Option Answer} (h : f.phase.sent = true) :
-    (f.answer a).phase.sent = true := by
-  by_cases hs : (f.answer a).phase.sent = true
-  · exact hs
-  · phases hs
+/-- An answer that refuses a Complete for good: S3's `4xx`, but `NoSuchUpload`. -/
+def Rejects (a : Option Answer) : Prop :=
+  ∃ status code, a = some (.refused status code) ∧ code ≠ "NoSuchUpload"
+    ∧ transient (.refused status code) = false ∧ 400 ≤ status ∧ status < 500
+
+/-- A flow stays `sent` but on the first Complete refused for good, which made nothing. -/
+theorem answer_sent {f : Flow} {a : Option Answer} (h : f.phase.sent = true)
+    (hs : (f.answer a).phase.sent = false) :
+    (∃ id m, f.phase = .completing id m) ∧ f.attempts = 0 ∧ Rejects a := by
+  phases hs
+  all_goals
+    rename_i hc ht ha
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ha
+    exact ⟨⟨_, _, by assumption⟩, ha.1.1, _, _, rfl, hc, by simpa using ht, ha.1.2, ha.2⟩
 
 /-- A flow is `sent` from a Complete on and not before, so one that ends `unknown` sent one. -/
 theorem answer_unsent {f : Flow} {a : Option Answer} (h : f.phase.sent = false)
@@ -391,35 +403,147 @@ theorem done_completed {f : Flow} {answers : List (Option Answer)} {etag : Optio
     · obtain ⟨before, b, after, rfl, hc⟩ := ih hd h
       exact ⟨a :: before, b, after, rfl, hc⟩
 
-theorem foldl_sent {answers : List (Option Answer)} {f : Flow} (h : f.phase.sent = true) :
-    (answers.foldl answer f).phase.sent = true := by
-  induction answers generalizing f with
-  | nil => exact h
-  | cons a rest ih => exact ih (answer_sent h)
+/-- A Complete is first sent from a flow not `sent`: from a `sent` one, it is sent again. -/
+theorem completing_fresh {f : Flow} {a : Option Answer} {id : String} {m : Manifest}
+    (h : f.phase.sent = true) (hc : (f.answer a).phase = .completing id m) :
+    (f.answer a).attempts ≠ 0 := by
+  generalize hg : f.answer a = g at hc ⊢
+  phases hg
+  all_goals subst hg; simp_all [moveTo]
 
-/-- A run that ends `failed` sent no Complete, at any point of it. -/
+/-- A run from a `sent` flow that ends no longer `sent` had its first Complete refused for good,
+answered at once. -/
+theorem foldl_sent {answers : List (Option Answer)} {f : Flow} (h : f.phase.sent = true)
+    (hs : (answers.foldl answer f).phase.sent = false) :
+    ∃ a rest, answers = a :: rest ∧ (∃ id m, f.phase = .completing id m) ∧ f.attempts = 0
+      ∧ Rejects a := by
+  induction answers generalizing f with
+  | nil => simp_all
+  | cons a rest ih =>
+    by_cases ha : (f.answer a).phase.sent = true
+    · obtain ⟨b, rest', -, ⟨id, m, hc⟩, h0, -⟩ := ih ha hs
+      exact absurd h0 (completing_fresh h hc)
+    · exact ⟨a, rest, rfl, answer_sent h (by simpa using ha)⟩
+
+/-- A run that ends `failed` sent no Complete, but a first one refused for good at once, which
+made nothing. -/
 theorem failed_unsent {f : Flow} {before later : List (Option Answer)} {why : String}
-    (h : ((before ++ later).foldl answer f).phase = .failed why) :
-    ∀ id m, (before.foldl answer f).next ≠ some (.complete id m) := by
-  intro id m hnext
+    {id : String} {m : Manifest}
+    (h : ((before ++ later).foldl answer f).phase = .failed why)
+    (hnext : (before.foldl answer f).next = some (.complete id m)) :
+    (before.foldl answer f).attempts = 0 ∧ ∃ a rest, later = a :: rest ∧ Rejects a := by
   rw [List.foldl_append] at h
   have hs : (before.foldl answer f).phase.sent = true := by
     unfold next at hnext
     split at hnext <;> simp_all [Phase.sent]
-  have := foldl_sent (answers := later) hs
-  simp [h, Phase.sent] at this
+  obtain ⟨a, rest, hl, -, h0, hr⟩ := foldl_sent (answers := later) hs (by simp [h, Phase.sent])
+  exact ⟨h0, a, rest, hl, hr⟩
 
-/-- A run that sent a Complete ends `done`, `unknown`, or still due a call. -/
+/-- A run that sent a Complete, other than a first one refused for good at once, ends `done`,
+`unknown`, or still due a call. -/
 theorem sent_ends {f : Flow} {before later : List (Option Answer)} {id : String} {m : Manifest}
     (h : (before.foldl answer f).phase = .completing id m)
+    (hkept : ∀ a rest, later = a :: rest → (before.foldl answer f).attempts = 0 → ¬ Rejects a)
     (hend : ((before ++ later).foldl answer f).next = none) :
     (∃ etag, ((before ++ later).foldl answer f).phase = .done etag)
       ∨ ∃ why, ((before ++ later).foldl answer f).phase = .unknown why := by
-  have hs := foldl_sent (answers := later) (f := before.foldl answer f) (by simp [h, Phase.sent])
-  rw [← List.foldl_append] at hs
+  have hs : ((before ++ later).foldl answer f).phase.sent = true := by
+    rw [List.foldl_append]
+    cases hn : (later.foldl answer (before.foldl answer f)).phase.sent
+    · obtain ⟨a, rest, hl, -, h0, hr⟩ := foldl_sent (answers := later) (f := before.foldl answer f)
+        (by simp [h, Phase.sent]) hn
+      exact absurd hr (hkept a rest hl h0)
+    · rfl
   generalize (before ++ later).foldl answer f = g at hs hend
   unfold next at hend
   split at hend <;> simp_all [Phase.sent]
+
+/-- How many phases with a call a flow may still pass through after the one it is in. -/
+def ahead (f : Flow) : Phase → Nat
+  | .creating => f.plan.count + 3
+  | .uploading _ done => f.plan.count - done.length + 2
+  | .completing .. => 2
+  | .aborting _ _ (some _) => 1
+  | .aborting _ _ none | .checking _ | .done _ | .failed _ | .unknown _ => 0
+
+/-- How many calls a flow has left at most: each phase still ahead, up to `maxAttempts` times. -/
+def calls (f : Flow) : Nat :=
+  match f.phase with
+  | .done _ | .failed _ | .unknown _ => 0
+  | .creating | .uploading .. | .completing .. | .aborting .. | .checking _ =>
+    f.ahead f.phase * max 1 f.maxAttempts + (max 1 f.maxAttempts - f.attempts)
+
+/-- The attempts of the call due are fewer than allowed, and the parts uploaded fewer than
+planned. -/
+def Within (f : Flow) : Prop :=
+  f.attempts < max 1 f.maxAttempts ∧ ∀ id done, f.phase = .uploading id done → done.length < f.plan.count
+
+private theorem moved {s s' t a : Nat} (ha : a < t) (hs : s' + 1 ≤ s) : s' * t + (t - 0) < s * t + (t - a) := by
+  have := Nat.mul_le_mul_right t hs
+  rw [Nat.add_mul, Nat.one_mul] at this
+  omega
+
+private theorem moved0 {s t a : Nat} (ha : a < t) (hs : 1 ≤ s) : t < s * t + (t - a) := by
+  have := Nat.mul_le_mul_right t hs
+  rw [Nat.one_mul] at this
+  omega
+
+theorem calls_answer {f : Flow} {a : Option Answer} (hw : f.Within) (hn : f.next ≠ none) :
+    (f.answer a).calls < f.calls ∧ (f.answer a).Within := by
+  obtain ⟨ha, hu⟩ := hw
+  have hm : f.maxAttempts ≤ max 1 f.maxAttempts := Nat.le_max_right _ _
+  have h1 : 1 ≤ max 1 f.maxAttempts := Nat.le_max_left _ _
+  have hcount : 1 ≤ f.plan.count := by simp only [Plan.count]; omega
+  generalize hg : f.answer a = g
+  phases hg
+  all_goals subst hg
+  all_goals simp_all [calls, ahead, Within, moveTo, next]
+  all_goals generalize max 1 f.maxAttempts = t at *
+  all_goals first
+    | omega
+    | (refine ⟨?_, ?_⟩ <;>
+        first | omega | (apply moved <;> omega) | (apply moved0 <;> omega) | (intros; simp_all; omega))
+    | (apply moved <;> omega)
+
+theorem next_calls {f : Flow} (hw : f.Within) (hn : f.next ≠ none) : 0 < f.calls := by
+  unfold calls
+  split
+  all_goals first
+    | (simp_all [next]; done)
+    | exact Nat.lt_of_lt_of_le (Nat.sub_pos_of_lt hw.1) (Nat.le_add_left _ _)
+
+/-- Within `calls` answers, whatever they are, a flow reaches a phase with no call to make. -/
+theorem reaches_calls {f : Flow} (hw : f.Within) {answers : List (Option Answer)}
+    (h : f.calls ≤ answers.length) :
+    ∃ k ≤ f.calls, ((answers.take k).foldl answer f).next = none := by
+  induction answers generalizing f with
+  | nil =>
+    refine ⟨0, Nat.zero_le _, ?_⟩
+    cases hn : f.next with
+    | none => simpa using hn
+    | some _ => have := next_calls hw (by simp [hn]); simp at h; omega
+  | cons a rest ih =>
+    by_cases hn : f.next = none
+    · exact ⟨0, Nat.zero_le _, by simpa using hn⟩
+    · obtain ⟨hlt, hw'⟩ := calls_answer (a := a) hw hn
+      obtain ⟨k, hk, hnext⟩ := ih hw' (by simp at h; omega)
+      exact ⟨k + 1, by omega, by simpa using hnext⟩
+
+/-- A flow from its start reaches a phase with no call to make within `bound` answers: the loop
+of `S3.upload` is never cut short. -/
+theorem reaches_bound (key : Key) (plan : Plan) (contentType : Option String) (maxAttempts : Nat)
+    (answers : List (Option Answer))
+    (h : (start key plan contentType maxAttempts).bound ≤ answers.length) :
+    ∃ k ≤ (start key plan contentType maxAttempts).bound,
+      ((answers.take k).foldl answer (start key plan contentType maxAttempts)).next = none := by
+  have hle : (start key plan contentType maxAttempts).calls
+      ≤ (start key plan contentType maxAttempts).bound := by
+    simp only [calls, start, ahead, bound, Nat.sub_zero]
+    rw [Nat.add_mul, Nat.add_mul]
+    omega
+  obtain ⟨k, hk, hnext⟩ := reaches_calls (f := start key plan contentType maxAttempts)
+    ⟨by simp [start]; omega, by simp [start]⟩ (Nat.le_trans hle h)
+  exact ⟨k, Nat.le_trans hk hle, hnext⟩
 
 end Flow
 
