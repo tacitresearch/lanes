@@ -86,10 +86,14 @@ def Manifest.of? (parts : List (PartNumber × String)) : Option Manifest :=
   if h : parts ≠ [] ∧ (parts.map (·.1.val)).Pairwise (· < ·) then some ⟨parts, h⟩ else none
 
 /-- The body of CompleteMultipartUpload. -/
-def Manifest.xml (m : Manifest) : String :=
+def Manifest.xml (m : Manifest) (checksums : List String := []) : String :=
   "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">"
-    ++ String.join (m.val.map fun (n, etag) => "<Part><PartNumber>" ++ toString n.val
-      ++ "</PartNumber><ETag>" ++ Xml.escape etag ++ "</ETag></Part>")
+    ++ String.join (m.val.zipIdx.map fun ((n, etag), i) => "<Part><PartNumber>" ++ toString n.val
+      ++ "</PartNumber><ETag>" ++ Xml.escape etag ++ "</ETag>"
+      ++ (match checksums[i]? with
+        | some c => "<ChecksumSHA256>" ++ Xml.escape c ++ "</ChecksumSHA256>"
+        | none => "")
+      ++ "</Part>")
     ++ "</CompleteMultipartUpload>"
 
 inductive Op where
@@ -99,17 +103,23 @@ inductive Op where
   | put (key : Key) (body : ByteArray) (contentType : Option String := none)
     (ifAbsent : Bool := false)
   | get (key : Key) (range : Option Range := none)
-  | head (key : Key)
+  /-- With `checksum`, the store is asked for the object's checksum (`x-amz-checksum-mode`); under
+  SSE-KMS that needs `kms:Decrypt`. -/
+  | head (key : Key) (checksum : Bool := false)
   | delete (key : Key)
   /-- ListObjectsV2: the keys that start with `keyPrefix`, after `continuation` if given, those
   with `delimiter` after the prefix rolled up into one prefix each. -/
   | list (keyPrefix : String := "") (delimiter : Option String := none)
     (continuation : Option String := none) (pageSize : PageSize := ⟨1000, by decide⟩)
-  /-- CreateMultipartUpload: the object `key` will be, with `contentType`. -/
-  | createUpload (key : Key) (contentType : Option String := none)
+  /-- CreateMultipartUpload: the object `key` will be, with `contentType`. With `checksummed`,
+  each part carries its SHA-256, and the object their composite (`x-amz-checksum-algorithm`). -/
+  | createUpload (key : Key) (contentType : Option String := none) (checksummed : Bool := false)
+  /-- `checksum`: the part's SHA-256, in base64. -/
   | uploadPart (key : Key) (uploadId : String) (part : PartNumber) (body : ByteArray)
-  /-- CompleteMultipartUpload: the object is the parts listed, in order. -/
-  | completeUpload (key : Key) (uploadId : String) (parts : Manifest)
+    (checksum : Option String := none)
+  /-- CompleteMultipartUpload: the object is the parts listed, in order; `checksums` are theirs,
+  for an upload begun `checksummed`. -/
+  | completeUpload (key : Key) (uploadId : String) (parts : Manifest) (checksums : List String := [])
   | abortUpload (key : Key) (uploadId : String)
   /-- ListParts: the parts S3 holds, at most 1000, after `marker`. -/
   | listParts (key : Key) (uploadId : String) (marker : Option PartNumber := none)
@@ -123,10 +133,10 @@ def method : Op → Method
   | .createUpload .. | .completeUpload .. => .post
   | _ => .get
 
-def verb (op : Op) : String := if op matches .head _ then "HEAD" else SigV4.verb op.method
+def verb (op : Op) : String := if op matches .head .. then "HEAD" else SigV4.verb op.method
 
 def segments : Op → List String
-  | .put key .. | .get key _ | .head key | .delete key | .createUpload key _
+  | .put key .. | .get key _ | .head key .. | .delete key | .createUpload key ..
   | .uploadPart key .. | .completeUpload key .. | .abortUpload key _ | .listParts key .. =>
     SigV4.segments key.val
   | .list .. => []
@@ -139,8 +149,8 @@ def query : Op → List (String × String)
       ++ (delimiter.map (("delimiter", ·))).toList
       ++ (continuation.map (("continuation-token", ·))).toList
   | .createUpload .. => [("uploads", "")]
-  | .uploadPart _ uploadId part _ => [("partNumber", toString part.val), ("uploadId", uploadId)]
-  | .completeUpload _ uploadId _ | .abortUpload _ uploadId => [("uploadId", uploadId)]
+  | .uploadPart _ uploadId part .. => [("partNumber", toString part.val), ("uploadId", uploadId)]
+  | .completeUpload _ uploadId .. | .abortUpload _ uploadId => [("uploadId", uploadId)]
   | .listParts _ uploadId marker =>
     ("uploadId", uploadId) :: (marker.map (("part-number-marker", toString ·.val))).toList
   | _ => []
@@ -149,14 +159,18 @@ def headers : Op → List (String × String)
   | .put _ _ contentType ifAbsent =>
     (contentType.map (("content-type", ·))).toList
       ++ if ifAbsent then [("if-none-match", "*")] else []
-  | .createUpload _ (some contentType) => [("content-type", contentType)]
+  | .createUpload _ contentType checksummed =>
+    (contentType.map (("content-type", ·))).toList
+      ++ if checksummed then [("x-amz-checksum-algorithm", "SHA256")] else []
+  | .uploadPart _ _ _ _ checksum => (checksum.map (("x-amz-checksum-sha256", ·))).toList
   | .get _ (some range) => [("range", range.header)]
+  | .head _ true => [("x-amz-checksum-mode", "ENABLED")]
   | .completeUpload .. => [("content-type", "application/xml")]
   | _ => []
 
 def body : Op → ByteArray
-  | .put _ body .. | .uploadPart _ _ _ body => body
-  | .completeUpload _ _ parts => parts.xml.toUTF8
+  | .put _ body .. | .uploadPart _ _ _ body _ => body
+  | .completeUpload _ _ parts checksums => (parts.xml checksums).toUTF8
   | _ => .empty
 
 end Op
@@ -191,7 +205,7 @@ def call (b : Bucket) (creds : Credentials) (t : Civil.DateTime) (op : Op)
       headers := op.headers ++ [("x-amz-content-sha256", hash)], body := op.body }
   let unsigned : Client.Call :=
     { host := b.host, port := b.endpoint.port, scheme := b.endpoint.scheme, request
-      headOnly := op matches .head _ }
+      headOnly := op matches .head .. }
   { unsigned with request := sign creds t b.scope unsigned.authority op.verb hash unsigned.request }
 
 /-! ## Answers -/
@@ -202,6 +216,9 @@ structure Info where
   etag : Option String := none
   contentType : Option String := none
   lastModified : Option String := none
+  /-- The SHA-256 the store holds, asked for with `x-amz-checksum-mode`: a multipart object's is
+  the digest of its parts' digests, `-` and their number on AWS. -/
+  checksum : Option String := none
   deriving DecidableEq, Repr, Hashable
 
 structure Entry where
@@ -243,7 +260,7 @@ inductive Answer where
   /-- A multipart upload completed: the object is there, with its ETag. -/
   | completed (etag : Option String)
   | parts (page : Parts)
-  /-- No such key: `404` to a get or a head. -/
+  /-- No such key: `404` to a head, or to a get with `NoSuchKey` or no code. -/
   | missing
   /-- An error the store gave, with its code (`NoSuchBucket`, `SignatureDoesNotMatch`), or `""`
   when it gave none. -/
@@ -302,31 +319,42 @@ def completed (body : ByteArray) : Answer :=
 
 def info (r : Response) (size : Nat) : Info :=
   { size, etag := r.headers.lookup "etag", contentType := r.headers.lookup "content-type",
-    lastModified := r.headers.lookup "last-modified" }
+    lastModified := r.headers.lookup "last-modified", checksum := r.headers.lookup "x-amz-checksum-sha256" }
 
+def refusal (r : Response) : Answer := .refused r.status (errorCode r.body)
+
+-- A `HEAD` answer has no body, so its `404` cannot say that the bucket is gone.
 def interpret (op : Op) (r : Response) : Answer :=
-  match op, r.status with
-  | .put .., 200 => .stored (r.headers.lookup "etag")
-  | .get .., 200 | .get .., 206 => .object (info r r.body.size) r.body
-  | .head _, 200 =>
-    match (r.headers.lookup "content-length").bind decimal? with
-    | some size => .found (info r size)
-    | none => .unreadable
-  | .delete _, 204 | .delete _, 200 => .deleted
-  | .list .., 200 => match page? r.body with
-    | some page => .listed page
-    | none => .unreadable
-  | .createUpload .., 200 => match started? r.body with
-    | some id => .started id
-    | none => .unreadable
-  | .uploadPart .., 200 => .stored (r.headers.lookup "etag")
-  | .completeUpload .., 200 => completed r.body
-  | .abortUpload .., 204 | .abortUpload .., 200 => .deleted
-  | .listParts .., 200 => match parts? r.body with
-    | some page => .parts page
-    | none => .unreadable
-  | .get .., 404 | .head _, 404 => .missing
-  | _, status => .refused status (errorCode r.body)
+  let ok := r.status == 200
+  match op with
+  | .put .. | .uploadPart .. => if ok then .stored (r.headers.lookup "etag") else refusal r
+  | .get .. =>
+    if ok || r.status == 206 then .object (info r r.body.size) r.body
+    else if r.status == 404 && errorCode r.body ∈ ["NoSuchKey", ""] then .missing
+    else refusal r
+  | .head .. =>
+    if ok then match (r.headers.lookup "content-length").bind decimal? with
+      | some size => .found (info r size)
+      | none => .unreadable
+    else if r.status == 404 then .missing
+    else refusal r
+  | .delete _ | .abortUpload .. => if ok || r.status == 204 then .deleted else refusal r
+  | .list .. =>
+    if ok then match page? r.body with
+      | some page => .listed page
+      | none => .unreadable
+    else refusal r
+  | .createUpload .. =>
+    if ok then match started? r.body with
+      | some id => .started id
+      | none => .unreadable
+    else refusal r
+  | .completeUpload .. => if ok then completed r.body else refusal r
+  | .listParts .. =>
+    if ok then match parts? r.body with
+      | some page => .parts page
+      | none => .unreadable
+    else refusal r
 
 /-! ## As the model of an object store -/
 
@@ -335,7 +363,7 @@ ranged get and a listing are not in it. -/
 def Op.modelled : Op → Option (ObjectStore.Request String ByteArray)
   | .put key body .. => some (.put key.val body)
   | .get key none => some (.get key.val)
-  | .head key => some (.head key.val)
+  | .head key false => some (.head key.val)
   | .delete key => some (.delete key.val)
   | _ => none
 

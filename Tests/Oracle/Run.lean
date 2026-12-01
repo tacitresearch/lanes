@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Tests.Oracle.Basic
 
 /-!
-The driver of the pure oracles: `[--cases N] [--seed S] [--record] [package…]` sets up each
+The driver of the pure oracles: `[--cases N] [--seed S] [--record] [--shard I/N] [package…]` sets up each
 package's reference program (`go build` for Go, a virtual environment made from its
 `requirements.txt` for Python), asks it the same generated cases as ours and compares. It fails
 on any difference that no `known` predicate decides, after shrinking it by deleting bytes.
@@ -23,11 +23,17 @@ structure Options where
   seed : Nat := 0
   record : Bool := false
   names : List String := []
+  /-- `(i, n)`: the `i`th of `n` shards, from 1. -/
+  shard : Option (Nat × Nat) := none
 
 def parseArgs : List String → Options → Except String Options
   | "--cases" :: n :: rest, o => do parseArgs rest { o with count := ← n.toNat?.elim (throw n) pure }
   | "--seed" :: n :: rest, o => do parseArgs rest { o with seed := ← n.toNat?.elim (throw n) pure }
   | "--record" :: rest, o => parseArgs rest { o with record := true }
+  | "--shard" :: s :: rest, o => do
+    match s.splitOn "/" |>.map String.toNat? with
+    | [some i, some n] => parseArgs rest { o with shard := some (i, n) }
+    | _ => throw s
   | name :: rest, o => parseArgs rest { o with names := o.names ++ [name] }
   | [], o => return o
 
@@ -155,21 +161,42 @@ def compare (root : System.FilePath) (o : Options) (p : Package) : IO Bool := do
     IO.println s!"  recorded {lines.length} answers in oracles/{p.reference.dir}/{p.answers}"
   return differ.isEmpty
 
-/-- The command line of `command`, comparing `packages`, for the repository at `root`. -/
-def main (command : String) (root : System.FilePath) (packages : List Package)
+def usage (command : String) : String :=
+  s!"usage: {command} [--cases N] [--seed S] [--record] [--shard I/N] [package…]"
+
+def choose (o : Options) (shards : List (List Package)) : Except String (List Package) := do
+  let all := shards.flatten
+  let unknown := o.names.filter fun n => !all.any (·.name == n)
+  unless unknown.isEmpty do
+    throw s!"no package {", ".intercalate unknown}; there are {", ".intercalate (all.map (·.name))}"
+  let packages ← match o.shard with
+    | none => pure all
+    | some (i, n) =>
+      if n != shards.length then throw s!"there are {shards.length} shards, not {n}"
+      else match i with
+        | 0 => throw "no shard 0: shards count from 1"
+        | j + 1 => shards[j]?.elim (throw s!"no shard {i} of {n}") pure
+  let elsewhere := o.names.filter fun n => !packages.any (·.name == n)
+  match o.shard, elsewhere with
+  | some (i, n), name :: _ => throw s!"{name} is not in shard {i} of {n}"
+  | _, _ => return if o.names.isEmpty then packages else packages.filter (o.names.contains ·.name)
+
+/-- The command line of `command`, comparing the packages of `shards`, for the repository at
+`root`. -/
+def main (command : String) (root : System.FilePath) (shards : List (List Package))
     (args : List String) : IO UInt32 := do
   match parseArgs args { command } with
   | .error arg =>
-    IO.eprintln s!"{command}: bad argument {arg}; usage: {command} [--cases N] [--seed S] [--record] [package…]"
+    IO.eprintln s!"{command}: bad argument {arg}; {usage command}"
     return 2
   | .ok o =>
-    let unknown := o.names.filter fun n => !packages.any (·.name == n)
-    unless unknown.isEmpty do
-      IO.eprintln s!"{command}: no package {", ".intercalate unknown}; there are {", ".intercalate (packages.map (·.name))}"
+    match choose o shards with
+    | .error e =>
+      IO.eprintln s!"{command}: {e}"
       return 2
-    let root ← IO.FS.realPath root
-    let chosen := if o.names.isEmpty then packages else packages.filter (o.names.contains ·.name)
-    let results ← chosen.mapM (compare root o)
-    return if results.all id then 0 else 1
+    | .ok chosen =>
+      let root ← IO.FS.realPath root
+      let results ← chosen.mapM (compare root o)
+      return if results.all id then 0 else 1
 
 end Tests.Oracle

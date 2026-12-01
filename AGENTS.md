@@ -42,7 +42,7 @@ lake exe lanes stats       # the total no file holds: trusted lines
   separated by commas, what a run must not skip for (`Testing.Need`: `postgres`,
   `postgres-tls`, `postgres-prepared`, `psql`, `openssl`, `go`, `python`, `network`, or `all`):
   a skip for one of them is a failure, and so is a name that is none of them. An application
-  names its own need with `.own` and in its `report`. CI's `test` job requires `openssl`, the
+  names its own need with `.own` and in its `report`. CI's `test` jobs require `openssl`, the
   `rookery` job `postgres`, and the nightly `services.yml` the three of PostgreSQL, `psql` and
   `openssl`.
 - **Small bounds on every pull request, large bounds on a schedule.** Each example's `lake
@@ -113,6 +113,10 @@ Lint reads only text.
   beyond the number
   `LanesCli/seams-baseline.txt` gives its file (issue #468). Name a function that classes
   another component's outcome one of the four.
+- `block-discarded`: no `.block` is made a `toBaseIO` or a `toIO'`, or sits in a `try` whose
+  handler gives `()`. When neither its value nor its error is used, the compiler can drop the
+  pure `Task.get` it waits with, and it returns at once (issue #583). The check also flags some
+  that wait. `IO.wait (← x.asTask)` always waits.
 - `oracles`: `oracles/README.md` names an oracle, or why there is none, for every protocol
   module and model, and every path it names exists.
 

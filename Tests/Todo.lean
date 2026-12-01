@@ -85,7 +85,8 @@ def found (rows_max work_max : Nat) : Find.Report :=
       { name := "to-dos are unique by id", holds := IdsUnique }]
     schema (pools := { ints := [0, 1] }) (now_ms := [0]) (isQuery := fun q => (queries true q).isSome) with rows_max, work_max }
 
-def tests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) :=
   let unchecked := check { checked := false } milk false
   let checked := check {} milk true
   let two := check {} [(1, .add 7 "milk"), (2, .add 7 "milk")] false

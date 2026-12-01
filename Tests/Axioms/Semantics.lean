@@ -287,3 +287,13 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.System.Refines.traces_of_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.System.Refines.traces_of_run
+
+-- Lanes.Semantics.LiveCheck
+/-- info: 'Lanes.Check.obligations_due' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.obligations_due
+
+/-- info: 'Lanes.Check.obligations_restarts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.obligations_restarts
+
+/-- info: 'Lanes.Check.obligations_takes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.obligations_takes
