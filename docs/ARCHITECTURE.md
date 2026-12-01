@@ -114,6 +114,9 @@ transaction ── writes, in its commit ──┬── a job ─────�
   (`Lanes/Web/IO/Fanout.lean`, `Lanes/Db/Hub.lean`). PostgreSQL's `LISTEN/NOTIFY` only wakes the
   other instances (`Lanes/Services/Postgres/IO/Listen.lean`); a client that missed events reads
   every event after the last number it saw.
+- Live watches are a pure machine (`Lanes/Db/Live.lean`): an instance's watches of queries,
+  told "may have changed" after a commit that writes what one reads, and re-checked oldest first,
+  so that a lost notification costs at most `Config.interval` ticks.
 - An actor's effects need no commit and go to the adapters at once.
 
 Invariants are proved per transaction.

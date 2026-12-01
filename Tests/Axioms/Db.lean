@@ -204,6 +204,13 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Hub.init_bound' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Hub.init_bound
 
+-- Lanes.Db.LiveSound
+/-- info: 'Lanes.Db.Live.step_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Live.step_bound
+
+/-- info: 'Lanes.Db.Live.init_bound' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Live.init_bound
+
 -- Lanes.Db.HotRowsSound
 /-- info: 'Lanes.Db.HotRows.finish_conserves' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Db.HotRows.finish_conserves
