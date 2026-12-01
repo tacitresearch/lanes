@@ -62,7 +62,7 @@ two kinds.
 
 - A **job**, such as a payment or an email: one worker performs it, at least once, and its id
   lets a repeat be recognised.
-- A **broadcast**, such as a chat message: every server sees it in commit order, and a client
+- A **broadcast**, such as a chat message: every server sees it in one order, and a client
   that missed some catches up from the last one it saw.
 
 An actor that needs durable state asks for a transaction as an effect, and the answer comes back

@@ -74,12 +74,14 @@ def Source.block : Option Source → Nat
   | some src => src.sequence.block
 
 /-- The first of `n` ids no other call is given; `none` if no block could be fetched. A call
-that takes no id, or has no source, draws nothing. -/
-def Source.draw (source : Option Source) (n : Nat) (pool : Pool) (checkout_ms : Nat) :
+that takes no id draws nothing, and nor does one with no source but a `fresh` call, which takes a
+block fetched for it and has none without a source. -/
+def Source.draw (source : Option Source) (n : Nat) (pool : Pool) (checkout_ms : Nat) (fresh : Bool := false) :
     Async (Option Nat) := do
-  let some src := source | return some 0
-  if n = 0 then return some 0
-  if let some first ← src.held.modifyGet (·.take pool.policy.max n) then return some first
+  let some src := source | return if fresh then none else some 0
+  if n = 0 && !fresh then return some 0
+  if !fresh then
+    if let some first ← src.held.modifyGet (·.take pool.policy.max n) then return some first
   match ← pool.withSession checkout_ms fun s => s.exec (.statement src.sequence.next) with
   | .ok reply =>
     let some first := (Sql.rowsOf reply).bind Sql.Sequence.fetched | return none
@@ -100,6 +102,7 @@ structure Driver (Q A : Type) where
   /-- The kind of a request, which its call is counted under: a name the application gives, one
   of a few, never the request's data. -/
   kind : Q → String := fun _ => "all"
+  ordered : Q → Bool := fun _ => false
   /-- Where the calls are counted, if anywhere. Drivers given the same counts are counted
   together, each kind once. -/
   counts : Option Counts := none
@@ -126,10 +129,11 @@ def Driver.attemptOnPool {Q A : Type} (st : Driver Q A) (q : Q) (t : Txn A) : As
     | .ok a => return a
     | .error _ => return .dropped
 
-def Driver.context {Q A : Type} (st : Driver Q A) : Async (Option (Handler.Ctx st.handler.ids)) := do
-  let some first ← Source.draw st.source st.handler.ids st.pool st.checkout_ms | return none
+def Driver.context {Q A : Type} (st : Driver Q A) (q : Q) : Async (Option (Handler.Ctx st.handler.ids)) := do
+  let some first ← Source.draw st.source st.handler.ids st.pool st.checkout_ms (st.ordered q) | return none
   let seed := (← IO.getRandomBytes 8).foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
-  return some (Ids.context { now_ms := ← Log.wallMs, seed } first st.handler.ids)
+  let ctx := Ids.context { now_ms := ← Log.wallMs, seed } first st.handler.ids
+  return some (if st.ordered q then { ctx with order := first } else ctx)
 
 def Driver.count {Q A : Type} (st : Driver Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := st.counts then c.count (st.kind q) f
@@ -149,7 +153,7 @@ def Driver.attempts {Q A : Type} (st : Driver Q A) (q : Q) (t : Txn A) : Async (
 whose context could not be made fails with no attempt, and did not take effect. -/
 def Driver.call {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result A) := do
   st.count q (·.called)
-  let result ← match ← (try st.context catch _ => pure none) with
+  let result ← match ← (try st.context q catch _ => pure none) with
     | some c => st.attempts q (st.handler.txnAt c q)
     | none => pure (.failed .unavailable)
   st.count q (·.ended result)
