@@ -387,6 +387,18 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Not tested:** the API itself, unless `ANTHROPIC_API_KEY` names a key. The handler runs
   against a fake written from the API's documentation (`Tests/Anthropic.lean`).
 
+### The Anthropic job's IO
+
+`Lanes/Services/Anthropic/IO/Job.lean`, 37 lines
+
+- **Trusted:**
+  - It prints and logs no request, no reply and no key.
+  - An attempt sends the request `render` makes of the job's work through `Anthropic.send`,
+    within the attempt's deadline, writes back the reply `Anthropic.reply?` gives through the
+    application's `record` before it answers, and answers `none` when `record` did not commit.
+- **Not tested:** the API itself. It runs against the fake, on the store in memory
+  (`Tests/Anthropic.lean`).
+
 ### The SMTP client's IO
 
 `Lanes/Lib/Mail/IO/Smtp.lean`, 179 lines

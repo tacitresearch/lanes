@@ -13,6 +13,9 @@ API in CI, which has no key. Its tests are `Tests/Anthropic.lean`.
   again within one attempt when `again` says so (`send`).
 - **Model**: `Model.lean`, a call to the service (`Lanes/Outside/Rpc.lean`) that may get any
   answer, each read for what it means for the bill.
+- **Jobs**: `Job.lean`, `IO/Job.lean`. A call from an outbox (`Lanes/Db/Jobs.lean`): what a job
+  makes of its call (`classify`), and an attempt that writes the reply back before it answers
+  (`perform`).
 - **Fake**: `Testing.lean`, for an application's tests, which answers as `Fake.script` says.
 - **Oracle**: Anthropic's Python SDK reads the same replies and accumulates the same streams
   (`oracles/README.md`, "Anthropic").
@@ -112,3 +115,25 @@ attempt's deadline bounds the time.
   and an answer lost may have been processed and billed. The model reads what each answer means
   for the bill (`Read`): a whole reply was billed; a limit and a refusal are assumed not; the
   rest may have been. An answer tried again is never a whole reply (`Answer.read_retryable`).
+
+## A call from an outbox
+
+A job of `Lanes/Db/Jobs.lean` whose work is a prompt calls the model through `Anthropic.perform`,
+the worker's `perform`, and the worker reads its answer with `Anthropic.classify`:
+
+| What came of the call | The job |
+| --- | --- |
+| a whole reply | done (`classify_ok`), after the reply is written back |
+| a stream failed or cut, a limit or a failure the client gave up on, a body that does not read, no answer | tried again after the job's backoff |
+| a refusal, a spent limit, a request not sent | failed, the status and the error's type in its note (`classify_fatal`) |
+
+- The reply is written back by the application's own transaction, `record`, keyed by the job,
+  before the attempt answers: a reply that `record` did not commit is no answer, and the job is
+  tried again. The transaction keeps the first reply under a job and answers a repeat as
+  written, so that a reply written and then lost to a crash before the job's verdict is
+  recorded is not written twice (rule 1.5).
+- Each attempt is a call of its own, billed again: the API takes no key of a request. Its
+  `metadata` takes only an end user's id (`user_id`), which is not the job's to fill, so the job's
+  id is not sent.
+- `Tests/Anthropic.lean` runs such a job kind on the store in memory against the fake: a summary
+  per prompt, written back under its job.
