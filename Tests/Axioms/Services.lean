@@ -10,6 +10,9 @@ import Lanes.Services.Sqlite.Attempt
 
 -- Lanes.Services.Anthropic.Messages
 
+/-- info: 'Lanes.Anthropic.Block.written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Block.written
+
 /-- info: 'Lanes.Anthropic.Block.toJson_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Anthropic.Block.toJson_other
 

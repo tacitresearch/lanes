@@ -2,6 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import Tests.Oracle.Anthropic
 import Tests.Oracle.Base32
 import Tests.Oracle.Base64
 import Tests.Oracle.CaseFold
@@ -32,7 +33,6 @@ import Tests.Oracle.RateLimit
 import Tests.Oracle.SigV4
 import Tests.Oracle.Sniff
 import Tests.Oracle.Stripe
-import Tests.Oracle.Anthropic
 import Tests.Oracle.Time
 import Tests.Oracle.Url
 import Tests.Oracle.Utf16
