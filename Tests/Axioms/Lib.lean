@@ -447,6 +447,13 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Trace.State.parse_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Trace.State.parse_render
 
+-- Lanes.Lib.Otlp.Metrics
+/-- info: 'Lanes.Otlp.runningSums_ofHistogram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.runningSums_ofHistogram
+
+/-- info: 'Lanes.Otlp.ofFamily_histogram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.ofFamily_histogram
+
 -- Lanes.Lib.Metrics
 /-- info: 'Lanes.Metrics.Histogram.observeAll_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Metrics.Histogram.observeAll_eq
