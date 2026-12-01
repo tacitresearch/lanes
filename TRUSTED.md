@@ -655,24 +655,30 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL listener
 
-`Lanes/Services/Postgres/IO/Listen.lean`, 96 lines
+`Lanes/Services/Postgres/IO/Listen.lean`, 147 lines
 
 - **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
   waiter at each notification, and once it listens, since what was written while it did not
   goes unannounced. A waiter otherwise comes back after its time. A lost session is taken
   again `retry_ms` later, until the listener is stopped; why the last one did not listen is
-  kept in `failure` until one does.
+  kept in `failure` until one does. It sends a probe (`SELECT 1`) and closes the session as
+  `Listen.Probe.wake` decides (`Lanes/Services/Postgres/Probe.lean`).
 - **Trusted:**
   - A notification is a hint and no more: what was written is read from the rows, and a waiter
     woken late or not at all only waits for its time. So a hint that comes after a wait's time
     is dropped, and notifications read with the `LISTEN`'s answer are covered by the hint the
     `LISTEN` gives.
-  - One read at a time: each wait for a notification starts after the last has been told.
+  - One read at a time: each read starts after the last has been told, and one loop reads,
+    sends the probe and tells the connection, so the session's TLS and its connection are used
+    by one thread at a time. A read in progress is kept across a sleep, not started again.
+  - Anything read is heard, and the clock it is heard at is read after the read ends.
+  - A read that has ended is told before the probe is decided on, so an answer that came as
+    its time ran out is heard.
   - One waiter at a time: a second `wait` while one is blocked takes its place.
   - A hint between the waiter's arrival and its wait is not lost: it is read again once the
     waiter is set.
   - A stop while a session opens closes it: the session is kept before `stopped` is read.
-- **Not tested:** A path that dies without a reset (issue #581). A notification that arrives
+- **Not tested:** The probe over TLS: the live test of a path that dies runs in the clear. A notification that arrives
   with the session's close in one read is told, and the close found by the next read; no test
   sends the two together.
 
