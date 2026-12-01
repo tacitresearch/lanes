@@ -103,7 +103,7 @@ def chainVariables : List String :=
 
 /-- Where this process's credentials come from (`Imds.chain`), from its environment and the
 token file `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` names, read once; it throws when that file
-cannot be read, as AWS's SDKs do. -/
+cannot be read. AWS's SDKs fail too, on the fetch that reads it. -/
 def origin : IO Imds.Origin := do
   let vars ← Environment.vars chainVariables
   let tokenFile ← match vars.get "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE" with

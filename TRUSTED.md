@@ -430,7 +430,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - It prints and logs no message, address or credential.
   - It writes bytes to the socket only through TLS once TLS is up.
   - It opens one session per send.
-  - It catches nothing: what each socket call gives or throws is a value (`observing`), told to
+  - It catches nothing but the error of closing the socket at the end: what each socket call
+    gives or throws is a value (`observing`), told to
     the machine as the event `Handshake.event`, `receivedEvent` or `failedEvent` makes of it
     (`Tests/Smtp.lean`).
 - **Not tested:** A real provider's relay.

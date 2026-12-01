@@ -70,7 +70,8 @@ inductive Outcome (A : Type) where
   | sourceFailed
   /-- The client threw: a socket could not be made, or closed. -/
   | clientFailed
-  /-- No answer by the deadline. -/
+  /-- No answer: none by the deadline, or the client could not make the call (the address, the
+  connection, TLS, a broken answer). -/
   | unanswered
   | answered (a : A)
   deriving DecidableEq, Repr

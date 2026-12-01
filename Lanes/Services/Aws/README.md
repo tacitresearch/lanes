@@ -39,7 +39,7 @@ moto is an emulator, not AWS; `oracles/moto/run.sh` runs it, and CI runs that ni
 (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`), used as they are; else a
 provider on the container's endpoint (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` or `_FULL_URI`,
 with `AWS_CONTAINER_AUTHORIZATION_TOKEN` or its `_FILE`, which `find` throws on when it cannot
-be read, as AWS's SDKs do); else a provider on the instance's
+be read, as AWS's SDKs fail on the fetch that reads it); else a provider on the instance's
 metadata service, unless `AWS_EC2_METADATA_DISABLED` is `true`. A variable set to the empty
 text counts as unset (`Environment.Vars.get`). A provider fetches the role's
 credentials at once and again before they expire (`Refresh.refresh_in_time`). Its
