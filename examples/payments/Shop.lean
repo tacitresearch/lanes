@@ -12,8 +12,8 @@ The shop keeps its orders in PostgreSQL through the typed store (`Lanes/Db/`), a
 through a payment service (`Lanes.Payments`) from an outbox (`Lanes/Db/Jobs.lean`):
 
 - **Placing an order** is one transaction under the customer's idempotency key
-  (`Keys.once`): it adds the order and, in the same transaction, a charge to the outbox, under
-  the key `charge-<order>`. A request that arrives twice, or whose `COMMIT` was lost and that
+  (`Keys.once`): it adds the order and, in the same transaction, a charge to the outbox, the
+  job of the order's id under the key `charge-<order>`, or aborts. A request that arrives twice, or whose `COMMIT` was lost and that
   runs again, places the order once; an order placed twice under two keys is refused the second
   time.
 - **The worker** (`Lanes/Db/Worker.lean`) makes each charge with the job's run as the payment's
@@ -131,18 +131,20 @@ inductive Reply where
   | noted
   deriving DecidableEq, Repr, Hashable
 
-/-- Add the order and its charge, the job `job`, unless the order is there. -/
-def add (job now_ms order amount : Int64) : Txn Bool := do
+/-- Add the order and its charge, the job of the order's id, unless the order is there. A
+charge that cannot be added aborts the transaction. -/
+def add (now_ms order amount : Int64) : Txn Bool := do
   match ← orders.get [.int order] with
   | some _ => pure false
   | none =>
     if ← orders.insert { id := order, amount, status := .placed } then
-      discard <| charges.enqueue job (chargeKey order) { order, amount, placed_ms := now_ms } 0
-      pure true
+      match ← charges.enqueue order (chargeKey order) { order, amount, placed_ms := now_ms } 0 with
+      | .added _ => pure true
+      | .already _ => .abort "the order's charge is taken"
     else pure false
 
-def place (job now_ms : Int64) (key : String) (order amount : Int64) : Txn Reply := do
-  if ← placed.once key (add job now_ms order amount) then pure .placed else pure .refused
+def place (now_ms : Int64) (key : String) (order amount : Int64) : Txn Reply := do
+  if ← placed.once key (add now_ms order amount) then pure .placed else pure .refused
 
 /-- What a webhook about a payment of `amount` says of its order: nothing unless the order is
 of that amount; paid once the payment succeeded, which nothing undoes; declined if not paid
@@ -167,12 +169,11 @@ def webhook (w : Webhook) : Txn Reply := do
 def status (order : Int64) : Query Reply := do
   return .status ((← orders.query.get [.int order]).map (·.status))
 
-/-- A call is given one fresh id (`Handler.ids`), which the charge of an order placed takes as
-its job's id. -/
+/-- The charge of an order is the job of the order's id, so a call takes no fresh id. -/
 def handler : Handler Action Reply where
-  ids := 1
+  ids := 0
   txnAt c
-    | .place key order amount => place (c.id 0) (Int64.ofNat c.now_ms) key order amount
+    | .place key order amount => place (Int64.ofNat c.now_ms) key order amount
     | .webhook w => webhook w
     | .status order => (status order).txn
 

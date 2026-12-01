@@ -55,6 +55,13 @@ Not promised:
 - **When.** Fairness says "eventually" and gives no bound.
 - **The effect.** The service may refuse it. What it answered is the job's verdict.
 
+An application joins the contract with what it decides (`decided_attempted`). It proves that
+every transaction keeps "where its decision `X` holds, job `k` is in the table", with
+`Preserves`. That holds of every database the store may hold along a run (`holds_seen`). So
+`X` in every database the store may hold is the contract's premise for `k`. The premise asks
+that the job be in the table, whatever its status, which is what a committed transaction can
+say.
+
 That the contract holds is not proved.
 -/
 

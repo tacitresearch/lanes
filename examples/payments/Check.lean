@@ -337,7 +337,8 @@ def webTests : List (String × Bool) :=
 
 /-! ## As it is served, on PostgreSQL and a fake Stripe -/
 
-/-- The sequence the charges' ids are drawn from, which a migration creates. -/
+/-- The sequence `migrations/0001_shop.sql` creates, which no call draws from since a charge
+takes its order's id: dropped with the tables, so that the migration runs again. -/
 def ids : Postgres.Sql.Sequence := {}
 
 open Std.Async in
@@ -350,7 +351,7 @@ def deployment (stripe : Fake) : Serve.Deployment :=
 /-- The store a process of the shop starts on. -/
 def database (pg : Postgres.Client.Config) (migrations : List (String × String)) :
     IO Postgres.Database := do
-  return { pool := ← Postgres.Pool.new pg, migrations, source := some (← Postgres.Typed.Source.new ids) }
+  return { pool := ← Postgres.Pool.new pg, migrations }
 
 open Std.Async in
 def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (stripe : Fake) :

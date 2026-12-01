@@ -15,7 +15,7 @@ path = "../.."
 # which imports `Shop`, does not link them.
 [[lean_lib]]
 name = "Shop"
-roots = ["Shop", "Shop.Proofs", "Shop.Proofs.Axioms"]
+roots = ["Shop", "Shop.Proofs", "Shop.Proofs.Charged", "Shop.Proofs.Axioms"]
 
 # The application.
 [[lean_exe]]
