@@ -41,9 +41,8 @@ def fetch (source : Imds.Source) (deadline_ms : Nat) (client : Client.Config) :
     let some call := flow.call source | break
     let left := deadline_ms - ((← IO.monoMsNow) - start)
     if left == 0 then return .error "no answer by the deadline"
-    let answer ← try Client.exchange call { client with timeout_ms := min client.timeout_ms left }
-      catch _ => pure none
-    flow := flow.next source answer
+    let answer ← observing (Client.exchange call { client with timeout_ms := min client.timeout_ms left })
+    flow := flow.next source (Imds.classify answer)
   return flow.result.getD (.error "the fetch did not end")
 
 structure Provider where
@@ -82,8 +81,7 @@ def start (source : Imds.Source) (config : Refresh.Config := {}) (client : Clien
         let (s', call) := Refresh.step config s (.tick now)
         (call, s')
       if let some call := call then
-        let result ← try fetch source call.deadline_ms client
-          catch _ => pure (.error "the fetch failed")
+        let result ← fetch source call.deadline_ms client
         p.lastError.set (match result with | .ok _ => none | .error e => some e)
         let jitter ← IO.rand 0 config.jitter_ms
         let reply : Rpc.Reply _ := match result with
@@ -104,11 +102,12 @@ def chainVariables : List String :=
    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"]
 
 /-- Where this process's credentials come from (`Imds.chain`), from its environment and the
-token file `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` names, read once. -/
+token file `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` names, read once; it throws when that file
+cannot be read. AWS's SDKs fail too, on the fetch that reads it. -/
 def origin : IO Imds.Origin := do
   let vars ← Environment.vars chainVariables
   let tokenFile ← match vars.get "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE" with
-    | some path => try some <$> IO.FS.readFile path catch _ => pure none
+    | some path => some <$> IO.FS.readFile path
     | none => pure none
   return Imds.chain vars tokenFile
 
@@ -124,7 +123,7 @@ def Found.source : Found → SigV4.Source
 /-- The process's credentials, as AWS's SDKs find them: keys in the environment, else a
 provider started on a container's endpoint or the instance's metadata service, which fetches
 them at once and again before they expire. `none` when there are no keys and the metadata
-service is turned off. -/
+service is turned off. It throws when the token file named cannot be read (`origin`). -/
 def find (config : Refresh.Config := {}) (client : Client.Config := {}) : Async (Option Found) := do
   match ← origin with
   | .keys creds => return some (.keys creds)
