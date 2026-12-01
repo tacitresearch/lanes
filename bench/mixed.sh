@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Runs benchMixed (Mixed.lean: mixed step costs at p99, the runtime on one worker and on
+# Runs benchMixed (Mixed.lean: mixed step costs at p99, the runtime on one core and on
 # several, and two prototypes) pinned to the first half of the CPUs this process may use, and writes
 # results/<date>-<commit>-mixed.md. See README.md, "Mixed step costs".
 #
-#   ./mixed.sh                   5 runs of 64,000 requests, WORKERS a quarter of the CPUs
+#   ./mixed.sh                   5 runs of 64,000 requests, WORKERS cores, a quarter of the CPUs
 #
 # Settings, from the environment: RUNS (5), REQUESTS (64000), WORKERS, CPUS (a taskset list),
 # BUILD (1). LEAN_NUM_THREADS is the number of CPUs used unless it is set.
@@ -30,7 +30,7 @@ out=results/$(date -u +%Y-%m-%d)-$commit-mixed.md
   echo "## Mixed step costs (benchMixed)"
   echo
   echo "- Machine: $(nproc) CPUs, $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //')"
-  echo "- CPUs $CPUS, $WORKERS workers, LEAN_NUM_THREADS=$LEAN_NUM_THREADS, $RUNS runs of $REQUESTS requests"
+  echo "- CPUs $CPUS, $WORKERS cores, LEAN_NUM_THREADS=$LEAN_NUM_THREADS, $RUNS runs of $REQUESTS requests"
   echo "- Load before: $(cut -d' ' -f1-3 /proc/loadavg)"
   echo
   taskset -c "$CPUS" .lake/build/bin/benchMixed "$WORKERS" "$RUNS" "$REQUESTS"

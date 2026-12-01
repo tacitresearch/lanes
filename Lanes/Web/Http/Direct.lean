@@ -14,7 +14,7 @@ runtime: the core's loop that put a request before the gate makes it, where the 
 the request and again where the store answered.
 
 `Direct.admitted` and `Direct.replied` are those two steps, with the bridge's reading of what
-the relay puts out. The server on loops (`Http.serveCores`) and `Http.Loopback` perform what they
+the relay puts out. The server on loops (`Http.Cores.serveRelay`) and `Http.Loopback` perform what they
 return. `Direct.memory` is the path against a database in memory, where a call's transaction
 runs at once, at the moment it is given.
 

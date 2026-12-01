@@ -44,10 +44,10 @@ theorem Offloaded.result_unavailable {A : Type} {ran : Option (Db.Result A)}
     told = .refused ∨ (told = .done () ∧ ran = some (.failed .unavailable)) := by
   cases told <;> cases ran <;> simp_all [Offloaded.result]
 
-/-- A store a server can be given. A call on a task and a call on a loop are calls of one store:
-together they are one record of its contract, each core a caller. -/
+/-- A store a server can be given. A call by its driver on a loop and a call on an offload thread
+are calls of one store: together they are one record of its contract, each core a caller. -/
 class WebStore (S : Type) extends Db.Store S where
-  /-- How the calls of a program `start` gave run on loops, or why they run only on tasks. -/
+  /-- How the calls of a program `start` gave run on loops, or why they run on offload threads (`Http.Cores.offloaded`). -/
   loops : {Q A : Type} → S → (p : Db.Program Q A) → Except String (Loops p)
   /-- The counts of the calls of every program started, by kind of request. -/
   metrics : S → BaseIO (List Metrics.Family)

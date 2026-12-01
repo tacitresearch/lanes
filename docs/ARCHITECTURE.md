@@ -39,7 +39,7 @@ its stream, on PostgreSQL. Where the store's driver does not serve it on a loop,
 on the loops' offload threads, as the last paragraph here says:
 
 1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
-   (`Http.serveCores`). One thread accepts, and gives each connection to the core that holds
+   (`Http.Cores.serveRelay`). One thread accepts, and gives each connection to the core that holds
    the fewest (`Http.Acceptor`).
 2. The bridge takes out what must not enter the system and parses the rest into an input
    (`Bridge.prepare`, `Bridge.decode`).
@@ -68,17 +68,21 @@ reply, or with `504` when its deadline passes first (`Http.Direct.World.Run.pend
 specification). `docs/CLAIMS.md` gives the premises. A core has a gate, a share of the pool and connections of
 its own, and nothing a request touches leaves its thread.
 
+Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
+`Http.App` of one of the two owners of state: `App.actors`, a system with actors of its own, or
+`App.store`, a program over a store, which `main` starts first (`Http.start`, or `Http.startHot`
+for hot rows), where a store's refusal is reported, and which a jobs worker may share.
+`App.backend` and `App.hotBackend` serve a driver of one's own. Each takes the options of its
+kind; `ServerConfig` holds the rest, `arrive` among them. `serve` says on standard error where it serves (`Ops.startNotice`).
+
 An application whose system is more than the relay runs its actors on the same cores
-(`Http.serveSystem`, `Http.serveActors`): each loop's thread is also a core of
+(`Http.App.actors`): each loop's thread is also a core of
 `Lanes/Runtime/IO/Cores.lean`, each actor lives on one core, and a message, an input or a
 response for another core crosses through that core's bounded mailbox (`Lanes.Mailbox`). A
 request may switch protocols on loops too (WebSockets, `Http.Upgrade`), and a request its `view` names is answered
-there from a peek each core reads of its own actors (`Cores.Shared.tryPeek`). Where it calls
-`Http.serve` itself, its actors run on the runtime on tasks, behind
-the same gate (`Http.serve`, `Http.serveFronted`); issue #559 lists what is
-to move. A handler's application whose store no loop drives, a store that is a function or
+there from a peek each core reads of its own actors (`Cores.Shared.tryPeek`). A handler's application whose store no loop drives, a store that is a function or
 PostgreSQL with several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops
-too: `Http.serveCalls` runs each call on an offload thread (`Http.Cores.offloaded`).
+too: `Http.App.store` runs each call on an offload thread (`Http.Cores.offloaded`).
 
 A transaction's effects leave after its commit, as jobs or broadcasts.
 
@@ -125,19 +129,18 @@ A store is behind an interface.
 
 - What an application gives a store is a `Program` (`Lanes/Db/Program.lean`): its tables, its
   handler, its queries and the kinds of its requests.
-- `Db.Store` (`Lanes/Db/Store.lean`) starts a program, whose calls then run on tasks. A store
+- `Db.Store` (`Lanes/Db/Store.lean`) starts a program, whose calls then run as tasks. A store
   has one source of ids, which its programs share. A worker needs no more.
 - `Http.WebStore` (`Lanes/Web/Store.lean`) is a store that also says how its calls run
-  on loops, and gives their counts. `Http.serveProgram` starts a program on one and serves it
+  on loops, and gives their counts. `Http.start` starts a program on one, and `Http.App.store` serves it
   (`Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a jobs table's worker on a program's
   calls (`Lanes/Web/IO/Jobs.lean`).
 - Hot rows (`Lanes/Db/HotRows.lean`, issue #545) is a pure machine by which a process runs the
   calls of one key one at a time and the calls queued behind them as one transaction, and the
-  program of batches a store runs for it (`HotRows.program`). `Http.serveHotRows` serves a
+  program of batches a store runs for it (`HotRows.program`). `Http.startHot` starts a
   program so, given the key of each request (`HotRows.Config`): on loops each key belongs to the
   core its hash names (`HotRows.owner`), and a call for another core's key, and its answer back,
-  cross through the cores' mailboxes (`Lanes.Mailbox`); on tasks every key's state is one
-  reference (`HotRows.tasks`). `Lanes/Web/IO/HotRows.lean`.
+  cross through the cores' mailboxes (`Lanes.Mailbox`). `Lanes/Web/IO/HotRows.lean`.
 - An application is generic in its store, and only its `main` names one.
 - Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
   record of every caller and every process.
@@ -176,9 +179,8 @@ the axiom gate that lists its theorems.
   `SysState.step`, says what a system of actors does under an environment model. `Lanes/Core/`,
   `Lanes/Proof/`. Gates: `Tests/Axioms/Core.lean`, `Tests/Axioms/Proof.lean`.
 - **The kernel and the runtime**: a system runs in one process, its actors on cores, each
-  actor on one (`Lanes/Runtime/Cores.lean`, `Lanes/Runtime/IO/Cores.lean`), or free on worker
-  threads (`Lanes/Runtime/IO/Shell.lean`). The scheduler's decisions are pure functions, and the
-  kernel is the same decisions on one thread. `Lanes/Runtime/`. Gate:
+  actor on one (`Lanes/Runtime/Cores.lean`, `Lanes/Runtime/IO/Cores.lean`). The scheduler's
+  decisions are pure functions, and the kernel is the same decisions on one thread. `Lanes/Runtime/`. Gate:
   `Tests/Axioms/Runtime.lean`.
 - **Composition: joins**: `System.join` makes two systems one, routing an output of one to the
   other as a message. `Lanes/Core/Join.lean`, `Lanes/Proof/{JoinSound,MapIOSound}.lean`,
@@ -250,7 +252,8 @@ the axiom gate that lists its theorems.
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,
   `Lanes/Semantics/{Service,Once}.lean`. Gate: `Tests/Axioms/Semantics.lean`.
 - **The checker**: `Check.system` explores every interleaving of a small instance under an
-  environment model, running the actors' own `step`. `Lanes/Check/`,
+  environment model, running the actors' own `step`. `Check.systemLive` searches the same
+  states for a fair run in which a leads-to never comes true (`Lanes/Check/Lasso.lean`). `Lanes/Check/`,
   `Lanes/Semantics/{Monitor,MonitorSound}.lean`. Gate: `Tests/Axioms/Check.lean`.
 - **The proof layer**: refinement to a spec, linearizability stated as refinement, and liveness
   over fair runs. Nothing executable imports it. `Lanes/Semantics/`. Gate:

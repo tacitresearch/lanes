@@ -257,7 +257,7 @@ def Run.request (r : Run) (key : String) (body : ByteArray) : S3.Multipart.Step 
 /-- The server's upload of `body` to `key` under `plan`, as `S3.upload` runs it. -/
 def Run.flow (r : Run) (key : String) (plan : S3.Multipart.Plan) (body : ByteArray) :
     Async S3.Multipart.Phase := do
-  let mut f := S3.Multipart.Flow.start (k key) plan
+  let mut f := (S3.Multipart.Flow.start (k key) plan).checksummed body
   for _ in [0:f.bound] do
     let some step := f.next | break
     f := f.answer (← r.call (f.op body step) (← r.request key body step))
@@ -350,7 +350,13 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
     ("s3 multipart on moto: a `HEAD` of the completed object answers the ETag the Complete did",
       match head, phase with
       | some (.found info), .done (some e) => info.etag == some e
-      | _, _ => false) ]
+      | _, _ => false),
+    (s!"s3 multipart on moto: and the SHA-256 of its parts' SHA-256s, without AWS's `-2`: {repr (head.bind fun | .found i => i.checksum | _ => none)}",
+      let f := (S3.Multipart.Flow.start (k "big/a.bin")
+        (S3.Multipart.Plan.auto (5 * 1024 ^ 2 + 3) (by decide))).checksummed whole
+      match head with
+      | some (.found info) => info.checksum.isSome && info.checksum == S3.Multipart.composite f.digests
+      | _ => false) ]
       ++ checks lines,
     lines)
 

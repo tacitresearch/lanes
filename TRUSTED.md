@@ -36,38 +36,17 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Trusted:** what more a reader takes on trust.
 - **Not tested:** the gaps.
 
-### The runtime shell
-
-`Lanes/Runtime/IO/Shell.lean`, 688 lines
-
-- **Does:** It runs the actors on worker threads, with a thread for the timers and a watchdog.
-- **Trusted:**
-  - It performs the transitions of the scheduler's model (`Sched.Step`) as the model states
-    them, each atomic, and hands each output on as the step gave it.
-  - `stop` ends the workers once every input taken has reached its actor, and leaves no caller
-    waiting.
-  - A step that stops its actor finds no message to it waiting to be pushed, as the model
-    asks.
-  - Beyond the model: a worker keeps the state it steps for one turn, and writes it back when
-    it lets go of the actor. No thread reads the state of an actor held.
-  - Beyond the model: an actor at rest (`Actor.fresh`) leaves the table. Its next message
-    starts it from `init`, the same state (`Actor.fresh_recover`).
-  - The agenda of timers is trusted for timeliness only.
-  - By default the process ends, with status 75, when a step sends past `mailCapacity` or runs
-    past `stepLimitMs`. This is the model's restart (`Sched.Step.restart`).
-  - Each step is run with the moment recorded for it: the wall clock read at the start plus
-    the monotonic clock since, and a seed from a SplitMix64 generator seeded from
-    `IO.getRandomBytes`.
-  - With `record`, the record is in the order inputs and steps happened.
-  - `Runtime.hasRecovered` and `Runtime.depth` read and change nothing.
-
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 123 lines
+`Lanes/Web/IO/Actors.lean`, 125 lines
 
-- **Does:** `Http.serveActors` makes each loop's thread a core of "Actors on cores" too: a host
-  whose wake is the loop's pipe. `Http.serveSystem` is `Http.serveActors`.
+- **Does:** `Http.App.actors` makes each loop's thread a core of "Actors on cores" too: a host
+  whose wake is the loop's pipe.
 - **Trusted:**
+  - *The gate.* Each core is one `Http.Front.World` with its own gate and ids: the gate does what
+    `Gate.Pending` decides, and only an input it admitted, decoded with the bridge's `decode`,
+    enters the system. A response the bridge reads from an output answers the request its id
+    names, once.
   - An admitted input goes to its actor's core by `Cores.Host.input`, on the thread of the core
     whose gate admitted it. One for an actor of that core arrives at once, with no bound but the
     gate's (`Cores.Step.input`, #554); one for another core is posted, and refused at
@@ -112,7 +91,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     steps again, and a timer rung only while its actor has it pending.
   - A step that sends to another core holds the process's lock shared from its write-back to
     its last post, and a step that stops holds it alone and drains its core's inbox first, so
-    `Model.Clear` holds when it commits.
+    `Model.Clear` holds when it commits. What that drain pushes between `take` and `put`
+    commutes with both (`Sched.Slot.take_push`, `Sched.Slot.put_push`).
   - A post that overflows, or a push that puts more than `held_max` items in the mailboxes of a
     core's actors, is told to `onOverflow`, which by default ends the process with status 75:
     the spec's restart. A handler that returns, or throws, lets the core go on past the bound,
@@ -135,7 +115,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `asks_max` reads, a read given up by its asker included; two asking at once may each find
     room, so a core holds at most `asks_max` and one more for each other thread that asks.
   - A read of an actor that has no slot gives its initial state and makes no slot.
-  - Beyond the model, as on tasks: an actor at rest (`Actor.fresh`), with no mail and no timer,
+  - Beyond the model: an actor at rest (`Actor.fresh`), with no mail and no timer,
     leaves its core's table, unless steps are recorded. Its next message starts it from `init`,
     which recovers to the same state (`Actor.fresh_recover`). A timer entry of an actor let go
     of is stale and makes no slot.
@@ -146,8 +126,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - The number of cores is the hardware's threads (`System.Platform.Internal`) unless given.
   - Each step is told the wall clock read at the start plus the monotonic clock since, and a seed
     from its core's SplitMix64 generator, seeded from `IO.getRandomBytes`.
-- **Not tested:** an overflow; a step that runs long (the scheduler's watchdog, `stepLimitMs`,
-  has no counterpart on cores); `stop` racing `tryInput`; `idle`'s timing; a stopping core
+- **Not tested:** an overflow; a step that runs long (no watchdog stops it); `stop` racing `tryInput`; `idle`'s timing; a stopping core
   that waits long for the lock under steady posts (`Std.BaseSharedMutex` may favour readers);
   an actor that has a slot and is not started, left out of a peek's others.
 
@@ -168,47 +147,17 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     for its life.
 - **Not tested:** a wake that fails for another reason than a full pipe.
 
-### The HTTP adapter's IO
-
-`Lanes/Web/IO/Server.lean`, 958 lines
-
-- **Trusted:**
-  - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
-    up to `tick_ms` late.
-  - *Lanes.* With `ServerConfig.ioThreads` above zero (four by default), each connection's loop
-    runs on one of that many threads, in the order posted. On libuv's thread the continuations
-    only post, and never call libuv.
-  - *Prepare.* `Bridge.prepare` is applied to every request before it has an id or enters the
-    runtime. So what it removes (a password, a cookie) never enters the system.
-  - *The gate.* Under one mutex the server does what `Gate.step` decides, and holds it until
-    the runtime has taken or refused the input. When the inbox refuses, it answers `503` with
-    the gate's state as it was. Each answer goes to the connection and number its waiter was
-    made for.
-  - *Decoding.* The runtime and the gate decode a request with the same `decode`.
-  - *Ids.* Ids come from `Http.Waiting` and start at 0 in each process. No id the system holds
-    is from before a restart.
-  - *Reads.* A request the application's `view` names (`Http.View`) is never an input of the
-    runtime. It is answered from a peek of the actors the view names.
-  - *`arrive`.* It runs before `prepare`, for at most `ServerConfig.offload_max` requests at
-    once (64). Requests of one connection may then enter in another order than they were read.
-  - *Streams.* Each answer goes to the piece or pull it was asked under. `sent` is told only
-    once every write before it has ended.
-  - *Upgrades.* The connection is registered under the head's id before the runtime's next
-    output is read. A push goes to the connection of its id and no other.
-  - *TLS.* The identity is loaded before the server listens. `Server.reloadTls`, called at
-    SIGHUP, keeps the old one when the load throws. A failure's reason is OpenSSL's and holds
-    no key. Without `tls` nothing of TLS is loaded or called.
-
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1295 lines\
+`Lanes/Web/IO/Cores.lean`, 1322 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 135 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
 
 - **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  for `Http.serveCores` an application whose logic is a handler, for `Http.serveActors` a host
+  for `Http.Cores.serveRelay` an application whose logic is a handler, for `Http.App.actors` a host
   of actors. The C binds
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
   `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
@@ -224,7 +173,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     byte waits for a report that will not come.
   - *One thread.* Every reference a core makes is used by its thread alone. The cores share
     `Cores.Shared` and the parts of `Ops`, which a core reads and writes at its ticks and for
-    its operators, and what `serveCores` was given.
+    its operators, and what `Cores.serveRelay` was given.
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
     `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
     writes a core's count, `offered` before the pipe has the connection and what `settle`
@@ -234,6 +183,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
+  - *Prepare.* `Bridge.prepare` is applied to every request before it has an id or reaches
+    what stands behind the gate, a read included, so what it removes (a password, a cookie)
+    never enters the system.
   - *Pulls answered on the core.* A pull of a request that streams that `ServerConfig.pulled`
     answers is answered so on the core's thread, as the system's answer to it would be, and does
     not enter the gate. The function runs on the core's thread, so it must not wait: the
@@ -258,7 +210,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     each waiter once on its own thread, and takes every result at each turn. The queue is
     closed once every core has ended; the stop does not wait for work that runs.
   - *TLS.* The identity is loaded before the server listens, and `Running.reloadTls`, called
-    at SIGHUP, keeps the old one when the load throws; a core reads it when it takes a
+    at SIGHUP (`onHangup`), keeps the old one when the load throws, whose reason is OpenSSL's
+    and holds no key; a core reads it when it takes a
     connection. A session is made on the core's thread, reads no file, and is used by that
     thread alone. What it gives, its alerts among it, is written before the socket closes.
     A read of the socket is fed to the session whole, and the socket is read only when the
@@ -281,7 +234,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     and the stop reach it whether or not the socket is open. When the socket closes, a protocol
     not done is told `broken` once, and its state goes once `Upgrade.closed` holds.
   - *Streams.* A stream's head, pieces and pulls enter the core's gate as they are, not through
-    the operators' front or `arrive`, as on tasks. The core keeps each stream's head id with its
+    the operators' front or `arrive`. The core keeps each stream's head id with its
     connection and tells the connection each answer as the event its kind says. After each
     write, and each time the socket takes what waited, it tells the connection `sent` once the
     socket holds no byte written, `Streaming.sentRounds` times at most. A stream's request enters
@@ -294,8 +247,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     and its ends of the pipes. A core that sees the server stop, at its next tick, answers
     every request in flight `503`, tells every connection, and closes each connection it
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
-  - *Start.* `serveCores` listens once every core has started, and throws what a core that
-    could not start threw, after the cores that did have ended.
+  - *Start.* `Cores.serveRelay` listens once every core has started, and throws what a core that
+    could not start threw, after the cores that did have ended. A system's actors boot before
+    the cores start, so readiness waits for no recovery.
 - **Not tested:** a client that does not take what is written (`write_ms`), the wait of
   `linger_ms`, a socket still readable after 16 reads in a turn, an answer for an earlier use
   of a socket's number, a process with no file left for a connection, and
@@ -303,7 +257,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Waiting for a stop signal
 
-`Lanes/Runtime/IO/Signal.lean`, 59 lines
+`Lanes/Runtime/IO/Signal.lean`, 51 lines
 
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
@@ -318,7 +272,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 130 lines
+`Lanes/Web/IO/Ops.lean`, 128 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
@@ -365,7 +319,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 94 lines
+`Lanes/Services/S3/IO/Client.lean`, 95 lines
 
 - **Trusted:** It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as
   `<secret>`) but does not prevent it.
@@ -753,23 +707,23 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 142 lines
+`Lanes/Web/IO/Store.lean`, 151 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
-  its result back as an input, once. A call that throws is answered unknown. `Http.serveCalls`
+  its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
   serves by the store's driver on loops exactly when the store's `WebStore.loops` says a loop
   does all that is asked, and else with `Http.Cores.offloaded`: each call's work, the call
   run to its end on an offload thread, writes its result to a reference that the core reads
   once it is told what became of the work, and answers as `Offloaded.result` decides. `Postgres.Typed.Driver.call` throws only
   between attempts: what an attempt throws, and what making the call's context throws, it
-  catches itself ("The typed store's driver"). `Http.serveProgram` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
+  catches itself ("The typed store's driver"). `Http.start` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
   with `modify`, which Lean makes atomic: a store's driver on a core writes that core's own
   (`Counts.part`), the offload threads of offloaded calls write one together, and `read` adds
   them.
 
 ### Hot rows served
 
-`Lanes/Web/IO/HotRows.lean`, 170 lines
+`Lanes/Web/IO/HotRows.lean`, 178 lines
 
 - **Trusted:** it performs each `HotRows.Act` that `HotRows.State.arrive` and
   `HotRows.State.finish` give, once, and steps a key's state only with what the store answered
@@ -803,7 +757,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - `written` is given after each call that committed and is not one of its program's
     queries, so a waiter that reads with queries is not woken by its own reads.
 - **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
-  given and apart at random, calls on loops and on tasks on one state.
+  given and apart at random, calls on loops by its driver and on offload threads.
 
 ### SQLite
 
@@ -1033,13 +987,13 @@ against their RFCs' vectors and libpq's answers, not proved.
 
 ## Assumptions the runtime makes
 
-- **The shell.** Assumed: its threads take the scheduler's transitions as the entry "The
-  runtime shell" says. Then every run is a run of the semantics (`Sched.Run.reachable`).
-- **Progress.** No statement about time is proved. Assumed: the workers run, wake and steal,
-  and the agenda's thread pushes each timer when the clock reaches it. A worker steps an actor
-  on at most `budget` items before it requeues it, and no bound is proved. Liveness theorems
+- **The cores.** Assumed: their threads take the transitions of `Cores.Step` as the entry
+  "Actors on cores" says. Then every run is a run of the semantics (`Cores.refines`).
+- **Progress.** No statement about time is proved. Assumed: each core's thread runs and wakes,
+  and pushes each timer of its actors when the clock reaches it. A core steps an actor on at
+  most `budget` items before it goes on to the next, and no bound is proved. Liveness theorems
   are of fair runs (`System.Run.Fair`). That the runtime's runs are fair is assumed. On loops
-  (`Http.serveCores`), they are of runs of `Http.Direct.World` in which a core's ticks pass
+  (`Http.Cores.serveRelay`), they are of runs of `Http.Direct.World` in which a core's ticks pass
   each deadline that stays armed, the gate is given each result of a call, and each call is
   started and each answer written (`Run.Expires`, `Run.Takes`, `Run.Leaves`). That a core's
   runs are such is assumed. So is that the store answers every call
@@ -1049,8 +1003,8 @@ against their RFCs' vectors and libpq's answers, not proved.
   more than the difference it may be, and the idempotency key makes the second attempt take no
   effect.
 - **The gate.** The theorems are about `served sys`: the gate in front of `sys`, with requests
-  its only inputs and responses its only outputs. They hold of the server as far as the entry
-  "The HTTP adapter's IO" does.
+  its only inputs and responses its only outputs. They hold of the server as far as the entries
+  "The server on loops" and "Actors on loops" do.
   - *At most once* (`Http.served_answered_le_arrived`) needs a link from outside to the gate
     that does not duplicate.
   - *At least once* (`Http.served_pending_answered`) is proved of fair runs, for a request the
@@ -1063,9 +1017,9 @@ against their RFCs' vectors and libpq's answers, not proved.
   restarting. An application's proofs cover a restart only if its environment allows restarts
   (`EnvModel.mayRestart`). Properties proved under a stronger model do not apply to a running
   system.
-- **Bounded mail.** The mail between actors is bounded as a whole, not for each mailbox. No
-  input is taken while `mailHighWater` messages wait, and past `mailCapacity` the process
-  restarts by default.
+- **Bounded mail.** The mail between actors is bounded a core at a time: past
+  `Cores.Config.mail_max` messages waiting in one core's inbox, or `held_max` items in its
+  actors' mailboxes, the process restarts by default.
 - **Cryptography.**
   - Tested, not proved: that the references in `Lanes/Lib/Crypto/Sha256.lean`,
     `Lanes/Lib/Crypto/Hmac.lean` and `Lanes/Lib/Crypto/ChaCha20Poly1305.lean`, and

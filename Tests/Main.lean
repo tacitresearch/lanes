@@ -11,8 +11,8 @@ import Tests.Oracle.Service.Sqlite
 import Tests.Engine
 import Tests.Fair
 import Tests.Bank
+import Tests.Lasso
 import Tests.Json
-import Tests.Runtime
 import Tests.Html
 import Tests.HotRows
 import Tests.HotRowsLive
@@ -145,8 +145,6 @@ def failures (json : Bool) (results : List (String × Bool)) : IO Unit := do
 `args`, every result is printed as JSON (`Testing.report`). -/
 def report (args : List String) (results : List (String × Bool)) (shown : Nat := 0) :
     IO UInt32 := do
-  let results := results ++ [("no runtime is left running when the tests end",
-    (← Lanes.Runtime.running) == 0)]
   let code ← Lanes.Testing.report args (Lanes.Testing.Result.tests results)
     (if Lanes.Testing.wantsJson args then 0 else shown) (passes := false)
   IO.Process.exit code.toUInt8
@@ -154,13 +152,13 @@ def report (args : List String) (results : List (String × Bool)) (shown : Nat :
 open Tests.Live (safely) in
 def live : IO (List (String × Bool)) := do
   let group (name : String) (tests : IO (List (String × Bool))) := safely name (liftM tests)
-  return (← group "runtime" Tests.Runtime.tests) ++ (← group "web" Tests.Web.tests)
+  return (← group "web" Tests.Web.tests)
     ++ (← safely "clock" Tests.Clock.live)
     ++ (← safely "http client" Tests.HttpClient.live) ++ (← safely "tls" Tests.Tls.live)
     ++ (← safely "tls server" Tests.TlsServer.live)
     ++ (← safely "signature" (liftM Tests.Signature.live)) ++ (← safely "sign" (liftM Tests.Sign.live))
     ++ (← safely "oauth" Tests.OAuth.live)
-    ++ (← safely "full inbox" Tests.Fronted.busyTest) ++ (← safely "memos" Tests.Fronted.memoTest)
+    ++ (← safely "memos" Tests.Fronted.memoTest)
     ++ (← safely "release" Tests.Release.liveTests) ++ (← safely "jobs worker" Tests.Worker.live)
     ++ (← safely "ops" Tests.Ops.live) ++ (← Tests.Crypto.live)
     ++ (← safely "file system" Tests.FileSystem.live) ++ (← safely "environment" Tests.Environment.live)
@@ -204,7 +202,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.KV.tests ++ Tests.Gate.tests ++ Tests.GatePending.tests ++ Tests.Fronted.tests ++ Tests.Join.tests
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests ()
-    ++ Tests.Fair.tests ++ Tests.Derive.tests ++ Tests.Cbor.tests
+    ++ Tests.Fair.tests ++ Tests.Lasso.tests () ++ Tests.Derive.tests ++ Tests.Cbor.tests
     ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests

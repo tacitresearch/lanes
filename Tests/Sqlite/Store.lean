@@ -191,8 +191,9 @@ def countedOnce (answers : List (Nat × String)) (before adds : Nat) : Bool :=
 def served : IO (List (String × Bool)) := do
   let counts ← Counts.new
   let store ← Sqlite.Database.open ":memory:" (counts := some counts)
-  let .ok running ← (serveProgram asks store program { port := 0, cores := 2, offloadThreads := 2 }).block
-    | return [("sqlite store: it is served", false)]
+  let .ok started ← (Http.start store program).block
+    | return [("sqlite store: the program starts", false)]
+  let running ← Http.serve (.store started asks) { port := 0, cores := 2, offloadThreads := 2 }
   let some port := running.port | return [("sqlite store: the server reports its port", false)]
   let added ← get port "add"
   let read ← get port "read"
@@ -215,8 +216,8 @@ def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
   let counts ← Counts.new
   let store ← Sqlite.Database.open path [("0001_counts.sql", migration Tests.Contract.counts.table)]
     (counts := some counts) (cfg := cfg)
-  match ← (serveProgram asks store program config).block with
-  | .ok running => return some (path, counts, running)
+  match ← (Http.start store program).block with
+  | .ok started => return some (path, counts, ← Http.serve (.store started asks) config)
   | .error _ => return none
 
 /-- On loops, a call that meets another writer's lock is tried again once its backoff has
@@ -285,6 +286,21 @@ def child : IO (List (String × Bool)) := Tests.Live.safely "sqlite child" do
     ("sqlite child: 64 adds at once on a file, through two offload threads and its pool, each commit once",
       countedOnce adds 0 64 && read == (200, "64")),
     ("sqlite child: it stops when told", code == some 0) ]
+
+/-- `lanesSqliteChild` on `:memory:`, a store whose lifetime is the process: before it says it
+serves on loops, it says on standard error that what it commits lasts only until it ends. -/
+def childInMemory : IO (List (String × Bool)) := Tests.Live.safely "sqlite child in memory" do
+  let child ← IO.Process.spawn {
+    cmd := ((← IO.appPath).parent.getD "." / "lanesSqliteChild").toString
+    args := #[":memory:"], stdin := .piped, stdout := .piped, stderr := .piped }
+  let notice ← Tests.Live.lineWithin child.stderr 60000
+  let served ← Tests.Live.lineWithin child.stderr 60000
+  let (_, child) ← child.takeStdin
+  let code ← Tests.Live.exitWithin child 30000
+  return [(s!"sqlite child in memory: says the store lasts only as long as the process, then that it "
+      ++ s!"serves: {notice} / {served}",
+    some notice == Lifetime.process.notice && served == "lanes: serving on 2 loops"
+      && code == some 0)]
 
 /-- What an attempt off a core is taken to have ended as, by what the core was told of it. -/
 def classified : List (String × Bool) :=
@@ -355,6 +371,6 @@ def hashes : IO (List (String × Bool)) := do
         && Sqlite.Store.hashColumn #[#[.int 2]] == none) ]
 
 def live : IO (List (String × Bool)) :=
-  return (← tables) ++ (← ids) ++ (← locked) ++ (← served) ++ (← retriedOnLoops) ++ (← expiredOnLoops) ++ (← child) ++ (← hashes) ++ classified
+  return (← tables) ++ (← ids) ++ (← locked) ++ (← served) ++ (← retriedOnLoops) ++ (← expiredOnLoops) ++ (← child) ++ (← childInMemory) ++ (← hashes) ++ classified
 
 end Tests.Sqlite.Store

@@ -12,8 +12,7 @@ public import Lanes.Proof.List.Basic
 The spec of a loop a core (issue #415): what the loops of a process do, as one value and its
 transitions, each labelled with the events of the semantics it is. It is written before the
 code (rule 1.2). `Refines` is its promise, proved in `Lanes/Runtime/CoresSound.lean`
-(`Cores.refines`) as `Sched.Run.reachable` is of the free-running scheduler;
-`Tests/Cores.lean` checks it on small bounds, through `successors`, whose every transition is a
+(`Cores.refines`); `Tests/Cores.lean` checks it on small bounds, through `successors`, whose every transition is a
 `Step` (`successors_step`).
 
 An actor lives on one core for its life (`Plan.home`), and only that core's thread touches its
@@ -27,8 +26,7 @@ the inbox of the receiver's core, a `Mailbox.Box` that any thread posts to and i
 - What the step sent to actors of its own core is in their mailboxes when the step is done.
 - What it sent to other cores the core posts, one message at a time and in order, to the
   inbox of each receiver's core, before it steps again. A message that finds `mail_max` in the
-  inbox is not posted (`Mailbox.post` overflows): the process restarts, as it does today past
-  `mailCapacity` (rule 3.8).
+  inbox is not posted (`Mailbox.post` overflows): the process restarts (rule 3.8).
 - A core drains its inbox into its actors' mailboxes, oldest first, all at once.
 - The mailboxes of one core's actors hold at most `held_max` items between them (`Within`): a
   transition that would put more there is not taken, and the process restarts, as it does past

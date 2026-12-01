@@ -171,18 +171,29 @@ def plan : Plan := ⟨12 * 1024 ^ 2, ⟨5 * 1024 ^ 2, by decide⟩, by decide⟩
 
 def key : S3.Key := ⟨"big", by decide⟩
 
-def flow : Flow := Flow.start key plan (maxAttempts := 2)
+/-- A part's SHA-256 in the model, in base64: of its range. -/
+def partDigest (r : Range) : String := Base64.encode .std (Sha256.hash s!"{r.1}-{r.2}".toUTF8)
+
+def flow : Flow :=
+  { Flow.start key plan (maxAttempts := 2) with
+    digests := (List.range plan.count).map fun i => partDigest (plan.range i) }
 
 def foreign : List Range := [(0, plan.size)]
 
-/-- What S3's client reads for what the model answers. -/
+/-- What S3's client reads for what the model answers. A read is answered as a store that keeps
+the checksum and makes its ETag another way (`code` "checksum"), or as one that keeps no checksum
+and makes S3's ETag. -/
 def toS3 (code : String) : Reply → Option S3.Answer
   | .unknown => none
   | .answer (.created u) => some (.started (toString u))
   | .answer (.stored t) => some (.stored (some t))
   | .answer .completed => some (.completed none)
   | .answer .aborted => some .deleted
-  | .answer (.found vs) => some (.found { size := vs.foldl (fun n r => n + (r.2 - r.1)) 0, etag := some (objectTag vs) })
+  | .answer (.found vs) =>
+    let size := vs.foldl (fun n r => n + (r.2 - r.1)) 0
+    some (.found (if code == "checksum" then
+        { size, etag := some s!"\"opaque-{vs.length}\"", checksum := composite (vs.map partDigest) }
+      else { size, etag := some (objectTag vs) }))
   | .answer .missing => some .missing
   | .answer .gone => some (.refused 404 "NoSuchUpload")
   | .answer .refused => some (.refused (if code == "AccessDenied" then 403 else 500) code)
@@ -249,7 +260,8 @@ def samples (d : Rpc.State Store) : List FIn :=
     | some (.abort _) => .reply call (.answer .aborted) :: .reply call (.answer .gone)
         :: .reply call (.answer .refused) "AccessDenied" :: lost
     | some (.get _) => .reply call (.answer .missing) :: .reply call (.answer .refused) "AccessDenied"
-        :: (foreign :: objects d.server).map (fun o => .reply call (.answer (.found o))) ++ lost
+        :: (foreign :: objects d.server).flatMap (fun o =>
+          [.reply call (.answer (.found o)), .reply call (.answer (.found o)) "checksum"]) ++ lost
     | none => []
 
 abbrev FW := World flowSystem (Rpc.State Store)
@@ -292,6 +304,12 @@ def flowCheck (_ : Unit) :=
           && !w.driver.server.gone.isEmpty,
       .sometimes "unknown, on an object of the plan's size that was there before" fun w =>
         phase w matches .unknown _ && w.driver.server.read.any (·.2 == foreign),
+      .sometimes "done by its HEAD on the parts' checksum, the ETag of another form" fun w =>
+        match phase w with
+        | .done (some e) => w.driver.server.completed.isEmpty && e.startsWith "\"opaque"
+        | _ => false,
+      .sometimes "done by its HEAD on S3's ETag, the store keeping no checksum" fun w =>
+        phase w == .done (some (objectTag plannedObject)) && w.driver.server.completed.isEmpty,
       .sometimes "done by its HEAD, the abort not answered" fun w =>
         phase w matches .done _ && w.driver.server.completed.isEmpty
           && w.driver.server.gone.isEmpty && w.driver.server.aborted.isEmpty,
@@ -362,6 +380,35 @@ def flowTests : List (String × Bool) :=
           answers.all fun a =>
             let run := pre ++ List.replicate flow.bound a
             ((List.range (flow.bound + 1)).any fun k => ((run.take k).foldl Flow.answer flow).next.isNone)),
+      ("multipart flow: checking, done on the parts' checksum whatever the ETag, with AWS's `-3` or without; on S3's ETag without quotes or in capitals; on no other",
+        let sum := composite (plannedObject.map partDigest)
+        let other := composite (foreign.map partDigest)
+        let tagBare := (objectTag plannedObject).replace "\"" ""
+        let doneOn (info : S3.Info) := ({ flow with phase := .checking m }.answer (some (.found info))).phase matches .done _
+        doneOn { size := plan.size, etag := some "\"opaque\"", checksum := sum }
+          && doneOn { size := plan.size, checksum := sum.map (· ++ "-3") }
+          && doneOn { size := plan.size, etag := some tagBare }
+          && doneOn { size := plan.size, etag := some tagBare.toUpper }
+          && !doneOn { size := plan.size, etag := some "\"opaque\"", checksum := other }
+          && !doneOn { size := plan.size, checksum := sum.map (· ++ "-2") }
+          && !doneOn { size := plan.size, etag := some (objectTag foreign) }
+          && doneOn { size := plan.size, checksum := sum }
+          && !({ flow with phase := .checking m, digests := [] }.answer
+              (some (.found { size := plan.size, checksum := composite [] }))).phase matches .done _),
+      ("multipart flow: `checksummed` gives each part's SHA-256 (computed apart, by Python's hashlib), and none when told not to",
+        let body := ByteArray.mk ((Array.range plan.size).map fun i => (i % 251).toUInt8)
+        ((Flow.start key plan).checksummed body).digests
+            == ["FrYy8Rz5UN2mfcTBhKP54Kof+kwYknu4l359qXyiW8o=",
+                "PuejMB4bOfo6YgjcY0+171869U6jY5/2mHH+Z52YevM=",
+                "Mdt+1HCpoP85k4rlYgaa0/cq0Hwrn2VoK9wKohd7S80="]
+          && ((Flow.start key plan (checksums := false)).checksummed body).digests.isEmpty),
+      ("multipart flow: each part is sent with its checksum, the upload begun asking for one, the Complete listing them",
+        flow.op .empty .create == .createUpload key none true
+          && flow.op .empty (.part "7" ⟨2, by decide⟩ 0 0) == .uploadPart key "7" ⟨2, by decide⟩ .empty (some (partDigest (plan.range 1)))
+          && flow.op .empty (.complete "7" m) == .completeUpload key "7" m flow.digests
+          && ({ flow with digests := [] }.op .empty .create) == .createUpload key none false
+          && flow.op .empty .check == .head key true
+          && ({ flow with digests := [] }.op .empty .check) == .head key false),
       ("multipart flow: at the last attempt with no answer, a Complete is aborted, an abort after it is checked, and a check ends unknown",
         [outcomes (.completing "7" m) 1, outcomes (.aborting "7" "why" none) 1,
             outcomes (.aborting "7" "why" (some m)) 1, outcomes (.checking m) 1].map (·.toList.head?)
@@ -462,7 +509,7 @@ def checks : IO (List (String × Bool)) := do
   let b := browserCheck
   return [
     ("multipart flow: against the model, every Complete lists the plan's parts in order, done and failed only when true",
-      f.ok && f.witnesses.length == 15),
+      f.ok && f.witnesses.length == 17),
     ("multipart browser: parts put at once, lost and put again, completed twice: the object is the parts in order",
       b.ok && b.witnesses.length == 3) ]
 

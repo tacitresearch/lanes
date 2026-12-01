@@ -24,7 +24,7 @@ A request the `view` names is a read, as the server answers it: its gate admits 
 answered from the kernel's states at the end of the next batch of work, without entering the
 kernel.
 
-An application whose logic is a handler is run as a core's loop serves it (`Http.serveCores`)
+An application whose logic is a handler is run as a core's loop serves it (`Http.Cores.serveRelay`)
 (`Loopback.handler`): what the gate admits does not enter the kernel, and is answered by the
 relay's steps (`Direct.memory`) on a database in memory, each transaction at once, at the
 loopback's time (`now_ms`).

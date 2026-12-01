@@ -24,7 +24,7 @@ operators' (`route?_default`), and a request is one only at a path configured fo
 (`route?_some`). The metrics page is answered only to a peer `OpsConfig.metricsAccess` allows, by
 default one on a loopback address, however the client wrote its path (`route?_metrics`), and to
 any other as if there were none (`route?_hidden`); liveness and readiness answer every peer
-alike (`route?_peer`). Readiness answers `200` exactly when the runtime has booted and the server is
+alike (`route?_peer`). Readiness answers `200` exactly when the server is
 not stopping (`answer_ready`). A request id taken from a client is bounded and has only letters,
 digits and `-._` (`RequestId.accept?_eq_some`), and so does one made (`RequestId.accept?_ofBytes`);
 a response carries exactly one (`header_tag`). A line of the access log is a log record
@@ -225,13 +225,20 @@ theorem route?_peer {c : OpsConfig} {peer : Option Ip.Addr} {r : Request} {e : E
       exact h
 
 structure Health where
-  /-- The runtime has booted and handed over what booting put out. -/
-  recovered : Bool
   /-- The server is draining or stopping. -/
   stopping : Bool
 
 def Health.ready (h : Health) : Bool :=
-  h.recovered && !h.stopping
+  !h.stopping
+
+/-- The line a server writes to standard error as it starts: its loops, whether its calls go
+through hot rows, and why its store's calls run on offload threads, if they do. Operators and
+scripts read it, so its wording stays. -/
+def startNotice (cores : Nat) (hot : Bool) (offloaded : Option String) : String :=
+  let rows := if hot then ", with hot rows" else ""
+  match offloaded with
+  | none => s!"lanes: serving on {cores} loops{rows}"
+  | some why => s!"lanes: serving on {cores} loops{rows}, the store's calls on offload threads: {why}"
 
 def answer (e : Endpoint) (health : Health) (metrics : String) : Response :=
   match e with
@@ -240,14 +247,12 @@ def answer (e : Endpoint) (health : Health) (metrics : String) : Response :=
   | .live => .text "ok\n"
   | .ready => if health.ready then .text "ready\n" else .text "not ready\n" 503
 
-/-- Readiness answers `200` exactly when the runtime has booted and the server is not stopping;
-otherwise `503`. -/
+/-- Readiness answers `200` exactly when the server is not stopping; otherwise `503`. -/
 theorem answer_ready (health : Health) (metrics : String) :
-    ((answer .ready health metrics).status = 200 ↔
-      health.recovered = true ∧ health.stopping = false) ∧
+    ((answer .ready health metrics).status = 200 ↔ health.stopping = false) ∧
     ((answer .ready health metrics).status = 503 ↔ ¬health.ready = true) := by
-  cases hr : health.recovered <;> cases hs : health.stopping <;>
-    simp [answer, Health.ready, hr, hs, Response.text, Response.ofText]
+  cases hs : health.stopping <;>
+    simp [answer, Health.ready, hs, Response.text, Response.ofText]
 
 /-! ## Counts -/
 
@@ -349,7 +354,6 @@ end Stats
 structure Gauges where
   connections : Nat
   inflight : Nat
-  inbox : Nat
   ready : Bool
 
 def families {bounds : List Nat} (s : Stats bounds) (g : Gauges) : List Metrics.Family :=
@@ -370,8 +374,6 @@ def families {bounds : List Nat} (s : Stats bounds) (g : Gauges) : List Metrics.
     { name := "lanes_http_requests_refused_total"
       help := "Requests a connection refused before any system saw them, by status."
       series := .counter (s.refusals.map fun (status, n) => ([("status", toString status)], n)) },
-    { name := "lanes_runtime_inbox_depth", help := "Inputs accepted that their actor has not taken."
-      series := .gauge [([], g.inbox)] },
     { name := "lanes_ready", help := "1 when readiness answers 200."
       series := .gauge [([], if g.ready then 1 else 0)] } ]
 

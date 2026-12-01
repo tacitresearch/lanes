@@ -11,7 +11,7 @@ public import Lanes.Web.Http.Direct
 /-!
 # The relay off the runtime is the relay in the system
 
-`Http.serveCores` runs no runtime: the core that put a request before its gate makes the
+`Http.Cores.serveRelay` runs no runtime: the core that put a request before its gate makes the
 relay's step (`Lanes.Web.Http.Direct`). This file proves that nothing is lost by it.
 
 `Direct.World` is what one core runs, as a transition system: the front's state, the relay's
@@ -635,7 +635,7 @@ theorem World.refines {events : List (World.Event Q A)} {w : World Q A}
       · rw [List.filterMap_append, hvis₁, hvis₂, List.filterMap_cons]
         cases World.Event.visible ev <;> rfl
 
-/-- A loop's part of a store's record is the part of the relay behind the gate on tasks. -/
+/-- A loop's part of a store's record is the part of the relay behind the gate in `Http.fronted`. -/
 theorem World.record_refines {events : List (World.Event Q A)} {w : World Q A}
     (hrun : ({} : World Q A).run bridge config events = some w) :
     ∃ (events' : List (Lanes.Event (frontedSig (Relay.sig Q A)))) (c : SysState _),

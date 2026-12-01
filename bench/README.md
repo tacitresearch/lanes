@@ -20,11 +20,11 @@ through the workflow.
 - `std`: `Std.Http.Server` with its default configuration, which closes a connection after 100
   requests (`StdHello.lean`).
 - `std-unlimited`: `std` with no limit of requests per connection.
-- `lanes`: `Lanes.Http.serve` with one actor (`Server.system`) that answers each request, on
-  one worker (`LanesHello.lean`).
-- `lanes-handler`: `Http.serveCalls` on `Postgres.Database` with a handler whose transaction has no operation
+- `lanes`: `Lanes.Http.App.actors` with one actor (`Server.system`) that answers each
+  request, on one loop (`LanesHello.lean`).
+- `lanes-handler`: `Http.App.store` on `Postgres.Database` with a handler whose transaction has no operation
   (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
-  loops (`Http.serveCores`), `CORES` of them.
+  loops (`Http.Cores.serveRelay`), `CORES` of them.
 - `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
   thread for every request, on `OFFLOAD` threads (1, the default, or as many as the cores when 0): the
   cost of work in IO before a request. On the bench machine (64 CPUs, 32 cores for the server),
@@ -40,20 +40,17 @@ through the workflow.
     256 connections.
   - 32 threads cost 420 µs of CPU and 48 context switches a request at 16 connections: idle
     threads contend for the queue. 1 thread costs 50 µs and 2.5 switches.
-- `lanes-io`: `lanes` with its connections on `IO_THREADS` threads of the server's own
-  (`ServerConfig.ioThreads`).
-- `lanes-par`: `lanes` on `WORKERS` workers (`Runtime.Config.workers`). It has one actor, so it
-  measures what running on several threads costs.
-- `lanes-io-par`: both.
-- `lanes-many`: `K` (64) counters, request `n` to counter `n % K` (`LanesMany.lean`).
-- `lanes-many-par`: `lanes-many` on `WORKERS` workers.
+- `lanes-par`: `lanes` on `CORES` loops. It has one actor, so it measures what spreading
+  connections over loops costs when every request crosses to one core.
+- `lanes-many`: `K` (64) counters, request `n` to counter `n % K` (`LanesMany.lean`), on one loop.
+- `lanes-many-par`: `lanes-many` on `CORES` loops.
 - `lanes-heavy`: `lanes-many` with `SPIN` (20,000) rounds of hashing in each step, about 20 µs.
-- `lanes-heavy-par`: `lanes-heavy` on `WORKERS` workers.
+- `lanes-heavy-par`: `lanes-heavy` on `CORES` loops.
 
 The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
 `run.sh` runs them when they are named, and starts a PostgreSQL for them.
 
-- `lanes-db-read`: `Http.serveCalls`, on loops (`CORES` of them), and one `get` of
+- `lanes-db-read`: `Http.App.store`, on loops (`CORES` of them), and one `get` of
   the connection's own row (`LanesDb.lean`).
 - `lanes-db-write`: a `get` and an `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
@@ -86,12 +83,11 @@ What the database servers share:
 
 What the Lanes servers are given:
 
-- `IO_THREADS` and `WORKERS` are a quarter of a process's Lean threads each by default, 8 and 8
-  on the warm machine. `servers.sh` reads them, `K` and `SPIN` from the environment.
-- Every Lanes server but `lanes-io` and `lanes-io-par` sets `ServerConfig.ioThreads` to 0. Its
-  default is 4.
+- `CORES` is 0 by default, as many loops as the process has CPUs. `servers.sh` reads it, `K`
+  and `SPIN` from the environment.
 - The database application has no `queries`, no `counts` and no access log (`LanesDb.lean`).
-- `lanes*` run whatever `Lanes.Http.serve` is on the commit measured.
+- `lanes*` run whatever `Lanes.Http.serve` is on the commit
+  measured.
 
 `<server>-x<N>` is N processes of a server, for any server: `lanes-x4`, `lanes-db-read-x16`.
 
@@ -120,7 +116,7 @@ Each request adds one to a key's counter and answers its new value, at `SERIALIZ
   `SERIALIZABLE` by the role's `default_transaction_isolation`; a reply that says another
   isolation fails the request. `inclane` is it in a lane, `incbatchN` with batches.
 - `go`, `golaneN`, `goinc`, `goincbatchN`: the same in Go, a lane batching by merging.
-- `hot`, `hotbatchN`, `hotmergeN`: the library's hot rows (`Http.serveHotRows`, issue #545) on
+- `hot`, `hotbatchN`, `hotmergeN`: the library's hot rows (`Http.startHot`, issue #545) on
   loops, `CORES` of them, each key on the core its hash names. `hot` runs one call at a time a
   key; `hotbatchN` up to N queued calls in one transaction, each in turn; `hotmergeN` merges them
   into one `get` and one `upsert` (`HotCount.merge`, proved sound in `bench/HotCountProofs.lean`).
@@ -175,7 +171,7 @@ user other than root):
 mkdir -p bench/.lake && ln -sfn ../../.lake/packages bench/.lake/packages   # once: the repository's packages
 bench/run.sh                                          # the hello-world servers, about 20 minutes
 RUNS=1 SECONDS_EACH=2 bench/run.sh go std lanes       # a quick look at some servers
-SERVER_CPUS=0-7 LOAD_CPUS=8-15 CONNS="16" bench/run.sh lanes-io
+SERVER_CPUS=0-7 LOAD_CPUS=8-15 CONNS="16" bench/run.sh lanes-par
 bench/run.sh go lanes go-db-write lanes-db-write      # database servers run when named
 ```
 
@@ -221,7 +217,7 @@ jobs. On `ubuntu-latest` (4 vCPUs) the workflow runs, but its numbers are no res
 - 64 clients each keep one request outstanding to one of 64 counters, closed loop.
 - Each step costs what the workload draws: all 2 µs; 1 in 50 at 500 µs; 1 in 5 at 50 µs; all
   50 µs.
-- It compares the runtime on one worker (`serial`) with it on `WORKERS` (`free`), and two
+- It compares the runtime on one core (`serial`) with it on `WORKERS` cores (`cores`), and two
   prototypes with no runtime around them as bounds, taking turns, `RUNS` times.
 - It prints the median p50, p99, p99 of the cheap steps and answers a second, each with its
   spread, and writes `results/<date>-<commit>-mixed.md`.
@@ -457,10 +453,9 @@ on 32. `IO_THREADS` is 8. Requests a second at 1 / 16 / 64 connections, and CPU 
 | `lanes` | 10,518 / 34,223 / 37,177 | 85 |
 | `lanes-io` | 13,719 / 42,482 / 45,088 | 60 |
 
-- The run is of the scheduler that ran actors in waves. IO threads have no run on the
-  free-running scheduler.
-- `lanes-par`, `lanes-io-par`, `lanes-many*` and `lanes-heavy*` have no run on the free-running
-  scheduler.
+- The run is of the scheduler that ran actors in waves, on the task-based server, which is
+  deleted. `lanes-io` was its connections on threads of the server's own.
+- `lanes` on loops, `lanes-par`, `lanes-many*` and `lanes-heavy*` have no run.
 
 ### In Go, two round trips fewer double the reads a second
 
@@ -611,7 +606,7 @@ failed at 256, and p99 at 256. Run 46401527432, at commit 83ee55fc5, gave the sa
 ### What has no result
 
 - `lanes-db-contend` and `go-db-contend` on the driver as it is.
-- The servers on several workers on the free-running scheduler.
+- The hello-world servers on loops.
 - A round trip's cost with no runtime behind the gate, and on the warm machine.
 - `benchMixed`.
 

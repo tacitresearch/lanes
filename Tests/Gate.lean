@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 
 /-!
-Model checks of `Http.served`, the system `Http.serve` runs, in front of a one-actor echo
+Model checks of `Http.served`, the system `Http.App.actors` runs, in front of a one-actor echo
 service. Timers may fire at any moment in the model, so every race between a response and its
 deadline is explored.
 -/

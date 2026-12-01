@@ -5,19 +5,17 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.Direct
-public import Lanes.Web.IO.Server
+public import Lanes.Web.IO.Cores
 public import Lanes.Web.Store
 
 /-!
 Serving over HTTP with a store behind (`Http.WebStore`), and the IO a store's driver shares:
 its counts, and its calls as an adapter of a runtime. Nothing here decides anything (rule 3.9).
 
-- `serveProgram` starts an application's program on the store `main` chose and serves it with
-  `serveCalls`.
-- `serveCalls` serves a program's calls on loops, a core each (`Http.serveCores`): by the
-  store's driver (`Loops.backend`) when the store allows it (`WebStore.loops`), else each call
-  on an offload thread (`Cores.offloaded`). A request's `arrive` runs off its core's thread. It
-  says on standard error which.
+- `start` starts an application's program on the store `main` chose (`Started`), and
+  `App.store` serves its calls on loops, a core each (`Http.Cores.serveCalls`): by the store's
+  driver (`Loops.backend`) when the store allows it (`WebStore.loops`), else each call on an
+  offload thread (`Cores.offloaded`).
 - `Calls.handler` runs a system's calls to a store, as the adapter of `Lanes/Db/Model.lean`'s
   port.
 - `Counts` is where a driver counts its calls (`Lanes/Db/Counts.lean`), read for the server's
@@ -96,47 +94,58 @@ def Cores.offloaded {Q A : Type} (call : Q → Async (Db.Result A)) : Cores.Back
     wakeAt := pure none
     stop := pure () }
 
+/-- A program started on a store: its calls, which a jobs worker may share, the store's counts, and
+how the store serves them on loops. `start` and `startHot` make one. -/
+structure Started {Q A : Type} [DecidableEq Q] [DecidableEq A] (p : Db.Program Q A) where
+  calls : Db.Calls p
+  /-- The store's counts of the program's calls, for the metrics page. -/
+  metrics : BaseIO (List Metrics.Family)
+  /-- Serve the program's calls on loops, behind the gate `bridge` reads. -/
+  serve : Bridge (Db.Relay.sig Q A) → ServerConfig → IO Running
+
 /-- Serve a program's calls behind the gate on loops, on as many cores as `Cores.count` gives and
 the store's `cores_max` allows: by the store's driver when it allows it (`loops`), else on
-offload threads (`Cores.offloaded`). It says on standard error which, and why. The metrics page
-shows `metrics` after what `config` gives it. -/
-def serveCalls {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Db.Relay.sig Q A))
-    {p : Db.Program Q A} (calls : Db.Calls p) (loops : Except String (Loops p))
-    (config : ServerConfig := {})
-    (arrive : Option (Request → IO (Except Response Request)) := none)
-    (metrics : BaseIO (List Metrics.Family) := pure []) : Async Running := do
-  let given := config.ops.metrics
-  let config := { config with ops := { config.ops with metrics := return (← given) ++ (← metrics) } }
-  let (l, why) := match loops with
-    | .ok l => (l, none)
-    | .error why => ({ backend := Cores.offloaded calls.call }, some why)
+offload threads (`Cores.offloaded`). -/
+def Cores.serveCalls {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
+    (calls : Db.Calls p) (loops : Except String (Loops p)) (bridge : Bridge (Db.Relay.sig Q A))
+    (config : ServerConfig) : IO Running := do
   let count ← Cores.count config
-  let cores := match l.cores_max with
-    | some most => min count most
-    | none => count
-  match why with
-  | none =>
-    let running ← serveCores bridge l.backend { config with cores } arrive
-    IO.eprintln s!"lanes: serving on {cores} loops"
-    return running
-  | some why =>
-    let running ← serveCores bridge l.backend (Cores.offloadedConfig { config with cores }) arrive
-    IO.eprintln s!"lanes: serving on {cores} loops, the store's calls on offload threads: {why}"
+  match loops with
+  | .ok l =>
+    let cores := match l.cores_max with
+      | some most => min count most
+      | none => count
+    Cores.serveRelay bridge l.backend { config with cores }
+  | .error why =>
+    let running ← Cores.serveRelay bridge (Cores.offloaded calls.call)
+      (Cores.offloadedConfig { config with cores := count })
     return running.offloadedFor why
 
-/-- Start `program` on the store `main` chose and serve its calls (`serveCalls`), with the
-store's counts on the metrics page; or the problems that stop it, which `Db.Store.start`
-gives. A store whose lifetime is the process says so on standard error. -/
-def serveProgram {S : Type} [WebStore S] {Q A : Type} [DecidableEq Q] [DecidableEq A]
-    (bridge : Bridge (Db.Relay.sig Q A)) (store : S) (program : Db.Program Q A)
-    (config : ServerConfig := {})
-    (arrive : Option (Request → IO (Except Response Request)) := none) :
-    Async (Except (List String) Running) := do
+/-- Start `program` on the store `main` chose; or the problems that stop it, which
+`Db.Store.start` gives: tables not as declared, a migration that failed. A store whose lifetime
+is the process says so on standard error. -/
+def start {S : Type} [WebStore S] {Q A : Type} [DecidableEq Q] [DecidableEq A] (store : S)
+    (program : Db.Program Q A) : Async (Except (List String) (Started program)) := do
   match ← Db.Store.start store program with
   | .error problems => return .error problems
   | .ok calls =>
     if let some notice := (Db.Store.lifetime store).notice then IO.eprintln notice
-    return .ok (← serveCalls bridge calls (WebStore.loops store program) config arrive
-      (WebStore.metrics store))
+    return .ok { calls, metrics := WebStore.metrics store
+                 serve := Cores.serveCalls calls (WebStore.loops store program) }
+
+/-- The options of a program served over a store (`App.store`). -/
+structure App.Store where
+  /-- Families shown on the metrics page after the store's counts. -/
+  metrics : BaseIO (List Metrics.Family) := pure []
+
+/-- A program over a store, started first (`start`, `startHot`), its calls served on loops behind
+the gate `bridge` reads: by the store's driver when it allows it, else on offload threads. The
+metrics page shows the store's counts, then `opts.metrics`. -/
+def App.store {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
+    (started : Started p) (bridge : Bridge (Db.Relay.sig Q A)) (opts : App.Store := {}) : App where
+  run config :=
+    let given := config.ops.metrics
+    started.serve bridge { config with
+      ops := { config.ops with metrics := return (← given) ++ (← started.metrics) ++ (← opts.metrics) } }
 
 end Lanes.Http

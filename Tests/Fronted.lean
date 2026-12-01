@@ -314,45 +314,13 @@ open Std Std.Async
 
 /-! The desk behind a front, over a socket. -/
 
-/-- The handler of the desk's memos holds up the worker that stepped the desk, and so the desk,
-so a request waits in the inbox, which has room for one, and the next finds it full. The first
-request's answer is handed over before its memo, so it is answered before the desk is held up. -/
-def busyTest : Async (List (String × Bool)) := do
-  let entered : IO.Promise Unit ← IO.Promise.new
-  let release : IO.Promise Unit ← IO.Promise.new
-  let server ← serveFronted (Server.system desk) bridge { port := 0 } { inboxCapacity := 1 }
-    fun _ => do
-      entered.resolve ()
-      discard <| await release.result?
-  let some port := server.port | return [("fronted: the server reports its port", false)]
-  let first ← IO.Promise.new
-  background do first.resolve (← Tests.Web.fetch port "/")
-  discard <| await entered.result?
-  let second ← IO.Promise.new
-  background do second.resolve (← Tests.Web.fetch port "/")
-  let mut held := 0
-  for _ in [0:200] do
-    held ← server.inFlight
-    if held == 1 then break
-    Async.sleep 10
-  let third ← Tests.Web.fetch port "/"
-  let during ← server.inFlight
-  release.resolve ()
-  let answers := [← await first, ← await second]
-  let after ← server.inFlight
-  server.stop
-  return [
-    ("fronted: a request that finds the inbox full is answered 503 at once",
-      held == 1 && third.startsWith "HTTP/1.1 503"),
-    ("fronted: it is not in flight, and the one that was is answered when the desk goes on",
-      during == 1 && answers.all (·.startsWith "HTTP/1.1 200") && after == 0) ]
-
 /-- An output of the desk that is no response, a memo, comes to the caller. -/
 def memoTest : Async (List (String × Bool)) := do
   let memos ← IO.mkRef #[]
-  let server ← serveFronted (Server.system desk) bridge { port := 0 } {} fun
+  let server ← Http.serve (.actors (Server.system desk) bridge { onOutput := fun
       | .memo n => memos.modify (·.push n)
-      | .reply _ => pure ()
+      | .reply _ => pure () })
+      { port := 0 }
   let some port := server.port | return [("fronted: the server reports its port", false)]
   let answer ← Tests.Web.fetch port "/"
   let mut seen := #[]

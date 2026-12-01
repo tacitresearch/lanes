@@ -17,14 +17,14 @@ faster than anyone can review it, so a program is built from pieces small enough
 
 A Lanes program is a functional core in an imperative shell.
 
-**The functional core decides.** Most of a program is plain functions: parsing, rules,
+**1. The functional core decides.** Most of a program is plain functions: parsing, rules,
 rendering, deciding what an input means. They are tested with `#eval` and proved directly. Where
 a program has to remember something, a thin step wraps them: state and an input in, a new state
 and a list of effects out. A step never waits, locks or performs IO, so it can be run as a
 function in a test, explored by the model checker and proved, and the code that runs is the code
 that was checked.
 
-**The imperative shell does the IO.** An inbound adapter turns bytes into a typed input once, at
+**2. The imperative shell does the IO.** An inbound adapter turns bytes into a typed input once, at
 the edge. An outbound adapter performs an effect, with an id and a deadline, and its answer comes
 back as an input. The only other IO is `main` at startup and the `arrive` hook before a request
 reaches its step. Both are kept small, because nothing checks them as it checks a step.
@@ -46,7 +46,7 @@ reaches its step. Both are kept small, because nothing checks them as it checks 
      └─────────────────────────────────────┘
 ```
 
-**State is in memory or durable.**
+**3. State is in memory or durable.**
 
 - **In-memory state uses actors**: connections, who is in a room, timers, caches. Each actor
   holds its own state and handles one message at a time. It is lost on a restart.
@@ -56,7 +56,7 @@ reaches its step. Both are kept small, because nothing checks them as it checks 
 
 A rule that spans pieces of state keeps them on the same side, so one step can keep it.
 
-**How effects get out.** An actor's effects go to the shell immediately. A transaction's wait
+**4. How effects get out.** An actor's effects go to the shell immediately. A transaction's wait
 for its commit: they are written in the same commit and handed to the shell after it, as one of
 two kinds.
 
@@ -66,7 +66,16 @@ two kinds.
   that missed some catches up from the last one it saw.
 
 An actor that needs durable state asks for a transaction as an effect, and the answer comes back
-as a message. `docs/ARCHITECTURE.md` has the model in full.
+as a message.
+
+**5. What you write, and what the library does.**
+
+- **You write** plain functions; actor steps and transactions; the jobs a transaction writes, and
+  what performs each kind.
+- **The library** runs the job worker and its retries, delivers broadcasts, serves on one loop a
+  core, and provides every adapter.
+
+`docs/ARCHITECTURE.md` has the model in full.
 
 ### Writing code for Lanes
 
@@ -135,9 +144,8 @@ Every claim, with its theorem, check or test and its limits, is one line of `doc
 In short:
 
 - **Proved**, each theorem with an axiom gate in `Tests/Axioms/`:
-  - every run of the spec of the loops a core (`Cores.refines`) and of the task-based
-    scheduler, and of the one-threaded kernel that tests and `Http.Loopback` run, is a run of
-    the semantics;
+  - every run of the spec of the loops a core (`Cores.refines`), and of the one-threaded
+    kernel that tests and `Http.Loopback` run, is a run of the semantics;
   - a complete pass of the model checker means the property holds in every reachable state of
     the instance;
   - the memory store meets the store's contract (`Memory.keeps`); PostgreSQL and SQLite are
@@ -150,7 +158,7 @@ In short:
 - **Tested**: parsers and models of services against reference implementations and recorded
   runs (`oracles/README.md`); servers stopped with requests in flight; and, nightly, generated
   mutants of the code that claims rest on, each of which must break a theorem or a test.
-- **Trusted**: the IO and the bound C, about 11,000 lines as `lake exe lanes stats` prints it, and
+- **Trusted**: the IO and the bound C, about 10,000 lines as `lake exe lanes stats` prints it, and
   PostgreSQL and SQLite as their models say.
   `TRUSTED.md` lists each file with why it is trusted and how it is checked.
 
@@ -201,7 +209,9 @@ The app is a counter kept in a store, with a limit it never passes:
   that every count is within the limit.
 - `<Name>/Proofs.lean`: the proof that every transaction keeps the invariant.
 - `Check.lean`: a model check beside the store's model, and the search for a counterexample.
-- `<Name>/Web.lean` and `Main.lean`: the page and the server.
+- `<Name>/Web.lean` and `Main.lean`: the page and the server. The program starts on the store
+  `main` chose (`Http.start`), which reports a store's refusal, and `Http.serve (.store started
+  bridge)` serves it. An app whose state is actors serves `.actors system bridge` the same way.
 - `migrations/`: its tables in SQL, and the start refuses tables other than these.
 
 Now break it. In `<Name>/Counter.lean`, change `if c.value.toInt.toNat < config.limit then` to
@@ -242,8 +252,7 @@ What to import:
 
 ## Status
 
-Preview: 0.0.2, to try the shape. The API will change, and the redesign is not finished: the
-task-based server is still there for what has not moved to the loops (above). What is missing
+Preview: 0.0.2, to try the shape. The API will change. What is missing
 and can be fixed is in the issues labelled
 `known-limit`; the limits the design accepts are in `docs/CLAIMS.md`, with each area.
 

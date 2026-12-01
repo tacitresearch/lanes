@@ -651,8 +651,8 @@ def live : Async (List (String × Bool)) := do
             p.client origin "bare")]
         ++ (discovered.map fun d => (d.provider "found", p.client origin "found")).toList
       secure := false, http := { timeout_ms := 5000 } }
-    let app ← serve (Server.system Tests.Web.mute) appBridge { port := 0 }
-      (arrive := some signIn.arrive)
+    let app ← Http.serve (.actors (Server.system Tests.Web.mute) appBridge)
+        { port := 0, arrive := some signIn.arrive }
     let some appPort := app.port | return [("oauth: the application listens", false)]
     try
       let (good, query, binding) ← flow appPort p "id" .good
@@ -687,8 +687,8 @@ def live : Async (List (String × Bool)) := do
       let lateIn ← SignIn.start {
         providers := [({ p.userApi "late" with token := p.at "slow/api/token" }, p.client origin "late")]
         settings := { ttl_ms := 2000 }, secure := false, http := { timeout_ms := 5000 } }
-      let lateApp ← serve (Server.system Tests.Web.mute) appBridge { port := 0 }
-        (arrive := some lateIn.arrive)
+      let lateApp ← Http.serve (.actors (Server.system Tests.Web.mute) appBridge)
+          { port := 0, arrive := some lateIn.arrive }
       let late ← Testing.OAuth.signIn (← Browser.new (lateApp.port.getD 0) origin) p "late"
         { subject := "42", login := "octo" }
       lateApp.stop
@@ -696,8 +696,8 @@ def live : Async (List (String × Bool)) := do
         [({ p.oidc "id" with token := "ftp://id.example/token" }, p.client origin "id")] }).toBaseIO
       let secureIn ← SignIn.start {
         providers := [(p.oidc "id", p.client origin "id")], http := { timeout_ms := 5000 } }
-      let secureApp ← serve (Server.system Tests.Web.mute) appBridge { port := 0 }
-        (arrive := some secureIn.arrive)
+      let secureApp ← Http.serve (.actors (Server.system Tests.Web.mute) appBridge)
+          { port := 0, arrive := some secureIn.arrive }
       let secureB ← Browser.new (secureApp.port.getD 0) origin (secure := true)
       let secureGood ← Testing.OAuth.signIn secureB p "id" user
       let secureTicket ← secureB.cookie "__Host-lanes-sign-in"

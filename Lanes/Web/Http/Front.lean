@@ -19,7 +19,7 @@ is behind it; its outputs are responses and the inputs it passes on. Its decisio
 passes on is an input of `sys`, and an output of `sys` that the bridge reads as a response goes
 to the gate. Every other output of `sys` is an output of `fronted sys`, and `sys` still takes
 inputs that do not come through the gate. `served sys bridge` is `fronted sys` with
-requests in, responses out, and nothing else in or out: what `Http.serve` does, which runs the
+requests in, responses out, and nothing else in or out: what `Http.App.actors` does, which runs the
 gate before the runtime (`Lanes.Web.Http.Admit`) and is proved to be this
 (`Lanes.Web.Http.AdmitSound`).
 

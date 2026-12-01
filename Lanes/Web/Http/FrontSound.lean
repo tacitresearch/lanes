@@ -13,7 +13,7 @@ public import Lanes.Web.Http.Front
 `fronted sys` answers no request more often than it arrived (`fronted_answered_le_arrived`)
 and keeps the deadline of every waiting request armed (`fronted_deadlines_armed`), for every
 system behind the gate, and both proofs look at the gate alone. Both carry to `served sys`, the
-system `Http.serve` runs, through its hidden inputs and outputs (`served_answered_le_arrived`,
+system `Http.App.actors` runs, through its hidden inputs and outputs (`served_answered_le_arrived`,
 `served_deadlines_armed`).
 
 The second is an invariant of the gate's state, so `System.Invariant.join_left` carries it
@@ -621,7 +621,7 @@ theorem fronted_answered_nodup (henv : (env.link none (.inl ())).duplicating = f
 
 end Fronted
 
-/-! From `fronted sys` to `served sys`, the system `Http.serve` runs. -/
+/-! From `fronted sys` to `served sys`, the system `Http.App.actors` runs. -/
 
 section Served
 

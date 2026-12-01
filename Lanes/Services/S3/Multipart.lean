@@ -6,6 +6,8 @@ module
 
 public import Lanes.Services.S3.Basic
 public import Lanes.Lib.Crypto.Md5
+public import Lanes.Lib.Crypto.Sha256
+public import Lanes.Lib.Encoding.Base64
 
 /-!
 A multipart upload, for an object too large for one request or one that should survive a part
@@ -128,9 +130,12 @@ theorem range_last (p : Plan) : (p.range 0).1 = 0 ∧ (p.range (p.count - 1)).2 
 
 end Plan
 
+-- Stores differ in whether an ETag is quoted and in the case of its hex.
+def bareEtag (etag : String) : String := (etag.replace "\"" "").toLower
+
 -- S3's ETag of a multipart object is the MD5 of its parts' MD5s, then `-` and their number.
 def etagOf (m : Manifest) : Option String := do
-  let digests ← m.val.mapM fun (_, etag) => Bytes.unhex? (etag.replace "\"" "")
+  let digests ← m.val.mapM fun (_, etag) => Bytes.unhex? (bareEtag etag)
   return "\"" ++ Bytes.hex (Md5.hash (digests.foldl (· ++ ·) .empty)) ++ "-"
     ++ toString m.val.length ++ "\""
 
@@ -170,9 +175,36 @@ structure Flow where
   phase : Phase := .creating
   /-- Of the call now due, how many were made. -/
   attempts : Nat := 0
+  /-- Each part's SHA-256 in base64, in order, sent with it; none sends no checksum. -/
+  digests : List String := []
+  /-- Whether `checksummed` fills `digests`: `false` for a store that refuses `x-amz-checksum-*`. -/
+  checksums : Bool := true
   deriving DecidableEq, Repr, Hashable
 
+-- A multipart object's SHA-256 on S3 is the SHA-256 of its parts' digests, then `-` and their number.
+def composite (digests : List String) : Option String := do
+  if digests.isEmpty then none
+  let raw ← digests.mapM fun d => Base64.decode .std d
+  return Base64.encode .std (Sha256.hash (raw.foldl (· ++ ·) .empty))
+
 namespace Flow
+
+def checksummed (f : Flow) (body : ByteArray) : Flow :=
+  if f.checksums then
+    { f with digests := (List.range f.plan.count).map fun i =>
+        let (first, stop) := f.plan.range i
+        Base64.encode .std (Sha256.hash (body.extract first stop)) }
+  else f
+
+def confirms (f : Flow) (m : Manifest) (info : Info) : Bool :=
+  let byChecksum := match info.checksum, composite f.digests with
+    | some c, some d => f.digests.length == m.val.length
+        && (c == d || c == d ++ "-" ++ toString f.digests.length)
+    | some _, none | none, _ => false
+  let byEtag := match info.etag, etagOf m with
+    | some e, some t => bareEtag e == bareEtag t
+    | some _, none | none, _ => false
+  byChecksum || byEtag
 
 def next (f : Flow) : Option Step :=
   match f.phase with
@@ -187,11 +219,11 @@ def next (f : Flow) : Option Step :=
   | .done _ | .failed _ | .unknown _ => none
 
 def op (f : Flow) (body : ByteArray) : Step → Op
-  | .create => .createUpload f.key f.contentType
-  | .part id n first stop => .uploadPart f.key id n (body.extract first stop)
-  | .complete id m => .completeUpload f.key id m
+  | .create => .createUpload f.key f.contentType (!f.digests.isEmpty)
+  | .part id n first stop => .uploadPart f.key id n (body.extract first stop) f.digests[n.val - 1]?
+  | .complete id m => .completeUpload f.key id m f.digests
   | .abort id => .abortUpload f.key id
-  | .check => .head f.key
+  | .check => .head f.key (!f.digests.isEmpty)
 
 /-- The call now due failed: made again, or given up on, to `otherwise`. -/
 def retry (f : Flow) (otherwise : Phase) : Flow :=
@@ -252,8 +284,8 @@ def onComplete (f : Flow) (id : String) (m : Manifest) : Option Answer → Flow
 
 def onCheck (f : Flow) (m : Manifest) : Option Answer → Flow
   | some (.found info) =>
-    f.moveTo (if info.etag.isSome && info.etag == etagOf m then .done info.etag
-      else .unknown "a Complete was sent, and the object there has another ETag")
+    f.moveTo (if f.confirms m info then .done info.etag
+      else .unknown "a Complete was sent, and the object there is another")
   | some .missing => f.moveTo (.unknown "a Complete was sent, and no object is there")
   | some (.refused status code) =>
     if transient (.refused status code) then f.retry (.unknown "the object could not be checked")
@@ -295,8 +327,8 @@ def answer (f : Flow) (a : Option Answer) : Flow :=
 
 /-- An upload of `size` bytes to `key`, cut as `Plan.auto` cuts it. -/
 def start (key : Key) (plan : Plan) (contentType : Option String := none)
-    (maxAttempts : Nat := 3) : Flow :=
-  { key, plan, contentType, maxAttempts }
+    (maxAttempts : Nat := 3) (checksums : Bool := true) : Flow :=
+  { key, plan, contentType, maxAttempts, checksums }
 
 /-- How many calls the flow makes at most: each part, the create, the complete, a check and an
 abort, each up to `maxAttempts` times. -/
@@ -304,8 +336,8 @@ def bound (f : Flow) : Nat := (f.plan.count + 4) * max 1 f.maxAttempts
 
 def Completed (f : Flow) (a : Option Answer) (etag : Option String) : Prop :=
   (∃ id m, f.phase = .completing id m ∧ a = some (.completed etag))
-    ∨ ∃ m info tag, f.phase = .checking m ∧ a = some (.found info) ∧ etagOf m = some tag
-      ∧ info.etag = some tag ∧ etag = some tag
+    ∨ ∃ m info, f.phase = .checking m ∧ a = some (.found info) ∧ f.confirms m info = true
+      ∧ etag = info.etag
 
 /-- A Complete that may take effect has been sent, or is the call now due. -/
 def _root_.Lanes.S3.Multipart.Phase.sent : Phase → Bool
@@ -329,11 +361,6 @@ local macro "phases " h:ident : tactic => `(tactic| (
 theorem answer_done {f : Flow} {a : Option Answer} {etag : Option String}
     (h : (f.answer a).phase = .done etag) : f.phase = .done etag ∨ Completed f a etag := by
   phases h
-  rename_i m hp _ info hc
-  simp only [Bool.and_eq_true, Option.isSome_iff_exists, beq_iff_eq] at hc
-  obtain ⟨⟨tag, ht⟩, he⟩ := hc
-  simp only [moveTo, Phase.done.injEq] at h
-  exact .inr (.inr ⟨m, info, tag, hp, rfl, by rw [← he, ht], ht, by rw [← h, ht]⟩)
 
 /-- The flow asks `HEAD` only after a Complete of that manifest, or an abort that carries it. -/
 theorem checking_sent {f : Flow} {a : Option Answer} {m : Manifest}
@@ -375,6 +402,11 @@ theorem answer_unsent {f : Flow} {a : Option Answer} (h : f.phase.sent = false)
       | exact ⟨_, _, rfl⟩
       | simp_all [moveTo, Phase.sent]
 
+/-- A `HEAD` that finds the object a Complete of the manifest makes ends the check `done`. -/
+theorem check_confirmed {f : Flow} {m : Manifest} {info : Info} (hp : f.phase = .checking m)
+    (hc : f.confirms m info = true) : (f.answer (some (.found info))).phase = .done info.etag := by
+  simp [answer, onCheck, moveTo, hp, hc]
+
 /-- The flow makes a call again only when it had no answer, or one that may pass. -/
 theorem again_transient {f : Flow} {a : Option Answer} (h : (f.answer a).attempts = f.attempts + 1) :
     a = none ∨ ∃ a', a = some a' ∧ transient a' = true := by
@@ -389,8 +421,8 @@ theorem final_moves {f : Flow} {a : Answer} (hn : f.next ≠ none) (ht : transie
   all_goals subst hg
   all_goals simp_all [transient, next, moveTo]
 
-/-- A run that ends `done` had a Complete answered `completed`, or a `HEAD` that answered the
-ETag a Complete of its manifest gives. -/
+/-- A run that ends `done` had a Complete answered `completed`, or a `HEAD` that found the object
+a Complete of its manifest makes. -/
 theorem done_completed {f : Flow} {answers : List (Option Answer)} {etag : Option String}
     (hf : f.phase ≠ .done etag) (h : (answers.foldl answer f).phase = .done etag) :
     ∃ before a after, answers = before ++ a :: after

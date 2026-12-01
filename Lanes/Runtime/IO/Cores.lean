@@ -34,7 +34,7 @@ inductive Overflow where
   /-- The mailboxes of `core`'s actors held `items`, more than `held_max`. -/
   | held (core items : Nat)
   /-- `core` held as many answers lost and not yet told as its mailbox of answers holds
-  (`Http.serveActors`). -/
+  (`Http.App.actors`). -/
   | lost (core : Nat)
   deriving DecidableEq, Repr
 
@@ -57,7 +57,7 @@ def Overflow.restart (o : Overflow) : IO Unit := do
 structure Config where
   /-- Cores; `0` is the machine's hardware threads. -/
   cores : Nat := 0
-  /-- Inputs from other threads that wait in one core's mailbox, at most. -/
+  /-- Inputs from other threads that wait in one core's mailbox, at most; `0` refuses every one. -/
   inbox_max : Nat := 1024
   /-- Messages from other cores that wait in one core's mailbox, at most. -/
   mail_max : Nat := 65536
@@ -123,8 +123,8 @@ def Shared.new (sys : System σ) (config : Config) (home : σ.Id → Nat)
     (wakes : Array (BaseIO Unit)) : IO (Shared sys) := do
   let cores := max 1 wakes.size
   let plan : Plan σ :=
-    { home := (fun i => home i % cores), inbox_max := config.inbox_max, mail_max := config.mail_max
-      held_max := config.held_max }
+    { home := (fun i => home i % cores), inbox_max := config.inbox_max
+      mail_max := config.mail_max, held_max := config.held_max }
   let lanes ← wakes.mapM fun wake => do
     return ({ inbox := ← Mailbox.new plan.bounds wake, asks := ← IO.mkRef [], wake
               posted := ← IO.mkRef 0, drained := ← IO.mkRef 0, timers := ← IO.mkRef 0
@@ -223,7 +223,7 @@ def slot (h : Host sys) (i : σ.Id) : BaseIO (IO.Ref (Slot sys i)) := do
   h.slots.modify (·.insert i r)
   return r
 
-/-- Put `x` in `i`'s mailbox, and `i` on the run queue if it was idle. -/
+/-- Put `x` in `i`'s mailbox, and `i` on the ready list if it was idle. -/
 def push (h : Host sys) (i : σ.Id) (x : Item σ i) : BaseIO Unit := do
   let r ← h.slot i
   if ← r.modifyGet fun s => match s.push x with | (q, s) => (q, s) then
@@ -313,7 +313,7 @@ def step (h : Host sys) (i : σ.Id) (r : IO.Ref (Slot sys i)) : BaseIO Bool := d
     for out in c.outputs do h.onOutput out
     return true
 
-/-- Step `i` on up to `budget` items, then let it go, putting it back on the run queue if it
+/-- Step `i` on up to `budget` items, then let it go, putting it back on the ready list if it
 has mail left. -/
 def serve (h : Host sys) (i : σ.Id) : BaseIO Unit := do
   let r ← h.slot i
@@ -450,7 +450,7 @@ def host (sh : Shared sys) (index budget : Nat) (onOutput : σ.Out → BaseIO Un
     if sh.plan.home i == index then
       h.slots.modify (·.insert i (← IO.mkRef s))
       -- A boot actor that a later one sent to and that stopped as it booted is queued with no
-      -- mail: it goes on the run queue all the same, or no push would ever queue it again.
+      -- mail: it goes on the ready list all the same, or no push would ever queue it again.
       if s.status == .queued then h.ready.modify (·.push i)
       h.timers.modify (· + s.pending)
       h.held.modify (· + s.mail.length)

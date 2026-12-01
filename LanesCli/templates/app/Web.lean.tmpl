@@ -61,7 +61,9 @@ def bridge : Http.Bridge (Db.Relay.sig Request Response) where
 /-- Serve on `store`, or the problems that stop it: tables other than the ones `schema` declares,
 or what else the store gives. -/
 def start {S : Type} [Http.WebStore S] (store : S) (server : Http.ServerConfig)
-    (config : Config := {}) : Async (Except (List String) Http.Running) :=
-  Http.serveProgram bridge store (program config) server
+    (config : Config := {}) : Async (Except (List String) Http.Running) := do
+  match ← Http.start store (program config) with
+  | .error problems => return .error problems
+  | .ok started => return .ok (← Http.serve (.store started bridge) server)
 
 end {{Name}}.Web

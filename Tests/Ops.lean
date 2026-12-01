@@ -86,8 +86,15 @@ def stats : Ops.Stats [1000] :=
 
 def tests : List (String × Bool) :=
   let page := Metrics.render (Ops.families stats
-    { connections := 2, inflight := 1, inbox := 0, ready := true })
-  [ ("metrics: a page is rendered in the text format, escaped, as checked by hand",
+    { connections := 2, inflight := 1, ready := true })
+  [ ("ops: the start line says the loops, and why the store's calls run on offload threads",
+      Ops.startNotice 4 false none == "lanes: serving on 4 loops"
+        && Ops.startNotice 2 true none == "lanes: serving on 2 loops, with hot rows"
+        && Ops.startNotice 8 false (some "several hosts")
+          == "lanes: serving on 8 loops, the store's calls on offload threads: several hosts"
+        && Ops.startNotice 1 true (some "a function")
+          == "lanes: serving on 1 loops, with hot rows, the store's calls on offload threads: a function"),
+    ("metrics: a page is rendered in the text format, escaped, as checked by hand",
       Metrics.render sample == sampleText),
     ("metrics: a valid name is left as it is and an invalid one made valid",
       sanitize "lanes_http_requests_total" == "lanes_http_requests_total"
@@ -148,7 +155,7 @@ def tests : List (String × Bool) :=
     ("ops: by default the metrics page is answered to a loopback peer only, and hidden from others",
       metricsFrom {} loopback == some .metrics && metricsFrom {} (Ip.parse "::1") == some .metrics
         && metricsFrom {} elsewhere == some .hidden && metricsFrom {} none == some .hidden
-        && (Ops.answer .hidden { recovered := true, stopping := false } "").status == 404),
+        && (Ops.answer .hidden { stopping := false } "").status == 404),
     ("ops: with a token, a peer elsewhere reads the page only with it",
       metricsFrom { metricsAccess := .token "s3cret" } elsewhere [bearer "s3cret"] == some .metrics
         && metricsFrom { metricsAccess := .token "s3cret" } elsewhere
@@ -183,8 +190,8 @@ def status (response : String) : String :=
 /-- Readiness, metrics and the access log of a server with all of it on. -/
 def readyTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← serveFronted (Server.system Tests.Fronted.desk) Tests.Fronted.bridge
-    { port := 0, ops := opsConfig lines }
+  let server ← Http.serve (.actors (Server.system Tests.Fronted.desk) Tests.Fronted.bridge)
+      { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let alive ← Tests.Web.fetch port "/healthz"
   let mut polls := 0
@@ -245,7 +252,7 @@ def hiddenTest : Async (List (String × Bool)) := do
     handed.modify (· + 1)
     answer (.text "app\n")
   let probe : BaseIO Ops.Probe :=
-    return { recovered := true, stopping := false, connections := 1, inflight := 0, inbox := 0 }
+    return { stopping := false, connections := 1, inflight := 0 }
   let ask (peer : Option Ip.Addr) (target : String) : BaseIO Response := do
     let .ok (path, _) := Request.target? target.toList | return .text "unparsed" 400
     let request : Request := { method := .get, path }
@@ -267,8 +274,8 @@ def hiddenTest : Async (List (String × Bool)) := do
 /-- Request ids, and what the log leaves out. -/
 def logTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge
-    { port := 0, ops := opsConfig lines }
+  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+      { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let given ← Tests.Web.fetch port "/videos/42?secret=s3"
     (headers := "X-Request-Id: trace-42\r\nAuthorization: Bearer hunter2\r\nCookie: sid=c00k\r\n")
@@ -301,8 +308,8 @@ def logTest : Async (List (String × Bool)) := do
 response carries the date. -/
 def refusalTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge
-    { port := 0, ops := opsConfig lines }
+  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+      { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let refused ← Tests.Web.fetch port "/a b"
   let page ← Tests.Web.fetch port "/metrics"
@@ -318,8 +325,8 @@ def refusalTest : Async (List (String × Bool)) := do
 /-- One connection beyond the bound is closed and counted. -/
 def refusedTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge
-    { port := 0, connections_max := 1, ops := opsConfig lines }
+  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+      { port := 0, connections_max := 1, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let held ← TCP.Socket.Client.mk
   held.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
@@ -340,12 +347,16 @@ def refusedTest : Async (List (String × Bool)) := do
       refused && valueOf page "lanes_http_connections_refused_total" == some (1 + more)) ]
 
 /-- The same requests, with all of it off and with all of it on and probed between them: the
-same inputs enter the system but for when they arrived, the four the gate admits (`/bad` it
-refuses before the runtime). -/
+same requests are handed on past the operators' front, as `arrive` sees them, but for when they
+arrived; the operators' own are answered before it. -/
 def inputsTest : Async (List (String × Bool)) := do
   let run := fun (ops : OpsConfig) (probe : Bool) => do
-    let server ← serve (Server.system Tests.Gate.echo) Tests.Gate.bridge
-      { port := 0, ops } { record := true }
+    let seen ← IO.mkRef (#[] : Array Request)
+    let arrive : Request → IO (Except Response Request) := fun r => do
+      seen.modify (·.push { r with arrived_ms := 0 })
+      return .ok r
+    let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+        { port := 0, ops, arrive := some arrive }
     let port := server.port.getD 0
     let mut page := ""
     for path in ["/a", "/b?q=1", "/bad", "/c", "/"] do
@@ -355,16 +366,13 @@ def inputsTest : Async (List (String × Bool)) := do
         discard <| Tests.Web.fetch port "/readyz"
         page ← Tests.Web.fetch port "/metrics"
     server.stop
-    let inputs := (← server.trace).toList.filterMap fun
-      | .input (id, request) => some (id, { request with arrived_ms := 0 })
-      | _ => none
-    return (inputs, page)
+    return ((← seen.get).toList, page)
   let lines ← IO.mkRef #[]
   let (off, _) ← run {} false
   let (on, page) ← run (opsConfig lines) true
   return [
-    ("ops: with metrics, health and logs on, the same inputs enter the system as with them off",
-      off.length == 4 && off == on && status page == "200") ]
+    ("ops: with metrics, health and logs on, the same requests are handed on as with them off",
+      off.length == 5 && off == on && status page == "200") ]
 
 /-! ## A stop -/
 

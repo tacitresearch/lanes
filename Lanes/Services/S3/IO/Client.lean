@@ -59,12 +59,13 @@ def exchange (b : Bucket) (creds : SigV4.Source) (op : Op) (config : Client.Conf
   let call := S3.call b creds (← now) op payload
   return (← Client.exchange call config).map (interpret op)
 
-/-- Uploads `body` to `key` in parts, as `flow` decides, and returns where the flow ended:
-`done` with the object's ETag, `failed` when no Complete was sent, or only one, which S3 refused for good, or
-`unknown` when a Complete was sent and no `HEAD` found its object. -/
+/-- Uploads `body` to `key` in parts, each with its SHA-256 (`Multipart.Flow.checksummed`), as
+`flow` decides, and returns where the flow ended: `done` with the object's ETag, `failed` when no
+Complete was sent, or only one, which S3 refused for good, or `unknown` when a Complete was sent
+and no `HEAD` found its object. -/
 def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : ByteArray)
     (config : Client.Config := {}) : Async Multipart.Phase := do
-  let mut f := flow
+  let mut f := flow.checksummed body
   for _ in [0:flow.bound] do
     let some step := f.next | break
     let answer ← try exchange b creds (f.op body step) config catch _ => pure none
