@@ -394,7 +394,7 @@ def tests : List (String × Bool) :=
       p0.map (fun p => (Bytes.hex (traceId p.trace), Bytes.hex (spanId p.span)))
         == some ("0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331")),
     ("otlp: an export of no spans is a resource and a scope, both empty",
-      Bytes.hex (traces {} {} []) == "0a040a0012" ++ "00"),
+      Bytes.hex (traces {} {} []) == "0a060a0012020a00"),
     ("otlp: a description reads back as the export it describes",
       (Gen.run 1 (Gen.list 50 genExport)).all fun e =>
         (export? e.json).map (fun r => traces r.resource r.scope r.spans)
