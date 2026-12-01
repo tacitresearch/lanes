@@ -299,6 +299,21 @@ def loopbackTests : List (String × Bool) :=
     ("direct: on the loopback a request beyond maxPending is answered 503",
       answer full == some (503, "the system is busy\n")) ]
 
+/-- What a call run off a core's thread is answered, in each case of what became of its work. -/
+def offloadedTests : List (String × Bool) :=
+  let ran : Option (Db.Result Nat) := some (.committed 7)
+  let none' : Option (Db.Result Nat) := none
+  [ ("offloaded: a call whose work ran to its end is answered what it wrote",
+      Offloaded.result ran (.done ()) == (.committed 7 : Db.Result Nat)
+        && Offloaded.result (some (.failed .conflict) : Option (Db.Result Nat)) (.done ()) == .failed .conflict),
+    ("offloaded: a call whose work ended writing nothing may have committed",
+      Offloaded.result none' (.done ()) == .unknown),
+    ("offloaded: a call whose work threw may have committed", Offloaded.result ran .failed == .unknown),
+    ("offloaded: a call past its deadline may have committed", Offloaded.result ran .expired == .unknown),
+    ("offloaded: a call the stop cut off may have committed", Offloaded.result ran .stopped == .unknown),
+    ("offloaded: a call never started failed for want of the store",
+      Offloaded.result none' .refused == .failed .unavailable) ]
+
 def tests : List (String × Bool) :=
   [ ("direct: the path's start is the specification's", startSame),
     ("direct: beside the store's model, every event is a run of the relay behind the gate",
@@ -310,10 +325,11 @@ def tests : List (String × Bool) :=
       toTheEnd.ok && toTheEnd.witnesses.length == 2),
     ("direct: behind the gate as a system, a run that can go no further has answered every "
         ++ "request, with the store's reply or 504",
-      behind.ok && behind.witnesses.length == 2) ] ++ loopbackTests ++ clockTests
+      behind.ok && behind.witnesses.length == 2) ] ++ loopbackTests ++ clockTests ++ offloadedTests
 
-/-- `Http.serveHandler` over a socket, behind a gate that holds one request: a call that ends on
-another task, a request the gate refuses meanwhile, and a call that ends at once. -/
+/-- A store that is a function, served on a loop with each call on an offload thread
+(`Cores.offloaded`), behind a gate that holds one request: a call that ends on another task, a
+request the gate refuses meanwhile, and a call that ends at once. -/
 def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
@@ -323,8 +339,8 @@ def live : IO (List (String × Bool)) := do
       discard <| Std.Async.await held.result?
       return .committed 7
     else return .unknown
-  let server ← (serveHandler bridge call
-    { port := 0, gate := { maxPending := 1, requestTimeout_ms := 2000 } }).block
+  let server ← serveCores bridge (Cores.offloaded call)
+    { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 2000 } }
   let some port := server.port | return [("direct live: the server reports its port", false)]
   let waiting ← IO.asTask (prio := .dedicated)
     (Client.fetch port { method := .get, path := ["commit"] })
@@ -335,8 +351,31 @@ def live : IO (List (String × Bool)) := do
   let first ← IO.ofExcept (← IO.wait waiting)
   let atOnce ← Client.fetch port { method := .get, path := ["abort"] }
   server.stop.block
+  -- One call in flight at most, on two threads, so that the first runs while the second is refused.
+  let made ← IO.mkRef ([] : List Q)
+  let holdFull : IO.Promise Unit ← IO.Promise.new
+  let callFull (q : Q) : Std.Async.Async (Db.Result A) := do
+    made.modify (· ++ [q])
+    if q then
+      discard <| Std.Async.await holdFull.result?
+      return .committed 7
+    else return .unknown
+  let full ← serveCores bridge (Cores.offloaded callFull)
+    { port := 0, cores := 1, offload_max := 1, offloadThreads := 2,
+      gate := { maxPending := 4, requestTimeout_ms := 2000 } }
+  let some fullPort := full.port | return [("direct live: the server reports its port", false)]
+  let holding ← IO.asTask (prio := .dedicated)
+    (Client.fetch fullPort { method := .get, path := ["commit"] })
+  for _ in [0:200] do
+    if (← made.get).isEmpty then IO.sleep 10
+  let beyond ← Client.fetch fullPort { method := .get, path := ["abort"] }
+  holdFull.resolve ()
+  let firstFull ← IO.ofExcept (← IO.wait holding)
+  full.stop.block
   return [
-    ("direct live: a call that ends on another task is answered with its result",
+    ("direct live: a call past offload_max is refused at once, answered failed, and not made",
+      beyond.status == 503 && answer (.ok firstFull) == some (200, "7\n") && (← made.get) == [true]),
+    ("direct live: a call on an offload thread that ends on another task is answered with its result",
       answer (.ok first) == some (200, "7\n")),
     ("direct live: a call that ends at once is answered with its result",
       answer (.ok atOnce) == some (504, "unknown\n")),

@@ -11,15 +11,13 @@ ALL_SERVERS=(go1 go tcp tcp-park std std-unlimited lanes lanes-handler lanes-han
 # and Lanes' driver prepare a statement once per connection; -exec is Go parsing each statement
 # at each use; -pipe is -exec with BEGIN sent with the first statement and COMMIT with the
 # last; -begin is the default with BEGIN sent with the first statement, which is what Lanes'
-# driver sends. lanes-db-*-runtime is the same application on a runtime, behind the relay as an
-# actor (Http.serveStore). POOL connections to PostgreSQL at most.
+# driver sends. POOL connections to PostgreSQL at most.
 DB_SERVERS=(go-db-read go-db-write go-db-contend go-db-read-exec go-db-write-exec
-  go-db-read-pipe go-db-write-pipe go-db-read-begin go-db-write-begin lanes-db-read lanes-db-write lanes-db-contend
-  lanes-db-read-runtime lanes-db-write-runtime)
+  go-db-read-pipe go-db-write-pipe go-db-read-begin go-db-write-begin lanes-db-read lanes-db-write lanes-db-contend)
 # The hot-row servers (issue #533) are hot-<impl>-<workload>: HOT_IMPLS below, each request adding
 # one to a key's counter at SERIALIZABLE; the workload says which key (server_load_args): one
 # key, eight, Zipf's law of exponent 1.1 over 1,024, or each connection its own.
-HOT_IMPLS=(loops tune tunewide tasks lane batch16 batch64 batch256 merge16 merge64 merge256
+HOT_IMPLS=(loops tune tunewide offload lane batch16 batch64 batch256 merge16 merge64 merge256
   inc inclane incbatch64 go golane64 goinc goincbatch64 hot hotbatch64 hotmerge64)
 HOT_WORKLOADS=(one eight zipf apart)
 POOL=${POOL:-64}
@@ -67,8 +65,6 @@ server_argv() {
     lanes-handler-arrive) SERVER=("$bin/benchDb" "$port" "cores=$cores" arrive=cheap "offload=${OFFLOAD:-1}") ;;
     lanes-db-read|lanes-db-write|lanes-db-contend)
       SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" "cores=$cores") ;;
-    lanes-db-read-runtime|lanes-db-write-runtime)
-      SERVER=("$bin/benchDb" "$port" "pool=$pool" "waiting=$WAITING" path=runtime) ;;
     go-db-read|go-db-write|go-db-contend) SERVER=(.build/db -port "$port" -pool "$pool") ;;
     go-db-read-exec|go-db-write-exec) SERVER=(.build/db -port "$port" -pool "$pool" -mode exec) ;;
     go-db-read-begin|go-db-write-begin) SERVER=(.build/db -port "$port" -pool "$pool" -begin) ;;
@@ -88,7 +84,7 @@ hot_argv() {
     loops) SERVER=("${lean[@]}" impl=loops "cores=$4") ;;
     tune) SERVER=("${lean[@]}" impl=loops "cores=$4" attempts=20 backoff=10 backoffmax=200) ;;
     tunewide) SERVER=("${lean[@]}" impl=loops "cores=$4" attempts=20 backoff=10 backoffmax=1000) ;;
-    tasks) SERVER=("${lean[@]}" impl=tasks) ;;
+    offload) SERVER=("${lean[@]}" impl=offload "cores=$4") ;;
     lane) SERVER=("${lean[@]}" impl=lane) ;;
     batch[0-9]*) SERVER=("${lean[@]}" impl=lane "batch=${impl#batch}") ;;
     merge[0-9]*) SERVER=("${lean[@]}" impl=lane "batch=${impl#merge}" merge=1) ;;

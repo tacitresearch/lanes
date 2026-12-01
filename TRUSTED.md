@@ -80,11 +80,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A response, or a push to a connection that switched protocols, goes to the core whose gate
     waits for its id, `Cores.coreOf` of the id: on the same core at once, on another through
     that core's mailbox of answers, which holds `answers_max` and is drained at each turn of its
-    loop. One past that is put in that core's set of lost ids, which holds `answers_max` too,
-    and the core is woken; at its next turn, after the answers it took, it tells each lost id to
-    its gate (`Place.lost`): a connection that switched protocols under it is broken, and a
-    request is answered `504` at its deadline. Past `answers_max` lost ids not yet told, the
-    process ends with status 75, a restart.
+    loop. One past that is dropped: a request is answered `504` at its deadline, a push is lost
+    (#575).
   - An output that answers no request goes to `onOutput` on the thread of the core that put it
     out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
   - Nothing is recorded, so an actor at rest is let go of ("Actors on cores").
@@ -92,7 +89,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     made on the thread of the core that reads last, before that core steps its actors again, and
     goes through the asking core's mailbox of answers, from any core. A read is answered `503`
     when nothing was asked: the cores are stopping, or a core holds `reads.maxPending` reads.
-- **Not tested:** a full set of lost ids; timers on loops; `onOutput`; a
+- **Not tested:** a full mailbox of answers, and so a lost push; timers on loops; `onOutput`; a
   stop while actors are at work.
 
 ### Actors on cores
@@ -161,7 +158,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP adapter's IO
 
-`Lanes/Web/IO/Server.lean`, 960 lines
+`Lanes/Web/IO/Server.lean`, 958 lines
 
 - **Trusted:**
   - *Deadlines.* Every deadline that stays armed is passed to its connection or to the gate,
@@ -192,7 +189,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1308 lines\
+`Lanes/Web/IO/Cores.lean`, 1295 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -738,32 +735,32 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 153 lines
+`Lanes/Web/IO/Store.lean`, 142 lines
 
-- **Trusted:** `Http.serveStore` and `Db.Calls.handler` run each call the port reads on a task
-  of its own and hand its result back as an input, once. A call that throws is answered
-  unknown. `Http.serveCalls` serves on loops exactly when the store's `WebStore.loops` says a
-  loop does all that is asked. `Postgres.Typed.Driver.call` throws only
+- **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
+  its result back as an input, once. A call that throws is answered unknown. `Http.serveCalls`
+  serves by the store's driver on loops exactly when the store's `WebStore.loops` says a loop
+  does all that is asked, and else with `Http.Cores.offloaded`: each call's work, the call
+  run to its end on an offload thread, writes its result to a reference that the core reads
+  once it is told what became of the work, and answers as `Offloaded.result` decides. `Postgres.Typed.Driver.call` throws only
   between attempts: what an attempt throws, and what making the call's context throws, it
   catches itself ("The typed store's driver"). `Http.serveProgram` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
-  with `modify`, which Lean makes atomic: on tasks the calls of every task write one reference,
-  and on loops each core writes its own (`Counts.part`), which `read` adds.
+  with `modify`, which Lean makes atomic: a store's driver on a core writes that core's own
+  (`Counts.part`), the offload threads of offloaded calls write one together, and `read` adds
+  them.
 
 ### Hot rows served
 
-`Lanes/Web/IO/HotRows.lean`, 206 lines
+`Lanes/Web/IO/HotRows.lean`, 170 lines
 
 - **Trusted:** it performs each `HotRows.Act` that `HotRows.State.arrive` and
   `HotRows.State.finish` give, once, and steps a key's state only with what the store answered
-  its running batch. On tasks the state is one reference stepped with `modifyGet`, which Lean
-  makes atomic, and a key's batches run one after another on one task; a batch whose call
-  throws is answered unknown. On loops a key's state is stepped by its owner core's thread
+  its running batch. A key's state is stepped by its owner core's thread
   alone (`HotRows.owner`), a store's reply is taken up only after its call, `ready` or `tick`
   has returned, and a call or an answer for another core crosses through that core's
   `Lanes.Mailbox` of calls or of answers, one past `maxPending` refused (a call answered
   `failed unavailable`) or dropped (an answer, whose request the gate answers `504`).
-- **Tested:** `Tests/HotRowsLive.lean`: batching, refusal and a store that throws on tasks;
-  on two loops, with a store that holds each call until its core's tick, that every batch of a
+- **Tested:** `Tests/HotRowsLive.lean`: on two loops, with a store that holds each call until its core's tick, that every batch of a
   key runs on its owner core, that queued calls run as one batch and that a full queue refuses;
   and requests at once for one row on the store in memory and on PostgreSQL. A mailbox past its
   bound is not tested.
