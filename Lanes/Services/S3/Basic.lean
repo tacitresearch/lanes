@@ -243,7 +243,7 @@ inductive Answer where
   /-- A multipart upload completed: the object is there, with its ETag. -/
   | completed (etag : Option String)
   | parts (page : Parts)
-  /-- No such key: `404` to a get or a head. -/
+  /-- No such key: `404` to a head, or to a get with `NoSuchKey` or no code. -/
   | missing
   /-- An error the store gave, with its code (`NoSuchBucket`, `SignatureDoesNotMatch`), or `""`
   when it gave none. -/
@@ -304,29 +304,40 @@ def info (r : Response) (size : Nat) : Info :=
   { size, etag := r.headers.lookup "etag", contentType := r.headers.lookup "content-type",
     lastModified := r.headers.lookup "last-modified" }
 
+def refusal (r : Response) : Answer := .refused r.status (errorCode r.body)
+
+-- A `HEAD` answer has no body, so its `404` cannot say that the bucket is gone.
 def interpret (op : Op) (r : Response) : Answer :=
-  match op, r.status with
-  | .put .., 200 => .stored (r.headers.lookup "etag")
-  | .get .., 200 | .get .., 206 => .object (info r r.body.size) r.body
-  | .head _, 200 =>
-    match (r.headers.lookup "content-length").bind decimal? with
-    | some size => .found (info r size)
-    | none => .unreadable
-  | .delete _, 204 | .delete _, 200 => .deleted
-  | .list .., 200 => match page? r.body with
-    | some page => .listed page
-    | none => .unreadable
-  | .createUpload .., 200 => match started? r.body with
-    | some id => .started id
-    | none => .unreadable
-  | .uploadPart .., 200 => .stored (r.headers.lookup "etag")
-  | .completeUpload .., 200 => completed r.body
-  | .abortUpload .., 204 | .abortUpload .., 200 => .deleted
-  | .listParts .., 200 => match parts? r.body with
-    | some page => .parts page
-    | none => .unreadable
-  | .get .., 404 | .head _, 404 => .missing
-  | _, status => .refused status (errorCode r.body)
+  let ok := r.status == 200
+  match op with
+  | .put .. | .uploadPart .. => if ok then .stored (r.headers.lookup "etag") else refusal r
+  | .get .. =>
+    if ok || r.status == 206 then .object (info r r.body.size) r.body
+    else if r.status == 404 && errorCode r.body ∈ ["NoSuchKey", ""] then .missing
+    else refusal r
+  | .head _ =>
+    if ok then match (r.headers.lookup "content-length").bind decimal? with
+      | some size => .found (info r size)
+      | none => .unreadable
+    else if r.status == 404 then .missing
+    else refusal r
+  | .delete _ | .abortUpload .. => if ok || r.status == 204 then .deleted else refusal r
+  | .list .. =>
+    if ok then match page? r.body with
+      | some page => .listed page
+      | none => .unreadable
+    else refusal r
+  | .createUpload .. =>
+    if ok then match started? r.body with
+      | some id => .started id
+      | none => .unreadable
+    else refusal r
+  | .completeUpload .. => if ok then completed r.body else refusal r
+  | .listParts .. =>
+    if ok then match parts? r.body with
+      | some page => .parts page
+      | none => .unreadable
+    else refusal r
 
 /-! ## As the model of an object store -/
 
