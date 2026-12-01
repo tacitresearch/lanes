@@ -7,7 +7,7 @@ import Lanes.Services.Postgres
 import Tests.PostgresLive
 import Tests.LiveServe
 
-/-! The store's side of live routes on a real PostgreSQL: a live query's snapshot, a commit's one notification with its transaction id and changes, which a later snapshot sees and an earlier one does not, no notification for a table not named live, and the payload past its bound naming tables only. -/
+/-! The store's side of live routes on a real PostgreSQL: a live query's snapshot, a commit's one row of changes, which a reader hears at a snapshot that a later read is at least and an earlier one is not, nothing for a table not named live, the row past its bound naming tables only, and the reader's decisions. -/
 
 namespace Tests.PostgresLiveStore
 
@@ -113,20 +113,20 @@ def live : IO (List (String × Bool)) := do
     | .committed (_, v, _) => some v
     | .failed _ | .unknown => none
   let unwatched ← (watch (.look 1)).block
-  let xid := match h1 with | some (.commit k _) => some k | _ => none
+  let seen := match h1 with | some (.commit v _) => some v | _ => none
   return [
     ("postgres live store: a listener hears lost with a snapshot first", listening && h0 matches some (.lost _)),
-    ("postgres live store: a write to a live table is heard once, with its transaction id and its changes",
+    ("postgres live store: a write to a live table is heard once, with its changes",
       one && match h1 with
         | some (.commit _ cs) => cs == [Change.ofRow notes.table [.int 1, .text "a"], Change.ofKey notes.table [.int 1]]
         | _ => false),
-    ("postgres live store: a live query's snapshot from after the commit sees its transaction, and one "
-      ++ "from before does not",
-      match xid, versionOf before, versionOf after with
-      | some k, some v0, some v1 => !v0.sees k && v1.sees k && v1.atLeast v0 && !v0.atLeast v1
+    ("postgres live store: a live query's snapshot from after the commit is at least the one it was "
+      ++ "heard at, and one from before is not",
+      match seen, versionOf before, versionOf after with
+      | some k, some v0, some v1 => !v0.atLeast k && v1.atLeast k && v1.atLeast v0 && !v0.atLeast v1
       | _, _, _ => false),
     ("postgres live store: a write to a table no live query reads is not announced, and one whose changes "
-      ++ s!"pass {Live.payload_max} bytes names its table only",
+      ++ s!"pass {Live.changes_max} bytes names its table only",
       many && match h2 with
         | some (.commit _ cs) => cs == [{ table := "lanes_notes", cells := [] }]
         | _ => false),
@@ -137,21 +137,101 @@ def live : IO (List (String × Bool)) := do
         | some (.commit _ cs) => cs == [Change.ofRow notes.table [.int 7, .text "loop"], Change.ofKey notes.table [.int 7]]
         | _ => false)]
 
+/-- The reader on a real PostgreSQL, with bounds small enough to reach: a read past `rows_max`
+rows hears `lost`, one within it each commit's changes, and rows a snapshot `keep_ms` old saw go. -/
+def reader_live : IO (List (String × Bool)) := do
+  let some (host, port) ← server | return ← Lanes.Testing.skip "postgres live reader" .postgres
+  let cfg := config host port "lanes_trust" none
+  let errors ← (Typed.reset cfg program.schema [migration.1] []).block
+  unless errors.isEmpty do return [(s!"postgres live reader: reset: {errors}", false)]
+  let db : Database := { pool := ← Pool.new cfg, migrations := [migration]
+                         live := { poll_ms := 300, keep_ms := 1200, rows_max := 2 } }
+  let .ok calls ← (Store.start db program).block | return [("postgres live reader: the program starts", false)]
+  discard <| db.exec { sql := s!"DELETE FROM {Live.table}" } |>.block
+  let some ann := Store.announcements db | return [("postgres live reader: the store announces", false)]
+  let heard ← IO.mkRef (#[] : Array Heard)
+  let stop ← ann.listen fun h => heard.modify (·.push h)
+  let started ← within 3000 do return (← heard.get).size ≥ 1
+  IO.sleep 350
+  for k in [0:3] do discard <| (calls.call (.write (Int64.ofNat (20 + k)) "r")).block
+  let over ← within 3000 do return (← heard.get).size ≥ 2
+  IO.sleep 350
+  discard <| (calls.call (.write 30 "s")).block
+  let one ← within 3000 do return (← heard.get).size ≥ 3
+  IO.sleep 2800
+  let left ← db.exec { sql := s!"SELECT count(*)::text FROM {Live.table}" } |>.block
+  stop
+  let hs : List Heard := (← heard.get).toList
+  let h1 : Option Heard := hs[1]?
+  let h2 : Option Heard := hs[2]?
+  return [
+    ("postgres live reader: a read past rows_max rows hears lost",
+      started && over && h1 matches some (.lost _)),
+    ("postgres live reader: a read within rows_max hears the changes of the commits it newly sees",
+      one && match h2 with
+        | some (.commit _ cs) => cs == [Change.ofRow notes.table [.int 30, .text "s"], Change.ofKey notes.table [.int 30]]
+        | _ => false),
+    ("postgres live reader: rows a snapshot keep_ms old saw are let go",
+      left == some [[some "0"]])]
+
 def tricky : List Change :=
   [{ table := "t", cells := [some (.int (-5)), some (.text "a|b;c 汉 '"), none, some .null,
       some (.bool true), some (.bool false), some (.bytes ⟨#[0, 255, 124]⟩)] },
    { table := "u", cells := [] }]
 
+def cfg : Live.Reader.Config := { keep_ms := 1000, rows_max := 2, told_max := 8 }
+
+def at0 : Version := { xmin := 10, xmax := 12, xip := [10] }
+def at1 : Version := { xmin := 12, xmax := 14 }
+
+def note (k : Nat) : Change := { table := "t", cells := [some (.int (Int64.ofNat k))] }
+
+/-- The reader after its first read, at 0 ms. -/
+def first : Live.Reader := (Live.Reader.step cfg {} 0 (some (at0, []))).1
+
+def same (a b : Live.Reader × List Heard × Option Statement) : Bool :=
+  a.1.last == b.1.last && a.1.mark == b.1.mark && a.2.1 == b.2.1 && a.2.2 == b.2.2
+
+def reader : List (String × Bool) :=
+  [("postgres live: a reader's first read hears lost at its snapshot, and marks it to let rows go",
+      same (Live.Reader.step cfg {} 0 (some (at0, []))) ({ last := some (at0, 0), mark := some (at0, 0) }, [.lost at0], none)),
+    ("postgres live: a read within half of keep_ms hears its rows' changes at its snapshot, and one with none hears nothing",
+      (Live.Reader.step cfg first 500 (some (at1, [Live.changes [note 1], Live.changes [note 2]]))).2.1
+          == [.commit at1 [note 1, note 2]]
+        && (Live.Reader.step cfg first 500 (some (at1, []))).2.1 == []),
+    ("postgres live: a read past half of keep_ms, past rows_max rows, or with a row that does not read hears lost",
+      (Live.Reader.step cfg first 501 (some (at1, []))).2.1 == [.lost at1]
+        && (Live.Reader.step cfg first 100 (some (at1, ["t|1", "t|2", "t|3"]))).2.1 == [.lost at1]
+        && (Live.Reader.step cfg first 100 (some (at1, ["t|q"]))).2.1 == [.lost at1]),
+    ("postgres live: changes past told_max bytes are told as their tables",
+      (Live.Reader.step cfg first 100 (some (at1, [Live.changes [note 1, note 2, note 3]]))).2.1
+        == [.commit at1 [{ table := "t", cells := [] }]]),
+    ("postgres live: a read that failed changes nothing",
+      same (Live.Reader.step cfg first 100 none) (first, [], none)),
+    ("postgres live: rows below a snapshot keep_ms old are let go, and the mark moves to the read's",
+      (Live.Reader.step cfg first 999 (some (at1, []))).2.2 == none
+        && same (Live.Reader.step cfg first 1000 (some (at1, [])))
+          ({ last := some (at1, 1000), mark := some (at1, 1000) }, [.lost at1], some (Live.Reader.prune at0))
+        && (Live.Reader.prune at0).params == [some "12", some "10:12:10"]),
+    ("postgres live: a read after the first takes the rows its last snapshot did not see, past xmin, at most rows_max + 1",
+      (Live.Reader.read cfg first).params == [some "10", some "10:12:10"]
+        && ((Live.Reader.read cfg first).sql.splitOn "LIMIT 3").length == 2),
+    ("postgres live: a read's rows are its snapshot and each row's changes",
+      Live.Reader.rows? [[some "12:14:", none], [none, some "t|1"], [none, some "t|2"]] == some (at1, ["t|1", "t|2"])
+        && Live.Reader.rows? [[some "12:14:", none]] == some (at1, [])
+        && Live.Reader.rows? [[some "12:14:", none], [some "12:14:", some "t|1"]] == some (at1, [Live.unread])
+        && Live.Reader.rows? [[some "x", none]] == none && Live.Reader.rows? [] == none)]
+
 def tests : List (String × Bool) :=
-  [("postgres live: a payload reads back as its transaction id and its changes, whatever their text",
-      Live.heard? ("42;" ++ Live.changes tricky) == some (42, tricky)
-        && Live.heard? "7;" == some (7, []) && Live.heard? "x;t" == none && Live.heard? "7;t|q" == none),
+  [("postgres live: a row reads back as its changes, whatever their text",
+      Live.changes? (Live.changes tricky) == some tricky
+        && Live.changes? "" == some [] && Live.changes? "t|q" == none),
     ("postgres live: changes past the payload's bound are written as their tables, each once",
       let big := (List.range 100).map fun k => ({ table := "t", cells := [some (.text (String.ofList (List.replicate 100 'x') ++ toString k))] } : Change)
-      Live.changes big == "t" && (Live.changes big).utf8ByteSize ≤ Live.payload_max),
+      Live.changes big == "t" && (Live.changes big).utf8ByteSize ≤ Live.changes_max),
     ("postgres live: changes whose tables alone pass the bound are written so that they read as a loss",
       let wide := (List.range 100).map fun k => ({ table := String.ofList (List.replicate 100 'x') ++ toString k, cells := [] } : Change)
-      Live.changes wide == Live.unread && Live.heard? ("7;" ++ Live.changes wide) == none),
+      Live.changes wide == Live.unread && Live.changes? (Live.changes wide) == none),
     ("postgres live: a snapshot reads as PostgreSQL writes it, and one out of order does not",
       Http.Live.version? "10:15:11,13" == some { xmin := 10, xmax := 15, xip := [11, 13] }
         && Http.Live.version? "10:10:" == some { xmin := 10, xmax := 10 }
@@ -165,7 +245,7 @@ def tests : List (String × Bool) :=
         && !v.atLeast { xmin := 10, xmax := 17, xip := [11, 13, 15] }),
     ("postgres live: an announcement is made only of changes to live tables",
       Live.announcement ["u"] [{ table := "t", cells := [] }] == none
-        && (Live.announcement ["t"] [{ table := "t", cells := [] }]).isSome)]
+        && (Live.announcement ["t"] [{ table := "t", cells := [] }]).isSome)] ++ reader
 
 def serveMigration : String × String :=
   ("0001_lanes_live_notes.sql",

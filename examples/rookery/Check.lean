@@ -166,7 +166,7 @@ def social : Script :=
 
 def feedIds (r : Option Reply) : List Int64 :=
   match r with
-  | some (.feed ps _) => ps.map (·.id)
+  | some (.feed ps) => ps.map (·.id)
   | _ => []
 
 def socialClaims : List (Check.Property W) :=
@@ -217,7 +217,7 @@ def abuseClaims : List (Check.Property W) :=
     .always "a session is no key to another account" fun w => (replyOf w 10).all (· == .noSession),
     .always "a session closed is closed" fun w => (replyOf w 13).all (· == .noSession),
     .sometimes "a lock lifts after its time" fun w => replyOf w 6 == some (.loggedIn 6 20),
-    .sometimes "a session is let in" fun w => (replyOf w 11).any fun | .feed _ _ => true | _ => false ]
+    .sometimes "a session is let in" fun w => (replyOf w 11).any fun | .feed _ => true | _ => false ]
 
 /-- A post, its answer lost, sent again with its `seq`, while the process restarts. -/
 def lost : Script :=
@@ -297,16 +297,10 @@ def stored : String := (settings.password.hash salt rfl "longenough").encode
 def storedOther : String :=
   ({ settings.password with cost := { ops := 1, mem_kib := 16 } }.hash salt rfl "longenough").encode
 
-/-- A pull of the timeline's stream with `ann`'s session 7, as the server hands it on, read at
+/-- A read of the timeline's live route with `ann`'s session 7, as the server hands it on, read at
 `at_ms`. -/
-def pullAt (at_ms : Nat) : Http.Request :=
-  let head := request .get ["timeline", "events"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] ""
-  { Stream.tag (Stream.pull head 0 none) 3 with arrived_ms := at_ms }
-
-/-- Pull `index` of the timeline's stream, whose last event was `after`. -/
-def pullAfter (after : Option String) (index : Nat := 1) : Http.Request :=
-  let head := request .get ["timeline", "events"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] ""
-  Stream.tag (Stream.pull head index after) 3
+def liveAt (at_ms : Nat) : Http.Request :=
+  { request .get ["timeline", "live"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] "" with arrived_ms := at_ms }
 
 /-- The time a request is judged at in the system, in seconds. -/
 def judgedAt (r : Http.Request) : Option Int64 :=
@@ -331,20 +325,14 @@ def replyOn (r : Http.Request) : Option Reply :=
   | _ => none
 
 def gate : List (String × Bool) :=
-  let other := request .get ["timeline"] [] ""
-  [ ("gate: a pull of the timeline's stream whose last event is the fan-out's head is answered "
-      ++ "nothing, without the store",
-      (Web.pulled 5 (pullAfter (some "5"))).any fun r => Stream.part r == .nothing),
-    ("gate: so is one whose last event is past the head, which another instance read first",
-      (Web.pulled 5 (pullAfter (some "6"))).isSome),
-    ("gate: one behind the head goes to the store", (Web.pulled 5 (pullAfter (some "4"))).isNone),
-    ("gate: one that has had no event goes to the store", (Web.pulled 5 (pullAfter none)).isNone),
-    ("gate: one whose last event is not a number goes to the store",
-      (Web.pulled 5 (pullAfter (some "x"))).isNone),
-    ("gate: the first pull of a stream goes to the store, whatever last event the client names",
-      (Web.pulled 5 (pullAfter (some "999999999") 0)).isNone),
-    ("gate: a pull of another path goes to the system", (Web.pulled 5 (Stream.tag (Stream.pull other 1 (some "9")) 3)).isNone),
-    ("gate: a request that is not a pull goes to the system", (Web.pulled 5 other).isNone) ]
+  [ ("live: the timeline's live route is a live query of the program, and leaves `ann`'s session row as it was",
+      match decoded (liveAt 1500000) with
+      | .ok (.request _ a) =>
+        (program Rookery.Check.config).live a && ((queries Rookery.Check.config) a).isSome
+          && match ((handler Rookery.Check.config).txnAt {} a).run opened with
+            | .ok (_, db) => db == opened
+            | .error _ => false
+      | _ => false) ]
 
 def tests : List (String × Bool) := gate ++
   let csrf := Auth.formToken settings.keys (sessionOf ann 7)
@@ -404,16 +392,16 @@ def tests : List (String × Bool) := gate ++
         "{\"text\": \"hello\", \"seq\": 4}"
       let checked := request .post ["login"] [(passwordChecked, "right hash")] "name=ann"
       status (asked claimed) == 401 && status (asked checked) == 500),
-    ("bridge: a pull of the timeline's stream is judged at the time the server read it",
-      judgedAt (pullAt 5000999) == some 5000 && judgedAt (pullAt 7000000) == some 7000),
-    ("bridge: a pull read at the session token's expiry is refused, and one a second before is not",
+    ("bridge: a read of the timeline's live route is judged at the time the server read it",
+      judgedAt (liveAt 5000999) == some 5000 && judgedAt (liveAt 7000000) == some 7000),
+    ("bridge: a read of the live route at the session token's expiry is refused, and one a second before is not",
       let expires_s := 1000 + settings.session_s
-      status (asked (pullAt ((expires_s - 1) * 1000 + 999))) == 0
-        && same (asked (pullAt (expires_s * 1000))) (.error notLoggedIn)),
-    ("bridge: a pull read past the session row's idle lifetime is answered noSession",
+      status (asked (liveAt ((expires_s - 1) * 1000 + 999))) == 0
+        && same (asked (liveAt (expires_s * 1000))) (.error notLoggedIn)),
+    ("bridge: a read of the live route past the session row's idle lifetime is answered noSession",
       let ends_s := 1000 + Rookery.Check.config.idle_s
-      (replyOn (pullAt ((ends_s - 1) * 1000))).any (fun | .feed _ _ => true | _ => false)
-        && replyOn (pullAt (ends_s * 1000)) == some .noSession),
+      (replyOn (liveAt ((ends_s - 1) * 1000))).any (fun | .feed _ => true | _ => false)
+        && replyOn (liveAt (ends_s * 1000)) == some .noSession),
     ("bridge: a post too long is refused before it reaches the system",
       status (asked (webPost "post" [("body", String.ofList (List.replicate 281 'a')),
         ("csrf", csrf)] (some (cookieOf ann 7)))) == 200) ]

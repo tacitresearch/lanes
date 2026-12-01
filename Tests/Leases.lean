@@ -295,6 +295,24 @@ def live : IO (List (String × Bool)) := return (← memory) ++ (← postgres)
 
 def leaseCheck (_ : Unit) := check leaseRequests
 
+/-! ## The bounds: an acquire of `holders_max` slots and of one more, a queue at `waiters_max` and past it -/
+
+def bounded : Leases.Config := { cfg with holders_max := 2, waiters_max := 1 }
+
+def answers (c : Leases.Config) (requests : List Req) : List (Option Ans) :=
+  (requests.foldl (fun (db, out) q => match ((handler c slots).txnAt { now_ms := 0 } q).run db with
+    | .ok (a, db') => (db', out ++ [some a])
+    | .error _ => (db, out ++ [none])) (Db.empty tables, [])).2
+
+def boundTests : List (String × Bool) :=
+  [ ("leases: an acquire of a key of holders_max slots is granted",
+      answers bounded [.acquire "pair" "p" ttl .now] matches [some (.acquired (.granted _))]),
+    ("leases: an acquire of a key of one slot past holders_max aborts",
+      answers bounded [.acquire "triple" "t" ttl .now] == [none]),
+    ("leases: a queue of waiters_max tickets takes no more: the next answers full",
+      answers bounded [.acquire "lease" "a" ttl .now, .acquire "lease" "b" ttl .queue, .acquire "lease" "c" ttl .queue]
+        matches [some (.acquired (.granted _)), some (.acquired (.waiting _)), some (.acquired .full)]) ]
+
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
   let states := liveStates ()
@@ -306,5 +324,6 @@ def tests (_ : Unit) : List (String × Bool) :=
       ["lease", "pair"].all fun k => states.any fun (db, t) =>
         blocked db t && (waitsIn db).any (·.key == k)),
     ("leases: the searches for a counterexample to the invariant find none", (searches ()).all (·.result.status == .passed)) ]
+    ++ boundTests
 
 end Tests.Leases

@@ -158,6 +158,74 @@ def wide : Otlp.Span where
   end_ns := 0
   attributes := (List.range 5).map fun i => { key := s!"k{i}", value := .str "vvvvvv" }
 
+/-! ## A request, its store's call, and the job its transaction wrote -/
+
+def jobsQueue : Db.Jobs.Queue String :=
+  { name := "otel_jobs", payload := { encode := id, decode := some, decode_encode := fun _ => rfl } }
+
+def jobsConfig : Db.Worker.Config Bool :=
+  { jobs := { batch_max := 4, attempts_max := 3, lease_ms := 2000, backoff_ms := 10 }
+    attempt_ms := 1000, claim_ms := 1000
+    classify := fun ok => if ok then .ok else .retry "refused" }
+
+/-- The application enqueues a job whose work is the `traceparent` its request was handed on with. -/
+def jobsHandler : Db.Handler (String ⊕ Db.Jobs.Req) (Db.Jobs.Queue.Enqueued ⊕ Db.Jobs.Ans String) :=
+  Db.Jobs.beside { ids := 1, txnAt := fun c work => jobsQueue.enqueue (c.id 0) work work 0 }
+    (jobsQueue.handler jobsConfig.jobs)
+
+def jobsProgram : Db.Program (String ⊕ Db.Jobs.Req) (Db.Jobs.Queue.Enqueued ⊕ Db.Jobs.Ans String) :=
+  { schema := [jobsQueue.table], handler := jobsHandler
+    queries := Db.Jobs.besideQueries (fun _ => none) (jobsQueue.queries jobsConfig.jobs)
+    kind := fun
+      | .inl _ => "enqueue"
+      | .inr _ => "jobs" }
+
+def jobsBridge : Bridge (Db.Relay.sig (String ⊕ Db.Jobs.Req) (Db.Jobs.Queue.Enqueued ⊕ Db.Jobs.Ans String)) where
+  decode id r := .ok (.request id (.inl ((r.header? "traceparent").getD "")))
+  encode
+    | .answered id _ => some (id, .text "ok")
+    | .failed id => some (id, .text "failed" 503)
+    | .unknown id => some (id, .text "unknown" 503)
+    | .call _ => none
+
+def jobsTest : Async (List (String × Bool)) := do
+  let received : Received ← IO.mkRef #[]
+  let coll ← collector received
+  let some cport := coll.port | return [("otel: the collector reports its port", false)]
+  let e ← Otel.Exporter.start (config cport)
+  let store ← Db.Memory.Database.new
+  let .ok started ← Http.start store jobsProgram | return [("otel: the program starts", false)]
+  let app ← Http.serve (Http.App.store started jobsBridge)
+    { port := 0, ops := { telemetry := some e.telemetry } }
+  let some port := app.port | return [("otel: the app reports its port", false)]
+  let performed ← IO.mkRef 0
+  let worker ← Db.Worker.start jobsConfig jobsQueue started.calls rfl
+    (fun _ _ _ => do performed.modify (· + 1); return some true) (poll_ms := 20)
+    (telemetry := some e.telemetry) (trace := Lanes.Trace.Parent.parse?)
+  let answered ← Tests.Web.fetch port "/orders" "POST" (headers := s!"traceparent: {p0}\r\n")
+  let some outer := Lanes.Trace.Parent.parse? p0 | return [("otel: W3C's example reads", false)]
+  let (t0, s0) := hexOf outer
+  let traced : IO (List Seen) := do
+    return ((← received.get).filter (·.1 == ["v1", "traces"])).toList.flatMap (spans ·.2.2)
+  for _ in [0:300] do
+    if ((← traced).filter (·.trace == t0)).length ≥ 3 then break
+    IO.sleep 10
+  worker.stop
+  app.stop
+  e.stop
+  coll.stop
+  let all ← traced
+  let request := all.find? fun s => s.kind == 2 && s.trace == t0 && s.parent == s0
+  let store := all.find? fun s => s.kind == 3 && s.name == "enqueue"
+  let job := all.find? fun s => s.kind == 5
+  return [
+    ("otel: the request is answered and its job performed",
+      answered.startsWith "HTTP/1.1 200" && (← performed.get) ≥ 1),
+    ("otel: the store's call is a span, a child of the request's",
+      request.any fun r => store.any fun c => c.parent == r.span && c.trace == t0),
+    ("otel: the job its transaction wrote is a span, a child of the request's, in the same trace",
+      request.any fun r => job.any fun j => j.parent == r.span && j.trace == t0) ]
+
 def environmentTests : List (String × Bool) :=
   let read (vars : Environment.Vars) := Environment.read Otel.reader vars
   [ ("otel: no endpoint is no exporter", match read [] with | .ok none => true | _ => false),
@@ -200,6 +268,6 @@ def environmentTests : List (String × Bool) :=
           | _ => false) ]
 
 def live : Async (List (String × Bool)) := do
-  return (← linksTest) ++ (← refusedTest)
+  return (← linksTest) ++ (← refusedTest) ++ (← jobsTest)
 
 end Tests.Otel

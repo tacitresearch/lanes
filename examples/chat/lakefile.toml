@@ -15,12 +15,12 @@ path = "../.."
 name = "Chat"
 globs = ["Chat.+"]
 
-# The web application: `chat [port]`.
+# The web application: `chat [--memory] [port]`.
 [[lean_exe]]
 name = "chat"
 root = "Main"
 
-# Model checks of the room, and what the front makes of requests, run by `lake test`.
+# The room's checks: the front, the program on the store in memory, and the room served, run by `lake test`.
 [[lean_exe]]
 name = "check"
 root = "Check"

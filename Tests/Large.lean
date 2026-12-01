@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Tests.Bounds
 import Tests.Cores
 import Tests.Election
-import Tests.Hub
 import Tests.LiveWatch
 import Tests.LiveServe
 import Tests.Sequenced
@@ -48,10 +47,6 @@ def tests : IO (List (String × Bool)) := do
     let r := Tests.Election.check {} crashes
     [(s!"election: at most one leader per term with {crashes} crashes, exact ({r.states} states)",
       r.ok && r.witnesses.length == 2)]
-  let hub ← timed "hub" fun _ =>
-    let r := Tests.Hub.explore Tests.Hub.largeDepth
-    [(s!"hub: two instances over one store, to depth {Tests.Hub.largeDepth} ({r.states} states), as in lake test",
-      r.bad.isNone && r.seen == Tests.Hub.everySeen)]
   let live ← timed "live" fun _ => Tests.LiveWatch.report " (large)" (Tests.LiveWatch.check Tests.LiveWatch.largeScenarios)
   let liveCost ← Tests.LiveServe.tickCost
   let jobs ← timed "jobs contract" Tests.JobContract.large
@@ -61,6 +56,6 @@ def tests : IO (List (String × Bool)) := do
     let r := Tests.Lasso.Bank.reliable transfers
     [(s!"lasso: in the bank with no faults and {transfers} transfers every credit in flight lands ({r.states} states)",
       r.ok)]
-  return bounds ++ fuzz ++ cores ++ election ++ hub ++ live ++ liveCost ++ jobs ++ sequenced ++ lasso
+  return bounds ++ fuzz ++ cores ++ election ++ live ++ liveCost ++ jobs ++ sequenced ++ lasso
 
 end Tests.Large

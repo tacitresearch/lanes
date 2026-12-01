@@ -100,6 +100,40 @@ def Cores.offloaded {Q A : Type} (call : Q → Async (Db.Result A))
     wakeAt := pure none
     stop := pure () }
 
+/-- A store's call open for a span: the request's span, the call's, its kind, and when it began on
+the monotonic clock and on the wall clock, in nanoseconds. -/
+structure Cores.Open where
+  parent : Lanes.Trace.Parent
+  span : Lanes.Trace.SpanId
+  kind : String
+  mono_ns : Nat
+  wall_ns : Nat
+
+/-- The store's calls of requests that carry a span, each recorded as a child of the request's
+span from its start to its reply (`Trace.storeSpan`). At most `open_max` are open on a core; a call
+past them is not traced. -/
+def Cores.traced {Q A : Type} (t : Telemetry) (kind : Q → String) (backend : Cores.Backend Q A)
+    (open_max : Nat := 4096) : Cores.Backend Q A :=
+  fun seat => do
+    let opened ← IO.mkRef (∅ : Std.HashMap Nat Cores.Open)
+    let replied (r : Db.Reply A) : BaseIO Unit := do
+      if let some o ← opened.modifyGet fun m => (m.get? r.id, m.erase r.id) then
+        let end_ns := o.wall_ns + ((← IO.monoNanosNow) - o.mono_ns)
+        t.span ((Trace.storeSpan o.parent o.span o.kind (Trace.outcome r.result) o.wall_ns.toUInt64
+          end_ns.toUInt64).bounded t.limits)
+      seat.reply r
+    let driver ← backend { seat with reply := replied }
+    return { driver with
+      call := fun c => do
+        if let some parent ← seat.entering then
+          if (← opened.get).size < open_max then
+            let span := (← Ops.freshSpan).span
+            let o : Cores.Open :=
+              { parent, span, kind := kind c.request, mono_ns := ← IO.monoNanosNow
+                wall_ns := ← Ops.wallNs }
+            opened.modify (·.insert c.id o)
+        driver.call c }
+
 /-- A program started on a store: its calls, which a jobs worker may share, the store's counts, and
 how the store serves them on loops. `start` and `startHot` make one. -/
 structure Started {Q A : Type} [DecidableEq Q] [DecidableEq A] (p : Db.Program Q A) where
@@ -119,14 +153,18 @@ def Cores.serveCalls {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Progra
     (calls : Db.Calls p) (loops : Except String (Loops p)) (bridge : Bridge (Db.Relay.sig Q A))
     (config : ServerConfig) (watching : Option (Cores.Watching Q A) := none) : IO Running := do
   let count ← Cores.count config
+  let traced (b : Cores.Backend Q A) : Cores.Backend Q A :=
+    match config.ops.telemetry with
+    | some t => Cores.traced t p.kind b
+    | none => b
   match loops with
   | .ok l =>
     let cores := match l.cores_max with
       | some most => min count most
       | none => count
-    Cores.serveRelay bridge l.backend { config with cores } watching
+    Cores.serveRelay bridge (traced l.backend) { config with cores } watching
   | .error why =>
-    let running ← Cores.serveRelay bridge (Cores.offloaded calls.call calls.watch)
+    let running ← Cores.serveRelay bridge (traced (Cores.offloaded calls.call calls.watch))
       (Cores.offloadedConfig { config with cores := count }) watching
     return running.offloadedFor why
 

@@ -204,7 +204,7 @@ def holding (cfg : Db.Live.Config) (n : Nat) : Live.State :=
 
 /-- A commit that touches one watch, a tick, a re-check and a tick: what a tick costs at most. -/
 def turn (cfg : Db.Live.Config) (s : Live.State) : Bool :=
-  let (s, _) := Db.Live.step cfg Live.footprint s (.commit 1 [Change.ofKey notes.table [.int 0]])
+  let (s, _) := Db.Live.step cfg Live.footprint s (.commit (Version.ofCount 1) [Change.ofKey notes.table [.int 0]])
   let (s, told) := Db.Live.step cfg Live.footprint s .tick
   let (s, _) := Db.Live.step cfg Live.footprint s .recheck
   let (_, rechecked) := Db.Live.step cfg Live.footprint s .tick

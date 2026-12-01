@@ -43,7 +43,8 @@ structure Database where
   private moment : IO Moment
   /-- Where the calls of every program started on it are counted, if anywhere. -/
   counts : Option Counts
-  /-- Given after each call that committed and is not a query. -/
+  /-- Given after each call that committed and changed something, so that a waiter whose own
+  calls change nothing is not woken by them. -/
   written : Hint
   /-- The most announcements kept for listeners behind; one further behind hears `lost`. -/
   heard_max : Nat
@@ -97,7 +98,7 @@ def call (db : Database) {Q A : Type} (p : Program Q A) (fits : p.handler.ids �
     | .error _ => pure (.failed .unavailable, false)
   let (result, announced) := result
   if let some c := counts then c.count (p.kind q) (Tally.ended result)
-  if (p.queries q).isNone && result matches .committed _ then db.written.give
+  if announced then db.written.give
   if announced then for (_, l) in ← db.listeners.get do discard <| l.trySend ()
   return result
 
@@ -126,7 +127,7 @@ def catchUp (db : Database) (hear : Heard → BaseIO Unit) (cursor : Nat) : Base
       hear (.lost (Version.ofCount st.commits))
       return st.commits
     for (k, cs) in st.heard do
-      if cursor < k then hear (.commit k cs)
+      if cursor < k then hear (.commit (Version.ofCount k) cs)
     return max cursor st.commits
   | none => return max cursor st.commits
 

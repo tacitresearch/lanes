@@ -76,19 +76,13 @@ def main (args : List String) : IO UInt32 := do
     { pool := ← Postgres.Pool.new client
       migrations := ← Postgres.Typed.readMigrations e.migrations
       source := some (← Postgres.Typed.Source.new ids) }
-  let some channel := Postgres.Listen.Channel.of? feed.name
-    | IO.eprintln s!"rookery: {feed.name} is not a channel"; return 2
-  let listener ← Postgres.Listen.start { client, channel, retry_ms := 1000 }
-  match ← (Serve.start database d listener.wait).block with
+  match ← (Serve.start database d).block with
   | .error problems =>
-    listener.stop.block
     IO.eprintln "rookery: not started: the database is not ready, or not as declared:"
     for p in problems do IO.eprintln s!"  {p}"
     return 1
-  | .ok (server, stopFeed) =>
+  | .ok server =>
     IO.println s!"rookery listening on http://{e.host}:{server.port.getD 0}"
     (← IO.getStdout).flush
     Lanes.block (server.stopOnSignal 10000)
-    stopFeed
-    listener.stop.block
     return 0
