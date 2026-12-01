@@ -15,10 +15,12 @@ faster than anyone can review it, so a program is built from pieces small enough
 
 ## The idea
 
-Every part of a program that decides is a pure step: state and an input in, a new state and a
-list of effects out. The runtime performs the effects, and what comes back is a new input. A
-step never waits, locks or performs IO, so it can be run as a function in a test, explored by the
-model checker and proved, and the code that runs is the code that was checked.
+Most of a Lanes program is plain functions: parsing, rules, rendering, deciding what an input
+means. They are tested with `#eval` and proved directly. Where a program has to remember
+something, the change is a pure step: state and an input in, a new state and a list of effects
+out. The runtime performs the effects, and what comes back is a new input. A step never waits,
+locks or performs IO, so it can be run as a function in a test, explored by the model checker and
+proved, and the code that runs is the code that was checked.
 
 ```
         the outside world: sockets, clocks, files, databases, services
@@ -39,11 +41,15 @@ model checker and proved, and the code that runs is the code that was checked.
 
 ### Two owners of state
 
-- **An actor** owns memory. Its step takes one message. Its state lasts as long as the process.
-- **The store** owns rows. Its step is a transaction at `SERIALIZABLE`. Its rows survive a restart
-  and are shared by every process. A transaction cannot perform effects either: one it decides,
-  such as a payment or an email, is a row written in the same commit, and a worker performs it
-  afterwards.
+- **An actor** owns memory: connections, who is in a room, timers, caches. Its step takes one
+  message. Its state lasts as long as the process.
+- **The store** owns rows: accounts, orders, and long workflows as rows with a status that jobs
+  move on. Its step is a transaction at `SERIALIZABLE`. Its rows survive a restart and are shared
+  by every process. A transaction cannot perform effects either: one it decides, such as a
+  payment or an email, is a row written in the same commit, and a worker performs it afterwards.
+
+The two meet by writing data. A transaction writes an outbox or feed row that is acted on after
+the commit. An actor asks for a transaction as an effect, and the answer comes back as a message.
 
 What an invariant mentions belongs to one owner, so one step can keep it.
 
