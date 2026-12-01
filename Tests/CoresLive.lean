@@ -72,17 +72,17 @@ def halfClose (port : UInt16) : Async Bool := do
   socket.close
   return got.any fun bytes => ((String.fromUTF8? bytes).getD "").endsWith "unknown\n"
 
-def untilHeld (server : Running) (want : Array Nat) : IO Bool := do
+def untilHolds (server : Running) (holds : Array Nat → Bool) : IO Bool := do
   for _ in [0:3000] do
-    if (← server.connections) == want then return true
+    if holds (← server.connections) then return true
     IO.sleep 10
   return false
 
-def untilHolding (server : Running) (total : Nat) : IO Bool := do
-  for _ in [0:3000] do
-    if (← server.connections).foldl (· + ·) 0 == total then return true
-    IO.sleep 10
-  return false
+def untilHeld (server : Running) (want : Array Nat) : IO Bool := untilHolds server (· == want)
+
+-- The runtime waits for a running server's threads at exit, so a test that threw would hang.
+def stopOnThrow {α : Type} (server : Running) (body : IO α) : IO α :=
+  try body catch e => do server.stop.block; throw e
 
 def gated : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
@@ -92,7 +92,7 @@ def gated : IO (List (String × Bool)) := do
     { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 5000 }
       ops := Tests.Ops.opsConfig lines }
   let some port := server.port | return [("cores: the server reports its port", false)]
-  try
+  stopOnThrow server do
     let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
     untilCalled calls
     let refused ← get port "commit"
@@ -132,9 +132,6 @@ def gated : IO (List (String × Bool)) := do
       ("cores: readiness answers 503 while draining, and requests are still served",
         Tests.Ops.status draining == "503" && served.status == 504),
       ("cores: a server that has stopped takes no connection", !after.toBool) ]
-  catch e =>
-    server.stop.block
-    throw e
 
 /-- Two cores, each with its own gate, store and counts: every request is answered, and the
 metrics page of whichever core answers it has the requests of both. Then a stop with a request
@@ -146,20 +143,21 @@ def spread : IO (List (String × Bool)) := do
   let server ← serveCores bridge (backend calls held)
     { port := 0, cores := 2, ops := Tests.Ops.opsConfig lines }
   let some port := server.port | return [("cores: the server reports its port", false)]
-  let mut statuses := []
-  for _ in [0:12] do statuses := (← get port "abort").status :: statuses
-  let page ← (Tests.Web.fetch port "/metrics").block
-  calls.set []
-  let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
-  untilCalled calls
-  server.stop.block
-  let stopped ← IO.wait waiting
-  return [
-    ("cores: two cores answer every request", statuses.all (· == 504) && statuses.length == 12),
-    ("cores: the metrics page adds the counts of every core",
-      total page "lanes_http_requests_total" == 12),
-    ("cores: a request in flight when the server stops is answered 503",
-      (stopped.toOption.map (·.status)) == some 503) ]
+  stopOnThrow server do
+    let mut statuses := []
+    for _ in [0:12] do statuses := (← get port "abort").status :: statuses
+    let page ← (Tests.Web.fetch port "/metrics").block
+    calls.set []
+    let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
+    untilCalled calls
+    server.stop.block
+    let stopped ← IO.wait waiting
+    return [
+      ("cores: two cores answer every request", statuses.all (· == 504) && statuses.length == 12),
+      ("cores: the metrics page adds the counts of every core",
+        total page "lanes_http_requests_total" == 12),
+      ("cores: a request in flight when the server stops is answered 503",
+        (stopped.toOption.map (·.status)) == some 503) ]
 
 open Std Std.Async in
 def connect (port : UInt16) : Async TCP.Socket.Client := do
@@ -174,7 +172,6 @@ def refusedAt (port : UInt16) : Async Bool := do
   Async.race (do return (← socket.recv? 16).isNone) (do Async.sleep 2000; return false)
 
 open Std Std.Async in
-/-- Whether the server closes `socket` within `patience_ms`, sending nothing. -/
 def endsWithin (socket : TCP.Socket.Client) (patience_ms : Nat) : Async Bool :=
   Async.race (do return (← socket.recv? 16).isNone) (do Async.sleep (.ofNat patience_ms); return false)
 
@@ -186,7 +183,7 @@ def placed : IO (List (String × Bool)) := do
   let server ← serveCores bridge (backend calls held)
     { port := 0, cores := 4, connections_max := 6, ops := Tests.Ops.opsConfig lines }
   let some port := server.port | return [("cores: the server reports its port", false)]
-  try
+  stopOnThrow server do
     let mut sockets := #[]
     for _ in [0:6] do sockets := sockets.push (← (connect port).block)
     let even ← untilHeld server #[2, 2, 1, 1]
@@ -206,7 +203,7 @@ def placed : IO (List (String × Bool)) := do
       churning := churning.push socket
     let mut answered := true
     for socket in churning do
-      answered := answered && (← (endsWithin socket 30000).block)
+      if answered then answered ← (endsWithin socket 30000).block
       socket.close
     let churned ← untilHeld server #[0, 0, 0, 0]
     let mut statuses := []
@@ -214,12 +211,12 @@ def placed : IO (List (String × Bool)) := do
     -- Past connections_max a connection is closed with its request unread, which resets it.
     for _ in [0:8] do
       statuses := (← get port "abort").status :: statuses
-      quiet := quiet && (← untilHeld server #[0, 0, 0, 0])
+      if quiet then quiet ← untilHeld server #[0, 0, 0, 0]
     let idle ← (connect port).block
     -- A connection still in the listener's backlog is reset by the kernel when the listener closes.
-    let taken ← untilHolding server 1
+    let taken ← untilHolds server (·.foldl (· + ·) 0 == 1)
     server.stop.block
-    let ended ← (do return (← idle.recv? 16).isNone : Std.Async.Async Bool).block
+    let ended ← (endsWithin idle 30000).block
     return [
       ("cores: six connections over four cores are held two, two, one and one", even),
       ("cores: a connection past connections_max is closed, and counted",
@@ -227,11 +224,8 @@ def placed : IO (List (String × Bool)) := do
       ("cores: connections that close leave room on their core, which the next two fill",
         emptied && refilled && closed),
       ("cores: 300 connections that send their end at once are each closed, then no core holds one, and requests are answered",
-        answered && churned && statuses.all (· == 504) && statuses.length == 8),
-      ("cores: a stop closes a connection that sent nothing", quiet && taken && ended) ]
-  catch e =>
-    server.stop.block
-    throw e
+        answered && churned && quiet && statuses.all (· == 504) && statuses.length == 8),
+      ("cores: a stop closes a connection that sent nothing", taken && ended) ]
 
 /-- A server one of whose cores cannot start does not start, and says why. -/
 def unstarted : IO (List (String × Bool)) := do
@@ -252,13 +246,14 @@ def arrival : IO (List (String × Bool)) := do
     { bridge with decode := fun _ r => .error (.text (toString r.arrived_ms)) }
   let server ← serveCores timed (backend (← IO.mkRef []) (← IO.Promise.new)) { port := 0, cores := 1 }
   let some port := server.port | return [("cores: the server reports its port", false)]
-  let before ← Log.wallMs
-  let plain ← get port "when"
-  let after ← Log.wallMs
-  server.stop.block
-  return [
-    ("cores: a request carries the time its core read it",
-      ((String.fromUTF8? plain.body).getD "").toNat?.any fun t => before ≤ t + 25 && t ≤ after) ]
+  stopOnThrow server do
+    let before ← Log.wallMs
+    let plain ← get port "when"
+    let after ← Log.wallMs
+    server.stop.block
+    return [
+      ("cores: a request carries the time its core read it",
+        ((String.fromUTF8? plain.body).getD "").toNat?.any fun t => before ≤ t + 25 && t ≤ after) ]
 
 /-- An acceptor of one core, on a port of its own, whose pipe nobody reads. -/
 def alone (connections_max accepts_max : Nat) :

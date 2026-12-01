@@ -204,8 +204,7 @@ def atBound (n : Nat) : List String :=
     "\"" ++ run (n - 11) 'é' ++ "\" <a@b.co>",
     padded n (", ".intercalate (List.replicate (n / 8) "a@b.co"))]
 
-/-- Whether `work` held at each of three runs, and the fastest in microseconds: a busy machine
-slows a run, and never speeds one. -/
+-- The fastest of three runs: a busy machine slows a run, and never speeds one.
 def elapsedMicros (work : Unit → Bool) : IO (Bool × Nat) := do
   let mut right := true
   let mut best := none

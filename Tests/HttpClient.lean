@@ -579,12 +579,15 @@ def openFilesSettled (settled : Nat) : Async (Option Nat) := do
   let wire := manyChunks count
   let expected := manyChunksBody count
   let mut right := true
-  let mut elapsed_ms := 200
+  let mut best := none
+  -- The fastest of three runs: a busy machine slows a run, and never speeds one.
   for _ in [0:3] do
     let start ← IO.monoMsNow
     right := right && (Response.parse wire).map (·.body) == some expected
-    elapsed_ms := min elapsed_ms ((← IO.monoMsNow) - start)
-  return (s!"http wire: {count} one-byte chunks are read in well under 200 ms, the fastest of three runs ({elapsed_ms} ms)",
+    let took := (← IO.monoMsNow) - start
+    best := some (min took (best.getD took))
+  let elapsed_ms := best.getD 0
+  return (s!"http wire: {count} one-byte chunks are read in well under 200 ms ({elapsed_ms} ms)",
     right && elapsed_ms < 200)
 
 def framingTest : Async (List (String × Bool)) := do

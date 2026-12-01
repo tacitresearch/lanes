@@ -71,11 +71,11 @@ def costly (bytes : Nat) : List (String × String) :=
 
 @[noinline] def parses (text : String) : Bool := (parse text).isSome
 
-/-- Nanoseconds to parse `quarter` and `full`, each the fastest of `runs` runs taken in turn, so
+/-- Nanoseconds to parse `quarter` and `full`, each the fastest of 31 runs taken in turn, so
 that a busy machine slows both; `none` if a run refused its text. -/
-def costs (quarter full : String) (runs : Nat := 31) : IO (Option (Nat × Nat)) := do
+def costs (quarter full : String) : IO (Option (Nat × Nat)) := do
   let mut best : Option (Nat × Nat) := none
-  for _ in [0:runs] do
+  for _ in [0:31] do
     let t0 ← IO.monoNanosNow
     let readQuarter := parses quarter
     let t1 ← IO.monoNanosNow
