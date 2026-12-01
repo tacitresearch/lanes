@@ -83,8 +83,9 @@ structure ServerConfig where
   cores : Nat := 0
   /-- The gate's bounds. -/
   gate : GateConfig := {}
-  /-- The bounds of the reads, the requests a view answers from the state: how long one waits for
-  the cores' peek before it is answered `504`, and how many may wait at once. -/
+  /-- The bounds of the reads, the requests a view answers from the state and live queries: how
+  long one waits for the cores' peek or the store before it is answered `504`, and how many may
+  wait at once. -/
   reads : GateConfig := {}
   /-- Metrics, health and the access log, answered and written by the server: all off by
   default (`Lanes/Web/IO/Ops.lean`). -/
