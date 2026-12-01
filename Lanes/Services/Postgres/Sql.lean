@@ -333,18 +333,19 @@ def fetched (r : Rows) : Option Nat :=
 end Sequence
 
 def sequencesQuery : Statement :=
-  { sql := "SELECT sequencename::text, increment_by::text, cycle::text FROM pg_sequences WHERE schemaname = current_schema() ORDER BY sequencename" }
+  { sql := "SELECT sequencename::text, increment_by::text, cycle::text, cache_size::text FROM pg_sequences WHERE schemaname = current_schema() ORDER BY sequencename" }
 
-/-- A sequence that cycles would give an id twice. One the database has and the application does
+/-- A sequence that cycles would give an id twice, and one whose sessions cache values gives them
+out of the order it was asked in (`Program.ordered`). One the database has and the application does
 not declare is left out, as a table is (`tablesDiff`). -/
 def sequencesDiff (declared : List Sequence) (rows : List (List (Option String))) : List String :=
   declared.flatMap fun q =>
-    let want := [some q.name, some (toString q.block), some "false"]
+    let want := [some q.name, some (toString q.block), some "false", some "1"]
     match rows.find? (·.head? == some (some q.name)) with
     | none => [s!"sequence missing: {q.name}, increment {q.block}"]
     | some got =>
       if got == want then []
-      else [s!"sequence not as declared: {", ".intercalate (got.map (·.getD "NULL"))}; declared: {q.name}, {q.block}, false"]
+      else [s!"sequence not as declared: {", ".intercalate (got.map (·.getD "NULL"))}; declared: {q.name}, {q.block}, false, 1"]
 
 /-! ## Replies -/
 
