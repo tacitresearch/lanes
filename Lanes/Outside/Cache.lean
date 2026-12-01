@@ -32,7 +32,7 @@ nor `fill`.
 Proved: a get is answered only with a value a write sent under its key (`Cache.read_sent`), and
 a fill sent when its token was not the key's lease is never stored (`Cache.fill_unleased`).
 
-Checked against Redis and Valkey: the gets, sets and deletes of a run recorded from
+Checked against Redis, and once by hand against Valkey: the gets, sets and deletes of a run recorded from
 `redis-server` with eviction, expiry, lost answers and a restart from a snapshot
 (`oracles/redis/redis.jsonl`, `Tests/Redis/Oracle.lean`) are allowed, and refused without
 `stale`. No run is recorded from memcached, so leases are not checked.

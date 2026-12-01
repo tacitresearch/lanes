@@ -196,7 +196,12 @@ def commands (cfg : Client.Config) : Async (List (Lanes.Event sig) × Nat) := do
   x (.get (b "c:t"))
   -- A command held behind DEBUG SLEEP past its deadline lands after it.
   let sleeping ← (admin cfg ["DEBUG", "SLEEP", "0.4"]).asTask
-  IO.sleep 50
+  -- Wait until the server runs the sleep, so the set queues behind it.
+  for _ in [0:100] do
+    match ← admin cfg ["CLIENT", "LIST"] 50 with
+    | .value (.bulk list) => if (String.fromUTF8? list).any (·.contains "cmd=debug") then break
+    | _ => break
+    IO.sleep 5
   x (.set (b "c:slow") (b "late") none .always) 100
   discard <| await sleeping
   IO.sleep 100
@@ -267,10 +272,15 @@ def channel := b "live"
 def pubsubRun (cfg : Client.Config) : Async (List (Lanes.Event sig)) := do
   let l ← Log.new
   let pool ← Pool.new cfg
-  let h ← Subscriber.start cfg { channels := [channel], retry_ms := 50 } fun
+  let gaps ← IO.mkRef 0
+  let h ← Subscriber.start cfg { channels := [channel], retry_ms := 400 } fun
     | .opening => l.add (.input In.opening)
-    | .gap => l.add (.input In.gap)
+    | .gap => do l.add (.input In.gap); gaps.modify (· + 1)
     | .message m => l.add (.input (In.delivered ⟨m.channel, m.payload⟩))
+  let waitGaps (n : Nat) : Async Unit := do
+    for _ in [0:300] do
+      if (← gaps.get) ≥ n then break
+      IO.sleep 10
   let publish (text : String) : Async Unit := do
     let id ← l.next.modifyGet fun n => (n, n + 1)
     let m : PubSub.Message ByteArray ByteArray := ⟨channel, b text⟩
@@ -279,12 +289,14 @@ def pubsubRun (cfg : Client.Config) : Async (List (Lanes.Event sig)) := do
       | .value (.int n) => .answer n.toNat
       | _ => .unknown
     l.add (.input (In.published id reply))
-  IO.sleep 300
+  waitGaps 1
   for t in ["1", "2", "3"] do publish t
   IO.sleep 100
   discard <| admin cfg ["CLIENT", "KILL", "TYPE", "pubsub"]
+  -- Published while the subscriber waits retry_ms to connect again, so it is lost.
+  IO.sleep 50
   publish "4"
-  IO.sleep 500
+  waitGaps 2
   for t in ["5", "6"] do publish t
   IO.sleep 200
   h.stop
@@ -311,16 +323,49 @@ def evicted (events : List (Lanes.Event sig)) : Bool :=
     | .input (In.reply id (.answer (.value none))) => ids.contains id
     | _ => false
 
+/-- The run without the gets of the keys set for the eviction, and their replies. -/
+def withoutEvictionReads (events : List (Lanes.Event sig)) : List (Lanes.Event sig) :=
+  let ids := events.filterMap fun
+    | .output (Out.call c) => match c.request with
+      | .get k => if (String.fromUTF8? k).any (·.startsWith "c:e:") then some c.id else none
+      | _ => none
+    | _ => none
+  events.filter fun
+    | .output (Out.call c) => !ids.contains c.id
+    | .input (In.reply id _) => !ids.contains id
+    | _ => true
+
+/-- The reply to the first call of `r`. -/
+def replyTo (events : List (Lanes.Event sig)) (r : Request) : Option (Rpc.Reply Answer) :=
+  let id := events.findSome? fun | .output (Out.call c) => if c.request == r then some c.id else none | _ => none
+  id.bind fun id => events.findSome? fun | .input (In.reply i a) => if i == id then some a else none | _ => none
+
+/-- `events` with `e` put in after the `n`th gap. -/
+def afterGap (events : List (Lanes.Event sig)) (n : Nat) (e : Lanes.Event sig) : List (Lanes.Event sig) :=
+  let rec go : Nat → List (Lanes.Event sig) → List (Lanes.Event sig)
+    | k, x :: rest =>
+      if x matches .input In.gap then
+        if k + 1 = n then x :: e :: rest else x :: go (k + 1) rest
+      else x :: go k rest
+    | _, [] => []
+  go 0 events
+
 def commandChecks (events : List (Lanes.Event sig)) : List (String × Bool) :=
   let before := events.takeWhile (!isReloadStart ·)
   [("redis oracle: the run is one the model allows, with eviction and failover",
       (model {}).allows events),
     ("redis oracle: without failover the model refuses the run, which read a write the reload lost",
       !(model { failover := false }).allows events && (model { failover := false }).allows before),
-    ("redis oracle: without eviction the model refuses the run before the reload, which lost a key",
-      evicted before && !(model { evicts := false, failover := false }).allows before),
-    ("redis oracle: a command past its deadline was unknown, and CLIENT KILL gave unknowns too",
-      (events.filter fun | .input (In.reply _ .unknown) => true | _ => false).length ≥ 2),
+    ("redis oracle: without eviction the model refuses the run before the reload, and only for the keys it lost",
+      evicted before && !(model { evicts := false, failover := false }).allows before
+        && (model { evicts := false, failover := false }).allows (withoutEvictionReads before)),
+    ("redis oracle: the set held behind DEBUG SLEEP was unknown and landed, and CLIENT KILL gave an unknown",
+      replyTo events (.set (b "c:slow") (b "late") none .always) matches some .unknown
+        && replyTo events (.get (b "c:slow")) matches some (.answer (.value (some _)))
+        && (let ids := events.filterMap fun
+              | .output (Out.call c) => if c.request == .get (b "c:k") then some c.id else none
+              | _ => none
+            events.any fun | .input (In.reply i .unknown) => ids.contains i | _ => false)),
     ("redis oracle: the Cache model allows its gets, sets and deletes only with stale",
       (cacheModel true).allows (cacheView events) && !(cacheModel false).allows (cacheView events))]
 
@@ -331,7 +376,7 @@ def pubsubChecks (events : List (Lanes.Event sig)) : List (String × Bool) :=
     ("redis pubsub oracle: the subscriber opened and said gap twice, and a message was lost across it",
       gaps == 2 && delivered == [b "1", b "2", b "3", b "5", b "6"]),
     ("redis pubsub oracle: the model refuses the lost message told after the opening, and a message told twice",
-      !pubsub.allows (events ++ [.input (In.delivered ⟨channel, b "4"⟩)])
+      !pubsub.allows (afterGap events 2 (.input (In.delivered ⟨channel, b "4"⟩)))
         && !pubsub.allows (events ++ [.input (In.delivered ⟨channel, b "6"⟩)]))]
 
 def replayWith (checks : List (Lanes.Event sig) → List (String × Bool)) (name : String) (ls : List Json) :

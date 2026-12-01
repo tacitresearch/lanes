@@ -3,7 +3,8 @@
 #
 #   oracles/redis/run.sh [--record]
 #
-# It starts the server named by LANES_REDIS_SERVER (redis-server by default) on a free port,
+# It needs Redis 7 or later, or Valkey, for `--enable-debug-command`. It starts the server
+# named by LANES_REDIS_SERVER (redis-server by default) on a free port,
 # with nothing saved but the snapshot the run asks for and DEBUG allowed from this machine, runs
 # `lake exe lanesServiceOracle redis redis-pubsub`, then stops the server by its process id.
 # Without the server it fails.

@@ -11,17 +11,23 @@ public import Lanes.Services.Redis.Request
 # What Redis may answer
 
 A model of Redis or Valkey as the client's commands see it (`Redis.Request`), as an
-`Rpc.Server`: what each key may hold, and which answers are allowed.
+`Rpc.Server`: what each key may hold, and which answers are allowed. It assumes this client
+alone writes its keys: a second writer, or a `FLUSHALL`, is outside it.
 
-- A write takes effect at some moment between its call and its answer. One not answered, or
-  answered `unknown` or with an error, may take effect at any moment after, or never; it may be
-  waiting behind a slow command when its caller gives up. So what a key may hold is what the
-  last answered write left, with any of the writes still pending applied after it, in any order.
-- A key given a time to live may be gone at any moment after: the model has no time. With
+- A call takes effect at some moment between its call and its answer, so two that overlap take
+  effect in either order, whichever is answered first. A call is judged against what its keys
+  may have held when it was sent, with any write pending, or answered while it was open, applied
+  in any order; and a write answered while another was open may land after it. A write not
+  answered, or answered `unknown` or with an error, may take effect at any moment after, or
+  never: it may be waiting behind a slow command when its caller gives up.
+- A key given a time to live, by a write answered or one still pending, may be gone at any
+  moment after: the model has no time. With
   `evicts`, as under `maxmemory` with an `allkeys` policy, so may any key.
 - With `failover`, as after a failover under asynchronous replication, or a restart from a
   snapshot or an AOF that lost its last second, a key may hold any value it ever may have held,
   or none: a write answered may be lost.
+- `INCRBY` counts on from any decimal the key may hold, zeros in front included, where Redis
+  answers those with an error: looser than Redis, never kinder.
 - Any command may be answered with an error (`OOM`, `LOADING`, `READONLY`, `BUSY`), after which
   its write may or may not have taken effect. A reply the command does not give is never
   allowed: it is a defect of the client.
@@ -52,17 +58,30 @@ structure Key where
   volatile : Bool := false
   deriving DecidableEq
 
+/-- A call open. -/
+structure Open where
+  call : Nat
+  request : Request
+  /-- What each key it touches may have held when it was sent. -/
+  before : List (ByteArray × List Cell)
+  /-- The writes answered while it was open: each may have landed before it, or after. -/
+  during : List Request := []
+
 structure State where
   keys : List Key := []
   /-- The writes that may still take effect: open, answered `unknown`, or with an error. -/
   pending : List (Nat × Request) := []
-  /-- The calls open. -/
-  open_ : List (Nat × Request) := []
+  open_ : List Open := []
 
 def _root_.Lanes.Redis.Request.writes : Request → List ByteArray
   | .set key .. | .incrBy key _ | .expire key _ | .countWindow key .. => [key]
   | .del key more => key :: more
   | .get _ | .mget .. | .publish .. | .ping => []
+
+def _root_.Lanes.Redis.Request.reads : Request → List ByteArray
+  | .get key => [key]
+  | .mget key more => key :: more
+  | .set .. | .incrBy .. | .expire .. | .countWindow .. | .del .. | .publish .. | .ping => []
 
 def intOf : Cell → Option Int
   | none => some 0
@@ -90,6 +109,14 @@ def closure (writes : List Request) (key : ByteArray) (start : List Cell) : List
   (List.range writes.length).foldl
     (fun acc _ => (acc ++ acc.flatMap fun c => writes.flatMap (effects · key c)).eraseDups) start
 
+def volatileOf : Request → Bool
+  | .set _ _ (some _) _ | .expire .. | .countWindow .. => true
+  | .set _ _ none _ | .get _ | .mget .. | .del .. | .incrBy .. | .publish .. | .ping => false
+
+/-- One of `writes` gives `key` a time to live, after which it is gone. -/
+def expiring (writes : List Request) (key : ByteArray) : Bool :=
+  writes.any fun r => volatileOf r && (Request.writes r).contains key
+
 variable (cfg : Config)
 
 def State.key (d : State) (key : ByteArray) : Key :=
@@ -98,8 +125,9 @@ def State.key (d : State) (key : ByteArray) : Key :=
 /-- What `key` may hold now. -/
 def State.possible (d : State) (key : ByteArray) : List Cell :=
   let k := d.key key
-  let now := closure (d.pending.map (·.2)) key k.settled
-  (now ++ (if cfg.evicts || k.volatile then [none] else [])
+  let writes := d.pending.map Prod.snd
+  let now := closure writes key k.settled
+  (now ++ (if cfg.evicts || k.volatile || expiring writes key then [none] else [])
     ++ (if cfg.failover then k.history else [])).eraseDups
 
 def State.setKey (d : State) (k : Key) : State :=
@@ -112,9 +140,13 @@ def State.remember (d : State) : State :=
     let k := d.key key
     d.setKey { k with history := (k.history ++ d.possible cfg key).eraseDups }) d
 
-def volatileOf : Request → Bool
-  | .set _ _ (some _) _ | .expire .. | .countWindow .. => true
-  | .set _ _ none _ | .get _ | .mget .. | .del .. | .incrBy .. | .publish .. | .ping => false
+/-- What `key` may have held when the call `o` took effect: what it held when `o` was sent,
+with any write pending or answered while `o` was open applied, or what it may hold now. -/
+def State.seen (d : State) (o : Open) (key : ByteArray) : List Cell :=
+  let rest : State := { d with pending := d.pending.filter (·.1 != o.call) }
+  let others := rest.pending.map Prod.snd ++ o.during
+  (closure others key ((o.before.lookup key).getD [none]) ++ rest.possible cfg key
+    ++ (if expiring others key then [none] else [])).eraseDups
 
 /-- The write `call` landed, leaving `after` under each key it writes. -/
 def State.settle (d : State) (call : Nat) (r : Request) (after : ByteArray → List Cell) : State :=
@@ -124,72 +156,81 @@ def State.settle (d : State) (call : Nat) (r : Request) (after : ByteArray → L
     d.setKey { k with settled := after key, history := (k.history ++ after key).eraseDups
                       volatile := k.volatile || volatileOf r }) d
 
-/-- Whether `vs`, answered to a read of `keys`, are values the keys may hold. -/
-def State.mayRead (d : State) (keys : List ByteArray) (vs : List Cell) : Bool :=
-  keys.length == vs.length && (keys.zip vs).all fun (key, v) => (d.possible cfg key).contains v
+/-- Whether `vs`, answered to a read of `keys`, are values the keys may have held. -/
+def mayRead (seen : ByteArray → List Cell) (keys : List ByteArray) (vs : List Cell) : Bool :=
+  keys.length == vs.length && (keys.zip vs).all fun (key, v) => (seen key).contains v
 
-/-- What the model is after `r` lands answered `a`, judged with the other writes pending. -/
-def State.landed (d : State) (call : Nat) (r : Request) : Answer → Option State
+/-- What the model is after `r` lands answered `a`, on a key that may have held what `seen`
+gives, and with the writes `during` able to land after it. -/
+def State.landed (d : State) (call : Nat) (r : Request) (seen : ByteArray → List Cell)
+    (during : List Request) : Answer → Option State
   | .error _ => some d
   | .unexpected => none
   | .value v =>
     match r with
-    | .get key => if d.mayRead cfg [key] [v] then some d else none
+    | .get key => if mayRead seen [key] [v] then some d else none
     | _ => none
   | .values vs =>
     match r with
     | .mget key more =>
-      if d.mayRead cfg (key :: more) vs then some d else none
+      if mayRead seen (key :: more) vs then some d else none
     | _ => none
   | .stored done =>
     match r with
     | .set key value _ condition =>
-      let before := (d.possible cfg key).filter (condition.holds · == done)
+      let before := (seen key).filter (condition.holds · == done)
       if before.isEmpty then none
-      else some (d.settle call r fun _ => if done then [some value] else before)
+      else some (d.settle call r fun k => closure during k (if done then [some value] else before))
     | _ => none
   | .count n =>
     match r with
     | .del key more =>
       let keys := (key :: more).eraseDups
-      let surely := keys.countP fun k => (d.possible cfg k).all Option.isSome
-      let maybe := keys.countP fun k => (d.possible cfg k).any Option.isSome
-      if surely ≤ n ∧ n ≤ maybe then some (d.settle call r fun _ => [none]) else none
+      let surely := keys.countP fun k => (seen k).all Option.isSome
+      let maybe := keys.countP fun k => (seen k).any Option.isSome
+      if surely ≤ n ∧ n ≤ maybe then some (d.settle call r fun k => closure during k [none]) else none
     | .incrBy key by_ =>
-      if (d.possible cfg key).any (intOf · == some (n - by_)) then
-        some (d.settle call r fun _ => [cellOf n]) else none
+      if (seen key).any (intOf · == some (n - by_)) then
+        some (d.settle call r fun k => closure during k [cellOf n]) else none
     | .countWindow key .. =>
-      if (d.possible cfg key).any (intOf · == some (n - 1)) then
-        some (d.settle call r fun _ => [cellOf n]) else none
+      if (seen key).any (intOf · == some (n - 1)) then
+        some (d.settle call r fun k => closure during k [cellOf n]) else none
     | .publish .. => if 0 ≤ n then some d else none
     | _ => none
   | .applied done =>
     match r with
     | .expire key _ =>
-      if (d.possible cfg key).any (·.isSome == done) then
-        some (d.settle call r fun k => (d.possible cfg k).filter (·.isSome == done)) else none
+      if (seen key).any (·.isSome == done) then
+        some (d.settle call r fun k => closure during k ((seen k).filter (·.isSome == done))) else none
     | _ => none
   | .pong =>
     match r with
     | .ping => some d
     | _ => none
 
-/-- What the model is after `r` is answered `a`, if Redis may answer so. -/
-def State.reply (d : State) (call : Nat) (r : Request) (a : Answer) : Option State :=
-  let others := { d with pending := d.pending.filter (·.1 != call) }
-  others.landed cfg call r a |>.map fun d' => { d' with pending := d'.pending.filter (·.1 != call)
-    ++ (if a matches .error _ then d.pending.filter (·.1 == call) else []) }
+/-- What the model is after the call `o` is answered `a`, if Redis may answer so. A write
+answered with an error may still land, so it stays pending. -/
+def State.reply (d : State) (o : Open) (a : Answer) : Option State :=
+  let seen := d.seen cfg o
+  let others := { d with pending := d.pending.filter (·.1 != o.call) }
+  others.landed o.call o.request seen o.during a |>.map fun d' =>
+    { d' with pending := d'.pending.filter (·.1 != o.call)
+        ++ (if a matches .error _ then d.pending.filter (·.1 == o.call) else []) }
 
 def server : Rpc.Server State Request Answer Unit where
   init := {}
   receive d call :=
-    let d := { d with open_ := (call.id, call.request) :: d.open_
-                      pending := if call.request.writes.isEmpty then d.pending
-                        else (call.id, call.request) :: d.pending }
+    let r := call.request
+    let keys := (r.writes ++ r.reads).eraseDups
+    let d := { d with open_ := ⟨call.id, r, keys.map fun k => (k, d.possible cfg k), []⟩ :: d.open_
+                      pending := if r.writes.isEmpty then d.pending else (call.id, r) :: d.pending }
     d.remember cfg
   answer d call a := do
-    let (_, r) ← d.open_.find? (·.1 == call)
-    let d' ← d.reply cfg call r a
-    some (({ d' with open_ := d'.open_.filter (·.1 != call) } : State).remember cfg)
+    let o ← d.open_.find? (·.call == call)
+    let d' ← d.reply cfg o a
+    let rest := d'.open_.filter (·.call != call)
+    let landed := !o.request.writes.isEmpty && !(a matches .error _)
+    let open_ := if landed then rest.map fun o' => { o' with during := o.request :: o'.during } else rest
+    some (({ d' with open_ } : State).remember cfg)
 
 end Lanes.Redis.Model
