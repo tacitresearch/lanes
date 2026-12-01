@@ -7,6 +7,7 @@ import Tests.Sqlite.Binding
 import Tests.Sqlite.Sql
 import Tests.Sqlite.Store
 import Tests.Sqlite.Todo
+import Tests.Sqlite.Sequenced
 import Tests.Oracle.Service.Sqlite
 import Tests.Engine
 import Tests.Fair
@@ -104,6 +105,8 @@ import Tests.PostgresSettings
 import Tests.PostgresLive
 import Tests.PostgresListen
 import Tests.PostgresFanout
+import Tests.PostgresSequenced
+import Tests.Sequenced
 import Tests.Fanout
 import Tests.Migration
 import Tests.PostgresMigrations
@@ -170,6 +173,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "redis" Tests.Redis.Client.live)
     ++ (← safely "postgres listen" Tests.PostgresListen.live)
     ++ (← safely "postgres fanout" Tests.PostgresFanout.live)
+    ++ (← safely "postgres sequenced" Tests.PostgresSequenced.live)
     ++ (← safely "fanout" Tests.Fanout.live) ++ (← safely "fanout throw" Tests.Fanout.throwMidStep)
     ++ (← safely "postgres tls" Tests.PostgresTls.live)
     ++ (← safely "postgres pool" Tests.PostgresPool.live)
@@ -185,6 +189,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "sqlite" Tests.Sqlite.Binding.live) ++ (← safely "sqlite sql" Tests.Sqlite.Sql.live)
     ++ (← safely "sqlite store" Tests.Sqlite.Store.live)
     ++ (← safely "sqlite to-dos" Tests.Sqlite.Todo.live)
+    ++ (← safely "sequenced stores" Tests.Sqlite.Sequenced.live)
     ++ (← safely "sqlite oracle" Tests.Oracle.Service.SqliteStore.live)
     ++ (← safely "mailbox" Tests.Mailbox.live)
     ++ (← safely "actors on cores" Tests.CoresActors.live)
@@ -206,7 +211,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests ()
     ++ Tests.Fair.tests ++ Tests.Lasso.tests () ++ Tests.Derive.tests ++ Tests.Cbor.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.LiveWatch.tests () ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
+    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests

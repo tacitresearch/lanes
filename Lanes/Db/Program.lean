@@ -19,5 +19,7 @@ structure Program (Q A : Type) where
   queries : Queries handler := fun _ => none
   /-- The name a request's calls are counted under: one of a few, never the request's data. -/
   kind : Q → String := fun _ => "all"
+  /-- The requests whose calls are given an order (`Handler.Ctx.order`), for `Sequenced.insert`. -/
+  ordered : Q → Bool := fun _ => false
 
 end Lanes.Db

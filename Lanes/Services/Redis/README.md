@@ -1,11 +1,11 @@
 # Redis
 
-Status: **client only**, for Redis 6 and later and for Valkey. Its models and their recorded
-runs are issue #371.
+Status: **client only**, for Redis 6 and later and for Valkey. It has no model of its own yet.
 
 - **Protocol**: RESP3 and RESP2 (`Resp.lean`). `Value.encode` writes a value and
   `Command.encode` a command; `Value.read` reads a value from a buffer, says when more bytes are
-  needed, and refuses past `Limits`: `depth_max`, `elements_max` and `bulk_max_bytes`.
+  needed, and refuses past `Limits`: `depth_max`, `elements_max` and `bulk_max_bytes`. It does
+  not bound the bytes it waits for: the connection does.
   `RespSound.lean` proves that the reader reads back what the encoder writes
   (`Redis.Value.read_encode`, `Redis.Value.read_encode_resp2`).
 - **Connection**: `Conn.lean`, pure: `HELLO 3` with `AUTH` and `SELECT` from `Conn.Config`,

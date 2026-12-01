@@ -185,8 +185,9 @@ def taken (db : Database) (n : Nat) : Result Nat → BaseIO (Option Nat)
   | .failed _ | .unknown => return none
 
 /-- The first of `n` ids no other call is given; `none` if no block could be taken. -/
-def draw (db : Database) (n : Nat) : Async (Option Nat) := do
-  if let some first ← db.held n then return some first
+def draw (db : Database) (n : Nat) (fresh : Bool := false) : Async (Option Nat) := do
+  if !fresh then
+    if let some first ← db.held n then return some first
   db.taken n (← db.attempts false (Store.take db.cfg.block))
 
 /-- A call's context at `now_ms`, of its first id and 8 random bytes; `none` if they could not be
@@ -199,14 +200,15 @@ def contextAt (ids first now_ms : Nat) : BaseIO (Option (Handler.Ctx ids)) := do
   | .error _ => return none
 
 /-- A call's context; `none` if no ids could be drawn, or 8 random bytes could not be read. -/
-def context (db : Database) (ids : Nat) : Async (Option (Handler.Ctx ids)) := do
-  let some first ← db.draw ids | return none
-  contextAt ids first (← Log.wallMs)
+def context (db : Database) (ids : Nat) (fresh : Bool := false) : Async (Option (Handler.Ctx ids)) := do
+  let some first ← db.draw ids fresh | return none
+  let ctx ← contextAt ids first (← Log.wallMs)
+  return ctx.map fun c => if fresh then { c with order := first } else c
 
 def call {Q A : Type} (db : Database) (p : Program Q A) (q : Q) : Async (Result A) := do
   db.count p.kind q (·.called)
   let counted := fun (a : Attempt A) => db.count p.kind q (·.attempted a)
-  let result ← match ← db.context p.handler.ids with
+  let result ← match ← db.context p.handler.ids (p.ordered q) with
     | some c => db.attempts (p.queries q).isSome (p.handler.txnAt c q) counted
     | none => pure (.failed .unavailable)
   db.count p.kind q (·.ended result)
@@ -329,8 +331,9 @@ def attempts {B : Type} (core : Core A) (query : Bool) (t : Txn B) (counted : At
 
 /-- The first of `n` ids no other call is given, held or of a block taken off the core's thread;
 `done` is told it, or `none` if no block could be taken. -/
-def draw (core : Core A) (n : Nat) (done : Option Nat → BaseIO Unit) : BaseIO Unit := do
-  if let some first ← core.db.held n then return ← done (some first)
+def draw (core : Core A) (n : Nat) (fresh : Bool) (done : Option Nat → BaseIO Unit) : BaseIO Unit := do
+  if !fresh then
+    if let some first ← core.db.held n then return ← done (some first)
   core.attempts false (Store.take core.db.cfg.block) (fun _ => pure ())
     (fun r => do done (← core.db.taken n r)) core.db.cfg.attempts_max 0
 
@@ -339,9 +342,10 @@ def call {Q : Type} (core : Core A) (p : Program Q A) (c : Call Q) : BaseIO Unit
   let finish := fun (result : Result A) => do
     core.count p.kind c.request (·.ended result)
     core.seat.reply { id := c.id, result }
-  core.draw p.handler.ids fun drawn => do
+  core.draw p.handler.ids (p.ordered c.request) fun drawn => do
     let some first := drawn | finish (.failed .unavailable)
     let some ctx ← contextAt p.handler.ids first (← core.seat.wall_ms) | finish (.failed .unavailable)
+    let ctx := if p.ordered c.request then { ctx with order := first } else ctx
     core.attempts (p.queries c.request).isSome (p.handler.txnAt ctx c.request)
       (fun a => core.count p.kind c.request (·.attempted a)) finish core.db.cfg.attempts_max 0
 
