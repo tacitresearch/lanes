@@ -711,14 +711,17 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     snapshot every later statement of the attempt reads at, since the attempt runs at
     `REPEATABLE READ` or above (`Sql.isolation true`). A write's attempt sends what
     `Live.announcement` makes of the changes its operations' answers give (`Op.changes`) as one
-    statement before `COMMIT`: `pg_notify` with `pg_current_xact_id()`, which PostgreSQL delivers
-    only if the transaction commits, after it does, and in commit order. A snapshot sees a
-    transaction exactly when its id is below `xmin`, or below `xmax` and not in progress
-    (`Tests/PostgresLiveStore.lean`).
-  - `Database.listen` reads the floor of `lost` with a session of the pool after `LISTEN` took
-    effect, so it sees every commit whose notification the session may have missed. It reads
-    on a task of its own until a snapshot reads or the listener stops, and tells no `lost`
-    without one.
+    statement before `COMMIT`: a row of `Live.table` keyed by `pg_current_xact_id()`, which is
+    there exactly when the transaction commits. A snapshot sees a transaction exactly when its id
+    is below `xmin`, or below `xmax` and not in progress (`Tests/PostgresLiveStore.lean`).
+  - `Database.listen` runs one read at a time on a thread of its own, each `Live.Reader.read`
+    in one statement, so the rows it answers are those of its own snapshot. It tells what
+    `Live.Reader.step` heard, in order, and sends the `DELETE` it chooses. Snapshots read later
+    have an `xmin` no lower, so a row let go of is below the `xmin` of a read within `keep_ms`
+    of it, which saw its transaction; this holds across instances whose clocks drift by less
+    than half of `keep_ms` over it.
+  - `Database.start` creates `Live.table` for a program with live tables, under the lock of the
+    migrations, before any of its calls runs.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.

@@ -95,9 +95,9 @@ def live : IO (List (String × Bool)) := do
     ("live store: a listener hears lost with the version now, then each commit that changed something, "
       ++ "in order with its changes, and no query",
       got && hs.toList.take 4 ==
-        [.lost (Version.ofCount 0), .commit 1 [Change.ofRow notes.table [.int 1, .text "a"], Change.ofKey notes.table [.int 1]],
-         .commit 2 [Change.ofRow notes.table [.int 2, .text "b"], Change.ofKey notes.table [.int 2]],
-         .commit 3 [Change.ofRow notes.table [.int 2, .text "b"], Change.ofKey notes.table [.int 2]]]),
+        [.lost (Version.ofCount 0), .commit (Version.ofCount 1) [Change.ofRow notes.table [.int 1, .text "a"], Change.ofKey notes.table [.int 1]],
+         .commit (Version.ofCount 2) [Change.ofRow notes.table [.int 2, .text "b"], Change.ofKey notes.table [.int 2]],
+         .commit (Version.ofCount 3) [Change.ofRow notes.table [.int 2, .text "b"], Change.ofKey notes.table [.int 2]]]),
     ("live store: a listener starts from the version now",
       (← late.get).toList.take 1 == [.lost (Version.ofCount (3 + store.heard_max + 2))]),
     ("live store: a listener left more than heard_max commits behind hears lost", behind),
