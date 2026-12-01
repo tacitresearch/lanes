@@ -327,7 +327,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 286 lines
+`Lanes/Web/IO/Client.lean`, 288 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -679,7 +679,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 271 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 576 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 577 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 102 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 

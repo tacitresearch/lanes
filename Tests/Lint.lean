@@ -384,6 +384,45 @@ def claimTests (root : System.FilePath) : IO (List (String × Bool)) := do
       ungated.filter (·.1 == 4)
         == [(4, "`App.safe` is in no axiom gate (`Tests.Fixtures.App.safe` is)")])]
 
+def blockLines (code : String) : List Nat :=
+  discardedBlocks (stripCommentsAndStrings code)
+
+@[inline] def dropping (x : IO Unit) : BaseIO Unit :=
+  discard x.toBaseIO
+
+def tookMs (x : BaseIO Unit) : BaseIO Nat := do
+  let start ← IO.monoMsNow
+  x
+  return (← IO.monoMsNow) - start
+
+/-- The shape `block-discarded` flags, and what it does once compiled: `dropping` hides it from
+the text check. -/
+def blockTests : IO (List (String × Bool)) := do
+  let nap : Std.Async.Async Unit := Std.Async.sleep 200
+  let dropped ← tookMs (dropping nap.block)
+  let waited ← tookMs do
+    match ← nap.asTask.toBaseIO with
+    | .ok task => discard <| IO.wait task
+    | .error _ => pure ()
+  return [
+    ("block-discarded: a `.block` made a `toBaseIO` is found",
+      blockLines "  discard <| (sleep 9).block.toBaseIO\n" == [1]
+        && blockLines "  x\n  match ← (y).block\n    |>.toBaseIO with\n" == [2]
+        && blockLines "  discard <| (x.block (prio := .dedicated)).toBaseIO\n" == [1]
+        && blockLines "  discard x.block.toIO'\n" == [1]),
+    ("block-discarded: a `.block` in a `try` whose handler gives `()` is found",
+      blockLines "  try (sleep 9).block\n  catch _ => pure ()\n" == [1]
+        && blockLines "  try x.block catch e => return ()\n" == [1]),
+    ("block-discarded: a `.block` whose value or error is used is not",
+      blockLines "  let v ← x.block\n  try y.block catch e => log e\n  try discard z.block finally w\n"
+        == []
+        && blockLines "  let n := c.block.toList\n  discard x.blocks.toBaseIO\n" == []
+        && blockLines "  -- x.block.toBaseIO\n" == []
+        && blockLines "  discard <| (Lanes.block (x)).toBaseIO\n" == []),
+    (s!"block-discarded: the compiler drops the wait of the flagged shape, {dropped} ms of 200 "
+        ++ "(a failure here means Lean keeps this one: measure the other shapes before the check goes)", dropped < 100),
+    (s!"block-discarded: `IO.wait` on the task waits, {waited} ms of 200", waited ≥ 190)]
+
 def tests : IO (List (String × Bool)) := do
   let root ← Tests.Live.scratch "lint"
   let third ← Tests.Live.scratch "lint"
@@ -397,6 +436,7 @@ def tests : IO (List (String × Bool)) := do
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
+      ++ (← blockTests)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
         && Generated.withCommas 1000000 == "1,000,000"),
