@@ -29,9 +29,10 @@ namespace Lanes.Otel
 open Std.Async
 
 structure Config where
-  /-- The collector's origin, `http://host:port`: exports go to `/v1/traces`, `/v1/metrics` and
-  `/v1/logs` there. -/
+  /-- The collector's origin, `http://host:port`. -/
   collector : Http.Client.Call
+  /-- The endpoint's path, to which `v1/traces`, `v1/metrics` and `v1/logs` are appended. -/
+  base : List String := []
   /-- `service.name`. -/
   service : String := "lanes"
   /-- More attributes of the process. -/
@@ -47,16 +48,28 @@ structure Config where
   tick_ms : Nat := 100
   client : Http.Client.Config := { timeout_ms := 10000 }
 
-/-- `key=value` pairs separated by commas, as `OTEL_RESOURCE_ATTRIBUTES` and
-`OTEL_EXPORTER_OTLP_HEADERS` write them. -/
+/-- `key=value` pairs separated by commas, each value percent-decoded, as
+`OTEL_RESOURCE_ATTRIBUTES` and `OTEL_EXPORTER_OTLP_HEADERS` write them. An error names no part of
+the text, which may be a secret. -/
 def pairs (s : String) : Except String (List (String × String)) :=
   ((s.splitOn ",").filter (·.trimAscii.toString != "")).mapM fun pair =>
     match pair.splitOn "=" with
     | key :: value :: rest =>
       let key := key.trimAscii.toString
-      if key.isEmpty then .error s!"an empty key in {pair}"
-      else .ok (key, ("=".intercalate (value :: rest)).trimAscii.toString)
-    | [] | [_] => .error s!"not key=value: {pair}"
+      match key.isEmpty, Http.percentDecode ("=".intercalate (value :: rest)).trimAscii.toString with
+      | false, some value => .ok (key, value)
+      | true, _ => .error "a pair with an empty key"
+      | false, none => .error "a value that does not percent-decode"
+    | [] | [_] => .error "a pair that is not key=value"
+
+/-- The collector's origin and the path of an endpoint, `http[s]://host[:port][/path]`. -/
+def endpoint (url : String) : Except String (Http.Client.Call × List String) := do
+  let some u := Url.parse url | .error "not a URL"
+  unless u.query.isNone && u.fragment.isNone do .error "a query or a fragment"
+  let origin := String.ofList (url.toList.take (url.length - u.path.length))
+  let some call := Http.Client.Call.at origin { method := .post, path := [] }
+    | .error "not http://host[:port][/path] or https://host[:port][/path]"
+  return (call, (u.path.splitOn "/").filter (· != ""))
 
 open Environment in
 /-- The exporter's configuration from OpenTelemetry's variables: none when
@@ -64,10 +77,8 @@ open Environment in
 def reader : Environment.Reader (Option Config) := do
   let collector ← field
     { name := "OTEL_EXPORTER_OTLP_ENDPOINT"
-      doc := "The OpenTelemetry collector, http://host:port or https://host:port; unset, nothing is exported." }
-    fun url => match Http.Client.Call.at url { method := .post, path := [] } with
-      | some call => .ok call
-      | none => .error "not http://host[:port] or https://host[:port]"
+      doc := "The OpenTelemetry collector, http[s]://host[:port][/path]; unset, nothing is exported." }
+    endpoint
   let service ← get "OTEL_SERVICE_NAME" "lanes" (doc := "The service.name of what is exported.")
   let resource ← field
     { name := "OTEL_RESOURCE_ATTRIBUTES", doc := "More attributes of the process: key=value,…" }
@@ -76,29 +87,44 @@ def reader : Environment.Reader (Option Config) := do
     (doc := "Headers sent with every export, key=value,…: a collector's key.")
   let headers ← match headers.map (pairs ·.reveal) with
     | some (.ok hs) => pure (hs.map fun (k, v) => (k.toLower, Secret.mk v))
-    | some (.error why) => do complain "OTEL_EXPORTER_OTLP_HEADERS" (.invalid "…" why); pure []
+    | some (.error _) => do complain "OTEL_EXPORTER_OTLP_HEADERS" .hidden; pure []
     | none => pure []
-  return collector.map fun collector =>
-    { collector, service, resource := resource.getD [], headers }
+  return collector.map fun (collector, base) =>
+    { collector, base, service, resource := resource.getD [], headers }
 
-/-- One signal's queue: the machine, and the export it emitted on a thread that does not send,
-which the exporter's thread takes. -/
+/-- One signal's queue: an inbox the threads that record put items in, newest first with its
+length, and the machine, which only the exporter's thread steps. -/
 structure Queue (α : Type) where
   limits : Otlp.Batch.Limits
+  inbox : IO.Ref (List (α × Nat) × Nat)
+  /-- Items the full inbox refused. -/
+  refused : IO.Ref Nat
   state : IO.Ref (Otlp.Batch.State α)
+  /-- An export the machine emitted as the inbox was drained, for this turn to send. -/
   handed : IO.Ref (Option (Nat × List α))
 
 def Queue.new {α : Type} (limits : Otlp.Batch.Limits) : BaseIO (Queue α) :=
-  return { limits, state := ← IO.mkRef {}, handed := ← IO.mkRef none }
+  return { limits, inbox := ← IO.mkRef ([], 0), refused := ← IO.mkRef 0, state := ← IO.mkRef {}
+           handed := ← IO.mkRef none }
 
-/-- `x` of about `bytes` bytes, queued or dropped, without waiting. -/
+/-- `x` of about `bytes` bytes, put in the inbox or dropped and counted: a step of constant time
+under the inbox's reference, never waiting on the network. -/
 def Queue.add {α : Type} (q : Queue α) (x : α) (bytes : Nat) : BaseIO Unit := do
-  let now_ms ← IO.monoMsNow
-  if let some sent ← q.state.modifyGet fun s =>
-      (Otlp.Batch.step q.limits s (.add x bytes now_ms)).swap then
-    q.handed.set (some sent)
+  let taken ← q.inbox.modifyGet fun (xs, n) =>
+    if n < q.limits.maxQueue then (true, ((x, bytes) :: xs, n + 1)) else (false, (xs, n))
+  unless taken do q.refused.modify (· + 1)
 
-def Queue.dropped {α : Type} (q : Queue α) : BaseIO Nat := return (← q.state.get).dropped
+/-- Items dropped at the inbox or by the machine. -/
+def Queue.dropped {α : Type} (q : Queue α) : BaseIO Nat :=
+  return (← q.refused.get) + (← q.state.get).dropped
+
+/-- The inbox's items, oldest first, given to the machine at `now_ms`. -/
+def Queue.drain {α : Type} (q : Queue α) (now_ms : Nat) : BaseIO Unit := do
+  let items ← q.inbox.modifyGet fun (xs, _) => (xs.reverse, ([], 0))
+  for (x, bytes) in items do
+    if let some sent ← q.state.modifyGet fun s =>
+        (Otlp.Batch.step q.limits s (.add x bytes now_ms)).swap then
+      q.handed.set (some sent)
 
 structure Exporter where
   private mk ::
@@ -119,7 +145,7 @@ def scope : Otlp.Scope := { name := "lanes" }
 
 def post (c : Config) (signal : String) (body : ByteArray) : Http.Client.Call :=
   { c.collector with request := {
-      method := .post, path := ["v1", signal], body
+      method := .post, path := c.base ++ ["v1", signal], body
       headers := [("content-type", "application/x-protobuf")] ++
         c.headers.map fun (k, v) => (k, v.reveal) } }
 
@@ -137,6 +163,7 @@ def exchange (c : Config) (signal : String) (body : ByteArray) : BaseIO (Option 
 `now_ms` emits, is sent, and the machine told what became of it. -/
 def turn {α : Type} (c : Config) (q : Queue α) (signal : String) (body : List α → ByteArray)
     (now_ms : Nat) : BaseIO Unit := do
+  q.drain now_ms
   let handed ← q.handed.modifyGet fun h => (h, none)
   let ticked ← q.state.modifyGet fun s => (Otlp.Batch.step q.limits s (.tick now_ms)).swap
   if let some (number, items) := handed <|> ticked then

@@ -118,31 +118,37 @@ def linksTest : Async (List (String × Bool)) := do
       got.all (·.2.1.contains ("content-type", "application/x-protobuf"))
         && got.any (·.1 == ["v1", "metrics"]) && got.any (·.1 == ["v1", "logs"])) ]
 
-/-- A collector that answers `503`: an export is tried `maxRetries + 1` times, then dropped and
+/-- A collector that answers `503`: one span is tried `maxRetries + 1` times, then dropped and
 counted; and spans past the queue are dropped at once, never waited for. -/
 def refusedTest : Async (List (String × Bool)) := do
   let received : Received ← IO.mkRef #[]
   let coll ← collector received 503
   let some cport := coll.port | return [("otel: the collector reports its port", false)]
-  let e ← Otel.Exporter.start { config cport with
-    spans := { maxBatch := 2, maxQueue := 100, interval_ms := 20, maxRetries := 1, backoff_ms := 10 } }
   let some outer := Lanes.Trace.Parent.parse? p0 | return [("otel: W3C's example reads", false)]
   let span : Otlp.Span := { trace := outer.trace, span := outer.span, name := "s", start_ns := 1, end_ns := 2 }
-  let start ← IO.monoMsNow
-  for _ in [0:10000] do e.record span
-  let took_ms := (← IO.monoMsNow) - start
+  let once ← Otel.Exporter.start { config cport with
+    spans := { maxBatch := 1, interval_ms := 20, maxRetries := 1, backoff_ms := 10 } }
+  once.record span
   for _ in [0:300] do
-    if (← received.get).size ≥ 2 then break
+    if (← once.dropped).1 ≥ 1 then break
     IO.sleep 10
-  IO.sleep 100
-  e.stop
+  once.stop
+  let posts := (← received.get).filter (·.1 == ["v1", "traces"])
+  let sameSpan := posts.all fun p => (spans p.2.2).map (·.span) == [(hexOf outer).2]
+  let (onceDropped, _) ← once.dropped
+  let full ← Otel.Exporter.start { config cport with
+    spans := { maxBatch := 2, maxQueue := 100, interval_ms := 20, maxRetries := 1, backoff_ms := 10 } }
+  let start ← IO.monoMsNow
+  for _ in [0:10000] do full.record span
+  let took_ms := (← IO.monoMsNow) - start
+  full.stop
   coll.stop
-  let (dropped, _) ← e.dropped
-  let tries := ((← received.get).filter (·.1 == ["v1", "traces"])).size
+  let (dropped, _) ← full.dropped
   return [
+    ("otel: a span refused with 503 is tried again once, then dropped and counted",
+      posts.size == 2 && sameSpan && onceDropped == 1),
     ("otel: spans past the queue are dropped and counted, without waiting",
-      dropped ≥ 9900 && took_ms < 2000),
-    ("otel: a refused export is tried again, then dropped and counted", 2 ≤ tries && dropped ≥ 9902) ]
+      dropped ≥ 9900 && took_ms < 2000) ]
 
 def wide : Otlp.Span where
   trace := ⟨1, by decide, by decide⟩
@@ -232,10 +238,23 @@ def environmentTests : List (String × Bool) :=
           && c.resource == [("deployment.environment", "prod"), ("team", "a")]
           && c.headers.map (fun (k, v) => (k, v.reveal)) == [("x-key", "s3cret=1")]
       | _ => false),
-    ("otel: an endpoint with a path, or headers not key=value, are refused",
-      (read [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318/v1/traces")]).toOption.isNone
-        && (read [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318"),
-            ("OTEL_EXPORTER_OTLP_HEADERS", "nokey")]).toOption.isNone),
+    ("otel: an endpoint's path is kept, and the signals' paths appended to it",
+      match read [("OTEL_EXPORTER_OTLP_ENDPOINT", "https://gateway.example/otlp")] with
+      | .ok (some c) => c.base == ["otlp"] && (Otel.Exporter.post c "traces" .empty).request.path
+          == ["otlp", "v1", "traces"] && c.collector.port == 443
+      | _ => false),
+    ("otel: header values are percent-decoded",
+      match read [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318"),
+          ("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Basic%20eHk=")] with
+      | .ok (some c) => c.headers.map (fun (k, v) => (k, v.reveal)) == [("authorization", "Basic eHk=")]
+      | _ => false),
+    ("otel: headers not key=value are refused, and the complaint holds none of them",
+      match read [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318"),
+          ("OTEL_EXPORTER_OTLP_HEADERS", "api-key=abc,s3cretpart")] with
+      | .error problems => !(problems.any fun p => (p.render.splitOn "s3cret").length > 1)
+      | .ok _ => false),
+    ("otel: an endpoint with a query is refused",
+      (read [("OTEL_EXPORTER_OTLP_ENDPOINT", "http://c:4318/?x=1")]).toOption.isNone),
     ("otel: a collector's answer is taken, tried again or refused",
       Trace.classify (some { status := 200 }) == .ok && Trace.classify none == .retry
         && Trace.classify (some { status := 503 }) == .retry

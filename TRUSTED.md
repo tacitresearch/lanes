@@ -281,11 +281,13 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The OpenTelemetry exporter
 
-`Lanes/Web/IO/Otel.lean`, 237 lines
+`Lanes/Web/IO/Otel.lean`, 264 lines
 
-- **Trusted:** It sends what `Batch.step` emits and tells it what came back, deciding nothing.
-  `record` and `log` take the queue's reference for one pure step and never wait on the network.
-  Nothing runs and nothing is kept until `Exporter.start`.
+- **Trusted:** It sends what `Otlp.Batch.step` emits and tells it what came back, deciding
+  nothing. `record` and `log` put an item in a bounded inbox, a step of constant time under its
+  reference, or count it dropped, and never wait on the network; only the exporter's thread steps
+  the machine. Nothing runs and nothing is kept until `Exporter.start`. A secret of
+  `OTEL_EXPORTER_OTLP_HEADERS` is not written in a complaint.
 - **Tested:** `Tests/Otel.lean`, against a fake collector: the spans' links, the exports of
   metrics and log records, a collector that refuses, and a queue that overflows.
 
