@@ -5,8 +5,8 @@ There are two kinds, kept apart:
 
 - **Pure oracles** give one input to ours and to a reference implementation and compare the
   outputs, on generated inputs: `lake exe lanesOracle [--cases N] [--seed S] [--shard I/N] [package…]`. Each
-  package is `Tests/Oracle/<Package>.lean` (or, for a service, beside its tests, as
-  `Tests/Aws/Mail.lean` and `Tests/Aws/CloudFront.lean` are), the
+  package is `Tests/Oracle/<Package>.lean` (or beside its module's tests, as
+  `Tests/MailAddress.lean` is), the
   reference's program is in its folder here, and its answers to the first cases are kept in the
   folder's `answers.jsonl` (or another file, when two packages share a reference), which `lake test` replays
   and `--record` rewrites. Every difference is a `known` predicate with its reason, or a failure.
@@ -15,7 +15,7 @@ There are two kinds, kept apart:
   shard whose CI job is shortest.
 - **Service oracles** run our client against a real or reference implementation of a service and
   check the run against our model of it with `Outside.allows`: `oracles/moto/run.sh`,
-  `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the service, run `lake exe
+  `oracles/postgres/run.sh`, `oracles/stripe/run.sh` and `oracles/redis/run.sh` start the service, run `lake exe
   lanesServiceOracle` and stop it;
   `--record` rewrites the record in
   the folder, which `lake test` checks against the model again. An
@@ -42,14 +42,14 @@ every module a row names exists, and so does every path it cites.
 | --- | --- | --- | --- | --- |
 | `oracles/go` | Go's standard library, `golang.org/x/time` and Prometheus's `expfmt` | Go 1.24.7, x/time 0.11.0, prometheus/common 0.67.5; for extensions, FreeDesktop's database of shared-mime-info 2.4 | `oracles/go/go.mod`, `oracles/go/go.sum`, `oracles/go/mime/globs2` | Base32, Base64, PEM, DER, UTF-16, varints, quoted-printable, CSV, paths and globs, HTML's character references, IP addresses, times, floats as decimals, JSON, media types, the types of extensions and of bodies, rate limits, URLs, XML, mail addresses, the metrics page, multipart bodies, DEFLATE, gzip and zlib, cookies; the HTTPS client's refusals of certificates (`oracles/go/tls`, live in `lake test`, `Tests/Tls.lean`); and, with Node and h11 (`oracles/go/requests/requests.py`, by hand), the request reader |
 | `oracles/cbor2` | cbor2 | 6.3.0 | `oracles/cbor2/requirements.txt` | CBOR: what the decoder reads, and the deterministic encoding against cbor2's canonical one |
-| `oracles/botocore` | botocore, and `cryptography` for the signatures it is given | 1.44.12, cryptography 50.0.2 | `oracles/botocore/requirements.txt` | Signature Version 4; CloudFront's signed URLs (`oracles/botocore/cloudfront.jsonl`), signed with the published test keys of `oracles/botocore/keys/` |
+| `oracles/botocore` | botocore | 1.44.12 | `oracles/botocore/requirements.txt` | Signature Version 4 |
 | `oracles/jwcrypto` | jwcrypto | 1.6.2 | `oracles/jwcrypto/requirements.txt` | JWS in compact form and JWK Sets |
 | `oracles/aiosmtpd` | Python's `email` package, and aiosmtpd | Python 3.13's standard library (`main.py` refuses another; CI sets it up), aiosmtpd 1.4.6 | `oracles/aiosmtpd/requirements.txt` | Messages as a mail reader reads them (`oracles/aiosmtpd/main.py`); the SMTP client's sessions with a server (`oracles/aiosmtpd/live.py`, recorded in `oracles/aiosmtpd/*.txt`) |
 | `oracles/opentelemetry` | OpenTelemetry's Python API, its W3C Trace Context propagator; `opentelemetry-proto`'s classes on Google's `protobuf` | opentelemetry-api 1.45.2, opentelemetry-proto 1.45.2, protobuf 7.36.2 | `oracles/opentelemetry/requirements.txt` | `traceparent` and `tracestate` as the propagator reads them (`oracles/opentelemetry/tracecontext.jsonl`); OTLP exports as the reference serializer writes them (`oracles/opentelemetry/otlp.jsonl`) |
 | `oracles/websockets` | websockets, its Sans-I/O protocol | 15.0.1 | `oracles/websockets/requirements.txt` | A WebSocket server's side of a connection: frames, fragments, control frames and close codes |
-| `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
+| `oracles/moto` | moto's server, S3 | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store and multipart models, and of `POST` forms |
 | `oracles/stripe` | Stripe's Python library, and stripe-mock | stripe 17.1.0; stripe-mock 0.206.0 | `oracles/stripe/requirements.txt`, `oracles/stripe/run.sh` | the Stripe client's request and its check of a webhook's signature (`oracles/stripe/main.py`); the requests stripe-mock took and refused |
-| `oracles/anthropic` | Anthropic's Python SDK, its types read with pydantic in strict mode | anthropic 2.15.0, pydantic 2.14.4 | `oracles/anthropic/requirements.txt` | the Messages API's reply, and the request against the SDK's type (`oracles/anthropic/main.py`) |
+| `oracles/anthropic` | Anthropic's Python SDK, its types read with pydantic in strict mode | anthropic 2.15.0, pydantic 2.14.4 | `oracles/anthropic/requirements.txt` | the Messages API's reply, the request against the SDK's type, and a streamed reply as the SDK's `messages.stream` accumulates it (`oracles/anthropic/main.py`) |
 | `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
 | `oracles/unicode` | Python's `str.casefold` and `unicodedata`; Unicode's `NormalizationTest.txt` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py`, `scripts/unicode-tables.py`, which writes the test file with the tables | Unicode's full case folding; the general category of every code point (`oracles/unicode/category.jsonl`); NFC and NFD (`oracles/unicode/normalize.jsonl`, `oracles/unicode/NormalizationTest.txt`); the forms of a mail address's separators under NFKD (`oracles/unicode/separators.jsonl`) |
 | `oracles/precis` | precis_i18n, and Python's `unicodedata` and `str.lower` | precis_i18n 1.1.0, the release whose tables are of Unicode 15.1.0; Python 3.13's standard library (`main.py` refuses another Unicode) | `oracles/precis/requirements.txt`, `oracles/precis/main.py` | PRECIS (RFC 8264, RFC 8265): the derived property, Bidi_Class, the properties the rules read and the mappings, of every code point (`oracles/precis/points.jsonl`); the contextual rules and the Bidi Rule (`oracles/precis/rules.jsonl`); the three profiles |
@@ -58,6 +58,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/libpq` | libpq, the copy psycopg-binary's wheel ships, loaded with ctypes; the program refuses another major | 18, in psycopg-binary 3.3.9 | `oracles/libpq/requirements.txt` | PostgreSQL's connection strings, URIs and service file |
 | `oracles/postgres` | PostgreSQL | 16.16, 17.12 and 18.7, and the distribution's 16, in CI; recorded on 18.7 | `oracles/postgres/build.sh` | the store models, and the typed store's answers ("The typed store against PostgreSQL") |
 | `oracles/hiredis` | hiredis's C library, the copy the hiredis wheel ships, loaded with ctypes; the program refuses another wheel | hiredis 1.3.0, in the wheel 3.3.0 | `oracles/hiredis/requirements.txt` | RESP: what Redis's reader reads, and a command's bytes |
+| `oracles/redis` | Redis, and Valkey | the distribution's: recorded on Redis 7.0.15, also run on Valkey 7.2.14 | `oracles/redis/run.sh` (`LANES_REDIS_SERVER`) | the Redis model, the cache model's gets, sets and deletes, and the pub/sub model (`Tests/Redis/Oracle.lean`) |
 | `oracles/sqlite` | SQLite, the one Lanes links | 3.52.0 | `TRUSTED.md`, "SQLite" | the typed store on SQLite (`Tests/Oracle/Service/Sqlite.lean`), its runs checked against the store model |
 
 ## Protocol modules
@@ -79,8 +80,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Crypto/Native.lean` | | A binding: OpenSSL against the Lean references, and Argon2id against RFC 9106 and the hashes and strings libsodium made (`Tests/Crypto.lean`) |
 | `Lanes/Lib/Crypto/P256.lean` | `oracles/wycheproof` | A binding with no Lean reference, which would be the curve's arithmetic: RFC 5903's vector, agreement from both sides on 200 generated pairs, and keys at their bounds (`Tests/Curve.lean`), stand in. Wycheproof: `ecdh_secp256r1_ecpoint_test.json`, the 330 valid vectors, of the classes Normal, AdditionChain, CVE-2017-8932, EdgeCaseDoubling, EdgeCaseEphemeralKey and EdgeCaseSharedSecret; the type refuses the 16 of class InvalidCurveAttack, the 8 of CompressedPoint and the empty one of InvalidEncoding. `ecdh_secp256r1_test.json` is not embedded: its vectors with a key as OpenSSL writes it are these 346, and the others are DER this takes none of |
 | `Lanes/Lib/Crypto/Pbkdf2.lean` | | Not a format: through SCRAM, against RFC 7677 and libpq's recorded session (`Tests/Postgres.lean`) |
-| `Lanes/Lib/Crypto/PublicKey.lean` | `Tests/Signature.lean`, `Tests/Sign.lean` | The DER of keys and signatures, written and read by `Lanes/Lib/Encoding/Der.lean`, against what the `openssl` command writes, and read back from OpenSSL's; a public key's PEM against `openssl pkey -pubout` |
-| `Lanes/Lib/Crypto/Sign.lean` | `Tests/Sign.lean`, `oracles/botocore` | A binding: RFC 6979's signatures, `openssl dgst -sign`, and `cryptography`'s signatures in the CloudFront oracle |
+| `Lanes/Lib/Crypto/PublicKey.lean` | `Tests/Signature.lean` | The DER of keys and signatures, written by `Lanes/Lib/Encoding/Der.lean`, against what the `openssl` command writes |
 | `Lanes/Lib/Crypto/Sha1.lean` | | Not a format: FIPS 180-4's examples, and through RFC 6455's handshake example (`Tests/Oracle/WebSocket.lean`) |
 | `Lanes/Lib/Crypto/Sha256.lean` | | Not a format: FIPS 180-4's examples, and OpenSSL on thousands of inputs (`Tests/Crypto.lean`) |
 | `Lanes/Lib/Crypto/Sha512.lean` | | Not a format: FIPS 180-4's examples, as `openssl dgst` computes them (`Tests/Crypto.lean`) |
@@ -118,7 +118,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Mail.lean` | | Imports the modules below |
 | `Lanes/Lib/Mail/Address.lean` | `oracles/go/mail` | Mailboxes and lists against `net/mail` (`Tests/Oracle/NameAddr.lean`, `oracles/go/mail/nameaddr.jsonl`). Known: Go reads comments, groups, domain literals, a tab of a quoted string and an empty entry of a list, reads an encoded word that does not decode as an atom or with U+FFFD, keeps a control character one decodes to, drops one of an unknown charset after another word, reads a character past ASCII of general category Cc, Cf (but U+200C and U+200D), Zl or Zp, written or encoded, reads a default-ignorable character (U+200C and U+200D among them), U+2800, a space past ASCII, a character whose NFKD holds a separator of an address and U+3002 in a local part or a domain, and has no bounds; ours takes blanks before `@` and `>`. Proved to accept exactly its grammar (`Lanes.Mail.NameAddr.read?_iff`) |
 | `Lanes/Lib/Mail/SeparatorForms.lean` | `oracles/unicode` | Data `scripts/unicode-tables.py` writes from `UnicodeData.txt`; every code point against the NFKD of Python's `unicodedata` (`oracles/unicode/separators.jsonl`, `Tests/Oracle/NameAddr.lean`) |
-| `Lanes/Lib/Mail/Basic.lean` | `oracles/go/mail` | The address check against `net/mail` (`Tests/Aws/Mail.lean`): Go takes more forms, each a known difference |
+| `Lanes/Lib/Mail/Basic.lean` | `oracles/go/mail` | The address check against `net/mail` (`Tests/MailAddress.lean`): Go takes more forms, each a known difference |
 | `Lanes/Lib/Mail/Message.lean` | `oracles/aiosmtpd` | Python's `email` reads the messages written (`Tests/Oracle/Message.lean`): each mailbox's name and address, the subject, the bodies and no defect. Known: Python makes each run of blanks in a name one space and counts a control character in a header as a defect, encoded or not. Proved to be CR LF lines within 998 octets (`Mail.Message.wellformed`) |
 | `Lanes/Lib/Mail/Outbox.lean` | | Not a format: what an answer means to the outbox and to the email model, tested (`Tests/Smtp.lean`) |
 | `Lanes/Lib/Mail/Smtp.lean` | `oracles/aiosmtpd` | A state machine: RFC 5321's, 3207's and 4954's example sessions and sessions recorded from aiosmtpd, replayed (`Tests/Smtp.lean`), and run live against aiosmtpd when its environment is there; what it decides is proved (`Lanes/Lib/Mail/SmtpSound.lean`) |
@@ -182,6 +182,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Accept.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Admit.lean` | | Decisions and a system, not a format |
 | `Lanes/Web/Http/Direct.lean` | | Decisions, not a format |
+| `Lanes/Web/Http/LiveWire.lean` | `Tests/LiveServe.lean` | A format of our own between an instance and its clients: values, spans, versions and tokens read back what was written (`Tests/LiveServe.lean`); a version is PostgreSQL's snapshot text, whose oracle is the server (`Lanes/Services/Postgres/Live.lean`'s row) |
 | `Lanes/Web/Http/Loopback.lean` | | A front end with no socket for tests, not a format: its bytes are `Conn`'s and `Wire`'s |
 | `Lanes/Web/Http/FileType.lean` | `oracles/go/mime` | `mime.TypeByExtension`, recorded in `oracles/go/mime/extensions.jsonl`. Go adds a MIME database to its own table, on unix the machine's; the program points Go's loader at the database pinned beside it, `oracles/go/mime/globs2` (FreeDesktop's shared-mime-info 2.4, GPL 2.0 or later, as Ubuntu 24.04 installs it), and at no other file, so the answers are the same on every machine. Known: that database has more extensions than ours, gives `.otf` to OpenDocument and `.wav` IANA's `audio/vnd.wave` where ours has `font/otf` and `audio/wav`, and has no `.webmanifest`; Go lowers letters that are not ASCII |
 | `Lanes/Web/Http/MediaType.lean` | `oracles/go/mime` | |
@@ -212,20 +213,21 @@ every module a row names exists, and so does every path it cites.
 | Model | Recorded run | Or why not |
 | --- | --- | --- |
 | `Lanes/Outside/Basic.lean` | | What an outside may do, `Outside`, and no service |
-| `Lanes/Outside/Cache.lean` | | Owed: a recorded run against Redis needs a service in the nightly job; checked against a seeded bug in `Tests/Cache.lean` |
+| `Lanes/Outside/Cache.lean` | `oracles/redis/redis.jsonl` | Its gets, sets and deletes, against Redis with eviction, expiry, lost answers and a restart from a snapshot, which it allows only with `stale`; also checked against a seeded bug in `Tests/Cache.lean`. Leases are memcached's, and no run is recorded from memcached |
 | `Lanes/Outside/Clock.lean` | | A clock is not a service to record: its jumps and skew are what NTP and the kernel document; checked against a seeded bug in `Tests/WallClock.lean` |
 | `Lanes/Outside/Effects/Basic.lean` | | The class of services with a lifecycle; its instances are below |
-| `Lanes/Outside/Effects/Email.lean` | `oracles/moto/ses.jsonl` | Through SES. SMTP's sessions with aiosmtpd are recorded (`oracles/aiosmtpd`) but not checked against the model: no system sends through SMTP in them |
+| `Lanes/Outside/Effects/Email.lean` | | Owed: SMTP's sessions with aiosmtpd are recorded (`oracles/aiosmtpd`) but not checked against the model, since no system sends through SMTP in them; runs written by hand (`Tests/Outside.lean`), and the outbox's worker beside it (`Tests/Worker.lean`) |
 | `Lanes/Outside/Environment.lean` | `Tests/Environment.lean` | Not a service: the model is any list of variables, so there is nothing a real environment could do that it does not allow. Run live: a reader on the process's environment reads what `IO.getEnv` reads. Its parsers of values are Lean's `String.toNat?` and `String.toInt?` and a fixed list of words, with no standard to read differently |
 | `Lanes/Outside/Events.lean` | | Owed, with Payments: stripe-mock sends no webhook; runs written by hand (`Tests/Outside.lean`) and with the fake Stripe (`Tests/Stripe.lean`) |
 | `Lanes/Outside/FileSystem.lean` | `Tests/FileSystem.lean` | The model below as an outside; runs written by hand, with `io` errors and a power loss |
 | `Lanes/Outside/FileSystem/Basic.lean` | `Tests/FileSystem.lean` | Run live, not recorded: every `lake test` makes a script of calls in a temporary directory and checks each answer, errors included, against the model's. A loss of power cannot be run: what it leaves is the model's assumption, trusted (`TRUSTED.md`) |
 | `Lanes/Outside/FileSystem/Log.lean` | | A pattern proved on the model, not a service; checked at every crash point in `Tests/FileSystem.lean` |
 | `Lanes/Outside/FileSystem/Replace.lean` | | A pattern proved on the model, not a service; checked at every crash point in `Tests/FileSystem.lean`, and run by `File.replace` |
-| `Lanes/Outside/Idempotent.lean` | | Owed, with Payments: SES and S3 take no idempotency key, and stripe-mock reads none; runs written by hand (`Tests/Outside.lean`) and with the fake Stripe (`Tests/Stripe.lean`) |
+| `Lanes/Outside/Idempotent.lean` | | Owed, with Payments: SMTP and S3 take no idempotency key, and stripe-mock reads none; runs written by hand (`Tests/Outside.lean`) and with the fake Stripe (`Tests/Stripe.lean`) |
 | `Lanes/Outside/ObjectStore.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/s3-post.jsonl` | `POST` uploads as writes granted to a browser |
-| `Lanes/Outside/Queue.lean` | `oracles/moto/sqs.jsonl` | A standard queue with a dead-letter queue, and a FIFO queue, through `Aws.Sqs`. Known: moto 5.2.6 deletes a message with any receipt it was given, where SQS may keep it after a delete with a stale one; the model allows both |
-| `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl`, `oracles/moto/ses.jsonl` | The calls the object store's and the email model are made of |
+| `Lanes/Outside/PubSub.lean` | `oracles/redis/redis-pubsub.jsonl` | Through Redis's pub/sub, with the subscriber's connection killed between publishes; runs written by hand (`Tests/Redis/Model.lean`). PostgreSQL's `NOTIFY` is not checked against it |
+| `Lanes/Outside/Queue.lean` | | Owed: no client of a queue service is in Lanes to record a run with; runs written by hand (`Tests/Queue.lean`) |
+| `Lanes/Outside/Rpc.lean` | `oracles/moto/s3.jsonl` | The calls the object store's and the email model are made of |
 | `Lanes/Outside/Store/Basic.lean` | `oracles/postgres/store.jsonl` | |
 | `Lanes/Db/Model.lean` | `oracles/postgres/db.jsonl`, `oracles/postgres/histories.jsonl`, `oracles/postgres/faults.jsonl` | "The typed store against PostgreSQL" |
 | `Lanes/Db/Migration.lean` | `oracles/postgres/migrations.jsonl` | It has no SQL: the oracle compares five migrations' SQL, written in the test, with their functions; "The typed store against PostgreSQL" |
@@ -348,13 +350,11 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | Module | Oracle or recorded run | Or why not |
 | --- | --- | --- |
 | `Lanes/Services/Anthropic.lean` | | Imports the modules below |
+| `Lanes/Services/Anthropic/Client.lean` | | Decisions, not a format: what a status reads as and when to try again are tested case by case (`Tests/Anthropic.lean`) and proved (`Anthropic.again_retryable`, `Anthropic.again_stream`, `Anthropic.again_bounded`, `Anthropic.again_after`); the request's body is `Messages.lean`'s |
 | `Lanes/Services/Anthropic/Messages.lean` | `oracles/anthropic` | See "Anthropic" below |
-| `Lanes/Services/Aws.lean` | | Imports the modules below |
-| `Lanes/Services/Aws/CloudFront.lean` | `oracles/botocore` | The policy and the whole link, signature included, against botocore's `CloudFrontSigner` |
-| `Lanes/Services/Aws/Imds.lean` | | Client only: tested against fakes of the metadata service (IMDSv2) and of a container's endpoint, written from AWS's documentation, run in `Tests/Aws/Imds.lean`; no emulator of either runs in CI |
-| `Lanes/Services/Aws/Refresh.lean` | | A policy, not a format: proved (`Aws.Refresh.current_fresh`, `Aws.Refresh.refresh_in_time`) and model-checked against a model of the metadata service (`Tests/Aws/Refresh.lean`) |
-| `Lanes/Services/Aws/Ses.lean` | `oracles/moto` | The calls against moto; its address check is `Lanes/Lib/Mail/Basic.lean`'s |
-| `Lanes/Services/Aws/Sqs.lean` | `oracles/moto/sqs.jsonl` | The calls against moto (`Tests/Aws/SqsMoto.lean`) |
+| `Lanes/Services/Anthropic/Model.lean` | | Owed: no run is recorded from the API, for want of a key in CI (issue #654); see "Anthropic" below |
+| `Lanes/Services/Anthropic/Stream.lean` | `oracles/anthropic` | See "Anthropic" below |
+| `Lanes/Services/Anthropic/Testing.lean` | | A fake for tests, not a client |
 | `Lanes/Services/Oidc.lean` | | Imports the modules below |
 | `Lanes/Services/Oidc/GitHub.lean` | | Client only: GitHub's answers in the shapes its REST documentation gives, written by hand (`Tests/Oidc/GitHub.lean`); none is recorded from GitHub |
 | `Lanes/Services/Oidc/Google.lean` | `oracles/google` | The preset's endpoints, issuers and algorithms against Google's discovery document and JWK Set as recorded (`Tests/Oidc/Google.lean`) |
@@ -363,6 +363,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Postgres/Bytes.lean` | `Tests/Postgres.lean`, `oracles/postgres` | The fields of the messages, in the sessions recorded from PostgreSQL 16 and psql 16 (`Tests/Postgres/`) |
 | `Lanes/Services/Postgres/ConnInfo.lean` | `oracles/libpq` | Connection strings and URIs against `PQconninfoParse`, and service files against what `PQconnectStartParams` takes from them (`Tests/Oracle/Libpq.lean`). Known: libpq keeps percent-decoded bytes that are not UTF-8, which a Lean string cannot hold |
 | `Lanes/Services/Postgres/Conn.lean` | `Tests/Postgres.lean`, `oracles/postgres` | A state machine, not a format: the recorded sessions, and the live runs |
+| `Lanes/Services/Postgres/Live.lean` | `Tests/PostgresLiveStore.lean` | A snapshot as PostgreSQL 16 writes it, read with `Lanes/Web/Http/LiveWire.lean`, and whether it sees a transaction PostgreSQL notified, against the server; the payload is a format of our own between instances, which reads back what it wrote (`Tests/PostgresLiveStore.lean`) |
 | `Lanes/Services/Postgres/Message.lean` | `Tests/Postgres.lean`, `oracles/postgres`, `Tests/PostgresListen.lean` | The messages, in the recorded sessions; written and read again against a live server; notifications as a live server sends them |
 | `Lanes/Services/Postgres/Scram.lean` | `Tests/Postgres.lean`, `Tests/PostgresTls.lean` | RFC 7677's example and libpq's recorded session; with channel binding, Python's `hashlib` and PostgreSQL 16 with TLS |
 | `Lanes/Services/Postgres/Settings.lean` | `Tests/PostgresLive.lean`, `oracles/libpq` | libpq's variables and password file: `psql` connects with the same, against PostgreSQL 16; its strings and service files through `ConnInfo.lean`'s oracle; which source wins, by hand from libpq's documentation (`Tests/PostgresSettings.lean`) |
@@ -373,14 +374,17 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Postgres/Table.lean` | `oracles/postgres` | The SQL of the store's operations, against PostgreSQL itself |
 | `Lanes/Services/Redis.lean` | | Imports the modules below |
 | `Lanes/Services/Redis/Conn.lean` | | A state machine, not a format: its bytes are `Resp.lean`'s; tested pure, on generated runs and live against `redis-server` (`Tests/Redis/Client.lean`) |
+| `Lanes/Services/Redis/Model.lean` | `oracles/redis/redis.jsonl` | With eviction, a time to live passing, a command held past its deadline by `DEBUG SLEEP`, `CLIENT KILL` and `DEBUG RELOAD NOSAVE`; each fault the run shows is refused with it turned off (`Tests/Redis/Oracle.lean`). Not run against a failover between replicas, which the reload stands in for |
 | `Lanes/Services/Redis/Request.lean` | | Commands and the meaning of their replies, not a format: every command live against `redis-server` (`Tests/Redis/Client.lean`) |
 | `Lanes/Services/Redis/Subscriber.lean` | | Decisions, not a format: tested pure and live across a killed connection (`Tests/Redis/Client.lean`) |
 | `Lanes/Services/Redis/Resp.lean` | `oracles/hiredis` | Every whole value read from the front of generated inputs and how the reader stops, and a command's bytes (`Tests/Redis/Resp.lean`); proved to read back what it writes (`Redis.Value.read_encode`). Known: hiredis reads a double as C's `strtod` does and refuses one `strtod` reads as infinite; takes a simple string, an error or a verbatim string's format that is not UTF-8, a big number with zeros in front, `-0` or no digits, and an attribute; waits for a bulk string or an aggregate past `Limits` |
 | `Lanes/Services/S3.lean` | | Imports the modules below |
 | `Lanes/Services/S3/Basic.lean` | `oracles/moto`, `oracles/botocore` | Its calls signed as botocore signs, and run against moto |
+| `Lanes/Services/S3/Imds.lean` | | Client only: tested against fakes of the metadata service (IMDSv2) and of a container's endpoint, written from AWS's documentation, run in `Tests/S3Imds.lean`; no emulator of either runs in CI |
 | `Lanes/Services/S3/Multipart.lean` | `oracles/moto/s3-multipart.jsonl`, `Tests/S3Upload.lean` | The flow and the calls by hand against moto (`Tests/Oracle/Service/S3Multipart.lean`), where a completed object's ETag is the one `etagOf` gives its parts, as on the fake (`Tests/S3Upload.lean`), and its SHA-256 the composite of its parts', live only (moto gives no `-N`); botocore 1.44's presigned `UploadPart` recorded as a vector; the flow model-checked against `Lanes/Services/S3/MultipartModel.lean` (`Tests/Multipart.lean`). Known: moto 5.2.6 answers `500`, not `404 NoSuchUpload`, to a part or a Complete sent after an abort; an abort of an upload aborted or completed it answers `404 NoSuchUpload`, which the model takes as `gone` |
 | `Lanes/Services/S3/MultipartModel.lean` | `oracles/moto/s3-multipart.jsonl` | Parts by their size and digests, not their bytes; a part or a Complete refused for its checksum (`BadDigest`) is a `refused` like any other |
 | `Lanes/Services/S3/Post.lean` | `oracles/moto/s3-post.jsonl`, `Tests/S3Upload.lean` | Forms posted to moto (`Tests/Oracle/Service/S3Post.lean`): moto reads the form and stores the file at its key, with its type. Known: moto 5.2.6 reads no policy, so it admits a file over the range, another key and an expired policy, which `Post.check` refuses as S3 documents; that check is AWS's documented example and botocore 1.44's `generate_presigned_post`, recorded as vectors, and the policy is proved to read back (`S3.Post.form_policy`) |
+| `Lanes/Services/S3/Refresh.lean` | | A policy, not a format: proved (`Lanes.S3.Refresh.current_fresh`, `Lanes.S3.Refresh.refresh_in_time`) and model-checked against a model of the metadata service (`Tests/S3Refresh.lean`) |
 | `Lanes/Services/S3/Testing.lean` | | A fake for tests, not a client: it checks signatures with the client's own `SigV4`, so the client is compared with moto and botocore, not with it |
 | `Lanes/Services/S3/Xml.lean` | `oracles/go/xml` | |
 | `Lanes/Services/Sqlite/Attempt.lean` | `Tests/Sqlite/Sql.lean` | An attempt's requests, not a format: generated transactions run through `Stage.next` against SQLite itself; proved (`Sqlite.Stage.next_committed`) |
@@ -402,6 +406,22 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 - Generated bodies have blocks of every type the SDK names, some with a field more than ours
   reads (`citations`, `caller`, a field of no type), which ours keeps whole and summarises by
   their type's fields.
+- **The SDK's stream** (the same package, op `stream`). A streamed reply's body is folded by
+  `Outcome.ofBody` and given to the SDK's `client.messages.stream` through an HTTP transport
+  that sends nothing. The answer is how the stream ended (`stop`, `error` or `cut`) and the reply
+  so far. Streams are generated from a reply's blocks, text cut into deltas and inputs into
+  pieces of JSON, with pings, events of another type and deltas the block does not take among
+  them; then some are cut short, at an event or within one, some ended by an `error` event, and
+  some written with CRLF. A stream the SDK raises on, other than by its `error` event, is one
+  ours finds malformed.
+- Each block is summarised by its type's fields: text with its count of citations, a tool's and
+  a server tool's use with their input.
+- Known: in a stream cut inside a tool's input, the SDK parses the JSON so far, and ours keeps
+  the input the block started with. A stopped input that does not read as JSON, as one cut at
+  `max_tokens`, the SDK parses as far as it can, and ours keeps as the string that came.
+- Known: the SDK passes over a delta its block does not take, which ours finds malformed; the
+  generator writes one in a block in nineteen. The SDK fails on a `message_delta` without
+  `usage`, as the API's documentation shows one, and ours keeps the counts.
 - Known: the SDK's types name the blocks and stop reasons of its release, and want `type` to be
   `message` and `role` to be `assistant`. Ours keeps a block of another type, reads any stop
   reason, and reads neither `type` nor `role`, so it reads a reply the SDK refuses. These are
@@ -414,6 +434,15 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
   `MessageCreateParamsNonStreaming` in strict mode, which checks each field's name and the type
   of its value. Pydantic validates a request's blocks loosely: it takes a text block without its
   text.
+- **The model has no recorded run from the API.** Recording one needs a key, which CI does not
+  have. The client's runs against the fake (`Tests/Anthropic.lean`) are checked against the
+  model with `Outside.allows`: a reply, a tool's use, a reply cut at `max_tokens`, limits tried
+  again after a `retry-after-ms` and a `retry-after` in seconds, failures tried again until
+  `retries_max`, a failure marked `x-should-retry: false`, a refusal, a spent limit, a cut stream, a
+  failed stream, another key, and no answer by the deadline. The fake is written from the API's
+  documentation, so it checks the client against the documentation, not the model against the
+  service. With `ANTHROPIC_API_KEY` set, `lake test` sends one small request to the API and
+  checks its run against the model too.
 
 ### Stripe
 

@@ -14,6 +14,11 @@ The Messages API's reply, read by ours and by Anthropic's Python SDK (`oracles/a
   adds, then some edited: a field taken out, or given a value of another type.
 - `request`: the body of a generated `Request`, validated by the SDK's
   `MessageCreateParamsNonStreaming` in strict mode. Ours answers that it is taken.
+- `stream`: the body of a streamed reply, folded by `Outcome.ofBody` and by the SDK's
+  `messages.stream`. The answer is how it ended (`stop`, `error` or `cut`) and the reply so far.
+  Streams are generated from a reply's blocks, text cut into deltas and inputs into pieces of
+  JSON, with pings and events of another type among them, then some cut short, some ended by an
+  `error` event, some written with CRLF.
 -/
 
 namespace Tests.Oracle.Anthropic
@@ -26,8 +31,13 @@ def opt {α : Type} (f : α → Json) : Option α → Json
   | some a => f a
   | none => .null
 
+def citationCount (j : Json) : Nat :=
+  match j with
+  | .arr cs => cs.size
+  | _ => 0
+
 def blockSummary : Block → Json
-  | .text t => .arr #[.str "text", .str t]
+  | .text t => .arr #[.str "text", .str t, (0 : Nat)]
   | .tool_use id name input => .arr #[.str "tool_use", .str id, .str name, input]
   | .tool_result .. => .arr #[.str "tool_result"]
   | .thinking t s => .arr #[.str "thinking", .str t, .str s]
@@ -35,7 +45,8 @@ def blockSummary : Block → Json
   | .other raw _ =>
     let f (k : String) := raw.getObjValD k
     match f "type" with
-    | "text" => .arr #["text", f "text"]
+    | "text" => .arr #["text", f "text", (citationCount (f "citations") : Json)]
+    | "server_tool_use" => .arr #["server_tool_use", f "id", f "name", f "input"]
     | "tool_use" => .arr #["tool_use", f "id", f "name", f "input"]
     | "thinking" => .arr #["thinking", f "thinking", f "signature"]
     | "redacted_thinking" => .arr #["redacted_thinking", f "data"]
@@ -51,9 +62,21 @@ def summary (r : Reply) : Json :=
 
 def parsed (c : Case) : Option Json := (String.fromUTF8? c.input).bind fun s => (Json.parse s).toOption
 
+def replyAnswer (c : Case) : Answer :=
+  (parsed c).bind fun j => ((fromJson? j : Except String Reply).toOption).map summary
+
+def outcomeJson : Outcome → Json
+  | .stopped r => Json.mkObj [("end", "stop"), ("reply", summary r)]
+  | .failed type _ => Json.mkObj [("end", "error"), ("type", .str type)]
+  | .cut sofar => Json.mkObj [("end", "cut"), ("reply", opt summary sofar)]
+
+def streamAnswer (c : Case) : Answer :=
+  (String.fromUTF8? c.input).bind fun body => (Outcome.ofBody body).toOption.map outcomeJson
+
 def answer (c : Case) : Answer :=
   if c.op == "request" then some (.bool true)
-  else (parsed c).bind fun j => ((fromJson? j : Except String Reply).toOption).map summary
+  else if c.op == "stream" then streamAnswer c
+  else replyAnswer c
 
 /-! ## Bodies -/
 
@@ -161,8 +184,7 @@ def genRequest : Gen Request := do
            tools := ← Gen.pick [none, some [tool]]
            metadata := ← Gen.pick [none, some {}, some { user_id := some ⟨"user-7", by decide⟩ }] }
 
-def case : Gen Case := do
-  if ← Gen.chance 25 then return ⟨"request", (toJson (← genRequest)).compress.toUTF8⟩
+def replyCase : Gen Case := do
   let j ← genReply
   let j ← match ← Gen.below 10 with
     | 0 | 1 | 2 => edit j
@@ -171,11 +193,123 @@ def case : Gen Case := do
   let decimal ← Gen.pick ["25.0", "1e2"]
   return ⟨"reply", (j.compress.replace "\"decimal\"" decimal).toUTF8⟩
 
+/-! ## Streams -/
+
+/-- `s` in pieces of at most `most` characters, the cuts chosen at random. -/
+def pieces (most : Nat) : List Char → Gen (List String)
+  | [] => return []
+  | c :: rest => do
+    let n ← Gen.below (min most (rest.length + 1) + 1)
+    let n := max n 1
+    let chars := c :: rest
+    return String.ofList (chars.take n) :: (← pieces most (chars.drop n))
+termination_by l => l.length
+decreasing_by all_goals simp_wf; omega
+
+def ev (type : String) (fields : List (String × Json)) : Json := Json.mkObj (("type", .str type) :: fields)
+
+def delta (i : Nat) (d : Json) : Json := ev "content_block_delta" [("index", (i : Json)), ("delta", d)]
+
+/-- The events of one block at `i`: its start, its deltas and its stop. -/
+def genBlockEvents (i : Nat) : Gen (List Json) := do
+  let start (b : Json) := ev "content_block_start" [("index", (i : Json)), ("content_block", b)]
+  let stop := ev "content_block_stop" [("index", (i : Json))]
+  let textDeltas (kind field : String) (t : String) : Gen (List Json) := do
+    return (← pieces 4 t.toList).map fun p => delta i (Json.mkObj [("type", .str kind), (field, .str p)])
+  let inputDeltas (input : Json) : Gen (List Json) := do
+    if ← Gen.chance 15 then return []
+    let ps ← pieces 6 input.compress.toList
+    let ps := if ← Gen.chance 20 then "" :: ps else ps
+    let ps := if ps.length > 1 && (← Gen.chance 10) then ps.dropLast else ps
+    return ps.map fun p => delta i (Json.mkObj [("type", "input_json_delta"), ("partial_json", .str p)])
+  match (← Gen.below 19) / 3 with
+  | 0 | 1 =>
+    let ds ← textDeltas "text_delta" "text" (← Gen.pick texts)
+    let cite := if ← Gen.chance 10 then [delta i (Json.mkObj [("type", "citations_delta"),
+      ("citation", Json.mkObj [("type", "char_location"), ("cited_text", "x")])])] else []
+    return [start (Json.mkObj [("type", "text"), ("text", "")])] ++ ds ++ cite ++ [stop]
+  | 2 =>
+    let ds ← textDeltas "thinking_delta" "thinking" (← Gen.pick texts)
+    let sig := delta i (Json.mkObj [("type", "signature_delta"), ("signature", .str (← Gen.pick ["EqQB", "Sig2"]))])
+    return [start (Json.mkObj [("type", "thinking"), ("thinking", ""), ("signature", "")])] ++ ds ++ [sig, stop]
+  | 3 =>
+    let ds ← inputDeltas (← Gen.pick inputs)
+    let caller ← Gen.pick [[], [("caller", Json.mkObj [("type", "direct")])]]
+    return [start (Json.mkObj ([("type", Json.str "tool_use"), ("id", Json.str "toolu_01"),
+      ("name", Json.str "get_weather"), ("input", Json.mkObj [])] ++ caller))] ++ ds ++ [stop]
+  | 4 =>
+    let ds ← inputDeltas (Json.mkObj [("query", "paris")])
+    return [start (Json.mkObj [("type", "server_tool_use"), ("id", "srvtoolu_01"), ("name", "web_search"),
+      ("input", Json.mkObj [])])] ++ ds ++ [stop]
+  | 5 => return [start (Json.mkObj [("type", "redacted_thinking"), ("data", "EmwK")]), stop]
+  | _ =>
+    let wrong := delta i (Json.mkObj [("type", "text_delta"), ("text", "x")])
+    return [start (Json.mkObj [("type", "thinking"), ("thinking", ""), ("signature", "")]), wrong, stop]
+
+def withPings (events : List Json) : Gen (List Json) :=
+  events.flatMapM fun e => do
+    match ← Gen.below 12 with
+    | 0 => return [ev "ping" [], e]
+    | 1 => return [ev "future_event" [("x", 1)], e]
+    | _ => return [e]
+
+def genStream : Gen (List Json) := do
+  let count ← Gen.below 4
+  let blocks ← (List.range count).mapM genBlockEvents
+  let usage := Json.mkObj [("input_tokens", ((← Gen.pick [0, 25, 472]) : Nat)), ("output_tokens", (1 : Nat))]
+  let message := Json.mkObj [("id", "msg_01"), ("type", "message"), ("role", "assistant"),
+    ("model", .str (← Gen.pick ["claude-opus-5-5", "any-model"])), ("content", Json.arr #[]),
+    ("stop_reason", .null), ("stop_sequence", .null), ("usage", usage)]
+  let finalUsage ← Gen.pick [Json.mkObj [("output_tokens", (15 : Nat))],
+    Json.mkObj [("output_tokens", (89 : Nat)), ("input_tokens", (10682 : Nat)),
+      ("cache_creation_input_tokens", (0 : Nat)), ("cache_read_input_tokens", (7 : Nat))],
+    Json.mkObj [("output_tokens", (3 : Nat)), ("cache_read_input_tokens", .null)]]
+  let usage := if ← Gen.chance 5 then [] else [("usage", finalUsage)]
+  let md := ev "message_delta" ([("delta", Json.mkObj [("stop_reason", ← Gen.pick stopReasons),
+    ("stop_sequence", ← Gen.pick [.null, .str "\n\nHuman:"])])] ++ usage)
+  withPings ([ev "message_start" [("message", message)]] ++ blocks.flatten ++ [md, ev "message_stop" []])
+
+def sse (crlf : Bool) (events : List Json) : String :=
+  let nl := if crlf then "\r\n" else "\n"
+  String.join (events.map fun e =>
+    "event: " ++ ((e.getObjValD "type").getStr?.toOption.getD "") ++ nl ++ "data: " ++ e.compress ++ nl ++ nl)
+
+def streamCase : Gen Case := do
+  let events ← genStream
+  let failure := ev "error" [("error", Json.mkObj [("type", "overloaded_error"), ("message", "Overloaded")])]
+  let at_ ← Gen.below events.length
+  let events := match ← Gen.below 10 with
+    | 0 | 1 => events.take at_
+    | 2 => events.take at_ ++ [failure]
+    | _ => events
+  let text := sse (← Gen.chance 10) events
+  let text ← if ← Gen.chance 5 then pure (String.ofList (text.toList.take (← Gen.below text.length)))
+    else pure text
+  return ⟨"stream", text.toUTF8⟩
+
+def case : Gen Case := do
+  match ← Gen.below 5 with
+  | 0 => return ⟨"request", (toJson (← genRequest)).compress.toUTF8⟩
+  | 1 | 2 => streamCase
+  | _ => replyCase
+
 def edges : List Case :=
   [ "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"Hi\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":25,\"output_tokens\":1}}",
     "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}",
     "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"n\",\"input\":{}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":2,\"cache_creation_input_tokens\":null}}",
     "{}", "[]", "null" ].map (text · "reply")
+  ++ [ "", "event: ping\ndata: {\"type\": \"ping\"}\n\n",
+       "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_1\", \"type\": \"message\", \"role\": \"assistant\", \"content\": [], \"model\": \"m\", \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 1, \"output_tokens\": 1}}}\n\n"
+         ++ "event: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 3, \"delta\": {\"type\": \"text_delta\", \"text\": \"x\"}}\n\n",
+       "event: error\ndata: {\"type\": \"error\", \"error\": {\"type\": \"overloaded_error\", \"message\": \"Overloaded\"}}\n\n",
+       "event: message_start\ndata: {\"type\": \"message_start\", \"message\": {\"id\": \"msg_1\", \"type\": \"message\", \"role\": \"assistant\", \"content\": [], \"model\": \"claude-opus-5-5\", \"stop_reason\": null, \"stop_sequence\": null, \"usage\": {\"input_tokens\": 25, \"output_tokens\": 1}}}\n\n"
+         ++ "event: content_block_start\ndata: {\"type\": \"content_block_start\", \"index\": 0, \"content_block\": {\"type\": \"text\", \"text\": \"\"}}\n\n"
+         ++ "event: ping\ndata: {\"type\": \"ping\"}\n\n"
+         ++ "event: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"Hello\"}}\n\n"
+         ++ "event: content_block_delta\ndata: {\"type\": \"content_block_delta\", \"index\": 0, \"delta\": {\"type\": \"text_delta\", \"text\": \"!\"}}\n\n"
+         ++ "event: content_block_stop\ndata: {\"type\": \"content_block_stop\", \"index\": 0}\n\n"
+         ++ "event: message_delta\ndata: {\"type\": \"message_delta\", \"delta\": {\"stop_reason\": \"end_turn\", \"stop_sequence\":null}, \"usage\": {\"output_tokens\": 15}}\n\n"
+         ++ "event: message_stop\ndata: {\"type\": \"message_stop\"}\n\n" ].map (text · "stream")
 
 /-! ## Where the SDK is stricter, or looser -/
 
@@ -201,11 +335,47 @@ def stricter (j : Json) : Bool :=
 /-- What the SDK reads and ours refuses: a negative count of tokens. -/
 def negative (j : Json) : Bool := (j.getObjValD "usage").getObjValD "input_tokens" == .num (-1 : Int)
 
+/-- The fold where a stream ran out, if it ran out after `message_start`. -/
+def lastFold (f : Fold) : List StreamEvent → Option Fold
+  | [] => some f
+  | e :: rest => match f.step e with
+    | .ok (.inl f) => lastFold f rest
+    | _ => none
+
+/-- Whether a stream ran out inside a block whose input had begun to come. -/
+def openInput (c : Case) : Bool :=
+  ((String.fromUTF8? c.input).bind fun body => (events body).toOption).any fun evs =>
+    match evs.dropWhile (fun | .message_start _ => false | _ => true) with
+    | .message_start r :: rest =>
+      (lastFold { reply := r } rest).any fun f =>
+        f.blocks.any fun | .input _ json => !json.isEmpty | _ => false
+    | _ => false
+
 /-- What ours reads and the SDK in strict mode refuses: a count written `25.0` or `1e2`. -/
 def decimal (c : Case) : Bool :=
   (String.fromUTF8? c.input).any fun t =>
     ["\"input_tokens\":25.0", "\"input_tokens\":1e2"].any fun d => (t.splitOn d).length > 1
 
+
+def streamEvents (c : Case) : List StreamEvent :=
+  ((String.fromUTF8? c.input).bind fun body => (events body).toOption).getD []
+
+/-- Whether ours read a tool's input that does not read as JSON, which it keeps as a string. -/
+def stringInput (c : Case) : Bool :=
+  match streamAnswer c with
+  | some j => ((j.getObjValD "reply").getObjValD "blocks").getArr?.toOption.any fun bs =>
+      bs.any fun b => match b with
+        | .arr #[.str "tool_use", _, _, .str _] => true
+        | .arr #[.str "server_tool_use", _, _, .str _] => true
+        | _ => false
+  | none => false
+
+/-- Whether a stream has a text delta to a thinking block, as the generator writes one. -/
+def wrongDelta (c : Case) : Bool :=
+  (String.fromUTF8? c.input).any fun t => (t.splitOn "\"text\":\"x\",\"type\":\"text_delta\"").length > 1
+
+def noUsage (c : Case) : Bool :=
+  (streamEvents c).any fun | .message_delta _ _ none => true | _ => false
 
 def package : Package where
   name := "anthropic"
@@ -216,6 +386,17 @@ def package : Package where
   shrinks := false
   recorded := 400
   known c reference :=
+    if c.op == "stream" then
+      if openInput c then
+        some "a stream cut inside a tool's input: the SDK parses the JSON so far, and ours keeps the input the block started with"
+      else if stringInput c then
+        some "a tool's input that does not read as JSON, as at max_tokens: the SDK parses what it can, and ours keeps the string"
+      else if wrongDelta c && (answer c).isNone && reference.isSome then
+        some "a delta its block does not take: the SDK passes over it, and ours finds the stream malformed"
+      else if noUsage c && reference.isNone && (answer c).isSome then
+        some "a message_delta without usage, as the API's documentation shows one: the SDK fails on it, and ours keeps the counts"
+      else none
+    else
     (parsed c).bind fun j =>
       if reference.isNone && (answer c).isSome && stricter j then
         some "the SDK's types name the blocks, stop reasons, type and role it knows; ours keeps a block of another type and reads any stop reason, and does not read type or role"

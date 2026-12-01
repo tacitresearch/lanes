@@ -6,6 +6,7 @@ module
 
 public import Lanes.Services.Postgres.IO.Pool
 public import Lanes.Services.Postgres.Attempt
+public import Lanes.Services.Postgres.Live
 public import Lanes.Db.Model
 public import Lanes.Db.Ids
 public import Lanes.Db.ReadOnly
@@ -102,6 +103,10 @@ structure Driver (Q A : Type) where
   /-- The kind of a request, which its call is counted under: a name the application gives, one
   of a few, never the request's data. -/
   kind : Q → String := fun _ => "all"
+  /-- The tables whose changes a write announces (`Program.liveTables`). -/
+  liveTables : List String := []
+  /-- The requests that are live routes' queries (`Program.live`). -/
+  live : Q → Bool := fun _ => false
   ordered : Q → Bool := fun _ => false
   /-- Where the calls are counted, if anywhere. Drivers given the same counts are counted
   together, each kind once. -/
@@ -121,8 +126,9 @@ partial def attempt {α : Type} (s : Session) : Stage.Next α → Async (Attempt
   | .done a => pure a
   | .send request stage => do attempt s (stage.next (← s.exec request))
 
-def Driver.attemptOnPool {Q A : Type} (st : Driver Q A) (q : Q) (t : Txn A) : Async (Attempt A) := do
-  match Stage.begin (Sql.isolation (st.queries q).isSome) t with
+/-- An attempt from how it begins, on a session of the pool. -/
+def Driver.attemptFrom {Q A B : Type} (st : Driver Q A) (start : Stage.Next B) : Async (Attempt B) := do
+  match start with
   | .done a => return a
   | .send request stage =>
     match ← st.pool.withSession st.checkout_ms (fun s => attempt s (.send request stage)) with
@@ -138,10 +144,17 @@ def Driver.context {Q A : Type} (st : Driver Q A) (q : Q) : Async (Option (Handl
 def Driver.count {Q A : Type} (st : Driver Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := st.counts then c.count (st.kind q) f
 
-/-- The attempts of a call whose transaction is `t`, every one at the call's one context. -/
-def Driver.attempts {Q A : Type} (st : Driver Q A) (q : Q) (t : Txn A) : Async (Result A) := do
+/-- How an attempt of `t` begins: a write announces its changes to live tables. -/
+def Driver.begin {Q A : Type} (st : Driver Q A) (q : Q) (t : Txn A) : Stage.Next A :=
+  match st.queries q with
+  | some _ => Stage.begin (Sql.isolation true) t
+  | none => Stage.begin (Sql.isolation false) t (Live.announcement st.liveTables)
+
+/-- The attempts of a call, each begun as `start` says, every one at the call's one context. -/
+def Driver.attemptsFrom {Q A B : Type} (st : Driver Q A) (q : Q) (start : Unit → Stage.Next B) :
+    Async (Result B) := do
   for n in [0:st.attempts_max] do
-    let a ← try st.attemptOnPool q t catch _ => pure .dropped
+    let a ← try st.attemptFrom (start ()) catch _ => pure .dropped
     st.count q (·.attempted a)
     if let some r := Retry.next st.attempts_max n a then return r
     -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.
@@ -154,10 +167,24 @@ whose context could not be made fails with no attempt, and did not take effect. 
 def Driver.call {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result A) := do
   st.count q (·.called)
   let result ← match ← (try st.context q catch _ => pure none) with
-    | some c => st.attempts q (st.handler.txnAt c q)
+    | some c => st.attemptsFrom q fun () => st.begin q (st.handler.txnAt c q)
     | none => pure (.failed .unavailable)
   st.count q (·.ended result)
   return result
+
+/-- A live query's answer, with the snapshot it read at and the spans it read. -/
+def Driver.watch {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result (A × Version × List Span)) := do
+  match st.queries q with
+  | none => return .failed (.aborted "a live route's request is not a query")
+  | some r =>
+    if !st.live q then return .failed (.aborted "the program does not name this query live")
+    let t := fun (snapshot : String) => match Http.Live.version? snapshot with
+      | some v => (fun (a, spans) => (a, v, spans)) <$> r.val.withReads.txn
+      | none => .abort s!"the snapshot {snapshot} does not read"
+    st.count q (·.called)
+    let result ← st.attemptsFrom q fun () => Stage.beginWith (Sql.isolation true) Live.snapshot t
+    st.count q (·.ended result)
+    return liveChecked st.liveTables result
 
 /-- Create the schema's tables and indexes, and the sequences, each statement on its own; the
 errors, if any. -/

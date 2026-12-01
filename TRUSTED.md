@@ -16,11 +16,9 @@ every executable.
 
 Trusted of every C file (`native/`):
 
-- It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: thirteen
-  functions in `native/sign.c`, eight in `native/verify.c`, sixteen in `native/lanes.c`, ten
-  and two constants in `native/aead.c`, twenty and one constant in `native/curve.c`, and
-  those of
-  `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
+- It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: eight
+  functions in `native/verify.c`, sixteen in `native/lanes.c`, ten and two constants in
+  `native/aead.c`, twenty and one constant in `native/curve.c`, and those of `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
   headers only (3.0 on Ubuntu 24.04, which lacks `OSSL_PARAM_clear_free`). So a declaration
   that 4.1 changed and 3.0 did not would pass.
 - It reads its arguments without taking them over, and frees what it makes.
@@ -79,7 +77,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 575 lines
+`Lanes/Runtime/IO/Cores.lean`, 628 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -89,6 +87,12 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `Sched.Slot.boot` before any core runs, a drain of the whole inbox, a step by
     `Sched.Slot.take` and `Sched.Slot.put`, each message to another core posted before the core
     steps again, and a timer rung only while its actor has it pending.
+  - A core asks its own memos (`Lanes.Memo`) for an actor's record and for the core of a
+    message's receiver, so that it calls no closure the cores share on each message. That leaves
+    no shared count touched only while the system's `Signature` and its `Hashable` instance are
+    closed constants, which Lean never counts. A memo's
+    entry is `f`'s value by its type; trusted is only that the step taken is `Sched.Job.runBy`
+    with the actor record its memo gives, and `Sched.Slot.takeWith` its initial state.
   - A step that sends to another core holds the process's lock shared from its write-back to
     its last post, and a step that stops holds it alone and drains its core's inbox first, so
     `Model.Clear` holds when it commits. What that drain pushes between `take` and `put`
@@ -149,8 +153,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1337 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 135 lines\
+`Lanes/Web/IO/Cores.lean`, 1342 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 137 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -343,10 +347,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The AWS credentials' IO
 
-`Lanes/Services/Aws/IO/Credentials.lean`, 133 lines
+`Lanes/Services/S3/IO/Credentials.lean`, 134 lines
 
 - **Trusted:**
-  - It ticks `Aws.Refresh.step` at least once a second, and holds a fetch to its deadline on
+  - It ticks `S3.Refresh.step` at least once a second, and holds a fetch to its deadline on
     the monotonic clock, which does not go back.
   - It prints nothing and keeps no value in a failure's reason.
   - It catches nothing: what the client gives or throws is a value (`observing`), classed by
@@ -359,19 +363,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - The jitter it draws, which no test can tell from another draw.
   - `origin`'s reading of the environment and the token file. A test could see it only in a
     process started with its own environment.
-
-### The SES adapter's IO
-
-`Lanes/Services/Aws/IO/Ses.lean`, 67 lines
-
-- **Trusted:**
-  - It prints and logs no message, address or secret.
-  - It makes one call for each send or attempt.
-  - It catches nothing: what reading the source and the client give or throw is classed as the
-    S3 client's is (`SigV4.Outcome`).
-  - SES takes no key, so the job's run is not sent. An email is sent at most once only when its
-    job has one attempt (`Worker.callPort`).
-- **Not tested:** SES itself.
 
 ### The Stripe adapter's IO
 
@@ -386,6 +377,19 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     by the attempt's deadline.
 - **Not tested:** Stripe itself. The handler runs against a fake (`Tests/Stripe.lean`) and
   stripe-mock (`oracles/stripe/run.sh`).
+
+### The Anthropic adapter's IO
+
+`Lanes/Services/Anthropic/IO/Client.lean`, 45 lines
+
+- **Trusted:**
+  - It prints and logs no request, no response and no key.
+  - It sends nothing of a request `Anthropic.admitted` refuses.
+  - It makes the call again only after the wait `Anthropic.again` names, and hands back the last
+    answer `Anthropic.interpret` reads, or `none` when there is none: by the deadline, from a
+    connection that failed or ended early, or within `responseBytes_max`.
+- **Not tested:** the API itself, unless `ANTHROPIC_API_KEY` names a key. The handler runs
+  against a fake written from the API's documentation (`Tests/Anthropic.lean`).
 
 ### The SMTP client's IO
 
@@ -402,27 +406,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     the machine as the event `Handshake.event`, `receivedEvent` or `failedEvent` makes of it
     (`Tests/Smtp.lean`).
 - **Not tested:** A real provider's relay.
-
-### The signing key
-
-`native/sign.c`, 114 lines\
-`Lanes/Lib/Crypto/Sign.lean`, 83 lines
-
-- **Does:** The C reads a private key from PEM, gives its public half as DER, and signs over
-  SHA-1 or SHA-256 with OpenSSL.
-- **Trusted:**
-  - OpenSSL's PEM, RSA and ECDSA code, with PKCS #1 v1.5 padding for RSA.
-  - A signature is a function of the key and the message, which makes signing pure in Lean.
-    For ECDSA this is the nonce of RFC 6979 (OpenSSL 3.2 and later).
-  - It does no IO and chooses nothing.
-  - The password callback fails, so an encrypted key is refused and no password is asked for.
-  - Nothing about the key leaves the C but the public half. A failure is `none` with no
-    reason, and `SigningKey` prints as `<signing key>`.
-- **Not tested:**
-  - The comparison with `openssl` is skipped where there is no `openssl` command.
-  - The password callback has no mutant. Without it OpenSSL asks the terminal for a password.
-    A callback that gives an empty password still fails to decrypt the test's key. So no
-    change to it is both safe to run and caught.
 
 ### A server connection's bytes
 
@@ -445,8 +428,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   and gives the bytes to send.
 - **Trusted, server sessions:**
   - An identity is the certificate chain and an unencrypted private key, read once from two
-    PEM files. OpenSSL checks that the key is the certificate's. An encrypted key is refused,
-    as in the entry "The signing key".
+    PEM files. OpenSSL checks that the key is the certificate's. An encrypted key is refused.
   - The C asks OpenSSL for these settings. At least TLS 1.2. Of TLS 1.2's suites, only ECDHE
     with AES-GCM or ChaCha20-Poly1305. TLS 1.3's suites as OpenSSL has them. ALPN `http/1.1`
     when the client offers it, `no_application_protocol` when it offers only others, and
@@ -634,7 +616,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The Redis client's IO
 
 `Lanes/Services/Redis/IO/Client.lean`, 174 lines\
-`Lanes/Services/Redis/IO/Pool.lean`, 130 lines\
+`Lanes/Services/Redis/IO/Pool.lean`, 133 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 125 lines
 
 - **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
@@ -651,7 +633,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - TLS uses `Tls.Session.start`: the server's certificate must chain to the trust and be for
     `host`. From then on every byte goes through the session.
   - The pool numbers connections and clients from one counter, so no number is used twice (the
-    premise of `Pool.never_again`). A reply of `Pool.handler` that finds the inbox full is
+    premise of `Pool.never_again`). A connection is handed back whatever its command does, and
+    a command is not sent when checking out took the whole deadline. A reply of `Pool.handler` that finds the inbox full is
     dropped, which the model of a call allows as a lost one.
   - The subscriber's one task reads its connection, sends on it and tells it, so its TLS and its
     `Conn` have one thread. A read in progress is kept across the probe's sleeps, not started
@@ -668,7 +651,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL listener
 
-`Lanes/Services/Postgres/IO/Listen.lean`, 147 lines
+`Lanes/Services/Postgres/IO/Listen.lean`, 155 lines
 
 - **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
   waiter at each notification, and once it listens, since what was written while it did not
@@ -691,15 +674,18 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - A hint between the waiter's arrival and its wait is not lost: it is read again once the
     waiter is set.
   - A stop while a session opens closes it: the session is kept before `stopped` is read.
+  - `heard` is told each notification's payload in the order the session read them, which is the
+    order their transactions committed, and `listening` is told once a `LISTEN` took effect,
+    before any notification of that session.
 - **Not tested:** The probe over TLS: the live test of a path that dies runs in the clear. A notification that arrives
   with the session's close in one read is told, and the close found by the next read; no test
   sends the two together.
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 275 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 582 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 102 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 302 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 585 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 142 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
@@ -740,6 +726,21 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     `unavailable`.
   - PostgreSQL at `SERIALIZABLE` behaves like the model (`Lanes/Db/Model.lean`). This is a
     premise of every theorem proved against the model.
+  - A live query's attempt sends `SELECT pg_current_snapshot()` with `BEGIN`, so its text is the
+    snapshot every later statement of the attempt reads at, since the attempt runs at
+    `REPEATABLE READ` or above (`Sql.isolation true`). A write's attempt sends what
+    `Live.announcement` makes of the changes its operations' answers give (`Op.changes`) as one
+    statement before `COMMIT`: a row of `Live.table` keyed by `pg_current_xact_id()`, which is
+    there exactly when the transaction commits. A snapshot sees a transaction exactly when its id
+    is below `xmin`, or below `xmax` and not in progress (`Tests/PostgresLiveStore.lean`).
+  - `Database.listen` runs one read at a time on a thread of its own, each `Live.Reader.read`
+    in one statement, so the rows it answers are those of its own snapshot. It tells what
+    `Live.Reader.step` heard, in order, timed when the read began, and sends the `DELETE` it
+    chooses. A snapshot sees every transaction an earlier one saw, so a row let go of was seen
+    by a read that began within half of `keep_ms`; this holds across instances whose clocks
+    drift by less than half of `keep_ms` over it. Stopping waits for the read in flight.
+  - `Database.start` creates `Live.table` for a program with live tables, under the lock of the
+    migrations, before any of its calls runs.
   - An attempt begins `READ ONLY` when `Sql.isolation` says so. PostgreSQL gives such a
     transaction the reads the model gives a transaction that only reads. By its documentation
     they are valid once it has committed.
@@ -772,7 +773,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 189 lines
+`Lanes/Web/IO/Store.lean`, 237 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -787,6 +788,51 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   them. With `OpsConfig.telemetry`, `Cores.traced` records a span for a call the core started for
   a request that carries one, from the call to its reply, and hands the reply on unchanged; at
   most `open_max` are open on a core, and only that core's thread reads or writes them.
+
+### Live routes served
+
+`Lanes/Web/IO/Live.lean`, 214 lines\
+`Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
+
+- **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
+  queue of at most `inbox_max`: the store's announcements, a stream's opening and watches, a
+  tick every `tick_ms` and up to `jitter_ms` more, a re-check every `recheck_ms`, and a stream
+  gone when it was not pulled for `lease_ms`. Each output waits for its stream's next pull,
+  which `Live.render` answers. A live query is answered in `arrive` by the store's
+  `Calls.watch`, with the headers of `docs/LIVE.md`.
+- **Trusted:**
+  - The machine's state is on its thread alone, and each input is one step.
+  - An announcement is sent blocking, so none is dropped for a full queue. A stream's opening, a
+    watch, a tick and a re-check are refused when it is full: an opening or a watch ends the
+    stream as `busy`, after `gone` is sent for it if it had opened; a tick waits for the next;
+    and a re-check is sent again at the next tick.
+  - An output is kept for a stream the runner holds, and dropped for one it has let go of; a
+    stream is held before the machine hears it opened, and let go of before `gone` is sent.
+  - The tokens' keys are the application's, the same on every instance (`docs/DEPLOY.md`).
+  - The browser runs `live.js` as written: it keeps the client's rules of `docs/LIVE.md`, which
+    `Tests/LiveWatch.lean` checks as a model, not as this script.
+- **Tested:** `Tests/LiveServe.lean`, on the store in memory and on PostgreSQL: the headers of a
+  live route, a write told on the stream and one to another row not told, a re-check, a token
+  not signed and too many tokens denied, the script served, and a start with no key refused.
+- **Not tested:** A full queue, a lease that ends, and `live.js` in a browser. A full queue
+  depends on how fast the machine's thread takes its inputs, which a test cannot fix.
+
+### The sequencer of a sequenced table
+
+`Lanes/Web/IO/Sequencer.lean`, 59 lines
+
+- **Does:** One thread waits for a hint of `wait`, or `wake_ms`, then calls `number` until a
+  call numbers fewer than `batch_max`, fails, or `calls_max` calls were made, until it is
+  stopped.
+- **Trusted:** `number` is a call of the program's `Sequenced.sequence`, whose numbering the
+  model check of `Tests/Sequenced.lean` covers; the runner decides only when to call it. A call
+  that fails is said on standard error, at most once a minute. Stopping sets a flag that the
+  runner reads before each call, and waits for the runner to end: within `wake_ms`, after the
+  call it is making.
+- **Tested:** `Tests/Sequencer.lean`: a turn calls until a batch is not full, at most
+  `calls_max` calls, and `wake_ms` wakes it with no hint. `examples/chat/Check.lean`: a line said
+  is numbered on the store in memory, woken by `Database.written`, and on PostgreSQL, woken by
+  the staged table's rule.
 
 ### Hot rows served
 
@@ -806,7 +852,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 112 lines
+`Lanes/Web/IO/Memory.lean`, 189 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -821,8 +867,13 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     2^44, and its calls end by `Memory.next_max`, 2^55 − 8): a year at a billion a second.
   - A call's seed is 8 bytes of `IO.getRandomBytes`. A call whose bytes cannot be read is
     answered `unavailable` before it is stepped, so it changes nothing and draws no number.
-  - `written` is given after each call that committed and is not one of its program's
-    queries, so a waiter that reads with queries is not woken by its own reads.
+  - `written` is given after each call that committed and changed something (`Memory.changes`),
+    so that a sequencer whose call numbered nothing is not woken by it.
+  - A commit that changed something is numbered, and announced with its changes, in the same
+    `modifyGet` as its call, so listeners hear commits in their order; a listener more than
+    `heard_max` behind hears `lost`. A listener stopped is taken out of the list, which holds
+    at most `listeners_max`. A live query reads the tables and the count of
+    commits at one `get`.
   - A call's order (`Handler.Ctx.order`) is its number plus one, and a call is numbered at its
     step, which is also its commit, so a call that began after another committed has the larger.
 - **Tested:** `Tests/MemoryStore.lean`: tables taken and refused, numbers from the beginning
@@ -927,36 +978,17 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     `Store.migrationSteps` gives, in order, or nothing when it refuses.
 - **Not tested:** a connection replaced after a `ROLLBACK` failed; a loss of power.
 
-### The fan-out's runner and its hint
+### A hint to wake one waiter
 
-`Lanes/Web/IO/Fanout.lean`, 148 lines\
 `Lanes/Lib/Net/IO/Hint.lean`, 49 lines
 
-- **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of
-  at most `inbox_max`: the transports' connects, pulls and drops, the wakes, and the store's
-  answers. It does what each step returns: a read of the feed in the background, whose answer
-  comes back as an input if `Feed.answer` takes it, and a send, close or resync handed to the
-  `Delivery`. When `wait` says something was written, and every `wake_ms` by a clock of its
-  own, the waking loop runs the sequencer, then queues a hint or a wake; one already queued is
-  not queued again. The sequencer (`Fanout.sequencer`) asks with a read whether an event waits
-  (`Feed.waits`), and only then calls `Feed.sequence` for one batch; what that numbers hints the
-  loop again, so a backlog is numbered a batch a turn. A delivery that
-  throws is logged, every connection the hub held is closed, and the hub starts again empty;
-  of that step's outputs after the one that threw, a close or resync is a close and the rest
-  are not performed.
-- **Trusted:**
-  - The hub's state is on its thread alone, and each input is one step.
-  - A read runs as work of `Async` in the background, and no thread of the pool waits on it:
-    one that waited could hold the threads the read needs (issue #583).
-  - An input that finds the queue full is refused: a transport's is answered `false`, and a
-    store's answer is dropped, which the hub's patience covers.
-  - The `Delivery`'s functions run on the hub's thread, so they hand their work on.
-  - The sequencer runs on the waking loop, before the hint it answers is queued, so that the
-    hub's read finds what it numbered.
-  - `Hint` wakes its one waiter at a hint since its last wait, or after its time; a hint
-    between the waiter's arrival and its wait is not lost, and one after its time is dropped.
-- **Not tested:** A full queue; a store answer that is lost or late, which the model of
-  `Tests/Hub.lean` covers for the hub's step.
+- **Does:** The store in memory's `written` and PostgreSQL's listener give a hint, and one waiter,
+  such as a sequencer (`Lanes/Web/IO/Sequencer.lean`), waits for it or for its time.
+- **Trusted:** `Hint` wakes its one waiter at a hint since its last wait, or after its time; a
+  hint between the waiter's arrival and its wait is not lost, and one after its time is dropped.
+- **Tested:** `Tests/Sequencer.lean`: a hint given before the wait is taken, a wait with none
+  ends after its time, and a hint is taken once.
+- **Not tested:** two waiters, which no user of it has.
 
 ### The worker of a jobs table
 
@@ -1020,9 +1052,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The C
 
-`native/lanes.c`, 228 lines\
+`native/lanes.c`, 252 lines\
 `Lanes/Lib/Crypto/Native.lean`, 76 lines\
-`Lanes/Runtime/IO/Park.lean`, 59 lines\
+`Lanes/Runtime/IO/Park.lean`, 60 lines\
 `Lanes/Outside/IO/FileSystem.lean`, 102 lines
 
 - **Does:** The C binds what Lean cannot express or check: `fsync`, a write at an offset and a
@@ -1042,7 +1074,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - `writeAt` never creates the file. It writes every byte or returns the error, some bytes
     perhaps written.
   - A parker returns once `unpark` has been called since it last returned, or its time is up,
-    or earlier.
+    or earlier. Asked to spin, it polls for the `unpark` for at most that many microseconds
+    before it sleeps.
   - `randomBytes` never returns fewer bytes than asked. It throws on a request of more than
     `INT_MAX` bytes, or when the generator cannot be seeded.
 - **Not tested:** That an `fsync` reaches the disk. Only a loss of power would show it.
@@ -1124,22 +1157,27 @@ against their RFCs' vectors and libpq's answers, not proved.
 - **Models of external services.** A theorem about a system beside a model of a service holds
   of the real service only as far as the service does no more than its model allows. That is
   assumed, and checked against recorded runs (`oracles/README.md`), with these limits:
-  - Moto, which the S3, multipart, SES and SQS models are checked against, is a reference, not
-    AWS.
+  - Moto, which the S3 and multipart models are checked against, is a reference, not AWS.
+  - The Anthropic model assumes the API bills no request it answers with a limit (`429`, `529`)
+    or a refusal (another `4xx`), and sends no reply longer than its request's `max_tokens`. It
+    is tested only against a fake.
   - The payment model is tested only against a fake Stripe and runs written by hand.
     stripe-mock reads no idempotency key, runs no payment and sends no webhook, so no run of
     the model is recorded from it. A payment service's idempotency keys expire after 24 hours, and the
     model's do not.
-  - SES takes no idempotency key, so the model gives every send an effect of its own.
+  - SMTP takes no idempotency key, so the email model gives every send an effect of its own.
+    No run of it is recorded from a real relay.
   - The object store's model assumes read-after-write, as S3 has promised since December 2020
     and MinIO gives.
   - The multipart model assumes that S3 makes the object of exactly the parts a Complete
     lists, that an ETag names a part's content (an MD5, unless the bucket encrypts with KMS),
     and that a Complete sent again with the same listing is answered as the first. It is not
     tested against S3.
-  - The models `Queue`, `Cache`, `Clock.wall`, `Http.SharedCache` and `Throttle` assume
-    properties of SQS, Redis and memcached, the host's clock, RFC 9111 and a rate limit. None
-    is tested against a real system.
+  - The models `Queue`, `Clock.wall`, `Http.SharedCache` and `Throttle` assume properties of
+    SQS, the host's clock, RFC 9111 and a rate limit. None is tested against a real system.
+  - The Redis, cache and pub/sub models are checked against one `redis-server`, and one Valkey,
+    on one machine. A failover between replicas is not run: a restart from a snapshot stands in
+    for one. The cache model's leases are memcached's and are not checked against memcached.
 
 ## Trusted by tests, not by applications
 
@@ -1152,6 +1190,9 @@ them:
   answer, as PostgreSQL may give.
 - The fake S3 (`Lanes/Services/S3/Testing.lean`) checks a signature and judges a form with
   Lanes' own functions. So it does not check that those are S3's.
+- The fake Messages API (`Lanes/Services/Anthropic/Testing.lean`) reads a request with the
+  client's own `Request`, and writes its streams from the API's documentation, not recorded from
+  the API.
 - The fake Stripe (`Lanes/Services/Stripe/Testing.lean`) takes only the form the client writes,
   and signs a webhook with the client's own function. Its idempotency keys and its events are
   written from Stripe's documentation, not recorded from Stripe.
@@ -1167,4 +1208,4 @@ an equivalence with a matching hash that the driver respects, and for properties
 tell merged worlds apart. The refinement theorems hold under a monitored driver.
 
 No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]` appears only
-in the files of the entries "The C", "TLS", "The signing key" and "The signature check".
+in the files of the entries "The C", "TLS" and "The signature check".

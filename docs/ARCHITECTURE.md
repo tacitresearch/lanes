@@ -84,21 +84,21 @@ there from a peek each core reads of its own actors (`Cores.Shared.tryPeek`). A 
 PostgreSQL with several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops
 too: `Http.App.store` runs each call on an offload thread (`Http.Cores.offloaded`).
 
-A transaction's effects leave after its commit, as jobs or broadcasts.
+A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
 
 | Kind of thing | What it is | In Lanes |
 | --- | --- | --- |
 | Pure code | decides | an application's functions, handlers and steps |
-| Rows | what a transaction writes | jobs, feed events, keys |
-| In-memory owners | live state of one process | actors, the hub |
+| Rows | what a transaction writes | jobs, sequenced rows, keys |
+| In-memory owners | live state of one process | actors, live watches |
 | Adapters | the IO at the edge | the HTTP server, the PostgreSQL client, `LISTEN/NOTIFY`, mail and payment clients |
 
 ```
 transaction ── writes, in its commit ──┬── a job ───────► jobs worker ──► outbound adapter
                                        │                  at least once, by the row's id
                                        │
-                                       └── a broadcast ─► fan-out numbers it after commit
-                                                          ──► hub ──► each server's sockets
+                                       └── its changes ─► each instance's live watches
+                                                          ──► "may have changed" ──► pages refetch
 ```
 
 - A job is a row of an outbox, written by the request's transaction (`Lanes/Db/Jobs.lean`). A
@@ -108,22 +108,22 @@ transaction ── writes, in its commit ──┬── a job ─────�
 - So an effect is performed only for a transaction that committed, where the application's
   transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
   once", has the claim and its premise).
-- A broadcast is an event a transaction stages under an id of its own in a feed
-  (`Lanes/Db/Feed.lean`). Each instance's fan-out numbers staged events in the order of their ids, one
-  batch a turn, and its hub pushes them to the connections that follow the feed
-  (`Lanes/Web/IO/Fanout.lean`, `Lanes/Db/Hub.lean`). PostgreSQL's `LISTEN/NOTIFY` only wakes the
-  other instances (`Lanes/Services/Postgres/IO/Listen.lean`); a client that missed events reads
-  every event after the last number it saw.
 - Live watches are a pure machine (`Lanes/Db/Live.lean`): an instance's watches of queries,
   told "may have changed" after a commit that writes what one reads, and re-checked oldest first,
-  so that a lost notification costs at most `Config.interval` ticks.
+  so that a lost notification costs at most `Config.interval` re-checks.
 - What a query reads and what a transaction writes are defined from their typed operations
   (`Lanes/Db/Footprint.lean`): a query reads keys and index ranges, and a commit whose changes
-  meet none of them leaves its answer as it was. No store records them from its run yet.
+  meet none of them leaves its answer as it was. A store answers a live query (`Program.live`)
+  with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`Calls.watch`), and announces
+  each commit's changes to live tables (`Store.announcements`): in memory in process, on
+  PostgreSQL as a row of a table each instance reads (`Lanes/Services/Postgres/Live.lean`).
+- `Http.App.store` serves a program's live routes beside its calls (`Lanes/Web/IO/Live.lean`,
+  `docs/LIVE.md`): a live query's response carries a signed token of what it read, and a stream
+  of events whose URL names the tokens tells the client which routes to fetch again.
 - A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
   (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
   rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told
-  to start over.
+  to start over. `Sequencer.start` runs the numbering (`Lanes/Web/IO/Sequencer.lean`).
 - An actor's effects need no commit and go to the adapters at once.
 
 Invariants are proved per transaction.
@@ -226,20 +226,21 @@ the axiom gate that lists its theorems.
   `Lanes/Outside/Environment.lean`, `Lanes/Data/Secret.lean`, `Lanes/Web/Http/Shutdown.lean`,
   `Lanes/Runtime/IO/Signal.lean`. Gate: `Tests/Axioms/Outside.lean`.
 - **S3 and Signature Version 4**: an S3 client whose calls are pure and signed, with presigned
-  links, upload forms under a policy, and multipart uploads. `Lanes/Services/S3/`,
+  links, upload forms under a policy, and multipart uploads; on AWS it signs with static keys or
+  the server's role, whose credentials a pure machine keeps fresh. `Lanes/Services/S3/`,
   `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Outside/ObjectStore.lean`. Gates:
   `Tests/Axioms/Services.lean`, `Tests/Axioms/Web.lean`.
-- **AWS**: role credentials kept fresh by a pure machine, email through SES, SQS's calls, and
-  CloudFront's signed URLs and cookies. `Lanes/Services/Aws/`, tests in `Tests/Aws/`. Gate:
-  `Tests/Axioms/Services.lean`.
-- **Anthropic**: the Messages API's request and reply, as JSON. `Lanes/Services/Anthropic/`.
+- **Anthropic**: a client of the Messages API that streams, reads a stream into a reply, and
+  tries again only after an answer the service did not bill, with a model and a fake. `Lanes/Services/Anthropic/`.
   Gate: `Tests/Axioms/Services.lean`.
 - **Stripe**: a client that makes a PaymentIntent under an idempotency key and reads its
   webhooks, with the payment model it is read by and a fake for tests.
   `Lanes/Services/Stripe/`, `Lanes/Outside/Effects/Basic.lean`, `Lanes/Outside/Idempotent.lean`.
   Gate: `Tests/Axioms/Services.lean`.
 - **Mail and SMTP**: messages written as RFC 5322 and MIME say, mailboxes read with their names,
-  and an SMTP client that is a pure state machine for one session. `Lanes/Lib/Mail.lean`, `Lanes/Lib/Mail/`. Gate:
+  and an SMTP client that is a pure state machine for one session, which reaches any provider
+  with an SMTP endpoint (Amazon SES, Postmark, SendGrid, Mailgun). `Lanes/Lib/Mail.lean`,
+  `Lanes/Lib/Mail/`. Gate:
   `Tests/Axioms/Lib.lean`.
 - **SQLite**: SQLite 3.52.0, vendored and bound, and the typed store's SQL for it with what
   an attempt sends after each answer. A library of its own, linked only by a program that
@@ -318,7 +319,7 @@ would. `examples/README.md` gives the order to read them in.
   `examples/upload`. Gate: `examples/upload/Upload/Proofs/Axioms.lean`.
 - **Sign-in**: members of a site signed in with Google or GitHub, with sessions.
   `examples/sign-in`. Gate: `examples/sign-in/SignIn/Axioms.lean`.
-- **Chat**: a chat room over WebSockets. `examples/chat`. Gate:
+- **Chat**: a chat room on a live route over a sequenced table. `examples/chat`. Gate:
   `examples/chat/Chat/Proofs/Axioms.lean`.
 - **rookery**: a small social network for bots, kept in PostgreSQL, each request one pure
   transaction. `examples/rookery`. Gate: `examples/rookery/Rookery/Proofs/Axioms.lean`.

@@ -39,12 +39,6 @@ target verify pkg : FilePath := do
   buildO (pkg.buildDir / "native" / "verify.o") src
     #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
 
-/-- `native/sign.c`, signatures made by the same OpenSSL with a private key, declared in the same way. -/
-target sign pkg : FilePath := do
-  let src ← inputTextFile (pkg.dir / "native" / "sign.c")
-  buildO (pkg.buildDir / "native" / "sign.o") src
-    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
-
 /-- `native/loop.c`: non-blocking sockets and their readiness, for the loop a core runs. -/
 target loop pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "loop.c")
@@ -83,7 +77,8 @@ lean_lib Lanes where
     `Lanes.Lib.Crypto.X25519, `Lanes.Lib.Crypto.P256, `Lanes.Lib.Crypto.Hkdf,
     `Lanes.Lib.Encoding.Float,
     `Lanes.Lib.Encoding.FloatSound]
-  moreLinkObjs := #[native, tls, verify, sign, aead, curve, loop]
+  moreLinkObjs := #[native, tls, verify, aead, curve, loop]
+  needs := #[`@/liveScript]
 
 /-- SQLite's amalgamation as released, vendored in `native/sqlite/` (`TRUSTED.md`), with no
 extension loading and no float in what Lanes declares. `SQLITE_DISABLE_LFS` keeps it to the
@@ -114,6 +109,11 @@ lean_lib LanesSqlite where
 them mixes their hashes into each of its modules' traces, so that neither `.lake/build` nor the
 artifact cache serves a module built from older copies. A new `include_str` adds its file here. -/
 
+/-- The client of live routes, which `Lanes.Web.IO.Live` embeds. -/
+input_file liveScript where
+  path := "Lanes/Web/IO/live.js"
+  text := true
+
 /-- The template of `lanes new`, embedded by `LanesCli.New` and `Tests.New`. -/
 input_dir templates where
   path := "LanesCli/templates"
@@ -122,11 +122,6 @@ input_dir templates where
 /-- The `lean-toolchain` that `LanesCli.New` copies into a new app. -/
 input_file leanToolchain where
   path := "lean-toolchain"
-  text := true
-
-/-- The test keys `Tests.Sign` and `Tests.Aws.CloudFront` embed. -/
-input_dir botocoreKeys where
-  path := "oracles/botocore/keys"
   text := true
 
 /-- Google's discovery document and keys as recorded, which `Tests.Oidc.Google` embeds. -/
@@ -142,7 +137,7 @@ input_dir wycheproof where
 @[default_target]
 lean_lib Tests where
   globs := #[.submodules `Tests]
-  needs := #[`@/templates, `@/botocoreKeys, `@/googleRecorded, `@/wycheproof]
+  needs := #[`@/templates, `@/googleRecorded, `@/wycheproof]
 
 @[default_target]
 lean_exe lanesTest where

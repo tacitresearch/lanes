@@ -17,7 +17,7 @@ The worker is an actor whose step is pure: it decides, and the runtime and the a
 carry out what it emits (rule 3.9). At each `tick` with room for a job it lists the jobs due
 (`Jobs.Req.due`), then claims jobs of the listing one at a time, each by its id in a transaction
 of its own (`Jobs.Req.claim`), while it has room. Each job a committed claim gives it is an
-attempt: an output `run`, which the job's adapter performs (the HTTP client, SES, S3, a payment
+attempt: an output `run`, which the job's adapter performs (the HTTP client, SMTP, S3, a payment
 service) with the job's run as the idempotency key (`Job.run`), and whose answer, or `unknown`, comes back
 as `ran`. The worker then records it (`Jobs.Req.finish`), with what `classify` makes of it.
 

@@ -50,6 +50,8 @@ structure Database where
   `backoffMax_ms` (`Retry.backoff_ms`). -/
   backoff_ms : Nat := 10
   backoffMax_ms : Nat := 200
+  /-- How each instance reads the commits' changes (`Live.Reader`). -/
+  live : Live.Reader.Config := {}
 
 namespace Database
 
@@ -69,7 +71,7 @@ def address (cfg : Client.Config) : Except String Typed.Target :=
 def driver (db : Database) {Q A : Type} (p : Program Q A)
     (fits : p.handler.ids ≤ Source.block db.source) : Typed.Driver Q A :=
   { pool := db.pool, handler := p.handler, source := db.source, fits, queries := p.queries
-    kind := p.kind, ordered := p.ordered, counts := db.counts, attempts_max := db.attempts_max
+    kind := p.kind, liveTables := p.liveTables, live := p.live, ordered := p.ordered, counts := db.counts, attempts_max := db.attempts_max
     checkout_ms := db.checkout_ms, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
 
 def tooManyIds (db : Database) {Q A : Type} (p : Program Q A) : String :=
@@ -80,8 +82,45 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
   if h : p.handler.ids ≤ Source.block db.source then
     let problems ← prepare db.pool.cfg p.schema db.migrations (db.source.map (·.sequence)).toList
     unless problems.isEmpty do return .error problems
-    return .ok { call := (db.driver p h).call }
+    unless p.liveTables.isEmpty do
+      let created ← db.pool.withSession db.checkout_ms fun s => do
+        discard <| s.exec (.begin .readCommitted)
+        discard <| s.exec (.statement { sql := s!"SELECT pg_advisory_xact_lock({migrationsLock})" })
+        let made ← s.exec (.statement Live.create)
+        let ended ← s.exec .commit
+        return (Sql.rowsOf made).isSome && ended == .committed
+      unless created matches .ok true do return .error [s!"cannot create {Live.table}"]
+    return .ok { call := (db.driver p h).call, watch := some (db.driver p h).watch }
   else return .error [db.tooManyIds p]
+
+/-- A statement's rows, on a session of the pool; none if it did not run. -/
+def exec (db : Database) (st : Statement) : Async (Option (List (List (Option String)))) := do
+  match ← db.pool.withSession db.checkout_ms (fun s => s.exec (.statement st)) with
+  | .ok reply => return (Sql.rowsOf reply).map (·.rows)
+  | .error _ => return none
+
+/-- Read `Live.table` every `poll_ms` and tell what `Live.Reader.step` heard, on a thread of its
+own; what stops it returns once its last read has been told. -/
+def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := do
+  let stopped ← IO.mkRef false
+  let run : IO Unit := do
+    let mut r : Live.Reader := {}
+    while !(← stopped.get) do
+      -- Read before the statement is sent: the snapshot is at least as late as this.
+      let began_ms ← IO.monoMsNow
+      let rows ← match ← (do IO.wait (← (db.exec (r.read db.live)).asTask)).toBaseIO with
+        | .ok (.ok rows) => pure (rows.bind Live.Reader.rows?)
+        | .ok (.error _) | .error _ => pure none
+      let (r', heard, prune) := r.step db.live began_ms rows
+      r := r'
+      for h in heard do hear h
+      if let some st := prune then
+        discard <| (do IO.wait (← (db.exec st).asTask)).toBaseIO
+      IO.sleep db.live.poll_ms.toUInt32
+  let task ← IO.asTask run (prio := .dedicated)
+  return do
+    stopped.set true
+    discard <| IO.wait task
 
 def loops (db : Database) {Q A : Type} (p : Program Q A) : Except String (Http.Loops p) :=
   if h : p.handler.ids ≤ Source.block db.source then
@@ -95,6 +134,7 @@ instance : Http.WebStore Database where
   lifetime _ := .durable
   start db p := db.start p
   loops db p := db.loops p
+  announcements db := some { listen := db.listen }
   metrics db := match db.counts with
     | some c => c.metrics
     | none => pure []

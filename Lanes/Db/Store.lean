@@ -6,6 +6,7 @@ module
 
 public import Lanes.Db.Contract
 public import Lanes.Db.Program
+public import Lanes.Db.Version
 public import Std.Async
 
 /-! The interface of a store. Its contract is `Db.Keeps`. -/
@@ -17,6 +18,23 @@ namespace Lanes.Db
 /-- A program running on a store. -/
 structure Calls {Q A : Type} (p : Program Q A) where
   call : Q → Std.Async.Async (Result A)
+  /-- A request `p.live` names, answered with the version it read at and the spans it read;
+  `none` on a store that serves no live route. -/
+  watch : Option (Q → Std.Async.Async (Result (A × Version × List Span))) := none
+
+/-- What a listener hears of a store's commits. -/
+inductive Heard where
+  /-- Commits that changed `changes` of a live table, which every version at least `seen` sees. -/
+  | commit (seen : Version) (changes : List Change)
+  /-- Commits may have gone unheard; `v` was read after. -/
+  | lost (v : Version)
+  deriving DecidableEq, Repr
+
+/-- Where a store announces its commits to live tables. -/
+structure Announcements where
+  /-- Start telling `hear` what is heard, first `.lost` with the version now, each commit after
+  what was told before it; what stops it. -/
+  listen : (Heard → BaseIO Unit) → IO (BaseIO Unit)
 
 /-- What an application needs of a store. `main` chooses one, and the rest of an application is
 written for any `S` with an instance. A store has one source of ids, which every program started
@@ -27,6 +45,8 @@ class Store (S : Type) where
   /-- Make the program's tables ready and run its calls; or the problems that stop it: tables
   that are not as the program declares, or more ids a call than the store's source gives. -/
   start : {Q A : Type} → S → (p : Program Q A) → Std.Async.Async (Except (List String) (Calls p))
+  /-- Where its commits are announced; `none` on a store that serves no live route. -/
+  announcements : S → Option Announcements := fun _ => none
 
 /-- The store `main` is asked for. -/
 inductive Choice where

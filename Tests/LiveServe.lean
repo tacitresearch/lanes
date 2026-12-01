@@ -1,0 +1,227 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+import Lanes
+import Tests.HttpPieces
+
+/-! Live routes served over HTTP on the store in memory: a live route's token, version and `lanes-rewatch`, the stream that tells a write to what a route read, the stream refused past its bounds or with a token not signed, the client's script, and a program with live routes refused without a key. -/
+
+namespace Tests.LiveServe
+
+open Lanes Lanes.Db Lanes.Http Std.Async
+
+def notes : TableOf (Int64 × String) where
+  table := { name := "lanes_live_notes", key := 1, columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
+  toRow p := [.int p.1, .text p.2]
+  ofRow | [.int i, .text b] => some (i, b) | _ => none
+  ofRow_toRow _ := rfl
+
+inductive Req where
+  | write (id : Int64) (body : String)
+  | read (id : Int64)
+  | span (n : Nat)
+  deriving DecidableEq
+
+def readQ (id : Int64) : Query (Option (Int64 × String)) := notes.query.get [.int id]
+
+/-- Reads rows `0` to `n - 1`, one key each. -/
+def spanQ : Nat → Query (Option (Int64 × String))
+  | 0 => pure none
+  | n + 1 => do discard <| readQ (Int64.ofNat n); spanQ n
+
+def handler : Handler Req (Option (Int64 × String)) where
+  txn
+    | .write id body => do discard <| notes.upsert (id, body); return none
+    | .read id => (readQ id).txn
+    | .span n => (spanQ n).txn
+
+def program : Program Req (Option (Int64 × String)) :=
+  { schema := [notes.table], handler
+    queries := fun | .read id => some ⟨readQ id, fun _ => rfl⟩ | .span n => some ⟨spanQ n, fun _ => rfl⟩ | .write .. => none
+    live := fun | .read _ | .span _ => true | .write .. => false
+    liveTables := ["lanes_live_notes"] }
+
+def bridge : Bridge (Relay.sig Req (Option (Int64 × String))) where
+  decode id request :=
+    match request.path with
+    | ["notes", n] => match n.toInt? with
+      | some i => .ok (.request id (.read (Int64.ofInt i)))
+      | none => .error (.text "not found\n" 404)
+    | ["span", n] => match n.toNat? with
+      | some k => .ok (.request id (.span k))
+      | none => .error (.text "not found\n" 404)
+    | ["write", n, body] => match n.toInt? with
+      | some i => .ok (.request id (.write (Int64.ofInt i) body))
+      | none => .error (.text "not found\n" 404)
+    | _ => .error (.text "not found\n" 404)
+  encode
+    | .answered id a => some (id, .text s!"{a.map (·.2)}")
+    | .failed id => some (id, .text "failed" 503)
+    | .unknown id => some (id, .text "unknown" 504)
+    | .call _ => none
+
+def key : ByteArray := "a key of the tests, thirty-two bytes".toUTF8
+
+def get (port : UInt16) (path : List String) (headers : List (String × String) := []) : IO Response :=
+  Client.fetch port { method := .get, path, headers }
+
+def stream (port : UInt16) (tokens : List String) (enough : List Sse.Event → Bool)
+    (onEvent : Sse.Event → Async Unit := fun _ => pure ()) (timeout_ms : Nat := 5000) : IO (List Sse.Event) :=
+  Client.events port { method := .get, path := Live.streamPath, query := tokens.map ("w", ·) } enough
+    (timeout_ms := timeout_ms) (onEvent := onEvent)
+
+def named (name : String) (es : List Sse.Event) : List String :=
+  (es.filter (·.event == some name)).map (·.data)
+
+/-- The tests on `store`, named after `label`, once `settle_ms` has let the first tick come. -/
+def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Nat) : IO (List (String × Bool)) := do
+  let .ok started ← (Http.start store program).block | return [(s!"{label}: the program starts", false)]
+  let noKey ← (Http.serve (.store started bridge) { port := 0 }).toBaseIO
+  let running ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000 } })
+    { port := 0, poll_ms := 20 }
+  let some port := running.port | return [(s!"{label}: the server listens", false)]
+  -- The first tick after the start resyncs every watch, as after any loss.
+  IO.sleep settle_ms.toUInt32
+  discard <| get port ["write", "1", "a"]
+  let first ← get port ["notes", "1"]
+  let token := (first.header? Live.tokenHeader).getD ""
+  let again ← get port ["notes", "1"] [(Live.watchingHeader, token)]
+  let other ← get port ["notes", "2"] [(Live.watchingHeader, token)]
+  let wrote ← IO.mkRef false
+  let told ← stream port [token] (fun es => !(named "changed" es).isEmpty) fun e => do
+    if e.event == some "watching" && !(← wrote.get) then
+      wrote.set true
+      discard <| get port ["write", "1", "b"]
+  let fresh := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
+  let untouched ← stream port [fresh] (fun _ => false) (timeout_ms := 500) fun e => do
+    if e.event == some "watching" then discard <| get port ["write", "9", "z"]
+  let forged ← stream port ["x" ++ token] (fun es => !(named "denied" es).isEmpty)
+  let many ← stream port (List.replicate (Live.tokens_max + 1) token) (fun es => !(named "denied" es).isEmpty)
+  let script ← get port Live.scriptPath
+  let small ← get port ["span", "2"]
+  let large ← get port ["span", "40"] [(Live.watchingHeader, (small.header? Live.tokenHeader).getD "")]
+  running.stop.block
+  let rechecking ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 200 } })
+    { port := 0, poll_ms := 20 }
+  let some port := rechecking.port | return [(s!"{label}: the server listens", false)]
+  IO.sleep settle_ms.toUInt32
+  let quiet := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
+  let rechecked ← stream port [quiet] (fun es => !(named "changed" es).isEmpty)
+  rechecking.stop.block
+  return [
+    (s!"{label}: a program with live routes and no key is refused at start",
+      match noKey with | .error e => (toString e).startsWith "live routes need a key" | .ok _ => false),
+    (s!"{label}: a live route answers with its version, its token, and lanes-rewatch 1 when unwatched",
+      first.status == 200 && ((first.header? "lanes-version").bind Live.version?).isSome
+        && !token.isEmpty && first.header? Live.rewatchHeader == some "1"),
+    (s!"{label}: fetched again under a token that covers what it read, lanes-rewatch is 0",
+      again.header? Live.rewatchHeader == some "0"),
+    (s!"{label}: a route the token does not name is watched again",
+      other.header? Live.rewatchHeader == some "1"),
+    (s!"{label}: the stream opens, and a write to what a route read is told as its index",
+      named "watching" told == ["1"] && named "changed" told == ["0"]),
+    (s!"{label}: a write to a row a route did not read is not told",
+      named "watching" untouched == ["1"] && named "changed" untouched == []),
+    (s!"{label}: a watch nothing wrote to is told by a re-check, within recheck_ms",
+      named "changed" rechecked == ["0"]),
+    (s!"{label}: a token the server's key did not sign is denied",
+      named "denied" forged == ["a token does not verify"]),
+    (s!"{label}: a stream naming more than tokens_max routes is denied, not cut short",
+      (named "denied" many).length == 1 && (named "watching" many).isEmpty),
+    (s!"{label}: a live route whose token would pass token_max is answered with its version, no token and no lanes-rewatch",
+      (small.header? Live.tokenHeader).isSome && large.status == 200 && (large.header? "lanes-version").isSome
+        && large.header? Live.tokenHeader == none && large.header? Live.rewatchHeader == none),
+    (s!"{label}: the client's script is served",
+      script.status == 200 && script.header? "content-type" == some "text/javascript"
+        && ((String.fromUTF8? script.body).getD "").startsWith "// The client of live routes")]
+
+def cells : List (Option Value) :=
+  [none, some .null, some (.int (-5)), some (.int 9223372036854775807), some (.bytes ⟨#[0, 124, 255]⟩),
+   some (.text "a|b;c~d:e é"), some (.text ""), some (.bool true), some (.bool false)]
+
+def spans : List Span :=
+  [.key "notes" [.int 1, .text "x|y"], .range "notes" [(0, .ge (.int 3)), (1, .lt (.text "m"))], .range "t" []]
+
+def watch : Live.Watch :=
+  { route := "/users/~alice/notes?a=b~c", version := { xmin := 10, xmax := 15, xip := [11, 13] }, spans }
+
+def signing : Auth.Keys := { current := ⟨0, Hmac.Key.of key⟩, previous := [⟨1, Hmac.Key.of "an older key".toUTF8⟩] }
+
+def other : Auth.Keys := { current := ⟨0, Hmac.Key.of "another key".toUTF8⟩ }
+
+def tests : List (String × Bool) :=
+  [("live wire: a cell, a span and a version read back as written, whatever their text",
+      cells.all (fun c => Live.cell? (Live.cell c) == some c) && spans.all (fun sp => Live.span? (Live.span sp) == some sp)
+        && Live.version? (Live.version watch.version) == some watch.version
+        && Live.version? (Live.version (Version.ofCount 0)) == some (Version.ofCount 0)),
+    ("live wire: a version with an id outside xmin and xmax, or xmax below xmin, is refused",
+      Live.version? "10:15:16" == none && Live.version? "15:10:" == none && Live.version? "10:15" == none),
+    ("live wire: a watch's token reads back under the keys that signed it, a key rotated out among them, until it expires, and under no others",
+      let t := (watch.token signing 1000).getD ""
+      let before := (watch.token { current := ⟨1, Hmac.Key.of "an older key".toUTF8⟩ } 1000).getD ""
+      Live.Watch.ofToken? signing 999 t == some watch && Live.Watch.ofToken? signing 999 before == some watch
+        && Live.Watch.ofToken? other 999 t == none
+        && Live.Watch.ofToken? signing 1001 t == none && Live.Watch.ofToken? signing 999 ("x" ++ t) == none),
+    ("live wire: a watch whose token would pass token_max gets none",
+      ({ watch with spans := (List.range 40).map fun i => .key "notes" [.int (Int64.ofNat i)] } : Live.Watch).token signing 1000 == none),
+    ("live wire: spans cover a key a range admits, and a range with every condition of another, of the same table only",
+      Live.covered [.range "notes" [(0, .ge (.int 3))]]
+          [.key "notes" [.int 4], .range "notes" [(0, .ge (.int 3)), (1, .lt (.text "m"))]]
+        && !Live.covered [.range "notes" [(0, .gt (.int 5))]] [.range "notes" [(0, .ge (.int 3))]]
+        && !Live.covered [.range "notes" [(0, .ge (.int 3)), (1, .lt (.int 9))]] [.range "notes" [(0, .ge (.int 3))]]
+        && !Live.covered [.range "notes" [(0, .ge (.int 3))]] [.key "notes" [.int 2]]
+        && !Live.covered [.key "notes" [.int 1]] [.key "other" [.int 1]]
+        && !Live.covered [.key "notes" [.int 1]] [.range "notes" [(0, .eq (.int 1))]]),
+    ("live wire: a stream names at most tokens_max tokens, and an event's id reads back",
+      (Live.tokens { method := .get, path := Live.streamPath, query := List.replicate Live.tokens_max ("w", "t") } matches .ok _)
+        && (Live.tokens { method := .get, path := Live.streamPath, query := List.replicate (Live.tokens_max + 1) ("w", "t") } matches .error _)
+        && Live.eventId? (Live.eventId 4096 7) == some (4096, 7)),
+    ("live wire: outputs wait for a pull once each, and a pull tells one kind, leaving the rest for the next",
+      let p := ([.changed 1 [0, 2], .changed 1 [2], .refused 1 2, .refused 1 3] : List Live.Out).foldl Live.Pending.add {}
+      p == { refused := [2, 3], changed := [0, 2] }
+        && p.next == some (("refused", "2 3"), { changed := [0] })
+        && ({ changed := [0] } : Live.Pending).next == some (("changed", "0"), {})
+        && ({ resync := true, refused := [3], changed := [0] } : Live.Pending).next == some (("resync", "all"), { refused := [3] })
+        && ({ full := true, changed := [0] } : Live.Pending).next == some (("full", "conns_max"), {})
+        && ({} : Live.Pending).next == none)]
+
+/-- The machine holding `n` watches of distinct keys, `watches_per_conn_max` a connection, after
+a loss at the version now. -/
+def holding (cfg : Db.Live.Config) (n : Nat) : Live.State :=
+  let s := (Db.Live.step cfg Live.footprint {} (.lost (Version.ofCount 0))).1
+  (List.range n).foldl (fun s i =>
+    let c := i / cfg.watches_per_conn_max
+    let s := (Db.Live.step cfg Live.footprint s (.opened c)).1
+    (Db.Live.step cfg Live.footprint s (.watch c i [.key notes.table.name [.int (Int64.ofNat i)]] (Version.ofCount 0))).1)
+    (Db.Live.step cfg Live.footprint s .tick).1
+
+/-- A commit that touches one watch, a tick, a re-check and a tick: what a tick costs at most. -/
+def turn (cfg : Db.Live.Config) (s : Live.State) : Bool :=
+  let (s, _) := Db.Live.step cfg Live.footprint s (.commit (Version.ofCount 1) [Change.ofKey notes.table [.int 0]])
+  let (s, told) := Db.Live.step cfg Live.footprint s .tick
+  let (s, _) := Db.Live.step cfg Live.footprint s .recheck
+  let (_, rechecked) := Db.Live.step cfg Live.footprint s .tick
+  told.length == 1 && !rechecked.isEmpty
+
+/-- The machine's turn at `watches_max` watches, against a quarter of them, and within a tick. -/
+def tickCost : IO (List (String × Bool)) := do
+  let cfg : Db.Live.Config := {}
+  let opts : Live.Options := {}
+  let full := holding cfg cfg.watches_max
+  let quarter := holding cfg (cfg.watches_max / 4)
+  let held := (full.watches.length, quarter.watches.length)
+  IO.eprintln s!"live: holding {held.1} and {held.2} watches"
+  let atFull ← Tests.HttpPieces.fastest fun _ => turn cfg full
+  let atQuarter ← Tests.HttpPieces.fastest fun _ => turn cfg quarter
+  IO.eprintln s!"live: a commit, two ticks and a re-check at {cfg.watches_max} watches: {Tests.HttpPieces.ms atFull}; at a quarter: {Tests.HttpPieces.ms atQuarter}"
+  return [(s!"live: a commit, two ticks and a re-check at watches_max ({cfg.watches_max}) take under tick_ms "
+      ++ s!"({opts.tick_ms} ms), with inbox_max ({opts.inbox_max}) inputs waiting at most, and at most 8 times a quarter of them",
+    held.1 == cfg.watches_max
+      && Tests.HttpPieces.atMost atFull (some (opts.tick_ms * 1000000))
+      && Tests.HttpPieces.atMost atFull ((8 * ·) <$> atQuarter))]
+
+def live : IO (List (String × Bool)) := do
+  serving "live serve" (← Memory.Database.new (begin := some ⟨0, by decide⟩)) 300
+
+end Tests.LiveServe

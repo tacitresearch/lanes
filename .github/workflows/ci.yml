@@ -82,6 +82,8 @@ jobs:
           clean: false
       - id: lean
         uses: ./.github/actions/lean
+      - name: The bounds no test names
+        run: python3 scripts/bounds.py
       - name: Build
         run: lake build --wfail
       # The Actions caches of `.lake/build` stay what jobs start from. Lake's artifact cache is
