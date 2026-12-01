@@ -143,9 +143,18 @@ def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
 def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
   { idle_s := config.idle_s, absolute_s := config.absolute_s }
 
+/-- The tables of the timeline's old feed (`migrations/0002_timeline_events.sql`), which no request
+writes, kept while an instance of the release before may still write to them (issue #661). -/
+def retired : List Table :=
+  [{ name := "timeline_events", key := 1
+     columns := [{ name := "seq", ty := .int }, { name := "id", ty := .int }, { name := "body", ty := .text }] },
+   { name := "timeline_events_staged", key := 1
+     columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }]
+
 def schema (config : Config) : Schema :=
   [members.table, posts.table, follows.table, windows.table, counters.table, keys.table,
     (Auth.Rows.Failures.table config.failures).table, (Auth.Rows.Sessions.table config.sessions).table]
+    ++ retired
 
 /-! ## Requests and replies -/
 

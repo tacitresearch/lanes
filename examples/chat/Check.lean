@@ -57,6 +57,18 @@ def inStore : IO (List (String × Bool)) := do
   return [("chat: a line said is shown only once numbered, then in the order said",
     bodies before == [] && numbered n == some 2 && bodies after == ["a", "b"])]
 
+def idle : IO (List (String × Bool)) := do
+  let db ← Memory.Database.new
+  let .ok calls ← (db.start program).block | return [("chat: the store takes the room's tables", false)]
+  let count ← IO.mkRef 0
+  let stop ← Sequencer.start { wake_ms := 200 }
+    (fun n => do count.modify (· + 1); return numbered (← calls.call (.number n))) db.written.wait
+  IO.sleep 1000
+  stop
+  let n ← count.get
+  return [("chat: an idle sequencer on the store in memory calls only at its timer, not woken by its own calls",
+    1 ≤ n && n ≤ 7)]
+
 def within (ms : Nat) (p : IO Bool) : IO Bool := do
   for _ in [0:ms / 20] do
     if ← p then return true
@@ -133,4 +145,4 @@ def onPostgres : IO (List (String × Bool)) := do
 
 def main (args : List String) : IO UInt32 := do
   Lanes.Testing.report args
-    (Lanes.Testing.Result.tests (front ++ (← inStore) ++ (← servedInMemory) ++ (← onPostgres)))
+    (Lanes.Testing.Result.tests (front ++ (← inStore) ++ (← idle) ++ (← servedInMemory) ++ (← onPostgres)))

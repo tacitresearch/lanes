@@ -15,7 +15,7 @@ namespace Lanes.Db
 open Std.Async
 
 structure Sequencer.Config where
-  /-- Rows numbered by a call. -/
+  /-- Rows numbered by a call; 0 reads as 1. -/
   batch_max : Nat := 64
   /-- A wait with no hint ends after this, so that a hint lost costs at most this. -/
   wake_ms : Nat := 1000
@@ -24,18 +24,31 @@ structure Sequencer.Config where
 
 /-- Run `number`, which numbers at most a batch and answers how many it numbered (none when it
 failed), after each hint of `wait` and each `wake_ms`, until a call numbers fewer than
-`batch_max`. What it returns stops it. -/
+`batch_max`, fails, or `calls_max` calls were made. A failure is said on standard error, at most
+once a minute. What it returns stops it, after the call it is making. -/
 def Sequencer.start (cfg : Sequencer.Config) (number : Nat → Async (Option Nat))
     (wait : Nat → Async Bool) : IO (BaseIO Unit) := do
   let stopped ← IO.mkRef false
+  let batch := max 1 cfg.batch_max
+  let said_ms ← IO.mkRef (none : Option Nat)
+  let failed (why : String) : IO Unit := do
+    let now ← IO.monoMsNow
+    unless (← said_ms.get).any (now < · + 60000) do
+      said_ms.set (some now)
+      IO.eprintln s!"lanes: a sequencer's call failed, and staged rows wait: {why}"
   let run : IO Unit := do
     while !(← stopped.get) do
       discard <| IO.wait (← (wait cfg.wake_ms).asTask)
       for _ in [0:max 1 cfg.calls_max] do
         if ← stopped.get then break
-        match ← IO.wait (← (number cfg.batch_max).asTask) with
-        | .ok (some n) => if n < cfg.batch_max then break
-        | .ok none | .error _ => break
+        match ← IO.wait (← (number batch).asTask) with
+        | .ok (some n) => if n < batch then break
+        | .ok none =>
+          failed "the store did not number them"
+          break
+        | .error e =>
+          failed (toString e)
+          break
   discard <| IO.asTask run (prio := .dedicated)
   return stopped.set true
 

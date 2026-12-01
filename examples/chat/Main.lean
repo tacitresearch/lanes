@@ -21,7 +21,8 @@ def liveKey : IO Auth.Signer := do
     IO.eprintln "chat: CHAT_LIVE_KEY is not set: a key drawn now signs the live tokens, which only this process verifies"
     return ⟨0, Hmac.Key.of (← IO.getRandomBytes 32)⟩
 
-def run {S : Type} [Http.WebStore S] (store : S) (args : List String) (wait : Nat → Async Bool) : IO UInt32 := do
+def run {S : Type} [Http.WebStore S] (store : S) (args : List String) (wait : Nat → Async Bool)
+    (after : Async Unit := pure ()) : IO UInt32 := do
   let port := (args.head? >>= String.toNat?).getD 8080
   match ← (serve store [← liveKey] wait { port := port.toUInt16 }).block with
   | .error problems =>
@@ -31,7 +32,8 @@ def run {S : Type} [Http.WebStore S] (store : S) (args : List String) (wait : Na
   | .ok server =>
     IO.println s!"chat listening on http://127.0.0.1:{server.port.getD 0}"
     (← IO.getStdout).flush
-    Lanes.block server.wait
+    Lanes.block (server.stopOnSignal 10000)
+    Lanes.block after
     return 0
 
 def main (args : List String) : IO UInt32 := do
@@ -54,4 +56,4 @@ def main (args : List String) : IO UInt32 := do
     let db : Postgres.Database :=
       { pool := ← Postgres.Pool.new client, migrations := [migration], source := some (← Postgres.Typed.Source.new ids) }
     let listener ← Postgres.Listen.start { client, channel := ch, retry_ms := 1000 }
-    run db rest listener.wait
+    run db rest listener.wait listener.stop

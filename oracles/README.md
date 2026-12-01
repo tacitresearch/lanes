@@ -45,11 +45,11 @@ every module a row names exists, and so does every path it cites.
 | `oracles/botocore` | botocore, and `cryptography` for the signatures it is given | 1.44.12, cryptography 50.0.2 | `oracles/botocore/requirements.txt` | Signature Version 4; CloudFront's signed URLs (`oracles/botocore/cloudfront.jsonl`), signed with the published test keys of `oracles/botocore/keys/` |
 | `oracles/jwcrypto` | jwcrypto | 1.6.2 | `oracles/jwcrypto/requirements.txt` | JWS in compact form and JWK Sets |
 | `oracles/aiosmtpd` | Python's `email` package, and aiosmtpd | Python 3.13's standard library (`main.py` refuses another; CI sets it up), aiosmtpd 1.4.6 | `oracles/aiosmtpd/requirements.txt` | Messages as a mail reader reads them (`oracles/aiosmtpd/main.py`); the SMTP client's sessions with a server (`oracles/aiosmtpd/live.py`, recorded in `oracles/aiosmtpd/*.txt`) |
-| `oracles/opentelemetry` | OpenTelemetry's Python API, its W3C Trace Context propagator | opentelemetry-api 1.45.2 | `oracles/opentelemetry/requirements.txt` | `traceparent` and `tracestate` as the propagator reads them (`oracles/opentelemetry/tracecontext.jsonl`) |
+| `oracles/opentelemetry` | OpenTelemetry's Python API, its W3C Trace Context propagator; `opentelemetry-proto`'s classes on Google's `protobuf` | opentelemetry-api 1.45.2, opentelemetry-proto 1.45.2, protobuf 7.36.2 | `oracles/opentelemetry/requirements.txt` | `traceparent` and `tracestate` as the propagator reads them (`oracles/opentelemetry/tracecontext.jsonl`); OTLP exports as the reference serializer writes them (`oracles/opentelemetry/otlp.jsonl`) |
 | `oracles/websockets` | websockets, its Sans-I/O protocol | 15.0.1 | `oracles/websockets/requirements.txt` | A WebSocket server's side of a connection: frames, fragments, control frames and close codes |
 | `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
 | `oracles/stripe` | Stripe's Python library, and stripe-mock | stripe 17.1.0; stripe-mock 0.206.0 | `oracles/stripe/requirements.txt`, `oracles/stripe/run.sh` | the Stripe client's request and its check of a webhook's signature (`oracles/stripe/main.py`); the requests stripe-mock took and refused |
-| `oracles/anthropic` | Anthropic's Python SDK, its types read with pydantic in strict mode | anthropic 2.15.0, pydantic 2.14.4 | `oracles/anthropic/requirements.txt` | the Messages API's reply, and the request against the SDK's type (`oracles/anthropic/main.py`) |
+| `oracles/anthropic` | Anthropic's Python SDK, its types read with pydantic in strict mode | anthropic 2.15.0, pydantic 2.14.4 | `oracles/anthropic/requirements.txt` | the Messages API's reply, the request against the SDK's type, and a streamed reply as the SDK's `messages.stream` accumulates it (`oracles/anthropic/main.py`) |
 | `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
 | `oracles/unicode` | Python's `str.casefold` and `unicodedata`; Unicode's `NormalizationTest.txt` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py`, `scripts/unicode-tables.py`, which writes the test file with the tables | Unicode's full case folding; the general category of every code point (`oracles/unicode/category.jsonl`); NFC and NFD (`oracles/unicode/normalize.jsonl`, `oracles/unicode/NormalizationTest.txt`); the forms of a mail address's separators under NFKD (`oracles/unicode/separators.jsonl`) |
 | `oracles/precis` | precis_i18n, and Python's `unicodedata` and `str.lower` | precis_i18n 1.1.0, the release whose tables are of Unicode 15.1.0; Python 3.13's standard library (`main.py` refuses another Unicode) | `oracles/precis/requirements.txt`, `oracles/precis/main.py` | PRECIS (RFC 8264, RFC 8265): the derived property, Bidi_Class, the properties the rules read and the mappings, of every code point (`oracles/precis/points.jsonl`); the contextual rules and the Bidi Rule (`oracles/precis/rules.jsonl`); the three profiles |
@@ -100,6 +100,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Encoding/Digits.lean` | | Numbers in a base, read back as written (`Lanes/Lib/Encoding/Digits.lean`'s theorems); compared through every format that uses them |
 | `Lanes/Lib/Encoding/Float.lean` | `oracles/go/float` | Known: Go reads `inf`, `infinity` and `nan` in any case, hexadecimal floats and an underscore between digits, has no bound on a text's length, and takes the first 800 of more digits before the point for the whole number; proved to read exactly its grammar (`Binary64.parse_iff`) and to read back what it writes (`Binary64.parse_format`) |
 | `Lanes/Lib/Encoding/Pem.lean` | `oracles/go/pem` | Known: Go reads RFC 1421's headers, Base64 whose unused bits are set, and goes on to the next BEGIN line when a block does not read; proved to read back what it writes (`Pem.decode_write`) |
+| `Lanes/Lib/Encoding/Protobuf.lean` | `oracles/opentelemetry` | Through the OTLP exports it writes (`Tests/Oracle/Otlp.lean`); proved to read back what it writes (`Lanes.Protobuf.read_encode`) |
 | `Lanes/Lib/Encoding/QuotedPrintable.lean` | `oracles/go/quotedprintable` | Known: Go takes a `=` not followed by two hex digits, bytes past ASCII, a CR alone and a `=` that ends the text, and refuses blanks between a soft break's `=` and its line break; proved to read back what `Mail.quotedPrintable` writes (`QuotedPrintable.decode_quotedPrintable`) |
 | `Lanes/Lib/Encoding/Utf16.lean` | `oracles/go/utf16` | Known: Go reads a surrogate not in a pair as U+FFFD, where `decode` refuses it; proved to read back as written (`Utf16.decode_eq_some_iff`) |
 | `Lanes/Lib/Encoding/Varint.lean` | `oracles/go/varint` | Proved to read back what it writes (`Varint.readU_encodeU`, `Varint.readS_encodeS`) |
@@ -130,6 +131,8 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Net/PublicSuffix.lean` | `oracles/publicsuffix` | The list's tests at the commit the rules are from, in `lake test` (`Tests/PublicSuffix.lean`) |
 | `Lanes/Lib/Net/PublicSuffix/List.lean` | | Data, not a format: the list's rules as `scripts/public-suffix-list.py` writes them |
 | `Lanes/Lib/Net/Url.lean` | `oracles/go/url` | |
+| `Lanes/Lib/Otlp/Basic.lean` | `oracles/opentelemetry` | Through the exports of `Lanes/Lib/Otlp/Trace.lean` |
+| `Lanes/Lib/Otlp/Trace.lean` | `oracles/opentelemetry` | |
 | `Lanes/Lib/Path.lean` | `oracles/go/path` | `clean` and `join` against `path.Clean` and `path.Join`; `under` has no counterpart in Go's `path` and is proved (`Path.under_names`) |
 | `Lanes/Lib/Pool.lean` | | Decisions, not a format: proved (`Pool.run_size`, `Pool.never_again`) and model-checked (`Tests/PostgresPool.lean`) |
 | `Lanes/Lib/RateLimit.lean` | `oracles/go/rate` | |
@@ -345,6 +348,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | --- | --- | --- |
 | `Lanes/Services/Anthropic.lean` | | Imports the modules below |
 | `Lanes/Services/Anthropic/Messages.lean` | `oracles/anthropic` | See "Anthropic" below |
+| `Lanes/Services/Anthropic/Stream.lean` | `oracles/anthropic` | See "Anthropic" below |
 | `Lanes/Services/Aws.lean` | | Imports the modules below |
 | `Lanes/Services/Aws/CloudFront.lean` | `oracles/botocore` | The policy and the whole link, signature included, against botocore's `CloudFrontSigner` |
 | `Lanes/Services/Aws/Imds.lean` | | Client only: tested against fakes of the metadata service (IMDSv2) and of a container's endpoint, written from AWS's documentation, run in `Tests/Aws/Imds.lean`; no emulator of either runs in CI |
@@ -400,6 +404,22 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 - Generated bodies have blocks of every type the SDK names, some with a field more than ours
   reads (`citations`, `caller`, a field of no type), which ours keeps whole and summarises by
   their type's fields.
+- **The SDK's stream** (the same package, op `stream`). A streamed reply's body is folded by
+  `Outcome.ofBody` and given to the SDK's `client.messages.stream` through an HTTP transport
+  that sends nothing. The answer is how the stream ended (`stop`, `error` or `cut`) and the reply
+  so far. Streams are generated from a reply's blocks, text cut into deltas and inputs into
+  pieces of JSON, with pings, events of another type and deltas the block does not take among
+  them; then some are cut short, at an event or within one, some ended by an `error` event, and
+  some written with CRLF. A stream the SDK raises on, other than by its `error` event, is one
+  ours finds malformed.
+- Each block is summarised by its type's fields: text with its count of citations, a tool's and
+  a server tool's use with their input.
+- Known: in a stream cut inside a tool's input, the SDK parses the JSON so far, and ours keeps
+  the input the block started with. A stopped input that does not read as JSON, as one cut at
+  `max_tokens`, the SDK parses as far as it can, and ours keeps as the string that came.
+- Known: the SDK passes over a delta its block does not take, which ours finds malformed; the
+  generator writes one in a block in nineteen. The SDK fails on a `message_delta` without
+  `usage`, as the API's documentation shows one, and ours keeps the counts.
 - Known: the SDK's types name the blocks and stop reasons of its release, and want `type` to be
   `message` and `role` to be `assistant`. Ours keeps a block of another type, reads any stop
   reason, and reads neither `type` nor `role`, so it reads a reply the SDK refuses. These are

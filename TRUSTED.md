@@ -819,13 +819,16 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The sequencer of a sequenced table
 
-`Lanes/Web/IO/Sequencer.lean`, 42 lines
+`Lanes/Web/IO/Sequencer.lean`, 55 lines
 
 - **Does:** One thread waits for a hint of `wait`, or `wake_ms`, then calls `number` until a
   call numbers fewer than `batch_max`, fails, or `calls_max` calls were made, until it is
   stopped.
 - **Trusted:** `number` is a call of the program's `Sequenced.sequence`, whose numbering the
-  model check of `Tests/Sequenced.lean` covers; the runner decides only when to call it.
+  model check of `Tests/Sequenced.lean` covers; the runner decides only when to call it. A call
+  that fails is said on standard error, at most once a minute. Stopping sets a flag that the
+  runner reads before each call, so a call already made finishes, against a store that may be
+  closing.
 - **Tested:** `examples/chat/Check.lean`: a line said is numbered on the store in memory, woken
   by `Database.written`, and on PostgreSQL, woken by the staged table's rule.
 
@@ -847,7 +850,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 188 lines
+`Lanes/Web/IO/Memory.lean`, 189 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -862,8 +865,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     2^44, and its calls end by `Memory.next_max`, 2^55 − 8): a year at a billion a second.
   - A call's seed is 8 bytes of `IO.getRandomBytes`. A call whose bytes cannot be read is
     answered `unavailable` before it is stepped, so it changes nothing and draws no number.
-  - `written` is given after each call that committed and is not one of its program's
-    queries, so a waiter that reads with queries is not woken by its own reads.
+  - `written` is given after each call that committed and changed something (`Memory.changes`),
+    so that a sequencer whose call numbered nothing is not woken by it.
   - A commit that changed something is numbered, and announced with its changes, in the same
     `modifyGet` as its call, so listeners hear commits in their order; a listener more than
     `heard_max` behind hears `lost`. A listener stopped is taken out of the list, which holds

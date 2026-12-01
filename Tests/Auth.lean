@@ -184,6 +184,31 @@ def hashTests : List (String × Bool) :=
     ("password: two hashes of one password under two salts differ",
       stored != Stored.phc (password.hash (salt16 8).1 (salt16 8).2 "correct horse")) ]
 
+/-- A session's holder, which a live route reads, answers as `accepts` does on the same rows. -/
+def holderTests : List (String × Bool) :=
+  let scfg : Rows.Sessions.Config := { idle_s := 10, absolute_s := 100, touch_s := 3 }
+  let start : Db.Db := Db.Db.empty [(Rows.Sessions.table scfg).table]
+  let both (db : Db.Db) (id t : Int64) : Option (Option String × Option String) :=
+    match (Rows.Sessions.holder scfg id t).run db, (Rows.Sessions.accepts scfg id t).run db with
+    | .ok h, .ok (a, _) => some (h, a)
+    | _, _ => none
+  let cases : Except String (List (Option (Option String × Option String))) := do
+    let (_, db0) ← (Rows.Sessions.open scfg 7 "ada" 0).run start
+    let (_, used5) ← (Rows.Sessions.accepts scfg 7 5).run db0
+    let used90 ← (List.range 10).foldlM (init := db0) fun db i =>
+      (·.2) <$> (Rows.Sessions.accepts scfg 7 (Int64.ofNat ((i + 1) * 9))).run db
+    let (_, closed) ← (Rows.Sessions.close scfg 7).run used5
+    return [0, 3, 5, 14, 15, 30].map (both used5 7 ·) ++ [99, 100].map (both used90 7 ·)
+      ++ [both closed 7 6, both used5 8 6]
+  let alike := fun (c : Option (Option String × Option String)) => c.any fun (h, a) => h == a
+  let holds := fun (c : Option (Option String × Option String)) => (c.map (·.1)).join
+  [("auth rows: a session's holder answers as accepts does: before its last use, after it, at its idle and "
+      ++ "absolute ends, closed and unknown",
+    match cases with
+    | .ok cs => cs.length == 10 && cs.all alike
+        && cs.map holds == [some "ada", some "ada", some "ada", some "ada", none, none, some "ada", none, none, none]
+    | .error _ => false)]
+
 /-- Failed log-ins and sessions as rows, on the store's meaning (`Lanes/Web/Auth/Rows.lean`). -/
 def rowTests : List (String × Bool) :=
   let fcfg : Rows.Failures.Config := { limit := 2 }
@@ -312,6 +337,6 @@ def rowTests : List (String × Bool) :=
       | _ => false) ]
 
 def tests : List (String × Bool) :=
-  cookieTests ++ tokenTests ++ loginTests ++ hashTests ++ rowTests
+  cookieTests ++ tokenTests ++ loginTests ++ hashTests ++ rowTests ++ holderTests
 
 end Tests.Auth

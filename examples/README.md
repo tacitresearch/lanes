@@ -84,6 +84,7 @@ PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for each
 | A JSON API and rate limits | `rookery` |
 | Request bodies in pieces, responses in parts | `upload` |
 | Live routes: pages kept current across instances; a sequenced table | `chat`, `rookery` |
+| WebSockets: a request that switches protocols, messages in, pushes out | none; `Tests/WebSocket.lean` |
 | Proofs that use Mathlib; Lanes' sums and bags in Mathlib's terms | `expenses` |
 
 ## The serious systems
