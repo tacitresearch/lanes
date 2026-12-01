@@ -25,5 +25,7 @@ structure Program (Q A : Type) where
   /-- The tables a live query may read. A store announces a commit that wrote one of them, and
   only those; a live query that reads another fails. -/
   liveTables : List String := []
+  /-- The requests whose calls are given an order (`Handler.Ctx.order`), for `Sequenced.insert`. -/
+  ordered : Q → Bool := fun _ => false
 
 end Lanes.Db

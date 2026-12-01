@@ -70,7 +70,7 @@ def address (cfg : Client.Config) : Except String Typed.Target :=
 def driver (db : Database) {Q A : Type} (p : Program Q A)
     (fits : p.handler.ids ≤ Source.block db.source) : Typed.Driver Q A :=
   { pool := db.pool, handler := p.handler, source := db.source, fits, queries := p.queries
-    kind := p.kind, liveTables := p.liveTables, counts := db.counts, attempts_max := db.attempts_max
+    kind := p.kind, liveTables := p.liveTables, ordered := p.ordered, counts := db.counts, attempts_max := db.attempts_max
     checkout_ms := db.checkout_ms, backoff_ms := db.backoff_ms, backoffMax_ms := db.backoffMax_ms }
 
 def tooManyIds (db : Database) {Q A : Type} (p : Program Q A) : String :=
