@@ -97,7 +97,7 @@ A transaction's effects leave after its commit, as jobs or broadcasts.
 transaction ── writes, in its commit ──┬── a job ───────► jobs worker ──► outbound adapter
                                        │                  at least once, by the row's id
                                        │
-                                       └── a broadcast ─► fan-out numbers it after commit  
+                                       └── a broadcast ─► fan-out numbers it after commit
                                                           ──► hub ──► each server's sockets
 ```
 

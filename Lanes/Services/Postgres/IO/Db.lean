@@ -74,10 +74,11 @@ def Source.block : Option Source → Nat
   | some src => src.sequence.block
 
 /-- The first of `n` ids no other call is given; `none` if no block could be fetched. A call
-that takes no id, or has no source, draws nothing. A `fresh` call takes a block fetched for it. -/
+that takes no id draws nothing, and nor does one with no source but a `fresh` call, which takes a
+block fetched for it and has none without a source. -/
 def Source.draw (source : Option Source) (n : Nat) (pool : Pool) (checkout_ms : Nat) (fresh : Bool := false) :
     Async (Option Nat) := do
-  let some src := source | return some 0
+  let some src := source | return if fresh then none else some 0
   if n = 0 && !fresh then return some 0
   if !fresh then
     if let some first ← src.held.modifyGet (·.take pool.policy.max n) then return some first

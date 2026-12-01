@@ -110,7 +110,8 @@ structure Ctx (ids : Nat) extends Moment where
   `false`. -/
   block : Vector Int64 ids := .replicate ids 0
   /-- For a request the program names `ordered`, greater than the order of every call that
-  committed before this one began; 0 otherwise. The model may give any. -/
+  committed before this one began; 0 otherwise, but the store in memory gives every call one. The
+  model may give any. -/
   order : Nat := 0
   deriving DecidableEq, Repr
 

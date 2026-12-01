@@ -7,6 +7,7 @@ import Tests.Sqlite.Binding
 import Tests.Sqlite.Sql
 import Tests.Sqlite.Store
 import Tests.Sqlite.Todo
+import Tests.Sqlite.Sequenced
 import Tests.Oracle.Service.Sqlite
 import Tests.Engine
 import Tests.Fair
@@ -185,6 +186,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "sqlite" Tests.Sqlite.Binding.live) ++ (← safely "sqlite sql" Tests.Sqlite.Sql.live)
     ++ (← safely "sqlite store" Tests.Sqlite.Store.live)
     ++ (← safely "sqlite to-dos" Tests.Sqlite.Todo.live)
+    ++ (← safely "sequenced stores" Tests.Sqlite.Sequenced.live)
     ++ (← safely "sqlite oracle" Tests.Oracle.Service.SqliteStore.live)
     ++ (← safely "mailbox" Tests.Mailbox.live)
     ++ (← safely "actors on cores" Tests.CoresActors.live)

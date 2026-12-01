@@ -477,7 +477,9 @@ def drain (core : Core Q A) : BaseIO Unit := do
 /-- Begin a call: with the ids it is given, once it has them. -/
 def call (core : Core Q A) (call : Call Q) : BaseIO Unit := do
   core.count call.request (·.called)
-  core.push (if core.store.source.isNone || (core.store.handler.ids = 0 && !core.store.ordered call.request) then .start call 0
+  let ordered := core.store.ordered call.request
+  core.push (if core.store.source.isNone then (if ordered then .result call (.failed .unavailable) else .start call 0)
+    else if core.store.handler.ids = 0 && !ordered then .start call 0
     else .draw call 0)
   core.drain
 

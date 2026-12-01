@@ -17,7 +17,10 @@ def msgs : TableOf (Int64 × String) where
   ofRow | [.int i, .text b] => some (i, b) | _ => none
   ofRow_toRow _ := rfl
 
-def seqd : Sequenced (Int64 × String) := { base := msgs, retain_max := 2 }
+def seqd : Sequenced (Int64 × String) := { base := msgs, retain_max := 3 }
+
+/-- What a reader asks for at a time, apart from the batch and the rows kept. -/
+def readLimit : Nat := 1
 
 structure Bounds where
   calls_max : Nat
@@ -30,7 +33,7 @@ def small : Bounds := { calls_max := 3, open_max := 2, batch := 2 }
 
 def large : Bounds := { calls_max := 4, open_max := 3, batch := 2 }
 
-/-- A call that wrote a row: its id, when it began and when it committed, on one clock. -/
+/-- A row a call wrote: its id, when the call began and when it committed, on one clock. -/
 structure Call where
   id : Nat
   began : Nat
@@ -56,21 +59,26 @@ structure Seen where
   /-- A sequence left a row waiting, its batch full. -/
   split : Bool := false
   failed : Bool := false
+  /-- A call with no order was refused. -/
+  unordered : Bool := false
   deriving DecidableEq, Repr
 
-def everySeen : Seen := ⟨true, true, true, true, true⟩
+def everySeen : Seen := ⟨true, true, true, true, true, true⟩
 
 def Seen.or (a b : Seen) : Seen :=
   ⟨a.startOver || b.startOver, a.pruned || b.pruned, a.crossed || b.crossed, a.split || b.split,
-    a.failed || b.failed⟩
+    a.failed || b.failed, a.unordered || b.unordered⟩
 
-/-- A row's own id, given against the order of its call, as blocks of ids may be. -/
-def rowId (order : Nat) : Nat := 100 - order
+/-- The `j`th row's own id of the call of `order`, given against the order of calls, as blocks of
+ids may be. -/
+def rowId (order j : Nat) : Nat := 1000 - 10 * order - j
+
+def ctx (order : Nat) : Handler.Ctx 0 := { order }
 
 def kept (db : Db) : List (Numbered (Int64 × String)) := (db.rows seqd.numberedTable.name).filterMap seqd.ofNumbered
 
 def waitingIds (db : Db) : List Nat :=
-  ((db.rows seqd.stagedTable.name).filterMap seqd.ofStaged).map (·.1.toNatClampNeg)
+  ((db.rows seqd.stagedTable.name).filterMap seqd.ofStaged).map (·.2.1.toNatClampNeg)
 
 def headOf (w : World) : Nat := (w.given.map (·.1)).foldl max 0
 
@@ -82,18 +90,24 @@ def next (w : World) : List (World × Seen) :=
     else [])
   ++ w.running.flatMap (fun id =>
     let rest := w.running.erase id
-    let commit := match (seqd.insert id (Int64.ofNat (rowId id), "m")).run w.db with
+    let write (rows : Nat) : List (World × Seen) :=
+      let t : Txn Unit := (List.range rows).forM fun j => seqd.insert (ctx id) (Int64.ofNat (rowId id j), "m")
+      match t.run w.db with
       | .ok ((), db) =>
         [({ w with db, clock := w.clock + 1, running := rest
-                   committed := w.committed ++ [{ id, began := id, ended := w.clock + 1 }] }, ({} : Seen))]
+                   committed := w.committed ++ (List.range rows).map fun j =>
+                     { id := rowId id j, began := id, ended := w.clock + 1 } }, ({} : Seen))]
       | .error _ => []
-    commit ++ [({ w with running := rest }, { failed := true })])
+    let unordered := match (seqd.insert (ctx 0) (Int64.ofNat (rowId id 0), "m")).run w.db with
+      | .error _ => [({ w with running := rest }, { unordered := true })]
+      | .ok _ => []
+    write 1 ++ write 2 ++ unordered ++ [({ w with running := rest }, { failed := true })])
   ++ match (seqd.sequence bd.batch).run w.db with
     | .ok (n, db) =>
       if n = 0 && kept db == kept w.db then []
       else
         let fresh := (kept db).filter fun k => !(w.given.any (·.1 == k.seq.toNatClampNeg))
-        let given := w.given ++ fresh.map fun k => (k.seq.toNatClampNeg, 100 - k.row.1.toNatClampNeg)
+        let given := w.given ++ fresh.map fun k => (k.seq.toNatClampNeg, k.row.1.toNatClampNeg)
         let pruned := (kept db).length < (kept w.db).length + fresh.length
         [({ w with db, given }, { pruned, split := !(waitingIds db).isEmpty })]
     | .error _ => []
@@ -114,7 +128,7 @@ def contiguous (w : World) : Bool :=
   let ks := (kept w.db).map (·.seq.toNatClampNeg)
   seqs == (List.range seqs.length).map (· + 1)
     && ks == (List.range ks.length).map (headOf w - ks.length + · + 1)
-    && (kept w.db).all fun k => w.given.contains (k.seq.toNatClampNeg, 100 - k.row.1.toNatClampNeg)
+    && (kept w.db).all fun k => w.given.contains (k.seq.toNatClampNeg, k.row.1.toNatClampNeg)
 
 /-- A row whose call committed before another's began has the lower number. -/
 def realTime (w : World) : Bool :=
@@ -126,18 +140,19 @@ def realTime (w : World) : Bool :=
       | none, none => true
 
 /-- A reader after any number up to the last is given the rows after it, in order, at most the
-limit, or told to start over exactly when one of them was pruned. -/
+limit, or told to start over exactly when one of them was pruned; one after a number past the last
+is told to start over. -/
 def readers (w : World) : Bool × Bool := Id.run do
   let head := headOf w
   let low := ((kept w.db).map (·.seq.toNatClampNeg)).foldl min (head + 1)
   let mut ok := true
   let mut over := false
-  for n in List.range (head + 1) do
-    match ((seqd.after (Int64.ofNat n) 2).run w.db).toOption with
+  for n in List.range (head + 2) do
+    match ((seqd.after (Int64.ofNat n) readLimit).run w.db).toOption with
     | some (.rows rs) =>
-      let want := (List.range (min 2 (head - n))).map (n + · + 1)
-      ok := ok && n + 1 ≥ low && rs.map (·.seq.toNatClampNeg) == want
-    | some (.startOver h) => ok := ok && n + 1 < low && h.toNatClampNeg == head; over := true
+      let want := (List.range (min readLimit (head - n))).map (n + · + 1)
+      ok := ok && n ≤ head && n + 1 ≥ low && rs.map (·.seq.toNatClampNeg) == want
+    | some (.startOver h) => ok := ok && (n + 1 < low || head < n) && h.toNatClampNeg == head; over := over || n ≤ head
     | none => ok := false
   return (ok, over)
 
@@ -172,13 +187,14 @@ def explore : Result := Id.run do
 
 def report (label : String) (bd : Bounds) : List (String × Bool) :=
   let r := explore bd
-  [(s!"sequenced{label}: with {bd.calls_max} calls, {bd.open_max} at once, batches of {bd.batch} and "
-      ++ s!"{seqd.retain} kept, each committed row gets one number, the numbers run from 1 with the last "
-      ++ "kept, a row committed before another began has the lower number, and a reader after any number "
-      ++ s!"misses none or starts over exactly when one was pruned ({r.states} states)", r.bad.isNone),
+  [(s!"sequenced{label}: with {bd.calls_max} calls of one or two rows, {bd.open_max} at once, batches of "
+      ++ s!"{bd.batch}, {seqd.retain} kept and readers of {readLimit}, each committed row gets one number, the "
+      ++ "numbers run from 1 with the last kept, a row committed before another began has the lower number, "
+      ++ "and a reader after any number misses none or starts over exactly when one was pruned or it is past "
+      ++ s!"the last ({r.states} states)", r.bad.isNone),
     (s!"sequenced{label}: the runs reach a reader told to start over, a row pruned, two calls at once "
-      ++ "numbered against their commit order, a batch that left rows waiting, and a call that failed",
-      r.seen == everySeen)]
+      ++ "numbered against their commit order, a batch that left rows waiting, a call that failed and one "
+      ++ "with no order refused", r.seen == everySeen)]
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) := report "" small

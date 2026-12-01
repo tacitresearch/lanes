@@ -39,7 +39,9 @@ variable {α : Type} (s : Sequenced α)
 
 def retain : Nat := max 1 s.retain_max
 
-def shift (i : Index) : Index := { i with columns := i.columns.map (· + 1) }
+/-- An index of the base after the number, never unique: two rows staged apart may share a value,
+and a refusal would stop the numbering for good. -/
+def shift (i : Index) : Index := { i with columns := i.columns.map (· + 1), unique := false }
 
 def numberedTable : Table :=
   { name := s.base.table.name, key := 1, columns := { name := "seq", ty := .int } :: s.base.table.columns
@@ -72,10 +74,11 @@ def staged : TableOf (Int64 × α) where
   ofRow := s.ofStaged
   ofRow_toRow p := by simp [ofStaged, s.base.ofRow_toRow]
 
-/-- Write `a` under the call's order key (`Handler.Ctx.order`). It touches no row another writer
-does: `sequence` numbers it once committed. -/
-def insert (order : Nat) (a : α) : Txn Unit := do
-  unless ← s.staged.insert (Int64.ofNat order, a) do .abort "the row is staged already"
+/-- Write `a` under the call's order (`Handler.Ctx.order`), which a call its program does not
+name `ordered` lacks. It touches no row another writer does: `sequence` numbers it once committed. -/
+def insert {ids : Nat} (c : Handler.Ctx ids) (a : α) : Txn Unit := do
+  if c.order = 0 then .abort "the call has no order: its program names its request `ordered`"
+  unless ← s.staged.insert (Int64.ofNat c.order, a) do .abort "the row is staged already"
 
 def lastScan : Scan := { table := s.numberedTable, order := .desc, limit := 1 }
 
@@ -100,7 +103,7 @@ def sequence (limit : Nat) : Txn Nat := do
     { table := s.numberedTable, upper := some { value := .int (head - Int64.ofNat s.retain) }
       limit := batch limit }
   for n in old do
-    discard <| s.numbered.delete [.int n.seq]
+    unless ← s.numbered.delete [.int n.seq] do .abort "the pruned row is gone"
   return staged.length
 
 /-- The last number, 0 when none was given. -/
@@ -109,15 +112,18 @@ def head : Query Int64 := do
   | n :: _ => pure n.seq
   | [] => pure 0
 
-/-- The rows after `seq`, in order, at most `limit`; or start over, when some were pruned. -/
+/-- The rows after `seq`, in order, at most `limit` (0 reads as 1); or start over, when some were
+pruned, or `seq` is past the last number, as after a reset. -/
 def after (seq : Int64) (limit : Nat) : Query (Page α) := do
+  let head ← s.head
+  if head < seq then return .startOver head
   match ← s.numbered.query.scan s.firstScan with
   | first :: _ =>
-    if seq + 1 < first.seq then return .startOver (← s.head)
+    if seq + 1 < first.seq then return .startOver head
     else
       return .rows (← s.numbered.query.scan
         { table := s.numberedTable, lower := some { value := .int seq, inclusive := false }
-          limit := min limit Scan.limit_max })
+          limit := batch limit })
   | [] => return .rows []
 
 /-- Whether a row waits to be numbered. -/
