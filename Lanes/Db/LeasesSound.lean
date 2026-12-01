@@ -48,6 +48,13 @@ def HoldsApart (db : Db) : Prop := Apart holds.table (db.rows holds.table.name)
 def Inv (slots : String → Nat) (db : Db) : Prop :=
   Bounded slots db ∧ HoldsServed db ∧ WaitsQueued db ∧ Ordered db ∧ HoldsApart db
 
+instance (slots : String → Nat) : DecidablePred (Bounded slots) := fun db => holds.decidableEvery _ db
+instance : DecidablePred HoldsServed := fun db => holds.decidableEvery _ db
+instance : DecidablePred WaitsQueued := fun db => waits.decidableEvery _ db
+instance : DecidablePred Ordered := fun db => counters.decidableEvery _ db
+instance : DecidablePred HoldsApart := fun _ => inferInstanceAs (Decidable (List.Nodup _))
+instance (slots : String → Nat) : DecidablePred (Inv slots) := fun _ => instDecidableAnd
+
 /-- No key's counter goes back. -/
 def Grows (db db' : Db) : Prop :=
   ∀ k c, counterIn db k = some c → ∃ c', counterIn db' k = some c' ∧ c.last ≤ c'.last ∧ c.served ≤ c'.served

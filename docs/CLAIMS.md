@@ -449,6 +449,22 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: Enqueues at once whose keys are neighbours in order may roll each other back: each reads that its key is free on the page of the key's index where its neighbour inserts. Keys far apart in order do not.
 - limit: On a table PostgreSQL has no statistics for, a listing may read every job due, not only its limit. It is read only and a claim reads one job by its id, so it rolls back no claim.
 
+## Leases and semaphores
+
+- Every request of `Leases.handler` keeps `Leases.Inv`: each hold of a key is in one of the key's first `slots key` slots and no two in one slot, each hold's token is at most its key's `served`, each waiter's ticket is after `served` and at most `last`, and `served` is at most `last`. So a key has at most `slots key` holds, live or expired. proved: `Lanes.Db.Leases.preserves`, `Lanes.Db.Leases.holders_le`. checked: `Tests/Leases.lean` (the store's model with failures, lost commits, a restart and calls at two moments in either order, and two searches for a counterexample)
+- Tokens never go back: no request moves a key's last token or its `served` back, and a grant's token is after every token a hold of its key had, in a slot no hold was live in at the grant's moment. proved: `Lanes.Db.Leases.grows`, `Lanes.Db.Leases.acquire_granted`
+- A transaction fenced by a grant (`Leases.fenced`) commits its body's answer only on a database where the grant's slot holds its token, unexpired at the transaction's moment; of a key of one slot, that hold is the key's only one. proved: `Lanes.Db.Leases.fenced_current`, `Lanes.Db.Leases.lease_only`. tested: `Tests/Leases.lean` (a current grant's fenced work runs, and an expired one's is refused)
+- First come, first served: every hold's token is below every waiter's ticket of its key, so no waiter is passed by one who took a ticket after it. proved: `Lanes.Db.Leases.served_in_order`
+- A waiter asking under its ticket is granted once every hold of its key and every waiter ahead of it has expired, from every state four requests of three holders reach. checked: `Tests/Leases.lean`
+- A waiter eventually gets a slot, where holders release or expire, the clock moves and the waiter keeps asking. not proved
+- A singleton task on two instances of one store, and a semaphore of three exports with two waiters, behave so: one instance holds the lease, the other takes it once the hold expires under a greater token, and a slot given back goes to the first waiter. tested: `Tests/Leases.lean`, on the store in memory and on PostgreSQL
+- limit: Fencing protects what is outside the database only if that service checks the token, refusing one lower than the highest it has seen. Inside the database, `Leases.fenced` checks it.
+- limit: A hold's expiry is judged by each caller's clock. An instance whose clock runs ahead takes a slot early, while its holder still thinks it holds; that holder's fenced transactions are then refused.
+- limit: Nothing wakes a waiter: it asks again under its ticket. A waiter that stops asking holds back those behind it until its wait expires, after `ttl_ms`.
+- limit: A `queue` asked again after its answer was lost takes a second ticket. The first expires unless asked under.
+- limit: A key's row of `lanes_tokens` is never deleted, so that its tokens never go back: one row for each key ever used.
+- limit: Every request on a key reads and writes the key's rows, so the requests on one key conflict under `SERIALIZABLE` and are run again one at a time.
+
 ## Behaviours: servers and acting once
 
 - `Server.system spec` implements its spec, in an environment that loses, duplicates, crashes and restarts nothing. proved: `Lanes.Server.implements`

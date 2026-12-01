@@ -453,6 +453,28 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Jobs.Queue.enqueue_adds' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.enqueue_adds
 
+-- Lanes.Db.LeasesSound
+/-- info: 'Lanes.Db.Leases.preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Leases.preserves
+
+/-- info: 'Lanes.Db.Leases.grows' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Leases.grows
+
+/-- info: 'Lanes.Db.Leases.holders_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Leases.holders_le
+
+/-- info: 'Lanes.Db.Leases.served_in_order' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Leases.served_in_order
+
+/-- info: 'Lanes.Db.Leases.fenced_current' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Leases.fenced_current
+
+/-- info: 'Lanes.Db.Leases.lease_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Leases.lease_only
+
+/-- info: 'Lanes.Db.Leases.acquire_granted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Leases.acquire_granted
+
 -- Lanes.Db.OnceSound
 /-- info: 'Lanes.Db.Keys.once_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Keys.once_again
