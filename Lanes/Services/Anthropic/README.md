@@ -124,16 +124,22 @@ the worker's `perform`, and the worker reads its answer with `Anthropic.classify
 | What came of the call | The job |
 | --- | --- |
 | a whole reply | done (`classify_ok`), after the reply is written back |
+| a whole reply not written back within `record_ms` | tried again (`classify_unrecorded`) |
 | a stream failed or cut, a limit or a failure the client gave up on, a body that does not read, no answer | tried again after the job's backoff |
 | a refusal, a spent limit, a request not sent | failed, the status and the error's type in its note (`classify_fatal`) |
 
-- The reply is written back by the application's own transaction, `record`, keyed by the job,
-  before the attempt answers: a reply that `record` did not commit is no answer, and the job is
-  tried again. The transaction keeps the first reply under a job and answers a repeat as
-  written, so that a reply written and then lost to a crash before the job's verdict is
-  recorded is not written twice (rule 1.5).
+- A spent limit, a `401`, a `403` and a `404` (a revoked key, a model's name wrong) are the
+  account's or the configuration's: each fails every job it reaches, and those jobs are enqueued
+  again by hand once it is mended.
+
+- The reply is written back by the application's own transaction, `record`, keyed by the job's
+  run (`Jobs.Run`: the job and the run's number, a new one each time a recurring job runs),
+  within `record_ms` of the attempt's deadline, which `send` leaves free. A reply that `record`
+  did not commit in time is `unrecorded`, and the job is tried again. The transaction keeps the
+  first reply under a run and answers a repeat as written, so that a reply written and then lost
+  to a crash before the job's verdict is recorded is not written twice (rule 1.5).
 - Each attempt is a call of its own, billed again: the API takes no key of a request. Its
   `metadata` takes only an end user's id (`user_id`), which is not the job's to fill, so the job's
   id is not sent.
 - `Tests/Anthropic.lean` runs such a job kind on the store in memory against the fake: a summary
-  per prompt, written back under its job.
+  per prompt, written back under its job's run.

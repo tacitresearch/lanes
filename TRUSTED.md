@@ -394,8 +394,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Trusted:**
   - It prints and logs no request, no reply and no key.
   - An attempt sends the request `render` makes of the job's work through `Anthropic.send`,
-    within the attempt's deadline, writes back the reply `Anthropic.reply?` gives through the
-    application's `record` before it answers, and answers `none` when `record` did not commit.
+    within the attempt's deadline less `record_ms`, writes back the reply `Anthropic.reply?`
+    gives through the application's `record` within `record_ms`, and answers what
+    `Anthropic.afterRecord` makes of it: so it answers by the attempt's deadline.
 - **Not tested:** the API itself. It runs against the fake, on the store in memory
   (`Tests/Anthropic.lean`).
 

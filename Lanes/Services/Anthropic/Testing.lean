@@ -66,7 +66,7 @@ def replyTo (n : Nat) (r : Anthropic.Request) : Reply :=
   let stop := if tokens < 7 then "max_tokens" else "end_turn"
   let content := match r.tools, lastUserText r with
     | some (tool :: _), some _ => [Block.tool_use s!"toolu_fake_{n}" tool.name (Json.mkObj [("city", "Paris")])]
-    | _, _ => [Block.text "Hello from the fake."]
+    | _, _ => [Block.text s!"Hello from the fake, reply {n}."]
   { id := s!"msg_fake_{n}", model := r.model, content
     stop_reason := some (if content.any (·.toolUse?.isSome) && tokens == 7 then "tool_use" else stop)
     usage := { input_tokens := 12, output_tokens := tokens } }
@@ -126,9 +126,9 @@ def serve (key : Secret) (s : State) (incoming : Http.Request) : State × Option
     | some r =>
       if r.stream != some true then (s, some (error 400 "invalid_request_error")) else
       let n := s.requests.length
-      let text := (lastUserText r).getD ""
-      let (turn, s) := match s.scripts.lookup text, s.script with
-        | some (t :: rest), _ => (t, { s with scripts := (text, rest) :: s.scripts.filter (·.1 != text) })
+      let scripted := (lastUserText r).bind fun text => (s.scripts.lookup text).map (text, ·)
+      let (turn, s) := match scripted, s.script with
+        | some (text, t :: rest), _ => (t, { s with scripts := (text, rest) :: s.scripts.filter (·.1 != text) })
         | _, t :: rest => (t, { s with script := rest })
         | _, [] => (.reply, s)
       let s := { s with requests := s.requests ++ [r] }
