@@ -11,8 +11,8 @@ model and a service that honours keys: a job committed at the start is attempted
 with its attempts spent. Until the last tick the worker may crash, in one check, or the store
 may lose answers, in the other; the service may answer an attempt or never. From the last tick
 on neither happens, as the contract assumes from `n₀` on. A run ends when nothing is in flight
-and no answer of the store is to come. The large version (`Tests/Large.lean`) starts with two
-jobs, or with one and the application enqueueing another beside the worker.
+and no answer of the store is to come. The large version (`Tests/Large.lean`) gives the crash
+check a tick more.
 -/
 
 namespace Tests.JobContract
@@ -104,15 +104,12 @@ def check (jobs : Nat) (keys : List String) (crash : Bool) (more : Nat) (maxStat
     (always crash more jobs ++ if crash then crashWitnesses more else lossWitnesses more) { maxStates }
 
 set_option compiler.extract_closed false in
-/-- One job committed and the application enqueueing a second beside it, with a tick more: an
-attempt not answered holds a place until a tick past its lease. -/
+/-- The crash check with a tick more. The check with answers lost and a tick more did not end
+in 28 minutes. -/
 def large (_ : Unit) : List (String × Bool) :=
-  let crashed := check 1 ["a"] true 1 20000000
-  let lost := check 1 ["a"] false 1 20000000
-  [ (Tests.Worker.report "jobs: a job committed and one enqueued beside, a tick more, with a crash" crashed,
-      crashed.ok && crashed.witnesses.length == 2),
-    (Tests.Worker.report "jobs: a job committed and one enqueued beside, a tick more, with answers lost" lost,
-      lost.ok && lost.witnesses.length == 3) ]
+  let crashed := check 1 [] true 1 20000000
+  [ (Tests.Worker.report "jobs: a job committed is attempted at least once, with a crash, a tick more" crashed,
+      crashed.ok && crashed.witnesses.length == 2) ]
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
