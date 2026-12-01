@@ -59,11 +59,19 @@ def unitTests : List (String × Bool) :=
       touches (ins 3 5) (ofAuthor 5) base && touches (ins 3 5) (after 2) base && touches (ins 3 5) (byId 3) base
         && !touches (ins 3 7) (ofAuthor 5) base && !touches (ins 3 7) (byId 1) base
         && !touches (ins 0 7) (after 1) base),
-    ("footprint: an update or a delete of a key touches every lookup of the table's index, since the "
-      ++ "row before is not known, and not another key",
-      touches (discard <| Txn.update posts (row 2 7)) (ofAuthor 5) base
-        && touches (discard <| Txn.delete posts [.int 2]) (ofAuthor 5) base
+    ("footprint: an update or a delete of a key touches the lookups of the row's index values before "
+      ++ "and after, and not another value's or another key",
+      touches (discard <| Txn.update posts (row 2 7)) (ofAuthor 6) base
+        && touches (discard <| Txn.update posts (row 2 7)) (ofAuthor 7) base
+        && !touches (discard <| Txn.update posts (row 2 7)) (ofAuthor 5) base
+        && touches (discard <| Txn.delete posts [.int 2]) (ofAuthor 6) base
+        && !touches (discard <| Txn.delete posts [.int 2]) (ofAuthor 5) base
         && !touches (discard <| Txn.delete posts [.int 2]) (byId 1) base),
+    ("footprint: on a table that holds two rows of a key, an update or a delete of it touches every "
+      ++ "lookup of the index",
+      let twice := db [row 1 5, row 2 6, row 2 7]
+      touches (discard <| Txn.update posts (row 2 7)) (ofAuthor 5) twice
+        && touches (discard <| Txn.delete posts [.int 2]) (ofAuthor 5) twice),
     ("footprint: a change names the key's and the indexes' columns, and a write that did nothing, here "
       ++ "one a unique index refused, changes nothing",
       changes (ins 3 5) base == [{ table := "posts", cells := [some (.int 3), some (.int 5), some (.text "p3")] }]
@@ -108,6 +116,13 @@ def exhaustive : Bool × Bool × Bool := Id.run do
   for d in dbs do
     for id in ids do
       precise := precise && !touches (discard <| Txn.insert posts (row id 5)) (ofAuthor 6) d
+      for a in authors do
+        let other := authors.filter (· != a)
+        let held := ((byId id).run d).toOption.join.any fun r => r.getD 1 .null == .int a
+        if held then
+          for b in other do
+            precise := precise && !touches (discard <| Txn.delete posts [.int id]) (ofAuthor b) d
+              && !touches (discard <| Txn.update posts (row id a)) (ofAuthor b) d
   return (ok, changedOne, precise)
 
 def tests : List (String × Bool) :=
@@ -117,6 +132,7 @@ def tests : List (String × Bool) :=
         ++ "three transactions of two writes, one aborting, that touches none of a query's reads leaves its "
         ++ "answer: lookups with limits of 10 and 1, key reads, key ranges up and down, an index range, and a "
         ++ "query whose second read depends on its first; and some write changes one", ok && changed),
-     (s!"footprint: on each of {dbs.length} databases, an insert touches no lookup of another author", precise)]
+     (s!"footprint: on each of {dbs.length} databases, an insert touches no lookup of another author, and "
+        ++ "a delete of a post or an update that keeps its author none of an author it was not", precise)]
 
 end Tests.Footprint

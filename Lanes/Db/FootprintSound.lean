@@ -164,22 +164,43 @@ theorem filter_insertSorted (t : Table) {p : Row → Bool} {r : Row} (hr : p r =
     · simp [List.filter_cons, hr]
     · by_cases hx : p x <;> simp [hx, filter_insertSorted t hr rest]
 
-theorem filter_without (t : Table) {p : Row → Bool} {k : Row} (hk : ∀ x, t.hasKey k x = true → p x = false)
-    (rows : List Row) : (t.without k rows).filter p = rows.filter p := by
-  simp only [Table.without, List.filter_filter]
-  congr 1; funext x
-  by_cases h : t.hasKey k x <;> simp [h, hk x]
+theorem filter_without (t : Table) {p : Row → Bool} {k : Row} :
+    ∀ rows : List Row, (∀ x ∈ rows, t.hasKey k x = true → p x = false) →
+      (t.without k rows).filter p = rows.filter p
+  | [], _ => rfl
+  | x :: rest, hk => by
+    have ih := filter_without t rest fun y hy => hk y (List.mem_cons_of_mem _ hy)
+    simp only [Table.without] at ih ⊢
+    by_cases h : t.hasKey k x
+    · simp [h, hk x List.mem_cons_self h, ih]
+    · simp [List.filter_cons, h, ih]
 
-theorem filter_replace (t : Table) {p : Row → Bool} {r k : Row} (hr : p r = false)
-    (hk : ∀ x, t.hasKey k x = true → p x = false) :
-    ∀ rows : List Row, (rows.map fun x => if t.hasKey k x then r else x).filter p = rows.filter p
-  | [] => rfl
-  | x :: rest => by
-    by_cases h : t.hasKey k x <;> simp [List.filter_cons, h, hr, hk x, filter_replace t hr hk rest]
+theorem filter_replace (t : Table) {p : Row → Bool} {r k : Row} (hr : p r = false) :
+    ∀ rows : List Row, (∀ x ∈ rows, t.hasKey k x = true → p x = false) →
+      (rows.map fun x => if t.hasKey k x then r else x).filter p = rows.filter p
+  | [], _ => rfl
+  | x :: rest, hk => by
+    have ih := filter_replace t hr rest fun y hy => hk y (List.mem_cons_of_mem _ hy)
+    by_cases h : t.hasKey k x
+    · simp [h, hr, hk x List.mem_cons_self h, ih]
+    · simp [List.filter_cons, h, ih]
+
+/-- The row of a key before a write, as the model knows it, covers every row of that key. -/
+theorem Change.covers_before (t : Table) {rows : List Row} {k x : Row} (hx : x ∈ rows)
+    (hk : t.hasKey k x = true) : (Change.before t (t.only rows k) k).covers t.name x = true := by
+  unfold Table.only
+  split
+  · next r hr =>
+    have : x ∈ rows.filter (t.hasKey k) := List.mem_filter.mpr ⟨hx, hk⟩
+    rw [hr, List.mem_singleton] at this
+    subst this
+    exact Change.covers_ofRow t x
+  · exact Change.covers_ofKey hk
 
 theorem rows_changed (o : Op) (hw : o.writes = true) (rows : List Row) :
-    (o.onRows rows).2.filter (fun x => !(o.changes (o.onRows rows).1).any (·.covers o.table.name x)) =
-      rows.filter (fun x => !(o.changes (o.onRows rows).1).any (·.covers o.table.name x)) := by
+    (o.onRows rows).2.filter
+        (fun x => !(o.changes (o.table.only rows) (o.onRows rows).1).any (·.covers o.table.name x)) =
+      rows.filter (fun x => !(o.changes (o.table.only rows) (o.onRows rows).1).any (·.covers o.table.name x)) := by
   cases o with
   | get _ _ => simp [Op.writes] at hw
   | scan _ => simp [Op.writes] at hw
@@ -192,19 +213,19 @@ theorem rows_changed (o : Op) (hw : o.writes = true) (rows : List Row) :
     simp only [Op.onRows, Op.table]
     split
     · rfl
-    · exact filter_replace t (by simp [Op.changes, Change.covers_ofRow])
-        (fun x hx => by simp [Op.changes, Change.covers_ofKey hx]) _
+    · exact filter_replace t (by simp [Op.changes, Change.covers_ofRow]) _
+        (fun x hx hk => by simp [Op.changes, Change.covers_before t hx hk])
   | upsert t r =>
     simp only [Op.onRows, Op.table]
     split
     · rfl
     · rw [filter_insertSorted t (by simp [Op.changes, Change.covers_ofRow]),
-        filter_without t (fun x hx => by simp [Op.changes, Change.covers_ofKey hx])]
+        filter_without t _ (fun x hx hk => by simp [Op.changes, Change.covers_before t hx hk])]
   | delete t k =>
     simp only [Op.onRows, Op.table]
     by_cases hk : rows.any (t.hasKey k) = true
     · simp only [hk]
-      exact filter_without t (fun x hx => by simp [Op.changes, Change.covers_ofKey hx]) _
+      exact filter_without t _ (fun x hx hxk => by simp [Op.changes, Change.covers_before t hx hxk])
     · have hnone : t.without k rows = rows := by
         simp only [Table.without]
         rw [List.filter_eq_self]
@@ -215,7 +236,7 @@ theorem rows_changed (o : Op) (hw : o.writes = true) (rows : List Row) :
 
 /-- One operation changes only rows its changes cover. -/
 theorem Op.changed {o : Op} {db db' : Db} {r : o.Ret} (h : o.apply db = .ok (r, db')) :
-    Db.Changed (o.changes r) db db' := by
+    Db.Changed (o.changes (o.table.only (db.rows o.table.name)) r) db db' := by
   unfold Op.apply at h
   split at h
   · next hv =>

@@ -142,8 +142,42 @@ def tricky : List Change :=
       some (.bool true), some (.bool false), some (.bytes ⟨#[0, 255, 124]⟩)] },
    { table := "u", cells := [] }]
 
+/-- What an attempt of `t` announces before its `COMMIT`, given `replies` in turn. -/
+def announced (t : Txn Unit) : Stage.Next Unit → List Reply → Option String
+  | .send (.statement st) (.announce _), _ => some st.sql
+  | .send _ stage, r :: rest => announced t (stage.next r) rest
+  | _, _ => none
+
+def attempt (t : Txn Unit) (replies : List Reply) : Option String :=
+  announced t (Stage.begin .serializable t fun cs => some { sql := Live.changes cs }) replies
+
+def found (cells : List String) : Reply := .rows { rows := [cells.map some] }
+
+def note (id : Int64) (body : String) : Row := [.int id, .text body]
+
+def readThenWrite (write : Txn Unit) : Txn Unit := do
+  discard <| Txn.get notes.table [.int 1]
+  write
+
 def tests : List (String × Bool) :=
-  [("postgres live: a payload reads back as its transaction id and its changes, whatever their text",
+  [("postgres live: an update or a delete names the row before when the attempt read it, by its key "
+      ++ "or a scan, or wrote it, and its key alone when it did neither",
+      let t := notes.table
+      let one := found ["1"]
+      let read := found ["1", "a"]
+      attempt (readThenWrite (discard <| Txn.update t (note 1 "b"))) [read, one]
+          == some (Live.changes [.ofRow t (note 1 "b"), .ofRow t (note 1 "a")])
+        && attempt (do discard <| Txn.lookup t byBody [.text "a"] 10; discard <| Txn.delete t [.int 1])
+            [read, one] == some (Live.changes [.ofRow t (note 1 "a")])
+        && attempt (readThenWrite do discard <| Txn.upsert t (note 2 "c"); discard <| Txn.delete t [.int 1])
+            [read, one, one]
+            == some (Live.changes [.ofRow t (note 2 "c"), .ofKey t [.int 2], .ofRow t (note 1 "a")])
+        && attempt (readThenWrite do discard <| Txn.upsert t (note 1 "b"); discard <| Txn.delete t [.int 1])
+            [read, one, one]
+            == some (Live.changes [.ofRow t (note 1 "b"), .ofRow t (note 1 "a"), .ofRow t (note 1 "b")])
+        && attempt (discard <| Txn.update t (note 1 "b")) [one]
+            == some (Live.changes [.ofRow t (note 1 "b"), .ofKey t [.int 1]])),
+    ("postgres live: a payload reads back as its transaction id and its changes, whatever their text",
       Live.heard? ("42;" ++ Live.changes tricky) == some (42, tricky)
         && Live.heard? "7;" == some (7, []) && Live.heard? "x;t" == none && Live.heard? "7;t|q" == none),
     ("postgres live: changes past the payload's bound are written as their tables, each once",

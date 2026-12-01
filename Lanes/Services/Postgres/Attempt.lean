@@ -31,6 +31,7 @@ open Lanes.Db
 inductive Stage (A : Type) where
   /-- The reply to the statement of `o`, which `k` takes. -/
   | op (o : Op) (k : o.Ret → Txn A) (say : List Change → Option Statement) (changed : List Change)
+      (seen : Seen)
   /-- The reply to a statement that answers one text, which `k` takes. -/
   | text (k : String → Txn A) (say : List Change → Option Statement)
   /-- The reply to the statement sent before `COMMIT`, of a transaction that answered `a`. -/
@@ -57,14 +58,14 @@ def stopped (ended : Attempt A) : Next A :=
 
 /-- What is left of the transaction is sent an operation at a time, then what `say` chooses
 of what they changed, then `COMMIT`. -/
-def advance (say : List Change → Option Statement) (changed : List Change) : Txn A → Next A
+def advance (say : List Change → Option Statement) (changed : List Change) (seen : Seen) : Txn A → Next A
   | .pure a =>
     match say changed with
     | some st => .send (.statement st) (.announce a)
     | none => .send .commit (.commit a)
   | .abort why => stopped (.aborted why)
   | .op o k =>
-    if o.valid then .send (.statement (Sql.statement o)) (.op o k say changed)
+    if o.valid then .send (.statement (Sql.statement o)) (.op o k say changed seen)
     else stopped (.aborted s!"an operation on {o.table.name} that the schema does not admit")
 
 /-- The one text of a reply, or how the attempt ends. -/
@@ -85,13 +86,15 @@ def through (r : Reply) : Except (Attempt A) Unit :=
   | .error code => .error (.error code)
 
 def next : Stage A → Reply → Next A
-  | .op o k say changed, reply =>
+  | .op o k say changed seen, reply =>
     match Sql.reply o reply with
-    | .ok ret => advance say (changed ++ o.changes ret) (k ret)
+    -- Under SERIALIZABLE a row the attempt read is the row a later write of it replaces, or the
+    -- write fails.
+    | .ok ret => advance say (changed ++ o.changes (seen.row o.table) ret) (seen.after o ret) (k ret)
     | .error ended => stopped ended
   | .text k say, reply =>
     match oneText (A := A) reply with
-    | .ok v => advance say [] (k v)
+    | .ok v => advance say [] [] (k v)
     | .error ended => stopped ended
   | .announce a, reply =>
     match through (A := A) reply with
@@ -106,7 +109,7 @@ def begin (isolation : Isolation) (t : Txn A) (say : List Change → Option Stat
     Next A :=
   match Sql.start t with
   | .done attempt => .done attempt
-  | .first o k => .send (.beginThen isolation (Sql.statement o)) (.op o k say [])
+  | .first o k => .send (.beginThen isolation (Sql.statement o)) (.op o k say [] [])
 
 /-- How an attempt begins that sends `BEGIN` with `first`, whose one text `k` takes. -/
 def beginWith (isolation : Isolation) (first : Statement) (k : String → Txn A)
@@ -126,8 +129,8 @@ def Next.Open : Next A → Prop
 theorem stopped_open {ended : Attempt A} (h : ∀ a, ended ≠ .committed a) : (stopped ended).Open := by
   cases ended <;> simp_all [stopped, Next.Open, Open]
 
-theorem advance_open (say : List Change → Option Statement) (changed : List Change) (t : Txn A) :
-    (advance say changed t).Open := by
+theorem advance_open (say : List Change → Option Statement) (changed : List Change) (seen : Seen) (t : Txn A) :
+    (advance say changed seen t).Open := by
   cases t with
   | pure a =>
     simp only [advance]
@@ -163,15 +166,15 @@ theorem through_error {r : Reply} {ended : Attempt A} (h : through r = .error en
 
 theorem next_open (stage : Stage A) (reply : Reply) : (stage.next reply).Open := by
   cases stage with
-  | op o k say changed =>
+  | op o k say changed seen =>
     simp only [next]
     split
-    · exact advance_open _ _ _
+    · exact advance_open _ _ _ _
     · next h => exact stopped_open (reply_error h)
   | text k say =>
     simp only [next]
     split
-    · exact advance_open _ _ _
+    · exact advance_open _ _ _ _
     · next h => exact stopped_open (oneText_error h)
   | announce a =>
     simp only [next]
@@ -190,8 +193,8 @@ theorem beginWith_open (isolation : Isolation) (first : Statement) (k : String �
     (say : List Change → Option Statement) : (beginWith isolation first k say).Open := by
   simp [beginWith, Next.Open, Open]
 
-theorem advance_committed {say : List Change → Option Statement} {changed : List Change} {t : Txn A}
-    {a : A} : advance say changed t ≠ .done (.committed a) := by
+theorem advance_committed {say : List Change → Option Statement} {changed : List Change} {seen : Seen} {t : Txn A}
+    {a : A} : advance say changed seen t ≠ .done (.committed a) := by
   cases t with
   | pure b => simp only [advance]; split <;> simp
   | abort why => simp [advance, stopped]
@@ -209,7 +212,7 @@ theorem stopped_committed {ended : Attempt A} (h : ∀ a, ended ≠ .committed a
 theorem next_committed {stage : Stage A} {reply : Reply} {a : A} (hopen : stage.Open)
     (h : stage.next reply = .done (.committed a)) : stage = .commit a ∧ reply = .committed := by
   cases stage with
-  | op o k say changed =>
+  | op o k say changed seen =>
     simp only [next] at h
     split at h
     · exact absurd h advance_committed
@@ -238,8 +241,8 @@ theorem stopped_commit {ended : Attempt A} {a : A} : stopped ended ≠ .send .co
 
 /-- What is left of a transaction is sent `COMMIT` only once it has answered, and `say` chose
 nothing to announce of what it changed. -/
-theorem advance_commit {say : List Change → Option Statement} {changed : List Change} {t : Txn A}
-    {a : A} (h : advance say changed t = .send .commit (.commit a)) : t = .pure a ∧ say changed = none := by
+theorem advance_commit {say : List Change → Option Statement} {changed : List Change} {seen : Seen} {t : Txn A}
+    {a : A} (h : advance say changed seen t = .send .commit (.commit a)) : t = .pure a ∧ say changed = none := by
   cases t with
   | pure b =>
     simp only [advance] at h
@@ -255,9 +258,9 @@ theorem advance_commit {say : List Change → Option Statement} {changed : List 
 
 /-- What answered with changes that `say` chose a statement for sends that statement before
 anything else. -/
-theorem advance_announce {say : List Change → Option Statement} {changed : List Change} {a : A}
+theorem advance_announce {say : List Change → Option Statement} {changed : List Change} {seen : Seen} {a : A}
     {st : Statement} (h : say changed = some st) :
-    advance say changed (.pure a) = .send (.statement st) (.announce a) := by
+    advance say changed seen (.pure a) = .send (.statement st) (.announce a) := by
   simp [advance, h]
 
 /-- An attempt sends `COMMIT` only after its announcement went through, or when `say` chose
@@ -265,16 +268,16 @@ nothing of every change its operations made. -/
 theorem next_commit {stage : Stage A} {reply : Reply} {a : A}
     (h : stage.next reply = .send .commit (.commit a)) :
     stage = .announce a ∨
-      (∃ o k say changed ret, stage = .op o k say changed ∧ k ret = .pure a
-        ∧ say (changed ++ o.changes ret) = none) ∨
+      (∃ o k say changed seen ret, stage = .op o k say changed seen ∧ k ret = .pure a
+        ∧ say (changed ++ o.changes (seen.row o.table) ret) = none) ∨
       (∃ k say v, stage = .text k say ∧ k v = .pure a ∧ say [] = none) := by
   cases stage with
-  | op o k say changed =>
+  | op o k say changed seen =>
     simp only [next] at h
     split at h
     · next ret _ =>
       have := advance_commit h
-      exact .inr (.inl ⟨o, k, say, changed, ret, rfl, this.1, this.2⟩)
+      exact .inr (.inl ⟨o, k, say, changed, seen, ret, rfl, this.1, this.2⟩)
     · exact absurd h stopped_commit
   | text k say =>
     simp only [next] at h
