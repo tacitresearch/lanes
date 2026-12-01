@@ -48,10 +48,10 @@ def tests : IO (List (String × Bool)) := do
     let r := Tests.Hub.explore Tests.Hub.largeDepth
     [(s!"hub: two instances over one store, to depth {Tests.Hub.largeDepth} ({r.states} states), as in lake test",
       r.bad.isNone && r.seen == Tests.Hub.everySeen)]
-  let transfers ← (← IO.mkRef 5).get
   let lasso ← timed "lasso, bank" fun _ =>
+    let transfers := Tests.Lasso.Bank.largeTransfers
     let r := Tests.Lasso.Bank.reliable transfers
-    [(s!"lasso: in the bank on reliable links with {transfers} transfers every credit in flight lands ({r.states} states)",
+    [(s!"lasso: in the bank with no faults and {transfers} transfers every credit in flight lands ({r.states} states)",
       r.ok)]
   return bounds ++ fuzz ++ cores ++ election ++ hub ++ lasso
 

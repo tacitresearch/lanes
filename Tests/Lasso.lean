@@ -12,6 +12,11 @@ namespace Tests.Lasso
 
 open Lanes
 
+/-- The stem, then the loop twice, through `SysState.run`. -/
+def replay {σ : Signature} {sys : System σ} {D : Type} (env : EnvModel σ)
+    (x : Check.Lasso (World sys D) (Event σ)) : Option (SysState sys) :=
+  (SysState.init sys env).run env (x.stem.labels ++ (x.loop ++ x.loop).map (·.1))
+
 namespace Serve
 
 lanes_data inductive Who where
@@ -89,14 +94,15 @@ def answersB (policy : Policy) : Check.LeadsTo (W policy) :=
   { name := "b's request is answered", p := fun w => (w.state.state .b).asked
     q := fun w => (w.state.state .b).answered }
 
-def check (policy : Policy) (fair : Bool := true) :=
-  Check.systemLive (system policy) { driver := Driver.silent } [answersB policy] (fair := fair)
+def crashing : EnvModel sig := { mayCrash := fun _ => true }
 
-/-- The lasso replays through `SysState.run`: the stem, then the loop twice, and `b` is still
-waiting at the end. -/
-def replays {policy : Policy} (x : Check.Lasso (W policy) (Event sig)) : Bool :=
-  let labels := x.stem.labels ++ (x.loop ++ x.loop).map (·.1)
-  match (SysState.init (system policy) {}).run {} labels with
+def check (policy : Policy) (fair : Bool := true) (env : EnvModel sig := {}) (maxCrashes := 0)
+    (opts : Check.Options (W policy) := {}) :=
+  Check.systemLive (system policy) { driver := Driver.silent, env, maxCrashes } [answersB policy]
+    opts (fair := fair)
+
+def replays {policy : Policy} (env : EnvModel sig) (x : Check.Lasso (W policy) (Event sig)) : Bool :=
+  match Tests.Lasso.replay env x with
   | some c => (c.state .b).asked && !(c.state .b).answered
   | none => false
 
@@ -115,7 +121,6 @@ open Tests.Fixtures.Watchdog
 instance : sig.Inspect := by instance_by_cases
 instance : (system {}).Inspect := by instance_by_cases
 
-/-- Whether `rest` is still to be sent, and whether the dog has barked. -/
 abbrev D := Bool × Bool
 
 def driver (rest : Bool) : Driver sig D where
@@ -140,10 +145,9 @@ def barksAfterRest : Check.LeadsTo W :=
 def pinging (_ : Unit) := Check.systemLive (system {}) { driver := driver false } [barks] opts
 def resting (_ : Unit) := Check.systemLive (system {}) { driver := driver true } [barksAfterRest] opts
 
-/-- The loop pings and never barks, and a ping in it arms the dog's timer again. -/
 def pingsForever (x : Check.Lasso W (Event sig)) : Bool :=
   x.loop.any (·.1 == .deliver ping) && !x.loop.any (·.1 == bark)
-    && x.loop.any fun (l, _) => l == .timeout .keeper .tick
+    && x.loop.any (fun (l, _) => l == .timeout .keeper .tick) && (replay {} x).isSome
 
 end Dog
 
@@ -164,13 +168,14 @@ def inFlight (w : W) : Bool :=
 def lands : Check.LeadsTo W :=
   { name := "a credit in flight lands", p := inFlight, q := (!inFlight ·) }
 
-/-- The first `count` of five transfers, in any order: three in `lake test`, five in
-`Tests/Large.lean`. -/
+def smallTransfers : Nat := 3
+def largeTransfers : Nat := 5
+
 def transfers (count : Nat) : List (Request (Fin 2)) :=
   ([.transfer ⟨1, 0, 1, 1⟩, .transfer ⟨2, 1, 0, 3⟩, .transfer ⟨3, 0, 1, 2⟩, .transfer ⟨4, 1, 0, 1⟩,
     .transfer ⟨5, 0, 1, 1⟩]).take count
 
-def reliable (count : Nat := 3) :=
+def reliable (count : Nat := smallTransfers) :=
   Check.systemLive (bank (Fin 2) 2) { driver := Driver.anyOrder (transfers count) } [lands]
 
 end Bank
@@ -185,26 +190,36 @@ def tests (_ : Unit) : List (String × Bool) :=
   let inTurn := check .inTurn
   let atOnce := check .atOnce
   let unfair := check .atOnce (fair := false)
-  [ (s!"lasso: a server that serves its favourite first starves the other client in a fair run "
-        ++ s!"({favourite.states} states)",
+  let crashed := check .inTurn (env := crashing) (maxCrashes := 1)
+  let shallow := check .inTurn (opts := { maxDepth := some 2 })
+  [ (s!"lasso: with no faults, a server that serves its favourite first starves the other client "
+        ++ s!"in a fair run ({favourite.states} states)",
       match starved favourite.failure with
-      | some x => replays x && !x.loop.isEmpty
+      | some x => replays {} x && !x.loop.isEmpty
       | none => false),
-    (s!"lasso: served in turn, every request is answered in every fair run ({inTurn.states} states)",
+    (s!"lasso: with no faults, served in turn, every request is answered in every fair run "
+        ++ s!"({inTurn.states} states)",
       inTurn.ok),
-    (s!"lasso: a server that answers at once has only unfair runs that never answer, and none is "
-        ++ s!"reported ({atOnce.states} states)",
+    (s!"lasso: with no faults, a server that answers at once has only unfair runs that never "
+        ++ s!"answer, and none is reported ({atOnce.states} states)",
       atOnce.ok),
     ("lasso: without fairness the same server has a run that never answers b",
       match starved unfair.failure with
-      | some x => replays x
+      | some x => replays {} x
       | none => false),
-    (s!"lasso: the watchdog never barks while its keeper pings, a fair run since each ping arms "
-        ++ s!"its timer again ({pinging.states} states)",
+    (s!"lasso: served in turn, a crash loses b's request in a fair run ({crashed.states} states)",
+      match starved crashed.failure with
+      | some x => replays crashing x && x.stem.labels.any (· matches .crash _)
+      | none => false),
+    ("lasso: a search cut short by its depth bound is bounded, not complete",
+      shallow.verdict == .bounded),
+    (s!"lasso: with no faults, the watchdog never barks while its keeper pings, a fair run since "
+        ++ s!"each ping arms its timer again ({pinging.states} states)",
       (starved pinging.failure).any Dog.pingsForever),
-    (s!"lasso: once the keeper rests, the dog barks in every fair run ({resting.states} states)",
+    (s!"lasso: with no faults, once the keeper rests, the dog barks in every fair run "
+        ++ s!"({resting.states} states)",
       resting.ok),
-    (s!"lasso: in the bank on reliable links every credit in flight lands "
+    (s!"lasso: in the bank with no faults every credit in flight lands "
         ++ s!"({bank.states} states)",
       bank.ok) ]
 

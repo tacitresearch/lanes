@@ -16,7 +16,6 @@ namespace Lanes.Check
 
 variable {σ : Signature} {sys : System σ} {D : Type}
 
-/-- An obligation is the event that meets it. -/
 def obligations [σ.Inspect] (env : EnvModel σ) : Fairness (Node sys env D) (Event σ) (Event σ) where
   due n := (n.world.state.maybeOwed Enum.all).filter (n.world.state.owed env)
   takes l o := l == o

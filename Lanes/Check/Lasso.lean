@@ -189,8 +189,8 @@ def explore [BEq S] [Hashable S] (m : Model S L) (opts : Options S) : Graph S L 
     | _, _ => break
   return g
 
-def edgesIn (g : Graph S L) (keep : Array Bool) (k : Nat) : List (L × Nat) :=
-  (g.edges[k]?.getD []).filter fun (_, k') => keep[k']?.getD false
+def edgesIn (g : Graph S L) (keep : Nat → Bool) (k : Nat) : List (L × Nat) :=
+  (g.edges[k]?.getD []).filter fun (_, k') => keep k'
 
 def pathTo (parent : Array (Option (Nat × L))) (k : Nat) : List (L × Nat) × Nat := Id.run do
   let mut steps : List (L × Nat) := []
@@ -203,14 +203,14 @@ def pathTo (parent : Array (Option (Nat × L))) (k : Nat) : List (L × Nat) × N
     | _ => break
   return (steps, cur)
 
-def reach (g : Graph S L) (keep : Array Bool) (roots : List Nat) :
+def reach (g : Graph S L) (keep : Nat → Bool) (roots : List Nat) :
     Array Bool × Array (Option (Nat × L)) × Array Nat := Id.run do
   let n := g.states.size
   let mut seen := Array.replicate n false
   let mut parent : Array (Option (Nat × L)) := Array.replicate n none
   let mut order : Array Nat := #[]
   for r in roots do
-    if keep[r]?.getD false && !(seen[r]?.getD true) then
+    if keep r && !(seen[r]?.getD true) then
       seen := seen.set! r true
       order := order.push r
   for k in [0:n] do
@@ -224,7 +224,7 @@ def reach (g : Graph S L) (keep : Array Bool) (roots : List Nat) :
           order := order.push v
   return (seen, parent, order)
 
-def pathWithin (g : Graph S L) (keep : Array Bool) (src : Nat) (goal : Nat → Bool) :
+def pathWithin (g : Graph S L) (keep : Nat → Bool) (src : Nat) (goal : Nat → Bool) :
     Option (List (L × Nat)) :=
   if goal src then some []
   else
@@ -249,7 +249,7 @@ def components (g : Graph S L) (keep : Array Bool) : Array (Array Nat) × Bool :
       counter := counter + 1
       stack := v :: stack
       onStack := onStack.set! v true
-      calls := [(v, (g.edgesIn keep v).map (·.2))]
+      calls := [(v, (g.edgesIn (keep[·]?.getD false) v).map (·.2))]
       for _ in [0:fuel] do
         fuel := fuel - 1
         match calls with
@@ -263,7 +263,7 @@ def components (g : Graph S L) (keep : Array Bool) : Array (Array Nat) × Bool :
             counter := counter + 1
             stack := w :: stack
             onStack := onStack.set! w true
-            calls := (w, (g.edgesIn keep w).map (·.2)) :: calls
+            calls := (w, (g.edgesIn (keep[·]?.getD false) w).map (·.2)) :: calls
           | some iw =>
             if onStack[w]?.getD false then low := low.set! u (min (low[u]?.getD 0) iw)
         | (u, []) :: up =>
@@ -294,9 +294,8 @@ variable {S L O : Type} [BEq O]
 
 /-- Under weak fairness a component holds a fair cycle exactly when the cycle through all of its
 edges is fair, since a larger cycle meets every obligation a smaller one does. -/
-def fairComponent (g : Graph S L) (f : Fairness S L O) (inComp : Array Bool) (comp : Array Nat) :
-    Bool :=
-  let due := fun k => (g.states[k]?.map f.due).getD []
+def fairComponent (g : Graph S L) (f : Fairness S L O) (due : Nat → List O) (inComp : Nat → Bool)
+    (comp : Array Nat) : Bool :=
   match comp[0]? with
   | none => false
   | some c =>
@@ -309,9 +308,8 @@ def resolve (g : Graph S L) (path : List (L × Nat)) : List (L × S) :=
   path.filterMap fun (l, k) => g.states[k]?.map (l, ·)
 
 /-- Each round meets one more obligation due at `c`, so the fuel suffices. -/
-def fairLoop (g : Graph S L) (f : Fairness S L O) (inComp : Array Bool) (c : Nat) :
-    List (L × Nat) := Id.run do
-  let due := fun k => (g.states[k]?.map f.due).getD []
+def fairLoop (g : Graph S L) (f : Fairness S L O) (due : Nat → List O) (inComp : Nat → Bool)
+    (c : Nat) : List (L × Nat) := Id.run do
   let meets := fun o k => (g.edgesIn inComp k).find? fun (l, _) =>
     f.takes l o || (g.states[k]?.any fun s => f.restarts s l o)
   let mut loop : List (L × Nat) := []
@@ -338,37 +336,42 @@ end Lasso
 
 variable {S L O : Type} [BEq S] [Hashable S] [BEq L] [BEq O]
 
+/-- `some none` where a fair component was found but no lasso could be built from it: a bug in the
+search, which `live` reports as `.unchecked`. -/
 def findLasso (g : Graph S L) (f : Fairness S L O) (prop : LeadsTo S) :
-    Option (Lasso S L) × Bool := Id.run do
+    Option (Option (Lasso S L)) × Bool := Id.run do
+  let n := g.states.size
   let notQ := g.states.map (!prop.q ·)
-  let roots := (List.range g.states.size).filter fun k => g.states[k]?.any prop.p
-  let (waiting, rparent, order) := g.reach notQ roots
+  let roots := (List.range n).filter fun k => g.states[k]?.any prop.p
+  let (waiting, rparent, order) := g.reach (notQ[·]?.getD false) roots
   let (comps, finished) := g.components waiting
-  let rank := order.zipIdx.foldl (fun r (k, i) => r.set! k i) (Array.replicate g.states.size 0)
-  let mut best : Option (Nat × Array Nat) := none
-  for comp in comps do
-    let inComp := comp.foldl (fun a k => a.set! k true) (Array.replicate g.states.size false)
-    if Lasso.fairComponent g f inComp comp then
-      let entry := comp.foldl (fun e k => if rank[k]?.getD 0 < rank[e]?.getD 0 then k else e)
+  let rank := order.zipIdx.foldl (fun r (k, i) => r.set! k i) (Array.replicate n n)
+  let compOf := comps.zipIdx.foldl (fun a (comp, i) => comp.foldl (fun a k => a.set! k i) a)
+    (Array.replicate n comps.size)
+  let dues := g.states.map f.due
+  let due := fun k => dues[k]?.getD []
+  let mut best : Option (Nat × Nat) := none
+  for (comp, i) in comps.zipIdx do
+    if Lasso.fairComponent g f due (compOf[·]? == some i) comp then
+      let entry := comp.foldl (fun e k => if rank[k]?.getD n < rank[e]?.getD n then k else e)
         (comp[0]?.getD 0)
-      if best.all fun (b, _) => rank[entry]?.getD 0 < rank[b]?.getD 0 then
-        best := some (entry, comp)
+      if best.all fun (b, _) => rank[entry]?.getD n < rank[b]?.getD n then
+        best := some (entry, i)
   match best with
   | none => return (none, finished)
-  | some (c, comp) =>
-    let inComp := comp.foldl (fun a k => a.set! k true) (Array.replicate g.states.size false)
+  | some (c, i) =>
     let (wait, root) := Graph.pathTo rparent c
     let (lead, init) := Graph.pathTo g.parent root
     match g.states[init]? with
-    | none => return (none, finished)
+    | none => return (some none, finished)
     | some s₀ =>
       let stem : Trace S L := { init := s₀, steps := Lasso.resolve g (lead ++ wait) }
       let states := s₀ :: stem.steps.map (·.2)
       let waits := fun i => states[i]?.any prop.p && (states.drop i).all (!prop.q ·)
       let x : Lasso S L :=
         { stem, trigger := ((List.range states.length).find? waits).getD lead.length
-          loop := Lasso.resolve g (Lasso.fairLoop g f inComp c) }
-      return (some x, finished)
+          loop := Lasso.resolve g (Lasso.fairLoop g f due (compOf[·]? == some i) c) }
+      return (some (some x), finished)
 
 def live (m : Model S L) (f : Fairness S L O) (props : List (LeadsTo S)) (opts : Options S := {}) :
     LiveReport S L :=
@@ -376,7 +379,9 @@ def live (m : Model S L) (f : Fairness S L O) (props : List (LeadsTo S)) (opts :
   let found := props.map fun prop => (prop, findLasso g f prop)
   let vacuous := props.filter fun prop => !g.states.any prop.p
   let failure := match found.findSome? fun (prop, x, _) => x.map (prop, ·) with
-    | some (prop, x) => some (if x.check m f prop then .starved prop.name x else .unchecked prop.name)
+    | some (prop, some x) =>
+      some (if x.check m f prop then .starved prop.name x else .unchecked prop.name)
+    | some (prop, none) => some (.unchecked prop.name)
     | none => if vacuous.isEmpty then none else some (.unreached (vacuous.map (·.name)))
   { failure, states := g.states.size, transitions := g.transitions
     complete := g.complete && found.all (·.2.2) }

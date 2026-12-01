@@ -169,9 +169,6 @@ theorem Lasso.unrolled_step {m : Model S L} {x : Lasso S L}
         · exact hstep
 
 omit [BEq S] [LawfulBEq S] [BEq L] [LawfulBEq L] in
-/-- The unrolled lasso is fair when its loop leaves no obligation unmet: an obligation due at
-every position from some point on is due at each state of the loop, so a step of the loop takes
-or restarts it. -/
 theorem Lasso.unrolled_fair [BEq O] [LawfulBEq O] {x : Lasso S L} {f : Fairness S L O}
     (hunmet : f.unmet x.stem.last x.loop = []) (o : O) (n : Nat)
     (hdue : ∀ k, n ≤ k → o ∈ f.due (x.unrolledState k)
@@ -258,6 +255,7 @@ theorem live_starved [Hashable S] [BEq O] {m : Model S L} {f : Fairness S L O}
       obtain ⟨rfl, rfl⟩ := h
       exact ⟨_, hprop, rfl, hcheck⟩
     · simp at h
+  · simp at h
   · split at h <;> simp at h
 
 end Lanes.Check

@@ -41,6 +41,15 @@ import Lanes.Semantics
 /-- info: 'Lanes.Check.systemLive_starved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.systemLive_starved
 
+/-- info: 'Lanes.Check.obligations_due' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.obligations_due
+
+/-- info: 'Lanes.Check.obligations_restarts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.obligations_restarts
+
+/-- info: 'Lanes.Check.obligations_takes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.obligations_takes
+
 -- Lanes.Check.FingerprintSound
 /-- info: 'Lanes.Check.fingerprint_violated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.fingerprint_violated
