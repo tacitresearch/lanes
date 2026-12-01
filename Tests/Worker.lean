@@ -756,8 +756,17 @@ def stepTests : List (String × Bool) :=
   let roomless : Worker.State := { claims := [(0, 0), (1, 0)], listed := [7] }
   let (afterFull, _) := stepAll c roomless [answer 0 (.claimed (some (jobOf 5)))]
   [ ("worker step: each call to the store has a number of its own",
-      (storeCalls (stepAll c {} [.submit "a"]).2).map (·.id) == [0]
-        && (storeCalls (stepAll c {} [.submit "a", .submit "b"]).2).map (·.id) == [1]),
+      (storeCalls (stepAll c {} [.submit "a"]).2).map (·.id) == [Worker.callNumber 0 0]
+        && (storeCalls (stepAll c {} [.submit "a", .submit "b"]).2).map (·.id) == [Worker.callNumber 0 1]),
+    ("worker step: a reply to a call of the process before a restart answers no call of the process "
+      ++ "after it, which drew another salt, and a crash keeps the salt",
+      let stale := (storeCalls (stepAll c {} [.tick 0 1]).2).map (·.id)
+      let (after, _) := stepAll c {} [.tick 0 2]
+      let (s, _) := stepAll c after (stale.map fun id => answer id (.due [5]))
+      let crashed := ((Worker.actor (Q := String) (A := Queue.Enqueued) (W := String) c).recover
+        { salt := 3, nextCall := 2 }).1
+      stale == [Worker.callNumber 1 0] && s.listing.isSome && s.claims.isEmpty
+        && crashed.callId == Worker.callNumber 3 2),
     ("worker step: a listing not answered in `claim_ms` is given up on at `claim_ms`, not before",
       listings (stepAll c {} [.tick 0 0]).2 == 1
         && listings (stepAll c {} [.tick 0 0, .tick 999 0]).2 == 0

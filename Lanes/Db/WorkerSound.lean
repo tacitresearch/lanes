@@ -584,7 +584,7 @@ theorem inv_beside (happ : ∀ c x, q.Keeps (app.txnAt c x)) (hstart : q.Functio
   recover c d i h t := by
     cases i
     have : (actor (Q := Q) (A := A) (W := W) cfg).recoverAt t (c.state ())
-        = ({ nextCall := (c.state ()).nextCall }, []) := rfl
+        = ({ nextCall := (c.state ()).nextCall, salt := (c.state ()).salt }, []) := rfl
     simp only [SysState.grow, this, Effect.sends, Effect.armed, Effect.emits, List.filterMap_nil,
       List.append_nil]
     exact ⟨h.worlds, h.replies, h.outbox, by simp [h.timers]⟩
@@ -704,5 +704,20 @@ theorem once_per_job {S' M : Type} [DecidableEq M] (happ : ∀ c x, q.Keeps (app
     refine List.countP_mono_left fun x hx hxid => ?_
     obtain ⟨-, j', hj', hid', hkey'⟩ := hof x hx hxid
     simp [hkey', hF j' hj' j hj (hid'.trans hid.symm)]
+
+/-- **A call is named by its process and its count.** Two calls of one number are the same call
+of processes that drew the same salt, below `2 ^ 64`. -/
+theorem callNumber_inj {a b n m : Nat} (h : callNumber a n = callNumber b m) :
+    n = m ∧ a % 2 ^ 64 = b % 2 ^ 64 := by
+  have ha := Nat.mod_lt a (show 0 < 2 ^ 64 by decide)
+  have hb := Nat.mod_lt b (show 0 < 2 ^ 64 by decide)
+  have hdiv := congrArg (· / 2 ^ 64) h
+  have hmod := congrArg (· % 2 ^ 64) h
+  simp only [callNumber] at hdiv hmod
+  rw [Nat.add_comm, Nat.add_mul_div_right _ _ (by decide), Nat.div_eq_of_lt ha, Nat.zero_add,
+    Nat.add_comm (m * _), Nat.add_mul_div_right _ _ (by decide), Nat.div_eq_of_lt hb, Nat.zero_add] at hdiv
+  rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt ha,
+    Nat.add_comm (m * _), Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hb] at hmod
+  exact ⟨hdiv, hmod⟩
 
 end Lanes.Db.Worker
