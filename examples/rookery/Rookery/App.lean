@@ -366,7 +366,7 @@ def post (at_s id : Int64) (n : String) (body : String) : Txn Reply := do
     return .posted id
   else .abort "the post's id is taken"
 
-def follow (id : Int64) (n whom : String) : Txn Reply := do
+def follow (_id : Int64) (n whom : String) : Txn Reply := do
   if whom = n then return .followed
   if (← follows.get [.text n, .text whom]).isSome then return .followed
   if (← members.get [.text whom]).isNone then return .noSuchAccount

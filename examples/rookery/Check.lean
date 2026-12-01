@@ -327,7 +327,7 @@ def replyOn (r : Http.Request) : Option Reply :=
 def gate : List (String × Bool) :=
   [ ("live: the timeline's live route is a live query of the program, and leaves `ann`'s session row as it was",
       match decoded (liveAt 1500000) with
-      | .ok (.request id a) =>
+      | .ok (.request _ a) =>
         (program Rookery.Check.config).live a && ((queries Rookery.Check.config) a).isSome
           && match ((handler Rookery.Check.config).txnAt {} a).run opened with
             | .ok (_, db) => db == opened
