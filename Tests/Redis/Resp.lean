@@ -77,57 +77,107 @@ def anyNode (p : Json → Bool) : (fuel : Nat) → Json → Bool
     | .arr xs => xs.any (anyNode p fuel)
     | _ => false
 
-def notUtf8 (h : String) : Bool :=
-  match Bytes.unhex? h with
-  | some b => (String.fromUTF8? b).isNone
-  | none => false
+/-- The forms of a double C's `strtod` reads and RESP3's grammar has not, written apart from
+`Redis.isDouble`: `-nan`, `inf` and `nan` in another case, C's blanks in front, hex, and a point
+without a digit on each side. -/
+def strtodOnly (t : String) : Bool :=
+  let l := t.map Char.toLower
+  let cs := t.toList
+  let digit (c : Option Char) := c.any Char.isDigit
+  let bareDot := (List.range cs.length).any fun i =>
+    cs[i]? == some '.' && (!digit (cs[i - 1]?) || i == 0 || !digit cs[i + 1]?)
+  let space := cs.head?.any fun c => c ∈ [' ', '\t', '\n', '\x0b', '\x0c', '\r']
+  l == "-nan" || ((l == "inf" || l == "-inf" || l == "nan") && t != l) || space
+    || l.startsWith "0x" || l.startsWith "-0x" || l.startsWith "+0x" || bareDot
 
-/-- A node hiredis reads and Lanes refuses, with the reason. -/
-def theirsOnly (j : Json) : Option String :=
-  match j with
-  | .arr #[.str "+", .str h] | .arr #[.str "-", .str h] =>
-    if notUtf8 h then some "hiredis takes a simple string or an error that is not UTF-8; \
-      Lanes reads them as text" else none
-  | .arr #[.str "=", .str f, _] =>
-    if notUtf8 f then some "hiredis takes a verbatim string's format that is not UTF-8" else none
-  | .arr #[.str ",", .str t] =>
-    if isDouble t.toUTF8.data.toList then none
-    else some "hiredis reads a double as C's strtod does (`.5`, `5.`, hex, blanks in front, `-nan`, \
-      `INF`); Lanes reads RESP3's grammar"
-  | .arr #[.str "(", .str t] =>
-    if (readInt? t.toUTF8.data.toList).isSome then none
-    else some "hiredis takes a big number with zeros in front, `-0`, a lone `-` or no digits"
-  | .arr #[.str "|", _] => some "hiredis reads an attribute as a reply of its own; Redis sends \
-      one only to DEBUG PROTOCOL attrib, and Lanes refuses it"
-  | _ => none
+/-- The forms of a big number hiredis takes and Lanes does not, written apart from `readInt?`:
+none, a lone `-`, `-0`, and zeros in front. -/
+def looseBig (t : String) : Bool :=
+  t == "" || t == "-" || t.startsWith "-0" || (t.startsWith "0" && t.length > 1)
 
-def firstReason (j : Json) : Option String :=
-  if anyNode (fun n => (theirsOnly n).isSome) 100 j then
-    let rec find : Nat → Json → Option String
-      | 0, _ => none
-      | fuel + 1, n => (theirsOnly n).orElse fun _ => match n with
-        | .arr xs => xs.toList.findSome? (find fuel)
-        | _ => none
-    find 100 j
+def limitsReason : String :=
+  "Lanes refuses a bulk string past `bulk_max_bytes` or an aggregate past `elements_max` when it \
+    reads the length; hiredis waits for the bytes"
+
+/-- Why hiredis takes the item whose line is `line` after the type byte `t`, where Lanes refuses. -/
+def excuse (t : UInt8) (line : List UInt8) : Option String :=
+  let text := String.fromUTF8? ⟨line.toArray⟩
+  let count := text.bind (·.toNat?)
+  if t == 43 || t == 45 then
+    if text.isNone then some "hiredis takes a simple string or an error that is not UTF-8; Lanes \
+      reads them as text" else none
+  else if t == 44 then
+    if text.any strtodOnly then some "hiredis reads a double as C's strtod does (`.5`, `5.`, hex, \
+      blanks in front, `-nan`, `INF`); Lanes reads RESP3's grammar" else none
+  else if t == 40 then
+    if text.any looseBig then some "hiredis takes a big number with zeros in front, `-0`, a lone \
+      `-` or no digits" else none
+  else if t == 124 then some "hiredis reads an attribute as a reply of its own; Redis sends one \
+    only to DEBUG PROTOCOL attrib, and Lanes refuses it"
+  else if t == 36 || t == 61 then
+    if count.any (lim.bulk_max_bytes < ·) then some limitsReason else none
+  else if t == 42 || t == 37 || t == 126 || t == 62 then
+    if count.any (lim.elements_max < ·) then some limitsReason else none
   else none
+
+/-- How many bytes of `b` Lanes's reader takes before it refuses: the least prefix it refuses. -/
+def refusedAt (b : ByteArray) : Option Nat :=
+  (List.range (b.size + 1)).find? fun n => (readAll (b.extract 0 n)).2 matches .refuse _
+
+def untilCrlf : List UInt8 → List UInt8
+  | 13 :: 10 :: _ => []
+  | x :: rest => x :: untilCrlf rest
+  | [] => []
+
+mutual
+/-- Where the innermost item that the reader refuses starts, in `b` from `p` on: down through
+aggregates, past each element read whole, into the one refused. -/
+def innermost (b : ByteArray) : Nat → Nat → Option Nat
+  | 0, _ => none
+  | fuel + 1, p =>
+    match b[p]? with
+    | none => none
+    | some t =>
+      if isAggregateType t then
+        match line b (p + 1) with
+        | some (l, q) =>
+          match readCount l with
+          | .ok (some n) =>
+            if lim.elements_max < n then some p
+            else (elements b fuel (if t == 37 then 2 * n else n) q).orElse fun _ => some p
+          | .ok none | .error _ => some p
+        | none => none
+      else some p
+
+def elements (b : ByteArray) : Nat → Nat → Nat → Option Nat
+  | 0, _, _ => none
+  | _ + 1, 0, _ => none
+  | fuel + 1, k + 1, q =>
+    match Value.read lim b q with
+    | .done _ r => elements b fuel k r
+    | .refuse _ => innermost b fuel q
+    | .more => none
+end
+
+/-- The item Lanes refuses in the first `n` bytes of `b`: its type byte, and its line to CR. -/
+def itemAt (b : ByteArray) (n : Nat) : Option (UInt8 × List UInt8) := do
+  let cut := b.extract 0 n
+  let top ← elements cut (n + 1) (n + 1) 0
+  match b.data.toList.drop top with
+  | t :: rest => some (t, untilCrlf rest)
+  | [] => none
+
+/-- Why hiredis read on where Lanes refused, from the item Lanes refused at. -/
+def refusedItem (b : ByteArray) : Option String := do
+  let n ← refusedAt b
+  let (t, line) ← itemAt b n
+  excuse t line
 
 /-- C's strtod reads a double as an infinity, which hiredis refuses. -/
 def infinite (t : String) : Bool :=
   match Binary64.parse t with
   | some bits => bits &&& 0x7fffffffffffffff == 0x7ff0000000000000
   | none => false
-
-/-- Why hiredis waits where Lanes refuses, by Lanes's reason: hiredis takes the item. -/
-def waitsWhere (why : String) : Option String :=
-  if why == "bulk string too long" || why == "too many elements" then
-    some "Lanes refuses a bulk string past `bulk_max_bytes` or an aggregate past `elements_max` \
-      when it reads the length; hiredis waits for the bytes"
-  else if why == "bad big number" then theirsOnly (.arr #["(", ""])
-  else if why == "bad double" then theirsOnly (.arr #[",", ""])
-  else if why == "bad simple string" || why == "bad error" then theirsOnly (.arr #["+", "ff"])
-  else if why == "bad verbatim format" then theirsOnly (.arr #["=", "ff", ""])
-  else if why == "unknown type byte" then theirsOnly (.arr #["|", .null])
-  else none
 
 def infiniteReason : Option String :=
   some "hiredis refuses a double that C's strtod reads as infinite, such as `1e999`"
@@ -148,7 +198,7 @@ def known (c : Case) (theirs : Answer) : Option String :=
   let (ours, stop) := readAll c.input
   if c.op != "read" then
     match ours, stop, theirs with
-    | [_], .refuse why, some _ => waitsWhere why
+    | [_], .refuse _, some _ => refusedItem c.input
     | _, _, _ => none
   else
   match theirs with
@@ -156,9 +206,8 @@ def known (c : Case) (theirs : Answer) : Option String :=
     let mine := ours.map (describe 100)
     if mine.isPrefixOf reps.toList then
       match stop, reps[mine.length]? with
-      | .refuse why, some next =>
-        (firstReason next).orElse fun _ => if why == "unknown type byte" then waitsWhere why else none
-      | .refuse why, none => if then_ == "more" then waitsWhere why else none
+      | .refuse _, some _ => refusedItem c.input
+      | .refuse _, none => if then_ == "more" then refusedItem c.input else none
       | .more, none => if then_ == "error" && infiniteLine c.input then infiniteReason else none
       | _, _ => none
     else if reps.toList.isPrefixOf mine && then_ == "error" then
@@ -174,9 +223,12 @@ def known (c : Case) (theirs : Answer) : Option String :=
 
 def textAlphabet : List Char := "abcOK é-:\r\n".toList
 
-def doubles : List String :=
+/-- Doubles RESP3's grammar has. -/
+def cleanDoubles : List String :=
   ["0", "1.5", "-0.25", "1e3", "1.5E+300", "-2.5e-7", "inf", "-inf", "nan", "1e999", "10", "+1.5",
-    "007", ".5", "5.", "0x10", "INF", "-nan", " 1"]
+    "007"]
+
+def doubles : List String := cleanDoubles ++ [".5", "5.", "0x10", "INF", "-nan", " 1"]
 
 def genScalar (clean : Bool) : Gen Value := do
   match ← Gen.below 10 with
@@ -189,8 +241,7 @@ def genScalar (clean : Bool) : Gen Value := do
   | 3 => return .bulk (← Gen.bytes 12)
   | 4 => return .null
   | 5 =>
-    let d ← Gen.pick doubles
-    return .double (if clean && !isDouble d.toUTF8.data.toList then "1.5" else d)
+    return .double (← Gen.pick (if clean then cleanDoubles else doubles))
   | 6 => return .bool (← Gen.chance 50)
   | 7 => return .bigNumber ((← Gen.pick [0, 1, -1, 3492890328409238509324850943850943825024385,
       -12345678901234567890123]) : Int)

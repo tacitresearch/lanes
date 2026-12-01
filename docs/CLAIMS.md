@@ -247,6 +247,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The reader reads RESP as hiredis 1.3.0 does, each difference a known one, and a command's bytes are those hiredis writes. tested: `Tests/Redis/Resp.lean`, `oracles/hiredis`
 - The reader waits on every proper prefix of a value's bytes, and refuses a value nested past `depth_max`, an aggregate past `elements_max`, and a bulk string past `bulk_max_bytes` when it reads its length. tested: `Tests/Redis/Resp.lean`
 - limit: The reader refuses RESP3's attributes and bulk errors, which Redis sends only to `DEBUG PROTOCOL`.
+- limit: The reader does not bound the bytes it waits for, a line with no CR LF included: whoever holds the buffer bounds it. A value that comes in pieces is read again from its start at each, which is quadratic in the pieces.
 - limit: Like hiredis and Redis, the reader skips the two bytes after a bulk string's data without reading them.
 
 ## Mail and SMTP

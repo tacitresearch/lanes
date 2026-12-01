@@ -12,6 +12,13 @@ public import Lanes.Lib.Encoding.Digits
 The values of RESP3 and RESP2 (`Value`), their bytes (`Value.encode`), and a reader of a buffer
 that answers a whole value, that more bytes are needed, or that the bytes are not RESP
 (`Value.read`). A command is an array of bulk strings (`Command.encode`).
+
+The reader bounds a value's nesting, its aggregates' elements and its bulk strings (`Limits`),
+not the bytes it waits for: a line with no CR LF, or a value within the limits that is still
+large, is `more` for as long as bytes come, so whoever holds the buffer bounds it. A reader
+told `more` reads the value again from its start, which is quadratic in the pieces a value comes
+in.
+
 `Lanes/Services/Redis/RespSound.lean` proves that the reader reads back what the encoder writes
 of a value within the limits (`Value.read_encode`).
 -/
@@ -305,7 +312,6 @@ def Value.readMany (lim : Limits) (b : ByteArray) (depth : Nat) :
 termination_by n => (depth, n + 1)
 end
 
-/-- The value at `p` of `b`, and the position after it. -/
 def Value.read (lim : Limits) (b : ByteArray) (p : Nat) : Read Value :=
   Value.readAt lim b lim.depth_max p
 
