@@ -52,18 +52,29 @@ runs:
       shell: bash
       run: |
         elan_home="${ELAN_HOME:-$HOME/.elan}"
-        if [ ! -x "$elan_home/bin/elan" ]; then
+        # GitHub's release downloads fail now and then (curl 56, error 618): each download is tried four times.
+        retry() {
+          for attempt in 1 2 3 4; do
+            "$@" && return 0
+            [ "$attempt" = 4 ] || sleep $((attempt * 10))
+          done
+          return 1
+        }
+        install_elan() {
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
             | sh -s -- -y --no-modify-path --default-toolchain none
+        }
+        if [ ! -x "$elan_home/bin/elan" ]; then
+          retry install_elan
         fi
         echo "$elan_home/bin" >> "$GITHUB_PATH"
         # Runners on one machine share elan: one of them installs a new toolchain at a time.
         # macOS has no flock, and its runners are GitHub's, one to a machine.
         if command -v flock >/dev/null; then
-          flock "$elan_home/.lanes-toolchain.lock" \
+          retry flock "$elan_home/.lanes-toolchain.lock" \
             "$elan_home/bin/elan" toolchain install "$(cat lean-toolchain)"
         else
-          "$elan_home/bin/elan" toolchain install "$(cat lean-toolchain)"
+          retry "$elan_home/bin/elan" toolchain install "$(cat lean-toolchain)"
         fi
     - id: keys
       shell: bash
