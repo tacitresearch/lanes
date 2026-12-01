@@ -43,6 +43,9 @@ import Tests.Accept
 import Tests.Offload
 import Tests.Hub
 import Tests.LiveWatch
+import Tests.LiveStore
+import Tests.LiveServe
+import Tests.PostgresLiveStore
 import Tests.Footprint
 import Tests.Channel
 import Tests.Dial
@@ -189,7 +192,10 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
-    ++ (← safely "memory store" Tests.MemoryStore.live) ++ (← safely "hot rows" Tests.HotRowsLive.live)
+    ++ (← safely "memory store" Tests.MemoryStore.live) ++ (← safely "live store" Tests.LiveStore.live)
+    ++ (← safely "live serve" Tests.LiveServe.live)
+    ++ (← safely "postgres live store" Tests.PostgresLiveStore.live)
+    ++ (← safely "postgres live serve" Tests.PostgresLiveStore.serve) ++ (← safely "hot rows" Tests.HotRowsLive.live)
     ++ (← safely "sqlite" Tests.Sqlite.Binding.live) ++ (← safely "sqlite sql" Tests.Sqlite.Sql.live)
     ++ (← safely "sqlite store" Tests.Sqlite.Store.live)
     ++ (← safely "sqlite to-dos" Tests.Sqlite.Todo.live)
@@ -215,7 +221,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests ()
     ++ Tests.Fair.tests ++ Tests.Lasso.tests () ++ Tests.Derive.tests ++ Tests.Cbor.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
+    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.LiveServe.tests ++ Tests.PostgresLiveStore.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests ++ Tests.Leases.tests ()
