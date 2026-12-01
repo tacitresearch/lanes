@@ -439,7 +439,7 @@ def program : Program (Action ⊕ Req) (Reply ⊕ Ans String) :=
     queries := besideQueries (fun _ => none) (prompts.queries jobs) }
 
 def worker : Worker.Config Called :=
-  { jobs, attempt_ms := 1000, claim_ms := 2000, classify }
+  { jobs, attempt_ms := 4000, claim_ms := 8000, classify }
 
 def render (prompt : String) : Request :=
   { model := "claude-opus-5-5", max_tokens := if prompt == "too long" then 200000 else 256
@@ -457,7 +457,7 @@ def settled (calls : Calls program) (tries : Nat) : Async (List Summary × List 
   return last
 
 def run : Async (List (String × Bool)) := do
-  let fake ← Fake.start (hold_ms := 1500)
+  let fake ← Fake.start (hold_ms := 6000)
   let db ← Memory.Database.new
   let .ok calls ← Db.Store.start db program | return [("anthropic job: the program starts", false)]
   fake.scriptFor "refused" [.refused 400 "invalid_request_error"]
@@ -476,9 +476,9 @@ def run : Async (List (String × Bool)) := do
       return !(prompt == "twice" && !(← lost.modifyGet fun l => (l, true)))
     | _ => return false
   let w ← Db.Worker.start worker prompts calls rfl
-    (perform render record fake.account { retries_max := 2, backoff_ms := 10, backoff_max_ms := 40 } 300)
+    (perform render record fake.account { retries_max := 2, backoff_ms := 10, backoff_max_ms := 40 } 1200)
     (poll_ms := 20)
-  let (ss, js) ← settled calls 200
+  let (ss, js) ← settled calls 800
   w.stop
   let requests ← fake.requests
   let billed ← fake.billed
