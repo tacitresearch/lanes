@@ -6,6 +6,8 @@ module
 
 public import Lanes.Services.Anthropic.Messages
 public import Lanes.Services.Anthropic.Stream
+public import Lanes.Services.Anthropic.Client
+public import Lanes.Services.Anthropic.Model
 
 /-!
 Anthropic's Messages API: the request and its reply as JSON
