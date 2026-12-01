@@ -345,7 +345,7 @@ def exchanges : Async (List (String × Bool)) := do
 /-- One small request to the API, with the key `ANTHROPIC_API_KEY` names. -/
 def againstApi : Async (List (String × Bool)) := do
   let some key ← IO.getEnv "ANTHROPIC_API_KEY"
-    | return ← Lanes.Testing.skip "anthropic: a request to the API itself" (.own "anthropic")
+    | return ← Lanes.Testing.skip "anthropic: a request to the API itself" .anthropic
   let run ← ({} : Run).send { key := ⟨key⟩ } (hiTo "Say hello in five words." 1024) {} 120000
   let answer := run.answers.head?
   return [
