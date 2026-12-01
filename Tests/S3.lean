@@ -193,6 +193,24 @@ def interpretTests : List (String × Bool) :=
           == .refused 403 "AccessDenied"
         && interpret (.list) (r 404 [] "<Error><Code>NoSuchBucket</Code></Error>")
           == .refused 404 "NoSuchBucket"),
+    ("s3 answer: a get of a bucket that is gone is refused, not missing",
+      interpret (.get k) (r 404 [] "<Error><Code>NoSuchBucket</Code></Error>")
+          == .refused 404 "NoSuchBucket"
+        && interpret (.get k) (r 404) == .missing
+        && interpret (.get k) (r 403 [] "<Error><Code>AccessDenied</Code></Error>")
+          == .refused 403 "AccessDenied"),
+    ("s3 answer: each multipart call, answered and refused",
+      interpret (.uploadPart k "u" ⟨1, by decide⟩ .empty) (r 200 [("etag", "\"e\"")]) == .stored (some "\"e\"")
+        && interpret (.uploadPart k "u" ⟨1, by decide⟩ .empty) (r 404 [] "<Error><Code>NoSuchUpload</Code></Error>")
+          == .refused 404 "NoSuchUpload"
+        && interpret (.createUpload k) (r 200 [] "<InitiateMultipartUploadResult><UploadId>u</UploadId></InitiateMultipartUploadResult>")
+          == .started "u"
+        && interpret (.createUpload k) (r 200 [] "<x/>") == .unreadable
+        && interpret (.abortUpload k "u") (r 204) == .deleted
+        && interpret (.abortUpload k "u") (r 404 [] "<Error><Code>NoSuchUpload</Code></Error>")
+          == .refused 404 "NoSuchUpload"
+        && interpret (.listParts k "u") (r 403 [] "<Error><Code>AccessDenied</Code></Error>")
+          == .refused 403 "AccessDenied"),
     ("s3 answer: a listing, or what cannot be one",
       interpret .list (r 200 [] listing) == .listed expectedPage
         && interpret .list (r 200 [] "<x/>") == .unreadable) ]
