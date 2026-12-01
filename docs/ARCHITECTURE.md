@@ -117,6 +117,9 @@ transaction ── writes, in its commit ──┬── a job ─────�
 - Live watches are a pure machine (`Lanes/Db/Live.lean`): an instance's watches of queries,
   told "may have changed" after a commit that writes what one reads, and re-checked oldest first,
   so that a lost notification costs at most `Config.interval` ticks.
+- What a query reads and what a transaction writes are defined from their typed operations
+  (`Lanes/Db/Footprint.lean`): a query reads keys and index ranges, and a commit whose changes
+  meet none of them leaves its answer as it was. No store records them from its run yet.
 - A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
   (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
   rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told
@@ -227,6 +230,8 @@ the axiom gate that lists its theorems.
 - **AWS**: role credentials kept fresh by a pure machine, email through SES, SQS's calls, and
   CloudFront's signed URLs and cookies. `Lanes/Services/Aws/`, tests in `Tests/Aws/`. Gate:
   `Tests/Axioms/Services.lean`.
+- **Anthropic**: the Messages API's request and reply, as JSON. `Lanes/Services/Anthropic/`.
+  Gate: `Tests/Axioms/Services.lean`.
 - **Stripe**: a client that makes a PaymentIntent under an idempotency key and reads its
   webhooks, with the payment model it is read by and a fake for tests.
   `Lanes/Services/Stripe/`, `Lanes/Outside/Effects/Basic.lean`, `Lanes/Outside/Idempotent.lean`.
@@ -258,6 +263,9 @@ the axiom gate that lists its theorems.
   instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
   The contract of jobs, that a job committed is attempted at least once, is
   `Lanes/Semantics/JobContract.lean`. Gates: `Tests/Axioms/Db.lean`, `Tests/Axioms/Semantics.lean`.
+- **Leases and semaphores**: a key's slots held in rows, each hold with a fencing token that
+  only grows, and a queue of waiters served in order: instances coordinate by transactions on
+  rows, not by consensus. `Lanes/Db/{Leases,LeasesSound}.lean`. Gate: `Tests/Axioms/Db.lean`.
 - **Behaviours: servers and acting once**: `Server.system` runs a service's spec as one actor,
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,
   `Lanes/Semantics/{Service,Once}.lean`. Gate: `Tests/Axioms/Semantics.lean`.
