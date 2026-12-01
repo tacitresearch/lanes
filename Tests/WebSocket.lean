@@ -42,6 +42,8 @@ def room : Service sig.In sig.Out (List ReqId) where
     | .say req socket text =>
       if text == "slow" then (members, [(req, .text "no\n" 403)])
       else if text.startsWith "quiet" then (members, [(req, .taken)])
+      else if text == "spray" then
+        (members, (req, .taken) :: List.replicate 64 (socket, WebSocket.text "s"))
       else if text == "flood me" then
         (members, (req, .taken) :: List.replicate 12 (socket, WebSocket.text (String.ofList (List.replicate 1000000 'b'))))
       else if text == "close me" then (members, [(req, .taken), (socket, close 4000 "asked")])
@@ -526,10 +528,29 @@ def pushed : Async (List (String × Bool)) := do
     discard <| within 10000 running.stop
     throw e
 
+/-- On two loops whose mailboxes of answers hold two, the room's actor on the other core from
+the socket: 64 pushes in one step pass the bound, and the socket is broken, not left open as if
+every push had been sent. -/
+def lostPush : Async (List (String × Bool)) := do
+  let running ← serveActors (Lanes.Server.system room) bridge { port := 0, cores := 2 }
+    (home := fun _ => 1) (upgrade := some ws.upgrade) (answers_max := 2)
+  let name := "websocket live: a push past answers_max to a socket on another core breaks the socket (on 2 loops)"
+  let some port := running.port | return [(name, false)]
+  try
+    let (a, _) ← openPeer port (handshake)
+    let here ← a.until (isText "1 here")
+    a.send .text "spray".toUTF8
+    let ended ← a.ends
+    discard <| within 10000 running.stop
+    return [(name, here.isSome && ended)]
+  catch e =>
+    discard <| within 10000 running.stop
+    throw e
+
 def live : Async (List (String × Bool)) := do
   return (← liveOn "" (onTasks 0)) ++ (← liveOn "on 2 IO threads" (onTasks 2))
     ++ (← liveOn "on 2 loops" onLoops)
-    ++ (← deaf "on tasks" smallOnTasks) ++ (← deaf "on 2 loops" smallOnLoops) ++ (← pushed)
+    ++ (← deaf "on tasks" smallOnTasks) ++ (← deaf "on 2 loops" smallOnLoops) ++ (← pushed) ++ (← lostPush)
 
 end Tests.WebSocket
 
