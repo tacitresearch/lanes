@@ -145,4 +145,179 @@ def Codec.ofAlts {α : Type} (c : Alts α) : Codec α where
     simp only [untag_tag, List.elem_eq_mem, c.tag_mem a, decide_true, ↓reduceIte, c.read_write]
   toJson_ne_null a := by unfold tag; split <;> nofun
 
+/-- An object without its fields whose value is `null`, which read as missing. -/
+def dropNulls : Json → Json
+  | .obj fields => .obj (fields.filter (·.2 != .null))
+  | j => j
+
+theorem dropNulls_dropNulls (j : Json) : dropNulls (dropNulls j) = dropNulls j := by
+  cases j <;> simp [dropNulls, Array.filter_filter]
+
+theorem mem_dedupFields {p : String × Json} : ∀ {l : List (String × Json)}, p ∈ dedupFields l → p ∈ l
+  | [], h => h
+  | [_], h => h
+  | a :: b :: rest, h => by
+    unfold dedupFields at h
+    split at h
+    · exact List.mem_cons_of_mem _ (mem_dedupFields h)
+    · rcases List.mem_cons.mp h with h | h
+      · exact h ▸ List.mem_cons_self ..
+      · exact List.mem_cons_of_mem _ (mem_dedupFields h)
+
+theorem dropNulls_mkObj {l : List (String × Json)} (h : ∀ p ∈ l, p.2 ≠ .null) :
+    dropNulls (mkObj l) = mkObj l := by
+  unfold mkObj
+  simp only [dropNulls, List.filter_toArray]
+  rw [List.filter_eq_self.mpr]
+  intro p hp
+  have := h p (List.mem_mergeSort.mp (mem_dedupFields hp))
+  simpa using this
+
+theorem Fields.dropNulls_object {α : Type} (c : Fields α) (a : α) :
+    dropNulls (c.object a) = c.object a :=
+  dropNulls_mkObj fun p hp => by simpa using (List.mem_filter.mp hp).2
+
+/-- An object's fields after a field `key` that holds `tag`, which reading passes over. -/
+def Fields.tagged {α : Type} (key tag : String) (c : Fields α) : Fields α where
+  keys := key :: c.keys
+  write a := (key, .str tag) :: c.write a
+  keys_write a := by simp [c.keys_write]
+  read := c.read
+  read_write a look h := c.read_write a look fun p hp => h p (List.mem_cons_of_mem _ hp)
+
+/-- The constructors of an inductive type written as objects that name their constructor in the
+field `key`, as `{"type": "text", "text": "…"}`. -/
+structure Typed (α : Type) where
+  key : String
+  alts : Alts α
+  key_tag : ∀ a, (alts.write a).2.getObjValD key = .str (alts.write a).1
+  ne_null : ∀ a, (alts.write a).2 ≠ .null
+  no_nulls : ∀ a, dropNulls (alts.write a).2 = (alts.write a).2
+
+namespace Typed
+
+variable {α β : Type}
+
+def ctor (key tag : String) (c : Fields α) (h : (key :: c.keys).Nodup) : Typed α where
+  key := key
+  alts := Alts.ctor tag (c.tagged key tag) h
+  key_tag a := (c.tagged key tag).getObjValD_object h a (key, .str tag) (List.mem_cons_self ..)
+  ne_null a := (c.tagged key tag).object_ne_null a
+  no_nulls a := (c.tagged key tag).dropNulls_object a
+
+def sum (a : Typed α) (b : Typed β) (hk : b.key = a.key)
+    (h : (a.alts.tags.all fun t => !b.alts.tags.contains t) = true) : Typed (α ⊕ β) where
+  key := a.key
+  alts := a.alts.sum b.alts h
+  key_tag
+    | .inl x => a.key_tag x
+    | .inr y => hk ▸ b.key_tag y
+  ne_null
+    | .inl x => a.ne_null x
+    | .inr y => b.ne_null y
+  no_nulls
+    | .inl x => a.no_nulls x
+    | .inr y => b.no_nulls y
+
+def map (c : Typed β) (to : α → β) (back : β → α) (h : ∀ a, back (to a) = a) : Typed α where
+  key := c.key
+  alts := c.alts.map to back h
+  key_tag a := c.key_tag (to a)
+  ne_null a := c.ne_null (to a)
+  no_nulls a := c.no_nulls (to a)
+
+def read (c : Typed α) (j : Json) : Except String α :=
+  match j.getObjValD c.key with
+  | .str t => if c.alts.tags.contains t then c.alts.read t j else .error s!"no type is named {t.quote}"
+  | _ => .error s!"expected an object with a string {c.key.quote}, got '{j}'"
+
+theorem read_write (c : Typed α) (a : α) : c.read (c.alts.write a).2 = .ok a := by
+  unfold read
+  rw [c.key_tag a]
+  simp only [List.elem_eq_mem, c.alts.tag_mem a, decide_true, ↓reduceIte, c.alts.read_write]
+
+/-- Whether `j` is what `c` writes of the constructor it reads `j` as. -/
+def exact (c : Typed α) (j : Json) : Bool :=
+  match c.read j with
+  | .ok a => (c.alts.write a).2 == j
+  | .error _ => false
+
+/-- Whether `j` is an object with a string in `key`, no `null` field, and not a constructor as
+`c` writes it: of another type, with a field more, or with one it cannot read. -/
+def other (c : Typed α) (j : Json) : Bool :=
+  (match j.getObjValD c.key with
+    | .str _ => true
+    | _ => false)
+  && dropNulls j == j && !c.exact j
+
+theorem read_key {c : Typed α} {j : Json} {a : α} (h : c.read j = .ok a) :
+    ∃ t, j.getObjValD c.key = .str t := by
+  unfold read at h
+  split at h
+  · exact ⟨_, by assumption⟩
+  · cases h
+
+end Typed
+
+def Codec.typed {α : Type} (c : Typed α) : Codec α where
+  toJson a := (c.alts.write a).2
+  fromJson? := c.read
+  fromJson?_toJson := c.read_write
+  toJson_ne_null := c.ne_null
+
+/-- An inductive type written as `Codec.typed` writes it, or any other object that names a type
+in the field, kept as it is: a newer constructor, or a known one with a field more. A `null`
+field is read as missing. -/
+def Codec.typedOr {α : Type} (c : Typed α) : Codec (α ⊕ {j : Json // c.other j}) where
+  toJson
+    | .inl a => (c.alts.write a).2
+    | .inr j => j.val
+  fromJson? j :=
+    let j := dropNulls j
+    if h : c.other j then .ok (.inr ⟨j, h⟩) else .inl <$> c.read j
+  fromJson?_toJson
+    | .inl a => by
+      have : c.other (c.alts.write a).2 = false := by
+        simp [Typed.other, Typed.exact, c.read_write, c.no_nulls a]
+      simp only [c.no_nulls a, this]
+      simp [c.read_write]; rfl
+    | .inr ⟨j, h⟩ => by
+      have hn : dropNulls j = j := by
+        simp only [Typed.other, Bool.and_eq_true, beq_iff_eq] at h
+        exact h.1.2
+      simp [hn, h]
+  toJson_ne_null
+    | .inl a => c.ne_null a
+    | .inr ⟨j, h⟩ => by
+      intro hj
+      subst hj
+      simp [Typed.other, getObjValD, getObjVal?] at h
+
+/-- What `Codec.typedOr` reads is written back as it came, its `null` fields left out. -/
+theorem Codec.typedOr_written {α : Type} (c : Typed α) {j : Json} {x : α ⊕ {j : Json // c.other j}}
+    (h : (Codec.typedOr c).fromJson? j = .ok x) : (Codec.typedOr c).toJson x = dropNulls j := by
+  simp only [Codec.typedOr] at h
+  split at h
+  · cases h; rfl
+  · rename_i hother
+    cases hr : c.read (dropNulls j) with
+    | error e => rw [hr] at h; cases h
+    | ok a =>
+      rw [hr] at h
+      cases h
+      obtain ⟨t, ht⟩ := Typed.read_key hr
+      have : c.exact (dropNulls j) = true := by
+        simp only [Typed.other, ht, dropNulls_dropNulls, beq_self_eq_true, Bool.true_and,
+          Bool.not_eq_true', Bool.not_eq_false] at hother
+        simpa using hother
+      simp only [Typed.exact, hr, beq_iff_eq] at this
+      exact this
+
+def Codec.map {α β : Type} (c : Codec β) (to : α → β) (back : β → α) (h : ∀ a, back (to a) = a) :
+    Codec α where
+  toJson a := c.toJson (to a)
+  fromJson? j := back <$> c.fromJson? j
+  fromJson?_toJson a := by rw [c.fromJson?_toJson]; simp [Functor.map, Except.map, h]
+  toJson_ne_null a := c.toJson_ne_null (to a)
+
 end Lanes.Json
