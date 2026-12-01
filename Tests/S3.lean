@@ -193,6 +193,41 @@ def interpretTests : List (String × Bool) :=
           == .refused 403 "AccessDenied"
         && interpret (.list) (r 404 [] "<Error><Code>NoSuchBucket</Code></Error>")
           == .refused 404 "NoSuchBucket"),
+    ("s3 answer: a get of a bucket that is gone is refused, not missing",
+      interpret (.get k) (r 404 [] "<Error><Code>NoSuchBucket</Code></Error>")
+          == .refused 404 "NoSuchBucket"
+        && interpret (.get k) (r 404) == .missing
+        && interpret (.get k) (r 403 [] "<Error><Code>AccessDenied</Code></Error>")
+          == .refused 403 "AccessDenied"),
+    ("s3 answer: each multipart call, answered and refused",
+      interpret (.uploadPart k "u" ⟨1, by decide⟩ .empty) (r 200 [("etag", "\"e\"")]) == .stored (some "\"e\"")
+        && interpret (.uploadPart k "u" ⟨1, by decide⟩ .empty) (r 404 [] "<Error><Code>NoSuchUpload</Code></Error>")
+          == .refused 404 "NoSuchUpload"
+        && interpret (.createUpload k) (r 200 [] "<InitiateMultipartUploadResult><UploadId>u</UploadId></InitiateMultipartUploadResult>")
+          == .started "u"
+        && interpret (.createUpload k) (r 200 [] "<x/>") == .unreadable
+        && interpret (.abortUpload k "u") (r 204) == .deleted
+        && interpret (.abortUpload k "u") (r 404 [] "<Error><Code>NoSuchUpload</Code></Error>")
+          == .refused 404 "NoSuchUpload"
+        && interpret (.listParts k "u") (r 403 [] "<Error><Code>AccessDenied</Code></Error>")
+          == .refused 403 "AccessDenied"),
+    ("s3 answer: a head's checksum is its x-amz-checksum-sha256",
+      interpret (.head k true) (r 200 [("content-length", "3"), ("x-amz-checksum-sha256", "c-2")])
+          == .found { size := 3, checksum := some "c-2" }),
+    ("s3 multipart: checksums are asked for, sent with each part and listed in the Complete only when given; a head asks for one only when told",
+      let one : PartNumber := ⟨1, by decide⟩
+      let two : PartNumber := ⟨2, by decide⟩
+      match Manifest.of? [(one, "\"a\""), (two, "\"b\"")] with
+      | none => false
+      | some m =>
+        (Op.createUpload k none true).headers.contains ("x-amz-checksum-algorithm", "SHA256")
+          && !(Op.createUpload k).headers.any (·.1 == "x-amz-checksum-algorithm")
+          && (Op.uploadPart k "u" one .empty (some "c1")).headers.contains ("x-amz-checksum-sha256", "c1")
+          && (Op.uploadPart k "u" one .empty).headers.isEmpty
+          && (Op.head k true).headers.contains ("x-amz-checksum-mode", "ENABLED")
+          && (Op.head k).headers.isEmpty
+          && m.xml ["c1", "c2"] == "<CompleteMultipartUpload xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Part><PartNumber>1</PartNumber><ETag>&quot;a&quot;</ETag><ChecksumSHA256>c1</ChecksumSHA256></Part><Part><PartNumber>2</PartNumber><ETag>&quot;b&quot;</ETag><ChecksumSHA256>c2</ChecksumSHA256></Part></CompleteMultipartUpload>"
+          && !(m.xml).contains "Checksum"),
     ("s3 answer: a listing, or what cannot be one",
       interpret .list (r 200 [] listing) == .listed expectedPage
         && interpret .list (r 200 [] "<x/>") == .unreadable) ]

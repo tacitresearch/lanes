@@ -4,12 +4,15 @@ What Lanes is compared with, and what it is not compared with and why.
 There are two kinds, kept apart:
 
 - **Pure oracles** give one input to ours and to a reference implementation and compare the
-  outputs, on generated inputs: `lake exe lanesOracle [--cases N] [--seed S] [package…]`. Each
+  outputs, on generated inputs: `lake exe lanesOracle [--cases N] [--seed S] [--shard I/N] [package…]`. Each
   package is `Tests/Oracle/<Package>.lean` (or, for a service, beside its tests, as
   `Tests/Aws/Mail.lean` and `Tests/Aws/CloudFront.lean` are), the
   reference's program is in its folder here, and its answers to the first cases are kept in the
   folder's `answers.jsonl` (or another file, when two packages share a reference), which `lake test` replays
   and `--record` rewrites. Every difference is a `known` predicate with its reason, or a failure.
+  A package is listed in one of the shards of `Tests/Oracle/All.lean`, which CI runs as jobs of
+  their own (`--shard I/N`). The shards take about equal time in CI; put a new package in the
+  shard whose CI job is shortest.
 - **Service oracles** run our client against a real or reference implementation of a service and
   check the run against our model of it with `Outside.allows`: `oracles/moto/run.sh`,
   `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the service, run `lake exe
@@ -351,13 +354,14 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Postgres/Scram.lean` | `Tests/Postgres.lean`, `Tests/PostgresTls.lean` | RFC 7677's example and libpq's recorded session; with channel binding, Python's `hashlib` and PostgreSQL 16 with TLS |
 | `Lanes/Services/Postgres/Settings.lean` | `Tests/PostgresLive.lean`, `oracles/libpq` | libpq's variables and password file: `psql` connects with the same, against PostgreSQL 16; its strings and service files through `ConnInfo.lean`'s oracle; which source wins, by hand from libpq's documentation (`Tests/PostgresSettings.lean`) |
 | `Lanes/Services/Postgres/Sql.lean` | `oracles/postgres/edges.jsonl`, `oracles/postgres/db.jsonl` | "The typed store against PostgreSQL"; a value reads back from its parameter (`Postgres.Sql.decode_param`) |
+| `Lanes/Services/Postgres/Probe.lean` | | Decisions, not a format: proved (`Listen.Probe.wake_dead`, `Listen.Probe.follow_quiet`), model-checked (`Tests/ListenProbe.lean`) and tested on PostgreSQL behind a path that dies (`Tests/PostgresListen.lean`) |
 | `Lanes/Services/Postgres/Migration.lean` | `oracles/postgres/migrations.jsonl` | It is the oracle's comparison: the SQL it builds is the store's own (`Postgres.Sql`), compared under `Lanes/Services/Postgres/Sql.lean` |
 | `Lanes/Services/Postgres/Testing.lean` | `oracles/postgres/migrations.jsonl` | The test kit that runs a migration's SQL for the oracle and an application's checks, not a client |
 | `Lanes/Services/Postgres/Table.lean` | `oracles/postgres` | The SQL of the store's operations, against PostgreSQL itself |
 | `Lanes/Services/S3.lean` | | Imports the modules below |
 | `Lanes/Services/S3/Basic.lean` | `oracles/moto`, `oracles/botocore` | Its calls signed as botocore signs, and run against moto |
-| `Lanes/Services/S3/Multipart.lean` | `oracles/moto/s3-multipart.jsonl`, `Tests/S3Upload.lean` | The flow and the calls by hand against moto (`Tests/Oracle/Service/S3Multipart.lean`), where a completed object's ETag is the one `etagOf` gives its parts, as on the fake (`Tests/S3Upload.lean`); botocore 1.44's presigned `UploadPart` recorded as a vector; the flow model-checked against `Lanes/Services/S3/MultipartModel.lean` (`Tests/Multipart.lean`). Known: moto 5.2.6 answers `500`, not `404 NoSuchUpload`, to a part or a Complete sent after an abort; an abort of an upload aborted or completed it answers `404 NoSuchUpload`, which the model takes as `gone` |
-| `Lanes/Services/S3/MultipartModel.lean` | `oracles/moto/s3-multipart.jsonl` | Parts by their size and digests, not their bytes |
+| `Lanes/Services/S3/Multipart.lean` | `oracles/moto/s3-multipart.jsonl`, `Tests/S3Upload.lean` | The flow and the calls by hand against moto (`Tests/Oracle/Service/S3Multipart.lean`), where a completed object's ETag is the one `etagOf` gives its parts, as on the fake (`Tests/S3Upload.lean`), and its SHA-256 the composite of its parts', live only (moto gives no `-N`); botocore 1.44's presigned `UploadPart` recorded as a vector; the flow model-checked against `Lanes/Services/S3/MultipartModel.lean` (`Tests/Multipart.lean`). Known: moto 5.2.6 answers `500`, not `404 NoSuchUpload`, to a part or a Complete sent after an abort; an abort of an upload aborted or completed it answers `404 NoSuchUpload`, which the model takes as `gone` |
+| `Lanes/Services/S3/MultipartModel.lean` | `oracles/moto/s3-multipart.jsonl` | Parts by their size and digests, not their bytes; a part or a Complete refused for its checksum (`BadDigest`) is a `refused` like any other |
 | `Lanes/Services/S3/Post.lean` | `oracles/moto/s3-post.jsonl`, `Tests/S3Upload.lean` | Forms posted to moto (`Tests/Oracle/Service/S3Post.lean`): moto reads the form and stores the file at its key, with its type. Known: moto 5.2.6 reads no policy, so it admits a file over the range, another key and an expired policy, which `Post.check` refuses as S3 documents; that check is AWS's documented example and botocore 1.44's `generate_presigned_post`, recorded as vectors, and the policy is proved to read back (`S3.Post.form_policy`) |
 | `Lanes/Services/S3/Testing.lean` | | A fake for tests, not a client: it checks signatures with the client's own `SigV4`, so the client is compared with moto and botocore, not with it |
 | `Lanes/Services/S3/Xml.lean` | `oracles/go/xml` | |

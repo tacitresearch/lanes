@@ -552,8 +552,9 @@ def check (inputs : List In) (reached : List (String × (State → List Out → 
         s.accepted.all (s.issued.contains ·) ]
       ++ reached.map fun (name, p) => .sometimes name fun w => p (w.state.state ()) w.state.outbox)
 
+set_option compiler.extract_closed false in
 /-- The attacker presents the victim's state, and the victim's browser the attacker's. -/
-def browsers :=
+def browsers (_ : Unit) :=
   check [.begin 0 0, .callback 0 0, .callback 1 0, .begin 1 1, .callback 0 1, .answered 0 .user,
       .answered 1 .user]
     [ ("the attacker's browser, with no ticket, is refused the victim's state", fun _ out =>
@@ -565,8 +566,9 @@ def browsers :=
       ("the victim signs in, and the edge restarts", fun s out =>
         out.contains (.accepted 0 0) && s.epoch == 1) ]
 
+set_option compiler.extract_closed false in
 /-- Two callbacks of one state, each answered in time, late, or not at all. -/
-def provider :=
+def provider (_ : Unit) :=
   check [.begin 0 0, .callback 0 0, .callback 0 0, .answered 0 .user, .answered 0 .user,
       .answered 0 .late, .answered 0 .nothing]
     [ ("two callbacks of one state have their codes at the provider at once", fun s _ =>
@@ -580,15 +582,20 @@ def provider :=
 
 end Model
 
-def modelTests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def modelTests (_ : Unit) : List (String × Bool) :=
+  let browsers := Model.browsers ()
+  let provider := Model.provider ()
   [ ("oauth model: no replay and no state from another browser, under every order and a restart",
-      Model.browsers.ok),
+      browsers.ok),
     ("oauth model: no state twice whatever the provider answers two callbacks at once, and a restart",
-      Model.provider.ok),
+      provider.ok),
     ("oauth model: the checks are not vacuous: each reaches its four witnesses",
-      Model.browsers.witnesses.length == 4 && Model.provider.witnesses.length == 4) ]
+      browsers.witnesses.length == 4 && provider.witnesses.length == 4) ]
 
-def tests : List (String × Bool) := flowTests ++ callbackTests ++ keysTests ++ claimTests ++ edgeTests ++ modelTests
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) :=
+  flowTests ++ callbackTests ++ keysTests ++ claimTests ++ edgeTests ++ modelTests ()
 
 /-! ## End to end, against the test kit's provider (`Lanes/Testing/OAuth.lean`) -/
 

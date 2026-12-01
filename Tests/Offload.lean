@@ -109,7 +109,8 @@ def explore : Nat → World → Bool × Nat
       (good && good' && (!w.stopped || w'.delivered == w.delivered) && begins w w',
         seen ||| reached w event ||| seen')
 
-def tests : List (String × Bool) :=
+set_option compiler.extract_closed false in
+def tests (_ : Unit) : List (String × Bool) :=
   let (good, seen) := explore 6 {}
   [ ("offload: over every 6 events of a core with room for 2 calls and 1 thread, with any outcome "
       ++ "or expiry for any number and a stop at any moment, the calls stay within the bound and "

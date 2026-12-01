@@ -17,7 +17,7 @@ function of it (`Memory.Held.call`, `Memory.Held.declare`). It decides nothing (
 - `new` runs the migrations it is given as their functions (`Memory.Held.migrate`).
 - `start` takes the program's tables as PostgreSQL's `start` compares them
   (`Memory.Held.declare`), and refuses a program whose calls take more ids than a block.
-- Its calls run on tasks or on loops, each core calling the same reference.
+- Its calls run by its driver on loops, or on offload threads, each core calling the same reference.
 - Its calls are numbered from a beginning drawn at random below `Memory.begin_max`, unless a test
   gives one.
 -/

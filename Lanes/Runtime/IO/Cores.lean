@@ -33,6 +33,9 @@ inductive Overflow where
   | mail (core target : Nat)
   /-- The mailboxes of `core`'s actors held `items`, more than `held_max`. -/
   | held (core items : Nat)
+  /-- `core` held as many answers lost and not yet told as its mailbox of answers holds
+  (`Http.App.actors`). -/
+  | lost (core : Nat)
   deriving DecidableEq, Repr
 
 /-- What the cores do by default past a bound: report it on standard error and end the process
@@ -45,6 +48,9 @@ def Overflow.restart (o : Overflow) : IO Unit := do
   | .held core items =>
     IO.eprintln s!"lanes: the actors of core {core} held {items} items, more than held_max; \
       restarting the process, which drops them"
+  | .lost core =>
+    IO.eprintln s!"lanes: core {core} held as many lost answers as it holds answers; \
+      restarting the process"
   IO.Process.exit 75
 
 /-- How actors run on cores. Every field has a default. -/

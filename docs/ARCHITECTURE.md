@@ -84,16 +84,37 @@ there from a peek each core reads of its own actors (`Cores.Shared.tryPeek`). A 
 PostgreSQL with several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops
 too: `Http.App.store` runs each call on an offload thread (`Http.Cores.offloaded`).
 
-An effect is a row.
+A transaction's effects leave after its commit, as jobs or broadcasts.
 
-- An effect, or work for later, is a row written by the request's transaction: a job of an
-  outbox.
-- A worker performs the job under its run, the row's id and the number of its runs that
-  succeeded, as the idempotency key.
+| Kind of thing | What it is | In Lanes |
+| --- | --- | --- |
+| Pure code | decides | an application's functions, handlers and steps |
+| Rows | what a transaction writes | jobs, feed events, keys |
+| In-memory owners | live state of one process | actors, the hub |
+| Adapters | the IO at the edge | the HTTP server, the PostgreSQL client, `LISTEN/NOTIFY`, mail and payment clients |
+
+```
+transaction ── writes, in its commit ──┬── a job ───────► jobs worker ──► outbound adapter
+                                       │                  at least once, by the row's id
+                                       │
+                                       └── a broadcast ─► fan-out numbers it in commit order
+                                                          ──► hub ──► each server's sockets
+```
+
+- A job is a row of an outbox, written by the request's transaction (`Lanes/Db/Jobs.lean`). A
+  worker performs it under its run, the row's id and the number of its runs that succeeded, as
+  the idempotency key (`Lanes/Web/IO/Jobs.lean`).
 - A key a client sends to act once is a row too (`Keys.once`).
 - So an effect is performed only for a transaction that committed, where the application's
   transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
   once", has the claim and its premise).
+- A broadcast is an event a transaction stages under an id of its own in a feed
+  (`Lanes/Db/Feed.lean`). Each instance's fan-out numbers staged events in commit order, one
+  batch a turn, and its hub pushes them to the connections that follow the feed
+  (`Lanes/Web/IO/Fanout.lean`, `Lanes/Db/Hub.lean`). PostgreSQL's `LISTEN/NOTIFY` only wakes the
+  other instances (`Lanes/Services/Postgres/IO/Listen.lean`); a client that missed events reads
+  every event after the last number it saw.
+- An actor's effects need no commit and go to the adapters at once.
 
 Invariants are proved per transaction.
 
@@ -230,7 +251,8 @@ the axiom gate that lists its theorems.
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,
   `Lanes/Semantics/{Service,Once}.lean`. Gate: `Tests/Axioms/Semantics.lean`.
 - **The checker**: `Check.system` explores every interleaving of a small instance under an
-  environment model, running the actors' own `step`. `Lanes/Check/`,
+  environment model, running the actors' own `step`. `Check.systemLive` searches the same
+  states for a fair run in which a leads-to never comes true (`Lanes/Check/Lasso.lean`). `Lanes/Check/`,
   `Lanes/Semantics/{Monitor,MonitorSound}.lean`. Gate: `Tests/Axioms/Check.lean`.
 - **The proof layer**: refinement to a spec, linearizability stated as refinement, and liveness
   over fair runs. Nothing executable imports it. `Lanes/Semantics/`. Gate:

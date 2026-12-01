@@ -455,7 +455,7 @@ def multipartTests : Async (List (String × Bool)) := do
     ("s3 fake, multipart: a Complete that took effect, every answer lost, is done by the object's ETag",
       lostDone == phase && (phase matches .done (some _))),
     ("s3 fake, multipart: a Complete never made, at a key that holds an object of the same size, is aborted and ends unknown",
-      lostNotDone == .unknown "a Complete was sent, and the object there has another ETag"),
+      lostNotDone == .unknown "a Complete was sent, and the object there is another"),
     ("s3 fake, multipart: the run is one the multipart model allows",
       (Rpc.outside runPort (Lanes.Multipart.server etag)).allows events),
     ("s3 fake, multipart: parts sent out of order and one sent again are listed with the last ETags",

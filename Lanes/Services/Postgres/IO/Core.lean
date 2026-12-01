@@ -509,7 +509,8 @@ end Core
 /-- The address DNS gives `name` now, of 4 bytes or 16, as `Address.preferred` picks it; none
 if the lookup fails or finds none. It blocks, so it runs off the loop. -/
 def lookup (name : String) : BaseIO (Option ByteArray) := do
-  match ← (Std.Async.DNS.getAddrInfo name "").block.toBaseIO with
+  let .ok task ← (Std.Async.DNS.getAddrInfo name "").asTask.toBaseIO | return none
+  match ← IO.wait task with
   | .error _ => return none
   | .ok found =>
     return (Address.preferred (· matches .v4 _) found.toList).map fun

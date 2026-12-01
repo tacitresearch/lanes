@@ -7,6 +7,8 @@ public import Lanes.Check.Complete
 public import Lanes.Check.EquivDecide
 public import Lanes.Check.Fingerprint
 public import Lanes.Check.Fuzz
+public import Lanes.Check.Lasso
+public import Lanes.Check.Live
 public import Lanes.Check.Monitor
 public import Lanes.Check.MonitorEquiv
 public import Lanes.Check.Once
