@@ -258,13 +258,13 @@ def runTests : List (String × Bool) :=
         && exitCode (Result.ofSkips (some "postgres,,all") []) == 0),
     ("kit runner: an application's own need is one its report names, and a skip for any other "
         ++ "own need fails",
-      exitCode (Result.ofSkips (some "redis") [] ["redis"]) == 0
-        && exitCode (Result.ofSkips (some "redis") [] []) == 1
-        && (Result.ofSkips (some "redis") [("live", .own "redis")] ["redis"]).map (·.status) == [.failed]
-        && (Result.ofSkips (some "all") [("live", .own "redis")] ["redis"]).map (·.status) == [.failed]
-        && (Result.ofSkips (some "go") [("live", .own "redis")] ["redis"]).map (·.status) == [.skipped]
-        && (Result.ofSkips (some "redis") [("live", .own "reddis")] ["redis"]).map (·.status) == [.failed]
-        && (Result.ofSkips none [("live", .own "redis")]).map (·.status) == [.failed]),
+      exitCode (Result.ofSkips (some "kafka") [] ["kafka"]) == 0
+        && exitCode (Result.ofSkips (some "kafka") [] []) == 1
+        && (Result.ofSkips (some "kafka") [("live", .own "kafka")] ["kafka"]).map (·.status) == [.failed]
+        && (Result.ofSkips (some "all") [("live", .own "kafka")] ["kafka"]).map (·.status) == [.failed]
+        && (Result.ofSkips (some "go") [("live", .own "kafka")] ["kafka"]).map (·.status) == [.skipped]
+        && (Result.ofSkips (some "kafka") [("live", .own "kafak")] ["kafka"]).map (·.status) == [.failed]
+        && (Result.ofSkips none [("live", .own "kafka")]).map (·.status) == [.failed]),
     ("kit runner: every need is read back from its name",
       Need.all.all fun need => Need.parse (some need.label) == ([need], [])),
     ("kit runner: the JSON gives the counts and each result with its kind and status",

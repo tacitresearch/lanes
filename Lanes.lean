@@ -43,9 +43,11 @@ public import Lanes.Db.Counts
 public import Lanes.Db.HotRows
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
+public import Lanes.Db.Leases
 public import Lanes.Db.Hub
 public import Lanes.Db.Live
 public import Lanes.Db.Feed
+public import Lanes.Db.Footprint
 public import Lanes.Db.Sequenced
 public import Lanes.Db.Memory
 public import Lanes.Db.Migration
@@ -95,6 +97,7 @@ public import Lanes.Lib.Time.Format
 public import Lanes.Lib.Trace.Context
 public import Lanes.Outside.Basic
 public import Lanes.Outside.Cache
+public import Lanes.Outside.PubSub
 public import Lanes.Outside.Clock
 public import Lanes.Outside.Effects.Basic
 public import Lanes.Outside.Effects.Email

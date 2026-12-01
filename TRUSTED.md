@@ -618,6 +618,42 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   replaces one client's promise with another's, and the client whose promise was dropped
   waits forever. So a run with such a mutant hangs and fails no test.
 
+### The Redis client's IO
+
+`Lanes/Services/Redis/IO/Client.lean`, 174 lines\
+`Lanes/Services/Redis/IO/Pool.lean`, 133 lines\
+`Lanes/Services/Redis/IO/Subscriber.lean`, 125 lines
+
+- **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
+  the connection (`Redis.Conn.step`), the pool's policy (`Pool.step`) and the subscriber
+  (`Redis.Subscriber.step`) told what happened and obeyed.
+- **Trusted:**
+  - A session is used by one task at a time: `Session.exec` sends a command and reads until its
+    reply, and nothing else reads the socket meanwhile.
+  - Connecting and authenticating have `timeout_ms`, and each command its deadline, through
+    `Async.within`. When one passes, the connection is told `broken`, the socket is closed, and
+    the reply is `unknown`. A pool's command has its call's deadline in all, waiting for a
+    connection included.
+  - A send that fails is told as a broken socket, and so is a read that fails or gives no bytes.
+  - TLS uses `Tls.Session.start`: the server's certificate must chain to the trust and be for
+    `host`. From then on every byte goes through the session.
+  - The pool numbers connections and clients from one counter, so no number is used twice (the
+    premise of `Pool.never_again`). A connection is handed back whatever its command does, and
+    a command is not sent when checking out took the whole deadline. A reply of `Pool.handler` that finds the inbox full is
+    dropped, which the model of a call allows as a lost one.
+  - The subscriber's one task reads its connection, sends on it and tells it, so its TLS and its
+    `Conn` have one thread. A read in progress is kept across the probe's sleeps, not started
+    again. It hands on what the pure subscriber answers, in order, and opens the connection
+    again after the delay it answers, until it is stopped; a stop while a connection opens
+    closes it.
+  - A connection made by `connect` that cannot have a socket, or whose connecting throws, is
+    `none`: the pool is told it failed, and the subscriber tries again.
+  - `Session.exec` drops the pushes a pooled connection holds: no command the pool sends
+    subscribes, so none comes but by a server's own choice.
+- **Not tested:** A send that fails while its read stays open; a TLS session through the pool
+  or the subscriber (the live test of TLS connects one session); the probe against a connection
+  dropped without a word (its decisions are tested pure); a socket that cannot be had.
+
 ### The PostgreSQL listener
 
 `Lanes/Services/Postgres/IO/Listen.lean`, 147 lines
@@ -1085,9 +1121,11 @@ against their RFCs' vectors and libpq's answers, not proved.
     lists, that an ETag names a part's content (an MD5, unless the bucket encrypts with KMS),
     and that a Complete sent again with the same listing is answered as the first. It is not
     tested against S3.
-  - The models `Queue`, `Cache`, `Clock.wall`, `Http.SharedCache` and `Throttle` assume
-    properties of SQS, Redis and memcached, the host's clock, RFC 9111 and a rate limit. None
-    is tested against a real system.
+  - The models `Queue`, `Clock.wall`, `Http.SharedCache` and `Throttle` assume properties of
+    SQS, the host's clock, RFC 9111 and a rate limit. None is tested against a real system.
+  - The Redis, cache and pub/sub models are checked against one `redis-server`, and one Valkey,
+    on one machine. A failover between replicas is not run: a restart from a snapshot stands in
+    for one. The cache model's leases are memcached's and are not checked against memcached.
 
 ## Trusted by tests, not by applications
 
