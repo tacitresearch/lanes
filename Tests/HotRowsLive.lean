@@ -89,12 +89,39 @@ def onStore {S : Type} [WebStore S] (store : S) (cores : Nat) (waiting_max : Nat
   server.stop.block
   return some (served, answers, count)
 
+/-- A program started with hot rows, shared by the server and a jobs worker: the worker's calls
+are one-call batches, and the server's still run in batches. -/
+def shared : IO (List (String × Bool)) := do
+  let counts ← Counts.new
+  let store : Undriven Memory.Database := { store := ← Memory.Database.new (counts := some counts) }
+  let .ok started ← (Http.startHot store program (hot 8192)).block
+    | return [("hot rows shared with a worker: the program starts", false)]
+  let server ← Http.serve (.store started asks)
+    { port := 0, cores := 2, gate := { requestTimeout_ms := 5000 } }
+  let some port := server.port | return [("hot rows shared with a worker: the port", false)]
+  let worker ← IO.asTask (prio := .dedicated) do
+    let mut committed := 0
+    for _ in [0:20] do
+      if (← (started.calls.call .add).block) matches .committed _ then committed := committed + 1
+    return committed
+  let answers ← burst port 16 20
+  let byWorker ← IO.ofExcept (← IO.wait worker)
+  let count ← get port "count"
+  server.stop.block
+  let calls := ((← counts.read).get "all").calls
+  return [("hot rows shared with a jobs worker: its 20 calls commit beside 320 requests, each with "
+      ++ "its own count, and the requests run in fewer calls of the store",
+    byWorker == 20 && answers.all (·.1 == 200)
+      && (answers.map (·.2)).eraseDups.length == answers.length
+      && count == (200, s!"{answers.length + byWorker}") && decide (calls < 320 + 20))]
+
 def live : IO (List (String × Bool)) := do
   let memory ← onStore (← Memory.Database.new) 2
   let undriven ← onStore ({ store := ← Memory.Database.new } : Undriven Memory.Database) 2
   let (held, heldAnswers) ← onHolding 8192
   let (_, refusedAnswers) ← onHolding 0
-  let here := [
+  let sharing ← shared
+  let here := sharing ++ [
     ("hot rows on two loops in memory: 320 requests at once for one row each commit with their own count",
       match memory with
       | some (served, answers, count) => served == (2, false) && allApart answers count
