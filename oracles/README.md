@@ -401,8 +401,14 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
   them; then some are cut short, at an event or within one, some ended by an `error` event, and
   some written with CRLF. A stream the SDK raises on, other than by its `error` event, is one
   ours finds malformed.
+- Each block is summarised by its type's fields: text with its count of citations, a tool's and
+  a server tool's use with their input.
 - Known: in a stream cut inside a tool's input, the SDK parses the JSON so far, and ours keeps
-  the input the block started with.
+  the input the block started with. A stopped input that does not read as JSON, as one cut at
+  `max_tokens`, the SDK parses as far as it can, and ours keeps as the string that came.
+- Known: the SDK passes over a delta its block does not take, which ours finds malformed; the
+  generator writes one in a block in nineteen. The SDK fails on a `message_delta` without
+  `usage`, as the API's documentation shows one, and ours keeps the counts.
 - Known: the SDK's types name the blocks and stop reasons of its release, and want `type` to be
   `message` and `role` to be `assistant`. Ours keeps a block of another type, reads any stop
   reason, and reads neither `type` nor `role`, so it reads a reply the SDK refuses. These are

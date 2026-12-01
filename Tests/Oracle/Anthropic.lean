@@ -31,8 +31,13 @@ def opt {α : Type} (f : α → Json) : Option α → Json
   | some a => f a
   | none => .null
 
+def citationCount (j : Json) : Nat :=
+  match j with
+  | .arr cs => cs.size
+  | _ => 0
+
 def blockSummary : Block → Json
-  | .text t => .arr #[.str "text", .str t]
+  | .text t => .arr #[.str "text", .str t, (0 : Nat)]
   | .tool_use id name input => .arr #[.str "tool_use", .str id, .str name, input]
   | .tool_result .. => .arr #[.str "tool_result"]
   | .thinking t s => .arr #[.str "thinking", .str t, .str s]
@@ -40,7 +45,8 @@ def blockSummary : Block → Json
   | .other raw _ =>
     let f (k : String) := raw.getObjValD k
     match f "type" with
-    | "text" => .arr #["text", f "text"]
+    | "text" => .arr #["text", f "text", (citationCount (f "citations") : Json)]
+    | "server_tool_use" => .arr #["server_tool_use", f "id", f "name", f "input"]
     | "tool_use" => .arr #["tool_use", f "id", f "name", f "input"]
     | "thinking" => .arr #["thinking", f "thinking", f "signature"]
     | "redacted_thinking" => .arr #["redacted_thinking", f "data"]
@@ -214,8 +220,9 @@ def genBlockEvents (i : Nat) : Gen (List Json) := do
     if ← Gen.chance 15 then return []
     let ps ← pieces 6 input.compress.toList
     let ps := if ← Gen.chance 20 then "" :: ps else ps
+    let ps := if ps.length > 1 && (← Gen.chance 10) then ps.dropLast else ps
     return ps.map fun p => delta i (Json.mkObj [("type", "input_json_delta"), ("partial_json", .str p)])
-  match ← Gen.below 7 with
+  match (← Gen.below 19) / 3 with
   | 0 | 1 =>
     let ds ← textDeltas "text_delta" "text" (← Gen.pick texts)
     let cite := if ← Gen.chance 10 then [delta i (Json.mkObj [("type", "citations_delta"),
@@ -257,8 +264,9 @@ def genStream : Gen (List Json) := do
     Json.mkObj [("output_tokens", (89 : Nat)), ("input_tokens", (10682 : Nat)),
       ("cache_creation_input_tokens", (0 : Nat)), ("cache_read_input_tokens", (7 : Nat))],
     Json.mkObj [("output_tokens", (3 : Nat)), ("cache_read_input_tokens", .null)]]
-  let md := ev "message_delta" [("delta", Json.mkObj [("stop_reason", ← Gen.pick stopReasons),
-    ("stop_sequence", ← Gen.pick [.null, .str "\n\nHuman:"])]), ("usage", finalUsage)]
+  let usage := if ← Gen.chance 5 then [] else [("usage", finalUsage)]
+  let md := ev "message_delta" ([("delta", Json.mkObj [("stop_reason", ← Gen.pick stopReasons),
+    ("stop_sequence", ← Gen.pick [.null, .str "\n\nHuman:"])])] ++ usage)
   withPings ([ev "message_start" [("message", message)]] ++ blocks.flatten ++ [md, ev "message_stop" []])
 
 def sse (crlf : Bool) (events : List Json) : String :=
@@ -340,7 +348,7 @@ def openInput (c : Case) : Bool :=
     match evs.dropWhile (fun | .message_start _ => false | _ => true) with
     | .message_start r :: rest =>
       (lastFold { reply := r } rest).any fun f =>
-        f.blocks.any fun | .input _ json => !json.isEmpty | .whole _ => false
+        f.blocks.any fun | .input _ json => !json.isEmpty | _ => false
     | _ => false
 
 /-- What ours reads and the SDK in strict mode refuses: a count written `25.0` or `1e2`. -/
@@ -348,6 +356,26 @@ def decimal (c : Case) : Bool :=
   (String.fromUTF8? c.input).any fun t =>
     ["\"input_tokens\":25.0", "\"input_tokens\":1e2"].any fun d => (t.splitOn d).length > 1
 
+
+def streamEvents (c : Case) : List StreamEvent :=
+  ((String.fromUTF8? c.input).bind fun body => (events body).toOption).getD []
+
+/-- Whether ours read a tool's input that does not read as JSON, which it keeps as a string. -/
+def stringInput (c : Case) : Bool :=
+  match streamAnswer c with
+  | some j => ((j.getObjValD "reply").getObjValD "blocks").getArr?.toOption.any fun bs =>
+      bs.any fun b => match b with
+        | .arr #[.str "tool_use", _, _, .str _] => true
+        | .arr #[.str "server_tool_use", _, _, .str _] => true
+        | _ => false
+  | none => false
+
+/-- Whether a stream has a text delta to a thinking block, as the generator writes one. -/
+def wrongDelta (c : Case) : Bool :=
+  (String.fromUTF8? c.input).any fun t => (t.splitOn "\"text\":\"x\",\"type\":\"text_delta\"").length > 1
+
+def noUsage (c : Case) : Bool :=
+  (streamEvents c).any fun | .message_delta _ _ none => true | _ => false
 
 def package : Package where
   name := "anthropic"
@@ -361,6 +389,12 @@ def package : Package where
     if c.op == "stream" then
       if openInput c then
         some "a stream cut inside a tool's input: the SDK parses the JSON so far, and ours keeps the input the block started with"
+      else if stringInput c then
+        some "a tool's input that does not read as JSON, as at max_tokens: the SDK parses what it can, and ours keeps the string"
+      else if wrongDelta c && (answer c).isNone && reference.isSome then
+        some "a delta its block does not take: the SDK passes over it, and ours finds the stream malformed"
+      else if noUsage c && reference.isNone && (answer c).isSome then
+        some "a message_delta without usage, as the API's documentation shows one: the SDK fails on it, and ours keeps the counts"
       else none
     else
     (parsed c).bind fun j =>

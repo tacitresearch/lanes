@@ -31,7 +31,8 @@ inductive Delta where
   | input_json (partial_json : String)
   | thinking (thinking : String)
   | signature (signature : String)
-  /-- A delta of another type, such as `citations_delta`: passed over. -/
+  | citations (citation : Json)
+  /-- A delta of a type this file does not name: passed over. -/
   | other (type : String)
   deriving DecidableEq, Repr
 
@@ -48,7 +49,7 @@ inductive StreamEvent where
   | content_block_start (index : Nat) (block : Block)
   | content_block_delta (index : Nat) (delta : Delta)
   | content_block_stop (index : Nat)
-  | message_delta (stop_reason stop_sequence : Option String) (usage : DeltaUsage)
+  | message_delta (stop_reason stop_sequence : Option String) (usage : Option DeltaUsage)
   | message_stop
   | ping
   | error (type message : String)
@@ -71,6 +72,7 @@ def delta (j : Json) : Except String Delta := do
   | "input_json_delta" => return .input_json (← str j "partial_json")
   | "thinking_delta" => return .thinking (← str j "thinking")
   | "signature_delta" => return .signature (← str j "signature")
+  | "citations_delta" => return .citations (j.getObjValD "citation")
   | t => return .other t
 
 def usage (j : Json) : Except String DeltaUsage := do
@@ -88,8 +90,9 @@ def read (j : Json) : Except String StreamEvent := do
   | "content_block_stop" => return .content_block_stop (← nat j "index")
   | "message_delta" =>
     let d := j.getObjValD "delta"
+    let u := j.getObjValD "usage"
     return .message_delta (← optStr d "stop_reason") (← optStr d "stop_sequence")
-      (← usage (j.getObjValD "usage"))
+      (← if u == .null then pure none else some <$> usage u)
   | "message_stop" => return .message_stop
   | "ping" => return .ping
   | "error" =>
@@ -99,28 +102,35 @@ def read (j : Json) : Except String StreamEvent := do
 
 end StreamEvent
 
-/-- The events of a stream's body. CRLF and CR end a line as LF does. -/
+/-- The events of a stream's body. CRLF and CR end a line as LF does, and an event named `ping`
+is one whatever its data. -/
 def events (body : String) : Except String (List StreamEvent) :=
-  (Http.Sse.parse (Http.Sse.Event.lf body.toList)).mapM fun e => Json.parse e.data >>= StreamEvent.read
+  (Http.Sse.parse (Http.Sse.Event.lf body.toList)).mapM fun e =>
+    if e.event == some "ping" then .ok .ping else Json.parse e.data >>= StreamEvent.read
 
-/-- A block as it is being read: whole, or the start of one whose input comes in pieces of JSON. -/
+/-- A block as it is being read: started, its input coming in pieces of JSON, or stopped. -/
 inductive Building where
-  | whole (block : Block)
+  | reading (block : Block)
   | input (start : Block) (json : String)
+  | done (block : Block)
   deriving DecidableEq, Repr
 
 /-- What a block is, cut where it is: an input not yet whole is the start's. -/
 def Building.sofar : Building → Block
-  | .whole b => b
+  | .reading b => b
   | .input b _ => b
+  | .done b => b
+
+def setField (j : Json) (key : String) (v : Json) : Json :=
+  match j with
+  | .obj fields => Json.mkObj (fields.toList.filter (·.1 != key) ++ [(key, v)])
+  | j => j
 
 /-- A block whose input is `input`: a tool's use, or a block of another type that has one. -/
 def withInput (b : Block) (input : Json) : Except String Block :=
   match b with
   | .tool_use id name _ => .ok (.tool_use id name input)
-  | .other raw _ => match raw with
-    | .obj fields => fromJson? (Json.mkObj (fields.toList.filter (·.1 != "input") ++ [("input", input)]))
-    | _ => .error "a block that is not an object"
+  | .other raw _ => fromJson? (setField raw "input" input)
   | _ => .error "an input for a block that takes none"
 
 /-- Whether a block's input comes as `input_json_delta`: a tool's use or a server tool's. -/
@@ -129,19 +139,49 @@ def takesInput : Block → Bool
   | .other raw _ => ["tool_use", "server_tool_use"].contains ((raw.getObjValD "type").getStr?.toOption.getD "")
   | _ => false
 
-def Building.apply (b : Building) (d : Delta) : Building :=
-  match b, d with
-  | .whole (.text t), .text more => .whole (.text (t ++ more))
-  | .whole (.thinking t s), .thinking more => .whole (.thinking (t ++ more) s)
-  | .whole (.thinking t _), .signature s => .whole (.thinking t s)
-  | .whole start, .input_json piece => if takesInput start then .input start piece else b
-  | .input start json, .input_json piece => .input start (json ++ piece)
-  | b, _ => b
+/-- A delta to a block kept whole, by its type: text, a citation or thinking added to it. -/
+def applyRaw (raw : Json) (d : Delta) : Except String Block :=
+  let field (k : String) := (raw.getObjValD k).getStr?.toOption.getD ""
+  match (raw.getObjValD "type").getStr?.toOption.getD "", d with
+  | "text", .text more => fromJson? (setField raw "text" (.str (field "text" ++ more)))
+  | "text", .citations c =>
+    let cs := match raw.getObjValD "citations" with
+      | .arr cs => cs
+      | _ => #[]
+    fromJson? (setField raw "citations" (.arr (cs.push c)))
+  | "thinking", .thinking more => fromJson? (setField raw "thinking" (.str (field "thinking" ++ more)))
+  | "thinking", .signature sig => fromJson? (setField raw "signature" (.str sig))
+  | t, _ => .error s!"a delta a block of type {t.quote} does not take"
 
-def Building.stop : Building → Except String Block
-  | .whole b => .ok b
+def Building.apply (b : Building) (d : Delta) : Except String Building :=
+  match b, d with
+  | .done _, _ => .error "a delta after its block's stop"
+  | b, .other _ => .ok b
+  | .reading (.text t), .text more => .ok (.reading (.text (t ++ more)))
+  | .reading (.text t), .citations c =>
+    .reading <$> fromJson? (Json.mkObj [("type", "text"), ("text", .str t), ("citations", .arr #[c])])
+  | .reading (.thinking t s), .thinking more => .ok (.reading (.thinking (t ++ more) s))
+  | .reading (.thinking t _), .signature s => .ok (.reading (.thinking t s))
+  | .reading start, .input_json piece =>
+    if takesInput start then .ok (.input start piece) else .error "an input for a block that takes none"
+  | .reading (.other raw _), d => .reading <$> applyRaw raw d
+  | .input start json, .input_json piece => .ok (.input start (json ++ piece))
+  | _, _ => .error "a delta its block does not take"
+
+/-- The block at its stop. An input whose JSON does not read, as one cut at `max_tokens`, is
+kept as the string that came. -/
+def Building.stop : Building → Except String Building
+  | .done _ => .error "a block stopped twice"
+  | .reading b => .ok (.done b)
   | .input start json =>
-    if json.isEmpty then .ok start else Json.parse json >>= withInput start
+    if json.isEmpty then .ok (.done start)
+    else .done <$> match Json.parse json with
+      | .ok j => withInput start j
+      | .error _ => withInput start (.str json)
+
+def Building.stopped : Building → Except String Block
+  | .done b => .ok b
+  | _ => .error "a block not stopped at message_stop"
 
 inductive Outcome where
   | stopped (reply : Reply)
@@ -167,21 +207,23 @@ def Fold.at (f : Fold) (index : Nat) (change : Building → Except String Buildi
 def Fold.step (f : Fold) : StreamEvent → Except String (Fold ⊕ Outcome)
   | .message_start _ => .error "a second message_start"
   | .content_block_start index block =>
-    if index = f.blocks.size then .ok (.inl { f with blocks := f.blocks.push (.whole block) })
-    else .error s!"block {index} started where block {f.blocks.size} was due"
-  | .content_block_delta index d => .inl <$> f.at index fun b => .ok (b.apply d)
-  | .content_block_stop index => .inl <$> f.at index fun b => .whole <$> b.stop
+    if index = f.blocks.size ∧ f.blocks.all (fun | .done _ => true | _ => false) then
+      .ok (.inl { f with blocks := f.blocks.push (.reading block) })
+    else .error s!"block {index} started where block {f.blocks.size} was due, the others stopped"
+  | .content_block_delta index d => .inl <$> f.at index fun b => b.apply d
+  | .content_block_stop index => .inl <$> f.at index Building.stop
   | .message_delta stop_reason stop_sequence u =>
     let usage := f.reply.usage
-    .ok (.inl { f with reply := { f.reply with
-      stop_reason, stop_sequence
-      usage := { usage with
-        output_tokens := u.output_tokens
-        input_tokens := u.input_tokens.getD usage.input_tokens
-        cache_creation_input_tokens := u.cache_creation_input_tokens.or usage.cache_creation_input_tokens
-        cache_read_input_tokens := u.cache_read_input_tokens.or usage.cache_read_input_tokens } } })
+    let usage := match u with
+      | some u => { usage with
+          output_tokens := u.output_tokens
+          input_tokens := u.input_tokens.getD usage.input_tokens
+          cache_creation_input_tokens := u.cache_creation_input_tokens.or usage.cache_creation_input_tokens
+          cache_read_input_tokens := u.cache_read_input_tokens.or usage.cache_read_input_tokens }
+      | none => usage
+    .ok (.inl { f with reply := { f.reply with stop_reason, stop_sequence, usage } })
   | .message_stop => do
-    let content ← f.blocks.toList.mapM Building.stop
+    let content ← f.blocks.toList.mapM Building.stopped
     return .inr (.stopped { f.reply with content })
   | .ping => .ok (.inl f)
   | .error type message => .ok (.inr (.failed type message))
@@ -211,10 +253,10 @@ theorem Fold.step_stopped {f : Fold} {e : StreamEvent} {r : Reply} (h : f.step e
     simp only [Fold.step] at h; split at h <;> cases h
   | content_block_delta i d =>
     simp only [Fold.step] at h
-    cases hx : f.at i (fun b => .ok (b.apply d)) <;> rw [hx] at h <;> cases h
+    cases hx : f.at i (fun b => b.apply d) <;> rw [hx] at h <;> cases h
   | content_block_stop i =>
     simp only [Fold.step] at h
-    cases hx : f.at i (fun b => .whole <$> b.stop) <;> rw [hx] at h <;> cases h
+    cases hx : f.at i Building.stop <;> rw [hx] at h <;> cases h
   | _ => simp [Fold.step] at h
 
 theorem Fold.run_stopped {r : Reply} : ∀ {f : Fold} {evs : List StreamEvent},

@@ -244,8 +244,10 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A reply is read as Anthropic's Python SDK reads it in strict mode, on generated bodies, but that ours also reads a block or a stop reason of a type the SDK's release does not name, a missing or other `type` or `role`, and a count written `25.0` or `1e2`, and refuses a negative count. tested: `Tests/Oracle/Anthropic.lean`
 - limit: A request writes the user's and the assistant's messages, with text, a tool's use and a tool's result as text. No system message in a conversation, image, document or tool's result as blocks is written.
 - A request as ours writes it is taken by the SDK's request type in strict mode, on generated requests. tested: `Tests/Oracle/Anthropic.lean`
-- A streamed reply is read as a whole reply only when `message_stop` came; a stream cut short is read as cut, and one ended by an `error` event as failed. proved: `Lanes.Anthropic.fold_stopped`. tested: `Tests/Anthropic.lean`
-- A stream's events fold into the reply Anthropic's Python SDK accumulates from them, on generated streams, but that the SDK reads a cut stream as a reply and parses a tool's input cut short. tested: `Tests/Oracle/Anthropic.lean`
+- A streamed reply is read as a whole reply only when `message_stop` came. proved: `Lanes.Anthropic.fold_stopped`
+- A stream cut short is read as cut with the reply so far, one ended by an `error` event as failed, and one out of order as malformed. tested: `Tests/Anthropic.lean`
+- A stream's events fold into the reply Anthropic's Python SDK accumulates from them, on generated streams, but where a stream is cut inside a tool's input or its input does not read as JSON (the SDK parses what it can, and ours keeps the start's input or the string), a delta goes to a block that does not take it (the SDK passes over it), and a `message_delta` has no `usage` (the SDK fails). tested: `Tests/Oracle/Anthropic.lean`
+- limit: The fold reads a whole body, so a reply's tokens are not shown as they arrive.
 - limit: Nothing of Anthropic is run against the API, and no reply is recorded from it.
 
 ## Stripe
