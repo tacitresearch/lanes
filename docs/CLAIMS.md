@@ -230,6 +230,12 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: SQS's calls (`Aws.Sqs`) are data, with no handler.
 - limit: Nothing of AWS is run against AWS: SES and SQS run against moto, CloudFront is compared with botocore, and the metadata service is a fake.
 
+## Anthropic
+
+- A request to the Messages API reads back as it was written, and so does a reply. proved: `Lanes.Anthropic.Request.fromJson?_toJson`, `Lanes.Anthropic.Reply.fromJson?_toJson`. tested: `Tests/Anthropic.lean`
+- A reply is read as Anthropic's Python SDK reads it, on generated bodies, but where the SDK's types refuse a block or a stop reason its release does not name; a block of a type ours does not name is written back as it came. proved: `Lanes.Anthropic.Block.toJson_other`. tested: `Tests/Oracle/Anthropic.lean`
+- limit: Nothing of Anthropic is run against the API, and no reply is recorded from it.
+
 ## Stripe
 
 - The request that makes a payment is a form that reads back as exactly the payment's fields, under the idempotency key given; it is the request Stripe's Python library sends, and one stripe-mock's validator takes. proved: `Lanes.Stripe.call_form`, `Lanes.Stripe.call_key`. tested: `Tests/Oracle/Stripe.lean`, `oracles/stripe/stripe-mock.jsonl`

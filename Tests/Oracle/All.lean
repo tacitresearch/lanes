@@ -32,6 +32,7 @@ import Tests.Oracle.RateLimit
 import Tests.Oracle.SigV4
 import Tests.Oracle.Sniff
 import Tests.Oracle.Stripe
+import Tests.Oracle.Anthropic
 import Tests.Oracle.Time
 import Tests.Oracle.Url
 import Tests.Oracle.Utf16
@@ -50,7 +51,7 @@ namespace Tests.Oracle
 def shards : List (List Package) :=
   [[Jose.package, Json.package, WebSocket.package, Cbor.package, RateLimit.package, Url.package,
       Base64.package, Xml.package, Utf16.package],
-    [Message.package, Precis.points],
+    [Message.package, Precis.points, Anthropic.package],
     [Metrics.package, Checks.CloudFront.package, Libpq.package, Float.package, Multipart.package,
       GeneralCategory.package, MediaType.package, Sniff.package, Time.package, Ip.package],
     [SigV4.package, Compress.package, Stripe.package, NameAddr.Forms.package, Der.package, Cookie.package,

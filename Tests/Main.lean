@@ -125,6 +125,7 @@ import Tests.Oidc.Google
 import Tests.Oidc.GitHub
 import Tests.Smtp
 import Tests.Stripe
+import Tests.Anthropic
 
 /-!
 The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
@@ -223,7 +224,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Queue.tests ++ Tests.Reduce.tests ++ Tests.Cache.tests ++ Tests.WallClock.tests ++ Tests.Throttle.tests
     ++ Tests.SharedCache.tests ++ Tests.PublicSuffix.tests
     ++ Checks.tests () ++ Checks.Google.tests ++ Checks.GitHub.tests
-    ++ Tests.Restart.tests ++ Tests.Smtp.tests ++ Tests.Stripe.tests
+    ++ Tests.Restart.tests ++ Tests.Smtp.tests ++ Tests.Stripe.tests ++ Tests.Anthropic.tests
 
 def main (args : List String) : IO UInt32 := do
   let json := Lanes.Testing.wantsJson args

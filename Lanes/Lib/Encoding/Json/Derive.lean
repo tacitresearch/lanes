@@ -145,4 +145,103 @@ def Codec.ofAlts {α : Type} (c : Alts α) : Codec α where
     simp only [untag_tag, List.elem_eq_mem, c.tag_mem a, decide_true, ↓reduceIte, c.read_write]
   toJson_ne_null a := by unfold tag; split <;> nofun
 
+/-- An object's fields after a field `key` that holds `tag`, which reading passes over. -/
+def Fields.tagged {α : Type} (key tag : String) (c : Fields α) : Fields α where
+  keys := key :: c.keys
+  write a := (key, .str tag) :: c.write a
+  keys_write a := by simp [c.keys_write]
+  read := c.read
+  read_write a look h := c.read_write a look fun p hp => h p (List.mem_cons_of_mem _ hp)
+
+/-- The constructors of an inductive type written as objects that name their constructor in the
+field `key`, as `{"type": "text", "text": "…"}`. -/
+structure Typed (α : Type) where
+  key : String
+  alts : Alts α
+  key_tag : ∀ a, (alts.write a).2.getObjValD key = .str (alts.write a).1
+  ne_null : ∀ a, (alts.write a).2 ≠ .null
+
+namespace Typed
+
+variable {α β : Type}
+
+/-- A constructor named `tag` in the field `key`, its arguments the object's other fields. -/
+def ctor (key tag : String) (c : Fields α) (h : (key :: c.keys).Nodup) : Typed α where
+  key := key
+  alts := Alts.ctor tag (c.tagged key tag) h
+  key_tag a := (c.tagged key tag).getObjValD_object h a (key, .str tag) (List.mem_cons_self ..)
+  ne_null a := (c.tagged key tag).object_ne_null a
+
+def sum (a : Typed α) (b : Typed β) (hk : b.key = a.key)
+    (h : (a.alts.tags.all fun t => !b.alts.tags.contains t) = true) : Typed (α ⊕ β) where
+  key := a.key
+  alts := a.alts.sum b.alts h
+  key_tag
+    | .inl x => a.key_tag x
+    | .inr y => hk ▸ b.key_tag y
+  ne_null
+    | .inl x => a.ne_null x
+    | .inr y => b.ne_null y
+
+def map (c : Typed β) (to : α → β) (back : β → α) (h : ∀ a, back (to a) = a) : Typed α where
+  key := c.key
+  alts := c.alts.map to back h
+  key_tag a := c.key_tag (to a)
+  ne_null a := c.ne_null (to a)
+
+/-- Whether `j` is an object whose `key` is a string that names none of the constructors. -/
+def other (c : Typed α) (j : Json) : Bool :=
+  match j.getObjValD c.key with
+  | .str t => !c.alts.tags.contains t
+  | _ => false
+
+/-- The constructor `j` names in `key`, read from its other fields. -/
+def read (c : Typed α) (j : Json) : Except String α :=
+  match j.getObjValD c.key with
+  | .str t => if c.alts.tags.contains t then c.alts.read t j else .error s!"no type is named {t.quote}"
+  | _ => .error s!"expected an object with a string {c.key.quote}, got '{j}'"
+
+theorem read_write (c : Typed α) (a : α) : c.read (c.alts.write a).2 = .ok a := by
+  unfold read
+  rw [c.key_tag a]
+  simp only [List.elem_eq_mem, c.alts.tag_mem a, decide_true, ↓reduceIte, c.alts.read_write]
+
+end Typed
+
+/-- An inductive type, written as objects that name their constructor in a field. -/
+def Codec.typed {α : Type} (c : Typed α) : Codec α where
+  toJson a := (c.alts.write a).2
+  fromJson? := c.read
+  fromJson?_toJson := c.read_write
+  toJson_ne_null := c.ne_null
+
+/-- An inductive type written as `Codec.typed` writes it, or an object of a type it does not
+name, kept as it is: what a service sends that is newer than its reader. -/
+def Codec.typedOr {α : Type} (c : Typed α) : Codec (α ⊕ {j : Json // c.other j}) where
+  toJson
+    | .inl a => (c.alts.write a).2
+    | .inr j => j.val
+  fromJson? j :=
+    if h : c.other j then .ok (.inr ⟨j, h⟩) else .inl <$> c.read j
+  fromJson?_toJson
+    | .inl a => by
+      have : c.other (c.alts.write a).2 = false := by
+        simp [Typed.other, c.key_tag a, c.alts.tag_mem a]
+      simp [this, c.read_write]; rfl
+    | .inr ⟨j, h⟩ => by simp [h]
+  toJson_ne_null
+    | .inl a => c.ne_null a
+    | .inr ⟨j, h⟩ => by
+      intro hj
+      subst hj
+      simp [Typed.other, getObjValD, getObjVal?] at h
+
+/-- A type written as another. -/
+def Codec.map {α β : Type} (c : Codec β) (to : α → β) (back : β → α) (h : ∀ a, back (to a) = a) :
+    Codec α where
+  toJson a := c.toJson (to a)
+  fromJson? j := back <$> c.fromJson? j
+  fromJson?_toJson a := by rw [c.fromJson?_toJson]; simp [Functor.map, Except.map, h]
+  toJson_ne_null a := c.toJson_ne_null (to a)
+
 end Lanes.Json
