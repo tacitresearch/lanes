@@ -67,10 +67,11 @@ def live : IO (List (String × Bool)) := do
   discard <| fo.connect 5 8
   let live5 ← within 3000 do return (← got 5).contains 9
   discard <| fo.connect 9 8
-  let thrown ← within 3000 do return (← closed.get).contains 5
+  let thrown ← within 3000 do return [0, 1, 2, 5].all (← closed.get).contains
   discard <| fo.connect 6 9
   discard <| (calls.call (.inl "j")).block
   let afterThrow ← within 3000 do return (← got 6) == [10]
+  let forgotten := !(← got 0).contains 10 && (← got 5) == [9]
   IO.sleep 300
   let before ← reads.get
   IO.sleep 1000
@@ -79,14 +80,14 @@ def live : IO (List (String × Bool)) := do
   return [
     ("fanout: events written reach every connection in order, woken by the store's hint before "
       ++ "the timer", woken.isSome),
-    (s!"fanout: its head is the last sequence its hub read ({headBefore} before three events, {headAfter} once delivered)",
+    (s!"fanout: its head is 0 with nothing written, and the last sequence its hub read once three events are delivered ({headBefore}, {headAfter})",
       headBefore == 0 && headAfter == 3),
     ("fanout: a connection behind is given what it lacks from the rows, then the rest",
       caught.isSome),
     ("fanout: a connection whose transport takes nothing is closed past queue_max", slow.isSome),
     ("fanout: a client more than replay_max behind is told to start again", far.isSome),
     ("fanout: a delivery that throws closes every connection, and the hub serves again from empty",
-      live5.isSome && thrown.isSome && afterThrow.isSome),
+      live5.isSome && thrown.isSome && afterThrow.isSome && forgotten),
     (s!"fanout: with nothing written the hub reads only at its timer ({idle} reads in a second)",
       idle ≤ 2) ]
 
