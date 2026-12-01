@@ -233,6 +233,59 @@ cd bench && RUNS=5 REQUESTS=32000 CPUS=0-3 WORKERS=4 ./mixed.sh
 
 No run of it is recorded here. The warm runner is the machine to quote.
 
+## Messages between cores
+
+`benchCores` (`CoresRing.lean`) runs `Cores.Runtime` without IO.
+
+- `ring 1000 1000 1000 C [spin_us]`: 1,000 actors in a ring on `C` cores, actor `i` on core
+  `i * C / 1000`, 1,000 tokens passed 1,000 hops each. It prints the time per message.
+- `pingpong 100000 [spin_us]`: two actors on two cores pass one token back and forth.
+- `idle 3000 2 [spin_us] [gap_ms]`: two cores for 3 s, given a token every `gap_ms`, or none for
+  `0`. It prints the CPU time the process spent, read from `/proc/self/stat` in ticks of 10 ms
+  (Linux's usual `CLK_TCK` of 100).
+
+```bash
+cd bench && lake build benchCores
+for c in 1 2 4; do taskset -c 0-$((c-1)) .lake/build/bin/benchCores ring 1000 1000 1000 $c; done
+taskset -c 0-1 .lake/build/bin/benchCores pingpong 100000 20
+.lake/build/bin/benchCores idle 3000 2 20 1
+```
+
+### A core's thread touches no object the cores share on each message
+
+The numbers below are from a 4-vCPU cloud container, medians of three to five runs, the runs
+spreading by up to 30%. They show the shape, not results to quote.
+
+| ring, 1,000 actors | 1 core | 2 cores | 4 cores |
+| --- | ---: | ---: | ---: |
+| before | 690 ns | 1,760 ns | 2,050 ns |
+| after | 470 ns | 230 ns | 190 ns |
+
+- Before, every message called the placement closure about seven times and the system's actor
+  closure twice. Those closures are reached by every core, so each call counted a reference
+  atomically on one cache line that moved between cores, and four cores ran 3 times slower than
+  one.
+- Each core now keeps a memo of 1,024 buckets of actor records and of homes (`Lanes.Memo`),
+  made on its own thread, and its loops are recursive functions with the host borrowed, which
+  capture no shared object in a closure.
+- This holds while the `Signature`, the `Hashable` instance of its ids and what an actor record
+  captures are closed constants, as in the bench. One built at run time is counted on each
+  message again.
+- A core with more actors than buckets, or with ids whose hashes collide, misses its memo and
+  calls the shared closures as before.
+
+### Spinning 20 µs before sleeping cuts a message to an idle core from 19 µs to 3.5 µs
+
+| `spin_us` | 0 | 5 | 20 | 50 | 100 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| ping-pong, a message | 19.1 µs | 7 to 17 µs | 3.6 µs | 3.9 µs | 3.4 µs |
+| CPU, idle 3 s | 0 ms | 0 ms | 0 ms | 0 ms | |
+| CPU, a token a millisecond for 3 s | 280 ms | 310 ms | 490 ms | 650 ms | |
+
+- A core spins only after a turn, so cores with no work cost nothing.
+- A core woken often for little work spends up to `spin_us` a wake: 20 µs costs 7% of a core at
+  a thousand wakes a second. `Cores.Config.spin_us` is 20 by default, and `0` turns it off.
+
 ## Results
 
 The warm machine is a c7a.16xlarge (64 vCPUs). Each result is three runs of 10 s after a 1 s

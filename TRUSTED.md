@@ -77,7 +77,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on cores
 
-`Lanes/Runtime/IO/Cores.lean`, 575 lines
+`Lanes/Runtime/IO/Cores.lean`, 628 lines
 
 - **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
   core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
@@ -87,6 +87,12 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     `Sched.Slot.boot` before any core runs, a drain of the whole inbox, a step by
     `Sched.Slot.take` and `Sched.Slot.put`, each message to another core posted before the core
     steps again, and a timer rung only while its actor has it pending.
+  - A core asks its own memos (`Lanes.Memo`) for an actor's record and for the core of a
+    message's receiver, so that it calls no closure the cores share on each message. That leaves
+    no shared count touched only while the system's `Signature` and its `Hashable` instance are
+    closed constants, which Lean never counts. A memo's
+    entry is `f`'s value by its type; trusted is only that the step taken is `Sched.Job.runBy`
+    with the actor record its memo gives, and `Sched.Slot.takeWith` its initial state.
   - A step that sends to another core holds the process's lock shared from its write-back to
     its last post, and a step that stops holds it alone and drains its core's inbox first, so
     `Model.Clear` holds when it commits. What that drain pushes between `take` and `put`
@@ -1048,9 +1054,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The C
 
-`native/lanes.c`, 228 lines\
+`native/lanes.c`, 252 lines\
 `Lanes/Lib/Crypto/Native.lean`, 76 lines\
-`Lanes/Runtime/IO/Park.lean`, 59 lines\
+`Lanes/Runtime/IO/Park.lean`, 60 lines\
 `Lanes/Outside/IO/FileSystem.lean`, 102 lines
 
 - **Does:** The C binds what Lean cannot express or check: `fsync`, a write at an offset and a
@@ -1070,7 +1076,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - `writeAt` never creates the file. It writes every byte or returns the error, some bytes
     perhaps written.
   - A parker returns once `unpark` has been called since it last returned, or its time is up,
-    or earlier.
+    or earlier. Asked to spin, it polls for the `unpark` for at most that many microseconds
+    before it sleeps.
   - `randomBytes` never returns fewer bytes than asked. It throws on a request of more than
     `INT_MAX` bytes, or when the generator cannot be seeded.
 - **Not tested:** That an `fsync` reaches the disk. Only a loss of power would show it.
