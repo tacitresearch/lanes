@@ -30,8 +30,9 @@ structure Options where
   /-- Each tick waits `tick_ms` and up to `jitter_ms` more. -/
   tick_ms : Nat := 50
   jitter_ms : Nat := 25
-  /-- Every watch is told within `cfg.interval` re-checks of this, whatever the store announced. -/
-  recheck_ms : Nat := 1000
+  /-- Every watch is told within `cfg.interval` re-checks of this, whatever the store announced
+  (`docs/LIVE.md`, "Timing"). -/
+  recheck_ms : Nat := 30000
   /-- A stream not pulled for this long is gone. -/
   lease_ms : Nat := 30000
   /-- How long a token is good for. -/

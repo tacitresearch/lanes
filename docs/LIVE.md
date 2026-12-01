@@ -94,8 +94,15 @@ machine.
 
 - A tick, every `tick_ms` (50) plus up to `jitter_ms` (25), tells the watches that a commit
   marked.
-- A re-check, every `recheck_ms` (1 s), marks the `Config.recheck_max` watches told least
-  recently. Every watch is told within `Config.interval` re-checks, whatever the store
-  announced.
+- A re-check, every `recheck_ms` (30 s), marks the `Config.recheck_max` (16) watches told least
+  recently, whether or not anything changed. Every watch is told within `Config.interval`
+  re-checks, whatever the store announced.
+- Re-checks are a safety net for an announcement lost silently. PostgreSQL delivers each `NOTIFY`
+  to a listener that is connected, a listener that connects again tells `lost`, and the listener
+  probes for a connection that is half open. So `recheck_ms` trades the staleness after a silent
+  loss, about `interval` re-checks, against refetches that find nothing new:
+  - with 16 watches or fewer, each client refetches each route every `recheck_ms`;
+  - at `watches_max` (10,000), each watch is re-checked every 625 re-checks, about 5 hours at
+    30 s, and the instance answers about one refetch every 2 s for them.
 - A pull is answered with what was told since the last. A change reaches the client within a
   tick and a `poll_ms` (1 s by default) of its announcement.
