@@ -275,8 +275,21 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 `Lanes/Web/IO/Ops.lean`, 161 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
-  other request on unchanged. With nothing configured it returns what it was given, so a
+  other request on unchanged but for its `traceparent`, which names the server's span when
+  `OpsConfig.telemetry` is set. With nothing configured it returns what it was given, so a
   system is the same with observability on as off.
+
+### The OpenTelemetry exporter
+
+`Lanes/Web/IO/Otel.lean`, 264 lines
+
+- **Trusted:** It sends what `Otlp.Batch.step` emits and tells it what came back, deciding
+  nothing. `record` and `log` put an item in a bounded inbox, a step of constant time under its
+  reference, or count it dropped, and never wait on the network; only the exporter's thread steps
+  the machine. Nothing runs and nothing is kept until `Exporter.start`. A secret of
+  `OTEL_EXPORTER_OTLP_HEADERS` is not written in a complaint.
+- **Tested:** `Tests/Otel.lean`, against a fake collector: the spans' links, the exports of
+  metrics and log records, a collector that refuses, and a queue that overflows.
 
 ### The clock adapter's handler
 
