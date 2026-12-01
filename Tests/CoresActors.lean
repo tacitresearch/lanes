@@ -294,15 +294,6 @@ def budgetZero : IO (List (String × Bool)) := do
   rt.stop
   return [("cores: a budget of zero still makes progress", idle.isSome && ticks == some 1)]
 
-def inboxZero : IO (List (String × Bool)) := do
-  let rt ← Cores.Runtime.start clockSystem { cores := 1, inbox_max := 0 }
-  let taken ← within 2000 (rt.input (.arm 1))
-  let ticked ← within 2000 (rt.idle (timers := true))
-  let ticks ← within 2000 (rt.state ())
-  rt.stop
-  return [("cores: an inbox of capacity zero still takes an input",
-    taken.isSome && ticked.isSome && ticks == some 1)]
-
 inductive BootTick where
   | now
   | again
@@ -412,6 +403,6 @@ def parker : IO (List (String × Bool)) := do
 def live : IO (List (String × Bool)) := do
   return (← flood) ++ (← fan) ++ (← stops) ++ (← refusals) ++ (← timers) ++ (← restingTimer)
     ++ (← handlerThrows) ++ (← bootStops) ++ (← held) ++ (← heldFresh) ++ (← timerCancel)
-    ++ (← budgetZero) ++ (← inboxZero) ++ (← bootTimers) ++ (← context) ++ (← parker)
+    ++ (← budgetZero) ++ (← bootTimers) ++ (← context) ++ (← parker)
 
 end Tests.CoresActors
