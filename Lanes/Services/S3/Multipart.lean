@@ -199,10 +199,11 @@ def retry (f : Flow) (otherwise : Phase) : Flow :=
 
 def moveTo (f : Flow) (phase : Phase) : Flow := { f with phase, attempts := 0 }
 
-/-- An error S3 may give for a call that may succeed if made again. -/
+/-- An error S3 may give for a call that may succeed if made again: a credential that expired is
+read again for the next call. -/
 def transient : Answer → Bool
-  | .refused status code => status == 200 || 500 ≤ status || code == "SlowDown"
-    || code == "RequestTimeout"
+  | .refused status code => status == 200 || status == 429 || 500 ≤ status
+    || code ∈ ["SlowDown", "RequestTimeout", "OperationAborted", "ExpiredToken"]
   | .unreadable => true
   | .stored _ | .object .. | .found _ | .deleted | .listed _ | .started _ | .completed _
   | .parts _ | .missing => false
@@ -259,7 +260,6 @@ def onCheck (f : Flow) (m : Manifest) : Option Answer → Flow
   | some (.completed _) | some (.parts _) =>
     f.moveTo (.unknown "a Complete was sent, and the check was refused")
 
-/-- The abort was not answered: made again, or given up on. -/
 def abortAgain (f : Flow) (why : String) : Option Manifest → Flow
   | some m => f.retry (.checking m)
   | none => f.retry (.failed (why ++ "; the abort was not confirmed"))
@@ -368,6 +368,14 @@ theorem again_transient {f : Flow} {a : Option Answer} (h : (f.answer a).attempt
     a = none ∨ ∃ a', a = some a' ∧ transient a' = true := by
   phases h
   all_goals simp_all [transient]
+
+/-- An answer that may not pass moves the flow on from the call it answers. -/
+theorem final_moves {f : Flow} {a : Answer} (hn : f.next ≠ none) (ht : transient a = false) :
+    (f.answer (some a)).attempts = 0 := by
+  generalize hg : f.answer (some a) = g
+  phases hg
+  all_goals subst hg
+  all_goals simp_all [transient, next, moveTo]
 
 /-- A run that ends `done` had a Complete answered `completed`, or a `HEAD` that answered the
 ETag a Complete of its manifest gives. -/
