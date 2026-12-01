@@ -123,7 +123,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - An export of spans, metrics or log records written by `Otlp.traces`, `Otlp.metrics` or `Otlp.logs` is byte for byte what `opentelemetry-proto` 1.45.2's Python classes write for the message it describes, on generated exports. tested: `Tests/Oracle/Otlp.lean`
 - A family of the metrics page is exported as the same counts: a counter as a monotonic cumulative sum, and a histogram whose buckets, with ascending bounds, add up to its count. proved: `Lanes.Otlp.sum_increments_buckets`. tested: `Tests/Oracle/Otlp.lean`
 - limit: A span is written without events or links.
-- `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar. not proved
+- `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar within the limits below. not proved
+- limit: A `traceparent` of more than 512 characters is refused, as OpenTelemetry's propagator refuses it, though a later version's extension may make a longer one well formed; the request then starts a trace of its own.
 - limit: A `tracestate` that is not well formed, has a key twice, more than 32 members or more than 8,192 characters is read as no members, and so is not passed on, as OpenTelemetry's propagator reads it.
 
 ## Pages, sessions and sign-in
