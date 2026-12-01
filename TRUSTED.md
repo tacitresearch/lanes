@@ -902,7 +902,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The fan-out's runner and its hint
 
-`Lanes/Web/IO/Fanout.lean`, 142 lines\
+`Lanes/Web/IO/Fanout.lean`, 149 lines\
 `Lanes/Lib/Net/IO/Hint.lean`, 49 lines
 
 - **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of
@@ -915,7 +915,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   (`Feed.waits`), and only then calls `Feed.sequence` for one batch; what that numbers hints the
   loop again, so a backlog is numbered a batch a turn. A delivery that
   throws is logged, every connection the hub held is closed, and the hub starts again empty;
-  the rest of that step's outputs are not performed.
+  of that step's outputs after the one that threw, a close or resync is a close and the rest
+  are not performed.
 - **Trusted:**
   - The hub's state is on its thread alone, and each input is one step.
   - A read runs as work of `Async` in the background, and no thread of the pool waits on it:

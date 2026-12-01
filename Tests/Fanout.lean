@@ -90,35 +90,50 @@ def live : IO (List (String × Bool)) := do
     (s!"fanout: with nothing written the hub reads only at its timer ({idle} reads in a second)",
       idle ≤ 2) ]
 
-/-- A read hands one event to three live connections, and the transport of the second throws:
-every connection is closed, and the third is sent nothing more of that step. -/
+/-- Live connections 0 to 3, of which 2 takes nothing: a read hands one event to all four, the
+transport of 1 throws, and the step has yet to close 2, now past `queue_max`, and send to 3. -/
 def throwMidStep : IO (List (String × Bool)) := do
   let db ← Memory.Database.new
   let .ok calls ← (db.start program).block | return [("fanout: the program starts", false)]
   let sent ← IO.mkRef ([] : List (Nat × Nat))
   let closed ← IO.mkRef ([] : List Nat)
+  let failing ← IO.mkRef false
   let fanout ← IO.mkRef (none : Option (Fanout Nat String))
   let transport : Delivery Nat String := {
     send := fun c i => do
-      if c == 1 then throw (IO.userError "the transport of 1 is gone")
+      if c == 1 && (← failing.get) then throw (IO.userError "the transport of 1 is gone")
+      -- Pulled before it is recorded, so the pull is queued before the hint of the next write.
+      unless c == 2 do
+        if let some fo ← fanout.get then discard <| fo.pull c
       sent.modify (· ++ [(c, i.seq)])
-      if let some fo ← fanout.get then discard <| fo.pull c
     close := fun c => closed.modify (· ++ [c])
     resync := fun _ => pure () }
   let fo ← Fanout.start cfg 64 (Fanout.reads feed calls rfl (fun _ => rfl))
     (Fanout.sequencer feed calls rfl (fun _ => rfl) 2) transport db.written.wait 2000
   fanout.set (some fo)
   let got := fun (c : Nat) => do return (← sent.get).filterMap fun (d, s) => if d == c then some s else none
-  for c in [0, 1, 2] do discard <| fo.connect c 0
-  discard <| (calls.call (.inl "a")).block
-  let thrown ← within 3000 do return [0, 1, 2].all (← closed.get).contains
-  discard <| fo.connect 3 1
-  discard <| (calls.call (.inl "b")).block
-  let past ← within 3000 do return (← got 3) == [2]
+  discard <| (calls.call (.inl "z")).block
+  let headed ← within 3000 do return (← fo.head) == 1
+  for c in [0, 1, 2, 3] do discard <| fo.connect c 1
+  let mut fed := headed.isSome
+  for (body, n) in [("a", 2), ("b", 3), ("c", 4)] do
+    discard <| (calls.call (.inl body)).block
+    fed := fed && (← within 3000 do return (← got 3).contains n).isSome
+  failing.set true
+  discard <| (calls.call (.inl "d")).block
+  let thrown ← within 3000 do return [0, 1, 2, 3].all (← closed.get).contains
+  discard <| fo.connect 4 5
+  discard <| (calls.call (.inl "e")).block
+  let past ← within 3000 do return (← got 4) == [6]
   let zero ← got 0
   let two ← got 2
+  let three ← got 3
   fo.stop
-  return [("fanout: once a delivery throws, the rest of that step's sends are not made to the "
-      ++ "connections just closed", thrown.isSome && past.isSome && zero == [1] && two.isEmpty)]
+  return [
+    ("fanout: once a delivery throws, the rest of that step's sends are not made to the "
+      ++ "connections just closed", fed && thrown.isSome && past.isSome && zero == [2, 3, 4, 5]
+      && three == [2, 3, 4]),
+    ("fanout: once a delivery throws, a connection the step let go of and had yet to close is "
+      ++ "closed", thrown.isSome && two == [2])]
 
 end Tests.Fanout
