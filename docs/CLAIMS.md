@@ -237,6 +237,15 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: SQS's calls (`Aws.Sqs`) are data, with no handler.
 - limit: Nothing of AWS is run against AWS: SES and SQS run against moto, CloudFront is compared with botocore, and the metadata service is a fake.
 
+## Anthropic
+
+- A request to the Messages API reads back as it was written, and so does a reply. proved: `Lanes.Anthropic.Request.fromJson?_toJson`, `Lanes.Anthropic.Reply.fromJson?_toJson`. tested: `Tests/Anthropic.lean`
+- Every block of a reply is written back as it came, a `null` field left out: a block a constructor does not write exactly is kept whole. proved: `Lanes.Anthropic.Block.written`, `Lanes.Anthropic.Block.toJson_other`. tested: `Tests/Anthropic.lean`
+- A reply is read as Anthropic's Python SDK reads it in strict mode, on generated bodies, but that ours also reads a block or a stop reason of a type the SDK's release does not name, a missing or other `type` or `role`, and a count written `25.0` or `1e2`, and refuses a negative count. tested: `Tests/Oracle/Anthropic.lean`
+- limit: A request writes the user's and the assistant's messages, with text, a tool's use and a tool's result as text. No system message in a conversation, image, document or tool's result as blocks is written.
+- A request as ours writes it is taken by the SDK's request type in strict mode, on generated requests. tested: `Tests/Oracle/Anthropic.lean`
+- limit: Nothing of Anthropic is run against the API, and no reply is recorded from it.
+
 ## Stripe
 
 - The request that makes a payment is a form that reads back as exactly the payment's fields, under the idempotency key given; it is the request Stripe's Python library sends, and one stripe-mock's validator takes. proved: `Lanes.Stripe.call_form`, `Lanes.Stripe.call_key`. tested: `Tests/Oracle/Stripe.lean`, `oracles/stripe/stripe-mock.jsonl`
@@ -253,6 +262,16 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - The RESP reader reads back what the encoder writes of every value within `Redis.Limits`, wherever it starts in a buffer and whatever follows: in RESP3, and in RESP2 for the values RESP2 has. proved: `Lanes.Redis.Value.read_encode`, `Lanes.Redis.Value.read_encode_resp2`
 - The reader reads RESP as hiredis 1.3.0 does, each difference a known one, and a command's bytes are those hiredis writes. tested: `Tests/Redis/Resp.lean`, `oracles/hiredis`
 - The reader waits on every proper prefix of a value's bytes, and refuses a value nested past `depth_max`, an aggregate past `elements_max`, and a bulk string past `bulk_max_bytes` when it reads its length. tested: `Tests/Redis/Resp.lean`
+- A connection to Redis sends a command only once open, with fewer than `inflight_max` in flight, and refuses it otherwise; gives a reply to the oldest command in flight; and when it closes answers every command in flight `unknown`. proved: `Lanes.Redis.Conn.submit_sent`, `Lanes.Redis.Conn.submit_refused`, `Lanes.Redis.Conn.onValue_reply`, `Lanes.Redis.Conn.fail_answers`
+- A connection to Redis answers each command at most once, with its own reply in the order sent or `unknown`, and every command in flight by the time it closes; a subscription takes its confirmations, and an error to it is its refusal, not another command's reply. tested: `Tests/Redis/Client.lean`, pure, on 500 generated runs, and live
+- A command whose deadline passes is answered `unknown` and its connection closed; a connection killed by the server answers `unknown`. tested: `Tests/Redis/Client.lean`, against `redis-server` with `DEBUG SLEEP` and `CLIENT KILL`. trusts: "The Redis client's IO"
+- A subscriber says `opening` each time its connection opens and `gap` once its subscriptions are confirmed; a message published while it was not subscribed is lost; a refused subscription is retried with a delay that doubles; a connection silent past `quiet_ms` is asked, and closed if it has not answered within `answer_ms`. tested: `Tests/Redis/Client.lean`, against `redis-server` with `CLIENT KILL` and an ACL that refuses a channel, and the probe pure. trusts: "The Redis client's IO"
+- Redis does only what the Redis model allows, of keys this client alone writes: a call takes effect at some moment between its call and its answer, so overlapping calls in either order; a key may vanish when evicted or past a time to live, given or pending; a write without an answer may land at any moment after; and with `failover`, the default, a key may hold any value it ever may have held, as after a restart or a failover that lost writes. trusted: "Models of external services". tested: `Tests/Redis/Model.lean`, `oracles/redis/redis.jsonl`, each fault the run shows refused with it turned off
+- In the pub/sub model, a message is told only if a publish sent it; an opening of the subscriber's connection leaves no message deliverable whose publish was answered before it; and only a new publish makes a message deliverable again. proved: `Lanes.PubSub.delivered_sent`, `Lanes.PubSub.opening_answered`, `Lanes.PubSub.deliverable_shrinks`, `Lanes.PubSub.receive_deliverable`
+- Redis's pub/sub does only what the pub/sub model allows: at most once, nothing kept for a subscriber not subscribed, and order on a channel between publishes that follow each other. trusted: "Models of external services". tested: `Tests/Redis/Model.lean`, `oracles/redis/redis-pubsub.jsonl`
+- limit: No run is recorded through a failover between Redis replicas; a restart from a snapshot (`DEBUG RELOAD NOSAVE`) stands in for one.
+- limit: The client speaks RESP3 only, through `HELLO 3`: Redis 6 or later, or Valkey.
+- limit: The client has no Redis Cluster, no Sentinel, no streams and no data types but strings: a cache, counters, pub/sub and rate limits need none of them.
 - limit: The reader refuses RESP3's attributes and bulk errors, which Redis sends only to `DEBUG PROTOCOL`.
 - limit: The reader does not bound the bytes it waits for, a line with no CR LF included: whoever holds the buffer bounds it. A value that comes in pieces is read again from its start at each, which is quadratic in the pieces.
 - limit: Like hiredis and Redis, the reader skips the two bytes after a bulk string's data without reading them.
@@ -494,6 +513,24 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: Workers on one table still roll back some of each other's claims and batches of answers. Jobs whose ids, keys or due times are neighbours share a page of an index, and PostgreSQL locks what a `SERIALIZABLE` transaction read by page. A call rolled back is tried again, and a batch is open for two round trips an answer, so several workers that never rest roll back more batches than single answers (`Worker.Config.finish_max`).
 - limit: Enqueues at once whose keys are neighbours in order may roll each other back: each reads that its key is free on the page of the key's index where its neighbour inserts. Keys far apart in order do not.
 - limit: On a table PostgreSQL has no statistics for, a listing may read every job due, not only its limit. It is read only and a claim reads one job by its id, so it rolls back no claim.
+
+## Leases and semaphores
+
+- Every request of `Leases.handler` keeps `Leases.Inv`: each hold of a key is in one of the key's first `slots key` slots and no two in one slot, each hold's token is at most its key's `served`, each waiter's ticket is after `served` and at most `last`, and `served` is at most `last`. So a key has at most `slots key` holds, live or expired. proved: `Lanes.Db.Leases.preserves`, `Lanes.Db.Leases.holders_le`. checked: `Tests/Leases.lean` (the store's model with failures, lost commits, a restart and calls at two moments in either order, and two searches for a counterexample)
+- Tokens never go back: no request moves a key's last token or its `served` back; a grant's token is after every token a hold of its key had, in a slot no hold was live in at the grant's moment, and the grant leaves its slot holding that token; of two grants of one key, the later has the greater token. proved: `Lanes.Db.Leases.grows`, `Lanes.Db.Leases.acquire_granted`, `Lanes.Db.Leases.grants_increase`
+- A transaction fenced by a grant (`Leases.fenced`) commits its body's answer only on a database where the grant's slot holds its token, unexpired at the transaction's moment, and one refused for a stale token changes nothing; of a key of one slot, that hold is the key's only one. proved: `Lanes.Db.Leases.fenced_current`, `Lanes.Db.Leases.fenced_stale`, `Lanes.Db.Leases.lease_only`. tested: `Tests/Leases.lean` (a current grant's fenced work runs, and an expired one's is refused)
+- First come, first served: every hold's token is below every waiter's ticket of its key, and an acquire removes no waiter live at its moment but the one it grants, so no live waiter is passed by one who took a ticket after it. proved: `Lanes.Db.Leases.served_in_order`, `Lanes.Db.Leases.acquire_keeps_waiters`. tested: `Tests/Leases.lean` (a second waiter asking first is kept waiting, and another holder asking under a waiter's ticket is told it is lost)
+- Every waiter asking under its ticket is granted once every hold of its key and every waiter ahead of it has expired, from every state four requests reach, of a lease and of a semaphore of two slots. checked: `Tests/Leases.lean`
+- A waiter eventually gets a slot, where holders release or expire, the clock moves and the waiter keeps asking. not proved
+- A singleton task on two instances of one store, and a semaphore of three exports with two waiters, behave so: one instance holds the lease, the other takes it once the hold expires under a greater token, and a slot given back goes to the first waiter. tested: `Tests/Leases.lean`, on the store in memory and on PostgreSQL
+- limit: Fencing protects what is outside the database only if that service checks the token, refusing one lower than the highest it has seen. Inside the database, `Leases.fenced` checks it.
+- limit: A hold's expiry is judged by each caller's clock. An instance whose clock runs ahead takes a slot early, while its holder still thinks it holds; that holder's fenced transactions are then refused.
+- limit: Nothing wakes a waiter: it asks again under its ticket. A waiter that stops asking holds back those behind it until its wait expires, after `ttl_ms`.
+- limit: A `queue` asked again after its answer was lost takes a second ticket. The first expires unless asked under.
+- limit: A wait that has expired but that no request has passed yet is still its holder's: asked under, it is granted or extended.
+- limit: Every acquire of a key must ask for the same number of slots. `Leases.handler` takes it from `slots key`; a caller of `Leases.acquire` that asks for fewer leaves holds in the slots it no longer reads.
+- limit: A key's row of `lanes_counters` is never deleted, so that its tokens never go back: one row for each key ever used.
+- limit: Every request on a key reads and writes the key's rows, so the requests on one key conflict under `SERIALIZABLE` and are run again one at a time.
 
 ## Behaviours: servers and acting once
 

@@ -8,6 +8,20 @@ import Lanes.Services.Sqlite.Attempt
 
 /-! Axiom gates for `Lanes/Services/` (see `Tests/Axioms.lean`). -/
 
+-- Lanes.Services.Anthropic.Messages
+
+/-- info: 'Lanes.Anthropic.Block.written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Block.written
+
+/-- info: 'Lanes.Anthropic.Block.toJson_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Block.toJson_other
+
+/-- info: 'Lanes.Anthropic.Reply.fromJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Reply.fromJson?_toJson
+
+/-- info: 'Lanes.Anthropic.Request.fromJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Request.fromJson?_toJson
+
 -- Lanes.Services.Aws.CloudFrontSound
 
 /-- info: 'Aws.CloudFront.cannedPolicy_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -330,6 +344,20 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.Postgres.Sql.decodeRow_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.decodeRow_param
+
+-- Lanes.Services.Redis.ConnSound
+
+/-- info: 'Lanes.Redis.Conn.fail_answers' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.fail_answers
+
+/-- info: 'Lanes.Redis.Conn.onValue_reply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.onValue_reply
+
+/-- info: 'Lanes.Redis.Conn.submit_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.submit_sent
+
+/-- info: 'Lanes.Redis.Conn.submit_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.submit_refused
 
 -- Lanes.Services.Redis.RespSound
 

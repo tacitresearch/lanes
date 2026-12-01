@@ -20,6 +20,7 @@ public import Lanes.Db.FootprintSound
 public import Lanes.Db.VersionSound
 public import Lanes.Db.MemoryLiveSound
 public import Lanes.Db.JobsSound
+public import Lanes.Db.LeasesSound
 public import Lanes.Db.MemorySound
 public import Lanes.Db.MigrationSound
 public import Lanes.Db.OnceSound

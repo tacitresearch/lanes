@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes
+public import Lanes.Services.Anthropic
 public import Lanes.Services.Aws
 public import Lanes.Services.Aws.CloudFrontSound
 public import Lanes.Services.Aws.SesSound
@@ -14,6 +15,7 @@ public import Lanes.Services.Postgres.ConnSound
 public import Lanes.Services.Postgres.MessageSound
 public import Lanes.Services.Redis
 public import Lanes.Services.Redis.RespSound
+public import Lanes.Services.Redis.ConnSound
 public import Lanes.Services.S3
 public import Lanes.Services.S3.PostSound
 public import Lanes.Services.Stripe
