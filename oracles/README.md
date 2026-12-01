@@ -45,7 +45,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/botocore` | botocore, and `cryptography` for the signatures it is given | 1.44.12, cryptography 50.0.2 | `oracles/botocore/requirements.txt` | Signature Version 4; CloudFront's signed URLs (`oracles/botocore/cloudfront.jsonl`), signed with the published test keys of `oracles/botocore/keys/` |
 | `oracles/jwcrypto` | jwcrypto | 1.6.2 | `oracles/jwcrypto/requirements.txt` | JWS in compact form and JWK Sets |
 | `oracles/aiosmtpd` | Python's `email` package, and aiosmtpd | Python 3.13's standard library (`main.py` refuses another; CI sets it up), aiosmtpd 1.4.6 | `oracles/aiosmtpd/requirements.txt` | Messages as a mail reader reads them (`oracles/aiosmtpd/main.py`); the SMTP client's sessions with a server (`oracles/aiosmtpd/live.py`, recorded in `oracles/aiosmtpd/*.txt`) |
-| `oracles/opentelemetry` | OpenTelemetry's Python API, its W3C Trace Context propagator | opentelemetry-api 1.45.2 | `oracles/opentelemetry/requirements.txt` | `traceparent` and `tracestate` as the propagator reads them (`oracles/opentelemetry/tracecontext.jsonl`) |
+| `oracles/opentelemetry` | OpenTelemetry's Python API, its W3C Trace Context propagator; `opentelemetry-proto`'s classes on Google's `protobuf` | opentelemetry-api 1.45.2, opentelemetry-proto 1.45.2, protobuf 7.36.2 | `oracles/opentelemetry/requirements.txt` | `traceparent` and `tracestate` as the propagator reads them (`oracles/opentelemetry/tracecontext.jsonl`); OTLP exports as the reference serializer writes them (`oracles/opentelemetry/otlp.jsonl`) |
 | `oracles/websockets` | websockets, its Sans-I/O protocol | 15.0.1 | `oracles/websockets/requirements.txt` | A WebSocket server's side of a connection: frames, fragments, control frames and close codes |
 | `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
 | `oracles/stripe` | Stripe's Python library, and stripe-mock | stripe 17.1.0; stripe-mock 0.206.0 | `oracles/stripe/requirements.txt`, `oracles/stripe/run.sh` | the Stripe client's request and its check of a webhook's signature (`oracles/stripe/main.py`); the requests stripe-mock took and refused |
@@ -97,6 +97,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Encoding/Digits.lean` | | Numbers in a base, read back as written (`Lanes/Lib/Encoding/Digits.lean`'s theorems); compared through every format that uses them |
 | `Lanes/Lib/Encoding/Float.lean` | `oracles/go/float` | Known: Go reads `inf`, `infinity` and `nan` in any case, hexadecimal floats and an underscore between digits, has no bound on a text's length, and takes the first 800 of more digits before the point for the whole number; proved to read exactly its grammar (`Binary64.parse_iff`) and to read back what it writes (`Binary64.parse_format`) |
 | `Lanes/Lib/Encoding/Pem.lean` | `oracles/go/pem` | Known: Go reads RFC 1421's headers, Base64 whose unused bits are set, and goes on to the next BEGIN line when a block does not read; proved to read back what it writes (`Pem.decode_write`) |
+| `Lanes/Lib/Encoding/Protobuf.lean` | `oracles/opentelemetry` | Through the OTLP exports it writes (`Tests/Oracle/Otlp.lean`); proved to read back what it writes (`Lanes.Protobuf.read_encode`) |
 | `Lanes/Lib/Encoding/QuotedPrintable.lean` | `oracles/go/quotedprintable` | Known: Go takes a `=` not followed by two hex digits, bytes past ASCII, a CR alone and a `=` that ends the text, and refuses blanks between a soft break's `=` and its line break; proved to read back what `Mail.quotedPrintable` writes (`QuotedPrintable.decode_quotedPrintable`) |
 | `Lanes/Lib/Encoding/Utf16.lean` | `oracles/go/utf16` | Known: Go reads a surrogate not in a pair as U+FFFD, where `decode` refuses it; proved to read back as written (`Utf16.decode_eq_some_iff`) |
 | `Lanes/Lib/Encoding/Varint.lean` | `oracles/go/varint` | Proved to read back what it writes (`Varint.readU_encodeU`, `Varint.readS_encodeS`) |
@@ -127,6 +128,8 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Net/PublicSuffix.lean` | `oracles/publicsuffix` | The list's tests at the commit the rules are from, in `lake test` (`Tests/PublicSuffix.lean`) |
 | `Lanes/Lib/Net/PublicSuffix/List.lean` | | Data, not a format: the list's rules as `scripts/public-suffix-list.py` writes them |
 | `Lanes/Lib/Net/Url.lean` | `oracles/go/url` | |
+| `Lanes/Lib/Otlp/Basic.lean` | `oracles/opentelemetry` | Through the exports of `Lanes/Lib/Otlp/Trace.lean` |
+| `Lanes/Lib/Otlp/Trace.lean` | `oracles/opentelemetry` | |
 | `Lanes/Lib/Path.lean` | `oracles/go/path` | `clean` and `join` against `path.Clean` and `path.Join`; `under` has no counterpart in Go's `path` and is proved (`Path.under_names`) |
 | `Lanes/Lib/Pool.lean` | | Decisions, not a format: proved (`Pool.run_size`, `Pool.never_again`) and model-checked (`Tests/PostgresPool.lean`) |
 | `Lanes/Lib/RateLimit.lean` | `oracles/go/rate` | |
