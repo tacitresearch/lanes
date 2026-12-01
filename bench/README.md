@@ -22,7 +22,7 @@ through the workflow.
 - `std-unlimited`: `std` with no limit of requests per connection.
 - `lanes`: `Lanes.Http.App.actors` with one actor (`Server.system`) that answers each
   request, on one loop (`LanesHello.lean`).
-- `lanes-handler`: `Http.App.calls` on `Postgres.Database` with a handler whose transaction has no operation
+- `lanes-handler`: `Http.App.store` on `Postgres.Database` with a handler whose transaction has no operation
   (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
   loops (`Http.Cores.serveRelay`), `CORES` of them.
 - `lanes-handler-arrive`: `lanes-handler` with an `arrive` that does nothing, run off the core's
@@ -50,7 +50,7 @@ through the workflow.
 The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
 `run.sh` runs them when they are named, and starts a PostgreSQL for them.
 
-- `lanes-db-read`: `Http.App.calls`, on loops (`CORES` of them), and one `get` of
+- `lanes-db-read`: `Http.App.store`, on loops (`CORES` of them), and one `get` of
   the connection's own row (`LanesDb.lean`).
 - `lanes-db-write`: a `get` and an `upsert` of the connection's own row.
 - `lanes-db-contend`: `lanes-db-write` with one row for every connection.
@@ -116,7 +116,7 @@ Each request adds one to a key's counter and answers its new value, at `SERIALIZ
   `SERIALIZABLE` by the role's `default_transaction_isolation`; a reply that says another
   isolation fails the request. `inclane` is it in a lane, `incbatchN` with batches.
 - `go`, `golaneN`, `goinc`, `goincbatchN`: the same in Go, a lane batching by merging.
-- `hot`, `hotbatchN`, `hotmergeN`: the library's hot rows (`Http.App.hotRows`, issue #545) on
+- `hot`, `hotbatchN`, `hotmergeN`: the library's hot rows (`Http.startHot`, issue #545) on
   loops, `CORES` of them, each key on the core its hash names. `hot` runs one call at a time a
   key; `hotbatchN` up to N queued calls in one transaction, each in turn; `hotmergeN` merges them
   into one `get` and one `upsert` (`HotCount.merge`, proved sound in `bench/HotCountProofs.lean`).

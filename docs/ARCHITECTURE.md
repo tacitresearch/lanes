@@ -69,11 +69,11 @@ specification). `docs/CLAIMS.md` gives the premises. A core has a gate, a share 
 its own, and nothing a request touches leaves its thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
-`Http.App` made by one constructor for each kind: `App.program` (a handler on the store `main`
-chose), `App.hotRows` (the same through hot rows), `App.calls` (a program already started),
-`App.actors` (a system with actors of its own), and `App.backend` and `App.hotBackend` (a driver
-of one's own). Each takes the options of its kind; `ServerConfig` holds the rest, `arrive`
-among them. `serve` says on standard error where it serves (`Ops.startNotice`).
+`Http.App` of one of the two owners of state: `App.actors`, a system with actors of its own, or
+`App.store`, a program over a store, which `main` starts first (`Http.start`, or `Http.startHot`
+for hot rows), where a store's refusal is reported, and which a jobs worker may share.
+`App.backend` and `App.hotBackend` serve a driver of one's own. Each takes the options of its
+kind; `ServerConfig` holds the rest, `arrive` among them. `serve` says on standard error where it serves (`Ops.startNotice`).
 
 An application whose system is more than the relay runs its actors on the same cores
 (`Http.App.actors`): each loop's thread is also a core of
@@ -82,7 +82,7 @@ response for another core crosses through that core's bounded mailbox (`Lanes.Ma
 request may switch protocols on loops too (WebSockets, `Http.Upgrade`), and a request its `view` names is answered
 there from a peek each core reads of its own actors (`Cores.Shared.tryPeek`). A handler's application whose store no loop drives, a store that is a function or
 PostgreSQL with several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops
-too: `Http.App.calls` runs each call on an offload thread (`Http.Cores.offloaded`).
+too: `Http.App.store` runs each call on an offload thread (`Http.Cores.offloaded`).
 
 An effect is a row.
 
@@ -111,12 +111,12 @@ A store is behind an interface.
 - `Db.Store` (`Lanes/Db/Store.lean`) starts a program, whose calls then run as tasks. A store
   has one source of ids, which its programs share. A worker needs no more.
 - `Http.WebStore` (`Lanes/Web/Store.lean`) is a store that also says how its calls run
-  on loops, and gives their counts. `Http.App.program` starts a program on one and serves it
+  on loops, and gives their counts. `Http.start` starts a program on one, and `Http.App.store` serves it
   (`Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a jobs table's worker on a program's
   calls (`Lanes/Web/IO/Jobs.lean`).
 - Hot rows (`Lanes/Db/HotRows.lean`, issue #545) is a pure machine by which a process runs the
   calls of one key one at a time and the calls queued behind them as one transaction, and the
-  program of batches a store runs for it (`HotRows.program`). `Http.App.hotRows` serves a
+  program of batches a store runs for it (`HotRows.program`). `Http.startHot` starts a
   program so, given the key of each request (`HotRows.Config`): on loops each key belongs to the
   core its hash names (`HotRows.owner`), and a call for another core's key, and its answer back,
   cross through the cores' mailboxes (`Lanes.Mailbox`). `Lanes/Web/IO/HotRows.lean`.

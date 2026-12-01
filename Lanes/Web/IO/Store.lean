@@ -12,10 +12,10 @@ public import Lanes.Web.Store
 Serving over HTTP with a store behind (`Http.WebStore`), and the IO a store's driver shares:
 its counts, and its calls as an adapter of a runtime. Nothing here decides anything (rule 3.9).
 
-- `App.program` starts an application's program on the store `main` chose, and `App.calls`
-  takes one already started. Either serves the calls on loops, a core each
-  (`Http.Cores.serveRelay`): by the store's driver (`Loops.backend`) when the store allows it
-  (`WebStore.loops`), else each call on an offload thread (`Cores.offloaded`).
+- `start` starts an application's program on the store `main` chose (`Started`), and
+  `App.store` serves its calls on loops, a core each (`Http.Cores.serveCalls`): by the store's
+  driver (`Loops.backend`) when the store allows it (`WebStore.loops`), else each call on an
+  offload thread (`Cores.offloaded`).
 - `Calls.handler` runs a system's calls to a store, as the adapter of `Lanes/Db/Model.lean`'s
   port.
 - `Counts` is where a driver counts its calls (`Lanes/Db/Counts.lean`), read for the server's

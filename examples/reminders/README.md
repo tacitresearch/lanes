@@ -32,7 +32,7 @@ GOOGLE_CLIENT_ID=… GOOGLE_CLIENT_SECRET=… REMINDERS_MEMBERS=ada@example.com 
   another origin, is refused. The key is in a file (`REMINDERS_KEY_FILE`), made at the first
   start, so a session outlives a restart.
 - `Reminders/Serve.lean` serves the relay with each request's transaction run on
-  the store `Main.lean` chose (`Http.App.program`), and starts the worker (`Db.Worker.start`), whose attempts are `POST`s of the text with `reminder`, the job's
+  the store `Main.lean` chose (`Http.start`, `Http.App.store`), and starts the worker (`Db.Worker.start`), whose attempts are `POST`s of the text with `reminder`, the job's
   id and the run's number in `Idempotency-Key`, the same on every attempt, cut off at the attempt's deadline. It
   decides nothing.
 - The sign-in itself is Lanes' (`Lanes/Web/IO/SignIn.lean`), done where a request arrives;

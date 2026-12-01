@@ -7,7 +7,7 @@ import Tests.MemoryStore
 
 /-!
 The process `Tests/Sqlite/Store.lean` serves a program on SQLite in, as an application's `main`
-does (`Http.App.program`): `lanesSqliteChild PATH`, on the file at `PATH`, on two cores with two
+does (`Http.start`, `Http.App.store`): `lanesSqliteChild PATH`, on the file at `PATH`, on two cores with two
 offload threads. It says on standard output the port it listens on, and stops when standard input
 ends.
 -/

@@ -142,7 +142,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1313 lines\
+`Lanes/Web/IO/Cores.lean`, 1310 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 135 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
@@ -693,23 +693,23 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 139 lines
+`Lanes/Web/IO/Store.lean`, 154 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
-  its result back as an input, once. A call that throws is answered unknown. `Http.App.calls`
+  its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
   serves by the store's driver on loops exactly when the store's `WebStore.loops` says a loop
   does all that is asked, and else with `Http.Cores.offloaded`: each call's work, the call
   run to its end on an offload thread, writes its result to a reference that the core reads
   once it is told what became of the work, and answers as `Offloaded.result` decides. `Postgres.Typed.Driver.call` throws only
   between attempts: what an attempt throws, and what making the call's context throws, it
-  catches itself ("The typed store's driver"). `Http.App.program` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
+  catches itself ("The typed store's driver"). `Http.start` prints `Lifetime.notice` of the store's lifetime on standard error. `Db.Counts` applies `Tally` to its references
   with `modify`, which Lean makes atomic: a store's driver on a core writes that core's own
   (`Counts.part`), the offload threads of offloaded calls write one together, and `read` adds
   them.
 
 ### Hot rows served
 
-`Lanes/Web/IO/HotRows.lean`, 174 lines
+`Lanes/Web/IO/HotRows.lean`, 173 lines
 
 - **Trusted:** it performs each `HotRows.Act` that `HotRows.State.arrive` and
   `HotRows.State.finish` give, once, and steps a key's state only with what the store answered

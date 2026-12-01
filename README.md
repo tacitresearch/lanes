@@ -188,7 +188,9 @@ The app is a counter kept in a store, with a limit it never passes:
   that every count is within the limit.
 - `<Name>/Proofs.lean`: the proof that every transaction keeps the invariant.
 - `Check.lean`: a model check beside the store's model, and the search for a counterexample.
-- `<Name>/Web.lean` and `Main.lean`: the page and the server.
+- `<Name>/Web.lean` and `Main.lean`: the page and the server. The program starts on the store
+  `main` chose (`Http.start`), which reports a store's refusal, and `Http.serve (.store started
+  bridge)` serves it. An app whose state is actors serves `.actors system bridge` the same way.
 - `migrations/`: its tables in SQL, and the start refuses tables other than these.
 
 Now break it. In `<Name>/Counter.lean`, change `if c.value.toInt.toNat < config.limit then` to
