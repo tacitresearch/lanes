@@ -8,13 +8,18 @@ and answers one per line ({"id", "ok", "out"}). Ops:
   span context it gives, {"trace", "span": lowercase hex, "flags": n}, and a refusal when it
   gives none;
 - tracestate: the header given to `extract` beside a valid traceparent; the answer is the
-  members of the trace state it gives, as [key, value] pairs, none when it drops them.
+  members of the trace state it gives, as [key, value] pairs, none when it drops them;
+- traces: an `ExportTraceServiceRequest` described in proto3's JSON mapping, made by
+  `json_format.ParseDict`; the answer is what `SerializeToString(deterministic=True)` writes, in
+  hex.
 """
 
 import json
 import sys
 
+from google.protobuf import json_format
 from opentelemetry import trace
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 PROPAGATOR = TraceContextTextMapPropagator()
@@ -38,6 +43,9 @@ def answer(op, text):
         if not span.is_valid:
             raise SystemExit("the fixed traceparent was refused")
         return [[k, v] for k, v in span.trace_state.items()]
+    if op == "traces":
+        message = json_format.ParseDict(json.loads(text), ExportTraceServiceRequest())
+        return message.SerializeToString(deterministic=True).hex()
     raise SystemExit("unknown op " + op)
 
 
