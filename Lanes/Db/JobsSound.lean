@@ -738,84 +738,88 @@ theorem keyUnique_jobs {db : Db} (h : q.KeyUnique db) :
   rw [keyOf_of_ofRow hxj, keyOf_of_ofRow hyj] at this
   simpa using this
 
-variable (q)
+section Ops
 
-theorem decode_all (r : Row) : (q.rows.decode r).All q.OnTable := by
+variable (q) {P : Op → Prop} (hP : ∀ o : Op, o.table = q.table → P o)
+
+theorem decode_all (r : Row) : (q.rows.decode r).All P := by
   unfold TableOf.decode; split
   · exact .pure _
   · exact .abort _
 
-theorem get_all (key : Row) : (q.rows.get key).All q.OnTable :=
-  Txn.All.bind (Txn.All.single fun _ => rfl) fun r => by
+include hP
+
+theorem get_all (key : Row) : (q.rows.get key).All P :=
+  Txn.All.bind (Txn.All.single (hP _ rfl)) fun r => by
     cases r with
     | some x => exact Txn.All.bind (decode_all q x) fun _ => .pure _
     | none => exact .pure _
 
-theorem scan_all (s : Scan) : (q.rows.scan s).All q.OnTable :=
-  Txn.All.bind (Txn.All.single fun _ => rfl) fun rows => Txn.All.mapM _ (decode_all q) rows
+theorem scan_all (s : Scan) : (q.rows.scan s).All P :=
+  Txn.All.bind (Txn.All.single (hP _ rfl)) fun rows => Txn.All.mapM _ (decode_all q) rows
 
-theorem lookup_all (i : Index) (vals : Row) (limit : Nat) : (q.rows.lookup i vals limit).All q.OnTable :=
-  Txn.All.bind (Txn.All.single fun _ => rfl) fun rows => Txn.All.mapM _ (decode_all q) rows
+theorem lookup_all (i : Index) (vals : Row) (limit : Nat) : (q.rows.lookup i vals limit).All P :=
+  Txn.All.bind (Txn.All.single (hP _ rfl)) fun rows => Txn.All.mapM _ (decode_all q) rows
 
-theorem insert_all (j : Job W) : (q.rows.insert j).All q.OnTable := Txn.All.single fun _ => rfl
+theorem insert_all (j : Job W) : (q.rows.insert j).All P := Txn.All.single (hP _ rfl)
 
-theorem update_all (j : Job W) : (q.rows.update j).All q.OnTable := Txn.All.single fun _ => rfl
+theorem update_all (j : Job W) : (q.rows.update j).All P := Txn.All.single (hP _ rfl)
 
 theorem enqueue_all (id : Int64) (key : String) (work : W) (due every : Int64) :
-    (q.enqueue id key work due every).All q.OnTable := by
-  refine Txn.All.bind (insert_all q _) fun b => ?_
+    (q.enqueue id key work due every).All P := by
+  refine Txn.All.bind (insert_all q hP _) fun b => ?_
   cases b
-  · refine Txn.All.bind (lookup_all q _ _ _) fun js => ?_
+  · refine Txn.All.bind (lookup_all q hP _ _ _) fun js => ?_
     cases js with
     | cons j _ => exact .pure _
     | nil => exact .abort _
   · exact .pure _
 
-theorem cancel_all (key : String) : (q.cancel key).All q.OnTable := by
-  refine Txn.All.bind (lookup_all q _ _ _) fun js => ?_
+theorem cancel_all (key : String) : (q.cancel key).All P := by
+  refine Txn.All.bind (lookup_all q hP _ _ _) fun js => ?_
   cases js with
   | nil => exact .pure _
   | cons j _ =>
     simp only
     split
-    · exact update_all q _
+    · exact update_all q hP _
     · exact .pure _
 
-theorem claim_all (cfg : Config) (id now : Int64) : (q.claim cfg id now).All q.OnTable := by
-  refine Txn.All.bind (get_all q _) fun r => ?_
+theorem claim_all (cfg : Config) (id now : Int64) : (q.claim cfg id now).All P := by
+  refine Txn.All.bind (get_all q hP _) fun r => ?_
   cases r with
   | none => exact .pure _
   | some j =>
     simp only
     split
-    · exact Txn.All.bind (update_all q _) fun _ => .pure _
+    · exact Txn.All.bind (update_all q hP _) fun _ => .pure _
     · exact .pure _
 
 theorem finish_all (cfg : Config) (id lease now : Int64) (v : Verdict) :
-    (q.finish cfg id lease now v).All q.OnTable := by
-  refine Txn.All.bind (get_all q _) fun r => ?_
+    (q.finish cfg id lease now v).All P := by
+  refine Txn.All.bind (get_all q hP _) fun r => ?_
   cases r with
   | none => exact .pure _
   | some j =>
     simp only
     split
-    · exact update_all q _
+    · exact update_all q hP _
     · exact .pure _
 
-theorem finishAll_all (cfg : Config) (now : Int64) : ∀ os, (q.finishAll cfg now os).All q.OnTable
+theorem finishAll_all (cfg : Config) (now : Int64) : ∀ os, (q.finishAll cfg now os).All P
   | [] => .pure _
-  | o :: os => Txn.All.bind (finish_all q cfg o.id o.lease now o.verdict) fun _ =>
+  | o :: os => Txn.All.bind (finish_all q hP cfg o.id o.lease now o.verdict) fun _ =>
       Txn.All.bind (finishAll_all cfg now os) fun _ => .pure _
 
-theorem handler_all (cfg : Config) (r : Req) : (q.handler cfg r).All q.OnTable := by
+theorem handler_all (cfg : Config) (r : Req) : (q.handler cfg r).All P := by
   cases r with
   | due now limit =>
     simp only [Queue.handler, Query.txn_map, listDue_txn]
-    exact Txn.All.map _ (Txn.All.map _ (scan_all q _))
-  | claim id now => exact Txn.All.map _ (claim_all q cfg id now)
-  | finish now os => exact Txn.All.map _ (finishAll_all q cfg now _)
+    exact Txn.All.map _ (Txn.All.map _ (scan_all q hP _))
+  | claim id now => exact Txn.All.map _ (claim_all q hP cfg id now)
+  | finish now os => exact Txn.All.map _ (finishAll_all q hP cfg now _)
 
-variable {q}
+end Ops
 
 /-- **One job per key.** Beside an application whose operations on a table of the jobs table's
 name are on that table, every database the store may hold, after every run and once any call
@@ -833,7 +837,7 @@ theorem one_per_key [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A]
     have hall : ((beside app (q.handler cfg)).txnAt c x).All q.OnTable := by
       cases x with
       | inl x => exact Txn.All.map _ (happ c x)
-      | inr r => exact Txn.All.map _ (handler_all q cfg r)
+      | inr r => exact Txn.All.map _ (handler_all q (P := q.OnTable) (fun _ h _ => h) cfg r)
     exact Txn.All.unique q.table (i := byKey) (by simp [table]) rfl hall db a db' hU hrun
   intro w hw w' hw'
   exact keyUnique_jobs (Db.invariant dbcfg port hstart hP hrun w hw w' hw')

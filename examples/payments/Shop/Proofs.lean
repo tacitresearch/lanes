@@ -41,8 +41,11 @@ theorem keyed_stable : Queue.Stable Keyed := fun _ _ ⟨_, hk, hw, he, _⟩ h =>
 
 theorem orders_name : orders.table.name ≠ charges.name := by decide
 
-theorem add_adds (job now_ms order amount : Int64) :
-    (add job now_ms order amount).All (charges.Adds Keyed) := by
+/-- A charge the shop adds: under its order's key, once, and pending. -/
+def Added (j : Job Charge) : Prop := Keyed j ∧ j.status = .pending
+
+theorem add_adds (now_ms order amount : Int64) :
+    (add now_ms order amount).All (charges.Adds Added) := by
   refine Txn.All.bind (Queue.get_other orders orders_name _ _) fun r => ?_
   cases r with
   | some _ => exact .pure _
@@ -50,9 +53,12 @@ theorem add_adds (job now_ms order amount : Int64) :
     refine Txn.All.bind (Queue.insert_other orders orders_name _ _) fun b => ?_
     cases b
     · exact .pure _
-    · exact Txn.All.bind (Txn.All.map _ (Queue.enqueue_adds _ _ _ _ _ fun _ => ⟨rfl, rfl⟩)) fun _ => .pure _
+    · exact Txn.All.bind (Queue.enqueue_adds _ _ _ _ _ fun _ => ⟨⟨rfl, rfl⟩, rfl⟩) fun e => by
+        cases e
+        · exact .pure _
+        · exact .abort _
 
-theorem webhook_adds (w : Webhook) : (webhook w).All (charges.Adds Keyed) := by
+theorem webhook_adds (w : Webhook) : (webhook w).All (charges.Adds Added) := by
   refine Txn.All.bind (Queue.get_other orders orders_name _ _) fun r => ?_
   cases r with
   | none => exact .pure _
@@ -62,11 +68,10 @@ theorem webhook_adds (w : Webhook) : (webhook w).All (charges.Adds Keyed) := by
     · exact Txn.All.bind (Txn.All.map _ (Queue.update_other orders orders_name _ _)) fun _ => .pure _
     · exact Txn.All.bind (.pure _) fun _ => .pure _
 
-/-- The shop's transactions only add charges, each under its order's key, whatever id the job is
-given. -/
-theorem shop_adds (c : Handler.Ctx 1) : ∀ x, (handler.txnAt c x).All (charges.Adds Keyed)
+/-- The shop's transactions only add charges, each pending, under its order's key. -/
+theorem shop_adds (c : Handler.Ctx 0) : ∀ x, (handler.txnAt c x).All (charges.Adds Added)
   | .place key order amount =>
-    Txn.All.bind (Keys.once_all placed (fun o ho => .inl (by rw [ho]; decide)) key (add_adds _ _ order amount))
+    Txn.All.bind (Keys.once_all placed (fun o ho => .inl (by rw [ho]; decide)) key (add_adds _ order amount))
       fun b => by cases b <;> exact .pure _
   | .webhook w => webhook_adds w
   | .status order => by
@@ -78,7 +83,7 @@ theorem keyed_preserves (config : Config) : Preserves (store config) (charges.Fi
   intro c x db a db' hP hrun
   cases x with
   | inl x =>
-    exact Queue.fixed_of_adds (fun _ h => h) (Txn.All.map _ (shop_adds c x)) db a db' hP hrun
+    exact Queue.fixed_of_adds (fun _ h => h.1) (Txn.All.map _ (shop_adds c x)) db a db' hP hrun
   | inr r =>
     obtain ⟨b, hb, -⟩ := Queue.run_map _ _ hrun
     exact Queue.handler_fixed keyed_stable config.jobs r db b db' hP hb

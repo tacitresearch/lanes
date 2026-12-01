@@ -97,7 +97,7 @@ A transaction's effects leave after its commit, as jobs or broadcasts.
 transaction ── writes, in its commit ──┬── a job ───────► jobs worker ──► outbound adapter
                                        │                  at least once, by the row's id
                                        │
-                                       └── a broadcast ─► fan-out numbers it in commit order
+                                       └── a broadcast ─► fan-out numbers it after commit
                                                           ──► hub ──► each server's sockets
 ```
 
@@ -109,11 +109,18 @@ transaction ── writes, in its commit ──┬── a job ─────�
   transactions keep every job of the table (`docs/CLAIMS.md`, "Jobs, the outbox and acting
   once", has the claim and its premise).
 - A broadcast is an event a transaction stages under an id of its own in a feed
-  (`Lanes/Db/Feed.lean`). Each instance's fan-out numbers staged events in commit order, one
+  (`Lanes/Db/Feed.lean`). Each instance's fan-out numbers staged events in the order of their ids, one
   batch a turn, and its hub pushes them to the connections that follow the feed
   (`Lanes/Web/IO/Fanout.lean`, `Lanes/Db/Hub.lean`). PostgreSQL's `LISTEN/NOTIFY` only wakes the
   other instances (`Lanes/Services/Postgres/IO/Listen.lean`); a client that missed events reads
   every event after the last number it saw.
+- Live watches are a pure machine (`Lanes/Db/Live.lean`): an instance's watches of queries,
+  told "may have changed" after a commit that writes what one reads, and re-checked oldest first,
+  so that a lost notification costs at most `Config.interval` ticks.
+- A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
+  (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
+  rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told
+  to start over.
 - An actor's effects need no commit and go to the adapters at once.
 
 Invariants are proved per transaction.
@@ -247,7 +254,7 @@ the axiom gate that lists its theorems.
   transaction and claims each job by its id in a transaction of its own, so workers of several
   instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
   The contract of jobs, that a job committed is attempted at least once, is
-  `Lanes/Semantics/JobContract.lean`. Gate: `Tests/Axioms/Db.lean`.
+  `Lanes/Semantics/JobContract.lean`. Gates: `Tests/Axioms/Db.lean`, `Tests/Axioms/Semantics.lean`.
 - **Leases and semaphores**: a key's slots held in rows, each hold with a fencing token that
   only grows, and a queue of waiters served in order: instances coordinate by transactions on
   rows, not by consensus. `Lanes/Db/{Leases,LeasesSound}.lean`. Gate: `Tests/Axioms/Db.lean`.

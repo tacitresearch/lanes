@@ -152,6 +152,13 @@ import Lanes.Semantics
 /-- info: 'Lanes.System.Implements.produced' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.System.Implements.produced
 
+-- Lanes.Semantics.JobContract
+/-- info: 'Lanes.Db.Jobs.Contract.holds_seen' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Contract.holds_seen
+
+/-- info: 'Lanes.Db.Jobs.Contract.decided_attempted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Contract.decided_attempted
+
 -- Lanes.Semantics.Link
 /-- info: 'Lanes.linkMsgs_of_deliverable' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.linkMsgs_of_deliverable
