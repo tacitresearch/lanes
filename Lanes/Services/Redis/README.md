@@ -1,12 +1,28 @@
 # Redis
 
-Status: **client only**, for Redis 6 and later and for Valkey. So far it is the protocol; the
-client, the models and their recorded runs are issue #371.
+Status: **client only**, for Redis 6 and later and for Valkey. Its models and their recorded
+runs are issue #371.
 
 - **Protocol**: RESP3 and RESP2 (`Resp.lean`). `Value.encode` writes a value and
   `Command.encode` a command; `Value.read` reads a value from a buffer, says when more bytes are
   needed, and refuses past `Limits`: `depth_max`, `elements_max` and `bulk_max_bytes`.
   `RespSound.lean` proves that the reader reads back what the encoder writes
   (`Redis.Value.read_encode`, `Redis.Value.read_encode_resp2`).
+- **Connection**: `Conn.lean`, pure: `HELLO 3` with `AUTH` and `SELECT` from `Conn.Config`,
+  replies matched to commands in order, at most `inflight_max` in flight, at most
+  `buffer_max_bytes` of a reply not yet whole, pushes handed on, and every command in flight
+  answered `unknown` when it closes (`ConnSound.lean`). The IO is `IO/Client.lean`: a socket, TLS when
+  `Server.tls` names a trust, and a deadline on connecting and on each command.
+- **Commands**: `Request.lean`: `GET`, `SET` with `EX`, `PX`, `NX` and `XX`, `DEL`, `INCRBY`,
+  `EXPIRE` and `PEXPIRE`, `MGET`, `PUBLISH`, `PING`, and `countWindow`, a Lua script that counts a
+  key up and gives it a time to live when it was not there, for rate limits. `Request.answer`
+  names every shape of reply.
+- **Pool and adapter**: `IO/Pool.lean`, on `Lanes/Lib/Pool.lean`'s policy; `Pool.handler` runs
+  each `Rpc.Call` within its deadline and answers `unknown` when no reply came.
+- **Pub/sub**: `Subscriber.lean`, pure, and `IO/Subscriber.lean`: a connection of its own,
+  opened again after a delay that doubles, which subscribes each time and says `gap`, since a
+  message published while it was not subscribed is lost.
+- **Tests**: `Tests/Redis/Client.lean`, pure and against a `redis-server` of its own
+  (`Testing.Need.redis`).
 - **Oracle**: hiredis's C reader and command writer, the copy the hiredis wheel ships
   (`oracles/hiredis`), on generated inputs (`Tests/Redis/Resp.lean`).

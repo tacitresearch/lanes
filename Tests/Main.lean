@@ -78,6 +78,7 @@ import Tests.Stale
 import Tests.Shelf
 import Tests.Release
 import Tests.Oracle.All
+import Tests.Redis.Client
 import Tests.Oracle.Service.All
 import Tests.Worker
 import Tests.JobContract
@@ -166,6 +167,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "signal" Tests.Signal.live)
     ++ (← safely "log" Tests.Log.live) ++ (← safely "compress" Tests.Compress.live)
     ++ (← safely "postgres" Tests.PostgresLive.live)
+    ++ (← safely "redis" Tests.Redis.Client.live)
     ++ (← safely "postgres listen" Tests.PostgresListen.live)
     ++ (← safely "postgres fanout" Tests.PostgresFanout.live)
     ++ (← safely "fanout" Tests.Fanout.live) ++ (← safely "fanout throw" Tests.Fanout.throwMidStep)
@@ -209,7 +211,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
     ++ Tests.Log.tests ++ Tests.FormData.tests ++ Tests.Compress.tests
-    ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests ++ Tests.Redis.Resp.tests
+    ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests ++ Tests.Redis.Resp.tests ++ Tests.Redis.Client.tests
     ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
     ++ Tests.Worker.tests () ++ Tests.JobContract.tests () ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests

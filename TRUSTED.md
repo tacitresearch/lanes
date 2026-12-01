@@ -618,6 +618,33 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   replaces one client's promise with another's, and the client whose promise was dropped
   waits forever. So a run with such a mutant hangs and fails no test.
 
+### The Redis client's IO
+
+`Lanes/Services/Redis/IO/Client.lean`, 167 lines\
+`Lanes/Services/Redis/IO/Pool.lean`, 125 lines\
+`Lanes/Services/Redis/IO/Subscriber.lean`, 61 lines
+
+- **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
+  the connection (`Redis.Conn.step`), the pool's policy (`Pool.step`) and the subscriber
+  (`Redis.Subscriber.step`) told what happened and obeyed.
+- **Trusted:**
+  - A session is used by one task at a time: `Session.exec` sends a command and reads until its
+    reply, and nothing else reads the socket meanwhile.
+  - Connecting and authenticating have `timeout_ms`, and each command its deadline, through
+    `Async.within`. When one passes, the connection is told `broken`, the socket is closed, and
+    the reply is `unknown`. A pool's command has its call's deadline in all, waiting for a
+    connection included.
+  - A send that fails is told as a broken socket, and so is a read that fails or gives no bytes.
+  - TLS uses `Tls.Session.start`: the server's certificate must chain to the trust and be for
+    `host`. From then on every byte goes through the session.
+  - The pool numbers connections and clients from one counter, so no number is used twice (the
+    premise of `Pool.never_again`). A reply of `Pool.handler` that finds the inbox full is
+    dropped, which the model of a call allows as a lost one.
+  - The subscriber hands on what the pure subscriber answers, in order, on the task that reads
+    its connection, and opens the connection again after the delay it answers.
+- **Not tested:** A send that fails while its read stays open; a TLS session through the pool
+  or the subscriber (the live test of TLS connects one session).
+
 ### The PostgreSQL listener
 
 `Lanes/Services/Postgres/IO/Listen.lean`, 147 lines
