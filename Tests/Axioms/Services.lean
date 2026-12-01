@@ -340,6 +340,9 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.S3.Multipart.Flow.sent_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.S3.Multipart.Flow.sent_ends
 
+/-- info: 'Lanes.S3.Multipart.Flow.reaches_bound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.reaches_bound
+
 -- Lanes.Services.S3.MultipartModel
 /-- info: 'Lanes.Multipart.read_listed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Multipart.read_listed
@@ -350,9 +353,9 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Multipart.read_unsent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Multipart.read_unsent
 
--- Lanes.Services.S3.MultipartSound
-/-- info: 'Lanes.S3.Multipart.Flow.failed_makes_nothing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.S3.Multipart.Flow.failed_makes_nothing
+/-- info: 'Lanes.Multipart.read_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Multipart.read_rejected
+
 
 -- Lanes.Services.S3.PostSound
 /-- info: 'Lanes.S3.Post.form_policy' depends on axioms: [propext, Classical.choice, Quot.sound] -/

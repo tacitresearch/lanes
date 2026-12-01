@@ -7,8 +7,8 @@ Status: **checked: model plus oracle**. For any S3-compatible store (AWS, MinIO)
   (`Multipart.lean`); the IO, which signs with the core's Signature Version 4 and only performs,
   is `IO/Client.lean`. A multipart upload whose Complete was not answered is confirmed by the
   object's ETag, the MD5 of the parts' MD5s and their number
-  (`Multipart.Flow.done_completed`), after the upload is aborted. `failed` says that no Complete was sent
-  (`Multipart.Flow.failed_unsent`, `Multipart.Flow.failed_makes_nothing`); after a Complete, what
+  (`Multipart.Flow.done_completed`), after the upload is aborted. `failed` says that no Complete was sent, or one only, which S3 refused for good
+  (`Multipart.Flow.failed_unsent`, `Multipart.read_rejected`); after a Complete, what
   the `HEAD` does not confirm is `unknown`. A store that makes the ETag another way has such an
   upload reported `unknown` (issue #481).
 - **Model**: the object store, `Lanes/Outside/ObjectStore.lean`, a shape of the core; and S3's
