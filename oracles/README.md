@@ -365,6 +365,9 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Postgres/Testing.lean` | `oracles/postgres/migrations.jsonl` | The test kit that runs a migration's SQL for the oracle and an application's checks, not a client |
 | `Lanes/Services/Postgres/Table.lean` | `oracles/postgres` | The SQL of the store's operations, against PostgreSQL itself |
 | `Lanes/Services/Redis.lean` | | Imports the modules below |
+| `Lanes/Services/Redis/Conn.lean` | | A state machine, not a format: its bytes are `Resp.lean`'s; tested pure, on generated runs and live against `redis-server` (`Tests/Redis/Client.lean`) |
+| `Lanes/Services/Redis/Request.lean` | | Commands and the meaning of their replies, not a format: every command live against `redis-server` (`Tests/Redis/Client.lean`) |
+| `Lanes/Services/Redis/Subscriber.lean` | | Decisions, not a format: tested pure and live across a killed connection (`Tests/Redis/Client.lean`) |
 | `Lanes/Services/Redis/Resp.lean` | `oracles/hiredis` | Every whole value read from the front of generated inputs and how the reader stops, and a command's bytes (`Tests/Redis/Resp.lean`); proved to read back what it writes (`Redis.Value.read_encode`). Known: hiredis reads a double as C's `strtod` does and refuses one `strtod` reads as infinite; takes a simple string, an error or a verbatim string's format that is not UTF-8, a big number with zeros in front, `-0` or no digits, and an attribute; waits for a bulk string or an aggregate past `Limits` |
 | `Lanes/Services/S3.lean` | | Imports the modules below |
 | `Lanes/Services/S3/Basic.lean` | `oracles/moto`, `oracles/botocore` | Its calls signed as botocore signs, and run against moto |
