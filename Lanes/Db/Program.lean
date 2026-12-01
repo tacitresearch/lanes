@@ -19,5 +19,11 @@ structure Program (Q A : Type) where
   queries : Queries handler := fun _ => none
   /-- The name a request's calls are counted under: one of a few, never the request's data. -/
   kind : Q → String := fun _ => "all"
+  /-- The requests that are live routes' queries: a store answers them with the version they read
+  at and the spans they read (`Calls.watch`). -/
+  live : Q → Bool := fun _ => false
+  /-- The tables a live query may read. A store announces a commit that wrote one of them, and
+  only those; a live query that reads another fails. -/
+  liveTables : List String := []
 
 end Lanes.Db

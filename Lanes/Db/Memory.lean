@@ -7,6 +7,7 @@ module
 public import Lanes.Db.Model
 public import Lanes.Db.ReadOnly
 public import Lanes.Db.Migration
+public import Lanes.Db.Footprint
 
 /-! The store in memory: every call is one step of one state. Theorems: `Lanes/Db/MemorySound.lean`. -/
 
@@ -55,6 +56,19 @@ def step (h : Handler Q A) (_fits : h.ids ≤ block) (queries : Queries h) (mome
       let (result, db) := h.call (context moment s.next h.ids) q s.db
       (result, { db, next := s.next + 1 })
   else (.failed .unavailable, { s with next := s.next + 1 })
+
+/-- What the call `step` makes at `s` may have changed, when it commits a write: nothing for a
+query, or a call that did not commit. -/
+def changes (h : Handler Q A) (queries : Queries h) (moment : Moment) (q : Q) (s : State) :
+    Result A → List Change
+  | .committed _ =>
+    match queries q with
+    | some _ => []
+    | none =>
+      match (h.txnAt (context moment s.next h.ids) q).runChanges s.db with
+      | .ok (_, _, cs) => cs
+      | .error _ => []
+  | .failed _ | .unknown => []
 
 /-! ## The tables of the programs started -/
 

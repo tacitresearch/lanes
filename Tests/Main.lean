@@ -41,6 +41,7 @@ import Tests.Sched
 import Tests.Accept
 import Tests.Offload
 import Tests.Hub
+import Tests.LiveStore
 import Tests.Footprint
 import Tests.Channel
 import Tests.Dial
@@ -179,7 +180,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "websocket" Tests.WebSocket.live) ++ (← safely "smtp" Tests.Smtp.liveTests)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
-    ++ (← safely "memory store" Tests.MemoryStore.live) ++ (← safely "hot rows" Tests.HotRowsLive.live)
+    ++ (← safely "memory store" Tests.MemoryStore.live) ++ (← safely "live store" Tests.LiveStore.live) ++ (← safely "hot rows" Tests.HotRowsLive.live)
     ++ (← safely "sqlite" Tests.Sqlite.Binding.live) ++ (← safely "sqlite sql" Tests.Sqlite.Sql.live)
     ++ (← safely "sqlite store" Tests.Sqlite.Store.live)
     ++ (← safely "sqlite to-dos" Tests.Sqlite.Todo.live)

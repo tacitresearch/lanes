@@ -739,7 +739,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 112 lines
+`Lanes/Web/IO/Memory.lean`, 176 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
