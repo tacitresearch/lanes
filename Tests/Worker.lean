@@ -272,6 +272,9 @@ def batchOfTwo {c : Nat} (w : W c) : Bool :=
     | .inr (.finish _ (_ :: _ :: _)) => true
     | _ => false
 
+-- The checks below are functions, so that `lanesTest live` does not run them as it starts.
+set_option compiler.extract_closed false
+
 def check (ticks : List Int64) (keys : List String) (losses : Bool) (maxCrashes : Nat)
     (maxRestarts : Nat := 0) (claim_ms : Nat := 1000)
     (sometimes : List (Check.Property (W claim_ms)) := [retried]) :=
@@ -289,14 +292,14 @@ def check (ticks : List Int64) (keys : List String) (losses : Bool) (maxCrashes 
 
 /-- Two jobs and one tick: both answers go to the store in one transaction, and both jobs are
 done by it. -/
-def batched := check [0] ["a", "b"] false 0 0 1000
+def batched (_ : Unit) := check [0] ["a", "b"] false 0 0 1000
   [ .sometimes "two answers are recorded in one transaction" batchOfTwo,
     .sometimes "both jobs are done" fun w => w.driver.1.2.worlds.any fun world =>
       (jobsOf world.db).length == 2 && (jobsOf world.db).all (·.status == .done) ]
 
 /-- A batch not answered by `claim_ms`, here 50, is written again at the next tick: two
 transactions with its answer are on their way. -/
-def late := check [0, 200] ["a"] false 0 0 50
+def late (_ : Unit) := check [0, 200] ["a"] false 0 0 50
   [ .sometimes "a batch not answered in time is written again" fun w =>
       w.driver.1.2.worlds.any fun world =>
         (world.pending.filter fun c => c.request matches .inr (.finish ..)).length == 2,
@@ -373,7 +376,7 @@ def within1 (w : W1) : Bool := Worker.held (w.state.state ()) ≤ config1.jobs.b
 /-- Two jobs and one place. The claim of the first is given up on at the tick at 60: before the
 fix of `Worker.claimed` the worker listed again, claimed the second, and dropped whichever
 answer came last. -/
-def held := Check.system worker1 { driver := (world1 2 [0, 60]).driver samples1 }
+def held (_ : Unit) := Check.system worker1 { driver := (world1 2 [0, 60]).driver samples1 }
   [ .always "a job the store answered as claimed is attempted" claimsHeld,
     .always "the places taken are within batch_max" within1,
     .sometimes "a claim given up on keeps its place: the tick lists nothing" fun w =>
@@ -420,7 +423,7 @@ def writtenAgain (w : WF) : Bool :=
     | .inr (.finish _ outcomes) => outcomes.contains o
     | _ => false
 
-def failed := Check.system (worker 1000) { driver := (worldF 1 [0, 50]).driver samplesF }
+def failed (_ : Unit) := Check.system (worker 1000) { driver := (worldF 1 [0, 50]).driver samplesF }
   [ .always "an answer of a batch the store failed is not lost" failedKept,
     .sometimes "a batch the store failed is written again" writtenAgain,
     .sometimes "a job whose batch failed is done" fun w =>
@@ -461,14 +464,14 @@ def scheduleProps : List (Check.Property W) :=
 answered, with no crash: each run takes effect at most once, and the second run takes effect
 after the first. It reaches 63,424 states; the bound turns a worker whose state space has no end
 into a failure, not a run that hangs. -/
-def scheduledNoCrash :=
+def scheduledNoCrash (_ : Unit) :=
   Check.system (worker 1000) { driver := (worldSchedule [0, 10, 20]).driver (samples true) } scheduleProps
     { maxStates := 100000 }
 
 /-- The same with a crash of the worker and a restart of the process, and no answer of the store
 lost. A crash loses the answer the worker holds, and the run is attempted again, under its key,
 once its lease has run out. -/
-def scheduledCrashNoLoss :=
+def scheduledCrashNoLoss (_ : Unit) :=
   Check.system (worker 1000)
     { env := { mayCrash := fun _ => true, mayRestart := true }
       driver := (worldSchedule [0, 200]).driver (samples false)
@@ -480,7 +483,11 @@ def scheduledCrashNoLoss :=
         .sometimes "the second run takes effect after a crash" fun w => w.crashes == 1 && tookRun w 1 ])
     {}
 
-def placeTests : List (String × Bool) :=
+def placeTests (_ : Unit) : List (String × Bool) :=
+  let held := held ()
+  let failed := failed ()
+  let scheduledNoCrash := scheduledNoCrash ()
+  let scheduledCrashNoLoss := scheduledCrashNoLoss ()
   [ (s!"worker: a claim holds its place until it is answered, and every job the store answered "
         ++ s!"as claimed is attempted ({held.states} states)",
       held.ok && held.witnesses.length == 2),
@@ -608,22 +615,25 @@ def check2 (jobs : Nat) (left right : List Int64) (salts : Nat × Nat)
       ++ properties)
     {}
 
-def collide := check2 2 [0] [0] (0, 0)
+def collide (_ : Unit) := check2 2 [0] [0] (0, 0)
   [ .sometimes "a claim finds its job taken by the other worker" claimedNone,
     .sometimes "each worker makes an attempt" bothRan,
     .sometimes "every job is done" allDone ]
 
-def apart := check2 2 [0] [0] (0, 1)
+def apart (_ : Unit) := check2 2 [0] [0] (0, 1)
   [ .always "no claim finds its job taken" (!claimedNone ·),
     .sometimes "each worker makes an attempt" bothRan,
     .sometimes "every job is done" allDone ]
 
-def again := check2 1 [0] [200] (0, 0)
+def again (_ : Unit) := check2 1 [0] [200] (0, 0)
   [ .sometimes "a job is attempted by the other worker once its lease has run out" fun w =>
       w.driver.1.attempts.any fun (side, id, lease) =>
         lease == 2 && w.driver.1.attempts.contains (!side, id, 1) ]
 
-def twoWorkerTests : List (String × Bool) :=
+def twoWorkerTests (_ : Unit) : List (String × Bool) :=
+  let collide := collide ()
+  let apart := apart ()
+  let again := again ()
   [ (s!"two workers: with one salt their claims collide and no attempt is made by both "
         ++ s!"({collide.states} states)",
       collide.ok && collide.witnesses.length == 3),
@@ -689,7 +699,7 @@ def sesCheck (attempts : Nat) (render : String → Aws.Ses.Message) (losses : Bo
       maxCrashes, maxRestarts }
     properties {}
 
-def sesTests : List (String × Bool) :=
+def sesTests (_ : Unit) : List (String × Bool) :=
   match Aws.Ses.Message.of? "noreply@example.com" ["a@example.com"] "Hello" (.text "Hello") with
   | .error _ => [("worker beside ses: the message", false)]
   | .ok m =>
@@ -763,10 +773,12 @@ def stepTests : List (String × Bool) :=
       afterFull.listed.isEmpty
         && (storeCalls (stepAll c afterFull [answer 1 (.claimed none)]).2).isEmpty) ]
 
-def tests : List (String × Bool) :=
+def tests (_ : Unit) : List (String × Bool) :=
+  let batched := batched ()
+  let late := late ()
   let plain := check [0, 200] ["a"] false 1 1
   let lost := check [0, 200] ["a"] true 0 0 1000 [retried, notCounted]
-  transactionTests ++ sesTests ++ twoWorkerTests ++ placeTests ++ stepTests ++
+  transactionTests ++ sesTests () ++ twoWorkerTests () ++ placeTests () ++ stepTests ++
   [ (s!"worker: only jobs that committed are attempted, each under its key once at the service, "
         ++ s!"a job done was taken; with a crash and a restart ({plain.states} states)",
       plain.ok && plain.witnesses.length == 2),

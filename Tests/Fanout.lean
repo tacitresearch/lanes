@@ -52,8 +52,8 @@ def live : IO (List (String × Bool)) := do
   discard <| fo.connect 0 0
   discard <| fo.connect 1 0
   IO.sleep 100
-  for body in ["a", "b", "c"] do discard <| (calls.call (.inl body)).block
   let headBefore ← fo.head
+  for body in ["a", "b", "c"] do discard <| (calls.call (.inl body)).block
   let woken ← within 1500 do return (← got 0) == [1, 2, 3] && (← got 1) == [1, 2, 3]
   let headAfter ← fo.head
   for body in ["d", "e"] do discard <| (calls.call (.inl body)).block

@@ -196,8 +196,10 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "stripe" Tests.Stripe.live)
     ++ (← Checks.live)
 
-def main (args : List String) : IO UInt32 := do
-  let pure := Tests.Engine.tests ++ Tests.Bank.tests ++ Tests.Json.tests ++ Tests.Html.tests
+set_option compiler.extract_closed false in
+-- A function, so that `lanesTest live` does not run `Tests.Worker.tests ()`.
+def pure (_ : Unit) : List (String × Bool) :=
+  Tests.Engine.tests ++ Tests.Bank.tests ++ Tests.Json.tests ++ Tests.Html.tests
     ++ Tests.KV.tests ++ Tests.Gate.tests ++ Tests.GatePending.tests ++ Tests.Fronted.tests ++ Tests.Join.tests
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests
@@ -209,7 +211,7 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.Log.tests ++ Tests.FormData.tests ++ Tests.Compress.tests
     ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests
     ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
-    ++ Tests.Worker.tests ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
+    ++ Tests.Worker.tests () ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests
     ++ Tests.Postgres.replyTests
     ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
@@ -222,6 +224,8 @@ def main (args : List String) : IO UInt32 := do
     ++ Tests.SharedCache.tests ++ Tests.PublicSuffix.tests
     ++ Checks.tests ++ Checks.Google.tests ++ Checks.GitHub.tests
     ++ Tests.Restart.tests ++ Tests.Smtp.tests ++ Tests.Stripe.tests
+
+def main (args : List String) : IO UInt32 := do
   let json := Lanes.Testing.wantsJson args
   let impure : IO (List (String × Bool)) := do
     return (← Tests.ReadRequest.corpusTests) ++ (← Tests.Lint.tests)
@@ -231,10 +235,10 @@ def main (args : List String) : IO UInt32 := do
       ++ (← Tests.PublicSuffix.fileTests) ++ (← Tests.Oracle.Normalize.fileTests)
   match args.filter (· != "--json") with
   | [] =>
-    let pure := pure ++ (← impure)
+    let pure := pure () ++ (← impure)
     failures json pure
     report args (pure ++ (← live)) pure.length
-  | ["fast"] => report args (pure ++ (← impure))
+  | ["fast"] => report args (pure () ++ (← impure))
   | ["live"] => report args (← live)
   | _ =>
     IO.eprintln "usage: lanesTest [fast|live] [--json]"
