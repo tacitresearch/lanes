@@ -142,6 +142,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A core keeps at most `open_max` store calls open for spans; a call past them, or one whose reply never comes, has no span and is not counted.
 - limit: A job's call out (`Jobs.http`) carries no `traceparent` naming the job's span.
 - limit: A job is linked to its request only through its work: the application puts the `traceparent` in it, and gives `Worker.start` the function that reads it back.
+- limit: The exporter is checked against a fake collector that reads its bodies with `Protobuf.read` (`Tests/Otel.lean`) and against `opentelemetry-proto`'s classes (`Tests/Oracle/Otlp.lean`), not against a running OpenTelemetry Collector; no run of one is recorded.
 
 ## Pages, sessions and sign-in
 
