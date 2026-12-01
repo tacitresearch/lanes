@@ -449,14 +449,23 @@ import Lanes.Lib.Crypto.Hkdf
 #guard_msgs in #print axioms Lanes.Trace.State.parse_render
 
 -- Lanes.Lib.Otlp.Batch
-/-- info: 'Lanes.Batch.step_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Batch.step_bounded
+/-- info: 'Lanes.Otlp.Batch.step_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_bounded
 
-/-- info: 'Lanes.Batch.step_send' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Batch.step_send
+/-- info: 'Lanes.Otlp.Batch.step_send' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_send
 
-/-- info: 'Lanes.Batch.step_counted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Batch.step_counted
+/-- info: 'Lanes.Otlp.Batch.step_counted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_counted
+
+/-- info: 'Lanes.Otlp.Batch.step_add_room' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_add_room
+
+/-- info: 'Lanes.Otlp.Batch.step_ok' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_ok
+
+/-- info: 'Lanes.Otlp.Batch.step_answered_other' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Otlp.Batch.step_answered_other
 
 -- Lanes.Lib.Otlp.Metrics
 /-- info: 'Lanes.Otlp.sum_increments_buckets' depends on axioms: [propext, Classical.choice, Quot.sound] -/
