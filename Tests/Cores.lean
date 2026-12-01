@@ -293,7 +293,9 @@ def tests : List (String × Bool) :=
   let (ok, states) := check 2
   [ (s!"cores: every run of 2 inputs and a restart on 2 cores is a run of the semantics ({states} states)", ok) ]
 
-def larger : List (String × Bool) :=
+set_option compiler.extract_closed false in
+-- A function, so that a binary that imports this module and never runs it does not check it as it starts.
+def larger (_ : Unit) : List (String × Bool) :=
   let (ok, states) := check 3
   [ (s!"cores: every run of 3 inputs and a restart on 2 cores is a run of the semantics ({states} states)", ok) ]
 

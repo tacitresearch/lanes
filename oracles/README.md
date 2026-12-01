@@ -4,12 +4,15 @@ What Lanes is compared with, and what it is not compared with and why.
 There are two kinds, kept apart:
 
 - **Pure oracles** give one input to ours and to a reference implementation and compare the
-  outputs, on generated inputs: `lake exe lanesOracle [--cases N] [--seed S] [package…]`. Each
+  outputs, on generated inputs: `lake exe lanesOracle [--cases N] [--seed S] [--shard I/N] [package…]`. Each
   package is `Tests/Oracle/<Package>.lean` (or, for a service, beside its tests, as
   `Tests/Aws/Mail.lean` and `Tests/Aws/CloudFront.lean` are), the
   reference's program is in its folder here, and its answers to the first cases are kept in the
   folder's `answers.jsonl` (or another file, when two packages share a reference), which `lake test` replays
   and `--record` rewrites. Every difference is a `known` predicate with its reason, or a failure.
+  A package is listed in one of the shards of `Tests/Oracle/All.lean`, which CI runs as jobs of
+  their own (`--shard I/N`). The shards take about equal time in CI; put a new package in the
+  shard whose CI job is shortest.
 - **Service oracles** run our client against a real or reference implementation of a service and
   check the run against our model of it with `Outside.allows`: `oracles/moto/run.sh`,
   `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the service, run `lake exe

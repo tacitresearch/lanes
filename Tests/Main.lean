@@ -126,8 +126,9 @@ import Tests.Stripe
 
 /-!
 The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
-"Build and checks", says how long they take). `lanesTest live` runs only the live tier, the one worth repeating; `--json`
-prints the results as JSON (`lake test -- --json`). The larger
+"Build and checks", says how long they take). `lanesTest fast` runs all but the live tier, as
+`lanesTest pure` and `lanesTest impure` do between them, and `lanesTest live` only the live
+tier, the one worth repeating. `--json` prints the results as JSON (`lake test -- --json`). The larger
 model checks are a separate binary, `lanesCheck`, because their results are computed when the
 program starts.
 -/
@@ -195,32 +196,36 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "stripe" Tests.Stripe.live)
     ++ (← Checks.live)
 
-def main (args : List String) : IO UInt32 := do
-  let pure := Tests.Engine.tests ++ Tests.Bank.tests ++ Tests.Json.tests ++ Tests.Html.tests
+set_option compiler.extract_closed false in
+-- A function, as are the checks it calls, so that a binary that imports their modules does not run them as it starts.
+def pure (_ : Unit) : List (String × Bool) :=
+  Tests.Engine.tests ++ Tests.Bank.tests ++ Tests.Json.tests ++ Tests.Html.tests
     ++ Tests.KV.tests ++ Tests.Gate.tests ++ Tests.GatePending.tests ++ Tests.Fronted.tests ++ Tests.Join.tests
-    ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests ++ Tests.Tls.tests
-    ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests
+    ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
+    ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests ()
     ++ Tests.Fair.tests ++ Tests.Derive.tests ++ Tests.Cbor.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests ++ Tests.Hub.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
+    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
     ++ Tests.Log.tests ++ Tests.FormData.tests ++ Tests.Compress.tests
     ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests
     ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
-    ++ Tests.Worker.tests ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
+    ++ Tests.Worker.tests () ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests
     ++ Tests.Postgres.replyTests
     ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
     ++ Tests.PostgresCores.paths
-    ++ Tests.Find.tests ++ Tests.Todo.tests ++ Tests.Migration.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
+    ++ Tests.Find.tests ++ Tests.Todo.tests () ++ Tests.Migration.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
     ++ Tests.Ops.tests
     ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests ++ Tests.S3Upload.tests
     ++ Tests.Testing.tests
     ++ Tests.Queue.tests ++ Tests.Reduce.tests ++ Tests.Cache.tests ++ Tests.WallClock.tests ++ Tests.Throttle.tests
     ++ Tests.SharedCache.tests ++ Tests.PublicSuffix.tests
-    ++ Checks.tests ++ Checks.Google.tests ++ Checks.GitHub.tests
+    ++ Checks.tests () ++ Checks.Google.tests ++ Checks.GitHub.tests
     ++ Tests.Restart.tests ++ Tests.Smtp.tests ++ Tests.Stripe.tests
+
+def main (args : List String) : IO UInt32 := do
   let json := Lanes.Testing.wantsJson args
   let impure : IO (List (String × Bool)) := do
     return (← Tests.ReadRequest.corpusTests) ++ (← Tests.Lint.tests)
@@ -230,11 +235,13 @@ def main (args : List String) : IO UInt32 := do
       ++ (← Tests.PublicSuffix.fileTests) ++ (← Tests.Oracle.Normalize.fileTests)
   match args.filter (· != "--json") with
   | [] =>
-    let pure := pure ++ (← impure)
+    let pure := pure () ++ (← impure)
     failures json pure
     report args (pure ++ (← live)) pure.length
-  | ["fast"] => report args (pure ++ (← impure))
+  | ["fast"] => report args (pure () ++ (← impure))
+  | ["pure"] => report args (pure ())
+  | ["impure"] => report args (← impure)
   | ["live"] => report args (← live)
   | _ =>
-    IO.eprintln "usage: lanesTest [fast|live] [--json]"
+    IO.eprintln "usage: lanesTest [fast|pure|impure|live] [--json]"
     return 2
