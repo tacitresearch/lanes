@@ -376,7 +376,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Anthropic adapter's IO
 
-`Lanes/Services/Anthropic/IO/Client.lean`, 44 lines
+`Lanes/Services/Anthropic/IO/Client.lean`, 45 lines
 
 - **Trusted:**
   - It prints and logs no request, no response and no key.
