@@ -299,8 +299,8 @@ def Good (slots : String → Nat) (f : String → Option Counter) (K : String) (
   Bounded slots db ∧ holds.Every (HoldOk f K c') db ∧ waits.Every (WaitOk f K c') db ∧ Ordered db ∧
     c'.served ≤ c'.last
 
-theorem upsert_keeps {slots : String → Nat} {c' : Counter} {db : Db} {b : Bool} {db' : Db}
-    (hg : Good slots (counterIn db) c'.key c' db)
+theorem upsert_keeps {slots : String → Nat} {f : String → Option Counter} {c' : Counter} {db : Db}
+    {b : Bool} {db' : Db} (hf : ∀ k, counterIn db k = f k) (hg : Good slots f c'.key c' db)
     (happ : (Op.upsert counters.table (counters.toRow c')).apply db = .ok (b, db')) :
     Inv slots db' := by
   obtain ⟨hB, hH, hW, hO, hc⟩ := hg
@@ -308,13 +308,13 @@ theorem upsert_keeps {slots : String → Nat} {c' : Counter} {db : Db} {b : Bool
   have e2 := rows_other happ names_ne.2.2
   refine ⟨Every.congr e1 hB, ?_, ?_, TableOf.Every.upsert counters hO hc happ⟩
   · refine Every.congr e1 (Every.mono hH fun _ _ h _ hok => ?_)
-    rw [counterIn_upsert happ]
+    rw [counterIn_upsert happ, hf]
     unfold HoldOk at hok
     split at hok
     · next hk => simp [hk, hok]
     · next hk => simp [Ne.symm hk, hok]
   · refine Every.congr e2 (Every.mono hW fun _ _ w _ hok => ?_)
-    rw [counterIn_upsert happ]
+    rw [counterIn_upsert happ, hf]
     unfold WaitOk at hok
     split at hok
     · next hk => simp [hk, hok]
@@ -360,5 +360,274 @@ theorem good_start {slots : String → Nat} {db₀ db₁ : Db} {K : String} {c' 
     split
     · next hk => exact hw _ (ha x hx w hw' hk) (hWK x (e3 x hx) w hw' hk).2
     · exact hW x (e3 x hx) w hw'
+
+theorem lt_succ {a : Int64} (h : a ≠ Int64.maxValue) : a < a + 1 := by
+  rw [Int64.lt_iff_toInt_lt, succ_toInt (ne_max_lt h)]; omega
+
+theorem grantAt_keeps {slots : String → Nat} {db₀ db : Db} {key holder : String} {slot token expires_ms : Int64}
+    {c : Counter} (hf : ∀ k, counterIn db k = counterIn db₀ k) (hkey : c.key = key)
+    (hg : Good slots (counterIn db₀) key { c with served := token } db)
+    (hslot : slot ∈ (List.range (slots key)).map Int64.ofNat) :
+    (grantAt key holder slot token expires_ms c).wp (fun _ db' => Inv slots db') db := by
+  unfold grantAt
+  simp only [Txn.bind_eq, Txn.wp_bind, TableOf.wp_upsert, Txn.pure_eq, Txn.wp_pure]
+  intro b db₁ h₁ b' db₂ h₂
+  subst hkey
+  obtain ⟨hB, hH, hW, hO, hc⟩ := hg
+  have e2 := rows_other h₁ (Ne.symm names_ne.1)
+  have e3 := rows_other h₁ (Ne.symm names_ne.2.1)
+  refine upsert_keeps (f := counterIn db₀) (fun k => (counterIn_congr e3 k).trans (hf k)) ?_ h₂
+  refine ⟨TableOf.Every.upsert holds hB hslot h₁, TableOf.Every.upsert holds hH ?_ h₁,
+    Every.congr e2 hW, Every.congr e3 hO, hc⟩
+  · simp [HoldOk]
+
+theorem free_mem {now_ms : Int64} {xs : List Nat} {g : Nat → Option Hold} {slot : Int64}
+    (h : free now_ms (xs.map fun i => (Int64.ofNat i, g i)) = some slot) : slot ∈ xs.map Int64.ofNat := by
+  simp only [free, Option.map_eq_some_iff] at h
+  obtain ⟨p, hp, rfl⟩ := h
+  obtain ⟨i, hi, rfl⟩ := List.mem_map.mp (List.mem_of_find?_eq_some hp)
+  exact List.mem_map_of_mem hi
+
+theorem range_sub {n m : Nat} (h : n ≤ m) {slot : Int64} (hs : slot ∈ (List.range n).map Int64.ofNat) :
+    slot ∈ (List.range m).map Int64.ofNat := by
+  obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hs
+  exact List.mem_map_of_mem (List.mem_range.mpr (Nat.lt_of_lt_of_le (List.mem_range.mp hi) h))
+
+theorem toInt_le {a b : Int64} : a ≤ b ↔ a.toInt ≤ b.toInt := Int64.le_iff_toInt_le
+theorem toInt_lt {a b : Int64} : a < b ↔ a.toInt < b.toInt := Int64.lt_iff_toInt_lt
+
+theorem take_keeps {cfg : Config} {slots : String → Nat} {key holder : String} {n : Nat}
+    {expires_ms now_ms : Int64} {queue : Bool} {db : Db} (hI : Inv slots db) (hn : n ≤ slots key)
+    (hmax : ((counterIn db key).getD { key, last := 0, served := 0 }).last ≠ Int64.maxValue) :
+    (take cfg key holder expires_ms now_ms queue ((counterIn db key).getD { key, last := 0, served := 0 })
+      ((List.range n).map fun i => (Int64.ofNat i, holdAt db key (Int64.ofNat i)))).wp
+      (fun _ db' => Inv slots db') db := by
+  obtain ⟨hkey, hord, -, hWK⟩ := read_counter (K := key) hI
+  generalize hc : (counterIn db key).getD { key, last := 0, served := 0 } = c at *
+  have hsucc := succ_toInt (ne_max_lt hmax)
+  have hO := hI.2.2.2
+  unfold take
+  simp only [Txn.bind_eq, Txn.wp_bind]
+  refine skip_wp _ _ (fun x hx w hw hk => (hWK x hx w hw hk).1) fun s db₁ e1 e2 e3 ha hle hup => ?_
+  have hup := hup hord
+  have hO₁ : Ordered db₁ := Every.congr e2 hO
+  have hf₁ : ∀ k, counterIn db₁ k = counterIn db k := counterIn_congr e2
+  rw [toInt_le] at hle hup hord
+  split
+  · next slot hslot =>
+    split at hslot
+    · next hs =>
+      subst hs
+      refine grantAt_keeps hf₁ hkey ?_ (range_sub hn (free_mem hslot))
+      refine good_start hI e1 e3 ha ?_ ?_ ?_ hO₁ <;> simp only [toInt_le, toInt_lt, hc]
+      · omega
+      · intro t h1 h2; omega
+      · omega
+    · cases hslot
+  · split
+    · txn_wp
+      intro b db₂ h₂ b' db₃ h₃
+      have g := good_start (c' := { key, last := c.last + 1, served := s }) hI e1 e3 ha
+        (by simp only [toInt_le, hc]; omega) (by simp only [toInt_le, toInt_lt, hc]; intro t h1 h2; omega)
+        (by simp only [toInt_le]; omega) hO₁
+      obtain ⟨hB, hH, hW, -, hcs⟩ := g
+      refine upsert_keeps (f := counterIn db)
+        (fun k => (counterIn_congr (rows_other h₂ (Ne.symm names_ne.2.2)) k).trans (hf₁ k)) ?_ h₃
+      refine ⟨Every.congr (rows_other h₂ names_ne.1) hB, Every.congr (rows_other h₂ names_ne.1) hH,
+        TableOf.Every.insert waits hW ?_ h₂, Every.congr (rows_other h₂ (Ne.symm names_ne.2.2)) hO₁, hcs⟩
+      simp only [WaitOk, ↓reduceIte, toInt_le, toInt_lt]
+      omega
+    · txn_wp
+      intro b db₂ h₂
+      refine upsert_keeps (f := counterIn db) hf₁ ?_ h₂
+      rw [show ({ c with served := s } : Counter).key = key from hkey]
+      refine good_start hI e1 e3 ha ?_ ?_ ?_ hO₁ <;> simp only [toInt_le, toInt_lt, hc]
+      · omega
+      · intro t h1 h2; omega
+      · omega
+
+theorem readAt_key_waits {db : Db} {k : String} {t : Int64} {w : Wait}
+    (h : readAt waits db [.text k, .int t] = some w) : w.key = k ∧ w.ticket = t := by
+  obtain ⟨x, -, hx, hk⟩ := readAt_mem h
+  rw [waits_key hx] at hk
+  simpa using hk
+
+theorem turn_keeps {cfg : Config} {slots : String → Nat} {key holder : String} {n : Nat}
+    {ticket expires_ms now_ms : Int64} {db : Db} (hI : Inv slots db) (hn : n ≤ slots key) :
+    (turn cfg key holder ticket expires_ms now_ms ((counterIn db key).getD { key, last := 0, served := 0 })
+      ((List.range n).map fun i => (Int64.ofNat i, holdAt db key (Int64.ofNat i)))).wp
+      (fun _ db' => Inv slots db') db := by
+  obtain ⟨hkey, hord, -, hWK⟩ := read_counter (K := key) hI
+  generalize hc : (counterIn db key).getD { key, last := 0, served := 0 } = c at *
+  have hO := hI.2.2.2
+  unfold turn
+  simp only [Txn.bind_eq, Txn.wp_bind]
+  refine get_wp _ fun o ho _ => ?_
+  cases o with
+  | none => exact hI
+  | some w =>
+    obtain ⟨hwk, hwt⟩ := readAt_key_waits ho.symm
+    simp only
+    split
+    · next hok =>
+      obtain ⟨-, hlt, hlast⟩ := hok
+      have hpred := pred_toInt hlt
+      rw [toInt_lt] at hlt; rw [toInt_le] at hlast
+      have hstart : c.served ≤ ticket - 1 := by rw [toInt_le]; omega
+      rw [Txn.wp_bind]
+      refine skip_wp _ _ (fun x hx w hw hk => (hWK x hx w hw hk).1) fun s db₁ e1 e2 e3 ha hle hup => ?_
+      have hup := hup hstart
+      have hO₁ : Ordered db₁ := Every.congr e2 hO
+      have hf₁ : ∀ k, counterIn db₁ k = counterIn db k := counterIn_congr e2
+      rw [toInt_le] at hle hup
+      split
+      · next slot hslot =>
+        split at hslot
+        · next hs =>
+          subst hs
+          simp only [TableOf.wp_delete, Txn.wp_bind]
+          intro b db₂ h₂
+          have e1' := rows_other h₂ names_ne.1
+          have e2' := rows_other h₂ (Ne.symm names_ne.2.2)
+          have hw₂ := rows_delete h₂
+          have ha₂ : Above db₂ key ticket := by
+            have := above_next (s := ticket - 1) (upto := ticket) (by rw [toInt_lt]; omega) ha
+              (rows := waits.table.without _ _) (fun x hx => (List.mem_filter.mp hx).1)
+              (fun x hx hk => by
+                simp only [Int64.sub_add_cancel] at hk
+                simpa [Table.without, Table.hasKey, hk] using (List.mem_filter.mp hx).2) hw₂
+            simpa using this
+          refine grantAt_keeps (fun k => (counterIn_congr e2' k).trans (hf₁ k)) hkey ?_
+            (range_sub hn (free_mem hslot))
+          refine good_start hI (e1'.trans e1) (fun x hx => e3 x (by rw [hw₂] at hx; exact (List.mem_filter.mp hx).1))
+            ha₂ ?_ ?_ ?_ (Every.congr e2' hO₁) <;> simp only [toInt_le, toInt_lt, hc]
+          · omega
+          · intro t h1 h2; omega
+          · omega
+        · cases hslot
+      · txn_wp
+        intro b db₂ h₂ b' db₃ h₃
+        have e1' := rows_other h₂ names_ne.1
+        have e2' := rows_other h₂ (Ne.symm names_ne.2.2)
+        have g := good_start (c' := { c with served := s }) hI e1 e3 ha
+          (by simp only [toInt_le, hc]; omega) (by simp only [toInt_le, toInt_lt, hc]; intro t h1 h2; omega)
+          (by simp only [toInt_le]; omega) hO₁
+        obtain ⟨hB, hH, hW, -, hcs⟩ := g
+        refine upsert_keeps (f := counterIn db) (fun k => (counterIn_congr e2' k).trans (hf₁ k)) ?_ h₃
+        rw [show ({ c with served := s } : Counter).key = key from hkey]
+        refine ⟨Every.congr e1' hB, Every.congr e1' hH, TableOf.Every.update waits hW ?_ h₂,
+          Every.congr e2' hO₁, hcs⟩
+        simp only [WaitOk, hwk, hwt, ↓reduceIte, toInt_le, toInt_lt]
+        omega
+    · exact hI
+
+theorem own_mem {holder : String} {now_ms : Int64} {db : Db} {key : String} {xs : List Nat} {h : Hold}
+    (hown : own holder now_ms (xs.map fun i => (Int64.ofNat i, holdAt db key (Int64.ofNat i))) = some h) :
+    ∃ x ∈ db.rows holds.table.name, holds.ofRow x = some h := by
+  simp only [own, List.findSome?_map] at hown
+  obtain ⟨i, -, hi⟩ := List.exists_of_findSome?_eq_some hown
+  simp only [Function.comp, Option.filter_eq_some_iff] at hi
+  obtain ⟨x, hx, hxh, -⟩ := readAt_mem hi.1
+  exact ⟨x, hx, hxh⟩
+
+theorem extend_keeps {slots : String → Nat} {db : Db} {h : Hold} (hI : Inv slots db)
+    (hh : ∃ x ∈ db.rows holds.table.name, holds.ofRow x = some h) (expires_ms : Int64) :
+    (holds.update { h with expires_ms }).wp (fun _ db' => Inv slots db') db := by
+  obtain ⟨hB, hH, hW, hO⟩ := hI
+  obtain ⟨x, hx, hxh⟩ := hh
+  rw [TableOf.wp_update]
+  intro b db' happ
+  have e2 := rows_other happ (Ne.symm names_ne.1)
+  have e3 := rows_other happ (Ne.symm names_ne.2.1)
+  have hf := counterIn_congr e3
+  refine ⟨TableOf.Every.update holds hB (a := { h with expires_ms }) (hB x hx h hxh) happ, ?_, ?_,
+    Every.congr e3 hO⟩
+  · have := TableOf.Every.update holds hH (a := { h with expires_ms }) (hH x hx h hxh) happ
+    exact Every.mono this fun _ _ _ _ hp => by simpa only [hf] using hp
+  · exact Every.mono (Every.congr e2 hW) fun _ _ _ _ hp => by simpa only [hf] using hp
+
+/-- **An acquire keeps the invariant**, of a key whose acquires ask for at most `slots key`. -/
+theorem acquire_keeps {cfg : Config} {slots : String → Nat} {key holder : String} {n ttl_ms : Nat}
+    {now_ms : Int64} {mode : Mode} {db : Db} (hn : n ≤ slots key) (hI : Inv slots db) :
+    (acquire cfg key holder n ttl_ms now_ms mode).wp (fun _ db' => Inv slots db') db := by
+  unfold acquire
+  simp only [Txn.bind_eq, Txn.pure_eq]
+  rw [Txn.wp_ite]
+  split
+  · simp [Txn.wp_bind, Txn.wp_abort]
+  · rw [Txn.wp_bind]
+    refine counter_wp fun c hc _ => ?_
+    rw [Txn.wp_ite]
+    split
+    · simp [Txn.wp_bind, Txn.wp_abort]
+    · next hmax =>
+      subst hc
+      rw [Txn.wp_bind]
+      refine slotsOf_wp _ ?_
+      split
+      · next h hown =>
+        rw [Txn.wp_bind]
+        exact Txn.wp_mono (extend_keeps hI (own_mem hown) _) fun _ _ h => h
+      · split
+        · exact take_keeps hI hn hmax
+        · exact take_keeps hI hn hmax
+        · exact turn_keeps hI hn
+
+theorem current_wp {g : Grant} {now_ms : Int64} {post : Option Hold → Db → Prop} {db : Db}
+    (h : post ((holdAt db g.key g.slot).filter fun h => h.token == g.token && decide (now_ms < h.expires_ms)) db) :
+    (current g now_ms).wp post db := by
+  unfold current
+  simp only [Txn.bind_eq, Txn.wp_bind, Txn.pure_eq]
+  exact get_wp _ fun o ho _ => by subst ho; exact h
+
+theorem holdAt_mem {db : Db} {k : String} {slot : Int64} {h : Hold} (hh : holdAt db k slot = some h) :
+    ∃ x ∈ db.rows holds.table.name, holds.ofRow x = some h := by
+  obtain ⟨x, hx, hxh, -⟩ := readAt_mem hh
+  exact ⟨x, hx, hxh⟩
+
+theorem renew_keeps {cfg : Config} {slots : String → Nat} {g : Grant} {ttl_ms : Nat} {now_ms : Int64}
+    {db : Db} (hI : Inv slots db) : (renew cfg g ttl_ms now_ms).wp (fun _ db' => Inv slots db') db := by
+  unfold renew
+  simp only [Txn.bind_eq, Txn.pure_eq]
+  rw [Txn.wp_ite]
+  split
+  · simp [Txn.wp_bind, Txn.wp_abort]
+  · rw [Txn.wp_bind]
+    refine current_wp ?_
+    split
+    · next h hh =>
+      obtain ⟨hh, -⟩ := Option.filter_eq_some_iff.mp hh
+      exact extend_keeps hI (holdAt_mem hh) _
+    · exact hI
+
+theorem release_keeps {slots : String → Nat} {g : Grant} {db : Db} (hI : Inv slots db) :
+    (release g).wp (fun _ db' => Inv slots db') db := by
+  unfold release
+  simp only [Txn.bind_eq, Txn.pure_eq, Txn.wp_bind]
+  refine get_wp _ fun o _ _ => ?_
+  cases o with
+  | none => exact hI
+  | some h =>
+    simp only
+    split
+    · rw [TableOf.wp_delete]
+      intro b db' happ
+      obtain ⟨hB, hH, hW, hO⟩ := hI
+      have e2 := rows_other happ (Ne.symm names_ne.1)
+      have e3 := rows_other happ (Ne.symm names_ne.2.1)
+      have hf := counterIn_congr e3
+      refine ⟨TableOf.Every.delete holds hB happ, ?_, ?_, Every.congr e3 hO⟩
+      · exact Every.mono (TableOf.Every.delete holds hH happ) fun _ _ _ _ hp => by simpa only [hf] using hp
+      · exact Every.mono (Every.congr e2 hW) fun _ _ _ _ hp => by simpa only [hf] using hp
+    · exact hI
+
+/-- **The leases' requests keep the invariant.** -/
+theorem preserves (cfg : Config) (slots : String → Nat) : Preserves (handler cfg slots) (Inv slots) :=
+  Preserves.of_wp fun c q db hI => by
+    cases q with
+    | acquire key holder ttl_ms mode =>
+      exact (Txn.wp_map _ _ _ _).mpr (acquire_keeps (Nat.le_refl _) hI)
+    | renew g ttl_ms => exact (Txn.wp_map _ _ _ _).mpr (renew_keeps hI)
+    | release g => exact (Txn.wp_map _ _ _ _).mpr (release_keeps hI)
 
 end Lanes.Db.Leases
