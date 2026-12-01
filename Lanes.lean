@@ -183,6 +183,8 @@ public import Lanes.Web.IO.HotRows
 public import Lanes.Web.IO.Memory
 public import Lanes.Lib.Net.IO.Hint
 public import Lanes.Lib.Otlp.Basic
+public import Lanes.Lib.Otlp.Logs
+public import Lanes.Lib.Otlp.Metrics
 public import Lanes.Lib.Otlp.Trace
 public import Lanes.Web.IO.Fanout
 public import Lanes.Web.Store
