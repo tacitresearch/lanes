@@ -621,7 +621,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The Redis client's IO
 
 `Lanes/Services/Redis/IO/Client.lean`, 174 lines\
-`Lanes/Services/Redis/IO/Pool.lean`, 130 lines\
+`Lanes/Services/Redis/IO/Pool.lean`, 133 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 125 lines
 
 - **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
@@ -638,7 +638,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - TLS uses `Tls.Session.start`: the server's certificate must chain to the trust and be for
     `host`. From then on every byte goes through the session.
   - The pool numbers connections and clients from one counter, so no number is used twice (the
-    premise of `Pool.never_again`). A reply of `Pool.handler` that finds the inbox full is
+    premise of `Pool.never_again`). A connection is handed back whatever its command does, and
+    a command is not sent when checking out took the whole deadline. A reply of `Pool.handler` that finds the inbox full is
     dropped, which the model of a call allows as a lost one.
   - The subscriber's one task reads its connection, sends on it and tells it, so its TLS and its
     `Conn` have one thread. A read in progress is kept across the probe's sleeps, not started
