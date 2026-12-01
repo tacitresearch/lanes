@@ -136,7 +136,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/RateLimit/Table.lean` | | Not a format: a bucket per key, each `RateLimit.allow`, whose answers are Go's; the bounds are proved (`RateLimit.Table.size_allow_le`, `RateLimit.Table.allowed_le`) and its dropping and refusing tested (`Tests/Oracle/RateLimit.lean`) |
 | `Lanes/Lib/Time/Civil.lean` | `oracles/go/time` | Through the formats, whose dates it computes |
 | `Lanes/Lib/Time/Format.lean` | `oracles/go/time` | |
-| `Lanes/Lib/Trace/Context.lean` | `oracles/opentelemetry` | Known: Python's regex reads a newline apart, and takes a final one after the flags and refuses one inside an extension; proved to read back what it writes (`Lanes.Trace.Parent.parse?_render`, `Lanes.Trace.State.parse?_render`) |
+| `Lanes/Lib/Trace/Context.lean` | `oracles/opentelemetry` | Known: Python's regex takes a final newline after the flags and refuses one inside an extension, where ours refuses the first and takes the second; the HTTP request reader passes neither in a header; proved to read back what it writes (`Lanes.Trace.Parent.parse?_render`, `Lanes.Trace.State.parse?_render`) |
 | `Lanes/Lib/Unicode/BidiClass.lean` | `oracles/precis` | Every code point, surrogates included, against `unicodedata.bidirectional` of the same Unicode version (`Tests/Oracle/Precis.lean`) |
 | `Lanes/Lib/Unicode/BidiClassRuns.lean` | | Data, not a format: `UnicodeData.txt`'s bidi classes as `scripts/unicode-tables.py` writes them |
 | `Lanes/Lib/Unicode/CaseFold.lean` | `oracles/unicode` | Every code point that folds, and generated text, against `str.casefold` of the same Unicode version (`Tests/Oracle/CaseFold.lean`) |
