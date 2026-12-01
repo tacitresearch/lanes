@@ -445,12 +445,35 @@ def all : List (String × Bool) := rfcTests fb ++ decisionTests fb ++ readerTest
 
 end
 
+/-- What the socket did, as the event the machine is told. -/
+def socketTests : List (String × Bool) :=
+  let threw : IO.Error := .userError "the certificate is not trusted"
+  [ ("smtp socket: a handshake done is secured",
+      Handshake.event (.ok .done) matches .secured),
+    ("smtp socket: a handshake the server closed is insecure, and says so",
+      match Handshake.event (.ok .closed) with
+      | .insecure why => why == "the server closed the connection" | _ => false),
+    ("smtp socket: a handshake that threw is insecure, with what it threw",
+      match Handshake.event (.error threw) with
+      | .insecure why => why == toString threw | _ => false),
+    ("smtp socket: bytes read are received",
+      match receivedEvent (.ok (some ⟨#[50, 50, 48]⟩)) with
+      | .received bytes => bytes == [50, 50, 48] | _ => false),
+    ("smtp socket: the connection's end is ended",
+      receivedEvent (.ok none) matches .ended),
+    ("smtp socket: a read that threw is the connection's end",
+      receivedEvent (.error threw) matches .ended),
+    ("smtp socket: a send, or connecting, that worked tells nothing",
+      (failedEvent (.ok ())).isNone),
+    ("smtp socket: a send, or connecting, that threw is the connection's end",
+      failedEvent (.error threw) matches some .ended) ]
+
 def fallback? : Option Address := Address.of? "fallback@example.com"
 
 def tests : List (String × Bool) :=
   match fallback? with
-  | some fb => all fb
-  | none => [("smtp: an address to fall back on", false)]
+  | some fb => all fb ++ socketTests
+  | none => [("smtp: an address to fall back on", false)] ++ socketTests
 
 def recordedTests : IO (List (String × Bool)) :=
   match fallback? with

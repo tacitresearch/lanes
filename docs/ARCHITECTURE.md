@@ -114,6 +114,9 @@ transaction ── writes, in its commit ──┬── a job ─────�
   (`Lanes/Web/IO/Fanout.lean`, `Lanes/Db/Hub.lean`). PostgreSQL's `LISTEN/NOTIFY` only wakes the
   other instances (`Lanes/Services/Postgres/IO/Listen.lean`); a client that missed events reads
   every event after the last number it saw.
+- Live watches are a pure machine (`Lanes/Db/Live.lean`): an instance's watches of queries,
+  told "may have changed" after a commit that writes what one reads, and re-checked oldest first,
+  so that a lost notification costs at most `Config.interval` ticks.
 - What a query reads and what a transaction writes are defined from their typed operations
   (`Lanes/Db/Footprint.lean`): a query reads keys and index ranges, and a commit whose changes
   meet none of them leaves its answer as it was. A store answers a live query (`Program.live`)
@@ -253,7 +256,7 @@ the axiom gate that lists its theorems.
   transaction and claims each job by its id in a transaction of its own, so workers of several
   instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
   The contract of jobs, that a job committed is attempted at least once, is
-  `Lanes/Semantics/JobContract.lean`. Gate: `Tests/Axioms/Db.lean`.
+  `Lanes/Semantics/JobContract.lean`. Gates: `Tests/Axioms/Db.lean`, `Tests/Axioms/Semantics.lean`.
 - **Behaviours: servers and acting once**: `Server.system` runs a service's spec as one actor,
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,
   `Lanes/Semantics/{Service,Once}.lean`. Gate: `Tests/Axioms/Semantics.lean`.
