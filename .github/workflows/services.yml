@@ -1,7 +1,7 @@
 name: Services
 
 # The service oracles (oracles/README.md): the S3 client, its POST forms and multipart uploads,
-# the SES adapter and SQS's calls against moto, the Stripe client against stripe-mock, and
+# the SES adapter and SQS's calls against moto, the Stripe client against stripe-mock, the Redis client against redis-server (and Valkey where it is installed), and
 # the store's adapter against PostgreSQL (the distribution's version), each run checked against
 # our model of the service. The job `postgres` runs the PostgreSQL oracles again on each version
 # of its list, built from pinned source (oracles/postgres/build.sh). Then the live tests that skip without a PostgreSQL, against one with
@@ -48,8 +48,11 @@ jobs:
         with:
           clean: false
       - uses: ./.github/actions/lean
-      - name: PostgreSQL, and Python's venv for moto
+      - name: PostgreSQL, Redis, and Python's venv for moto
         run: |
+          if ! command -v redis-server >/dev/null; then
+            sudo apt-get update -q && sudo apt-get install -yq redis-server
+          fi
           if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
             sudo apt-get update -q && sudo apt-get install -yq postgresql
           fi
@@ -69,7 +72,7 @@ jobs:
       # scripts/with-postgres sets LANES_POSTGRES, LANES_POSTGRES_TLS and LANES_POSTGRES_CERTS.
       - name: The live tests against PostgreSQL
         env:
-          LANES_REQUIRE: postgres,postgres-tls,postgres-prepared,psql,openssl
+          LANES_REQUIRE: postgres,postgres-tls,postgres-prepared,psql,openssl,redis
           LIVE: |
             lake test
             cd examples/reminders
@@ -86,6 +89,10 @@ jobs:
         run: oracles/moto/run.sh --record
       - name: The Stripe client against stripe-mock
         run: oracles/stripe/run.sh --record
+      - name: The Redis models against redis-server, and against Valkey where it is installed
+        run: |
+          oracles/redis/run.sh --record
+          if command -v valkey-server >/dev/null; then LANES_REDIS_SERVER=valkey-server oracles/redis/run.sh; fi
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
