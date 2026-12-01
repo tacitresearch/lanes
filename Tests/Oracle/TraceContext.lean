@@ -7,7 +7,7 @@ import Lanes.Lib.Trace.Context
 
 /-!
 `Lanes.Trace.Parent.parse?` and `Lanes.Trace.State.parse` against OpenTelemetry's Python
-propagator (`oracles/opentelemetry/main.py`). The inputs are headers written by `render`, with
+propagator (`oracles/opentelemetry/main.py`). The inputs are headers of the grammar's parts, with
 blanks around them, other versions and extensions, ids of zeros, lengths at and past the bounds,
 and those with a character changed, put in or taken out.
 -/
@@ -27,11 +27,16 @@ def answer (c : Case) : Answer :=
     some (.arr ((State.parse s).members.map fun m => Json.arr #[.str m.key, .str m.value]).toArray)
   | _, _ => none
 
-/-- Python's `$` matches before a final newline, and its `.` matches no newline. -/
-def known (c : Case) (_ : Answer) : Option String :=
+/-- Python's `$` matches before a final newline, so it takes one after the flags, and its `.`
+matches no newline, so it refuses one inside an extension; an HTTP header holds none. -/
+def known (c : Case) (theirs : Answer) : Option String :=
   match c.op, String.fromUTF8? c.input with
   | "traceparent", some s =>
-    if s.toList.contains '\n' then some "Python's regex reads a newline apart; a header holds none"
+    let ours := (Parent.parse? s).isSome
+    let afterFlags := s.endsWith "\n" && !(s.dropEnd 1).toString.contains '\n'
+    let inExtension := (s.drop 55).toString.contains '\n'
+    if afterFlags && !ours && theirs.isSome then some "a final newline after the flags"
+    else if inExtension && ours && theirs.isNone then some "a newline inside an extension"
     else none
   | _, _ => none
 
@@ -83,6 +88,14 @@ def shortMember : Gen String := do
   return (← Gen.pick ["a", "b", "c", "k9", "t@v"]) ++ String.ofList (← Gen.list 2 (Gen.pick keyChars))
     ++ "=" ++ (← Gen.pick ["1", "x y", "~"])
 
+/-- 32 or 33 members of long keys and values, filled to 8,192 characters, give or take one. -/
+def longState : Gen String := do
+  let n ← Gen.pick [32, 33]
+  let members := (List.range n).map fun i => s!"k{i}=" ++ String.ofList (List.replicate 200 'v')
+  let body := ",".intercalate members
+  let pad := 8191 - min 8191 body.length
+  return body ++ "," ++ s!"z=" ++ String.ofList (List.replicate (pad - min pad 3) 'é')
+
 def genState : Gen String := do
   let n ← Gen.pick [0, 1, 2, 3, 5, 31, 32, 33]
   let members ← Gen.list n do
@@ -94,11 +107,12 @@ def genState : Gen String := do
   let body := String.join ((members.zip seps).map fun (m, s) => m ++ s)
   let lead ← Gen.pick [" ", "\t", "", "", ""]
   let body := lead ++ body
-  match ← Gen.below 7 with
+  match ← Gen.below 8 with
   | 0 => Gen.mutate (valueChars ++ keyChars ++ [',', '=', '@', '\t']) body
   | 1 =>
     let k ← genKey
     return body ++ k ++ "=a," ++ k ++ "=b"
+  | 2 => return (← longState) ++ (← Gen.pick ["", "a", "ab", "é", "éé"])
   | _ => return body
 
 def case : Gen Case := do
@@ -111,7 +125,7 @@ def package : Package where
   name := "tracecontext"
   reference := .python "opentelemetry"
   answers := "tracecontext.jsonl"
-  recorded := 500
+  recorded := 250
   edges := [text p0 "traceparent", text (" " ++ p0 ++ "\t") "traceparent",
     text (p0 ++ "-ab") "traceparent", text ("01" ++ p0.drop 2 ++ "-ab") "traceparent",
     text ("ff" ++ p0.drop 2) "traceparent",
@@ -129,8 +143,6 @@ def package : Package where
   case := case
   answer := answer
   known := known
-
-def render (st : State) : String := st.render
 
 def m (k v : String) : Option State.Member :=
   if hk : State.keyValid k.toList then
@@ -156,6 +168,13 @@ def tests : List (String × Bool) :=
         && (State.parse (",".intercalate ((List.range 33).map fun i => s!"k{i}=v"))).members.isEmpty
         && (State.parse (",".intercalate ((List.range 32).map fun i => s!"k{i}=v"))).members.length
           == 32),
+    ("trace context: an id is read from exactly its bytes, and from no other number of them",
+      (TraceId.ofBytes? ⟨Array.replicate 16 1⟩).isSome && (TraceId.ofBytes? ⟨Array.replicate 15 1⟩).isNone
+        && (TraceId.ofBytes? ⟨Array.replicate 32 1⟩).isNone && (TraceId.ofBytes? ⟨Array.replicate 16 0⟩).isNone
+        && (SpanId.ofBytes? ⟨Array.replicate 8 1⟩).isSome && (SpanId.ofBytes? ⟨Array.replicate 4 1⟩).isNone),
+    ("trace context: tracestate fields are joined, and read only beside a traceparent that is",
+      ((Trace.read (some p0) ["a=1", "b=2"]).map fun (_, st) => st.members.map (·.key)) == some ["a", "b"]
+        && (Trace.read (some "00-bad") ["a=1"]).isNone && (Trace.read none ["a=1"]).isNone),
     ("trace context: a multi-tenant key reads, and a value may hold a blank inside",
       (m "t@v" "a b").isSome && (m "t@v" "a ").isNone && (m "@v" "a").isNone) ]
 

@@ -129,7 +129,8 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A span recorded holds at most `attributes_max` attributes, the rest counted in `droppedAttributes`, and a name of at most `text_max` characters. proved: `Lanes.Otlp.Span.length_bounded`, `Lanes.Otlp.Span.name_bounded`. tested: `Tests/Otel.lean`
 - Against a collector, the exporter sends a span for each request linked to its parent, a call out as a child of its parent with the server it reaches as the call's child, the server's metrics and log records; a collector that answers `503` is tried again and then dropped and counted, and 10,000 spans past a queue of 100 are dropped without waiting. tested: `Tests/Otel.lean`. trusts: "The OpenTelemetry exporter"
 - limit: An export's answer is read as taken, tried again or refused; a partial success, a `200` that names spans the collector rejected, counts as taken.
-- `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar. not proved
+- `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar within the limits below. not proved
+- limit: A `traceparent` of more than 512 characters is refused, as OpenTelemetry's propagator refuses it, though a later version's extension may make a longer one well formed; the request then starts a trace of its own.
 - limit: A `tracestate` that is not well formed, has a key twice, more than 32 members or more than 8,192 characters is read as no members, and so is not passed on, as OpenTelemetry's propagator reads it.
 
 ## Pages, sessions and sign-in
