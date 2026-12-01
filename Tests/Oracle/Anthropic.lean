@@ -328,7 +328,7 @@ def stricter (j : Json) : Bool :=
 def negative (j : Json) : Bool := (j.getObjValD "usage").getObjValD "input_tokens" == .num (-1 : Int)
 
 /-- The fold where a stream ran out, if it ran out after `message_start`. -/
-def lastFold (f : Fold) : List Event → Option Fold
+def lastFold (f : Fold) : List StreamEvent → Option Fold
   | [] => some f
   | e :: rest => match f.step e with
     | .ok (.inl f) => lastFold f rest
