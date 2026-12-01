@@ -350,8 +350,11 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | Module | Oracle or recorded run | Or why not |
 | --- | --- | --- |
 | `Lanes/Services/Anthropic.lean` | | Imports the modules below |
+| `Lanes/Services/Anthropic/Client.lean` | | Decisions, not a format: what a status reads as and when to try again are tested case by case (`Tests/Anthropic.lean`) and proved (`Anthropic.again_retryable`, `Anthropic.again_stream`, `Anthropic.again_bounded`, `Anthropic.again_after`); the request's body is `Messages.lean`'s |
 | `Lanes/Services/Anthropic/Messages.lean` | `oracles/anthropic` | See "Anthropic" below |
+| `Lanes/Services/Anthropic/Model.lean` | | Owed: no run is recorded from the API, for want of a key in CI (issue #654); see "Anthropic" below |
 | `Lanes/Services/Anthropic/Stream.lean` | `oracles/anthropic` | See "Anthropic" below |
+| `Lanes/Services/Anthropic/Testing.lean` | | A fake for tests, not a client |
 | `Lanes/Services/Aws.lean` | | Imports the modules below |
 | `Lanes/Services/Aws/CloudFront.lean` | `oracles/botocore` | The policy and the whole link, signature included, against botocore's `CloudFrontSigner` |
 | `Lanes/Services/Aws/Imds.lean` | | Client only: tested against fakes of the metadata service (IMDSv2) and of a container's endpoint, written from AWS's documentation, run in `Tests/Aws/Imds.lean`; no emulator of either runs in CI |
@@ -435,6 +438,15 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
   `MessageCreateParamsNonStreaming` in strict mode, which checks each field's name and the type
   of its value. Pydantic validates a request's blocks loosely: it takes a text block without its
   text.
+- **The model has no recorded run from the API.** Recording one needs a key, which CI does not
+  have. The client's runs against the fake (`Tests/Anthropic.lean`) are checked against the
+  model with `Outside.allows`: a reply, a tool's use, a reply cut at `max_tokens`, limits tried
+  again after a `retry-after-ms` and a `retry-after` in seconds, failures tried again until
+  `retries_max`, a failure marked `x-should-retry: false`, a refusal, a spent limit, a cut stream, a
+  failed stream, another key, and no answer by the deadline. The fake is written from the API's
+  documentation, so it checks the client against the documentation, not the model against the
+  service. With `ANTHROPIC_API_KEY` set, `lake test` sends one small request to the API and
+  checks its run against the model too.
 
 ### Stripe
 
