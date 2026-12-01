@@ -44,9 +44,7 @@ public import Lanes.Db.HotRows
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
 public import Lanes.Db.Leases
-public import Lanes.Db.Hub
 public import Lanes.Db.Live
-public import Lanes.Db.Feed
 public import Lanes.Db.Footprint
 public import Lanes.Db.Version
 public import Lanes.Db.Sequenced
@@ -186,7 +184,6 @@ public import Lanes.Web.IO.Store
 public import Lanes.Web.IO.HotRows
 public import Lanes.Web.IO.Memory
 public import Lanes.Lib.Net.IO.Hint
-public import Lanes.Web.IO.Fanout
 public import Lanes.Web.IO.Sequencer
 public import Lanes.Web.Store
 

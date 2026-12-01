@@ -57,13 +57,14 @@ reaches its step. Both are kept small, because nothing checks them as it checks 
 A rule that spans pieces of state keeps them on the same side, so one step can keep it.
 
 **4. How effects get out.** An actor's effects go to the shell immediately. A transaction's wait
-for its commit: they are written in the same commit and handed to the shell after it, as one of
-two kinds.
+for its commit, and leave in one of two ways.
 
-- A **job**, such as a payment or an email: one worker performs it, at least once, and its id
-  lets a repeat be recognised.
-- A **broadcast**, such as a chat message: every server sees it in one order, and a client
-  that missed some catches up from the last one it saw.
+- A **job**, such as a payment or an email, is a row written in the same commit: one worker
+  performs it, at least once, and its id lets a repeat be recognised.
+- A **live route**, such as a chat room's page, shows a query and stays current. A commit that
+  touches what a page last read tells it, on every server, and the page fetches the route again
+  through the same handler. Rows that must be read in one order go in a sequenced table, which
+  numbers them once committed.
 
 An actor that needs durable state asks for a transaction as an effect, and the answer comes back
 as a message.
@@ -71,9 +72,9 @@ as a message.
 **5. What you write, and what the library does.**
 
 - **You write** plain functions; actor steps and transactions; the jobs a transaction writes, and
-  what performs each kind.
-- **The library** runs the job worker and its retries, delivers broadcasts, serves on one loop a
-  core, and provides every adapter.
+  what performs each kind; which queries are live routes.
+- **The library** runs the job worker and its retries, tells live routes' pages what changed,
+  numbers sequenced tables, serves on one loop a core, and provides every adapter.
 
 `docs/ARCHITECTURE.md` has the model in full.
 
@@ -153,8 +154,8 @@ In short:
   - the HTTP gate answers no request more often than it arrived;
   - a sign-in accepts no state more often than it was issued;
   - the parsers, routes, HTML rendering and tokens `docs/CLAIMS.md` lists.
-- **Model-checked, not proved**: the hub of live updates, and the examples' systems on small
-  instances.
+- **Model-checked, not proved**: live routes' watches and their clients, sequenced tables, and
+  the examples' systems on small instances.
 - **Tested**: parsers and models of services against reference implementations and recorded
   runs (`oracles/README.md`); servers stopped with requests in flight; and, nightly, generated
   mutants of the code that claims rest on, each of which must break a theorem or a test.
