@@ -459,6 +459,13 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A reported violation is a real run of the semantics, also from the fingerprinted checker, whose pass is not exhaustive. proved: `Lanes.Check.system_violated`, `Lanes.Check.fingerprint_violated`
 - A complete PASS of a refinement check means every run's inputs and outputs are a trace of the spec, of the instance only. proved: `Lanes.Check.refines_sound`, `Lanes.Check.refines_traces`
 - A complete PASS of a refinement check against `once` of a service (`Service.onceMonitored`) means every run is a trace of that spec. not proved
+- A lasso the liveness search reports is an infinite run of the model, weakly fair to each obligation as `System.Run.Fair` is, in which a state where `p` holds is never followed by one where `q` does, where `==` on states, labels and obligations is equality. proved: `Lanes.Check.Lasso.check_sound`, `Lanes.Check.live_starved`
+- A lasso `Check.systemLive` reports is one over the checker's worlds that `Lasso.check` accepted under the obligations of `System.Run.Fair`. proved: `Lanes.Check.systemLive_starved`
+- A lasso `Check.systemLive` reports unrolls into a fair run of the semantics, the checker's worlds being compared up to `World.Equiv`. not proved. tested: `Tests/Lasso.lean` replays each through `SysState.run`
+- A complete PASS of the liveness search means no fair run of the instance leaves a leads-to waiting forever. not proved
+- A server that serves its favourite client first starves the other in a fair run, and the liveness search prints the run; served in turn, every request is answered; a server whose runs that never answer all leave a delivery owed forever has none reported, and without fairness one is. checked: `Tests/Lasso.lean`
+- limit: The liveness search takes the fairness of `System.Run.Fair`, which is weak: an obligation due only now and then need not be taken, so a lasso may be one a strongly fair scheduler would not run.
+- limit: An obligation whose step the constraint drops counts as never taken, so a cycle that leaves it owed is not reported.
 - limit: A PASS is sound only when `==` on actor states is equality. A property that reads the order of messages on an unordered link makes it unsound.
 - limit: A bounded or fingerprinted pass is not a complete one. A pass finds bugs; a claim rests on a theorem.
 
@@ -583,6 +590,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Bank
 
 - No balance is ever negative, and money is conserved, for any number of accounts, in an environment that loses, duplicates and crashes nothing, also when the process restarts. proved: `Bank.balance_nonneg`, `Bank.money_conserved`, `Bank.money_conserved_restarts`
+- On reliable links every credit in flight lands in every fair run, of two accounts and three transfers in any order, and five on a schedule. checked: `Tests/Lasso.lean` and `Tests/Large.lean`, on the copy `Tests/Fixtures/Bank.lean`
 
 ## Key-value store
 
@@ -591,6 +599,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Watchdog
 
 - There is a fair run in which the keeper pings forever, the dog's timer is pending at every position and the dog never barks. proved: `Watchdog.exists_fair_run_never_barks`
+- The liveness search finds that run: the keeper pings forever and each ping arms the dog's timer again. Once the keeper is told to rest, the dog barks in every fair run, with at most two messages in flight and one bark waiting. checked: `Tests/Lasso.lean`, on the copy `Tests/Fixtures/Watchdog.lean`
 
 ## Payments
 

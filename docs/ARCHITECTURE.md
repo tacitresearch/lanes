@@ -228,7 +228,8 @@ the axiom gate that lists its theorems.
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,
   `Lanes/Semantics/{Service,Once}.lean`. Gate: `Tests/Axioms/Semantics.lean`.
 - **The checker**: `Check.system` explores every interleaving of a small instance under an
-  environment model, running the actors' own `step`. `Lanes/Check/`,
+  environment model, running the actors' own `step`. `Check.systemLive` searches the same
+  states for a fair run in which a leads-to never comes true (`Lanes/Check/Lasso.lean`). `Lanes/Check/`,
   `Lanes/Semantics/{Monitor,MonitorSound}.lean`. Gate: `Tests/Axioms/Check.lean`.
 - **The proof layer**: refinement to a spec, linearizability stated as refinement, and liveness
   over fair runs. Nothing executable imports it. `Lanes/Semantics/`. Gate:
