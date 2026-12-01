@@ -6,11 +6,7 @@ module
 
 public import Lanes.Lib.Otlp.Basic
 
-/-!
-Spans, and the body of an OTLP/HTTP export of them: `ExportTraceServiceRequest` of
-`opentelemetry-proto`'s `trace_service.proto` and `trace.proto`, as Protocol Buffers. One export is
-one resource and one scope, the process and Lanes. A span's events and links are not written.
--/
+/-! Spans, and OTLP's `ExportTraceServiceRequest` of them, as Protocol Buffers. -/
 
 @[expose] public section
 
