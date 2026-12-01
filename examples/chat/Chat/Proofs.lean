@@ -1,23 +1,26 @@
 import Lanes.Semantics
 import Chat.Chat
 
-/-!
-Proofs that need the proof layer. Nothing executable imports this file.
--/
+/-! Proofs that need the proof layer. Nothing executable imports this file. -/
 
 namespace Chat
 
-open Lanes
+open Lanes Lanes.Db
 
-/-- The running system implements the spec in any environment that loses, duplicates and
-crashes nothing, which is what the runtime provides inside one process. -/
-theorem implements (config : Config) (env : EnvModel sig) (henv : env.Faultless) :
-    (system config).Implements env (service config) :=
-  Server.implements (service config) env henv
-
-/-- The room stays within its bound and holds each member once, in every reachable state. -/
-theorem system_bounded (config : Config) (env : EnvModel sig) :
-    (system config).Invariant env fun c => Bounded config (c.state () : State) :=
-  System.invariant_of_actor (system config) () (bounded config) env
+/-- A line said leaves the numbered lines, which the page's live route reads, as they were: it is
+shown only once the sequencer numbers it. -/
+theorem say_unseen (c : Handler.Ctx 1) (line : Line) (db : Db) :
+    (handler.txnAt c (.say line)).wp
+      (fun _ db' => db'.rows messages.numberedTable.name = db.rows messages.numberedTable.name) db := by
+  txn_wp [handler, Sequenced.insert]
+  split
+  · trivial
+  · intro b db' happ
+    split
+    · rw [Op.rows_apply _ happ]
+      split
+      · next hc => exact absurd hc.2 (by simp [Op.table, Sequenced.numberedTable, Sequenced.staged, Sequenced.stagedTable, messages, lines])
+      · rfl
+    · trivial
 
 end Chat

@@ -817,6 +817,23 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 - **Not tested:** A full queue, a lease that ends, and `live.js` in a browser. A full queue
   depends on how fast the machine's thread takes its inputs, which a test cannot fix.
 
+### The sequencer of a sequenced table
+
+`Lanes/Web/IO/Sequencer.lean`, 59 lines
+
+- **Does:** One thread waits for a hint of `wait`, or `wake_ms`, then calls `number` until a
+  call numbers fewer than `batch_max`, fails, or `calls_max` calls were made, until it is
+  stopped.
+- **Trusted:** `number` is a call of the program's `Sequenced.sequence`, whose numbering the
+  model check of `Tests/Sequenced.lean` covers; the runner decides only when to call it. A call
+  that fails is said on standard error, at most once a minute. Stopping sets a flag that the
+  runner reads before each call, and waits for the runner to end: within `wake_ms`, after the
+  call it is making.
+- **Tested:** `Tests/Sequencer.lean`: a turn calls until a batch is not full, at most
+  `calls_max` calls, and `wake_ms` wakes it with no hint. `examples/chat/Check.lean`: a line said
+  is numbered on the store in memory, woken by `Database.written`, and on PostgreSQL, woken by
+  the staged table's rule.
+
 ### Hot rows served
 
 `Lanes/Web/IO/HotRows.lean`, 178 lines
@@ -835,7 +852,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 188 lines
+`Lanes/Web/IO/Memory.lean`, 189 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
@@ -850,8 +867,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     2^44, and its calls end by `Memory.next_max`, 2^55 − 8): a year at a billion a second.
   - A call's seed is 8 bytes of `IO.getRandomBytes`. A call whose bytes cannot be read is
     answered `unavailable` before it is stepped, so it changes nothing and draws no number.
-  - `written` is given after each call that committed and is not one of its program's
-    queries, so a waiter that reads with queries is not woken by its own reads.
+  - `written` is given after each call that committed and changed something (`Memory.changes`),
+    so that a sequencer whose call numbered nothing is not woken by it.
   - A commit that changed something is numbered, and announced with its changes, in the same
     `modifyGet` as its call, so listeners hear commits in their order; a listener more than
     `heard_max` behind hears `lost`. A listener stopped is taken out of the list, which holds
@@ -961,36 +978,17 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     `Store.migrationSteps` gives, in order, or nothing when it refuses.
 - **Not tested:** a connection replaced after a `ROLLBACK` failed; a loss of power.
 
-### The fan-out's runner and its hint
+### A hint to wake one waiter
 
-`Lanes/Web/IO/Fanout.lean`, 148 lines\
 `Lanes/Lib/Net/IO/Hint.lean`, 49 lines
 
-- **Does:** One thread steps the hub (`Db.Hub.step`) on the inputs that wait in one queue of
-  at most `inbox_max`: the transports' connects, pulls and drops, the wakes, and the store's
-  answers. It does what each step returns: a read of the feed in the background, whose answer
-  comes back as an input if `Feed.answer` takes it, and a send, close or resync handed to the
-  `Delivery`. When `wait` says something was written, and every `wake_ms` by a clock of its
-  own, the waking loop runs the sequencer, then queues a hint or a wake; one already queued is
-  not queued again. The sequencer (`Fanout.sequencer`) asks with a read whether an event waits
-  (`Feed.waits`), and only then calls `Feed.sequence` for one batch; what that numbers hints the
-  loop again, so a backlog is numbered a batch a turn. A delivery that
-  throws is logged, every connection the hub held is closed, and the hub starts again empty;
-  of that step's outputs after the one that threw, a close or resync is a close and the rest
-  are not performed.
-- **Trusted:**
-  - The hub's state is on its thread alone, and each input is one step.
-  - A read runs as work of `Async` in the background, and no thread of the pool waits on it:
-    one that waited could hold the threads the read needs (issue #583).
-  - An input that finds the queue full is refused: a transport's is answered `false`, and a
-    store's answer is dropped, which the hub's patience covers.
-  - The `Delivery`'s functions run on the hub's thread, so they hand their work on.
-  - The sequencer runs on the waking loop, before the hint it answers is queued, so that the
-    hub's read finds what it numbered.
-  - `Hint` wakes its one waiter at a hint since its last wait, or after its time; a hint
-    between the waiter's arrival and its wait is not lost, and one after its time is dropped.
-- **Not tested:** A full queue; a store answer that is lost or late, which the model of
-  `Tests/Hub.lean` covers for the hub's step.
+- **Does:** The store in memory's `written` and PostgreSQL's listener give a hint, and one waiter,
+  such as a sequencer (`Lanes/Web/IO/Sequencer.lean`), waits for it or for its time.
+- **Trusted:** `Hint` wakes its one waiter at a hint since its last wait, or after its time; a
+  hint between the waiter's arrival and its wait is not lost, and one after its time is dropped.
+- **Tested:** `Tests/Sequencer.lean`: a hint given before the wait is taken, a wait with none
+  ends after its time, and a hint is taken once.
+- **Not tested:** two waiters, which no user of it has.
 
 ### The worker of a jobs table
 
