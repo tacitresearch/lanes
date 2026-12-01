@@ -6,25 +6,7 @@ module
 
 public import Lanes.Check.Search
 
-/-!
-# Lasso search: fair runs that wait forever
-
-The liveness half of the checker. A leads-to says that whenever `p` holds, `q` holds then or
-later, in every fair run. A counterexample is a lasso: a path from an initial state to a state
-where `p` holds and `q` does not, then a cycle repeated forever on which `q` never holds. The
-cycle must be fair: an obligation due at every state of the cycle, and never restarted by a
-step of it, is taken by a step of it. An empty cycle stutters, which is fair only where nothing
-is due.
-
-Fairness is weak and per obligation, as `System.Run.Fair` states it. Under weak fairness a
-strongly connected component of the states where `q` fails holds a fair cycle exactly when the
-cycle through all of its edges is fair: a larger cycle meets every obligation a smaller one
-does. So one pass of Tarjan's algorithm over those states decides it, with no nested search.
-
-The search finds a lasso, and reports it only after `Lasso.check` accepts it. `check` is the
-whole claim, and `Lanes.Check.LassoSound` proves it: a lasso it accepts, of a model whose `==` is
-equality, unrolls into an infinite fair run that violates the leads-to.
--/
+/-! The lasso search: fair runs in which a leads-to never comes true, each checked by `Lasso.check`. -/
 
 @[expose] public section
 
@@ -37,7 +19,6 @@ structure Fairness (S L O : Type) where
   takes : L → O → Bool
   restarts : S → L → O → Bool := fun _ _ _ => false
 
-/-- No obligations: every cycle is fair. -/
 def Fairness.none {S L : Type} : Fairness S L Unit where
   due _ := []
   takes _ _ := false
@@ -57,7 +38,6 @@ structure Lasso (S L : Type) where
   trigger : Nat
   loop : List (L × S)
 
-/-- The state at position `i` of the path from `s` through `steps`. -/
 def pathAt {S L : Type} (s : S) (steps : List (L × S)) (i : Nat) : S :=
   ((s :: steps.map (·.2))[i]?).getD s
 
@@ -79,7 +59,6 @@ namespace Lasso
 
 variable {S L : Type}
 
-/-- Each step is a transition of the model from the state before it. -/
 def isPath [BEq S] [BEq L] (m : Model S L) : S → List (L × S) → Bool
   | _, [] => true
   | s, (l, s') :: rest => (m.next s).any (fun x => x.1 == l && x.2 == s') && isPath m s' rest
@@ -105,20 +84,17 @@ def map {S' : Type} (g : S → S') (x : Lasso S L) : Lasso S' L where
 
 end Lasso
 
-/-- Why a liveness check failed: a fair run that waits forever, a lasso the search built that
-`Lasso.check` refused (a bug in the search, never a pass), or leads-to properties whose `p`
-held in no state explored, so that the check says nothing. -/
 inductive LiveFailure (S L : Type) where
   | starved (property : String) (lasso : Lasso S L)
+  /-- The search built a lasso that `Lasso.check` refuses: a bug in the search. -/
   | unchecked (property : String)
+  /-- `p` held in no state explored, so the check says nothing (rule 5.3). -/
   | unreached (properties : List String)
 
-/-- What a liveness search found. A pass covers every fair run only when `complete` is true. -/
 structure LiveReport (S L : Type) where
   failure : Option (LiveFailure S L)
   states : Nat
   transitions : Nat
-  /-- Whether every reachable state within the constraint was explored. -/
   complete : Bool
 
 namespace LiveReport
@@ -161,8 +137,6 @@ def render (showState : S → String) (showLabel : L → String) (r : LiveReport
 
 end LiveReport
 
-/-- The states of a model reached breadth-first, each stored once, with its transitions to
-stored states by index and the transition that first reached it. -/
 structure Graph (S L : Type) where
   states : Array S := #[]
   edges : Array (List (L × Nat)) := #[]
@@ -175,7 +149,6 @@ namespace Graph
 
 variable {S L : Type}
 
-/-- The index of `s` in the graph, storing it if it is new and there is room. -/
 def store [BEq S] [Hashable S] (index : Std.HashMap (Hashed S) Nat) (maxStates : Nat)
     (s : S) (parent : Option (Nat × L)) (depth : Nat) (g : Graph S L) :
     Option Nat × Std.HashMap (Hashed S) Nat × Graph S L :=
@@ -190,7 +163,6 @@ def store [BEq S] [Hashable S] (index : Std.HashMap (Hashed S) Nat) (maxStates :
         { g with states := g.states.push s, edges := g.edges.push [], parent := g.parent.push parent
                  depth := g.depth.push depth })
 
-/-- Explore `m` breadth-first within the bounds of `opts`. -/
 def explore [BEq S] [Hashable S] (m : Model S L) (opts : Options S) : Graph S L := Id.run do
   let mut index : Std.HashMap (Hashed S) Nat := {}
   let mut g : Graph S L := {}
@@ -217,11 +189,9 @@ def explore [BEq S] [Hashable S] (m : Model S L) (opts : Options S) : Graph S L 
     | _, _ => break
   return g
 
-/-- The transitions from the stored state `k` to stored states `keep` holds. -/
 def edgesIn (g : Graph S L) (keep : Array Bool) (k : Nat) : List (L × Nat) :=
   (g.edges[k]?.getD []).filter fun (_, k') => keep[k']?.getD false
 
-/-- The steps back from `k` to a root along `parent`, oldest first, and the root. -/
 def pathTo (parent : Array (Option (Nat × L))) (k : Nat) : List (L × Nat) × Nat := Id.run do
   let mut steps : List (L × Nat) := []
   let mut cur := k
@@ -233,8 +203,6 @@ def pathTo (parent : Array (Option (Nat × L))) (k : Nat) : List (L × Nat) × N
     | _ => break
   return (steps, cur)
 
-/-- The states of `keep` reached from `roots` through states of `keep`, breadth-first, each with
-the transition that first reached it, in the order reached. -/
 def reach (g : Graph S L) (keep : Array Bool) (roots : List Nat) :
     Array Bool × Array (Option (Nat × L)) × Array Nat := Id.run do
   let n := g.states.size
@@ -256,7 +224,6 @@ def reach (g : Graph S L) (keep : Array Bool) (roots : List Nat) :
           order := order.push v
   return (seen, parent, order)
 
-/-- A shortest path from `src` through states of `keep` to one where `goal` holds. -/
 def pathWithin (g : Graph S L) (keep : Array Bool) (src : Nat) (goal : Nat → Bool) :
     Option (List (L × Nat)) :=
   if goal src then some []
@@ -264,8 +231,7 @@ def pathWithin (g : Graph S L) (keep : Array Bool) (src : Nat) (goal : Nat → B
     let (_, parent, order) := g.reach keep [src]
     (order.toList.find? goal).map fun k => (pathTo parent k).1
 
-/-- The strongly connected components of the states `keep` holds, by Tarjan's algorithm with an
-explicit stack. `false` if its fuel ran out, which a graph of this size never makes it do. -/
+/-- Tarjan's algorithm, with `false` where its fuel, more than it can use, ran out. -/
 def components (g : Graph S L) (keep : Array Bool) : Array (Array Nat) × Bool := Id.run do
   let n := g.states.size
   let mut index : Array (Option Nat) := Array.replicate n none
@@ -326,8 +292,8 @@ namespace Lasso
 
 variable {S L O : Type} [BEq O]
 
-/-- Whether the component `comp` holds a fair cycle: each obligation due at all of its states is
-taken or restarted by one of its transitions. -/
+/-- Under weak fairness a component holds a fair cycle exactly when the cycle through all of its
+edges is fair, since a larger cycle meets every obligation a smaller one does. -/
 def fairComponent (g : Graph S L) (f : Fairness S L O) (inComp : Array Bool) (comp : Array Nat) :
     Bool :=
   let due := fun k => (g.states[k]?.map f.due).getD []
@@ -339,13 +305,10 @@ def fairComponent (g : Graph S L) (f : Fairness S L O) (inComp : Array Bool) (co
         || comp.any fun k => (g.edgesIn inComp k).any fun (l, _) =>
           f.takes l o || (g.states[k]?.any fun s => f.restarts s l o)
 
-/-- The states of a path of indices. -/
 def resolve (g : Graph S L) (path : List (L × Nat)) : List (L × S) :=
   path.filterMap fun (l, k) => g.states[k]?.map (l, ·)
 
-/-- A fair cycle from `c` within the component `inComp` marks, grown from the empty one: while an
-obligation is unmet, go to a state where it is not due or to a transition that takes or
-restarts it, and come back. Each round meets one more obligation due at `c`. -/
+/-- Each round meets one more obligation due at `c`, so the fuel suffices. -/
 def fairLoop (g : Graph S L) (f : Fairness S L O) (inComp : Array Bool) (c : Nat) :
     List (L × Nat) := Id.run do
   let due := fun k => (g.states[k]?.map f.due).getD []
@@ -375,9 +338,6 @@ end Lasso
 
 variable {S L O : Type} [BEq S] [Hashable S] [BEq L] [BEq O]
 
-/-- A lasso that violates `prop` in the explored graph, if one is there: the states where `q`
-fails reached from one where `p` holds, their components, and the first fair one, entered at
-its state reached first. -/
 def findLasso (g : Graph S L) (f : Fairness S L O) (prop : LeadsTo S) :
     Option (Lasso S L) × Bool := Id.run do
   let notQ := g.states.map (!prop.q ·)
@@ -410,13 +370,6 @@ def findLasso (g : Graph S L) (f : Fairness S L O) (prop : LeadsTo S) :
           loop := Lasso.resolve g (Lasso.fairLoop g f inComp c) }
       return (some x, finished)
 
-/--
-Explore `m` and check each leads-to under the fairness `f`.
-
-A failure is a lasso `Lasso.check` accepts, for the first property that has one. A bound cuts a
-pass short: a cycle among the states explored is still a real cycle, but a
-cycle beyond them is not seen.
--/
 def live (m : Model S L) (f : Fairness S L O) (props : List (LeadsTo S)) (opts : Options S := {}) :
     LiveReport S L :=
   let g := Graph.explore m opts

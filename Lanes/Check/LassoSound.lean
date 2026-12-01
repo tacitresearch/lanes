@@ -6,19 +6,7 @@ module
 
 public import Lanes.Check.Lasso
 
-/-!
-# A lasso the search reports is a fair run that waits forever
-
-- `Lasso.check_sound`: a lasso `Lasso.check` accepts, of a model whose `==` on states, labels
-  and obligations is equality, unrolls into an infinite run of the model that is fair and in
-  which `q` never holds after a state where `p` holds.
-- `live_starved`: a lasso `Check.live` reports is one `Lasso.check` accepted, for one of the
-  properties it was given, under the fairness it was given.
-
-The run is the stem, then the loop forever; an empty loop stutters. `Model.Run.Fair` is
-`System.Run.Fair` stated for any model: an obligation due at every position from some point on,
-and never restarted, is taken.
--/
+/-! A lasso the search reports is a fair run that waits forever. -/
 
 @[expose] public section
 
@@ -26,7 +14,6 @@ namespace Lanes.Check
 
 variable {S L O : Type}
 
-/-- An infinite run of a model: each position takes a transition of the model or stutters. -/
 structure Model.Run (m : Model S L) where
   state : Nat → S
   label : Nat → Option L
@@ -60,7 +47,6 @@ theorem pathAt_succ {s : S} {steps : List (L × S)} {i : Nat} (h : i < steps.len
     pathAt s steps (i + 1) = steps[i].2 := by
   simp [pathAt, h]
 
-/-- The position past the last step is the last state. -/
 theorem pathAt_length (s : S) (steps : List (L × S)) :
     pathAt s steps steps.length = (steps.getLast?.map (·.2)).getD s := by
   induction steps generalizing s with
@@ -90,7 +76,6 @@ theorem Lasso.isPath_sound [BEq S] [LawfulBEq S] [BEq L] [LawfulBEq L] {m : Mode
       rw [pathAt_cons_succ _ _ _ (by omega), pathAt_cons_succ _ _ _ (by omega)]
       exact Lasso.isPath_sound hrest i (by simpa using h)
 
-/-- `(n + 1) % k` is one past `n % k`, or `0` where that is `k`. -/
 theorem succ_mod_eq {n k : Nat} (hk : 0 < k) :
     (n + 1) % k = if n % k + 1 = k then 0 else n % k + 1 := by
   have hlt := Nat.mod_lt n hk
@@ -107,19 +92,16 @@ namespace Lasso
 
 variable (x : Lasso S L)
 
-/-- The state at position `n` of the unrolled lasso. -/
 def unrolledState (n : Nat) : S :=
   if n ≤ x.stem.steps.length then pathAt x.stem.init x.stem.steps n
   else pathAt x.stem.last x.loop ((n - x.stem.steps.length) % x.loop.length)
 
-/-- The label taken at position `n` of the unrolled lasso. -/
 def unrolledLabel (n : Nat) : Option L :=
   if n < x.stem.steps.length then x.stem.steps[n]?.map (·.1)
   else x.loop[(n - x.stem.steps.length) % x.loop.length]?.map (·.1)
 
 variable {x}
 
-/-- Past the stem the unrolled lasso goes round the loop. -/
 theorem unrolledState_loop {n : Nat} (hn : x.stem.steps.length ≤ n) :
     x.unrolledState n = pathAt x.stem.last x.loop ((n - x.stem.steps.length) % x.loop.length) := by
   unfold unrolledState
@@ -130,8 +112,6 @@ theorem unrolledState_loop {n : Nat} (hn : x.stem.steps.length ≤ n) :
     simp [Trace.last_eq_pathAt, pathAt_zero]
   · rfl
 
-/-- Position `base + j` of the unrolled lasso, for a `base` a whole number of loops past the stem,
-is the `j`th state of the loop. -/
 theorem unrolled_at {q j : Nat} (hj : j < x.loop.length) :
     x.unrolledState (x.stem.steps.length + x.loop.length * q + j) = pathAt x.stem.last x.loop j
       ∧ x.unrolledLabel (x.stem.steps.length + x.loop.length * q + j) = some x.loop[j].1 := by
@@ -148,7 +128,6 @@ end Lasso
 
 variable [BEq S] [LawfulBEq S] [BEq L] [LawfulBEq L]
 
-/-- The steps of the unrolled lasso are transitions of the model, or stutters. -/
 theorem Lasso.unrolled_step {m : Model S L} {x : Lasso S L}
     (hstem : Lasso.isPath m x.stem.init x.stem.steps = true)
     (hloop : Lasso.isPath m x.stem.last x.loop = true)

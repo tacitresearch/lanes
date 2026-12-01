@@ -6,15 +6,7 @@ import Lanes
 import Tests.Fixtures.Bank
 import Tests.Fixtures.Watchdog
 
-/-!
-The lasso search (`Lanes/Check/Lasso.lean`, `Check.systemLive`). A server that serves its
-favourite client first starves the other in a fair run, and the search prints that run; served
-in turn, every request is answered. A server that answers at once has runs that never answer,
-but each leaves a delivery owed forever, so none is fair and none is reported, while the search
-without fairness reports one. The watchdog of `examples/watchdog` never barks while its keeper
-pings, a fair run because each ping arms its timer again, and barks once the keeper rests. In
-the bank on reliable links every credit in flight lands.
--/
+/-! The lasso search (`Check.systemLive`) on a planted starvation, its fix, a system with only unfair cycles, the watchdog and the bank. -/
 
 namespace Tests.Lasso
 

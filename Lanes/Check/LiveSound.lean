@@ -7,14 +7,7 @@ module
 public import Lanes.Check.Live
 public import Lanes.Check.LassoSound
 
-/-!
-# What `Check.systemLive` reports
-
-`systemLive_starved`: a lasso `Check.systemLive` reports, under fairness, is a lasso over the
-checker's nodes that `Lasso.check` accepted for one of its properties, under the obligations of
-`System.Run.Fair`. `Lasso.check_sound` makes such a lasso a fair run where `==` is equality; on
-nodes `==` is `World.Equiv`, and that the loop unrolls through equivalent worlds is not proved.
--/
+/-! What `Check.systemLive` reports: a lasso over its nodes that `Lasso.check` accepted. -/
 
 @[expose] public section
 
