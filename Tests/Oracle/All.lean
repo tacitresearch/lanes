@@ -46,14 +46,14 @@ import Tests.Oracle.Run
 
 namespace Tests.Oracle
 
-/-- The packages, in the groups `lanesOracle --shard` runs, of about equal time at 20000 cases. -/
+/-- The packages, in the groups `lanesOracle --shard` runs (`oracles/README.md`). -/
 def shards : List (List Package) :=
   [[Jose.package, Json.package, WebSocket.package, Cbor.package, RateLimit.package, Url.package,
       Base64.package, Xml.package, Utf16.package],
-    [Message.package, Precis.points, SigV4.package, Sniff.package, Time.package, Ip.package],
+    [Message.package, Precis.points],
     [Metrics.package, Checks.CloudFront.package, Libpq.package, Float.package, Multipart.package,
-      GeneralCategory.package, MediaType.package],
-    [Compress.package, Stripe.package, NameAddr.Forms.package, Der.package, Cookie.package,
+      GeneralCategory.package, MediaType.package, Sniff.package, Time.package, Ip.package],
+    [SigV4.package, Compress.package, Stripe.package, NameAddr.Forms.package, Der.package, Cookie.package,
       NameAddr.package, QuotedPrintable.package, Pem.package, Base32.package, Precis.rules,
       FileType.package, Html.package, Precis.profile, Normalize.package, Varint.package,
       Checks.Mail.package, Csv.package, CaseFold.package, Path.package]]

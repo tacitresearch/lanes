@@ -11,7 +11,8 @@ There are two kinds, kept apart:
   folder's `answers.jsonl` (or another file, when two packages share a reference), which `lake test` replays
   and `--record` rewrites. Every difference is a `known` predicate with its reason, or a failure.
   A package is listed in one of the shards of `Tests/Oracle/All.lean`, which CI runs as jobs of
-  their own (`--shard I/N`); put a new one in the shard whose CI job is shortest.
+  their own (`--shard I/N`). The shards take about equal time in CI; put a new package in the
+  shard whose CI job is shortest.
 - **Service oracles** run our client against a real or reference implementation of a service and
   check the run against our model of it with `Outside.allows`: `oracles/moto/run.sh`,
   `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the service, run `lake exe

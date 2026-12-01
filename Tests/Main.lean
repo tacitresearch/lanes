@@ -196,14 +196,14 @@ def live : IO (List (String × Bool)) := do
     ++ (← Checks.live)
 
 set_option compiler.extract_closed false in
--- A function, so that `lanesTest live` does not run `Tests.Worker.tests ()`.
+-- A function, as are the checks it calls, so that a binary that imports their modules does not run them as it starts.
 def pure (_ : Unit) : List (String × Bool) :=
   Tests.Engine.tests ++ Tests.Bank.tests ++ Tests.Json.tests ++ Tests.Html.tests
     ++ Tests.KV.tests ++ Tests.Gate.tests ++ Tests.GatePending.tests ++ Tests.Fronted.tests ++ Tests.Join.tests
-    ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests ++ Tests.Tls.tests
-    ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests
+    ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
+    ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests ()
     ++ Tests.Fair.tests ++ Tests.Derive.tests ++ Tests.Cbor.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests ++ Tests.Hub.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
+    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
@@ -215,13 +215,13 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Postgres.replyTests
     ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
     ++ Tests.PostgresCores.paths
-    ++ Tests.Find.tests ++ Tests.Todo.tests ++ Tests.Migration.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
+    ++ Tests.Find.tests ++ Tests.Todo.tests () ++ Tests.Migration.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
     ++ Tests.Ops.tests
     ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests ++ Tests.S3Upload.tests
     ++ Tests.Testing.tests
     ++ Tests.Queue.tests ++ Tests.Reduce.tests ++ Tests.Cache.tests ++ Tests.WallClock.tests ++ Tests.Throttle.tests
     ++ Tests.SharedCache.tests ++ Tests.PublicSuffix.tests
-    ++ Checks.tests ++ Checks.Google.tests ++ Checks.GitHub.tests
+    ++ Checks.tests () ++ Checks.Google.tests ++ Checks.GitHub.tests
     ++ Tests.Restart.tests ++ Tests.Smtp.tests ++ Tests.Stripe.tests
 
 def main (args : List String) : IO UInt32 := do

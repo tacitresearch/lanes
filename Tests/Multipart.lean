@@ -239,7 +239,8 @@ abbrev FW := World flowSystem (Rpc.State Store)
 
 def phase (w : FW) : Phase := (w.state.state ()).flow.phase
 
-@[never_extract] def flowCheck :=
+set_option compiler.extract_closed false in
+def flowCheck (_ : Unit) :=
   Check.system flowSystem { driver := store.driver samples }
     [ .always "every Complete sent lists the plan's parts, in order, with the tags answered" fun w =>
         w.driver.server.completions.all fun (_, _, l) => l == planned,
@@ -411,8 +412,9 @@ abbrev BW := World browser (Rpc.State Store)
       .sometimes "complete called twice, the first answer lost, and the second answered" fun w =>
         w.driver.server.completions.length == 2 && w.driver.server.completed.length == 1 ]
 
+set_option compiler.extract_closed false in
 def checks : IO (List (String × Bool)) := do
-  let f := flowCheck
+  let f := flowCheck ()
   let b := browserCheck
   return [
     ("multipart flow: against the model, every Complete lists the plan's parts in order, done and failed only when true",

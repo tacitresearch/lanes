@@ -51,7 +51,6 @@ def live : IO (List (String × Bool)) := do
   let got := fun (c : Nat) => do return (← sent.get).filterMap fun (d, s) => if d == c then some s else none
   discard <| fo.connect 0 0
   discard <| fo.connect 1 0
-  IO.sleep 100
   let headBefore ← fo.head
   for body in ["a", "b", "c"] do discard <| (calls.call (.inl body)).block
   let woken ← within 1500 do return (← got 0) == [1, 2, 3] && (← got 1) == [1, 2, 3]
@@ -60,21 +59,17 @@ def live : IO (List (String × Bool)) := do
   discard <| fo.connect 2 2
   let caught ← within 3000 do return (← got 2) == [3, 4, 5]
   discard <| fo.connect 3 5
-  IO.sleep 100
   for body in ["f", "g", "h", "i"] do discard <| (calls.call (.inl body)).block
   let slow ← within 3000 do return (← closed.get).contains 3
   discard <| fo.connect 4 0
   let far ← within 3000 do return (← resynced.get).contains 4
   closed.set []
   discard <| fo.connect 5 8
-  IO.sleep 100
+  let live5 ← within 3000 do return (← got 5).contains 9
   discard <| fo.connect 9 8
-  IO.sleep 300
-  discard <| (calls.call (.inl "j")).block
   let thrown ← within 3000 do return (← closed.get).contains 5
   discard <| fo.connect 6 9
-  IO.sleep 300
-  discard <| (calls.call (.inl "k")).block
+  discard <| (calls.call (.inl "j")).block
   let afterThrow ← within 3000 do return (← got 6) == [10]
   IO.sleep 300
   let before ← reads.get
@@ -91,7 +86,7 @@ def live : IO (List (String × Bool)) := do
     ("fanout: a connection whose transport takes nothing is closed past queue_max", slow.isSome),
     ("fanout: a client more than replay_max behind is told to start again", far.isSome),
     ("fanout: a delivery that throws closes every connection, and the hub serves again from empty",
-      thrown.isSome && afterThrow.isSome),
+      live5.isSome && thrown.isSome && afterThrow.isSome),
     (s!"fanout: with nothing written the hub reads only at its timer ({idle} reads in a second)",
       idle ≤ 2) ]
 

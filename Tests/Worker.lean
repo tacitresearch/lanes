@@ -272,9 +272,6 @@ def batchOfTwo {c : Nat} (w : W c) : Bool :=
     | .inr (.finish _ (_ :: _ :: _)) => true
     | _ => false
 
--- The checks below are functions, so that `lanesTest live` does not run them as it starts.
-set_option compiler.extract_closed false
-
 def check (ticks : List Int64) (keys : List String) (losses : Bool) (maxCrashes : Nat)
     (maxRestarts : Nat := 0) (claim_ms : Nat := 1000)
     (sometimes : List (Check.Property (W claim_ms)) := [retried]) :=
@@ -290,6 +287,7 @@ def check (ticks : List Int64) (keys : List String) (losses : Bool) (maxCrashes 
         (jobsOf world.db).any (·.status == .done) ] ++ sometimes)
     {}
 
+set_option compiler.extract_closed false in
 /-- Two jobs and one tick: both answers go to the store in one transaction, and both jobs are
 done by it. -/
 def batched (_ : Unit) := check [0] ["a", "b"] false 0 0 1000
@@ -297,6 +295,7 @@ def batched (_ : Unit) := check [0] ["a", "b"] false 0 0 1000
     .sometimes "both jobs are done" fun w => w.driver.1.2.worlds.any fun world =>
       (jobsOf world.db).length == 2 && (jobsOf world.db).all (·.status == .done) ]
 
+set_option compiler.extract_closed false in
 /-- A batch not answered by `claim_ms`, here 50, is written again at the next tick: two
 transactions with its answer are on their way. -/
 def late (_ : Unit) := check [0, 200] ["a"] false 0 0 50
@@ -373,6 +372,7 @@ def claimsHeld (w : W1) : Bool :=
 
 def within1 (w : W1) : Bool := Worker.held (w.state.state ()) ≤ config1.jobs.batch_max
 
+set_option compiler.extract_closed false in
 /-- Two jobs and one place. The claim of the first is given up on at the tick at 60: before the
 fix of `Worker.claimed` the worker listed again, claimed the second, and dropped whichever
 answer came last. -/
@@ -423,6 +423,7 @@ def writtenAgain (w : WF) : Bool :=
     | .inr (.finish _ outcomes) => outcomes.contains o
     | _ => false
 
+set_option compiler.extract_closed false in
 def failed (_ : Unit) := Check.system (worker 1000) { driver := (worldF 1 [0, 50]).driver samplesF }
   [ .always "an answer of a batch the store failed is not lost" failedKept,
     .sometimes "a batch the store failed is written again" writtenAgain,
@@ -460,6 +461,7 @@ def scheduleProps : List (Check.Property W) :=
     .sometimes "a run refused is attempted again under its key" fun w =>
       (slots w).any fun slot => slot.key == some ⟨0, 0⟩ && slot.result == some false ]
 
+set_option compiler.extract_closed false in
 /-- A schedule beside a service that honours keys, answers lost and attempts refused or not
 answered, with no crash: each run takes effect at most once, and the second run takes effect
 after the first. It reaches 63,424 states; the bound turns a worker whose state space has no end
@@ -468,6 +470,7 @@ def scheduledNoCrash (_ : Unit) :=
   Check.system (worker 1000) { driver := (worldSchedule [0, 10, 20]).driver (samples true) } scheduleProps
     { maxStates := 100000 }
 
+set_option compiler.extract_closed false in
 /-- The same with a crash of the worker and a restart of the process, and no answer of the store
 lost. A crash loses the answer the worker holds, and the run is attempted again, under its key,
 once its lease has run out. -/
@@ -483,6 +486,7 @@ def scheduledCrashNoLoss (_ : Unit) :=
         .sometimes "the second run takes effect after a crash" fun w => w.crashes == 1 && tookRun w 1 ])
     {}
 
+set_option compiler.extract_closed false in
 def placeTests (_ : Unit) : List (String × Bool) :=
   let held := held ()
   let failed := failed ()
@@ -615,21 +619,25 @@ def check2 (jobs : Nat) (left right : List Int64) (salts : Nat × Nat)
       ++ properties)
     {}
 
+set_option compiler.extract_closed false in
 def collide (_ : Unit) := check2 2 [0] [0] (0, 0)
   [ .sometimes "a claim finds its job taken by the other worker" claimedNone,
     .sometimes "each worker makes an attempt" bothRan,
     .sometimes "every job is done" allDone ]
 
+set_option compiler.extract_closed false in
 def apart (_ : Unit) := check2 2 [0] [0] (0, 1)
   [ .always "no claim finds its job taken" (!claimedNone ·),
     .sometimes "each worker makes an attempt" bothRan,
     .sometimes "every job is done" allDone ]
 
+set_option compiler.extract_closed false in
 def again (_ : Unit) := check2 1 [0] [200] (0, 0)
   [ .sometimes "a job is attempted by the other worker once its lease has run out" fun w =>
       w.driver.1.attempts.any fun (side, id, lease) =>
         lease == 2 && w.driver.1.attempts.contains (!side, id, 1) ]
 
+set_option compiler.extract_closed false in
 def twoWorkerTests (_ : Unit) : List (String × Bool) :=
   let collide := collide ()
   let apart := apart ()
@@ -699,6 +707,7 @@ def sesCheck (attempts : Nat) (render : String → Aws.Ses.Message) (losses : Bo
       maxCrashes, maxRestarts }
     properties {}
 
+set_option compiler.extract_closed false in
 def sesTests (_ : Unit) : List (String × Bool) :=
   match Aws.Ses.Message.of? "noreply@example.com" ["a@example.com"] "Hello" (.text "Hello") with
   | .error _ => [("worker beside ses: the message", false)]
@@ -773,6 +782,7 @@ def stepTests : List (String × Bool) :=
       afterFull.listed.isEmpty
         && (storeCalls (stepAll c afterFull [answer 1 (.claimed none)]).2).isEmpty) ]
 
+set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
   let batched := batched ()
   let late := late ()

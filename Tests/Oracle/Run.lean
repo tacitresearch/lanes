@@ -165,17 +165,21 @@ def usage (command : String) : String :=
   s!"usage: {command} [--cases N] [--seed S] [--record] [--shard I/N] [package…]"
 
 def choose (o : Options) (shards : List (List Package)) : Except String (List Package) := do
+  let all := shards.flatten
+  let unknown := o.names.filter fun n => !all.any (·.name == n)
+  unless unknown.isEmpty do
+    throw s!"no package {", ".intercalate unknown}; there are {", ".intercalate (all.map (·.name))}"
   let packages ← match o.shard with
-    | none => pure shards.flatten
+    | none => pure all
     | some (i, n) =>
       if n != shards.length then throw s!"there are {shards.length} shards, not {n}"
       else match i with
         | 0 => throw "no shard 0: shards count from 1"
         | j + 1 => shards[j]?.elim (throw s!"no shard {i} of {n}") pure
-  let unknown := o.names.filter fun n => !packages.any (·.name == n)
-  unless unknown.isEmpty do
-    throw s!"no package {", ".intercalate unknown}; there are {", ".intercalate (packages.map (·.name))}"
-  return if o.names.isEmpty then packages else packages.filter (o.names.contains ·.name)
+  let elsewhere := o.names.filter fun n => !packages.any (·.name == n)
+  match o.shard, elsewhere with
+  | some (i, n), name :: _ => throw s!"{name} is not in shard {i} of {n}"
+  | _, _ => return if o.names.isEmpty then packages else packages.filter (o.names.contains ·.name)
 
 /-- The command line of `command`, comparing the packages of `shards`, for the repository at
 `root`. -/
