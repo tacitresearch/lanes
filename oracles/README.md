@@ -49,6 +49,7 @@ every module a row names exists, and so does every path it cites.
 | `oracles/websockets` | websockets, its Sans-I/O protocol | 15.0.1 | `oracles/websockets/requirements.txt` | A WebSocket server's side of a connection: frames, fragments, control frames and close codes |
 | `oracles/moto` | moto's server, S3, SES API v2 and SQS | 5.2.6 | `oracles/moto/requirements.txt` | the recorded runs of the object store, multipart, email and queue models, and of `POST` forms |
 | `oracles/stripe` | Stripe's Python library, and stripe-mock | stripe 17.1.0; stripe-mock 0.206.0 | `oracles/stripe/requirements.txt`, `oracles/stripe/run.sh` | the Stripe client's request and its check of a webhook's signature (`oracles/stripe/main.py`); the requests stripe-mock took and refused |
+| `oracles/anthropic` | Anthropic's Python SDK, its types read with pydantic in strict mode | anthropic 2.15.0, pydantic 2.14.4 | `oracles/anthropic/requirements.txt` | the Messages API's reply, and the request against the SDK's type (`oracles/anthropic/main.py`) |
 | `oracles/google` | Google's OpenID Connect provider: its discovery document and JWK Set | Fetched on 2026-11-27 | the files themselves | Google's sign-in preset (`Tests/Oidc/Google.lean`) |
 | `oracles/unicode` | Python's `str.casefold` and `unicodedata`; Unicode's `NormalizationTest.txt` | Unicode 15.1.0, Python 3.13's standard library (`main.py` refuses another Unicode; CI sets up 3.13) | `oracles/unicode/main.py`, `scripts/unicode-case-folding.py`, `scripts/unicode-tables.py`, which writes the test file with the tables | Unicode's full case folding; the general category of every code point (`oracles/unicode/category.jsonl`); NFC and NFD (`oracles/unicode/normalize.jsonl`, `oracles/unicode/NormalizationTest.txt`); the forms of a mail address's separators under NFKD (`oracles/unicode/separators.jsonl`) |
 | `oracles/precis` | precis_i18n, and Python's `unicodedata` and `str.lower` | precis_i18n 1.1.0, the release whose tables are of Unicode 15.1.0; Python 3.13's standard library (`main.py` refuses another Unicode) | `oracles/precis/requirements.txt`, `oracles/precis/main.py` | PRECIS (RFC 8264, RFC 8265): the derived property, Bidi_Class, the properties the rules read and the mappings, of every code point (`oracles/precis/points.jsonl`); the contextual rules and the Bidi Rule (`oracles/precis/rules.jsonl`); the three profiles |
@@ -106,7 +107,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Lib/Encoding/Json.lean` | | Imports the modules below |
 | `Lanes/Lib/Encoding/Json/Basic.lean` | | Values, not a format |
 | `Lanes/Lib/Encoding/Json/Classes.lean` | | Typed values to and from `Json`, not text |
-| `Lanes/Lib/Encoding/Json/Derive.lean` | | Typed values to and from `Json`, not text; each reads back (`Json.Fields.readObject_object`, `Json.Codec.ofAlts`), and `Tests/Derive.lean` pins the shapes |
+| `Lanes/Lib/Encoding/Json/Derive.lean` | | Typed values to and from `Json`, not text; each reads back (`Json.Fields.readObject_object`, `Json.Codec.ofAlts`), and `Tests/Derive.lean` pins the shapes; an object tagged by a field (`Json.Codec.typed`, `Json.Codec.typedOr`, `Json.Codec.typedOr_written`) is pinned by `Tests/Anthropic.lean` |
 | `Lanes/Lib/Encoding/Json/Grammar.lean` | | RFC 8259's grammar, the spec the parser and printers are proved against; JSONTestSuite (`Tests/Json.lean`) |
 | `Lanes/Lib/Encoding/Json/Parser.lean` | `oracles/go/json` | |
 | `Lanes/Lib/Encoding/Json/Printer.lean` | `oracles/go/json` | Go parses what the printer writes in the parser's cases; proved to read back (`Json.parse_compress`) |
@@ -339,6 +340,8 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 
 | Module | Oracle or recorded run | Or why not |
 | --- | --- | --- |
+| `Lanes/Services/Anthropic.lean` | | Imports the modules below |
+| `Lanes/Services/Anthropic/Messages.lean` | `oracles/anthropic` | See "Anthropic" below |
 | `Lanes/Services/Aws.lean` | | Imports the modules below |
 | `Lanes/Services/Aws/CloudFront.lean` | `oracles/botocore` | The policy and the whole link, signature included, against botocore's `CloudFrontSigner` |
 | `Lanes/Services/Aws/Imds.lean` | | Client only: tested against fakes of the metadata service (IMDSv2) and of a container's endpoint, written from AWS's documentation, run in `Tests/Aws/Imds.lean`; no emulator of either runs in CI |
@@ -381,6 +384,29 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | `Lanes/Services/Stripe/Client.lean` | `oracles/stripe` | See "Stripe" below |
 | `Lanes/Services/Stripe/Payments.lean` | | Owed: no recorded run until a run in test mode (issue #411); see "Stripe" below |
 | `Lanes/Services/Stripe/Testing.lean` | | A fake for tests, not a client |
+
+### Anthropic
+
+- **Anthropic's Python SDK** (`Tests/Oracle/Anthropic.lean`, a pure oracle). A reply's body is
+  read as a `Reply` and by the SDK's `Message`, validated in strict mode. The answer is the id,
+  the model, the stop reason and sequence, the four counts of tokens, and each block as its type
+  and fields. Bodies are generated with the fields the service adds, blocks of each type,
+  thinking among them, and some edited: a field taken out, or given a value of another type.
+- Generated bodies have blocks of every type the SDK names, some with a field more than ours
+  reads (`citations`, `caller`, a field of no type), which ours keeps whole and summarises by
+  their type's fields.
+- Known: the SDK's types name the blocks and stop reasons of its release, and want `type` to be
+  `message` and `role` to be `assistant`. Ours keeps a block of another type, reads any stop
+  reason, and reads neither `type` nor `role`, so it reads a reply the SDK refuses. These are
+  generated only in bodies with no other edit.
+- Known: the SDK reads a count of tokens as any integer, and ours as a natural number. The SDK in
+  strict mode reads a count only as an integer literal, and ours reads `25.0` and `1e2` by their
+  value.
+- **The SDK's request type** (the same package, op `request`). The body of a generated `Request`,
+  with each kind of block, tools, metadata, stop sequences and a temperature, is validated by
+  `MessageCreateParamsNonStreaming` in strict mode, which checks each field's name and the type
+  of its value. Pydantic validates a request's blocks loosely: it takes a text block without its
+  text.
 
 ### Stripe
 

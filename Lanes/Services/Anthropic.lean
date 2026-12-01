@@ -1,0 +1,12 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Services.Anthropic.Messages
+
+/-!
+Anthropic's Messages API: the request and its reply as JSON
+(`Lanes/Services/Anthropic/README.md`).
+-/

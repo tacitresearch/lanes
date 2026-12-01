@@ -237,6 +237,15 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: SQS's calls (`Aws.Sqs`) are data, with no handler.
 - limit: Nothing of AWS is run against AWS: SES and SQS run against moto, CloudFront is compared with botocore, and the metadata service is a fake.
 
+## Anthropic
+
+- A request to the Messages API reads back as it was written, and so does a reply. proved: `Lanes.Anthropic.Request.fromJson?_toJson`, `Lanes.Anthropic.Reply.fromJson?_toJson`. tested: `Tests/Anthropic.lean`
+- Every block of a reply is written back as it came, a `null` field left out: a block a constructor does not write exactly is kept whole. proved: `Lanes.Anthropic.Block.written`, `Lanes.Anthropic.Block.toJson_other`. tested: `Tests/Anthropic.lean`
+- A reply is read as Anthropic's Python SDK reads it in strict mode, on generated bodies, but that ours also reads a block or a stop reason of a type the SDK's release does not name, a missing or other `type` or `role`, and a count written `25.0` or `1e2`, and refuses a negative count. tested: `Tests/Oracle/Anthropic.lean`
+- limit: A request writes the user's and the assistant's messages, with text, a tool's use and a tool's result as text. No system message in a conversation, image, document or tool's result as blocks is written.
+- A request as ours writes it is taken by the SDK's request type in strict mode, on generated requests. tested: `Tests/Oracle/Anthropic.lean`
+- limit: Nothing of Anthropic is run against the API, and no reply is recorded from it.
+
 ## Stripe
 
 - The request that makes a payment is a form that reads back as exactly the payment's fields, under the idempotency key given; it is the request Stripe's Python library sends, and one stripe-mock's validator takes. proved: `Lanes.Stripe.call_form`, `Lanes.Stripe.call_key`. tested: `Tests/Oracle/Stripe.lean`, `oracles/stripe/stripe-mock.jsonl`
