@@ -44,6 +44,7 @@ inductive Request where
   | publish (channel message : ByteArray)
   | countWindow (key : ByteArray) (window_ms : Nat)
   | ping
+  deriving DecidableEq
 
 inductive Answer where
   | value (v : Option ByteArray)
@@ -57,7 +58,7 @@ inductive Answer where
   | pong
   | error (message : String)
   | unexpected
-  deriving BEq
+  deriving DecidableEq
 
 def text (s : String) : ByteArray := s.toUTF8
 
