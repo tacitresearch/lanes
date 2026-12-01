@@ -16,8 +16,8 @@ open Lanes Lanes.Db Lanes.Db.Leases
 
 def cfg : Leases.Config := { ttl_min_ms := 1, ttl_max_ms := 1000 }
 
-/-- `lease` has one slot, every other key three. -/
-def slots (k : String) : Nat := if k = "lease" then 1 else 3
+/-- `lease` has one slot, `pair` two, every other key three. -/
+def slots (k : String) : Nat := if k = "lease" then 1 else if k = "pair" then 2 else 3
 
 def ttl : Nat := 10
 
@@ -100,21 +100,30 @@ def reach (requests : List Req) (times : List Nat) : Nat → List (Db × Nat) �
       requests.filterMap fun q => match ((handler cfg slots).txnAt { now_ms := now } q).run db with
         | .ok (_, db') => some (db', now)
         | .error _ => none
-    states ++ reach requests times depth (next.eraseDups)
+    Find.dedup (states ++ reach requests times depth (Find.dedup next))
 
-/-- Each waiter of `key` asking under its ticket, after every hold and every waiter of the key has
-expired, is granted. -/
-def eventually (db : Db) : Bool :=
+/-- Each waiter, asking under its ticket once every hold of its key and every waiter ahead of it
+has expired, is granted. -/
+def eventually (db : Db) (t : Nat) : Bool :=
   (waitsIn db).all fun w =>
-    let late := ((holdsIn db).map (·.expires_ms.toInt.toNat) ++ (waitsIn db).map (·.expires_ms.toInt.toNat)).foldl max 0
-    let first := (waitsIn db).filter (·.key == w.key) |>.all (w.ticket ≤ ·.ticket)
-    !first || match ((handler cfg slots).txnAt { now_ms := late } (.acquire w.key w.holder ttl (.poll w.ticket))).run db with
+    let ahead := (waitsIn db).filter fun x => x.key == w.key && x.ticket < w.ticket
+    let held := (holdsIn db).filter (·.key == w.key)
+    let late := (held.map (·.expires_ms.toInt.toNat) ++ ahead.map (·.expires_ms.toInt.toNat)).foldl max t
+    match ((handler cfg slots).txnAt { now_ms := late } (.acquire w.key w.holder ttl (.poll w.ticket))).run db with
       | .ok (.acquired (.granted _), _) => true
       | _ => false
 
+/-- Some waiter is behind a hold of its key live at the state's moment, and behind another waiter. -/
+def blocked (db : Db) (t : Nat) : Bool :=
+  (waitsIn db).any fun w =>
+    ((holdsIn db).any fun h => h.key == w.key && t < h.expires_ms.toInt.toNat)
+      && (waitsIn db).any fun x => x.key == w.key && x.ticket < w.ticket
+
 def liveRequests : List Req :=
   [.acquire "lease" "a" ttl .queue, .acquire "lease" "b" ttl .queue, .acquire "lease" "c" ttl .queue,
-   .acquire "lease" "b" ttl (.poll 2), .acquire "lease" "c" ttl (.poll 3), .release ⟨"lease", 0, 1⟩]
+   .acquire "lease" "c" ttl (.poll 3), .release ⟨"lease", 0, 1⟩,
+   .acquire "pair" "p" ttl .queue, .acquire "pair" "q" ttl .queue, .acquire "pair" "r" ttl .queue,
+   .acquire "pair" "s" ttl .queue]
 
 def liveStates (_ : Unit) : List (Db × Nat) := reach liveRequests [0, 5, 20] 4 [(Db.empty tables, 0)]
 
@@ -125,15 +134,15 @@ def clauses : List (Find.Clause Db) :=
    { name := "every hold's token is at most its key's served", holds := HoldsServed },
    { name := "every waiter's ticket is after its key's served and at most its last", holds := WaitsQueued },
    { name := "every counter's served is at most its last", holds := Ordered },
-   { name := "no two holds are of one slot of one key", holds := HoldsApart }]
+   { name := "no two holds are of one slot of one key, nor two waiters of one ticket", holds := Distinct }]
 
 def problem (_ : Unit) : Find.Problem Req Ans :=
   let time := [Value.int 10, .int 30]
   let only : List (String × List (String × List Value)) :=
-    [(holds.table.name, [("key", [.text "lease"]), ("slot", [.int 0]), ("token", [.int 1, .int 2]),
-        ("expires_ms", time)]),
-     (waits.table.name, [("key", [.text "lease"]), ("ticket", [.int 1, .int 2, .int 3]), ("expires_ms", time)]),
-     (counters.table.name, [("key", [.text "lease"]), ("last", [.int 1, .int 2, .int 3]),
+    [(holds.table.name, [("key", [.text "lease", .text "x"]), ("slot", [.int 0, .int 1]),
+        ("token", [.int 1, .int 2]), ("holder", [.text "x"]), ("expires_ms", time)]),
+     (waits.table.name, [("key", [.text "lease", .text "x"]), ("ticket", [.int 2, .int 3]), ("expires_ms", time)]),
+     (counters.table.name, [("key", [.text "lease", .text "x"]), ("last", [.int 1, .int 2, .int 3]),
         ("served", [.int 0, .int 1, .int 2])])]
   let pools : Pools := { ints := [0, 1, 2], texts := ["lease", "x"] }
   let groups := tables.map fun t => Find.Group.ofTable pools t ((only.lookup t.name).getD [])
@@ -150,7 +159,7 @@ def isOther : Req → Bool
 
 def searches (_ : Unit) : List Find.Search :=
   let p := problem ()
-  [{ p with requests := p.requests.filter isAcquire, kinds := ["acquire"] }.toSearch
+  [{ p with requests := p.requests.filter isAcquire, kinds := ["acquire"], work_max := 1000000 }.toSearch
       "every acquire keeps the invariant",
    { p with requests := p.requests.filter isOther, kinds := ["renew", "release"] }.toSearch
       "every renewal and release keeps the invariant"]
@@ -228,12 +237,15 @@ def scenario (one two : Calls program) (ttl_ms : Nat) (pass : IO Unit) : IO (Lis
   let returned ← match given.head? with
     | some g => call one (.lease (.release g))
     | none => pure (.committed (.lease (.released false)))
+  let tFirst ← match ticketOf t with
+    | some k => call one (acquire "exports" "t" (.poll k))
+    | none => pure t
+  let stolen ← match ticketOf s with
+    | some k => call one (acquire "exports" "z" (.poll k))
+    | none => pure s
   let sTurn ← match ticketOf s with
     | some k => call two (acquire "exports" "s" (.poll k))
     | none => pure s
-  let tTurn ← match ticketOf t with
-    | some k => call one (acquire "exports" "t" (.poll k))
-    | none => pure t
   return [
     ("leases: a singleton task across two instances: one holds the lease and the other is refused",
       ga.isSome && isFull b),
@@ -250,8 +262,10 @@ def scenario (one two : Calls program) (ttl_ms : Nat) (pass : IO Unit) : IO (Lis
         && (match ticketOf s, ticketOf t with
           | some x, some y => x < y
           | _, _ => false)),
-    ("leases: a slot given back goes to the first in the queue, and the second still waits",
-      returned == .committed (.lease (.released true)) && (grantOf sTurn).isSome && ticketOf tTurn == ticketOf t) ]
+    ("leases: a slot given back is kept for the first in the queue: the second, asking first, waits, and the first is granted",
+      returned == .committed (.lease (.released true)) && ticketOf tFirst == ticketOf t && (grantOf sTurn).isSome),
+    ("leases: another holder asking under a waiter's ticket is told it is lost",
+      stolen == .committed (.lease (.acquired .lost))) ]
 
 def memory : IO (List (String × Bool)) := do
   let clock ← IO.mkRef 0
@@ -283,12 +297,14 @@ def leaseCheck (_ : Unit) := check leaseRequests
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
+  let states := liveStates ()
   [ ("leases: the model check passes, with failures, lost commits, a restart and clocks both ways",
       (leaseCheck ()).ok),
-    ("leases: a waiter is granted once every hold and waiter ahead of it expired, from every state of four requests",
-      (liveStates ()).length > 10 && (liveStates ()).all fun (db, _) => eventually db),
-    ("leases: some state of the liveness check has a waiter behind a live hold",
-      (liveStates ()).any fun (db, _) => !(waitsIn db).isEmpty && !(holdsIn db).isEmpty),
+    ("leases: a waiter is granted once every hold and waiter ahead of it expired, from every state of four requests, of a lease and of a semaphore of two",
+      states.all fun (db, t) => eventually db t),
+    ("leases: some state of the liveness check has a waiter behind a live hold and another waiter, of each key",
+      ["lease", "pair"].all fun k => states.any fun (db, t) =>
+        blocked db t && (waitsIn db).any (·.key == k)),
     ("leases: the searches for a counterexample to the invariant find none", (searches ()).all (·.result.status == .passed)) ]
 
 end Tests.Leases

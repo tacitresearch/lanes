@@ -40,7 +40,7 @@ lanes_data structure Counter where
   /-- Every ticket up to this one has been granted or has left the queue. -/
   served : Int64
   deriving DecidableEq, Repr, Hashable
-  table counters "lanes_tokens" key key
+  table counters "lanes_counters" key key
 
 def tables : Schema := [holds.table, waits.table, counters.table]
 
@@ -57,7 +57,7 @@ structure Config where
   holders_max : Nat := 64
   /-- The most tickets of a key out at once; a queue at it answers `full`. -/
   waiters_max : Nat := 64
-  /-- A hold or a wait asked for a time outside these aborts. -/
+  /-- A hold or a wait asked for a time outside these, or of `2 ^ 62` ms or more, aborts. -/
   ttl_min_ms : Nat := 100
   ttl_max_ms : Nat := 86400000
   deriving Repr
@@ -85,16 +85,16 @@ namespace Config
 
 variable (cfg : Config)
 
-def admits (n ttl_ms : Nat) : Bool :=
-  0 < n && n ≤ cfg.holders_max && cfg.ttl_min_ms ≤ ttl_ms && ttl_ms ≤ cfg.ttl_max_ms
+def admitsTtl (ttl_ms : Nat) : Bool :=
+  cfg.ttl_min_ms ≤ ttl_ms && ttl_ms ≤ cfg.ttl_max_ms && ttl_ms < 2 ^ 62
+
+def admits (n ttl_ms : Nat) : Bool := 0 < n && n ≤ cfg.holders_max && cfg.admitsTtl ttl_ms
 
 end Config
 
-/-- The live hold of `holder` among a key's slots. -/
 def own (holder : String) (now_ms : Int64) (slots : List (Int64 × Option Hold)) : Option Hold :=
   slots.findSome? fun (_, o) => o.filter fun h => h.holder == holder && decide (now_ms < h.expires_ms)
 
-/-- The first slot with no hold live at `now_ms`. -/
 def free (now_ms : Int64) (slots : List (Int64 × Option Hold)) : Option Int64 :=
   (slots.find? fun (_, o) => o.all fun h => decide (h.expires_ms ≤ now_ms)).map (·.1)
 
@@ -125,8 +125,6 @@ def grantAt (key holder : String) (slot token expires_ms : Int64) (c : Counter) 
   let _ ← counters.upsert { c with served := token }
   return .granted ⟨key, slot, token⟩
 
-/-- A slot for `holder` if one is free and no live waiter is ahead of it, else a ticket in mode
-`queue`. -/
 def take (cfg : Config) (key holder : String) (expires_ms now_ms : Int64) (queue : Bool)
     (c : Counter) (slots : List (Int64 × Option Hold)) : Txn Acquired := do
   let s ← skip key c.last now_ms cfg.waiters_max c.served
@@ -141,7 +139,6 @@ def take (cfg : Config) (key holder : String) (expires_ms now_ms : Int64) (queue
       let _ ← counters.upsert { c with served := s }
       return .full
 
-/-- The turn of `ticket`: a slot if every ticket before it is gone and one is free. -/
 def turn (cfg : Config) (key holder : String) (ticket expires_ms now_ms : Int64) (c : Counter)
     (slots : List (Int64 × Option Hold)) : Txn Acquired := do
   match ← waits.get [.text key, .int ticket] with
@@ -159,7 +156,6 @@ def turn (cfg : Config) (key holder : String) (ticket expires_ms now_ms : Int64)
     else return .lost
   | none => return .lost
 
-/-- Take one of the `n` slots of `key` for `ttl_ms`, as `mode` says. -/
 def acquire (cfg : Config) (key holder : String) (n ttl_ms : Nat) (now_ms : Int64) (mode : Mode) :
     Txn Acquired := do
   if !cfg.admits n ttl_ms then Txn.abort s!"an acquire of {n} slots for {ttl_ms} ms is outside the bounds"
@@ -177,26 +173,22 @@ def acquire (cfg : Config) (key holder : String) (n ttl_ms : Nat) (now_ms : Int6
     | .queue => take cfg key holder expires_ms now_ms true c slots
     | .poll ticket => turn cfg key holder ticket expires_ms now_ms c slots
 
-/-- The hold of a grant, if it is still the grant's and live at `now_ms`. -/
 def current (g : Grant) (now_ms : Int64) : Txn (Option Hold) := do
   return (← holds.get [.text g.key, .int g.slot]).filter fun h =>
     h.token == g.token && decide (now_ms < h.expires_ms)
 
-/-- Extend a hold that is still the grant's: whether it was. -/
 def renew (cfg : Config) (g : Grant) (ttl_ms : Nat) (now_ms : Int64) : Txn Bool := do
-  if !(cfg.ttl_min_ms ≤ ttl_ms && ttl_ms ≤ cfg.ttl_max_ms) then
+  if !cfg.admitsTtl ttl_ms then
     Txn.abort s!"a renewal for {ttl_ms} ms is outside the bounds"
   match ← current g now_ms with
   | some h => holds.update { h with expires_ms := now_ms + Int64.ofNat ttl_ms }
   | none => return false
 
-/-- Give back the grant's slot, if it is still the grant's: whether it was. -/
 def release (g : Grant) : Txn Bool := do
   match ← holds.get [.text g.key, .int g.slot] with
   | some h => if h.token = g.token then holds.delete [.text g.key, .int g.slot] else return false
   | none => return false
 
-/-- Run `body` only while the grant is current: `none`, and nothing, for a stale token. -/
 def fenced {α : Type} (g : Grant) (now_ms : Int64) (body : Txn α) : Txn (Option α) := do
   match ← current g now_ms with
   | some _ => some <$> body
@@ -216,7 +208,6 @@ inductive Ans where
   | released (ok : Bool)
   deriving DecidableEq, Repr, Hashable
 
-/-- The requests on keys of `slots key` slots each. -/
 def handler (cfg : Config) (slots : String → Nat) : Handler Req Ans where
   txnAt c
     | .acquire key holder ttl_ms mode =>

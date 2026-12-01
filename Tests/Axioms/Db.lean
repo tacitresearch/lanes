@@ -482,6 +482,15 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Leases.acquire_granted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Leases.acquire_granted
 
+/-- info: 'Lanes.Db.Leases.grants_increase' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Leases.grants_increase
+
+/-- info: 'Lanes.Db.Leases.acquire_keeps_waiters' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Leases.acquire_keeps_waiters
+
+/-- info: 'Lanes.Db.Leases.fenced_stale' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Leases.fenced_stale
+
 -- Lanes.Db.OnceSound
 /-- info: 'Lanes.Db.Keys.once_again' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Keys.once_again
