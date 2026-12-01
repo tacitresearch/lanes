@@ -10,6 +10,7 @@ import Lanes.Lib.Encoding.Base32
 import Lanes.Lib.Encoding.Utf16
 import Lanes.Lib.Encoding.Varint
 import Lanes.Lib.Encoding.Protobuf
+import Lanes.Lib.Otlp.Batch
 import Lanes.Lib.Encoding.QuotedPrintableSound
 import Lanes.Lib.Encoding.FloatSound
 import Lanes.Lib.PathSound
@@ -446,6 +447,16 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Trace.State.parse_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Trace.State.parse_render
+
+-- Lanes.Lib.Otlp.Batch
+/-- info: 'Lanes.Batch.step_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Batch.step_bounded
+
+/-- info: 'Lanes.Batch.step_send' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Batch.step_send
+
+/-- info: 'Lanes.Batch.step_counted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Batch.step_counted
 
 -- Lanes.Lib.Otlp.Metrics
 /-- info: 'Lanes.Otlp.sum_increments_buckets' depends on axioms: [propext, Classical.choice, Quot.sound] -/
