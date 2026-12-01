@@ -1,0 +1,123 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Db.JobsSound
+public import Lanes.Db.Worker
+public import Lanes.Db.WorkerSound
+public import Lanes.Semantics.Liveness
+
+/-! # The contract of jobs: a job committed is attempted at least once -/
+
+@[expose] public section
+
+namespace Lanes.Db.Jobs.Contract
+
+variable {W : Type}
+
+/-- Job `k` was given up: it is failed with its attempts spent. -/
+def givenUpIn (q : Queue W) (jobs : Jobs.Config) (k : Int64) (db : Db) : Bool :=
+  (q.jobs db).any fun j => j.id == k && j.status == .failed && jobs.spent j
+
+/-- The jobs pending ahead of job `k` in the order a listing reads them (`Queue.due`): due
+earlier, or as early with a smaller id. -/
+def ahead (q : Queue W) (k : Int64) (db : Db) : List (Job W) :=
+  (q.jobs db).filter fun j => j.status == .pending && (q.jobs db).any fun i => i.id == k &&
+    (decide (j.due_ms < i.due_ms) || (j.due_ms == i.due_ms && decide (j.id < k)))
+
+section Runs
+
+variable {σ : Signature} {sys : System σ} {env : EnvModel σ}
+
+/-- The events a run takes before position `n`. -/
+def taken (r : sys.Run env) (n : Nat) : List (Event σ) := (List.range n).filterMap r.event
+
+/-- What the outside `o` remembers at position `n` of a run, if it allowed every input before. -/
+def seen {D : Type} (o : Outside σ D) (r : sys.Run env) (n : Nat) : Option D := o.after (taken r n)
+
+end Runs
+
+variable {Q A R : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R]
+
+abbrev Run (cfg : Worker.Config R) (env : EnvModel (Worker.sig Q A W R)) :=
+  (Worker.system (Q := Q) (A := A) (W := W) cfg).Run env
+
+variable {cfg : Worker.Config R} {env : EnvModel (Worker.sig Q A W R)}
+
+/-- At position `m` an attempt at a run of job `k` is handed to the adapter. Ids are never
+reused, so an attempt at any position is of the job. -/
+def Attempted (r : Run cfg env) (k : Int64) (m : Nat) : Prop :=
+  ∃ run lease deadline_ms w, r.event m = some (.output (.run run lease deadline_ms w)) ∧ run.job = k
+
+/-- From position `n₀` on the worker does not crash, the process does not restart, and no input
+is dropped. -/
+def Steady (r : Run cfg env) (n₀ : Nat) : Prop :=
+  ∀ m, n₀ ≤ m → r.event m ≠ some (.crash ()) ∧ r.event m ≠ some .restart ∧ ∀ e, r.event m ≠ some (.drop e)
+
+/-- No tick passes `horizon`, and one before position `n₀` leaves room before it for a lease and
+a wait; from `n₀` on ticks never go back, and a tick at or after every time up to `horizon`
+comes. -/
+def Clock (r : Run cfg env) (n₀ : Nat) (horizon : Int64) : Prop :=
+  (∀ m t salt, r.event m = some (.input (.tick t salt)) →
+    t ≤ horizon ∧ (m < n₀ → t.toInt + cfg.jobs.lease_ms + cfg.claim_ms ≤ horizon.toInt)) ∧
+  (∀ m m' t t' salt salt', n₀ ≤ m → m < m' → r.event m = some (.input (.tick t salt)) →
+    r.event m' = some (.input (.tick t' salt')) → t ≤ t') ∧
+  ∀ n t, n₀ ≤ n → t ≤ horizon → ∃ m t' salt, n ≤ m ∧ t ≤ t' ∧ r.event m = some (.input (.tick t' salt))
+
+/-- Every time the worker computes up to `horizon` fits an `Int64`. -/
+def Fits (cfg : Worker.Config R) (horizon : Int64) : Prop :=
+  0 ≤ horizon.toInt ∧
+    horizon.toInt + cfg.jobs.lease_ms + cfg.claim_ms + cfg.jobs.backoff_max_ms + cfg.attempt_ms < 2 ^ 63
+
+/-- From position `n₀` on, each call of the worker that the worker's step puts out is answered,
+committed, under its id, before a tick reaches the worker's time at the step plus `wait_ms`. -/
+def StoreCommits (r : Run cfg env) (n₀ : Nat) (wait_ms : Nat) : Prop :=
+  ∀ n c, n₀ ≤ n → c.request.isRight → .store c ∈ (r.state (n + 1)).outbox → .store c ∉ (r.state n).outbox →
+    ∃ m a, n < m ∧ r.event m = some (.input (.store ⟨c.id, .committed a⟩)) ∧
+      ∀ i t salt, n < i → i < m → r.event i = some (.input (.tick t salt)) →
+        t < ((r.state (n + 1)).state ()).now_ms + Int64.ofNat wait_ms
+
+/-- From position `n₀` on, each attempt handed to the adapter is answered, as the adapter answers
+`unknown` at the attempt's deadline. -/
+def Answered (r : Run cfg env) (n₀ : Nat) : Prop :=
+  ∀ m run lease deadline_ms w, n₀ ≤ m → r.event m = some (.output (.run run lease deadline_ms w)) →
+    ∃ m' reply, m < m' ∧ r.event m' = some (.input (.ran run.job lease reply))
+
+/-- From position `n₀` on, no job comes to be pending ahead of job `k` in a database the store
+may hold unless some database it held at the position before had it. -/
+def Settled (q : Queue W) (k : Int64) (store : Nat → Db.State (Q ⊕ Req) (A ⊕ Ans W)) (n₀ : Nat) :
+    Prop :=
+  ∀ m, n₀ ≤ m → ∀ w ∈ (store (m + 1)).worlds, ∀ j ∈ ahead q k w.db,
+    ∃ v ∈ (store m).worlds, ∃ i ∈ q.jobs v.db, i.id = j.id
+
+/-- Job `k` is in the table of every database the store may hold. -/
+def Committed (q : Queue W) (k : Int64) (s : Db.State (Q ⊕ Req) (A ⊕ Ans W)) : Prop :=
+  ∀ w ∈ s.worlds, ∃ j ∈ q.jobs w.db, j.id = k
+
+/-- Job `k` is due by `horizon` in every database the store may hold. -/
+def DueBy (q : Queue W) (horizon : Int64) (k : Int64) (s : Db.State (Q ⊕ Req) (A ⊕ Ans W)) : Prop :=
+  ∀ w ∈ s.worlds, ∀ j ∈ q.jobs w.db, j.id = k → j.due_ms ≤ horizon
+
+/-- **The contract of jobs.** In a fair run of the worker beside its world, with the store of the
+application's transactions beside the worker's, whose store is `store` at each position, steady
+from `n₀` on, with its clock, its store and its adapter as assumed, beside an application that
+adds only pending jobs: a job `k` in every database the store may hold at a position after `n₀`,
+due by `horizon` there, is attempted at some position, or is given up in every database the
+store may hold at a later position. The measure is the jobs pending ahead of `k`, then the
+places the worker holds, then how far the claim of `k` has got. -/
+def AtLeastOnce {D S E : Type} (cfg : Worker.Config R) (q : Queue W) (app : Handler Q A)
+    (clients : Outside (Worker.sig Q A W R) D) (dbcfg : Db.Config) (start : Db)
+    (svc : Rpc.Server S (Idempotent.Keyed Jobs.Run W) R E) (event : Q → Option E)
+    (ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx app.ids)) (env : EnvModel (Worker.sig Q A W R)) : Prop :=
+  (∀ c x, (app.txnAt c x).All (q.Adds fun j => j.status = .pending)) →
+  ∀ (r : Run cfg env) (store : Nat → Db.State (Q ⊕ Req) (A ⊕ Ans W)), r.Fair →
+    (∀ n, (seen (Worker.world clients dbcfg (Worker.handler cfg q app) start svc event ctxs) r n).map
+      (·.1.2) = some (store n)) →
+    ∀ (n₀ : Nat) (horizon : Int64) (k : Int64), Fits cfg horizon → Steady r n₀ → Clock r n₀ horizon →
+      StoreCommits r n₀ (min cfg.claim_ms cfg.jobs.lease_ms) → Answered r n₀ → Settled q k store n₀ →
+      ∀ n, n₀ ≤ n → Committed q k (store n) → DueBy q horizon k (store n) →
+        (∃ m, Attempted r k m) ∨ ∃ m, n ≤ m ∧ ∀ w ∈ (store m).worlds, givenUpIn q cfg.jobs k w.db
+
+end Lanes.Db.Jobs.Contract
