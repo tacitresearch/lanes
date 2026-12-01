@@ -116,6 +116,12 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: A request is judged at the time the server read it (`Request.arrived_ms`), not when its transaction runs, which can be later by its wait at the gate and in the store's queue. On loops the time is the core's wall clock, read once a turn.
 - limit: A wall clock the server cannot read gives a request the time `0`, at which a signed token that has expired still verifies and a row session is judged at its last use.
 
+## Observability
+
+- A `traceparent` written by `Trace.Parent.render` reads back as the same trace, span and flags, and a `tracestate` written by `Trace.State.render` within 8,192 characters as the same members; both read as OpenTelemetry's Python propagator 1.45.2 reads them, on generated cases, but for the difference `oracles/README.md` lists. proved: `Lanes.Trace.Parent.parse?_render`, `Lanes.Trace.State.parse?_render`. tested: `Tests/Oracle/TraceContext.lean`
+- `Trace.Parent.parse?` and `Trace.State.parse` accept exactly the texts of W3C Trace Context's grammar. not proved
+- limit: A `tracestate` that is not well formed, has a key twice, more than 32 members or more than 8,192 characters is read as no members, and so is not passed on, as OpenTelemetry's propagator reads it.
+
 ## Pages, sessions and sign-in
 
 - A link printed from a route is matched by that route's handler. A link written by hand is not covered. proved: `Lanes.Http.dispatch_link`
