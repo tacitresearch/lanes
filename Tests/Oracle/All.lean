@@ -46,8 +46,7 @@ import Tests.Oracle.Run
 
 namespace Tests.Oracle
 
-/-- The packages, in the groups CI runs as jobs of their own (`lanesOracle --shard`), balanced
-by their time at 20000 cases. -/
+/-- The packages, in the groups `lanesOracle --shard` runs, of about equal time at 20000 cases. -/
 def shards : List (List Package) :=
   [[Jose.package, Json.package, WebSocket.package, Cbor.package, RateLimit.package, Url.package,
       Base64.package, Xml.package, Precis.profile, Normalize.package, Varint.package,
@@ -71,7 +70,9 @@ def shardTests : List (String × Bool) :=
     ("--shard I/N for I from 1 to N runs every oracle package once", chosen == names),
     ("--shard refuses a shard 0, one past the last and a wrong count",
       (shard 0).isNone && (shard (n + 1)).isNone
-        && (choose { command := "", shard := some (1, n + 1) } shards).toOption.isNone)]
+        && (choose { command := "", shard := some (1, n + 1) } shards).toOption.isNone),
+    ("--shard refuses a package of another shard",
+      (choose { command := "", shard := some (2, n), names := [Jose.package.name] } shards).toOption.isNone)]
 
 def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ GeneralCategory.tests ++ Normalize.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests ++ Float.tests ++ NameAddr.tests ++ NameAddr.knownTests ++ Der.tests ++ Precis.tests ++ shardTests
 

@@ -132,7 +132,7 @@ jobs:
       matrix:
         seed: [fixed, new]
         shard: [1, 2, 3]
-    name: oracle (${{ matrix.seed }} seed, ${{ matrix.shard }}/3)
+    name: oracle (${{ matrix.seed }} seed, shard ${{ matrix.shard }})
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -208,11 +208,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - group: small
+          - group: a
             packages: >-
               examples/counter
               examples/bank examples/kv-cache examples/watchdog examples/payments
-          - group: web
+          - group: b
             packages: >-
               examples/sign-in examples/upload
               examples/reminders examples/chat
@@ -251,7 +251,7 @@ jobs:
             echo "::endgroup::"
           done
       - name: Build the bench
-        if: matrix.group == 'small'
+        if: matrix.group == 'a'
         run: cd bench && lake build --wfail
       - if: steps.lean.outputs.warm != 'true' && steps.built.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

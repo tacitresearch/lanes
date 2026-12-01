@@ -126,9 +126,7 @@ import Tests.Stripe
 /-!
 The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
 "Build and checks", says how long they take). `lanesTest fast` runs all but the live tier, and
-`lanesTest live` only the live tier, the one worth repeating; CI
-runs the two as jobs of their own. `--json`
-prints the results as JSON (`lake test -- --json`). The larger
+`lanesTest live` only the live tier, the one worth repeating. `--json` prints the results as JSON (`lake test -- --json`). The larger
 model checks are a separate binary, `lanesCheck`, because their results are computed when the
 program starts.
 -/
