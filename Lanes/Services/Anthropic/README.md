@@ -12,7 +12,7 @@ API in CI, which has no key. Its tests are `Tests/Anthropic.lean`.
   `x-api-key` (`call`, `admitted`), reads what came back as an `Answer` (`interpret`), and tries
   again within one attempt when `again` says so (`send`).
 - **Model**: `Model.lean`, a call to the service (`Lanes/Outside/Rpc.lean`) that may get any
-  answer, and a ghost ledger of the calls that may have been billed.
+  answer, each read for what it means for the bill.
 - **Fake**: `Testing.lean`, for an application's tests, which answers as `Fake.script` says.
 - **Oracle**: Anthropic's Python SDK reads the same replies and accumulates the same streams
   (`oracles/README.md`, "Anthropic").
@@ -68,8 +68,10 @@ The fold reads a whole body: tokens are not shown as they arrive.
 
 ## What an answer means
 
-`send` hands back why a request was not sent (`Unsent`), the last `Answer`, or `none` when there
-was none by the deadline.
+`send` hands back why a request was not sent (`Unsent`: `max_tokens` or the body past its bound,
+or a `temperature` the account's version refuses), the last `Answer`, or `none` when there was
+none: by the deadline, from a connection that failed or ended early, or within
+`responseBytes_max`. A connection refused, which sent nothing, is not told apart from a deadline.
 
 | Response | `Answer` | Tried again within the attempt | The model reads |
 | --- | --- | --- | --- |
@@ -77,17 +79,21 @@ was none by the deadline.
 | `200`, a stream that does not read | `unreadable` | no | uncertain |
 | `429`, `529` | `limited`, with the `retry-after` | yes, not before the `retry-after` | unbilled |
 | `429` of a spent limit | `spent` | no | unbilled |
-| other `4xx` but `408`, `409` | `refused`, with the error's type | no | unbilled |
-| `408`, `409`, `5xx` | `failing` | yes | unbilled |
+| other `4xx` (`402`'s `billing_error` among them) but `408`, `409` | `refused`, with the error's type | no | unbilled |
+| `408`, `409`, `5xx` | `failing` | yes | uncertain |
 | any other status | `unreadable` | no | uncertain |
-| none by the deadline | `none` | no | unknown |
+| none | `none` | no | unknown |
 
+- `x-should-retry: false` on a limit or a failure means no try again; the service's other
+  answers are read as the table says, whatever the header.
 - A try again waits the backoff (`backoff_ms`, doubling to `backoff_max_ms`, half of it chosen
   at random) or the `retry-after`, whichever is longer, and is made only if the wait ends before
-  the attempt's deadline. So a `retry-after` past the deadline is the answer at once.
-- It tries again at most `retries_max` times (`again_bounded`), and only after an answer the
-  service did not bill (`again_unbilled`): never after a stream, whole, failed or cut, which may
-  have cost tokens.
+  the attempt's deadline. So a `retry-after` past the deadline is the answer at once. A
+  `retry-after-ms` is read before a `retry-after`, and either only in whole numbers.
+- It tries again at most `retries_max` times (`again_bounded`), only after a limit or a failure
+  (`again_retryable`), and never after a stream, whole, failed or cut, which may have cost tokens
+  (`again_stream`). A failure may itself have been billed, so a `5xx` tried again may be billed
+  twice.
 - An application's `classify` decides what a job does with the answer. A cut or failed stream,
   `failing` and `none` may be worth another attempt, each billed again; a `refused` or a `spent`
   is not.
@@ -103,5 +109,6 @@ attempt's deadline bounds the time.
 
 - The key is a `Secret`: it shows as `<secret>` and the adapter logs nothing.
 - The API takes no idempotency key. A request sent again is a call of its own, billed again,
-  and an answer lost may have been processed and billed. The model keeps every call it was sent
-  as maybe billed until an answer the service does not bill (`billed_asked`).
+  and an answer lost may have been processed and billed. The model reads what each answer means
+  for the bill (`Read`): a whole reply was billed; a limit and a refusal are assumed not; the
+  rest may have been. An answer tried again is never a whole reply (`Answer.read_retryable`).

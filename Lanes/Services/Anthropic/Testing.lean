@@ -16,7 +16,8 @@ of events, a reply of text, or of a tool's use when the request has tools and it
 is the user's text, never longer than the request's `max_tokens`.
 
 `Fake.script` has it answer the next requests otherwise, one `Turn` each: a limit, with a
-`retry-after-ms`; a spent limit; a refusal; a failure; a stream cut short; a stream ended by an
+`retry-after` or a `retry-after-ms`; a spent limit; a refusal; a failure, which may say
+`x-should-retry: false`; a stream cut short; a stream ended by an
 `error` event; or no answer at all. It keeps every request it took, and counts those it may
 have billed: each it answered with a stream or did not answer.
 -/
@@ -29,10 +30,12 @@ open Lanes Lanes.Http Lanes.Anthropic Std Std.Async
 
 inductive Turn where
   | reply
-  | limited (status : Nat) (retryAfter_ms : Option Nat)
+  /-- A `429` or a `529`, with a `retry-after` in seconds or a `retry-after-ms`. -/
+  | limited (status : Nat) (retryAfter_s retryAfter_ms : Option Nat)
   | spent
   | refused (status : Nat) (type : String)
-  | failing (status : Nat)
+  /-- A `408`, a `409` or a `5xx`, with `x-should-retry: false` when `retry` is false. -/
+  | failing (status : Nat) (retry : Bool := true)
   | cut
   | failed
   | silent
@@ -130,12 +133,14 @@ def serve (key : Secret) (s : State) (incoming : Http.Request) : State × Option
       | .cut => (billed, some (stream (streamOf (replyTo n r) (some ""))))
       | .failed => (billed, some (stream (streamOf (replyTo n r) (some overloaded))))
       | .silent => (billed, none)
-      | .limited status after =>
+      | .limited status after_s after_ms =>
         (s, some (error status (if status == 529 then "overloaded_error" else "rate_limit_error")
-          (headers := (after.map fun ms => ("retry-after-ms", toString ms)).toList)))
+          (headers := (after_s.map fun n => ("retry-after", toString n)).toList
+            ++ (after_ms.map fun ms => ("retry-after-ms", toString ms)).toList)))
       | .spent => (s, some (error 429 "rate_limit_error" [("error_code", "enforced_spend_limit_reached")]))
       | .refused status type => (s, some (error status type))
-      | .failing status => (s, some (error status "api_error"))
+      | .failing status retry =>
+        (s, some (error status "api_error" (headers := if retry then [] else [("x-should-retry", "false")])))
 
 structure Fake where
   server : TCP.Socket.Server

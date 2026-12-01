@@ -227,11 +227,15 @@ def clientTests : List (String × Bool) :=
         && interpret (response 200 "") == .streamed (.cut none)
         && (match interpret (response 200 (sseOf (textStream.drop 1))) with | .unreadable 200 _ => true | _ => false)),
     ("anthropic client: a 429 and a 529 are limited, with retry-after-ms or retry-after in seconds",
-      interpret (response 429 (errorBody "rate_limit_error") [("retry-after", "7")]) == .limited 429 (some 7000)
+      interpret (response 429 (errorBody "rate_limit_error") [("retry-after", "7")]) == .limited 429 (some 7000) true
         && interpret (response 429 (errorBody "rate_limit_error") [("retry-after-ms", "250"), ("retry-after", "7")])
-          == .limited 429 (some 250)
-        && interpret (response 529 (errorBody "overloaded_error")) == .limited 529 none
-        && interpret (response 429 "" [("retry-after", "Wed, 21 Oct 2026 07:28:00 GMT")]) == .limited 429 none),
+          == .limited 429 (some 250) true
+        && interpret (response 529 (errorBody "overloaded_error")) == .limited 529 none true
+        && interpret (response 429 "" [("retry-after", "Wed, 21 Oct 2026 07:28:00 GMT")]) == .limited 429 none true),
+    ("anthropic client: x-should-retry: false takes the worth of another try from a limit and a failure",
+      interpret (response 529 (errorBody "overloaded_error") [("x-should-retry", "false")]) == .limited 529 none false
+        && interpret (response 500 (errorBody "api_error") [("x-should-retry", "false")]) == .failing 500 false
+        && interpret (response 500 (errorBody "api_error") [("x-should-retry", "true")]) == .failing 500 true),
     ("anthropic client: a 429 of a spent limit is spent",
       interpret (response 429 (errorBody "rate_limit_error" (some "enforced_spend_limit_reached"))) == .spent),
     ("anthropic client: a 400, 401, 403, 404 and 413 are refused with the error's type, and a 4xx not the API's too",
@@ -240,18 +244,21 @@ def clientTests : List (String × Bool) :=
           interpret (response st (errorBody t)) == .refused st t)
         && interpret (response 403 "<html>") == .refused 403 ""),
     ("anthropic client: a 408, a 409, a 500, a 503 and a 599 are failing; a 3xx and a 600 are unreadable",
-      [408, 409, 500, 503, 599].all (fun st => interpret (response st (errorBody "api_error")) == .failing st)
+      [408, 409, 500, 503, 599].all (fun st => interpret (response st (errorBody "api_error")) == .failing st true)
         && [302, 600, 100].all fun st => match interpret (response st "") with | .unreadable s _ => s == st | _ => false),
     ("anthropic client: a limit and a failure are tried again after the backoff, at least the retry-after, and only before the deadline",
-      again cfg 0 0 10000 (.limited 429 (some 700)) == some 700
-        && again cfg 0 0 10000 (.limited 429 (some 10)) == some 50
-        && again cfg 1 0 10000 (.failing 500) == some 100
-        && again cfg 0 0 700 (.limited 429 (some 700)) == none
-        && again cfg 0 0 10000 (.limited 529 none) == some 50),
-    ("anthropic client: no more than retries_max times, and never after a stream, a refusal or a spent limit",
-      again cfg 2 0 10000 (.failing 500) == none
+      again cfg 0 0 10000 (.limited 429 (some 700) true) == some 700
+        && again cfg 0 0 10000 (.limited 429 (some 10) true) == some 50
+        && again cfg 1 0 10000 (.failing 500 true) == some 100
+        && again cfg 0 0 700 (.limited 429 (some 700) true) == none
+        && again cfg 0 0 10000 (.limited 529 none true) == some 50),
+    ("anthropic client: no more than retries_max times, and never after a stream, a refusal, a spent limit or x-should-retry: false",
+      again cfg 2 0 10000 (.failing 500 true) == none
         && [Answer.streamed (.cut none), .streamed (.failed "overloaded_error" ""), .refused 400 "x", .spent,
-            .unreadable 200 "x"].all (again cfg 0 0 10000 · == none)) ]
+            .unreadable 200 "x", .failing 500 false, .limited 529 none false].all (again cfg 0 0 10000 · == none)),
+    ("anthropic client: a temperature is not sent on the version 2026-10-21, and is on an older one",
+      (admitted {} account { ask with temperature := some 0 }).toOption.isNone
+        && (admitted {} { account with version := "2023-06-01" } { ask with temperature := some 0 }).toOption.isSome) ]
 
 /-! ## Against the fake, and the model -/
 
@@ -304,19 +311,25 @@ def exchanges : Async (List (String × Bool)) := do
   run ← run.send a (hiTo "Hi")
   run ← run.send a { hiTo "Weather?" with tools := some [weather] }
   run ← run.send a (hiTo "Hi" 3)
-  fake.script [.limited 429 (some 120), .limited 529 none]
+  fake.script [.limited 429 none (some 120), .limited 529 none none]
   let before ← IO.monoMsNow
   run ← run.send a (hiTo "after limits")
   let waited := (← IO.monoMsNow) - before
   fake.script [.failing 500, .failing 503, .failing 500, .failing 500]
   run ← run.send a (hiTo "failing")
+  fake.script [.failing 503 false]
+  run ← run.send a (hiTo "no retry")
+  fake.script [.limited 429 (some 1) none]
+  let before1 ← IO.monoMsNow
+  run ← run.send a (hiTo "retry-after in seconds")
+  let waited1 := (← IO.monoMsNow) - before1
   fake.script [.refused 400 "invalid_request_error", .spent, .cut, .failed]
   run ← run.send a (hiTo "refused")
   run ← run.send a (hiTo "spent")
   run ← run.send a (hiTo "cut")
   run ← run.send a (hiTo "failed")
   run ← run.send { a with key := ⟨"sk-ant-wrong"⟩ } (hiTo "wrong key")
-  fake.script [.limited 429 (some 5000)]
+  fake.script [.limited 429 none (some 5000)]
   run ← run.send a (hiTo "a wait past the deadline") (deadline_ms := 1000)
   fake.script [.silent]
   let before ← IO.monoMsNow
@@ -345,23 +358,27 @@ def exchanges : Async (List (String × Bool)) := do
     (s!"anthropic fake: after a 429 with a retry-after and a 529 the request is sent again and answered, not before the retry-after ({waited} ms)",
       ((stopped? <$> answers[3]?).join).isSome && count "after limits" == 3 && waited ≥ 120),
     ("anthropic fake: a 5xx is tried again retries_max times, then is the answer",
-      answers[4]? == some (.inr (some (.failing 500))) && count "failing" == 3),
+      answers[4]? == some (.inr (some (.failing 500 true))) && count "failing" == 3),
+    ("anthropic fake: a failure marked x-should-retry: false is not tried again",
+      answers[5]? == some (.inr (some (.failing 503 false))) && count "no retry" == 1),
+    (s!"anthropic fake: a retry-after in seconds is waited ({waited1} ms)",
+      ((stopped? <$> answers[6]?).join).isSome && count "retry-after in seconds" == 2 && waited1 ≥ 1000),
     ("anthropic fake: a refusal, a spent limit, a cut stream and a failed stream are answers, not tried again",
-      answers[5]? == some (.inr (some (.refused 400 "invalid_request_error"))) && count "refused" == 1
-        && answers[6]? == some (.inr (some .spent)) && count "spent" == 1
-        && (match (answers[7]? : Option (Unsent ⊕ Option Answer)) with | some (.inr (some (.streamed (.cut (some _))))) => true | _ => false) && count "cut" == 1
-        && (match (answers[8]? : Option (Unsent ⊕ Option Answer)) with | some (.inr (some (.streamed (.failed "overloaded_error" _)))) => true | _ => false)
+      answers[7]? == some (.inr (some (.refused 400 "invalid_request_error"))) && count "refused" == 1
+        && answers[8]? == some (.inr (some .spent)) && count "spent" == 1
+        && (match (answers[9]? : Option (Unsent ⊕ Option Answer)) with | some (.inr (some (.streamed (.cut (some _))))) => true | _ => false) && count "cut" == 1
+        && (match (answers[10]? : Option (Unsent ⊕ Option Answer)) with | some (.inr (some (.streamed (.failed "overloaded_error" _)))) => true | _ => false)
         && count "failed" == 1),
     ("anthropic fake: another key is refused 401, and not tried again",
-      answers[9]? == some (.inr (some (.refused 401 "authentication_error"))) && count "wrong key" == 0),
+      answers[11]? == some (.inr (some (.refused 401 "authentication_error"))) && count "wrong key" == 0),
     ("anthropic fake: a retry-after past the attempt's deadline is the answer, at once",
-      answers[10]? == some (.inr (some (.limited 429 (some 5000)))) && count "a wait past the deadline" == 1),
+      answers[12]? == some (.inr (some (.limited 429 (some 5000) true))) && count "a wait past the deadline" == 1),
     (s!"anthropic fake: no answer by the deadline is none, at the deadline ({silentFor} ms)",
-      answers[11]? == some (.inr none) && silentFor < 600),
+      answers[13]? == some (.inr none) && silentFor < 600),
     ("anthropic fake: a request past max_tokens' bound is not sent",
-      answers[12]? == some (.inl (.maxTokens 200000)) && untaken),
+      answers[14]? == some (.inl (.maxTokens 200000)) && untaken),
     ("anthropic fake: the fake billed each request it streamed to or did not answer, and no other",
-      billed == 7),
+      billed == 8),
     ("anthropic fake: the run is one the model allows", model.allows run.events),
     ("anthropic fake: and the model refuses a reply longer than its request's max_tokens", !model.allows long) ]
 

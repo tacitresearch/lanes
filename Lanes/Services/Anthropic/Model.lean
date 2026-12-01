@@ -11,27 +11,27 @@ public import Lanes.Services.Anthropic.Client
 
 A call to the service (`Lanes.Rpc`), with what the model reads of each answer (`Read`). The
 service may give any answer to any call it was sent, at any time: a reply, a limit or a refusal,
-a stream that ended early or failed, or nothing at all, which the adapter reads as `unknown`. The
-one thing it promises of a reply is that it is no longer than the request's `max_tokens`.
+a failure, a stream that ended early or failed, or nothing at all, which the adapter reads as
+`unknown`. The one thing it promises of a reply is that it is no longer than the request's
+`max_tokens`.
 
-The model keeps a ghost ledger of the calls that may have been billed: every call it was sent,
-until an answer the service does not bill (`Answer.unbilled`) says otherwise. A lost answer
-leaves its call in the ledger: it may have been processed and billed. The service keeps no key
-of a request, so a repeat is a call of its own, billed again; the ledger only grows with calls
-made (`billed_asked`).
+`Read` says what an answer means for the bill. A whole reply was billed. A stream that failed or
+was cut, a failure (`408`, `409`, `5xx`) and `unknown` may have been: the service may have done
+the work and lost the answer. A limit, a spent limit and a refusal are assumed not billed
+(`TRUSTED.md`, "Models of external services"). The service keeps no key of a request, so a
+repeat is a call of its own.
 -/
 
 @[expose] public section
 
 namespace Lanes.Anthropic
 
-/-- What the model reads of an answer. -/
 inductive Read where
   /-- A whole reply, of this many output tokens. -/
   | whole (output_tokens : Nat)
-  /-- A stream that failed or was cut, or a body that does not read: it may have been billed. -/
+  /-- A stream that failed or was cut, a failure, or a body that does not read. -/
   | uncertain
-  /-- A refusal, a limit or a failure, which the service does not bill. -/
+  /-- A limit, a spent limit or a refusal: the request was refused before any work. -/
   | unbilled
   deriving DecidableEq, Repr, Hashable
 
@@ -42,55 +42,28 @@ def Answer.read : Answer → Read
   | .limited .. => .unbilled
   | .spent => .unbilled
   | .refused .. => .unbilled
-  | .failing _ => .unbilled
+  | .failing .. => .uncertain
   | .unreadable .. => .uncertain
 
-theorem Answer.read_unbilled (a : Answer) : a.read = .unbilled ↔ a.unbilled = true := by
+/-- An answer tried again is a limit, read as unbilled, or a failure, read as uncertain: never a
+whole reply. -/
+theorem Answer.read_retryable {a : Answer} (h : a.retryable = true) :
+    a.read = .unbilled ∨ a.read = .uncertain := by
   cases a with
-  | streamed o => cases o <;> simp [read, unbilled]
-  | _ => simp [read, unbilled]
+  | streamed o => simp [retryable] at h
+  | limited => exact .inl rfl
+  | failing => exact .inr rfl
+  | _ => simp [retryable] at h
 
-structure Ledger where
-  /-- Each call sent, with its request's `max_tokens`. -/
-  asked : List (Nat × Nat) := []
-  /-- The calls that may have been billed. -/
-  billed : List Nat := []
-  deriving DecidableEq, Repr, Hashable
+/-- Each call sent, with its request's `max_tokens`. -/
+abbrev Asked := List (Nat × Nat)
 
-def server : Rpc.Server Ledger Request Read Empty where
-  init := {}
-  receive s c := { asked := (c.id, c.request.max_tokens) :: s.asked, billed := c.id :: s.billed }
+def server : Rpc.Server Asked Request Read Empty where
+  init := []
+  receive s c := (c.id, c.request.max_tokens) :: s
   answer s call
-    | .whole n => if (s.asked.lookup call).any (n ≤ ·) then some s else none
+    | .whole n => if (s.lookup call).any (n ≤ ·) then some s else none
     | .uncertain => some s
-    | .unbilled => some { s with billed := s.billed.erase call }
-
-/-- Every call that may have been billed was sent. -/
-def BilledAsked (s : Ledger) : Prop := ∀ c ∈ s.billed, c ∈ s.asked.map (·.1)
-
-theorem billed_asked {σ : Signature} {E : Type} (port : Rpc.Port σ Request Read E)
-    {events : List (Event σ)} {d : Rpc.State Ledger}
-    (h : (Rpc.outside port { server with event := fun _ _ => none }).after events = some d) :
-    BilledAsked d.server := by
-  refine Rpc.server_invariant port { server with event := fun _ _ => none } (fun _ => True) BilledAsked
-    (by simp [BilledAsked, server]) ?_ ?_ (by simp) (by simp) h
-  · intro s c hs _ x hx
-    simp only [server, List.mem_cons, List.map_cons] at hx ⊢
-    rcases hx with rfl | hx
-    · exact .inl rfl
-    · exact .inr (hs x hx)
-  · intro s call a s' hs hans
-    cases a with
-    | whole n =>
-      simp only [server] at hans
-      split at hans
-      · cases hans; exact hs
-      · cases hans
-    | uncertain => simp only [server, Option.some.injEq] at hans; subst hans; exact hs
-    | unbilled =>
-      simp only [server, Option.some.injEq] at hans
-      subst hans
-      intro x hx
-      exact hs x (List.mem_of_mem_erase hx)
+    | .unbilled => some s
 
 end Lanes.Anthropic

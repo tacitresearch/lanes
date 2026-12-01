@@ -20,8 +20,9 @@ namespace Lanes.Anthropic
 
 open Lanes.Http Std.Async
 
-/-- What came of `r`: why it was not sent; or the last answer, or `none` when there was none by
-`deadline_ms` after the start, and the request may have been processed and billed. -/
+/-- What came of `r`: why it was not sent; or the last answer, or `none` when there was none: by
+`deadline_ms` after the start, from a connection that failed or ended early, or within
+`responseBytes_max`. After `none` the request may have been processed and billed. -/
 def send (a : Account) (cfg : Config) (r : Request) (deadline_ms : Nat) (trust : Tls.Trust := .system) :
     Async (Except Unsent (Option Answer)) := do
   match admitted cfg a r with

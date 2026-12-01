@@ -381,9 +381,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Trusted:**
   - It prints and logs no request, no response and no key.
   - It sends nothing of a request `Anthropic.admitted` refuses.
-  - It makes the call again only after the wait `Anthropic.again` names, which is at most
-    `retries_max` times and only after an answer the service does not bill, and hands back the
-    last answer `Anthropic.interpret` reads, or `none` when there is none by the deadline.
+  - It makes the call again only after the wait `Anthropic.again` names, and hands back the last
+    answer `Anthropic.interpret` reads, or `none` when there is none: by the deadline, from a
+    connection that failed or ended early, or within `responseBytes_max`.
 - **Not tested:** the API itself, unless `ANTHROPIC_API_KEY` names a key. The handler runs
   against a fake written from the API's documentation (`Tests/Anthropic.lean`).
 
@@ -1123,8 +1123,9 @@ against their RFCs' vectors and libpq's answers, not proved.
   assumed, and checked against recorded runs (`oracles/README.md`), with these limits:
   - Moto, which the S3, multipart, SES and SQS models are checked against, is a reference, not
     AWS.
-  - The Anthropic model assumes the API bills no request it answers with an error status, and
-    sends no reply longer than its request's `max_tokens`. It is tested only against a fake.
+  - The Anthropic model assumes the API bills no request it answers with a limit (`429`, `529`)
+    or a refusal (another `4xx`), and sends no reply longer than its request's `max_tokens`. It
+    is tested only against a fake.
   - The payment model is tested only against a fake Stripe and runs written by hand.
     stripe-mock reads no idempotency key, runs no payment and sends no webhook, so no run of
     the model is recorded from it. A payment service's idempotency keys expire after 24 hours, and the
