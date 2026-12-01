@@ -8,11 +8,13 @@ README that names its client, its model and its oracle, and says which of two it
   core (`Lanes/Outside/`), and an oracle that checks the model against the real service or an
   emulator (`oracles/README.md`). A service is checked when an application's proof depends on
   how it behaves.
-- **client only**: a client with tests, and no model of its own. It may still be paired with a
+- **client only**: a client with tests, and no model of its own.
+- **types only**: a vendor's types and their encodings, before its client. It may still be paired with a
   shape of the core when an application needs it.
 
 | Service | What it is | Status |
 | --- | --- | --- |
+| `Lanes/Services/Anthropic/` | Anthropic's Messages API: the request and its reply | types only: the request and the reply, read as the Python SDK reads them |
 | `Lanes/Services/Postgres/` | PostgreSQL's client, and the typed store's driver | checked: model plus oracle |
 | `Lanes/Services/S3/` | S3, for any S3-compatible store: calls, multipart and browser uploads | checked: model plus oracle |
 | `Lanes/Services/Aws/` | AWS: SES; role credentials, SQS's calls, CloudFront's signed links | SES checked: model plus oracle; the rest client only |
@@ -34,7 +36,7 @@ The rules:
   the vendor's service.
 - A service's fake for tests is in its folder (`Lanes/Services/S3/Testing.lean`,
   `Lanes/Services/Stripe/Testing.lean`), and its tests are in `Tests/` (`Tests/Aws/`,
-  `Tests/Oidc/`, `Tests/S3.lean`, `Tests/Stripe.lean`).
+  `Tests/Oidc/`, `Tests/S3.lean`, `Tests/Stripe.lean`, `Tests/Anthropic.lean`).
 - A service that brings C of its own is a Lake library of its own in this package, which links
   the C, so that only a program importing the service compiles and links it (`LanesSqlite` in
   `lakefile.lean`). `import Lanes.Services` leaves such a service out.
