@@ -114,6 +114,9 @@ transaction ── writes, in its commit ──┬── a job ─────�
   (`Lanes/Web/IO/Fanout.lean`, `Lanes/Db/Hub.lean`). PostgreSQL's `LISTEN/NOTIFY` only wakes the
   other instances (`Lanes/Services/Postgres/IO/Listen.lean`); a client that missed events reads
   every event after the last number it saw.
+- What a query read and what a transaction wrote come from their typed operations
+  (`Lanes/Db/Footprint.lean`): a query reads keys and index ranges, and a commit whose changes
+  meet none of them leaves its answer as it was.
 - An actor's effects need no commit and go to the adapters at once.
 
 Invariants are proved per transaction.

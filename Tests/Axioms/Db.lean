@@ -204,6 +204,19 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Hub.init_bound' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Hub.init_bound
 
+-- Lanes.Db.FootprintSound
+/-- info: 'Lanes.Db.Query.run_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Query.run_after
+
+/-- info: 'Lanes.Db.Query.run_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Query.run_of_disjoint
+
+/-- info: 'Lanes.Db.Txn.runChanges_changed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.runChanges_changed
+
+/-- info: 'Lanes.Db.Txn.runChanges_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.runChanges_run
+
 -- Lanes.Db.HotRowsSound
 /-- info: 'Lanes.Db.HotRows.finish_conserves' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Db.HotRows.finish_conserves
