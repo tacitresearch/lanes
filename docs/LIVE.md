@@ -1,0 +1,130 @@
+# Live routes
+
+A live route is a route whose page stays current. The server tells a client that what the
+route read may have changed, and the client fetches the route again. The server pushes no data
+of its own: a refetch goes through the same handler, session check and encoding as the first
+fetch.
+
+## The pieces
+
+- `Db.Live` (`Lanes/Db/Live.lean`) is the pure machine of an instance's watches, model-checked
+  in `Tests/LiveWatch.lean`.
+- A store answers a live query (`Program.live`) with the version it read at and the spans it
+  read (`Calls.watch`), and announces each commit's changes to the tables a live query may read
+  (`Program.liveTables`, `Store.announcements`).
+- `Lanes/Web/IO/Live.lean` runs the machine beside `Http.App.store`, which starts it when the
+  program names a live table.
+- `Lanes/Web/Http/LiveWire.lean` holds the text of versions, spans and tokens, the stream's
+  paths, headers and bounds.
+- `Lanes/Web/IO/live.js` is the browser's client, served at `/_lanes/live.js`.
+
+## Declaring one
+
+```lean
+def program : Program Req Answer :=
+  { schema := [notes.table], handler, queries
+    live := fun | .read _ => true | _ => false
+    liveTables := ["notes"] }
+
+Http.serve (.store started bridge { live := { keys := [⟨1, Hmac.Key.of key⟩] } })
+```
+
+- A request is a live route's query when `Program.live` says so. Its response carries a token.
+- A live query that reads a table not in `liveTables` fails at the store.
+- `App.Store.live.keys` are `Auth.Signer`s, a key under an id: the first signs the tokens, and a
+  token is verified with the key of the id it names. A program with live tables refuses to start with no
+  key, on a store with no `Calls.watch` (SQLite, hot rows, a store of one's own), or on one that
+  announces nothing.
+- The server decides that a request may be a live route by decoding it before `prepare`
+  (`ServerConfig.arrives`), so a live route decodes as one before `prepare`. Only those requests,
+  and the script, run in `arrive`, off the core's thread.
+
+## A live route's response
+
+The response to a live query carries three headers:
+
+| Header | Value |
+| --- | --- |
+| `lanes-version` | the version it read at, `xmin:xmax:xip,…` |
+| `lanes-live` | the watch's token |
+| `lanes-rewatch` | `1` or `0` |
+
+- The token is the route as fetched, the version and the spans read, signed with the server's
+  first key for `token_s` (a day). One past `token_max` (480 bytes) is not given: the response
+  has no `lanes-live` and no `lanes-rewatch`, and the client stops watching the route.
+- A client fetching the route again sends the token it watches it under in `lanes-watching`.
+  `lanes-rewatch` is `0` when that token is of the same route and its spans cover what the
+  response read, so the stream need not be opened again; else `1`.
+- A span covers a key that it holds or whose cells its conditions admit, and a range whose every
+  condition is one of its own. Then every commit that touches what the response read touches
+  the watch (`Lanes.Http.Live.covered_touches`). A range whose bounds moved is watched again.
+- A token is signed, not encrypted, and is a bearer credential. Whoever reads it, in a log of
+  the stream's URL for instance, can decode the keys and bounds the route read, and use it until
+  it expires to learn when those rows change. It is tied to no session (issue #653).
+
+## The stream
+
+`GET /_lanes/live?w=<token>&w=<token>…` opens a stream of events (Server-Sent Events). The
+watches ride on the URL, so any instance behind a load balancer can take the stream.
+
+- At most `tokens_max` (16) tokens. More, or a token the server's keys did not sign or that has
+  expired, is answered with one `denied` event and no watch, never a stream cut short. Sixteen
+  tokens at `token_max` fit the 8,192 bytes of a request line, Lanes' default and nginx's
+  (`Lanes.Http.Live.stream_fits`).
+- A watch the runner's full inbox cannot take ends the stream as `busy`, and the client opens
+  another.
+- Each event's id is `conn:n`, the connection and the event's number on it.
+
+| Event | Data | The client |
+| --- | --- | --- |
+| `watching` | the number of watches | fetches every route again |
+| `changed` | the indexes, in the URL's order, separated by spaces | fetches those routes again |
+| `resync` | `all` | fetches every route again |
+| `refused` | indexes | fetches those again and stops watching them until the page loads again |
+| `denied` | why | drops its tokens, fetches every route again, and opens a stream later |
+| `full`, `busy` | `conns_max`, `inbox_max` | opens a stream later, with backoff |
+
+- A stream not pulled for `lease_ms` (30 s) is gone: the machine forgets its watches. An open
+  connection pulls every `poll_ms`, which keeps its stream.
+- A pull of a stream the instance does not hold ends it. The browser opens another, which is
+  told `watching`.
+- What waits for a pull is kept once per kind and per route, and a pull sends one event: a
+  connection refused ends the rest, `resync` covers what changed, and a refusal covers the
+  changes of the routes it names. What a pull does not send waits for the next
+  (`Lanes.Http.Live.next_changed`, `Lanes.Http.Live.next_refused`).
+
+## The client's rules
+
+`lanesLive.watch(url, render)` fetches `url`, calls `render(body, response)` with each response
+it takes, and fetches again when told. `lanesLive.unwatch(url)` stops.
+
+- It never takes a response whose version is older than the one it shows (`Version.atLeast`).
+- After a stream opens, it fetches every route again: what it was told on the last stream may
+  be lost. A route with a fetch out is fetched again once that fetch is answered.
+- It opens a new stream when a response says `lanes-rewatch: 1`, with every route's latest
+  token.
+- A response with no token stops the route's watch, and the client opens a stream without it.
+- A `503` or `504` is not rendered: the client fetches the route again later, with backoff, and
+  keeps what it shows. Any other response is rendered.
+- Watching a URL it watches already renders with the new function and fetches it again.
+
+These are the client's actions in `Tests/LiveWatch.lean`, which checks them against the
+machine.
+
+## Timing
+
+- A tick, every `tick_ms` (50) plus up to `jitter_ms` (25), tells the watches that a commit
+  marked.
+- A re-check, every `recheck_ms` (30 s), marks the `Config.recheck_max` (16) watches told least
+  recently, whether or not anything changed. Every watch is told within `Config.interval`
+  re-checks, whatever the store announced. A re-check the runner's full inbox cannot take is
+  sent again at the next tick.
+- Re-checks are a safety net for an announcement lost silently. PostgreSQL delivers each `NOTIFY`
+  to a listener that is connected, a listener that connects again tells `lost`, and the listener
+  probes for a connection that is half open. So `recheck_ms` trades the staleness after a silent
+  loss, about `interval` re-checks, against refetches that find nothing new:
+  - with 16 watches or fewer, each client refetches each route every `recheck_ms`;
+  - at `watches_max` (10,000), each watch is re-checked every 625 re-checks, about 5 hours at
+    30 s, and the instance answers about one refetch every 2 s for them.
+- A pull is answered with what was told since the last. A change reaches the client within a
+  tick and a `poll_ms` (1 s by default) of its announcement.

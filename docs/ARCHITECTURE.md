@@ -116,7 +116,16 @@ transaction ── writes, in its commit ──┬── a job ─────�
   every event after the last number it saw.
 - Live watches are a pure machine (`Lanes/Db/Live.lean`): an instance's watches of queries,
   told "may have changed" after a commit that writes what one reads, and re-checked oldest first,
-  so that a lost notification costs at most `Config.interval` ticks.
+  so that a lost notification costs at most `Config.interval` re-checks.
+- What a query reads and what a transaction writes are defined from their typed operations
+  (`Lanes/Db/Footprint.lean`): a query reads keys and index ranges, and a commit whose changes
+  meet none of them leaves its answer as it was. A store answers a live query (`Program.live`)
+  with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`Calls.watch`), and announces
+  each commit's changes to live tables (`Store.announcements`): in memory in process, on
+  PostgreSQL as one `NOTIFY` before `COMMIT` (`Lanes/Services/Postgres/Live.lean`).
+- `Http.App.store` serves a program's live routes beside its calls (`Lanes/Web/IO/Live.lean`,
+  `docs/LIVE.md`): a live query's response carries a signed token of what it read, and a stream
+  of events whose URL names the tokens tells the client which routes to fetch again.
 - A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
   (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
   rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told
@@ -198,6 +207,9 @@ the axiom gate that lists its theorems.
   TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`,
   `Lanes/Semantics/{Front,Relay}.lean`. Gates: `Tests/Axioms/Web.lean`,
   `Tests/Axioms/Semantics.lean`.
+- **Observability**: W3C trace context, read once at the edge into typed ids and written back,
+  and spans written as OTLP in Protocol Buffers. `Lanes/Lib/Trace/`, `Lanes/Lib/Otlp/`,
+  `Lanes/Lib/Encoding/Protobuf.lean`. Gate: `Tests/Axioms/Lib.lean`.
 - **Pages, sessions and sign-in**: typed routes, forms, HTML with a template macro, cookies,
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,
@@ -222,6 +234,8 @@ the axiom gate that lists its theorems.
   the server's role, whose credentials a pure machine keeps fresh. `Lanes/Services/S3/`,
   `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Outside/ObjectStore.lean`. Gates:
   `Tests/Axioms/Services.lean`, `Tests/Axioms/Web.lean`.
+- **Anthropic**: the Messages API's request and reply, as JSON, and a streamed reply folded into one. `Lanes/Services/Anthropic/`.
+  Gate: `Tests/Axioms/Services.lean`.
 - **Stripe**: a client that makes a PaymentIntent under an idempotency key and reads its
   webhooks, with the payment model it is read by and a fake for tests.
   `Lanes/Services/Stripe/`, `Lanes/Outside/Effects/Basic.lean`, `Lanes/Outside/Idempotent.lean`.
@@ -255,6 +269,9 @@ the axiom gate that lists its theorems.
   instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
   The contract of jobs, that a job committed is attempted at least once, is
   `Lanes/Semantics/JobContract.lean`. Gates: `Tests/Axioms/Db.lean`, `Tests/Axioms/Semantics.lean`.
+- **Leases and semaphores**: a key's slots held in rows, each hold with a fencing token that
+  only grows, and a queue of waiters served in order: instances coordinate by transactions on
+  rows, not by consensus. `Lanes/Db/{Leases,LeasesSound}.lean`. Gate: `Tests/Axioms/Db.lean`.
 - **Behaviours: servers and acting once**: `Server.system` runs a service's spec as one actor,
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,
   `Lanes/Semantics/{Service,Once}.lean`. Gate: `Tests/Axioms/Semantics.lean`.

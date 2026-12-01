@@ -43,9 +43,12 @@ public import Lanes.Db.Counts
 public import Lanes.Db.HotRows
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
+public import Lanes.Db.Leases
 public import Lanes.Db.Hub
 public import Lanes.Db.Live
 public import Lanes.Db.Feed
+public import Lanes.Db.Footprint
+public import Lanes.Db.Version
 public import Lanes.Db.Sequenced
 public import Lanes.Db.Memory
 public import Lanes.Db.Migration
@@ -74,6 +77,7 @@ public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Encoding.Digits
 public import Lanes.Lib.Encoding.Json
 public import Lanes.Lib.Encoding.Pem
+public import Lanes.Lib.Encoding.Protobuf
 public import Lanes.Lib.File
 public import Lanes.Lib.Log
 public import Lanes.Lib.Metrics
@@ -92,8 +96,10 @@ public import Lanes.Lib.RateLimit
 public import Lanes.Lib.RateLimit.Table
 public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Time.Format
+public import Lanes.Lib.Trace.Context
 public import Lanes.Outside.Basic
 public import Lanes.Outside.Cache
+public import Lanes.Outside.PubSub
 public import Lanes.Outside.Clock
 public import Lanes.Outside.Effects.Basic
 public import Lanes.Outside.Effects.Email
@@ -181,6 +187,8 @@ public import Lanes.Web.IO.Store
 public import Lanes.Web.IO.HotRows
 public import Lanes.Web.IO.Memory
 public import Lanes.Lib.Net.IO.Hint
+public import Lanes.Lib.Otlp.Basic
+public import Lanes.Lib.Otlp.Trace
 public import Lanes.Web.IO.Fanout
 public import Lanes.Web.Store
 

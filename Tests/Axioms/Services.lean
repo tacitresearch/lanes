@@ -8,6 +8,25 @@ import Lanes.Services.Sqlite.Attempt
 
 /-! Axiom gates for `Lanes/Services/` (see `Tests/Axioms.lean`). -/
 
+-- Lanes.Services.Anthropic.Messages
+
+/-- info: 'Lanes.Anthropic.Block.written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Block.written
+
+/-- info: 'Lanes.Anthropic.Block.toJson_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Block.toJson_other
+
+/-- info: 'Lanes.Anthropic.Reply.fromJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Reply.fromJson?_toJson
+
+/-- info: 'Lanes.Anthropic.Request.fromJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.Request.fromJson?_toJson
+
+-- Lanes.Services.Anthropic.Stream
+
+/-- info: 'Lanes.Anthropic.fold_stopped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.fold_stopped
+
 -- Lanes.Services.Postgres.Bytes
 /-- info: 'Lanes.Postgres.inverse_byte' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Postgres.inverse_byte
@@ -146,6 +165,10 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Client.Config.sslmode_default' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Client.Config.sslmode_default
 
+-- Lanes.Services.Postgres.Live
+/-- info: 'Lanes.Postgres.Live.changes_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.changes_size
+
 -- Lanes.Services.Postgres.MessageSound
 /-- info: 'Lanes.Postgres.Backend.read_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Backend.read_encode
@@ -235,6 +258,18 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Stage.begin_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Stage.begin_open
 
+/-- info: 'Lanes.Postgres.Stage.beginWith_open' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Postgres.Stage.beginWith_open
+
+/-- info: 'Lanes.Postgres.Stage.advance_commit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Stage.advance_commit
+
+/-- info: 'Lanes.Postgres.Stage.advance_announce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Stage.advance_announce
+
+/-- info: 'Lanes.Postgres.Stage.next_commit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Stage.next_commit
+
 /-- info: 'Lanes.Postgres.Sql.start_done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.start_done
 
@@ -255,6 +290,20 @@ import Lanes.Services.Sqlite.Attempt
 
 /-- info: 'Lanes.Postgres.Sql.decodeRow_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Sql.decodeRow_param
+
+-- Lanes.Services.Redis.ConnSound
+
+/-- info: 'Lanes.Redis.Conn.fail_answers' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.fail_answers
+
+/-- info: 'Lanes.Redis.Conn.onValue_reply' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.onValue_reply
+
+/-- info: 'Lanes.Redis.Conn.submit_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.submit_sent
+
+/-- info: 'Lanes.Redis.Conn.submit_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Redis.Conn.submit_refused
 
 -- Lanes.Services.Redis.RespSound
 

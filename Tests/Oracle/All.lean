@@ -2,6 +2,7 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
+import Tests.Oracle.Anthropic
 import Tests.Oracle.Base32
 import Tests.Oracle.Base64
 import Tests.Oracle.CaseFold
@@ -33,6 +34,8 @@ import Tests.Oracle.SigV4
 import Tests.Oracle.Sniff
 import Tests.Oracle.Stripe
 import Tests.Oracle.Time
+import Tests.Oracle.Otlp
+import Tests.Oracle.TraceContext
 import Tests.Oracle.Url
 import Tests.Oracle.Utf16
 import Tests.Oracle.Varint
@@ -50,7 +53,7 @@ namespace Tests.Oracle
 def shards : List (List Package) :=
   [[Jose.package, Json.package, WebSocket.package, Cbor.package, RateLimit.package, Url.package,
       Base64.package, Xml.package, Utf16.package],
-    [Message.package, Precis.points, Tests.Redis.Resp.package],
+    [Message.package, Precis.points, Tests.Redis.Resp.package, TraceContext.package, Anthropic.package, Otlp.package],
     [Metrics.package, Libpq.package, Float.package, Multipart.package,
       GeneralCategory.package, MediaType.package, Sniff.package, Time.package, Ip.package],
     [SigV4.package, Compress.package, Stripe.package, NameAddr.Forms.package, Der.package, Cookie.package,
@@ -73,7 +76,7 @@ def shardTests : List (String × Bool) :=
     ("--shard refuses a package of another shard",
       (choose { command := "", shard := some (2, n), names := [Jose.package.name] } shards).toOption.isNone)]
 
-def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ GeneralCategory.tests ++ Normalize.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests ++ Float.tests ++ NameAddr.tests ++ NameAddr.knownTests ++ Der.tests ++ Precis.tests ++ shardTests
+def unitTests : List (String × Bool) := Base32.tests ++ Base64.tests ++ Cookie.tests ++ Csv.tests ++ Path.tests ++ Html.tests ++ WebSocket.tests ++ Ip.tests ++ Jose.tests ++ MediaType.tests ++ FileType.tests ++ RateLimit.tests ++ Sniff.tests ++ CaseFold.tests ++ GeneralCategory.tests ++ Normalize.tests ++ Time.tests ++ Url.tests ++ Utf16.tests ++ Varint.tests ++ QuotedPrintable.tests ++ Pem.tests ++ Float.tests ++ NameAddr.tests ++ NameAddr.knownTests ++ Der.tests ++ Precis.tests ++ TraceContext.tests ++ Otlp.tests ++ shardTests
 
 def replayAll : IO (List (String × Bool)) :=
   return (← packages.mapM Package.replay).flatten ++ (← Precis.limitTests)
