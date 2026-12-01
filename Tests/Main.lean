@@ -45,6 +45,7 @@ import Tests.Accept
 import Tests.Offload
 import Tests.Hub
 import Tests.LiveWatch
+import Tests.Footprint
 import Tests.Channel
 import Tests.Dial
 import Tests.Streaming
@@ -64,6 +65,7 @@ import Tests.Signal
 import Tests.Auth
 import Tests.Clients
 import Tests.Lease
+import Tests.Leases
 import Tests.Lint
 import Tests.New
 import Tests.Copies
@@ -131,6 +133,7 @@ import Tests.Oidc.Google
 import Tests.Oidc.GitHub
 import Tests.Smtp
 import Tests.Stripe
+import Tests.Anthropic
 
 /-!
 The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
@@ -202,7 +205,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres over tls on a loop" Tests.PostgresCores.overTls)
     ++ (← safely "postgres on a loop by name: lookups again" Tests.PostgresCores.keptAddress)
     ++ (← safely "database refusals" Tests.PostgresCores.refusals)
-    ++ (← safely "stripe" Tests.Stripe.live)
+    ++ (← safely "stripe" Tests.Stripe.live) ++ (← safely "leases" Tests.Leases.live)
     ++ (← Checks.live)
 
 set_option compiler.extract_closed false in
@@ -213,10 +216,10 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.Sign.tests ++ Tests.OAuth.tests ()
     ++ Tests.Fair.tests ++ Tests.Lasso.tests () ++ Tests.Derive.tests ++ Tests.Cbor.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.OtlpBatch.tests ++ Tests.HotRows.tests
+    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Hub.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests ++ Tests.OtlpBatch.tests ++ Tests.HotRows.tests
     ++ Tests.Reads.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Curve.tests ++ Tests.Hkdf.tests
-    ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
+    ++ Tests.Wycheproof.tests ++ Tests.FileSystem.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests ++ Tests.Leases.tests ()
     ++ Tests.Log.tests ++ Tests.FormData.tests ++ Tests.Compress.tests
     ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests ++ Tests.Redis.Resp.tests ++ Tests.Redis.Client.tests
     ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
@@ -232,7 +235,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Queue.tests ++ Tests.Reduce.tests ++ Tests.Cache.tests ++ Tests.WallClock.tests ++ Tests.Throttle.tests
     ++ Tests.SharedCache.tests ++ Tests.PublicSuffix.tests
     ++ Checks.tests () ++ Checks.Google.tests ++ Checks.GitHub.tests
-    ++ Tests.Restart.tests ++ Tests.Smtp.tests ++ Tests.Stripe.tests
+    ++ Tests.Restart.tests ++ Tests.Smtp.tests ++ Tests.Stripe.tests ++ Tests.Anthropic.tests
 
 def main (args : List String) : IO UInt32 := do
   let json := Lanes.Testing.wantsJson args

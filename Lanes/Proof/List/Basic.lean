@@ -404,4 +404,26 @@ theorem sum_map_le_of_subset [DecidableEq α] (f : α → Nat) :
       (List.mem_erase_of_ne fun (h : b = a) => hnd.1 (h ▸ hb)).2 (hsub (List.mem_cons_of_mem _ hb))
     exact Nat.add_le_add_left (sum_map_le_of_subset f hnd.2 hrest) _
 
+theorem filter_of_imp {α : Type} {p q : α → Bool} (h : ∀ x, p x = true → q x = true) (l : List α) :
+    l.filter p = (l.filter q).filter p := by
+  rw [List.filter_filter]
+  congr 1; funext x
+  cases hp : p x <;> simp [hp, h x]
+
+theorem find?_of_imp {α : Type} {p q : α → Bool} (h : ∀ x, p x = true → q x = true) (l : List α) :
+    l.find? p = (l.filter q).find? p := by
+  induction l with
+  | nil => rfl
+  | cons x l ih =>
+    cases hp : p x
+    · cases hq : q x <;> simp [hp, hq, ih]
+    · simp [hp, h x hp]
+
+theorem filter_not_any_append {α β : Type} (p : α → β → Bool) (xs ys : List α) (l : List β) :
+    l.filter (fun r => !(xs ++ ys).any (p · r)) = (l.filter (fun r => !xs.any (p · r))).filter (fun r => !ys.any (p · r)) := by
+  rw [List.filter_filter]; congr 1; funext r; simp [List.any_append, Bool.not_or, Bool.and_comm]
+
+theorem filter_comm {α : Type} (p q : α → Bool) (l : List α) : (l.filter p).filter q = (l.filter q).filter p := by
+  rw [List.filter_filter, List.filter_filter]; congr 1; funext r; exact Bool.and_comm ..
+
 end Lanes
