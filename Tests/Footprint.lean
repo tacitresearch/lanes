@@ -12,18 +12,34 @@ open Lanes Lanes.Db
 
 def byAuthor : Index := { name := "posts_by_author", columns := [1] }
 
+def byBody : Index := { name := "posts_by_body", columns := [2], unique := true }
+
 def posts : Table :=
-  { name := "posts", key := 1, indexes := [byAuthor]
+  { name := "posts", key := 1, indexes := [byAuthor, byBody]
     columns := [{ name := "id", ty := .int }, { name := "author", ty := .int }, { name := "body", ty := .text }] }
 
-def row (id author : Int64) (body : String := "b") : Row := [.int id, .int author, .text body]
+def row (id author : Int64) (body : String := s!"p{id}") : Row := [.int id, .int author, .text body]
 
-def ofAuthor (author : Int64) : Query (List Row) := Query.lookup posts byAuthor [.int author] 10
+def ofAuthor (author : Int64) (limit : Nat := 10) : Query (List Row) := Query.lookup posts byAuthor [.int author] limit
 
 def byId (id : Int64) : Query (Option Row) := Query.get posts [.int id]
 
 def after (id : Int64) : Query (List Row) :=
   Query.scan { table := posts, lower := some { value := .int id, inclusive := false }, limit := 10 }
+
+/-- The newest post below `id`, by a scan down the key. -/
+def newestBelow (id : Int64) : Query (List Row) :=
+  Query.scan { table := posts, upper := some { value := .int id, inclusive := false }, order := .desc, limit := 1 }
+
+/-- Authors from `author` on, by a range on the index. -/
+def authorsFrom (author : Int64) : Query (List Row) :=
+  Query.scan { table := posts, index := some byAuthor, lower := some { value := .int author }, limit := 2 }
+
+/-- Post 1's author's posts, or the posts after 0: a second read that depends on the first. -/
+def sameAuthor : Query (List Row) := do
+  match ← byId 1 with
+  | some [_, author, _] => Query.scan { table := posts, index := some byAuthor, eq := [author], limit := 10 }
+  | _ => after 0
 
 def db (rows : List Row) : Db := (Db.empty [posts]).setRows posts.name rows
 
@@ -48,8 +64,10 @@ def unitTests : List (String × Bool) :=
       touches (discard <| Txn.update posts (row 2 7)) (ofAuthor 5) base
         && touches (discard <| Txn.delete posts [.int 2]) (ofAuthor 5) base
         && !touches (discard <| Txn.delete posts [.int 2]) (byId 1) base),
-    ("footprint: a change names the key's and the indexes' columns, and not the others",
-      changes (ins 3 5) base == [{ table := "posts", cells := [some (.int 3), some (.int 5), none] }])]
+    ("footprint: a change names the key's and the indexes' columns, and a write that did nothing, here "
+      ++ "one a unique index refused, changes nothing",
+      changes (ins 3 5) base == [{ table := "posts", cells := [some (.int 3), some (.int 5), some (.text "p3")] }]
+        && changes (discard <| Txn.insert posts (row 3 5 "p1")) base == [])]
 
 def ids : List Int64 := [1, 2, 3]
 def authors : List Int64 := [5, 6]
@@ -61,31 +79,44 @@ def dbs : List Db :=
   rows.map db
 
 def txns : List (Txn Unit) :=
-  ids.flatMap fun id => [discard <| Txn.delete posts [.int id]]
+  let one := ids.flatMap fun id => [discard <| Txn.delete posts [.int id]]
     ++ authors.flatMap fun a => [discard <| Txn.insert posts (row id a), discard <| Txn.update posts (row id a),
       discard <| Txn.upsert posts (row id a "c")]
+  one ++ [do discard <| Txn.insert posts (row 3 5 "c"); discard <| Txn.delete posts [.int 1],
+    do discard <| Txn.update posts (row 1 6); discard <| Txn.upsert posts (row 2 5 "c"),
+    do discard <| Txn.insert posts (row 3 6); .abort "after a write"]
 
-/-- On every small database, every write that touches none of a query's reads leaves its answer;
-and some write does change an answer, so the check is not vacuous. -/
-def exhaustive : Bool × Bool := Id.run do
+/-- On every small database, every write that touches none of a query's reads leaves its answer,
+and some write does change an answer; and an insert never touches a lookup of another author. -/
+def exhaustive : Bool × Bool × Bool := Id.run do
   let mut ok := true
   let mut changedOne := false
+  let mut precise := true
   for d in dbs do
     for t in txns do
       let some d' := (t.run d).toOption.map (·.2) | continue
       let check {α : Type} [BEq α] (q : Query α) : Bool × Bool :=
         let same := (q.run d').toOption == (q.run d).toOption
         (touches t q d || same, !same)
-      for (good, moved) in authors.map (fun a => check (ofAuthor a)) ++ ids.map (fun i => check (byId i))
-          ++ ids.map (fun i => check (after i)) do
+      let queries := authors.map (fun a => check (ofAuthor a)) ++ authors.map (fun a => check (ofAuthor a 1))
+        ++ ids.map (fun i => check (byId i)) ++ ids.map (fun i => check (after i))
+        ++ ids.map (fun i => check (newestBelow (i + 1))) ++ authors.map (fun a => check (authorsFrom a))
+        ++ [check sameAuthor]
+      for (good, moved) in queries do
         ok := ok && good
         changedOne := changedOne || moved
-  return (ok, changedOne)
+  for d in dbs do
+    for id in ids do
+      precise := precise && !touches (discard <| Txn.insert posts (row id 5)) (ofAuthor 6) d
+  return (ok, changedOne, precise)
 
 def tests : List (String × Bool) :=
-  let (ok, changed) := exhaustive
+  let (ok, changed, precise) := exhaustive
   unitTests ++
-    [(s!"footprint: on each of {dbs.length} databases, each insert, update, upsert and delete that touches none "
-        ++ "of a lookup's, key read's or range's reads leaves its answer, and some write changes one", ok && changed)]
+    [(s!"footprint: on each of {dbs.length} databases, each insert, update, upsert and delete, and each of "
+        ++ "three transactions of two writes, one aborting, that touches none of a query's reads leaves its "
+        ++ "answer: lookups with limits of 10 and 1, key reads, key ranges up and down, an index range, and a "
+        ++ "query whose second read depends on its first; and some write changes one", ok && changed),
+     (s!"footprint: on each of {dbs.length} databases, an insert touches no lookup of another author", precise)]
 
 end Tests.Footprint

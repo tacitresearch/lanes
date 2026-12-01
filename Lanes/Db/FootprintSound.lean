@@ -6,6 +6,7 @@ module
 
 public import Lanes.Db.Footprint
 public import Lanes.Db.Sound
+public import Lanes.Proof.List.Basic
 
 /-! # A commit whose changes meet none of a query's spans leaves the query's answer as it was, and a transaction changes only rows its changes cover -/
 
@@ -67,21 +68,6 @@ theorem Change.not_covers_range {c : Change} {s : Scan} {row : Row} (hr : s.matc
         have := covers_cell hc hv
         have := hr (n, cond) hn
         simp_all
-
-theorem filter_of_imp {α : Type} {p q : α → Bool} (h : ∀ x, p x = true → q x = true) (l : List α) :
-    l.filter p = (l.filter q).filter p := by
-  rw [List.filter_filter]
-  congr 1; funext x
-  cases hp : p x <;> simp [hp, h x]
-
-theorem find?_of_imp {α : Type} {p q : α → Bool} (h : ∀ x, p x = true → q x = true) (l : List α) :
-    l.find? p = (l.filter q).find? p := by
-  induction l with
-  | nil => rfl
-  | cons x l ih =>
-    cases hp : p x
-    · cases hq : q x <;> simp [hp, hq, ih]
-    · simp [hp, h x hp]
 
 /-- What a key read or a scan answers on two databases that differ only in rows changes cover,
 none of which meets its span, is the same. -/
@@ -145,13 +131,6 @@ theorem Query.run_of_disjoint {α : Type} {cs : List Change} {db db' : Db} (hc :
 
 theorem Db.Changed.refl (cs : List Change) (db : Db) : Db.Changed cs db db := fun _ => ⟨rfl, rfl⟩
 
-theorem filter_not_any_append {α β : Type} (p : α → β → Bool) (xs ys : List α) (l : List β) :
-    l.filter (fun r => !(xs ++ ys).any (p · r)) = (l.filter (fun r => !xs.any (p · r))).filter (fun r => !ys.any (p · r)) := by
-  rw [List.filter_filter]; congr 1; funext r; simp [List.any_append, Bool.not_or, Bool.and_comm]
-
-theorem filter_comm {α : Type} (p q : α → Bool) (l : List α) : (l.filter p).filter q = (l.filter q).filter p := by
-  rw [List.filter_filter, List.filter_filter]; congr 1; funext r; exact Bool.and_comm ..
-
 theorem Db.Changed.trans {cs ds : List Change} {db db' db'' : Db} (h1 : Db.Changed cs db db')
     (h2 : Db.Changed ds db' db'') : Db.Changed (cs ++ ds) db db'' := by
   intro name
@@ -199,8 +178,8 @@ theorem filter_replace (t : Table) {p : Row → Bool} {r k : Row} (hr : p r = fa
     by_cases h : t.hasKey k x <;> simp [List.filter_cons, h, hr, hk x, filter_replace t hr hk rest]
 
 theorem rows_changed (o : Op) (hw : o.writes = true) (rows : List Row) :
-    (o.onRows rows).2.filter (fun x => !o.changes.any (·.covers o.table.name x)) =
-      rows.filter (fun x => !o.changes.any (·.covers o.table.name x)) := by
+    (o.onRows rows).2.filter (fun x => !(o.changes (o.onRows rows).1).any (·.covers o.table.name x)) =
+      rows.filter (fun x => !(o.changes (o.onRows rows).1).any (·.covers o.table.name x)) := by
   cases o with
   | get _ _ => simp [Op.writes] at hw
   | scan _ => simp [Op.writes] at hw
@@ -223,16 +202,25 @@ theorem rows_changed (o : Op) (hw : o.writes = true) (rows : List Row) :
         filter_without t (fun x hx => by simp [Op.changes, Change.covers_ofKey hx])]
   | delete t k =>
     simp only [Op.onRows, Op.table]
-    exact filter_without t (fun x hx => by simp [Op.changes, Change.covers_ofKey hx]) _
+    by_cases hk : rows.any (t.hasKey k) = true
+    · simp only [hk]
+      exact filter_without t (fun x hx => by simp [Op.changes, Change.covers_ofKey hx]) _
+    · have hnone : t.without k rows = rows := by
+        simp only [Table.without]
+        rw [List.filter_eq_self]
+        intro x hx
+        simp only [List.any_eq_true, not_exists, not_and] at hk
+        simpa using hk x hx
+      simp [hk, hnone, Op.changes]
 
 /-- One operation changes only rows its changes cover. -/
 theorem Op.changed {o : Op} {db db' : Db} {r : o.Ret} (h : o.apply db = .ok (r, db')) :
-    Db.Changed o.changes db db' := by
+    Db.Changed (o.changes r) db db' := by
   unfold Op.apply at h
   split at h
   · next hv =>
     simp only [Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨-, rfl⟩ := h
+    obtain ⟨rfl, rfl⟩ := h
     split
     · next hw =>
       intro name
@@ -286,5 +274,55 @@ theorem Query.run_after {α β : Type} (q : Query α) (t : Txn β) {db db' : Db}
     (ht : t.runChanges db = .ok (b, db', cs)) (hd : Change.touches cs (q.reads db) = false) :
     q.run db' = q.run db :=
   Query.run_of_disjoint (Txn.runChanges_changed t ht) q (Change.touches_false hd)
+
+/-- A query reads the same spans on two databases that differ only in rows changes cover, none of
+which meets its spans on the first. -/
+theorem Query.reads_of_disjoint {α : Type} {cs : List Change} {db db' : Db} (hc : Db.Changed cs db db') :
+    ∀ q : Query α, Disjoint cs (q.reads db) → q.reads db' = q.reads db
+  | .pure _, _ => rfl
+  | .abort _, _ => rfl
+  | .read r k, hd => by
+    have hr : ∀ c ∈ cs, c.meets r.span = false := fun c hcs => hd c hcs r.span (by
+      simp only [Query.reads]; split <;> simp)
+    have heq := Read.apply_of_disjoint hc r hr
+    simp only [Query.reads]
+    cases h : r.op.apply db with
+    | error e =>
+      cases h' : r.op.apply db' with
+      | error e' => rfl
+      | ok p => simp [h, h', Except.map] at heq
+    | ok p =>
+      cases h' : r.op.apply db' with
+      | error e' => simp [h, h', Except.map] at heq
+      | ok p' =>
+        simp only [h, h', Except.map, Except.ok.injEq] at heq
+        simp only
+        rw [heq]
+        congr 1
+        refine Query.reads_of_disjoint hc (k p'.1) fun c hcs s hs => hd c hcs s ?_
+        simp only [Query.reads, h]
+        exact List.mem_cons_of_mem _ (heq ▸ hs)
+
+/-- Transactions committed one after another from a database, each run on the one before, with
+the changes of each. -/
+inductive Commits : Db → Db → List (List Change) → Prop where
+  | nil (db : Db) : Commits db db []
+  | cons {β : Type} {db db' db'' : Db} {cs : List Change} {css : List (List Change)} (t : Txn β) (b : β)
+      (ht : t.runChanges db = .ok (b, db', cs)) (rest : Commits db' db'' css) : Commits db db'' (cs :: css)
+
+/-- A query none of whose spans on `db` meets a change of any of the commits after `db` answers
+after them as on `db`, and reads the same spans. -/
+theorem Query.run_after_commits {α : Type} (q : Query α) {db db' : Db} {css : List (List Change)}
+    (hcs : Commits db db' css) (hd : ∀ cs ∈ css, Change.touches cs (q.reads db) = false) :
+    q.run db' = q.run db ∧ q.reads db' = q.reads db := by
+  induction hcs with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons t b ht rest ih =>
+    have h1 := Change.touches_false (hd _ List.mem_cons_self)
+    have hc := Txn.runChanges_changed t ht
+    have hreads := Query.reads_of_disjoint hc q h1
+    have hrun := Query.run_of_disjoint hc q h1
+    have := ih (fun cs hm => by rw [hreads]; exact hd cs (List.mem_cons_of_mem _ hm))
+    exact ⟨this.1.trans hrun, this.2.trans hreads⟩
 
 end Lanes.Db

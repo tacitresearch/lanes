@@ -39,8 +39,7 @@ def meets (c : Change) : Span → Bool
 
 end Change
 
-/-- The cells a scan or a key read may name: the key's and every index's columns. Others are left
-unknown, so that a change stays small. -/
+/-- The cells a scan or a key read may name: the key's and every index's columns. -/
 def Table.named (t : Table) (n : Nat) : Bool := n < t.key || t.indexes.any (·.columns.contains n)
 
 def Change.ofRow (t : Table) (row : Row) : Change :=
@@ -54,12 +53,13 @@ def Read.span : Read → Span
   | .get t k => .key t.name k
   | .scan s => .range s.table.name s.conds
 
-/-- What a write may change: the row it writes, and the row of its key before. -/
-def Op.changes : Op → List Change
-  | .get .. | .scan _ => []
-  | .insert t r => [.ofRow t r]
-  | .update t r | .upsert t r => [.ofRow t r, .ofKey t (t.keyOf r)]
-  | .delete t k => [.ofKey t k]
+/-- What a write that answered `done` may have changed: the row it writes, and the row of its key
+before; nothing, if it did nothing. -/
+def Op.changes : (o : Op) → o.Ret → List Change
+  | .get .., _ | .scan _, _ => []
+  | .insert t r, done => if (show Bool from done) then [.ofRow t r] else []
+  | .update t r, done | .upsert t r, done => if (show Bool from done) then [.ofRow t r, .ofKey t (t.keyOf r)] else []
+  | .delete t k, done => if (show Bool from done) then [.ofKey t k] else []
 
 /-- What the query reads on `db`: a span for each read it makes there. -/
 def Query.reads {α : Type} : Query α → Db → List Span
@@ -75,7 +75,7 @@ def Txn.runChanges {α : Type} : Txn α → Db → Except String (α × Db × Li
   | .abort why, _ => .error why
   | .op o k, db =>
     match o.apply db with
-    | .ok (r, db') => ((k r).runChanges db').map fun (a, db'', cs) => (a, db'', o.changes ++ cs)
+    | .ok (r, db') => ((k r).runChanges db').map fun (a, db'', cs) => (a, db'', o.changes r ++ cs)
     | .error e => .error e
 
 /-- `db'` differs from `db` only in rows some change covers: the same tables, and in each the

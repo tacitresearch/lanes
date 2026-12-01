@@ -208,6 +208,12 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Query.run_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Query.run_after
 
+/-- info: 'Lanes.Db.Query.run_after_commits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Query.run_after_commits
+
+/-- info: 'Lanes.Db.Query.reads_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Query.reads_of_disjoint
+
 /-- info: 'Lanes.Db.Query.run_of_disjoint' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Query.run_of_disjoint
 
