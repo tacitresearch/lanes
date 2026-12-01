@@ -173,7 +173,7 @@ def holding (cfg : Db.Live.Config) (n : Nat) : Live.State :=
   (List.range n).foldl (fun s i =>
     let c := i / cfg.watches_per_conn_max
     let s := (Db.Live.step cfg Live.footprint s (.opened c)).1
-    (Db.Live.step cfg Live.footprint s (.watch c i [.key "notes" [.int (Int64.ofNat i)]] (Version.ofCount 0))).1)
+    (Db.Live.step cfg Live.footprint s (.watch c i [.key notes.table.name [.int (Int64.ofNat i)]] (Version.ofCount 0))).1)
     (Db.Live.step cfg Live.footprint s .tick).1
 
 /-- A commit that touches one watch, a tick, a re-check and a tick: what a tick costs at most. -/
