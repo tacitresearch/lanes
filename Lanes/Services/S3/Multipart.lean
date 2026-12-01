@@ -17,8 +17,8 @@ object of the parts a CompleteMultipartUpload lists, in order.
 `Plan.range_full`, `Plan.range_next`, `Plan.range_last`). `Flow` is an upload from the server, a
 pure machine: what to send next (`Flow.next`) and what an answer, or none, does (`Flow.answer`).
 It retries each call up to `maxAttempts`, aborts an upload it gives up on, and makes no call
-past `bound` (`Flow.reaches_bound`). It ends `failed` only when no Complete was sent but a first
-one S3 refused for good, which made nothing (`Flow.failed_unsent`). After one that may take
+past `bound` (`Flow.reaches_bound`). It ends `failed` only when no Complete was sent, or only a
+first one, which S3 refused for good and so made nothing (`Flow.failed_unsent`). After one that may take
 effect, no answer to the abort says that it took none, so it asks the object's `HEAD`: the
 ETag a Complete of its parts gives is `done` (`Flow.done_completed`), and anything else is
 `unknown`. `S3.upload` (`Lanes/Services/S3/IO/Client.lean`) only performs it. It is model-checked
@@ -233,7 +233,8 @@ def onComplete (f : Flow) (id : String) (m : Manifest) : Option Answer → Flow
   | some (.refused _ "NoSuchUpload") => f.moveTo (.checking m)
   | some (.refused status code) =>
     if transient (.refused status code) then f.retry (.aborting id "Complete was not answered" m)
-    else if f.attempts == 0 then f.moveTo (.aborting id "Complete was refused" none)
+    else if f.attempts == 0 && 400 ≤ status && status < 500 then
+      f.moveTo (.aborting id "Complete was refused" none)
     else f.moveTo (.aborting id "Complete was refused" m)
   | some .unreadable | none => f.retry (.aborting id "Complete was not answered" m)
   | some (.stored _) | some (.object ..) | some (.found _) | some .deleted | some (.listed _)
@@ -278,7 +279,7 @@ def start (key : Key) (plan : Plan) (contentType : Option String := none)
 
 /-- How many calls the flow makes at most: each part, the create, the complete, a check and an
 abort, each up to `maxAttempts` times. -/
-def bound (f : Flow) : Nat := (f.plan.count + 4) * (f.maxAttempts + 1)
+def bound (f : Flow) : Nat := (f.plan.count + 4) * max 1 f.maxAttempts
 
 def Completed (f : Flow) (a : Option Answer) (etag : Option String) : Prop :=
   (∃ id m, f.phase = .completing id m ∧ a = some (.completed etag))
@@ -327,7 +328,7 @@ theorem aborting_sent {f : Flow} {a : Option Answer} {id why : String} {m : Mani
 /-- An answer that refuses a Complete for good: S3's `4xx`, but `NoSuchUpload`. -/
 def Rejects (a : Option Answer) : Prop :=
   ∃ status code, a = some (.refused status code) ∧ code ≠ "NoSuchUpload"
-    ∧ transient (.refused status code) = false
+    ∧ transient (.refused status code) = false ∧ 400 ≤ status ∧ status < 500
 
 /-- A flow stays `sent` but on the first Complete refused for good, which made nothing. -/
 theorem answer_sent {f : Flow} {a : Option Answer} (h : f.phase.sent = true)
@@ -336,7 +337,8 @@ theorem answer_sent {f : Flow} {a : Option Answer} (h : f.phase.sent = true)
   phases hs
   all_goals
     rename_i hc ht ha
-    exact ⟨⟨_, _, by assumption⟩, by simpa using ha, _, _, rfl, hc, by simpa using ht⟩
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ha
+    exact ⟨⟨_, _, by assumption⟩, ha.1.1, _, _, rfl, hc, by simpa using ht, ha.1.2, ha.2⟩
 
 /-- A flow is `sent` from a Complete on and not before, so one that ends `unknown` sent one. -/
 theorem answer_unsent {f : Flow} {a : Option Answer} (h : f.phase.sent = false)
@@ -499,11 +501,8 @@ theorem reaches_bound (key : Key) (plan : Plan) (contentType : Option String) (m
       ((answers.take k).foldl answer (start key plan contentType maxAttempts)).next = none := by
   have hle : (start key plan contentType maxAttempts).calls
       ≤ (start key plan contentType maxAttempts).bound := by
-    simp only [calls, start, ahead, bound]
-    have : max 1 maxAttempts ≤ maxAttempts + 1 := by omega
-    have := Nat.mul_le_mul_left (plan.count + 4) this
-    rw [Nat.add_mul] at this ⊢
-    omega
+    simp only [calls, start, ahead, bound, Nat.sub_zero]
+    rw [show plan.count + 4 = (plan.count + 3) + 1 by omega, Nat.add_mul, Nat.one_mul]
   obtain ⟨k, hk, hnext⟩ := reaches_calls (f := start key plan contentType maxAttempts)
     ⟨by simp [start]; omega, by simp [start]⟩ (Nat.le_trans hle h)
   exact ⟨k, Nat.le_trans hk hle, hnext⟩

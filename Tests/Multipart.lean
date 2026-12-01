@@ -340,7 +340,10 @@ def flowTests : List (String × Bool) :=
           && ({ flow with phase := .completing "7" m, attempts := 1 }.answer
               (some (.refused 400 "InvalidPart"))).phase == .aborting "7" "Complete was refused" (some m)
           && ({ flow with phase := .completing "7" m }.answer (some (.refused 404 "NoSuchUpload"))).phase
-            == .checking m),
+            == .checking m
+          && ([307, 204, 100].all fun status =>
+            ({ flow with phase := .completing "7" m }.answer (some (.refused status ""))).phase
+              == .aborting "7" "Complete was refused" (some m))),
       ("multipart flow: from its start, every run of answers reaches the end within its bound",
         [[], [some (.started "7")], [some (.started "7"), some (.stored (some "\"e\""))]].all fun pre =>
           answers.all fun a =>

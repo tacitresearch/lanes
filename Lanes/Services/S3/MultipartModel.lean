@@ -21,6 +21,9 @@ answered `completed` only for a listing whose every part was sent, with that tag
 one listing an upload: a Complete sent again with the same listing is answered as the first, and
 one with another listing is refused. A Complete may be `rejected`, S3's refusal for good: it
 took no effect, so no read has seen its object, and it takes none, though a copy sent before may.
+It is not answered for an upload already completed: a store that refuses a Complete sent again
+after one took effect, with a `4xx` other than `NoSuchUpload`, is outside the model, which moto's
+recorded run does not show.
 An abort answered leaves open a Complete sent before it: AWS
 does not say that it cannot have taken effect or still take it, and versitygw answers an abort
 after a Complete took effect as any other (its issue 2570). A Complete sent after the answer takes
