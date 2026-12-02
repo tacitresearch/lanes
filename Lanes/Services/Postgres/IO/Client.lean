@@ -6,9 +6,7 @@ module
 
 public import Std.Async
 public import Lanes.Runtime.IO.Log
-public import Std.Async
 public import Lanes.Services.Postgres.Settings
-public import Lanes.Services.Postgres.Table
 public import Lanes.Lib.Crypto.Certificate
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Tls
@@ -39,11 +37,6 @@ the reply is told to the connection:
   decides when it is late, and one watcher a session (`Deadline.watch`) then closes the
   socket: the read fails, the connection is told `broken`, and the reply is `unknown`. No
   timer is started for a request.
-
-`Store.handler` runs the transactional
-store of `Lanes/Outside/Store/Basic.lean` on a table (`Lanes/Services/Postgres/Table.lean`) as an
-adapter: each transaction on a connection of its own, each request on a task of its own, its
-answer handed back as an input.
 
 `connect` resolves the host at each call, so that a new connection, the pool's too, follows a
 name to a new address after a failover. With more hosts it tries each in order, as libpq does,
@@ -400,43 +393,5 @@ def connect (cfg : Client.Config) : Async (Except (Option Closing) Session) := d
         last := .error none
       | .error why => last := .error why
   return last
-
-namespace Store
-
-/-- The sessions of the transactions open. -/
-abbrev Sessions := IO.Ref (List (Nat × Session))
-
-/-- Perform one request on its transaction's session, opening one for `begin`, and closing it
-once the transaction is over or its session failed. -/
-def perform (cfg : Client.Config) (table : Table) (isolation : Lanes.Store.Isolation)
-    (sessions : Sessions) (r : Lanes.Store.Request Nat String) : Async (Lanes.Store.Answer Nat String) := do
-  let request := table.request isolation r.op
-  let session ← match r.op with
-    | .begin =>
-      match ← connect cfg with
-      | .ok s =>
-        sessions.modify ((r.txn, s) :: ·)
-        pure (some s)
-      | .error _ => pure none
-    | _ => pure ((← sessions.get).lookup r.txn)
-  let some s := session | return .failed
-  let reply ← try s.exec request catch _ => pure .unknown
-  let answer := Table.answer r.op reply
-  if Table.over r.op answer then
-    sessions.modify (·.filter (·.1 != r.txn))
-    try s.close catch _ => pure ()
-  return answer
-
-/-- The store as an adapter: each request on a task of its own, its answer handed back as an
-input. An answer that finds the inbox full is dropped, which the model allows as a lost one. -/
-def handler {σ : Signature} (port : Lanes.Store.Port σ Nat String)
-    (cfg : Client.Config) (table : Table) (isolation : Lanes.Store.Isolation) (sessions : Sessions)
-    (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
-  if let some r := port.request out then
-    background do
-      let answer ← try perform cfg table isolation sessions r catch _ => pure .unknown
-      discard <| input (port.reply { id := r.id, answer })
-
-end Store
 
 end Lanes.Postgres

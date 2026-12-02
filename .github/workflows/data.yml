@@ -1,10 +1,9 @@
 name: Data
 
-# The committed files that a script writes from a pinned source: Unicode's tables and its
-# normalization test, the Public Suffix List and Project Wycheproof's vectors. Each script
-# fetches its source again, checks the source's SHA-256, and fails if a committed file is not
-# what it would write. They need the network, so they run nightly on the default branch and by
-# hand; `lake test` checks the digests of oracles/unicode/SHA256SUMS on every pull request.
+# The committed files that a script writes from a pinned source: Project Wycheproof's vectors.
+# The script fetches its source again, checks the source's SHA-256, and fails if a committed file
+# is not what it would write. It needs the network, so it runs nightly on the default branch and
+# by hand.
 
 on:
   schedule:
@@ -40,14 +39,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false
-      - name: Unicode's categories, normalization data and normalization test
-        run: python3 scripts/unicode-tables.py --check
-      - name: Unicode's case folding
-        if: ${{ !cancelled() }}
-        run: python3 scripts/unicode-case-folding.py --check
-      - name: The Public Suffix List
-        if: ${{ !cancelled() }}
-        run: python3 scripts/public-suffix-list.py --check
       - name: Project Wycheproof's vectors
-        if: ${{ !cancelled() }}
         run: python3 scripts/wycheproof.py --check

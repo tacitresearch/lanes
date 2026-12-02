@@ -3,7 +3,7 @@ import Shop.Serve
 import Lanes.Services.Postgres
 import Lanes.Services.Postgres.Testing
 import Lanes.Testing
-import Lanes.Services.Stripe.Testing
+import Shop.StripeTesting
 
 /-!
 `lake test`. First the model checks of the shop (Lanes rule 5.1): its worker beside the store's
@@ -30,7 +30,7 @@ and webhooks signed, forged, late, repeated, of another amount, and about the pa
 shop of the account made for an order of the same number.
 
 Then, when `LANES_POSTGRES=host:port` names a PostgreSQL (`scripts/postgres-test-server`), the
-shop as it is served, on it and on a fake Stripe (`Lanes/Services/Stripe/Testing.lean`): each
+shop as it is served, on it and on a fake Stripe (`Shop/StripeTesting.lean`): each
 order is charged once, under one key, when Stripe refuses the first attempt and when its answer
 is lost; an order is paid by Stripe's webhook alone; after a restart nothing is charged again;
 and a charge past its key's time is not sent.
@@ -238,7 +238,7 @@ def checked (f : Faults) : List Lanes.Testing.Result :=
 
 /-! ## Over HTTP, on a database in memory -/
 
-open Lanes.Http Lanes.Testing.Stripe
+open Lanes.Http Shop.Testing.Stripe
 
 def settings : Web.Settings := { webhookSecret := ⟨"whsec_test"⟩ }
 

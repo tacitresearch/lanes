@@ -18,7 +18,7 @@ Trusted of every C file (`native/`):
 
 - It declares OpenSSL's functions and constants as the linked OpenSSL 4.1.0 does: eight
   functions in `native/verify.c`, sixteen in `native/lanes.c`, ten and two constants in
-  `native/aead.c`, twenty and one constant in `native/curve.c`, and those of `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
+  `native/aead.c`, and those of `native/tls.c`. `scripts/tls-declarations.py` checks them in CI against the system's
   headers only (3.0 on Ubuntu 24.04, which lacks `OSSL_PARAM_clear_free`). So a declaration
   that 4.1 changed and 3.0 did not would pass.
 - It reads its arguments without taking them over, and frees what it makes.
@@ -153,8 +153,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1373 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 138 lines\
+`Lanes/Web/IO/Cores.lean`, 1348 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 134 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -276,23 +276,11 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### What the server tells its operators
 
-`Lanes/Web/IO/Ops.lean`, 161 lines
+`Lanes/Web/IO/Ops.lean`, 132 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
   other request on unchanged. With nothing configured it returns what it was given, so a
   system is the same with observability on as off.
-
-### The OpenTelemetry exporter
-
-`Lanes/Web/IO/Otel.lean`, 271 lines
-
-- **Trusted:** It sends what `Otlp.Batch.step` emits and tells it what came back, deciding
-  nothing. `record` and `log` put an item in a bounded inbox, a step of constant time under its
-  reference, or count it dropped, and never wait on the network; only the exporter's thread steps
-  the machine. Nothing runs and nothing is kept until `Exporter.start`. A secret of
-  `OTEL_EXPORTER_OTLP_HEADERS` is not written in a complaint.
-- **Tested:** `Tests/Otel.lean`, against a fake collector: the spans' links, the exports of
-  metrics and log records, a collector that refuses, and a queue that overflows.
 
 ### The clock adapter's handler
 
@@ -303,7 +291,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 288 lines
+`Lanes/Web/IO/Client.lean`, 278 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -362,74 +350,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - The jitter it draws, which no test can tell from another draw.
   - `origin`'s reading of the environment and the token file. A test could see it only in a
     process started with its own environment.
-
-### The Stripe adapter's IO
-
-`Lanes/Services/Stripe/IO/Client.lean`, 44 lines
-
-- **Trusted:**
-  - It prints and logs no request and no secret key.
-  - It makes one call for each attempt, under the key `Stripe.jobKey` gives the run, and none
-    when `Stripe.sendable` says no of the wall clock's time. A clock that cannot be read sends
-    nothing.
-  - It hands back what `Stripe.interpret` reads of the response, or `none` when there is none
-    by the attempt's deadline.
-- **Not tested:** Stripe itself. The handler runs against a fake (`Tests/Stripe.lean`) and
-  stripe-mock (`oracles/stripe/run.sh`).
-
-### The Anthropic adapter's IO
-
-`Lanes/Services/Anthropic/IO/Client.lean`, 45 lines
-
-- **Trusted:**
-  - It prints and logs no request, no response and no key.
-  - It sends nothing of a request `Anthropic.admitted` refuses.
-  - It makes the call again only after the wait `Anthropic.again` names, and hands back the last
-    answer `Anthropic.interpret` reads, or `none` when there is none: by the deadline, from a
-    connection that failed or ended early, or within `responseBytes_max`.
-- **Not tested:** the API itself, unless `ANTHROPIC_API_KEY` names a key. The handler runs
-  against a fake written from the API's documentation (`Tests/Anthropic.lean`).
-
-### The Anthropic job's IO
-
-`Lanes/Services/Anthropic/IO/Job.lean`, 36 lines
-
-- **Trusted:**
-  - It prints and logs no request, no reply and no key.
-  - An attempt sends the request `render` makes of the job's work through `Anthropic.send`,
-    within the attempt's deadline less `record_ms`, writes back the reply `Anthropic.reply?`
-    gives through the application's `record` within `record_ms`, and answers what
-    `Anthropic.afterRecord` makes of it: so it answers by the attempt's deadline.
-- **Not tested:** the API itself. It runs against the fake, on the store in memory
-  (`Tests/Anthropic.lean`).
-
-### The SMTP client's IO
-
-`Lanes/Lib/Mail/IO/Smtp.lean`, 179 lines
-
-- **Trusted:**
-  - When the session's deadline passes or the connection fails, the answer is `failed` before
-    the message's end was sent and `uncertain` after.
-  - It prints and logs no message, address or credential.
-  - It writes bytes to the socket only through TLS once TLS is up.
-  - It opens one session per send.
-  - It catches nothing but the error of closing the socket at the end: what each socket call
-    gives or throws is a value (`observing`), told to
-    the machine as the event `Handshake.event`, `receivedEvent` or `failedEvent` makes of it
-    (`Tests/Smtp.lean`).
-- **Not tested:** A real provider's relay.
-
-### A server connection's bytes
-
-`Lanes/Web/IO/Transport.lean`, 123 lines
-
-- **Does:** The reads and writes of a connection the HTTP server accepted, through its TLS
-  session when it has one.
-- **Trusted:**
-  - The session is used by one task at a time, under its lock.
-  - What the session gives is handed to the socket under the same lock, so records go out in
-    the order it made them. This needs libuv to send in the order asked.
-  - Nothing reaches the server's loop that the session did not decrypt.
 
 ### TLS
 
@@ -509,46 +429,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     back. No test reads memory that was freed.
   - The time taken.
 
-### Ed25519, X25519 and P-256
-
-`native/curve.c`, 180 lines\
-`Lanes/Lib/Crypto/Ed25519.lean`, 51 lines\
-`Lanes/Lib/Crypto/X25519.lean`, 47 lines\
-`Lanes/Lib/Crypto/P256.lean`, 70 lines
-
-- **Does:** The C computes a public key from a secret one, signs and checks with OpenSSL's
-  Ed25519, and computes the shared secret of X25519 and of ECDH on P-256.
-- **Trusted:**
-  - OpenSSL's code for the three, and that its time does not depend on a secret key. None
-    has a Lean reference.
-  - The C reads 32 bytes of each key and gives 32 bytes for a public key. A key's structure,
-    bytes and a proof of their length, is the bytes to C, as Lean's compiler represents a
-    structure of one field that is not a proof.
-  - A signature is 64 bytes and a function of the key and the message (RFC 8032), which makes
-    signing pure in Lean.
-  - A signature is checked as OpenSSL checks it: `S` below the group's order, the equation
-    without the cofactor, and a public key of small order taken.
-  - X25519's shared secret is 32 bytes. It is `none` when OpenSSL refuses it, which it does
-    for the secret of all zeros, and when OpenSSL cannot allocate.
-  - For P-256 the C reads 32 bytes of a secret key and 65 of a point, and writes them as the
-    DER OpenSSL reads: RFC 5915's `ECPrivateKey` and RFC 5480's `SubjectPublicKeyInfo`, each
-    on `prime256v1`.
-  - The public key OpenSSL gives for a P-256 secret key is a point of the curve in full, as the
-    type of `P256.PublicKey` says.
-  - OpenSSL takes every secret key and every point that `P256.isScalar` and `P256.isPoint`
-    take, and the shared secret is the 32 bytes of the product's `x`. The process ends when
-    OpenSSL refuses one.
-  - OpenSSL's decoder copies the DER of a P-256 secret key and frees its copy without
-    clearing it (`OPENSSL_free(der)` in `decode_der2key.c`, read at OpenSSL 4.0.0). The key
-    OpenSSL builds from it is cleared when freed.
-  - It does no IO and chooses nothing. The process ends when OpenSSL cannot sign or compute
-    a public key.
-- **Not tested:**
-  - That X25519's refused secret and the C's own copy of a P-256 secret key's DER are cleared
-    before their memory is given back. No test reads memory that was freed.
-  - The time taken.
-  - RFC 8032's vector of 1023 bytes and RFC 7748's million chained multiplications.
-
 ### The sign-in's IO
 
 `Lanes/Web/IO/SignIn.lean`, 124 lines
@@ -582,7 +462,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 442 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 397 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -598,10 +478,6 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
   - `verifyFull` uses `Tls.Session.start`, and `verifyCa` uses `startChain`. The connection is
     told `secured` only once the handshake is done, with `Certificate.endPoint` of the
     session's certificate. From then on every byte goes through the session.
-  - An answer of `Store.handler` that finds the inbox full is dropped, which the store model
-    allows as a lost answer.
-  - The server behaves like the store model (`Lanes/Outside/Store/Basic.lean`) at the
-    isolation level asked for. This is a premise of every theorem proved against the model.
   - A file's mode is read from the output of `stat -L -c %f` (GNU) or `stat -L -f %p` (BSD),
     trusted to report what `stat(2)` gives. A file whose mode `stat` cannot give is taken as
     readable by all.
@@ -785,7 +661,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 235 lines
+`Lanes/Web/IO/Store.lean`, 197 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -847,22 +723,6 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   `calls_max` calls, and `wake_ms` wakes it with no hint. `examples/chat/Check.lean`: a line said
   is numbered on the store in memory, woken by `Database.written`, and on PostgreSQL, woken by
   the staged table's rule.
-
-### Hot rows served
-
-`Lanes/Web/IO/HotRows.lean`, 178 lines
-
-- **Trusted:** it performs each `HotRows.Act` that `HotRows.State.arrive` and
-  `HotRows.State.finish` give, once, and steps a key's state only with what the store answered
-  its running batch. A key's state is stepped by its owner core's thread
-  alone (`HotRows.owner`), a store's reply is taken up only after its call, `ready` or `tick`
-  has returned, and a call or an answer for another core crosses through that core's
-  `Lanes.Mailbox` of calls or of answers, one past `maxPending` refused (a call answered
-  `failed unavailable`) or dropped (an answer, whose request the gate answers `504`).
-- **Tested:** `Tests/HotRowsLive.lean`: on two loops, with a store that holds each call until its core's tick, that every batch of a
-  key runs on its owner core, that queued calls run as one batch and that a full queue refuses;
-  and requests at once for one row on the store in memory and on PostgreSQL. A mailbox past its
-  bound is not tested.
 
 ### The store in memory
 
@@ -1006,7 +866,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 110 lines
+`Lanes/Web/IO/Jobs.lean`, 102 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the
@@ -1038,25 +898,6 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - That the bytes of `Request.wire` are its lines, each ended by CRLF. The theorems about the
     request writer are about the lines.
 
-### The file system's binding
-
-`Lanes/Outside/IO/FileSystem.lean`, 102 lines
-
-- **Trusted:**
-  - A call that succeeds does and answers what `Fs.step` says. A call refused with an error
-    the model names changes nothing. A call failing with any other error leaves what
-    `Fs.failures` allows.
-  - The model's assumptions about a loss of power. Linux's ext4 gives them and POSIX does not
-    promise them:
-    - `fsync` of a file and of a directory is honoured, and a rename is atomic.
-    - A file's changes since its last `fsync` survive a crash as their first few, in order,
-      the next torn to a prefix of its bytes. This is true of appends on ext4 with
-      `data=ordered`, its default. XFS may leave zeros. Pages written in place may reach the
-      disk in any order.
-    - A directory's changes survive as their first few, in order, each whole.
-    - After an `fsync` that failed, the file is as a crash may leave it.
-- **Not tested:** A loss of power.
-
 ### Reading the environment
 
 `Lanes/Outside/IO/Environment.lean`, 39 lines
@@ -1066,14 +907,12 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The C
 
-`native/lanes.c`, 252 lines\
+`native/lanes.c`, 216 lines\
 `Lanes/Lib/Crypto/Native.lean`, 76 lines\
-`Lanes/Runtime/IO/Park.lean`, 61 lines\
-`Lanes/Outside/IO/FileSystem.lean`, 102 lines
+`Lanes/Runtime/IO/Park.lean`, 61 lines
 
-- **Does:** The C binds what Lean cannot express or check: `fsync`, a write at an offset and a
-  truncation; OpenSSL's SHA-256, HMAC-SHA-256, `CRYPTO_memcmp`, Argon2id and
-  `RAND_bytes`; and a thread's wait with a timeout (`Lanes.Parker`).
+- **Does:** The C binds what Lean cannot express or check: OpenSSL's SHA-256, HMAC-SHA-256,
+  `CRYPTO_memcmp`, Argon2id and `RAND_bytes`; and a thread's wait with a timeout (`Lanes.Parker`).
 - **Trusted:**
   - OpenSSL's code for those five. Its generator seeds itself from the operating system and is
     a CSPRNG by its documentation.
@@ -1187,8 +1026,8 @@ against their RFCs' vectors and libpq's answers, not proved.
     lists, that an ETag names a part's content (an MD5, unless the bucket encrypts with KMS),
     and that a Complete sent again with the same listing is answered as the first. It is not
     tested against S3.
-  - The models `Queue`, `Clock.wall`, `Http.SharedCache` and `Throttle` assume properties of
-    SQS, the host's clock, RFC 9111 and a rate limit. None is tested against a real system.
+  - The model `Clock.wall` assumes properties of the host's clock and is not tested against a real
+    system.
   - The Redis, cache and pub/sub models are checked against one `redis-server`, and one Valkey,
     on one machine. A failover between replicas is not run: a restart from a snapshot stands in
     for one. The cache model's leases are memcached's and are not checked against memcached.
@@ -1204,12 +1043,6 @@ them:
   answer, as PostgreSQL may give.
 - The fake S3 (`Lanes/Services/S3/Testing.lean`) checks a signature and judges a form with
   Lanes' own functions. So it does not check that those are S3's.
-- The fake Messages API (`Lanes/Services/Anthropic/Testing.lean`) reads a request with the
-  client's own `Request`, and writes its streams from the API's documentation, not recorded from
-  the API.
-- The fake Stripe (`Lanes/Services/Stripe/Testing.lean`) takes only the form the client writes,
-  and signs a webhook with the client's own function. Its idempotency keys and its events are
-  written from Stripe's documentation, not recorded from Stripe.
 
 ## Not trusted
 

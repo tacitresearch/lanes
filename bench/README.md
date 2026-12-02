@@ -121,10 +121,6 @@ Each request adds one to a key's counter and answers its new value, at `SERIALIZ
   `SERIALIZABLE` by the role's `default_transaction_isolation`; a reply that says another
   isolation fails the request. `inclane` is it in a lane, `incbatchN` with batches.
 - `go`, `golaneN`, `goinc`, `goincbatchN`: the same in Go, a lane batching by merging.
-- `hot`, `hotbatchN`, `hotmergeN`: the library's hot rows (`Http.startHot`, issue #545) on
-  loops, `CORES` of them, each key on the core its hash names. `hot` runs one call at a time a
-  key; `hotbatchN` up to N queued calls in one transaction, each in turn; `hotmergeN` merges them
-  into one `get` and one `upsert` (`HotCount.merge`, proved sound in `bench/HotCountProofs.lean`).
 - Workloads: `one` key; `eight`, drawn uniformly for each request; `zipf`, 1,024 keys drawn by
   Zipf's law of exponent 1.1; `apart`, each connection its own key. The load generator draws
   `{key}` (`-keys`, `-zipf`).

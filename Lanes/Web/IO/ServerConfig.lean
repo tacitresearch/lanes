@@ -6,7 +6,6 @@ module
 
 public import Std.Async
 public import Lanes.Web.Http.Admit
-public import Lanes.Web.Http.Compress
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.IO.Ops
 public import Lanes.Runtime.IO.Signal
@@ -90,9 +89,6 @@ structure ServerConfig where
   /-- Metrics, health and the access log, answered and written by the server: all off by
   default (`Lanes/Web/IO/Ops.lean`). -/
   ops : OpsConfig := {}
-  /-- Responses compressed with gzip for clients that take it, on the connection's thread
-  (`Lanes/Web/Http/Compress.lean`). Off by default: see BREACH there. -/
-  compression : Option Compression := none
   /-- Serve TLS with this certificate and key; with none, connections are in the clear. -/
   tls : Option TlsConfig := none
 

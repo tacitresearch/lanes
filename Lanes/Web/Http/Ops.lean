@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Metrics
-public import Lanes.Lib.Otlp.Trace
 public import Lanes.Lib.Crypto.Native
 public import Lanes.Lib.Encoding.Json
 public import Lanes.Lib.Log
@@ -53,14 +52,6 @@ inductive MetricsAccess where
   | anyone
   deriving DecidableEq, Repr
 
-/-- Where the server's spans and metrics go: an exporter's (`Lanes/Web/IO/Otel.lean`). -/
-structure Telemetry where
-  /-- A span the server ended. It never waits: an exporter drops what it has no room for. -/
-  span : Otlp.Span → BaseIO Unit
-  /-- The server gives the source of its metrics once, as it starts. -/
-  metrics : BaseIO (List Metrics.Family) → BaseIO Unit
-  limits : Otlp.Limits := {}
-
 /-- Everything is off by default. A path is the request's path as the server reads it, with no
 query (`/metrics`). -/
 structure OpsConfig where
@@ -80,8 +71,6 @@ structure OpsConfig where
   new one. The access log carries it either way. -/
   requestIds : Bool := false
   requestIdMax : Nat := 64
-  /-- A span for each request, and the metrics, given to an exporter. -/
-  telemetry : Option Telemetry := none
   /-- The bounds of the latency histogram. -/
   latencyBounds_us : List Nat :=
     [1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2500000, 5000000,
@@ -96,7 +85,7 @@ def counting (c : OpsConfig) : Bool :=
 /-- Whether anything is on. When nothing is, the server is as it was without operators. -/
 def active (c : OpsConfig) : Bool :=
   c.metricsPath.isSome || c.livenessPath.isSome || c.readinessPath.isSome || c.accessLog.isOn
-    || c.requestIds || c.telemetry.isSome
+    || c.requestIds
 
 end OpsConfig
 
@@ -242,14 +231,12 @@ structure Health where
 def Health.ready (h : Health) : Bool :=
   !h.stopping
 
-/-- The line a server writes to standard error as it starts: its loops, whether its calls go
-through hot rows, and why its store's calls run on offload threads, if they do. Operators and
-scripts read it, so its wording stays. -/
-def startNotice (cores : Nat) (hot : Bool) (offloaded : Option String) : String :=
-  let rows := if hot then ", with hot rows" else ""
+/-- The line a server writes to standard error as it starts: its loops, and why its store's calls
+run on offload threads, if they do. Operators and scripts read it, so its wording stays. -/
+def startNotice (cores : Nat) (offloaded : Option String) : String :=
   match offloaded with
-  | none => s!"lanes: serving on {cores} loops{rows}"
-  | some why => s!"lanes: serving on {cores} loops{rows}, the store's calls on offload threads: {why}"
+  | none => s!"lanes: serving on {cores} loops"
+  | some why => s!"lanes: serving on {cores} loops, the store's calls on offload threads: {why}"
 
 def answer (e : Endpoint) (health : Health) (metrics : String) : Response :=
   match e with

@@ -5,13 +5,11 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Tests.Oracle.Service.S3
 import Tests.Oracle.Service.S3Post
 import Tests.Oracle.Service.S3Multipart
-import Tests.Oracle.Service.Postgres
 import Tests.Oracle.Service.Db
 import Tests.Oracle.Service.Edges
 import Tests.Oracle.Service.Histories
 import Tests.Oracle.Service.Faults
 import Tests.Oracle.Service.Migrations
-import Tests.Oracle.Service.Stripe
 import Tests.Oracle.Service.Sqlite
 import Tests.Redis.Oracle
 
@@ -20,9 +18,9 @@ import Tests.Redis.Oracle
 namespace Tests.Oracle.Service
 
 def oracles : List Oracle :=
-  [S3.oracle, S3Post.oracle, S3Multipart.oracle, Postgres.oracle, Typed.oracle, Edges.oracle,
+  [S3.oracle, S3Post.oracle, S3Multipart.oracle, Typed.oracle, Edges.oracle,
     Histories.oracle, Faults.oracle, Migrations.oracle,
-    Stripe.oracle, SqliteStore.oracle, Tests.Redis.Oracle.oracle, Tests.Redis.Oracle.pubsubOracle]
+    SqliteStore.oracle, Tests.Redis.Oracle.oracle, Tests.Redis.Oracle.pubsubOracle]
 
 def replayAll : IO (List (String × Bool)) :=
   return (← oracles.mapM (·.replayFile)).flatten

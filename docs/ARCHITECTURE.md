@@ -145,12 +145,6 @@ A store is behind an interface.
   on loops, and gives their counts. `Http.start` starts a program on one, and `Http.App.store` serves it
   (`Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a jobs table's worker on a program's
   calls (`Lanes/Web/IO/Jobs.lean`).
-- Hot rows (`Lanes/Db/HotRows.lean`, issue #545) is a pure machine by which a process runs the
-  calls of one key one at a time and the calls queued behind them as one transaction, and the
-  program of batches a store runs for it (`HotRows.program`). `Http.startHot` starts a
-  program so, given the key of each request (`HotRows.Config`): on loops each key belongs to the
-  core its hash names (`HotRows.owner`), and a call for another core's key, and its answer back,
-  cross through the cores' mailboxes (`Lanes.Mailbox`). `Lanes/Web/IO/HotRows.lean`.
 - An application is generic in its store, and only its `main` names one.
 - Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
   record of every caller and every process.
@@ -201,11 +195,6 @@ the axiom gate that lists its theorems.
   TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`,
   `Lanes/Semantics/{Front,Relay}.lean`. Gates: `Tests/Axioms/Web.lean`,
   `Tests/Axioms/Semantics.lean`.
-- **Observability**: W3C trace context, read once at the edge into typed ids and written back,
-  spans, metrics and log records written as OTLP in Protocol Buffers, and the exporter's queue as a pure machine; the server's span of each request
-  (`Lanes/Web/Http/Trace.lean`), and the exporter that sends them to a collector
-  (`Lanes/Web/IO/Otel.lean`). `Lanes/Lib/Trace/`, `Lanes/Lib/Otlp/`,
-  `Lanes/Lib/Encoding/Protobuf.lean`. Gates: `Tests/Axioms/Lib.lean`, `Tests/Axioms/Web.lean`.
 - **Pages, sessions and sign-in**: typed routes, forms, HTML with a template macro, cookies,
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,
@@ -213,14 +202,10 @@ the axiom gate that lists its theorems.
 - **Adapters and models of external services**: what a system does not contain reaches it
   through outputs and inputs. An adapter is a model of the outside (`Outside`) and a handler that
   only performs. `Lanes/Outside/`, `Lanes/Web/IO/Client.lean`,
-  `Lanes/Web/Http/{Wire,SharedCache}.lean`. Gate: `Tests/Axioms/Outside.lean`.
-- **The core and the services**: the core is what `import Lanes` gives. A service is a vendor's
-  client, with its model and its oracle when it is checked. `Lanes/Services/`,
+  `Lanes/Web/Http/Wire.lean`. Gate: `Tests/Axioms/Outside.lean`.
+- **The core and the services**: the core is what `import Lanes` gives. A service is a universal
+  infrastructure driver, with its model and its oracle when it is checked. `Lanes/Services/`,
   `Lanes/Services/README.md`, `LanesCli/Layers.lean`.
-- **The platform: the file system**: a pure model of a file system with crash semantics, and two
-  patterns proved on it: replacing a file whole, and an append-only log.
-  `Lanes/Outside/FileSystem/`, `Lanes/Outside/IO/FileSystem.lean`, `Lanes/Lib/File.lean`. Gate:
-  `Tests/Axioms/Outside.lean`.
 - **The platform: the environment and signals**: a reader that names its variables reads the
   configuration once, and SIGTERM starts a stop that loses nothing taken.
   `Lanes/Outside/Environment.lean`, `Lanes/Data/Secret.lean`, `Lanes/Web/Http/Shutdown.lean`,
@@ -230,29 +215,14 @@ the axiom gate that lists its theorems.
   the server's role, whose credentials a pure machine keeps fresh. `Lanes/Services/S3/`,
   `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Outside/ObjectStore.lean`. Gates:
   `Tests/Axioms/Services.lean`, `Tests/Axioms/Web.lean`.
-- **Anthropic**: a client of the Messages API that streams, reads a stream into a reply, and
-  tries again only after a limit or a failure, with a model, a fake, and a job of an outbox that
-  calls the model and writes its reply back. `Lanes/Services/Anthropic/`.
-  Gate: `Tests/Axioms/Services.lean`.
-- **Stripe**: a client that makes a PaymentIntent under an idempotency key and reads its
-  webhooks, with the payment model it is read by and a fake for tests.
-  `Lanes/Services/Stripe/`, `Lanes/Outside/Effects/Basic.lean`, `Lanes/Outside/Idempotent.lean`.
-  Gate: `Tests/Axioms/Services.lean`.
-- **Mail and SMTP**: messages written as RFC 5322 and MIME say, mailboxes read with their names,
-  and an SMTP client that is a pure state machine for one session, which reaches any provider
-  with an SMTP endpoint (Amazon SES, Postmark, SendGrid, Mailgun). `Lanes/Lib/Mail.lean`,
-  `Lanes/Lib/Mail/`. Gate:
-  `Tests/Axioms/Lib.lean`.
 - **SQLite**: SQLite 3.52.0, vendored and bound, and the typed store's SQL for it with what
   an attempt sends after each answer. A library of its own, linked only by a program that
   imports it. `Lanes/Services/Sqlite/`, `native/sqlite.c`, `native/sqlite/`. Gate:
   `Tests/Axioms/Services.lean`.
-- **PostgreSQL and the store model**: the frontend/backend protocol 3.0 in Lean, a connection as
-  a pure step, a pool, the deadline of a connection's request, and a model of a transactional
-  store at read committed and serializable.
-  `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Lib/Net/Deadline.lean`,
-  `Lanes/Outside/Store/`. Gates: `Tests/Axioms/Services.lean`, `Tests/Axioms/Lib.lean`,
-  `Tests/Axioms/Outside.lean`.
+- **PostgreSQL**: the frontend/backend protocol 3.0 in Lean, a connection as
+  a pure step, a pool, and the deadline of a connection's request.
+  `Lanes/Services/Postgres/`, `Lanes/Lib/Pool.lean`, `Lanes/Lib/Net/Deadline.lean`.
+  Gates: `Tests/Axioms/Services.lean`, `Tests/Axioms/Lib.lean`.
 - **The typed store**: durable state in PostgreSQL through typed tables and pure transactions,
   a `Handler Q A`, run at `SERIALIZABLE` with retries, its calls counted by kind of request. A
   row's id is an input: a fresh id of the call's context, from a sequence
@@ -267,9 +237,6 @@ the axiom gate that lists its theorems.
   instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
   The contract of jobs, that a job committed is attempted at least once, is
   `Lanes/Semantics/JobContract.lean`. Gates: `Tests/Axioms/Db.lean`, `Tests/Axioms/Semantics.lean`.
-- **Leases and semaphores**: a key's slots held in rows, each hold with a fencing token that
-  only grows, and a queue of waiters served in order: instances coordinate by transactions on
-  rows, not by consensus. `Lanes/Db/{Leases,LeasesSound}.lean`. Gate: `Tests/Axioms/Db.lean`.
 - **Behaviours: servers and acting once**: `Server.system` runs a service's spec as one actor,
   and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,
   `Lanes/Semantics/{Service,Once}.lean`. Gate: `Tests/Axioms/Semantics.lean`.
@@ -281,15 +248,14 @@ the axiom gate that lists its theorems.
   over fair runs. Nothing executable imports it. `Lanes/Semantics/`. Gate:
   `Tests/Axioms/Semantics.lean`.
 - **Data and the standard library**: `Enum`, `Sample`, `lanes_data` and the queue, then encodings,
-  addresses, URLs, time, metrics, rate limits, logs and compression, all total and `Std`-only.
+  addresses, URLs, time, metrics, rate limits and logs, all total and `Std`-only.
   `Lanes/Data/`, `Lanes/Lib/`, `oracles/`. Gate: `Tests/Axioms/Lib.lean`.
 - **Bound C**: what Lean cannot express is bound from OpenSSL and the operating system: hashes,
-  signatures, authenticated encryption, key agreement, TLS, and the file calls `IO.FS` lacks. `native/`, `Lanes/Lib/Crypto/`,
+  signatures, authenticated encryption, TLS, and non-blocking loops. `native/`, `Lanes/Lib/Crypto/`,
   `Lanes/Lib/Net/IO/Tls.lean`. Gate: `Tests/Axioms/Lib.lean`.
-- **The test kit**: what an application's tests run against: a fake S3, a fake Stripe, a fake
+- **The test kit**: what an application's tests run against: a fake S3, a fake
   identity provider, a scripted browser, and the search for a counterexample to an invariant. No
-  binary that serves links it. `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean`,
-  `Lanes/Services/Stripe/Testing.lean`.
+  binary that serves links it. `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean`.
   - The search tries a handler's transactions from small databases (`Lanes/Testing/FindDb.lean`),
     a migration on small databases of the tables before it (`Lanes/Testing/FindMigration.lean`),
     and an actor's steps and restarts from small states (`Lanes/Testing/FindActor.lean`), each

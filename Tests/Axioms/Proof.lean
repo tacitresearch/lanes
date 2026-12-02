@@ -106,7 +106,6 @@ import Lanes.Semantics
 /-- info: 'Lanes.System.Monotone.of_iff' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.System.Monotone.of_iff
 
-
 /-- info: 'Lanes.System.Inductive.of_monotone' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.System.Inductive.of_monotone
 

@@ -8,55 +8,6 @@ import Lanes.Services.Sqlite.Attempt
 
 /-! Axiom gates for `Lanes/Services/` (see `Tests/Axioms.lean`). -/
 
--- Lanes.Services.Anthropic.Client
-
-/-- info: 'Lanes.Anthropic.again_retryable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.again_retryable
-
-/-- info: 'Lanes.Anthropic.again_stream' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.again_stream
-
-/-- info: 'Lanes.Anthropic.again_after' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.again_after
-
-/-- info: 'Lanes.Anthropic.again_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.again_bounded
-
--- Lanes.Services.Anthropic.Job
-
-/-- info: 'Lanes.Anthropic.classify_fatal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.classify_fatal
-
-/-- info: 'Lanes.Anthropic.classify_unrecorded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.classify_unrecorded
-
-/-- info: 'Lanes.Anthropic.classify_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.classify_ok
-
--- Lanes.Services.Anthropic.Messages
-
-/-- info: 'Lanes.Anthropic.Block.written' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.Block.written
-
-/-- info: 'Lanes.Anthropic.Block.toJson_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.Block.toJson_other
-
-/-- info: 'Lanes.Anthropic.Reply.fromJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.Reply.fromJson?_toJson
-
-/-- info: 'Lanes.Anthropic.Request.fromJson?_toJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.Request.fromJson?_toJson
-
--- Lanes.Services.Anthropic.Model
-
-/-- info: 'Lanes.Anthropic.Answer.read_retryable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.Answer.read_retryable
-
--- Lanes.Services.Anthropic.Stream
-
-/-- info: 'Lanes.Anthropic.fold_stopped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Anthropic.fold_stopped
-
 -- Lanes.Services.Postgres.Bytes
 /-- info: 'Lanes.Postgres.inverse_byte' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Postgres.inverse_byte
@@ -499,37 +450,3 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Sqlite.Sql.decodeRow_param' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Sqlite.Sql.decodeRow_param
 
--- Lanes.Services.Stripe.Payments
-/-- info: 'Lanes.Payments.final' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Payments.final
-
-/-- info: 'Lanes.Payments.succeeded_terminal' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Payments.succeeded_terminal
-
-/-- info: 'Lanes.Payments.Status.ofWire?_wire' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Payments.Status.ofWire?_wire
-
--- Lanes.Services.Stripe.ClientSound
-/-- info: 'Lanes.Stripe.call_form' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Stripe.call_form
-
-/-- info: 'Lanes.Stripe.call_key' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Stripe.call_key
-
-/-- info: 'Lanes.Stripe.interpret_4xx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Stripe.interpret_4xx
-
-/-- info: 'Lanes.Stripe.interpret_rejected' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Stripe.interpret_rejected
-
-/-- info: 'Lanes.Stripe.jobKey_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Stripe.jobKey_injective
-
-/-- info: 'Lanes.Stripe.sendable_live' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Stripe.sendable_live
-
-/-- info: 'Lanes.Stripe.verified_signed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Stripe.verified_signed
-
-/-- info: 'Lanes.Stripe.event?_reported' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Stripe.event?_reported

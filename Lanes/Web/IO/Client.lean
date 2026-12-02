@@ -6,9 +6,7 @@ module
 
 public import Std.Async
 public import Lanes.Runtime.IO.Log
-public import Std.Async
 public import Lanes.Outside.Basic
-public import Lanes.Web.Http.Compress
 public import Lanes.Web.Http.Sse
 public import Lanes.Lib.Net.IO.Deadline
 public import Lanes.Lib.Net.IO.Tls
@@ -105,10 +103,6 @@ structure Config where
   maxResponseBytes : Nat := 1048576
   /-- What an `https` server's certificate must chain to. -/
   trust : Tls.Trust := .system
-  /-- Ask for gzip and read a response in gzip or `deflate`, as Go's client does, unless the
-  request names its own `Accept-Encoding`; decoded, a body is bounded by `maxResponseBytes`
-  too. -/
-  acceptGzip : Bool := true
 
 private def onThread {α : Type} (work : IO α) : Async α := do
   -- Lean never updates in place a value held across an `await`, as an `Async` loop's state is.
@@ -192,10 +186,6 @@ connection or handshake refused, with OpenSSL's reason, no whole answer, or the 
 The socket is closed whoever wins (`Async.within`): that fails what a call given up on still
 waits for, and ends its task. -/
 def exchangeExplained (call : Call) (config : Config) : Async (Except String Response) := do
-  let gzip := config.acceptGzip && !call.headOnly
-    && (headerValue? call.request.headers "accept-encoding").isNone
-  let call := if gzip then { call with request := { call.request with
-    headers := call.request.headers ++ [("accept-encoding", "gzip")] } } else call
   let wire := if call.headOnly then call.request.wireHead else call.request.wire
   let some request := wire call.authority | return .error "the request cannot be written"
   let read := Response.Reader.receive (!call.headOnly) config.maxResponseBytes
@@ -209,7 +199,7 @@ def exchangeExplained (call : Call) (config : Config) : Async (Except String Res
           converseTls socket address request (← Tls.Session.start config.trust call.host) read
       return match answer with
         | none => .error "the connection ended without a whole answer"
-        | some r => if gzip then decode config.maxResponseBytes r else .ok r
+        | some r => .ok r
     catch e => pure (.error (toString e))
   try return (← Async.within config.timeout_ms attempt).getD (.error "no answer by the deadline")
   finally socket.close

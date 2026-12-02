@@ -11,8 +11,6 @@ public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.IO.ServerConfig
-public import Lanes.Web.IO.Transport
-public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.Http.View
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Shutdown
@@ -76,8 +74,6 @@ structure Running where
   cores : Nat
   /-- Why its store's calls run on offload threads (`Http.Cores.offloaded`), if they do. -/
   offloaded : Option String := none
-  /-- Its store's calls go through hot rows. -/
-  hot : Bool := false
   /-- Readiness answers `503` from now on, while the server goes on serving. -/
   drain : BaseIO Unit
   /-- The requests taken and not yet answered. -/
@@ -114,9 +110,6 @@ def alsoStop (r : Running) (after : BaseIO Unit) : Running :=
 /-- The same server, its store's calls run on offload threads for `why`. -/
 def offloadedFor (r : Running) (why : String) : Running := { r with offloaded := some why }
 
-/-- The same server, its store's calls through hot rows. -/
-def withHotRows (r : Running) : Running := { r with hot := true }
-
 end Running
 
 namespace Cores
@@ -139,8 +132,6 @@ structure Seat (A : Type) where
   wall_ms : BaseIO Nat
   /-- Run work off the core's thread, told on it what became of it (`Core.offload`). -/
   offload : IO Unit → (Offload.Told Unit → BaseIO Unit) → BaseIO Unit
-  /-- The span of the request whose call the core starts now, when telemetry is on. -/
-  entering : BaseIO (Option Lanes.Trace.Parent) := pure none
 
 /-- A store one core runs calls on. It is made on the core's thread and used by no other. -/
 structure Driver (Q : Type) where
@@ -176,7 +167,6 @@ structure Place where
   now_ms : BaseIO Nat
   wall_ms : BaseIO Nat
   offload : IO Unit → (Offload.Told Unit → BaseIO Unit) → BaseIO Unit
-  entering : BaseIO (Option Lanes.Trace.Parent) := pure none
 
 /-- How a relay serves live routes: the live query a request is, as prepared, and the response to
 it from its reply; or a response of its own, as the script is. -/
@@ -218,7 +208,6 @@ def Place.seat {Q A : Type} [DecidableEq Q] [DecidableEq A] (place : Place)
   now_ms := place.now_ms
   wall_ms := place.wall_ms
   offload := place.offload
-  entering := place.entering
 
 /-- The relay behind a gate, its calls run by `driver`: what an admitted input does is
 `Direct.admitted`'s. -/
@@ -291,13 +280,12 @@ def Shared.probe (shared : Shared) : BaseIO Ops.Probe := do
            inflight := ← Shared.sum shared.inflight }
 
 /-- A request of a connection: the connection's socket, which use of that socket it is, the
-request's number on it, which answer it waits for, and what its client accepts. -/
+request's number on it, and which answer it waits for. -/
 structure Who where
   socket : UInt32
   use : Nat
   seq : Nat
   kind : Streaming.Kind
-  acceptEncoding : Option String
   /-- The request the protocol of the head that entered with this id handed on as this index. -/
   proto : Option (ReqId × Nat) := none
 
@@ -392,8 +380,6 @@ structure Core (σ : Signature) (up : Upgrade) where
   stopped : IO.Ref Bool
   /-- Work a request needs before it enters, run off the core's thread. -/
   arriving : Option (Request → IO (Except Response Request))
-  /-- The span of the request entering now (`Place.entering`). -/
-  entering : IO.Ref (Option Lanes.Trace.Parent)
   /-- The calls whose waiters wait, each with what tells it what its work gave, that its
   deadline passed and that the server stopped, and its deadline. None of it leaves the core's
   thread. -/
@@ -497,11 +483,7 @@ def enterAs (core : Core σ up) (request : Request) (answer : ReqId → Response
     let (pending, acts) :=
       Gate.Pending.admit core.gate Gate.acts pending id (core.bridge.decode id request)
     (acts, pending)
-  -- Only an arrival forwards an input, its own: a store's call started in `perform` is this
-  -- request's.
-  if core.config.ops.telemetry.isSome then core.entering.set (Trace.parent? request)
   if ← core.perform acts then core.todo (.gate (id, busy))
-  if core.config.ops.telemetry.isSome then core.entering.set none
   return id
 
 def enter (core : Core σ up) (request : Request) (answer : Response → BaseIO Unit) :
@@ -514,7 +496,7 @@ def enter (core : Core σ up) (request : Request) (answer : Response → BaseIO 
 that id; its answer is told the protocol as `index`'s. -/
 def protoSubmit (core : Core σ up) (id : ReqId) (index : Nat) (request : Request) : BaseIO Unit := do
   let who : Who :=
-    { socket := 0, use := 0, seq := 0, kind := .whole, acceptEncoding := none, proto := some (id, index) }
+    { socket := 0, use := 0, seq := 0, kind := .whole, proto := some (id, index) }
   discard <| core.enter { Stream.tag request id with arrived_ms := ← core.wall_ms.get } fun response =>
     core.todo (.answer who response)
 
@@ -613,12 +595,11 @@ def step (core : Core σ up) (socket : UInt32) (line : Line) (event : Conn.Event
       continue
     match Streaming.ask heads action with
     | .front seq request =>
-      let accept := if core.config.compression.isSome then request.header? "accept-encoding" else none
-      let who : Who := { socket, use, seq, kind := .whole, acceptEncoding := accept }
+      let who : Who := { socket, use, seq, kind := .whole }
       front { request with arrived_ms := ← core.wall_ms.get } fun response =>
         core.todo (.answer who response)
     | .enter seq kind request =>
-      let who : Who := { socket, use, seq, kind, acceptEncoding := none }
+      let who : Who := { socket, use, seq, kind }
       let answered ← match kind, core.config.pulled with
         | .pull _, some ask => ask request
         | .pull _, none | .whole, _ | .head, _ | .piece _, _ => pure none
@@ -782,9 +763,6 @@ def answer (core : Core σ up) (who : Who) (response : Response) : BaseIO Unit :
   match ← take core.slots who.socket with
   | .http line =>
     if line.use != who.use then return ← put core.slots who.socket (.http line)
-    let response := match core.config.compression with
-      | some c => c.respond who.acceptEncoding response
-      | none => response
     let line ← core.react who.socket line (who.kind.event who.seq response)
     core.settle who.socket (← core.pump who.socket line)
   | .store => put core.slots who.socket .store
@@ -1093,7 +1071,6 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
     let stopped ← IO.mkRef false
     let calls ← IO.mkRef {}
     let landed ← IO.mkRef #[]
-    let entering ← IO.mkRef none
     let place : Place := {
       index, cores
       watch := fun socket => do
@@ -1108,8 +1085,7 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
       lost := fun id => work.modify (·.push (.lost id))
       now_ms := now_ms.get, wall_ms := wall_ms.get
       offload := Core.offloadWith shared config.offload_max config.gate.requestTimeout_ms stopped
-        now_ms calls landed wake waker holders
-      entering := entering.get }
+        now_ms calls landed wake waker holders }
     let core : Core σ (upgrade.getD .none) := {
       index, config, bridge, loop, feed, shared, left, slots, work, now_ms, wall_ms
       protos := ← IO.mkRef {}
@@ -1120,7 +1096,7 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
       waiting := ← IO.mkRef (Waiting.start (index * idSpan)), pending := ← IO.mkRef {}, reads := ← IO.mkRef {}
       deadlines := ← IO.mkRef {}, held := ← IO.mkRef 0, feedEnded := ← IO.mkRef false
       uses := ← IO.mkRef 0, again := ← IO.mkRef #[], date := ← IO.mkRef (0, none)
-      stopped, arriving := arrive, calls, landed, wake, waker, holders, entering }
+      stopped, arriving := arrive, calls, landed, wake, waker, holders }
     core.clock
     return core
   catch e =>
@@ -1268,7 +1244,6 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
   for _ in [0:if config.offloadThreads == 0 then cores else config.offloadThreads] do
     discard <| BaseIO.asTask (prio := .dedicated) (Cores.worker shared)
   let root ← Ops.new config.ops
-  if let some t := config.ops.telemetry then t.metrics (do root.metrics (← shared.probe))
   let mut threads := #[]
   let mut failure := none
   let mut starts := #[]
@@ -1338,7 +1313,7 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
 
 /-- An application, as `serve` serves it: what stands behind each core's gate. An application is
 one of two owners of state: a system of actors (`App.actors`) or a program over a store, started
-first (`App.store`). `App.backend` and `App.hotBackend` give a driver of one's own. -/
+first (`App.store`). `App.backend` gives a driver of one's own. -/
 structure App where
   /-- Serve on loops. -/
   run : ServerConfig → IO Running
@@ -1348,7 +1323,7 @@ Returns once every core has started and the port is listened on, and throws if a
 start. -/
 def serve (app : App) (config : ServerConfig := {}) : IO Running := do
   let running ← app.run config
-  IO.eprintln (Ops.startNotice running.cores running.hot running.offloaded)
+  IO.eprintln (Ops.startNotice running.cores running.offloaded)
   return running
 
 /-- Serve an application whose logic is a handler on loops, each core running the relay's calls on

@@ -20,7 +20,7 @@ package lanes where
   -- `cache_service <name> := …` declared below the package.
 
 /-- `native/lanes.c`: SHA-256, HMAC, a comparison and Argon2id from the OpenSSL that `native/tls.c`
-uses, declared in the same way, and `fsync` and a timed wait. -/
+uses, declared in the same way, and a timed wait. -/
 target native pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "lanes.c")
   buildO (pkg.buildDir / "native" / "lanes.o") src
@@ -51,33 +51,21 @@ target aead pkg : FilePath := do
   buildO (pkg.buildDir / "native" / "aead.o") src
     #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
 
-/-- `native/curve.c`, Ed25519, X25519 and P-256 from the same OpenSSL, declared in the same way. -/
-target curve pkg : FilePath := do
-  let src ← inputTextFile (pkg.dir / "native" / "curve.c")
-  buildO (pkg.buildDir / "native" / "curve.o") src
-    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
-
 @[default_target]
 lean_lib Lanes where
-  -- The services and the optional parts of the standard library (CBOR, CSV, Base32, UTF-16,
-  -- varints, quoted-printable, floats as decimals, paths and globs, the HTML sanitizer,
-  -- WebSockets, mail, authenticated encryption, Ed25519, X25519, P-256 and HKDF) are roots
-  -- of their own, not imported by `Lanes`: a program that does not import one does not build it
-  -- or link it.
+  -- The services and the optional parts of the standard library (CSV, Base32, the HTML sanitizer,
+  -- WebSockets, authenticated encryption and HKDF) are roots of their own, not imported by
+  -- `Lanes`: a program that does not import one does not build it or link it.
   roots := #[`Lanes, `Lanes.Proofs, `Lanes.Semantics, `Lanes.Testing, `Lanes.Testing.FindSound,
     `Lanes.Testing.FindActorSound, `Lanes.Services,
-    `Lanes.Services.S3.Testing, `Lanes.Lib.Encoding.Cbor, `Lanes.Lib.Encoding.Cbor.Sound,
-    `Lanes.Lib.Encoding.Csv, `Lanes.Lib.Encoding.CsvSound, `Lanes.Lib.Path, `Lanes.Lib.PathSound,
-    `Lanes.Lib.Glob, `Lanes.Web.Html.Sanitize, `Lanes.Web.Html.SanitizeSound,
+    `Lanes.Services.S3.Testing,
+    `Lanes.Lib.Encoding.Csv, `Lanes.Lib.Encoding.CsvSound,
+    `Lanes.Web.Html.Sanitize, `Lanes.Web.Html.SanitizeSound,
     `Lanes.Web.Http.WebSocket, `Lanes.Web.Http.WebSocketSound,
     `Lanes.Web.Http.WebSocketSession, `Lanes.Web.Http.WebSocketSessionSound,
-    `Lanes.Lib.Mail, `Lanes.Lib.Mail.Sound, `Lanes.Lib.Encoding.Base32, `Lanes.Lib.Encoding.Utf16,
-    `Lanes.Lib.Encoding.Varint, `Lanes.Lib.Encoding.QuotedPrintable,
-    `Lanes.Lib.Encoding.QuotedPrintableSound, `Lanes.Lib.Crypto.Aead, `Lanes.Lib.Crypto.Ed25519,
-    `Lanes.Lib.Crypto.X25519, `Lanes.Lib.Crypto.P256, `Lanes.Lib.Crypto.Hkdf,
-    `Lanes.Lib.Encoding.Float,
-    `Lanes.Lib.Encoding.FloatSound]
-  moreLinkObjs := #[native, tls, verify, aead, curve, loop]
+    `Lanes.Lib.Encoding.Base32,
+    `Lanes.Lib.Crypto.Aead, `Lanes.Lib.Crypto.Hkdf]
+  moreLinkObjs := #[native, tls, verify, aead, loop]
   needs := #[`@/liveScript]
 
 /-- SQLite's amalgamation as released, vendored in `native/sqlite/` (`TRUSTED.md`), with no

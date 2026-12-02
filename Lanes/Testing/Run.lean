@@ -51,8 +51,6 @@ def Status.ofVerdict : Check.Verdict → Status
 /-- What a test may need that is not here. -/
 inductive Need where
   | postgres | postgresTls | postgresPrepared | psql | openssl | go | python | network | redis
-  /-- A key to Anthropic's API, in `ANTHROPIC_API_KEY`. -/
-  | anthropic
   /-- An application's own, which its `report` names in `own`. -/
   | own (name : String)
   deriving DecidableEq, Repr
@@ -60,14 +58,13 @@ inductive Need where
 namespace Need
 
 def all : List Need :=
-  [.postgres, .postgresTls, .postgresPrepared, .psql, .openssl, .go, .python, .network, .redis,
-    .anthropic]
+  [.postgres, .postgresTls, .postgresPrepared, .psql, .openssl, .go, .python, .network, .redis]
 
 def label : Need → String
   | .postgres => "postgres" | .postgresTls => "postgres-tls"
   | .postgresPrepared => "postgres-prepared" | .psql => "psql" | .openssl => "openssl"
   | .go => "go" | .python => "python" | .network => "network" | .redis => "redis"
-  | .anthropic => "anthropic" | .own name => name
+  | .own name => name
 
 /-- `LANES_REQUIRE`, names separated by commas, as the needs a run must not skip a test for and
 the names that are none. `all` is every need. -/

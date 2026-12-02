@@ -88,8 +88,6 @@ jobs:
         run: lake exe check --large
       - name: The object store and multipart models, and POST forms, against moto
         run: oracles/moto/run.sh --record
-      - name: The Stripe client against stripe-mock
-        run: oracles/stripe/run.sh --record
       - name: The Redis models against redis-server, and against Valkey where it is installed
         run: |
           oracles/redis/run.sh --record
@@ -101,7 +99,6 @@ jobs:
           path: |
             oracles/moto/*.jsonl
             oracles/postgres/*.jsonl
-            oracles/stripe/stripe-mock.jsonl
 
   postgres:
     needs: runner

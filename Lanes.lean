@@ -32,18 +32,12 @@ public import Lanes.Data.Enum
 public import Lanes.Data.Fifo
 public import Lanes.Data.Sample
 public import Lanes.Data.Secret
-public import Lanes.Lib.Compress.Checksum
-public import Lanes.Lib.Compress.Deflate
-public import Lanes.Lib.Compress.Gzip
-public import Lanes.Lib.Compress.Inflate
 public import Lanes.Db.Basic
 public import Lanes.Db.Columns
 public import Lanes.Db.Contract
 public import Lanes.Db.Counts
-public import Lanes.Db.HotRows
 public import Lanes.Db.Ids
 public import Lanes.Db.Jobs
-public import Lanes.Db.Leases
 public import Lanes.Db.Live
 public import Lanes.Db.Footprint
 public import Lanes.Db.Version
@@ -74,9 +68,6 @@ public import Lanes.Lib.Crypto.Verify
 public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Encoding.Digits
 public import Lanes.Lib.Encoding.Json
-public import Lanes.Lib.Encoding.Pem
-public import Lanes.Lib.Encoding.Protobuf
-public import Lanes.Lib.File
 public import Lanes.Lib.Log
 public import Lanes.Lib.Metrics
 public import Lanes.Lib.Net.Channel
@@ -94,26 +85,18 @@ public import Lanes.Lib.RateLimit
 public import Lanes.Lib.RateLimit.Table
 public import Lanes.Lib.Time.Civil
 public import Lanes.Lib.Time.Format
-public import Lanes.Lib.Trace.Context
 public import Lanes.Outside.Basic
 public import Lanes.Outside.Cache
 public import Lanes.Outside.PubSub
 public import Lanes.Outside.Clock
 public import Lanes.Outside.Effects.Basic
-public import Lanes.Outside.Effects.Email
 public import Lanes.Outside.Environment
 public import Lanes.Outside.Events
-public import Lanes.Outside.FileSystem
-public import Lanes.Outside.FileSystem.Log
 public import Lanes.Outside.IO.Clock
 public import Lanes.Outside.IO.Environment
-public import Lanes.Outside.IO.FileSystem
 public import Lanes.Outside.Idempotent
 public import Lanes.Outside.ObjectStore
-public import Lanes.Outside.Queue
 public import Lanes.Outside.Rpc
-public import Lanes.Outside.Store.Basic
-public import Lanes.Outside.Throttle
 public import Lanes.Proof.Deed
 public import Lanes.Proof.Equiv
 public import Lanes.Proof.Ghost
@@ -149,10 +132,8 @@ public import Lanes.Web.Html.Syntax
 public import Lanes.Web.Http.Admit
 public import Lanes.Web.Http.Direct
 public import Lanes.Web.Http.Basic
-public import Lanes.Web.Http.Compress
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.Cookie
-public import Lanes.Web.Http.FileType
 public import Lanes.Web.Http.Front
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Loopback
@@ -160,13 +141,10 @@ public import Lanes.Web.Http.MediaType
 public import Lanes.Web.Http.Multipart
 public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Ops
-public import Lanes.Web.Http.Trace
 public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.Route
-public import Lanes.Web.Http.SharedCache
 public import Lanes.Web.Http.Shutdown
 public import Lanes.Web.Http.SigV4
-public import Lanes.Web.Http.Sniff
 public import Lanes.Web.Http.Sse
 public import Lanes.Web.Http.Stream
 public import Lanes.Web.Http.Streaming
@@ -179,26 +157,18 @@ public import Lanes.Web.IO.Actors
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Ops
-public import Lanes.Web.IO.Otel
 public import Lanes.Web.IO.ServerConfig
 public import Lanes.Web.IO.SignIn
 public import Lanes.Web.IO.SigV4
 public import Lanes.Web.IO.Store
-public import Lanes.Web.IO.HotRows
 public import Lanes.Web.IO.Memory
 public import Lanes.Lib.Net.IO.Hint
-public import Lanes.Lib.Otlp.Basic
-public import Lanes.Lib.Otlp.Batch
-public import Lanes.Lib.Otlp.Logs
-public import Lanes.Lib.Otlp.Metrics
-public import Lanes.Lib.Otlp.Trace
 public import Lanes.Web.IO.Sequencer
 public import Lanes.Web.Store
 
 /-!
 The Lanes API: everything an application's executable code needs, and the tools its proofs use.
-It imports only `Std`, so binaries stay small. It leaves out the services (`Lanes.Services`) and
-CBOR (`Lanes.Lib.Encoding.Cbor`): an application imports the ones it uses, such as
-`Lanes.Services.Postgres`. The framework's own
+It imports only `Std`, so binaries stay small. It leaves out the services (`Lanes.Services`): an
+application imports the ones it uses, such as `Lanes.Services.Postgres`. The framework's own
 soundness theorems are `Lanes.Proofs`, and the proof layer is `Lanes.Semantics`.
 -/

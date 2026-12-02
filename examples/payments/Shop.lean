@@ -3,13 +3,13 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Lanes.Services.Stripe
+import Shop.Stripe
 
 /-!
 # A shop that charges each order once
 
 The shop keeps its orders in PostgreSQL through the typed store (`Lanes/Db/`), and charges each
-through a payment service (`Lanes.Payments`) from an outbox (`Lanes/Db/Jobs.lean`):
+through a payment service (`Shop/Stripe.lean`) from an outbox (`Lanes/Db/Jobs.lean`):
 
 - **Placing an order** is one transaction under the customer's idempotency key
   (`Keys.once`): it adds the order and, in the same transaction, a charge to the outbox: the

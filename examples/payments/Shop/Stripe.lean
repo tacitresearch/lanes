@@ -2,50 +2,110 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-module
-
-public import Lanes
-public import Lanes.Services.Stripe.Payments
+import Lanes
 
 /-!
-# Making a payment at Stripe, and reading its webhooks
-
-`POST /v1/payment_intents` on `api.stripe.com`: a form of the amount, the currency, the payment
-method and the metadata, with the account's secret key as a bearer token and an idempotency key in
-`Idempotency-Key`, answered with a PaymentIntent or an error. The form is proved to read back as
-exactly the fields given (`call_form`), under the key given (`call_key`).
-
-What Stripe answered is an `Answer` (`interpret`): a PaymentIntent, in a `200` or in the error
-of a `402`, is a payment made, in its status; a `409` and an `idempotency_error` are a repeat
-refused, with no effect; any other `4xx` with Stripe's error object is `rejected`, with its
-status and Stripe's error code; every other answer is `uncertain`. A `rejected` says this
-request made no payment. An earlier attempt under the same key may have: a repeat is
-authenticated before its first answer is replayed, so after a payment made and a key rolled it
-gets a `401`. So an application does not take a job failed by a rejection for a payment not
-made. The payment model (`Lanes.Payments`) reads `rejected` and `uncertain` as `unknown`
-(`Answer.modelled`).
-
-The client makes a payment it can finish: confirmed at once, by a method Stripe charges with
-the customer absent. It does not read a PaymentIntent's `client_secret`, so it makes none for a
-browser to confirm.
-
-A payment made from an outbox is a job, and its idempotency key is the application's name, a
-colon and the key of the job's run (`jobKey`): one key for every attempt of a run, and no two
-runs' the same, of one application or of two (`jobKey_injective`). Stripe keeps a key for 24 hours, so an
-attempt is sent only within `key_ms` of the making of its job's work (`sendable`): a job whose
-answer was lost and whose worker was down for a day is failed, not paid twice.
-
-A webhook is taken only with a `Stripe-Signature` that signs its body with the endpoint's secret,
-at a time no more than a tolerance ago (`verified`), and read only when it is one of the events
-the model has, about a PaymentIntent in the status the event names (`event?`,
-`event?_reported`).
+Example-local Stripe PaymentIntents client, webhook verifier, and abstract payment lifecycle
+model for the `payments` example. Demonstrates building a verified, idempotent vendor integration
+directly on top of `Lanes.Http.Client`, `Lanes.Db.Jobs`, `Lanes.Hmac`, and `Lanes.Outside.Effects`.
 -/
 
-@[expose] public section
+open Lanes
 
-namespace Lanes.Stripe
+namespace Shop.Payments
 
-open Lanes.Http Lanes.Payments
+open Effects
+
+/-- Stripe's `status` of a PaymentIntent, without `requires_capture` (capture is not modelled:
+a payment is captured when it succeeds). -/
+lanes_data inductive Status where
+  | requiresPaymentMethod
+  | requiresConfirmation
+  | requiresAction
+  | processing
+  | succeeded
+  | canceled
+  deriving DecidableEq, Repr, Hashable, Enum
+
+namespace Status
+
+def next : Status → Status → Bool
+  | .requiresPaymentMethod, .requiresConfirmation | .requiresPaymentMethod, .requiresAction
+  | .requiresPaymentMethod, .processing | .requiresPaymentMethod, .succeeded
+  | .requiresPaymentMethod, .canceled => true
+  | .requiresConfirmation, .requiresPaymentMethod | .requiresConfirmation, .requiresAction
+  | .requiresConfirmation, .processing | .requiresConfirmation, .succeeded
+  | .requiresConfirmation, .canceled => true
+  | .requiresAction, .requiresPaymentMethod | .requiresAction, .processing
+  | .requiresAction, .succeeded | .requiresAction, .canceled => true
+  | .processing, .requiresPaymentMethod | .processing, .succeeded => true
+  | _, _ => false
+
+/-- No status is final but `succeeded` and `canceled`. A payment that fails goes back to
+`requiresPaymentMethod`, and the event says so (`payment_intent.payment_failed`). -/
+def phase : Status → Phase
+  | .requiresPaymentMethod | .requiresConfirmation => .created
+  | .requiresAction | .processing => .pending
+  | .succeeded => .succeeded
+  | .canceled => .canceled
+
+/-- The webhook sent when a payment enters a status, if any. -/
+def event : Status → Option String
+  | .requiresPaymentMethod => some "payment_intent.payment_failed"
+  | .requiresConfirmation => none
+  | .requiresAction => some "payment_intent.requires_action"
+  | .processing => some "payment_intent.processing"
+  | .succeeded => some "payment_intent.succeeded"
+  | .canceled => some "payment_intent.canceled"
+
+/-- Stripe's name for the status, in a PaymentIntent's `status`. -/
+def wire : Status → String
+  | .requiresPaymentMethod => "requires_payment_method"
+  | .requiresConfirmation => "requires_confirmation"
+  | .requiresAction => "requires_action"
+  | .processing => "processing"
+  | .succeeded => "succeeded"
+  | .canceled => "canceled"
+
+def ofWire? (s : String) : Option Status := (Enum.all (α := Status)).find? (wire · == s)
+
+theorem ofWire?_wire (st : Status) : ofWire? (wire st) = some st := by cases st <;> decide
+
+end Status
+
+/-- A payment just made may be in any status but `canceled`: declined (`requiresPaymentMethod`),
+not yet confirmed, waiting for the customer, processing or already succeeded. -/
+def lifecycle : Lifecycle Status where
+  first st := st != .canceled
+  next := Status.next
+  phase := Status.phase
+  reported st := (Status.event st).isSome
+
+theorem final : lifecycle.Final := by
+  intro a b h
+  cases a <;> cases b <;> simp_all [lifecycle, Status.next, Status.phase, Phase.final]
+
+/-- A payment that succeeded stays so. -/
+theorem succeeded_terminal : lifecycle.Terminal .succeeded := by
+  intro x
+  cases x <;> rfl
+
+abbrev Answer (R : Type) : Type := Effects.Answer R Status
+
+abbrev Webhook (R P : Type) : Type := Report R Status P
+
+variable {σ : Signature} {K R P : Type} [DecidableEq K] [DecidableEq R] [DecidableEq P]
+
+/-- What a payment service may do, its webhooks each delivered at most `maxDeliveries` times. -/
+def outside (port : Rpc.Port σ (Idempotent.Keyed K P) (Answer R) (Webhook R P))
+    (maxDeliveries : Nat) : Outside σ (Rpc.State (Model K R Status P)) :=
+  Effects.outside port lifecycle maxDeliveries
+
+end Shop.Payments
+
+namespace Shop.Stripe
+
+open Lanes Lanes.Http Shop.Payments
 
 /-! ## The request -/
 
@@ -243,4 +303,31 @@ def event? (body : ByteArray) : Option Event :=
   (((String.fromUTF8? body).bind fun s => (Json.parse s).toOption).bind typed?).bind fun (type, e) =>
     if Status.event e.status = some type then some e else none
 
-end Lanes.Stripe
+end Shop.Stripe
+
+namespace Shop.Stripe
+
+open Lanes Lanes.Http Std.Async
+
+/-- Makes the payment `c` under `key`: what Stripe answered, or `none` when there is no answer
+by the deadline, and the payment may have been made. -/
+def exchange (a : Account) (key : String) (c : Create) (config : Client.Config := {}) :
+    Async (Option Answer) := do
+  return (← Client.exchange (call a key c) config).map interpret
+
+/-- An attempt of a job of an outbox (`Db.Worker.start`'s `perform`): the payment
+`render` makes of the job's work, under the run's key (`jobKey`), the same at every attempt of it,
+waiting for the attempt's deadline or the client's timeout, whichever is shorter. Nothing is
+sent, and the answer is `none`, once the wall clock is `key_ms` past `made_ms` of the work
+(`sendable`). -/
+def perform {W : Type} (render : W → Create) (made_ms : W → Nat) (a : Account) (name : Name)
+    (key_ms : Fin keyLifetime_ms) (config : Client.Config := {}) :
+    Db.Jobs.Run → Nat → W → Async (Option Answer) :=
+  fun run deadline_ms work => do
+    let now ← Std.Time.Timestamp.now
+    if sendable key_ms (made_ms work) now.toMillisecondsSinceUnixEpoch.toInt.toNat then
+      exchange a (jobKey name run) (render work)
+        { config with timeout_ms := min config.timeout_ms deadline_ms }
+    else return none
+
+end Shop.Stripe

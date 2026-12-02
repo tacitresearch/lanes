@@ -3,7 +3,7 @@
 A shop that charges each order once. An order is a row, placed under the customer's
 idempotency key. Its charge is a job of the order's id, written in the same transaction, and the
 worker beside the application (`Lanes/Db/Worker.lean`) makes it at Stripe
-(`Lanes/Services/Stripe/`) under the job's run as the idempotency key. An order is paid when
+(`examples/payments/Shop/Stripe.lean`) under the job's run as the idempotency key. An order is paid when
 Stripe's webhook says its payment succeeded.
 
 ```bash

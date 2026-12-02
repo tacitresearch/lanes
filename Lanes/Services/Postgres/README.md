@@ -5,8 +5,8 @@ Status: **checked: model plus oracle**.
 - **Client**: the frontend/backend protocol 3.0 in Lean.
   Pure: the messages (`Message.lean`, `Bytes.lean`), the connection (`Conn.lean`), SCRAM
   (`Scram.lean`), libpq's connection strings, URIs and service file (`ConnInfo.lean`), libpq's
-  settings, which source wins and what the client refuses (`Settings.lean`), the
-  key-value store's SQL (`Table.lean`) and the typed store's (`Sql.lean`). IO, which only
+  settings, which source wins and what the client refuses (`Settings.lean`), and the typed store's
+  SQL (`Sql.lean`). IO, which only
   performs: `IO/Client.lean`, `IO/Pool.lean` (over the core's pool policy, `Lanes/Lib/Pool.lean`),
   the listener on a session outside the pool `IO/Listen.lean` (when it probes its session, `Probe.lean`), the typed store's driver `IO/Db.lean` (with
   `prepare`: the migrations not yet run, once each, then the declared tables compared with the
@@ -15,11 +15,8 @@ Status: **checked: model plus oracle**.
   application's `main` chooses (`Http.WebStore`, `Lanes/Web/Store.lean`). Its `start` runs
   `prepare` and gives the program's calls on tasks; its `loops` gives them on a core's loop
   (`Driver.backend`) where PostgreSQL is in the clear at one address.
-- **Model**: two shapes of the core. The key-value store, `Lanes/Outside/Store/Basic.lean`, for
-  `Postgres.Store.handler`; and the typed store, `Lanes/Db/Model.lean`, for
-  `Postgres.Database`. An application keeps its state in the typed store, one pure
-  transaction per request (`AGENTS.md`, rule 3.10); the key-value store's transactions span
-  several outputs of an actor, and it is kept as the shape's client and oracle.
+- **Model**: the typed store, `Lanes/Db/Model.lean`, for `Postgres.Database`. An application keeps
+  its state in the typed store, one pure transaction per request (`AGENTS.md`, rule 3.10).
 - **Oracle**: PostgreSQL itself. `oracles/postgres/run.sh` starts a PostgreSQL of its own and
   compares the models with it: every operation on every column type one call at a time,
   transactions open at once in chosen interleavings, and calls whose connection is lost

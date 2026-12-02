@@ -3,7 +3,6 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Postgres.Conn
-import Lanes.Services.Postgres.Table
 import Lanes.Lib.Crypto.Certificate
 import Tests.Live
 
@@ -182,49 +181,7 @@ def vectorTests : List (String × Bool) :=
               && Scram.verify signature "v=RwppMGddhz/J0lFYaRReBjXcQeNUFP5Qc76Lo5Exrig="
               && final' == "c=eSws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=FoqiHTtQEDE8lz1CdaEe3tK4mS+iMDTl77SPyDS53DY="
               && Scram.verify signature' "v=dI4KpiQJwBr1+V+K6U1dA6l6I4I9DUNXWND4pcpRU3U="
-          | _, _ => false)),
-    ("postgres: a table's operations are sent as their SQL",
-      let t : Table := { name := "t" }
-      t.request .serializable .begin == .begin .serializable
-        && t.request .readCommitted .begin == .begin .readCommitted
-        && t.request .serializable (.read 3) == .statement { sql := "SELECT value FROM t WHERE key = $1", params := [some "3"] }
-        && t.request .serializable .scan == .statement { sql := "SELECT key, value FROM t ORDER BY key" }
-        && t.request .serializable (.insert 3 "x") == .statement { sql := "INSERT INTO t (key, value) VALUES ($1, $2)", params := [some "3", some "x"] }
-        && t.request .serializable (.append "x") == .statement { sql := "INSERT INTO t (value) VALUES ($1) RETURNING key", params := [some "x"] }
-        && t.request .serializable (.delete 3) == .statement { sql := "DELETE FROM t WHERE key = $1", params := [some "3"] }
-        && (match t.request .serializable (.write 3 "x") with
-            | .statement st => st.params == [some "3", some "x"] && (st.sql.splitOn "ON CONFLICT").length == 2
-            | _ => false)
-        && t.request .serializable .commit == .commit && t.request .serializable .rollback == .rollback
-        && t.create.sql.startsWith "CREATE TABLE IF NOT EXISTS t "),
-    ("postgres: what a reply to a table's operation means",
-      let rows (r : List (List (Option String))) : Reply := .rows { rows := r }
-      Table.answer (.read 1) (rows []) == .value none
-        && Table.answer (.read 1) (rows [[some "x"]]) == .value (some "x")
-        && Table.answer (.read 1) (rows [[some "x"], [some "y"]]) == .failed
-        && Table.answer .scan (rows [[some "1", some "a"], [some "2", some "b"]]) == .rows [(1, "a"), (2, "b")]
-        && Table.answer .scan (rows [[some "one", some "a"]]) == .failed
-        && Table.answer (.append "a") (rows [[some "9"]]) == .key 9
-        && Table.answer (.insert 1 "a") (.error []) == .failed
-        && Table.answer .commit .committed == .committed && Table.answer .commit .rolledBack == .failed
-        && Table.answer .commit .unknown == .unknown && Table.answer .rollback .rolledBack == .ok
-        && Table.answer .begin (rows []) == .ok && Table.answer (.write 1 "a") (.refused .busy) == .failed
-        && Table.answer (.read 1) (rows [[none]]) == .failed && Table.answer (.read 1) (rows [[]]) == .failed
-        && Table.answer (.read 1) (rows [[some "x", some "y"]]) == .failed
-        && Table.answer (.append "a") (rows []) == .failed && Table.answer (.append "a") (rows [[none]]) == .failed
-        && Table.answer (.append "a") (rows [[]]) == .failed
-        && Table.answer (.append "a") (rows [[some "9", some "x"]]) == .failed
-        && Table.answer (.append "a") (rows [[some "9"], [some "10"]]) == .failed
-        && Table.answer (.append "a") (rows [[some "nine"]]) == .failed
-        && Table.answer .commit (rows []) == .failed && Table.answer .commit (.stale []) == .failed
-        && Table.answer .rollback (rows []) == .ok && Table.answer .rollback .committed == .ok
-        && Table.answer .rollback (.stale []) == .ok
-        && ([.begin, .read 1, .scan, .write 1 "a", .insert 1 "a", .delete 1, .append "a"] : List (Store.Op Nat String)).all
-          (fun op => [Reply.committed, .rolledBack, .stale []].all (Table.answer op · == .failed))
-        && scanRows [[some "1", none]] == none),
-    ("postgres: a transaction is over after commit, rollback, a failure or no answer",
-      Table.over .commit .committed && Table.over .rollback .ok && Table.over (.read 1) .failed
-        && Table.over (.read 1) .unknown && !Table.over (.read 1) (.value none) && !Table.over .begin .ok) ]
+          | _, _ => false)) ]
 
 /-- What a ready connection answers a statement whose reply is `rows`, each a row of one value,
 and whether it is then ready for the next request. -/

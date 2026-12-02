@@ -3,33 +3,50 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Lanes.Services.Stripe
 
 /-!
 The models of external systems (`Lanes/Outside/`), checked beside a payer that pays each order
 with a call under the order's key and retries once after `unknown`. Every answer, timeout,
 refusal, late, repeated and stale webhook the payment model allows is explored, with crashes;
 paying again without the key is caught. Recorded runs, written as a real service would give
-them, are tested against the payment and email models with `Outside.allows`.
+them, are tested against the payment model with `Outside.allows`.
 -/
 
 namespace Tests.Outside
 
 open Lanes
 
-abbrev Keyed := Idempotent.Keyed Nat Nat
+lanes_data inductive Status where
+  | processing
+  | succeeded
+  | canceled
+  deriving DecidableEq, Repr, Hashable, Enum
 
-abbrev Hook := Payments.Webhook Nat Nat
+abbrev PayAnswer := Effects.Answer Nat Status
+abbrev Hook := Effects.Report Nat Status Nat
+
+def paySpec : Effects.Lifecycle Status where
+  first st := st != .canceled
+  next
+    | .processing, .succeeded | .processing, .canceled => true
+    | _, _ => false
+  phase
+    | .processing => .pending
+    | .succeeded => .succeeded
+    | .canceled => .canceled
+  reported _ := true
+
+abbrev Keyed := Idempotent.Keyed Nat Nat
 
 inductive In where
   | pay (order : Nat)
-  | reply (call : Nat) (reply : Rpc.Reply (Payments.Answer Nat))
+  | reply (call : Nat) (reply : Rpc.Reply PayAnswer)
   | hook (e : Hook)
   deriving DecidableEq, Repr, Hashable
 
 inductive Out where
   | call (c : Rpc.Call Keyed)
-  | told (order : Nat) (status : Payments.Status)
+  | told (order : Nat) (status : Status)
   deriving DecidableEq, Repr, Hashable
 
 abbrev paySig : Signature where
@@ -71,7 +88,7 @@ abbrev payer (keyed : Bool) : System paySig where
 instance : paySig.Inspect := {}
 instance (keyed : Bool) : (payer keyed).Inspect := {}
 
-def port : Rpc.Port paySig Keyed (Payments.Answer Nat) Hook where
+def port : Rpc.Port paySig Keyed PayAnswer Hook where
   called
     | .call c => some c
     | .told .. => none
@@ -102,13 +119,15 @@ def customer (orders : List Nat) : Outside paySig Told where
     | .told _ .processing => { d with stale := d.stale || d.succeeded }
     | _ => d
 
-abbrev Model := Rpc.State (Effects.Model Nat Nat Payments.Status Nat)
+abbrev Model := Rpc.State (Effects.Model Nat Nat Status Nat)
 
-def world (orders : List Nat) := (customer orders).both (Payments.outside port 2) (· matches .pay _)
+def payOutside (maxDeliveries : Nat) := Effects.outside port paySpec maxDeliveries
+
+def world (orders : List Nat) := (customer orders).both (payOutside 2) (· matches .pay _)
 
 abbrev PayWorld (keyed : Bool) := World (payer keyed) (Told × Model)
 
-def statuses : List Payments.Status := [.processing, .succeeded]
+def statuses : List Status := [.processing, .succeeded]
 
 def samples (d : Told × Model) : List In :=
   let model := d.2.server
@@ -150,13 +169,13 @@ def check (keyed : Bool) (orders : List Nat) (maxCrashes : Nat := 0) :=
       .sometimes "a stale webhook comes after the payment succeeded" (·.driver.1.stale) ]
     { maxStates := 400000 }
 
-/-! Recorded runs: what a service may send, checked against the models. -/
+/-! Recorded runs: what a service may send, checked against the model. -/
 
 def outPay (id : Nat) (key : Option Nat) : Event paySig := .output (.call ⟨id, 1000, ⟨key, 0⟩⟩)
 
-def inReply (id : Nat) (r : Rpc.Reply (Payments.Answer Nat)) : Event paySig := .input (.reply id r)
+def inReply (id : Nat) (r : Rpc.Reply PayAnswer) : Event paySig := .input (.reply id r)
 
-def inHook (st : Payments.Status) (intent : Nat := 7) : Event paySig := .input (.hook ⟨intent, st, 0⟩)
+def inHook (st : Status) (intent : Nat := 7) : Event paySig := .input (.hook ⟨intent, st, 0⟩)
 
 /-- A timeout, a retry under the same key answered with the payment its webhook named first, a
 webhook repeated and one about an earlier status after a later one. -/
@@ -165,42 +184,7 @@ def recorded : List (Event paySig) :=
     inReply 1 (.answer (.made 7 .processing)), inHook .succeeded, inHook .processing,
     inHook .succeeded]
 
-def model := Payments.outside port 2
-
-inductive MailIn where
-  | reply (call : Nat) (reply : Rpc.Reply (Email.Answer Nat))
-  | hook (e : Email.Webhook Nat Nat)
-  deriving DecidableEq
-
-abbrev mailSig : Signature where
-  Id := Unit
-  Msg _ := MailIn
-  In := MailIn
-  Out := Rpc.Call Keyed
-
-def mailPort : Rpc.Port mailSig Keyed (Email.Answer Nat) (Email.Webhook Nat Nat) where
-  called c := some c
-  replied
-    | .reply id r => some (id, r)
-    | .hook _ => none
-  notified
-    | .hook e => some e
-    | .reply .. => none
-
-def mail := Email.outside mailPort 2
-
-def send (id : Nat) (key : Option Nat := some 3) : Event mailSig := .output ⟨id, 1000, ⟨key, 3⟩⟩
-
-def mailHook (st : Email.Status) : Event mailSig := .input (.hook ⟨5, st, 3⟩)
-
-/-- A send that timed out, sent again under its key, accepted, then sent on and delivered,
-the delivery reported twice. -/
-def mailRecorded : List (Event mailSig) :=
-  [send 0, .input (.reply 0 .unknown), send 1, .input (.reply 1 (.answer (.made 5 .accepted))),
-    mailHook .sent, mailHook .delivered, mailHook .delivered]
-
-def slotsAfter (events : List (Event mailSig)) : Option Nat :=
-  (mail.after events).map (·.server.slots.length)
+def model := payOutside 2
 
 def tests : List (String × Bool) :=
   let keyed := check true [0]
@@ -225,16 +209,6 @@ def tests : List (String × Bool) :=
     ("payments model: a canceled webhook after success is not",
       !model.allows (recorded ++ [inHook .canceled])),
     ("payments model: a webhook for a payment nobody asked for is not",
-      !model.allows [inHook .succeeded]),
-    ("email model: a recorded run with a timeout, a resend and a repeated webhook is allowed",
-      mail.allows mailRecorded),
-    ("email model: a resend under the key is one message, without it two",
-      slotsAfter [send 0, send 1] == some 1 && slotsAfter [send 0 none, send 1 none] == some 2),
-    ("email model: a bounce after delivery is not allowed",
-      !mail.allows (mailRecorded ++ [mailHook .bounced])),
-    ("email model: a message rejected at once may be reported rejected, not delivered",
-      mail.allows [send 0, .input (.reply 0 (.answer (.made 5 .rejected))), mailHook .rejected]
-        && !mail.allows [send 0, .input (.reply 0 (.answer (.made 5 .rejected))),
-          mailHook .delivered]) ]
+      !model.allows [inHook .succeeded]) ]
 
 end Tests.Outside

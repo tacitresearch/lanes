@@ -14,13 +14,11 @@ README that names its client, its model and its oracle, and says which of two it
 
 | Service | What it is | Status |
 | --- | --- | --- |
-| `Lanes/Services/Anthropic/` | Anthropic's Messages API: a request streamed, its reply, when to try again | the types and stream checked by oracles; the model checked only against a fake (no key in CI) |
 | `Lanes/Services/Postgres/` | PostgreSQL's client, and the typed store's driver | checked: model plus oracle |
 | `Lanes/Services/S3/` | S3, for any S3-compatible store: calls, multipart and browser uploads, and the credentials they are signed with on AWS | checked: model plus oracle; the role's credentials client only |
 | `Lanes/Services/Oidc/` | Sign-in presets: Google and GitHub | client only |
 | `Lanes/Services/Redis/` | Redis and Valkey: a cache, counters, pub/sub and rate limits | checked: model plus oracle |
 | `Lanes/Services/Sqlite/` | SQLite, in a file or in memory: its binding, the typed store's SQL and the store | checked: model plus oracle |
-| `Lanes/Services/Stripe/` | Stripe: a PaymentIntent made under an idempotency key, and its webhooks | the client checked by oracles; the model has no recorded run (issue #411) |
 
 The rules:
 
@@ -30,12 +28,11 @@ The rules:
   (`import Lanes.Services.Postgres`), and Lake builds only the modules a program imports, so a
   service it does not use costs it nothing. `import Lanes.Services` imports every service with
   its soundness theorems, but a service with C of its own.
-- A protocol (HTTP, Signature Version 4, OAuth and OpenID Connect) and a shape (a store, a queue,
-  a lifecycle) are core. What only one vendor does (S3's multipart uploads, Stripe's statuses) is
-  the vendor's service.
-- A service's fake for tests is in its folder (`Lanes/Services/S3/Testing.lean`,
-  `Lanes/Services/Stripe/Testing.lean`), and its tests are in `Tests/` (`Tests/Oidc/`,
-  `Tests/S3.lean`, `Tests/Stripe.lean`, `Tests/Anthropic.lean`).
+- A protocol (HTTP, Signature Version 4, OAuth and OpenID Connect) and a shape (a store, a
+  lifecycle) are core. Universal infrastructure protocols (Postgres, SQLite, S3, Redis, OIDC)
+  live here; fast-changing SaaS vendor REST APIs belong in userland or separate packages.
+- A service's fake for tests is in its folder (`Lanes/Services/S3/Testing.lean`), and its tests
+  are in `Tests/` (`Tests/Oidc/`, `Tests/S3.lean`).
 - A service that brings C of its own is a Lake library of its own in this package, which links
   the C, so that only a program importing the service compiles and links it (`LanesSqlite` in
   `lakefile.lean`). `import Lanes.Services` leaves such a service out.
