@@ -40,9 +40,11 @@ def wait (h : Hint) (timeout_ms : Nat) : Async Bool := do
   if ← h.hinted.get then p.resolve ()
   let came ← Lanes.Async.within timeout_ms (resolved p)
   h.waiter.set none
-  -- A hint that comes after the time is dropped: whoever waited reads what changed next.
-  h.hinted.set false
-  return came.isSome
+  if came.isSome then
+    h.hinted.set false
+    return true
+  else
+    h.hinted.modifyGet fun x => (x, false)
 
 end Hint
 

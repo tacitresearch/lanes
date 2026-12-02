@@ -104,7 +104,7 @@ def readCredentials (body : String) : Except String (Refresh.Held SigV4.Credenti
     unless code == "Success" do throw s!"the metadata service says {code}"
   let id ← j.getObjValAs? String "AccessKeyId"
   let secret ← j.getObjValAs? String "SecretAccessKey"
-  let token ← j.getObjValAs? String "Token"
+  let token := (j.getObjValAs? String "Token").toOption.getD ""
   let expiration ← j.getObjValAs? String "Expiration"
   let some expires_ms := millis? expiration | throw "an expiration that is not RFC 3339"
   if id.isEmpty || secret.isEmpty then throw "empty credentials"

@@ -354,7 +354,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### TLS
 
 `native/tls.c`, 323 lines\
-`Lanes/Lib/Net/IO/Tls.lean`, 189 lines
+`Lanes/Lib/Net/IO/Tls.lean`, 205 lines
 
 - **Does:** The C binds OpenSSL's TLS. A session does no IO: it is fed the bytes that arrived
   and gives the bytes to send.
@@ -462,7 +462,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 397 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 398 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -572,8 +572,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The typed store's driver
 
 `Lanes/Services/Postgres/IO/Db.lean`, 309 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 610 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 143 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 612 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 147 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
@@ -788,7 +788,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite's binding
 
-`native/sqlite.c`, 229 lines\
+`native/sqlite.c`, 241 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
 `Lanes/Services/Sqlite/IO/Session.lean`, 61 lines
 
@@ -815,7 +815,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 386 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 398 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`Tests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,
@@ -858,7 +858,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### A hint to wake one waiter
 
-`Lanes/Lib/Net/IO/Hint.lean`, 49 lines
+`Lanes/Lib/Net/IO/Hint.lean`, 51 lines
 
 - **Does:** The store in memory's `written` and PostgreSQL's listener give a hint, and one waiter,
   such as a sequencer (`Lanes/Web/IO/Sequencer.lean`), waits for it or for its time.

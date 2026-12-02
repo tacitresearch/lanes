@@ -91,7 +91,19 @@ LEAN_EXPORT lean_obj_res lanes_sqlite_prepare(b_lean_obj_arg conn, b_lean_obj_ar
     }
     sqlite3_mutex_leave(sqlite3_db_mutex(db));
     if (stmt == NULL) return lean_io_result_mk_ok(lanes_sqlite_failure(SQLITE_MISUSE, "no statement"));
-    while (tail && (*tail == ' ' || *tail == '\n' || *tail == '\t' || *tail == '\r' || *tail == ';')) tail++;
+    while (tail) {
+        while (*tail == ' ' || *tail == '\n' || *tail == '\t' || *tail == '\r' || *tail == ';') tail++;
+        if (tail[0] == '-' && tail[1] == '-') {
+            tail += 2;
+            while (*tail != '\0' && *tail != '\n') tail++;
+        } else if (tail[0] == '/' && tail[1] == '*') {
+            tail += 2;
+            while (*tail != '\0' && !(tail[0] == '*' && tail[1] == '/')) tail++;
+            if (tail[0] == '*' && tail[1] == '/') tail += 2;
+        } else {
+            break;
+        }
+    }
     if (tail && *tail != '\0') {
         sqlite3_finalize(stmt);
         return lean_io_result_mk_ok(lanes_sqlite_failure(SQLITE_MISUSE, "more than one statement"));
