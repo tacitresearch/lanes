@@ -596,7 +596,7 @@ def identityHeaders : List String :=
     "x-lanes-identity-email-verified", "x-lanes-identity-name"]
 
 def strip (r : Request) : Request :=
-  { r with headers := r.headers.filter (·.1 ∉ identityHeaders) }
+  { r with headers := r.headers.filter fun h => h.1.toLower ∉ identityHeaders }
 
 /-- The request with the identity, without its query, which held the code. -/
 def withIdentity (r : Request) (id : Identity) : Request :=
@@ -615,11 +615,16 @@ def identity? (r : Request) : Option Identity := do
            emailVerified := verified == "true"
            name := (r.header? "x-lanes-identity-name").bind DisplayName.of? }
 
+private theorem identityHeaders_lower : ∀ name ∈ identityHeaders, name.toLower = name := by
+  intro name h
+  simp only [identityHeaders, List.mem_cons, List.not_mem_nil, or_false] at h
+  rcases h with rfl | rfl | rfl | rfl | rfl <;> (apply String.ext; simp [String.toLower])
+
 private theorem find?_strip (r : Request) {name : String} (h : name ∈ identityHeaders) :
     (strip r).headers.find? (·.1 == name) = none := by
   simp only [strip, List.find?_eq_none, List.mem_filter, beq_iff_eq, decide_eq_true_eq]
   intro x hx heq
-  exact hx.2 (heq ▸ h)
+  exact hx.2 (by rw [heq, identityHeaders_lower name h]; exact h)
 
 theorem identity?_strip (r : Request) : identity? (strip r) = none := by
   simp [identity?, Request.header?, find?_strip r (name := "x-lanes-identity-issuer")

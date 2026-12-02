@@ -14,6 +14,7 @@ public import Lanes.Web.IO.ServerConfig
 public import Lanes.Web.Http.View
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Shutdown
+public import Lanes.Web.Auth.OAuth
 public import Lanes.Db.Version
 
 /-!
@@ -599,6 +600,7 @@ def step (core : Core σ up) (socket : UInt32) (line : Line) (event : Conn.Event
       front { request with arrived_ms := ← core.wall_ms.get } fun response =>
         core.todo (.answer who response)
     | .enter seq kind request =>
+      let request := OAuth.strip request
       let who : Who := { socket, use, seq, kind }
       let answered ← match kind, core.config.pulled with
         | .pull _, some ask => ask request
@@ -825,6 +827,7 @@ def offload {β : Type} (core : Core σ up) : IO β → (Offload.Told β → Bas
 says of what its work was told. -/
 def submit (core : Core σ up) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO Unit :=
+  let request := OAuth.strip request
   match core.arriving with
   | none => core.todo (.arrive request answer)
   | some work =>
