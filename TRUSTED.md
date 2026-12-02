@@ -157,7 +157,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 `Lanes/Web/IO/ServerConfig.lean`, 134 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 345 lines
+`native/loop.c`, 362 lines
 
 - **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
@@ -353,7 +353,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### TLS
 
-`native/tls.c`, 321 lines\
+`native/tls.c`, 323 lines\
 `Lanes/Lib/Net/IO/Tls.lean`, 189 lines
 
 - **Does:** The C binds OpenSSL's TLS. A session does no IO: it is fed the bytes that arrived
@@ -911,7 +911,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The C
 
-`native/lanes.c`, 216 lines\
+`native/lanes.c`, 217 lines\
 `Lanes/Lib/Crypto/Native.lean`, 82 lines\
 `Lanes/Runtime/IO/Park.lean`, 61 lines
 

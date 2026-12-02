@@ -402,7 +402,14 @@ def haltedCore : IO (List (String × Bool)) := do
     ("cores: a core that has seen the stop closes a connection it finds in its pipe",
       result.toOption == some (true, true)) ]
 
+def loopEventBounds : List (String × Bool) :=
+  [ ("loop: Loop.event returns 0 when index is out of bounds and reads valid 8-byte slots",
+      Loop.event ByteArray.empty 0 == 0
+        && Loop.event (ByteArray.mk (Array.replicate 7 0xff)) 0 == 0
+        && Loop.event (ByteArray.mk (Array.replicate 8 0xff)) 1 == 0
+        && Loop.event (ByteArray.mk (Array.replicate 8 0xff)) 0 != 0) ]
+
 def live : IO (List (String × Bool)) :=
-  return (← gated) ++ (← spread) ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← placed) ++ (← unstarted)
+  return loopEventBounds ++ (← gated) ++ (← spread) ++ (← arrival) ++ (← fullPipe) ++ (← stopPiped) ++ (← unaccepted) ++ (← haltedCore) ++ (← placed) ++ (← unstarted)
 
 end Tests.CoresLive

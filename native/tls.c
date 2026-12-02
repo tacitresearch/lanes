@@ -228,6 +228,7 @@ LEAN_EXPORT lean_obj_res lanes_tls_accept(b_lean_obj_arg identity) {
 LEAN_EXPORT lean_obj_res lanes_tls_feed(b_lean_obj_arg tls, b_lean_obj_arg bytes) {
     SSL *ssl = lean_get_external_data(tls);
     size_t size = lean_sarray_size(bytes);
+    ERR_clear_error();
     if (size > INT_MAX || (size != 0
             && BIO_write(SSL_get_rbio(ssl), lean_sarray_cptr(bytes), (int)size) != (int)size))
         return lanes_tls_error(ssl, "feed");
@@ -266,22 +267,23 @@ LEAN_EXPORT lean_obj_res lanes_tls_write(b_lean_obj_arg tls, b_lean_obj_arg byte
     return lanes_tls_unit();
 }
 
+static _Thread_local unsigned char lanes_tls_buf[65536];
+
 /* At most `max` bytes of what the peer sent, decrypted: none while it waits for more bytes
    and once the peer has closed. A server's session does its handshake here. */
 LEAN_EXPORT lean_obj_res lanes_tls_read(b_lean_obj_arg tls, uint32_t max) {
     SSL *ssl = lean_get_external_data(tls);
-    int room = max > INT_MAX ? INT_MAX : (int)max;
-    lean_object *bytes = lean_alloc_sarray(1, 0, (size_t)room);
+    int room = max > sizeof lanes_tls_buf ? (int)sizeof lanes_tls_buf : (int)max;
     ERR_clear_error();
-    int got = SSL_read(ssl, lean_sarray_cptr(bytes), room);
+    int got = SSL_read(ssl, lanes_tls_buf, room);
     if (got <= 0) {
         int why = SSL_get_error(ssl, got);
-        if (why != SSL_ERROR_WANT_READ && why != SSL_ERROR_ZERO_RETURN) {
-            lean_dec(bytes);
+        if (why != SSL_ERROR_WANT_READ && why != SSL_ERROR_ZERO_RETURN)
             return lanes_tls_error(ssl, "read");
-        }
+        return lean_io_result_mk_ok(lean_alloc_sarray(1, 0, 0));
     }
-    lean_to_sarray(bytes)->m_size = got > 0 ? (size_t)got : 0;
+    lean_object *bytes = lean_alloc_sarray(1, (size_t)got, (size_t)got);
+    memcpy(lean_sarray_cptr(bytes), lanes_tls_buf, (size_t)got);
     return lean_io_result_mk_ok(bytes);
 }
 
