@@ -105,11 +105,14 @@ def Sends (cap : Nat) (events : List Event) : Prop := ∀ b, Event.send b ∈ ev
 theorem Sends.append {a b : List Event} (ha : Sends cap a) (hb : Sends cap b) : Sends cap (a ++ b) :=
   fun x hx => (List.mem_append.1 hx).elim (ha x) (hb x)
 
-/-- A control frame `decode` reads holds at most 125 bytes. -/
-theorem decode_control {l : Limits} {bytes : ByteArray} {masked : Option Bool} {sofar : Nat}
-    {f : Frame} {n : Nat} (h : decode l bytes masked sofar = .frame f n)
+theorem Sends.reverse {a : List Event} (ha : Sends cap a) : Sends cap a.reverse :=
+  fun x hx => ha x (List.mem_reverse.1 hx)
+
+/-- A control frame `decodeAt` reads holds at most 125 bytes. -/
+theorem decodeAt_control {l : Limits} {bytes : ByteArray} {pos : Nat} {masked : Option Bool}
+    {sofar : Nat} {f : Frame} {n : Nat} (h : decodeAt l bytes pos masked sofar = .frame f n)
     (hc : f.opcode.control = true) : f.payload.size ≤ 125 := by
-  unfold decode at h
+  unfold decodeAt at h
   split at h
   · cases h
   · cases h
@@ -125,7 +128,7 @@ theorem decode_control {l : Limits} {bytes : ByteArray} {masked : Option Bool} {
         simp only [Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true',
           not_or] at hok hc
         have hl : ¬ (hd.fin = false ∨ hd.length > 125) := fun h => hok.2 ⟨hc, h⟩
-        have : (bytes.extract hd.size (hd.size + hd.length)).size ≤ hd.length := by
+        have : (bytes.extract (pos + hd.size) (pos + hd.size + hd.length)).size ≤ hd.length := by
           simp only [ByteArray.size_extract]; omega
         split <;> simp only [size_applyMask] <;> omega
 
@@ -170,7 +173,7 @@ theorem Conn.frame_sends (c : Conn) {f : Frame} (hf : f.opcode.control = true �
     split
     · exact Conn.fail_sends h125 c _
     · split
-      · exact Conn.fail_sends h125 c _
+      · exact Conn.fail_sends h125 _ _
       · split
         · exact Conn.deliver_sends h125 _ _ _
         · exact none _
@@ -198,26 +201,26 @@ theorem Conn.frame_sends (c : Conn) {f : Frame} (hf : f.opcode.control = true �
       exact Frames.small h125 (hf (by rw [hop]; rfl))
   · exact none _
 
-theorem Conn.drain_sends : ∀ (c : Conn) (fuel : Nat) (out : List Event), Sends cap out →
-    Sends cap (c.drain fuel out).2
-  | c, 0, out, h => by simpa [Conn.drain] using h
-  | c, fuel + 1, out, h => by
+theorem Conn.drain_sends : ∀ (c : Conn) (buf : ByteArray) (pos fuel : Nat) (revOut : List Event),
+    Sends cap revOut → Sends cap (c.drain buf pos fuel revOut).2
+  | c, buf, pos, 0, revOut, h => by simpa [Conn.drain] using h.reverse
+  | c, buf, pos, fuel + 1, revOut, h => by
     unfold Conn.drain
     split
-    · exact h
+    · exact h.reverse
     · split
-      · exact h
-      · exact h.append (Conn.fail_sends h125 c _)
+      · exact h.reverse
+      · exact ((Conn.fail_sends h125 c _).reverse.append h).reverse
       · rename_i f size hd
-        exact Conn.drain_sends _ fuel _
-          (h.append (Conn.frame_sends h125 _ (decode_control hd)))
+        exact Conn.drain_sends _ buf (pos + size) fuel _
+          ((Conn.frame_sends h125 _ (decodeAt_control hd)).reverse.append h)
 
 /-- What a connection sends back, pongs and closes, is frames. -/
 theorem Conn.receive_sends (c : Conn) (bytes : ByteArray) : Sends cap (c.receive bytes).2 := by
   unfold Conn.receive
   split
   · intro b hb; simp at hb
-  · exact Conn.drain_sends h125 _ _ _ (fun b hb => by simp at hb)
+  · exact Conn.drain_sends h125 _ _ _ _ _ (fun b hb => by simp at hb)
 
 end
 
@@ -310,21 +313,30 @@ theorem sendMessage_inv {s : Session} (h : Inv cfg s) (m : Message) :
     · cases m <;> exact h.append (fragments_frames (cap_ge cfg) (cap_lt cfg) _ rfl _)
     · exact failWith_inv Frames.empty _
 
-theorem absorb_inv : ∀ {s : Session} {events : List Event}, Inv cfg s → Sends cfg.cap events →
-    Inv cfg (absorb s events)
-  | _, [], h, _ => h
-  | s, .message m :: rest, h, he =>
-    absorb_inv (s := { s with inbox := s.inbox ++ [m] }) (events := rest) h
+theorem absorbGo_inv : ∀ {s : Session} {revMsgs : List Message} {events : List Event},
+    Inv cfg s → Sends cfg.cap events → Inv cfg (absorbGo cfg s revMsgs events)
+  | s, revMsgs, [], h, _ => by
+    unfold absorbGo; split <;> exact h
+  | s, revMsgs, .message m :: rest, h, he =>
+    absorbGo_inv (s := s) (revMsgs := m :: revMsgs) (events := rest) h
       fun b hb => he b (List.mem_cons_of_mem _ hb)
-  | s, .send b :: rest, h, he =>
-    absorb_inv (s := { s with outbox := s.outbox ++ b }) (events := rest)
-      (h.append (he b List.mem_cons_self)) fun b hb => he b (List.mem_cons_of_mem _ hb)
-  | s, .closed code :: rest, h, he =>
-    absorb_inv (s := { s with ended := s.ended <|> some code }) (events := rest) h
-      fun b hb => he b (List.mem_cons_of_mem _ hb)
+  | s, revMsgs, .send b :: rest, h, he => by
+    unfold absorbGo
+    split
+    · exact absorbGo_inv (s := { s with outbox := s.outbox ++ b }) (revMsgs := revMsgs)
+        (events := rest) (h.append (he b List.mem_cons_self))
+        fun b' hb' => he b' (List.mem_cons_of_mem _ hb')
+    · exact failWith_inv Frames.empty _
+  | s, revMsgs, .closed code :: rest, h, he =>
+    absorbGo_inv (s := { s with ended := s.ended <|> some code }) (revMsgs := revMsgs)
+      (events := rest) h fun b hb => he b (List.mem_cons_of_mem _ hb)
+
+theorem absorb_inv {s : Session} {events : List Event} (h : Inv cfg s) (he : Sends cfg.cap events) :
+    Inv cfg (absorb cfg s events) :=
+  absorbGo_inv h he
 
 theorem receive_inv {s : Session} (h : Inv cfg s) (bytes : ByteArray) :
-    Inv cfg (receive now bytes s) := by
+    Inv cfg (receive cfg now bytes s) := by
   unfold receive
   split
   · exact h
@@ -408,7 +420,7 @@ theorem step_writes {s : Session} (h : Inv cfg s) (e : Http.Upgrade.Event) :
     simp only [step]
     split
     · exact ⟨h, by simp⟩
-    · have hr : Inv cfg (receive now rest { s with attached := true, heard_ms := now, writing := true }) :=
+    · have hr : Inv cfg (receive cfg now rest { s with attached := true, heard_ms := now, writing := true }) :=
         receive_inv (s := { s with attached := true, heard_ms := now, writing := true }) h rest
       obtain ⟨h1, h2⟩ := advance_writes (now := now) hr
       refine ⟨h1, fun b hb => ?_⟩
@@ -523,13 +535,22 @@ theorem sendMessage_keeps (s : Session) (m : Message) : Keeps s (sendMessage cfg
     · exact ⟨rfl, rfl⟩
     · exact failWith_keeps { s with outbox := .empty } _
 
-theorem absorb_keeps : ∀ (s : Session) (events : List Event), Keeps s (absorb s events)
-  | _, [] => ⟨rfl, rfl⟩
-  | s, .message m :: rest => absorb_keeps { s with inbox := s.inbox ++ [m] } rest
-  | s, .send b :: rest => absorb_keeps { s with outbox := s.outbox ++ b } rest
-  | s, .closed code :: rest => absorb_keeps { s with ended := s.ended <|> some code } rest
+theorem absorbGo_keeps : ∀ (s : Session) (revMsgs : List Message) (events : List Event),
+    Keeps s (absorbGo cfg s revMsgs events)
+  | _, _, [] => by unfold absorbGo; split <;> exact ⟨rfl, rfl⟩
+  | s, revMsgs, .message m :: rest => absorbGo_keeps s (m :: revMsgs) rest
+  | s, revMsgs, .send b :: rest => by
+    unfold absorbGo
+    split
+    · exact absorbGo_keeps { s with outbox := s.outbox ++ b } revMsgs rest
+    · exact failWith_keeps { s with outbox := .empty } _
+  | s, revMsgs, .closed code :: rest =>
+    absorbGo_keeps { s with ended := s.ended <|> some code } revMsgs rest
 
-theorem receive_keeps (s : Session) (bytes : ByteArray) : Keeps s (receive now bytes s) := by
+theorem absorb_keeps (s : Session) (events : List Event) : Keeps s (absorb cfg s events) :=
+  absorbGo_keeps s [] events
+
+theorem receive_keeps (s : Session) (bytes : ByteArray) : Keeps s (receive cfg now bytes s) := by
   unfold receive
   split
   · exact ⟨rfl, rfl⟩

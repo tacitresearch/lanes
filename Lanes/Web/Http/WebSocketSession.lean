@@ -231,18 +231,27 @@ def sendMessage (m : Message) (s : Session) : Session :=
     { s with outbox := s.outbox ++ framed cfg m }
   else failWith policyViolation { s with outbox := .empty }
 
-/-- What `Conn.receive` asks, kept. -/
-def absorb (s : Session) : List Event → Session
-  | [] => s
-  | .message m :: rest => absorb { s with inbox := s.inbox ++ [m] } rest
-  | .send bytes :: rest => absorb { s with outbox := s.outbox ++ bytes } rest
-  | .closed code :: rest => absorb { s with ended := s.ended <|> some code } rest
+/-- What `Conn.receive` asks, kept. Messages accumulate in reverse and append once (`O(n)`), and
+outgoing control frames are bounded by `cfg.outbox_max`. -/
+def absorbGo (s : Session) (revMsgs : List Message) : List Event → Session
+  | [] =>
+    if revMsgs.isEmpty then s else { s with inbox := s.inbox ++ revMsgs.reverse }
+  | .message m :: rest => absorbGo s (m :: revMsgs) rest
+  | .send bytes :: rest =>
+    if s.outbox.size + bytes.size ≤ cfg.outbox_max then
+      absorbGo { s with outbox := s.outbox ++ bytes } revMsgs rest
+    else
+      failWith policyViolation { s with outbox := .empty }
+  | .closed code :: rest => absorbGo { s with ended := s.ended <|> some code } revMsgs rest
+
+def absorb (s : Session) (events : List Event) : Session :=
+  absorbGo cfg s [] events
 
 def receive (now_ms : Nat) (bytes : ByteArray) (s : Session) : Session :=
   if s.ended.isSome then s
   else
     let (conn, events) := s.conn.receive bytes
-    absorb { s with conn, heard_ms := now_ms, pinged := false } events
+    absorb cfg { s with conn, heard_ms := now_ms, pinged := false } events
 
 /-- The system's answer to request `index`: taken, or too busy to take it now, or refused. -/
 def answered (now_ms index : Nat) (r : Response) (s : Session) : Session :=
@@ -314,9 +323,9 @@ def step (now_ms : Nat) (s : Session) : Http.Upgrade.Event → Session × List H
     if s.attached || s.shut then (s, [])
     else
       let (s', actions) :=
-        advance now_ms (receive now_ms rest { s with attached := true, heard_ms := now_ms, writing := true })
+        advance now_ms (receive cfg now_ms rest { s with attached := true, heard_ms := now_ms, writing := true })
       (s', .write s.hello :: actions)
-  | .received bytes => advance now_ms (receive now_ms bytes s)
+  | .received bytes => advance now_ms (receive cfg now_ms bytes s)
   | .ended | .broken => advance now_ms { s with ended := s.ended <|> some 1006 }
   | .sent => advance now_ms { s with writing := false }
   | .tick => advance now_ms (tick cfg now_ms s)

@@ -195,20 +195,26 @@ def readHeader (l : Limits) (masked : Option Bool) (sofar : Nat) (h : List UInt8
             else some (.ok (hd none (2 + w)))
   | _ => none
 
+/-- One frame from `bytes` starting at byte offset `pos`. A reserved bit set, or a control frame
+fragmented or over 125 bytes, fails once the frame is whole. -/
+def decodeAt (l : Limits) (bytes : ByteArray) (pos : Nat) (masked : Option Bool := none)
+    (sofar : Nat := 0) : Decoded :=
+  match readHeader l masked sofar (bytes.extract pos (pos + 14)).data.toList with
+  | none => .more
+  | some (.error c) => .fail c
+  | some (.ok h) =>
+    if bytes.size - pos < h.size + h.length then .more
+    else if h.rsv ≠ 0 || (h.opcode.control && (!h.fin || h.length > 125)) then .fail protocolError
+    else
+      let body := bytes.extract (pos + h.size) (pos + h.size + h.length)
+      let payload := match h.mask with | some k => applyMask k body | none => body
+      .frame { fin := h.fin, opcode := h.opcode, mask := h.mask, payload } (h.size + h.length)
+
 /-- One frame from the front of `bytes`. A reserved bit set, or a control frame fragmented or
 over 125 bytes, fails once the frame is whole. -/
 def decode (l : Limits) (bytes : ByteArray) (masked : Option Bool := none) (sofar : Nat := 0) :
     Decoded :=
-  match readHeader l masked sofar (bytes.extract 0 14).data.toList with
-  | none => .more
-  | some (.error c) => .fail c
-  | some (.ok h) =>
-    if bytes.size < h.size + h.length then .more
-    else if h.rsv ≠ 0 || (h.opcode.control && (!h.fin || h.length > 125)) then .fail protocolError
-    else
-      let body := bytes.extract h.size (h.size + h.length)
-      let payload := match h.mask with | some k => applyMask k body | none => body
-      .frame { fin := h.fin, opcode := h.opcode, mask := h.mask, payload } (h.size + h.length)
+  decodeAt l bytes 0 masked sofar
 
 /-! ### A connection, the server's side (§5.4, §5.5, §7) -/
 
@@ -292,9 +298,10 @@ def frame (c : Conn) (f : Frame) : Conn × List Event :=
       match c.fragments with
       | none => c.fail protocolError
       | some (isText, sofar) =>
+        let c := { c with fragments := none }
         let bytes := sofar ++ f.payload
         if bytes.size > c.limits.maxMessage then c.fail tooBig
-        else if f.fin then ({ c with fragments := none }).deliver isText bytes
+        else if f.fin then c.deliver isText bytes
         else ({ c with fragments := some (isText, bytes) }, [])
     | .text | .binary =>
       if c.fragments.isSome then c.fail protocolError
@@ -303,27 +310,31 @@ def frame (c : Conn) (f : Frame) : Conn × List Event :=
         if f.fin then c.deliver isText f.payload
         else ({ c with fragments := some (isText, f.payload) }, [])
 
-/-- Frames from the buffer while whole ones are there. Each round takes at least two bytes, so
-the buffer's size is fuel enough. -/
-def drain (c : Conn) : Nat → List Event → Conn × List Event
-  | 0, out => (c, out)
-  | fuel + 1, out =>
-    if c.over then (c, out)
-    else match decode c.limits c.buffer (some true) ((c.fragments.map (·.2.size)).getD 0) with
-      | .more => (c, out)
+/-- Frames from `buf` starting at `pos` while whole ones are there. Each round takes at least two
+bytes, so the buffer's size is fuel enough. Events are accumulated in reverse and reversed once. -/
+def drain (c : Conn) (buf : ByteArray) (pos : Nat) : Nat → List Event → Conn × List Event
+  | 0, revOut =>
+    let buffer := if c.over then .empty else if pos == 0 then buf else buf.extract pos buf.size
+    ({ c with buffer }, revOut.reverse)
+  | fuel + 1, revOut =>
+    if c.over then ({ c with buffer := .empty }, revOut.reverse)
+    else match decodeAt c.limits buf pos (some true) ((c.fragments.map (·.2.size)).getD 0) with
+      | .more =>
+        let buffer := if pos == 0 then buf else buf.extract pos buf.size
+        ({ c with buffer }, revOut.reverse)
       | .fail code =>
         let (c, evs) := c.fail code
-        (c, out ++ evs)
+        (c, (evs.reverse ++ revOut).reverse)
       | .frame f size =>
-        let (c, evs) := ({ c with buffer := c.buffer.extract size c.buffer.size }).frame f
-        drain c fuel (out ++ evs)
+        let (c, evs) := c.frame f
+        drain c buf (pos + size) fuel (evs.reverse ++ revOut)
 
 /-- Bytes received from the peer: the messages they complete, and what to do. -/
 def receive (c : Conn) (bytes : ByteArray) : Conn × List Event :=
   if c.over then (c, [])
   else
-    let c := { c with buffer := c.buffer ++ bytes }
-    c.drain (c.buffer.size + 1) []
+    let buf := c.buffer ++ bytes
+    ({ c with buffer := .empty }).drain buf 0 (buf.size + 1) []
 
 /-- The bytes of a message sent to the peer, unfragmented and unmasked. -/
 def send (m : Message) : ByteArray :=
