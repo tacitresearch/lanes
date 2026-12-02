@@ -190,8 +190,19 @@ def bounds : IO (List (String × Bool)) := do
   let waiters := [← start 1, ← start 2]
   -- The admitted waiter cannot end before the holder lets go, so the first to end is the one refused.
   -- A deadline, so that two waiters both admitted fail the test, not hang it.
-  let deadline ← IO.asTask (do IO.sleep 10000; pure (some 0))
+  let stopDeadline ← Parker.new
+  let done ← IO.mkRef false
+  let deadline ← IO.asTask (prio := .dedicated) do
+    let until_ms := (← IO.monoMsNow) + 10000
+    while !(← done.get) do
+      let now ← IO.monoMsNow
+      if now ≥ until_ms then break
+      stopDeadline.parkAtMost (until_ms - now)
+    pure (some 0)
   let first ← IO.waitAny (waiters ++ [deadline]) (by simp [waiters])
+  done.set true
+  stopDeadline.unpark
+  discard <| IO.wait deadline
   release.resolve ()
   let held ← IO.wait holder
   let ended ← waiters.mapM fun t => (IO.wait t : IO _)
@@ -230,20 +241,24 @@ def served : IO (List (String × Bool)) := do
   let .ok started ← (Http.start store program).block
     | return [("sqlite store: the program starts", false)]
   let running ← Http.serve (.store started asks) { port := 0, cores := 2, offloadThreads := 2 }
-  let some port := running.port | return [("sqlite store: the server reports its port", false)]
-  let added ← get port "add"
-  let read ← get port "read"
-  let adds ← atOnce port "add" 32
-  let readAll ← get port "read"
-  let tally := (← counts.read).get "add"
-  running.stop.block
-  return [
-    ("sqlite store: served on loops, a core each, a call each request",
-      running.cores == 2 && added == (200, "1") && read == (200, "1")),
-    ("sqlite store: 32 adds at once on loops, on its one connection in memory, each commit once",
-      countedOnce adds 1 32 && readAll == (200, "33")),
-    ("sqlite store: its calls on loops are counted, by every core",
-      tally.calls == 33 && tally.committed == 33) ]
+  try
+    let some port := running.port | return [("sqlite store: the server reports its port", false)]
+    let added ← get port "add"
+    let read ← get port "read"
+    let adds ← atOnce port "add" 32
+    let readAll ← get port "read"
+    let tally := (← counts.read).get "add"
+    running.stop.block
+    return [
+      ("sqlite store: served on loops, a core each, a call each request",
+        running.cores == 2 && added == (200, "1") && read == (200, "1")),
+      ("sqlite store: 32 adds at once on loops, on its one connection in memory, each commit once",
+        countedOnce adds 1 32 && readAll == (200, "33")),
+      ("sqlite store: its calls on loops are counted, by every core",
+        tally.calls == 33 && tally.committed == 33) ]
+  catch e =>
+    running.stop.block
+    throw e
 
 /-- The program on a file, its counts, served on loops as `cfg` and `config` say. -/
 def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
@@ -263,20 +278,25 @@ def retriedOnLoops : IO (List (String × Bool)) := do
       { busy_ms := 0, attempts_max := 50, backoff_ms := 20, backoffMax_ms := 40 }
       { port := 0, cores := 2 }
     | return [("sqlite on loops, retried: it is served", false)]
-  let port := running.port.getD 0
   let holder ← Sqlite.Session.open path 0
-  discard <| holder.exec (.begin false)
-  let added ← IO.asTask (prio := .dedicated) (get port "add")
-  IO.sleep 300
-  discard <| holder.exec .rollback
-  let added ← IO.ofExcept added.get
-  let read ← get port "read"
-  let tally := (← counts.read).get "add"
-  running.stop.block
-  return [
-    ("sqlite on loops: a call that meets another writer's lock is tried again after its backoff, and commits once it is let go",
-      added == (200, "1") && read == (200, "1") && 1 < tally.attempts && tally.conflicts + 1 == tally.attempts
-        && tally.committed == 1) ]
+  try
+    let port := running.port.getD 0
+    discard <| holder.exec (.begin false)
+    let added ← IO.asTask (prio := .dedicated) (get port "add")
+    let met ← (Tests.Live.waitFor 30000 do return ((← counts.read).get "add").conflicts ≥ 1).block
+    discard <| holder.exec .rollback
+    let added ← IO.ofExcept added.get
+    let read ← get port "read"
+    let tally := (← counts.read).get "add"
+    running.stop.block
+    return [
+      ("sqlite on loops: a call that meets another writer's lock is tried again after its backoff, and commits once it is let go",
+        met && added == (200, "1") && read == (200, "1") && 1 < tally.attempts && tally.conflicts + 1 == tally.attempts
+          && tally.committed == 1) ]
+  catch e =>
+    try discard <| holder.exec .rollback catch _ => pure ()
+    running.stop.block
+    throw e
 
 /-- On loops, an attempt still waiting for another writer's lock when its request's deadline
 passes is `unknown` and not tried again: once the lock is let go it commits, once. -/
@@ -284,20 +304,24 @@ def expiredOnLoops : IO (List (String × Bool)) := do
   let some (path, counts, running) ← onLoops "expired.db" { busy_ms := 5000 }
       { port := 0, cores := 2, gate := { requestTimeout_ms := 300 } }
     | return [("sqlite on loops, expired: it is served", false)]
-  let port := running.port.getD 0
   let holder ← Sqlite.Session.open path 0
-  discard <| holder.exec (.begin false)
-  let added ← get port "add"
-  IO.sleep 300
-  discard <| holder.exec .rollback
-  -- The attempt that waited takes the lock as it is let go; the read waits for its commit.
-  IO.sleep 300
-  let read ← get port "read"
-  let tally := (← counts.read).get "add"
-  running.stop.block
-  return [
-    ("sqlite on loops: an attempt past its request's deadline is answered 504, is unknown, is not tried again, and commits once",
-      added.1 == 504 && read == (200, "1") && tally.attempts == 1 && tally.unknown == 1) ]
+  try
+    let port := running.port.getD 0
+    discard <| holder.exec (.begin false)
+    let added ← get port "add"
+    IO.sleep 300
+    discard <| holder.exec .rollback
+    let ended ← (Tests.Live.waitFor 30000 do return (← running.offloading) == 0).block
+    let read ← get port "read"
+    let tally := (← counts.read).get "add"
+    running.stop.block
+    return [
+      ("sqlite on loops: an attempt past its request's deadline is answered 504, is unknown, is not tried again, and commits once",
+        ended && added.1 == 504 && read == (200, "1") && tally.attempts == 1 && tally.unknown == 1) ]
+  catch e =>
+    try discard <| holder.exec .rollback catch _ => pure ()
+    running.stop.block
+    throw e
 
 /-- A program on a file served by `lanesSqliteChild`, as an application serves it: it says on
 standard error that it serves on loops, and answers adds at once, each committed once. -/

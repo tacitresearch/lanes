@@ -410,7 +410,33 @@ def parker : IO (List (String × Bool)) := do
   p.parkAtMost 2000 (spin_us := 1000)
   let midSpin := (← IO.monoMsNow) - t5 < 1000
   discard <| IO.wait mid
+  let workers := max 2 (System.Platform.Internal.getHardwareConcurrency ()).toNat + 2
+  let holds ← (List.range workers).mapM fun _ => Parker.new
+  let release ← IO.mkRef false
+  let busy ← holds.mapM fun h => BaseIO.asTask do while !(← release.get) do h.park
+  let watch ← Parker.new
+  let fallback ← BaseIO.asTask (prio := .dedicated) do
+    let until_ms := (← IO.monoMsNow) + 2000
+    while !(← release.get) do
+      let now ← IO.monoMsNow
+      if now ≥ until_ms then
+        release.set true
+        for h in holds do h.unpark
+        break
+      watch.parkAtMost (until_ms - now)
+  IO.sleep 20
+  let fast ← BaseIO.asTask (prio := .dedicated) (do IO.sleep 10; return 9)
+  let t6 ← IO.monoMsNow
+  let unstarved ← Parker.wait fast
+  let unstarvedOk := unstarved == 9 && (← IO.monoMsNow) - t6 < 1000
+  release.set true
+  watch.unpark
+  for h in holds do h.unpark
+  discard <| IO.wait fallback
+  for t in busy do discard <| IO.wait t
   return [
+    ("parker: wait wakes on the finishing thread even when every worker of the pool is parked",
+      unstarvedOk),
     ("parker: an unpark about when a spin ends wakes the park", midSpin),
     ("parker: a spinning park keeps an unpark before it", keptSpinning),
     ("parker: a spinning park of at most 50 ms ends, and not long before",

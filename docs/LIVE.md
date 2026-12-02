@@ -35,9 +35,10 @@ Http.serve (.store started bridge { live := { keys := [⟨1, Hmac.Key.of key⟩]
   token is verified with the key of the id it names. A program with live tables refuses to start with no
   key, on a store with no `Calls.watch` (SQLite, hot rows, a store of one's own), or on one that
   announces nothing.
-- The server decides that a request may be a live route by decoding it before `prepare`
-  (`ServerConfig.arrives`), so a live route decodes as one before `prepare`. Only those requests,
-  and the script, run in `arrive`, off the core's thread.
+- A live query is served on the core's loop like any other read: the relay decodes each request
+  once prepared, and one `Program.live` names runs on the core's driver (`Cores.Driver.watch`),
+  whose reply the relay answers with its token (`Live.Runner.watching`). The script is answered
+  there too.
 
 ## A live route's response
 

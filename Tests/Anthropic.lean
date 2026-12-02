@@ -14,7 +14,8 @@ stream cut short, one ended by an error, one with CRLF, and streams out of order
 client: the request it writes, what it makes of each status, and when it tries again; and the
 client against the fake service (`Lanes/Services/Anthropic/Testing.lean`) over HTTP, each run
 one the model allows (`Outside.allows`), and against the API itself when `ANTHROPIC_API_KEY`
-names a key.
+names a key. Last, a job kind that calls the model: a small application on the store in memory
+whose jobs ask the fake for a summary and write the reply back, keyed by the job.
 -/
 
 namespace Tests.Anthropic
@@ -348,7 +349,7 @@ def exchanges : Async (List (String × Bool)) := do
   return [
     ("anthropic fake: a reply is streamed and read whole, with the request's metadata and the model's name",
       (stopped? <$> answers[0]?).join.map (fun r => (r.text, r.model, r.stop_reason))
-          == some ("Hello from the fake.", "claude-opus-5-5", some "end_turn")
+          == some ("Hello from the fake, reply 0.", "claude-opus-5-5", some "end_turn")
         && (requests.head?.bind (·.metadata)) == some { user_id := some ⟨"user-7", by decide⟩ }),
     ("anthropic fake: a tool's use is streamed in pieces and read whole",
       ((stopped? <$> answers[1]?).join.bind fun r => r.content.head?.bind Block.toolUse?)
@@ -393,9 +394,137 @@ def againstApi : Async (List (String × Bool)) := do
       ((answer.bind stopped?).any fun r => r.usage.output_tokens ≤ 1024)),
     ("anthropic api: the run is one the model allows", model.allows run.events) ]
 
-def live : Async (List (String × Bool)) := do
-  return (← exchanges) ++ (← againstApi)
+/-! ## A job that calls the model -/
 
-def tests : List (String × Bool) := jsonTests ++ streamTests ++ clientTests
+namespace Summaries
+
+open Lanes.Db Lanes.Db.Jobs
+
+lanes_data structure Summary where
+  job : Int64
+  number : Int64
+  text : String
+  deriving DecidableEq, Repr
+  table summaries key job, number
+
+def prompts : Jobs.Queue String := { name := "prompts", payload := Payload.text }
+
+lanes_data inductive Action where
+  /-- Ask for a summary of `prompt`, once under `key`. -/
+  | ask (key prompt : String)
+  /-- The reply to run `number` of job `job`: kept if it is the first. -/
+  | answered (job number : Int64) (text : String)
+  | look
+  deriving DecidableEq, Repr
+
+inductive Reply where
+  | asked (e : Jobs.Queue.Enqueued)
+  | recorded (first : Bool)
+  | looked (summaries : List Summary) (jobs : List (Job String))
+  deriving DecidableEq
+
+def jobs : Jobs.Config := { batch_max := 1, attempts_max := 3, lease_ms := 4000, backoff_ms := 10 }
+
+def handler : Handler Action Reply where
+  ids := 1
+  txnAt c
+    | .ask key prompt => .asked <$> prompts.enqueue (c.id 0) key prompt 0
+    | .answered job number text => .recorded <$> summaries.insert { job, number, text }
+    | .look => do
+      return .looked (← summaries.scan { table := summaries.table, limit := 100 })
+        (← prompts.rows.scan { table := prompts.table, limit := 100 })
+
+def program : Program (Action ⊕ Req) (Reply ⊕ Ans String) :=
+  { schema := [summaries.table, prompts.table], handler := beside handler (prompts.handler jobs)
+    queries := besideQueries (fun _ => none) (prompts.queries jobs) }
+
+def worker : Worker.Config Called :=
+  { jobs, attempt_ms := 1000, claim_ms := 2000, classify }
+
+def render (prompt : String) : Request :=
+  { model := "claude-opus-5-5", max_tokens := if prompt == "too long" then 200000 else 256
+    system := some "Summarise in one sentence."
+    messages := [{ role := .user, content := [.text prompt] }] }
+
+/-- The summaries and the jobs once every job has ended, or after `tries` looks. -/
+def settled (calls : Calls program) (tries : Nat) : Async (List Summary × List (Job String)) := do
+  let mut last := ([], [])
+  for _ in [0:tries] do
+    if let .committed (.inl (.looked ss js)) ← calls.call (.inl .look) then
+      last := (ss, js)
+      if !js.isEmpty && js.all (·.status != .pending) then break
+    Std.Async.sleep 50
+  return last
+
+def run : Async (List (String × Bool)) := do
+  let fake ← Fake.start (hold_ms := 1500)
+  let db ← Memory.Database.new
+  let .ok calls ← Db.Store.start db program | return [("anthropic job: the program starts", false)]
+  fake.scriptFor "refused" [.refused 400 "invalid_request_error"]
+  fake.scriptFor "limited" [.limited 529 none (some 20)]
+  fake.scriptFor "silent" [.silent]
+  let mut asked := []
+  for (key, prompt) in [("a", "first"), ("b", "refused"), ("c", "limited"), ("d", "silent"),
+      ("e", "twice"), ("f", "too long"), ("a", "first")] do
+    asked := asked ++ [← calls.call (.inl (.ask key prompt))]
+  let lost ← IO.mkRef false
+  let written ← IO.mkRef ([] : List String)
+  let record (run : Jobs.Run) (prompt : String) (r : Anthropic.Reply) : Async Bool := do
+    if prompt == "twice" then written.modify (· ++ [r.text])
+    match ← calls.call (.inl (.answered run.job run.number r.text)) with
+    | .committed (.inl (.recorded _)) =>
+      if prompt == "twice" then lost.modifyGet fun l => (l, true)
+      else return true
+    | _ => return false
+  let w ← Db.Worker.start worker prompts calls rfl
+    (perform render record fake.account { retries_max := 2, backoff_ms := 10, backoff_max_ms := 40 } 300)
+    (poll_ms := 20)
+  let (ss, js) ← settled calls 200
+  w.stop
+  let requests ← fake.requests
+  let billed ← fake.billed
+  let twice ← written.get
+  fake.stop
+  let jobOf (key : String) := js.find? (·.key == key)
+  let summaryOf (key : String) := (jobOf key).bind fun j => ss.find? (·.job == j.id)
+  let sentFor (prompt : String) := (requests.filter fun r => lastUserText r == some prompt).length
+  return [
+    ("anthropic job: a prompt asked twice under one key is one job",
+      asked.getLast? == some (.committed (.inl (.asked (.already ((jobOf "a").map (·.id) |>.getD 0)))))
+        && js.length == 6),
+    ("anthropic job: a whole reply is written back under its job, and the job is done",
+      ((summaryOf "a").any (·.text.startsWith "Hello from the fake")) && ((jobOf "a").map (·.status)) == some .done),
+    ("anthropic job: a refused request fails its job for good, with the status in its note, and writes nothing",
+      ((jobOf "b").map fun j => (j.status, j.note)) == some (.failed, "400 invalid_request_error")
+        && (summaryOf "b").isNone && sentFor "refused" == 1),
+    ("anthropic job: a 529 is tried again within the attempt, and the reply written back",
+      (summaryOf "c").isSome && ((jobOf "c").map fun j => (j.status, j.attempts)) == some (.done, 1)
+        && sentFor "limited" == 2),
+    ("anthropic job: no answer by the attempt's deadline is tried again by the job, as a second call",
+      (summaryOf "d").isSome && ((jobOf "d").map fun j => (j.status, j.attempts)) == some (.done, 2)
+        && sentFor "silent" == 2),
+    ("anthropic job: a reply written back and its answer lost is tried again, and the second reply dropped: one row, the first",
+      twice.length == 2 && twice[0]? != twice[1]? && (summaryOf "e").map (·.text) == twice[0]?
+        && ((jobOf "e").map fun j => (j.status, j.attempts)) == some (.done, 2)
+        && (ss.filter fun x => some x.job == (jobOf "e").map (·.id)).length == 1),
+    ("anthropic job: a request past its bound is not sent, and fails its job for good",
+      ((jobOf "f").any fun j => j.status == .failed && j.note.startsWith "not sent") && sentFor "too long" == 0),
+    ("anthropic job: the fake billed each call it streamed or did not answer: six", billed == 6),
+    ("anthropic job: each summary is one row, under its job's run", ss.length == 4) ]
+
+end Summaries
+
+def jobTests : List (String × Bool) :=
+  [ ("anthropic job: what came of send is a request not sent, an answer, or nothing",
+      called (.error .temperature) == some (.unsent .temperature)
+        && called (.ok (some .spent)) == some (.answered .spent) && called (.ok none) == none),
+    ("anthropic job: a reply written back is answered as it came, one not written back is unrecorded",
+      afterRecord (.answered .spent) true == .answered .spent && afterRecord (.answered .spent) false == .unrecorded
+        && classify .unrecorded == .retry "the reply was not written back") ]
+
+def live : Async (List (String × Bool)) := do
+  return (← exchanges) ++ (← Summaries.run) ++ (← againstApi)
+
+def tests : List (String × Bool) := jsonTests ++ streamTests ++ clientTests ++ jobTests
 
 end Tests.Anthropic

@@ -86,61 +86,69 @@ def hooked : IO (List (String × Bool)) := do
   let server ← Http.serve (.backend answering (backend calls held))
       { config with pulled := some hook }
   let some port := server.port | return [("cores stream: the server reports its port", false)]
-  let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
-  let called ← Client.fetch port { method := .get, path := ["called"] }
-  server.stop.block
-  return [("cores stream: a pull that `pulled` answers is answered so, without the system, and one "
-      ++ "it does not reaches the system",
-    (match events.map (·.data) with
-      | ["hooked", "hooked", d] => d.toNat?.isSome
-      | _ => false)
-    && called.status == 200 && text called == "hooked" && (← calls.get).isEmpty)]
+  stopOnThrow server do
+    let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
+    let called ← Client.fetch port { method := .get, path := ["called"] }
+    server.stop.block
+    return [("cores stream: a pull that `pulled` answers is answered so, without the system, and one "
+        ++ "it does not reaches the system",
+      (match events.map (·.data) with
+        | ["hooked", "hooked", d] => d.toNat?.isSome
+        | _ => false)
+      && called.status == 200 && text called == "hooked" && (← calls.get).isEmpty)]
+
+def opened (pulled : IO.Ref Bool) (r : Request) : BaseIO (Option Response) := do
+  if r.path == ["endless"] && Stream.msg? r matches some (.pull ..) then pulled.set true
+  return none
 
 def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
   held.resolve ()
-  let server ← Http.serve (.backend answering (backend calls held)) config
+  let pulled ← IO.mkRef false
+  let server ← Http.serve (.backend answering (backend calls held))
+    { config with pulled := some (opened pulled) }
   let some port := server.port | return [("cores stream: the server reports its port", false)]
-  let before ← Log.wallMs
-  let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
-  let after ← Log.wallMs
-  let download ← Client.fetch port { method := .get, path := ["large"] } { maxResponseBytes := 9000000 }
-  let parts := (List.range 8).foldl (fun b i => b ++ large i) ByteArray.empty
-  let slow ← (Async.within 20000 (slowly port (parts.size + 1000))).block
-  let called ← Client.fetch port { method := .get, path := ["called"] }
-  let uploaded ← Client.fetch port { method := .put, path := ["upload"], body := large 0 }
-  let texts ← Client.fetch port
-    { method := .get, path := ["texts"], headers := [("accept-encoding", "gzip")] }
-  let open_ ← IO.asTask (Client.events port { method := .get, path := ["endless"] } (fun _ => false) 3000)
-  IO.sleep 200
-  let asked ← IO.monoMsNow
-  server.stop.block
-  let stopped_ms := (← IO.monoMsNow) - asked
-  discard <| IO.wait open_
-  let times := events.filterMap (·.data.toNat?)
-  return [
-    ("cores stream: a stream of events on a loop carries each event once, in order",
-      events.map (·.id) == [some "0", some "1", some "2"]),
-    ("cores stream: each pull of a stream on a loop carries the time its core read it, the later "
-      ++ "the later",
-      match times with
-      | [a, b, c] => before ≤ a + 25 && a ≤ b && b ≤ c && c ≤ after
-      | _ => false),
-    ("cores stream: a download of eight parts of a megabyte each is read back whole",
-      download.status == 200 && download.body == parts
-        && download.headers.contains ("transfer-encoding", "chunked")),
-    ("cores stream: a client that reads nothing for a while, so that the socket holds what was "
-      ++ "written, is given every part once it reads",
-      match slow with
-      | some got => parts.size < got.size && (got.extract (got.size - 5) got.size) == "0\r\n\r\n".toUTF8
-      | none => false),
-    ("cores stream: a part that is a call to the store is the store's answer",
-      called.status == 200 && text called == "7\n"),
-    ("cores stream: a part is sent as the system gave it, not compressed, to a client that takes gzip",
-      texts.status == 200 && text texts == plain),
-    ("cores stream: an upload's pieces reach the gate, and its head is answered by the store",
-      uploaded.status == 200 && text uploaded == "7\n"),
-    ("cores stream: stop ends a stream of events that is open", stopped_ms < 3000) ] ++ (← hooked)
+  stopOnThrow server do
+    let before ← Log.wallMs
+    let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
+    let after ← Log.wallMs
+    let download ← Client.fetch port { method := .get, path := ["large"] } { maxResponseBytes := 9000000 }
+    let parts := (List.range 8).foldl (fun b i => b ++ large i) ByteArray.empty
+    let slow ← (Async.within 20000 (slowly port (parts.size + 1000))).block
+    let called ← Client.fetch port { method := .get, path := ["called"] }
+    let uploaded ← Client.fetch port { method := .put, path := ["upload"], body := large 0 }
+    let texts ← Client.fetch port
+      { method := .get, path := ["texts"], headers := [("accept-encoding", "gzip")] }
+    let open_ ← IO.asTask (Client.events port { method := .get, path := ["endless"] } (fun _ => false) 3000)
+    let isOpen ← (Lanes.Testing.waitFor 30000 do return (← pulled.get)).block
+    let asked ← IO.monoMsNow
+    server.stop.block
+    let stopped_ms := (← IO.monoMsNow) - asked
+    discard <| IO.wait open_
+    let times := events.filterMap (·.data.toNat?)
+    return [
+      ("cores stream: a stream of events on a loop carries each event once, in order",
+        events.map (·.id) == [some "0", some "1", some "2"]),
+      ("cores stream: each pull of a stream on a loop carries the time its core read it, the later "
+        ++ "the later",
+        match times with
+        | [a, b, c] => before ≤ a + 25 && a ≤ b && b ≤ c && c ≤ after
+        | _ => false),
+      ("cores stream: a download of eight parts of a megabyte each is read back whole",
+        download.status == 200 && download.body == parts
+          && download.headers.contains ("transfer-encoding", "chunked")),
+      ("cores stream: a client that reads nothing for a while, so that the socket holds what was "
+        ++ "written, is given every part once it reads",
+        match slow with
+        | some got => parts.size < got.size && (got.extract (got.size - 5) got.size) == "0\r\n\r\n".toUTF8
+        | none => false),
+      ("cores stream: a part that is a call to the store is the store's answer",
+        called.status == 200 && text called == "7\n"),
+      ("cores stream: a part is sent as the system gave it, not compressed, to a client that takes gzip",
+        texts.status == 200 && text texts == plain),
+      ("cores stream: an upload's pieces reach the gate, and its head is answered by the store",
+        uploaded.status == 200 && text uploaded == "7\n"),
+      ("cores stream: stop ends a stream of events that is open", isOpen && stopped_ms < 3000) ] ++ (← hooked)
 
 end Tests.CoresStream
