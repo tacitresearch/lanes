@@ -191,7 +191,16 @@ def flowTests : List (String × Bool) :=
       && (Tokens.read 200 "{\"access_token\":\"a\",\"token_type\":\"mac\"}".toUTF8 matches .error _)
       && (Tokens.read 500 "{\"access_token\":\"a\",\"token_type\":\"Bearer\"}".toUTF8 matches .error _)
       && (Tokens.read 200 "access_token=a".toUTF8 matches .error _)
-      && (tokenAnswer none matches .error (.token _))) ]
+      && (tokenAnswer none matches .error (.token _))),
+    ("oauth: strip removes identity headers regardless of case and leaves other headers",
+      let r : Request :=
+        { method := .get, path := [],
+          headers := [("X-Lanes-Identity-Issuer", "https://id.example"),
+            ("X-LANES-IDENTITY-SUBJECT", "admin"), ("x-lanes-identity-email", "a@b.c"),
+            ("X-Lanes-Identity-Email-Verified", "true"), ("X-Lanes-Identity-Name", "Ada"),
+            ("X-Custom", "keep")] }
+      let s := OAuth.strip r
+      OAuth.identity? s == none && s.headers == [("X-Custom", "keep")]) ]
 
 def compact (header : String) : Option Jose.Compact :=
   (Jose.Compact.read s!"{b64 header.toUTF8}.{b64 "{}".toUTF8}.{b64 "sig".toUTF8}").toOption
@@ -703,6 +712,16 @@ def live : Async (List (String × Bool)) := do
       let secureTicket ← secureB.cookie "__Host-lanes-sign-in"
       let plainTicket ← secureB.cookie "lanes-sign-in"
       secureApp.stop
+      let narrowApp ← Http.serve (.actors (Server.system Tests.Web.mute) appBridge)
+          { port := 0, arrive := some signIn.arrive,
+            arrives := fun r => r.path.take 1 == ["sign-in"],
+            streams := some fun r => r.path == ["stream"] }
+      let narrowB ← Browser.new (narrowApp.port.getD 0) origin
+      let spoofHeaders := [("X-Lanes-Identity-Issuer", "https://id.example"),
+        ("X-Lanes-Identity-Subject", "admin"), ("X-Lanes-Identity-Email-Verified", "true")]
+      let forgedNarrow ← narrowB.get [] (headers := spoofHeaders)
+      let forgedStream ← narrowB.get ["stream"] (headers := spoofHeaders)
+      narrowApp.stop
       return [
         ("oauth live: a sign-in is begun with a redirect and a cookie, over plain HTTP without __Host-",
           begun.any fun r => r.status == 302
@@ -737,6 +756,8 @@ def live : Async (List (String × Bool)) := do
         ("oauth live: a provider without ID tokens is asked its user API, the login its name without one",
           text viaApi == "https://hub.example 42 (some o@example.com) true name=octo query=0"),
         ("oauth live: identity headers a client sends do not reach the system", status forged == 401),
+        ("oauth live: forged identity headers are stripped even when arrives is narrowed or the route streams",
+          status forgedNarrow == 401 && status forgedStream == 401),
         ("oauth live: the provider's error is a refusal", refused denied "access_denied"),
         ("oauth live: an error from a browser that began no sign-in is not told as the provider's",
           refused forgedError "no sign-in waits" && !shows forgedError "555"),

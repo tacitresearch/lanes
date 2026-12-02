@@ -153,7 +153,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1348 lines\
+`Lanes/Web/IO/Cores.lean`, 1351 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 134 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
