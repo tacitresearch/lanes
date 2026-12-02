@@ -199,17 +199,19 @@ def wordTests (root : System.FilePath) : IO (List (String × Bool)) := do
   write root "Words.lean" ("theorem a : True := by native_decide\ntheorem b : True := by bv_decide\n"
     ++ "theorem c : True := by decide +native\ndef d : Nat := unreachable!\n"
     ++ "theorem e : False := Lean.ofReduceBool _ _ rfl\ntheorem f : False := sorryAx _\n"
-    ++ "def quote := '\\\"'\ntheorem g : False := sorry -- \"\n")
+    ++ "def quote := '\\\"'\ntheorem g : False := sorry -- \"\n"
+    ++ "def interp : String := s!\"{sorry}\"\ndef qual : Nat := Init.panic! \"x\"\n"
+    ++ "theorem h : False := Lean.ofReduceNat _ _ rfl\n")
   let found := (← lint root).findings.map fun f => (f.file.toString, f.line, f.rule)
   return [
     ("lint trusted-listed: a trusted word is allowed where `TRUSTED.md` gives the file a line "
         ++ "count, and not where it only names the file",
       found.filter (·.1 != "Words.lean") == [("Named.lean", 1, "trusted-listed")]),
-    ("lint trusted-listed: `native_decide`, `bv_decide`, `+native`, `unreachable!` and "
-        ++ "`ofReduceBool` are trusted words",
-      (found.filter (·.2.2 == "trusted-listed")).map (·.2.1) == [1, 1, 2, 3, 4, 5]),
-    ("lint no-sorry: `sorryAx` is found, and a `sorry` after the character literal of a quote",
-      (found.filter (·.2.2 == "no-sorry")).map (·.2.1) == [6, 8])]
+    ("lint trusted-listed: `native_decide`, `bv_decide`, `+native`, `unreachable!`, "
+        ++ "`ofReduceBool`, `ofReduceNat` and qualified `Init.panic!` are trusted words",
+      (found.filter (·.2.2 == "trusted-listed")).map (·.2.1) == [1, 1, 2, 3, 4, 5, 10, 11]),
+    ("lint no-sorry: `sorryAx`, `sorry` after a quote literal, and `s!\"{sorry}\"` are found",
+      (found.filter (·.2.2 == "no-sorry")).map (·.2.1) == [6, 8, 9])]
 
 def seamTests (root : System.FilePath) : IO (List (String × Bool)) := do
   let arms := "def f : Nat → Nat → Nat\n  | 0, 0 => 0\n  | _, _ => 1\n"
@@ -412,6 +414,7 @@ def blockTests : IO (List (String × Bool)) := do
         && blockLines "  discard x.block.toIO'\n" == [1]),
     ("block-discarded: a `.block` in a `try` whose handler gives `()` is found",
       blockLines "  try (sleep 9).block\n  catch _ => pure ()\n" == [1]
+        && blockLines "  try (sleep 9).block\n  catch _ =>\n    pure ()\n" == [1]
         && blockLines "  try x.block catch e => return ()\n" == [1]),
     ("block-discarded: a `.block` whose value or error is used is not",
       blockLines "  let v ← x.block\n  try y.block catch e => log e\n  try discard z.block finally w\n"

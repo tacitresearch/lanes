@@ -61,23 +61,30 @@ structure Finding where
   rule : String
   message : String
 
+private inductive ScanFrame where
+  | interpString
+  | interpBrace (depth : Nat)
+
 /-- The text of `src` as its code and its comments, each with line breaks kept and spaces where
-the other is. Of a string or character literal only the quotes are code; the delimiters of
-comments are in neither. -/
+the other is. Of a string or character literal only the quotes are code; expressions inside
+`s!"...{expr}..."` stay code; the delimiters of comments are in neither. -/
 def splitComments (src : String) : String × String := Id.run do
   let mut code : Array Char := #[]
   let mut notes : Array Char := #[]
   let mut depth := 0          -- nesting depth of block comments
   let mut inLine := false     -- inside a line comment
   let mut inString := false
+  let mut frames : Array ScanFrame := #[]
   let mut skip := 0           -- characters already handled
   let chars := src.toList.toArray
   for h : k in [0:chars.size] do
     let c := chars[k]
     let next := chars[k + 1]?
+    let prev := if k > 0 then chars[k - 1]? else none
     let blank := if c == '\n' then '\n' else ' '
     let mut isCode := false
     let mut isNote := false
+    let inInterpStr := match frames.back? with | some .interpString => true | _ => false
     if skip > 0 then
       skip := skip - 1
     else if inLine then
@@ -96,12 +103,25 @@ def splitComments (src : String) : String × String := Id.run do
       else if c == '"' then
         inString := false
         isCode := true
+    else if inInterpStr then
+      if c == '\\' then skip := 1
+      else if c == '"' then
+        frames := frames.pop
+        isCode := true
+      else if c == '{' then
+        frames := frames.push (.interpBrace 1)
+        isCode := true
     else if c == '-' && next == some '-' then
       inLine := true
       skip := 1
     else if c == '/' && next == some '-' then
       depth := 1
       skip := 1
+    else if c == 's' && next == some '!' && chars[k + 2]? == some '"'
+        && prev.all (fun p => !(p.isAlphanum || p == '_' || p == '\'')) then
+      frames := frames.push .interpString
+      skip := 2
+      isCode := true
     else if c == '"' then
       inString := true
       isCode := true
@@ -112,6 +132,13 @@ def splitComments (src : String) : String × String := Id.run do
       skip := 2
       isCode := true
     else
+      if c == '{' then
+        if let some (.interpBrace d) := frames.back? then
+          frames := frames.pop.push (.interpBrace (d + 1))
+      else if c == '}' then
+        if let some (.interpBrace d) := frames.back? then
+          if d ≤ 1 then frames := frames.pop
+          else frames := frames.pop.push (.interpBrace (d - 1))
       isCode := true
     code := code.push (if isCode then c else blank)
     notes := notes.push (if isNote then c else blank)
@@ -125,28 +152,38 @@ def stripCommentsAndStrings (src : String) : String :=
 def isWordChar (c : Char) : Bool :=
   c.isAlphanum || c == '_' || c == '.' || c == '!' || c == '?' || c == '\''
 
-def hasWord (line word : String) : Bool :=
+def isStrictWordChar (c : Char) : Bool :=
+  c.isAlphanum || c == '_' || c == '!' || c == '?' || c == '\''
+
+def hasWordWith (wordChar : Char → Bool) (line word : String) : Bool :=
   (line.splitOn word).length > 1 && Id.run do
     let parts := line.splitOn word
     let mut found := false
     for k in [0:parts.length - 1] do
       let before := parts[k]!.toList.getLast?
       let after := parts[k + 1]!.toList.head?
-      let startsOk := before.all (!isWordChar ·)
+      let startsOk := before.all (!wordChar ·)
       -- `panic!` ends in `!`, so only letters and digits continue a word here.
       let endsOk := after.all fun c => !(c.isAlphanum || c == '_')
       if startsOk && endsOk then found := true
     return found
 
+def hasWord (line word : String) : Bool :=
+  hasWordWith isWordChar line word
+
+def hasStrictWord (line word : String) : Bool :=
+  hasWordWith isStrictWordChar line word
+
 def afterClosing (s : List Char) : List Char :=
   s.dropWhile fun c => c == ' ' || c == '\n' || c == ')'
 
 def dropsCaught (s : List Char) : Bool :=
-  let s := s.dropWhile (· == ' ')
-  let rest := (s.dropWhile fun c => c.isAlphanum || c == '_' || c == '\'').dropWhile (· == ' ')
+  let ws := fun c => c == ' ' || c == '\n' || c == '\t'
+  let s := s.dropWhile ws
+  let rest := (s.dropWhile fun c => c.isAlphanum || c == '_' || c == '\'').dropWhile ws
   match rest with
   | '=' :: '>' :: body =>
-    let body := String.ofList (body.dropWhile (· == ' '))
+    let body := String.ofList (body.dropWhile ws)
     body.startsWith "pure ()" || body.startsWith "return ()"
   | _ => false
 
@@ -188,7 +225,11 @@ def discardedBlocks (code : String) : List Nat := Id.run do
 
 def trustedWords : List String :=
   ["partial", "unsafe", "axiom", "panic!", "unreachable!", "implemented_by", "extern",
-    "native_decide", "bv_decide", "+native"]
+    "native_decide", "bv_decide", "+native", "dbg_trace"]
+
+def strictTrustedWords : List String :=
+  ["panic!", "unreachable!", "native_decide", "bv_decide", "ofReduceBool", "ofReduceNat",
+    "trustCompiler", "dbg_trace"]
 
 def occurs (line part : String) : Bool :=
   (line.splitOn part).length > 1
@@ -200,6 +241,18 @@ def isProofFile (file : System.FilePath) : Bool :=
   file.components.any fun part =>
     proofDirs.contains part || part.endsWith "Proofs" || part.endsWith "Proofs.lean"
       || proofDirs.any fun dir => part == dir ++ ".lean"
+
+def isImportLine (t : String) : Bool :=
+  let toks := (t.splitOn " ").filter (· != "")
+  match toks with
+  | "import" :: _ :: _ => true
+  | "public" :: "import" :: _ :: _ => true
+  | "private" :: "import" :: _ :: _ => true
+  | "meta" :: "import" :: _ :: _ => true
+  | "all" :: "import" :: _ :: _ => true
+  | "public" :: "meta" :: "import" :: _ :: _ => true
+  | "private" :: "meta" :: "import" :: _ :: _ => true
+  | _ => false
 
 def importsProofModule (line : String) : Bool :=
   match (line.splitOn " ").filter (· != "") |>.getLast? with
@@ -233,20 +286,22 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
   let bytes := code.toUTF8
   let inFile := fun (words : List String) => words.filter (Generated.occursIn ·.toUTF8 bytes)
   let unproved := inFile ["sorry", "admit", "sorryAx"]
-  let trustedHere := if listed then [] else inFile (trustedWords ++ ["ofReduceBool"])
+  let trustedHere := if listed then [] else inFile (trustedWords ++ ["ofReduceBool", "ofReduceNat", "trustCompiler"])
   for (text, k) in (code.splitOn "\n").zipIdx do
     let line := k + 1
     for word in unproved do
-      if hasWord text word || (word == "sorryAx" && occurs text word) then
+      if (if word == "admit" then hasWord text word else hasStrictWord text word)
+          || (word == "sorryAx" && occurs text word) then
         findings := ⟨relative, line, "no-sorry", s!"`{word}` is not allowed (rule 4)"⟩ :: findings
     for word in trustedHere do
-      if hasWord text word || (word == "ofReduceBool" && occurs text word) then
+      let hit := if strictTrustedWords.contains word then hasStrictWord text word else hasWord text word
+      if hit || ((word == "ofReduceBool" || word == "ofReduceNat" || word == "trustCompiler") && occurs text word) then
         findings := ⟨relative, line, "trusted-listed",
           s!"`{word}` in a file that TRUSTED.md does not list with its line count (rule 5.5)"⟩
           :: findings
     if !isProofFile relative then
       let t := text.trimAscii.toString
-      if t.startsWith "import " || t.startsWith "public import " then
+      if isImportLine t then
         if hasWord t "Mathlib" || hasWord t "Cslib" || (t.splitOn "import Mathlib.").length > 1
             || (t.splitOn "import Cslib.").length > 1 then
           findings := ⟨relative, line, "layering",

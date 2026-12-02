@@ -65,7 +65,7 @@ def main (args : List String) : IO UInt32 := do
     { keys := .of (.of (secrets.extract 0 32))
       password := { cost, pepper := secrets.extract 32 64 }
       origin := e.origin
-      secure := false }
+      secure := e.origin.startsWith "https://" }
   let some config := if h : maxPerWindow < 2 ^ 63
       then some ({ maxPerWindow, lockout_s, maxPerWindow_lt := h } : Config) else none
     | IO.eprintln "rookery: maxPerWindow is below 2 ^ 63"; return 2

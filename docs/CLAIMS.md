@@ -110,7 +110,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - limit: `Http.Front.World` does not model reads from actors' states: that the server does what the gate of reads decides is trusted.
 - limit: On loops the gate does not bound the transactions running at once: a request answered `504` leaves the gate while its transaction runs on. The pool does: at most `max` connections and `waiting_max` calls waiting, and a call beyond them fails, which the bridge renders.
 - limit: The server answers `501` for a method it does not know (#314).
-- limit: Lean has one libuv loop a process, which every read and write of every connection goes through.
+- limit: The HTTP server and PostgreSQL driver run one OS event loop (`epoll`/`kqueue`) per core; other async IO (`Std.Async`, HTTP client, Redis) still shares Lean's single libuv loop.
 - limit: A server has one certificate. `Server.reloadTls`, or SIGHUP under `stopOnSignal`, reads its files again for the connections accepted after it.
 - limit: There is no WebSocket client and no extension (permessage-deflate), and `Http.Loopback` ends its exchange at a protocol switch.
 - limit: A request is judged at the time the server read it (`Request.arrived_ms`), not when its transaction runs, which can be later by its wait at the gate and in the store's queue. On loops the time is the core's wall clock, read once a turn.
@@ -466,7 +466,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Data and the standard library
 
-- A type `lanes_data` derives JSON for reads back what it writes, and is never `null`, by construction. proved: `Lanes.Json.Codec.ofAlts`
+- A type `lanes_data` derives JSON for reads back what it writes, and is never `null`, by construction. proved: `Lanes.Json.Codec.object`, `Lanes.Json.Codec.ofAlts`
 - The JSON parser accepts exactly RFC 8259's grammar within its limits, and reads back what the printers write. proved: `Lanes.Json.parse_iff`, `Lanes.Json.parse_compress`
 - Base64, Base32 and CSV read back as written, within their limits, and agree with Go's standard library on generated cases but for the differences `oracles/README.md` lists. proved: `Lanes.Base64.decode_eq_some_iff`, `Lanes.Base32.decode_eq_some_iff`, `Lanes.Csv.parse_write`
 - DER is read exactly when it is what the writer writes for a tree within the limits of bytes and of depth, which are below 2^32 bytes; an INTEGER of at most `Der.maxIntegerBytes` bytes, an OBJECT IDENTIFIER of at most `Der.maxOidBytes`, a BIT STRING, a BOOLEAN, a UTCTime of 1950 to 2049 and a GeneralizedTime of the years 0 to 9999 are each read exactly from the node their writer gives; and it agrees with Go's `encoding/asn1` on generated cases but for the differences `oracles/README.md` lists. proved: `Lanes.Der.read?_eq_some_iff`, `Lanes.Der.read?_encode`, `Lanes.Der.int?_eq_some_iff`, `Lanes.Der.bits?_eq_some_iff`, `Lanes.Der.bool?_eq_some_iff`, `Lanes.Der.oid?_oid`, `Lanes.Der.oid_of_oid?`, `Lanes.Der.utcTime?_utcTime`, `Lanes.Der.utcTime_of_utcTime?`, `Lanes.Der.generalizedTime?_generalizedTime`, `Lanes.Der.generalizedTime_of_generalizedTime?`. tested: `Tests/Oracle/Der.lean`
