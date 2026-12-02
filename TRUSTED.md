@@ -679,7 +679,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 208 lines\
+`Lanes/Web/IO/Live.lean`, 219 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one

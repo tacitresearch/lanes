@@ -179,10 +179,14 @@ def tests : List (String × Bool) :=
         && !Live.covered [.range "notes" [(0, .ge (.int 3))]] [.key "notes" [.int 2]]
         && !Live.covered [.key "notes" [.int 1]] [.key "other" [.int 1]]
         && !Live.covered [.key "notes" [.int 1]] [.range "notes" [(0, .eq (.int 1))]]),
-    ("live wire: a stream names at most tokens_max tokens, and an event's id reads back",
-      (Live.tokens { method := .get, path := Live.streamPath, query := List.replicate Live.tokens_max ("w", "t") } matches .ok _)
+    ("live wire: a stream names between 1 and tokens_max tokens, and an event's id reads back",
+      (Live.tokens { method := .get, path := Live.streamPath, query := [] } matches .error _)
+        && (Live.tokens { method := .get, path := Live.streamPath, query := List.replicate Live.tokens_max ("w", "t") } matches .ok _)
         && (Live.tokens { method := .get, path := Live.streamPath, query := List.replicate (Live.tokens_max + 1) ("w", "t") } matches .error _)
         && Live.eventId? (Live.eventId 4096 7) == some (4096, 7)),
+    ("live wire: Runner.route percent-encodes path segments and query values",
+      Live.Runner.route { method := .get, path := ["a/b", "c d"], query := [("k&1", "v=2#3")] }
+        == "/a%2Fb/c%20d?k%261=v%3D2%233"),
     ("live wire: outputs wait for a pull once each, and a pull tells one kind, leaving the rest for the next",
       let p := ([.changed 1 [0, 2], .changed 1 [2], .refused 1 2, .refused 1 3] : List Live.Out).foldl Live.Pending.add {}
       p == { refused := [2, 3], changed := [0, 2] }
