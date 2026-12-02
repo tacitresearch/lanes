@@ -127,19 +127,22 @@ def heard (cfg : Config) (r : Reader) (now_ms : Nat) (v : Version) (rows : List 
       | [] => []
       | cs => [.commit v (told cfg cs)]
 
-/-- After a read that began at `now_ms`: what it heard, and the rows to let go of, those a
-snapshot read `keep_ms` before saw. A read that failed changes nothing: the next that does not
-fail tells `lost` if it began too late. -/
-def step (cfg : Config) (r : Reader) (now_ms : Nat) : Option (Version × List String) →
-    Reader × List Heard × Option Statement
+/-- After a read that ran during `[began_ms, finished_ms]`: what it heard, and the rows to let go
+of, those a snapshot read `keep_ms` before saw. Freshness checks `finished_ms` against the last
+read's `began_ms` (conservative against query stalls); pruning waits `keep_ms` after the mark's
+`finished_ms` before `began_ms` (conservative against premature pruning). -/
+def step (cfg : Config) (r : Reader) (began_ms : Nat) (rows : Option (Version × List String))
+    (finished_ms : Nat := began_ms) :
+    Reader × List Heard × Option Statement :=
+  match rows with
   | none => (r, [], none)
   | some (v, rows) =>
     let (mark, prune) := match r.mark with
       | some (m, at_ms) =>
-        if at_ms + cfg.keep_ms ≤ now_ms then (some (v, now_ms), some (Reader.prune m))
+        if at_ms + cfg.keep_ms ≤ began_ms then (some (v, finished_ms), some (Reader.prune m))
         else (r.mark, none)
-      | none => (some (v, now_ms), none)
-    ({ last := some (v, now_ms), mark }, heard cfg r now_ms v rows, prune)
+      | none => (some (v, finished_ms), none)
+    ({ last := some (v, began_ms), mark }, heard cfg r finished_ms v rows, prune)
 
 end Reader
 

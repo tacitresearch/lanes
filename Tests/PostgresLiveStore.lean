@@ -232,6 +232,12 @@ def reader : List (String × Bool) :=
         && same (Live.Reader.step cfg first 1000 (some (at1, [])))
           ({ last := some (at1, 1000), mark := some (at1, 1000) }, [.lost at1], some (Live.Reader.prune at0))
         && (Live.Reader.prune at0).params == [some "12", some "10:12:10"]),
+    ("postgres live: a stalled read uses finished_ms for freshness and mark, and began_ms for pruning",
+      let slowFirst := (Live.Reader.step cfg {} 0 (some (at0, [])) (finished_ms := 200)).1
+      (Live.Reader.step cfg first 400 (some (at1, [])) (finished_ms := 501)).2.1 == [.lost at1]
+        && (Live.Reader.step cfg slowFirst 1199 (some (at1, [])) (finished_ms := 1250)).2.2 == none
+        && (Live.Reader.step cfg slowFirst 1200 (some (at1, [])) (finished_ms := 1250)).2.2
+          == some (Live.Reader.prune at0)),
     ("postgres live: a read after the first takes the rows its last snapshot did not see, past xmin, at most rows_max + 1",
       (Live.Reader.read cfg first).params == [some "10", some "10:12:10"]
         && ((Live.Reader.read cfg first).sql.splitOn "LIMIT 3").length == 2),

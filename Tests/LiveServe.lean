@@ -105,6 +105,10 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   let script ← get port Live.scriptPath
   let small ← get port ["span", "2"]
   let large ← get port ["span", "40"] [(Live.watchingHeader, (small.header? Live.tokenHeader).getD "")]
+  let oversized ← Client.fetch port
+    { method := .get, path := ["span", "2"]
+      query := [("pad", String.ofList (List.replicate (Live.token_max + 20) 'a'))]
+      headers := [(Live.watchingHeader, (small.header? Live.tokenHeader).getD "")] }
   running.stop.block
   let rechecking ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 200 } })
     { port := 0, poll_ms := 20 }
@@ -135,9 +139,12 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
       named "denied" forged == ["a token does not verify"]),
     (s!"{label}: a stream naming more than tokens_max routes is denied, not cut short",
       (named "denied" many).length == 1 && (named "watching" many).isEmpty),
+    (s!"{label}: a live route reading many keys of one table coarsens its token and asks for rewatch",
+      (small.header? Live.tokenHeader).isSome && large.status == 200 && (large.header? Live.tokenHeader).isSome
+        && large.header? Live.rewatchHeader == some "1"),
     (s!"{label}: a live route whose token would pass token_max is answered with its version, no token and no lanes-rewatch",
-      (small.header? Live.tokenHeader).isSome && large.status == 200 && (large.header? "lanes-version").isSome
-        && large.header? Live.tokenHeader == none && large.header? Live.rewatchHeader == none),
+      oversized.status == 200 && (oversized.header? "lanes-version").isSome
+        && oversized.header? Live.tokenHeader == none && oversized.header? Live.rewatchHeader == none),
     (s!"{label}: the client's script is served",
       script.status == 200 && script.header? "content-type" == some "text/javascript"
         && ((String.fromUTF8? script.body).getD "").startsWith "// The client of live routes")]
@@ -169,8 +176,14 @@ def tests : List (String × Bool) :=
       Live.Watch.ofToken? signing 999 t == some watch && Live.Watch.ofToken? signing 999 before == some watch
         && Live.Watch.ofToken? other 999 t == none
         && Live.Watch.ofToken? signing 1001 t == none && Live.Watch.ofToken? signing 999 ("x" ++ t) == none),
-    ("live wire: a watch whose token would pass token_max gets none",
-      ({ watch with spans := (List.range 40).map fun i => .key "notes" [.int (Int64.ofNat i)] } : Live.Watch).token signing 1000 == none),
+    ("live wire: many spans on one table coarsen to a table range; too many distinct tables get none",
+      let manySame := (List.range 40).map fun i => Span.key "notes" [.int (Int64.ofNat i)]
+      let manyTables := (List.range 40).map fun i => Span.key s!"table_{i}" []
+      let coarseTok := ({ watch with spans := manySame } : Live.Watch).token signing 1000
+      let decoded := coarseTok.bind (Live.Watch.ofToken? signing 999)
+      decoded == some { watch with spans := [.range "notes" []] }
+        && decoded.any (fun d => Live.covered d.spans manySame)
+        && ({ watch with spans := manyTables } : Live.Watch).token signing 1000 == none),
     ("live wire: spans cover a key a range admits, and a range with every condition of another, of the same table only",
       Live.covered [.range "notes" [(0, .ge (.int 3))]]
           [.key "notes" [.int 4], .range "notes" [(0, .ge (.int 3)), (1, .lt (.text "m"))]]
