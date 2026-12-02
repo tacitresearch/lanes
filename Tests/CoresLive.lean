@@ -80,9 +80,11 @@ def untilHolds (server : Running) (holds : Array Nat → Bool) : IO Bool := do
 
 def untilHeld (server : Running) (want : Array Nat) : IO Bool := untilHolds server (· == want)
 
--- The runtime waits for a running server's threads at exit, so a test that threw would hang.
-def stopOnThrow {α : Type} (server : Running) (body : IO α) : IO α :=
-  try body catch e => do server.stop.block; throw e
+-- The runtime waits at exit for a running server's threads and for work blocked on a promise, so
+-- a test that threw would hang.
+def stopOnThrow {α : Type} (server : Running) (body : IO α) (release : BaseIO Unit := pure ()) :
+    IO α :=
+  try body catch e => do release; server.stop.block; throw e
 
 def gated : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
@@ -340,25 +342,26 @@ def stopPiped : IO (List (String × Bool)) := do
       discard <| IO.wait held.result? }
   let server ← Http.serve (.backend bridge busy) { port := 0, cores := 1 }
   let some port := server.port | return [("cores: the server reports its port", false)]
-  let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
-  untilCalled calls
-  let mut sockets := #[]
-  for _ in [0:3] do sockets := sockets.push (← (connect port).block)
-  let piped ← untilHeld server #[4]
-  let stopping ← IO.asTask (prio := .dedicated) server.stop.block
-  IO.sleep 100
-  let waits := !(← IO.hasFinished stopping)
-  held.resolve ()
-  let ended ← IO.wait stopping
-  discard <| IO.wait waiting
-  let mut closed := true
-  for socket in sockets do
-    closed := closed && (← (Std.Async.Async.race
-      (do try return (← socket.recv? 16).isNone catch _ => return true)
-      (do Std.Async.sleep 2000; return false)).block)
-  return [
-    ("cores: connections in a core's pipe when the server stops are closed, and the stop ends",
-      piped && waits && ended.toBool && closed && (← server.connections) == #[0]) ]
+  stopOnThrow server (release := held.resolve ()) do
+    let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
+    untilCalled calls
+    let mut sockets := #[]
+    for _ in [0:3] do sockets := sockets.push (← (connect port).block)
+    let piped ← untilHeld server #[4]
+    let stopping ← IO.asTask (prio := .dedicated) server.stop.block
+    IO.sleep 100
+    let waits := !(← IO.hasFinished stopping)
+    held.resolve ()
+    let ended ← IO.wait stopping
+    discard <| IO.wait waiting
+    let mut closed := true
+    for socket in sockets do
+      closed := closed && (← (Std.Async.Async.race
+        (do try return (← socket.recv? 16).isNone catch _ => return true)
+        (do Std.Async.sleep 2000; return false)).block)
+    return [
+      ("cores: connections in a core's pipe when the server stops are closed, and the stop ends",
+        piped && waits && ended.toBool && closed && (← server.connections) == #[0]) ]
 
 /-- A core that has seen the stop, then finds a connection in its pipe. On a thread of its own,
 which `Cores.start` pins. -/

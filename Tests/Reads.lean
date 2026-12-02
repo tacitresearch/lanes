@@ -16,6 +16,7 @@ namespace Tests.Reads
 
 open Lanes Lanes.Http Std Std.Async Tests.Fixtures.Bank Tests.Fixtures.BankWeb
 open Tests.Web (fetch)
+open Tests.Live (waitFor)
 
 abbrev bankSys := bank Acct 100
 
@@ -128,29 +129,33 @@ def trapped : Bridge (sig Acct) :=
 def loopsSocketTest : Async (List (String × Bool)) := do
   let running ← Http.serve (.actors bankSys trapped { home := fun a => a.val, view := view })
       { port := 0, cores := 2 }
-  let some port := running.port | return [("reads on loops: the server reports its port", false)]
-  let before ← fetch port "/accounts/0"
-  let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
-  let after ← fetch port "/accounts/0"
-  let total ← fetch port "/total"
-  let mixed ← Async.concurrentlyAll ((List.range 40).toArray.map fun n =>
-    if n % 4 == 0 then fetch port "/transfer" (method := "POST") (body := s!"src={n % 3}&dst={(n + 1) % 3}&amount=1")
-    else fetch port "/total")
-  let totals := (mixed.toList.zipIdx.filter (·.2 % 4 != 0)).map (body ·.1)
-  let final ← [0, 1, 2].mapM fun n => do return body (← fetch port s!"/accounts/{n}")
-  running.stop
-  let within := totals.length == 30 && totals.all fun t => t.toNat?.any fun n => 290 ≤ n && n ≤ 310
-  unless within do IO.eprintln s!"reads on loops: the totals read beside the transfers: {totals}"
-  return [
-    ("reads on loops: a balance is read from the state of an actor on another core, and the "
-        ++ "account that answered a transfer has it",
-      body before == "<span>100</span>" && moved.startsWith "HTTP/1.1 200"
-        && body after == "<span>70</span>" && body total == "300"),
-    ("reads on loops: a total read beside concurrent transfers is off by at most the transfers "
-        ++ "under way", within),
-    -- Of the ten transfers of 1, four leave account 0 for 1, three leave 1 for 2, three 2 for 0.
-    ("reads on loops: only the transfers enter the system",
-      final == ["<span>69</span>", "<span>131</span>", "<span>100</span>"]) ]
+  try
+    let some port := running.port | return [("reads on loops: the server reports its port", false)]
+    let before ← fetch port "/accounts/0"
+    let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
+    let after ← fetch port "/accounts/0"
+    let total ← fetch port "/total"
+    let mixed ← Async.concurrentlyAll ((List.range 40).toArray.map fun n =>
+      if n % 4 == 0 then fetch port "/transfer" (method := "POST") (body := s!"src={n % 3}&dst={(n + 1) % 3}&amount=1")
+      else fetch port "/total")
+    let totals := (mixed.toList.zipIdx.filter (·.2 % 4 != 0)).map (body ·.1)
+    let final ← [0, 1, 2].mapM fun n => do return body (← fetch port s!"/accounts/{n}")
+    running.stop
+    let within := totals.length == 30 && totals.all fun t => t.toNat?.any fun n => 290 ≤ n && n ≤ 310
+    unless within do IO.eprintln s!"reads on loops: the totals read beside the transfers: {totals}"
+    return [
+      ("reads on loops: a balance is read from the state of an actor on another core, and the "
+          ++ "account that answered a transfer has it",
+        body before == "<span>100</span>" && moved.startsWith "HTTP/1.1 200"
+          && body after == "<span>70</span>" && body total == "300"),
+      ("reads on loops: a total read beside concurrent transfers is off by at most the transfers "
+          ++ "under way", within),
+      -- Of the ten transfers of 1, four leave account 0 for 1, three leave 1 for 2, three 2 for 0.
+      ("reads on loops: only the transfers enter the system",
+        final == ["<span>69</span>", "<span>131</span>", "<span>100</span>"]) ]
+  catch e =>
+    running.stop
+    throw e
 
 /-! A read's deadline and bound, beside an actor held up by its output handler. -/
 
@@ -186,40 +191,56 @@ def countView (r : Request) : Option (View counterSys) :=
 core 1 waits for core 0's peek past its deadline, and one past core 1's share of the bound is
 refused. A read on core 0 is taken once its thread is free. -/
 def loopsDeadlineTest : Async (List (String × Bool)) := do
+  let holding ← IO.mkRef false
+  let release : IO.Promise Unit ← IO.Promise.new
   let onOutput : Told → BaseIO Unit
-    | .stalled => IO.sleep 800
+    | .stalled => do holding.set true; discard <| IO.wait release.result?
     | .done _ _ => pure ()
   let running ← Http.serve (.actors counterSys counterBridge { home := fun _ => 0, onOutput := onOutput, view := countView })
       { port := 0, cores := 2, reads := { requestTimeout_ms := 50, maxPending := 2 } }
   let some port := running.port | return [("reads on loops: the server reports its port", false)]
-  let added ← fetch port "/add" (method := "POST")
-  let stall ← async (fetch port "/stall" (method := "POST"))
-  Async.sleep 60
-  let wave ← async (Async.concurrentlyAll ((List.range 6).toArray.map fun _ => fetch port "/count"))
-  Async.sleep 200
-  -- Core 0 holds the reads it has not taken, so a lone connection goes to core 1, which has a
-  -- share of one read: the wave left one ask on core 0, the first lone read a second.
-  let lone ← fetch port "/count"
-  let lone' ← fetch port "/count"
-  let reads ← await wave
-  let stalled ← await stall
-  let read ← fetch port "/count"
-  running.stop
-  let late := reads.any (·.startsWith "HTTP/1.1 504")
-  let refused := reads.any (·.startsWith "HTTP/1.1 503")
-  let known := reads.all fun r => r.startsWith "HTTP/1.1 504" || r.startsWith "HTTP/1.1 503"
-    || body r == "1"
-  unless known && late && refused do IO.eprintln s!"reads on loops: the reads beside a stall: {reads}"
-  unless lone.startsWith "HTTP/1.1 504" && lone'.startsWith "HTTP/1.1 503" do
-    IO.eprintln s!"reads on loops: the lone reads: {lone} / {lone'}"
-  return [
-    ("reads on loops: a read whose peek a held-up core does not answer by its deadline gets 504, "
-        ++ "and the cores go on", body added == "1" && late && known && body stalled == "1"
-        && body read == "1"),
-    ("reads on loops: beyond its core's share of the bound a read gets 503", refused && known
-        && lone.startsWith "HTTP/1.1 504"),
-    ("reads on loops: a read is refused 503 once a held-up core holds reads.maxPending reads "
-        ++ "not answered, those given up included", lone'.startsWith "HTTP/1.1 503") ]
+  try
+    let added ← fetch port "/add" (method := "POST")
+    let stall ← async (fetch port "/stall" (method := "POST"))
+    let held ← waitFor 30000 holding.get
+    let before ← running.connections
+    let answered ← IO.mkRef 0
+    let wave ← async (Async.concurrentlyAll ((List.range 6).toArray.map fun _ => do
+      let r ← fetch port "/count"
+      answered.modify (· + 1)
+      return r))
+    -- Core 0 takes nothing while held, so a wave's read is either answered by core 1 or held there.
+    let settled ← waitFor 30000 do
+      let onZero := (← running.connections).getD 0 0 - before.getD 0 0
+      return (← answered.get) + onZero == 6
+    -- Core 0 holds the reads it has not taken, so a lone connection goes to core 1, which has a
+    -- share of one read: the wave left one ask on core 0, the first lone read a second.
+    let lone ← fetch port "/count"
+    let lone' ← fetch port "/count"
+    release.resolve ()
+    let reads ← await wave
+    let stalled ← await stall
+    let read ← fetch port "/count"
+    running.stop
+    let late := reads.any (·.startsWith "HTTP/1.1 504")
+    let refused := reads.any (·.startsWith "HTTP/1.1 503")
+    let known := reads.all fun r => r.startsWith "HTTP/1.1 504" || r.startsWith "HTTP/1.1 503"
+      || body r == "1"
+    unless known && late && refused do IO.eprintln s!"reads on loops: the reads beside a stall: {reads}"
+    unless lone.startsWith "HTTP/1.1 504" && lone'.startsWith "HTTP/1.1 503" do
+      IO.eprintln s!"reads on loops: the lone reads: {lone} / {lone'}"
+    return [
+      ("reads on loops: a read whose peek a held-up core does not answer by its deadline gets 504, "
+          ++ "and the cores go on", held && settled && body added == "1" && late && known
+          && body stalled == "1" && body read == "1"),
+      ("reads on loops: beyond its core's share of the bound a read gets 503", refused && known
+          && lone.startsWith "HTTP/1.1 504"),
+      ("reads on loops: a read is refused 503 once a held-up core holds reads.maxPending reads "
+          ++ "not answered, those given up included", lone'.startsWith "HTTP/1.1 503") ]
+  catch e =>
+    release.resolve ()
+    running.stop
+    throw e
 
 def live : Async (List (String × Bool)) := do
   return (← coresPeekTest) ++ (← loopsSocketTest) ++ (← loopsDeadlineTest)
