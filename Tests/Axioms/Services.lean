@@ -22,6 +22,17 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Anthropic.again_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Anthropic.again_bounded
 
+-- Lanes.Services.Anthropic.Job
+
+/-- info: 'Lanes.Anthropic.classify_fatal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.classify_fatal
+
+/-- info: 'Lanes.Anthropic.classify_unrecorded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.classify_unrecorded
+
+/-- info: 'Lanes.Anthropic.classify_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Anthropic.classify_ok
+
 -- Lanes.Services.Anthropic.Messages
 
 /-- info: 'Lanes.Anthropic.Block.written' depends on axioms: [propext, Classical.choice, Quot.sound] -/

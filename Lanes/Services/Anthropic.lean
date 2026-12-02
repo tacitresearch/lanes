@@ -9,6 +9,8 @@ public import Lanes.Services.Anthropic.Stream
 public import Lanes.Services.Anthropic.Client
 public import Lanes.Services.Anthropic.Model
 public import Lanes.Services.Anthropic.IO.Client
+public import Lanes.Services.Anthropic.Job
+public import Lanes.Services.Anthropic.IO.Job
 
 /-!
 Anthropic's Messages API: the request and its reply as JSON
