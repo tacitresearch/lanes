@@ -566,8 +566,9 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A complete PASS of a refinement check means every run's inputs and outputs are a trace of the spec, of the instance only. proved: `Lanes.Check.refines_sound`, `Lanes.Check.refines_traces`
 - A complete PASS of a refinement check against `once` of a service (`Service.onceMonitored`) means every run is a trace of that spec. not proved
 - A lasso the liveness search reports is an infinite run of the model, weakly fair to each obligation as `System.Run.Fair` is, in which a state where `p` holds is never followed by one where `q` does, where `==` on states, labels and obligations is equality. proved: `Lanes.Check.Lasso.check_sound`, `Lanes.Check.live_starved`
-- A lasso `Check.systemLive` reports is one over the checker's worlds that `Lasso.check` accepted under `Check.obligations`. proved: `Lanes.Check.systemLive_starved`
-- `Check.obligations` is the fairness of `System.Run.Fair`: an obligation is due in a world exactly when it is due in its state, a step restarts it exactly when it restarts it there, and the event that meets it is the one that takes it. proved: `Lanes.Check.obligations_due`, `Lanes.Check.obligations_restarts`, `Lanes.Check.obligations_takes`
+- A lasso `Check.systemLive` reports is one over the checker's worlds that `Lasso.check` accepted under `Check.obligations`, with each input the scenario owes that the driver offers owed too (`Check.owedInputs`), as a clock's tick that is always due. proved: `Lanes.Check.systemLive_starved`, `Lanes.Check.mem_owedInputs`, `Lanes.Check.obligations_due`
+- limit: `System.Run.Fair` owes no input, so a lasso the search refuses for leaving an owed input untaken is one no theorem of the semantics excludes: a leads-to under assumptions on inputs is not defined there.
+- `Check.obligations` is the fairness of `System.Run.Fair`, plus any owed inputs: an obligation is due in a world exactly when it is due in its state or in `inputs`, a step restarts it exactly when it restarts a system obligation there, and the event that meets it is the one that takes it. proved: `Lanes.Check.obligations_due`, `Lanes.Check.obligations_restarts`, `Lanes.Check.obligations_takes`
 - A lasso `Check.systemLive` reports unrolls into a fair run of the semantics, the checker's worlds being compared up to `World.Equiv`. not proved. tested: `Tests/Lasso.lean` replays each through `SysState.run`
 - A complete PASS of the liveness search means no fair run of the instance leaves a leads-to waiting forever. not proved
 - With no faults, a server that serves its favourite client first starves the other in a fair run, and the liveness search prints the run. checked: `Tests/Lasso.lean`
@@ -709,6 +710,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - There is a fair run in which the keeper pings forever, the dog's timer is pending at every position and the dog never barks. proved: `Watchdog.exists_fair_run_never_barks`
 - With no faults, the liveness search finds that run: the keeper pings forever and each ping arms the dog's timer again. checked: `Tests/Lasso.lean`, on the copy `Tests/Fixtures/Watchdog.lean`
 - With no faults, once the keeper is told to rest, the dog barks in every fair run, with at most two messages in flight and one bark waiting. checked: `Tests/Lasso.lean`, on the copy `Tests/Fixtures/Watchdog.lean`
+- With no faults, a keeper offered rest that never takes it pings forever in a fair run, and with the input owed the dog barks in every fair run, with at most two messages in flight and one bark waiting. checked: `Tests/Lasso.lean`, on the copy `Tests/Fixtures/Watchdog.lean`
 
 ## Payments
 

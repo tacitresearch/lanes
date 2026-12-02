@@ -16,11 +16,11 @@ namespace Lanes.Check
 variable {σ : Signature} {sys : System σ} {D : Type}
 
 theorem systemLive_starved [σ.Inspect] [sys.Inspect] [BEq D] [Hashable D] {sc : Scenario σ D}
-    {props : List (LeadsTo (World sys D))} {opts : Options (World sys D)} {name : String}
-    {x : Lasso (World sys D) (Event σ)}
-    (h : (systemLive sys sc props opts).failure = some (.starved name x)) :
+    {props : List (LeadsTo (World sys D))} {opts : Options (World sys D)} {owed : σ.In → Bool}
+    {name : String} {x : Lasso (World sys D) (Event σ)}
+    (h : (systemLive sys sc props opts (owed := owed)).failure = some (.starved name x)) :
     ∃ prop ∈ props, prop.name = name ∧ ∃ x' : Lasso (Node sys sc.env D) (Event σ),
-      x = x'.map (·.world) ∧ x'.check (model sys sc) (obligations sc.env) prop.toNode = true := by
+      x = x'.map (·.world) ∧ x'.check (model sys sc) (obligations sc.env (owedInputs sc owed)) prop.toNode = true := by
   simp only [systemLive, ite_true, LiveReport.map, Option.map_eq_some_iff] at h
   obtain ⟨failure, hfailure, hmap⟩ := h
   cases failure with
@@ -32,5 +32,18 @@ theorem systemLive_starved [σ.Inspect] [sys.Inspect] [BEq D] [Hashable D] {sc :
     obtain ⟨prop', hprop', hname, hcheck⟩ := live_starved hfailure
     obtain ⟨prop, hprop, rfl⟩ := List.mem_map.mp hprop'
     exact ⟨prop, hprop, hname, x', rfl, hcheck⟩
+
+theorem mem_owedInputs [Enum σ.Id] {sc : Scenario σ D} {owed : σ.In → Bool} {n : Node sys sc.env D}
+    {o : Event σ} :
+    o ∈ owedInputs sc owed n ↔ ∃ x d, o = .input x ∧ (x, d) ∈ sc.driver.inputs n.world.driver
+      ∧ owed x = true := by
+  simp only [owedInputs, List.mem_filterMap, Prod.exists]
+  constructor
+  · rintro ⟨x, d, hmem, h⟩
+    split at h
+    · next hc => exact ⟨x, d, (Option.some.inj h).symm, hmem, hc⟩
+    · cases h
+  · rintro ⟨x, d, rfl, hmem, howed⟩
+    exact ⟨x, d, hmem, by simp [howed]⟩
 
 end Lanes.Check

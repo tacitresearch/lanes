@@ -15,25 +15,30 @@ namespace Lanes.Check
 
 variable {σ : Signature} {sys : System σ} {D : Type}
 
-theorem obligations_due [σ.Inspect] {env : EnvModel σ} {n : Node sys env D} {o : Event σ} :
-    o ∈ (obligations env : Fairness (Node sys env D) (Event σ) (Event σ)).due n
-      ↔ ∃ ob : Obligation σ, ob.event = o ∧ ob.Due env n.world.state := by
-  simp only [obligations, List.mem_filter]
+theorem obligations_due [σ.Inspect] {env : EnvModel σ} {inputs : Node sys env D → List (Event σ)}
+    {n : Node sys env D} {o : Event σ} :
+    o ∈ (obligations env inputs).due n
+      ↔ (∃ ob : Obligation σ, ob.event = o ∧ ob.Due env n.world.state) ∨ o ∈ inputs n := by
+  simp only [obligations, List.mem_append, List.mem_filter]
   constructor
-  · rintro ⟨-, howed⟩
-    cases o with
-    | deliver e => exact ⟨.deliver e, rfl, Obligation.due_iff_owed.mpr howed⟩
-    | timeout i msg => exact ⟨.timeout i msg, rfl, Obligation.due_iff_owed.mpr howed⟩
-    | start i => exact ⟨.start i, rfl, Obligation.due_iff_owed.mpr howed⟩
-    | output out => exact ⟨.output out, rfl, Obligation.due_iff_owed.mpr howed⟩
-    | input _ | duplicate _ | drop _ | crash _ | restart | tick _ => simp [SysState.owed] at howed
-  · rintro ⟨ob, rfl, hdue⟩
-    have howed := Obligation.due_iff_owed.mp hdue
-    exact ⟨SysState.mem_maybeOwed howed fun i _ _ => Enum.complete i, howed⟩
+  · rintro (⟨-, howed⟩ | hin)
+    · left
+      cases o with
+      | deliver e => exact ⟨.deliver e, rfl, Obligation.due_iff_owed.mpr howed⟩
+      | timeout i msg => exact ⟨.timeout i msg, rfl, Obligation.due_iff_owed.mpr howed⟩
+      | start i => exact ⟨.start i, rfl, Obligation.due_iff_owed.mpr howed⟩
+      | output out => exact ⟨.output out, rfl, Obligation.due_iff_owed.mpr howed⟩
+      | input _ | duplicate _ | drop _ | crash _ | restart | tick _ => simp [SysState.owed] at howed
+    · exact Or.inr hin
+  · rintro (⟨ob, rfl, hdue⟩ | hin)
+    · left
+      have howed := Obligation.due_iff_owed.mp hdue
+      exact ⟨SysState.mem_maybeOwed howed fun i _ _ => Enum.complete i, howed⟩
+    · exact Or.inr hin
 
-theorem obligations_restarts [σ.Inspect] {env : EnvModel σ} {n : Node sys env D}
-    {l o : Event σ} :
-    (obligations env : Fairness (Node sys env D) (Event σ) (Event σ)).restarts n l o = true
+theorem obligations_restarts [σ.Inspect] {env : EnvModel σ}
+    {inputs : Node sys env D → List (Event σ)} {n : Node sys env D} {l o : Event σ} :
+    (obligations env inputs).restarts n l o = true
       ↔ ∃ ob : Obligation σ, ob.event = o ∧ ob.Restarted n.world.state l := by
   simp only [obligations, List.contains_iff_mem]
   constructor
@@ -43,8 +48,9 @@ theorem obligations_restarts [σ.Inspect] {env : EnvModel σ} {n : Node sys env 
   · rintro ⟨ob, rfl, h⟩
     exact Obligation.restarted_iff_mem_arms.mp h
 
-theorem obligations_takes [σ.Inspect] {env : EnvModel σ} {l o : Event σ} :
-    (obligations env : Fairness (Node sys env D) (Event σ) (Event σ)).takes l o = true ↔ l = o := by
+theorem obligations_takes [σ.Inspect] {env : EnvModel σ}
+    {inputs : Node sys env D → List (Event σ)} {l o : Event σ} :
+    (obligations env inputs).takes l o = true ↔ l = o := by
   simp [obligations]
 
 end Lanes.Check
