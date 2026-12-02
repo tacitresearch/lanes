@@ -289,6 +289,8 @@ structure Who where
   kind : Streaming.Kind
   /-- The request the protocol of the head that entered with this id handed on as this index. -/
   proto : Option (ReqId × Nat) := none
+  /-- If this answer opened a protocol (`101`), its head id, so a disconnected socket detaches it. -/
+  upgrading : Option ReqId := none
 
 structure Line where
   conn : Conn
@@ -361,6 +363,8 @@ structure Core (σ : Signature) (up : Upgrade) where
   behind : Behind σ
   /-- By socket. -/
   slots : IO.Ref (Array Slot)
+  /-- Open HTTP sockets currently in `slots`, so `tick` and `halt` scan `O(open)` instead of `O(max_fd)`. -/
+  active : IO.Ref (Std.HashSet UInt32)
   /-- By the id its head entered with, of each head answered `101`, until it is done. -/
   protos : IO.Ref (Std.HashMap ReqId (Proto up.State))
   waiting : IO.Ref (Waiting (Response → BaseIO Unit))
@@ -611,8 +615,10 @@ def step (core : Core σ up) (socket : UInt32) (line : Line) (event : Conn.Event
       let wants := kind == .head && up.wants request
       -- The protocol starts as the gate answers, so an output of the same step reaches it.
       let id ← core.enterAs { request with arrived_ms := ← core.wall_ms.get } fun id response => do
+        let mut who := who
         if wants && response.status == 101 then
           core.protos.modify (·.insert id { state := up.start (← core.now_ms.get) request response, socket, use })
+          who := { who with upgrading := some id }
         core.todo (.answer who response)
       heads := heads.after conn.written id (.enter seq kind request)
       if wants then proto := some id
@@ -703,6 +709,7 @@ def detach (core : Core σ up) (id : ReqId) : BaseIO Unit := do
     unless p.broken do core.protoAlone id .broken
 
 def leave (core : Core σ up) (socket : UInt32) (proto : Option ReqId := none) : BaseIO Unit := do
+  core.active.modify (·.erase socket)
   if let some id := proto then core.detach id
   Loop.close socket
   core.held.modify (· - 1)
@@ -764,11 +771,17 @@ def answer (core : Core σ up) (who : Who) (response : Response) : BaseIO Unit :
   if let some (id, index) := who.proto then return ← core.protoEvent id (.answered index response)
   match ← take core.slots who.socket with
   | .http line =>
-    if line.use != who.use then return ← put core.slots who.socket (.http line)
+    if line.use != who.use then
+      put core.slots who.socket (.http line)
+      if let some id := who.upgrading then core.detach id
+      return
     let line ← core.react who.socket line (who.kind.event who.seq response)
     core.settle who.socket (← core.pump who.socket line)
-  | .store => put core.slots who.socket .store
-  | .free => pure ()
+  | .store =>
+    put core.slots who.socket .store
+    if let some id := who.upgrading then core.detach id
+  | .free =>
+    if let some id := who.upgrading then core.detach id
 
 def probe (core : Core σ up) : BaseIO Ops.Probe :=
   core.shared.probe
@@ -817,7 +830,11 @@ def offloadWith {β : Type} (shared : Shared) (max timeout_ms : Nat) (stopped : 
     skip := do
       offloaded.modify (· - 1)
       release holders wake waker }
-  unless ← shared.jobs.trySend job do job.skip
+  unless ← shared.jobs.trySend job do
+    job.skip
+    let (_, pool) := Offload.finish id (← calls.get)
+    calls.set pool
+    tell .refused
 
 def offload {β : Type} (core : Core σ up) : IO β → (Offload.Told β → BaseIO Unit) → BaseIO Unit :=
   offloadWith core.shared core.config.offload_max core.gate.requestTimeout_ms core.stopped
@@ -851,6 +868,7 @@ def fed (core : Core σ up) : BaseIO Unit := do
     if (← core.stopped.get) || !(← Loop.add core.loop socket) then
       core.leave socket
     else
+      core.active.modify (·.insert socket)
       let peer ← if core.config.ops.active then peerOf <$> Loop.peer socket else pure none
       let use ← core.uses.modifyGet fun n => (n, n + 1)
       let line : Line :=
@@ -957,8 +975,7 @@ def halt (core : Core σ up) : BaseIO Unit := do
   for (_, waiter) in waiters do waiter busy
   core.publish
   core.behind.stop
-  for socket in [0:(← core.slots.get).size] do
-    let socket := socket.toUInt32
+  for socket in (← core.active.get).toList do
     match ← take core.slots socket with
     | .http line =>
       let line ← if line.switched then core.protoStep socket line .stop
@@ -975,8 +992,7 @@ def tick (core : Core σ up) : BaseIO Unit := do
   let now ← core.now_ms.get
   if (← core.shared.phase.get) != 0 && !(← core.stopped.get) then core.halt
   core.expireCalls
-  for socket in [0:(← core.slots.get).size] do
-    let socket := socket.toUInt32
+  for socket in (← core.active.get).toList do
     match ← take core.slots socket with
     | .http line =>
       if line.lingerUntil_ms.any (· ≤ now) then core.leave socket line.proto
@@ -1091,7 +1107,7 @@ def start {σ : Signature} (index cores : Nat) (config : ServerConfig) (bridge :
         now_ms calls landed wake waker holders }
     let core : Core σ (upgrade.getD .none) := {
       index, config, bridge, loop, feed, shared, left, slots, work, now_ms, wall_ms
-      protos := ← IO.mkRef {}
+      active := ← IO.mkRef {}, protos := ← IO.mkRef {}
       conn := config.conn (upgrade.map (·.wants))
       gate := { config.gate with maxPending := max 1 (config.gate.maxPending / cores) }
       readGate := { config.reads with maxPending := max 1 (config.reads.maxPending / cores) }
@@ -1224,16 +1240,25 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
   Loop.files
   let cores ← Cores.count config
   let pipes ← (Vector.range (2 * cores)).mapM fun _ => Loop.pipe
-  if pipes.any (· == Loop.broken) then
+  let closePipes : BaseIO Unit := do
     for pipe in pipes do
       unless pipe == Loop.broken do
         Loop.close pipe.toUInt32
         Loop.close (pipe >>> 32).toUInt32
+  if pipes.any (· == Loop.broken) then
+    closePipes
     throw (IO.userError "lanes: no pipe for a core")
   let wakes := (Array.range cores).map fun c =>
     let pipe : UInt64 := pipes.toArray[cores + c]!
     (pipe.toUInt32, (pipe >>> 32).toUInt32)
-  let make ← setup (wakes.map fun (_, waker) => discard <| Loop.give waker 0)
+  let (make, root, acceptorOps) ← try
+      let make ← setup (wakes.map fun (_, waker) => discard <| Loop.give waker 0)
+      let root ← Ops.new config.ops
+      let acceptorOps ← root.part
+      pure (make, root, acceptorOps)
+    catch e =>
+      closePipes
+      throw e
   let ends : Vector (Cores.Feed × UInt32) cores ← (Vector.range cores).mapM fun c =>
     let pipe : UInt64 := pipes.toArray[c]!
     return ({ pipe := (pipe >>> 32).toUInt32, dealt := ← IO.mkRef 0, left := ← IO.mkRef 0 },
@@ -1246,7 +1271,6 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
     jobs := ← Std.CloseableChannel.new (some (max 1 config.offload_max)) }
   for _ in [0:if config.offloadThreads == 0 then cores else config.offloadThreads] do
     discard <| BaseIO.asTask (prio := .dedicated) (Cores.worker shared)
-  let root ← Ops.new config.ops
   let mut threads := #[]
   let mut failure := none
   let mut starts := #[]
@@ -1275,7 +1299,7 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
       failure := some (IO.userError "lanes: the acceptor has no loop")
   let acceptor : Acceptor cores := {
     loop, listener, feeds, phase := shared.phase, connections_max := config.connections_max
-    tick_ms := config.tick_ms, ops := ← root.part, logged_ms := ← IO.mkRef none }
+    tick_ms := config.tick_ms, ops := acceptorOps, logged_ms := ← IO.mkRef none }
   if let some e := failure then
     shared.phase.set 1
     acceptor.run

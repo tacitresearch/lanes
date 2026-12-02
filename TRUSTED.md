@@ -36,7 +36,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Actors on loops
 
-`Lanes/Web/IO/Actors.lean`, 125 lines
+`Lanes/Web/IO/Actors.lean`, 126 lines
 
 - **Does:** `Http.App.actors` makes each loop's thread a core of "Actors on cores" too: a host
   whose wake is the loop's pipe.
@@ -153,7 +153,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1351 lines\
+`Lanes/Web/IO/Cores.lean`, 1375 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 134 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
