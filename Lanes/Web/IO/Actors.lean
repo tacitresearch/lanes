@@ -105,10 +105,11 @@ private def serveOn (sys : System σ) [Hashable σ.Id] (bridge : Bridge σ) (con
           h.turn
         tick := pure ()
         -- The host's times are the wall clock at the start plus the monotonic clock since.
-        wakeAt := return (← h.wakeAt).map fun at_ms => at_ms + sh.epoch - sh.wall
+        wakeAt := return (← h.wakeAt).map fun at_ms =>
+          if at_ms ≤ sh.wall then 0 else (at_ms - sh.wall) + sh.epoch
         stop := do
           sh.stopping.set true
-          while (← sh.offering.get) != 0 do IO.sleep 0
+          while (← sh.offering.get) != 0 do IO.sleep 1
         read := fun request => (opts.view request).map fun v id =>
           sh.tryPeek v.reads (every := v.every) (asks_max := config.reads.maxPending) fun peek =>
             let response := match peek with
