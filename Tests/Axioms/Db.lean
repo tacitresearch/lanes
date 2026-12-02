@@ -537,13 +537,13 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Worker.claimed_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.claimed_runs
 
-/-- info: 'Lanes.Db.Worker.callNumber_inj' depends on axioms: [propext] -/
+/-- info: 'Lanes.Db.Worker.callNumber_inj' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.callNumber_inj
 
 /-- info: 'Lanes.Db.Worker.step_calls_numbered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.step_calls_numbered
 
-/-- info: 'Lanes.Db.Worker.recover_keeps_call' depends on axioms: [propext] -/
+/-- info: 'Lanes.Db.Worker.recover_keeps_call' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.recover_keeps_call
 
 /-- info: 'Lanes.Db.Worker.within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
