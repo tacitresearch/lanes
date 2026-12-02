@@ -57,9 +57,10 @@ def main (args : List String) : IO UInt32 := do
   let mem_kib := ((args[2]? >>= String.toNat?).getD 19456).toUInt32
   let maxPerWindow := (args[3]? >>= String.toNat?).getD 10
   let lockout_s := (args[4]? >>= String.toNat?).getD 300
-  let some cost := if h : 8 ≤ mem_kib then some ({ ops := 2, mem_kib, mem_min := h } : Argon2id)
+  let some cost := if h : 8 ≤ mem_kib ∧ mem_kib ≤ Argon2id.maxMem_kib then
+      some ({ ops := 2, mem_kib, mem_min := h.1, mem_max := h.2 } : Argon2id)
       else none
-    | IO.eprintln "rookery: Argon2id needs at least 8 KiB"; return 2
+    | IO.eprintln s!"rookery: Argon2id memory must be between 8 and {Argon2id.maxMem_kib} KiB"; return 2
   let settings : Web.Settings :=
     { keys := .of (.of (secrets.extract 0 32))
       password := { cost, pepper := secrets.extract 32 64 }

@@ -55,6 +55,9 @@ def Digest.ofHex? (s : String) : Option Digest := (Bytes.unhex? s).map (⟨·⟩
 theorem Digest.ofHex?_hex (d : Digest) : ofHex? d.hex = some d := by
   simp [ofHex?, hex, Bytes.unhex?_hex]
 
+/-- Maximum parallelism accepted in a parsed PHC string. -/
+def Phc.maxLanes : UInt32 := 16
+
 /-- An Argon2id hash, version 19, with what made it: the salt is 8 to 64 bytes. Lanes computes
 hashes of 32 bytes, so one of another length never verifies. -/
 structure Phc where
@@ -62,10 +65,14 @@ structure Phc where
   lanes : UInt32
   salt : ByteArray
   hash : ByteArray
-  lanes_ok : 0 < lanes.toNat ∧ lanes.toNat < 2 ^ 24 ∧ 8 * lanes.toNat ≤ cost.mem_kib.toNat
+  lanes_ok : 0 < lanes.toNat ∧ lanes.toNat ≤ Phc.maxLanes.toNat ∧ 8 * lanes.toNat ≤ cost.mem_kib.toNat
   salt_ok : 8 ≤ salt.size ∧ salt.size ≤ 64
 
 namespace Phc
+
+theorem lanes_lt (p : Phc) :
+    0 < p.lanes.toNat ∧ p.lanes.toNat < 2 ^ 24 ∧ 8 * p.lanes.toNat ≤ p.cost.mem_kib.toNat :=
+  ⟨p.lanes_ok.1, Nat.lt_of_le_of_lt p.lanes_ok.2.1 (by decide), p.lanes_ok.2.2⟩
 
 /-- The text before the first `c`, and the text after it. -/
 def cut (c : Char) : List Char → Option (List Char × List Char)
@@ -105,9 +112,9 @@ def parse? (s : String) : Option Phc := do
   let lanes ← number? p
   let salt ← (Base64.decodeList .rawStd salt).map (ByteArray.mk ·.toArray)
   let hash ← (Base64.decodeList .rawStd hash).map (ByteArray.mk ·.toArray)
-  if h : 0 < ops ∧ 8 ≤ mem_kib then
-    let cost : Argon2id := ⟨ops, mem_kib, h.1, h.2⟩
-    if h' : (0 < lanes.toNat ∧ lanes.toNat < 2 ^ 24 ∧ 8 * lanes.toNat ≤ cost.mem_kib.toNat)
+  if h : 0 < ops ∧ ops ≤ Argon2id.maxOps ∧ 8 ≤ mem_kib ∧ mem_kib ≤ Argon2id.maxMem_kib then
+    let cost : Argon2id := ⟨ops, mem_kib, h.1, h.2.1, h.2.2.1, h.2.2.2⟩
+    if h' : (0 < lanes.toNat ∧ lanes.toNat ≤ Phc.maxLanes.toNat ∧ 8 * lanes.toNat ≤ cost.mem_kib.toNat)
         ∧ (8 ≤ salt.size ∧ salt.size ≤ 64) then
       some ⟨cost, lanes, salt, hash, h'.1, h'.2⟩
     else none
@@ -116,19 +123,19 @@ def parse? (s : String) : Option Phc := do
 /-- Whether `password` gives this hash under its cost, lanes and salt, compared in time that
 does not depend on where they differ. -/
 def check (p : Phc) (password : ByteArray) : Bool :=
-  Bytes.same (p.cost.derive p.lanes password p.salt .empty .empty p.salt_ok.1 p.lanes_ok) p.hash
+  Bytes.same (p.cost.derive p.lanes password p.salt .empty .empty p.salt_ok.1 p.lanes_lt) p.hash
 
 theorem check_iff (p : Phc) (password : ByteArray) :
     p.check password = true
-      ↔ p.cost.derive p.lanes password p.salt .empty .empty p.salt_ok.1 p.lanes_ok = p.hash :=
+      ↔ p.cost.derive p.lanes password p.salt .empty .empty p.salt_ok.1 p.lanes_lt = p.hash :=
   Bytes.same_iff _ _
 
 instance : DecidableEq Phc := fun a b =>
   if h : a.cost.ops = b.cost.ops ∧ a.cost.mem_kib = b.cost.mem_kib ∧ a.lanes = b.lanes
       ∧ a.salt = b.salt ∧ Bytes.same a.hash b.hash then
     isTrue (by
-      obtain ⟨⟨ao, am, _, _⟩, al, as, ah, _, _⟩ := a
-      obtain ⟨⟨bo, bm, _, _⟩, bl, bs, bh, _, _⟩ := b
+      obtain ⟨⟨ao, am, _, _, _, _⟩, al, as, ah, _, _⟩ := a
+      obtain ⟨⟨bo, bm, _, _, _, _⟩, bl, bs, bh, _, _⟩ := b
       obtain ⟨h1, h2, h3, h4, h5⟩ := h
       simp only at h1 h2 h3 h4 h5
       subst h1 h2 h3 h4
@@ -189,7 +196,7 @@ theorem dollar_not_mem_encodeList (bytes : List UInt8) : '$' ∉ Base64.encodeLi
   · revert hv; revert v; decide
 
 theorem parse?_encode (p : Phc) : parse? p.encode = some p := by
-  obtain ⟨⟨ops, mem_kib, hops, hmem⟩, lanes, salt, hash, hl, hs⟩ := p
+  obtain ⟨⟨ops, mem_kib, hops, hopsMax, hmem, hmemMax⟩, lanes, salt, hash, hl, hs⟩ := p
   have hd : ∀ n, ',' ∉ Digits.toChars 10 n := not_mem_toChars (by decide)
   have hd' : ∀ n, '$' ∉ Digits.toChars 10 n := not_mem_toChars (by decide)
   simp only [parse?, encode, String.toList_ofList, List.append_assoc, List.cons_append,
@@ -197,7 +204,7 @@ theorem parse?_encode (p : Phc) : parse? p.encode = some p := by
     after, ite_true, cut_append (hd _), cut_append (hd' _), cut_append (dollar_not_mem_encodeList _),
     Option.bind_eq_bind, Option.bind_some, number?_toChars, Base64.decodeList_encodeList,
     Option.map_some, Array.toArray_toList]
-  simp [hops, hmem, hl, hs]
+  simp [hops, hopsMax, hmem, hmemMax, hl, hs]
 
 end Phc
 
@@ -244,9 +251,9 @@ end Stored
 
 structure Password where
   cost : Argon2id
-  /-- A secret of the deployment, kept with its key; it salts digests (`Password.digest`), and
-  changing it changes every digest. -/
-  pepper : ByteArray
+  /-- A secret of the deployment, used only to salt legacy digests (`Password.digest` / `Stored.raw`).
+  PHC hashes (`Password.hash`) use a random salt and do not mix `pepper`. -/
+  pepper : ByteArray := .empty
 
 def Password.salt (config : Password) (user : String) : ByteArray :=
   (hmac config.pepper ("salt\x00" ++ user).toUTF8).extract 0 16
@@ -262,7 +269,7 @@ def Password.digest (config : Password) (user password : String) : Digest :=
 def Password.hash (config : Password) (salt : ByteArray) (h : salt.size = 16) (password : String) :
     Phc :=
   { cost := config.cost, lanes := 1, salt, hash := config.cost.hash password.toUTF8 salt h,
-    lanes_ok := config.cost.oneLane, salt_ok := by omega }
+    lanes_ok := ⟨by decide, by decide, config.cost.oneLane.2.2⟩, salt_ok := by omega }
 
 /-- What a password is, checked against what is stored of it. -/
 inductive Verdict where
@@ -295,7 +302,7 @@ theorem Password.verify_hash (config : Password) (user : String) {salt : ByteArr
 /-- A password passes only if it gives the stored hash under the stored cost and salt. -/
 theorem Password.verify_phc {config : Password} {user password : String} {p : Phc}
     (h : config.verify user password (.phc p) ≠ .wrong) :
-    p.cost.derive p.lanes password.toUTF8 p.salt .empty .empty p.salt_ok.1 p.lanes_ok = p.hash := by
+    p.cost.derive p.lanes password.toUTF8 p.salt .empty .empty p.salt_ok.1 p.lanes_lt = p.hash := by
   simp only [verify] at h
   split at h
   · exact (Phc.check_iff _ _).mp (by assumption)
