@@ -64,6 +64,7 @@ LEAN_EXPORT uint32_t lanes_loop_new(void) {
     int fd = epoll_create1(EPOLL_CLOEXEC);
 #else
     int fd = kqueue();
+    if (fd >= 0) fcntl(fd, F_SETFD, FD_CLOEXEC);
 #endif
     return fd < 0 ? LOOP_FAILED : (uint32_t)fd;
 }
@@ -157,7 +158,7 @@ LEAN_EXPORT lean_obj_res lanes_loop_peer(uint32_t fd) {
 /* An error of one connection that is already gone, which accept(2) says to retry. */
 static int accept_again(int error) {
     switch (error) {
-    case EINTR: case ECONNABORTED: case EPROTO: case EPERM: case ENETDOWN: case ENETUNREACH:
+    case EINTR: case ECONNABORTED: case EPROTO: case ENETDOWN: case ENETUNREACH:
     case EHOSTDOWN: case EHOSTUNREACH: case ENOPROTOOPT: case EOPNOTSUPP:
 #ifdef ENONET
     case ENONET:
@@ -169,16 +170,26 @@ static int accept_again(int error) {
 }
 
 LEAN_EXPORT uint32_t lanes_loop_accept(uint32_t listener) {
-    for (;;) {
+    for (int tries = 0; tries < 16; tries++) {
+#ifdef __linux__
+        int fd = accept4((int)listener, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        if (fd >= 0) {
+            int one = 1;
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+            return (uint32_t)fd;
+        }
+#else
         int fd = accept((int)listener, NULL, NULL);
         if (fd >= 0) {
             if (loop_prepare(fd) == 0) return (uint32_t)fd;
             close(fd);
             continue;
         }
+#endif
         if (accept_again(errno)) continue;
         return errno == EAGAIN || errno == EWOULDBLOCK ? LOOP_FAILED : LOOP_UNACCEPTED;
     }
+    return LOOP_UNACCEPTED;
 }
 
 /* A pipe: its reading end in the low 32 bits and its writing end above, or UINT64_MAX. */
@@ -280,33 +291,39 @@ LEAN_EXPORT lean_obj_res lanes_loop_wait(uint32_t loop, lean_obj_arg events, uin
         lean_dec(events);
         events = lean_alloc_sarray(1, 0, 8 * LOOP_EVENTS);
     }
-    uint64_t *out = (uint64_t *)lean_sarray_cptr(events);
+    uint8_t *out = lean_sarray_cptr(events);
     int n;
 #ifdef __linux__
     struct epoll_event ready[LOOP_EVENTS];
-    n = epoll_wait((int)loop, ready, LOOP_EVENTS, (int)timeout_ms);
+    int wait_ms = timeout_ms > 2147483647u ? 2147483647 : (int)timeout_ms;
+    n = epoll_wait((int)loop, ready, LOOP_EVENTS, wait_ms);
     for (int i = 0; i < n; i++) {
         uint32_t got = ready[i].events;
         uint64_t flags = 0;
         if (got & EPOLLIN) flags |= LOOP_READABLE;
         if (got & (EPOLLRDHUP | EPOLLHUP | EPOLLERR)) flags |= LOOP_READABLE | LOOP_HUNG_UP;
         if (got & EPOLLOUT) flags |= LOOP_WRITABLE;
-        out[i] = ready[i].data.u64 << 8 | flags;
+        uint64_t val = ready[i].data.u64 << 8 | flags;
+        memcpy(out + 8 * (size_t)i, &val, sizeof val);
     }
 #else
     struct kevent ready[LOOP_EVENTS];
     struct timespec t = { timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000 };
     n = kevent((int)loop, NULL, 0, ready, LOOP_EVENTS, &t);
-    for (int i = 0; i < n; i++)
-        out[i] = (uint64_t)ready[i].ident << 8
+    for (int i = 0; i < n; i++) {
+        uint64_t val = (uint64_t)ready[i].ident << 8
             | (ready[i].filter == EVFILT_WRITE ? LOOP_WRITABLE : LOOP_READABLE)
             | (ready[i].flags & (EV_EOF | EV_ERROR) ? LOOP_READABLE | LOOP_HUNG_UP : 0);
+        memcpy(out + 8 * (size_t)i, &val, sizeof val);
+    }
 #endif
     lean_sarray_set_size(events, n > 0 ? 8 * (size_t)n : 0);
     return events;
 }
 
 LEAN_EXPORT uint64_t lanes_loop_event(b_lean_obj_arg events, size_t index) {
+    size_t size = lean_sarray_size(events);
+    if (index >= size / 8) return 0;
     uint64_t e;
     memcpy(&e, lean_sarray_cptr(events) + 8 * index, sizeof e);
     return e;

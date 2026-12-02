@@ -186,18 +186,19 @@ LEAN_EXPORT lean_obj_res lanes_park(b_lean_obj_arg parker, uint8_t timed, uint32
         } while (!__atomic_load_n(&p->permit, __ATOMIC_ACQUIRE) && lanes_mono_ns() < end);
     }
     pthread_mutex_lock(&p->mutex);
-    if (!p->permit) {
+    while (!p->permit) {
         if (!timed) {
             pthread_cond_wait(&p->cond, &p->mutex);
         } else {
-#ifdef __APPLE__
             uint64_t now = lanes_mono_ns();
-            uint64_t left = deadline > now ? deadline - now : 0;
+            if (now >= deadline) break;
+#ifdef __APPLE__
+            uint64_t left = deadline - now;
             struct timespec t = { (time_t)(left / 1000000000u), (long)(left % 1000000000u) };
-            pthread_cond_timedwait_relative_np(&p->cond, &p->mutex, &t);
+            if (pthread_cond_timedwait_relative_np(&p->cond, &p->mutex, &t) == ETIMEDOUT) break;
 #else
             struct timespec t = { (time_t)(deadline / 1000000000u), (long)(deadline % 1000000000u) };
-            pthread_cond_timedwait(&p->cond, &p->mutex, &t);
+            if (pthread_cond_timedwait(&p->cond, &p->mutex, &t) == ETIMEDOUT) break;
 #endif
         }
     }

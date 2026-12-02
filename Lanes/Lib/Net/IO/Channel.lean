@@ -43,7 +43,7 @@ def read (socket : UInt32) (tls : Option Tls.Session) (max : USize) : BaseIO Loo
         | .ok () => return .bytes .empty
         | .error _ => return .broken
       | .again => return .again
-      | .ended => return .ended
+      | .ended => return .broken
       | .broken => return .broken
 
 /-- The bytes to write for `bytes`; `none` if the session cannot send. -/
