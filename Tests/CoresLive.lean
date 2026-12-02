@@ -375,7 +375,8 @@ def haltedCore : IO (List (String × Bool)) := do
   let root ← Ops.new {}
   let wake ← Loop.pipe
   let make : Cores.Place → IO (Cores.Behind (Db.Relay.sig Q A)) := fun place => do
-    return Cores.Behind.relay bridge place (← backend calls held (place.seat bridge))
+    let waits ← IO.mkRef {}
+    return Cores.Behind.relay bridge place (← backend calls held (place.seat bridge waits)) waits
   let work ← IO.asTask (prio := .dedicated) do
     let core ← Cores.start 0 1 { port := 0 } bridge none make shared root reading a.feeds[0].left none
       wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)

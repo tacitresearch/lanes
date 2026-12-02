@@ -153,8 +153,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1342 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 137 lines\
+`Lanes/Web/IO/Cores.lean`, 1371 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 138 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 345 lines
@@ -279,8 +279,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 `Lanes/Web/IO/Ops.lean`, 161 lines
 
 - **Trusted:** `front` answers an operator's request without handing it on, and hands every
-  other request on unchanged but for its `traceparent`, which names the server's span when
-  `OpsConfig.telemetry` is set. With nothing configured it returns what it was given, so a
+  other request on unchanged. With nothing configured it returns what it was given, so a
   system is the same with observability on as off.
 
 ### The OpenTelemetry exporter
@@ -683,8 +682,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 302 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 585 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 309 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 610 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 142 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -773,7 +772,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 237 lines
+`Lanes/Web/IO/Store.lean`, 235 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -791,15 +790,15 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 214 lines\
+`Lanes/Web/IO/Live.lean`, 208 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one
   queue of at most `inbox_max`: the store's announcements, a stream's opening and watches, a
   tick every `tick_ms` and up to `jitter_ms` more, a re-check every `recheck_ms`, and a stream
   gone when it was not pulled for `lease_ms`. Each output waits for its stream's next pull,
-  which `Live.render` answers. A live query is answered in `arrive` by the store's
-  `Calls.watch`, with the headers of `docs/LIVE.md`.
+  which `Live.render` answers. A live query is answered on the core's loop by the core's
+  driver (`Cores.Driver.watch`), with the headers of `docs/LIVE.md` (`Live.Runner.watching`).
 - **Trusted:**
   - The machine's state is on its thread alone, and each input is one step.
   - An announcement is sent blocking, so none is dropped for a full queue. A stream's opening, a
@@ -809,6 +808,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   - An output is kept for a stream the runner holds, and dropped for one it has let go of; a
     stream is held before the machine hears it opened, and let go of before `gone` is sent.
   - The tokens' keys are the application's, the same on every instance (`docs/DEPLOY.md`).
+  - The relay gives a live query's reply to what waits for its id, once, on the core's thread
+    (`Cores.Place.seat`), and the gate of reads answers it as any read.
   - The browser runs `live.js` as written: it keeps the client's rules of `docs/LIVE.md`, which
     `Tests/LiveWatch.lean` checks as a model, not as this script.
 - **Tested:** `Tests/LiveServe.lean`, on the store in memory and on PostgreSQL: the headers of a
@@ -852,7 +853,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 189 lines
+`Lanes/Web/IO/Memory.lean`, 190 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of
