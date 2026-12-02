@@ -14,6 +14,7 @@ public import Lanes.Db.Relay
 public import Lanes.Web.Http.Gate
 public import Lanes.Runtime.IO.Log
 public import Lanes.Web.IO.Cores
+public import Lanes.Lib.Net.Percent
 
 /-! # Live routes served: the live machine (`Db.Live`) on a thread of its own, fed by the store's announcements, a timer and the streams' pulls, its outputs handed to each stream's next pull -/
 
@@ -65,6 +66,8 @@ structure Runner where
   pending : IO.Ref (Std.HashMap Nat Pending)
   /-- When each stream was last pulled, and the number of its last event. -/
   streams : IO.Ref (Std.HashMap Nat (Nat × Nat))
+  /-- Connections whose `.gone` could not enter a full inbox from a core's thread. -/
+  gone : IO.Ref (List Nat)
   nextConn : IO.Ref Nat
   stopping : IO.Ref Bool
   stopListening : IO.Ref (BaseIO Unit)
@@ -81,7 +84,7 @@ def take (r : Runner) (out : Out) : BaseIO Unit := do
 /-- Start the machine, its timer, and a listener of `announcements`. -/
 def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : IO Runner := do
   let inbox ← Std.CloseableChannel.new (some (max 1 opts.inbox_max))
-  let r : Runner := { inbox, pending := ← IO.mkRef {}, streams := ← IO.mkRef {}
+  let r : Runner := { inbox, pending := ← IO.mkRef {}, streams := ← IO.mkRef {}, gone := ← IO.mkRef []
                       nextConn := ← IO.mkRef (((← IO.getRandomBytes 4).foldl (fun n b => 256 * n + b.toNat) 0) + 1)
                       stopping := ← IO.mkRef false, stopListening := ← IO.mkRef (pure ()), opts, keys }
   let machine : IO Unit := do
@@ -97,6 +100,8 @@ def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : 
     while !(← r.stopping.get) do
       let jitter := ((← IO.getRandomBytes 2).foldl (fun n b => 256 * n + b.toNat) 0) % (opts.jitter_ms + 1)
       IO.sleep (opts.tick_ms + jitter).toUInt32
+      let deferred ← r.gone.modifyGet fun cs => (cs, [])
+      for c in deferred do discard <| (inbox.sync.send (.gone c)).toBaseIO
       let now ← IO.monoMsNow
       if rechecked_ms + opts.recheck_ms ≤ now then
         if ← inbox.trySend .recheck then rechecked_ms := now
@@ -105,7 +110,7 @@ def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : 
         let old := m.toList.filter fun (_, (at_, _)) => at_ + opts.lease_ms < now
         (old.map (·.1), old.foldl (fun m (c, _) => m.erase c) m)
       for c in stale do
-        discard <| inbox.sync.send (.gone c)
+        discard <| (inbox.sync.send (.gone c)).toBaseIO
         r.pending.modify (·.erase c)
   discard <| IO.asTask timer (prio := .dedicated)
   -- Sent blocking: an announcement is never dropped for a full inbox; the store holds the rest.
@@ -129,18 +134,21 @@ def opened (r : Runner) (head : Request) : BaseIO Response := do
     let watches := ts.map (Watch.ofToken? r.keys now_s)
     if watches.any (·.isNone) then return event 0 0 "denied" "a token does not verify"
     let c ← r.nextConn.modifyGet fun n => (n, n + 1)
-    -- Held before the machine hears of it, so that its first outputs are kept.
-    r.streams.modify (·.insert c (← IO.monoMsNow, 1))
+    let now ← IO.monoMsNow
+    -- Held before the machine hears of it, so that its first outputs are kept, bounded by conns_max.
+    let taken ← r.streams.modifyGet fun m =>
+      if m.size < r.opts.cfg.conns_max then (true, m.insert c (now, 1)) else (false, m)
+    unless taken do return event 0 0 "full" "conns_max"
     unless ← r.inbox.trySend (.opened c) do
       r.streams.modify (·.erase c)
       return event 0 0 "busy" "inbox_max"
     for (w, i) in watches.zipIdx do
       if let some w := w then
         unless ← r.inbox.trySend (.watch c i w.spans w.version) do
-          -- Let go of before `gone` is sent, so that no output for it is kept.
+          -- Let go of before `gone` is sent, so that no output for it is kept. Never block the core.
           r.streams.modify (·.erase c)
           r.pending.modify (·.erase c)
-          discard <| r.inbox.sync.send (.gone c) |>.toBaseIO
+          unless ← r.inbox.trySend (.gone c) do r.gone.modify (c :: ·)
           return event 0 0 "busy" "inbox_max"
     return event c 1 "watching" (toString watches.length)
 
@@ -162,7 +170,9 @@ def pulled (r : Runner) (after : Option String) : BaseIO Response := do
       match told with
       | none => return Response.nothing
       | some (name, data) =>
-        r.streams.modify (·.insert c (now, n + 1))
+        let still ← r.streams.modifyGet fun m =>
+          if m.contains c then (true, m.insert c (now, n + 1)) else (false, m)
+        if !still then return Response.finished
         return event c (n + 1) name data
   | none => return Response.finished
 
@@ -174,10 +184,11 @@ def pull (r : Runner) (request : Request) : BaseIO (Option Response) := do
     if index == 0 then return some (← r.opened request) else return some (← r.pulled after)
   | some (.piece ..) | none => return none
 
-/-- A route as its client fetches it again: its path and query. -/
+/-- A route as its client fetches it again: its path and query, percent-encoded. -/
 def route (r : Request) : String :=
-  "/" ++ "/".intercalate r.path ++
-    if r.query.isEmpty then "" else "?" ++ "&".intercalate (r.query.map fun (k, v) => k ++ "=" ++ v)
+  "/" ++ "/".intercalate (r.path.map percentEncode) ++
+    if r.query.isEmpty then ""
+    else "?" ++ "&".intercalate (r.query.map fun (k, v) => percentEncode k ++ "=" ++ percentEncode v)
 
 /-- How the relay serves live routes (`Cores.Watching`): the script, and each request that
 decodes as a live query once prepared, on the core's driver. Its response carries its token, its

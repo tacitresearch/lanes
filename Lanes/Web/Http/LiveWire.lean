@@ -164,10 +164,11 @@ def tokens_max : Nat := 16
 theorem stream_fits : streamPath.length + tokens_max * (token_max + 3) + 64 ≤ 8192 := by
   decide
 
-/-- The tokens a stream's request names, or why it is refused: more than `tokens_max`. -/
+/-- The tokens a stream's request names, or why it is refused: none, or more than `tokens_max`. -/
 def tokens (r : Request) : Except String (List String) :=
   let ts := (r.query.filter (·.1 == "w")).map (·.2)
-  if ts.length ≤ tokens_max then .ok ts
+  if ts.isEmpty then .error "a stream watches at least one route"
+  else if ts.length ≤ tokens_max then .ok ts
   else .error s!"a stream watches at most {tokens_max} routes, and this one names {ts.length}"
 
 /-- An event's id: the connection, and the number of the event on it. -/
