@@ -538,6 +538,13 @@ independent changes disjoint files; keep it that way.
 - Each agent works in a git worktree of its own. Lake's artifact cache makes a new one cheap.
 - A change is cut from `main` and merged into it through the merge queue, once the four checks
   pass. A release is a tag on `main` (`docs/RELEASING.md`).
+- **Stacked PRs** (`gh stack`): use only for dependent layers of one change (for example, an
+  implementation pull request beneath its proofs or example migration), capped at 2–3 layers.
+  Keep independent changes on separate branches cut from `main`. Update a stack with
+  `gh stack rebase` (stacks require a linear history; do not merge `main` into a stacked branch),
+  give each pull request its own `Fixes #n` or `Part of #n` first line, and leave upper layers as
+  drafts while the bottom layer is still changing so rebases do not repeat full CI runs on every
+  layer.
 - A pull request drops no `#print axioms` line the base has, unless its description names the
   theorem under a heading `Gates replaced` (`scripts/gates_kept.py`, on every pull request).
 - Commit after every step that builds. Before reporting, merge the main branch and run the checks
