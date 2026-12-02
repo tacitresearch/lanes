@@ -242,7 +242,7 @@ Any Lake project can depend on Lanes:
 [[require]]
 name = "lanes"
 git = "https://github.com/tacitresearch/lanes"
-rev = "v0.0.2"
+rev = "v0.0.3"
 ```
 
 What to import:
@@ -254,7 +254,7 @@ What to import:
 
 ## Status
 
-Preview: 0.0.2, to try the shape. The API will change. What is missing
+Preview: 0.0.3, to try the shape. The API will change. What is missing
 and can be fixed is in the issues labelled
 `known-limit`; the limits the design accepts are in `docs/CLAIMS.md`, with each area.
 
