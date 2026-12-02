@@ -105,8 +105,8 @@ structure Attempt where
 structure State where
   /-- The latest time a tick gave. -/
   now_ms : Int64 := 0
-  /-- The latest salt a tick gave. -/
-  salt : Nat := 0
+  /-- The latest salt a tick gave, `none` before the first tick after start or restart. -/
+  salt : Option Nat := none
   /-- The listing out, if any: its call and when it was sent. -/
   listing : Option (Nat × Int64) := none
   /-- The jobs chosen from the last listing and not yet claimed. -/
@@ -157,9 +157,9 @@ abbrev Eff (Q A W R : Type) [DecidableEq Q] [DecidableEq A] [DecidableEq W] [Dec
 variable (cfg : Config R)
 
 /-- The number of the `n`th call of a process that drew `salt`. -/
-def callNumber (salt n : Nat) : Nat := n * 2 ^ 64 + salt % 2 ^ 64
+def callNumber (salt n : Nat) : Nat := salt * 2 ^ 64 + n
 
-def State.callId (s : State) : Nat := callNumber s.salt s.nextCall
+def State.callId (s : State) : Nat := callNumber (s.salt.getD 0) s.nextCall
 
 def call (s : State) (r : Q ⊕ Req) : State × Eff Q A W R :=
   ({ s with nextCall := s.nextCall + 1 }, .emit (.store ⟨s.callId, r⟩))
@@ -182,9 +182,9 @@ def waiting (out : Option (Nat × Int64)) (now_ms : Int64) : Bool :=
   | some (_, sent) => now_ms < sent + Int64.ofNat cfg.claim_ms
   | none => false
 
-/-- Send the answers that wait, at most `finish_max`, unless a batch is out. -/
+/-- Send the answers that wait, at most `finish_max`, unless a batch is out or no tick has arrived. -/
 def flush (s : State) : State × List (Eff Q A W R) :=
-  if s.finish.isSome || s.answers.isEmpty then (s, [])
+  if s.salt.isNone || s.finish.isSome || s.answers.isEmpty then (s, [])
   else
     let (s', e) := call s (.inr (.finish s.now_ms (s.answers.take cfg.finish_max.val)))
     ({ s' with finish := some (s.callId, s.now_ms), sent := s.answers.take cfg.finish_max.val
@@ -228,7 +228,7 @@ def expire (s : State) (now_ms : Int64) : State :=
            claims := s.claims.filter (leased cfg now_ms ·.2) }
 
 def tick (s : State) (now_ms : Int64) (salt : Nat) : State × List (Eff Q A W R) :=
-  let s := { expire cfg s now_ms with now_ms, salt }
+  let s := { expire cfg s now_ms with now_ms, salt := some salt }
   let (s, finishes) := flush cfg (if waiting cfg s.finish now_ms then s else unsent s)
   let (s, listings) := list cfg s
   (s, finishes ++ listings)
@@ -238,11 +238,11 @@ def attempt (j : Job W) : Eff Q A W R := .emit (.run j.run j.lease cfg.attempt_m
 /-- The jobs of a listing the worker claims: as many as it has room for, from the part its
 salt and its turn name, or from the start when that part is empty. -/
 def chosen (s : State) (ids : List Int64) : List Int64 :=
-  let part := ids.drop ((s.salt + s.turn) % cfg.spread.val * free cfg s)
+  let part := ids.drop ((s.salt.getD 0 + s.turn) % cfg.spread.val * free cfg s)
   (if part.isEmpty then ids else part).take (free cfg s)
 
 omit [DecidableEq R] in
-theorem chosen_earliest (s : State) (ids : List Int64) (h : (s.salt + s.turn) % cfg.spread.val = 0) :
+theorem chosen_earliest (s : State) (ids : List Int64) (h : (s.salt.getD 0 + s.turn) % cfg.spread.val = 0) :
     chosen cfg s ids = ids.take (free cfg s) := by
   simp [chosen, h]
 

@@ -705,19 +705,211 @@ theorem once_per_job {S' M : Type} [DecidableEq M] (happ : ∀ c x, q.Keeps (app
     obtain ⟨-, j', hj', hid', hkey'⟩ := hof x hx hxid
     simp [hkey', hF j' hj' j hj (hid'.trans hid.symm)]
 
-/-- **A call is named by its process and its count.** Two calls of one number are the same call
-of processes that drew the same salt, below `2 ^ 64`. -/
-theorem callNumber_inj {a b n m : Nat} (h : callNumber a n = callNumber b m) :
-    n = m ∧ a % 2 ^ 64 = b % 2 ^ 64 := by
-  have ha := Nat.mod_lt a (show 0 < 2 ^ 64 by decide)
-  have hb := Nat.mod_lt b (show 0 < 2 ^ 64 by decide)
+/-- **A call is named by its process and its count.** Below `2 ^ 64` calls, two calls of one
+number are the same call of processes that drew the same salt. -/
+theorem callNumber_inj {a b n m : Nat} (hn : n < 2 ^ 64) (hm : m < 2 ^ 64)
+    (h : callNumber a n = callNumber b m) : a = b ∧ n = m := by
   have hdiv := congrArg (· / 2 ^ 64) h
   have hmod := congrArg (· % 2 ^ 64) h
   simp only [callNumber] at hdiv hmod
-  rw [Nat.add_comm, Nat.add_mul_div_right _ _ (by decide), Nat.div_eq_of_lt ha, Nat.zero_add,
-    Nat.add_comm (m * _), Nat.add_mul_div_right _ _ (by decide), Nat.div_eq_of_lt hb, Nat.zero_add] at hdiv
-  rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt ha,
-    Nat.add_comm (m * _), Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hb] at hmod
+  rw [Nat.add_comm, Nat.add_mul_div_right _ _ (by decide), Nat.div_eq_of_lt hn, Nat.zero_add,
+    Nat.add_comm m, Nat.add_mul_div_right _ _ (by decide), Nat.div_eq_of_lt hm, Nat.zero_add] at hdiv
+  rw [Nat.add_comm, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hn,
+    Nat.add_comm m, Nat.add_mul_mod_self_right, Nat.mod_eq_of_lt hm] at hmod
   exact ⟨hdiv, hmod⟩
+
+/-- Every store call emitted by a step is numbered by `callNumber (s'.salt.getD 0) k` with
+`s.nextCall ≤ k < s'.nextCall`, and distinct calls in one step carry distinct numbers. -/
+def Numbered (s s' : State) (effs : List (Eff Q A W R)) : Prop :=
+  s.nextCall ≤ s'.nextCall ∧
+  (∀ c, .emit (.store c) ∈ effs →
+    ∃ k, s.nextCall ≤ k ∧ k < s'.nextCall ∧ c.id = callNumber (s'.salt.getD 0) k) ∧
+  (effs.filterMap fun | .emit (.store c) => some c.id | _ => none).Nodup
+
+private theorem Numbered.nil {s s' : State} (h : s.nextCall ≤ s'.nextCall) :
+    Numbered (Q := Q) (A := A) (W := W) (R := R) s s' [] :=
+  ⟨h, by simp, by simp⟩
+
+private theorem Numbered.trans {s₀ s₁ s₂ : State} {e₁ e₂ : List (Eff Q A W R)}
+    (h₁ : Numbered s₀ s₁ e₁) (h₂ : Numbered s₁ s₂ e₂) (hsalt : s₁.salt = s₂.salt) :
+    Numbered s₀ s₂ (e₁ ++ e₂) := by
+  refine ⟨Nat.le_trans h₁.1 h₂.1, ?_, ?_⟩
+  · intro c hc
+    rcases List.mem_append.mp hc with h | h
+    · obtain ⟨k, hlo, hhi, hid⟩ := h₁.2.1 c h
+      exact ⟨k, hlo, Nat.lt_of_lt_of_le hhi h₂.1, hsalt ▸ hid⟩
+    · obtain ⟨k, hlo, hhi, hid⟩ := h₂.2.1 c h
+      exact ⟨k, Nat.le_trans h₁.1 hlo, hhi, hid⟩
+  · rw [List.filterMap_append, List.nodup_append]
+    refine ⟨h₁.2.2, h₂.2.2, fun id₁ hmem₁ id₂ hmem₂ heq => ?_⟩
+    subst heq
+    obtain ⟨e₁', he₁', hmap₁⟩ := List.mem_filterMap.mp hmem₁
+    obtain ⟨e₂', he₂', hmap₂⟩ := List.mem_filterMap.mp hmem₂
+    cases e₁' with
+    | emit out₁ =>
+      cases out₁ with
+      | store c₁ =>
+        cases e₂' with
+        | emit out₂ =>
+          cases out₂ with
+          | store c₂ =>
+            simp only [Option.some.injEq] at hmap₁ hmap₂
+            obtain ⟨k₁, _, hk₁, hid₁⟩ := h₁.2.1 c₁ he₁'
+            obtain ⟨k₂, hk₂, _, hid₂⟩ := h₂.2.1 c₂ he₂'
+            have hck : callNumber (s₂.salt.getD 0) k₁ = callNumber (s₂.salt.getD 0) k₂ := by
+              rw [← hsalt, ← hid₁, hmap₁, ← hmap₂, hid₂]
+            simp only [callNumber] at hck
+            omega
+          | run .. => cases hmap₂
+        | send .. | after .. | cancel .. | stop => cases hmap₂
+      | run .. => cases hmap₁
+    | send .. | after .. | cancel .. | stop => cases hmap₁
+
+private theorem flush_numbered (s : State) :
+    Numbered (Q := Q) (A := A) (W := W) (R := R) s (flush cfg s).1 (flush cfg s).2
+      ∧ (flush cfg s).1.salt = s.salt := by
+  unfold flush
+  split
+  · exact ⟨Numbered.nil (Nat.le_refl _), rfl⟩
+  · refine ⟨⟨Nat.le_succ _, ?_, by simp⟩, rfl⟩
+    intro c hc
+    simp only [call, List.mem_singleton, Effect.emit.injEq, Out.store.injEq] at hc
+    subst hc
+    exact ⟨s.nextCall, Nat.le_refl _, Nat.lt_succ_self _, rfl⟩
+
+private theorem flushReady_numbered (s : State) :
+    Numbered (Q := Q) (A := A) (W := W) (R := R) s (flushReady cfg s).1 (flushReady cfg s).2
+      ∧ (flushReady cfg s).1.salt = s.salt := by
+  unfold flushReady
+  split
+  · exact flush_numbered s
+  · exact ⟨Numbered.nil (Nat.le_refl _), rfl⟩
+
+private theorem list_numbered (s : State) :
+    Numbered (Q := Q) (A := A) (W := W) (R := R) s (list cfg s).1 (list cfg s).2
+      ∧ (list cfg s).1.salt = s.salt := by
+  unfold list
+  split
+  · exact ⟨Numbered.nil (Nat.le_refl _), rfl⟩
+  · refine ⟨⟨Nat.le_succ _, ?_, by simp⟩, rfl⟩
+    intro c hc
+    simp only [call, List.mem_singleton, Effect.emit.injEq, Out.store.injEq] at hc
+    subst hc
+    exact ⟨s.nextCall, Nat.le_refl _, Nat.lt_succ_self _, rfl⟩
+
+private theorem claimNext_numbered (s : State) :
+    Numbered (Q := Q) (A := A) (W := W) (R := R) s (claimNext cfg s).1 (claimNext cfg s).2
+      ∧ (claimNext cfg s).1.salt = s.salt := by
+  unfold claimNext
+  cases s.listed with
+  | nil => exact ⟨Numbered.nil (Nat.le_refl _), rfl⟩
+  | cons id rest =>
+    split
+    · exact ⟨Numbered.nil (Nat.le_refl _), rfl⟩
+    · refine ⟨⟨Nat.le_succ _, ?_, by simp⟩, rfl⟩
+      intro c hc
+      simp only [call, List.mem_singleton, Effect.emit.injEq, Out.store.injEq] at hc
+      subst hc
+      exact ⟨s.nextCall, Nat.le_refl _, Nat.lt_succ_self _, rfl⟩
+
+private theorem started_numbered (s : State) (since_ms : Int64) (r : Db.Result (A ⊕ Ans W)) :
+    Numbered (Q := Q) (A := A) (W := W) (R := R) s (started cfg s since_ms r).1 (started cfg s since_ms r).2
+      ∧ (started cfg s since_ms r).1.salt = s.salt := by
+  unfold started
+  split
+  · refine ⟨⟨Nat.le_refl _, ?_, by simp [attempt]⟩, rfl⟩
+    intro c hc
+    simp [attempt] at hc
+  · exact ⟨Numbered.nil (Nat.le_refl _), rfl⟩
+
+private theorem claimed_numbered (s : State) (r : Db.Reply (A ⊕ Ans W)) :
+    Numbered (Q := Q) (A := A) (W := W) (R := R) s (claimed cfg s r).1 (claimed cfg s r).2
+      ∧ (claimed cfg s r).1.salt = s.salt := by
+  unfold claimed
+  split
+  · rename_i c _
+    have h₁ := started_numbered (cfg := cfg) (Q := Q) (A := A) (W := W) (R := R)
+      { s with claims := s.claims.erase c } c.2 r.result
+    have h₂ := claimNext_numbered (cfg := cfg) (Q := Q) (A := A) (W := W) (R := R)
+      (started cfg { s with claims := s.claims.erase c } c.2 r.result).1
+    exact ⟨h₁.1.trans h₂.1 h₂.2.symm, h₂.2.trans h₁.2⟩
+  · exact ⟨Numbered.nil (Nat.le_refl _), rfl⟩
+
+private theorem enlisted_numbered (s : State) (r : Db.Reply (A ⊕ Ans W)) :
+    Numbered (Q := Q) (A := A) (W := W) (R := R) s (enlisted cfg s r).1 (enlisted cfg s r).2
+      ∧ (enlisted cfg s r).1.salt = s.salt := by
+  unfold enlisted
+  split
+  · cases r.result with
+    | committed x =>
+      cases x with
+      | inl _ => exact claimNext_numbered { s with listing := none }
+      | inr a =>
+        cases a with
+        | due ids => exact claimNext_numbered { s with listing := none, listed := chosen cfg s ids, turn := s.turn + 1 }
+        | claimed _ | finished _ => exact claimNext_numbered { s with listing := none }
+    | failed _ | unknown => exact claimNext_numbered { s with listing := none }
+  · exact ⟨Numbered.nil (Nat.le_refl _), rfl⟩
+
+private theorem finished_numbered (s : State) (r : Db.Reply (A ⊕ Ans W)) :
+    Numbered (Q := Q) (A := A) (W := W) (R := R) s (finished cfg s r).1 (finished cfg s r).2
+      ∧ (finished cfg s r).1.salt = s.salt := by
+  unfold finished
+  split
+  · split
+    · exact ⟨Numbered.nil (Nat.le_refl _), rfl⟩
+    · exact flushReady_numbered { s with finish := none, sent := [] }
+  · exact flushReady_numbered s
+
+/-- **Every store call a step emits is numbered by `callNumber` and its process's salt**, advancing
+`nextCall` without reuse; an attempt answer arriving before the first tick emits no store call. -/
+theorem step_calls_numbered (s : State) (x : In Q A W R) :
+    Numbered s (step cfg s x).1 (step cfg s x).2 ∧
+    (s.salt = none → ∀ id lease reply, x = .ran id lease reply →
+      ∀ c, .emit (.store c) ∉ (step cfg s x).2) := by
+  cases x with
+  | tick now_ms salt =>
+    refine ⟨?_, by intro _ _ _ h; cases h⟩
+    simp only [step, tick]
+    let s0 : State := { expire cfg s now_ms with now_ms, salt := some salt }
+    let s0' : State := if waiting cfg s0.finish now_ms then s0 else unsent s0
+    have hs0' : s0'.nextCall = s.nextCall := by
+      dsimp [s0', s0, expire, unsent]
+      split <;> rfl
+    have h₁ := flush_numbered (cfg := cfg) (Q := Q) (A := A) (W := W) (R := R) s0'
+    have h₂ := list_numbered (cfg := cfg) (Q := Q) (A := A) (W := W) (R := R) (flush cfg s0').1
+    have h12 := h₁.1.trans h₂.1 h₂.2.symm
+    exact ⟨hs0' ▸ h12.1, fun c hc => by obtain ⟨k, hlo, hhi, hid⟩ := h12.2.1 c hc; exact ⟨k, hs0' ▸ hlo, hhi, hid⟩, h12.2.2⟩
+  | store r =>
+    refine ⟨?_, by intro _ _ _ h; cases h⟩
+    simp only [step, stored]
+    have h₁ := claimed_numbered (cfg := cfg) (Q := Q) (A := A) (W := W) (R := R) s r
+    have h₂ := enlisted_numbered (cfg := cfg) (Q := Q) (A := A) (W := W) (R := R) (claimed cfg s r).1 r
+    have h₃ := finished_numbered (cfg := cfg) (Q := Q) (A := A) (W := W) (R := R) (enlisted cfg (claimed cfg s r).1 r).1 r
+    exact (h₁.1.trans h₂.1 h₂.2.symm).trans h₃.1 h₃.2.symm
+  | ran id lease reply =>
+    simp only [step, ran]
+    constructor
+    · split
+      · exact (flushReady_numbered { s with running := s.running.filter fun a => !(a.id = id ∧ a.lease = lease) }).1
+      · exact (flushReady_numbered _).1
+    · intro hnone _ _ _ _ c hc
+      split at hc
+      · simp only [flushReady, flush, hnone, Option.isNone_none, Bool.true_or, ↓reduceIte, ite_self] at hc
+        cases hc
+      · simp only [flushReady, flush, hnone, Option.isNone_none, Bool.true_or, ↓reduceIte, ite_self] at hc
+        cases hc
+  | submit q =>
+    refine ⟨⟨Nat.le_succ _, ?_, by simp⟩, by intro _ _ _ h; cases h⟩
+    intro c hc
+    simp only [step, call, List.mem_singleton, Effect.emit.injEq, Out.store.injEq] at hc
+    subst hc
+    exact ⟨s.nextCall, Nat.le_refl _, Nat.lt_succ_self _, rfl⟩
+
+/-- **A crash keeps `nextCall` and `salt`.** -/
+theorem recover_keeps_call (s : State) :
+    ((actor (Q := Q) (A := A) (W := W) cfg).recover s).1.nextCall = s.nextCall ∧
+    ((actor (Q := Q) (A := A) (W := W) cfg).recover s).1.salt = s.salt :=
+  ⟨rfl, rfl⟩
 
 end Lanes.Db.Worker

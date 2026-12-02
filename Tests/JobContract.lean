@@ -43,9 +43,10 @@ def worldLive (f : Faults) (callsMax : Nat) : Outside wsig D :=
   ((driver (ticks f) []).both (Db.outside { calls_max := callsMax } handler (startWith 1) Worker.storePort (Db.ownIds handler))
     fun x => x matches .tick .. | .submit _).both service fun x => !(x matches .ran ..)
 
-/-- The store loses answers, if `losses`, while ticks are to come, and not after. -/
-def samplesLive (losses : Bool) (d : D) : List WIn :=
-  d.1.1.ticks.head?.toList.map (.tick · d.1.1.ticks.length)
+/-- The store loses answers, if `losses`, while ticks are to come, and not after. When `restart`
+is true, each tick carries a salt of its own; otherwise the process's salt stays `0`. -/
+def samplesLive (losses restart : Bool) (d : D) : List WIn :=
+  d.1.1.ticks.head?.toList.map (.tick · (if restart then d.1.1.ticks.length else 0))
     ++ Db.samples handler Worker.storePort false (losses && !d.1.1.ticks.isEmpty) d.1.2 (Db.ownIds handler)
     ++ d.1.1.attempts.map fun (id, lease) => .ran id lease (.answer true)
 
@@ -98,7 +99,7 @@ calls out to the store. -/
 def check (f : Faults) (callsMax : Nat := 8) :=
   Check.system (worker 1000)
     { env := { mayCrash := fun _ => f.crash, mayRestart := f.restart }
-      driver := (worldLive f callsMax).driver (samplesLive f.losses)
+      driver := (worldLive f callsMax).driver (samplesLive f.losses f.restart)
       maxCrashes := if f.crash then 1 else 0, maxRestarts := if f.restart then 1 else 0 }
     (props f) { maxStates := 20000000 }
 
