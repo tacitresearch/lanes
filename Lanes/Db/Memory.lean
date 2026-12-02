@@ -37,7 +37,8 @@ structure State where
   no other process gives their ids. -/
   next : Nat
 
-def context (moment : Moment) (n ids : Nat) : Handler.Ctx ids := { Ids.context moment (first n) ids with order := n + 1 }
+def context (moment : Moment) (n ids : Nat) (ordered : Bool := true) : Handler.Ctx ids :=
+  { Ids.context moment (first n) ids with order := if ordered then n + 1 else 0 }
 
 variable {Q A : Type}
 
@@ -45,7 +46,7 @@ variable {Q A : Type}
 only with a proof that a block holds its ids; a call numbered from `next_max` on is answered
 `unavailable` and given no ids. -/
 def step (h : Handler Q A) (_fits : h.ids ≤ block) (queries : Queries h) (moment : Moment) (q : Q)
-    (s : State) : Result A × State :=
+    (s : State) (ordered : Q → Bool := fun _ => true) : Result A × State :=
   if s.next < next_max then
     match queries q with
     | some r =>
@@ -53,19 +54,20 @@ def step (h : Handler Q A) (_fits : h.ids ≤ block) (queries : Queries h) (mome
       | .ok a => (.committed a, { s with next := s.next + 1 })
       | .error why => (.failed (.aborted why), { s with next := s.next + 1 })
     | none =>
-      let (result, db) := h.call (context moment s.next h.ids) q s.db
+      let (result, db) := h.call (context moment s.next h.ids (ordered q)) q s.db
       (result, { db, next := s.next + 1 })
   else (.failed .unavailable, { s with next := s.next + 1 })
 
 /-- What the call `step` makes at `s` may have changed, when it commits a write: nothing for a
 query, or a call that did not commit. -/
-def changes (h : Handler Q A) (queries : Queries h) (moment : Moment) (q : Q) (s : State) :
-    Result A → List Change
+def changes (h : Handler Q A) (queries : Queries h) (moment : Moment) (q : Q) (s : State)
+    (r : Result A) (ordered : Q → Bool := fun _ => true) : List Change :=
+  match r with
   | .committed _ =>
     match queries q with
     | some _ => []
     | none =>
-      match (h.txnAt (context moment s.next h.ids) q).runChanges s.db with
+      match (h.txnAt (context moment s.next h.ids (ordered q)) q).runChanges s.db with
       | .ok (_, _, cs) => cs
       | .error _ => []
   | .failed _ | .unknown => []
@@ -108,8 +110,8 @@ def migrate (ms : List Migration) (h : Held) : Held :=
 
 /-- A call, as `step` makes it. -/
 def call (handler : Handler Q A) (fits : handler.ids ≤ block) (queries : Queries handler)
-    (moment : Moment) (q : Q) (h : Held) : Result A × Held :=
-  match step handler fits queries moment q h.state with
+    (moment : Moment) (q : Q) (h : Held) (ordered : Q → Bool := fun _ => true) : Result A × Held :=
+  match step handler fits queries moment q h.state ordered with
   | (r, state) => (r, { h with state })
 
 end Held

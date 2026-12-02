@@ -116,9 +116,18 @@ def sqlTests : List (String × Bool) :=
         && Lanes.Postgres.Sql.decode { name := "b", ty := .bytes } (some "\\x00ff") == some (.bytes ⟨#[0, 255]⟩)
         && Lanes.Postgres.Sql.decode { name := "f", ty := .bool } (some "t") == some (.bool true)
         && Lanes.Postgres.Sql.decode { name := "i", ty := .int } (some "9223372036854775808") == none),
-    ("typed store migrations: a file's statements end at a line ending with a semicolon",
-      Lanes.Db.MigrationText.statements "-- kv\nCREATE TABLE kv (\n  k bigint\n);\n\nCREATE INDEX i ON kv (k);\n"
-        == ["CREATE TABLE kv (\nk bigint\n);", "CREATE INDEX i ON kv (k);"]),
+    ("typed store migrations: a file's statements split on ; outside comments and literals",
+      Lanes.Db.MigrationText.statements "-- kv\nCREATE TABLE kv (\n  k bigint\n); -- trailing\n\nCREATE INDEX i ON kv (k); SELECT 'a;b', $$c;d$$;\n"
+        == ["CREATE TABLE kv (\n  k bigint\n);", "CREATE INDEX i ON kv (k);", "SELECT 'a;b', $$c;d$$;"]),
+    ("typed store jobs: listDue lists valid due ids even when a row has an undecodable payload",
+      let q : Lanes.Db.Jobs.Queue Int64 := { name := "jobs", payload := .int64 }
+      let badRow : Row :=
+        [.int 1, .text "bad", .text "not-an-int", .int 0, .int 0, .int 0, .int 0, .int 0, .text "", .int 0]
+      let goodRow : Row :=
+        q.toRow { id := 2, key := "good", work := 42, due_ms := 0, status := .pending,
+                  attempts := 0, lease := 0, every_ms := 0 }
+      let db : Lanes.Db.Db := { tables := [("jobs", [badRow, goodRow])] }
+      match (q.listDue 10 10).run db with | .ok ids => ids == [1, 2] | .error _ => false),
     ("typed store migrations: the catalog the schema expects agrees with it, and a column missing is named",
       Lanes.Postgres.Sql.catalogDiff [kv] (Lanes.Postgres.Sql.expectedColumns [kv]) (Lanes.Postgres.Sql.expectedKeys [kv]) == []
         && Lanes.Postgres.Sql.catalogDiff [kv] ((Lanes.Postgres.Sql.expectedColumns [kv]).take 2) (Lanes.Postgres.Sql.expectedKeys [kv])

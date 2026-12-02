@@ -366,8 +366,9 @@ theorem keeps_pure_run {α : Type} {a b : α} {db db' : Db} (hF : q.Functional d
 /-- The listing as a transaction: the scan of the jobs due, then their ids. -/
 theorem listDue_txn (now : Int64) (limit : Nat) :
     (q.listDue now limit).txn =
-      (fun js : List (Job W) => js.map (·.id)) <$> q.rows.scan (q.due now (min limit Scan.limit_max)) := by
-  simp only [listDue, Query.bind_eq, Query.txn_bind, QueryOf.txn_scan]
+      (fun rows : List Row => rows.filterMap Queue.rowId) <$>
+        Txn.scan (q.due now (min limit Scan.limit_max)) := by
+  simp only [listDue, Query.bind_eq, Query.txn_bind, Query.txn_scan]
   rfl
 
 /-- A claim keeps the table, and the job it answers is a job the table has after, claimed from
@@ -509,15 +510,24 @@ theorem scan_length {s : Scan} {db : Db} {js : List (Job W)} {db' : Db}
   rw [Txn.run_mapM_length _ _ h₂, hr']
   exact List.length_take_le _ _
 
+theorem rowId_ofRow {x : Row} {j : Job W} (h : q.ofRow x = some j) : Queue.rowId x = some j.id := by
+  unfold ofRow at h
+  split at h
+  · simp only [Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+    obtain ⟨_, _, _, _, rfl⟩ := h
+    rfl
+  · cases h
+
 /-- **A listing is bounded.** It answers at most its limit, and at most `Scan.limit_max`. -/
 theorem listDue_length (now : Int64) (limit : Nat) {db : Db} {ids : List Int64} {db' : Db}
     (h : (q.listDue now limit).txn.run db = .ok (ids, db')) :
     ids.length ≤ limit ∧ ids.length ≤ Scan.limit_max := by
   rw [listDue_txn] at h
-  obtain ⟨js, hjs, rfl⟩ := run_map _ _ h
-  have := scan_length hjs
-  simp only [due] at this
-  simp only [List.length_map]
+  obtain ⟨rows, hrows, rfl⟩ := run_map _ _ h
+  obtain ⟨-, hr⟩ := Op.apply_ok _ (Txn.run_single hrows)
+  have hlen : rows.length ≤ min limit Scan.limit_max := by
+    rw [hr]; exact List.length_take_le _ _
+  have hfm : (rows.filterMap Queue.rowId).length ≤ rows.length := List.length_filterMap_le _ _
   omega
 
 theorem claimed_pending {cfg : Config} {now : Int64} {j : Job W}
@@ -601,16 +611,14 @@ theorem listDue_all (now : Int64) (limit : Nat) {db : Db} {ids : List Int64} {db
     ∀ j ∈ q.jobs db, j.status = .pending → j.due_ms.toInt ≤ now.toInt → j.id ∈ ids := by
   intro j hj hp hdue
   rw [listDue_txn] at h
-  obtain ⟨js, hjs, rfl⟩ := run_map _ _ h
-  obtain ⟨rows, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv hjs
-  have ha := Txn.run_single h₃
+  obtain ⟨rows, hrows, rfl⟩ := run_map _ _ h
+  have ha := Txn.run_single hrows
   obtain ⟨-, hr⟩ := Op.apply_ok _ ha
-  obtain rfl := Op.apply_read _ rfl ha
   obtain ⟨x, hx, hx'⟩ := mem_jobs.mp hj
   have hm := due_matches (limit := min limit Scan.limit_max) hx' hp hdue
   have hin : x ∈ rows := by
     rw [hr]; exact Scan.run_all _ _ hroom x hx hm
-  exact List.mem_map.mpr ⟨j, mapM_decode_all h₄ x hin j hx', rfl⟩
+  exact List.mem_filterMap.mpr ⟨x, hin, rowId_ofRow hx'⟩
 
 /-- A row of the key `get` asks for is found, and what it finds is a job of that id. -/
 theorem get_some {id : Int64} {db : Db} {r : Option (Job W)} {db' : Db}
@@ -815,7 +823,7 @@ theorem handler_all (cfg : Config) (r : Req) : (q.handler cfg r).All P := by
   cases r with
   | due now limit =>
     simp only [Queue.handler, Query.txn_map, listDue_txn]
-    exact Txn.All.map _ (Txn.All.map _ (scan_all q hP _))
+    exact Txn.All.map _ (Txn.All.map _ (.op _ _ (hP _ rfl) fun _ => .pure _))
   | claim id now => exact Txn.All.map _ (claim_all q hP cfg id now)
   | finish now os => exact Txn.All.map _ (finishAll_all q hP cfg now _)
 

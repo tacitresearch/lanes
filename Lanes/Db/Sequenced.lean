@@ -37,7 +37,7 @@ namespace Sequenced
 
 variable {α : Type} (s : Sequenced α)
 
-def retain : Nat := max 1 s.retain_max
+def retain : Nat := min (max 1 s.retain_max) (2 ^ 63 - 1)
 
 /-- An index of the base after the number, never unique: two rows staged apart may share a value,
 and a refusal would stop the numbering for good. -/

@@ -203,13 +203,13 @@ def tests : List (String × Bool) :=
         && refuses Member "{\"handle\":\"ada\",\"rank\":0}"
         && member == { member with handle := ⟨"ada", rfl⟩ }
         && (Enum.all (α := {k : Fin 4 // k ≠ 0})).map (·.val) == [1, 2, 3]),
-    ("table: the key's columns come first, names are snake_case, an index's starts with its table's",
+    ("table: the key's columns come first, names are snake_case, an index's name is snake_case without repeating the table's",
       accounts.table == {
         name := "accounts", key := 1,
         columns := [{ name := "id", ty := .int }, { name := "email", ty := .text },
           { name := "avatar", ty := .bytes, nullable := true }, { name := "admin", ty := .bool },
           { name := "created_at", ty := .int }],
-        indexes := [{ name := "accounts_by_email", columns := [1], unique := true },
+        indexes := [{ name := "by_email", columns := [1], unique := true },
           { name := "accounts_new", columns := [4, 0] }] }
         && accounts.table.valid && accounts.byEmail.unique && !accounts.recent.unique),
     ("table: a row is the values in the columns' order, `none` as NULL, and reads back",

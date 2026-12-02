@@ -30,6 +30,7 @@ once a minute. What it returns stops it, and returns once the runner has ended: 
 def Sequencer.start (cfg : Sequencer.Config) (number : Nat → Async (Option Nat))
     (wait : Nat → Async Bool) : IO (BaseIO Unit) := do
   let stopped ← IO.mkRef false
+  let stopSignal : IO.Promise Unit ← IO.Promise.new
   let batch := max 1 cfg.batch_max
   let said_ms ← IO.mkRef (none : Option Nat)
   let failed (why : String) : IO Unit := do
@@ -39,7 +40,10 @@ def Sequencer.start (cfg : Sequencer.Config) (number : Nat → Async (Option Nat
       IO.eprintln s!"lanes: a sequencer's call failed, and staged rows wait: {why}"
   let run : IO Unit := do
     while !(← stopped.get) do
-      discard <| IO.wait (← (wait cfg.wake_ms).asTask)
+      let woken : Async Unit := Async.race
+        (do discard <| wait cfg.wake_ms)
+        (do discard <| await stopSignal.result?)
+      discard <| IO.wait (← woken.asTask)
       for _ in [0:max 1 cfg.calls_max] do
         if ← stopped.get then break
         match ← IO.wait (← (number batch).asTask) with
@@ -54,6 +58,7 @@ def Sequencer.start (cfg : Sequencer.Config) (number : Nat → Async (Option Nat
   -- Waited for here, while the process runs: a wait's timer does not fire once `main` has returned.
   return do
     stopped.set true
+    stopSignal.resolve ()
     discard <| IO.wait running
 
 end Lanes.Db
