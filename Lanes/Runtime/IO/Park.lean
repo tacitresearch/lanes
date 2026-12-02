@@ -46,7 +46,8 @@ opaque Parker.unpark (p : @& Parker) : BaseIO Unit
 def Parker.wait (t : Task α) : BaseIO α := do
   unless ← IO.hasFinished t do
     let p ← Parker.new
-    discard <| BaseIO.mapTask (t := t) fun _ => Parker.unpark p
+    -- Inline on the thread finishing `t`, so a full worker pool cannot deadlock `wait`.
+    discard <| BaseIO.mapTask (t := t) (sync := true) fun _ => Parker.unpark p
     while !(← IO.hasFinished t) do Parker.park p
   return t.get
 
