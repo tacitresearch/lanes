@@ -29,6 +29,7 @@ def methodAttr : Method → String
   | .put => "hx-put"
   | .patch => "hx-patch"
   | .delete => "hx-delete"
+  | .options => "hx-options"
 
 def request {α : Type} (route : Route α) (a : α) : List Html.Attr :=
   [⟨methodAttr route.method, some (route.link a)⟩]

@@ -36,8 +36,9 @@ a request line alone	400	\r\n\r\n
 http 0.9	400	GET /\r\n\r\n
 lowercase method	501	get / HTTP/1.1\r\nHost: a\r\n\r\n
 unknown method	501	FOO / HTTP/1.1\r\nHost: a\r\n\r\n
-options	501	OPTIONS / HTTP/1.1\r\nHost: a\r\n\r\n
-options asterisk	501	OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n
+options	ok:OPTIONS:0 more	OPTIONS / HTTP/1.1\r\nHost: a\r\n\r\n
+options asterisk	400	OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n
+trace	501	TRACE / HTTP/1.1\r\nHost: a\r\n\r\n
 connect	501	CONNECT a:443 HTTP/1.1\r\nHost: a:443\r\n\r\n
 method not a token	400	G@T / HTTP/1.1\r\nHost: a\r\n\r\n
 absolute form	400	GET http://a/ HTTP/1.1\r\nHost: a\r\n\r\n

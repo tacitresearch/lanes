@@ -136,6 +136,7 @@ def post (path : Path α) : Route α := ⟨.post, path⟩
 def put (path : Path α) : Route α := ⟨.put, path⟩
 def patch (path : Path α) : Route α := ⟨.patch, path⟩
 def delete (path : Path α) : Route α := ⟨.delete, path⟩
+def options (path : Path α) : Route α := ⟨.options, path⟩
 
 /-- The value a request carries for this route, if the route matches it entirely. -/
 def match? (r : Route α) (request : Request) : Option α :=

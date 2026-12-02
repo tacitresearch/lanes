@@ -136,6 +136,7 @@ def method? (chars : List Char) : Except Refusal (Method × Bool) :=
   | "PUT" => .ok (.put, false)
   | "PATCH" => .ok (.patch, false)
   | "DELETE" => .ok (.delete, false)
+  | "OPTIONS" => .ok (.options, false)
   | name => if token name then .error .notImplemented else .error .badRequest
 
 /-- What RFC 3986 lets a path or a query hold besides `/` and `?`; `%` starts an escape. -/
