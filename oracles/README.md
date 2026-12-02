@@ -351,6 +351,7 @@ Each service's protocol modules and models (`Lanes/Services/README.md`).
 | --- | --- | --- |
 | `Lanes/Services/Anthropic.lean` | | Imports the modules below |
 | `Lanes/Services/Anthropic/Client.lean` | | Decisions, not a format: what a status reads as and when to try again are tested case by case (`Tests/Anthropic.lean`) and proved (`Anthropic.again_retryable`, `Anthropic.again_stream`, `Anthropic.again_bounded`, `Anthropic.again_after`); the request's body is `Messages.lean`'s |
+| `Lanes/Services/Anthropic/Job.lean` | | Decisions, not a format: what a job makes of its call is proved (`Anthropic.classify_ok`, `Anthropic.classify_fatal`) and run against the fake (`Tests/Anthropic.lean`) |
 | `Lanes/Services/Anthropic/Messages.lean` | `oracles/anthropic` | See "Anthropic" below |
 | `Lanes/Services/Anthropic/Model.lean` | | Owed: no run is recorded from the API, for want of a key in CI (issue #654); see "Anthropic" below |
 | `Lanes/Services/Anthropic/Stream.lean` | `oracles/anthropic` | See "Anthropic" below |

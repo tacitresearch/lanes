@@ -231,7 +231,8 @@ the axiom gate that lists its theorems.
   `Lanes/Web/Http/{SigV4,SigV4Sound}.lean`, `Lanes/Outside/ObjectStore.lean`. Gates:
   `Tests/Axioms/Services.lean`, `Tests/Axioms/Web.lean`.
 - **Anthropic**: a client of the Messages API that streams, reads a stream into a reply, and
-  tries again only after an answer the service did not bill, with a model and a fake. `Lanes/Services/Anthropic/`.
+  tries again only after a limit or a failure, with a model, a fake, and a job of an outbox that
+  calls the model and writes its reply back. `Lanes/Services/Anthropic/`.
   Gate: `Tests/Axioms/Services.lean`.
 - **Stripe**: a client that makes a PaymentIntent under an idempotency key and reads its
   webhooks, with the payment model it is read by and a fake for tests.

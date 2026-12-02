@@ -78,6 +78,10 @@ def named (name : String) (es : List Sse.Event) : List String :=
 def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Nat) : IO (List (String × Bool)) := do
   let .ok started ← (Http.start store program).block | return [(s!"{label}: the program starts", false)]
   let noKey ← (Http.serve (.store started bridge) { port := 0 }).toBaseIO
+  let unwatching := { started with
+    serve := fun b c w => Http.Cores.serveRelay b (Http.Cores.offloaded started.calls.call) c w }
+  let noWatch ← (Http.serve (.store unwatching bridge { live := { keys := [⟨0, Hmac.Key.of key⟩] } }) { port := 0 }).toBaseIO
+  if let .ok r := noWatch then r.stop.block
   let running ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000 } })
     { port := 0, poll_ms := 20 }
   let some port := running.port | return [(s!"{label}: the server listens", false)]
@@ -112,6 +116,8 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   return [
     (s!"{label}: a program with live routes and no key is refused at start",
       match noKey with | .error e => (toString e).startsWith "live routes need a key" | .ok _ => false),
+    (s!"{label}: a program with live routes whose store's driver on a loop does not watch is refused at start",
+      match noWatch with | .error e => (toString e).startsWith "live routes need a store" | .ok _ => false),
     (s!"{label}: a live route answers with its version, its token, and lanes-rewatch 1 when unwatched",
       first.status == 200 && ((first.header? "lanes-version").bind Live.version?).isSome
         && !token.isEmpty && first.header? Live.rewatchHeader == some "1"),

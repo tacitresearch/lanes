@@ -15,7 +15,8 @@ with the account's key in `x-api-key`, an `anthropic-version` and a body that re
 of events, a reply of text, or of a tool's use when the request has tools and its last message
 is the user's text, never longer than the request's `max_tokens`.
 
-`Fake.script` has it answer the next requests otherwise, one `Turn` each: a limit, with a
+`Fake.script` has it answer the next requests otherwise, one `Turn` each, and `Fake.scriptFor`
+the next requests whose last message is the user's given text: a limit, with a
 `retry-after` or a `retry-after-ms`; a spent limit; a refusal; a failure, which may say
 `x-should-retry: false`; a stream cut short; a stream ended by an
 `error` event; or no answer at all. It keeps every request it took, and counts those it may
@@ -43,6 +44,8 @@ inductive Turn where
 
 structure State where
   script : List Turn := []
+  /-- Turns for the requests whose last message is the user's text, by that text, before `script`. -/
+  scripts : List (String × List Turn) := []
   requests : List Anthropic.Request := []
   billed : Nat := 0
 
@@ -63,7 +66,7 @@ def replyTo (n : Nat) (r : Anthropic.Request) : Reply :=
   let stop := if tokens < 7 then "max_tokens" else "end_turn"
   let content := match r.tools, lastUserText r with
     | some (tool :: _), some _ => [Block.tool_use s!"toolu_fake_{n}" tool.name (Json.mkObj [("city", "Paris")])]
-    | _, _ => [Block.text "Hello from the fake."]
+    | _, _ => [Block.text s!"Hello from the fake, reply {n}."]
   { id := s!"msg_fake_{n}", model := r.model, content
     stop_reason := some (if content.any (·.toolUse?.isSome) && tokens == 7 then "tool_use" else stop)
     usage := { input_tokens := 12, output_tokens := tokens } }
@@ -123,10 +126,12 @@ def serve (key : Secret) (s : State) (incoming : Http.Request) : State × Option
     | some r =>
       if r.stream != some true then (s, some (error 400 "invalid_request_error")) else
       let n := s.requests.length
-      let (turn, script) := match s.script with
-        | t :: rest => (t, rest)
-        | [] => (.reply, [])
-      let s := { s with script, requests := s.requests ++ [r] }
+      let scripted := (lastUserText r).bind fun text => (s.scripts.lookup text).map (text, ·)
+      let (turn, s) := match scripted, s.script with
+        | some (text, t :: rest), _ => (t, { s with scripts := (text, rest) :: s.scripts.filter (·.1 != text) })
+        | _, t :: rest => (t, { s with script := rest })
+        | _, [] => (.reply, s)
+      let s := { s with requests := s.requests ++ [r] }
       let billed := { s with billed := s.billed + 1 }
       match turn with
       | .reply => (billed, some (stream (streamOf (replyTo n r))))
@@ -156,6 +161,9 @@ def Fake.start (key : Secret := ⟨"sk-ant-fake"⟩) (hold_ms : Nat := 5000) : A
   return { server, state, account := { key, host := "127.0.0.1", port, scheme := .http } }
 
 def Fake.script (f : Fake) (turns : List Turn) : IO Unit := f.state.modify fun s => { s with script := turns }
+
+def Fake.scriptFor (f : Fake) (text : String) (turns : List Turn) : IO Unit :=
+  f.state.modify fun s => { s with scripts := (text, turns) :: s.scripts.filter (·.1 != text) }
 
 def Fake.requests (f : Fake) : IO (List Anthropic.Request) := return (← f.state.get).requests
 
