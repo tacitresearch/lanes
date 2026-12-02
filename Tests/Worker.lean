@@ -756,17 +756,33 @@ def stepTests : List (String × Bool) :=
   let roomless : Worker.State := { claims := [(0, 0), (1, 0)], listed := [7] }
   let (afterFull, _) := stepAll c roomless [answer 0 (.claimed (some (jobOf 5)))]
   [ ("worker step: each call to the store has a number of its own",
-      (storeCalls (stepAll c {} [.submit "a"]).2).map (·.id) == [0]
-        && (storeCalls (stepAll c {} [.submit "a", .submit "b"]).2).map (·.id) == [1]),
+      (storeCalls (stepAll c {} [.submit "a"]).2).map (·.id) == [Worker.callNumber 0 0]
+        && (storeCalls (stepAll c {} [.submit "a", .submit "b"]).2).map (·.id) == [Worker.callNumber 0 1]),
+    ("worker step: a reply to a call of the process before a restart answers no call of the process "
+      ++ "after it, which drew another salt, and a crash keeps the salt",
+      let stale := (storeCalls (stepAll c {} [.tick 0 1]).2).map (·.id)
+      let (after, _) := stepAll c {} [.tick 0 2]
+      let (s, _) := stepAll c after (stale.map fun id => answer id (.due [5]))
+      let crashed := ((Worker.actor (Q := String) (A := Queue.Enqueued) (W := String) c).recover
+        { salt := some 3, nextCall := 2 }).1
+      stale == [Worker.callNumber 1 0] && s.listing.isSome && s.claims.isEmpty
+        && crashed.callId == Worker.callNumber 3 2),
+    ("worker step: an attempt answer arriving after a restart before the first tick waits for the tick, "
+      ++ "and flushes under its salt",
+      let (held, before) := stepAll c {} [.ran 1 1 (.answer true)]
+      let (_, flushed) := stepAll c held [.tick 10 2]
+      (storeCalls before).isEmpty
+        && ((storeCalls flushed).filter (·.request matches .inr (.finish ..))).map (·.id)
+          == [Worker.callNumber 2 0]),
     ("worker step: a listing not answered in `claim_ms` is given up on at `claim_ms`, not before",
       listings (stepAll c {} [.tick 0 0]).2 == 1
         && listings (stepAll c {} [.tick 0 0, .tick 999 0]).2 == 0
         && listings (stepAll c {} [.tick 0 0, .tick 1000 0]).2 == 1),
     ("worker step: a listing that failed is over, and the next tick lists again",
-      listings (stepAll c {} [.tick 0 0, .store ⟨0, .failed .unavailable⟩, .tick 1 0]).2 == 1),
+      listings (stepAll c {} [.tick 0 0, .store ⟨Worker.callNumber 0 0, .failed .unavailable⟩, .tick 1 0]).2 == 1),
     ("worker step: `finish_max` answers are a batch, written while an attempt is still out",
       let one : Worker.Config Bool := { c with finish_max := 1 }
-      let busy : Worker.State := { running := [⟨1, 1, 0⟩, ⟨2, 1, 0⟩] }
+      let busy : Worker.State := { salt := some 0, running := [⟨1, 1, 0⟩, ⟨2, 1, 0⟩] }
       (storeCalls (stepAll one busy [.ran 1 1 (.answer true)]).2).any
         (·.request matches .inr (.finish ..))),
     ("worker step: a batch recorded is over: its answers leave, and its place is free",

@@ -8,10 +8,11 @@ import Tests.Worker
 /-!
 The contract of jobs (`Lanes/Semantics/JobContract.lean`) checked on the worker beside the store's
 model and a service that honours keys: a job committed at the start is attempted, or given up
-with its attempts spent. Until the last tick the worker may crash, in one check, or the store
-may lose answers, in the other. From the last tick on neither happens, as the contract assumes
-from `n₀` on. A run ends when nothing is in flight, no answer of the store is to come, and the
-service has answered every attempt (`Contract.Answered`). The process does not restart.
+with its attempts spent. Until the last tick the worker may crash, in one check, the process may
+restart, in another, or the store may lose answers, in a third. From the last tick on none of it
+happens, as the contract assumes from `n₀` on. A run ends when nothing is in flight, no answer of
+the store is to come, and the service has answered every attempt (`Contract.Answered`). Each tick
+gives a salt of its own, so the process after a restart draws one the process before did not.
 -/
 
 namespace Tests.JobContract
@@ -27,10 +28,12 @@ def startWith (n : Nat) : Db :=
 /-- The job every run starts with. -/
 def job : Int64 := 100
 
-/-- The faults until the last tick: a crash of the worker, and answers of the store lost. -/
+/-- The faults until the last tick: a crash of the worker, answers of the store lost, and a
+restart of the process. -/
 structure Faults where
   crash : Bool
   losses : Bool
+  restart : Bool := false
 
 /-- Ticks a lease apart, so that a lease taken at one has run out by the next: two after a crash,
 three for a job to be given up after two answers lost. -/
@@ -40,9 +43,10 @@ def worldLive (f : Faults) (callsMax : Nat) : Outside wsig D :=
   ((driver (ticks f) []).both (Db.outside { calls_max := callsMax } handler (startWith 1) Worker.storePort (Db.ownIds handler))
     fun x => x matches .tick .. | .submit _).both service fun x => !(x matches .ran ..)
 
-/-- The store loses answers, if `losses`, while ticks are to come, and not after. -/
-def samplesLive (losses : Bool) (d : D) : List WIn :=
-  d.1.1.ticks.head?.toList.map (.tick · 0)
+/-- The store loses answers, if `losses`, while ticks are to come, and not after. When `restart`
+is true, each tick carries a salt of its own; otherwise the process's salt stays `0`. -/
+def samplesLive (losses restart : Bool) (d : D) : List WIn :=
+  d.1.1.ticks.head?.toList.map (.tick · (if restart then d.1.1.ticks.length else 0))
     ++ Db.samples handler Worker.storePort false (losses && !d.1.1.ticks.isEmpty) d.1.2 (Db.ownIds handler)
     ++ d.1.1.attempts.map fun (id, lease) => .ran id lease (.answer true)
 
@@ -80,6 +84,9 @@ def props (f : Faults) : List (Check.Property W) :=
   ++ (if f.crash then
       [ .sometimes "a run ends steady with the job attempted at a later claim, after a crash" fun w =>
           over w && w.crashes == 1 && attempted w && !attemptedAt w 1 ] else [])
+  ++ (if f.restart then
+      [ .sometimes "a run ends steady with the job attempted at a later claim, after a restart" fun w =>
+          over w && w.restarts == 1 && attempted w && !attemptedAt w 1 ] else [])
   ++ (if f.losses then
       [ .sometimes "a run ends steady with the job attempted at a later claim, after a lost answer" fun w =>
           over w && w.crashes == 0 && attempted w && !attemptedAt w 1,
@@ -91,9 +98,9 @@ set_option compiler.extract_closed false in
 calls out to the store. -/
 def check (f : Faults) (callsMax : Nat := 8) :=
   Check.system (worker 1000)
-    { env := { mayCrash := fun _ => f.crash }
-      driver := (worldLive f callsMax).driver (samplesLive f.losses)
-      maxCrashes := if f.crash then 1 else 0 }
+    { env := { mayCrash := fun _ => f.crash, mayRestart := f.restart }
+      driver := (worldLive f callsMax).driver (samplesLive f.losses f.restart)
+      maxCrashes := if f.crash then 1 else 0, maxRestarts := if f.restart then 1 else 0 }
     (props f) { maxStates := 20000000 }
 
 def report (name : String) (f : Faults) (callsMax : Nat := 8) : String × Bool :=
@@ -103,12 +110,14 @@ def report (name : String) (f : Faults) (callsMax : Nat := 8) : String × Bool :
 set_option compiler.extract_closed false in
 /-- A crash and answers lost together. -/
 def large (_ : Unit) : List (String × Bool) :=
-  [report "jobs: a job committed is attempted at least once, or given up, with a crash and answers lost" ⟨true, true⟩]
+  [report "jobs: a job committed is attempted at least once, or given up, with a crash and answers lost" ⟨true, true, false⟩]
 
 set_option compiler.extract_closed false in
 def tests (_ : Unit) : List (String × Bool) :=
-  [ report "jobs: a job committed is attempted at least once, with a crash until the last tick" ⟨true, false⟩,
+  [ report "jobs: a job committed is attempted at least once, with a crash until the last tick" ⟨true, false, false⟩,
     report "jobs: a job committed is attempted at least once, or given up, with answers lost until the last tick"
-      ⟨false, true⟩ ]
+      ⟨false, true, false⟩,
+    report "jobs: a job committed is attempted at least once, with a restart of the process until the last tick"
+      ⟨false, false, true⟩ ]
 
 end Tests.JobContract

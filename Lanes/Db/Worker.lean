@@ -57,7 +57,10 @@ performed at least once, and why the key is what makes it take effect at most on
 
 An attempt is named by its job and lease (`runPort`, and `callPort` for an adapter that takes
 no idempotency key): never by a counter the worker keeps, which starts again at a restart, so
-that an answer to an attempt before a restart is never taken for one after it.
+that an answer to an attempt before a restart is never taken for one after it. A call to the
+store is named by the worker's count of calls, which a crash keeps, and its process's salt
+(`callNumber`), so that a reply to a call before a crash or a restart answers no call after it,
+unless two processes drew the same salt.
 
 `submit` stands, in the model, for the transactions of the application, which run on the same
 database at any moment; in production nothing sends it. Theorems: `Lanes/Db/WorkerSound.lean`.
@@ -102,8 +105,8 @@ structure Attempt where
 structure State where
   /-- The latest time a tick gave. -/
   now_ms : Int64 := 0
-  /-- The latest salt a tick gave. -/
-  salt : Nat := 0
+  /-- The latest salt a tick gave, `none` before the first tick after start or restart. -/
+  salt : Option Nat := none
   /-- The listing out, if any: its call and when it was sent. -/
   listing : Option (Nat × Int64) := none
   /-- The jobs chosen from the last listing and not yet claimed. -/
@@ -153,8 +156,13 @@ abbrev Eff (Q A W R : Type) [DecidableEq Q] [DecidableEq A] [DecidableEq W] [Dec
 
 variable (cfg : Config R)
 
+/-- The number of the `n`th call of a process that drew `salt`. -/
+def callNumber (salt n : Nat) : Nat := salt * 2 ^ 64 + n
+
+def State.callId (s : State) : Nat := callNumber (s.salt.getD 0) s.nextCall
+
 def call (s : State) (r : Q ⊕ Req) : State × Eff Q A W R :=
-  ({ s with nextCall := s.nextCall + 1 }, .emit (.store ⟨s.nextCall, r⟩))
+  ({ s with nextCall := s.nextCall + 1 }, .emit (.store ⟨s.callId, r⟩))
 
 /-- Whether a lease that began at `since_ms` is still held at `now_ms`, by the worker's clock. -/
 def leased (now_ms since_ms : Int64) : Bool := now_ms < since_ms + Int64.ofNat cfg.jobs.lease_ms
@@ -174,12 +182,12 @@ def waiting (out : Option (Nat × Int64)) (now_ms : Int64) : Bool :=
   | some (_, sent) => now_ms < sent + Int64.ofNat cfg.claim_ms
   | none => false
 
-/-- Send the answers that wait, at most `finish_max`, unless a batch is out. -/
+/-- Send the answers that wait, at most `finish_max`, unless a batch is out or no tick has arrived. -/
 def flush (s : State) : State × List (Eff Q A W R) :=
-  if s.finish.isSome || s.answers.isEmpty then (s, [])
+  if s.salt.isNone || s.finish.isSome || s.answers.isEmpty then (s, [])
   else
     let (s', e) := call s (.inr (.finish s.now_ms (s.answers.take cfg.finish_max.val)))
-    ({ s' with finish := some (s.nextCall, s.now_ms), sent := s.answers.take cfg.finish_max.val
+    ({ s' with finish := some (s.callId, s.now_ms), sent := s.answers.take cfg.finish_max.val
                answers := s.answers.drop cfg.finish_max.val }, [e])
 
 /-- Whether the answers that wait are a batch to write now: a full one, or all that can come
@@ -211,7 +219,7 @@ def list (s : State) : State × List (Eff Q A W R) :=
   if waiting cfg s.listing s.now_ms || s.claims.any (fun c => waiting cfg (some c) s.now_ms) || free cfg s = 0 then (s, [])
   else
     let (s', e) := call s (.inr (.due s.now_ms (cfg.spread.val * free cfg s)))
-    ({ s' with listing := some (s.nextCall, s.now_ms), listed := [] }, [e])
+    ({ s' with listing := some (s.callId, s.now_ms), listed := [] }, [e])
 
 /-- Attempts and claims whose lease would be over give their places back: their jobs are due
 again. -/
@@ -220,7 +228,7 @@ def expire (s : State) (now_ms : Int64) : State :=
            claims := s.claims.filter (leased cfg now_ms ·.2) }
 
 def tick (s : State) (now_ms : Int64) (salt : Nat) : State × List (Eff Q A W R) :=
-  let s := { expire cfg s now_ms with now_ms, salt }
+  let s := { expire cfg s now_ms with now_ms, salt := some salt }
   let (s, finishes) := flush cfg (if waiting cfg s.finish now_ms then s else unsent s)
   let (s, listings) := list cfg s
   (s, finishes ++ listings)
@@ -230,11 +238,11 @@ def attempt (j : Job W) : Eff Q A W R := .emit (.run j.run j.lease cfg.attempt_m
 /-- The jobs of a listing the worker claims: as many as it has room for, from the part its
 salt and its turn name, or from the start when that part is empty. -/
 def chosen (s : State) (ids : List Int64) : List Int64 :=
-  let part := ids.drop ((s.salt + s.turn) % cfg.spread.val * free cfg s)
+  let part := ids.drop ((s.salt.getD 0 + s.turn) % cfg.spread.val * free cfg s)
   (if part.isEmpty then ids else part).take (free cfg s)
 
 omit [DecidableEq R] in
-theorem chosen_earliest (s : State) (ids : List Int64) (h : (s.salt + s.turn) % cfg.spread.val = 0) :
+theorem chosen_earliest (s : State) (ids : List Int64) (h : (s.salt.getD 0 + s.turn) % cfg.spread.val = 0) :
     chosen cfg s ids = ids.take (free cfg s) := by
   simp [chosen, h]
 
@@ -245,7 +253,7 @@ def claimNext (s : State) : State × List (Eff Q A W R) :=
     if free cfg s = 0 then ({ s with listed := [] }, [])
     else
       let (s', e) := call s (.inr (.claim id s.now_ms))
-      ({ s' with claims := s.claims ++ [(s.nextCall, s.now_ms)], listed := rest }, [e])
+      ({ s' with claims := s.claims ++ [(s.callId, s.now_ms)], listed := rest }, [e])
   | [] => (s, [])
 
 /-- The answer to the listing out: its jobs chosen, the turn counted, and the first claimed. -/
@@ -302,8 +310,9 @@ def step (s : State) : In Q A W R → State × List (Eff Q A W R)
 def actor : (sig Q A W R).Actor () State where
   init := {}
   step := step cfg
-  -- A crash keeps the count of calls, so that a reply to a call before it answers no call after it.
-  recover s := ({ nextCall := s.nextCall }, [])
+  -- A crash keeps the count of calls and the salt, so that a reply to a call before it answers no
+  -- call after it.
+  recover s := ({ nextCall := s.nextCall, salt := s.salt }, [])
 
 abbrev system : System (sig Q A W R) where
   State _ := State
