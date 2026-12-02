@@ -78,35 +78,6 @@ import Lanes.Semantics
 /-- info: 'Lanes.Effects.observe_routes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Effects.observe_routes
 
--- Lanes.Outside.Effects.Email
-/-- info: 'Lanes.Email.final' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Email.final
-
--- Lanes.Outside.Store.Sound
-/-- info: 'Lanes.Store.lost_commit_either' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Store.lost_commit_either
-
-/-- info: 'Lanes.Store.lost_commit_later' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Store.lost_commit_later
-
-/-- info: 'Lanes.Store.failed_never_committed' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Store.failed_never_committed
-
-/-- info: 'Lanes.Store.insert_unique' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Store.insert_unique
-
-/-- info: 'Lanes.Store.write_skew' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Store.write_skew
-
-/-- info: 'Lanes.Store.lost_update' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Store.lost_update
-
-/-- info: 'Lanes.Store.serializable_earlier' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Store.serializable_earlier
-
-/-- info: 'Lanes.Store.sees_acknowledged' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.Store.sees_acknowledged
-
 -- Lanes.Outside.Clock
 /-- info: 'Lanes.Clock.outside_ge' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Clock.outside_ge
@@ -131,60 +102,12 @@ import Lanes.Semantics
 /-- info: 'Lanes.PubSub.receive_deliverable' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.PubSub.receive_deliverable
 
--- Lanes.Outside.Queue
-/-- info: 'Lanes.Queue.received_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Queue.received_le
-
-/-- info: 'Lanes.Queue.fifo_received_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Queue.fifo_received_le
-
-/-- info: 'Lanes.Queue.deleted_not_received' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Queue.deleted_not_received
-
 -- Lanes.Outside.Cache
 /-- info: 'Lanes.Cache.fill_unleased' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Cache.fill_unleased
 
 /-- info: 'Lanes.Cache.read_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Cache.read_sent
-
--- Lanes.Outside.Throttle
-/-- info: 'Lanes.Throttle.throttled_inner' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Throttle.throttled_inner
-
-/-- info: 'Lanes.Throttle.within_not_throttled' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Throttle.within_not_throttled
-
-/-- info: 'Lanes.Throttle.wait_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Throttle.wait_le
-
--- Lanes.Outside.FileSystem.Basic
-/-- info: 'Lanes.FileSystem.Fs.crash_mem_crashes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.FileSystem.Fs.crash_mem_crashes
-
--- Lanes.Outside.FileSystem.Replace
-/-- info: 'Lanes.FileSystem.Replace.crash' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.FileSystem.Replace.crash
-
-/-- info: 'Lanes.FileSystem.Replace.failed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.FileSystem.Replace.failed
-
-/-- info: 'Lanes.FileSystem.Replace.done' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.FileSystem.Replace.done
-
--- Lanes.Outside.FileSystem.Log
-/-- info: 'Lanes.FileSystem.Log.read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.FileSystem.Log.read
-
-/-- info: 'Lanes.FileSystem.Log.crash' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.FileSystem.Log.crash
-
-/-- info: 'Lanes.FileSystem.Log.failed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.FileSystem.Log.failed
-
--- Lanes.Outside.FileSystem
-/-- info: 'Lanes.FileSystem.server_same' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.FileSystem.server_same
 
 -- Lanes.Outside.Environment
 /-- info: 'Lanes.Environment.Reader.run_bind' depends on axioms: [propext, Classical.choice, Quot.sound] -/

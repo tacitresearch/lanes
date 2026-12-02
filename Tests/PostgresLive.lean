@@ -16,11 +16,7 @@ against it; CI runs them so nightly (`.github/workflows/services.yml`).
 
 Authentication by each method, and a wrong password refused; `localhost` by name, and the
 settings of libpq's variables and password file, which `psql` reads too; rows, `NULL`, UTF-8 and errors; a
-failed transaction's `COMMIT` rolled back; `BEGIN` sent with a statement; a request's deadline; and runs of the store (`Lanes/Outside/Store/Basic.lean`)
-on a table at read committed and at serializable, with two transactions interleaved and a
-`COMMIT` whose reply is lost, each recorded and checked against the model with
-`Store.State.run`: that the server behaves like the model is the premise of every theorem proved
-against it.
+failed transaction's `COMMIT` rolled back; `BEGIN` sent with a statement; and a request's deadline.
 -/
 
 namespace Tests.PostgresLive
@@ -47,85 +43,6 @@ def opens (cfg : Client.Config) : IO Bool := do
     (s.close).block
     return reply == .rows { columns := ["current_user"], rows := [[some cfg.conn.user]], tag := "SELECT 1" }
   | .error _ => return false
-
-def table : Table := { name := "lanes_live" }
-
-abbrev Event := Store.Request Nat String ⊕ Store.Reply Nat String
-
-/-- A run of the store, recorded: each request and its answer. -/
-structure Recorder where
-  cfg : Client.Config
-  isolation : Store.Isolation
-  sessions : Store.Sessions
-  events : IO.Ref (List Event)
-  next : IO.Ref Nat
-
-def Recorder.new (cfg : Client.Config) (isolation : Store.Isolation) : IO Recorder := do
-  return { cfg, isolation, sessions := ← IO.mkRef [], events := ← IO.mkRef [], next := ← IO.mkRef 0 }
-
-def Recorder.ask (r : Recorder) (txn : Nat) (op : Store.Op Nat String) : IO (Store.Answer Nat String) := do
-  let id ← r.next.modifyGet fun n => (n, n + 1)
-  let request : Store.Request Nat String := { id, txn, op }
-  r.events.modify (· ++ [.inl request])
-  let answer ← (Store.perform r.cfg table r.isolation r.sessions request).block
-  r.events.modify (· ++ [.inr { id, answer }])
-  return answer
-
-def model (isolation : Store.Isolation) : Store.Config Nat :=
-  { isolation, nextKey := fun keys => keys.foldl max 0 + 1 }
-
-/-- Whether the recorded run is one the model allows, from the rows the table had. -/
-def Recorder.allowed (r : Recorder) (rows : List (Nat × String)) : IO Bool := do
-  let start : Store.State Nat String := { worlds := [{ db := rows, base := rows }] }
-  return (start.run (model r.isolation) (← r.events.get)).isSome
-
-def reset (cfg : Client.Config) : IO Unit := do
-  let .ok s ← (connect cfg).block | throw (IO.userError "no connection")
-  discard <| (s.exec (.statement (table.create))).block
-  discard <| (s.exec (.statement { sql := s!"DELETE FROM {table.name}" })).block
-  (s.close).block
-
-/-- Two transactions that each read the key the other writes: whether both committed, and the
-run recorded. -/
-def writeSkewRun (cfg : Client.Config) (isolation : Store.Isolation) : IO (Bool × Recorder) := do
-  reset cfg
-  let r ← Recorder.new cfg isolation
-  discard <| r.ask 1 .begin
-  discard <| r.ask 2 .begin
-  discard <| r.ask 1 (.read 1)
-  discard <| r.ask 2 (.read 2)
-  discard <| r.ask 1 (.write 2 "one")
-  discard <| r.ask 2 (.write 1 "two")
-  let a ← r.ask 1 .commit
-  let b ← r.ask 2 .commit
-  return (a == .committed && b == .committed, r)
-
-def writeSkew (cfg : Client.Config) (isolation : Store.Isolation) : IO (Bool × Bool) := do
-  let (both, r) ← writeSkewRun cfg isolation
-  return (both, ← r.allowed [])
-
-/-- A `COMMIT` sent and its connection broken before the reply is read: the outcome is unknown
-to the client, and what a later transaction reads must be one the model allows. -/
-def lostCommitRun (cfg : Client.Config) (isolation : Store.Isolation) : IO (Bool × Recorder) := do
-  reset cfg
-  let r ← Recorder.new cfg isolation
-  discard <| r.ask 1 .begin
-  discard <| r.ask 1 (.insert 7 "seven")
-  let some s := (← r.sessions.get).lookup 1 | return (false, r)
-  r.events.modify (· ++ [.inl { id := 100, txn := 1, op := .commit }])
-  let (_, sending) ← s.tell (.submit 9 .commit)
-  let (late, _) ← s.tell .broken sending
-  let lost := late.any (· == .reply 9 .unknown)
-  r.events.modify (· ++ [.inr { id := 100, answer := .unknown }])
-  IO.sleep 200
-  discard <| r.ask 2 .begin
-  discard <| r.ask 2 (.read 7)
-  discard <| r.ask 2 .commit
-  return (lost, r)
-
-def lostCommit (cfg : Client.Config) (isolation : Store.Isolation) : IO (Bool × Bool) := do
-  let (lost, r) ← lostCommitRun cfg isolation
-  return (lost, ← r.allowed [])
 
 /-- A request's deadline, 300 ms here. A statement that sleeps past it is answered `unknown` at
 the deadline, and its connection is then closed to requests. One started 200 ms after another,
@@ -373,10 +290,6 @@ def live : IO (List (String × Bool)) := do
   discard <| (s.exec (.statement { sql := "SELECT 1 / 0" })).block
   let failedCommit ← (s.exec .commit).block
   (s.close).block
-  let (skewSer, skewSerAllowed) ← writeSkew trust .serializable
-  let (skewRc, skewRcAllowed) ← writeSkew trust .readCommitted
-  let (lostRc, lostRcAllowed) ← lostCommit trust .readCommitted
-  let (lostSer, lostSerAllowed) ← lostCommit trust .serializable
   let named ← byName port
   let withOptions ← options port
   let timed ← deadlines trust
@@ -395,12 +308,7 @@ def live : IO (List (String × Bool)) := do
     ("postgres live: rows with a parameter, NULL and UTF-8; an error with its SQLSTATE",
       rows == .rows { columns := ["a", "b", "c"], rows := [[some "x", none, some "é"]], tag := "SELECT 1" }
         && zero),
-    ("postgres live: a failed transaction's COMMIT is rolled back", failedCommit == .rolledBack),
-    ("postgres live: write skew: serializable commits one, read committed both", !skewSer && skewRc),
-    ("postgres live: the write-skew runs are runs the store model allows at their level",
-      skewSerAllowed && skewRcAllowed),
-    ("postgres live: a COMMIT whose reply is lost is answered unknown", lostRc && lostSer),
-    ("postgres live: what is read after a lost COMMIT is what the store model allows",
-      lostRcAllowed && lostSerAllowed) ] ++ named ++ withOptions ++ timed ++ batched ++ prepared ++ stale
+    ("postgres live: a failed transaction's COMMIT is rolled back", failedCommit == .rolledBack) ]
+    ++ named ++ withOptions ++ timed ++ batched ++ prepared ++ stale
 
 end Tests.PostgresLive

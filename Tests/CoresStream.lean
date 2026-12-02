@@ -50,8 +50,7 @@ def answering : Bridge (Db.Relay.sig Q A) :=
       | _, _ => bridge.decode id r }
 
 def config : ServerConfig :=
-  { port := 0, cores := 1, streams := some streams, poll_ms := 20, piece_max := 8192
-    compression := some {} }
+  { port := 0, cores := 1, streams := some streams, poll_ms := 20, piece_max := 8192 }
 
 def text (r : Response) : String := (String.fromUTF8? r.body).getD ""
 

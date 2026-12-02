@@ -14,9 +14,8 @@ public import Lanes.Db.Ids
 What a system may see of the typed store at `SERIALIZABLE`: it sends calls (`Call`), each a
 request to the store's handler; each call is answered (`Reply`) committed with the handler's
 answer, failed, or unknown. The model is an `Outside`, so the checker explores a system against
-it and a recorded run is checked with `Outside.allows`, as for the key-value store
-(`Lanes/Outside/Store/Basic.lean`), whose way of keeping every database the answers allow it
-follows (`State.worlds`).
+it and a recorded run is checked with `Outside.allows`, keeping every database the answers allow
+(`State.worlds`).
 
 A call takes effect at one moment between its request and its reply, as one run of its handler's
 transaction on the database of that moment (`Txn.run`). That is serializable execution in an

@@ -687,13 +687,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Ops.route?_allowed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Ops.route?_allowed
 
--- Lanes.Web.Http.Trace
-/-- info: 'Lanes.Http.Trace.serving_trace' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Trace.serving_trace
-
-/-- info: 'Lanes.Http.Trace.parent?_withParent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Trace.parent?_withParent
-
 -- Lanes.Web.Http.OpsSound
 /-- info: 'Lanes.Http.Ops.Access.parse_line' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Ops.Access.parse_line
@@ -938,16 +931,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Response.read_wireToEnd_open' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Response.read_wireToEnd_open
-
--- Lanes.Web.Http.SharedCache
-/-- info: 'Lanes.Http.SharedCache.serve_storable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.SharedCache.serve_storable
-
-/-- info: 'Lanes.Http.SharedCache.serve_reuses' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.SharedCache.serve_reuses
-
-/-- info: 'Lanes.Http.SharedCache.serve_of_leaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.SharedCache.serve_of_leaks
 
 -- Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.WebSocket.size_closePayload' depends on axioms: [propext, Classical.choice, Quot.sound] -/

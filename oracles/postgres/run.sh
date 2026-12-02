@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# The service oracles of the store models against a PostgreSQL made for the run: the key-value
-# store (`store`), the typed store (`db`), every operation on every type (`edges`), transactions
-# open at once (`histories`), connections lost (`faults`) and migrations' SQL against their
-# functions (`migrations`):
+# The service oracles of the store models against a PostgreSQL made for the run: the typed store
+# (`db`), every operation on every type (`edges`), transactions open at once (`histories`),
+# connections lost (`faults`) and migrations' SQL against their functions (`migrations`):
 #
 #   oracles/postgres/run.sh [--version VERSION] [--record]
 #
-# It runs `lake exe lanesServiceOracle store db edges histories faults migrations` under
+# It runs `lake exe lanesServiceOracle db edges histories faults migrations` under
 # scripts/with-postgres, which makes a cluster with scripts/postgres-test-server, names it in
 # LANES_POSTGRES, and stops and removes it after. PostgreSQL's binaries must be on PATH or in
 # /usr/lib/postgresql/<version>/bin; with --version they are the ones oracles/postgres/build.sh
@@ -26,4 +25,4 @@ if ! command -v initdb >/dev/null && ! ls /usr/lib/postgresql/*/bin/initdb >/dev
 fi
 cd "$root"
 export LANES_ORACLE_CASES="${LANES_ORACLE_CASES:-2000}"
-exec scripts/with-postgres lake exe lanesServiceOracle store db edges histories faults migrations "$@"
+exec scripts/with-postgres lake exe lanesServiceOracle db edges histories faults migrations "$@"

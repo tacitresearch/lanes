@@ -14,8 +14,6 @@ text what Lean's own deriving handlers cannot give an application that imports o
 - `ToJson` and `FromJson`, together, with `LawfulJson` and `NonNullJson`: a `Json.Codec` built
   from the pieces of `Lanes/Lib/Encoding/Fields.lean` and `Lanes/Lib/Encoding/Json/Derive.lean`,
   whose laws give the round trip;
-- `ToCbor` and `FromCbor` in the same way, by the same code (`Declare.Format`), with the pieces of
-  `Lanes/Lib/Encoding/Cbor/Derive.lean`: so a type's CBOR has the shape of its JSON;
 - `Enum`;
 - `Sample`, the small values a search tries (`Lanes/Data/Sample.lean`);
 - `LawfulBEq`: a `BEq` field by field, with its law, for a structure holding a function on an
@@ -24,9 +22,8 @@ text what Lean's own deriving handlers cannot give an application that imports o
   `Lanes/Db/Columns.lean`, whose laws give the round trip.
 
 Every other class in the `deriving` clause goes to Lean. The code a command writes names
-`Lanes.Json`, `Lanes.Cbor` and `Lanes.Db`, which this file does not import: a file that derives
-them imports them, as `import Lanes` does for JSON and rows. CBOR is imported on its own
-(`import Lanes.Lib.Encoding.Cbor`).
+`Lanes.Json` and `Lanes.Db`, which this file does not import: a file that derives them imports
+them, as `import Lanes` does.
 
 A deriving handler needs `Lean.Elab`, which an application must not link, and a macro sees only
 syntax: so the declaration is written inside the command, which reads the fields from it.
@@ -138,7 +135,7 @@ meta def splitDeriving (classes : Array Ident) : MacroM (Array Ident × Array Na
     | `TableOf => Macro.throwErrorAt c "lanes_data: a table is declared by a line after \
         `deriving`: `table todos key id`, then `index byOwner on owner` lines"
     | n =>
-      if [`ToJson, `FromJson, `ToCbor, `FromCbor, `Enum, `Sample, `LawfulBEq].contains n then
+      if [`ToJson, `FromJson, `Enum, `Sample, `LawfulBEq].contains n then
         return (lean, ours.push n)
       else return (lean.push c, ours)
 
@@ -148,10 +145,7 @@ meta def leanDeriving (T : Ident) (classes : Array Ident) : MacroM (Array (TSynt
       ⟨mkNode `Lean.Parser.Command.derivingClass #[mkNullNode, c]⟩
     return #[← `(deriving instance $[$classes],* for $T:ident)]
 
-/-- A format `lanes_data` derives an encoding to, with its laws: JSON or CBOR. Each has a
-`Codec` whose four fields are the two functions and the two laws, in that order, `Fields.field`,
-`Codec.object`, `Alts.ctor` and `Codec.ofAlts` in its namespace, and four classes; the rest of
-the pieces are `Lanes.Fields` and `Lanes.Alts`, which both share. -/
+/-- A format `lanes_data` derives an encoding to, with its laws. -/
 structure Format where
   name : String
   ns : Name
@@ -165,11 +159,7 @@ meta def Format.json : Format :=
   { name := "JSON", ns := `Lanes.Json, toClass := `ToJson, fromClass := `FromJson,
     lawful := `LawfulJson, nonNull := `NonNullJson, codec := `jsonCodec }
 
-meta def Format.cbor : Format :=
-  { name := "CBOR", ns := `Lanes.Cbor, toClass := `ToCbor, fromClass := `FromCbor,
-    lawful := `LawfulCbor, nonNull := `NonNullCbor, codec := `cborCodec }
-
-meta def Format.all : List Format := [.json, .cbor]
+meta def Format.all : List Format := [.json]
 
 /-- Whether to derive a format: both its classes, or neither. -/
 meta def wants (ours : Array Name) (f : Format) : MacroM Bool := do

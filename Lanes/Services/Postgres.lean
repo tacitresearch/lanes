@@ -18,7 +18,6 @@ public import Lanes.Services.Postgres.Probe
 public import Lanes.Services.Postgres.Scram
 public import Lanes.Services.Postgres.Settings
 public import Lanes.Services.Postgres.Sql
-public import Lanes.Services.Postgres.Table
 
 /-!
 PostgreSQL's client: the wire protocol, SCRAM, the connection and its pool, libpq's settings,

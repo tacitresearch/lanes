@@ -7,7 +7,6 @@ module
 public import Lanes.Db.Jobs
 public import Lanes.Db.Model
 public import Lanes.Outside.Idempotent
-public import Lanes.Outside.Effects.Email
 public import Lanes.Core.Join
 
 /-!
@@ -362,18 +361,6 @@ def runPort {E : Type} (event : Q → Option E := fun _ => none) :
     | _ => none
   notified
     | .submit q => event q
-    | _ => none
-
-/-- How an adapter that takes no idempotency key, such as an email API's, sees the worker: an
-attempt at a job sends the message `render` makes of its work, as call `attemptNumber id lease`,
-and its answer comes back as `ran`. -/
-def callPort {M : Type} (render : W → M) : Email.Port (sig Q A W R) M R where
-  called
-    | .run run lease deadline_ms work => some ⟨attemptNumber run.job lease, deadline_ms, render work⟩
-    | _ => none
-  reply call r := let (id, lease) := attemptOf call; .ran id lease r
-  replied
-    | .ran id lease reply => some (attemptNumber id lease, reply)
     | _ => none
 
 /-- The inputs the clients of the worker's model send: ticks, and the application's

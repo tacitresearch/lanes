@@ -7,11 +7,10 @@ module
 /-!
 # Fields and constructors, for any format of values
 
-What `lanes_data` derives JSON and CBOR from (`Lanes/Lib/Encoding/Json/Derive.lean`,
-`Lanes/Lib/Encoding/Cbor/Derive.lean`). A structure, or a constructor's arguments, is an object of
-named fields, and an inductive type its constructors, each a name and the object of its
-arguments. The pieces here carry their laws and know nothing of the values `V` they write: a
-format adds a field of one type, the object, and the tagging.
+What `lanes_data` derives JSON from (`Lanes/Lib/Encoding/Json/Derive.lean`). A structure, or a
+constructor's arguments, is an object of named fields, and an inductive type its constructors, each
+a name and the object of its arguments. The pieces here carry their laws and know nothing of the
+values `V` they write: a format adds a field of one type, the object, and the tagging.
 -/
 
 @[expose] public section

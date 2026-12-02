@@ -3,69 +3,13 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
-import Lanes.Lib.Compress.Sound
 import Lanes.Lib.Encoding.CsvSound
 import Lanes.Lib.Encoding.DerSound
 import Lanes.Lib.Encoding.Base32
-import Lanes.Lib.Encoding.Utf16
-import Lanes.Lib.Encoding.Varint
-import Lanes.Lib.Encoding.Protobuf
-import Lanes.Lib.Otlp.Batch
-import Lanes.Lib.Encoding.QuotedPrintableSound
-import Lanes.Lib.Encoding.FloatSound
-import Lanes.Lib.PathSound
-import Lanes.Lib.Encoding.Cbor
-import Lanes.Lib.Encoding.Cbor.Sound
-import Lanes.Lib.Mail.Sound
-import Lanes.Lib.Unicode.GeneralCategory
-import Lanes.Lib.Unicode.Normalize
-import Lanes.Lib.Unicode.Precis
-import Lanes.Lib.Unicode.NormalizeSound
 import Lanes.Lib.Crypto.Aead
 import Lanes.Lib.Crypto.Hkdf
 
 /-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Lib/`. -/
-
--- Lanes.Lib.Compress.Sound
-/-- info: 'Lanes.Inflate.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Inflate.size_le
-
-/-- info: 'Lanes.Gzip.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Gzip.size_le
-
-/-- info: 'Lanes.Zlib.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Zlib.size_le
-
-/-- info: 'Lanes.Inflate.symbols_refuses_literal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Inflate.symbols_refuses_literal
-
-/-- info: 'Lanes.Inflate.inflateFrom_stored' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Inflate.inflateFrom_stored
-
--- Lanes.Lib.Encoding.FloatSound
-/-- info: 'Lanes.Binary64.nearest_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Binary64.nearest_iff
-
-/-- info: 'Lanes.Binary64.ofDecimal_shortest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Binary64.ofDecimal_shortest
-
-/-- info: 'Lanes.Binary64.shortest_minimal' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Binary64.shortest_minimal
-
-/-- info: 'Lanes.Binary64.shortest_nearest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Binary64.shortest_nearest
-
-/-- info: 'Lanes.Binary64.parse_format' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Binary64.parse_format
-
-/-- info: 'Lanes.Binary64.ofDecimal_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Binary64.ofDecimal_iff
-
-/-- info: 'Lanes.Binary64.parse_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Binary64.parse_iff
-
-/-- info: 'Lanes.Binary64.parse_format_nan' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Binary64.parse_format_nan
 
 -- Lanes.Lib.Encoding.DerSound
 /-- info: 'Lanes.Der.read?_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -106,70 +50,6 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Der.bool?_eq_some_iff' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Der.bool?_eq_some_iff
-
--- Lanes.Lib.Encoding.Pem
-/-- info: 'Lanes.Pem.decode_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Pem.decode_write
-
--- Lanes.Lib.Encoding.QuotedPrintableSound
-/-- info: 'Lanes.QuotedPrintable.decode_quotedPrintable' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.QuotedPrintable.decode_quotedPrintable
-
--- Lanes.Lib.Encoding.Utf16
-/-- info: 'Lanes.Utf16.decode_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Utf16.decode_eq_some_iff
-
-/-- info: 'Lanes.Utf16.length_eq_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Utf16.length_eq_size
-
--- Lanes.Lib.Encoding.Protobuf
-/-- info: 'Lanes.Protobuf.read_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Protobuf.read_encode
-
--- Lanes.Lib.Encoding.Varint
-/-- info: 'Lanes.Varint.readU_encodeU' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Varint.readU_encodeU
-
-/-- info: 'Lanes.Varint.readS_encodeS' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Varint.readS_encodeS
-
--- Lanes.Lib.Mail.Message
-/-- info: 'Lanes.Mail.Message.wellformed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.Message.wellformed
-
-/-- info: 'Lanes.Mail.Message.header_fields' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.Message.header_fields
-
-/-- info: 'Lanes.Mail.Message.header_ne_nil' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.Message.header_ne_nil
-
--- Lanes.Lib.Mail.Smtp
-/-- info: 'Lanes.Smtp.Conn.step_secret' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Smtp.Conn.step_secret
-
-/-- info: 'Lanes.Smtp.Conn.step_private' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Smtp.Conn.step_private
-
-/-- info: 'Lanes.Smtp.Conn.start_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Smtp.Conn.start_inv
-
-/-- info: 'Lanes.Smtp.Conn.step_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Smtp.Conn.step_inv
-
-/-- info: 'Lanes.Smtp.Conn.step_uncertain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Smtp.Conn.step_uncertain
-
-/-- info: 'Lanes.Smtp.Conn.step_sent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Smtp.Conn.step_sent
-
-/-- info: 'Lanes.Smtp.Conn.step_failed_content' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Smtp.Conn.step_failed_content
-
-/-- info: 'Lanes.Smtp.Conn.step_content' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Smtp.Conn.step_content
-
-/-- info: 'Lanes.Smtp.dataLines_stuff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Smtp.dataLines_stuff
 
 -- Lanes.Lib.Crypto.Aead
 /-- info: 'Lanes.Aead.decrypt_encrypt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -237,42 +117,6 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Base64.decode_eq_none_of_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Base64.decode_eq_none_of_length
-
--- Lanes.Lib.Encoding.Cbor.Classes
-/-- info: 'Lanes.Cbor.nat?_ofNat' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cbor.nat?_ofNat
-
-/-- info: 'Lanes.Cbor.int?_ofInt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cbor.int?_ofInt
-
--- Lanes.Lib.Encoding.Cbor.Derive
-/-- info: 'Lanes.Cbor.Fields.readObject_object' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cbor.Fields.readObject_object
-
-/-- info: 'Lanes.Cbor.Codec.ofAlts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cbor.Codec.ofAlts
-
--- Lanes.Lib.Encoding.Cbor.Sound
-/-- info: 'Lanes.Cbor.decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cbor.decode_encode
-
-/-- info: 'Lanes.Cbor.decode_encodeDeterministic' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cbor.decode_encodeDeterministic
-
-/-- info: 'Lanes.Cbor.encodeDeterministic_eq_of_equiv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cbor.encodeDeterministic_eq_of_equiv
-
-/-- info: 'Lanes.Cbor.eq_of_decode_strict' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cbor.eq_of_decode_strict
-
-/-- info: 'Lanes.Cbor.fits_of_decode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cbor.fits_of_decode
-
-/-- info: 'Lanes.Cbor.decode_tooLarge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cbor.decode_tooLarge
-
-/-- info: 'Lanes.Cbor.size_of_decode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Cbor.size_of_decode
 
 -- Lanes.Lib.Encoding.CsvSound
 /-- info: 'Lanes.Csv.parse_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -435,49 +279,6 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Log.parse_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Log.parse_render
 
--- Lanes.Lib.Trace.Context
-/-- info: 'Lanes.Trace.Parent.parse?_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Trace.Parent.parse?_render
-
-/-- info: 'Lanes.Trace.State.parse?_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Trace.State.parse?_render
-
-/-- info: 'Lanes.Trace.State.parse_render' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Trace.State.parse_render
-
--- Lanes.Lib.Otlp.Batch
-/-- info: 'Lanes.Otlp.Batch.step_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Otlp.Batch.step_bounded
-
-/-- info: 'Lanes.Otlp.Batch.step_send' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Otlp.Batch.step_send
-
-/-- info: 'Lanes.Otlp.Batch.step_counted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Otlp.Batch.step_counted
-
-/-- info: 'Lanes.Otlp.Batch.step_add_room' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Otlp.Batch.step_add_room
-
-/-- info: 'Lanes.Otlp.Batch.step_ok' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Otlp.Batch.step_ok
-
-/-- info: 'Lanes.Otlp.Batch.step_answered_other' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Otlp.Batch.step_answered_other
-
--- Lanes.Lib.Otlp.Trace
-/-- info: 'Lanes.Otlp.Span.length_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Otlp.Span.length_bounded
-
-/-- info: 'Lanes.Otlp.Span.name_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Otlp.Span.name_bounded
-
--- Lanes.Lib.Otlp.Metrics
-/-- info: 'Lanes.Otlp.runningSums_ofHistogram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Otlp.runningSums_ofHistogram
-
-/-- info: 'Lanes.Otlp.ofFamily_histogram' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Otlp.ofFamily_histogram
-
 -- Lanes.Lib.Metrics
 /-- info: 'Lanes.Metrics.Histogram.observeAll_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Metrics.Histogram.observeAll_eq
@@ -505,13 +306,6 @@ import Lanes.Lib.Crypto.Hkdf
 
 /-- info: 'Lanes.Metrics.sanitize_of_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Metrics.sanitize_of_valid
-
--- Lanes.Lib.PathSound
-/-- info: 'Lanes.Path.clean_clean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Path.clean_clean
-
-/-- info: 'Lanes.Path.under_names' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Path.under_names
 
 -- Lanes.Lib.Net.Deadline
 /-- info: 'Lanes.Deadline.Watch.start_due' depends on axioms: [propext] -/
@@ -710,101 +504,3 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.TimeFormat.parseHttpDate_print' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.TimeFormat.parseHttpDate_print
 
--- Lanes.Lib.Mail.MessageSound
-/-- info: 'Lanes.Mail.Message.lines_fit' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.Message.lines_fit
-
-/-- info: 'Lanes.Mail.Message.header_bcc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.Message.header_bcc
-
--- Lanes.Lib.Unicode.Runs
-/-- info: 'Lanes.Unicode.RunTable.get_ofRuns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.RunTable.get_ofRuns
-
--- Lanes.Lib.Unicode.GeneralCategory
-/-- info: 'Lanes.Unicode.generalCategoryOf_eq_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.generalCategoryOf_eq_runs
-
--- Lanes.Lib.Unicode.Normalize
-/-- info: 'Lanes.Unicode.nfc_of_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfc_of_lt
-
-/-- info: 'Lanes.Unicode.nfd_of_lt' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfd_of_lt
-
-/-- info: 'Lanes.Unicode.nfcWithin_eq_none_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfcWithin_eq_none_iff
-
-/-- info: 'Lanes.Unicode.nfdWithin_eq_none_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfdWithin_eq_none_iff
-
-/-- info: 'Lanes.Unicode.nfcWithin_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfcWithin_eq_some_iff
-
-/-- info: 'Lanes.Unicode.nfdWithin_eq_some_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfdWithin_eq_some_iff
-
--- Lanes.Lib.Unicode.BidiClass
-/-- info: 'Lanes.Unicode.bidiClassOf_eq_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.bidiClassOf_eq_runs
-
--- Lanes.Lib.Unicode.Marks
-/-- info: 'Lanes.Unicode.marks_eq_runs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.marks_eq_runs
-
--- Lanes.Lib.Unicode.Precis
-/-- info: 'Lanes.Unicode.Precis.Profile.enforce_conforms' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.Precis.Profile.enforce_conforms
-
-/-- info: 'Lanes.Unicode.Precis.Profile.enforce_of_conforms' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.Precis.Profile.enforce_of_conforms
-
-/-- info: 'Lanes.Unicode.Precis.Profile.enforce_enforce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.Precis.Profile.enforce_enforce
-
-/-- info: 'Lanes.Unicode.Precis.Profile.settle_of_enforce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.Precis.Profile.settle_of_enforce
-
-/-- info: 'Lanes.Unicode.Precis.Profile.equivalent_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.Precis.Profile.equivalent_iff
-
--- Lanes.Lib.Unicode.NormalizeSound
-/-- info: 'Lanes.Unicode.nfc_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfc_eq
-
-/-- info: 'Lanes.Unicode.nfd_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfd_eq
-
-/-- info: 'Lanes.Unicode.nfd_nfd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfd_nfd
-
-/-- info: 'Lanes.Unicode.nfc_nfc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfc_nfc
-
-/-- info: 'Lanes.Unicode.nfd_nfc' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfd_nfc
-
-/-- info: 'Lanes.Unicode.nfc_nfd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Unicode.nfc_nfd
-
--- Lanes.Lib.Mail.AddressSound
-/-- info: 'Lanes.Mail.NameAddr.read?_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.NameAddr.read?_iff
-
-/-- info: 'Lanes.Mail.NameAddr.readList?_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.NameAddr.readList?_iff
-
-/-- info: 'Lanes.Mail.NameAddr.read?_clean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.NameAddr.read?_clean
-
-/-- info: 'Lanes.Mail.NameAddr.readList?_clean' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.NameAddr.readList?_clean
-
-/-- info: 'Lanes.Mail.NameAddr.address?_reads' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.NameAddr.address?_reads
-
-/-- info: 'Lanes.Mail.NameAddr.read?_address?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.NameAddr.read?_address?
-
-/-- info: 'Lanes.Mail.NameAddr.readList?_address?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Mail.NameAddr.readList?_address?

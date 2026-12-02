@@ -3,7 +3,6 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Services.Redis.Resp
-import Lanes.Lib.Encoding.Float
 import Tests.Oracle.Basic
 
 /-!
@@ -175,9 +174,30 @@ def refusedItem (b : ByteArray) : Option String := do
 
 /-- C's strtod reads a double as an infinity, which hiredis refuses. -/
 def infinite (t : String) : Bool :=
-  match Binary64.parse t with
-  | some bits => bits &&& 0x7fffffffffffffff == 0x7ff0000000000000
-  | none => false
+  let s := if t.startsWith "-" || t.startsWith "+" then (t.drop 1).toString else t
+  let low := s.map Char.toLower
+  if low == "inf" || low == "infinity" then true
+  else
+    let (mant, expStr) := match low.splitOn "e" with
+      | [m, e] => (m, e)
+      | [m] => (m, "0")
+      | _ => ("", "0")
+    let (intPart, fracPart) := match mant.splitOn "." with
+      | [a, b] => (a, b)
+      | [a] => (a, "")
+      | _ => ("", "")
+    let digits := intPart ++ fracPart
+    let expClean := if expStr.startsWith "+" then (expStr.drop 1).toString else expStr
+    match digits.toNat?, expClean.toInt? with
+    | some sig, some e =>
+      if sig == 0 then false
+      else
+        let totalExp : Int := e - fracPart.length
+        let mag : Int := totalExp + (digits.toList.dropWhile (· == '0')).length - 1
+        if mag > 310 then true
+        else if mag < -330 then false
+        else (Float.ofScientific sig (totalExp < 0) totalExp.natAbs).isInf
+    | _, _ => false
 
 def infiniteReason : Option String :=
   some "hiredis refuses a double that C's strtod reads as infinite, such as `1e999`"

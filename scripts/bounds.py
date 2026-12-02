@@ -20,14 +20,9 @@ import re
 import sys
 
 KNOWN = {
-    "Lanes.Anthropic.Config.responseBytes_max",
     "Lanes.Db.Jobs.Config.note_max",
     "Lanes.Http.OpsConfig.requestIdMax",
-    "Lanes.Otlp.Batch.Limits.maxBatch_pos",
     "Lanes.Pools.length_max",
-    "Lanes.Store.Config.commits_max",
-    "Lanes.Store.Config.history_max",
-    "Lanes.Store.Config.txns_max",
     "Lanes.WebSocket.Session.Config.read_max",
 }
 GENERIC = {"Config", "Settings", "Limits", "Options", "Policy", "State", "Bounds"}

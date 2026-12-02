@@ -33,7 +33,7 @@ PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for each
    read; behind the `Once` memo it takes each request once under every fault.
 4. `watchdog`: what fairness says about a keep-alive: a fair run in which the dog never barks.
 5. `payments`: a shop whose orders are rows, each placed under the customer's idempotency key
-   with its charge in an outbox, charged by the worker at Stripe (`Lanes/Services/Stripe/`),
+   with its charge in an outbox, charged by the worker at Stripe (`examples/payments/Shop/Stripe.lean`),
    whose answers may be late, lost or `unknown` and whose webhooks come late and out of order.
    An order is charged at most once in every run the payment model allows, restarts included
    (proved), and an order paid has a payment that succeeded (checked). It runs as a program,
@@ -76,7 +76,7 @@ PostgreSQL skips them without `LANES_POSTGRES`, and prints `SKIPPED` for each
 | Acting once across restarts: a key stored in the transaction (`Lanes.Db.Keys`) | `payments`, `rookery` |
 | A row's id from the call's context, drawn from a sequence (`Handler.Ctx.id`, `Postgres.Sql.Sequence`) | `rookery`, `reminders` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |
-| A vendor's client behind an outbox, and its fake in the tests (`Lanes/Services/Stripe/`) | `payments` |
+| An example-local HTTP vendor client behind an outbox, and its fake in the tests (`examples/payments/Shop/Stripe.lean`) | `payments` |
 | Model checks, a bug found, random runs | `bank`, `kv-cache` |
 | HTTP, routes, htmx, templates | `counter`, `bank`, `rookery` |
 | Sessions and failed log-ins as rows, passwords checked against a stored hash, cookies, tokens | `rookery` |

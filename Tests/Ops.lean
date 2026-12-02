@@ -88,12 +88,9 @@ def tests : List (String × Bool) :=
   let page := Metrics.render (Ops.families stats
     { connections := 2, inflight := 1, ready := true })
   [ ("ops: the start line says the loops, and why the store's calls run on offload threads",
-      Ops.startNotice 4 false none == "lanes: serving on 4 loops"
-        && Ops.startNotice 2 true none == "lanes: serving on 2 loops, with hot rows"
-        && Ops.startNotice 8 false (some "several hosts")
-          == "lanes: serving on 8 loops, the store's calls on offload threads: several hosts"
-        && Ops.startNotice 1 true (some "a function")
-          == "lanes: serving on 1 loops, with hot rows, the store's calls on offload threads: a function"),
+      Ops.startNotice 4 none == "lanes: serving on 4 loops"
+        && Ops.startNotice 8 (some "several hosts")
+          == "lanes: serving on 8 loops, the store's calls on offload threads: several hosts"),
     ("metrics: a page is rendered in the text format, escaped, as checked by hand",
       Metrics.render sample == sampleText),
     ("metrics: a valid name is left as it is and an invalid one made valid",

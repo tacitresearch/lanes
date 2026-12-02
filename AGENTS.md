@@ -40,7 +40,7 @@ lake exe lanes stats       # the total no file holds: trusted lines
 - A test that cannot run for want of a server or a command answers `Testing.skip name need`.
   The run prints `SKIPPED` for it and counts it apart from the passes. `LANES_REQUIRE` names,
   separated by commas, what a run must not skip for (`Testing.Need`: `postgres`,
-  `postgres-tls`, `postgres-prepared`, `psql`, `openssl`, `go`, `python`, `network`, `redis`, `anthropic`, or `all`):
+  `postgres-tls`, `postgres-prepared`, `psql`, `openssl`, `go`, `python`, `network`, `redis`, or `all`):
   a skip for one of them is a failure, and so is a name that is none of them. An application
   names its own need with `.own` and in its `report`. CI's `test` jobs require `openssl`, and
   the `live` group `redis` too, the `rookery` job `postgres`, and the nightly `services.yml` the three of PostgreSQL, `psql` and
@@ -130,7 +130,7 @@ says how each is run and recorded.
 
 - `lake exe lanesOracle --cases 100000 [package…]` asks the reference implementations. It needs
   `go` and `python3`. `--record` rewrites the recorded answers that `lake test` replays.
-- `oracles/moto/run.sh`, `oracles/postgres/run.sh` and `oracles/stripe/run.sh` start the
+- `oracles/moto/run.sh`, `oracles/postgres/run.sh` and `oracles/redis/run.sh` start the
   service, run our clients against it, and check the runs against the models. `--record`
   rewrites the records.
 - `oracles/postgres/run.sh --version 18.7` runs on a PostgreSQL that
@@ -209,9 +209,12 @@ use it. For any piece, added, kept or removed, weigh its reach against its total
   never sufficient.
 
 A general piece whose reach is worth its total cost stays even if no example uses it. A piece
-that pulls its design into everything else goes even if it works. Say how you weighed these in
-the PR. *Why:* a library is used for things its authors did not build, and a feature can be
-finished, proved and still not worth its cost.
+that pulls its design into everything else goes even if it works. In practice: keep universal
+infrastructure protocols (PostgreSQL, SQLite, S3, Redis, HTTP, WebSockets, TLS, OAuth/OIDC) and
+small high-value primitives; leave fast-changing SaaS vendor REST SDKs and large stdlib/table
+clones in userland or separate packages. Say how you weighed these in the PR. *Why:* a library is
+used for things its authors did not build, and a feature can be finished, proved and still not
+worth its cost.
 
 1.9 **Every line earns its place.** Before a change, state what it buys and what it costs:
 lines, a new state, a knob. The zero-line option is always on the shortlist: delete the code
@@ -375,7 +378,7 @@ commit message), history. Older files are denser than this: write to the rule.
 ### `lanes_data`
 
 Declare a type with `lanes_data` when it derives what Lean cannot derive without linking `Lean`
-into the binary: JSON, CBOR, `Enum`, a field-by-field `LawfulBEq`, or, for a structure, a table
+into the binary: JSON, `Enum`, a field-by-field `LawfulBEq`, or, for a structure, a table
 (a `table` line). It is the ordinary declaration with a prefix. A type that derives only Lean's
 own classes (`DecidableEq`, `Repr`, `Hashable`) is a plain `structure` or `inductive`.
 
@@ -402,8 +405,6 @@ lanes_data inductive Id (F : Type) where
   `null` left out. A constructor is its name, or an object of one field, its name, holding the
   object of its arguments. Every field's type needs the three classes, and `Option α` needs
   `NonNullJson α`.
-- `ToCbor, FromCbor`, always together, do the same for CBOR. A file that derives it imports
-  `Lanes.Lib.Encoding.Cbor`.
 - A `table` line declares a `TableOf` (`todos`) with its laws, and each index as
   `todos.byOwner`. The columns are the key's fields, then the others in order. Every field's
   type is a column (`Lanes/Db/Columns.lean`): `Int64`, `ByteArray`, `String`, `Bool`, or

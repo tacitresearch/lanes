@@ -2,33 +2,14 @@
 Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
-module
+import Lanes.Testing
+import Shop.Stripe
 
-public import Lanes.Testing.Http
-public import Lanes.Services.Stripe.IO.Client
+/-! Fake HTTP Stripe PaymentIntents server for `examples/payments/Check.lean`. -/
 
-/-!
-A fake Stripe for tests, over plain HTTP on a local port, on the test kit's server
-(`Testing.serve`). It takes `POST /v1/payment_intents` with the account's secret key, in exactly
-the form the client writes, and refuses any other as Stripe does. It honours idempotency keys as
-Stripe documents them: a repeat under a key is answered as the first was, a repeat that asks for
-something else is refused (`400 idempotency_error`), and an answer is kept only for a request
-that made a payment.
+namespace Shop.Testing.Stripe
 
-The payment method says what becomes of a payment, by Stripe's own test methods:
-`pm_card_visa` succeeds, `pm_card_chargeDeclined` is declined with a `402`,
-`pm_card_authenticationRequired` waits for the customer, `pm_usBankAccount_processing` is
-processing. `Fake.refuse n` has it answer the next `n` requests `429`, with no effect, and
-`Fake.silence n` has it make the next `n` payments and not answer, so that a test can see a
-repeat under one key. `Fake.move` moves a payment as its lifecycle allows and gives the event
-Stripe would send, and `webhook` is that event as Stripe posts it, signed.
--/
-
-@[expose] public section
-
-namespace Lanes.Testing.Stripe
-
-open Lanes Lanes.Http Lanes.Stripe Lanes.Payments Std Std.Async
+open Lanes Lanes.Http Shop.Stripe Shop.Payments Std Std.Async
 
 structure Intent where
   id : String
@@ -178,10 +159,10 @@ def Fake.silence (f : Fake) (n : Nat) : IO Unit := f.state.modify fun s => { s w
 
 def Fake.move (f : Fake) (id : String) (status : Status) : IO (Option ByteArray) :=
   f.state.modifyGet fun s =>
-    match Lanes.Testing.Stripe.move s id status with
+    match Shop.Testing.Stripe.move s id status with
     | some (s', body) => (some body, s')
     | none => (none, s)
 
 def Fake.stop (f : Fake) : Async Unit := f.server.close
 
-end Lanes.Testing.Stripe
+end Shop.Testing.Stripe

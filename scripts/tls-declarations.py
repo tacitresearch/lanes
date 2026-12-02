@@ -21,8 +21,7 @@ HEADERS = ("#include <openssl/ssl.h>\n#include <openssl/x509v3.h>\n#include <ope
            "#include <openssl/kdf.h>\n#include <openssl/param_build.h>\n#include <openssl/rand.h>\n")
 lean = subprocess.run(["lean", "--print-prefix"], capture_output=True, text=True, check=True)
 flags = subprocess.run(["pkg-config", "--cflags", "openssl"], capture_output=True, text=True)
-for name in ["native/tls.c", "native/verify.c", "native/lanes.c", "native/aead.c",
-             "native/curve.c"]:
+for name in ["native/tls.c", "native/verify.c", "native/lanes.c", "native/aead.c"]:
     source = open(name).read()
     pairs = []
     if "enum {" in source:
