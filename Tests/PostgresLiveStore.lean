@@ -260,7 +260,9 @@ def tests : List (String × Bool) :=
         && attempt (readThenWrite do discard <| Txn.upsert t (noteRow 1 "b"); discard <| Txn.delete t [.int 1])
             [read, one, one]
             == some (Live.changes [.ofRow t (noteRow 1 "b"), .ofRow t (noteRow 1 "a"), .ofRow t (noteRow 1 "b")])
-        && attempt (do discard <| Txn.insert t (noteRow 1 "a"); discard <| Txn.update t (noteRow 1 "b");
+        && attempt (do
+              discard <| Txn.insert t (noteRow 1 "a")
+              discard <| Txn.update t (noteRow 1 "b")
               discard <| Txn.delete t [.int 1]) [one, one, one]
             == some (Live.changes [.ofRow t (noteRow 1 "a"), .ofRow t (noteRow 1 "b"),
               .ofRow t (noteRow 1 "a"), .ofRow t (noteRow 1 "b")])

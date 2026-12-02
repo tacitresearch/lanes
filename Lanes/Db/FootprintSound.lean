@@ -187,7 +187,7 @@ theorem filter_replace (t : Table) {p : Row → Bool} {r k : Row} (hr : p r = fa
 
 /-- Any `before` function that covers every row of key `k` in `rows` yields a `Change.before` that
 covers every such row. -/
-theorem Change.covers_before_of (t : Table) {before : Row → Option Change} {rows : List Row} {k x : Row}
+theorem Change.covers_before_of (t : Table) {before : Row → Option Change} {k x : Row}
     (hb : ∀ c, before k = some c → c.covers t.name x = true) (hk : t.hasKey k x = true) :
     (Change.before t (before k) k).covers t.name x = true := by
   unfold Change.before
@@ -199,7 +199,7 @@ theorem Change.covers_before_of (t : Table) {before : Row → Option Change} {ro
 theorem Change.covers_before (t : Table) {rows : List Row} {k x : Row} (hx : x ∈ rows)
     (hk : t.hasKey k x = true) :
     (Change.before t ((t.only rows k).map (Change.ofRow t)) k).covers t.name x = true := by
-  refine Change.covers_before_of t ?_ hk (rows := rows)
+  refine Change.covers_before_of t (before := fun k => (t.only rows k).map (Change.ofRow t)) ?_ hk
   intro c hc
   unfold Table.only at hc
   split at hc
@@ -231,18 +231,18 @@ theorem rows_changed_of (o : Op) (hw : o.writes = true) (rows : List Row)
     split
     · rfl
     · exact filter_replace t (by simp [Op.changes, Change.covers_ofRow]) _
-        (fun x hx hk => by simp [Op.changes, Change.covers_before_of t (rows := rows) (fun c hc => hb _ c hc x hx hk) hk])
+        (fun x hx hk => by simp [Op.changes, Change.covers_before_of t (fun c hc => hb _ c hc x hx hk) hk])
   | upsert t r =>
     simp only [Op.onRows, Op.table]
     split
     · rfl
     · rw [filter_insertSorted t (by simp [Op.changes, Change.covers_ofRow]),
-        filter_without t _ (fun x hx hk => by simp [Op.changes, Change.covers_before_of t (rows := rows) (fun c hc => hb _ c hc x hx hk) hk])]
+        filter_without t _ (fun x hx hk => by simp [Op.changes, Change.covers_before_of t (fun c hc => hb _ c hc x hx hk) hk])]
   | delete t k =>
     simp only [Op.onRows, Op.table]
     by_cases hk : rows.any (t.hasKey k) = true
     · simp only [hk]
-      exact filter_without t _ (fun x hx hxk => by simp [Op.changes, Change.covers_before_of t (rows := rows) (fun c hc => hb _ c hc x hx hxk) hxk])
+      exact filter_without t _ (fun x hx hxk => by simp [Op.changes, Change.covers_before_of t (fun c hc => hb _ c hc x hx hxk) hxk])
     · have hnone : t.without k rows = rows := by
         simp only [Table.without]
         rw [List.filter_eq_self]
@@ -290,7 +290,7 @@ theorem Op.changed {o : Op} {db db' : Db} {r : o.Ret} (h : o.apply db = .ok (r, 
     · cases hc) h
 
 /-- Every row of `rows` has a unique key under `t`. -/
-def Table.Unique (t : Table) (rows : List Row) : Prop :=
+def Table.UniqueKeys (t : Table) (rows : List Row) : Prop :=
   ∀ x ∈ rows, ∀ y ∈ rows, t.hasKey (t.keyOf x) y = true → x = y
 
 /-- Every entry `Seen.change` finds for a table `t` (with key width `keyOf t.name`) covers every
@@ -323,7 +323,7 @@ private theorem mem_insertSorted_iff (t : Table) (r : Row) :
     split
     · simp [List.mem_cons]
     · simp only [List.mem_cons, mem_insertSorted_iff t r rest x]
-      tauto
+      constructor <;> (rintro (h | h | h) <;> simp [h])
 
 private theorem mem_without_iff (t : Table) (k : Row) (rows : List Row) (x : Row) :
     x ∈ t.without k rows ↔ x ∈ rows ∧ t.hasKey k x = false := by
@@ -335,15 +335,7 @@ private theorem hasKey_eq_of_key {t u : Table} (h : t.key = u.key) (k x : Row) :
 
 private theorem mem_scan_run {sc : Scan} {rows : List Row} {r : Row} (h : r ∈ sc.run rows) : r ∈ rows := by
   unfold Scan.run at h
-  have h1 := List.mem_of_mem_take h
-  cases sc.order with
-  | asc =>
-    have h2 := (List.mem_mergeSort (le := fun a b => sc.le a b)).mp h1
-    exact (List.mem_filter.mp h2).1
-  | desc =>
-    have h2 := List.mem_reverse.mp h1
-    have h3 := (List.mem_mergeSort (le := fun a b => sc.le a b)).mp h2
-    exact (List.mem_filter.mp h3).1
+  exact (List.mem_filter.mp ((List.mem_mergeSort (le := sc.before)).mp (List.mem_of_mem_take h))).1
 
 /-- One operation with valid `Seen` changes only rows `Op.changes (s.change o.table)` covers. -/
 theorem Op.changed_of_seen {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : Db} {r : o.Ret}
@@ -354,7 +346,7 @@ theorem Op.changed_of_seen {keyOf : String → Nat} {s : Seen} {o : Op} {db db' 
 /-- `Seen.after` preserves `Seen.Valid` when the operation's table has unique keys and matches
 `keyOf`. -/
 theorem Seen.after_valid {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : Db} {ret : o.Ret}
-    (hs : s.Valid keyOf db) (huniq : o.table.Unique (db.rows o.table.name))
+    (hs : s.Valid keyOf db) (huniq : o.table.UniqueKeys (db.rows o.table.name))
     (ho : o.table.key = keyOf o.table.name) (h : o.apply db = .ok (ret, db')) :
     (s.after o ret).Valid keyOf db' := by
   unfold Op.apply at h
@@ -366,15 +358,16 @@ theorem Seen.after_valid {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : 
     intro t k c ht hc x hx hkx
     cases o with
     | get u k0 =>
-      simp only [Op.writes, ↓reduceIte] at hx
-      simp only [Seen.after, Seen.change, Option.map_eq_some_iff] at hc
+      simp only [Op.table] at ho huniq
+      simp only [Op.writes, Bool.false_eq_true, ite_false] at hx
+      simp only [Op.table, Seen.after, Seen.change, Option.map_eq_some_iff] at hc
       obtain ⟨⟨name, k', c'⟩, hfind, rfl⟩ := hc
       have hfind' := find?_take_some hfind
       rw [List.find?_append] at hfind'
       cases hf1 : (((show Option Row from (Op.get u k0).onRows (db.rows u.name) |>.1).toList.map (Seen.entry u)).find?
           (fun p => p.1 == t.name && p.2.1 == k)) with
       | some p =>
-        simp only [hf1, Option.some_orElse, Option.some.injEq] at hfind'
+        simp only [hf1, Option.some_or, Option.some.injEq] at hfind'
         subst hfind'
         have hp_pred := List.find?_some hf1
         have hp_mem := List.mem_of_find?_eq_some hf1
@@ -389,23 +382,24 @@ theorem Seen.after_valid {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : 
         have htk : t.key = u.key := ht.trans (by rw [← htn, ho])
         have hux : u.hasKey (u.keyOf r) x = true := by
           rw [← hasKey_eq_of_key htk, hk_eq, hp_pred.2]; exact hkx
-        have hxr : x = r := (huniq r hr_in x (htn ▸ hx) hux).symm
+        have hxr : r = x := huniq r hr_in x (htn ▸ hx) hux
         subst hxr
         rw [← hc_eq, ← htn]
         exact Change.covers_ofRow u r
       | none =>
-        simp only [hf1, Option.none_orElse] at hfind'
+        simp only [hf1, Option.none_or] at hfind'
         exact hs t k c' ht (by simp [Seen.change, hfind']) x hx hkx
     | scan sc =>
-      simp only [Op.writes, ↓reduceIte] at hx
-      simp only [Seen.after, Seen.change, Option.map_eq_some_iff] at hc
+      simp only [Op.table] at ho huniq
+      simp only [Op.writes, Bool.false_eq_true, ite_false] at hx
+      simp only [Op.table, Seen.after, Seen.change, Option.map_eq_some_iff] at hc
       obtain ⟨⟨name, k', c'⟩, hfind, rfl⟩ := hc
       have hfind' := find?_take_some hfind
       rw [List.find?_append] at hfind'
       cases hf1 : (((show List Row from (Op.scan sc).onRows (db.rows sc.table.name) |>.1).map (Seen.entry sc.table)).find?
           (fun p => p.1 == t.name && p.2.1 == k)) with
       | some p =>
-        simp only [hf1, Option.some_orElse, Option.some.injEq] at hfind'
+        simp only [hf1, Option.some_or, Option.some.injEq] at hfind'
         subst hfind'
         have hp_pred := List.find?_some hf1
         have hp_mem := List.mem_of_find?_eq_some hf1
@@ -418,24 +412,24 @@ theorem Seen.after_valid {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : 
         have htk : t.key = sc.table.key := ht.trans (by rw [← htn, ho])
         have hux : sc.table.hasKey (sc.table.keyOf r) x = true := by
           rw [← hasKey_eq_of_key htk, hk_eq, hp_pred.2]; exact hkx
-        have hxr : x = r := (huniq r hr_in x (htn ▸ hx) hux).symm
+        have hxr : r = x := huniq r hr_in x (htn ▸ hx) hux
         subst hxr
         rw [← hc_eq, ← htn]
         exact Change.covers_ofRow sc.table r
       | none =>
-        simp only [hf1, Option.none_orElse] at hfind'
+        simp only [hf1, Option.none_or] at hfind'
         exact hs t k c' ht (by simp [Seen.change, hfind']) x hx hkx
     | insert u r =>
-      simp only [Op.writes, ↓reduceIte, Op.table, Db.rows_setRows held] at hx
-      simp only [Op.onRows] at hx hc
-      split at hx
-      · next hfail =>
-        simp only [hfail, ↓reduceIte, Seen.after, Bool.false_eq_true] at hc
+      simp only [Op.table] at held ho
+      simp only [Op.writes, ↓reduceIte, Op.table] at hx hc
+      rw [Db.rows_setRows held] at hx
+      simp only [Op.onRows, Seen.after] at hx hc
+      by_cases hfail : ((db.rows u.name).any (u.hasKey (u.keyOf r)) || u.clashes (db.rows u.name) r) = true
+      · simp only [hfail, ite_true, Bool.false_eq_true, ite_false] at hx hc
         by_cases htn : t.name = u.name
-        · rw [htn, ↓reduceIte] at hx; exact hs t k c ht hc x (htn ▸ hx) hkx
-        · rw [if_neg htn] at hx; exact hs t k c ht hc x hx hkx
-      · next hok =>
-        simp only [hok, ↓reduceIte, Seen.after, Seen.change, Option.map_eq_some_iff] at hc
+        · simp only [htn, ↓reduceIte] at hx; exact hs t k c ht hc x (htn ▸ hx) hkx
+        · simp only [htn, ↓reduceIte] at hx; exact hs t k c ht hc x hx hkx
+      · simp only [eq_false hfail, ite_false, ite_true, Seen.change, Option.map_eq_some_iff] at hx hc
         obtain ⟨⟨name, k', c'⟩, hfind, rfl⟩ := hc
         have hfind' := find?_take_some hfind
         simp only [List.find?_cons, Seen.entry] at hfind'
@@ -444,41 +438,41 @@ theorem Seen.after_valid {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : 
           obtain ⟨rfl, rfl, rfl⟩ := hfind'
           simp only [Bool.and_eq_true, beq_iff_eq] at hhit
           obtain ⟨htn, hk_eq⟩ := hhit
-          rw [← htn, ↓reduceIte] at hx
+          simp only [← htn, ↓reduceIte] at hx
           rcases (mem_insertSorted_iff u r _ x).mp hx with rfl | hx_old
-          · exact Change.covers_ofRow u r
+          · rw [← htn]; exact Change.covers_ofRow u x
           · exfalso
             have htk : t.key = u.key := ht.trans (by rw [← htn, ho])
             have hux : u.hasKey (u.keyOf r) x = true := by
               rw [← hasKey_eq_of_key htk, hk_eq]; exact hkx
-            have : (db.rows u.name).any (u.hasKey (u.keyOf r)) = true :=
+            have ha : (db.rows u.name).any (u.hasKey (u.keyOf r)) = true :=
               List.any_eq_true.mpr ⟨x, hx_old, hux⟩
-            simp [this] at hok
+            exact hfail (by simp [ha])
         · have hhit_f : (u.name == t.name && u.keyOf r == k) = false := Bool.eq_false_iff.mpr hhit
           simp only [hhit_f] at hfind'
           have hmem : x ∈ db.rows t.name := by
             by_cases htn : t.name = u.name
-            · rw [htn, ↓reduceIte] at hx
+            · simp only [htn, ↓reduceIte] at hx
               rcases (mem_insertSorted_iff u r _ x).mp hx with rfl | hx_old
               · exfalso
                 have htk : t.key = u.key := ht.trans (by rw [htn, ho])
-                have hk_eq : u.keyOf r = k := by
+                have hk_eq : u.keyOf x = k := by
                   simpa [Table.hasKey, Table.keyOf, htk] using hkx
                 simp [htn, hk_eq] at hhit
               · exact htn ▸ hx_old
-            · rw [if_neg htn] at hx; exact hx
+            · simp only [htn, ↓reduceIte] at hx; exact hx
           exact hs t k c' ht (by simp [Seen.change, hfind']) x hmem hkx
     | update u r =>
-      simp only [Op.writes, ↓reduceIte, Op.table, Db.rows_setRows held] at hx
-      simp only [Op.onRows] at hx hc
-      split at hx
-      · next hfail =>
-        simp only [hfail, ↓reduceIte, Seen.after, Bool.false_eq_true] at hc
+      simp only [Op.table] at held ho
+      simp only [Op.writes, ↓reduceIte, Op.table] at hx hc
+      rw [Db.rows_setRows held] at hx
+      simp only [Op.onRows, Seen.after] at hx hc
+      by_cases hfail : (!(db.rows u.name).any (u.hasKey (u.keyOf r)) || u.clashes (db.rows u.name) r) = true
+      · simp only [hfail, ite_true, Bool.false_eq_true, ite_false] at hx hc
         by_cases htn : t.name = u.name
-        · rw [htn, ↓reduceIte] at hx; exact hs t k c ht hc x (htn ▸ hx) hkx
-        · rw [if_neg htn] at hx; exact hs t k c ht hc x hx hkx
-      · next hok =>
-        simp only [hok, ↓reduceIte, Seen.after, Seen.change, Option.map_eq_some_iff] at hc
+        · simp only [htn, ↓reduceIte] at hx; exact hs t k c ht hc x (htn ▸ hx) hkx
+        · simp only [htn, ↓reduceIte] at hx; exact hs t k c ht hc x hx hkx
+      · simp only [eq_false hfail, ite_false, ite_true, Seen.change, Option.map_eq_some_iff] at hx hc
         obtain ⟨⟨name, k', c'⟩, hfind, rfl⟩ := hc
         have hfind' := find?_take_some hfind
         simp only [List.find?_cons, Seen.entry] at hfind'
@@ -487,12 +481,12 @@ theorem Seen.after_valid {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : 
           obtain ⟨rfl, rfl, rfl⟩ := hfind'
           simp only [Bool.and_eq_true, beq_iff_eq] at hhit
           obtain ⟨htn, hk_eq⟩ := hhit
-          rw [← htn, ↓reduceIte] at hx
-          obtain ⟨y, hy, hxy⟩ := List.mem_map.mp hx
+          simp only [← htn, ↓reduceIte] at hx
+          obtain ⟨y, _, hxy⟩ := List.mem_map.mp hx
           by_cases hyk : u.hasKey (u.keyOf r) y = true
           · simp only [hyk, ↓reduceIte] at hxy
             subst hxy
-            exact Change.covers_ofRow u r
+            rw [← htn]; exact Change.covers_ofRow u r
           · exfalso
             have hyk_f : u.hasKey (u.keyOf r) y = false := Bool.eq_false_iff.mpr hyk
             simp only [hyk_f, Bool.false_eq_true, ↓reduceIte] at hxy
@@ -504,7 +498,7 @@ theorem Seen.after_valid {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : 
           simp only [hhit_f] at hfind'
           have hmem : x ∈ db.rows t.name := by
             by_cases htn : t.name = u.name
-            · rw [htn, ↓reduceIte] at hx
+            · simp only [htn, ↓reduceIte] at hx
               obtain ⟨y, hy, hxy⟩ := List.mem_map.mp hx
               by_cases hyk : u.hasKey (u.keyOf r) y = true
               · exfalso
@@ -517,19 +511,19 @@ theorem Seen.after_valid {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : 
                 simp only [hyk_f, Bool.false_eq_true, ↓reduceIte] at hxy
                 subst hxy
                 exact htn ▸ hy
-            · rw [if_neg htn] at hx; exact hx
+            · simp only [htn, ↓reduceIte] at hx; exact hx
           exact hs t k c' ht (by simp [Seen.change, hfind']) x hmem hkx
     | upsert u r =>
-      simp only [Op.writes, ↓reduceIte, Op.table, Db.rows_setRows held] at hx
-      simp only [Op.onRows] at hx hc
-      split at hx
-      · next hfail =>
-        simp only [hfail, ↓reduceIte, Seen.after, Bool.false_eq_true] at hc
+      simp only [Op.table] at held ho
+      simp only [Op.writes, ↓reduceIte, Op.table] at hx hc
+      rw [Db.rows_setRows held] at hx
+      simp only [Op.onRows, Seen.after] at hx hc
+      by_cases hfail : u.clashes (db.rows u.name) r = true
+      · simp only [hfail, ite_true, Bool.false_eq_true, ite_false] at hx hc
         by_cases htn : t.name = u.name
-        · rw [htn, ↓reduceIte] at hx; exact hs t k c ht hc x (htn ▸ hx) hkx
-        · rw [if_neg htn] at hx; exact hs t k c ht hc x hx hkx
-      · next hok =>
-        simp only [hok, ↓reduceIte, Seen.after, Seen.change, Option.map_eq_some_iff] at hc
+        · simp only [htn, ↓reduceIte] at hx; exact hs t k c ht hc x (htn ▸ hx) hkx
+        · simp only [htn, ↓reduceIte] at hx; exact hs t k c ht hc x hx hkx
+      · simp only [eq_false hfail, ite_false, ite_true, Seen.change, Option.map_eq_some_iff] at hx hc
         obtain ⟨⟨name, k', c'⟩, hfind, rfl⟩ := hc
         have hfind' := find?_take_some hfind
         simp only [List.find?_cons, Seen.entry] at hfind'
@@ -538,9 +532,9 @@ theorem Seen.after_valid {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : 
           obtain ⟨rfl, rfl, rfl⟩ := hfind'
           simp only [Bool.and_eq_true, beq_iff_eq] at hhit
           obtain ⟨htn, hk_eq⟩ := hhit
-          rw [← htn, ↓reduceIte] at hx
+          simp only [← htn, ↓reduceIte] at hx
           rcases (mem_insertSorted_iff u r _ x).mp hx with rfl | hx_wo
-          · exact Change.covers_ofRow u r
+          · rw [← htn]; exact Change.covers_ofRow u x
           · exfalso
             have hx_wo' := (mem_without_iff u (u.keyOf r) _ x).mp hx_wo
             have htk : t.key = u.key := ht.trans (by rw [← htn, ho])
@@ -550,23 +544,25 @@ theorem Seen.after_valid {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : 
           simp only [hhit_f] at hfind'
           have hmem : x ∈ db.rows t.name := by
             by_cases htn : t.name = u.name
-            · rw [htn, ↓reduceIte] at hx
+            · simp only [htn, ↓reduceIte] at hx
               rcases (mem_insertSorted_iff u r _ x).mp hx with rfl | hx_wo
               · exfalso
                 have htk : t.key = u.key := ht.trans (by rw [htn, ho])
-                have hk_eq : u.keyOf r = k := by simpa [Table.hasKey, Table.keyOf, htk] using hkx
+                have hk_eq : u.keyOf x = k := by simpa [Table.hasKey, Table.keyOf, htk] using hkx
                 simp [htn, hk_eq] at hhit
               · exact htn ▸ ((mem_without_iff u (u.keyOf r) _ x).mp hx_wo).1
-            · rw [if_neg htn] at hx; exact hx
+            · simp only [htn, ↓reduceIte] at hx; exact hx
           exact hs t k c' ht (by simp [Seen.change, hfind']) x hmem hkx
     | delete u k0 =>
-      simp only [Op.writes, ↓reduceIte, Op.table, Db.rows_setRows held] at hx
+      simp only [Op.table] at held
+      simp only [Op.writes, ↓reduceIte, Op.table] at hx
+      rw [Db.rows_setRows held] at hx
       simp only [Op.onRows, Seen.after] at hx hc
       have hmem : x ∈ db.rows t.name := by
         by_cases htn : t.name = u.name
-        · rw [htn, ↓reduceIte] at hx
+        · simp only [htn, ↓reduceIte] at hx
           exact htn ▸ ((mem_without_iff u k0 _ x).mp hx).1
-        · rw [if_neg htn] at hx; exact hx
+        · simp only [htn, ↓reduceIte] at hx; exact hx
       exact hs t k c ht hc x hmem hkx
   · cases h
 
