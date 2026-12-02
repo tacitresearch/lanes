@@ -190,55 +190,57 @@ def pooled : IO (List (String × Bool)) := do
   let gate ← IO.Promise.new
   let server ← serve held started 2 (requestTimeout_ms := 1000) (offloadThreads := 1) (gate := some gate)
   let some port := server.port | return [("offload: the server reports its port", false)]
-  stopOnThrow server (release := do held.resolve (); gate.resolve ()) do
-    let first ← IO.asTask (prio := .dedicated) (get port "slow")
-    let began ← untilStarted started 1
-    let second ← IO.asTask (prio := .dedicated) (get port "slow")
-    let queued ← untilOffloading server 2
-    let waited := queued && (← started.get) == 1
-    let first ← IO.wait first
-    let second ← IO.wait second
-    held.resolve ()
-    IO.sleep 300
-    let skipped := (← started.get) == 1
-    let holding ← IO.asTask (prio := .dedicated) (get port "wait")
-    -- The one thread took the skipped call before this one, so its place is back once this runs.
-    let holds ← untilStarted started 2
-    let room ← IO.asTask (prio := .dedicated) (get port "abort")
-    let roomQueued ← untilOffloading server 2
-    gate.resolve ()
-    let holding ← IO.wait holding
-    let room ← IO.wait room
-    let after ← (get port "abort").toBaseIO
-    server.stop.block
-    let held ← IO.Promise.new
-    let started ← IO.mkRef 0
-    let server ← serve held started 4 (offloadThreads := 1)
-    let some port := server.port | return [("offload: the server reports its port", false)]
-    stopOnThrow server (release := held.resolve ()) do
-      let running ← IO.asTask (prio := .dedicated) (get port "slow")
-      let runs ← untilStarted started 1
-      let waiting ← IO.asTask (prio := .dedicated) (get port "slow")
-      let bothTaken ← untilOffloading server 2
-      server.stop.block
-      let running ← IO.wait running
-      let waiting ← IO.wait waiting
+  let (began, waited, first, second, skipped, after, holds, roomQueued, holding, room) ←
+    stopOnThrow server (release := do held.resolve (); gate.resolve ()) do
+      let first ← IO.asTask (prio := .dedicated) (get port "slow")
+      let began ← untilStarted started 1
+      let second ← IO.asTask (prio := .dedicated) (get port "slow")
+      let queued ← untilOffloading server 2
+      let waited := queued && (← started.get) == 1
+      let first ← IO.wait first
+      let second ← IO.wait second
       held.resolve ()
-      IO.sleep 300
-      return [
-        ("offload: with one offload thread a second call waits for it while the first's work runs",
-          began && waited),
-        ("offload: a call that waited for the thread past its deadline is answered 504, and its work "
-          ++ "never runs",
-          says first 504 "the system did not answer in time\n"
-            && says second 504 "the system did not answer in time\n" && skipped
-            && says after 504 "unknown\n"),
-        ("offload: the run call and the skipped one each give back their place: with offload_max 2, "
-          ++ "a call waits for a thread while another is taken",
-          holds && roomQueued && says holding 504 "unknown\n" && says room 504 "unknown\n"),
-        ("offload: at a stop a call that waits for the thread is answered 503, and its work never runs",
-          runs && bothTaken && says running 503 "the system is busy\n" && says waiting 503 "the system is busy\n"
-            && (← started.get) == 1) ]
+      let drained ← (Lanes.Testing.waitFor 30000 do return (← server.offloading) == 0).block
+      let skipped := drained && (← started.get) == 1
+      let holding ← IO.asTask (prio := .dedicated) (get port "wait")
+      -- The one thread took the skipped call before this one, so its place is back once this runs.
+      let holds ← untilStarted started 2
+      let room ← IO.asTask (prio := .dedicated) (get port "abort")
+      let roomQueued ← untilOffloading server 2
+      gate.resolve ()
+      let holding ← IO.wait holding
+      let room ← IO.wait room
+      let after ← (get port "abort").toBaseIO
+      server.stop.block
+      return (began, waited, first, second, skipped, after, holds, roomQueued, holding, room)
+  let held ← IO.Promise.new
+  let started ← IO.mkRef 0
+  let server ← serve held started 4 (offloadThreads := 1)
+  let some port := server.port | return [("offload: the server reports its port", false)]
+  stopOnThrow server (release := held.resolve ()) do
+    let running ← IO.asTask (prio := .dedicated) (get port "slow")
+    let runs ← untilStarted started 1
+    let waiting ← IO.asTask (prio := .dedicated) (get port "slow")
+    let bothTaken ← untilOffloading server 2
+    server.stop.block
+    let running ← IO.wait running
+    let waiting ← IO.wait waiting
+    held.resolve ()
+    let drained ← (Lanes.Testing.waitFor 30000 do return (← server.offloading) == 0).block
+    return [
+      ("offload: with one offload thread a second call waits for it while the first's work runs",
+        began && waited),
+      ("offload: a call that waited for the thread past its deadline is answered 504, and its work "
+        ++ "never runs",
+        says first 504 "the system did not answer in time\n"
+          && says second 504 "the system did not answer in time\n" && skipped
+          && says after 504 "unknown\n"),
+      ("offload: the run call and the skipped one each give back their place: with offload_max 2, "
+        ++ "a call waits for a thread while another is taken",
+        holds && roomQueued && says holding 504 "unknown\n" && says room 504 "unknown\n"),
+      ("offload: at a stop a call that waits for the thread is answered 503, and its work never runs",
+        runs && bothTaken && drained && says running 503 "the system is busy\n" && says waiting 503 "the system is busy\n"
+          && (← started.get) == 1) ]
 
 def live : IO (List (String × Bool)) :=
   return (← blocking) ++ (← stopping) ++ (← woken) ++ (← overdue) ++ (← across) ++ (← pooled)

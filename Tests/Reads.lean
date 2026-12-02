@@ -129,29 +129,33 @@ def trapped : Bridge (sig Acct) :=
 def loopsSocketTest : Async (List (String × Bool)) := do
   let running ← Http.serve (.actors bankSys trapped { home := fun a => a.val, view := view })
       { port := 0, cores := 2 }
-  let some port := running.port | return [("reads on loops: the server reports its port", false)]
-  let before ← fetch port "/accounts/0"
-  let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
-  let after ← fetch port "/accounts/0"
-  let total ← fetch port "/total"
-  let mixed ← Async.concurrentlyAll ((List.range 40).toArray.map fun n =>
-    if n % 4 == 0 then fetch port "/transfer" (method := "POST") (body := s!"src={n % 3}&dst={(n + 1) % 3}&amount=1")
-    else fetch port "/total")
-  let totals := (mixed.toList.zipIdx.filter (·.2 % 4 != 0)).map (body ·.1)
-  let final ← [0, 1, 2].mapM fun n => do return body (← fetch port s!"/accounts/{n}")
-  running.stop
-  let within := totals.length == 30 && totals.all fun t => t.toNat?.any fun n => 290 ≤ n && n ≤ 310
-  unless within do IO.eprintln s!"reads on loops: the totals read beside the transfers: {totals}"
-  return [
-    ("reads on loops: a balance is read from the state of an actor on another core, and the "
-        ++ "account that answered a transfer has it",
-      body before == "<span>100</span>" && moved.startsWith "HTTP/1.1 200"
-        && body after == "<span>70</span>" && body total == "300"),
-    ("reads on loops: a total read beside concurrent transfers is off by at most the transfers "
-        ++ "under way", within),
-    -- Of the ten transfers of 1, four leave account 0 for 1, three leave 1 for 2, three 2 for 0.
-    ("reads on loops: only the transfers enter the system",
-      final == ["<span>69</span>", "<span>131</span>", "<span>100</span>"]) ]
+  try
+    let some port := running.port | return [("reads on loops: the server reports its port", false)]
+    let before ← fetch port "/accounts/0"
+    let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
+    let after ← fetch port "/accounts/0"
+    let total ← fetch port "/total"
+    let mixed ← Async.concurrentlyAll ((List.range 40).toArray.map fun n =>
+      if n % 4 == 0 then fetch port "/transfer" (method := "POST") (body := s!"src={n % 3}&dst={(n + 1) % 3}&amount=1")
+      else fetch port "/total")
+    let totals := (mixed.toList.zipIdx.filter (·.2 % 4 != 0)).map (body ·.1)
+    let final ← [0, 1, 2].mapM fun n => do return body (← fetch port s!"/accounts/{n}")
+    running.stop
+    let within := totals.length == 30 && totals.all fun t => t.toNat?.any fun n => 290 ≤ n && n ≤ 310
+    unless within do IO.eprintln s!"reads on loops: the totals read beside the transfers: {totals}"
+    return [
+      ("reads on loops: a balance is read from the state of an actor on another core, and the "
+          ++ "account that answered a transfer has it",
+        body before == "<span>100</span>" && moved.startsWith "HTTP/1.1 200"
+          && body after == "<span>70</span>" && body total == "300"),
+      ("reads on loops: a total read beside concurrent transfers is off by at most the transfers "
+          ++ "under way", within),
+      -- Of the ten transfers of 1, four leave account 0 for 1, three leave 1 for 2, three 2 for 0.
+      ("reads on loops: only the transfers enter the system",
+        final == ["<span>69</span>", "<span>131</span>", "<span>100</span>"]) ]
+  catch e =>
+    running.stop
+    throw e
 
 /-! A read's deadline and bound, beside an actor held up by its output handler. -/
 
