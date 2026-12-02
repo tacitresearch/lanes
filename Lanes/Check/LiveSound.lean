@@ -33,20 +33,17 @@ theorem systemLive_starved [σ.Inspect] [sys.Inspect] [BEq D] [Hashable D] {sc :
     obtain ⟨prop, hprop, rfl⟩ := List.mem_map.mp hprop'
     exact ⟨prop, hprop, hname, x', rfl, hcheck⟩
 
-/-- An input is owed where the driver offers it, `owed` selects it, and the system takes it. -/
 theorem mem_owedInputs [Enum σ.Id] {sc : Scenario σ D} {owed : σ.In → Bool} {n : Node sys sc.env D}
     {o : Event σ} :
     o ∈ owedInputs sc owed n ↔ ∃ x d, o = .input x ∧ (x, d) ∈ sc.driver.inputs n.world.driver
-      ∧ owed x = true ∧ (n.world.state.step sc.env (.input x)).isSome = true := by
+      ∧ owed x = true := by
   simp only [owedInputs, List.mem_filterMap, Prod.exists]
   constructor
   · rintro ⟨x, d, hmem, h⟩
     split at h
-    · next hc =>
-      simp only [Bool.and_eq_true] at hc
-      exact ⟨x, d, (Option.some.inj h).symm, hmem, hc.1, hc.2⟩
+    · next hc => exact ⟨x, d, (Option.some.inj h).symm, hmem, hc⟩
     · cases h
-  · rintro ⟨x, d, rfl, hmem, howed, hstep⟩
-    exact ⟨x, d, hmem, by simp [howed, hstep]⟩
+  · rintro ⟨x, d, rfl, hmem, howed⟩
+    exact ⟨x, d, hmem, by simp [howed]⟩
 
 end Lanes.Check
