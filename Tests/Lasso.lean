@@ -145,6 +145,28 @@ def barksAfterRest : Check.LeadsTo W :=
 def pinging (_ : Unit) := Check.systemLive (system {}) { driver := driver false } [barks] opts
 def resting (_ : Unit) := Check.systemLive (system {}) { driver := driver true } [barksAfterRest] opts
 
+/-- The keeper is offered `rest` until it takes it: a run that never takes it is fair only when
+the input is not owed. -/
+def offered (owed : Bool) := Check.systemLive (system {}) { driver := driver true } [barks] opts
+  (owed := fun _ => owed)
+
+/-- `rest` offered at every state, as a repeating clock tick is: an unreachable goal still has a
+fair lasso, whose loop must take `.input ()`. -/
+def repeatDriver : Driver sig D where
+  init := (true, false)
+  inputs d := [((), d)]
+  observe d _ := (d.1, true)
+
+def repeating (_ : Unit) :=
+  Check.systemLive (system {}) { driver := repeatDriver }
+    [{ name := "never", p := fun _ => true, q := fun _ => false }] opts (owed := fun _ => true)
+
+def takesRepeatingInput (x : Check.Lasso W (Event sig)) : Bool :=
+  x.loop.any (·.1 == .input ()) && (replay {} x).isSome
+
+def neverRests (x : Check.Lasso W (Event sig)) : Bool :=
+  !x.stem.steps.any (·.1 == .input ()) && !x.loop.any (·.1 == .input ()) && (replay {} x).isSome
+
 def pingsForever (x : Check.Lasso W (Event sig)) : Bool :=
   x.loop.any (·.1 == .deliver ping) && !x.loop.any (·.1 == bark)
     && x.loop.any (fun (l, _) => l == .timeout .keeper .tick) && (replay {} x).isSome
@@ -185,6 +207,9 @@ open Serve in
 def tests (_ : Unit) : List (String × Bool) :=
   let pinging := Dog.pinging ()
   let resting := Dog.resting ()
+  let unowed := Dog.offered false
+  let owed := Dog.offered true
+  let repeating := Dog.repeating ()
   let bank := Bank.reliable
   let favourite := check .favourite
   let inTurn := check .inTurn
@@ -219,6 +244,15 @@ def tests (_ : Unit) : List (String × Bool) :=
     (s!"lasso: with no faults, once the keeper rests, the dog barks in every fair run "
         ++ s!"({resting.states} states)",
       resting.ok),
+    (s!"lasso: with no faults, a keeper offered rest that never takes it pings forever in a fair "
+        ++ s!"run when the input is not owed ({unowed.states} states)",
+      (starved unowed.failure).any Dog.neverRests),
+    (s!"lasso: with the input owed, as a clock's tick is, the dog offered rest barks in every fair "
+        ++ s!"run ({owed.states} states)",
+      owed.ok),
+    (s!"lasso: a repeating owed input offered at every state is taken inside a fair lasso's loop "
+        ++ s!"({repeating.states} states)",
+      (starved repeating.failure).any Dog.takesRepeatingInput),
     (s!"lasso: in the bank with no faults every credit in flight lands "
         ++ s!"({bank.states} states)",
       bank.ok) ]

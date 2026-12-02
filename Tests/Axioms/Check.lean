@@ -41,6 +41,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.Check.systemLive_starved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.systemLive_starved
 
+/-- info: 'Lanes.Check.mem_owedInputs' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.mem_owedInputs
+
 -- Lanes.Check.FingerprintSound
 /-- info: 'Lanes.Check.fingerprint_violated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.fingerprint_violated
