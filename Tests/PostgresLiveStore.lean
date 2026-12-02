@@ -179,16 +179,18 @@ def tricky : List Change :=
       some (.bool true), some (.bool false), some (.bytes ⟨#[0, 255, 124]⟩)] },
    { table := "u", cells := [] }]
 
-/-- What an attempt of `t` announces before its `COMMIT`, given `replies` in turn. -/
-def announced (t : Txn Unit) : Stage.Next Unit → List Reply → Option String
+/-- What an attempt announces before its `COMMIT`, given `replies` in turn. -/
+def announced : Stage.Next Unit → List Reply → Option String
   | .send (.statement st) (.announce _), _ => some st.sql
-  | .send _ stage, r :: rest => announced t (stage.next r) rest
+  | .send _ stage, r :: rest => announced (stage.next r) rest
   | _, _ => none
 
-def attempt (t : Txn Unit) (replies : List Reply) : Option String :=
-  announced t (Stage.begin .serializable t fun cs => some { sql := Live.changes cs }) replies
+def attempt (t : Txn Unit) (replies : List Reply) (isolation : Isolation := .serializable) : Option String :=
+  announced (Stage.begin isolation t fun cs => some { sql := Live.changes cs }) replies
 
 def found (cells : List String) : Reply := .rows { rows := [cells.map some] }
+
+def empty : Reply := .rows { rows := [] }
 
 def noteRow (id : Int64) (body : String) : Row := [.int id, .text body]
 
@@ -241,12 +243,15 @@ def reader : List (String × Bool) :=
 
 def tests : List (String × Bool) :=
   [("postgres live: an update or a delete names the row before when the attempt read it, by its key "
-      ++ "or a scan, or wrote it, and its key alone when it did neither",
+      ++ "or a scan, or wrote it, and its key alone when it did neither or under READ COMMITTED",
       let t := notes.table
+      let u := secrets.table
       let one := found ["1"]
       let read := found ["1", "a"]
       attempt (readThenWrite (discard <| Txn.update t (noteRow 1 "b"))) [read, one]
           == some (Live.changes [.ofRow t (noteRow 1 "b"), .ofRow t (noteRow 1 "a")])
+        && attempt (readThenWrite (discard <| Txn.update t (noteRow 1 "b"))) [read, one] .readCommitted
+            == some (Live.changes [.ofRow t (noteRow 1 "b"), .ofKey t [.int 1]])
         && attempt (do discard <| Txn.lookup t byBody [.text "a"] 10; discard <| Txn.delete t [.int 1])
             [read, one] == some (Live.changes [.ofRow t (noteRow 1 "a")])
         && attempt (readThenWrite do discard <| Txn.upsert t (noteRow 2 "c"); discard <| Txn.delete t [.int 1])
@@ -255,6 +260,14 @@ def tests : List (String × Bool) :=
         && attempt (readThenWrite do discard <| Txn.upsert t (noteRow 1 "b"); discard <| Txn.delete t [.int 1])
             [read, one, one]
             == some (Live.changes [.ofRow t (noteRow 1 "b"), .ofRow t (noteRow 1 "a"), .ofRow t (noteRow 1 "b")])
+        && attempt (do discard <| Txn.insert t (noteRow 1 "a"); discard <| Txn.update t (noteRow 1 "b");
+              discard <| Txn.delete t [.int 1]) [one, one, one]
+            == some (Live.changes [.ofRow t (noteRow 1 "a"), .ofRow t (noteRow 1 "b"),
+              .ofRow t (noteRow 1 "a"), .ofRow t (noteRow 1 "b")])
+        && attempt (do discard <| Txn.insert t (noteRow 1 "bad"); discard <| Txn.delete t [.int 1])
+            [empty, one] == some (Live.changes [.ofKey t [.int 1]])
+        && attempt (do discard <| Txn.get u [.int 1]; discard <| Txn.delete t [.int 1])
+            [read, one] == some (Live.changes [.ofKey t [.int 1]])
         && attempt (discard <| Txn.update t (noteRow 1 "b")) [one]
             == some (Live.changes [.ofRow t (noteRow 1 "b"), .ofKey t [.int 1]])),
     ("postgres live: a row reads back as its changes, whatever their text",
