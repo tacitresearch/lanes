@@ -177,7 +177,8 @@ theorem decode_encode {l : Limits} {f : Frame} (hv : f.Valid l) {masked : Option
     rw [toList_extract_zero, encode_eq, ByteArray.append_assoc, ByteArray.data_append,
       Array.toList_append, List.take_append, List.take_of_length_le (by rw [length_header]; omega),
       length_header]
-  unfold decode
+  unfold decode decodeAt
+  simp only [Nat.zero_add, Nat.sub_zero]
   rw [hh, readHeader_header hv hm]
   simp only
   rw [ite_eq_right (by rw [ByteArray.size_append, size_encode]; omega)]

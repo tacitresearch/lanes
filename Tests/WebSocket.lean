@@ -205,7 +205,18 @@ def sessionTests : List (String × Bool) :=
         | .error r => r.status == 400 | _ => false)
       && (match bridge.decode 0 { head with headers := head.headers.map fun (n, v) =>
             if n == "sec-websocket-version" then (n, "12") else (n, v) } with
-        | .error r => r.status == 426 | _ => false)) ]
+        | .error r => r.status == 426 | _ => false)),
+    ("websocket session: 10000 small masked frames in one packet preserve order linearly",
+      let one := masked .text "x".toUTF8
+      let many := (List.range 10000).foldl (fun acc _ => acc ++ one) ByteArray.empty
+      let (s, _) := run {} (opened).1 [(1, .received many)]
+      s.inbox.length == 9999 && s.asked.isSome),
+    ("websocket session: a ping flood past outbox_max closes the socket 1008",
+      let ping := masked .ping "0123456789".toUTF8
+      let flood := (List.range 20).foldl (fun acc _ => acc ++ ping) ByteArray.empty
+      let (s, a) := run { outbox_max := 64 } (opened { outbox_max := 64 }).1 [(1, .received flood)]
+      s.ended == some policyViolation
+        && (framesOf (writes a)).any (fun f => f.opcode == .close && closeCode f == policyViolation)) ]
 
 /-! ### `Http.Conn` with a request that switches -/
 
