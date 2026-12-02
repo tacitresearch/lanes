@@ -153,7 +153,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1371 lines\
+`Lanes/Web/IO/Cores.lean`, 1373 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 138 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
@@ -1068,7 +1068,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 `native/lanes.c`, 252 lines\
 `Lanes/Lib/Crypto/Native.lean`, 76 lines\
-`Lanes/Runtime/IO/Park.lean`, 60 lines\
+`Lanes/Runtime/IO/Park.lean`, 61 lines\
 `Lanes/Outside/IO/FileSystem.lean`, 102 lines
 
 - **Does:** The C binds what Lean cannot express or check: `fsync`, a write at an offset and a

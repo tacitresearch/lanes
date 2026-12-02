@@ -107,18 +107,16 @@ def live : IO (List (String × Bool)) := do
   let afterCommit ← timed l 5000
   let samePid := (← listening s) == pids && pids.length == 1
   let killed ← exec s "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE 'LISTEN%' AND pid <> pg_backend_pid()"
-  let mut back := false
-  for _ in [0:60] do
+  let back ← (Lanes.Testing.waitFor 30000 do
     let now ← listening s
-    if now.length == 1 && now != pids then back := true; break
-    IO.sleep 50
+    return now.length == 1 && now != pids).block
   discard <| timed l 2000
   discard <| exec s "INSERT INTO lanes_feed_t VALUES (2, 'b')"
   let again ← timed l 5000
   let waiting ← IO.asTask (timed l 5000)
-  IO.sleep 100
+  let blocked ← (Lanes.Testing.waitFor 30000 do return (← l.hinted.waiter.get).isSome).block
   (l.stop).block
-  let stopped := (← IO.wait waiting).toOption.any (· < 3000)
+  let stopped := blocked && (← IO.wait waiting).toOption.any (· < 3000)
   let .ok raw ← (connect trust).block | return [("postgres listen: connects again", false)]
   discard <| exec raw "LISTEN lanes_fields"
   discard <| exec s "NOTIFY lanes_fields, 'p1'"
@@ -128,8 +126,7 @@ def live : IO (List (String × Bool)) := do
   let fields ← (Lanes.Async.within 3000 (raw.await told [] none)).block
   (raw.close).block
   let refused ← Listen.start { client := config host port "lanes_scram" (some "wrong"), channel, retry_ms := 100 }
-  IO.sleep 600
-  let failed := (← refused.failure.get).isSome
+  let failed ← (Lanes.Testing.waitFor 30000 do return (← refused.failure.get).isSome).block
   (refused.stop).block
   let cutPath ← halfOpen s host port channel
   discard <| exec s "DROP TABLE lanes_feed_t"

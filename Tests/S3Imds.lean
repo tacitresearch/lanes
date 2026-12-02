@@ -240,7 +240,7 @@ def outages : Async (List (String × Bool)) := do
   let (closed, closedPort) ← Fake.serve fun _ => pure (some (Fake.text 200 ""))
   closed.close
   let q ← Credentials.start (instanceAt closedPort) quick
-  Async.sleep 500
+  let tried ← Fake.waitFor 30000 do return (← q.failure).isSome
   let nothing ← q.read
   let why ← q.failure
   let state ← q.state.get
@@ -249,7 +249,7 @@ def outages : Async (List (String × Bool)) := do
     ("imds provider: after three failures it retries with a backoff, and gets credentials",
       failedFirst && recovered && clean.isNone),
     ("imds provider: with no service, no credentials, a reason, and a bounded wait",
-      nothing.isNone && why.isSome && state.backoff_ms ≤ quick.maxBackoff_ms) ]
+      tried && nothing.isNone && why.isSome && state.backoff_ms ≤ quick.maxBackoff_ms) ]
 
 /-- A metadata service that never answers: the fetch fails at its deadline when the client's
 timeout is longer, and at the client's timeout when that is shorter. -/
@@ -296,7 +296,7 @@ def stopped : Async (List (String × Bool)) := do
   p.stop
   Async.sleep 1100
   let asked ← m.issued.get
-  Async.sleep 3000
+  let expiredSoon ← Fake.waitFor 30000 do return (← keyOf p).isNone
   let later ← m.issued.get
   let expired ← keyOf p
   let signing ← p.current
@@ -304,7 +304,7 @@ def stopped : Async (List (String × Bool)) := do
   return [
     ("imds provider: once stopped, it fetches nothing more", got && later == asked),
     ("imds provider: credentials past their expiry less the skew are not handed out",
-      got && expired.isNone && signing.isNone) ]
+      got && expiredSoon && expired.isNone && signing.isNone) ]
 
 def containerEndpoint : Async (List (String × Bool)) := do
   let handle (r : Request) : IO (Option Response) := do
@@ -323,14 +323,14 @@ def containerEndpoint : Async (List (String × Bool)) := do
   let p ← Credentials.start good quick
   let q ← Credentials.start bad quick
   let got ← Fake.waitFor 2000 do return (← keyOf p).isSome
-  Async.sleep 200
+  let triedBad ← Fake.waitFor 30000 do return (← q.failure).isSome
   let refused ← q.read
   p.stop; q.stop
   server.close
   return [
     ("imds container: the endpoint's credentials, with its authorization token",
       got && (← keyOf p) == some "ASIA7"),
-    ("imds container: a wrong token gets none", refused.isNone) ]
+    ("imds container: a wrong token gets none", triedBad && refused.isNone) ]
 
 /-- The S3 client signs with the provider's credentials, which the fake S3 checks. -/
 def s3 : Async (List (String × Bool)) := do
