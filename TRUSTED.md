@@ -704,7 +704,11 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 - **Tested:** `Tests/LiveServe.lean`, on the store in memory and on PostgreSQL: the headers of a
   live route, a write told on the stream and one to another row not told, a re-check, a token
   not signed and too many tokens denied, the script served, and a start with no key refused.
-- **Not tested:** A full queue, a lease that ends, and `live.js` in a browser. A full queue
+  `scripts/test_live_js.py` runs `live.js` in Node with fake `fetch`, `EventSource` and timers:
+  network error retries, `503`/`504` backoff and `unwatch` timer cancellation, `lanes-rewatch`
+  backoff, the 16-token cap, `refused` stream reopening, empty `changed` payloads, `onerror`
+  reconnection, snapshot monotonicity and `data-lanes-live` binding.
+- **Not tested:** A full queue, a lease that ends, and `live.js` in a real browser. A full queue
   depends on how fast the machine's thread takes its inputs, which a test cannot fix.
 
 ### The sequencer of a sequenced table
