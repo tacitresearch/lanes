@@ -68,6 +68,7 @@ def Package.mayImport (p q : Package) : Bool :=
 prefix that a path starts with gives the package. -/
 def homes : List (String × Package) := [
   ("Lanes/Data/", .model),
+  ("Lanes/Data/Secret.lean", .std),
   ("Lanes/Proof/List/", .model),
   ("Lanes/Proof/List.lean", .model),
   ("Lanes/Proof/Utf8.lean", .model),
@@ -92,7 +93,7 @@ def homes : List (String × Package) := [
   ("Lanes/Check/", .actors),
   ("Lanes/Behaviours/", .actors),
   ("Lanes/Outside/", .actors),
-  ("Lanes/Outside/Environment.lean", .model),
+  ("Lanes/Outside/Environment.lean", .std),
   ("Lanes/Db/", .actors),
   ("Lanes/Semantics/", .actors),
   ("Lanes/Lib/", .std),

@@ -42,13 +42,19 @@ from the operating system. It throws if the generator cannot be had. -/
 @[extern "lanes_random_bytes"]
 def randomBytes (size : USize) : IO ByteArray := IO.getRandomBytes size
 
-/-- The cost of an Argon2id hash: `ops` passes over `mem_kib` KiB of memory, at least what
-RFC 9106 allows for one lane. -/
+def Argon2id.maxOps : UInt32 := 64
+
+def Argon2id.maxMem_kib : UInt32 := 1048576
+
+/-- The cost of an Argon2id hash: `ops` passes over `mem_kib` KiB of memory, within what
+RFC 9106 allows for one lane and capped against memory/CPU exhaustion. -/
 structure Argon2id where
   ops : UInt32
   mem_kib : UInt32
   ops_pos : 0 < ops := by decide
+  ops_max : ops ≤ Argon2id.maxOps := by decide
   mem_min : 8 ≤ mem_kib := by decide
+  mem_max : mem_kib ≤ Argon2id.maxMem_kib := by decide
 
 theorem Argon2id.oneLane (cost : Argon2id) :
     0 < (1 : UInt32).toNat ∧ (1 : UInt32).toNat < 2 ^ 24 ∧ 8 * (1 : UInt32).toNat ≤ cost.mem_kib.toNat :=

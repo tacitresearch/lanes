@@ -197,9 +197,11 @@ def libsodiumTests : List (String × Bool) :=
     (s!"argon2id: as libsodium made it, {password.length / 2} bytes, {ops} passes over {kib} KiB",
       match Bytes.unhex? password, Bytes.unhex? salt with
       | some password, some salt =>
-        if h : salt.size = 16 ∧ 0 < ops.toUInt32 ∧ 8 ≤ kib.toUInt32 then
+        if h : salt.size = 16 ∧ 0 < ops.toUInt32 ∧ ops.toUInt32 ≤ Argon2id.maxOps
+            ∧ 8 ≤ kib.toUInt32 ∧ kib.toUInt32 ≤ Argon2id.maxMem_kib then
           let cost : Argon2id := { ops := ops.toUInt32, mem_kib := kib.toUInt32,
-                                   ops_pos := h.2.1, mem_min := h.2.2 }
+                                   ops_pos := h.2.1, ops_max := h.2.2.1,
+                                   mem_min := h.2.2.2.1, mem_max := h.2.2.2.2 }
           Bytes.hex (cost.hash password salt h.1) == digest
         else false
       | _, _ => false))

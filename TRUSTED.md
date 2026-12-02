@@ -908,7 +908,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 ### The C
 
 `native/lanes.c`, 216 lines\
-`Lanes/Lib/Crypto/Native.lean`, 76 lines\
+`Lanes/Lib/Crypto/Native.lean`, 82 lines\
 `Lanes/Runtime/IO/Park.lean`, 61 lines
 
 - **Does:** The C binds what Lean cannot express or check: OpenSSL's SHA-256, HMAC-SHA-256,
