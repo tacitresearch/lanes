@@ -187,13 +187,15 @@ def infinite (t : String) : Bool :=
       | [a] => (a, "")
       | _ => ("", "")
     let digits := intPart ++ fracPart
-    match digits.toNat?, expStr.toInt? with
+    let expClean := if expStr.startsWith "+" then (expStr.drop 1).toString else expStr
+    match digits.toNat?, expClean.toInt? with
     | some sig, some e =>
       if sig == 0 then false
       else
         let totalExp : Int := e - fracPart.length
-        if totalExp > 400 then true
-        else if totalExp < -400 then false
+        let mag : Int := totalExp + (digits.toList.dropWhile (· == '0')).length - 1
+        if mag > 310 then true
+        else if mag < -330 then false
         else (Float.ofScientific sig (totalExp < 0) totalExp.natAbs).isInf
     | _, _ => false
 
