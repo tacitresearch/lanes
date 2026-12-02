@@ -49,17 +49,52 @@ def Change.ofRow (t : Table) (row : Row) : Change :=
 def Change.ofKey (t : Table) (key : Row) : Change :=
   { table := t.name, cells := key.map some }
 
+/-- The row of `key` a write replaced or deleted: its projected change where the row is known. -/
+def Change.before (t : Table) (old : Option Change) (key : Row) : Change :=
+  old.getD (.ofKey t key)
+
+/-- The one row of `key` among `rows`, if there is exactly one. -/
+def Table.only (t : Table) (rows : List Row) (key : Row) : Option Row :=
+  match rows.filter (t.hasKey key) with
+  | [r] => some r
+  | _ => none
+
 def Read.span : Read → Span
   | .get t k => .key t.name k
   | .scan s => .range s.table.name s.conds
 
 /-- What a write that answered `done` may have changed: the row it writes, and the row of its key
-before; nothing, if it did nothing. -/
-def Op.changes : (o : Op) → o.Ret → List Change
+before, as `before` knows it; nothing, if it did nothing. -/
+def Op.changes (before : Row → Option Change) : (o : Op) → o.Ret → List Change
   | .get .., _ | .scan _, _ => []
   | .insert t r, done => if (show Bool from done) then [.ofRow t r] else []
-  | .update t r, done | .upsert t r, done => if (show Bool from done) then [.ofRow t r, .ofKey t (t.keyOf r)] else []
-  | .delete t k, done => if (show Bool from done) then [.ofKey t k] else []
+  | .update t r, done | .upsert t r, done =>
+    if (show Bool from done) then [.ofRow t r, .before t (before (t.keyOf r)) (t.keyOf r)] else []
+  | .delete t k, done => if (show Bool from done) then [.before t (before k) k] else []
+
+/-- Maximum rows remembered during one transaction (rule 2.6). -/
+def Seen.seen_max : Nat := 128
+
+/-- Rows a transaction read or wrote, each as its table name, key, and projected change (key and
+index columns only, latest first), capped at `Seen.seen_max`. -/
+abbrev Seen := List (String × Row × Change)
+
+namespace Seen
+
+def change (s : Seen) (t : Table) (key : Row) : Option Change :=
+  (s.find? fun (name, k, _) => name == t.name && k == key).map (·.2.2)
+
+def entry (t : Table) (r : Row) : String × Row × Change :=
+  (t.name, t.keyOf r, Change.ofRow t r)
+
+def after (s : Seen) : (o : Op) → o.Ret → Seen
+  | .get t _, found => ((show Option Row from found).toList.map (entry t) ++ s).take seen_max
+  | .scan sc, rows => ((show List Row from rows).map (entry sc.table) ++ s).take seen_max
+  | .insert t r, done | .update t r, done | .upsert t r, done =>
+    if (show Bool from done) then (entry t r :: s).take seen_max else s
+  | .delete .., _ => s
+
+end Seen
 
 /-- What the query reads on `db`: a span for each read it makes there. -/
 def Query.reads {α : Type} : Query α → Db → List Span
@@ -75,7 +110,9 @@ def Txn.runChanges {α : Type} : Txn α → Db → Except String (α × Db × Li
   | .abort why, _ => .error why
   | .op o k, db =>
     match o.apply db with
-    | .ok (r, db') => ((k r).runChanges db').map fun (a, db'', cs) => (a, db'', o.changes r ++ cs)
+    | .ok (r, db') =>
+      ((k r).runChanges db').map fun (a, db'', cs) =>
+        (a, db'', o.changes (fun key => (o.table.only (db.rows o.table.name) key).map (Change.ofRow o.table)) r ++ cs)
     | .error e => .error e
 
 /-- `db'` differs from `db` only in rows some change covers: the same tables, and in each the
