@@ -1137,6 +1137,7 @@ private def methodWord : Method → String
   | .put => "PUT"
   | .patch => "PATCH"
   | .delete => "DELETE"
+  | .options => "OPTIONS"
 
 private theorem head_eq (r : Request) (host : String) :
     r.head host = (methodWord r.method ++ " " ++ r.target ++ " HTTP/1.1")

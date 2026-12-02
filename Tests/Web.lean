@@ -48,6 +48,7 @@ def serveTest : Async (List (String × Bool)) := do
   let many ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch port "/")
   let head ← fetch port "/" (method := "HEAD")
   let options ← fetch port "/" (method := "OPTIONS")
+  let trace ← fetch port "/" (method := "TRACE")
   let left ← server.inFlight
   server.stop
   let counting ← Http.serve (.actors (Server.system counter) countBridge) { port := 0 }
@@ -71,7 +72,8 @@ def serveTest : Async (List (String × Bool)) := do
     ("web: once each request is answered none is in flight", left == 0),
     ("web: HEAD is answered as GET without the body",
       head.startsWith "HTTP/1.1 200" && !head.endsWith "ok"),
-    ("web: a method no application handles is refused", options.startsWith "HTTP/1.1 501"),
+    ("web: OPTIONS is handed to the application, and an unsupported method is refused",
+      options.startsWith "HTTP/1.1 200" && trace.startsWith "HTTP/1.1 501"),
     ("web: an answer carries the date by the wall clock, as IMF-fixdate",
       let date := (((ok.splitOn "\r\nDate: ")[1]?.getD "").splitOn "\r\n").headD ""
       (TimeFormat.parseHttpDate 2000 date).any fun t =>

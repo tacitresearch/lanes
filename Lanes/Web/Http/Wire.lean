@@ -48,7 +48,7 @@ def fields (r : Request) (host : String) : List (String × String) :=
 
 def head (r : Request) (host : String) : List String :=
   let method := match r.method with
-    | .get => "GET" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE"
+    | .get => "GET" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
   (method ++ " " ++ r.target ++ " HTTP/1.1")
     :: (r.fields host).map fun (name, value) => name ++ ": " ++ value
 

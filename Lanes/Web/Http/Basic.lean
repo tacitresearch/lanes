@@ -23,7 +23,7 @@ namespace Lanes.Http
 /-- The request methods an application sees. The server answers `HEAD` as `GET` without the
 body and refuses the rest with `501`. -/
 inductive Method where
-  | get | post | put | patch | delete
+  | get | post | put | patch | delete | options
   deriving DecidableEq, Repr, Hashable
 
 /-- Bodies print as text when they are UTF-8 and as a byte count otherwise. Low priority, so a

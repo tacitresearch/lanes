@@ -128,8 +128,8 @@ def tests : List (String × Bool) :=
         && Ops.RequestId.accept? 64 "a\nb" == none),
     ("ops: an id made from bytes is hexadecimal",
       Ops.RequestId.ofBytes [0, 15, 171, 255] == "000FABFF"),
-    ("ops: a response carries exactly one request id",
-      (Ops.RequestId.tag "x" { headers := [("x-request-id", "app"), ("a", "b")] }).headers
+    ("ops: a response carries exactly one request id, replacing any casing",
+      (Ops.RequestId.tag "x" { headers := [("X-Request-Id", "app"), ("x-request-id", "old"), ("a", "b")] }).headers
         == [("a", "b"), ("x-request-id", "x")]),
     ("ops: with nothing configured no request is the operators'",
       Ops.route? {} loopback { method := .get, path := ["metrics"] } == none

@@ -260,6 +260,7 @@ def methodName : Method → String
   | .put => "PUT"
   | .patch => "PATCH"
   | .delete => "DELETE"
+  | .options => "OPTIONS"
 
 def statusClass (status : Nat) : String :=
   toString (status / 100) ++ "xx"
@@ -423,12 +424,18 @@ theorem accept?_ofBytes {max : Nat} {b : List UInt8} (hpos : 0 < b.length)
 
 /-- The response with `x-request-id` set to `id`, and no other. -/
 def tag (id : String) (r : Response) : Response :=
-  { r with headers := r.headers.filter (·.1 != "x-request-id") ++ [("x-request-id", id)] }
+  { r with headers := r.headers.filter (·.1.toLower != "x-request-id") ++ [("x-request-id", id)] }
 
 theorem header_tag (id : String) (r : Response) :
     (tag id r).headers.filter (·.1 == "x-request-id") = [("x-request-id", id)] := by
   simp only [tag, List.filter_append, List.filter_filter]
-  rw [List.filter_eq_nil_iff.mpr (by simp)]
+  have hnil : (r.headers.filter fun a =>
+      (a.1 == "x-request-id") && (a.1.toLower != "x-request-id")) = [] := by
+    rw [List.filter_eq_nil_iff]
+    intro x _ h
+    simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at h
+    exact h.2 (by rw [h.1]; apply String.ext; simp [String.toLower])
+  rw [hnil]
   simp
 
 end RequestId
