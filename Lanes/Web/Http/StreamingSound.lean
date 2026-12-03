@@ -47,6 +47,12 @@ theorem ask_piece {heads : Heads} {seq index id : Nat} {request : Request}
     ask heads (.piece seq index request) = .enter seq (.piece index) (Stream.tag request id) := by
   simp [ask, tagged, h]
 
+/-- An abort of an open stream whose head entered with `id` notifies the gate tagged with `id`. -/
+theorem ask_abort {heads : Heads} {seq id : Nat} {request : Request}
+    (h : heads.lookup seq = some id) :
+    ask heads (.abort seq request) = .notify (Stream.tag request id) := by
+  simp [ask, h]
+
 theorem ask_begin (heads : Heads) (seq : Nat) (request : Request) :
     ask heads (.begin seq request) = .enter seq .head request := rfl
 

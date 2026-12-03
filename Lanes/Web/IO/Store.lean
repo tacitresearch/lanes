@@ -104,6 +104,8 @@ def Cores.offloaded {Q A : Type} (call : Q → Async (Db.Result A))
 how the store serves them on loops. `start` makes one. -/
 structure Started {Q A : Type} [DecidableEq Q] [DecidableEq A] (p : Db.Program Q A) where
   calls : Db.Calls p
+  /-- How the store runs on core loops, or why it offloads (`WebStore.loops`). -/
+  loops : Except String (Loops p)
   /-- The store's counts of the program's calls, for the metrics page. -/
   metrics : BaseIO (List Metrics.Family)
   /-- Serve the program's calls on loops, behind the gate `bridge` reads, and its live routes as
@@ -139,9 +141,10 @@ def start {S : Type} [WebStore S] {Q A : Type} [DecidableEq Q] [DecidableEq A] (
   | .error problems => return .error problems
   | .ok calls =>
     if let some notice := (Db.Store.lifetime store).notice then IO.eprintln notice
-    return .ok { calls, metrics := WebStore.metrics store
+    let loops := WebStore.loops store program
+    return .ok { calls, loops, metrics := WebStore.metrics store
                  serve := fun bridge config watching =>
-                   Cores.serveCalls calls (WebStore.loops store program) bridge config watching
+                   Cores.serveCalls calls loops bridge config watching
                  announcements := Db.Store.announcements store }
 
 /-- The options of a program served over a store (`App.store`). -/

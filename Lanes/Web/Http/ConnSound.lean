@@ -254,8 +254,8 @@ theorem step_of
       P c (receive bytes c) [])
     (hanswer : ∀ c seq r, P c (answer seq r c) [])
     (hexpire : ∀ c, P c (expire cfg now c) [])
-    (hquiet : ∀ c, P c (quiet c) [])
-    (hclose : ∀ c, P c { c with closed := true } [.close])
+    (hquiet : ∀ c, P c (quiet c) c.abortInflow)
+    (hclose : ∀ c, P c { c with closed := true } (c.abortInflow ++ [.close]))
     (hrespond : ∀ c seq r, P c (respond seq r c) [])
     (htook : ∀ c seq index r, P c (took cfg now seq index r c) [])
     (hpulled : ∀ c seq index r, P c (pulled cfg now seq index r c) [])
@@ -676,8 +676,21 @@ theorem step_writes (now : Nat) (c : Conn) (e : Event) :
   case expire =>
     intro c
     rcases expire_eq now c with h | h | ⟨-, h⟩ <;> rw [h] <;> exact Writes.none rfl (by simp)
-  case quiet => exact fun c => Writes.calm (quiet_calm c)
-  case close => exact fun c => Writes.none rfl (by simp [Action.wrote])
+  case quiet =>
+    intro c
+    refine Writes.none rfl fun a ha => ?_
+    unfold abortInflow at ha
+    cases hi : c.inflow <;> simp [hi] at ha
+    · subst ha; rfl
+  case close =>
+    intro c
+    refine Writes.none rfl fun a ha => ?_
+    simp only [List.mem_append, List.mem_singleton] at ha
+    rcases ha with ha | rfl
+    · unfold abortInflow at ha
+      cases hi : c.inflow <;> simp [hi] at ha
+      · subst ha; rfl
+    · rfl
 
 /-- Responses go out in the order the requests were read, each once: the writes of any run are
 of the requests numbered `written`, `written + 1`, …, with none left out and none twice. -/
@@ -793,8 +806,21 @@ theorem step_submits (now : Nat) (c : Conn) (e : Event) :
     intro c
     rcases expire_eq now c with h | h | ⟨-, h⟩ <;> rw [h] <;>
       exact Submits.none (by simp [next]) (by simp)
-  case quiet => exact fun c => Submits.calm (quiet_calm c)
-  case close => exact fun c => Submits.none (Nat.le_refl _) (by simp [Action.submitted])
+  case quiet =>
+    intro c
+    refine Submits.none (by simp [next, quiet]) fun a ha => ?_
+    unfold abortInflow at ha
+    cases hi : c.inflow <;> simp [hi] at ha
+    · subst ha; rfl
+  case close =>
+    intro c
+    refine Submits.none (Nat.le_refl _) fun a ha => ?_
+    simp only [List.mem_append, List.mem_singleton] at ha
+    rcases ha with ha | rfl
+    · unfold abortInflow at ha
+      cases hi : c.inflow <;> simp [hi] at ha
+      · subst ha; rfl
+    · rfl
 
 /-- Requests are handed on in increasing order, so each number once, all from `next` on. -/
 theorem run_submits (c : Conn) (events : List (Nat × Event)) :
@@ -1193,6 +1219,8 @@ theorem step_submit_read (now : Nat) (c : Conn) (e : Event) {s : Nat} {request :
         = .done incoming stop ∧ incoming.request = request := fun x hx => by
     rw [(advance_reads now x).1]
     exact (advance_reads now x).2 s request hx
+  have hno : ∀ c : Conn, .submit s request ∉ c.abortInflow := fun c h => by
+    unfold abortInflow at h; cases hi : c.inflow <;> simp [hi] at h
   unfold step at h ⊢
   by_cases hc : c.closed = true
   · simp [hc] at h
@@ -1202,19 +1230,25 @@ theorem step_submit_read (now : Nat) (c : Conn) (e : Event) {s : Nat} {request :
       dsimp only at h ⊢
       by_cases hr : c.reading = true
       · by_cases hroom : room cfg c < bytes.size
-        · simp [hr, hroom] at h
+        · simp [hr, hroom] at h; exact absurd h (hno c)
         · simp only [hr, hroom, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h ⊢
           exact key _ h
       · simp [hr] at h
-    | ended => exact key _ h
-    | broken => simp at h
+    | ended =>
+      simp only [List.mem_append] at h
+      exact key _ (h.resolve_left (hno c))
+    | broken =>
+      simp only [List.mem_append, List.mem_singleton, reduceCtorEq, or_false] at h
+      exact absurd h (hno c)
     | answered seq r => exact key _ h
     | responded seq r => exact key _ h
     | took seq index r => exact key _ h
     | pulled seq index r => exact key _ h
     | sent => exact key _ h
     | tick => exact key _ h
-    | stop => exact key _ h
+    | stop =>
+      simp only [List.mem_append] at h
+      exact key _ (h.resolve_left (hno c))
 
 /-! What a client cannot send -/
 
@@ -1300,8 +1334,14 @@ theorem run_handed (c : Conn) (events : List (Nat × Event)) {a : Action} {reque
   run_of Hands Hands.trans (fun _ => Hands.none (by simp))
     (fun now c e => step_of Hands Hands.trans (advance_hands now) (fun _ => Hands.none (by simp))
       (fun _ _ _ _ _ => Hands.none (by simp)) (fun _ _ _ => Hands.none (by simp))
-      (fun _ => Hands.none (by simp)) (fun _ => Hands.none (by simp))
-      (fun _ => Hands.none (by simp [Action.submitted])) (fun _ _ _ => Hands.none (by simp))
+      (fun _ => Hands.none (by simp))
+      (fun c => Hands.none fun a ha => by unfold abortInflow at ha; cases hi : c.inflow <;> simp [hi] at ha; subst ha; rfl)
+      (fun c => Hands.none fun a ha => by
+        simp only [List.mem_append, List.mem_singleton] at ha
+        rcases ha with ha | rfl
+        · unfold abortInflow at ha; cases hi : c.inflow <;> simp [hi] at ha; subst ha; rfl
+        · rfl)
+      (fun _ _ _ => Hands.none (by simp))
       (fun _ _ _ _ => Hands.none (by simp)) (fun _ _ _ _ => Hands.none (by simp))
       (fun _ => Hands.none (by simp)) c e)
     c events a h request hr
@@ -2182,5 +2222,11 @@ theorem msg?_pull {head : Request} (h : head.Tokens) {id index : Nat} (hid : id 
   cases after <;>
     simp [msg?, tag, pull, List.lookup, headName, indexName, kindName, afterName, hid, hindex,
       hafter]
+
+/-- An abort the server makes for a head entered under `id` reads back as `.abort id`. -/
+theorem msg?_abort (head : Request) {id : Nat} (hid : id < 10 ^ 18) :
+    msg? (tag (abort head) id) = some (.abort id) := by
+  have hid : decimal? id.repr = some id := decimal?_toString hid
+  simp [msg?, tag, abort, List.lookup, headName, kindName, hid]
 
 end Lanes.Http.Stream

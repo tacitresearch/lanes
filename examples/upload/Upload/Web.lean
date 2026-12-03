@@ -30,6 +30,7 @@ def decode (id : ReqId) (r : Http.Request) : Except Http.Response Request :=
   match Stream.msg? r with
   | some (.piece head index data last) => .ok (.piece id head index data last)
   | some (.pull ..) => .error (.text "nothing to pull\n" 400)
+  | some (.abort _) => .error Http.Response.taken
   | none =>
     if uploading r then
       if hasBody r then .ok (.start id) else .error (done 0 (checksum .empty))

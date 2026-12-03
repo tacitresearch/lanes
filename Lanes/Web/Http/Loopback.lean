@@ -177,6 +177,10 @@ def perform (lb : Loopback sys bridge gate) (x : Exchange) :
       | .pull seq index request => match x.heads.lookup seq with
         | some id => lb.submit x (Stream.tag request id) (.pulled seq index)
         | none => (lb, x)
+      | .abort seq request => match x.heads.lookup seq with
+        | some id => (lb.decide (.arrive lb.nextId (bridge.prepare { Stream.tag request id with arrived_ms := lb.now_ms })),
+            x)
+        | none => (lb, x)
       | .interim _ bytes | .write _ bytes | .part _ bytes =>
         (lb, { x with written := x.written ++ bytes })
       -- The loopback runs no protocol a connection switches to: the exchange ends there.

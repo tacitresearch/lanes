@@ -103,6 +103,7 @@ instance : Hashable World := ⟨fun w => hash (key w)⟩
 def headOf : Stream.Msg → Nat
   | .piece head _ _ _ => head
   | .pull head _ _ => head
+  | .abort head => head
 
 def perform (w : World) : Ask → World
   | .front seq request =>
@@ -121,6 +122,7 @@ def perform (w : World) : Ask → World
         { w with pullQueued := w.pullQueued || 0 < w.queued, slowPull := w.slowPull || w.trickled
                  pulls := w.pulls + 1 }
       | _ => { w with pieces := w.pieces + 1 }
+  | .notify _ => w
   | .write bytes =>
     let w := { w with heartbeat := w.heartbeat || bytes == Conn.heartbeatChunk }
     if w.eager then w else { w with queued := w.queued + bytes.size }

@@ -76,7 +76,7 @@ def hook (r : Request) : BaseIO (Option Response) :=
     | some (.pull _ index _), ["events"] =>
       if index < 2 then some (Sse.Event.response { data := "hooked", id := some s!"h{index}" }) else none
     | some (.pull _ index _), ["called"] => if index < 1 then some (Response.part "hooked".toUTF8) else none
-    | some (.pull ..), _ | some (.piece ..), _ | none, _ => none
+    | some (.pull ..), _ | some (.piece ..), _ | some (.abort _), _ | none, _ => none
 
 def hooked : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
@@ -99,6 +99,51 @@ def hooked : IO (List (String × Bool)) := do
 def opened (pulled : IO.Ref Bool) (r : Request) : BaseIO (Option Response) := do
   if r.path == ["endless"] && Stream.msg? r matches some (.pull ..) then pulled.set true
   return none
+
+def abortBridge : Bridge (Db.Relay.sig (Option Nat) Nat) where
+  decode id r :=
+    match Stream.msg? r, r.path with
+    | none, ["upload"] => .ok (.request id none)
+    | some (.piece ..), ["upload"] => .error Response.taken
+    | some (.abort head), ["upload"] => .ok (.request id (some head))
+    | _, _ => .error (.text "no\n" 404)
+  encode
+    | .answered id _ => some (id, .text "ok\n")
+    | .failed id => some (id, .text "err\n" 503)
+    | .unknown id => some (id, .text "err\n" 504)
+    | .call _ => none
+
+def abortOnDisconnect : IO (List (String × Bool)) := do
+  let started ← IO.mkRef ([] : List Nat)
+  let aborted ← IO.mkRef ([] : List Nat)
+  let drv : Cores.Backend (Option Nat) Nat := fun seat => return {
+    call := fun c => do
+      match c.request with
+      | none => started.modify (c.id :: ·)
+      | some head =>
+        aborted.modify (head :: ·)
+        seat.reply { id := c.id, result := .committed 0 }
+    ready := fun _ _ => pure ()
+    tick := pure ()
+    wakeAt := pure none
+    stop := pure () }
+  let server ← Http.serve (.backend abortBridge drv) config
+  let some port := server.port | return [("cores stream: mid-upload disconnect reports its port", false)]
+  stopOnThrow server do
+    let sendPartial : Std.Async.Async Unit := do
+      let socket ← Std.Async.TCP.Socket.Client.mk
+      socket.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
+      socket.send ("PUT /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100000\r\n\r\n"
+        ++ "partial body").toUTF8
+      Std.Async.sleep 50
+      socket.close
+    sendPartial.block
+    let got ← (Lanes.Testing.waitFor 5000 do return !(← aborted.get).isEmpty).block
+    let heads ← started.get
+    let aborts ← aborted.get
+    server.stop.block
+    return [("cores stream: disconnecting mid-upload notifies the handler via Stream.Msg.abort with the upload head id",
+      got && !heads.isEmpty && aborts.any (heads.contains ·))]
 
 def live : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
@@ -148,6 +193,7 @@ def live : IO (List (String × Bool)) := do
         texts.status == 200 && text texts == plain),
       ("cores stream: an upload's pieces reach the gate, and its head is answered by the store",
         uploaded.status == 200 && text uploaded == "7\n"),
-      ("cores stream: stop ends a stream of events that is open", isOpen && stopped_ms < 3000) ] ++ (← hooked)
+      ("cores stream: stop ends a stream of events that is open", isOpen && stopped_ms < 3000) ]
+      ++ (← hooked) ++ (← abortOnDisconnect)
 
 end Tests.CoresStream

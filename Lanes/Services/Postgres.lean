@@ -9,6 +9,7 @@ public import Lanes.Services.Postgres.Bytes
 public import Lanes.Services.Postgres.Conn
 public import Lanes.Services.Postgres.IO.Client
 public import Lanes.Services.Postgres.IO.Listen
+public import Lanes.Services.Postgres.IO.Hub
 public import Lanes.Services.Postgres.IO.Core
 public import Lanes.Services.Postgres.IO.Database
 public import Lanes.Services.Postgres.IO.Db

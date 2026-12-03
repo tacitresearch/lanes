@@ -118,6 +118,12 @@ def perform (lb : StoreLoopback bridge gate) (x : Exchange) :
       | .pull seq index request => match x.heads.lookup seq with
         | some id => lb.submit x (Stream.tag request id) (.pulled seq index)
         | none => (lb, x)
+      | .abort seq request => match x.heads.lookup seq with
+        | some id =>
+          let req := bridge.prepare { Stream.tag (Stream.abort request) id with arrived_ms := lb.now_ms }
+          let lb := lb.decide (.arrive lb.nextId req)
+          ({ lb with nextId := lb.nextId + 1 }, x)
+        | none => (lb, x)
       | .interim _ bytes | .write _ bytes | .part _ bytes =>
         (lb, { x with written := x.written ++ bytes })
       | .switch .. | .close => (lb, { x with closed := true })

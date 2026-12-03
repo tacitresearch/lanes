@@ -46,6 +46,7 @@ def headName : String := ":head"
 inductive Msg where
   | piece (head : Nat) (index : Nat) (data : ByteArray) (last : Bool)
   | pull (head : Nat) (index : Nat) (after : Option String)
+  | abort (head : Nat)
   deriving DecidableEq, Repr
 
 /-- Piece `index` of the body of the request whose head is `head`. -/
@@ -62,18 +63,28 @@ def pull (head : Request) (index : Nat) (after : Option String) : Request :=
       :: ((after.map (afterName, ·)).toList ++ head.headers)
     body := .empty }
 
-/-- A piece or a pull of the request whose head entered the system with the id `head`. -/
+/-- The peer disconnected before finishing the streamed body of `head`. -/
+def abort (head : Request) : Request :=
+  { head with headers := (kindName, "abort") :: head.headers, body := .empty }
+
+/-- A piece, pull or abort of the request whose head entered the system with the id `head`. -/
 def tag (r : Request) (head : Nat) : Request :=
   { r with headers := (headName, toString head) :: r.headers }
 
-/-- What a request handed to the system is, if it is a piece or a pull. -/
+/-- What a request handed to the system is, if it is a piece, pull or abort. -/
 def msg? (r : Request) : Option Msg := do
   let head ← (r.headers.lookup headName).bind decimal?
-  let index ← (r.headers.lookup indexName).bind decimal?
   match r.headers.lookup kindName with
-  | some "piece" => some (.piece head index r.body false)
-  | some "last" => some (.piece head index r.body true)
-  | some "pull" => some (.pull head index (r.headers.lookup afterName))
+  | some "abort" => some (.abort head)
+  | some "piece" =>
+    let index ← (r.headers.lookup indexName).bind decimal?
+    some (.piece head index r.body false)
+  | some "last" =>
+    let index ← (r.headers.lookup indexName).bind decimal?
+    some (.piece head index r.body true)
+  | some "pull" =>
+    let index ← (r.headers.lookup indexName).bind decimal?
+    some (.pull head index (r.headers.lookup afterName))
   | _ => none
 
 /-- How the system answers a pull. -/

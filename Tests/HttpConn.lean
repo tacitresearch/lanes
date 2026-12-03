@@ -99,7 +99,7 @@ def perform (w : World) : Action → World
   | .interim seq _ => { w with out := w.out ++ [.interim seq] }
   | .write seq bytes => { w with out := w.out ++ [.write seq bytes] }
   | .close => { w with out := w.out ++ [.close] }
-  | .begin .. | .piece .. | .pull .. | .part .. | .switch .. => { w with stray := true }
+  | .begin .. | .piece .. | .pull .. | .part .. | .switch .. | .abort .. => { w with stray := true }
 
 /-- The connection reads the body of a request whose head is whole and asks for `100 Continue`. -/
 def awaitsContinue (c : Conn) : Bool :=

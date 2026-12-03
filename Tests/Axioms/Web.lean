@@ -588,6 +588,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Stream.msg?_pull' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Stream.msg?_pull
 
+/-- info: 'Lanes.Http.Stream.msg?_abort' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Stream.msg?_abort
+
 -- Lanes.Web.Http.CookieSound
 /-- info: 'Lanes.Http.readSetCookie_header' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.readSetCookie_header
@@ -617,6 +620,43 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.fronted_answered_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.fronted_answered_nodup
+
+-- Lanes.Web.Http.HubSound
+/-- info: 'Lanes.Http.Hub.State.Within.empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.Within.empty
+
+/-- info: 'Lanes.Http.Hub.State.Consistent.empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.Consistent.empty
+
+/-- info: 'Lanes.Http.Hub.State.subscribe_within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.subscribe_within
+
+/-- info: 'Lanes.Http.Hub.State.subscribe_consistent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.subscribe_consistent
+
+/-- info: 'Lanes.Http.Hub.State.subscribe_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.subscribe_mem
+
+/-- info: 'Lanes.Http.Hub.State.unsubscribe_within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.unsubscribe_within
+
+/-- info: 'Lanes.Http.Hub.State.unsubscribe_consistent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.unsubscribe_consistent
+
+/-- info: 'Lanes.Http.Hub.State.unsubscribe_not_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.unsubscribe_not_mem
+
+/-- info: 'Lanes.Http.Hub.State.leave_within' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.leave_within
+
+/-- info: 'Lanes.Http.Hub.State.leave_consistent' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.leave_consistent
+
+/-- info: 'Lanes.Http.Hub.State.leave_not_mem' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.leave_not_mem
+
+/-- info: 'Lanes.Http.Hub.State.leave_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Hub.State.leave_other
 
 /-- info: 'Lanes.Http.Gate.deadlines_armed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Gate.deadlines_armed
@@ -1053,6 +1093,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Streaming.ask_piece' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.ask_piece
+
+/-- info: 'Lanes.Http.Streaming.ask_abort' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Http.Streaming.ask_abort
 
 /-- info: 'Lanes.Http.Streaming.ask_begin' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Http.Streaming.ask_begin
