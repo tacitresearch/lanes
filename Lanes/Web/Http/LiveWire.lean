@@ -107,17 +107,24 @@ structure Watch where
   spans : List Span
   deriving DecidableEq, Repr
 
-/-- The route goes in base64 too, since a route may hold `~`. -/
-def Watch.payload (w : Watch) : String :=
-  b64 ("~".intercalate ([b64 w.route.toUTF8, Live.version w.version] ++ w.spans.map span)).toUTF8
+/-- The raw text encoding of `w` before encryption. -/
+def Watch.encodeText (w : Watch) : String :=
+  "~".intercalate ([b64 w.route.toUTF8, Live.version w.version] ++ w.spans.map span)
 
-def Watch.ofPayload? (p : String) : Option Watch := do
-  let text ← String.fromUTF8? (← Base64.decode .rawUrl p)
+def Watch.decodeText? (text : String) : Option Watch := do
   match splitChar text '~' with
   | route :: v :: spans =>
     some { route := ← String.fromUTF8? (← Base64.decode .rawUrl route), version := ← version? v
            spans := ← spans.mapM span? }
   | _ => none
+
+/-- The route goes in base64 too, since a route may hold `~`. -/
+def Watch.payload (w : Watch) : String :=
+  b64 w.encodeText.toUTF8
+
+def Watch.ofPayload? (p : String) : Option Watch := do
+  let text ← String.fromUTF8? (← Base64.decode .rawUrl p)
+  Watch.decodeText? text
 
 def purpose : Auth.Purpose := { name := "lanes-live" }
 
@@ -129,18 +136,25 @@ def token_max : Nat := 480
 def coarsen (spans : List Span) : List Span :=
   (spans.map Span.table).eraseDups.map fun t => .range t []
 
-/-- The token of a watch, valid until `expires_s`. If fine-grained spans pass `token_max`,
-coarsens them to table-level ranges so wide queries stay live; `none` if even that passes `token_max`. -/
-def Watch.token (w : Watch) (keys : Auth.Keys) (expires_s : Nat) : Option String :=
-  let t := Auth.sign keys purpose expires_s w.payload
+/-- The encrypted, session-bound token of a watch, valid until `expires_s`. If fine-grained spans
+pass `token_max`, coarsens them to table-level ranges so wide queries stay live; `none` if even
+that passes `token_max`. -/
+def Watch.token (w : Watch) (keys : Auth.Keys) (expires_s : Nat) (session : String := "") :
+    Option String :=
+  let t := Auth.box keys purpose expires_s w.encodeText.toUTF8 session
   if t.utf8ByteSize ≤ token_max then some t
   else
-    let coarse := Auth.sign keys purpose expires_s { w with spans := coarsen w.spans }.payload
+    let coarse := Auth.box keys purpose expires_s
+      { w with spans := coarsen w.spans }.encodeText.toUTF8 session
     if coarse.utf8ByteSize ≤ token_max then some coarse else none
 
-/-- The watch a token names, if the server's keys signed it and it has not expired at `now_s`. -/
-def Watch.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String) : Option Watch :=
-  if token.utf8ByteSize ≤ token_max then (Auth.verify keys purpose now_s token).bind Watch.ofPayload?
+/-- The watch a token names, if it decrypts and verifies under `keys` for `session` and has not
+expired at `now_s`. -/
+def Watch.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String) (session : String := "") :
+    Option Watch :=
+  if token.utf8ByteSize ≤ token_max then
+    (Auth.unbox? keys purpose now_s token session).bind fun bs =>
+      (String.fromUTF8? bs).bind Watch.decodeText?
   else none
 
 /-- Every row `new` covers, `old` covers: a key `old` holds, or a range whose every condition is

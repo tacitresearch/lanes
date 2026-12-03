@@ -1268,13 +1268,28 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
   let wakes := (Array.range cores).map fun c =>
     let pipe : UInt64 := pipes.toArray[cores + c]!
     (pipe.toUInt32, (pipe >>> 32).toUInt32)
+  -- Each wake pipe is held by its core and by the server, and temporarily acquired during any
+  -- external wake call so a concurrent close on startup failure or shutdown cannot reuse its FD.
+  let holders ← wakes.mapM fun _ => IO.mkRef 2
+  let wakeFns := (wakes.zip holders).map fun ((wake, waker), held) => do
+    if ← held.modifyGet fun n => if n > 0 then (true, n + 1) else (false, 0) then
+      discard <| Loop.give waker 0
+      Cores.Core.release held wake waker
+  let releaseOnSetupError : BaseIO Unit := do
+    for c in [0:cores] do
+      let pipe : UInt64 := pipes.toArray[c]!
+      Loop.close pipe.toUInt32
+      Loop.close (pipe >>> 32).toUInt32
+    for (wake, waker) in wakes, held in holders do
+      Cores.Core.release held wake waker
+      Cores.Core.release held wake waker
   let (make, root, acceptorOps) ← try
-      let make ← setup (wakes.map fun (_, waker) => discard <| Loop.give waker 0)
+      let make ← setup wakeFns
       let root ← Ops.new config.ops
       let acceptorOps ← root.part
       pure (make, root, acceptorOps)
     catch e =>
-      closePipes
+      releaseOnSetupError
       throw e
   let ends : Vector (Cores.Feed × UInt32) cores ← (Vector.range cores).mapM fun c =>
     let pipe : UInt64 := pipes.toArray[c]!
@@ -1291,9 +1306,6 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
   let mut threads := #[]
   let mut failure := none
   let mut starts := #[]
-  -- Each wake pipe is held by its core and by the server, since every core's actors may wake
-  -- every other core until all have ended: the server lets go once every core has.
-  let holders ← wakes.mapM fun _ => IO.mkRef 2
   let letGo ← IO.mkRef false
   let release : BaseIO Unit := do
     if ← letGo.modifyGet fun done => (!done, true) then

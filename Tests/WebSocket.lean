@@ -63,14 +63,29 @@ def hubTests : List (String × Bool) :=
   let binFrame : HubFrame := { origin := "node-2", topic := "bin", message := .binary ⟨#[0, 1, 2, 255]⟩ }
   let decText := HubFrame.decode (HubFrame.encode textFrame)
   let decBin := HubFrame.decode (HubFrame.encode binFrame)
+  let tight : Hub.Config := { topics_per_sub_max := 2, topic_bytes_max := 4 }
+  let (t1, st) := (Hub.State.empty : Hub.State Nat).subscribe tight "t1" 1
+  let (t2, st) := st.subscribe tight "t2" 1
+  let (t3, st) := st.subscribe tight "t3" 1
+  let (tooLong, _) := st.subscribe tight "12345" 2
+  let wsHead : Http.Request :=
+    { method := .get, path := ["chat"]
+      headers := [("host", "x"), ("upgrade", "websocket"), ("connection", "Upgrade"),
+        ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="), ("sec-websocket-version", "13")] }
+  let injected := Session.start {} 0 wsHead (WebSocket.accept (some "chat\r\nSet-Cookie: evil=1"))
+  let injectedText := (String.fromUTF8? injected.hello).getD ""
   [ ("hub: enforces topics_max, subs_per_topic_max, and subs_max bounds and stays idempotent",
       ok1 && okDup && ok2 && !noPerTopic && ok3 && !noTotal && !noTopics
         && s.topicCount == 2 && s.subscriberCount "a" == 2 && s.subscriberCount "b" == 1
         && s.total == 3),
+    ("hub: enforces topics_per_sub_max and topic_bytes_max bounds",
+      t1 && t2 && !t3 && !tooLong && st.topicCount == 2),
     ("hub: leave removes a member from all topics without affecting others, pruning empty topics",
       !afterLeave.subscribed "a" 1 && !afterLeave.subscribed "b" 1
         && afterLeave.subscribed "a" 2 && afterLeave.topicCount == 1
         && afterUnsub.topicCount == 0 && afterUnsub.total == 0),
+    ("websocket: Session.start strips CRLF-injected Sec-WebSocket-Protocol",
+      injectedText.startsWith "HTTP/1.1 101" && !injectedText.contains "Set-Cookie"),
     ("hub: HubFrame JSON codec round-trips text and binary payloads",
       (match decText with
         | some f => f.origin == "node-1" && f.topic == "room:42" && (match f.message with | .text t => t == "hello 🌍" | .binary _ => false)
@@ -612,17 +627,19 @@ def storeWs : Async (List (String × Bool)) := do
       | .committed n => ((), [.publish "counter" (.text s!"count={n}")])
       | _ => ((), [.send (.text "err")])
   }
-  let running ← Http.serve (.websocketStore started httpBridge wsHandler) { port := 0, cores := 2 }
-  let name := "websocket store: HTTP and WebSocket .call share one store and Hub on one port"
+  let running ← Http.serve (.websocketStore started httpBridge wsHandler) { port := 0, cores := 8 }
+  let name := "websocket store: HTTP and WebSocket .call share one store and Hub across 8 cores"
   let port := running.port
   try
-    let (p, _) ← openPeer port (handshake (path := "/ws"))
-    p.send .text "inc".toUTF8
-    let got1 ← p.until (isText "count=1")
-    p.send .text "inc".toUTF8
-    let got2 ← p.until (isText "count=2")
+    let (p1, _) ← openPeer port (handshake (path := "/ws"))
+    let (p2, _) ← openPeer port (handshake (path := "/ws"))
+    p1.send .text "inc".toUTF8
+    let got1 ← p1.until (isText "count=1")
+    p2.send .text "inc".toUTF8
+    let got2 ← p2.until (isText "count=2")
     let resp ← Http.Client.fetch port { method := .get, path := ["count"] }
-    p.send .close (closePayload 1000 "done")
+    p1.send .close (closePayload 1000 "done")
+    p2.send .close (closePayload 1000 "done")
     discard <| within 10000 running.stop
     return [(name, got1.isSome && got2.isSome && resp.status == 200
       && (String.fromUTF8? resp.body) == some "2")]
@@ -630,8 +647,73 @@ def storeWs : Async (List (String × Bool)) := do
     discard <| within 10000 running.stop
     throw e
 
+/-- Live hardening checks: CSWSH Origin enforcement, handler 503 closing cleanly without spinning,
+`onClose` running before `hub.leave`, and startup failure stopping Hub cleanly without FD leaks. -/
+def hardeningLive : Async (List (String × Bool)) := do
+  let hub ← Http.Hub.new
+  let handler : WebSocket.Handler Unit Empty Empty := {
+    wants := (·.path == ["ws"])
+    config := { close_ms := 500, poll_ms := 20 }
+    origin := some "https://app.example"
+    onOpen := fun _ _ => .ok { state := (), actions := [.subscribe "room"] }
+    onMessage := fun _ _ m =>
+      match m with
+      | .text "boom503" => .error (.text "busy\n" 503)
+      | _ => .ok ((), [.send m])
+    onClose := fun _ _ _ => [.subscribe "leaked"]
+  }
+  let running ← Http.serve (.websocket handler { hub := some hub }) { port := 0, cores := 2 }
+  let port := running.port
+  try
+    -- Missing or mismatched Origin must be refused with 403.
+    let (_, noOrigHead) ← openPeer port (handshake (path := "/ws"))
+    let badOrigHandshake :=
+      "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+        ++ "Origin: https://evil.example\r\n\r\n"
+    let (_, badOrigHead) ← openPeer port badOrigHandshake
+    -- Matching Origin succeeds; handler returning 503 closes socket cleanly; onClose cannot leak hub sub.
+    let okHandshake :=
+      "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        ++ "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+        ++ "Origin: https://app.example\r\n\r\n"
+    let (p, okHead) ← openPeer port okHandshake
+    p.send .text "boom503".toUTF8
+    let closed ← p.until (·.opcode == .close)
+    p.send .close (closePayload 1000 "ack")
+    Std.Async.sleep (.ofNat 100)
+    let leakedSubs ← hub.subscriberCount "leaked"
+    let roomSubs ← hub.subscriberCount "room"
+    -- Startup failure on an already-bound port must stop its Hub cleanly and leak zero FDs.
+    let fdCount : IO Nat := do
+      if System.Platform.isOSX || System.Platform.isWindows then return 0
+      return (← System.FilePath.readDir "/proc/self/fd").size
+    let fdsBefore ← fdCount
+    let failHub ← Http.Hub.new
+    let failed ← try
+      let dup ← Http.serve (.websocket handler { hub := some failHub }) { port, cores := 2 }
+      dup.stop
+      pure false
+    catch _ =>
+      pure true
+    let pubAfterFail ← failHub.publish "room" (.text "after-fail")
+    let fdsAfter ← fdCount
+    discard <| within 10000 running.stop
+    return [
+      ("websocket: Origin policy refuses missing/cross-origin upgrades with 403 and accepts matching Origin",
+        noOrigHead.startsWith "HTTP/1.1 403" && badOrigHead.startsWith "HTTP/1.1 403"
+          && okHead.startsWith "HTTP/1.1 101"),
+      ("websocket: handler 503 closes socket without spinning and onClose runs before hub.leave",
+        closed.isSome && leakedSubs == 0 && roomSubs == 0),
+      ("websocket: startup failure stops Hub safely without FD leak",
+        failed && !pubAfterFail && fdsAfter ≤ fdsBefore + 2)
+    ]
+  catch e =>
+    discard <| within 10000 running.stop
+    throw e
+
 def live : Async (List (String × Bool)) := do
   return (← liveOn "on 2 loops" onLoops) ++ (← deaf "on 2 loops" smallOnLoops) ++ (← pushed)
-    ++ (← lostPush) ++ (← storeWs)
+    ++ (← lostPush) ++ (← storeWs) ++ (← hardeningLive)
 
 end Tests.WebSocket

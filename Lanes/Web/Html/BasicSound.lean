@@ -36,7 +36,7 @@ inductive Token where
 /-- The attribute as a browser reads it from `Attr.render`. -/
 def Attr.token (a : Attr) : List (String × Option String) :=
   let name := safeName a.name
-  if name.isEmpty then [] else [(name, a.value.map (Attr.shown name))]
+  if name.isEmpty || blockedAttr name then [] else [(name, a.value.map (Attr.shown name))]
 
 mutual
 
@@ -247,6 +247,8 @@ private theorem foldl_attr (a : Attr) {m : Lexer.Mode} {tag attrs out}
   unfold Attr.render Attr.token
   by_cases hn : safeName a.name = ""
   · exact ⟨m, by simp [hn, h], by simp [hn]⟩
+  by_cases hb : blockedAttr (safeName a.name) = true
+  · exact ⟨m, by simp [hb, h], by simp [hb]⟩
   obtain ⟨c, cs, hcs, hc, hcs'⟩ := safeName_cons hn
   have hname : String.ofList (c :: cs) = safeName a.name := by
     rw [← hcs, String.ofList_toList]
@@ -256,7 +258,8 @@ private theorem foldl_attr (a : Attr) {m : Lexer.Mode} {tag attrs out}
       List.foldl_cons]
     simp [Lexer.step, hc, foldl_attrName hcs']
   have hn' : (safeName a.name).isEmpty = false := by simpa using hn
-  simp only [hn', Bool.false_eq_true, ↓reduceIte]
+  have hb' : blockedAttr (safeName a.name) = false := by simpa using hb
+  simp only [hn', hb', Bool.or_false, Bool.false_eq_true, ↓reduceIte]
   cases a.value with
   | none =>
     refine ⟨.attrName tag attrs (c :: cs), by simp [inTag?, hname], ?_⟩

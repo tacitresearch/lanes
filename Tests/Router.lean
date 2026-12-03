@@ -179,6 +179,25 @@ def tests : List (String × Bool) :=
   let (_, withFlash) := lb3.get Routes.home () [("cookie", s!"{Flash.cookieName flashCfg}={flashCookieVal}")]
   let (_, expiredFlash) := (lb3.atTime 900_000).get Routes.home ()
     [("cookie", s!"{Flash.cookieName flashCfg}={flashCookieVal}")]
+  let (_, cssWithFlash) := lb3.send {
+    method := .get, path := ["static", "app.css"]
+    headers := [("cookie", s!"{Flash.cookieName flashCfg}={flashCookieVal}")] }
+  let (_, resetFlash) := lb3.send {
+    method := .post, path := ["flash-go"]
+    headers := [("cookie", s!"{Flash.cookieName flashCfg}={flashCookieVal}")] }
+  let (_, apiWithFlash) := lb3.send {
+    method := .post, path := ["api", "items"]
+    headers := [("authorization", "Bearer bot-secret"),
+      ("cookie", s!"{Flash.cookieName flashCfg}={flashCookieVal}")]
+    body := "keep-flash".toUTF8 }
+  let (_, upperCsrfRes) := lb1.postForm Routes.create () [("body", "via-hdr")]
+    [("cookie", s!"sid={sessionCookie "ada" 100}"), ("origin", testOrigin), ("X-Csrf-Token", csrf)]
+  let noOriginRouter : Router String Req Ans := { appRouter with auth := { authScheme with origin := none } }
+  let (_, noOriginRes) := (RouterLoopback.start noOriginRouter handler (Db.empty schema) (now_ms := 200_000)).postForm
+    Routes.create () [("body", "hi"), ("csrf", csrf)] cookieHdr
+  let noKeysRouter : Router String Req Ans := { appRouter with auth := { authScheme with keys := none } }
+  let (_, noKeysRes) := (RouterLoopback.start noKeysRouter handler (Db.empty schema) (now_ms := 200_000)).postForm
+    Routes.create () [("body", "hi"), ("csrf", csrf)] cookieHdr
   let formHtml := Form.form Routes.create () (csrf := some "tok123") (htmx := true)
     (children := [<button>"Go"</button>])
   [ ("router: full-SSR home page has doctype and default security headers",
@@ -193,6 +212,8 @@ def tests : List (String × Bool) :=
         && (lb1.db.rows notes.table.name).isEmpty),
     ("router: mutating browser route refuses missing CSRF token and cross-origin requests with 403",
       noCsrfRes.status == 403 && badOriginRes.status == 403),
+    ("router: CSRF fails closed when origin or keys are unset, and matches CSRF header case-insensitively",
+      noOriginRes.status == 403 && noKeysRes.status == 403 && upperCsrfRes.status == 303),
     ("router: per-route maxBodyBytes refuses oversized body with 413 before handler runs",
       tooBigRes.status == 413),
     ("router: Form.run collects field errors and preserves submitted values",
@@ -206,19 +227,23 @@ def tests : List (String × Bool) :=
     ("router: Bearer API route skips cookie CSRF and omits HTML security headers",
       apiRes.status == 201 && (bodyText apiRes).contains "\"author\":\"bot\""
         && (apiRes.header? "content-security-policy").isNone),
-    ("router: static asset returns ETag and 304 on If-None-Match, ignores POST",
+    ("router: static asset returns ETag and 304 on If-None-Match, ignores POST, and never sets cookies",
       css1.status == 200 && css1.header? "etag" == some cssAsset.etag
         && css1.header? "content-type" == some "text/css; charset=utf-8"
         && css1.header? "x-content-type-options" == some "nosniff"
         && css304.status == 304 && css304.body.isEmpty
-        && cssPost.status == 404),
+        && cssPost.status == 404
+        && (cssWithFlash.header? "set-cookie").isNone),
     ("router: Path.post (</) suffix combinator matches and links cleanly",
       Routes.userPosts.link slug == "/u/ada/posts"
         && suffixRes.status == 200 && bodyText suffixRes == "posts:ada"),
-    ("router: signed flash cookie round-trips, clears on read, and expires",
-      flashSet.status == 303 && (bodyText withFlash).contains "Saved!"
+    ("router: encrypted flash cookie round-trips, clears only on 2xx HTML without new flash, and expires",
+      flashSet.status == 303 && !flashCookieVal.contains "Saved!"
+        && (bodyText withFlash).contains "Saved!"
         && (withFlash.header? "set-cookie").any (·.contains "Max-Age=0")
-        && !(bodyText expiredFlash).contains "Saved!"),
+        && !(bodyText expiredFlash).contains "Saved!"
+        && (resetFlash.headers.filter fun (k, v) => k.toLower == "set-cookie" && v.contains "Max-Age=0").isEmpty
+        && (apiWithFlash.header? "set-cookie").isNone),
     ("form: Form.form renders typed htmx action and hidden CSRF field",
       formHtml.render == "<form hx-post=\"/items\"><input type=\"hidden\" name=\"csrf\" value=\"tok123\"><button>Go</button></form>") ]
 
@@ -287,6 +312,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
       try
         let signIn ← OAuth.SignIn.start {
           providers := [(provider.oidc "id", provider.client testOrigin "id")]
+          key := some (Hmac.Key.of "shared-oauth-cluster-key".toUTF8)
           secure := false, http := { timeout_ms := 5000 } }
         let oauthEdges := signIn.routes fun id _ =>
           .ok (.add id.subject (id.email.getD "none"), fun
@@ -298,8 +324,9 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
         let b ← Testing.Browser.new oServer.port testOrigin
         let res ← Testing.OAuth.signIn b provider "id" { subject := "sub-42", email := some "ada@test" }
         oServer.stop
-        pure [("router live: OAuth.SignIn.routes delivers typed Identity into txn with zero fake headers",
-          Testing.status res == 200 && Testing.text res == "oauth:sub-42:ada@test")]
+        pure [("router live: OAuth.SignIn.routes delivers typed Identity into txn and clears sign-in cookie",
+          Testing.status res == 200 && Testing.text res == "oauth:sub-42:ada@test"
+            && (res.bind (·.header? "set-cookie")).any (fun c => c.contains "lanes-sign-in=" && c.contains "Max-Age=0"))]
       finally provider.stop
     else Lanes.Testing.skip "router live: OAuth.SignIn.routes" .openssl
   return [

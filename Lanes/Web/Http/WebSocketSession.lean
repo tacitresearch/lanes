@@ -193,7 +193,8 @@ def extra (r : Response) : List (String × String) :=
 /-- The session once the system has answered the head `r`, a `101`. A head whose handshake does
 not check, which the bridge refuses before the system sees it, is answered `400` and closed. -/
 def start (now_ms : Nat) (head : Request) (r : Response) : Session :=
-  let protocol := r.header? "sec-websocket-protocol"
+  let protocol := (r.header? "sec-websocket-protocol").filter fun p =>
+    Response.kept ("sec-websocket-protocol", p)
   match check head with
   | .ok key =>
     let hello := { switching key protocol with

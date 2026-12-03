@@ -134,9 +134,9 @@ namespace Request
 def param? (r : Request) (key : String) : Option String :=
   (r.query.find? (·.1 == key)).map (·.2)
 
-/-- `name` must be lowercase. -/
+/-- The value of the first header named `name`, compared case-insensitively (RFC 9110 §5.1). -/
 def header? (r : Request) (name : String) : Option String :=
-  (r.headers.find? (·.1 == name)).map (·.2)
+  headerValue? r.headers name
 
 def text? (r : Request) : Option String :=
   String.fromUTF8? r.body
@@ -185,13 +185,25 @@ private theorem find?_lookup (pairs : List (String × String)) (key : String) :
     · have : (key == pair.1) = false := by simp [Ne.symm h]
       simp [List.lookup, h, this, ih]
 
+private theorem find?_lower_lookup (pairs : List (String × String)) (key : String) :
+    (pairs.find? (·.1.toLower == key)).map (·.2)
+      = (pairs.map fun (k, v) => (k.toLower, v)).lookup key := by
+  induction pairs with
+  | nil => rfl
+  | cons pair pairs ih =>
+    by_cases h : pair.1.toLower = key
+    · simp [h]
+    · have : (key == pair.1.toLower) = false := by simp [Ne.symm h]
+      simp [List.lookup, h, this, ih]
+
 /-- The value of the first parameter named `key`. -/
 theorem param?_eq_lookup (r : Request) (key : String) : r.param? key = r.query.lookup key :=
   find?_lookup ..
 
-/-- The value of the first header named `name`. -/
-theorem header?_eq_lookup (r : Request) (name : String) : r.header? name = r.headers.lookup name :=
-  find?_lookup ..
+/-- The value of the first header named `name`, compared case-insensitively. -/
+theorem header?_eq_lookup (r : Request) (name : String) :
+    r.header? name = (r.headers.map fun (k, v) => (k.toLower, v)).lookup name.toLower :=
+  find?_lower_lookup ..
 
 /-- The value of the first field of the form named `key`. -/
 theorem field?_eq_lookup (r : Request) (key : String) : r.field? key = r.form.lookup key :=

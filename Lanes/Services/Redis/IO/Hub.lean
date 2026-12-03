@@ -24,22 +24,31 @@ open Lanes.Http Lanes.WebSocket Std.Async
 `Redis.Subscriber` on `channel`. Pass a distinct `origin` per running instance so local
 publishes are not delivered twice. -/
 def bridge (pool : Pool) (client : Client.Config) (channel : String) (origin : String)
-    (timeout_ms : Nat := 5000) : Http.Hub.Bridge where
-  publish topic message := do
-    let payload := (HubFrame.encode { origin, topic, message }).toUTF8
-    let work : Async Unit := do
-      let _ ← pool.exec timeout_ms (.publish channel.toUTF8 payload)
-      pure ()
-    discard <| work.asTask.toBaseIO
-  listen deliver := do
-    let cfg : Subscriber.Config := { channels := [channel.toUTF8] }
-    let handle ← (Subscriber.start client cfg fun delivery => do
-      match delivery with
-      | .message m =>
-        if let some raw := String.fromUTF8? m.payload then
-          if let some frame := HubFrame.decode raw then
-            if frame.origin != origin then deliver frame.topic frame.message
-      | .opening | .gap => pure ()).block
-    return discard <| handle.stop.asTask.toBaseIO
+    (timeout_ms : Nat := 5000) (publish_max : Nat := 256) : IO Http.Hub.Bridge := do
+  let inflight ← IO.mkRef (0 : Nat)
+  return {
+    publish := fun topic message => do
+      let allowed ← inflight.modifyGet fun n =>
+        if n < publish_max then (true, n + 1) else (false, n)
+      unless allowed do return
+      let payload := (HubFrame.encode { origin, topic, message }).toUTF8
+      let work : Async Unit := do
+        try
+          let _ ← pool.exec timeout_ms (.publish channel.toUTF8 payload)
+          pure ()
+        finally
+          inflight.modify (· - 1)
+      discard <| work.asTask.toBaseIO
+    listen := fun deliver => do
+      let cfg : Subscriber.Config := { channels := [channel.toUTF8] }
+      let handle ← (Subscriber.start client cfg fun delivery => do
+        match delivery with
+        | .message m =>
+          if let some raw := String.fromUTF8? m.payload then
+            if let some frame := HubFrame.decode raw then
+              if frame.origin != origin then deliver frame.topic frame.message
+        | .opening | .gap => pure ()).block
+      return discard <| handle.stop.asTask.toBaseIO
+  }
 
 end Lanes.Redis.Hub

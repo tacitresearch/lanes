@@ -31,6 +31,9 @@ open Std.Async Lanes.Http
 structure SignIn.Config where
   providers : List (Provider × Client)
   settings : Settings := {}
+  /-- Shared HMAC key for signing browser-binding tickets across instances; if `none`, a fresh
+  random 32-byte key is generated at startup. -/
+  key : Option Hmac.Key := none
   /-- The first segment of the sign-in's routes. -/
   pathPrefix : String := "sign-in"
   /-- The cookie that binds a sign-in to the browser it was begun in, `__Host-` before it when
@@ -44,12 +47,15 @@ structure SignIn where
   config : SignIn.Config
   key : Hmac.Key
   used : IO.Ref Used
-  keys : IO.Ref (List (String × Keys))
+  keys : IO.Ref (List (String × Keys) × List (String × IO.Promise (List Jose.Jwk)))
 
 def SignIn.start (config : SignIn.Config) : IO SignIn := do
   if let some url := (config.providers.flatMap (·.1.called)).find? (Endpoint.parse · |>.isNone) then
     throw (IO.userError s!"sign-in: {url} is not a URL to call")
-  return { config, key := .of (← randomBytes 32), used := ← IO.mkRef {}, keys := ← IO.mkRef [] }
+  let key ← match config.key with
+    | some k => pure k
+    | none => pure (.of (← randomBytes 32))
+  return { config, key, used := ← IO.mkRef {}, keys := ← IO.mkRef ([], []) }
 
 namespace SignIn
 
@@ -63,13 +69,39 @@ private def call (config : Client.Config) (url : String) (method : Http.Method)
     { host := e.host, port := e.port, request, scheme := if e.https then .https else .http }
   (Client.exchange call config).block
 
+private inductive JwksAction where
+  | use (keys : List Jose.Jwk)
+  | wait (promise : IO.Promise (List Jose.Jwk))
+  | fetch (promise : IO.Promise (List Jose.Jwk))
+
 private def keysFor (s : SignIn) (p : Provider) (jwks : String) (kid : Option String) (now : Nat) :
     IO (List Jose.Jwk) := do
-  match ← s.keys.modifyGet (Keys.claim · s.config.settings p.name now kid) with
+  let fresh ← IO.Promise.new
+  let action : JwksAction ← s.keys.modifyGet fun (all, inflight) =>
+    match inflight.lookup p.name with
+    | some wait => (.wait wait, (all, inflight))
+    | none =>
+      let (res, all') := Keys.claim all s.config.settings p.name now kid
+      match res with
+      | .use keys => (.use keys, (all', inflight))
+      | .fetch => (.fetch fresh, (all', (p.name, fresh) :: inflight))
+  match action with
   | .use keys => return keys
-  | .fetch =>
-    let got ← call s.config.http jwks .get []
-    s.keys.modifyGet (Keys.put · p.name now got)
+  | .wait promise => return (← IO.wait promise.result?).getD []
+  | .fetch promise =>
+    let finish (got : Option Response) : BaseIO (List Jose.Jwk) := do
+      let keys ← s.keys.modifyGet fun (all, inflight) =>
+        let (ks, all') := Keys.put all p.name now got
+        (ks, (all', inflight.filter (·.1 != p.name)))
+      promise.resolve keys
+      return keys
+    let done ← IO.mkRef false
+    try
+      let got ← call s.config.http jwks .get []
+      done.set true
+      finish got
+    finally
+      if !(← done.get) then discard <| finish none
 
 private def identify (s : SignIn) (p : Provider) (c : Client) (t : Ticket) (now : Nat) :
     Callback.Ask → IO (Except Refusal Identity)
@@ -117,7 +149,8 @@ def arrive (s : SignIn) (r : Request) : IO (Except Response Request) := do
     let some (p, c) := provider name | return .ok r
     match ← s.finish p c r with
     | .ok id => return .ok (withIdentity r id)
-    | .error why => return .error (refusedResponse why)
+    | .error why =>
+      return .error (clearCookieResponse s.config.cookie s.config.secure (refusedResponse why))
 
 end SignIn
 

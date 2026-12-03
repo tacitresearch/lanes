@@ -36,9 +36,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1412 lines\
-`Lanes/Web/IO/Hub.lean`, 129 lines\
-`Lanes/Web/IO/WebSocket.lean`, 299 lines\
+`Lanes/Web/IO/Cores.lean`, 1424 lines\
+`Lanes/Web/IO/Hub.lean`, 142 lines\
+`Lanes/Web/IO/WebSocket.lean`, 319 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 136 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
@@ -323,7 +323,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The sign-in's IO
 
-`Lanes/Web/IO/SignIn.lean`, 124 lines
+`Lanes/Web/IO/SignIn.lean`, 157 lines
 
 - **Trusted:**
   - It prints nothing.
@@ -398,7 +398,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 `Lanes/Services/Redis/IO/Client.lean`, 171 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 77 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 125 lines\
-`Lanes/Services/Redis/IO/Hub.lean`, 45 lines
+`Lanes/Services/Redis/IO/Hub.lean`, 54 lines
 
 - **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
   the connection (`Redis.Conn.step`), the pool's policy (`Pool.step`) and the subscriber
@@ -433,7 +433,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The PostgreSQL listener
 
 `Lanes/Services/Postgres/IO/Listen.lean`, 155 lines\
-`Lanes/Services/Postgres/IO/Hub.lean`, 45 lines
+`Lanes/Services/Postgres/IO/Hub.lean`, 54 lines
 
 - **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
   waiter at each notification, and once it listens, since what was written while it did not
@@ -555,8 +555,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 200 lines\
-`Lanes/Web/IO/Router.lean`, 336 lines
+`Lanes/Web/IO/Store.lean`, 201 lines\
+`Lanes/Web/IO/Router.lean`, 345 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -574,7 +574,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 219 lines\
+`Lanes/Web/IO/Live.lean`, 240 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one

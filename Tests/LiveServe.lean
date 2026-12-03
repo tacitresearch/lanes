@@ -162,8 +162,10 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
     (s!"{label}: a live route whose token would pass token_max is answered with its version, no token and no lanes-rewatch",
       oversized.status == 200 && (oversized.header? "lanes-version").isSome
         && oversized.header? Live.tokenHeader == none && oversized.header? Live.rewatchHeader == none),
-    (s!"{label}: the client's script is served",
-      script.status == 200 && script.header? "content-type" == some "text/javascript"
+    (s!"{label}: the client's script is served with static headers and ETag",
+      script.status == 200 && script.header? "content-type" == some "text/javascript; charset=utf-8"
+        && script.header? "x-content-type-options" == some "nosniff"
+        && (script.header? "etag").isSome && (script.header? "cache-control").isSome
         && ((String.fromUTF8? script.body).getD "").startsWith "// The client of live routes")]
 
 def cells : List (Option Value) :=
@@ -187,12 +189,24 @@ def tests : List (String × Bool) :=
         && Live.version? (Live.version (Version.ofCount 0)) == some (Version.ofCount 0)),
     ("live wire: a version with an id outside xmin and xmax, or xmax below xmin, is refused",
       Live.version? "10:15:16" == none && Live.version? "15:10:" == none && Live.version? "10:15" == none),
-    ("live wire: a watch's token reads back under the keys that signed it, a key rotated out among them, until it expires, and under no others",
-      let t := (watch.token signing 1000).getD ""
-      let before := (watch.token { current := ⟨1, Hmac.Key.of "an older key".toUTF8⟩ } 1000).getD ""
-      Live.Watch.ofToken? signing 999 t == some watch && Live.Watch.ofToken? signing 999 before == some watch
-        && Live.Watch.ofToken? other 999 t == none
-        && Live.Watch.ofToken? signing 1001 t == none && Live.Watch.ofToken? signing 999 ("x" ++ t) == none),
+    ("live wire: a watch's token is encrypted, session-bound, rotatable, and expires (#653)",
+      let t := (watch.token signing 1000 "sess-a").getD ""
+      let before := (watch.token { current := ⟨1, Hmac.Key.of "an older key".toUTF8⟩ } 1000 "sess-a").getD ""
+      t.startsWith "v2." && !t.contains "notes" && !t.contains "alice"
+        && Live.Watch.ofToken? signing 999 t "sess-a" == some watch
+        && Live.Watch.ofToken? signing 999 before "sess-a" == some watch
+        && Live.Watch.ofToken? signing 999 t "sess-b" == none
+        && Live.Watch.ofToken? signing 999 t "" == none
+        && Live.Watch.ofToken? other 999 t "sess-a" == none
+        && Live.Watch.ofToken? signing 1001 t "sess-a" == none
+        && Live.Watch.ofToken? signing 999 ("x" ++ t) "sess-a" == none),
+    ("live wire: live.js serves only GET and answers 304 on matching ETag",
+      let ok := Live.scriptResponse? { method := .get, path := Live.scriptPath }
+      let notMod := Live.scriptResponse? {
+        method := .get, path := Live.scriptPath
+        headers := [("if-none-match", Live.scriptAsset.etag)] }
+      let post := Live.scriptResponse? { method := .post, path := Live.scriptPath }
+      ok.any (·.status == 200) && notMod.any (fun r => r.status == 304 && r.body.isEmpty) && post.isNone),
     ("live wire: many spans on one table coarsen to a table range; too many distinct tables get none",
       let manySame := (List.range 40).map fun i => Span.key "notes" [.int (Int64.ofNat i)]
       let manyTables := (List.range 40).map fun i => Span.key s!"table_{i}" []

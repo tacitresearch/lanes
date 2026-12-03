@@ -104,21 +104,23 @@ def context {U : Type} (scheme : AuthScheme U) (request : Request) : Ctx U :=
     | _, _ => none
   { request, arrived_ms := request.arrived_ms, auth, flash }
 
-/-- Check same-origin and (for cookie-authenticated requests) the CSRF token. -/
+/-- Check same-origin and (for cookie-authenticated requests) the CSRF token. Fails closed when
+`origin` is unset or when a cookie-authenticated request has no signing `keys`. -/
 def checkCsrf {U : Type} (scheme : AuthScheme U) (ctx : Ctx U) : Bool :=
   let originOk := match scheme.origin with
     | some origin => ctx.request.sameOrigin origin
-    | none => true
+    | none => false
   let tokenOk := match ctx.auth, scheme.keys with
     | some a, some keys =>
       if a.viaCookie then
         let supplied :=
-          (ctx.request.header? scheme.csrfHeader).orElse (fun _ => ctx.request.field? scheme.csrfField)
+          (ctx.request.header? scheme.csrfHeader.toLower).orElse (fun _ => ctx.request.field? scheme.csrfField)
         match supplied with
         | some tok => Auth.checkForm keys a.sessionKey tok
         | none => false
       else true
-    | _, _ => true
+    | some a, none => !a.viaCookie
+    | none, _ => true
   originOk && tokenOk
 
 end AuthScheme
@@ -140,11 +142,13 @@ structure RoutePolicy where
   /-- Attach default browser security headers (`noSniff`, `sameOriginReferrer`, `noFraming`)
   to HTML responses. -/
   securityHeaders : Bool := true
+  /-- Clear a consumed flash cookie on rendered 2xx HTML responses when no new flash was set. -/
+  flash : Bool := true
   deriving DecidableEq, Repr
 
 /-- Policy preset for JSON/Bearer APIs and webhooks (no browser CSRF, no HTML framing headers). -/
 def RoutePolicy.api (auth : AuthMode := .any) (maxBodyBytes : Option Nat := none) : RoutePolicy :=
-  { auth, csrf := false, maxBodyBytes, securityHeaders := false }
+  { auth, csrf := false, maxBodyBytes, securityHeaders := false, flash := false }
 
 /-- Whether a method may mutate state and is subject to CSRF protection. -/
 def Method.isMutating : Method → Bool
@@ -188,18 +192,28 @@ def defaultStoreError {A : Type} (onCommitted : A → Response) : Db.Result A �
   | .failed _ => Response.text "temporary error, please try again\n" 503
   | .unknown => Response.text "request outcome unknown\n" 504
 
-/-- Apply default HTML security headers and clear consumed flash cookies on a response. -/
+/-- Whether `response` already emits a `Set-Cookie` header for `cookieName`. -/
+def Response.setsCookie (response : Response) (cookieName : String) : Bool :=
+  let pref := cookieName ++ "="
+  response.headers.any fun (k, v) => k.toLower == "set-cookie" && v.startsWith pref
+
+/-- Apply default HTML security headers and clear consumed flash cookies on rendered 2xx HTML
+responses that did not set a new flash cookie. -/
 def finalizeResponse {U : Type} (scheme : AuthScheme U) (policy : RoutePolicy)
     (ctx : Ctx U) (response : Response) : Response :=
+  let isHtml := (response.header? "content-type").any (·.toLower.startsWith "text/html")
   let response :=
-    if policy.securityHeaders
-        && (response.header? "content-type").any (·.toLower.startsWith "text/html") then
+    if policy.securityHeaders && isHtml then
       let r := if (response.header? "x-content-type-options").isNone then response.noSniff else response
       let r := if (r.header? "referrer-policy").isNone then r.sameOriginReferrer else r
       if (r.header? "content-security-policy").isNone then r.noFraming else r
     else response
   match ctx.flash, scheme.flash with
-  | some _, some cfg => Flash.clear cfg response
+  | some _, some cfg =>
+    if policy.flash && isHtml && 200 ≤ response.status && response.status < 300
+        && !response.setsCookie (Flash.cookieName cfg) then
+      Flash.clear cfg response
+    else response
   | _, _ => response
 
 /-- Check `policy` (body limit, authentication, CSRF) before running a route; returns `.error resp`
@@ -230,6 +244,8 @@ def guard {U Q A : Type} (scheme : AuthScheme U) (policy : RoutePolicy) (ctx : C
 /-- One route in a `Router`: a pure matcher, its enforced policy, and its handler. -/
 structure Endpoint (U Q A : Type) where
   policy : RoutePolicy := {}
+  /-- Skip `AuthScheme.context` and `finalizeResponse` (used by `Endpoint.static`). -/
+  bypassContext : Bool := false
   /-- Match `request` and return a handler receiving the verified `Ctx` and (when authenticated)
   the `AuthenticatedAs U` capability. -/
   match? : Request → Option (Ctx U → Option (AuthenticatedAs U) → Action Q A)
@@ -359,7 +375,8 @@ def txnAuthRaw {α U Q A : Type} (route : Route α)
 
 /-- Static assets route (`GET` only, with SHA-256 ETag, `304`, `Cache-Control`, `nosniff`). -/
 def static {U Q A : Type} (assets : List Static.Asset) : Endpoint U Q A where
-  policy := { auth := .any, csrf := false, securityHeaders := false }
+  policy := { auth := .any, csrf := false, securityHeaders := false, flash := false }
+  bypassContext := true
   match? req := (Static.serve assets req).map fun resp _ _ => .respond resp
 
 end Endpoint
@@ -382,8 +399,11 @@ def decide {U Q A : Type} (router : Router U Q A) (request : Request) : Action Q
   match router.findEndpoint request with
   | none => .respond (router.notFound request)
   | some (ep, run) =>
-    let ctx := router.auth.context request
-    guard router.auth ep.policy ctx (run ctx)
+    if ep.bypassContext && ep.policy.auth == .any && !ep.policy.csrf && ep.policy.maxBodyBytes.isNone then
+      run { request, arrived_ms := request.arrived_ms, auth := none } none
+    else
+      let ctx := router.auth.context request
+      guard router.auth ep.policy ctx (run ctx)
 
 end Router
 

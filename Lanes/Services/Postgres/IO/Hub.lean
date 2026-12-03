@@ -24,22 +24,31 @@ open Lanes.Http Lanes.WebSocket Std.Async
 `Listen` connection on `channel`. Pass a distinct `origin` per running instance so local
 publishes are not delivered twice. -/
 def bridge (pool : Pool) (client : Client.Config) (channel : Listen.Channel) (origin : String)
-    (timeout_ms : Nat := 5000) : Http.Hub.Bridge where
-  publish topic message := do
-    let payload := HubFrame.encode { origin, topic, message }
-    let work : Async Unit := do
-      let _ ← pool.withSession timeout_ms fun s =>
-        s.exec (.statement { sql := "SELECT pg_notify($1, $2)", params := [some channel.name, some payload] })
-      pure ()
-    discard <| work.asTask.toBaseIO
-  listen deliver := do
-    let listener ← Listen.start {
-      client
-      channel
-      heard := fun raw => do
-        if let some frame := HubFrame.decode raw then
-          if frame.origin != origin then deliver frame.topic frame.message
-    }
-    return discard <| listener.stop.asTask.toBaseIO
+    (timeout_ms : Nat := 5000) (publish_max : Nat := 256) : IO Http.Hub.Bridge := do
+  let inflight ← IO.mkRef (0 : Nat)
+  return {
+    publish := fun topic message => do
+      let allowed ← inflight.modifyGet fun n =>
+        if n < publish_max then (true, n + 1) else (false, n)
+      unless allowed do return
+      let payload := HubFrame.encode { origin, topic, message }
+      let work : Async Unit := do
+        try
+          let _ ← pool.withSession timeout_ms fun s =>
+            s.exec (.statement { sql := "SELECT pg_notify($1, $2)", params := [some channel.name, some payload] })
+          pure ()
+        finally
+          inflight.modify (· - 1)
+      discard <| work.asTask.toBaseIO
+    listen := fun deliver => do
+      let listener ← Listen.start {
+        client
+        channel
+        heard := fun raw => do
+          if let some frame := HubFrame.decode raw then
+            if frame.origin != origin then deliver frame.topic frame.message
+      }
+      return discard <| listener.stop.asTask.toBaseIO
+  }
 
 end Lanes.Postgres.Hub

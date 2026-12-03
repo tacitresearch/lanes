@@ -173,6 +173,10 @@ def flowTests : List (String × Bool) :=
           | .error (.userApi "status 401") => true | _ => false)
         && (userAnswer (some (.text "not json")) matches .error (.userApi _))
         && (userAnswer none matches .error (.userApi _))),
+    ("oauth: a transient JWKS failure on an empty cache does not poison retries for minRefresh_ms",
+      let (_, claimed) := Keys.claim [] settings "id" 1000 none
+      let (_, afterFail) := Keys.put claimed "id" 1000 none
+      (Keys.claim afterFail settings "id" 1001 none).1 matches .fetch),
     ("oauth: a refusal is answered 403 with its reason, and no value",
       let r := refusedResponse (.denied "access_denied")
       r.status == 403 && String.fromUTF8? r.body == some "sign-in refused: the provider said access_denied\n"

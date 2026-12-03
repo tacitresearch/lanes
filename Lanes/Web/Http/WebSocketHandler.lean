@@ -52,13 +52,16 @@ structure Handler (S Q A : Type) where
   wants : Request → Bool
   /-- Per-socket session limits (frame size, outbox bound, pings, timeouts). -/
   config : Session.Config := {}
+  /-- Expected `Origin` header for browser WebSocket upgrades (CSWSH protection). When `some orig`,
+  upgrade requests whose `Origin` header is missing or differs from `orig` are refused with `403`. -/
+  origin : Option String := none
   /-- Called once per valid upgrade handshake; `.error r` refuses the upgrade with `r`. -/
   onOpen : ReqId → Request → Except Response (Opened S Q)
   /-- Called in order for each decoded message; `.error r` closes the socket (`1008`/`1011`). -/
   onMessage : ReqId → S → Message → Except Response (S × List (Action Q))
   /-- Called when a store `.call` finishes for this socket. -/
   onResult : ReqId → S → Db.Result A → S × List (Action Q) := fun _ s _ => (s, [])
-  /-- Called once after the socket closes and leaves all hub topics. -/
+  /-- Called once before the socket leaves all hub topics and drops its state. -/
   onClose : ReqId → S → Nat → List (Action Q) := fun _ _ _ => []
 
 /-- The `Server` view of a handler, for `Server.upgrade` and handshake checking. -/

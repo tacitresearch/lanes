@@ -557,7 +557,12 @@ def Keys.claim (all : List (String × Keys)) (settings : Settings) (provider : S
 
 def Keys.put (all : List (String × Keys)) (provider : String) (now_ms : Nat)
     (got : Option Response) : List Jose.Jwk × List (String × Keys) :=
-  let k := ((all.lookup provider).getD {}).fetched now_ms (keysAnswer got)
+  let prev := (all.lookup provider).getD {}
+  let k := match keysAnswer got with
+    | some ks => { keys := ks, fetched_ms := some now_ms }
+    | none =>
+      if prev.keys.isEmpty then { keys := [], fetched_ms := none }
+      else prev.fetched now_ms none
   (k.keys, (provider, k) :: all.filter (·.1 != provider))
 
 /-- After a callback is told to fetch a provider's keys, none is told so within `minRefresh_ms`,
@@ -621,22 +626,30 @@ private theorem identityHeaders_lower : ∀ name ∈ identityHeaders, name.toLow
   rcases h with rfl | rfl | rfl | rfl | rfl <;> (apply String.ext; simp [String.toLower])
 
 private theorem find?_strip (r : Request) {name : String} (h : name ∈ identityHeaders) :
-    (strip r).headers.find? (·.1 == name) = none := by
+    (strip r).headers.find? (·.1.toLower == name) = none := by
   simp only [strip, List.find?_eq_none, List.mem_filter, beq_iff_eq, decide_eq_true_eq]
   intro x hx heq
-  exact hx.2 (by rw [heq, identityHeaders_lower name h]; exact h)
+  exact hx.2 (by rw [heq]; exact h)
 
 theorem identity?_strip (r : Request) : identity? (strip r) = none := by
-  simp [identity?, Request.header?, find?_strip r (name := "x-lanes-identity-issuer")
-    (by simp [identityHeaders])]
+  have hlow := identityHeaders_lower "x-lanes-identity-issuer" (by simp [identityHeaders])
+  simp [identity?, Request.header?, headerValue?, hlow,
+    find?_strip r (name := "x-lanes-identity-issuer") (by simp [identityHeaders])]
 
 /-- What the sign-in writes into a request it has stripped, the system reads back. -/
 theorem identity?_withIdentity (r : Request) (id : Identity) :
     identity? (withIdentity (strip r) id) = some id := by
   have hs := fun name (h : name ∈ identityHeaders) => find?_strip r h
+  have hlow := fun name (h : name ∈ identityHeaders) => identityHeaders_lower name h
   obtain ⟨issuer, subject, email, verified, name⟩ := id
   cases email <;> cases verified <;> cases name <;>
-    simp [identity?, withIdentity, Request.header?, List.find?_append, DisplayName.of?_val,
+    simp [identity?, withIdentity, Request.header?, headerValue?, List.find?_append,
+      DisplayName.of?_val,
+      hlow "x-lanes-identity-issuer" (by simp [identityHeaders]),
+      hlow "x-lanes-identity-subject" (by simp [identityHeaders]),
+      hlow "x-lanes-identity-email" (by simp [identityHeaders]),
+      hlow "x-lanes-identity-email-verified" (by simp [identityHeaders]),
+      hlow "x-lanes-identity-name" (by simp [identityHeaders]),
       hs "x-lanes-identity-issuer" (by simp [identityHeaders]),
       hs "x-lanes-identity-subject" (by simp [identityHeaders]),
       hs "x-lanes-identity-email" (by simp [identityHeaders]),
@@ -651,6 +664,11 @@ def beginResponse (cookie : String) (secure : Bool) (settings : Settings) (url t
   (Response.redirect url 302).setCookie
     { name := hostCookie cookie secure, value := ticket, path := "/",
       maxAge_s := some (settings.ttl_ms / 1000), secure, sameSite := .lax }
+
+/-- Clear the sign-in browser-binding cookie on a callback response. -/
+def clearCookieResponse (cookie : String) (secure : Bool) (r : Response) : Response :=
+  r.clearCookie
+    { name := hostCookie cookie secure, value := "", path := "/", secure, sameSite := .lax }
 
 def Refusal.describe : Refusal → String
   | .unknownProvider => "unknown provider"

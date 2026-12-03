@@ -51,7 +51,7 @@ def nameChar (c : Char) : Bool := ('a' ≤ c && c ≤ 'z') || ('0' ≤ c && c �
 def nameOk (n : String) : Bool :=
   n.toList.all nameChar && n.toList.head?.any fun c => 'a' ≤ c && c ≤ 'z'
 
-def forbiddenAttr (n : String) : Bool := n.startsWith "on" || n == "style" || n == "srcset"
+def forbiddenAttr (n : String) : Bool := blockedAttr n || n == "style" || n == "srcset"
 
 def isUrlAttr (n : String) : Bool := urlAttributes.contains n.toLower
 

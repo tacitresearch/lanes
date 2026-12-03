@@ -91,12 +91,15 @@ private def handleInput {S Q A : Type} (handler : Handler S Q A) (hub : Hub)
         place.answer (id, .taken)
         runActions hub post runCall socket actions
       | .error response =>
-        place.answer (id, response)
+        -- 503 tells Session.answered to retry after poll_ms (reserved for backpressure); a handler
+        -- refusal must close the socket rather than spinning forever.
+        let resp := if response.status == 503 then { response with status := 500 } else response
+        place.answer (id, resp)
   | some (.closed socket code) =>
-    let old ← states.modifyGet fun m => (m[socket]?, m.erase socket)
-    hub.leave socket
-    if let some s := old then
+    if let some s := (← states.get)[socket]? then
       runActions hub post runCall socket (handler.onClose socket s code)
+    states.modify (·.erase socket)
+    hub.leave socket
     place.answer (id, .taken)
   | none =>
     match handler.onOpen id request with
@@ -119,13 +122,22 @@ private def drainInbox (place : Cores.Place)
   for id in lostIds do place.lost id
   return false
 
+private def checkUpgrade {S Q A : Type} (handler : Handler S Q A) (r : Request) :
+    Except Response Unit := do
+  match check r with
+  | .error e => throw e.response
+  | .ok _ =>
+    if let some orig := handler.origin then
+      unless r.header? "origin" == some orig do
+        throw (.text "forbidden\n" 403)
+
 private def makeBridge {S Q A : Type} (handler : Handler S Q A)
     (http : Request → Response) : Bridge sig where
   decode id r :=
     if handler.wants r && (msg? r).isNone then
-      match check r with
-      | .error e => .error e.response
-      | .ok _ => .ok (id, r)
+      match checkUpgrade handler r with
+      | .error resp => .error resp
+      | .ok () => .ok (id, r)
     else if (msg? r).isSome then
       .ok (id, r)
     else
@@ -138,9 +150,9 @@ private def makeStoreBridge {S Q A : Type} [DecidableEq Q] [DecidableEq A]
   prepare := bridge.prepare
   decode id r :=
     if handler.wants r && (msg? r).isNone then
-      match check r with
-      | .error e => .error e.response
-      | .ok _ => .ok (.inr (id, r))
+      match checkUpgrade handler r with
+      | .error resp => .error resp
+      | .ok () => .ok (.inr (id, r))
     else if (msg? r).isSome then
       .ok (.inr (id, r))
     else
@@ -156,27 +168,31 @@ private def serveStandalone {S : Type} (handler : Handler S Empty Empty)
   let hub ← match opts.hub with
     | some h => pure h
     | none => Hub.new opts.hubConfig
-  let running ← serveWith (makeBridge handler opts.http) (config := config)
-      (upgrade := some handler.server.upgrade) fun wakes => do
-    let inboxes ← wakes.mapM fun _ => IO.mkRef (#[] : Array (ReqId × Response))
-    let lost ← wakes.mapM fun _ => IO.mkRef (∅ : Std.HashSet ReqId)
-    let post := postTo inboxes lost wakes opts.answers_max
-    hub.attach post
-    opts.onStart hub
-    return fun place => do
-      let states ← IO.mkRef ({} : Std.HashMap ReqId S)
-      let mine := inboxes[place.index]?
-      let mineLost := lost[place.index]?
-      return {
-        forward := fun (id, req) => do
-          handleInput handler hub place states post (fun _ e => Empty.elim e) id req
-          return true
-        ready := fun _ _ => pure ()
-        turn := drainInbox place mine mineLost
-        tick := pure ()
-        wakeAt := pure none
-        stop := hub.stop
-      }
+  let running ← try
+    serveWith (makeBridge handler opts.http) (config := config)
+        (upgrade := some handler.server.upgrade) fun wakes => do
+      let inboxes ← wakes.mapM fun _ => IO.mkRef (#[] : Array (ReqId × Response))
+      let lost ← wakes.mapM fun _ => IO.mkRef (∅ : Std.HashSet ReqId)
+      let post := postTo inboxes lost wakes opts.answers_max
+      hub.attach post
+      opts.onStart hub
+      return fun place => do
+        let states ← IO.mkRef ({} : Std.HashMap ReqId S)
+        let mine := inboxes[place.index]?
+        let mineLost := lost[place.index]?
+        return {
+          forward := fun (id, req) => do
+            handleInput handler hub place states post (fun _ e => Empty.elim e) id req
+            return true
+          ready := fun _ _ => pure ()
+          turn := drainInbox place mine mineLost
+          tick := pure ()
+          wakeAt := pure none
+          stop := pure ()
+        }
+  catch e =>
+    hub.stop
+    throw e
   return running.alsoStop hub.stop
 
 private def serveWithStore {S Q A : Type} [DecidableEq Q] [DecidableEq A]
@@ -186,73 +202,77 @@ private def serveWithStore {S Q A : Type} [DecidableEq Q] [DecidableEq A]
   let hub ← match opts.hub with
     | some h => pure h
     | none => Hub.new opts.hubConfig
-  let running ← serveWith (makeStoreBridge handler bridge) (config := config)
-      (upgrade := some handler.server.upgrade) fun wakes => do
-    let inboxes ← wakes.mapM fun _ => IO.mkRef (#[] : Array (ReqId × Response))
-    let lost ← wakes.mapM fun _ => IO.mkRef (∅ : Std.HashSet ReqId)
-    let post := postTo inboxes lost wakes opts.answers_max
-    hub.attach post
-    opts.onStart hub
-    return fun place => do
-      let states ← IO.mkRef ({} : Std.HashMap ReqId S)
-      let wsCalls ← IO.mkRef ({} : Std.HashMap Nat ReqId)
-      let nextCall ← IO.mkRef ((1 <<< 50) + place.index * Cores.idSpan)
-      let waits ← IO.mkRef ({} : Std.HashMap Nat (Db.Result (A × Db.Version × List Db.Span) → BaseIO Unit))
-      let driverRef ← IO.mkRef (none : Option (Cores.Driver Q))
-      let runCall (socket : ReqId) (q : Q) : BaseIO Unit := do
-        let some drv ← driverRef.get | return
-        let callId ← nextCall.modifyGet fun n => (n, n + 1)
-        wsCalls.modify (·.insert callId socket)
-        drv.call { id := callId, request := q }
-      let seat : Cores.Seat A := {
-        index := place.index
-        cores := place.cores
-        watch := place.watch
-        close := place.close
-        reply := fun r => do
-          match ← wsCalls.modifyGet fun m => (m[r.id]?, m.erase r.id) with
-          | some socket =>
-            if let some s := (← states.get)[socket]? then
-              let (s', actions) := handler.onResult socket s r.result
-              states.modify (·.insert socket s')
-              runActions hub post runCall socket actions
-          | none =>
-            if let some a := Direct.replied bridge r then place.answer a
-        watched := fun r => do
-          if let some k ← waits.modifyGet fun m => (m[r.id]?, m.erase r.id) then k r.result
-        now_ms := place.now_ms
-        wall_ms := place.wall_ms
-        offload := place.offload
-      }
-      let driver ← backend seat
-      driverRef.set (some driver)
-      if watching.isSome && driver.watch.isNone then
-        throw (.userError "live routes need a store whose driver on a loop watches (`Cores.Driver.watch`)")
-      let mine := inboxes[place.index]?
-      let mineLost := lost[place.index]?
-      return {
-        forward := fun input => do
-          match input with
-          | .inl x =>
-            match Direct.admitted bridge x with
-            | .answer a => place.answer a
-            | .call c => driver.call c
-            | .nothing => pure ()
-          | .inr (id, req) =>
-            handleInput handler hub place states post runCall id req
-          return true
-        ready := driver.ready
-        turn := drainInbox place mine mineLost
-        tick := driver.tick
-        wakeAt := driver.wakeAt
-        stop := do hub.stop; driver.stop
-        read := fun request => watching.bind fun w => (w.query request).bind fun
-          | .inr response => some fun id => do place.answer (id, response); return true
-          | .inl q => driver.watch.map fun start id => do
-            waits.modify (·.insert id fun result => do place.answer (id, ← w.respond request result))
-            start { id, request := q }
+  let running ← try
+    serveWith (makeStoreBridge handler bridge) (config := config)
+        (upgrade := some handler.server.upgrade) fun wakes => do
+      let inboxes ← wakes.mapM fun _ => IO.mkRef (#[] : Array (ReqId × Response))
+      let lost ← wakes.mapM fun _ => IO.mkRef (∅ : Std.HashSet ReqId)
+      let post := postTo inboxes lost wakes opts.answers_max
+      hub.attach post
+      opts.onStart hub
+      return fun place => do
+        let states ← IO.mkRef ({} : Std.HashMap ReqId S)
+        let wsCalls ← IO.mkRef ({} : Std.HashMap Nat ReqId)
+        let nextCall ← IO.mkRef ((1 <<< 60) + place.index * Cores.idSpan)
+        let waits ← IO.mkRef ({} : Std.HashMap Nat (Db.Result (A × Db.Version × List Db.Span) → BaseIO Unit))
+        let driverRef ← IO.mkRef (none : Option (Cores.Driver Q))
+        let runCall (socket : ReqId) (q : Q) : BaseIO Unit := do
+          let some drv ← driverRef.get | return
+          let callId ← nextCall.modifyGet fun n => (n, n + 1)
+          wsCalls.modify (·.insert callId socket)
+          drv.call { id := callId, request := q }
+        let seat : Cores.Seat A := {
+          index := place.index
+          cores := place.cores
+          watch := place.watch
+          close := place.close
+          reply := fun r => do
+            match ← wsCalls.modifyGet fun m => (m[r.id]?, m.erase r.id) with
+            | some socket =>
+              if let some s := (← states.get)[socket]? then
+                let (s', actions) := handler.onResult socket s r.result
+                states.modify (·.insert socket s')
+                runActions hub post runCall socket actions
+            | none =>
+              if let some a := Direct.replied bridge r then place.answer a
+          watched := fun r => do
+            if let some k ← waits.modifyGet fun m => (m[r.id]?, m.erase r.id) then k r.result
+          now_ms := place.now_ms
+          wall_ms := place.wall_ms
+          offload := place.offload
+        }
+        let driver ← backend seat
+        driverRef.set (some driver)
+        if watching.isSome && driver.watch.isNone then
+          throw (.userError "live routes need a store whose driver on a loop watches (`Cores.Driver.watch`)")
+        let mine := inboxes[place.index]?
+        let mineLost := lost[place.index]?
+        return {
+          forward := fun input => do
+            match input with
+            | .inl x =>
+              match Direct.admitted bridge x with
+              | .answer a => place.answer a
+              | .call c => driver.call c
+              | .nothing => pure ()
+            | .inr (id, req) =>
+              handleInput handler hub place states post runCall id req
             return true
-      }
+          ready := driver.ready
+          turn := drainInbox place mine mineLost
+          tick := driver.tick
+          wakeAt := driver.wakeAt
+          stop := driver.stop
+          read := fun request => watching.bind fun w => (w.query request).bind fun
+            | .inr response => some fun id => do place.answer (id, response); return true
+            | .inl q => driver.watch.map fun start id => do
+              waits.modify (·.insert id fun result => do place.answer (id, ← w.respond request result))
+              start { id, request := q }
+              return true
+        }
+  catch e =>
+    hub.stop
+    throw e
   return running.alsoStop hub.stop
 
 end Lanes.WebSocket
