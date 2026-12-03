@@ -125,4 +125,141 @@ theorem rewrite_within (hw : Within config db) :
   have hfound := TableOf.Every.scan counts hw hfound
   cases found <;> txn_wp <;> grind [Within]
 
+/-! ## Multi-table framing, typed keys/indexes, loops, and domain primitives -/
+
+lanes_data structure Audit where
+  id : Int64
+  actor : String
+  deriving DecidableEq, Repr, Hashable
+  table audits key id
+
+def seqLog : Sequenced Audit := { base := audits, retain_max := 10 }
+
+def jobQueue : Jobs.Queue String := { name := "wp_jobs", payload := .text }
+
+def idempKeys : Keys Bool :=
+  { name := "wp_keys"
+    payload := Jobs.Payload.bool }
+
+def failCfg : Auth.Rows.Failures.Config := { name := "wp_failures", limit := 3 }
+def sessCfg : Auth.Rows.Sessions.Config := { name := "wp_sessions" }
+
+/-- A transaction using `KeyOf`, `IndexOf`, `scanCol`, and a second table (`audits`). -/
+def typedBump (config : Config) (name : String) (auditId : Int64) : Txn Nat := do
+  let cur ← counts.key.getForUpdate name
+  let _ ← counts.key.getMany [name] 5
+  let _ ← counts.byValueKey.lookup 0 5
+  let n ← counts.byValueKey.count 0
+  let _ ← counts.byValueKey.scanIn [Int64.ofNat 0] 5
+  let _ ← counts.scanCol (β := Int64) 1 { table := counts.table, limit := 5 }
+  let c := cur.getD { name, value := 0 }
+  if c.value.toInt.toNat < config.limit then
+    let _ ← counts.upsert { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
+    let _ ← audits.insert { id := auditId, actor := name }
+    return n + 1
+  else
+    let _ ← audits.key.delete auditId
+    return n
+
+theorem typedBump_within (hlimit : config.limit < 2 ^ 63) (hw : Within config db)
+    (name : String) (auditId : Int64) :
+    (typedBump config name auditId).wp (fun _ db' => Within config db') db := by
+  have hne : audits.table.name ≠ counts.table.name := by decide
+  txn_wp [typedBump]
+  grind [Within, Count.Within, ofNat_within]
+
+/-- `for x in xs do` loop updating several counters, stopping early on a refused increment. -/
+def bumpAll (config : Config) (names : List String) : Txn Nat := do
+  let mut bumped : Nat := 0
+  for name in names do
+    let cur ← counts.key.get name
+    let c := cur.getD { name, value := 0 }
+    if c.value.toInt.toNat < config.limit then
+      let _ ← counts.upsert { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
+      bumped := bumped + 1
+    else
+      return bumped
+  return bumped
+
+theorem bumpAll_within (hlimit : config.limit < 2 ^ 63) (hw : Within config db)
+    (names : List String) :
+    (bumpAll config names).wp (fun _ db' => Within config db') db := by
+  unfold bumpAll
+  dsimp only
+  rw [Txn.bind_eq, Txn.wp_bind]
+  refine Txn.wp_mono (Txn.wp_forIn_list_keeps names (none, 0) _ (Within config) db hw ?_) ?_
+  · intro name _ s db₁ h₁
+    txn_wp
+    grind [Within, Count.Within, ofNat_within]
+  · intro s db₁ h₁
+    cases s.1 <;> exact h₁
+
+/-- `List.mapM` preserving `Within` across a batch of updates. -/
+def bumpBatch (config : Config) (names : List String) : Txn (List Bool) :=
+  names.mapM fun name => do
+    let cur ← counts.key.get name
+    let c := cur.getD { name, value := 0 }
+    if c.value.toInt.toNat < config.limit then
+      let _ ← counts.upsert { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }
+      return true
+    else
+      return false
+
+theorem bumpBatch_within (hlimit : config.limit < 2 ^ 63) (hw : Within config db)
+    (names : List String) :
+    (bumpBatch config names).wp (fun _ db' => Within config db') db := by
+  unfold bumpBatch
+  refine Txn.wp_mapM_keeps names _ (Within config) db hw fun name _ db₁ h₁ => ?_
+  txn_wp
+  grind [Within, Count.Within, ofNat_within]
+
+/-- Combined handler touching `Keys.once`, `Jobs.Queue`, `Sequenced`, and `Auth.Rows` while
+keeping `Within config` on `counts`. -/
+def combinedStep (config : Config) (c : Handler.Ctx 1) (key user : String) : Txn Bool :=
+  idempKeys.once key do
+    let _ ← Auth.Rows.Sessions.accepts sessCfg (c.id 0) 10
+    let _ ← Auth.Rows.Failures.failed failCfg user
+    let _ ← jobQueue.enqueue (c.id 0) key user 10 0
+    seqLog.insert c { id := c.id 0, actor := user }
+    let cur ← counts.key.get user
+    let cur := cur.getD { name := user, value := 0 }
+    if cur.value.toInt.toNat < config.limit then
+      let _ ← counts.upsert { cur with value := Int64.ofNat (cur.value.toInt.toNat + 1) }
+      return true
+    else
+      return false
+
+theorem combinedStep_within (hlimit : config.limit < 2 ^ 63) (hw : Within config db)
+    (c : Handler.Ctx 1) (key user : String) :
+    (combinedStep config c key user).wp (fun _ db' => Within config db') db := by
+  have hk : idempKeys.rows.table.name ≠ counts.table.name := by decide
+  have hs : (Auth.Rows.Sessions.table sessCfg).table.name ≠ counts.table.name := by decide
+  have hf : (Auth.Rows.Failures.table failCfg).table.name ≠ counts.table.name := by decide
+  have hj : jobQueue.name ≠ counts.table.name := by decide
+  have hq : seqLog.stagedTable.name ≠ counts.table.name := by decide
+  unfold combinedStep
+  refine idempKeys.wp_once_keeps key hw ?_ (fun _ _ _ h₁ happ =>
+    TableOf.Every.insert_other counts h₁ hk happ)
+  rw [Txn.bind_eq, Txn.wp_bind]
+  refine Txn.wp_mono (Auth.Rows.Sessions.wp_accepts_other_table sessCfg (c.id 0) 10 hs db) ?_
+  intro _ db₁ hrows₁
+  have hw₁ : Within config db₁ := TableOf.Every.of_rows_eq counts hw hrows₁
+  rw [Txn.bind_eq, Txn.wp_bind]
+  refine Txn.wp_mono (Auth.Rows.Failures.wp_other_table failCfg user hf db₁).1 ?_
+  intro _ db₂ hrows₂
+  have hw₂ : Within config db₂ := TableOf.Every.of_rows_eq counts hw₁ hrows₂
+  rw [Txn.bind_eq, Txn.wp_bind]
+  refine Txn.wp_mono (jobQueue.wp_enqueue_other_table (c.id 0) key user 10 0 hj db₂) ?_
+  intro _ db₃ hrows₃
+  have hw₃ : Within config db₃ := TableOf.Every.of_rows_eq counts hw₂ hrows₃
+  rw [Txn.bind_eq, Txn.wp_bind]
+  refine Txn.wp_mono (seqLog.wp_insert_other_table c { id := c.id 0, actor := user } hq db₃) ?_
+  intro _ db₄ hrows₄
+  have hw₄ : Within config db₄ := TableOf.Every.of_rows_eq counts hw₃ hrows₄
+  txn_wp
+  grind [Within, Count.Within, ofNat_within]
+
+theorem within_empty (schema : Schema) : Within config (Db.empty schema) :=
+  counts.every_empty (Count.Within config) schema
+
 end Tests.Wp

@@ -33,6 +33,11 @@ structure FuzzReport (S L : Type) where
 def FuzzReport.ok {S L : Type} (r : FuzzReport S L) : Bool :=
   r.failure.isNone && r.unreached.isEmpty
 
+def FuzzReport.map {S S' L : Type} (f : S → S') (r : FuzzReport S L) : FuzzReport S' L :=
+  { r with
+    failure := r.failure.map fun fail =>
+      { fail with trace := { init := f fail.trace.init, steps := fail.trace.steps.map fun (l, s) => (l, f s) } } }
+
 def FuzzReport.renderModel {S L : Type} (showState : S → String) (showLabel : L → String)
     (r : FuzzReport S L) : String :=
   let verdict := match r.failure with

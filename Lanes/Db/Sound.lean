@@ -818,6 +818,31 @@ theorem mapM {α β : Type} (f : α → Txn β) (hf : ∀ a, (f a).All P) : ∀ 
     simp only [List.mapM_cons]
     exact bind (hf x) fun b => bind ih fun bs => .pure _
 
+theorem ite {α : Type} {c : Prop} [Decidable c] {t e : Txn α} (ht : c → t.All P) (he : ¬ c → e.All P) :
+    (if c then t else e).All P := by
+  split
+  · exact ht ‹_›
+  · exact he ‹_›
+
+theorem dite {α : Type} {c : Prop} [Decidable c] {t : c → Txn α} {e : ¬ c → Txn α}
+    (ht : ∀ h, (t h).All P) (he : ∀ h, (e h).All P) : (if h : c then t h else e h).All P := by
+  split
+  · exact ht ‹_›
+  · exact he ‹_›
+
+theorem forIn_list {α β : Type} (f : α → β → Txn (ForInStep β))
+    (hf : ∀ x b, (f x b).All P) : ∀ (xs : List α) (init : β), (forIn xs init f).All P := by
+  intro xs
+  induction xs with
+  | nil => intro init; exact .pure init
+  | cons x xs ih =>
+    intro init
+    simp only [List.forIn_cons, Txn.bind_eq]
+    refine bind (hf x init) fun step => ?_
+    cases step with
+    | done b => exact .pure b
+    | yield b => exact ih b
+
 /-- What every operation keeps, a transaction of them keeps. -/
 theorem keeps {α : Type} {t : Txn α} (ht : t.All P) {I : Db → Prop}
     (hI : ∀ o, P o → ∀ db r db', I db → o.apply db = .ok (r, db') → I db') :
@@ -851,8 +876,22 @@ theorem TableOf.get_all (key : Row) (h : P (.get t.table key)) : (t.get key).All
     | some x => exact Txn.All.map _ (t.decode_all x)
     | none => exact .pure _
 
+theorem TableOf.getForUpdate_all (key : Row) (h : P (.getForUpdate t.table key)) :
+    (t.getForUpdate key).All P :=
+  Txn.All.bind (Txn.All.single h) fun r => by
+    cases r with
+    | some x => exact Txn.All.map _ (t.decode_all x)
+    | none => exact .pure _
+
 theorem TableOf.scan_all (s : Scan) (h : P (.scan { s with table := t.table })) : (t.scan s).All P :=
   Txn.All.bind (Txn.All.single h) fun rows => Txn.All.mapM _ t.decode_all rows
+
+theorem TableOf.count_all (s : Scan) (h : P (.count { s with table := t.table })) : (t.count s).All P :=
+  Txn.All.single h
+
+theorem TableOf.scanCols_all (s : Scan) (cols : List Nat)
+    (h : P (.scanCols { s with table := t.table } cols)) : (t.scanCols s cols).All P :=
+  Txn.All.single h
 
 theorem TableOf.lookup_all (i : Index) (vals : Row) (limit : Nat)
     (h : P (.scan { table := t.table, index := some i, eq := vals, limit })) :
@@ -1117,5 +1156,66 @@ theorem Op.apply_get_held {t : Table} {k : Row} {db : Db} (hv : (Op.get t k).val
     (hh : db.holds t.name = true) :
     (Op.get t k).apply db = .ok ((db.rows t.name).find? (t.hasKey k), db) := by
   simp [Op.apply, hv, hh, Op.onRows, Op.table, Op.writes]
+
+/-! ## Empty databases and whole-table framing -/
+
+theorem Db.rows_empty (s : Schema) (name : String) : (Db.empty s).rows name = [] := by
+  simp only [Db.empty, Db.rows]
+  induction s with
+  | nil => rfl
+  | cons t s ih =>
+    simp only [List.map_cons, List.lookup]
+    split
+    · rfl
+    · exact ih
+
+theorem TableOf.every_empty {α : Type} (t : TableOf α) (P : α → Prop) (s : Schema) :
+    t.Every P (Db.empty s) := by
+  intro r hr
+  simp [Db.rows_empty] at hr
+
+theorem Op.WritesWithin.of_other {t : Table} {K : Row → Prop} {o : Op}
+    (h : o.table.name ≠ t.name) : o.WritesWithin t K :=
+  fun hn => absurd hn h
+
+theorem Op.WritesWithin.of_read {t : Table} {K : Row → Prop} {o : Op}
+    (ht : o.table.name = t.name → o.table = t) (h : o.writes = false) : o.WritesWithin t K := by
+  intro hn
+  refine ⟨ht hn, fun k hk => ?_⟩
+  cases o <;> simp [Op.writes, Op.writtenKey] at h hk
+
+theorem Op.rows_other (o : Op) {name : String} (h : o.writes = true → o.table.name ≠ name)
+    {db : Db} {r : o.Ret} {db' : Db} (happ : o.apply db = .ok (r, db')) :
+    db'.rows name = db.rows name := by
+  rw [Op.rows_apply o happ]
+  split
+  · next hc => exact absurd hc.2.symm (h hc.1)
+  · rfl
+
+/-- A transaction that writes no table named `name` leaves that table's rows unchanged. -/
+theorem Txn.All.others_table {α : Type} {t : Txn α} {name : String}
+    (ht : t.All fun o => o.writes = true → o.table.name ≠ name)
+    {db : Db} {a : α} {db' : Db} (h : t.run db = .ok (a, db')) :
+    db'.rows name = db.rows name :=
+  ht.keeps (I := fun d => d.rows name = db.rows name)
+    (fun o ho _ _ _ hI ha => (o.rows_other ho ha).trans hI) db a db' rfl h
+
+/-- A transaction whose operations on `tbl` write only rows admitting `P` keeps `tbl.Every P`. -/
+theorem TableOf.every_of_all {α β : Type} (tbl : TableOf α) {P : α → Prop} {t : Txn β}
+    (ht : t.All fun o => o.table.name = tbl.table.name →
+      o.table = tbl.table ∧ ∀ r, o.written = some r → ∀ a, tbl.ofRow r = some a → P a)
+    {db : Db} {b : β} {db' : Db} (hP : tbl.Every P db) (h : t.run db = .ok (b, db')) :
+    tbl.Every P db' :=
+  ht.keeps (I := tbl.Every P) (fun o ho _ _ _ hI ha => by
+    intro x hx a ha'
+    rw [Op.rows_apply o ha] at hx
+    split at hx
+    · next hc =>
+      obtain ⟨-, hw⟩ := ho hc.2.symm
+      rw [← hc.2] at hx
+      rcases o.onRows_sub _ x hx with hx | hx
+      · exact hI x (hc.2 ▸ hx) a ha'
+      · exact hw x hx a ha'
+    · exact hI x hx a ha') db b db' hP h
 
 end Lanes.Db

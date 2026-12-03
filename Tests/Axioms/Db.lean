@@ -483,3 +483,34 @@ import Lanes.Web.JobsJson
 
 /-- info: 'Lanes.Json.normalize_mkObj_of_normalized' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Json.normalize_mkObj_of_normalized
+
+-- Lanes.Db.Sound, Wp, OnceSound, JobsSound, SequencedSound, Auth.RowsSound (Phase 4c)
+/-- info: 'Lanes.Db.Txn.All.others_table' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.All.others_table
+
+/-- info: 'Lanes.Db.TableOf.every_of_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.every_of_all
+
+/-- info: 'Lanes.Db.Txn.wp_mapM_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.wp_mapM_inv
+
+/-- info: 'Lanes.Db.Txn.wp_forIn_list' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.wp_forIn_list
+
+/-- info: 'Lanes.Db.TableOf.wp_scanCol' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.TableOf.wp_scanCol
+
+/-- info: 'Lanes.Db.Keys.wp_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Keys.wp_once
+
+/-- info: 'Lanes.Db.Jobs.Queue.wp_enqueue_fixed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.wp_enqueue_fixed
+
+/-- info: 'Lanes.Db.Sequenced.wp_sequence_other_table' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sequenced.wp_sequence_other_table
+
+/-- info: 'Lanes.Auth.Rows.Failures.wp_other_table' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Failures.wp_other_table
+
+/-- info: 'Lanes.Auth.Rows.Sessions.wp_accepts_other_table' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.wp_accepts_other_table

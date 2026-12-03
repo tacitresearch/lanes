@@ -6,6 +6,7 @@ module
 
 public import Lanes.Db.Sound
 public import Lanes.Db.Once
+public import Lanes.Db.Wp
 
 /-!
 A run under a key that committed makes every later run under it, of any body, a no-op that
@@ -119,5 +120,43 @@ theorem once_all {P : Op → Prop} (hP : ∀ o, o.table.name = k.name → P o) (
       cases b
       · exact .abort _
       · exact .pure _
+
+theorem wp_once (key : String) (body : Txn A) (post : A → Db → Prop) (db : Db) :
+    (k.once key body).wp post db ↔
+      ((Op.get k.rows.table [.text key]).valid = true ∧ db.holds k.rows.table.name = true →
+        ((db.rows k.rows.table.name).find? (k.rows.table.hasKey [.text key]) = none →
+          body.wp (fun a db₁ =>
+            ∀ db₂, (Op.insert k.rows.table (k.rows.toRow (key, a))).apply db₁ = .ok (true, db₂) →
+              post a db₂) db) ∧
+        ∀ r, (db.rows k.rows.table.name).find? (k.rows.table.hasKey [.text key]) = some r →
+          ∀ p, k.rows.ofRow r = some p → post p.2 db) := by
+  unfold once
+  simp only [Txn.bind_eq, Txn.pure_eq, Txn.wp_bind, TableOf.wp_get]
+  refine imp_congr_right fun _ => ?_
+  refine and_congr ?_ (forall_congr' fun r => imp_congr_right fun _ =>
+    forall_congr' fun p => imp_congr_right fun _ => Iff.rfl)
+  refine imp_congr_right fun _ => ?_
+  simp only [TableOf.wp_insert, Txn.wp_ite, Txn.wp_pure, Txn.wp_abort]
+  simp only [Txn.wp_iff]
+  refine forall_congr' fun a => forall_congr' fun db₁ => imp_congr_right fun _ => ?_
+  constructor
+  · intro h db₂ happ
+    exact h true db₂ happ
+  · intro h b db₂ happ
+    cases b with
+    | false => trivial
+    | true => exact h db₂ happ
+
+/-- `k.once key body` keeps an invariant `I` when `body` keeps `I` and inserting into the keys
+table keeps `I`. -/
+theorem wp_once_keeps (key : String) {body : Txn A} {I : Db → Prop} {db : Db} (hI : I db)
+    (hbody : body.wp (fun _ db₁ => I db₁) db)
+    (hins : ∀ a db₁ db₂, I db₁ →
+      (Op.insert k.rows.table (k.rows.toRow (key, a))).apply db₁ = .ok (true, db₂) → I db₂) :
+    (k.once key body).wp (fun _ db' => I db') db := by
+  rw [wp_once]
+  intro _
+  refine ⟨fun _ => Txn.wp_mono hbody fun a db₁ h₁ db₂ happ => hins a db₁ db₂ h₁ happ,
+          fun _ _ _ _ => hI⟩
 
 end Lanes.Db.Keys
