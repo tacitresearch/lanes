@@ -17,6 +17,92 @@
     return gap && v.xip.every(k => !sees(w, k));
   };
 
+  // Lightweight DOM morpher: updates attributes/children in place so focused inputs, open
+  // <details>/<dialog> elements, and scroll positions survive live refreshes.
+  const syncAttrs = (cur, next) => {
+    const nextNames = new Set();
+    for (const a of next.attributes) {
+      nextNames.add(a.name);
+      if (cur.getAttribute(a.name) !== a.value) cur.setAttribute(a.name, a.value);
+    }
+    for (const a of Array.from(cur.attributes)) {
+      if (a.name === 'open' && (cur.tagName === 'DETAILS' || cur.tagName === 'DIALOG')) continue;
+      if (!nextNames.has(a.name)) cur.removeAttribute(a.name);
+    }
+    if (cur.tagName === 'INPUT' || cur.tagName === 'TEXTAREA') {
+      if (document.activeElement !== cur) {
+        if (cur.type === 'checkbox' || cur.type === 'radio') cur.checked = next.checked;
+        else if (cur.value !== next.value) cur.value = next.value;
+      }
+    } else if (cur.tagName === 'SELECT' && document.activeElement !== cur) {
+      if (cur.value !== next.value) cur.value = next.value;
+    }
+  };
+
+  const morphNode = (cur, next) => {
+    if (cur.nodeType !== next.nodeType || cur.nodeName !== next.nodeName) {
+      cur.replaceWith(next);
+      return;
+    }
+    if (cur.nodeType === Node.TEXT_NODE || cur.nodeType === Node.COMMENT_NODE) {
+      if (cur.nodeValue !== next.nodeValue) cur.nodeValue = next.nodeValue;
+      return;
+    }
+    if (cur.nodeType === Node.ELEMENT_NODE) {
+      syncAttrs(cur, next);
+      morphChildren(cur, next);
+    }
+  };
+
+  const morphChildren = (curParent, nextParent) => {
+    const keyed = new Map();
+    for (const child of Array.from(curParent.childNodes)) {
+      if (child.nodeType === Node.ELEMENT_NODE && child.id) keyed.set(child.id, child);
+    }
+    const nextNodes = Array.from(nextParent.childNodes);
+    let cursor = curParent.firstChild;
+    for (const next of nextNodes) {
+      const id = next.nodeType === Node.ELEMENT_NODE ? next.id : '';
+      if (id && keyed.has(id)) {
+        const match = keyed.get(id);
+        keyed.delete(id);
+        if (match !== cursor) curParent.insertBefore(match, cursor);
+        morphNode(match, next);
+        cursor = match.nextSibling;
+      } else if (cursor) {
+        while (cursor && cursor.nodeType === Node.ELEMENT_NODE && cursor.id && keyed.has(cursor.id)) {
+          const skip = cursor;
+          cursor = cursor.nextSibling;
+          skip.remove();
+        }
+        if (cursor) {
+          const following = cursor.nextSibling;
+          morphNode(cursor, next);
+          cursor = following;
+        } else {
+          curParent.appendChild(next);
+        }
+      } else {
+        curParent.appendChild(next);
+      }
+    }
+    while (cursor) {
+      const doomed = cursor;
+      cursor = cursor.nextSibling;
+      doomed.remove();
+    }
+  };
+
+  const morphHtml = (el, html) => {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function' || !el.childNodes) {
+      el.innerHTML = html;
+      return;
+    }
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    morphChildren(el, tpl.content);
+  };
+
   const routes = [];
   let source = null;
   let retry_ms = 500;
@@ -106,8 +192,15 @@
       reopenSoon(retry_ms);
       retry_ms = Math.min(2 * retry_ms, 30000);
     };
-    // A new connection: what was told on the last may be lost, so every route is fetched again.
-    s.addEventListener('watching', () => { retry_ms = 500; routes.forEach(fetchRoute); });
+    // A new connection: what was told on the last may be lost, so every route is fetched again,
+    // except a freshly hydrated SSR route whose server-rendered snapshot is already on screen.
+    s.addEventListener('watching', () => {
+      retry_ms = 500;
+      routes.forEach(r => {
+        if (r.hydrated) { r.hydrated = false; return; }
+        fetchRoute(r);
+      });
+    });
     s.addEventListener('changed', e => { rewatch_ms = 0; each(e.data, fetchRoute); });
     s.addEventListener('resync', () => { rewatch_ms = 0; routes.forEach(fetchRoute); });
     s.addEventListener('refused', e => {
@@ -127,12 +220,16 @@
   };
 
   window.lanesLive = {
-    watch(url, render) {
+    watch(url, render, initial) {
       const had = routes.find(r => r.url === url);
       if (had) { had.render = render; fetchRoute(had); return; }
-      const r = { url, render, version: null, token: null, refused: false, inflight: false, again: false, retry_ms: 0, retryTimer: null };
+      const token = initial && initial.token ? initial.token : null;
+      const ver = initial && initial.version ? version(initial.version) : null;
+      const hydrated = !!(token && ver);
+      const r = { url, render, version: ver, token, hydrated, refused: false, inflight: false, again: false, retry_ms: 0, retryTimer: null };
       routes.push(r);
-      fetchRoute(r);
+      if (hydrated) reopenSoon(0);
+      else fetchRoute(r);
     },
     unwatch(url) {
       const i = routes.findIndex(r => r.url === url);
@@ -141,16 +238,27 @@
       cancelRetry(r);
       if (r.token) reopenSoon(0);
     },
+    morph: morphHtml,
   };
 
-  // An element with `data-lanes-live="<url>"` shows the route's body: as HTML only when the server
-  // says it is, else as text.
+  // An element with `data-lanes-live="<url>"` morphs the route's HTML in place (preserving input
+  // focus and re-activating htmx attributes), or sets textContent for non-HTML responses.
   const show = el => (body, res) => {
-    if ((res.headers.get('content-type') || '').toLowerCase().startsWith('text/html')) el.innerHTML = body;
-    else el.textContent = body;
+    if ((res.headers.get('content-type') || '').toLowerCase().startsWith('text/html')) {
+      morphHtml(el, body);
+      if (window.htmx && typeof window.htmx.process === 'function') window.htmx.process(el);
+      if (typeof el.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        el.dispatchEvent(new CustomEvent('lanes:updated', { bubbles: true }));
+      }
+    } else {
+      el.textContent = body;
+    }
   };
   window.lanesLive.bind = (root = document) => root.querySelectorAll('[data-lanes-live]').forEach(el =>
-    window.lanesLive.watch(el.dataset.lanesLive, show(el)));
+    window.lanesLive.watch(el.dataset.lanesLive, show(el), {
+      token: el.dataset.lanesToken,
+      version: el.dataset.lanesVersion,
+    }));
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => window.lanesLive.bind());
   else window.lanesLive.bind();
 })();

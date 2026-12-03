@@ -137,6 +137,18 @@ taken for one on its own page. -/
 def noFraming (r : Response) : Response :=
   r.withHeader "content-security-policy" "frame-ancestors 'none'"
 
+/-- Tell browsers not to MIME-sniff the body past its `Content-Type`. -/
+def noSniff (r : Response) : Response :=
+  r.withHeader "x-content-type-options" "nosniff"
+
+/-- Keep cross-origin navigations from seeing full page URLs in `Referer`. -/
+def sameOriginReferrer (r : Response) : Response :=
+  r.withHeader "referrer-policy" "same-origin"
+
+/-- Default browser security headers for HTML pages and fragments. -/
+def secureHtml (r : Response) : Response :=
+  r.noSniff.sameOriginReferrer.noFraming
+
 end Response
 
 end Lanes.Http

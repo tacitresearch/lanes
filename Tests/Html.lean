@@ -149,6 +149,15 @@ def tests : List (String × Bool) :=
       ((item.match? (request .put)).map fun (n, s) => (n, toString s)) == some (3, "x")
         && (item.match? (request .get)).isNone
         && (Http.Route.patch (.seg "a")).method == .patch
-        && (Http.Route.delete (.seg "a")).method == .delete) ]
+        && (Http.Route.delete (.seg "a")).method == .delete),
+    ("html: colon/dot attributes, hyphenated custom elements, qualified components, and Int64 render",
+      let id : Int64 := 42
+      let el : Html :=
+        <my-widget hx-on:click="go()" x-on:click.prevent="stop()" xlink:href="/icon.svg" data-id={id}>
+          <Tests.Html.Row label="ok" count={3}/>{id}
+        </my-widget>
+      el.render ==
+        "<my-widget hx-on:click=\"go()\" x-on:click.prevent=\"stop()\" xlink:href=\"/icon.svg\" data-id=\"42\">"
+          ++ "<li class=\"row\" data-count=\"3\">ok</li>42</my-widget>") ]
 
 end Tests.Html

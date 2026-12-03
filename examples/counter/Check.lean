@@ -124,7 +124,7 @@ def live : IO (List (String × Bool)) := do
     let server : Http.ServerConfig := { port := 0, ops := { metricsPath := some "/metrics" } }
     let .ok first ← Web.start (← database pg migrations) server config
       | return [("counter: the migrations make the declared tables", false)]
-    let some port := first.port | return [("counter: the server reports its port", false)]
+    let port := first.port
     for _ in [0:3] do discard <| fetch port .post ["increment"]
     let counted ← fetch port .get ["count"]
     let metrics ← fetch port .get ["metrics"]
@@ -135,7 +135,7 @@ def live : IO (List (String × Bool)) := do
       | .error problems => pure !problems.isEmpty
     let .ok again ← Web.start (← database pg migrations) server config
       | return [("counter: it starts again on the same tables", false)]
-    let some port := again.port | return [("counter: the server reports its port again", false)]
+    let port := again.port
     let kept ← fetch port .get ["count"]
     again.stop
     return [
@@ -157,7 +157,7 @@ def inMemory : IO (List (String × Bool)) := Lanes.block do
   let server : Http.ServerConfig := { port := 0, ops := { metricsPath := some "/metrics" } }
   let .ok running ← Web.start store server config
     | return [("counter: it starts on the store in memory", false)]
-  let some port := running.port | return [("counter: the server reports its port", false)]
+  let port := running.port
   for _ in [0:3] do discard <| fetch port .post ["increment"]
   let counted ← fetch port .get ["count"]
   let metrics ← fetch port .get ["metrics"]
@@ -168,7 +168,7 @@ def inMemory : IO (List (String × Bool)) := Lanes.block do
     | .error problems => pure !problems.isEmpty
   let .ok fresh ← Web.start (← Db.Memory.Database.new) server config
     | return [("counter: it starts on a new store in memory", false)]
-  let some port := fresh.port | return [("counter: the server reports its port again", false)]
+  let port := fresh.port
   let lost ← fetch port .get ["count"]
   fresh.stop
   return [

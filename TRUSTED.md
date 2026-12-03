@@ -36,7 +36,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1407 lines\
+`Lanes/Web/IO/Cores.lean`, 1412 lines\
 `Lanes/Web/IO/Hub.lean`, 129 lines\
 `Lanes/Web/IO/WebSocket.lean`, 299 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 134 lines\
@@ -548,7 +548,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 200 lines
+`Lanes/Web/IO/Store.lean`, 200 lines\
+`Lanes/Web/IO/Router.lean`, 336 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -818,7 +819,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The template macro
 
-`Lanes/Web/Html/Syntax.lean`, 113 lines
+`Lanes/Web/Html/Syntax.lean`, 145 lines
 
 - **Trusted:** It produces the `Html` element the template shows. What it produces is
   type-checked, but this is not proved.

@@ -99,7 +99,7 @@ def live : IO (List (String × Bool)) := do
   IO.sleep 300
   let .ok started ← (Http.start db program).block | return [("postgres live store: started on loops", false)]
   let server ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of Tests.LiveServe.key⟩] } }) { port := 0, cores := 1 }
-  let some at_ := server.port | return [("postgres live store: served on loops", false)]
+  let at_ := server.port
   let r ← Http.Client.fetch at_ { method := .get, path := ["write", "7"] }
   let onLoop ← within 5000 do return (← heard.get).size ≥ 4
   server.stop.block

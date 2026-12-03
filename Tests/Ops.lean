@@ -188,7 +188,7 @@ def readyTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
   let server ← Http.serve (.respond fun _ => .text "ok")
       { port := 0, ops := opsConfig lines }
-  let some port := server.port | return [("ops: the server reports its port", false)]
+  let port := server.port
   let alive ← Tests.Web.fetch port "/healthz"
   let mut polls := 0
   let mut ready := ""
@@ -272,7 +272,7 @@ def logTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
   let server ← Http.serve (.respond fun r => if r.path == ["bad"] then .text "bad\n" 400 else .text "ok")
       { port := 0, ops := opsConfig lines }
-  let some port := server.port | return [("ops: the server reports its port", false)]
+  let port := server.port
   let given ← Tests.Web.fetch port "/videos/42?secret=s3"
     (headers := "X-Request-Id: trace-42\r\nAuthorization: Bearer hunter2\r\nCookie: sid=c00k\r\n")
   let bad ← Tests.Web.fetch port "/" (headers := "X-Request-Id: not a good id\r\n")
@@ -306,7 +306,7 @@ def refusalTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
   let server ← Http.serve (.respond fun _ => .text "ok")
       { port := 0, ops := opsConfig lines }
-  let some port := server.port | return [("ops: the server reports its port", false)]
+  let port := server.port
   let refused ← Tests.Web.fetch port "/a b"
   let page ← Tests.Web.fetch port "/metrics"
   server.stop
@@ -323,7 +323,7 @@ def refusedTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
   let server ← Http.serve (.respond fun _ => .text "ok")
       { port := 0, connections_max := 1, ops := opsConfig lines }
-  let some port := server.port | return [("ops: the server reports its port", false)]
+  let port := server.port
   let held ← TCP.Socket.Client.mk
   held.connect (.v4 ⟨.ofParts 127 0 0 1, port⟩)
   -- Until the server has counted the held connection, another is let in and answered.
@@ -353,7 +353,7 @@ def inputsTest : Async (List (String × Bool)) := do
       return .ok r
     let server ← Http.serve (.respond fun r => if r.path == ["bad"] then .text "bad\n" 400 else .text "ok")
         { port := 0, ops, arrive := some arrive }
-    let port := server.port.getD 0
+    let port := server.port
     let mut page := ""
     for path in ["/a", "/b?q=1", "/bad", "/c", "/"] do
       discard <| Tests.Web.fetch port path (headers := "X-Request-Id: fixed\r\n")

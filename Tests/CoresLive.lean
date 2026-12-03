@@ -93,7 +93,7 @@ def gated : IO (List (String × Bool)) := do
   let server ← Http.serve (.backend bridge (backend calls held))
       { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 5000 }
         ops := Tests.Ops.opsConfig lines }
-  let some port := server.port | return [("cores: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server do
     let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
     untilCalled calls
@@ -144,7 +144,7 @@ def spread : IO (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
   let server ← Http.serve (.backend bridge (backend calls held))
       { port := 0, cores := 2, ops := Tests.Ops.opsConfig lines }
-  let some port := server.port | return [("cores: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server do
     let mut statuses := []
     for _ in [0:12] do statuses := (← get port "abort").status :: statuses
@@ -184,7 +184,7 @@ def placed : IO (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
   let server ← Http.serve (.backend bridge (backend calls held))
       { port := 0, cores := 4, connections_max := 6, ops := Tests.Ops.opsConfig lines }
-  let some port := server.port | return [("cores: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server do
     let mut sockets := #[]
     for _ in [0:6] do sockets := sockets.push (← (connect port).block)
@@ -248,7 +248,7 @@ def arrival : IO (List (String × Bool)) := do
     { bridge with decode := fun _ r => .error (.text (toString r.arrived_ms)) }
   let server ← Http.serve (.backend timed (backend (← IO.mkRef []) (← IO.Promise.new)))
       { port := 0, cores := 1 }
-  let some port := server.port | return [("cores: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server do
     let before ← Log.wallMs
     let plain ← get port "when"
@@ -341,7 +341,7 @@ def stopPiped : IO (List (String × Bool)) := do
       store.call c
       discard <| IO.wait held.result? }
   let server ← Http.serve (.backend bridge busy) { port := 0, cores := 1 }
-  let some port := server.port | return [("cores: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
     untilCalled calls

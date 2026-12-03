@@ -79,4 +79,107 @@ theorem dispatch_link (r : Route α) (f : α → Request → β) (a : α)
   dispatch_eq_some.mpr ⟨pre, r.handle f, post, rfl,
     by simp [Route.handle, r.match?_target a hmethod htarget], hpre⟩
 
+/-! ## Non-shadowing -/
+
+namespace Route
+
+/-- Two routes never match the same request: neither can shadow the other in `dispatch`. -/
+def Disjoint {α γ : Type} (r₁ : Route α) (r₂ : Route γ) : Prop :=
+  ∀ request, r₁.match? request = none ∨ r₂.match? request = none
+
+theorem Disjoint.symm {α γ : Type} {r₁ : Route α} {r₂ : Route γ} (h : r₁.Disjoint r₂) :
+    r₂.Disjoint r₁ :=
+  fun request => (h request).symm
+
+/-- Routes with different HTTP methods never match the same request. -/
+theorem disjoint_of_method {α γ : Type} {r₁ : Route α} {r₂ : Route γ}
+    (h : r₁.method ≠ r₂.method) : r₁.Disjoint r₂ := by
+  intro request
+  by_cases hm : request.method = r₁.method
+  · right; simp [Route.match?, hm, h]
+  · left; simp [Route.match?, hm]
+
+/-- Routes whose path parsers never both accept the entire path of the same request are disjoint. -/
+theorem disjoint_of_parse {α γ : Type} {r₁ : Route α} {r₂ : Route γ}
+    (h : ∀ segs, (∀ a, r₁.path.parse segs ≠ some (a, [])) ∨ (∀ c, r₂.path.parse segs ≠ some (c, []))) :
+    r₁.Disjoint r₂ := by
+  intro request
+  rcases h request.path with h1 | h2
+  · left
+    simp only [Route.match?]
+    split
+    · cases hp : r₁.path.parse request.path with
+      | none => rfl
+      | some p =>
+        cases p with
+        | mk a rest =>
+          cases rest with
+          | nil => exact absurd hp (h1 a)
+          | cons _ _ => rfl
+    · rfl
+  · right
+    simp only [Route.match?]
+    split
+    · cases hp : r₂.path.parse request.path with
+      | none => rfl
+      | some p =>
+        cases p with
+        | mk c rest =>
+          cases rest with
+          | nil => exact absurd hp (h2 c)
+          | cons _ _ => rfl
+    · rfl
+
+/-- Two routes starting with distinct fixed prefix segments never match the same request. -/
+theorem disjoint_of_pre {α γ : Type} {m₁ m₂ : Method} {s₁ s₂ : String}
+    {h₁ : Segment.Clean s₁} {h₂ : Segment.Clean s₂} {p₁ : Path α} {p₂ : Path γ}
+    (hne : s₁ ≠ s₂) :
+    Disjoint (Route.mk m₁ (Path.pre s₁ p₁ h₁)) (Route.mk m₂ (Path.pre s₂ p₂ h₂)) := by
+  apply disjoint_of_parse
+  intro segs
+  cases segs with
+  | nil => left; intro a; simp [Path.pre]
+  | cons s rest =>
+    by_cases hs : s = s₁
+    · right; intro c; simp [Path.pre, hs, hne]
+    · left; intro a; simp [Path.pre, hs]
+
+/-- A fixed segment route and a prefixed route with distinct first segments are disjoint. -/
+theorem disjoint_seg_pre {γ : Type} {m₁ m₂ : Method} {s₁ s₂ : String}
+    {h₁ : Segment.Clean s₁} {h₂ : Segment.Clean s₂} {p₂ : Path γ}
+    (hne : s₁ ≠ s₂) :
+    Disjoint (Route.mk m₁ (Path.seg s₁ h₁)) (Route.mk m₂ (Path.pre s₂ p₂ h₂)) := by
+  apply disjoint_of_parse
+  intro segs
+  cases segs with
+  | nil => left; intro a; simp [Path.seg]
+  | cons s rest =>
+    by_cases hs : s = s₁
+    · right; intro c; simp [Path.pre, hs, hne]
+    · left; intro a; simp [Path.seg, hs]
+
+/-- Two fixed single-segment routes with distinct names are disjoint. -/
+theorem disjoint_seg {m₁ m₂ : Method} {s₁ s₂ : String}
+    {h₁ : Segment.Clean s₁} {h₂ : Segment.Clean s₂}
+    (hne : s₁ ≠ s₂) :
+    Disjoint (Route.mk m₁ (Path.seg s₁ h₁)) (Route.mk m₂ (Path.seg s₂ h₂)) := by
+  apply disjoint_of_parse
+  intro segs
+  cases segs with
+  | nil => left; intro a; simp [Path.seg]
+  | cons s rest =>
+    by_cases hs : s = s₁
+    · right; intro c; simp [Path.seg, hs, hne]
+    · left; intro a; simp [Path.seg, hs]
+
+/-- If `r₁` and `r₂` are disjoint and `r₂` matches `request`, then `r₁.handle f` returns `none`. -/
+theorem handle_none_of_disjoint {α γ β : Type} {r₁ : Route α} {r₂ : Route γ} {f : α → Request → β}
+    {request : Request} {c : γ} (hd : r₁.Disjoint r₂) (hm : r₂.match? request = some c) :
+    r₁.handle f request = none := by
+  rcases hd request with h1 | h2
+  · simp [Route.handle, h1]
+  · rw [hm] at h2; cases h2
+
+end Route
+
 end Lanes.Http

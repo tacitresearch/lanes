@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Html.Basic
+public import Lanes.Web.Http.Cookie
 public import Lanes.Web.Http.Route
 
 /-!
@@ -109,6 +110,14 @@ extension, whose script the page loads). -/
 def events {α : Type} (route : Route α) (a : α) : List Html.Attr :=
   [⟨"hx-ext", some "sse"⟩, ⟨"sse-connect", some (route.link a)⟩, ⟨"sse-swap", some "message"⟩]
 
+/-- Mark a container as a live-updating region backed by `route`, optionally carrying the initial
+watch token and snapshot version from SSR so `live.js` subscribes without an extra initial fetch. -/
+def liveRegion {α : Type} (route : Route α) (a : α)
+    (token : Option String := none) (version : Option String := none) : List Html.Attr :=
+  ⟨"data-lanes-live", some (route.link a)⟩
+    :: (token.map fun t => ⟨"data-lanes-token", some t⟩).toList
+    ++ (version.map fun v => ⟨"data-lanes-version", some v⟩).toList
+
 end Lanes.Hx
 
 namespace Lanes.Http
@@ -124,5 +133,24 @@ def Response.trigger (r : Response) (event : String) : Response :=
 /-- Make the browser go to `route`, as a redirect does for a request htmx did not make. -/
 def Response.hxRedirect {α : Type} (r : Response) (route : Route α) (a : α) : Response :=
   r.withHeader "hx-redirect" (route.link a)
+
+/-- Redirect to `location`: sends `HX-Redirect` (`200`) for htmx requests and a standard redirect
+(`303` by default) for full browser navigations. -/
+def Response.redirectPathFor (request : Request) (location : String) (status : Nat := 303) :
+    Response :=
+  if request.isHtmx then (Response.empty 200).withHeader "hx-redirect" location
+  else Response.redirect location status
+
+/-- Redirect to a typed `route`: sends `HX-Redirect` for htmx requests and `303` otherwise. -/
+def Response.redirectFor {α : Type} (request : Request) (route : Route α) (a : α)
+    (status : Nat := 303) : Response :=
+  Response.redirectPathFor request (route.link a) status
+
+/-- Render `fragment` directly for htmx requests, or wrapped in `layout` as a full HTML document
+for normal browser navigation, with default security headers attached. -/
+def Response.view (request : Request) (layout : Html → Html) (fragment : Html)
+    (status : Nat := 200) : Response :=
+  let body := if request.isHtmx then fragment.render else (layout fragment).document
+  (Response.html body status).secureHtml
 
 end Lanes.Http

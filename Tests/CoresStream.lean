@@ -84,7 +84,7 @@ def hooked : IO (List (String × Bool)) := do
   held.resolve ()
   let server ← Http.serve (.backend answering (backend calls held))
       { config with pulled := some hook }
-  let some port := server.port | return [("cores stream: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server do
     let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)
     let called ← Client.fetch port { method := .get, path := ["called"] }
@@ -128,7 +128,7 @@ def abortOnDisconnect : IO (List (String × Bool)) := do
     wakeAt := pure none
     stop := pure () }
   let server ← Http.serve (.backend abortBridge drv) config
-  let some port := server.port | return [("cores stream: mid-upload disconnect reports its port", false)]
+  let port := server.port
   stopOnThrow server do
     let sendPartial : Std.Async.Async Unit := do
       let socket ← Std.Async.TCP.Socket.Client.mk
@@ -152,7 +152,7 @@ def live : IO (List (String × Bool)) := do
   let pulled ← IO.mkRef false
   let server ← Http.serve (.backend answering (backend calls held))
     { config with pulled := some (opened pulled) }
-  let some port := server.port | return [("cores stream: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server do
     let before ← Log.wallMs
     let events ← Client.events port { method := .get, path := ["events"] } (·.length ≥ 3)

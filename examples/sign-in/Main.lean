@@ -56,7 +56,7 @@ def main (args : List String) : IO Unit := do
     | .error answer => return .error answer
   let server ← Http.serve (.respond (fun _ => .text "not found\n" 404))
       { port := port.toUInt16, arrive := some arrive }
-  IO.println s!"signIn listening on http://127.0.0.1:{server.port.getD 0}, signing in with \
+  IO.println s!"signIn listening on http://127.0.0.1:{server.port}, signing in with \
     {", ".intercalate (providers.map (·.1.name))}"
   (← IO.getStdout).flush
   Lanes.block server.wait

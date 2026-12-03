@@ -209,7 +209,7 @@ def echoServer (tls : TlsConfig) (idle_ms : Nat := 10000) : Async Running :=
 /-- Requests, keep-alive, ALPN, the limits and the gate, and what is not TLS. -/
 def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
   let server ← echoServer (tlsOf dir "good") (idle_ms := 500)
-  let port := server.port.getD 0
+  let port := server.port
   let byName ← call port trust
   let byAddress ← call port trust (host := "127.0.0.1")
   let refused ← call port trust "/bad"
@@ -274,7 +274,7 @@ def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String �
 /-- `openssl s_client`: TLS 1.3 and 1.2 with ALPN; an old protocol and a weak suite refused. -/
 def openssl (dir : System.FilePath) : Async (List (String × Bool)) := do
   let server ← echoServer (tlsOf dir "good")
-  let port := server.port.getD 0
+  let port := server.port
   let modern ← sClient dir port #["-alpn", "http/1.1"]
   let twelve ← sClient dir port #["-tls1_2"]
   let weak ← sClient dir port #["-tls1_2", "-cipher", "ECDHE-ECDSA-AES128-SHA"]
@@ -295,8 +295,8 @@ to start with a key that is not the certificate's, one encrypted, or a file miss
 def refusals (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
   let old ← echoServer (tlsOf dir "expired")
   let other ← echoServer (tlsOf dir "elsewhere")
-  let expiredAnswer ← call (old.port.getD 0) trust
-  let elsewhere ← call (other.port.getD 0) trust
+  let expiredAnswer ← call old.port trust
+  let elsewhere ← call other.port trust
   old.stop
   other.stop
   let mismatched ← throws (echoServer (tlsOf dir "good" "elsewhere"))
@@ -315,7 +315,7 @@ def reload (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (Strin
   IO.FS.writeFile (dir / "live.pem") (← IO.FS.readFile (dir / "good.pem"))
   IO.FS.writeFile (dir / "live.key") (← IO.FS.readFile (dir / "good.key"))
   let server ← echoServer (tlsOf dir "live")
-  let port := server.port.getD 0
+  let port := server.port
   let before ← call port next
   let opened ← dial port trust
   IO.FS.writeFile (dir / "live.pem") (← IO.FS.readFile (dir / "next.pem"))
@@ -343,7 +343,7 @@ def reload (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (Strin
 def webSocket (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
   let server ← Http.serve (.websocket (Tests.WebSocket.roomHandler Tests.WebSocket.wsConfig))
       { port := 0, tls := some (tlsOf dir "good") }
-  let port := server.port.getD 0
+  let port := server.port
   let .ok p ← dial port trust | do
     server.stop
     return [("tls server: a WebSocket over TLS opens", false)]
@@ -448,7 +448,7 @@ def offline : Async (List (String × Bool)) := do
     let next := Tls.Trust.file (dir / "ca2.pem")
     -- A server that does not speak TLS at all would make every wait below run to its end.
     let probe ← echoServer (tlsOf dir "good")
-    let spoken ← call (probe.port.getD 0) trust
+    let spoken ← call probe.port trust
     probe.stop
     unless says spoken 200 "ok" do
       return [("tls server: an HTTPS request is answered, to the name and to the address", false)]

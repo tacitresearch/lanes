@@ -105,7 +105,7 @@ def servedInMemory : IO (List (String × Bool)) := do
   let db ← Memory.Database.new
   let .ok server ← (serve db [key] db.written.wait { port := 0, poll_ms := 20 } { wake_ms := 200 }).block
     | return [("chat: the room is served on the store in memory", false)]
-  let some port := server.port | return [("chat: the room listens", false)]
+  let port := server.port
   -- The first tick after the start resyncs every watch.
   IO.sleep 300
   let r ← say port "hi"
@@ -133,7 +133,7 @@ def onPostgres : IO (List (String × Bool)) := do
     let l ← Postgres.Listen.start { client, channel := ch, retry_ms := 200 }
     let .ok server ← (serve db [key] l.wait { port := 0, poll_ms := 20 } { wake_ms := 200 }).block | return none
     stops.modify ([server.stop, l.stop] ++ ·)
-    return server.port
+    return some server.port
   let ports := [← start, ← start].filterMap id
   IO.sleep 1500
   let result ← match ports with

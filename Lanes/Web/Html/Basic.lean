@@ -74,7 +74,7 @@ theorem escape_safe (s : String) {d : Char} (h : d ∈ (escape s).toList) :
   exact escapeChar_safe hc
 
 def nameChar (c : Char) : Bool :=
-  c.isAlphanum || c == '-' || c == '_' || c == ':'
+  c.isAlphanum || c == '-' || c == '_' || c == ':' || c == '.'
 
 /-- Keep only the characters allowed in a tag or attribute name. Names come from templates, but
 a name built at run time must not be able to inject markup either. -/
@@ -176,6 +176,7 @@ instance : ToHtml Html := ⟨id⟩
 instance : ToHtml String := ⟨.text⟩
 instance : ToHtml Nat := ⟨fun n => .text (toString n)⟩
 instance : ToHtml Int := ⟨fun n => .text (toString n)⟩
+instance : ToHtml Int64 := ⟨fun n => .text (toString n.toInt)⟩
 instance {α : Type} [ToHtml α] : ToHtml (List α) := ⟨fun l => .fragment (l.map ToHtml.toHtml)⟩
 instance {α : Type} [ToHtml α] : ToHtml (Array α) := ⟨fun l => .fragment (l.toList.map ToHtml.toHtml)⟩
 instance {α : Type} [ToHtml α] : ToHtml (Option α) where
@@ -193,6 +194,7 @@ instance : ToAttr String := ⟨fun name v => [⟨name, some v⟩]⟩
 instance : ToAttr (List String) := ⟨fun name v => [⟨name, some (" ".intercalate v)⟩]⟩
 instance : ToAttr Nat := ⟨fun name v => [⟨name, some (toString v)⟩]⟩
 instance : ToAttr Int := ⟨fun name v => [⟨name, some (toString v)⟩]⟩
+instance : ToAttr Int64 := ⟨fun name v => [⟨name, some (toString v.toInt)⟩]⟩
 instance : ToAttr Bool := ⟨fun name v => if v then [⟨name, none⟩] else []⟩
 instance {α : Type} [ToAttr α] : ToAttr (Option α) where
   toAttr name

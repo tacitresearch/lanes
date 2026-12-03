@@ -341,7 +341,7 @@ def live : IO (List (String × Bool)) := do
     else return .unknown
   let server ← Http.serve (.backend bridge (Cores.offloaded call))
       { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 2000 } }
-  let some port := server.port | return [("direct live: the server reports its port", false)]
+  let port := server.port
   let waiting ← IO.asTask (prio := .dedicated)
     (Client.fetch port { method := .get, path := ["commit"] })
   for _ in [0:200] do
@@ -363,7 +363,7 @@ def live : IO (List (String × Bool)) := do
   let full ← Http.serve (.backend bridge (Cores.offloaded callFull))
       { port := 0, cores := 1, offload_max := 1, offloadThreads := 2,
         gate := { maxPending := 4, requestTimeout_ms := 2000 } }
-  let some fullPort := full.port | return [("direct live: the server reports its port", false)]
+  let fullPort := full.port
   let holding ← IO.asTask (prio := .dedicated)
     (Client.fetch fullPort { method := .get, path := ["commit"] })
   for _ in [0:200] do

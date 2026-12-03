@@ -30,7 +30,7 @@ def run {S : Type} [Http.WebStore S] (store : S) (args : List String) (wait : Na
     for p in problems do IO.eprintln s!"  {p}"
     return 1
   | .ok server =>
-    IO.println s!"chat listening on http://127.0.0.1:{server.port.getD 0}"
+    IO.println s!"chat listening on http://127.0.0.1:{server.port}"
     (← IO.getStdout).flush
     Lanes.block (server.stopOnSignal 10000)
     Lanes.block after

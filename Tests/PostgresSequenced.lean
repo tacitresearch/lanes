@@ -98,7 +98,7 @@ def overLoops (cfg : Postgres.Client.Config) : IO (Option (List String)) := do
     let db : Database := { pool := ← Pool.new cfg { max := 1 }, migrations := [migration], source := some (← Typed.Source.new ids) }
     let .ok started ← (Http.start db (program true)).block | return none
     let server ← Http.serve (.store started bridge) { port := 0, cores := 1 }
-    let some port := server.port | return none
+    let port := server.port
     return some (port, server, started.calls)
   let some (pa, sa, calls) ← serve | return none
   let some (pb, sb, _) ← serve | return none

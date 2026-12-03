@@ -87,6 +87,6 @@ def main (args : List String) : IO Unit := do
   let running ← (Serve.start database
     { settings, signIn := { providers := d.providers, secure := settings.secure }
       server := { host := d.host, port := port.toUInt16 }, notify := d.notify }).block
-  IO.println s!"reminders listening on http://{d.host}:{running.server.port.getD 0}"
+  IO.println s!"reminders listening on http://{d.host}:{running.server.port}"
   (← IO.getStdout).flush
   Lanes.block (running.server.stopOnSignal 10000)

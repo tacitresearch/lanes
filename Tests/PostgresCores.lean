@@ -142,7 +142,7 @@ def countOn {S : Type} [Http.WebStore S] (db : S) : IO (Bool × Nat × String) :
     { schema := [], handler := asked, queries, kind := fun q => if q matches .add then "add" else "asked" }
   let .ok started ← (Http.start db program).block | return (false, 0, "")
   let server ← Http.serve (.store started asks) { port := 0, cores := 1 }
-  let some at_ := server.port | return (false, 0, "")
+  let at_ := server.port
   let counted ← get at_ "count"
   server.stop.block
   return (server.offloaded.isNone && server.cores == 1, counted)
@@ -231,7 +231,7 @@ def live : IO (List (String × Bool)) := do
   let .ok started ← (Http.start db program).block
     | return [("postgres on a loop: the program starts", false)]
   let server ← Http.serve (.store started asks) { port := 0, cores := 1 }
-  let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
+  let at_ := server.port
   let served := server.offloaded.isNone && server.cores == 1
   let added ← get at_ "add"
   let counted ← get at_ "count"
@@ -247,7 +247,7 @@ def live : IO (List (String × Bool)) := do
   let .ok started ← (Http.start giving { schema := [], handler := given }).block
     | return [("postgres on a loop: the program with ids starts", false)]
   let server ← Http.serve (.store started gives) { port := 0, cores := 1 }
-  let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
+  let at_ := server.port
   let mut given := []
   for _ in [0:8] do given := given ++ [(← get at_ "ids").2]
   server.stop.block
@@ -262,7 +262,7 @@ def live : IO (List (String × Bool)) := do
   let toLoops := (Database.address cfg).map fun a =>
     ({ cores_max := some 1, backend := driver.backend a } : Http.Loops none_)
   let server ← Cores.serveCalls calls toLoops gives { port := 0, cores := 1 }
-  let some at_ := server.port | return [("postgres on a loop: the server reports its port", false)]
+  let at_ := server.port
   let onLoop ← get at_ "none"
   let servedNone := server.offloaded.isNone && server.cores == 1
   server.stop.block

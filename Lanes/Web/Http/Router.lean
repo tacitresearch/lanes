@@ -1,0 +1,448 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Db.Memory
+public import Lanes.Db.Program
+public import Lanes.Web.Auth.Token
+public import Lanes.Web.Html.Basic
+public import Lanes.Web.Html.Htmx
+public import Lanes.Web.Http.Cookie
+public import Lanes.Web.Http.Flash
+public import Lanes.Web.Http.Gate
+public import Lanes.Web.Http.LiveWire
+public import Lanes.Web.Http.Route
+public import Lanes.Web.Http.Static
+
+/-!
+Route-centric typed web layer (issue #698): pure request context (`Ctx`), capability-typed
+authentication (`AuthenticatedAs`), router-enforced auth/CSRF/body-limit policies, typed
+`Endpoint` builders (`pure`, `query`, `liveQuery`, `txn`, `static` and their authenticated
+variants), and pure in-memory `RouterLoopback` testing.
+
+Every route keeps its typed parameter, `decode` and `render` together with access to `Ctx U`,
+eliminating header smuggling and domain-response `json : Bool` flags. `Lanes/Web/Http/RouterSound.lean`
+proves auth, CSRF, and body-limit enforcement; `Lanes/Web/IO/Router.lean` serves a `Router` (with
+optional per-route IO edge steps) on core loops.
+-/
+
+@[expose] public section
+
+namespace Lanes.Http
+
+open Lanes.Db
+
+/-- Verified authentication capability minted by `AuthScheme.authenticate` when a request's
+credentials verify. Handlers taking `AuthenticatedAs U` are invoked only after `AuthMode.required`
+succeeds (`Router.decide_requires_auth`). -/
+structure AuthenticatedAs (U : Type) where
+  user : U
+  /-- Session identifier that CSRF form tokens are bound to. -/
+  sessionKey : String
+  /-- Pre-computed CSRF form token for views rendered during this request. -/
+  csrfToken : String
+  /-- `true` when authenticated via browser cookie (so mutating routes require CSRF);
+  `false` for non-cookie credentials such as `Authorization: Bearer`. -/
+  viaCookie : Bool := true
+  deriving DecidableEq, Repr
+
+/-- Typed metadata attached to a request by the router before route handlers run. -/
+structure Ctx (U : Type) where
+  request : Request
+  arrived_ms : Nat
+  auth : Option (AuthenticatedAs U)
+  flash : Option String := none
+
+namespace Ctx
+
+def arrived_s {U : Type} (c : Ctx U) : Nat := c.arrived_ms / 1000
+def user? {U : Type} (c : Ctx U) : Option U := c.auth.map (·.user)
+def csrf? {U : Type} (c : Ctx U) : Option String := c.auth.map (·.csrfToken)
+def isHtmx {U : Type} (c : Ctx U) : Bool := c.request.isHtmx
+
+end Ctx
+
+/-- How a router verifies sessions/tokens, checks CSRF, reads flash cookies, and answers
+unauthenticated or forbidden requests. All pure. -/
+structure AuthScheme (U : Type) where
+  /-- Verify cookies or headers on `request` at `now_s`. Returns `(user, sessionKey, viaCookie)`. -/
+  verify : (now_s : Nat) → Request → Option (U × String × Bool) := fun _ _ => none
+  /-- Keys used to sign/verify CSRF form tokens and flash cookies. -/
+  keys : Option Auth.Keys := none
+  /-- Public origin for same-origin checks on mutating browser requests. -/
+  origin : Option String := none
+  /-- Optional signed-cookie flash configuration (uses `keys`). -/
+  flash : Option Flash.Config := none
+  /-- Response when an `.required` route receives an unauthenticated request. -/
+  onUnauthenticated : Request → Response := fun _ => Response.text "unauthorized\n" 401
+  /-- Response when a same-origin or CSRF token check fails. -/
+  onForbidden : Request → Response := fun _ => Response.text "forbidden\n" 403
+  /-- Form field name holding the CSRF token. -/
+  csrfField : String := "csrf"
+  /-- Header name that may carry the CSRF token instead of a form field (e.g. htmx). -/
+  csrfHeader : String := "x-csrf-token"
+
+namespace AuthScheme
+
+/-- Mint an `AuthenticatedAs U` iff `scheme.verify` accepts the request at `now_s`. -/
+def authenticate {U : Type} (scheme : AuthScheme U) (now_s : Nat) (request : Request) :
+    Option (AuthenticatedAs U) :=
+  (scheme.verify now_s request).map fun (user, sessionKey, viaCookie) =>
+    let csrfToken := match scheme.keys with
+      | some keys => Auth.formToken keys sessionKey
+      | none => ""
+    ⟨user, sessionKey, csrfToken, viaCookie⟩
+
+/-- Build the typed `Ctx U` for `request`. -/
+def context {U : Type} (scheme : AuthScheme U) (request : Request) : Ctx U :=
+  let now_s := request.arrived_ms / 1000
+  let auth := scheme.authenticate now_s request
+  let flash := match scheme.keys, scheme.flash with
+    | some keys, some cfg => Flash.read keys cfg now_s request
+    | _, _ => none
+  { request, arrived_ms := request.arrived_ms, auth, flash }
+
+/-- Check same-origin and (for cookie-authenticated requests) the CSRF token. -/
+def checkCsrf {U : Type} (scheme : AuthScheme U) (ctx : Ctx U) : Bool :=
+  let originOk := match scheme.origin with
+    | some origin => ctx.request.sameOrigin origin
+    | none => true
+  let tokenOk := match ctx.auth, scheme.keys with
+    | some a, some keys =>
+      if a.viaCookie then
+        let supplied :=
+          (ctx.request.header? scheme.csrfHeader).orElse (fun _ => ctx.request.field? scheme.csrfField)
+        match supplied with
+        | some tok => Auth.checkForm keys a.sessionKey tok
+        | none => false
+      else true
+    | _, _ => true
+  originOk && tokenOk
+
+end AuthScheme
+
+/-- Whether a route requires an authenticated user. -/
+inductive AuthMode where
+  | any
+  | required
+  deriving DecidableEq, Repr
+
+/-- Per-route security and limit policy enforced by the router before invoking the handler. -/
+structure RoutePolicy where
+  auth : AuthMode := .any
+  /-- Enforce same-origin + CSRF token checks on non-GET requests (opt out with `false` for
+  external webhooks or stateless Bearer APIs). -/
+  csrf : Bool := true
+  /-- Optional per-route body byte limit (refuses larger bodies with `413`). -/
+  maxBodyBytes : Option Nat := none
+  /-- Attach default browser security headers (`noSniff`, `sameOriginReferrer`, `noFraming`)
+  to HTML responses. -/
+  securityHeaders : Bool := true
+  deriving DecidableEq, Repr
+
+/-- Policy preset for JSON/Bearer APIs and webhooks (no browser CSRF, no HTML framing headers). -/
+def RoutePolicy.api (auth : AuthMode := .any) (maxBodyBytes : Option Nat := none) : RoutePolicy :=
+  { auth, csrf := false, maxBodyBytes, securityHeaders := false }
+
+/-- Whether a method may mutate state and is subject to CSRF protection. -/
+def Method.isMutating : Method → Bool
+  | .get | .options => false
+  | .post | .put | .patch | .delete => true
+
+/-- What a matched route asks the server (or loopback) to perform. -/
+inductive Action (Q A : Type) where
+  /-- Answer directly without touching the store. -/
+  | respond (response : Response)
+  /-- Run a read-only query `q` on the store and render the result. -/
+  | query (q : Q) (render : Db.Result A → Response)
+  /-- Run a live query `q` on the store (subscribable via `Db.Live`). `render` receives
+  `some (token, version)` when served live, enabling both live fragments and full-SSR hydration. -/
+  | liveQuery (q : Q) (render : Db.Result A → Option (String × String) → Response)
+  /-- Run a read-write transaction `q` on the store and render the result. -/
+  | txn (q : Q) (render : Db.Result A → Response)
+
+namespace Action
+
+def isReadOnly {Q A : Type} : Action Q A → Bool
+  | .respond _ | .query .. | .liveQuery .. => true
+  | .txn .. => false
+
+def isLive {Q A : Type} : Action Q A → Bool
+  | .liveQuery .. => true
+  | _ => false
+
+/-- Transform the final `Response` produced by an `Action`. -/
+def mapResponse {Q A : Type} (f : Response → Response) : Action Q A → Action Q A
+  | .respond r => .respond (f r)
+  | .query q render => .query q fun res => f (render res)
+  | .liveQuery q render => .liveQuery q fun res live => f (render res live)
+  | .txn q render => .txn q fun res => f (render res)
+
+end Action
+
+/-- Default response for a failed or unknown store call. -/
+def defaultStoreError {A : Type} (onCommitted : A → Response) : Db.Result A → Response
+  | .committed a => onCommitted a
+  | .failed _ => Response.text "temporary error, please try again\n" 503
+  | .unknown => Response.text "request outcome unknown\n" 504
+
+/-- Apply default HTML security headers and clear consumed flash cookies on a response. -/
+def finalizeResponse {U : Type} (scheme : AuthScheme U) (policy : RoutePolicy)
+    (ctx : Ctx U) (response : Response) : Response :=
+  let response :=
+    if policy.securityHeaders
+        && (response.header? "content-type").any (·.toLower.startsWith "text/html") then
+      let r := if (response.header? "x-content-type-options").isNone then response.noSniff else response
+      let r := if (r.header? "referrer-policy").isNone then r.sameOriginReferrer else r
+      if (r.header? "content-security-policy").isNone then r.noFraming else r
+    else response
+  match ctx.flash, scheme.flash with
+  | some _, some cfg => Flash.clear cfg response
+  | _, _ => response
+
+/-- Check `policy` (body limit, authentication, CSRF) before running a route; returns `.error resp`
+when refused, or `.ok auth` when allowed. -/
+def checkPolicy {U : Type} (scheme : AuthScheme U) (policy : RoutePolicy) (ctx : Ctx U) :
+    Except Response (Option (AuthenticatedAs U)) :=
+  match policy.maxBodyBytes with
+  | some limit =>
+    if limit < ctx.request.body.size then .error (Response.text "request body too large\n" 413)
+    else checkAuth
+  | none => checkAuth
+where
+  checkAuth : Except Response (Option (AuthenticatedAs U)) :=
+    match policy.auth, ctx.auth with
+    | .required, none => .error (scheme.onUnauthenticated ctx.request)
+    | _, auth =>
+      if policy.csrf && ctx.request.method.isMutating && !scheme.checkCsrf ctx then
+        .error (scheme.onForbidden ctx.request)
+      else .ok auth
+
+/-- Enforce `policy` (body size, authentication, CSRF) before invoking `run`. -/
+def guard {U Q A : Type} (scheme : AuthScheme U) (policy : RoutePolicy) (ctx : Ctx U)
+    (run : Option (AuthenticatedAs U) → Action Q A) : Action Q A :=
+  match checkPolicy scheme policy ctx with
+  | .error resp => .respond resp
+  | .ok auth => (run auth).mapResponse (finalizeResponse scheme policy ctx)
+
+/-- One route in a `Router`: a pure matcher, its enforced policy, and its handler. -/
+structure Endpoint (U Q A : Type) where
+  policy : RoutePolicy := {}
+  /-- Match `request` and return a handler receiving the verified `Ctx` and (when authenticated)
+  the `AuthenticatedAs U` capability. -/
+  match? : Request → Option (Ctx U → Option (AuthenticatedAs U) → Action Q A)
+
+namespace Endpoint
+
+/-- Pure route (no DB call): static pages, redirects, health checks. -/
+def pure {α U Q A : Type} (route : Route α) (handle : α → Ctx U → Response)
+    (policy : RoutePolicy := {}) : Endpoint U Q A where
+  policy
+  match? req := (route.match? req).map fun a ctx _ => .respond (handle a ctx)
+
+/-- Authenticated pure route: `handle` receives `AuthenticatedAs U`. -/
+def pureAuth {α U Q A : Type} (route : Route α)
+    (handle : α → Ctx U → AuthenticatedAs U → Response)
+    (policy : RoutePolicy := {}) : Endpoint U Q A where
+  policy := { policy with auth := .required }
+  match? req := (route.match? req).map fun a ctx auth =>
+    match auth with
+    | some me => .respond (handle a ctx me)
+    | none => .respond (Response.text "unauthorized\n" 401)
+
+/-- Read-only query route (`Db.Query`), with default `503`/`504` store error handling. -/
+def query {α U Q A : Type} (route : Route α)
+    (handle : α → Ctx U → Except Response (Q × (A → Response)))
+    (policy : RoutePolicy := {}) : Endpoint U Q A where
+  policy
+  match? req := (route.match? req).map fun a ctx _ =>
+    match handle a ctx with
+    | .error resp => .respond resp
+    | .ok (q, render) => .query q (defaultStoreError render)
+
+/-- Read-only query route with full control over `Db.Result A`. -/
+def queryRaw {α U Q A : Type} (route : Route α)
+    (handle : α → Ctx U → Except Response (Q × (Db.Result A → Response)))
+    (policy : RoutePolicy := {}) : Endpoint U Q A where
+  policy
+  match? req := (route.match? req).map fun a ctx _ =>
+    match handle a ctx with
+    | .error resp => .respond resp
+    | .ok (q, render) => .query q render
+
+/-- Authenticated read-only query route. -/
+def queryAuth {α U Q A : Type} (route : Route α)
+    (handle : α → Ctx U → AuthenticatedAs U → Except Response (Q × (A → Response)))
+    (policy : RoutePolicy := {}) : Endpoint U Q A where
+  policy := { policy with auth := .required }
+  match? req := (route.match? req).map fun a ctx auth =>
+    match auth with
+    | none => .respond (Response.text "unauthorized\n" 401)
+    | some me =>
+      match handle a ctx me with
+      | .error resp => .respond resp
+      | .ok (q, render) => .query q (defaultStoreError render)
+
+/-- Live-updating read-only query route (`Db.Live`). `render` receives the committed answer and
+`some (token, version)` when served live (or `none` in pure loopback), allowing full-SSR initial
+hydration as well as live fragment refreshes. -/
+def liveQuery {α U Q A : Type} (route : Route α)
+    (handle : α → Ctx U → Except Response (Q × (A → Option (String × String) → Response)))
+    (policy : RoutePolicy := {}) : Endpoint U Q A where
+  policy
+  match? req := (route.match? req).map fun a ctx _ =>
+    match handle a ctx with
+    | .error resp => .respond resp
+    | .ok (q, render) => .liveQuery q fun res live => defaultStoreError (fun v => render v live) res
+
+/-- Authenticated live-updating read-only query route. -/
+def liveQueryAuth {α U Q A : Type} (route : Route α)
+    (handle : α → Ctx U → AuthenticatedAs U →
+      Except Response (Q × (A → Option (String × String) → Response)))
+    (policy : RoutePolicy := {}) : Endpoint U Q A where
+  policy := { policy with auth := .required }
+  match? req := (route.match? req).map fun a ctx auth =>
+    match auth with
+    | none => .respond (Response.text "unauthorized\n" 401)
+    | some me =>
+      match handle a ctx me with
+      | .error resp => .respond resp
+      | .ok (q, render) => .liveQuery q fun res live => defaultStoreError (fun v => render v live) res
+
+/-- Read-write transaction route (`Db.Txn`), with default `503`/`504` store error handling. -/
+def txn {α U Q A : Type} (route : Route α)
+    (handle : α → Ctx U → Except Response (Q × (A → Response)))
+    (policy : RoutePolicy := {}) : Endpoint U Q A where
+  policy
+  match? req := (route.match? req).map fun a ctx _ =>
+    match handle a ctx with
+    | .error resp => .respond resp
+    | .ok (q, render) => .txn q (defaultStoreError render)
+
+/-- Read-write transaction route with full control over `Db.Result A`. -/
+def txnRaw {α U Q A : Type} (route : Route α)
+    (handle : α → Ctx U → Except Response (Q × (Db.Result A → Response)))
+    (policy : RoutePolicy := {}) : Endpoint U Q A where
+  policy
+  match? req := (route.match? req).map fun a ctx _ =>
+    match handle a ctx with
+    | .error resp => .respond resp
+    | .ok (q, render) => .txn q render
+
+/-- Authenticated read-write transaction route. -/
+def txnAuth {α U Q A : Type} (route : Route α)
+    (handle : α → Ctx U → AuthenticatedAs U → Except Response (Q × (A → Response)))
+    (policy : RoutePolicy := {}) : Endpoint U Q A where
+  policy := { policy with auth := .required }
+  match? req := (route.match? req).map fun a ctx auth =>
+    match auth with
+    | none => .respond (Response.text "unauthorized\n" 401)
+    | some me =>
+      match handle a ctx me with
+      | .error resp => .respond resp
+      | .ok (q, render) => .txn q (defaultStoreError render)
+
+/-- Authenticated read-write transaction route with full control over `Db.Result A`. -/
+def txnAuthRaw {α U Q A : Type} (route : Route α)
+    (handle : α → Ctx U → AuthenticatedAs U → Except Response (Q × (Db.Result A → Response)))
+    (policy : RoutePolicy := {}) : Endpoint U Q A where
+  policy := { policy with auth := .required }
+  match? req := (route.match? req).map fun a ctx auth =>
+    match auth with
+    | none => .respond (Response.text "unauthorized\n" 401)
+    | some me =>
+      match handle a ctx me with
+      | .error resp => .respond resp
+      | .ok (q, render) => .txn q render
+
+/-- Static assets route (`GET` only, with SHA-256 ETag, `304`, `Cache-Control`, `nosniff`). -/
+def static {U Q A : Type} (assets : List Static.Asset) : Endpoint U Q A where
+  policy := { auth := .any, csrf := false, securityHeaders := false }
+  match? req := (Static.serve assets req).map fun resp _ _ => .respond resp
+
+end Endpoint
+
+/-- A complete typed web router over authentication user `U` and store calls `Q → A`. -/
+structure Router (U Q A : Type) where
+  auth : AuthScheme U := {}
+  endpoints : List (Endpoint U Q A)
+  notFound : Request → Response := fun _ => Response.text "not found\n" 404
+
+namespace Router
+
+/-- First endpoint matching `request`, if any. -/
+def findEndpoint {U Q A : Type} (router : Router U Q A) (request : Request) :
+    Option (Endpoint U Q A × (Ctx U → Option (AuthenticatedAs U) → Action Q A)) :=
+  router.endpoints.findSome? fun ep => (ep.match? request).map (ep, ·)
+
+/-- Decide the `Action` for `request`, enforcing the matched route's `RoutePolicy`. -/
+def decide {U Q A : Type} (router : Router U Q A) (request : Request) : Action Q A :=
+  match router.findEndpoint request with
+  | none => .respond (router.notFound request)
+  | some (ep, run) =>
+    let ctx := router.auth.context request
+    guard router.auth ep.policy ctx (run ctx)
+
+end Router
+
+/-! ## Pure in-memory loopback for testing a `Router` without sockets -/
+
+/-- Pure loopback test harness for a `Router` backed by an in-memory `Db.Handler`. -/
+structure RouterLoopback (U Q A : Type) where
+  router : Router U Q A
+  handler : Db.Handler Q A
+  db : Db.Db
+  nextId : ReqId := 0
+  now_ms : Nat := 0
+
+namespace RouterLoopback
+
+variable {U Q A : Type}
+
+def start (router : Router U Q A) (handler : Db.Handler Q A) (db : Db.Db)
+    (now_ms : Nat := 0) : RouterLoopback U Q A :=
+  { router, handler, db, now_ms }
+
+/-- Advance the loopback's deterministic clock to `now_ms`. -/
+def atTime (lb : RouterLoopback U Q A) (now_ms : Nat) : RouterLoopback U Q A :=
+  { lb with now_ms := max lb.now_ms now_ms }
+
+/-- Run one `Request` purely through `router.decide` and (when needed) `handler.call`. -/
+def send (lb : RouterLoopback U Q A) (request : Request) : RouterLoopback U Q A × Response :=
+  let req := { request with arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
+  match lb.router.decide req with
+  | .respond resp => (lb, resp)
+  | .query q render =>
+    let call : Call Q := { id := lb.nextId, request := q }
+    let (res, db) := lb.handler.call (Db.ownCtx lb.handler call { now_ms := req.arrived_ms }) q lb.db
+    ({ lb with db, nextId := lb.nextId + 1 }, render res)
+  | .liveQuery q render =>
+    let call : Call Q := { id := lb.nextId, request := q }
+    let (res, db) := lb.handler.call (Db.ownCtx lb.handler call { now_ms := req.arrived_ms }) q lb.db
+    ({ lb with db, nextId := lb.nextId + 1 }, render res none)
+  | .txn q render =>
+    let call : Call Q := { id := lb.nextId, request := q }
+    let (res, db) := lb.handler.call (Db.ownCtx lb.handler call { now_ms := req.arrived_ms }) q lb.db
+    ({ lb with db, nextId := lb.nextId + 1 }, render res)
+
+/-- Send a `GET` request to a typed route. -/
+def get {α : Type} (lb : RouterLoopback U Q A) (route : Route α) (a : α)
+    (headers : List (String × String) := []) (query : List (String × String) := []) :
+    RouterLoopback U Q A × Response :=
+  lb.send { method := route.method, path := route.path.print a, query, headers }
+
+/-- Send a URL-encoded form `POST` (or other method) to a typed route. -/
+def postForm {α : Type} (lb : RouterLoopback U Q A) (route : Route α) (a : α)
+    (fields : List (String × String)) (headers : List (String × String) := []) :
+    RouterLoopback U Q A × Response :=
+  lb.send {
+    method := route.method
+    path := route.path.print a
+    headers := ("content-type", "application/x-www-form-urlencoded") :: headers
+    body := (encodeForm fields).toUTF8 }
+
+end RouterLoopback
+
+end Lanes.Http

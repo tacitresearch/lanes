@@ -358,7 +358,7 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
     Async (List (String × Bool)) := do
   let d := deployment stripe
   let .ok first ← Serve.start (← database pg migrations) d | return [("payments on postgres: the shop starts", false)]
-  let some port := first.port | return [("payments on postgres: the server reports its port", false)]
+  let port := first.port
   let askAt (port : UInt16) (r : Request) : Async (Nat × String) := do
     let answer ← Client.exchange { host := "127.0.0.1", port, request := r } { timeout_ms := 5000 }
     return (Lanes.Testing.status answer, Lanes.Testing.text answer)
@@ -401,13 +401,13 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
   let .ok again2 ← Serve.start (← database pg migrations) d | return [("payments on postgres: the shop starts again", false)]
   -- Time for a charge that must not happen.
   Std.Async.sleep 400
-  let some port2 := again2.port | return [("payments on postgres: the server reports its port again", false)]
+  let port2 := again2.port
   let after ← askAt port2 { method := .get, path := ["orders", "1"] }
   again2.stop
   let restarted := (← stripe.keys).length == keys.length
   let .ok old ← Serve.start (← database pg migrations) { d with config := { d.config with key_ms := ⟨0, by decide⟩ } }
     | return [("payments on postgres: the shop starts a third time", false)]
-  let some port3 := old.port | return [("payments on postgres: the server reports its port a third time", false)]
+  let port3 := old.port
   let late ← placeAt port3 "k4" 4 300
   -- Time for a charge that must not be sent.
   Std.Async.sleep 400

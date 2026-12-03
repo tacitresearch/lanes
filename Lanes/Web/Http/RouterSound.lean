@@ -1,0 +1,127 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Web.Http.Router
+public import Lanes.Web.Http.RouteSound
+
+/-!
+Soundness theorems for `Lanes.Http.Router`:
+
+- `router_requires_auth`: a route with `policy.auth = .required` never invokes its handler or runs
+  a database query/transaction when `AuthScheme.verify` returns `none`.
+- `router_enforces_csrf`: a mutating route with `policy.csrf = true` never invokes its handler or
+  touches the database when `AuthScheme.checkCsrf` fails.
+- `router_enforces_maxBody`: a route with `policy.maxBodyBytes = some limit` refuses bodies over
+  `limit` with `413` before invoking its handler.
+- `endpoint_liveQuery_readOnly` and `endpoint_static_readOnly`: live-query and static endpoints
+  never produce `.txn` actions.
+-/
+
+@[expose] public section
+
+namespace Lanes.Http.Router
+
+variable {U Q A : Type}
+
+/-- If `guard` sees `policy.maxBodyBytes = some limit` exceeded, it answers `413` without invoking `run`. -/
+theorem guard_maxBody (scheme : AuthScheme U) (policy : RoutePolicy) (ctx : Ctx U)
+    (run : Option (AuthenticatedAs U) → Action Q A) {limit : Nat}
+    (hlim : policy.maxBodyBytes = some limit) (hbig : limit < ctx.request.body.size) :
+    guard scheme policy ctx run = .respond (Response.text "request body too large\n" 413) := by
+  simp [guard, checkPolicy, hlim, hbig]
+
+/-- If `policy.auth = .required` and `ctx.auth = none` (and body limit passes), `guard` returns
+`onUnauthenticated` without invoking `run`. -/
+theorem guard_requires_auth (scheme : AuthScheme U) (policy : RoutePolicy) (ctx : Ctx U)
+    (run : Option (AuthenticatedAs U) → Action Q A)
+    (hauth : policy.auth = .required) (hnone : ctx.auth = none)
+    (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit) :
+    guard scheme policy ctx run = .respond (scheme.onUnauthenticated ctx.request) := by
+  unfold guard checkPolicy
+  cases hm : policy.maxBodyBytes with
+  | none => simp [checkPolicy.checkAuth, hauth, hnone]
+  | some limit =>
+    have hle := hbody limit hm
+    have hnot : ¬ (limit < ctx.request.body.size) := Nat.not_lt.mpr hle
+    simp [hnot, checkPolicy.checkAuth, hauth, hnone]
+
+/-- If `policy.csrf = true`, the method is mutating, and `checkCsrf` fails (while body and auth
+checks pass), `guard` returns `onForbidden` without invoking `run`. -/
+theorem guard_enforces_csrf (scheme : AuthScheme U) (policy : RoutePolicy) (ctx : Ctx U)
+    (run : Option (AuthenticatedAs U) → Action Q A)
+    (hcsrf : policy.csrf = true) (hmut : ctx.request.method.isMutating = true)
+    (hfail : scheme.checkCsrf ctx = false)
+    (hbody : ∀ limit, policy.maxBodyBytes = some limit → ctx.request.body.size ≤ limit)
+    (hauth : policy.auth = .required → ctx.auth.isSome = true) :
+    guard scheme policy ctx run = .respond (scheme.onForbidden ctx.request) := by
+  have hcheck : checkPolicy.checkAuth scheme policy ctx = .error (scheme.onForbidden ctx.request) := by
+    unfold checkPolicy.checkAuth
+    cases hp : policy.auth with
+    | any => simp [hcsrf, hmut, hfail]
+    | required =>
+      have hsome := hauth hp
+      cases ha : ctx.auth with
+      | none => simp [ha] at hsome
+      | some me => simp [hcsrf, hmut, hfail]
+  unfold guard checkPolicy
+  cases hm : policy.maxBodyBytes with
+  | none => simp [hcheck]
+  | some limit =>
+    have hle := hbody limit hm
+    have hnot : ¬ (limit < ctx.request.body.size) := Nat.not_lt.mpr hle
+    simp [hnot, hcheck]
+
+/-- A matched `.required` route on an unauthenticated request never touches the database. -/
+theorem decide_requires_auth (router : Router U Q A) (request : Request)
+    {ep : Endpoint U Q A} {run : Ctx U → Option (AuthenticatedAs U) → Action Q A}
+    (hfind : router.findEndpoint request = some (ep, run))
+    (hauth : ep.policy.auth = .required)
+    (hverify : router.auth.verify (request.arrived_ms / 1000) request = none)
+    (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → request.body.size ≤ limit) :
+    router.decide request = .respond (router.auth.onUnauthenticated request) := by
+  simp only [decide, hfind]
+  apply guard_requires_auth
+  · exact hauth
+  · simp [AuthScheme.context, AuthScheme.authenticate, hverify]
+  · exact hbody
+
+/-- A matched CSRF-protected mutating route that fails `checkCsrf` never touches the database. -/
+theorem decide_enforces_csrf (router : Router U Q A) (request : Request)
+    {ep : Endpoint U Q A} {run : Ctx U → Option (AuthenticatedAs U) → Action Q A}
+    (hfind : router.findEndpoint request = some (ep, run))
+    (hcsrf : ep.policy.csrf = true) (hmut : request.method.isMutating = true)
+    (hfail : router.auth.checkCsrf (router.auth.context request) = false)
+    (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → request.body.size ≤ limit)
+    (hauth : ep.policy.auth = .required → (router.auth.context request).auth.isSome = true) :
+    router.decide request = .respond (router.auth.onForbidden request) := by
+  simp only [decide, hfind]
+  exact guard_enforces_csrf router.auth ep.policy (router.auth.context request) _ hcsrf hmut hfail
+    hbody hauth
+
+/-- `Endpoint.liveQuery` never produces a `.txn` action. -/
+theorem endpoint_liveQuery_readOnly {α : Type} (route : Route α)
+    (handle : α → Ctx U → Except Response (Q × (A → Option (String × String) → Response)))
+    (policy : RoutePolicy) (req : Request)
+    {fn : Ctx U → Option (AuthenticatedAs U) → Action Q A}
+    (hm : (Endpoint.liveQuery route handle policy).match? req = some fn)
+    (ctx : Ctx U) (auth : Option (AuthenticatedAs U)) :
+    (fn ctx auth).isReadOnly = true := by
+  simp only [Endpoint.liveQuery, Option.map_eq_some_iff] at hm
+  obtain ⟨a, _, rfl⟩ := hm
+  dsimp only
+  cases handle a ctx <;> rfl
+
+/-- `Endpoint.static` never produces a database action: every match is `.respond`. -/
+theorem endpoint_static_readOnly (assets : List Static.Asset) (req : Request)
+    {fn : Ctx U → Option (AuthenticatedAs U) → Action Q A}
+    (hm : (Endpoint.static (U := U) (Q := Q) (A := A) assets).match? req = some fn)
+    (ctx : Ctx U) (auth : Option (AuthenticatedAs U)) :
+    (fn ctx auth).isReadOnly = true := by
+  simp only [Endpoint.static, Option.map_eq_some_iff] at hm
+  obtain ⟨resp, _, rfl⟩ := hm
+  rfl
+
+end Lanes.Http.Router

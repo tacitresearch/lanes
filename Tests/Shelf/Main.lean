@@ -82,7 +82,7 @@ def main (args : List String) : IO UInt32 := do
     | .error problems =>
       IO.eprintln s!"shelf: not started: {problems}"
       return 1
-  IO.println s!"shelf listening on http://{d.host}:{server.port.getD 0}"
+  IO.println s!"shelf listening on http://{d.host}:{server.port}"
   (← IO.getStdout).flush
   Lanes.block (server.stopOnSignal d.drain_ms)
   return 0

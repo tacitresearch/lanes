@@ -83,7 +83,7 @@ def main (args : List String) : IO UInt32 := do
     for p in problems do IO.eprintln s!"  {p}"
     return 1
   | .ok server =>
-    IO.println s!"rookery listening on http://{e.host}:{server.port.getD 0}"
+    IO.println s!"rookery listening on http://{e.host}:{server.port}"
     (← IO.getStdout).flush
     Lanes.block (server.stopOnSignal 10000)
     return 0

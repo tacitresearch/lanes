@@ -281,6 +281,35 @@ async function runAll() {
     assert.strictEqual(el1.innerHTML, '<b>new</b>', 'older snapshot must be ignored');
   }
 
+  // 9. SSR hydration: data-lanes-token + data-lanes-version opens SSE without an initial fetch.
+  {
+    let fetches = 0;
+    const el = {
+      dataset: { lanesLive: '/ssr', lanesToken: 'ssr_tok', lanesVersion: '2:5:' },
+      innerHTML: '<p>initial</p>',
+      textContent: '',
+    };
+    const env = makeEnv(async () => {
+      fetches++;
+      return mkRes('<p>updated</p>', {
+        headers: { 'content-type': 'text/html', 'lanes-version': '2:6:', 'lanes-live': 'ssr_tok', 'lanes-rewatch': '0' }
+      });
+    });
+    env.lanesLive.bind({ querySelectorAll: () => [el] });
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(fetches, 0, 'hydrated SSR live region must not perform redundant initial fetch');
+    assert.strictEqual(env.sources.length, 1);
+    assert.ok(env.sources[0].url.includes('w=ssr_tok'));
+    env.sources[0].emit('watching', '1');
+    await env.flushMicrotasks();
+    assert.strictEqual(fetches, 0, 'initial watching event on hydrated route must not refetch');
+    env.sources[0].emit('changed', '0');
+    await env.flushMicrotasks();
+    assert.strictEqual(fetches, 1, 'changed event must refetch hydrated route');
+    assert.strictEqual(el.innerHTML, '<p>updated</p>');
+  }
+
   console.log('ALL_OK');
 }
 

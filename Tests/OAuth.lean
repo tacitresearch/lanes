@@ -660,7 +660,7 @@ def live : Async (List (String × Bool)) := do
       secure := false, http := { timeout_ms := 5000 } }
     let app ← Http.serve (.respond appHandle)
         { port := 0, arrive := some signIn.arrive }
-    let some appPort := app.port | return [("oauth: the application listens", false)]
+    let appPort := app.port
     try
       let (good, query, binding) ← flow appPort p "id" .good
       let again ← Browser.new appPort origin
@@ -696,7 +696,7 @@ def live : Async (List (String × Bool)) := do
         settings := { ttl_ms := 2000 }, secure := false, http := { timeout_ms := 5000 } }
       let lateApp ← Http.serve (.respond appHandle)
           { port := 0, arrive := some lateIn.arrive }
-      let late ← Testing.OAuth.signIn (← Browser.new (lateApp.port.getD 0) origin) p "late"
+      let late ← Testing.OAuth.signIn (← Browser.new lateApp.port origin) p "late"
         { subject := "42", login := "octo" }
       lateApp.stop
       let unparsed ← (SignIn.start { providers :=
@@ -705,7 +705,7 @@ def live : Async (List (String × Bool)) := do
         providers := [(p.oidc "id", p.client origin "id")], http := { timeout_ms := 5000 } }
       let secureApp ← Http.serve (.respond appHandle)
           { port := 0, arrive := some secureIn.arrive }
-      let secureB ← Browser.new (secureApp.port.getD 0) origin (secure := true)
+      let secureB ← Browser.new secureApp.port origin (secure := true)
       let secureGood ← Testing.OAuth.signIn secureB p "id" user
       let secureTicket ← secureB.cookie "__Host-lanes-sign-in"
       let plainTicket ← secureB.cookie "lanes-sign-in"
@@ -714,7 +714,7 @@ def live : Async (List (String × Bool)) := do
           { port := 0, arrive := some signIn.arrive,
             arrives := fun r => r.path.take 1 == ["sign-in"],
             streams := some fun r => r.path == ["stream"] }
-      let narrowB ← Browser.new (narrowApp.port.getD 0) origin
+      let narrowB ← Browser.new narrowApp.port origin
       let spoofHeaders := [("X-Lanes-Identity-Issuer", "https://id.example"),
         ("X-Lanes-Identity-Subject", "admin"), ("X-Lanes-Identity-Email-Verified", "true")]
       let forgedNarrow ← narrowB.get [] (headers := spoofHeaders)

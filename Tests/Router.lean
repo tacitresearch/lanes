@@ -1,0 +1,315 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+import Lanes
+import Lanes.Testing
+
+/-!
+Tests of the route-centric typed web layer (`Lanes/Web/Http/Router.lean`, `Lanes/Web/IO/Router.lean`),
+flash cookies (`Flash.lean`), static assets (`Static.lean`), typed forms (`Form.lean`),
+`Bridge.prepare` single-execution (`#698`), and live SSR hydration (`live.js`).
+-/
+
+namespace Tests.Router
+
+open Lanes Lanes.Db Lanes.Http Std.Async
+open scoped Lanes.Html
+
+lanes_data structure Note where
+  id : Int64
+  author : String
+  body : String
+  deriving DecidableEq, Repr, Hashable
+  table notes key id
+
+def schema : Schema := [notes.table]
+
+inductive Req where
+  | list
+  | add (author body : String)
+  deriving DecidableEq, Repr
+
+inductive Ans where
+  | listed (items : List Note)
+  | added (note : Note)
+  deriving DecidableEq, Repr
+
+def listQuery : Query Ans := do
+  return .listed (← notes.query.scan { table := notes.table, limit := 50 })
+
+def handler : Handler Req Ans where
+  ids := 1
+  txnAt ctx
+    | .list => listQuery.txn
+    | .add author body => do
+      let id := ctx.id 0
+      let note : Note := { id, author, body }
+      let _ ← notes.upsert note
+      return .added note
+
+def queries : Queries handler
+  | .list => some ⟨listQuery, fun _ => rfl⟩
+  | .add .. => none
+
+def live : Req → Bool
+  | .list => true
+  | .add .. => false
+
+def program : Program Req Ans :=
+  { schema, handler, queries, live, liveTables := [notes.table.name] }
+
+def testKeys : Auth.Keys := .of (.of "router-test-secret-key-0123456789".toUTF8)
+def testOrigin : String := "http://router.test"
+def flashCfg : Flash.Config := { secure := false }
+def cssAsset : Static.Asset := Static.Asset.ofText ["static", "app.css"] "body{color:#111}"
+
+namespace Routes
+def home : Route Unit := .get .root
+def itemsLive : Route Unit := .get ("items" /> .seg "live")
+def create : Route Unit := .post (.seg "items")
+def apiCreate : Route Unit := .post ("api" /> .seg "items")
+def userPosts : Route Slug := .get ("u" /> .slug </ "posts")
+def edgeAdd : Route Unit := .post (.seg "edge-add")
+def flashGo : Route Unit := .post (.seg "flash-go")
+end Routes
+
+def sessionCookie (user : String) (at_s : Nat := 100) : String :=
+  Auth.sign testKeys { name := "session" } (at_s + 3600) user
+
+def authScheme : AuthScheme String where
+  verify now_s req :=
+    if let some tok := req.cookie? "sid" then
+      (Auth.verify testKeys { name := "session" } now_s tok).map fun u => (u, u, true)
+    else if let some auth := req.header? "authorization" then
+      if auth == "Bearer bot-secret" then some ("bot", "bot", false) else none
+    else none
+  keys := some testKeys
+  origin := some testOrigin
+  flash := some flashCfg
+  onUnauthenticated req := Response.redirectFor req Routes.home ()
+
+def Page (title : String) (body : Html) : Html :=
+  <html lang="en"><head><title>{title}</title></head><body>{body}</body></html>
+
+def appRouter : Router String Req Ans where
+  auth := authScheme
+  endpoints := [
+    .static [cssAsset],
+    .liveQuery Routes.home fun () ctx =>
+      .ok (.list, fun ans live =>
+        match ans with
+        | .listed ns =>
+          let (tok, ver) := match live with
+            | some (t, v) => (some t, some v)
+            | none => (none, none)
+          let content : Html :=
+            <div>
+              {match ctx.flash with | some f => <p class="flash">{f}</p> | none => Html.empty}
+              <ul {Hx.liveRegion Routes.itemsLive () tok ver}>
+                {ns.map fun n => <li id={s!"n-{n.id.toInt}"}>{n.author}": "{n.body}</li>}
+              </ul>
+            </div>
+          Response.view ctx.request (Page "Home") content
+        | .added _ => Response.text "unexpected" 500),
+    .liveQuery Routes.itemsLive fun () _ =>
+      .ok (.list, fun ans _ =>
+        match ans with
+        | .listed ns =>
+          Response.html (Html.fragment (ns.map fun n => <li>{n.author}": "{n.body}</li>)).render
+        | .added _ => Response.text "unexpected" 500),
+    .txnAuth Routes.create (policy := { maxBodyBytes := some 256 }) fun () ctx me =>
+      let parse : Form.Parser String := do
+        let body ← Form.required "body" "body is required"
+        let _ ← Form.check "body" (body.length ≤ 40) "too long"
+        return body
+      match Form.run parse ctx.request with
+      | .error data =>
+        .error (Response.html (<p>{Form.fieldError data "body"}"|"{data.value "body"}</p>).render 422)
+      | .ok body =>
+        .ok (.add me.user body, fun
+          | .added n =>
+            let resp := Response.redirectFor ctx.request Routes.home ()
+            Flash.set testKeys flashCfg ctx.arrived_s s!"Added #{n.id.toInt}" resp
+          | .listed _ => Response.text "unexpected" 500),
+    .txnAuth Routes.apiCreate (policy := RoutePolicy.api .required) fun () ctx me =>
+      match ctx.request.text? with
+      | some body =>
+        .ok (.add me.user body, fun
+          | .added n => Response.json s!"\{\"id\":{n.id.toInt},\"author\":\"{n.author}\"}" 201
+          | .listed _ => Response.text "unexpected" 500)
+      | none => .error (Response.text "bad utf8" 400),
+    .pure Routes.userPosts fun slug _ => Response.text s!"posts:{slug.text}",
+    .pure Routes.flashGo (policy := { csrf := false }) fun () ctx =>
+      Flash.set testKeys flashCfg ctx.arrived_s "Saved!" (Response.redirectFor ctx.request Routes.home ())
+  ]
+
+def bodyText (r : Response) : String := (String.fromUTF8? r.body).getD ""
+
+def tests : List (String × Bool) :=
+  let lb0 := RouterLoopback.start appRouter handler (Db.empty schema) (now_ms := 200_000)
+  let cookieHdr := [("cookie", s!"sid={sessionCookie "ada" 100}"), ("origin", testOrigin)]
+  let csrf := Auth.formToken testKeys "ada"
+  let (lb1, homeRes) := lb0.get Routes.home ()
+  let (_, unauthRes) := lb1.postForm Routes.create () [("body", "hi")]
+  let (_, unauthHtmx) := lb1.postForm Routes.create () [("body", "hi")] [("hx-request", "true")]
+  let (_, noCsrfRes) := lb1.postForm Routes.create () [("body", "hi")] cookieHdr
+  let (_, badOriginRes) := lb1.postForm Routes.create () [("body", "hi"), ("csrf", csrf)]
+    [("cookie", s!"sid={sessionCookie "ada" 100}"), ("origin", "http://evil.test")]
+  let (_, tooBigRes) := lb1.postForm Routes.create () [("body", String.ofList (List.replicate 300 'a')), ("csrf", csrf)] cookieHdr
+  let (_, badFormRes) := lb1.postForm Routes.create () [("body", "   "), ("csrf", csrf)] cookieHdr
+  let (lb2, okCreate) := lb1.postForm Routes.create () [("body", "hello"), ("csrf", csrf)] cookieHdr
+  let (_, homeAfter) := lb2.get Routes.home ()
+  let (_, fragAfter) := lb2.get Routes.home () [("hx-request", "true")]
+  let (lb3, apiRes) := lb2.send {
+    method := .post, path := ["api", "items"]
+    headers := [("authorization", "Bearer bot-secret")], body := "from-bot".toUTF8 }
+  let (_, css1) := lb3.send { method := .get, path := ["static", "app.css"] }
+  let (_, css304) := lb3.send {
+    method := .get, path := ["static", "app.css"]
+    headers := [("if-none-match", cssAsset.etag)] }
+  let (_, cssPost) := lb3.send { method := .post, path := ["static", "app.css"] }
+  let slug : Slug := ⟨"ada", by decide⟩
+  let (_, suffixRes) := lb3.get Routes.userPosts slug
+  let (_, flashSet) := lb3.send { method := .post, path := ["flash-go"] }
+  let flashCookieVal :=
+    match flashSet.header? "set-cookie" with
+    | some hdr => (((hdr.splitOn ";").headD "").drop ((Flash.cookieName flashCfg).length + 1)).toString
+    | none => ""
+  let (_, withFlash) := lb3.get Routes.home () [("cookie", s!"{Flash.cookieName flashCfg}={flashCookieVal}")]
+  let (_, expiredFlash) := (lb3.atTime 900_000).get Routes.home ()
+    [("cookie", s!"{Flash.cookieName flashCfg}={flashCookieVal}")]
+  let formHtml := Form.form Routes.create () (csrf := some "tok123") (htmx := true)
+    (children := [<button>"Go"</button>])
+  [ ("router: full-SSR home page has doctype and default security headers",
+      homeRes.status == 200
+        && (bodyText homeRes).startsWith "<!DOCTYPE html>"
+        && homeRes.header? "x-content-type-options" == some "nosniff"
+        && homeRes.header? "referrer-policy" == some "same-origin"
+        && homeRes.header? "content-security-policy" == some "frame-ancestors 'none'"),
+    ("router: unauthenticated request to auth route is redirected (303 or HX-Redirect) without touching DB",
+      unauthRes.status == 303 && unauthRes.header? "location" == some "/"
+        && unauthHtmx.status == 200 && unauthHtmx.header? "hx-redirect" == some "/"
+        && (lb1.db.rows notes.table.name).isEmpty),
+    ("router: mutating browser route refuses missing CSRF token and cross-origin requests with 403",
+      noCsrfRes.status == 403 && badOriginRes.status == 403),
+    ("router: per-route maxBodyBytes refuses oversized body with 413 before handler runs",
+      tooBigRes.status == 413),
+    ("router: Form.run collects field errors and preserves submitted values",
+      badFormRes.status == 422 && (bodyText badFormRes).contains "body is required"),
+    ("router: valid cookie + CSRF commits to DB, sets flash cookie, and Response.view negotiates htmx fragments",
+      okCreate.status == 303 && (okCreate.header? "set-cookie").isSome
+        && (bodyText homeAfter).contains "ada: hello"
+        && (bodyText homeAfter).startsWith "<!DOCTYPE html>"
+        && (bodyText fragAfter).contains "ada: hello"
+        && !(bodyText fragAfter).startsWith "<!DOCTYPE html>"),
+    ("router: Bearer API route skips cookie CSRF and omits HTML security headers",
+      apiRes.status == 201 && (bodyText apiRes).contains "\"author\":\"bot\""
+        && (apiRes.header? "content-security-policy").isNone),
+    ("router: static asset returns ETag and 304 on If-None-Match, ignores POST",
+      css1.status == 200 && css1.header? "etag" == some cssAsset.etag
+        && css1.header? "content-type" == some "text/css; charset=utf-8"
+        && css1.header? "x-content-type-options" == some "nosniff"
+        && css304.status == 304 && css304.body.isEmpty
+        && cssPost.status == 404),
+    ("router: Path.post (</) suffix combinator matches and links cleanly",
+      Routes.userPosts.link slug == "/u/ada/posts"
+        && suffixRes.status == 200 && bodyText suffixRes == "posts:ada"),
+    ("router: signed flash cookie round-trips, clears on read, and expires",
+      flashSet.status == 303 && (bodyText withFlash).contains "Saved!"
+        && (withFlash.header? "set-cookie").any (·.contains "Max-Age=0")
+        && !(bodyText expiredFlash).contains "Saved!"),
+    ("form: Form.form renders typed htmx action and hidden CSRF field",
+      formHtml.render == "<form hx-post=\"/items\"><input type=\"hidden\" name=\"csrf\" value=\"tok123\"><button>Go</button></form>") ]
+
+def liveTests : IO (List (String × Bool)) := Lanes.block do
+  let mem ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
+  let .ok started ← Http.start mem program
+    | return [("router live: store starts", false)]
+  let edgeHits ← IO.mkRef 0
+  let edgeRoute : EdgeRoute String Req Ans :=
+    EdgeRoute.txn Routes.edgeAdd (policy := { csrf := false })
+      (edge := fun () _ => do
+        edgeHits.modify (· + 1)
+        return .ok "computed-off-loop")
+      (handle := fun () _ tag =>
+        .ok (.add "edge" tag, fun
+          | .added n => Response.text s!"edge:{n.author}:{n.body}" 201
+          | .listed _ => Response.text "unexpected" 500))
+  let server ← Http.serve
+    (App.router started appRouter [edgeRoute] { live := { keys := [testKeys.current] } })
+    { port := 0, cores := 1 }
+  let port := server.port
+  let homeResp ← Client.fetch port { method := .get, path := [] }
+  let homeBody := bodyText homeResp
+  let homeLive := (homeResp.header? Live.tokenHeader).isSome
+    && (homeResp.header? "lanes-version").isSome
+    && homeBody.contains "data-lanes-live=\"/items/live\""
+    && homeBody.contains "data-lanes-token=\""
+    && homeBody.contains "data-lanes-version=\""
+  let scriptResp ← Client.fetch port { method := .get, path := Live.scriptPath }
+  let scriptBody := bodyText scriptResp
+  let scriptOk := scriptResp.status == 200
+    && scriptBody.contains "morphHtml" && scriptBody.contains "htmx.process"
+    && scriptBody.contains "lanesToken"
+  let edgeResp ← Client.fetch port { method := .post, path := ["edge-add"] }
+  let edgeBody := bodyText edgeResp
+  let hitsAfterEdge ← edgeHits.get
+  let cssResp ← Client.fetch port { method := .get, path := ["static", "app.css"] }
+  let css304 ← Client.fetch port {
+    method := .get, path := ["static", "app.css"]
+    headers := [("if-none-match", cssAsset.etag)] }
+  server.stop
+  -- Regression test for #698: Bridge.prepare runs exactly once per request on core loops.
+  let prepBridge : Bridge pureSig := {
+    prepare := fun r => { r with headers := ("x-prep", "1") :: r.headers }
+    decode := fun _ r =>
+      let count := (r.headers.filter (·.1 == "x-prep")).length
+      .error (Response.text s!"prep={count}")
+    encode := fun e => Empty.elim e }
+  let prepServer ← Http.serve {
+    run := fun cfg => serveWith prepBridge (fun _ => return fun _ => return {
+      forward := fun e => Empty.elim e
+      ready := fun _ _ => pure ()
+      turn := pure false
+      tick := pure ()
+      wakeAt := pure none
+      stop := pure () }) cfg
+  } { port := 0, cores := 1 }
+  let prepResp ← Client.fetch prepServer.port { method := .get, path := [] }
+  let prepBody := bodyText prepResp
+  prepServer.stop
+  let oauthTests ← if ← Testing.OAuth.hasOpenssl then do
+      let provider ← Testing.OAuth.Fake.start
+      try
+        let signIn ← OAuth.SignIn.start {
+          providers := [(provider.oidc "id", provider.client testOrigin "id")]
+          secure := false, http := { timeout_ms := 5000 } }
+        let oauthEdges := signIn.routes fun id _ =>
+          .ok (.add id.subject (id.email.getD "none"), fun
+            | .added n => Response.text s!"oauth:{n.author}:{n.body}" 200
+            | .listed _ => Response.text "unexpected" 500)
+        let oServer ← Http.serve
+          (App.router started appRouter oauthEdges { live := { keys := [testKeys.current] } })
+          { port := 0, cores := 1 }
+        let b ← Testing.Browser.new oServer.port testOrigin
+        let res ← Testing.OAuth.signIn b provider "id" { subject := "sub-42", email := some "ada@test" }
+        oServer.stop
+        pure [("router live: OAuth.SignIn.routes delivers typed Identity into txn with zero fake headers",
+          Testing.status res == 200 && Testing.text res == "oauth:sub-42:ada@test")]
+      finally provider.stop
+    else Lanes.Testing.skip "router live: OAuth.SignIn.routes" .openssl
+  return [
+    ("router live: full-SSR liveQuery returns hydrated HTML with live token/version headers and attrs",
+      homeResp.status == 200 && homeLive),
+    ("router live: /_lanes/live.js serves morphing, htmx.process, and SSR hydration",
+      scriptOk),
+    ("router live: per-route EdgeRoute runs off-loop only for matching route and commits typed result",
+      edgeResp.status == 201 && edgeBody == "edge:edge:computed-off-loop"
+        && hitsAfterEdge == 1),
+    ("router live: static asset serves 200 and 304 over live HTTP",
+      cssResp.status == 200 && css304.status == 304),
+    ("cores: Bridge.prepare runs exactly once per request (#698)",
+      prepBody == "prep=1") ] ++ oauthTests
+
+end Tests.Router

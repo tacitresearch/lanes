@@ -236,7 +236,7 @@ def served : IO (List (String × Bool)) := do
     | return [("sqlite store: the program starts", false)]
   let running ← Http.serve (.store started asks) { port := 0, cores := 2, offloadThreads := 2 }
   try
-    let some port := running.port | return [("sqlite store: the server reports its port", false)]
+    let port := running.port
     let added ← get port "add"
     let read ← get port "read"
     let adds ← atOnce port "add" 32
@@ -274,7 +274,7 @@ def retriedOnLoops : IO (List (String × Bool)) := do
     | return [("sqlite on loops, retried: it is served", false)]
   let holder ← Sqlite.Session.open path 0
   try
-    let port := running.port.getD 0
+    let port := running.port
     discard <| holder.exec (.begin false)
     let added ← IO.asTask (prio := .dedicated) (get port "add")
     let met ← (Tests.Live.waitFor 30000 do return ((← counts.read).get "add").conflicts ≥ 1).block
@@ -300,7 +300,7 @@ def expiredOnLoops : IO (List (String × Bool)) := do
     | return [("sqlite on loops, expired: it is served", false)]
   let holder ← Sqlite.Session.open path 0
   try
-    let port := running.port.getD 0
+    let port := running.port
     discard <| holder.exec (.begin false)
     let added ← get port "add"
     IO.sleep 300

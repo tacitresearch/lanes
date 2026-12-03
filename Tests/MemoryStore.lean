@@ -129,7 +129,7 @@ def served : IO (List (String × Bool)) := do
   let loops ← Http.serve (.store started asks { metrics := pure [family "test_extra"] })
     { port := 0, cores := 2
       ops := { metricsPath := some "/metrics", metrics := pure [family "test_given"] } }
-  let some onLoops := loops.port | return [("memory store: the server reports its port", false)]
+  let onLoops := loops.port
   let addedOnLoops ← get onLoops "add"
   let readOnLoops ← get onLoops "read"
   let (_, page) ← get onLoops "metrics"
@@ -141,7 +141,7 @@ def served : IO (List (String × Bool)) := do
     | return [("memory store: the program starts again for offload threads", false)]
   let offloaded ← Cores.serveCalls calls (.error "the test asks for offload threads") asks
     { port := 0, cores := 1 }
-  let some onThreads := offloaded.port | return [("memory store: the server reports its port", false)]
+  let onThreads := offloaded.port
   let addedOnThreads ← get onThreads "add"
   let tally := (← counts.read).get "add"
   offloaded.stop.block
@@ -156,7 +156,7 @@ def served : IO (List (String × Bool)) := do
     wakeAt := pure none
     stop := pure () }
   let driven ← Cores.serveCalls calls (.ok { backend := recording }) asks { port := 0, cores := 1 }
-  let some onDriver := driven.port | return [("memory store: the server reports its port", false)]
+  let onDriver := driven.port
   discard <| get onDriver "add"
   driven.stop.block
   let throughDriver := (← viaDriver.get) == 1 && driven.offloaded.isNone

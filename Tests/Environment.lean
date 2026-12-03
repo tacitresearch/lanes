@@ -107,7 +107,12 @@ def tests : List (String × Bool) :=
         && (read (get "B" false) [("B", "YES")]).toOption == some true
         && read (get "P" (0 : UInt16)) [("P", "65536")] matches .error _),
     ("environment: an application is model-checked under each of several configurations",
-      [1, 2, 5].all fun n => checkUnder (("APP_LIMIT", toString n) :: valid)) ]
+      [1, 2, 5].all fun n => checkUnder (("APP_LIMIT", toString n) :: valid)),
+    ("environment: field honors Var.default when the variable is unset",
+      (read (field (α := Nat) { name := "APP_RETRIES", default := some "5" } Value.parse) []).toOption
+          == some (some 5)
+        && (read (field (α := Nat) { name := "APP_RETRIES", default := some "5" } Value.parse)
+            [("APP_RETRIES", "9")]).toOption == some (some 9)) ]
 
 /-- A name no environment sets. -/
 def unset : String := "LANES_TEST_UNSET_9f3c1a"
