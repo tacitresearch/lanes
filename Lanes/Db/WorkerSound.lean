@@ -47,7 +47,7 @@ until it is done or given up. An attempt's answer is kept until a transaction th
 commits or the store refuses it for good (`Worker.finished`), and a second record of it changes
 nothing (`Queue.finish_once`).
 That all this happens in every fair run, with the assumptions it needs, is the contract of jobs
-(`Lanes/Semantics/JobContract.lean`), which is not proved.
+(`Lanes/Semantics/JobContract.lean`, proved by `Lanes.Db.Jobs.Contract.worker_atLeastOnce`).
 -/
 
 @[expose] public section
@@ -584,7 +584,7 @@ theorem inv_beside (happ : ∀ c x, q.Keeps (app.txnAt c x)) (hstart : q.Functio
   recover c d i h t := by
     cases i
     have : (actor (Q := Q) (A := A) (W := W) cfg).recoverAt t (c.state ())
-        = ({ nextCall := (c.state ()).nextCall, salt := (c.state ()).salt }, []) := rfl
+        = ({ now_ms := (c.state ()).now_ms, nextCall := (c.state ()).nextCall, salt := (c.state ()).salt }, []) := rfl
     simp only [SysState.grow, this, Effect.sends, Effect.armed, Effect.emits, List.filterMap_nil,
       List.append_nil]
     exact ⟨h.worlds, h.replies, h.outbox, by simp [h.timers]⟩

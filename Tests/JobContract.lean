@@ -58,6 +58,7 @@ def ended (w : W) : Bool :=
 /-- The worker took the last tick and kept what it made of it: it did not crash after it. -/
 def steady (f : Faults) (w : W) : Bool :=
   w.state.up () && (w.state.state ()).now_ms == (ticks f).getLast?.getD 0
+    && 0 < (w.state.state ()).turn
 
 def attemptedJob (w : W) (k : Int64) : Bool := w.driver.1.1.attempts.any (·.1 == k)
 
