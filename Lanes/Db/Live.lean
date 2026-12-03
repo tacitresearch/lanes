@@ -5,6 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Core.Service
+public import Std.Data.HashMap
+public import Std.Data.HashSet
 
 /-! # Live: an instance's watches of queries, told "may have changed" after a commit that writes what one reads, and re-checked oldest first -/
 
@@ -128,19 +130,29 @@ def recheck (ws : List (Watch C Q R)) : List (Watch C Q R) :=
 def told (s : State C Q K V W R) (w : Watch C Q R) : Bool := w.dirty || s.lost
 
 /-- One output for each connection with a watch told, in the order of its first. -/
-def tell (s : State C Q K V W R) (ws : List (Watch C Q R)) : List (Out C Q) :=
-  let conns := ws.foldl (fun cs w => if cs.contains w.conn then cs else cs ++ [w.conn]) []
-  conns.map fun c =>
-    if s.lost then .resync c
-    else .changed c ((ws.filter (·.conn == c)).map (·.query))
+def tell [Hashable C] (s : State C Q K V W R) (ws : List (Watch C Q R)) : List (Out C Q) :=
+  if s.lost then
+    let (_, rev) := ws.foldl (init := ((∅ : Std.HashSet C), ([] : List (Out C Q)))) fun (seen, acc) w =>
+      if seen.contains w.conn then (seen, acc)
+      else (seen.insert w.conn, .resync w.conn :: acc)
+    rev.reverse
+  else
+    let (revOrder, grouped) := ws.foldl
+      (init := (([] : List C), (∅ : Std.HashMap C (List Q))))
+      fun (order, map) w =>
+        match map[w.conn]? with
+        | some qs => (order, map.insert w.conn (w.query :: qs))
+        | none => (w.conn :: order, map.insert w.conn [w.query])
+    revOrder.reverse.map fun c =>
+      .changed c (grouped.getD c []).reverse
 
-def tick (s : State C Q K V W R) : State C Q K V W R × List (Out C Q) :=
+def tick [Hashable C] (s : State C Q K V W R) : State C Q K V W R × List (Out C Q) :=
   let ws := s.watches
   let out := ws.filter (told s)
   ({ s with watches := ws.filter (!told s ·) ++ out.map ({ · with dirty := false }), lost := false },
     tell s out)
 
-def step (s : State C Q K V W R) : In C Q K V W R → State C Q K V W R × List (Out C Q)
+def step [Hashable C] (s : State C Q K V W R) : In C Q K V W R → State C Q K V W R × List (Out C Q)
   | .opened c => opened cfg s c
   | .watch c q reads v => watch cfg fp s c q reads v
   | .unwatch c q => ({ s with watches := s.watches.filter (!·.is c q) }, [])
@@ -150,7 +162,7 @@ def step (s : State C Q K V W R) : In C Q K V W R → State C Q K V W R × List 
   | .tick => tick s
   | .recheck => ({ s with watches := recheck cfg s.watches }, [])
 
-def service : Service (In C Q K V W R) (Out C Q) (State C Q K V W R) where
+def service [Hashable C] : Service (In C Q K V W R) (Out C Q) (State C Q K V W R) where
   init := {}
   step := step cfg fp
 

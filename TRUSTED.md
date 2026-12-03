@@ -573,7 +573,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 `Lanes/Services/Postgres/IO/Db.lean`, 309 lines\
 `Lanes/Services/Postgres/IO/Core.lean`, 610 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 142 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 143 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run

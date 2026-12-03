@@ -64,7 +64,7 @@ theorem recheck_length (ws : List (Watch C Q R)) : (recheck cfg ws).length = ws.
   rw [← List.length_append, List.take_append_drop]
 
 omit [DecidableEq Q] in
-theorem tick_bound {s : State C Q K V W R} (h : Bounded cfg s) : Bounded cfg (tick s).1 := by
+theorem tick_bound [Hashable C] {s : State C Q K V W R} (h : Bounded cfg s) : Bounded cfg (tick s).1 := by
   refine ⟨?_, fun c => ?_, h.2.2⟩
   · simp only [tick]; rw [length_split]; exact h.1
   · simp only [held, tick]
@@ -98,7 +98,7 @@ theorem filter_bound {s : State C Q K V W R} (h : Bounded cfg s) (p : Watch C Q 
   exact (List.filter_sublist.filter _).length_le
 
 /-- Every step keeps the bounds. -/
-theorem step_bound {s : State C Q K V W R} (h : Bounded cfg s) (x : In C Q K V W R) :
+theorem step_bound [Hashable C] {s : State C Q K V W R} (h : Bounded cfg s) (x : In C Q K V W R) :
     Bounded cfg (step cfg fp s x).1 := by
   cases x with
   | opened c =>

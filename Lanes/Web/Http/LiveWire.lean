@@ -118,10 +118,18 @@ def purpose : Auth.Purpose := { name := "lanes-live" }
 is not live for that response. -/
 def token_max : Nat := 480
 
-/-- The token of a watch, valid until `expires_s`; none past `token_max`. -/
+/-- Coarsen spans to one whole-table range per distinct table, preserving coverage. -/
+def coarsen (spans : List Span) : List Span :=
+  (spans.map Span.table).eraseDups.map fun t => .range t []
+
+/-- The token of a watch, valid until `expires_s`. If fine-grained spans pass `token_max`,
+coarsens them to table-level ranges so wide queries stay live; `none` if even that passes `token_max`. -/
 def Watch.token (w : Watch) (keys : Auth.Keys) (expires_s : Nat) : Option String :=
   let t := Auth.sign keys purpose expires_s w.payload
-  if t.utf8ByteSize ≤ token_max then some t else none
+  if t.utf8ByteSize ≤ token_max then some t
+  else
+    let coarse := Auth.sign keys purpose expires_s { w with spans := coarsen w.spans }.payload
+    if coarse.utf8ByteSize ≤ token_max then some coarse else none
 
 /-- The watch a token names, if the server's keys signed it and it has not expired at `now_s`. -/
 def Watch.ofToken? (keys : Auth.Keys) (now_s : Nat) (token : String) : Option Watch :=
@@ -138,6 +146,15 @@ def Span.within : Span → Span → Bool
 
 /-- Whether spans watched cover new ones: if so, the watch need not be made again. -/
 def covered (old new : List Span) : Bool := new.all fun n => old.any (Span.within n)
+
+theorem Span.within_table (s : Span) : Span.within s (.range s.table []) = true := by
+  cases s <;> simp [Span.within, Span.table]
+
+theorem covered_coarsen (spans : List Span) : covered (coarsen spans) spans = true := by
+  simp only [covered, List.all_eq_true, List.any_eq_true, coarsen, List.mem_map]
+  intro s hs
+  refine ⟨.range s.table [], ⟨s.table, ?_, rfl⟩, Span.within_table s⟩
+  exact List.mem_eraseDups.mpr (List.mem_map.mpr ⟨s, hs, rfl⟩)
 
 /-! ## The stream -/
 

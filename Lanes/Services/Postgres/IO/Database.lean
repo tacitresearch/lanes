@@ -106,12 +106,13 @@ def listen (db : Database) (hear : Heard → BaseIO Unit) : IO (BaseIO Unit) := 
   let run : IO Unit := do
     let mut r : Live.Reader := {}
     while !(← stopped.get) do
-      -- Read before the statement is sent: the snapshot is at least as late as this.
+      -- Read before and after the statement so freshness and pruning bound the snapshot time.
       let began_ms ← IO.monoMsNow
       let rows ← match ← (do IO.wait (← (db.exec (r.read db.live)).asTask)).toBaseIO with
         | .ok (.ok rows) => pure (rows.bind Live.Reader.rows?)
         | .ok (.error _) | .error _ => pure none
-      let (r', heard, prune) := r.step db.live began_ms rows
+      let finished_ms ← IO.monoMsNow
+      let (r', heard, prune) := r.step db.live began_ms rows finished_ms
       r := r'
       for h in heard do hear h
       if let some st := prune then
