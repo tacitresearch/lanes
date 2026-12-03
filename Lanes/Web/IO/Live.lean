@@ -182,7 +182,7 @@ def pull (r : Runner) (request : Request) : BaseIO (Option Response) := do
   | some (.pull _ index after) =>
     if request.path != streamPath then return none
     if index == 0 then return some (← r.opened request) else return some (← r.pulled after)
-  | some (.piece ..) | none => return none
+  | some (.piece ..) | some (.abort _) | none => return none
 
 /-- A route as its client fetches it again: its path and query, percent-encoded. -/
 def route (r : Request) : String :=

@@ -116,7 +116,7 @@ def tickBridge : Bridge tickSig where
   decode id r :=
     match Stream.msg? r with
     | some (.pull _ index _) => .ok (.pull id index)
-    | some (.piece ..) => .error (.text "no pieces\n" 400)
+    | some (.piece ..) | some (.abort _) => .error (.text "no pieces\n" 400)
     | none => if r.path == ["ticks"] then .ok (.head id) else .error (.text "not found\n" 404)
   encode out := some out
 

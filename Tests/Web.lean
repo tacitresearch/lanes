@@ -326,7 +326,7 @@ def timed : Bridge (Server.sig ReqId ReqId) where
         | 0 | 2 => Sse.Event.response { data := toString r.arrived_ms, id := some s!"{index}" }
         | 1 => Response.nothing
         | _ => Response.finished)
-    | some (.piece ..) => .error (.text "no" 404)
+    | some (.piece ..) | some (.abort _) => .error (.text "no" 404)
     | none =>
       if r.path != ["events"] then .error (.text (toString r.arrived_ms))
       else if r.arrived_ms == 0 then .error (.text "no time" 500)

@@ -61,7 +61,15 @@ def parts : List (String × Bool) :=
       Stream.msg? (Stream.tag (Stream.piece head 3 "xyz".toUTF8 true) 9)
         == some (.piece 9 3 "xyz".toUTF8 true)
       && Stream.msg? (Stream.tag (Stream.pull head 4 (some "e1")) 2) == some (.pull 2 4 (some "e1"))
+      && Stream.msg? (Stream.tag (Stream.abort head) 5) == some (.abort 5)
       && Stream.msg? head == none),
+    ("stream: client disconnect mid-upload emits Conn.Action.abort for the active inflow",
+      let (_, endedActs) := Conn.step {} 50 busy .ended
+      let (_, brokenActs) := Conn.step {} 50 busy .broken
+      let (_, stopActs) := Conn.step {} 50 busy .stop
+      (endedActs.any fun | .abort 0 _ => true | _ => false)
+        && (brokenActs.any fun | .abort 0 _ => true | _ => false)
+        && (stopActs.any fun | .abort 0 _ => true | _ => false)),
     ("sse: an event is read back from its bytes, a comment between events is none",
       Sse.parse ((String.fromUTF8? (e.encode ++ Sse.heartbeat ++ e.encode)).getD "").toList == [e, e]),
     ("conn: a piece the system was too busy for is looked at again at its time, the earlier of two",

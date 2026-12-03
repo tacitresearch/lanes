@@ -574,8 +574,13 @@ def adopt (core : Core σ up) (socket : UInt32) (line : Line) (rest : ByteArray)
 
 def broke (core : Core σ up) (line : Line) : BaseIO Line := do
   if line.switched then return ← core.protoBroken line
-  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, _, _, proto⟩ := line
-  let (conn, _) := Conn.step core.conn (← core.now_ms.get) conn .broken
+  let ⟨conn, use, front, tls, farewell, _, _, _, _, hungUp, ended, _, _, heads, _, proto⟩ := line
+  let (conn, actions) := Conn.step core.conn (← core.now_ms.get) conn .broken
+  for action in actions do
+    match Streaming.ask heads action with
+    | .notify request =>
+      discard <| core.enter { OAuth.strip request with arrived_ms := ← core.wall_ms.get } fun _ => pure ()
+    | .front .. | .enter .. | .write _ | .close => pure ()
   return { conn, use, front, tls, farewell, readable := hungUp && !ended, hungUp, ended, closing := true, proto }
 
 /-- Tell the connection `event` and do what `Streaming.ask` says of each action it answers: its
@@ -622,6 +627,8 @@ def step (core : Core σ up) (socket : UInt32) (line : Line) (event : Conn.Event
         core.todo (.answer who response)
       heads := heads.after conn.written id (.enter seq kind request)
       if wants then proto := some id
+    | .notify request =>
+      discard <| core.enter { OAuth.strip request with arrived_ms := ← core.wall_ms.get } fun _ => pure ()
     | .write b => bytes := if bytes.isEmpty then b else bytes ++ b
     | .close => closing := true
   let line : Line ← if bytes.isEmpty then

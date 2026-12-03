@@ -81,6 +81,7 @@ def decode (id : ReqId) (r : Request) : Except Response In :=
       let next := ((after.bind String.toNat?).map (· + 1)).getD 0
       .error (if next < 3 then Sse.Event.response { data := s!"e{next}", id := some s!"{next}" }
         else Response.finished)
+  | some (.abort _) => .error Response.taken
   | none =>
     if r.path == ["upload"] then .ok (.start id)
     else if r.path == ["count"] || r.path == ["later"] then .error Response.stream

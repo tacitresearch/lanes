@@ -48,6 +48,8 @@ inductive Ask where
   | front (seq : Nat) (request : Request)
   /-- Hand the request to the gate as it is, and tell the connection the answer as `kind` says. -/
   | enter (seq : Nat) (kind : Kind) (request : Request)
+  /-- Hand a tagged stream-abort notification to the gate without expecting an answer back. -/
+  | notify (request : Request)
   | write (bytes : ByteArray)
   | close
   deriving Repr
@@ -64,6 +66,9 @@ def ask (heads : Heads) : Conn.Action → Ask
   | .begin seq request => .enter seq .head request
   | .piece seq index request => tagged heads seq (.piece index) request
   | .pull seq index request => tagged heads seq (.pull index) request
+  | .abort seq request => match heads.lookup seq with
+    | some id => .notify (Stream.tag request id)
+    | none => .write .empty
   | .interim _ bytes | .write _ bytes | .part _ bytes => .write bytes
   | .switch .. | .close => .close
 
@@ -73,13 +78,13 @@ Any other handing over closes the connection (`ask`). -/
 def switches (wants : Request → Bool) : Conn.Action → Option (Request × Response × ByteArray)
   | .switch _ head response rest =>
     if wants head && response.status == 101 then some (head, response, rest) else none
-  | .submit .. | .begin .. | .piece .. | .pull .. | .interim .. | .write .. | .part .. | .close =>
+  | .submit .. | .begin .. | .piece .. | .pull .. | .abort .. | .interim .. | .write .. | .part .. | .close =>
     none
 
 /-- The heads once the gate took what `ask` said, under `id`: a stream's head is kept. -/
 def Heads.after (heads : Heads) (written id : Nat) : Ask → Heads
   | .enter seq .head _ => heads.enter written seq id
-  | .enter _ .whole _ | .enter _ (.piece _) _ | .enter _ (.pull _) _ | .front .. | .write _ | .close =>
+  | .enter _ .whole _ | .enter _ (.piece _) _ | .enter _ (.pull _) _ | .notify _ | .front .. | .write _ | .close =>
     heads
 
 /-- How often a core tells a connection `sent` after a step, while `sentDue` says: after a

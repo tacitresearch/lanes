@@ -342,13 +342,13 @@ def reload (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (Strin
 
 /-- A WebSocket over TLS: the handshake, a text echoed to its sender, and a close at `stop`. -/
 def webSocket (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
-  let server ← Http.serve (.actors (Lanes.Server.system Tests.WebSocket.room) Tests.WebSocket.bridge { upgrade := some Tests.WebSocket.ws.upgrade })
+  let server ← Http.serve (.websocket (Tests.WebSocket.roomHandler Tests.WebSocket.wsConfig))
       { port := 0, tls := some (tlsOf dir "good") }
   let port := server.port.getD 0
   let .ok p ← dial port trust | do
     server.stop
     return [("tls server: a WebSocket over TLS opens", false)]
-  p.send (Tests.WebSocket.handshake).toUTF8
+  p.send (Tests.WebSocket.handshake (path := "/chat?greet=1")).toUTF8
   let buffer ← IO.mkRef ByteArray.empty
   let mut head := ""
   for _ in [0:64] do
@@ -383,7 +383,7 @@ def webSocket (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String 
   p.socket.close
   return [
     ("tls server: a WebSocket over TLS opens with 101, and a text is echoed to its sender",
-      head.startsWith "HTTP/1.1 101" && here.any (Tests.WebSocket.isText "1 here")
+      head.startsWith "HTTP/1.1 101" && here.any (Tests.WebSocket.isText "here")
         && echoed.any (Tests.WebSocket.isText "over tls")),
     ("tls server: a WebSocket over TLS is closed when the server stops",
       closed.any (·.opcode == .close)),

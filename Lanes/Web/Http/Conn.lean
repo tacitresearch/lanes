@@ -200,6 +200,8 @@ inductive Action where
   | write (seq : Nat) (bytes : ByteArray)
   /-- Write bytes of the streamed response to `seq`, which is not over. -/
   | part (seq : Nat) (bytes : ByteArray)
+  /-- Tell the system that the peer disconnected before finishing the streamed body of `seq`. -/
+  | abort (seq : Nat) (request : Request)
   /-- Hand the connection over to the protocol the request numbered `seq` switched to, with the
   bytes read after its head; the connection does nothing more. -/
   | switch (seq : Nat) (head : Request) (response : Response) (rest : ByteArray)
@@ -753,6 +755,12 @@ def expire (now_ms : Nat) (c : Conn) : Conn :=
     else c
   | none => c
 
+/-- If a streamed request body is still open, tell the system it was cut short. -/
+def abortInflow (c : Conn) : List Action :=
+  match c.inflow with
+  | some f => [.abort f.seq (Stream.abort f.head)]
+  | none => []
+
 /--
 What the connection does about one thing that happened at `now_ms`.
 
@@ -766,17 +774,21 @@ def step (now_ms : Nat) (c : Conn) (e : Event) : Conn × List Action :=
     match e with
     | .received bytes =>
       if !c.reading then (c, [])
-      else if room cfg c < bytes.size then ({ c with closed := true }, [.close])
+      else if room cfg c < bytes.size then ({ c with closed := true }, abortInflow c ++ [.close])
       else advance cfg now_ms (receive bytes c)
-    | .ended => advance cfg now_ms (quiet c)
-    | .broken => ({ c with closed := true }, [.close])
+    | .ended =>
+      let (c', actions) := advance cfg now_ms (quiet c)
+      (c', abortInflow c ++ actions)
+    | .broken => ({ c with closed := true }, abortInflow c ++ [.close])
     | .answered seq r => advance cfg now_ms (answer seq r c)
     | .responded seq r => advance cfg now_ms (respond seq r c)
     | .took seq index r => advance cfg now_ms (took cfg now_ms seq index r c)
     | .pulled seq index r => advance cfg now_ms (pulled cfg now_ms seq index r c)
     | .sent => advance cfg now_ms { c with unsent := false }
     | .tick => advance cfg now_ms (expire cfg now_ms c)
-    | .stop => advance cfg now_ms (quiet c)
+    | .stop =>
+      let (c', actions) := advance cfg now_ms (quiet c)
+      (c', abortInflow c ++ actions)
 
 /-- The connection after `events`, each with the time it happened, and what it asked for. -/
 def run (c : Conn) : List (Nat × Event) → Conn × List Action

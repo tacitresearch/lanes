@@ -153,7 +153,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1375 lines\
+`Lanes/Web/IO/Cores.lean`, 1382 lines\
+`Lanes/Web/IO/Hub.lean`, 129 lines\
+`Lanes/Web/IO/WebSocket.lean`, 299 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 134 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
@@ -505,7 +507,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 `Lanes/Services/Redis/IO/Client.lean`, 174 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 133 lines\
-`Lanes/Services/Redis/IO/Subscriber.lean`, 125 lines
+`Lanes/Services/Redis/IO/Subscriber.lean`, 125 lines\
+`Lanes/Services/Redis/IO/Hub.lean`, 45 lines
 
 - **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
   the connection (`Redis.Conn.step`), the pool's policy (`Pool.step`) and the subscriber
@@ -539,7 +542,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL listener
 
-`Lanes/Services/Postgres/IO/Listen.lean`, 155 lines
+`Lanes/Services/Postgres/IO/Listen.lean`, 155 lines\
+`Lanes/Services/Postgres/IO/Hub.lean`, 45 lines
 
 - **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
   waiter at each notification, and once it listens, since what was written while it did not
@@ -661,7 +665,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 197 lines
+`Lanes/Web/IO/Store.lean`, 200 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
