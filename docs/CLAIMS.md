@@ -402,11 +402,11 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A report is `ok` exactly when it records no failure, a complete search and no fingerprinting; that the search records them rightly is the theorems above. proved: `Lanes.Check.Report.ok_iff`, `Lanes.Check.Report.passed_iff`, `Lanes.Check.Report.exitCode_eq_zero_iff`
 - A test program exits 0 only when every result passed (`Testing.exitCode`). not proved
 - A reported violation is a real run of the semantics, also from the fingerprinted checker and random model fuzzer (`fuzzModel`), whose passes are not exhaustive; every witness `fuzzModel` marks reached is likewise genuinely reachable. proved: `Lanes.Check.system_violated`, `Lanes.Check.fingerprint_violated`, `Lanes.Check.fuzzModel_failure_valid`, `Lanes.Check.fuzzModel_reached_sound`
-- A lasso the liveness search reports is an infinite run of the model, weakly fair to each obligation as `System.Run.Fair` is, in which a state where `p` holds is never followed by one where `q` does, where `==` on states, labels and obligations is equality. proved: `Lanes.Check.Lasso.check_sound`, `Lanes.Check.live_starved`
-- A complete PASS of the liveness search means no fair run of the instance leaves a leads-to waiting forever. not proved
+- A lasso the liveness search reports is an infinite run of the model, weakly fair to each obligation as `System.Run.Fair` is, in which a state where `p` holds is never followed by one where `q` does, for any equivalence relation `==` on states respected by transitions, fairness and the property (and in particular when `==` is equality). proved: `Lanes.Check.Lasso.check_sound`, `Lanes.Check.Lasso.check_sound_of_respects`, `Lanes.Check.live_starved`, `Lanes.Check.live_starved_sound`
+- A complete PASS of the liveness search means no constrained fair run of the instance leaves a leads-to waiting forever, for any equivalence relation `==` on states respected by transitions, fairness, the constraint and the properties (and in particular when `==` is equality). proved: `Lanes.Check.live_sound`, `Lanes.Check.live_sound_of_lawful`
 - limit: The liveness search takes the fairness of `System.Run.Fair`, which is weak: an obligation due only now and then need not be taken, so a lasso may be one a strongly fair scheduler would not run.
 - limit: An obligation whose step the constraint drops counts as never taken, so a cycle that leaves it owed is not reported.
-- limit: A PASS is sound only when `==` on states is equality. A property that reads the order of messages on an unordered link makes it unsound.
+- limit: A PASS is sound only when `==` on states is respected by the model, constraint, fairness and properties (in particular, when `==` is equality). A property that reads the order of messages on an unordered link makes it unsound.
 - limit: A bounded or fingerprinted pass is not a complete one. A pass finds bugs; a claim rests on a theorem.
 
 ## The proof layer
