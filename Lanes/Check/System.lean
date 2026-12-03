@@ -149,11 +149,6 @@ def systemFingerprinted [σ.Inspect] (sys : System σ) [sys.Inspect] {D : Type} 
   (fingerprint (model sys sc) (Node.props props) (Node.options opts) Event.kind
     Event.kinds).map (·.world)
 
-def Trace.render {S L : Type} (showState : S → String) (showLabel : L → String)
-    (t : Trace S L) : String :=
-  let steps := t.steps.zipIdx.map fun ((l, _), k) => s!"  {k + 1}. {showLabel l}"
-  "\n".intercalate (steps ++ ["  state reached:", showState t.last])
-
 /-- The report as the checker prints it: the verdict, which says whether a pass is complete or
 bounded (`Report.verdict`), the trace to a failure and the state it reaches, the witnesses, the
 counts, and how often each kind of transition was taken. -/

@@ -120,6 +120,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Direct.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/LiveWire.lean` | `Tests/LiveServe.lean` | A format of our own between an instance and its clients: values, spans, versions and tokens read back what was written (`Tests/LiveServe.lean`); a version is PostgreSQL's snapshot text, whose oracle is the server (`Lanes/Services/Postgres/Live.lean`'s row) |
 | `Lanes/Web/Http/Loopback.lean` | | A front end with no socket for tests, not a format: its bytes are `Conn`'s and `Wire`'s |
+| `Lanes/Web/Http/StoreLoopback.lean` | | A handler-backed front end with no socket or actor kernel, not a format: its bytes are `Conn`'s and `Wire`'s |
 | `Lanes/Web/Http/MediaType.lean` | `oracles/go/mime` | |
 | `Lanes/Web/Http/Multipart.lean` | `oracles/go/multipart` | Go's `Reader` is laxer, each a `known` difference in `Tests/Oracle/Multipart.lean`: it reads a body with no delimiter as no parts, takes a bare line feed for CR LF, a delimiter not on a line of its own as text, header names that are no tokens, folded header lines, headers that are not UTF-8, and a body that ends after a delimiter with no last delimiter; ours refuses them. Proved to read back what it writes (`Multipart.parse_write`) |
 | `Lanes/Web/Http/Streaming.lean` | | Decisions, not a format: proved (`Streaming.sentDue_taken`, `Streaming.Heads.lookup_enter`), model-checked with `Conn.step` (`Tests/Streaming.lean`) and tested on loops (`Tests/CoresStream.lean`) |

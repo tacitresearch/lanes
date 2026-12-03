@@ -9,20 +9,20 @@ public import Lanes.Web.IO.Store
 public import Lanes.Db.Jobs
 public import Lanes.Db.Worker
 public import Lanes.Outside.IO.Clock
-public import Lanes.Runtime.IO.Cores
 public import Lanes.Web.IO.Ops
+public import Std.Sync.Channel
 
 /-!
 The worker of a jobs table (`Lanes/Db/Worker.lean`) on a store, and an attempt whose work is a
 call to another service.
 
-`Worker.start` runs the worker's system on a core of its own (`Cores.Runtime`) and does what it emits,
-deciding nothing (rule 3.9): a call to the store goes to the store (`Calls.handler`), an attempt
-to `perform`, the job's adapter, on a task of its own, whose answer, or `unknown` when it throws
-or gives none, is handed back as an input. A clock ticks every `poll_ms` with the wall clock's
-time (`Clock.Wall`) and the worker's salt, 8 random bytes drawn at its start. An input that finds
-the inbox full is dropped: a tick comes again, and an attempt whose answer is lost is attempted
-again when its lease runs out.
+`Worker.start` runs `Worker.stepOut` on a bounded channel and does what it emits, deciding nothing
+(rule 3.9): a call to the store goes to the store (`Calls.handler`), an attempt to `perform`, the
+job's adapter, on a task of its own, whose answer, or `unknown` when it throws or gives none, is
+handed back as an input. A clock ticks every `poll_ms` with the wall clock's time (`Clock.Wall`)
+and the worker's salt, 8 random bytes drawn at its start. An input that finds the inbox full is
+dropped: a tick comes again, and an attempt whose answer is lost is attempted again when its
+lease runs out.
 
 `Jobs.http` is an attempt through the HTTP client: the run's key (`Run.sentKey`) goes in the
 header `header`, the same for every attempt of the run, so that the service can tell a repeat
@@ -59,8 +59,9 @@ open Std Std.Async Lanes.Db.Jobs
 
 structure Worker {Q A W R : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R]
     (cfg : Worker.Config R) where
-  runtime : Cores.Runtime (Worker.system (Q := Q) (A := A) (W := W) cfg)
+  private inbox : Std.CloseableChannel (Worker.In Q A W R)
   private stopping : IO.Ref Bool
+  private loop : Task (Except IO.Error Unit)
 
 variable {Q A W R : Type} [DecidableEq Q] [DecidableEq A] [DecidableEq W] [DecidableEq R]
   [Hashable Q] [Hashable A] [Hashable W] [Hashable R]
@@ -73,30 +74,39 @@ through its adapter, with the run as the idempotency key (`Run.key`), and answer
 def Worker.start (cfg : Worker.Config R) (_q : Jobs.Queue W) {app : Handler Q A}
     {p : Program (Q ⊕ Req) (A ⊕ Ans W)} (calls : Calls p)
     (_same : p.handler = beside app (_q.handler cfg.jobs))
-    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000) :
+    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
+    (inbox_max : Nat := 4096) :
     Async (Worker (Q := Q) (A := A) (W := W) cfg) := do
   let clock ← Clock.Wall.start
   let stopping ← IO.mkRef false
   let salt := (← IO.getRandomBytes 8).foldl (fun n b => 256 * n + b.toNat) 0
-  let rt ← Cores.Runtime.startWith (Worker.system (Q := Q) (A := A) (W := W) cfg) { cores := 1 }
-      (handle := fun input out => do
+  let inbox ← Std.CloseableChannel.new (some (max 1 inbox_max))
+  let input : Worker.In Q A W R → BaseIO Bool := fun x => inbox.trySend x
+  let loop ← IO.asTask (prio := .dedicated) do
+    let mut state : Worker.State := {}
+    repeat
+      let some x ← inbox.sync.recv | break
+      let (next, outs) := Worker.stepOut cfg state x
+      state := next
+      for out in outs do
         match out with
-        | .store _ => calls.handler Worker.storePort input out
+        | .store _ => discard <| (calls.handler Worker.storePort input out).asTask
         | .run run lease deadline_ms work =>
-          background do
+          discard <| (show Async Unit from do
             let answer ← try perform run deadline_ms work catch _ => pure none
             discard <| input (.ran run.job lease (match answer with
               | some r => .answer r
-              | none => .unknown)))
+              | none => .unknown))).asTask
   background do
     repeat
       if ← stopping.get then break
-      discard <| rt.tryInput (.tick (Int64.ofNat (← clock.now)) salt)
+      discard <| inbox.trySend (.tick (Int64.ofNat (← clock.now)) salt)
       Std.Async.sleep (.ofNat poll_ms)
-  return { runtime := rt, stopping }
+  return { inbox, stopping, loop }
 
 def Worker.stop {cfg : Worker.Config R} (w : Worker (Q := Q) (A := A) (W := W) cfg) : Async Unit := do
   w.stopping.set true
-  w.runtime.stop
+  discard <| w.inbox.close.toBaseIO
+  (show IO Unit from do discard <| IO.wait w.loop)
 
 end Lanes.Db

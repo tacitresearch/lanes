@@ -306,6 +306,13 @@ def step (s : State) : In Q A W R → State × List (Eff Q A W R)
   | .ran id lease reply => ran cfg s id lease reply
   | .submit q => let (s, e) := call s (.inl q); (s, [e])
 
+/-- The outputs `step` emits, without the actor effect wrapper. -/
+def stepOut (s : State) (x : In Q A W R) : State × List (Out Q W) :=
+  let (s', effs) := step cfg s x
+  (s', effs.filterMap fun
+    | .emit out => some out
+    | .send .. | .after .. | .cancel .. | .stop => none)
+
 def actor : (sig Q A W R).Actor () State where
   init := {}
   step := step cfg

@@ -1,0 +1,24 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+/-! Wall time and entropy given to a pure step by its environment. -/
+
+@[expose] public section
+
+namespace Lanes
+
+/-- What the environment gives a step at its moment: the time and some entropy. The runtime
+reads them, the checker and the simulator choose them, and a trace records them, so a step stays
+a function of what it is given. -/
+structure Moment where
+  /-- Wall time, in milliseconds since the Unix epoch, as the runtime read it. -/
+  now_ms : Nat := 0
+  /-- 64 bits nobody outside can predict: for a token, jitter or a sample, never for uniqueness,
+  since the environment may give any seed, two equal ones included. -/
+  seed : UInt64 := 0
+  deriving DecidableEq, Repr, Hashable, Inhabited
+
+end Lanes
