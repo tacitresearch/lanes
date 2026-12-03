@@ -44,10 +44,13 @@ def value (v : Value) : String := cell (some v)
 
 def value? (s : String) : Option Value := do (← cell? s)
 
+def splitChar (s : String) (c : Char) : List String :=
+  (s.toList.splitOn c).map String.ofList
+
 def change (c : Change) : String := "|".intercalate (c.table :: c.cells.map cell)
 
 def change? (s : String) : Option Change :=
-  match s.splitOn "|" with
+  match splitChar s '|' with
   | table :: cells => do some { table, cells := ← cells.mapM cell? }
   | [] => none
 
@@ -68,7 +71,7 @@ def cond? (s : String) : Option Cond :=
   | 'L' :: v => .le <$> value? (String.ofList v)
   | 'm' :: rest =>
     if rest.isEmpty then some (.mem [])
-    else .mem <$> ((String.ofList rest).splitOn ",").mapM value?
+    else .mem <$> (splitChar (String.ofList rest) ',').mapM value?
   | _ => none
 
 def span : Span → String
@@ -76,10 +79,10 @@ def span : Span → String
   | .range t conds => "|".intercalate ("r" :: t :: conds.map fun (n, c) => s!"{n}:{cond c}")
 
 def span? (s : String) : Option Span :=
-  match s.splitOn "|" with
+  match splitChar s '|' with
   | "k" :: t :: k => do some (.key t (← k.mapM value?))
   | "r" :: t :: conds => do
-    some (.range t (← conds.mapM fun c => match c.splitOn ":" with
+    some (.range t (← conds.mapM fun c => match splitChar c ':' with
       | [n, c] => do some (← n.toNat?, ← cond? c)
       | _ => none))
   | _ => none
@@ -88,11 +91,11 @@ def span? (s : String) : Option Span :=
 def version (v : Version) : String := s!"{v.xmin}:{v.xmax}:" ++ ",".intercalate (v.xip.map toString)
 
 def version? (s : String) : Option Version :=
-  match s.splitOn ":" with
+  match splitChar s ':' with
   | [lo, hi, ip] => do
     let xmin ← lo.toNat?
     let xmax ← hi.toNat?
-    let xip ← if ip.isEmpty then some [] else (ip.splitOn ",").mapM String.toNat?
+    let xip ← if ip.isEmpty then some [] else (splitChar ip ',').mapM String.toNat?
     if xmin ≤ xmax && xip.all fun k => xmin ≤ k && k < xmax then some { xmin, xmax, xip } else none
   | _ => none
 
@@ -110,7 +113,7 @@ def Watch.payload (w : Watch) : String :=
 
 def Watch.ofPayload? (p : String) : Option Watch := do
   let text ← String.fromUTF8? (← Base64.decode .rawUrl p)
-  match text.splitOn "~" with
+  match splitChar text '~' with
   | route :: v :: spans =>
     some { route := ← String.fromUTF8? (← Base64.decode .rawUrl route), version := ← version? v
            spans := ← spans.mapM span? }

@@ -1,0 +1,373 @@
+/-
+Copyright (c) 2026 The Lanes Authors. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+-/
+module
+
+public import Lanes.Services.Postgres.Live
+public import Lanes.Web.Http.LiveWireSound
+public import Lanes.Proof.Utf8
+
+/-! # Soundness of PostgreSQL live change announcements: exact roundtrip within `changes_max`, span-preserving coarsening above it, and `unread` turning into `lost` -/
+
+@[expose] public section
+
+namespace Lanes.Postgres.Live
+
+open Lanes.Db Lanes.Http.Live
+
+/-- A change whose table name is non-empty and contains neither wire delimiter (`'|'` nor `';'`). -/
+def Clean (c : Change) : Prop :=
+  c.table ≠ "" ∧ '|' ∉ c.table.toList ∧ ';' ∉ c.table.toList
+
+private theorem splitChar_intercalate (sep : String) (ch : Char) (hsep : sep.toList = [ch])
+    (ss : List String) (h : ∀ s ∈ ss, ch ∉ s.toList) (hne : ss ≠ []) :
+    splitChar (sep.intercalate ss) ch = ss := by
+  unfold splitChar
+  rw [String.toList_intercalate, hsep]
+  have hmem : ∀ l ∈ ss.map String.toList, ch ∉ l := by
+    intro l hl
+    obtain ⟨s, hs, rfl⟩ := List.mem_map.mp hl
+    exact h s hs
+  rw [List.splitOn_intercalate ch hmem (by simpa using hne), List.map_map]
+  simp [Function.comp_def]
+
+private theorem int_repr_char_ok (i : Int) {c : Char} (hc : c ∈ (toString i).toList) :
+    c = '-' ∨ c.isDigit = true := by
+  rw [Int.toString_eq_repr, Int.repr_eq_ite] at hc
+  split at hc
+  · right
+    rw [show i.toNat.repr = toString i.toNat from rfl,
+      Nat.toString_eq_ofList_toDigits, String.toList_ofList] at hc
+    exact Nat.isDigit_of_mem_toDigits (by decide) (by decide) hc
+  · simp only [String.toList_append, List.mem_append] at hc
+    rcases hc with h | h
+    · left; simpa using h
+    · right
+      rw [show (-i).toNat.repr = toString (-i).toNat from rfl,
+        Nat.toString_eq_ofList_toDigits, String.toList_ofList] at h
+      exact Nat.isDigit_of_mem_toDigits (by decide) (by decide) h
+
+private theorem cell_no_delims (v : Option Value) :
+    '|' ∉ (cell v).toList ∧ ';' ∉ (cell v).toList := by
+  cases v with
+  | none => decide
+  | some v =>
+    cases v with
+    | null => decide
+    | bool b => cases b <;> decide
+    | int i =>
+      have h : ∀ ch ∈ (cell (some (.int i))).toList, ch ≠ '|' ∧ ch ≠ ';' := by
+        intro ch hch
+        simp only [cell, show (s!"i{i.toInt}" : String) = "i" ++ toString i.toInt from rfl,
+          String.toList_append, List.mem_append] at hch
+        rcases hch with h | h
+        · have : ch = 'i' := by simpa using h
+          subst this; decide
+        · rcases int_repr_char_ok i.toInt h with rfl | hd
+          · decide
+          · constructor <;> (intro heq; subst heq; simp at hd)
+      exact ⟨fun hm => (h '|' hm).1 rfl, fun hm => (h ';' hm).2 rfl⟩
+    | bytes b =>
+      have h : ∀ ch ∈ (cell (some (.bytes b))).toList, ch ≠ '|' ∧ ch ≠ ';' := by
+        intro ch hch
+        simp only [cell, b64, String.toList_append, List.mem_append] at hch
+        rcases hch with h | h
+        · have : ch = 'b' := by simpa using h
+          subst this; decide
+        · have ha := Base64.allowed_of_mem_encode .rawUrl b h
+          have hne : ∀ v : Fin 64, Base64.Encoding.rawUrl.alphabet.char v ≠ '|' ∧
+              Base64.Encoding.rawUrl.alphabet.char v ≠ ';' := by decide
+          rcases ha with ⟨v, hv⟩ | ⟨_, rfl⟩
+          · exact ⟨fun heq => (hne v).1 (hv.trans heq), fun heq => (hne v).2 (hv.trans heq)⟩
+          · decide
+      exact ⟨fun hm => (h '|' hm).1 rfl, fun hm => (h ';' hm).2 rfl⟩
+    | text t =>
+      have h : ∀ ch ∈ (cell (some (.text t))).toList, ch ≠ '|' ∧ ch ≠ ';' := by
+        intro ch hch
+        simp only [cell, b64, String.toList_append, List.mem_append] at hch
+        rcases hch with h | h
+        · have : ch = 't' := by simpa using h
+          subst this; decide
+        · have ha := Base64.allowed_of_mem_encode .rawUrl t.toUTF8 h
+          have hne : ∀ v : Fin 64, Base64.Encoding.rawUrl.alphabet.char v ≠ '|' ∧
+              Base64.Encoding.rawUrl.alphabet.char v ≠ ';' := by decide
+          rcases ha with ⟨v, hv⟩ | ⟨_, rfl⟩
+          · exact ⟨fun heq => (hne v).1 (hv.trans heq), fun heq => (hne v).2 (hv.trans heq)⟩
+          · decide
+      exact ⟨fun hm => (h '|' hm).1 rfl, fun hm => (h ';' hm).2 rfl⟩
+
+theorem cell?_cell (v : Option Value) : cell? (cell v) = some v := by
+  cases v with
+  | none => rfl
+  | some v =>
+    cases v with
+    | null => rfl
+    | bool b => cases b <;> rfl
+    | int i =>
+      have hlist : (cell (some (.int i))).toList = 'i' :: (i.toInt.repr).toList := by
+        change ("i" ++ i.toInt.repr).toList = 'i' :: (i.toInt.repr).toList
+        simp
+      simp only [cell?, hlist, String.ofList_toList, Int.toInt?_repr, Option.map_some,
+        Int64.ofInt_toInt]
+    | bytes b =>
+      have hlist : (cell (some (.bytes b))).toList = 'b' :: (Base64.encode .rawUrl b).toList := by
+        simp [cell, b64]
+      simp only [cell?, hlist, String.ofList_toList, Base64.decode_encode, Option.map_some]
+    | text t =>
+      have hlist : (cell (some (.text t))).toList = 't' :: (Base64.encode .rawUrl t.toUTF8).toList := by
+        simp [cell, b64]
+      simp only [cell?, hlist, String.ofList_toList, Base64.decode_encode,
+        String.toUTF8_eq_toByteArray, fromUTF8?_toByteArray, Option.bind_eq_bind, Option.bind_some]
+
+private theorem mapM_cell?_cell (cells : List (Option Value)) :
+    (cells.map cell).mapM cell? = some cells := by
+  induction cells with
+  | nil => rfl
+  | cons v rest ih =>
+    simp only [List.map_cons, List.mapM_cons, cell?_cell, ih, Option.bind_eq_bind,
+      Option.bind_some, Option.pure_def]
+
+theorem change?_change {c : Change} (hc : '|' ∉ c.table.toList) :
+    change? (change c) = some c := by
+  unfold change change?
+  have hno : ∀ s ∈ c.table :: c.cells.map cell, '|' ∉ s.toList := by
+    intro s hs
+    rcases List.mem_cons.mp hs with rfl | hmem
+    · exact hc
+    · obtain ⟨v, _, rfl⟩ := List.mem_map.mp hmem
+      exact (cell_no_delims v).1
+  rw [splitChar_intercalate "|" '|' rfl _ hno (by simp)]
+  simp only [mapM_cell?_cell, Option.bind_eq_bind, Option.bind_some]
+
+private theorem change_no_semi {c : Change} (hc : ';' ∉ c.table.toList) :
+    ';' ∉ (change c).toList := by
+  unfold change
+  rw [String.toList_intercalate]
+  intro hmem
+  have hsep : ';' ∉ ("|" : String).toList := by decide
+  have hparts : ∀ l ∈ (c.table :: c.cells.map cell).map String.toList, ';' ∉ l := by
+    intro l hl
+    obtain ⟨s, hs, rfl⟩ := List.mem_map.mp hl
+    rcases List.mem_cons.mp hs with rfl | hcell
+    · exact hc
+    · obtain ⟨v, _, rfl⟩ := List.mem_map.mp hcell
+      exact (cell_no_delims v).2
+  have haux : ∀ (ls : List (List Char)), (∀ l ∈ ls, ';' ∉ l) → ';' ∉ ("|".toList).intercalate ls := by
+    intro ls hls
+    induction ls with
+    | nil => simp
+    | cons a rest ih =>
+      cases rest with
+      | nil => simpa using hls a List.mem_cons_self
+      | cons b rest' =>
+        rw [List.intercalate_cons_cons]
+        intro hm
+        rcases List.mem_append.mp hm with ha | htail
+        · rcases List.mem_append.mp ha with ha' | hs
+          · exact hls a List.mem_cons_self ha'
+          · exact hsep hs
+        · exact ih (fun l hl => hls l (List.mem_cons_of_mem _ hl)) htail
+  exact haux _ hparts hmem
+
+private theorem change_ne_empty {c : Change} (hc : c.table ≠ "") : change c ≠ "" := by
+  intro heq
+  have hlen : (change c).toList = [] := by simp [heq]
+  unfold change at hlen
+  rw [String.toList_intercalate] at hlen
+  cases hcells : c.cells with
+  | nil =>
+    simp only [hcells, List.map_nil, List.map_cons, List.intercalate_singleton] at hlen
+    exact hc (String.ext (by simpa using hlen))
+  | cons v rest =>
+    simp only [hcells, List.map_cons, List.intercalate_cons_cons, List.append_eq_nil_iff] at hlen
+    exact hc (String.ext (by simpa using hlen.1.1))
+
+theorem changes?_nil : changes? "" = some [] := by
+  have hsp : splitChar "" ';' = [""] := by
+    unfold splitChar
+    have : ("" : String).toList.splitOn ';' = [[]] :=
+      List.splitOn_eq_singleton (by simp)
+    rw [this]; rfl
+  simp [changes?, hsp]
+
+/-- `unread` never decodes, so a reader turns it into `lost`. -/
+theorem changes?_unread : changes? unread = none := by
+  have hsemi : splitChar unread ';' = [unread] := by
+    unfold splitChar
+    have : unread.toList.splitOn ';' = [unread.toList] :=
+      List.splitOn_eq_singleton (by decide)
+    rw [this]; simp [unread]
+  have hpipe : splitChar unread '|' = ["-", "?"] := by
+    unfold splitChar
+    have : unread.toList.splitOn '|' = [['-'], ['?']] := by
+      have h : unread.toList = ['-'] ++ '|' :: ['?'] := by decide
+      rw [h, List.splitOn_append_cons_self_of_not_mem (by decide) ['?'],
+        List.splitOn_eq_singleton (by decide)]
+    rw [this]; rfl
+  have hne : (!unread.isEmpty) = true := by decide
+  have hcell : cell? "?" = none := by decide
+  rw [changes?, hsemi]
+  simp only [List.filter_cons, hne, ↓reduceIte, List.filter_nil, List.mapM_cons, List.mapM_nil]
+  rw [change?, hpipe]
+  simp [hcell]
+
+private theorem intercalate_nil (sep : String) : sep.intercalate [] = "" := by
+  apply String.ext
+  rw [String.toList_intercalate]
+  simp
+
+/-- Within `changes_max`, an announced row decodes back to the exact changes written. -/
+theorem changes?_changes_exact {cs : List Change} (hclean : ∀ c ∈ cs, Clean c)
+    (hfit : (";".intercalate (cs.map change)).utf8ByteSize ≤ changes_max) :
+    changes? (changes cs) = some cs := by
+  unfold changes
+  simp only [hfit, ↓reduceIte]
+  cases cs with
+  | nil =>
+    rw [List.map_nil, intercalate_nil]
+    exact changes?_nil
+  | cons c rest =>
+    unfold changes?
+    have hno : ∀ s ∈ (c :: rest).map change, ';' ∉ s.toList := by
+      intro s hs
+      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hs
+      exact change_no_semi (hclean x hx).2.2
+    rw [splitChar_intercalate ";" ';' rfl _ hno (by simp)]
+    have hne : ∀ s ∈ (c :: rest).map change, (!s.isEmpty) = true := by
+      intro s hs
+      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hs
+      simp only [Bool.not_eq_true', String.isEmpty_eq_false_iff]
+      exact change_ne_empty (hclean x hx).1
+    rw [List.filter_eq_self.mpr hne]
+    have hmap : ∀ (ls : List Change), (∀ x ∈ ls, '|' ∉ x.table.toList) →
+        (ls.map change).mapM change? = some ls := by
+      intro ls hls
+      induction ls with
+      | nil => rfl
+      | cons x xs ih =>
+        simp only [List.map_cons, List.mapM_cons, change?_change (hls x List.mem_cons_self),
+          ih (fun y hy => hls y (List.mem_cons_of_mem _ hy)), Option.bind_eq_bind,
+          Option.bind_some, Option.pure_def]
+    exact hmap (c :: rest) fun x hx => (hclean x hx).2.1
+
+/-- Table-level changes coarsened from `cs` touch every span that `cs` touches. -/
+theorem touches_table_coarsen {cs : List Change} {spans : List Span}
+    (ht : Change.touches cs spans = true) :
+    Change.touches ((cs.map (·.table)).eraseDups.map fun t => { table := t, cells := [] }) spans = true := by
+  simp only [Change.touches, List.any_eq_true] at ht ⊢
+  obtain ⟨c, hc, sp, hsp, hmeets⟩ := ht
+  refine ⟨{ table := c.table, cells := [] }, ?_, sp, hsp, ?_⟩
+  · exact List.mem_map.mpr ⟨c.table, List.mem_eraseDups.mpr (List.mem_map.mpr ⟨c, hc, rfl⟩), rfl⟩
+  · cases sp with
+    | key t k =>
+      simp only [Change.meets, Bool.and_eq_true, beq_iff_eq] at hmeets ⊢
+      refine ⟨hmeets.1, ?_⟩
+      simp [Change.cell]
+    | range t conds =>
+      simp only [Change.meets, Bool.and_eq_true, beq_iff_eq] at hmeets ⊢
+      refine ⟨hmeets.1, ?_⟩
+      simp [Change.cell]
+
+/-- Past `changes_max` for the full encoding, if the table list fits, the announced row decodes to
+the coarsened table-level changes. -/
+theorem changes?_changes_coarsened {cs : List Change} (hclean : ∀ c ∈ cs, Clean c)
+    (hbig : ¬ (";".intercalate (cs.map change)).utf8ByteSize ≤ changes_max)
+    (hfit : (";".intercalate ((cs.map (·.table)).eraseDups)).utf8ByteSize ≤ changes_max) :
+    changes? (changes cs) =
+      some ((cs.map (·.table)).eraseDups.map fun t => { table := t, cells := [] }) := by
+  unfold changes
+  simp only [hbig, hfit, ↓reduceIte]
+  have hne_tables : (cs.map (·.table)).eraseDups ≠ [] := by
+    intro hemp
+    have hcs : cs = [] := by
+      cases cs with
+      | nil => rfl
+      | cons c rest =>
+        have hmem : c.table ∈ ((c :: rest).map (·.table)).eraseDups :=
+          List.mem_eraseDups.mpr (List.mem_map.mpr ⟨c, List.mem_cons_self, rfl⟩)
+        rw [hemp] at hmem
+        cases hmem
+    subst hcs
+    rw [List.map_nil, intercalate_nil] at hbig
+    exact hbig (by decide)
+  unfold changes?
+  have hno : ∀ s ∈ (cs.map (·.table)).eraseDups, ';' ∉ s.toList := by
+    intro s hs
+    obtain ⟨c, hc, rfl⟩ := List.mem_map.mp (List.mem_eraseDups.mp hs)
+    exact (hclean c hc).2.2
+  rw [splitChar_intercalate ";" ';' rfl _ hno hne_tables]
+  have hnonempty : ∀ s ∈ (cs.map (·.table)).eraseDups, (!s.isEmpty) = true := by
+    intro s hs
+    obtain ⟨c, hc, rfl⟩ := List.mem_map.mp (List.mem_eraseDups.mp hs)
+    simp only [Bool.not_eq_true', String.isEmpty_eq_false_iff]
+    exact (hclean c hc).1
+  rw [List.filter_eq_self.mpr hnonempty]
+  have hmap : ∀ (ts : List String), (∀ t ∈ ts, '|' ∉ t.toList) →
+      ts.mapM change? = some (ts.map fun t => { table := t, cells := [] }) := by
+    intro ts hts
+    induction ts with
+    | nil => rfl
+    | cons t rest ih =>
+      have ht : change? t = some { table := t, cells := [] } := by
+        have hch : change { table := t, cells := [] } = t := by
+          apply String.ext
+          unfold change
+          rw [String.toList_intercalate]
+          simp
+        have h := change?_change (c := { table := t, cells := [] }) (hts t List.mem_cons_self)
+        rw [hch] at h
+        exact h
+      simp only [List.mapM_cons, List.map_cons, ht,
+        ih (fun x hx => hts x (List.mem_cons_of_mem _ hx)), Option.bind_eq_bind,
+        Option.bind_some, Option.pure_def]
+  exact hmap _ fun t ht => by
+    obtain ⟨c, hc, rfl⟩ := List.mem_map.mp (List.mem_eraseDups.mp ht)
+    exact (hclean c hc).2.1
+
+/-- **Every announced row either decodes cleanly without missing any touched span (exact within
+`changes_max`, or table-coarsened), or decodes to `none` (turning into `lost`).** -/
+theorem changes?_changes_sound {cs : List Change} (hclean : ∀ c ∈ cs, Clean c) :
+    (changes? (changes cs) = some cs) ∨
+      (∃ ds, changes? (changes cs) = some ds ∧
+        ∀ spans, Change.touches cs spans = true → Change.touches ds spans = true) ∨
+      changes? (changes cs) = none := by
+  by_cases h1 : (";".intercalate (cs.map change)).utf8ByteSize ≤ changes_max
+  · exact .inl (changes?_changes_exact hclean h1)
+  · by_cases h2 : (";".intercalate ((cs.map (·.table)).eraseDups)).utf8ByteSize ≤ changes_max
+    · exact .inr (.inl ⟨_, changes?_changes_coarsened hclean h1 h2, fun _ ht => touches_table_coarsen ht⟩)
+    · refine .inr (.inr ?_)
+      unfold changes
+      simp only [h1, h2, ↓reduceIte]
+      exact changes?_unread
+
+/-- Coarsening a read's changes past `told_max` misses no span touched by `cs`. -/
+theorem Reader.told_touches (cfg : Reader.Config) {cs : List Change} {spans : List Span}
+    (ht : Change.touches cs spans = true) :
+    Change.touches (Reader.told cfg cs) spans = true := by
+  unfold Reader.told
+  split
+  · exact ht
+  · exact touches_table_coarsen ht
+
+private theorem mapM_none_of_mem {α β : Type} (f : α → Option β) {xs : List α} {x : α}
+    (hx : x ∈ xs) (hnone : f x = none) : xs.mapM f = none := by
+  induction xs with
+  | nil => cases hx
+  | cons a rest ih =>
+    simp only [List.mapM_cons]
+    rcases List.mem_cons.mp hx with rfl | hmem
+    · simp [hnone]
+    · cases hfa : f a with
+      | none => simp
+      | some b => simp [ih hmem]
+
+/-- Any `unread` row causes `Reader.heard` to report `lost`. -/
+theorem Reader.heard_unread_lost (cfg : Reader.Config) (r : Reader) (now_ms : Nat)
+    (v : Version) {rows : List String} (hun : unread ∈ rows) :
+    Reader.heard cfg r now_ms v rows = [.lost v] := by
+  unfold Reader.heard
+  rw [mapM_none_of_mem changes? hun changes?_unread]
+  simp
+
+end Lanes.Postgres.Live

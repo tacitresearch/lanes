@@ -50,7 +50,7 @@ theorem changes_size (cs : List Change) : (changes cs).utf8ByteSize ≤ changes_
     · decide
 
 def changes? (row : String) : Option (List Change) :=
-  ((row.splitOn ";").filter (!·.isEmpty)).mapM Http.Live.change?
+  ((Http.Live.splitChar row ';').filter (!·.isEmpty)).mapM Http.Live.change?
 
 /-- Sent before `COMMIT` by a transaction whose changes touch a live table: one row of its
 transaction id and those changes. -/

@@ -150,6 +150,31 @@ import Lanes.Services.Sqlite.Attempt
 /-- info: 'Lanes.Postgres.Live.changes_size' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Live.changes_size
 
+-- Lanes.Services.Postgres.LiveSound
+/-- info: 'Lanes.Postgres.Live.cell?_cell' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.cell?_cell
+
+/-- info: 'Lanes.Postgres.Live.change?_change' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.change?_change
+
+/-- info: 'Lanes.Postgres.Live.changes?_unread' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.changes?_unread
+
+/-- info: 'Lanes.Postgres.Live.changes?_changes_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.changes?_changes_exact
+
+/-- info: 'Lanes.Postgres.Live.changes?_changes_coarsened' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.changes?_changes_coarsened
+
+/-- info: 'Lanes.Postgres.Live.changes?_changes_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.changes?_changes_sound
+
+/-- info: 'Lanes.Postgres.Live.Reader.told_touches' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.Reader.told_touches
+
+/-- info: 'Lanes.Postgres.Live.Reader.heard_unread_lost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Postgres.Live.Reader.heard_unread_lost
+
 -- Lanes.Services.Postgres.MessageSound
 /-- info: 'Lanes.Postgres.Backend.read_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Postgres.Backend.read_encode

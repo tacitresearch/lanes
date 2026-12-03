@@ -514,3 +514,23 @@ import Lanes.Web.JobsJson
 
 /-- info: 'Lanes.Auth.Rows.Sessions.wp_accepts_other_table' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.wp_accepts_other_table
+
+-- Lanes.Db.LiveSound (Phase 6a)
+/-- info: 'Lanes.Db.Live.tell_notifies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Live.tell_notifies
+
+/-- info: 'Lanes.Db.Live.recheckTick_advances' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Live.recheckTick_advances
+
+/-- info: 'Lanes.Db.Live.recheck_notifies_within_interval' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Live.recheck_notifies_within_interval
+
+-- Lanes.Db.SequencedSound (Phase 6a)
+/-- info: 'Lanes.Db.Sequenced.contiguous_empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sequenced.contiguous_empty
+
+/-- info: 'Lanes.Db.Sequenced.wp_insert_contiguous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sequenced.wp_insert_contiguous
+
+/-- info: 'Lanes.Db.Sequenced.wp_sequence_contiguous' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Sequenced.wp_sequence_contiguous
