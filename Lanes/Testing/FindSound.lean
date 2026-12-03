@@ -249,10 +249,26 @@ theorem look_ends {α : Type} (keep : String → Row → Bool) (n : Node) (t : T
               simp only [Op.table, he] at hrows
               change (n.db.rows t.name).find? _ = ((n.complete keep).db.rows t.name).find? _
               rw [← List.head?_filter, ← List.head?_filter, hrows]
+            | getForUpdate t key =>
+              have he : sees (.getForUpdate t key) t.name = t.hasKey key := by funext r; simp [sees, Op.table]
+              simp only [Op.table, he] at hrows
+              change (n.db.rows t.name).find? _ = ((n.complete keep).db.rows t.name).find? _
+              rw [← List.head?_filter, ← List.head?_filter, hrows]
             | scan s =>
               have he : sees (.scan s) s.table.name = s.matches := by funext r; simp [sees, Op.table]
               simp only [Op.table, he] at hrows
               change s.run (n.db.rows s.table.name) = s.run ((n.complete keep).db.rows s.table.name)
+              simp only [Scan.run, hrows]
+            | count s =>
+              have he : sees (.count s) s.table.name = s.matches := by funext r; simp [sees, Op.table]
+              simp only [Op.table, he] at hrows
+              change ((n.db.rows s.table.name).filter s.matches).length =
+                (((n.complete keep).db.rows s.table.name).filter s.matches).length
+              simp only [hrows]
+            | scanCols s cols =>
+              have he : sees (.scanCols s cols) s.table.name = s.matches := by funext r; simp [sees, Op.table]
+              simp only [Op.table, he] at hrows
+              change (s.run (n.db.rows s.table.name)).map _ = (s.run ((n.complete keep).db.rows s.table.name)).map _
               simp only [Scan.run, hrows]
             | _ => cases hw
           · cases ha

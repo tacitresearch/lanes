@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Db.Store
+public import Lanes.Db.Sequenced
 
 /-! # The runner of a sequenced table's numbering (`Db.Sequenced.sequence`): a batch whenever something may have been written, and after a time with nothing, until a batch is not full -/
 
@@ -60,5 +61,26 @@ def Sequencer.start (cfg : Sequencer.Config) (number : Nat → Async (Option Nat
     stopped.set true
     stopSignal.resolve ()
     discard <| IO.wait running
+
+/-- A standalone `Program` for running `Sequenced.sequence` on any `Store`. -/
+def Sequenced.program {α : Type} (s : Sequenced α) : Program Nat Nat where
+  schema := s.tables
+  handler := { txn := s.sequence }
+  kind _ := s.base.table.name ++ ".sequence"
+
+/-- Start a sequencer for `s` directly on `store`, decoupled from the application's HTTP
+`Program Q A`. -/
+def Sequencer.startOnStore {S α : Type} [Store S] (store : S) (s : Sequenced α)
+    (cfg : Sequencer.Config := {})
+    (wait : Nat → Async Bool := fun ms => do Std.Async.sleep (.ofNat ms); return true) :
+    Async (Except (List String) (BaseIO Unit)) := do
+  match ← Store.start store s.program with
+  | .error errs => return .error errs
+  | .ok calls =>
+    let number (batch : Nat) : Async (Option Nat) := do
+      match ← calls.call batch with
+      | .committed n => return some n
+      | .failed _ | .unknown => return none
+    return .ok (← Sequencer.start cfg number wait)
 
 end Lanes.Db

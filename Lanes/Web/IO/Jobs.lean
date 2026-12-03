@@ -109,4 +109,29 @@ def Worker.stop {cfg : Worker.Config R} (w : Worker (Q := Q) (A := A) (W := W) c
   discard <| w.inbox.close.toBaseIO
   (show IO Unit from do discard <| IO.wait w.loop)
 
+/-- A standalone `Program` for running a jobs worker on any `Store`, without coupling the
+application's HTTP `Program Q A` to `Q ⊕ Jobs.Req`. -/
+def Jobs.Queue.workerProgram {W : Type} (q : Jobs.Queue W) (cfg : Jobs.Config) :
+    Program (Empty ⊕ Req) (Empty ⊕ Ans W) where
+  schema := [q.table]
+  handler := beside { txn := fun e => nomatch e } (q.handler cfg)
+  queries := besideQueries (fun e => nomatch e) (q.queries cfg)
+  kind
+    | .inl e => nomatch e
+    | .inr r => r.kind
+
+/-- Start a jobs worker directly on `store`, completely decoupled from the application's HTTP
+`Program Q A`. Starts the worker's own `Program` on the same `Store` (sharing the database and ID
+source without leaking `Q ⊕ Jobs.Req` or running migrations twice). -/
+def Worker.startOnStore {S W R : Type} [Store S]
+    [DecidableEq W] [DecidableEq R] [Hashable W] [Hashable R]
+    (store : S) (cfg : Worker.Config R) (q : Jobs.Queue W)
+    (perform : Jobs.Run → Nat → W → Async (Option R)) (poll_ms : Nat := 1000)
+    (inbox_max : Nat := 4096) :
+    Async (Except (List String) (Worker (Q := Empty) (A := Empty) (W := W) cfg)) := do
+  match ← Store.start store (q.workerProgram cfg.jobs) with
+  | .error errs => return .error errs
+  | .ok calls =>
+    return .ok (← Worker.start cfg q calls rfl perform poll_ms inbox_max)
+
 end Lanes.Db

@@ -39,9 +39,6 @@ def meets (c : Change) : Span → Bool
 
 end Change
 
-/-- The cells a scan or a key read may name: the key's and every index's columns. -/
-def Table.named (t : Table) (n : Nat) : Bool := n < t.key || t.indexes.any (·.columns.contains n)
-
 def Change.ofRow (t : Table) (row : Row) : Change :=
   { table := t.name, cells := (List.range row.length).map fun n => if t.named n then some (row.getD n .null) else none }
 
@@ -61,12 +58,12 @@ def Table.only (t : Table) (rows : List Row) (key : Row) : Option Row :=
 
 def Read.span : Read → Span
   | .get t k => .key t.name k
-  | .scan s => .range s.table.name s.conds
+  | .scan s | .count s | .scanCols s _ => .range s.table.name s.conds
 
 /-- What a write that answered `done` may have changed: the row it writes, and the row of its key
 before, as `before` knows it; nothing, if it did nothing. -/
 def Op.changes (before : Row → Option Change) : (o : Op) → o.Ret → List Change
-  | .get .., _ | .scan _, _ => []
+  | .get .., _ | .getForUpdate .., _ | .scan _, _ | .count _, _ | .scanCols .., _ => []
   | .insert t r, done => if (show Bool from done) then [.ofRow t r] else []
   | .update t r, done | .upsert t r, done =>
     if (show Bool from done) then [.ofRow t r, .before t (before (t.keyOf r)) (t.keyOf r)] else []
@@ -88,8 +85,9 @@ def entry (t : Table) (r : Row) : String × Row × Change :=
   (t.name, t.keyOf r, Change.ofRow t r)
 
 def after (s : Seen) : (o : Op) → o.Ret → Seen
-  | .get t _, found => ((show Option Row from found).toList.map (entry t) ++ s).take seen_max
+  | .get t _, found | .getForUpdate t _, found => ((show Option Row from found).toList.map (entry t) ++ s).take seen_max
   | .scan sc, rows => ((show List Row from rows).map (entry sc.table) ++ s).take seen_max
+  | .count _, _ | .scanCols .., _ => s
   | .insert t r, done | .update t r, done | .upsert t r, done =>
     if (show Bool from done) then (entry t r :: s).take seen_max else s
   | .delete .., _ => s

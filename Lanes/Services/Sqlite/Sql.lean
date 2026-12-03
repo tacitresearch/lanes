@@ -82,6 +82,10 @@ def decode (c : Db.Column) : Sqlite.Value → Option Db.Value
 def decodeRow (t : Table) (r : Array Sqlite.Value) : Option Row :=
   if r.size = t.columns.length then (t.columns.zip r.toList).mapM fun (c, v) => decode c v else none
 
+def decodeCols (t : Table) (cols : List Nat) (r : Array Sqlite.Value) : Option Row :=
+  if r.size = cols.length then (cols.zip r.toList).mapM fun (n, v) => t.columns[n]?.bind (decode · v)
+  else none
+
 /-! ## Statements -/
 
 /-- A statement being written: its parameters so far. -/
@@ -103,10 +107,15 @@ def eqs (t : Table) (pre : String) (cols : List Nat) (vals : Row) : Build String
   return " AND ".intercalate parts
 
 def condSql (t : Table) : Nat × Cond → Build String
+  | (n, .mem vs) => do
+    if vs.isEmpty then return "0 = 1"
+    let ps ← vs.mapM arg
+    return s!"{colName t n} IN ({", ".intercalate ps})"
   | (n, c) => do
-    let op := match c with
-      | .eq _ => "=" | .gt _ => ">" | .ge _ => ">=" | .lt _ => "<" | .le _ => "<="
-    return s!"{colName t n} {op} {← arg c.value}"
+    let (op, v) := match c with
+      | .eq v => ("=", v) | .gt v => (">", v) | .ge v => (">=", v)
+      | .lt v => ("<", v) | .le v => ("<=", v) | .mem _ => ("=", .null)
+    return s!"{colName t n} {op} {← arg v}"
 
 def whereClause (parts : List String) : String :=
   if parts.isEmpty then "" else " WHERE " ++ " AND ".intercalate parts
@@ -123,17 +132,27 @@ def noClash (t : Table) (row : Row) : Build (List String) :=
 def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
   s!"SELECT {columnList t} FROM {quote t.name}{whereClause conds}{suffix}"
 
-def scanSql (s : Scan) : Build String := do
-  let conds ← s.conds.mapM (condSql s.table)
+def scanOrderSql (s : Scan) : String :=
   let dir := match s.order with | .asc => "ASC" | .desc => "DESC"
   let order := (s.columns ++ keyCols s.table).map fun n => s!"{colName s.table n} {dir}"
-  return selectSql s.table conds s!" ORDER BY {", ".intercalate order} LIMIT {s.limit}"
+  s!" ORDER BY {", ".intercalate order} LIMIT {s.limit}"
+
+def scanSql (s : Scan) : Build String := do
+  let conds ← s.conds.mapM (condSql s.table)
+  return selectSql s.table conds (scanOrderSql s)
 
 def values (row : Row) : Build (List String) := row.mapM arg
 
 def opSql : Op → Build String
-  | .get t k => do return selectSql t [← eqs t "" (keyCols t) k] ""
+  | .get t k | .getForUpdate t k => do return selectSql t [← eqs t "" (keyCols t) k] ""
   | .scan s => scanSql s
+  | .count s => do
+    let conds ← s.conds.mapM (condSql s.table)
+    return s!"SELECT COUNT(*) FROM {quote s.table.name}{whereClause conds}"
+  | .scanCols s cols => do
+    let conds ← s.conds.mapM (condSql s.table)
+    let proj := ", ".intercalate (cols.map (colName s.table))
+    return s!"SELECT {proj} FROM {quote s.table.name}{whereClause conds}{scanOrderSql s}"
   | .insert t r => do
     let vals ← values r
     let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
@@ -177,17 +196,31 @@ def create (t : Table) (ifAbsent : Bool := false) : List String :=
     t.indexes.map fun i =>
       s!"CREATE {if i.unique then "UNIQUE " else ""}INDEX {absent}{quote (t.name ++ "_" ++ i.name)} ON {quote t.name} ({", ".intercalate (i.columns.map (colName t))})"
 
+/-- Full SQLite DDL for a schema, suitable for writing a migration file. -/
+def ddl (schema : Schema) (ifAbsent : Bool := false) : String :=
+  let stmts := schema.flatMap (create · ifAbsent)
+  if stmts.isEmpty then "" else "\n".intercalate (stmts.map (· ++ ";")) ++ "\n"
+
 /-! ## Answers -/
 
 /-- What an answer to an operation's statement means; `none` if it is not one that statement
 gives. -/
 def answer : (o : Op) → Array (Array Sqlite.Value) → Option o.Ret
-  | .get t _, rows =>
+  | .get t _, rows | .getForUpdate t _, rows =>
     match rows.toList with
     | [] => some none
     | [row] => (decodeRow t row).map some
     | _ :: _ :: _ => none
   | .scan s, rows => if rows.size ≤ s.limit then rows.toList.mapM (decodeRow s.table) else none
+  | .count _, rows =>
+    match rows.toList with
+    | [row] =>
+      match row.toList with
+      | [.int i] => if 0 ≤ i.toInt then some i.toInt.toNat else none
+      | [] | [.null] | [.text _] | [.blob _] | _ :: _ :: _ => none
+    | [] | _ :: _ :: _ => none
+  | .scanCols s cols, rows =>
+    if rows.size ≤ s.limit then rows.toList.mapM (decodeCols s.table cols) else none
   | .insert .., rows | .update .., rows | .upsert .., rows | .delete .., rows =>
     match rows.toList with
     | [] => some false

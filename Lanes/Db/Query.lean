@@ -35,10 +35,12 @@ inductive Cond where
   | ge (v : Value)
   | lt (v : Value)
   | le (v : Value)
+  | mem (vs : List Value)
   deriving DecidableEq, Repr, Hashable
 
-def Cond.value : Cond → Value
-  | .eq v | .gt v | .ge v | .lt v | .le v => v
+def Cond.values : Cond → List Value
+  | .eq v | .gt v | .ge v | .lt v | .le v => [v]
+  | .mem vs => vs
 
 def Cond.holds (c : Cond) (x : Value) : Bool :=
   match c with
@@ -47,6 +49,7 @@ def Cond.holds (c : Cond) (x : Value) : Bool :=
   | .ge v => x.compare v != .lt
   | .lt v => x.compare v == .lt
   | .le v => x.compare v != .gt
+  | .mem vs => vs.any fun v => x.compare v == .eq
 
 structure Bound where
   value : Value
@@ -67,6 +70,8 @@ structure Scan where
   /-- On the column after those. -/
   lower : Option Bound := none
   upper : Option Bound := none
+  /-- Optional `IN` membership filter on one required key or indexed column. -/
+  mem : Option (Nat × List Value) := none
   order : Order := .asc
   limit : Nat
   deriving DecidableEq, Repr, Hashable
@@ -75,6 +80,9 @@ namespace Scan
 
 /-- The most rows one scan returns (rule 2.6). -/
 def limit_max : Nat := 10000
+
+/-- The most values one `IN` filter holds (rule 2.6). -/
+def in_max : Nat := 512
 
 variable (s : Scan)
 
@@ -93,7 +101,8 @@ def conds : List (Nat × Cond) :=
     | some n =>
       (s.lower.toList.map fun b => (n, if b.inclusive then Cond.ge b.value else .gt b.value))
         ++ (s.upper.toList.map fun b => (n, if b.inclusive then Cond.le b.value else .lt b.value))
-  eqs ++ range
+  let mems := s.mem.toList.map fun (n, vs) => (n, Cond.mem vs)
+  eqs ++ range ++ mems
 
 def «matches» (r : Row) : Bool := s.conds.all fun (n, c) => c.holds (r.getD n .null)
 
@@ -111,13 +120,21 @@ def run (rows : List Row) : List Row :=
 
 def valid : Bool :=
   s.table.valid && s.limit ≤ limit_max && s.index.all (s.table.indexes.contains ·)
-    && s.conds.all fun (n, c) => c.value != .null && s.table.columns[n]?.any (·.admits c.value)
+    && s.mem.all (fun (n, vs) => s.table.named n && s.table.required n && vs.length ≤ in_max)
+    && s.conds.all fun (n, c) =>
+      c.values.all fun v => v != .null && s.table.columns[n]?.any (·.admits v)
 
 end Scan
 
 inductive Op where
   | get (table : Table) (key : Row)
+  /-- Read a row by primary key, taking a row lock on PostgreSQL (`SELECT ... FOR UPDATE`). -/
+  | getForUpdate (table : Table) (key : Row)
   | scan (s : Scan)
+  /-- Count the rows matching `s` (ignoring `s.order` and `s.limit`). -/
+  | count (s : Scan)
+  /-- Scan `s`, projecting only the columns at positions `cols`. -/
+  | scanCols (s : Scan) (cols : List Nat)
   /-- Insert a row whose key is free; `false`, and nothing, if it is taken. -/
   | insert (table : Table) (row : Row)
   /-- Replace the row of the row's key; `false`, and nothing, if there is none. -/
@@ -129,22 +146,28 @@ inductive Op where
   deriving DecidableEq, Repr, Hashable
 
 def Op.Ret : Op → Type
-  | .get .. => Option Row
-  | .scan _ => List Row
+  | .get .. | .getForUpdate .. => Option Row
+  | .scan _ | .scanCols .. => List Row
+  | .count _ => Nat
   | .insert .. | .update .. | .upsert .. | .delete .. => Bool
 
 def Op.table : Op → Table
-  | .get t _ | .insert t _ | .update t _ | .upsert t _ | .delete t _ => t
-  | .scan s => s.table
+  | .get t _ | .getForUpdate t _ | .insert t _ | .update t _ | .upsert t _ | .delete t _ => t
+  | .scan s | .count s | .scanCols s _ => s.table
 
 def Op.valid : Op → Bool
-  | .get t k | .delete t k => t.valid && t.admitsKey k
-  | .scan s => s.valid
+  | .get t k | .getForUpdate t k | .delete t k => t.valid && t.admitsKey k
+  | .scan s | .count s => s.valid
+  | .scanCols s cols => s.valid && !cols.isEmpty && cols.all (· < s.table.columns.length)
   | .insert t r | .update t r | .upsert t r => t.valid && t.admits r
 
 def Op.writes : Op → Bool
-  | .get .. | .scan _ => false
+  | .get .. | .getForUpdate .. | .scan _ | .count _ | .scanCols .. => false
   | _ => true
+
+def Op.hasMem : Op → Bool
+  | .scan s | .count s | .scanCols s _ => s.mem.isSome
+  | _ => false
 
 namespace Table
 
@@ -170,8 +193,10 @@ end Table
 
 /-- What a valid operation answers on a table's rows, and the rows after it. -/
 def Op.onRows : (o : Op) → List Row → o.Ret × List Row
-  | .get t k, rows => (rows.find? (t.hasKey k), rows)
+  | .get t k, rows | .getForUpdate t k, rows => (rows.find? (t.hasKey k), rows)
   | .scan s, rows => (s.run rows, rows)
+  | .count s, rows => ((rows.filter s.matches).length, rows)
+  | .scanCols s cols, rows => ((s.run rows).map fun r => cols.map (r.getD · .null), rows)
   | .insert t r, rows =>
     if rows.any (t.hasKey (t.keyOf r)) || t.clashes rows r then (false, rows)
     else (true, t.insertSorted r rows)

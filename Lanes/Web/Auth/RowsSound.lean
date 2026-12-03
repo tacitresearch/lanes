@@ -70,8 +70,7 @@ theorem Op.find?_onRows (o : Op) {key : Row} (hk : ∀ k, o.writtenKey = some k 
     (rows : List Row) :
     (o.onRows rows).2.find? (o.table.hasKey key) = rows.find? (o.table.hasKey key) := by
   cases o with
-  | get t k => rfl
-  | scan s => rfl
+  | get t k | getForUpdate t k | scan s | count s | scanCols s _ => rfl
   | insert t r =>
     simp only [Op.onRows]
     split
@@ -312,8 +311,7 @@ theorem Absent.apply {o : Op} (ho : NotOpening cfg id o) {r : o.Ret}
   · next hc =>
     rw [← hc.2] at hx
     cases o with
-    | get t k => exact hab x hx
-    | scan s => exact hab x hx
+    | get t k | getForUpdate t k | scan s | count s | scanCols s _ => exact hab x hx
     | insert t r | upsert t r =>
       obtain ⟨rfl, hr⟩ := ho hc.2.symm
       rcases Op.onRows_sub _ _ x hx with hx | hx

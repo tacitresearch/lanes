@@ -43,11 +43,15 @@ namespace Lanes.Db
 inductive Read where
   | get (table : Table) (key : Row)
   | scan (s : Scan)
+  | count (s : Scan)
+  | scanCols (s : Scan) (cols : List Nat)
   deriving DecidableEq, Repr, Hashable
 
 def Read.op : Read → Op
   | .get t key => .get t key
   | .scan s => .scan s
+  | .count s => .count s
+  | .scanCols s cols => .scanCols s cols
 
 inductive Query (α : Type) : Type where
   | pure (a : α)
@@ -113,6 +117,10 @@ def get (t : Table) (key : Row) : Query (Option Row) := .read (.get t key) .pure
 
 def scan (s : Scan) : Query (List Row) := .read (.scan s) .pure
 
+def count (s : Scan) : Query Nat := .read (.count s) .pure
+
+def scanCols (s : Scan) (cols : List Nat) : Query (List Row) := .read (.scanCols s cols) .pure
+
 /-- The rows whose index `i` has the values `vals`, at most `limit`, by primary key. -/
 def lookup (t : Table) (i : Index) (vals : Row) (limit : Nat) : Query (List Row) :=
   scan { table := t, index := some i, eq := vals, limit }
@@ -141,6 +149,12 @@ def get (key : Row) : Query (Option α) := do
 
 def scan (s : Scan) : Query (List α) := do
   (← Query.scan { s with table := t.of.table }).mapM t.decode
+
+def count (s : Scan) : Query Nat :=
+  Query.count { s with table := t.of.table }
+
+def scanCols (s : Scan) (cols : List Nat) : Query (List Row) :=
+  Query.scanCols { s with table := t.of.table } cols
 
 def lookup (i : Index) (vals : Row) (limit : Nat) : Query (List α) := do
   (← Query.lookup t.of.table i vals limit).mapM t.decode

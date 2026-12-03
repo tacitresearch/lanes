@@ -36,8 +36,9 @@ def answers (ops : List Op) : List String :=
     match o.apply acc.2 with
     | .ok (r, db) =>
       let shown := match o, r with
-        | .get .., (r : Option Row) => s!"{repr r}"
-        | .scan _, (rs : List Row) => s!"{repr rs}"
+        | .get .., (r : Option Row) | .getForUpdate .., (r : Option Row) => s!"{repr r}"
+        | .scan _, (rs : List Row) | .scanCols .., (rs : List Row) => s!"{repr rs}"
+        | .count _, (n : Nat) => s!"{n}"
         | .insert .., (b : Bool) | .update .., (b : Bool) | .upsert .., (b : Bool) | .delete .., (b : Bool) => s!"{b}"
       (acc.1 ++ [shown], db)
     | .error _ => (acc.1 ++ ["error"], acc.2)

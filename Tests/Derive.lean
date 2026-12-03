@@ -125,10 +125,56 @@ lanes_data structure Wrong where
   id : Int64
   deriving TableOf
 
+/-- error: lanes_data: duplicate key column `id` -/
+#guard_msgs in
+lanes_data structure DupKey where
+  id : Int64
+  table dupKeys key id, id
+
+/-- error: lanes_data: duplicate column `owner` in index `byOwner` -/
+#guard_msgs in
+lanes_data structure DupIdxCol where
+  id : Int64
+  owner : Int64
+  table dupIdxCols key id
+    index byOwner on owner, owner
+
+/-- Shadowed subtype binder `{ s : String // ... }` after a field named `s` is accepted. -/
+lanes_data structure Shadowed where
+  s : String
+  handle : { s : String // Handle.valid s }
+  deriving DecidableEq, ToJson, FromJson
+
+/-- Implicit type parameter `{A : Type}` and universe-polymorphic `(B : Type u)`. -/
+lanes_data structure ImplicitBox {A : Type} where
+  item : A
+  deriving DecidableEq, ToJson, FromJson
+
+/-- Nullary enum deriving `Db.Scalar`. -/
+lanes_data inductive OrderStatus where
+  | placed
+  | paid
+  | refunded
+  deriving DecidableEq, Repr, Hashable, Enum, ToJson, FromJson, Scalar
+
+/-- Acronym `snake_case`, subtype column, `Scalar` enum column, and typed `KeyOf`/`IndexOf`. -/
+lanes_data structure Ticket where
+  ticketID : Int64
+  userID : Int64
+  handle : Handle
+  status : OrderStatus
+  htmlParser : Option String := none
+  deriving DecidableEq, Repr
+  table tickets key ticketID
+    index byUser on userID, status
+
 /-- The law, for any value. -/
 example (a : Account) : accounts.ofRow (accounts.toRow a) = some a := accounts.ofRow_toRow a
 example (s : Shape) : fromJson? (toJson s) = .ok s := fromJson?_toJson s
 example (m : Maybe (Slot Nat)) : fromJson? (toJson m) = .ok m := fromJson?_toJson m
+example (t : Ticket) : tickets.ofRow (tickets.toRow t) = some t := tickets.ofRow_toRow t
+example (t : Ticket) : tickets.key.encode (tickets.key.keyOf t) = tickets.table.keyOf (tickets.toRow t) :=
+  tickets.key.encode_keyOf t
 
 def shapes : List Shape :=
   [ .dot, .circle ⟨-3, 4, some "a/b é"⟩ 7, .path [] true,
@@ -223,6 +269,17 @@ def tests : List (String × Bool) :=
       accounts.ofRow [.int 7, .text "a", .null, .bool false] == none
         && accounts.ofRow (accounts.toRow alice ++ [.null]) == none
         && accounts.ofRow [.text "7", .text "a", .null, .bool false, .int 0] == none
-        && accounts.ofRow [.int 7, .null, .null, .bool false, .int 0] == none) ]
+        && accounts.ofRow [.int 7, .null, .null, .bool false, .int 0] == none),
+    ("lanes_data: shadowed subtype binders and implicit type params derive cleanly",
+      roundTrips (Shadowed.mk "hi" ⟨"ada", rfl⟩)
+        && roundTrips (ImplicitBox.mk (42 : Nat))),
+    ("lanes_data: acronym snake_case, Scalar enums, subtype columns, and typed KeyOf/IndexOf",
+      let t : Ticket := { ticketID := 1, userID := 9, handle := ⟨"ada", rfl⟩, status := .paid }
+      tickets.table.columns.map (·.name) == ["ticket_id", "user_id", "handle", "status", "html_parser"]
+        && tickets.ofRow (tickets.toRow t) == some t
+        && tickets.ofRow [.int 1, .int 9, .text "ADA", .text "paid", .null] == none
+        && tickets.ofRow [.int 1, .int 9, .text "ada", .text "bogus", .null] == none
+        && tickets.key.encode 1 == [.int 1]
+        && tickets.byUserKey.encode (9, .paid) == [.int 9, .text "paid"]) ]
 
 end Tests.Derive

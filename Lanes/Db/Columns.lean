@@ -4,18 +4,21 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Db.Txn
+public import Lanes.Db.ReadOnly
 
 /-!
 # A Lean type as columns
 
 What `lanes_data … table …` (`Lanes/Data/Declare.lean`) derives a `TableOf` with. A field's type
-is stored in one column (`ColumnOf`): `Int64`, `ByteArray`, `String` and `Bool`, never `NULL`,
-or `Option` of one, nullable, with `none` as `NULL`. A structure is its fields' columns, one
-after another (`Columns`), and each piece carries both laws, so a derived table has both by
-construction: a value reads back from its row (`TableOf.ofRow_toRow`), and a row that reads
-back is the row of what it read (`Columns.toRow_of_ofRow`), which a proof about what a scan
-found uses.
+is stored in one column (`ColumnOf`): `Int64`, `ByteArray`, `String` and `Bool`, subtypes and
+isomorphic types thereof (such as finite enums), never `NULL`, or `Option` of one, nullable, with
+`none` as `NULL`. A structure is its fields' columns, one after another (`Columns`), and each
+piece carries both laws, so a derived table has both by construction: a value reads back from its
+row (`TableOf.ofRow_toRow`), and a row that reads back is the row of what it read
+(`Columns.toRow_of_ofRow`), which a proof about what a scan found uses.
+
+`KeyOf` and `IndexOf` wrap a table's primary key and secondary indexes with their Lean types so
+`get`, `getForUpdate`, `delete`, `lookup`, `count`, and `IN` scans are type-checked at compile time.
 
 `Int` and `Nat` have no column: a column holds 64 bits, and a value that does not fit would not
 read back.
@@ -75,10 +78,56 @@ instance : Scalar Bool where
   toValue_ofValue {v _} h := by cases v <;> simp_all
   ofValue_null := rfl
 
+/-- A type stored through a partial bijection into an existing `Scalar`. -/
+@[instance_reducible] def ofIso {α β : Type} [Scalar α] (to : β → α) (of : α → Option β)
+    (of_to : ∀ b, of (to b) = some b) (to_of : ∀ {a b}, of a = some b → to b = a) : Scalar β where
+  ty := Scalar.ty α
+  toValue b := Scalar.toValue (to b)
+  ofValue v := (Scalar.ofValue v).bind of
+  ofValue_toValue b := by simp [Scalar.ofValue_toValue, of_to]
+  toValue_ofValue {v b} h := by
+    simp only [Option.bind_eq_some_iff] at h
+    obtain ⟨a, ha, hb⟩ := h
+    rw [to_of hb]
+    exact Scalar.toValue_ofValue ha
+  ofValue_null := by simp [Scalar.ofValue_null]
+
+/-- Any decidable subtype of a `Scalar` is stored in the same column and re-checked on read. -/
+instance {α : Type} [Scalar α] {p : α → Prop} [DecidablePred p] : Scalar { a : α // p a } :=
+  ofIso Subtype.val (fun a => if h : p a then some ⟨a, h⟩ else none)
+    (fun ⟨a, ha⟩ => by simp [ha])
+    (fun {a b} h => by
+      split at h
+      · cases h; rfl
+      · cases h)
+
+/-- A finite index `Fin n` with `n ≤ 2^63` stored as a non-negative `Int64`. -/
+@[instance_reducible] def ofFin (n : Nat) (hn : n ≤ 2 ^ 63 := by decide) : Scalar (Fin n) :=
+  ofIso (α := Int64)
+    (fun i => Int64.ofIntLE i.val
+      (by have hmin : Int64.minValue.toInt = -(2 ^ 63) := rfl; omega)
+      (by have hmax : Int64.maxValue.toInt = 2 ^ 63 - 1 := rfl; have := i.isLt; omega))
+    (fun i =>
+      if h : 0 ≤ i.toInt ∧ i.toInt < n then
+        some ⟨i.toInt.toNat, by omega⟩
+      else none)
+    (fun i => by
+      simp [Int64.toInt_ofIntLE, i.isLt])
+    (fun {a b} h => by
+      split at h
+      · next hlt =>
+        cases h
+        apply Int64.toInt_inj.mp
+        simp only [Int64.toInt_ofIntLE]
+        omega
+      · cases h)
+
 @[simp] theorem toValue_int64 (i : Int64) : toValue i = .int i := rfl
 @[simp] theorem toValue_bytes (b : ByteArray) : toValue b = .bytes b := rfl
 @[simp] theorem toValue_string (s : String) : toValue s = .text s := rfl
 @[simp] theorem toValue_bool (b : Bool) : toValue b = .bool b := rfl
+@[simp] theorem toValue_subtype {α : Type} [Scalar α] {p : α → Prop} [DecidablePred p]
+    (a : { x : α // p x }) : toValue a = toValue a.val := rfl
 
 end Scalar
 
@@ -132,6 +181,26 @@ instance : ColumnOf (Option α) where
 @[simp] theorem toValue_some (a : α) : ColumnOf.toValue (some a) = Scalar.toValue a := rfl
 
 end ColumnOf
+
+/-- Project a single typed column from a scan in a transaction. -/
+def TableOf.scanCol {α β : Type} [ColumnOf β] (t : TableOf α) (col : Nat) (s : Scan) :
+    Txn (List β) := do
+  (← t.scanCols s [col]).mapM fun
+    | [v] =>
+      match ColumnOf.ofValue v with
+      | some b => .pure b
+      | none => .abort s!"column {col} of {t.table.name} does not decode"
+    | _ => .abort s!"column {col} of {t.table.name} returned wrong width"
+
+/-- Project a single typed column from a scan in a read-only query. -/
+def QueryOf.scanCol {α β : Type} [ColumnOf β] (t : QueryOf α) (col : Nat) (s : Scan) :
+    Query (List β) := do
+  (← t.scanCols s [col]).mapM fun
+    | [v] =>
+      match ColumnOf.ofValue v with
+      | some b => .pure b
+      | none => .abort s!"column {col} of {t.of.table.name} does not decode"
+    | _ => .abort s!"column {col} of {t.of.table.name} returned wrong width"
 
 /-- Columns of a table, and a type written as their values, in order: a row, or its start. -/
 structure Columns (α : Type) where
@@ -235,5 +304,125 @@ theorem toRow_of_ofRow (c : Columns α) {name : String} {key : Nat} {indexes : L
   · cases h
 
 end Columns
+
+/-! ## Typed primary keys and secondary indexes -/
+
+/-- A typed primary key for `t`, generated by `lanes_data` as `table.key`. -/
+structure KeyOf {α : Type} (t : TableOf α) (κ : Type) where
+  encode : κ → Row
+  decode : Row → Option κ
+  keyOf : α → κ
+  decode_encode : ∀ k, decode (encode k) = some k
+  encode_decode : ∀ {r k}, decode r = some k → encode k = r
+  encode_keyOf : ∀ a, encode (keyOf a) = t.table.keyOf (t.toRow a)
+
+namespace KeyOf
+
+variable {α κ : Type} {t : TableOf α} (k : KeyOf t κ)
+
+def get (key : κ) : Txn (Option α) := t.get (k.encode key)
+
+def getForUpdate (key : κ) : Txn (Option α) := t.getForUpdate (k.encode key)
+
+def delete (key : κ) : Txn Bool := t.delete (k.encode key)
+
+def queryGet (key : κ) : Query (Option α) := t.query.get (k.encode key)
+
+/-- Fetch up to `limit` rows whose single-column primary key is in `keys`, in one `IN` query. -/
+def getMany [Scalar κ] (_k : KeyOf t κ) (keys : List κ) (limit : Nat := keys.length)
+    (order : Order := .asc) : Txn (List α) :=
+  t.scan { table := t.table, mem := some (0, keys.map Scalar.toValue), order, limit }
+
+/-- Read-only version of `getMany` for single-column primary keys. -/
+def queryGetMany [Scalar κ] (_k : KeyOf t κ) (keys : List κ) (limit : Nat := keys.length)
+    (order : Order := .asc) : Query (List α) :=
+  t.query.scan { table := t.table, mem := some (0, keys.map Scalar.toValue), order, limit }
+
+end KeyOf
+
+/-- Build a `KeyOf` from the key's `Columns` and extractor. -/
+def Columns.keyOf {α κ : Type} (t : TableOf α) (c : Columns κ) (keyOf : α → κ)
+    (h : ∀ a, c.write (keyOf a) = t.table.keyOf (t.toRow a)) : KeyOf t κ where
+  encode := c.write
+  decode r :=
+    match c.read r with
+    | some (k, []) => some k
+    | _ => none
+  keyOf
+  decode_encode k := by
+    have := c.read_write k []
+    simp only [List.append_nil] at this
+    simp [this]
+  encode_decode {r k} hr := by
+    split at hr
+    · rename_i k' hread
+      cases hr
+      simpa using c.write_read hread
+    · cases hr
+  encode_keyOf := h
+
+/-- A typed secondary index for `t`, generated by `lanes_data` as `table.<index>Key`. -/
+structure IndexOf {α : Type} (t : TableOf α) (κ : Type) where
+  index : Index
+  encode : κ → Row
+  decode : Row → Option κ
+  decode_encode : ∀ k, decode (encode k) = some k
+  encode_decode : ∀ {r k}, decode r = some k → encode k = r
+
+namespace IndexOf
+
+variable {α κ : Type} {t : TableOf α} (idx : IndexOf t κ)
+
+def lookup (vals : κ) (limit : Nat) : Txn (List α) :=
+  t.lookup idx.index (idx.encode vals) limit
+
+def count (vals : κ) : Txn Nat :=
+  t.count { table := t.table, index := some idx.index, eq := idx.encode vals, limit := 0 }
+
+def queryLookup (vals : κ) (limit : Nat) : Query (List α) :=
+  t.query.lookup idx.index (idx.encode vals) limit
+
+def queryCount (vals : κ) : Query Nat :=
+  t.query.count { table := t.table, index := some idx.index, eq := idx.encode vals, limit := 0 }
+
+/-- Scan rows where the first column of `idx` is in `vals`, ordered by primary key (or `orderIndex`). -/
+def scanIn {β : Type} [Scalar β] (vals : List β) (limit : Nat) (order : Order := .asc)
+    (orderIndex : Option Index := none) : Txn (List α) :=
+  match idx.index.columns.head? with
+  | some col =>
+    t.scan { table := t.table, index := orderIndex, mem := some (col, vals.map Scalar.toValue),
+             order, limit }
+  | none => .abort s!"index {idx.index.name} of {t.table.name} has no columns"
+
+/-- Read-only version of `scanIn`. -/
+def queryScanIn {β : Type} [Scalar β] (vals : List β) (limit : Nat) (order : Order := .asc)
+    (orderIndex : Option Index := none) : Query (List α) :=
+  match idx.index.columns.head? with
+  | some col =>
+    t.query.scan { table := t.table, index := orderIndex, mem := some (col, vals.map Scalar.toValue),
+                   order, limit }
+  | none => .abort s!"index {idx.index.name} of {t.table.name} has no columns"
+
+end IndexOf
+
+/-- Build an `IndexOf` from the index's `Columns`. -/
+def Columns.indexOf {α κ : Type} (t : TableOf α) (index : Index) (c : Columns κ) :
+    IndexOf t κ where
+  index
+  encode := c.write
+  decode r :=
+    match c.read r with
+    | some (k, []) => some k
+    | _ => none
+  decode_encode k := by
+    have := c.read_write k []
+    simp only [List.append_nil] at this
+    simp [this]
+  encode_decode {r k} hr := by
+    split at hr
+    · rename_i k' hread
+      cases hr
+      simpa using c.write_read hread
+    · cases hr
 
 end Lanes.Db

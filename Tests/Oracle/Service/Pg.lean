@@ -85,8 +85,9 @@ inductive Step where
   deriving DecidableEq, Repr
 
 def Out.of : (o : Op) → o.Ret → Out
-  | .get .., r => .row r
-  | .scan _, rs => .rows rs
+  | .get .., r | .getForUpdate .., r => .row r
+  | .scan _, rs | .scanCols .., rs => .rows rs
+  | .count _, n => .row (some [.int (Int64.ofNat n)])
   | .insert .., b | .update .., b | .upsert .., b | .delete .., b => .flag b
 
 def runOp (o : Op) : Txn Out := .op o fun r => .pure (Out.of o r)
@@ -265,9 +266,17 @@ def readIndex (j : Json) : Option Index := do
 
 def opJson : Op → Json
   | .get t k => Json.mkObj [("op", "get"), ("table", t.name), ("key", rowJson k)]
+  | .getForUpdate t k => Json.mkObj [("op", "getForUpdate"), ("table", t.name), ("key", rowJson k)]
   | .scan s => Json.mkObj [("op", "scan"), ("table", s.table.name),
       ("index", (s.index.map indexJson).getD .null), ("eq", rowJson s.eq),
       ("lower", boundJson s.lower), ("upper", boundJson s.upper), ("desc", s.order == .desc), ("limit", s.limit)]
+  | .count s => Json.mkObj [("op", "count"), ("table", s.table.name),
+      ("index", (s.index.map indexJson).getD .null), ("eq", rowJson s.eq),
+      ("lower", boundJson s.lower), ("upper", boundJson s.upper), ("desc", s.order == .desc), ("limit", s.limit)]
+  | .scanCols s cols => Json.mkObj [("op", "scanCols"), ("table", s.table.name),
+      ("index", (s.index.map indexJson).getD .null), ("eq", rowJson s.eq),
+      ("lower", boundJson s.lower), ("upper", boundJson s.upper), ("desc", s.order == .desc), ("limit", s.limit),
+      ("cols", .arr (cols.map fun (n : Nat) => (n : Json)).toArray)]
   | .insert t r => Json.mkObj [("op", "insert"), ("table", t.name), ("row", rowJson r)]
   | .update t r => Json.mkObj [("op", "update"), ("table", t.name), ("row", rowJson r)]
   | .upsert t r => Json.mkObj [("op", "upsert"), ("table", t.name), ("row", rowJson r)]
@@ -276,15 +285,21 @@ def opJson : Op → Json
 def readOp (j : Json) : Option Op := do
   let t ← schema.find? (·.name == (str? j "table").getD "")
   let cells := fun (name : String) => obj j name >>= readRow
-  match ← str? j "op" with
-  | "get" => return .get t (← cells "key")
-  | "scan" =>
+  let readScan : Option Scan := do
     let index ← match ← obj j "index" with
       | .null => some none
       | i => (readIndex i).map some
-    return .scan { table := t, index, eq := ← cells "eq", lower := ← obj j "lower" >>= readBound,
-                   upper := ← obj j "upper" >>= readBound,
-                   order := if ← bool? j "desc" then .desc else .asc, limit := ← nat? j "limit" }
+    return { table := t, index, eq := ← cells "eq", lower := ← obj j "lower" >>= readBound,
+             upper := ← obj j "upper" >>= readBound,
+             order := if ← bool? j "desc" then .desc else .asc, limit := ← nat? j "limit" }
+  match ← str? j "op" with
+  | "get" => return .get t (← cells "key")
+  | "getForUpdate" => return .getForUpdate t (← cells "key")
+  | "scan" => return .scan (← readScan)
+  | "count" => return .count (← readScan)
+  | "scanCols" =>
+    let cols ← (← (j.getObjVal? "cols" >>= Json.getArr?).toOption).toList.mapM (·.getNat?.toOption)
+    return .scanCols (← readScan) cols
   | "insert" => return .insert t (← cells "row")
   | "update" => return .update t (← cells "row")
   | "upsert" => return .upsert t (← cells "row")

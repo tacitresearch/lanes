@@ -57,6 +57,7 @@ def cond : Cond → String
   | .ge v => "G" ++ value v
   | .lt v => "l" ++ value v
   | .le v => "L" ++ value v
+  | .mem vs => "m" ++ ",".intercalate (vs.map value)
 
 def cond? (s : String) : Option Cond :=
   match s.toList with
@@ -65,6 +66,9 @@ def cond? (s : String) : Option Cond :=
   | 'G' :: v => .ge <$> value? (String.ofList v)
   | 'l' :: v => .lt <$> value? (String.ofList v)
   | 'L' :: v => .le <$> value? (String.ofList v)
+  | 'm' :: rest =>
+    if rest.isEmpty then some (.mem [])
+    else .mem <$> ((String.ofList rest).splitOn ",").mapM value?
   | _ => none
 
 def span : Span → String
