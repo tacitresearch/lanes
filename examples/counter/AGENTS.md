@@ -74,7 +74,8 @@ and Proofs. The ones every change here meets:
   and a cost nothing measures.
 - A transaction in a state its spec does not cover aborts (`Txn.abort`); it has no defensive
   fallback (rule 3.1).
-- List every `sorry`, `partial`, `unsafe` and axiom in `TRUSTED.md` (rule 5.5).
+- Never leave `sorry` or `admit`; list every file with `partial`, `unsafe`, `axiom`, `extern` or
+  `implemented_by` in `TRUSTED.md` with its line count (rule 5.5).
 - Code reads bare. A comment is for a *why* that a name, a type or a theorem cannot carry.
 - Run `lake build && lake test && lake exe lanes lint` before claiming a task is done.
   `lake test` exits 0 only when every check explored its whole instance and the proofs build

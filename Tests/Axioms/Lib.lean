@@ -222,6 +222,9 @@ import Lanes.Lib.Crypto.Hkdf
 /-- info: 'Lanes.Json.Fields.readObject_object' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Json.Fields.readObject_object
 
+/-- info: 'Lanes.Json.Codec.object' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Json.Codec.object
+
 /-- info: 'Lanes.Json.Codec.ofAlts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Json.Codec.ofAlts
 

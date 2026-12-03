@@ -618,8 +618,10 @@ def run_generated(args, value):
         save()
         sys.exit(1)
     end = time.monotonic() + 60 * float(value.get("--minutes", 1e9))
+    finished = True
     for name, path, i, changed, span, claims in mutants:
         if time.monotonic() > end:
+            finished = False
             break
         file = pathlib.Path(path)
         lines = file.read_text().split("\n")
@@ -629,7 +631,7 @@ def run_generated(args, value):
         save()
         print(f"{GENERATED_WORDS[how]} {name}: {word}", flush=True)
     sh(base["build"])
-    report["done"] = True
+    report["done"] = finished
     save()
     print(f"{len(report['verdicts'])} of {len(mutants)} run")
 

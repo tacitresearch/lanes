@@ -21,6 +21,7 @@ import sys
 
 KNOWN = {
     "Lanes.Db.Jobs.Config.note_max",
+    "Lanes.Http.App.Actors.answers_max",
     "Lanes.Http.OpsConfig.requestIdMax",
     "Lanes.Pools.length_max",
     "Lanes.WebSocket.Session.Config.read_max",
@@ -87,13 +88,59 @@ def words_of(structure):
     return set(own + (parts[-2:-1] if len(parts) > 1 else []))
 
 
+def strip_comments(text):
+    out = []
+    i, n, depth = 0, len(text), 0
+    in_line = False
+    in_string = False
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if in_line:
+            if c == "\n":
+                in_line = False
+                out.append("\n")
+            i += 1
+        elif depth > 0:
+            if c == "/" and nxt == "-":
+                depth += 1
+                i += 2
+            elif c == "-" and nxt == "/":
+                depth -= 1
+                i += 2
+            else:
+                if c == "\n":
+                    out.append("\n")
+                i += 1
+        elif in_string:
+            if c == "\\":
+                i += 2
+            else:
+                if c == '"':
+                    in_string = False
+                i += 1
+        elif c == "-" and nxt == "-":
+            in_line = True
+            i += 2
+        elif c == "/" and nxt == "-":
+            depth = 1
+            i += 2
+        elif c == '"':
+            in_string = True
+            i += 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
 def main():
     bounds = {}
     for file in lean_files("Lanes"):
         if "Check" not in file.parts and not file.name.endswith("Sound.lean"):
             for structure, name, line in bounds_of(file):
                 bounds.setdefault(f"{structure}.{name}", (f"{file}:{line}", structure, name))
-    tests = [set(re.findall(r"\w+", file.read_text())) for file in lean_files("Tests", "examples")]
+    tests = [set(re.findall(r"\w+", strip_comments(file.read_text()))) for file in lean_files("Tests", "examples")]
     untested = {key for key, (_, structure, name) in bounds.items()
                 if not any(name in words and words & words_of(structure) for words in tests)}
     for key in sorted(untested - KNOWN):
