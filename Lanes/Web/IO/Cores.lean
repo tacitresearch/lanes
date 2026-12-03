@@ -618,7 +618,7 @@ def step (core : Core σ up) (socket : UInt32) (line : Line) (event : Conn.Event
       front { request with arrived_ms := ← core.wall_ms.get } fun response =>
         core.todo (.answer who response)
     | .enter seq kind request =>
-      let request := OAuth.strip request
+      let request := { OAuth.strip request with arrived_ms := ← core.wall_ms.get }
       let who : Who := { socket, use, seq, kind }
       let answered ← match kind, core.config.pulled with
         | .pull _, some ask => ask request
@@ -628,7 +628,7 @@ def step (core : Core σ up) (socket : UInt32) (line : Line) (event : Conn.Event
         continue
       let wants := kind == .head && up.wants request
       -- The protocol starts as the gate answers, so an output of the same step reaches it.
-      let id ← core.enterAs { request with arrived_ms := ← core.wall_ms.get } fun id response => do
+      let id ← core.enterAs request fun id response => do
         let mut who := who
         if wants && response.status == 101 then
           core.protos.modify (·.insert id { state := up.start (← core.now_ms.get) request response, socket, use })

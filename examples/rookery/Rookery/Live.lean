@@ -72,11 +72,13 @@ def timelineLive (b : Browser) : IO Http.Response := do
   let cookie := ((← b.cookie sessionCookie).map fun c => [("cookie", s!"{sessionCookie}={c}")]).getD []
   Http.Client.fetch b.port { method := .get, path := ["timeline", "live"], headers := cookie }
 
-/-- The live stream of `token`, as `lanesLive` opens it, until it says `changed`; `watching` runs
-once the stream watches. -/
-def watchLive (port : UInt16) (token : String) (watching : Async Unit) (timeout_ms : Nat := 10000) :
-    IO (List Sse.Event) :=
-  Http.Client.events port { method := .get, path := Http.Live.streamPath, query := [("w", token)] }
+/-- The live stream of `token`, as `lanesLive` opens it, with the session's cookie, until it says
+`changed`; `watching` runs once the stream watches. -/
+def watchLive (b : Browser) (token : String) (watching : Async Unit) (timeout_ms : Nat := 10000) :
+    IO (List Sse.Event) := do
+  let cookie := ((← b.cookie sessionCookie).map fun c => [("cookie", s!"{sessionCookie}={c}")]).getD []
+  Http.Client.events b.port
+    { method := .get, path := Http.Live.streamPath, query := [("w", token)], headers := cookie }
     (fun es => es.any (·.event == some "changed")) timeout_ms
     (onEvent := fun e => if e.event == some "watching" then watching else pure ())
 
@@ -161,7 +163,11 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
   let posted ← IO.mkRef (none : Option (Http.Response × Http.Response))
   nextSecond
   let before ← timelineLive bob
-  let events ← watchLive port ((before.header? Http.Live.tokenHeader).getD "") do
+  let watchToken := (before.header? Http.Live.tokenHeader).getD ""
+  let stolen ← Http.Client.events port
+    { method := .get, path := Http.Live.streamPath, query := [("w", watchToken)] }
+    (fun es => !es.isEmpty) 5000
+  let events ← watchLive bob watchToken do
     if (← posted.get).isNone then
       let beep ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
       let retried ← api port .post "/api/post" token "{\"text\": \"beep\", \"seq\": 1}"
@@ -222,6 +228,8 @@ def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String
     ("live: bob, a bot, posts through the API with a token", beep.status == 201),
     ("live: bob's timeline on its live route shows it; once bob posts, its stream says it changed, and it shows his post",
       ids (body before) == [b, a] && events.any (·.event == some "changed") && ids (body after) == [c, b, a]),
+    ("live: another client without bob's session cannot open bob's watch stream",
+      stolen.any (·.event == some "denied")),
     ("live: a post retried with the same seq is posted once, with the same id",
       retried.status == 201 && body retried == body beep && 0 < c && ![a, b].contains c),
     ("live: ann follows bob and sees his post with hers", ids annTimeline == [c, b, a]),
