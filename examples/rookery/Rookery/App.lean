@@ -127,7 +127,9 @@ structure Config where
   maxFailures_lt : maxFailures < 2 ^ 63 := by decide
   /-- Posts a member keeps: one more is refused until it deletes one. -/
   maxPosts : Nat := 100
-  maxFollows : Nat := 100
+  maxFollows : Nat := 99
+  timelineLimit_le : maxPosts * (maxFollows + 1) ≤ Scan.limit_max := by decide
+  maxFollows_in : maxFollows + 1 ≤ Scan.in_max := by decide
   maxPerWindow : Nat := 10
   maxPerWindow_lt : maxPerWindow < 2 ^ 63 := by decide
   timelineMax : Nat := 50

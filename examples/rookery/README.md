@@ -188,7 +188,8 @@ of an account it shows, or its own session. Its tokens are signed with the site'
   oldest session is the one that began first.
 - The member count is one row of `counters`, which every sign-up reads and writes: two sign-ups
   at once conflict at `SERIALIZABLE`, and one is tried again.
-- A timeline is a scan per account followed, merged in Lean: at most `maxFollows + 1` scans.
+- A timeline fetches posts for the account and everyone it follows in one `IN` scan
+  (`IndexOf.queryScanIn`), then merges and takes `timelineMax` in Lean.
 - The live timeline marks its session unused: an open page that only watches lets its session
   end `idle_s` after its last other use.
 - The live timeline reads its session's row, so its page fetches it again when that row is
