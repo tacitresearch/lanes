@@ -8,6 +8,509 @@ and a pipe one thread gives sockets to another through.
 It moves bytes and reports readiness, and decides nothing. Declared in
 `Lanes/Lib/Net/IO/Loop.lean`; arguments are borrowed unless said.
 */
+#define LOOP_FAILED 0xFFFFFFFFu
+#define LOOP_EVENTS 256
+#define LOOP_READABLE 1
+#define LOOP_WRITABLE 2
+#define LOOP_HUNG_UP 4
+#define LOOP_ENDED 0xFFFFFFFDu
+#define LOOP_UNACCEPTED 0xFFFFFFFEu
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <lean/lean.h>
+
+typedef enum { WIN_FREE = 0, WIN_SOCKET = 1, WIN_LOOP = 2 } win_kind;
+typedef struct { uint32_t id; uint32_t gen; } win_watch;
+typedef struct {
+    win_watch *items;
+    size_t len, cap;
+} win_loop;
+typedef struct {
+    win_kind kind;
+    uint32_t gen;
+    SOCKET sock;
+    uint8_t want_write;
+    win_loop *loop;
+} win_slot;
+
+static INIT_ONCE lanes_wsa_once = INIT_ONCE_STATIC_INIT;
+static SRWLOCK lanes_table_lock = SRWLOCK_INIT;
+static SRWLOCK lanes_pipe_lock = SRWLOCK_INIT;
+static win_slot *lanes_table = NULL;
+static size_t lanes_table_cap = 0;
+
+static BOOL CALLBACK lanes_wsa_startup(PINIT_ONCE o, PVOID p, PVOID *c) {
+    (void)o; (void)p; (void)c;
+    WSADATA wsa;
+    WSAStartup(MAKEWORD(2, 2), &wsa);
+    return TRUE;
+}
+
+static void lanes_wsa_init(void) {
+    InitOnceExecuteOnce(&lanes_wsa_once, lanes_wsa_startup, NULL, NULL);
+}
+
+static int win_prepare(SOCKET s) {
+    u_long nb = 1;
+    if (ioctlsocket(s, FIONBIO, &nb) != 0) return -1;
+    int one = 1;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one);
+    return 0;
+}
+
+static struct sockaddr_in loop_address(uint32_t ipv4, uint16_t port) {
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(ipv4);
+    a.sin_port = htons(port);
+    return a;
+}
+
+static uint32_t win_alloc_slot_locked(void) {
+    for (size_t i = 1; i < lanes_table_cap; i++) {
+        if (lanes_table[i].kind == WIN_FREE) return (uint32_t)i;
+    }
+    size_t next = lanes_table_cap ? lanes_table_cap * 2 : 256;
+    if (next > (1u << 20)) return LOOP_FAILED;
+    win_slot *grown = realloc(lanes_table, next * sizeof *grown);
+    if (!grown) return LOOP_FAILED;
+    size_t start = lanes_table_cap ? lanes_table_cap : 1;
+    memset(grown + lanes_table_cap, 0, (next - lanes_table_cap) * sizeof *grown);
+    lanes_table = grown;
+    lanes_table_cap = next;
+    return (uint32_t)start;
+}
+
+static uint32_t win_alloc_socket(SOCKET s, uint8_t want_write) {
+    AcquireSRWLockExclusive(&lanes_table_lock);
+    uint32_t id = win_alloc_slot_locked();
+    if (id != LOOP_FAILED) {
+        lanes_table[id].kind = WIN_SOCKET;
+        lanes_table[id].sock = s;
+        lanes_table[id].want_write = want_write;
+        lanes_table[id].loop = NULL;
+    }
+    ReleaseSRWLockExclusive(&lanes_table_lock);
+    return id;
+}
+
+static SOCKET win_get_sock(uint32_t id) {
+    SOCKET s = INVALID_SOCKET;
+    AcquireSRWLockShared(&lanes_table_lock);
+    if (id < lanes_table_cap && lanes_table[id].kind == WIN_SOCKET) s = lanes_table[id].sock;
+    ReleaseSRWLockShared(&lanes_table_lock);
+    return s;
+}
+
+static void win_set_want_write(uint32_t id, uint8_t v) {
+    AcquireSRWLockExclusive(&lanes_table_lock);
+    if (id < lanes_table_cap && lanes_table[id].kind == WIN_SOCKET) lanes_table[id].want_write = v;
+    ReleaseSRWLockExclusive(&lanes_table_lock);
+}
+
+LEAN_EXPORT uint32_t lanes_loop_new(void) {
+    lanes_wsa_init();
+    win_loop *lp = calloc(1, sizeof *lp);
+    if (!lp) return LOOP_FAILED;
+    AcquireSRWLockExclusive(&lanes_table_lock);
+    uint32_t id = win_alloc_slot_locked();
+    if (id != LOOP_FAILED) {
+        lanes_table[id].kind = WIN_LOOP;
+        lanes_table[id].sock = INVALID_SOCKET;
+        lanes_table[id].want_write = 0;
+        lanes_table[id].loop = lp;
+    }
+    ReleaseSRWLockExclusive(&lanes_table_lock);
+    if (id == LOOP_FAILED) free(lp);
+    return id;
+}
+
+LEAN_EXPORT uint32_t lanes_loop_cpus(void) {
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return si.dwNumberOfProcessors > 0 ? (uint32_t)si.dwNumberOfProcessors : 1;
+}
+
+LEAN_EXPORT lean_obj_res lanes_loop_files(void) {
+    return lean_box(0);
+}
+
+LEAN_EXPORT uint8_t lanes_loop_pin(uint32_t index) {
+    DWORD_PTR proc_mask = 0, sys_mask = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) || proc_mask == 0)
+        return 0;
+    uint32_t count = 0;
+    for (int bit = 0; bit < (int)(sizeof(DWORD_PTR) * 8); bit++) {
+        if (proc_mask & ((DWORD_PTR)1 << bit)) count++;
+    }
+    if (count == 0) return 0;
+    uint32_t want = index % count;
+    for (int bit = 0; bit < (int)(sizeof(DWORD_PTR) * 8); bit++) {
+        DWORD_PTR mask = (DWORD_PTR)1 << bit;
+        if (!(proc_mask & mask)) continue;
+        if (want-- == 0) return SetThreadAffinityMask(GetCurrentThread(), mask) != 0;
+    }
+    return 0;
+}
+
+LEAN_EXPORT uint32_t lanes_loop_listen(uint32_t ipv4, uint16_t port, uint32_t backlog) {
+    lanes_wsa_init();
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return LOOP_FAILED;
+    int one = 1;
+    struct sockaddr_in a = loop_address(ipv4, port);
+    if (setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one) != 0
+        || bind(s, (struct sockaddr *)&a, sizeof a) != 0
+        || listen(s, (int)backlog) != 0
+        || win_prepare(s) != 0) {
+        closesocket(s);
+        return LOOP_FAILED;
+    }
+    uint32_t id = win_alloc_socket(s, 0);
+    if (id == LOOP_FAILED) closesocket(s);
+    return id;
+}
+
+LEAN_EXPORT uint16_t lanes_loop_port(uint32_t id) {
+    SOCKET s = win_get_sock(id);
+    if (s == INVALID_SOCKET) return 0;
+    struct sockaddr_in a;
+    int size = sizeof a;
+    if (getsockname(s, (struct sockaddr *)&a, &size) != 0) return 0;
+    return ntohs(a.sin_port);
+}
+
+LEAN_EXPORT lean_obj_res lanes_loop_peer(uint32_t id) {
+    SOCKET s = win_get_sock(id);
+    struct sockaddr_storage a;
+    int size = sizeof a;
+    const void *from = NULL;
+    size_t n = 0;
+    if (s != INVALID_SOCKET && getpeername(s, (struct sockaddr *)&a, &size) == 0) {
+        if (a.ss_family == AF_INET) { from = &((struct sockaddr_in *)&a)->sin_addr; n = 4; }
+        else if (a.ss_family == AF_INET6) { from = &((struct sockaddr_in6 *)&a)->sin6_addr; n = 16; }
+    }
+    lean_object *out = lean_alloc_sarray(1, n, n);
+    if (n) memcpy(lean_sarray_cptr(out), from, n);
+    return out;
+}
+
+LEAN_EXPORT uint32_t lanes_loop_accept(uint32_t listener) {
+    SOCKET ls = win_get_sock(listener);
+    if (ls == INVALID_SOCKET) return LOOP_UNACCEPTED;
+    for (int tries = 0; tries < 16; tries++) {
+        SOCKET s = accept(ls, NULL, NULL);
+        if (s != INVALID_SOCKET) {
+            if (win_prepare(s) == 0) {
+                uint32_t id = win_alloc_socket(s, 0);
+                if (id != LOOP_FAILED) return id;
+            }
+            closesocket(s);
+            continue;
+        }
+        int err = WSAGetLastError();
+        if (err == WSAEINTR || err == WSAECONNRESET) continue;
+        return err == WSAEWOULDBLOCK ? LOOP_FAILED : LOOP_UNACCEPTED;
+    }
+    return LOOP_UNACCEPTED;
+}
+
+LEAN_EXPORT lean_obj_res lanes_loop_close(uint32_t id);
+
+/* A connected loopback TCP socket pair acting as a non-blocking pipe. */
+LEAN_EXPORT uint64_t lanes_loop_pipe(void) {
+    lanes_wsa_init();
+    SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (ls == INVALID_SOCKET) return UINT64_MAX;
+    struct sockaddr_in a = loop_address(0x7F000001u, 0);
+    int len = sizeof a;
+    if (bind(ls, (struct sockaddr *)&a, sizeof a) != 0
+        || listen(ls, 1) != 0
+        || getsockname(ls, (struct sockaddr *)&a, &len) != 0) {
+        closesocket(ls);
+        return UINT64_MAX;
+    }
+    SOCKET w = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (w == INVALID_SOCKET || connect(w, (struct sockaddr *)&a, sizeof a) != 0) {
+        if (w != INVALID_SOCKET) closesocket(w);
+        closesocket(ls);
+        return UINT64_MAX;
+    }
+    SOCKET r = accept(ls, NULL, NULL);
+    closesocket(ls);
+    if (r == INVALID_SOCKET || win_prepare(r) != 0 || win_prepare(w) != 0) {
+        if (r != INVALID_SOCKET) closesocket(r);
+        closesocket(w);
+        return UINT64_MAX;
+    }
+    uint32_t rid = win_alloc_socket(r, 0);
+    uint32_t wid = win_alloc_socket(w, 0);
+    if (rid == LOOP_FAILED || wid == LOOP_FAILED) {
+        if (rid != LOOP_FAILED) lanes_loop_close(rid); else closesocket(r);
+        if (wid != LOOP_FAILED) lanes_loop_close(wid); else closesocket(w);
+        return UINT64_MAX;
+    }
+    return ((uint64_t)wid << 32) | (uint64_t)rid;
+}
+
+LEAN_EXPORT uint8_t lanes_loop_give(uint32_t pipe, uint32_t socket_id) {
+    SOCKET s = win_get_sock(pipe);
+    if (s == INVALID_SOCKET) return 0;
+    AcquireSRWLockExclusive(&lanes_pipe_lock);
+    int n = send(s, (const char *)&socket_id, (int)sizeof socket_id, 0);
+    ReleaseSRWLockExclusive(&lanes_pipe_lock);
+    return n == (int)sizeof socket_id;
+}
+
+LEAN_EXPORT uint32_t lanes_loop_receive(uint32_t pipe) {
+    SOCKET s = win_get_sock(pipe);
+    if (s == INVALID_SOCKET) return LOOP_FAILED;
+    uint32_t val = 0;
+    int peek = recv(s, (char *)&val, (int)sizeof val, MSG_PEEK);
+    if (peek == 0) return LOOP_ENDED;
+    if (peek < (int)sizeof val) return LOOP_FAILED;
+    int n = recv(s, (char *)&val, (int)sizeof val, 0);
+    return n == (int)sizeof val ? val : LOOP_FAILED;
+}
+
+LEAN_EXPORT uint32_t lanes_loop_connect(b_lean_obj_arg address, uint16_t port) {
+    lanes_wsa_init();
+    struct sockaddr_storage to;
+    int size;
+    memset(&to, 0, sizeof to);
+    if (lean_sarray_size(address) == 4) {
+        struct sockaddr_in *a = (struct sockaddr_in *)&to;
+        a->sin_family = AF_INET;
+        memcpy(&a->sin_addr, lean_sarray_cptr(address), 4);
+        a->sin_port = htons(port);
+        size = sizeof *a;
+    } else if (lean_sarray_size(address) == 16) {
+        struct sockaddr_in6 *a = (struct sockaddr_in6 *)&to;
+        a->sin6_family = AF_INET6;
+        memcpy(&a->sin6_addr, lean_sarray_cptr(address), 16);
+        a->sin6_port = htons(port);
+        size = sizeof *a;
+    } else return LOOP_FAILED;
+    SOCKET s = socket(to.ss_family, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return LOOP_FAILED;
+    if (win_prepare(s) != 0) { closesocket(s); return LOOP_FAILED; }
+    int r = connect(s, (struct sockaddr *)&to, size);
+    if (r != 0) {
+        int err = WSAGetLastError();
+        if (err != WSAEWOULDBLOCK && err != WSAEINPROGRESS && err != WSAEISCONN) {
+            closesocket(s);
+            return LOOP_FAILED;
+        }
+    }
+    uint32_t id = win_alloc_socket(s, 1);
+    if (id == LOOP_FAILED) closesocket(s);
+    return id;
+}
+
+LEAN_EXPORT uint8_t lanes_loop_add(uint32_t loop, uint32_t fd) {
+    AcquireSRWLockExclusive(&lanes_table_lock);
+    uint8_t ok = 0;
+    if (loop < lanes_table_cap && lanes_table[loop].kind == WIN_LOOP
+        && fd < lanes_table_cap && lanes_table[fd].kind == WIN_SOCKET) {
+        win_loop *lp = lanes_table[loop].loop;
+        uint32_t gen = lanes_table[fd].gen;
+        for (size_t i = 0; i < lp->len; i++) {
+            if (lp->items[i].id == fd) {
+                lp->items[i].gen = gen;
+                ok = 1;
+                break;
+            }
+        }
+        if (!ok) {
+            if (lp->len == lp->cap) {
+                size_t next = lp->cap ? lp->cap * 2 : 64;
+                win_watch *grown = realloc(lp->items, next * sizeof *grown);
+                if (grown) { lp->items = grown; lp->cap = next; }
+            }
+            if (lp->len < lp->cap) {
+                lp->items[lp->len].id = fd;
+                lp->items[lp->len].gen = gen;
+                lp->len++;
+                ok = 1;
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&lanes_table_lock);
+    return ok;
+}
+
+LEAN_EXPORT lean_obj_res lanes_loop_shutdown(uint32_t id) {
+    SOCKET s = win_get_sock(id);
+    if (s != INVALID_SOCKET) shutdown(s, SD_SEND);
+    return lean_box(0);
+}
+
+LEAN_EXPORT lean_obj_res lanes_loop_close(uint32_t id) {
+    SOCKET s = INVALID_SOCKET;
+    win_loop *lp = NULL;
+    AcquireSRWLockExclusive(&lanes_table_lock);
+    if (id < lanes_table_cap) {
+        if (lanes_table[id].kind == WIN_SOCKET) {
+            s = lanes_table[id].sock;
+            lanes_table[id].kind = WIN_FREE;
+            lanes_table[id].sock = INVALID_SOCKET;
+            lanes_table[id].gen++;
+        } else if (lanes_table[id].kind == WIN_LOOP) {
+            lp = lanes_table[id].loop;
+            lanes_table[id].kind = WIN_FREE;
+            lanes_table[id].loop = NULL;
+            lanes_table[id].gen++;
+        }
+    }
+    ReleaseSRWLockExclusive(&lanes_table_lock);
+    if (s != INVALID_SOCKET) closesocket(s);
+    if (lp) { free(lp->items); free(lp); }
+    return lean_box(0);
+}
+
+LEAN_EXPORT lean_obj_res lanes_loop_wait(uint32_t loop, lean_obj_arg events, uint32_t timeout_ms) {
+    if (!lean_is_exclusive(events) || lean_sarray_capacity(events) < 8 * LOOP_EVENTS) {
+        lean_dec(events);
+        events = lean_alloc_sarray(1, 0, 8 * LOOP_EVENTS);
+    }
+    WSAPOLLFD stack_pfds[256];
+    uint32_t stack_ids[256], stack_gens[256];
+    uint8_t stack_ww[256];
+    WSAPOLLFD *pfds = stack_pfds;
+    uint32_t *ids = stack_ids, *gens = stack_gens;
+    uint8_t *ww = stack_ww;
+    size_t count = 0;
+
+    AcquireSRWLockExclusive(&lanes_table_lock);
+    if (loop < lanes_table_cap && lanes_table[loop].kind == WIN_LOOP) {
+        win_loop *lp = lanes_table[loop].loop;
+        if (lp->len > 256) {
+            pfds = malloc(lp->len * sizeof *pfds);
+            ids = malloc(lp->len * sizeof *ids);
+            gens = malloc(lp->len * sizeof *gens);
+            ww = malloc(lp->len * sizeof *ww);
+        }
+        if (pfds && ids && gens && ww) {
+            size_t i = 0;
+            while (i < lp->len) {
+                uint32_t id = lp->items[i].id;
+                uint32_t gen = lp->items[i].gen;
+                if (id >= lanes_table_cap || lanes_table[id].kind != WIN_SOCKET
+                    || lanes_table[id].gen != gen) {
+                    lp->items[i] = lp->items[--lp->len];
+                    continue;
+                }
+                pfds[count].fd = lanes_table[id].sock;
+                pfds[count].events = POLLRDNORM | (lanes_table[id].want_write ? POLLWRNORM : 0);
+                pfds[count].revents = 0;
+                ids[count] = id;
+                gens[count] = gen;
+                ww[count] = lanes_table[id].want_write;
+                count++;
+                i++;
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&lanes_table_lock);
+
+    size_t written = 0;
+    if (count == 0) {
+        if (timeout_ms > 0) Sleep(timeout_ms);
+    } else {
+        int wait_ms = timeout_ms > 2147483647u ? 2147483647 : (int)timeout_ms;
+        int n = WSAPoll(pfds, (ULONG)count, wait_ms);
+        if (n > 0) {
+            uint8_t *out = lean_sarray_cptr(events);
+            AcquireSRWLockExclusive(&lanes_table_lock);
+            for (size_t i = 0; i < count && written < LOOP_EVENTS; i++) {
+                SHORT rev = pfds[i].revents;
+                if (rev == 0) continue;
+                uint64_t flags = 0;
+                if (rev & (POLLIN | POLLRDNORM)) flags |= LOOP_READABLE;
+                if (rev & (POLLOUT | POLLWRNORM)) {
+                    flags |= LOOP_WRITABLE;
+                    if (ids[i] < lanes_table_cap && lanes_table[ids[i]].kind == WIN_SOCKET
+                        && lanes_table[ids[i]].gen == gens[i])
+                        lanes_table[ids[i]].want_write = 0;
+                }
+                if (rev & (POLLHUP | POLLERR | POLLNVAL)) {
+                    flags |= LOOP_READABLE | LOOP_HUNG_UP;
+                    if (ww[i]) {
+                        flags |= LOOP_WRITABLE;
+                        if (ids[i] < lanes_table_cap && lanes_table[ids[i]].kind == WIN_SOCKET
+                            && lanes_table[ids[i]].gen == gens[i])
+                            lanes_table[ids[i]].want_write = 0;
+                    }
+                }
+                if (flags == 0) continue;
+                uint64_t val = ((uint64_t)ids[i] << 8) | flags;
+                memcpy(out + 8 * written, &val, sizeof val);
+                written++;
+            }
+            ReleaseSRWLockExclusive(&lanes_table_lock);
+        }
+    }
+    if (pfds != stack_pfds) { free(pfds); free(ids); free(gens); free(ww); }
+    lean_sarray_set_size(events, 8 * written);
+    return events;
+}
+
+LEAN_EXPORT uint64_t lanes_loop_event(b_lean_obj_arg events, size_t index) {
+    size_t size = lean_sarray_size(events);
+    if (index >= size / 8) return 0;
+    uint64_t e;
+    memcpy(&e, lean_sarray_cptr(events) + 8 * index, sizeof e);
+    return e;
+}
+
+static _Thread_local uint8_t loop_buffer[65536];
+
+LEAN_EXPORT lean_obj_res lanes_loop_read(uint32_t id, size_t max) {
+    SOCKET s = win_get_sock(id);
+    if (s == INVALID_SOCKET) return lean_box(3);
+    if (max > sizeof loop_buffer) max = sizeof loop_buffer;
+    int n = recv(s, (char *)loop_buffer, (int)max, 0);
+    if (n > 0) {
+        lean_object *bytes = lean_alloc_sarray(1, (size_t)n, (size_t)n);
+        memcpy(lean_sarray_cptr(bytes), loop_buffer, (size_t)n);
+        lean_object *r = lean_alloc_ctor(0, 1, 0);
+        lean_ctor_set(r, 0, bytes);
+        return r;
+    }
+    if (n < 0) return lean_box(WSAGetLastError() == WSAEWOULDBLOCK ? 1 : 3);
+    return lean_box(2);
+}
+
+LEAN_EXPORT uint64_t lanes_loop_write(uint32_t id, b_lean_obj_arg bytes, size_t from) {
+    SOCKET s = win_get_sock(id);
+    if (s == INVALID_SOCKET) return UINT64_MAX;
+    size_t size = lean_sarray_size(bytes);
+    if (from >= size) return 0;
+    size_t rem = size - from;
+    int chunk = rem > INT_MAX ? INT_MAX : (int)rem;
+    int n = send(s, (const char *)(lean_sarray_cptr(bytes) + from), chunk, 0);
+    if (n >= 0) {
+        if ((size_t)n < rem) win_set_want_write(id, 1);
+        return (uint64_t)n;
+    }
+    if (WSAGetLastError() == WSAEWOULDBLOCK) {
+        win_set_want_write(id, 1);
+        return 0;
+    }
+    return UINT64_MAX;
+}
+
+#else
+
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -27,13 +530,6 @@ It moves bytes and reports readiness, and decides nothing. Declared in
 #include <sys/event.h>
 #endif
 
-#define LOOP_FAILED 0xFFFFFFFFu
-#define LOOP_EVENTS 256
-#define LOOP_READABLE 1
-#define LOOP_WRITABLE 2
-#define LOOP_HUNG_UP 4
-#define LOOP_ENDED 0xFFFFFFFDu
-#define LOOP_UNACCEPTED 0xFFFFFFFEu
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
@@ -360,3 +856,5 @@ LEAN_EXPORT uint64_t lanes_loop_write(uint32_t fd, b_lean_obj_arg bytes, size_t 
     if (n >= 0) return (uint64_t)n;
     return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : UINT64_MAX;
 }
+
+#endif

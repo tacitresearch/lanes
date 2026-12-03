@@ -120,6 +120,7 @@ def Env.io : Env IO where
   file path := do try return some (← IO.FS.readFile path) catch _ => return none
   mode path := do
     let some info ← (try some <$> System.FilePath.metadata path catch _ => pure none) | return none
+    if System.Platform.isWindows then return some (if info.type == .file then 0o100600 else 0o777)
     if let some m ← statMode path then return some m
     return some (if info.type == .file then 0o100777 else 0o777)
 

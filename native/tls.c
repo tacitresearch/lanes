@@ -17,9 +17,15 @@ without headers; the functions below are declared as OpenSSL 3 and 4 declare the
 (`scripts/tls-declarations.py` checks it), from the part of its API LibreSSL and AWS-LC share.
 */
 #include <limits.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <wincrypt.h>
+#else
+#include <pthread.h>
+#endif
 #include <lean/lean.h>
 
 typedef struct ssl_st SSL;
@@ -28,6 +34,7 @@ typedef struct ssl_method_st SSL_METHOD;
 typedef struct bio_st BIO;
 typedef struct bio_method_st BIO_METHOD;
 typedef struct X509_VERIFY_PARAM_st X509_VERIFY_PARAM;
+typedef struct x509_store_st X509_STORE;
 typedef struct x509_store_ctx_st X509_STORE_CTX;
 typedef struct x509_st X509;
 const SSL_METHOD *TLS_client_method(void);
@@ -36,6 +43,7 @@ SSL_CTX *SSL_CTX_new(const SSL_METHOD *method);
 void SSL_CTX_free(SSL_CTX *ctx);
 long SSL_CTX_ctrl(SSL_CTX *ctx, int cmd, long larg, void *parg);
 int SSL_CTX_load_verify_locations(SSL_CTX *ctx, const char *file, const char *dir);
+X509_STORE *SSL_CTX_get_cert_store(const SSL_CTX *ctx);
 typedef int pem_password_cb(char *buf, int size, int rwflag, void *userdata);
 void SSL_CTX_set_default_passwd_cb(SSL_CTX *ctx, pem_password_cb *cb);
 int SSL_CTX_use_certificate_chain_file(SSL_CTX *ctx, const char *file);
@@ -77,6 +85,8 @@ const char *X509_verify_cert_error_string(long code);
 int SSL_set_alpn_protos(SSL *ssl, const unsigned char *protos, unsigned int size);
 void SSL_get0_alpn_selected(const SSL *ssl, const unsigned char **data, unsigned int *size);
 X509 *SSL_get1_peer_certificate(const SSL *ssl);
+X509 *d2i_X509(X509 **px, const unsigned char **in, long len);
+int X509_STORE_add_cert(X509_STORE *ctx, X509 *x);
 int i2d_X509(const X509 *cert, unsigned char **out);
 void X509_free(X509 *cert);
 unsigned long ERR_get_error(void);
@@ -92,7 +102,6 @@ enum {
 
 static lean_external_class *lanes_tls_class;
 static lean_external_class *lanes_tls_identity_class;
-static pthread_once_t lanes_tls_once = PTHREAD_ONCE_INIT;
 
 static void lanes_tls_free(void *ssl) { SSL_free(ssl); }
 
@@ -104,6 +113,43 @@ static void lanes_tls_register(void) {
     lanes_tls_class = lean_register_external_class(lanes_tls_free, lanes_tls_each);
     lanes_tls_identity_class = lean_register_external_class(lanes_tls_identity_free, lanes_tls_each);
 }
+
+#ifdef _WIN32
+static INIT_ONCE lanes_tls_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK lanes_tls_register_win(PINIT_ONCE o, PVOID p, PVOID *c) {
+    (void)o; (void)p; (void)c;
+    lanes_tls_register();
+    return TRUE;
+}
+static void lanes_tls_init_once(void) {
+    InitOnceExecuteOnce(&lanes_tls_once, lanes_tls_register_win, NULL, NULL);
+}
+
+static int lanes_tls_load_windows_roots(SSL_CTX *ctx) {
+    X509_STORE *store = SSL_CTX_get_cert_store(ctx);
+    if (!store) return 0;
+    HCERTSTORE sys = CertOpenSystemStoreA(0, "ROOT");
+    if (!sys) return 0;
+    PCCERT_CONTEXT cert = NULL;
+    int loaded = 0;
+    while ((cert = CertEnumCertificatesInStore(sys, cert)) != NULL) {
+        const unsigned char *p = cert->pbCertEncoded;
+        X509 *x = d2i_X509(NULL, &p, (long)cert->cbCertEncoded);
+        if (x) {
+            if (X509_STORE_add_cert(store, x) == 1) loaded++;
+            else ERR_clear_error();
+            X509_free(x);
+        }
+    }
+    CertCloseStore(sys, 0);
+    return loaded > 0;
+}
+#else
+static pthread_once_t lanes_tls_once = PTHREAD_ONCE_INIT;
+static void lanes_tls_init_once(void) {
+    pthread_once(&lanes_tls_once, lanes_tls_register);
+}
+#endif
 
 /* OpenSSL's reason, and why the certificate was refused if it was. */
 static lean_obj_res lanes_tls_error(SSL *ssl, const char *what) {
@@ -119,13 +165,23 @@ static lean_obj_res lanes_tls_error(SSL *ssl, const char *what) {
 
 static lean_obj_res lanes_tls_unit(void) { return lean_io_result_mk_ok(lean_box(0)); }
 
-/* The certificates of the PEM file `trust`, read once, for client sessions to chain to. */
+/* The certificates of the PEM file `trust` (or Windows' ROOT store when `trust` is empty on
+   Windows), read once, for client sessions to chain to. */
 LEAN_EXPORT lean_obj_res lanes_tls_trusted(b_lean_obj_arg trust) {
-    pthread_once(&lanes_tls_once, lanes_tls_register);
+    lanes_tls_init_once();
     ERR_clear_error();
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-    if (!ctx || !SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL)
-        || SSL_CTX_load_verify_locations(ctx, lean_string_cstr(trust), NULL) != 1) {
+    const char *path = lean_string_cstr(trust);
+    int loaded = 0;
+    if (ctx && SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION, TLS1_2_VERSION, NULL)) {
+#ifdef _WIN32
+        loaded = path[0] == '\0' ? lanes_tls_load_windows_roots(ctx)
+                                 : SSL_CTX_load_verify_locations(ctx, path, NULL) == 1;
+#else
+        loaded = SSL_CTX_load_verify_locations(ctx, path, NULL) == 1;
+#endif
+    }
+    if (!loaded) {
         if (ctx) SSL_CTX_free(ctx);
         return lanes_tls_error(NULL, "trust store");
     }
@@ -190,7 +246,7 @@ static int lanes_tls_select(SSL *ssl, const unsigned char **out, unsigned char *
    offered with ECDHE and AES-GCM or ChaCha20-Poly1305 only; TLS 1.3 with OpenSSL's suites,
    which are all AEAD. */
 LEAN_EXPORT lean_obj_res lanes_tls_identity(b_lean_obj_arg chain, b_lean_obj_arg key) {
-    pthread_once(&lanes_tls_once, lanes_tls_register);
+    lanes_tls_init_once();
     ERR_clear_error();
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
     if (ctx) SSL_CTX_set_default_passwd_cb(ctx, lanes_tls_no_password);

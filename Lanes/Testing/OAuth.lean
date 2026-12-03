@@ -258,8 +258,11 @@ directory of its own that `stop` removes, and issues ID tokens. -/
 def Fake.start (oidc : Bool := true) (clientId : String := "app")
     (clientSecret : String := "s3cret") (issuer : String := "https://id.example") : Async Fake := do
   let keys ← if oidc && (← hasOpenssl) then do
-      let dir : System.FilePath :=
-        s!"{(← IO.getEnv "TMPDIR").getD "/tmp"}/lanes-provider-{← IO.monoNanosNow}"
+      let tmp := match (← IO.getEnv "TMPDIR").filter (!·.isEmpty),
+          (← IO.getEnv "TEMP").filter (!·.isEmpty), (← IO.getEnv "TMP").filter (!·.isEmpty) with
+        | some d, _, _ | none, some d, _ | none, none, some d => d
+        | none, none, none => "/tmp"
+      let dir : System.FilePath := System.FilePath.mk tmp / s!"lanes-provider-{← IO.monoNanosNow}"
       IO.FS.createDirAll dir
       makeKeys dir
       pure (some dir)

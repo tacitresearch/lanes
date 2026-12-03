@@ -350,12 +350,40 @@ jobs:
           # With no database to reach it says so and refuses to start.
           if PGHOST=127.0.0.1 PGPORT=1 PGUSER=nobody .lake/build/bin/demo-app 8090; then exit 1; fi
 
+  # What a user on Windows does: native build (WSAPoll + Win32 primitives), pure tests, and a live
+  # HTTP/SSE example on GitHub's runner. Not in the merge queue: each pull request and push to main run it.
+  windows:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: lean
+        uses: ./.github/actions/lean
+      - name: Build
+        run: lake build --wfail
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .lake/build
+          key: ${{ steps.lean.outputs.build-key }}
+      - name: Pure tests
+        run: lake test -- pure
+      - name: Live HTTP and SSE example on WSAPoll
+        run: |
+          cd examples/chat
+          lake build --wfail
+          lake test
+
   # The one check branch protection requires. A job that is skipped counts as passed there, so
   # this job always runs. It fails unless `changes` and `compile` succeeded and every other job
   # succeeded or was skipped: skipped because only documentation changed, since a job whose
   # needs failed is skipped too, but then a job it needs has failed.
   build:
-    needs: [runner, changes, compile, check, oracle, test, app, examples, rookery, macos]
+    needs: [runner, changes, compile, check, oracle, test, app, examples, rookery, macos, windows]
     if: always()
     runs-on: ubuntu-latest
     steps:

@@ -31,8 +31,11 @@ export Lanes.Testing (waitFor)
 
 /-- A path for a scratch file or directory no other test uses. -/
 def scratch (name : String) : IO System.FilePath := do
-  let dir := (← IO.getEnv "TMPDIR").getD "/tmp"
-  return s!"{dir}/lanes-{name}-{← IO.monoNanosNow}"
+  let dir := match (← IO.getEnv "TMPDIR").filter (!·.isEmpty),
+      (← IO.getEnv "TEMP").filter (!·.isEmpty), (← IO.getEnv "TMP").filter (!·.isEmpty) with
+    | some d, _, _ | none, some d, _ | none, none, some d => d
+    | none, none, none => "/tmp"
+  return System.FilePath.mk dir / s!"lanes-{name}-{← IO.monoNanosNow}"
 
 /-- Wait for a child's exit, for at most `ms`; kill it if it has not. -/
 def exitWithin {cfg : IO.Process.StdioConfig} (child : IO.Process.Child cfg) (ms : Nat) :

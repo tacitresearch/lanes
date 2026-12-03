@@ -19,37 +19,41 @@ package lanes where
   -- No remote cache yet (#98). It goes here: `downloadCacheService := "<name>"`, with a
   -- `cache_service <name> := …` declared below the package.
 
+private def cFlags : Array String :=
+  if System.Platform.isWindows then #["-O2", "-DNDEBUG", "-Wall"]
+  else #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+
 /-- `native/lanes.c`: SHA-256, HMAC, a comparison and Argon2id from the OpenSSL that `native/tls.c`
 uses, declared in the same way, and a timed wait. -/
 target native pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "lanes.c")
   buildO (pkg.buildDir / "native" / "lanes.o") src
-    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+    #["-I", (← getLeanIncludeDir).toString] cFlags
 
 /-- `native/tls.c`, which declares the OpenSSL functions it calls itself: they come from the
 OpenSSL that Lean's toolchain ships and links into every executable, which has no headers. -/
 target tls pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "tls.c")
   buildO (pkg.buildDir / "native" / "tls.o") src
-    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+    #["-I", (← getLeanIncludeDir).toString] cFlags
 
 /-- `native/verify.c`, a signature checked by the same OpenSSL, declared in the same way. -/
 target verify pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "verify.c")
   buildO (pkg.buildDir / "native" / "verify.o") src
-    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+    #["-I", (← getLeanIncludeDir).toString] cFlags
 
 /-- `native/loop.c`: non-blocking sockets and their readiness, for the loop a core runs. -/
 target loop pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "loop.c")
   buildO (pkg.buildDir / "native" / "loop.o") src
-    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+    #["-I", (← getLeanIncludeDir).toString] cFlags
 
 /-- `native/aead.c`, AES-256-GCM and ChaCha20-Poly1305 from the same OpenSSL, declared in the same way. -/
 target aead pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "aead.c")
   buildO (pkg.buildDir / "native" / "aead.o") src
-    #["-I", (← getLeanIncludeDir).toString] #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+    #["-I", (← getLeanIncludeDir).toString] cFlags
 
 @[default_target]
 lean_lib Lanes where
@@ -62,6 +66,7 @@ lean_lib Lanes where
     `Lanes.Lib.Encoding.Base32,
     `Lanes.Lib.Crypto.Hkdf]
   moreLinkObjs := #[native, tls, verify, loop]
+  moreLinkArgs := if System.Platform.isWindows then #["-lws2_32", "-lcrypt32"] else #[]
 
 /-- Authenticated encryption (`native/aead.c`), linked only when `Lanes.Lib.Crypto.Aead` is imported. -/
 @[default_target]
@@ -102,10 +107,11 @@ extension loading and no float in what Lanes declares. `SQLITE_DISABLE_LFS` keep
 symbols of the glibc Lean links against; `off_t` is 64 bits on every 64-bit system. -/
 target sqliteAmalgamation pkg : FilePath := do
   let src ← inputTextFile (pkg.dir / "native" / "sqlite" / "sqlite3.c")
-  buildO (pkg.buildDir / "native" / "sqlite3.o") src #[]
-    #["-O2", "-fPIC", "-DNDEBUG", "-DSQLITE_THREADSAFE=1", "-DSQLITE_OMIT_LOAD_EXTENSION",
-      "-DSQLITE_DQS=0", "-DSQLITE_DEFAULT_MEMSTATUS=0", "-DSQLITE_OMIT_DEPRECATED",
-      "-DSQLITE_OMIT_SHARED_CACHE", "-DSQLITE_LIKE_DOESNT_MATCH_BLOBS", "-DSQLITE_DISABLE_LFS"]
+  let base := #["-O2", "-DNDEBUG", "-DSQLITE_THREADSAFE=1", "-DSQLITE_OMIT_LOAD_EXTENSION",
+    "-DSQLITE_DQS=0", "-DSQLITE_DEFAULT_MEMSTATUS=0", "-DSQLITE_OMIT_DEPRECATED",
+    "-DSQLITE_OMIT_SHARED_CACHE", "-DSQLITE_LIKE_DOESNT_MATCH_BLOBS"]
+  let flags := if System.Platform.isWindows then base else base ++ #["-fPIC", "-DSQLITE_DISABLE_LFS"]
+  buildO (pkg.buildDir / "native" / "sqlite3.o") src #[] flags
 
 /-- `native/sqlite.c`, the binding of `Lanes/Services/Sqlite/IO/Binding.lean`. -/
 target sqliteBinding pkg : FilePath := do
@@ -113,7 +119,7 @@ target sqliteBinding pkg : FilePath := do
   let header ← inputTextFile (pkg.dir / "native" / "sqlite" / "sqlite3.h")
   buildO (pkg.buildDir / "native" / "sqlite.o") (src.zipWith (fun c _ => c) header)
     #["-I", (← getLeanIncludeDir).toString, "-I", (pkg.dir / "native" / "sqlite").toString]
-    #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
+    cFlags
 
 /-- The SQLite service, a library of its own so that only a program that imports a module of
 `Lanes.Services.Sqlite` builds and links SQLite. -/

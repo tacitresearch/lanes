@@ -11,13 +11,17 @@ answer means; here nothing is chosen but where a reply stops: past `rows_max` ro
 */
 #include <stdint.h>
 #include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <pthread.h>
+#endif
 #include <lean/lean.h>
 #include "sqlite3.h"
 
 static lean_external_class *lanes_sqlite_conn_class;
 static lean_external_class *lanes_sqlite_stmt_class;
-static pthread_once_t lanes_sqlite_once = PTHREAD_ONCE_INIT;
 
 /* A connection with statements not yet finalized is closed when the last of them is. */
 static void lanes_sqlite_conn_free(void *db) { sqlite3_close_v2(db); }
@@ -30,6 +34,23 @@ static void lanes_sqlite_register(void) {
     lanes_sqlite_conn_class = lean_register_external_class(lanes_sqlite_conn_free, lanes_sqlite_each);
     lanes_sqlite_stmt_class = lean_register_external_class(lanes_sqlite_stmt_free, lanes_sqlite_each);
 }
+
+#ifdef _WIN32
+static INIT_ONCE lanes_sqlite_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK lanes_sqlite_register_win(PINIT_ONCE o, PVOID p, PVOID *c) {
+    (void)o; (void)p; (void)c;
+    lanes_sqlite_register();
+    return TRUE;
+}
+static void lanes_sqlite_init_once(void) {
+    InitOnceExecuteOnce(&lanes_sqlite_once, lanes_sqlite_register_win, NULL, NULL);
+}
+#else
+static pthread_once_t lanes_sqlite_once = PTHREAD_ONCE_INIT;
+static void lanes_sqlite_init_once(void) {
+    pthread_once(&lanes_sqlite_once, lanes_sqlite_register);
+}
+#endif
 
 static lean_obj_res lanes_sqlite_io_error(const char *why) {
     lean_object *reason = lean_mk_string(why);
@@ -56,7 +77,7 @@ static lean_obj_res lanes_sqlite_ok(lean_obj_arg x) {
    `:memory:`; result codes extended, a lock waited for up to `busy_ms`. */
 LEAN_EXPORT lean_obj_res lanes_sqlite_open(b_lean_obj_arg path, uint32_t busy_ms, lean_obj_arg w) {
     (void)w;
-    pthread_once(&lanes_sqlite_once, lanes_sqlite_register);
+    lanes_sqlite_init_once();
     sqlite3 *db = NULL;
     int rc = sqlite3_open_v2(lean_string_cstr(path), &db,
                              SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL);
