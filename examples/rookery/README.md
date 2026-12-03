@@ -85,11 +85,10 @@ account the request is made as (`run_good`): on a table of the schema, a write t
 table under a key that names it, a window and a count of failed log-ins written within their
 bounds.
 
-The bridge reads the relay (`bridge_reads`). That is the premise of Lanes' theorems about
-answers: a request the gate admits is answered with the bridge's reading of the store's reply,
-or with `504` after its deadline (`Http.Direct.World.Run.pending_answered`: on PostgreSQL rookery
-is served on loops, but the live route's stream, which `Http.App.store` answers outside the gate,
-and its reads, which run in `arrive` (`docs/LIVE.md`)).
+The typed router (`Web.router`) enforces authentication (`router_requires_auth`) and CSRF
+(`router_enforces_csrf`) before invoking any handler or touching the database. Only `POST /signup`
+and `POST /login` enter the offload pool via per-route `EdgeRoute`s (for Argon2id password hashing
+and verification); every other route runs directly on the multi-core event loops.
 
 ### What is checked, not proved
 

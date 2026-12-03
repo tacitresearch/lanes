@@ -79,6 +79,7 @@ def main (args : List String) : IO UInt32 := do
       source := some (← Postgres.Typed.Source.new ids) }
   match ← (Serve.start database d).block with
   | .error problems =>
+    Lanes.block database.close
     IO.eprintln "rookery: not started: the database is not ready, or not as declared:"
     for p in problems do IO.eprintln s!"  {p}"
     return 1
@@ -86,4 +87,5 @@ def main (args : List String) : IO UInt32 := do
     IO.println s!"rookery listening on http://{e.host}:{server.port}"
     (← IO.getStdout).flush
     Lanes.block (server.stopOnSignal 10000)
+    Lanes.block database.close
     return 0

@@ -161,7 +161,7 @@ read; `bob` tries to delete `ann`'s second post. -/
 def social : Script :=
   [ (1, signUp ann, []), (2, signUp bob, [1]), (3, logIn ann, [2]), (4, logIn bob, [3]),
     (5, web bob 4 (.follow ann), [4]), (6, web ann 3 (.post hi), [5]), (7, web ann 3 (.post yo), [6]),
-    (8, web ann 3 (.delete 6), [7]), (9, web bob 4 .timeline, [8]), (10, at0 (.profile ann false), [8]),
+    (8, web ann 3 (.delete 6), [7]), (9, web bob 4 .timeline, [8]), (10, at0 (.profile ann), [8]),
     (11, web bob 4 (.delete 7), [8]) ]
 
 def feedIds (r : Option Reply) : List Int64 :=
@@ -245,9 +245,9 @@ def staleClaims : List (Check.Property W) :=
     .sometimes "a log-in checked against the hash stored is let in" fun w =>
       replyOf w 4 == some (.loggedIn 4 0) ]
 
-/-! ## The bridge, without a socket -/
+/-! ## The router and Argon2id helpers, without a socket -/
 
-namespace Bridge
+namespace RouterTests
 
 open Rookery.Web Lanes.Http
 
@@ -264,7 +264,9 @@ def request (method : Method) (path : List String) (headers : List (String × St
 
 def webPost (path : String) (fields : List (String × String)) (cookie : Option String) :
     Http.Request :=
-  request .post [path] ((cookie.map fun c => [("cookie", s!"{sessionCookie}={c}")]).getD [])
+  request .post [path]
+    (("content-type", "application/x-www-form-urlencoded")
+      :: (cookie.map fun c => [("cookie", s!"{sessionCookie}={c}")]).getD [])
     ("&".intercalate (fields.map fun (k, v) => s!"{k}={v}"))
 
 def apiPost (path : String) (body : String) (token : String) : Http.Request :=
@@ -272,20 +274,17 @@ def apiPost (path : String) (body : String) (token : String) : Http.Request :=
 
 def salt : ByteArray := ByteArray.mk (Array.replicate 16 7)
 
-/-- As the server takes a request: `arrive`, then `prepare`, then `decode`. -/
-def decoded (r : Http.Request) (stored : Option String := none) :
-    Except Http.Response (Relay.In Ask Response) :=
-  decode settings 9 (prepare settings (arrive settings salt stored r))
+def asked (r : Http.Request) : Except Http.Response Ask :=
+  match (Web.router settings).decide r with
+  | .respond resp => .error resp
+  | .query a _ | .liveQuery a _ | .txn a _ => .ok a
 
-def asked (r : Http.Request) (stored : Option String := none) : Except Http.Response Request :=
-  (decoded r stored).map fun | .request _ a => a.request | _ => .profile ⟨"x", rfl⟩ false
-
-def same : Except Http.Response Request → Except Http.Response Request → Bool
+def same {α : Type} [DecidableEq α] : Except Http.Response α → Except Http.Response α → Bool
   | .ok a, .ok b => a == b
   | .error a, .error b => a == b
   | _, _ => false
 
-def status : Except Http.Response Request → Nat
+def status {α : Type} : Except Http.Response α → Nat
   | .ok _ => 0
   | .error r => r.status
 
@@ -302,12 +301,6 @@ def storedOther : String :=
 def liveAt (at_ms : Nat) : Http.Request :=
   { request .get ["timeline", "live"] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] "" with arrived_ms := at_ms }
 
-/-- The time a request is judged at in the system, in seconds. -/
-def judgedAt (r : Http.Request) : Option Int64 :=
-  match decoded r with
-  | .ok (.request _ a) => some a.at_s
-  | _ => none
-
 /-- `ann`'s session 7, begun and last used at 1000, when its cookie was signed (`cookieOf`). -/
 def opened : Db.Db :=
   match (Auth.Rows.Sessions.open Rookery.Check.config.sessions 7 "ann" 1000).run
@@ -315,19 +308,18 @@ def opened : Db.Db :=
   | .ok (_, db) => db
   | .error _ => {}
 
-/-- The reply to a request taken as the server takes it, its transaction run on `opened`. -/
 def replyOn (r : Http.Request) : Option Reply :=
-  match decoded r with
-  | .ok (.request id a) =>
-    match (Rookery.run Rookery.Check.config a.at_s (Int64.ofNat id) a.request).run opened with
+  match asked r with
+  | .ok a =>
+    match (Rookery.run Rookery.Check.config a.at_s 9 a.request).run opened with
     | .ok (reply, _) => some reply
     | .error _ => none
-  | _ => none
+  | .error _ => none
 
 def gate : List (String × Bool) :=
   [ ("live: the timeline's live route is a live query of the program, and leaves `ann`'s session row as it was",
-      match decoded (liveAt 1500000) with
-      | .ok (.request _ a) =>
+      match (Web.router settings).decide (liveAt 1500000) with
+      | .liveQuery a _ =>
         (program Rookery.Check.config).live a && ((queries Rookery.Check.config) a).isSome
           && match ((handler Rookery.Check.config).txnAt {} a).run opened with
             | .ok (_, db) => db == opened
@@ -337,76 +329,73 @@ def gate : List (String × Bool) :=
 def tests : List (String × Bool) := gate ++
   let csrf := Auth.formToken settings.keys (sessionOf ann 7)
   let hello : Body := ⟨"hello", rfl⟩
-  [ ("bridge: a session's cookie makes a request of its account, whatever the form says",
-      same (asked (webPost "post" [("body", "hello"), ("csrf", csrf), ("name", "bob")]
-          (some (cookieOf ann 7))))
+  let lb0 := Http.RouterLoopback.start (Web.router settings) (handler Rookery.Check.config) opened
+    (now_ms := 1500 * 1000)
+  let (lb1, homeLoggedIn) := lb0.send { request .get [] [("cookie", s!"{sessionCookie}={cookieOf ann 7}")] "" with arrived_ms := 1500 * 1000 }
+  let (lb2, css) := lb1.get Routes.style ()
+  let (_, postedResp) := lb2.send { webPost "post" [("body", "hello"), ("csrf", csrf)] (some (cookieOf ann 7)) with arrived_ms := 1500 * 1000 }
+  [ ("router: a session's cookie makes a request of its account, whatever the form says",
+      same ((asked (webPost "post" [("body", "hello"), ("csrf", csrf), ("name", "bob")]
+          (some (cookieOf ann 7)))).map (·.request))
         (.ok (.web ann 7 (.post hello)))),
-    ("bridge: a cookie whose payload names another account does not verify",
+    ("router: a cookie whose payload names another account does not verify",
       let forged := (cookieOf ann 7).replace ".7.ann" ".7.bob"
-      same (asked (webPost "post" [("body", "hello"), ("csrf", csrf)] (some forged)))
-        (.error notLoggedIn)),
-    ("bridge: a form token of another session is refused",
+      status (asked (webPost "post" [("body", "hello"), ("csrf", csrf)] (some forged))) == 303),
+    ("router: a form token of another session is refused",
       status (asked (webPost "post" [("body", "hello"),
         ("csrf", Auth.formToken settings.keys (sessionOf ann 8))] (some (cookieOf ann 7)))) == 403),
-    ("bridge: an API token makes a request of its account and generation",
-      same (asked (apiPost "post" "{\"text\": \"hello\", \"seq\": 4}" (apiToken settings bob 2 0)))
+    ("router: an API token makes a request of its account and generation",
+      same ((asked (apiPost "post" "{\"text\": \"hello\", \"seq\": 4}" (apiToken settings bob 2 0))).map (·.request))
         (.ok (.api bob 2 4 (.post hello)))),
-    ("bridge: an API token that does not verify is refused",
+    ("router: an API token that does not verify is refused",
       status (asked (apiPost "post" "{\"text\": \"hello\", \"seq\": 4}"
         ((apiToken settings ann 2 0).replace ".2.ann" ".2.bob"))) == 401),
-    ("bridge: a session cookie is no API token",
+    ("router: a session cookie is no API token",
       status (asked (apiPost "post" "{\"text\": \"hello\", \"seq\": 4}" (cookieOf bob 2))) == 401),
-    ("bridge: a change through the API carries its seq",
+    ("router: a change through the API carries its seq",
       status (asked (apiPost "post" "{\"text\": \"hello\"}" (apiToken settings bob 2 0))) == 400),
-    ("bridge: a sign-up's password enters the system only as its hash, with a random salt",
-      same (asked (webPost "signup" [("name", "ann"), ("password", "longenough")] none))
+    ("router: a sign-up's password enters the system only as its hash, with a random salt",
+      same (hashSignUp settings salt rfl (webPost "signup" [("name", "ann"), ("password", "longenough")] none))
         (.ok (.signUp ann stored false))),
-    ("bridge: a log-in's password is checked against the stored hash",
-      same (asked (webPost "login" [("name", "ann"), ("password", "longenough")] none) (some stored))
+    ("router: a log-in's password is checked against the stored hash",
+      same (checkLogIn settings salt rfl (.committed (some stored))
+          (webPost "login" [("name", "ann"), ("password", "longenough")] none))
           (.ok (.logIn ann (.right stored none)))
-        && same (asked (webPost "login" [("name", "ann"), ("password", "wrong one")] none) (some stored))
+        && same (checkLogIn settings salt rfl (.committed (some stored))
+          (webPost "login" [("name", "ann"), ("password", "wrong one")] none))
           (.ok (.logIn ann (.wrong (some stored))))
-        && same (asked (webPost "login" [("name", "ann"), ("password", "longenough")] none) none)
+        && same (checkLogIn settings salt rfl (.committed none)
+          (webPost "login" [("name", "ann"), ("password", "longenough")] none))
           (.ok (.logIn ann (.wrong none)))),
-    ("bridge: a hash stored at another cost verifies, and is made again at the deployment's",
-      same (asked (webPost "login" [("name", "ann"), ("password", "longenough")] none) (some storedOther))
+    ("router: a hash stored at another cost verifies, and is made again at the deployment's",
+      same (checkLogIn settings salt rfl (.committed (some storedOther))
+          (webPost "login" [("name", "ann"), ("password", "longenough")] none))
         (.ok (.logIn ann (.right storedOther (some stored))))),
-    ("bridge: a hash is read for a log-in only, and a log-in whose hash was not read is answered 503",
+    ("router: a log-in whose stored hash read failed or is unknown is answered 503",
       let logIn := webPost "login" [("name", "ann"), ("password", "longenough")] none
-      let unread (read : Db.Result (Option String)) : Nat :=
-        match entered settings salt (some read) logIn with
-        | .ok _ => 0
-        | .error answer => answer.status
-      hashToRead logIn == some "ann"
-        && hashToRead (webPost "signup" [("name", "ann"), ("password", "longenough")] none) == none
-        && unread (.failed .unavailable) == 503 && unread .unknown == 503
-        && unread (.committed (some stored)) == 0),
-    ("bridge: what enters the system holds no password, no cookie and no token",
-      let prepared := prepare settings (arrive settings salt (some stored) (webPost "login"
-        [("name", "ann"), ("password", "longenough")] (some (cookieOf ann 7))))
-      let api := prepare settings (apiPost "post" "{}" (apiToken settings bob 2 0))
-      !contains prepared.body "longenough" && !(prepared.headers.any (·.1 == "cookie"))
-        && !(api.headers.any (·.1 == "authorization"))),
-    ("bridge: a header the server writes that a client sends itself is dropped",
-      let claimed := request .post ["api", "post"] [(verifiedToken, "2.bob")]
-        "{\"text\": \"hello\", \"seq\": 4}"
-      let checked := request .post ["login"] [(passwordChecked, "right hash")] "name=ann"
-      status (asked claimed) == 401 && status (asked checked) == 500),
-    ("bridge: a read of the timeline's live route is judged at the time the server read it",
-      judgedAt (liveAt 5000999) == some 5000 && judgedAt (liveAt 7000000) == some 7000),
-    ("bridge: a read of the live route at the session token's expiry is refused, and one a second before is not",
+      status (checkLogIn settings salt rfl (.failed .unavailable) logIn) == 503
+        && status (checkLogIn settings salt rfl .unknown logIn) == 503),
+    ("router: GET / full-SSRs the timeline with live region, static CSS has ETag, and loopback posts",
+      homeLoggedIn.status == 200 && contains homeLoggedIn.body "data-lanes-live=\"/timeline/live\""
+        && homeLoggedIn.header? "x-content-type-options" == some "nosniff"
+        && css.status == 200 && (css.header? "etag").isSome
+        && postedResp.status == 200 && contains postedResp.body "Posted #"),
+    ("router: a read of the timeline's live route is judged at the time the server read it",
+      ((asked (liveAt 5000999)).map (·.at_s)).toOption == some 5000
+        && ((asked (liveAt 7000000)).map (·.at_s)).toOption == some 7000),
+    ("router: a read of the live route at the session token's expiry is refused, and one a second before is not",
       let expires_s := 1000 + settings.session_s
       status (asked (liveAt ((expires_s - 1) * 1000 + 999))) == 0
-        && same (asked (liveAt (expires_s * 1000))) (.error notLoggedIn)),
-    ("bridge: a read of the live route past the session row's idle lifetime is answered noSession",
+        && status (asked (liveAt (expires_s * 1000))) == 303),
+    ("router: a read of the live route past the session row's idle lifetime is answered noSession",
       let ends_s := 1000 + Rookery.Check.config.idle_s
       (replyOn (liveAt ((ends_s - 1) * 1000))).any (fun | .feed _ => true | _ => false)
         && replyOn (liveAt (ends_s * 1000)) == some .noSession),
-    ("bridge: a post too long is refused before it reaches the system",
+    ("router: a post too long is refused before it reaches the system",
       status (asked (webPost "post" [("body", String.ofList (List.replicate 281 'a')),
         ("csrf", csrf)] (some (cookieOf ann 7)))) == 200) ]
 
-end Bridge
+end RouterTests
 
 /-! ## Running them -/
 
@@ -465,8 +454,9 @@ def main (args : List String) : IO UInt32 := do
     Testing.Result.check s!"rookery beside the store's model: {name}" r r.renderSystem
   unless json do
     for (name, r) in results do IO.println s!"== {name}\n{r.renderSystem}"
-  Testing.report args (checks ++ searches.map (·.result) ++
-    Testing.Result.tests Bridge.tests ++ Testing.Result.tests (← live))
+  Testing.report args (checks ++ searches.map (·.result)
+    ++ [← Testing.build "the proofs and their axiom gate" ["Rookery.Proofs.Axioms"]]
+    ++ Testing.Result.tests RouterTests.tests ++ Testing.Result.tests (← live))
 
 end Rookery.Check
 

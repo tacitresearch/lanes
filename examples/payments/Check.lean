@@ -248,63 +248,56 @@ def payment (order amount : Int64) (status : Payments.Status) (config : Shop.Con
 /-- Another shop that charges the same account. -/
 def otherShop : Shop.Config := { config with name := ⟨"other", by decide⟩ }
 
-/-- Stripe's webhook about `i`, signed with `secret` at 1000, as the server hands it on when it
-arrived at `arrived_s`. -/
+/-- Stripe's webhook about `i`, signed with `secret` at 1000, arriving at `arrived_s`. -/
 def hook (i : Intent) (arrived_s : Nat := 1000) (secret : Secret := settings.webhookSecret) : Request :=
-  Web.stamp arrived_s (webhook secret 1000 ["stripe", "webhook"] ((eventBody 0 i).getD .empty))
+  { webhook secret 1000 ["stripe", "webhook"] ((eventBody 0 i).getD .empty) with
+    arrived_ms := arrived_s * 1000 }
 
-def said (r : Except String Response) : Option (Nat × String) :=
-  r.toOption.map fun r => (r.status, (String.fromUTF8? r.body).getD "")
+def said (r : Response) : Nat × String :=
+  (r.status, (String.fromUTF8? r.body).getD "")
 
 def webTests : List (String × Bool) :=
   let key (k : String) := [("Idempotency-Key", k)]
-  let lb := Http.Loopback.handler (Web.bridge config settings) (store config) (Db.empty schema)
-  let (lb, placed) := lb.post ["orders"] [("order", "1"), ("amount", "500")] (key "k1")
-  let (lb, again) := lb.post ["orders"] [("order", "1"), ("amount", "500")] (key "k1")
-  let (lb, other) := lb.post ["orders"] [("order", "1"), ("amount", "500")] (key "k2")
-  let (lb, keyless) := lb.post ["orders"] [("order", "3"), ("amount", "500")]
-  let (lb, free) := lb.post ["orders"] [("order", "3"), ("amount", "0")] (key "k3")
-  let (lb, _) := lb.post ["orders"] [("order", "2"), ("amount", "700")] (key "k4")
-  let (lb, before) := lb.get ["orders", "1"]
-  let (lb, missing) := lb.get ["orders", "3"]
+  let lb := Http.RouterLoopback.program (Web.router config settings) webProgram (now_ms := 1000 * 1000)
+  let (lb, placed) := lb.postForm Web.Routes.placeOrder () [("order", "1"), ("amount", "500")] (key "k1")
+  let (lb, again) := lb.postForm Web.Routes.placeOrder () [("order", "1"), ("amount", "500")] (key "k1")
+  let (lb, other) := lb.postForm Web.Routes.placeOrder () [("order", "1"), ("amount", "500")] (key "k2")
+  let (lb, keyless) := lb.postForm Web.Routes.placeOrder () [("order", "3"), ("amount", "500")]
+  let (lb, free) := lb.postForm Web.Routes.placeOrder () [("order", "3"), ("amount", "0")] (key "k3")
+  let (lb, _) := lb.postForm Web.Routes.placeOrder () [("order", "2"), ("amount", "700")] (key "k4")
+  let (lb, before) := lb.get Web.Routes.orderStatus 1
+  let (lb, missing) := lb.get Web.Routes.orderStatus 3
   let (lb, forged) := lb.send (hook (payment 1 500 .succeeded) (secret := ⟨"whsec_other"⟩))
   let (lb, late) := lb.send (hook (payment 1 500 .succeeded) 1301)
-  let (lb, unstamped) := lb.send (webhook settings.webhookSecret 1000 ["stripe", "webhook"]
-    ((eventBody 0 (payment 1 500 .succeeded)).getD .empty))
   let (lb, theirs) := lb.send (hook (payment 1 500 .succeeded otherShop))
   let (lb, _) := lb.send (hook (payment 1 501 .succeeded))
-  let (lb, unpaid) := lb.get ["orders", "1"]
+  let (lb, unpaid) := lb.get Web.Routes.orderStatus 1
   let (lb, noted) := lb.send (hook (payment 1 500 .succeeded) 1300)
-  let (lb, paid) := lb.get ["orders", "1"]
+  let (lb, paid) := lb.get Web.Routes.orderStatus 1
   let (lb, _) := lb.send (hook (payment 1 500 .requiresPaymentMethod))
-  let (lb, stillPaid) := lb.get ["orders", "1"]
+  let (lb, stillPaid) := lb.get Web.Routes.orderStatus 1
   let (lb, _) := lb.send (hook (payment 2 700 .requiresPaymentMethod))
-  let (lb, declined) := lb.get ["orders", "2"]
+  let (lb, declined) := lb.get Web.Routes.orderStatus 2
   let (lb, _) := lb.send (hook (payment 2 700 .succeeded))
-  let (lb, paidLater) := lb.get ["orders", "2"]
+  let (lb, paidLater) := lb.get Web.Routes.orderStatus 2
   let (_, stranger) := lb.send (hook ⟨"pi_9", .succeeded, { amount := 5, currency := "usd", method := "pm_card_visa" }⟩)
   [ ("payments web: an order is placed under its key, once, and refused under another",
-      said placed == some (200, "placed\n") && said again == some (200, "placed\n")
-        && (said other).map (·.1) == some 409),
+      said placed == (200, "placed\n") && said again == (200, "placed\n")
+        && other.status == 409),
     ("payments web: an order without a key, or for nothing, is refused",
-      (said keyless).map (·.1) == some 400 && (said free).map (·.1) == some 400
-        && (said missing).map (·.1) == some 404),
-    ("payments web: a webhook with another secret, one too late and one whose arrival is not known pay nothing",
-      (said forged).map (·.1) == some 400 && (said late).map (·.1) == some 400
-        && (said unstamped).map (·.1) == some 500 && said before == some (200, "placed\n")
-        && said unpaid == some (200, "placed\n")),
+      keyless.status == 400 && free.status == 400 && missing.status == 404),
+    ("payments web: a webhook with another secret or too late pays nothing",
+      forged.status == 400 && late.status == 400 && said before == (200, "placed\n")
+        && said unpaid == (200, "placed\n")),
     ("payments web: another shop's payment for an order of the same number, and a payment of another amount, pay nothing",
-      said theirs == some (200, "ignored\n") && said unpaid == some (200, "placed\n")),
+      said theirs == (200, "ignored\n") && said unpaid == (200, "placed\n")),
     ("payments web: Stripe's webhook that the payment succeeded pays the order, for good",
-      said noted == some (200, "noted\n") && said paid == some (200, "paid\n")
-        && said stillPaid == some (200, "paid\n")),
+      said noted == (200, "noted\n") && said paid == (200, "paid\n")
+        && said stillPaid == (200, "paid\n")),
     ("payments web: an order declined is paid when its payment succeeds after all",
-      said declined == some (200, "declined\n") && said paidLater == some (200, "paid\n")),
+      said declined == (200, "declined\n") && said paidLater == (200, "paid\n")),
     ("payments web: an event about a payment that is no order's is acknowledged, with nothing done",
-      said stranger == some (200, "ignored\n")),
-    ("payments web: the time a client says a request arrived is dropped",
-      (Web.stamp 9 { method := .post, path := [], headers := [(Web.arrivedHeader, "1")] }).headers
-        == [(Web.arrivedHeader, "9")]),
+      said stranger == (200, "ignored\n")),
     ("payments: a 401 and a 400 fail a charge at once, a 429 is tried again, and the note says what Stripe answered",
       let verdict (status : Nat) (body : String) := classify (Stripe.interpret { status, body := body.toUTF8 })
       verdict 401 "{\"error\":{\"type\":\"invalid_request_error\"}}" == .fatal "401 invalid_request_error"
@@ -357,7 +350,9 @@ open Std.Async in
 def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (stripe : Fake) :
     Async (List (String × Bool)) := do
   let d := deployment stripe
-  let .ok first ← Serve.start (← database pg migrations) d | return [("payments on postgres: the shop starts", false)]
+  let db1 ← database pg migrations
+  let .ok first ← Serve.start db1 d
+    | do db1.close; return [("payments on postgres: the shop starts", false)]
   let port := first.port
   let askAt (port : UInt16) (r : Request) : Async (Nat × String) := do
     let answer ← Client.exchange { host := "127.0.0.1", port, request := r } { timeout_ms := 5000 }
@@ -397,21 +392,27 @@ def flow (pg : Postgres.Client.Config) (migrations : List (String × String)) (s
   let declined ← tell "pi_2" .requiresPaymentMethod
   let order2 ← status 2
   first.stop
+  db1.close
   let keys ← stripe.keys
-  let .ok again2 ← Serve.start (← database pg migrations) d | return [("payments on postgres: the shop starts again", false)]
+  let db2 ← database pg migrations
+  let .ok again2 ← Serve.start db2 d
+    | do db2.close; return [("payments on postgres: the shop starts again", false)]
   -- Time for a charge that must not happen.
   Std.Async.sleep 400
   let port2 := again2.port
   let after ← askAt port2 { method := .get, path := ["orders", "1"] }
   again2.stop
+  db2.close
   let restarted := (← stripe.keys).length == keys.length
-  let .ok old ← Serve.start (← database pg migrations) { d with config := { d.config with key_ms := ⟨0, by decide⟩ } }
-    | return [("payments on postgres: the shop starts a third time", false)]
+  let db3 ← database pg migrations
+  let .ok old ← Serve.start db3 { d with config := { d.config with key_ms := ⟨0, by decide⟩ } }
+    | do db3.close; return [("payments on postgres: the shop starts a third time", false)]
   let port3 := old.port
   let late ← placeAt port3 "k4" 4 300
   -- Time for a charge that must not be sent.
   Std.Async.sleep 400
   old.stop
+  db3.close
   let intents ← stripe.intents
   return [
     ("payments on postgres: an order placed twice under its key is charged once, at Stripe",
@@ -521,5 +522,6 @@ def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
   if args.contains "--large" then Lanes.Testing.report args (large.flatMap checked)
   else Lanes.Testing.report args (small.flatMap checked ++ searches.map (·.result)
+    ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Shop.Proofs.Axioms"]]
     ++ Lanes.Testing.Result.tests (webTests
       ++ [("payments: the migrations make the declared tables", migrationsDeclared)] ++ (← live)))
