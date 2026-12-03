@@ -107,6 +107,7 @@ def main():
             browser = launch_browser(p)
             try:
                 page = browser.new_page()
+                page.route("**/favicon.ico", lambda route: route.fulfill(status=204))
                 page.on("pageerror", lambda err: page_errors.append(str(err)))
                 page.on(
                     "console",
