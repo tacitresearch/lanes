@@ -118,3 +118,10 @@ import Lanes.Semantics
 -- Lanes.Check.WorldEquiv
 /-- info: 'Lanes.World.Equiv.next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.World.Equiv.next
+
+-- Lanes.Check.FuzzModelSound
+/-- info: 'Lanes.Check.fuzzModel_failure_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.fuzzModel_failure_valid
+
+/-- info: 'Lanes.Check.fuzzModel_reached_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.fuzzModel_reached_sound

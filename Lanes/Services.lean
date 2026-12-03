@@ -8,6 +8,7 @@ public import Lanes
 public import Lanes.Services.Oidc
 public import Lanes.Services.Postgres
 public import Lanes.Services.Postgres.ConnSound
+public import Lanes.Services.Postgres.LiveSound
 public import Lanes.Services.Postgres.MessageSound
 public import Lanes.Services.Redis
 public import Lanes.Services.Redis.RespSound
