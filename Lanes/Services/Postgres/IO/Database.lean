@@ -84,8 +84,12 @@ def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List S
     unless problems.isEmpty do return .error problems
     unless p.liveTables.isEmpty do
       let created ← db.pool.withSession db.checkout_ms fun s => do
-        discard <| s.exec (.begin .readCommitted)
-        discard <| s.exec (.statement { sql := s!"SELECT pg_advisory_xact_lock({migrationsLock})" })
+        let began ← s.exec (.begin .readCommitted)
+        unless (Sql.rowsOf began).isSome do return false
+        let locked ← s.exec (.statement { sql := s!"SELECT pg_advisory_xact_lock({migrationsLock})" })
+        unless (Sql.rowsOf locked).isSome do
+          discard <| s.exec .rollback
+          return false
         let made ← s.exec (.statement Live.create)
         let ended ← s.exec .commit
         return (Sql.rowsOf made).isSome && ended == .committed

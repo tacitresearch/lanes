@@ -349,7 +349,8 @@ def connectTo (cfg : Client.Config) (t : Target) : Async (Except (Option Closing
   let name := cfg.serverName.getD t.host
   let startTls := match cfg.sslmode with
     | .verifyFull => Tls.Session.start cfg.trust name ["postgresql"]
-    | _ => Tls.Session.startChain cfg.trust name ["postgresql"]
+    | .verifyCa => Tls.Session.startChain cfg.trust name ["postgresql"]
+    | .disable => throw (IO.userError "postgres: TLS requested with sslmode=disable")
   let socket ← TCP.Socket.Client.mk
   let s : Session := { socket, cfg := conn, conn := ← IO.mkRef {}, next := ← IO.mkRef 0,
                        timeout_ms := cfg.timeout_ms, startTls, tls := ← IO.mkRef none,

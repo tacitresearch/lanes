@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Async
+public import Std.Sync.Mutex
 public import Lanes.Lib.Net.Ip
 
 /-!
@@ -99,9 +100,24 @@ def Session.startTrusted (trusted : Trusted) (host : String) (alpn : List String
   let some protocols := alpnWire alpn | throw (.userError "tls: an ALPN protocol is empty or too long")
   new trusted host (isAddress host) (!chainOnly) protocols
 
+initialize systemTrustedCache : Std.Mutex (Option Trusted) ← Std.Mutex.new none
+
+@[no_expose]
+private def loadTrusted (trust : Trust) : IO Trusted := do
+  match trust with
+  | .system =>
+    systemTrustedCache.atomically do
+      match ← get with
+      | some t => return t
+      | none =>
+        let t ← Trusted.load .system
+        set (some t)
+        return t
+  | .file _ => Trusted.load trust
+
 @[no_expose]
 private def begin (trust : Trust) (host : String) (check : Bool) (alpn : List String) : IO Session := do
-  Session.startTrusted (← Trusted.load trust) host alpn (!check)
+  Session.startTrusted (← loadTrusted trust) host alpn (!check)
 
 /-- A session with the server `host`, a name or an IP address, whose certificate must chain to
 `trust` and be for `host`, offering the ALPN protocols `alpn`. A name is also sent as SNI. -/

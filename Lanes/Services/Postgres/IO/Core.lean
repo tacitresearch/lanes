@@ -328,8 +328,10 @@ def open_ (core : Core Q A) : BaseIO Unit := do
   if !(← core.seat.watch socket) then
     Loop.close socket
     return ← core.push (.pool .failed)
+  let .ok nonceBytes ← (randomBytes 18).toBaseIO
+    | do core.seat.close socket; return ← core.push (.pool .failed)
   let id ← core.number
-  let nonce := Base64.encode .std ((← (randomBytes 18).toBaseIO).toOption.getD .empty)
+  let nonce := Base64.encode .std nonceBytes
   let cfg := { core.store.pool.cfg.conn with nonce, encryption := core.store.pool.cfg.encryption }
   let (conn, actions) := Conn.start cfg
   core.sockets.modify (·.insert socket id)

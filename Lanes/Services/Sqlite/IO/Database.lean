@@ -75,6 +75,7 @@ structure Database where
   /-- The connections no attempt holds. -/
   private free : Std.CloseableChannel Session
   private waiting : IO.Ref Nat
+  private deficits : IO.Ref Nat
   private supply : IO.Ref Ids.Supply
   /-- Where `lanes_ids` begins, if it holds no row. -/
   private first : Nat
@@ -106,12 +107,21 @@ def «open» (path : String) (migrations : List (String × String) := []) (count
   let first ← if memory path then
       pure (1 + (← match begin with | some b => pure b | none => Memory.Database.drawBegin).val * Memory.block)
     else pure 1
-  return { path, cfg, migrations, counts, free, waiting := ← IO.mkRef 0, supply := ← IO.mkRef {}, first }
+  return { path, cfg, migrations, counts, free, waiting := ← IO.mkRef 0, deficits := ← IO.mkRef 0,
+           supply := ← IO.mkRef {}, first }
+
+/-- If a prior poisoned connection could not be replaced, attempt to open a replacement now. -/
+private def replenish (db : Database) : BaseIO Unit := do
+  let taken ← db.deficits.modifyGet fun n => if n > 0 then (true, n - 1) else (false, 0)
+  if taken then
+    match ← (connect db.path db.cfg).toBaseIO with
+    | .ok fresh => discard <| db.free.trySend fresh
+    | .error _ => db.deficits.modify (· + 1)
 
 /-- What `job`, which held connection `s` alone, gave; `none` if it threw. A job that threw may
 leave a transaction open: its connection is rolled back and given back if that ends it.
-Otherwise a file's connection is replaced by a new one, if one can be opened, so the database
-never runs out of connections; a database in memory keeps its one connection, which is the
+Otherwise a file's connection is replaced by a new one (or recorded as a deficit to replenish
+later, never returned poisoned); a database in memory keeps its one connection, which is the
 database, and its later calls fail. -/
 def giveBack {α : Type} (db : Database) (s : Session) (result : Except IO.Error α) :
     BaseIO (Option α) := do
@@ -127,7 +137,7 @@ def giveBack {α : Type} (db : Database) (s : Session) (result : Except IO.Error
     | .ok false, false | .error _, false =>
       match ← (connect db.path db.cfg).toBaseIO with
       | .ok fresh => discard <| db.free.trySend fresh
-      | .error _ => discard <| db.free.trySend s
+      | .error _ => db.deficits.modify (· + 1)
     return none
 
 /-- Run `job` on a free connection, on a thread of its own; `none` if `waiting_max` jobs wait
@@ -135,6 +145,7 @@ already, or it threw (`giveBack`). -/
 def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (Option α) := do
   let admitted ← db.waiting.modifyGet fun n => if n < db.cfg.waiting_max then (true, n + 1) else (false, n)
   if !admitted then return none
+  db.replenish
   let taken ← await (← db.free.recv)
   db.waiting.modify (· - 1)
   let some s := taken | return none
@@ -144,6 +155,7 @@ def onConnection {α : Type} (db : Database) (job : Session → IO α) : Async (
 /-- Run `job` on a free connection on this thread, waiting while every one is held: an attempt
 an offload thread of a core runs. `none` if it threw (`giveBack`). -/
 def onConnectionHere {α : Type} (db : Database) (job : Session → IO α) : BaseIO (Option α) := do
+  db.replenish
   let some s ← db.free.sync.recv | return none
   db.giveBack s (← (job s).toBaseIO)
 

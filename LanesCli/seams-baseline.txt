@@ -1,5 +1,5 @@
 Lanes/Runtime/IO/Signal.lean 1
-Lanes/Services/Postgres/IO/Client.lean 13
+Lanes/Services/Postgres/IO/Client.lean 12
 Lanes/Services/Postgres/IO/Core.lean 1
 Lanes/Services/Postgres/IO/Db.lean 2
 Lanes/Services/Postgres/IO/Pool.lean 2
