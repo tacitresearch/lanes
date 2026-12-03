@@ -21,6 +21,7 @@ public import Lanes.Db.MigrationSound
 public import Lanes.Db.OnceSound
 public import Lanes.Db.ReadOnlySound
 public import Lanes.Db.RelaySound
+public import Lanes.Db.SequencedSound
 public import Lanes.Db.WorkerSound
 public import Lanes.Db.Wp
 public import Lanes.Lib.Encoding.DerSound

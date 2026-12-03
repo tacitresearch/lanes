@@ -3,6 +3,7 @@ module
 public import Lanes.Check.Complete
 public import Lanes.Check.EquivDecide
 public import Lanes.Check.Fingerprint
+public import Lanes.Check.FuzzModel
 public import Lanes.Check.Lasso
 public import Lanes.Check.Search
 public import Lanes.Check.System
@@ -23,6 +24,7 @@ public import Lanes.Data.Fifo
 public import Lanes.Data.Sample
 public import Lanes.Data.Secret
 public import Lanes.Db.Basic
+public import Lanes.Db.Check
 public import Lanes.Db.Columns
 public import Lanes.Db.Contract
 public import Lanes.Db.Counts

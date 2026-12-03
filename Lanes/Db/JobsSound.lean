@@ -8,6 +8,7 @@ public import Lanes.Db.Sound
 public import Lanes.Db.ReadOnlySound
 public import Lanes.Db.Jobs
 public import Lanes.Db.MigrationSound
+public import Lanes.Db.Wp
 
 /-!
 What the transactions of a jobs table (`Lanes/Db/Jobs.lean`) do to it, for every database:
@@ -1262,6 +1263,31 @@ theorem addRuns_keeps (I : List (Job W) → Prop) (name : String) :
   intro db hb
   rw [jobs_addRuns]
   exact hb
+
+theorem wp_enqueue_fixed {P : Job W → Prop} (id : Int64) (key : String) (work : W)
+    (due every : Int64)
+    (hj : P { id, key, work, due_ms := due, status := .pending, attempts := 0, lease := 0,
+              every_ms := every })
+    {db : Db} (hP : q.Fixed P db) :
+    (q.enqueue id key work due every).wp (fun _ db' => q.Fixed P db') db :=
+  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => q.enqueue_fixed id key work due every hj db _ _ hP hrun
+
+theorem wp_enqueue_other_table (id : Int64) (key : String) (work : W) (due every : Int64)
+    {name : String} (hn : q.name ≠ name) (db : Db) :
+    (q.enqueue id key work due every).wp (fun _ db' => db'.rows name = db.rows name) db :=
+  Txn.wp_of_others_table (q.enqueue_all (P := fun o => o.writes = true → o.table.name ≠ name)
+    (fun o ho _ => by rw [ho]; exact hn) id key work due every) db
+
+theorem wp_cancel_other_table (key : String) {name : String} (hn : q.name ≠ name) (db : Db) :
+    (q.cancel key).wp (fun _ db' => db'.rows name = db.rows name) db :=
+  Txn.wp_of_others_table (q.cancel_all (P := fun o => o.writes = true → o.table.name ≠ name)
+    (fun o ho _ => by rw [ho]; exact hn) key) db
+
+theorem wp_handler_other_table (cfg : Config) (r : Req) {name : String} (hn : q.name ≠ name)
+    (db : Db) :
+    (q.handler cfg r).wp (fun _ db' => db'.rows name = db.rows name) db :=
+  Txn.wp_of_others_table (q.handler_all (P := fun o => o.writes = true → o.table.name ≠ name)
+    (fun o ho _ => by rw [ho]; exact hn) cfg r) db
 
 end Queue
 

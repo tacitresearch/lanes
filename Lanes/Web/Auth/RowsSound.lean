@@ -495,6 +495,87 @@ theorem accepts_reads (id now_s : Int64) {db : Db} {u : String} {db' : Db}
     · obtain ⟨_, _, _, h⟩ := Txn.run_bind_ok_inv h
       simp [Txn.run_pure] at h
 
+theorem open_all (id : Int64) (user : String) (now_s : Int64) {P : Op → Prop}
+    (h : ∀ o, o.table = (table cfg).table → P o) : («open» cfg id user now_s).All P :=
+  (table cfg).insert_all _ (h _ rfl)
+
+theorem close_all (id : Int64) {P : Op → Prop} (h : ∀ o, o.table = (table cfg).table → P o) :
+    (close cfg id).All P :=
+  Txn.All.map _ ((table cfg).delete_all _ (h _ rfl))
+
+theorem accepts_all (id now_s : Int64) {P : Op → Prop}
+    (h : ∀ o, o.table = (table cfg).table → P o) : (accepts cfg id now_s).All P := by
+  unfold accepts
+  refine Txn.All.bind ((table cfg).get_all _ (h _ rfl)) fun found => ?_
+  cases found with
+  | none => exact .pure none
+  | some r =>
+    dsimp only
+    split
+    · split
+      · exact Txn.All.bind (Txn.All.map _ ((table cfg).update_all _ (h _ rfl))) fun _ => .pure _
+      · exact .pure _
+    · exact Txn.All.bind (close_all cfg id h) fun _ => .pure _
+
+theorem wp_open_other_table (id : Int64) (user : String) (now_s : Int64) {name : String}
+    (hn : (table cfg).table.name ≠ name) (db : Db) :
+    («open» cfg id user now_s).wp (fun _ db' => db'.rows name = db.rows name) db :=
+  Txn.wp_of_others_table (open_all cfg id user now_s fun o ho _ => by rw [ho]; exact hn) db
+
+theorem wp_close_other_table (id : Int64) {name : String}
+    (hn : (table cfg).table.name ≠ name) (db : Db) :
+    (close cfg id).wp (fun _ db' => db'.rows name = db.rows name) db :=
+  Txn.wp_of_others_table (close_all cfg id fun o ho _ => by rw [ho]; exact hn) db
+
+theorem wp_accepts_other_table (id now_s : Int64) {name : String}
+    (hn : (table cfg).table.name ≠ name) (db : Db) :
+    (accepts cfg id now_s).wp (fun _ db' => db'.rows name = db.rows name) db :=
+  Txn.wp_of_others_table (accepts_all cfg id now_s fun o ho _ => by rw [ho]; exact hn) db
+
 end Sessions
+
+namespace Failures
+
+variable (cfg : Config)
+
+theorem wp_failed_bounded (user : String) {db : Db} (h : Bounded cfg db) :
+    (failed cfg user).wp (fun _ db' => Bounded cfg db') db :=
+  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user).1 db _ _ h hrun
+
+theorem wp_succeeded_bounded (user : String) {db : Db} (h : Bounded cfg db) :
+    (succeeded cfg user).wp (fun _ db' => Bounded cfg db') db :=
+  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user).2.1 db _ _ h hrun
+
+theorem wp_unlock_bounded (user : String) {db : Db} (h : Bounded cfg db) :
+    (unlock cfg user).wp (fun _ db' => Bounded cfg db') db :=
+  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user).2.2.1 db _ _ h hrun
+
+theorem wp_locked_bounded (user : String) {db : Db} (h : Bounded cfg db) :
+    (locked cfg user).wp (fun _ db' => Bounded cfg db') db :=
+  (Txn.wp_iff _ _ db).mpr fun _ _ hrun => (bounded cfg user).2.2.2 db _ _ h hrun
+
+theorem all_table (user : String) {P : Op → Prop}
+    (h : ∀ o, o.table = (table cfg).table → P o) :
+    (failed cfg user).All P ∧ (succeeded cfg user).All P ∧ (unlock cfg user).All P ∧
+      (locked cfg user).All P := by
+  have hread : (read cfg user).All P :=
+    Txn.All.bind ((table cfg).get_all _ (h _ rfl)) fun _ => .pure _
+  have hwrite : ∀ a, (write cfg user a).All P := fun a =>
+    Txn.All.map _ ((table cfg).upsert_all _ (h _ rfl))
+  exact ⟨Txn.All.bind hread fun _ => Txn.All.bind (hwrite _) fun _ => .pure _,
+    Txn.All.bind hread fun _ => hwrite _, hwrite _, Txn.All.bind hread fun _ => .pure _⟩
+
+theorem wp_other_table (user : String) {name : String} (hn : (table cfg).table.name ≠ name)
+    (db : Db) :
+    (failed cfg user).wp (fun _ db' => db'.rows name = db.rows name) db ∧
+    (succeeded cfg user).wp (fun _ db' => db'.rows name = db.rows name) db ∧
+    (unlock cfg user).wp (fun _ db' => db'.rows name = db.rows name) db ∧
+    (locked cfg user).wp (fun _ db' => db'.rows name = db.rows name) db := by
+  obtain ⟨hf, hs, hu, hl⟩ := all_table cfg user
+    (P := fun o => o.writes = true → o.table.name ≠ name) (fun o ho _ => by rw [ho]; exact hn)
+  exact ⟨Txn.wp_of_others_table hf db, Txn.wp_of_others_table hs db,
+    Txn.wp_of_others_table hu db, Txn.wp_of_others_table hl db⟩
+
+end Failures
 
 end Lanes.Auth.Rows

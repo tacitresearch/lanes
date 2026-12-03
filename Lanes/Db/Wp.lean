@@ -4,6 +4,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Db.Columns
 public import Lanes.Db.ReadOnlySound
 
 /-!
@@ -20,10 +21,10 @@ postcondition from every database that satisfies it (`Preserves.of_wp`).
 
 `txn_wp [defs]` takes the `wp` of a `do` block apart: it unfolds the definitions named and
 rewrites with the lemmas of this file, one for each way a transaction is built: `pure`, `abort`,
-`bind`, `<$>`, `if`, each operation, and each operation of a typed table. What is left speaks of
-rows and tables only. A query's transaction (`Query.txn`) is first rewritten to the transaction
-built the same way (`Lanes/Db/ReadOnlySound.lean`), or taken whole: its postcondition is about
-its answer, at the database left as it was (`Query.wp_txn`).
+`bind`, `<$>`, `if`, each operation, and each operation of a typed table, key, or index. What is
+left speaks of rows and tables only. A query's transaction (`Query.txn`) is first rewritten to
+the transaction built the same way (`Lanes/Db/ReadOnlySound.lean`), or taken whole: its
+postcondition is about its answer, at the database left as it was (`Query.wp_txn`).
 
 - A read leaves the database as it was, and its lemma gives the answer as a function of the
   table's rows.
@@ -31,10 +32,12 @@ its answer, at the database left as it was (`Query.wp_txn`).
   the lemmas of `Lanes/Db/Sound.lean` about a write take (`Op.rows_apply`, `Op.unique_apply`,
   `Op.others_apply`).
 - A `match` on what a read answered is split by hand, and `txn_wp` run again on each case.
+- Loops (`List.mapM`, `for x in xs do`) use `Txn.wp_mapM_inv`, `Txn.wp_mapM_keeps`, and
+  `Txn.wp_forIn_list`.
 
 An invariant on every row of a table (`TableOf.Every`) has one lemma for each operation of the
-table, at the end of this file. Those of `get` and of the writes are tagged for `grind`, which
-closes what `txn_wp` leaves of such an invariant.
+table, at the end of this file. Those of `get`, of the writes, and of writes to another table
+are tagged for `grind`, which closes what `txn_wp` leaves of such an invariant.
 -/
 
 @[expose] public section
@@ -71,6 +74,15 @@ theorem wp_mono {t : Txn α} {post post' : α → Db → Prop} {db : Db} (h : t.
     (hpost : ∀ a db', post a db' → post' a db') : t.wp post' db :=
   (wp_iff t post' db).mpr fun a db' hrun => hpost a db' ((wp_iff t post db).mp h a db' hrun)
 
+theorem wp_and {t : Txn α} {P Q : α → Db → Prop} {db : Db} :
+    t.wp (fun a db' => P a db' ∧ Q a db') db ↔ t.wp P db ∧ t.wp Q db := by
+  simp only [wp_iff]
+  constructor
+  · intro h
+    exact ⟨fun a db' hr => (h a db' hr).1, fun a db' hr => (h a db' hr).2⟩
+  · intro ⟨hp, hq⟩ a db' hr
+    exact ⟨hp a db' hr, hq a db' hr⟩
+
 theorem wp_pure (a : α) (post : α → Db → Prop) (db : Db) :
     (Txn.pure a).wp post db ↔ post a db := .rfl
 
@@ -91,9 +103,102 @@ theorem wp_map (f : α → β) (t : Txn α) (post : β → Db → Prop) (db : Db
     (f <$> t).wp post db ↔ t.wp (fun a db' => post (f a) db') db :=
   wp_bind t _ post db
 
+theorem wp_seq (t : Txn α) (u : Unit → Txn β) (post : β → Db → Prop) (db : Db) :
+    (SeqRight.seqRight t u).wp post db ↔ t.wp (fun _ db' => (u ()).wp post db') db :=
+  wp_bind t _ post db
+
+theorem wp_seqLeft (t : Txn α) (u : Unit → Txn β) (post : α → Db → Prop) (db : Db) :
+    (SeqLeft.seqLeft t u).wp post db ↔ t.wp (fun a db' => (u ()).wp (fun _ db'' => post a db'') db') db := by
+  change (t.bind fun a => (u ()).bind fun _ => Txn.pure a).wp post db ↔ _
+  simp only [wp_bind, wp_pure]
+
 theorem wp_ite (c : Prop) [Decidable c] (t e : Txn α) (post : α → Db → Prop) (db : Db) :
     (if c then t else e).wp post db ↔ if c then t.wp post db else e.wp post db := by
   split <;> rfl
+
+theorem wp_dite (c : Prop) [Decidable c] (t : c → Txn α) (e : ¬ c → Txn α)
+    (post : α → Db → Prop) (db : Db) :
+    (if h : c then t h else e h).wp post db
+      ↔ if h : c then (t h).wp post db else (e h).wp post db := by
+  split <;> rfl
+
+/-- Loop invariant for `List.mapM`: an invariant `I` preserved by each element plus an
+elementwise postcondition `Q`. -/
+theorem wp_mapM_inv (xs : List α) (f : α → Txn β) (I : Db → Prop) (Q : α → β → Prop) (db : Db)
+    (hI : I db)
+    (hstep : ∀ x ∈ xs, ∀ db₁, I db₁ → (f x).wp (fun b db₂ => I db₂ ∧ Q x b) db₁) :
+    (xs.mapM f).wp (fun bs db' => I db' ∧ bs.length = xs.length ∧ ∀ p ∈ xs.zip bs, Q p.1 p.2) db := by
+  induction xs generalizing db with
+  | nil =>
+    simp only [List.mapM_nil, pure_eq, wp_pure]
+    exact ⟨hI, rfl, by simp⟩
+  | cons x xs ih =>
+    simp only [List.mapM_cons, bind_eq, pure_eq, wp_bind, wp_pure]
+    refine wp_mono (hstep x List.mem_cons_self db hI) ?_
+    intro b db₁ ⟨hI₁, hq⟩
+    refine wp_mono (ih db₁ hI₁ fun y hy => hstep y (List.mem_cons_of_mem x hy)) ?_
+    intro bs db₂ ⟨hI₂, hlen, hqs⟩
+    refine ⟨hI₂, by simp [hlen], fun p hp => ?_⟩
+    simp only [List.zip_cons_cons, List.mem_cons] at hp
+    rcases hp with rfl | hp
+    · exact hq
+    · exact hqs p hp
+
+theorem wp_mapM_keeps (xs : List α) (f : α → Txn β) (I : Db → Prop) (db : Db)
+    (hI : I db) (hstep : ∀ x ∈ xs, ∀ db₁, I db₁ → (f x).wp (fun _ db₂ => I db₂) db₁) :
+    (xs.mapM f).wp (fun _ db' => I db') db :=
+  wp_mono (wp_mapM_inv xs f I (fun _ _ => True) db hI fun x hx db₁ h₁ =>
+    wp_mono (hstep x hx db₁ h₁) fun _ _ h => ⟨h, trivial⟩) fun _ _ h => h.1
+
+/-- Loop invariant for `for x in xs do ...` (`forIn` on `List`), supporting early `.done` exits. -/
+theorem wp_forIn_list (xs : List α) (init : β) (f : α → β → Txn (ForInStep β))
+    (Inv : β → Db → Prop) (post : β → Db → Prop) (db : Db)
+    (hinit : Inv init db)
+    (hstep : ∀ x ∈ xs, ∀ b db₁, Inv b db₁ →
+      (f x b).wp (fun step db₂ =>
+        match step with
+        | .yield b' => Inv b' db₂
+        | .done b' => post b' db₂) db₁)
+    (hend : ∀ b db₁, Inv b db₁ → post b db₁) :
+    (forIn xs init f).wp post db := by
+  induction xs generalizing init db with
+  | nil => exact hend init db hinit
+  | cons x xs ih =>
+    simp only [List.forIn_cons, bind_eq, wp_bind]
+    refine wp_mono (hstep x List.mem_cons_self init db hinit) ?_
+    intro step db₁ h₁
+    cases step with
+    | done b' => exact h₁
+    | yield b' => exact ih b' db₁ h₁ fun y hy => hstep y (List.mem_cons_of_mem x hy)
+
+/-- Shorthand for `wp_forIn_list` when the invariant depends only on the database. -/
+theorem wp_forIn_list_keeps (xs : List α) (init : β) (f : α → β → Txn (ForInStep β))
+    (I : Db → Prop) (db : Db) (hI : I db)
+    (hstep : ∀ x ∈ xs, ∀ b db₁, I db₁ → (f x b).wp (fun _ db₂ => I db₂) db₁) :
+    (forIn xs init f).wp (fun _ db' => I db') db :=
+  wp_forIn_list xs init f (fun _ db' => I db') (fun _ db' => I db') db hI
+    (fun x hx b db₁ h₁ => wp_mono (hstep x hx b db₁ h₁) fun step _ h₂ => by cases step <;> exact h₂)
+    (fun _ _ h => h)
+
+/-- Bridge `Txn.All` into `Txn.wp`: an invariant kept by every operation a transaction may ask
+is a postcondition of the transaction. -/
+theorem wp_of_all {P : Op → Prop} {t : Txn α} (ht : t.All P) {I : Db → Prop}
+    (hI : ∀ o, P o → ∀ db r db', I db → o.apply db = .ok (r, db') → I db')
+    {db : Db} (hdb : I db) : t.wp (fun _ db' => I db') db :=
+  (wp_iff t _ db).mpr fun a db' hrun => ht.keeps hI db a db' hdb hrun
+
+/-- Whole-table framing in `wp`: a transaction that never writes `name` leaves its rows as they were. -/
+theorem wp_of_others_table {t : Txn α} {name : String}
+    (ht : t.All fun o => o.writes = true → o.table.name ≠ name) (db : Db) :
+    t.wp (fun _ db' => db'.rows name = db.rows name) db :=
+  (wp_iff t _ db).mpr fun _ _ hrun => ht.others_table hrun
+
+/-- Per-key framing in `wp`: a transaction that writes `tbl` only under keys `K` admits leaves
+every other key's rows untouched. -/
+theorem wp_of_others {t : Txn α} {tbl : Table} {K : Row → Prop}
+    (ht : t.All (Op.WritesWithin tbl K)) (db : Db) :
+    t.wp (fun _ db' => ∀ x, ¬ K (tbl.keyOf x) → (x ∈ db'.rows tbl.name ↔ x ∈ db.rows tbl.name)) db :=
+  (wp_iff t _ db).mpr fun _ _ hrun _ hx => ht.others hrun hx
 
 /-! ## One lemma for each operation -/
 
@@ -305,7 +410,7 @@ private theorem Every.wrote {a : α} (ha : P a) (r : Row) (hr : some (t.toRow a)
   t.every_apply _ (fun _ => rfl) (fun _ hr => by cases hr) happ h
 
 /-- An operation on a table of another name leaves every row of this one. -/
-theorem Every.other (h : t.Every P db) {o : Op} (hname : o.table.name ≠ t.table.name)
+@[grind →] theorem Every.other (h : t.Every P db) {o : Op} (hname : o.table.name ≠ t.table.name)
     {r : o.Ret} (happ : o.apply db = .ok (r, db')) : t.Every P db' := by
   intro x hx
   rw [Op.rows_apply o happ] at hx
@@ -313,9 +418,232 @@ theorem Every.other (h : t.Every P db) {o : Op} (hname : o.table.name ≠ t.tabl
   · next hc => exact absurd hc.2.symm hname
   · exact h x hx
 
+@[grind →] theorem Every.insert_other (h : t.Every P db) {tbl : Table} {row : Row}
+    (hname : tbl.name ≠ t.table.name) (happ : (Op.insert tbl row).apply db = .ok (b, db')) :
+    t.Every P db' :=
+  Every.other t h (o := .insert tbl row) hname happ
+
+@[grind →] theorem Every.update_other (h : t.Every P db) {tbl : Table} {row : Row}
+    (hname : tbl.name ≠ t.table.name) (happ : (Op.update tbl row).apply db = .ok (b, db')) :
+    t.Every P db' :=
+  Every.other t h (o := .update tbl row) hname happ
+
+@[grind →] theorem Every.upsert_other (h : t.Every P db) {tbl : Table} {row : Row}
+    (hname : tbl.name ≠ t.table.name) (happ : (Op.upsert tbl row).apply db = .ok (b, db')) :
+    t.Every P db' :=
+  Every.other t h (o := .upsert tbl row) hname happ
+
+@[grind →] theorem Every.delete_other (h : t.Every P db) {tbl : Table} {key : Row}
+    (hname : tbl.name ≠ t.table.name) (happ : (Op.delete tbl key).apply db = .ok (b, db')) :
+    t.Every P db' :=
+  Every.other t h (o := .delete tbl key) hname happ
+
+theorem Every.of_rows_eq (h : t.Every P db) (heq : db'.rows t.table.name = db.rows t.table.name) :
+    t.Every P db' := by
+  intro x hx
+  exact h x (heq ▸ hx)
+
 end Every
 
+theorem scanCol_all {β : Type} [ColumnOf β] (col : Nat) (s : Scan) {P : Op → Prop}
+    (h : P (.scanCols { s with table := t.table } [col])) : (t.scanCol (β := β) col s).All P :=
+  Txn.All.bind (t.scanCols_all s [col] h) fun rows =>
+    Txn.All.mapM _ (fun r => by
+      cases r with
+      | nil => exact .abort _
+      | cons v rest =>
+        cases rest with
+        | nil =>
+          dsimp only
+          cases ColumnOf.ofValue (α := β) v with
+          | none => exact .abort _
+          | some b => exact .pure b
+        | cons _ _ => exact .abort _) rows
+
+theorem wp_scanCol {β : Type} [ColumnOf β] (col : Nat) (s : Scan) (post : List β → Db → Prop)
+    (db : Db) :
+    (t.scanCol col s).wp post db ↔
+      ((Op.scanCols { s with table := t.table } [col]).valid = true ∧
+        db.holds t.table.name = true →
+        ∀ bs : List β,
+          ((Scan.run { s with table := t.table } (db.rows t.table.name)).map fun r =>
+            ColumnOf.ofValue (α := β) (r.getD col .null)) = bs.map some →
+          post bs db) := by
+  unfold scanCol
+  simp only [Txn.bind_eq, Txn.wp_bind, wp_scanCols]
+  let dec : Row → Txn β := fun
+    | [v] => match ColumnOf.ofValue (α := β) v with
+      | some b => Txn.pure b
+      | none => Txn.abort s!"column {col} of {t.table.name} does not decode"
+    | _ => Txn.abort s!"column {col} of {t.table.name} returned wrong width"
+  have hdec : ∀ (rows : List Row) (p : List β → Db → Prop),
+      ((rows.map fun (r : Row) => [r.getD col .null]).mapM dec).wp p db ↔
+        ∀ bs : List β, (rows.map fun r => ColumnOf.ofValue (α := β) (r.getD col .null)) = bs.map some →
+          p bs db := by
+    intro rows p
+    induction rows generalizing p with
+    | nil =>
+      simp only [List.map_nil, List.mapM_nil, Txn.pure_eq, Txn.wp_pure]
+      constructor
+      · intro h bs hbs
+        cases bs with
+        | nil => exact h
+        | cons _ _ => simp at hbs
+      · intro h; exact h [] rfl
+    | cons r rows ih =>
+      simp only [List.map_cons, List.mapM_cons, Txn.bind_eq, Txn.pure_eq, Txn.wp_bind, Txn.wp_pure]
+      have hhead : dec [r.getD col .null] =
+          match ColumnOf.ofValue (α := β) (r.getD col .null) with
+          | some b => Txn.pure b
+          | none => Txn.abort s!"column {col} of {t.table.name} does not decode" := rfl
+      rw [hhead]
+      cases hval : ColumnOf.ofValue (α := β) (r.getD col .null) with
+      | none =>
+        simp only [Txn.wp_abort]
+        constructor
+        · intro _ bs hbs
+          cases bs with
+          | nil => simp at hbs
+          | cons b bs => simp at hbs
+        · intro _; trivial
+      | some b =>
+        simp only [Txn.wp_pure, ih]
+        constructor
+        · intro h bs hbs
+          cases bs with
+          | nil => exact absurd hbs (List.cons_ne_nil _ _)
+          | cons b' bs =>
+            rw [List.map_cons, List.cons.injEq, Option.some.injEq] at hbs
+            exact hbs.1 ▸ h bs hbs.2
+        · intro h bs hbs
+          exact h (b :: bs) (by rw [List.map_cons, hbs])
+  exact imp_congr_right fun _ => hdec _ _
+
 end TableOf
+
+theorem QueryOf.txn_scanCol {α β : Type} [ColumnOf β] (t : TableOf α) (col : Nat) (s : Scan) :
+    (t.query.scanCol (β := β) col s).txn = t.scanCol col s := by
+  simp only [QueryOf.scanCol, TableOf.scanCol, Query.bind_eq, Query.txn_bind, QueryOf.txn_scanCols,
+    Query.txn_mapM, Txn.bind_eq, QueryOf.query_of]
+  congr 1
+  funext rows
+  congr 1
+  funext r
+  cases r with
+  | nil => rfl
+  | cons v rest =>
+    cases rest with
+    | nil =>
+      dsimp only
+      cases ColumnOf.ofValue (α := β) v <;> rfl
+    | cons _ _ => rfl
+
+/-! ## Typed primary keys and secondary indexes in `Txn.All` and `Txn.wp` -/
+
+namespace KeyOf
+
+variable {α κ : Type} {t : TableOf α} (k : KeyOf t κ)
+
+theorem get_all {P : Op → Prop} (key : κ) (h : P (.get t.table (k.encode key))) :
+    (k.get key).All P :=
+  t.get_all (k.encode key) h
+
+theorem getForUpdate_all {P : Op → Prop} (key : κ) (h : P (.getForUpdate t.table (k.encode key))) :
+    (k.getForUpdate key).All P :=
+  t.getForUpdate_all (k.encode key) h
+
+theorem delete_all {P : Op → Prop} (key : κ) (h : P (.delete t.table (k.encode key))) :
+    (k.delete key).All P :=
+  t.delete_all (k.encode key) h
+
+theorem getMany_all [Scalar κ] {P : Op → Prop} (keys : List κ) (limit : Nat := keys.length)
+    (order : Order := .asc)
+    (h : P (.scan { table := t.table, mem := some (0, keys.map Scalar.toValue), order, limit })) :
+    (k.getMany keys limit order).All P :=
+  t.scan_all _ h
+
+theorem wp_get (key : κ) (post : Option α → Db → Prop) (db : Db) :
+    (k.get key).wp post db ↔ (t.get (k.encode key)).wp post db := .rfl
+
+theorem wp_getForUpdate (key : κ) (post : Option α → Db → Prop) (db : Db) :
+    (k.getForUpdate key).wp post db ↔ (t.getForUpdate (k.encode key)).wp post db := .rfl
+
+theorem wp_delete (key : κ) (post : Bool → Db → Prop) (db : Db) :
+    (k.delete key).wp post db ↔ (t.delete (k.encode key)).wp post db := .rfl
+
+theorem wp_getMany [Scalar κ] (keys : List κ) (limit : Nat := keys.length) (order : Order := .asc)
+    (post : List α → Db → Prop) (db : Db) :
+    (k.getMany keys limit order).wp post db
+      ↔ (t.scan { table := t.table, mem := some (0, keys.map Scalar.toValue), order, limit }).wp post db := .rfl
+
+theorem txn_queryGet (key : κ) : (k.queryGet key).txn = k.get key :=
+  QueryOf.txn_get t (k.encode key)
+
+theorem txn_queryGetMany [Scalar κ] (keys : List κ) (limit : Nat := keys.length) (order : Order := .asc) :
+    (k.queryGetMany keys limit order).txn = k.getMany keys limit order :=
+  QueryOf.txn_scan t _
+
+end KeyOf
+
+namespace IndexOf
+
+variable {α κ : Type} {t : TableOf α} (idx : IndexOf t κ)
+
+theorem lookup_all {P : Op → Prop} (vals : κ) (limit : Nat)
+    (h : P (.scan { table := t.table, index := some idx.index, eq := idx.encode vals, limit })) :
+    (idx.lookup vals limit).All P :=
+  t.lookup_all idx.index (idx.encode vals) limit h
+
+theorem count_all {P : Op → Prop} (vals : κ)
+    (h : P (.count { table := t.table, index := some idx.index, eq := idx.encode vals, limit := 0 })) :
+    (idx.count vals).All P :=
+  t.count_all _ h
+
+theorem scanIn_all {β : Type} [Scalar β] {P : Op → Prop} (vals : List β) (limit : Nat)
+    (order : Order := .asc) (orderIndex : Option Index := none)
+    (h : ∀ col, idx.index.columns.head? = some col →
+      P (.scan { table := t.table, index := orderIndex, mem := some (col, vals.map Scalar.toValue),
+                 order, limit })) :
+    (idx.scanIn vals limit order orderIndex).All P := by
+  unfold scanIn
+  cases hc : idx.index.columns.head? with
+  | none => exact .abort _
+  | some col => exact t.scan_all _ (h col hc)
+
+theorem wp_lookup (vals : κ) (limit : Nat) (post : List α → Db → Prop) (db : Db) :
+    (idx.lookup vals limit).wp post db ↔ (t.lookup idx.index (idx.encode vals) limit).wp post db := .rfl
+
+theorem wp_count (vals : κ) (post : Nat → Db → Prop) (db : Db) :
+    (idx.count vals).wp post db
+      ↔ (t.count { table := t.table, index := some idx.index, eq := idx.encode vals, limit := 0 }).wp post db := .rfl
+
+theorem wp_scanIn {β : Type} [Scalar β] (vals : List β) (limit : Nat) (order : Order := .asc)
+    (orderIndex : Option Index := none) (post : List α → Db → Prop) (db : Db) :
+    (idx.scanIn vals limit order orderIndex).wp post db ↔
+      match idx.index.columns.head? with
+      | some col =>
+        (t.scan { table := t.table, index := orderIndex, mem := some (col, vals.map Scalar.toValue),
+                  order, limit }).wp post db
+      | none => True := by
+  unfold scanIn
+  cases idx.index.columns.head? <;> rfl
+
+theorem txn_queryLookup (vals : κ) (limit : Nat) :
+    (idx.queryLookup vals limit).txn = idx.lookup vals limit :=
+  QueryOf.txn_lookup t idx.index (idx.encode vals) limit
+
+theorem txn_queryCount (vals : κ) : (idx.queryCount vals).txn = idx.count vals :=
+  QueryOf.txn_count t _
+
+theorem txn_queryScanIn {β : Type} [Scalar β] (vals : List β) (limit : Nat)
+    (order : Order := .asc) (orderIndex : Option Index := none) :
+    (idx.queryScanIn vals limit order orderIndex).txn = idx.scanIn vals limit order orderIndex := by
+  unfold queryScanIn scanIn
+  cases idx.index.columns.head? with
+  | none => rfl
+  | some col => exact QueryOf.txn_scan t _
+
+end IndexOf
 
 /-- The postcondition of a query's transaction is about the query's answer, at the database
 left as it was. -/
@@ -355,16 +683,20 @@ syntax (name := txnWp) "txn_wp" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tac
 macro_rules
   | `(tactic| txn_wp [$defs,*]) => `(tactic|
       simp only [$defs,*, Txn.bind_eq, Txn.pure_eq, Txn.wp_pure, Txn.wp_abort, Txn.wp_bind,
-        Txn.wp_map, Txn.wp_ite, Txn.wp_get, Txn.wp_getForUpdate, Txn.wp_scan, Txn.wp_count,
-        Txn.wp_scanCols, Txn.wp_lookup, Txn.wp_insert, Txn.wp_update, Txn.wp_upsert,
-        Txn.wp_delete, TableOf.wp_decode, TableOf.wp_get, TableOf.wp_getForUpdate,
-        TableOf.wp_scan, TableOf.wp_count, TableOf.wp_scanCols, TableOf.wp_lookup,
-        TableOf.wp_insert, TableOf.wp_update, TableOf.wp_upsert, TableOf.wp_delete,
-        Query.bind_eq, Query.pure_eq, Query.txn_pure, Query.txn_abort, Query.txn_bind,
-        Query.txn_map, Query.txn_ite, Query.txn_get, Query.txn_scan, Query.txn_count,
-        Query.txn_scanCols, Query.txn_lookup, QueryOf.txn_decode, QueryOf.txn_get,
-        QueryOf.txn_scan, QueryOf.txn_count, QueryOf.txn_scanCols, QueryOf.txn_lookup,
-        implies_true, and_true, true_and])
+        Txn.wp_map, Txn.wp_seq, Txn.wp_seqLeft, Txn.wp_ite, Txn.wp_dite, Txn.wp_get,
+        Txn.wp_getForUpdate, Txn.wp_scan, Txn.wp_count, Txn.wp_scanCols, Txn.wp_lookup,
+        Txn.wp_insert, Txn.wp_update, Txn.wp_upsert, Txn.wp_delete, TableOf.wp_decode,
+        TableOf.wp_get, TableOf.wp_getForUpdate, TableOf.wp_scan, TableOf.wp_count,
+        TableOf.wp_scanCols, TableOf.wp_scanCol, TableOf.wp_lookup, TableOf.wp_insert,
+        TableOf.wp_update, TableOf.wp_upsert, TableOf.wp_delete, KeyOf.wp_get,
+        KeyOf.wp_getForUpdate, KeyOf.wp_delete, KeyOf.wp_getMany, IndexOf.wp_lookup,
+        IndexOf.wp_count, IndexOf.wp_scanIn, Query.bind_eq, Query.pure_eq, Query.txn_pure,
+        Query.txn_abort, Query.txn_bind, Query.txn_map, Query.txn_ite, Query.txn_get,
+        Query.txn_scan, Query.txn_count, Query.txn_scanCols, Query.txn_lookup, QueryOf.txn_decode,
+        QueryOf.txn_get, QueryOf.txn_scan, QueryOf.txn_count, QueryOf.txn_scanCols,
+        QueryOf.txn_scanCol, QueryOf.txn_lookup, KeyOf.txn_queryGet, KeyOf.txn_queryGetMany,
+        IndexOf.txn_queryLookup, IndexOf.txn_queryCount, IndexOf.txn_queryScanIn, implies_true,
+        and_true, true_and])
   | `(tactic| txn_wp) => `(tactic| txn_wp [Txn.bind_eq])
 
 end Lanes.Db
