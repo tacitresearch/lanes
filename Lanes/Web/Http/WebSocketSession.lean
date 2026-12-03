@@ -280,7 +280,8 @@ def tick (now_ms : Nat) (s : Session) : Session :=
   if !s.attached || s.ended.isSome then s
   else if s.closing_ms.any (· + cfg.close_ms ≤ now_ms) then { s with ended := some 1006 }
   else if s.heard_ms + cfg.idle_ms ≤ now_ms then failWith internalError s
-  else if s.live && !s.pinged && s.heard_ms + cfg.ping_ms ≤ now_ms then
+  else if s.live && !s.pinged && s.heard_ms + cfg.ping_ms ≤ now_ms
+      && s.outbox.size + 2 ≤ cfg.outbox_max then
     { s with outbox := s.outbox ++ Conn.frameBytes .ping .empty, pinged := true }
   else s
 

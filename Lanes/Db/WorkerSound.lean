@@ -920,4 +920,363 @@ theorem recover_keeps_call (s : State) :
     ((actor (Q := Q) (A := A) (W := W) cfg).recover s).1.salt = s.salt :=
   ⟨rfl, rfl⟩
 
+/-! ## Two workers on one table -/
+
+private theorem stored_runs_lease (s : State) (msg : In Q A W R) {run : Jobs.Run} {lease : Int64}
+    {w : W} {dl : Nat} (h : Effect.emit (Out.run run lease dl w) ∈ (step cfg s msg).2) :
+    ∃ r j, msg = .store r ∧ r.result = .committed (.inr (.claimed (some j))) ∧
+      j.id = run.job ∧ j.lease = lease := by
+  by_cases hmsg : ∃ r, msg = .store r
+  · obtain ⟨r, rfl⟩ := hmsg
+    rcases stored_effects s r _ h with ⟨j, hres, he⟩ | ⟨c, he⟩
+    · simp only [attempt, Effect.emit.injEq, Out.run.injEq] at he
+      obtain ⟨hrun, rfl, -, -⟩ := he
+      exact ⟨r, j, rfl, hres, (congrArg Jobs.Run.job hrun).symm, rfl⟩
+    · cases he
+  · obtain ⟨c, he⟩ := step_calls s msg (fun r hr => hmsg ⟨r, hr⟩) _ h
+    cases he
+
+private theorem not_nodup_filterMap_of_distinct {α β : Type} {f : α → Option β} {a b : α} {y : β}
+    (hne : a ≠ b) (ha : f a = some y) (hb : f b = some y) :
+    ∀ {l : List α}, a ∈ l → b ∈ l → ¬ (l.filterMap f).Nodup
+  | [], h, _, _ => nomatch h
+  | x :: xs, hma, hmb, hnd => by
+    rcases List.mem_cons.mp hma with rfl | hma'
+    · rcases List.mem_cons.mp hmb with hba | hmb'
+      · exact hne hba.symm
+      · simp only [List.filterMap_cons, ha, List.nodup_cons] at hnd
+        exact hnd.1 (List.mem_filterMap.mpr ⟨b, hmb', hb⟩)
+    · rcases List.mem_cons.mp hmb with rfl | hmb'
+      · simp only [List.filterMap_cons, hb, List.nodup_cons] at hnd
+        exact hnd.1 (List.mem_filterMap.mpr ⟨a, hma', ha⟩)
+      · simp only [List.filterMap_cons] at hnd
+        cases hfx : f x with
+        | none =>
+          rw [hfx] at hnd
+          exact not_nodup_filterMap_of_distinct hne ha hb hma' hmb' hnd
+        | some z =>
+          rw [hfx, List.nodup_cons] at hnd
+          exact not_nodup_filterMap_of_distinct hne ha hb hma' hmb' hnd.2
+
+section TwoWorkers
+
+variable {R₁ R₂ : Type} [DecidableEq R₁] [DecidableEq R₂]
+
+abbrev twoSig (Q A W R₁ R₂ : Type) [DecidableEq Q] [DecidableEq A] [DecidableEq W]
+    [DecidableEq R₁] [DecidableEq R₂] :=
+  joinSig (sig Q A W R₁) (sig Q A W R₂)
+
+private def TwoHeard (cfg₁ : Config R₁) (cfg₂ : Config R₂)
+    (c : SysState (System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+                               (system (Q := Q) (A := A) (W := W) cfg₂)))
+    (inputs : List (In Q A W R₁ ⊕ In Q A W R₂)) : Prop :=
+  (∀ e ∈ c.net, match e.dst, e.msg with
+    | .inl (), m => .inl m ∈ inputs
+    | .inr (), m => .inr m ∈ inputs) ∧
+  (∀ i, c.timers i = []) ∧
+  (∀ run lease dl w, Sum.inl (Out.run run lease dl w) ∈ c.outbox →
+    ∃ r j, Sum.inl (In.store r) ∈ inputs ∧ r.result = .committed (.inr (.claimed (some j))) ∧
+      j.id = run.job ∧ j.lease = lease) ∧
+  (∀ run lease dl w, Sum.inr (Out.run run lease dl w) ∈ c.outbox →
+    ∃ r j, Sum.inr (In.store r) ∈ inputs ∧ r.result = .committed (.inr (.claimed (some j))) ∧
+      j.id = run.job ∧ j.lease = lease)
+
+private theorem twoHeard_beside (cfg₁ : Config R₁) (cfg₂ : Config R₂)
+    (env : EnvModel (twoSig Q A W R₁ R₂)) :
+    (Outside.heard (σ := twoSig Q A W R₁ R₂)).Beside
+      (System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+                   (system (Q := Q) (A := A) (W := W) cfg₂))
+      env (TwoHeard cfg₁ cfg₂) where
+  blank := ⟨by simp [SysState.blank], fun _ => rfl, by simp [SysState.blank], by simp [SysState.blank]⟩
+  below c c' inputs h hb := by
+    obtain ⟨hnet, htim, houtL, houtR⟩ := h
+    refine ⟨fun e he => hnet e (hb.net e he), fun i => ?_, fun _ _ _ _ ho => houtL _ _ _ _ (hb.outbox _ ho),
+      fun _ _ _ _ ho => houtR _ _ _ _ (hb.outbox _ ho)⟩
+    exact List.eq_nil_iff_forall_not_mem.mpr fun m hm => by
+      have := hb.timers i m hm; rw [htim i] at this; cases this
+  input c inputs x _ h hallow := by
+    simp only [Outside.heard, Option.some.injEq] at hallow
+    subst hallow
+    obtain ⟨hnet, htim, houtL, houtR⟩ := h
+    refine ⟨fun e he => ?_, htim, fun _ _ _ _ ho => ?_, fun _ _ _ _ ho => ?_⟩
+    · rcases List.mem_append.mp he with he | he
+      · have := hnet e he
+        rcases e with ⟨src, dst, msg⟩
+        cases dst with
+        | inl u => cases u; exact List.mem_cons_of_mem _ this
+        | inr u => cases u; exact List.mem_cons_of_mem _ this
+      · simp only [List.mem_singleton] at he
+        subst he
+        cases x with
+        | inl m => exact List.mem_cons_self
+        | inr m => exact List.mem_cons_self
+    · obtain ⟨r, j, hm, hres, hid, hle⟩ := houtL _ _ _ _ ho
+      exact ⟨r, j, List.mem_cons_of_mem _ hm, hres, hid, hle⟩
+    · obtain ⟨r, j, hm, hres, hid, hle⟩ := houtR _ _ _ _ ho
+      exact ⟨r, j, List.mem_cons_of_mem _ hm, hres, hid, hle⟩
+  output c inputs out h _ := by
+    letI : BEq (Out Q W ⊕ Out Q W) := instBEqOfDecidableEq
+    exact ⟨h.1, h.2.1, fun _ _ _ _ ho => h.2.2.1 _ _ _ _ (List.mem_of_mem_erase ho),
+      fun _ _ _ _ ho => h.2.2.2 _ _ _ _ (List.mem_of_mem_erase ho)⟩
+  step c inputs i msg _ h hpending ctx := by
+    obtain ⟨hnet, htim, houtL, houtR⟩ := h
+    cases i with
+    | inl u =>
+      cases u
+      have heffs : ∀ e ∈ ((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+          (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inl ())).stepAt ctx (c.state (.inl ())) msg |>.2,
+          ∃ out, e = .emit (Sum.inl out) := by
+        intro e he
+        simp only [System.join, Actor.mapEff, Actor.mapSrc, actor, List.mem_flatMap] at he
+        obtain ⟨eff, heff, he⟩ := he
+        obtain ⟨out, rfl⟩ := step_effects (cfg := cfg₁) (c.state (.inl ())) msg eff heff
+        simp only [Wiring.left, List.mem_singleton] at he
+        exact ⟨out, he⟩
+      have hsends : Effect.sends (σ := twoSig Q A W R₁ R₂) (.inl ())
+          (((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+            (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inl ())).stepAt ctx (c.state (.inl ())) msg).2 = [] := by
+        refine List.eq_nil_iff_forall_not_mem.mpr fun e he => ?_
+        obtain ⟨-, hm⟩ := Effect.mem_sends.mp he
+        obtain ⟨_, ho⟩ := heffs _ hm; cases ho
+      have harmed : Effect.armed (σ := twoSig Q A W R₁ R₂)
+          (((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+            (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inl ())).stepAt ctx (c.state (.inl ())) msg).2 = [] := by
+        refine List.eq_nil_iff_forall_not_mem.mpr fun m hm => ?_
+        obtain ⟨_, hd⟩ := Effect.mem_armed.mp hm
+        obtain ⟨_, ho⟩ := heffs _ hd; cases ho
+      simp only [SysState.grow]
+      rw [hsends, harmed]
+      refine ⟨fun e he => hnet e (by simpa using he), fun j => ?_,
+        fun run lease dl w ho => ?_, fun run lease dl w ho => ?_⟩
+      · by_cases hj : j = .inl ()
+        · subst hj; simp [update, htim]
+        · simp [update, hj, htim]
+      · rcases List.mem_append.mp ho with ho | ho
+        · exact houtL run lease dl w ho
+        · have he := Effect.mem_emits.mp ho
+          simp only [System.join, Actor.mapEff, Actor.mapSrc, actor, List.mem_flatMap] at he
+          obtain ⟨eff, heff, he⟩ := he
+          obtain ⟨out, rfl⟩ := step_effects (cfg := cfg₁) (c.state (.inl ())) msg eff heff
+          simp only [Wiring.left, List.mem_singleton, Effect.emit.injEq, Sum.inl.injEq] at he
+          subst he
+          obtain ⟨r, j, rfl, hres, hid, hle⟩ := stored_runs_lease (cfg := cfg₁) (c.state (.inl ())) msg heff
+          rcases hpending with ⟨src, he'⟩ | hm
+          · exact ⟨r, j, hnet _ he', hres, hid, hle⟩
+          · rw [htim (.inl ())] at hm; cases hm
+      · rcases List.mem_append.mp ho with ho | ho
+        · exact houtR run lease dl w ho
+        · obtain ⟨out, heq⟩ := heffs _ (Effect.mem_emits.mp ho)
+          cases heq
+    | inr u =>
+      cases u
+      have heffs : ∀ e ∈ ((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+          (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inr ())).stepAt ctx (c.state (.inr ())) msg |>.2,
+          ∃ out, e = .emit (Sum.inr out) := by
+        intro e he
+        simp only [System.join, Actor.mapEff, Actor.mapSrc, actor, List.mem_flatMap] at he
+        obtain ⟨eff, heff, he⟩ := he
+        obtain ⟨out, rfl⟩ := step_effects (cfg := cfg₂) (c.state (.inr ())) msg eff heff
+        simp only [Wiring.right, List.mem_singleton] at he
+        exact ⟨out, he⟩
+      have hsends : Effect.sends (σ := twoSig Q A W R₁ R₂) (.inr ())
+          (((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+            (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inr ())).stepAt ctx (c.state (.inr ())) msg).2 = [] := by
+        refine List.eq_nil_iff_forall_not_mem.mpr fun e he => ?_
+        obtain ⟨-, hm⟩ := Effect.mem_sends.mp he
+        obtain ⟨_, ho⟩ := heffs _ hm; cases ho
+      have harmed : Effect.armed (σ := twoSig Q A W R₁ R₂)
+          (((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+            (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inr ())).stepAt ctx (c.state (.inr ())) msg).2 = [] := by
+        refine List.eq_nil_iff_forall_not_mem.mpr fun m hm => ?_
+        obtain ⟨_, hd⟩ := Effect.mem_armed.mp hm
+        obtain ⟨_, ho⟩ := heffs _ hd; cases ho
+      simp only [SysState.grow]
+      rw [hsends, harmed]
+      refine ⟨fun e he => hnet e (by simpa using he), fun j => ?_,
+        fun run lease dl w ho => ?_, fun run lease dl w ho => ?_⟩
+      · by_cases hj : j = .inr ()
+        · subst hj; simp [update, htim]
+        · simp [update, hj, htim]
+      · rcases List.mem_append.mp ho with ho | ho
+        · exact houtL run lease dl w ho
+        · obtain ⟨out, heq⟩ := heffs _ (Effect.mem_emits.mp ho)
+          cases heq
+      · rcases List.mem_append.mp ho with ho | ho
+        · exact houtR run lease dl w ho
+        · have he := Effect.mem_emits.mp ho
+          simp only [System.join, Actor.mapEff, Actor.mapSrc, actor, List.mem_flatMap] at he
+          obtain ⟨eff, heff, he⟩ := he
+          obtain ⟨out, rfl⟩ := step_effects (cfg := cfg₂) (c.state (.inr ())) msg eff heff
+          simp only [Wiring.right, List.mem_singleton, Effect.emit.injEq, Sum.inr.injEq] at he
+          subst he
+          obtain ⟨r, j, rfl, hres, hid, hle⟩ := stored_runs_lease (cfg := cfg₂) (c.state (.inr ())) msg heff
+          rcases hpending with ⟨src, he'⟩ | hm
+          · exact ⟨r, j, hnet _ he', hres, hid, hle⟩
+          · rw [htim (.inr ())] at hm; cases hm
+  recover c inputs i h t := by
+    cases i with
+    | inl u =>
+      cases u
+      simp only [SysState.grow, System.join, Actor.mapEff, Actor.mapSrc, actor,
+        List.flatMap_nil, Effect.sends, Effect.armed, Effect.emits, List.filterMap_nil, List.append_nil]
+      refine ⟨h.1, fun j => ?_, h.2.2.1, h.2.2.2⟩
+      by_cases hj : j = .inl ()
+      · subst hj; simp [update, h.2.1]
+      · simp [update, hj, h.2.1]
+    | inr u =>
+      cases u
+      simp only [SysState.grow, System.join, Actor.mapEff, Actor.mapSrc, actor,
+        List.flatMap_nil, Effect.sends, Effect.armed, Effect.emits, List.filterMap_nil, List.append_nil]
+      refine ⟨h.1, fun j => ?_, h.2.2.1, h.2.2.2⟩
+      by_cases hj : j = .inr ()
+      · subst hj; simp [update, h.2.1]
+      · simp [update, hj, h.2.1]
+  restart _ c inputs _ h := by
+    refine ⟨by simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
+      SysState.blank, System.join, Actor.mapEff, Actor.mapSrc, actor], fun i => ?_,
+      by simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
+        SysState.blank, System.join, Actor.mapEff, Actor.mapSrc, actor],
+      by simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
+        SysState.blank, System.join, Actor.mapEff, Actor.mapSrc, actor]⟩
+    cases i <;> simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
+      SysState.blank, System.join, Actor.mapEff, Actor.mapSrc, actor]
+
+private theorem two_workers_attempts_of_claimed (cfg₁ : Config R₁) (cfg₂ : Config R₂)
+    (env : EnvModel (twoSig Q A W R₁ R₂)) {events : List (Event (twoSig Q A W R₁ R₂))}
+    {c : SysState (System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+                               (system (Q := Q) (A := A) (W := W) cfg₂))}
+    (hrun : (SysState.init (System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+                                        (system (Q := Q) (A := A) (W := W) cfg₂)) env).run env events = some c) :
+    (∀ run lease dl w, Event.output (Sum.inl (Out.run run lease dl w)) ∈ events →
+      ∃ r j, Event.input (Sum.inl (In.store r)) ∈ events ∧
+        r.result = .committed (.inr (.claimed (some j))) ∧ j.id = run.job ∧ j.lease = lease) ∧
+    (∀ run lease dl w, Event.output (Sum.inr (Out.run run lease dl w)) ∈ events →
+      ∃ r j, Event.input (Sum.inr (In.store r)) ∈ events ∧
+        r.result = .committed (.inr (.claimed (some j))) ∧ j.id = run.job ∧ j.lease = lease) := by
+  have hheard : ∃ inputs, (Outside.heard (σ := twoSig Q A W R₁ R₂)).after events = some inputs := by
+    have hgo : ∀ (evs : List (Event (twoSig Q A W R₁ R₂))) (acc : List (In Q A W R₁ ⊕ In Q A W R₂)),
+        ∃ inputs, evs.foldlM (Outside.heard (σ := twoSig Q A W R₁ R₂)).see acc = some inputs := by
+      intro evs
+      induction evs with
+      | nil => intro acc; exact ⟨acc, rfl⟩
+      | cons ev rest ih =>
+        intro acc
+        cases ev <;> simpa [Outside.see, Outside.heard] using ih _
+    exact hgo events []
+  obtain ⟨inputs, hinputs⟩ := hheard
+  have hb := twoHeard_beside cfg₁ cfg₂ env
+  have hind := (Outside.heard (σ := twoSig Q A W R₁ R₂)).run_induction
+    (P := fun evs st ins =>
+      TwoHeard cfg₁ cfg₂ st ins ∧
+      (∀ x ∈ ins, Event.input x ∈ evs) ∧
+      (∀ run lease dl w, Event.output (Sum.inl (Out.run run lease dl w)) ∈ evs →
+        ∃ r j, Event.input (Sum.inl (In.store r)) ∈ evs ∧
+          r.result = .committed (.inr (.claimed (some j))) ∧ j.id = run.job ∧ j.lease = lease) ∧
+      (∀ run lease dl w, Event.output (Sum.inr (Out.run run lease dl w)) ∈ evs →
+        ∃ r j, Event.input (Sum.inr (In.store r)) ∈ evs ∧
+          r.result = .committed (.inr (.claimed (some j))) ∧ j.id = run.job ∧ j.lease = lease))
+    ⟨hb.init, by simp [Outside.heard], by simp, by simp⟩
+    (fun evs st ins ev st' ins' hreach ⟨hth, hmem, houtL, houtR⟩ hstep hsee => by
+      refine ⟨hb.keeps hreach hth hstep hsee, fun x hx => ?_, fun run lease dl w ho => ?_,
+        fun run lease dl w ho => ?_⟩
+      · cases ev with
+        | input y =>
+          simp only [Outside.see, Outside.heard, Option.some.injEq] at hsee
+          subst hsee
+          rcases List.mem_cons.mp hx with rfl | hx
+          · exact List.mem_append_right _ List.mem_cons_self
+          · exact List.mem_append_left _ (hmem x hx)
+        | _ =>
+          simp only [Outside.see, Outside.heard, Option.some.injEq] at hsee
+          subst hsee
+          exact List.mem_append_left _ (hmem x hx)
+      · rcases List.mem_append.mp ho with ho | ho
+        · obtain ⟨r, j, hi, hres, hid, hle⟩ := houtL run lease dl w ho
+          exact ⟨r, j, List.mem_append_left _ hi, hres, hid, hle⟩
+        · simp only [List.mem_singleton] at ho
+          subst ho
+          obtain ⟨r, j, hi, hres, hid, hle⟩ := hth.2.2.1 run lease dl w (SysState.step_output.mp hstep).1
+          exact ⟨r, j, List.mem_append_left _ (hmem _ hi), hres, hid, hle⟩
+      · rcases List.mem_append.mp ho with ho | ho
+        · obtain ⟨r, j, hi, hres, hid, hle⟩ := houtR run lease dl w ho
+          exact ⟨r, j, List.mem_append_left _ hi, hres, hid, hle⟩
+        · simp only [List.mem_singleton] at ho
+          subst ho
+          obtain ⟨r, j, hi, hres, hid, hle⟩ := hth.2.2.2 run lease dl w (SysState.step_output.mp hstep).1
+          exact ⟨r, j, List.mem_append_left _ (hmem _ hi), hres, hid, hle⟩)
+    hrun hinputs
+  exact ⟨hind.2.2.1, hind.2.2.2⟩
+
+/-- **Multi-worker lease mutual exclusion.** Two workers sharing one jobs table through `Db.outside`
+(with any port that forwards both workers' replies with their results intact, such as distinct
+salts or even/odd call numbering), beside an application that only adds jobs with `lease = 0`,
+below `2 ^ 63` total lease increments, never both attempt the same job under the same lease — even
+with crashes, restarts, duplicate/reordered messages, and colliding claims from the same listing. -/
+theorem two_workers_mutex (cfg₁ : Config R₁) (cfg₂ : Config R₂) (jobsCfg : Jobs.Config)
+    {q : Queue W} {app : Handler Q A}
+    (happ : ∀ c x, (app.txnAt c x).All (q.Adds fun j => j.lease = 0))
+    (dbcfg : Db.Config)
+    (port : Db.Port (twoSig Q A W R₁ R₂) (Q ⊕ Req) (A ⊕ Ans W))
+    (hrepL : ∀ r : Db.Reply (A ⊕ Ans W), ∃ r', port.replied (Sum.inl (In.store r)) = some r' ∧ r'.result = r.result)
+    (hrepR : ∀ r : Db.Reply (A ⊕ Ans W), ∃ r', port.replied (Sum.inr (In.store r)) = some r' ∧ r'.result = r.result)
+    {start : Db} (hF : q.Functional start) (hU : q.KeyUnique start) {M₀ : Nat}
+    (hlease : ∀ j ∈ q.jobs start, 0 ≤ j.lease.toInt ∧ j.lease.toInt ≤ M₀)
+    {ctxs : Db.Call (Q ⊕ Req) → List (Handler.Ctx app.ids)}
+    (env : EnvModel (twoSig Q A W R₁ R₂))
+    {events : List (Event (twoSig Q A W R₁ R₂))}
+    (hfit : M₀ + Queue.totalBumps port events < 2 ^ 63)
+    {c : SysState (System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+                               (system (Q := Q) (A := A) (W := W) cfg₂))}
+    (hrun : (SysState.init (System.join (system (Q := Q) (A := A) (W := W) cfg₁)
+                                        (system (Q := Q) (A := A) (W := W) cfg₂)) env).run env events = some c)
+    {s : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
+    (hdb : (Db.outside dbcfg (beside app (q.handler jobsCfg)) start port ctxs).after events = some s)
+    {run₁ run₂ : Jobs.Run} {lease : Int64} {dl₁ dl₂ : Nat} {w₁ w₂ : W}
+    (h₁ : Event.output (Sum.inl (Out.run run₁ lease dl₁ w₁)) ∈ events)
+    (h₂ : Event.output (Sum.inr (Out.run run₂ lease dl₂ w₂)) ∈ events) :
+    run₁.job ≠ run₂.job := by
+  intro heq
+  have hnodup := Queue.claims_nodup happ jobsCfg dbcfg port hF hU hlease hfit hdb
+  obtain ⟨hL, hR⟩ := two_workers_attempts_of_claimed cfg₁ cfg₂ env hrun
+  obtain ⟨r₁, j₁, hin₁, hres₁, hid₁, hle₁⟩ := hL run₁ lease dl₁ w₁ h₁
+  obtain ⟨r₂, j₂, hin₂, hres₂, hid₂, hle₂⟩ := hR run₂ lease dl₂ w₂ h₂
+  obtain ⟨⟨id₁', res₁'⟩, hpr₁, hrr₁⟩ := hrepL r₁
+  obtain ⟨⟨id₂', res₂'⟩, hpr₂, hrr₂⟩ := hrepR r₂
+  simp only at hrr₁ hrr₂
+  let f : Event (twoSig Q A W R₁ R₂) → Option (Int64 × Int64) := fun
+    | .input x => match port.replied x with
+      | some ⟨_, .committed (.inr (.claimed (some j)))⟩ => some (j.id, j.lease)
+      | _ => none
+    | _ => none
+  have hf₁ : f (Event.input (Sum.inl (In.store r₁))) = some (run₁.job, lease) := by
+    simp [f, hpr₁, hrr₁, hres₁, hid₁, hle₁]
+  have hf₂ : f (Event.input (Sum.inr (In.store r₂))) = some (run₁.job, lease) := by
+    simp [f, hpr₂, hrr₂, hres₂, hid₂, hle₂, heq]
+  have hne : (Event.input (Sum.inl (In.store r₁)) : Event (twoSig Q A W R₁ R₂)) ≠
+      Event.input (Sum.inr (In.store r₂)) := by simp
+  have hnodup' : (events.filterMap f).Nodup := by
+    have hfeq : events.filterMap f = Queue.claimedReplies port events := by
+      unfold Queue.claimedReplies
+      congr 1
+      funext ev
+      cases ev with
+      | input x =>
+        cases h : port.replied x with
+        | none => simp [f, h]
+        | some r =>
+          rcases r with ⟨rid, rres⟩
+          cases rres with
+          | failed _ | unknown => simp [f, h]
+          | committed a =>
+            rcases a with _ | ans
+            · simp [f, h]
+            · cases ans with
+              | due _ | finished _ => simp [f, h]
+              | claimed opt => cases opt <;> simp [f, h]
+      | _ => rfl
+    rwa [hfeq]
+  exact not_nodup_filterMap_of_distinct (f := f) hne hf₁ hf₂ hin₁ hin₂ hnodup'
+
+end TwoWorkers
+
 end Lanes.Db.Worker

@@ -1289,6 +1289,710 @@ theorem wp_handler_other_table (cfg : Config) (r : Req) {name : String} (hn : q.
   Txn.wp_of_others_table (q.handler_all (P := fun o => o.writes = true → o.table.name ≠ name)
     (fun o ho _ => by rw [ho]; exact hn) cfg r) db
 
+/-! ## Multi-worker lease uniqueness
+
+Every committed claim on a job strictly increments its `lease` counter, and every transaction of
+the worker (`Queue.handler`) or an application that only adds jobs with `lease = 0` keeps every
+job's lease non-decreasing. Below `2 ^ 63` lease increments in a run, no two committed claim
+replies in any `Db.outside` run ever carry the same `(job.id, lease)`. -/
+
+/-- Upper bound on how many lease increments a request can perform. -/
+def reqBumps {Q : Type} : Q ⊕ Req → Nat
+  | .inl _ => 0
+  | .inr (.due _ _) => 0
+  | .inr (.claim _ _) => 1
+  | .inr (.finish _ os) => os.length
+
+/-- Upper bound on lease increments contributed by one event of a run. -/
+def eventBumps {σ : Signature} {Q A : Type} (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W)) : Event σ → Nat
+  | .output out => match port.call out with
+    | some c => reqBumps c.request
+    | none => 0
+  | _ => 0
+
+/-- Total lease increments budgeted by all store calls sent in `events`. -/
+def totalBumps {σ : Signature} {Q A : Type} (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W))
+    (events : List (Event σ)) : Nat :=
+  (events.map (eventBumps port)).sum
+
+/-- The `(job.id, lease)` pairs delivered by committed claim replies in `events`. -/
+def claimedReplies {σ : Signature} {Q A : Type} (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W))
+    (events : List (Event σ)) : List (Int64 × Int64) :=
+  events.filterMap fun
+    | .input x => match port.replied x with
+      | some ⟨_, .committed (.inr (.claimed (some j)))⟩ => some (j.id, j.lease)
+      | _ => none
+    | _ => none
+
+/-- The `(job.id, lease)` pairs of committed claims waiting to be answered in `World.done`. -/
+def doneClaims {A : Type} (done : List (Nat × (A ⊕ Ans W))) : List (Int64 × Int64) :=
+  done.filterMap fun
+    | (_, .inr (.claimed (some j))) => some (j.id, j.lease)
+    | _ => none
+
+/-- The lease-increment budget of all calls still pending or lost in a world. -/
+def worldBudget {Q A : Type} (w : Db.World (Q ⊕ Req) (A ⊕ Ans W)) : Nat :=
+  (w.pending.map (reqBumps ·.request)).sum + (w.lost.map (reqBumps ·.request)).sum
+
+private theorem int64_toInt_add_one {x : Int64} (hlo : 0 ≤ x.toInt) (hhi : x.toInt + 1 < 2 ^ 63) :
+    (x + 1).toInt = x.toInt + 1 := by
+  have h1 : (1 : Int64).toInt = 1 := by decide
+  rw [Int64.toInt_add, h1]
+  exact Int.bmod_eq_of_le (by omega) (by omega)
+
+/-- Every job in `db` has a non-negative lease bounded by `B`. -/
+def LeaseBound (q : Queue W) (B : Nat) (db : Db) : Prop :=
+  ∀ j ∈ q.jobs db, 0 ≤ j.lease.toInt ∧ j.lease.toInt ≤ B
+
+/-- Every job present in `db` remains in `db'` with a non-decreasing lease. -/
+def LeaseMono (q : Queue W) (db db' : Db) : Prop :=
+  ∀ j ∈ q.jobs db, ∃ j' ∈ q.jobs db', j'.id = j.id ∧ j.lease.toInt ≤ j'.lease.toInt
+
+private theorem leaseMono_refl (db : Db) : q.LeaseMono db db :=
+  fun j hj => ⟨j, hj, rfl, Int.le_refl _⟩
+
+private theorem leaseMono_trans {db₁ db₂ db₃ : Db} (h₁ : q.LeaseMono db₁ db₂)
+    (h₂ : q.LeaseMono db₂ db₃) : q.LeaseMono db₁ db₃ := by
+  intro j hj
+  obtain ⟨j₁, hj₁, hid₁, hle₁⟩ := h₁ j hj
+  obtain ⟨j₂, hj₂, hid₂, hle₂⟩ := h₂ j₁ hj₁
+  exact ⟨j₂, hj₂, hid₂.trans hid₁, Int.le_trans hle₁ hle₂⟩
+
+private theorem lease_insert {j : Job W} {B : Nat} (hj : j.lease = 0) {db : Db} {b : Bool} {db' : Db}
+    (hB : q.LeaseBound B db) (h : (q.rows.insert j).run db = .ok (b, db')) :
+    q.LeaseBound B db' ∧ q.LeaseMono db db' := by
+  have ha := Txn.run_single h
+  have hrows := rows_other ha rfl
+  simp only [Op.writes, ↓reduceIte] at hrows
+  change db'.rows q.name = ((Op.insert q.table (q.toRow j)).onRows (db.rows q.name)).2 at hrows
+  rcases Op.insert_rows q.table (q.toRow j) (db.rows q.name) with hsame | ⟨hperm, -⟩
+  · have heq : q.jobs db' = q.jobs db := by unfold jobs; rw [hrows, hsame]
+    exact ⟨fun j' hj' => hB j' (heq ▸ hj'), fun j₀ hj₀ => ⟨j₀, heq ▸ hj₀, rfl, Int.le_refl _⟩⟩
+  · constructor
+    · intro j' hj'
+      obtain ⟨x, hx, hxj⟩ := mem_jobs.mp hj'
+      rw [hrows] at hx
+      rcases List.mem_cons.mp (hperm.mem_iff.mp hx) with rfl | hx
+      · obtain rfl := Option.some.inj ((q.ofRow_toRow j).symm.trans hxj)
+        rw [hj]; exact ⟨by decide, by simp⟩
+      · exact hB j' (mem_jobs.mpr ⟨x, hx, hxj⟩)
+    · intro j₀ hj₀
+      obtain ⟨x, hx, hxj⟩ := mem_jobs.mp hj₀
+      exact ⟨j₀, mem_jobs.mpr ⟨x, by rw [hrows]; exact hperm.mem_iff.mpr (List.mem_cons_of_mem _ hx), hxj⟩,
+        rfl, Int.le_refl _⟩
+
+private theorem lease_adds {α : Type} {t : Txn α} {B : Nat}
+    (ht : t.All (q.Adds fun j => j.lease = 0)) {db : Db} {a : α} {db' : Db}
+    (hB : q.LeaseBound B db) (h : t.run db = .ok (a, db')) :
+    q.LeaseBound B db' ∧ q.LeaseMono db db' := by
+  refine ht.keeps (I := fun d => q.LeaseBound B d ∧ q.LeaseMono db d)
+    (fun o ho d r d' ⟨hBd, hMd⟩ ha => ?_) db a db' ⟨hB, leaseMono_refl db⟩ h
+  rcases adds_rows ho ha with hsame | ⟨j, hj, rfl⟩
+  · have heq : q.jobs d' = q.jobs d := by unfold jobs; rw [hsame]
+    exact ⟨fun j' hj' => hBd j' (heq ▸ hj'), fun j₀ hj₀ => by
+      obtain ⟨j₁, hj₁, hid, hle⟩ := hMd j₀ hj₀; exact ⟨j₁, heq ▸ hj₁, hid, hle⟩⟩
+  · obtain ⟨hBd', hstep⟩ := lease_insert hj hBd (insert_run ha)
+    exact ⟨hBd', leaseMono_trans hMd hstep⟩
+
+private theorem lease_update_inc {j j₀ : Job W} {B : Nat} (hj₀ : j₀ ∈ q.jobs db)
+    (hid : j.id = j₀.id) (hlease : j.lease = j₀.lease + 1)
+    (hF : q.Functional db) (hB : q.LeaseBound B db) (hfit : B + 1 < 2 ^ 63)
+    {b : Bool} {db' : Db} (h : (q.rows.update j).run db = .ok (b, db')) :
+    q.LeaseBound (B + 1) db' ∧ q.LeaseMono db db' := by
+  have ha := Txn.run_single h
+  have hrows := rows_other ha rfl
+  simp only [Op.writes, ↓reduceIte] at hrows
+  change db'.rows q.name = ((Op.update q.table (q.toRow j)).onRows (db.rows q.name)).2 at hrows
+  have hkey := keyOf_toRow (q := q) j
+  have ⟨hlo₀, hhi₀⟩ := hB j₀ hj₀
+  have hj_toInt : j.lease.toInt = j₀.lease.toInt + 1 := by
+    rw [hlease]; exact int64_toInt_add_one hlo₀ (by omega)
+  rcases Op.update_rows q.table (q.toRow j) (db.rows q.name) with hsame | hmap
+  · have heq : q.jobs db' = q.jobs db := by unfold jobs; rw [hrows, hsame]
+    refine ⟨fun j' hj' => ?_, fun j₁ hj₁ => ⟨j₁, heq ▸ hj₁, rfl, Int.le_refl _⟩⟩
+    have ⟨hl, hh⟩ := hB j' (heq ▸ hj'); exact ⟨hl, by omega⟩
+  · rw [hkey] at hmap
+    constructor
+    · intro j' hj'
+      obtain ⟨y, hy, hyj⟩ := mem_jobs.mp hj'
+      rw [hrows, hmap] at hy
+      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hy
+      split at hyj
+      · obtain rfl := Option.some.inj ((q.ofRow_toRow j).symm.trans hyj)
+        exact ⟨by omega, by omega⟩
+      · have ⟨hl, hh⟩ := hB j' (mem_jobs.mpr ⟨x, hx, hyj⟩)
+        exact ⟨hl, by omega⟩
+    · intro j₁ hj₁
+      obtain ⟨x, hx, hxj⟩ := mem_jobs.mp hj₁
+      by_cases hk : q.table.hasKey [.int j.id] x = true
+      · have hid₁ : j₁.id = j₀.id := ((hasKey_iff hxj).mp hk).trans hid
+        obtain rfl := hF j₁ hj₁ j₀ hj₀ hid₁
+        refine ⟨j, mem_jobs.mpr ⟨q.toRow j, ?_, q.ofRow_toRow j⟩, hid, by omega⟩
+        rw [hrows, hmap]
+        exact List.mem_map.mpr ⟨x, hx, by simp [hk]⟩
+      · refine ⟨j₁, mem_jobs.mpr ⟨x, ?_, hxj⟩, rfl, Int.le_refl _⟩
+        rw [hrows, hmap]
+        exact List.mem_map.mpr ⟨x, hx, by simp [hk]⟩
+
+private theorem lease_claim (cfg : Config) {id now : Int64} {B : Nat} {db : Db}
+    {out : Option (Job W)} {db' : Db} (hF : q.Functional db) (hB : q.LeaseBound B db)
+    (hfit : B + 1 < 2 ^ 63) (h : (q.claim cfg id now).run db = .ok (out, db')) :
+    q.LeaseBound (B + 1) db' ∧ q.LeaseMono db db' := by
+  simp only [claim, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  cases r with
+  | none =>
+    simp at h₂; obtain ⟨-, rfl⟩ := h₂
+    exact ⟨fun j hj => ⟨(hB j hj).1, by have := (hB j hj).2; omega⟩, leaseMono_refl _⟩
+  | some j =>
+    obtain ⟨hj, -⟩ := hr j rfl
+    simp only at h₂
+    split at h₂
+    · obtain ⟨b, db₂, h₃, h₄⟩ := Txn.run_bind_ok_inv h₂
+      simp only [Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h₄
+      obtain ⟨-, rfl⟩ := h₄
+      have hlease : (cfg.claimed now j).lease = j.lease + 1 := by unfold Config.claimed; split <;> rfl
+      exact lease_update_inc hj (claimed_id cfg now j) hlease hF hB hfit h₃
+    · simp at h₂; obtain ⟨-, rfl⟩ := h₂
+      exact ⟨fun j hj => ⟨(hB j hj).1, by have := (hB j hj).2; omega⟩, leaseMono_refl _⟩
+
+private theorem lease_finish (cfg : Config) {id lease now : Int64} {v : Verdict} {B : Nat}
+    {db : Db} {b : Bool} {db' : Db} (hF : q.Functional db) (hB : q.LeaseBound B db)
+    (hfit : B + 1 < 2 ^ 63) (h : (q.finish cfg id lease now v).run db = .ok (b, db')) :
+    q.LeaseBound (B + 1) db' ∧ q.LeaseMono db db' := by
+  simp only [finish, Txn.bind_eq] at h
+  obtain ⟨r, db₁, h₁, h₂⟩ := Txn.run_bind_ok_inv h
+  obtain ⟨rfl, hr⟩ := get_mem h₁
+  cases r with
+  | none =>
+    simp at h₂; obtain ⟨-, rfl⟩ := h₂
+    exact ⟨fun j hj => ⟨(hB j hj).1, by have := (hB j hj).2; omega⟩, leaseMono_refl _⟩
+  | some j =>
+    obtain ⟨hj, -⟩ := hr j rfl
+    simp only at h₂
+    split at h₂
+    · exact lease_update_inc hj (finished_id cfg now j v) (finished_lease cfg now j v) hF hB hfit h₂
+    · simp at h₂; obtain ⟨-, rfl⟩ := h₂
+      exact ⟨fun j hj => ⟨(hB j hj).1, by have := (hB j hj).2; omega⟩, leaseMono_refl _⟩
+
+private theorem lease_finishAll (cfg : Config) {now : Int64} :
+    ∀ (os : List Outcome) {B : Nat} {db : Db} {out : List Bool} {db' : Db},
+      q.Functional db → q.LeaseBound B db → B + os.length < 2 ^ 63 →
+      (q.finishAll cfg now os).run db = .ok (out, db') →
+      q.LeaseBound (B + os.length) db' ∧ q.LeaseMono db db'
+  | [], B, db, out, db', _, hB, _, h => by
+    simp only [finishAll, Txn.pure_eq, Txn.run_pure, Except.ok.injEq, Prod.mk.injEq] at h
+    obtain ⟨-, rfl⟩ := h
+    exact ⟨by simpa using hB, leaseMono_refl db⟩
+  | o :: os, B, db, out, db', hF, hB, hfit, h => by
+    obtain ⟨b, db₁, rest, h₁, h₂, -⟩ := finishAll_cons h
+    have hF₁ := (finish_keeps cfg o.id o.lease now o.verdict db b db₁ hF h₁).1
+    obtain ⟨hB₁, hM₁⟩ := lease_finish cfg hF hB (by simp at hfit; omega) h₁
+    obtain ⟨hB₂, hM₂⟩ := lease_finishAll cfg os hF₁ hB₁ (by simp at hfit; omega) h₂
+    exact ⟨fun j hj => by have := hB₂ j hj; simp; omega, leaseMono_trans hM₁ hM₂⟩
+
+private theorem list_sum_erase {α : Type} [BEq α] [LawfulBEq α] (f : α → Nat) :
+    ∀ {l : List α} {a : α}, a ∈ l → ((l.erase a).map f).sum + f a = (l.map f).sum
+  | [], _, h => nomatch h
+  | x :: xs, a, h => by
+    simp only [List.erase_cons]
+    by_cases hxa : (x == a) = true
+    · have heq : x = a := by simpa using hxa
+      subst heq
+      simp only [hxa, ↓reduceIte, List.map_cons, List.sum_cons]
+      omega
+    · have hne : x ≠ a := by simpa using hxa
+      simp only [hxa, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.sum_cons]
+      rcases List.mem_cons.mp h with rfl | hmem
+      · exact absurd rfl hne
+      · have ih := list_sum_erase f hmem
+        omega
+
+private theorem erase_split {α : Type} [BEq α] [LawfulBEq α] :
+    ∀ {l : List α} {a : α}, a ∈ l → ∃ l₁ l₂, l = l₁ ++ a :: l₂ ∧ l.erase a = l₁ ++ l₂
+  | [], _, h => nomatch h
+  | x :: xs, a, h => by
+    simp only [List.erase_cons]
+    by_cases hxa : (x == a) = true
+    · have heq : x = a := by simpa using hxa
+      subst heq
+      exact ⟨[], xs, rfl, by simp⟩
+    · have hne : x ≠ a := by simpa using hxa
+      rcases List.mem_cons.mp h with rfl | hmem
+      · exact absurd rfl hne
+      · obtain ⟨l₁, l₂, hl, he⟩ := erase_split hmem
+        exact ⟨x :: l₁, l₂, by simp [hl], by simp [hxa, he]⟩
+
+private theorem doneClaims_sub_erase {A : Type} [BEq (Nat × (A ⊕ Ans W))]
+    [LawfulBEq (Nat × (A ⊕ Ans W))] {done : List (Nat × (A ⊕ Ans W))} {p : Nat × (A ⊕ Ans W)}
+    (hp : p ∈ done) :
+    (∀ x ∈ doneClaims (done.erase p), x ∈ doneClaims done) ∧
+      ((doneClaims done).Nodup → (doneClaims (done.erase p)).Nodup) := by
+  obtain ⟨l₁, l₂, hdone, herase⟩ := erase_split hp
+  subst hdone
+  rw [herase]
+  simp only [doneClaims, List.filterMap_append, List.filterMap_cons]
+  rcases p with ⟨_, _ | ans⟩
+  · exact ⟨fun _ hx => hx, id⟩
+  · cases ans with
+    | due _ | finished _ => exact ⟨fun _ hx => hx, id⟩
+    | claimed opt =>
+      cases opt with
+      | none => exact ⟨fun _ hx => hx, id⟩
+      | some j =>
+        constructor
+        · intro x hx
+          rcases List.mem_append.mp hx with h1 | h2
+          · exact List.mem_append_left _ h1
+          · exact List.mem_append_right _ (List.mem_cons_of_mem _ h2)
+        · intro hnd
+          rw [List.nodup_append] at hnd ⊢
+          obtain ⟨h1, h2, hdisj⟩ := hnd
+          rw [List.nodup_cons] at h2
+          exact ⟨h1, h2.2, fun a ha b hb => hdisj a ha b (List.mem_cons_of_mem _ hb)⟩
+
+/-- World invariant for `claims_nodup`: functional and key-unique table, lease upper bound leaving
+room for all calls still pending or lost, no duplicate `(job.id, lease)` across delivered and
+in-flight committed claims, and every such `(job.id, lease)` is bounded by the job's current
+lease in `w.db`. -/
+private def ClaimsWorld {σ : Signature} {Q A : Type} (q : Queue W)
+    (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W)) (M₀ : Nat) (events : List (Event σ))
+    (w : Db.World (Q ⊕ Req) (A ⊕ Ans W)) : Prop :=
+  q.Functional w.db ∧ q.KeyUnique w.db ∧
+  (worldBudget w ≤ M₀ + totalBumps port events ∧
+    ∀ j ∈ q.jobs w.db, 0 ≤ j.lease.toInt ∧ j.lease.toInt + worldBudget w ≤ M₀ + totalBumps port events) ∧
+  (claimedReplies port events ++ doneClaims w.done).Nodup ∧
+  ∀ p ∈ claimedReplies port events ++ doneClaims w.done,
+    ∃ j ∈ q.jobs w.db, j.id = p.1 ∧ p.2.toInt ≤ j.lease.toInt
+
+private theorem claimsWorld_effects {σ : Signature} {Q A : Type} [DecidableEq Q] [DecidableEq A]
+    [DecidableEq W] {app : Handler Q A}
+    (happ : ∀ c x, (app.txnAt c x).All (q.Adds fun j => j.lease = 0))
+    (cfg : Config) (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W))
+    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {M₀ : Nat} {events : List (Event σ)}
+    (hfit : M₀ + totalBumps port events < 2 ^ 63)
+    {w w' : Db.World (Q ⊕ Req) (A ⊕ Ans W)} (hw : ClaimsWorld q port M₀ events w)
+    (heff : w' ∈ w.effects (beside app (q.handler cfg)) ctxs) :
+    ClaimsWorld q port M₀ events w' := by
+  obtain ⟨hF, hU, ⟨hwb_le, hB⟩, hnd, hle⟩ := hw
+  have hkeeps : ∀ c x, q.Keeps (app.txnAt c x) := fun c x => keeps_of_adds (happ c x)
+  have honTable : ∀ c x, (app.txnAt c x).All q.OnTable := fun c x => onTable_of_adds (happ c x)
+  have hPkey : Preserves (beside app (q.handler cfg)) q.KeyUnique := by
+    intro c x db a db' hU' hrun
+    have hall : ((beside app (q.handler cfg)).txnAt c x).All q.OnTable := by
+      cases x with
+      | inl x => exact Txn.All.map _ (honTable c x)
+      | inr r => exact Txn.All.map _ (handler_all q (P := q.OnTable) (fun _ h _ => h) cfg r)
+    exact Txn.All.unique q.table (i := byKey) (by simp [table]) rfl hall db a db' hU' hrun
+  have hstep : ∀ (c : Call (Q ⊕ Req)) (x : Handler.Ctx app.ids) (a : A ⊕ Ans W) (db' : Db)
+      (hbudget : reqBumps c.request ≤ worldBudget w),
+      ((beside app (q.handler cfg)).txnAt x c.request).run w.db = .ok (a, db') →
+      q.Functional db' ∧ q.KeyUnique db' ∧
+      (worldBudget w - reqBumps c.request ≤ M₀ + totalBumps port events ∧
+        ∀ j ∈ q.jobs db', 0 ≤ j.lease.toInt ∧
+          j.lease.toInt + ↑(worldBudget w - reqBumps c.request) ≤ M₀ + totalBumps port events) ∧
+      q.LeaseMono w.db db' ∧
+      (∀ j', a = .inr (.claimed (some j')) →
+        (∃ j ∈ q.jobs w.db, j.id = j'.id ∧ j'.lease.toInt = j.lease.toInt + 1) ∧
+        (∃ j₁ ∈ q.jobs db', j₁.id = j'.id ∧ j'.lease.toInt ≤ j₁.lease.toInt)) := by
+    intro c x a db' hbudget hrun
+    have hF' := (keeps_beside hkeeps cfg x c.request w.db a db' hF hrun).1
+    have hU' := hPkey x c.request w.db a db' hU hrun
+    have hBw : q.LeaseBound (M₀ + totalBumps port events - worldBudget w) w.db := fun j hj => by
+      have ⟨h1, h2⟩ := hB j hj
+      exact ⟨h1, by omega⟩
+    have hfit_req : (M₀ + totalBumps port events - worldBudget w) + reqBumps c.request < 2 ^ 63 := by
+      omega
+    cases hreq : c.request with
+    | inl qx =>
+      rw [hreq] at hbudget hrun
+      obtain ⟨a₀, ha₀, rfl⟩ := run_map Sum.inl _ hrun
+      obtain ⟨hB', hM⟩ := lease_adds (happ x qx) hBw ha₀
+      refine ⟨hF', hU', ⟨by omega, fun j hj => ?_⟩, hM, fun _ h => by cases h⟩
+      have ⟨h1, h2⟩ := hB' j hj
+      simp only [reqBumps, Nat.sub_zero]
+      exact ⟨h1, by omega⟩
+    | inr r =>
+      rw [hreq] at hbudget hrun hfit_req
+      obtain ⟨a₀, ha₀, rfl⟩ := run_map Sum.inr _ hrun
+      cases r with
+      | due now limit =>
+        have hdb_eq : db' = w.db := ((Query.run_txn_ok _).mp ha₀).2
+        subst hdb_eq
+        refine ⟨hF', hU', ⟨by omega, fun j hj => ?_⟩, leaseMono_refl w.db, fun j' h => ?_⟩
+        · have ⟨h1, h2⟩ := hB j hj; simp only [reqBumps, Nat.sub_zero]; exact ⟨h1, h2⟩
+        · simp only [Queue.handler, Query.txn_map] at ha₀
+          obtain ⟨_, _, hmap⟩ := run_map _ _ ha₀
+          rw [hmap] at h; cases h
+      | claim id now =>
+        obtain ⟨out, hout, rfl⟩ := run_map Ans.claimed _ ha₀
+        obtain ⟨hB', hM⟩ := lease_claim cfg hF hBw (by simpa [reqBumps] using hfit_req) hout
+        refine ⟨hF', hU', ⟨by omega, fun j hj => ?_⟩, hM, fun j' h => ?_⟩
+        · have ⟨h1, h2⟩ := hB' j hj
+          simp only [reqBumps] at hbudget ⊢
+          exact ⟨h1, by omega⟩
+        · simp only [Sum.inr.injEq, Ans.claimed.injEq] at h
+          subst h
+          obtain ⟨-, ⟨j, hj, hid, hlease⟩, hall⟩ := claim_leases cfg hU hout
+          obtain ⟨j₁, hj₁, hid₁, -⟩ := hM j hj
+          have hj₁_eq : j₁ = j' := hall j₁ hj₁ (hid₁.trans hid)
+          have hj'_id : j'.id = id := hj₁_eq ▸ hid₁.trans hid
+          have hj'_mem : j' ∈ q.jobs db' := hj₁_eq ▸ hj₁
+          have ⟨hlo, hhi⟩ := hB j hj
+          have htoInt : j'.lease.toInt = j.lease.toInt + 1 := by
+            rw [hlease]
+            exact int64_toInt_add_one hlo (by simp [reqBumps] at hbudget; omega)
+          exact ⟨⟨j, hj, hid.trans hj'_id.symm, htoInt⟩, ⟨j', hj'_mem, rfl, Int.le_refl _⟩⟩
+      | finish now os =>
+        obtain ⟨out, hout, rfl⟩ := run_map Ans.finished _ ha₀
+        obtain ⟨hB', hM⟩ := lease_finishAll cfg os hF hBw (by simpa [reqBumps] using hfit_req) hout
+        refine ⟨hF', hU', ⟨by omega, fun j hj => ?_⟩, hM, fun _ h => by cases h⟩
+        have ⟨h1, h2⟩ := hB' j hj
+        simp only [reqBumps] at hbudget ⊢
+        exact ⟨h1, by omega⟩
+  simp only [Db.World.effects, List.mem_append, List.mem_flatMap] at heff
+  rcases heff with ⟨c, hc, hrest⟩ | ⟨c, hc, hrest⟩
+  · obtain ⟨x, _, hmap⟩ := List.mem_filterMap.mp hrest
+    obtain ⟨⟨a, db'⟩, hopt, rfl⟩ := Option.map_eq_some_iff.mp hmap
+    have hok : ((beside app (q.handler cfg)).txnAt x c.request).run w.db = .ok (a, db') := by
+      cases hr : ((beside app (q.handler cfg)).txnAt x c.request).run w.db with
+      | error _ => simp [hr, Except.toOption] at hopt
+      | ok p => simp only [hr, Except.toOption, Option.some.injEq] at hopt; rw [hopt]
+    have hsum := list_sum_erase (fun c : Call (Q ⊕ Req) => reqBumps c.request) hc
+    have hwb : worldBudget { w with db := db', pending := w.pending.erase c, done := w.done ++ [(c.id, a)] } =
+        worldBudget w - reqBumps c.request := by
+      simp only [worldBudget]; omega
+    have hbudget : reqBumps c.request ≤ worldBudget w := by simp only [worldBudget]; omega
+    obtain ⟨hF', hU', hB', hM, hclaim⟩ := hstep c x a db' hbudget hok
+    have hdone : doneClaims (w.done ++ [(c.id, a)]) =
+        doneClaims w.done ++ doneClaims [(c.id, a)] := by
+      simp [doneClaims]
+    refine ⟨hF', hU', by simpa only [hwb] using hB', ?_, ?_⟩
+    · rw [hdone, ← List.append_assoc]
+      cases ha : a with
+      | inl _ => simpa [doneClaims] using hnd
+      | inr ans =>
+        cases ans with
+        | due _ | finished _ => simpa [doneClaims] using hnd
+        | claimed opt =>
+          cases opt with
+          | none => simpa [doneClaims] using hnd
+          | some j' =>
+            simp only [doneClaims, List.filterMap_cons, List.filterMap_nil]
+            rw [List.nodup_append]
+            refine ⟨hnd, by simp, fun p hp q' hq' heq => ?_⟩
+            simp only [List.mem_singleton] at hq'
+            subst hq'; subst heq
+            obtain ⟨⟨j, hj, hid, hinc⟩, -⟩ := hclaim j' (by rw [ha])
+            obtain ⟨j₀, hj₀, hid₀, hle₀⟩ := hle (j'.id, j'.lease) hp
+            have := hF j₀ hj₀ j hj (hid₀.trans hid.symm)
+            subst this
+            dsimp only at hle₀
+            omega
+    · intro p hp
+      rw [hdone, ← List.append_assoc] at hp
+      rcases List.mem_append.mp hp with hp | hp
+      · obtain ⟨j, hj, hid, hle₀⟩ := hle p hp
+        obtain ⟨j₁, hj₁, hid₁, hle₁⟩ := hM j hj
+        exact ⟨j₁, hj₁, hid₁.trans hid, Int.le_trans hle₀ hle₁⟩
+      · cases ha : a with
+        | inl _ => simp [ha, doneClaims] at hp
+        | inr ans =>
+          cases ans with
+          | due _ | finished _ => simp [ha, doneClaims] at hp
+          | claimed opt =>
+            cases opt with
+            | none => simp [ha, doneClaims] at hp
+            | some j' =>
+              simp only [ha, doneClaims, List.filterMap_cons, List.filterMap_nil, List.mem_singleton] at hp
+              subst hp
+              exact (hclaim j' (by rw [ha])).2
+  · obtain ⟨x, _, hmap⟩ := List.mem_filterMap.mp hrest
+    obtain ⟨⟨a, db'⟩, hopt, rfl⟩ := Option.map_eq_some_iff.mp hmap
+    have hok : ((beside app (q.handler cfg)).txnAt x c.request).run w.db = .ok (a, db') := by
+      cases hr : ((beside app (q.handler cfg)).txnAt x c.request).run w.db with
+      | error _ => simp [hr, Except.toOption] at hopt
+      | ok p => simp only [hr, Except.toOption, Option.some.injEq] at hopt; rw [hopt]
+    have hsum := list_sum_erase (fun c : Call (Q ⊕ Req) => reqBumps c.request) hc
+    have hwb : worldBudget { w with db := db', lost := w.lost.erase c } =
+        worldBudget w - reqBumps c.request := by
+      simp only [worldBudget]; omega
+    have hbudget : reqBumps c.request ≤ worldBudget w := by simp only [worldBudget]; omega
+    obtain ⟨hF', hU', hB', hM, -⟩ := hstep c x a db' hbudget hok
+    refine ⟨hF', hU', by simpa only [hwb] using hB', hnd, fun p hp => ?_⟩
+    obtain ⟨j, hj, hid, hle₀⟩ := hle p hp
+    obtain ⟨j₁, hj₁, hid₁, hle₁⟩ := hM j hj
+    exact ⟨j₁, hj₁, hid₁.trans hid, Int.le_trans hle₀ hle₁⟩
+
+private theorem claimsWorld_expand {σ : Signature} {Q A : Type} [DecidableEq Q] [DecidableEq A]
+    [DecidableEq W] {app : Handler Q A}
+    (happ : ∀ c x, (app.txnAt c x).All (q.Adds fun j => j.lease = 0))
+    (cfg : Config) (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W))
+    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {M₀ : Nat} {events : List (Event σ)}
+    (hfit : M₀ + totalBumps port events < 2 ^ 63) :
+    ∀ (fuel : Nat) (w : Db.World (Q ⊕ Req) (A ⊕ Ans W)),
+      ClaimsWorld q port M₀ events w →
+      ∀ w' ∈ w.expand (beside app (q.handler cfg)) ctxs fuel, ClaimsWorld q port M₀ events w'
+  | 0, w, hw, w', hw' => by
+    simp only [Db.World.expand, List.mem_singleton] at hw'
+    exact hw' ▸ hw
+  | fuel + 1, w, hw, w', hw' => by
+    simp only [Db.World.expand, List.mem_cons, List.mem_flatMap] at hw'
+    rcases hw' with rfl | ⟨v, hv, hw'⟩
+    · exact hw
+    · exact claimsWorld_expand happ cfg port hfit fuel v
+        (claimsWorld_effects happ cfg port hfit hw hv) w' hw'
+
+private theorem claimsWorld_answer {σ : Signature} {Q A : Type} [DecidableEq Q] [DecidableEq A]
+    [DecidableEq W] (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W)) {M₀ : Nat} {events : List (Event σ)}
+    {x : σ.In} {r : Db.Reply (A ⊕ Ans W)} (hrep : port.replied x = some r)
+    {w w' : Db.World (Q ⊕ Req) (A ⊕ Ans W)} (hw : ClaimsWorld q port M₀ events w)
+    (hans : w' ∈ w.answer r) : ClaimsWorld q port M₀ (events ++ [.input x]) w' := by
+  letI : BEq (A ⊕ Ans W) := instBEqOfDecidableEq
+  obtain ⟨hF, hU, hB, hnd, hle⟩ := hw
+  rcases r with ⟨rid, rres⟩
+  have hbumps : totalBumps port (events ++ [.input x]) = totalBumps port events := by
+    simp [totalBumps, eventBumps]
+  have hreplies_other : (∀ j, rres ≠ .committed (.inr (.claimed (some j)))) →
+      claimedReplies port (events ++ [.input x]) = claimedReplies port events := by
+    intro hne
+    simp only [claimedReplies, List.filterMap_append, List.filterMap_cons, List.filterMap_nil, hrep]
+    cases rres with
+    | failed _ | unknown => simp
+    | committed a =>
+      cases a with
+      | inl _ => simp
+      | inr ans =>
+        cases ans with
+        | due _ | finished _ => simp
+        | claimed opt =>
+          cases opt with
+          | none => simp
+          | some j => exact absurd rfl (hne j)
+  cases rres with
+  | committed a =>
+    simp only [Db.World.answer] at hans
+    split at hans
+    · next hcont =>
+      simp only [List.mem_singleton] at hans
+      subst hans
+      dsimp only [ClaimsWorld]
+      have hmem : (rid, a) ∈ w.done := by simpa using hcont
+      cases a with
+      | inl _ =>
+        have hcr := hreplies_other (fun _ h => by cases h)
+        obtain ⟨hsub, hnd_done⟩ := doneClaims_sub_erase hmem
+        refine ⟨hF, hU, by simpa only [worldBudget, hbumps] using hB, ?_, ?_⟩
+        · rw [hcr, List.nodup_append] at *
+          exact ⟨hnd.1, hnd_done hnd.2.1, fun p hp q' hq' => hnd.2.2 p hp q' (hsub q' hq')⟩
+        · intro p hp
+          rw [hcr] at hp
+          rcases List.mem_append.mp hp with hp | hp
+          · exact hle p (List.mem_append_left _ hp)
+          · exact hle p (List.mem_append_right _ (hsub p hp))
+      | inr ans =>
+        cases ans with
+        | due _ | finished _ =>
+          have hcr := hreplies_other (fun _ h => by cases h)
+          obtain ⟨hsub, hnd_done⟩ := doneClaims_sub_erase hmem
+          refine ⟨hF, hU, by simpa only [worldBudget, hbumps] using hB, ?_, ?_⟩
+          · rw [hcr, List.nodup_append] at *
+            exact ⟨hnd.1, hnd_done hnd.2.1, fun p hp q' hq' => hnd.2.2 p hp q' (hsub q' hq')⟩
+          · intro p hp
+            rw [hcr] at hp
+            rcases List.mem_append.mp hp with hp | hp
+            · exact hle p (List.mem_append_left _ hp)
+            · exact hle p (List.mem_append_right _ (hsub p hp))
+        | claimed opt =>
+          cases opt with
+          | none =>
+            have hcr := hreplies_other (fun _ h => by cases h)
+            obtain ⟨hsub, hnd_done⟩ := doneClaims_sub_erase hmem
+            refine ⟨hF, hU, by simpa only [worldBudget, hbumps] using hB, ?_, ?_⟩
+            · rw [hcr, List.nodup_append] at *
+              exact ⟨hnd.1, hnd_done hnd.2.1, fun p hp q' hq' => hnd.2.2 p hp q' (hsub q' hq')⟩
+            · intro p hp
+              rw [hcr] at hp
+              rcases List.mem_append.mp hp with hp | hp
+              · exact hle p (List.mem_append_left _ hp)
+              · exact hle p (List.mem_append_right _ (hsub p hp))
+          | some j =>
+            have hcr : claimedReplies port (events ++ [.input x]) =
+                claimedReplies port events ++ [(j.id, j.lease)] := by
+              simp [claimedReplies, hrep]
+            obtain ⟨l₁, l₂, hdone, herase⟩ := erase_split hmem
+            have hperm : (claimedReplies port (events ++ [.input x]) ++
+                doneClaims (w.done.erase (rid, .inr (.claimed (some j))))).Perm
+                (claimedReplies port events ++ doneClaims w.done) := by
+              rw [hcr, herase, hdone]
+              simp only [doneClaims, List.filterMap_append, List.filterMap_cons, List.append_assoc,
+                List.cons_append, List.nil_append]
+              exact List.Perm.append_left _ List.perm_middle.symm
+            refine ⟨hF, hU, by simpa only [worldBudget, hbumps] using hB, hperm.nodup_iff.mpr hnd,
+              fun p hp => hle p (hperm.mem_iff.mp hp)⟩
+    · cases hans
+  | failed _ =>
+    simp only [Db.World.answer] at hans
+    have hcr := hreplies_other (fun _ h => by cases h)
+    split at hans
+    · simp only [List.mem_singleton] at hans; subst hans
+      dsimp only [ClaimsWorld]
+      exact ⟨hF, hU, by simpa only [worldBudget, hbumps] using hB, by rwa [hcr], by rwa [hcr]⟩
+    · cases hfind : w.pending.find? (·.id == rid) with
+      | none => simp [hfind] at hans
+      | some c =>
+        simp only [hfind, List.mem_singleton] at hans; subst hans
+        dsimp only [ClaimsWorld]
+        have hc : c ∈ w.pending := List.mem_of_find?_eq_some hfind
+        have hsum := list_sum_erase (fun c : Call (Q ⊕ Req) => reqBumps c.request) hc
+        refine ⟨hF, hU, ⟨?_, fun j hj => ?_⟩, by rwa [hcr], by rwa [hcr]⟩
+        · have h1 := hB.1; simp only [worldBudget, hbumps] at h1 ⊢; omega
+        · have ⟨h1, h2⟩ := hB.2 j hj
+          simp only [worldBudget, hbumps] at h2 ⊢
+          exact ⟨h1, by omega⟩
+  | unknown =>
+    simp only [Db.World.answer] at hans
+    have hcr := hreplies_other (fun _ h => by cases h)
+    cases hfp : w.pending.find? (·.id == rid) with
+    | some c =>
+      simp only [hfp, List.mem_singleton] at hans; subst hans
+      dsimp only [ClaimsWorld]
+      have hc : c ∈ w.pending := List.mem_of_find?_eq_some hfp
+      have hsum := list_sum_erase (fun c : Call (Q ⊕ Req) => reqBumps c.request) hc
+      refine ⟨hF, hU, ⟨?_, fun j hj => ?_⟩, by rwa [hcr], by rwa [hcr]⟩
+      · have h1 := hB.1
+        simp only [worldBudget, hbumps, List.map_append, List.sum_append, List.map_cons,
+          List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at h1 ⊢
+        omega
+      · have ⟨h1, h2⟩ := hB.2 j hj
+        simp only [worldBudget, hbumps, List.map_append, List.sum_append, List.map_cons,
+          List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at h2 ⊢
+        exact ⟨h1, by omega⟩
+    | none =>
+      cases hfd : w.done.find? (·.1 == rid) with
+      | some d =>
+        simp only [hfp, hfd, List.mem_singleton] at hans; subst hans
+        dsimp only [ClaimsWorld]
+        have hd : d ∈ w.done := List.mem_of_find?_eq_some hfd
+        obtain ⟨hsub, hnd_done⟩ := doneClaims_sub_erase hd
+        refine ⟨hF, hU, by simpa only [worldBudget, hbumps] using hB, ?_, ?_⟩
+        · rw [hcr, List.nodup_append] at *
+          exact ⟨hnd.1, hnd_done hnd.2.1, fun p hp q' hq' => hnd.2.2 p hp q' (hsub q' hq')⟩
+        · intro p hp
+          rw [hcr] at hp
+          rcases List.mem_append.mp hp with hp | hp
+          · exact hle p (List.mem_append_left _ hp)
+          · exact hle p (List.mem_append_right _ (hsub p hp))
+      | none =>
+        simp only [hfp, hfd] at hans
+        split at hans
+        · simp only [List.mem_singleton] at hans; subst hans
+          dsimp only [ClaimsWorld]
+          exact ⟨hF, hU, by simpa only [worldBudget, hbumps] using hB, by rwa [hcr], by rwa [hcr]⟩
+        · cases hans
+
+/-- **Every committed claim in a run yields a distinct `(job.id, lease)`.** Across any number of
+workers sharing one jobs table through `Db.outside`, beside an application that only adds jobs
+with `lease = 0`, below `2 ^ 63` total lease increments, no two committed claim replies carry the
+same `(job.id, lease)`. -/
+theorem claims_nodup [DecidableEq W] {Q A : Type} [DecidableEq Q] [DecidableEq A]
+    {app : Handler Q A} (happ : ∀ c x, (app.txnAt c x).All (q.Adds fun j => j.lease = 0))
+    (cfg : Config) {σ : Signature} (dbcfg : Db.Config)
+    (port : Db.Port σ (Q ⊕ Req) (A ⊕ Ans W)) {start : Db} (hF : q.Functional start)
+    (hU : q.KeyUnique start) {M₀ : Nat}
+    (hlease : ∀ j ∈ q.jobs start, 0 ≤ j.lease.toInt ∧ j.lease.toInt ≤ M₀)
+    {ctxs : Call (Q ⊕ Req) → List (Handler.Ctx app.ids)} {events : List (Event σ)}
+    (hfit : M₀ + totalBumps port events < 2 ^ 63)
+    {s : Db.State (Q ⊕ Req) (A ⊕ Ans W)}
+    (hrun : (Db.outside dbcfg (beside app (q.handler cfg)) start port ctxs).after events = some s) :
+    (claimedReplies port events).Nodup := by
+  have hall := (Db.outside dbcfg (beside app (q.handler cfg)) start port ctxs).after_induction
+    (P := fun evs st => M₀ + totalBumps port evs < 2 ^ 63 →
+      ∀ w ∈ st.worlds, ∀ w' ∈ w.expand (beside app (q.handler cfg)) ctxs w.fuel,
+        ClaimsWorld q port M₀ evs w')
+    (fun hfit₀ w hw w' hw' => by
+      simp only [Db.outside, List.mem_singleton] at hw
+      subst hw
+      refine claimsWorld_expand happ cfg port hfit₀ _ { db := start } ?_ w' hw'
+      refine ⟨hF, hU, ⟨by simp [worldBudget], fun j hj => ?_⟩,
+        by simp [claimedReplies, doneClaims], by simp [claimedReplies, doneClaims]⟩
+      have ⟨h1, h2⟩ := hlease j hj
+      simp only [worldBudget, totalBumps, List.map_nil, List.sum_nil, Nat.add_zero]
+      exact ⟨h1, by omega⟩)
+    (fun evs st ev st' ih hsee hfit' => by
+      have hfit_prev : M₀ + totalBumps port evs < 2 ^ 63 := by
+        simp only [totalBumps, List.map_append, List.sum_append] at hfit' ⊢
+        omega
+      have ih := ih hfit_prev
+      have hsilent : ∀ (hcr : claimedReplies port (evs ++ [ev]) = claimedReplies port evs)
+          (htb : totalBumps port (evs ++ [ev]) = totalBumps port evs) (hst : st' = st),
+          ∀ w ∈ st'.worlds, ∀ w' ∈ w.expand (beside app (q.handler cfg)) ctxs w.fuel,
+            ClaimsWorld q port M₀ (evs ++ [ev]) w' := by
+        intro hcr htb hst w hw w' hw'
+        subst hst
+        obtain ⟨hFw, hUw, hBw, hndw, hlew⟩ := ih w hw w' hw'
+        exact ⟨hFw, hUw, by simpa only [htb] using hBw, by rwa [hcr], by rwa [hcr]⟩
+      cases ev with
+      | input x =>
+        simp only [Outside.see, Db.outside, Option.bind_eq_some_iff] at hsee
+        obtain ⟨r, hrep, hallow⟩ := hsee
+        simp only [Db.State.allow] at hallow
+        split at hallow
+        · cases hallow
+        · simp only [Option.some.injEq] at hallow
+          subst hallow
+          intro w hw w' hw'
+          have hw := List.mem_eraseDups.mp hw
+          simp only [List.mem_flatMap] at hw
+          obtain ⟨v, hv, u, hu, hans⟩ := hw
+          exact claimsWorld_expand happ cfg port hfit' _ w
+            (claimsWorld_answer port hrep (ih v hv u hu) hans) w' hw'
+      | output out =>
+        simp only [Outside.see, Db.outside, Option.some.injEq] at hsee
+        subst hsee
+        have hcr : claimedReplies port (evs ++ [.output out]) = claimedReplies port evs := by
+          simp [claimedReplies]
+        cases hcall : port.call out with
+        | none =>
+          have htb : totalBumps port (evs ++ [.output out]) = totalBumps port evs := by
+            simp [totalBumps, eventBumps, hcall]
+          intro w hw w' hw'
+          obtain ⟨hFw, hUw, hBw, hndw, hlew⟩ := ih w hw w' hw'
+          exact ⟨hFw, hUw, by simpa only [htb] using hBw, by rwa [hcr], by rwa [hcr]⟩
+        | some c =>
+          simp only [Db.State.observe]
+          have htb : totalBumps port (evs ++ [.output out]) =
+              totalBumps port evs + reqBumps c.request := by
+            simp [totalBumps, eventBumps, hcall]
+          intro w hw w' hw'
+          obtain ⟨v, hv, rfl⟩ := List.mem_map.mp hw
+          obtain ⟨hFv, hUv, hBv, hndv, hlev⟩ := ih v hv v (expand_self v _)
+          refine claimsWorld_expand happ cfg port hfit' _ (v.send dbcfg c) ?_ w' hw'
+          unfold Db.World.send
+          split
+          · refine ⟨hFv, hUv, ⟨?_, fun j hj => ?_⟩, by rwa [hcr], by rwa [hcr]⟩
+            · have h1 := hBv.1
+              simp only [worldBudget, htb, List.map_append, List.sum_append, List.map_cons,
+                List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at h1 ⊢
+              omega
+            · have ⟨h1, h2⟩ := hBv.2 j hj
+              simp only [worldBudget, htb, List.map_append, List.sum_append, List.map_cons,
+                List.map_nil, List.sum_cons, List.sum_nil, Nat.add_zero] at h2 ⊢
+              exact ⟨h1, by omega⟩
+          · refine ⟨hFv, hUv, ⟨?_, fun j hj => ?_⟩, by rwa [hcr], by rwa [hcr]⟩
+            · have h1 := hBv.1; simp only [worldBudget, htb] at h1 ⊢; omega
+            · have ⟨h1, h2⟩ := hBv.2 j hj
+              simp only [worldBudget, htb] at h2 ⊢
+              exact ⟨h1, by omega⟩
+      | deliver _ | duplicate _ | drop _ | timeout _ _ | start _ | crash _ | restart | tick _ =>
+        simp only [Outside.see, Option.some.injEq] at hsee
+        exact hsilent (by simp [claimedReplies]) (by simp [totalBumps, eventBumps]) hsee.symm)
+    hrun hfit
+  obtain ⟨w, hw⟩ := List.exists_mem_of_ne_nil _ (Db.worlds_ne_nil dbcfg port hrun)
+  have hcw := hall w hw w (expand_self w _)
+  exact (List.nodup_append.mp hcw.2.2.2.1).1
+
 end Queue
 
 end Lanes.Db.Jobs
