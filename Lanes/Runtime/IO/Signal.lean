@@ -24,7 +24,8 @@ open Std.Async
 `ended` gave. `caught` runs once the signals are caught, before anything else is waited for. -/
 def awaitStopSignal {α : Type} (ended : Async α) (caught : IO Unit := pure ()) :
     Async (Option α) := do
-  let signals ← [Signal.sigterm, .sigint].mapM fun s => Signal.Waiter.mk s false
+  let wanted := if System.Platform.isWindows then [Signal.sigint] else [Signal.sigterm, .sigint]
+  let signals ← wanted.mapM fun s => Signal.Waiter.mk s false
   let woken : IO.Promise (Except IO.Error (Option α)) ← IO.Promise.new
   for signal in signals do
     discard <| BaseIO.mapTask (t := ← signal.wait) fun

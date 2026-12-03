@@ -39,10 +39,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 `Lanes/Web/IO/Cores.lean`, 1412 lines\
 `Lanes/Web/IO/Hub.lean`, 129 lines\
 `Lanes/Web/IO/WebSocket.lean`, 299 lines\
-`Lanes/Web/IO/ServerConfig.lean`, 134 lines\
+`Lanes/Web/IO/ServerConfig.lean`, 136 lines\
 `Lanes/Lib/Net/IO/Loop.lean`, 118 lines\
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
-`native/loop.c`, 362 lines
+`native/loop.c`, 860 lines
 
 - **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
@@ -147,7 +147,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Waiting for a stop signal
 
-`Lanes/Runtime/IO/Signal.lean`, 49 lines
+`Lanes/Runtime/IO/Signal.lean`, 50 lines
 
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
@@ -245,8 +245,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### TLS
 
-`native/tls.c`, 323 lines\
-`Lanes/Lib/Net/IO/Tls.lean`, 205 lines
+`native/tls.c`, 379 lines\
+`Lanes/Lib/Net/IO/Tls.lean`, 206 lines
 
 - **Does:** The C binds OpenSSL's TLS. A session does no IO: it is fed the bytes that arrived
   and gives the bytes to send.
@@ -354,7 +354,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 384 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 385 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -683,7 +683,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite's binding
 
-`native/sqlite.c`, 241 lines\
+`native/sqlite.c`, 262 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
 `Lanes/Services/Sqlite/IO/Session.lean`, 61 lines
 

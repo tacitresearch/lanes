@@ -49,6 +49,7 @@ def Trust.path : Trust → IO System.FilePath
   | .system => do
     if let some named ← IO.getEnv "SSL_CERT_FILE" then
       unless named.isEmpty do return named
+    if System.Platform.isWindows then return ""
     for path in systemFiles do
       if ← path.pathExists then return path
     throw (.userError "tls: no file of trusted certificates in any of the usual places")

@@ -124,11 +124,13 @@ private def reloadOnHangup (reload : IO Unit) (hup : Signal.Waiter) (next : Asyn
 
 /-- `act`, with `reload`, if there is one, run at each SIGHUP meanwhile. -/
 def onHangup (reload : Option (IO Unit)) (act : Async Unit) : Async Unit := do
-  let some reload := reload | act
-  let hup ← Signal.Waiter.mk .sighup true
-  let first ← hup.wait
-  background (reloadOnHangup reload hup first)
-  try act
-  finally hup.stop
+  if System.Platform.isWindows then act
+  else
+    let some reload := reload | act
+    let hup ← Signal.Waiter.mk .sighup true
+    let first ← hup.wait
+    background (reloadOnHangup reload hup first)
+    try act
+    finally hup.stop
 
 end Lanes.Http
