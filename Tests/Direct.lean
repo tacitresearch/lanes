@@ -255,7 +255,7 @@ def counting : Handler Q A where
       return (c.value + 1).toInt.toNat
     | false => .abort "refused"
 
-def loopback (gate : GateConfig := {}) : Loopback (Relay.system Q A) bridge gate :=
+def loopback (gate : GateConfig := {}) : StoreLoopback bridge gate :=
   Loopback.handler bridge counting (Db.Db.empty [counts.table]) gate
 
 def answer (r : Except String Response) : Option (Nat × String) :=
@@ -274,7 +274,7 @@ def leasing : Handler Q A where
     | false => .abort "refused"
 
 def clockTests : List (String × Bool) :=
-  let lb : Loopback (Relay.system Q A) bridge {} :=
+  let lb : StoreLoopback bridge {} :=
     Loopback.handler bridge leasing (Db.Db.empty [counts.table])
   let (lb, taken) := lb.get ["commit"]
   let (lb, held) := (lb.advance 999).get ["commit"]

@@ -5,8 +5,8 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Testing.Find
+public import Lanes.Data.Brief
 public import Lanes.Db.Columns
-public import Lanes.Core.Inspect
 public import Std.Data.HashSet
 
 /-! The databases that satisfy an invariant, searched for a transaction of a handler that breaks it. -/

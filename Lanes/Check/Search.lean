@@ -105,6 +105,10 @@ def last (t : Trace S L) : S :=
 def labels (t : Trace S L) : List L :=
   t.steps.map (·.1)
 
+def render (showState : S → String) (showLabel : L → String) (t : Trace S L) : String :=
+  let steps := t.steps.zipIdx.map fun ((l, _), k) => s!"  {k + 1}. {showLabel l}"
+  "\n".intercalate (steps ++ ["  state reached:", showState t.last])
+
 end Trace
 
 /-- Why a check failed: an `always` property violated, with a shortest trace to it; a state

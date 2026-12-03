@@ -109,6 +109,12 @@ def tests : List (String × Bool) :=
         && flive.failure.isNone && flive.complete && flive.fingerprinted
         && counted.failure.isNone && counted.transitions == 96
         && counted.coverage.lookup "fillSmall" == some 16
-        && counted.coverage.lookup "neverTaken" == some 0) ]
+        && counted.coverage.lookup "neverTaken" == some 0),
+    ("fuzzModel: finds invariant violation and reaches sometimes witnesses on any Check.Model",
+      let bad := fuzzModel dieHard [.always "not 4" (·.2 != 4)] (runs := 64) (maxSteps := 40)
+      let ok := fuzzModel dieHard [.always "in bounds" (fun s => s.1 ≤ 3 && s.2 ≤ 5),
+                                   .sometimes "reaches 4" (·.2 == 4)] (runs := 64) (maxSteps := 40)
+      (match bad.failure with | some f => f.property == "not 4" && f.trace.last.2 == 4 | none => false)
+        && ok.ok && ok.runs == 64) ]
 
 end Tests.Engine
