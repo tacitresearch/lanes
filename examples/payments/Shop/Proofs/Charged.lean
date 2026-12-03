@@ -50,7 +50,10 @@ theorem placed_of_apply {op : Op} (hop : AddsNoOrder op) {db : Db} {r : op.Ret} 
     rw [← hname] at hx
     cases op with
     | get t k => exact ⟨x, hx, hkey⟩
+    | getForUpdate t k => exact ⟨x, hx, hkey⟩
     | scan s => exact ⟨x, hx, hkey⟩
+    | count s => exact ⟨x, hx, hkey⟩
+    | scanCols s cs => exact ⟨x, hx, hkey⟩
     | insert t row => exact absurd rfl (hins row)
     | upsert t row => exact absurd rfl (hups row)
     | delete t k =>
