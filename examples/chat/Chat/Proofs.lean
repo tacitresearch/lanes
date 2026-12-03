@@ -12,15 +12,7 @@ shown only once the sequencer numbers it. -/
 theorem say_unseen (c : Handler.Ctx 1) (line : Line) (db : Db) :
     (handler.txnAt c (.say line)).wp
       (fun _ db' => db'.rows messages.numberedTable.name = db.rows messages.numberedTable.name) db := by
-  txn_wp [handler, Sequenced.insert]
-  split
-  · trivial
-  · intro b db' happ
-    split
-    · rw [Op.rows_apply _ happ]
-      split
-      · next hc => exact absurd hc.2 (by simp [Op.table, Sequenced.numberedTable, Sequenced.staged, Sequenced.stagedTable, messages, lines])
-      · rfl
-    · trivial
+  simp only [handler, Txn.bind_eq, Txn.pure_eq, Txn.wp_bind, Txn.wp_pure]
+  exact messages.wp_insert_other_table c { id := c.id 0, body := line.val } (by decide) db
 
 end Chat

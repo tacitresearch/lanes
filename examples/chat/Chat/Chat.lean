@@ -6,13 +6,13 @@ namespace Chat
 
 open Lanes Lanes.Db
 
-def lines : TableOf (Int64 × String) where
-  table := { name := "lines", key := 1, columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }
-  toRow p := [.int p.1, .text p.2]
-  ofRow | [.int i, .text b] => some (i, b) | _ => none
-  ofRow_toRow _ := rfl
+lanes_data structure ChatLine where
+  id : Int64
+  body : String
+  deriving DecidableEq, Repr, Hashable
+  table lines key id
 
-def messages : Sequenced (Int64 × String) := { base := lines, retain_max := 1000 }
+def messages : Sequenced ChatLine := { base := lines, retain_max := 1000 }
 
 /-- Lines the page shows: the last ones numbered. -/
 def shown_max : Nat := 50
@@ -27,14 +27,11 @@ inductive Request where
   | say (line : Line)
   /-- The page's live route: the last `shown_max` lines numbered. -/
   | recent
-  /-- Number at most `limit` lines said, for the sequencer. -/
-  | number (limit : Nat)
   deriving DecidableEq
 
 inductive Answer where
   | taken
-  | lines (shown : List (Numbered (Int64 × String)))
-  | numbered (count : Nat)
+  | lines (shown : List (Numbered ChatLine))
   deriving DecidableEq, Repr
 
 def recentScan : Scan := { table := messages.numberedTable, order := .desc, limit := shown_max }
@@ -44,16 +41,15 @@ def recentQ : Query Answer := (fun ns => .lines ns.reverse) <$> messages.numbere
 def handler : Handler Request Answer where
   ids := 1
   txnAt c
-    | .say line => do messages.insert c (c.id 0, line.val); return .taken
+    | .say line => do messages.insert c { id := c.id 0, body := line.val }; return .taken
     | .recent => recentQ.txn
-    | .number limit => .numbered <$> messages.sequence limit
 
 def program : Program Request Answer :=
   { schema := messages.tables, handler
-    queries := fun | .recent => some ⟨recentQ, fun _ => rfl⟩ | .say _ | .number _ => none
-    kind := fun | .say _ => "say" | .recent => "recent" | .number _ => "number"
-    ordered := fun | .say _ => true | .recent | .number _ => false
-    live := fun | .recent => true | .say _ | .number _ => false
+    queries := fun | .recent => some ⟨recentQ, fun _ => rfl⟩ | .say _ => none
+    kind := fun | .say _ => "say" | .recent => "recent"
+    ordered := fun | .say _ => true | .recent => false
+    live := fun | .recent => true | .say _ => false
     liveTables := [messages.numberedTable.name] }
 
 end Chat

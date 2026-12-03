@@ -394,6 +394,7 @@ structure RouterLoopback (U Q A : Type) where
   router : Router U Q A
   handler : Db.Handler Q A
   db : Db.Db
+  ordered : Q → Bool := fun _ => false
   nextId : ReqId := 0
   now_ms : Nat := 0
 
@@ -402,12 +403,23 @@ namespace RouterLoopback
 variable {U Q A : Type}
 
 def start (router : Router U Q A) (handler : Db.Handler Q A) (db : Db.Db)
-    (now_ms : Nat := 0) : RouterLoopback U Q A :=
-  { router, handler, db, now_ms }
+    (now_ms : Nat := 0) (ordered : Q → Bool := fun _ => false) : RouterLoopback U Q A :=
+  { router, handler, db, ordered, now_ms }
+
+/-- Start a loopback directly from a `Db.Program`, wiring its handler, empty schema, and `ordered`. -/
+def program (router : Router U Q A) (p : Db.Program Q A) (now_ms : Nat := 0) :
+    RouterLoopback U Q A :=
+  { router, handler := p.handler, db := Db.empty p.schema, ordered := p.ordered, now_ms }
 
 /-- Advance the loopback's deterministic clock to `now_ms`. -/
 def atTime (lb : RouterLoopback U Q A) (now_ms : Nat) : RouterLoopback U Q A :=
   { lb with now_ms := max lb.now_ms now_ms }
+
+def callCtx (lb : RouterLoopback U Q A) (q : Q) (now_ms : Nat) :
+    Handler.Ctx lb.handler.ids :=
+  let call : Call Q := { id := lb.nextId, request := q }
+  let c := Db.ownCtx lb.handler call { now_ms }
+  { c with order := if lb.ordered q then lb.nextId + 1 else 0 }
 
 /-- Run one `Request` purely through `router.decide` and (when needed) `handler.call`. -/
 def send (lb : RouterLoopback U Q A) (request : Request) : RouterLoopback U Q A × Response :=
@@ -415,16 +427,13 @@ def send (lb : RouterLoopback U Q A) (request : Request) : RouterLoopback U Q A 
   match lb.router.decide req with
   | .respond resp => (lb, resp)
   | .query q render =>
-    let call : Call Q := { id := lb.nextId, request := q }
-    let (res, db) := lb.handler.call (Db.ownCtx lb.handler call { now_ms := req.arrived_ms }) q lb.db
+    let (res, db) := lb.handler.call (lb.callCtx q req.arrived_ms) q lb.db
     ({ lb with db, nextId := lb.nextId + 1 }, render res)
   | .liveQuery q render =>
-    let call : Call Q := { id := lb.nextId, request := q }
-    let (res, db) := lb.handler.call (Db.ownCtx lb.handler call { now_ms := req.arrived_ms }) q lb.db
+    let (res, db) := lb.handler.call (lb.callCtx q req.arrived_ms) q lb.db
     ({ lb with db, nextId := lb.nextId + 1 }, render res none)
   | .txn q render =>
-    let call : Call Q := { id := lb.nextId, request := q }
-    let (res, db) := lb.handler.call (Db.ownCtx lb.handler call { now_ms := req.arrived_ms }) q lb.db
+    let (res, db) := lb.handler.call (lb.callCtx q req.arrived_ms) q lb.db
     ({ lb with db, nextId := lb.nextId + 1 }, render res)
 
 /-- Send a `GET` request to a typed route. -/

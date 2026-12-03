@@ -77,4 +77,6 @@ def main (args : List String) : IO UInt32 := do
       { pool := ← Postgres.Pool.new (← Postgres.Client.fromEnv conninfo)
         migrations := ← Postgres.Typed.readMigrations c.migrations
         counts := some (← Db.Counts.new) }
-    serve c rest database
+    let code ← serve c rest database
+    Lanes.block database.close
+    return code

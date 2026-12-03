@@ -1,57 +1,81 @@
 import Chat.Chat
 
-/-! The room's front: its page, which shows the last lines on a live route (`/lanes/live.js`), the route itself, and the form a line is said with -/
+/-! The room's front: typed routes, HTML templates with full-SSR live hydration, and the form a line is said with -/
 
 namespace Chat.Web
 
 open Lanes Lanes.Db Lanes.Http
+open scoped Lanes.Html
 
-def page : String := "<!doctype html>
-<meta charset=\"utf-8\"><title>Chat</title>
-<ul id=\"lines\"></ul>
-<form id=\"say\"><input id=\"line\" autocomplete=\"off\" autofocus> <button>Say</button></form>
-<script src=\"/_lanes/live.js\"></script>
-<script>
-const list = document.getElementById('lines');
-lanesLive.watch('/lines', body => {
-  list.replaceChildren(...body.split('\\n').filter(l => l).map(l => Object.assign(document.createElement('li'), { textContent: l })));
-});
-document.getElementById('say').onsubmit = e => {
-  e.preventDefault();
-  const input = document.getElementById('line');
-  if (input.value) fetch('/say', { method: 'POST', body: input.value });
-  input.value = '';
-};
-</script>
-"
+namespace Routes
 
-/-- A line from a request's body: text of at most `line_max` bytes with no line break. -/
-def line? (body : ByteArray) : Except Http.Response Line :=
-  match String.fromUTF8? body with
-  | none => .error (.text "a line is text\n" 400)
-  | some s =>
-    if h : s.utf8ByteSize ≤ line_max ∧ '\n' ∉ s.toList then
-      if s.isEmpty then .error (.text "a line is not empty\n" 400) else .ok ⟨s, h⟩
-    else .error (.text s!"a line is at most {line_max} bytes, on one line\n" 413)
+def home : Route Unit := .get .root
+def lines : Route Unit := .get (.seg "lines")
+def say : Route Unit := .post (.seg "say")
 
-def decode (id : Nat) (r : Http.Request) : Except Http.Response (Relay.In Request Answer) :=
-  match r.method, r.path with
-  | .get, [] => .error (.html page)
-  | .get, ["lines"] => .ok (.request id .recent)
-  | .post, ["say"] => (line? r.body).map fun l => .request id (.say l)
-  | _, _ => .error (.text "not found\n" 404)
+end Routes
 
-def shown (ns : List (Numbered (Int64 × String))) : String :=
-  String.join (ns.map fun n => n.row.2 ++ "\n")
+def LinesView (ns : List (Numbered ChatLine)) : Html :=
+  Html.fragment (ns.map fun n => <li id={s!"line-{n.seq}"}>{n.row.body}</li>)
 
-def encode : Relay.Out Request Answer → Option (Nat × Http.Response)
-  | .answered id .taken => some (id, .taken)
-  | .answered id (.lines ns) => some (id, .text (shown ns))
-  | .answered id (.numbered k) => some (id, .text s!"{k}\n")
-  | .failed id => some (id, .text "Nothing was said. Try again.\n" 503)
-  | .unknown id => some (id, .text "The line may or may not have been said.\n" 504)
-  | .call _ => none
+def Page (ns : List (Numbered ChatLine)) (live : Option (String × String)) : Html :=
+  <html lang="en">
+    <head>
+      <meta charset="utf-8"/>
+      <title>"Chat"</title>
+    </head>
+    <body>
+      <h1>"Chat"</h1>
+      <ul id="lines" {Hx.liveRegion Routes.lines () (live.map (·.1)) (live.map (·.2))}>
+        {LinesView ns}
+      </ul>
+      <form id="say" method="post" action={Routes.say.link ()}>
+        <input id="line" name="line" autocomplete="off" autofocus/>
+        <button type="submit">"Say"</button>
+      </form>
+      <script src="/_lanes/live.js"></script>
+    </body>
+  </html>
 
-def bridge : Bridge (Relay.sig Request Answer) := { decode, encode }
+/-- Whether `request` was submitted as a URL-encoded HTML form. -/
+def isForm (request : Http.Request) : Bool :=
+  (request.header? "content-type").any (·.toLower.startsWith "application/x-www-form-urlencoded")
+
+/-- A line from a form field (`line`) or raw UTF-8 body: at most `line_max` bytes, on one line. -/
+def line? (request : Http.Request) : Except Http.Response Line := do
+  let text ←
+    if isForm request then
+      match request.field? "line" with
+      | some s => .ok s
+      | none => .error (.text "a line is not empty\n" 400)
+    else
+      match String.fromUTF8? request.body with
+      | some s => .ok s
+      | none => .error (.text "a line is text\n" 400)
+  if h : text.utf8ByteSize ≤ line_max ∧ '\n' ∉ text.toList then
+    if text.isEmpty then .error (.text "a line is not empty\n" 400) else .ok ⟨text, h⟩
+  else .error (.text s!"a line is at most {line_max} bytes, on one line\n" 413)
+
+def router : Router Unit Request Answer where
+  endpoints := [
+    Endpoint.liveQuery Routes.home fun () _ =>
+      .ok (.recent, fun ans live =>
+        match ans with
+        | .lines ns => .html (Page ns live).document
+        | .taken => .text "unexpected answer\n" 500),
+    Endpoint.liveQuery Routes.lines fun () _ =>
+      .ok (.recent, fun ans _ =>
+        match ans with
+        | .lines ns => .html (LinesView ns).render
+        | .taken => .text "unexpected answer\n" 500),
+    Endpoint.txnRaw Routes.say fun () ctx => do
+      let line ← line? ctx.request
+      .ok (.say line, fun
+        | .committed _ =>
+          if isForm ctx.request then Response.redirectFor ctx.request Routes.home ()
+          else .taken
+        | .failed _ => .text "Nothing was said. Try again.\n" 503
+        | .unknown => .text "The line may or may not have been said.\n" 504)
+  ]
 
 end Chat.Web

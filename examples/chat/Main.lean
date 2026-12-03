@@ -56,4 +56,4 @@ def main (args : List String) : IO UInt32 := do
     let db : Postgres.Database :=
       { pool := ← Postgres.Pool.new client, migrations := [migration], source := some (← Postgres.Typed.Source.new ids) }
     let listener ← Postgres.Listen.start { client, channel := ch, retry_ms := 1000 }
-    run db rest listener.wait listener.stop
+    run db rest listener.wait (do listener.stop; db.close)

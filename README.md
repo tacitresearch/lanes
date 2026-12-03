@@ -181,8 +181,7 @@ PGHOST=... PGUSER=... lake exe rookery 8080 rookery.secrets    # serves http://1
 ```
 
 Other examples show transactional outbox payments (`examples/payments`), live sequenced chat
-(`examples/chat`), OAuth/OIDC sign-in (`examples/sign-in`), scheduled reminders
-(`examples/reminders`), and the minimal starter (`examples/counter`).
+(`examples/chat`), and the minimal starter (`examples/counter`).
 
 *(The earlier experimental multi-core actor runtime and actor examples are archived on the
 `archive/actors-v0` branch.)*
