@@ -25,7 +25,7 @@ structure Deployment where
 
 /-- A running shop: the server's port, and how to stop the server and the worker. -/
 structure Running where
-  port : Option UInt16
+  port : UInt16
   stop : Async Unit
   /-- Serve until SIGTERM or SIGINT, wait `drain_ms` for the requests in flight, and stop. -/
   stopOnSignal : (drain_ms : Nat) → Async Unit

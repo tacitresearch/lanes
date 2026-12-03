@@ -127,7 +127,7 @@ def main (args : List String) : IO UInt32 := do
       | .ok started => Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] } }) { config with arrive }
       | .error problems => throw (IO.userError s!"benchDb: {problems}")
     else Http.Cores.serveCalls calls (db.loops program) bridge { config with arrive }
-  IO.println s!"listening on {server.port.getD 0}"
+  IO.println s!"listening on {server.port}"
   (← IO.getStdout).flush
   Lanes.block server.wait
   return 0

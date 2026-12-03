@@ -71,7 +71,7 @@ def main (args : List String) : IO UInt32 := do
     for p in problems do IO.eprintln s!"  {p}"
     return 1
   | .ok running =>
-    IO.println s!"shop listening on http://{s.host}:{running.port.getD 0}"
+    IO.println s!"shop listening on http://{s.host}:{running.port}"
     (← IO.getStdout).flush
     Lanes.block (running.stopOnSignal 10000)
     return 0

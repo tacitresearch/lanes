@@ -45,7 +45,7 @@ def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
   Lanes.block do
     let server ← Http.serve (.backend slowBridge backend)
         { port := 0, ops := { readinessPath := some "/readyz" }, tls }
-    server.stopOnSignal drain_ms (listening := say s!"listening {server.port.getD 0}")
+    server.stopOnSignal drain_ms (listening := say s!"listening {server.port}")
 
 end Tests.StopChild
 

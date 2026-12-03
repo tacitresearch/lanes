@@ -139,10 +139,10 @@ where
   flow (pg : Postgres.Client.Config) (migrations : List (String × String))
       (provider : Testing.OAuth.Fake) : Async (List (String × Bool)) := do
     let service ← startNotify
-    let some notifyPort := service.port | return [("the notification service reports its port", false)]
+    let notifyPort := service.port
     let d := deployment notifyPort provider
     let first ← Serve.start (← database pg migrations) d
-    let some port := first.server.port | return [("the server reports its port", false)]
+    let port := first.server.port
     let b ← Testing.Browser.new port origin
     let signedOut ← b.get []
     let anonymous ← b.post ["remind"] [("text", "tea"), ("in", "0")]
@@ -160,7 +160,7 @@ where
     let cancelled ← shown b "later (cancelled)"
     first.stop
     let again ← Serve.start (← database pg migrations) d
-    let some port := again.server.port | return [("the server reports its port again", false)]
+    let port := again.server.port
     let restarted ← (b.at port).get []
     -- Time for a delivery that must not happen.
     Async.sleep 300

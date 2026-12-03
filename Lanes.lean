@@ -104,6 +104,7 @@ public import Lanes.Web.Auth.Password
 public import Lanes.Web.Auth.Rows
 public import Lanes.Web.Auth.Token
 public import Lanes.Web.Html.Basic
+public import Lanes.Web.Html.Form
 public import Lanes.Web.Html.Htmx
 public import Lanes.Web.Html.Syntax
 public import Lanes.Web.Http.Admit
@@ -111,6 +112,7 @@ public import Lanes.Web.Http.Direct
 public import Lanes.Web.Http.Basic
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.Cookie
+public import Lanes.Web.Http.Flash
 public import Lanes.Web.Http.Front
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Hub
@@ -121,9 +123,11 @@ public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Ops
 public import Lanes.Web.Http.ReadRequest
 public import Lanes.Web.Http.Route
+public import Lanes.Web.Http.Router
 public import Lanes.Web.Http.Shutdown
 public import Lanes.Web.Http.SigV4
 public import Lanes.Web.Http.Sse
+public import Lanes.Web.Http.Static
 public import Lanes.Web.Http.Stream
 public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.Waiting
@@ -135,6 +139,7 @@ public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Hub
 public import Lanes.Web.IO.Jobs
 public import Lanes.Web.IO.Ops
+public import Lanes.Web.IO.Router
 public import Lanes.Web.IO.ServerConfig
 public import Lanes.Web.IO.SignIn
 public import Lanes.Web.IO.SigV4

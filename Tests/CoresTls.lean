@@ -52,7 +52,7 @@ def shake (port : UInt16) (session : Tls.Session) : Async Bool := do
 /-- Client sessions started from certificates read once, after their file is gone. -/
 def trusted (dir : System.FilePath) : Async (List (String × Bool)) := do
   let server ← serveTls (tlsOf dir "good")
-  let some port := server.port | return [("cores tls: the server reports its port", false)]
+  let port := server.port
   IO.FS.writeFile (dir / "once.pem") (← IO.FS.readFile (dir / "ca.pem"))
   let read ← Tls.Trusted.load (.file (dir / "once.pem"))
   IO.FS.removeFile (dir / "once.pem")
@@ -72,7 +72,7 @@ def trusted (dir : System.FilePath) : Async (List (String × Bool)) := do
 stop returns. -/
 def stopping (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
   let server ← serveTls (tlsOf dir "good")
-  let some port := server.port | return [("cores tls: the server reports its port", false)]
+  let port := server.port
   let .ok p ← dial port trust | do
     server.stop
     return [("cores tls: a connection open at the stop is sent close_notify and closed", false)]
@@ -89,7 +89,7 @@ def stopping (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String �
 
 def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
   let server ← serveTls (tlsOf dir "good")
-  let some port := server.port | return [("cores tls: the server reports its port", false)]
+  let port := server.port
   let byName ← call port trust "/abort"
   let byAddress ← call port trust "/abort" (host := "127.0.0.1")
   let kept ← match ← dial port trust with
@@ -151,7 +151,7 @@ def reload (dir : System.FilePath) (trust next : Tls.Trust) : Async (List (Strin
   IO.FS.writeFile (dir / "loop.pem") (← IO.FS.readFile (dir / "good.pem"))
   IO.FS.writeFile (dir / "loop.key") (← IO.FS.readFile (dir / "good.key"))
   let server ← serveTls (tlsOf dir "loop")
-  let some port := server.port | return [("cores tls: the server reports its port", false)]
+  let port := server.port
   let before ← call port next "/abort"
   IO.FS.writeFile (dir / "loop.pem") (← IO.FS.readFile (dir / "next.pem"))
   IO.FS.writeFile (dir / "loop.key") (← IO.FS.readFile (dir / "next.key"))

@@ -19,6 +19,6 @@ def main (args : List String) : IO Unit := do
   let config : Http.ServerConfig :=
     { port := port.toUInt16, cores := (option args "cores").getD 1 }
   let server ← Http.serve (.respond fun _ => .text "hello\n") config
-  IO.println s!"listening on {server.port.getD 0}"
+  IO.println s!"listening on {server.port}"
   (← IO.getStdout).flush
   server.wait.block

@@ -51,8 +51,8 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   let d := deployment store creds provider
   let rows ← Db.Memory.Database.new (begin := some ⟨0, by decide⟩)
   let .ok server ← start rows d | return [("shelf: it starts on the store in memory", false)]
-  let a ← Browser.new (server.port.getD 0) origin
-  let b ← Browser.new (server.port.getD 0) origin
+  let a ← Browser.new server.port origin
+  let b ← Browser.new server.port origin
   let signedOut ← a.get []
   let _ ← Testing.OAuth.signIn a provider "id" alice
   let _ ← Testing.OAuth.signIn b provider "id" bob
@@ -74,7 +74,7 @@ def flow (store : Testing.S3.Fake) (creds : SigV4.Credentials) (provider : Testi
   server.stop
   let .ok again ← start rows d
     | return [("shelf: it starts again on the same store in memory", false)]
-  let a := a.at (again.port.getD 0)
+  let a := a.at again.port
   let afterRestart ← a.get []
   let deleted ← a.submit afterRestart ["files", file, "delete"]
   let gone ← a.get []

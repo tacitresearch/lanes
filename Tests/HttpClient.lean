@@ -656,7 +656,7 @@ def piecesTest : Async (List (String × Bool)) := do
 def live : Async (List (String × Bool)) := do
   let server ← Http.serve (.respond fun r => if r.path == ["bad"] then .text "bad\n" 400 else .text "ok")
       { port := 0 }
-  let some tcpPort := server.port | return [("http client: the server reports its port", false)]
+  let tcpPort := server.port
   let calls : List (Nat × Client.Call) := [
     (0, target tcpPort),
     (1, target tcpPort ["bad"]),

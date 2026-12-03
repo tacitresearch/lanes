@@ -11,6 +11,7 @@ import Tests.Sqlite.Sequenced
 import Tests.Oracle.Service.Sqlite
 import Tests.Json
 import Tests.Html
+import Tests.Router
 import Tests.GatePending
 import Tests.Web
 import Tests.WebSocket
@@ -163,11 +164,12 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres on a loop by name: lookups again" Tests.PostgresCores.keptAddress)
     ++ (← safely "database refusals" Tests.PostgresCores.refusals)
     ++ (← safely "credentials" Checks.Imds.live)
+    ++ (← safely "router" Tests.Router.liveTests)
 
 set_option compiler.extract_closed false in
 -- A function, as are the checks it calls, so that a binary that imports their modules does not run them as it starts.
 def pure (_ : Unit) : List (String × Bool) :=
-  Tests.Json.tests ++ Tests.Html.tests
+  Tests.Json.tests ++ Tests.Html.tests ++ Tests.Router.tests
     ++ Tests.GatePending.tests
     ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.OAuth.tests ()

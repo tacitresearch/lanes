@@ -61,7 +61,7 @@ def blocking : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef 0
   let server ← serve held started 3
-  let some port := server.port | return [("offload: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let first ← IO.asTask (prio := .dedicated) (get port "slow")
     let second ← IO.asTask (prio := .dedicated) (get port "slow")
@@ -95,7 +95,7 @@ def stopping : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef 0
   let server ← serve held started 4
-  let some port := server.port | return [("offload: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let request ← IO.asTask (prio := .dedicated) (get port "slow")
     let began ← untilStarted started 1
@@ -119,7 +119,7 @@ def overdue : IO (List (String × Bool)) := do
   let started ← IO.mkRef 0
   let calls ← IO.mkRef []
   let server ← serve held started 2 (requestTimeout_ms := 300) (calls := some calls)
-  let some port := server.port | return [("offload: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let before ← IO.monoMsNow
     let answer ← (get port "slow").toBaseIO
@@ -141,7 +141,7 @@ def across : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef 0
   let server ← serve held started 1 (cores := 2)
-  let some port := server.port | return [("offload: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let first ← IO.asTask (prio := .dedicated) (get port "slow")
     let began ← untilStarted started 1
@@ -152,7 +152,7 @@ def across : IO (List (String × Bool)) := do
     let first ← IO.wait first
     server.stop.block
     let none ← serve held started 0 (cores := 2)
-    let some port := none.port | return [("offload: the server reports its port", false)]
+    let port := none.port
     stopOnThrow none (release := held.resolve ()) do
       let zero ← (get port "abort").toBaseIO
       none.stop.block
@@ -167,7 +167,7 @@ def woken : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef 0
   let server ← serve held started 2 (tick_ms := 2000)
-  let some port := server.port | return [("offload: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let request ← IO.asTask (prio := .dedicated) (get port "slow")
     let began ← untilStarted started 1
@@ -189,7 +189,7 @@ def pooled : IO (List (String × Bool)) := do
   let started ← IO.mkRef 0
   let gate ← IO.Promise.new
   let server ← serve held started 2 (requestTimeout_ms := 1000) (offloadThreads := 1) (gate := some gate)
-  let some port := server.port | return [("offload: the server reports its port", false)]
+  let port := server.port
   let (began, waited, first, second, skipped, after, holds, roomQueued, holding, room) ←
     stopOnThrow server (release := do held.resolve (); gate.resolve ()) do
       let first ← IO.asTask (prio := .dedicated) (get port "slow")
@@ -216,7 +216,7 @@ def pooled : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   let started ← IO.mkRef 0
   let server ← serve held started 4 (offloadThreads := 1)
-  let some port := server.port | return [("offload: the server reports its port", false)]
+  let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let running ← IO.asTask (prio := .dedicated) (get port "slow")
     let runs ← untilStarted started 1

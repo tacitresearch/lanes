@@ -519,7 +519,7 @@ def pushed : Async (List (String × Bool)) := do
   let running ← Http.serve (.websocket (roomHandler wsConfig) { hub := some hub })
       { port := 0, cores := 2 }
   let name := "websocket live: Hub.publish from outside a request reaches an open socket, and is refused after the stop (on 2 loops)"
-  let some port := running.port | return [(name, false)]
+  let port := running.port
   try
     let (a, _) ← openPeer port (handshake (path := "/chat?greet=1"))
     let here ← a.until (isText "here")
@@ -539,7 +539,7 @@ def lostPush : Async (List (String × Bool)) := do
   let running ← Http.serve (.websocket (roomHandler wsConfig) { answers_max := 2 })
       { port := 0, cores := 2 }
   let name := "websocket live: a push past answers_max breaks the socket (on 2 loops)"
-  let some port := running.port | return [(name, false)]
+  let port := running.port
   try
     let (a, _) ← openPeer port (handshake (path := "/chat?greet=1"))
     let here ← a.until (isText "here")
@@ -598,7 +598,7 @@ def storeWs : Async (List (String × Bool)) := do
   }
   let running ← Http.serve (.websocketStore started httpBridge wsHandler) { port := 0, cores := 2 }
   let name := "websocket store: HTTP and WebSocket .call share one store and Hub on one port"
-  let some port := running.port | return [(name, false)]
+  let port := running.port
   try
     let (p, _) ← openPeer port (handshake (path := "/ws"))
     p.send .text "inc".toUTF8

@@ -119,6 +119,25 @@ def pre {α : Type} (name : String) (p : Path α) (h : Segment.Clean name := by 
 
 @[inherit_doc] infixr:60 " /> " => pre
 
+/-- A fixed suffix: `"u" /> .slug </ "posts"`. -/
+def post {α : Type} (p : Path α) (name : String) (h : Segment.Clean name := by decide) :
+    Path α where
+  print a := p.print a ++ [name]
+  parse segments := do
+    let (a, rest) ← p.parse segments
+    match rest with
+    | s :: tail => if s = name then some (a, tail) else none
+    | [] => none
+  sound a rest := by
+    rw [List.append_assoc, p.sound]
+    simp
+  clean a s hs := by
+    rcases List.mem_append.mp hs with hs | hs
+    · exact p.clean a s hs
+    · simp only [List.mem_singleton] at hs; exact hs ▸ h
+
+@[inherit_doc] infixl:65 " </ " => post
+
 end Path
 
 /-- A method and a path pattern, which reads a request's path as a value of `α` and writes

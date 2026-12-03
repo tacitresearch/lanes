@@ -95,7 +95,7 @@ structure Running where
 namespace Running
 
 /-- The port the server listens on: the one picked when `ServerConfig.port` is `0`. -/
-def port (r : Running) : Option UInt16 := some r.listening
+def port (r : Running) : UInt16 := r.listening
 
 /-- Wait as `wait` does, and on SIGTERM or SIGINT stop without dropping the requests in flight,
 as `Http.Shutdown.step` decides. `listening` runs once the signals are caught. -/
@@ -483,11 +483,10 @@ def read (core : Core σ up) (ask : ReqId → BaseIO Bool) (answer : Response �
     (acts, reads)
   core.performRead ask acts
 
-/-- Hand `request` to the gate, with what waits for its answer, which is given the id it
-entered with: that id. -/
-def enterAs (core : Core σ up) (request : Request) (answer : ReqId → Response → BaseIO Unit) :
+/-- Hand an already-prepared `request` to the gate, with what waits for its answer, which is given
+the id it entered with: that id. -/
+def enterPrepared (core : Core σ up) (request : Request) (answer : ReqId → Response → BaseIO Unit) :
     BaseIO ReqId := do
-  let request := core.bridge.prepare request
   let id ← core.waiting.modifyGet fun w => w.wait (answer w.next)
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) :=
@@ -495,6 +494,11 @@ def enterAs (core : Core σ up) (request : Request) (answer : ReqId → Response
     (acts, pending)
   if ← core.perform acts then core.todo (.gate (id, busy))
   return id
+
+/-- Hand `request` to the gate after running `bridge.prepare` once. -/
+def enterAs (core : Core σ up) (request : Request) (answer : ReqId → Response → BaseIO Unit) :
+    BaseIO ReqId :=
+  core.enterPrepared (core.bridge.prepare request) answer
 
 def enter (core : Core σ up) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO ReqId :=
@@ -894,12 +898,13 @@ def fed (core : Core σ up) : BaseIO Unit := do
 
 /-! ## The gate and the relay -/
 
-/-- A request enters the gate, or the gate of reads if it is a read. -/
+/-- A request enters the gate, or the gate of reads if it is a read, prepared once. -/
 def arrive (core : Core σ up) (request : Request) (answer : Response → BaseIO Unit) :
     BaseIO Unit :=
-  match core.behind.read (core.bridge.prepare request) with
+  let request := core.bridge.prepare request
+  match core.behind.read request with
   | some ask => core.read ask answer
-  | none => discard <| core.enter request answer
+  | none => discard <| core.enterPrepared request fun _ => answer
 
 def lost (core : Core σ up) (id : ReqId) : BaseIO Unit := do
   if (← core.protos.get).contains id then core.protoEvent id .broken

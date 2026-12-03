@@ -26,7 +26,7 @@ def main : List String → IO UInt32
     | .ok started =>
       let running ← Http.serve (.store started Tests.MemoryStore.asks) config
       let out ← IO.getStdout
-      out.putStrLn s!"listening {running.port.getD 0}"
+      out.putStrLn s!"listening {running.port}"
       out.flush
       discard <| (← IO.getStdin).getLine
       running.stop.block

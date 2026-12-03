@@ -35,15 +35,15 @@ theorem safeName_of_nameOk {n : String} (h : nameOk n) : safeName n = n := by
     simp only [Sanitize.nameChar, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at this
     simp only [Html.nameChar, Bool.or_eq_true, beq_iff_eq]
     rcases this with ((⟨h1, h2⟩ | ⟨h1, h2⟩) | h3) | h4
-    · left; left; left
+    · left; left; left; left
       simp only [Char.isAlphanum, Char.isAlpha, Char.isLower, Bool.or_eq_true, Bool.and_eq_true,
         decide_eq_true_eq]
       exact .inl (.inr ⟨h1, h2⟩)
-    · left; left; left
+    · left; left; left; left
       simp only [Char.isAlphanum, Char.isDigit, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
       exact .inr ⟨h1, h2⟩
-    · left; left; right; simpa using h3
-    · right; simpa using h4
+    · left; left; left; right; simpa using h3
+    · left; right; simpa using h4
   rw [safeName, this, String.ofList_toList]
 
 theorem nameOk_ne_empty {n : String} (h : nameOk n) : n ≠ "" := by

@@ -105,6 +105,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Auth/Token.lean` | | Tokens only Lanes writes and reads; proved to accept exactly what it signs, before it expires (`Auth.verify_eq_some`) |
 | `Lanes/Web/Html/Basic.lean` | | Proved against a model of the HTML tokenizer (`Html.lex_render`); not yet compared with html5lib or a browser |
 | `Lanes/Web/Html/Entities.lean` | `oracles/go/html` | The table: every name is asked of Go's `html.UnescapeString` (`Tests/Oracle/Html.lean`, replayed in `lake test`). Known: Go leaves out `&nLt;` and `&nGt;` |
+| `Lanes/Web/Html/Form.lean` | | Pure form validation and `<form>` helper over `Http.Basic`'s parsed fields, not a format of its own; proved (`Form.runData_ok_valid`) and tested (`Tests/Router.lean`) |
 | `Lanes/Web/Html/Htmx.lean` | | Attributes from routes, not a format of its own |
 | `Lanes/Web/Html/Sanitize.lean` | | Its output is proved to hold only what the policy allows (`Html.sanitize_safe`), whatever its reader makes of the input; the reader is tested on attacks written by hand and on generated inputs, whose output it must read back as written (`Tests/Oracle/Html.lean`). A comparison with html5lib's tokenizer is owed |
 | `Lanes/Web/Html/Syntax.lean` | | The template syntax, elaborated to `Html.Basic`'s values |
@@ -112,6 +113,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Basic.lean` | | HTTP as data, not text |
 | `Lanes/Web/Http/Conn.lean` | | A connection's decisions, proved (`Lanes/Web/Http/ConnSound.lean`); its bytes are `Wire`'s and `ReadRequest`'s |
 | `Lanes/Web/Http/Cookie.lean` | `oracles/go/cookie` | A `Cookie` header against `http.ParseCookie`, and the `Set-Cookie` header it writes as `http.ParseSetCookie` reads it (`Tests/Oracle/Cookie.lean`); also proved to read back what it writes (`Lanes/Web/Http/CookieSound.lean`). Known: Go refuses a whole `Cookie` header for one piece RFC 6265 4.2.1 does not allow (no `=`, an empty piece, a name that is not a token, a value outside cookie-octet), where ours drops a piece with no `=` or no name and keeps the others as written; Go leaves a `Max-Age` past 2^63 - 1 unparsed |
+| `Lanes/Web/Http/Flash.lean` | | Signed-cookie flash messages over `Auth.Token` and `Base64`, not a wire protocol of its own; proved (`Flash.decode_encode`, `Flash.decode_encode_expired`) and tested (`Tests/Router.lean`) |
 | `Lanes/Web/Http/Front.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Gate.lean` | | Decisions, not a format |
 | `Lanes/Web/Http/Grammar.lean` | | RFC 9110's tokens and field values, used by the reader and the writer |
@@ -128,9 +130,11 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Ops.lean` | | Routes and access for the operators' endpoints; their page is `Metrics`' |
 | `Lanes/Web/Http/ReadRequest.lean` | `oracles/go/requests` | Go's, Node's and h11's servers on `Tests/ReadRequest.corpus`, by hand and not in CI; `lake test` replays the corpus against the reader's own verdicts |
 | `Lanes/Web/Http/Route.lean` | | Routes as values, proved (`Lanes/Web/Http/RouteSound.lean`) |
+| `Lanes/Web/Http/Router.lean` | | Route-centric dispatch and policy enforcement (`Ctx`, `AuthenticatedAs`, CSRF, body limits), not a format: proved (`Lanes/Web/Http/RouterSound.lean`) and tested (`Tests/Router.lean`) |
 | `Lanes/Web/Http/Shutdown.lean` | | When a draining server stops, not a format or a service: proved (`Shutdown.step_stop`), and run with a real SIGTERM in `Tests/Ops.lean` |
 | `Lanes/Web/Http/SigV4.lean` | `oracles/botocore` | |
 | `Lanes/Web/Http/Sse.lean` | | Proved to read what it writes against a model of the WHATWG reader (`Lanes/Web/Http/SseSound.lean`); a comparison with another reader, a browser's, is owed |
+| `Lanes/Web/Http/Static.lean` | | Static asset ETag (`304`) and MIME-type responses over `Http.Basic` and `Sha256`, proved (`Static.serve_non_get`, `Static.respond_not_modified`, `Static.respond_ok`) and tested (`Tests/Router.lean`) |
 | `Lanes/Web/Http/Stream.lean` | | Pieces and parts of a streamed body through the gate, not a format: the bytes are `Conn`'s and `Wire`'s |
 | `Lanes/Web/Http/Upgrade.lean` | | The interface of a protocol a connection switches to, not a format |
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |

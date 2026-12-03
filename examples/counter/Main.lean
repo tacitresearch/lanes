@@ -54,7 +54,7 @@ def serve {S : Type} [Http.WebStore S] (c : Setup) (args : List String) (store :
     for p in problems do IO.eprintln s!"  {p}"
     return 1
   | .ok running =>
-    IO.println s!"counter listening on http://{c.host}:{running.port.getD 0}"
+    IO.println s!"counter listening on http://{c.host}:{running.port}"
     (← IO.getStdout).flush
     Lanes.block (running.stopOnSignal c.drain_ms)
     return 0

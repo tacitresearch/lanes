@@ -84,7 +84,7 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   if let .ok r := noWatch then r.stop.block
   let running ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000 } })
     { port := 0, poll_ms := 20 }
-  let some port := running.port | return [(s!"{label}: the server listens", false)]
+  let port := running.port
   -- The first tick after the start resyncs every watch, as after any loss.
   IO.sleep settle_ms.toUInt32
   discard <| get port ["write", "1", "a"]
@@ -112,7 +112,7 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   running.stop.block
   let rechecking ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 200 } })
     { port := 0, poll_ms := 20 }
-  let some port := rechecking.port | return [(s!"{label}: the server listens", false)]
+  let port := rechecking.port
   IO.sleep settle_ms.toUInt32
   let quiet := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
   let rechecked ← stream port [quiet] (fun es => !(named "changed" es).isEmpty)

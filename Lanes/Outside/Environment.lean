@@ -181,10 +181,12 @@ open Reader
 def complain (name : String) (why : Why) : Reader Unit :=
   .problem { name, why } (.pure ())
 
-/-- The variable `v` parsed by `parse`, `none` when it is unset or its value is refused (a
-problem). A secret's refused value is a `hidden` problem. -/
+/-- The variable `v` parsed by `parse`, falling back to `v.default` when unset, or `none` when
+neither is present or the value is refused (a problem). A secret's refused value is a `hidden`
+problem. -/
 def field {α : Type} (v : Var) (parse : String → Except String α) : Reader (Option α) :=
-  .ask v fun
+  .ask v fun val =>
+    match val.orElse fun _ => v.default with
     | none => .pure none
     | some s => match parse s with
       | .ok a => .pure (some a)

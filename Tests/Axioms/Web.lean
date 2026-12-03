@@ -1120,3 +1120,56 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Offloaded.result_unavailable' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Offloaded.result_unavailable
+
+-- Lanes.Web.Http.Flash
+/-- info: 'Lanes.Http.Flash.decode_encode' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Flash.decode_encode
+
+/-- info: 'Lanes.Http.Flash.decode_encode_expired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Flash.decode_encode_expired
+
+-- Lanes.Web.Http.Static
+/-- info: 'Lanes.Http.Static.serve_non_get' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Static.serve_non_get
+
+/-- info: 'Lanes.Http.Static.respond_not_modified' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Static.respond_not_modified
+
+/-- info: 'Lanes.Http.Static.respond_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Static.respond_ok
+
+-- Lanes.Web.Html.Form
+/-- info: 'Lanes.Form.runData_ok_valid' depends on axioms: [propext] -/
+#guard_msgs in #print axioms Lanes.Form.runData_ok_valid
+
+-- Lanes.Web.Http.RouteSound (non-shadowing)
+/-- info: 'Lanes.Http.Route.disjoint_of_method' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Http.Route.disjoint_of_method
+
+/-- info: 'Lanes.Http.Route.disjoint_of_pre' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Http.Route.disjoint_of_pre
+
+/-- info: 'Lanes.Http.Route.handle_none_of_disjoint' depends on axioms: [propext, Classical.choice] -/
+#guard_msgs in #print axioms Lanes.Http.Route.handle_none_of_disjoint
+
+-- Lanes.Web.Http.RouterSound
+/-- info: 'Lanes.Http.Router.guard_maxBody' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.guard_maxBody
+
+/-- info: 'Lanes.Http.Router.guard_requires_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.guard_requires_auth
+
+/-- info: 'Lanes.Http.Router.guard_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.guard_enforces_csrf
+
+/-- info: 'Lanes.Http.Router.decide_requires_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.decide_requires_auth
+
+/-- info: 'Lanes.Http.Router.decide_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.decide_enforces_csrf
+
+/-- info: 'Lanes.Http.Router.endpoint_liveQuery_readOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.endpoint_liveQuery_readOnly
+
+/-- info: 'Lanes.Http.Router.endpoint_static_readOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.endpoint_static_readOnly

@@ -37,11 +37,10 @@ structure Bridge (σ : Signature) where
   decode : ReqId → Request → Except Response σ.In
   /-- The request an output answers, or `none` for an output that is not an HTTP response. -/
   encode : σ.Out → Option (ReqId × Response)
-  /-- What the server makes of a request before it gives it an id, on the request's own task:
-  the system and its theorems see only what this returns. A secret is turned here into what the
-  system needs of it (a password into its digest, a cookie into the user it verifies), so it
-  never enters the system, and work too slow for a step is done here, once, off the runtime's
-  workers. -/
+  /-- Pure per-request transform run once synchronously on the core's loop before `decode` (and
+  before checking whether the request is a live read). Keep it fast (such as verifying an HMAC
+  session cookie); slow or blocking work (password hashing, external calls) belongs in a route's
+  `edge` step or `ServerConfig.arrive`, which run off the core's loop. -/
   prepare : Request → Request := id
 
 /-- The gate's bounds: how long a request waits for the system before it is answered `504`,
