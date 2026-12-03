@@ -996,6 +996,15 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.WebSocket.Session.step_pushed_full' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.WebSocket.Session.step_pushed_full
 
+/-- info: 'Lanes.WebSocket.Session.start_outboxBounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.start_outboxBounded
+
+/-- info: 'Lanes.WebSocket.Session.step_outboxBounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_outboxBounded
+
+/-- info: 'Lanes.WebSocket.Session.step_write_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.WebSocket.Session.step_write_bounded
+
 -- Lanes.Web.Http.MultipartSound
 /-- info: 'Lanes.Multipart.parse_write' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Multipart.parse_write

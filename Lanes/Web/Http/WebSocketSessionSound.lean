@@ -636,6 +636,247 @@ theorem step_withSystem {s : Session} (h : s.withSystem = true) (e : Http.Upgrad
       exact ⟨rfl, rfl⟩
     · exact ⟨rfl, rfl⟩
 
+/-! ### Outbound buffer bounds -/
+
+/-- The bytes waiting in `s.outbox` never exceed `cfg.outbox_max` while the socket is live, and
+never exceed `cfg.outbox_max + 127` (at most one RFC 6455 close frame beyond `outbox_max`) in any
+state. -/
+def OutboxBounded (cfg : Config) (s : Session) : Prop :=
+  (s.live = true → s.outbox.size ≤ cfg.outbox_max) ∧ s.outbox.size ≤ cfg.outbox_max + 127
+
+private theorem size_frameBytes_small (op : Opcode) {payload : ByteArray} (hp : payload.size ≤ 125) :
+    (Conn.frameBytes op payload).size = 2 + payload.size := by
+  have hp' : payload.data.size ≤ 125 := hp
+  simp only [Conn.frameBytes, encode, ByteArray.size_append]
+  simp only [header, lengthBytes, Option.isSome_none, Option.map_none,
+    Option.getD_none, List.append_nil, ByteArray.size, List.size_toArray, List.length_cons,
+    hp', ↓reduceIte, List.length_nil]
+
+private theorem size_close_frame (c : Conn) (code : Nat) (reason : String) :
+    (c.close code reason).2.size ≤ 127 := by
+  simp only [Conn.close]
+  have hp := size_closePayload code reason
+  rw [size_frameBytes_small .close hp]
+  omega
+
+private theorem size_ping_frame : (Conn.frameBytes .ping .empty).size = 2 := by
+  rw [size_frameBytes_small .ping (by simp)]
+  rfl
+
+theorem start_outboxBounded (cfg : Config) (now : Nat) (head : Http.Request) (r : Http.Response) :
+    OutboxBounded cfg (start cfg now head r) := by
+  unfold start
+  split <;> exact ⟨fun _ => by simp, by simp⟩
+
+private theorem closeWith_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
+    (now code : Nat) (reason : String) : OutboxBounded cfg (closeWith now code reason s) := by
+  unfold closeWith
+  split
+  · next hlive =>
+    refine ⟨fun hlive' => by simp [live] at hlive', ?_⟩
+    simp only [ByteArray.size_append]
+    have h1 := h.1 hlive
+    have h2 := size_close_frame s.conn code reason
+    omega
+  · exact h
+
+private theorem failWith_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
+    (code : Nat) : OutboxBounded cfg (failWith code s) := by
+  unfold failWith
+  split
+  · exact h
+  · refine ⟨fun hlive' => by simp [live] at hlive', ?_⟩
+    split
+    · next hlive =>
+      simp only [ByteArray.size_append]
+      have h1 := h.1 hlive
+      have h2 := size_close_frame s.conn code ""
+      omega
+    · simp only [ByteArray.size_append, ByteArray.size_empty, Nat.add_zero]
+      exact h.2
+
+private theorem sendMessage_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
+    (m : Message) : OutboxBounded cfg (sendMessage cfg m s) := by
+  unfold sendMessage
+  split
+  · exact h
+  · split
+    · next hfit =>
+      refine ⟨fun _ => ?_, ?_⟩
+      · simp only [ByteArray.size_append]; exact hfit
+      · simp only [ByteArray.size_append]; omega
+    · exact failWith_outboxBounded ⟨fun _ => by simp, by simp⟩ _
+
+private theorem absorbGo_outboxBounded {cfg : Config} :
+    ∀ (events : List Event) (s : Session) (rev : List Message),
+      OutboxBounded cfg s → OutboxBounded cfg (absorbGo cfg s rev events)
+  | [], s, rev, h => by
+    unfold absorbGo
+    split
+    · exact h
+    · exact h
+  | .message m :: rest, s, rev, h => absorbGo_outboxBounded rest s (m :: rev) h
+  | .send bytes :: rest, s, rev, h => by
+    unfold absorbGo
+    split
+    · next hfit =>
+      exact absorbGo_outboxBounded rest { s with outbox := s.outbox ++ bytes } rev
+        ⟨fun _ => by simp only [ByteArray.size_append]; exact hfit,
+         by simp only [ByteArray.size_append]; omega⟩
+    · exact failWith_outboxBounded ⟨fun _ => by simp, by simp⟩ _
+  | .closed code :: rest, s, rev, h => by
+    apply absorbGo_outboxBounded rest { s with ended := s.ended <|> some code } rev
+    exact ⟨fun hlive => by cases s.ended <;> simp [live] at hlive, h.2⟩
+
+private theorem receive_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
+    (now : Nat) (bytes : ByteArray) : OutboxBounded cfg (receive cfg now bytes s) := by
+  unfold receive
+  split
+  · exact h
+  · exact absorbGo_outboxBounded _ _ _ h
+
+private theorem answered_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
+    (now index : Nat) (r : Http.Response) : OutboxBounded cfg (answered cfg now index r s) := by
+  unfold answered
+  split
+  · dsimp only
+    split
+    · exact h
+    · split
+      · exact h
+      · split
+        · exact h
+        · split
+          · exact h
+          · exact closeWith_outboxBounded (s := { s with asked := none, inbox := [] }) h now _ ""
+  · exact h
+
+private theorem pushed_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
+    (now : Nat) (r : Http.Response) : OutboxBounded cfg (pushed cfg now r s) := by
+  unfold pushed
+  split
+  · exact sendMessage_outboxBounded h _
+  · exact closeWith_outboxBounded h now _ _
+  · exact closeWith_outboxBounded h now _ _
+
+private theorem tick_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
+    (now : Nat) : OutboxBounded cfg (tick cfg now s) := by
+  unfold tick
+  split
+  · exact h
+  · split
+    · exact ⟨fun hlive => by simp [live] at hlive, h.2⟩
+    · split
+      · exact failWith_outboxBounded h _
+      · split
+        · next hcond =>
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+          refine ⟨fun _ => ?_, ?_⟩
+          · simp only [ByteArray.size_append, size_ping_frame]; exact hcond.2
+          · simp only [ByteArray.size_append, size_ping_frame]; omega
+        · exact h
+
+private theorem offer_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
+    (now : Nat) : OutboxBounded cfg (offer now s).1 ∧
+      ∀ bs, Http.Upgrade.Action.write bs ∉ (offer now s).2 := by
+  unfold offer
+  repeat' split
+  all_goals exact ⟨h, by simp⟩
+
+private theorem flush_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s) :
+    OutboxBounded cfg (flush s).1 ∧
+      ∀ bs, Http.Upgrade.Action.write bs ∈ (flush s).2 → bs.size ≤ cfg.outbox_max + 127 := by
+  unfold flush
+  split
+  · exact ⟨h, by simp⟩
+  · split
+    · refine ⟨⟨fun _ => by simp, by simp⟩, fun bs hbs => ?_⟩
+      split at hbs
+      · split at hbs
+        · simp at hbs
+        · simp only [List.mem_append, List.mem_singleton, Http.Upgrade.Action.write.injEq,
+            reduceCtorEq, or_false] at hbs
+          subst hbs; exact h.2
+      · simp at hbs
+    · split
+      · refine ⟨⟨fun _ => by simp, by simp⟩, fun bs hbs => ?_⟩
+        simp only [List.mem_singleton, Http.Upgrade.Action.write.injEq] at hbs
+        subst hbs; exact h.2
+      · exact ⟨h, by simp⟩
+
+private theorem advance_outboxBounded {cfg : Config} {s : Session} (h : OutboxBounded cfg s)
+    (now : Nat) : OutboxBounded cfg (advance now s).1 ∧
+      ∀ bs, Http.Upgrade.Action.write bs ∈ (advance now s).2 → bs.size ≤ cfg.outbox_max + 127 := by
+  unfold advance
+  have ho := offer_outboxBounded h now
+  have hf := flush_outboxBounded ho.1
+  refine ⟨hf.1, fun bs hbs => ?_⟩
+  rcases List.mem_append.mp hbs with ha | hb
+  · exact absurd ha (ho.2 bs)
+  · exact hf.2 bs hb
+
+/-- **WebSocket outbound buffer bound.** Every session step preserves `OutboxBounded`: at most
+`cfg.outbox_max` bytes while live, and at most `cfg.outbox_max + 127` bytes in any state. -/
+theorem step_outboxBounded (cfg : Config) {s : Session} (h : OutboxBounded cfg s)
+    (now : Nat) (e : Http.Upgrade.Event) : OutboxBounded cfg (step cfg now s e).1 := by
+  cases e with
+  | attached rest =>
+    simp only [step]
+    by_cases hskip : (s.attached || s.shut) = true
+    · simp [hskip, h]
+    · simp only [hskip, Bool.false_eq_true, ↓reduceIte]
+      exact (advance_outboxBounded (receive_outboxBounded
+        (s := { s with attached := true, writing := true, heard_ms := now }) h now rest) now).1
+  | received bytes => exact (advance_outboxBounded (receive_outboxBounded h now bytes) now).1
+  | ended =>
+    exact (advance_outboxBounded (s := { s with ended := s.ended <|> some 1006 })
+      ⟨fun hlive => by cases s.ended <;> simp [live] at hlive, h.2⟩ now).1
+  | broken =>
+    exact (advance_outboxBounded (s := { s with ended := s.ended <|> some 1006 })
+      ⟨fun hlive => by cases s.ended <;> simp [live] at hlive, h.2⟩ now).1
+  | sent => exact (advance_outboxBounded (s := { s with writing := false }) h now).1
+  | tick => exact (advance_outboxBounded (tick_outboxBounded h now) now).1
+  | stop =>
+    exact (advance_outboxBounded (closeWith_outboxBounded (s := { s with stopping := true }) h now goingAway "") now).1
+  | answered index r => exact (advance_outboxBounded (answered_outboxBounded h now index r) now).1
+  | pushed r => exact (advance_outboxBounded (pushed_outboxBounded h now r) now).1
+
+/-- Every write action emitted after the `101` handshake carries at most `cfg.outbox_max + 127`
+bytes. -/
+theorem step_write_bounded (cfg : Config) {s : Session} (h : OutboxBounded cfg s)
+    (now : Nat) (e : Http.Upgrade.Event) {bs : ByteArray}
+    (hw : Http.Upgrade.Action.write bs ∈ (step cfg now s e).2) :
+    (e matches .attached _ ∧ bs = s.hello) ∨ bs.size ≤ cfg.outbox_max + 127 := by
+  cases e with
+  | attached rest =>
+    simp only [step] at hw
+    by_cases hskip : (s.attached || s.shut) = true
+    · simp [hskip] at hw
+    · simp only [hskip, Bool.false_eq_true, ↓reduceIte] at hw
+      rcases List.mem_cons.mp hw with h1 | h2
+      · left; exact ⟨rfl, Http.Upgrade.Action.write.inj h1⟩
+      · right
+        exact (advance_outboxBounded (receive_outboxBounded
+          (s := { s with attached := true, writing := true, heard_ms := now }) h now rest) now).2 bs h2
+  | received bytes => right; exact (advance_outboxBounded (receive_outboxBounded h now bytes) now).2 bs hw
+  | ended =>
+    right
+    exact (advance_outboxBounded (s := { s with ended := s.ended <|> some 1006 })
+      ⟨fun hlive => by cases s.ended <;> simp [live] at hlive, h.2⟩ now).2 bs hw
+  | broken =>
+    right
+    exact (advance_outboxBounded (s := { s with ended := s.ended <|> some 1006 })
+      ⟨fun hlive => by cases s.ended <;> simp [live] at hlive, h.2⟩ now).2 bs hw
+  | sent =>
+    right
+    exact (advance_outboxBounded (s := { s with writing := false }) h now).2 bs hw
+  | tick => right; exact (advance_outboxBounded (tick_outboxBounded h now) now).2 bs hw
+  | stop =>
+    right
+    exact (advance_outboxBounded (closeWith_outboxBounded (s := { s with stopping := true }) h now goingAway "") now).2 bs hw
+  | answered index r => right; exact (advance_outboxBounded (answered_outboxBounded h now index r) now).2 bs hw
+  | pushed r => right; exact (advance_outboxBounded (pushed_outboxBounded h now r) now).2 bs hw
+
 end Session
 
 end Lanes.WebSocket

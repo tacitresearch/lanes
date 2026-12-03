@@ -452,6 +452,12 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.Worker.slots_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.slots_held
 
+/-- info: 'Lanes.Db.Jobs.Queue.claims_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Queue.claims_nodup
+
+/-- info: 'Lanes.Db.Worker.two_workers_mutex' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Worker.two_workers_mutex
+
 -- Lanes.Db.ReadOnlySound & Wp (Phase 4b)
 /-- info: 'Lanes.Db.Query.txn_count' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Db.Query.txn_count
