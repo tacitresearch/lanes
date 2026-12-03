@@ -8,6 +8,7 @@ public import Std.Async
 public import Lanes.Services.Redis.Conn
 public import Lanes.Services.Redis.Request
 public import Lanes.Lib.Net.IO.Deadline
+public import Lanes.Lib.Net.IO.Resolve
 public import Lanes.Lib.Net.IO.Tls
 
 /-!
@@ -138,12 +139,8 @@ def close (s : Session) : Async Unit := s.tell .stop
 
 end Session
 
-def resolve (host : String) (port : UInt16) : Async (Option Std.Net.SocketAddress) := do
-  if let some addr := Std.Net.IPv4Addr.ofString host then return some (.v4 ⟨addr, port⟩)
-  let found ← DNS.getAddrInfo host ""
-  return found.toList.head?.map fun
-    | .v4 addr => .v4 ⟨addr, port⟩
-    | .v6 addr => .v6 ⟨addr, port⟩
+def resolve (host : String) (port : UInt16) : Async (Option Std.Net.SocketAddress) :=
+  Net.resolve host port
 
 def connectOn (cfg : Client.Config) (socket : TCP.Socket.Client) : Async (Option Session) := do
   let s : Session := { socket, cfg := cfg.conn, conn := ← IO.mkRef {}, tls := ← IO.mkRef none,

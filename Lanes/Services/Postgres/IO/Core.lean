@@ -438,9 +438,7 @@ def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
 
 /-- A call with its ids: its context and its transaction, then its first attempt. -/
 def start (core : Core Q A) (call : Call Q) (first : Nat) : BaseIO Unit := do
-  let moment : Moment := { now_ms := ← core.seat.wall_ms, seed := (← random 8).toUInt64 }
-  let ctx := Ids.context moment first core.store.handler.ids
-  let ctx := if core.store.ordered call.request then { ctx with order := first } else ctx
+  let ctx := core.store.buildContext call.request (← core.seat.wall_ms) (← random 8).toUInt64 first
   let txn := (·, none) <$> core.store.handler.txnAt ctx call.request
   core.push (.attempt { call, begin := core.store.begin call.request txn })
 
@@ -511,8 +509,8 @@ def watch (core : Core Q A) (call : Call Q) : BaseIO Unit := do
   match core.store.watchTxn call.request with
   | .error why => core.push (.result call (.failed (.aborted why)) true)
   | .ok t =>
-    let begin := Stage.beginWith (Sql.isolation true) Live.snapshot
-      fun snapshot => (fun (a, v, spans) => (a, some (v, spans))) <$> t snapshot
+    let begin := Driver.liveBegin fun snapshot =>
+      (fun (a, v, spans) => (a, some (v, spans))) <$> t snapshot
     core.push (.attempt { call, begin, live := true })
   core.drain
 
@@ -546,15 +544,8 @@ end Core
 
 /-- The address DNS gives `name` now, of 4 bytes or 16, as `Address.preferred` picks it; none
 if the lookup fails or finds none. It blocks, so it runs off the loop. -/
-def lookup (name : String) : BaseIO (Option ByteArray) := do
-  let .ok task ← (Std.Async.DNS.getAddrInfo name "").asTask.toBaseIO | return none
-  match ← IO.wait task with
-  | .error _ => return none
-  | .ok found =>
-    return (Address.preferred (· matches .v4 _) found.toList).map fun
-      | .v4 a => ⟨a.octets.toArray⟩
-      | .v6 a => ⟨a.segments.toArray.foldl (fun (b : Array UInt8) (s : UInt16) =>
-          (b.push (s >>> 8).toUInt8).push s.toUInt8) #[]⟩
+def lookup (name : String) : BaseIO (Option ByteArray) :=
+  Net.resolveBytes name
 
 /-- After every `every_ms`, at least 100, run `look` on a thread of its own, into `address` as
 `Dial.resolved` says, until `done` is set. -/

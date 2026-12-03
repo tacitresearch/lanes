@@ -176,7 +176,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 278 lines
+`Lanes/Web/IO/Client.lean`, 275 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -186,14 +186,21 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     still pending, which is `Std`'s.
 - **Not tested:** A connection that never opens.
 
-### A deadline on network work
+### A deadline, resolver, and connection pool on network work
 
-`Lanes/Lib/Net/IO/Deadline.lean`, 51 lines
+`Lanes/Lib/Net/IO/Deadline.lean`, 51 lines\
+`Lanes/Lib/Net/IO/Resolve.lean`, 60 lines\
+`Lanes/Lib/Net/IO/Pool.lean`, 129 lines
 
 - **Trusted:**
   - `Async.within` rests on `Std`'s race and sleep. The loser is left running, so each caller
     closes what the work holds, whoever wins.
   - `Deadline.watch`, the one watcher of a connection's requests, sleeps no shorter than asked.
+  - `Net.resolve` and `Net.resolveBytes` delegate IP literals to `Net.Address.of` and hostnames
+    to `Std.Async.DNS.getAddrInfo`, picking via `Net.Address.preferred`.
+  - `Pool.Runner` numbers connections and clients from one counter (the premise of
+    `Pool.never_again`), reports a connection opened only once it is, and on `close` refuses new
+    and waiting checkouts and closes idle and returned connections.
     A timer that cannot be had closes the connection.
 
 ### Signature Version 4's IO
@@ -347,7 +354,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 398 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 384 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -373,7 +380,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL pool's IO
 
-`Lanes/Services/Postgres/IO/Pool.lean`, 100 lines
+`Lanes/Services/Postgres/IO/Pool.lean`, 58 lines
 
 - **Trusted:**
   - It numbers connections and clients from one counter, so no number is used twice. This is
@@ -388,8 +395,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Redis client's IO
 
-`Lanes/Services/Redis/IO/Client.lean`, 174 lines\
-`Lanes/Services/Redis/IO/Pool.lean`, 133 lines\
+`Lanes/Services/Redis/IO/Client.lean`, 171 lines\
+`Lanes/Services/Redis/IO/Pool.lean`, 77 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 125 lines\
 `Lanes/Services/Redis/IO/Hub.lean`, 45 lines
 
@@ -458,9 +465,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 316 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 616 lines\
-`Lanes/Services/Postgres/IO/Database.lean`, 147 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 325 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 607 lines\
+`Lanes/Services/Postgres/IO/Database.lean`, 151 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
 `IO/Db.lean` is the driver on tasks, and `IO/Core.lean` the driver on a core's loop. Both run
@@ -703,7 +710,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 398 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 402 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`Tests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,
@@ -746,7 +753,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### A hint to wake one waiter
 
-`Lanes/Lib/Net/IO/Hint.lean`, 51 lines
+`Lanes/Lib/Net/IO/Hint.lean`, 48 lines
 
 - **Does:** The store in memory's `written` and PostgreSQL's listener give a hint, and one waiter,
   such as a sequencer (`Lanes/Web/IO/Sequencer.lean`), waits for it or for its time.

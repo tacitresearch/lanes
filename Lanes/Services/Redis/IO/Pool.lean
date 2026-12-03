@@ -5,22 +5,10 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Services.Redis.IO.Client
-public import Lanes.Lib.Pool
+public import Lanes.Lib.Net.IO.Pool
 public import Lanes.Outside.Rpc
 
-/-!
-The IO of a pool of connections to Redis, and the adapter that runs `Redis.Request`s on it.
-Which connection a client gets, when one is opened or closed, and who waits or is refused, are
-`Pool.step`'s (`Lanes/Lib/Pool.lean`, proved); whether a connection handed back may be handed
-out again is `Conn.reusable`, pure. This file opens and closes the connections, keeps the
-clients waiting on promises, numbers connections and clients from one counter, so that no
-number is used twice (the premise of `Pool.never_again`), and tells the policy when a client's
-deadline passed.
-
-`handler` is the adapter: each call (`Rpc.Call`) on a task of its own, on a connection of the
-pool, within the call's deadline, its reply handed back as an input. A call not answered by its
-deadline is answered `unknown`, and one refused unsent an error.
--/
+/-! # Redis connection pool (backed by `Lanes.Pool.Runner`) and RPC adapter -/
 
 public section
 
@@ -30,73 +18,30 @@ open Std Std.Async
 
 structure Pool where
   cfg : Client.Config
-  policy : Lanes.Pool.Config
-  state : IO.Ref Lanes.Pool.State
-  sessions : IO.Ref (Std.HashMap Nat Session)
-  clients : IO.Ref (Std.HashMap Nat (IO.Promise (Except Lanes.Pool.Refusal Nat)))
-  next : IO.Ref Nat
+  runner : Lanes.Pool.Runner Session
 
 namespace Pool
 
+def policy (p : Pool) : Lanes.Pool.Config := p.runner.policy
+
+def state (p : Pool) : IO.Ref Lanes.Pool.State := p.runner.state
+
 def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool := do
-  return { cfg, policy, state := ← IO.mkRef {}, sessions := ← IO.mkRef {}, clients := ← IO.mkRef {},
-           next := ← IO.mkRef 0 }
+  let runner ← Lanes.Pool.Runner.new policy (connect cfg)
+    (fun s => return (← s.conn.get).reusable) (fun s => s.close)
+  return { cfg, runner }
 
-def fresh (p : Pool) : BaseIO Nat := p.next.modifyGet fun n => (n, n + 1)
+def checkout (p : Pool) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refusal (Nat × Session)) :=
+  p.runner.checkout deadline_ms
 
-def answer (p : Pool) (client : Nat) (a : Except Lanes.Pool.Refusal Nat) : BaseIO Unit := do
-  if let some promise ← p.clients.modifyGet fun m => (m[client]?, m.erase client) then
-    promise.resolve a
+def checkin (p : Pool) (conn : Nat) (s : Session) : Async Unit :=
+  p.runner.checkin conn s
 
-/-- Tell the policy `e` and do what it answers. -/
-partial def tell (p : Pool) (e : Lanes.Pool.Event) : Async Unit := do
-  let actions ← p.state.modifyGet fun st =>
-    let (st, actions) := Lanes.Pool.step p.policy st e
-    (actions, st)
-  for a in actions do
-    match a with
-    | .connect =>
-      background do
-        match ← connect p.cfg with
-        | some s =>
-          let id ← p.fresh
-          p.sessions.modify (·.insert id s)
-          p.tell (.opened id)
-        | none => p.tell .failed
-    | .give client conn => p.answer client (.ok conn)
-    | .refuse client why => p.answer client (.error why)
-    | .close conn =>
-      if let some s ← p.sessions.modifyGet fun m => (m[conn]?, m.erase conn) then
-        background s.close
-
-def resolved {α : Type} (p : IO.Promise α) : Async (Option α) := do
-  if ← p.isResolved then return p.result?.get
-  Async.ofAsyncTask (p.result?.map (sync := true) .ok)
-
-/-- A connection, its number and its session, or why there is none by the deadline. -/
-def checkout (p : Pool) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refusal (Nat × Session)) := do
-  let client ← p.fresh
-  let promise ← IO.Promise.new
-  p.clients.modify (·.insert client promise)
-  p.tell (.checkout client)
-  unless ← promise.isResolved do
-    let waited := (← Async.within deadline_ms (await promise.result?)).join
-    if waited.isNone then p.tell (.expire client)
-  match ← resolved promise with
-  | some (.ok conn) =>
-    match (← p.sessions.get)[conn]? with
-    | some s => return .ok (conn, s)
-    | none => return .error .unavailable
-  | some (.error why) => return .error why
-  | none => return .error .unavailable
-
-def checkin (p : Pool) (conn : Nat) (s : Session) : Async Unit := do
-  p.tell (.checkin conn (← s.conn.get).reusable)
+def close (p : Pool) : Async Unit :=
+  p.runner.close
 
 /-- Send `r` on a connection of the pool, within `deadline_ms` in all, and hand the connection
-back. Only a `Request` goes through the pool, so no command leaves a connection in a state the
-next client would inherit. A pool that has no connection with time left before the deadline
-refuses it unsent. The connection is handed back whatever `exec` does. -/
+back. -/
 def exec (p : Pool) (deadline_ms : Nat) (r : Request) : Async Conn.Reply := do
   let start ← IO.monoMsNow
   match ← p.checkout deadline_ms with
@@ -118,8 +63,7 @@ def callReply (r : Request) : Conn.Reply → Rpc.Reply Answer
   | .refused .invalid => .answer (.error "lanes: not sent: a command with no name")
   | .unknown => .unknown
 
-/-- The adapter: each call on a task of its own, its reply handed back as an input. A reply
-that finds the inbox full is dropped, which the model allows as a lost one. -/
+/-- The adapter: each call on a task of its own, its reply handed back as an input. -/
 def handler {σ : Signature} (port : Rpc.Port σ Request Answer Unit) (p : Pool)
     (replied : Nat → Rpc.Reply Answer → σ.In) (input : σ.In → BaseIO Bool) (out : σ.Out) :
     Async Unit := do

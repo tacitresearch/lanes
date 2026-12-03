@@ -9,6 +9,7 @@ public import Lanes.Runtime.IO.Log
 public import Lanes.Services.Postgres.Settings
 public import Lanes.Lib.Crypto.Certificate
 public import Lanes.Lib.Net.IO.Deadline
+public import Lanes.Lib.Net.IO.Resolve
 public import Lanes.Lib.Net.IO.Tls
 
 /-!
@@ -175,9 +176,8 @@ def readAfter (socket : TCP.Socket.Client) (sending : Option WriteEnd) (size : U
     | none => return .pure dropped
 
 /-- The value of a promise, with no task when it is there already. -/
-def resolved {α : Type} (p : IO.Promise α) : Async (Option α) := do
-  if ← p.isResolved then return p.result?.get
-  Async.ofAsyncTask (p.result?.map (sync := true) .ok)
+def resolved {α : Type} (p : IO.Promise α) : Async (Option α) :=
+  Net.resolved p
 
 namespace Session
 
@@ -320,26 +320,12 @@ def close (s : Session) : Async Unit := do
 end Session
 
 def socketAddress (a : Ip.Addr) (port : UInt16) : Option Std.Net.SocketAddress :=
-  match a with
-  | .v4 n =>
-    match Digits.split 256 4 n.val with
-    | [a, b, c, d] => some (.v4 ⟨.ofParts a.toUInt8 b.toUInt8 c.toUInt8 d.toUInt8, port⟩)
-    | _ => none
-  | .v6 n =>
-    match (Digits.split 65536 8 n.val).map Nat.toUInt16 with
-    | [a, b, c, d, e, f, g, h] => some (.v6 ⟨.ofParts a b c d e f g h, port⟩)
-    | _ => none
+  Net.socketAddress a port
 
 /-- Where `host` is now: a name is resolved at each call, to the address `Address.preferred`
 picks, so that a new connection follows it to a new address. -/
-def resolve (host : String) (port : UInt16) : Async (Option Std.Net.SocketAddress) := do
-  match Address.of host with
-  | .ip a => return socketAddress a port
-  | .name name =>
-    let found ← DNS.getAddrInfo name ""
-    return (Address.preferred (· matches .v4 _) found.toList).map fun
-      | .v4 addr => .v4 ⟨addr, port⟩
-      | .v6 addr => .v6 ⟨addr, port⟩
+def resolve (host : String) (port : UInt16) : Async (Option Std.Net.SocketAddress) :=
+  Net.resolve host port
 
 /-- Connect to one host and authenticate: a session open for requests, or why it closed. The
 host is resolved again at each call. -/

@@ -135,11 +135,16 @@ def Driver.attemptFrom {Q A B : Type} (st : Driver Q A) (start : Stage.Next B) :
     | .ok a => return a
     | .error _ => return .dropped
 
+/-- Build the transaction context from wall time, random seed, and the first drawn id. -/
+def Driver.buildContext {Q A : Type} (st : Driver Q A) (q : Q) (now_ms : Nat) (seed : UInt64)
+    (first : Nat) : Handler.Ctx st.handler.ids :=
+  let ctx := Ids.context { now_ms, seed } first st.handler.ids
+  if st.ordered q then { ctx with order := first } else ctx
+
 def Driver.context {Q A : Type} (st : Driver Q A) (q : Q) : Async (Option (Handler.Ctx st.handler.ids)) := do
   let some first ← Source.draw st.source st.handler.ids st.pool st.checkout_ms (st.ordered q) | return none
   let seed := (← IO.getRandomBytes 8).foldl (fun (s : UInt64) b => s <<< 8 ||| b.toUInt64) 0
-  let ctx := Ids.context { now_ms := ← Log.wallMs, seed } first st.handler.ids
-  return some (if st.ordered q then { ctx with order := first } else ctx)
+  return some (st.buildContext q (← Log.wallMs) seed first)
 
 def Driver.count {Q A : Type} (st : Driver Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := st.counts then c.count (st.kind q) f
@@ -149,6 +154,10 @@ def Driver.begin {Q A B : Type} (st : Driver Q A) (q : Q) (t : Txn B) : Stage.Ne
   match st.queries q with
   | some _ => Stage.begin (Sql.isolation true) t
   | none => Stage.begin (Sql.isolation false) t (Live.announcement st.liveTables)
+
+/-- How a live query attempt begins, reading its snapshot alongside `BEGIN`. -/
+def Driver.liveBegin {B : Type} (t : String → Txn B) : Stage.Next B :=
+  Stage.beginWith (Sql.isolation true) Live.snapshot t
 
 /-- The attempts of a call, each begun as `start` says, every one at the call's one context. -/
 def Driver.attemptsFrom {Q A B : Type} (st : Driver Q A) (q : Q) (start : Unit → Stage.Next B) :
@@ -189,7 +198,7 @@ def Driver.watch {Q A : Type} (st : Driver Q A) (q : Q) : Async (Result (A × Ve
   st.count q (·.called)
   let result ← match st.watchTxn q with
     | .error why => pure (.failed (.aborted why))
-    | .ok t => st.attemptsFrom q fun () => Stage.beginWith (Sql.isolation true) Live.snapshot t
+    | .ok t => st.attemptsFrom q fun () => Driver.liveBegin t
   let result := liveChecked st.liveTables result
   st.count q (·.ended result)
   return result

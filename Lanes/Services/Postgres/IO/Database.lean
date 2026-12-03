@@ -133,6 +133,10 @@ def loops (db : Database) {Q A : Type} (p : Program Q A) : Except String (Http.L
       { cores_max := some (max 1 db.pool.policy.max), backend := (db.driver p h).backend addr }
   else .error (db.tooManyIds p)
 
+/-- Close the database's connection pool cleanly. -/
+def close (db : Database) : Async Unit :=
+  db.pool.close
+
 end Database
 
 instance : Http.WebStore Database where
