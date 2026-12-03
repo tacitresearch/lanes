@@ -117,6 +117,21 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
   let quiet := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
   let rechecked ← stream port [quiet] (fun es => !(named "changed" es).isEmpty)
   rechecking.stop.block
+  let capped ← Http.serve (.store started bridge
+      { live := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, recheck_ms := 600000 } })
+    { port := 0, poll_ms := 20 }
+  let capPort := capped.port
+  IO.sleep settle_ms.toUInt32
+  let capTok := ((← get capPort ["notes", "1"]).header? Live.tokenHeader).getD ""
+  let capFull ← IO.mkRef ([] : List String)
+  let capDone ← IO.mkRef false
+  discard <| stream capPort [capTok] (fun _ => false) (timeout_ms := 600) fun e => do
+    if e.event == some "watching" && !(← capDone.get) then
+      capDone.set true
+      let second ← stream capPort [capTok] (fun es => !(named "full" es).isEmpty) (timeout_ms := 1000)
+      capFull.set (named "full" second)
+  let capGot ← capFull.get
+  capped.stop.block
   return [
     (s!"{label}: a program with live routes and no key is refused at start",
       match noKey with | .error e => (toString e).startsWith "live routes need a key" | .ok _ => false),
@@ -135,6 +150,8 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
       named "watching" untouched == ["1"] && named "changed" untouched == []),
     (s!"{label}: a watch nothing wrote to is told by a re-check, within recheck_ms",
       named "changed" rechecked == ["0"]),
+    (s!"{label}: a stream past conns_max receives full",
+      capGot == ["conns_max"]),
     (s!"{label}: a token the server's key did not sign is denied",
       named "denied" forged == ["a token does not verify"]),
     (s!"{label}: a stream naming more than tokens_max routes is denied, not cut short",

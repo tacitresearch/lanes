@@ -236,8 +236,10 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
         .ok (.add "edge" tag, fun
           | .added n => Response.text s!"edge:{n.author}:{n.body}" 201
           | .listed _ => Response.text "unexpected" 500))
+  let secretRoute : EdgeRoute String Req Ans :=
+    EdgeRoute.ioAuth (.get (.seg "edge-secret")) (fun () _ _ => pure (Response.text "secret"))
   let server ← Http.serve
-    (App.router started appRouter [edgeRoute] { live := { keys := [testKeys.current] } })
+    (App.router started appRouter [edgeRoute, secretRoute] { live := { keys := [testKeys.current] } })
     { port := 0, cores := 1 }
   let port := server.port
   let homeResp ← Client.fetch port { method := .get, path := [] }
@@ -255,6 +257,7 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
   let edgeResp ← Client.fetch port { method := .post, path := ["edge-add"] }
   let edgeBody := bodyText edgeResp
   let hitsAfterEdge ← edgeHits.get
+  let secretResp ← Client.fetch port { method := .get, path := ["edge-secret"] }
   let cssResp ← Client.fetch port { method := .get, path := ["static", "app.css"] }
   let css304 ← Client.fetch port {
     method := .get, path := ["static", "app.css"]
@@ -307,6 +310,8 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
     ("router live: per-route EdgeRoute runs off-loop only for matching route and commits typed result",
       edgeResp.status == 201 && edgeBody == "edge:edge:computed-off-loop"
         && hitsAfterEdge == 1),
+    ("router live: EdgeRoute enforces auth policy via onUnauthenticated redirect",
+      secretResp.status == 303 && secretResp.header? "location" == some "/"),
     ("router live: static asset serves 200 and 304 over live HTTP",
       cssResp.status == 200 && css304.status == 304),
     ("cores: Bridge.prepare runs exactly once per request (#698)",

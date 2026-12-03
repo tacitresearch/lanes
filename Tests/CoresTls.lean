@@ -76,23 +76,30 @@ def stopping (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String �
   let .ok p ← dial port trust | do
     server.stop
     return [("cores tls: a connection open at the stop is sent close_notify and closed", false)]
-  p.send (get "/abort")
-  let answered := (← p.until (·.endsWith "unknown\n")).startsWith "HTTP/1.1 504"
-  let stop ← async server.stop
-  let rest ← p.until fun _ => false
-  let notified ← p.session.closed
-  p.socket.close
-  let stopped ← within 10000 (await stop)
-  return [
-    ("cores tls: a connection open at the stop is sent close_notify and closed, and the stop "
-      ++ "returns", answered && rest.isEmpty && notified && stopped.isSome) ]
+  try
+    p.send (get "/abort")
+    let answered := (← p.until (·.endsWith "unknown\n")).startsWith "HTTP/1.1 504"
+    let stop ← async server.stop
+    let rest ← p.until fun _ => false
+    let notified ← p.session.closed
+    p.socket.close
+    let stopped ← within 10000 (await stop)
+    return [
+      ("cores tls: a connection open at the stop is sent close_notify and closed, and the stop "
+        ++ "returns", answered && rest.isEmpty && notified && stopped.isSome) ]
+  catch _ =>
+    p.socket.close
+    server.stop
+    return [
+      ("cores tls: a connection open at the stop is sent close_notify and closed, and the stop "
+        ++ "returns", false) ]
 
 def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String × Bool)) := do
   let server ← serveTls (tlsOf dir "good")
   let port := server.port
   let byName ← call port trust "/abort"
   let byAddress ← call port trust "/abort" (host := "127.0.0.1")
-  let kept ← match ← dial port trust with
+  let kept ← try match ← dial port trust with
     | .ok p => do
       p.send (get "/abort")
       let one ← p.until (·.endsWith "unknown\n")
@@ -104,14 +111,16 @@ def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String �
       pure (one.startsWith "HTTP/1.1 504" && two.startsWith "HTTP/1.1 504" && notified
         && alpn == "http/1.1".toUTF8)
     | .error _ => pure false
-  let many ← match ← dial port trust with
+    catch _ => pure false
+  let many ← try match ← dial port trust with
     | .ok p => do
       p.send (batch 600)
       let got ← p.until fun _ => false
       p.socket.close
       pure (count got "HTTP/1.1 504" == 600)
     | .error _ => pure false
-  let first ← match ← dial port trust with
+    catch _ => pure false
+  let first ← try match ← dial port trust with
     | .ok p => do
       p.send (get "/abort")
       let answered := (← p.until (·.endsWith "unknown\n")).startsWith "HTTP/1.1 504"
@@ -122,6 +131,7 @@ def requests (dir : System.FilePath) (trust : Tls.Trust) : Async (List (String �
       p.socket.close
       pure (answered && rest.isEmpty && notified)
     | .error _ => pure false
+    catch _ => pure false
   let h2 ← match ← dial port trust (alpn := ["h2"]) with
     | .ok p => do p.socket.close; pure false
     | .error e => pure ((e.splitOn "no application protocol").length > 1)

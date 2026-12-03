@@ -275,6 +275,19 @@ jobs:
             (cd "$package" && time lake test)
             echo "::endgroup::"
           done
+      - name: Real browser test of live.js against examples/chat
+        if: matrix.group == 'web'
+        run: |
+          PY=python3
+          if ! "$PY" -c "import playwright" 2>/dev/null; then
+            python3 -m venv "$RUNNER_TEMP/playwright-venv"
+            PY="$RUNNER_TEMP/playwright-venv/bin/python"
+            "$PY" -m pip install --quiet playwright
+          fi
+          if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null && ! command -v chromium-browser >/dev/null; then
+            "$PY" -m playwright install chromium
+          fi
+          "$PY" scripts/live_browser_test.py
 
   rookery:
     needs: [runner, changes, compile]

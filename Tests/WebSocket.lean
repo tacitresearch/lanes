@@ -35,6 +35,7 @@ def roomHandler (cfg : Session.Config) : WebSocket.Handler Unit Empty Empty wher
       else if text == "flood me" then
         .ok ((), List.replicate 12 (.send (.text (String.ofList (List.replicate 1000000 'b')))))
       else if text == "close me" then .ok ((), [.close 4000 "asked"])
+      else if text.startsWith "others:" then .ok ((), [.publishOthers "chat" (.text text)])
       else .ok ((), [.publish "chat" (.text text)])
   onClose _ _ code := [.publish "chat" (.text s!"left {code}")]
 
@@ -521,14 +522,29 @@ def pushed : Async (List (String × Bool)) := do
   let name := "websocket live: Hub.publish from outside a request reaches an open socket, and is refused after the stop (on 2 loops)"
   let port := running.port
   try
+    let badUpgrade ← Http.Client.fetch port { method := .get, path := ["chat"] }
     let (a, _) ← openPeer port (handshake (path := "/chat?greet=1"))
     let here ← a.until (isText "here")
+    let (b, _) ← openPeer port (handshake (path := "/chat?greet=1"))
+    let bHere ← b.until (isText "here")
     let taken ← hub.publish "chat" (.text "from outside")
     let got ← a.until (isText "from outside")
+    let bGot ← b.until (isText "from outside")
+    a.send .text "others:skip-me".toUTF8
+    let bOthers ← b.until (isText "others:skip-me")
+    a.send .text "marker".toUTF8
+    let aNext ← a.until fun f => isText "others:skip-me" f || isText "marker" f
+    let skippedSender := match aNext with | some f => isText "marker" f | none => false
     a.send .close (closePayload 1000 "bye")
+    let _ ← b.until (isText "left 1000")
+    let afterA ← hub.subscriberCount "chat"
+    b.send .close (closePayload 1000 "bye")
     discard <| within 10000 running.stop
     let late ← hub.publish "chat" (.text "late")
-    return [(name, here.isSome && taken && got.isSome && !late)]
+    return [
+      (name, here.isSome && bHere.isSome && taken && got.isSome && bGot.isSome && !late),
+      ("websocket live: publishOthers skips sender, close removes socket from hub, and bad upgrade gets 400",
+        bOthers.isSome && skippedSender && afterA == 1 && badUpgrade.status == 400) ]
   catch e =>
     discard <| within 10000 running.stop
     throw e

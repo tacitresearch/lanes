@@ -198,5 +198,32 @@ class Restore(unittest.TestCase):
             self.assertEqual((root / "A.lean").read_text(), "original\n")
 
 
+class ListedMutants(unittest.TestCase):
+    """Every hand-written mutant in `mutants.MUTANTS` matches an existing file uniquely."""
+
+    def test_every_listed_mutant_matches_uniquely(self):
+        root = HERE.parent
+        seen = set()
+        problems = []
+        for entry in mutants.MUTANTS:
+            name, rel, old, new = entry[:4]
+            check = entry[4] if len(entry) > 4 else "lanesTest"
+            if name in seen:
+                problems.append(f"duplicate name: {name}")
+            seen.add(name)
+            if check not in mutants.CHECKS:
+                problems.append(f"unknown check {check!r}: {name}")
+            if old == new:
+                problems.append(f"no-op mutant: {name}")
+            path = root / rel
+            if not path.is_file():
+                problems.append(f"missing file {rel}: {name}")
+                continue
+            count = path.read_text().count(old)
+            if count != 1:
+                problems.append(f"expected 1 match in {rel}, found {count}: {name}")
+        self.assertEqual(problems, [])
+
+
 if __name__ == "__main__":
     unittest.main()
