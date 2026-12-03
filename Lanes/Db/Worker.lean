@@ -316,9 +316,9 @@ def stepOut (s : State) (x : In Q A W R) : State × List (Out Q W) :=
 def actor : (sig Q A W R).Actor () State where
   init := {}
   step := step cfg
-  -- A crash keeps the count of calls and the salt, so that a reply to a call before it answers no
-  -- call after it.
-  recover s := ({ nextCall := s.nextCall, salt := s.salt }, [])
+  -- A crash keeps the count of calls, the salt, and the clock, so that a reply to a call before it
+  -- answers no call after it and a flush before the next tick never stamps time 0.
+  recover s := ({ now_ms := s.now_ms, nextCall := s.nextCall, salt := s.salt }, [])
 
 abbrev system : System (sig Q A W R) where
   State _ := State

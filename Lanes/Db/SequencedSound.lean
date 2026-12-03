@@ -183,7 +183,7 @@ private theorem compareRows_le_trans :
     · rw [hab] at h1; simp at h1
     · rw [hab] at h1; simp at h1
 
-private theorem scan_before_total (sc : Scan) (a b : Row) :
+theorem scan_before_total (sc : Scan) (a b : Row) :
     (sc.before a b || sc.before b a) = true := by
   unfold Scan.before
   cases sc.order <;> simp only [Bool.or_eq_true, bne_iff_ne, ne_eq]
@@ -192,7 +192,7 @@ private theorem scan_before_total (sc : Scan) (a b : Row) :
   · rw [compareRows_swap (sc.sortKey a) (sc.sortKey b)]
     cases compareRows (sc.sortKey a) (sc.sortKey b) <;> simp
 
-private theorem scan_before_trans (sc : Scan) (a b c : Row) :
+theorem scan_before_trans (sc : Scan) (a b c : Row) :
     sc.before a b = true → sc.before b c = true → sc.before a c = true := by
   unfold Scan.before
   cases sc.order

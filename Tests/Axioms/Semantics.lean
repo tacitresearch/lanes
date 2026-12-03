@@ -10,6 +10,9 @@ import Lanes.Semantics
 /-- info: 'Lanes.Db.Jobs.Contract.holds_seen' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Contract.holds_seen
 
+/-- info: 'Lanes.Db.Jobs.Contract.worker_atLeastOnce' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Jobs.Contract.worker_atLeastOnce
+
 /-- info: 'Lanes.Db.Jobs.Contract.decided_attempted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Contract.decided_attempted
 

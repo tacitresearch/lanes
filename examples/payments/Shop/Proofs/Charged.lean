@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes.Semantics.JobContract
 import Shop.Proofs
 
-/-! An order placed has its charge attempted at least once, given the contract of jobs. -/
+/-! An order placed has its charge attempted at least once. -/
 
 namespace Shop
 
@@ -287,35 +287,42 @@ theorem charged_preserves (config : Config) : Preserves (store config) Charged :
     | status order =>
       exact charged_of_run (Queue.keeps_of_adds (shop_adds c _)) (status_noOrder c order) hC hb
 
-/-- A pending charge is a charge the shop adds pending. -/
-theorem adds_pending {o : Op} (h : charges.Adds Added o) : charges.Adds (fun j => j.status = .pending) o := by
+/-- A charge the shop adds is pending and runs once, so its period trivially fits any horizon. -/
+theorem adds_ready {horizon : Int64} {o : Op} (h : charges.Adds Added o) :
+    charges.Adds (fun j => j.status = .pending ∧ (0 < j.every_ms → horizon.toInt + j.every_ms.toInt < 2 ^ 63)) o := by
   rcases h with h | h | ⟨j, hj, rfl⟩
   · exact .inl h
   · exact .inr (.inl h)
-  · exact .inr (.inr ⟨j, hj.2, rfl⟩)
+  · exact .inr (.inr ⟨j, ⟨hj.2, fun hpos => by rw [hj.1.2] at hpos; exact absurd hpos (by decide)⟩, rfl⟩)
 
 open Contract in
-/-- **An order placed is charged at least once, given the contract of jobs.** Beside a worker
-that meets the contract of jobs (`AtLeastOnce`), in a run that meets its assumptions from `n₀`,
-an order in every database the store may hold at a position after `n₀`, its charge due early
-enough there, has its charge attempted at Stripe under the order's id, or given up with its
-attempts spent. -/
+/-- **An order placed is charged at least once.** In a fair run of the shop's worker that meets the
+contract's assumptions from `n₀`, from a well-formed start (`StartReady`) where every order has its
+charge (`Charged`), an order in every database the store may hold at a position after `n₀`, its
+charge due early enough there, has its charge attempted at Stripe under the order's id, or given up
+with its attempts spent. -/
 theorem charged_at_least_once {D : Type} {clients : Outside sig D} {dbcfg : Db.Config} {config : Config}
     {start : Db} {maxDeliveries : Nat} {ctxs : Db.Call (Action ⊕ Req) → List (Handler.Ctx (store config).ids)}
-    {env : EnvModel sig}
-    (hcontract : AtLeastOnce config.worker charges handler clients dbcfg start
-      ((service maxDeliveries).read Stripe.Answer.modelled) event ctxs env)
+    {env : EnvModel sig} {horizon : Int64}
+    (hready : StartReady charges horizon start)
     (hstart : Charged start) {r : Contract.Run config.worker env}
     {store : Nat → Db.State (Action ⊕ Req) (Reply ⊕ Ans Charge)} (hfair : r.Fair)
     (hstore : ∀ n, (seen (world clients dbcfg config start maxDeliveries ctxs) r n).map (·.1.2) = some (store n))
-    {n₀ : Nat} {horizon : Int64} (hfits : Fits config.worker horizon) (hsteady : Steady r n₀)
+    {n₀ : Nat} (hfits : Fits config.worker horizon) (hsteady : Steady r n₀)
     (hclock : Clock r n₀ horizon)
     (hcommits : StoreCommits r n₀ (min config.worker.claim_ms config.worker.jobs.lease_ms))
-    (hanswered : Answered r n₀) {o : Int64} (hsettled : Settled charges o store n₀) {n : Nat} (hn : n₀ ≤ n)
+    (hanswered : Answered r n₀) {o : Int64}
+    (hsettled : Settled config.worker charges handler ctxs o store n₀) {n : Nat} (hn : n₀ ≤ n)
     (hplaced : ∀ w ∈ (store n).worlds, Placed o w.db) (hdue : DueBy charges horizon o (store n)) :
-    (∃ m, Attempted r o m) ∨ ∃ m, n ≤ m ∧ ∀ w ∈ (store m).worlds, givenUpIn charges config.jobs o w.db :=
-  decided_attempted hcontract (fun c x => (shop_adds c x).mono fun _ => adds_pending)
-    (charged_preserves config) hstart (fun _ h hp => h.2 o hp) hfair hstore hfits hsteady hclock hcommits
-    hanswered hsettled hn hplaced hdue
+    (∃ m, Attempted r o m) ∨ ∃ m, n ≤ m ∧ ∀ w ∈ (store m).worlds, givenUpIn charges config.jobs o w.db := by
+  have hstore' : ∀ m, (seen (Worker.world clients dbcfg (Worker.handler config.worker charges handler) start
+      ((service maxDeliveries).read Stripe.Answer.modelled) event ctxs) r m).map (·.1.2) = some (store m) :=
+    hstore
+  exact decided_attempted (cfg := config.worker) (q := charges) (app := handler)
+    (clients := clients) (dbcfg := dbcfg) (start := start)
+    (svc := (service maxDeliveries).read Stripe.Answer.modelled) (event := event) (ctxs := ctxs)
+    hready (fun c x => (shop_adds c x).mono fun _ => adds_ready)
+    (charged_preserves config) hstart (fun _ h hp => h.2 o hp) hfair hstore' hfits hsteady hclock
+    hcommits hanswered hsettled hn hplaced hdue
 
 end Shop
