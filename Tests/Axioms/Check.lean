@@ -21,8 +21,20 @@ import Lanes.Semantics
 /-- info: 'Lanes.Check.Lasso.check_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Lasso.check_sound
 
+/-- info: 'Lanes.Check.Lasso.check_sound_of_respects' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.Lasso.check_sound_of_respects
+
 /-- info: 'Lanes.Check.live_starved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.live_starved
+
+/-- info: 'Lanes.Check.live_starved_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.live_starved_sound
+
+/-- info: 'Lanes.Check.live_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.live_sound
+
+/-- info: 'Lanes.Check.live_sound_of_lawful' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Check.live_sound_of_lawful
 
 -- Lanes.Check.FingerprintSound
 /-- info: 'Lanes.Check.fingerprint_violated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
