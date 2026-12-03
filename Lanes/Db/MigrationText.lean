@@ -12,16 +12,150 @@ public import Std.Data.String
 
 namespace Lanes.Db.MigrationText
 
-/-- The statements of a migration file: each ends with `;` at the end of a line. Lines that are
-blank or start with `--` between statements are dropped. -/
-def statements (file : String) : List String :=
-  let lines := (file.splitOn "\n").map (·.trimAscii.toString)
-  let (done, cur) := lines.foldl (fun (acc : List String × List String) line =>
-    let (done, cur) := acc
-    if cur.isEmpty && (line.isEmpty || line.startsWith "--") then (done, cur)
-    else if line.endsWith ";" then (done ++ ["\n".intercalate (cur ++ [line])], [])
-    else (done, cur ++ [line])) ([], [])
-  if cur.isEmpty then done else done ++ ["\n".intercalate cur]
+private inductive Mode where
+  | code
+  | singleQuote
+  | doubleQuote
+  | lineComment
+  | blockComment (depth : Nat)
+  | dollar (tag : List Char)
+
+private def isTagChar (c : Char) : Bool :=
+  c.isAlphanum || c == '_'
+
+private def dollarTag : List Char → Option (List Char × List Char)
+  | [] => none
+  | '$' :: rest => some ([], rest)
+  | c :: rest =>
+    if isTagChar c then
+      (dollarTag rest).map fun (t, r) => (c :: t, r)
+    else none
+
+private theorem dollarTag_length {r t a : List Char} (h : dollarTag r = some (t, a)) :
+    a.length < r.length := by
+  induction r generalizing t a with
+  | nil => simp [dollarTag] at h
+  | cons c rest ih =>
+    by_cases hc : c = '$'
+    · subst hc
+      simp only [dollarTag, Option.some.injEq, Prod.mk.injEq] at h
+      rw [← h.2]; simp
+    · simp only [dollarTag] at h
+      split at h
+      · simp only [Option.map_eq_some_iff] at h
+        obtain ⟨⟨t', a'⟩, h1, h2⟩ := h
+        simp only [Prod.mk.injEq] at h2
+        have := ih h1
+        rw [← h2.2]; simp; omega
+      · cases h
+
+private def matchPrefix : List Char → List Char → Option (List Char)
+  | [], rest => some rest
+  | p :: ps, c :: cs => if p == c then matchPrefix ps cs else none
+  | _ :: _, [] => none
+
+private theorem matchPrefix_length {p cs a : List Char} (h : matchPrefix p cs = some a) :
+    a.length ≤ cs.length := by
+  induction p generalizing cs with
+  | nil => simp [matchPrefix] at h; subst h; exact Nat.le_refl _
+  | cons x ps ih =>
+    cases cs with
+    | nil => simp [matchPrefix] at h
+    | cons y ys =>
+      simp only [matchPrefix] at h
+      split at h
+      · have := ih h; simp; omega
+      · cases h
+
+private def flush (cur : List Char) (hasCode : Bool) (done : List String) : List String :=
+  if !hasCode then done
+  else
+    let s := (String.ofList cur.reverse).trimAscii.toString
+    if s.isEmpty then done else s :: done
+
+private def splitGo (mode : Mode) (hasCode : Bool) (cur : List Char) (done : List String) :
+    List Char → List String
+  | [] => (flush cur hasCode done).reverse
+  | c :: rest =>
+    match mode with
+    | .code =>
+      match c, rest with
+      | '-', '-' :: rest' =>
+        splitGo .lineComment hasCode cur done rest'
+      | '/', '*' :: rest' =>
+        splitGo (.blockComment 1) hasCode cur done rest'
+      | '\'', rest =>
+        splitGo .singleQuote true ('\'' :: cur) done rest
+      | '"', rest =>
+        splitGo .doubleQuote true ('"' :: cur) done rest
+      | '$', rest =>
+        match _h : dollarTag rest with
+        | some (tag, after) =>
+          let closeTag := tag ++ ['$']
+          let openChars := '$' :: closeTag
+          splitGo (.dollar closeTag) true (openChars.reverse ++ cur) done after
+        | none =>
+          splitGo .code true ('$' :: cur) done rest
+      | ';', rest =>
+        let done := flush (';' :: cur) true done
+        splitGo .code false [] done rest
+      | c, rest =>
+        if c.isWhitespace then
+          splitGo .code hasCode (if hasCode then c :: cur else cur) done rest
+        else
+          splitGo .code true (c :: cur) done rest
+    | .lineComment =>
+      if c == '\n' then
+        splitGo .code hasCode (if hasCode then '\n' :: cur else cur) done rest
+      else
+        splitGo .lineComment hasCode cur done rest
+    | .blockComment depth =>
+      match c, rest with
+      | '/', '*' :: rest' =>
+        splitGo (.blockComment (depth + 1)) hasCode cur done rest'
+      | '*', '/' :: rest' =>
+        let next := if depth ≤ 1 then Mode.code else .blockComment (depth - 1)
+        splitGo next hasCode (if hasCode && depth ≤ 1 then ' ' :: cur else cur) done rest'
+      | _, rest =>
+        splitGo (.blockComment depth) hasCode cur done rest
+    | .singleQuote =>
+      match c, rest with
+      | '\'', '\'' :: rest' =>
+        splitGo .singleQuote true ('\'' :: '\'' :: cur) done rest'
+      | '\'', rest =>
+        splitGo .code true ('\'' :: cur) done rest
+      | c, rest =>
+        splitGo .singleQuote true (c :: cur) done rest
+    | .doubleQuote =>
+      match c, rest with
+      | '"', '"' :: rest' =>
+        splitGo .doubleQuote true ('"' :: '"' :: cur) done rest'
+      | '"', rest =>
+        splitGo .code true ('"' :: cur) done rest
+      | c, rest =>
+        splitGo .doubleQuote true (c :: cur) done rest
+    | .dollar closeTag =>
+      if c == '$' then
+        match _h : matchPrefix closeTag rest with
+        | some after =>
+          let full := '$' :: closeTag
+          splitGo .code true (full.reverse ++ cur) done after
+        | none =>
+          splitGo (.dollar closeTag) true ('$' :: cur) done rest
+      else
+        splitGo (.dollar closeTag) true (c :: cur) done rest
+termination_by cs => cs.length
+decreasing_by
+  all_goals simp_wf
+  all_goals first
+    | omega
+    | (have := dollarTag_length _h; omega)
+    | (have := matchPrefix_length _h; omega)
+
+/-- The statements of a migration file, split on `;` outside SQL string literals, quoted
+identifiers, dollar-quoted blocks, and `--` / `/* */` comments. -/
+@[no_expose] def statements (file : String) : List String :=
+  splitGo .code false [] [] file.toList
 
 /-- The migrations, each a name and a text, that `applied` does not name, in the order of their
 names. -/

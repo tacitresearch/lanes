@@ -571,8 +571,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 309 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 612 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 310 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 616 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 147 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -713,7 +713,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The sequencer of a sequenced table
 
-`Lanes/Web/IO/Sequencer.lean`, 59 lines
+`Lanes/Web/IO/Sequencer.lean`, 64 lines
 
 - **Does:** One thread waits for a hint of `wait`, or `wake_ms`, then calls `number` until a
   call numbers fewer than `batch_max`, fails, or `calls_max` calls were made, until it is
@@ -730,7 +730,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The store in memory
 
-`Lanes/Web/IO/Memory.lean`, 190 lines
+`Lanes/Web/IO/Memory.lean`, 191 lines
 
 - **Trusted:**
   - Each call and each start of a program is one `modifyGet` of the one reference, of

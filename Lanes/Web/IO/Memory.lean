@@ -87,10 +87,11 @@ def tooManyIds {Q A : Type} (p : Program Q A) : String :=
 def call (db : Database) {Q A : Type} (p : Program Q A) (fits : p.handler.ids ≤ block)
     (counts : Option Counts) (q : Q) : BaseIO (Result A) := do
   if let some c := counts then c.count (p.kind q) Tally.called
+  let trackChanges := !p.liveTables.isEmpty || !(← db.listeners.get).isEmpty
   let result ← match ← db.moment.toBaseIO with
     | .ok moment => db.held.modifyGet fun st =>
-        let (r, held) := Held.call p.handler fits p.queries moment q st.held
-        let cs := changes p.handler p.queries moment q st.held.state r
+        let (r, held) := Held.call p.handler fits p.queries moment q st.held p.ordered
+        let cs := if trackChanges then changes p.handler p.queries moment q st.held.state r p.ordered else []
         if cs.isEmpty then ((r, false), { st with held })
         else
           let k := st.commits + 1

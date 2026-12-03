@@ -385,9 +385,15 @@ def enqueue (id : Int64) (key : String) (work : W) (due_ms : Int64) (every_ms : 
     | j :: _ => pure (.already j.id)
     | [] => .abort "the job's id is taken"
 
-/-- The ids of the pending jobs due by `now_ms`, earliest first, at most `limit`. -/
+/-- The id of a row of the jobs table, without decoding its payload. -/
+def rowId : Row → Option Int64
+  | .int id :: _ => some id
+  | _ => none
+
+/-- The ids of the pending jobs due by `now_ms`, earliest first, at most `limit`. Reads only
+column 0 so a row with an unreadable payload cannot halt the queue. -/
 def listDue (now_ms : Int64) (limit : Nat) : Query (List Int64) := do
-  return (← q.rows.query.scan (q.due now_ms (min limit Scan.limit_max))).map (·.id)
+  return (← Query.scan (q.due now_ms (min limit Scan.limit_max))).filterMap rowId
 
 /-- Lease the job `id` if it is pending and due by `now_ms`, and answer it if it is leased for
 an attempt. -/

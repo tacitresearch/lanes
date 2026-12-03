@@ -33,8 +33,8 @@ def live : IO (List (String × Bool)) := do
   return [
     ("sequenced stores: in memory, rows written one after another, under keys that run the other way "
       ++ "and ids in no order of time, are numbered in the order they were written", inMemory == some want),
-    ("sequenced stores: in memory, which gives every call an order, the same holds of a program that "
-      ++ "does not name its request ordered", anyway == some want),
+    ("sequenced stores: in memory refuses Sequenced.insert when a program does not name its request ordered",
+      anyway == none),
     ("sequenced stores: on SQLite, rows written one after another by two stores on one file are numbered "
       ++ "in the order they were written", onFile == some want)]
 

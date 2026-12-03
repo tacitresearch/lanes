@@ -488,9 +488,13 @@ def drain (core : Core Q A) : BaseIO Unit := do
       | .attempt job => core.attempt job
       | .ended job attempt => core.ended job attempt
       | .result call result live =>
-        core.count call.request (·.ended result)
-        if live then core.seat.watched { id := call.id, result := liveChecked core.store.liveTables (watched result) }
-        else core.seat.reply { id := call.id, result := answered result }
+        if live then
+          let r := liveChecked core.store.liveTables (watched result)
+          core.count call.request (·.ended r)
+          core.seat.watched { id := call.id, result := r }
+        else
+          core.count call.request (·.ended result)
+          core.seat.reply { id := call.id, result := answered result }
 
 /-- Begin a call: with the ids it is given, once it has them. -/
 def call (core : Core Q A) (call : Call Q) : BaseIO Unit := do

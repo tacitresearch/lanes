@@ -345,7 +345,7 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
       | _ => Macro.throwUnsupported
     let positions ← on.getElems.mapM fun x => return Syntax.mkNumLit (toString (← position names x))
     let ident := mkIdentFrom idx (name.getId ++ idx.getId)
-    let isql := isql.map (·.getString) |>.getD (sqlName ++ "_" ++ snake (nameString idx))
+    let isql := isql.map (·.getString) |>.getD (snake (nameString idx))
     let unique ← if u then `(true) else `(false)
     cmds := cmds.push (← `(def $ident : Lanes.Db.Index :=
       { name := $(Syntax.mkStrLit isql), columns := [$[$positions],*], unique := $unique }))
