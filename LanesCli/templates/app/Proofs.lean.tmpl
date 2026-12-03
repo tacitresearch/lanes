@@ -39,9 +39,8 @@ theorem first_keeps : first.Keeps (fun db => db.rows counts.table.name = []) (Wi
   simp only [Migration.rows_apply, first] at hx
   split at hx <;> simp [Db.rows_create, h] at hx
 
-theorem within_empty : Within config (Db.empty schema) := by
-  intro x hx
-  simp [Db.empty, Db.rows, schema] at hx
+theorem within_empty : Within config (Db.empty schema) :=
+  counts.every_empty _ schema
 
 /-- **The count never passes the limit**, in any database the store may hold after any run of
 the relay beside the store's model: with lost `COMMIT`s, failures, calls taking effect late,

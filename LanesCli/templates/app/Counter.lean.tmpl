@@ -48,7 +48,7 @@ structure Config where
 def counterName : String := "main"
 
 def current : Query Count := do
-  return (← counts.query.get [.text counterName]).getD { name := counterName, value := 0 }
+  return (← counts.key.queryGet counterName).getD { name := counterName, value := 0 }
 
 def read : Query Response := do
   return ⟨(← current).value, true⟩

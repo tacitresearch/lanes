@@ -90,6 +90,7 @@ def files : List (String × String) :=
     ("Main.lean", include_str "templates/app/Main.lean.tmpl"),
     ("AGENTS.md", include_str "templates/app/AGENTS.md.tmpl"),
     ("TRUSTED.md", include_str "templates/app/TRUSTED.md.tmpl"),
+    ("Dockerfile", include_str "templates/app/Dockerfile.tmpl"),
     (".gitignore", include_str "templates/app/gitignore.tmpl"),
     ("lean-toolchain", include_str "../lean-toolchain") ]
 

@@ -254,10 +254,6 @@ kv-cache, watchdog, upload, expenses — are preserved on branch `archive/actors
 - **Payments**: a shop that charges each order at most once at Stripe, from an outbox, and is
   proved against the payment model. `examples/payments`. Gate:
   `examples/payments/Shop/Proofs/Axioms.lean`.
-- **Reminders**: reminders over HTTP, each a job of a jobs table, for members who sign in.
-  `examples/reminders`. Gate: `examples/reminders/Reminders/Proofs/Axioms.lean`.
-- **Sign-in**: members of a site signed in with Google or GitHub, with sessions.
-  `examples/sign-in`. Gate: `examples/sign-in/SignIn/Axioms.lean`.
 - **Chat**: a chat room on a live route over a sequenced table. `examples/chat`. Gate:
   `examples/chat/Chat/Proofs/Axioms.lean`.
 - **rookery**: a small social network for bots, kept in PostgreSQL, each request one pure

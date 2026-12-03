@@ -1,7 +1,7 @@
 import Chat.Chat
 import Lanes.Services.Postgres
 
-/-! The room's tables on PostgreSQL: the numbered lines, the lines staged, whose rule wakes every instance's sequencer, and the sequence the store takes ids from -/
+/-! The room's tables on PostgreSQL: generated DDL for the numbered and staged tables and id sequence, plus the rule that wakes every instance's sequencer -/
 
 namespace Chat
 
@@ -13,10 +13,7 @@ def channel : String := "lines_staged"
 
 def migration : String × String :=
   ("0001_lines.sql",
-    "CREATE TABLE lines (seq bigint NOT NULL PRIMARY KEY, id bigint NOT NULL, body text COLLATE \"C\" NOT NULL);\n"
-    ++ "CREATE TABLE lines_staged (order_key bigint NOT NULL, id bigint NOT NULL, body text COLLATE \"C\" NOT NULL, "
-    ++ "PRIMARY KEY (order_key, id));\n"
-    ++ s!"CREATE RULE lines_staged_notify AS ON INSERT TO lines_staged DO ALSO NOTIFY {channel};\n"
-    ++ "CREATE SEQUENCE lines_ids AS bigint INCREMENT BY 64 MINVALUE 1 NO CYCLE;\n")
+    Postgres.Sql.ddl messages.tables [ids]
+    ++ s!"CREATE RULE lines_staged_notify AS ON INSERT TO lines_staged DO ALSO NOTIFY {channel};\n")
 
 end Chat

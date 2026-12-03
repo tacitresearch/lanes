@@ -23,40 +23,41 @@ def CounterView (response : Response) : Html :=
   <div id="counter">
     <p>{s!"Count: {response.value}"}</p>
     {if response.applied then Html.empty else <p class="error">"The counter is at its limit."</p>}
-    <button {Hx.request Routes.increment ()} {Hx.target "#counter"} {Hx.swap .outerHTML}>
-      "Add one"
-    </button>
+    <form method="post" action={Routes.increment.link ()}
+        {Hx.request Routes.increment ()} {Hx.target "#counter"} {Hx.swap .outerHTML}>
+      <button type="submit">"Add one"</button>
+    </form>
   </div>
 
-def Page : Html :=
+def Page (body : Html) : Html :=
   <html lang="en">
     <head>
       <meta charset="utf-8"/>
       <title>"counter"</title>
-      <script src="https://unpkg.com/htmx.org@2.0.4"></script>
     </head>
     <body>
       <h1>"counter"</h1>
-      <div id="counter" {Hx.request Routes.count ()} {Hx.trigger [.load]} {Hx.swap .outerHTML}>
-      </div>
+      {body}
     </body>
   </html>
 
 /-- A call that failed did nothing. One whose result is unknown may have committed, and an
 increment sent again would then count twice. -/
-def bridge : Http.Bridge (Db.Relay.sig Request Response) where
-  decode id request :=
-    (Http.dispatch [
-      Routes.home.handle fun () _ => .error (.html Page.document),
-      Routes.count.handle fun () _ => .ok (.request id .read),
-      Routes.increment.handle fun () _ => .ok (.request id .increment)
-    ] request).getD (.error (.text "not found\n" 404))
-  encode
-    | .answered id r => some (id, .html (CounterView r).render)
-    | .failed id => some (id, .text "Nothing was changed. Try again.\n" 503)
-    | .unknown id =>
-      some (id, .text "The count may or may not have changed. Look at it before trying again.\n" 504)
-    | .call _ => none
+def onResult (render : Response → Http.Response) : Db.Result Response → Http.Response
+  | .committed r => render r
+  | .failed _ => .text "Nothing was changed. Try again.\n" 503
+  | .unknown =>
+    .text "The count may or may not have changed. Look at it before trying again.\n" 504
+
+def router : Http.Router Unit Request Response where
+  endpoints := [
+    Http.Endpoint.queryRaw Routes.home fun () _ =>
+      .ok (.read, onResult fun r => .html (Page (CounterView r)).document),
+    Http.Endpoint.queryRaw Routes.count fun () _ =>
+      .ok (.read, onResult fun r => .html (CounterView r).render),
+    Http.Endpoint.txnRaw Routes.increment fun () ctx =>
+      .ok (.increment, onResult fun r => Http.Response.view ctx.request Page (CounterView r))
+  ]
 
 /-- Serve on `store`, or the problems that stop it: tables other than the ones `schema` declares,
 or what else the store gives. -/
@@ -64,6 +65,6 @@ def start {S : Type} [Http.WebStore S] (store : S) (server : Http.ServerConfig)
     (config : Config := {}) : Async (Except (List String) Http.Running) := do
   match ← Http.start store (program config) with
   | .error problems => return .error problems
-  | .ok started => return .ok (← Http.serve (.store started bridge) server)
+  | .ok started => return .ok (← Http.serve (.router started router) server)
 
 end Counter.Web

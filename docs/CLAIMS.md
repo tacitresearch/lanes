@@ -494,14 +494,6 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - Served on PostgreSQL with a fake Stripe, an order is charged once, under one key, when the first attempt is refused and when its answer is lost, is paid by the webhook alone, and is not charged once its key's time is past. tested: `examples/payments/Check.lean`
 - limit: `Shop.charged_at_most_once` is of the model, whose keys do not expire. At Stripe it holds while wall clocks are right to within the 12 hours between `Config.key_ms` and Stripe's 24.
 
-## Reminders
-
-- A reminder is delivered only once every database the store may hold has it, and at a service that honours keys none takes effect twice. proved: `Reminders.delivered_committed`, `Reminders.delivered_once`. trusts: "Models of external services"
-- Its migrations leave no two reminders under one id, which the worker's theorems take of the database they start on (`Lanes/Db/WorkerSound.lean`): the first makes the table with no reminder, the second adds `runs`. The second is searched first, and each one's SQL compared with its function on PostgreSQL. proved: `Reminders.first_keeps`, `Reminders.runs_keeps`. tested: `examples/reminders/Test.lean`
-- limit: A reminder due while no process runs is late: nothing delivers it until a process runs.
-- limit: Reminders that are over stay in the table: nothing removes them.
-- limit: That no more than `maxReminders` reminders wait is checked on a small instance (`examples/reminders/Reminders/Check.lean`), not proved.
-
 ## To-do list
 
 The to-do list is a fixture of the root tests (`Tests/Fixtures/Todo.lean`).
@@ -509,11 +501,6 @@ The to-do list is a fixture of the root tests (`Tests/Fixtures/Todo.lean`).
 - With an add that does not look first, a lost answer and a retry store a title twice, and the checker finds it. checked: `Tests/Todo.lean`
 - The same program runs on SQLite as a `sqlite:` URL chooses it (`Db.Choice.of`): on a file, again on its next life, and in memory. tested: `Tests/Sqlite/Todo.lean`
 - Every transaction keeps a user's to-dos unique by title and to-dos unique by id, so every database the store model allows after every run does. proved: `Tests.Fixtures.Todo.preserves`, `Tests.Fixtures.Todo.unique_always`. trusts: "Models of external services"
-
-## Sign-in
-
-- The same person signing in again is the same member, a member being the issuer and subject the sign-in verified. proved: `SignIn.register_again`
-- Two people are two members. not proved
 
 ## Chat
 

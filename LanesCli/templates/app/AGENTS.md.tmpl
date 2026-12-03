@@ -17,7 +17,7 @@ Given neither `--memory` nor a database, the application refuses to start and sa
 
 ## How the application is written
 
-The application is a handler, a bridge and an invariant. The process keeps nothing: on
+The application is a handler, a router and an invariant. The process keeps nothing: on
 PostgreSQL the count is a row there, so instances share it and a restart loses nothing.
 
 - **A request is one transaction.** `handler` is a pure function from a request to a `Txn`. The
@@ -32,10 +32,11 @@ PostgreSQL the count is a row there, so instances share it and a restart loses n
 - **Each constructor of `Request` has a kind** (`Request.kind`). The metrics page counts calls,
   attempts, conflicts and outcomes by kind. A kind is a name of the application's, one of a
   few; a request's data stays out of it.
-- **The bridge parses a request once** (`Web.bridge`, rule 2.2) and answers three results: the
-  handler's answer, a call that failed (nothing changed), and a call whose result is unknown (it
-  may have committed). A request that a client may send again after an unknown result reads
-  first, or carries a key the transaction remembers (`Keys.once`).
+- **The router parses a request once** (`Web.router`, rule 2.2), enforces auth/CSRF/body limits,
+  attaches default HTML security headers, and answers three store outcomes: the handler's answer,
+  a call that failed (nothing changed), and a call whose result is unknown (it may have
+  committed). A request that a client may send again after an unknown result reads first, or
+  carries a key the transaction remembers (`Keys.once`).
 - **A handler that needs the time or a fresh id gives `txnAt` and `ids`.** `txnAt` takes the
   call's context (`Handler.Ctx`). A new row's id is `Handler.Ctx.id`, drawn from a sequence a
   migration creates; an id read from a row or a scan makes every writer conflict on it.
@@ -88,16 +89,17 @@ and Proofs. The ones every change here meets:
 - `{{Name}}/Counter.lean`: the logic. The table, the query, the handler, `queries` and the
   kinds. Pure: no IO, and no theorems.
 - `{{Name}}/Proofs.lean`: the theorems, and `{{Name}}/Proofs/Axioms.lean`, their axiom gate.
-- `{{Name}}/Web.lean`: the edge. HTTP and HTML views, served on any store (`Http.WebStore`).
+- `{{Name}}/Web.lean`: the edge. Typed `Http.Router` and HTML views, served on any store (`Http.WebStore`).
 - `migrations/`: plain SQL, run once each, in the order of their names; `{{Name}}.migrations`
   is each one in Lean.
-- `Check.lean`: the model check on a small instance and the search for a counterexample to the
-  invariant, run by `lake test`, which then builds the proofs, runs the application on the store
-  in memory, and on PostgreSQL when `LANES_POSTGRES` names one.
+- `Check.lean`: `Db.checkModel`, counterexample search (`Find`), pure `Http.RouterLoopback` tests,
+  proof axiom gate build, and live HTTP tests in memory and on PostgreSQL when `LANES_POSTGRES`
+  names one.
 - `Main.lean`: `main`, configured from the environment. It alone names the stores: the store in
   memory with `--memory` (`Db.Memory.Database`), else PostgreSQL (`Postgres.Database`). It
   refuses a `sqlite:` URL: to serve on SQLite, import `Lanes.Services.Sqlite` there and give
   `serve` a `Sqlite.Database.open path` (`Lanes/Services/Sqlite/README.md`).
+- `Dockerfile`: multi-stage production container image building the binary and running `/healthz`.
 
 Executable code imports `Lanes`, and `Main.lean` and `Check.lean` import `Lanes.Services.Postgres` for
 the database. Proof files
