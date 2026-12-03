@@ -19,11 +19,15 @@ namespace Lanes.Http.Hub.State
 
 variable {Id : Type} [BEq Id] [Hashable Id] [EquivBEq Id] [LawfulHashable Id]
 
-/-- Every hub bound (`topics_max`, `subs_max`, `subs_per_topic_max`) holds of `s`. -/
+/-- Every hub bound (`topics_max`, `subs_max`, `subs_per_topic_max`, `topics_per_sub_max`,
+`topic_bytes_max`) holds of `s`. -/
 def Within (cfg : Config) (s : State Id) : Prop :=
   s.topics.size ≤ cfg.topics_max
     ∧ s.total ≤ cfg.subs_max
-    ∧ ∀ (t : String) (set : Std.HashSet Id), s.topics[t]? = some set → set.size ≤ cfg.subs_per_topic_max
+    ∧ (∀ (t : String) (set : Std.HashSet Id), s.topics[t]? = some set →
+        set.size ≤ cfg.subs_per_topic_max ∧ t.utf8ByteSize ≤ cfg.topic_bytes_max)
+    ∧ (∀ (id : Id) (ts : Std.HashSet String), s.members[id]? = some ts →
+        ts.size ≤ cfg.topics_per_sub_max)
 
 /-- Forward (`topics`) and reverse (`members`) membership tables agree on every `(topic, id)`. -/
 def Consistent (s : State Id) : Prop :=
@@ -32,9 +36,9 @@ def Consistent (s : State Id) : Prop :=
 
 omit [EquivBEq Id] [LawfulHashable Id] in
 theorem Within.empty (cfg : Config) : Within cfg (State.empty : State Id) := by
-  refine ⟨by simp [State.empty], by simp [State.empty], ?_⟩
-  intro t set h
-  simp [State.empty] at h
+  refine ⟨by simp [State.empty], by simp [State.empty], ?_, ?_⟩
+  · intro t set h; simp [State.empty] at h
+  · intro id ts h; simp [State.empty] at h
 
 theorem Consistent.empty : Consistent (State.empty : State Id) := by
   intro t id
@@ -61,51 +65,88 @@ private theorem set_contains_of_isEmpty {α : Type} [BEq α] [Hashable α] [Equi
   have hall := Std.HashSet.isEmpty_iff_forall_contains.mp h
   exact hall x
 
+private theorem members_insert_size_le (cfg : Config) (topic : String) (id : Id) (s : State Id)
+    (hmem : ∀ (i : Id) (ts : Std.HashSet String), s.members[i]? = some ts → ts.size ≤ cfg.topics_per_sub_max)
+    (hsub : ¬ cfg.topics_per_sub_max ≤ (s.members[id]?.map (·.size)).getD 0) :
+    ∀ (i : Id) (ts : Std.HashSet String),
+      (s.members.insert id ((s.members[id]?.getD {}).insert topic))[i]? = some ts →
+      ts.size ≤ cfg.topics_per_sub_max := by
+  intro i ts hi
+  by_cases hieq : (id == i) = true
+  · simp only [Std.HashMap.getElem?_insert, hieq, ↓reduceIte] at hi
+    cases hi
+    cases hmi : s.members[id]? with
+    | none =>
+      simp only [hmi, Option.map_none, Option.getD_none] at hsub
+      simp only [Option.getD_none, Std.HashSet.size_insert, Std.HashSet.not_mem_empty, ↓reduceIte,
+        Std.HashSet.size_empty]
+      omega
+    | some prev =>
+      simp only [hmi, Option.map_some, Option.getD_some] at hsub
+      simp only [Option.getD_some, Std.HashSet.size_insert]
+      split <;> omega
+  · simp only [Std.HashMap.getElem?_insert, hieq, Bool.false_eq_true, ↓reduceIte] at hi
+    exact hmem i ts hi
+
 theorem subscribe_within (cfg : Config) (topic : String) (id : Id) {s : State Id}
     (hw : Within cfg s) : Within cfg (s.subscribe cfg topic id).2 := by
-  obtain ⟨htop, htot, hper⟩ := hw
+  obtain ⟨htop, htot, hper, hmem⟩ := hw
   unfold subscribe
   cases hget : s.topics[topic]? with
   | some set =>
-    by_cases hmem : set.contains id = true
-    · simp [hmem]; exact ⟨htop, htot, hper⟩
-    · by_cases hlim : (cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total) = true
-      · simp [hmem, hlim]; exact ⟨htop, htot, hper⟩
+    by_cases hcon : set.contains id = true
+    · simp [hcon]; exact ⟨htop, htot, hper, hmem⟩
+    · by_cases hlim : (cfg.topic_bytes_max < topic.utf8ByteSize
+          || cfg.topics_per_sub_max ≤ (s.members[id]?.map (·.size)).getD 0
+          || cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total) = true
+      · simp [hcon, hlim]; exact ⟨htop, htot, hper, hmem⟩
       · simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at hlim
-        have hfl : (cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total) = false := by
-          simp [hlim.1, hlim.2]
-        simp only [hmem, Bool.false_eq_true, ↓reduceIte, hfl]
-        refine ⟨?_, by dsimp only; omega, ?_⟩
+        have hfl : (cfg.topic_bytes_max < topic.utf8ByteSize
+            || cfg.topics_per_sub_max ≤ (s.members[id]?.map (·.size)).getD 0
+            || cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total) = false := by
+          simp [hlim.1.1.1, hlim.1.1.2, hlim.1.2, hlim.2]
+        simp only [hcon, Bool.false_eq_true, ↓reduceIte, hfl]
+        refine ⟨?_, by dsimp only; omega, ?_, members_insert_size_le cfg topic id s hmem hlim.1.1.2⟩
         · dsimp only; rw [map_size_insert_of_some hget]; exact htop
         · intro t set' ht
           dsimp only at ht
           by_cases hteq : (topic == t) = true
           · simp only [Std.HashMap.getElem?_insert, hteq, ↓reduceIte] at ht
             cases ht
-            have hnmem : id ∉ set := fun h => hmem (Std.HashSet.mem_iff_contains.mp h)
+            have ht' : topic = t := eq_of_beq hteq
+            subst ht'
+            have hnmem : id ∉ set := fun h => hcon (Std.HashSet.mem_iff_contains.mp h)
             have hsz : (set.insert id).size = set.size + 1 := by
               simp [Std.HashSet.size_insert, hnmem]
             have hset := hper topic set hget
-            omega
+            exact ⟨by omega, by omega⟩
           · simp only [Std.HashMap.getElem?_insert, hteq, Bool.false_eq_true, ↓reduceIte] at ht
             exact hper t set' ht
   | none =>
-    by_cases hlim : (cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0 || cfg.subs_max ≤ s.total) = true
-    · simp [hlim]; exact ⟨htop, htot, hper⟩
+    by_cases hlim : (cfg.topic_bytes_max < topic.utf8ByteSize
+        || cfg.topics_per_sub_max ≤ (s.members[id]?.map (·.size)).getD 0
+        || cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0
+        || cfg.subs_max ≤ s.total) = true
+    · simp [hlim]; exact ⟨htop, htot, hper, hmem⟩
     · simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, not_or] at hlim
-      have hfl : (cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0 || cfg.subs_max ≤ s.total) = false := by
-        simp [hlim.1.1, hlim.1.2, hlim.2]
+      have hfl : (cfg.topic_bytes_max < topic.utf8ByteSize
+          || cfg.topics_per_sub_max ≤ (s.members[id]?.map (·.size)).getD 0
+          || cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0
+          || cfg.subs_max ≤ s.total) = false := by
+        simp [hlim.1.1.1.1, hlim.1.1.1.2, hlim.1.1.2, hlim.1.2, hlim.2]
       simp only [hfl, Bool.false_eq_true, ↓reduceIte]
-      refine ⟨?_, by dsimp only; omega, ?_⟩
+      refine ⟨?_, by dsimp only; omega, ?_, members_insert_size_le cfg topic id s hmem hlim.1.1.1.2⟩
       · dsimp only; rw [map_size_insert_of_none hget]; omega
       · intro t set' ht
         dsimp only at ht
         by_cases hteq : (topic == t) = true
         · simp only [Std.HashMap.getElem?_insert, hteq, ↓reduceIte] at ht
           cases ht
+          have ht' : topic = t := eq_of_beq hteq
+          subst ht'
           simp only [Std.HashSet.size_insert, Std.HashSet.not_mem_empty, ↓reduceIte,
             Std.HashSet.size_empty]
-          omega
+          exact ⟨by omega, by omega⟩
         · simp only [Std.HashMap.getElem?_insert, hteq, Bool.false_eq_true, ↓reduceIte] at ht
           exact hper t set' ht
 
@@ -114,11 +155,13 @@ theorem subscribe_consistent (cfg : Config) (topic : String) (id : Id) {s : Stat
   unfold subscribe
   cases hget : s.topics[topic]? with
   | some set =>
-    by_cases hmem : set.contains id = true
-    · simp [hmem]; exact hc
-    · by_cases hlim : (cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total) = true
-      · simp [hmem, hlim]; exact hc
-      · simp only [hmem, Bool.false_eq_true, ↓reduceIte, hlim]
+    by_cases hcon : set.contains id = true
+    · simp [hcon]; exact hc
+    · by_cases hlim : (cfg.topic_bytes_max < topic.utf8ByteSize
+          || cfg.topics_per_sub_max ≤ (s.members[id]?.map (·.size)).getD 0
+          || cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total) = true
+      · simp [hcon, hlim]; exact hc
+      · simp only [hcon, Bool.false_eq_true, ↓reduceIte, hlim]
         intro t i
         unfold subscribed
         by_cases hteq : (topic == t) = true
@@ -148,7 +191,10 @@ theorem subscribe_consistent (cfg : Config) (topic : String) (id : Id) {s : Stat
             simp only [hieq, Bool.false_eq_true, ↓reduceIte]
             exact hc t i
   | none =>
-    by_cases hlim : (cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0 || cfg.subs_max ≤ s.total) = true
+    by_cases hlim : (cfg.topic_bytes_max < topic.utf8ByteSize
+        || cfg.topics_per_sub_max ≤ (s.members[id]?.map (·.size)).getD 0
+        || cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0
+        || cfg.subs_max ≤ s.total) = true
     · simp [hlim]; exact hc
     · simp only [hlim, Bool.false_eq_true, ↓reduceIte]
       intro t i
@@ -188,14 +234,19 @@ theorem subscribe_mem (cfg : Config) (topic : String) (id : Id) (s : State Id)
   cases hget : s.topics[topic]? with
   | some set =>
     rw [hget] at hok
-    by_cases hmem : set.contains id = true
-    · simp [hmem, subscribed, hget]
-    · by_cases hlim : (cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total) = true
-      · simp [hmem, hlim] at hok
-      · simp [hmem, hlim, subscribed, Std.HashSet.contains_insert]
+    by_cases hcon : set.contains id = true
+    · simp [hcon, subscribed, hget]
+    · by_cases hlim : (cfg.topic_bytes_max < topic.utf8ByteSize
+          || cfg.topics_per_sub_max ≤ (s.members[id]?.map (·.size)).getD 0
+          || cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total) = true
+      · simp [hcon, hlim] at hok
+      · simp [hcon, hlim, subscribed, Std.HashSet.contains_insert]
   | none =>
     rw [hget] at hok
-    by_cases hlim : (cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0 || cfg.subs_max ≤ s.total) = true
+    by_cases hlim : (cfg.topic_bytes_max < topic.utf8ByteSize
+        || cfg.topics_per_sub_max ≤ (s.members[id]?.map (·.size)).getD 0
+        || cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0
+        || cfg.subs_max ≤ s.total) = true
     · simp [hlim] at hok
     · simp [hlim, subscribed, Std.HashSet.contains_insert]
 
@@ -205,11 +256,13 @@ theorem subscribe_other (cfg : Config) (topic topic' : String) (id id' : Id) (s 
   unfold subscribe
   cases hget : s.topics[topic]? with
   | some set =>
-    by_cases hmem : set.contains id = true
-    · simp [hmem]
-    · by_cases hlim : (cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total) = true
-      · simp [hmem, hlim]
-      · simp only [hmem, Bool.false_eq_true, ↓reduceIte, hlim, subscribed]
+    by_cases hcon : set.contains id = true
+    · simp [hcon]
+    · by_cases hlim : (cfg.topic_bytes_max < topic.utf8ByteSize
+          || cfg.topics_per_sub_max ≤ (s.members[id]?.map (·.size)).getD 0
+          || cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total) = true
+      · simp [hcon, hlim]
+      · simp only [hcon, Bool.false_eq_true, ↓reduceIte, hlim, subscribed]
         by_cases hteq : (topic == topic') = true
         · have hteq' : topic = topic' := eq_of_beq hteq
           subst hteq'
@@ -218,7 +271,10 @@ theorem subscribe_other (cfg : Config) (topic topic' : String) (id id' : Id) (s 
           simp [Std.HashSet.contains_insert, hieq]
         · simp [Std.HashMap.getElem?_insert, hteq]
   | none =>
-    by_cases hlim : (cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0 || cfg.subs_max ≤ s.total) = true
+    by_cases hlim : (cfg.topic_bytes_max < topic.utf8ByteSize
+        || cfg.topics_per_sub_max ≤ (s.members[id]?.map (·.size)).getD 0
+        || cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0
+        || cfg.subs_max ≤ s.total) = true
     · simp [hlim]
     · simp only [hlim, Bool.false_eq_true, ↓reduceIte, subscribed]
       by_cases hteq : (topic == topic') = true
@@ -229,20 +285,53 @@ theorem subscribe_other (cfg : Config) (topic topic' : String) (id id' : Id) (s 
         simp [Std.HashSet.contains_insert, hieq]
       · simp [Std.HashMap.getElem?_insert, hteq]
 
+private theorem members_erase_size_le (cfg : Config) (topic : String) (id : Id) (s : State Id)
+    (hmem : ∀ (i : Id) (ts : Std.HashSet String), s.members[i]? = some ts → ts.size ≤ cfg.topics_per_sub_max) :
+    ∀ (i : Id) (ts : Std.HashSet String),
+      (match s.members[id]? with
+        | none => s.members
+        | some ts =>
+          let ts' := ts.erase topic
+          if ts'.isEmpty then s.members.erase id else s.members.insert id ts')[i]? = some ts →
+      ts.size ≤ cfg.topics_per_sub_max := by
+  intro i ts hi
+  cases hmi : s.members[id]? with
+  | none =>
+    simp only [hmi] at hi
+    exact hmem i ts hi
+  | some prev =>
+    simp only [hmi] at hi
+    by_cases hemp : (prev.erase topic).isEmpty = true
+    · simp only [hemp, ↓reduceIte] at hi
+      by_cases hieq : (id == i) = true
+      · simp only [Std.HashMap.getElem?_erase, hieq, ↓reduceIte] at hi; cases hi
+      · simp only [Std.HashMap.getElem?_erase, hieq, Bool.false_eq_true, ↓reduceIte] at hi
+        exact hmem i ts hi
+    · simp only [hemp, Bool.false_eq_true, ↓reduceIte] at hi
+      by_cases hieq : (id == i) = true
+      · simp only [Std.HashMap.getElem?_insert, hieq, ↓reduceIte] at hi
+        cases hi
+        have h1 : (prev.erase topic).size ≤ prev.size := Std.HashSet.size_erase_le
+        have h2 := hmem id prev hmi
+        omega
+      · simp only [Std.HashMap.getElem?_insert, hieq, Bool.false_eq_true, ↓reduceIte] at hi
+        exact hmem i ts hi
+
 theorem unsubscribe_within (cfg : Config) (topic : String) (id : Id) {s : State Id}
     (hw : Within cfg s) : Within cfg (s.unsubscribe topic id) := by
-  obtain ⟨htop, htot, hper⟩ := hw
+  obtain ⟨htop, htot, hper, hmem⟩ := hw
   unfold unsubscribe
   cases hget : s.topics[topic]? with
-  | none => exact ⟨htop, htot, hper⟩
+  | none => exact ⟨htop, htot, hper, hmem⟩
   | some set =>
-    by_cases hmem : set.contains id = true
-    · simp only [hmem, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    by_cases hcon : set.contains id = true
+    · simp only [hcon, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
       have hsz : (set.erase id).size ≤ set.size := Std.HashSet.size_erase_le
-      have hset : set.size ≤ cfg.subs_per_topic_max := hper topic set hget
+      have hset := hper topic set hget
       by_cases hemp : (set.erase id).isEmpty = true
       · simp only [hemp, ↓reduceIte]
-        refine ⟨Nat.le_trans Std.HashMap.size_erase_le htop, by dsimp only; omega, ?_⟩
+        refine ⟨Nat.le_trans Std.HashMap.size_erase_le htop, by dsimp only; omega, ?_,
+          members_erase_size_le cfg topic id s hmem⟩
         intro t set' ht
         dsimp only at ht
         by_cases hteq : (topic == t) = true
@@ -250,15 +339,19 @@ theorem unsubscribe_within (cfg : Config) (topic : String) (id : Id) {s : State 
         · simp only [Std.HashMap.getElem?_erase, hteq, Bool.false_eq_true, ↓reduceIte] at ht
           exact hper t set' ht
       · simp only [hemp, Bool.false_eq_true, ↓reduceIte]
-        refine ⟨by dsimp only; rw [map_size_insert_of_some hget]; exact htop, by dsimp only; omega, ?_⟩
+        refine ⟨by dsimp only; rw [map_size_insert_of_some hget]; exact htop, by dsimp only; omega, ?_,
+          members_erase_size_le cfg topic id s hmem⟩
         intro t set' ht
         dsimp only at ht
         by_cases hteq : (topic == t) = true
         · simp only [Std.HashMap.getElem?_insert, hteq, ↓reduceIte] at ht
-          cases ht; omega
+          cases ht
+          have ht' : topic = t := eq_of_beq hteq
+          subst ht'
+          exact ⟨by omega, hset.2⟩
         · simp only [Std.HashMap.getElem?_insert, hteq, Bool.false_eq_true, ↓reduceIte] at ht
           exact hper t set' ht
-    · simp [hmem]; exact ⟨htop, htot, hper⟩
+    · simp [hcon]; exact ⟨htop, htot, hper, hmem⟩
 
 theorem unsubscribe_not_mem (topic : String) (id : Id) (s : State Id) :
     (s.unsubscribe topic id).subscribed topic id = false := by

@@ -25,6 +25,10 @@ structure Config where
   subs_max : Nat := 65536
   /-- Maximum subscribers in any one topic. -/
   subs_per_topic_max : Nat := 4096
+  /-- Maximum topics any single subscriber may join at once. -/
+  topics_per_sub_max : Nat := 64
+  /-- Maximum UTF-8 byte length of a topic name. -/
+  topic_bytes_max : Nat := 256
   deriving DecidableEq, Repr
 
 /-- Pure pub/sub membership tables for subscribers of type `Id`. -/
@@ -63,10 +67,12 @@ def subscriberCount (s : State Id) (topic : String) : Nat :=
 /-- Subscribe `id` to `topic`, subject to `cfg`'s bounds. Idempotent when already subscribed;
 returns `false` without changing state if any bound would be exceeded. -/
 def subscribe (cfg : Config) (topic : String) (id : Id) (s : State Id) : Bool × State Id :=
+  let subTopics := (s.members[id]?.map (·.size)).getD 0
   match s.topics[topic]? with
   | some set =>
     if set.contains id then (true, s)
-    else if cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total then (false, s)
+    else if cfg.topic_bytes_max < topic.utf8ByteSize || cfg.topics_per_sub_max ≤ subTopics
+        || cfg.subs_per_topic_max ≤ set.size || cfg.subs_max ≤ s.total then (false, s)
     else
       let set' := set.insert id
       let mems := (s.members[id]?.getD {}).insert topic
@@ -74,7 +80,9 @@ def subscribe (cfg : Config) (topic : String) (id : Id) (s : State Id) : Bool ×
                members := s.members.insert id mems
                total := s.total + 1 })
   | none =>
-    if cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0 || cfg.subs_max ≤ s.total then
+    if cfg.topic_bytes_max < topic.utf8ByteSize || cfg.topics_per_sub_max ≤ subTopics
+        || cfg.topics_max ≤ s.topics.size || cfg.subs_per_topic_max == 0
+        || cfg.subs_max ≤ s.total then
       (false, s)
     else
       let set' := ({} : Std.HashSet Id).insert id

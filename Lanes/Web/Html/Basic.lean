@@ -91,7 +91,12 @@ def rawTextTags : List String :=
   ["script", "style"]
 
 def urlAttrs : List String :=
-  ["href", "src", "action", "formaction", "xlink:href"]
+  ["href", "src", "action", "formaction", "xlink:href", "data", "poster", "ping", "cite"]
+
+/-- Attributes whose value a browser executes as HTML or script (`srcdoc` and `on*` handlers). -/
+def blockedAttr (name : String) : Bool :=
+  let lo := name.toLower
+  lo == "srcdoc" || lo.startsWith "on"
 
 def allowedSchemes : List String :=
   ["http", "https", "mailto", "tel"]
@@ -119,10 +124,10 @@ def safeUrl (url : String) : String :=
 def Attr.shown (name value : String) : String :=
   if urlAttrs.contains name.toLower then safeUrl value else value
 
-/-- An attribute whose name keeps no character is left out. -/
+/-- An attribute whose name keeps no character or is blocked (`srcdoc`, `on*`) is left out. -/
 def Attr.render (a : Attr) : String :=
   let name := safeName a.name
-  if name.isEmpty then ""
+  if name.isEmpty || blockedAttr name then ""
   else
     match a.value with
     | some v => " " ++ name ++ "=\"" ++ escape (Attr.shown name v) ++ "\""

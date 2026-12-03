@@ -158,6 +158,15 @@ def tests : List (String × Bool) :=
         </my-widget>
       el.render ==
         "<my-widget hx-on:click=\"go()\" x-on:click.prevent=\"stop()\" xlink:href=\"/icon.svg\" data-id=\"42\">"
-          ++ "<li class=\"row\" data-count=\"3\">ok</li>42</my-widget>") ]
+          ++ "<li class=\"row\" data-count=\"3\">ok</li>42</my-widget>"),
+    ("html: srcdoc and on* event handlers are dropped, and data/poster/ping/cite block javascript: URLs",
+      (Html.element "iframe" [⟨"srcdoc", some "<script>x</script>"⟩, ⟨"ONLOAD", some "evil()"⟩,
+          ⟨"onclick", some "evil()"⟩, ⟨"id", some "ok"⟩] []).render == "<iframe id=\"ok\"></iframe>"
+        && (Html.element "object" [⟨"data", some "javascript:alert(1)"⟩] []).render
+          == "<object data=\"about:invalid#blocked\"></object>"
+        && (Html.element "video" [⟨"poster", some "javascript:alert(1)"⟩] []).render
+          == "<video poster=\"about:invalid#blocked\"></video>"
+        && (Html.element "a" [⟨"ping", some "javascript:alert(1)"⟩, ⟨"cite", some "data:text/html,x"⟩] []).render
+          == "<a ping=\"about:invalid#blocked\" cite=\"about:invalid#blocked\"></a>") ]
 
 end Tests.Html

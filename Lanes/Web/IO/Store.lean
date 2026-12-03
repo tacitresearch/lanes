@@ -168,10 +168,11 @@ def Live.serve {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
   let runner ← Live.Runner.start opts keys heard
   let bridge := { bridge with
     decode := fun id r =>
-      if r.path == Live.streamPath && (Stream.msg? r).isNone then .error (Response.events [])
+      if r.method == .get && r.path == Live.streamPath && (Stream.msg? r).isNone then
+        .error (Response.events [])
       else bridge.decode id r }
   let config := { config with
-    streams := some fun r => r.path == Live.streamPath || config.streams.any (· r)
+    streams := some fun r => (r.method == .get && r.path == Live.streamPath) || config.streams.any (· r)
     pulled := some fun r => do
       match ← runner.pull r with
       | some response => return some response

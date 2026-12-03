@@ -13,6 +13,7 @@ public import Std.Data.HashMap
 public import Lanes.Db.Relay
 public import Lanes.Web.Http.Gate
 public import Lanes.Runtime.IO.Log
+public import Lanes.Web.Http.Static
 public import Lanes.Web.IO.Cores
 public import Lanes.Lib.Net.Percent
 
@@ -41,6 +42,8 @@ structure Options where
   token_s : Nat := 86400
   /-- Inputs waiting for the machine; a pull or a tick past it is refused. -/
   inbox_max : Nat := 4096
+  /-- Extracts the session binding for watch tokens from a request (`""` when unauthenticated). -/
+  sessionOf : Request → String := fun _ => ""
 
 def Options.signing (o : Options) : Option Auth.Keys :=
   match o.keys with
@@ -60,12 +63,26 @@ def footprint : Db.Live.Footprint Version Version (List Change) (List Span) :=
 takes, and fetches it again when the server says it may have changed (`docs/LIVE.md`). -/
 def script : String := include_str "live.js"
 
+/-- Static asset metadata for `/_lanes/live.js` (SHA-256 ETag, `Cache-Control`, `nosniff`). -/
+def scriptAsset : Static.Asset :=
+  Static.Asset.ofText scriptPath script "text/javascript; charset=utf-8" "public, max-age=3600"
+
+/-- Answer `GET /_lanes/live.js` with ETag/`304`/`nosniff`/`Cache-Control`, or `none` for other
+paths or non-`GET` methods. -/
+def scriptResponse? (request : Request) : Option Response :=
+  Static.serve [scriptAsset] request
+
+/-- Per-stream lease timestamp, last event id, and pending events stored atomically together so
+eviction and delivery cannot race or leak `pending` entries. -/
+structure StreamSlot where
+  lastPulled_ms : Nat
+  lastEvent : Nat
+  pending : Pending := {}
+
 structure Runner where
   inbox : Std.CloseableChannel In
-  /-- What waits for each stream's next pull. -/
-  pending : IO.Ref (Std.HashMap Nat Pending)
-  /-- When each stream was last pulled, and the number of its last event. -/
-  streams : IO.Ref (Std.HashMap Nat (Nat × Nat))
+  /-- Active streams with their lease time, event counter, and pending events. -/
+  streams : IO.Ref (Std.HashMap Nat StreamSlot)
   /-- Connections whose `.gone` could not enter a full inbox from a core's thread. -/
   gone : IO.Ref (List Nat)
   nextConn : IO.Ref Nat
@@ -76,15 +93,18 @@ structure Runner where
 
 namespace Runner
 
-/-- Keep an output for its stream's next pull; one for a stream let go of is dropped. -/
+/-- Keep an output for its stream's next pull; one for a stream let go of is dropped atomically. -/
 def take (r : Runner) (out : Out) : BaseIO Unit := do
   let c := match out with | .changed c _ | .resync c | .refused c _ | .full c => c
-  if (← r.streams.get).contains c then r.pending.modify fun m => m.insert c ((m.getD c {}).add out)
+  r.streams.modify fun m =>
+    match m.get? c with
+    | some slot => m.insert c { slot with pending := slot.pending.add out }
+    | none => m
 
 /-- Start the machine, its timer, and a listener of `announcements`. -/
 def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : IO Runner := do
   let inbox ← Std.CloseableChannel.new (some (max 1 opts.inbox_max))
-  let r : Runner := { inbox, pending := ← IO.mkRef {}, streams := ← IO.mkRef {}, gone := ← IO.mkRef []
+  let r : Runner := { inbox, streams := ← IO.mkRef {}, gone := ← IO.mkRef []
                       nextConn := ← IO.mkRef (((← IO.getRandomBytes 4).foldl (fun n b => 256 * n + b.toNat) 0) + 1)
                       stopping := ← IO.mkRef false, stopListening := ← IO.mkRef (pure ()), opts, keys }
   let machine : IO Unit := do
@@ -107,11 +127,10 @@ def start (opts : Options) (keys : Auth.Keys) (announcements : Announcements) : 
         if ← inbox.trySend .recheck then rechecked_ms := now
       discard <| inbox.trySend .tick
       let stale ← r.streams.modifyGet fun m =>
-        let old := m.toList.filter fun (_, (at_, _)) => at_ + opts.lease_ms < now
+        let old := m.toList.filter fun (_, slot) => slot.lastPulled_ms + opts.lease_ms < now
         (old.map (·.1), old.foldl (fun m (c, _) => m.erase c) m)
       for c in stale do
         discard <| (inbox.sync.send (.gone c)).toBaseIO
-        r.pending.modify (·.erase c)
   discard <| IO.asTask timer (prio := .dedicated)
   -- Sent blocking: an announcement is never dropped for a full inbox; the store holds the rest.
   let stop ← announcements.listen fun
@@ -128,16 +147,19 @@ def stop (r : Runner) : BaseIO Unit := do
 /-- A stream's first pull: its watches, from the tokens of its request; or why it is refused. -/
 def opened (r : Runner) (head : Request) : BaseIO Response := do
   let now_s := (← Log.wallMs) / 1000
+  let session := r.opts.sessionOf head
   match tokens head with
   | .error why => return event 0 0 "denied" why
   | .ok ts =>
-    let watches := ts.map (Watch.ofToken? r.keys now_s)
+    let watches := ts.map (Watch.ofToken? r.keys now_s · session)
     if watches.any (·.isNone) then return event 0 0 "denied" "a token does not verify"
     let c ← r.nextConn.modifyGet fun n => (n, n + 1)
     let now ← IO.monoMsNow
     -- Held before the machine hears of it, so that its first outputs are kept, bounded by conns_max.
     let taken ← r.streams.modifyGet fun m =>
-      if m.size < r.opts.cfg.conns_max then (true, m.insert c (now, 1)) else (false, m)
+      if m.size < r.opts.cfg.conns_max then
+        (true, m.insert c { lastPulled_ms := now, lastEvent := 1 })
+      else (false, m)
     unless taken do return event 0 0 "full" "conns_max"
     unless ← r.inbox.trySend (.opened c) do
       r.streams.modify (·.erase c)
@@ -147,7 +169,6 @@ def opened (r : Runner) (head : Request) : BaseIO Response := do
         unless ← r.inbox.trySend (.watch c i w.spans w.version) do
           -- Let go of before `gone` is sent, so that no output for it is kept. Never block the core.
           r.streams.modify (·.erase c)
-          r.pending.modify (·.erase c)
           unless ← r.inbox.trySend (.gone c) do r.gone.modify (c :: ·)
           return event 0 0 "busy" "inbox_max"
     return event c 1 "watching" (toString watches.length)
@@ -158,29 +179,27 @@ def pulled (r : Runner) (after : Option String) : BaseIO Response := do
   match after.bind eventId? with
   | some (c, _) =>
     let now ← IO.monoMsNow
-    let held ← r.streams.modifyGet fun m => match m.get? c with
-      | some (_, n) => (some n, m.insert c (now, n))
+    let outcome ← r.streams.modifyGet fun m =>
+      match m.get? c with
       | none => (none, m)
-    match held with
+      | some slot =>
+        match slot.pending.next with
+        | none =>
+          (some none, m.insert c { slot with lastPulled_ms := now })
+        | some (e, rest) =>
+          let nextEv := slot.lastEvent + 1
+          (some (some (nextEv, e)), m.insert c { lastPulled_ms := now, lastEvent := nextEv, pending := rest })
+    match outcome with
     | none => return Response.finished
-    | some n =>
-      let told ← r.pending.modifyGet fun m => match (m.getD c {}).next with
-        | some (e, rest) => (some e, m.insert c rest)
-        | none => (none, m)
-      match told with
-      | none => return Response.nothing
-      | some (name, data) =>
-        let still ← r.streams.modifyGet fun m =>
-          if m.contains c then (true, m.insert c (now, n + 1)) else (false, m)
-        if !still then return Response.finished
-        return event c (n + 1) name data
+    | some none => return Response.nothing
+    | some (some (evId, (name, data))) => return event c evId name data
   | none => return Response.finished
 
-/-- Answer a pull of a live stream: the first opens it. -/
+/-- Answer a pull of a live stream (`GET /_lanes/live`): the first opens it. -/
 def pull (r : Runner) (request : Request) : BaseIO (Option Response) := do
   match Stream.msg? request with
   | some (.pull _ index after) =>
-    if request.path != streamPath then return none
+    if request.method != .get || request.path != streamPath then return none
     if index == 0 then return some (← r.opened request) else return some (← r.pulled after)
   | some (.piece ..) | some (.abort _) | none => return none
 
@@ -196,9 +215,10 @@ version, and whether its client must watch it again. -/
 def watching {Q A : Type} [DecidableEq Q] [DecidableEq A] (r : Runner) (live : Q → Bool)
     (bridge : Bridge (Relay.sig Q A)) : Cores.Watching Q A where
   query request :=
-    if request.path == scriptPath then
-      some (.inr (Response.withHeader { body := script.toUTF8 } "content-type" "text/javascript"))
-    else match bridge.decode 0 request with
+    match scriptResponse? request with
+    | some resp => some (.inr resp)
+    | none =>
+      match bridge.decode 0 request with
       | .ok (Relay.In.request _ q) => if live q then some (.inl q) else none
       | .ok (Relay.In.store _) | .error _ => none
   respond request result := do
@@ -209,9 +229,10 @@ def watching {Q A : Type} [DecidableEq Q] [DecidableEq A] (r : Runner) (live : Q
     | .committed (a, v, spans) =>
       let base := encoded (.answered 0 a)
       let now_s := (← Log.wallMs) / 1000
+      let session := r.opts.sessionOf request
       let w : Watch := { route := route request, version := v, spans }
-      let old := (request.header? watchingHeader).bind (Watch.ofToken? r.keys now_s)
-      let added := headers v (w.token r.keys (now_s + r.opts.token_s)) (rewatch old w)
+      let old := (request.header? watchingHeader).bind (Watch.ofToken? r.keys now_s · session)
+      let added := headers v (w.token r.keys (now_s + r.opts.token_s) session) (rewatch old w)
       return { base with headers := base.headers ++ added }
 
 end Runner

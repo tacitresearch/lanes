@@ -618,7 +618,7 @@ def step (core : Core σ up) (socket : UInt32) (line : Line) (event : Conn.Event
       front { request with arrived_ms := ← core.wall_ms.get } fun response =>
         core.todo (.answer who response)
     | .enter seq kind request =>
-      let request := OAuth.strip request
+      let request := { OAuth.strip request with arrived_ms := ← core.wall_ms.get }
       let who : Who := { socket, use, seq, kind }
       let answered ← match kind, core.config.pulled with
         | .pull _, some ask => ask request
@@ -628,7 +628,7 @@ def step (core : Core σ up) (socket : UInt32) (line : Line) (event : Conn.Event
         continue
       let wants := kind == .head && up.wants request
       -- The protocol starts as the gate answers, so an output of the same step reaches it.
-      let id ← core.enterAs { request with arrived_ms := ← core.wall_ms.get } fun id response => do
+      let id ← core.enterAs request fun id response => do
         let mut who := who
         if wants && response.status == 101 then
           core.protos.modify (·.insert id { state := up.start (← core.now_ms.get) request response, socket, use })
@@ -1268,13 +1268,28 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
   let wakes := (Array.range cores).map fun c =>
     let pipe : UInt64 := pipes.toArray[cores + c]!
     (pipe.toUInt32, (pipe >>> 32).toUInt32)
+  -- Each wake pipe is held by its core and by the server, and temporarily acquired during any
+  -- external wake call so a concurrent close on startup failure or shutdown cannot reuse its FD.
+  let holders ← wakes.mapM fun _ => IO.mkRef 2
+  let wakeFns := (wakes.zip holders).map fun ((wake, waker), held) => do
+    if ← held.modifyGet fun n => if n > 0 then (true, n + 1) else (false, 0) then
+      discard <| Loop.give waker 0
+      Cores.Core.release held wake waker
+  let releaseOnSetupError : BaseIO Unit := do
+    for c in [0:cores] do
+      let pipe : UInt64 := pipes.toArray[c]!
+      Loop.close pipe.toUInt32
+      Loop.close (pipe >>> 32).toUInt32
+    for (wake, waker) in wakes, held in holders do
+      Cores.Core.release held wake waker
+      Cores.Core.release held wake waker
   let (make, root, acceptorOps) ← try
-      let make ← setup (wakes.map fun (_, waker) => discard <| Loop.give waker 0)
+      let make ← setup wakeFns
       let root ← Ops.new config.ops
       let acceptorOps ← root.part
       pure (make, root, acceptorOps)
     catch e =>
-      closePipes
+      releaseOnSetupError
       throw e
   let ends : Vector (Cores.Feed × UInt32) cores ← (Vector.range cores).mapM fun c =>
     let pipe : UInt64 := pipes.toArray[c]!
@@ -1291,9 +1306,6 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
   let mut threads := #[]
   let mut failure := none
   let mut starts := #[]
-  -- Each wake pipe is held by its core and by the server, since every core's actors may wake
-  -- every other core until all have ended: the server lets go once every core has.
-  let holders ← wakes.mapM fun _ => IO.mkRef 2
   let letGo ← IO.mkRef false
   let release : BaseIO Unit := do
     if ← letGo.modifyGet fun done => (!done, true) then

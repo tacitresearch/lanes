@@ -59,9 +59,14 @@ theorem keepsTag_nameOk {p : Policy} {tag : String} (h : p.keepsTag tag) : nameO
 theorem token_of_keepsAttr {p : Policy} {tag : String} {a : Attr} (h : p.keepsAttr tag a) :
     Attr.token a = [(a.name, a.value)] := by
   simp only [Policy.keepsAttr, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
-  obtain ⟨⟨⟨hn, _⟩, _⟩, hu⟩ := h
+  obtain ⟨⟨⟨hn, hforb⟩, _⟩, hu⟩ := h
   have hs := safeName_of_nameOk hn
-  simp only [Attr.token, hs, nameOk_ne_empty hn, String.isEmpty_iff, ite_false]
+  have hne : a.name.isEmpty = false := by
+    simp [nameOk_ne_empty hn]
+  have hnb : blockedAttr a.name = false := by
+    simp only [forbiddenAttr, Bool.or_eq_false_iff] at hforb
+    exact hforb.1.1
+  simp only [Attr.token, hs, hne, hnb, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
   congr
   cases hv : a.value with
   | none => rfl

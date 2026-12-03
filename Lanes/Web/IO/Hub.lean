@@ -6,6 +6,7 @@ module
 
 public import Lanes.Web.Http.Hub
 public import Lanes.Web.Http.WebSocketHandler
+public import Std.Sync.Channel
 
 /-!
 Thread-safe IO wrapper around the bounded pub/sub hub (`Lanes/Web/Http/Hub.lean`), with an
@@ -37,11 +38,15 @@ structure Hub where
   private stopped : IO.Ref Bool
   private bridge : Option Hub.Bridge
   private stopBridge : IO.Ref (BaseIO Unit)
+  private bridgeQueue : Option (Std.CloseableChannel (String × Message))
 
 namespace Hub
 
 /-- Create a hub with explicit bounds `config` and an optional cross-instance `bridge`. -/
 def new (config : Config := {}) (bridge : Option Bridge := none) : IO Hub := do
+  let bridgeQueue ← match bridge with
+    | some _ => some <$> Std.CloseableChannel.new (some (max 1 config.subs_per_topic_max))
+    | none => pure none
   return {
     config
     state := ← IO.mkRef .empty
@@ -49,6 +54,7 @@ def new (config : Config := {}) (bridge : Option Bridge := none) : IO Hub := do
     stopped := ← IO.mkRef false
     bridge
     stopBridge := ← IO.mkRef (pure ())
+    bridgeQueue
   }
 
 /-- Deliver `m` to local subscribers of `topic`, optionally skipping `skip`. Returns `false` if
@@ -67,9 +73,14 @@ def deliverLocal (h : Hub) (topic : String) (m : Message) (skip : Option ReqId :
 def attach (h : Hub) (send : ReqId → Response → BaseIO Unit) : IO Unit := do
   h.stopped.set false
   h.deliver.set (some send)
-  if let some b := h.bridge then
+  if let (some b, some q) := (h.bridge, h.bridgeQueue) then
+    let worker : BaseIO Unit := do
+      repeat
+        let some (topic, m) ← q.sync.recv | break
+        if !(← h.stopped.get) then b.publish topic m
+    discard <| BaseIO.asTask worker
     let stop ← b.listen fun topic m => discard <| h.deliverLocal topic m
-    h.stopBridge.set stop
+    h.stopBridge.set (do discard <| q.close.toBaseIO; stop)
 
 /-- Stop `h`: future publishes return `false` and any bridge listener is stopped. -/
 def stop (h : Hub) : BaseIO Unit := do
@@ -96,18 +107,20 @@ def subscriberCount (h : Hub) (topic : String) : BaseIO Nat :=
 def topicCount (h : Hub) : BaseIO Nat :=
   return (← h.state.get).topicCount
 
+private def enqueueBridge (h : Hub) (topic : String) (m : Message) : BaseIO Unit := do
+  if let some q := h.bridgeQueue then
+    discard <| q.trySend (topic, m)
+
 /-- Publish `m` to every subscriber of `topic` (locally and across any configured bridge). -/
 def publish (h : Hub) (topic : String) (m : Message) : BaseIO Bool := do
   let ok ← h.deliverLocal topic m
-  if ok then
-    if let some b := h.bridge then b.publish topic m
+  if ok then h.enqueueBridge topic m
   return ok
 
 /-- Publish `m` to every subscriber of `topic` except `sender` (and across any configured bridge). -/
 def publishOthers (h : Hub) (topic : String) (sender : ReqId) (m : Message) : BaseIO Bool := do
   let ok ← h.deliverLocal topic m (skip := some sender)
-  if ok then
-    if let some b := h.bridge then b.publish topic m
+  if ok then h.enqueueBridge topic m
   return ok
 
 /-- Push `m` directly to one socket `id`. Returns `false` once the server has stopped. -/

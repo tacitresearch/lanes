@@ -112,9 +112,10 @@ private def finishLive {A : Type} (runner : Live.Runner) (request : Request)
   | .unknown => return render .unknown none
   | .committed (a, v, spans) =>
     let now_s := (← Log.wallMs) / 1000
+    let session := runner.opts.sessionOf request
     let w : Live.Watch := { route := Live.Runner.route request, version := v, spans }
-    let old := (request.header? Live.watchingHeader).bind (Live.Watch.ofToken? runner.keys now_s)
-    let tok := w.token runner.keys (now_s + runner.opts.token_s)
+    let old := (request.header? Live.watchingHeader).bind (Live.Watch.ofToken? runner.keys now_s · session)
+    let tok := w.token runner.keys (now_s + runner.opts.token_s) session
     let ver := Live.version v
     let base := render (.committed a) (tok.map (·, ver))
     let added := Live.headers v tok (Live.rewatch old w)
@@ -123,7 +124,8 @@ private def finishLive {A : Type} (runner : Live.Runner) (request : Request)
 private def routerBridge {U Q A : Type} (router : Router U Q A) (hasLive : Bool) :
     Bridge routerSig where
   decode id request :=
-    if hasLive && request.path == Live.streamPath && (Stream.msg? request).isNone then
+    if hasLive && request.method == .get && request.path == Live.streamPath
+        && (Stream.msg? request).isNone then
       .error (Response.events [])
     else
       match router.decide request with
@@ -177,12 +179,12 @@ private def behindRouter {U Q A : Type} (router : Router U Q A) (place : Cores.P
     match live with
     | none => none
     | some runner =>
-      if request.path == Live.scriptPath then
+      match Live.scriptResponse? request with
+      | some resp =>
         some fun id => do
-          place.answer (id, Response.withHeader { body := Live.script.toUTF8 }
-            "content-type" "text/javascript")
+          place.answer (id, resp)
           return true
-      else
+      | none =>
         match router.decide request with
         | .liveQuery q render =>
           driver.watch.map fun start id => do
@@ -227,12 +229,18 @@ private def serveRouter {U Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.P
       if started.calls.watch.isNone then throw (.userError "this store serves no live route")
       let some heard := started.announcements
         | throw (.userError "this store announces no commit, which live routes need")
-      pure (some (← Live.Runner.start opts.live keys heard))
+      let liveOpts : Live.Options := { opts.live with
+        sessionOf := fun req =>
+          let custom := opts.live.sessionOf req
+          if !custom.isEmpty then custom
+          else ((router.auth.authenticate (req.arrived_ms / 1000) req).map (·.sessionKey)).getD "" }
+      pure (some (← Live.Runner.start liveOpts keys heard))
   let config := match liveRunner with
     | none => config
     | some runner => { config with
-        streams := some fun r =>
-          r.path == Live.streamPath || match config.streams with | some f => f r | none => false
+        streams := some fun (r : Request) =>
+          (r.method == Method.get && r.path == Live.streamPath)
+            || match config.streams with | some f => f r | none => false
         pulled := some fun r => do
           match ← runner.pull r with
           | some response => return some response
@@ -295,6 +303,7 @@ def routes {U Q A : Type} (signIn : SignIn)
     (onIdentity : Identity → Http.Ctx U → Except Response (Q × (A → Response)))
     (onRefused : Refusal → Response := refusedResponse) : List (EdgeRoute U Q A) :=
   let provider (name : String) := signIn.config.providers.find? (·.1.name == name)
+  let clear := clearCookieResponse signIn.config.cookie signIn.config.secure
   let beginEdge : EdgeRoute U Q A := {
     policy := { auth := .any, csrf := false, securityHeaders := false }
     accepts := fun req =>
@@ -323,11 +332,11 @@ def routes {U Q A : Type} (signIn : SignIn)
         match provider name with
         | some (p, c) =>
           match ← signIn.finish p c ctx.request with
-          | .error why => return .respond (onRefused why)
+          | .error why => return .respond (clear (onRefused why))
           | .ok id =>
             match onIdentity id ctx with
-            | .error resp => return .respond resp
-            | .ok (q, render) => return .txn q (defaultStoreError render)
+            | .error resp => return .respond (clear resp)
+            | .ok (q, render) => return .txn q fun res => clear (defaultStoreError render res)
         | none => return .respond (Response.text "not found\n" 404)
       | .begin _ | .other => return .respond (Response.text "not found\n" 404)
   }

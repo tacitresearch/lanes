@@ -82,7 +82,8 @@ theorem decide_requires_auth (router : Router U Q A) (request : Request)
     (hverify : router.auth.verify (request.arrived_ms / 1000) request = none)
     (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → request.body.size ≤ limit) :
     router.decide request = .respond (router.auth.onUnauthenticated request) := by
-  simp only [decide, hfind]
+  have hneq : (AuthMode.required == AuthMode.any) = false := by decide
+  simp only [decide, hfind, hauth, hneq, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
   apply guard_requires_auth
   · exact hauth
   · simp [AuthScheme.context, AuthScheme.authenticate, hverify]
@@ -97,9 +98,21 @@ theorem decide_enforces_csrf (router : Router U Q A) (request : Request)
     (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → request.body.size ≤ limit)
     (hauth : ep.policy.auth = .required → (router.auth.context request).auth.isSome = true) :
     router.decide request = .respond (router.auth.onForbidden request) := by
-  simp only [decide, hfind]
+  simp only [decide, hfind, hcsrf, Bool.not_true, Bool.and_false, Bool.false_and,
+    Bool.false_eq_true, ↓reduceIte]
   exact guard_enforces_csrf router.auth ep.policy (router.auth.context request) _ hcsrf hmut hfail
     hbody hauth
+
+/-- `checkCsrf` fails closed when `AuthScheme.origin` is unset. -/
+theorem checkCsrf_none_origin (scheme : AuthScheme U) (ctx : Ctx U) (h : scheme.origin = none) :
+    scheme.checkCsrf ctx = false := by
+  simp [AuthScheme.checkCsrf, h]
+
+/-- `checkCsrf` fails closed for cookie-authenticated requests when `AuthScheme.keys` is unset. -/
+theorem checkCsrf_cookie_none_keys (scheme : AuthScheme U) (ctx : Ctx U) {a : AuthenticatedAs U}
+    (ha : ctx.auth = some a) (hcookie : a.viaCookie = true) (hk : scheme.keys = none) :
+    scheme.checkCsrf ctx = false := by
+  simp [AuthScheme.checkCsrf, ha, hcookie, hk]
 
 /-- `Endpoint.liveQuery` never produces a `.txn` action. -/
 theorem endpoint_liveQuery_readOnly {α : Type} (route : Route α)

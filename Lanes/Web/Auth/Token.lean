@@ -4,7 +4,9 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
+public import Lanes.Lib.Crypto.Aead
 public import Lanes.Lib.Crypto.Native
+public import Lanes.Lib.Encoding.Base64
 public import Lanes.Lib.Encoding.Digits
 
 /-!
@@ -240,5 +242,158 @@ theorem checkForm_formTokenWith {keys : Keys} {s : Signer} (hk : keys.find? s.id
 theorem checkForm_formToken (keys : Keys) (session : String) :
     checkForm keys session (formToken keys session) = true :=
   checkForm_formTokenWith keys.find?_current session
+
+/-! ## Encrypted, scope-bound tokens (`v2`) -/
+
+def boxKey (key : Hmac.Key) (purpose : Purpose) : Aead.Key .chaCha20Poly1305 :=
+  ⟨key.mac ("lanes-aead-key\x00".toUTF8 ++ purpose.name.toUTF8), Hmac.size_mac _ _⟩
+
+def boxAd (id expires_s : Nat) (purpose : Purpose) (scope : String) : ByteArray :=
+  purpose.name.toUTF8 ++ ⟨#[0]⟩ ++ (head id expires_s).toUTF8 ++ ⟨#[0]⟩ ++ scope.toUTF8
+
+def boxNonce (key : Hmac.Key) (ad plain : ByteArray) : Aead.Nonce :=
+  ⟨(key.mac ("lanes-aead-nonce\x00".toUTF8 ++ ad ++ ⟨#[0]⟩ ++ plain)).extract 0 12,
+    by simp [ByteArray.size_extract, Hmac.size_mac]⟩
+
+def boxWith (s : Signer) (purpose : Purpose) (expires_s : Nat) (plain : ByteArray)
+    (scope : String := "") : String :=
+  let ad := boxAd s.id expires_s purpose scope
+  let nonce := boxNonce s.key ad plain
+  let ct := Aead.encrypt (boxKey s.key purpose) nonce ad plain
+  "v2." ++ decimal s.id ++ "." ++ decimal expires_s ++ "."
+    ++ Base64.encode .rawUrl (nonce.bytes ++ ct)
+
+/-- Encrypt and authenticate `plain` for `purpose` under the current key, bound to `scope` and
+refused from `expires_s`. -/
+def box (keys : Keys) (purpose : Purpose) (expires_s : Nat) (plain : ByteArray)
+    (scope : String := "") : String :=
+  boxWith keys.current purpose expires_s plain scope
+
+def boxedFields (token : String) : Option (Nat × Nat × String) :=
+  match token.toList with
+  | 'v' :: '2' :: '.' :: rest => do
+    let (id, rest) ← splitDot rest
+    let (expires, body) ← splitDot rest
+    let id ← Digits.ofChars? 10 id
+    let expires_s ← Digits.ofChars? 10 expires
+    some (id, expires_s, String.ofList body)
+  | _ => none
+
+/-- Decrypt and authenticate a token created by `box` for `purpose` and `scope` before expiry. -/
+def unbox? (keys : Keys) (purpose : Purpose) (now_s : Nat) (token : String)
+    (scope : String := "") : Option ByteArray :=
+  match boxedFields token with
+  | some (id, expires_s, body) =>
+    match keys.find? id with
+    | some key =>
+      if now_s < expires_s then
+        match Base64.decode .rawUrl body with
+        | some raw =>
+          (Aead.Nonce.ofBytes? (raw.extract 0 12)).bind fun nonce =>
+            Aead.decrypt (boxKey key purpose) nonce (boxAd id expires_s purpose scope)
+              (raw.extract 12 raw.size)
+        | none => none
+      else none
+    | none => none
+  | none => none
+
+private theorem byteArray_extract_append_left (a b : ByteArray) :
+    (a ++ b).extract 0 a.size = a := by
+  apply ByteArray.ext
+  apply Array.ext
+  · change ((a ++ b).extract 0 a.size).size = a.size
+    rw [ByteArray.size_extract, ByteArray.size_append]
+    omega
+  · intro i hi1 hi2
+    have hlt : i < a.size := hi2
+    have h1 : ((a ++ b).extract 0 a.size)[i]'hi1 =
+        (a ++ b)[0 + i]'(by rw [ByteArray.size_append]; omega) :=
+      ByteArray.getElem_extract hi1
+    have h2 : (a ++ b)[0 + i]'(by rw [ByteArray.size_append]; omega) = a[i]'hlt := by
+      simpa using ByteArray.getElem_append_left hlt (b := b)
+    exact h1.trans h2
+
+private theorem byteArray_extract_append_right (a b : ByteArray) :
+    (a ++ b).extract a.size (a ++ b).size = b := by
+  apply ByteArray.ext
+  apply Array.ext
+  · change ((a ++ b).extract a.size (a ++ b).size).size = b.size
+    rw [ByteArray.size_extract, ByteArray.size_append]
+    omega
+  · intro i hi1 hi2
+    have hlt : i < b.size := hi2
+    have h1 : ((a ++ b).extract a.size (a ++ b).size)[i]'hi1 =
+        (a ++ b)[a.size + i]'(by rw [ByteArray.size_append]; omega) :=
+      ByteArray.getElem_extract hi1
+    have h2 : (a ++ b)[a.size + i]'(by rw [ByteArray.size_append]; omega) = b[i]'hlt := by
+      rw [ByteArray.getElem_append_right (by omega)]
+      simp
+    exact h1.trans h2
+
+theorem boxedFields_boxWith (s : Signer) (purpose : Purpose) (expires_s : Nat)
+    (plain : ByteArray) (scope : String) :
+    boxedFields (boxWith s purpose expires_s plain scope) =
+      some (s.id, expires_s, Base64.encode .rawUrl
+        ((boxNonce s.key (boxAd s.id expires_s purpose scope) plain).bytes
+          ++ Aead.encrypt (boxKey s.key purpose)
+              (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
+              (boxAd s.id expires_s purpose scope) plain)) := by
+  have hlist :
+      (boxWith s purpose expires_s plain scope).toList =
+        'v' :: '2' :: '.' :: ((decimal s.id).toList ++ '.' :: ((decimal expires_s).toList
+          ++ '.' :: (Base64.encode .rawUrl
+            ((boxNonce s.key (boxAd s.id expires_s purpose scope) plain).bytes
+              ++ Aead.encrypt (boxKey s.key purpose)
+                  (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
+                  (boxAd s.id expires_s purpose scope) plain)).toList)) := by
+    simp [boxWith]
+  simp only [boxedFields, hlist, decimal, String.toList_ofList,
+    splitDot_append (dot_not_mem_toChars _), Digits.ofChars?_toChars (b := 10) (by omega) (by omega),
+    String.ofList_toList, Option.bind_eq_bind, Option.bind_some]
+
+private theorem unbox?_raw (key : Aead.Key .chaCha20Poly1305) (nonce : Aead.Nonce)
+    (ad plain : ByteArray) :
+    (Aead.Nonce.ofBytes? ((nonce.bytes ++ Aead.encrypt key nonce ad plain).extract 0 12)).bind
+      (fun n => Aead.decrypt key n ad
+        ((nonce.bytes ++ Aead.encrypt key nonce ad plain).extract 12
+          (nonce.bytes ++ Aead.encrypt key nonce ad plain).size)) = some plain := by
+  have hn : nonce.bytes.size = 12 := nonce.size_eq
+  have hl : (nonce.bytes ++ Aead.encrypt key nonce ad plain).extract 0 12 = nonce.bytes := by
+    rw [← hn]; exact byteArray_extract_append_left nonce.bytes _
+  have hr : (nonce.bytes ++ Aead.encrypt key nonce ad plain).extract 12
+      (nonce.bytes ++ Aead.encrypt key nonce ad plain).size = Aead.encrypt key nonce ad plain := by
+    rw [← hn]; exact byteArray_extract_append_right nonce.bytes _
+  rw [hl, hr]
+  simp only [Aead.Nonce.ofBytes?, hn, ↓reduceDIte, Option.bind_some]
+  exact Aead.decrypt_encrypt key nonce ad plain
+
+theorem unbox?_boxWith {keys : Keys} {s : Signer} (hk : keys.find? s.id = some s.key)
+    (purpose : Purpose) {now_s expires_s : Nat} (h : now_s < expires_s) (plain : ByteArray)
+    (scope : String := "") :
+    unbox? keys purpose now_s (boxWith s purpose expires_s plain scope) scope = some plain := by
+  simp only [unbox?, boxedFields_boxWith, hk, h, ↓reduceIte, Base64.decode_encode]
+  exact unbox?_raw (boxKey s.key purpose) (boxNonce s.key (boxAd s.id expires_s purpose scope) plain)
+    (boxAd s.id expires_s purpose scope) plain
+
+theorem unbox?_box (keys : Keys) (purpose : Purpose) {now_s expires_s : Nat} (h : now_s < expires_s)
+    (plain : ByteArray) (scope : String := "") :
+    unbox? keys purpose now_s (box keys purpose expires_s plain scope) scope = some plain :=
+  unbox?_boxWith keys.find?_current purpose h plain scope
+
+theorem unbox?_box_rotate (keys : Keys) {next : Signer} (hid : next.id ≠ keys.current.id)
+    (purpose : Purpose) {now_s expires_s : Nat} (h : now_s < expires_s) (plain : ByteArray)
+    (scope : String := "") :
+    unbox? (keys.rotate next) purpose now_s (box keys purpose expires_s plain scope) scope =
+      some plain :=
+  unbox?_boxWith (by rw [Keys.find?_rotate hid]; exact keys.find?_current) purpose h plain scope
+
+theorem unbox?_box_expired (keys : Keys) (s : Signer) (purpose : Purpose) {now_s expires_s : Nat}
+    (h : expires_s ≤ now_s) (plain : ByteArray) (scope : String := "") :
+    unbox? keys purpose now_s (boxWith s purpose expires_s plain scope) scope = none := by
+  have hlt : ¬ now_s < expires_s := by omega
+  simp only [unbox?, boxedFields_boxWith]
+  cases keys.find? s.id with
+  | none => rfl
+  | some k => simp [hlt]
 
 end Lanes.Auth

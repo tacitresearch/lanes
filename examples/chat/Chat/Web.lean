@@ -68,7 +68,7 @@ def router : Router Unit Request Answer where
         match ans with
         | .lines ns => .html (LinesView ns).render
         | .taken => .text "unexpected answer\n" 500),
-    Endpoint.txnRaw Routes.say fun () ctx => do
+    Endpoint.txnRaw Routes.say (policy := { csrf := false }) fun () ctx => do
       let line ← line? ctx.request
       .ok (.say line, fun
         | .committed _ =>

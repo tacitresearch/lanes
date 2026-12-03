@@ -55,7 +55,7 @@ def router : Http.Router Unit Request Response where
       .ok (.read, onResult fun r => .html (Page (CounterView r)).document),
     Http.Endpoint.queryRaw Routes.count fun () _ =>
       .ok (.read, onResult fun r => .html (CounterView r).render),
-    Http.Endpoint.txnRaw Routes.increment fun () ctx =>
+    Http.Endpoint.txnRaw Routes.increment (policy := { csrf := false }) fun () ctx =>
       .ok (.increment, onResult fun r => Http.Response.view ctx.request Page (CounterView r))
   ]
 

@@ -1182,3 +1182,19 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Router.endpoint_static_readOnly' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.endpoint_static_readOnly
+
+/-- info: 'Lanes.Http.Router.checkCsrf_none_origin' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.checkCsrf_none_origin
+
+/-- info: 'Lanes.Http.Router.checkCsrf_cookie_none_keys' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.checkCsrf_cookie_none_keys
+
+-- Lanes.Web.Auth.Token
+/-- info: 'Lanes.Auth.unbox?_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.unbox?_box
+
+/-- info: 'Lanes.Auth.unbox?_box_rotate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.unbox?_box_rotate
+
+/-- info: 'Lanes.Auth.unbox?_box_expired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Auth.unbox?_box_expired
