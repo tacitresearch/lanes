@@ -133,7 +133,6 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Sse.lean` | | Proved to read what it writes against a model of the WHATWG reader (`Lanes/Web/Http/SseSound.lean`); a comparison with another reader, a browser's, is owed |
 | `Lanes/Web/Http/Stream.lean` | | Pieces and parts of a streamed body through the gate, not a format: the bytes are `Conn`'s and `Wire`'s |
 | `Lanes/Web/Http/Upgrade.lean` | | The interface of a protocol a connection switches to, not a format |
-| `Lanes/Web/Http/View.lean` | | Reads answered from the state, not a format |
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |
 | `Lanes/Web/Store.lean` | | An interface, not a format |
 | `Lanes/Web/Http/Hub.lean` | | Bounded pub/sub topic membership, not a format: bounds and membership consistency proved (`Lanes/Web/Http/HubSound.lean`) |

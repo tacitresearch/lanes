@@ -136,7 +136,8 @@ inductive Out where
 abbrev Msg : Id → Type
   | .app => In
 
-instance : ∀ i, DecidableEq (Msg i) := by instance_by_cases
+instance : ∀ i, DecidableEq (Msg i)
+  | .app => inferInstance
 
 abbrev sig : Signature where
   Id := Id

@@ -7,9 +7,9 @@ import Tests.Live
 
 /-!
 Stopping on a signal. The drain a server does is decided by `Http.Shutdown.step`, checked here on
-runs of looks at the requests in flight; `Server.stopOnSignal` is run in a child process by
-`Tests/Ops.lean`. Live, a runtime alone is sent a real SIGTERM, by this process to itself, while
-its waiter is listening, and stops with every input it took taken.
+runs of looks at the requests in flight; `Running.stopOnSignal` is run in a child process by
+`Tests/Ops.lean`. Live, `awaitStopSignal` is sent a real SIGTERM by this process to itself while
+its waiter is listening, and returns `none` while the process lives on.
 -/
 
 namespace Tests.Signal
@@ -32,32 +32,18 @@ def tests : List (String × Bool) :=
     ("shutdown: nothing is done before a signal",
       Shutdown.step 100 .serving (.tick 5 0) == (.serving, [])) ]
 
-abbrev countSig : Signature where
-  Id := Unit
-  Msg _ := Unit
-  In := Unit
-  Out := Nat
-
-abbrev counter : System countSig where
-  State _ := Nat
-  actor _ := { init := 0, step := fun n () => (n + 1, [.emit (n + 1)]) }
-  accept x := ⟨(), x⟩
-
 def live : Async (List (String × Bool)) := do
-  let last ← IO.mkRef 0
-  let rt ← Cores.Runtime.start counter { cores := 1 } (onOutput := last.set)
-  for _ in [0:100] do rt.input ()
+  let never ← IO.Promise.new
   let caught ← IO.Promise.new
-  let stopped ← async (rt.stopOnSignal (caught := caught.resolve ()))
-  let some () ← Tests.Live.within 10000 (await caught.result!) |
-    rt.stop
+  let waiter ← async (awaitStopSignal (await never.result!) (caught := caught.resolve ()))
+  let some () ← Tests.Live.within 10000 (await caught.result!) | do
+    never.resolve ()
     return [("signal: the waiter listens", false)]
   discard <| IO.Process.output { cmd := "kill", args := #["-TERM", toString (← IO.Process.getPID)] }
-  let returned ← Tests.Live.within 10000 (await stopped)
-  let refused := !(← rt.tryInput ())
-  let ended ← Tests.Live.within 10000 rt.ended
+  let returned ← Tests.Live.within 10000 (await waiter)
+  never.resolve ()
   return [
-    ("signal: cores sent SIGTERM with inputs in flight stop: they take no more and end, and "
-        ++ "their process lives on", returned.isSome && refused && ended.isSome) ]
+    ("signal: awaitStopSignal sent SIGTERM returns none and the process lives on",
+      returned == some none) ]
 
 end Tests.Signal

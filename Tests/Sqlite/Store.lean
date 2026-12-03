@@ -190,18 +190,12 @@ def bounds : IO (List (String × Bool)) := do
   let waiters := [← start 1, ← start 2]
   -- The admitted waiter cannot end before the holder lets go, so the first to end is the one refused.
   -- A deadline, so that two waiters both admitted fail the test, not hang it.
-  let stopDeadline ← Parker.new
-  let done ← IO.mkRef false
-  let deadline ← IO.asTask (prio := .dedicated) do
-    let until_ms := (← IO.monoMsNow) + 10000
-    while !(← done.get) do
-      let now ← IO.monoMsNow
-      if now ≥ until_ms then break
-      stopDeadline.parkAtMost (until_ms - now)
-    pure (some 0)
+  let stopDeadline ← IO.Promise.new
+  let deadline ← IO.asTask (prio := .dedicated) (Lanes.block do
+    Std.Async.Async.race (do Std.Async.sleep 10000; return some 0)
+      (do discard <| Std.Async.await stopDeadline.result?; return some 0))
   let first ← IO.waitAny (waiters ++ [deadline]) (by simp [waiters])
-  done.set true
-  stopDeadline.unpark
+  stopDeadline.resolve ()
   discard <| IO.wait deadline
   release.resolve ()
   let held ← IO.wait holder

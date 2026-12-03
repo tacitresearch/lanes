@@ -3,7 +3,6 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Tests.Gate
 
 /-!
 `multipart/form-data` (`Lanes/Web/Http/Multipart.lean`): a body as Chrome sends one, read; parts
@@ -51,18 +50,21 @@ def request (b : String) (parts : List Part) : Request :=
   { method := .post, path := ["upload"], body := write b parts
     headers := [("content-type", s!"multipart/form-data; boundary=\"{b}\"")] }
 
-/-- Answers a form with its text fields and the name, type and size of its file, before the
-system sees it. -/
-def formBridge : Bridge Tests.Gate.echoSig where
+/-- Answers a form with its text fields and the name, type and size of its file. -/
+def formBridge : Bridge (Db.Relay.sig Unit Unit) where
   decode _ r :=
     let file := (r.file? "upload").map fun p =>
       s!"{p.filename?.getD "?"} {p.contentType?.getD "?"} {p.body.size}"
     .error (.text s!"{r.form} {file}")
-  encode id := some (id, .text "ok")
+  encode
+    | .answered id () => some (id, .text "ok")
+    | .failed id => some (id, .text "failed" 503)
+    | .unknown id => some (id, .text "unknown" 504)
+    | .call _ => none
 
 def tests : List (String × Bool) :=
   let chromeParts := parse {} chromeBoundary chrome
-  let lb := Loopback.start (Server.system Tests.Gate.echo) formBridge
+  let lb := Loopback.handler formBridge { txn := fun () => .pure () } (Db.Db.empty [])
   let (lb, posted) := lb.postParts ["upload"]
     [Part.field "title" "Hi", Part.file "upload" "a.bin" "application/octet-stream" ⟨#[0, 1, 2]⟩]
   let (_, plain) := lb.post ["upload"] [("title", "plain & simple")]

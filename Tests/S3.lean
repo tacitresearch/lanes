@@ -438,68 +438,54 @@ def endToEnd : Async (List (String × Bool)) := do
     ("s3 fake: told to refuse one request, it answers 503 to the next and then as before",
       refused == some (.refused 503 "") && afterRefusal.any (· matches .found _) && left == 0) ]
 
-/-- A system calls the fake through `S3.handler`, and the run is one the model allows. -/
+/-- Direct `S3.exchange` calls against the fake, and the run is one the model allows. -/
 def conformance : Async (List (String × Bool)) := do
   let store ← Fake.start creds
   let b := store.bucket
-  let done ← IO.mkRef 0
-  let all ← IO.Promise.new
-  let calls := 7
-  let rt ← Cores.Runtime.startWith caller { record := true } fun input out => do
-    S3.handler s3Port b creds config input out
-    if let .done .. := out then
-      if (← done.modifyGet fun n => (n + 1, n + 1)) == calls then all.resolve ()
   let k := key "k"
   let steps : List Op := [.get k, .put k (bytes "one"), .get k, .put k (bytes "two"), .get k,
     .delete k, .get k]
+  let mut events : List (Event storeSig) := []
+  let mut answers : List (Nat × Rpc.Reply Answer) := []
   for (op, id) in steps.zipIdx do
-    rt.input (.ask id op)
-    -- One at a time, so the run reads as a sequence.
-    let before := id + 1
-    for _ in [0:300] do
-      if (← done.get) ≥ before then break
-      Async.sleep 10
-  let answered : Async Unit := discard <| await all.result?
-  Async.race answered (Async.sleep 5000)
-  rt.idle
-  let events := (← rt.trace).toList
-  rt.stop
+    let call : Rpc.Call Op := ⟨id, 3000, op⟩
+    events := events ++ [.input (.ask id op), .output (.call call)]
+    let reply : Rpc.Reply Answer := match ← S3.exchange b creds op config with
+      | some a => .answer a
+      | none => .unknown
+    answers := answers ++ [(id, reply)]
+    events := events ++ [.input (.reply id reply), .output (.done id reply)]
   store.stop
-  let answers := events.filterMap fun | .output (.done id a) => some (id, a) | _ => none
   return [
-    ("s3 handler: each call answered, in the order made",
+    ("s3 client: each call answered, in the order made",
       answers.map (fun (_, a) => match a with | .answer a => a.modelled | .unknown => none)
         == [some .missing, some .stored, some (.found (bytes "one")), some .stored,
           some (.found (bytes "two")), some .deleted, some .missing]),
-    ("s3 handler: the run with the fake is one the model of an object store allows",
+    ("s3 client: the run with the fake is one the model of an object store allows",
       world.allows events) ]
 
-/-- How long a call through `S3.handler` to a store that never answers waits, with the call's
+/-- How long a call through `S3.exchange` to a store that never answers waits, with the call's
 deadline and the client's timeout given, and its answer. -/
 def waited (deadline_ms timeout_ms : Nat) : Async (Option (Rpc.Reply Answer) × Nat) := do
   let (server, port) ← Lanes.Testing.serve (fun _ => pure none)
   let b : Bucket := { name := "test", region := "us-east-1",
                       endpoint := { host := "127.0.0.1", port, scheme := .http, addressing := .path } }
-  let answer ← IO.mkRef none
-  let rt ← Cores.Runtime.startWith (callerWithin deadline_ms) {} fun input out => do
-    S3.handler s3Port b creds { timeout_ms } input out
-    if let .done _ a := out then answer.set (some a)
   let start ← IO.monoMsNow
-  rt.input (.ask 0 (.get (key "k")))
-  let _ ← Lanes.Testing.waitFor 6000 do return (← answer.get).isSome
+  let reply : Rpc.Reply Answer := match ← S3.exchange b creds (.get (key "k")) { timeout_ms := min deadline_ms timeout_ms } with
+    | some a => .answer a
+    | none => .unknown
   let took := (← IO.monoMsNow) - start
-  rt.stop
   server.close
-  return (← answer.get, took)
+  return (some reply, took)
 
 /-- A call waits for its deadline or the client's timeout, whichever is shorter. -/
 def deadlines : Async (List (String × Bool)) := do
   let (byDeadline, tookDeadline) ← waited 200 10000
   let (byTimeout, tookTimeout) ← waited 3000 200
   return [
-    ("s3 handler: a call not answered by its deadline is unknown then, not at the client's longer timeout",
+    ("s3 client: a call not answered by its deadline is unknown then, not at the client's longer timeout",
       byDeadline == some .unknown && tookDeadline < 800),
-    ("s3 handler: a client's timeout shorter than the call's deadline holds",
+    ("s3 client: a client's timeout shorter than the call's deadline holds",
       byTimeout == some .unknown && tookTimeout < 800) ]
 
 def live : Async (List (String × Bool)) := do

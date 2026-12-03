@@ -3,7 +3,6 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Tests.Gate
 
 /-!
 The gate's waiting list as a set (`Gate.Pending`), which the server keeps, against the list of
@@ -15,7 +14,19 @@ shows as time, so it is measured, with a wide margin.
 
 namespace Tests.GatePending
 
-open Lanes Lanes.Http Tests.Gate
+open Lanes Lanes.Http
+
+abbrev echoSig : Signature where
+  Id := Unit
+  Msg _ := ReqId
+  In := ReqId
+  Out := ReqId
+
+def bridge : Bridge echoSig where
+  decode id r := if r.path == ["ok"] then .ok id else .error (.text "bad\n" 400)
+  encode id := some (id, .text "ok")
+
+def get (path : List String) : Request := { method := .get, path }
 
 instance : BEq (Gate.Act echoSig) where
   beq

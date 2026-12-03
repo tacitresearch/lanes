@@ -34,126 +34,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 - **Trusted:** what more a reader takes on trust.
 - **Not tested:** the gaps.
 
-### Actors on loops
-
-`Lanes/Web/IO/Actors.lean`, 126 lines
-
-- **Does:** `Http.App.actors` makes each loop's thread a core of "Actors on cores" too: a host
-  whose wake is the loop's pipe.
-- **Trusted:**
-  - *The gate.* Each core is one `Http.Front.World` with its own gate and ids: the gate does what
-    `Gate.Pending` decides, and only an input it admitted, decoded with the bridge's `decode`,
-    enters the system. A response the bridge reads from an output answers the request its id
-    names, once.
-  - An admitted input goes to its actor's core by `Cores.Host.input`, on the thread of the core
-    whose gate admitted it. One for an actor of that core arrives at once, with no bound but the
-    gate's (`Cores.Step.input`, #554); one for another core is posted, and refused at
-    `inbox_max`, its request then answered `503`.
-  - A host's times are the wall clock at the start plus the monotonic clock since; the loop is
-    told them on its monotonic clock.
-  - `onStart` is given `Cores.Shared.offer`, which posts an input from any thread as an input
-    another core posts, and is refused at `inbox_max` and after the stop, which waits for every
-    offer under way.
-  - A response, or a push to a connection that switched protocols, goes to the core whose gate
-    waits for its id, `Cores.coreOf` of the id: on the same core at once, on another through
-    that core's mailbox of answers, which holds `answers_max` and is drained at each turn of its
-    loop. One past that is put in that core's set of lost ids, and the core is woken. At its
-    next turn the core takes its lost ids, then its answers, and gives its gate the answers and
-    then the lost ids (`Place.lost`), so the `101` of a connection posted before its lost push
-    is there first: a connection that switched protocols is broken, its client seeing the
-    connection end without a close frame (1006), and a request is answered `504` at its
-    deadline. The set counts requests' ids too, at most `answers_max`; one more is told to
-    `Cores.Config.onOverflow`, a restart by default.
-  - An output that answers no request goes to `onOutput` on the thread of the core that put it
-    out. Of the boot's outputs, those that answer a request are dropped: none is waiting.
-  - Nothing is recorded, so an actor at rest is let go of ("Actors on cores").
-  - A request `view` names asks `Cores.Shared.tryPeek` for the actors it reads; the response is
-    made on the thread of the core that reads last, before that core steps its actors again, and
-    goes through the asking core's mailbox of answers, from any core. A read is answered `503`
-    when nothing was asked: the cores are stopping, or a core holds `reads.maxPending` reads.
-- **Not tested:** a full set of lost ids; a push lost before its connection's `101` is taken;
-  timers on loops; `onOutput`; a
-  stop while actors are at work.
-
-### Actors on cores
-
-`Lanes/Runtime/IO/Cores.lean`, 628 lines
-
-- **Does:** `Cores.Runtime` runs a system's actors on threads, a core each: every actor on the
-  core `Cores.Plan.home` names, stepped by that core's thread alone, with the timers of its
-  actors on an agenda of the core's.
-- **Trusted:**
-  - It performs the transitions of `Cores.Step` (`Lanes/Runtime/Cores.lean`): the boot by
-    `Sched.Slot.boot` before any core runs, a drain of the whole inbox, a step by
-    `Sched.Slot.take` and `Sched.Slot.put`, each message to another core posted before the core
-    steps again, and a timer rung only while its actor has it pending.
-  - A core asks its own memos (`Lanes.Memo`) for an actor's record and for the core of a
-    message's receiver, so that it calls no closure the cores share on each message. That leaves
-    no shared count touched only while the system's `Signature` and its `Hashable` instance are
-    closed constants, which Lean never counts. A memo's
-    entry is `f`'s value by its type; trusted is only that the step taken is `Sched.Job.runBy`
-    with the actor record its memo gives, and `Sched.Slot.takeWith` its initial state.
-  - A step that sends to another core holds the process's lock shared from its write-back to
-    its last post, and a step that stops holds it alone and drains its core's inbox first, so
-    `Model.Clear` holds when it commits. What that drain pushes between `take` and `put`
-    commutes with both (`Sched.Slot.take_push`, `Sched.Slot.put_push`).
-  - A post that overflows, or a push that puts more than `held_max` items in the mailboxes of a
-    core's actors, is told to `onOverflow`, which by default ends the process with status 75:
-    the spec's restart. A handler that returns, or throws, lets the core go on past the bound,
-    outside `Cores.Step`: it is for tests. A core counts its items as it pushes one, takes one
-    whose work consumes it (`Work.consumes`: a start leaves its message), and as a stop drops
-    what its actor's mailbox held (`Commit.dropped`); the count starts at what the boot left,
-    which is checked against `held_max` as the core starts.
-  - With `record`, a transition's events are appended to one shared log as it commits. The
-    order is a run of the semantics because a core records a step before it posts what the step
-    sent, records an input as it drains it, and records a stop under the lock taken alone.
-  - `idle` reads counts each core publishes, busy at the start of a turn and its counts at the
-    end, twice a millisecond apart; an input is counted before it is posted. It may answer
-    before a timer that rang meanwhile is handled.
-  - `stop` refuses inputs, waits for every `tryInput` under way, and only then lets the cores
-    drain once more and end, so an input taken is in its actor's mailbox.
-  - `Shared.tryPeek` asks every core, each of which answers at the start of its turn, and on its
-    last drain, with the states of the actors named that live there and of its started actors
-    `every` holds of; the last to answer puts the peek together (`Peek.collect`). It is counted in
-    `offering`, so `stop` answers every read asked before it. It asks nothing once a core holds
-    `asks_max` reads, a read given up by its asker included; two asking at once may each find
-    room, so a core holds at most `asks_max` and one more for each other thread that asks.
-  - A read of an actor that has no slot gives its initial state and makes no slot.
-  - Beyond the model: an actor at rest (`Actor.fresh`), with no mail and no timer,
-    leaves its core's table, unless steps are recorded. Its next message starts it from `init`,
-    which recovers to the same state (`Actor.fresh_recover`). A timer entry of an actor let go
-    of is stale and makes no slot.
-  - `startWith` gives each output to a handler with `Shared.offer`; the handler runs on the
-    core's thread until its first wait (`EAsync.toBaseIO`), so an adapter does its work in
-    `background`. An error the handler throws is written to standard error.
-  - `ended` returns once every core's thread has ended, which happens only after `stop`.
-  - The number of cores is the hardware's threads (`System.Platform.Internal`) unless given.
-  - Each step is told the wall clock read at the start plus the monotonic clock since, and a seed
-    from its core's SplitMix64 generator, seeded from `IO.getRandomBytes`.
-- **Not tested:** an overflow; a step that runs long (no watchdog stops it); `stop` racing `tryInput`; `idle`'s timing; a stopping core
-  that waits long for the lock under steady posts (`Std.BaseSharedMutex` may favour readers);
-  an actor that has a slot and is not started, left out of a peek's others.
-
-### The mailbox between cores
-
-`Lanes/Runtime/IO/Mailbox.lean`, 47 lines
-
-- **Does:** `Lanes.Mailbox` keeps a `Mailbox.Box` in a reference that any thread posts to
-  (`send`) and one thread drains (`take`), and calls the wake it was given when `Mailbox.post`
-  says the post owes one.
-- **Trusted:**
-  - A post's decision and its change of the box are one atomic update of the reference, and so
-    is a drain: Lean's reference takes its value out while one thread holds it, and others wait.
-  - The wake a core is given reaches it: a write to a pipe its loop waits for, which the loop
-    reads before it drains (`Tests/Mailbox.lean` checks that protocol with a pipe of one byte).
-    A wake that finds the pipe full is dropped, since a byte already waits.
-  - Each post is shared with the drainer's thread, so Lean counts its references atomically
-    for its life.
-- **Not tested:** a wake that fails for another reason than a full pipe.
-
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1382 lines\
+`Lanes/Web/IO/Cores.lean`, 1407 lines\
 `Lanes/Web/IO/Hub.lean`, 129 lines\
 `Lanes/Web/IO/WebSocket.lean`, 299 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 134 lines\
@@ -163,8 +46,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 - **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  for `Http.Cores.serveRelay` an application whose logic is a handler, for `Http.App.actors` a host
-  of actors. The C binds
+  for `Http.Cores.serveRelay` an application whose logic is a handler, for `Http.App.websocket`
+  and `Http.App.websocketStore` WebSocket connections and `Http.Hub`, and for `Http.App.respond` a
+  pure request handler. The C binds
   non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
   `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
@@ -263,11 +147,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Waiting for a stop signal
 
-`Lanes/Runtime/IO/Signal.lean`, 51 lines
+`Lanes/Runtime/IO/Signal.lean`, 49 lines
 
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
-  `Cores.Runtime.stopOnSignal` then stops the cores, unless they had ended.
 
 ### Writing log lines
 
@@ -915,12 +798,11 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The C
 
-`native/lanes.c`, 217 lines\
-`Lanes/Lib/Crypto/Native.lean`, 82 lines\
-`Lanes/Runtime/IO/Park.lean`, 61 lines
+`native/lanes.c`, 112 lines\
+`Lanes/Lib/Crypto/Native.lean`, 82 lines
 
 - **Does:** The C binds what Lean cannot express or check: OpenSSL's SHA-256, HMAC-SHA-256,
-  `CRYPTO_memcmp`, Argon2id and `RAND_bytes`; and a thread's wait with a timeout (`Lanes.Parker`).
+  `CRYPTO_memcmp`, Argon2id and `RAND_bytes`.
 - **Trusted:**
   - OpenSSL's code for those five. Its generator seeds itself from the operating system and is
     a CSPRNG by its documentation.
@@ -931,15 +813,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
     cannot run it.
   - `CRYPTO_memcmp`, SHA-256 and HMAC-SHA-256 take a time that depends on the lengths of their
     inputs only.
-  - `fsync` waits for the disk on Linux. On macOS it does not empty the drive's own cache.
-  - `writeAt` never creates the file. It writes every byte or returns the error, some bytes
-    perhaps written.
-  - A parker returns once `unpark` has been called since it last returned, or its time is up,
-    or earlier. Asked to spin, it polls for the `unpark` for at most that many microseconds
-    before it sleeps.
   - `randomBytes` never returns fewer bytes than asked. It throws on a request of more than
     `INT_MAX` bytes, or when the generator cannot be seeded.
-- **Not tested:** That an `fsync` reaches the disk. Only a loss of power would show it.
 
 ### The template macro
 
@@ -956,13 +831,8 @@ against their RFCs' vectors and libpq's answers, not proved.
 
 ## Assumptions the runtime makes
 
-- **The cores.** Assumed: their threads take the transitions of `Cores.Step` as the entry
-  "Actors on cores" says. Then every run is a run of the semantics (`Cores.refines`).
-- **Progress.** No statement about time is proved. Assumed: each core's thread runs and wakes,
-  and pushes each timer of its actors when the clock reaches it. A core steps an actor on at
-  most `budget` items before it goes on to the next, and no bound is proved. Liveness theorems
-  are of fair runs (`System.Run.Fair`). That the runtime's runs are fair is assumed. On loops
-  (`Http.Cores.serveRelay`), they are of runs of `Http.Direct.World` in which a core's ticks pass
+- **Progress.** No statement about time is proved. On loops
+  (`Http.Cores.serveRelay`), liveness theorems are of runs of `Http.Direct.World` in which a core's ticks pass
   each deadline that stays armed, the gate is given each result of a call, and each call is
   started and each answer written (`Run.Expires`, `Run.Takes`, `Run.Leaves`). That a core's
   runs are such is assumed. So is that the store answers every call
@@ -971,24 +841,9 @@ against their RFCs' vectors and libpq's answers, not proved.
   the worker's clock, so a job is not attempted twice at once. With instances' clocks apart by
   more than the difference it may be, and the idempotency key makes the second attempt take no
   effect.
-- **The gate.** The theorems are about `served sys`: the gate in front of `sys`, with requests
-  its only inputs and responses its only outputs. They hold of the server as far as the entries
-  "The server on loops" and "Actors on loops" do.
-  - *At most once* (`Http.served_answered_le_arrived`) needs a link from outside to the gate
-    that does not duplicate.
-  - *At least once* (`Http.served_pending_answered`) is proved of fair runs, for a request the
-    gate has admitted, in an environment that does not crash the gate.
-  - An arrival is answered when that link also loses nothing.
-- **Volatile state.** Actor state is lost with the process, and every start is a boot. A
-  handler that throws is not called again for its output.
-- **Environment model.** One process stays within an environment whose links are reliable and
-  ordered (`Sched.Reliable`). Its only crashes are an actor stopping itself and the process
-  restarting. An application's proofs cover a restart only if its environment allows restarts
-  (`EnvModel.mayRestart`). Properties proved under a stronger model do not apply to a running
-  system.
-- **Bounded mail.** The mail between actors is bounded a core at a time: past
-  `Cores.Config.mail_max` messages waiting in one core's inbox, or `held_max` items in its
-  actors' mailboxes, the process restarts by default.
+- **The gate.** The theorems are about `Http.Direct.World` and `Http.Front.World` (the gate in
+  front of the relay, with requests its only inputs and responses its only outputs). They hold of
+  the server as far as the entry "The server on loops" does.
 - **Cryptography.**
   - Tested, not proved: that the references in `Lanes/Lib/Crypto/Sha256.lean`,
     `Lanes/Lib/Crypto/Hmac.lean` and `Lanes/Lib/Crypto/ChaCha20Poly1305.lean`, and
@@ -1019,15 +874,10 @@ against their RFCs' vectors and libpq's answers, not proved.
   of the real service only as far as the service does no more than its model allows. That is
   assumed, and checked against recorded runs (`oracles/README.md`), with these limits:
   - Moto, which the S3 and multipart models are checked against, is a reference, not AWS.
-  - The Anthropic model assumes the API bills no request it answers with a limit (`429`, `529`)
-    or a refusal (another `4xx`), and sends no reply longer than its request's `max_tokens`. It
-    is tested only against a fake.
   - The payment model is tested only against a fake Stripe and runs written by hand.
     stripe-mock reads no idempotency key, runs no payment and sends no webhook, so no run of
     the model is recorded from it. A payment service's idempotency keys expire after 24 hours, and the
     model's do not.
-  - SMTP takes no idempotency key, so the email model gives every send an effect of its own.
-    No run of it is recorded from a real relay.
   - The object store's model assumes read-after-write, as S3 has promised since December 2020
     and MinIO gives.
   - The multipart model assumes that S3 makes the object of exactly the parts a Complete
@@ -1054,13 +904,13 @@ them:
 
 ## Not trusted
 
-Lean checks actor `step` functions and `SysState.step`, the kernel (`Kernel.run1_sound`), the
-model checker (`Check.search_sound`, `Check.system_sound`, `Check.refines_sound`), the
-refinement theory and every theorem in `Lanes/`, `Tests/` and `examples/`.
+Lean checks database transactions and handlers, the model checker (`Check.search_sound`,
+`Check.system_sound`), the refinement theory and every theorem in `Lanes/`, `Tests/` and
+`examples/`.
 
 The checker's theorems hold for states whose `==` is equality, or a driver state whose `==` is
 an equivalence with a matching hash that the driver respects, and for properties that do not
-tell merged worlds apart. The refinement theorems hold under a monitored driver.
+tell merged worlds apart.
 
 No `sorry`, `axiom`, `unsafe` or `@[implemented_by]` appears in them. `@[extern]` appears only
 in the files of the entries "The C", "TLS" and "The signature check".

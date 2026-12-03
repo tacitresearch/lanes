@@ -3,7 +3,6 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Tests.Fixtures.BankWeb
 
 /-! Tests of HTML templates, rendering and HTTP request decoding. -/
 
@@ -86,27 +85,6 @@ def tests : List (String × Bool) :=
       Http.dispatch handlers { method := .get, path := ["accounts", "3"] } == some "account 3"
         && Http.dispatch handlers { method := .get, path := [] } == some "home"
         && Http.dispatch handlers { method := .post, path := [] } == none),
-    ("bank web: every request the page can make is decoded to the message it means",
-      let get (path : List String) : Http.Request := { method := .get, path }
-      let form : Http.Request :=
-        { method := .post, path := ["transfer"], body := "src=0&dst=1&amount=10".toUTF8 }
-      open Tests.Fixtures.BankWeb Tests.Fixtures.Bank in
-      (match bridge.decode 7 (get ["accounts", "2"]) with
-        | .ok (.balance 7 account) => account == 2
-        | _ => false)
-      && (match bridge.decode 8 form with
-        | .ok (.transfer t) => t.req == 8 && t.src == 0 && t.dst == 1 && t.amount == 10
-        | _ => false)
-      && (match bridge.decode 9 (get ["accounts", "3"]) with
-        | .error response => response.status == 404
-        | _ => false)
-      && (match bridge.decode 9 (get []) with
-        | .error response => response.status == 200
-        | _ => false)),
-    ("bank web: the page asks for balances and posts transfers at its own routes",
-      let page := Tests.Fixtures.BankWeb.Page.render
-      page.contains "hx-get=\"/accounts/2\" hx-trigger=\"load, transferred from:body\""
-        && page.contains "<form hx-post=\"/transfer\" hx-target=\"#result\">"),
     ("route: a link is matched by its own route and by no other",
       let account : Http.Route Nat := .get ("accounts" /> .nat)
       let transfer : Http.Route Unit := .post (.seg "transfer")

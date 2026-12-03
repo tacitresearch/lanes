@@ -5,7 +5,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Lanes
 import Lanes.Web.Http.WebSocketSession
 import Tests.Live
-import Tests.Gate
 import Tests.Tls
 import Tests.WebSocket
 
@@ -204,7 +203,7 @@ def closeNotify (dir : System.FilePath) (trust : Tls.Trust) : Async (List (Strin
 /-! ### The tests -/
 
 def echoServer (tls : TlsConfig) (idle_ms : Nat := 10000) : Async Running :=
-  Http.serve (.actors (Lanes.Server.system Tests.Gate.echo) Tests.Gate.bridge)
+  Http.serve (.respond fun r => if r.path == ["bad"] then .text "bad" 400 else .text "ok")
       { port := 0, tls := some tls, idle_ms, maxBodyBytes := 16 }
 
 /-- Requests, keep-alive, ALPN, the limits and the gate, and what is not TLS. -/

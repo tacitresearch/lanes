@@ -4,15 +4,14 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Runtime.IO.Cores
+public import Std.Async
 
 /-!
 SIGTERM and SIGINT, through `Std.Async`'s signal waiters: what a supervisor (systemd,
 Kubernetes, a shell's Ctrl-C) sends a process it wants to stop. Caught, they start a stop that
 loses nothing taken; once the first has come, the waiters are let go, so a second ends the
 process at once, as the first would have without them. SIGKILL and a loss of power cannot be
-caught: they are the semantics' restart, which every proof under `EnvModel.mayRestart`
-already covers.
+caught.
 -/
 
 @[expose] public section
@@ -41,11 +40,10 @@ def awaitStopSignal {α : Type} (ended : Async α) (caught : IO Unit := pure ())
   | some (.error e) => throw e
   | none => throw (IO.userError "lanes: the wait for a signal was dropped")
 
-/-- Run until SIGTERM or SIGINT, then `stop` the cores: they take no more inputs, and every input
-they took is in its actor's mailbox before it returns. Returns then, so a `main` that ends here
-exits with status 0. -/
-def Cores.Runtime.stopOnSignal {σ : Signature} {sys : System σ} [Hashable σ.Id]
-    (rt : Cores.Runtime sys) (caught : IO Unit := pure ()) : Async Unit := do
-  if (← awaitStopSignal rt.ended caught).isNone then rt.stop
+/-- Run `x` to completion, blocking the calling thread until it finishes. -/
+def block {α : Type} (x : Async α) : IO α := do
+  match ← IO.wait (← x.toBaseIO) with
+  | .ok a => return a
+  | .error e => throw e
 
 end Lanes

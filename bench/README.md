@@ -20,8 +20,7 @@ through the workflow.
 - `std`: `Std.Http.Server` with its default configuration, which closes a connection after 100
   requests (`StdHello.lean`).
 - `std-unlimited`: `std` with no limit of requests per connection.
-- `lanes`: `Lanes.Http.App.actors` with one actor (`Server.system`) that answers each
-  request, on one loop (`LanesHello.lean`).
+- `lanes`: `Lanes.Http.App.respond` answering each request with `hello\n`, on one loop (`LanesHello.lean`).
 - `lanes-handler`: `Http.App.store` on `Postgres.Database` with a handler whose transaction has no operation
   (`LanesDb.lean`). It is the path of the database servers with nothing sent to PostgreSQL, on
   loops (`Http.Cores.serveRelay`), `CORES` of them.
@@ -40,12 +39,7 @@ through the workflow.
     256 connections.
   - 32 threads cost 420 µs of CPU and 48 context switches a request at 16 connections: idle
     threads contend for the queue. 1 thread costs 50 µs and 2.5 switches.
-- `lanes-par`: `lanes` on `CORES` loops. It has one actor, so it measures what spreading
-  connections over loops costs when every request crosses to one core.
-- `lanes-many`: `K` (64) counters, request `n` to counter `n % K` (`LanesMany.lean`), on one loop.
-- `lanes-many-par`: `lanes-many` on `CORES` loops.
-- `lanes-heavy`: `lanes-many` with `SPIN` (20,000) rounds of hashing in each step, about 20 µs.
-- `lanes-heavy-par`: `lanes-heavy` on `CORES` loops.
+- `lanes-par`: `lanes` on `CORES` loops.
 
 The database servers answer each request with one transaction on PostgreSQL at `SERIALIZABLE`.
 `run.sh` runs them when they are named, and starts a PostgreSQL for them.
@@ -210,77 +204,6 @@ other CPU, fails if it does not within `idle-wait-minutes`, and fails at the end
 disturbed; the report is uploaded either way. Two runs of the benchmark never overlap (one
 concurrency group). A machine launched for the run (`LANES_AWS_INSTANCE_TYPE`) has no other
 jobs. On `ubuntu-latest` (4 vCPUs) the workflow runs, but its numbers are no results.
-
-## Mixed step costs
-
-`bench/mixed.sh` runs `benchMixed` (`Mixed.lean`), the runtime without IO.
-
-- 64 clients each keep one request outstanding to one of 64 counters, closed loop.
-- Each step costs what the workload draws: all 2 µs; 1 in 50 at 500 µs; 1 in 5 at 50 µs; all
-  50 µs.
-- It compares the runtime on one core (`serial`) with it on `WORKERS` cores (`cores`), and two
-  prototypes with no runtime around them as bounds, taking turns, `RUNS` times.
-- It prints the median p50, p99, p99 of the cheap steps and answers a second, each with its
-  spread, and writes `results/<date>-<commit>-mixed.md`.
-
-```bash
-cd bench && RUNS=5 REQUESTS=32000 CPUS=0-3 WORKERS=4 ./mixed.sh
-```
-
-No run of it is recorded here. The warm runner is the machine to quote.
-
-## Messages between cores
-
-`benchCores` (`CoresRing.lean`) runs `Cores.Runtime` without IO.
-
-- `ring 1000 1000 1000 C [spin_us]`: 1,000 actors in a ring on `C` cores, actor `i` on core
-  `i * C / 1000`, 1,000 tokens passed 1,000 hops each. It prints the time per message.
-- `pingpong 100000 [spin_us]`: two actors on two cores pass one token back and forth.
-- `idle 3000 2 [spin_us] [gap_ms]`: two cores for 3 s, given a token every `gap_ms`, or none for
-  `0`. It prints the CPU time the process spent, read from `/proc/self/stat` in ticks of 10 ms
-  (Linux's usual `CLK_TCK` of 100).
-
-```bash
-cd bench && lake build benchCores
-for c in 1 2 4; do taskset -c 0-$((c-1)) .lake/build/bin/benchCores ring 1000 1000 1000 $c; done
-taskset -c 0-1 .lake/build/bin/benchCores pingpong 100000 20
-.lake/build/bin/benchCores idle 3000 2 20 1
-```
-
-### A core's thread touches no object the cores share on each message
-
-The numbers below are from a 4-vCPU cloud container, medians of three to five runs, the runs
-spreading by up to 30%. They show the shape, not results to quote.
-
-| ring, 1,000 actors | 1 core | 2 cores | 4 cores |
-| --- | ---: | ---: | ---: |
-| before | 690 ns | 1,760 ns | 2,050 ns |
-| after | 470 ns | 230 ns | 190 ns |
-
-- Before, every message called the placement closure about seven times and the system's actor
-  closure twice. Those closures are reached by every core, so each call counted a reference
-  atomically on one cache line that moved between cores, and four cores ran 3 times slower than
-  one.
-- Each core now keeps a memo of 1,024 buckets of actor records and of homes (`Lanes.Memo`),
-  made on its own thread, and its loops are recursive functions with the host borrowed, which
-  capture no shared object in a closure.
-- This holds while the `Signature`, the `Hashable` instance of its ids and what an actor record
-  captures are closed constants, as in the bench. One built at run time is counted on each
-  message again.
-- A core with more actors than buckets, or with ids whose hashes collide, misses its memo and
-  calls the shared closures as before.
-
-### Spinning 20 µs before sleeping cuts a message to an idle core from 19 µs to 3.5 µs
-
-| `spin_us` | 0 | 5 | 20 | 50 | 100 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| ping-pong, a message | 19.1 µs | 7 to 17 µs | 3.6 µs | 3.9 µs | 3.4 µs |
-| CPU, idle 3 s | 0 ms | 0 ms | 0 ms | 0 ms | |
-| CPU, a token a millisecond for 3 s | 280 ms | 310 ms | 490 ms | 650 ms | |
-
-- A core spins only after a turn, so cores with no work cost nothing.
-- A core woken often for little work spends up to `spin_us` a wake: 20 µs costs 7% of a core at
-  a thousand wakes a second. `Cores.Config.spin_us` is 20 by default, and `0` turns it off.
 
 ## Results
 
@@ -672,8 +595,7 @@ server on 2 cores. Its date and commit were not recorded, so only runs side by s
 
 1. **A thread waiting on a task wakes whenever any task ends.** The task manager ends each task
    with `notify_all` on one condition (`task_manager::resolve_core`), on which every thread in
-   `IO.wait`, `Task.get` or `Async.block` sleeps. Lanes' waiting threads park on a condition of
-   their own (`Lanes/Runtime/IO/Park.lean`, `Lanes.block` for a `main`). `tcp` against
+   `IO.wait`, `Task.get` or `Async.block` sleeps. `tcp` against
    `tcp-park` measures it alone: 97 against 75 µs a request at one connection, and 2.9 against
    1.7 context switches at 16.
 2. **A libuv call from a worker is a handshake with the loop thread** (`event_loop::lock`). The

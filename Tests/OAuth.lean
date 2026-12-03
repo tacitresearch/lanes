@@ -612,13 +612,11 @@ open Lanes.Testing
 open Lanes.Testing.OAuth (Fake Token User)
 
 /-- Answers what the sign-in let in: the identity it verified, and whether a query came with it. -/
-def appBridge : Bridge Tests.Gate.echoSig where
-  decode _ r :=
-    match identity? r with
-    | some id => .error (.text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
-        name={(id.name.map (·.val)).getD "-"} query={r.query.length}")
-    | none => .error (.text "who?" 401)
-  encode id := some (id, .text "ok")
+def appHandle (r : Request) : Response :=
+  match identity? r with
+  | some id => .text s!"{id.issuer} {id.subject} {id.email} {id.emailVerified} \
+      name={(id.name.map (·.val)).getD "-"} query={r.query.length}"
+  | none => .text "who?" 401
 
 def origin : String := "http://app.example"
 
@@ -660,7 +658,7 @@ def live : Async (List (String × Bool)) := do
             p.client origin "bare")]
         ++ (discovered.map fun d => (d.provider "found", p.client origin "found")).toList
       secure := false, http := { timeout_ms := 5000 } }
-    let app ← Http.serve (.actors (Server.system Tests.Web.mute) appBridge)
+    let app ← Http.serve (.respond appHandle)
         { port := 0, arrive := some signIn.arrive }
     let some appPort := app.port | return [("oauth: the application listens", false)]
     try
@@ -696,7 +694,7 @@ def live : Async (List (String × Bool)) := do
       let lateIn ← SignIn.start {
         providers := [({ p.userApi "late" with token := p.at "slow/api/token" }, p.client origin "late")]
         settings := { ttl_ms := 2000 }, secure := false, http := { timeout_ms := 5000 } }
-      let lateApp ← Http.serve (.actors (Server.system Tests.Web.mute) appBridge)
+      let lateApp ← Http.serve (.respond appHandle)
           { port := 0, arrive := some lateIn.arrive }
       let late ← Testing.OAuth.signIn (← Browser.new (lateApp.port.getD 0) origin) p "late"
         { subject := "42", login := "octo" }
@@ -705,14 +703,14 @@ def live : Async (List (String × Bool)) := do
         [({ p.oidc "id" with token := "ftp://id.example/token" }, p.client origin "id")] }).toBaseIO
       let secureIn ← SignIn.start {
         providers := [(p.oidc "id", p.client origin "id")], http := { timeout_ms := 5000 } }
-      let secureApp ← Http.serve (.actors (Server.system Tests.Web.mute) appBridge)
+      let secureApp ← Http.serve (.respond appHandle)
           { port := 0, arrive := some secureIn.arrive }
       let secureB ← Browser.new (secureApp.port.getD 0) origin (secure := true)
       let secureGood ← Testing.OAuth.signIn secureB p "id" user
       let secureTicket ← secureB.cookie "__Host-lanes-sign-in"
       let plainTicket ← secureB.cookie "lanes-sign-in"
       secureApp.stop
-      let narrowApp ← Http.serve (.actors (Server.system Tests.Web.mute) appBridge)
+      let narrowApp ← Http.serve (.respond appHandle)
           { port := 0, arrive := some signIn.arrive,
             arrives := fun r => r.path.take 1 == ["sign-in"],
             streams := some fun r => r.path == ["stream"] }

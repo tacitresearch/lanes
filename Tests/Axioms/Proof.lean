@@ -14,20 +14,6 @@ import Lanes.Semantics
 /-- info: 'Lanes.SysState.Equiv.step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.SysState.Equiv.step
 
--- Lanes.Proof.Ghost
-/-- info: 'Lanes.SysState.erase_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.SysState.erase_step
-
-/-- info: 'Lanes.System.Invariant.of_ghost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.System.Invariant.of_ghost
-
-/-- info: 'Lanes.System.Invariant.to_ghost' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.System.Invariant.to_ghost
-
--- Lanes.Proof.HashMap
-/-- info: 'Lanes.DHashMap.insert_insert_of_contains' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.DHashMap.insert_insert_of_contains
-
 -- Lanes.Proof.JoinSound
 /-- info: 'Lanes.SysState.exists_block' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.SysState.exists_block
@@ -87,14 +73,6 @@ import Lanes.Semantics
 /-- info: 'Lanes.System.invariant_of_inductive' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.System.invariant_of_inductive
 
--- Lanes.Proof.Loses
-/-- info: 'Lanes.SysState.Loses.settle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.SysState.Loses.settle
-
--- Lanes.Proof.Lossy
-/-- info: 'Lanes.System.Reachable.lossy' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.System.Reachable.lossy
-
 -- Lanes.Proof.MapIOSound
 /-- info: 'Lanes.SysState.run_filterMapIO' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.SysState.run_filterMapIO
@@ -120,10 +98,6 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.System.Monotone.timers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.System.Monotone.timers
-
--- Lanes.Proof.Past
-/-- info: 'Lanes.SysState.mem_seen_grow_of_mem' depends on axioms: [propext, Classical.choice] -/
-#guard_msgs in #print axioms Lanes.SysState.mem_seen_grow_of_mem
 
 -- Lanes.Proof.Outputs
 /-- info: 'Lanes.System.Emits.outputs' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -21,8 +21,8 @@ namespace Tests.Todo
 
 open Lanes Tests.Fixtures.Todo
 
-instance : sig.Inspect := by instance_by_cases
-instance (cfg : Tests.Fixtures.Todo.Config) : (system cfg).Inspect := by instance_by_cases
+instance : sig.Inspect := {}
+instance (cfg : Tests.Fixtures.Todo.Config) : (system cfg).Inspect := {}
 
 /-- The user: the requests still to send, and what the system answered. -/
 structure User where

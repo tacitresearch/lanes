@@ -16,7 +16,7 @@ call under the request's own id, and answers with what the store answered: the a
 that committed, that a call failed, or that its result is not known. `relay` is all it does. `Relay.port Q A` tells the store which outputs are calls and which inputs answer them.
 
 The actor keeps nothing, so a restart forgets nothing. Theorems: `Lanes/Db/RelaySound.lean`,
-and of the relay behind the gate `Lanes/Semantics/Relay.lean`.
+and of the direct path behind the gate `Lanes/Web/Http/DirectSound.lean`.
 -/
 
 @[expose] public section
