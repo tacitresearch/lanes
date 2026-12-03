@@ -3,6 +3,7 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes.Semantics
+import Lanes.Web.JobsJson
 
 /-! The axiom gate (rule 5.5, see `Tests/Axioms.lean`) for the theorems of `Lanes/Db/`. -/
 
@@ -450,3 +451,35 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Db.Worker.slots_held' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.slots_held
+
+-- Lanes.Db.ReadOnlySound & Wp (Phase 4b)
+/-- info: 'Lanes.Db.Query.txn_count' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Query.txn_count
+
+/-- info: 'Lanes.Db.Query.txn_scanCols' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.Query.txn_scanCols
+
+/-- info: 'Lanes.Db.QueryOf.txn_count' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.QueryOf.txn_count
+
+/-- info: 'Lanes.Db.QueryOf.txn_scanCols' does not depend on any axioms -/
+#guard_msgs in #print axioms Lanes.Db.QueryOf.txn_scanCols
+
+/-- info: 'Lanes.Db.Txn.wp_getForUpdate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.wp_getForUpdate
+
+/-- info: 'Lanes.Db.Txn.wp_count' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.wp_count
+
+/-- info: 'Lanes.Db.Txn.wp_scanCols' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Db.Txn.wp_scanCols
+
+-- Lanes.Web.JobsJson
+/-- info: 'Lanes.Json.depth_le_compress_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Json.depth_le_compress_length
+
+/-- info: 'Lanes.Json.digits_le_compress_length' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Json.digits_le_compress_length
+
+/-- info: 'Lanes.Json.normalize_mkObj_of_normalized' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Json.normalize_mkObj_of_normalized

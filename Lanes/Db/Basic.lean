@@ -145,6 +145,9 @@ def admits (r : Row) : Bool :=
 /-- Whether the column at position `n` is there and never `NULL`. -/
 def required (n : Nat) : Bool := t.columns[n]?.any (!·.nullable)
 
+/-- The cells a scan or a key read may name: the key's and every index's columns. -/
+def named (n : Nat) : Bool := n < t.key || t.indexes.any (·.columns.contains n)
+
 def valid : Bool :=
   identifier t.name && t.columns.all (identifier ·.name)
     && (t.columns.map (·.name)).eraseDups.length == t.columns.length

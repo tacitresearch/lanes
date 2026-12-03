@@ -139,6 +139,7 @@ every module a row names exists, and so does every path it cites.
 | `Lanes/Web/Http/Upgrade.lean` | | The interface of a protocol a connection switches to, not a format |
 | `Lanes/Web/Http/Waiting.lean` | | Request ids, not a format |
 | `Lanes/Web/Store.lean` | | An interface, not a format |
+| `Lanes/Web/JobsJson.lean` | | JSON job payload wrapper proved round-trip via `Json.parse_compress` (`Lanes/Lib/Encoding/Json/ParserSound.lean`), not a wire format of its own |
 | `Lanes/Web/Http/Hub.lean` | | Bounded pub/sub topic membership, not a format: bounds and membership consistency proved (`Lanes/Web/Http/HubSound.lean`) |
 | `Lanes/Web/Http/WebSocket.lean` | `oracles/websockets` | Its frames proved to read back (`WebSocket.decode_encode`); RFC 6455's examples (`Tests/Oracle/WebSocket.lean`). Known: websockets' Sans-I/O layer leaves a text's UTF-8 to the layer above, fails a close inside a fragmented message, and counts a control frame against a fragmented message's limit |
 | `Lanes/Web/Http/WebSocketHandler.lean` | | Actor-free WebSocket handler interface and JSON hub bridge envelope, not a format of its own; its frames are `WebSocket`'s and JSON is `Json`'s |

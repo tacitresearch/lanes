@@ -248,21 +248,27 @@ def readMigrations (dir : System.FilePath) : IO (List (String × String)) := do
   files.mapM fun e => return (e.fileName, ← IO.FS.readFile e.path)
 
 /-- How the tables of the session's current schema differ from `schema`
-(`Postgres.Sql.catalogDiff`); empty when they agree. -/
+(`Postgres.Sql.catalogDiff`), including declared secondary and unique indexes; empty when they
+agree. -/
 def checkSchema (s : Session) (schema : Schema) : Async (List String) := do
   let a ← s.exec (.statement Sql.columnsQuery)
   let b ← s.exec (.statement Sql.keysQuery)
-  match Sql.rowsOf a, Sql.rowsOf b with
-  | some columns, some keys => return Sql.catalogDiff schema columns.rows keys.rows
-  | some _, none | none, some _ | none, none => return [s!"the catalog: {repr a}, {repr b}"]
+  let c ← s.exec (.statement Sql.indexesQuery)
+  let some columns := Sql.rowsOf a | return [s!"the catalog columns: {repr a}"]
+  let some keys := Sql.rowsOf b | return [s!"the catalog keys: {repr b}"]
+  let some indexes := Sql.rowsOf c | return [s!"the catalog indexes: {repr c}"]
+  return Sql.catalogDiff schema columns.rows keys.rows (some indexes.rows)
 
-/-- How the tables `schema` names differ from the database's (`Postgres.Sql.tablesDiff`). -/
+/-- How the tables `schema` names differ from the database's (`Postgres.Sql.tablesDiff`),
+including declared secondary and unique indexes. -/
 def checkTables (s : Session) (schema : Schema) : Async (List String) := do
   let a ← s.exec (.statement Sql.columnsQuery)
   let b ← s.exec (.statement Sql.keysQuery)
-  match Sql.rowsOf a, Sql.rowsOf b with
-  | some columns, some keys => return Sql.tablesDiff schema columns.rows keys.rows
-  | some _, none | none, some _ | none, none => return [s!"the catalog: {repr a}, {repr b}"]
+  let c ← s.exec (.statement Sql.indexesQuery)
+  let some columns := Sql.rowsOf a | return [s!"the catalog columns: {repr a}"]
+  let some keys := Sql.rowsOf b | return [s!"the catalog keys: {repr b}"]
+  let some indexes := Sql.rowsOf c | return [s!"the catalog indexes: {repr c}"]
+  return Sql.tablesDiff schema columns.rows keys.rows (some indexes.rows)
 
 def checkSequences (s : Session) (sequences : List Sql.Sequence) : Async (List String) := do
   if sequences.isEmpty then return []

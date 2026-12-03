@@ -129,6 +129,48 @@ theorem int64_colon (i : Int64) : ∀ c ∈ (int64.encode i).toList, c ≠ ':' :
     · simp at hc; subst hc; decide
     · exact nat_colon _ c hc
 
+def bool : Payload Bool where
+  encode b := if b then "1" else "0"
+  decode
+    | "1" => some true
+    | "0" => some false
+    | _ => none
+  decode_encode b := by cases b <;> rfl
+
+theorem bool_colon (b : Bool) : ∀ c ∈ (bool.encode b).toList, c ≠ ':' := by
+  cases b <;> decide
+
+def nat : Payload Nat where
+  encode n := toString n
+  decode s := s.toNat?
+  decode_encode n := by simp [Nat.toNat?_repr]
+
+def option {A : Type} (p : Payload A) : Payload (Option A) where
+  encode
+    | none => "0"
+    | some a => "1:" ++ p.encode a
+  decode s :=
+    match s.toList with
+    | ['0'] => some none
+    | '1' :: ':' :: rest => (p.decode (String.ofList rest)).map some
+    | _ => none
+  decode_encode
+    | none => rfl
+    | some a => by simp [String.toList_append, String.ofList_toList, p.decode_encode]
+
+def sum {A B : Type} (p : Payload A) (q : Payload B) : Payload (A ⊕ B) where
+  encode
+    | .inl a => "L:" ++ p.encode a
+    | .inr b => "R:" ++ q.encode b
+  decode s :=
+    match s.toList with
+    | 'L' :: ':' :: rest => (p.decode (String.ofList rest)).map .inl
+    | 'R' :: ':' :: rest => (q.decode (String.ofList rest)).map .inr
+    | _ => none
+  decode_encode
+    | .inl a => by simp [String.toList_append, String.ofList_toList, p.decode_encode]
+    | .inr b => by simp [String.toList_append, String.ofList_toList, q.decode_encode]
+
 end Payload
 
 structure Job (W : Type) where
@@ -484,5 +526,11 @@ def besideQueries {Q A R B : Type} {app : Handler Q A} (queries : Queries app)
     ⟨.inl <$> r.val, fun c => by rw [Query.txn_map, ← r.property c]; rfl⟩
   | .inr r => (workerQueries r).map fun x =>
     ⟨.inr <$> x.val, fun _ => by rw [Query.txn_map, ← x.property]; rfl⟩
+
+/-- The kind label for a worker request, for metrics. -/
+def Req.kind : Req → String
+  | .due .. => "jobs.due"
+  | .claim .. => "jobs.claim"
+  | .finish .. => "jobs.finish"
 
 end Lanes.Db.Jobs

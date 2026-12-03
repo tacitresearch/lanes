@@ -86,7 +86,13 @@ def interp {α : Type} {m : Type → Type} [Monad m] [MonadExceptOf String m]
 
 def get (t : Table) (key : Row) : Txn (Option Row) := .op (.get t key) .pure
 
+def getForUpdate (t : Table) (key : Row) : Txn (Option Row) := .op (.getForUpdate t key) .pure
+
 def scan (s : Scan) : Txn (List Row) := .op (.scan s) .pure
+
+def count (s : Scan) : Txn Nat := .op (.count s) .pure
+
+def scanCols (s : Scan) (cols : List Nat) : Txn (List Row) := .op (.scanCols s cols) .pure
 
 def insert (t : Table) (row : Row) : Txn Bool := .op (.insert t row) .pure
 
@@ -148,8 +154,19 @@ def get (key : Row) : Txn (Option α) := do
   | some r => some <$> t.decode r
   | none => Pure.pure none
 
+def getForUpdate (key : Row) : Txn (Option α) := do
+  match ← Txn.getForUpdate t.table key with
+  | some r => some <$> t.decode r
+  | none => Pure.pure none
+
 def scan (s : Scan) : Txn (List α) := do
   (← Txn.scan { s with table := t.table }).mapM t.decode
+
+def count (s : Scan) : Txn Nat :=
+  Txn.count { s with table := t.table }
+
+def scanCols (s : Scan) (cols : List Nat) : Txn (List Row) :=
+  Txn.scanCols { s with table := t.table } cols
 
 def lookup (i : Index) (vals : Row) (limit : Nat) : Txn (List α) := do
   (← Txn.lookup t.table i vals limit).mapM t.decode

@@ -108,8 +108,8 @@ end Node
 /-- Whether the answer of a read may depend on a row of a table. -/
 def sees (o : Op) (table : String) (r : Row) : Bool :=
   o.table.name == table && match o with
-    | .get t k => t.hasKey k r
-    | .scan s => s.matches r
+    | .get t k | .getForUpdate t k => t.hasKey k r
+    | .scan s | .count s | .scanCols s _ => s.matches r
     | .insert .. | .update .. | .upsert .. | .delete .. => true
 
 /-- The cells, with the first undecided one that `p` takes decided each way. -/
@@ -258,19 +258,37 @@ def showDb (tables : List Group) (db : Db) (other : Db := db) : List String :=
     (if (other.rows g.table.name).contains r then "" else "* ") ++ s!"{g.table.name} {showRow g.table r}"
 
 def showAnswer : (o : Op) → o.Ret → String
-  | .get t _, r => match r with
+  | .get t _, r | .getForUpdate t _, r => match r with
     | some r => showRow t r
     | none => "none"
   | .scan s, rows => toString (rows.map (showRow s.table))
+  | .count _, n => toString (show Nat from n)
+  | .scanCols _ _, rows => toString (rows.map fun r => toString (r.map showValue))
   | .insert .., b | .update .., b | .upsert .., b | .delete .., b => showValue (.bool b)
+
+def showCond (s : Scan) : Nat × Cond → String
+  | (n, c) =>
+    let col := (s.table.columns[n]?.map (·.name)).getD ""
+    match c with
+    | .eq v => s!"{col} = {showValue v}"
+    | .gt v => s!"{col} > {showValue v}"
+    | .ge v => s!"{col} ≥ {showValue v}"
+    | .lt v => s!"{col} < {showValue v}"
+    | .le v => s!"{col} ≤ {showValue v}"
+    | .mem vs => s!"{col} in [{", ".intercalate (vs.map showValue)}]"
 
 def showOp : Op → String
   | .get t k => s!"get {showKey t k}"
+  | .getForUpdate t k => s!"getForUpdate {showKey t k}"
   | .scan s =>
-    let conds := s.conds.map fun (n, c) =>
-      let sign := match c with | .eq _ => "=" | .gt _ => ">" | .ge _ => "≥" | .lt _ => "<" | .le _ => "≤"
-      s!"{(s.table.columns[n]?.map (·.name)).getD ""} {sign} {showValue c.value}"
+    let conds := s.conds.map (showCond s)
     s!"scan {s.table.name} where {" and ".intercalate conds}, at most {s.limit}"
+  | .count s =>
+    let conds := s.conds.map (showCond s)
+    s!"count {s.table.name} where {" and ".intercalate conds}"
+  | .scanCols s cols =>
+    let conds := s.conds.map (showCond s)
+    s!"scanCols {s.table.name} {cols} where {" and ".intercalate conds}, at most {s.limit}"
   | .insert t r => s!"insert {t.name} {showRow t r}"
   | .update t r => s!"update {t.name} {showRow t r}"
   | .upsert t r => s!"upsert {t.name} {showRow t r}"
@@ -323,8 +341,9 @@ where
 when `keys`. -/
 def namedBy (keys : Bool) (o : Op) : List (String × Nat × Value) :=
   match o with
-  | .get t k | .delete t k => k.zipIdx.map fun (v, i) => (t.name, i, v)
-  | .scan s => s.conds.map fun (i, c) => (s.table.name, i, c.value)
+  | .get t k | .getForUpdate t k | .delete t k => k.zipIdx.map fun (v, i) => (t.name, i, v)
+  | .scan s | .count s | .scanCols s _ =>
+    s.conds.flatMap fun (i, c) => c.values.map fun v => (s.table.name, i, v)
   | .insert t r | .update t r | .upsert t r =>
     ((r.zipIdx.filter fun (_, i) => !keys || i < t.key)).map fun (v, i) => (t.name, i, v)
 

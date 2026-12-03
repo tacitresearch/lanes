@@ -116,6 +116,10 @@ def decode (c : Db.Column) : Option String → Option Value
 def decodeRow (t : Table) (r : List (Option String)) : Option Row :=
   if r.length = t.columns.length then (t.columns.zip r).mapM fun (c, v) => decode c v else none
 
+def decodeCols (t : Table) (cols : List Nat) (r : List (Option String)) : Option Row :=
+  if r.length = cols.length then (cols.zip r).mapM fun (n, v) => t.columns[n]?.bind (decode · v)
+  else none
+
 /-! ## Statements -/
 
 /-- A statement being written: its parameters so far. -/
@@ -140,10 +144,15 @@ def eqs (t : Table) (pre : String) (cols : List Nat) (vals : Row) : Build String
 def keyCols (t : Table) : List Nat := List.range t.key
 
 def condSql (t : Table) : Nat × Cond → Build String
+  | (n, .mem vs) => do
+    if vs.isEmpty then return "FALSE"
+    let ps ← vs.mapM (arg (colTy t n))
+    return s!"{colName t n} IN ({", ".intercalate ps})"
   | (n, c) => do
-    let op := match c with
-      | .eq _ => "=" | .gt _ => ">" | .ge _ => ">=" | .lt _ => "<" | .le _ => "<="
-    return s!"{colName t n} {op} {← arg (colTy t n) c.value}"
+    let (op, v) := match c with
+      | .eq v => ("=", v) | .gt v => (">", v) | .ge v => (">=", v)
+      | .lt v => ("<", v) | .le v => ("<=", v) | .mem _ => ("=", .null)
+    return s!"{colName t n} {op} {← arg (colTy t n) v}"
 
 def whereClause (parts : List String) : String :=
   if parts.isEmpty then "" else " WHERE " ++ " AND ".intercalate parts
@@ -171,18 +180,29 @@ def keepsOrNoClash (t : Table) (row : Row) : Build (List String) :=
 def selectSql (t : Table) (conds : List String) (suffix : String) : String :=
   s!"SELECT {columnList t} FROM {quote t.name}{whereClause conds}{suffix}"
 
-def scanSql (s : Scan) : Build String := do
-  let conds ← s.conds.mapM (condSql s.table)
+def scanOrderSql (s : Scan) : String :=
   let dir := match s.order with | .asc => "ASC" | .desc => "DESC"
   let order := (s.columns ++ keyCols s.table).map fun n => s!"{colName s.table n} {dir}"
-  return selectSql s.table conds s!" ORDER BY {", ".intercalate order} LIMIT {s.limit}"
+  s!" ORDER BY {", ".intercalate order} LIMIT {s.limit}"
+
+def scanSql (s : Scan) : Build String := do
+  let conds ← s.conds.mapM (condSql s.table)
+  return selectSql s.table conds (scanOrderSql s)
 
 def values (t : Table) (row : Row) : Build (List String) :=
   (t.columns.zip row).mapM fun (c, v) => arg c.ty v
 
 def opSql : Op → Build String
   | .get t k => do return selectSql t [← eqs t "" (keyCols t) k] ""
+  | .getForUpdate t k => do return selectSql t [← eqs t "" (keyCols t) k] " FOR UPDATE"
   | .scan s => scanSql s
+  | .count s => do
+    let conds ← s.conds.mapM (condSql s.table)
+    return s!"SELECT COUNT(*)::text FROM {quote s.table.name}{whereClause conds}"
+  | .scanCols s cols => do
+    let conds ← s.conds.mapM (condSql s.table)
+    let proj := ", ".intercalate (cols.map (colName s.table))
+    return s!"SELECT {proj} FROM {quote s.table.name}{whereClause conds}{scanOrderSql s}"
   | .insert t r => do
     let vals ← values t r
     let free := s!"NOT EXISTS (SELECT 1 FROM {quote t.name} WHERE {← eqs t "" (keyCols t) (t.keyOf r)})"
@@ -207,7 +227,7 @@ def opSql : Op → Build String
 /-- The statement a valid operation is sent as. -/
 def statement (o : Op) : Statement :=
   let (sql, params) := (opSql o).run []
-  { sql, params, prepare := true }
+  { sql, params, prepare := !o.hasMem }
 
 /-- A table's `CREATE TABLE`, then a `CREATE INDEX` for each of its indexes. -/
 def create (t : Table) : List Statement :=
@@ -227,6 +247,10 @@ def columnsQuery : Statement :=
 /-- The primary keys' columns, in order. -/
 def keysQuery : Statement :=
   { sql := "SELECT tc.table_name::text, kcu.column_name::text FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON kcu.constraint_schema = tc.constraint_schema AND kcu.constraint_name = tc.constraint_name WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = current_schema() ORDER BY tc.table_name, kcu.ordinal_position" }
+
+/-- The secondary and unique indexes of the current schema, with their column names in order. -/
+def indexesQuery : Statement :=
+  { sql := "SELECT t.relname::text, i.relname::text, ix.indisunique::text, COALESCE(string_agg(a.attname, ',' ORDER BY k.ord), '')::text FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_class i ON i.oid = ix.indexrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum WHERE n.nspname = current_schema() AND NOT ix.indisprimary AND ix.indisvalid GROUP BY t.relname, i.relname, ix.indisunique ORDER BY t.relname, i.relname" }
 
 def catalogType : Ty → String
   | .int => "bigint"
@@ -290,23 +314,40 @@ def Plan.steps (hashColumn : Bool) (fill pending : List (String × String)) :
         ++ [(name, s!"INSERT INTO {migrationsTable} (name, sha256) VALUES ($1, $2)",
           [some name, some (Sha256.hexOf text)])]
 
+/-- Every declared secondary and unique index of `schema` must exist in the catalog with the same
+column order and (when declared unique) uniqueness. -/
+def indexesDiff (schema : Schema) (rows : List (List (Option String))) : List String :=
+  schema.flatMap fun t =>
+    t.indexes.filterMap fun idx =>
+      let cols := ",".intercalate (idx.columns.map fun n => (t.columns[n]?.map (·.name)).getD "")
+      let found := rows.any fun
+        | [some tbl, some _, some uniq, some gotCols] =>
+          tbl == t.name && gotCols == cols && (!idx.unique || uniq == "true")
+        | _ => false
+      if found then none
+      else some s!"index missing: {t.name}, {idx.name} ({cols}){if idx.unique then ", UNIQUE" else ""}"
+
 /-- How the catalog's answers differ from the schema's: rows the schema has and the database
 not, and rows the database has and the schema not. Empty when they agree. The table of the
 migrations run (`migrationsTable`) is left out. -/
-def catalogDiff (schema : Schema) (columns keys : List (List (Option String))) : List String :=
+def catalogDiff (schema : Schema) (columns keys : List (List (Option String)))
+    (indexes : Option (List (List (Option String))) := none) : List String :=
   let render := fun (r : List (Option String)) => ", ".intercalate (r.map fun v => v.getD "NULL")
   let ours := fun (rows : List (List (Option String))) => rows.filter (·.head? != some (some migrationsTable))
   let diff := fun (what : String) (want got : List (List (Option String))) =>
     (want.filter (!got.contains ·)).map (s!"{what} missing: " ++ render ·)
       ++ (got.filter (!want.contains ·)).map (s!"{what} not declared: " ++ render ·)
-  diff "column" (expectedColumns schema) (ours columns) ++ diff "key" (expectedKeys schema) (ours keys)
+  diff "column" (expectedColumns schema) (ours columns)
+    ++ diff "key" (expectedKeys schema) (ours keys)
+    ++ (indexes.map (indexesDiff schema) |>.getD [])
 
 /-- `catalogDiff` of the schema's own tables: a table of the database that the schema does not
 name is left out, as another application's may share the database. -/
-def tablesDiff (schema : Schema) (columns keys : List (List (Option String))) : List String :=
+def tablesDiff (schema : Schema) (columns keys : List (List (Option String)))
+    (indexes : Option (List (List (Option String))) := none) : List String :=
   let declared := fun (rows : List (List (Option String))) =>
     rows.filter fun r => schema.any fun t => r.head? == some (some t.name)
-  catalogDiff schema (declared columns) (declared keys)
+  catalogDiff schema (declared columns) (declared keys) (indexes.map declared)
 
 /-! ## The sequence ids are drawn from -/
 
@@ -332,6 +373,11 @@ def fetched (r : Rows) : Option Nat :=
 
 end Sequence
 
+/-- Full PostgreSQL DDL for a schema and its sequences, suitable for writing a migration file. -/
+def ddl (schema : Schema) (sequences : List Sequence := []) : String :=
+  let stmts := schema.flatMap create ++ sequences.map (·.create)
+  if stmts.isEmpty then "" else "\n".intercalate (stmts.map fun s => s.sql ++ ";") ++ "\n"
+
 def sequencesQuery : Statement :=
   { sql := "SELECT sequencename::text, increment_by::text, cycle::text, cache_size::text FROM pg_sequences WHERE schemaname = current_schema() ORDER BY sequencename" }
 
@@ -352,12 +398,18 @@ def sequencesDiff (declared : List Sequence) (rows : List (List (Option String))
 /-- What a reply to an operation's statement means; `none` if it is not one that statement
 gives. -/
 def answer : (o : Op) → Rows → Option o.Ret
-  | .get t _, r =>
+  | .get t _, r | .getForUpdate t _, r =>
     match r.rows with
     | [] => some none
     | [row] => (decodeRow t row).map some
     | _ :: _ :: _ => none
   | .scan s, r => if r.rows.length ≤ s.limit then r.rows.mapM (decodeRow s.table) else none
+  | .count _, r =>
+    match r.rows with
+    | [[some n]] => n.toNat?
+    | [] | [[]] | [[none]] | [_ :: _ :: _] | _ :: _ :: _ => none
+  | .scanCols s cols, r =>
+    if r.rows.length ≤ s.limit then r.rows.mapM (decodeCols s.table cols) else none
   | .insert .., r | .update .., r | .upsert .., r | .delete .., r =>
     match r.rows with
     | [] => some false

@@ -609,7 +609,8 @@ theorem Scan.matches_lookup (t : Table) (i : Index) (vals : Row) (limit : Nat)
     (hlen : vals.length = i.columns.length) (r : Row) :
     Scan.matches { table := t, index := some i, eq := vals, limit } r = true ↔ i.project r = vals := by
   have hnone : i.columns[vals.length]? = none := by simp [hlen]
-  simp only [Scan.matches, Scan.conds, Scan.columns, hnone, List.append_nil, List.all_map]
+  simp only [Scan.matches, Scan.conds, Scan.columns, hnone, Option.toList_none, List.map_nil,
+    List.append_nil, List.all_map]
   unfold Index.project
   rw [← all_eq_iff_map r i.columns vals hlen.symm]
   rfl
@@ -715,8 +716,7 @@ unique: a write that would break one does nothing. -/
 theorem Op.unique_rows (o : Op) {i : Index} (hi : i ∈ o.table.indexes) (hu : i.unique = true)
     (rows : List Row) (h : o.table.Unique i rows) : o.table.Unique i (o.onRows rows).2 := by
   cases o with
-  | get t k => exact h
-  | scan s => exact h
+  | get t k | getForUpdate t k | scan s | count s | scanCols s _ => exact h
   | insert t r =>
     simp only [Op.onRows]
     split
@@ -893,7 +893,10 @@ theorem Op.onRows_sub (o : Op) (rows : List Row) :
   intro x hx
   cases o with
   | get t k => exact .inl hx
+  | getForUpdate t k => exact .inl hx
   | scan s => exact .inl hx
+  | count s => exact .inl hx
+  | scanCols s cols => exact .inl hx
   | insert t r =>
     simp only [Op.onRows] at hx
     split at hx
@@ -980,7 +983,10 @@ theorem Op.others_onRows (o : Op) {K : Row → Prop} (hk : ∀ k, o.writtenKey =
     exact hx (heq ▸ hK)
   cases o with
   | get t k => exact .rfl
+  | getForUpdate t k => exact .rfl
   | scan s => exact .rfl
+  | count s => exact .rfl
+  | scanCols s cols => exact .rfl
   | insert t r =>
     have hr := hk _ rfl
     simp only [Op.onRows]

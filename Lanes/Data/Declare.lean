@@ -70,6 +70,12 @@ structure Params where
   binders : Array (TSyntax `Lean.Parser.Term.bracketedBinder) := #[]
   args : Array Ident := #[]
   types : Array Ident := #[]
+  implicits : Array Ident := #[]
+
+meta def Params.apply (T : Ident) (p : Params) : MacroM (TSyntax `term) :=
+  p.args.foldlM (init := (T : TSyntax `term)) fun acc x =>
+    if p.implicits.any (·.getId == x.getId) then `($acc ($x:ident := $x))
+    else `($acc $x)
 
 meta def params (bs : Array (TSyntax `Lean.Parser.Term.bracketedBinder)) : MacroM Params :=
   bs.foldlM (init := {}) fun p b => do
@@ -77,9 +83,21 @@ meta def params (bs : Array (TSyntax `Lean.Parser.Term.bracketedBinder)) : Macro
     | `(bracketedBinder| ($xs:ident* : Type)) =>
       return { p with binders := p.binders.push (← `(bracketedBinder| {$xs* : Type})),
                       args := p.args ++ xs, types := p.types ++ xs }
+    | `(bracketedBinder| {$xs:ident* : Type}) =>
+      return { p with binders := p.binders.push (← `(bracketedBinder| {$xs* : Type})),
+                      args := p.args ++ xs, types := p.types ++ xs, implicits := p.implicits ++ xs }
+    | `(bracketedBinder| ($xs:ident* : Type $u)) =>
+      return { p with binders := p.binders.push (← `(bracketedBinder| {$xs* : Type $u})),
+                      args := p.args ++ xs, types := p.types ++ xs }
+    | `(bracketedBinder| {$xs:ident* : Type $u}) =>
+      return { p with binders := p.binders.push (← `(bracketedBinder| {$xs* : Type $u})),
+                      args := p.args ++ xs, types := p.types ++ xs, implicits := p.implicits ++ xs }
     | `(bracketedBinder| ($xs:ident* : $t)) =>
       return { p with binders := p.binders.push (← `(bracketedBinder| {$xs* : $t})),
                       args := p.args ++ xs }
+    | `(bracketedBinder| {$xs:ident* : $t}) =>
+      return { p with binders := p.binders.push (← `(bracketedBinder| {$xs* : $t})),
+                      args := p.args ++ xs, implicits := p.implicits ++ xs }
     | _ => return { p with binders := p.binders.push ⟨b⟩ }
 
 meta def classBinders (cls : Name) (xs : Array Ident) :
@@ -124,10 +142,18 @@ meta def inject (k n : Nat) (x : TSyntax `term) : MacroM (TSyntax `term) := do
 meta def nameString (x : Ident) : String :=
   x.getId.eraseMacroScopes.toString (escape := false)
 
-/-- `createdAt` as `created_at`: the name PostgreSQL takes as it is. -/
+/-- `createdAt` as `created_at` and `userID` as `user_id`: the name PostgreSQL takes as it is. -/
 meta def snake (s : String) : String :=
-  String.ofList <| s.toList.foldr (init := []) fun c acc =>
-    if c.isUpper then '_' :: c.toLower :: acc else c :: acc
+  let rec go (prev : Option Char) : List Char → List Char
+    | [] => []
+    | c :: rest =>
+      let sep := match prev with
+        | some p =>
+          c.isUpper && p != '_' && (p.isLower || p.isDigit || (p.isUpper && rest.head?.any Char.isLower))
+        | none => false
+      let lower := c.toLower
+      if sep then '_' :: lower :: go (some c) rest else lower :: go (some c) rest
+  String.ofList (go none s.toList)
 
 meta def splitDeriving (classes : Array Ident) : MacroM (Array Ident × Array Name) :=
   classes.foldlM (init := (#[], #[])) fun (lean, ours) c => do
@@ -135,7 +161,7 @@ meta def splitDeriving (classes : Array Ident) : MacroM (Array Ident × Array Na
     | `TableOf => Macro.throwErrorAt c "lanes_data: a table is declared by a line after \
         `deriving`: `table todos key id`, then `index byOwner on owner` lines"
     | n =>
-      if [`ToJson, `FromJson, `Enum, `Sample, `LawfulBEq].contains n then
+      if [`ToJson, `FromJson, `Enum, `Sample, `LawfulBEq, `Scalar].contains n then
         return (lean, ours.push n)
       else return (lean.push c, ours)
 
@@ -195,8 +221,7 @@ set_option hygiene false in
 format's classes, and its `NonNull` class if a field's type mentions `Option`. -/
 meta def instances (f : Format) (T : Ident) (p : Params) (types : Array (TSyntax `term))
     (codec : TSyntax `term) : MacroM (Array (TSyntax `command)) := do
-  let pargs := p.args
-  let applied ← `($T $pargs*)
+  let applied ← p.apply T
   let name := mkIdentFrom T (T.getId ++ f.codec)
   let cls (n : Name) := mkIdent (`Lanes ++ n)
   let mentions (x : Ident) (t : TSyntax `term) : Bool :=
@@ -270,6 +295,61 @@ meta def comparedByBEq (p : Params) (types : Array (TSyntax `term)) : Array Iden
     types.any (fun t => t.raw.isIdent && t.raw.getId == x.getId)
       && !types.any fun t => !t.raw.isIdent && (t.raw.find? (·.getId == x.getId)).isSome
 
+/-- Binder names introduced by a binder syntax node. -/
+meta def binderNames (s : Syntax) : Array Name :=
+  if s.isIdent then #[s.getId.eraseMacroScopes]
+  else match s.getKind with
+    | `Lean.Parser.Term.explicitBinder
+    | `Lean.Parser.Term.implicitBinder
+    | `Lean.Parser.Term.strictImplicitBinder =>
+      (s.getArgs[1]?.map (·.getArgs) |>.getD #[]).filterMap fun a =>
+        if a.isIdent then some a.getId.eraseMacroScopes else none
+    | `Lean.Parser.Term.binderIdent =>
+      match s.getArgs[0]? with
+      | some a => if a.isIdent then #[a.getId.eraseMacroScopes] else #[]
+      | none => #[]
+    | _ => #[]
+
+/-- Whether `target` appears free (unshadowed by subtype, lambda, or forall binders) in `s`. -/
+meta def hasFreeIdent (target : Name) (s : Syntax) : Bool :=
+  go 1024 #[] s
+where
+  go : Nat → Array Name → Syntax → Bool
+  | 0, _, _ => false
+  | _, _, .missing | _, _, .atom .. => false
+  | _, bound, .ident _ _ val _ =>
+    let root := val.eraseMacroScopes.getRoot
+    root == target && !bound.contains root
+  | fuel + 1, bound, .node _ kind args =>
+    let anyIn (b : Array Name) (xs : List Syntax) : Bool := xs.any (go fuel b)
+    if kind == `«term{_:_//_}» || kind == `Lean.Parser.Term.subtype then
+      let bound' := bound ++ (args[1]?.map binderNames |>.getD #[])
+      anyIn bound (args[2]?.toList) || anyIn bound' (args[4]?.toList)
+    else if kind == `«term{_//_}» then
+      let bound' := bound ++ (args[1]?.map binderNames |>.getD #[])
+      anyIn bound' (args[3]?.toList)
+    else if kind == `Lean.Parser.Term.basicFun then
+      let bs := args[0]?.map (·.getArgs) |>.getD #[]
+      let bound' := bs.foldl (fun acc b => acc ++ binderNames b) bound
+      let binderTypes := bs.toList.filterMap fun b =>
+        match b.getKind with
+        | `Lean.Parser.Term.explicitBinder
+        | `Lean.Parser.Term.implicitBinder
+        | `Lean.Parser.Term.strictImplicitBinder => b.getArgs[2]?
+        | _ => none
+      anyIn bound binderTypes || anyIn bound' (args[1]?.toList ++ args[3]?.toList)
+    else if kind == `Lean.Parser.Term.depArrow then
+      let bound' := bound ++ (args[0]?.map binderNames |>.getD #[])
+      let ty := args[0]?.bind (·.getArgs[2]?)
+      anyIn bound ty.toList || anyIn bound' (args[2]?.toList)
+    else if kind == `Lean.Parser.Term.forall then
+      let bs := args[1]?.map (·.getArgs) |>.getD #[]
+      let bound' := bs.foldl (fun acc b => acc ++ binderNames b) bound
+      let tys := bs.toList.filterMap (·.getArgs[2]?)
+      anyIn bound tys || anyIn bound' (args[4]?.toList)
+    else
+      anyIn bound args.toList
+
 /-- What `lanes_data` derives takes each field by its type alone, so it refuses a field whose
 type names an earlier one, such as a proof about it. -/
 meta def independent (ours : Array Name) (names : Array Ident) (types : Array (TSyntax `term)) :
@@ -277,8 +357,7 @@ meta def independent (ours : Array Name) (names : Array Ident) (types : Array (T
   if ours.isEmpty then return
   for h : k in [0:types.size] do
     let named? := names.extract 0 k |>.find? fun n =>
-      (types[k].raw.find? fun s =>
-        s.isIdent && s.getId.eraseMacroScopes.getRoot == n.getId.eraseMacroScopes).isSome
+      hasFreeIdent n.getId.eraseMacroScopes types[k].raw
     if let some named := named? then
       let classes := ", ".intercalate (ours.toList.map fun c => s!"`{c}`")
       Macro.throwErrorAt types[k] s!"lanes_data: this type names `{named.getId}`, and \
@@ -319,11 +398,27 @@ meta def position (columns : Array Ident) (x : Ident) : MacroM Nat :=
   | some k => pure k
   | none => Macro.throwErrorAt x s!"lanes_data: the structure has no field `{x.getId}`"
 
+/-- Reject duplicate identifiers in a key or index column list. -/
+meta def checkNoDupIdents (fmt : Ident → String) (xs : Array Ident) : MacroM Unit := do
+  let mut seen : Array Name := #[]
+  for x in xs do
+    let n := x.getId.eraseMacroScopes
+    if seen.contains n then
+      Macro.throwErrorAt x (fmt x)
+    seen := seen.push n
+
 set_option hygiene false in
-/-- The table a `table` line declares, and its indexes, each `table.index`. The columns are
-the key's fields, then the others in their order. A name in PostgreSQL is the Lean name in
-`snake_case`, and an index's starts with its table's, since PostgreSQL names indexes per schema;
-a string after the Lean name gives another. -/
+/-- Build a nested `Lanes.Db.Columns` expression for `(name, type)` pairs. -/
+meta def columnsOf (cols : Array (Ident × TSyntax `term)) : MacroM (TSyntax `term) := do
+  let each ← cols.mapM fun (x, t) =>
+    `((Lanes.Db.Columns.column $(Syntax.mkStrLit (snake (nameString x))) (β := $t)))
+  nest (fun c acc => `(Lanes.Db.Columns.pair $c $acc)) (← `(Lanes.Db.Columns.unit)) each
+
+set_option hygiene false in
+/-- The table a `table` line declares, its indexes (`table.index`), and its typed primary key
+(`table.key`) and typed secondary index handles (`table.<index>Key`). The columns are the key's
+fields, then the others in their order. A name in PostgreSQL is the Lean name in `snake_case`; a
+string after the Lean name gives another. -/
 meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term))
     (clause : TSyntax `Lanes.lanesDataTable) : MacroM (Array (TSyntax `command)) := do
   let `(lanesDataTable| table $name $[$sql]? key $keys,* $indexes*) := clause
@@ -331,29 +426,41 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
   unless p.args.isEmpty do
     Macro.throwErrorAt clause "lanes_data: a table's type has no parameters"
   let keys := keys.getElems
+  checkNoDupIdents (fun k => s!"lanes_data: duplicate key column `{k.getId}`") keys
   for k in keys do discard <| position (fields.map (·.1)) k
+  let keyCols := keys.filterMap (fun k => fields.find? (·.1.getId == k.getId))
   let others := fields.filter fun (x, _) => !keys.any (·.getId == x.getId)
-  let columns := keys.filterMap (fun k => fields.find? (·.1.getId == k.getId)) ++ others
+  let columns := keyCols ++ others
   let names := columns.map (·.1)
   let sqlName := sql.map (·.getString) |>.getD (snake (nameString name))
   let mut cmds := #[]
   let mut idents := #[]
+  let mut typedIdxCmds := #[]
+  let mut seenIdxNames : Array Name := #[]
   for i in indexes do
     let (u, idx, isql, on) ← match i with
       | `(lanesDataIndex| index $idx $[$isql]? on $on,*) => pure (false, idx, isql, on)
       | `(lanesDataIndex| unique index $idx $[$isql]? on $on,*) => pure (true, idx, isql, on)
       | _ => Macro.throwUnsupported
-    let positions ← on.getElems.mapM fun x => return Syntax.mkNumLit (toString (← position names x))
+    let idxName := idx.getId.eraseMacroScopes
+    if seenIdxNames.contains idxName then
+      Macro.throwErrorAt idx s!"lanes_data: duplicate index `{idx.getId}`"
+    seenIdxNames := seenIdxNames.push idxName
+    let onElems := on.getElems
+    checkNoDupIdents (fun x => s!"lanes_data: duplicate column `{x.getId}` in index `{idx.getId}`") onElems
+    let positions ← onElems.mapM fun x => return Syntax.mkNumLit (toString (← position names x))
     let ident := mkIdentFrom idx (name.getId ++ idx.getId)
     let isql := isql.map (·.getString) |>.getD (snake (nameString idx))
     let unique ← if u then `(true) else `(false)
     cmds := cmds.push (← `(def $ident : Lanes.Db.Index :=
       { name := $(Syntax.mkStrLit isql), columns := [$[$positions],*], unique := $unique }))
     idents := idents.push ident
-  let each ← columns.mapM fun (x, t) =>
-    `((Lanes.Db.Columns.column $(Syntax.mkStrLit (snake (nameString x))) (β := $t)))
-  let product ← nest (fun c acc => `(Lanes.Db.Columns.pair $c $acc)) (← `(Lanes.Db.Columns.unit))
-    each
+    let idxCols := onElems.filterMap (fun k => fields.find? (·.1.getId == k.getId))
+    let idxKeyType ← productType (idxCols.map (·.2))
+    let idxKeyIdent := mkIdentFrom idx (name.getId ++ Name.mkSimple (nameString idx ++ "Key"))
+    typedIdxCmds := typedIdxCmds.push (← `(def $idxKeyIdent : Lanes.Db.IndexOf $name $idxKeyType :=
+      Lanes.Db.Columns.indexOf $name $ident $(← columnsOf idxCols)))
+  let product ← columnsOf columns
   let r := mkIdent (← Macro.addMacroScope `r)
   let x := mkIdent (← Macro.addMacroScope `x)
   let projections ← names.mapM fun f => `($r.$f:ident)
@@ -364,7 +471,51 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
       (Lanes.Db.Columns.map $product (fun $r => $(← tuple projections))
         (fun $x => { $[$names:ident := $values],* }) (fun _ => rfl) (fun _ => rfl))
       $(Syntax.mkStrLit sqlName) $(Syntax.mkNumLit (toString keys.size)) [$[$indexTerms],*]))
+  let keyType ← productType (keyCols.map (·.2))
+  let keyIdent := mkIdentFrom name (name.getId ++ `key)
+  let rk := mkIdent (← Macro.addMacroScope `r)
+  let keyProjs ← (keyCols.map (·.1)).mapM fun f => `($rk.$f:ident)
+  cmds := cmds.push (← `(def $keyIdent : Lanes.Db.KeyOf $name $keyType :=
+    Lanes.Db.Columns.keyOf $name $(← columnsOf keyCols) (fun $rk => $(← tuple keyProjs))
+      (fun _ => rfl)))
+  cmds := cmds ++ typedIdxCmds
   return cmds
+
+set_option hygiene false in
+/-- Derive `Lanes.Db.Scalar` for a finite nullary enum, stored as its constructor name in `TEXT`. -/
+meta def enumScalar (T : Ident) (p : Params) (ctors : Array Ident)
+    (fieldss : Array (Array (Ident × TSyntax `term))) : MacroM (TSyntax `command) := do
+  unless p.args.isEmpty do
+    Macro.throwErrorAt T "lanes_data: `Scalar` is derived only for a type with no parameters"
+  if ctors.isEmpty then
+    Macro.throwErrorAt T "lanes_data: `Scalar` needs at least one constructor"
+  for k in [0:ctors.size] do
+    unless fieldss[k]!.isEmpty do
+      Macro.throwErrorAt ctors[k]!
+        "lanes_data: `Scalar` is derived only for finite enums whose constructors take no arguments"
+  let tags := ctors.map nameString
+  let toVals ← tags.mapM fun tag => `(Lanes.Db.Value.text $(Syntax.mkStrLit tag))
+  let mut ofExpr ← `(none)
+  for k in (List.range ctors.size).reverse do
+    let ctor := mkIdent (T.getId ++ ctors[k]!.getId)
+    let tag := Syntax.mkStrLit tags[k]!
+    ofExpr ← `(if s == $tag then some $ctor else $ofExpr)
+  let casesOn := mkIdent (T.getId ++ `casesOn)
+  `(instance : Lanes.Db.Scalar $T where
+      ty := .text
+      toValue x := $casesOn:ident (motive := fun _ => Lanes.Db.Value) x $toVals*
+      ofValue
+        | .text s => $ofExpr
+        | _ => none
+      ofValue_toValue a := by cases a <;> rfl
+      toValue_ofValue {v a} h := by
+        cases v with
+        | text s =>
+          simp only at h
+          repeat (split at h <;> try (cases h; simp_all))
+          cases h
+        | _ => cases h
+      ofValue_null := rfl)
 
 end Declare
 
@@ -376,9 +527,11 @@ macro_rules
         $[deriving $classes,*]? $[$tableClause:lanesDataTable]?) => do
     let p ← params bs
     let (lean, ours) ← splitDeriving (classes.map (·.getElems) |>.getD #[])
+    if ours.contains `Scalar then
+      Macro.throwError "lanes_data: `Scalar` is derived for finite nullary inductives only; \
+        use `Db.Scalar.ofIso` for a single-field wrapper structure"
     independent (if tableClause.isSome then ours.push `TableOf else ours) fields types
-    let pargs := p.args
-    let applied ← `($T $pargs*)
+    let applied ← p.apply T
     let decl ← `(command| $[$doc:docComment]? structure $T:ident $bs:bracketedBinder* where
       $[$[$fdocs:docComment]? $fields:ident : $types $[:= $defaults]?]*)
     let mut cmds := #[decl] ++ (← leanDeriving T lean)
@@ -425,8 +578,7 @@ macro_rules
         $[$[$cdocs:docComment]? | $ctors $argss*]* $[deriving $classes,*]?) => do
     let p ← params bs
     let (lean, ours) ← splitDeriving (classes.map (·.getElems) |>.getD #[])
-    let pargs := p.args
-    let applied ← `($T $pargs*)
+    let applied ← p.apply T
     let binders ← argss.mapM (·.mapM ctorBinder)
     let decl ← `(command| $[$doc:docComment]? inductive $T $bs:bracketedBinder* where
       $[$[$cdocs:docComment]? | $ctors:ident $binders*]*)
@@ -463,6 +615,8 @@ macro_rules
         cmds := cmds.push (← sample p applied code back
           #[← strings (ctors.map nameString),
             ← `(fun x => $casesOn:ident (motive := fun _ => String) x $names*)])
+    if ours.contains `Scalar then
+      cmds := cmds.push (← enumScalar T p ctors fieldss)
     if ours.contains `LawfulBEq then
       Macro.throwError "lanes_data: `LawfulBEq` is derived for a structure only"
     return mkNullNode (cmds.map (·.raw))

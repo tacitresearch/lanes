@@ -118,11 +118,29 @@ theorem wp_get (t : Table) (key : Row) (post : Option Row → Db → Prop) (db :
         post ((db.rows t.name).find? (t.hasKey key)) db) :=
   wp_read (o := .get t key) rfl post db
 
+theorem wp_getForUpdate (t : Table) (key : Row) (post : Option Row → Db → Prop) (db : Db) :
+    (Txn.getForUpdate t key).wp post db
+      ↔ ((Op.getForUpdate t key).valid = true ∧ db.holds t.name = true →
+        post ((db.rows t.name).find? (t.hasKey key)) db) :=
+  wp_read (o := .getForUpdate t key) rfl post db
+
 theorem wp_scan (s : Scan) (post : List Row → Db → Prop) (db : Db) :
     (Txn.scan s).wp post db
       ↔ ((Op.scan s).valid = true ∧ db.holds s.table.name = true →
         post (s.run (db.rows s.table.name)) db) :=
   wp_read (o := .scan s) rfl post db
+
+theorem wp_count (s : Scan) (post : Nat → Db → Prop) (db : Db) :
+    (Txn.count s).wp post db
+      ↔ ((Op.count s).valid = true ∧ db.holds s.table.name = true →
+        post ((db.rows s.table.name).filter s.matches).length db) :=
+  wp_read (o := .count s) rfl post db
+
+theorem wp_scanCols (s : Scan) (cols : List Nat) (post : List Row → Db → Prop) (db : Db) :
+    (Txn.scanCols s cols).wp post db
+      ↔ ((Op.scanCols s cols).valid = true ∧ db.holds s.table.name = true →
+        post ((s.run (db.rows s.table.name)).map fun r => cols.map (r.getD · .null)) db) :=
+  wp_read (o := .scanCols s cols) rfl post db
 
 theorem wp_lookup (t : Table) (i : Index) (vals : Row) (limit : Nat)
     (post : List Row → Db → Prop) (db : Db) :
@@ -188,11 +206,33 @@ theorem wp_get (key : Row) (post : Option α → Db → Prop) (db : Db) :
   cases (db.rows t.table.name).find? (t.table.hasKey key) <;>
     simp [Txn.wp_map, Txn.wp_pure, wp_decode]
 
+theorem wp_getForUpdate (key : Row) (post : Option α → Db → Prop) (db : Db) :
+    (t.getForUpdate key).wp post db ↔ ((Op.getForUpdate t.table key).valid = true ∧
+      db.holds t.table.name = true →
+      ((db.rows t.table.name).find? (t.table.hasKey key) = none → post none db)
+        ∧ ∀ r, (db.rows t.table.name).find? (t.table.hasKey key) = some r
+          → ∀ a, t.ofRow r = some a → post (some a) db) := by
+  simp only [getForUpdate, Txn.bind_eq, Txn.wp_bind, Txn.wp_getForUpdate]
+  cases (db.rows t.table.name).find? (t.table.hasKey key) <;>
+    simp [Txn.wp_map, Txn.wp_pure, wp_decode]
+
 theorem wp_scan (s : Scan) (post : List α → Db → Prop) (db : Db) :
     (t.scan s).wp post db ↔ ((Op.scan { s with table := t.table }).valid = true ∧
       db.holds t.table.name = true → ∀ as, (Scan.run { s with table := t.table } (db.rows t.table.name)).map t.ofRow
         = as.map some → post as db) := by
   simp only [scan, Txn.bind_eq, Txn.wp_bind, Txn.wp_scan, wp_mapM_decode]
+
+theorem wp_count (s : Scan) (post : Nat → Db → Prop) (db : Db) :
+    (t.count s).wp post db ↔ ((Op.count { s with table := t.table }).valid = true ∧
+      db.holds t.table.name = true →
+      post ((db.rows t.table.name).filter ({ s with table := t.table }).matches).length db) :=
+  Txn.wp_count { s with table := t.table } post db
+
+theorem wp_scanCols (s : Scan) (cols : List Nat) (post : List Row → Db → Prop) (db : Db) :
+    (t.scanCols s cols).wp post db ↔ ((Op.scanCols { s with table := t.table } cols).valid = true ∧
+      db.holds t.table.name = true →
+      post ((Scan.run { s with table := t.table } (db.rows t.table.name)).map fun r => cols.map (r.getD · .null)) db) :=
+  Txn.wp_scanCols { s with table := t.table } cols post db
 
 theorem wp_lookup (i : Index) (vals : Row) (limit : Nat) (post : List α → Db → Prop)
     (db : Db) :
@@ -315,13 +355,16 @@ syntax (name := txnWp) "txn_wp" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tac
 macro_rules
   | `(tactic| txn_wp [$defs,*]) => `(tactic|
       simp only [$defs,*, Txn.bind_eq, Txn.pure_eq, Txn.wp_pure, Txn.wp_abort, Txn.wp_bind,
-        Txn.wp_map, Txn.wp_ite, Txn.wp_get, Txn.wp_scan, Txn.wp_lookup, Txn.wp_insert,
-        Txn.wp_update, Txn.wp_upsert, Txn.wp_delete, TableOf.wp_decode, TableOf.wp_get,
-        TableOf.wp_scan, TableOf.wp_lookup, TableOf.wp_insert, TableOf.wp_update,
-        TableOf.wp_upsert, TableOf.wp_delete, Query.bind_eq, Query.pure_eq, Query.txn_pure,
-        Query.txn_abort, Query.txn_bind, Query.txn_map, Query.txn_ite, Query.txn_get,
-        Query.txn_scan, Query.txn_lookup, QueryOf.txn_decode, QueryOf.txn_get, QueryOf.txn_scan,
-        QueryOf.txn_lookup, implies_true, and_true, true_and])
+        Txn.wp_map, Txn.wp_ite, Txn.wp_get, Txn.wp_getForUpdate, Txn.wp_scan, Txn.wp_count,
+        Txn.wp_scanCols, Txn.wp_lookup, Txn.wp_insert, Txn.wp_update, Txn.wp_upsert,
+        Txn.wp_delete, TableOf.wp_decode, TableOf.wp_get, TableOf.wp_getForUpdate,
+        TableOf.wp_scan, TableOf.wp_count, TableOf.wp_scanCols, TableOf.wp_lookup,
+        TableOf.wp_insert, TableOf.wp_update, TableOf.wp_upsert, TableOf.wp_delete,
+        Query.bind_eq, Query.pure_eq, Query.txn_pure, Query.txn_abort, Query.txn_bind,
+        Query.txn_map, Query.txn_ite, Query.txn_get, Query.txn_scan, Query.txn_count,
+        Query.txn_scanCols, Query.txn_lookup, QueryOf.txn_decode, QueryOf.txn_get,
+        QueryOf.txn_scan, QueryOf.txn_count, QueryOf.txn_scanCols, QueryOf.txn_lookup,
+        implies_true, and_true, true_and])
   | `(tactic| txn_wp) => `(tactic| txn_wp [Txn.bind_eq])
 
 end Lanes.Db

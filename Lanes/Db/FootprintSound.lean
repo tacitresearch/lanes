@@ -101,6 +101,30 @@ theorem Read.apply_of_disjoint {cs : List Change} {db db' : Db} (hc : Db.Changed
         exact Change.not_covers_range hrow (hd c hcs)
       rw [filter_of_imp himp, filter_of_imp himp (db'.rows s.table.name), hrows]
     · simp [hv]
+  | count s =>
+    simp only [Read.op, Op.apply, Op.writes, Op.table, hheld]
+    by_cases hv : ((Op.count s).valid && db'.holds s.table.name) = true
+    · simp only [hv, ite_true, Except.map, Op.onRows]
+      have himp : ∀ row, s.matches row = true → (!cs.any (·.covers s.table.name row)) = true := by
+        intro row hrow
+        simp only [Bool.not_eq_true', List.any_eq_false]
+        intro c hcs
+        simp only [Bool.not_eq_true]
+        exact Change.not_covers_range hrow (hd c hcs)
+      rw [filter_of_imp himp, filter_of_imp himp (db'.rows s.table.name), hrows]
+    · simp [hv]
+  | scanCols s cols =>
+    simp only [Read.op, Op.apply, Op.writes, Op.table, hheld]
+    by_cases hv : ((Op.scanCols s cols).valid && db'.holds s.table.name) = true
+    · simp only [hv, ite_true, Except.map, Op.onRows, Scan.run]
+      have himp : ∀ row, s.matches row = true → (!cs.any (·.covers s.table.name row)) = true := by
+        intro row hrow
+        simp only [Bool.not_eq_true', List.any_eq_false]
+        intro c hcs
+        simp only [Bool.not_eq_true]
+        exact Change.not_covers_range hrow (hd c hcs)
+      rw [filter_of_imp himp, filter_of_imp himp (db'.rows s.table.name), hrows]
+    · simp [hv]
 
 /-- A query whose spans on `db` no change of a commit meets answers on the database after the
 commit as on `db`. -/
@@ -219,8 +243,7 @@ theorem rows_changed_of (o : Op) (hw : o.writes = true) (rows : List Row)
         (fun x => !(o.changes before (o.onRows rows).1).any (·.covers o.table.name x)) =
       rows.filter (fun x => !(o.changes before (o.onRows rows).1).any (·.covers o.table.name x)) := by
   cases o with
-  | get _ _ => simp [Op.writes] at hw
-  | scan _ => simp [Op.writes] at hw
+  | get _ _ | getForUpdate _ _ | scan _ | count _ | scanCols _ _ => simp [Op.writes] at hw
   | insert t r =>
     simp only [Op.onRows, Op.table]
     split
@@ -389,6 +412,42 @@ theorem Seen.after_valid {keyOf : String → Nat} {s : Seen} {o : Op} {db db' : 
       | none =>
         simp only [hf1, Option.none_or] at hfind'
         exact hs t k c' ht (by simp [Seen.change, hfind']) x hx hkx
+    | getForUpdate u k0 =>
+      simp only [Op.table] at ho huniq
+      simp only [Op.writes, Bool.false_eq_true, ite_false] at hx
+      simp only [Op.table, Seen.after, Seen.change, Option.map_eq_some_iff] at hc
+      obtain ⟨⟨name, k', c'⟩, hfind, rfl⟩ := hc
+      have hfind' := find?_take_some hfind
+      rw [List.find?_append] at hfind'
+      cases hf1 : (((show Option Row from (Op.getForUpdate u k0).onRows (db.rows u.name) |>.1).toList.map (Seen.entry u)).find?
+          (fun p => p.1 == t.name && p.2.1 == k)) with
+      | some p =>
+        simp only [hf1, Option.some_or, Option.some.injEq] at hfind'
+        subst hfind'
+        have hp_pred := List.find?_some hf1
+        have hp_mem := List.mem_of_find?_eq_some hf1
+        simp only [Bool.and_eq_true, beq_iff_eq] at hp_pred
+        obtain ⟨r, hr_mem, hp_eq⟩ := List.mem_map.mp hp_mem
+        simp only [Seen.entry, Prod.mk.injEq] at hp_eq
+        obtain ⟨hname, hk_eq, hc_eq⟩ := hp_eq
+        have hr_find : (db.rows u.name).find? (u.hasKey k0) = some r := by
+          simpa [Op.onRows, Option.mem_toList] using hr_mem
+        have hr_in := List.mem_of_find?_eq_some hr_find
+        have htn : u.name = t.name := hname.trans hp_pred.1
+        have htk : t.key = u.key := ht.trans (by rw [← htn, ho])
+        have hux : u.hasKey (u.keyOf r) x = true := by
+          rw [← hasKey_eq_of_key htk, hk_eq, hp_pred.2]; exact hkx
+        have hxr : r = x := huniq r hr_in x (htn ▸ hx) hux
+        subst hxr
+        rw [← hc_eq, ← htn]
+        exact Change.covers_ofRow u r
+      | none =>
+        simp only [hf1, Option.none_or] at hfind'
+        exact hs t k c' ht (by simp [Seen.change, hfind']) x hx hkx
+    | count _ | scanCols _ _ =>
+      simp only [Op.writes, Bool.false_eq_true, ite_false] at hx
+      simp only [Seen.after] at hc
+      exact hs t k c ht hc x hx hkx
     | scan sc =>
       simp only [Op.table] at ho huniq
       simp only [Op.writes, Bool.false_eq_true, ite_false] at hx

@@ -95,6 +95,7 @@ import Tests.S3Refresh
 import Tests.S3Imds
 import Tests.Oidc.Google
 import Tests.Oidc.GitHub
+import Tests.TypedDb
 
 /-!
 The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
@@ -165,6 +166,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "database refusals" Tests.PostgresCores.refusals)
     ++ (← safely "credentials" Checks.Imds.live)
     ++ (← safely "router" Tests.Router.liveTests)
+    ++ (← safely "typed-db" Tests.TypedDb.live)
 
 set_option compiler.extract_closed false in
 -- A function, as are the checks it calls, so that a binary that imports their modules does not run them as it starts.
@@ -173,7 +175,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.GatePending.tests
     ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.OAuth.tests ()
-    ++ Tests.Derive.tests
+    ++ Tests.Derive.tests ++ Tests.TypedDb.pureTests
     ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.LiveServe.tests ++ Tests.PostgresLiveStore.tests ++ Tests.Channel.tests ++ Tests.Dial.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests

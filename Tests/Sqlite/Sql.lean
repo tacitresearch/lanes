@@ -83,7 +83,10 @@ def noteOp (g : Gen) : IO Op := do
 /-- An operation as a transaction answering its answer's text. -/
 def opTxn : Op → Txn String
   | .get t k => (fun r => (repr r).pretty) <$> Txn.get t k
+  | .getForUpdate t k => (fun r => (repr r).pretty) <$> Txn.getForUpdate t k
   | .scan sc => (fun r => (repr r).pretty) <$> Txn.scan sc
+  | .count sc => toString <$> Txn.count sc
+  | .scanCols sc cs => (fun r => (repr r).pretty) <$> Txn.scanCols sc cs
   | .insert t r => toString <$> Txn.insert t r
   | .update t r => toString <$> Txn.update t r
   | .upsert t r => toString <$> Txn.upsert t r

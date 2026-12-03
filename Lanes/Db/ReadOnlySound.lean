@@ -84,6 +84,10 @@ theorem txn_get (t : Table) (key : Row) : (Query.get t key).txn = Txn.get t key 
 
 theorem txn_scan (s : Scan) : (Query.scan s).txn = Txn.scan s := rfl
 
+theorem txn_count (s : Scan) : (Query.count s).txn = Txn.count s := rfl
+
+theorem txn_scanCols (s : Scan) (cols : List Nat) : (Query.scanCols s cols).txn = Txn.scanCols s cols := rfl
+
 theorem txn_lookup (t : Table) (i : Index) (vals : Row) (limit : Nat) :
     (Query.lookup t i vals limit).txn = Txn.lookup t i vals limit := rfl
 
@@ -117,6 +121,10 @@ theorem txn_get (key : Row) : (t.query.get key).txn = t.get key := by
 theorem txn_scan (s : Scan) : (t.query.scan s).txn = t.scan s := by
   simp only [scan, TableOf.scan, Query.bind_eq, Query.txn_bind, Query.txn_scan, Query.txn_mapM,
     txn_decode, Txn.bind_eq, query_of]
+
+theorem txn_count (s : Scan) : (t.query.count s).txn = t.count s := rfl
+
+theorem txn_scanCols (s : Scan) (cols : List Nat) : (t.query.scanCols s cols).txn = t.scanCols s cols := rfl
 
 theorem txn_lookup (i : Index) (vals : Row) (limit : Nat) :
     (t.query.lookup i vals limit).txn = t.lookup i vals limit := by
