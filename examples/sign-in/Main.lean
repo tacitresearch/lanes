@@ -44,11 +44,17 @@ def main (args : List String) : IO Unit := do
   let settings : SignIn.Settings :=
     { keys := .of (.of (← randomBytes 32)), secure := origin.startsWith "https:" }
   let signIn ← SignIn.start { providers, secure := settings.secure }
+  let state ← IO.mkRef ({} : SignIn.State)
   let arrive (r : Http.Request) : IO (Except Http.Response Http.Request) := do
     match ← signIn.arrive r with
-    | .ok r => return .ok (stamp ((← Log.wallMs) / 1000) r)
+    | .ok r =>
+      let stamped := stamp ((← Log.wallMs) / 1000) r
+      let resp ← state.modifyGet fun st =>
+        let (st', resp) := SignIn.handle settings origin st stamped
+        (resp, st')
+      return .error resp
     | .error answer => return .error answer
-  let server ← Http.serve (.actors (Server.system (service settings)) (bridge settings origin))
+  let server ← Http.serve (.respond (fun _ => .text "not found\n" 404))
       { port := port.toUInt16, arrive := some arrive }
   IO.println s!"signIn listening on http://127.0.0.1:{server.port.getD 0}, signing in with \
     {", ".intercalate (providers.map (·.1.name))}"

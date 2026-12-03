@@ -20,23 +20,21 @@ open Std Std.Async Lanes Lanes.Http Reminders
 
 /-- A service that answers `503` to the first two deliveries under a key and takes the third,
 and tells how many deliveries a key had (`GET /count?key=`). -/
-abbrev notifySig := Server.sig (ReqId × Request) (ReqId × Response)
-
-def notify : Service (ReqId × Request) (ReqId × Response) (List (String × Nat)) where
-  init := []
-  step := fun seen (id, request) =>
+def startNotify : IO Http.Running := do
+  let seen ← IO.mkRef ([] : List (String × Nat))
+  let handle (request : Request) : IO (Except Response Request) := do
     match request.method with
     | .get =>
       let key := (request.query.lookup "key").getD ""
-      (seen, [(id, .text s!"{(seen.lookup key).getD 0}")])
+      let cur ← seen.get
+      return .error (.text s!"{(cur.lookup key).getD 0}")
     | _ =>
       let key := (request.header? "idempotency-key").getD ""
-      let n := (seen.lookup key).getD 0 + 1
-      ((key, n) :: seen.filter (·.1 != key), [(id, if n ≤ 2 then .text "busy" 503 else .text "taken")])
-
-def notifyBridge : Bridge notifySig where
-  decode id request := .ok (id, request)
-  encode := some
+      let n ← seen.modifyGet fun cur =>
+        let n := (cur.lookup key).getD 0 + 1
+        (n, (key, n) :: cur.filter (·.1 != key))
+      return .error (if n ≤ 2 then .text "busy" 503 else .text "taken")
+  Http.serve (.respond (fun _ => .text "not found" 404)) { port := 0, arrive := some handle }
 
 def deliveries (port : UInt16) (key : String) : Async Nat := do
   let r ← Client.exchange
@@ -140,7 +138,7 @@ def live : IO (List (String × Bool)) := do
 where
   flow (pg : Postgres.Client.Config) (migrations : List (String × String))
       (provider : Testing.OAuth.Fake) : Async (List (String × Bool)) := do
-    let service ← Http.serve (.actors (Server.system notify) notifyBridge) { port := 0 }
+    let service ← startNotify
     let some notifyPort := service.port | return [("the notification service reports its port", false)]
     let d := deployment notifyPort provider
     let first ← Serve.start (← database pg migrations) d

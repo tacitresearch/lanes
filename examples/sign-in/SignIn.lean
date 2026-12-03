@@ -148,24 +148,28 @@ def session? (r : Request) : Option (Nat × Nat) := do
   | [member, session] => return (← member.toNat?, ← session.toNat?)
   | _ => none
 
-def bridge (s : Settings) (origin : String) : Bridge (Server.sig (ReqId × Command) (ReqId × Response)) where
-  decode id r :=
-    match r.method, r.path with
-    | .get, [] => .ok (id, .home (session? r))
-    | .get, ["sign-in", _, "callback"] =>
-      match identity? r with
-      | some who => .ok (id, .signedIn who (arrived r))
-      | none => .error (.text "not found\n" 404)
-    | .post, ["sign-out"] =>
-      match session? r with
-      | some (member, session) =>
-        if r.sameOrigin origin
-            && Auth.checkForm s.keys (sessionOf member session) ((r.field? "csrf").getD "") then
-          .ok (id, .signOut member session)
-        else .error (.text "forbidden\n" 403)
-      | none => .error (.redirect "/")
-    | _, _ => .error (.text "not found\n" 404)
-  encode out := some out
-  prepare := prepare s
+def decode (s : Settings) (origin : String) (r : Request) : Except Response Command :=
+  match r.method, r.path with
+  | .get, [] => .ok (.home (session? r))
+  | .get, ["sign-in", _, "callback"] =>
+    match identity? r with
+    | some who => .ok (.signedIn who (arrived r))
+    | none => .error (.text "not found\n" 404)
+  | .post, ["sign-out"] =>
+    match session? r with
+    | some (member, session) =>
+      if r.sameOrigin origin
+          && Auth.checkForm s.keys (sessionOf member session) ((r.field? "csrf").getD "") then
+        .ok (.signOut member session)
+      else .error (.text "forbidden\n" 403)
+    | none => .error (.redirect "/")
+  | _, _ => .error (.text "not found\n" 404)
+
+def handle (s : Settings) (origin : String) (st : State) (r : Request) : State × Response :=
+  match decode s origin (prepare s r) with
+  | .error resp => (st, resp)
+  | .ok cmd =>
+    let (st', outs) := (service s).step st (0, cmd)
+    (st', (outs.head?.map (·.2)).getD (.text "not found\n" 404))
 
 end SignIn
