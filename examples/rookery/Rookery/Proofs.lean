@@ -21,10 +21,9 @@ with lost `COMMIT`s, failures, retries, calls taking effect late and restarts:
 - **A change sent again with its `seq` is not acted on again** (`api_again`): while its key is
   stored, the transaction writes nothing.
 - **A log-in commits only against the hash its password was checked against** (`logIn_against`).
-- **The bridge reads the relay** (`bridge_reads`), which is what Lanes' theorems about answers
-  ask of an application: a request the gate admits is answered with the bridge's reading of the
-  store's reply, or with `504` (`Http.Direct.World.Run.pending_answered`: on PostgreSQL rookery is
-  served on loops, its timeline's stream among it).
+- **Protected routes enforce authentication and CSRF** (`router_requires_auth`,
+  `router_enforces_csrf`): unauthenticated requests and cross-site/missing-token mutating browser
+  requests are refused before invoking any handler or touching the database.
 
 Each works the same way: every operation a transaction may ask satisfies `Good` (`run_good`),
 and what every operation keeps, the transaction keeps (`Txn.All.keeps`, `Txn.All.others`).
@@ -249,6 +248,7 @@ macro_rules
     | exact Txn.All.abort _
     | exact TableOf.get_all _ _ (by read_good)
     | exact TableOf.scan_all _ _ (by read_good)
+    | exact TableOf.count_all _ _ (by read_good)
     | exact TableOf.lookup_all _ _ _ _ (by read_good)
     | exact TableOf.insert_all _ _ (by key_good)
     | exact TableOf.update_all _ _ (by key_good)
@@ -269,13 +269,13 @@ macro_rules
     | (refine Txn.All.mapM _ (fun _ => ?_) _; txn_good))
 
 theorem signUp_good (hash : String) (bot : Bool) : (signUp config n hash bot).All (Good config n) := by
-  unfold signUp; txn_good
+  unfold signUp KeyOf.get; txn_good
 
 theorem openSession_good (at_s id : Int64) : (openSession config at_s id n).All (Good config n) := by
   unfold openSession; txn_good
 
 theorem memberWith_good (stored : Option String) : (memberWith n stored).All (Good config n) := by
-  unfold memberWith; txn_good
+  unfold memberWith KeyOf.get; txn_good
 
 theorem logIn_good (at_s id : Int64) (checked : Checked) :
     (logIn config at_s id n checked).All (Good config n) := by
@@ -306,7 +306,7 @@ theorem session_good (at_s sid : Int64) : (session config at_s n sid).All (Good 
 
 theorem post_good (at_s id : Int64) (body : String) :
     (post config at_s id n body).All (Good config n) := by
-  unfold post
+  unfold post KeyOf.get
   refine Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun _ => ?_
   dsimp only
   split
@@ -314,7 +314,7 @@ theorem post_good (at_s id : Int64) (body : String) :
     split
     · exact .pure _
     · next hc =>
-      refine Txn.All.bind (TableOf.scan_all _ _ (by read_good)) fun _ => ?_
+      refine Txn.All.bind (TableOf.count_all _ _ (by read_good)) fun _ => ?_
       split
       · exact .pure _
       · refine Txn.All.bind (TableOf.insert_all _ _ (by key_good)) fun _ => ?_
@@ -324,15 +324,15 @@ theorem post_good (at_s id : Int64) (body : String) :
         · exact .abort _
 
 theorem follow_good (id : Int64) (whom : String) : (follow config id n whom).All (Good config n) := by
-  unfold follow; txn_good
+  unfold follow KeyOf.get; txn_good
 
 theorem postsOf_good (m : String) : (postsOf config m).txn.All (Good config n) := by
   rw [postsOf, QueryOf.txn_scan]; txn_good
 
 theorem timeline_good : (timeline config n).txn.All (Good config n) := by
-  simp only [timeline, Query.bind_eq, Query.txn_bind, Query.txn_mapM, QueryOf.txn_scan]
+  simp only [timeline, Query.bind_eq, Query.txn_bind, QueryOf.txn_scan, IndexOf.txn_queryScanIn]
   refine Txn.All.bind (TableOf.scan_all _ _ (by read_good)) fun _ => ?_
-  exact Txn.All.bind (Txn.All.mapM _ (fun m => postsOf_good m) _) fun _ => .pure _
+  refine Txn.All.bind (IndexOf.scanIn_all _ _ _ _ _ fun _ _ => by read_good) fun _ => .pure _
 
 theorem timelineReply_good : (timelineReply config n).txn.All (Good config n) := by
   simp only [timelineReply, Query.bind_eq, Query.txn_bind]
@@ -351,7 +351,7 @@ theorem watchTimeline_good (at_s sid : Int64) : (watchTimeline config at_s n sid
     · exact .pure _
 
 theorem bearer_good (token : Int64) : (bearer n token).txn.All (Good config n) := by
-  simp only [bearer, Query.bind_eq, Query.txn_bind, QueryOf.txn_get]
+  simp only [bearer, Query.bind_eq, Query.txn_bind, KeyOf.txn_queryGet, KeyOf.get]
   exact Txn.All.bind (TableOf.get_all _ _ (by read_good)) fun _ => .pure _
 
 theorem apiTimeline_good (token : Int64) : (apiTimeline config n token).txn.All (Good config n) := by
@@ -365,9 +365,9 @@ theorem act_good (at_s id : Int64) (op : Action) :
     (act config at_s id n op).All (Good config n) := by
   cases op with
   | post body => exact post_good at_s id body.val
-  | delete id => unfold act; txn_good
+  | delete id => unfold act KeyOf.delete; txn_good
   | follow whom => exact follow_good id whom.val
-  | unfollow whom => unfold act; txn_good
+  | unfollow whom => unfold act KeyOf.delete; txn_good
   | timeline => exact timelineReply_good
 
 theorem change_good (at_s id : Int64) (m : Member) (seq : Int64) (op : Action) :
@@ -416,7 +416,7 @@ theorem run_good (at_s id : Int64) (r : Request) :
       · exact .pure _
   | newToken n sid =>
     refine Txn.All.bind (session_good _ _) fun _ => ?_
-    unfold Request.name
+    unfold Request.name KeyOf.get
     txn_good
   | web n sid op =>
     exact Txn.All.bind (session_good _ _) fun _ => by
@@ -425,7 +425,7 @@ theorem run_good (at_s id : Int64) (r : Request) :
       · exact .pure _
   | api n token seq op =>
     cases op <;> first | exact apiTimeline_good token | exact api_good at_s id token seq _
-  | profile n json => exact profile_good
+  | profile n => exact profile_good
   | watch n sid => exact watchTimeline_good at_s sid
 
 theorem handler_good (c : Handler.Ctx 1) (a : Ask) :
@@ -485,18 +485,8 @@ theorem preserves : Preserves (handler config) (Bounded config) := fun c a =>
     ⟨every_apply _ _ (fun hn => ⟨(h.windows hn).1, (h.windows hn).2.2⟩) ha hb.1,
       every_apply _ _ (fun hn => ⟨(h.failures hn).1, (h.failures hn).2.2⟩) ha hb.2⟩
 
-theorem rows_empty (s : Schema) (name : String) : (Db.empty s).rows name = [] := by
-  simp only [Db.empty, Db.rows]
-  induction s with
-  | nil => rfl
-  | cons t s ih =>
-    simp only [List.map_cons, List.lookup]
-    split
-    · rfl
-    · exact ih
-
-theorem bounded_empty : Bounded config (Db.empty (schema config)) := by
-  constructor <;> intro x hx <;> simp [rows_empty] at hx
+theorem bounded_empty : Bounded config (Db.empty (schema config)) :=
+  ⟨windows.every_empty _ _, (failuresT config).every_empty _ _⟩
 
 /-- **Every bound of a member's window and failed log-ins holds** in every database the store
 may hold after any run of the relay beside the store's model: with lost `COMMIT`s, failures,
@@ -509,7 +499,7 @@ theorem bounded_always (cfg : Db.Config) (ctxs : Call Ask → List (Handler.Ctx 
     ∀ w ∈ s.worlds, ∀ w' ∈ w.expand (handler config) ctxs w.fuel, Bounded config w'.db :=
   Db.invariant cfg _ (bounded_empty config) (preserves config) hrun
 
-/-- **A response names the account the request was made as**, the only one the bridge signs a
+/-- **A response names the account the request was made as**, the only one the router signs a
 session or a token for. -/
 theorem handler_name (c : Handler.Ctx 1) (a : Ask) {db : Db} {r : Response} {db' : Db}
     (h : ((handler config).txnAt c a).run db = .ok (r, db')) : r.name = a.request.name := by
@@ -523,7 +513,7 @@ reads the member first, and aborts, writing nothing, unless the hash it reads is
 checked. -/
 theorem logIn_against (at_s id : Int64) (n : String) (checked : Checked) {db db' : Db} {r : Reply}
     (h : (logIn config at_s id n checked).run db = .ok (r, db')) :
-    ∃ found, (members.get [.text n]).run db = .ok (found, db) ∧ found.map (·.hash) = checked.stored := by
+    ∃ found, (members.key.get n).run db = .ok (found, db) ∧ found.map (·.hash) = checked.stored := by
   obtain ⟨found, db₁, h₁, -⟩ := Txn.run_bind_ok_inv h
   obtain ⟨found', db₂, h₂, h₃⟩ := Txn.run_bind_ok_inv h₁
   obtain rfl := (TableOf.get_reads _ _).run h₂
@@ -594,18 +584,30 @@ theorem api_again (c : Handler.Ctx 1) (at_s token seq : Int64) (n : Name) (op : 
   | timeline => exact ((apiTimeline config n.val token).run_txn_ok.mp h₁).2
   | _ => exact changed h₁
 
-/-- **The bridge reads the relay**: a request it decodes is a request under its own id, a call
-is no response, and each reply of the store is a response under the reply's id. -/
-theorem bridge_reads (s : Web.Settings) : Http.Direct.Reads (Web.bridge s) where
-  request id r x h := by
-    simp only [Web.bridge, Web.decode] at h
-    cases hq : Web.request s r with
-    | error e => simp [hq, Except.map] at h
-    | ok q =>
-      simp only [hq, Except.map, Except.ok.injEq] at h
-      exact ⟨_, h.symm⟩
-  call _ := rfl
-  reply r := by
-    obtain ⟨id, _ | _ | _⟩ := r <;> exact ⟨_, rfl⟩
+/-! ## Router policy enforcement -/
+
+/-- **Unauthenticated requests to protected routes never touch the database.** -/
+theorem router_requires_auth (s : Web.Settings) (req : Http.Request)
+    {ep : Http.Endpoint Web.Identity Ask Response}
+    {run : Http.Ctx Web.Identity → Option (Http.AuthenticatedAs Web.Identity) → Http.Action Ask Response}
+    (hfind : (Web.router s).findEndpoint req = some (ep, run))
+    (hauth : ep.policy.auth = .required)
+    (hverify : (Web.authScheme s).verify (req.arrived_ms / 1000) req = none)
+    (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → req.body.size ≤ limit) :
+    (Web.router s).decide req = .respond ((Web.authScheme s).onUnauthenticated req) :=
+  Http.Router.decide_requires_auth (Web.router s) req hfind hauth hverify hbody
+
+/-- **Mutating requests failing CSRF checks never touch the database.** -/
+theorem router_enforces_csrf (s : Web.Settings) (req : Http.Request)
+    {ep : Http.Endpoint Web.Identity Ask Response}
+    {run : Http.Ctx Web.Identity → Option (Http.AuthenticatedAs Web.Identity) → Http.Action Ask Response}
+    (hfind : (Web.router s).findEndpoint req = some (ep, run))
+    (hcsrf : ep.policy.csrf = true)
+    (hmut : req.method.isMutating = true)
+    (hfail : (Web.authScheme s).checkCsrf ((Web.authScheme s).context req) = false)
+    (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → req.body.size ≤ limit)
+    (hauth : ep.policy.auth = .required → ((Web.authScheme s).context req).auth.isSome = true) :
+    (Web.router s).decide req = .respond ((Web.authScheme s).onForbidden req) :=
+  Http.Router.decide_enforces_csrf (Web.router s) req hfind hcsrf hmut hfail hbody hauth
 
 end Rookery

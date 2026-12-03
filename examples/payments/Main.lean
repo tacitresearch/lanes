@@ -67,6 +67,7 @@ def main (args : List String) : IO UInt32 := do
       migrations := ← Postgres.Typed.readMigrations s.migrations }
   match ← (Serve.start database d).block with
   | .error problems =>
+    Lanes.block database.close
     IO.eprintln "shop: not started: the database is not ready, or not as declared:"
     for p in problems do IO.eprintln s!"  {p}"
     return 1
@@ -74,4 +75,5 @@ def main (args : List String) : IO UInt32 := do
     IO.println s!"shop listening on http://{s.host}:{running.port}"
     (← IO.getStdout).flush
     Lanes.block (running.stopOnSignal 10000)
+    Lanes.block database.close
     return 0

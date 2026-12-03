@@ -127,7 +127,9 @@ structure Config where
   maxFailures_lt : maxFailures < 2 ^ 63 := by decide
   /-- Posts a member keeps: one more is refused until it deletes one. -/
   maxPosts : Nat := 100
-  maxFollows : Nat := 100
+  maxFollows : Nat := 99
+  timelineLimit_le : maxPosts * (maxFollows + 1) ≤ Scan.limit_max := by decide
+  maxFollows_in : maxFollows + 1 ≤ Scan.in_max := by decide
   maxPerWindow : Nat := 10
   maxPerWindow_lt : maxPerWindow < 2 ^ 63 := by decide
   timelineMax : Nat := 50
@@ -143,18 +145,9 @@ def Config.failures (config : Config) : Auth.Rows.Failures.Config :=
 def Config.sessions (config : Config) : Auth.Rows.Sessions.Config :=
   { idle_s := config.idle_s, absolute_s := config.absolute_s }
 
-/-- The tables of the timeline's old feed (`migrations/0002_timeline_events.sql`), which no request
-writes, kept while an instance of the release before may still write to them (issue #661). -/
-def retired : List Table :=
-  [{ name := "timeline_events", key := 1
-     columns := [{ name := "seq", ty := .int }, { name := "id", ty := .int }, { name := "body", ty := .text }] },
-   { name := "timeline_events_staged", key := 1
-     columns := [{ name := "id", ty := .int }, { name := "body", ty := .text }] }]
-
 def schema (config : Config) : Schema :=
   [members.table, posts.table, follows.table, windows.table, counters.table, keys.table,
     (Auth.Rows.Failures.table config.failures).table, (Auth.Rows.Sessions.table config.sessions).table]
-    ++ retired
 
 /-! ## Requests and replies -/
 
@@ -199,8 +192,8 @@ lanes_data inductive Request where
   | web (name : {s : String // Name.valid s}) (session : Int64) (op : Action)
   /-- `token` is the generation of the token the request carried; `seq` its sequence number. -/
   | api (name : {s : String // Name.valid s}) (token : Int64) (seq : Int64) (op : Action)
-  /-- A member's posts, newest first, which anyone may read; `json` if asked through the API. -/
-  | profile (name : {s : String // Name.valid s}) (json : Bool)
+  /-- A member's posts, newest first, which anyone may read. -/
+  | profile (name : {s : String // Name.valid s})
   /-- The browser's timeline as its live route reads it: the session is checked, not marked used. -/
   | watch (name : {s : String // Name.valid s}) (session : Int64)
   deriving DecidableEq, Repr, Hashable, Sample
@@ -211,22 +204,38 @@ lanes_data structure Ask where
   request : Request
   deriving DecidableEq, Repr, Hashable, Sample
 
+namespace Action
+
+def kind : Action → String
+  | .post _ => "post"
+  | .delete _ => "delete"
+  | .follow _ => "follow"
+  | .unfollow _ => "unfollow"
+  | .timeline => "timeline"
+
+end Action
+
 namespace Request
 
 /-- The account the request is made as, or, for `profile`, the account it reads. -/
 def name : Request → Name
   | .signUp n .. | .logIn n .. | .logOut n .. | .newToken n .. | .web n .. | .api n ..
-  | .profile n _ | .watch n _ => n
+  | .profile n | .watch n _ => n
 
-def json : Request → Bool
-  | .api .. => true
-  | .profile _ json => json
-  | _ => false
+def kind : Request → String
+  | .signUp .. => "signup"
+  | .logIn .. => "login"
+  | .logOut .. => "logout"
+  | .newToken .. => "token"
+  | .web _ _ op => "web." ++ op.kind
+  | .api _ _ _ op => "api." ++ op.kind
+  | .profile _ => "profile"
+  | .watch .. => "watch"
 
 end Request
 
 /-- No reply carries a password, a hash or another account's name: a session or a token is
-signed by the bridge for the name of the response (`Response.name`), which is the request's. -/
+signed by the router for the name of the response (`Response.name`), which is the request's. -/
 inductive Reply where
   | signedUp
   | nameTaken
@@ -286,24 +295,22 @@ def Reply.ofCode : Int64 × Int64 → Reply
 structure Response where
   /-- The account the request was made as. -/
   name : Name
-  /-- Whether the request came through the API, so the bridge answers in JSON. -/
-  json : Bool
   reply : Reply
   deriving DecidableEq, Repr, Hashable
 
 /-- The response to a request: it names the account the request was made as. -/
 def Response.of (request : Request) (reply : Reply) : Response :=
-  { name := request.name, json := request.json, reply }
+  { name := request.name, reply }
 
 /-! ## The transactions -/
 
 variable (config : Config)
 
 def signUp (n : String) (hash : String) (bot : Bool) : Txn Reply := do
-  match ← members.get [.text n] with
+  match ← members.key.get n with
   | some _ => return .nameTaken
   | none =>
-    let count := ((← counters.get [.text "members"]).map (·.next)).getD 0
+    let count := ((← counters.key.get "members").map (·.next)).getD 0
     if config.maxAccounts ≤ count.toInt.toNat then return .full
     let _ ← members.insert { name := n, hash, bot, token := 0, lastSeq := 0, lockedAt_s := 0 }
     let _ ← counters.upsert { name := "members", next := count + 1 }
@@ -326,7 +333,7 @@ def openSession (at_s id : Int64) (n : String) : Txn Reply := do
 /-- The member `n`, where the hash stored for it is `stored`, the one a password was checked
 against. It aborts where another is stored: the check says nothing of that one. -/
 def memberWith (n : String) (stored : Option String) : Txn (Option Member) := do
-  let found ← members.get [.text n]
+  let found ← members.key.get n
   if found.map (·.hash) = stored then return found else .abort "the stored hash is not the one checked"
 
 def logIn (at_s id : Int64) (n : String) (checked : Checked) : Txn Reply := do
@@ -355,12 +362,12 @@ def session (at_s : Int64) (n : String) (sid : Int64) : Txn Bool := do
 
 /-- Post under `id`. It aborts if a post of `n` holds the id. -/
 def post (at_s id : Int64) (n : String) (body : String) : Txn Reply := do
-  let w := (← windows.get [.text n]).getD { name := n, start_s := at_s, count := 0 }
+  let w := (← windows.key.get n).getD { name := n, start_s := at_s, count := 0 }
   let (start_s, count) :=
     if w.start_s.toInt + config.window_s ≤ at_s.toInt then (at_s, 0) else (w.start_s, w.count.toInt.toNat)
   if config.maxPerWindow ≤ count then return .rateLimited
-  let kept ← posts.scan { table := posts.table, eq := [.text n], limit := config.maxPosts }
-  if config.maxPosts ≤ kept.length then return .tooManyPosts
+  let kept ← posts.count { table := posts.table, eq := [.text n], limit := 0 }
+  if config.maxPosts ≤ kept then return .tooManyPosts
   if ← posts.insert { author := n, id, body, posted_s := at_s } then
     let _ ← windows.upsert { name := n, start_s, count := Int64.ofNat (count + 1) }
     return .posted id
@@ -368,10 +375,10 @@ def post (at_s id : Int64) (n : String) (body : String) : Txn Reply := do
 
 def follow (_id : Int64) (n whom : String) : Txn Reply := do
   if whom = n then return .followed
-  if (← follows.get [.text n, .text whom]).isSome then return .followed
-  if (← members.get [.text whom]).isNone then return .noSuchAccount
-  let following ← follows.scan { table := follows.table, eq := [.text n], limit := config.maxFollows }
-  if config.maxFollows ≤ following.length then return .tooManyFollows
+  if (← follows.key.get (n, whom)).isSome then return .followed
+  if (← members.key.get whom).isNone then return .noSuchAccount
+  let following ← follows.count { table := follows.table, eq := [.text n], limit := 0 }
+  if config.maxFollows ≤ following then return .tooManyFollows
   let _ ← follows.insert { follower := n, followee := whom }
   return .followed
 
@@ -380,11 +387,13 @@ def postsOf (n : String) : Query (List Post) :=
   posts.query.scan { table := posts.table, index := some posts.byTime, eq := [.text n], order := .desc,
                      limit := config.timelineMax }
 
-/-- The posts of `n` and of the accounts it follows, newest first, at most `timelineMax`. -/
+/-- The posts of `n` and of the accounts it follows, newest first, at most `timelineMax`,
+fetched in a single `IN` query rather than one query per followee. -/
 def timeline (n : String) : Query (List Post) := do
   let following ← follows.query.scan { table := follows.table, eq := [.text n], limit := config.maxFollows }
-  let each ← (n :: following.map (·.followee)).mapM (postsOf config)
-  return (each.flatten.mergeSort fun x y => older (y.posted_s, y.id) (x.posted_s, x.id)).take
+  let all ← posts.byTimeKey.queryScanIn (n :: following.map (·.followee))
+    (config.maxPosts * (config.maxFollows + 1)) .desc
+  return (all.mergeSort fun x y => older (y.posted_s, y.id) (x.posted_s, x.id)).take
     config.timelineMax
 
 def timelineReply (n : String) : Query Reply := do
@@ -394,11 +403,11 @@ def timelineReply (n : String) : Query Reply := do
 def act (at_s id : Int64) (n : String) : Action → Txn Reply
   | .post body => post config at_s id n body.val
   | .delete post => do
-    if ← posts.delete [.text n, .int post] then return .deleted
+    if ← posts.key.delete (n, post) then return .deleted
     else return .notYours
   | .follow whom => follow config id n whom.val
   | .unfollow whom => do
-    discard <| follows.delete [.text n, .text whom.val]
+    discard <| follows.key.delete (n, whom.val)
     return .unfollowed
   | .timeline => (timelineReply config n).txn
 
@@ -414,7 +423,7 @@ def change (at_s id : Int64) (n : String) (m : Member) (seq : Int64) (op : Actio
 
 /-- The member `n`, if `token` is the generation of its newest API token. -/
 def bearer (n : String) (token : Int64) : Query (Option Member) := do
-  return (← members.query.get [.text n]).filter fun m => m.token ≠ 0 ∧ token = m.token
+  return (← members.key.queryGet n).filter fun m => m.token ≠ 0 ∧ token = m.token
 
 def api (at_s id : Int64) (n : String) (token seq : Int64) (op : Action) : Txn Reply := do
   match ← (bearer n token).txn with
@@ -444,7 +453,7 @@ def run (at_s id : Int64) : Request → Txn Reply
     else return .noSession
   | .newToken n sid => do
     if ← session config at_s n.val sid then
-      match ← members.get [.text n.val] with
+      match ← members.key.get n.val with
       | some m =>
         let _ ← members.update { m with name := n.val, token := m.token + 1 }
         return .token (m.token + 1) at_s
@@ -454,23 +463,22 @@ def run (at_s id : Int64) : Request → Txn Reply
     if ← session config at_s n.val sid then act config at_s id n.val op else return .noSession
   | .api n token _ .timeline => (apiTimeline config n.val token).txn
   | .api n token seq op => api config at_s id n.val token seq op
-  | .profile n _ => (profile config n.val).txn
+  | .profile n => (profile config n.val).txn
   | .watch n sid => (watchTimeline config at_s n.val sid).txn
 
 /-- Each request is this one transaction. The response names the account the request was made
-as, which the bridge signs a session or a token for. A call is given one fresh id
+as, which the router signs a session or a token for. A call is given one fresh id
 (`Handler.ids`), which a post or a log-in takes. -/
 def handler : Handler Ask Response where
   ids := 1
   txnAt c a := .of a.request <$> run config a.at_s (c.id 0) a.request
 
-/-- The requests that only read: a profile, and a bot's timeline. A timeline in the browser is
-none, since it marks its session used. -/
+/-- The requests that only read: a profile, a bot's timeline, and the live timeline. -/
 def queries : Queries (handler config)
   | ⟨_, .api n token seq .timeline⟩ =>
     some ⟨.of (.api n token seq .timeline) <$> apiTimeline config n.val token, fun _ => (Query.txn_map _ _).symm⟩
-  | ⟨_, .profile n json⟩ =>
-    some ⟨.of (.profile n json) <$> profile config n.val, fun _ => (Query.txn_map _ _).symm⟩
+  | ⟨_, .profile n⟩ =>
+    some ⟨.of (.profile n) <$> profile config n.val, fun _ => (Query.txn_map _ _).symm⟩
   | ⟨at_s, .watch n sid⟩ =>
     some ⟨.of (.watch n sid) <$> watchTimeline config at_s n.val sid, fun _ => (Query.txn_map _ _).symm⟩
   | _ => none
@@ -504,6 +512,7 @@ the store as a call under the request's own id, and answers with what the store 
 /-- What rookery runs on its store. -/
 def program : Program Ask Response :=
   { schema := schema config, handler := handler config, queries := queries config
+    kind := fun a => a.request.kind
     live := fun a => a.request matches .watch ..
     liveTables := [posts.table.name, follows.table.name, (Auth.Rows.Sessions.table config.sessions).table.name] }
 

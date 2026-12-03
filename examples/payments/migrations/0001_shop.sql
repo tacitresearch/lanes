@@ -3,7 +3,7 @@
 CREATE TABLE orders (
   id bigint NOT NULL PRIMARY KEY,
   amount bigint NOT NULL,
-  status bigint NOT NULL
+  status text COLLATE "C" NOT NULL
 );
 CREATE TABLE charges (
   id bigint NOT NULL PRIMARY KEY,

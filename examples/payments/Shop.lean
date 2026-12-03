@@ -65,34 +65,18 @@ def charges : Queue Charge := { name := "charges", payload := chargePayload }
 /-- The key of an order's charge in the outbox: one charge for each order. -/
 def chargeKey (order : Int64) : String := s!"charge-{order.toInt}"
 
-inductive Status where
+lanes_data inductive Status where
   | placed
   | paid
   | declined
-  deriving DecidableEq, Repr, Hashable
+  deriving DecidableEq, Repr, Hashable, Scalar
 
-def Status.code : Status → Int64
-  | .placed => 0
-  | .paid => 1
-  | .declined => 2
-
-def Status.ofCode (i : Int64) : Option Status :=
-  if i = 0 then some .placed else if i = 1 then some .paid else if i = 2 then some .declined else none
-
-structure Order where
+lanes_data structure Order where
   id : Int64
   amount : Int64
   status : Status
   deriving DecidableEq, Repr, Hashable
-
-def orders : TableOf Order where
-  table := { name := "orders", key := 1,
-             columns := [{ name := "id", ty := .int }, { name := "amount", ty := .int }, { name := "status", ty := .int }] }
-  toRow o := [.int o.id, .int o.amount, .int o.status.code]
-  ofRow
-    | [.int id, .int amount, .int status] => (Status.ofCode status).map fun status => { id, amount, status }
-    | _ => none
-  ofRow_toRow o := by cases o with | mk id amount status => cases status <;> rfl
+  table orders key id
 
 def boolPayload : Payload Bool where
   encode b := if b then "1" else "0"
@@ -135,7 +119,7 @@ inductive Reply where
 /-- Add the order and its charge, the job of the order's id due when it is placed, unless the
 order is there. A charge that cannot be added aborts the transaction. -/
 def add (now_ms order amount : Int64) : Txn Bool := do
-  match ← orders.get [.int order] with
+  match ← orders.key.get order with
   | some _ => pure false
   | none =>
     if ← orders.insert { id := order, amount, status := .placed } then
@@ -159,7 +143,7 @@ def settle (o : Order) (amount : Int64) (status : Payments.Status) : Option Orde
   else none
 
 def webhook (w : Webhook) : Txn Reply := do
-  match ← orders.get [.int w.params.order] with
+  match ← orders.key.get w.params.order with
   | some o =>
     match settle o w.params.amount w.state with
     | some o' => discard <| orders.update o'
@@ -168,7 +152,7 @@ def webhook (w : Webhook) : Txn Reply := do
   | none => pure .noted
 
 def status (order : Int64) : Query Reply := do
-  return .status ((← orders.query.get [.int order]).map (·.status))
+  return .status ((← orders.key.queryGet order).map (·.status))
 
 /-- The charge of an order is the job of the order's id, so a call takes no fresh id. -/
 def handler : Handler Action Reply where
@@ -181,6 +165,15 @@ def handler : Handler Action Reply where
 def queries : Queries handler
   | .status order => some ⟨status order, fun _ => rfl⟩
   | _ => none
+
+def Action.kind : Action → String
+  | .place .. => "place"
+  | .webhook _ => "webhook"
+  | .status _ => "status"
+
+/-- The HTTP edge's program, decoupled from the background worker (`Worker.startOnStore`). -/
+def webProgram : Program Action Reply :=
+  { schema, handler, queries, kind := Action.kind }
 
 /-- The job is under its order's key, and runs once. -/
 def Keyed (j : Job Charge) : Prop := j.key = chargeKey j.work.order ∧ j.every_ms = 0

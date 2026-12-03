@@ -263,7 +263,7 @@ theorem webhook_noOrder (w : Webhook) : (webhook w).All AddsNoOrder := by
 
 theorem status_noOrder (c : Handler.Ctx 0) (order : Int64) :
     (handler.txnAt c (.status order)).All AddsNoOrder := by
-  rw [show handler.txnAt c (.status order) = _ from Query.txn_bind _ _, QueryOf.txn_get]
+  rw [show handler.txnAt c (.status order) = _ from Query.txn_bind _ _, KeyOf.txn_queryGet]
   exact Txn.All.bind (orders_get_noOrder _) fun _ => .pure _
 
 theorem worker_noOrder (config : Config) (r : Req) : (charges.handler config.jobs r).All AddsNoOrder :=

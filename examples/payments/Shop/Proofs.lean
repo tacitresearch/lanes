@@ -75,7 +75,7 @@ theorem shop_adds (c : Handler.Ctx 0) : ∀ x, (handler.txnAt c x).All (charges.
       fun b => by cases b <;> exact .pure _
   | .webhook w => webhook_adds w
   | .status order => by
-    rw [show handler.txnAt c (.status order) = _ from Query.txn_bind _ _, QueryOf.txn_get]
+    rw [show handler.txnAt c (.status order) = _ from Query.txn_bind _ _, KeyOf.txn_queryGet]
     exact Txn.All.bind (Queue.get_other orders orders_name _ _) fun _ => .pure _
 
 /-- Every job of the outbox is under its order's key, in every database the store may hold. -/

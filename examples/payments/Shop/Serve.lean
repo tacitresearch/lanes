@@ -3,12 +3,12 @@ import Shop.Web
 /-!
 # Serving the shop
 
-The shop's requests behind the gate, each one's transaction run on the store `main` chose
-(`Http.App.store`), and the worker of the outbox beside it (`Db.Worker.start`), whose
-attempts are payments at Stripe (`Stripe.perform`): the payment `Config.create` makes of the
-charge, under the shop's name and the job's run, the same at every attempt (rule 3.4), cut off
-at the attempt's deadline, and not sent once the order is `Config.key_ms` old. This file only
-performs (rule 3.9).
+The shop's typed router behind the gate (`Http.App.router`), each request's transaction run on the
+store `main` chose (`webProgram`), and the decoupled outbox worker beside it
+(`Db.Worker.startOnStore`), whose attempts are payments at Stripe (`Stripe.perform`): the payment
+`Config.create` makes of the charge, under the shop's name and the job's run, the same at every
+attempt (rule 3.4), cut off at the attempt's deadline, and not sent once the order is
+`Config.key_ms` old. This file only performs (rule 3.9).
 -/
 
 namespace Shop.Serve
@@ -33,19 +33,23 @@ structure Running where
 def nowSeconds : IO Nat :=
   return (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.toInt.toNat / 1000
 
-/-- Start the shop's program on `store` and serve it; or the problems that stop it, which the
-store gives. -/
+/-- Start the shop's HTTP router and decoupled worker on `store`; or the problems that stop it. -/
 def start {S : Type} [WebStore S] (store : S) (d : Deployment) :
     Async (Except (List String) Running) := do
-  let started ← match ← Http.start store (program d.config) with
+  let started ← match ← Http.start store webProgram with
     | .ok started => pure started
     | .error problems => return .error problems
-  let server ← serve (.store started (Web.bridge d.config d.web))
-    { d.server with arrive := some fun r => return .ok (Web.stamp (← nowSeconds) r) }
-  let worker ← Db.Worker.start d.config.worker charges started.calls rfl
-    (Stripe.perform d.config.create (·.placed_ms.toNatClampNeg) d.stripe d.config.name d.config.key_ms
-      d.http) d.poll_ms
-  return .ok { port := server.port, stop := do worker.stop; server.stop
-               stopOnSignal := fun drain_ms => do server.stopOnSignal drain_ms; worker.stop }
+  let worker ← match ← Db.Worker.startOnStore store d.config.worker charges
+      (Stripe.perform d.config.create (·.placed_ms.toNatClampNeg) d.stripe d.config.name d.config.key_ms
+        d.http) d.poll_ms with
+    | .ok worker => pure worker
+    | .error problems => return .error problems
+  try
+    let server ← serve (.router started (Web.router d.config d.web)) d.server
+    return .ok { port := server.port, stop := do worker.stop; server.stop
+                 stopOnSignal := fun drain_ms => do server.stopOnSignal drain_ms; worker.stop }
+  catch e =>
+    worker.stop
+    throw e
 
 end Shop.Serve

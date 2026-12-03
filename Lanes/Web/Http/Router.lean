@@ -423,7 +423,9 @@ def callCtx (lb : RouterLoopback U Q A) (q : Q) (now_ms : Nat) :
 
 /-- Run one `Request` purely through `router.decide` and (when needed) `handler.call`. -/
 def send (lb : RouterLoopback U Q A) (request : Request) : RouterLoopback U Q A × Response :=
-  let req := { request with arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
+  let req := { request with
+    headers := request.headers.map fun (k, v) => (k.toLower, v)
+    arrived_ms := if request.arrived_ms == 0 then lb.now_ms else request.arrived_ms }
   match lb.router.decide req with
   | .respond resp => (lb, resp)
   | .query q render =>

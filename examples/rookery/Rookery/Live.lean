@@ -131,14 +131,17 @@ def nextSecond : Async Unit := Async.sleep 1100
 
 /-- The hash stored for a name. -/
 def storedHash (pg : Postgres.Client.Config) (name : String) : Async (Option String) := do
+  let pool ← Postgres.Pool.new pg
   let store : Postgres.Typed.Driver String (Option String) :=
-    { pool := ← Postgres.Pool.new pg, handler := Serve.hashOf }
-  match ← store.call name with
+    { pool, handler := Serve.hashOf }
+  let res ← store.call name
+  pool.close
+  match res with
   | .committed h => return h
   | _ => return none
 
 def run (dir : System.FilePath) (pg : Postgres.Client.Config) : IO (List (String × Bool)) := Lanes.block do
-  let errors ← Postgres.Typed.reset pg (schema {}) ["0001_rookery.sql", "0002_timeline_events.sql"] [{}]
+  let errors ← Postgres.Typed.reset pg (schema {}) ["0001_rookery.sql"] [{}]
   unless errors.isEmpty do return [(s!"live: the tables are dropped: {errors}", false)]
   let some (server, port, served) ← start dir pg | return [("live: rookery starts", false)]
   let ann ← browser port
