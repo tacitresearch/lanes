@@ -9,6 +9,7 @@ public import Lanes.Runtime.IO.Log
 public import Lanes.Outside.Basic
 public import Lanes.Web.Http.Sse
 public import Lanes.Lib.Net.IO.Deadline
+public import Lanes.Lib.Net.IO.Resolve
 public import Lanes.Lib.Net.IO.Tls
 public import Lanes.Lib.Net.Url
 
@@ -174,12 +175,8 @@ private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAd
       if arrived.isNone then return none
     return none
 
-private def resolve (call : Call) : Async (Option Std.Net.SocketAddress) := do
-  if let some addr := Std.Net.IPv4Addr.ofString call.host then return some (.v4 ⟨addr, call.port⟩)
-  let found ← DNS.getAddrInfo call.host "" (some .ipv4)
-  return found.toList.findSome? fun
-    | .v4 addr => some (.v4 ⟨addr, call.port⟩)
-    | .v6 _ => none
+private def resolve (call : Call) : Async (Option Std.Net.SocketAddress) :=
+  Net.resolve call.host call.port
 
 /-- Make one call: its response, or why there is none by the deadline (the address not found, the
 connection or handshake refused, with OpenSSL's reason, no whole answer, or the time run out).
@@ -192,7 +189,7 @@ def exchangeExplained (call : Call) (config : Config) : Async (Except String Res
   let socket ← TCP.Socket.Client.mk
   let attempt : Async (Except String Response) := do
     try
-      let some address ← resolve call | return .error s!"no IPv4 address for {call.host}"
+      let some address ← resolve call | return .error s!"no address for {call.host}"
       let answer ← match call.scheme with
         | .http => converse socket address request read
         | .https =>

@@ -123,9 +123,41 @@ def live : Async (List (String × Bool)) := do
   let start ← IO.monoMsNow
   let got ← pool.checkout 200
   let took := (← IO.monoMsNow) - start
+  pool.close
+  let afterClose ← pool.checkout 200
   server.close
+  -- Generic closeable Pool.Runner: closes idle and returned connections, refuses new checkouts.
+  let closedIds ← IO.mkRef ([] : List Nat)
+  let seq ← IO.mkRef 0
+  let runner ← Lanes.Pool.Runner.new { max := 2, waiting_max := 2 }
+    (do let n ← seq.modifyGet fun k => (k + 1, k + 1); return some n)
+    (fun _ => pure true)
+    (fun id => closedIds.modify (· ++ [id]))
+  let c1 ← runner.checkout 500
+  let c2 ← runner.checkout 500
+  let mut runnerOk := false
+  if let (.ok (k1, s1), .ok (k2, s2)) := (c1, c2) then
+    runner.checkin k1 s1
+    runner.close
+    let closedIdle ← closedIds.get
+    runner.checkin k2 s2
+    Std.Async.sleep 30
+    let closedAll ← closedIds.get
+    let refused ← runner.checkout 50
+    runnerOk := closedIdle == [s1] && closedAll.contains s1 && closedAll.contains s2
+      && (match refused with | .error .unavailable => true | _ => false)
+  let v4 ← Net.resolve "127.0.0.1" 5432
+  let v6 ← Net.resolve "::1" 5432
+  let loc ← Net.resolve "localhost" 5432
+  let resolveOk := (v4.any fun a => a matches .v4 _) && (v6.any fun a => a matches .v6 _)
+    && (loc.any fun a => a matches .v4 _)
   return [("postgres client: the event loop's thread takes the loop's lock again", again),
     ("postgres pool: a client whose deadline passes waiting is refused at it",
-    (match got with | .error .timeout => true | _ => false) && took < 1500)]
+      (match got with | .error .timeout => true | _ => false) && took < 1500),
+    ("postgres pool: checkout after close is refused immediately",
+      match afterClose with | .error .unavailable => true | _ => false),
+    ("pool runner: close shuts idle sessions, closes checked-out sessions on checkin, refuses new checkouts",
+      runnerOk),
+    ("net resolve: parses IPv4, IPv6, and localhost without DNS", resolveOk)]
 
 end Tests.PostgresPool

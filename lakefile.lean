@@ -53,20 +53,49 @@ target aead pkg : FilePath := do
 
 @[default_target]
 lean_lib Lanes where
-  -- The services and the optional parts of the standard library (CSV, Base32, the HTML sanitizer,
-  -- WebSockets, authenticated encryption and HKDF) are roots of their own, not imported by
-  -- `Lanes`: a program that does not import one does not build it or link it.
-  roots := #[`Lanes, `Lanes.Proofs, `Lanes.Semantics, `Lanes.Testing, `Lanes.Testing.FindSound,
-    `Lanes.Services,
-    `Lanes.Services.S3.Testing,
+  -- Core, umbrella, proofs, and optional stdlib modules; `LanesAead`, `LanesDb`, `LanesWeb`,
+  -- `LanesCheck`, `LanesTesting`, `LanesServices`, and `LanesSqlite` below claim their own
+  -- subtrees so `live.js` only invalidates `LanesWeb` and optional C (`aead`, `sqlite`) is only
+  -- linked when imported.
+  roots := #[`Lanes, `Lanes.Proofs, `Lanes.Semantics,
     `Lanes.Lib.Encoding.Csv, `Lanes.Lib.Encoding.CsvSound,
-    `Lanes.Web.Html.Sanitize, `Lanes.Web.Html.SanitizeSound,
-    `Lanes.Web.Http.WebSocket, `Lanes.Web.Http.WebSocketSound,
-    `Lanes.Web.Http.WebSocketSession, `Lanes.Web.Http.WebSocketSessionSound,
     `Lanes.Lib.Encoding.Base32,
-    `Lanes.Lib.Crypto.Aead, `Lanes.Lib.Crypto.Hkdf]
-  moreLinkObjs := #[native, tls, verify, aead, loop]
+    `Lanes.Lib.Crypto.Hkdf]
+  moreLinkObjs := #[native, tls, verify, loop]
+
+/-- Authenticated encryption (`native/aead.c`), linked only when `Lanes.Lib.Crypto.Aead` is imported. -/
+@[default_target]
+lean_lib LanesAead where
+  roots := #[`Lanes.Lib.Crypto.Aead]
+  moreLinkObjs := #[aead]
+
+/-- Typed database semantics, transactions, queries, and proofs (`Lanes/Db/`). -/
+@[default_target]
+lean_lib LanesDb where
+  globs := #[.submodules `Lanes.Db]
+
+/-- HTTP, HTML, live routes, and web IO (`Lanes/Web/`), the sole owner of `@/liveScript`. -/
+@[default_target]
+lean_lib LanesWeb where
+  globs := #[.submodules `Lanes.Web]
   needs := #[`@/liveScript]
+
+/-- Model checker and seeded random explorer (`Lanes/Check/`). -/
+@[default_target]
+lean_lib LanesCheck where
+  globs := #[.submodules `Lanes.Check]
+
+/-- Testing kit and counterexample search (`Lanes/Testing/`), never linked in serving binaries. -/
+@[default_target]
+lean_lib LanesTesting where
+  globs := #[.andSubmodules `Lanes.Testing]
+
+/-- Opt-in external service clients and models (`Postgres`, `Redis`, `S3`, `Oidc`). -/
+@[default_target]
+lean_lib LanesServices where
+  globs := #[.one `Lanes.Services, .andSubmodules `Lanes.Services.Postgres,
+    .andSubmodules `Lanes.Services.Redis, .andSubmodules `Lanes.Services.S3,
+    .andSubmodules `Lanes.Services.Oidc]
 
 /-- SQLite's amalgamation as released, vendored in `native/sqlite/` (`TRUSTED.md`), with no
 extension loading and no float in what Lanes declares. `SQLITE_DISABLE_LFS` keeps it to the
@@ -87,10 +116,9 @@ target sqliteBinding pkg : FilePath := do
     #["-O2", "-fPIC", "-DNDEBUG", "-Wall"]
 
 /-- The SQLite service, a library of its own so that only a program that imports a module of
-`Lanes.Services.Sqlite` builds and links SQLite. Declared after `Lanes`, whose root `Lanes` would
-also take these modules: Lake gives a module to the last library that takes it. -/
+`Lanes.Services.Sqlite` builds and links SQLite. -/
 lean_lib LanesSqlite where
-  globs := #[.andSubmodules `Lanes.Services.Sqlite]
+  globs := #[.submodules `Lanes.Services.Sqlite]
   moreLinkObjs := #[sqliteBinding, sqliteAmalgamation]
 
 /-! Files that modules embed with `include_str`, which Lake does not track. A library that `needs`

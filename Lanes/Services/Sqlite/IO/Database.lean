@@ -385,6 +385,10 @@ def backend {Q A : Type} (db : Database) (p : Program Q A) : Http.Cores.Backend 
 def loops {Q A : Type} (db : Database) (p : Program Q A) : Except String (Http.Loops p) :=
   if p.handler.ids ≤ db.cfg.block then .ok { backend := db.backend p } else .error (db.tooManyIds p)
 
+/-- Close the database's free connection channel so idle handles are released and waiting callers stop. -/
+def close (db : Database) : IO Unit :=
+  db.free.close
+
 end Database
 
 instance : Http.WebStore Database where

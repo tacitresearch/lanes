@@ -41,54 +41,25 @@ inductive SslMode where
   | verifyFull
   deriving DecidableEq, Repr, Hashable
 
-/-- A host as the client reaches it: an IP address, or a name, resolved at each connect. -/
-inductive Address where
-  | ip (a : Ip.Addr)
-  | name (name : String)
-  deriving DecidableEq, Repr
+abbrev Address := Lanes.Net.Address
 
 namespace Address
 
-def localhost : Ip.Addr := .v4 ⟨127 * 2 ^ 24 + 1, by decide⟩
-
-/-- An address as `Ip.parse` reads it, and `localhost` as `127.0.0.1`, which RFC 6761 lets a
-client decide without asking DNS. -/
-def of (host : String) : Address :=
-  match Ip.parse host with
-  | some a => .ip a
-  | none =>
-    if host.toLower == "localhost" || host.toLower == "localhost." then .ip localhost
-    else .name host
-
-/-- Which of the addresses DNS gives a name, in its order, a connection goes to: the first IPv4
-one, or the first IPv6 one when the name has none. `isV4` says which is which. -/
-def preferred {α : Type} (isV4 : α → Bool) (found : List α) : Option α :=
-  found.find? isV4 <|> found.head?
+abbrev ip := Lanes.Net.Address.ip
+abbrev name := Lanes.Net.Address.name
+abbrev localhost := Lanes.Net.Address.localhost
+abbrev of := Lanes.Net.Address.of
+abbrev preferred := @Lanes.Net.Address.preferred
+abbrev loopback := Lanes.Net.Address.loopback
 
 theorem preferred_spec {α : Type} {isV4 : α → Bool} {found : List α} {a : α}
     (h : preferred isV4 found = some a) :
-    a ∈ found ∧ (isV4 a = true ∨ ∀ b ∈ found, isV4 b = false) := by
-  unfold preferred at h
-  cases hf : found.find? isV4 with
-  | some b =>
-    rw [hf] at h
-    cases h
-    exact ⟨List.mem_of_find?_eq_some hf, .inl (List.find?_some hf)⟩
-  | none =>
-    rw [hf] at h
-    refine ⟨List.mem_of_head? h, .inr fun b hb => ?_⟩
-    simpa using List.find?_eq_none.mp hf b hb
+    a ∈ found ∧ (isV4 a = true ∨ ∀ b ∈ found, isV4 b = false) :=
+  Lanes.Net.Address.preferred_spec h
 
 theorem preferred_isSome {α : Type} (isV4 : α → Bool) {found : List α} (h : found ≠ []) :
-    (preferred isV4 found).isSome := by
-  cases found with
-  | nil => exact absurd rfl h
-  | cons a rest => cases hf : (a :: rest).find? isV4 <;> simp [preferred, hf]
-
-/-- An address on this machine (`Ip.Addr.isLoopback`). A name never is. -/
-def loopback : Address → Bool
-  | .ip a => a.isLoopback
-  | .name _ => false
+    (preferred isV4 found).isSome :=
+  Lanes.Net.Address.preferred_isSome isV4 h
 
 end Address
 

@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Lib.Net.IO.Deadline
+public import Lanes.Lib.Net.IO.Resolve
 
 /-! # Hint: that something may have changed, for one waiter that otherwise wakes after its time -/
 
@@ -27,10 +28,6 @@ def give (h : Hint) : BaseIO Unit := do
   h.hinted.set true
   if let some p ← h.waiter.modifyGet fun w => (w, none) then p.resolve ()
 
-def resolved (p : IO.Promise Unit) : Async (Option Unit) := do
-  if ← p.isResolved then return p.result?.get
-  Async.ofAsyncTask (p.result?.map (sync := true) .ok)
-
 /-- Until a hint has come since the last wait, or `timeout_ms` has passed: whether one came. -/
 def wait (h : Hint) (timeout_ms : Nat) : Async Bool := do
   if ← h.hinted.modifyGet fun x => (x, false) then return true
@@ -38,7 +35,7 @@ def wait (h : Hint) (timeout_ms : Nat) : Async Bool := do
   h.waiter.set (some p)
   -- Read after the waiter is set, so a hint between the two is not lost.
   if ← h.hinted.get then p.resolve ()
-  let came ← Lanes.Async.within timeout_ms (resolved p)
+  let came ← Lanes.Async.within timeout_ms (Net.resolved p)
   h.waiter.set none
   if came.isSome then
     h.hinted.set false
