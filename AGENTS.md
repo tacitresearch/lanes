@@ -31,7 +31,7 @@ lake exe lanes stats       # the total no file holds: trusted lines
 - Run `lake build --wfail`, `lake test`, `lake exe lanesCheck` and `lake exe lanes lint` before
   calling a task done. CI runs them in that order, then `lint --fix` must change nothing, then a
   generated app is built and tested, the small examples are built and checked, the bench
-  (`bench/`) is built, and `examples/rookery` and `examples/expenses` run as jobs of their own. A pull request that
+  (`bench/`) is built, and `examples/rookery` runs as a job of its own. A pull request that
   changes only documentation is built and linted, and the other jobs are skipped (the `changes`
   job of `.github/workflows/ci.yml` says which files count).
 - A test that needs PostgreSQL runs when `LANES_POSTGRES=host:port` names one.
@@ -180,7 +180,7 @@ argument.
 - Runtime modules import `Std` only.
 - Proof modules (`Lanes.Semantics`, `…Proofs`) are imported only by proof files.
 - The library uses no Mathlib or CSLib. An application may use them for its own proofs, from
-  its proof files only, as `examples/expenses` does.
+  its proof files only.
 - Each module of `Lanes/` is in one package and imports modules of Lanes only from its package
   and those below it: the semantics and the checker; actors, and the standard library beside
   them; the runtime; the web; the umbrella `Lanes`, which with all below it is the core; and
@@ -266,8 +266,7 @@ the one that runs on every restart.
 3.4 **Requests to the outside have an id and a deadline**, and one that may be retried is
 idempotent or its spec says what a repeat does.
 
-3.5 **Prefer a behaviour.** Before a bespoke actor, check `Lanes/Behaviours/`: each behaviour comes
-with its spec and its proof (`Server.implements`).
+3.5 *Retired* (actor behaviours archived in `archive/actors-v0`).
 
 3.6 **One message, one atomic transition.** What must touch two actors at once goes through a
 protocol or a single owner, never shared state.

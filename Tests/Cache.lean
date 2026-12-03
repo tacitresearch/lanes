@@ -44,7 +44,9 @@ abbrev Msg : Id → Type
   | .db => DbMsg
   | _ => ClientMsg
 
-instance : ∀ i, DecidableEq (Msg i) := by instance_by_cases
+instance : ∀ i, DecidableEq (Msg i)
+  | .db => inferInstance
+  | .reader _ | .writer => inferInstance
 
 inductive In where
   | read (i : Fin 2)
@@ -64,7 +66,9 @@ abbrev sig : Signature where
   In := In
   Out := Out
 
-instance : sig.Inspect := by instance_by_cases
+instance : sig.Inspect where
+  reprMsg | .db => inferInstance | .reader _ | .writer => inferInstance
+  hashMsg | .db => inferInstance | .reader _ | .writer => inferInstance
 
 def ask (id : Nat) (request : Request) : Effect sig i := .emit (.cache ⟨id, 1000, request⟩)
 
@@ -115,7 +119,10 @@ abbrev system (lease : Bool) : System sig where
       else if call < 20 then ⟨.reader 1, .cache r⟩
       else ⟨.writer, .cache r⟩
 
-instance (lease : Bool) : (system lease).Inspect := by instance_by_cases
+instance (lease : Bool) : (system lease).Inspect where
+  beqState | .reader _ => inferInstance | .writer => inferInstance | .db => inferInstance
+  reprState | .reader _ => inferInstance | .writer => inferInstance | .db => inferInstance
+  hashState | .reader _ => inferInstance | .writer => inferInstance | .db => inferInstance
 
 def port : Rpc.Port sig Request Answer Unit where
   called | .cache c => some c | _ => none

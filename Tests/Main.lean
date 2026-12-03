@@ -9,20 +9,11 @@ import Tests.Sqlite.Store
 import Tests.Sqlite.Todo
 import Tests.Sqlite.Sequenced
 import Tests.Oracle.Service.Sqlite
-import Tests.Engine
-import Tests.Fair
-import Tests.Bank
-import Tests.Lasso
 import Tests.Json
 import Tests.Html
-import Tests.KV
-import Tests.Gate
 import Tests.GatePending
-import Tests.Fronted
-import Tests.Kernel
 import Tests.Web
 import Tests.WebSocket
-import Tests.Join
 import Tests.Clock
 import Tests.HttpClient
 import Tests.Tls
@@ -33,8 +24,6 @@ import Tests.ReadRequest
 import Tests.Derive
 import Tests.HttpConn
 import Tests.Loopback
-import Tests.Batch
-import Tests.Sched
 import Tests.Accept
 import Tests.Offload
 import Tests.LiveWatch
@@ -46,11 +35,6 @@ import Tests.Footprint
 import Tests.Channel
 import Tests.Dial
 import Tests.Streaming
-import Tests.Cores
-import Tests.Mailbox
-import Tests.CoresActors
-import Tests.CoresHttp
-import Tests.Reads
 import Tests.Crypto
 import Tests.Aead
 import Tests.Hkdf
@@ -58,12 +42,8 @@ import Tests.Wycheproof
 import Tests.Environment
 import Tests.Signal
 import Tests.Auth
-import Tests.Clients
-import Tests.Lease
 import Tests.Lint
 import Tests.New
-import Tests.Copies
-import Tests.Relay
 import Tests.Direct
 import Tests.CoresLive
 import Tests.CoresStream
@@ -71,11 +51,8 @@ import Tests.CoresTls
 import Tests.CoresOffload
 import Tests.PostgresCores
 import Tests.Find
-import Tests.FindActor
 import Tests.ReadOnly
-import Tests.Stale
 import Tests.Shelf
-import Tests.Release
 import Tests.Oracle.All
 import Tests.Redis.Client
 import Tests.Redis.Model
@@ -83,8 +60,6 @@ import Tests.Oracle.Service.All
 import Tests.Worker
 import Tests.JobContract
 import Tests.Outside
-import Tests.Restart
-import Tests.Reduce
 import Tests.Cache
 import Tests.WallClock
 import Tests.Ops
@@ -153,8 +128,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "tls server" Tests.TlsServer.live)
     ++ (← safely "signature" (liftM Tests.Signature.live))
     ++ (← safely "oauth" Tests.OAuth.live)
-    ++ (← safely "memos" Tests.Fronted.memoTest)
-    ++ (← safely "release" Tests.Release.liveTests) ++ (← safely "jobs worker" Tests.Worker.live)
+    ++ (← safely "jobs worker" Tests.Worker.live)
     ++ (← safely "ops" Tests.Ops.live) ++ (← Tests.Crypto.live)
     ++ (← safely "environment" Tests.Environment.live)
     ++ (← safely "signal" Tests.Signal.live)
@@ -169,7 +143,6 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "postgres to-dos" Tests.PostgresTodo.live)
     ++ (← safely "postgres migrations" Tests.PostgresMigrations.live)
     ++ (← safely "s3" Tests.S3.live) ++ (← safely "s3 uploads" Tests.S3Upload.live)
-    ++ (← safely "reads" Tests.Reads.live)
     ++ (← safely "websocket" Tests.WebSocket.live)
     ++ (← safely "test kit" Tests.Testing.live)
     ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
@@ -183,9 +156,6 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "sqlite to-dos" Tests.Sqlite.Todo.live)
     ++ (← safely "sequenced stores" Tests.Sqlite.Sequenced.live)
     ++ (← safely "sqlite oracle" Tests.Oracle.Service.SqliteStore.live)
-    ++ (← safely "mailbox" Tests.Mailbox.live)
-    ++ (← safely "actors on cores" Tests.CoresActors.live)
-    ++ (← safely "actors on loops" Tests.CoresHttp.live)
     ++ (← safely "cores" Tests.CoresLive.live) ++ (← safely "cores stream" Tests.CoresStream.live) ++ (← safely "cores tls" Tests.CoresTls.live)
     ++ (← safely "cores offload" Tests.CoresOffload.live)
     ++ (← safely "postgres on a loop" Tests.PostgresCores.live)
@@ -197,36 +167,34 @@ def live : IO (List (String × Bool)) := do
 set_option compiler.extract_closed false in
 -- A function, as are the checks it calls, so that a binary that imports their modules does not run them as it starts.
 def pure (_ : Unit) : List (String × Bool) :=
-  Tests.Engine.tests ++ Tests.Bank.tests ++ Tests.Json.tests ++ Tests.Html.tests
-    ++ Tests.KV.tests ++ Tests.Gate.tests ++ Tests.GatePending.tests ++ Tests.Fronted.tests ++ Tests.Join.tests
-    ++ Tests.Kernel.tests ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
+  Tests.Json.tests ++ Tests.Html.tests
+    ++ Tests.GatePending.tests
+    ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.OAuth.tests ()
-    ++ Tests.Fair.tests ++ Tests.Lasso.tests () ++ Tests.Derive.tests
-    ++ Tests.Sched.tests ++ Tests.Cores.tests ++ Tests.Mailbox.tests ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.LiveServe.tests ++ Tests.PostgresLiveStore.tests ++ Tests.Channel.tests ++ Tests.Dial.tests ++ Tests.Batch.tests
-    ++ Tests.Reads.tests
+    ++ Tests.Derive.tests
+    ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.LiveServe.tests ++ Tests.PostgresLiveStore.tests ++ Tests.Channel.tests ++ Tests.Dial.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Hkdf.tests
-    ++ Tests.Wycheproof.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests ++ Tests.Clients.tests ++ Tests.Lease.tests
+    ++ Tests.Wycheproof.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests
     ++ Tests.Log.tests ++ Tests.FormData.tests
-    ++ Tests.Release.tests ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests ++ Tests.Redis.Resp.tests ++ Tests.Redis.Client.tests ++ Tests.Redis.Model.tests
+    ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests ++ Tests.Redis.Resp.tests ++ Tests.Redis.Client.tests ++ Tests.Redis.Model.tests
     ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
     ++ Tests.Worker.tests () ++ Tests.JobContract.tests () ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests
     ++ Tests.Postgres.replyTests
-    ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Relay.tests ++ Tests.Direct.tests
+    ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Direct.tests
     ++ Tests.PostgresCores.paths
-    ++ Tests.Find.tests ++ Tests.Todo.tests () ++ Tests.Migration.tests ++ Tests.FindActor.tests ++ Tests.ReadOnly.tests ++ Tests.Stale.tests
+    ++ Tests.Find.tests ++ Tests.Todo.tests () ++ Tests.Migration.tests ++ Tests.ReadOnly.tests
     ++ Tests.Ops.tests
     ++ Tests.SigV4.tests ++ Tests.S3.tests ++ Tests.MultipartModel.tests ++ Tests.S3Upload.tests
     ++ Tests.Testing.tests
-    ++ Tests.Reduce.tests ++ Tests.Cache.tests ++ Tests.WallClock.tests
+    ++ Tests.Cache.tests ++ Tests.WallClock.tests
     ++ Checks.Refresh.tests () ++ Checks.Imds.unitTests ++ Checks.Imds.chainTests ++ Checks.Google.tests ++ Checks.GitHub.tests
-    ++ Tests.Restart.tests
 
 def main (args : List String) : IO UInt32 := do
   let json := Lanes.Testing.wantsJson args
   let impure : IO (List (String × Bool)) := do
     return (← Tests.ReadRequest.corpusTests) ++ (← Tests.Lint.tests)
-      ++ (← Tests.New.tests) ++ (← Tests.Copies.tests) ++ (← Tests.Shelf.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Der.limitTests) ++ (← Tests.Oracle.Service.replayAll)
+      ++ (← Tests.New.tests) ++ (← Tests.Shelf.tests) ++ (← Tests.Oracle.replayAll) ++ (← Tests.Oracle.Der.limitTests) ++ (← Tests.Oracle.Service.replayAll)
       ++ (← Tests.Json.suite) ++ (← Tests.HttpConn.checks) ++ (← Tests.Streaming.checks) ++ (← Tests.Postgres.psqlTests) ++ (← Tests.PostgresConn.checks) ++ (← Tests.PostgresPool.checks) ++ (← Tests.Deadline.checks) ++ (← Tests.ListenProbe.checks)
       ++ (← Tests.MultipartModel.checks) ++ (← Tests.Testing.runnerTests)
   match args.filter (· != "--json") with

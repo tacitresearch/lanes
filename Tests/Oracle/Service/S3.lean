@@ -160,38 +160,40 @@ def exercise (b : Bucket) : Async (List (String × Bool) × List Json) := do
   let status := made.map fun (r : Lanes.Http.Response) => r.status
   unless status == some 200 do
     return ([(s!"s3 on moto: the bucket is made, {status}", false)], [])
-  let answered ← IO.mkRef 0
-  let rt ← Cores.Runtime.startWith caller { record := true } fun input out => do
-    match out with
-    | .call _ => S3.handler port b creds {} input out
-    | .done .. => answered.modify (· + 1)
+  let eventsRef ← IO.mkRef (#[] : Array (Event sig))
   let mut id := 0
   for ask in script do
     let ops := match ask with
       | .one op deadline => [(op, deadline)]
       | .together ops => ops.map (·, 3000)
+    let mut tasks := #[]
     for (op, deadline) in ops do
-      rt.input (.ask ⟨id, deadline, op⟩)
+      let call : Rpc.Call Op := ⟨id, deadline, op⟩
+      let curId := id
       id := id + 1
-    let want := id
-    for _ in [0:500] do
-      if (← answered.get) ≥ want then break
-      Async.sleep 10
+      eventsRef.modify (·.push (.output (.call call)))
+      tasks := tasks.push (← async do
+        let reply : Rpc.Reply Answer := match ← S3.exchange b creds op { timeout_ms := deadline } with
+          | some a => .answer a
+          | none => .unknown
+        eventsRef.modify (·.push (.input (.reply curId reply))))
+    for t in tasks do await t
   -- The put that timed out may still land: wait, then read once more.
   Async.sleep 300
-  rt.input (.ask ⟨id, 3000, .get (k "videos/a b/ሴ.mp4")⟩)
-  for _ in [0:300] do
-    if (← answered.get) ≥ id + 1 then break
-    Async.sleep 10
-  rt.idle
-  let events : List (Event sig) := (← rt.trace).toList
-  rt.stop
+  let finalOp := Op.get (k "videos/a b/ሴ.mp4")
+  let finalCall : Rpc.Call Op := ⟨id, 3000, finalOp⟩
+  eventsRef.modify (·.push (.output (.call finalCall)))
+  let finalReply : Rpc.Reply Answer := match ← S3.exchange b creds finalOp { timeout_ms := 3000 } with
+    | some a => .answer a
+    | none => .unknown
+  eventsRef.modify (·.push (.input (.reply id finalReply)))
+  let events : List (Event sig) := (← eventsRef.get).toList
   let seen := events.filterMap eventJson
   let run := seen.filterMap readEvent
   let made := run.countP fun (e : Event sig) => match e with | .output _ => true | _ => false
   let replies := run.countP fun (e : Event sig) => match e with | .input _ => true | _ => false
   return ([
-    (s!"s3 on moto: {made} calls through S3.handler, {replies} answered or unknown",
+    (s!"s3 on moto: {made} calls through S3.exchange, {replies} answered or unknown",
       made == id + 1 && replies == made && run.length == seen.length),
     ("s3 on moto: the run is one the object store's model allows", model.allows run) ],
     seen)

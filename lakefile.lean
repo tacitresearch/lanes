@@ -57,7 +57,7 @@ lean_lib Lanes where
   -- WebSockets, authenticated encryption and HKDF) are roots of their own, not imported by
   -- `Lanes`: a program that does not import one does not build it or link it.
   roots := #[`Lanes, `Lanes.Proofs, `Lanes.Semantics, `Lanes.Testing, `Lanes.Testing.FindSound,
-    `Lanes.Testing.FindActorSound, `Lanes.Services,
+    `Lanes.Services,
     `Lanes.Services.S3.Testing,
     `Lanes.Lib.Encoding.Csv, `Lanes.Lib.Encoding.CsvSound,
     `Lanes.Web.Html.Sanitize, `Lanes.Web.Html.SanitizeSound,

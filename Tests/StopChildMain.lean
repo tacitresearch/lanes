@@ -7,36 +7,20 @@ import Lanes
 /-!
 The process `Tests/Ops.lean` stops by SIGTERM: `lanesStopChild drain_ms`, a binary of its own
 that imports `Lanes` alone, so that it starts at once. `Tests/TlsServer.lean` runs it with a
-certificate and key, `lanesStopChild drain_ms cert key`, to stop it and reload them by signal. As part of `lanesTest`, each start ran
-the initialisation of every test module.
+certificate and key, `lanesStopChild drain_ms cert key`, to stop it and reload them by signal.
 -/
 
 namespace Tests.StopChild
 
 open Lanes Lanes.Http Std Std.Async
 
-inductive Job where
-  | ask (id : ReqId)
-  | done (id : ReqId)
-  deriving DecidableEq, Repr, Hashable
-
-inductive Work where
-  | reply (id : ReqId)
-  | start (id : ReqId)
-  deriving DecidableEq, Repr, Hashable
-
-/-- Answers a request once the work it starts is reported done. -/
-def slow : Service Job Work Unit where
-  init := ()
-  step _
-    | .ask id => ((), [.start id])
-    | .done id => ((), [.reply id])
-
-def slowBridge : Bridge (Server.sig Job Work) where
-  decode id _ := .ok (.ask id)
+def slowBridge : Bridge (Db.Relay.sig Unit Unit) where
+  decode id _ := .ok (.request id ())
   encode
-    | .reply id => some (id, .text "done\n")
-    | .start _ => none
+    | .answered id () => some (id, .text "done\n")
+    | .failed id => some (id, .text "failed\n" 503)
+    | .unknown id => some (id, .text "unknown\n" 504)
+    | .call _ => none
 
 /-- A server whose work is done when a line arrives on standard input, and never if it ends
 first, stopped by a signal. It says on standard output when it is listening and when work has
@@ -46,17 +30,20 @@ def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
   let say (line : String) : IO Unit := do
     out.putStrLn line
     out.flush
-  let offer : IO.Ref (Option (Job → BaseIO Bool)) ← IO.mkRef none
-  let onOutput : Work → BaseIO Unit
-    | .start id => do
+  let backend : Cores.Backend Unit Unit := fun seat => return {
+    call := fun c => do
       discard <| (say "working").toBaseIO
-      discard <| IO.asTask (prio := .dedicated) do
+      let got ← IO.mkRef false
+      seat.offload (do
         let line ← (← IO.getStdin).getLine
-        if let (some offer, false) := (← offer.get, line.isEmpty) then
-          discard <| offer (.done id)
-    | .reply _ => pure ()
+        unless line.isEmpty do got.set true) fun _ => do
+        if ← got.get then seat.reply { id := c.id, result := .committed () }
+    ready := fun _ _ => pure ()
+    tick := pure ()
+    wakeAt := pure none
+    stop := pure () }
   Lanes.block do
-    let server ← Http.serve (.actors (Server.system slow) slowBridge { onOutput := onOutput, onStart := fun o => offer.set (some o) })
+    let server ← Http.serve (.backend slowBridge backend)
         { port := 0, ops := { readinessPath := some "/readyz" }, tls }
     server.stopOnSignal drain_ms (listening := say s!"listening {server.port.getD 0}")
 

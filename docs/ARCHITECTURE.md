@@ -61,28 +61,22 @@ The store tries a transaction again on a conflict, at the same context. The tran
 the request does, so trying it again repeats nothing.
 
 The specification of steps 3 to 7 is the gate joined to the relay (`Http.fronted`, `Db.Relay`),
-an actor that keeps nothing and sends each request to the store. Every run of the path is a run
+which keeps nothing and sends each request to the store. Every run of the path is a run
 of it (`Http.Direct.World.refines`). A request the gate admits is answered with the store's
 reply, or with `504` when its deadline passes first (`Http.Direct.World.Run.pending_answered`,
-`Http.Direct.World.Run.admitted_replied`, and `Lanes/Semantics/Relay.lean` of the
-specification). `docs/CLAIMS.md` gives the premises. A core has a gate, a share of the pool and connections of
-its own, and nothing a request touches leaves its thread.
+`Http.Direct.World.Run.admitted_replied`). `docs/CLAIMS.md` gives the premises. A core has a gate,
+a share of the pool and connections of its own, and nothing a request touches leaves its thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
-`Http.App` of one of the two owners of state: `App.actors`, a system with actors of its own, or
-`App.store`, a program over a store, which `main` starts first (`Http.start`, or `Http.startHot`
-for hot rows), where a store's refusal is reported, and which a jobs worker may share.
-`App.backend` and `App.hotBackend` serve a driver of one's own. Each takes the options of its
-kind; `ServerConfig` holds the rest, `arrive` among them. `serve` says on standard error where it serves (`Ops.startNotice`).
+`Http.App`: `App.store` (a program over a store, started with `Http.start` or `Http.startHot`),
+`App.websocket` / `App.websocketStore` (WebSockets and `Http.Hub`), `App.backend` / `App.hotBackend`
+(a custom driver), or `App.respond` (a pure handler). `ServerConfig` holds the server options,
+`arrive` among them. `serve` says on standard error where it serves (`Ops.startNotice`).
 
-An application whose system is more than the relay runs its actors on the same cores
-(`Http.App.actors`): each loop's thread is also a core of
-`Lanes/Runtime/IO/Cores.lean`, each actor lives on one core, and a message, an input or a
-response for another core crosses through that core's bounded mailbox (`Lanes.Mailbox`). A
-request may switch protocols on loops too (WebSockets, `Http.Upgrade`), and a request its `view` names is answered
-there from a peek each core reads of its own actors (`Cores.Shared.tryPeek`). A handler's application whose store no loop drives, a store that is a function or
-PostgreSQL with several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops
-too: `Http.App.store` runs each call on an offload thread (`Http.Cores.offloaded`).
+A handler's application whose store no loop drives, a store that is a function or PostgreSQL with
+several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops too: `Http.App.store`
+runs each call on an offload thread (`Http.Cores.offloaded`). (The earlier multi-core actor runtime
+is archived on branch `archive/actors-v0`.)
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
 
@@ -171,30 +165,21 @@ Several instances share only the database.
 - Each instance runs the migrations not yet run at its start, and refuses to start on tables
   other than the declared ones (`Postgres.Typed.prepare`). `docs/DEPLOY.md` says how to deploy.
 
-Actors with state of their own are the tool for what lives in one process: a cache, a protocol in
-progress, a coordination (`examples/bank`, `examples/kv-cache`).
-
 ## The map
 
 Each item is an area of `docs/CLAIMS.md`, in its order: what the piece is, where it lives, and
 the axiom gate that lists its theorems.
 
-- **Actors and the semantics**: an actor is `init`, `step` and `recover`, and one function,
-  `SysState.step`, says what a system of actors does under an environment model. `Lanes/Core/`,
-  `Lanes/Proof/`. Gates: `Tests/Axioms/Core.lean`, `Tests/Axioms/Proof.lean`.
-- **The kernel and the runtime**: a system runs in one process, its actors on cores, each
-  actor on one (`Lanes/Runtime/Cores.lean`, `Lanes/Runtime/IO/Cores.lean`). The scheduler's
-  decisions are pure functions, and the kernel is the same decisions on one thread. `Lanes/Runtime/`. Gate:
-  `Tests/Axioms/Runtime.lean`.
+- **Specification model and semantics**: pure transition systems, `SysState.step`, and environment
+  models for checking handlers beside external service models. `Lanes/Core/`, `Lanes/Proof/`.
+  Gates: `Tests/Axioms/Core.lean`, `Tests/Axioms/Proof.lean`.
 - **Composition: joins**: `System.join` makes two systems one, routing an output of one to the
-  other as a message. `Lanes/Core/Join.lean`, `Lanes/Proof/{JoinSound,MapIOSound}.lean`,
-  `Lanes/Semantics/FairJoin.lean`. Gates: `Tests/Axioms/Proof.lean`,
-  `Tests/Axioms/Semantics.lean`.
+  other as a message. `Lanes/Core/Join.lean`, `Lanes/Proof/{JoinSound,MapIOSound}.lean`. Gate:
+  `Tests/Axioms/Proof.lean`.
 - **The gate and the HTTP server**: the gate decodes each request into an input, arms its
-  deadline, and answers with the system's response or `504`. Connections, streams, WebSockets,
-  TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`,
-  `Lanes/Semantics/{Front,Relay}.lean`. Gates: `Tests/Axioms/Web.lean`,
-  `Tests/Axioms/Semantics.lean`.
+  deadline, and answers with the store's response or `504`. Connections, streams, WebSockets,
+  `Http.Hub`, TLS and the operators' pages are around it. `Lanes/Web/Http/`, `Lanes/Web/IO/`.
+  Gate: `Tests/Axioms/Web.lean`.
 - **Pages, sessions and sign-in**: typed routes, forms, HTML with a template macro, cookies,
   signed tokens, password hashes, sessions, and sign-in by OAuth 2.0 and OpenID Connect.
   `Lanes/Web/Http/{Route,Cookie}.lean`, `Lanes/Web/Html/`, `Lanes/Web/Auth/`,
@@ -237,16 +222,11 @@ the axiom gate that lists its theorems.
   instances share one table. Acting once is a key stored in the transaction. `Lanes/Db/{Jobs,Worker,Once}.lean`, `Lanes/Web/IO/Jobs.lean`.
   The contract of jobs, that a job committed is attempted at least once, is
   `Lanes/Semantics/JobContract.lean`. Gates: `Tests/Axioms/Db.lean`, `Tests/Axioms/Semantics.lean`.
-- **Behaviours: servers and acting once**: `Server.system` runs a service's spec as one actor,
-  and `Once.actor` acts once on a request its client names. `Lanes/Behaviours/`,
-  `Lanes/Semantics/{Service,Once}.lean`. Gate: `Tests/Axioms/Semantics.lean`.
-- **The checker**: `Check.system` explores every interleaving of a small instance under an
-  environment model, running the actors' own `step`. `Check.systemLive` searches the same
-  states for a fair run in which a leads-to never comes true (`Lanes/Check/Lasso.lean`). `Lanes/Check/`,
-  `Lanes/Semantics/{Monitor,MonitorSound}.lean`. Gate: `Tests/Axioms/Check.lean`.
-- **The proof layer**: refinement to a spec, linearizability stated as refinement, and liveness
-  over fair runs. Nothing executable imports it. `Lanes/Semantics/`. Gate:
-  `Tests/Axioms/Semantics.lean`.
+- **The checker**: `Check.search` and `Check.system` explore every interleaving of a small
+  instance, and `Lanes/Check/Lasso.lean` searches for fair liveness counterexamples. `Lanes/Check/`.
+  Gate: `Tests/Axioms/Check.lean`.
+- **The proof layer**: refinement to a spec, liveness over fair runs, and the jobs contract.
+  Nothing executable imports it. `Lanes/Semantics/`. Gate: `Tests/Axioms/Semantics.lean`.
 - **Data and the standard library**: `Enum`, `Sample`, `lanes_data` and the queue, then encodings,
   addresses, URLs, time, metrics, rate limits and logs, all total and `Std`-only.
   `Lanes/Data/`, `Lanes/Lib/`, `oracles/`. Gate: `Tests/Axioms/Lib.lean`.
@@ -256,40 +236,30 @@ the axiom gate that lists its theorems.
 - **The test kit**: what an application's tests run against: a fake S3, a fake
   identity provider, a scripted browser, and the search for a counterexample to an invariant. No
   binary that serves links it. `Lanes/Testing/`, `Lanes/Services/S3/Testing.lean`.
-  - The search tries a handler's transactions from small databases (`Lanes/Testing/FindDb.lean`),
-    a migration on small databases of the tables before it (`Lanes/Testing/FindMigration.lean`),
-    and an actor's steps and restarts from small states (`Lanes/Testing/FindActor.lean`), each
-    satisfying the invariant, reachable or not. An application declares its searches as a list
+  - The search tries a handler's transactions from small databases (`Lanes/Testing/FindDb.lean`)
+    and a migration on small databases of the tables before it (`Lanes/Testing/FindMigration.lean`),
+    each satisfying the invariant, reachable or not. An application declares its searches as a list
     of `Find.Search`. `lake test` runs them, and `lake exe check find` runs them alone
     (`Find.command`, `Lanes/Testing/Find.lean`).
 - **Tooling**: the `lanes` command (`new`, `lint`, `check`, `stats`), CI, and the axiom gates.
   `LanesCli/`, `.github/`, `scripts/`, `Tests/Axioms.lean`.
 
 The applications are in `examples/`, each its own Lake package that requires Lanes as a user
-would. `examples/README.md` gives the order to read them in.
+would. `examples/README.md` gives the order to read them in. (The earlier actor examples — bank,
+kv-cache, watchdog, upload, expenses — are preserved on branch `archive/actors-v0`.)
 
 - **Counter**: what `lanes new` writes, a count kept in PostgreSQL, or in memory with `--memory`.
   `examples/counter`. Gate:
   `examples/counter/Counter/Proofs/Axioms.lean`.
-- **Bank**: accounts as actors that move money, also served over HTTP. `examples/bank`. Gate:
-  `examples/bank/Bank/Proofs/Axioms.lean`.
-- **Key-value store**: a store with front ends, whose read cache breaks refinement.
-  `examples/kv-cache`. Gate: `examples/kv-cache/KV/Proofs/Axioms.lean`.
-- **Watchdog**: a dog that barks unless its keeper pings. `examples/watchdog`. Gate:
-  `examples/watchdog/Watchdog/Proofs/Axioms.lean`.
 - **Payments**: a shop that charges each order at most once at Stripe, from an outbox, and is
   proved against the payment model. `examples/payments`. Gate:
   `examples/payments/Shop/Proofs/Axioms.lean`.
 - **Reminders**: reminders over HTTP, each a job of a jobs table, for members who sign in.
   `examples/reminders`. Gate: `examples/reminders/Reminders/Proofs/Axioms.lean`.
-- **Uploads**: uploads of any size, handed to the system in pieces of 64 KiB.
-  `examples/upload`. Gate: `examples/upload/Upload/Proofs/Axioms.lean`.
 - **Sign-in**: members of a site signed in with Google or GitHub, with sessions.
   `examples/sign-in`. Gate: `examples/sign-in/SignIn/Axioms.lean`.
 - **Chat**: a chat room on a live route over a sequenced table. `examples/chat`. Gate:
   `examples/chat/Chat/Proofs/Axioms.lean`.
 - **rookery**: a small social network for bots, kept in PostgreSQL, each request one pure
   transaction. `examples/rookery`. Gate: `examples/rookery/Rookery/Proofs/Axioms.lean`.
-- **Shared expenses**: groups that share costs. Its proofs use Mathlib and its program does not.
-  `examples/expenses`. Gate: `examples/expenses/Expenses/Proofs/Axioms.lean`.
 - **Every application**: what holds, or does not, of all of them. `examples/README.md`.

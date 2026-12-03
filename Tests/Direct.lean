@@ -187,7 +187,7 @@ def toTheEnd :=
           answered s && s.handed.all fun (_, response) => response != busy && response != timedOut ])
     { checkDeadlock := true, terminal := answered } eventName
 
-/-! The relay behind the gate as a system (`Lanes/Semantics/Relay.lean`), beside the store's
+/-! The relay behind the gate as a system (`Lanes/Web/Http/DirectSound.lean`), beside the store's
 model, on links that reorder and lose nothing. The checker fires a deadline at any moment, and a
 run that can go no further has answered every request. -/
 

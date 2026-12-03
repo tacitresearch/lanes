@@ -825,24 +825,6 @@ def askPort : Db.Port askSig Nat Nat where
   reply r := .answer r
   replied | .answer r => some r | .ask _ => none
 
-def tens : Db.Program Nat Nat := { schema := [], handler := { txn := fun n => .pure (10 * n) } }
-
-/-- Calls through `Calls.handler`, each answered `10 n` for request `n`: every result comes back
-under its own call's id. -/
-def underIds (pool : Pool) : Async (List (String × Bool)) := do
-  let .ok calls ← Db.Store.start ({ pool } : Database) tens
-    | return [("jobs worker on postgres: a program with no table starts", false)]
-  let done ← IO.mkRef ([] : List (Db.Reply Nat))
-  let rt ← Cores.Runtime.startWith asker {} fun input out => do
-    calls.handler askPort input out
-    if let .done r := out then done.modify (· ++ [r])
-  for n in [0:3] do rt.input (.ask ⟨n, n + 1⟩)
-  let _ ← Checks.Fake.waitFor 5000 do return (← done.get).length ≥ 3
-  rt.stop
-  let replies ← done.get
-  return [("jobs worker on postgres: the store's adapter hands each result back under its call's id",
-    replies.length == 3 && replies.all fun r => r.result == .committed (10 * (r.id + 1)))]
-
 def liveIds : Sql.Sequence := { name := "lanes_outbox_ids" }
 
 /-- The application's enqueue, under an id of the sequence, beside the worker's transactions. -/
@@ -875,7 +857,6 @@ def onPostgres : IO (List (String × Bool)) := do
   let otherBlock ← (Typed.prepare cfg [liveQueue.table] [] [{ liveIds with block := 8 }]).block
   let noSequence ← (Typed.prepare cfg [liveQueue.table] [] [{ name := "lanes_no_such_ids" }]).block
   let pool ← Pool.new cfg
-  let ids ← (underIds pool).block
   let db : Database := { pool, source := some (← Typed.Source.new liveIds) }
   let .ok store ← (Db.Store.start db liveProgram).block
     | return [("jobs worker on postgres: the program starts on the database", false)]
@@ -920,7 +901,7 @@ def onPostgres : IO (List (String × Bool)) := do
       (sweeps.map (·.1.number)).take 2 == [0, 1] && (sweeps.map (·.1)).eraseDups.length == sweeps.length
         && (sweeps.map (·.1.job)).eraseDups.length == 1),
     ("jobs worker on postgres: each attempt is given the attempt's deadline",
-      !given.isEmpty && given.all (· == liveConfig.attempt_ms)) ] ++ ids
+      !given.isEmpty && given.all (· == liveConfig.attempt_ms)) ]
 
 def live : IO (List (String × Bool)) := do
   return (← overHttp.block) ++ (← onPostgres)

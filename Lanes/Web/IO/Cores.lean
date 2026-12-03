@@ -11,7 +11,6 @@ public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.Upgrade
 public import Lanes.Web.IO.ServerConfig
-public import Lanes.Web.Http.View
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Shutdown
 public import Lanes.Web.Auth.OAuth
@@ -25,8 +24,8 @@ answer's.
 thread has the connections it was given, the gate's state for their requests, and what stands
 behind its gate (`Cores.Behind`): for an application whose logic is a handler (`Cores.serveRelay`), a
 store it runs calls on (`Cores.Driver`), which holds what the store needs on that thread, for
-PostgreSQL its connections (`Lanes/Services/Postgres/IO/Core.lean`); for a system with actors of
-its own, the core's host of actors (`Lanes/Web/IO/Actors.lean`). One loop waits for all of
+PostgreSQL its connections (`Lanes/Services/Postgres/IO/Core.lean`); for WebSockets, per-core
+connection state and `Http.Hub` (`Lanes/Web/IO/WebSocket.lean`). One loop waits for all of
 the thread's sockets (`Lanes/Lib/Net/IO/Loop.lean`). Nothing a request touches leaves its
 thread, so no count of a reference to it is atomic and its state is updated in place.
 
@@ -454,6 +453,12 @@ def perform (core : Core σ up) (acts : List (Gate.Act σ)) : BaseIO Bool := do
     | .disarm id => core.deadlines.modify (·.erase id)
   core.publish
   return refused
+
+abbrev readSig : Signature where
+  Id := Unit
+  Msg _ := Empty
+  In := ReqId
+  Out := ReqId × Response
 
 /-- Do what the gate of reads decided; `ask` asks for the read it forwards. -/
 def performRead (core : Core σ up) (ask : ReqId → BaseIO Bool) (acts : List (Gate.Act readSig)) :
@@ -1345,9 +1350,9 @@ def serveWith {σ : Signature} (bridge : Bridge σ)
         Std.Async.sleep 10
         event := .tick (← IO.monoMsNow) (← inFlight) }
 
-/-- An application, as `serve` serves it: what stands behind each core's gate. An application is
-one of two owners of state: a system of actors (`App.actors`) or a program over a store, started
-first (`App.store`). `App.backend` gives a driver of one's own. -/
+/-- An application, as `serve` serves it: what stands behind each core's gate, such as a program
+over a store (`App.store`), a custom backend (`App.backend`), a WebSocket handler
+(`App.websocket`), or a pure request handler (`App.respond`). -/
 structure App where
   /-- Serve on loops. -/
   run : ServerConfig → IO Running
@@ -1378,5 +1383,25 @@ def Cores.serveRelay {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Brid
 def App.backend {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
     (backend : Cores.Backend Q A) : App where
   run := Cores.serveRelay bridge backend
+
+abbrev pureSig : Signature where
+  Id := Unit
+  Msg _ := Empty
+  In := Empty
+  Out := Empty
+
+/-- A pure request handler served directly on loops, with no store or actors. -/
+def App.respond (handle : Request → Response) (prepare : Request → Request := id) : App where
+  run config :=
+    serveWith (σ := pureSig)
+      { prepare, decode := fun _ r => .error (handle r), encode := fun e => Empty.elim e }
+      (fun _ => return fun _ => return {
+        forward := fun e => Empty.elim e
+        ready := fun _ _ => pure ()
+        turn := pure false
+        tick := pure ()
+        wakeAt := pure none
+        stop := pure () })
+      config
 
 end Lanes.Http

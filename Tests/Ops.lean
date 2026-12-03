@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
 import Tests.Web
-import Tests.Fronted
 import Tests.Live
 import Tests.Log
 
@@ -187,7 +186,7 @@ def status (response : String) : String :=
 /-- Readiness, metrics and the access log of a server with all of it on. -/
 def readyTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (.actors (Server.system Tests.Fronted.desk) Tests.Fronted.bridge)
+  let server ← Http.serve (.respond fun _ => .text "ok")
       { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let alive ← Tests.Web.fetch port "/healthz"
@@ -271,7 +270,7 @@ def hiddenTest : Async (List (String × Bool)) := do
 /-- Request ids, and what the log leaves out. -/
 def logTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+  let server ← Http.serve (.respond fun r => if r.path == ["bad"] then .text "bad\n" 400 else .text "ok")
       { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let given ← Tests.Web.fetch port "/videos/42?secret=s3"
@@ -305,7 +304,7 @@ def logTest : Async (List (String × Bool)) := do
 response carries the date. -/
 def refusalTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+  let server ← Http.serve (.respond fun _ => .text "ok")
       { port := 0, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let refused ← Tests.Web.fetch port "/a b"
@@ -322,7 +321,7 @@ def refusalTest : Async (List (String × Bool)) := do
 /-- One connection beyond the bound is closed and counted. -/
 def refusedTest : Async (List (String × Bool)) := do
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+  let server ← Http.serve (.respond fun _ => .text "ok")
       { port := 0, connections_max := 1, ops := opsConfig lines }
   let some port := server.port | return [("ops: the server reports its port", false)]
   let held ← TCP.Socket.Client.mk
@@ -352,7 +351,7 @@ def inputsTest : Async (List (String × Bool)) := do
     let arrive : Request → IO (Except Response Request) := fun r => do
       seen.modify (·.push { r with arrived_ms := 0 })
       return .ok r
-    let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+    let server ← Http.serve (.respond fun r => if r.path == ["bad"] then .text "bad\n" 400 else .text "ok")
         { port := 0, ops, arrive := some arrive }
     let port := server.port.getD 0
     let mut page := ""

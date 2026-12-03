@@ -17,32 +17,12 @@ import Lanes.Semantics
 /-- info: 'Lanes.netEquiv_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.netEquiv_iff
 
--- Lanes.Check.Monitor
-/-- info: 'Lanes.Service.State.equiv_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Service.State.equiv_iff
-
-/-- info: 'Lanes.Service.State.equiv_of_ret' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Service.State.equiv_of_ret
-
-/-- info: 'Lanes.Check.Monitor.distinct_filterMap_ret' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Monitor.distinct_filterMap_ret
-
-/-- info: 'Lanes.Check.Monitor.withinFrom_eq' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Monitor.withinFrom_eq
-
 -- Lanes.Check.LassoSound
 /-- info: 'Lanes.Check.Lasso.check_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.Lasso.check_sound
 
 /-- info: 'Lanes.Check.live_starved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.live_starved
-
--- Lanes.Check.LiveSound
-/-- info: 'Lanes.Check.systemLive_starved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.systemLive_starved
-
-/-- info: 'Lanes.Check.mem_owedInputs' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.mem_owedInputs
 
 -- Lanes.Check.FingerprintSound
 /-- info: 'Lanes.Check.fingerprint_violated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -65,37 +45,6 @@ import Lanes.Semantics
 
 /-- info: 'Lanes.Check.systemFingerprinted_violated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Check.systemFingerprinted_violated
-
--- Lanes.Check.ReduceSound
-/-- info: 'Lanes.Check.Model.Reduction.reachable' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Model.Reduction.reachable
-
-/-- info: 'Lanes.Check.Model.Reduction.of_reduced' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.Model.Reduction.of_reduced
-
-/-- info: 'Lanes.Check.search_reduce_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_reduce_sound
-
-/-- info: 'Lanes.Check.search_reduce_violated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_reduce_violated
-
-/-- info: 'Lanes.Check.search_reduce_witness' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_reduce_witness
-
-/-- info: 'Lanes.Check.search_reduce_unreached' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_reduce_unreached
-
-/-- info: 'Lanes.Check.search_reduce_deadlock' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_reduce_deadlock
-
-/-- info: 'Lanes.Check.search_reduce_deadlock_free' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.search_reduce_deadlock_free
-
-/-- info: 'Lanes.Check.World.Reduction.ofDriver' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.World.Reduction.ofDriver
-
-/-- info: 'Lanes.Check.systemReduced_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.systemReduced_sound
 
 -- Lanes.Check.Search
 /-- info: 'Lanes.Check.Report.passed_iff' depends on axioms: [propext] -/
@@ -169,7 +118,3 @@ import Lanes.Semantics
 -- Lanes.Check.WorldEquiv
 /-- info: 'Lanes.World.Equiv.next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.World.Equiv.next
-
--- Lanes.Check.Once
-/-- info: 'Lanes.Check.OnceMonitor.withinFrom_eq' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Check.OnceMonitor.withinFrom_eq

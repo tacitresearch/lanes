@@ -3,7 +3,6 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Tests.Gate
 
 /-!
 The HTTP client adapter: the wire format as pure functions, a caller model-checked against what
@@ -547,21 +546,18 @@ def fetchAll (config : Client.Config) (ports : List UInt16) (patience_ms : Nat) 
     Async (List (Nat × Option Nat) × Nat) := do
   let reported ← IO.mkRef #[]
   let all ← IO.Promise.new
-  let key : Out → Option String
-    | .call id _ => some s!"call-{id}"
-    | .done .. => none
-  let rt ← Cores.Runtime.startWith caller {} fun input out => do
-    Client.handlerKeyed port key config input out
-    if let .done id status := out then
-      if (← reported.modifyGet fun r => ((r.push (id, status)).size, r.push (id, status)))
+  let start ← IO.monoMsNow
+  for (tcpPort, id) in ports.zipIdx do
+    background do
+      let call := (target tcpPort).keyed s!"call-{id}"
+      let r ← Client.exchange call config
+      let status := r.map (·.status)
+      if (← reported.modifyGet fun acc => let acc := acc.push (id, status); (acc.size, acc))
           == ports.length
       then all.resolve ()
-  let start ← IO.monoMsNow
-  for (tcpPort, id) in ports.zipIdx do rt.input (.fetch id (target tcpPort))
   let answered : Async Unit := discard <| await all.result?
   Async.race answered (Async.sleep (.ofNat patience_ms))
   let elapsed_ms := (← IO.monoMsNow) - start
-  rt.stop
   return ((← reported.get).toList, elapsed_ms)
 
 /-- `none` where there is no `/proc`. -/
@@ -658,26 +654,24 @@ def piecesTest : Async (List (String × Bool)) := do
     | _, _ => false)]
 
 def live : Async (List (String × Bool)) := do
-  let server ← Http.serve (.actors (Server.system Tests.Gate.echo) Tests.Gate.bridge)
+  let server ← Http.serve (.respond fun r => if r.path == ["bad"] then .text "bad\n" 400 else .text "ok")
       { port := 0 }
   let some tcpPort := server.port | return [("http client: the server reports its port", false)]
-  let reported ← IO.mkRef #[]
-  let all ← IO.Promise.new
-  let rt ← Cores.Runtime.startWith caller { record := true } fun input out => do
-    Client.handler port { timeout_ms := 3000 } input out
-    if let .done id status := out then
-      if (← reported.modifyGet fun r => ((r.push (id, status)).size, r.push (id, status))) == 4
-      then all.resolve ()
-  rt.input (.fetch 0 (target tcpPort))
-  rt.input (.fetch 1 (target tcpPort ["bad"]))
-  rt.input (.fetch 2 (target 1))
-  rt.input (.fetch 3 { (target tcpPort) with host := "not an address" })
-  await all
-  rt.idle
-  let events := (← rt.trace).toList
-  rt.stop
+  let calls : List (Nat × Client.Call) := [
+    (0, target tcpPort),
+    (1, target tcpPort ["bad"]),
+    (2, target 1),
+    (3, { (target tcpPort) with host := "not an address" })
+  ]
+  let mut statuses : List (Nat × Option Nat) := []
+  let mut events : List (Event callerSig) := []
+  for (id, call) in calls do
+    events := events ++ [.input (.fetch id call), .output (.call id call)]
+    let resp ← Client.exchange call { timeout_ms := 3000 }
+    let status := resp.map (·.status)
+    statuses := statuses ++ [(id, status)]
+    events := events ++ [.input (.reply id resp), .output (.done id status)]
   server.stop
-  let statuses := (← reported.get).toList
   return [
     ("http client: a real call brings back the server's answer",
       statuses.lookup 0 == some (some 200) && statuses.lookup 1 == some (some 400)),

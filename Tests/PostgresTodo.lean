@@ -35,23 +35,11 @@ def expected : List (Nat × Answer) :=
    (5, .list [{ id := 2, owner := 7, title := "eggs", done := true }, { id := 1, owner := 7, title := "milk" }])]
 
 def answersOf (calls : Db.Calls (program true)) : IO (List (Nat × Answer)) := do
-  let answered : Array (IO.Promise (Option Answer)) ← requests.toArray.mapM fun _ => IO.Promise.new
-  let run : Async (List (Nat × Answer)) := do
-    let rt ← Cores.Runtime.startWith (system {}) {} fun input out => do
-      match out with
-      | .answered n a => if let some p := answered[n]? then p.resolve (some a)
-      | .gaveUp n => if let some p := answered[n]? then p.resolve none
-      | .call _ => calls.handler port input out
-    -- One at a time, so that the answers are in order.
-    let mut answers := []
-    for (r, n) in requests.zip (List.range requests.length) do
-      rt.input (.request n r)
-      let some p := answered[n]? | break
-      let got ← Async.race (await p) (do Std.Async.sleep 10000; return none)
-      if let some a := got then answers := answers ++ [(n, a)]
-    rt.stop
-    return answers
-  run.block
+  let mut answers := []
+  for (r, n) in requests.zip (List.range requests.length) do
+    if let .committed a ← (calls.call r).block then
+      answers := answers ++ [(n, a)]
+  return answers
 
 def live : IO (List (String × Bool)) := do
   let some (host, port) ← Tests.PostgresLive.server

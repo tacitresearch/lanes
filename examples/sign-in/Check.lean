@@ -30,8 +30,8 @@ def body (r : Response) : String := (String.fromUTF8? r.body).getD ""
 def has (r : Response) (text : String) : Bool := ((body r).splitOn text).length > 1
 
 def decoded (r : Request) : Option Command :=
-  match (bridge settings origin).decode 0 ((bridge settings origin).prepare r) with
-  | .ok (_, cmd) => some cmd
+  match SignIn.decode settings origin (SignIn.prepare settings r) with
+  | .ok cmd => some cmd
   | .error _ => none
 
 def withCookie (token : String) (r : Request) : Request :=
@@ -61,7 +61,7 @@ def tests : List (String × Bool) :=
       decoded home == some (.home none)
         && decoded (withCookie (token settings 0 7 0) home) == some (.home (some (0, 7)))
         && decoded (withCookie "0.7" home) == some (.home none)
-        && ((bridge settings origin).prepare (withCookie (token settings 0 7 0) home)).headers.all
+        && (SignIn.prepare settings (withCookie (token settings 0 7 0) home)).headers.all
           (·.1 != "cookie")),
     ("sign-in: a cookie lets in until it expires",
       let home : Request := withCookie (token settings 0 7 0) { method := .get, path := [] }

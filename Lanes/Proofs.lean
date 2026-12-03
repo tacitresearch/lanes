@@ -7,8 +7,6 @@ module
 public import Lanes
 public import Lanes.Check.FingerprintSound
 public import Lanes.Check.LassoSound
-public import Lanes.Check.LiveSound
-public import Lanes.Check.ReduceSound
 public import Lanes.Check.SearchSound
 public import Lanes.Check.SystemSound
 public import Lanes.Db.Sound
@@ -35,11 +33,6 @@ public import Lanes.Lib.Net.DialSound
 public import Lanes.Lib.Net.UrlSound
 public import Lanes.Proof.JoinSound
 public import Lanes.Proof.MapIOSound
-public import Lanes.Runtime.KernelSound
-public import Lanes.Runtime.KernelTimers
-public import Lanes.Runtime.SchedSound
-public import Lanes.Runtime.Cores
-public import Lanes.Runtime.CoresSound
 public import Lanes.Web.Auth.RowsSound
 public import Lanes.Web.Auth.TokenSound
 public import Lanes.Web.Html.BasicSound

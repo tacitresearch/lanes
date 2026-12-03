@@ -1,6 +1,6 @@
 name = "lanesBench"
 version = "0.1.0"
-defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchMany", "benchMixed", "benchDb", "benchCores"]
+defaultTargets = ["benchStd", "benchTcp", "benchLanes", "benchDb"]
 
 [[require]]
 name = "lanes"
@@ -16,27 +16,12 @@ root = "StdHello"
 name = "benchTcp"
 root = "TcpHello"
 
-# `Lanes.Http.serve` of `App.actors` with one actor that answers each request.
+# `Lanes.Http.serve` of `App.respond` answering each request.
 [[lean_exe]]
 name = "benchLanes"
 root = "LanesHello"
-
-# `Lanes.Http.serve` of `App.actors` with K counters, each request to one of them, optionally with work per step.
-[[lean_exe]]
-name = "benchMany"
-root = "LanesMany"
-
-# Mixed step costs at p99: the runtime on one core and on several, closed loop.
-[[lean_exe]]
-name = "benchMixed"
-root = "Mixed"
 
 # `Http.App.store` on `Postgres.Database`: each request is one transaction of the typed store on PostgreSQL.
 [[lean_exe]]
 name = "benchDb"
 root = "LanesDb"
-
-# Messages between actors on `Cores.Runtime`: a ring over cores, ping-pong, and the CPU of idle cores.
-[[lean_exe]]
-name = "benchCores"
-root = "CoresRing"

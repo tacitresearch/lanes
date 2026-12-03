@@ -3,21 +3,16 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 
 What Lean cannot express or check, bound from C: OpenSSL's libcrypto for cryptography whose time
-must not depend on secrets and for random bytes, and a timed wait for a thread. Each function is
-declared in `Lanes/Lib/Crypto/Native.lean` or `Lanes/Runtime/IO/Park.lean`; arguments are borrowed.
+must not depend on secrets and for random bytes. Each function is declared in
+`Lanes/Lib/Crypto/Native.lean`; arguments are borrowed.
 
 The OpenSSL is the one Lean's toolchain ships, as for `native/tls.c`: the functions below are
 declared as OpenSSL 3 and 4 declare them (`scripts/tls-declarations.py` checks it). Argon2id
 needs OpenSSL 3.2 or later.
 */
-#include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <time.h>
-#include <unistd.h>
 #include <lean/lean.h>
 
 typedef struct evp_md_st EVP_MD;
@@ -114,104 +109,4 @@ LEAN_EXPORT lean_obj_res lanes_argon2id(b_lean_obj_arg password, b_lean_obj_arg 
     OSSL_PARAM_clear_free(params);
     if (!ok) lean_internal_panic("lanes: Argon2id cannot run");
     return out;
-}
-
-
-/* A thread waiting here sleeps in the operating system. One waiting on a task sleeps in Lean's
-   task manager, which wakes every such thread whenever any task finishes. */
-typedef struct {
-    pthread_mutex_t mutex;
-    pthread_cond_t cond;
-    int permit;
-} lanes_parker;
-
-static lean_external_class *lanes_parker_class;
-static pthread_once_t lanes_parker_once = PTHREAD_ONCE_INIT;
-
-static void lanes_parker_free(void *data) {
-    lanes_parker *p = data;
-    pthread_cond_destroy(&p->cond);
-    pthread_mutex_destroy(&p->mutex);
-    free(p);
-}
-
-static void lanes_parker_each(void *data, b_lean_obj_arg f) { (void)data; (void)f; }
-
-static void lanes_parker_register(void) {
-    lanes_parker_class = lean_register_external_class(lanes_parker_free, lanes_parker_each);
-}
-
-LEAN_EXPORT lean_obj_res lanes_parker_new(void) {
-    pthread_once(&lanes_parker_once, lanes_parker_register);
-    lanes_parker *p = malloc(sizeof *p);
-    if (!p) lean_internal_panic_out_of_memory();
-    pthread_mutex_init(&p->mutex, NULL);
-    pthread_condattr_t attr;
-    pthread_condattr_init(&attr);
-#ifndef __APPLE__
-    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
-#endif
-    pthread_cond_init(&p->cond, &attr);
-    pthread_condattr_destroy(&attr);
-    p->permit = 0;
-    return lean_alloc_external(lanes_parker_class, p);
-}
-
-static uint64_t lanes_mono_ns(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
-}
-
-static inline void lanes_cpu_relax(void) {
-#if defined(__x86_64__) || defined(__i386__)
-    __builtin_ia32_pause();
-#elif defined(__aarch64__)
-    __asm__ __volatile__("yield");
-#endif
-}
-
-/* Polls the permit for up to spin_us before sleeping: an unpark seen then costs no wake-up of a
-   sleeping thread by the operating system. A timed park's deadline counts from before the spin. */
-LEAN_EXPORT lean_obj_res lanes_park(b_lean_obj_arg parker, uint8_t timed, uint32_t ms,
-                                    uint32_t spin_us) {
-    lanes_parker *p = lean_get_external_data(parker);
-    uint64_t start = lanes_mono_ns();
-    uint64_t deadline = start + (uint64_t)ms * 1000000u;
-    if (spin_us > 0 && !__atomic_load_n(&p->permit, __ATOMIC_ACQUIRE)) {
-        uint64_t end = start + (uint64_t)spin_us * 1000u;
-        if (timed && deadline < end) end = deadline;
-        do {
-            for (int k = 0; k < 64; k++) lanes_cpu_relax();
-        } while (!__atomic_load_n(&p->permit, __ATOMIC_ACQUIRE) && lanes_mono_ns() < end);
-    }
-    pthread_mutex_lock(&p->mutex);
-    while (!p->permit) {
-        if (!timed) {
-            pthread_cond_wait(&p->cond, &p->mutex);
-        } else {
-            uint64_t now = lanes_mono_ns();
-            if (now >= deadline) break;
-#ifdef __APPLE__
-            uint64_t left = deadline - now;
-            struct timespec t = { (time_t)(left / 1000000000u), (long)(left % 1000000000u) };
-            if (pthread_cond_timedwait_relative_np(&p->cond, &p->mutex, &t) == ETIMEDOUT) break;
-#else
-            struct timespec t = { (time_t)(deadline / 1000000000u), (long)(deadline % 1000000000u) };
-            if (pthread_cond_timedwait(&p->cond, &p->mutex, &t) == ETIMEDOUT) break;
-#endif
-        }
-    }
-    __atomic_store_n(&p->permit, 0, __ATOMIC_RELAXED);
-    pthread_mutex_unlock(&p->mutex);
-    return lean_box(0);
-}
-
-LEAN_EXPORT lean_obj_res lanes_unpark(b_lean_obj_arg parker) {
-    lanes_parker *p = lean_get_external_data(parker);
-    pthread_mutex_lock(&p->mutex);
-    __atomic_store_n(&p->permit, 1, __ATOMIC_RELEASE);
-    pthread_cond_signal(&p->cond);
-    pthread_mutex_unlock(&p->mutex);
-    return lean_box(0);
 }
