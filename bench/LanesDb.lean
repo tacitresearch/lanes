@@ -66,19 +66,25 @@ def helloRoute : Http.Route Unit := .get .root
 def readRoute : Http.Route Nat := .get ("read" /> .nat)
 def writeRoute : Http.Route Nat := .get ("write" /> .nat)
 
-def bridge : Http.Bridge (Relay.sig Request (Option Int64)) where
-  decode id request :=
-    (Http.dispatch [
-      helloRoute.handle fun _ _ => .ok (.request id .hello),
-      readRoute.handle fun connection _ => .ok (.request id (.read connection)),
-      writeRoute.handle fun connection _ => .ok (.request id (.write connection))
-    ] request).getD (.error (.text "not found\n" 404))
-  encode
-    | .answered id none => some (id, .text "hello\n")
-    | .answered id (some value) => some (id, .text s!"{value}\n")
-    | .failed id => some (id, .text "failed\n" 503)
-    | .unknown id => some (id, .text "unknown\n" 504)
-    | .call _ => none
+def renderResult : Db.Result (Option Int64) → Http.Response
+  | .committed none => .text "hello\n"
+  | .committed (some value) => .text s!"{value}\n"
+  | .failed _ => .text "failed\n" 503
+  | .unknown => .text "unknown\n" 504
+
+def router (live : Bool) : Http.Router Unit Request (Option Int64) :=
+  let p : Http.RoutePolicy := { csrf := false, securityHeaders := false }
+  { endpoints := [
+      Http.Endpoint.txnRaw helloRoute (fun () _ => .ok (.hello, renderResult)) (policy := p),
+      if live then
+        Http.Endpoint.liveQuery readRoute (fun connection _ =>
+          .ok (.read connection, fun a _ =>
+            match a with
+            | none => .text "hello\n"
+            | some value => .text s!"{value}\n")) (policy := p)
+      else
+        Http.Endpoint.queryRaw readRoute (fun connection _ => .ok (.read connection, renderResult)) (policy := p),
+      Http.Endpoint.txnRaw writeRoute (fun connection _ => .ok (.write connection, renderResult)) (policy := p)] }
 
 /-- The value of `key=N` among the arguments. -/
 def option (args : List String) (key : String) : Option Nat :=
@@ -124,9 +130,12 @@ def main (args : List String) : IO UInt32 := do
     if args.contains "arrive=cheap" then some fun r => pure (.ok r) else none
   let server : Http.Running ← if live then do
       match ← (Http.start db program).block with
-      | .ok started => Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] } }) { config with arrive }
+      | .ok started => Http.serve (.router started (router true) (opts := { live := { keys := [⟨0, Hmac.Key.of "benchDb".toUTF8⟩] } })) { config with arrive }
       | .error problems => throw (IO.userError s!"benchDb: {problems}")
-    else Http.Cores.serveCalls calls (db.loops program) bridge { config with arrive }
+    else
+      let started : Http.Started program :=
+        { calls, loops := db.loops program, metrics := pure [], announcements := none }
+      Http.serve (.router started (router false)) { config with arrive }
   IO.println s!"listening on {server.port}"
   (← IO.getStdout).flush
   Lanes.block server.wait
