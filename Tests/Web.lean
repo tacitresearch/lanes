@@ -50,13 +50,12 @@ def counterHandler : Db.Handler Unit Nat where
     discard <| Db.Txn.upsert counterTable [.int 0, .int next]
     return next.toNatClampNeg
 
-def counterBridge : Bridge (Db.Relay.sig Unit Nat) where
-  decode id r := if r.path == ["bad"] then .error (.text "bad" 400) else .ok (.request id ())
-  encode
-    | .answered id n => some (id, .text s!"{n}")
-    | .failed id => some (id, .text "failed" 503)
-    | .unknown id => some (id, .text "unknown" 504)
-    | .call _ => none
+def counterRouter : Router Unit Unit Nat :=
+  { endpoints := [
+      { policy := { csrf := false, securityHeaders := false }
+        match? := fun r => some fun _ _ =>
+          if r.path == ["bad"] then .respond (.text "bad" 400)
+          else .txn () (defaultStoreError fun n => .text s!"{n}") }] }
 
 def serveTest : Async (List (String × Bool)) := do
   let echo := Http.App.respond fun r =>
@@ -73,7 +72,7 @@ def serveTest : Async (List (String × Bool)) := do
   let left ← server.inFlight
   server.stop
   let started ← startMemory [counterTable] counterHandler
-  let counting ← Http.serve (.store started counterBridge) { port := 0 }
+  let counting ← Http.serve (.router started counterRouter) { port := 0 }
   let countPort := counting.port
   discard <| fetch countPort "/bad"
   let counted ← Async.concurrentlyAll ((List.range 50).toArray.map fun _ => fetch countPort "/")
@@ -87,7 +86,7 @@ def serveTest : Async (List (String × Bool)) := do
       counts.mergeSort (· ≤ ·) == (List.range 50).map (· + 1)),
     ("web: a request is answered through the gate",
       ok.startsWith "HTTP/1.1 200" && ok.endsWith "ok"),
-    ("web: a request the bridge refuses gets its response",
+    ("web: a request the router refuses gets its response",
       refused.startsWith "HTTP/1.1 400" && refused.endsWith "bad"),
     ("web: fifty concurrent requests are each answered",
       many.all fun response => response.startsWith "HTTP/1.1 200" && response.endsWith "ok"),
@@ -107,12 +106,13 @@ the server's reader, must match the route it came from with the value it was pri
 def echoSlug : Route Slug := .get ("echo" /> .slug)
 
 /-- Answers a slug route itself and lets everything else wait for a backend that never answers. -/
-def slugBridge : Bridge (Db.Relay.sig Unit Unit) where
-  decode id request :=
-    match echoSlug.match? request with
-    | some slug => .error (.text slug.text)
-    | none => .ok (.request id ())
-  encode _ := none
+def slugRouter : Router Unit Unit Unit :=
+  { endpoints := [
+      { policy := { csrf := false, securityHeaders := false }
+        match? := fun request => some fun _ _ =>
+          match echoSlug.match? request with
+          | some slug => .respond (.text slug.text)
+          | none => .txn () (defaultStoreError fun _ => .text "ok") }] }
 
 def muteBackend : Cores.Backend Unit Unit := fun _ => return {
   call := fun _ => pure ()
@@ -125,7 +125,7 @@ def edgeSegments : List String :=
   ["plain", "a b", "a/b", "a%b", "a+b", "%41", "é", "a?b", "a#b", "a.b", "...", "a&b=c", "\"q\""]
 
 def linkTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (.backend slugBridge muteBackend)
+  let server ← Http.serve (.routerBackend slugRouter muteBackend)
       { port := 0, maxBodyBytes := 16 }
   let port := server.port
   let echoed ← edgeSegments.mapM fun text => do
@@ -146,7 +146,7 @@ def linkTest : Async (List (String × Bool)) := do
       unanswered && abandoned.any (·.startsWith "HTTP/1.1 503")) ]
 
 def deadlineTest : Async (List (String × Bool)) := do
-  let server ← Http.serve (.backend slugBridge muteBackend)
+  let server ← Http.serve (.routerBackend slugRouter muteBackend)
       { port := 0, gate := { requestTimeout_ms := 50 } }
   let port := server.port
   let answers ← Async.concurrentlyAll ((List.range 10).toArray.map fun _ => fetch port "/never")
@@ -188,30 +188,28 @@ def bankHandler : Db.Handler BankQ BankA where
       discard <| Db.Txn.upsert acctTable [.int (Int64.ofNat dst), .int (Int64.ofNat (db + amount))]
       return .ok (sb - amount)
 
-def bankBridge : Bridge (Db.Relay.sig BankQ BankA) where
-  decode id r :=
-    match r.method, r.path with
-    | .get, ["accounts", k] =>
-      match k.toNat? with
-      | some n => .ok (.request id (.balance n))
-      | none => .error (.text "bad" 400)
-    | .post, ["transfer"] =>
-      match (r.field? "src").bind String.toNat?, (r.field? "dst").bind String.toNat?,
-          (r.field? "amount").bind String.toNat? with
-      | some s, some d, some a => .ok (.request id (.transfer s d a))
-      | _, _, _ => .error (.text "bad" 400)
-    | _, _ => .error (.text "not found" 404)
-  encode
-    | .answered id (.ok b) => some (id, .text s!"<span>{b}</span>")
-    | .answered id (.err msg) => some (id, .text msg)
-    | .failed id => some (id, .text "failed" 503)
-    | .unknown id => some (id, .text "unknown" 504)
-    | .call _ => none
+def bankRender : BankA → Response
+  | .ok b => .text s!"<span>{b}</span>"
+  | .err msg => .text msg
+
+def bankRouter : Router Unit BankQ BankA :=
+  { endpoints := [
+      Endpoint.txn (.get ("accounts" /> .slug)) (fun k _ =>
+        match k.text.toNat? with
+        | some n => .ok (.balance n, bankRender)
+        | none => .error (.text "bad" 400))
+        (policy := { csrf := false, securityHeaders := false }),
+      Endpoint.txn (.post (.seg "transfer")) (fun () ctx =>
+        match (ctx.request.field? "src").bind String.toNat?, (ctx.request.field? "dst").bind String.toNat?,
+            (ctx.request.field? "amount").bind String.toNat? with
+        | some s, some d, some a => .ok (.transfer s d a, bankRender)
+        | _, _, _ => .error (.text "bad" 400))
+        (policy := { csrf := false, securityHeaders := false })] }
 
 def restartTest : Async (List (String × Bool)) := do
   let start : Async Running := do
     let started ← startMemory [acctTable] bankHandler
-    Http.serve (.store started bankBridge) { port := 0 }
+    Http.serve (.router started bankRouter) { port := 0 }
   let server ← start
   let port := server.port
   let moved ← fetch port "/transfer" (method := "POST") (body := "src=0&dst=1&amount=30")
@@ -222,7 +220,7 @@ def restartTest : Async (List (String × Bool)) := do
   let after ← fetch port "/accounts/1"
   let taken ← try
       let started ← startMemory [acctTable] bankHandler
-      discard <| Http.serve (.store started bankBridge) { port }
+      discard <| Http.serve (.router started bankRouter) { port }
       pure false
     catch _ => pure true
   server.stop
@@ -249,7 +247,7 @@ def prepareTest : Async (List (String × Bool)) := do
   let plain ← fetch port "/"
   server.stop
   return [
-    ("web: the bridge decodes a request as it prepared it, and not as it was sent",
+    ("web: dispatch decodes a request as it prepared it, and not as it was sent",
       secret.startsWith "HTTP/1.1 200" && secret.endsWith "checked"
         && plain.startsWith "HTTP/1.1 200" && plain.endsWith "ok") ]
 
@@ -262,7 +260,7 @@ def arriveTest : Async (List (String × Bool)) := do
     entered.resolve ()
     let _ ← IO.wait release.result?
     return .error (.text "worked")
-  let server ← Http.serve (.backend slugBridge muteBackend)
+  let server ← Http.serve (.routerBackend slugRouter muteBackend)
       { port := 0, offload_max := 1, arrive := some work }
   let port := server.port
   let first ← IO.Promise.new
@@ -453,13 +451,13 @@ def uploadHandler : Db.Handler UploadQ UploadA where
            .int (Int64.ofNat a), .int (Int64.ofNat b)]
         return .taken
 
-def uploadBridge : Bridge (Db.Relay.sig UploadQ UploadA) where
+def uploadDispatch : Cores.Dispatch (ReqId × UploadQ) where
   decode id r :=
     match Stream.msg? r with
     | some (.piece head _ bytes last) =>
-      if r.path == ["upload"] then .ok (.request id (.piece head bytes last))
+      if r.path == ["upload"] then .ok (id, .piece head bytes last)
       else .error (.text "no" 404)
-    | some (.abort head) => .ok (.request id (.abort head))
+    | some (.abort head) => .ok (id, .abort head)
     | some (.pull _ index lastId) =>
       if r.path == ["count"] then
         .error (if index < 3 then Response.part s!"{index}\n".toUTF8 else Response.finished)
@@ -474,18 +472,38 @@ def uploadBridge : Bridge (Db.Relay.sig UploadQ UploadA) where
           else Response.finished)
       else .error (.text "no" 404)
     | none =>
-      if r.path == ["upload"] then .ok (.request id .start)
+      if r.path == ["upload"] then .ok (id, .start)
       else if r.path == ["count"] || r.path == ["later"] then .error Response.stream
       else if r.path == ["events"] then .error Response.events
       else .error (.text "no" 404)
-  encode
-    | .answered _ .silent => none
-    | .answered id .taken => some (id, Response.taken)
-    | .answered _ (.done head total sum) =>
-      some (head, .text s!"{total} bytes, Adler-32 {sum}\n")
-    | .failed id => some (id, .text "failed" 503)
-    | .unknown id => some (id, .text "unknown" 504)
-    | .call _ => none
+
+def uploadApp {p : Db.Program UploadQ UploadA} (started : Started p) : Http.App where
+  run config :=
+    let backend := match started.loops with
+      | .ok l => l.backend
+      | .error _ => Cores.offloaded started.calls.call started.calls.watch
+    serveDispatch uploadDispatch (fun _ => return fun place => do
+      let seat : Cores.Seat UploadA := {
+        index := place.index, cores := place.cores
+        watch := place.watch, close := place.close
+        now_ms := place.now_ms, wall_ms := place.wall_ms
+        offload := place.offload
+        reply := fun r => match r.result with
+          | .committed .silent => pure ()
+          | .committed .taken => place.answer (r.id, Response.taken)
+          | .committed (.done head total sum) =>
+            place.answer (head, .text s!"{total} bytes, Adler-32 {sum}\n")
+          | .failed _ => place.answer (r.id, .text "failed" 503)
+          | .unknown => place.answer (r.id, .text "unknown" 504)
+        watched := fun _ => pure () }
+      let driver ← backend seat
+      return {
+        forward := fun (id, q) => do driver.call { id, request := q }; return true
+        ready := driver.ready
+        turn := pure false
+        tick := driver.tick
+        wakeAt := driver.wakeAt
+        stop := driver.stop }) config
 
 /-- Answers a stream of events, and every pull of it with nothing: a stream that never ends. -/
 def endlessApp : Http.App :=
@@ -508,10 +526,6 @@ def timedHandle (r : Request) : Response :=
     if r.path != ["events"] then .text (toString r.arrived_ms)
     else if r.arrived_ms == 0 then .text "no time" 500
     else Response.events
-
-def timedBridge : Bridge (Db.Relay.sig Unit Unit) where
-  decode _ r := .error (timedHandle r)
-  encode _ := none
 
 /-- Every request the server hands on carries the time it was read, also a stream's head and
 each of its pulls. -/
@@ -536,7 +550,7 @@ def arrivalTest : Async (List (String × Bool)) := do
 
 def streamTest : Async (List (String × Bool)) := do
   let started ← startMemory [uploadTable] uploadHandler
-  let server ← Http.serve (.store started uploadBridge)
+  let server ← Http.serve (uploadApp started)
       { port := 0, streams := some uploadStreams, piece_max := 8192, poll_ms := 20 }
   let port := server.port
   let large := uploadBody 1000000
@@ -590,18 +604,21 @@ def streamTest : Async (List (String × Bool)) := do
 /-! A stream of events whose client sent `Connection: close`, as `Client.events` does, and left
 without a write failing: the server hears it leave and stops pulling the backend. -/
 
-def tallyBridge : Bridge (Db.Relay.sig Bool (Option Nat)) where
-  decode id r :=
-    if r.path == ["events"] then
-      if (Stream.msg? r).isSome then .ok (.request id true) else .error Response.events
-    else if r.path == ["pulls"] then .ok (.request id false)
-    else .error (.text "no" 404)
-  encode
-    | .answered id none => some (id, Response.nothing)
-    | .answered id (some n) => some (id, .text s!"{n}")
-    | .failed id => some (id, .text "failed" 503)
-    | .unknown id => some (id, .text "unknown" 504)
-    | .call _ => none
+def tallyRender : Option Nat → Response
+  | none => Response.nothing
+  | some n => .text s!"{n}"
+
+def tallyRouter : Router Unit Bool (Option Nat) :=
+  { endpoints := [
+      { policy := { csrf := false, securityHeaders := false }
+        match? := fun r =>
+          if r.path == ["events"] then
+            some fun _ _ =>
+              if (Stream.msg? r).isSome then .txn true (defaultStoreError tallyRender)
+              else .respond Response.events
+          else if r.path == ["pulls"] then
+            some fun _ _ => .txn false (defaultStoreError tallyRender)
+          else none }] }
 
 def hangUpTest : Async (List (String × Bool)) := do
   let poll_ms := 10
@@ -618,7 +635,7 @@ def hangUpTest : Async (List (String × Bool)) := do
     tick := pure ()
     wakeAt := pure none
     stop := pure () }
-  let server ← Http.serve (.backend tallyBridge backend)
+  let server ← Http.serve (.routerBackend tallyRouter backend)
       { port := 0, streams := some (·.path == ["events"]), poll_ms, heartbeat_ms := 600000 }
   let port := server.port
   let pulls : Async Nat := do

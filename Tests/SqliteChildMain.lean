@@ -7,7 +7,7 @@ import Tests.MemoryStore
 
 /-!
 The process `Tests/Sqlite/Store.lean` serves a program on SQLite in, as an application's `main`
-does (`Http.start`, `Http.App.store`): `lanesSqliteChild PATH`, on the file at `PATH` or on `:memory:`, on two cores with two
+does (`Http.start`, `Http.App.router`): `lanesSqliteChild PATH`, on the file at `PATH` or on `:memory:`, on two cores with two
 offload threads. It says on standard output the port it listens on, and stops when standard input
 ends.
 -/
@@ -24,7 +24,7 @@ def main : List String → IO UInt32
       IO.eprintln s!"lanesSqliteChild: not started: {problems}"
       return 1
     | .ok started =>
-      let running ← Http.serve (.store started Tests.MemoryStore.asks) config
+      let running ← Http.serve (.router started Tests.MemoryStore.router) config
       let out ← IO.getStdout
       out.putStrLn s!"listening {running.port}"
       out.flush

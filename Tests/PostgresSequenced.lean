@@ -78,16 +78,11 @@ def interleaved (cfg : Postgres.Client.Config) (ordered : Bool) : IO (Option (Li
   let some b ← start | return none
   written (fun q => (a.call q).block) (fun q => (b.call q).block)
 
-def bridge : Http.Bridge (Relay.sig Req (Nat ⊕ Page (Int64 × String))) where
-  decode id request :=
-    match request.path with
-    | ["post", n, body] => .ok (.request id (.post (Int64.ofNat n.toNat!) body))
-    | _ => .error (.text "not found\n" 404)
-  encode
-    | .answered id _ => some (id, .text "ok")
-    | .failed id => some (id, .text "failed" 503)
-    | .unknown id => some (id, .text "unknown" 504)
-    | .call _ => none
+def router : Router Unit Req (Nat ⊕ Page (Int64 × String)) :=
+  { endpoints := [
+      Endpoint.txn (.get ("post" /> (.append .slug .slug))) (fun (n, body) _ =>
+        .ok (.post (Int64.ofNat n.text.toNat!) body.text, fun _ => .text "ok"))
+        (policy := { csrf := false, securityHeaders := false })] }
 
 /-- `written` on two instances of the driver on a core's loop, each served on one core and
 written to over HTTP. -/
@@ -97,7 +92,7 @@ def overLoops (cfg : Postgres.Client.Config) : IO (Option (List String)) := do
   let serve : IO (Option (UInt16 × Http.Running × Db.Calls (program true))) := do
     let db : Database := { pool := ← Pool.new cfg { max := 1 }, migrations := [migration], source := some (← Typed.Source.new ids) }
     let .ok started ← (Http.start db (program true)).block | return none
-    let server ← Http.serve (.store started bridge) { port := 0, cores := 1 }
+    let server ← Http.serve (.router started router) { port := 0, cores := 1 }
     let port := server.port
     return some (port, server, started.calls)
   let some (pa, sa, calls) ← serve | return none

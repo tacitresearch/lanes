@@ -657,7 +657,7 @@ private def releaseResolver (pool : Pool) (name : String) (r : SharedResolver) :
       | some cur => (next, if cur.id == r.id then m.erase name else m)
       | none => (next, m)
 
-/-- The store on a core's loop, its connections to `target`: what `Http.Cores.serveRelay` gives each
+/-- The store on a core's loop, its connections to `target`: what `Http.Cores.serveDispatch` gives each
 core. With TLS the certificates to trust are read here, once, and a name is looked up off the
 loop, every `Client.Config.resolve_ms`, sharing one resolver thread across all cores. -/
 def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Backend Q A :=

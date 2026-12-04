@@ -253,7 +253,7 @@ log goes to stderr.
 
 The metrics page shows which requests conflict in the database when the store counts its calls.
 Make the counts with `Db.Counts.new` and give them to `Postgres.Database` as `counts`:
-`Http.App.store` adds them to the metrics page. The program's `kind` names each request,
+`Http.App.router` adds them to the metrics page. The program's `kind` names each request,
 with a name of the application's and never the request's data. The page then holds,
 for each kind:
 

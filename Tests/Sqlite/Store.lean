@@ -19,7 +19,7 @@ off a core ended (`Offloaded.classify`).
 namespace Tests.Sqlite.Store
 
 open Lanes Lanes.Db Lanes.Http
-open Tests.MemoryStore (program asks get at0)
+open Tests.MemoryStore (program router get at0)
 open Tests.Oracle.Service.Typed (mark marks)
 
 def tempFile (name : String) : IO String := do
@@ -234,7 +234,7 @@ def served : IO (List (String × Bool)) := do
   let store ← Sqlite.Database.open ":memory:" (counts := some counts)
   let .ok started ← (Http.start store program).block
     | return [("sqlite store: the program starts", false)]
-  let running ← Http.serve (.store started asks) { port := 0, cores := 2, offloadThreads := 2 }
+  let running ← Http.serve (.router started router) { port := 0, cores := 2, offloadThreads := 2 }
   try
     let port := running.port
     let added ← get port "add"
@@ -262,7 +262,7 @@ def onLoops (name : String) (cfg : Sqlite.Config) (config : ServerConfig) :
   let store ← Sqlite.Database.open path [("0001_counts.sql", migration Tests.Contract.counts.table)]
     (counts := some counts) (cfg := cfg)
   match ← (Http.start store program).block with
-  | .ok started => return some (path, counts, ← Http.serve (.store started asks) config)
+  | .ok started => return some (path, counts, ← Http.serve (.router started router) config)
   | .error _ => return none
 
 /-- On loops, a call that meets another writer's lock is tried again once its backoff has

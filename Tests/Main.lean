@@ -24,7 +24,6 @@ import Tests.OAuth
 import Tests.ReadRequest
 import Tests.Derive
 import Tests.HttpConn
-import Tests.Loopback
 import Tests.Accept
 import Tests.Offload
 import Tests.LiveWatch
@@ -45,7 +44,6 @@ import Tests.Signal
 import Tests.Auth
 import Tests.Lint
 import Tests.New
-import Tests.Direct
 import Tests.CoresLive
 import Tests.CoresStream
 import Tests.CoresTls
@@ -151,7 +149,7 @@ def live : IO (List (String × Bool)) := do
     ++ (← safely "s3" Tests.S3.live) ++ (← safely "s3 uploads" Tests.S3Upload.live)
     ++ (← safely "websocket" Tests.WebSocket.live)
     ++ (← safely "test kit" Tests.Testing.live)
-    ++ (← safely "shelf" Tests.Shelf.live) ++ (← group "direct" Tests.Direct.live)
+    ++ (← safely "shelf" Tests.Shelf.live)
     ++ (← safely "memory store" Tests.MemoryStore.live) ++ (← safely "live store" Tests.LiveStore.live)
     ++ (← safely "live serve" Tests.LiveServe.live) ++ (← safely "sequencer" Tests.Sequencer.live)
     ++ (← safely "postgres live store" Tests.PostgresLiveStore.live)
@@ -187,11 +185,11 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Wycheproof.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests
     ++ Tests.Log.tests ++ Tests.FormData.tests
     ++ Tests.ReadRequest.tests ++ Tests.Oracle.unitTests ++ Tests.Redis.Resp.tests ++ Tests.Redis.Client.tests ++ Tests.Redis.Model.tests
-    ++ Tests.HttpConn.tests ++ Tests.Loopback.tests ++ Tests.WebSocket.tests
+    ++ Tests.HttpConn.tests ++ Tests.WebSocket.tests
     ++ Tests.Worker.tests () ++ Tests.JobContract.tests () ++ Tests.Outside.tests ++ Tests.Postgres.vectorTests
     ++ Tests.Postgres.downgradeTests ++ Tests.Postgres.tlsTests ++ Tests.Postgres.endPointTests
     ++ Tests.Postgres.replyTests
-    ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests ++ Tests.Direct.tests
+    ++ Tests.PostgresSettings.tests ++ Tests.Db.tests ++ Tests.PostgresMigrations.tests ++ Tests.Contract.tests ++ Tests.Memory.tests ++ Tests.MemoryStore.tests
     ++ Tests.PostgresCores.paths
     ++ Tests.Find.tests ++ Tests.Todo.tests () ++ Tests.Migration.tests ++ Tests.ReadOnly.tests
     ++ Tests.Ops.tests

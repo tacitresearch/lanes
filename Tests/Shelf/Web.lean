@@ -198,10 +198,6 @@ def request (s : Settings) (r : Http.Request) : Except Http.Response Request :=
     Routes.delete.handle fun (file, ()) r => signed s r fun who => .delete who (Int64.ofNat file)
   ] r).getD (.error notFound)
 
-def decode (s : Settings) (id : ReqId) (r : Http.Request) :
-    Except Http.Response (Db.Relay.In Request Answer) :=
-  (request s r).map (.request id)
-
 def encode (s : Settings) : Answer → Http.Response
   | .shelf who files at_s => page (ShelfPage s who files at_s)
   | .form who file at_s => page (UploadPage s who file at_s)
@@ -210,15 +206,17 @@ def encode (s : Settings) : Answer → Http.Response
   | .refused _ => page (Message "Not yours" "Only its uploader can delete a file.") 403
   | .full => page (Message "Full" "The shelf holds as many files as it may.") 503
 
-def bridge (s : Settings) : Bridge (Db.Relay.sig Request Answer) where
-  decode := decode s
-  encode
-    | .answered id a => some (id, encode s a)
-    | .failed id => some (id, page (Message "Not now" "Nothing was changed. Try again.") 503)
-    | .unknown id =>
-      some (id, page (Message "Not known" "The shelf may or may not have changed. Look at it before trying again.") 504)
-    | .call _ => none
-  prepare := prepare s
+def router (s : Settings) : Router Unit Request Answer :=
+  { endpoints := [
+      { policy := { csrf := false, securityHeaders := false }
+        match? := fun _ => some fun ctx _ =>
+          match request s (prepare s ctx.request) with
+          | .error resp => .respond resp
+          | .ok q => .txn q fun
+            | .committed a => encode s a
+            | .failed _ => page (Message "Not now" "Nothing was changed. Try again.") 503
+            | .unknown =>
+              page (Message "Not known" "The shelf may or may not have changed. Look at it before trying again.") 504 }] }
 
 /-! ## Where a request arrives -/
 
@@ -269,7 +267,7 @@ def start {S : Type} [Http.WebStore S] (store : S) (d : Deployment) :
   match ← Http.start store (program d.config) with
   | .error problems => return .error problems
   | .ok started =>
-    return .ok (← Http.serve (.store started (bridge d.settings))
+    return .ok (← Http.serve (.router started (router d.settings))
       { d.server with arrive := some (arrive d.settings signIn) })
 
 end Shelf

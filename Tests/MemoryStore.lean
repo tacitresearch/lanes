@@ -20,17 +20,12 @@ def program : Program Ask Int64 :=
   { schema := [counts.table], handler, queries := Tests.Memory.queries
     kind := fun q => if q matches .add then "add" else "other" }
 
-def asks : Bridge (Relay.sig Ask Int64) where
-  decode id request :=
-    match request.path with
-    | ["add"] => .ok (.request id .add)
-    | ["read"] => .ok (.request id .read)
-    | _ => .error (.text "not found\n" 404)
-  encode
-    | .answered id a => some (id, .text s!"{a}")
-    | .failed id => some (id, .text "failed" 503)
-    | .unknown id => some (id, .text "unknown" 504)
-    | .call _ => none
+def router : Router Unit Ask Int64 :=
+  { endpoints := [
+      Endpoint.txn (.get (.seg "add")) (fun () _ => .ok (.add, fun a => .text s!"{a}"))
+        (policy := { csrf := false, securityHeaders := false }),
+      Endpoint.query (.get (.seg "read")) (fun () _ => .ok (.read, fun a => .text s!"{a}"))
+        (policy := { csrf := false, securityHeaders := false })] }
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }
@@ -126,7 +121,7 @@ def served : IO (List (String × Bool)) := do
   let .ok started ← (Http.start store program).block
     | return [("memory store: the program starts", false)]
   let family (name : String) : Metrics.Family := { name, help := name, series := .gauge [([], 1)] }
-  let loops ← Http.serve (.store started asks { metrics := pure [family "test_extra"] })
+  let loops ← Http.serve (.router started router (opts := { metrics := pure [family "test_extra"] }))
     { port := 0, cores := 2
       ops := { metricsPath := some "/metrics", metrics := pure [family "test_given"] } }
   let onLoops := loops.port
@@ -137,9 +132,8 @@ def served : IO (List (String × Bool)) := do
   let at_ (name : String) : Nat := ((page.splitOn name).headD page).length
   let ordered := page.length > 0 && at_ "test_given" < at_ "lanes_store_calls_total"
     && at_ "lanes_store_calls_total" < at_ "test_extra" && at_ "test_extra" < page.length
-  let .ok calls ← (Db.Store.start store program).block
-    | return [("memory store: the program starts again for offload threads", false)]
-  let offloaded ← Cores.serveCalls calls (.error "the test asks for offload threads") asks
+  let offloaded ← Http.serve
+    (.router { started with loops := .error "the test asks for offload threads" } router)
     { port := 0, cores := 1 }
   let onThreads := offloaded.port
   let addedOnThreads ← get onThreads "add"
@@ -155,7 +149,8 @@ def served : IO (List (String × Bool)) := do
     tick := pure ()
     wakeAt := pure none
     stop := pure () }
-  let driven ← Cores.serveCalls calls (.ok { backend := recording }) asks { port := 0, cores := 1 }
+  let driven ← Http.serve (.router { started with loops := .ok { backend := recording } } router)
+    { port := 0, cores := 1 }
   let onDriver := driven.port
   discard <| get onDriver "add"
   driven.stop.block

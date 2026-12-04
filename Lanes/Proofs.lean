@@ -43,11 +43,9 @@ public import Lanes.Web.Http.AcceptSound
 public import Lanes.Web.Http.OffloadSound
 public import Lanes.Web.Http.StreamingSound
 public import Lanes.Web.Http.LiveWireSound
-public import Lanes.Web.Http.AdmitSound
-public import Lanes.Web.Http.DirectSound
+public import Lanes.Web.Http.GateSound
 public import Lanes.Web.Http.ConnSound
 public import Lanes.Web.Http.CookieSound
-public import Lanes.Web.Http.FrontSound
 public import Lanes.Web.Http.HubSound
 public import Lanes.Web.Http.MediaTypeSound
 public import Lanes.Web.Http.MultipartSound

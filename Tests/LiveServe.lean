@@ -42,24 +42,23 @@ def program : Program Req (Option (Int64 × String)) :=
     live := fun | .read _ | .span _ => true | .write .. => false
     liveTables := ["lanes_live_notes"] }
 
-def bridge : Bridge (Relay.sig Req (Option (Int64 × String))) where
-  decode id request :=
-    match request.path with
-    | ["notes", n] => match n.toInt? with
-      | some i => .ok (.request id (.read (Int64.ofInt i)))
-      | none => .error (.text "not found\n" 404)
-    | ["span", n] => match n.toNat? with
-      | some k => .ok (.request id (.span k))
-      | none => .error (.text "not found\n" 404)
-    | ["write", n, body] => match n.toInt? with
-      | some i => .ok (.request id (.write (Int64.ofInt i) body))
-      | none => .error (.text "not found\n" 404)
-    | _ => .error (.text "not found\n" 404)
-  encode
-    | .answered id a => some (id, .text s!"{a.map (·.2)}")
-    | .failed id => some (id, .text "failed" 503)
-    | .unknown id => some (id, .text "unknown" 504)
-    | .call _ => none
+def router : Router Unit Req (Option (Int64 × String)) :=
+  { endpoints := [
+      Endpoint.liveQuery (.get ("notes" /> .slug)) (fun n _ =>
+        match n.text.toInt? with
+        | some i => .ok (.read (Int64.ofInt i), fun a _ => .text s!"{a.map (·.2)}")
+        | none => .error (.text "not found\n" 404))
+        (policy := { csrf := false, securityHeaders := false }),
+      Endpoint.liveQuery (.get ("span" /> .slug)) (fun n _ =>
+        match n.text.toNat? with
+        | some k => .ok (.span k, fun a _ => .text s!"{a.map (·.2)}")
+        | none => .error (.text "not found\n" 404))
+        (policy := { csrf := false, securityHeaders := false }),
+      Endpoint.txn (.get ("write" /> (.append .slug .slug))) (fun (n, body) _ =>
+        match n.text.toInt? with
+        | some i => .ok (.write (Int64.ofInt i) body.text, fun a => .text s!"{a.map (·.2)}")
+        | none => .error (.text "not found\n" 404))
+        (policy := { csrf := false, securityHeaders := false })] }
 
 def key : ByteArray := "a key of the tests, thirty-two bytes".toUTF8
 
@@ -77,12 +76,12 @@ def named (name : String) (es : List Sse.Event) : List String :=
 /-- The tests on `store`, named after `label`, once `settle_ms` has let the first tick come. -/
 def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Nat) : IO (List (String × Bool)) := do
   let .ok started ← (Http.start store program).block | return [(s!"{label}: the program starts", false)]
-  let noKey ← (Http.serve (.store started bridge) { port := 0 }).toBaseIO
+  let noKey ← (Http.serve (.router started router) { port := 0 }).toBaseIO
   let unwatching := { started with
-    serve := fun b c w => Http.Cores.serveRelay b (Http.Cores.offloaded started.calls.call) c w }
-  let noWatch ← (Http.serve (.store unwatching bridge { live := { keys := [⟨0, Hmac.Key.of key⟩] } }) { port := 0 }).toBaseIO
+    loops := .ok { backend := Http.Cores.offloaded started.calls.call } }
+  let noWatch ← (Http.serve (.router unwatching router (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩] } })) { port := 0 }).toBaseIO
   if let .ok r := noWatch then r.stop.block
-  let running ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000 } })
+  let running ← Http.serve (.router started router (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 600000 } }))
     { port := 0, poll_ms := 20 }
   let port := running.port
   -- The first tick after the start resyncs every watch, as after any loss.
@@ -110,15 +109,15 @@ def serving {S : Type} [WebStore S] (label : String) (store : S) (settle_ms : Na
       query := [("pad", String.ofList (List.replicate (Live.token_max + 20) 'a'))]
       headers := [(Live.watchingHeader, (small.header? Live.tokenHeader).getD "")] }
   running.stop.block
-  let rechecking ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 200 } })
+  let rechecking ← Http.serve (.router started router (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], recheck_ms := 200 } }))
     { port := 0, poll_ms := 20 }
   let port := rechecking.port
   IO.sleep settle_ms.toUInt32
   let quiet := ((← get port ["notes", "1"]).header? Live.tokenHeader).getD ""
   let rechecked ← stream port [quiet] (fun es => !(named "changed" es).isEmpty)
   rechecking.stop.block
-  let capped ← Http.serve (.store started bridge
-      { live := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, recheck_ms := 600000 } })
+  let capped ← Http.serve (.router started router
+      (opts := { live := { keys := [⟨0, Hmac.Key.of key⟩], cfg := { conns_max := 1 }, recheck_ms := 600000 } }))
     { port := 0, poll_ms := 20 }
   let capPort := capped.port
   IO.sleep settle_ms.toUInt32

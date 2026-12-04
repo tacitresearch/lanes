@@ -8,7 +8,7 @@ import Lanes.Testing
 /-!
 Tests of the route-centric typed web layer (`Lanes/Web/Http/Router.lean`, `Lanes/Web/IO/Router.lean`),
 flash cookies (`Flash.lean`), static assets (`Static.lean`), typed forms (`Form.lean`),
-`Bridge.prepare` single-execution (`#698`), and live SSR hydration (`live.js`).
+`Dispatch.prepare` single-execution (`#698`), and live SSR hydration (`live.js`).
 -/
 
 namespace Tests.Router
