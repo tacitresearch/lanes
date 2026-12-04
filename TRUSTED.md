@@ -395,7 +395,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Redis client's IO
 
-`Lanes/Services/Redis/IO/Client.lean`, 193 lines\
+`Lanes/Services/Redis/IO/Client.lean`, 197 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 77 lines\
 `Lanes/Services/Redis/IO/Subscriber.lean`, 143 lines\
 `Lanes/Services/Redis/IO/Hub.lean`, 54 lines

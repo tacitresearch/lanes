@@ -49,7 +49,6 @@ structure Session where
   /-- Pushes and refused subscriptions, for whoever holds the session; `exec` drops them. -/
   notices : IO.Ref (Array Conn.Action)
   next : IO.Ref Nat
-  watch : IO.Ref Deadline.Watch
   closedSock : IO.Ref Bool
 
 namespace Session
@@ -129,17 +128,21 @@ partial def readUntil (s : Session) (done : BaseIO Bool) : Async Unit := do
 /-- Send `command` and wait for its reply, at most `timeout_ms`; `unknown` past it, and the
 connection closed via `Deadline.watch` without racing `Tls.Session` across tasks. -/
 def exec (s : Session) (timeout_ms : Nat) (command : Command) : Async Conn.Reply := do
+  if ← s.closedSock.get then
+    s.tell .broken
+    return .unknown
   let id ← s.next.modifyGet fun n => (n, n + 1)
   s.notices.set #[]
+  let callWatch ← IO.mkRef (Deadline.Watch.idle false)
   let now ← IO.monoMsNow
-  match ← s.watch.modifyGet fun w => let (w, start) := w.start now timeout_ms; (start, w) with
-  | .go watcher => if watcher then Deadline.watch s.watch s.closeSocket
-  | .late => s.tell .broken
+  match ← callWatch.modifyGet fun w => let (w, start) := w.start now timeout_ms; (start, w) with
+  | .go watcher => if watcher then Deadline.watch callWatch s.closeSocket
+  | .late => s.closeSocket; s.tell .broken
   s.tell (.submit id command)
   try
     s.readUntil (return (← s.replies.get).any (·.1 == id))
   finally
-    if (← s.watch.modifyGet fun w => let (w, late) := w.finish; (late, w)) then
+    if (← callWatch.modifyGet fun w => let (w, late) := w.finish; (late, w)) then
       s.tell .broken
   return (← s.take id).getD .unknown
 
@@ -161,10 +164,11 @@ def connectOn (cfg : Client.Config) (socket : TCP.Socket.Client) : Async (Option
   let s : Session := {
     socket, cfg := cfg.conn, conn := ← IO.mkRef {}, tls := ← IO.mkRef none,
     opened := ← IO.mkRef false, replies := ← IO.mkRef [], notices := ← IO.mkRef #[],
-    next := ← IO.mkRef 0, watch := ← IO.mkRef (.idle false), closedSock := ← IO.mkRef false }
+    next := ← IO.mkRef 0, closedSock := ← IO.mkRef false }
+  let connWatch ← IO.mkRef (Deadline.Watch.idle false)
   let now ← IO.monoMsNow
-  match ← s.watch.modifyGet fun w => let (w, start) := w.start now cfg.timeout_ms; (start, w) with
-  | .go watcher => if watcher then Deadline.watch s.watch s.closeSocket
+  match ← connWatch.modifyGet fun w => let (w, start) := w.start now cfg.timeout_ms; (start, w) with
+  | .go watcher => if watcher then Deadline.watch connWatch s.closeSocket
   | .late => s.closeSocket; return none
   let attempt : Async Bool := do
     let some addr ← resolve cfg.server.host cfg.server.port | return false
@@ -176,7 +180,7 @@ def connectOn (cfg : Client.Config) (socket : TCP.Socket.Client) : Async (Option
     s.readUntil s.opened.get
     s.opened.get
   let res ← observing attempt
-  let late ← s.watch.modifyGet fun w => let (w, late) := w.finish; (late, w)
+  let late ← connWatch.modifyGet fun w => let (w, late) := w.finish; (late, w)
   match res, late with
   | .ok true, false => return some s
   | .ok true, true | .ok false, _ | .error _, _ =>
