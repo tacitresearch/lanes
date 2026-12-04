@@ -360,17 +360,7 @@ structure Server where
   wants : Request → Bool
   config : Session.Config := {}
 
-/-- The bridge with the handshake checked: a request that is to open a socket and does not ask
-as RFC 6455 says is answered `400`, or `426` for another version, before the system sees it. -/
-def Server.bridge {σ : Signature} (ws : Server) (b : Http.Bridge σ) : Http.Bridge σ :=
-  { b with decode := fun id r =>
-      if ws.wants r && (msg? r).isNone then
-        match check r with
-        | .error e => .error e.response
-        | .ok _ => b.decode id r
-      else b.decode id r }
-
-/-- The protocol for `App.Actors.upgrade`. -/
+/-- The protocol upgrade handler for per-core WebSocket loops (`Lanes/Web/IO/WebSocket.lean`). -/
 def Server.upgrade (ws : Server) : Http.Upgrade where
   wants := ws.wants
   State := Session

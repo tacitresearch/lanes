@@ -36,7 +36,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The server on loops
 
-`Lanes/Web/IO/Cores.lean`, 1436 lines\
+`Lanes/Web/IO/Cores.lean`, 1348 lines\
 `Lanes/Web/IO/Hub.lean`, 142 lines\
 `Lanes/Web/IO/WebSocket.lean`, 299 lines\
 `Lanes/Web/IO/ServerConfig.lean`, 136 lines\
@@ -560,8 +560,8 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 203 lines\
-`Lanes/Web/IO/Router.lean`, 415 lines
+`Lanes/Web/IO/Store.lean`, 135 lines\
+`Lanes/Web/IO/Router.lean`, 426 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
   its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
@@ -579,7 +579,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Live routes served
 
-`Lanes/Web/IO/Live.lean`, 240 lines\
+`Lanes/Web/IO/Live.lean`, 214 lines\
 `Lanes/Web/IO/live.js`, run by the browser, which `lanes lint` does not count
 
 - **Does:** One thread steps the live machine (`Db.Live.step`) on the inputs that wait in one

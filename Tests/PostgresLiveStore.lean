@@ -60,16 +60,11 @@ def migration : String × String :=
     ++ "CREATE INDEX lanes_notes_by_body ON lanes_notes (body);\n"
     ++ "CREATE TABLE lanes_secrets (id bigint NOT NULL PRIMARY KEY, body text COLLATE \"C\" NOT NULL);\n")
 
-def bridge : Http.Bridge (Relay.sig Req (Option (Int64 × String))) where
-  decode id request :=
-    match request.path with
-    | ["write", n] => .ok (.request id (.write (Int64.ofNat n.toNat!) "loop"))
-    | _ => .error (.text "not found\n" 404)
-  encode
-    | .answered id _ => some (id, .text "ok")
-    | .failed id => some (id, .text "failed" 503)
-    | .unknown id => some (id, .text "unknown" 504)
-    | .call _ => none
+def router : Router Unit Req (Option (Int64 × String)) :=
+  { endpoints := [
+      Endpoint.txn (.get ("write" /> .slug)) (fun n _ =>
+        .ok (.write (Int64.ofNat n.text.toNat!) "loop", fun _ => .text "ok"))
+        (policy := { csrf := false, securityHeaders := false })] }
 
 def within (ms : Nat) (p : IO Bool) : IO Bool := do
   for _ in [0:ms / 10] do
@@ -98,7 +93,7 @@ def live : IO (List (String × Bool)) := do
   let many ← within 5000 do return (← heard.get).size ≥ 3
   IO.sleep 300
   let .ok started ← (Http.start db program).block | return [("postgres live store: started on loops", false)]
-  let server ← Http.serve (.store started bridge { live := { keys := [⟨0, Hmac.Key.of Tests.LiveServe.key⟩] } }) { port := 0, cores := 1 }
+  let server ← Http.serve (.router started router (opts := { live := { keys := [⟨0, Hmac.Key.of Tests.LiveServe.key⟩] } })) { port := 0, cores := 1 }
   let at_ := server.port
   let r ← Http.Client.fetch at_ { method := .get, path := ["write", "7"] }
   let onLoop ← within 5000 do return (← heard.get).size ≥ 4

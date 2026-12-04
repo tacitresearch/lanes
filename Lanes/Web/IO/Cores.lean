@@ -6,7 +6,7 @@ module
 
 public import Lanes.Lib.Net.IO.Channel
 public import Lanes.Web.Http.Accept
-public import Lanes.Web.Http.Direct
+public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Offload
 public import Lanes.Web.Http.Streaming
 public import Lanes.Web.Http.Upgrade
@@ -14,27 +14,26 @@ public import Lanes.Web.IO.ServerConfig
 public import Lanes.Web.Http.Waiting
 public import Lanes.Web.Http.Shutdown
 public import Lanes.Web.Auth.OAuth
+public import Lanes.Db.Store
 public import Lanes.Db.Version
 
 /-!
 The HTTP server on a loop a core (issue #415), with no task between a request's bytes and its
 answer's.
 
-`serveWith` starts threads, each on a CPU of its own, and one more that accepts. A core's
+`serveDispatch` starts threads, each on a CPU of its own, and one more that accepts. A core's
 thread has the connections it was given, the gate's state for their requests, and what stands
-behind its gate (`Cores.Behind`): for an application whose logic is a handler (`Cores.serveRelay`), a
-store it runs calls on (`Cores.Driver`), which holds what the store needs on that thread, for
-PostgreSQL its connections (`Lanes/Services/Postgres/IO/Core.lean`); for WebSockets, per-core
-connection state and `Http.Hub` (`Lanes/Web/IO/WebSocket.lean`). One loop waits for all of
-the thread's sockets (`Lanes/Lib/Net/IO/Loop.lean`). Nothing a request touches leaves its
-thread, so no count of a reference to it is atomic and its state is updated in place.
+behind its gate (`Cores.Behind`): for a typed `Http.Router` (`App.router`), a store it runs calls
+on (`Cores.Driver`), which holds what the store needs on that thread, for PostgreSQL its
+connections (`Lanes/Services/Postgres/IO/Core.lean`); for WebSockets, per-core connection state
+and `Http.Hub` (`Lanes/Web/IO/WebSocket.lean`). One loop waits for all of the thread's sockets
+(`Lanes/Lib/Net/IO/Loop.lean`). Nothing a request touches leaves its thread, so no count of a
+reference to it is atomic and its state is updated in place.
 
 The loop decides nothing (rule 3.9). What a connection's bytes mean, the order of its responses,
 its deadlines and when it closes are `Conn.step`'s. Which request waits, which is refused and
 which times out are the gate's, on a set of the requests waiting (`Gate.Pending.admit`,
-`Gate.Pending.receive`, `Gate.Pending.expire`). What an admitted request
-does and what a reply of the store becomes are `Direct.admitted`'s and `Direct.replied`'s, as
-`Lanes/Web/Http/DirectSound.lean` models them: a core is one such path, with a gate of its own.
+`Gate.Pending.receive`, `Gate.Pending.expire`, proved in `Lanes/Web/Http/GateSound.lean`).
 The operators' requests are `Ops.front`'s. Each core has an equal share of the gate's
 `maxPending`.
 
@@ -168,28 +167,11 @@ structure Place where
   wall_ms : BaseIO Nat
   offload : IO Unit → (Offload.Told Unit → BaseIO Unit) → BaseIO Unit
 
-/-- How a relay serves live routes: the live query a request is, as prepared, and the response to
-it from its reply; or a response of its own, as the script is. -/
-structure Watching (Q A : Type) where
-  query : Request → Option (Q ⊕ Response)
-  respond : Request → Db.Result (A × Db.Version × List Db.Span) → BaseIO Response
-
-/-- Minimal signature carrying a decoded request value `α` through `Gate.Pending`. -/
-abbrev dispatchSig (α : Type) [DecidableEq α] : Signature where
-  Id := Unit
-  Msg _ := Empty
-  In := α
-  Out := ReqId × Response
-
 /-- How an HTTP request enters a core's gate: optional pre-processing and decoding to either an
 immediate response (`.error`) or a typed request value (`.ok`). -/
 structure Dispatch (α : Type) where
   prepare : Request → Request := id
   decode : ReqId → Request → Except Response α
-
-def _root_.Lanes.Http.Bridge.dispatch {σ : Signature} (b : Bridge σ) : Dispatch σ.In where
-  prepare := b.prepare
-  decode := b.decode
 
 /-- What stands behind a core's gate: a store's driver, router, or WebSocket handler. Made on the
 core's thread and used by no other. -/
@@ -203,52 +185,9 @@ structure Behind (α : Type) where
   /-- When it next has work, on the monotonic clock. -/
   wakeAt : BaseIO (Option Nat)
   stop : BaseIO Unit
-  /-- For a request that is a read (`Http.View`, or a live query): what asks for it under its id,
+  /-- For a request that is a read (such as a live query): what asks for it under its id,
   whose response comes back to the core as an answer to that id. `false`: nothing was asked. -/
   read : Request → Option (ReqId → BaseIO Bool) := fun _ => none
-
-/-- The seat a store's driver is given at `place`: a reply of the store reaches the gate as
-`Direct.replied` reads it, and a live query's reply goes to what waits for its id. -/
-def Place.seat {Q A : Type} [DecidableEq Q] [DecidableEq A] (place : Place)
-    (bridge : Bridge (Relay.sig Q A))
-    (waits : IO.Ref (Std.HashMap Nat (Db.Result (A × Db.Version × List Db.Span) → BaseIO Unit))) :
-    Seat A where
-  index := place.index
-  cores := place.cores
-  watch := place.watch
-  close := place.close
-  reply r := match Direct.replied bridge r with
-    | some a => place.answer a
-    | none => pure ()
-  watched r := do
-    if let some k ← waits.modifyGet fun m => (m[r.id]?, m.erase r.id) then k r.result
-  now_ms := place.now_ms
-  wall_ms := place.wall_ms
-  offload := place.offload
-
-/-- The relay behind a gate, its calls run by `driver`: what an admitted input does is
-`Direct.admitted`'s. -/
-def Behind.relay {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
-    (place : Place) (driver : Driver Q)
-    (waits : IO.Ref (Std.HashMap Nat (Db.Result (A × Db.Version × List Db.Span) → BaseIO Unit)))
-    (watching : Option (Watching Q A) := none) : Behind (Relay.sig Q A).In where
-  forward x := do
-    match Direct.admitted bridge x with
-    | .answer a => place.answer a
-    | .call c => driver.call c
-    | .nothing => pure ()
-    return true
-  ready := driver.ready
-  turn := pure false
-  tick := driver.tick
-  wakeAt := driver.wakeAt
-  stop := driver.stop
-  read request := watching.bind fun w => (w.query request).bind fun
-    | .inr response => some fun id => do place.answer (id, response); return true
-    | .inl q => driver.watch.map fun start id => do
-      waits.modify (·.insert id fun result => do place.answer (id, ← w.respond request result))
-      start { id, request := q }
-      return true
 
 /-- How the acceptor gives one core its connections, and what the two count. -/
 structure Feed where
@@ -457,7 +396,7 @@ def publish (core : Core α up) : BaseIO Unit := do
     core.shared.inflight[core.index].set (← core.waiting.get).waiters.size
 
 /-- Do what the gate decided. `true` if what stands behind the gate refused an input. -/
-def perform (core : Core α up) (acts : List (Gate.Act (dispatchSig α))) : BaseIO Bool := do
+def perform (core : Core α up) (acts : List (Gate.Act α)) : BaseIO Bool := do
   let mut refused := false
   for act in acts do
     match act with
@@ -471,10 +410,8 @@ def perform (core : Core α up) (acts : List (Gate.Act (dispatchSig α))) : Base
   core.publish
   return refused
 
-abbrev readSig : Signature := dispatchSig ReqId
-
 /-- Do what the gate of reads decided; `ask` asks for the read it forwards. -/
-def performRead (core : Core α up) (ask : ReqId → BaseIO Bool) (acts : List (Gate.Act readSig)) :
+def performRead (core : Core α up) (ask : ReqId → BaseIO Bool) (acts : List (Gate.Act ReqId)) :
     BaseIO Unit := do
   for act in acts do
     match act with
@@ -492,7 +429,7 @@ def read (core : Core α up) (ask : ReqId → BaseIO Bool) (answer : Response �
     BaseIO Unit := do
   let id ← core.waiting.modifyGet (·.wait answer)
   let acts ← core.reads.modifyGet fun reads =>
-    let (reads, acts) := Gate.Pending.admit (σ := readSig) core.readGate Gate.acts reads id (.ok id)
+    let (reads, acts) := Gate.Pending.admit (α := ReqId) core.readGate Gate.acts reads id (.ok id)
     (acts, reads)
   core.performRead ask acts
 
@@ -503,7 +440,7 @@ def enterPrepared (core : Core α up) (request : Request) (answer : ReqId → Re
   let id ← core.waiting.modifyGet fun w => w.wait (answer w.next)
   let acts ← core.pending.modifyGet fun pending =>
     let (pending, acts) :=
-      Gate.Pending.admit (σ := dispatchSig α) core.gate Gate.acts pending id (core.dispatch.decode id request)
+      Gate.Pending.admit (α := α) core.gate Gate.acts pending id (core.dispatch.decode id request)
     (acts, pending)
   if ← core.perform acts then core.todo (.gate (id, busy))
   return id
@@ -928,22 +865,22 @@ def received (core : Core α up) (answer : ReqId × Response) : BaseIO Unit := d
   if (← core.protos.get).contains answer.1 then return ← core.protoEvent answer.1 (.pushed answer.2)
   if (← core.reads.get).contains answer.1 then
     let acts ← core.reads.modifyGet fun reads =>
-      let (reads, acts) := Gate.Pending.receive (σ := readSig) Gate.acts reads answer
+      let (reads, acts) := Gate.Pending.receive (α := ReqId) Gate.acts reads answer
       (acts, reads)
     return ← core.performRead (fun _ => pure true) acts
   let acts ← core.pending.modifyGet fun pending =>
-    let (pending, acts) := Gate.Pending.receive (σ := dispatchSig α) Gate.acts pending answer
+    let (pending, acts) := Gate.Pending.receive (α := α) Gate.acts pending answer
     (acts, pending)
   discard <| core.perform acts
 
 def expire (core : Core α up) (id : ReqId) : BaseIO Unit := do
   if (← core.reads.get).contains id then
     let acts ← core.reads.modifyGet fun reads =>
-      let (reads, acts) := Gate.Pending.expire (σ := readSig) Gate.acts reads id
+      let (reads, acts) := Gate.Pending.expire (α := ReqId) Gate.acts reads id
       (acts, reads)
     return ← core.performRead (fun _ => pure true) (.disarm id :: acts)
   let acts ← core.pending.modifyGet fun pending =>
-    let (pending, acts) := Gate.Pending.expire (σ := dispatchSig α) Gate.acts pending id
+    let (pending, acts) := Gate.Pending.expire (α := α) Gate.acts pending id
     (acts, pending)
   discard <| core.perform (.disarm id :: acts)
 
@@ -1380,15 +1317,9 @@ def serveDispatch {α : Type} [DecidableEq α] (dispatch : Cores.Dispatch α)
         Std.Async.sleep 10
         event := .tick (← IO.monoMsNow) (← inFlight) }
 
-/-- Serve on loops using a `Bridge` (adapter over `serveDispatch`). -/
-def serveWith {σ : Signature} (bridge : Bridge σ)
-    (setup : Array (BaseIO Unit) → IO (Cores.Place → IO (Cores.Behind σ.In)))
-    (config : ServerConfig := {}) (upgrade : Option Upgrade := none) : IO Running :=
-  serveDispatch bridge.dispatch setup config upgrade
-
 /-- An application, as `serve` serves it: what stands behind each core's gate, such as a typed
-router (`App.router`, `App.routerWebsocket`), a store program (`App.store`), a WebSocket handler
-(`App.websocket`), or a pure request handler (`App.respond`). -/
+router (`App.router`, `App.routerWebsocket`), a WebSocket handler (`App.websocket`), or a pure
+request handler (`App.respond`). -/
 structure App where
   /-- Serve on loops. -/
   run : ServerConfig → IO Running
@@ -1400,25 +1331,6 @@ def serve (app : App) (config : ServerConfig := {}) : IO Running := do
   let running ← app.run config
   IO.eprintln (Ops.startNotice running.cores running.offloaded)
   return running
-
-/-- Serve an application whose logic is a handler on loops, each core running the relay's calls on
-the store `backend` makes for it: a driver of one's own, as tests give. `bridge` reads and writes
-the relay's inputs and outputs. -/
-def Cores.serveRelay {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
-    (backend : Cores.Backend Q A) (config : ServerConfig) (watching : Option (Cores.Watching Q A) := none) :
-    IO Running :=
-  serveWith bridge (fun _ => return fun place => do
-    let waits ← IO.mkRef {}
-    let driver ← backend (place.seat bridge waits)
-    if watching.isSome && driver.watch.isNone then
-      throw (.userError "live routes need a store whose driver on a loop watches (`Cores.Driver.watch`)")
-    return Cores.Behind.relay bridge place driver waits watching) config
-
-/-- An application whose logic is a handler, each core running the relay's calls on the store
-`backend` makes for it (`Cores.serveRelay`). -/
-def App.backend {Q A : Type} [DecidableEq Q] [DecidableEq A] (bridge : Bridge (Relay.sig Q A))
-    (backend : Cores.Backend Q A) : App where
-  run := Cores.serveRelay bridge backend
 
 /-- A pure request handler served directly on loops, with no store. -/
 def App.respond (handle : Request → Response) (prepare : Request → Request := id) : App where

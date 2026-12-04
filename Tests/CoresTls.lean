@@ -6,7 +6,7 @@ import Tests.CoresLive
 import Tests.TlsServer
 
 /-!
-`Http.Cores.serveRelay` with `ServerConfig.tls`, with the certificates of `Tests/TlsServer.lean`: HTTPS
+`Http.Cores.serveDispatch` with `ServerConfig.tls`, with the certificates of `Tests/TlsServer.lean`: HTTPS
 calls on two cores, several requests on one connection and the server's `close_notify`, a batch
 of requests that spans several records, a client that says it closes first, a client in the
 clear, one the handshake refuses, `openssl s_client`, `reloadTls`, client sessions started from
@@ -16,13 +16,13 @@ command.
 
 namespace Tests.CoresTls
 
-open Lanes Lanes.Http Std Std.Async Tests.Live Tests.TlsServer Tests.Direct
+open Lanes Lanes.Http Std Std.Async Tests.Live Tests.TlsServer Tests.CoresLive
 
 def serveTls (tls : TlsConfig) : IO Running := do
-  Http.serve (.backend bridge (Tests.CoresLive.backend (← IO.mkRef []) (← IO.Promise.new)))
+  Http.serve (.routerBackend router (Tests.CoresLive.backend (← IO.mkRef []) (← IO.Promise.new)))
       { port := 0, cores := 2, tls := some tls }
 
-/-- The answer of the store to `abort`, as `Tests.Direct.bridge` gives it. -/
+/-- The answer of the store to `abort`, as `Tests.CoresLive.router` gives it. -/
 def unknown (answer : Except String Response) : Bool := says answer 504 "unknown\n"
 
 /-- `n` requests for `abort` in one write, the last of which closes. -/

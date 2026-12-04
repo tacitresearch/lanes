@@ -209,32 +209,6 @@ def route (r : Request) : String :=
     if r.query.isEmpty then ""
     else "?" ++ "&".intercalate (r.query.map fun (k, v) => percentEncode k ++ "=" ++ percentEncode v)
 
-/-- How the relay serves live routes (`Cores.Watching`): the script, and each request that
-decodes as a live query once prepared, on the core's driver. Its response carries its token, its
-version, and whether its client must watch it again. -/
-def watching {Q A : Type} [DecidableEq Q] [DecidableEq A] (r : Runner) (live : Q → Bool)
-    (bridge : Bridge (Relay.sig Q A)) : Cores.Watching Q A where
-  query request :=
-    match scriptResponse? request with
-    | some resp => some (.inr resp)
-    | none =>
-      match bridge.decode 0 request with
-      | .ok (Relay.In.request _ q) => if live q then some (.inl q) else none
-      | .ok (Relay.In.store _) | .error _ => none
-  respond request result := do
-    let encoded := fun (o : Relay.Out Q A) => ((bridge.encode o).map (·.2)).getD Cores.Core.unprepared
-    match result with
-    | .failed _ => return encoded (.failed 0)
-    | .unknown => return encoded (.unknown 0)
-    | .committed (a, v, spans) =>
-      let base := encoded (.answered 0 a)
-      let now_s := (← Log.wallMs) / 1000
-      let session := r.opts.sessionOf request
-      let w : Watch := { route := route request, version := v, spans }
-      let old := (request.header? watchingHeader).bind (Watch.ofToken? r.keys now_s · session)
-      let added := headers v (w.token r.keys (now_s + r.opts.token_s) session) (rewatch old w)
-      return { base with headers := base.headers ++ added }
-
 end Runner
 
 end Lanes.Http.Live

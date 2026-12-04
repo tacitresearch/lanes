@@ -14,13 +14,14 @@ namespace Tests.StopChild
 
 open Lanes Lanes.Http Std Std.Async
 
-def slowBridge : Bridge (Db.Relay.sig Unit Unit) where
-  decode id _ := .ok (.request id ())
-  encode
-    | .answered id () => some (id, .text "done\n")
-    | .failed id => some (id, .text "failed\n" 503)
-    | .unknown id => some (id, .text "unknown\n" 504)
-    | .call _ => none
+def slowRouter : Router Unit Unit Unit :=
+  { endpoints := [
+      { policy := { csrf := false, securityHeaders := false }
+        match? := fun _ => some fun _ _ =>
+          .txn () fun
+            | .committed () => .text "done\n"
+            | .failed _ => .text "failed\n" 503
+            | .unknown => .text "unknown\n" 504 }] }
 
 /-- A server whose work is done when a line arrives on standard input, and never if it ends
 first, stopped by a signal. It says on standard output when it is listening and when work has
@@ -43,7 +44,7 @@ def run (drain_ms : Nat) (tls : Option TlsConfig := none) : IO Unit := do
     wakeAt := pure none
     stop := pure () }
   Lanes.block do
-    let server ← Http.serve (.backend slowBridge backend)
+    let server ← Http.serve (.routerBackend slowRouter backend)
         { port := 0, ops := { readinessPath := some "/readyz" }, tls }
     server.stopOnSignal drain_ms (listening := say s!"listening {server.port}")
 

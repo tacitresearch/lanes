@@ -23,27 +23,22 @@ namespace Tests.PostgresCores
 open Lanes Lanes.Db Lanes.Http Lanes.Postgres
 open Tests.PostgresStore (Ask asked queries given ids)
 
-def asks : Bridge (Relay.sig Ask String) where
-  decode id request :=
-    match request.path with
-    | ["add"] => .ok (.request id .add)
-    | ["count"] => .ok (.request id .count)
-    | ["mode"] => .ok (.request id .mode)
-    | ["modeOfTransaction"] => .ok (.request id .modeOfTransaction)
-    | _ => .error (.text "not found\n" 404)
-  encode
-    | .answered id a => some (id, .text a)
-    | .failed id => some (id, .text "failed" 503)
-    | .unknown id => some (id, .text "unknown" 504)
-    | .call _ => none
+def asks : Router Unit Ask String :=
+  { endpoints := [
+      Endpoint.txn (.get (.seg "add")) (fun () _ => .ok (.add, .text))
+        (policy := { csrf := false, securityHeaders := false }),
+      Endpoint.query (.get (.seg "count")) (fun () _ => .ok (.count, .text))
+        (policy := { csrf := false, securityHeaders := false }),
+      Endpoint.query (.get (.seg "mode")) (fun () _ => .ok (.mode, .text))
+        (policy := { csrf := false, securityHeaders := false }),
+      Endpoint.txn (.get (.seg "modeOfTransaction")) (fun () _ => .ok (.modeOfTransaction, .text))
+        (policy := { csrf := false, securityHeaders := false })] }
 
-def gives : Bridge (Relay.sig Unit (List Int64)) where
-  decode id _ := .ok (.request id ())
-  encode
-    | .answered id a => some (id, .text s!"{a}")
-    | .failed id => some (id, .text "failed" 503)
-    | .unknown id => some (id, .text "unknown" 504)
-    | .call _ => none
+def gives : Router Unit Unit (List Int64) :=
+  { endpoints := [
+      { policy := { csrf := false, securityHeaders := false }
+        match? := fun _ => some fun _ _ =>
+          .txn () (defaultStoreError fun a => .text s!"{a}") }] }
 
 def get (port : UInt16) (path : String) : IO (Nat × String) := do
   let r ← Client.fetch port { method := .get, path := [path] }
@@ -141,7 +136,7 @@ def countOn {S : Type} [Http.WebStore S] (db : S) : IO (Bool × Nat × String) :
   let program : Db.Program Ask String :=
     { schema := [], handler := asked, queries, kind := fun q => if q matches .add then "add" else "asked" }
   let .ok started ← (Http.start db program).block | return (false, 0, "")
-  let server ← Http.serve (.store started asks) { port := 0, cores := 1 }
+  let server ← Http.serve (.router started asks) { port := 0, cores := 1 }
   let at_ := server.port
   let counted ← get at_ "count"
   server.stop.block
@@ -230,7 +225,7 @@ def live : IO (List (String × Bool)) := do
     { schema := [], handler := asked, queries, kind := fun q => if q matches .add then "add" else "asked" }
   let .ok started ← (Http.start db program).block
     | return [("postgres on a loop: the program starts", false)]
-  let server ← Http.serve (.store started asks) { port := 0, cores := 1 }
+  let server ← Http.serve (.router started asks) { port := 0, cores := 1 }
   let at_ := server.port
   let served := server.offloaded.isNone && server.cores == 1
   let added ← get at_ "add"
@@ -246,7 +241,7 @@ def live : IO (List (String × Bool)) := do
   let giving : Database := { pool := ← Pool.new cfg { max := 2 }, source := some (← Typed.Source.new ids) }
   let .ok started ← (Http.start giving { schema := [], handler := given }).block
     | return [("postgres on a loop: the program with ids starts", false)]
-  let server ← Http.serve (.store started gives) { port := 0, cores := 1 }
+  let server ← Http.serve (.router started gives) { port := 0, cores := 1 }
   let at_ := server.port
   let mut given := []
   for _ in [0:8] do given := given ++ [(← get at_ "ids").2]
@@ -261,7 +256,9 @@ def live : IO (List (String × Bool)) := do
   let calls : Db.Calls none_ := { call := driver.call }
   let toLoops := (Database.address cfg).map fun a =>
     ({ cores_max := some 1, backend := driver.backend a } : Http.Loops none_)
-  let server ← Cores.serveCalls calls toLoops gives { port := 0, cores := 1 }
+  let startedNone : Http.Started none_ :=
+    { calls, loops := toLoops, metrics := pure [], announcements := none }
+  let server ← Http.serve (.router startedNone gives) { port := 0, cores := 1 }
   let at_ := server.port
   let onLoop ← get at_ "none"
   let servedNone := server.offloaded.isNone && server.cores == 1

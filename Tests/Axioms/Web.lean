@@ -334,13 +334,19 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Acceptor.place_balanced' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Acceptor.place_balanced
 
--- Lanes.Web.Http.Admit
+-- Lanes.Web.Http.Gate
 
-/-- info: 'Lanes.Http.Gate.step_arrive_eq' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Gate.step_arrive_eq
+/-- info: 'Lanes.Http.Gate.admit_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Gate.admit_bounded
 
-/-- info: 'Lanes.Http.Gate.step_answer_eq' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Gate.step_answer_eq
+/-- info: 'Lanes.Http.Gate.receive_bounded' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Gate.receive_bounded
+
+/-- info: 'Lanes.Http.Gate.expire_bounded' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Gate.expire_bounded
+
+/-- info: 'Lanes.Http.Gate.admit_arrive' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Gate.admit_arrive
 
 /-- info: 'Lanes.Http.Gate.admit_refused' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Gate.admit_refused
@@ -348,34 +354,7 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Gate.receive_absent' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Gate.receive_absent
 
--- Lanes.Web.Http.AdmitSound
-
-/-- info: 'Lanes.Http.Front.swap_inj' depends on axioms: [propext] -/
-#guard_msgs in #print axioms Lanes.Http.Front.swap_inj
-
-/-- info: 'Lanes.Http.Front.conv_inj' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Front.conv_inj
-
-/-- info: 'Lanes.Http.Front.toSys_conv' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Front.toSys_conv
-
-/-- info: 'Lanes.Http.Front.toGate_answer' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Front.toGate_answer
-
-/-- info: 'Lanes.Http.Front.rel_emit' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Front.rel_emit
-
-/-- info: 'Lanes.Http.Front.World.refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Front.World.refines
-
-/-- info: 'Lanes.Http.Front.World.answered_le_arrived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Front.World.answered_le_arrived
-
-/-- info: 'Lanes.Http.Gate.step_leaves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Gate.step_leaves
-
-/-- info: 'Lanes.Http.Gate.step_enters' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Gate.step_enters
+-- Lanes.Web.Http.GateSound
 
 /-- info: 'Lanes.Http.Gate.Pending.holds_empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Gate.Pending.holds_empty
@@ -391,44 +370,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Gate.Pending.Holds.size_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Gate.Pending.Holds.size_le
-
--- Lanes.Web.Http.DirectSound
-
-/-- info: 'Lanes.Http.Direct.sim_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Direct.sim_step
-
-/-- info: 'Lanes.Http.Direct.World.refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Direct.World.refines
-
-/-- info: 'Lanes.Http.Direct.World.record_refines' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Direct.World.record_refines
-
-/-- info: 'Lanes.Http.Direct.World.answered_le_arrived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Direct.World.answered_le_arrived
-
-/-- info: 'Lanes.Http.Direct.World.run_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Direct.World.run_bounded
-
-/-- info: 'Lanes.Http.Direct.World.expire_answers' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Direct.World.expire_answers
-
-/-- info: 'Lanes.Http.Direct.World.late_answer_dropped' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Direct.World.late_answer_dropped
-
-/-- info: 'Lanes.Http.Direct.World.Run.pending_answered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Direct.World.Run.pending_answered
-
-/-- info: 'Lanes.Http.Direct.World.Run.admitted_replied' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Direct.World.Run.admitted_replied
-
-/-- info: 'Lanes.Http.Front.run_answered_le' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Front.run_answered_le
-
-/-- info: 'Lanes.Http.Front.run_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Front.run_bounded
-
-/-- info: 'Lanes.Http.Front.pending_answered' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Front.pending_answered
 
 -- Lanes.Web.Http.Basic
 /-- info: 'Lanes.Http.parseForm_encodeForm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -607,20 +548,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Request.bodyWithin_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Http.Request.bodyWithin_iff
 
--- Lanes.Web.Http.Front
-/-- info: 'Lanes.Http.gateActor_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.gateActor_bounded
-
--- Lanes.Web.Http.FrontSound
-/-- info: 'Lanes.Http.Gate.answered_le_handled' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Gate.answered_le_handled
-
-/-- info: 'Lanes.Http.fronted_answered_le_arrived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.fronted_answered_le_arrived
-
-/-- info: 'Lanes.Http.fronted_answered_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.fronted_answered_nodup
-
 -- Lanes.Web.Http.HubSound
 /-- info: 'Lanes.Http.Hub.State.Within.empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Hub.State.Within.empty
@@ -657,28 +584,6 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Hub.State.leave_other' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Hub.State.leave_other
-
-/-- info: 'Lanes.Http.Gate.deadlines_armed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Gate.deadlines_armed
-
-/-- info: 'Lanes.Http.fronted_deadlines_armed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.fronted_deadlines_armed
-
-/-- info: 'Lanes.Http.served_answered_le_arrived' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.served_answered_le_arrived
-
-/-- info: 'Lanes.Http.served_answered_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.served_answered_nodup
-
-/-- info: 'Lanes.Http.served_deadlines_armed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.served_deadlines_armed
-
--- Lanes.Web.Http.Gate
-/-- info: 'Lanes.Http.Gate.step_bounded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Gate.step_bounded
-
-/-- info: 'Lanes.Http.Gate.step_arrive' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Lanes.Http.Gate.step_arrive
 
 -- Lanes.Web.Http.Grammar
 /-- info: 'Lanes.Http.visible_of_tokenChar' depends on axioms: [propext, Classical.choice, Quot.sound] -/

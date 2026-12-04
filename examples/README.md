@@ -79,11 +79,10 @@ check passed but hit a bound, and `lake test -- --json` prints the results as JS
 
 ## Testing a front end
 
-`Http.Loopback` (`Http.Loopback.handler bridge handler (Db.empty schema)`) drives an application's
-front end with no socket: a request is written as a client writes it, read by the connection the
-server runs (`Http.Conn`), prepared and handed to `Gate.step` and `Direct.memory` on a database in
-memory, and the bytes written back read by the client's reader. It is pure, so a test is a value;
-the database carries over from one exchange to the next, and `lb.advance now_ms` lets time pass
-between two requests (`Tests/Direct.lean`, `Tests/Loopback.lean`). A live test of a process uses
-`Http.Client.fetch port request`, one request on a connection of its own, as
-`rookery/Test/Live.lean` does.
+`Http.RouterLoopback` (`Http.RouterLoopback.start router handler (Db.Db.empty schema)`) drives an
+application's `Http.Router` with no socket: each request runs through `Router.decide`, policy
+checks (auth, CSRF, body limits, CORS), and the handler's pure transaction against an in-memory
+database, returning the `Http.Response`. It is pure, so a test is a value; the database carries
+over from one exchange to the next, and `lb.advance now_ms` lets time pass between two requests
+(`Tests/Router.lean`). A live test of a process uses `Http.Client.fetch port request`, one request
+on a connection of its own, as `examples/rookery/Test/Live.lean` does.

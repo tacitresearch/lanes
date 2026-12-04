@@ -3,11 +3,10 @@ Copyright (c) 2026 The Lanes Authors. All rights reserved.
 Released under Apache 2.0 license as described in the file LICENSE.
 -/
 import Lanes
-import Tests.Direct
 import Tests.Ops
 
 /-!
-`Http.Cores.serveRelay` over sockets, with a store made on each core's thread that holds no socket:
+`Http.Cores.serveDispatch` over sockets, with a store made on each core's thread that holds no socket:
 a call that ends at a later tick, a request the gate refuses meanwhile, a call that ends at
 once, the operators' endpoints with the counts of every core, readiness while draining, a
 stop with a request in flight, where the acceptor puts connections that stay, close and come
@@ -16,7 +15,25 @@ and go at once, a core that cannot start, and the time a request carries.
 
 namespace Tests.CoresLive
 
-open Lanes Lanes.Http Tests.Direct
+open Lanes Lanes.Http
+
+abbrev Q := Bool
+abbrev A := Nat
+
+def renderResult : Db.Result A → Response
+  | .committed a => .text s!"{a}\n"
+  | .failed _ => .text "failed\n" 503
+  | .unknown => .text "unknown\n" 504
+
+def router : Router Unit Q A :=
+  { endpoints := [
+      Endpoint.txnRaw (.get (.seg "commit")) (fun () _ => .ok (true, renderResult))
+        (policy := { csrf := false, securityHeaders := false }),
+      Endpoint.txnRaw (.get (.seg "abort")) (fun () _ => .ok (false, renderResult))
+        (policy := { csrf := false, securityHeaders := false })] }
+
+def answer (r : Except IO.Error Response) : Option (Nat × String) :=
+  r.toOption.map fun resp => (resp.status, (String.fromUTF8? resp.body).getD "")
 
 /-- A call for `true` ends committed at the first tick after `held` is resolved, and a call for
 `false` ends at once, unknown. `calls` notes the calls made. -/
@@ -90,7 +107,7 @@ def gated : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (.backend bridge (backend calls held))
+  let server ← Http.serve (.routerBackend router (backend calls held))
       { port := 0, cores := 1, gate := { maxPending := 1, requestTimeout_ms := 5000 }
         ops := Tests.Ops.opsConfig lines }
   let port := server.port
@@ -122,7 +139,7 @@ def gated : IO (List (String × Bool)) := do
         refused.status == 503 && inFlight == 1 && (← calls.get).take 2 == [true, false]),
       ("cores: a call that ends at once is answered with its result",
         answer (.ok atOnce) == some (504, "unknown\n")),
-      ("cores: a request the bridge does not decode is answered by it", missing.status == 404),
+      ("cores: a request the router does not match is answered 404", missing.status == 404),
       ("cores: liveness and readiness answer 200",
         Tests.Ops.status alive == "200" && Tests.Ops.status ready == "200"),
       ("cores: the metrics page has the server's counts and the application's",
@@ -142,7 +159,7 @@ def spread : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (.backend bridge (backend calls held))
+  let server ← Http.serve (.routerBackend router (backend calls held))
       { port := 0, cores := 2, ops := Tests.Ops.opsConfig lines }
   let port := server.port
   stopOnThrow server do
@@ -182,7 +199,7 @@ def placed : IO (List (String × Bool)) := do
   let calls ← IO.mkRef ([] : List Q)
   let held : IO.Promise Unit ← IO.Promise.new
   let lines ← IO.mkRef #[]
-  let server ← Http.serve (.backend bridge (backend calls held))
+  let server ← Http.serve (.routerBackend router (backend calls held))
       { port := 0, cores := 4, connections_max := 6, ops := Tests.Ops.opsConfig lines }
   let port := server.port
   stopOnThrow server do
@@ -235,7 +252,7 @@ def unstarted : IO (List (String × Bool)) := do
     if seat.index == 1 then throw (IO.userError "no store on core 1")
     return { call := fun _ => pure (), ready := fun _ _ => pure (), tick := pure ()
              wakeAt := pure none, stop := pure () }
-  let started ← (Http.serve (.backend bridge failing) { port := 0, cores := 3 }).toBaseIO
+  let started ← (Http.serve (.routerBackend router failing) { port := 0, cores := 3 }).toBaseIO
   return [
     ("cores: a server with a core that cannot start throws what the core threw",
       match started with
@@ -244,9 +261,7 @@ def unstarted : IO (List (String × Bool)) := do
 
 /-- A request on a loop carries the time its core read it. -/
 def arrival : IO (List (String × Bool)) := do
-  let timed : Bridge (Db.Relay.sig Q A) :=
-    { bridge with decode := fun _ r => .error (.text (toString r.arrived_ms)) }
-  let server ← Http.serve (.backend timed (backend (← IO.mkRef []) (← IO.Promise.new)))
+  let server ← Http.serve (.respond fun r => .text (toString r.arrived_ms))
       { port := 0, cores := 1 }
   let port := server.port
   stopOnThrow server do
@@ -340,7 +355,7 @@ def stopPiped : IO (List (String × Bool)) := do
     return { store with call := fun c => do
       store.call c
       discard <| IO.wait held.result? }
-  let server ← Http.serve (.backend bridge busy) { port := 0, cores := 1 }
+  let server ← Http.serve (.routerBackend router busy) { port := 0, cores := 1 }
   let port := server.port
   stopOnThrow server (release := held.resolve ()) do
     let waiting ← IO.asTask (prio := .dedicated) (get port "commit")
@@ -374,11 +389,16 @@ def haltedCore : IO (List (String × Bool)) := do
       offloaded := ← IO.mkRef 0, jobs := ← Std.CloseableChannel.new (some 1) }
   let root ← Ops.new {}
   let wake ← Loop.pipe
-  let make : Cores.Place → IO (Cores.Behind (Db.Relay.sig Q A).In) := fun place => do
-    let waits ← IO.mkRef {}
-    return Cores.Behind.relay bridge place (← backend calls held (place.seat bridge waits)) waits
+  let make : Cores.Place → IO (Cores.Behind Empty) := fun _ =>
+    return {
+      forward := fun e => Empty.elim e
+      ready := fun _ _ => pure ()
+      turn := pure false
+      tick := pure ()
+      wakeAt := pure none
+      stop := pure () }
   let work ← IO.asTask (prio := .dedicated) do
-    let core ← Cores.start 0 1 { port := 0 } bridge.dispatch none make shared root reading a.feeds[0].left none
+    let core ← Cores.start 0 1 { port := 0 } { decode := fun _ _ => .error (.text "ok") } none make shared root reading a.feeds[0].left none
       wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)
     let socket ← (connect port).block
     discard <| a.wake

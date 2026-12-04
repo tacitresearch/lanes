@@ -6,7 +6,7 @@ import Lanes
 import Tests.CoresLive
 
 /-!
-Requests that stream, served on a core's loop (`Http.Cores.serveRelay`): a stream of events whose
+Requests that stream, served on a core's loop (`Http.Cores.serveDispatch`): a stream of events whose
 every pull carries the time its core read it, a download of parts of a megabyte each, read at
 once and by a client that waits, a stream whose part is a call to the store, an upload whose
 pieces reach the gate, a part not compressed for a client that takes gzip, a stop with a
@@ -15,7 +15,7 @@ stream of events open, and pulls answered by `ServerConfig.pulled` without the s
 
 namespace Tests.CoresStream
 
-open Lanes Lanes.Http Tests.Direct Tests.CoresLive
+open Lanes Lanes.Http Tests.CoresLive
 
 def streams (r : Request) : Bool :=
   r.path == ["events"] || r.path == ["large"] || r.path == ["called"] || r.path == ["upload"]
@@ -27,27 +27,30 @@ def large (index : Nat) : ByteArray :=
 /-- A part that compresses, were compression applied to parts. -/
 def plain : String := String.ofList (List.replicate 4000 'a')
 
-/-- A request that streams is answered by the bridge itself, but a part of `called` and the head
+/-- A request that streams is answered directly, except a part of `called` and the head
 of `upload`, which are calls to the store. -/
-def answering : Bridge (Db.Relay.sig Q A) :=
-  { bridge with
-    decode := fun id r =>
-      match Stream.msg? r, r.path with
-      | none, ["events"] | none, ["endless"] => .error Response.events
-      | none, ["large"] | none, ["called"] | none, ["texts"] => .error Response.stream
-      | none, ["upload"] => .ok (.request id true)
-      | some (.pull _ index _), ["events"] =>
-        if index < 3 then .error (Sse.Event.response { data := toString r.arrived_ms, id := some (toString index) })
-        else .error Response.finished
-      | some (.pull _ index _), ["large"] =>
-        if index < 8 then .error (Response.part (large index)) else .error Response.finished
-      | some (.pull _ index _), ["called"] =>
-        if index < 1 then .ok (.request id true) else .error Response.finished
-      | some (.pull _ index _), ["texts"] =>
-        if index < 1 then .error (.text plain) else .error Response.finished
-      | some (.pull _ _ _), ["endless"] => .error Response.nothing
-      | some (.piece _ _ _ _), ["upload"] => .error Response.taken
-      | _, _ => bridge.decode id r }
+def answering : Router Unit Q A :=
+  { endpoints := [
+      { policy := { csrf := false, securityHeaders := false }
+        match? := fun r =>
+          match Stream.msg? r, r.path with
+          | none, ["events"] | none, ["endless"] => some fun _ _ => .respond Response.events
+          | none, ["large"] | none, ["called"] | none, ["texts"] => some fun _ _ => .respond Response.stream
+          | none, ["upload"] => some fun _ _ => .txn true renderResult
+          | some (.pull _ index _), ["events"] => some fun ctx _ =>
+            if index < 3 then .respond (Sse.Event.response { data := toString ctx.request.arrived_ms, id := some (toString index) })
+            else .respond Response.finished
+          | some (.pull _ index _), ["large"] => some fun _ _ =>
+            if index < 8 then .respond (Response.part (large index)) else .respond Response.finished
+          | some (.pull _ index _), ["called"] => some fun _ _ =>
+            if index < 1 then .txn true renderResult else .respond Response.finished
+          | some (.pull _ index _), ["texts"] => some fun _ _ =>
+            if index < 1 then .respond (.text plain) else .respond Response.finished
+          | some (.pull _ _ _), ["endless"] => some fun _ _ => .respond Response.nothing
+          | some (.piece _ _ _ _), ["upload"] => some fun _ _ => .respond Response.taken
+          | _, ["commit"] => some fun _ _ => .txn true renderResult
+          | _, ["abort"] => some fun _ _ => .txn false renderResult
+          | _, _ => none }] }
 
 def config : ServerConfig :=
   { port := 0, cores := 1, streams := some streams, poll_ms := 20, piece_max := 8192 }
@@ -82,7 +85,7 @@ def hooked : IO (List (String × Bool)) := do
   let calls ← IO.mkRef []
   let held ← IO.Promise.new
   held.resolve ()
-  let server ← Http.serve (.backend answering (backend calls held))
+  let server ← Http.serve (.routerBackend answering (backend calls held))
       { config with pulled := some hook }
   let port := server.port
   stopOnThrow server do
@@ -100,18 +103,15 @@ def opened (pulled : IO.Ref Bool) (r : Request) : BaseIO (Option Response) := do
   if r.path == ["endless"] && Stream.msg? r matches some (.pull ..) then pulled.set true
   return none
 
-def abortBridge : Bridge (Db.Relay.sig (Option Nat) Nat) where
-  decode id r :=
-    match Stream.msg? r, r.path with
-    | none, ["upload"] => .ok (.request id none)
-    | some (.piece ..), ["upload"] => .error Response.taken
-    | some (.abort head), ["upload"] => .ok (.request id (some head))
-    | _, _ => .error (.text "no\n" 404)
-  encode
-    | .answered id _ => some (id, .text "ok\n")
-    | .failed id => some (id, .text "err\n" 503)
-    | .unknown id => some (id, .text "err\n" 504)
-    | .call _ => none
+def abortRouter : Router Unit (Option Nat) Nat :=
+  { endpoints := [
+      { policy := { csrf := false, securityHeaders := false }
+        match? := fun r =>
+          match Stream.msg? r, r.path with
+          | none, ["upload"] => some fun _ _ => .txn none (defaultStoreError fun _ => .text "ok\n")
+          | some (.piece ..), ["upload"] => some fun _ _ => .respond Response.taken
+          | some (.abort head), ["upload"] => some fun _ _ => .txn (some head) (defaultStoreError fun _ => .text "ok\n")
+          | _, _ => none }] }
 
 def abortOnDisconnect : IO (List (String × Bool)) := do
   let started ← IO.mkRef ([] : List Nat)
@@ -127,7 +127,7 @@ def abortOnDisconnect : IO (List (String × Bool)) := do
     tick := pure ()
     wakeAt := pure none
     stop := pure () }
-  let server ← Http.serve (.backend abortBridge drv) config
+  let server ← Http.serve (.routerBackend abortRouter drv) config
   let port := server.port
   stopOnThrow server do
     let sendPartial : Std.Async.Async Unit := do
@@ -150,7 +150,7 @@ def live : IO (List (String × Bool)) := do
   let held ← IO.Promise.new
   held.resolve ()
   let pulled ← IO.mkRef false
-  let server ← Http.serve (.backend answering (backend calls held))
+  let server ← Http.serve (.routerBackend answering (backend calls held))
     { config with pulled := some (opened pulled) }
   let port := server.port
   stopOnThrow server do

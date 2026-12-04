@@ -360,6 +360,17 @@ def App.router {U Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q 
     (opts : App.Store := {}) : App where
   run := serveRouter started router edges opts
 
+/-- Serve a typed `Router` directly over a custom `Cores.Backend Q A` (without a `Db.Program`). -/
+def App.routerBackend {U Q A : Type} (router : Router U Q A) (backend : Cores.Backend Q A)
+    (isLiveQuery : Q → Bool := fun _ => false) : App where
+  run config :=
+    let dispatch := routerDispatch router false
+    serveDispatch dispatch (fun _ => return fun place => do
+      let pending ← IO.mkRef {}
+      let waits ← IO.mkRef {}
+      let driver ← backend (routerSeat place pending waits)
+      return behindRouter isLiveQuery router place driver pending waits none) config
+
 end Lanes.Http
 
 namespace Lanes.OAuth.SignIn

@@ -185,9 +185,6 @@ def sessionTests : List (String × Bool) :=
   let (_, reasoned) := run {} (opened).1 [(1, .sent),
     (2, .pushed (WebSocket.close 1000 (String.ofList (List.replicate 100 'é'))))]
   let (unanswered, _) := run {} (opened).1 [(1, .sent), (2, .pushed (WebSocket.close 1000)), (5003, .tick)]
-  let wsServer : WebSocket.Server := { wants := (·.path == ["chat"]), config := wsConfig }
-  let checkBridge : Bridge (Cores.dispatchSig (ReqId × Request)) :=
-    wsServer.bridge { decode := fun id r => .ok (id, r), encode := some }
   [ ("websocket session: the answer to the head is RFC 6455's",
       helloText.startsWith "HTTP/1.1 101" && (helloText.splitOn "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=").length == 2),
     ("websocket session: a message is handed to the system, repeating the head",
@@ -226,11 +223,11 @@ def sessionTests : List (String × Bool) :=
     ("websocket session: the peer's close is waited for close_ms, then the socket ends",
       unanswered.ended == some 1006),
     ("websocket session: a bad handshake is refused before the system sees it",
-      (match checkBridge.decode 0 { head with headers := head.headers.filter (·.1 != "sec-websocket-key") } with
-        | .error r => r.status == 400 | _ => false)
-      && (match checkBridge.decode 0 { head with headers := head.headers.map fun (n, v) =>
+      (match WebSocket.check { head with headers := head.headers.filter (·.1 != "sec-websocket-key") } with
+        | .error r => r.response.status == 400 | _ => false)
+      && (match WebSocket.check { head with headers := head.headers.map fun (n, v) =>
             if n == "sec-websocket-version" then (n, "12") else (n, v) } with
-        | .error r => r.status == 426 | _ => false)),
+        | .error r => r.response.status == 426 | _ => false)),
     ("websocket session: 10000 small masked frames in one packet preserve order linearly",
       let one := masked .text "x".toUTF8
       let many := (List.range 10000).foldl (fun acc _ => acc ++ one) ByteArray.empty

@@ -50,24 +50,22 @@ def request (b : String) (parts : List Part) : Request :=
   { method := .post, path := ["upload"], body := write b parts
     headers := [("content-type", s!"multipart/form-data; boundary=\"{b}\"")] }
 
+def uploadRoute : Route Unit := .post (.seg "upload")
+
 /-- Answers a form with its text fields and the name, type and size of its file. -/
-def formBridge : Bridge (Db.Relay.sig Unit Unit) where
-  decode _ r :=
-    let file := (r.file? "upload").map fun p =>
-      s!"{p.filename?.getD "?"} {p.contentType?.getD "?"} {p.body.size}"
-    .error (.text s!"{r.form} {file}")
-  encode
-    | .answered id () => some (id, .text "ok")
-    | .failed id => some (id, .text "failed" 503)
-    | .unknown id => some (id, .text "unknown" 504)
-    | .call _ => none
+def formRouter : Router Unit Unit Unit :=
+  { endpoints := [Endpoint.pure uploadRoute (fun () ctx =>
+      let file := (ctx.request.file? "upload").map fun p =>
+        s!"{p.filename?.getD "?"} {p.contentType?.getD "?"} {p.body.size}"
+      .text s!"{ctx.request.form} {file}")
+      (policy := { csrf := false, securityHeaders := false })] }
 
 def tests : List (String × Bool) :=
   let chromeParts := parse {} chromeBoundary chrome
-  let lb := Loopback.handler formBridge { txn := fun () => .pure () } (Db.Db.empty [])
-  let (lb, posted) := lb.postParts ["upload"]
+  let lb := RouterLoopback.start formRouter { txn := fun () => .pure () } (Db.Db.empty [])
+  let (lb, posted) := lb.postParts uploadRoute ()
     [Part.field "title" "Hi", Part.file "upload" "a.bin" "application/octet-stream" ⟨#[0, 1, 2]⟩]
-  let (_, plain) := lb.post ["upload"] [("title", "plain & simple")]
+  let (_, plain) := lb.postForm uploadRoute () [("title", "plain & simple")]
   [ ("form-data: a form as Chrome posts it, with a preamble, padding and an epilogue",
       match chromeParts with
       | .ok ps =>
@@ -121,12 +119,8 @@ def tests : List (String × Bool) :=
       ({ method := .post, path := [], body := "a=1&b=2".toUTF8 } : Request).form
         == [("a", "1"), ("b", "2")]),
     ("form-data: a form with a file posted through the front end",
-      match posted with
-      | .ok r => r.body == "[(title, Hi)] (some (a.bin application/octet-stream 3))".toUTF8
-      | .error _ => false),
+      posted.body == "[(title, Hi)] (some (a.bin application/octet-stream 3))".toUTF8),
     ("form-data: an urlencoded form posted through the front end",
-      match plain with
-      | .ok r => r.body == "[(title, plain & simple)] none".toUTF8
-      | .error _ => false) ]
+      plain.body == "[(title, plain & simple)] none".toUTF8) ]
 
 end Tests.FormData

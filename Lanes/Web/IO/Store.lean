@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Web.Http.Direct
 public import Lanes.Web.IO.Cores
 public import Lanes.Web.IO.Live
 public import Lanes.Web.Store
@@ -13,10 +12,10 @@ public import Lanes.Web.Store
 Serving over HTTP with a store behind (`Http.WebStore`), and the IO a store's driver shares:
 its counts, and its calls as an adapter of a runtime. Nothing here decides anything (rule 3.9).
 
-- `start` starts an application's program on the store `main` chose (`Started`), and
-  `App.store` serves its calls on loops, a core each (`Http.Cores.serveCalls`): by the store's
-  driver (`Loops.backend`) when the store allows it (`WebStore.loops`), else each call on an
-  offload thread (`Cores.offloaded`).
+- `start` starts an application's program on the store `main` chose (`Started`), which
+  `App.router` (`Lanes/Web/IO/Router.lean`) serves on loops, a core each: by the store's driver
+  (`Loops.backend`) when the store allows it (`WebStore.loops`), else each call on an offload
+  thread (`Cores.offloaded`).
 - `Calls.handler` runs a system's calls to a store, as the adapter of `Lanes/Db/Model.lean`'s
   port.
 - `Counts` is where a driver counts its calls (`Lanes/Db/Counts.lean`), read for the server's
@@ -103,36 +102,15 @@ def Cores.offloaded {Q A : Type} (call : Q → Async (Db.Result A))
     stop := pure () }
 
 /-- A program started on a store: its calls, which a jobs worker may share, the store's counts, and
-how the store serves them on loops. `start` makes one. -/
+how the store runs on core loops. `start` makes one. -/
 structure Started {Q A : Type} [DecidableEq Q] [DecidableEq A] (p : Db.Program Q A) where
   calls : Db.Calls p
   /-- How the store runs on core loops, or why it offloads (`WebStore.loops`). -/
   loops : Except String (Loops p)
   /-- The store's counts of the program's calls, for the metrics page. -/
   metrics : BaseIO (List Metrics.Family)
-  /-- Serve the program's calls on loops, behind the gate `bridge` reads, and its live routes as
-  `Cores.Watching` says. -/
-  serve : Bridge (Db.Relay.sig Q A) → ServerConfig → Option (Cores.Watching Q A) → IO Running
   /-- What the store tells of its commits, which live routes need. -/
   announcements : Option Db.Announcements := none
-
-/-- Serve a program's calls behind the gate on loops, on as many cores as `Cores.count` gives and
-the store's `cores_max` allows: by the store's driver when it allows it (`loops`), else on
-offload threads (`Cores.offloaded`). -/
-def Cores.serveCalls {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
-    (calls : Db.Calls p) (loops : Except String (Loops p)) (bridge : Bridge (Db.Relay.sig Q A))
-    (config : ServerConfig) (watching : Option (Cores.Watching Q A) := none) : IO Running := do
-  let count ← Cores.count config
-  match loops with
-  | .ok l =>
-    let cores := match l.cores_max with
-      | some most => min count most
-      | none => count
-    Cores.serveRelay bridge l.backend { config with cores } watching
-  | .error why =>
-    let running ← Cores.serveRelay bridge (Cores.offloaded calls.call calls.watch)
-      (Cores.offloadedConfig { config with cores := count }) watching
-    return running.offloadedFor why
 
 /-- Start `program` on the store `main` chose; or the problems that stop it, which
 `Db.Store.start` gives: tables not as declared, a migration that failed. A store whose lifetime
@@ -145,59 +123,13 @@ def start {S : Type} [WebStore S] {Q A : Type} [DecidableEq Q] [DecidableEq A] (
     if let some notice := (Db.Store.lifetime store).notice then IO.eprintln notice
     let loops := WebStore.loops store program
     return .ok { calls, loops, metrics := WebStore.metrics store
-                 serve := fun bridge config watching =>
-                   Cores.serveCalls calls loops bridge config watching
                  announcements := Db.Store.announcements store }
 
-/-- The options of a program served over a store (`App.store`). -/
+/-- The options of a program served over a store (`App.router`, `App.routerWebsocket`). -/
 structure App.Store where
   /-- Families shown on the metrics page after the store's counts. -/
   metrics : BaseIO (List Metrics.Family) := pure []
   /-- The live routes' options, their keys among them. -/
   live : Live.Options := {}
-
-/-- Live routes served beside a program's calls (`docs/LIVE.md`): the stream at `Live.streamPath`,
-and the script and each live query answered by the relay on the core's loop (`Live.Runner.watching`);
-or why they cannot be. A program with no live table has none. -/
-def Live.serve {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
-    (started : Started p) (bridge : Bridge (Db.Relay.sig Q A)) (opts : Live.Options)
-    (config : ServerConfig) :
-    IO (Option (Live.Runner × Bridge (Db.Relay.sig Q A) × ServerConfig × Cores.Watching Q A)) := do
-  if p.liveTables.isEmpty then return none
-  let some keys := opts.signing | throw (.userError "live routes need a key: App.Store.live.keys is empty")
-  if started.calls.watch.isNone then throw (.userError "this store serves no live route")
-  let some heard := started.announcements | throw (.userError "this store announces no commit, which live routes need")
-  let runner ← Live.Runner.start opts keys heard
-  let bridge := { bridge with
-    decode := fun id r =>
-      if r.method == .get && r.path == Live.streamPath && (Stream.msg? r).isNone then
-        .error (Response.events [])
-      else bridge.decode id r }
-  let config := { config with
-    streams := some fun r => (r.method == .get && r.path == Live.streamPath) || config.streams.any (· r)
-    pulled := some fun r => do
-      match ← runner.pull r with
-      | some response => return some response
-      | none => match config.pulled with
-        | some ask => ask r
-        | none => return none }
-  return some (runner, bridge, config, runner.watching p.live bridge)
-
-/-- A program over a store, started first (`start`), its calls served on loops behind
-the gate `bridge` reads: by the store's driver when it allows it, else on offload threads, with
-its live routes (`Live.serve`). The metrics page shows the store's counts, then `opts.metrics`. -/
-def App.store {Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
-    (started : Started p) (bridge : Bridge (Db.Relay.sig Q A)) (opts : App.Store := {}) : App where
-  run config := do
-    let given := config.ops.metrics
-    let config := { config with
-      ops := { config.ops with metrics := return (← given) ++ (← started.metrics) ++ (← opts.metrics) } }
-    match ← Live.serve started bridge opts.live config with
-    | none => started.serve bridge config none
-    | some (runner, bridge, config, watching) =>
-      try return (← started.serve bridge config (some watching)).alsoStop runner.stop
-      catch e =>
-        runner.stop
-        throw e
 
 end Lanes.Http

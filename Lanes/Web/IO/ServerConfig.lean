@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Std.Async
-public import Lanes.Web.Http.Admit
+public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.IO.Ops
 public import Lanes.Runtime.IO.Signal

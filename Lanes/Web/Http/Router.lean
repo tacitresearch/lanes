@@ -506,6 +506,16 @@ def postForm {α : Type} (lb : RouterLoopback U Q A) (route : Route α) (a : α)
     headers := ("content-type", "application/x-www-form-urlencoded") :: headers
     body := (encodeForm fields).toUTF8 }
 
+def postParts {α : Type} (lb : RouterLoopback U Q A) (route : Route α) (a : α)
+    (parts : List Multipart.Part) (headers : List (String × String) := [])
+    (boundary : String := "lanes-loopback") :
+    RouterLoopback U Q A × Response :=
+  lb.send {
+    method := route.method
+    path := route.path.print a
+    headers := ("content-type", s!"multipart/form-data; boundary=\"{boundary}\"") :: headers
+    body := Multipart.write boundary parts }
+
 end RouterLoopback
 
 end Lanes.Http

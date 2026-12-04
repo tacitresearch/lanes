@@ -5,7 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 import Tests.CoresLive
 
 /-!
-`Http.Cores.serveRelay` with `arrive`, work a request needs in IO before it enters, which runs off its
+`Http.Cores.serveDispatch` with `arrive`, work a request needs in IO before it enters, which runs off its
 core's thread: a call that blocks while the core answers other requests, the bound on calls
 across the cores, work that answers the request itself or throws, a result that wakes its core,
 a call past its deadline, a stop with a call in flight, and calls that wait for the one offload
@@ -14,7 +14,7 @@ thread there is.
 
 namespace Tests.CoresOffload
 
-open Lanes Lanes.Http Tests.Direct Tests.CoresLive
+open Lanes Lanes.Http Tests.CoresLive
 
 /-- `slow` waits for `held` and enters as `abort`; `refuse` is answered `403` by its work;
 `throw` throws; `wait` waits for `gate`; any other request enters as it came. `started` counts
@@ -38,7 +38,7 @@ def serve (held : IO.Promise Unit) (started : IO.Ref Nat) (offload_max : Nat)
     (tick_ms : Nat := 25) (cores : Nat := 1) (requestTimeout_ms : Nat := 5000)
     (calls : Option (IO.Ref (List Q)) := none) (offloadThreads : Nat := 8)
     (gate : Option (IO.Promise Unit) := none) : IO Running := do
-  Http.serve (.backend bridge (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new)))
+  Http.serve (.routerBackend router (backend (← calls.getDM (IO.mkRef [])) (← IO.Promise.new)))
       { port := 0, cores, offload_max, offloadThreads, tick_ms, gate := { requestTimeout_ms }, arrive := some (arrive held started (← gate.getDM IO.Promise.new)) }
 
 def untilStarted (started : IO.Ref Nat) (n : Nat) : IO Bool := do
