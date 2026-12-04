@@ -67,14 +67,18 @@ def exchange (b : Bucket) (creds : SigV4.Source) (op : Op) (config : Client.Conf
   SigV4.Outcome.answer? <$> attempt b creds op config payload
 
 /-- Uploads `body` to `key` in parts, each with its SHA-256 (`Multipart.Flow.checksummed`), as
-`flow` decides, and returns where the flow ended: `done` with the object's ETag, `failed` when no
-Complete was sent, or only one, which S3 refused for good, or `unknown` when a Complete was sent
-and no `HEAD` found its object. -/
+`flow` decides, backing off on retries, and returns where the flow ended: `done` with the
+object's ETag, `failed` when no Complete was sent, or only one, which S3 refused for good, or
+`unknown` when a Complete was sent and no `HEAD` found its object. -/
 def upload (b : Bucket) (creds : SigV4.Source) (flow : Multipart.Flow) (body : ByteArray)
-    (config : Client.Config := {}) : Async Multipart.Phase := do
+    (config : Client.Config := {}) (backoff_ms : Nat := 100) (backoffMax_ms : Nat := 2000) :
+    Async Multipart.Phase := do
   let mut f := flow.checksummed body
   for _ in [0:flow.bound] do
     let some step := f.next | break
+    if 0 < f.attempts && 0 < backoff_ms then
+      let shift := min (f.attempts - 1) 10
+      Async.sleep (.ofNat (min backoffMax_ms (backoff_ms * 2 ^ shift)))
     let answer ← exchange b creds (f.op body step) config
     f := f.answer answer
   return f.phase

@@ -15,9 +15,17 @@ namespace Lanes.Postgres
 
 open Std Std.Async
 
+/-- Shared DNS resolution state reused across all cores connecting to one hostname. -/
+structure SharedResolver where
+  id : Nat
+  address : IO.Ref (Option ByteArray)
+  refs : IO.Ref Nat
+  done : IO.Ref Bool
+
 structure Pool where
   cfg : Client.Config
   runner : Lanes.Pool.Runner Session
+  resolvers : IO.Ref (Nat × Std.HashMap String SharedResolver)
 
 namespace Pool
 
@@ -33,7 +41,7 @@ def new (cfg : Client.Config) (policy : Lanes.Pool.Config := {}) : BaseIO Pool :
       | .error _ => return none)
     (fun s => return (← s.conn.get).reusable)
     (fun s => s.close)
-  return { cfg, runner }
+  return { cfg, runner, resolvers := ← IO.mkRef (0, {}) }
 
 /-- A connection, its number and its session, or why there is none by the deadline. -/
 def checkout (p : Pool) (deadline_ms : Nat) : Async (Except Lanes.Pool.Refusal (Nat × Session)) :=

@@ -49,8 +49,14 @@ structure Session where
   /-- Pushes and refused subscriptions, for whoever holds the session; `exec` drops them. -/
   notices : IO.Ref (Array Conn.Action)
   next : IO.Ref Nat
+  closedSock : IO.Ref Bool
 
 namespace Session
+
+/-- Close the underlying socket at most once. -/
+def closeSocket (s : Session) : BaseIO Unit := do
+  let shouldClose ← s.closedSock.modifyGet fun c => (!c, true)
+  if shouldClose then discard <| s.socket.close.toBaseIO
 
 def flush (s : Session) (t : Tls.Session) : Async Unit := do
   let out ← t.take
@@ -61,12 +67,15 @@ def transmit (s : Session) (bytes : ByteArray) : Async Unit := do
   | some t => t.write bytes; s.flush t
   | none => s.socket.send bytes
 
-/-- Bytes from the server, decrypted once TLS is up; `none` at the connection's end. -/
+/-- Bytes from the server, decrypted once TLS is up and bounded by `buffer_max_bytes`; `none` at
+the connection's end. -/
 partial def receive (s : Session) : Async (Option ByteArray) := do
+  let used := (← s.conn.get).buffer.size
+  let room := min (max 1 (s.cfg.buffer_max_bytes + 1 - used)) 65536
   match ← s.tls.get with
-  | none => s.socket.recv? 65536
+  | none => s.socket.recv? room.toUInt64
   | some t =>
-    let got ← t.readAll
+    let got ← t.read room.toUInt32
     unless got.isEmpty do return some got
     let some bytes ← s.socket.recv? 65536 | return none
     if bytes.isEmpty then return none
@@ -97,7 +106,7 @@ partial def perform (s : Session) (actions : List Conn.Action) : Async Unit := d
     | .opened => s.opened.set true
     | .reply id r => s.replies.modify ((id, r) :: ·)
     | .pushed _ | .refusedSubscription _ => s.notices.modify (·.push a)
-    | .close _ => s.socket.close
+    | .close _ => s.closeSocket
 
 /-- Tell the connection `e` and do what it answers. -/
 partial def tell (s : Session) (e : Conn.Event) : Async Unit := do
@@ -117,15 +126,24 @@ partial def readUntil (s : Session) (done : BaseIO Bool) : Async Unit := do
   s.readUntil done
 
 /-- Send `command` and wait for its reply, at most `timeout_ms`; `unknown` past it, and the
-connection closed. -/
+connection closed via `Deadline.watch` without racing `Tls.Session` across tasks. -/
 def exec (s : Session) (timeout_ms : Nat) (command : Command) : Async Conn.Reply := do
+  if ← s.closedSock.get then
+    s.tell .broken
+    return .unknown
   let id ← s.next.modifyGet fun n => (n, n + 1)
   s.notices.set #[]
+  let callWatch ← IO.mkRef (Deadline.Watch.idle false)
+  let now ← IO.monoMsNow
+  match ← callWatch.modifyGet fun w => let (w, start) := w.start now timeout_ms; (start, w) with
+  | .go watcher => if watcher then Deadline.watch callWatch s.closeSocket
+  | .late => s.closeSocket; s.tell .broken
   s.tell (.submit id command)
-  let wait : Async Unit := s.readUntil (return (← s.replies.get).any (·.1 == id))
-  if (← Async.within timeout_ms wait).isNone then
-    s.tell .broken
-    s.socket.close
+  try
+    s.readUntil (return (← s.replies.get).any (·.1 == id))
+  finally
+    if (← callWatch.modifyGet fun w => let (w, late) := w.finish; (late, w)) then
+      s.tell .broken
   return (← s.take id).getD .unknown
 
 def subscribe (s : Session) (names : List ByteArray) (patterns : Bool) : Async Unit :=
@@ -143,9 +161,15 @@ def resolve (host : String) (port : UInt16) : Async (Option Std.Net.SocketAddres
   Net.resolve host port
 
 def connectOn (cfg : Client.Config) (socket : TCP.Socket.Client) : Async (Option Session) := do
-  let s : Session := { socket, cfg := cfg.conn, conn := ← IO.mkRef {}, tls := ← IO.mkRef none,
-                       opened := ← IO.mkRef false, replies := ← IO.mkRef [], notices := ← IO.mkRef #[],
-                       next := ← IO.mkRef 0 }
+  let s : Session := {
+    socket, cfg := cfg.conn, conn := ← IO.mkRef {}, tls := ← IO.mkRef none,
+    opened := ← IO.mkRef false, replies := ← IO.mkRef [], notices := ← IO.mkRef #[],
+    next := ← IO.mkRef 0, closedSock := ← IO.mkRef false }
+  let connWatch ← IO.mkRef (Deadline.Watch.idle false)
+  let now ← IO.monoMsNow
+  match ← connWatch.modifyGet fun w => let (w, start) := w.start now cfg.timeout_ms; (start, w) with
+  | .go watcher => if watcher then Deadline.watch connWatch s.closeSocket
+  | .late => s.closeSocket; return none
   let attempt : Async Bool := do
     let some addr ← resolve cfg.server.host cfg.server.port | return false
     socket.connect addr
@@ -155,10 +179,12 @@ def connectOn (cfg : Client.Config) (socket : TCP.Socket.Client) : Async (Option
     s.perform actions
     s.readUntil s.opened.get
     s.opened.get
-  match ← observing (Async.within cfg.timeout_ms attempt) with
-  | .ok (some true) => return some s
-  | .ok (some false) | .ok none | .error _ =>
-    discard <| socket.close.toBaseIO
+  let res ← observing attempt
+  let late ← connWatch.modifyGet fun w => let (w, late) := w.finish; (late, w)
+  match res, late with
+  | .ok true, false => return some s
+  | .ok true, true | .ok false, _ | .error _, _ =>
+    s.closeSocket
     return none
 
 /-- Connect, run TLS if asked, and authenticate: a session open for commands, or `none` by the

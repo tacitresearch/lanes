@@ -35,8 +35,8 @@ def cellJ : Option ByteArray → Json
   | none => .null
 
 def expiryJ : Option Expiry → Json
-  | some (.seconds n) => Json.mkObj [("ex", n)]
-  | some (.ms n) => Json.mkObj [("px", n)]
+  | some (.seconds n _) => Json.mkObj [("ex", n)]
+  | some (.ms n _) => Json.mkObj [("px", n)]
   | none => .null
 
 def conditionText : Condition → String
@@ -80,8 +80,8 @@ def expiry? (j : Json) : Option (Option Expiry) :=
   match field? j "expiry" with
   | some .null | none => some none
   | some e => match nat? e "ex", nat? e "px" with
-    | some n, _ => some (some (.seconds n))
-    | _, some n => some (some (.ms n))
+    | some n, _ => if h : 0 < n then some (some (.seconds n h)) else none
+    | _, some n => if h : 0 < n then some (some (.ms n h)) else none
     | _, _ => none
 
 def request? (j : Json) : Option Request := do

@@ -307,7 +307,7 @@ MUTANTS = [
      "  | .pure a => .done (.committed a)", "  | .pure _ => .done .dropped"),
     ("postgres store ids: the first id of a block is given to two calls",
      "Lanes/Services/Postgres/IO/Db.lean",
-     "    src.held.modify (·.refill pool.policy.max first src.sequence.block n)",
+     "    src.held.modify (·.refill pool.policy.max first src.sequence.block used)",
      "    src.held.modify (·.refill pool.policy.max first src.sequence.block 0)", "postgres"),
     ("postgres store ids: calls one after another take ids of one block",
      "Lanes/Services/Postgres/IO/Db.lean",

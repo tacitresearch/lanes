@@ -20,6 +20,9 @@ namespace Lanes.Postgres.Hub
 
 open Lanes.Http Lanes.WebSocket Std.Async
 
+/-- PostgreSQL `NOTIFY` rejects payloads of 8000 bytes or more. -/
+def payload_max_bytes : Nat := 7999
+
 /-- Build a `Hub.Bridge` backed by a PostgreSQL `Pool` (for `pg_notify`) and a dedicated
 `Listen` connection on `channel`. Pass a distinct `origin` per running instance so local
 publishes are not delivered twice. -/
@@ -28,10 +31,11 @@ def bridge (pool : Pool) (client : Client.Config) (channel : Listen.Channel) (or
   let inflight ← IO.mkRef (0 : Nat)
   return {
     publish := fun topic message => do
+      let payload := HubFrame.encode { origin, topic, message }
+      if payload.utf8ByteSize > payload_max_bytes then return
       let allowed ← inflight.modifyGet fun n =>
         if n < publish_max then (true, n + 1) else (false, n)
       unless allowed do return
-      let payload := HubFrame.encode { origin, topic, message }
       let work : Async Unit := do
         try
           let _ ← pool.withSession timeout_ms fun s =>
