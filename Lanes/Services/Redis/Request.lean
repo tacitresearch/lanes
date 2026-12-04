@@ -22,8 +22,8 @@ script, so that no key is left without one: the counter of a fixed window, for r
 namespace Lanes.Redis
 
 inductive Expiry where
-  | seconds (n : Nat)
-  | ms (n : Nat)
+  | seconds (n : Nat) (positive : 0 < n := by omega)
+  | ms (n : Nat) (positive : 0 < n := by omega)
   deriving DecidableEq, Repr
 
 inductive Condition where
@@ -67,8 +67,8 @@ def windowScript : String :=
   "local n = redis.call('INCR', KEYS[1]) if n == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end return n"
 
 def Expiry.args : Expiry → Command
-  | .seconds n => [text "EX", text (toString n)]
-  | .ms n => [text "PX", text (toString n)]
+  | .seconds n _ => [text "EX", text (toString n)]
+  | .ms n _ => [text "PX", text (toString n)]
 
 def Condition.args : Condition → Command
   | .always => []
@@ -81,8 +81,8 @@ def Request.command : Request → Command
     [text "SET", key, value] ++ (expiry.map Expiry.args).getD [] ++ condition.args
   | .del key more => text "DEL" :: key :: more
   | .incrBy key by_ => [text "INCRBY", key, text (toString by_)]
-  | .expire key (.seconds n) => [text "EXPIRE", key, text (toString n)]
-  | .expire key (.ms n) => [text "PEXPIRE", key, text (toString n)]
+  | .expire key (.seconds n _) => [text "EXPIRE", key, text (toString n)]
+  | .expire key (.ms n _) => [text "PEXPIRE", key, text (toString n)]
   | .mget key more => text "MGET" :: key :: more
   | .publish channel message => [text "PUBLISH", channel, message]
   | .countWindow key window_ms _ =>

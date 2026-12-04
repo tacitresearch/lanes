@@ -86,7 +86,8 @@ def Source.draw (source : Option Source) (n : Nat) (pool : Pool) (checkout_ms : 
   match ← pool.withSession checkout_ms fun s => s.exec (.statement src.sequence.next) with
   | .ok reply =>
     let some first := (Sql.rowsOf reply).bind Sql.Sequence.fetched | return none
-    src.held.modify (·.refill pool.policy.max first src.sequence.block n)
+    let used := if fresh then max 1 n else n
+    src.held.modify (·.refill pool.policy.max first src.sequence.block used)
     return some first
   | .error _ => return none
 
@@ -120,20 +121,35 @@ structure Driver (Q A : Type) where
   backoff_ms : Nat := 10
   backoffMax_ms : Nat := 200
 
+/-- Classify an IO error during an attempt by its stage: once `COMMIT` has been sent, the outcome
+is `unknown` so the retry loop never re-executes a committed transaction. -/
+def attemptError {α : Type} : Stage α → Attempt α
+  | .commit _ => .unknown
+  | .rollback ended => ended
+  | .op .. | .text .. | .announce _ => .dropped
+
 /-- Run an attempt on the session to its end, from what it does first: each reply is told to
 its stage, which says what to send next (`Stage.next`). -/
 partial def attempt {α : Type} (s : Session) : Stage.Next α → Async (Attempt α)
   | .done a => pure a
-  | .send request stage => do attempt s (stage.next (← s.exec request))
+  | .send request stage => do
+    match ← observing (s.exec request) with
+    | .ok reply => attempt s (stage.next reply)
+    | .error _ => return attemptError stage
 
 /-- An attempt from how it begins, on a session of the pool. -/
 def Driver.attemptFrom {Q A B : Type} (st : Driver Q A) (start : Stage.Next B) : Async (Attempt B) := do
   match start with
   | .done a => return a
   | .send request stage =>
-    match ← st.pool.withSession st.checkout_ms (fun s => attempt s (.send request stage)) with
-    | .ok a => return a
-    | .error _ => return .dropped
+    let ran ← IO.mkRef (none : Option (Attempt B))
+    match ← observing (st.pool.withSession st.checkout_ms fun s => do
+        let a ← attempt s (.send request stage)
+        ran.set (some a)
+        return a) with
+    | .ok (.ok a) => return a
+    | .ok (.error _) => return .dropped
+    | .error _ => return (← ran.get).getD .dropped
 
 /-- Build the transaction context from wall time, random seed, and the first drawn id. -/
 def Driver.buildContext {Q A : Type} (st : Driver Q A) (q : Q) (now_ms : Nat) (seed : UInt64)
@@ -163,11 +179,14 @@ def Driver.liveBegin {B : Type} (t : String → Txn B) : Stage.Next B :=
 def Driver.attemptsFrom {Q A B : Type} (st : Driver Q A) (q : Q) (start : Unit → Stage.Next B) :
     Async (Result B) := do
   for n in [0:st.attempts_max] do
-    let a ← try st.attemptFrom (start ()) catch _ => pure .dropped
+    let a ← st.attemptFrom (start ())
     st.count q (·.attempted a)
     if let some r := Retry.next st.attempts_max n a then return r
     -- Not `IO.rand`: calls that conflicted draw at once, and its generator is not drawn atomically.
-    let jitter := (← IO.getRandomBytes 4).foldl (fun j b => 256 * j + b.toNat) 0
+    let jitterBytes := match ← (IO.getRandomBytes 4).toBaseIO with
+      | .ok bs => bs
+      | .error _ => .empty
+    let jitter := jitterBytes.foldl (fun j b => 256 * j + b.toNat) 0
     Std.Async.sleep (.ofNat (Retry.backoff_ms st.backoff_ms st.backoffMax_ms n jitter))
   return .failed .unavailable
 

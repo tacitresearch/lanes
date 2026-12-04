@@ -173,16 +173,17 @@ def opSql : Op → Build String
     return s!"INSERT INTO {quote t.name} ({columnList t}) SELECT {", ".intercalate vals}{whereClause guards} ON CONFLICT ({keys}) DO UPDATE SET {", ".intercalate sets} RETURNING 1"
   | .delete t k => do return s!"DELETE FROM {quote t.name}{whereClause [← eqs t "" (keyCols t) k]} RETURNING 1"
 
-/-- A statement's text and its parameters. -/
+/-- A statement's text, its parameters, and whether the session should cache its prepared handle. -/
 structure Statement where
   sql : String
   params : Array Sqlite.Value := #[]
+  prepare : Bool := true
   deriving Inhabited
 
 /-- The statement a valid operation is sent as. -/
 def statement (o : Op) : Statement :=
   let (sql, params) := (opSql o).run #[]
-  { sql, params }
+  { sql, params, prepare := !o.hasMem }
 
 /-- A table's `CREATE TABLE`, then a `CREATE INDEX` for each of its indexes; with `ifAbsent`, each
 made only if it is not there. -/

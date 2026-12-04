@@ -120,7 +120,11 @@ LEAN_EXPORT lean_obj_res lanes_sqlite_prepare(b_lean_obj_arg conn, b_lean_obj_ar
         } else if (tail[0] == '/' && tail[1] == '*') {
             tail += 2;
             while (*tail != '\0' && !(tail[0] == '*' && tail[1] == '/')) tail++;
-            if (tail[0] == '*' && tail[1] == '/') tail += 2;
+            if (!(tail[0] == '*' && tail[1] == '/')) {
+                sqlite3_finalize(stmt);
+                return lean_io_result_mk_ok(lanes_sqlite_failure(SQLITE_MISUSE, "unterminated comment"));
+            }
+            tail += 2;
         } else {
             break;
         }

@@ -215,7 +215,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The S3 client's IO
 
-`Lanes/Services/S3/IO/Client.lean`, 101 lines
+`Lanes/Services/S3/IO/Client.lean`, 105 lines
 
 - **Trusted:**
   - It formats and logs no secret. `SigV4.Secret` makes that hard (it prints as `<secret>`) but
@@ -226,7 +226,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The AWS credentials' IO
 
-`Lanes/Services/S3/IO/Credentials.lean`, 134 lines
+`Lanes/Services/S3/IO/Credentials.lean`, 159 lines
 
 - **Trusted:**
   - It ticks `S3.Refresh.step` at least once a second, and holds a fetch to its deadline on
@@ -380,7 +380,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL pool's IO
 
-`Lanes/Services/Postgres/IO/Pool.lean`, 58 lines
+`Lanes/Services/Postgres/IO/Pool.lean`, 66 lines
 
 - **Trusted:**
   - It numbers connections and clients from one counter, so no number is used twice. This is
@@ -395,9 +395,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The Redis client's IO
 
-`Lanes/Services/Redis/IO/Client.lean`, 171 lines\
+`Lanes/Services/Redis/IO/Client.lean`, 193 lines\
 `Lanes/Services/Redis/IO/Pool.lean`, 77 lines\
-`Lanes/Services/Redis/IO/Subscriber.lean`, 125 lines\
+`Lanes/Services/Redis/IO/Subscriber.lean`, 143 lines\
 `Lanes/Services/Redis/IO/Hub.lean`, 54 lines
 
 - **Does:** A TCP socket, TLS through `Tls.Session` when the configuration names a trust, and
@@ -433,7 +433,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 ### The PostgreSQL listener
 
 `Lanes/Services/Postgres/IO/Listen.lean`, 155 lines\
-`Lanes/Services/Postgres/IO/Hub.lean`, 54 lines
+`Lanes/Services/Postgres/IO/Hub.lean`, 58 lines
 
 - **Does:** A session of its own, outside the pool, runs `LISTEN` on one channel and wakes a
   waiter at each notification, and once it listens, since what was written while it did not
@@ -465,8 +465,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 325 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 607 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 344 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 688 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 151 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -683,9 +683,9 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite's binding
 
-`native/sqlite.c`, 262 lines\
+`native/sqlite.c`, 266 lines\
 `Lanes/Services/Sqlite/IO/Binding.lean`, 69 lines\
-`Lanes/Services/Sqlite/IO/Session.lean`, 61 lines
+`Lanes/Services/Sqlite/IO/Session.lean`, 62 lines
 
 - **Does:** `native/sqlite.c` binds a connection, a statement prepared on it and a run of the
   statement. `IO/Session.lean` keeps a connection's statements prepared and runs an attempt as
@@ -710,7 +710,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### SQLite as a store
 
-`Lanes/Services/Sqlite/IO/Database.lean`, 402 lines
+`Lanes/Services/Sqlite/IO/Database.lean`, 415 lines
 
 - **Does:** `Sqlite.Database`, the store an application's `main` gives a server for a `sqlite:`
   URL (`Tests/Sqlite/Todo.lean` chooses it so; what `lanes new` writes refuses it): its connections,

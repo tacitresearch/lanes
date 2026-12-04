@@ -165,10 +165,10 @@ def number (core : Core Q A) : BaseIO Nat :=
 def count (core : Core Q A) (q : Q) (f : Tally → Tally) : BaseIO Unit := do
   if let some c := core.counts then c.count (core.store.kind q) f
 
-def random (bytes : USize) : BaseIO Nat := do
+def random (bytes : USize) : BaseIO (Option Nat) := do
   match ← (randomBytes bytes).toBaseIO with
-  | .ok b => return b.foldl (fun n byte => 256 * n + byte.toNat) 0
-  | .error _ => return 0
+  | .ok b => return some (b.foldl (fun n byte => 256 * n + byte.toNat) 0)
+  | .error _ => return none
 
 /-! ## A connection -/
 
@@ -249,7 +249,7 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
           line := { line with conn := {} }
           let (conn, more) := Conn.step line.cfg conn .broken
           line := { line with conn }
-          todo := more
+          todo := more ++ todo
       | .opened =>
         line := { line with opened := true }
         core.opening.modify (·.erase id)
@@ -265,7 +265,8 @@ def run (core : Core Q A) (id : Nat) (line : Line Q A) (actions : List Conn.Acti
             | some q, .rows r =>
               match Sql.Sequence.fetched r with
               | some first =>
-                core.supply.modify (·.refill core.policy.max first q.block core.store.handler.ids)
+                let used := if core.store.ordered call.request then max 1 core.store.handler.ids else core.store.handler.ids
+                core.supply.modify (·.refill core.policy.max first q.block used)
                 core.push (.start call first)
               | none => core.push (.undrawn call n)
             | _, _ => core.push (.undrawn call n)
@@ -438,7 +439,9 @@ def pooled (core : Core Q A) (event : Lanes.Pool.Event) : BaseIO Unit := do
 
 /-- A call with its ids: its context and its transaction, then its first attempt. -/
 def start (core : Core Q A) (call : Call Q) (first : Nat) : BaseIO Unit := do
-  let ctx := core.store.buildContext call.request (← core.seat.wall_ms) (← random 8).toUInt64 first
+  let some seed ← random 8
+    | return ← core.push (.result call (.failed .unavailable) false)
+  let ctx := core.store.buildContext call.request (← core.seat.wall_ms) seed.toUInt64 first
   let txn := (·, none) <$> core.store.handler.txnAt ctx call.request
   core.push (.attempt { call, begin := core.store.begin call.request txn })
 
@@ -453,7 +456,7 @@ def ended (core : Core Q A) (job : Job Q A) (attempt : Attempt (Answer A)) : Bas
   match Retry.next core.store.attempts_max job.n attempt with
   | some result => core.push (.result job.call result job.live)
   | none =>
-    let wait := Retry.backoff_ms core.store.backoff_ms core.store.backoffMax_ms job.n (← random 4)
+    let wait := Retry.backoff_ms core.store.backoff_ms core.store.backoffMax_ms job.n ((← random 4).getD 0)
     core.retries.modify (·.push ((← core.seat.now_ms) + wait, .attempt { job with n := job.n + 1 }))
 
 /-- The call's ids, of those the core holds, or of a block it fetches. -/
@@ -470,7 +473,7 @@ def undrawn (core : Core Q A) (call : Call Q) (n : Nat) : BaseIO Unit := do
   match Retry.next core.store.attempts_max n (.dropped : Attempt (Answer A)) with
   | some result => core.push (.result call result false)
   | none =>
-    let wait := Retry.backoff_ms core.store.backoff_ms core.store.backoffMax_ms n (← random 4)
+    let wait := Retry.backoff_ms core.store.backoff_ms core.store.backoffMax_ms n ((← random 4).getD 0)
     core.retries.modify (·.push ((← core.seat.now_ms) + wait, .draw call (n + 1)))
 
 def drain (core : Core Q A) : BaseIO Unit := do
@@ -532,8 +535,47 @@ def tick (core : Core Q A) : BaseIO Unit := do
       core.keep id (← core.tell id line .broken)
   core.drain
 
+private def finishStopped (core : Core Q A) (replied : IO.Ref (Std.HashSet Nat))
+    (call : Call Q) (live : Bool) (res : Result (Answer A)) : BaseIO Unit := do
+  let first ← replied.modifyGet fun s =>
+    if s.contains call.id then (false, s) else (true, s.insert call.id)
+  unless first do return
+  if live then
+    let r := liveChecked core.store.liveTables (watched res)
+    core.count call.request (·.ended r)
+    core.seat.watched { id := call.id, result := r }
+  else
+    core.count call.request (·.ended res)
+    core.seat.reply { id := call.id, result := answered res }
+
+private def finishTodo (core : Core Q A) (replied : IO.Ref (Std.HashSet Nat)) : Todo Q A → BaseIO Unit
+  | .pool _ => pure ()
+  | .start call _ | .draw call _ | .undrawn call _ =>
+    core.finishStopped replied call false (.failed .unavailable)
+  | .attempt job | .ended job _ =>
+    core.finishStopped replied job.call job.live (.failed .unavailable)
+  | .result call res live =>
+    core.finishStopped replied call live res
+
 def stop (core : Core Q A) : BaseIO Unit := do
-  for id in (← core.lines.get).fold (init := []) fun ids id _ => id :: ids do core.drop id
+  let replied ← IO.mkRef ({} : Std.HashSet Nat)
+  let lines := (← core.lines.get).toList
+  for (_, line) in lines do
+    match line.use with
+    | .idle => pure ()
+    | .ids call _ _ => core.finishStopped replied call false (.failed .unavailable)
+    | .attempt job stage _ =>
+      let res : Result (Answer A) := match stage with
+        | .commit _ => .unknown
+        | .op .. | .text .. | .announce _ | .rollback _ => .failed .unavailable
+      core.finishStopped replied job.call job.live res
+  for (_, (want, _)) in (← core.clients.get).toList do
+    match want with
+    | .ids call _ => core.finishStopped replied call false (.failed .unavailable)
+    | .attempt job _ _ => core.finishStopped replied job.call job.live (.failed .unavailable)
+  for (_, item) in ← core.retries.get do core.finishTodo replied item
+  for item in ← core.todo.get do core.finishTodo replied item
+  for (id, _) in lines do core.drop id
   core.todo.set #[]
   core.retries.set #[]
   core.clients.set {}
@@ -572,9 +614,45 @@ def resolving (look : String → BaseIO (Option ByteArray)) (target : Target) (e
     lookups (look name) every_ms address done
     pure address
 
+/-- Acquire a shared DNS resolver on `pool` for `name`, starting one background thread per host
+across all cores. -/
+private def acquireResolver (pool : Pool) (name : String) (every_ms : Nat) :
+    BaseIO SharedResolver := do
+  let existing ← pool.resolvers.modifyGet fun (next, m) =>
+    match m[name]? with
+    | some r => (some r, (next, m))
+    | none => (none, (next, m))
+  if let some r := existing then
+    r.refs.modify (· + 1)
+    return r
+  let initial ← lookup name
+  let addrRef ← IO.mkRef initial
+  let refsRef ← IO.mkRef 1
+  let doneRef ← IO.mkRef false
+  let (chosen, started) ← pool.resolvers.modifyGet fun (next, m) =>
+    match m[name]? with
+    | some r => ((r, false), (next, m))
+    | none =>
+      let fresh : SharedResolver := { id := next, address := addrRef, refs := refsRef, done := doneRef }
+      ((fresh, true), (next + 1, m.insert name fresh))
+  if started then
+    lookups (lookup name) every_ms chosen.address chosen.done
+  else
+    chosen.refs.modify (· + 1)
+  return chosen
+
+private def releaseResolver (pool : Pool) (name : String) (r : SharedResolver) : BaseIO Unit := do
+  let last ← r.refs.modifyGet fun n => (decide (n ≤ 1), n - 1)
+  if last then
+    r.done.set true
+    pool.resolvers.modify fun (next, m) =>
+      match m[name]? with
+      | some cur => (next, if cur.id == r.id then m.erase name else m)
+      | none => (next, m)
+
 /-- The store on a core's loop, its connections to `target`: what `Http.Cores.serveRelay` gives each
 core. With TLS the certificates to trust are read here, once, and a name is looked up off the
-loop, every `Client.Config.resolve_ms`. -/
+loop, every `Client.Config.resolve_ms`, sharing one resolver thread across all cores. -/
 def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Backend Q A :=
   fun seat => do
     let policy : Lanes.Pool.Config := {
@@ -582,8 +660,11 @@ def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Back
       waiting_max := max 1 (st.pool.policy.waiting_max / seat.cores) }
     let cfg := st.pool.cfg
     let trusted ← if cfg.sslmode == .disable then pure none else some <$> Tls.Trusted.load cfg.trust
-    let done ← IO.mkRef false
-    let address ← resolving lookup target cfg.resolve_ms done
+    let (address, done, release) ← match target with
+      | .address bytes => pure (← IO.mkRef (some bytes), ← IO.mkRef false, pure ())
+      | .name name =>
+        let r ← acquireResolver st.pool name cfg.resolve_ms
+        pure (r.address, r.done, releaseResolver st.pool name r)
     let core : Core Q A := {
       store := st, seat, address, trusted, done, policy
       counts := ← st.counts.mapM (·.part)
@@ -601,7 +682,7 @@ def Driver.backend {Q A : Type} (st : Driver Q A) (target : Target) : Cores.Back
         let retries ← core.retries.get
         return retries.foldl (fun earliest retry => some (min (earliest.getD retry.1) retry.1)) none
       stop := do
-        core.done.set true
+        release
         core.stop }
 
 end Lanes.Postgres.Typed

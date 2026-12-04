@@ -69,9 +69,25 @@ def Provider.failure (p : Provider) : IO (Option String) := p.lastError.get
 
 def Provider.stop (p : Provider) : IO Unit := p.stopped.set true
 
-/-- Starts fetching from `source` at once, and again before each expiry. -/
-def start (source : Imds.Source) (config : Refresh.Config := {}) (client : Client.Config := {}) :
-    Async Provider := do
+/-- Re-read a container authorization token file before each refresh so rotated tokens (EKS Pod
+Identity) take effect without restarting the process. -/
+def refreshSource (source : Imds.Source) (tokenFile : Option String) : IO (Except String Imds.Source) := do
+  match source with
+  | .instance .. => return .ok source
+  | .container endpoint _ =>
+    match tokenFile with
+    | none => return .ok source
+    | some path =>
+      match ← (IO.FS.readFile path).toBaseIO with
+      | .ok contents =>
+        let tok := contents.trimAscii.toString
+        return .ok (.container endpoint (if tok.isEmpty then none else some ⟨tok⟩))
+      | .error _ => return .error "cannot read authorization token file"
+
+/-- Starts fetching from `source` at once, and again before each expiry. When `tokenFile` is
+given for a container source, the file is re-read on every fetch. -/
+def start (source : Imds.Source) (config : Refresh.Config := {}) (client : Client.Config := {})
+    (tokenFile : Option String := none) : Async Provider := do
   let p : Provider := { config, state := ← IO.mkRef {}, lastError := ← IO.mkRef none,
                         stopped := ← IO.mkRef false }
   background do
@@ -82,7 +98,9 @@ def start (source : Imds.Source) (config : Refresh.Config := {}) (client : Clien
         let (s', call) := Refresh.step config s (.tick now)
         (call, s')
       if let some call := call then
-        let result ← fetch source call.deadline_ms client
+        let result ← match ← refreshSource source tokenFile with
+          | .ok src => fetch src call.deadline_ms client
+          | .error e => pure (.error e)
         p.lastError.set (match result with | .ok _ => none | .error e => some e)
         let jitter ← IO.rand 0 config.jitter_ms
         let reply : Rpc.Reply _ := match result with
@@ -103,14 +121,20 @@ def chainVariables : List String :=
    "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"]
 
 /-- Where this process's credentials come from (`Imds.chain`), from its environment and the
-token file `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` names, read once; it throws when that file
-cannot be read. AWS's SDKs fail too, on the fetch that reads it. -/
-def origin : IO Imds.Origin := do
+token file `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE` names; it throws when that file cannot be
+read. AWS's SDKs fail too, on the fetch that reads it. -/
+def originWithTokenFile : IO (Imds.Origin × Option String) := do
   let vars ← Environment.vars chainVariables
+  let tokenFilePath :=
+    if (vars.get "AWS_CONTAINER_AUTHORIZATION_TOKEN").isSome then none
+    else vars.get "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
   let tokenFile ← match vars.get "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE" with
     | some path => some <$> IO.FS.readFile path
     | none => pure none
-  return Imds.chain vars tokenFile
+  return (Imds.chain vars tokenFile, tokenFilePath)
+
+def origin : IO Imds.Origin := do
+  return (← originWithTokenFile).1
 
 /-- What a process signs with, found as `origin` says. -/
 inductive Found where
@@ -123,12 +147,13 @@ def Found.source : Found → SigV4.Source
 
 /-- The process's credentials, as AWS's SDKs find them: keys in the environment, else a
 provider started on a container's endpoint or the instance's metadata service, which fetches
-them at once and again before they expire. `none` when there are no keys and the metadata
-service is turned off. It throws when the token file named cannot be read (`origin`). -/
+them at once and again before they expire (re-reading `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`
+on each refresh). `none` when there are no keys and the metadata service is turned off. It throws
+when the token file named cannot be read (`origin`). -/
 def find (config : Refresh.Config := {}) (client : Client.Config := {}) : Async (Option Found) := do
-  match ← origin with
-  | .keys creds => return some (.keys creds)
-  | .role source => return some (.role (← start source config client))
-  | .none => return none
+  match ← originWithTokenFile with
+  | (.keys creds, _) => return some (.keys creds)
+  | (.role source, tokenFile) => return some (.role (← start source config client tokenFile))
+  | (.none, _) => return none
 
 end Lanes.S3.Credentials

@@ -56,8 +56,12 @@ def after (stop : List Char) : List Char → Option (List Char)
 def skipAttributes (quote : Option Char) : List Char → Option (Bool × List Char)
   | [] => none
   | c :: rest =>
-    match quote with
-    | some q => if c == q then skipAttributes none rest else skipAttributes (some q) rest
+    if !xmlChar c.toNat then none
+    else match quote with
+    | some q =>
+      if c == '<' then none
+      else if c == q then skipAttributes none rest
+      else skipAttributes (some q) rest
     | none =>
       if c == '"' || c == '\'' then skipAttributes (some c) rest
       else if c == '>' then some (false, rest)
@@ -122,12 +126,16 @@ def tokens : (fuel : Nat) → List Char → List Token → Option (List Token)
   | _, [], acc => some acc.reverse
   | fuel + 1, '<' :: '?' :: rest, acc => do
     unless rest.head?.any nameStart do none
-    tokens fuel (← after ['?', '>'] rest) acc
+    let tail ← after ['?', '>'] rest
+    let body := rest.take (rest.length - tail.length - 2)
+    unless body.all (fun c => xmlChar c.toNat) do none
+    tokens fuel tail acc
   | fuel + 1, '<' :: '!' :: '-' :: '-' :: rest, acc => do
     let tail ← after ['-', '-', '>'] rest
     -- A comment holds no `--`, and does not end in `-` (§2.5).
     let body := rest.take (rest.length - tail.length - 3)
-    if body.getLast? == some '-' || (body.zip body.tail).any (· == ('-', '-')) then none
+    if body.getLast? == some '-' || (body.zip body.tail).any (· == ('-', '-'))
+        || !body.all (fun c => xmlChar c.toNat) then none
     tokens fuel tail acc
   | _, '<' :: '!' :: _, _ => none
   | fuel + 1, '<' :: '/' :: rest, acc =>

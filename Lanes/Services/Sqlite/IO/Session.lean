@@ -45,7 +45,8 @@ def Session.prepare (s : Session) (sql : String) : IO Prepared := do
   return prepared
 
 def Session.exec (s : Session) (r : Request) : IO Answer := do
-  match ← s.prepare r.sql with
+  let prepared ← if r.prepare then s.prepare r.sql else s.conn.prepare r.sql
+  match prepared with
   | .ok stmt => stmt.run r.params s.rows_max s.bytes_max
   | .error message code => return .error message code
 

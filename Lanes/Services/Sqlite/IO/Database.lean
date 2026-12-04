@@ -190,9 +190,10 @@ def held (db : Database) (n : Nat) : BaseIO (Option Nat) :=
 
 /-- The first of `n` ids, of the block `Store.take` gave, the rest of it held; `none` if no block
 was taken. -/
-def taken (db : Database) (n : Nat) : Result Nat → BaseIO (Option Nat)
+def taken (db : Database) (n : Nat) (fresh : Bool := false) : Result Nat → BaseIO (Option Nat)
   | .committed first => do
-    db.supply.modify (·.refill 1 first db.cfg.block n)
+    let used := if fresh then max 1 n else n
+    db.supply.modify (·.refill 1 first db.cfg.block used)
     return some first
   | .failed _ | .unknown => return none
 
@@ -200,7 +201,7 @@ def taken (db : Database) (n : Nat) : Result Nat → BaseIO (Option Nat)
 def draw (db : Database) (n : Nat) (fresh : Bool := false) : Async (Option Nat) := do
   if !fresh then
     if let some first ← db.held n then return some first
-  db.taken n (← db.attempts false (Store.take db.cfg.block))
+  db.taken n fresh (← db.attempts false (Store.take db.cfg.block))
 
 /-- A call's context at `now_ms`, of its first id and 8 random bytes; `none` if they could not be
 read. -/
@@ -263,14 +264,22 @@ def prepareTables (db : Database) (s : Session) (schema : Schema) : IO (List Str
   unless errors.isEmpty do discard <| s.exec .rollback
   return errors
 
-/-- How the tables `schema` declares differ from the file's. -/
+/-- How the tables and indexes `schema` declares differ from the file's. -/
 def checkTables (s : Session) (schema : Schema) : IO (List String) := do
   match ← s.exec (.statement { sql := Store.catalogQuery }) with
   | .rows rows =>
     match Store.readCatalog rows with
     | some held =>
       match ← s.exec (.statement { sql := Store.collationsQuery }) with
-      | .rows colls => return Store.tablesDiff schema held ++ Store.collationsDiff schema colls
+      | .rows colls =>
+        match ← s.exec (.statement { sql := Store.indexesQuery }) with
+        | .rows idxRows =>
+          match Store.readIndexes idxRows with
+          | some idxs =>
+            return Store.tablesDiff schema held ++ Store.collationsDiff schema colls
+              ++ Store.indexesDiff schema idxs
+          | none => return ["the catalog's indexes: an answer not of its shape"]
+        | .error message _ => return [s!"the catalog's indexes: {message}"]
       | .error message _ => return [s!"the catalog's collations: {message}"]
     | none => return ["the catalog: an answer not of its shape"]
   | .error message _ => return [s!"the catalog: {message}"]
@@ -279,6 +288,8 @@ def tooManyIds {Q A : Type} (db : Database) (p : Program Q A) : String :=
   s!"a call takes {p.handler.ids} ids, more than a block of the store gives: {db.cfg.block}"
 
 def start (db : Database) {Q A : Type} (p : Program Q A) : Async (Except (List String) (Calls p)) := do
+  unless p.liveTables.isEmpty do
+    return .error ["sqlite does not support live tables"]
   unless p.handler.ids ≤ db.cfg.block do return .error [db.tooManyIds p]
   let prepared ← db.onConnection fun s => do
     let errors ← db.prepareTables s p.schema
@@ -347,7 +358,7 @@ def draw (core : Core A) (n : Nat) (fresh : Bool) (done : Option Nat → BaseIO 
   if !fresh then
     if let some first ← core.db.held n then return ← done (some first)
   core.attempts false (Store.take core.db.cfg.block) (fun _ => pure ())
-    (fun r => do done (← core.db.taken n r)) core.db.cfg.attempts_max 0
+    (fun r => do done (← core.db.taken n fresh r)) core.db.cfg.attempts_max 0
 
 def call {Q : Type} (core : Core A) (p : Program Q A) (c : Call Q) : BaseIO Unit := do
   core.count p.kind c.request (·.called)
@@ -383,7 +394,9 @@ def backend {Q A : Type} (db : Database) (p : Program Q A) : Http.Cores.Backend 
     stop := core.retries.set #[] }
 
 def loops {Q A : Type} (db : Database) (p : Program Q A) : Except String (Http.Loops p) :=
-  if p.handler.ids ≤ db.cfg.block then .ok { backend := db.backend p } else .error (db.tooManyIds p)
+  if !p.liveTables.isEmpty then .error "sqlite does not support live tables"
+  else if p.handler.ids ≤ db.cfg.block then .ok { backend := db.backend p }
+  else .error (db.tooManyIds p)
 
 /-- Close the database's free connection channel so idle handles are released and waiting callers stop. -/
 def close (db : Database) : IO Unit :=

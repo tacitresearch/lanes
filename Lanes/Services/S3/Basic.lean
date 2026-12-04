@@ -5,6 +5,7 @@ Released under Apache 2.0 license as described in the file LICENSE.
 module
 
 public import Lanes.Web.Http.SigV4
+public import Lanes.Lib.Encoding.Base64
 public import Lanes.Services.S3.Xml
 public import Lanes.Web.IO.Client
 public import Lanes.Outside.ObjectStore
@@ -194,11 +195,18 @@ def Bucket.path (b : Bucket) (segments : List String) : List String :=
 
 def Bucket.scope (b : Bucket) : Scope := ⟨b.region, "s3"⟩
 
-/-- The call for `op` on `b`, signed with `creds` at `t`. -/
+/-- The call for `op` on `b`, signed with `creds` at `t`. Reuses a part's precomputed SHA-256
+digest when present so multipart uploads do not hash each part twice. -/
 def call (b : Bucket) (creds : Credentials) (t : Civil.DateTime) (op : Op)
     (payload : Payload := .signed) : Client.Call :=
   let hash := match payload with
-    | .signed => payloadHash op.body
+    | .signed =>
+      match op with
+      | .uploadPart _ _ _ _ (some b64) =>
+        match Base64.decode .std b64 with
+        | some raw => if raw.size == 32 then Bytes.hex raw else payloadHash op.body
+        | none => payloadHash op.body
+      | _ => payloadHash op.body
     | .unsigned => unsignedPayload
   let request : Request :=
     { method := op.method, path := b.path op.segments, query := op.query
@@ -318,8 +326,8 @@ def completed (body : ByteArray) : Answer :=
   | none => .unreadable
 
 def info (r : Response) (size : Nat) : Info :=
-  { size, etag := r.headers.lookup "etag", contentType := r.headers.lookup "content-type",
-    lastModified := r.headers.lookup "last-modified", checksum := r.headers.lookup "x-amz-checksum-sha256" }
+  { size, etag := r.header? "etag", contentType := r.header? "content-type",
+    lastModified := r.header? "last-modified", checksum := r.header? "x-amz-checksum-sha256" }
 
 def refusal (r : Response) : Answer := .refused r.status (errorCode r.body)
 
@@ -327,13 +335,13 @@ def refusal (r : Response) : Answer := .refused r.status (errorCode r.body)
 def interpret (op : Op) (r : Response) : Answer :=
   let ok := r.status == 200
   match op with
-  | .put .. | .uploadPart .. => if ok then .stored (r.headers.lookup "etag") else refusal r
+  | .put .. | .uploadPart .. => if ok then .stored (r.header? "etag") else refusal r
   | .get .. =>
     if ok || r.status == 206 then .object (info r r.body.size) r.body
     else if r.status == 404 && errorCode r.body ∈ ["NoSuchKey", ""] then .missing
     else refusal r
   | .head .. =>
-    if ok then match (r.headers.lookup "content-length").bind decimal? with
+    if ok then match (r.header? "content-length").bind decimal? with
       | some size => .found (info r size)
       | none => .unreadable
     else if r.status == 404 then .missing
@@ -359,9 +367,9 @@ def interpret (op : Op) (r : Response) : Answer :=
 /-! ## As the model of an object store -/
 
 /-- The request `op` is in `Lanes.Outside.ObjectStore`'s model, for the operations it has: a
-ranged get and a listing are not in it. -/
+conditional put, ranged get, and listing are not in it. -/
 def Op.modelled : Op → Option (ObjectStore.Request String ByteArray)
-  | .put key body .. => some (.put key.val body)
+  | .put key body _ false => some (.put key.val body)
   | .get key none => some (.get key.val)
   | .head key false => some (.head key.val)
   | .delete key => some (.delete key.val)

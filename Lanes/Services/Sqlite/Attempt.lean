@@ -43,6 +43,10 @@ def Request.params : Request → Array Value
   | .statement s => s.params
   | _ => #[]
 
+def Request.prepare : Request → Bool
+  | .statement s => s.prepare
+  | .begin _ | .commit | .rollback => true
+
 /-- What an attempt waits for. -/
 inductive Stage (A : Type) where
   /-- The answer to `BEGIN`, before the statement of `o`, which `k` takes. -/

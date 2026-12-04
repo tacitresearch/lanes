@@ -243,7 +243,7 @@ def transient : Answer → Bool
 
 def uploaded (f : Flow) (id : String) (done : List (PartNumber × String)) : Flow :=
   if done.length < f.plan.count then f.moveTo (.uploading id done)
-  else match Manifest.of? done with
+  else match Manifest.of? done.reverse with
     | some m => f.moveTo (.completing id m)
     | none => f.moveTo (.aborting id "the parts are out of order" none)
 
@@ -259,7 +259,7 @@ def onCreate (f : Flow) : Option Answer → Flow
 def onPart (f : Flow) (id : String) (done : List (PartNumber × String)) : Option Answer → Flow
   | some (.stored (some etag)) =>
     match PartNumber.of? (done.length + 1) with
-    | some n => f.uploaded id (done ++ [(n, etag)])
+    | some n => f.uploaded id ((n, etag) :: done)
     | none => f.moveTo (.aborting id "too many parts" none)
   | some (.refused status code) =>
     if transient (.refused status code) then f.retry (.aborting id "a part could not be uploaded" none)

@@ -154,6 +154,49 @@ def collationsDiff (schema : Schema) (rows : Array (Array Value)) : List String 
       else none
     | _ => none).eraseDups
 
+/-- Secondary and unique indexes of every table in the catalog (excluding the primary key). -/
+def indexesQuery : String :=
+  "SELECT m.name, l.name, l.\"unique\", x.seqno, x.name FROM sqlite_schema AS m JOIN pragma_index_list(m.name) AS l JOIN pragma_index_info(l.name) AS x WHERE m.type = 'table' AND l.origin != 'pk' AND x.name IS NOT NULL ORDER BY m.name, l.name, x.seqno"
+
+/-- One non-primary index read from SQLite's catalog. -/
+structure HeldIndex where
+  table : String
+  name : String
+  unique : Bool
+  columns : List String
+  deriving DecidableEq, Repr
+
+/-- Group catalog index column rows into one `HeldIndex` per `(table, index)`. -/
+def readIndexes (rows : Array (Array Value)) : Option (List HeldIndex) := do
+  let entries ← rows.toList.mapM fun row => match row.toList with
+    | [.text table, .text name, .int uniq, .int _, .text col] =>
+      some (table, name, uniq != 0, col)
+    | _ => none
+  let rec group (acc : List HeldIndex) : List (String × String × Bool × String) → List HeldIndex
+    | [] => acc.reverse
+    | (table, name, unique, col) :: rest =>
+      match acc with
+      | cur :: more =>
+        if cur.table == table && cur.name == name then
+          group ({ cur with columns := cur.columns ++ [col] } :: more) rest
+        else
+          group ({ table, name, unique, columns := [col] } :: acc) rest
+      | [] => group [{ table, name, unique, columns := [col] }] rest
+  return group [] entries
+
+/-- How the secondary and unique indexes `schema` declares differ from those the catalog holds. -/
+def indexesDiff (schema : Schema) (held : List HeldIndex) : List String :=
+  schema.flatMap fun t =>
+    let ours := held.filter (·.table == t.name)
+    t.indexes.filterMap fun i =>
+      let wantCols := i.columns.map fun n => (t.columns[n]?.map (·.name)).getD ""
+      let matched := ours.any fun h =>
+        h.columns == wantCols && (!i.unique || h.unique)
+      if matched then none
+      else
+        let kind := if i.unique then "unique index" else "index"
+        some s!"{kind} missing: {t.name}.{i.name} ({", ".intercalate wantCols})"
+
 /-- What a connection to a file is set to before its first call, and the answer each must give:
 write-ahead logging, so that a reader waits for no writer, and every commit on the disk before
 it is answered (`synchronous` 2, `FULL`). -/
