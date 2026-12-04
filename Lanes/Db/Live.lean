@@ -4,7 +4,6 @@ Released under Apache 2.0 license as described in the file LICENSE.
 -/
 module
 
-public import Lanes.Core.Service
 public import Std.Data.HashMap
 public import Std.Data.HashSet
 
@@ -161,10 +160,6 @@ def step [Hashable C] (s : State C Q K V W R) : In C Q K V W R → State C Q K V
   | .lost v => ({ s with lost := true, heardSince := some v }, [])
   | .tick => tick s
   | .recheck => ({ s with watches := recheck cfg s.watches }, [])
-
-def service [Hashable C] : Service (In C Q K V W R) (Out C Q) (State C Q K V W R) where
-  init := {}
-  step := step cfg fp
 
 /-- Whether a client takes a response of version `v` for a query whose last taken had version
 `had`: never one older than what it shows. -/

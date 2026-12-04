@@ -497,9 +497,11 @@ def claimed_files():
     module_of = {}
     for gate in sorted(pathlib.Path("Tests/Axioms").glob("*.lean")):
         module = None
-        for text in gate.read_text().splitlines():
+        for lineno, text in enumerate(gate.read_text().splitlines(), 1):
             if m := re.match(r"-- ([A-Z][\w.]*)$", text):
                 module = m.group(1)
+            elif re.match(r"-- Lanes\.", text):
+                raise ValueError(f"{gate}:{lineno}: malformed module header: {text!r}")
             elif m := re.match(r"#guard_msgs in #print axioms (\S+)", text):
                 module_of[m.group(1)] = module
     trusted = pathlib.Path("TRUSTED.md").read_text()
@@ -717,9 +719,9 @@ def collect_generated(args):
 
 WORDS = {
     "failed": "killed  ", "nobuild": "killed  ", "crashed": "CRASHED ", "hung": "HUNG    ",
-    "passed": "SURVIVED", "stale": "STALE   ", "missing": "MISSING ",
+    "passed": "SURVIVED", "stale": "STALE   ", "missing": "MISSING ", "error": "ERROR   ",
 }
-FAILING = ("passed", "hung", "stale", "missing")
+FAILING = ("passed", "hung", "crashed", "error", "stale", "missing")
 GENERATED_WORDS = dict(WORDS, proved="proved  ", nobuild="killed  ", invalid="invalid ",
                        error="ERROR   ")
 
@@ -774,8 +776,14 @@ def mutated(file, text):
 
 def verdict(check):
     """How the check ends on the code as it now is, and a word about it."""
-    code, out = sh(check["build"], check["cwd"])
+    code, out = sh(check["build"], check["cwd"], check.get("build_limit_s", 1800))
+    if code is None:
+        return "error", f"the build had not ended after {check.get('build_limit_s', 1800)} s"
     if code != 0:
+        if code < 0 or code > 128:
+            return "error", f"the build was stopped by a signal (code {code})"
+        if infra := INFRASTRUCTURE.search(out):
+            return "error", f"the build failed on the machine ({infra.group(0)})"
         errors = [line.strip() for line in out.splitlines() if "error:" in line]
         return "nobuild", f"does not build ({errors[0] if errors else 'no error reported'})"
     code, out = sh(check["run"], check["cwd"], check["limit_s"])
@@ -805,9 +813,10 @@ def summary(counts, not_run):
     def n(how):
         return counts.get(how, 0)
     missing = f", {n('missing')} missing" if n("missing") else ""
+    errors = f", {n('error')} errors of the run" if n("error") else ""
     return (f"{n('failed')} killed by a test that fails, {n('nobuild')} do not build, "
             f"{n('hung')} only hang, {n('crashed')} only crash, {n('passed')} survived, "
-            f"{n('stale')} stale{missing}; {not_run} not run")
+            f"{n('stale')} stale{missing}{errors}; {not_run} not run")
 
 
 def shard(arg):

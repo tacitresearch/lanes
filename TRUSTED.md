@@ -46,10 +46,11 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 - **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  for `Http.Cores.serveRelay` an application whose logic is a handler, for `Http.App.websocket`
-  and `Http.App.websocketStore` WebSocket connections and `Http.Hub`, and for `Http.App.respond` a
-  pure request handler. The C binds
-  non-blocking TCP sockets, their readiness (epoll, or kqueue) and a pipe. The Lean does what
+  for `Http.Cores.serveRelay` an application whose logic is a `Bridge` handler, and for
+  `Http.Cores.serveDispatch` (`Http.App.router`, `Http.App.websocket`, `Http.App.routerWebsocket`,
+  and `Http.App.respond`) typed routers, WebSocket connections with `Http.Hub`, and pure request
+  handlers. The C binds
+  non-blocking TCP sockets, their readiness (epoll, kqueue, or WSAPoll) and a wake pipe. The Lean does what
   `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
   `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
   `Direct.replied`, `Ops.front`, `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions
@@ -63,7 +64,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     byte waits for a report that will not come.
   - *One thread.* Every reference a core makes is used by its thread alone. The cores share
     `Cores.Shared` and the parts of `Ops`, which a core reads and writes at its ticks and for
-    its operators, and what `Cores.serveRelay` was given.
+    its operators, and what `Cores.serveRelay` or `Cores.serveDispatch` was given.
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
     `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
     writes a core's count, `offered` before the pipe has the connection and what `settle`
@@ -73,9 +74,9 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
-  - *Prepare.* `Bridge.prepare` is applied to every request before it has an id or reaches
-    what stands behind the gate, a read included, so what it removes (a password, a cookie)
-    never enters the system.
+  - *Prepare.* `Bridge.prepare` (or `Cores.Dispatch.prepare`) is applied to every request before
+    it has an id or reaches what stands behind the gate, a read included, so what it removes (a
+    password, a cookie) never enters the system.
   - *Pulls answered on the core.* A pull of a request that streams that `ServerConfig.pulled`
     answers is answered so on the core's thread, as the system's answer to it would be, and does
     not enter the gate. The function runs on the core's thread, so it must not wait: the
@@ -93,9 +94,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     core's `landed`, gives back its place, then wakes the core through the pipe. `offloadThreads`
     of 0 starts as many threads as cores. A call's deadline is
     the moment it starts and `requestTimeout_ms`. The pipe is closed by the last of the core, the
-    jobs and the server to let it go, and the server lets go once every core has ended, since
-    every core's actors may wake every other core: no write reaches a closed or reused
-    descriptor. The core starts,
+    jobs and the server to let it go, and the server lets go once every core has ended, so no
+    write reaches a closed or reused descriptor. The core starts,
     finishes, drops at the stop and expires each call as `Offload`'s functions decide, tells
     each waiter once on its own thread, and takes every result at each turn. The queue is
     closed once every core has ended; the stop does not wait for work that runs.
@@ -137,9 +137,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     and its ends of the pipes. A core that sees the server stop, at its next tick, answers
     every request in flight `503`, tells every connection, and closes each connection it
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
-  - *Start.* `Cores.serveRelay` listens once every core has started, and throws what a core that
-    could not start threw, after the cores that did have ended. A system's actors boot before
-    the cores start, so readiness waits for no recovery.
+  - *Start.* `Cores.serveRelay` and `Cores.serveDispatch` listen once every core has started,
+    and throw what a core that could not start threw, after the cores that did have ended.
 - **Not tested:** a client that does not take what is written (`write_ms`), the wait of
   `linger_ms`, a socket still readable after 16 reads in a turn, an answer for an earlier use
   of a socket's number, a process with no file left for a connection, and

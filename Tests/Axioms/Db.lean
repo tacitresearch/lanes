@@ -458,7 +458,7 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.Worker.two_workers_mutex' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Worker.two_workers_mutex
 
--- Lanes.Db.ReadOnlySound & Wp (Phase 4b)
+-- Lanes.Db.ReadOnlySound
 /-- info: 'Lanes.Db.Query.txn_count' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Db.Query.txn_count
 
@@ -471,6 +471,7 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.QueryOf.txn_scanCols' does not depend on any axioms -/
 #guard_msgs in #print axioms Lanes.Db.QueryOf.txn_scanCols
 
+-- Lanes.Db.Wp
 /-- info: 'Lanes.Db.Txn.wp_getForUpdate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Txn.wp_getForUpdate
 
@@ -490,13 +491,14 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Json.normalize_mkObj_of_normalized' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Json.normalize_mkObj_of_normalized
 
--- Lanes.Db.Sound, Wp, OnceSound, JobsSound, SequencedSound, Auth.RowsSound (Phase 4c)
+-- Lanes.Db.Sound
 /-- info: 'Lanes.Db.Txn.All.others_table' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Txn.All.others_table
 
 /-- info: 'Lanes.Db.TableOf.every_of_all' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableOf.every_of_all
 
+-- Lanes.Db.Wp
 /-- info: 'Lanes.Db.Txn.wp_mapM_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Txn.wp_mapM_inv
 
@@ -506,22 +508,26 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.TableOf.wp_scanCol' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.TableOf.wp_scanCol
 
+-- Lanes.Db.OnceSound
 /-- info: 'Lanes.Db.Keys.wp_once' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Keys.wp_once
 
+-- Lanes.Db.JobsSound
 /-- info: 'Lanes.Db.Jobs.Queue.wp_enqueue_fixed' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Jobs.Queue.wp_enqueue_fixed
 
+-- Lanes.Db.SequencedSound
 /-- info: 'Lanes.Db.Sequenced.wp_sequence_other_table' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Sequenced.wp_sequence_other_table
 
+-- Lanes.Web.Auth.RowsSound
 /-- info: 'Lanes.Auth.Rows.Failures.wp_other_table' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Failures.wp_other_table
 
 /-- info: 'Lanes.Auth.Rows.Sessions.wp_accepts_other_table' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.Rows.Sessions.wp_accepts_other_table
 
--- Lanes.Db.LiveSound (Phase 6a)
+-- Lanes.Db.LiveSound
 /-- info: 'Lanes.Db.Live.tell_notifies' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Live.tell_notifies
 
@@ -531,7 +537,7 @@ import Lanes.Web.JobsJson
 /-- info: 'Lanes.Db.Live.recheck_notifies_within_interval' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Live.recheck_notifies_within_interval
 
--- Lanes.Db.SequencedSound (Phase 6a)
+-- Lanes.Db.SequencedSound
 /-- info: 'Lanes.Db.Sequenced.contiguous_empty' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Db.Sequenced.contiguous_empty
 

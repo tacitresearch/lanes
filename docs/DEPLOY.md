@@ -7,14 +7,15 @@ What `lanes new` writes (`examples/counter`) follows it; so does `examples/rooke
 
 ## The rule for several instances
 
-An actor's state is a cache of its process. A restart puts every actor back at its initial
-state, and another instance has actors of its own.
+Process memory is a cache. A restart wipes in-memory state, and another instance has memory of
+its own.
 So anything that must outlive the process, or that the instances must agree on, lives in the
 database: a count, a session, a failed log-in, an idempotency key, a job, an effect still to
 perform. Each request does what it does to it in one pure transaction, which the store runs at
 `SERIALIZABLE`, so requests served by different instances
-at once still take effect in some serial order. What an actor may keep is what is safe to lose
-and to differ between instances: a cache, a connection, a request in progress.
+at once still take effect in some serial order. What a process may keep in memory is what is safe
+to lose and to differ between instances: a cache, a connection, a live watch, a request in
+progress.
 
 Each instance may run a worker of the same jobs table (`Lanes/Db/Worker.lean`). A job is leased
 to one worker at a time (`Queue.claim_stale`), and each worker claims a part of the jobs due
@@ -32,7 +33,7 @@ run's number at a later one.
 
 ## Live features reach every instance through the store
 
-What a page on another instance must see goes through the database, never from actor to actor.
+What a page on another instance must see goes through the database, never from instance to instance.
 
 - **Live routes.** A page that shows a query stays current on a live route (`docs/LIVE.md`).
   Each write to a table a live query may read announces its changes, which every instance hears

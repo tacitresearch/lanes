@@ -6,56 +6,60 @@ claims and its limits are in `docs/CLAIMS.md`, the rules in `AGENTS.md`, and wha
 
 ## The model, and how a request goes through it
 
-All logic is pure step functions. The semantics is one executable function over them,
-`SysState.step`. The code that runs, the checker that explores and the proofs are all about that
-function. IO happens only in a few small shells, each of which performs what a pure function
-decides.
+All logic is pure functions. Application state transitions are pure `SERIALIZABLE` transactions
+(`Db.Txn` / `Db.Query`) over typed tables; protocol and worker state machines are pure step
+functions (`SysState.step`) explored by the model checker and proved in Lean. IO happens only in
+small shells, each of which performs what a pure function decides.
 
-A step decides and never acts. It takes some state and an input, and gives the new state and
-its effects as data. Waiting is two steps joined by a message, so a step sees no interference
-while it runs, and what may change between two steps is all there is to reason about.
+A step or transaction decides and never acts. A transaction takes a context and a request and
+produces typed database operations; a protocol step takes state and an input and produces the next
+state and effects as data. Waiting is two steps joined by a message or a database row, so a step
+sees no interference while it runs.
 
-State has one owner, and a step is atomic for its owner. An actor and a connection take their
-steps in turn. The store takes many at once and runs again one that conflicts, with the same
-result as if each had waited its turn. An invariant that mentions the state of two owners can be
-broken between their steps, so what an invariant mentions has one owner.
+State has one owner, and a step is atomic for its owner. A connection takes its steps in turn on
+its core's loop. The store takes many transactions at once and retries one that conflicts, with
+the same result as if each had waited its turn. An invariant that mentions the state of two
+owners can be broken between their steps, so what an invariant mentions has one owner.
 
-- The database owns what is durable, shared between instances or bound by an invariant. Its
+- The database owns what is durable, shared between instances, or bound by an invariant. Its
   step is a transaction. `SERIALIZABLE` makes transactions that run at once equivalent to some
   order of them one at a time, so the database is one owner with a large step, without running
   one step at a time.
-- An actor owns state that lives with the process. Its step is a message.
 - A connection owns one socket's protocol state. Its step is an I/O event.
+- A pure transition machine (`Lanes/Core/`) models workers, protocols, and external services for
+  model checking and proofs.
 
-An application is a process that keeps nothing it cannot lose.
+An application is a stateless process that keeps nothing it cannot lose.
 
-- Its actors are volatile: a restart puts every one back at its initial state.
+- Process memory is volatile: a restart wipes in-memory caches, connections, and live watches.
 - What must outlive the process lives in services outside, each with a model in Lanes: PostgreSQL
-  through the typed store, S3 for objects, email and payments.
+  or SQLite through the typed store, S3 for objects, Redis, and payment/email services via outbox
+  jobs.
 
-A request to a web application whose logic is a handler takes this path where loops serve it,
-as in what `lanes new` writes (`examples/counter`) and `examples/rookery`, with its `arrive` and
-its stream, on PostgreSQL. Where the store's driver does not serve it on a loop, its calls run
-on the loops' offload threads, as the last paragraph here says:
+A request to a web application takes this path on loops, as in what `lanes new` writes
+(`examples/counter`) and `examples/rookery`, with its `arrive` and its stream, on PostgreSQL.
+Where the store's driver does not serve it on a loop, its calls run on the loops' offload
+threads, as the last paragraph here says:
 
 1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
-   (`Http.Cores.serveRelay`). One thread accepts, and gives each connection to the core that holds
-   the fewest (`Http.Acceptor`).
-2. The bridge takes out what must not enter the system and parses the rest into an input
-   (`Bridge.prepare`, `Bridge.decode`).
+   (`Http.Cores.serveDispatch` for `Http.Router`, or `Http.Cores.serveRelay` for `Bridge`). One
+   thread accepts, and gives each connection to the core that holds the fewest (`Http.Acceptor`).
+2. The router or bridge parses the request, enforces body size, authentication, and CSRF rules
+   (`Http.Router.decide`, `Bridge.prepare`, `Bridge.decode`), and strips secrets before anything
+   enters the system.
 3. The gate admits it, or answers `503` (`Gate.admit`).
-4. The core starts the store's call for it, under the request's id (`Direct.admitted`). No
-   actor is stepped and no task is started: such an application runs no runtime.
+4. The core starts the store's call for it, under the request's id (`Direct.admitted`).
 5. The store makes the call's context: the time, a seed, and as many fresh ids as the handler
    declares, taken from a block of a sequence (`Handler.Ctx`, `Ids.Supply`).
 6. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`, on a connection
-   of that core (`Postgres.Typed.Driver.backend`, each attempt a `Postgres.Stage`). The handler is a pure function from the context and the
-   request to one transaction (`Handler`, `Txn`). A request that only reads is a query
-   (`Query`), whose type has no write, and the store runs the requests its `queries` names
-   read only.
-7. The core gives the gate the answer, which the bridge renders (`Direct.replied`). A call that failed did nothing, and one whose result is unknown may have
-   committed: the bridge answers the two apart. If the request's deadline passed first, the gate
-   has answered `504`, and it drops the store's answer.
+   of that core (`Postgres.Typed.Driver.backend`, each attempt a `Postgres.Stage`). The handler is
+   a pure function from the context and the request to one transaction (`Handler`, `Txn`). A
+   request that only reads is a query (`Query`), whose type has no write, and the store runs the
+   requests its `queries` names read only.
+7. The core gives the gate the answer, which the router or bridge renders (`Direct.replied`). A
+   call that failed did nothing, and one whose result is unknown may have committed: the router or
+   bridge answers the two apart. If the request's deadline passed first, the gate has answered
+   `504`, and it drops the store's answer.
 
 The store tries a transaction again on a conflict, at the same context. The transaction is all
 the request does, so trying it again repeats nothing.
@@ -68,24 +72,26 @@ reply, or with `504` when its deadline passes first (`Http.Direct.World.Run.pend
 a share of the pool and connections of its own, and nothing a request touches leaves its thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
-`Http.App`: `App.store` (a program over a store, started with `Http.start` or `Http.startHot`),
-`App.websocket` / `App.websocketStore` (WebSockets and `Http.Hub`), `App.backend` / `App.hotBackend`
-(a custom driver), or `App.respond` (a pure handler). `ServerConfig` holds the server options,
-`arrive` among them. `serve` says on standard error where it serves (`Ops.startNotice`).
+`Http.App`: `App.router` (a typed `Http.Router` over a store), `App.routerWebsocket` (a typed
+router paired with a WebSocket `Http.Hub`), `App.store` (a `Bridge` program over a store, started
+with `Http.start` or `Http.startHot`), `App.websocket` (WebSockets and `Http.Hub`), `App.backend`
+/ `App.hotBackend` (a custom driver), or `App.respond` (a pure handler). `ServerConfig` holds the
+server options, `arrive` among them. `serve` says on standard error where it serves
+(`Ops.startNotice`).
 
 A handler's application whose store no loop drives, a store that is a function or PostgreSQL with
 several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops too: `Http.App.store`
-runs each call on an offload thread (`Http.Cores.offloaded`). (The earlier multi-core actor runtime
-is archived on branch `archive/actors-v0`.)
+and `Http.App.router` run each call on an offload thread (`Http.Cores.offloaded`). (The earlier
+multi-core actor runtime is archived on branch `archive/actors-v0`.)
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
 
 | Kind of thing | What it is | In Lanes |
 | --- | --- | --- |
-| Pure code | decides | an application's functions, handlers and steps |
+| Pure code | decides | an application's functions, handlers, routers and protocol steps |
 | Rows | what a transaction writes | jobs, sequenced rows, keys |
-| In-memory owners | live state of one process | actors, live watches |
-| Adapters | the IO at the edge | the HTTP server, the PostgreSQL client, `LISTEN/NOTIFY`, mail and payment clients |
+| In-memory owners | live state of one process | connections, live watches, WebSocket hubs |
+| Adapters | the IO at the edge | the HTTP server, the PostgreSQL/SQLite/Redis/S3 clients, `LISTEN/NOTIFY` |
 
 ```
 transaction ── writes, in its commit ──┬── a job ───────► jobs worker ──► outbound adapter
@@ -111,14 +117,14 @@ transaction ── writes, in its commit ──┬── a job ─────�
   with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`Calls.watch`), and announces
   each commit's changes to live tables (`Store.announcements`): in memory in process, on
   PostgreSQL as a row of a table each instance reads (`Lanes/Services/Postgres/Live.lean`).
-- `Http.App.store` serves a program's live routes beside its calls (`Lanes/Web/IO/Live.lean`,
-  `docs/LIVE.md`): a live query's response carries a signed token of what it read, and a stream
-  of events whose URL names the tokens tells the client which routes to fetch again.
+- `Http.App.router` and `Http.App.store` serve a program's live routes beside its calls
+  (`Lanes/Web/IO/Live.lean`, `docs/LIVE.md`): a live query's response carries a signed token of
+  what it read, and a stream of events whose URL names the tokens tells the client which routes to
+  fetch again.
 - A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
   (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
   rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told
   to start over. `Sequencer.start` runs the numbering (`Lanes/Web/IO/Sequencer.lean`).
-- An actor's effects need no commit and go to the adapters at once.
 
 Invariants are proved per transaction.
 

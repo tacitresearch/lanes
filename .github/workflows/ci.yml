@@ -92,6 +92,13 @@ jobs:
       # and `lake cache put`. There is none yet.
       - name: native/tls.c declares OpenSSL as its headers do
         run: python3 scripts/tls-declarations.py
+      - name: native/*.c compile cleanly with strict warnings and sanitizers
+        run: |
+          LEAN_INC="$(lean --print-prefix)/include"
+          for f in native/lanes.c native/tls.c native/verify.c native/loop.c native/aead.c native/sqlite.c; do
+            cc -c -O1 -g -fPIC -fsanitize=address,undefined -Wall -Wextra -Werror \
+              -I "$LEAN_INC" -I native/sqlite "$f" -o "$RUNNER_TEMP/$(basename "$f").o"
+          done
       - name: The tests of scripts/
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - if: steps.lean.outputs.warm != 'true'
