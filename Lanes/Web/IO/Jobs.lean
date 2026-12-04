@@ -93,7 +93,9 @@ def Worker.start (cfg : Worker.Config R) (_q : Jobs.Queue W) {app : Handler Q A}
         | .store _ => discard <| (calls.handler Worker.storePort input out).asTask
         | .run run lease deadline_ms work =>
           discard <| (show Async Unit from do
-            let answer ← try perform run deadline_ms work catch _ => pure none
+            let answer ← match ← observing (perform run deadline_ms work) with
+              | .ok a => pure a
+              | .error _ => pure none
             discard <| input (.ran run.job lease (match answer with
               | some r => .answer r
               | none => .unknown))).asTask

@@ -146,7 +146,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### Waiting for a stop signal
 
-`Lanes/Runtime/IO/Signal.lean`, 50 lines
+`Lanes/Runtime/IO/Signal.lean`, 52 lines
 
 - **Trusted:** `awaitStopSignal` returns at SIGTERM, SIGINT or the end of the action it was
   given. Then it stops both waiters, so a second signal ends the process.
@@ -175,8 +175,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The HTTP client adapter's handler
 
-`Lanes/Web/IO/Client.lean`, 278 lines\
-`Lanes/Web/IO/ClientPool.lean`, 366 lines
+`Lanes/Web/IO/Client.lean`, 287 lines\
+`Lanes/Web/IO/ClientPool.lean`, 379 lines
 
 - **Trusted:**
   - Over `https` an answer is ended only by the server's `close_notify`, never by the end of
@@ -359,7 +359,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The PostgreSQL client's IO
 
-`Lanes/Services/Postgres/IO/Client.lean`, 385 lines
+`Lanes/Services/Postgres/IO/Client.lean`, 397 lines
 
 - **Trusted:**
   - `Session.exec` starts the send and does not wait for it. A send that fails, or cannot
@@ -470,8 +470,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 
 ### The typed store's driver
 
-`Lanes/Services/Postgres/IO/Db.lean`, 344 lines\
-`Lanes/Services/Postgres/IO/Core.lean`, 688 lines\
+`Lanes/Services/Postgres/IO/Db.lean`, 347 lines\
+`Lanes/Services/Postgres/IO/Core.lean`, 695 lines\
 `Lanes/Services/Postgres/IO/Database.lean`, 151 lines\
 `Lanes/Services/Postgres/IO/Migration.lean`, 52 lines
 
@@ -560,7 +560,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### Serving with a store
 
-`Lanes/Web/IO/Store.lean`, 201 lines\
+`Lanes/Web/IO/Store.lean`, 203 lines\
 `Lanes/Web/IO/Router.lean`, 415 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
@@ -770,7 +770,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 
 ### The worker of a jobs table
 
-`Lanes/Web/IO/Jobs.lean`, 137 lines
+`Lanes/Web/IO/Jobs.lean`, 139 lines
 
 - **Trusted:**
   - An attempt's answer, or `unknown` when it throws or gives none, is handed back with the

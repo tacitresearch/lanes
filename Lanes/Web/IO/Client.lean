@@ -66,9 +66,11 @@ def Call.authority (call : Call) : String :=
 def Call.at (url : String) (request : Request) : Option Call := do
   let u ← Url.parse url
   let scheme ← match u.scheme with
-    | some "http" => some Scheme.http
-    | some "https" => some Scheme.https
-    | _ => none
+    | some s =>
+      if s == "http" then some Scheme.http
+      else if s == "https" then some Scheme.https
+      else none
+    | none => none
   let a ← u.authority
   unless a.userinfo.isNone && (u.path == "" || u.path == "/") && u.query.isNone
       && u.fragment.isNone do none
@@ -173,7 +175,8 @@ private def converseTls (socket : TCP.Socket.Client) (address : Std.Net.SocketAd
       let (reading, now) := read reader piece (← session.closed)
       reader := now
       if let .done answer := reading then
-        try session.shutdown; sendNow socket (← session.take) catch _ => pure ()
+        match ← (do session.shutdown; sendNow socket (← session.take)).toBaseIO with
+        | .ok () | .error _ => pure ()
         return answer
       if arrived.isNone then return none
     return none
@@ -191,7 +194,7 @@ def exchangeExplained (call : Call) (config : Config) : Async (Except String Res
   let read := Response.Reader.receive (!call.headOnly) config.maxResponseBytes
   let socket ← TCP.Socket.Client.mk
   let attempt : Async (Except String Response) := do
-    try
+    let res ← observing do
       let some address ← resolve call | return .error s!"no address for {call.host}"
       let answer ← match call.scheme with
         | .http => converse socket address request read
@@ -200,7 +203,9 @@ def exchangeExplained (call : Call) (config : Config) : Async (Except String Res
       return match answer with
         | none => .error "the connection ended without a whole answer"
         | some r => .ok r
-    catch e => pure (.error (toString e))
+    match res with
+    | .ok r => pure r
+    | .error e => pure (.error (toString e))
   try return (← Async.within config.timeout_ms attempt).getD (.error "no answer by the deadline")
   finally socket.close
 
@@ -239,7 +244,7 @@ def events (port : UInt16) (request : Request) (enough : List Sse.Event → Bool
       told := events.length
       if enough events then break
   try
-    let reading ← (Async.within timeout_ms (try read catch _ => pure ())).asTask
+    let reading ← (Async.within timeout_ms (discard (observing read))).asTask
     discard <| IO.ofExcept (← IO.wait reading)
   finally discard socket.close.toBaseIO
   return Sse.received (← received.get)
@@ -250,7 +255,9 @@ def handler (port : Port σ) (config : Config := {})
     (input : σ.In → BaseIO Bool) (out : σ.Out) : Async Unit := do
   if let some (id, call) := port.called out then
     background do
-      let answer ← try exchange call config catch _ => pure none
+      let answer ← match ← observing (exchange call config) with
+        | .ok a => pure a
+        | .error _ => pure none
       discard <| input (port.reply id answer)
 
 /-- The call with `key` in `header`, by default `Idempotency-Key`, the header Stripe reads,
@@ -272,7 +279,9 @@ def handlerKeyed (port : Port σ) (key : σ.Out → Option String)
       | some k => call.keyed k
       | none => call
     background do
-      let answer ← try exchange call config catch _ => pure none
+      let answer ← match ← observing (exchange call config) with
+        | .ok a => pure a
+        | .error _ => pure none
       discard <| input (port.reply id answer)
 
 end Lanes.Http.Client

@@ -63,6 +63,7 @@ structure Pool where
   private runners : IO.Ref (Std.HashMap EndpointKey (Lanes.Pool.Runner PooledConn))
   private order : IO.Ref (List EndpointKey)
   private closed : IO.Ref Bool
+  private trusted : Std.Mutex (Option Tls.Trusted)
 
 namespace Pool
 
@@ -118,7 +119,17 @@ private def armDeadline (watch : IO.Ref Deadline.Watch) (timeout_ms : Nat)
 private def clearDeadline (watch : IO.Ref Deadline.Watch) : BaseIO Unit :=
   watch.modify fun w => w.finish.1
 
-private def openConn (cfg : Config) (key : EndpointKey) : Async (Option PooledConn) := do
+private def loadTrusted (pool : Pool) : IO Tls.Trusted :=
+  pool.trusted.atomically do
+    match ← get with
+    | some t => return t
+    | none =>
+      let t ← Tls.Trusted.load pool.config.client.trust
+      set (some t)
+      return t
+
+private def openConn (pool : Pool) (key : EndpointKey) : Async (Option PooledConn) := do
+  let cfg := pool.config.client
   let socket ← TCP.Socket.Client.mk
   let timedOut ← IO.mkRef false
   let watch ← IO.mkRef (Deadline.Watch.idle false)
@@ -133,7 +144,8 @@ private def openConn (cfg : Config) (key : EndpointKey) : Async (Option PooledCo
     match key.scheme with
     | .http => return Transport.plain socket
     | .https =>
-      let session ← Tls.Session.start cfg.trust key.host
+      let trusted ← loadTrusted pool
+      let session ← Tls.Session.startTrusted trusted key.host
       onThread do
         repeat
           let done ← session.handshake
@@ -167,7 +179,7 @@ private def runnerFor (pool : Pool) (key : EndpointKey) :
   let maxHosts := max 1 pool.config.hosts_max
   let runner ← Lanes.Pool.Runner.new
     pool.config.perHost
-    (openConn pool.config.client key)
+    (openConn pool key)
     (isConnReusable pool.config.idle_ms)
     closeConn
   let (chosen, inserted) ← pool.runners.modifyGet fun m =>
@@ -280,7 +292,8 @@ def new (config : PoolConfig := {}) : BaseIO Pool := do
     config
     runners := ← IO.mkRef {}
     order := ← IO.mkRef []
-    closed := ← IO.mkRef false }
+    closed := ← IO.mkRef false
+    trusted := ← Std.Mutex.new none }
 
 /-- Close all origin pools and their idle connections; in-flight connections close on check-in. -/
 def close (pool : Pool) : Async Unit := do

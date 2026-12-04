@@ -32,7 +32,9 @@ def awaitStopSignal {α : Type} (ended : Async α) (caught : IO Unit := pure ())
       | .ok _ => woken.resolve (.ok none)
       | .error _ => pure ()
   discard <| async do
-    try woken.resolve (.ok (some (← ended))) catch e => woken.resolve (.error e)
+    match ← observing ended with
+    | .ok a => woken.resolve (.ok (some a))
+    | .error e => woken.resolve (.error e)
   caught
   let got ← await woken.result?
   for signal in signals do signal.stop
