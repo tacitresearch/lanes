@@ -171,28 +171,12 @@ meta def leanDeriving (T : Ident) (classes : Array Ident) : MacroM (Array (TSynt
       ⟨mkNode `Lean.Parser.Command.derivingClass #[mkNullNode, c]⟩
     return #[← `(deriving instance $[$classes],* for $T:ident)]
 
-/-- A format `lanes_data` derives an encoding to, with its laws. -/
-structure Format where
-  name : String
-  ns : Name
-  toClass : Name
-  fromClass : Name
-  lawful : Name
-  nonNull : Name
-  codec : Name
-
-meta def Format.json : Format :=
-  { name := "JSON", ns := `Lanes.Json, toClass := `ToJson, fromClass := `FromJson,
-    lawful := `LawfulJson, nonNull := `NonNullJson, codec := `jsonCodec }
-
-meta def Format.all : List Format := [.json]
-
-/-- Whether to derive a format: both its classes, or neither. -/
-meta def wants (ours : Array Name) (f : Format) : MacroM Bool := do
-  match ours.contains f.toClass, ours.contains f.fromClass with
+/-- Whether to derive JSON: both `ToJson` and `FromJson`, or neither. -/
+meta def wantsJson (ours : Array Name) : MacroM Bool := do
+  match ours.contains `ToJson, ours.contains `FromJson with
   | true, true => return true
   | false, false => return false
-  | _, _ => Macro.throwError s!"lanes_data: `{f.toClass}` and `{f.fromClass}` are derived \
+  | _, _ => Macro.throwError "lanes_data: `ToJson` and `FromJson` are derived \
       together, with the law that one reads back what the other writes"
 
 meta def strings (xs : Array String) : MacroM (TSyntax `term) := do
@@ -207,58 +191,90 @@ meta def distinct (xs : Array String) : MacroM (TSyntax `term) := do
 meta def apart (xs ys : Array String) : MacroM (TSyntax `term) := do
   `((show (List.all $(← strings xs) fun t => !List.contains $(← strings ys) t) = true by decide))
 
+/-- Unwrap parentheses around a term syntax node. -/
+meta def unwrapParen : Nat → Syntax → Syntax
+  | 0, s => s
+  | fuel + 1, s =>
+    if s.getKind == `Lean.Parser.Term.paren then
+      match s.getArgs[1]? with
+      | some inner => unwrapParen fuel inner
+      | none => s
+    else s
+
+/-- Whether `Option` is applied directly to type parameter `target` anywhere in `s`. -/
+meta def directOptionArg (target : Name) (s : Syntax) : Bool :=
+  go 1024 s
+where
+  go : Nat → Syntax → Bool
+  | 0, _ => false
+  | _, .missing | _, .atom .. | _, .ident .. => false
+  | fuel + 1, .node _ kind args =>
+    let hit :=
+      if kind == `Lean.Parser.Term.app then
+        let fnIsOption := match args[0]?.map (unwrapParen 64) with
+          | some (.ident _ _ v _) =>
+            let v := v.eraseMacroScopes
+            v == `Option || v == `_root_.Option
+          | _ => false
+        if fnIsOption then
+          let appArgs := args[1]?.map (·.getArgs) |>.getD #[]
+          match appArgs[0]?.map (unwrapParen 64) with
+          | some (.ident _ _ v _) => v.eraseMacroScopes == target
+          | _ => false
+        else false
+      else false
+    hit || args.any (go fuel)
+
 set_option hygiene false in
-/-- An object of the fields `(name, type)`, as the format's `Fields`. -/
-meta def fieldsOf (f : Format) (fields : Array (Ident × TSyntax `term)) :
+/-- An object of the fields `(name, type)`, as `Lanes.Json.Fields`. -/
+meta def fieldsOf (fields : Array (Ident × TSyntax `term)) :
     MacroM (TSyntax `term) := do
-  let field := mkIdent (f.ns ++ `Fields.field)
+  let field := mkIdent `Lanes.Json.Fields.field
   let each ← fields.mapM fun (x, t) =>
     `(($field $(Syntax.mkStrLit (nameString x)) (β := $t)))
   nest (fun f acc => `(Lanes.Fields.pair $f $acc)) (← `(Lanes.Fields.unit)) each
 
 set_option hygiene false in
-/-- `T.jsonCodec` or `T.cborCodec`, and the instances made from it. A type parameter needs the
-format's classes, and its `NonNull` class if a field's type mentions `Option`. -/
-meta def instances (f : Format) (T : Ident) (p : Params) (types : Array (TSyntax `term))
+/-- `T.jsonCodec`, and the instances made from it. A type parameter needs the JSON classes,
+and `NonNullJson` when a field applies `Option` directly to it. -/
+meta def jsonInstances (T : Ident) (p : Params) (types : Array (TSyntax `term))
     (codec : TSyntax `term) : MacroM (Array (TSyntax `command)) := do
   let applied ← p.apply T
-  let name := mkIdentFrom T (T.getId ++ f.codec)
+  let name := mkIdentFrom T (T.getId ++ `jsonCodec)
   let cls (n : Name) := mkIdent (`Lanes ++ n)
-  let mentions (x : Ident) (t : TSyntax `term) : Bool :=
-    (t.raw.find? (·.getId == x.getId)).isSome
   let optional := p.types.filter fun x =>
-    types.any fun t => mentions x t && (t.raw.find? (·.getId == `Option)).isSome
-  let ctx := p.binders ++ (← classBinders (`Lanes ++ f.toClass) p.types)
-    ++ (← classBinders (`Lanes ++ f.fromClass) p.types) ++ (← p.types.mapM fun x =>
-      `(bracketedBinder| [$(cls f.lawful) $x]))
-    ++ (← optional.mapM fun x => `(bracketedBinder| [$(cls f.nonNull) $x]))
-  let codecType := mkIdent (f.ns ++ `Codec)
+    types.any fun t => directOptionArg x.getId.eraseMacroScopes t.raw
+  let ctx := p.binders ++ (← classBinders `Lanes.ToJson p.types)
+    ++ (← classBinders `Lanes.FromJson p.types) ++ (← p.types.mapM fun x =>
+      `(bracketedBinder| [$(cls `LawfulJson) $x]))
+    ++ (← optional.mapM fun x => `(bracketedBinder| [$(cls `NonNullJson) $x]))
+  let codecType := mkIdent `Lanes.Json.Codec
   return #[← `(def $name $ctx:bracketedBinder* : $codecType $applied := $codec),
-    ← `(instance $ctx:bracketedBinder* : $(cls f.toClass) $applied := ⟨($name).1⟩),
-    ← `(instance $ctx:bracketedBinder* : $(cls f.fromClass) $applied := ⟨($name).2⟩),
-    ← `(instance $ctx:bracketedBinder* : $(cls f.lawful) $applied := ⟨($name).3⟩),
-    ← `(instance $ctx:bracketedBinder* : $(cls f.nonNull) $applied := ⟨($name).4⟩)]
+    ← `(instance $ctx:bracketedBinder* : $(cls `ToJson) $applied := ⟨($name).1⟩),
+    ← `(instance $ctx:bracketedBinder* : $(cls `FromJson) $applied := ⟨($name).2⟩),
+    ← `(instance $ctx:bracketedBinder* : $(cls `LawfulJson) $applied := ⟨($name).3⟩),
+    ← `(instance $ctx:bracketedBinder* : $(cls `NonNullJson) $applied := ⟨($name).4⟩)]
 
 set_option hygiene false in
-meta def structCodec (f : Format) (fields : Array (Ident × TSyntax `term)) :
+meta def structCodec (fields : Array (Ident × TSyntax `term)) :
     MacroM (TSyntax `term) := do
   let names := fields.map (·.1)
   let r := mkIdent (← Macro.addMacroScope `r)
   let x := mkIdent (← Macro.addMacroScope `x)
   let projections ← names.mapM fun f => `($r.$f:ident)
   let values ← parts x names.size
-  `($(mkIdent (f.ns ++ `Codec.object))
-      (Lanes.Fields.map $(← fieldsOf f fields) (fun $r => $(← tuple projections))
+  `($(mkIdent `Lanes.Json.Codec.object)
+      (Lanes.Fields.map $(← fieldsOf fields) (fun $r => $(← tuple projections))
         (fun $x => { $[$names:ident := $values],* }) (fun _ => rfl))
       $(← distinct (names.map nameString)))
 
 set_option hygiene false in
-meta def sumCodec (f : Format) (T : Ident) (ctors : Array Ident)
+meta def sumCodec (T : Ident) (ctors : Array Ident)
     (fieldss : Array (Array (Ident × TSyntax `term))) : MacroM (TSyntax `term) := do
   let n := ctors.size
-  if n == 0 then Macro.throwError s!"lanes_data: {f.name} needs at least one constructor"
+  if n == 0 then Macro.throwError "lanes_data: JSON needs at least one constructor"
   let alts ← (ctors.zip fieldss).mapM fun (ctor, fields) => do
-    `($(mkIdent (f.ns ++ `Alts.ctor)) $(Syntax.mkStrLit (nameString ctor)) $(← fieldsOf f fields)
+    `($(mkIdent `Lanes.Json.Alts.ctor) $(Syntax.mkStrLit (nameString ctor)) $(← fieldsOf fields)
         $(← distinct (fields.map (nameString ·.1))))
   let tags := ctors.map nameString
   let mut sum := alts[n - 1]!
@@ -276,7 +292,7 @@ meta def sumCodec (f : Format) (T : Ident) (ctors : Array Ident)
     backs := backs.push (← `(fun $t => $ctor $values*))
   let back ← nest (fun f acc => `(Sum.elim $f $acc)) (← `(fun x => nomatch x)) backs
   let casesOn := mkIdent (T.getId ++ `casesOn)
-  `($(mkIdent (f.ns ++ `Codec.ofAlts))
+  `($(mkIdent `Lanes.Json.Codec.ofAlts)
       (Lanes.Alts.map $sum (fun x => $casesOn:ident (motive := fun _ => _) x $cases*) $back
         (by intro x; cases x <;> rfl)))
 
@@ -415,10 +431,10 @@ meta def columnsOf (cols : Array (Ident × TSyntax `term)) : MacroM (TSyntax `te
   nest (fun c acc => `(Lanes.Db.Columns.pair $c $acc)) (← `(Lanes.Db.Columns.unit)) each
 
 set_option hygiene false in
-/-- The table a `table` line declares, its indexes (`table.index`), and its typed primary key
-(`table.key`) and typed secondary index handles (`table.<index>Key`). The columns are the key's
-fields, then the others in their order. A name in PostgreSQL is the Lean name in `snake_case`; a
-string after the Lean name gives another. -/
+/-- The table a `table` line declares, its indexes (`table.index`), its typed primary key
+(`table.key`), its typed column handles (`table.col.<field>`), and its typed secondary index
+handles (`table.<index>Key`). The columns are the key's fields, then the others in their order. A
+name in PostgreSQL is the Lean name in `snake_case`; a string after the Lean name gives another. -/
 meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term))
     (clause : TSyntax `Lanes.lanesDataTable) : MacroM (Array (TSyntax `command)) := do
   let `(lanesDataTable| table $name $[$sql]? key $keys,* $indexes*) := clause
@@ -432,34 +448,50 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
   let others := fields.filter fun (x, _) => !keys.any (·.getId == x.getId)
   let columns := keyCols ++ others
   let names := columns.map (·.1)
+  let mut seenColSql : Array String := #[]
+  for f in names do
+    let colSql := snake (nameString f)
+    if seenColSql.contains colSql then
+      Macro.throwErrorAt f s!"lanes_data: duplicate SQL column name `{colSql}`"
+    seenColSql := seenColSql.push colSql
   let sqlName := sql.map (·.getString) |>.getD (snake (nameString name))
   let mut cmds := #[]
   let mut idents := #[]
   let mut typedIdxCmds := #[]
-  let mut seenIdxNames : Array Name := #[]
+  let mut seenLeanDefs : Array Name := #[`key, `col]
+  let mut seenIdxSql : Array String := #[]
   for i in indexes do
     let (u, idx, isql, on) ← match i with
       | `(lanesDataIndex| index $idx $[$isql]? on $on,*) => pure (false, idx, isql, on)
       | `(lanesDataIndex| unique index $idx $[$isql]? on $on,*) => pure (true, idx, isql, on)
       | _ => Macro.throwUnsupported
     let idxName := idx.getId.eraseMacroScopes
-    if seenIdxNames.contains idxName then
-      Macro.throwErrorAt idx s!"lanes_data: duplicate index `{idx.getId}`"
-    seenIdxNames := seenIdxNames.push idxName
+    if idxName == `key || idxName == `col then
+      Macro.throwErrorAt idx s!"lanes_data: index name `{idx.getId}` is reserved"
+    let idxKeyName := Name.mkSimple (nameString idx ++ "Key")
+    if seenLeanDefs.contains idxName then
+      Macro.throwErrorAt idx s!"lanes_data: duplicate or colliding index name `{idx.getId}`"
+    if seenLeanDefs.contains idxKeyName || idxKeyName == idxName then
+      Macro.throwErrorAt idx s!"lanes_data: generated handle `{idxKeyName}` collides with another declaration"
+    seenLeanDefs := seenLeanDefs.push idxName |>.push idxKeyName
     let onElems := on.getElems
     checkNoDupIdents (fun x => s!"lanes_data: duplicate column `{x.getId}` in index `{idx.getId}`") onElems
     let positions ← onElems.mapM fun x => return Syntax.mkNumLit (toString (← position names x))
     let ident := mkIdentFrom idx (name.getId ++ idx.getId)
     let isql := isql.map (·.getString) |>.getD (snake (nameString idx))
+    if seenIdxSql.contains isql then
+      Macro.throwErrorAt idx s!"lanes_data: duplicate SQL index name `{isql}`"
+    seenIdxSql := seenIdxSql.push isql
     let unique ← if u then `(true) else `(false)
     cmds := cmds.push (← `(def $ident : Lanes.Db.Index :=
       { name := $(Syntax.mkStrLit isql), columns := [$[$positions],*], unique := $unique }))
     idents := idents.push ident
     let idxCols := onElems.filterMap (fun k => fields.find? (·.1.getId == k.getId))
     let idxKeyType ← productType (idxCols.map (·.2))
-    let idxKeyIdent := mkIdentFrom idx (name.getId ++ Name.mkSimple (nameString idx ++ "Key"))
-    typedIdxCmds := typedIdxCmds.push (← `(def $idxKeyIdent : Lanes.Db.IndexOf $name $idxKeyType :=
-      Lanes.Db.Columns.indexOf $name $ident $(← columnsOf idxCols)))
+    let leadType := idxCols[0]!.2
+    let idxKeyIdent := mkIdentFrom idx (name.getId ++ idxKeyName)
+    typedIdxCmds := typedIdxCmds.push (← `(def $idxKeyIdent : Lanes.Db.IndexOf $name $idxKeyType $leadType :=
+      Lanes.Db.Columns.indexOf $leadType $name $ident $(← columnsOf idxCols)))
   let product ← columnsOf columns
   let r := mkIdent (← Macro.addMacroScope `r)
   let x := mkIdent (← Macro.addMacroScope `x)
@@ -478,6 +510,11 @@ meta def table (T : Ident) (p : Params) (fields : Array (Ident × TSyntax `term)
   cmds := cmds.push (← `(def $keyIdent : Lanes.Db.KeyOf $name $keyType :=
     Lanes.Db.Columns.keyOf $name $(← columnsOf keyCols) (fun $rk => $(← tuple keyProjs))
       (fun _ => rfl)))
+  for h : k in [0:columns.size] do
+    let (f, ty) := columns[k]
+    let colIdent := mkIdentFrom f (name.getId ++ `col ++ f.getId)
+    cmds := cmds.push (← `(def $colIdent : Lanes.Db.ColOf $name $ty :=
+      Lanes.Db.ColOf.of $name $(Syntax.mkNumLit (toString k)) (by decide)))
   cmds := cmds ++ typedIdxCmds
   return cmds
 
@@ -535,9 +572,8 @@ macro_rules
     let decl ← `(command| $[$doc:docComment]? structure $T:ident $bs:bracketedBinder* where
       $[$[$fdocs:docComment]? $fields:ident : $types $[:= $defaults]?]*)
     let mut cmds := #[decl] ++ (← leanDeriving T lean)
-    for f in Format.all do
-      if ← wants ours f then
-        cmds := cmds ++ (← instances f T p types (← structCodec f (fields.zip types)))
+    if ← wantsJson ours then
+      cmds := cmds ++ (← jsonInstances T p types (← structCodec (fields.zip types)))
     if ours.contains `Enum then
       let r := mkIdent (← Macro.addMacroScope `r)
       let projections ← fields.mapM fun f => `($r.$f:ident)
@@ -588,9 +624,8 @@ macro_rules
     let argTypes : Array (Array (TSyntax `term)) := fieldss.map (·.map (·.2))
     for fields in fieldss do
       independent ours (fields.map (·.1)) (fields.map (·.2))
-    for f in Format.all do
-      if ← wants ours f then
-        cmds := cmds ++ (← instances f T p argTypes.flatten (← sumCodec f T ctors fieldss))
+    if ← wantsJson ours then
+      cmds := cmds ++ (← jsonInstances T p argTypes.flatten (← sumCodec T ctors fieldss))
     if ours.contains `Enum || ours.contains `Sample then
       let n := ctors.size
       let mut cases : Array (TSyntax `term) := #[]

@@ -35,6 +35,45 @@ lanes_data structure Item where
     index byOwner on ownerID
     unique index byOwnerTag on ownerID, tag
 
+lanes_data structure OtherItem where
+  id : Int64
+  label : String
+  deriving DecidableEq, Repr
+  table otherItems key id
+
+/-- error: Application type mismatch: The argument
+  "bad"
+has type
+  String
+but is expected to have type
+  Int64
+in the application
+  List.cons "bad" -/
+#guard_msgs in
+example : Query (List Item) := items.byOwnerKey.queryScanIn ["bad"] 10
+
+/-- error: Application type mismatch: The argument
+  "bad"
+has type
+  String
+but is expected to have type
+  Int64
+in the application
+  List.cons "bad" -/
+#guard_msgs in
+example : Query (List Item) := items.byOwnerTagKey.queryScanIn ["bad"] 10
+
+/-- error: Application type mismatch: The argument
+  otherItems.col.label
+has type
+  ColOf otherItems String
+but is expected to have type
+  ColOf items String
+in the application
+  items.scanCol otherItems.col.label -/
+#guard_msgs in
+example : Txn (List String) := items.scanCol otherItems.col.label { table := items.table, limit := 10 }
+
 def schema : Schema := [items.table]
 
 def mkItem (id owner : Int64) (tag : String) (h : NonEmpty tag := by decide)
@@ -69,20 +108,22 @@ def pureTests : List (String × Bool) :=
       let db := seedDb
       let c10 := (items.byOwnerKey.queryCount 10).run db
       let c99 := (items.byOwnerKey.queryCount 99).run db
-      let in1020 := (items.byOwnerKey.queryScanIn ([10, 20] : List Int64) 10 .desc).run db
-      let inEmpty := (items.byOwnerKey.queryScanIn ([] : List Int64) 10).run db
+      let in1020 := (items.byOwnerKey.queryScanIn [10, 20] 10 .desc).run db
+      let inComp := (items.byOwnerTagKey.queryScanIn [10, 20] 10 .asc).run db
+      let inEmpty := (items.byOwnerKey.queryScanIn [] 10).run db
       let uniq := (items.byOwnerTagKey.queryLookup (10, ⟨"beta", by decide⟩) 5).run db
       c10.toOption == some 2
         && c99.toOption == some 0
         && (match in1020 with | .ok xs => xs.map (·.itemID) == [3, 2, 1] | _ => false)
+        && (match inComp with | .ok xs => xs.map (·.itemID) == [1, 2, 3] | _ => false)
         && inEmpty.toOption == some []
         && (match uniq with | .ok [i] => i.itemID == 2 | _ => false)),
 
     ("typed-db: scanCols and scanCol project only requested columns",
       let db := seedDb
-      let ids := (items.query.scanCol (β := Int64) 0 { table := items.table, limit := 10 }).run db
-      let states := (items.query.scanCol (β := State) 3 { table := items.table, limit := 10 }).run db
-      let tags := (items.query.scanCol (β := Tag) 2
+      let ids := (items.query.scanCol items.col.itemID { table := items.table, limit := 10 }).run db
+      let states := (items.query.scanCol items.col.state { table := items.table, limit := 10 }).run db
+      let tags := (items.query.scanCol items.col.tag
         { table := items.table, index := some items.byOwner, eq := [.int 10], limit := 10 }).run db
       ids.toOption == some [1, 2, 3, 4]
         && states.toOption == some [.open_, .closed, .open_, .open_]
@@ -228,7 +269,7 @@ def appProg : Program Req Ans where
       | .queryAll => .rows <$> items.key.getMany [1, 3, 99]
       | .countOwner o => .count <$> items.byOwnerKey.count o
       | .scanOwners os => .rows <$> items.byOwnerKey.scanIn os 10 .desc
-      | .scanIds => .ids <$> items.scanCol (β := Int64) 0 { table := items.table, limit := 10 }
+      | .scanIds => .ids <$> items.scanCol items.col.itemID { table := items.table, limit := 10 }
       | .lockAndClose id => do
         match ← items.key.getForUpdate id with
         | none => return .closed false

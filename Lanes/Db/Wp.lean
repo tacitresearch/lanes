@@ -386,6 +386,14 @@ theorem Every.scan (h : t.Every P db) {s : Scan} {as : List α}
   rw [List.mem_mergeSort] at hsorted
   exact h r (List.mem_filter.mp hsorted).1 a hra
 
+@[grind →] theorem Every.scan_mem (h : t.Every P db) {s : Scan} {as : List α}
+    (has : (s.run (db.rows t.table.name)).map t.ofRow = as.map some) {a : α} (ha : a ∈ as) : P a :=
+  Every.scan t h has a ha
+
+@[grind →] theorem Every.scan_cons (h : t.Every P db) {s : Scan} {a : α} {as : List α}
+    (has : (s.run (db.rows t.table.name)).map t.ofRow = (a :: as).map some) : P a :=
+  Every.scan t h has a List.mem_cons_self
+
 private theorem Every.wrote {a : α} (ha : P a) (r : Row) (hr : some (t.toRow a) = some r) (a' : α)
     (ha' : t.ofRow r = some a') : P a' := by
   cases hr
@@ -445,9 +453,9 @@ theorem Every.of_rows_eq (h : t.Every P db) (heq : db'.rows t.table.name = db.ro
 
 end Every
 
-theorem scanCol_all {β : Type} [ColumnOf β] (col : Nat) (s : Scan) {P : Op → Prop}
-    (h : P (.scanCols { s with table := t.table } [col])) : (t.scanCol (β := β) col s).All P :=
-  Txn.All.bind (t.scanCols_all s [col] h) fun rows =>
+theorem scanCol_all {β : Type} (col : ColOf t β) (s : Scan) {P : Op → Prop}
+    (h : P (.scanCols { s with table := t.table } [col.index])) : (t.scanCol col s).All P :=
+  Txn.All.bind (t.scanCols_all s [col.index] h) fun rows =>
     Txn.All.mapM _ (fun r => by
       cases r with
       | nil => exact .abort _
@@ -455,30 +463,30 @@ theorem scanCol_all {β : Type} [ColumnOf β] (col : Nat) (s : Scan) {P : Op →
         cases rest with
         | nil =>
           dsimp only
-          cases ColumnOf.ofValue (α := β) v with
+          cases col.read v with
           | none => exact .abort _
           | some b => exact .pure b
         | cons _ _ => exact .abort _) rows
 
-theorem wp_scanCol {β : Type} [ColumnOf β] (col : Nat) (s : Scan) (post : List β → Db → Prop)
+theorem wp_scanCol {β : Type} (col : ColOf t β) (s : Scan) (post : List β → Db → Prop)
     (db : Db) :
     (t.scanCol col s).wp post db ↔
-      ((Op.scanCols { s with table := t.table } [col]).valid = true ∧
+      ((Op.scanCols { s with table := t.table } [col.index]).valid = true ∧
         db.holds t.table.name = true →
         ∀ bs : List β,
           ((Scan.run { s with table := t.table } (db.rows t.table.name)).map fun r =>
-            ColumnOf.ofValue (α := β) (r.getD col .null)) = bs.map some →
+            col.read (r.getD col.index .null)) = bs.map some →
           post bs db) := by
   unfold scanCol
   simp only [Txn.bind_eq, Txn.wp_bind, wp_scanCols]
   let dec : Row → Txn β := fun
-    | [v] => match ColumnOf.ofValue (α := β) v with
+    | [v] => match col.read v with
       | some b => Txn.pure b
-      | none => Txn.abort s!"column {col} of {t.table.name} does not decode"
-    | _ => Txn.abort s!"column {col} of {t.table.name} returned wrong width"
+      | none => Txn.abort s!"column {col.index} of {t.table.name} does not decode"
+    | _ => Txn.abort s!"column {col.index} of {t.table.name} returned wrong width"
   have hdec : ∀ (rows : List Row) (p : List β → Db → Prop),
-      ((rows.map fun (r : Row) => [r.getD col .null]).mapM dec).wp p db ↔
-        ∀ bs : List β, (rows.map fun r => ColumnOf.ofValue (α := β) (r.getD col .null)) = bs.map some →
+      ((rows.map fun (r : Row) => [r.getD col.index .null]).mapM dec).wp p db ↔
+        ∀ bs : List β, (rows.map fun r => col.read (r.getD col.index .null)) = bs.map some →
           p bs db := by
     intro rows p
     induction rows generalizing p with
@@ -492,12 +500,12 @@ theorem wp_scanCol {β : Type} [ColumnOf β] (col : Nat) (s : Scan) (post : List
       · intro h; exact h [] rfl
     | cons r rows ih =>
       simp only [List.map_cons, List.mapM_cons, Txn.bind_eq, Txn.pure_eq, Txn.wp_bind, Txn.wp_pure]
-      have hhead : dec [r.getD col .null] =
-          match ColumnOf.ofValue (α := β) (r.getD col .null) with
+      have hhead : dec [r.getD col.index .null] =
+          match col.read (r.getD col.index .null) with
           | some b => Txn.pure b
-          | none => Txn.abort s!"column {col} of {t.table.name} does not decode" := rfl
+          | none => Txn.abort s!"column {col.index} of {t.table.name} does not decode" := rfl
       rw [hhead]
-      cases hval : ColumnOf.ofValue (α := β) (r.getD col .null) with
+      cases hval : col.read (r.getD col.index .null) with
       | none =>
         simp only [Txn.wp_abort]
         constructor
@@ -521,8 +529,8 @@ theorem wp_scanCol {β : Type} [ColumnOf β] (col : Nat) (s : Scan) (post : List
 
 end TableOf
 
-theorem QueryOf.txn_scanCol {α β : Type} [ColumnOf β] (t : TableOf α) (col : Nat) (s : Scan) :
-    (t.query.scanCol (β := β) col s).txn = t.scanCol col s := by
+theorem QueryOf.txn_scanCol {α β : Type} (t : TableOf α) (col : ColOf t β) (s : Scan) :
+    (t.query.scanCol col s).txn = t.scanCol col s := by
   simp only [QueryOf.scanCol, TableOf.scanCol, Query.bind_eq, Query.txn_bind, QueryOf.txn_scanCols,
     Query.txn_mapM, Txn.bind_eq, QueryOf.query_of]
   congr 1
@@ -535,7 +543,7 @@ theorem QueryOf.txn_scanCol {α β : Type} [ColumnOf β] (t : TableOf α) (col :
     cases rest with
     | nil =>
       dsimp only
-      cases ColumnOf.ofValue (α := β) v <;> rfl
+      cases col.read v <;> rfl
     | cons _ _ => rfl
 
 /-! ## Typed primary keys and secondary indexes in `Txn.All` and `Txn.wp` -/
@@ -556,11 +564,15 @@ theorem delete_all {P : Op → Prop} (key : κ) (h : P (.delete t.table (k.encod
     (k.delete key).All P :=
   t.delete_all (k.encode key) h
 
-theorem getMany_all [Scalar κ] {P : Op → Prop} (keys : List κ) (limit : Nat := keys.length)
-    (order : Order := .asc)
-    (h : P (.scan { table := t.table, mem := some (0, keys.map Scalar.toValue), order, limit })) :
-    (k.getMany keys limit order).All P :=
-  t.scan_all _ h
+theorem getMany_all [Scalar κ] {P : Op → Prop} (keys : List κ)
+    (limit : Nat := min keys.length Scan.limit_max) (order : Order := .asc)
+    (h : ∀ vs, k.singleValues keys = some vs →
+      P (.scan { table := t.table, mem := some (0, vs), order, limit })) :
+    (k.getMany keys limit order).All P := by
+  unfold getMany
+  cases hv : k.singleValues keys with
+  | none => exact .abort _
+  | some vs => exact t.scan_all _ (h vs hv)
 
 theorem wp_get (key : κ) (post : Option α → Db → Prop) (db : Db) :
     (k.get key).wp post db ↔ (t.get (k.encode key)).wp post db := .rfl
@@ -571,23 +583,30 @@ theorem wp_getForUpdate (key : κ) (post : Option α → Db → Prop) (db : Db) 
 theorem wp_delete (key : κ) (post : Bool → Db → Prop) (db : Db) :
     (k.delete key).wp post db ↔ (t.delete (k.encode key)).wp post db := .rfl
 
-theorem wp_getMany [Scalar κ] (keys : List κ) (limit : Nat := keys.length) (order : Order := .asc)
-    (post : List α → Db → Prop) (db : Db) :
-    (k.getMany keys limit order).wp post db
-      ↔ (t.scan { table := t.table, mem := some (0, keys.map Scalar.toValue), order, limit }).wp post db := .rfl
+theorem wp_getMany [Scalar κ] (keys : List κ) (limit : Nat := min keys.length Scan.limit_max)
+    (order : Order := .asc) (post : List α → Db → Prop) (db : Db) :
+    (k.getMany keys limit order).wp post db ↔
+      ∀ vs, k.singleValues keys = some vs →
+        (t.scan { table := t.table, mem := some (0, vs), order, limit }).wp post db := by
+  unfold getMany
+  cases k.singleValues keys <;> simp [Txn.wp_abort]
 
 theorem txn_queryGet (key : κ) : (k.queryGet key).txn = k.get key :=
   QueryOf.txn_get t (k.encode key)
 
-theorem txn_queryGetMany [Scalar κ] (keys : List κ) (limit : Nat := keys.length) (order : Order := .asc) :
-    (k.queryGetMany keys limit order).txn = k.getMany keys limit order :=
-  QueryOf.txn_scan t _
+theorem txn_queryGetMany [Scalar κ] (keys : List κ) (limit : Nat := min keys.length Scan.limit_max)
+    (order : Order := .asc) :
+    (k.queryGetMany keys limit order).txn = k.getMany keys limit order := by
+  unfold queryGetMany getMany
+  cases k.singleValues keys with
+  | none => rfl
+  | some vs => exact QueryOf.txn_scan t _
 
 end KeyOf
 
 namespace IndexOf
 
-variable {α κ : Type} {t : TableOf α} (idx : IndexOf t κ)
+variable {α κ lead : Type} {t : TableOf α} (idx : IndexOf t κ lead)
 
 theorem lookup_all {P : Op → Prop} (vals : κ) (limit : Nat)
     (h : P (.scan { table := t.table, index := some idx.index, eq := idx.encode vals, limit })) :
@@ -599,10 +618,10 @@ theorem count_all {P : Op → Prop} (vals : κ)
     (idx.count vals).All P :=
   t.count_all _ h
 
-theorem scanIn_all {β : Type} [Scalar β] {P : Op → Prop} (vals : List β) (limit : Nat)
+theorem scanIn_all {P : Op → Prop} (vals : List lead) (limit : Nat)
     (order : Order := .asc) (orderIndex : Option Index := none)
     (h : ∀ col, idx.index.columns.head? = some col →
-      P (.scan { table := t.table, index := orderIndex, mem := some (col, vals.map Scalar.toValue),
+      P (.scan { table := t.table, index := orderIndex, mem := some (col, vals.map idx.encodeLead),
                  order, limit })) :
     (idx.scanIn vals limit order orderIndex).All P := by
   unfold scanIn
@@ -617,16 +636,14 @@ theorem wp_count (vals : κ) (post : Nat → Db → Prop) (db : Db) :
     (idx.count vals).wp post db
       ↔ (t.count { table := t.table, index := some idx.index, eq := idx.encode vals, limit := 0 }).wp post db := .rfl
 
-theorem wp_scanIn {β : Type} [Scalar β] (vals : List β) (limit : Nat) (order : Order := .asc)
+theorem wp_scanIn (vals : List lead) (limit : Nat) (order : Order := .asc)
     (orderIndex : Option Index := none) (post : List α → Db → Prop) (db : Db) :
     (idx.scanIn vals limit order orderIndex).wp post db ↔
-      match idx.index.columns.head? with
-      | some col =>
-        (t.scan { table := t.table, index := orderIndex, mem := some (col, vals.map Scalar.toValue),
-                  order, limit }).wp post db
-      | none => True := by
+      ∀ col, idx.index.columns.head? = some col →
+        (t.scan { table := t.table, index := orderIndex, mem := some (col, vals.map idx.encodeLead),
+                  order, limit }).wp post db := by
   unfold scanIn
-  cases idx.index.columns.head? <;> rfl
+  cases idx.index.columns.head? <;> simp [Txn.wp_abort]
 
 theorem txn_queryLookup (vals : κ) (limit : Nat) :
     (idx.queryLookup vals limit).txn = idx.lookup vals limit :=
@@ -635,7 +652,7 @@ theorem txn_queryLookup (vals : κ) (limit : Nat) :
 theorem txn_queryCount (vals : κ) : (idx.queryCount vals).txn = idx.count vals :=
   QueryOf.txn_count t _
 
-theorem txn_queryScanIn {β : Type} [Scalar β] (vals : List β) (limit : Nat)
+theorem txn_queryScanIn (vals : List lead) (limit : Nat)
     (order : Order := .asc) (orderIndex : Option Index := none) :
     (idx.queryScanIn vals limit order orderIndex).txn = idx.scanIn vals limit order orderIndex := by
   unfold queryScanIn scanIn
@@ -691,10 +708,11 @@ macro_rules
         TableOf.wp_update, TableOf.wp_upsert, TableOf.wp_delete, KeyOf.wp_get,
         KeyOf.wp_getForUpdate, KeyOf.wp_delete, KeyOf.wp_getMany, IndexOf.wp_lookup,
         IndexOf.wp_count, IndexOf.wp_scanIn, Query.bind_eq, Query.pure_eq, Query.txn_pure,
-        Query.txn_abort, Query.txn_bind, Query.txn_map, Query.txn_ite, Query.txn_get,
-        Query.txn_scan, Query.txn_count, Query.txn_scanCols, Query.txn_lookup, QueryOf.txn_decode,
-        QueryOf.txn_get, QueryOf.txn_scan, QueryOf.txn_count, QueryOf.txn_scanCols,
-        QueryOf.txn_scanCol, QueryOf.txn_lookup, KeyOf.txn_queryGet, KeyOf.txn_queryGetMany,
+        Query.txn_abort, Query.txn_bind, Query.txn_map, Query.txn_seq, Query.txn_seqLeft,
+        Query.txn_ite, Query.txn_dite, Query.txn_get, Query.txn_scan, Query.txn_count,
+        Query.txn_scanCols, Query.txn_lookup, QueryOf.txn_decode, QueryOf.txn_get,
+        QueryOf.txn_scan, QueryOf.txn_count, QueryOf.txn_scanCols, QueryOf.txn_scanCol,
+        QueryOf.txn_lookup, KeyOf.txn_queryGet, KeyOf.txn_queryGetMany,
         IndexOf.txn_queryLookup, IndexOf.txn_queryCount, IndexOf.txn_queryScanIn, implies_true,
         and_true, true_and])
   | `(tactic| txn_wp) => `(tactic| txn_wp [Txn.bind_eq])

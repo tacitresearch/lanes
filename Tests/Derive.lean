@@ -168,10 +168,66 @@ lanes_data structure Ticket where
   table tickets key ticketID
     index byUser on userID, status
 
+/-- A generic container whose `Option` does not directly wrap `α` does not need `NonNullJson α`. -/
+lanes_data structure IndirectOption (α : Type) where
+  tag : Option Int
+  items : Option (List α)
+  payload : α
+  deriving DecidableEq, Repr, ToJson, FromJson
+
+/-- error: lanes_data: duplicate SQL column name `user_id` -/
+#guard_msgs in
+lanes_data structure BadColCollision where
+  userId : Int64
+  user_id : Int64
+  deriving DecidableEq
+  table badCols key userId
+
+/-- error: lanes_data: index name `key` is reserved -/
+#guard_msgs in
+lanes_data structure BadReservedKey where
+  id : Int64
+  x : Int64
+  deriving DecidableEq
+  table badReservedKey key id
+    index key on x
+
+/-- error: lanes_data: index name `col` is reserved -/
+#guard_msgs in
+lanes_data structure BadReservedCol where
+  id : Int64
+  x : Int64
+  deriving DecidableEq
+  table badReservedCol key id
+    index col on x
+
+/-- error: lanes_data: duplicate SQL index name `by_x` -/
+#guard_msgs in
+lanes_data structure BadDupSqlIdx where
+  id : Int64
+  x : Int64
+  y : Int64
+  deriving DecidableEq
+  table badDupSqlIdx key id
+    index byX on x
+    index by_x on y
+
+/-- error: lanes_data: duplicate or colliding index name `fooKey` -/
+#guard_msgs in
+lanes_data structure BadKeyHandleCollision where
+  id : Int64
+  x : Int64
+  y : Int64
+  deriving DecidableEq
+  table badKeyHandle key id
+    index foo on x
+    index fooKey on y
+
 /-- The law, for any value. -/
 example (a : Account) : accounts.ofRow (accounts.toRow a) = some a := accounts.ofRow_toRow a
 example (s : Shape) : fromJson? (toJson s) = .ok s := fromJson?_toJson s
 example (m : Maybe (Slot Nat)) : fromJson? (toJson m) = .ok m := fromJson?_toJson m
+example (io : IndirectOption (Option Nat)) : fromJson? (toJson io) = .ok io := fromJson?_toJson io
 example (t : Ticket) : tickets.ofRow (tickets.toRow t) = some t := tickets.ofRow_toRow t
 example (t : Ticket) : tickets.key.encode (tickets.key.keyOf t) = tickets.table.keyOf (tickets.toRow t) :=
   tickets.key.encode_keyOf t

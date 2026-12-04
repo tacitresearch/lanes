@@ -184,9 +184,12 @@ def scan (g : Gen) (t : Table) : IO Scan := do
   let cols := ({ table := t, index, limit := 0 } : Scan).columns
   let n ← g.below (cols.length + 1)
   let bound : IO (Option Bound) := do
-    if ← chance g 2 then return none
-    let v ← value g ((cols[n]?.bind (t.columns[·]?)).elim .int (·.ty)) (← chance g 2)
-    return some { value := v, inclusive := ← chance g 2 }
+    match cols[n]?.bind (t.columns[·]?) with
+    | none => return none
+    | some col =>
+      if ← chance g 2 then return none
+      let v ← value g col.ty (← chance g 2)
+      return some { value := v, inclusive := ← chance g 2 }
   return { table := t, index, eq := (cols.take n).map (like.getD · .null), lower := ← bound, upper := ← bound,
            order := if ← chance g 2 then .desc else .asc, limit := ← g.pick [0, 1, 1, 2, 3, 5, 100, Scan.limit_max] }
 

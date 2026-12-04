@@ -145,8 +145,8 @@ structure CheckConfig (Q A W R : Type) [DecidableEq Q] [DecidableEq A] [Decidabl
   env : EnvModel (Worker.sig Q A W R) := {}
   maxRestarts : Nat := 0
   maxCrashes : Nat := 0
-  storeFails : Bool := false
-  storeUnknown : Bool := false
+  storeFails : Bool := true
+  storeUnknown : Bool := true
 
 /-- State carried by the driver of `Worker.checkModel` and `Worker.fuzzModel`. -/
 abbrev CheckState (Q A W S : Type) :=
@@ -171,7 +171,7 @@ def checkScenario {Q A W R S E : Type} [DecidableEq Q] [DecidableEq A] [Decidabl
     Lanes.Scenario (Worker.sig Q A W R) (CheckState Q A W S) :=
   let w := Worker.world (CheckDriver.outside ticks toSubmit) cfg.db h start svc event ctxs
   let samples : CheckState Q A W S → List (Worker.In Q A W R) := fun d =>
-    d.1.1.ticks.head?.toList.map (.tick · 0)
+    d.1.1.ticks.head?.toList.map (.tick · 1)
       ++ d.1.1.toSubmit.map .submit
       ++ Db.samples h Worker.storePort cfg.storeFails cfg.storeUnknown d.1.2 ctxs
       ++ serviceSamples d

@@ -364,12 +364,12 @@ theorem keeps_pure_run {α : Type} {a b : α} {db db' : Db} (hF : q.Functional d
     (h : (Txn.pure a).run db = .ok (b, db')) : q.Functional db' ∧ ∀ run w, q.Has db run w → q.Has db' run w :=
   Keeps.pure a db b db' hF h
 
-/-- The listing as a transaction: the scan of the jobs due, then their ids. -/
+/-- The listing as a transaction: the projected scan of the jobs due, then their ids. -/
 theorem listDue_txn (now : Int64) (limit : Nat) :
     (q.listDue now limit).txn =
       (fun rows : List Row => rows.filterMap Queue.rowId) <$>
-        Txn.scan (q.due now (min limit Scan.limit_max)) := by
-  simp only [listDue, Query.bind_eq, Query.txn_bind, Query.txn_scan]
+        Txn.scanCols (q.due now (min limit Scan.limit_max)) [0] := by
+  simp only [listDue, Query.bind_eq, Query.txn_bind, Query.txn_scanCols]
   rfl
 
 /-- A claim keeps the table, and the job it answers is a job the table has after, claimed from
@@ -527,7 +527,7 @@ theorem listDue_length (now : Int64) (limit : Nat) {db : Db} {ids : List Int64} 
   obtain ⟨rows, hrows, rfl⟩ := run_map _ _ h
   obtain ⟨-, hr⟩ := Op.apply_ok _ (Txn.run_single hrows)
   have hlen : rows.length ≤ min limit Scan.limit_max := by
-    rw [hr]; exact List.length_take_le _ _
+    rw [hr]; simp only [Op.onRows, List.length_map]; exact List.length_take_le _ _
   have hfm : (rows.filterMap Queue.rowId).length ≤ rows.length := List.length_filterMap_le _ _
   omega
 
@@ -552,7 +552,8 @@ theorem claim_attempts (cfg : Config) (id now : Int64) {db : Db} {j' : Job W} {d
   subst heq
   obtain ⟨hs, ha, -⟩ := claimed_pending hst
   refine ⟨j, hj, hid, hp, hdue, ?_, ha, claimed_id cfg now j, ?_⟩
-  · simpa [Config.spent] using hs
+  · simp only [Config.spent, decide_eq_false_iff_not] at hs
+    omega
   · unfold Config.claimed; split <;> rfl
 
 theorem Scan.run_all (s : Scan) (rows : List Row) (h : (rows.filter s.matches).length ≤ s.limit) :
@@ -617,9 +618,15 @@ theorem listDue_all (now : Int64) (limit : Nat) {db : Db} {ids : List Int64} {db
   obtain ⟨-, hr⟩ := Op.apply_ok _ ha
   obtain ⟨x, hx, hx'⟩ := mem_jobs.mp hj
   have hm := due_matches (limit := min limit Scan.limit_max) hx' hp hdue
-  have hin : x ∈ rows := by
-    rw [hr]; exact Scan.run_all _ _ hroom x hx hm
-  exact List.mem_filterMap.mpr ⟨x, hin, rowId_ofRow hx'⟩
+  have hin : [x.getD 0 .null] ∈ rows := by
+    rw [hr]
+    exact List.mem_map_of_mem (f := fun r : Row => [r.getD 0 .null]) (Scan.run_all _ _ hroom x hx hm)
+  have hid0 : Queue.rowId [x.getD 0 .null] = some j.id := by
+    have hrid := rowId_ofRow hx'
+    cases x with
+    | nil => cases hrid
+    | cons v vs => cases v <;> simp [Queue.rowId] at hrid ⊢; exact hrid
+  exact List.mem_filterMap.mpr ⟨[x.getD 0 .null], hin, hid0⟩
 
 /-- A row of the key `get` asks for is found, and what it finds is a job of that id. -/
 theorem get_some {id : Int64} {db : Db} {r : Option (Job W)} {db' : Db}

@@ -317,14 +317,16 @@ namespace Config
 variable (cfg : Config)
 
 def backoff (attempts : Int64) : Int64 :=
-  Int64.ofNat (min cfg.backoff_max_ms (cfg.backoff_ms * 2 ^ (attempts.toInt.toNat - 1)))
+  let shift := min (attempts.toInt.toNat - 1) 30
+  Int64.ofNat (min cfg.backoff_max_ms (cfg.backoff_ms * 2 ^ shift))
 
 /-- A note, without `NUL` (which text may not hold) and within `note_max`. -/
 def clean (why : String) : String :=
   String.ofList ((why.toList.filter (· != '\x00')).take cfg.note_max)
 
 /-- Whether the job's attempts of this run are all used. -/
-def spent {W : Type} (j : Job W) : Bool := decide (cfg.attempts_max ≤ j.attempts.toInt.toNat)
+def spent {W : Type} (j : Job W) : Bool :=
+  decide (j.attempts.toInt < 0 ∨ cfg.attempts_max ≤ j.attempts.toInt.toNat)
 
 /-- A due job, as a claim at `now_ms` leaves it: leased for another attempt, or failed if its
 attempts are spent (the last one's lease ran out with no answer recorded). -/
@@ -435,7 +437,7 @@ def rowId : Row → Option Int64
 /-- The ids of the pending jobs due by `now_ms`, earliest first, at most `limit`. Reads only
 column 0 so a row with an unreadable payload cannot halt the queue. -/
 def listDue (now_ms : Int64) (limit : Nat) : Query (List Int64) := do
-  return (← Query.scan (q.due now_ms (min limit Scan.limit_max))).filterMap rowId
+  return (← Query.scanCols (q.due now_ms (min limit Scan.limit_max)) [0]).filterMap rowId
 
 /-- Lease the job `id` if it is pending and due by `now_ms`, and answer it if it is leased for
 an attempt. -/
