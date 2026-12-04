@@ -12,7 +12,7 @@ fetch.
 - A store answers a live query (`Program.live`) with the version it read at and the spans it
   read (`Calls.watch`), and announces each commit's changes to the tables a live query may read
   (`Program.liveTables`, `Store.announcements`).
-- `Lanes/Web/IO/Live.lean` runs the machine beside `Http.App.store`, which starts it when the
+- `Lanes/Web/IO/Live.lean` runs the machine beside `Http.App.router`, which starts it when the
   program names a live table.
 - `Lanes/Web/Http/LiveWire.lean` holds the text of versions, spans and tokens, the stream's
   paths, headers and bounds.
@@ -59,9 +59,11 @@ The response to a live query carries three headers:
 - A span covers a key that it holds or whose cells its conditions admit, and a range whose every
   condition is one of its own. Then every commit that touches what the response read touches
   the watch (`Lanes.Http.Live.covered_touches`). A range whose bounds moved is watched again.
-- A token is signed, not encrypted, and is a bearer credential. Whoever reads it, in a log of
-  the stream's URL for instance, can decode the keys and bounds the route read, and use it until
-  it expires to learn when those rows change. It is tied to no session (issue #653).
+- A token is signed, not encrypted. When `Live.Opts.sessionOf` is configured (as `Http.App.router`
+  wires from the router's session), the caller's session identity is mixed into the token's HMAC
+  so a leaked token cannot be replayed by another session; when `sessionOf` returns `""` (public
+  routes), the token is a bearer credential until it expires. Whoever reads it, in a log of the
+  stream's URL for instance, can still decode the keys and bounds the route read.
 
 ## The stream
 

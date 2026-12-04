@@ -7,14 +7,14 @@ module
 public import Lanes.Data.Moment
 
 /-!
-# Actors
+# Machines
 
-An `Actor` is the unit of logic in Lanes: a pure, total step function over a private state. It
-performs no I/O. Everything it wants done is returned as a list of effect values (rule 2.4), so the
-same function runs in production, in the simulator, in the model checker and in proofs.
+A `Machine` is the unit of transition logic in Lanes: a pure, total step function over a private
+state. It performs no I/O. Everything it wants done is returned as a list of effect values
+(rule 2.4), so the same function runs in the simulator, in the model checker, and in proofs.
 
-The effect type `Eff` is a parameter. Library actors keep it abstract and are reused by mapping
-their effects into a concrete system (`Actor.mapEff`). Actors that live in a `System` use
+The effect type `Eff` is a parameter. Library machines keep it abstract and are reused by mapping
+their effects into a concrete system (`Machine.mapEff`). Machines that live in a `System` use
 `Effect σ i` (see `Lanes.Core.System`).
 -/
 
@@ -26,19 +26,19 @@ namespace Lanes
 own timers. -/
 inductive Sender (Id : Type) where
   | outside
-  | actor (i : Id)
+  | machine (i : Id)
   | timer
   deriving DecidableEq, Repr, Hashable, Inhabited
 
 /-- The sender of a message that came from `src` (`none` is the outside world). -/
 def Sender.ofSrc {Id : Type} : Option Id → Sender Id
   | none => .outside
-  | some i => .actor i
+  | some i => .machine i
 
 /-- The sender with its actor renamed by `f`. -/
 def Sender.map {Id Id' : Type} (f : Id → Id') : Sender Id → Sender Id'
   | .outside => .outside
-  | .actor i => .actor (f i)
+  | .machine i => .machine (f i)
   | .timer => .timer
 
 /-- What a step is told besides its state and its message: the moment and who sent it. -/
@@ -56,7 +56,7 @@ of `stepAt` and `recoverAt`. An actor that reads it gives `stepAt` (and `recover
 then `stepAt` at the default context, which nothing in the semantics uses. `Id` is the type of the
 actors that may send to it, as `Sender` names them.
 -/
-structure Actor (S Msg Eff : Type) (Id : Type := Unit) where
+structure Machine (S Msg Eff : Type) (Id : Type := Unit) where
   init : S
   step : S → Msg → S × List Eff := fun s m => stepAt {} s m
   stepAt : Ctx Id → S → Msg → S × List Eff := fun _ => step
@@ -78,28 +78,28 @@ structure Actor (S Msg Eff : Type) (Id : Type := Unit) where
   fresh_recover : ∀ t s, fresh s = true → recoverAt t init = (s, []) := by
     intro _ _ h; exact absurd h (by decide)
 
-namespace Actor
+namespace Machine
 
 variable {S Msg Eff Id : Type}
 
 /-- The state after handling the messages in order from `s`, and the effects of all the steps, in
 the order they were returned. -/
-def run (A : Actor S Msg Eff Id) (s : S) : List Msg → S × List Eff
+def run (A : Machine S Msg Eff Id) (s : S) : List Msg → S × List Eff
   | [] => (s, [])
   | m :: ms =>
     let r := A.step s m
     let rs := A.run r.1 ms
     (rs.1, r.2 ++ rs.2)
 
-@[simp] theorem run_nil (A : Actor S Msg Eff Id) (s : S) : A.run s [] = (s, []) := rfl
+@[simp] theorem run_nil (A : Machine S Msg Eff Id) (s : S) : A.run s [] = (s, []) := rfl
 
-@[simp] theorem run_cons (A : Actor S Msg Eff Id) (s : S) (m : Msg) (ms : List Msg) :
+@[simp] theorem run_cons (A : Machine S Msg Eff Id) (s : S) (m : Msg) (ms : List Msg) :
     A.run s (m :: ms) = ((A.run (A.step s m).1 ms).1, (A.step s m).2 ++ (A.run (A.step s m).1 ms).2) :=
   rfl
 
 /-- The same actor with each effect replaced by those `f` gives: how an actor written over an
 abstract `Eff` is put into a system. -/
-def mapEff {Eff' : Type} (f : Eff → List Eff') (A : Actor S Msg Eff Id) : Actor S Msg Eff' Id where
+def mapEff {Eff' : Type} (f : Eff → List Eff') (A : Machine S Msg Eff Id) : Machine S Msg Eff' Id where
   init := A.init
   step s m := ((A.step s m).1, (A.step s m).2.flatMap f)
   stepAt c s m := ((A.stepAt c s m).1, (A.stepAt c s m).2.flatMap f)
@@ -110,7 +110,7 @@ def mapEff {Eff' : Type} (f : Eff → List Eff') (A : Actor S Msg Eff Id) : Acto
 
 /-- The same actor told of senders of type `Id'`, which `f` names as senders of type `Id`: how an
 actor of one system is put into a bigger one, as a side of a join. -/
-def mapSrc {Id' : Type} (f : Sender Id' → Sender Id) (A : Actor S Msg Eff Id) : Actor S Msg Eff Id' where
+def mapSrc {Id' : Type} (f : Sender Id' → Sender Id) (A : Machine S Msg Eff Id) : Machine S Msg Eff Id' where
   init := A.init
   step := A.step
   stepAt c s m := A.stepAt { c with src := f c.src } s m
@@ -121,24 +121,24 @@ def mapSrc {Id' : Type} (f : Sender Id' → Sender Id) (A : Actor S Msg Eff Id) 
 
 /-- The states the actor reaches on its own, by any messages at any moments and any restarts.
 Restarts are included because the semantics may crash an actor at any step (rule 3.3). -/
-inductive Reachable (A : Actor S Msg Eff Id) : S → Prop
+inductive Reachable (A : Machine S Msg Eff Id) : S → Prop
   | init : Reachable A A.init
   | step {s : S} (c : Ctx Id) (m : Msg) : Reachable A s → Reachable A (A.stepAt c s m).1
   | recover {s : S} (t : Moment) : Reachable A s → Reachable A (A.recoverAt t s).1
 
-/-- `P` holds in every state the actor reaches. `System.invariant_of_actor` lifts it to every
+/-- `P` holds in every state the actor reaches. `System.invariant_of_machine` lifts it to every
 system the actor is in, under every environment model. -/
-def Invariant (A : Actor S Msg Eff Id) (P : S → Prop) : Prop :=
+def Invariant (A : Machine S Msg Eff Id) (P : S → Prop) : Prop :=
   ∀ s, A.Reachable s → P s
 
 /-- `P` holds at `init` and every step and every restart keeps it: the three cases
-`actor_invariant` proves, which give `Invariant` (`Inductive.invariant`). -/
-structure Inductive (A : Actor S Msg Eff Id) (P : S → Prop) : Prop where
+`machine_invariant` proves, which give `Invariant` (`Inductive.invariant`). -/
+structure Inductive (A : Machine S Msg Eff Id) (P : S → Prop) : Prop where
   init : P A.init
   step : ∀ c s m, P s → P (A.stepAt c s m).1
   recover : ∀ t s, P s → P (A.recoverAt t s).1
 
-theorem Inductive.invariant {A : Actor S Msg Eff Id} {P : S → Prop} (h : A.Inductive P) :
+theorem Inductive.invariant {A : Machine S Msg Eff Id} {P : S → Prop} (h : A.Inductive P) :
     A.Invariant P := by
   intro s hs
   induction hs with
@@ -146,17 +146,17 @@ theorem Inductive.invariant {A : Actor S Msg Eff Id} {P : S → Prop} (h : A.Ind
   | step c m _ ih => exact h.step c _ m ih
   | recover t _ ih => exact h.recover t _ ih
 
-theorem Inductive.and {A : Actor S Msg Eff Id} {P Q : S → Prop} (hP : A.Inductive P)
+theorem Inductive.and {A : Machine S Msg Eff Id} {P Q : S → Prop} (hP : A.Inductive P)
     (hQ : A.Inductive Q) : A.Inductive (fun s => P s ∧ Q s) where
   init := ⟨hP.init, hQ.init⟩
   step c s m h := ⟨hP.step c s m h.1, hQ.step c s m h.2⟩
   recover t s h := ⟨hP.recover t s h.1, hQ.recover t s h.2⟩
 
-theorem Invariant.and {A : Actor S Msg Eff Id} {P Q : S → Prop} (hP : A.Invariant P)
+theorem Invariant.and {A : Machine S Msg Eff Id} {P Q : S → Prop} (hP : A.Invariant P)
     (hQ : A.Invariant Q) : A.Invariant (fun s => P s ∧ Q s) :=
   fun s hs => ⟨hP s hs, hQ s hs⟩
 
-theorem Invariant.mono {A : Actor S Msg Eff Id} {P Q : S → Prop} (hP : A.Invariant P)
+theorem Invariant.mono {A : Machine S Msg Eff Id} {P Q : S → Prop} (hP : A.Invariant P)
     (h : ∀ s, P s → Q s) : A.Invariant Q :=
   fun s hs => h s (hP s hs)
 
@@ -164,7 +164,7 @@ theorem Invariant.mono {A : Actor S Msg Eff Id} {P Q : S → Prop} (hP : A.Invar
 Prove `Q` invariant using an already proved invariant `P` as a hypothesis in each case.
 This is how invariants are strengthened step by step.
 -/
-theorem Invariant.of_inductive_under {A : Actor S Msg Eff Id} {P Q : S → Prop}
+theorem Invariant.of_inductive_under {A : Machine S Msg Eff Id} {P Q : S → Prop}
     (hP : A.Invariant P) (init : Q A.init)
     (step : ∀ c s m, A.Reachable s → P s → Q s → Q (A.stepAt c s m).1)
     (recover : ∀ t s, A.Reachable s → P s → Q s → Q (A.recoverAt t s).1) : A.Invariant Q := by
@@ -174,44 +174,44 @@ theorem Invariant.of_inductive_under {A : Actor S Msg Eff Id} {P Q : S → Prop}
   | step c m hr ih => exact step c _ m hr (hP _ hr) ih
   | recover t hr ih => exact recover t _ hr (hP _ hr) ih
 
-theorem Reachable.of_mapEff {Eff' : Type} {f : Eff → List Eff'} {A : Actor S Msg Eff Id} {s : S}
+theorem Reachable.of_mapEff {Eff' : Type} {f : Eff → List Eff'} {A : Machine S Msg Eff Id} {s : S}
     (h : (A.mapEff f).Reachable s) : A.Reachable s := by
   induction h with
   | init => exact .init
   | step c m _ ih => exact .step c m ih
   | recover t _ ih => exact .recover t ih
 
-theorem Invariant.mapEff {Eff' : Type} (f : Eff → List Eff') {A : Actor S Msg Eff Id}
+theorem Invariant.mapEff {Eff' : Type} (f : Eff → List Eff') {A : Machine S Msg Eff Id}
     {P : S → Prop} (h : A.Invariant P) : (A.mapEff f).Invariant P :=
   fun s hs => h s hs.of_mapEff
 
-theorem Reachable.of_mapSrc {Id' : Type} {f : Sender Id' → Sender Id} {A : Actor S Msg Eff Id}
+theorem Reachable.of_mapSrc {Id' : Type} {f : Sender Id' → Sender Id} {A : Machine S Msg Eff Id}
     {s : S} (h : (A.mapSrc f).Reachable s) : A.Reachable s := by
   induction h with
   | init => exact .init
   | step c m _ ih => exact .step _ m ih
   | recover t _ ih => exact .recover t ih
 
-theorem Invariant.mapSrc {Id' : Type} (f : Sender Id' → Sender Id) {A : Actor S Msg Eff Id}
+theorem Invariant.mapSrc {Id' : Type} (f : Sender Id' → Sender Id) {A : Machine S Msg Eff Id}
     {P : S → Prop} (h : A.Invariant P) : (A.mapSrc f).Invariant P :=
   fun s hs => h s hs.of_mapSrc
 
-end Actor
+end Machine
 
 /--
-`actor_invariant [defs]` proves a goal `A.Invariant P` by induction: `P` holds initially, every
+`machine_invariant [defs]` proves a goal `A.Invariant P` by induction: `P` holds initially, every
 message preserves it and recovery preserves it. It splits on the message, unfolds the listed
 definitions (normally the actor itself) and closes each case with `grind`, which splits the
 `if`s of the handler and does the arithmetic.
 
 Cases it cannot close are left as goals, one per message constructor, with the actor unfolded.
 -/
-syntax (name := actorInvariant) "actor_invariant" (" [" Lean.Parser.Tactic.simpLemma,* "]")? :
+syntax (name := machineInvariant) "machine_invariant" (" [" Lean.Parser.Tactic.simpLemma,* "]")? :
   tactic
 
 macro_rules
-  | `(tactic| actor_invariant [$defs,*]) => `(tactic|
-      (apply Lanes.Actor.Inductive.invariant
+  | `(tactic| machine_invariant [$defs,*]) => `(tactic|
+      (apply Lanes.Machine.Inductive.invariant
        refine ⟨?_, ?_, ?_⟩
        · first | (simp [$defs,*]; done) | skip
        · intro c s m h
@@ -219,6 +219,6 @@ macro_rules
            first | grind | skip
        · intro t s h
          (try simp only [$defs,*]) <;> first | grind | skip))
-  | `(tactic| actor_invariant) => `(tactic| actor_invariant [])
+  | `(tactic| machine_invariant) => `(tactic| machine_invariant [])
 
 end Lanes

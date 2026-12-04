@@ -44,16 +44,15 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
 `Lanes/Lib/Net/IO/Channel.lean`, 63 lines\
 `native/loop.c`, 860 lines
 
-- **Does:** `Http.serveWith` serves on threads, each on a CPU of its own with a loop over its
+- **Does:** `Http.serveDispatch` serves on threads, each on a CPU of its own with a loop over its
   sockets, and one more that accepts, what stands behind each core's gate (`Cores.Behind`):
-  for `Http.Cores.serveRelay` an application whose logic is a `Bridge` handler, and for
-  `Http.Cores.serveDispatch` (`Http.App.router`, `Http.App.websocket`, `Http.App.routerWebsocket`,
-  and `Http.App.respond`) typed routers, WebSocket connections with `Http.Hub`, and pure request
-  handlers. The C binds
+  typed routers (`Http.App.router`, `Http.App.routerBackend`), WebSocket connections with
+  `Http.Hub` (`Http.App.websocket`, `Http.App.routerWebsocket`), and pure request handlers
+  (`Http.App.respond`). The C binds
   non-blocking TCP sockets, their readiness (epoll, kqueue, or WSAPoll) and a wake pipe. The Lean does what
   `Acceptor.next`, `Acceptor.decide`, `Acceptor.offered`, `Acceptor.settle`, `Conn.step`,
-  `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Direct.admitted`,
-  `Direct.replied`, `Ops.front`, `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions
+  `Gate.Pending.admit`, `Gate.Pending.receive`, `Gate.Pending.expire`, `Router.decide`,
+  `Ops.front`, `Streaming.ask`, `Streaming.sentDue` and `Offload`'s functions
   return, and reads and ends a
   connection, in the clear or through its TLS session, as `Channel.next`, `Channel.drained` and `Channel.settle` return.
 - **Trusted:**
@@ -64,7 +63,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     byte waits for a report that will not come.
   - *One thread.* Every reference a core makes is used by its thread alone. The cores share
     `Cores.Shared` and the parts of `Ops`, which a core reads and writes at its ticks and for
-    its operators, and what `Cores.serveRelay` or `Cores.serveDispatch` was given.
+    its operators, and what `Cores.serveDispatch` was given.
   - *The acceptor.* One thread accepts on the one listening socket. It decides on what
     `Feed.held` reads, which counts no core to hold fewer than it does: the acceptor alone
     writes a core's count, `offered` before the pipe has the connection and what `settle`
@@ -74,7 +73,7 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     through the core's pipe, whole (a write of 4 bytes, under `PIPE_BUF`), once. The acceptor
     and the cores are a run of `Acceptor.step`. At each wake, at most `tick_ms` apart, the
     acceptor accepts until none waits, the system gives none or it took `accepts_max`.
-  - *Prepare.* `Bridge.prepare` (or `Cores.Dispatch.prepare`) is applied to every request before
+  - *Prepare.* `Cores.Dispatch.prepare` is applied to every request before
     it has an id or reaches what stands behind the gate, a read included, so what it removes (a
     password, a cookie) never enters the system.
   - *Pulls answered on the core.* A pull of a request that streams that `ServerConfig.pulled`
@@ -106,10 +105,10 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     thread alone. What it gives, its alerts among it, is written before the socket closes.
     A read of the socket is fed to the session whole, and the socket is read only when the
     session has nothing to give. Without `tls` nothing of TLS is loaded or called.
-  - *The path.* Each core is one `Http.Direct.World`: it has its own gate, with an equal share
-    of `maxPending`, and its own ids, a stride of 2^48 apart (`Cores.idSpan`). Each call it
-    starts is the one `Direct.admitted` returned, and each reply it hands the gate is that
-    call's, once, as `Direct.replied` reads it.
+  - *The path.* Each core has its own gate, with an equal share of `maxPending`, and its own
+    request ids, a stride of 2^48 apart (`Cores.idSpan`). Each call it starts is the one
+    `Router.decide` returned, and each reply it hands the gate is rendered once for that call's
+    id.
   - *Refused.* An input that what stands behind the gate refuses is answered `503`: the gate
     arms a request right after it forwards its input, and the core answers that request.
   - *Wake.* Each core has a pipe made before any core starts, which wakes its loop from any
@@ -137,8 +136,8 @@ and `lanes lint` checks (rule `trusted-size`). Then it says:
     and its ends of the pipes. A core that sees the server stop, at its next tick, answers
     every request in flight `503`, tells every connection, and closes each connection it
     still finds in its pipe. It ends once it has read the pipe's end and holds no connection.
-  - *Start.* `Cores.serveRelay` and `Cores.serveDispatch` listen once every core has started,
-    and throw what a core that could not start threw, after the cores that did have ended.
+  - *Start.* `Cores.serveDispatch` listens once every core has started,
+    and throws what a core that could not start threw, after the cores that did have ended.
 - **Not tested:** a client that does not take what is written (`write_ms`), the wait of
   `linger_ms`, a socket still readable after 16 reads in a turn, an answer for an earlier use
   of a socket's number, a process with no file left for a connection, and
@@ -564,7 +563,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
 `Lanes/Web/IO/Router.lean`, 426 lines
 
 - **Trusted:** `Db.Calls.handler` runs each call the port reads on a task of its own and hands
-  its result back as an input, once. A call that throws is answered unknown. `Http.App.store`
+  its result back as an input, once. A call that throws is answered unknown. `Http.App.router`
   serves by the store's driver on loops exactly when the store's `WebStore.loops` says a loop
   does all that is asked, and else with `Http.Cores.offloaded`: each call's work, the call
   run to its end on an offload thread, writes its result to a reference that the core reads
@@ -844,19 +843,17 @@ against their RFCs' vectors and libpq's answers, not proved.
 
 ## Assumptions the runtime makes
 
-- **Progress.** No statement about time is proved. On loops
-  (`Http.Cores.serveRelay`), liveness theorems are of runs of `Http.Direct.World` in which a core's ticks pass
-  each deadline that stays armed, the gate is given each result of a call, and each call is
-  started and each answer written (`Run.Expires`, `Run.Takes`, `Run.Leaves`). That a core's
-  runs are such is assumed. So is that the store answers every call
+- **Progress.** No statement about time is proved. On loops (`Http.Cores.serveDispatch`), it is
+  assumed that a core's ticks pass each deadline that stays armed, the gate is given each result
+  of a call, each call is started and each answer written, and the store answers every call
   (`Db.Answers`).
 - **A jobs table's time.** Assumed: a lease (`lease_ms`) outlasts an attempt (`attempt_ms`) on
   the worker's clock, so a job is not attempted twice at once. With instances' clocks apart by
   more than the difference it may be, and the idempotency key makes the second attempt take no
   effect.
-- **The gate.** The theorems are about `Http.Direct.World` and `Http.Front.World` (the gate in
-  front of the relay, with requests its only inputs and responses its only outputs). They hold of
-  the server as far as the entry "The server on loops" does.
+- **The gate.** The theorems in `Lanes/Web/Http/Gate.lean` and `Lanes/Web/Http/GateSound.lean`
+  are about `Gate.admit`, `Gate.receive`, `Gate.expire`, and their ordered-set implementation
+  `Gate.Pending`. They hold of the server as far as the entry "The server on loops" does.
 - **Cryptography.**
   - Tested, not proved: that the references in `Lanes/Lib/Crypto/Sha256.lean`,
     `Lanes/Lib/Crypto/Hmac.lean` and `Lanes/Lib/Crypto/ChaCha20Poly1305.lean`, and

@@ -14,8 +14,8 @@ a call whose `COMMIT` was lost and that runs again) carries a key. `Keys.once ke
 `body` and stores the key with its answer in the same transaction; a later run under the key
 finds it, runs nothing, and answers what the first answered. The key is the primary key of the
 table, so a repeat that races the first is a serialization failure or a unique violation, which
-the driver retries, and the retry finds the key. Unlike `Lanes.Once.actor`, which keeps its memo
-in an actor and loses it at a restart, the keys are rows: a restart forgets none.
+the driver retries, and the retry finds the key. Because the keys are rows rather than in-memory
+state, a restart forgets none.
 
 `Lanes/Db/OnceSound.lean` proves that a run under a key that committed makes every later run
 under it a no-op that answers the same (`Keys.once_again`).

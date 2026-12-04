@@ -42,13 +42,14 @@ Where the store's driver does not serve it on a loop, its calls run on the loops
 threads, as the last paragraph here says:
 
 1. The server reads it (`Http.Conn`), on the loop of the core its connection was given to
-   (`Http.Cores.serveDispatch` for `Http.Router`, or `Http.Cores.serveRelay` for `Bridge`). One
-   thread accepts, and gives each connection to the core that holds the fewest (`Http.Acceptor`).
-2. The router or bridge parses the request, enforces body size, authentication, and CSRF rules
-   (`Http.Router.decide`, `Bridge.prepare`, `Bridge.decode`), and strips secrets before anything
-   enters the system.
-3. The gate admits it, or answers `503` (`Gate.admit`).
-4. The core starts the store's call for it, under the request's id (`Direct.admitted`).
+   (`Http.Cores.serveDispatch`). One thread accepts, and gives each connection to the core that
+   holds the fewest (`Http.Acceptor`).
+2. The router parses the request, enforces body size, CORS, authentication, and CSRF rules
+   (`Http.Router.decide`, `Cores.Dispatch.prepare`), and strips secrets before anything enters
+   the store.
+3. The gate admits it, or answers `503` (`Gate.Pending.admit`).
+4. The core starts the store's call for it, under the request's id, recording its response
+   renderer in the core's pending table.
 5. The store makes the call's context: the time, a seed, and as many fresh ids as the handler
    declares, taken from a block of a sequence (`Handler.Ctx`, `Ids.Supply`).
 6. The store runs the application's handler on PostgreSQL at `SERIALIZABLE`, on a connection
@@ -56,33 +57,33 @@ threads, as the last paragraph here says:
    a pure function from the context and the request to one transaction (`Handler`, `Txn`). A
    request that only reads is a query (`Query`), whose type has no write, and the store runs the
    requests its `queries` names read only.
-7. The core gives the gate the answer, which the router or bridge renders (`Direct.replied`). A
-   call that failed did nothing, and one whose result is unknown may have committed: the router or
-   bridge answers the two apart. If the request's deadline passed first, the gate has answered
-   `504`, and it drops the store's answer.
+7. The core renders the store's `Db.Result` through the route's handler and hands the response to
+   the gate (`Gate.Pending.receive`). A call that failed did nothing, and one whose result is
+   unknown may have committed: the router distinguishes the two (`503` vs `504` by default). If
+   the request's deadline passed first, the gate has answered `504` (`Gate.Pending.expire`), and
+   it drops the store's answer.
 
 The store tries a transaction again on a conflict, at the same context. The transaction is all
 the request does, so trying it again repeats nothing.
 
-The specification of steps 3 to 7 is the gate joined to the relay (`Http.fronted`, `Db.Relay`),
-which keeps nothing and sends each request to the store. Every run of the path is a run
-of it (`Http.Direct.World.refines`). A request the gate admits is answered with the store's
-reply, or with `504` when its deadline passes first (`Http.Direct.World.Run.pending_answered`,
-`Http.Direct.World.Run.admitted_replied`). `docs/CLAIMS.md` gives the premises. A core has a gate,
-a share of the pool and connections of its own, and nothing a request touches leaves its thread.
+The gate's ordered-set implementation (`Gate.Pending`) is proved equivalent to the bounded list
+reference (`Lanes/Web/Http/GateSound.lean`), and `Router.decide` policy enforcement (auth, CSRF,
+body limits, CORS, security headers) is proved in `Lanes/Web/Http/RouterSound.lean` and
+`Lanes/Web/Http/CorsSound.lean`. `docs/CLAIMS.md` gives every claim and its premises. A core has
+a gate, a share of the pool and connections of its own, and nothing a request touches leaves its
+thread.
 
 Every application is served by one function, `Http.serve` (`Lanes/Web/IO/Cores.lean`), given an
-`Http.App`: `App.router` (a typed `Http.Router` over a store), `App.routerWebsocket` (a typed
-router paired with a WebSocket `Http.Hub`), `App.store` (a `Bridge` program over a store, started
-with `Http.start` or `Http.startHot`), `App.websocket` (WebSockets and `Http.Hub`), `App.backend`
-/ `App.hotBackend` (a custom driver), or `App.respond` (a pure handler). `ServerConfig` holds the
-server options, `arrive` among them. `serve` says on standard error where it serves
-(`Ops.startNotice`).
+`Http.App`: `App.router` (a typed `Http.Router` over a store, started with `Http.start`),
+`App.routerWebsocket` (a typed router paired with a WebSocket `Http.Hub`), `App.routerBackend`
+(a typed router over a custom `Cores.Backend`), `App.websocket` (WebSockets and `Http.Hub`), or
+`App.respond` (a pure handler). `ServerConfig` holds the server options, `arrive` among them.
+`serve` says on standard error where it serves (`Ops.startNotice`).
 
 A handler's application whose store no loop drives, a store that is a function or PostgreSQL with
-several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops too: `Http.App.store`
-and `Http.App.router` run each call on an offload thread (`Http.Cores.offloaded`). (The earlier
-multi-core actor runtime is archived on branch `archive/actors-v0`.)
+several hosts or `targetSessionAttrs` (`WebStore.loops`), is served on loops too: `Http.App.router`
+runs each call on an offload thread (`Http.Cores.offloaded`). (The earlier multi-core actor
+runtime is archived on branch `archive/actors-v0`.)
 
 A transaction's effects leave after its commit: as jobs, and as what live routes tell their pages.
 
@@ -117,10 +118,9 @@ transaction ── writes, in its commit ──┬── a job ─────�
   with its version (`Db.Version`, PostgreSQL's snapshot) and spans (`Calls.watch`), and announces
   each commit's changes to live tables (`Store.announcements`): in memory in process, on
   PostgreSQL as a row of a table each instance reads (`Lanes/Services/Postgres/Live.lean`).
-- `Http.App.router` and `Http.App.store` serve a program's live routes beside its calls
-  (`Lanes/Web/IO/Live.lean`, `docs/LIVE.md`): a live query's response carries a signed token of
-  what it read, and a stream of events whose URL names the tokens tells the client which routes to
-  fetch again.
+- `Http.App.router` serves a program's live routes beside its calls (`Lanes/Web/IO/Live.lean`,
+  `docs/LIVE.md`): a live query's response carries a signed token of what it read, and a stream
+  of events whose URL names the tokens tells the client which routes to fetch again.
 - A sequenced table (`Lanes/Db/Sequenced.lean`) stages each row under its call's order
   (`Handler.Ctx.order`), which the store gives a request its program names `ordered`, and numbers
   rows once committed, in that order, keeping the last `retain_max`. A reader behind them is told
@@ -142,9 +142,9 @@ A store is behind an interface.
 - `Db.Store` (`Lanes/Db/Store.lean`) starts a program, whose calls then run as tasks. A store
   has one source of ids, which its programs share. A worker needs no more.
 - `Http.WebStore` (`Lanes/Web/Store.lean`) is a store that also says how its calls run
-  on loops, and gives their counts. `Http.start` starts a program on one, and `Http.App.store` serves it
-  (`Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a jobs table's worker on a program's
-  calls (`Lanes/Web/IO/Jobs.lean`).
+  on loops, and gives their counts. `Http.start` starts a program on one, and `Http.App.router`
+  serves it (`Lanes/Web/IO/Router.lean`, `Lanes/Web/IO/Store.lean`); `Db.Worker.start` runs a
+  jobs table's worker on a program's calls (`Lanes/Web/IO/Jobs.lean`).
 - An application is generic in its store, and only its `main` names one.
 - Its contract (`Db.Keeps`, `Lanes/Db/Contract.lean`) is stated over the store's model, of the
   record of every caller and every process.

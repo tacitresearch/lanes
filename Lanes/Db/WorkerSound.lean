@@ -371,8 +371,8 @@ end Within
 
 /-- **The worker's places are within `batch_max`**, in every state it reaches: attempts out,
 claims out and answers not yet recorded together. -/
-theorem within : (actor (Q := Q) (A := A) (W := W) cfg).Invariant (Within cfg) :=
-  Actor.Inductive.invariant
+theorem within : (machine (Q := Q) (A := A) (W := W) cfg).Invariant (Within cfg) :=
+  Machine.Inductive.invariant
     { init := Nat.zero_le _
       step := fun _ s m h => by
         cases m with
@@ -570,7 +570,7 @@ theorem inv_beside (happ : ∀ c x, q.Keeps (app.txnAt c x)) (hstart : q.Functio
         (h.outbox id lease dl w (List.mem_of_mem_erase ho)), h.timers⟩
   step c d i msg _ h hpending ctx := by
     cases i
-    have heffs : ∀ e ∈ ((actor (Q := Q) (A := A) (W := W) cfg).stepAt ctx (c.state ()) msg).2,
+    have heffs : ∀ e ∈ ((machine (Q := Q) (A := A) (W := W) cfg).stepAt ctx (c.state ()) msg).2,
         ∃ out, e = .emit out := step_effects (cfg := cfg) (c.state ()) msg
     simp only [SysState.grow]
     rw [sends_nil heffs, armed_nil heffs]
@@ -583,15 +583,15 @@ theorem inv_beside (happ : ∀ c x, q.Keeps (app.txnAt c x)) (hstart : q.Functio
       · rw [h.timers] at hm; cases hm
   recover c d i h t := by
     cases i
-    have : (actor (Q := Q) (A := A) (W := W) cfg).recoverAt t (c.state ())
+    have : (machine (Q := Q) (A := A) (W := W) cfg).recoverAt t (c.state ())
         = ({ now_ms := (c.state ()).now_ms, nextCall := (c.state ()).nextCall, salt := (c.state ()).salt }, []) := rfl
     simp only [SysState.grow, this, Effect.sends, Effect.armed, Effect.emits, List.filterMap_nil,
       List.append_nil]
     exact ⟨h.worlds, h.replies, h.outbox, by simp [h.timers]⟩
   restart _ c d _ h := by
     refine ⟨h.worlds, fun e he => ?_, fun id lease dl w ho => ?_, ?_⟩ <;>
-      simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-        SysState.blank, actor] at *
+      simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+        SysState.blank, machine] at *
 
 /-- **No effect for a transaction that did not commit.** In every run of the worker, under every
 environment model, beside any clients, the store's model with the application's transactions
@@ -916,8 +916,8 @@ theorem step_calls_numbered (s : State) (x : In Q A W R) :
 
 /-- **A crash keeps `nextCall` and `salt`.** -/
 theorem recover_keeps_call (s : State) :
-    ((actor (Q := Q) (A := A) (W := W) cfg).recover s).1.nextCall = s.nextCall ∧
-    ((actor (Q := Q) (A := A) (W := W) cfg).recover s).1.salt = s.salt :=
+    ((machine (Q := Q) (A := A) (W := W) cfg).recover s).1.nextCall = s.nextCall ∧
+    ((machine (Q := Q) (A := A) (W := W) cfg).recover s).1.salt = s.salt :=
   ⟨rfl, rfl⟩
 
 /-! ## Two workers on one table -/
@@ -1024,23 +1024,23 @@ private theorem twoHeard_beside (cfg₁ : Config R₁) (cfg₂ : Config R₂)
     | inl u =>
       cases u
       have heffs : ∀ e ∈ ((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
-          (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inl ())).stepAt ctx (c.state (.inl ())) msg |>.2,
+          (system (Q := Q) (A := A) (W := W) cfg₂)).machine (.inl ())).stepAt ctx (c.state (.inl ())) msg |>.2,
           ∃ out, e = .emit (Sum.inl out) := by
         intro e he
-        simp only [System.join, Actor.mapEff, Actor.mapSrc, actor, List.mem_flatMap] at he
+        simp only [System.join, Machine.mapEff, Machine.mapSrc, machine, List.mem_flatMap] at he
         obtain ⟨eff, heff, he⟩ := he
         obtain ⟨out, rfl⟩ := step_effects (cfg := cfg₁) (c.state (.inl ())) msg eff heff
         simp only [Wiring.left, List.mem_singleton] at he
         exact ⟨out, he⟩
       have hsends : Effect.sends (σ := twoSig Q A W R₁ R₂) (.inl ())
           (((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
-            (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inl ())).stepAt ctx (c.state (.inl ())) msg).2 = [] := by
+            (system (Q := Q) (A := A) (W := W) cfg₂)).machine (.inl ())).stepAt ctx (c.state (.inl ())) msg).2 = [] := by
         refine List.eq_nil_iff_forall_not_mem.mpr fun e he => ?_
         obtain ⟨-, hm⟩ := Effect.mem_sends.mp he
         obtain ⟨_, ho⟩ := heffs _ hm; cases ho
       have harmed : Effect.armed (σ := twoSig Q A W R₁ R₂)
           (((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
-            (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inl ())).stepAt ctx (c.state (.inl ())) msg).2 = [] := by
+            (system (Q := Q) (A := A) (W := W) cfg₂)).machine (.inl ())).stepAt ctx (c.state (.inl ())) msg).2 = [] := by
         refine List.eq_nil_iff_forall_not_mem.mpr fun m hm => ?_
         obtain ⟨_, hd⟩ := Effect.mem_armed.mp hm
         obtain ⟨_, ho⟩ := heffs _ hd; cases ho
@@ -1054,7 +1054,7 @@ private theorem twoHeard_beside (cfg₁ : Config R₁) (cfg₂ : Config R₂)
       · rcases List.mem_append.mp ho with ho | ho
         · exact houtL run lease dl w ho
         · have he := Effect.mem_emits.mp ho
-          simp only [System.join, Actor.mapEff, Actor.mapSrc, actor, List.mem_flatMap] at he
+          simp only [System.join, Machine.mapEff, Machine.mapSrc, machine, List.mem_flatMap] at he
           obtain ⟨eff, heff, he⟩ := he
           obtain ⟨out, rfl⟩ := step_effects (cfg := cfg₁) (c.state (.inl ())) msg eff heff
           simp only [Wiring.left, List.mem_singleton, Effect.emit.injEq, Sum.inl.injEq] at he
@@ -1070,23 +1070,23 @@ private theorem twoHeard_beside (cfg₁ : Config R₁) (cfg₂ : Config R₂)
     | inr u =>
       cases u
       have heffs : ∀ e ∈ ((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
-          (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inr ())).stepAt ctx (c.state (.inr ())) msg |>.2,
+          (system (Q := Q) (A := A) (W := W) cfg₂)).machine (.inr ())).stepAt ctx (c.state (.inr ())) msg |>.2,
           ∃ out, e = .emit (Sum.inr out) := by
         intro e he
-        simp only [System.join, Actor.mapEff, Actor.mapSrc, actor, List.mem_flatMap] at he
+        simp only [System.join, Machine.mapEff, Machine.mapSrc, machine, List.mem_flatMap] at he
         obtain ⟨eff, heff, he⟩ := he
         obtain ⟨out, rfl⟩ := step_effects (cfg := cfg₂) (c.state (.inr ())) msg eff heff
         simp only [Wiring.right, List.mem_singleton] at he
         exact ⟨out, he⟩
       have hsends : Effect.sends (σ := twoSig Q A W R₁ R₂) (.inr ())
           (((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
-            (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inr ())).stepAt ctx (c.state (.inr ())) msg).2 = [] := by
+            (system (Q := Q) (A := A) (W := W) cfg₂)).machine (.inr ())).stepAt ctx (c.state (.inr ())) msg).2 = [] := by
         refine List.eq_nil_iff_forall_not_mem.mpr fun e he => ?_
         obtain ⟨-, hm⟩ := Effect.mem_sends.mp he
         obtain ⟨_, ho⟩ := heffs _ hm; cases ho
       have harmed : Effect.armed (σ := twoSig Q A W R₁ R₂)
           (((System.join (system (Q := Q) (A := A) (W := W) cfg₁)
-            (system (Q := Q) (A := A) (W := W) cfg₂)).actor (.inr ())).stepAt ctx (c.state (.inr ())) msg).2 = [] := by
+            (system (Q := Q) (A := A) (W := W) cfg₂)).machine (.inr ())).stepAt ctx (c.state (.inr ())) msg).2 = [] := by
         refine List.eq_nil_iff_forall_not_mem.mpr fun m hm => ?_
         obtain ⟨_, hd⟩ := Effect.mem_armed.mp hm
         obtain ⟨_, ho⟩ := heffs _ hd; cases ho
@@ -1104,7 +1104,7 @@ private theorem twoHeard_beside (cfg₁ : Config R₁) (cfg₂ : Config R₂)
       · rcases List.mem_append.mp ho with ho | ho
         · exact houtR run lease dl w ho
         · have he := Effect.mem_emits.mp ho
-          simp only [System.join, Actor.mapEff, Actor.mapSrc, actor, List.mem_flatMap] at he
+          simp only [System.join, Machine.mapEff, Machine.mapSrc, machine, List.mem_flatMap] at he
           obtain ⟨eff, heff, he⟩ := he
           obtain ⟨out, rfl⟩ := step_effects (cfg := cfg₂) (c.state (.inr ())) msg eff heff
           simp only [Wiring.right, List.mem_singleton, Effect.emit.injEq, Sum.inr.injEq] at he
@@ -1117,7 +1117,7 @@ private theorem twoHeard_beside (cfg₁ : Config R₁) (cfg₂ : Config R₂)
     cases i with
     | inl u =>
       cases u
-      simp only [SysState.grow, System.join, Actor.mapEff, Actor.mapSrc, actor,
+      simp only [SysState.grow, System.join, Machine.mapEff, Machine.mapSrc, machine,
         List.flatMap_nil, Effect.sends, Effect.armed, Effect.emits, List.filterMap_nil, List.append_nil]
       refine ⟨h.1, fun j => ?_, h.2.2.1, h.2.2.2⟩
       by_cases hj : j = .inl ()
@@ -1125,21 +1125,21 @@ private theorem twoHeard_beside (cfg₁ : Config R₁) (cfg₂ : Config R₂)
       · simp [update, hj, h.2.1]
     | inr u =>
       cases u
-      simp only [SysState.grow, System.join, Actor.mapEff, Actor.mapSrc, actor,
+      simp only [SysState.grow, System.join, Machine.mapEff, Machine.mapSrc, machine,
         List.flatMap_nil, Effect.sends, Effect.armed, Effect.emits, List.filterMap_nil, List.append_nil]
       refine ⟨h.1, fun j => ?_, h.2.2.1, h.2.2.2⟩
       by_cases hj : j = .inr ()
       · subst hj; simp [update, h.2.1]
       · simp [update, hj, h.2.1]
   restart _ c inputs _ h := by
-    refine ⟨by simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-      SysState.blank, System.join, Actor.mapEff, Actor.mapSrc, actor], fun i => ?_,
-      by simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-        SysState.blank, System.join, Actor.mapEff, Actor.mapSrc, actor],
-      by simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-        SysState.blank, System.join, Actor.mapEff, Actor.mapSrc, actor]⟩
-    cases i <;> simp [SysState.init, SysState.startActor, SysState.settle, SysState.performAll,
-      SysState.blank, System.join, Actor.mapEff, Actor.mapSrc, actor]
+    refine ⟨by simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+      SysState.blank, System.join, Machine.mapEff, Machine.mapSrc, machine], fun i => ?_,
+      by simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+        SysState.blank, System.join, Machine.mapEff, Machine.mapSrc, machine],
+      by simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+        SysState.blank, System.join, Machine.mapEff, Machine.mapSrc, machine]⟩
+    cases i <;> simp [SysState.init, SysState.startMachine, SysState.settle, SysState.performAll,
+      SysState.blank, System.join, Machine.mapEff, Machine.mapSrc, machine]
 
 private theorem two_workers_attempts_of_claimed (cfg₁ : Config R₁) (cfg₂ : Config R₂)
     (env : EnvModel (twoSig Q A W R₁ R₂)) {events : List (Event (twoSig Q A W R₁ R₂))}

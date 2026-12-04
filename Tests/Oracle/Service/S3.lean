@@ -31,7 +31,7 @@ abbrev sig : Signature where
 
 abbrev caller : System sig where
   State _ := Unit
-  actor _ :=
+  machine _ :=
     { init := ()
       step := fun s msg =>
         match msg with

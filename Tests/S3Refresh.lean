@@ -51,7 +51,7 @@ def In.time : In → Nat
 /-- The machine as an actor. Its state is volatile: a crash starts it empty. -/
 abbrev refresher (cfg : Config) : System sig where
   State _ := State Nat
-  actor _ :=
+  machine _ :=
     { init := {}
       step := fun s x =>
         let (s', call) := step cfg s x.msg

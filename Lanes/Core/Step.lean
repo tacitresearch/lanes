@@ -44,9 +44,9 @@ variable {σ : Signature} {sys : System σ} {env : EnvModel σ} {c c' : SysState
     (c.handle env i msg src).clock = c.clock := by
   simp [handle]
 
-@[simp] theorem startActor_clock (c : SysState sys) (i : σ.Id) :
-    (c.startActor env i).clock = c.clock := by
-  simp [startActor]
+@[simp] theorem startMachine_clock (c : SysState sys) (i : σ.Id) :
+    (c.startMachine env i).clock = c.clock := by
+  simp [startMachine]
 
 @[simp] theorem performAll_cons (c : SysState sys) (i : σ.Id) (eff : Effect σ i)
     (effs : List (Effect σ i)) :
@@ -106,7 +106,7 @@ theorem settle_timers_of_ne {i k : σ.Id} (r : sys.State i × List (Effect σ i)
     simpa [down, h] using hc'
 
 theorem init_induction {P : SysState sys → Prop} (blank : P (blank sys))
-    (start : ∀ c i, P c → P (c.startActor env i)) : P (init sys env) := by
+    (start : ∀ c i, P c → P (c.startMachine env i)) : P (init sys env) := by
   unfold init
   generalize SysState.blank sys = c at blank
   induction sys.boot generalizing c with
@@ -228,7 +228,7 @@ theorem step_crash {i : σ.Id} :
 theorem step_start {i : σ.Id} :
     c.step env (.start i) = some c' ↔
       c.up i = false ∧ (c.hasMail i = true ∨ env.restarts i = true) ∧
-        c' = c.startActor env i := by
+        c' = c.startMachine env i := by
   simp only [step]
   split
   · next h =>
@@ -258,7 +258,7 @@ theorem step_tick {m : Moment} : c.step env (.tick m) = some c' ↔ c' = { c wit
 it nor restarts the process. -/
 theorem up_of_step {i : σ.Id} {ev : Event σ} (hcrash : env.mayCrash i = false)
     (hrestart : env.mayRestart = false)
-    (hruns : ∀ ctx s msg, ((sys.actor i).stepAt ctx s msg).2.any Effect.isStop = false)
+    (hruns : ∀ ctx s msg, ((sys.machine i).stepAt ctx s msg).2.any Effect.isStop = false)
     (hup : c.up i = true) (hstep : c.step env ev = some c') : c'.up i = true := by
   have hhandle (c : SysState sys) (j : σ.Id) (msg : σ.Msg j) (src : Sender σ.Id)
       (hc : c.up i = true) : (c.handle env j msg src).up i = true := by
@@ -298,7 +298,7 @@ theorem up_of_step {i : σ.Id} {ev : Event σ} (hcrash : env.mayCrash i = false)
     have hj : i ≠ j := by
       rintro rfl
       simp [hup] at hdown
-    rw [startActor, settle_up_of_ne _ hj]
+    rw [startMachine, settle_up_of_ne _ hj]
     simpa [hj] using hup
   | restart => simp [step_restart_of_noRestarts hrestart] at hstep
   | tick m =>

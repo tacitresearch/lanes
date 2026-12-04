@@ -73,7 +73,7 @@ production, SQLite for single-node apps, or `--memory` for instant tests):
 From `examples/counter`:
 
 ```lean
--- 1. Declare your table and pure transaction (Counter/Counter.lean)
+-- 1. Declare your table and pure transaction (Counter/Domain.lean)
 lanes_data structure Count where
   name : String
   value : Int64
@@ -96,12 +96,12 @@ def CounterView (response : Response) : Html :=
   <div id="counter">
     <p>{s!"Count: {response.value}"}</p>
     {if response.applied then Html.empty else <p class="error">"The counter is at its limit."</p>}
-    <button {Hx.request Routes.increment ()} {Hx.target "#counter"} {Hx.swap .outerHTML}>
-      "Add one"
-    </button>
+    <form method="post" action={Routes.increment.link ()}>
+      <button type="submit">"Add one"</button>
+    </form>
   </div>
 
--- 3. Prove the invariant over every transaction and every store run (Counter/Proofs.lean)
+-- 3. Prove the invariant over every transaction and every store run (Proofs/Domain.lean)
 theorem preserves : Preserves (handler config) (Within config) :=
   Preserves.of_queries (queries config) fun _ q hq db hw => by
     cases q with
@@ -112,7 +112,7 @@ theorem preserves : Preserves (handler config) (Within config) :=
 ```
 
 And before you even write a proof, `lake exe check find` searches for counterexamples across
-databases and transactions in seconds. Change `<` to `≤` in `Counter/Counter.lean` and run it:
+databases and transactions in seconds. Change `<` to `≤` in `Counter/Domain.lean` and run it:
 
 ```
 before:
@@ -128,7 +128,7 @@ FAIL (check) every transaction keeps every count within the limit
 
 - **Type checker:** Refuses IO inside `Txn`/`Query`, catches broken route links and mismatched
   HTTP methods in `Hx.request`, and enforces exhaustive `match`es at protocol seams.
-- **Pure loopback tests (`Http.RouterLoopback`, `Http.Loopback`):** Drive full HTTP/HTML/DB flows
+- **Pure loopback tests (`Http.RouterLoopback`):** Drive full HTTP/HTML/DB flows
   in memory with zero sockets and deterministic clocks.
 - **Counterexample finder (`FindDb`) & model checker (`Check.Search`):** Exhaustively test
   transactions, migrations, and outbox worker interleavings (with lost commits, retries, and
@@ -224,11 +224,11 @@ rev = "v0.0.4"
 
 What to import:
 
-- `import Lanes`: the web framework, HTML macros, database layer, and proof helpers (imports `Std`
-  only).
+- `import Lanes`: the web framework, HTML macros, `Http.RouterLoopback`, database layer, and proof
+  helpers (imports `Std` only).
 - `import Lanes.Services.Postgres` (or `Sqlite`, `S3`, `Redis`, `Oidc`): opt-in services
   (`Lanes/Services/README.md`).
-- `import Lanes.Testing`: test helpers, `Http.RouterLoopback`, and `Http.Loopback` (tests only).
+- `import Lanes.Testing`: test helpers, browser harness, fakes, and counterexample search (tests only).
 - `import Lanes.Proofs` / `import Lanes.Semantics`: framework soundness theorems for proof files.
 
 ## Status

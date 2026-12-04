@@ -14,7 +14,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 
 ## Specification model and semantics
 
-- A per-actor invariant holds in every reachable state of every system, under every fault model, restarts included. proved: `Lanes.System.invariant_of_actor`
+- A per-machine invariant holds in every reachable state of every system, under every fault model, restarts included. proved: `Lanes.System.invariant_of_machine`
 - A system reaches the same states with process restarts as without, so an invariant proved without restarts holds with them. proved: `Lanes.System.reachable_withoutRestarts`, `Lanes.System.Invariant.restarts`
 - limit: What relates two moments does not survive a process restart in general: liveness and in-process state. Each such theorem assumes no restart.
 - limit: The earlier multi-core actor runtime and actor examples are preserved on branch `archive/actors-v0`.
@@ -22,7 +22,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 ## Composition: joins
 
 - What is proved of either side of a join, with a link from outside that may lose, repeat and reorder, holds of it in the join: of its states and its runs, the right side's states up to `SysState.Equiv`. proved: `Lanes.System.Reachable.left`, `Lanes.System.Reachable.right`
-- In a fair run in which the process does not restart, every deliverable message is handled on a link that loses nothing, by an actor that is not crashed and whose step and recovery never stop. proved: `Lanes.System.Run.Fair.handled`
+- In a fair run in which the process does not restart, every deliverable message is handled on a link that loses nothing, by a machine that is not crashed and whose step and recovery never stop. proved: `Lanes.System.Run.Fair.handled`
 - limit: `System.join` leaves the inputs it wires open to the outside, and keeps the outputs it wires in its signature, until `mapIO` or `filterMapIO` hides them.
 
 ## The gate and the HTTP server
@@ -91,13 +91,13 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - Cookies and forms read back as written. proved: `Lanes.Http.setCookie_read`, `Lanes.Http.parseCookies_cookieHeader`, `Lanes.Http.parseForm_encodeForm`
 - A form's origin check passes exactly when `Origin`, if any, is the form's origin and `Sec-Fetch-Site`, if any, is `same-origin` or `none`. proved: `Lanes.Http.Request.sameOrigin_iff`
 - A token is accepted exactly when it was signed for its purpose and session and is before its expiry, and another's only through an HMAC collision; a purpose's type holds no zero byte. proved: `Lanes.Auth.verify_eq_some`, `Lanes.Auth.verify_sign_other`, of the Lean references. trusts: HMAC-SHA-256 is a pseudorandom function ("Cryptography"), and the C computes the references and compares in constant time ("The C")
-- From unlocked, an account whose failures are kept in an actor's state is locked exactly once it has failed its limit of times in a row. proved: `Lanes.Auth.Attempts.locked_unlock_repeat`
+- From unlocked, an account whose failures are kept in memory is locked exactly once it has failed its limit of times in a row. proved: `Lanes.Auth.Attempts.locked_unlock_repeat`
 - Failures kept as rows stay within their limit, which the configuration's type keeps below 2^63. proved: `Lanes.Auth.Rows.Failures.bounded`
 - A failure leaves in the account's row the count before it, failed once more. proved: `Lanes.Auth.Rows.Failures.failed_run`
 - Transactions that write no row of an account's failures leave its count and its lock as they were. proved: `Lanes.Auth.Rows.Failures.kept`
 - From unlocked, an account whose failures are kept as rows is locked exactly once it has failed its limit of times, whatever transactions on other rows and tables commit between the failures. proved: `Lanes.Auth.Rows.Failures.locked_unlock_failed`
 - A locked account whose failures are kept as rows stays locked across a failure and a success. proved: `Lanes.Auth.Rows.Failures.locked_stays`
-- A session kept in an actor's state ends after an idle or absolute lifetime, and one that is over or closed is never let in again. proved: `Lanes.Auth.Sessions.Ended.run`, `Lanes.Auth.Sessions.accepts_iff`
+- A session kept in memory ends after an idle or absolute lifetime, and one that is over or closed is never let in again. proved: `Lanes.Auth.Sessions.Ended.run`, `Lanes.Auth.Sessions.accepts_iff`
 - A session kept as a row is let in exactly when its row is live at the later of the request's time and its last use, and its row is kept then. proved: `Lanes.Auth.Rows.Sessions.accepts_run`. tested: `Tests/Auth.lean`, at each lifetime and a second before
 - `Auth.Rows.Sessions.holder` names the user of a session whose row is live at the later of the request's time and its last use, as `accepts` does, and writes nothing. tested: `Tests/Auth.lean`, before its last use, after it, at its idle and absolute ends, closed and unknown; `examples/rookery/Test/Main.lean`
 - A session kept as a row, once closed or refused, is refused at every time after any transactions that insert no row of its id: a later `open` of the id is the application's to rule out. proved: `Lanes.Auth.Rows.Sessions.closed_run`, `Lanes.Auth.Rows.Sessions.over_refused`
@@ -113,7 +113,7 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A client cannot send the identity headers, in a server whose `arrive` is the sign-in's. proved: `Lanes.OAuth.identity?_strip`. trusts: "The sign-in's IO"
 - The template macro produces the element the template shows. trusted: "The template macro". tested: `Tests/Html.lean`
 - No code, token or client secret of a sign-in reaches the system. trusted: "The sign-in's IO". tested: `Tests/OAuth.lean`
-- limit: Failed attempts and sessions kept in an actor's state are lost at a restart. What must survive one is kept as rows (`Lanes/Web/Auth/Rows.lean`).
+- limit: Failed attempts and sessions kept in memory are lost at a restart. What must survive one is kept as rows (`Lanes/Web/Auth/Rows.lean`).
 - limit: `form` is the purpose of form tokens, and no purpose for an application to sign with.
 - limit: Templates take no inline `<script>` or `<style>` text. URL attributes take only relative, `http`, `https`, `mailto` and `tel` URLs. `onclick`, `srcdoc` and `style` take their value as given, escaped.
 - limit: `Html.sanitize` nests elements as the input does and does not repair a table or a paragraph as a browser's tree builder does. It keeps no `style` attribute and no CSS.
@@ -133,7 +133,6 @@ Each item is one thing Lanes claims, or one thing it does not: a sentence, a sta
 - A request always sent under one idempotency key has at most one effect in every run a model of a service behind keys allows. proved: `Lanes.Idempotent.at_most_once`
 - In the models of services a call is answered at most once, an event delivered at most `maxDeliveries` times, and a get of an object or a cached value answered only with one sent under its key. proved: `Lanes.Rpc.answered_le_called`, `Lanes.Events.deliveries_le`, `Lanes.ObjectStore.read_sent`, `Lanes.Cache.read_sent`
 - The clock adapter gives a time never earlier than one given before, nor than the floor it was started with. trusted: "The clock adapter's handler". tested: `Tests/Clock.lean`
-- limit: The HTTP client makes one request per connection.
 - limit: Webhooks, idempotency keys and the wall clock have no run recorded from a real system (`oracles/README.md`).
 
 ## The core and the services

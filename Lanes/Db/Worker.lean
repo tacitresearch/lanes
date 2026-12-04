@@ -313,7 +313,7 @@ def stepOut (s : State) (x : In Q A W R) : State × List (Out Q W) :=
     | .emit out => some out
     | .send .. | .after .. | .cancel .. | .stop => none)
 
-def actor : (sig Q A W R).Actor () State where
+def machine : (sig Q A W R).Machine () State where
   init := {}
   step := step cfg
   -- A crash keeps the count of calls, the salt, and the clock, so that a reply to a call before it
@@ -322,7 +322,7 @@ def actor : (sig Q A W R).Actor () State where
 
 abbrev system : System (sig Q A W R) where
   State _ := State
-  actor _ := actor cfg
+  machine _ := machine cfg
   accept x := ⟨(), x⟩
   boot := [()]
 

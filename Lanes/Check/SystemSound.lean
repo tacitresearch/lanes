@@ -500,7 +500,7 @@ theorem model_respects [EquivBEq D] (sc : Scenario σ D) (hdriver : sc.driver.Re
 A complete PASS from `Check.system` is sound: every `always` property holds in every world of
 the checked instance.
 
-Actor states must compare with `==` exactly when they are equal. On the driver's state `==` need
+Machine states must compare with `==` exactly when they are equal. On the driver's state `==` need
 only be an equivalence that the driver respects. The properties and the constraint must not tell
 merged worlds apart.
 -/

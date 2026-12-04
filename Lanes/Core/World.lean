@@ -144,7 +144,7 @@ namespace SysState
 variable {sys : System σ}
 
 def blank (sys : System σ) : SysState sys where
-  state i := (sys.actor i).init
+  state i := (sys.machine i).init
   up _ := false
   net := []
   timers _ := []
@@ -183,17 +183,17 @@ def settle (env : EnvModel σ) (c : SysState sys) (i : σ.Id)
   let c := ({ c with state := update c.state i r.1 }).performAll i r.2
   if r.2.any Effect.isStop then c.down env i else c
 
-/-- Actor `i` handles `msg` from `src`, told the moment of the state. -/
+/-- Machine `i` handles `msg` from `src`, told the moment of the state. -/
 def handle (env : EnvModel σ) (c : SysState sys) (i : σ.Id) (msg : σ.Msg i)
     (src : Sender σ.Id := .outside) : SysState sys :=
-  c.settle env i ((sys.actor i).stepAt { toMoment := c.clock, src := src } (c.state i) msg)
+  c.settle env i ((sys.machine i).stepAt { toMoment := c.clock, src := src } (c.state i) msg)
 
-def startActor (env : EnvModel σ) (c : SysState sys) (i : σ.Id) : SysState sys :=
-  ({ c with up := update c.up i true }).settle env i ((sys.actor i).recoverAt c.clock (c.state i))
+def startMachine (env : EnvModel σ) (c : SysState sys) (i : σ.Id) : SysState sys :=
+  ({ c with up := update c.up i true }).settle env i ((sys.machine i).recoverAt c.clock (c.state i))
 
 /-- The state at the start: no actor up, then each actor of `sys.boot` started in order. -/
 def init (sys : System σ) (env : EnvModel σ) : SysState sys :=
-  sys.boot.foldl (fun c i => c.startActor env i) (blank sys)
+  sys.boot.foldl (fun c i => c.startMachine env i) (blank sys)
 
 /-- Whether `e` may be delivered now: it is in flight, and if its link is ordered it is the
 oldest message on that link. -/
@@ -227,7 +227,7 @@ def step (env : EnvModel σ) (c : SysState sys) : Event σ → Option (SysState 
   | .crash i =>
     if c.up i && env.mayCrash i then some (c.down env i) else none
   | .start i =>
-    if !c.up i && (c.hasMail i || env.restarts i) then some (c.startActor env i) else none
+    if !c.up i && (c.hasMail i || env.restarts i) then some (c.startMachine env i) else none
   | .restart => if env.mayRestart then some (init sys env) else none
   | .tick m => some { c with clock := m }
 

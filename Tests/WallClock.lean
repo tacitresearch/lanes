@@ -57,7 +57,7 @@ def step (floor : Bool) (s : Tokens) : In → Tokens × List (Effect sig ())
 
 abbrev tokens (floor : Bool) : System sig where
   State _ := Tokens
-  actor _ := { init := {}, step := step floor, recover := fun s => (s, []) }
+  machine _ := { init := {}, step := step floor, recover := fun s => (s, []) }
   accept x := ⟨(), x⟩
 
 instance : sig.Inspect := {}

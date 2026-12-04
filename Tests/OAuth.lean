@@ -524,7 +524,7 @@ def finished (used : Used) (t : Ticket) (told : Told) : Except OAuth.Refusal Ide
 /-- The edge, which a restart gives another key, no states used and no callback waiting. -/
 abbrev signIn : System sig where
   State _ := State
-  actor _ :=
+  machine _ :=
     { init := {}
       step := fun s msg =>
         match msg with

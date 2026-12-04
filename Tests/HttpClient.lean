@@ -451,7 +451,7 @@ abbrev callerSig : Signature where
 /-- The state is how many calls are open. -/
 abbrev caller : System callerSig where
   State _ := Nat
-  actor _ :=
+  machine _ :=
     { init := 0
       step := fun calls msg =>
         match msg with

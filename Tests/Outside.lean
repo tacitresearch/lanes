@@ -79,7 +79,7 @@ def payerStep (keyed : Bool) (s : Payer) : In → Payer × List (Effect paySig (
 
 abbrev payer (keyed : Bool) : System paySig where
   State _ := Payer
-  actor _ :=
+  machine _ :=
     { init := ⟨0, []⟩
       step := payerStep keyed
       recover := fun s => (s, []) }

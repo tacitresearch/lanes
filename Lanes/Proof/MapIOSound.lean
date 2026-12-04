@@ -158,8 +158,8 @@ private theorem over_handle (c : SysState sys) (i : σ.Id) (msg : σ.Msg i) (src
     (c.handle env.under i msg src).over input output = (c.over input output).handle env i msg src :=
   over_settle c i _
 
-private theorem over_startActor (c : SysState sys) (i : σ.Id) :
-    (c.startActor env.under i).over input output = (c.over input output).startActor env i :=
+private theorem over_startMachine (c : SysState sys) (i : σ.Id) :
+    (c.startMachine env.under i).over input output = (c.over input output).startMachine env i :=
   over_settle { c with up := update c.up i true } i _
 
 private theorem over_deliverable (c : SysState sys) (e : Envelope (σ.withIO In Out)) :
@@ -186,7 +186,7 @@ private theorem over_deliverable (c : SysState sys) (e : Envelope (σ.withIO In 
 private theorem over_init :
     (SysState.init sys env.under).over input output
       = SysState.init (sys.filterMapIO input output) env :=
-  (List.foldl_hom (SysState.over input output) fun c i => (over_startActor c i).symm).symm
+  (List.foldl_hom (SysState.over input output) fun c i => (over_startMachine c i).symm).symm
 
 /-- One event of `sys.filterMapIO input output` is the event of `sys` it stands for. -/
 theorem step_under {c : SysState sys} {ev : Event (σ.withIO In Out)}
@@ -235,7 +235,7 @@ theorem step_under {c : SysState sys} {ev : Event (σ.withIO In Out)}
       rw [List.any_map]
       rfl
     rw [hhasMail] at hmail
-    exact ⟨_, _, rfl, step_start.mpr ⟨hup, hmail, rfl⟩, over_startActor c i⟩
+    exact ⟨_, _, rfl, step_start.mpr ⟨hup, hmail, rfl⟩, over_startMachine c i⟩
   | restart =>
     obtain ⟨hmay, rfl⟩ := step_restart.mp h
     exact ⟨_, _, rfl, step_restart.mpr ⟨hmay, rfl⟩, over_init⟩

@@ -253,7 +253,7 @@ abbrev storeSig : Signature where
 
 abbrev callerWithin (deadline_ms : Nat) : System storeSig where
   State _ := Unit
-  actor _ :=
+  machine _ :=
     { init := ()
       step := fun s msg =>
         match msg with
