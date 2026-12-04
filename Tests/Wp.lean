@@ -122,7 +122,6 @@ theorem rewrite_within (hw : Within config db) :
     rewrite.wp (fun _ db' => Within config db') db := by
   txn_wp [rewrite]
   intro _ found hfound
-  have hfound := TableOf.Every.scan counts hw hfound
   cases found <;> txn_wp <;> grind [Within]
 
 /-! ## Multi-table framing, typed keys/indexes, loops, and domain primitives -/
@@ -150,8 +149,8 @@ def typedBump (config : Config) (name : String) (auditId : Int64) : Txn Nat := d
   let _ ← counts.key.getMany [name] 5
   let _ ← counts.byValueKey.lookup 0 5
   let n ← counts.byValueKey.count 0
-  let _ ← counts.byValueKey.scanIn [Int64.ofNat 0] 5
-  let _ ← counts.scanCol (β := Int64) 1 { table := counts.table, limit := 5 }
+  let _ ← counts.byValueKey.scanIn [0] 5
+  let _ ← counts.scanCol counts.col.value { table := counts.table, limit := 5 }
   let c := cur.getD { name, value := 0 }
   if c.value.toInt.toNat < config.limit then
     let _ ← counts.upsert { c with value := Int64.ofNat (c.value.toInt.toNat + 1) }

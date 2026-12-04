@@ -76,8 +76,22 @@ theorem txn_pure (a : α) : (Query.pure a).txn = Txn.pure a := rfl
 
 theorem txn_abort (why : String) : (Query.abort why : Query α).txn = Txn.abort why := rfl
 
+theorem txn_seq (q : Query α) (u : Unit → Query β) :
+    (SeqRight.seqRight q u).txn = SeqRight.seqRight q.txn fun () => (u ()).txn :=
+  txn_bind q _
+
+theorem txn_seqLeft (q : Query α) (u : Unit → Query β) :
+    (SeqLeft.seqLeft q u).txn = SeqLeft.seqLeft q.txn fun () => (u ()).txn := by
+  change (q.bind fun a => (u ()).bind fun _ => Query.pure a).txn = _
+  simp only [txn_bind, txn_pure]
+  rfl
+
 theorem txn_ite (c : Prop) [Decidable c] (t e : Query α) :
     (if c then t else e).txn = if c then t.txn else e.txn := by
+  split <;> rfl
+
+theorem txn_dite (c : Prop) [Decidable c] (t : c → Query α) (e : ¬ c → Query α) :
+    (if h : c then t h else e h).txn = if h : c then (t h).txn else (e h).txn := by
   split <;> rfl
 
 theorem txn_get (t : Table) (key : Row) : (Query.get t key).txn = Txn.get t key := rfl

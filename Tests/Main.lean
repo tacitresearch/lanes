@@ -98,6 +98,7 @@ import Tests.Oidc.GitHub
 import Tests.TypedDb
 import Tests.DbCheck
 import Tests.Lasso
+import Tests.Adversarial
 
 /-!
 The test driver behind `lake test`: the pure tests and the live runtime tests (`AGENTS.md`,
@@ -178,6 +179,7 @@ def pure (_ : Unit) : List (String × Bool) :=
     ++ Tests.Clock.tests ++ Tests.HttpClient.tests () ++ Tests.Tls.tests
     ++ Tests.Signature.tests ++ Tests.OAuth.tests ()
     ++ Tests.Derive.tests ++ Tests.TypedDb.pureTests ++ Tests.DbCheck.tests () ++ Tests.Lasso.tests
+    ++ Tests.Adversarial.tests
     ++ Tests.Accept.tests ++ Tests.Offload.tests () ++ Tests.Footprint.tests ++ Tests.Sequenced.tests () ++ Tests.LiveWatch.tests () ++ Tests.LiveServe.tests ++ Tests.PostgresLiveStore.tests ++ Tests.Channel.tests ++ Tests.Dial.tests
     ++ Tests.Crypto.tests ++ Tests.Aead.tests ++ Tests.Hkdf.tests
     ++ Tests.Wycheproof.tests ++ Tests.Environment.tests ++ Tests.Signal.tests ++ Tests.Auth.tests

@@ -147,11 +147,14 @@ def Gen.step (g : Gen) : IO Step := do
     let n ← g.below (cols.length + 1)
     let eq := (cols.take n).map (row.getD · .null)
     let next := cols[n]?.map (row.getD · .null)
-    let near : IO Value := match next with
-      | some (.int _) => do if (← g.below 2) == 0 then g.small else g.int
-      | some (.text _) => g.text
-      | _ => g.small
-    return .scan tbl index eq (← g.bound near) (← g.bound near) ((← g.below 2) == 0) (← g.below 5)
+    let (lo, hi) ← match next with
+      | none => pure (none, none)
+      | some (.int _) =>
+        let near := do if (← g.below 2) == 0 then g.small else g.int
+        pure (← g.bound near, ← g.bound near)
+      | some (.text _) => pure (← g.bound g.text, ← g.bound g.text)
+      | _ => pure (← g.bound g.small, ← g.bound g.small)
+    return .scan tbl index eq lo hi ((← g.below 2) == 0) (← g.below 5)
   | 3 => return .insert tbl row
   | 4 => return .update tbl row
   | 5 => return .upsert tbl row

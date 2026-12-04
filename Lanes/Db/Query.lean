@@ -92,8 +92,7 @@ def columns : List Nat :=
   | none => List.range s.table.key
   | some i => i.columns
 
-/-- The conditions of the scan, each on one column. A bound on a column the index does not
-have, or more values than its columns, is ignored, in the SQL too. -/
+/-- The conditions of the scan, each on one column. -/
 def conds : List (Nat × Cond) :=
   let eqs := (s.columns.zip s.eq).map fun (n, v) => (n, Cond.eq v)
   let range := match s.columns[s.eq.length]? with
@@ -120,6 +119,8 @@ def run (rows : List Row) : List Row :=
 
 def valid : Bool :=
   s.table.valid && s.limit ≤ limit_max && s.index.all (s.table.indexes.contains ·)
+    && s.eq.length ≤ s.columns.length
+    && ((s.lower.isNone && s.upper.isNone) || s.eq.length < s.columns.length)
     && s.mem.all (fun (n, vs) => s.table.named n && s.table.required n && vs.length ≤ in_max)
     && s.conds.all fun (n, c) =>
       c.values.all fun v => v != .null && s.table.columns[n]?.any (·.admits v)
@@ -158,7 +159,9 @@ def Op.table : Op → Table
 def Op.valid : Op → Bool
   | .get t k | .getForUpdate t k | .delete t k => t.valid && t.admitsKey k
   | .scan s | .count s => s.valid
-  | .scanCols s cols => s.valid && !cols.isEmpty && cols.all (· < s.table.columns.length)
+  | .scanCols s cols =>
+    s.valid && !cols.isEmpty && cols.length ≤ s.table.columns.length
+      && cols.eraseDups.length == cols.length && cols.all (· < s.table.columns.length)
   | .insert t r | .update t r | .upsert t r => t.valid && t.admits r
 
 def Op.writes : Op → Bool

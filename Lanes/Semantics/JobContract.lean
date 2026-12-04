@@ -535,7 +535,7 @@ theorem listDue_head {now : Int64} {limit : Nat} {db : Db} {ids : List Int64} {d
   have ha := Txn.run_single hrows
   obtain ⟨-, hr⟩ := Op.apply_ok _ ha
   let sc : Scan := { q.due now (min limit Scan.limit_max) with table := q.table }
-  have hr' : rows = sc.run (db.rows q.name) := hr
+  have hr' : rows = (sc.run (db.rows q.name)).map fun r => [r.getD 0 .null] := hr
   have hsc_lim : 0 < sc.limit := by
     simp only [sc, Queue.due, Scan.limit_max]
     omega
@@ -556,21 +556,28 @@ theorem listDue_head {now : Int64} {limit : Nat} {db : Db} {ids : List Int64} {d
     obtain ⟨hx₀_db, hx₀_m⟩ := List.mem_filter.mp hx₀_filt
     obtain ⟨j₀, hj₀_of⟩ := Option.isSome_iff_exists.mp (hdec x₀ hx₀_db)
     obtain ⟨hp₀, hd₀⟩ := (due_matches_iff hj₀_of).mp hx₀_m
-    have hhead_rows : rows.head? = some x₀ := by
-      rw [hr']
+    have hhead_scan : (sc.run (db.rows q.name)).head? = some x₀ := by
       unfold Scan.run
       change (sorted.take sc.limit).head? = some x₀
       rw [hsorted]
       cases hl : sc.limit with
       | zero => omega
       | succ k => rfl
+    have hhead_rows : rows.head? = some [x₀.getD 0 .null] := by
+      rw [hr', List.head?_map, hhead_scan]
+      rfl
     have hhead_ids : (rows.filterMap Queue.rowId).head? = some j₀.id := by
       cases rows with
       | nil => simp at hhead_rows
       | cons r rs =>
         simp only [List.head?_cons, Option.some.injEq] at hhead_rows
         subst hhead_rows
-        simp [Queue.rowId_ofRow hj₀_of]
+        have hid0 : Queue.rowId [x₀.getD 0 .null] = some j₀.id := by
+          have h := Queue.rowId_ofRow hj₀_of
+          cases x₀ with
+          | nil => cases h
+          | cons v vs => cases v <;> simp [Queue.rowId] at h ⊢; exact h
+        simp only [List.filterMap_cons, hid0, List.head?_cons]
     refine ⟨j₀, Queue.mem_jobs.mpr ⟨x₀, hx₀_db, hj₀_of⟩, hhead_ids, hp₀, hd₀, fun j hj hp hd => ?_⟩
     obtain ⟨x, hx_db, hxj⟩ := Queue.mem_jobs.mp hj
     have hx_sorted : x ∈ x₀ :: xs := hsorted ▸ hperm.mem_iff.mpr
@@ -1177,19 +1184,19 @@ theorem jobWeight_finish_horizon {horizon : Int64} (hfits : Fits cfg horizon)
               · simp at hst'
               · next hnot =>
                 simp [hnot] at hd'
-                have hpow : 1 ≤ 2 ^ (j₀.attempts.toInt.toNat - 1) := Nat.one_le_two_pow
+                have hpow : 1 ≤ 2 ^ (min (j₀.attempts.toInt.toNat - 1) 30) := Nat.one_le_two_pow
                 have hbo_pos : 0 < min cfg.jobs.backoff_max_ms
-                    (cfg.jobs.backoff_ms * 2 ^ (j₀.attempts.toInt.toNat - 1)) := by
+                    (cfg.jobs.backoff_ms * 2 ^ (min (j₀.attempts.toInt.toNat - 1) 30)) := by
                   have hbm := hfits.2.2.2.2.1
                   have hbx := hfits.2.2.2.2.2.1
-                  have hmul : 0 < cfg.jobs.backoff_ms * 2 ^ (j₀.attempts.toInt.toNat - 1) :=
+                  have hmul : 0 < cfg.jobs.backoff_ms * 2 ^ (min (j₀.attempts.toInt.toNat - 1) 30) :=
                     Nat.mul_pos hbm (by omega)
                   omega
                 have hbo_le : min cfg.jobs.backoff_max_ms
-                    (cfg.jobs.backoff_ms * 2 ^ (j₀.attempts.toInt.toNat - 1)) ≤ cfg.jobs.backoff_max_ms :=
+                    (cfg.jobs.backoff_ms * 2 ^ (min (j₀.attempts.toInt.toNat - 1) 30)) ≤ cfg.jobs.backoff_max_ms :=
                   Nat.min_le_left _ _
                 have hfit : horizon.toInt + min cfg.jobs.backoff_max_ms
-                    (cfg.jobs.backoff_ms * 2 ^ (j₀.attempts.toInt.toNat - 1)) < 2 ^ 63 := by
+                    (cfg.jobs.backoff_ms * 2 ^ (min (j₀.attempts.toInt.toNat - 1) 30)) < 2 ^ 63 := by
                   have := hfits.2.2.2.2.2.2; omega
                 have hlt : horizon < horizon + cfg.jobs.backoff j₀.attempts :=
                   int64_lt_add_ofNat hfits.1 hbo_pos hfit
