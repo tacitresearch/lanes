@@ -9,7 +9,7 @@ import Tests.Live
 /-!
 WebSockets behind the gate: the session alone, the bounded pub/sub hub (`Http.Hub`), and a room of
 sockets served over real sockets via actor-free `WebSocket.Handler` (`Http.App.websocket` and
-`Http.App.websocketStore`) to a client written here, and to Python's `websockets` when its
+`Http.App.routerWebsocket`) to a client written here, and to Python's `websockets` when its
 environment is there (`oracles/websockets/live.py`).
 -/
 
@@ -186,7 +186,7 @@ def sessionTests : List (String × Bool) :=
     (2, .pushed (WebSocket.close 1000 (String.ofList (List.replicate 100 'é'))))]
   let (unanswered, _) := run {} (opened).1 [(1, .sent), (2, .pushed (WebSocket.close 1000)), (5003, .tick)]
   let wsServer : WebSocket.Server := { wants := (·.path == ["chat"]), config := wsConfig }
-  let checkBridge : Bridge WebSocket.sig :=
+  let checkBridge : Bridge (Cores.dispatchSig (ReqId × Request)) :=
     wsServer.bridge { decode := fun id r => .ok (id, r), encode := some }
   [ ("websocket session: the answer to the head is RFC 6455's",
       helloText.startsWith "HTTP/1.1 101" && (helloText.splitOn "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=").length == 2),
@@ -582,7 +582,7 @@ def lostPush : Async (List (String × Bool)) := do
     discard <| within 10000 running.stop
     throw e
 
-/-- `App.websocketStore` serves HTTP routes and actor-free WebSockets with `.call` over one
+/-- `App.routerWebsocket` serves typed `Http.Router` routes and WebSockets with `.call` over one
 in-memory `Started` store on one port. -/
 def storeWs : Async (List (String × Bool)) := do
   let tbl : Db.Table := {
@@ -605,14 +605,11 @@ def storeWs : Async (List (String × Bool)) := do
   let mem ← Db.Memory.Database.new
   let .ok started ← Http.start mem prog
     | return [("websocket store: starts in-memory store", false)]
-  let httpBridge : Bridge (Db.Relay.sig Bool Int64) := {
-    decode := fun id r =>
-      if r.path == ["count"] then .ok (.request id false) else .error (.text "no\n" 404)
-    encode := fun
-      | .answered id n => some (id, .text (toString n))
-      | .failed id => some (id, .text "failed" 503)
-      | .unknown id => some (id, .text "unknown" 504)
-      | .call _ => none
+  let httpRouter : Http.Router Unit Bool Int64 := {
+    endpoints := [
+      .query (Http.Route.get (Http.Path.seg "count")) fun () _ =>
+        .ok (false, fun n => .text (toString n))
+    ]
   }
   let wsHandler : WebSocket.Handler Unit Bool Int64 := {
     wants := (·.path == ["ws"])
@@ -627,7 +624,7 @@ def storeWs : Async (List (String × Bool)) := do
       | .committed n => ((), [.publish "counter" (.text s!"count={n}")])
       | _ => ((), [.send (.text "err")])
   }
-  let running ← Http.serve (.websocketStore started httpBridge wsHandler) { port := 0, cores := 8 }
+  let running ← Http.serve (.routerWebsocket started httpRouter wsHandler) { port := 0, cores := 8 }
   let name := "websocket store: HTTP and WebSocket .call share one store and Hub across 8 cores"
   let port := running.port
   try

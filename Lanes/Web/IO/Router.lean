@@ -97,13 +97,6 @@ def txnAuth {α β U Q A : Type} (route : Route α)
 
 end EdgeRoute
 
-/-- Internal signature used on core loops for `App.router`. -/
-abbrev routerSig : Signature where
-  Id := Unit
-  Msg _ := Empty
-  In := ReqId × Request
-  Out := Empty
-
 /-- Finalize a live query response: encode the watch token (using `watchRoute` when given so SSR
 pages match their fragment route) and append `lanes-live`, `lanes-version`, and `lanes-rewatch`. -/
 def finishLive {A : Type} (runner : Live.Runner) (request : Request)
@@ -125,10 +118,10 @@ def finishLive {A : Type} (runner : Live.Runner) (request : Request)
     let added := Live.headers v tok (Live.rewatch old w)
     return { base with headers := base.headers ++ added }
 
-/-- Fast-path static/SSE responses in `Bridge.decode` without calling `router.decide` twice; all
+/-- Fast-path static/SSE responses in `Dispatch.decode` without calling `router.decide` twice; all
 other requests pass `(id, request)` to `forwardRouterRequest` where `router.decide` runs once. -/
-def routerBridge {U Q A : Type} (router : Router U Q A) (hasLive : Bool) :
-    Bridge routerSig where
+def routerDispatch {U Q A : Type} (router : Router U Q A) (hasLive : Bool) :
+    Cores.Dispatch (ReqId × Request) where
   decode id request :=
     if hasLive && request.method == .get && request.path == Live.streamPath
         && (Stream.msg? request).isNone then
@@ -143,7 +136,6 @@ def routerBridge {U Q A : Type} (router : Router U Q A) (hasLive : Bool) :
           | .query .. | .txn .. | .liveQuery .. => .ok (id, request)
         else .ok (id, request)
       | none => .error (router.notFound request)
-  encode e := Empty.elim e
 
 /-- Execute a pre-decided `Action` on a core's store driver. -/
 def forwardRouterAction {Q A : Type} (place : Cores.Place) (driver : Cores.Driver Q)
@@ -241,7 +233,7 @@ private def behindRouter {U Q A : Type} (isLiveQuery : Q → Bool) (router : Rou
     (place : Cores.Place) (driver : Cores.Driver Q)
     (pending : IO.Ref (Std.HashMap ReqId (Db.Result A → Response)))
     (waits : IO.Ref (Std.HashMap ReqId (Db.Result (A × Db.Version × List Db.Span) → BaseIO Unit)))
-    (live : Option Live.Runner) : Cores.Behind routerSig where
+    (live : Option Live.Runner) : Cores.Behind (ReqId × Request) where
   forward x := do
     forwardRouterRequest router place driver pending x.1 x.2
     return true
@@ -333,9 +325,9 @@ private def serveRouter {U Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.P
     (started : Started p) (router : Router U Q A) (edges : List (EdgeRoute U Q A))
     (opts : App.Store) (config : ServerConfig) : IO Running := do
   let (liveRunner, config) ← prepareRouterConfig started router edges opts config
-  let bridge := routerBridge router liveRunner.isSome
+  let dispatch := routerDispatch router liveRunner.isSome
   let launch (backend : Cores.Backend Q A) (cfg : ServerConfig) : IO Running :=
-    serveWith bridge (fun _ => return fun place => do
+    serveDispatch dispatch (fun _ => return fun place => do
       let pending ← IO.mkRef {}
       let waits ← IO.mkRef {}
       let driver ← backend (routerSeat place pending waits)

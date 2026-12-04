@@ -374,11 +374,11 @@ def haltedCore : IO (List (String × Bool)) := do
       offloaded := ← IO.mkRef 0, jobs := ← Std.CloseableChannel.new (some 1) }
   let root ← Ops.new {}
   let wake ← Loop.pipe
-  let make : Cores.Place → IO (Cores.Behind (Db.Relay.sig Q A)) := fun place => do
+  let make : Cores.Place → IO (Cores.Behind (Db.Relay.sig Q A).In) := fun place => do
     let waits ← IO.mkRef {}
     return Cores.Behind.relay bridge place (← backend calls held (place.seat bridge waits)) waits
   let work ← IO.asTask (prio := .dedicated) do
-    let core ← Cores.start 0 1 { port := 0 } bridge none make shared root reading a.feeds[0].left none
+    let core ← Cores.start 0 1 { port := 0 } bridge.dispatch none make shared root reading a.feeds[0].left none
       wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)
     let socket ← (connect port).block
     discard <| a.wake
