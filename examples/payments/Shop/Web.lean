@@ -1,4 +1,4 @@
-import Shop
+import Shop.Domain
 
 /-!
 The shop over HTTP, in pure functions (`Http.Router`): a request becomes one of the shop's

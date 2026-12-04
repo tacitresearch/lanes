@@ -1,6 +1,6 @@
 name = "chat"
 version = "0.1.0"
-defaultTargets = ["Chat", "chat", "check"]
+defaultTargets = ["Chat", "Proofs", "chat", "check"]
 testDriver = "check"
 # Lake's artifact cache: each output is stored once per toolchain, by its content, shared by
 # every project on this machine, and hard-linked into `.lake/build`.
@@ -15,6 +15,14 @@ path = "../.."
 name = "Chat"
 globs = ["Chat.+"]
 
+[[lean_lib]]
+name = "Proofs"
+globs = ["Proofs.+"]
+
+[[lean_lib]]
+name = "Test"
+globs = ["Test.+"]
+
 # The web application: `chat [--memory] [port]`.
 [[lean_exe]]
 name = "chat"
@@ -23,4 +31,4 @@ root = "Main"
 # The room's checks: the front, the program on the store in memory, and the room served, run by `lake test`.
 [[lean_exe]]
 name = "check"
-root = "Check"
+root = "Test.Main"

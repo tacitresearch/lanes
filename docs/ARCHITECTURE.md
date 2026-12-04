@@ -251,17 +251,17 @@ the axiom gate that lists its theorems.
   `LanesCli/`, `.github/`, `scripts/`, `Tests/Axioms.lean`.
 
 The applications are in `examples/`, each its own Lake package that requires Lanes as a user
-would. `examples/README.md` gives the order to read them in. (The earlier actor examples — bank,
-kv-cache, watchdog, upload, expenses — are preserved on branch `archive/actors-v0`.)
+would (`docs/APP_LAYOUT.md` gives the canonical directory layout, and `examples/README.md` gives
+the order to read them in). (The earlier actor examples — bank, kv-cache, watchdog, upload,
+expenses — are preserved on branch `archive/actors-v0`.)
 
 - **Counter**: what `lanes new` writes, a count kept in PostgreSQL, or in memory with `--memory`.
-  `examples/counter`. Gate:
-  `examples/counter/Counter/Proofs/Axioms.lean`.
+  `examples/counter`. Gate: `examples/counter/Proofs/Axioms.lean`.
 - **Payments**: a shop that charges each order at most once at Stripe, from an outbox, and is
   proved against the payment model. `examples/payments`. Gate:
-  `examples/payments/Shop/Proofs/Axioms.lean`.
+  `examples/payments/Proofs/Axioms.lean`.
 - **Chat**: a chat room on a live route over a sequenced table. `examples/chat`. Gate:
-  `examples/chat/Chat/Proofs/Axioms.lean`.
+  `examples/chat/Proofs/Axioms.lean`.
 - **rookery**: a small social network for bots, kept in PostgreSQL, each request one pure
-  transaction. `examples/rookery`. Gate: `examples/rookery/Rookery/Proofs/Axioms.lean`.
+  transaction. `examples/rookery`. Gate: `examples/rookery/Proofs/Axioms.lean`.
 - **Every application**: what holds, or does not, of all of them. `examples/README.md`.

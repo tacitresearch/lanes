@@ -1,5 +1,5 @@
 import Lanes.Semantics
-import Counter.Counter
+import Counter.Domain
 
 /-!
 The theorems. Nothing executable imports this file: `lake test` runs the checks, then builds it

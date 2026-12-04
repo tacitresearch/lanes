@@ -3,7 +3,7 @@ import Shop.Serve
 import Lanes.Services.Postgres
 import Lanes.Services.Postgres.Testing
 import Lanes.Testing
-import Shop.StripeTesting
+import Test.Fakes.Stripe
 
 /-!
 `lake test`. First the model checks of the shop (Lanes rule 5.1): its worker beside the store's
@@ -30,7 +30,7 @@ and webhooks signed, forged, late, repeated, of another amount, and about the pa
 shop of the account made for an order of the same number.
 
 Then, when `LANES_POSTGRES=host:port` names a PostgreSQL (`scripts/postgres-test-server`), the
-shop as it is served, on it and on a fake Stripe (`Shop/StripeTesting.lean`): each
+shop as it is served, on it and on a fake Stripe (`Test/Fakes/Stripe.lean`): each
 order is charged once, under one key, when Stripe refuses the first attempt and when its answer
 is lost; an order is paid by Stripe's webhook alone; after a restart nothing is charged again;
 and a charge past its key's time is not sent.
@@ -524,6 +524,6 @@ def main (args : List String) : IO UInt32 := do
   if let some find := Find.command args searches then return ← find
   if args.contains "--large" then Lanes.Testing.report args (large.flatMap checked)
   else Lanes.Testing.report args (small.flatMap checked ++ searches.map (·.result)
-    ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Shop.Proofs.Axioms"]]
+    ++ [← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
     ++ Lanes.Testing.Result.tests (webTests
       ++ [("payments: the migrations make the declared tables", migrationsDeclared)] ++ (← live)))

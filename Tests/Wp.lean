@@ -6,9 +6,9 @@ import Lanes.Semantics
 
 /-!
 The weakest precondition of `Lanes/Db/Wp.lean`, on the counter of
-`examples/counter/Counter/Counter.lean` with its read as a transaction, so that no request is a
+`examples/counter/Counter/Domain.lean` with its read as a transaction, so that no request is a
 query and `preserves` is by `Preserves.of_wp` with a case for the read.
-`examples/counter/Counter/Proofs.lean` proves the same invariant with the read as a query. Each
+`examples/counter/Proofs/Domain.lean` proves the same invariant with the read as a query. Each
 result is a `wp` statement that `txn_wp` rewrites to a goal about rows and `grind` closes.
 
 `sweep` and `rewrite` pin the rest of the lemma set: every operation, typed and untyped, an

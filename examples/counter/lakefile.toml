@@ -1,6 +1,6 @@
 name = "counter"
 version = "0.1.0"
-defaultTargets = ["Counter", "counter"]
+defaultTargets = ["Counter", "Proofs", "counter"]
 testDriver = "check"
 # Lake's artifact cache: each output is stored once per toolchain, by its content, shared by
 # every project on this machine, and hard-linked into `.lake/build`.
@@ -15,6 +15,14 @@ path = "../.."
 name = "Counter"
 globs = ["Counter.+"]
 
+[[lean_lib]]
+name = "Proofs"
+globs = ["Proofs.+"]
+
+[[lean_lib]]
+name = "Test"
+globs = ["Test.+"]
+
 # The application.
 [[lean_exe]]
 name = "counter"
@@ -24,4 +32,4 @@ root = "Main"
 # prove (Lanes rule 5.1).
 [[lean_exe]]
 name = "check"
-root = "Check"
+root = "Test.Main"

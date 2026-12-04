@@ -1,6 +1,6 @@
 name = "{{name}}"
 version = "0.1.0"
-defaultTargets = ["{{Name}}", "{{name}}"]
+defaultTargets = ["{{Name}}", "Proofs", "{{name}}"]
 testDriver = "check"
 # Lake's artifact cache: each output is stored once per toolchain, by its content, shared by
 # every project on this machine, and hard-linked into `.lake/build`.
@@ -15,6 +15,14 @@ name = "lanes"
 name = "{{Name}}"
 globs = ["{{Name}}.+"]
 
+[[lean_lib]]
+name = "Proofs"
+globs = ["Proofs.+"]
+
+[[lean_lib]]
+name = "Test"
+globs = ["Test.+"]
+
 # The application.
 [[lean_exe]]
 name = "{{name}}"
@@ -24,4 +32,4 @@ root = "Main"
 # prove (Lanes rule 5.1).
 [[lean_exe]]
 name = "check"
-root = "Check"
+root = "Test.Main"

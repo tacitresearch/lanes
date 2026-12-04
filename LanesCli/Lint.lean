@@ -256,7 +256,7 @@ def occurs (line part : String) : Bool :=
   (line.splitOn part).length > 1
 
 def proofDirs : List String :=
-  ["Semantics", "Temporal", "Proofs", "Examples", "Tests"]
+  ["Semantics", "Temporal", "Proofs", "Examples", "Tests", "Test"]
 
 def isProofFile (file : System.FilePath) : Bool :=
   file.components.any fun part =>
@@ -287,6 +287,33 @@ def importsProofModule (line : String) : Bool :=
   | some module =>
     (module.splitOn ".").any fun part =>
       part == "Semantics" || part == "Temporal" || part.endsWith "Proofs"
+  | none => false
+
+def isTestFile (file : System.FilePath) : Bool :=
+  file.components.any fun part =>
+    part == "Test" || part == "Tests" || part == "Testing" || part == "Examples"
+      || part == "Check.lean" || part.endsWith "Testing.lean"
+
+def importsTestModule (line : String) : Bool :=
+  match (line.splitOn " ").filter (· != "") |>.getLast? with
+  | some module =>
+    module == "Test" || module.startsWith "Test."
+      || module == "Tests" || module.startsWith "Tests."
+      || module == "Lanes.Testing" || module.startsWith "Lanes.Testing."
+  | none => false
+
+def isPureDomainFile (relative : String) : Bool :=
+  !relative.startsWith "Lanes/" && !isProofFile relative && !isTestFile relative
+    && (relative.endsWith "/Schema.lean" || relative.endsWith "/Domain.lean"
+      || (relative.splitOn "/").contains "Domain")
+
+def importsBeyondDomain (line : String) : Bool :=
+  match (line.splitOn " ").filter (· != "") |>.getLast? with
+  | some module =>
+    let parts := module.splitOn "."
+    parts.contains "Web" || parts.contains "Serve"
+      || module == "Lanes.Services.Postgres" || module.startsWith "Lanes.Services.Postgres."
+      || module == "Lanes.Services.Sqlite" || module.startsWith "Lanes.Services.Sqlite."
   | none => false
 
 /-- The lines of `code`, the text of the file `path` without comments, where a catch-all is in a
@@ -337,6 +364,14 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
           findings := ⟨relative, line, "layering",
             "a proof module imported from executable code links the proofs into the binary "
               ++ "(rule 1.6)"⟩ :: findings
+        else if !isTestFile relative && importsTestModule t then
+          findings := ⟨relative, line, "layering",
+            "a test module imported from executable code links tests into the binary "
+              ++ "(rule 1.6)"⟩ :: findings
+        else if isPureDomainFile relative && importsBeyondDomain t then
+          findings := ⟨relative, line, "layering",
+            "a domain or schema module may not import Web, Serve, or a database driver "
+              ++ "(docs/APP_LAYOUT.md)"⟩ :: findings
   return (findings.reverse, relative, seamCatchAlls relative code)
 
 /-- `seams`: a file with more catch-alls at a seam than the baseline gives it has each as a

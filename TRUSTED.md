@@ -624,7 +624,7 @@ application's checks only (`Lanes.Services.Postgres.Testing`).
   runner reads before each call, and waits for the runner to end: within `wake_ms`, after the
   call it is making.
 - **Tested:** `Tests/Sequencer.lean`: a turn calls until a batch is not full, at most
-  `calls_max` calls, and `wake_ms` wakes it with no hint. `examples/chat/Check.lean`: a line said
+  `calls_max` calls, and `wake_ms` wakes it with no hint. `examples/chat/Test/Main.lean`: a line said
   is numbered on the store in memory, woken by `Database.written`, and on PostgreSQL, woken by
   the staged table's rule.
 

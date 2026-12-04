@@ -28,7 +28,7 @@ PostgreSQL the count is a row there, so instances share it and a restart loses n
 - **The invariant is proved per transaction**: `preserves`, by `Preserves.of_queries`, then
   `txn_wp [handler, …]` and `grind` for each request that writes. `within_always` carries it to
   every database the store's model allows. Each headline theorem has a line in
-  `Counter/Proofs/Axioms.lean`.
+  `Proofs/Axioms.lean`.
 - **Each constructor of `Request` has a kind** (`Request.kind`). The metrics page counts calls,
   attempts, conflicts and outcomes by kind. A kind is a name of the application's, one of a
   few; a request's data stays out of it.
@@ -45,7 +45,7 @@ PostgreSQL the count is a row there, so instances share it and a restart loses n
   store in memory runs `Counter.migrations`, the migrations as Lean sees them. A change to a
   table is a new file in `migrations/`, the same change to its `lanes_data` declaration, and a
   new `Db.Migration` whose obligation, from the old invariant to the new (`Migration.Keeps`), is
-  searched in `Check.lean` and proved in `Counter/Proofs.lean`, and whose SQL `Check.lean`
+  searched in `Test/Main.lean` and proved in `Proofs/Domain.lean`, and whose SQL `Test/Main.lean`
   compares with its function on PostgreSQL (`firstCompared` does it for the first). A
   migration that ran may not change: an instance refuses to start on one whose text changed.
 
@@ -59,7 +59,7 @@ and Proofs. The ones every change here meets:
 - Write or update the spec first, and model-check it before the implementation or a proof
   (rules 1.2, 5.1). Pair every `always` property with a `sometimes` (rule 5.3).
 - Before proving that the handler keeps an invariant, search for a counterexample to it:
-  declare it in `searches` (`Check.lean`), and run `lake exe check find`. Add `--rows N` or
+  declare it in `searches` (`Test/Main.lean`), and run `lake exe check find`. Add `--rows N` or
   `--work N` to change the bounds, and a name to run one search.
   - A counterexample is a database the invariant holds of, a request, and the clause its
     transaction breaks. The proof cannot succeed: strengthen the invariant or fix the handler.
@@ -86,22 +86,31 @@ and Proofs. The ones every change here meets:
 
 ## Layout
 
-- `Counter/Counter.lean`: the logic. The table, the query, the handler, `queries` and the
-  kinds. Pure: no IO, and no theorems.
-- `Counter/Proofs.lean`: the theorems, and `Counter/Proofs/Axioms.lean`, their axiom gate.
-- `Counter/Web.lean`: the edge. Typed `Http.Router` and HTML views, served on any store (`Http.WebStore`).
+Three top-level trust boundaries keep the production binary, offline proofs, and tests strictly
+apart (see `docs/APP_LAYOUT.md` in Lanes):
+
+- `Counter/Domain.lean`: the domain logic. Tables (`lanes_data`), queries, `Txn` handler,
+  `queries`, `Request.kind`, and migrations. Pure: no IO, no HTML, and no theorems. When this
+  grows past ~150 lines, extract `Counter/Schema.lean` and split into `Counter/Domain/*.lean`.
+- `Counter/Web.lean`: the HTTP edge. Typed `Http.Router`, auth scheme, HTML views, and `start`
+  over any `Http.WebStore`. Split into `Counter/Web/{Auth,Views,Router}.lean` and
+  `Counter/Serve.lean` as routes grow; put external API clients in `Counter/Services/`.
+- `Proofs/Domain.lean` and `Proofs/Axioms.lean`: all theorems and their axiom gate, in a separate
+  Lake library (`Proofs`). Split into `Proofs/{Invariants,Domain,Web}.lean` mirroring features.
+- `Test/Main.lean`: `Db.checkModel`, counterexample search (`Find`), pure `Http.RouterLoopback`
+  tests, proof axiom gate build, and live HTTP tests in memory and on PostgreSQL when
+  `LANES_POSTGRES` names one. Split into `Test/{Model,Web,Live}.lean` and `Test/Fakes/` as the
+  suite grows.
 - `migrations/`: plain SQL, run once each, in the order of their names; `Counter.migrations`
   is each one in Lean.
-- `Check.lean`: `Db.checkModel`, counterexample search (`Find`), pure `Http.RouterLoopback` tests,
-  proof axiom gate build, and live HTTP tests in memory and on PostgreSQL when `LANES_POSTGRES`
-  names one.
 - `Main.lean`: `main`, configured from the environment. It alone names the stores: the store in
   memory with `--memory` (`Db.Memory.Database`), else PostgreSQL (`Postgres.Database`). It
   refuses a `sqlite:` URL: to serve on SQLite, import `Lanes.Services.Sqlite` there and give
   `serve` a `Sqlite.Database.open path` (`Lanes/Services/README.md`).
 - `Dockerfile`: multi-stage production container image building the binary and running `/healthz`.
 
-Executable code imports `Lanes`, and `Main.lean` and `Check.lean` import `Lanes.Services.Postgres` for
-the database. Proof files
-import `Lanes.Semantics`. `Main.lean` and `Check.lean` depend on no proof file, so the binary
-links no proof and a broken proof does not stop the checks.
+Import DAG (enforced by `lanes lint`): `Schema` → `Domain` → `Web` → `Serve` → `Main`. Executable
+code imports `Lanes`, and only `Main.lean` and `Test/` import `Lanes.Services.Postgres`. Proof
+files live in `Proofs/` and import `Lanes.Semantics`; tests and fakes live in `Test/` and import
+`Lanes.Testing`. Neither `Main.lean` nor `Counter/` imports `Proofs/` or `Test/`, so the binary
+links no proof or test code and a broken proof does not stop the checks.

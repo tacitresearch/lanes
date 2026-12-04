@@ -241,8 +241,8 @@ tracked as GitHub issues (`known-limit` label); accepted design limits are liste
 - `AGENTS.md` — engineering rules, conventions, and verification commands
 - `SECURITY.md` — reporting vulnerabilities (a theorem that states less than the docs claim
   counts as one)
-- `docs/ARCHITECTURE.md`, `docs/CLAIMS.md`, `docs/DEPLOY.md`, `TRUSTED.md` — architecture,
-  evidence, deployment, and trusted computing base
+- `docs/ARCHITECTURE.md`, `docs/APP_LAYOUT.md`, `docs/CLAIMS.md`, `docs/DEPLOY.md`, `TRUSTED.md` — architecture,
+  application layout, evidence, deployment, and trusted computing base
 - `docs/api/README.md` — doc-gen4 API reference
 
 To build and verify Lanes itself:

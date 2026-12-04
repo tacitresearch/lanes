@@ -1,4 +1,4 @@
-import Counter.Proofs
+import Proofs.Domain
 
 /-!
 The axiom gate (Lanes rule 5.5): each headline theorem depends only on Lean's three standard

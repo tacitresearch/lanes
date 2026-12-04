@@ -2,7 +2,8 @@
 
 Applications built on Lanes, each a Lake package of its own that depends on the framework in
 this repository by path, as an application of yours would depend on it by git. They are written
-to be read: copy one to start. `examples/counter` is what `lanes new` writes (`Tests/New.lean`).
+to be read: copy one to start. `examples/counter` is what `lanes new` writes (`Tests/New.lean`),
+following the canonical application layout in `docs/APP_LAYOUT.md`.
 The large ones are also here to find out what the framework is missing: anything one of them has
 to work around is a defect of Lanes, and is fixed there. State that must outlive the process, or
 that several instances must agree on, lives in PostgreSQL, one pure transaction per request, as
@@ -22,7 +23,7 @@ made for the run).
    start it runs its migrations and refuses to start on tables other than the declared ones.
    `lake test` fails if it and the template differ.
 2. `payments`: a shop whose orders are rows, each placed under the customer's idempotency key
-   with its charge in an outbox, charged by the worker at Stripe (`examples/payments/Shop/Stripe.lean`),
+   with its charge in an outbox, charged by the worker at Stripe (`examples/payments/Shop/Services/Stripe.lean`),
    whose answers may be late, lost or `unknown` and whose webhooks come late and out of order.
    An order is charged at most once in every run the payment model allows, restarts included
    (proved), and an order paid has a payment that succeeded (checked). It runs as a program,
@@ -47,7 +48,7 @@ made for the run).
 | Acting once across restarts: a key stored in the transaction (`Lanes.Db.Keys`) | `payments`, `rookery` |
 | A row's id from the call's context, drawn from a sequence (`Handler.Ctx.id`, `Postgres.Sql.Sequence`) | `chat`, `rookery` |
 | A model of an external service: timeouts with unknown outcome, idempotency keys, webhooks (`Lanes/Outside/`) | `payments` |
-| An example-local HTTP vendor client behind an outbox, and its fake in the tests (`examples/payments/Shop/Stripe.lean`) | `payments` |
+| An example-local HTTP vendor client behind an outbox, and its fake in the tests (`examples/payments/Shop/Services/Stripe.lean`) | `payments` |
 | Typed `Http.Router`, HTML templates, full-SSR, progressive enhancement | `counter`, `chat`, `rookery` |
 | Sessions and failed log-ins as rows, passwords checked against a stored hash, cookies, tokens | `rookery` |
 | Sign-in with Google or GitHub (OAuth 2.0, OpenID Connect) | `Tests/OAuth.lean`, `Tests/Shelf/` |
@@ -85,4 +86,4 @@ memory, and the bytes written back read by the client's reader. It is pure, so a
 the database carries over from one exchange to the next, and `lb.advance now_ms` lets time pass
 between two requests (`Tests/Direct.lean`, `Tests/Loopback.lean`). A live test of a process uses
 `Http.Client.fetch port request`, one request on a connection of its own, as
-`rookery/Rookery/Live.lean` does.
+`rookery/Test/Live.lean` does.

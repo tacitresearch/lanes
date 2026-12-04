@@ -44,7 +44,7 @@ What a page on another instance must see goes through the database, never from i
   another writer, and `Sequencer.start` (`Lanes/Web/IO/Sequencer.lean`) numbers committed rows
   one after another, woken by a hint and every `wake_ms`:
   - On PostgreSQL, the staged table carries a rule, and each instance listens on a session of
-    its own (`Postgres.Listen`), as `examples/chat/Chat/Store.lean` does:
+    its own (`Postgres.Listen`), as `examples/chat/Chat/Serve.lean` does:
 
     ```sql
     CREATE RULE lines_staged_notify AS ON INSERT TO lines_staged DO ALSO NOTIFY lines_staged;

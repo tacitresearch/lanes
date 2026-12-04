@@ -1,5 +1,4 @@
 import Chat.Serve
-import Chat.Store
 import Lanes.Testing
 
 /-!
@@ -161,5 +160,5 @@ def onPostgres : IO (List (String × Bool)) := do
 
 def main (args : List String) : IO UInt32 := do
   Lanes.Testing.report args
-    ([← Lanes.Testing.build "the proofs and their axiom gate" ["Chat.Proofs.Axioms"]]
+    ([← Lanes.Testing.build "the proofs and their axiom gate" ["Proofs.Axioms"]]
       ++ Lanes.Testing.Result.tests (front ++ (← inStore) ++ (← idle) ++ (← servedInMemory) ++ (← onPostgres)))

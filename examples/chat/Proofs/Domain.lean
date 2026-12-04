@@ -1,5 +1,5 @@
 import Lanes.Semantics
-import Chat.Chat
+import Chat.Domain
 
 /-! Proofs that need the proof layer. Nothing executable imports this file. -/
 
