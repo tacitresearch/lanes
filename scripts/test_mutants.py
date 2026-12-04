@@ -224,6 +224,54 @@ class ListedMutants(unittest.TestCase):
                 problems.append(f"expected 1 match in {rel}, found {count}: {name}")
         self.assertEqual(problems, [])
 
+    def test_listed_build_signal_and_oom_are_errors_not_kills(self):
+        with directory(FILES):
+            self.assertEqual(mutants.verdict(build("exit 137"))[0], "error")
+            self.assertEqual(mutants.verdict(build("kill -9 $$"))[0], "error")
+            self.assertEqual(mutants.verdict(build("echo 'No space left on device'; exit 1"))[0], "error")
+            self.assertEqual(mutants.verdict(build("sleep 30", limit_s=1))[0], "error")
+
+    def test_collect_fails_on_crashed_and_error(self):
+        entries = [("m1", "A.lean", "a", "b", "lanesTest")]
+        for bad in ("crashed", "error"):
+            report = dict(baseline=[], verdicts=[dict(name="m1", how=bad, word="boom")])
+            with directory({"v.json": json.dumps(report)}) as root:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(SystemExit) as stop:
+                        mutants.collect([str(root / "v.json")], entries)
+                self.assertEqual(stop.exception.code, 1)
+
+
+class AxiomHeaders(unittest.TestCase):
+    """Every module header in `Tests/Axioms/*.lean` is parseable and maps to an existing module."""
+
+    def test_malformed_header_raises(self):
+        files = {
+            "Tests/Axioms/Bad.lean": "-- Lanes.Db.SequencedSound (Phase 6a)\n#guard_msgs in #print axioms x\n",
+            "TRUSTED.md": "",
+            "docs/CLAIMS.md": "",
+        }
+        with directory(files):
+            with self.assertRaises(ValueError):
+                mutants.claimed_files()
+
+    def test_all_repo_axiom_headers_are_valid_and_claimed(self):
+        old = os.getcwd()
+        os.chdir(HERE.parent)
+        try:
+            claimed = mutants.claimed_files()
+            self.assertIn("Lanes/Db/Sequenced.lean", claimed)
+            self.assertIn("Lanes/Web/Http/Route.lean", claimed)
+            for gate in sorted(pathlib.Path("Tests/Axioms").glob("*.lean")):
+                for lineno, text in enumerate(gate.read_text().splitlines(), 1):
+                    if text.startswith("-- "):
+                        m = mutants.re.match(r"^-- ([A-Z][\w.]*)$", text)
+                        self.assertIsNotNone(m, f"{gate}:{lineno}: non-standard header {text!r}")
+                        mod_path = pathlib.Path(m.group(1).replace(".", "/") + ".lean")
+                        self.assertTrue(mod_path.is_file(), f"{gate}:{lineno}: missing {mod_path}")
+        finally:
+            os.chdir(old)
+
 
 if __name__ == "__main__":
     unittest.main()

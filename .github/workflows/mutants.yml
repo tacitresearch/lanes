@@ -171,17 +171,20 @@ jobs:
         with:
           clean: false
       - uses: ./.github/actions/lean
-      # The check `postgres` runs the tests beside a PostgreSQL that scripts/with-postgres makes.
-      - name: PostgreSQL
+      # The check `postgres` runs the tests beside a PostgreSQL that scripts/with-postgres makes,
+      # and `lanesTest` runs the Redis live tests.
+      - name: PostgreSQL and Redis
         run: |
-          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1; then
+          if ! ls /usr/lib/postgresql/*/bin/initdb >/dev/null 2>&1 || ! command -v redis-server >/dev/null || ! command -v redis-cli >/dev/null; then
             if ! sudo -n true 2>/dev/null; then
-              echo "::error::no PostgreSQL on this runner, and no sudo to install it: run .github/runners/ec2-runner.sh on the machine again"
+              echo "::error::missing PostgreSQL or Redis on this runner, and no sudo to install them: run .github/runners/ec2-runner.sh on the machine again"
               exit 1
             fi
-            sudo apt-get update -q && sudo apt-get install -yq postgresql
+            sudo apt-get update -q && sudo apt-get install -yq postgresql redis-server
           fi
       - name: Mutants of shard ${{ matrix.shard }}
+        env:
+          LANES_REQUIRE: openssl,redis
         run: >-
           python3 scripts/mutants.py --all
           --shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }}

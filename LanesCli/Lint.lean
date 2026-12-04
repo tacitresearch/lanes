@@ -74,6 +74,7 @@ def splitComments (src : String) : String × String := Id.run do
   let mut depth := 0          -- nesting depth of block comments
   let mut inLine := false     -- inside a line comment
   let mut inString := false
+  let mut rawHashes := 0      -- > 0 when inside a Lean raw string literal `r#..."#`
   let mut frames : Array ScanFrame := #[]
   let mut skip := 0           -- characters already handled
   let chars := src.toList.toArray
@@ -98,6 +99,15 @@ def splitComments (src : String) : String × String := Id.run do
         depth := depth - 1
         skip := 1
       else isNote := true
+    else if rawHashes > 0 then
+      if c == '"' then
+        let mut closing := true
+        for j in [0:rawHashes] do
+          if chars[k + 1 + j]? != some '#' then closing := false
+        if closing then
+          skip := rawHashes
+          rawHashes := 0
+          isCode := true
     else if inString then
       if c == '\\' then skip := 1
       else if c == '"' then
@@ -117,6 +127,17 @@ def splitComments (src : String) : String × String := Id.run do
     else if c == '/' && next == some '-' then
       depth := 1
       skip := 1
+    else if c == 'r' && next == some '#'
+        && prev.all (fun p => !(p.isAlphanum || p == '_' || p == '\'')) then
+      let mut hashes := 0
+      while chars[k + 1 + hashes]? == some '#' do
+        hashes := hashes + 1
+      if chars[k + 1 + hashes]? == some '"' then
+        rawHashes := hashes
+        skip := hashes + 1
+        isCode := true
+      else
+        isCode := true
     else if c == 's' && next == some '!' && chars[k + 2]? == some '"'
         && prev.all (fun p => !(p.isAlphanum || p == '_' || p == '\'')) then
       frames := frames.push .interpString
@@ -254,6 +275,13 @@ def isImportLine (t : String) : Bool :=
   | "private" :: "meta" :: "import" :: _ :: _ => true
   | _ => false
 
+def importsForbidden (line : String) : Bool :=
+  match (line.splitOn " ").filter (· != "") |>.getLast? with
+  | some module =>
+    module == "Mathlib" || module.startsWith "Mathlib."
+      || module == "Cslib" || module.startsWith "Cslib."
+  | none => false
+
 def importsProofModule (line : String) : Bool :=
   match (line.splitOn " ").filter (· != "") |>.getLast? with
   | some module =>
@@ -302,8 +330,7 @@ def checkFile (root file : System.FilePath) (trusted : List String) :
     if !isProofFile relative then
       let t := text.trimAscii.toString
       if isImportLine t then
-        if hasWord t "Mathlib" || hasWord t "Cslib" || (t.splitOn "import Mathlib.").length > 1
-            || (t.splitOn "import Cslib.").length > 1 then
+        if importsForbidden t then
           findings := ⟨relative, line, "layering",
             "Mathlib and CSLib may only be imported from proof files (rule 1.6)"⟩ :: findings
         else if importsProofModule t then
@@ -604,10 +631,37 @@ def provedWithoutColon (line : String) : Bool :=
 
 def claimsDoc : String := "docs/CLAIMS.md"
 
+/-- The section headings (`### Name`) and assumption entries (`- **Name.**`) in `TRUSTED.md`. -/
+def trustedSections (trusted : String) : List String :=
+  (trusted.splitOn "\n").filterMap fun line =>
+    if line.startsWith "### " then
+      some ((line.drop 4).toString.trimAscii.toString)
+    else if line.startsWith "- **" then
+      match ((line.drop 4).toString.splitOn "**") with
+      | title :: _ :: _ =>
+        let t := title.trimAscii.toString
+        some (if t.endsWith "." then (t.dropSuffix ".").toString else t)
+      | _ => none
+    else none
+
+/-- The double-quoted `TRUSTED.md` titles a claim line cites after `trusts:` or `trusted:`, outside
+inline backtick spans and up to the next status word. -/
+def trustedRefs (line : String) : List String :=
+  ["trusts:", "trusted:"].flatMap fun marker =>
+    let pieces := line.splitOn marker
+    (pieces.zip (pieces.drop 1)).flatMap fun (before, after) =>
+      if before.toList.getLast?.any Char.isAlpha then [] else
+      let cut := [" proved:", " tested:", " checked:", " trusted:", " trusts:", " measured:"].foldl
+        (fun s m => (s.splitOn m).headD s) after
+      let outsideCode := "".intercalate
+        (((cut.splitOn "`").zipIdx.filter fun (_, k) => k % 2 == 0).map (·.1))
+      ((outsideCode.splitOn "\"").zipIdx.filter fun (_, k) => k % 2 == 1).map (·.1)
+
 /-- `claims`: every theorem `docs/CLAIMS.md` gives as proved is in an axiom gate, by its full
-name. -/
+name, and every quoted `TRUSTED.md` entry after `trusts:` or `trusted:` exists in `TRUSTED.md`. -/
 def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (List Finding) := do
   let some claims ← Generated.readIfExists (root / claimsDoc) | return []
+  let trustedHeadings := (← Generated.readIfExists (root / "TRUSTED.md")).map trustedSections
   let mut gated : Array String := #[]
   let mut findings : List Finding := []
   for file in files do
@@ -652,6 +706,11 @@ def checkClaims (root : System.FilePath) (files : Array System.FilePath) : IO (L
             | some full => s!"`{name}` is in no axiom gate (`{full}` is)"
             | none => s!"`{name}` is in no axiom gate"
           findings := ⟨claimsDoc, k + 1, "claims", message⟩ :: findings
+    if let some headings := trustedHeadings then
+      for ref in trustedRefs text do
+        unless headings.contains ref do
+          findings := ⟨claimsDoc, k + 1, "claims",
+            s!"`\"{ref}\"` is not a heading or assumption in `TRUSTED.md`"⟩ :: findings
   return findings.reverse
 
 /-! ## The oracles' manifest -/
@@ -748,6 +807,7 @@ def lint (root : System.FilePath) (options : Options := {}) : IO Report := do
   let vendored := (Generated.thirdParty
     (← if ← trustedFile.pathExists then IO.FS.readFile trustedFile else pure "")).map (·.1)
   findings := findings ++ (← sourceFiles root "c").toList.flatMap (checkC root · (trusted ++ vendored))
+  findings := findings ++ (← sourceFiles root "h").toList.flatMap (checkC root · (trusted ++ vendored))
   let mut seams : List (String × List Nat) := []
   let mut fixed := fixed
   for file in files do

@@ -1151,7 +1151,7 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Form.runData_ok_valid' depends on axioms: [propext] -/
 #guard_msgs in #print axioms Lanes.Form.runData_ok_valid
 
--- Lanes.Web.Http.RouteSound (non-shadowing)
+-- Lanes.Web.Http.RouteSound
 /-- info: 'Lanes.Http.Route.disjoint_of_method' depends on axioms: [propext, Classical.choice] -/
 #guard_msgs in #print axioms Lanes.Http.Route.disjoint_of_method
 

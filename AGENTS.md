@@ -1,9 +1,9 @@
 # Working on Lanes
 
-Lanes is a runtime and library for building software in Lean 4: actors with pure step
-functions, one semantics, a proved runtime, a model checker, proofs, models of what a
-program talks to, and the library applications need. This file is the rules, for agents and
-for people.
+Lanes is a web framework, database layer, and verified runtime for building software in Lean 4:
+pure `SERIALIZABLE` transactions over typed tables, typed routes and HTML, pure transition systems
+for protocols and model checking, a proved per-core runtime, proofs, models of external services,
+and the library applications need. This file is the rules, for agents and for people.
 
 - `README.md` is the front door.
 - `docs/ARCHITECTURE.md` says how the pieces fit: the model, and a map of the areas.
@@ -93,9 +93,9 @@ Lint reads only text.
 
 - `no-sorry`: no `sorry`, `admit` or `sorryAx`.
 - `trusted-listed`: `partial`, `unsafe`, `axiom`, `panic!`, `unreachable!`, `implemented_by`,
-  `extern`, `native_decide`, `bv_decide`, `+native`, `ofReduceBool` and C appear only in files
-  `TRUSTED.md` lists with a line count, or, for C vendored as released, as third-party with its
-  version and SHA-256.
+  `extern`, `native_decide`, `bv_decide`, `+native`, `ofReduceBool`, `.c` and `.h` files appear
+  only in files `TRUSTED.md` lists with a line count, or, for C vendored as released, as
+  third-party with its version and SHA-256.
 - `trusted-size`: each trusted file has the line count `TRUSTED.md` gives.
 - `trusted-total`: the README's trusted-line total is the number `lanes stats` prints, to the
   nearest thousand.
@@ -103,7 +103,8 @@ Lint reads only text.
 - `links`: every repository path in backquotes exists, in `*.md`, `docs/**/*.md`, every
   `README.md` and the comments of every Lean file.
 - `claims`: every name `docs/CLAIMS.md` gives after `proved:` is, in full, a name of an axiom gate
-  (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`). A gate is a `#guard_msgs in #print
+  (`Tests/Axioms/`, an example's `Proofs/Axioms.lean`), and every quoted title after `trusts:` or
+  `trusted:` matches a heading or assumption in `TRUSTED.md`. A gate is a `#guard_msgs in #print
   axioms` before any `#exit`, on one line. It expects Lean's answer about that name, with only
   the three standard axioms. Its file is a root or under a glob of its lakefile. A `#print` or
   `#guard_msgs` of a gate file in any other form is a finding.
@@ -139,8 +140,9 @@ says how each is run and recorded.
 
 ### Tests of a front end, and proof work
 
-- Drive an application's front end with `Http.Loopback` (pure, no socket), and a live process
-  with `Http.Client.fetch` (`examples/README.md`, "Testing a front end"). Write no HTTP by hand.
+- Drive an application's front end with `Http.RouterLoopback` (for `Http.Router`) or
+  `Http.Loopback` (pure, no socket), and a live process with `Http.Client.fetch`
+  (`examples/README.md`, "Testing a front end"). Write no HTTP by hand.
 - `scripts/lean-goals` asks a language server it keeps open for a file's errors and the goals
   at some lines (`LINE` from 1, `COL` from 0), without rebuilding the file:
 
@@ -155,25 +157,25 @@ says how each is run and recorded.
 
 ## Design
 
-1.1 **Separate the essential from the accidental.** Specs and actor state hold only what the
-problem needs; a cache or an index is a separate view with a theorem tying it to its source.
-*Why:* most complexity is accidental state.
+1.1 **Separate the essential from the accidental.** Specs, database tables, and component state
+hold only what the problem needs; a cache or an index is a separate view with a theorem tying it
+to its source. *Why:* most complexity is accidental state.
 
 1.2 **Write the spec first**, even five lines, and model-check it before the implementation or a
 proof. *Why:* an interface that cannot be specified is not ready, and the spec is what the code is
 proved against.
 
 1.3 **Deep modules, narrow interfaces.** Hide much behind a small surface: a few functions and an
-opaque state in place of record fields; one actor with three kinds of message over five that
-forward.
+opaque state in place of record fields; one handler or state machine with three cases over five
+forwarding layers.
 
-1.4 **Don't complect.** Keep values apart from identity, `step` from scheduling, policy from
-mechanism. A function that decides and performs is two functions. *Why:* concerns that are
-interleaved cannot be proved one at a time.
+1.4 **Don't complect.** Keep values apart from identity, `Handler` / `step` from scheduling,
+policy from mechanism. A function that decides and performs is two functions. *Why:* concerns that
+are interleaved cannot be proved one at a time.
 
 1.5 **End-to-end checks at the ends.** Duplicate suppression, ordering and recovery belong to the
-endpoints (request ids, the spec's operation); transport retries are an optimisation, never the
-argument.
+endpoints (request ids, idempotency keys, the spec's operation); transport retries are an
+optimisation, never the argument.
 
 1.6 **Layers run one way.**
 
@@ -182,9 +184,9 @@ argument.
 - The library uses no Mathlib or CSLib. An application may use them for its own proofs, from
   its proof files only.
 - Each module of `Lanes/` is in one package and imports modules of Lanes only from its package
-  and those below it: the semantics and the checker; actors, and the standard library beside
-  them; the runtime; the web; the umbrella `Lanes`, which with all below it is the core; and
-  the services (`Lanes/Services/`), which may import the core and which the core never
+  and those below it: the semantics and the checker; the core transition model and the standard
+  library beside them; the runtime; the web; the umbrella `Lanes`, which with all below it is the
+  core; and the services (`Lanes/Services/`), which may import the core and which the core never
   imports. `LanesCli/Layers.lean` gives each file's package.
 - A definition that a lower layer needs moves down, or the lower layer takes it as a parameter.
 
@@ -228,16 +230,18 @@ everyone after.
 place of flags in a record; bounds are subtypes and `Fin`. *Why:* a state the type rules out is
 an invariant never proved.
 
-2.2 **Parse, don't validate.** Adapters turn bytes into typed messages once, at the edge; `step`
-never sees a raw string or an unchecked number.
+2.2 **Parse, don't validate.** Adapters and routers turn bytes into typed requests and messages
+once, at the edge; pure logic (`Handler`, `Router`, `step`) never sees a raw string or an
+unchecked number.
 
-2.3 **Data, calculations, actions.** Messages and effects are data, `step` and what it calls are
-pure and total, and only the runtime and adapters act.
+2.3 **Data, calculations, actions.** Requests, transactions, messages, and effects are data,
+pure logic (`Handler`, `step`, and what they call) is pure and total, and only the runtime and
+adapters act.
 
-2.4 **`step` never runs IO.** It returns effects (`send`, `emit`, `after`, `cancel`, `stop`).
-Work outside the system is an output to an adapter whose handler performs it and whose answer
-comes back as an input. *Why:* the semantics stays a plain transition system, and the checker
-and the proofs run the real code.
+2.4 **Pure logic never runs IO.** A `Handler` returns a `Db.Txn` or `Db.Query`, and a protocol or
+worker `step` returns effects as data. Work outside the system is written to an outbox row or
+handed to an adapter whose handler performs it and whose answer comes back as an input. *Why:*
+the semantics stays a plain transition system, and the checker and the proofs run the real code.
 
 2.5 **Explicit options.** Configuration is one `structure Config` with every field named, passed
 in at the start; no global settings and no environment lookups in logic.
@@ -252,61 +256,59 @@ count the C in `TRUSTED.md`.
 
 2.8 *Retired.*
 
-3.1 **Let it crash.** An actor in a state its spec does not cover emits `stop`; it starts again,
-through `recover`, on its next message. Write no defensive fallbacks. *Why:* defensive code
-hides the bugs the checker should find.
+3.1 *Retired* (actor runtime archived in `archive/actors-v0`; pure handlers return typed errors or
+fail closed at boundaries instead of writing defensive fallbacks).
 
-3.2 **The runtime is the error kernel.** Only the cores and the loops, adapters' IO and bound C
-are trusted, they stay small, and an actor's crash never corrupts another's state.
+3.2 **The runtime is the error kernel.** Only the per-core loops, adapters' IO, and bound C are
+trusted; they stay small, and one connection's failure never corrupts another.
 
-3.3 **Crash-only.** There is no clean-shutdown path: every start, the first included, runs
-`recover`, and the semantics can crash any actor at any step. *Why:* the path that is proved is
-the one that runs on every restart.
+3.3 **Crash-only.** There is no clean-shutdown state to flush: every start, the first included,
+boots cold from the database and recovers in-flight work from durable rows (migrations, outbox
+jobs, idempotency keys). *Why:* the path that is proved is the one that runs on every restart.
 
 3.4 **Requests to the outside have an id and a deadline**, and one that may be retried is
 idempotent or its spec says what a repeat does.
 
 3.5 *Retired* (actor behaviours archived in `archive/actors-v0`).
 
-3.6 **One message, one atomic transition.** What must touch two actors at once goes through a
-protocol or a single owner, never shared state.
+3.6 **One transaction, one atomic transition.** What must touch several rows or tables at once
+goes through one `SERIALIZABLE` transaction (`Db.Txn`), never split across requests or shared
+mutable state.
 
 3.7 **Batch at the edges.** Adapters batch what they exchange with the outside (a connection's
-writes, a pool's queries), and a core steps one actor on several messages in a turn; `step`
-still sees one message at a time, and each step is one event of the semantics
-(`Cores.refines`).
+writes, a pool's queries, an outbox worker's round), while pure handlers and steps still see one
+request or event at a time.
 
-3.8 **Back-pressure, with bounded inboxes.** Each core's inbox is bounded (`inbox_max`); when it
-is full the sender is refused (`tryInput`, the server's `503`). Past `mail_max` messages between
-actors waiting for one core, or `held_max` items in its actors' mailboxes, the process restarts.
+3.8 **Back-pressure, with bounded gates and queues.** Each core's gate (`maxPending`), offload
+queue (`offload_max`), and connection pool (`Pool.Config.max`) are bounded; when full, new work
+is refused (`503`).
 
 3.9 **An adapter decides nothing in IO.** It is a pure function or a system that decides, a model
 of the outside it talks to (`Outside`), and a handler that only performs. *Why:* every defect
 four reviews found was a decision made in IO code.
 
-3.10 **An actor's state is a cache of its process.** Whatever must outlive the process, or that
-several instances must agree on, lives in the database, and a request does what it does to it in
-one pure transaction (`Handler`); an effect it causes is a row of an outbox written in that
-transaction. An application refuses to start on tables other than the ones it declares
-(`Postgres.Typed.prepare`). *Why:* a restart resets every actor, and instances behind a load
+3.10 **Process memory is a cache.** Whatever must outlive the process, or that several instances
+must agree on, lives in the database, and a request does what it does to it in one pure
+transaction (`Handler`); an effect it causes is a row of an outbox written in that transaction.
+An application refuses to start on tables other than the ones it declares
+(`Postgres.Typed.prepare`). *Why:* a restart wipes process memory, and instances behind a load
 balancer share nothing else; `docs/DEPLOY.md`.
 
 ## Code
 
-4 **Inside `step` and the logic it calls:**
+4 **Inside `Handler`, `Router`, `step`, and the logic they call:**
 
 - State a pre- or postcondition as a type (subtype, `Fin`), a theorem beside the function or an
   invariant of the spec; `assert!` only where input is untrusted, at an adapter.
 - Total by default: structural recursion or `termination_by`. `partial`, `unsafe`,
   `implemented_by` and `extern` live only in the files `TRUSTED.md` names (lint
   `trusted-listed`).
-- Branch on the message once, at the top: one `match`, one handler per constructor, each short
-  enough to be one proof goal; helpers are branch-free calculations over collections.
+- Branch on the request or message once, at the top: one `match`, one handler per constructor,
+  each short enough to be one proof goal; helpers are branch-free calculations over collections.
 - Keep a function under about 70 lines.
-- Logic uses no `IO.Ref`, `ST` or `unsafe`, and `do` with `mut` in `step` only where it is
-  clearer.
-- Errors are `Except` or a sum type in the result. An unexpected state is `stop` (rule 3.1).
-  `panic!`, `default` and a silent skip are never the answer.
+- Logic uses no `IO.Ref`, `ST` or `unsafe`, and `do` with `mut` only where it is clearer.
+- Errors are `Except` or a sum type in the result. Fail closed at boundaries. `panic!`, `default`
+  and a silent skip are never the answer.
 - Names say units and bounds (rule 1.7); use namespaces for grouping.
 
 Conventions:
@@ -327,8 +329,6 @@ Conventions:
 - An instance over an abstract signature (`[σ.Inspect] : (joinSig σ τ).Inspect`) is not found for
   a concrete one, which is an `abbrev` that instance search unfolds. Write it as a named
   definition and give it in one line: `instance : (joinSig a b).Inspect := .join`.
-- A family of instances by cases on an identity (`∀ i, DecidableEq (Msg i)`, the `Inspect` of a
-  system whose actors differ) is `by instance_by_cases`.
 
 ### Comments
 
@@ -478,23 +478,22 @@ only a measurement finds it.
 
 Conventions:
 
-- Before proving that a handler or an actor keeps an invariant, search for a counterexample to
+- Before proving that a handler or migration keeps an invariant, search for a counterexample to
   it (rule 5.1). Declare the search in the application's `Check.lean`: a `Find.Problem.of` (a
-  handler) or a `Find.Actor.Problem.of` (an actor), turned into a `Find.Search` with `toSearch`.
-  `lake test` runs it. The application's check executable runs it alone, with `find [name…]
-  [--rows N] [--work N] [--json]` (`lake exe check find` in the template, `lake exe rookeryCheck
-  find` in `examples/rookery`), and prints the state, the step and the clause broken
-  (`Find.command`). `--rows` is for a handler's search.
+  handler) or a migration search (`Lanes/Testing/FindMigration.lean`), turned into a `Find.Search`
+  with `toSearch`. `lake test` runs it. The application's check executable runs it alone, with
+  `find [name…] [--rows N] [--work N] [--json]` (`lake exe check find` in the template,
+  `lake exe rookeryCheck find` in `examples/rookery`), and prints the state, the step and the
+  clause broken (`Find.command`). `--rows` is for a handler's search.
   - A counterexample refutes the proof: the invariant is not inductive. Strengthen it, or fix
     the code.
-  - A pass covers only the states, messages and contexts the search tried; the `limit:` lines of
+  - A pass covers only the states, requests and contexts the search tried; the `limit:` lines of
     the test kit in `docs/CLAIMS.md` say which. The proof is still the evidence (rule 5.8).
   - A bound hit, or a run at bounds below the declared ones, is bounded, not a pass ("Build and
     checks" gives its exit code). A bound raised above the declared one may pass.
-- Prove a per-actor invariant with `actor_invariant [myActor]`; it leaves the cases it cannot close
-  as goals. It lifts to every system under every fault model (`System.invariant_of_actor`). The
-  goals quantify over the step's context (`ctx`, the moment `t` of a recovery): an actor that
-  ignores it reduces `stepAt ctx` to its `step` by unfolding.
+- Prove an invariant of a `Core.Actor` state machine (such as `Db.Worker`) with
+  `actor_invariant [myMachine]`; it leaves the cases it cannot close as goals and lifts to every
+  system under every fault model (`System.invariant_of_actor`).
 - Prove that a handler keeps an invariant of the database (`Preserves`) with `Preserves.of_wp`.
   Split on the request, then `txn_wp [handler]` rewrites each transaction's postcondition to a
   goal about rows, which `grind` closes given the invariant's definitions. A `match` on what a
@@ -519,16 +518,19 @@ Conventions:
 
 Each of these was weighed and decided. Reopen one only with new evidence.
 
-- **Actor state is volatile.** A restart resets every actor. Lanes keeps no journal, snapshot
-  or replay of inputs.
-- **A system runs in one process.** Lanes has no clustering between processes.
-- **Actors run on cores.** Each actor lives on one core for its life, stepped by that core's
-  thread alone, and a message to an actor of another core crosses through that core's bounded
-  mailbox (issue #415, the owner's decision). The cores keep no single recorded order.
-- **The core is the atomic step.** Interaction trees, fibers with shared memory, software
+- **Process memory is volatile.** A restart wipes in-memory state; durable state lives in
+  PostgreSQL or SQLite (`docs/DEPLOY.md`). Lanes keeps no in-process journal, snapshot, or replay
+  of inputs.
+- **Stateless multi-instance deployment.** Lanes has no in-process clustering; instances behind a
+  load balancer share only the database and propagate live changes through it (`docs/LIVE.md`).
+- **Per-core event loops.** Each core owns its socket loop, gate, and pool connections on one
+  thread (`Lanes/Web/IO/Cores.lean`), with blocking work offloaded to bounded offload threads
+  (`Lanes/Web/Http/Offload.lean`). (The earlier multi-core actor runtime is archived on branch
+  `archive/actors-v0`.)
+- **Pure transactions and atomic steps.** Interaction trees, fibers with shared memory, software
   transactional memory, session types and ownership or mode types were weighed against it and
-  are not built: pure steps on single-owner state give their guarantees with proofs Lean checks
-  today.
+  are not built: pure `SERIALIZABLE` transactions and pure step functions give their guarantees
+  with proofs Lean checks today.
 
 ## Parallel branches
 

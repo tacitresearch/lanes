@@ -14,13 +14,11 @@ public import Lanes.Core.Inspect
 public import Lanes.Core.Join
 public import Lanes.Core.Run
 public import Lanes.Core.Scheduler
-public import Lanes.Core.Service
 public import Lanes.Core.Step
 public import Lanes.Core.System
 public import Lanes.Core.World
 public import Lanes.Data.Declare
 public import Lanes.Data.Enum
-public import Lanes.Data.Fifo
 public import Lanes.Data.Sample
 public import Lanes.Data.Secret
 public import Lanes.Db.Basic

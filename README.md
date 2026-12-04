@@ -16,7 +16,7 @@ It is built for software that agents write and people must be able to trust: an 
 code faster than anyone can review it, so business invariants, authorization rules, and schema
 migrations are machine-checked alongside the code that runs.
 
-> Status: early preview (`0.0.3`, actively reshaping toward `0.1`). See [Status](#status).
+> Status: early preview (`0.0.4`, actively reshaping toward `0.1`). See [Status](#status).
 
 ## The architecture
 
@@ -128,8 +128,8 @@ FAIL (check) every transaction keeps every count within the limit
 
 - **Type checker:** Refuses IO inside `Txn`/`Query`, catches broken route links and mismatched
   HTTP methods in `Hx.request`, and enforces exhaustive `match`es at protocol seams.
-- **Pure loopback tests (`Http.Loopback`):** Drive full HTTP/HTML/DB flows in memory with zero
-  sockets and deterministic clocks.
+- **Pure loopback tests (`Http.RouterLoopback`, `Http.Loopback`):** Drive full HTTP/HTML/DB flows
+  in memory with zero sockets and deterministic clocks.
 - **Counterexample finder (`FindDb`) & model checker (`Check.Search`):** Exhaustively test
   transactions, migrations, and outbox worker interleavings (with lost commits, retries, and
   restarts) and print concrete failing traces.
@@ -146,14 +146,20 @@ In short:
   - `Db.Memory` meets the store contract (`Memory.keeps`), and `Db.invariant` lifts any
     per-transaction invariant to every run of the store model (including retries, restarts, and
     lost `COMMIT`s).
+  - Outbox jobs satisfy at-least-once delivery (`JobContract.worker_atLeastOnce`), multi-worker
+    lease mutual exclusion (`Worker.two_workers_mutex`), live-route bounded recheck liveness
+    (`Live.recheck_notifies_within_interval`), and contiguous sequenced tables
+    (`Sequenced.wp_sequence_contiguous`).
   - `Lanes.Html` escaping and URL scheme sanitization (`Html.lex_render`, `Html.safeUrl_scheme`)
     prevent markup injection and `javascript:`/`data:` URLs.
-  - Typed routes round-trip (`Route.match?_link`, `dispatch_link`).
+  - Typed routes and `Http.Router` guards round-trip and enforce body limits, auth, and CSRF
+    (`Route.match?_link`, `Router.guard_requires_auth`, `Router.guard_csrf`).
   - HTTP wire parsing, gate admission (`Gate.step_bounded`), offload scheduling, OAuth state
     single-use (`Used.accepted_once`), signed tokens/cookies, WebSocket framing, bounded pub/sub
-    `Http.Hub`, and model-checker completeness (`Check.SearchSound`).
-- **Model-checked, not yet proved:** Live route watches and clients, sequenced tables, multi-worker
-  job lease mutual exclusion, and example workflows on small instances.
+    `Http.Hub`, and model-checker safety & liveness completeness (`Check.SearchSound`,
+    `Check.LassoSound`).
+- **Model-checked:** Example workflows, migrations, and multi-client interleavings on bounded
+  instances (`FindDb`, `FindMigration`, `Check.Search`).
 - **Tested & fuzzed against oracles:** Protocol parsers and service models are tested against
   reference implementations (Go, Python, real PostgreSQL, Redis, Moto/S3) in `oracles/README.md`,
   and nightly mutation tests (`scripts/mutants.py`) verify claims catch injected bugs.
@@ -213,7 +219,7 @@ my-app`) or SQLite (`DATABASE_URL=sqlite:app.db` in an app linking `Lanes.Servic
 [[require]]
 name = "lanes"
 git = "https://github.com/tacitresearch/lanes"
-rev = "v0.0.3"
+rev = "v0.0.4"
 ```
 
 What to import:
@@ -222,12 +228,12 @@ What to import:
   only).
 - `import Lanes.Services.Postgres` (or `Sqlite`, `S3`, `Redis`, `Oidc`): opt-in services
   (`Lanes/Services/README.md`).
-- `import Lanes.Testing`: test helpers and `Http.Loopback` (tests only).
+- `import Lanes.Testing`: test helpers, `Http.RouterLoopback`, and `Http.Loopback` (tests only).
 - `import Lanes.Proofs` / `import Lanes.Semantics`: framework soundness theorems for proof files.
 
 ## Status
 
-Preview (`0.0.3`), actively moving toward a clean `0.1` API. Open work and known limits are
+Preview (`0.0.4`), actively moving toward a clean `0.1` API. Open work and known limits are
 tracked as GitHub issues (`known-limit` label); accepted design limits are listed in
 `docs/CLAIMS.md`.
 

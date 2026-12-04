@@ -3,7 +3,6 @@ module
 public import Lanes
 public import Lanes.Proofs
 public import Lanes.Core.Step
-public import Lanes.Semantics.Bag
 public import Lanes.Semantics.JobContract
 public import Lanes.Semantics.Lts
 public import Lanes.Semantics.Liveness

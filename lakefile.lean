@@ -4,9 +4,9 @@ open Lake DSL System
 /-! A Lake file in Lean rather than TOML because TOML cannot build C. -/
 
 package lanes where
-  version := v!"0.0.3"
-  description := "Verified software in Lean 4: actors with pure step functions, a model checker, proofs and a runtime"
-  keywords := #["software-verification", "actors", "model-checking", "distributed-systems", "web"]
+  version := v!"0.0.4"
+  description := "Full-stack, formally verified web applications in Lean 4: pure SERIALIZABLE transactions, typed HTML, a model checker, proofs, and a per-core runtime"
+  keywords := #["software-verification", "web", "database", "model-checking", "distributed-systems"]
   license := "Apache-2.0"
   testDriver := "lanesTest"
   -- Lake's local artifact cache: each output is stored once per toolchain, by

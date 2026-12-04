@@ -1,18 +1,17 @@
 name: Services
 
 # The service oracles (oracles/README.md): the S3 client, its POST forms and multipart uploads
-# against moto, the Stripe client against stripe-mock, the Redis client against redis-server
-# (and Valkey where it is installed), and the store's adapter against PostgreSQL (the
-# distribution's version), each run checked against our model of the service. The job
-# `postgres` runs the PostgreSQL oracles again on each version of its list, built from pinned
-# source (oracles/postgres/build.sh). Then the live tests that skip without a PostgreSQL,
-# against one with TLS: `lake test` (the client, its TLS and pool, the jobs worker, the to-do list's typed store),
-# the reminders' outbox and the shop of examples/payments on a fake Stripe. Then the
-# shop's model checks at their large bounds. They start services and take longer than a pull request
-# should wait, so they run nightly on the default branch and by hand; the pure oracles run in
-# ci.yml. Each run's records are kept as
+# against moto, the Redis client against redis-server (and Valkey where it is installed), and
+# the store's adapter against PostgreSQL (the distribution's version), each run checked against
+# our model of the service. The job `postgres` runs the PostgreSQL oracles again on each version
+# of its list, built from pinned source (oracles/postgres/build.sh). Then the live tests that
+# skip without a PostgreSQL, against one with TLS: `lake test` (the client, its TLS and pool,
+# the jobs worker, the to-do list's typed store), the reminders' outbox and the shop of
+# examples/payments on a fake Stripe. Then the shop's model checks at their large bounds. They
+# start services and take longer than a pull request should wait, so they run nightly on the
+# default branch and by hand; the pure oracles run in ci.yml. Each run's records are kept as
 # the workflow's artifact: copy them over oracles/moto/*.jsonl, oracles/postgres/*.jsonl and
-# oracles/stripe/stripe-mock.jsonl to update what `lake test` checks.
+# oracles/redis/*.jsonl to update what `lake test` checks.
 
 on:
   schedule:
@@ -99,6 +98,7 @@ jobs:
           path: |
             oracles/moto/*.jsonl
             oracles/postgres/*.jsonl
+            oracles/redis/*.jsonl
 
   postgres:
     needs: runner

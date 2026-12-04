@@ -426,6 +426,43 @@ def blockTests : IO (List (String × Bool)) := do
         ++ "(a failure here means Lean keeps this one: measure the other shapes before the check goes)", dropped < 100),
     (s!"block-discarded: `IO.wait` on the task waits, {waited} ms of 200", waited ≥ 190)]
 
+def hardeningTests (root : System.FilePath) : IO (List (String × Bool)) := do
+  let hsum := String.ofList (List.replicate 64 'a')
+  write root "TRUSTED.md" ("### Kept\n\n`native/ok.h`, 1 lines\n"
+    ++ s!"`native/vendor.h`, third-party: V 1.0, SHA-256 `{hsum}`\n\n"
+    ++ "## Assumptions\n\n- **Assumed.** Holds.\n")
+  write root "native/ok.h" "int ok(void);\n"
+  write root "native/vendor.h" "int vendor(void);\n"
+  write root "native/unlisted.h" "int hidden(void);\n"
+  write root "App/Raw.lean"
+    ("def raw1 := r#\"sorry \\\"#\ntheorem realBad : False := sorry\n"
+      ++ "def raw2 := r##\" \"sorry\"# \"##\n"
+      ++ "def raw3 := r#\"a\"# ++ \"b\"\n")
+  write root "App/Imports.lean"
+    ("import all Mathlib.Data.List\npublic import Mathlib.Tactic\n"
+      ++ "public meta import all Cslib.Basic\n")
+  write root "docs/CLAIMS.md"
+    ("- Good. trusted: \"Kept\". trusts: \"Assumed\"\n"
+      ++ "- Code quotes ok. trusts: `text COLLATE \"C\"` orders bytes\n"
+      ++ "- Stale trusted. trusted: \"Missing Heading\"\n"
+      ++ "- Stale trusts. trusts: \"Gone\"\n")
+  let found := (← lint root).findings.map fun f => (f.file.toString, f.line, f.rule, f.message)
+  let rawFindings := found.filter (·.1 == "App/Raw.lean")
+  let impFindings := found.filter (·.1 == "App/Imports.lean")
+  let hdrFindings := found.filter (·.1.endsWith ".h")
+  let claimFindings := found.filter (·.1 == "docs/CLAIMS.md")
+  return [
+    ("lint raw-strings: `r#\"...\"#` ignores backslashes and keeps code after it visible",
+      rawFindings.map (fun x => (x.2.1, x.2.2.1)) == [(2, "no-sorry")]),
+    ("lint layering: `import all Mathlib.*`, `public import Mathlib.*`, and `public meta import all Cslib.*` are caught",
+      impFindings.map (fun x => (x.2.1, x.2.2.1)) == [(1, "layering"), (2, "layering"), (3, "layering")]),
+    ("lint trusted-listed: unlisted `.h` is reported; counted and third-party `.h` pass",
+      hdrFindings.map (fun x => (x.1, x.2.2.1)) == [("native/unlisted.h", "trusted-listed")]),
+    ("lint claims: quoted `TRUSTED.md` refs after `trusts:`/`trusted:` must exist; code-span quotes are ignored",
+      claimFindings.map (fun x => (x.2.1, x.2.2.2)) == [
+        (3, "`\"Missing Heading\"` is not a heading or assumption in `TRUSTED.md`"),
+        (4, "`\"Gone\"` is not a heading or assumption in `TRUSTED.md`")])]
+
 def tests : IO (List (String × Bool)) := do
   let root ← Tests.Live.scratch "lint"
   let third ← Tests.Live.scratch "lint"
@@ -435,11 +472,12 @@ def tests : IO (List (String × Bool)) := do
   let eighth ← Tests.Live.scratch "lint"
   let ninth ← Tests.Live.scratch "lint"
   let tenth ← Tests.Live.scratch "lint"
+  let eleventh ← Tests.Live.scratch "lint"
   try
     let results := (← fixTests root) ++ (← linkTests third)
       ++ (← oracleTests fourth) ++ (← layerTests sixth) ++ (← claimTests seventh)
       ++ gateTests ++ (← wordTests eighth) ++ (← seamTests ninth) ++ (← totalTests tenth)
-      ++ (← blockTests)
+      ++ (← hardeningTests eleventh) ++ (← blockTests)
     return results ++ [
       ("withCommas", Generated.withCommas 1587 == "1,587" && Generated.withCommas 50 == "50"
         && Generated.withCommas 1000000 == "1,000,000"),
@@ -455,7 +493,7 @@ def tests : IO (List (String × Bool)) := do
         (Report.mk [⟨"A.lean", 3, "no-sorry", "no"⟩] [] 2).json
           == "{\"files\":2,\"fixed\":[],\"failed\":1,\"results\":[{\"name\":\"no-sorry\",\"kind\":\"proof\",\"status\":\"failed\",\"path\":\"A.lean\",\"line\":3,\"detail\":\"no\"}]}")]
   finally
-    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth] do
+    for dir in [root, third, fourth, sixth, seventh, eighth, ninth, tenth, eleventh] do
       if ← dir.pathExists then IO.FS.removeDirAll dir
 
 end Tests.Lint
