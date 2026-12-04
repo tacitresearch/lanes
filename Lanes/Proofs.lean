@@ -57,6 +57,7 @@ public import Lanes.Web.Http.RouteSound
 public import Lanes.Web.Http.RouterSound
 public import Lanes.Web.Http.SseSound
 public import Lanes.Web.Http.SigV4Sound
+public import Lanes.Web.Http.CorsSound
 public import Lanes.Web.Http.WireSound
 
 /-!

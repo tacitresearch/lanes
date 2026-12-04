@@ -112,6 +112,7 @@ public import Lanes.Web.Http.Direct
 public import Lanes.Web.Http.Basic
 public import Lanes.Web.Http.Conn
 public import Lanes.Web.Http.Cookie
+public import Lanes.Web.Http.Cors
 public import Lanes.Web.Http.Flash
 public import Lanes.Web.Http.Front
 public import Lanes.Web.Http.Gate

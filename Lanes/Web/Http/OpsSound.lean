@@ -21,7 +21,8 @@ namespace Lanes.Http.Ops
 theorem Access.parse_line (a : Access) :
     Json.parse a.line 1 a.json.digits = .ok a.json.normalize :=
   Log.parse_render a.record
-    (by simp [Access.record, Log.Record.json, Json.depth]) (Nat.le_refl _)
+    (by cases htp : a.traceparent <;> simp [Access.record, Log.Record.json, Json.depth, htp])
+    (Nat.le_refl _)
 
 /-- A line of the access log is one line. -/
 theorem Access.oneLine (a : Access) : '\n' ∉ a.line.toList :=

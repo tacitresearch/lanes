@@ -74,20 +74,40 @@ theorem guard_enforces_csrf (scheme : AuthScheme U) (policy : RoutePolicy) (ctx 
     have hnot : ¬ (limit < ctx.request.body.size) := Nat.not_lt.mpr hle
     simp [hnot, hcheck]
 
-/-- A matched `.required` route on an unauthenticated request never touches the database. -/
+/-- A CORS preflight on a router with `cors = some cfg` always answers directly without touching
+the database. -/
+theorem decide_preflight_no_db (router : Router U Q A) (request : Request) {cfg : Cors.Config}
+    (hcors : router.cors = some cfg) (hpre : Cors.isPreflight request = true) :
+    ∃ resp, router.decide request = .respond resp := by
+  have hsome : (cfg.preflight? request).isSome = true := by
+    unfold Cors.Config.preflight?
+    simp only [hpre, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    cases cfg.allowOrigin? request with
+    | none => rfl
+    | some _ => dsimp only; split <;> rfl
+  obtain ⟨resp, hresp⟩ := Option.isSome_iff_exists.mp hsome
+  exact ⟨resp, by simp [decide, hcors, hresp]⟩
+
+/-- A matched `.required` route on a non-preflight unauthenticated request never touches the
+database. -/
 theorem decide_requires_auth (router : Router U Q A) (request : Request)
     {ep : Endpoint U Q A} {run : Ctx U → Option (AuthenticatedAs U) → Action Q A}
     (hfind : router.findEndpoint request = some (ep, run))
     (hauth : ep.policy.auth = .required)
     (hverify : router.auth.verify (request.arrived_ms / 1000) request = none)
-    (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → request.body.size ≤ limit) :
-    router.decide request = .respond (router.auth.onUnauthenticated request) := by
+    (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → request.body.size ≤ limit)
+    (hnotPre : router.cors.bind (·.preflight? request) = none := by rfl) :
+    router.decide request = .respond (Cors.applyOpt router.cors request (router.auth.onUnauthenticated request)) := by
   have hneq : (AuthMode.required == AuthMode.any) = false := by decide
-  simp only [decide, hfind, hauth, hneq, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  apply guard_requires_auth
-  · exact hauth
-  · simp [AuthScheme.context, AuthScheme.authenticate, hverify]
-  · exact hbody
+  have hguard : guard router.auth ep.policy (router.auth.context request)
+      (run (router.auth.context request)) = .respond (router.auth.onUnauthenticated request) := by
+    apply guard_requires_auth
+    · exact hauth
+    · simp [AuthScheme.context, AuthScheme.authenticate, hverify]
+    · exact hbody
+  simp only [decide, hnotPre, hfind, hauth, hneq, Bool.and_false, Bool.false_and,
+    Bool.false_eq_true, ↓reduceIte, hguard]
+  cases router.cors <;> rfl
 
 /-- A matched CSRF-protected mutating route that fails `checkCsrf` never touches the database. -/
 theorem decide_enforces_csrf (router : Router U Q A) (request : Request)
@@ -97,11 +117,23 @@ theorem decide_enforces_csrf (router : Router U Q A) (request : Request)
     (hfail : router.auth.checkCsrf (router.auth.context request) = false)
     (hbody : ∀ limit, ep.policy.maxBodyBytes = some limit → request.body.size ≤ limit)
     (hauth : ep.policy.auth = .required → (router.auth.context request).auth.isSome = true) :
-    router.decide request = .respond (router.auth.onForbidden request) := by
-  simp only [decide, hfind, hcsrf, Bool.not_true, Bool.and_false, Bool.false_and,
-    Bool.false_eq_true, ↓reduceIte]
-  exact guard_enforces_csrf router.auth ep.policy (router.auth.context request) _ hcsrf hmut hfail
-    hbody hauth
+    router.decide request = .respond (Cors.applyOpt router.cors request (router.auth.onForbidden request)) := by
+  have hnotOpt : request.method ≠ .options := by
+    intro hopt
+    rw [hopt] at hmut
+    cases hmut
+  have hnotPre : router.cors.bind (·.preflight? request) = none := by
+    cases hcors : router.cors with
+    | none => rfl
+    | some cfg =>
+      simp only [Option.bind_some]
+      have hbeq : (request.method == .options) = false := beq_eq_false_iff_ne.mpr hnotOpt
+      simp [Cors.Config.preflight?, Cors.isPreflight, hbeq]
+  have hguard := guard_enforces_csrf router.auth ep.policy (router.auth.context request)
+    (run (router.auth.context request)) hcsrf hmut hfail hbody hauth
+  simp only [decide, hnotPre, hfind, hcsrf, Bool.not_true, Bool.and_false, Bool.false_and,
+    Bool.false_eq_true, ↓reduceIte, hguard]
+  cases router.cors <;> rfl
 
 /-- `checkCsrf` fails closed when `AuthScheme.origin` is unset. -/
 theorem checkCsrf_none_origin (scheme : AuthScheme U) (ctx : Ctx U) (h : scheme.origin = none) :
