@@ -1218,3 +1218,19 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Auth.unbox?_box_expired' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Auth.unbox?_box_expired
+
+-- Lanes.Web.Http.Wire
+/-- info: 'Lanes.Http.Request.fieldsKeepAlive_framing' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Request.fieldsKeepAlive_framing
+
+/-- info: 'Lanes.Http.Response.keepAlive_not_ended' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.keepAlive_not_ended
+
+/-- info: 'Lanes.Http.Response.keepAlive_exact_end' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.keepAlive_exact_end
+
+/-- info: 'Lanes.Http.Response.keepAlive_no_close' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.keepAlive_no_close
+
+/-- info: 'Lanes.Http.Response.keepAlive_not_toEnd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Response.keepAlive_not_toEnd

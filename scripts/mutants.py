@@ -99,7 +99,7 @@ MUTANTS = [
      "  finally socket.close", "  finally pure ()"),
     ("http client: the Host header leaves out a port that is not the scheme's",
      "Lanes/Web/IO/Client.lean",
-     "  else call.host ++ \":\" ++ toString call.port", "  else call.host"),
+     "  else host ++ \":\" ++ toString call.port", "  else host"),
     ("http client: the answer to a HEAD is read as if it had a body", "Lanes/Web/IO/Client.lean",
      "let read := Response.Reader.receive (!call.headOnly) config.maxResponseBytes",
      "let read := Response.Reader.receive true config.maxResponseBytes"),

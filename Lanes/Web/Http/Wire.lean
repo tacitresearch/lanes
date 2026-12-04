@@ -220,6 +220,42 @@ theorem headOnly_plain (r : Request) (host : String) (sent : (r.wireHead host).i
     exact ⟨⟨by decide, all_plain_of_visible r.target_visible⟩, by decide⟩
   · exact r.head_plain host sent' line (List.mem_of_mem_tail mem)
 
+/-- Headers as written for a pooled keep-alive connection (`Connection: keep-alive`). -/
+def fieldsKeepAlive (r : Request) (host : String) : List (String × String) :=
+  [("Host", host), ("Connection", "keep-alive"), ("Content-Length", toString r.body.size)]
+    ++ r.headers.filter kept
+
+theorem fieldsKeepAlive_framing (r : Request) (host : String) :
+    (r.fieldsKeepAlive host).filter (frames ·.1)
+      = [("Host", host), ("Connection", "keep-alive"), ("Content-Length", toString r.body.size)] := by
+  have dropped : (r.headers.filter kept).filter (frames ·.1) = [] := by
+    apply List.filter_eq_nil_iff.mpr
+    intro field mem
+    have passed := (List.mem_filter.mp mem).2
+    simp only [Request.kept, Bool.and_eq_true, Bool.not_eq_true'] at passed
+    simp [passed.2]
+  rw [fieldsKeepAlive, List.filter_append, dropped, List.append_nil]
+  simp [frames, toLower_eq_iff]
+
+def headKeepAlive (r : Request) (host : String) : List String :=
+  let method := match r.method with
+    | .get => "GET" | .post => "POST" | .put => "PUT" | .patch => "PATCH" | .delete => "DELETE" | .options => "OPTIONS"
+  (method ++ " " ++ r.target ++ " HTTP/1.1")
+    :: (r.fieldsKeepAlive host).map fun (name, value) => name ++ ": " ++ value
+
+/-- The bytes of a request sent on a pooled HTTP/1.1 keep-alive connection. -/
+def wireKeepAlive (r : Request) (host : String) : Option ByteArray :=
+  if host != "" && host.toList.all visible then
+    some (("\r\n".intercalate (r.headKeepAlive host) ++ "\r\n\r\n").toUTF8 ++ r.body)
+  else none
+
+/-- The bytes of `r` sent as `HEAD` on a pooled HTTP/1.1 keep-alive connection. -/
+def wireHeadKeepAlive (r : Request) (host : String) : Option ByteArray :=
+  if host != "" && host.toList.all visible then
+    let lines := ("HEAD " ++ r.target ++ " HTTP/1.1") :: (r.headKeepAlive host).tail
+    some (("\r\n".intercalate lines ++ "\r\n\r\n").toUTF8 ++ r.body)
+  else none
+
 end Request
 
 /-- What a reader makes of the bytes it has so far: it needs more, or it is done, with a value
@@ -525,6 +561,85 @@ def Reader.receive (body : Bool) (limit : Nat) :
     let received := received ++ piece
     let (reading, seen) := resume body limit received ended seen
     (reading, ⟨received, seen⟩)
+
+/-- Whether any `Connection` header carries the token `close`. -/
+def connectionCloses (headers : List (String × String)) : Bool :=
+  headers.any fun (k, v) =>
+    k.toLower == "connection"
+      && (v.splitOn ",").any fun tok => tok.trimAscii.toString.toLower == "close"
+
+/-- Whether the final (non-1xx) response head in `bytes` begins with `HTTP/1.1 `. -/
+def finalHttp11 (bytes : ByteArray) : (fuel pos : Nat) → Bool
+  | 0, _ => false
+  | fuel + 1, pos =>
+    match headEnd bytes pos with
+    | none => false
+    | some bodyStart =>
+      match (String.fromUTF8? (bytes.extract pos (bodyStart - 4))).bind (head? ·.toList) with
+      | none => false
+      | some (status, _) =>
+        if status < 200 then finalHttp11 bytes fuel bodyStart
+        else bytes.extract pos (pos + 9) == "HTTP/1.1 ".toUTF8
+
+/-- Whether a completed response leaves the connection clean for HTTP/1.1 keep-alive reuse:
+the peer has not closed (`!ended`), the final response was `HTTP/1.1`, no unread trailing bytes
+remain (`stop == receivedSize`), no `Connection: close` token was sent, and (when reading a body)
+framing is explicit length or chunked rather than EOF-delimited. -/
+def keepAlive (body ended http11 : Bool) (status : Nat) (headers : List (String × String))
+    (stop receivedSize : Nat) : Bool :=
+  let explicitFraming := match framing? status headers with
+    | some (.length _) | some .chunked => true
+    | some .toEnd | none => false
+  !ended && http11 && stop == receivedSize && !connectionCloses headers
+    && (!body || explicitFraming)
+
+theorem keepAlive_not_ended {body ended http11 : Bool} {status : Nat}
+    {headers : List (String × String)} {stop receivedSize : Nat}
+    (h : keepAlive body ended http11 status headers stop receivedSize = true) :
+    ended = false := by
+  simp only [keepAlive, Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact h.1.1.1.1
+
+theorem keepAlive_exact_end {body ended http11 : Bool} {status : Nat}
+    {headers : List (String × String)} {stop receivedSize : Nat}
+    (h : keepAlive body ended http11 status headers stop receivedSize = true) :
+    stop = receivedSize := by
+  simp only [keepAlive, Bool.and_eq_true, beq_iff_eq] at h
+  exact h.1.1.2
+
+theorem keepAlive_no_close {body ended http11 : Bool} {status : Nat}
+    {headers : List (String × String)} {stop receivedSize : Nat}
+    (h : keepAlive body ended http11 status headers stop receivedSize = true) :
+    connectionCloses headers = false := by
+  simp only [keepAlive, Bool.and_eq_true, Bool.not_eq_true'] at h
+  exact h.1.2
+
+theorem keepAlive_not_toEnd {ended http11 : Bool} {status : Nat}
+    {headers : List (String × String)} {stop receivedSize : Nat}
+    (h : keepAlive true ended http11 status headers stop receivedSize = true) :
+    framing? status headers ≠ some .toEnd := by
+  simp only [keepAlive, Bool.and_eq_true, Bool.not_true, Bool.false_or] at h
+  intro hto
+  have h2 := h.2
+  rw [hto] at h2
+  cases h2
+
+/-- Incremental reader returning `(response, reusable)` once the response is complete. -/
+def Reader.receiveKeepAlive (body : Bool) (limit : Nat) (reader : Reader) (piece : ByteArray)
+    (ended : Bool) : Reading (Response × Bool) × Reader :=
+  let (reading, reader') := reader.receive body limit piece ended
+  match reading with
+  | .more => (.more, reader')
+  | .done none => (.done none, reader')
+  | .done (some resp) =>
+    let raw := if body then readFrom reader'.received ended (reader'.received.size + 1) 0
+               else readHeadFrom reader'.received (reader'.received.size + 1) 0
+    let reusable := match raw with
+      | .done (some (_, stop)) =>
+        let http11 := finalHttp11 reader'.received (reader'.received.size + 1) 0
+        keepAlive body ended http11 resp.status resp.headers stop reader'.received.size
+      | .done none | .more => false
+    (.done (some (resp, reusable)), reader')
 
 end Response
 

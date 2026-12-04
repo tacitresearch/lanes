@@ -293,11 +293,13 @@ def tests : List (String × Bool) :=
       origin "https://api.example.com" == some (.https, "api.example.com", 443)
         && origin "https://api.example.com/" == some (.https, "api.example.com", 443)
         && origin "http://10.0.0.1" == some (.http, "10.0.0.1", 80)
+        && origin "https://[::1]" == some (.https, "::1", 443)
+        && origin "http://[::1]:8080" == some (.http, "::1", 8080)
         && origin "HTTPS://s3.amazonaws.com:8443" == some (.https, "s3.amazonaws.com", 8443)
         && origin "http://a:/" == some (.http, "a", 80)),
     ("tls: what is not an origin of http or https is no call",
       [ "ftp://a", "https://", "https://u@a", "https://a/x", "https://a?q", "https://a#f",
-        "https://a:0", "https://a:65536", "https://[::1]", "https://a%2e", "a", "/x",
+        "https://a:0", "https://a:65536", "https://[::1", "https://a%2e", "a", "/x",
         "https://a b" ].all (origin · == none)) ]
 
 end Tests.Tls
