@@ -516,7 +516,29 @@ def tests (_ : Unit) : List (String × Bool) :=
       (call.keyed "j-3-0").request.headers == [("Idempotency-Key", "j-3-0")]
         && (own.keyed "j-3-0").request.headers == [("Idempotency-Key", "mine")]
         && (lower.keyed "j-3-0").request.headers == [("idempotency-key", "mine")]
-        && (call.keyed "j-3-0" "X-Request-Id").request.headers == [("X-Request-Id", "j-3-0")]) ]
+        && (call.keyed "j-3-0" "X-Request-Id").request.headers == [("X-Request-Id", "j-3-0")]),
+    ("http client: IPv6 literals are parsed by Call.at and bracketed in Call.authority",
+      let v6 := Client.Call.at "http://[::1]:8080" (get [])
+      let v6Default := Client.Call.at "https://[2001:db8::1]/" (get [])
+      v6.map (fun c => (c.host, c.port, c.authority)) == some ("::1", 8080, "[::1]:8080")
+        && v6Default.map (fun c => (c.host, c.port, c.authority))
+          == some ("2001:db8::1", 443, "[2001:db8::1]")),
+    ("http wire: wireKeepAlive writes Connection: keep-alive and drops caller framing headers",
+      let req : Request := { method := .get, path := ["ok"], headers := [("Connection", "close"), ("X-A", "1")] }
+      req.wireKeepAlive "example.com"
+        == some (bytes "GET /ok HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive\r\nContent-Length: 0\r\nX-A: 1\r\n\r\n")),
+    ("http wire: receiveKeepAlive allows reuse only on clean HTTP/1.1 explicit-framed responses without Connection: close or trailing bytes",
+      let checkKA (raw : String) (ended : Bool) (body : Bool := true) :=
+        match (Response.Reader.receiveKeepAlive body 4096 {} (bytes raw) ended).1 with
+        | .done (some (_, ka)) => some ka
+        | _ => none
+      checkKA "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok" false == some true
+        && checkKA "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n" false == some true
+        && checkKA "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok" false == some false
+        && checkKA "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokEXTRA" false == some false
+        && checkKA "HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok" false == some false
+        && checkKA "HTTP/1.1 200 OK\r\n\r\nok" true == some false
+        && checkKA "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok" true == some false) ]
 
 /-- A server on a local port. To whoever connects it sends `reply` (nothing, when that is
 empty) and then holds the connection open until the other side leaves. -/
@@ -653,6 +675,95 @@ def piecesTest : Async (List (String × Bool)) := do
     | some s, some l => l < 6 * max s 25
     | _, _ => false)]
 
+/-- Local HTTP/1.1 server counting accepted TCP connections and serving up to `maxPerConn`
+requests per connection (sending `Connection: close` if `sendClose` is true). -/
+def keepAliveServer (maxPerConn : Nat) (sendClose : Bool := false) :
+    Async (TCP.Socket.Server × UInt16 × IO.Ref Nat) := do
+  let server ← TCP.Socket.Server.mk
+  server.bind (.v4 ⟨.ofParts 127 0 0 1, 0⟩)
+  server.listen 128
+  let tcpPort := (← server.getSockName).port
+  let accepts ← IO.mkRef 0
+  let reply := if sendClose then
+    bytes "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+  else
+    bytes "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+  background do
+    try
+      repeat
+        let client ← server.accept
+        accepts.modify (· + 1)
+        background do
+          try
+            for _ in [0:maxPerConn] do
+              let some req ← client.recv? 4096 | break
+              if req.isEmpty then break
+              client.send reply
+          catch _ => pure ()
+          client.close
+    catch _ => pure ()
+  return (server, tcpPort, accepts)
+
+def poolTest : Async (List (String × Bool)) := do
+  let (kaSrv, kaPort, kaAccepts) ← keepAliveServer 10 false
+  let (closeSrv, closePort, closeAccepts) ← keepAliveServer 10 true
+  let (dropSrv, dropPort, dropAccepts) ← keepAliveServer 1 false
+  let (silentSrv, silentPort) ← holding .empty
+  let pool ← Client.Pool.new {
+    perHost := { max := 2, waiting_max := 8 }
+    hosts_max := 8
+    idle_ms := 60000
+    client := { timeout_ms := 2000 } }
+  let mut kaOk := true
+  for _ in [0:5] do
+    match ← pool.exchangeExplained (target kaPort) with
+    | .ok r => kaOk := kaOk && r.status == 200 && String.fromUTF8? r.body == some "ok"
+    | .error _ => kaOk := false
+  let reusedCount ← kaAccepts.get
+  let rClose1 ← pool.exchangeExplained (target closePort)
+  let rClose2 ← pool.exchangeExplained (target closePort)
+  let closeCount ← closeAccepts.get
+  let get1 ← pool.exchangeExplained (target dropPort)
+  Async.sleep 40
+  let get2 ← pool.exchangeExplained (target dropPort)
+  Async.sleep 40
+  let postCall : Client.Call := { host := "127.0.0.1", port := dropPort, request := { method := .post, path := [] } }
+  let post2 ← pool.exchangeExplained postCall
+  let dropCount ← dropAccepts.get
+  let idlePool ← Client.Pool.new {
+    perHost := { max := 1, waiting_max := 4 }
+    idle_ms := 40
+    client := { timeout_ms := 2000 } }
+  let _ ← idlePool.exchangeExplained (target kaPort)
+  let beforeIdle ← kaAccepts.get
+  Async.sleep 80
+  let postAfterIdle ← idlePool.exchangeExplained
+    { host := "127.0.0.1", port := kaPort, request := { method := .post, path := [] } }
+  let afterIdle ← kaAccepts.get
+  let fastPool ← Client.Pool.new { client := { timeout_ms := 150 } }
+  let t0 ← IO.monoMsNow
+  let timedOut ← fastPool.exchangeExplained (target silentPort)
+  let elapsed := (← IO.monoMsNow) - t0
+  pool.close
+  idlePool.close
+  fastPool.close
+  let afterClose ← pool.exchangeExplained (target kaPort)
+  kaSrv.close
+  closeSrv.close
+  dropSrv.close
+  silentSrv.close
+  return [
+    (s!"http client pool: 5 keep-alive requests reuse 1 TCP connection (accepts={reusedCount})",
+      kaOk && reusedCount == 1),
+    (s!"http client pool: Connection: close discards connection and next call dials fresh (accepts={closeCount})",
+      rClose1.isOk && rClose2.isOk && closeCount == 2),
+    (s!"http client pool: stale closed socket redials once on GET and never silently retries POST (accepts={dropCount})",
+      get1.isOk && get2.isOk && !post2.isOk && dropCount == 2),
+    (s!"http client pool: idle TTL expires before send so even POST gets a fresh connection ({beforeIdle} -> {afterIdle})",
+      postAfterIdle.isOk && afterIdle == beforeIdle + 1),
+    (s!"http client pool: per-call deadline aborts silent server ({elapsed} ms) and close refuses new calls",
+      !timedOut.isOk && 120 ≤ elapsed && elapsed < 1500 && !afterClose.isOk) ]
+
 def live : Async (List (String × Bool)) := do
   let server ← Http.serve (.respond fun r => if r.path == ["bad"] then .text "bad\n" 400 else .text "ok")
       { port := 0 }
@@ -678,6 +789,6 @@ def live : Async (List (String × Bool)) := do
     ("http client: a closed port and a bad address are reported as no answer",
       statuses.lookup 2 == some none && statuses.lookup 3 == some none),
     ("http client: the real service does only what its model allows", world.allows events),
-    ← timedChunks 20000 ] ++ (← framingTest) ++ (← deadlineTest) ++ (← piecesTest)
+    ← timedChunks 20000 ] ++ (← framingTest) ++ (← deadlineTest) ++ (← poolTest) ++ (← piecesTest)
 
 end Tests.HttpClient

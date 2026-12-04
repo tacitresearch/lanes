@@ -18,9 +18,10 @@ The HTTP client as an adapter. A system calls another service with an output and
 response, or the news that there is none, as an input. `Client.outside` is what such a service
 may do, which the checker explores; `Client.handler` does it over a socket.
 
-HTTP/1.1, or HTTPS through `Tls.Session`, one request per connection, over IPv4. What is sent
-and what the bytes received mean are the pure `Request.wire` and `Response.Reader.receive` either
-way.
+HTTP/1.1, or HTTPS through `Tls.Session`, over IPv4 or IPv6. One-shot calls (`exchange`) use one
+connection per request; `Client.Pool` (`Lanes/Web/IO/ClientPool.lean`) pools keep-alive
+connections per `(scheme, host, port)`. What is sent and what the bytes received mean are the pure
+`Request.wire` / `Request.wireKeepAlive` and `Response.Reader.receive` either way.
 -/
 
 public section
@@ -38,7 +39,7 @@ inductive Scheme where
   deriving DecidableEq, Repr, Hashable
 
 structure Call where
-  /-- An IPv4 address, or a name, resolved to its first IPv4 address. -/
+  /-- An IPv4 or IPv6 address literal (unbracketed), or a DNS name resolved via `Net.resolve`. -/
   host : String
   port : UInt16
   request : Request
@@ -53,10 +54,12 @@ instance : Repr Call where
   reprPrec call _ :=
     s!"<call {repr call.request.method} {call.host}:{call.port}/{"/".intercalate call.request.path}>"
 
-/-- What the `Host` header names: the host, and the port when it is not the scheme's. -/
+/-- What the `Host` header names: the host (bracketed when an IPv6 literal), and the port when it
+is not the scheme's. -/
 def Call.authority (call : Call) : String :=
-  if call.port == (if call.scheme == .https then 443 else 80) then call.host
-  else call.host ++ ":" ++ toString call.port
+  let host := if call.host.contains ':' && !call.host.startsWith "[" then "[" ++ call.host ++ "]" else call.host
+  if call.port == (if call.scheme == .https then 443 else 80) then host
+  else host ++ ":" ++ toString call.port
 
 /-- A call to the origin `url` names, `http://host[:port]` or `https://host[:port]` with at most a
 `/` after it, the port the scheme's when it gives none; the request carries the path. -/
@@ -71,7 +74,7 @@ def Call.at (url : String) (request : Request) : Option Call := do
       && u.fragment.isNone do none
   let host ← match a.host with
     | .ip (.v4 n) => some (String.ofList (Ip.print4 n.val))
-    | .ip (.v6 _) => none
+    | .ip (.v6 n) => some (String.ofList (Ip.print6 n.val))
     | .name s => if s.isEmpty || s.contains '%' then none else some s
   let port ← match a.port.filter (· != "") with
     | none => some (if scheme == .https then 443 else 80)
