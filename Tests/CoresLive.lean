@@ -269,11 +269,28 @@ def alone (connections_max accepts_max : Nat) :
   discard <| Loop.add loop listener
   return ({
     loop, listener, connections_max, accepts_max, tick_ms := 25, feeds := #v[feed]
-    phase := ← IO.mkRef 0, ops := ← Ops.new { accessLog := .off }, logged_ms := ← IO.mkRef none
-    log := { sink := .off } }, pipe.toUInt32, ← Loop.port listener)
+    phase := ← IO.mkRef 0, ops := ← Ops.new { accessLog := .off, metricsPath := some "/metrics" }
+    logged_ms := ← IO.mkRef none, log := { sink := .off } }, pipe.toUInt32, ← Loop.port listener)
 
 def shut (a : Acceptor 1) (reading : UInt32) : IO Unit := do
   for socket in [a.listener, a.loop, reading, a.feeds[0].pipe] do Loop.close socket
+
+def refusedCount (a : Acceptor 1) : IO Nat := do
+  let page ← a.ops.page { stopping := false, connections := 0, inflight := 0 }
+  return (Tests.Ops.valueOf page "lanes_http_connections_refused_total").getD 0
+
+-- On loopback (notably macOS), connect() can return before the accept queue holds the socket.
+def wakeUntil (a : Acceptor 1) (done : IO Bool) (patience_ms : Nat := 2000) : IO Bool := do
+  let deadline := (← IO.monoMsNow) + patience_ms
+  let mut events := ByteArray.emptyWithCapacity 2048
+  repeat
+    let more ← a.wake
+    if ← done then return true
+    let now ← IO.monoMsNow
+    if now ≥ deadline then return false
+    if !more then
+      events ← Loop.wait a.loop events (min 25 (deadline - now)).toUInt32
+  return false
 
 /-- The shell of the acceptor against a pipe that is full and then is not: what the pipe did not
 take is closed and leaves room for the next. Then a wake with more waiting than it accepts. -/
@@ -282,41 +299,60 @@ def fullPipe : IO (List (String × Bool)) := do
   let mut filled := 0
   while (← Loop.give a.feeds[0].pipe 0) do filled := filled + 1
   let mut refused := true
-  for _ in [0:3] do
+  for i in [0:3] do
     let socket ← (connect port).block
-    discard <| a.wake
-    refused := refused && (← a.feeds[0].held) == 0
-      && (← (Std.Async.Async.race (do return (← socket.recv? 16).isNone)
-          (do Std.Async.sleep 2000; return false)).block)
+    let woke ← wakeUntil a (return (← refusedCount a) == i + 1)
+    let closed ← (endsWithin socket 2000).block
+    socket.close
+    refused := refused && woke && (← a.feeds[0].held) == 0 && closed
   for _ in [0:filled] do discard <| Loop.receive reading
   let kept ← (connect port).block
-  discard <| a.wake
-  let taken := (← a.feeds[0].held) == 1
+  let taken ← wakeUntil a (return (← a.feeds[0].held) == 1)
   let given ← Loop.receive reading
-  Loop.close given
+  if given != Loop.failed then Loop.close given
+  kept.close
   shut a reading
-  discard (pure kept)
   let (b, reading, port) ← alone 9 2
   let mut sockets := #[]
   for _ in [0:5] do sockets := sockets.push (← (connect port).block)
   let mut wakes := []
-  for _ in [0:3] do
+  let mut events := ByteArray.emptyWithCapacity 2048
+  let deadline := (← IO.monoMsNow) + 2000
+  repeat
+    let before ← b.feeds[0].held
     let more ← b.wake
-    wakes := wakes ++ [(more, ← b.feeds[0].held)]
+    let after ← b.feeds[0].held
+    let took := after - before
+    if took > 0 || more || after == 5 then
+      wakes := wakes ++ [(more, took, after)]
+    if after == 5 && !more then break
+    let now ← IO.monoMsNow
+    if now ≥ deadline then break
+    if !more then
+      events ← Loop.wait b.loop events (min 25 (deadline - now)).toUInt32
+  let bounded :=
+    (← b.feeds[0].held) == 5
+      && wakes.all (fun (more, took, _) => took ≤ 2 && more == (took == 2))
+      && wakes.any (fun (more, _, _) => more)
+      && wakes.getLast?.any (fun (more, _, after) => !more && after == 5)
+  repeat
+    let fd ← Loop.receive reading
+    if fd == Loop.failed || fd == Loop.ended then break
+    Loop.close fd
+  for socket in sockets do socket.close
   shut b reading
   return [
     ("cores: a connection a full pipe does not take is closed, and its room is the next one's",
       0 < filled && refused && taken && given != Loop.failed),
     ("cores: a wake accepts no more than its bound, so the stop is looked at between them",
-      wakes == [(true, 2), (true, 4), (false, 5)]) ]
+      bounded) ]
 
 /-- An acceptor whose listener is a pipe's end, so that every accept fails: a wake ends, each
 failure is counted, and two within ten seconds are logged once. -/
 def unaccepted : IO (List (String × Bool)) := do
   let (a, reading, _) ← alone 9 9
   let pipe ← Loop.pipe
-  let b := { a with listener := pipe.toUInt32
-                    ops := ← Ops.new { accessLog := .off, metricsPath := some "/metrics" } }
+  let b := { a with listener := pipe.toUInt32 }
   let first ← b.wake
   let logged ← b.logged_ms.get
   let second ← b.wake
@@ -381,13 +417,13 @@ def haltedCore : IO (List (String × Bool)) := do
     let core ← Cores.start 0 1 { port := 0 } bridge.dispatch none make shared root reading a.feeds[0].left none
       wake.toUInt32 (wake >>> 32).toUInt32 (← IO.mkRef 1)
     let socket ← (connect port).block
-    discard <| a.wake
+    discard <| wakeUntil a (return (← a.feeds[0].dealt.get) == 1)
     core.fed
     let serves := (← core.held.get) == 1
     core.shared.phase.set 1
     core.tick
     let late ← (connect port).block
-    discard <| a.wake
+    discard <| wakeUntil a (return (← a.feeds[0].dealt.get) == 2)
     let before ← core.left.get
     core.fed
     let closes := (← core.left.get) == before + 1
