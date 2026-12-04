@@ -304,15 +304,14 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
     method := .get, path := ["static", "app.css"]
     headers := [("if-none-match", cssAsset.etag)] }
   server.stop
-  -- Regression test for #698: Bridge.prepare runs exactly once per request on core loops.
-  let prepBridge : Bridge pureSig := {
+  -- Regression test for #698: Dispatch.prepare runs exactly once per request on core loops.
+  let prepDispatch : Cores.Dispatch Empty := {
     prepare := fun r => { r with headers := ("x-prep", "1") :: r.headers }
     decode := fun _ r =>
       let count := (r.headers.filter (·.1 == "x-prep")).length
-      .error (Response.text s!"prep={count}")
-    encode := fun e => Empty.elim e }
+      .error (Response.text s!"prep={count}") }
   let prepServer ← Http.serve {
-    run := fun cfg => serveWith prepBridge (fun _ => return fun _ => return {
+    run := fun cfg => serveDispatch prepDispatch (fun _ => return fun _ => return {
       forward := fun e => Empty.elim e
       ready := fun _ _ => pure ()
       turn := pure false
