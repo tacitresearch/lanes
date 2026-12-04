@@ -310,6 +310,52 @@ async function runAll() {
     assert.strictEqual(el.innerHTML, '<p>updated</p>');
   }
 
+  // 10. Non-2xx, redirected, and HX-Redirect responses must not render and must drop the watch.
+  {
+    const rendered = [];
+    let call = 0;
+    const env = makeEnv(async () => {
+      call++;
+      if (call === 1) return mkRes('ok', { headers: { 'lanes-version': '1:2:', 'lanes-live': 't1', 'lanes-rewatch': '1' } });
+      if (call === 2) return Object.assign(mkRes('<html>login</html>', { status: 200 }), { redirected: true });
+      if (call === 3) return mkRes('unauth', { status: 401 });
+      return mkRes('', { status: 200, headers: { 'hx-redirect': '/login' } });
+    });
+    env.lanesLive.watch('/sec', b => rendered.push(b));
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.deepStrictEqual(rendered, ['ok']);
+    assert.strictEqual(env.sources.length, 1);
+    env.sources[0].emit('changed', '0');
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.deepStrictEqual(rendered, ['ok'], 'redirected response must not render');
+    assert.strictEqual(env.sources[0].closed, true, 'redirected response must close SSE');
+    env.lanesLive.watch('/sec', b => rendered.push(b));
+    await env.flushMicrotasks();
+    env.lanesLive.watch('/sec', b => rendered.push(b));
+    await env.flushMicrotasks();
+    assert.deepStrictEqual(rendered, ['ok'], '401 and HX-Redirect must not render');
+  }
+
+  // 11. reopenSoon(0) preempts a longer pending backoff timer.
+  {
+    const env = makeEnv(async () =>
+      mkRes('ok', { headers: { 'lanes-version': '1:2:', 'lanes-live': 't1', 'lanes-rewatch': '1' } })
+    );
+    env.lanesLive.watch('/p1', () => {});
+    await env.flushMicrotasks();
+    await env.advance(0);
+    assert.strictEqual(env.sources.length, 1);
+    // Simulate SSE error scheduling a 500ms backoff reopen.
+    env.sources[0].triggerError();
+    assert.strictEqual(env.timers.size, 1);
+    // Hydrated watch triggers reopenSoon(0), which must preempt the 500ms timer.
+    env.lanesLive.watch('/p2', () => {}, { token: 't2', version: '1:3:' });
+    await env.advance(10);
+    assert.strictEqual(env.sources.length, 2, 'reopenSoon(0) must preempt longer backoff timer');
+  }
+
   console.log('ALL_OK');
 }
 

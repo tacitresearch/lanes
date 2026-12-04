@@ -148,7 +148,7 @@
         return;
       }
       r.retry_ms = 0;
-      if (!res.ok || res.redirected || res.headers.get('hx-redirect')) {
+      if (res.status < 200 || res.status >= 300 || res.redirected || res.headers.get('hx-redirect')) {
         if (r.token) { r.token = null; reopenSoon(0); }
         return;
       }
