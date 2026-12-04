@@ -71,6 +71,9 @@ structure OpsConfig where
   new one. The access log carries it either way. -/
   requestIds : Bool := false
   requestIdMax : Nat := 64
+  /-- Extract a valid W3C `traceparent` header into the structured access log (arbitrary values are
+  ignored so untrusted headers never enter the log). -/
+  traceContext : Bool := false
   /-- The bounds of the latency histogram. -/
   latencyBounds_us : List Nat :=
     [1000, 2500, 5000, 10000, 25000, 50000, 100000, 250000, 500000, 1000000, 2500000, 5000000,
@@ -85,7 +88,7 @@ def counting (c : OpsConfig) : Bool :=
 /-- Whether anything is on. When nothing is, the server is as it was without operators. -/
 def active (c : OpsConfig) : Bool :=
   c.metricsPath.isSome || c.livenessPath.isSome || c.readinessPath.isSome || c.accessLog.isOn
-    || c.requestIds
+    || c.requestIds || c.traceContext
 
 end OpsConfig
 
@@ -440,6 +443,52 @@ theorem header_tag (id : String) (r : Response) :
 
 end RequestId
 
+/-! ## W3C Trace Context (`traceparent`) -/
+
+namespace TraceParent
+
+def isLowerHex (c : Char) : Bool :=
+  ('0' ≤ c && c ≤ '9') || ('a' ≤ c && c ≤ 'f')
+
+def allowed (c : Char) : Bool :=
+  isLowerHex c || c == '-'
+
+/-- Validate a W3C Trace Context `traceparent` header (`vv-<32hex>-<16hex>-<2hex>`): exact length
+55, lowercase hex, version `!= "ff"`, non-zero trace-id, and non-zero parent-id. -/
+def accept? (s : String) : Option String :=
+  if s.length == 55 && s.toList.all allowed then
+    match s.splitOn "-" with
+    | [ver, traceId, parentId, flags] =>
+      if ver.length == 2 && traceId.length == 32 && parentId.length == 16 && flags.length == 2
+          && ver != "ff"
+          && ver.toList.all isLowerHex && traceId.toList.all isLowerHex
+          && parentId.toList.all isLowerHex && flags.toList.all isLowerHex
+          && traceId.toList.any (· != '0') && parentId.toList.any (· != '0') then
+        some s
+      else none
+    | _ => none
+  else none
+
+/-- Every accepted `traceparent` has exact length 55 and contains only lowercase hex digits and
+`-`: safe in headers and structured logs. -/
+theorem accept?_safe {s t : String} (h : accept? s = some t) :
+    t = s ∧ t.length = 55 ∧ ∀ c ∈ t.toList, allowed c = true := by
+  unfold accept? at h
+  split at h
+  · rename_i hok
+    simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hok
+    have hts : t = s := by
+      split at h
+      · split at h
+        · exact (Option.some.inj h).symm
+        · cases h
+      · cases h
+    subst hts
+    exact ⟨rfl, hok.1, hok.2⟩
+  · cases h
+
+end TraceParent
+
 /-! ## The access log -/
 
 /-- One request, as the access log records it. -/
@@ -453,9 +502,11 @@ structure Access where
   /-- The size of the response's body. -/
   bytes : Nat
   requestId : String
+  traceparent : Option String := none
 
 /-- The record of a request, as `slog`'s JSON handler writes an attribute list: the time, `INFO`,
-`request`, then the fields in a fixed order and the request id. -/
+`request`, then the fields in a fixed order and the request id (plus validated `traceparent` when
+present). -/
 def Access.record (a : Access) : Log.Record where
   time_ms := a.time_ms
   level := .info
@@ -463,6 +514,9 @@ def Access.record (a : Access) : Log.Record where
   attrs := [("method", .str (methodName a.method)), ("path", .str (pathText a.path)),
     ("status", .num a.status), ("duration_ms", .num (JsonNumber.ofDecimal a.duration_us 3)),
     ("bytes", .num a.bytes)]
+    ++ match a.traceparent with
+       | some tp => [("traceparent", .str tp)]
+       | none => []
   requestId := some a.requestId
 
 def Access.json (a : Access) : Json :=

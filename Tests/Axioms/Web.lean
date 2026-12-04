@@ -1171,6 +1171,9 @@ import Lanes.Web.Http.WebSocketSessionSound
 /-- info: 'Lanes.Http.Router.guard_enforces_csrf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.guard_enforces_csrf
 
+/-- info: 'Lanes.Http.Router.decide_preflight_no_db' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Router.decide_preflight_no_db
+
 /-- info: 'Lanes.Http.Router.decide_requires_auth' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.decide_requires_auth
 
@@ -1188,6 +1191,23 @@ import Lanes.Web.Http.WebSocketSessionSound
 
 /-- info: 'Lanes.Http.Router.checkCsrf_cookie_none_keys' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Lanes.Http.Router.checkCsrf_cookie_none_keys
+
+-- Lanes.Web.Http.CorsSound
+/-- info: 'Lanes.Http.Cors.never_wildcard_with_credentials' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Cors.never_wildcard_with_credentials
+
+/-- info: 'Lanes.Http.Cors.allowList_exact' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Cors.allowList_exact
+
+/-- info: 'Lanes.Http.Cors.disallowed_origin_unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Cors.disallowed_origin_unchanged
+
+/-- info: 'Lanes.Http.Cors.preflight_disallowed_forbidden' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Cors.preflight_disallowed_forbidden
+
+-- Lanes.Web.Http.Ops
+/-- info: 'Lanes.Http.Ops.TraceParent.accept?_safe' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Lanes.Http.Ops.TraceParent.accept?_safe
 
 -- Lanes.Web.Auth.Token
 /-- info: 'Lanes.Auth.unbox?_box' depends on axioms: [propext, Classical.choice, Quot.sound] -/

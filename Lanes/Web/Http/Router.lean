@@ -10,15 +10,17 @@ public import Lanes.Web.Auth.Token
 public import Lanes.Web.Html.Basic
 public import Lanes.Web.Html.Htmx
 public import Lanes.Web.Http.Cookie
+public import Lanes.Web.Http.Cors
 public import Lanes.Web.Http.Flash
 public import Lanes.Web.Http.Gate
 public import Lanes.Web.Http.LiveWire
+public import Lanes.Web.Http.Ops
 public import Lanes.Web.Http.Route
 public import Lanes.Web.Http.Static
 
 /-!
 Route-centric typed web layer (issue #698): pure request context (`Ctx`), capability-typed
-authentication (`AuthenticatedAs`), router-enforced auth/CSRF/body-limit policies, typed
+authentication (`AuthenticatedAs`), router-enforced auth/CSRF/body-limit/CORS policies, typed
 `Endpoint` builders (`pure`, `query`, `liveQuery`, `txn`, `static` and their authenticated
 variants), and pure in-memory `RouterLoopback` testing.
 
@@ -61,6 +63,14 @@ def arrived_s {U : Type} (c : Ctx U) : Nat := c.arrived_ms / 1000
 def user? {U : Type} (c : Ctx U) : Option U := c.auth.map (·.user)
 def csrf? {U : Type} (c : Ctx U) : Option String := c.auth.map (·.csrfToken)
 def isHtmx {U : Type} (c : Ctx U) : Bool := c.request.isHtmx
+
+/-- Validated `X-Request-Id` carried by the incoming request, if present and well formed. -/
+def requestId? {U : Type} (c : Ctx U) (max : Nat := 64) : Option String :=
+  (c.request.header? "x-request-id").bind (Ops.RequestId.accept? max)
+
+/-- Validated W3C `traceparent` carried by the incoming request, if present and well formed. -/
+def traceparent? {U : Type} (c : Ctx U) : Option String :=
+  (c.request.header? "traceparent").bind Ops.TraceParent.accept?
 
 end Ctx
 
@@ -399,6 +409,8 @@ structure Router (U Q A : Type) where
   auth : AuthScheme U := {}
   endpoints : List (Endpoint U Q A)
   notFound : Request → Response := fun _ => Response.text "not found\n" 404
+  /-- Optional CORS policy applied to preflight requests and all responses. -/
+  cors : Option Cors.Config := none
 
 namespace Router
 
@@ -407,16 +419,23 @@ def findEndpoint {U Q A : Type} (router : Router U Q A) (request : Request) :
     Option (Endpoint U Q A × (Ctx U → Option (AuthenticatedAs U) → Action Q A)) :=
   router.endpoints.findSome? fun ep => (ep.match? request).map (ep, ·)
 
-/-- Decide the `Action` for `request`, enforcing the matched route's `RoutePolicy`. -/
+/-- Decide the `Action` for `request`, enforcing CORS preflight and the matched route's
+`RoutePolicy`. -/
 def decide {U Q A : Type} (router : Router U Q A) (request : Request) : Action Q A :=
-  match router.findEndpoint request with
-  | none => .respond (router.notFound request)
-  | some (ep, run) =>
-    if ep.bypassContext && ep.policy.auth == .any && !ep.policy.csrf && ep.policy.maxBodyBytes.isNone then
-      run { request, arrived_ms := request.arrived_ms, auth := none } none
-    else
-      let ctx := router.auth.context request
-      guard router.auth ep.policy ctx (run ctx)
+  match router.cors.bind (·.preflight? request) with
+  | some resp => .respond resp
+  | none =>
+    let action := match router.findEndpoint request with
+      | none => .respond (router.notFound request)
+      | some (ep, run) =>
+        if ep.bypassContext && ep.policy.auth == .any && !ep.policy.csrf && ep.policy.maxBodyBytes.isNone then
+          run { request, arrived_ms := request.arrived_ms, auth := none } none
+        else
+          let ctx := router.auth.context request
+          guard router.auth ep.policy ctx (run ctx)
+    match router.cors with
+    | none => action
+    | some cfg => action.mapResponse (cfg.apply request)
 
 end Router
 

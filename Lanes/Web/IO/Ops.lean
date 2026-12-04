@@ -111,6 +111,9 @@ def front (ops : Ops) (probe : BaseIO Probe) (peer : Option Ip.Addr)
       match (request.header? "x-request-id").bind (RequestId.accept? config.requestIdMax) with
       | some id => pure id
       | none => freshId
+    let traceparent := if config.traceContext then
+      (request.header? "traceparent").bind TraceParent.accept?
+    else none
     let finish (response : Response) : BaseIO Unit := do
       let duration_us := ((← IO.monoNanosNow) - start) / 1000
       if config.counting then
@@ -118,7 +121,8 @@ def front (ops : Ops) (probe : BaseIO Probe) (peer : Option Ip.Addr)
       if config.accessLog.isOn then
         config.accessLog.write <| Access.line {
           time_ms := ← Log.wallMs, method := request.method, path := request.path
-          status := response.status, duration_us, bytes := response.body.size, requestId := id }
+          status := response.status, duration_us, bytes := response.body.size, requestId := id
+          traceparent }
       answer (if config.requestIds then RequestId.tag id response else response)
     match route? config peer request with
     | some endpoint =>

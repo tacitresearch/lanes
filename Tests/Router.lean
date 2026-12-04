@@ -205,6 +205,48 @@ def tests : List (String × Bool) :=
     Routes.create () [("body", "hi"), ("csrf", csrf)] cookieHdr
   let formHtml := Form.form Routes.create () (csrf := some "tok123") (htmx := true)
     (children := [<button>"Go"</button>])
+  let corsAllowCfg : Cors.Config := {
+    origins := .allowList ["https://app.example"] (credentials := true)
+    allowMethods := [.get, .post]
+    allowHeaders := ["content-type", "authorization"]
+    exposeHeaders := ["x-request-id"]
+    maxAge_s := some 600 }
+  let corsRouter : Router String Req Ans := { appRouter with cors := some corsAllowCfg }
+  let lbCors := RouterLoopback.start corsRouter handler (Db.empty schema) (now_ms := 200_000)
+  let (_, preOk) := lbCors.send {
+    method := .options, path := ["api", "items"]
+    headers := [("origin", "https://app.example"), ("access-control-request-method", "POST"),
+      ("access-control-request-headers", "Authorization, Content-Type")] }
+  let (_, preBadOrigin) := lbCors.send {
+    method := .options, path := ["api", "items"]
+    headers := [("origin", "https://evil.example"), ("access-control-request-method", "POST")] }
+  let (_, preBadMethod) := lbCors.send {
+    method := .options, path := ["api", "items"]
+    headers := [("origin", "https://app.example"), ("access-control-request-method", "DELETE")] }
+  let (_, preBadHdr) := lbCors.send {
+    method := .options, path := ["api", "items"]
+    headers := [("origin", "https://app.example"), ("access-control-request-method", "POST"),
+      ("access-control-request-headers", "X-Evil")] }
+  let (_, corsApiOk) := lbCors.send {
+    method := .post, path := ["api", "items"]
+    headers := [("origin", "https://app.example"), ("authorization", "Bearer bot-secret")]
+    body := "cors-ok".toUTF8 }
+  let (_, corsApiDisallowed) := lbCors.send {
+    method := .post, path := ["api", "items"]
+    headers := [("origin", "https://evil.example"), ("authorization", "Bearer bot-secret")]
+    body := "cors-no".toUTF8 }
+  let corsAnyRouter : Router String Req Ans := { appRouter with cors := some { origins := .any } }
+  let (_, corsAnyRes) := (RouterLoopback.start corsAnyRouter handler (Db.empty schema) (now_ms := 200_000)).send {
+    method := .get, path := [], headers := [("origin", "https://any.example")] }
+  let goodTp := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+  let ctxWithTrace : Http.Ctx String := {
+    request := { method := .get, path := []
+                 headers := [("x-request-id", "req-42"), ("traceparent", goodTp)] }
+    arrived_ms := 0, auth := none }
+  let ctxBadTrace : Http.Ctx String := {
+    request := { method := .get, path := []
+                 headers := [("x-request-id", "bad space"), ("traceparent", "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")] }
+    arrived_ms := 0, auth := none }
   [ ("router: full-SSR home page has doctype and default security headers",
       homeRes.status == 200
         && (bodyText homeRes).startsWith "<!DOCTYPE html>"
@@ -249,6 +291,28 @@ def tests : List (String × Bool) :=
         && !(bodyText expiredFlash).contains "Saved!"
         && (resetFlash.headers.filter fun (k, v) => k.toLower == "set-cookie" && v.contains "Max-Age=0").isEmpty
         && (apiWithFlash.header? "set-cookie").isNone),
+    ("router cors: preflight allows listed origin/method/headers with 204 and refuses unlisted ones with 403",
+      preOk.status == 204
+        && preOk.header? "access-control-allow-origin" == some "https://app.example"
+        && preOk.header? "access-control-allow-credentials" == some "true"
+        && preOk.header? "access-control-allow-methods" == some "GET, POST"
+        && preOk.header? "access-control-max-age" == some "600"
+        && preOk.header? "vary" == some "Origin"
+        && preBadOrigin.status == 403 && (preBadOrigin.header? "access-control-allow-origin").isNone
+        && preBadMethod.status == 403 && (preBadMethod.header? "access-control-allow-origin").isNone
+        && preBadHdr.status == 403 && (preBadHdr.header? "access-control-allow-origin").isNone),
+    ("router cors: actual responses attach allow-list/credentials/expose/Vary or wildcard without credentials, and omit for disallowed origins",
+      corsApiOk.status == 201
+        && corsApiOk.header? "access-control-allow-origin" == some "https://app.example"
+        && corsApiOk.header? "access-control-allow-credentials" == some "true"
+        && corsApiOk.header? "access-control-expose-headers" == some "x-request-id"
+        && corsApiOk.header? "vary" == some "Origin"
+        && (corsApiDisallowed.header? "access-control-allow-origin").isNone
+        && corsAnyRes.header? "access-control-allow-origin" == some "*"
+        && (corsAnyRes.header? "access-control-allow-credentials").isNone),
+    ("router ctx: requestId? and traceparent? return validated values and reject malformed headers",
+      ctxWithTrace.requestId? == some "req-42" && ctxWithTrace.traceparent? == some goodTp
+        && ctxBadTrace.requestId? == none && ctxBadTrace.traceparent? == none),
     ("form: Form.form renders typed htmx action and hidden CSRF field",
       formHtml.render == "<form hx-post=\"/items\"><input type=\"hidden\" name=\"csrf\" value=\"tok123\"><button>Go</button></form>") ]
 

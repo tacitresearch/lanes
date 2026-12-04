@@ -127,6 +127,17 @@ def tests : List (String × Bool) :=
         && Ops.RequestId.accept? 64 "a\nb" == none),
     ("ops: an id made from bytes is hexadecimal",
       Ops.RequestId.ofBytes [0, 15, 171, 255] == "000FABFF"),
+    ("ops: W3C traceparent accepts valid 55-char lowercase hex and rejects invalid version/zeros/casing/extra",
+      let good := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+      let traced : Ops.Access := { access with traceparent := some good }
+      Ops.TraceParent.accept? good == some good
+        && Ops.TraceParent.accept? "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" == none
+        && Ops.TraceParent.accept? "00-00000000000000000000000000000000-00f067aa0ba902b7-01" == none
+        && Ops.TraceParent.accept? "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01" == none
+        && Ops.TraceParent.accept? "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01" == none
+        && Ops.TraceParent.accept? (good ++ "-extra") == none
+        && field traced.line "traceparent" == some (.str good)
+        && field access.line "traceparent" == none),
     ("ops: a response carries exactly one request id, replacing any casing",
       (Ops.RequestId.tag "x" { headers := [("X-Request-Id", "app"), ("x-request-id", "old"), ("a", "b")] }).headers
         == [("a", "b"), ("x-request-id", "x")]),
