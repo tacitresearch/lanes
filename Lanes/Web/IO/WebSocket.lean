@@ -6,14 +6,16 @@ module
 
 public import Lanes.Web.Http.WebSocketHandler
 public import Lanes.Web.IO.Hub
+public import Lanes.Web.IO.Router
 public import Lanes.Web.IO.Store
 
 /-!
 Actor-free WebSockets directly on `Cores.serveWith`: per-connection state `S` stays thread-local
 on the socket's owning core, cross-core and external pushes go through bounded per-core inboxes
 woken by `serveWith`'s pipes (`answers_max`), and pub/sub routing goes through `Http.Hub`.
-`App.websocket` serves standalone WebSockets + HTTP; `App.websocketStore` serves WebSockets,
-HTTP, and Live Routes together over one `Started` store on one port.
+`App.websocket` serves standalone WebSockets + HTTP; `App.routerWebsocket` serves a typed
+`Http.Router`, `EdgeRoute`s, Live Routes, and WebSockets together over one `Started` store on one
+port; `App.websocketStore` serves the lower-level `Bridge` form.
 -/
 
 public section
@@ -315,5 +317,146 @@ def App.websocketStore {S Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Pr
       catch e =>
         runner.stop
         throw e
+
+end Lanes.Http
+
+namespace Lanes.WebSocket
+
+open Http
+
+/-- Minimal signature for combined `Http.Router` + WebSocket cores. -/
+abbrev routerStoreSig : Signature where
+  Id := Unit
+  Msg _ := Empty
+  In := (ReqId × Request) ⊕ (ReqId × Request)
+  Out := ReqId × Response
+
+private def makeRouterBridge {U S Q A : Type} (handler : Handler S Q A) (router : Router U Q A)
+    (hasLive : Bool) : Bridge routerStoreSig where
+  decode id r :=
+    if handler.wants r && (msg? r).isNone then
+      match checkUpgrade handler r with
+      | .error resp => .error resp
+      | .ok () => .ok (.inr (id, r))
+    else if (msg? r).isSome then
+      .ok (.inr (id, r))
+    else
+      match (routerBridge router hasLive).decode id r with
+      | .ok x => .ok (.inl x)
+      | .error resp => .error resp
+  encode out := some out
+
+private def stopLive (liveRunner : Option Live.Runner) : BaseIO Unit :=
+  match liveRunner with
+  | some r => r.stop
+  | none => pure ()
+
+private def serveWithRouter {U S Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
+    (started : Started p) (router : Router U Q A) (handler : Handler S Q A)
+    (edges : List (EdgeRoute U Q A)) (opts : App.Store) (wsOpts : Options)
+    (config : ServerConfig) : IO Running := do
+  let (liveRunner, config) ← prepareRouterConfig started router edges opts config
+  let hub ← try
+      match wsOpts.hub with
+      | some h => pure h
+      | none => Hub.new wsOpts.hubConfig
+    catch e =>
+      stopLive liveRunner
+      throw e
+  let launch (backend : Cores.Backend Q A) (cfg : ServerConfig) : IO Running :=
+    serveWith (makeRouterBridge handler router liveRunner.isSome) (config := cfg)
+        (upgrade := some handler.server.upgrade) fun wakes => do
+      let inboxes ← wakes.mapM fun _ => IO.mkRef (#[] : Array (ReqId × Response))
+      let lost ← wakes.mapM fun _ => IO.mkRef (∅ : Std.HashSet ReqId)
+      let post := postTo inboxes lost wakes wsOpts.answers_max
+      hub.attach post
+      wsOpts.onStart hub
+      return fun place => do
+        let states ← IO.mkRef ({} : Std.HashMap ReqId S)
+        let wsCalls ← IO.mkRef ({} : Std.HashMap Nat ReqId)
+        let nextCall ← IO.mkRef ((1 <<< 60) + place.index * Cores.idSpan)
+        let pending ← IO.mkRef ({} : Std.HashMap ReqId (Db.Result A → Response))
+        let waits ← IO.mkRef ({} : Std.HashMap ReqId (Db.Result (A × Db.Version × List Db.Span) → BaseIO Unit))
+        let driverRef ← IO.mkRef (none : Option (Cores.Driver Q))
+        let runCall (socket : ReqId) (q : Q) : BaseIO Unit := do
+          let some drv ← driverRef.get | return
+          let callId ← nextCall.modifyGet fun n => (n, n + 1)
+          wsCalls.modify (·.insert callId socket)
+          drv.call { id := callId, request := q }
+        let seat : Cores.Seat A := {
+          index := place.index
+          cores := place.cores
+          watch := place.watch
+          close := place.close
+          reply := fun r => do
+            match ← wsCalls.modifyGet fun m => (m[r.id]?, m.erase r.id) with
+            | some socket =>
+              if let some s := (← states.get)[socket]? then
+                let (s', actions) := handler.onResult socket s r.result
+                states.modify (·.insert socket s')
+                runActions hub post runCall socket actions
+            | none =>
+              if let some render ← pending.modifyGet fun m => (m[r.id]?, m.erase r.id) then
+                place.answer (r.id, render r.result)
+          watched := fun r => do
+            if let some k ← waits.modifyGet fun m => (m[r.id]?, m.erase r.id) then k r.result
+          now_ms := place.now_ms
+          wall_ms := place.wall_ms
+          offload := place.offload
+        }
+        let driver ← backend seat
+        driverRef.set (some driver)
+        if liveRunner.isSome && driver.watch.isNone then
+          throw (.userError "live routes need a store whose driver on a loop watches (`Cores.Driver.watch`)")
+        let mine := inboxes[place.index]?
+        let mineLost := lost[place.index]?
+        return {
+          forward := fun input => do
+            match input with
+            | .inl (id, req) => forwardRouterRequest router place driver pending id req
+            | .inr (id, req) => handleInput handler hub place states post runCall id req
+            return true
+          ready := driver.ready
+          turn := drainInbox place mine mineLost
+          tick := driver.tick
+          wakeAt := driver.wakeAt
+          stop := driver.stop
+          read := fun request =>
+            if handler.wants request || (msg? request).isSome then none
+            else readRouterLive p.live router place driver pending waits liveRunner request
+        }
+  let startCores : IO Running := do
+    let count ← Cores.count config
+    match started.loops with
+    | .ok l =>
+      let cores := match l.cores_max with
+        | some most => min count most
+        | none => count
+      launch l.backend { config with cores }
+    | .error why =>
+      let running ← launch (Cores.offloaded started.calls.call started.calls.watch)
+        (Cores.offloadedConfig { config with cores := count })
+      return running.offloadedFor why
+  let running ← try startCores
+    catch e =>
+      hub.stop
+      stopLive liveRunner
+      throw e
+  let running := running.alsoStop hub.stop
+  return match liveRunner with
+    | none => running
+    | some r => running.alsoStop r.stop
+
+end Lanes.WebSocket
+
+namespace Lanes.Http
+
+/-- Serve a typed `Router` (and optional `EdgeRoute`s and Live Routes) together with a
+`WebSocket.Handler` on one port, sharing each core's store driver. -/
+def App.routerWebsocket {U S Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
+    (started : Started p) (router : Router U Q A) (handler : WebSocket.Handler S Q A)
+    (edges : List (EdgeRoute U Q A) := []) (opts : App.Store := {})
+    (wsOpts : WebSocket.Options := {}) : App where
+  run := WebSocket.serveWithRouter started router handler edges opts wsOpts
 
 end Lanes.Http

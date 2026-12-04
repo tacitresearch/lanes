@@ -277,7 +277,7 @@ def salt : ByteArray := ByteArray.mk (Array.replicate 16 7)
 def asked (r : Http.Request) : Except Http.Response Ask :=
   match (Web.router settings).decide r with
   | .respond resp => .error resp
-  | .query a _ | .liveQuery a _ | .txn a _ => .ok a
+  | .query a _ | .liveQuery a _ _ | .txn a _ => .ok a
 
 def same {α : Type} [DecidableEq α] : Except Http.Response α → Except Http.Response α → Bool
   | .ok a, .ok b => a == b
@@ -319,7 +319,7 @@ def replyOn (r : Http.Request) : Option Reply :=
 def gate : List (String × Bool) :=
   [ ("live: the timeline's live route is a live query of the program, and leaves `ann`'s session row as it was",
       match (Web.router settings).decide (liveAt 1500000) with
-      | .liveQuery a _ =>
+      | .liveQuery a _ _ =>
         (program Rookery.Check.config).live a && ((queries Rookery.Check.config) a).isSome
           && match ((handler Rookery.Check.config).txnAt {} a).run opened with
             | .ok (_, db) => db == opened

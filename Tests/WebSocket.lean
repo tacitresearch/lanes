@@ -712,8 +712,78 @@ def hardeningLive : Async (List (String × Bool)) := do
     discard <| within 10000 running.stop
     throw e
 
+/-- `App.routerWebsocket` serves a typed `Http.Router`, live query, `EdgeRoute`, and
+`WebSocket.Handler` on one port, sharing the store driver across cores. -/
+def routerWsLive : Async (List (String × Bool)) := do
+  let tbl : Db.Table :=
+    { name := "rw_counter", columns := [{ name := "id", ty := .int }, { name := "n", ty := .int }], key := 1 }
+  let readQ : Db.Query Int64 := do
+    match ← Db.Query.get tbl [.int 0] with
+    | some [_, .int n] => return n
+    | _ => return 0
+  let handler : Db.Handler Bool Int64 := {
+    txn
+      | false => readQ.txn
+      | true => do
+        let n ← readQ.txn
+        let n' := n + 1
+        let _ ← Db.Txn.upsert tbl [.int 0, .int n']
+        return n'
+  }
+  let program : Db.Program Bool Int64 :=
+    { schema := [tbl], handler, queries := fun | false => some ⟨readQ, fun _ => rfl⟩ | true => none
+      live := fun b => !b, liveTables := [tbl.name] }
+  let mem ← Db.Memory.Database.new
+  let .ok started ← Http.start mem program
+    | return [("router+websocket: store starts", false)]
+  let rCount : Http.Route Unit := .get (.seg "count")
+  let rEdge : Http.Route Unit := .post (.seg "edge-inc")
+  let router : Http.Router Unit Bool Int64 := {
+    endpoints := [
+      .liveQuery rCount fun () _ =>
+        .ok (false, fun n _ => Http.Response.text s!"{n.toInt}")
+    ]
+  }
+  let edge : Http.EdgeRoute Unit Bool Int64 :=
+    Http.EdgeRoute.txn rEdge (policy := { csrf := false })
+      (edge := fun () _ => pure (.ok ()))
+      (handle := fun () _ () => .ok (true, fun n => Http.Response.text s!"edge={n.toInt}"))
+  let wsHandler : WebSocket.Handler Unit Bool Int64 := {
+    wants := (·.path == ["ws"])
+    onOpen := fun _ _ => .ok { state := (), actions := [.subscribe "rw"] }
+    onMessage := fun _ _ m =>
+      match m with
+      | .text "inc" => .ok ((), [.call true])
+      | _ => .error (.text "bad" 400)
+    onResult := fun _ _ res =>
+      match res with
+      | .committed n => ((), [.publish "rw" (.text s!"ws={n.toInt}")])
+      | _ => ((), [.send (.text "err")])
+  }
+  let liveKey := (Auth.Keys.of (.of "router-ws-live-key-0123456789012".toUTF8)).current
+  let running ← Http.serve
+    (.routerWebsocket started router wsHandler [edge] { live := { keys := [liveKey] } })
+    { port := 0, cores := 4 }
+  let port := running.port
+  try
+    let (p, head) ← openPeer port (handshake (path := "/ws"))
+    p.send .text "inc".toUTF8
+    let got1 ← p.until (isText "ws=1")
+    let edgeResp ← Http.Client.fetch port { method := .post, path := ["edge-inc"] }
+    let countResp ← Http.Client.fetch port { method := .get, path := ["count"] }
+    p.send .close (closePayload 1000 "done")
+    discard <| within 10000 running.stop
+    return [("router+websocket: Router, liveQuery, EdgeRoute, and WebSocket share one store on one port",
+      head.startsWith "HTTP/1.1 101" && got1.isSome
+        && edgeResp.status == 200 && String.fromUTF8? edgeResp.body == some "edge=2"
+        && countResp.status == 200 && String.fromUTF8? countResp.body == some "2"
+        && (countResp.header? Http.Live.tokenHeader).isSome)]
+  catch e =>
+    discard <| within 10000 running.stop
+    throw e
+
 def live : Async (List (String × Bool)) := do
   return (← liveOn "on 2 loops" onLoops) ++ (← deaf "on 2 loops" smallOnLoops) ++ (← pushed)
-    ++ (← lostPush) ++ (← storeWs) ++ (← hardeningLive)
+    ++ (← lostPush) ++ (← storeWs) ++ (← hardeningLive) ++ (← routerWsLive)
 
 end Tests.WebSocket

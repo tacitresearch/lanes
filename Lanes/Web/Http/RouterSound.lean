@@ -117,9 +117,9 @@ theorem checkCsrf_cookie_none_keys (scheme : AuthScheme U) (ctx : Ctx U) {a : Au
 /-- `Endpoint.liveQuery` never produces a `.txn` action. -/
 theorem endpoint_liveQuery_readOnly {α : Type} (route : Route α)
     (handle : α → Ctx U → Except Response (Q × (A → Option (String × String) → Response)))
-    (policy : RoutePolicy) (req : Request)
+    (policy : RoutePolicy) (watchRoute : Option (α → String) := none) (req : Request)
     {fn : Ctx U → Option (AuthenticatedAs U) → Action Q A}
-    (hm : (Endpoint.liveQuery route handle policy).match? req = some fn)
+    (hm : (Endpoint.liveQuery route handle policy watchRoute).match? req = some fn)
     (ctx : Ctx U) (auth : Option (AuthenticatedAs U)) :
     (fn ctx auth).isReadOnly = true := by
   simp only [Endpoint.liveQuery, Option.map_eq_some_iff] at hm

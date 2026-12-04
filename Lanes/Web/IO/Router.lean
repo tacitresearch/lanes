@@ -104,8 +104,11 @@ abbrev routerSig : Signature where
   In := ReqId × Request
   Out := Empty
 
-private def finishLive {A : Type} (runner : Live.Runner) (request : Request)
+/-- Finalize a live query response: encode the watch token (using `watchRoute` when given so SSR
+pages match their fragment route) and append `lanes-live`, `lanes-version`, and `lanes-rewatch`. -/
+def finishLive {A : Type} (runner : Live.Runner) (request : Request)
     (render : Db.Result A → Option (String × String) → Response)
+    (watchRoute : Option String)
     (result : Db.Result (A × Db.Version × List Db.Span)) : BaseIO Response := do
   match result with
   | .failed why => return render (.failed why) none
@@ -113,7 +116,8 @@ private def finishLive {A : Type} (runner : Live.Runner) (request : Request)
   | .committed (a, v, spans) =>
     let now_s := (← Log.wallMs) / 1000
     let session := runner.opts.sessionOf request
-    let w : Live.Watch := { route := Live.Runner.route request, version := v, spans }
+    let route := watchRoute.getD (Live.Runner.route request)
+    let w : Live.Watch := { route, version := v, spans }
     let old := (request.header? Live.watchingHeader).bind (Live.Watch.ofToken? runner.keys now_s · session)
     let tok := w.token runner.keys (now_s + runner.opts.token_s) session
     let ver := Live.version v
@@ -121,17 +125,99 @@ private def finishLive {A : Type} (runner : Live.Runner) (request : Request)
     let added := Live.headers v tok (Live.rewatch old w)
     return { base with headers := base.headers ++ added }
 
-private def routerBridge {U Q A : Type} (router : Router U Q A) (hasLive : Bool) :
+/-- Fast-path static/SSE responses in `Bridge.decode` without calling `router.decide` twice; all
+other requests pass `(id, request)` to `forwardRouterRequest` where `router.decide` runs once. -/
+def routerBridge {U Q A : Type} (router : Router U Q A) (hasLive : Bool) :
     Bridge routerSig where
   decode id request :=
     if hasLive && request.method == .get && request.path == Live.streamPath
         && (Stream.msg? request).isNone then
       .error (Response.events [])
     else
-      match router.decide request with
-      | .respond resp => .error resp
-      | .query .. | .txn .. | .liveQuery .. => .ok (id, request)
+      match router.findEndpoint request with
+      | some (ep, run) =>
+        if ep.bypassContext && ep.policy.auth == .any && !ep.policy.csrf
+            && ep.policy.maxBodyBytes.isNone then
+          match run { request, arrived_ms := request.arrived_ms, auth := none } none with
+          | .respond resp => .error resp
+          | .query .. | .txn .. | .liveQuery .. => .ok (id, request)
+        else .ok (id, request)
+      | none => .error (router.notFound request)
   encode e := Empty.elim e
+
+/-- Execute a pre-decided `Action` on a core's store driver. -/
+def forwardRouterAction {Q A : Type} (place : Cores.Place) (driver : Cores.Driver Q)
+    (pending : IO.Ref (Std.HashMap ReqId (Db.Result A → Response)))
+    (id : ReqId) (action : Action Q A) : BaseIO Unit := do
+  match action with
+  | .respond resp => place.answer (id, resp)
+  | .query q render =>
+    pending.modify (·.insert id render)
+    driver.call { id, request := q }
+  | .txn q render =>
+    pending.modify (·.insert id render)
+    driver.call { id, request := q }
+  | .liveQuery q render _ =>
+    pending.modify (·.insert id fun res => render res none)
+    driver.call { id, request := q }
+
+/-- Evaluate `router.decide` once and dispatch the resulting `Action` on a core's store driver. -/
+def forwardRouterRequest {U Q A : Type} (router : Router U Q A) (place : Cores.Place)
+    (driver : Cores.Driver Q) (pending : IO.Ref (Std.HashMap ReqId (Db.Result A → Response)))
+    (id : ReqId) (request : Request) : BaseIO Unit :=
+  forwardRouterAction place driver pending id (router.decide request)
+
+/-- Handle `/_lanes/live.js` and `Endpoint.isLive` routes on the core's read path, running
+`router.decide` at most once and verifying `isLiveQuery q` before calling `driver.watch`. -/
+def readRouterLive {U Q A : Type} (isLiveQuery : Q → Bool) (router : Router U Q A)
+    (place : Cores.Place) (driver : Cores.Driver Q)
+    (pending : IO.Ref (Std.HashMap ReqId (Db.Result A → Response)))
+    (waits : IO.Ref (Std.HashMap ReqId (Db.Result (A × Db.Version × List Db.Span) → BaseIO Unit)))
+    (live : Option Live.Runner) (request : Request) : Option (ReqId → BaseIO Bool) :=
+  match live with
+  | none => none
+  | some runner =>
+    match Live.scriptResponse? request with
+    | some resp =>
+      some fun id => do
+        place.answer (id, resp)
+        return true
+    | none =>
+      match router.findEndpoint request with
+      | some (ep, _) =>
+        if !ep.isLive then none
+        else
+          match router.decide request with
+          | .liveQuery q render watchRoute =>
+            if isLiveQuery q then
+              match driver.watch with
+              | some start =>
+                some fun id => do
+                  waits.modify (·.insert id fun result => do
+                    place.answer (id, ← finishLive runner request render watchRoute result))
+                  start { id, request := q }
+                  return true
+              | none =>
+                some fun id => do
+                  forwardRouterAction place driver pending id (.liveQuery q render watchRoute)
+                  return true
+            else
+              some fun id => do
+                forwardRouterAction place driver pending id (.liveQuery q render watchRoute)
+                return true
+          | .respond resp =>
+            some fun id => do
+              place.answer (id, resp)
+              return true
+          | .query q render =>
+            some fun id => do
+              forwardRouterAction place driver pending id (.query q render)
+              return true
+          | .txn q render =>
+            some fun id => do
+              forwardRouterAction place driver pending id (.txn q render)
+              return true
+      | none => none
 
 private def routerSeat {A : Type} (place : Cores.Place)
     (pending : IO.Ref (Std.HashMap ReqId (Db.Result A → Response)))
@@ -151,48 +237,20 @@ private def routerSeat {A : Type} (place : Cores.Place)
   wall_ms := place.wall_ms
   offload := place.offload
 
-private def behindRouter {U Q A : Type} (router : Router U Q A) (place : Cores.Place)
-    (driver : Cores.Driver Q)
+private def behindRouter {U Q A : Type} (isLiveQuery : Q → Bool) (router : Router U Q A)
+    (place : Cores.Place) (driver : Cores.Driver Q)
     (pending : IO.Ref (Std.HashMap ReqId (Db.Result A → Response)))
     (waits : IO.Ref (Std.HashMap ReqId (Db.Result (A × Db.Version × List Db.Span) → BaseIO Unit)))
     (live : Option Live.Runner) : Cores.Behind routerSig where
   forward x := do
-    let (id, request) := x
-    match router.decide request with
-    | .respond resp => place.answer (id, resp)
-    | .query q render =>
-      pending.modify (·.insert id render)
-      driver.call { id, request := q }
-    | .txn q render =>
-      pending.modify (·.insert id render)
-      driver.call { id, request := q }
-    | .liveQuery q render =>
-      pending.modify (·.insert id fun res => render res none)
-      driver.call { id, request := q }
+    forwardRouterRequest router place driver pending x.1 x.2
     return true
   ready := driver.ready
   turn := pure false
   tick := driver.tick
   wakeAt := driver.wakeAt
   stop := driver.stop
-  read request :=
-    match live with
-    | none => none
-    | some runner =>
-      match Live.scriptResponse? request with
-      | some resp =>
-        some fun id => do
-          place.answer (id, resp)
-          return true
-      | none =>
-        match router.decide request with
-        | .liveQuery q render =>
-          driver.watch.map fun start id => do
-            waits.modify (·.insert id fun result => do
-              place.answer (id, ← finishLive runner request render result))
-            start { id, request := q }
-            return true
-        | .respond _ | .query .. | .txn .. => none
+  read := readRouterLive isLiveQuery router place driver pending waits live
 
 private def runEdge {U Q A : Type} {p : Db.Program Q A} (router : Router U Q A)
     (edges : List (EdgeRoute U Q A)) (calls : Db.Calls p) (request : Request) :
@@ -214,13 +272,15 @@ private def runEdge {U Q A : Type} {p : Db.Program Q A} (router : Router U Q A)
       | .txn q render =>
         let res ← (calls.call q).block
         return .error (render res)
-      | .liveQuery q render =>
+      | .liveQuery q render _ =>
         let res ← (calls.call q).block
         return .error (render res none)
 
-private def serveRouter {U Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
+/-- Start an optional `Live.Runner` and wire live streams, chained `EdgeRoute` offload, and store
+metrics into `config`. Shared by `App.router` and `App.routerWebsocket`. -/
+def prepareRouterConfig {U Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
     (started : Started p) (router : Router U Q A) (edges : List (EdgeRoute U Q A))
-    (opts : App.Store) (config : ServerConfig) : IO Running := do
+    (opts : App.Store) (config : ServerConfig) : IO (Option Live.Runner × ServerConfig) := do
   let liveRunner : Option Live.Runner ←
     if p.liveTables.isEmpty then pure none
     else
@@ -247,14 +307,32 @@ private def serveRouter {U Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.P
           | none => match config.pulled with
             | some ask => ask r
             | none => return none }
+  let count ← Cores.count config
   let config :=
     if edges.isEmpty then config
-    else { config with
-      arrive := some (runEdge router edges started.calls)
-      arrives := fun req => edges.any (·.accepts req) }
+    else
+      let prevArrive := config.arrive
+      let prevArrives := config.arrives
+      let threads := if config.offloadThreads ≤ 1 then max 4 count else config.offloadThreads
+      { config with
+        offloadThreads := threads
+        arrive := some fun req => do
+          if edges.any (·.accepts req) then
+            runEdge router edges started.calls req
+          else match prevArrive with
+            | some f => f req
+            | none => return .ok req
+        arrives := fun req =>
+          edges.any (·.accepts req) || (prevArrive.isSome && prevArrives req) }
   let given := config.ops.metrics
   let config := { config with
     ops := { config.ops with metrics := return (← given) ++ (← started.metrics) ++ (← opts.metrics) } }
+  return (liveRunner, config)
+
+private def serveRouter {U Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.Program Q A}
+    (started : Started p) (router : Router U Q A) (edges : List (EdgeRoute U Q A))
+    (opts : App.Store) (config : ServerConfig) : IO Running := do
+  let (liveRunner, config) ← prepareRouterConfig started router edges opts config
   let bridge := routerBridge router liveRunner.isSome
   let launch (backend : Cores.Backend Q A) (cfg : ServerConfig) : IO Running :=
     serveWith bridge (fun _ => return fun place => do
@@ -263,7 +341,7 @@ private def serveRouter {U Q A : Type} [DecidableEq Q] [DecidableEq A] {p : Db.P
       let driver ← backend (routerSeat place pending waits)
       if liveRunner.isSome && driver.watch.isNone then
         throw (.userError "live routes need a store whose driver on a loop watches (`Cores.Driver.watch`)")
-      return behindRouter router place driver pending waits liveRunner) cfg
+      return behindRouter p.live router place driver pending waits liveRunner) cfg
   let startCores : IO Running := do
     let count ← Cores.count config
     match started.loops with

@@ -30,6 +30,13 @@ def cart (items : List (String × Nat)) : Html :=
 def badge (count limit : Nat) : Html :=
   if count < limit then <span class="ok">{count}</span> else <span class="full">"full"</span>
 
+def Box (title : String := "box") (children : List Html := []) : Html :=
+  <section class="box"><h3>{title}</h3>{children}</section>
+
+/-- error: invalid HTML tag name <Foo.bar>: dotted names are only allowed for uppercase components -/
+#guard_msgs in
+example : Html := <Foo.bar/>
+
 def tests : List (String × Bool) :=
   [ ("html: elements, components, spliced lists and attributes render",
       (cart [("apple", 2)]).render ==
@@ -159,6 +166,16 @@ def tests : List (String × Bool) :=
       el.render ==
         "<my-widget hx-on:click=\"go()\" x-on:click.prevent=\"stop()\" xlink:href=\"/icon.svg\" data-id=\"42\">"
           ++ "<li class=\"row\" data-count=\"3\">ok</li>42</my-widget>"),
+    ("html: double-colon htmx 2 attrs, numeric tag/attr segments, and self-closing defaulted components render",
+      let selfBox := <Box/>
+      let el :=
+        <my-2 hx-on::after-request="done()" data-1="a" aria-col-2="b">
+          {selfBox}<Box title="hi"/>
+        </my-2>
+      el.render ==
+        "<my-2 hx-on::after-request=\"done()\" data-1=\"a\" aria-col-2=\"b\">"
+          ++ "<section class=\"box\"><h3>box</h3></section>"
+          ++ "<section class=\"box\"><h3>hi</h3></section></my-2>"),
     ("html: srcdoc and on* event handlers are dropped, and data/poster/ping/cite block javascript: URLs",
       (Html.element "iframe" [⟨"srcdoc", some "<script>x</script>"⟩, ⟨"ONLOAD", some "evil()"⟩,
           ⟨"onclick", some "evil()"⟩, ⟨"id", some "ok"⟩] []).render == "<iframe id=\"ok\"></iframe>"

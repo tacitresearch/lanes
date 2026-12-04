@@ -96,7 +96,7 @@ def appRouter : Router String Req Ans where
   auth := authScheme
   endpoints := [
     .static [cssAsset],
-    .liveQuery Routes.home fun () ctx =>
+    .liveQuery Routes.home (watchRoute := some Routes.itemsLive.link) fun () ctx =>
       .ok (.list, fun ans live =>
         match ans with
         | .listed ns =>
@@ -118,6 +118,11 @@ def appRouter : Router String Req Ans where
         | .listed ns =>
           Response.html (Html.fragment (ns.map fun n => <li>{n.author}": "{n.body}</li>)).render
         | .added _ => Response.text "unexpected" 500),
+    .liveQuery (.get (.seg "nonlive-fallback")) fun () _ =>
+      .ok (.add "fb" "ok", fun ans live =>
+        match ans with
+        | .added n => Response.text s!"fb:{n.author}:{live.isSome}"
+        | .listed _ => Response.text "unexpected" 500),
     .txnAuth Routes.create (policy := { maxBodyBytes := some 256 }) fun () ctx me =>
       let parse : Form.Parser String := do
         let body ← Form.required "body" "body is required"
@@ -265,15 +270,24 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
     EdgeRoute.ioAuth (.get (.seg "edge-secret")) (fun () _ _ => pure (Response.text "secret"))
   let server ← Http.serve
     (App.router started appRouter [edgeRoute, secretRoute] { live := { keys := [testKeys.current] } })
-    { port := 0, cores := 1 }
+    { port := 0, cores := 1
+      arrives := fun r => r.path == ["custom-arrive"]
+      arrive := some fun r =>
+        if r.path == ["custom-arrive"] then pure (.error (Response.text "custom-ok"))
+        else pure (.ok r) }
   let port := server.port
   let homeResp ← Client.fetch port { method := .get, path := [] }
   let homeBody := bodyText homeResp
-  let homeLive := (homeResp.header? Live.tokenHeader).isSome
+  let homeToken := (homeResp.header? Live.tokenHeader).getD ""
+  let homeLive := !homeToken.isEmpty
     && (homeResp.header? "lanes-version").isSome
     && homeBody.contains "data-lanes-live=\"/items/live\""
     && homeBody.contains "data-lanes-token=\""
     && homeBody.contains "data-lanes-version=\""
+  let fragResp ← Client.fetch port {
+    method := .get, path := ["items", "live"]
+    headers := [(Live.watchingHeader, homeToken)] }
+  let noRewatch := fragResp.status == 200 && fragResp.header? "lanes-rewatch" == some "0"
   let scriptResp ← Client.fetch port { method := .get, path := Live.scriptPath }
   let scriptBody := bodyText scriptResp
   let scriptOk := scriptResp.status == 200
@@ -282,6 +296,8 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
   let edgeResp ← Client.fetch port { method := .post, path := ["edge-add"] }
   let edgeBody := bodyText edgeResp
   let hitsAfterEdge ← edgeHits.get
+  let customArriveResp ← Client.fetch port { method := .get, path := ["custom-arrive"] }
+  let nonLiveResp ← Client.fetch port { method := .get, path := ["nonlive-fallback"] }
   let secretResp ← Client.fetch port { method := .get, path := ["edge-secret"] }
   let cssResp ← Client.fetch port { method := .get, path := ["static", "app.css"] }
   let css304 ← Client.fetch port {
@@ -332,11 +348,15 @@ def liveTests : IO (List (String × Bool)) := Lanes.block do
   return [
     ("router live: full-SSR liveQuery returns hydrated HTML with live token/version headers and attrs",
       homeResp.status == 200 && homeLive),
+    ("router live: SSR watchRoute matches fragment URL and avoids rewatch (lanes-rewatch: 0)",
+      noRewatch),
     ("router live: /_lanes/live.js serves morphing, htmx.process, and SSR hydration",
       scriptOk),
-    ("router live: per-route EdgeRoute runs off-loop only for matching route and commits typed result",
+    ("router live: per-route EdgeRoute runs off-loop only for matching route and chains with caller arrive",
       edgeResp.status == 201 && edgeBody == "edge:edge:computed-off-loop"
-        && hitsAfterEdge == 1),
+        && hitsAfterEdge == 1 && customArriveResp.status == 200 && bodyText customArriveResp == "custom-ok"),
+    ("router live: non-live query on liveQuery endpoint falls back cleanly without failing watch",
+      nonLiveResp.status == 200 && bodyText nonLiveResp == "fb:fb:false"),
     ("router live: EdgeRoute enforces auth policy via onUnauthenticated redirect",
       secretResp.status == 303 && secretResp.header? "location" == some "/"),
     ("router live: static asset serves 200 and 304 over live HTTP",

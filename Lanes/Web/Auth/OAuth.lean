@@ -601,7 +601,9 @@ def identityHeaders : List String :=
     "x-lanes-identity-email-verified", "x-lanes-identity-name"]
 
 def strip (r : Request) : Request :=
-  { r with headers := r.headers.filter fun h => h.1.toLower ∉ identityHeaders }
+  if r.headers.any (fun h => h.1.toLower ∈ identityHeaders) then
+    { r with headers := r.headers.filter fun h => h.1.toLower ∉ identityHeaders }
+  else r
 
 /-- The request with the identity, without its query, which held the code. -/
 def withIdentity (r : Request) (id : Identity) : Request :=
@@ -627,9 +629,16 @@ private theorem identityHeaders_lower : ∀ name ∈ identityHeaders, name.toLow
 
 private theorem find?_strip (r : Request) {name : String} (h : name ∈ identityHeaders) :
     (strip r).headers.find? (·.1.toLower == name) = none := by
-  simp only [strip, List.find?_eq_none, List.mem_filter, beq_iff_eq, decide_eq_true_eq]
-  intro x hx heq
-  exact hx.2 (by rw [heq]; exact h)
+  unfold strip
+  split
+  · simp only [List.find?_eq_none, List.mem_filter, beq_iff_eq, decide_eq_true_eq]
+    intro x hx heq
+    exact hx.2 (by rw [heq]; exact h)
+  · next hnone =>
+    simp only [List.any_eq_true, decide_eq_true_eq, not_exists, not_and] at hnone
+    simp only [List.find?_eq_none, beq_iff_eq]
+    intro x hx heq
+    exact hnone x hx (by rw [heq]; exact h)
 
 theorem identity?_strip (r : Request) : identity? (strip r) = none := by
   have hlow := identityHeaders_lower "x-lanes-identity-issuer" (by simp [identityHeaders])

@@ -58,7 +58,7 @@ def line? (request : Http.Request) : Except Http.Response Line := do
 
 def router : Router Unit Request Answer where
   endpoints := [
-    Endpoint.liveQuery Routes.home fun () _ =>
+    Endpoint.liveQuery Routes.home (watchRoute := some Routes.lines.link) fun () _ =>
       .ok (.recent, fun ans live =>
         match ans with
         | .lines ns => .html (Page ns live).document
