@@ -438,7 +438,7 @@ def router (s : Settings) : Router Identity Ask Response where
             | .noSession => (page LoginPage).clearCookie (cookie s "")
             | other => encodeHtml s resp.name other)
         | .bot .. => .error (page LoginPage)
-      | none => .error (page LoginPage)) (publicPolicy s),
+      | none => .error (page LoginPage)) (publicPolicy s) (watchRoute := some Routes.timelineLive.link),
     Endpoint.pure Routes.login (fun () _ => page LoginPage) (publicPolicy s),
     browserTxn s Routes.logOut (fun () _ name sid => .ok (.logOut name sid)),
     browserTxn s Routes.token (fun () _ name sid => .ok (.newToken name sid)),

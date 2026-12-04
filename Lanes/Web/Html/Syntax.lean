@@ -36,37 +36,62 @@ namespace Lanes.Html
 
 open Lean
 
+declare_syntax_cat lanesNamePart
+declare_syntax_cat lanesTagName
 declare_syntax_cat lanesAttrName
 declare_syntax_cat lanesAttr
 declare_syntax_cat lanesChild
 declare_syntax_cat lanesElem
 
+scoped syntax rawIdent : lanesNamePart
+scoped syntax num : lanesNamePart
+
+scoped syntax rawIdent : lanesTagName
+scoped syntax lanesTagName "-" lanesNamePart : lanesTagName
+
 scoped syntax rawIdent : lanesAttrName
-scoped syntax lanesAttrName "-" rawIdent : lanesAttrName
-scoped syntax lanesAttrName ":" rawIdent : lanesAttrName
+scoped syntax lanesAttrName "-" lanesNamePart : lanesAttrName
+scoped syntax lanesAttrName ":" lanesNamePart : lanesAttrName
+scoped syntax lanesAttrName "::" lanesNamePart : lanesAttrName
 
 scoped syntax lanesAttrName "=" str : lanesAttr
 scoped syntax lanesAttrName "=" "{" term "}" : lanesAttr
 scoped syntax lanesAttrName : lanesAttr
 scoped syntax "{" term "}" : lanesAttr
 /-- `<tag attrs/>`. No space is allowed between `<` and the tag name: that is what tells a tag
-from a comparison such as `count < limit`. Hyphenated lowercase tags (`<my-widget>`) and
+from a comparison such as `count < limit`. Hyphenated lowercase tags (`<my-widget>`, `<my-2>`) and
 qualified component names (`<Ui.Card/>`) are both supported. -/
-scoped syntax "<" noWs sepBy1(rawIdent, "-") lanesAttr* "/>" : lanesElem
-scoped syntax "<" noWs sepBy1(rawIdent, "-") lanesAttr* ">" lanesChild* "</" sepBy1(rawIdent, "-") ">" : lanesElem
+scoped syntax "<" noWs lanesTagName lanesAttr* "/>" : lanesElem
+scoped syntax "<" noWs lanesTagName lanesAttr* ">" lanesChild* "</" lanesTagName ">" : lanesElem
 scoped syntax "<>" lanesChild* "</>" : lanesElem
 scoped syntax str : lanesChild
 scoped syntax "{" term "}" : lanesChild
 scoped syntax lanesElem : lanesChild
 scoped syntax:max lanesElem : term
 
+private meta def namePartText : Syntax → String
+  | .node _ _ #[p] =>
+    match p.isNatLit? with
+    | some n => toString n
+    | none => p.getId.toString
+  | s =>
+    match s.isNatLit? with
+    | some n => toString n
+    | none => s.getId.toString
+
 private meta def attrName : Syntax → String
-  | .node _ _ #[a, .atom _ sep, b] => attrName a ++ sep ++ b.getId.toString
+  | .node _ _ #[a, .atom _ sep, b] => attrName a ++ sep ++ namePartText b
   | .node _ _ #[a] => a.getId.toString
   | s => s.getId.toString
 
-private meta def tagName (parts : Array Syntax) : String :=
-  "-".intercalate (parts.toList.map fun p => p.getId.toString)
+private meta def tagName : Syntax → String
+  | .node _ _ #[a, .atom _ sep, b] => tagName a ++ sep ++ namePartText b
+  | .node _ _ #[a] => a.getId.toString
+  | s => s.getId.toString
+
+private meta def plainTagIdent? : Syntax → Option Syntax
+  | .node _ _ #[a] => some a
+  | _ => none
 
 private meta def expandAttr : Syntax → MacroM (TSyntax `term)
   | `(lanesAttr| $name:lanesAttrName = $v:str) =>
@@ -105,35 +130,51 @@ private meta def expandChild : Syntax → MacroM (TSyntax `term)
   | `(lanesChild| $e:lanesElem) => `($e:lanesElem)
   | _ => Macro.throwUnsupported
 
-private meta def isComponent (parts : Array Syntax) : Bool :=
-  if h : parts.size = 1 then
-    match parts[0].getId with
-    | .str _ s => s.toList.head?.any Char.isUpper
+private meta def componentIdent? (tag : Syntax) : Option Syntax :=
+  match plainTagIdent? tag with
+  | some id =>
+    match id.getId with
+    | .str _ s => if s.toList.head?.any Char.isUpper then some id else none
+    | _ => none
+  | none => none
+
+private meta def isDottedTag : Syntax → Bool
+  | .node _ _ #[a, _, _] => isDottedTag a
+  | .node _ _ #[a] =>
+    match a.getId with
+    | .str (.str ..) _ => true
     | _ => false
-  else false
+  | _ => false
 
 private meta def expandElem : Syntax → MacroM (TSyntax `term)
   | `(lanesElem| <> $children* </>) => do
     let children ← children.mapM (expandChild ·.raw)
     `(Lanes.Html.fragment [$children,*])
-  | `(lanesElem| <$[$tags]-* $attrs* />) => do
-    if isComponent tags then
-      attrs.foldlM (fun f a => applyArg f a.raw) (⟨tags[0]!.raw⟩ : TSyntax `term)
+  | `(lanesElem| <$tag:lanesTagName $attrs* />) => do
+    if let some id := componentIdent? tag.raw then
+      let app ← attrs.foldlM (fun f a => applyArg f a.raw) (⟨id⟩ : TSyntax `term)
+      `(($app : Lanes.Html))
     else
+      let openName := tagName tag.raw
+      if isDottedTag tag.raw then
+        Macro.throwErrorAt tag s!"invalid HTML tag name <{openName}>: dotted names are only allowed for uppercase components"
       let attrs ← attrs.mapM (expandAttr ·.raw)
-      `(Lanes.Html.element $(quote (tagName tags)) (List.flatten [$attrs,*]) [])
-  | `(lanesElem| <$[$tags]-* $attrs* > $children* </ $[$closes]-* >) => do
-    let openName := tagName tags
-    let closeName := tagName closes
+      `(Lanes.Html.element $(quote openName) (List.flatten [$attrs,*]) [])
+  | `(lanesElem| <$tag:lanesTagName $attrs* > $children* </ $close:lanesTagName >) => do
+    let openName := tagName tag.raw
+    let closeName := tagName close.raw
     if openName != closeName then
-      Macro.throwErrorAt closes[0]! s!"expected </{openName}> to close <{openName}>"
-    if !isComponent tags && (openName.toLower == "script" || openName.toLower == "style") && !children.isEmpty then
-      Macro.throwErrorAt tags[0]! s!"<{openName}> takes no children here: text inside it is not \
+      Macro.throwErrorAt close s!"expected </{openName}> to close <{openName}>"
+    let comp? := componentIdent? tag.raw
+    if comp?.isNone && isDottedTag tag.raw then
+      Macro.throwErrorAt tag s!"invalid HTML tag name <{openName}>: dotted names are only allowed for uppercase components"
+    if comp?.isNone && (openName.toLower == "script" || openName.toLower == "style") && !children.isEmpty then
+      Macro.throwErrorAt tag s!"<{openName}> takes no children here: text inside it is not \
         decoded by browsers, so inline code would arrive broken. Load it from a file instead."
     let children ← children.mapM (expandChild ·.raw)
-    if isComponent tags then
-      let f ← attrs.foldlM (fun f a => applyArg f a.raw) (⟨tags[0]!.raw⟩ : TSyntax `term)
-      `($f (children := [$children,*]))
+    if let some id := comp? then
+      let f ← attrs.foldlM (fun f a => applyArg f a.raw) (⟨id⟩ : TSyntax `term)
+      `(($f (children := [$children,*]) : Lanes.Html))
     else
       let attrs ← attrs.mapM (expandAttr ·.raw)
       `(Lanes.Html.element $(quote openName) (List.flatten [$attrs,*]) [$children,*])

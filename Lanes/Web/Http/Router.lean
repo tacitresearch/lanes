@@ -162,8 +162,11 @@ inductive Action (Q A : Type) where
   /-- Run a read-only query `q` on the store and render the result. -/
   | query (q : Q) (render : Db.Result A → Response)
   /-- Run a live query `q` on the store (subscribable via `Db.Live`). `render` receives
-  `some (token, version)` when served live, enabling both live fragments and full-SSR hydration. -/
+  `some (token, version)` when served live, enabling both live fragments and full-SSR hydration.
+  When `watchRoute` is `some url`, the emitted watch token records `url` instead of the request's
+  own path, avoiding a rewatch on initial SSR hydration. -/
   | liveQuery (q : Q) (render : Db.Result A → Option (String × String) → Response)
+      (watchRoute : Option String := none)
   /-- Run a read-write transaction `q` on the store and render the result. -/
   | txn (q : Q) (render : Db.Result A → Response)
 
@@ -181,7 +184,7 @@ def isLive {Q A : Type} : Action Q A → Bool
 def mapResponse {Q A : Type} (f : Response → Response) : Action Q A → Action Q A
   | .respond r => .respond (f r)
   | .query q render => .query q fun res => f (render res)
-  | .liveQuery q render => .liveQuery q fun res live => f (render res live)
+  | .liveQuery q render w => .liveQuery q (fun res live => f (render res live)) w
   | .txn q render => .txn q fun res => f (render res)
 
 end Action
@@ -246,6 +249,9 @@ structure Endpoint (U Q A : Type) where
   policy : RoutePolicy := {}
   /-- Skip `AuthScheme.context` and `finalizeResponse` (used by `Endpoint.static`). -/
   bypassContext : Bool := false
+  /-- Whether this endpoint may return `.liveQuery`, allowing the runtime to skip live dispatch on
+  non-live routes without re-evaluating `router.decide`. -/
+  isLive : Bool := false
   /-- Match `request` and return a handler receiving the verified `Ctx` and (when authenticated)
   the `AuthenticatedAs U` capability. -/
   match? : Request → Option (Ctx U → Option (AuthenticatedAs U) → Action Q A)
@@ -303,29 +309,36 @@ def queryAuth {α U Q A : Type} (route : Route α)
 
 /-- Live-updating read-only query route (`Db.Live`). `render` receives the committed answer and
 `some (token, version)` when served live (or `none` in pure loopback), allowing full-SSR initial
-hydration as well as live fragment refreshes. -/
+hydration as well as live fragment refreshes. Pass `watchRoute` on full-SSR pages whose
+`data-lanes-live` attribute refreshes a different fragment URL. -/
 def liveQuery {α U Q A : Type} (route : Route α)
     (handle : α → Ctx U → Except Response (Q × (A → Option (String × String) → Response)))
-    (policy : RoutePolicy := {}) : Endpoint U Q A where
+    (policy : RoutePolicy := {}) (watchRoute : Option (α → String) := none) : Endpoint U Q A where
   policy
+  isLive := true
   match? req := (route.match? req).map fun a ctx _ =>
     match handle a ctx with
     | .error resp => .respond resp
-    | .ok (q, render) => .liveQuery q fun res live => defaultStoreError (fun v => render v live) res
+    | .ok (q, render) =>
+      .liveQuery q (fun res live => defaultStoreError (fun v => render v live) res)
+        (watchRoute.map (· a))
 
 /-- Authenticated live-updating read-only query route. -/
 def liveQueryAuth {α U Q A : Type} (route : Route α)
     (handle : α → Ctx U → AuthenticatedAs U →
       Except Response (Q × (A → Option (String × String) → Response)))
-    (policy : RoutePolicy := {}) : Endpoint U Q A where
+    (policy : RoutePolicy := {}) (watchRoute : Option (α → String) := none) : Endpoint U Q A where
   policy := { policy with auth := .required }
+  isLive := true
   match? req := (route.match? req).map fun a ctx auth =>
     match auth with
     | none => .respond (Response.text "unauthorized\n" 401)
     | some me =>
       match handle a ctx me with
       | .error resp => .respond resp
-      | .ok (q, render) => .liveQuery q fun res live => defaultStoreError (fun v => render v live) res
+      | .ok (q, render) =>
+        .liveQuery q (fun res live => defaultStoreError (fun v => render v live) res)
+          (watchRoute.map (· a))
 
 /-- Read-write transaction route (`Db.Txn`), with default `503`/`504` store error handling. -/
 def txn {α U Q A : Type} (route : Route α)
@@ -451,7 +464,7 @@ def send (lb : RouterLoopback U Q A) (request : Request) : RouterLoopback U Q A 
   | .query q render =>
     let (res, db) := lb.handler.call (lb.callCtx q req.arrived_ms) q lb.db
     ({ lb with db, nextId := lb.nextId + 1 }, render res)
-  | .liveQuery q render =>
+  | .liveQuery q render _ =>
     let (res, db) := lb.handler.call (lb.callCtx q req.arrived_ms) q lb.db
     ({ lb with db, nextId := lb.nextId + 1 }, render res none)
   | .txn q render =>

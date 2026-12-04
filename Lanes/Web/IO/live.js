@@ -34,8 +34,6 @@
         if (cur.type === 'checkbox' || cur.type === 'radio') cur.checked = next.checked;
         else if (cur.value !== next.value) cur.value = next.value;
       }
-    } else if (cur.tagName === 'SELECT' && document.activeElement !== cur) {
-      if (cur.value !== next.value) cur.value = next.value;
     }
   };
 
@@ -49,8 +47,13 @@
       return;
     }
     if (cur.nodeType === Node.ELEMENT_NODE) {
+      const nextSelectVal = cur.tagName === 'SELECT' ? next.value : null;
       syncAttrs(cur, next);
+      if (cur.tagName === 'TEXTAREA' && document.activeElement === cur) return;
       morphChildren(cur, next);
+      if (cur.tagName === 'SELECT' && document.activeElement !== cur) {
+        if (cur.value !== nextSelectVal) cur.value = nextSelectVal;
+      }
     }
   };
 
@@ -60,6 +63,10 @@
       if (child.nodeType === Node.ELEMENT_NODE && child.id) keyed.set(child.id, child);
     }
     const nextNodes = Array.from(nextParent.childNodes);
+    const nextIds = new Set();
+    for (const n of nextNodes) {
+      if (n.nodeType === Node.ELEMENT_NODE && n.id) nextIds.add(n.id);
+    }
     let cursor = curParent.firstChild;
     for (const next of nextNodes) {
       const id = next.nodeType === Node.ELEMENT_NODE ? next.id : '';
@@ -69,21 +76,21 @@
         if (match !== cursor) curParent.insertBefore(match, cursor);
         morphNode(match, next);
         cursor = match.nextSibling;
-      } else if (cursor) {
-        while (cursor && cursor.nodeType === Node.ELEMENT_NODE && cursor.id && keyed.has(cursor.id)) {
-          const skip = cursor;
+      } else if (id) {
+        curParent.insertBefore(next, cursor);
+      } else {
+        while (cursor && cursor.nodeType === Node.ELEMENT_NODE && cursor.id && !nextIds.has(cursor.id)) {
+          const doomed = cursor;
           cursor = cursor.nextSibling;
-          skip.remove();
+          doomed.remove();
         }
-        if (cursor) {
+        if (cursor && !(cursor.nodeType === Node.ELEMENT_NODE && cursor.id && nextIds.has(cursor.id))) {
           const following = cursor.nextSibling;
           morphNode(cursor, next);
           cursor = following;
         } else {
-          curParent.appendChild(next);
+          curParent.insertBefore(next, cursor);
         }
-      } else {
-        curParent.appendChild(next);
       }
     }
     while (cursor) {
@@ -108,6 +115,7 @@
   let retry_ms = 500;
   let rewatch_ms = 0;
   let reopening = null;
+  let reopenAt = Infinity;
 
   const cancelRetry = r => {
     if (r.retryTimer !== null) { clearTimeout(r.retryTimer); r.retryTimer = null; }
@@ -140,6 +148,10 @@
         return;
       }
       r.retry_ms = 0;
+      if (res.status < 200 || res.status >= 300 || res.redirected || res.headers.get('hx-redirect')) {
+        if (r.token) { r.token = null; reopenSoon(0); }
+        return;
+      }
       const v = version(res.headers.get('lanes-version'));
       if (v && r.version && !atLeast(v, r.version)) return;
       if (v) r.version = v;
@@ -169,8 +181,11 @@
   };
 
   const reopenSoon = ms => {
-    if (reopening !== null) return;
-    reopening = setTimeout(() => { reopening = null; open(); }, ms);
+    const at = Date.now() + ms;
+    if (reopening !== null && reopenAt <= at) return;
+    if (reopening !== null) clearTimeout(reopening);
+    reopenAt = at;
+    reopening = setTimeout(() => { reopening = null; reopenAt = Infinity; open(); }, ms);
   };
 
   const open = () => {

@@ -102,6 +102,8 @@ def main():
         console_errors = []
         page_errors = []
         live_js_status = None
+        live_js_set_cookie = None
+        lines_rewatch_headers = []
 
         with sync_playwright() as p:
             browser = launch_browser(p)
@@ -117,9 +119,12 @@ def main():
                 )
 
                 def on_response(resp):
-                    nonlocal live_js_status
+                    nonlocal live_js_status, live_js_set_cookie
                     if resp.url.endswith("/_lanes/live.js"):
                         live_js_status = resp.status
+                        live_js_set_cookie = resp.headers.get("set-cookie")
+                    elif resp.url.endswith("/lines"):
+                        lines_rewatch_headers.append(resp.headers.get("lanes-rewatch"))
 
                 page.on("response", on_response)
 
@@ -131,6 +136,7 @@ def main():
                     page.goto(url, wait_until="domcontentloaded")
 
                 assert live_js_status == 200, f"expected /_lanes/live.js 200, got {live_js_status}"
+                assert live_js_set_cookie is None, f"static /_lanes/live.js emitted Set-Cookie: {live_js_set_cookie!r}"
                 assert page.evaluate("() => typeof window.lanesLive === 'object'"), "window.lanesLive missing"
                 page.evaluate("() => { window.__lanesMarker = 'no-reload'; }")
 
@@ -138,7 +144,7 @@ def main():
                 page.focus("#line")
                 page.fill("#line", "draft-in-progress")
 
-                # 2. External POST /say updates #lines live via SSE without reload.
+                # 2. External POST /say updates #lines live via SSE without reload or rewatch.
                 post_say(port, "hello-from-browser-test-1")
                 page.wait_for_function(
                     "() => Array.from(document.querySelectorAll('#lines li')).map(e => e.textContent)"
@@ -149,8 +155,11 @@ def main():
                 assert page.evaluate("() => document.activeElement && document.activeElement.id") == "line", \
                     "input lost focus during live morph"
                 assert page.input_value("#line") == "draft-in-progress", "input value lost during live morph"
+                assert lines_rewatch_headers and lines_rewatch_headers[0] == "0", \
+                    f"expected lanes-rewatch: 0 on first SSR-hydrated refresh, got {lines_rewatch_headers!r}"
 
-                # 3. Second POST /say renders monotonically in order.
+                # 3. Second POST /say renders monotonically in order, preserving existing keyed DOM node identity.
+                page.evaluate("() => { window.__firstLi = document.querySelector('#lines li'); }")
                 post_say(port, "hello-from-browser-test-2")
                 page.wait_for_function(
                     "() => {"
@@ -159,9 +168,53 @@ def main():
                     "}",
                     timeout=10000,
                 )
+                assert page.evaluate("() => document.querySelector('#lines li') === window.__firstLi"), \
+                    "existing keyed <li> node was detached/replaced during live morph"
                 assert page.evaluate("() => window.__lanesMarker") == "no-reload"
 
-                # 4. Restart server on the same port with the same live key and verify reconnect + resync.
+                # 4. Direct live.js DOM morpher checks: keyed prepend, <select> value after option add,
+                # focused <textarea> preservation, and non-OK fetchRoute guard.
+                morph_ok = page.evaluate("""() => {
+                  const host = document.createElement('div');
+                  host.innerHTML = '<ul><li id="a">one</li><li id="b">two</li></ul>'
+                    + '<select id="sel"><option value="1">1</option></select>'
+                    + '<textarea id="ta">initial</textarea>';
+                  document.body.appendChild(host);
+                  const aRef = host.querySelector('#a');
+                  const bRef = host.querySelector('#b');
+                  const ta = host.querySelector('#ta');
+                  ta.focus();
+                  ta.value = 'user-typing';
+                  window.lanesLive.morph(host,
+                    '<ul><li id="c">zero</li><li id="a">one-v2</li><li id="b">two</li></ul>'
+                    + '<select id="sel"><option value="1">1</option><option value="2" selected>2</option></select>'
+                    + '<textarea id="ta">server-reset</textarea>');
+                  const ok = host.querySelector('#a') === aRef
+                    && host.querySelector('#b') === bRef
+                    && aRef.textContent === 'one-v2'
+                    && host.querySelector('#c').nextSibling === aRef
+                    && host.querySelector('#sel').value === '2'
+                    && document.activeElement === ta
+                    && ta.value === 'user-typing';
+                  host.remove();
+                  return ok;
+                }""")
+                assert morph_ok, "live.js DOM morph failed keyed prepend / select / focused textarea checks"
+
+                # Non-OK response on a watched route must not overwrite the target element.
+                page.evaluate("""() => {
+                  const box = document.createElement('div');
+                  box.id = 'guard-404';
+                  box.textContent = 'keep-me';
+                  document.body.appendChild(box);
+                  window.lanesLive.watch('/does-not-exist-404', (body) => { box.textContent = body; });
+                }""")
+                page.wait_for_timeout(300)
+                assert page.evaluate("() => document.getElementById('guard-404').textContent") == "keep-me", \
+                    "fetchRoute morphed a 404 error response into the target element"
+                page.evaluate("() => { window.lanesLive.unwatch('/does-not-exist-404'); document.getElementById('guard-404').remove(); }")
+
+                # 5. Restart server on the same port with the same live key and verify reconnect + resync.
                 stop_chat(proc)
                 proc = None
                 proc, restarted_port = start_chat(binary, port=port)
@@ -186,10 +239,11 @@ def main():
                 assert page.evaluate("() => window.__lanesMarker") == "no-reload", \
                     "page reloaded during reconnect"
 
-                # Filter benign network-drop errors emitted while the server was intentionally stopped.
+                # Filter benign network-drop and intentional 404 console errors.
                 real_console_errors = [
                     e for e in console_errors
                     if "ERR_CONNECTION_REFUSED" not in e and "net::ERR_" not in e
+                    and "status of 404" not in e
                 ]
                 assert not page_errors, f"uncaught page errors: {page_errors!r}"
                 assert not real_console_errors, f"console errors: {real_console_errors!r}"
@@ -198,7 +252,7 @@ def main():
     finally:
         stop_chat(proc)
 
-    print("PASS live.js real Chromium browser test (SSR, SSE update, focus morph, monotonic order, reconnect resync)")
+    print("PASS live.js real Chromium browser test (SSR, rewatch=0, SSE update, keyed prepend/select/textarea morph, 404 guard, reconnect resync)")
 
 
 if __name__ == "__main__":
